@@ -1,6 +1,7 @@
 package lsyntax
 
 import (
+	"fmt"
 	"strings"
 	"time"
 	"unicode"
@@ -503,60 +504,254 @@ func (l *lexer) scanString() {
 	l.toks = append(l.toks, token{kind: tkString, str: v, pos: start})
 }
 
-// scanHexRun consumes a `0x`/`0X`-prefixed run of hex digits starting at j,
-// returning the index just past the last consumed byte.
-func (l *lexer) scanHexRun(j int) int {
-	j += 2
-	for j < len(l.src) && isHexDigit(l.src[j]) {
-		j++
+// digitSep bits returned by scanDigits: bit 0 = a digit was seen, bit 1 = a
+// '_' separator was seen. Mirrors text/scanner's digsep bitset.
+const (
+	digitSepDigit = 1
+	digitSepUnder = 2
+)
+
+// asciiLower folds an ASCII letter to lowercase; non-letters are unchanged.
+// Same trick text/scanner uses (`('a' - 'A') | ch`).
+func asciiLower(b byte) byte { return ('a' - 'A') | b }
+
+// numberFollowsWhitespace reports whether the byte immediately before start
+// is whitespace. Loki's forked text/scanner (query_scanner.go) only treats
+// `0b`/`0B` as a binary prefix when Scanner.ch still holds the leading `0` —
+// which is true iff Scan started on that digit without skipping whitespace.
+// After whitespace, Peek returns the space and the binary arm is skipped,
+// producing "decimal literal has no digits". Modelling the preceding byte
+// matches that quirk without carrying a shadow ch field.
+func numberFollowsWhitespace(src string, start int) bool {
+	if start == 0 {
+		return false
 	}
-	return j
+	switch src[start-1] {
+	case ' ', '\t', '\n', '\r':
+		return true
+	}
+	return false
 }
 
-// scanExponent consumes an `e`/`E` exponent (with optional sign) starting at
-// j, returning the index just past it. If no valid exponent follows, j is
-// returned unchanged.
-func (l *lexer) scanExponent(j int) int {
-	k := j + 1
-	if k < len(l.src) && (l.src[k] == '+' || l.src[k] == '-') {
-		k++
+// scanDigits consumes { digit | '_' } starting at j in the given base.
+// base <= 10 accepts any decimal digit but records the first digit >= base
+// in *invalid when *invalid is 0. Returns the index past the run and the
+// digitSep bitset.
+func (l *lexer) scanDigits(j, base int, invalid *byte) (int, int) {
+	digsep := 0
+	if base <= 10 {
+		maxDigit := byte('0' + base)
+		for j < len(l.src) {
+			b := l.src[j]
+			if isDigit(b) || b == '_' {
+				ds := digitSepDigit
+				if b == '_' {
+					ds = digitSepUnder
+				} else if b >= maxDigit && invalid != nil && *invalid == 0 {
+					*invalid = b
+				}
+				digsep |= ds
+				j++
+				continue
+			}
+			break
+		}
+		return j, digsep
 	}
-	if k < len(l.src) && isDigit(l.src[k]) {
-		j = k
-		for j < len(l.src) && isDigit(l.src[j]) {
+	for j < len(l.src) {
+		b := l.src[j]
+		if isHexDigit(b) || b == '_' {
+			ds := digitSepDigit
+			if b == '_' {
+				ds = digitSepUnder
+			}
+			digsep |= ds
 			j++
+			continue
+		}
+		break
+	}
+	return j, digsep
+}
+
+// litName names a numeric literal by its prefix, matching text/scanner.
+func litName(prefix byte) string {
+	switch prefix {
+	case 'x':
+		return "hexadecimal literal"
+	case 'o', '0':
+		return "octal literal"
+	case 'b':
+		return "binary literal"
+	default:
+		return "decimal literal"
+	}
+}
+
+// invalidSep reports the index of the first illegal '_' in a Go number
+// literal, or -1. Ported from text/scanner.invalidSep.
+func invalidSep(x string) int {
+	x1 := byte(' ') // prefix char; only 'x'/'o'/'b' matter
+	d := byte('.')  // previous kind: '_', '0' (digit), or '.' (other)
+	i := 0
+	if len(x) >= 2 && x[0] == '0' {
+		x1 = asciiLower(x[1])
+		if x1 == 'x' || x1 == 'o' || x1 == 'b' {
+			d = '0'
+			i = 2
 		}
 	}
-	return j
-}
-
-// scanDecimalRun consumes a decimal mantissa (integer part, optional
-// fraction, optional exponent) starting at j.
-func (l *lexer) scanDecimalRun(j int) int {
-	for j < len(l.src) && isDigit(l.src[j]) {
-		j++
-	}
-	if j < len(l.src) && l.src[j] == '.' {
-		j++
-		for j < len(l.src) && isDigit(l.src[j]) {
-			j++
+	for ; i < len(x); i++ {
+		p := d
+		d = x[i]
+		switch {
+		case d == '_':
+			if p != '0' {
+				return i
+			}
+		case isDigit(d) || (x1 == 'x' && isHexDigit(d)):
+			d = '0'
+		default:
+			if p == '_' {
+				return i - 1
+			}
+			d = '.'
 		}
 	}
-	if j < len(l.src) && (l.src[j] == 'e' || l.src[j] == 'E') {
-		j = l.scanExponent(j)
+	if d == '_' {
+		return len(x) - 1
 	}
-	return j
+	return -1
 }
 
+// scanNumber lexes a Go number literal the way Loki's forked text/scanner
+// does (query_scanner.go), then — on success — tries a duration or byte-size
+// unit suffix. Scanner errors (bad exponents, illegal '_', …) become
+// ParseErrors at the literal's start column, matching Loki's messages.
 func (l *lexer) scanNumber() {
 	start := l.pos
 	j := l.pos
-	if l.src[j] == '0' && j+1 < len(l.src) && (l.src[j+1] == 'x' || l.src[j+1] == 'X') {
-		j = l.scanHexRun(j)
-	} else {
-		j = l.scanDecimalRun(j)
+	seenDot := l.src[j] == '.'
+	if seenDot {
+		j++ // consume leading '.' of `.5`
 	}
+
+	base := 10        // number base
+	prefix := byte(0) // 0 (decimal), '0' (0-octal), 'x', 'o', or 'b'
+	digsep := 0       // digitSep bitset
+	invalid := byte(0)
+	isFloat := seenDot
+
+	if !seenDot {
+		if l.src[j] == '0' {
+			j++
+			if j < len(l.src) {
+				switch asciiLower(l.src[j]) {
+				case 'x':
+					j++
+					base, prefix = 16, 'x'
+				case 'o':
+					j++
+					base, prefix = 8, 'o'
+				case 'b':
+					// Loki's Peek quirk: only take the binary prefix when
+					// the scan did not skip whitespace to reach this digit.
+					if !numberFollowsWhitespace(l.src, start) && j+1 < len(l.src) {
+						peek := l.src[j+1]
+						if peek == '0' || peek == '1' {
+							j++
+							base, prefix = 2, 'b'
+						}
+					}
+				default:
+					base, prefix = 8, '0'
+					digsep = digitSepDigit // leading 0
+				}
+			} else {
+				base, prefix = 8, '0'
+				digsep = digitSepDigit
+			}
+		}
+		var ds int
+		j, ds = l.scanDigits(j, base, &invalid)
+		digsep |= ds
+		if j < len(l.src) && l.src[j] == '.' {
+			j++
+			seenDot = true
+			isFloat = true
+		}
+	}
+
+	if seenDot {
+		if prefix == 'o' || prefix == 'b' {
+			l.pos = start
+			l.fail("invalid radix point in " + litName(prefix))
+			return
+		}
+		var ds int
+		j, ds = l.scanDigits(j, base, &invalid)
+		digsep |= ds
+	}
+
+	if digsep&digitSepDigit == 0 {
+		l.pos = start
+		l.fail(litName(prefix) + " has no digits")
+		return
+	}
+
+	// Exponent: 'e'/'E' (decimal mantissa) or 'p'/'P' (hex mantissa).
+	// Either letter is consumed even on error — matching text/scanner —
+	// so a byte unit that starts with P or E (`1PB`, `1EB`) is rejected
+	// here rather than accepted by tryBytesSuffix.
+	if j < len(l.src) {
+		e := l.src[j]
+		el := asciiLower(e)
+		if el == 'e' || el == 'p' {
+			switch {
+			case el == 'e' && prefix != 0 && prefix != '0':
+				l.pos = start
+				l.fail(fmt.Sprintf("%q exponent requires decimal mantissa", rune(e)))
+				return
+			case el == 'p' && prefix != 'x':
+				l.pos = start
+				l.fail(fmt.Sprintf("%q exponent requires hexadecimal mantissa", rune(e)))
+				return
+			}
+			j++
+			isFloat = true
+			if j < len(l.src) && (l.src[j] == '+' || l.src[j] == '-') {
+				j++
+			}
+			var ds int
+			j, ds = l.scanDigits(j, 10, nil)
+			if ds&digitSepDigit == 0 {
+				l.pos = start
+				l.fail("exponent has no digits")
+				return
+			}
+		} else if prefix == 'x' && isFloat {
+			l.pos = start
+			l.fail("hexadecimal mantissa requires a 'p' exponent")
+			return
+		}
+	} else if prefix == 'x' && isFloat {
+		l.pos = start
+		l.fail("hexadecimal mantissa requires a 'p' exponent")
+		return
+	}
+
+	if !isFloat && invalid != 0 {
+		l.pos = start
+		l.fail(fmt.Sprintf("invalid digit %q in %s", rune(invalid), litName(prefix)))
+		return
+	}
+
 	numText := l.src[start:j]
+	if digsep&digitSepUnder != 0 && invalidSep(numText) >= 0 {
+		l.pos = start
+		l.fail("'_' must separate successive digits")
+		return
+	}
 	l.pos = j
 
 	// Duration suffix (`5m`, `1h30m`).
@@ -567,7 +762,8 @@ func (l *lexer) scanNumber() {
 		l.toks = append(l.toks, token{kind: tkDuration, dur: d, pos: start})
 		return
 	}
-	// Byte-size suffix (`1KB`, `1.5GiB`).
+	// Byte-size suffix (`1KB`, `1.5GiB`). Units whose first letter is an
+	// exponent letter (P, E) never reach here — scanNumber already failed.
 	if b, consumed, ok := l.tryBytesSuffix(numText); ok {
 		l.pos = consumed
 		l.toks = append(l.toks, token{kind: tkBytes, bytes: b, pos: start})

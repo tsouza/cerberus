@@ -646,3 +646,87 @@ func TestParseExpr_JuxtaposedLabelFiltersAreAComma(t *testing.T) {
 		}
 	}
 }
+
+// TestParseExpr_NumberLiteralParity pins issue #4200: number literals must
+// lex and render the way Loki v3.7.1's text/scanner-backed lexer does.
+// Accepted rows compare String(); rejected rows compare the error message.
+func TestParseExpr_NumberLiteralParity(t *testing.T) {
+	accepted := []struct {
+		query string
+		want  string
+	}{
+		{`{a="b"} | x > 1_000`, `{a="b"} | x>1000`},
+		{`count_over_time({a="b"}[5m]) > 1_000`, `count_over_time({a="b"}[5m]) > 1000`},
+		{`{a="b"} | x > 0x1p4`, `{a="b"} | x>16`},
+		// Hex/octal integers fail strconv.ParseFloat; label filters drop
+		// that err and compare against Val==0 (Loki's numberFilter).
+		{`{a="b"} | x > 0x10`, `{a="b"} | x>0`},
+		{`{a="b"} | x > 0o10`, `{a="b"} | x>0`},
+		{`{a="b"} | x > 010`, `{a="b"} | x>10`},
+		{`{a="b"} | x > 1e3`, `{a="b"} | x>1000`},
+		{`{a="b"} | size > 1TB`, `{a="b"} | size>1.0TB`},
+		// No whitespace before the literal: Loki's Peek quirk accepts 0b
+		// and the label filter again compares against 0.
+		{`{a="b"} | x>0b101`, `{a="b"} | x>0`},
+	}
+	for _, tc := range accepted {
+		got, err := ParseExpr(tc.query)
+		if err != nil {
+			t.Errorf("ParseExpr(%q): unexpected error: %v", tc.query, err)
+			continue
+		}
+		if s := got.String(); s != tc.want {
+			t.Errorf("ParseExpr(%q).String() = %q, want %q", tc.query, s, tc.want)
+		}
+	}
+
+	// Pin the NumericLabelFilter value the chDB fixture evaluates against:
+	// `1_000` must lower to exactly 1000, not the raw token text.
+	{
+		const q = `{a="b"} | x > 1_000`
+		e, err := ParseExpr(q)
+		if err != nil {
+			t.Fatalf("ParseExpr(%q): %v", q, err)
+		}
+		pipe, ok := e.(*PipelineExpr)
+		if !ok {
+			t.Fatalf("ParseExpr(%q): got %T, want *PipelineExpr", q, e)
+		}
+		if len(pipe.MultiStages) != 1 {
+			t.Fatalf("ParseExpr(%q): MultiStages=%d, want 1", q, len(pipe.MultiStages))
+		}
+		stage, ok := pipe.MultiStages[0].(*LabelFilterExpr)
+		if !ok {
+			t.Fatalf("ParseExpr(%q): stage is %T, want *LabelFilterExpr", q, pipe.MultiStages[0])
+		}
+		nf, ok := stage.LabelFilterer.(*NumericLabelFilter)
+		if !ok {
+			t.Fatalf("ParseExpr(%q): filterer is %T, want *NumericLabelFilter", q, stage.LabelFilterer)
+		}
+		if nf.Value != 1000 {
+			t.Fatalf("ParseExpr(%q): NumericLabelFilter.Value = %v, want 1000", q, nf.Value)
+		}
+	}
+
+	rejected := []struct {
+		query   string
+		wantMsg string
+	}{
+		{`{a="b"} | size > 1PB`, `'P' exponent requires hexadecimal mantissa`},
+		{`{a="b"} | size > 1PiB`, `'P' exponent requires hexadecimal mantissa`},
+		{`{a="b"} | size > 1EB`, `exponent has no digits`},
+		{`count_over_time({a="b"}[5m]) > 0x10`, `unable to parse literal as a float: strconv.ParseFloat: parsing "0x10": invalid syntax`},
+		// Whitespace before 0b: Loki's Peek quirk rejects the binary prefix.
+		{`{a="b"} | x > 0b101`, `decimal literal has no digits`},
+	}
+	for _, tc := range rejected {
+		_, err := ParseExpr(tc.query)
+		if err == nil {
+			t.Errorf("ParseExpr(%q): expected error containing %q, got nil", tc.query, tc.wantMsg)
+			continue
+		}
+		if !strings.Contains(err.Error(), tc.wantMsg) {
+			t.Errorf("ParseExpr(%q): error = %q, want it to contain %q", tc.query, err, tc.wantMsg)
+		}
+	}
+}
