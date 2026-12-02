@@ -231,7 +231,7 @@ func TestLexScanMinus(t *testing.T) {
 	})
 }
 
-// --- scanNumber: hex literals, decimals, and exponents ---------------------
+// --- scanNumber: Go/Loki number literals (separators, prefixes, exponents) -
 
 func TestLexScanNumber(t *testing.T) {
 	cases := []struct {
@@ -242,9 +242,20 @@ func TestLexScanNumber(t *testing.T) {
 		{"0X1A", "0X1A"},
 		{"0", "0"},
 		{"01", "01"},
+		{"010", "010"},
 		{"1e5", "1e5"},
 		{"1E-3", "1E-3"},
 		{"5.25", "5.25"},
+		{"1_000", "1_000"},
+		{"1_0_0_0", "1_0_0_0"},
+		{"0o10", "0o10"},
+		{"0O10", "0O10"},
+		{"0x1p4", "0x1p4"},
+		{"0x1.0p0", "0x1.0p0"},
+		// Bare `0b101` (no preceding whitespace): Loki's Peek quirk
+		// accepts the binary prefix at the start of input.
+		{"0b101", "0b101"},
+		{"0b0", "0b0"},
 	}
 	for _, tc := range cases {
 		toks, err := lex(tc.src)
@@ -257,74 +268,53 @@ func TestLexScanNumber(t *testing.T) {
 	}
 }
 
-// --- scanHexRun: hex-digit run starting at an arbitrary offset -------------
-
-func TestLexerScanHexRun(t *testing.T) {
-	// The starting offset is NOT zero, so a mutation that discards the
-	// input `j` and hard-codes the post-prefix offset (e.g. `j = 2`
-	// instead of `j += 2`) is only detectable when the run doesn't start
-	// at position 0. "0x" sits at [2:4); the hex digits "1A" follow.
-	l := &lexer{src: ".." + "0x1A" + "z"}
-	got := l.scanHexRun(2)
-	const want = 6 // just past "0x1A", before 'z'
-	if got != want {
-		t.Errorf("scanHexRun(2) = %d, want %d", got, want)
+// TestLexScanNumberRejects pins the scanner errors text/scanner (and
+// Loki's fork) raise for malformed Go number literals. Each message is
+// byte-identical to Loki v3.7.1 so ParseExpr error strings stay in lockstep.
+func TestLexScanNumberRejects(t *testing.T) {
+	cases := []struct {
+		src     string
+		wantMsg string
+	}{
+		{"1e", "exponent has no digits"},
+		{"1e+", "exponent has no digits"},
+		{"1e+x", "exponent has no digits"},
+		{"1_", "'_' must separate successive digits"},
+		{"1__2", "'_' must separate successive digits"},
+		{"09", "invalid digit '9' in octal literal"},
+		{"0x1.", "hexadecimal mantissa requires a 'p' exponent"},
+		{"1PB", "'P' exponent requires hexadecimal mantissa"},
+		{"1PiB", "'P' exponent requires hexadecimal mantissa"},
+		{"1EB", "exponent has no digits"},
+		// After whitespace, Loki's Peek quirk refuses the binary prefix
+		// and reports a digit-less decimal (see numberFollowsWhitespace).
+		{"> 0b101", "decimal literal has no digits"},
+	}
+	for _, tc := range cases {
+		_, err := lex(tc.src)
+		if err == nil {
+			t.Errorf("lex(%q): expected error containing %q, got nil", tc.src, tc.wantMsg)
+			continue
+		}
+		if !strings.Contains(err.Error(), tc.wantMsg) {
+			t.Errorf("lex(%q): error = %q, want it to contain %q", tc.src, err, tc.wantMsg)
+		}
 	}
 }
 
-// --- scanExponent: `e`/`E` exponent boundary handling ----------------------
-
-func TestLexScanExponentBoundaries(t *testing.T) {
-	cases := []struct {
-		name       string
-		src        string
-		wantKinds  []tokenKind
-		wantFirst  string
-		commentary string
-	}{
-		{
-			name:      "bare 'e' at end of input is not an exponent",
-			src:       "1e",
-			wantKinds: []tokenKind{tkNumber, tkIdentifier, tkEOF},
-			wantFirst: "1",
-		},
-		{
-			name:      "'e' with a sign but no digits, at end of input",
-			src:       "1e+",
-			wantKinds: []tokenKind{tkNumber, tkIdentifier, tkAdd, tkEOF},
-			wantFirst: "1",
-		},
-		{
-			name:      "'e' with a sign followed by a non-digit",
-			src:       "1e+x",
-			wantKinds: []tokenKind{tkNumber, tkIdentifier, tkAdd, tkIdentifier, tkEOF},
-			wantFirst: "1",
-		},
-		{
-			name:      "a genuine exponent is consumed whole",
-			src:       "1e5",
-			wantKinds: []tokenKind{tkNumber, tkEOF},
-			wantFirst: "1e5",
-		},
+// TestScanDigitsOffset pins that scanDigits advances from an arbitrary
+// start index rather than hard-coding an offset of 0 — a mutation that
+// discarded `j` would only be visible when the digit run sits past the
+// beginning of the source.
+func TestScanDigitsOffset(t *testing.T) {
+	l := &lexer{src: ".." + "1A" + "z"}
+	got, digsep := l.scanDigits(2, 16, nil)
+	const want = 4 // just past "1A", before 'z'
+	if got != want {
+		t.Errorf("scanDigits(2, 16) = %d, want %d", got, want)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			toks, err := lex(tc.src)
-			if err != nil {
-				t.Fatalf("lex(%q): unexpected error: %v", tc.src, err)
-			}
-			if len(toks) != len(tc.wantKinds) {
-				t.Fatalf("lex(%q) = %+v, want %d tokens of kind %v", tc.src, toks, len(tc.wantKinds), tc.wantKinds)
-			}
-			for i, k := range tc.wantKinds {
-				if toks[i].kind != k {
-					t.Errorf("lex(%q): token[%d].kind = %v, want %v", tc.src, i, toks[i].kind, k)
-				}
-			}
-			if toks[0].str != tc.wantFirst {
-				t.Errorf("lex(%q): token[0].str = %q, want %q", tc.src, toks[0].str, tc.wantFirst)
-			}
-		})
+	if digsep&digitSepDigit == 0 {
+		t.Errorf("scanDigits: digsep=%d, want digit bit set", digsep)
 	}
 }
 

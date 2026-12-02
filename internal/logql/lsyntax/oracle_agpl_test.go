@@ -79,6 +79,13 @@ var corpus = []string{
 	`{app="api"} | code >= 400`,
 	`{app="api"} | code == 200`,
 	`{app="api"} | code != -1`,
+	// Number-literal lexing (issue #4200): separators, hex floats, 0x/0o
+	// integers whose ParseFloat err label filters drop.
+	`{app="api"} | code > 1_000`,
+	`{app="api"} | code > 0x1p4`,
+	`{app="api"} | code > 0x10`,
+	`{app="api"} | code > 0o10`,
+	`count_over_time({app="api"}[5m]) > 1_000`,
 	`{app="api"} | addr = ip("1.2.3.4")`,
 	`{app="api"} | (a="1" or b="2") and c="3"`,
 	`{app="api"} | a="1" b="2"`,
@@ -163,6 +170,13 @@ var rejectCorpus = []string{
 	`avg_over_time({app="api"}[5m])`, // typed agg without unwrap
 	`{app=~".*"}`,                    // empty-compatible (strict ParseExpr rejects)
 	`sum by (job) (5)`,               // grouping over literal? both should agree
+	// Number-literal lexing (issue #4200): byte units whose letter is an
+	// exponent letter, and hex integers in a metric comparison.
+	`{app="api"} | size > 1PB`,
+	`{app="api"} | size > 1PiB`,
+	`{app="api"} | size > 1EB`,
+	`count_over_time({app="api"}[5m]) > 0x10`,
+	`{app="api"} | x > 0b101`, // whitespace → Loki Peek quirk rejects
 }
 
 func TestAGPLOracle_Accept(t *testing.T) {
@@ -199,6 +213,73 @@ func TestAGPLOracle_Reject(t *testing.T) {
 			if (myErr == nil) != (refErr == nil) {
 				t.Fatalf("reject disagreement for %q:\n  in-house err=%v\n  loki err=%v", q, myErr, refErr)
 			}
+		})
+	}
+}
+
+// numberLiteralCorpus is the issue #4200 differential: every shape of Go
+// number literal Loki's lexer accepts or rejects, embedded in a label
+// filter or a metric comparison. Separators, 0x/0o/0b prefixes, hex
+// floats, exponents, and duration/byte suffixes.
+var numberLiteralCorpus = []string{
+	// Accepted (issue #4200 table + neighbours).
+	`{a="b"} | x > 1_000`,
+	`count_over_time({a="b"}[5m]) > 1_000`,
+	`{a="b"} | x > 0x1p4`,
+	`{a="b"} | x > 0x10`,
+	`{a="b"} | x > 0o10`,
+	`{a="b"} | x > 010`,
+	`{a="b"} | x > 1e3`,
+	`{a="b"} | x > 1_0_0_0`,
+	`{a="b"} | size > 1TB`,
+	`{a="b"} | size > 1KB`,
+	`{a="b"} | size > 1MB`,
+	`{a="b"} | duration > 5m`,
+	`{a="b"} | x>0b101`, // no whitespace: binary prefix accepted, Val=0
+	// Rejected.
+	`{a="b"} | size > 1PB`,
+	`{a="b"} | size > 1PiB`,
+	`{a="b"} | size > 1EB`,
+	`count_over_time({a="b"}[5m]) > 0x10`,
+	`{a="b"} | x > 0b101`,
+	`{a="b"} | x > 09`,
+	`{a="b"} | x > 1_`,
+}
+
+// TestAGPLOracle_NumberLiterals compares accept/reject, error text, and
+// String() against Loki for every row in numberLiteralCorpus.
+func TestAGPLOracle_NumberLiterals(t *testing.T) {
+	for _, q := range numberLiteralCorpus {
+		t.Run(q, func(t *testing.T) {
+			mine, myErr := ParseExpr(q)
+			ref, refErr := lokisyntax.ParseExpr(q)
+			if (myErr == nil) != (refErr == nil) {
+				t.Fatalf("accept/reject disagreement:\n  in-house err=%v\n  loki err=%v", myErr, refErr)
+			}
+			if myErr != nil {
+				if myErr.Error() != refErr.Error() {
+					t.Fatalf("reject message mismatch:\n  in-house: %v\n  loki:     %v", myErr, refErr)
+				}
+				return
+			}
+			// Label-filter / metric String() shapes differ cosmetically on
+			// binops (parens); compare the normalised AST instead, and
+			// also pin String() when both sides agree on the spelling.
+			got := normalize(reflect.ValueOf(mine))
+			want := normalize(reflect.ValueOf(ref))
+			if got != want {
+				t.Fatalf("AST mismatch for %q\n in-house: %s\n     loki: %s", q, got, want)
+			}
+			if mine.String() == ref.String() {
+				return
+			}
+			// BinOp String() wrapping is a known cosmetic drift; the
+			// numeric value the filter/comparison holds is what #4200
+			// pins, and normalize already checked it.
+			if _, isBin := mine.(*BinOpExpr); isBin {
+				return
+			}
+			t.Fatalf("String() mismatch for %q\n in-house: %s\n     loki: %s", q, mine.String(), ref.String())
 		})
 	}
 }
