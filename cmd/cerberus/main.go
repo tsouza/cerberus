@@ -585,8 +585,8 @@ func run() error {
 
 	// schemaReady reports whether the auto-create-schema startup hook
 	// has finished at least once; /readyz consults it on every probe.
-	nestedTTLFleet := nestedColumnTTLFleet(logger, cfg, chOpts.fleet, liveReplicaBuilds(cfg.ClickHouse))
-	schemaReady, err := startSchemaApply(ctx, logger, client, cfg, nestedTTLFleet)
+	applyFleet, preflightFleet := nestedColumnTTLFleets(logger, cfg, chOpts)
+	schemaReady, err := startSchemaApply(ctx, logger, client, cfg, applyFleet)
 	if err != nil {
 		return err
 	}
@@ -604,7 +604,7 @@ func run() error {
 	// returned schemaPresent func reports NOT READY on /readyz and a
 	// background re-probe flips it ready once an external writer creates the
 	// schema, with no restart. CERBERUS_REQUIREMENTS_CHECK=false skips it.
-	schemaPresent, probes, err := runRequirementsCheck(ctx, logger, client, cfg, nestedTTLFleet)
+	schemaPresent, probes, err := runRequirementsCheck(ctx, logger, client, cfg, preflightFleet)
 	if err != nil {
 		return err
 	}
@@ -2153,7 +2153,11 @@ func bootstrapClickHouseConfig(chCfg chclient.Config, pool string) chclient.Conf
 const (
 	versionProbePool = "version-probe"
 	schemaApplyPool  = "schema-apply"
-	replicaProbePool = "replica-probe"
+	// The Replicated-database replica reads behind the traces Events/Links
+	// column TTL verdict (nestedColumnTTLFleets): one for the schema apply,
+	// one for the boot requirements check.
+	replicaProbeApplyPool     = "replica-probe-apply"
+	replicaProbePreflightPool = "replica-probe-preflight"
 )
 
 // runRequirementsCheck runs the boot-time requirements check (gated ON by

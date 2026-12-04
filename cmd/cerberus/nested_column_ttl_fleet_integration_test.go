@@ -44,8 +44,10 @@ const replicaReadServerConfig = `<clickhouse>
 // Replicated-database read against a real server without the Nested column
 // TTL fix: the database's own name reads back the build of its replica, so a
 // fleet in force that holds only fixed builds still yields the unfixed one.
-// A user without the REMOTE grant, and a database that does not exist yet,
-// leave the fleet incomplete instead.
+// A user holding only SELECT on the database is refused the read until it
+// holds replicaReadGrants: on this 26.8 server REMOTE alone is still refused
+// (ClickHouse 26.3 and later also want SHOW COLUMNS on system.one). A refused
+// read, and a database that does not exist yet, leave the fleet incomplete.
 func TestNestedColumnTTLFleet_ReadsReplicatedDatabaseReplicas(t *testing.T) {
 	const (
 		startTimeout = 5 * time.Minute
@@ -65,7 +67,7 @@ func TestNestedColumnTTLFleet_ReadsReplicatedDatabaseReplicas(t *testing.T) {
 		tcclickhouse.WithPassword("cerberus"),
 		tcclickhouse.WithDatabase("default"),
 		tcclickhouse.WithConfigFile(cfgPath),
-		// The test creates a user without the REMOTE grant.
+		// The test creates a least-privilege user.
 		testcontainers.WithEnv(map[string]string{"CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT": "1"}),
 	)
 	if err != nil {
@@ -87,7 +89,7 @@ func TestNestedColumnTTLFleet_ReadsReplicatedDatabaseReplicas(t *testing.T) {
 		Password:    "cerberus",
 		DialTimeout: dialTimeout,
 	}
-	admin, err := chclient.New(bootstrapClickHouseConfig(chCfg, replicaProbePool))
+	admin, err := chclient.New(bootstrapClickHouseConfig(chCfg, replicaProbeApplyPool))
 	if err != nil {
 		t.Fatalf("chclient.New: %v", err)
 	}
@@ -101,40 +103,53 @@ func TestNestedColumnTTLFleet_ReadsReplicatedDatabaseReplicas(t *testing.T) {
 	}
 
 	// Before the database exists its name names no cluster.
-	fleet := nestedColumnTTLFleet(quietLogger(), cfg, fixedOnly, liveReplicaBuilds(chCfg))(ctx)
+	fleet := nestedColumnTTLFleet(quietLogger(), cfg, fixedOnly, liveReplicaBuilds(chCfg, replicaProbeApplyPool))(ctx)
 	if fleet.Complete {
 		t.Fatalf("fleet before the database exists = %+v; want incomplete", fleet)
 	}
 
 	for _, stmt := range []string{
 		"CREATE DATABASE " + database + " ENGINE = Replicated('/clickhouse/databases/" + database + "', '{shard}', '{replica}')",
-		"CREATE USER no_remote IDENTIFIED BY 'no_remote'",
-		"GRANT SELECT ON *.* TO no_remote",
+		"CREATE USER reader IDENTIFIED BY 'reader'",
+		"GRANT SELECT ON " + database + ".* TO reader",
 	} {
 		if err := admin.Conn().Exec(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
 
-	fleet = nestedColumnTTLFleet(quietLogger(), cfg, fixedOnly, liveReplicaBuilds(chCfg))(ctx)
+	fleet = nestedColumnTTLFleet(quietLogger(), cfg, fixedOnly, liveReplicaBuilds(chCfg, replicaProbeApplyPool))(ctx)
 	unsafe, ok := chopt.NestedColumnTTLUnsafeBuild(fleet.Versions)
 	if !fleet.Complete || !ok || !strings.HasPrefix(unsafe.String(), "26.8.47.") {
 		t.Fatalf("fleet with the Replicated database = %+v; want it complete and holding the replica's pre-fix 26.8.47 build", fleet)
 	}
 
-	noRemote := chCfg
-	noRemote.Username, noRemote.Password = "no_remote", "no_remote"
-	if _, err := liveReplicaBuilds(noRemote)(ctx, database); err == nil || !strings.Contains(err.Error(), "497") {
-		t.Fatalf("replica read without the REMOTE grant: err = %v; want ACCESS_DENIED (code 497)", err)
+	reader := chCfg
+	reader.Username, reader.Password = "reader", "reader"
+	readAs := liveReplicaBuilds(reader, replicaProbeApplyPool)
+	refusedFor := func(stage, grant string) {
+		t.Helper()
+		_, err := readAs(ctx, database)
+		if err == nil || !strings.Contains(err.Error(), "497") || !strings.Contains(err.Error(), grant) {
+			t.Fatalf("replica read %s: err = %v; want ACCESS_DENIED (code 497) naming %s", stage, err, grant)
+		}
+		if fleet := nestedColumnTTLFleet(quietLogger(), cfg, fixedOnly, readAs)(ctx); fleet.Complete {
+			t.Fatalf("fleet read %s = %+v; want incomplete", stage, fleet)
+		}
 	}
-	fleet = nestedColumnTTLFleet(quietLogger(), cfg, fixedOnly, liveReplicaBuilds(noRemote))(ctx)
-	if fleet.Complete {
-		t.Fatalf("fleet read without the REMOTE grant = %+v; want incomplete", fleet)
+	grant := func(stmt string) {
+		t.Helper()
+		if err := admin.Conn().Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
 	}
-	if err := admin.Conn().Exec(ctx, "GRANT REMOTE ON *.* TO no_remote"); err != nil {
-		t.Fatalf("grant REMOTE: %v", err)
-	}
-	if builds, err := liveReplicaBuilds(noRemote)(ctx, database); err != nil || len(builds) != 1 {
-		t.Fatalf("replica read after %s: builds %v, err %v; want the one replica", replicaReadGrant, builds, err)
+
+	refusedFor("with SELECT on the database alone", "READ ON REMOTE")
+	grant("GRANT REMOTE ON *.* TO reader")
+	refusedFor("with REMOTE alone", "SHOW COLUMNS ON system.one")
+	grant("GRANT SHOW COLUMNS ON system.one TO reader")
+	fleet = nestedColumnTTLFleet(quietLogger(), cfg, fixedOnly, readAs)(ctx)
+	if _, ok := chopt.NestedColumnTTLUnsafeBuild(fleet.Versions); !fleet.Complete || !ok {
+		t.Fatalf("fleet read after %s = %+v; want it complete and holding the replica's pre-fix build", replicaReadGrants, fleet)
 	}
 }

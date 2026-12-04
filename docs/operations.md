@@ -2514,18 +2514,27 @@ Cerberus judges the build of every server its ClickHouse fleet probe reaches:
 each `CERBERUS_CH_ADDRS` entry and every replica of `CERBERUS_SCHEMA_CLUSTER`.
 For a Replicated database (`CERBERUS_SCHEMA_DATABASE_REPLICATED`) with no
 cluster set, this check alone also reads the database's own replicas, through
-`clusterAllReplicas('<db>', system.one)`. That read needs the `REMOTE` grant:
+`clusterAllReplicas('<db>', system.one)`. Beyond its grants on the database,
+the cerberus user needs, on every ClickHouse line:
 
 ```sql
 GRANT REMOTE ON *.* TO <cerberus user>;
 ```
 
-ClickHouse 26.x also accepts `GRANT READ ON REMOTE TO <cerberus user>`.
-Without the grant the read fails with `ACCESS_DENIED` (code 497), the
-replicas' builds count as not read, and cerberus logs a warning naming the
-grant. The check runs only when the knob is non-zero or the traces table
-carries the column TTL; with the knob at `0` and no TTL on the table it reads
-nothing and has no effect on readiness.
+and on ClickHouse 26.3 and later also:
+
+```sql
+GRANT SHOW COLUMNS ON system.one TO <cerberus user>;
+```
+
+`SELECT ON system.one` covers the second as well, and both statements are
+accepted on older lines, so granting both works everywhere. Without them the
+read fails with `ACCESS_DENIED` (code 497), the replicas' builds count as not
+read, and cerberus logs a warning naming the grants, once per distinct
+failure. From 25.9 on the error names the missing grant `READ ON REMOTE`,
+which `GRANT REMOTE ON *.*` gives. The check runs only when the knob is
+non-zero or the traces table carries the column TTL; with the knob at `0` and
+no TTL on the table it reads nothing and has no effect on readiness.
 
 With `CERBERUS_AUTO_CREATE_SCHEMA`, when any of those servers lacks the fix,
 or their builds have not all been read:
@@ -2542,6 +2551,15 @@ or their builds have not all been read:
   in the requirements check; when the probe has not read every server yet, the
   check warns and a later apply proceeds once a re-probe reads them all.
   Upgrade ClickHouse, or set the TTL to `0`.
+
+With the knob non-zero, every server must be read on every apply. One server
+down — a Replicated database's replica during a rolling restart, with no
+cluster set, or any replica of `CERBERUS_SCHEMA_CLUSTER` — leaves the builds
+not read, so the apply refuses the traces schema and cerberus stays not ready
+until that server answers again. Configuring the cluster does not avoid this,
+because the fleet probe then needs every replica of it. To serve through such
+an outage, set `CERBERUS_SCHEMA_TRACES_EVENTS_LINKS_TTL` to `0`: the apply
+removes the TTL and stops judging the fleet.
 
 A pass that misses a server on a fleet that does carry the fix still
 removes the TTL. The next apply on a fully read fleet puts it back, and

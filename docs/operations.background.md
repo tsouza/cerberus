@@ -947,7 +947,8 @@ resolved against a real ClickHouse 25.9 server before implementation:**
   or the table carries the TTL. Widening the fleet probe itself to that read
   was rejected. It is the Helm chart's own HA shape, where most deployments
   never set the knob, and the read fails there in ordinary conditions: without
-  the `REMOTE` grant (code 497), before the database exists or when it is not
+  the `REMOTE` grant, or on 26.3 and later without `SHOW COLUMNS` on
+  `system.one` (code 497), before the database exists or when it is not
   Replicated (`CLUSTER_DOESNT_EXIST`), and whenever one replica is down. Each
   failure makes the probe pass incomplete, which turns every shape-defect gate
   on, forces the condition cache off and drops the re-probe to its floor

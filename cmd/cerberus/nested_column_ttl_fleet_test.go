@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/chopt"
 	"github.com/tsouza/cerberus/internal/config"
 )
@@ -128,5 +132,58 @@ func TestNestedColumnTTLFleet(t *testing.T) {
 				t.Errorf("fleet = %+v; want builds %v, complete %v", got, tc.wantVersions, tc.wantComplete)
 			}
 		})
+	}
+}
+
+// TestNestedColumnTTLFleets_ReadsTheReplicas pins the boot composition: both
+// fleets run() hands the apply and the requirements check add the Replicated
+// database's replica read to the fleet in force. The read here goes to an
+// address nothing listens on, so a fleet that reads the replicas comes back
+// incomplete over a complete fleet in force; one that skips the read comes
+// back complete.
+func TestNestedColumnTTLFleets_ReadsTheReplicas(t *testing.T) {
+	t.Parallel()
+	const refusedAddr = "127.0.0.1:1"
+	var cfg config.Config
+	cfg.ClickHouse = chclient.Config{Addr: refusedAddr, Database: "otel", DialTimeout: time.Second}
+	cfg.SchemaProvisioning.DatabaseReplicated = true
+	live := newCHOptLive(chOptResolution{FleetBuilds: []chopt.Version{fixedNestedTTLBuild}})
+	if !live.fleet().Complete {
+		t.Fatalf("fleet in force = %+v; want complete", live.fleet())
+	}
+	apply, preflight := nestedColumnTTLFleets(quietLogger(), cfg, live)
+	for name, fleet := range map[string]func(context.Context) chopt.Fleet{"apply": apply, "preflight": preflight} {
+		got := fleet(t.Context())
+		if got.Complete || !slices.Equal(got.Versions, []chopt.Version{fixedNestedTTLBuild}) {
+			t.Errorf("%s fleet = %+v; want the fleet in force, incomplete because the replica read failed", name, got)
+		}
+	}
+}
+
+// TestNestedColumnTTLFleet_WarnsOncePerDistinctFailure pins the warning's
+// rate limit: a failure repeated on every apply retry is logged once, a
+// different failure is logged again, and a success re-arms the warning.
+func TestNestedColumnTTLFleet_WarnsOncePerDistinctFailure(t *testing.T) {
+	t.Parallel()
+	var cfg config.Config
+	cfg.ClickHouse.Database = "otel"
+	cfg.SchemaProvisioning.DatabaseReplicated = true
+	denied, missing := errors.New("code 497: ACCESS_DENIED"), errors.New("code 701: CLUSTER_DOESNT_EXIST")
+	results := []error{denied, denied, denied, missing, missing, nil, missing}
+	const wantWarnings = 3
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	next := 0
+	read := func(context.Context, string) ([]chopt.Version, error) {
+		err := results[next]
+		next++
+		return nil, err
+	}
+	fleet := nestedColumnTTLFleet(logger, cfg, func() chopt.Fleet { return chopt.Fleet{Complete: true} }, read)
+	for range results {
+		fleet(t.Context())
+	}
+	if got := strings.Count(buf.String(), replicaReadGrants); got != wantWarnings {
+		t.Errorf("warnings = %d; want %d (denied, missing, then missing again after a success):\n%s", got, wantWarnings, buf.String())
 	}
 }
