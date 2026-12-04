@@ -504,12 +504,38 @@ func (l *lexer) scanString() {
 	l.toks = append(l.toks, token{kind: tkString, str: v, pos: start})
 }
 
-// digitSep bits returned by scanDigits: bit 0 = a digit was seen, bit 1 = a
-// '_' separator was seen. Mirrors text/scanner's digsep bitset.
+// Radixes a numeric literal can be written in.
 const (
-	digitSepDigit = 1
-	digitSepUnder = 2
+	binaryBase  = 2
+	octalBase   = 8
+	decimalBase = 10
+	hexBase     = 16
 )
+
+// numberRun is what one run of digits and '_' separators held.
+type numberRun struct {
+	end      int  // index just past the run
+	digit    bool // the run held at least one digit
+	under    bool // the run held at least one '_'
+	badDigit byte // first decimal digit not valid in an octal or binary run, or 0
+}
+
+// numberLiteral accumulates what the scan of one numeric literal has seen.
+type numberLiteral struct {
+	base     int
+	prefix   byte // 0 (decimal), '0' (legacy octal), 'x', 'o' or 'b'
+	digits   bool // the mantissa held at least one digit
+	under    bool // the literal held at least one '_'
+	float    bool // the literal has a radix point or an exponent
+	badDigit byte // first digit of the integer part not valid in the base, or 0
+}
+
+// take records a mantissa run and returns the index past it.
+func (lit *numberLiteral) take(r numberRun) int {
+	lit.digits = lit.digits || r.digit
+	lit.under = lit.under || r.under
+	return r.end
+}
 
 // asciiLower folds an ASCII letter to lowercase; non-letters are unchanged.
 // Same trick text/scanner uses (`('a' - 'A') | ch`).
@@ -533,45 +559,27 @@ func numberFollowsWhitespace(src string, start int) bool {
 	return false
 }
 
-// scanDigits consumes { digit | '_' } starting at j in the given base.
-// base <= 10 accepts any decimal digit but records the first digit >= base
-// in *invalid when *invalid is 0. Returns the index past the run and the
-// digitSep bitset.
-func (l *lexer) scanDigits(j, base int, invalid *byte) (int, int) {
-	digsep := 0
-	if base <= 10 {
-		maxDigit := byte('0' + base)
-		for j < len(l.src) {
-			b := l.src[j]
-			if isDigit(b) || b == '_' {
-				ds := digitSepDigit
-				if b == '_' {
-					ds = digitSepUnder
-				} else if b >= maxDigit && invalid != nil && *invalid == 0 {
-					*invalid = b
-				}
-				digsep |= ds
-				j++
-				continue
+// scanDigits reads digits and '_' separators from j. A binary, octal or
+// decimal run reads every decimal digit and reports the first one the base
+// does not allow, so the caller can reject it with the literal's name; a hex
+// run reads hex digits.
+func (l *lexer) scanDigits(j, base int) numberRun {
+	r := numberRun{end: j}
+	for ; r.end < len(l.src); r.end++ {
+		b := l.src[r.end]
+		switch {
+		case b == '_':
+			r.under = true
+		case base == hexBase && isHexDigit(b), base != hexBase && isDigit(b):
+			r.digit = true
+			if base != hexBase && int(b-'0') >= base && r.badDigit == 0 {
+				r.badDigit = b
 			}
-			break
+		default:
+			return r
 		}
-		return j, digsep
 	}
-	for j < len(l.src) {
-		b := l.src[j]
-		if isHexDigit(b) || b == '_' {
-			ds := digitSepDigit
-			if b == '_' {
-				ds = digitSepUnder
-			}
-			digsep |= ds
-			j++
-			continue
-		}
-		break
-	}
-	return j, digsep
+	return r
 }
 
 // litName names a numeric literal by its prefix, matching text/scanner.
@@ -588,171 +596,53 @@ func litName(prefix byte) string {
 	}
 }
 
-// invalidSep reports the index of the first illegal '_' in a Go number
-// literal, or -1. Ported from text/scanner.invalidSep.
-func invalidSep(x string) int {
-	x1 := byte(' ') // prefix char; only 'x'/'o'/'b' matter
-	d := byte('.')  // previous kind: '_', '0' (digit), or '.' (other)
-	i := 0
-	if len(x) >= 2 && x[0] == '0' {
-		x1 = asciiLower(x[1])
-		if x1 == 'x' || x1 == 'o' || x1 == 'b' {
-			d = '0'
-			i = 2
+// separatorsValid reports whether every '_' in the numeric literal lit
+// stands between two digits of the literal's base, or directly after a
+// 0x / 0o / 0b prefix and before a digit.
+func separatorsValid(lit string) bool {
+	hex, afterPrefix := false, -1
+	if len(lit) >= 2 && lit[0] == '0' {
+		switch asciiLower(lit[1]) {
+		case 'x':
+			hex, afterPrefix = true, 2
+		case 'o', 'b':
+			afterPrefix = 2
 		}
 	}
-	for ; i < len(x); i++ {
-		p := d
-		d = x[i]
-		switch {
-		case d == '_':
-			if p != '0' {
-				return i
-			}
-		case isDigit(d) || (x1 == 'x' && isHexDigit(d)):
-			d = '0'
-		default:
-			if p == '_' {
-				return i - 1
-			}
-			d = '.'
+	digit := func(k int) bool {
+		if k < 0 || k >= len(lit) {
+			return false
+		}
+		if hex {
+			return isHexDigit(lit[k])
+		}
+		return isDigit(lit[k])
+	}
+	for k := 0; k < len(lit); k++ {
+		if lit[k] != '_' {
+			continue
+		}
+		if (k != afterPrefix && !digit(k-1)) || !digit(k+1) {
+			return false
 		}
 	}
-	if d == '_' {
-		return len(x) - 1
-	}
-	return -1
+	return true
 }
 
-// scanNumber lexes a Go number literal the way Loki's forked text/scanner
-// does (query_scanner.go), then — on success — tries a duration or byte-size
-// unit suffix. Scanner errors (bad exponents, illegal '_', …) become
-// ParseErrors at the literal's start column, matching Loki's messages.
+// scanNumber lexes a numeric literal the way Loki's query scanner does,
+// then — on success — tries a duration or byte-size unit suffix. A malformed
+// literal (bad exponent, misplaced '_', …) becomes a ParseError at the
+// literal's start column, with Loki's message.
 func (l *lexer) scanNumber() {
 	start := l.pos
-	j := l.pos
-	seenDot := l.src[j] == '.'
-	if seenDot {
-		j++ // consume leading '.' of `.5`
-	}
-
-	base := 10        // number base
-	prefix := byte(0) // 0 (decimal), '0' (0-octal), 'x', 'o', or 'b'
-	digsep := 0       // digitSep bitset
-	invalid := byte(0)
-	isFloat := seenDot
-
-	if !seenDot {
-		if l.src[j] == '0' {
-			j++
-			if j < len(l.src) {
-				switch asciiLower(l.src[j]) {
-				case 'x':
-					j++
-					base, prefix = 16, 'x'
-				case 'o':
-					j++
-					base, prefix = 8, 'o'
-				case 'b':
-					// Loki's Peek quirk: only take the binary prefix when
-					// the scan did not skip whitespace to reach this digit.
-					if !numberFollowsWhitespace(l.src, start) && j+1 < len(l.src) {
-						peek := l.src[j+1]
-						if peek == '0' || peek == '1' {
-							j++
-							base, prefix = 2, 'b'
-						}
-					}
-				default:
-					base, prefix = 8, '0'
-					digsep = digitSepDigit // leading 0
-				}
-			} else {
-				base, prefix = 8, '0'
-				digsep = digitSepDigit
-			}
-		}
-		var ds int
-		j, ds = l.scanDigits(j, base, &invalid)
-		digsep |= ds
-		if j < len(l.src) && l.src[j] == '.' {
-			j++
-			seenDot = true
-			isFloat = true
-		}
-	}
-
-	if seenDot {
-		if prefix == 'o' || prefix == 'b' {
-			l.pos = start
-			l.fail("invalid radix point in " + litName(prefix))
-			return
-		}
-		var ds int
-		j, ds = l.scanDigits(j, base, &invalid)
-		digsep |= ds
-	}
-
-	if digsep&digitSepDigit == 0 {
+	end, msg := l.scanNumberLiteral(start)
+	if msg != "" {
 		l.pos = start
-		l.fail(litName(prefix) + " has no digits")
+		l.fail(msg)
 		return
 	}
-
-	// Exponent: 'e'/'E' (decimal mantissa) or 'p'/'P' (hex mantissa).
-	// Either letter is consumed even on error — matching text/scanner —
-	// so a byte unit that starts with P or E (`1PB`, `1EB`) is rejected
-	// here rather than accepted by tryBytesSuffix.
-	if j < len(l.src) {
-		e := l.src[j]
-		el := asciiLower(e)
-		if el == 'e' || el == 'p' {
-			switch {
-			case el == 'e' && prefix != 0 && prefix != '0':
-				l.pos = start
-				l.fail(fmt.Sprintf("%q exponent requires decimal mantissa", rune(e)))
-				return
-			case el == 'p' && prefix != 'x':
-				l.pos = start
-				l.fail(fmt.Sprintf("%q exponent requires hexadecimal mantissa", rune(e)))
-				return
-			}
-			j++
-			isFloat = true
-			if j < len(l.src) && (l.src[j] == '+' || l.src[j] == '-') {
-				j++
-			}
-			var ds int
-			j, ds = l.scanDigits(j, 10, nil)
-			if ds&digitSepDigit == 0 {
-				l.pos = start
-				l.fail("exponent has no digits")
-				return
-			}
-		} else if prefix == 'x' && isFloat {
-			l.pos = start
-			l.fail("hexadecimal mantissa requires a 'p' exponent")
-			return
-		}
-	} else if prefix == 'x' && isFloat {
-		l.pos = start
-		l.fail("hexadecimal mantissa requires a 'p' exponent")
-		return
-	}
-
-	if !isFloat && invalid != 0 {
-		l.pos = start
-		l.fail(fmt.Sprintf("invalid digit %q in %s", rune(invalid), litName(prefix)))
-		return
-	}
-
-	numText := l.src[start:j]
-	if digsep&digitSepUnder != 0 && invalidSep(numText) >= 0 {
-		l.pos = start
-		l.fail("'_' must separate successive digits")
-		return
-	}
-	l.pos = j
+	numText := l.src[start:end]
+	l.pos = end
 
 	// Duration suffix (`5m`, `1h30m`).
 	if d, consumed, ok := l.trySuffix(numText, durationRune, func(s string) (time.Duration, bool) {
@@ -770,6 +660,112 @@ func (l *lexer) scanNumber() {
 		return
 	}
 	l.toks = append(l.toks, token{kind: tkNumber, str: numText, pos: start})
+}
+
+// scanNumberLiteral reads the numeric literal at start and returns the index
+// past it, or the scanner's error message.
+func (l *lexer) scanNumberLiteral(start int) (int, string) {
+	lit := numberLiteral{base: decimalBase}
+	j := start
+	if l.src[j] == '.' {
+		lit.float = true
+		j++
+	} else {
+		j = l.scanRadixPrefix(start, &lit)
+		integer := l.scanDigits(j, lit.base)
+		lit.badDigit = integer.badDigit
+		j = lit.take(integer)
+		if j < len(l.src) && l.src[j] == '.' {
+			lit.float = true
+			j++
+		}
+	}
+	if lit.float {
+		if lit.prefix == 'o' || lit.prefix == 'b' {
+			return 0, "invalid radix point in " + litName(lit.prefix)
+		}
+		j = lit.take(l.scanDigits(j, lit.base))
+	}
+	if !lit.digits {
+		return 0, litName(lit.prefix) + " has no digits"
+	}
+	j, msg := l.scanExponent(j, &lit)
+	if msg != "" {
+		return 0, msg
+	}
+	if !lit.float && lit.badDigit != 0 {
+		return 0, fmt.Sprintf("invalid digit %q in %s", rune(lit.badDigit), litName(lit.prefix))
+	}
+	if lit.under && !separatorsValid(l.src[start:j]) {
+		return 0, "'_' must separate successive digits"
+	}
+	return j, ""
+}
+
+// scanRadixPrefix reads a leading 0 and the radix letter after it, sets the
+// literal's base and prefix, and returns the index where its digits start.
+// A 0 followed by anything but x, o or a taken b is a legacy octal literal
+// whose leading 0 counts as a digit. Loki's scanner takes 0b as a binary
+// prefix only when the literal does not follow whitespace; after whitespace
+// the b ends a digitless decimal literal.
+func (l *lexer) scanRadixPrefix(start int, lit *numberLiteral) int {
+	if l.src[start] != '0' {
+		return start
+	}
+	j := start + 1
+	if j == len(l.src) {
+		lit.base, lit.prefix, lit.digits = octalBase, '0', true
+		return j
+	}
+	switch asciiLower(l.src[j]) {
+	case 'x':
+		lit.base, lit.prefix = hexBase, 'x'
+		return j + 1
+	case 'o':
+		lit.base, lit.prefix = octalBase, 'o'
+		return j + 1
+	case 'b':
+		if numberFollowsWhitespace(l.src, start) {
+			return j
+		}
+		lit.base, lit.prefix = binaryBase, 'b'
+		return j + 1
+	default:
+		lit.base, lit.prefix, lit.digits = octalBase, '0', true
+		return j
+	}
+}
+
+// scanExponent reads an exponent at j, if one is there, and returns the index
+// past it or the scanner's error message. An e exponent needs a decimal (or
+// legacy octal) mantissa and a p exponent a hex one; the letter is taken even
+// when it is wrong, so a byte unit starting with P or E (1PB, 1EB) fails here
+// rather than reaching tryBytesSuffix.
+func (l *lexer) scanExponent(j int, lit *numberLiteral) (int, string) {
+	if j == len(l.src) || (asciiLower(l.src[j]) != 'e' && asciiLower(l.src[j]) != 'p') {
+		if lit.prefix == 'x' && lit.float {
+			return 0, "hexadecimal mantissa requires a 'p' exponent"
+		}
+		return j, ""
+	}
+	e := l.src[j]
+	if asciiLower(e) == 'e' && lit.prefix != 0 && lit.prefix != '0' {
+		return 0, fmt.Sprintf("%q exponent requires decimal mantissa", rune(e))
+	}
+	if asciiLower(e) == 'p' && lit.prefix != 'x' {
+		return 0, fmt.Sprintf("%q exponent requires hexadecimal mantissa", rune(e))
+	}
+	j++
+	lit.float = true
+	if j < len(l.src) && (l.src[j] == '+' || l.src[j] == '-') {
+		j++
+	}
+	run := l.scanDigits(j, decimalBase)
+	if !run.digit {
+		return 0, "exponent has no digits"
+	}
+	lit.under = lit.under || run.under
+	return run.end, ""
 }
 
 // trySuffix attempts to read a unit suffix immediately following a

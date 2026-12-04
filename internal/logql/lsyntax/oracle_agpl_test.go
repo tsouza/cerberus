@@ -217,39 +217,11 @@ func TestAGPLOracle_Reject(t *testing.T) {
 	}
 }
 
-// numberLiteralCorpus is the issue #4200 differential: every shape of Go
-// number literal Loki's lexer accepts or rejects, embedded in a label
-// filter or a metric comparison. Separators, 0x/0o/0b prefixes, hex
-// floats, exponents, and duration/byte suffixes.
-var numberLiteralCorpus = []string{
-	// Accepted (issue #4200 table + neighbours).
-	`{a="b"} | x > 1_000`,
-	`count_over_time({a="b"}[5m]) > 1_000`,
-	`{a="b"} | x > 0x1p4`,
-	`{a="b"} | x > 0x10`,
-	`{a="b"} | x > 0o10`,
-	`{a="b"} | x > 010`,
-	`{a="b"} | x > 1e3`,
-	`{a="b"} | x > 1_0_0_0`,
-	`{a="b"} | size > 1TB`,
-	`{a="b"} | size > 1KB`,
-	`{a="b"} | size > 1MB`,
-	`{a="b"} | duration > 5m`,
-	`{a="b"} | x>0b101`, // no whitespace: binary prefix accepted, Val=0
-	// Rejected.
-	`{a="b"} | size > 1PB`,
-	`{a="b"} | size > 1PiB`,
-	`{a="b"} | size > 1EB`,
-	`count_over_time({a="b"}[5m]) > 0x10`,
-	`{a="b"} | x > 0b101`,
-	`{a="b"} | x > 09`,
-	`{a="b"} | x > 1_`,
-}
-
 // TestAGPLOracle_NumberLiterals compares accept/reject, error text, and
-// String() against Loki for every row in numberLiteralCorpus.
+// String() against Loki for every row of numberLiteralCases.
 func TestAGPLOracle_NumberLiterals(t *testing.T) {
-	for _, q := range numberLiteralCorpus {
+	for _, c := range numberLiteralCases {
+		q := c.query
 		t.Run(q, func(t *testing.T) {
 			mine, myErr := ParseExpr(q)
 			ref, refErr := lokisyntax.ParseExpr(q)
