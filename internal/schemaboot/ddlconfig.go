@@ -97,9 +97,12 @@ func DDLConfig(cfg config.Config) (ddl.Config, error) {
 		// inherit rule (there is exactly one column each targets, so
 		// there is nothing to inherit from): a zero value is simply "no
 		// column TTL", the same posture DeltaPrefixEnabled's plain
-		// config-bool gate uses rather than a chopt verdict, because this
-		// capability (like DeltaPrefixEnabled's) has no ClickHouse
-		// version floor to probe.
+		// config-bool gate uses rather than a chopt verdict. Neither has a
+		// version floor the auto-picker could resolve around: LogsBody runs
+		// on every server, and TracesEventsLinks is refused outright by
+		// ddl.ApplyWithConfig on a server without the Nested column TTL
+		// fix, since silently dropping an operator's retention setting
+		// would be wrong too.
 		ColumnTTL: ddl.ColumnTTL{
 			LogsBody:          p.LogsBodyTTL,
 			TracesEventsLinks: p.TracesEventsLinksTTL,

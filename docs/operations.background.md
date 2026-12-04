@@ -894,6 +894,39 @@ resolved against a real ClickHouse 25.9 server before implementation:**
   bounded-width identifiers a real deployment gets negligible storage
   benefit from expiring early.
 
+  That verification ran on Compact parts, and only there did the expired
+  array read back as `[]` with its siblings intact. The subcolumns of a
+  Nested block share one array-sizes stream (`Events.size0`) in a Wide part,
+  the format of any production-sized part: a pre-fix server wrote the empty
+  array's sizes into that shared stream, so the expired span's
+  `Events.Name` / `Events.Timestamp` / `Links.*` were wiped too, and spans
+  after it in the part read elements shifted in from it. ClickHouse fixed
+  this in ClickHouse#129438 (backported to 26.3, 26.8, 26.9, 26.10 and
+  26.11): an expired subcolumn now keeps its length and holds its type's
+  default, `[{}, {}]` for the Map element. Two alternatives that would have
+  kept the old `[]` result were rejected. `share_nested_offsets = 0` gives
+  each array its own sizes stream, but the setting does not exist on 24.8 or
+  25.9, cannot be changed on an existing table, and drops the Nested
+  equal-length contract every `Events.*` reader relies on. A same-length
+  `DEFAULT` keyed on a sibling (`arrayMap(x -> map(), Events.Name)`) makes
+  `MATERIALIZE TTL` fail with `NOT_FOUND_COLUMN_IN_BLOCK` on every line,
+  because the TTL step reads only the TTL'd column and its key. So the knob
+  follows the fixed semantics, and the apply refuses it on a server without
+  the fix rather than letting it corrupt trace data there. A refusal alone
+  protects nothing on a table that already carries the TTL: it lives in the
+  table's metadata, and a pre-fix server applies it without cerberus running:
+  on `MATERIALIZE TTL` mutations, which rewrite the TTL'd subcolumn and the
+  shared sizes stream alone, on background merges once rows have expired, and
+  on inserts of rows already expired on arrival — the last two verified on
+  26.8.40.7 with `materialize_ttl_after_modify = 0`. (Small `otel_traces`
+  parts, whose `Events.Attributes` / `Links.Attributes` come last in their
+  blocks, kept their sizes through a small merge and an expired insert in
+  the integration probes; the mutation corrupted them every time, and large
+  vertical merges were not probed, so all three count as triggers.) That is
+  why the apply also removes the TTL there whatever the knob says, before it
+  refuses. The integration tests force Wide parts for the same reason; the
+  fixed-semantics test fails on a pre-fix server with the refusal bypassed.
+
 ## Why the text index takes a second name instead of an in-place type swap
 
 A second name, not an in-place type swap of `idx_lower_body`: ClickHouse

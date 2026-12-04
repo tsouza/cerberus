@@ -700,7 +700,11 @@ type SchemaProvisioning struct {
 	// table. Zero (the default) emits no column TTL. A non-zero value
 	// must be strictly shorter than the effective traces row TTL
 	// (TTLTraces, or TTL when TTLTraces is unset), the same
-	// Config.Validate guard LogsBodyTTL gets.
+	// Config.Validate guard LogsBodyTTL gets. A non-zero value requires a
+	// ClickHouse build with the Nested column TTL fix on every server
+	// (chopt.NestedColumnTTLFixedVersions); on an older one startup refuses
+	// it, and the schema apply removes the column TTL from an existing
+	// traces table whatever this value is.
 	TracesEventsLinksTTL time.Duration
 
 	// DatabaseReplicated (CERBERUS_SCHEMA_DATABASE_REPLICATED) creates the

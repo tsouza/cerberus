@@ -11,6 +11,8 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 
+	"github.com/tsouza/cerberus/internal/chopt"
+	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
 )
 
@@ -156,15 +158,192 @@ func TestApply_LogsBodyColumnTTL(t *testing.T) {
 	}
 }
 
-// TestApply_TracesEventsLinksColumnTTL is the end-to-end proof for the
-// SECOND central design question cerberus issue #2769 left unresolved:
-// whether a Nested column's subcolumns (materialized by ClickHouse as
-// ordinary Array(...) columns) accept a TTL, and whether
-// `ALTER TABLE ... MATERIALIZE TTL` actually clears an expired row's Nested
-// subcolumn to its default (empty array) — independently of a fresh row
-// sharing the same part — the way it does for an ordinary scalar column.
-// ClickHouse's own docs carry only a scalar-column TTL example, so this
-// claim is unverified until proven against a real server.
+// nestedTTLRow is one otel_traces span's Nested subcolumns, rendered by
+// ClickHouse's toString so a wiped, shifted or resized array shows up as a
+// plain string mismatch. eventsTimestamp renders whether each event
+// timestamp still equals the span's own.
+type nestedTTLRow struct {
+	eventsName      string
+	eventsAttrs     string
+	eventsTimestamp string
+	linksTraceID    string
+	linksSpanID     string
+	linksTraceState string
+	linksAttrs      string
+}
+
+// nestedTTLOldSpans / nestedTTLNewSpans are INSERT VALUES rows for
+// otel_traces: two spans whose Timestamp lies age in the past (a ClickHouse
+// INTERVAL), and two whose Timestamp lies hours in the future so no column
+// TTL can expire them during a test. The spans carry different event and
+// link counts, so a size written into a Nested block's shared sizes stream
+// for the wrong span shows up as a length mismatch in a sibling subcolumn.
+func nestedTTLOldSpans(age string) string {
+	return strings.ReplaceAll(`
+		  (now() - AGE, 'trace-a-old', 'span-a', 'svc', 'op', 100,
+		   [now() - AGE, now() - AGE], ['ev-a1', 'ev-a2'], [map('msg', 'a1'), map('msg', 'a2')],
+		   ['lt-a1'], ['ls-a1'], ['st-a1'], [map('k', 'a1')]),
+		  (now() - AGE, 'trace-c-old', 'span-c', 'svc', 'op', 300,
+		   [now() - AGE], ['ev-c1'], [map('msg', 'c1')],
+		   ['lt-c1', 'lt-c2', 'lt-c3'], ['ls-c1', 'ls-c2', 'ls-c3'], ['st-c1', 'st-c2', 'st-c3'], [map('k', 'c1'), map('k', 'c2'), map('k', 'c3')])`,
+		"AGE", age)
+}
+
+const nestedTTLNewSpans = `
+		  (now() + INTERVAL 1 HOUR, 'trace-b-new', 'span-b', 'svc', 'op', 200,
+		   [now() + INTERVAL 1 HOUR], ['ev-b1'], [map('msg', 'b1')],
+		   ['lt-b1', 'lt-b2'], ['ls-b1', 'ls-b2'], ['st-b1', 'st-b2'], [map('k', 'b1'), map('k', 'b2')]),
+		  (now() + INTERVAL 2 HOUR, 'trace-d-new', 'span-d', 'svc', 'op', 400,
+		   [now() + INTERVAL 2 HOUR, now() + INTERVAL 2 HOUR, now() + INTERVAL 2 HOUR], ['ev-d1', 'ev-d2', 'ev-d3'], [map('msg', 'd1'), map('msg', 'd2'), map('msg', 'd3')],
+		   ['lt-d1'], ['ls-d1'], ['st-d1'], [map('k', 'd1')])`
+
+// nestedTTLIntactRows is every span of nestedTTLOldSpans and
+// nestedTTLNewSpans exactly as inserted.
+func nestedTTLIntactRows() map[string]nestedTTLRow {
+	return map[string]nestedTTLRow{
+		"trace-a-old": {
+			eventsName: "['ev-a1','ev-a2']", eventsAttrs: "[{'msg':'a1'},{'msg':'a2'}]", eventsTimestamp: "[1,1]",
+			linksTraceID: "['lt-a1']", linksSpanID: "['ls-a1']", linksTraceState: "['st-a1']", linksAttrs: "[{'k':'a1'}]",
+		},
+		"trace-b-new": {
+			eventsName: "['ev-b1']", eventsAttrs: "[{'msg':'b1'}]", eventsTimestamp: "[1]",
+			linksTraceID: "['lt-b1','lt-b2']", linksSpanID: "['ls-b1','ls-b2']", linksTraceState: "['st-b1','st-b2']",
+			linksAttrs: "[{'k':'b1'},{'k':'b2'}]",
+		},
+		"trace-c-old": {
+			eventsName: "['ev-c1']", eventsAttrs: "[{'msg':'c1'}]", eventsTimestamp: "[1]",
+			linksTraceID: "['lt-c1','lt-c2','lt-c3']", linksSpanID: "['ls-c1','ls-c2','ls-c3']",
+			linksTraceState: "['st-c1','st-c2','st-c3']", linksAttrs: "[{'k':'c1'},{'k':'c2'},{'k':'c3'}]",
+		},
+		"trace-d-new": {
+			eventsName: "['ev-d1','ev-d2','ev-d3']", eventsAttrs: "[{'msg':'d1'},{'msg':'d2'},{'msg':'d3'}]",
+			eventsTimestamp: "[1,1,1]",
+			linksTraceID:    "['lt-d1']", linksSpanID: "['ls-d1']", linksTraceState: "['st-d1']", linksAttrs: "[{'k':'d1'}]",
+		},
+	}
+}
+
+// wideTracesSettings forces every otel_traces part to the Wide format.
+var wideTracesSettings = []schema.KV{
+	{Key: "min_bytes_for_wide_part", Value: 0},
+	{Key: "min_rows_for_wide_part", Value: 0},
+}
+
+// insertNestedTTLSpans inserts INSERT VALUES rows built from
+// nestedTTLOldSpans / nestedTTLNewSpans into database.otel_traces.
+func insertNestedTTLSpans(ctx context.Context, t *testing.T, conn driver.Conn, database, values string) {
+	t.Helper()
+	insert := fmt.Sprintf(`
+		INSERT INTO %s.otel_traces
+		  (Timestamp, TraceId, SpanId, ServiceName, SpanName, Duration,
+		   `+"`Events.Timestamp`, `Events.Name`, `Events.Attributes`,"+`
+		   `+"`Links.TraceId`, `Links.SpanId`, `Links.TraceState`, `Links.Attributes`"+`)
+		VALUES %s`, database, values)
+	if err := conn.Exec(ctx, insert); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+}
+
+// assertWideParts fails unless every active otel_traces part is Wide: only a
+// Wide part stores the Nested block's shared sizes stream a pre-fix server
+// corrupts, so a Compact part would hide the corruption.
+func assertWideParts(ctx context.Context, t *testing.T, conn driver.Conn, database string) {
+	t.Helper()
+	var parts, wide uint64
+	if err := conn.QueryRow(
+		ctx,
+		"SELECT count(), countIf(part_type = 'Wide') FROM system.parts WHERE database = ? AND table = 'otel_traces' AND active",
+		database,
+	).Scan(&parts, &wide); err != nil {
+		t.Fatalf("read otel_traces part types: %v", err)
+	}
+	if parts == 0 || wide != parts {
+		t.Fatalf("otel_traces has %d active parts, %d of them Wide; want every part Wide", parts, wide)
+	}
+}
+
+// assertNestedTTLRows compares every span's Nested subcolumns against want.
+func assertNestedTTLRows(ctx context.Context, t *testing.T, conn driver.Conn, database, when string, want map[string]nestedTTLRow) {
+	t.Helper()
+	rows, err := conn.Query(ctx, fmt.Sprintf(
+		"SELECT TraceId, toString(`Events.Name`), toString(`Events.Attributes`), "+
+			"toString(arrayMap(x -> x = Timestamp, `Events.Timestamp`)), "+
+			"toString(`Links.TraceId`), toString(`Links.SpanId`), toString(`Links.TraceState`), "+
+			"toString(`Links.Attributes`) FROM %s.otel_traces",
+		database,
+	))
+	if err != nil {
+		t.Fatalf("query Nested subcolumns: %v", err)
+	}
+	defer rows.Close()
+	got := map[string]nestedTTLRow{}
+	for rows.Next() {
+		var traceID string
+		var r nestedTTLRow
+		if err := rows.Scan(&traceID, &r.eventsName, &r.eventsAttrs, &r.eventsTimestamp,
+			&r.linksTraceID, &r.linksSpanID, &r.linksTraceState, &r.linksAttrs); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		got[traceID] = r
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows.Err: %v", err)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d spans %s, want %d: %+v", len(got), when, len(want), got)
+	}
+	for traceID, w := range want {
+		g, ok := got[traceID]
+		if !ok {
+			t.Errorf("span %s missing %s", traceID, when)
+			continue
+		}
+		if g != w {
+			t.Errorf("span %s Nested subcolumns %s:\n got %+v\nwant %+v", traceID, when, g, w)
+		}
+	}
+}
+
+// waitPastColumnTTL waits until every old span is past a 5-second column TTL
+// by the server's clock.
+func waitPastColumnTTL(ctx context.Context, t *testing.T, conn driver.Conn, database string) {
+	t.Helper()
+	const (
+		deadline = 30 * time.Second
+		poll     = 500 * time.Millisecond
+	)
+	for start := time.Now(); ; time.Sleep(poll) {
+		var live uint64
+		if err := conn.QueryRow(ctx, fmt.Sprintf(
+			"SELECT count() FROM %s.otel_traces WHERE TraceId LIKE '%%-old' AND toDateTime(Timestamp) + INTERVAL 5 SECOND >= now()",
+			database,
+		)).Scan(&live); err != nil {
+			t.Fatalf("count old spans inside the column TTL: %v", err)
+		}
+		if live == 0 {
+			return
+		}
+		if time.Since(start) > deadline {
+			t.Fatalf("%d old spans still inside the column TTL after %s", live, deadline)
+		}
+	}
+}
+
+// eventsLinksColumnTTLClauses counts the column TTL clauses a 5-second
+// TracesEventsLinks renders in otel_traces' CREATE statement.
+func eventsLinksColumnTTLClauses(ctx context.Context, t *testing.T, conn driver.Conn, database string) int {
+	t.Helper()
+	return strings.Count(createTableQuery(ctx, t, conn, database, "otel_traces"), "TTL toDateTime(Timestamp) + toIntervalSecond(5)")
+}
+
+// TestApply_TracesEventsLinksColumnTTL proves the traces Events.Attributes /
+// Links.Attributes column TTL against a server carrying the Nested column
+// TTL fix (chopt.NestedColumnTTLDefect): `ALTER TABLE ... MATERIALIZE TTL`
+// turns an expired span's Events.Attributes / Links.Attributes into arrays of
+// empty maps of the SAME length, and leaves every sibling subcolumn
+// (Events.Name, Events.Timestamp, Links.TraceId, Links.SpanId,
+// Links.TraceState) of every span — expired or not — exactly as inserted.
+// The table is forced to Wide parts, and the test asserts it got them.
 func TestApply_TracesEventsLinksColumnTTL(t *testing.T) {
 	conn, database := startClickHouse(t)
 	ctx := context.Background()
@@ -173,6 +352,7 @@ func TestApply_TracesEventsLinksColumnTTL(t *testing.T) {
 	cfg := ddl.Config{
 		Database:  database,
 		ColumnTTL: ddl.ColumnTTL{TracesEventsLinks: eventsLinksTTL},
+		Settings:  wideTracesSettings,
 	}
 	if err := ddl.ApplyWithConfig(ctx, conn, cfg, []ddl.Signal{ddl.Traces}); err != nil {
 		t.Fatalf("Apply: %v", err)
@@ -185,90 +365,177 @@ func TestApply_TracesEventsLinksColumnTTL(t *testing.T) {
 			t.Fatalf("otel_traces CREATE missing materialized Nested subcolumn %q:\n%s", wantSubstr, createSQL)
 		}
 	}
-	if n := strings.Count(createSQL, "TTL toDateTime(Timestamp) + toIntervalSecond(5)"); n != 2 {
+	if n := eventsLinksColumnTTLClauses(ctx, t, conn, database); n != 2 {
 		t.Fatalf("otel_traces CREATE has %d column-TTL clauses reading toIntervalSecond(5), want 2 (Events.Attributes and Links.Attributes):\n%s", n, createSQL)
 	}
 
-	// One span old enough for its Events/Links Attributes to have
-	// expired, one span that can never cross the TTL boundary during this
-	// test (Timestamp far in the FUTURE) — same future-timestamp trick
-	// TestApply_LogsBodyColumnTTL uses to avoid a wall-clock race against
-	// MATERIALIZE TTL below.
-	insert := fmt.Sprintf(`
-		INSERT INTO %s.otel_traces
-		  (Timestamp, TraceId, SpanId, ServiceName, SpanName, Duration,
-		   `+"`Events.Timestamp`, `Events.Name`, `Events.Attributes`,"+`
-		   `+"`Links.TraceId`, `Links.SpanId`, `Links.TraceState`, `Links.Attributes`"+`)
-		VALUES
-		  (now() - INTERVAL 1 HOUR, 'trace-old', 'span-old', 'svc', 'op', 100,
-		   [now() - INTERVAL 1 HOUR], ['exception'], [map('msg', 'boom')],
-		   ['linked-trace-1'], ['linked-span-1'], ['state1'], [map('k', 'v')]),
-		  (now() + INTERVAL 1 HOUR, 'trace-new', 'span-new', 'svc', 'op', 200,
-		   [now() + INTERVAL 1 HOUR], ['exception'], [map('msg', 'boom2')],
-		   ['linked-trace-2'], ['linked-span-2'], ['state2'], [map('k2', 'v2')])
-	`, database)
-	if err := conn.Exec(ctx, insert); err != nil {
-		t.Fatalf("insert: %v", err)
-	}
-
+	// Spans of both kinds in one INSERT, so they share a part wherever they
+	// share a partition.
+	insertNestedTTLSpans(ctx, t, conn, database, nestedTTLOldSpans("INTERVAL 1 MINUTE")+","+nestedTTLNewSpans)
 	materializeTTL(ctx, t, conn, database, "otel_traces")
+	assertWideParts(ctx, t, conn, database)
 
-	rows, err := conn.Query(ctx, fmt.Sprintf(
-		"SELECT TraceId, toInt64(length(`Events.Attributes`)), toInt64(length(`Links.Attributes`)), toInt64(length(`Events.Name`)) FROM %s.otel_traces ORDER BY TraceId",
-		database,
-	))
-	if err != nil {
-		t.Fatalf("query Nested subcolumn lengths: %v", err)
+	// The expired spans' Attributes keep their length and hold empty maps;
+	// every other subcolumn of every span is untouched.
+	want := nestedTTLIntactRows()
+	a, c := want["trace-a-old"], want["trace-c-old"]
+	a.eventsAttrs, a.linksAttrs = "[{},{}]", "[{}]"
+	c.eventsAttrs, c.linksAttrs = "[{}]", "[{},{},{}]"
+	want["trace-a-old"], want["trace-c-old"] = a, c
+	assertNestedTTLRows(ctx, t, conn, database, "after MATERIALIZE TTL", want)
+}
+
+// startPreFixClickHouse starts a server without the Nested column TTL fix.
+// The 25.9 line never received the backport (chopt.NestedColumnTTLSafe), so
+// its floating tag stays a pre-fix server; the helper asserts the server it
+// got is one and returns its version() string.
+func startPreFixClickHouse(t *testing.T) (driver.Conn, string, string) {
+	t.Helper()
+	conn, database := startClickHouseImage(t, "clickhouse/clickhouse-server:25.9-alpine")
+	var raw string
+	if err := conn.QueryRow(context.Background(), "SELECT version()").Scan(&raw); err != nil {
+		t.Fatalf("read version: %v", err)
 	}
-	defer rows.Close()
-	type row struct {
-		traceID        string
-		eventsAttrsLen int64
-		linksAttrsLen  int64
-		eventsNameLen  int64
+	server, ok := chopt.ParseVersion(raw)
+	if !ok || chopt.NestedColumnTTLSafe(server) {
+		t.Fatalf("server %q is not a pre-fix build; this test needs one", raw)
 	}
-	var got []row
-	for rows.Next() {
-		var r row
-		if err := rows.Scan(&r.traceID, &r.eventsAttrsLen, &r.linksAttrsLen, &r.eventsNameLen); err != nil {
-			t.Fatalf("scan: %v", err)
+	return conn, database, raw
+}
+
+// TestApply_TracesEventsLinksColumnTTL_RefusedBeforeNestedTTLFix proves the
+// refusal: against a server without the Nested column TTL fix, Apply refuses
+// a non-zero TracesEventsLinks before it creates anything, naming the knob,
+// the defect, the builds that carry the fix and the server's own build, also
+// when a cluster is configured. A zero TracesEventsLinks, and a signal set
+// without Traces, apply on the same server as before.
+func TestApply_TracesEventsLinksColumnTTL_RefusedBeforeNestedTTLFix(t *testing.T) {
+	conn, database, raw := startPreFixClickHouse(t)
+	ctx := context.Background()
+
+	cfg := ddl.Config{
+		Database:  database,
+		ColumnTTL: ddl.ColumnTTL{TracesEventsLinks: time.Hour},
+	}
+	err := ddl.ApplyWithConfig(ctx, conn, cfg, []ddl.Signal{ddl.Traces})
+	if err == nil {
+		t.Fatalf("Apply with TracesEventsLinks on ClickHouse %s succeeded; want a refusal", raw)
+	}
+	for _, want := range []string{
+		"CERBERUS_SCHEMA_TRACES_EVENTS_LINKS_TTL",
+		chopt.NestedColumnTTLDefect,
+		chopt.NestedColumnTTLFixedVersions(),
+		raw,
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal %q does not name %q", err, want)
 		}
-		got = append(got, r)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("rows.Err: %v", err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("got %d rows, want 2: %+v", len(got), got)
+	if tables := listTables(ctx, t, conn, database); len(tables) != 0 {
+		t.Fatalf("refused Apply created tables %v; want none", tables)
 	}
 
-	for _, r := range got {
-		switch r.traceID {
-		case "trace-old":
-			if r.eventsAttrsLen != 0 {
-				t.Errorf("trace-old Events.Attributes length = %d, want 0 (the column TTL should have cleared it to an empty array)", r.eventsAttrsLen)
+	// With a cluster configured the gate reads every replica's version
+	// through clusterAllReplicas; the server's built-in `default` cluster is
+	// this one node, so it is refused the same way.
+	clustered := cfg
+	clustered.Cluster = "default"
+	if err := ddl.ApplyWithConfig(ctx, conn, clustered, []ddl.Signal{ddl.Traces}); err == nil ||
+		!strings.Contains(err.Error(), chopt.NestedColumnTTLDefect) {
+		t.Fatalf("Apply with Cluster=default on ClickHouse %s: err = %v; want the Nested column TTL refusal", raw, err)
+	}
+
+	// The gate is scoped to the traces signal: the same config applies the
+	// logs schema.
+	if err := ddl.ApplyWithConfig(ctx, conn, cfg, []ddl.Signal{ddl.Logs}); err != nil {
+		t.Fatalf("Apply logs with TracesEventsLinks set: %v", err)
+	}
+
+	// With the knob at its zero default the traces schema applies, with no
+	// column TTL on either Nested subcolumn.
+	cfg.ColumnTTL.TracesEventsLinks = 0
+	if err := ddl.ApplyWithConfig(ctx, conn, cfg, []ddl.Signal{ddl.Traces}); err != nil {
+		t.Fatalf("Apply traces with TracesEventsLinks = 0: %v", err)
+	}
+	if createSQL := createTableQuery(ctx, t, conn, database, "otel_traces"); strings.Contains(createSQL, "TTL toDateTime(Timestamp) + toInterval") {
+		t.Fatalf("otel_traces carries a TTL with TracesEventsLinks = 0:\n%s", createSQL)
+	}
+}
+
+// TestApply_RemovesEventsLinksColumnTTLBeforeNestedTTLFix proves the
+// protective removal on a server without the Nested column TTL fix. The
+// traces table of an existing deployment already carries the column TTL;
+// Apply removes it whatever TracesEventsLinks says — with the knob set it
+// removes it and still returns the refusal, with the knob at zero it removes
+// it and succeeds — and a later Apply finds nothing to remove. Spans that
+// that expire under the removed TTL after they are inserted, merged with live
+// spans into one Wide part and put through MATERIALIZE TTL, keep every Nested
+// subcolumn: on a pre-fix server the TTL left in place makes that mutation
+// rewrite the Nested blocks' shared sizes from the emptied Attributes,
+// wiping the expired spans' siblings and shifting elements into the live
+// spans.
+func TestApply_RemovesEventsLinksColumnTTLBeforeNestedTTLFix(t *testing.T) {
+	conn, database, raw := startPreFixClickHouse(t)
+	ctx := context.Background()
+
+	// The table carries a row TTL, as a deployment with retention does, so
+	// MATERIALIZE TTL below stays a valid statement once the column TTL is
+	// gone; it is far longer than any span's age here.
+	cfg := ddl.Config{
+		Database: database,
+		Settings: wideTracesSettings,
+		TTL:      ddl.TTL{Traces: 30 * 24 * time.Hour},
+	}
+	if err := ddl.ApplyWithConfig(ctx, conn, cfg, []ddl.Signal{ddl.Traces}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	// What an earlier cerberus applied with TracesEventsLinks = 5s.
+	addColumnTTL := func() {
+		t.Helper()
+		for _, col := range []string{"Events.Attributes", "Links.Attributes"} {
+			if err := conn.Exec(ctx, fmt.Sprintf(
+				"ALTER TABLE %s.otel_traces MODIFY COLUMN `%s` Array(Map(LowCardinality(String), String)) "+
+					"TTL toDateTime(Timestamp) + toIntervalSecond(5)",
+				database, col,
+			)); err != nil {
+				t.Fatalf("add the column TTL on %s: %v", col, err)
 			}
-			if r.linksAttrsLen != 0 {
-				t.Errorf("trace-old Links.Attributes length = %d, want 0 (the column TTL should have cleared it to an empty array)", r.linksAttrsLen)
-			}
-			// Events.Name carries no TTL (only Events.Attributes /
-			// Links.Attributes are TTL'd — see ColumnTTL's doc comment
-			// for why the other Nested subcolumns are left at full row
-			// retention) — it must survive untouched even on the
-			// expired row, proving the TTL is scoped to the exact
-			// subcolumn cerberus targets, not the whole Nested block.
-			if r.eventsNameLen != 1 {
-				t.Errorf("trace-old Events.Name length = %d, want 1 (untouched — no TTL on this subcolumn)", r.eventsNameLen)
-			}
-		case "trace-new":
-			if r.eventsAttrsLen == 0 {
-				t.Errorf("trace-new Events.Attributes length = 0, want > 0 (the column TTL should not have touched it)")
-			}
-			if r.linksAttrsLen == 0 {
-				t.Errorf("trace-new Links.Attributes length = 0, want > 0 (the column TTL should not have touched it)")
-			}
-		default:
-			t.Errorf("unexpected TraceId %q", r.traceID)
+		}
+		if n := eventsLinksColumnTTLClauses(ctx, t, conn, database); n != 2 {
+			t.Fatalf("otel_traces carries %d column TTL clauses after adding them, want 2", n)
 		}
 	}
+
+	addColumnTTL()
+	cfg.ColumnTTL.TracesEventsLinks = 5 * time.Second
+	err := ddl.ApplyWithConfig(ctx, conn, cfg, []ddl.Signal{ddl.Traces})
+	if err == nil || !strings.Contains(err.Error(), chopt.NestedColumnTTLDefect) {
+		t.Fatalf("Apply with TracesEventsLinks on ClickHouse %s: err = %v; want the Nested column TTL refusal", raw, err)
+	}
+	if n := eventsLinksColumnTTLClauses(ctx, t, conn, database); n != 0 {
+		t.Fatalf("refused Apply left %d column TTL clauses on otel_traces, want 0", n)
+	}
+
+	addColumnTTL()
+	cfg.ColumnTTL.TracesEventsLinks = 0
+	for range 2 {
+		if err := ddl.ApplyWithConfig(ctx, conn, cfg, []ddl.Signal{ddl.Traces}); err != nil {
+			t.Fatalf("Apply with TracesEventsLinks = 0: %v", err)
+		}
+		if n := eventsLinksColumnTTLClauses(ctx, t, conn, database); n != 0 {
+			t.Fatalf("Apply left %d column TTL clauses on otel_traces, want 0", n)
+		}
+	}
+
+	// The old spans are inserted live and expire under the removed 5-second
+	// TTL a few seconds later, before the merge and the mutation.
+	insertNestedTTLSpans(ctx, t, conn, database, nestedTTLOldSpans("INTERVAL 2 SECOND"))
+	insertNestedTTLSpans(ctx, t, conn, database, nestedTTLNewSpans)
+	waitPastColumnTTL(ctx, t, conn, database)
+	if err := conn.Exec(ctx, fmt.Sprintf("OPTIMIZE TABLE %s.otel_traces FINAL", database)); err != nil {
+		t.Fatalf("OPTIMIZE TABLE otel_traces FINAL: %v", err)
+	}
+	materializeTTL(ctx, t, conn, database, "otel_traces")
+	assertWideParts(ctx, t, conn, database)
+	assertNestedTTLRows(ctx, t, conn, database, "after a merge and MATERIALIZE TTL", nestedTTLIntactRows())
 }

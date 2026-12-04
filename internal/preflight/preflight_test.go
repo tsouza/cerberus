@@ -15,6 +15,7 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2"
 
 	"github.com/tsouza/cerberus/internal/chclient"
+	"github.com/tsouza/cerberus/internal/chopt"
 	"github.com/tsouza/cerberus/internal/chsql"
 	"github.com/tsouza/cerberus/internal/schema"
 )
@@ -1545,5 +1546,37 @@ func TestStaleMarkerFlagsEstablishable(t *testing.T) {
 	}
 	if _, err := StaleMarkerFlagsEstablishable(context.Background(), &stubQuerier{ColumnsErr: errors.New("boom")}, "otel", m); err == nil {
 		t.Error("an introspection error must propagate")
+	}
+}
+
+// TestRunNestedColumnTTLVersionGate pins the boot gate for the traces
+// Events/Links column TTL: with the TTL requested, a server without the
+// Nested column TTL fix is fatal and the message names the knob, the defect
+// and the fixed builds; a fixed server passes, and a pre-fix server passes
+// when the TTL is not requested.
+func TestRunNestedColumnTTLVersionGate(t *testing.T) {
+	t.Parallel()
+	const preFix, fixed = "26.8.40.7", "26.8.55.16"
+	req := defaultReq()
+	req.NestedColumnTTL = true
+
+	err := Run(context.Background(), &stubQuerier{Version: preFix, Columns: healthyColumns()}, req).Fatal
+	if err == nil {
+		t.Fatalf("NestedColumnTTL on ClickHouse %s passed; want a fatal finding", preFix)
+	}
+	for _, want := range []string{
+		"CERBERUS_SCHEMA_TRACES_EVENTS_LINKS_TTL", preFix,
+		chopt.NestedColumnTTLDefect, chopt.NestedColumnTTLFixedVersions(),
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("fatal finding does not name %q: %v", want, err)
+		}
+	}
+
+	if err := Run(context.Background(), &stubQuerier{Version: fixed, Columns: healthyColumns()}, req).Fatal; err != nil {
+		t.Errorf("NestedColumnTTL on ClickHouse %s: %v; want a pass", fixed, err)
+	}
+	if err := Run(context.Background(), &stubQuerier{Version: preFix, Columns: healthyColumns()}, defaultReq()).Fatal; err != nil {
+		t.Errorf("ClickHouse %s without NestedColumnTTL: %v; want a pass", preFix, err)
 	}
 }

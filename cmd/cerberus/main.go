@@ -2151,6 +2151,7 @@ func preflightRequirementsFromConfig(cfg config.Config) preflight.Requirements {
 		Traces:            cfg.Traces,
 		StoragePolicy:     cfg.SchemaProvisioning.StoragePolicy,
 		TierVolume:        cfg.SchemaProvisioning.TierVolume,
+		NestedColumnTTL:   cfg.AutoCreateSchema && cfg.SchemaProvisioning.TracesEventsLinksTTL > 0,
 		Signals: preflight.Signals{
 			Metrics: cfg.HeadEnabled(config.HeadProm),
 			Logs:    cfg.HeadEnabled(config.HeadLoki),

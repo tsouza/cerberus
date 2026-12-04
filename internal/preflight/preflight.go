@@ -219,6 +219,14 @@ type Requirements struct {
 	// zero value already produces — this field only ever narrows what an
 	// operator explicitly narrowed via CERBERUS_ENABLED_HEADS.
 	Signals Signals
+
+	// NestedColumnTTL reports that the schema auto-create installs the
+	// traces Events/Links column TTL (a non-zero
+	// CERBERUS_SCHEMA_TRACES_EVENTS_LINKS_TTL with
+	// CERBERUS_AUTO_CREATE_SCHEMA). The version gate then fails on a server
+	// without the Nested column TTL fix (chopt.NestedColumnTTLSafe), where
+	// the schema apply refuses the TTL.
+	NestedColumnTTL bool
 }
 
 // Signals is the per-telemetry-type on/off switch requiredTables consults.
@@ -717,6 +725,12 @@ func checkVersion(ctx context.Context, q Querier, req Requirements) (problems, w
 	}
 	if !got.AtLeast(min) {
 		return []string{fmt.Sprintf("clickhouse version %s is below the required minimum %s (%s)", raw, min, rateNote)}, nil, nil, nil
+	}
+	if req.NestedColumnTTL && !chopt.NestedColumnTTLSafe(got) {
+		return []string{fmt.Sprintf(
+			"CERBERUS_SCHEMA_TRACES_EVENTS_LINKS_TTL is set, but %s; upgrade ClickHouse or set it to 0",
+			chopt.NestedColumnTTLUnsafeReason(raw),
+		)}, nil, nil, nil
 	}
 	if note := defectNote(raw, got); note != "" {
 		return nil, []string{note}, nil, nil

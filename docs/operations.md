@@ -2488,10 +2488,44 @@ clause actually differs, so re-applying it on every boot never re-triggers a
 conversion once converged.
 
 A `MODIFY COLUMN ... TTL` on `Body` leaves `idx_lower_body` (and
-`idx_body_text`) completely unchanged, and a Nested subcolumn TTL clears the
-expired row's array to `[]` while its sibling subcolumns keep the row's own
-full retention. See [`operations.background.md`](operations.background.md) for
-the verification behind both.
+`idx_body_text`) completely unchanged. A Nested subcolumn TTL turns an expired
+span's `Events.Attributes` / `Links.Attributes` into arrays of empty maps of
+the same length (`[{}, {}]`), while the sibling subcolumns (`Events.Name`,
+`Events.Timestamp`, `Links.TraceId`, `Links.SpanId`, `Links.TraceState`) keep
+the row's own full retention. See
+[`operations.background.md`](operations.background.md) for the verification
+behind both.
+
+`CERBERUS_SCHEMA_TRACES_EVENTS_LINKS_TTL` requires every ClickHouse server the
+schema lands on to carry the Nested column TTL fix (ClickHouse#129438):
+26.3.72.6+, 26.8.48.11+, 26.9.40.9+, 26.10.12.13+, 26.11.2.4+, or any 26.12+
+build. On an older server the column TTL empties the Nested block's shared
+array sizes in a Wide part whenever it fires — when it is materialized
+(`ALTER TABLE ... MATERIALIZE TTL`, including the one the TTL ALTER itself
+schedules under `materialize_ttl_after_modify`), on a background merge once
+spans have expired, and on the insert of a span that is already expired on
+arrival — wiping the expired spans' other `Events.*` / `Links.*` subcolumns
+and shifting their elements into live spans.
+Against such a server, with `CERBERUS_AUTO_CREATE_SCHEMA`:
+
+- the schema apply removes any column TTL the traces table carries on
+  `Events.Attributes` / `Links.Attributes`, whatever the knob says, and logs a
+  warning naming each column it removed;
+- a non-zero value then fails startup in the requirements check, and the schema
+  apply refuses it (with `CERBERUS_REQUIREMENTS_CHECK=false`, cerberus stays not
+  ready and logs the refusal on every apply retry). Upgrade ClickHouse, or set
+  the TTL to `0`.
+
+Spans the TTL already damaged cannot be recovered. Without
+`CERBERUS_AUTO_CREATE_SCHEMA`, remove the TTL by hand on a pre-fix server:
+
+```sql
+ALTER TABLE <db>.otel_traces MODIFY COLUMN `Events.Attributes` REMOVE TTL;
+ALTER TABLE <db>.otel_traces MODIFY COLUMN `Links.Attributes`  REMOVE TTL;
+```
+
+The operator advisory, tsouza/cerberus#4550, carries the query that checks a
+traces table for the TTL.
 
 `ttl_only_drop_parts=1` (set on every auto-created table) governs only the
 table's own row-level DELETE TTL — whether ClickHouse may drop a whole part

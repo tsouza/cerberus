@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/tsouza/cerberus/internal/chclient"
+	"github.com/tsouza/cerberus/internal/chopt"
 )
 
 const envDocGroupOTLP = "Self-telemetry (OTLP export)"
@@ -370,7 +371,7 @@ var envDocs = []EnvDoc{
 	{envSchemaTTLLogs, docTypeDuration, groupSchemaProvisioning, "Retention for the logs table; `0` inherits `CERBERUS_SCHEMA_TTL`."},
 	{envSchemaTTLTraces, docTypeDuration, groupSchemaProvisioning, "Retention for the spans + `trace_id_ts` tables; `0` inherits `CERBERUS_SCHEMA_TTL`."},
 	{envSchemaLogsBodyTTL, docTypeDuration, groupSchemaProvisioning, "Operator-opt-in COLUMN-level TTL on the logs table's `Body` column alone; `0` (the default) applies no column TTL. Must be strictly shorter than the effective logs row TTL (`CERBERUS_SCHEMA_TTL_LOGS`, or `CERBERUS_SCHEMA_TTL`). The row (severity, attributes, materialized k8s columns, trace correlation) keeps the full row TTL while `Body` empties earlier; `/query` and `/query_range` stamp `X-Cerberus-Body-TTL-Window` when a request's window crosses this boundary, since LogQL line filters / `line_format` read empty `Body` past it."},
-	{envSchemaTracesEvLinksTTL, docTypeDuration, groupSchemaProvisioning, "Operator-opt-in COLUMN-level TTL on the traces spans table's `Events.Attributes` AND `Links.Attributes` Nested subcolumns (the traces sibling of `CERBERUS_SCHEMA_LOGS_BODY_TTL`); `0` (the default) applies no column TTL. Must be strictly shorter than the effective traces row TTL (`CERBERUS_SCHEMA_TTL_TRACES`, or `CERBERUS_SCHEMA_TTL`)."},
+	{envSchemaTracesEvLinksTTL, docTypeDuration, groupSchemaProvisioning, "Operator-opt-in COLUMN-level TTL on the traces spans table's `Events.Attributes` AND `Links.Attributes` Nested subcolumns (the traces sibling of `CERBERUS_SCHEMA_LOGS_BODY_TTL`); `0` (the default) applies no column TTL. Must be strictly shorter than the effective traces row TTL (`CERBERUS_SCHEMA_TTL_TRACES`, or `CERBERUS_SCHEMA_TTL`). A non-zero value requires every ClickHouse server to carry the Nested column TTL fix (" + chopt.NestedColumnTTLDefect + "): " + chopt.NestedColumnTTLFixedVersions() + ". On an older server, where the TTL wipes or shifts the spans' other `Events.*` / `Links.*` subcolumns, startup refuses a non-zero value, and the schema apply removes the column TTL from an existing traces table whatever this value is (data already damaged cannot be recovered; advisory #4550)."},
 	{envSchemaDBReplicated, "bool", groupSchemaProvisioning, "Create the database with `ENGINE = Replicated(...)` so table DDL auto-replicates across the replicas that attached it (set `CERBERUS_SCHEMA_CLUSTER` so every host does). Emits a bare `ReplicatedMergeTree` table engine to replicate the data."},
 	{envSchemaDBReplPath, "string", groupSchemaProvisioning, "ZooKeeper/Keeper path the Replicated engine coordinates on (e.g. `/clickhouse/databases/otel`). **Required** when `CERBERUS_SCHEMA_DATABASE_REPLICATED=true`."},
 	{envSchemaDBReplShard, "string", groupSchemaProvisioning, "Shard name for the Replicated engine - defaults to the ClickHouse server `{shard}` macro."},
