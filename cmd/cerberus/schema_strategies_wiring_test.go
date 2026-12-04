@@ -56,7 +56,7 @@ func TestRunRequirementsCheck_DisabledRendersConfiguredPrecision(t *testing.T) {
 	for _, precision := range []schema.MetricsTimestampPrecision{schema.MetricsTimestampNanos, schema.MetricsTimestampSeconds} {
 		var cfg config.Config
 		cfg.SchemaProvisioning.MetricsTimestampPrecision = precision
-		_, probes, err := runRequirementsCheck(context.Background(), quietLogger(), nil, cfg, chopt.Fleet{})
+		_, probes, err := runRequirementsCheck(context.Background(), quietLogger(), nil, cfg, nil)
 		if err != nil {
 			t.Fatalf("disabled check: %v", err)
 		}
@@ -181,7 +181,7 @@ func TestRunRequirementsCheck_NotReadyRendersConfiguredPrecision(t *testing.T) {
 	cfg.SchemaProvisioning.MetricsTimestampPrecision = schema.MetricsTimestampSeconds
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	present, probes, err := runRequirementsCheck(ctx, quietLogger(), lazyClient(t), cfg, chopt.Fleet{})
+	present, probes, err := runRequirementsCheck(ctx, quietLogger(), lazyClient(t), cfg, nil)
 	if err != nil {
 		t.Fatalf("runRequirementsCheck: %v", err)
 	}

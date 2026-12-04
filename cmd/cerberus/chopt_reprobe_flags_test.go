@@ -128,33 +128,6 @@ func TestCHOptResolutionFleet(t *testing.T) {
 	}
 }
 
-// TestFleetProbeCluster pins which replicas the fleet probe enumerates:
-// CERBERUS_SCHEMA_CLUSTER when set, else a Replicated database's own hosts
-// (ClickHouse exposes the database as a cluster of them), else none.
-func TestFleetProbeCluster(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name       string
-		cluster    string
-		replicated bool
-		want       string
-	}{
-		{"cluster", "c1", false, "c1"},
-		{"cluster with a Replicated database", "c1", true, "c1"},
-		{"Replicated database alone", "", true, "otel"},
-		{"single node", "", false, ""},
-	}
-	for _, tc := range cases {
-		var cfg config.Config
-		cfg.ClickHouse.Database = "otel"
-		cfg.SchemaProvisioning.Cluster = tc.cluster
-		cfg.SchemaProvisioning.DatabaseReplicated = tc.replicated
-		if got := fleetProbeCluster(cfg); got != tc.want {
-			t.Errorf("%s: fleetProbeCluster = %q; want %q", tc.name, got, tc.want)
-		}
-	}
-}
-
 // TestBoot_ResolutionCarriesTheFleet pins that the boot resolution carries
 // the probed fleet's builds and completeness, the reading the schema apply
 // and the boot requirements check judge the traces Events/Links column TTL

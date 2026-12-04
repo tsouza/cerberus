@@ -370,7 +370,7 @@ func addEventsLinksColumnTTL(ctx context.Context, t *testing.T, conn driver.Conn
 // serverFleet reads the connected server's build and returns it as a fully
 // read one-server fleet, the reading cerberus's fleet probe gives a
 // single-node deployment, for ddl.Config.Fleet.
-func serverFleet(ctx context.Context, t *testing.T, conn driver.Conn) (chopt.Version, func() chopt.Fleet) {
+func serverFleet(ctx context.Context, t *testing.T, conn driver.Conn) (chopt.Version, func(context.Context) chopt.Fleet) {
 	t.Helper()
 	var raw string
 	if err := conn.QueryRow(ctx, "SELECT version()").Scan(&raw); err != nil {
@@ -380,7 +380,7 @@ func serverFleet(ctx context.Context, t *testing.T, conn driver.Conn) (chopt.Ver
 	if !ok {
 		t.Fatalf("unparseable server version %q", raw)
 	}
-	return server, func() chopt.Fleet {
+	return server, func(context.Context) chopt.Fleet {
 		return chopt.Fleet{Versions: []chopt.Version{server}, Complete: true}
 	}
 }
@@ -446,7 +446,7 @@ const preFixImage = "clickhouse/clickhouse-server:26.8.47.5-alpine"
 // startPreFixClickHouse starts preFixImage, with any further container
 // options, asserts the server it got lacks the Nested column TTL fix, and
 // returns its build as the fleet the deployment's probe would read.
-func startPreFixClickHouse(t *testing.T, opts ...testcontainers.ContainerCustomizer) (driver.Conn, string, string, func() chopt.Fleet) {
+func startPreFixClickHouse(t *testing.T, opts ...testcontainers.ContainerCustomizer) (driver.Conn, string, string, func(context.Context) chopt.Fleet) {
 	t.Helper()
 	conn, database := startClickHouseImage(t, preFixImage, opts...)
 	server, fleet := serverFleet(context.Background(), t, conn)
@@ -493,7 +493,7 @@ func TestApply_TracesEventsLinksColumnTTL_RefusedBeforeNestedTTLFix(t *testing.T
 	// A fleet the probe did not read in full is refused as well, even when
 	// every build it did read carries the fix.
 	unread := cfg
-	unread.Fleet = func() chopt.Fleet {
+	unread.Fleet = func(context.Context) chopt.Fleet {
 		return chopt.Fleet{Versions: []chopt.Version{{Major: 26, Minor: 12}}, Complete: false}
 	}
 	if err := ddl.ApplyWithConfig(ctx, conn, unread, []ddl.Signal{ddl.Traces}); err == nil ||

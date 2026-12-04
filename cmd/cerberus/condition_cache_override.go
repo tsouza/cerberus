@@ -87,9 +87,8 @@ func rememberingFleetProber(probe fleetPassProber) fleetProber {
 
 // liveFleetProber probes the deployment's real fleet over short-lived
 // bootstrap connections: every configured ClickHouse address and — when
-// CERBERUS_SCHEMA_CLUSTER names a cluster, or a Replicated database stands
-// in for one — every replica of that cluster (chclient.ProbeFleet;
-// fleetProbeCluster), running the capability canaries (fleetCanaries) on
+// CERBERUS_SCHEMA_CLUSTER names a cluster — every replica of that cluster
+// (chclient.ProbeFleet), running the capability canaries (fleetCanaries) on
 // every server it reads through an address. A node behind a load balancer
 // that neither list names is read only when a probe lands on it, and the
 // memory holds it, with its canary verdicts, between those passes
@@ -104,23 +103,8 @@ func rememberingFleetProber(probe fleetPassProber) fleetProber {
 func liveFleetProber(cfg config.Config) fleetProber {
 	canaries := fleetCanaries(cfg.CHOptimizations, cfg.CHQueryWorkload)
 	return rememberingFleetProber(func(ctx context.Context, order chclient.CanaryOrder) chclient.FleetPass {
-		return chclient.ProbeFleet(ctx, bootstrapClickHouseConfig(cfg.ClickHouse, versionProbePool), fleetProbeCluster(cfg), order, canaries...)
+		return chclient.ProbeFleet(ctx, bootstrapClickHouseConfig(cfg.ClickHouse, versionProbePool), cfg.SchemaProvisioning.Cluster, order, canaries...)
 	})
-}
-
-// fleetProbeCluster is the cluster whose replicas the fleet probe enumerates:
-// CERBERUS_SCHEMA_CLUSTER, or — for a Replicated database created without
-// one — the database itself, which ClickHouse exposes as a cluster of the
-// hosts that attached it. Those hosts run the database's DDL, so the fleet
-// that judges a build-dependent schema decision has to hold them.
-func fleetProbeCluster(cfg config.Config) string {
-	if cfg.SchemaProvisioning.Cluster != "" {
-		return cfg.SchemaProvisioning.Cluster
-	}
-	if cfg.SchemaProvisioning.DatabaseReplicated {
-		return cfg.ClickHouse.Database
-	}
-	return ""
 }
 
 // logVendorBuild warns when the server reports a non-upstream version string:

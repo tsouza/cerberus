@@ -760,8 +760,8 @@ func checkNestedColumnTTL(req Requirements) (problems, warnings []string) {
 	}
 	if !req.Fleet.Complete || len(req.Fleet.Versions) == 0 {
 		return nil, []string{fmt.Sprintf(
-			"CERBERUS_SCHEMA_TRACES_EVENTS_LINKS_TTL is set, but the fleet probe has not read the build of every "+
-				"ClickHouse server, and each one needs the Nested column TTL fix (%s; fixed in %s); the schema apply "+
+			"CERBERUS_SCHEMA_TRACES_EVENTS_LINKS_TTL is set, but the build of every ClickHouse server has not "+
+				"been read, and each one needs the Nested column TTL fix (%s; fixed in %s); the schema apply "+
 				"refuses the traces schema until a probe reads them all",
 			chopt.NestedColumnTTLDefect, chopt.NestedColumnTTLFixedVersions(),
 		)}

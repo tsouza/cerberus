@@ -382,10 +382,11 @@ type Config struct {
 	DataShardingKey chsql.Frag
 
 	// Fleet reports the builds of the ClickHouse servers this schema's DDL
-	// lands on, as the deployment's fleet probe last read them. The traces
-	// Events/Links column TTL guard judges it on every apply
+	// lands on. The traces Events/Links column TTL guard calls it only when
+	// it has a verdict to reach — TracesEventsLinks is set or the table
+	// carries the TTL — so a reading that costs a query costs it only then
 	// (guardNestedColumnTTL). nil reads as a fleet whose builds are unknown.
-	Fleet func() chopt.Fleet
+	Fleet func(context.Context) chopt.Fleet
 }
 
 // DatabaseEngine selects the ClickHouse database engine for the
@@ -3056,7 +3057,7 @@ func guardNestedColumnTTL(ctx context.Context, conn driver.Conn, cfg Config) err
 	if len(ttlColumns) == 0 && cfg.ColumnTTL.TracesEventsLinks <= 0 {
 		return nil
 	}
-	reason, safe := nestedColumnTTLFleetVerdict(cfg.Fleet)
+	reason, safe := nestedColumnTTLFleetVerdict(ctx, cfg.Fleet)
 	if safe {
 		return nil
 	}
@@ -3085,20 +3086,20 @@ func guardNestedColumnTTL(ctx context.Context, conn driver.Conn, cfg Config) err
 }
 
 // nestedColumnTTLFleetUnknown is guardNestedColumnTTL's reason when the
-// fleet's builds are not all known: no fleet was given, the probe reached
-// no server, or it did not reach every server it knows of.
+// fleet's builds are not all known: no fleet was given, or the reading
+// behind it did not reach every server.
 const nestedColumnTTLFleetUnknown = "the build of every ClickHouse server the traces DDL lands on is not known " +
-	"(the fleet probe has not reached them all), and each one needs the Nested column TTL fix (" +
-	chopt.NestedColumnTTLDefect + ")"
+	"(the fleet probe has not reached them all, or a Replicated database's replicas could not be read), " +
+	"and each one needs the Nested column TTL fix (" + chopt.NestedColumnTTLDefect + ")"
 
 // nestedColumnTTLFleetVerdict judges fleet for the traces Events/Links column
 // TTL: safe when every build is known and carries the fix, otherwise the
 // reason it is not. A build without the fix decides on its own, even in a
 // fleet the probe did not read in full.
-func nestedColumnTTLFleetVerdict(fleet func() chopt.Fleet) (reason string, safe bool) {
+func nestedColumnTTLFleetVerdict(ctx context.Context, fleet func(context.Context) chopt.Fleet) (reason string, safe bool) {
 	var f chopt.Fleet
 	if fleet != nil {
-		f = fleet()
+		f = fleet(ctx)
 	}
 	if unsafe, ok := chopt.NestedColumnTTLUnsafeBuild(f.Versions); ok {
 		return chopt.NestedColumnTTLUnsafeReason(unsafe), false

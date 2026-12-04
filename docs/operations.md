@@ -2511,10 +2511,24 @@ can become **unreadable**: every query that reads `Events.Attributes` or
 array values"), and a later mutation on it aborts with the same error.
 
 Cerberus judges the build of every server its ClickHouse fleet probe reaches:
-each `CERBERUS_CH_ADDRS` entry and every replica of `CERBERUS_SCHEMA_CLUSTER`,
-or of a Replicated database (`CERBERUS_SCHEMA_DATABASE_REPLICATED`) when no
-cluster is set. With `CERBERUS_AUTO_CREATE_SCHEMA`, when any of them lacks the
-fix, or the probe has not read every one of them yet:
+each `CERBERUS_CH_ADDRS` entry and every replica of `CERBERUS_SCHEMA_CLUSTER`.
+For a Replicated database (`CERBERUS_SCHEMA_DATABASE_REPLICATED`) with no
+cluster set, this check alone also reads the database's own replicas, through
+`clusterAllReplicas('<db>', system.one)`. That read needs the `REMOTE` grant:
+
+```sql
+GRANT REMOTE ON *.* TO <cerberus user>;
+```
+
+ClickHouse 26.x also accepts `GRANT READ ON REMOTE TO <cerberus user>`.
+Without the grant the read fails with `ACCESS_DENIED` (code 497), the
+replicas' builds count as not read, and cerberus logs a warning naming the
+grant. The check runs only when the knob is non-zero or the traces table
+carries the column TTL; with the knob at `0` and no TTL on the table it reads
+nothing and has no effect on readiness.
+
+With `CERBERUS_AUTO_CREATE_SCHEMA`, when any of those servers lacks the fix,
+or their builds have not all been read:
 
 - the schema apply removes any column TTL on `Events.Attributes` /
   `Links.Attributes`, whatever the knob says, and logs a warning naming each
@@ -2528,6 +2542,13 @@ fix, or the probe has not read every one of them yet:
   in the requirements check; when the probe has not read every server yet, the
   check warns and a later apply proceeds once a re-probe reads them all.
   Upgrade ClickHouse, or set the TTL to `0`.
+
+A pass that misses a server on a fleet that does carry the fix still
+removes the TTL. The next apply on a fully read fleet puts it back, and
+putting a column TTL back schedules a `MATERIALIZE TTL` mutation over the
+whole traces table (`materialize_ttl_after_modify`, on by default). That
+mutation rewrites `Events.Attributes` / `Links.Attributes` in every part. An
+apply whose TTL is already in place schedules no mutation.
 
 Removing the TTL stops further damage. It does not recover the spans the TTL
 already emptied, and it does not repair an unreadable part. Without

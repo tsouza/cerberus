@@ -585,7 +585,8 @@ func run() error {
 
 	// schemaReady reports whether the auto-create-schema startup hook
 	// has finished at least once; /readyz consults it on every probe.
-	schemaReady, err := startSchemaApply(ctx, logger, client, cfg, chOpts)
+	nestedTTLFleet := nestedColumnTTLFleet(logger, cfg, chOpts.fleet, liveReplicaBuilds(cfg.ClickHouse))
+	schemaReady, err := startSchemaApply(ctx, logger, client, cfg, nestedTTLFleet)
 	if err != nil {
 		return err
 	}
@@ -603,7 +604,7 @@ func run() error {
 	// returned schemaPresent func reports NOT READY on /readyz and a
 	// background re-probe flips it ready once an external writer creates the
 	// schema, with no restart. CERBERUS_REQUIREMENTS_CHECK=false skips it.
-	schemaPresent, probes, err := runRequirementsCheck(ctx, logger, client, cfg, chOpts.fleet())
+	schemaPresent, probes, err := runRequirementsCheck(ctx, logger, client, cfg, nestedTTLFleet)
 	if err != nil {
 		return err
 	}
@@ -2096,23 +2097,34 @@ func setupSchema(
 	return ready.Load
 }
 
-// startSchemaApply derives the schema DDL config from cfg and starts the
-// auto-create hook (setupSchema). The apply judges the traces Events/Links
-// column TTL against the fleet in force at each attempt (chOptLive.fleet),
-// so a background retry sees what the latest re-probe read.
+// startSchemaApply starts the auto-create hook (setupSchema) over
+// schemaApplyConfig.
 func startSchemaApply(
 	ctx context.Context,
 	logger *slog.Logger,
 	client *chclient.Client,
 	cfg config.Config,
-	live *chOptLive,
+	fleet func(context.Context) chopt.Fleet,
 ) (health.SchemaReadyFunc, error) {
-	applyCfg, err := schemaboot.DDLConfig(cfg)
+	applyCfg, err := schemaApplyConfig(cfg, fleet)
 	if err != nil {
 		return nil, err
 	}
-	applyCfg.Fleet = live.fleet
 	return setupSchema(ctx, logger, client, cfg.ClickHouse, applyCfg, cfg.Schema, cfg.AutoCreateSchema, cfg.AutoCreateDatabase), nil
+}
+
+// schemaApplyConfig is the schema DDL config the auto-create hook applies:
+// schemaboot.DDLConfig, with fleet (nestedColumnTTLFleet) as the fleet the
+// traces Events/Links column TTL is judged against. fleet reads the fleet in
+// force at each attempt, so a background retry sees what the latest
+// re-probe read.
+func schemaApplyConfig(cfg config.Config, fleet func(context.Context) chopt.Fleet) (ddl.Config, error) {
+	applyCfg, err := schemaboot.DDLConfig(cfg)
+	if err != nil {
+		return ddl.Config{}, err
+	}
+	applyCfg.Fleet = fleet
+	return applyCfg, nil
 }
 
 // bootstrapDatabase is ClickHouse's always-present database. The auto-create
@@ -2141,6 +2153,7 @@ func bootstrapClickHouseConfig(chCfg chclient.Config, pool string) chclient.Conf
 const (
 	versionProbePool = "version-probe"
 	schemaApplyPool  = "schema-apply"
+	replicaProbePool = "replica-probe"
 )
 
 // runRequirementsCheck runs the boot-time requirements check (gated ON by
@@ -2195,6 +2208,18 @@ func preflightRequirementsFromConfig(cfg config.Config) preflight.Requirements {
 	}
 }
 
+// preflightRequirements is preflightRequirementsFromConfig with the fleet
+// the traces Events/Links column TTL check judges. fleet is read only when
+// that check runs — the auto-create installs the TTL — so a deployment that
+// leaves the knob at zero never pays for the reading.
+func preflightRequirements(ctx context.Context, cfg config.Config, fleet func(context.Context) chopt.Fleet) preflight.Requirements {
+	req := preflightRequirementsFromConfig(cfg)
+	if req.NestedColumnTTL {
+		req.Fleet = fleet(ctx)
+	}
+	return req
+}
+
 // preflightProbes carries runRequirementsCheck's findings back to the caller.
 type preflightProbes struct {
 	// Result is the boot probe, kept so the caller can resolve the metrics
@@ -2233,15 +2258,14 @@ func runRequirementsCheck(
 	logger *slog.Logger,
 	client *chclient.Client,
 	cfg config.Config,
-	fleet chopt.Fleet,
+	fleet func(context.Context) chopt.Fleet,
 ) (health.SchemaPresentFunc, preflightProbes, error) {
 	if !cfg.RequirementsCheck {
 		logger.Info("requirements check disabled (CERBERUS_REQUIREMENTS_CHECK=false)",
 			"metrics_timestamp", cfg.SchemaProvisioning.MetricsTimestampPrecision.String())
 		return nil, preflightProbes{Strategies: chsql.NewSchemaStrategiesCell(configuredStrategies(cfg))}, nil
 	}
-	req := preflightRequirementsFromConfig(cfg)
-	req.Fleet = fleet
+	req := preflightRequirements(ctx, cfg, fleet)
 	res := preflight.RunIfEnabled(ctx, cfg.RequirementsCheck, client, req)
 	// Logged BEFORE the fatal check: a warning describes the server cerberus is
 	// pointed at, and an operator debugging a failed boot needs it just as much

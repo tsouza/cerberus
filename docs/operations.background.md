@@ -936,17 +936,45 @@ resolved against a real ClickHouse 25.9 server before implementation:**
   builds during a rolling upgrade, and the fix is not monotone in the version
   (26.3.72.6 carries it, 26.4–26.7 never do), so every build is judged rather
   than the lowest. The boot requirements check, the schema apply and query
-  feature resolution all read the one fleet probe — every configured address,
-  every replica of the configured cluster, and a Replicated database's own
-  hosts when no cluster is set, since those hosts run the database's DDL. A
-  check that read only the connected server could pass at boot while the apply
-  refused against another replica, leaving cerberus not ready with nothing
-  said at startup. A fleet the probe has not read in full counts as unknown:
+  feature resolution all read the one fleet probe — every configured address
+  and every replica of the configured cluster. A check that read only the
+  connected server could pass at boot while the apply refused against another
+  replica, leaving cerberus not ready with nothing said at startup.
+
+  A Replicated database with no cluster set runs its DDL on hosts the fleet
+  probe does not enumerate, so the verdict alone reads them too, through
+  `clusterAllReplicas` on the database's name, and only when the knob is set
+  or the table carries the TTL. Widening the fleet probe itself to that read
+  was rejected. It is the Helm chart's own HA shape, where most deployments
+  never set the knob, and the read fails there in ordinary conditions: without
+  the `REMOTE` grant (code 497), before the database exists or when it is not
+  Replicated (`CLUSTER_DOESNT_EXIST`), and whenever one replica is down. Each
+  failure makes the probe pass incomplete, which turns every shape-defect gate
+  on, forces the condition cache off and drops the re-probe to its floor
+  interval. That would change query plans and performance for users who never
+  touched the knob. A failed read inside the verdict costs only users who set
+  the knob or carry the TTL, and it lands on the side the verdict already
+  takes for an unread fleet. A fleet the probe has not read in full counts as unknown:
   the apply removes the TTL and refuses a non-zero knob, because removal is
   the data-safe direction and the traces DDL puts a configured TTL back once a
   probe reads every server and all carry the fix. The boot check only warns
   on an unread fleet, because that state clears on a later probe; it fails on
   a build without the fix, which does not.
+
+  Removing the TTL on a fleet the probe did not read in full has a cost when
+  the fleet turns out to carry the fix: the next apply puts the TTL back, and
+  re-adding a column TTL schedules a `MATERIALIZE TTL` mutation over the
+  whole table under `materialize_ttl_after_modify`. This is a cost of the
+  removal path only. On 26.8.47.5 a `MODIFY COLUMN ... TTL` that restates the
+  TTL a column already carries schedules no mutation, and neither does
+  `REMOVE TTL`, so an ordinary apply has never paid it; only the add after a
+  removal scheduled one (`system.mutations`, one `MATERIALIZE TTL` entry).
+  The cost is documented rather than avoided. Skipping the materialization
+  only for a re-add needs the apply to tell a re-add from a first enable, and
+  nothing in the table's definition records that a guard removed the TTL.
+  Stamping `materialize_ttl_after_modify = 0` on every TTL ALTER would change
+  first-enable semantics: existing parts would keep their payload until a
+  merge happened to rewrite them.
 
   The ranges reuse the `BuildRange` table and the vendor-build wording a
   `Feature`'s `UnsafeBuilds` use, so a vendor build is judged by its release

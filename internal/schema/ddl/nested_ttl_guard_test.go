@@ -90,7 +90,7 @@ func (r *stringRows) Err() error   { return nil }
 func (r *stringRows) Close() error { return nil }
 
 // fleetOf is a Config.Fleet reporting builds, read in full when complete.
-func fleetOf(t *testing.T, complete bool, builds ...string) func() chopt.Fleet {
+func fleetOf(t *testing.T, complete bool, builds ...string) func(context.Context) chopt.Fleet {
 	t.Helper()
 	versions := make([]chopt.Version, 0, len(builds))
 	for _, b := range builds {
@@ -100,7 +100,7 @@ func fleetOf(t *testing.T, complete bool, builds ...string) func() chopt.Fleet {
 		}
 		versions = append(versions, v)
 	}
-	return func() chopt.Fleet { return chopt.Fleet{Versions: versions, Complete: complete} }
+	return func(context.Context) chopt.Fleet { return chopt.Fleet{Versions: versions, Complete: complete} }
 }
 
 func removeTTLStatements(execs []string) []string {
@@ -122,7 +122,7 @@ func TestGuardNestedColumnTTL_JudgesEveryBuildOfTheFleet(t *testing.T) {
 	const knob = 5 * time.Second
 	cases := []struct {
 		name       string
-		fleet      func() chopt.Fleet
+		fleet      func(context.Context) chopt.Fleet
 		wantSafe   bool
 		wantReason string
 	}{
@@ -181,7 +181,7 @@ func TestGuardNestedColumnTTL_JudgesEveryBuildOfTheFleet(t *testing.T) {
 // no column TTL on the table and the knob at 0 reads no fleet and issues no
 // statement.
 func TestGuardNestedColumnTTL_ConsultsNoFleetWithoutATTL(t *testing.T) {
-	cfg := Config{Fleet: func() chopt.Fleet {
+	cfg := Config{Fleet: func(context.Context) chopt.Fleet {
 		t.Fatal("the guard read the fleet with no column TTL to judge")
 		return chopt.Fleet{}
 	}}.withDefaults()
