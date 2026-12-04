@@ -500,11 +500,18 @@ func unsafeBuildBlockReason(server Version, ranges []BuildRange) string {
 	for _, r := range ranges {
 		defects = append(defects, fmt.Sprintf("%s; affected builds %s up to but excluding %s", r.Defect, r.From, r.Until))
 	}
+	return fmt.Sprintf("%s returns wrong results through this feature (%s)", buildSubject(server), strings.Join(defects, " | "))
+}
+
+// buildSubject names server in a known-defective-build message. A Vendor
+// build is marked as judged by its release line, so a message naming a
+// patch build above an upstream fix does not read as a contradiction.
+func buildSubject(server Version) string {
 	subject := "ClickHouse " + server.String()
 	if server.Vendor {
 		subject += " (a non-upstream build, judged by its release line)"
 	}
-	return fmt.Sprintf("%s returns wrong results through this feature (%s)", subject, strings.Join(defects, " | "))
+	return subject
 }
 
 // tsGridCapabilityBlockReason renders the reason a native ts_grid feature is

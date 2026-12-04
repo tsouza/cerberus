@@ -2504,25 +2504,46 @@ array sizes in a Wide part whenever it fires — when it is materialized
 (`ALTER TABLE ... MATERIALIZE TTL`, including the one the TTL ALTER itself
 schedules under `materialize_ttl_after_modify`), on a background merge once
 spans have expired, and on the insert of a span that is already expired on
-arrival — wiping the expired spans' other `Events.*` / `Links.*` subcolumns
-and shifting their elements into live spans.
-Against such a server, with `CERBERUS_AUTO_CREATE_SCHEMA`:
+arrival. The expired spans lose their other `Events.*` / `Links.*`
+subcolumns, live spans can read elements shifted in from them, and the part
+can become **unreadable**: every query that reads `Events.Attributes` or
+`Links.Attributes` from it fails with `CANNOT_READ_ALL_DATA` ("Cannot read all
+array values"), and a later mutation on it aborts with the same error.
 
-- the schema apply removes any column TTL the traces table carries on
-  `Events.Attributes` / `Links.Attributes`, whatever the knob says, and logs a
-  warning naming each column it removed;
-- a non-zero value then fails startup in the requirements check, and the schema
-  apply refuses it (with `CERBERUS_REQUIREMENTS_CHECK=false`, cerberus stays not
-  ready and logs the refusal on every apply retry). Upgrade ClickHouse, or set
-  the TTL to `0`.
+Cerberus judges the build of every server its ClickHouse fleet probe reaches:
+each `CERBERUS_CH_ADDRS` entry and every replica of `CERBERUS_SCHEMA_CLUSTER`,
+or of a Replicated database (`CERBERUS_SCHEMA_DATABASE_REPLICATED`) when no
+cluster is set. With `CERBERUS_AUTO_CREATE_SCHEMA`, when any of them lacks the
+fix, or the probe has not read every one of them yet:
 
-Spans the TTL already damaged cannot be recovered. Without
-`CERBERUS_AUTO_CREATE_SCHEMA`, remove the TTL by hand on a pre-fix server:
+- the schema apply removes any column TTL on `Events.Attributes` /
+  `Links.Attributes`, whatever the knob says, and logs a warning naming each
+  column it removed. It reads and alters the table that holds the columns —
+  `otel_traces`, or `otel_traces_local` on every shard under
+  `CERBERUS_CH_DATA_SHARDS` > 1 — with the same `ON CLUSTER` as the
+  rest of the schema;
+- a non-zero value is refused. The schema apply skips the traces schema and
+  still applies the metrics and logs schemas, and cerberus stays not ready,
+  retrying on every apply. When a reached server lacks the fix, startup fails
+  in the requirements check; when the probe has not read every server yet, the
+  check warns and a later apply proceeds once a re-probe reads them all.
+  Upgrade ClickHouse, or set the TTL to `0`.
+
+Removing the TTL stops further damage. It does not recover the spans the TTL
+already emptied, and it does not repair an unreadable part. Without
+`CERBERUS_AUTO_CREATE_SCHEMA`, remove the TTL by hand on a pre-fix server.
+On a single server:
 
 ```sql
 ALTER TABLE <db>.otel_traces MODIFY COLUMN `Events.Attributes` REMOVE TTL;
 ALTER TABLE <db>.otel_traces MODIFY COLUMN `Links.Attributes`  REMOVE TTL;
 ```
+
+On a cluster, add `ON CLUSTER <cluster>` after the table name, unless the
+database uses the Replicated engine, which replicates the `ALTER` itself and
+rejects `ON CLUSTER`. Under `CERBERUS_CH_DATA_SHARDS` > 1 the TTL is on
+the per-shard local table, so alter `<db>.otel_traces_local` on every shard;
+the `otel_traces` Distributed wrapper carries no column TTL.
 
 The operator advisory, tsouza/cerberus#4550, carries the query that checks a
 traces table for the TTL.

@@ -585,11 +585,10 @@ func run() error {
 
 	// schemaReady reports whether the auto-create-schema startup hook
 	// has finished at least once; /readyz consults it on every probe.
-	applyCfg, err := schemaboot.DDLConfig(cfg)
+	schemaReady, err := startSchemaApply(ctx, logger, client, cfg, chOpts)
 	if err != nil {
 		return err
 	}
-	schemaReady := setupSchema(ctx, logger, client, cfg.ClickHouse, applyCfg, cfg.Schema, cfg.AutoCreateSchema, cfg.AutoCreateDatabase)
 
 	// Boot-time requirements preflight (ON by default). It MUST run AFTER
 	// the schema-create step above — on a fresh DB cerberus has just
@@ -604,7 +603,7 @@ func run() error {
 	// returned schemaPresent func reports NOT READY on /readyz and a
 	// background re-probe flips it ready once an external writer creates the
 	// schema, with no restart. CERBERUS_REQUIREMENTS_CHECK=false skips it.
-	schemaPresent, probes, err := runRequirementsCheck(ctx, logger, client, cfg)
+	schemaPresent, probes, err := runRequirementsCheck(ctx, logger, client, cfg, chOpts.fleet())
 	if err != nil {
 		return err
 	}
@@ -1407,6 +1406,12 @@ type chOptResolution struct {
 	// read any node holds below chopt.MinSupportedVersion
 	// (reportUnsupportedFleet). /info reports it.
 	UnsupportedNodes int
+	// FleetBuilds is the build of every ClickHouse server the fleet behind
+	// the resolution holds (chclient.FleetVersions.Versions): the servers
+	// the pass reached and those the fleet memory still remembers. The
+	// schema apply and the boot requirements check judge the traces
+	// Events/Links column TTL against it (fleet).
+	FleetBuilds []chopt.Version
 	// RawQueryWorkload is the ORIGINAL, un-resolved CERBERUS_CH_QUERY_
 	// WORKLOAD (config.Config.CHQueryWorkload, read BEFORE
 	// resolveCHOptimizations mutates its own *config.Config copy's field
@@ -1658,8 +1663,19 @@ func resolveCHOptimizations(ctx context.Context, logger *slog.Logger, client *ch
 		FleetHeld:        fleet.Held,
 		QueryWorkload:    resolvedQueryWorkload,
 		UnsupportedNodes: unsupportedNodes,
+		FleetBuilds:      fleet.Versions,
 		RawQueryWorkload: rawQueryWorkload,
 	}, nil
+}
+
+// fleet is the fleet r was resolved against, as a chopt.Fleet: its builds,
+// complete only when that pass reached every node it knows of. A floor
+// fallback reached none, so it is never complete.
+func (r chOptResolution) fleet() chopt.Fleet {
+	return chopt.Fleet{
+		Versions: r.FleetBuilds,
+		Complete: !r.FleetIncomplete && !r.VersionFallback && len(r.FleetBuilds) > 0,
+	}
 }
 
 // resolveQueryWorkload decides the EFFECTIVE ClickHouse `workload` name to
@@ -2080,6 +2096,25 @@ func setupSchema(
 	return ready.Load
 }
 
+// startSchemaApply derives the schema DDL config from cfg and starts the
+// auto-create hook (setupSchema). The apply judges the traces Events/Links
+// column TTL against the fleet in force at each attempt (chOptLive.fleet),
+// so a background retry sees what the latest re-probe read.
+func startSchemaApply(
+	ctx context.Context,
+	logger *slog.Logger,
+	client *chclient.Client,
+	cfg config.Config,
+	live *chOptLive,
+) (health.SchemaReadyFunc, error) {
+	applyCfg, err := schemaboot.DDLConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	applyCfg.Fleet = live.fleet
+	return setupSchema(ctx, logger, client, cfg.ClickHouse, applyCfg, cfg.Schema, cfg.AutoCreateSchema, cfg.AutoCreateDatabase), nil
+}
+
 // bootstrapDatabase is ClickHouse's always-present database. The auto-create
 // hook issues CREATE DATABASE <target> over a connection bound to it, because
 // the configured target database may not exist yet — and ClickHouse rejects
@@ -2198,6 +2233,7 @@ func runRequirementsCheck(
 	logger *slog.Logger,
 	client *chclient.Client,
 	cfg config.Config,
+	fleet chopt.Fleet,
 ) (health.SchemaPresentFunc, preflightProbes, error) {
 	if !cfg.RequirementsCheck {
 		logger.Info("requirements check disabled (CERBERUS_REQUIREMENTS_CHECK=false)",
@@ -2205,6 +2241,7 @@ func runRequirementsCheck(
 		return nil, preflightProbes{Strategies: chsql.NewSchemaStrategiesCell(configuredStrategies(cfg))}, nil
 	}
 	req := preflightRequirementsFromConfig(cfg)
+	req.Fleet = fleet
 	res := preflight.RunIfEnabled(ctx, cfg.RequirementsCheck, client, req)
 	// Logged BEFORE the fatal check: a warning describes the server cerberus is
 	// pointed at, and an operator debugging a failed boot needs it just as much

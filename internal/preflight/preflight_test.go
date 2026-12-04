@@ -1550,22 +1550,38 @@ func TestStaleMarkerFlagsEstablishable(t *testing.T) {
 }
 
 // TestRunNestedColumnTTLVersionGate pins the boot gate for the traces
-// Events/Links column TTL: with the TTL requested, a server without the
-// Nested column TTL fix is fatal and the message names the knob, the defect
-// and the fixed builds; a fixed server passes, and a pre-fix server passes
-// when the TTL is not requested.
+// Events/Links column TTL: with the TTL requested it judges the fleet, not the
+// connected server. One build without the Nested column TTL fix anywhere in
+// the fleet is fatal and the message names the knob, that build, the defect
+// and the fixed builds — even when the connected server is fixed. A fleet the
+// probe did not read in full only warns. A fully read, fully fixed fleet
+// passes, and an unfixed fleet passes when the TTL is not requested.
 func TestRunNestedColumnTTLVersionGate(t *testing.T) {
 	t.Parallel()
 	const preFix, fixed = "26.8.40.7", "26.8.55.16"
+	fleet := func(complete bool, builds ...string) chopt.Fleet {
+		f := chopt.Fleet{Complete: complete}
+		for _, b := range builds {
+			v, ok := chopt.ParseVersion(b)
+			if !ok {
+				t.Fatalf("ParseVersion(%q) failed", b)
+			}
+			f.Versions = append(f.Versions, v)
+		}
+		return f
+	}
+	connectedFixed := &stubQuerier{Version: fixed, Columns: healthyColumns()}
 	req := defaultReq()
 	req.NestedColumnTTL = true
 
-	err := Run(context.Background(), &stubQuerier{Version: preFix, Columns: healthyColumns()}, req).Fatal
+	mixed := req
+	mixed.Fleet = fleet(true, fixed, preFix)
+	err := Run(context.Background(), connectedFixed, mixed).Fatal
 	if err == nil {
-		t.Fatalf("NestedColumnTTL on ClickHouse %s passed; want a fatal finding", preFix)
+		t.Fatalf("NestedColumnTTL on a fleet holding ClickHouse %s passed; want a fatal finding", preFix)
 	}
 	for _, want := range []string{
-		"CERBERUS_SCHEMA_TRACES_EVENTS_LINKS_TTL", preFix,
+		"CERBERUS_SCHEMA_TRACES_EVENTS_LINKS_TTL", "ClickHouse " + preFix + " lacks",
 		chopt.NestedColumnTTLDefect, chopt.NestedColumnTTLFixedVersions(),
 	} {
 		if !strings.Contains(err.Error(), want) {
@@ -1573,10 +1589,27 @@ func TestRunNestedColumnTTLVersionGate(t *testing.T) {
 		}
 	}
 
-	if err := Run(context.Background(), &stubQuerier{Version: fixed, Columns: healthyColumns()}, req).Fatal; err != nil {
-		t.Errorf("NestedColumnTTL on ClickHouse %s: %v; want a pass", fixed, err)
+	partial := req
+	partial.Fleet = fleet(false, fixed)
+	res := Run(context.Background(), connectedFixed, partial)
+	if res.Fatal != nil {
+		t.Errorf("NestedColumnTTL on a partly read fixed fleet: %v; want a warning, not a fatal finding", res.Fatal)
 	}
-	if err := Run(context.Background(), &stubQuerier{Version: preFix, Columns: healthyColumns()}, defaultReq()).Fatal; err != nil {
+	if !slices.ContainsFunc(res.Warnings, func(w string) bool {
+		return strings.Contains(w, "CERBERUS_SCHEMA_TRACES_EVENTS_LINKS_TTL") && strings.Contains(w, "every")
+	}) {
+		t.Errorf("NestedColumnTTL on a partly read fleet warned %q; want the unread-fleet warning", res.Warnings)
+	}
+
+	allFixed := req
+	allFixed.Fleet = fleet(true, fixed, "26.12.1.1")
+	res = Run(context.Background(), &stubQuerier{Version: fixed, Columns: healthyColumns()}, allFixed)
+	if res.Fatal != nil || len(res.Warnings) != 0 {
+		t.Errorf("NestedColumnTTL on a fixed fleet: fatal %v, warnings %q; want a clean pass", res.Fatal, res.Warnings)
+	}
+	notRequested := defaultReq()
+	notRequested.Fleet = fleet(true, preFix)
+	if err := Run(context.Background(), &stubQuerier{Version: preFix, Columns: healthyColumns()}, notRequested).Fatal; err != nil {
 		t.Errorf("ClickHouse %s without NestedColumnTTL: %v; want a pass", preFix, err)
 	}
 }

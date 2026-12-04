@@ -917,15 +917,42 @@ resolved against a real ClickHouse 25.9 server before implementation:**
   table's metadata, and a pre-fix server applies it without cerberus running:
   on `MATERIALIZE TTL` mutations, which rewrite the TTL'd subcolumn and the
   shared sizes stream alone, on background merges once rows have expired, and
-  on inserts of rows already expired on arrival — the last two verified on
-  26.8.40.7 with `materialize_ttl_after_modify = 0`. (Small `otel_traces`
-  parts, whose `Events.Attributes` / `Links.Attributes` come last in their
-  blocks, kept their sizes through a small merge and an expired insert in
-  the integration probes; the mutation corrupted them every time, and large
-  vertical merges were not probed, so all three count as triggers.) That is
-  why the apply also removes the TTL there whatever the knob says, before it
-  refuses. The integration tests force Wide parts for the same reason; the
-  fixed-semantics test fails on a pre-fix server with the refusal bypassed.
+  on inserts of rows already expired on arrival. The merge and insert paths
+  were verified on 26.8.40.7 with `materialize_ttl_after_modify = 0`, and on
+  25.9.7.56 an `OPTIMIZE ... FINAL` alone, with `system.mutations` empty,
+  left an `otel_traces` part that cannot be read: `Cannot read all array
+  values: read just 4 of 7 (while reading column Events.Attributes)`, code 33.
+  A damaged part therefore does not always read back as wiped or shifted
+  siblings; it can fail every query that reads the column, and a later
+  mutation on it aborts with `CANNOT_READ_ALL_DATA`. That is why the apply
+  also removes the TTL there whatever the knob says, before it refuses, and
+  why the operator docs say removal neither recovers the emptied spans nor
+  repairs an unreadable part. The integration tests force Wide parts for the
+  same reason; the fixed-semantics test fails on a pre-fix server with the
+  refusal bypassed, and the removal test, with the removal disabled, ends on
+  the `Cannot read all array values` error from its `MATERIALIZE TTL`.
+
+  The verdict is the fleet's, not the connected server's. A cluster can mix
+  builds during a rolling upgrade, and the fix is not monotone in the version
+  (26.3.72.6 carries it, 26.4–26.7 never do), so every build is judged rather
+  than the lowest. The boot requirements check, the schema apply and query
+  feature resolution all read the one fleet probe — every configured address,
+  every replica of the configured cluster, and a Replicated database's own
+  hosts when no cluster is set, since those hosts run the database's DDL. A
+  check that read only the connected server could pass at boot while the apply
+  refused against another replica, leaving cerberus not ready with nothing
+  said at startup. A fleet the probe has not read in full counts as unknown:
+  the apply removes the TTL and refuses a non-zero knob, because removal is
+  the data-safe direction and the traces DDL puts a configured TTL back once a
+  probe reads every server and all carry the fix. The boot check only warns
+  on an unread fleet, because that state clears on a later probe; it fails on
+  a build without the fix, which does not.
+
+  The ranges reuse the `BuildRange` table and the vendor-build wording a
+  `Feature`'s `UnsafeBuilds` use, so a vendor build is judged by its release
+  line and named as such. The TTL is not a `Feature` entry itself: the
+  registry is the `CERBERUS_CH_OPTIMIZATIONS` vocabulary of per-query
+  optimizations an operator selects, and a schema column TTL is neither.
 
 ## Why the text index takes a second name instead of an in-place type swap
 

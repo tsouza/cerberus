@@ -223,10 +223,18 @@ type Requirements struct {
 	// NestedColumnTTL reports that the schema auto-create installs the
 	// traces Events/Links column TTL (a non-zero
 	// CERBERUS_SCHEMA_TRACES_EVENTS_LINKS_TTL with
-	// CERBERUS_AUTO_CREATE_SCHEMA). The version gate then fails on a server
-	// without the Nested column TTL fix (chopt.NestedColumnTTLSafe), where
-	// the schema apply refuses the TTL.
+	// CERBERUS_AUTO_CREATE_SCHEMA). The check then fails when Fleet holds a
+	// build without the Nested column TTL fix (chopt.NestedColumnTTLSafe),
+	// where the schema apply refuses the TTL for good, and warns when Fleet
+	// is not complete, where the apply refuses it until a probe reads every
+	// server.
 	NestedColumnTTL bool
+
+	// Fleet is the build of every ClickHouse server the deployment's fleet
+	// probe reached: the same reading the schema apply judges the traces
+	// Events/Links column TTL against, so the boot check and the apply
+	// reach one verdict.
+	Fleet chopt.Fleet
 }
 
 // Signals is the per-telemetry-type on/off switch requiredTables consults.
@@ -470,6 +478,9 @@ func Run(ctx context.Context, q Querier, req Requirements) Result {
 	if dbAbsent != nil {
 		return Result{DatabaseAbsent: true, DatabaseAbsentErr: dbAbsent}
 	}
+	nestedProblems, nestedWarnings := checkNestedColumnTTL(req)
+	versionProblems = append(versionProblems, nestedProblems...)
+	warnings = append(warnings, nestedWarnings...)
 
 	sf, unreachable := checkSchema(ctx, q, req)
 	flagsPresent := req.Metrics.FlagsColumn != "" && req.effectiveSignals().Metrics &&
@@ -726,16 +737,36 @@ func checkVersion(ctx context.Context, q Querier, req Requirements) (problems, w
 	if !got.AtLeast(min) {
 		return []string{fmt.Sprintf("clickhouse version %s is below the required minimum %s (%s)", raw, min, rateNote)}, nil, nil, nil
 	}
-	if req.NestedColumnTTL && !chopt.NestedColumnTTLSafe(got) {
-		return []string{fmt.Sprintf(
-			"CERBERUS_SCHEMA_TRACES_EVENTS_LINKS_TTL is set, but %s; upgrade ClickHouse or set it to 0",
-			chopt.NestedColumnTTLUnsafeReason(raw),
-		)}, nil, nil, nil
-	}
 	if note := defectNote(raw, got); note != "" {
 		return nil, []string{note}, nil, nil
 	}
 	return nil, nil, nil, nil
+}
+
+// checkNestedColumnTTL judges req.Fleet for the traces Events/Links column
+// TTL when the auto-create installs it. A build without the Nested column TTL
+// fix is fatal: the schema apply refuses the TTL for as long as that server
+// runs it. A fleet the probe did not read in full only warns: the apply
+// refuses the TTL until a probe reads every server, and a later probe can.
+func checkNestedColumnTTL(req Requirements) (problems, warnings []string) {
+	if !req.NestedColumnTTL {
+		return nil, nil
+	}
+	if unsafe, ok := chopt.NestedColumnTTLUnsafeBuild(req.Fleet.Versions); ok {
+		return []string{fmt.Sprintf(
+			"CERBERUS_SCHEMA_TRACES_EVENTS_LINKS_TTL is set, but %s; upgrade ClickHouse or set it to 0",
+			chopt.NestedColumnTTLUnsafeReason(unsafe),
+		)}, nil
+	}
+	if !req.Fleet.Complete || len(req.Fleet.Versions) == 0 {
+		return nil, []string{fmt.Sprintf(
+			"CERBERUS_SCHEMA_TRACES_EVENTS_LINKS_TTL is set, but the fleet probe has not read the build of every "+
+				"ClickHouse server, and each one needs the Nested column TTL fix (%s; fixed in %s); the schema apply "+
+				"refuses the traces schema until a probe reads them all",
+			chopt.NestedColumnTTLDefect, chopt.NestedColumnTTLFixedVersions(),
+		)}
+	}
+	return nil, nil
 }
 
 // defaultStoragePolicy is the policy ClickHouse applies to a MergeTree table

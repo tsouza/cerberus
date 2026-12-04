@@ -979,9 +979,9 @@ func (a *ModifyColumnCodecBuilder) SQL() string {
 // every sibling subcolumn keeps its values; on an older build it writes an
 // empty array whose sizes overwrite the shared stream, wiping the expired
 // row's siblings and shifting elements into the rows after it. This
-// builder renders the same statement for both; on a pre-fix server
-// internal/schema/ddl refuses a Nested-subcolumn TTL and removes one an
-// existing table carries (ModifyColumnRemoveTTLBuilder).
+// builder renders the same statement for both; unless every server carries
+// the fix, internal/schema/ddl refuses a Nested-subcolumn TTL and removes one
+// an existing table carries (ModifyColumnRemoveTTLBuilder).
 //
 // Like every column TTL, this materializes lazily: the ALTER is
 // metadata-only, and existing parts keep their current values until a

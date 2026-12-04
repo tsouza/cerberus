@@ -12,6 +12,7 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+	"github.com/testcontainers/testcontainers-go"
 	tcclickhouse "github.com/testcontainers/testcontainers-go/modules/clickhouse"
 
 	"github.com/tsouza/cerberus/internal/chsql"
@@ -56,8 +57,9 @@ func startClickHouse(t *testing.T) (driver.Conn, string) {
 	return startClickHouseImage(t, "clickhouse/clickhouse-server:26.8-alpine")
 }
 
-// startClickHouseImage is startClickHouse against a named server image.
-func startClickHouseImage(t *testing.T, image string) (driver.Conn, string) {
+// startClickHouseImage is startClickHouse against a named server image,
+// with any further container options (a server config file, say).
+func startClickHouseImage(t *testing.T, image string, opts ...testcontainers.ContainerCustomizer) (driver.Conn, string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -65,9 +67,11 @@ func startClickHouseImage(t *testing.T, image string) (driver.Conn, string) {
 	container, err := tcclickhouse.Run(
 		ctx,
 		image,
-		tcclickhouse.WithUsername("cerberus"),
-		tcclickhouse.WithPassword("cerberus"),
-		tcclickhouse.WithDatabase("otel"),
+		append([]testcontainers.ContainerCustomizer{
+			tcclickhouse.WithUsername("cerberus"),
+			tcclickhouse.WithPassword("cerberus"),
+			tcclickhouse.WithDatabase("otel"),
+		}, opts...)...,
 	)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)

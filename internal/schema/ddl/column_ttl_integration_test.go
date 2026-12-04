@@ -5,11 +5,16 @@ package ddl_test
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+	"github.com/testcontainers/testcontainers-go"
+	tcclickhouse "github.com/testcontainers/testcontainers-go/modules/clickhouse"
 
 	"github.com/tsouza/cerberus/internal/chopt"
 	"github.com/tsouza/cerberus/internal/schema"
@@ -333,7 +338,51 @@ func waitPastColumnTTL(ctx context.Context, t *testing.T, conn driver.Conn, data
 // TracesEventsLinks renders in otel_traces' CREATE statement.
 func eventsLinksColumnTTLClauses(ctx context.Context, t *testing.T, conn driver.Conn, database string) int {
 	t.Helper()
-	return strings.Count(createTableQuery(ctx, t, conn, database, "otel_traces"), "TTL toDateTime(Timestamp) + toIntervalSecond(5)")
+	return tableColumnTTLClauses(ctx, t, conn, database, "otel_traces")
+}
+
+// tableColumnTTLClauses counts the column TTL clauses a 5-second
+// TracesEventsLinks renders in table's CREATE statement.
+func tableColumnTTLClauses(ctx context.Context, t *testing.T, conn driver.Conn, database, table string) int {
+	t.Helper()
+	return strings.Count(createTableQuery(ctx, t, conn, database, table), "TTL toDateTime(Timestamp) + toIntervalSecond(5)")
+}
+
+// addEventsLinksColumnTTL puts the column TTL an earlier cerberus applied
+// with TracesEventsLinks = 5s on table's Events.Attributes and
+// Links.Attributes, and asserts both took.
+func addEventsLinksColumnTTL(ctx context.Context, t *testing.T, conn driver.Conn, database, table string) {
+	t.Helper()
+	for _, col := range []string{"Events.Attributes", "Links.Attributes"} {
+		if err := conn.Exec(ctx, fmt.Sprintf(
+			"ALTER TABLE %s.%s MODIFY COLUMN `%s` Array(Map(LowCardinality(String), String)) "+
+				"TTL toDateTime(Timestamp) + toIntervalSecond(5)",
+			database, table, col,
+		)); err != nil {
+			t.Fatalf("add the column TTL on %s.%s: %v", table, col, err)
+		}
+	}
+	if n := tableColumnTTLClauses(ctx, t, conn, database, table); n != 2 {
+		t.Fatalf("%s carries %d column TTL clauses after adding them, want 2", table, n)
+	}
+}
+
+// serverFleet reads the connected server's build and returns it as a fully
+// read one-server fleet, the reading cerberus's fleet probe gives a
+// single-node deployment, for ddl.Config.Fleet.
+func serverFleet(ctx context.Context, t *testing.T, conn driver.Conn) (chopt.Version, func() chopt.Fleet) {
+	t.Helper()
+	var raw string
+	if err := conn.QueryRow(ctx, "SELECT version()").Scan(&raw); err != nil {
+		t.Fatalf("read version: %v", err)
+	}
+	server, ok := chopt.ParseVersion(raw)
+	if !ok {
+		t.Fatalf("unparseable server version %q", raw)
+	}
+	return server, func() chopt.Fleet {
+		return chopt.Fleet{Versions: []chopt.Version{server}, Complete: true}
+	}
 }
 
 // TestApply_TracesEventsLinksColumnTTL proves the traces Events.Attributes /
@@ -347,12 +396,17 @@ func eventsLinksColumnTTLClauses(ctx context.Context, t *testing.T, conn driver.
 func TestApply_TracesEventsLinksColumnTTL(t *testing.T) {
 	conn, database := startClickHouse(t)
 	ctx := context.Background()
+	server, fleet := serverFleet(ctx, t, conn)
+	if !chopt.NestedColumnTTLSafe(server) {
+		t.Fatalf("server %s lacks the Nested column TTL fix; this test needs one that carries it", server)
+	}
 
 	const eventsLinksTTL = 5 * time.Second
 	cfg := ddl.Config{
 		Database:  database,
 		ColumnTTL: ddl.ColumnTTL{TracesEventsLinks: eventsLinksTTL},
 		Settings:  wideTracesSettings,
+		Fleet:     fleet,
 	}
 	if err := ddl.ApplyWithConfig(ctx, conn, cfg, []ddl.Signal{ddl.Traces}); err != nil {
 		t.Fatalf("Apply: %v", err)
@@ -385,37 +439,38 @@ func TestApply_TracesEventsLinksColumnTTL(t *testing.T) {
 	assertNestedTTLRows(ctx, t, conn, database, "after MATERIALIZE TTL", want)
 }
 
-// startPreFixClickHouse starts a server without the Nested column TTL fix.
-// The 25.9 line never received the backport (chopt.NestedColumnTTLSafe), so
-// its floating tag stays a pre-fix server; the helper asserts the server it
-// got is one and returns its version() string.
-func startPreFixClickHouse(t *testing.T) (driver.Conn, string, string) {
+// preFixImage is the last 26.8 release before the Nested column TTL fix
+// (26.8.48.11): a pinned, immutable tag on a supported line.
+const preFixImage = "clickhouse/clickhouse-server:26.8.47.5-alpine"
+
+// startPreFixClickHouse starts preFixImage, with any further container
+// options, asserts the server it got lacks the Nested column TTL fix, and
+// returns its build as the fleet the deployment's probe would read.
+func startPreFixClickHouse(t *testing.T, opts ...testcontainers.ContainerCustomizer) (driver.Conn, string, string, func() chopt.Fleet) {
 	t.Helper()
-	conn, database := startClickHouseImage(t, "clickhouse/clickhouse-server:25.9-alpine")
-	var raw string
-	if err := conn.QueryRow(context.Background(), "SELECT version()").Scan(&raw); err != nil {
-		t.Fatalf("read version: %v", err)
+	conn, database := startClickHouseImage(t, preFixImage, opts...)
+	server, fleet := serverFleet(context.Background(), t, conn)
+	if chopt.NestedColumnTTLSafe(server) {
+		t.Fatalf("server %s is not a pre-fix build; this test needs one", server)
 	}
-	server, ok := chopt.ParseVersion(raw)
-	if !ok || chopt.NestedColumnTTLSafe(server) {
-		t.Fatalf("server %q is not a pre-fix build; this test needs one", raw)
-	}
-	return conn, database, raw
+	return conn, database, server.String(), fleet
 }
 
 // TestApply_TracesEventsLinksColumnTTL_RefusedBeforeNestedTTLFix proves the
-// refusal: against a server without the Nested column TTL fix, Apply refuses
-// a non-zero TracesEventsLinks before it creates anything, naming the knob,
-// the defect, the builds that carry the fix and the server's own build, also
-// when a cluster is configured. A zero TracesEventsLinks, and a signal set
-// without Traces, apply on the same server as before.
+// refusal: with a fleet holding a server without the Nested column TTL fix,
+// Apply refuses a non-zero TracesEventsLinks before it creates any traces
+// table, naming the knob, the defect, the builds that carry the fix and the
+// server's own build. A fleet the probe did not read in full is refused too.
+// The logs schema applies alongside the refused traces schema, and a zero
+// TracesEventsLinks applies the traces schema with no column TTL.
 func TestApply_TracesEventsLinksColumnTTL_RefusedBeforeNestedTTLFix(t *testing.T) {
-	conn, database, raw := startPreFixClickHouse(t)
+	conn, database, raw, fleet := startPreFixClickHouse(t)
 	ctx := context.Background()
 
 	cfg := ddl.Config{
 		Database:  database,
 		ColumnTTL: ddl.ColumnTTL{TracesEventsLinks: time.Hour},
+		Fleet:     fleet,
 	}
 	err := ddl.ApplyWithConfig(ctx, conn, cfg, []ddl.Signal{ddl.Traces})
 	if err == nil {
@@ -435,20 +490,25 @@ func TestApply_TracesEventsLinksColumnTTL_RefusedBeforeNestedTTLFix(t *testing.T
 		t.Fatalf("refused Apply created tables %v; want none", tables)
 	}
 
-	// With a cluster configured the gate reads every replica's version
-	// through clusterAllReplicas; the server's built-in `default` cluster is
-	// this one node, so it is refused the same way.
-	clustered := cfg
-	clustered.Cluster = "default"
-	if err := ddl.ApplyWithConfig(ctx, conn, clustered, []ddl.Signal{ddl.Traces}); err == nil ||
-		!strings.Contains(err.Error(), chopt.NestedColumnTTLDefect) {
-		t.Fatalf("Apply with Cluster=default on ClickHouse %s: err = %v; want the Nested column TTL refusal", raw, err)
+	// A fleet the probe did not read in full is refused as well, even when
+	// every build it did read carries the fix.
+	unread := cfg
+	unread.Fleet = func() chopt.Fleet {
+		return chopt.Fleet{Versions: []chopt.Version{{Major: 26, Minor: 12}}, Complete: false}
+	}
+	if err := ddl.ApplyWithConfig(ctx, conn, unread, []ddl.Signal{ddl.Traces}); err == nil ||
+		!strings.Contains(err.Error(), "not known") {
+		t.Fatalf("Apply with a partly read fleet: err = %v; want the unknown-fleet refusal", err)
 	}
 
-	// The gate is scoped to the traces signal: the same config applies the
-	// logs schema.
-	if err := ddl.ApplyWithConfig(ctx, conn, cfg, []ddl.Signal{ddl.Logs}); err != nil {
-		t.Fatalf("Apply logs with TracesEventsLinks set: %v", err)
+	// The refusal holds back the traces schema alone: the logs schema in the
+	// same apply is created.
+	err = ddl.ApplyWithConfig(ctx, conn, cfg, []ddl.Signal{ddl.Traces, ddl.Logs})
+	if err == nil || !strings.Contains(err.Error(), chopt.NestedColumnTTLDefect) {
+		t.Fatalf("Apply traces and logs with TracesEventsLinks set: err = %v; want the Nested column TTL refusal", err)
+	}
+	if tables := listTables(ctx, t, conn, database); !slices.Contains(tables, "otel_logs") || slices.Contains(tables, "otel_traces") {
+		t.Fatalf("Apply traces and logs under the refusal created %v; want otel_logs and no otel_traces", tables)
 	}
 
 	// With the knob at its zero default the traces schema applies, with no
@@ -475,7 +535,7 @@ func TestApply_TracesEventsLinksColumnTTL_RefusedBeforeNestedTTLFix(t *testing.T
 // wiping the expired spans' siblings and shifting elements into the live
 // spans.
 func TestApply_RemovesEventsLinksColumnTTLBeforeNestedTTLFix(t *testing.T) {
-	conn, database, raw := startPreFixClickHouse(t)
+	conn, database, raw, fleet := startPreFixClickHouse(t)
 	ctx := context.Background()
 
 	// The table carries a row TTL, as a deployment with retention does, so
@@ -485,6 +545,7 @@ func TestApply_RemovesEventsLinksColumnTTLBeforeNestedTTLFix(t *testing.T) {
 		Database: database,
 		Settings: wideTracesSettings,
 		TTL:      ddl.TTL{Traces: 30 * 24 * time.Hour},
+		Fleet:    fleet,
 	}
 	if err := ddl.ApplyWithConfig(ctx, conn, cfg, []ddl.Signal{ddl.Traces}); err != nil {
 		t.Fatalf("Apply: %v", err)
@@ -492,18 +553,7 @@ func TestApply_RemovesEventsLinksColumnTTLBeforeNestedTTLFix(t *testing.T) {
 	// What an earlier cerberus applied with TracesEventsLinks = 5s.
 	addColumnTTL := func() {
 		t.Helper()
-		for _, col := range []string{"Events.Attributes", "Links.Attributes"} {
-			if err := conn.Exec(ctx, fmt.Sprintf(
-				"ALTER TABLE %s.otel_traces MODIFY COLUMN `%s` Array(Map(LowCardinality(String), String)) "+
-					"TTL toDateTime(Timestamp) + toIntervalSecond(5)",
-				database, col,
-			)); err != nil {
-				t.Fatalf("add the column TTL on %s: %v", col, err)
-			}
-		}
-		if n := eventsLinksColumnTTLClauses(ctx, t, conn, database); n != 2 {
-			t.Fatalf("otel_traces carries %d column TTL clauses after adding them, want 2", n)
-		}
+		addEventsLinksColumnTTL(ctx, t, conn, database, "otel_traces")
 	}
 
 	addColumnTTL()
@@ -538,4 +588,65 @@ func TestApply_RemovesEventsLinksColumnTTLBeforeNestedTTLFix(t *testing.T) {
 	materializeTTL(ctx, t, conn, database, "otel_traces")
 	assertWideParts(ctx, t, conn, database)
 	assertNestedTTLRows(ctx, t, conn, database, "after a merge and MATERIALIZE TTL", nestedTTLIntactRows())
+}
+
+// shardedTracesCluster is the <remote_servers> cluster the sharded test's
+// server defines: one shard on the server itself, enough for the ON CLUSTER
+// DDL and the Distributed wrapper DataShardCount > 1 renders to resolve.
+const shardedTracesCluster = "cerberus_sharded"
+
+// TestApply_RemovesEventsLinksColumnTTLFromShardLocalTable proves the
+// removal under DataShardCount > 1, where the column TTL lives on the
+// per-shard local table and otel_traces is a Distributed wrapper with no
+// column TTL of its own. On a server without the Nested column TTL fix Apply
+// finds the TTL on otel_traces_local and removes it ON CLUSTER, with the knob
+// set (still refusing) and at zero; reading the wrapper would find nothing.
+func TestApply_RemovesEventsLinksColumnTTLFromShardLocalTable(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "sharded.xml")
+	server := strings.Replace(
+		fmt.Sprintf(replicatedServerConfigTemplate, replicatedKeeperOperationTimeout.Milliseconds()),
+		"</clickhouse>",
+		"    <remote_servers>\n        <"+shardedTracesCluster+">\n            <shard>\n                <replica>\n"+
+			"                    <host>localhost</host>\n                    <port>9000</port>\n                </replica>\n"+
+			"            </shard>\n        </"+shardedTracesCluster+">\n    </remote_servers>\n</clickhouse>",
+		1,
+	)
+	if err := os.WriteFile(cfgPath, []byte(server), 0o644); err != nil {
+		t.Fatalf("write sharded config: %v", err)
+	}
+	conn, database, raw, fleet := startPreFixClickHouse(t, tcclickhouse.WithConfigFile(cfgPath))
+	ctx := context.Background()
+
+	const local = "otel_traces" + ddl.DataShardLocalSuffix
+	cfg := ddl.Config{
+		Database:       database,
+		Cluster:        shardedTracesCluster,
+		DataShardCount: 2,
+		Fleet:          fleet,
+	}
+	if err := ddl.ApplyWithConfig(ctx, conn, cfg, []ddl.Signal{ddl.Traces}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if engine := createTableQuery(ctx, t, conn, database, "otel_traces"); !strings.Contains(engine, "ENGINE = Distributed") {
+		t.Fatalf("premise: otel_traces is not a Distributed wrapper:\n%s", engine)
+	}
+
+	addEventsLinksColumnTTL(ctx, t, conn, database, local)
+	cfg.ColumnTTL.TracesEventsLinks = 5 * time.Second
+	err := ddl.ApplyWithConfig(ctx, conn, cfg, []ddl.Signal{ddl.Traces})
+	if err == nil || !strings.Contains(err.Error(), chopt.NestedColumnTTLDefect) {
+		t.Fatalf("Apply with TracesEventsLinks on ClickHouse %s: err = %v; want the Nested column TTL refusal", raw, err)
+	}
+	if n := tableColumnTTLClauses(ctx, t, conn, database, local); n != 0 {
+		t.Fatalf("refused Apply left %d column TTL clauses on %s, want 0", n, local)
+	}
+
+	addEventsLinksColumnTTL(ctx, t, conn, database, local)
+	cfg.ColumnTTL.TracesEventsLinks = 0
+	if err := ddl.ApplyWithConfig(ctx, conn, cfg, []ddl.Signal{ddl.Traces}); err != nil {
+		t.Fatalf("Apply with TracesEventsLinks = 0: %v", err)
+	}
+	if n := tableColumnTTLClauses(ctx, t, conn, database, local); n != 0 {
+		t.Fatalf("Apply left %d column TTL clauses on %s, want 0", n, local)
+	}
 }

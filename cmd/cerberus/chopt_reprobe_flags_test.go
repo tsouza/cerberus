@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -91,9 +92,80 @@ func TestReprobeCHOptimizations_UnchangedPassRecordsItsFlags(t *testing.T) {
 				t.Errorf("after a complete pass that reached %s: fallback=%v incomplete=%v held=%v; want all false",
 					tc.pass, got.VersionFallback, got.FleetIncomplete, got.FleetHeld)
 			}
+			// The fleet the schema apply and the boot check judge the traces
+			// Events/Links column TTL against is the pass's, read in full.
+			if f := got.fleet(); !f.Complete || !slices.Equal(f.Versions, fleet.Versions) {
+				t.Errorf("fleet in force after the pass = %+v; want %v, complete", f, fleet.Versions)
+			}
 			if ready, reason := capabilitiesResolved(newCHOptLive(got))(); !ready {
 				t.Errorf("/readyz capability condition = not ready (%s); want ready once a probe answered", reason)
 			}
 		})
+	}
+}
+
+// TestCHOptResolutionFleet pins when the fleet a resolution carries counts as
+// read in full: only when the pass behind it reached every node it knows of
+// and answered at all. The traces Events/Links column TTL guard treats any
+// other fleet as unknown.
+func TestCHOptResolutionFleet(t *testing.T) {
+	t.Parallel()
+	builds := []chopt.Version{argAndMaxFloorBuild}
+	cases := []struct {
+		name string
+		res  chOptResolution
+		want bool
+	}{
+		{"complete pass", chOptResolution{FleetBuilds: builds}, true},
+		{"incomplete pass", chOptResolution{FleetBuilds: builds, FleetIncomplete: true}, false},
+		{"floor fallback", chOptResolution{FleetBuilds: builds, VersionFallback: true}, false},
+		{"no builds", chOptResolution{}, false},
+	}
+	for _, tc := range cases {
+		if got := tc.res.fleet(); got.Complete != tc.want || !slices.Equal(got.Versions, tc.res.FleetBuilds) {
+			t.Errorf("%s: fleet() = %+v; want builds %v, complete %v", tc.name, got, tc.res.FleetBuilds, tc.want)
+		}
+	}
+}
+
+// TestFleetProbeCluster pins which replicas the fleet probe enumerates:
+// CERBERUS_SCHEMA_CLUSTER when set, else a Replicated database's own hosts
+// (ClickHouse exposes the database as a cluster of them), else none.
+func TestFleetProbeCluster(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		cluster    string
+		replicated bool
+		want       string
+	}{
+		{"cluster", "c1", false, "c1"},
+		{"cluster with a Replicated database", "c1", true, "c1"},
+		{"Replicated database alone", "", true, "otel"},
+		{"single node", "", false, ""},
+	}
+	for _, tc := range cases {
+		var cfg config.Config
+		cfg.ClickHouse.Database = "otel"
+		cfg.SchemaProvisioning.Cluster = tc.cluster
+		cfg.SchemaProvisioning.DatabaseReplicated = tc.replicated
+		if got := fleetProbeCluster(cfg); got != tc.want {
+			t.Errorf("%s: fleetProbeCluster = %q; want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestBoot_ResolutionCarriesTheFleet pins that the boot resolution carries
+// the probed fleet's builds and completeness, the reading the schema apply
+// and the boot requirements check judge the traces Events/Links column TTL
+// against before any re-probe runs.
+func TestBoot_ResolutionCarriesTheFleet(t *testing.T) {
+	builds := []chopt.Version{rollbackFromBuild, argAndMaxFloorBuild}
+	for _, complete := range []bool{true, false} {
+		var logs syncBuffer
+		res, _ := bootAgainst(t, chclient.FleetVersions{Versions: builds, Complete: complete}, &logs)
+		if got := res.fleet(); !slices.Equal(got.Versions, builds) || got.Complete != complete {
+			t.Errorf("boot fleet = %+v; want builds %v, complete %v", got, builds, complete)
+		}
 	}
 }

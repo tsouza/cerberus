@@ -100,9 +100,10 @@ func DDLConfig(cfg config.Config) (ddl.Config, error) {
 		// config-bool gate uses rather than a chopt verdict. Neither has a
 		// version floor the auto-picker could resolve around: LogsBody runs
 		// on every server, and TracesEventsLinks is refused outright by
-		// ddl.ApplyWithConfig on a server without the Nested column TTL
-		// fix, since silently dropping an operator's retention setting
-		// would be wrong too.
+		// ddl.ApplyWithConfig unless every server of the fleet carries the
+		// Nested column TTL fix (ddl.Config.Fleet, set by cmd/cerberus),
+		// since silently dropping an operator's retention setting would be
+		// wrong too.
 		ColumnTTL: ddl.ColumnTTL{
 			LogsBody:          p.LogsBodyTTL,
 			TracesEventsLinks: p.TracesEventsLinksTTL,
