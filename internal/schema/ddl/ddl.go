@@ -1005,6 +1005,16 @@ func applySignal(ctx context.Context, conn driver.Conn, cfg Config, s Signal) er
 	if err != nil {
 		return err
 	}
+	// The last metrics CREATE is followed by the MetricName type reconcile,
+	// ahead of every ALTER the CREATEs precede — see metric_name_type.go. A
+	// data-sharded schema is exempt: its physical tables carry cerberus-only
+	// `_local` names that no other writer creates, so they cannot come out
+	// mixed.
+	reconcileAfter := ""
+	if s == Metrics && cfg.DataShardCount <= 1 {
+		creates := renderMetricsCreates(cfg)
+		reconcileAfter = creates[len(creates)-1]
+	}
 	for _, stmt := range stmts {
 		execCtx := ctx
 		if s == Metrics && cfg.DownsampleTierEnabled && isDownsampleTierDDL(cfg, stmt) {
@@ -1045,6 +1055,11 @@ func applySignal(ctx context.Context, conn driver.Conn, cfg Config, s Signal) er
 				continue
 			}
 			return fmt.Errorf("ddl: exec %s: %w", s, err)
+		}
+		if stmt == reconcileAfter {
+			if err := reconcileMetricNameType(ctx, conn, cfg); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -1222,22 +1237,14 @@ func renderSignal(cfg Config, s Signal) ([]string, error) {
 	}
 	switch s {
 	case Metrics:
-		ttl := cfg.ttlExpr("TimeUnix", cfg.TTL.Metrics, cfg.Tiering.Metrics)
-		tmpl := metricsCreateTables(cfg.MetricsTimestampPrecision)
-		stmts := []string{
-			renderMetricsTable(tmpl.Gauge, cfg, cfg.Tables.MetricsGauge, ttl),
-			renderMetricsTable(tmpl.Sum, cfg, cfg.Tables.MetricsSum, ttl),
-			renderMetricsTable(tmpl.Histogram, cfg, cfg.Tables.MetricsHistogram, ttl),
-			renderMetricsTable(tmpl.ExpHistogram, cfg, cfg.Tables.MetricsExpHistogram, ttl),
-			renderMetricsTable(tmpl.Summary, cfg, cfg.Tables.MetricsSummary, ttl),
-		}
+		stmts := renderMetricsCreates(cfg)
 		// Each CREATE is immediately followed by the curated registry's
 		// idempotent ADD PROJECTION ALTERs on the same table — CREATE precedes
 		// ALTER in the slice and applySignal executes sequentially, so an ALTER
 		// never races a missing table. Only the catalog tables the metadata
 		// enumeration reads (gauge/sum/histogram, see metricTables() in
 		// internal/api/prom/metadata.go) carry the projections.
-		for _, table := range []string{cfg.Tables.MetricsGauge, cfg.Tables.MetricsSum, cfg.Tables.MetricsHistogram} {
+		for _, table := range metricCatalogTables(cfg) {
 			// Only the sum table carries isMonotonicColumn (see its doc
 			// comment) — metadataProjection's body widens for it alone.
 			hasMonotonic := table == cfg.Tables.MetricsSum
@@ -1405,6 +1412,21 @@ func renderSignal(cfg Config, s Signal) ([]string, error) {
 // ServiceName) sorting-key prefix; every other line is the same template.
 func metricsCreateTables(precision schema.MetricsTimestampPrecision) sqltemplates.MetricsCreateTableSet {
 	return sqltemplates.MetricsCreateTables(precision.SQLTemplatePrecision())
+}
+
+// renderMetricsCreates returns the CREATE TABLE statements for the five
+// metrics tables, in gauge, sum, histogram, exponential histogram, summary
+// order.
+func renderMetricsCreates(cfg Config) []string {
+	ttl := cfg.ttlExpr("TimeUnix", cfg.TTL.Metrics, cfg.Tiering.Metrics)
+	tmpl := metricsCreateTables(cfg.MetricsTimestampPrecision)
+	return []string{
+		renderMetricsTable(tmpl.Gauge, cfg, cfg.Tables.MetricsGauge, ttl),
+		renderMetricsTable(tmpl.Sum, cfg, cfg.Tables.MetricsSum, ttl),
+		renderMetricsTable(tmpl.Histogram, cfg, cfg.Tables.MetricsHistogram, ttl),
+		renderMetricsTable(tmpl.ExpHistogram, cfg, cfg.Tables.MetricsExpHistogram, ttl),
+		renderMetricsTable(tmpl.Summary, cfg, cfg.Tables.MetricsSummary, ttl),
+	}
 }
 
 // renderMetricsTable formats one of the five metrics table templates. The

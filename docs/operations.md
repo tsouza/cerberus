@@ -3443,10 +3443,12 @@ templates (the `sqltemplates` API exposed by the
 a stock OTel ClickHouse Exporter deployment. The five metrics tables
 (`otel_metrics_gauge`, `otel_metrics_sum`, `otel_metrics_histogram`,
 `otel_metrics_exponential_histogram`, `otel_metrics_summary`) differ from
-stock in two respects:
+stock in three respects:
 
 - They carry a **MetricName-first sort key**, where stock OTel-CH leads
   its `ORDER BY` with `ServiceName`.
+- Their `MetricName` column is `LowCardinality(String)`, where stock
+  OTel-CH declares `String`.
 - Their timestamp columns (`TimeUnix`, `StartTimeUnix`,
   `Exemplars.TimeUnix`) take the type
   `CERBERUS_SCHEMA_METRICS_TIMESTAMP_PRECISION` selects. The default,
@@ -3529,6 +3531,17 @@ The practical contract for adopters:
   tables that already exist** when cerberus creates some of them and a
   collector created others: metric tables that mix the two precisions fail
   startup.
+- **The metrics tables end up with one `MetricName` type.** Cerberus's
+  templates declare it `LowCardinality(String)`; the stock exporter's
+  declare `String`. When cerberus creates some metrics tables and a
+  collector created others — including both writers starting against an
+  empty database — the schema apply retypes `MetricName` on the tables
+  whose type differs from the one most metrics tables carry, so the
+  `merge()` union over them can filter `MetricName` in `PREWHERE`. A
+  retyped table that carries cerberus's catalog projections has them
+  dropped and re-added, because ClickHouse refuses to retype a column a
+  projection reads; the re-added projections cover parts written from then
+  on. Metrics tables that already agree are never retyped.
 
 ### Metric name → table resolution
 

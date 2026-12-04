@@ -69,18 +69,30 @@ sources** that write to the same `otel.*` tables:
 This is what Grafana dashboards and Playwright smokes target — they
 need realistic shape, not exact values.
 
-### Schema cannot drift
+### Two schema writers
 
-Both writers go through the **same** upstream `sqltemplates` package:
+Two writers create the OTel-CH tables, each with
+`CREATE TABLE IF NOT EXISTS`, one table at a time:
 
 - `internal/schema/ddl` (used by `e2e-seed` and the cerberus startup
-  hook) renders the upstream `CREATE TABLE` templates and executes
-  them itself.
-- The OTel collector's `clickhouseexporter` (`create_schema: true`)
-  renders the same templates from its end of the pipeline.
+  hook) renders the cerberus-ddl fork's `CREATE TABLE` templates
+  (`docs/upstream-forks.md`) and executes them itself.
+- The OTel collector's `clickhouseexporter` (`create_schema: true`) is
+  the stock `otel/opentelemetry-collector-contrib` image, so it renders
+  the upstream templates.
 
-If the upstream fork bumps a column, both sides pick it up in
-lockstep. There is no parallel hand-maintained schema.
+The two template sets differ on the metrics tables: the fork declares
+`MetricName LowCardinality(String)` and sorts by
+`(MetricName, Attributes, ServiceName, …)`, upstream declares
+`MetricName String` and sorts by `(ServiceName, MetricName, Attributes, …)`.
+Each table takes the layout of whichever writer creates it first, so on a
+cold start the metrics tables can come up mixed. Cerberus reads each
+table's own sorting key, and the schema apply retypes `MetricName` on the
+metrics tables that disagree with the rest
+(`internal/schema/ddl/metric_name_type.go`): the read path unions the
+metrics tables through `merge()` and filters `MetricName` in `PREWHERE`,
+which ClickHouse rejects (code 182) unless every member table carries the
+same `MetricName` type.
 
 ### Order of operations on `just e2e-up`
 
@@ -103,9 +115,9 @@ gate test execution on the pipeline being live (it usually takes
 
 ## Versions
 
-- `otel/opentelemetry-collector-contrib:0.116.1` — must match (or be
-  compatible with) the version of the upstream OTel-CH schema fork
-  pinned in `go.mod`. Bump in lockstep when the fork moves.
+- `otel/opentelemetry-collector-contrib:0.152.1` — the stock collector,
+  on the upstream release the OTel-CH schema fork pinned in `go.mod` is
+  based on. Bump in lockstep when the fork moves.
 - `ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:v0.116.0`
   — same family, published as a separate image.
 

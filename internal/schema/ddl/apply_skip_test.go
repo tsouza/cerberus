@@ -10,19 +10,59 @@ import (
 )
 
 // recordingConn is a driver.Conn that records the SQL passed to Exec and
-// no-ops it. Only Exec is exercised by ApplyWithConfig; the embedded nil
-// driver.Conn supplies the rest of the interface (never called here).
+// no-ops it. QueryRow answers the logs body text-index probe and Query the
+// metrics MetricName type probe (metricNameTypes, one row per entry); the
+// embedded nil driver.Conn supplies the rest of the interface (never called
+// here).
 type recordingConn struct {
 	driver.Conn
 	execs              []string
 	bodyTextIndexCount uint64
 	queryRowErr        error
+	metricNameTypes    map[string]string
+	queryErr           error
+	queries            int
 }
 
 func (r *recordingConn) Exec(_ context.Context, query string, _ ...any) error {
 	r.execs = append(r.execs, query)
 	return nil
 }
+
+func (r *recordingConn) Query(context.Context, string, ...any) (driver.Rows, error) {
+	r.queries++
+	if r.queryErr != nil {
+		return nil, r.queryErr
+	}
+	rows := &tableTypeRows{}
+	for table, typ := range r.metricNameTypes {
+		rows.rows = append(rows.rows, [2]string{table, typ})
+	}
+	return rows, nil
+}
+
+// tableTypeRows is a driver.Rows over (table, type) string pairs, the shape
+// metricNameTypes scans.
+type tableTypeRows struct {
+	driver.Rows
+	rows [][2]string
+	next int
+}
+
+func (r *tableTypeRows) Next() bool {
+	r.next++
+	return r.next <= len(r.rows)
+}
+
+func (r *tableTypeRows) Scan(dest ...any) error {
+	row := r.rows[r.next-1]
+	*dest[0].(*string) = row[0]
+	*dest[1].(*string) = row[1]
+	return nil
+}
+
+func (r *tableTypeRows) Err() error   { return nil }
+func (r *tableTypeRows) Close() error { return nil }
 
 func (r *recordingConn) QueryRow(context.Context, string, ...any) driver.Row {
 	return recordingRow{value: r.bodyTextIndexCount, err: r.queryRowErr}
@@ -155,6 +195,12 @@ type cloudRefusingStatisticsConn struct {
 	driver.Conn
 	execs   []string
 	skipped []string
+}
+
+// Query answers the metrics MetricName type probe with no rows: a server
+// whose metrics tables agree needs no reconcile.
+func (c *cloudRefusingStatisticsConn) Query(context.Context, string, ...any) (driver.Rows, error) {
+	return &tableTypeRows{}, nil
 }
 
 func (c *cloudRefusingStatisticsConn) Exec(_ context.Context, query string, _ ...any) error {
