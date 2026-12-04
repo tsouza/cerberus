@@ -1344,19 +1344,53 @@ tables; it is not a reason to keep LogQL and TraceQL down.
 
 **`alter_sync=0`, not `mutations_sync=0`.** A `MODIFY COLUMN` that changes the
 type starts a mutation that rewrites the column in every part. With merges
-stopped on the table, on 24.8.14, 26.3.72 and 26.8.54, the statement with the
-default settings was still waiting after the 25 s client timeout;
-`mutations_sync` already defaults to 0 and setting it explicitly changed
-nothing; `alter_sync=0` returned at once with the new type in
+stopped on a plain `MergeTree` table, on 24.8.14, 26.3.72 and 26.8.54, the
+statement with the default settings was still waiting after the 25 s client
+timeout; `mutations_sync` already defaults to 0 and setting it explicitly
+changed nothing; `alter_sync=0` returned at once with the new type in
 `system.columns`. Queries during the mutation read the old parts converted to
 the new type, and the follow-up `ADD PROJECTION IF NOT EXISTS`, `ADD INDEX`
 and `ADD STATISTICS` statements of the same apply returned at once with the
 mutation still pending.
 
+**Only a single-node layout is retyped.** `alter_sync=0` frees only the
+`MODIFY COLUMN` itself. On `ReplicatedMergeTree`, on 24.8.14 and 26.8.54 with
+a Keeper, the next `ALTER` on the same table waits for the retype's mutation:
+
+- under `ON CLUSTER` with merges stopped, the apply's `ADD PROJECTION` held it
+  for 3 minutes until it failed with code 159 (`distributed_ddl_task_timeout`),
+  with the host's distributed-DDL queue blocked behind it;
+- in a `Replicated` database, the apply ran into its context deadline on the
+  same `ADD PROJECTION`;
+- with merges running over 80 M rows, the `ADD PROJECTION` took 26 s and
+  returned the second the mutation finished;
+- a plain-SQL `ALTER` sent right after an `alter_sync=0` retype failed with
+  code 517 ("Metadata on replica is not up to date").
+
+Each of those leaves readiness pending and the logs and traces DDL unrun,
+which the check must never cause. Under `ON CLUSTER` there is a second
+problem: the probe reads this host's `system` tables only, so a retype sent
+`ON CLUSTER` could change a host whose tables already agreed and leave it
+mixed. A replicated or clustered layout therefore only reports, and so does
+any table whose live engine is not plain `MergeTree`, whatever the config
+says, since another writer may have created it with a replicated engine.
+
+**Only `String` and `LowCardinality(String)` are converted.** Every value of
+one converts to the other, so the mutation cannot fail. Other types can: on
+24.8, retyping a `LowCardinality(Nullable(String))` column holding a `NULL` to
+`LowCardinality(String)` committed the metadata change, then the mutation
+failed on every attempt (code 349). `SELECT *` on the table failed, and later
+mutations queued behind the failed one. With `alter_sync=0` the apply would
+not even see that failure.
+
 **Projections are read from `system.tables`.** `system.projections` does not
 exist on 24.8, the support floor, so the check extracts projection names from
 each table's `create_table_query`; skip indexes come from
-`system.data_skipping_indices`, which every supported version has.
+`system.data_skipping_indices`, which every supported version has. The
+extraction walks the statement's column list and skips quoted text: a
+pattern match over the whole statement found a projection named `fake` in a
+table `COMMENT 'xx PROJECTION fake ('`, and returned quoted names with their
+backticks.
 
 **The data-sharded layout only reports.** `merge()` there reads the
 `Distributed` wrappers, and each wrapper copied its column types from its
@@ -1372,4 +1406,5 @@ Keeper on 24.8 and 26.8 (on 24.8, `merge()` over `Distributed` tables refuses
 **The runbook was run as printed.** Plain database, `ON CLUSTER`, and a
 `Replicated` database, on 24.8.14 and 26.8.54: the `merge()` query failed with
 code 182 before and returned every row after; the re-added projection served
-`force_optimize_projection=1` queries after `MATERIALIZE PROJECTION`.
+`force_optimize_projection=1` queries after `MATERIALIZE PROJECTION`. The
+`clusterAllReplicas` type read was run on both versions as well.

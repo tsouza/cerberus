@@ -265,14 +265,136 @@ func TestApplyWithConfig_ConsistentMetricNameTypesAreUntouched(t *testing.T) {
 	}
 }
 
-func TestRenderRetypeMetricName_OnCluster(t *testing.T) {
-	cfg := Config{Database: "otel", Cluster: "prod"}.withDefaults()
-	want := "ALTER TABLE otel.otel_metrics_sum ON CLUSTER `prod` MODIFY COLUMN IF EXISTS `MetricName` LowCardinality(String)"
-	if got := renderRetypeMetricName(cfg, cfg.Tables.MetricsSum, lcStringType); got != want {
-		t.Errorf("renderRetypeMetricName = %q, want %q", got, want)
+// TestApplyWithConfig_NonSingleNodeLayoutsReportOnly pins that every layout
+// other than a single node only warns, even for an unblocked minority table.
+func TestApplyWithConfig_NonSingleNodeLayoutsReportOnly(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		cfg    Config
+		reason string
+	}{
+		{name: "on_cluster", cfg: Config{Database: "otel", Cluster: "prod"}, reason: "ON CLUSTER layout"},
+		{
+			name: "replicated_database",
+			cfg: Config{Database: "otel", Cluster: "prod", DatabaseEngine: DatabaseEngine{
+				Replicated: true, ReplicatedZooPath: "/clickhouse/databases/otel",
+			}},
+			reason: "Replicated database",
+		},
+		{
+			name:   "replicated_engine",
+			cfg:    Config{Database: "otel", Engine: "ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')"},
+			reason: "Replicated table engine",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := captureWarnings(t)
+			cfg := tt.cfg.withDefaults()
+			rc := &recordingConn{metricNameTypes: mixedTypes(cfg)}
+			if err := ApplyWithConfig(context.Background(), rc, cfg, All); err != nil {
+				t.Fatalf("ApplyWithConfig: %v", err)
+			}
+			if got := retypes(rc.execs); len(got) != 0 {
+				t.Errorf("retyped under a %s: %v", tt.reason, got)
+			}
+			assertOtherSignalsApplied(t, cfg, rc.execs)
+			if want := "otel_metrics_sum: " + tt.reason + ", report only"; !strings.Contains(logs.String(), want) {
+				t.Errorf("warning lacks %q; log:\n%s", want, logs.String())
+			}
+		})
 	}
-	replicated := Config{Database: "otel", Cluster: "prod", DatabaseEngine: DatabaseEngine{Replicated: true, ReplicatedZooPath: "/db"}}.withDefaults()
-	if got := renderRetypeMetricName(replicated, replicated.Tables.MetricsSum, lcStringType); strings.Contains(got, "ON CLUSTER") {
-		t.Errorf("a Replicated database retype carries ON CLUSTER: %q", got)
+}
+
+// TestApplyWithConfig_ReplicatedTableIsReportedNotRetyped covers a
+// single-node config next to a minority table some other writer created with
+// a replicated engine.
+func TestApplyWithConfig_ReplicatedTableIsReportedNotRetyped(t *testing.T) {
+	logs := captureWarnings(t)
+	cfg := Config{Database: "otel"}.withDefaults()
+	rc := &recordingConn{
+		metricNameTypes:   mixedTypes(cfg),
+		metricNameEngines: map[string]string{cfg.Tables.MetricsSum: "ReplicatedMergeTree"},
+	}
+	if err := ApplyWithConfig(context.Background(), rc, cfg, []Signal{Metrics}); err != nil {
+		t.Fatalf("ApplyWithConfig: %v", err)
+	}
+	if got := retypes(rc.execs); len(got) != 0 {
+		t.Errorf("retyped a ReplicatedMergeTree table: %v", got)
+	}
+	if want := "otel_metrics_sum: ReplicatedMergeTree engine, report only"; !strings.Contains(logs.String(), want) {
+		t.Errorf("warning lacks %q; log:\n%s", want, logs.String())
+	}
+}
+
+// TestApplyWithConfig_OnlyStringTypesAreRetyped pins that the check converts
+// only between String and LowCardinality(String): a minority of another type,
+// or a target of another type, is reported.
+func TestApplyWithConfig_OnlyStringTypesAreRetyped(t *testing.T) {
+	const nullableLC = "LowCardinality(Nullable(String))"
+	for _, tt := range []struct {
+		name  string
+		types [3]string
+		left  string
+	}{
+		{name: "minority_other_type", types: [3]string{lcStringType, nullableLC, lcStringType}, left: "otel_metrics_sum"},
+		{name: "target_other_type", types: [3]string{nullableLC, nullableLC, plainStringType}, left: "otel_metrics_histogram"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := captureWarnings(t)
+			cfg := Config{Database: "otel"}.withDefaults()
+			rc := &recordingConn{metricNameTypes: map[string]string{
+				cfg.Tables.MetricsGauge:     tt.types[0],
+				cfg.Tables.MetricsSum:       tt.types[1],
+				cfg.Tables.MetricsHistogram: tt.types[2],
+			}}
+			if err := ApplyWithConfig(context.Background(), rc, cfg, []Signal{Metrics}); err != nil {
+				t.Fatalf("ApplyWithConfig: %v", err)
+			}
+			if got := retypes(rc.execs); len(got) != 0 {
+				t.Errorf("retyped outside String/LowCardinality(String): %v", got)
+			}
+			if want := tt.left + ": only String and LowCardinality(String) are retyped"; !strings.Contains(logs.String(), want) {
+				t.Errorf("warning lacks %q; log:\n%s", want, logs.String())
+			}
+		})
+	}
+}
+
+func TestProjectionNames(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		create string
+		want   []string
+	}{
+		{
+			name:   "catalog_projections",
+			create: "CREATE TABLE otel.t (`MetricName` String, `v` UInt8, INDEX i v TYPE minmax GRANULARITY 1, PROJECTION proj_series (SELECT MetricName GROUP BY MetricName), PROJECTION proj_metric_metadata (SELECT MetricName, any(v) GROUP BY MetricName)) ENGINE = MergeTree ORDER BY v",
+			want:   []string{"proj_series", "proj_metric_metadata"},
+		},
+		{
+			name:   "quoted_names",
+			create: "CREATE TABLE otel.t (`MetricName` String, PROJECTION `proj series` (SELECT MetricName), PROJECTION `a``b` (SELECT MetricName)) ENGINE = MergeTree ORDER BY tuple()",
+			want:   []string{"proj series", "a`b"},
+		},
+		{
+			name:   "table_comment",
+			create: "CREATE TABLE otel.t (`MetricName` String) ENGINE = MergeTree ORDER BY tuple() COMMENT 'xx PROJECTION fake ('",
+		},
+		{
+			name:   "column_comment_and_default",
+			create: "CREATE TABLE otel.t (`MetricName` String COMMENT 'a, PROJECTION fake (', `x` String DEFAULT 'b\\', PROJECTION fake2 (', `PROJECTION y` String) ENGINE = MergeTree ORDER BY tuple()",
+		},
+		{name: "none", create: "CREATE TABLE otel.t (`MetricName` String) ENGINE = MergeTree ORDER BY tuple()"},
+		{
+			// Only the column list is read, never a later parenthesised clause.
+			name:   "later_clause",
+			create: "CREATE TABLE otel.t (`MetricName` String) ENGINE = MergeTree ORDER BY (PROJECTION later (x))",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := projectionNames(tt.create); !slices.Equal(got, tt.want) {
+				t.Errorf("projectionNames = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

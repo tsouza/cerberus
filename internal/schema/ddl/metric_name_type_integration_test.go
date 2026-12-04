@@ -387,3 +387,73 @@ func TestApply_BlockedMinorityIsLeftAndWarned(t *testing.T) {
 		})
 	}
 }
+
+// TestApply_ReplicatedLayoutsReportOnly covers the replicated layouts, where
+// the check only reports: the collector's sum table exists with a row, merges
+// are stopped on it, and the full apply must still finish promptly, leave its
+// type alone, warn, and create the logs and traces schema.
+func TestApply_ReplicatedLayoutsReportOnly(t *testing.T) {
+	const replicatedEngine = "ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')"
+	for _, tc := range []struct {
+		name       string
+		cfg        ddl.Config
+		createDB   string
+		someEngine string
+		reason     string
+	}{
+		{
+			name: "replicated_database",
+			cfg: ddl.Config{Database: "otel_rdb", Cluster: replicatedTestCluster, DatabaseEngine: ddl.DatabaseEngine{
+				Replicated: true, ReplicatedZooPath: "/clickhouse/databases/otel_rdb",
+			}},
+			createDB:   `CREATE DATABASE otel_rdb ENGINE = Replicated('/clickhouse/databases/otel_rdb', '{shard}', '{replica}')`,
+			someEngine: "ReplicatedMergeTree",
+			reason:     "Replicated database",
+		},
+		{
+			name:       "on_cluster_replicated_engine",
+			cfg:        ddl.Config{Database: "otel_oc", Cluster: replicatedTestCluster, Engine: replicatedEngine},
+			createDB:   "CREATE DATABASE otel_oc",
+			someEngine: replicatedEngine,
+			reason:     "ON CLUSTER layout",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, image := range metricNameImages {
+				t.Run(image[strings.LastIndex(image, ":")+1:], func(t *testing.T) {
+					conn := startClickHouseReplicatedImage(t, image)
+					ctx, cancel := context.WithTimeout(context.Background(), metricNameTypeTestTimeout)
+					defer cancel()
+					logs := captureLog(t)
+
+					collector := strings.NewReplacer(`"otel".`, `"`+tc.cfg.Database+`".`, "ENGINE = MergeTree()", "ENGINE = "+tc.someEngine)
+					sum := `"` + tc.cfg.Database + `"."otel_metrics_sum"`
+					execAll(ctx, t, conn, tc.createDB,
+						collector.Replace(stockCollectorSumDDL), collector.Replace(stockSumUpRow),
+						"SYSTEM STOP MERGES "+sum)
+					defer execAll(ctx, t, conn, "SYSTEM START MERGES "+sum)
+
+					applyCtx, applyCancel := context.WithTimeout(ctx, retypeNoWaitTimeout)
+					defer applyCancel()
+					if err := ddl.ApplyWithConfig(applyCtx, conn, tc.cfg, ddl.All); err != nil {
+						t.Fatalf("apply on a %s with a collector-typed sum table: %v", tc.reason, err)
+					}
+					assertMetricNameTypes(ctx, t, conn, tc.cfg.Database, map[string]string{
+						"otel_metrics_gauge":     lcString,
+						"otel_metrics_sum":       plainString,
+						"otel_metrics_histogram": lcString,
+					})
+					if want := "otel_metrics_sum: " + tc.reason + ", report only"; !strings.Contains(logs.String(), want) {
+						t.Errorf("log lacks %q:\n%s", want, logs.String())
+					}
+					tables := listTables(ctx, t, conn, tc.cfg.Database)
+					for _, want := range []string{"otel_logs", "otel_traces"} {
+						if !slices.Contains(tables, want) {
+							t.Errorf("%s missing after the report-only MetricName check: %v", want, tables)
+						}
+					}
+				})
+			}
+		})
+	}
+}

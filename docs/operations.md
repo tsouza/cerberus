@@ -3539,11 +3539,17 @@ The practical contract for adopters:
   schema apply checks the three right after its metrics `CREATE`s:
   - When their types differ, the target is the type most of them carry (a
     tie goes to gauge, then sum, then histogram).
-  - A table with another type is retyped to the target only when no
-    projection and no skip index on it reads `MetricName`. The retype is a
-    type-only `MODIFY COLUMN` sent with `alter_sync=0`: the apply does not
-    wait for the mutation that rewrites the column's parts, and queries
-    read the old parts with the new type meanwhile.
+  - A table with another type is retyped to the target only when all of
+    these hold:
+    - the layout is single-node: `CERBERUS_CH_DATA_SHARDS` is at most 1,
+      `CERBERUS_SCHEMA_DATABASE_REPLICATED` is off, `CERBERUS_SCHEMA_CLUSTER`
+      is empty, `CERBERUS_SCHEMA_TABLE_ENGINE` is not a `Replicated*` engine, and
+      the table itself is a plain `MergeTree`;
+    - the change is `String` to `LowCardinality(String)` or back;
+    - no projection and no skip index on the table reads `MetricName`.
+  - The retype is a type-only `MODIFY COLUMN` sent with `alter_sync=0`: the
+    apply does not wait for the mutation that rewrites the column's parts,
+    and queries read the old parts with the new type meanwhile.
   - Any other table with another type is left as it is, and the apply logs
     one warning, `ddl: the metrics tables unioned through merge() have
     different MetricName types, and cerberus left them unchanged`, naming
@@ -3553,9 +3559,8 @@ The practical contract for adopters:
     readiness is unaffected, and the logs and traces DDL still runs.
   - The exponential-histogram and summary tables are never checked or
     retyped.
-  - Under data sharding (`CERBERUS_CH_DATA_SHARDS > 1`) the check reads
-    the `Distributed` wrappers after creating them and only warns; it never
-    retypes a sharded table.
+  - Under data sharding the check reads the `Distributed` wrappers after
+    creating them.
 
 #### Repairing mixed `MetricName` types
 
@@ -3607,8 +3612,22 @@ the table and target type the warning names.
    WHERE database = 'otel' AND table = 'otel_metrics_sum' AND NOT is_done;
    ```
 
-On a cluster (`CERBERUS_SCHEMA_CLUSTER` set, ordinary database), add
-`ON CLUSTER <cluster>` after the table name in every `ALTER`:
+On a `ReplicatedMergeTree` table each `ALTER` waits for the mutation the
+previous one started, so step 2 takes as long as rewriting the column and
+the projection on every replica; run it when the table can spare that.
+
+On a cluster (`CERBERUS_SCHEMA_CLUSTER` set, ordinary database), read the
+types on every host in step 1, since each host's tables can differ:
+
+```sql
+SELECT hostName() AS host, table, type
+FROM clusterAllReplicas('my_cluster', system.columns)
+WHERE database = 'otel' AND name = 'MetricName'
+  AND table IN ('otel_metrics_gauge', 'otel_metrics_sum', 'otel_metrics_histogram')
+ORDER BY host, table;
+```
+
+Then add `ON CLUSTER <cluster>` after the table name in every `ALTER`:
 
 ```sql
 ALTER TABLE otel.otel_metrics_sum ON CLUSTER my_cluster MODIFY COLUMN MetricName LowCardinality(String);

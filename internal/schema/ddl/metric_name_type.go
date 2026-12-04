@@ -30,26 +30,36 @@ import (
 // exists, and before the ALTERs that add cerberus's catalog projections. When
 // the unioned tables' MetricName types differ, the target is the type most of
 // them carry (a tie goes to the first table in gauge, sum, histogram order).
-// A table with another type is retyped to the target only when nothing else
-// on it reads MetricName: no projection of any kind and no skip index whose
-// expression reads MetricName. ClickHouse refuses to retype a column a
-// projection reads (code 524), and 24.8 one a skip index reads; the
-// projection data a drop-and-re-add would lose on existing parts is why the
-// check never drops one (docs/operations.background.md). Every other table
-// with another type is left as it is, and the check logs one warning naming
-// each unioned table, its type and what blocked the retype;
-// docs/operations.md has the repair runbook.
+// A table with another type is retyped to the target only when all of these
+// hold:
+//
+//   - the layout is single-node: no data sharding, no Replicated database, no
+//     ON CLUSTER and no Replicated* table engine in the config, and the table
+//     itself is a plain MergeTree. On ReplicatedMergeTree the next ALTER on
+//     the table waits for the retype's mutation, so the apply would wait at
+//     boot; under ON CLUSTER this node's probe does not see the other hosts'
+//     tables;
+//   - the change is String to LowCardinality(String) or back, the one
+//     conversion that cannot fail on existing rows;
+//   - no projection of any kind and no skip index whose expression reads
+//     MetricName is on the table. ClickHouse refuses to retype a column a
+//     projection reads (code 524), and 24.8 one a skip index reads; the
+//     projection data a drop-and-re-add would lose on existing parts is why
+//     the check never drops one.
+//
+// Every other table with another type is left as it is, and the check logs
+// one warning naming each unioned table, its type and why it was not
+// retyped; docs/operations.md has the repair runbook and
+// docs/operations.background.md the measurements behind each rule.
 //
 // The retype is a type-only MODIFY COLUMN (codec and statistics stay) sent
 // with alter_sync=0, so the apply never waits on the mutation that rewrites
-// the column's parts. The check never fails the apply: a failed probe or
-// retype is logged, and the apply goes on.
+// the column's parts; on a plain MergeTree the ALTERs that follow do not wait
+// on it either. The check never fails the apply: a failed probe or retype is
+// logged, and the apply goes on.
 //
-// The data-sharded layout gets a report-only check over its Distributed
-// wrappers, the tables merge() reads there. Each wrapper copied its columns
-// from its `_local` table when it was created, and one node's system tables
-// show only that node's `_local` tables, so the check cannot retype a sharded
-// schema consistently; it warns, and the runbook covers that layout.
+// The data-sharded layout's check reads the Distributed wrappers, the tables
+// merge() reads there, after their CREATEs.
 
 const (
 	// alterSyncSetting / alterSyncNoWait make an ALTER return once its
@@ -58,10 +68,12 @@ const (
 	alterSyncSetting = "alter_sync"
 	alterSyncNoWait  = 0
 
-	// projectionNamePattern extracts each projection name from a table's
-	// create_table_query; a name is either back-quoted or runs to the next
-	// space or parenthesis.
-	projectionNamePattern = "PROJECTION (`[^`]+`|[^ (]+)"
+	// mergeTreeEngine is the only live table engine the check retypes.
+	mergeTreeEngine = "MergeTree"
+
+	// projectionKeyword opens a projection element in a CREATE statement's
+	// column list.
+	projectionKeyword = "PROJECTION "
 
 	// metricNameRunbook points the warning at the repair procedure.
 	metricNameRunbook = "docs/operations.md#repairing-mixed-metricname-types"
@@ -71,14 +83,35 @@ const (
 type metricNameCheck struct {
 	// tables are the merge()-unioned metrics tables, in tie-break order.
 	tables []string
-	// reportOnly makes the check warn without retyping anything.
-	reportOnly bool
+	// reportOnly, when not empty, names the layout that makes the check warn
+	// without retyping anything.
+	reportOnly string
+}
+
+// metricNameRetypable are the MetricName types the check converts between.
+var metricNameRetypable = []string{"String", "LowCardinality(String)"}
+
+// metricNameReportOnly returns why cfg's layout makes the MetricName check
+// report-only, or "" for a single-node layout the check may retype.
+func metricNameReportOnly(cfg Config) string {
+	switch {
+	case cfg.DataShardCount > 1:
+		return "data-sharded layout"
+	case cfg.DatabaseEngine.Replicated:
+		return "Replicated database"
+	case cfg.Cluster != "":
+		return "ON CLUSTER layout"
+	case strings.HasPrefix(cfg.Engine, "Replicated"):
+		return "Replicated table engine"
+	}
+	return ""
 }
 
 // metricNameTable is one unioned table as the check found it.
 type metricNameTable struct {
-	name string
-	typ  string
+	name   string
+	typ    string
+	engine string
 	// blockers name what reads MetricName on the table besides the column
 	// itself: each projection and each skip index whose expression reads it.
 	blockers []string
@@ -169,8 +202,12 @@ func (c metricNameCheck) reconcile(ctx context.Context, conn driver.Conn, cfg Co
 		switch {
 		case t.typ == target:
 			continue
-		case c.reportOnly:
-			out.left = append(out.left, metricNameLeft{table: t, reason: "data-sharded layout, report only"})
+		case c.reportOnly != "":
+			out.left = append(out.left, metricNameLeft{table: t, reason: c.reportOnly + ", report only"})
+		case t.engine != mergeTreeEngine:
+			out.left = append(out.left, metricNameLeft{table: t, reason: t.engine + " engine, report only"})
+		case !slices.Contains(metricNameRetypable, t.typ) || !slices.Contains(metricNameRetypable, target):
+			out.left = append(out.left, metricNameLeft{table: t, reason: "only String and LowCardinality(String) are retyped"})
 		case len(t.blockers) > 0:
 			out.left = append(out.left, metricNameLeft{table: t, reason: "read by " + strings.Join(t.blockers, ", ")})
 		default:
@@ -209,13 +246,10 @@ func metricNameTypeTarget(tables []metricNameTable) (string, bool) {
 }
 
 // renderRetypeMetricName returns the type-only MODIFY COLUMN that retypes
-// table's MetricName to typ, a type name as system.columns reports it.
+// table's MetricName to typ, a type name as system.columns reports it. It
+// carries no ON CLUSTER: a clustered layout is report-only.
 func renderRetypeMetricName(cfg Config, table, typ string) string {
-	stmt := chsql.AlterTableModifyColumn(cfg.Database, table, metricNameColumn, chsql.TypeRaw(typ))
-	if cluster := cfg.tableCluster(); cluster != "" {
-		stmt.OnCluster(cluster)
-	}
-	return stmt.SQL()
+	return chsql.AlterTableModifyColumn(cfg.Database, table, metricNameColumn, chsql.TypeRaw(typ)).SQL()
 }
 
 // probeMetricNameTables reads, for each of tables that exists with a
@@ -250,16 +284,30 @@ func probeMetricNameTables(ctx context.Context, conn driver.Conn, database strin
 	}
 	// system.projections is absent on ClickHouse 24.8, so the projection
 	// names come from each table's CREATE statement, on every version.
-	projections, err := queryPairs(ctx, conn, chsql.NewQuery().
-		Select(chsql.Col("name"), chsql.Call("arrayJoin",
-			chsql.Call("extractAll", chsql.Col("create_table_query"), chsql.Lit(projectionNamePattern)))).
+	query, args := chsql.NewQuery().
+		Select(chsql.Col("name"), chsql.Col("engine"), chsql.Col("create_table_query")).
 		From(chsql.Qual("system", "tables")).
 		Where(chsql.And(
 			chsql.Eq(chsql.Col("database"), chsql.Lit(database)),
 			chsql.In(chsql.Col("name"), names...),
-		)))
+		)).Build()
+	rows, err := conn.Query(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("read projections: %w", err)
+		return nil, fmt.Errorf("read tables: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	engines := map[string]string{}
+	projections := map[string][]string{}
+	for rows.Next() {
+		var name, engine, create string
+		if err := rows.Scan(&name, &engine, &create); err != nil {
+			return nil, fmt.Errorf("read tables: %w", err)
+		}
+		engines[name] = engine
+		projections[name] = projectionNames(create)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read tables: %w", err)
 	}
 	var out []metricNameTable
 	for _, table := range tables {
@@ -274,7 +322,7 @@ func probeMetricNameTables(ctx context.Context, conn driver.Conn, database strin
 		for _, i := range indexes[table] {
 			blockers = append(blockers, "skip index "+i)
 		}
-		out = append(out, metricNameTable{name: table, typ: typ[0], blockers: blockers})
+		out = append(out, metricNameTable{name: table, typ: typ[0], engine: engines[table], blockers: blockers})
 	}
 	return out, nil
 }
@@ -297,4 +345,74 @@ func queryPairs(ctx context.Context, conn driver.Conn, q *chsql.QueryBuilder) (m
 		out[key] = append(out[key], value)
 	}
 	return out, rows.Err()
+}
+
+// projectionNames returns the names of the projections a CREATE TABLE
+// statement declares, unquoted. It reads only the top level of the statement's
+// first parenthesised list, the column list, so a PROJECTION inside a string
+// literal, a quoted identifier or a later clause (a table COMMENT) is not one.
+func projectionNames(create string) []string {
+	var names []string
+	depth := 0
+	elementStart := false
+	for i := 0; i < len(create); i++ {
+		switch c := create[i]; c {
+		case '\'', '`', '"':
+			i = skipQuoted(create, i)
+			elementStart = false
+		case '(':
+			depth++
+			elementStart = depth == 1
+		case ')':
+			depth--
+			if depth == 0 {
+				return names
+			}
+		case ',':
+			elementStart = depth == 1
+		case ' ', '\t', '\n', '\r':
+		default:
+			if elementStart && strings.HasPrefix(create[i:], projectionKeyword) {
+				name, end := readIdentifier(create, i+len(projectionKeyword))
+				names = append(names, name)
+				i = end - 1
+			}
+			elementStart = false
+		}
+	}
+	return names
+}
+
+// skipQuoted returns the index of the quote that closes the quoted token
+// opening at s[start]. A doubled quote or a backslash escapes the next byte.
+func skipQuoted(s string, start int) int {
+	quote := s[start]
+	for i := start + 1; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case quote:
+			if i+1 < len(s) && s[i+1] == quote {
+				i++
+				continue
+			}
+			return i
+		}
+	}
+	return len(s)
+}
+
+// readIdentifier reads the identifier starting at s[start], back-quoted or
+// bare, and returns it unquoted with the index just past it.
+func readIdentifier(s string, start int) (string, int) {
+	if start < len(s) && s[start] == '`' {
+		end := skipQuoted(s, start)
+		name := strings.ReplaceAll(s[start+1:min(end, len(s))], "``", "`")
+		return strings.ReplaceAll(name, "\\`", "`"), end + 1
+	}
+	end := start
+	for end < len(s) && !strings.ContainsRune(" (\t\n", rune(s[end])) {
+		end++
+	}
+	return s[start:end], end
 }

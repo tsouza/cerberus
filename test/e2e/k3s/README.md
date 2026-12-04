@@ -90,8 +90,9 @@ cold start the metrics tables can come up mixed. Cerberus reads each
 table's own sorting key. The read path unions the gauge, sum and histogram
 tables through `merge()` and filters `MetricName` in `PREWHERE`, which
 ClickHouse rejects (code 182) unless the three carry the same `MetricName`
-type. The schema apply retypes the one that disagrees when nothing else on
-it reads `MetricName`, and otherwise warns
+type. On a single-node layout, such as this stack's standalone ClickHouse,
+the schema apply retypes the one that disagrees when nothing else on it
+reads `MetricName`, and otherwise warns
 (`internal/schema/ddl/metric_name_type.go`; `docs/operations.md`,
 "Repairing mixed `MetricName` types"). On a cold start the collector's
 tables carry no projection yet, so the retype applies.

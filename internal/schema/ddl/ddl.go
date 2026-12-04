@@ -1210,7 +1210,8 @@ func renderDistributedWrapper(cfg Config, table, localTable string) string {
 // not care about ALTER ordering).
 //
 // The metrics MetricName check moves from the local tables to the wrappers,
-// after the wrapper CREATEs, and only reports: see metric_name_type.go.
+// after the wrapper CREATEs, and only reports (metricNameReportOnly): see
+// metric_name_type.go.
 func planDataShardedSignal(cfg Config, s Signal) (signalPlan, error) {
 	localCfg, pairs := cfg.dataShardLocalConfig(s)
 	plan, err := planSignal(localCfg, s)
@@ -1221,7 +1222,7 @@ func planDataShardedSignal(cfg Config, s Signal) (signalPlan, error) {
 		plan.stmts = append(plan.stmts, renderDistributedWrapper(cfg, p.original, p.local))
 	}
 	if plan.metricNameCheck != nil {
-		plan.metricNameCheck = &metricNameCheck{tables: metricUnionTables(cfg), reportOnly: true}
+		plan.metricNameCheck = &metricNameCheck{tables: metricUnionTables(cfg), reportOnly: metricNameReportOnly(cfg)}
 		plan.checkAt = len(plan.stmts)
 	}
 	return plan, nil
@@ -1346,7 +1347,7 @@ func planSignal(cfg Config, s Signal) (signalPlan, error) {
 		if cfg.ColumnStatisticsEnabled {
 			stmts = append(stmts, renderMetricsColumnStatistics(cfg)...)
 		}
-		return signalPlan{stmts: stmts, metricNameCheck: &metricNameCheck{tables: metricUnionTables(cfg)}, checkAt: checkAt}, nil
+		return signalPlan{stmts: stmts, metricNameCheck: &metricNameCheck{tables: metricUnionTables(cfg), reportOnly: metricNameReportOnly(cfg)}, checkAt: checkAt}, nil
 	case Logs:
 		logs, err := renderLogsTable(cfg)
 		if err != nil {
