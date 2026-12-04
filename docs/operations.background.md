@@ -1300,3 +1300,76 @@ before v1.26.0 refuses to start. Behaviour below the minimum is otherwise
 unchanged in v1.25.0: the boot check still accepts down to 24.8 and the SQL
 still resolves against the server's own version, so the upgrade notice is the
 only thing an operator on an older server sees change.
+
+## Why the `MetricName` check retypes so little
+
+A cold start where cerberus and the stock collector both create the metrics
+tables leaves them mixed: each table takes the `MetricName` type of whichever
+writer created it. `StorageMerge` keeps a column eligible for `PREWHERE` only
+while its type and default kind match across every member table, so the
+`merge()` union over gauge and sum refuses the read path's
+`PREWHERE MetricName = …` with code 182. The schema apply could fix every mixed
+set; it fixes only the cheap and safe case, and reports the rest.
+
+**Only gauge, sum and histogram vote.** They are the tables the read path
+unions (`schema.Metrics.ConfiguredMetricTables`). The exponential-histogram
+and summary tables are never read through that union, so their type cannot
+cause the error, and counting them could outvote the unioned tables: with sum
+from the collector and the other four from cerberus that is harmless, but a
+collector that won the exponential-histogram and summary tables would have
+made `String` the majority and retyped gauge and histogram for no reason.
+
+**A projection or a skip index over `MetricName` stops the retype.**
+ClickHouse refuses `MODIFY COLUMN` on a column a projection reads (code 524).
+24.8 refuses it on a column a skip index reads as well; 26.8 accepts it and
+rebuilds the index inside the mutation. One rule for every supported version
+keeps the boot path's behaviour the same everywhere, and keeps an operator's
+index rebuild an operator's decision. Dropping cerberus's catalog projections,
+retyping, and re-adding them was rejected. Measured on 24.8 and 26.8, a
+re-added projection covers only parts written afterwards:
+`OPTIMIZE … FINAL` cannot rebuild it on the old parts (code 388), and
+`force_optimize_projection=1` queries over them fail (code 584) until a
+`MATERIALIZE PROJECTION` rewrites every part. Doing that from the boot path
+means rewriting a whole table's projection data without an operator's say,
+and an operator's own projection or index is not cerberus's to drop at all.
+A table that has carried a projection has also been in use long enough that
+the operator should choose when to pay for the rewrite, so the apply warns
+and points at the runbook instead.
+
+**The check never fails the apply.** A failing check that failed the metrics
+signal would fail `ApplyWithConfig`, which keeps `/readyz` at
+"schema pending" for every head and stops the logs and traces DDL behind it.
+A mixed `MetricName` breaks only PromQL reads that union the mismatched
+tables; it is not a reason to keep LogQL and TraceQL down.
+
+**`alter_sync=0`, not `mutations_sync=0`.** A `MODIFY COLUMN` that changes the
+type starts a mutation that rewrites the column in every part. With merges
+stopped on the table, on 24.8.14, 26.3.72 and 26.8.54, the statement with the
+default settings was still waiting after the 25 s client timeout;
+`mutations_sync` already defaults to 0 and setting it explicitly changed
+nothing; `alter_sync=0` returned at once with the new type in
+`system.columns`. Queries during the mutation read the old parts converted to
+the new type, and the follow-up `ADD PROJECTION IF NOT EXISTS`, `ADD INDEX`
+and `ADD STATISTICS` statements of the same apply returned at once with the
+mutation still pending.
+
+**Projections are read from `system.tables`.** `system.projections` does not
+exist on 24.8, the support floor, so the check extracts projection names from
+each table's `create_table_query`; skip indexes come from
+`system.data_skipping_indices`, which every supported version has.
+
+**The data-sharded layout only reports.** `merge()` there reads the
+`Distributed` wrappers, and each wrapper copied its column types from its
+`<table>_local` table when it was created. A consistent retype would have to
+change every shard's `_local` table and then every wrapper, but one node's
+system tables show only its own `_local` tables, and collectors are expected
+to write to `_local` directly, so a node cannot tell what the other shards
+hold. The check reads the wrappers, warns when they disagree, and leaves the
+repair to the runbook, which was run against a single-shard cluster with a
+Keeper on 24.8 and 26.8 (on 24.8, `merge()` over `Distributed` tables refuses
+`PREWHERE` outright, mixed types or not).
+
+**The runbook was run as printed.** Plain database, `ON CLUSTER`, and a
+`Replicated` database, on 24.8.14 and 26.8.54: the `merge()` query failed with
+code 182 before and returned every row after; the re-added projection served
+`force_optimize_projection=1` queries after `MATERIALIZE PROJECTION`.

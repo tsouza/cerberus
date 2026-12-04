@@ -10,59 +10,82 @@ import (
 )
 
 // recordingConn is a driver.Conn that records the SQL passed to Exec and
-// no-ops it. QueryRow answers the logs body text-index probe and Query the
-// metrics MetricName type probe (metricNameTypes, one row per entry); the
-// embedded nil driver.Conn supplies the rest of the interface (never called
-// here).
+// no-ops it. QueryRow answers the logs body text-index probe; Query answers
+// the metrics MetricName check's three probes from metricNameTypes,
+// metricNameProjections and metricNameIndexes. The embedded nil driver.Conn
+// supplies the rest of the interface (never called here).
 type recordingConn struct {
 	driver.Conn
-	execs              []string
-	bodyTextIndexCount uint64
-	queryRowErr        error
-	metricNameTypes    map[string]string
-	queryErr           error
-	queries            int
+	execs                 []string
+	bodyTextIndexCount    uint64
+	queryRowErr           error
+	metricNameTypes       map[string]string
+	metricNameProjections map[string][]string
+	metricNameIndexes     map[string][]string
+	queryErr              error
+	execErr               map[string]error
+	queries               int
 }
 
 func (r *recordingConn) Exec(_ context.Context, query string, _ ...any) error {
 	r.execs = append(r.execs, query)
+	for marker, err := range r.execErr {
+		if strings.Contains(query, marker) {
+			return err
+		}
+	}
 	return nil
 }
 
-func (r *recordingConn) Query(context.Context, string, ...any) (driver.Rows, error) {
+func (r *recordingConn) Query(_ context.Context, query string, _ ...any) (driver.Rows, error) {
 	r.queries++
 	if r.queryErr != nil {
 		return nil, r.queryErr
 	}
-	rows := &tableTypeRows{}
-	for table, typ := range r.metricNameTypes {
-		rows.rows = append(rows.rows, [2]string{table, typ})
+	rows := &pairRows{}
+	switch {
+	case strings.Contains(query, "`columns`"):
+		for table, typ := range r.metricNameTypes {
+			rows.rows = append(rows.rows, [2]string{table, typ})
+		}
+	case strings.Contains(query, "`data_skipping_indices`"):
+		rows.add(r.metricNameIndexes)
+	case strings.Contains(query, "`tables`"):
+		rows.add(r.metricNameProjections)
 	}
 	return rows, nil
 }
 
-// tableTypeRows is a driver.Rows over (table, type) string pairs, the shape
-// metricNameTypes scans.
-type tableTypeRows struct {
+// pairRows is a driver.Rows over (string, string) rows, the shape every
+// MetricName check probe scans.
+type pairRows struct {
 	driver.Rows
 	rows [][2]string
 	next int
 }
 
-func (r *tableTypeRows) Next() bool {
+func (r *pairRows) add(m map[string][]string) {
+	for key, values := range m {
+		for _, v := range values {
+			r.rows = append(r.rows, [2]string{key, v})
+		}
+	}
+}
+
+func (r *pairRows) Next() bool {
 	r.next++
 	return r.next <= len(r.rows)
 }
 
-func (r *tableTypeRows) Scan(dest ...any) error {
+func (r *pairRows) Scan(dest ...any) error {
 	row := r.rows[r.next-1]
 	*dest[0].(*string) = row[0]
 	*dest[1].(*string) = row[1]
 	return nil
 }
 
-func (r *tableTypeRows) Err() error   { return nil }
-func (r *tableTypeRows) Close() error { return nil }
+func (r *pairRows) Err() error   { return nil }
+func (r *pairRows) Close() error { return nil }
 
 func (r *recordingConn) QueryRow(context.Context, string, ...any) driver.Row {
 	return recordingRow{value: r.bodyTextIndexCount, err: r.queryRowErr}
@@ -200,7 +223,7 @@ type cloudRefusingStatisticsConn struct {
 // Query answers the metrics MetricName type probe with no rows: a server
 // whose metrics tables agree needs no reconcile.
 func (c *cloudRefusingStatisticsConn) Query(context.Context, string, ...any) (driver.Rows, error) {
-	return &tableTypeRows{}, nil
+	return &pairRows{}, nil
 }
 
 func (c *cloudRefusingStatisticsConn) Exec(_ context.Context, query string, _ ...any) error {

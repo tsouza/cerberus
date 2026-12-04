@@ -3,7 +3,11 @@
 package ddl_test
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -144,28 +148,60 @@ const (
 	legacySeriesProjectionDDL = `ALTER TABLE "otel"."otel_metrics_sum"
     ADD PROJECTION IF NOT EXISTS proj_series
     (SELECT MetricName, Attributes, max(TimeUnix) GROUP BY MetricName, Attributes)`
+
+	// metricNameSkipIndexDDL is an operator's skip index over MetricName on
+	// the collector's sum table.
+	metricNameSkipIndexDDL = `ALTER TABLE "otel"."otel_metrics_sum"
+    ADD INDEX idx_metric_name MetricName TYPE bloom_filter GRANULARITY 1`
 )
 
 const (
 	metricNameTypeTestTimeout = 2 * time.Minute
-	upSampleName              = "up"
-	wantUpSamples             = 1
+	// retypeNoWaitTimeout bounds an apply whose retype mutation cannot run.
+	// An apply that waited on the mutation would run into it.
+	retypeNoWaitTimeout = time.Minute
+	upSampleName        = "up"
+	wantUpSamples       = 1
+	lcString            = "LowCardinality(String)"
+	plainString         = "String"
 )
 
-// metricsTables are the five default metrics table names.
-var metricsTables = []string{
-	"otel_metrics_gauge",
-	"otel_metrics_sum",
-	"otel_metrics_histogram",
-	"otel_metrics_exponential_histogram",
-	"otel_metrics_summary",
+// metricNameImages are the servers the MetricName check runs against: the
+// oldest supported LTS and the newest.
+var metricNameImages = []string{
+	"clickhouse/clickhouse-server:24.8-alpine",
+	defaultClickHouseImage,
 }
 
-// metricNameTypesIn reads every metrics table's MetricName type.
+// unionTables are the default gauge, sum and histogram tables, the ones the
+// read path unions through merge().
+var unionTables = []string{"otel_metrics_gauge", "otel_metrics_sum", "otel_metrics_histogram"}
+
+// forEachImage runs fn as one subtest per metricNameImages server.
+func forEachImage(t *testing.T, fn func(t *testing.T, conn driver.Conn, database string)) {
+	for _, image := range metricNameImages {
+		t.Run(image[strings.LastIndex(image, ":")+1:], func(t *testing.T) {
+			conn, database := startClickHouseImage(t, image)
+			fn(t, conn, database)
+		})
+	}
+}
+
+// captureLog routes slog.Default to a buffer for the rest of the test.
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &buf
+}
+
+// metricNameTypesIn reads the union tables' MetricName types.
 func metricNameTypesIn(ctx context.Context, t *testing.T, conn driver.Conn, database string) map[string]string {
 	t.Helper()
-	names := make([]chsql.Frag, 0, len(metricsTables))
-	for _, table := range metricsTables {
+	names := make([]chsql.Frag, 0, len(unionTables))
+	for _, table := range unionTables {
 		names = append(names, chsql.Lit(table))
 	}
 	query, args := chsql.NewQuery().
@@ -196,16 +232,25 @@ func metricNameTypesIn(ctx context.Context, t *testing.T, conn driver.Conn, data
 	return types
 }
 
-// assertOneMetricNameType fails unless every metrics table exists with the
-// MetricName type want.
-func assertOneMetricNameType(ctx context.Context, t *testing.T, conn driver.Conn, database, want string) {
+// assertMetricNameTypes fails unless each union table carries the type want
+// gives it.
+func assertMetricNameTypes(ctx context.Context, t *testing.T, conn driver.Conn, database string, want map[string]string) {
 	t.Helper()
-	types := metricNameTypesIn(ctx, t, conn, database)
-	for _, table := range metricsTables {
-		if got, ok := types[table]; !ok || got != want {
-			t.Errorf("%s MetricName type = %q (present %v), want %q; all: %v", table, got, ok, want, types)
+	got := metricNameTypesIn(ctx, t, conn, database)
+	for _, table := range unionTables {
+		if got[table] != want[table] {
+			t.Errorf("%s MetricName type = %q, want %q; all: %v", table, got[table], want[table], got)
 		}
 	}
+}
+
+// oneType maps every union table to typ.
+func oneType(typ string) map[string]string {
+	out := map[string]string{}
+	for _, table := range unionTables {
+		out[table] = typ
+	}
+	return out
 }
 
 // countUpOverGaugeAndSum runs the shape every failing query in the e2e run
@@ -226,34 +271,6 @@ func countUpOverGaugeAndSum(ctx context.Context, t *testing.T, conn driver.Conn)
 	return n
 }
 
-// projectionsOn returns the names of the projections table carries.
-func projectionsOn(ctx context.Context, t *testing.T, conn driver.Conn, database, table string) []string {
-	t.Helper()
-	query, args := chsql.NewQuery().
-		Select(chsql.Col("name")).
-		From(chsql.Qual("system", "projections")).
-		Where(chsql.And(
-			chsql.Eq(chsql.Col("database"), chsql.Lit(database)),
-			chsql.Eq(chsql.Col("table"), chsql.Lit(table)),
-		)).
-		OrderBy(chsql.Col("name"), false).
-		Build()
-	rows, err := conn.Query(ctx, query, args...)
-	if err != nil {
-		t.Fatalf("query projections: %v", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var names []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			t.Fatalf("scan projection: %v", err)
-		}
-		names = append(names, name)
-	}
-	return names
-}
-
 func execAll(ctx context.Context, t *testing.T, conn driver.Conn, stmts ...string) {
 	t.Helper()
 	for _, stmt := range stmts {
@@ -266,64 +283,107 @@ func execAll(ctx context.Context, t *testing.T, conn driver.Conn, stmts ...strin
 // TestApply_CollectorWonSumTable replays the e2e run's startup order: the
 // collector's exporter created otel_metrics_sum (MetricName String) and wrote
 // to it before cerberus's auto-create reached it, and cerberus created the
-// other four tables. Every metrics table must end with one MetricName type,
-// and the gauge+sum merge() union must answer a PREWHERE MetricName filter,
-// including the row the collector wrote.
+// other tables. The union tables must end with one MetricName type, and the
+// gauge+sum merge() union must answer a PREWHERE MetricName filter, including
+// the row the collector wrote.
 func TestApply_CollectorWonSumTable(t *testing.T) {
-	conn, database := startClickHouse(t)
-	ctx, cancel := context.WithTimeout(context.Background(), metricNameTypeTestTimeout)
-	defer cancel()
+	forEachImage(t, func(t *testing.T, conn driver.Conn, database string) {
+		ctx, cancel := context.WithTimeout(context.Background(), metricNameTypeTestTimeout)
+		defer cancel()
 
-	execAll(ctx, t, conn, stockCollectorSumDDL, stockSumUpRow)
-	if err := ddl.ApplyWithConfig(ctx, conn, ddl.Config{Database: database}, []ddl.Signal{ddl.Metrics}); err != nil {
-		t.Fatalf("apply metrics schema: %v", err)
-	}
-	assertOneMetricNameType(ctx, t, conn, database, "LowCardinality(String)")
-	if got := countUpOverGaugeAndSum(ctx, t, conn); got != wantUpSamples {
-		t.Errorf("up samples over merge(gauge|sum) = %d, want %d", got, wantUpSamples)
-	}
+		execAll(ctx, t, conn, stockCollectorSumDDL, stockSumUpRow)
+		if err := ddl.ApplyWithConfig(ctx, conn, ddl.Config{Database: database}, []ddl.Signal{ddl.Metrics}); err != nil {
+			t.Fatalf("apply metrics schema: %v", err)
+		}
+		assertMetricNameTypes(ctx, t, conn, database, oneType(lcString))
+		if got := countUpOverGaugeAndSum(ctx, t, conn); got != wantUpSamples {
+			t.Errorf("up samples over merge(gauge|sum) = %d, want %d", got, wantUpSamples)
+		}
+	})
 }
 
 // TestApply_CollectorWonMostTables covers cerberus starting next to a
-// collector that already created gauge, sum and histogram: the two tables
-// cerberus adds take the collector's MetricName String, and the collector's
-// tables keep theirs.
+// collector that already created gauge, sum and histogram: they agree, so
+// nothing is retyped.
 func TestApply_CollectorWonMostTables(t *testing.T) {
-	conn, database := startClickHouse(t)
-	ctx, cancel := context.WithTimeout(context.Background(), metricNameTypeTestTimeout)
-	defer cancel()
+	forEachImage(t, func(t *testing.T, conn driver.Conn, database string) {
+		ctx, cancel := context.WithTimeout(context.Background(), metricNameTypeTestTimeout)
+		defer cancel()
 
-	execAll(ctx, t, conn, stockCollectorGaugeDDL, stockCollectorSumDDL, stockCollectorHistogramDDL, stockSumUpRow)
-	if err := ddl.ApplyWithConfig(ctx, conn, ddl.Config{Database: database}, []ddl.Signal{ddl.Metrics}); err != nil {
-		t.Fatalf("apply metrics schema: %v", err)
-	}
-	assertOneMetricNameType(ctx, t, conn, database, "String")
-	if got := countUpOverGaugeAndSum(ctx, t, conn); got != wantUpSamples {
-		t.Errorf("up samples over merge(gauge|sum) = %d, want %d", got, wantUpSamples)
-	}
+		execAll(ctx, t, conn, stockCollectorGaugeDDL, stockCollectorSumDDL, stockCollectorHistogramDDL, stockSumUpRow)
+		if err := ddl.ApplyWithConfig(ctx, conn, ddl.Config{Database: database}, []ddl.Signal{ddl.Metrics}); err != nil {
+			t.Fatalf("apply metrics schema: %v", err)
+		}
+		assertMetricNameTypes(ctx, t, conn, database, oneType(plainString))
+		if got := countUpOverGaugeAndSum(ctx, t, conn); got != wantUpSamples {
+			t.Errorf("up samples over merge(gauge|sum) = %d, want %d", got, wantUpSamples)
+		}
+	})
 }
 
-// TestApply_RepairsMixedSchemaWithProjections covers a mixed schema an
-// earlier cerberus left behind: it lost the sum table to the collector and
-// then added its catalog projection to it. ClickHouse refuses to retype a
-// column a projection reads, so the apply must drop the projection, retype,
-// and re-add every catalog projection.
-func TestApply_RepairsMixedSchemaWithProjections(t *testing.T) {
-	conn, database := startClickHouse(t)
-	ctx, cancel := context.WithTimeout(context.Background(), metricNameTypeTestTimeout)
-	defer cancel()
+// TestApply_RetypeDoesNotWaitOnItsMutation stops merges on the collector's
+// sum table, so the mutation a retype starts cannot finish. The apply must
+// return anyway, with the sum table retyped and its rows still answering.
+func TestApply_RetypeDoesNotWaitOnItsMutation(t *testing.T) {
+	forEachImage(t, func(t *testing.T, conn driver.Conn, database string) {
+		ctx, cancel := context.WithTimeout(context.Background(), metricNameTypeTestTimeout)
+		defer cancel()
 
-	execAll(ctx, t, conn, stockCollectorSumDDL, stockSumUpRow, legacySeriesProjectionDDL)
-	if err := ddl.ApplyWithConfig(ctx, conn, ddl.Config{Database: database}, []ddl.Signal{ddl.Metrics}); err != nil {
-		t.Fatalf("apply metrics schema over a mixed schema: %v", err)
-	}
-	assertOneMetricNameType(ctx, t, conn, database, "LowCardinality(String)")
-	if got := countUpOverGaugeAndSum(ctx, t, conn); got != wantUpSamples {
-		t.Errorf("up samples over merge(gauge|sum) = %d, want %d", got, wantUpSamples)
-	}
-	got := projectionsOn(ctx, t, conn, database, "otel_metrics_sum")
-	want := []string{"proj_metric_metadata", "proj_series"}
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
-		t.Errorf("otel_metrics_sum projections = %v, want %v", got, want)
+		execAll(ctx, t, conn, stockCollectorSumDDL, stockSumUpRow, `SYSTEM STOP MERGES "otel"."otel_metrics_sum"`)
+		defer execAll(ctx, t, conn, `SYSTEM START MERGES "otel"."otel_metrics_sum"`)
+		applyCtx, applyCancel := context.WithTimeout(ctx, retypeNoWaitTimeout)
+		defer applyCancel()
+		if err := ddl.ApplyWithConfig(applyCtx, conn, ddl.Config{Database: database}, []ddl.Signal{ddl.Metrics}); err != nil {
+			t.Fatalf("apply metrics schema with the retype mutation stalled: %v", err)
+		}
+		assertMetricNameTypes(ctx, t, conn, database, oneType(lcString))
+		if got := countUpOverGaugeAndSum(ctx, t, conn); got != wantUpSamples {
+			t.Errorf("up samples over merge(gauge|sum) = %d, want %d", got, wantUpSamples)
+		}
+	})
+}
+
+// TestApply_BlockedMinorityIsLeftAndWarned covers a collector-created sum
+// table that something else reads MetricName on: cerberus's own projection,
+// left by an earlier cerberus, or an operator's skip index. The apply leaves
+// the table's type alone, warns naming the blocker, and still applies every
+// signal.
+func TestApply_BlockedMinorityIsLeftAndWarned(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		blocker string
+		want    string
+	}{
+		{name: "projection", blocker: legacySeriesProjectionDDL, want: "otel_metrics_sum: read by projection proj_series"},
+		{name: "skip_index", blocker: metricNameSkipIndexDDL, want: "otel_metrics_sum: read by skip index idx_metric_name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			forEachImage(t, func(t *testing.T, conn driver.Conn, database string) {
+				ctx, cancel := context.WithTimeout(context.Background(), metricNameTypeTestTimeout)
+				defer cancel()
+				logs := captureLog(t)
+
+				execAll(ctx, t, conn, stockCollectorSumDDL, stockSumUpRow, tc.blocker)
+				if err := ddl.ApplyWithConfig(ctx, conn, ddl.Config{Database: database}, ddl.All); err != nil {
+					t.Fatalf("apply over a blocked mixed schema: %v", err)
+				}
+				assertMetricNameTypes(ctx, t, conn, database, map[string]string{
+					"otel_metrics_gauge":     lcString,
+					"otel_metrics_sum":       plainString,
+					"otel_metrics_histogram": lcString,
+				})
+				for _, want := range []string{"level=WARN", tc.want, "otel_metrics_sum: String"} {
+					if !strings.Contains(logs.String(), want) {
+						t.Errorf("log lacks %q:\n%s", want, logs.String())
+					}
+				}
+				tables := listTables(ctx, t, conn, database)
+				for _, want := range []string{"otel_logs", "otel_traces"} {
+					if !slices.Contains(tables, want) {
+						t.Errorf("%s missing after the warned MetricName check: %v", want, tables)
+					}
+				}
+			})
+		})
 	}
 }

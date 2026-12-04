@@ -642,40 +642,6 @@ func TestAlterTableDropIndex(t *testing.T) {
 	}
 }
 
-// TestAlterTableDropProjection pins the DROP PROJECTION statement: the
-// fully-qualified (or bare) <db>.<table>, the idempotent IF EXISTS guard, the
-// projection name, and the optional ON CLUSTER clause.
-func TestAlterTableDropProjection(t *testing.T) {
-	cases := []struct {
-		name string
-		stmt *DropProjectionBuilder
-		want string
-	}{
-		{
-			"unqualified_table",
-			AlterTableDropProjection("", "otel_metrics_sum", "proj_series"),
-			"ALTER TABLE otel_metrics_sum DROP PROJECTION IF EXISTS proj_series",
-		},
-		{
-			"qualified_table",
-			AlterTableDropProjection("otel", "otel_metrics_sum", "proj_series"),
-			"ALTER TABLE otel.otel_metrics_sum DROP PROJECTION IF EXISTS proj_series",
-		},
-		{
-			"on_cluster",
-			AlterTableDropProjection("otel", "otel_metrics_sum", "proj_series").OnCluster("prod"),
-			"ALTER TABLE otel.otel_metrics_sum ON CLUSTER `prod` DROP PROJECTION IF EXISTS proj_series",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.stmt.SQL(); got != tc.want {
-				t.Errorf("SQL() = %q; want %q", got, tc.want)
-			}
-		})
-	}
-}
-
 // TestAlterTableAddStatistics pins the ADD STATISTICS statement: the
 // fully-qualified (or bare) <db>.<table>, the idempotent IF NOT EXISTS
 // guard, the bare (no-parens) comma-separated column and TYPE lists, and the

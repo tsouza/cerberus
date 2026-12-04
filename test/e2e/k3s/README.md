@@ -87,12 +87,14 @@ The two template sets differ on the metrics tables: the fork declares
 `MetricName String` and sorts by `(ServiceName, MetricName, Attributes, …)`.
 Each table takes the layout of whichever writer creates it first, so on a
 cold start the metrics tables can come up mixed. Cerberus reads each
-table's own sorting key, and the schema apply retypes `MetricName` on the
-metrics tables that disagree with the rest
-(`internal/schema/ddl/metric_name_type.go`): the read path unions the
-metrics tables through `merge()` and filters `MetricName` in `PREWHERE`,
-which ClickHouse rejects (code 182) unless every member table carries the
-same `MetricName` type.
+table's own sorting key. The read path unions the gauge, sum and histogram
+tables through `merge()` and filters `MetricName` in `PREWHERE`, which
+ClickHouse rejects (code 182) unless the three carry the same `MetricName`
+type. The schema apply retypes the one that disagrees when nothing else on
+it reads `MetricName`, and otherwise warns
+(`internal/schema/ddl/metric_name_type.go`; `docs/operations.md`,
+"Repairing mixed `MetricName` types"). On a cold start the collector's
+tables carry no projection yet, so the retype applies.
 
 ### Order of operations on `just e2e-up`
 
