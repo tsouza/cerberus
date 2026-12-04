@@ -3090,7 +3090,9 @@ func nestedColumnsWithTTL(ctx context.Context, conn driver.Conn, database, table
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() {
+		_ = rows.Close()
+	}()
 	var create string
 	for rows.Next() {
 		if err := rows.Scan(&create); err != nil {
@@ -3181,7 +3183,9 @@ func serverVersions(ctx context.Context, conn driver.Conn, cluster string) ([]st
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() {
+		_ = rows.Close()
+	}()
 	var out []string
 	for rows.Next() {
 		var v string
