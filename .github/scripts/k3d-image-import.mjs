@@ -142,7 +142,9 @@ export function parseImageStore(driverStatusJson) {
   try {
     rows = JSON.parse(driverStatusJson);
   } catch (e) {
-    throw new Error(`docker info DriverStatus is not JSON: ${String(driverStatusJson).trim()} (${e.message})`);
+    throw new Error(`docker info DriverStatus is not JSON: ${String(driverStatusJson).trim()} (${e.message})`, {
+      cause: e,
+    });
   }
   if (!Array.isArray(rows)) {
     throw new Error(`docker info DriverStatus is not a row array: ${String(driverStatusJson).trim()}`);

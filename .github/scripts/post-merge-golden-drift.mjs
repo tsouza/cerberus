@@ -156,21 +156,19 @@ function fail(lines) {
   process.exit(1);
 }
 
-/**
- * A shard's golden roots as git pathspecs: each declared golden truncated at
- * its first `*`.
- *
- * The truncation is not laziness, it is the only correct reading. A git
- * pathspec containing a wildcard is matched by wildmatch against the WHOLE
- * path and gets no leading-directory treatment, so the literal
- * `test/e2e/migration/archetypes/*​/expected` matches the directory and nothing
- * inside it — every file under it, which is the entire artefact, is invisible
- * to it. Truncating to `test/e2e/migration/archetypes` restores the
- * leading-directory match and can only ever widen the window, never narrow it;
- * this check runs on a clean tree where the generators are the only writers, so
- * a wider window costs nothing and catches a generator that writes somewhere
- * its own declaration did not predict.
- */
+// A shard's golden roots as git pathspecs: each declared golden truncated at
+// its first `*`.
+//
+// The truncation is not laziness, it is the only correct reading. A git
+// pathspec containing a wildcard is matched by wildmatch against the WHOLE
+// path and gets no leading-directory treatment, so the literal
+// `test/e2e/migration/archetypes/*/expected` matches the directory and nothing
+// inside it — every file under it, which is the entire artefact, is invisible
+// to it. Truncating to `test/e2e/migration/archetypes` restores the
+// leading-directory match and can only ever widen the window, never narrow it;
+// this check runs on a clean tree where the generators are the only writers, so
+// a wider window costs nothing and catches a generator that writes somewhere
+// its own declaration did not predict.
 function goldenRoots(name) {
   return [
     ...new Set(

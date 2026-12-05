@@ -138,7 +138,7 @@ export const DEFAULT_CH_IMAGE = 'clickhouse/clickhouse-server:26.8.36.3';
 // chImageMinor — the [major, minor] a `clickhouse/clickhouse-server:<tag>`
 // image pins, or null for a tag that carries no version (`latest`, a digest).
 export function chImageMinor(image) {
-  const m = /:(\d+)\.(\d+)(?:[.\-]|$)/.exec(image ?? '');
+  const m = /:(\d+)\.(\d+)(?:[.-]|$)/.exec(image ?? '');
   return m ? [Number(m[1]), Number(m[2])] : null;
 }
 
@@ -400,7 +400,7 @@ async function main() {
   // description, no race.
   const outFd = openSync(OUTPUT, 'w+'); // 'w+', not 'w' -- the read-back below needs the fd open for reading too
   let testerRc;
-  let rawReport = '';
+  let rawReport;
   try {
     const testerRes = spawnSync(TESTER_BIN, testerArgs, { stdio: ['ignore', outFd, 'inherit'] });
     if (testerRes.error) {

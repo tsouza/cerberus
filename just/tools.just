@@ -15,6 +15,9 @@ install-tools: install-formatters
     # every environment has. The hook is correct without it — just slower — so
     # a failure here must not block the rest of the toolchain.
     -npm install -g markdownlint-cli2@"$(node .github/scripts/markdownlint-run.mjs --print-version)"
+    # The root npm toolchain from package-lock.json: commitlint for the
+    # `commit-msg` hook, ESLint for `just lint-js` and the `pre-commit` hook.
+    npm ci --no-audit --no-fund
 
 # Install lefthook + activate git hooks. Idempotent; run once after clone.
 # Hooks defined in lefthook.yml run gofumpt / goimports / markdownlint-cli2 --fix

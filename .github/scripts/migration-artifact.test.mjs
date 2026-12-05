@@ -77,7 +77,7 @@ test('mutation control: a half pair never coerces to the source default', () => 
   // and the notice both claim a released artifact — the exact hollow green this
   // module exists to prevent — so assert the refusal is a THROW and that no
   // plan carrying the source stamp escapes.
-  let escaped = null;
+  let escaped;
   try {
     escaped = resolvePlan({ image: releaseImage, expectVersion: '' });
   } catch {
@@ -85,7 +85,7 @@ test('mutation control: a half pair never coerces to the source default', () => 
   }
   assert.equal(escaped, null, 'resolvePlan returned a plan for a half-supplied pair');
 
-  let escapedInverse = null;
+  let escapedInverse;
   try {
     escapedInverse = resolvePlan({ image: '', expectVersion: releaseVersion });
   } catch {

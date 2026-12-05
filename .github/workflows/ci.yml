@@ -440,9 +440,10 @@ jobs:
         if: github.event_name == 'pull_request'
         run: node .github/scripts/run-node-tests.mjs .github/scripts/commitlint-range.test.mjs
 
-      - name: Set up commitlint
-        if: github.event_name == 'pull_request'
-        uses: ./.github/actions/setup-commitlint
+      # The root npm toolchain (package-lock.json): commitlint for the
+      # pull_request-only steps below, and ESLint, which runs on every event.
+      - name: Set up the root npm toolchain (commitlint, ESLint)
+        uses: ./.github/actions/setup-node-toolchain
 
       - name: commitlint
         if: github.event_name == 'pull_request'
@@ -499,6 +500,19 @@ jobs:
 
       - name: markdownlint
         run: node .github/scripts/markdownlint-run.mjs
+
+      # ESLint over every `*.mjs` file with the repo-root eslint.config.mjs and
+      # the ESLint package.json pins — the same module `just lint-js` and the
+      # lefthook pre-commit hook run. It fails on an undefined name, an unused
+      # import or binding, and an import of a missing file or missing named
+      # export, each annotated on its line. The suite runs first and proves
+      # each of those defect classes fails the gate, so a config that stopped
+      # enforcing one cannot pass vacuously.
+      - name: eslint self-test (each defect class fails, a clean tree passes)
+        run: node .github/scripts/run-node-tests.mjs .github/scripts/eslint-run.test.mjs
+
+      - name: eslint
+        run: node .github/scripts/eslint-run.mjs
 
       # doc-to-code reference integrity. Greps docs/**/*.md for inline
       # `(internal|cmd|test|deploy)/<path>.go[:line]` (+ dir) citations and

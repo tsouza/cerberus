@@ -60,7 +60,7 @@ function jobBody(jobID) {
   assert.ok(start >= 0, `chdb.yml: missing ${jobID} job`);
   const remainder = workflow.slice(start + 1);
   const header = `  ${jobID}:\n`;
-  const nextJob = /^  [a-zA-Z0-9_-]+:\s*$/m.exec(remainder.slice(header.length));
+  const nextJob = /^ {2}[a-zA-Z0-9_-]+:\s*$/m.exec(remainder.slice(header.length));
   return nextJob ? remainder.slice(0, header.length + nextJob.index) : remainder;
 }
 

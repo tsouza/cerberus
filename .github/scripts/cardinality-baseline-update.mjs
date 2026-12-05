@@ -167,7 +167,7 @@ function requiredPositiveInt(name) {
  * unlike runAllTagged's local multi-process fan-out, streaming straight
  * through is both simpler and loses nothing.
  */
-function runToCompletion(argv, env, timeout) {
+function runToCompletion(argv, env) {
   const chdb = process.env.CHDB_INSTALL_PATH;
   if (chdb && !existsSync(chdb)) {
     error(

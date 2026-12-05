@@ -234,3 +234,15 @@ test('forwardDiagnostics prints the forwarder log and the pods behind the Servic
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('forwardDiagnostics reports the Service itself when its selector is unreadable', () => {
+  const calls = [];
+  const kubectl = (args) => {
+    calls.push(args.join(' '));
+    return { status: 0, stdout: 'map[app:clickhouse]', stderr: '' };
+  };
+  const out = forwardDiagnostics(kubectl, { service: 'clickhouse', logPath: '/nonexistent/pf.log' });
+  assert.match(out, /--- port-forward log \(\/nonexistent\/pf\.log\) ---\n\(empty\)/);
+  assert.match(out, /--- svc\/clickhouse ---\nno selector/);
+  assert.equal(calls.length, 1, 'no pod lookup without a selector');
+});

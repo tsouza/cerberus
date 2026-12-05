@@ -87,6 +87,15 @@ against floors derived from the old draw.
 file server-side as a zero-job failure run, which prevents required `pull_request` checks from ever
 being scheduled — a PR then sits blocked on contexts that can never report.
 
+ESLint with the repo-root `eslint.config.mjs` (`just lint-js`) lints every `*.mjs` file:
+`js.configs.recommended`, `no-undef` and `no-unused-vars` over the Node globals, and
+`eslint-plugin-import-x`'s error rules, which reject an import of a missing file or of a named
+export the target module does not have. ESLint and its plugins are exact-pinned in the root
+`package.json` and installed from `package-lock.json` with `npm ci` (`just install-tools` runs it);
+`.github/scripts/eslint-run.mjs` is the single entry point and refuses an installed ESLint whose
+version differs from the pin. The `lint` recipe, the `lint` job in `ci.yml` and lefthook's `eslint`
+`pre-commit` hook all run it; the hook lints the staged `*.mjs` files only.
+
 `markdownlint-cli2` with `.markdownlint.yaml`. `MD060` pins table-column-style to `aligned`; the
 `pre-commit` hook pads cell widths with `.github/scripts/align-md-tables.mjs` before the auto-fixer runs,
 because that rule has no auto-fixer of its own. `just fmt-md` therefore does not fix everything

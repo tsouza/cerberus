@@ -419,7 +419,7 @@ export function findMarkers(text) {
 // (CODE_LINE_HINTS: a call, an assignment, a literal). The failure direction
 // of the heuristic is a missed marker on one prose line that happens to be
 // spelled like code, never a false accusation.
-const CODE_LINE_HINTS = /[(=\[{]/;
+const CODE_LINE_HINTS = /[(=[{]/;
 
 function insideQuotedString(src, index) {
   const lineStart = src.lastIndexOf('\n', index - 1) + 1;

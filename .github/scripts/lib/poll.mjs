@@ -26,7 +26,7 @@ export async function pollUntil(fn, { deadlineMs, intervalMs = DEFAULT_POLL_INTE
   let attempt = 0;
   while (Date.now() - start < deadlineMs) {
     attempt += 1;
-    let ok = false;
+    let ok;
     try {
       ok = await fn(attempt);
     } catch (e) {

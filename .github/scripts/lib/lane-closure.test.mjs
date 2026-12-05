@@ -111,7 +111,7 @@ test('splitGoListJSON reads the concatenated objects go list emits', () => {
 });
 
 test('loadPackageGraph keeps first-party edges and drops everything else', () => {
-  const run = (repoRoot, args) => [
+  const run = () => [
     JSON.stringify(
       {
         ImportPath: `${MODULE}/internal/api/loki`,
