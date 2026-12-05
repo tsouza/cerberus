@@ -146,8 +146,9 @@ test('writeFoldedProfile folds a profile longer than the longest string V8 holds
     } finally {
       closeSync(fd);
     }
-    writeFoldedProfile(path, [path]);
-    assert.equal(readFileSync(path, 'utf8'), 'mode: set\ngithub.com/tsouza/cerberus/internal/chsql/emit_node.go:101.2,104.16 3 1\n');
+    const out = join(dir, 'folded.out');
+    writeFoldedProfile(out, [path]);
+    assert.equal(readFileSync(out, 'utf8'), 'mode: set\ngithub.com/tsouza/cerberus/internal/chsql/emit_node.go:101.2,104.16 3 1\n');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
