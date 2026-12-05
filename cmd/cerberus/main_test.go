@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tsouza/cerberus/internal/config"
 	"github.com/tsouza/cerberus/internal/preflight"
@@ -376,5 +377,32 @@ func TestPreflightRequirementsFromConfig_ThreadsSchemaAndDatabase(t *testing.T) 
 	}
 	if got.Metrics.GaugeTable != m.GaugeTable {
 		t.Errorf("Metrics.GaugeTable = %q, want %q", got.Metrics.GaugeTable, m.GaugeTable)
+	}
+}
+
+// TestPreflightRequirementsFromConfig_NestedColumnTTL pins that the boot
+// version gate for the traces Events/Links column TTL is armed only when the
+// schema auto-create would actually install it.
+func TestPreflightRequirementsFromConfig_NestedColumnTTL(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		autoCreate bool
+		ttl        time.Duration
+		want       bool
+	}{
+		{"auto-create with the TTL set", true, time.Hour, true},
+		{"auto-create with the TTL at zero", true, 0, false},
+		{"TTL set without auto-create", false, time.Hour, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := config.Config{AutoCreateSchema: tc.autoCreate}
+			cfg.SchemaProvisioning.TracesEventsLinksTTL = tc.ttl
+			if got := preflightRequirementsFromConfig(cfg).NestedColumnTTL; got != tc.want {
+				t.Errorf("NestedColumnTTL = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

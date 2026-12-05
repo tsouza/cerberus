@@ -37,9 +37,11 @@ func TestBootstrapClickHouseConfig(t *testing.T) {
 func TestBootstrapPoolNamesAreDistinct(t *testing.T) {
 	seen := map[string]string{}
 	for name, pool := range map[string]string{
-		"version probe":      versionProbePool,
-		"schema apply":       schemaApplyPool,
-		"serving (chclient)": chclient.DefaultPoolName,
+		"version probe":             versionProbePool,
+		"schema apply":              schemaApplyPool,
+		"replica probe (apply)":     replicaProbeApplyPool,
+		"replica probe (preflight)": replicaProbePreflightPool,
+		"serving (chclient)":        chclient.DefaultPoolName,
 	} {
 		if pool == "" {
 			t.Errorf("%s pool name is empty; an unlabelled census collides with every other pool", name)

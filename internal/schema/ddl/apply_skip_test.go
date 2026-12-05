@@ -13,7 +13,8 @@ import (
 // no-ops it. QueryRow answers the logs body text-index probe; Query answers
 // the metrics MetricName check's three probes from metricNameTypes,
 // metricNameEngines (MergeTree when absent), metricNameProjections and
-// metricNameIndexes. The embedded nil driver.Conn
+// metricNameIndexes, and the traces Nested column TTL guard's read with no
+// rows (the traces table does not exist yet). The embedded nil driver.Conn
 // supplies the rest of the interface (never called here).
 type recordingConn struct {
 	driver.Conn
@@ -24,9 +25,9 @@ type recordingConn struct {
 	metricNameEngines     map[string]string
 	metricNameProjections map[string][]string
 	metricNameIndexes     map[string][]string
-	queryErr              error
+	queryErr              error // fails every MetricName probe
 	execErr               map[string]error
-	queries               int
+	queries               int // MetricName probes made
 }
 
 func (r *recordingConn) Exec(_ context.Context, query string, _ ...any) error {
@@ -40,6 +41,10 @@ func (r *recordingConn) Exec(_ context.Context, query string, _ ...any) error {
 }
 
 func (r *recordingConn) Query(_ context.Context, query string, _ ...any) (driver.Rows, error) {
+	if strings.Contains(query, "`tables`") && !strings.Contains(query, "`engine`") {
+		// The traces Nested column TTL guard's create_table_query read.
+		return &stringRows{}, nil
+	}
 	r.queries++
 	if r.queryErr != nil {
 		return nil, r.queryErr
@@ -95,6 +100,14 @@ func (r *stringRows) Scan(dest ...any) error {
 
 func (r *stringRows) Err() error   { return nil }
 func (r *stringRows) Close() error { return nil }
+
+// emptyRows is a driver.Rows with no rows; the embedded nil interface
+// supplies the methods an empty read never calls.
+type emptyRows struct{ driver.Rows }
+
+func (emptyRows) Next() bool   { return false }
+func (emptyRows) Err() error   { return nil }
+func (emptyRows) Close() error { return nil }
 
 func (r *recordingConn) QueryRow(context.Context, string, ...any) driver.Row {
 	return recordingRow{value: r.bodyTextIndexCount, err: r.queryRowErr}
@@ -229,8 +242,9 @@ type cloudRefusingStatisticsConn struct {
 	skipped []string
 }
 
-// Query answers the metrics MetricName type probe with no rows: a server
-// whose metrics tables agree needs no reconcile.
+// Query answers the metrics MetricName type probe and the traces Nested
+// column TTL guard with no rows: metrics tables that agree need no
+// reconcile, and no traces table yet means no column TTL.
 func (c *cloudRefusingStatisticsConn) Query(context.Context, string, ...any) (driver.Rows, error) {
 	return &stringRows{}, nil
 }

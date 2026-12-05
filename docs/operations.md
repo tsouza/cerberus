@@ -2488,10 +2488,104 @@ clause actually differs, so re-applying it on every boot never re-triggers a
 conversion once converged.
 
 A `MODIFY COLUMN ... TTL` on `Body` leaves `idx_lower_body` (and
-`idx_body_text`) completely unchanged, and a Nested subcolumn TTL clears the
-expired row's array to `[]` while its sibling subcolumns keep the row's own
-full retention. See [`operations.background.md`](operations.background.md) for
-the verification behind both.
+`idx_body_text`) completely unchanged. A Nested subcolumn TTL turns an expired
+span's `Events.Attributes` / `Links.Attributes` into arrays of empty maps of
+the same length (`[{}, {}]`), while the sibling subcolumns (`Events.Name`,
+`Events.Timestamp`, `Links.TraceId`, `Links.SpanId`, `Links.TraceState`) keep
+the row's own full retention. See
+[`operations.background.md`](operations.background.md) for the verification
+behind both.
+
+`CERBERUS_SCHEMA_TRACES_EVENTS_LINKS_TTL` requires every ClickHouse server the
+schema lands on to carry the Nested column TTL fix (ClickHouse#129438):
+26.3.72.6+, 26.8.48.11+, 26.9.40.9+, 26.10.12.13+, 26.11.2.4+, or any 26.12+
+build. On an older server the column TTL empties the Nested block's shared
+array sizes in a Wide part whenever it fires — when it is materialized
+(`ALTER TABLE ... MATERIALIZE TTL`, including the one the TTL ALTER itself
+schedules under `materialize_ttl_after_modify`), on a background merge once
+spans have expired, and on the insert of a span that is already expired on
+arrival. The expired spans lose their other `Events.*` / `Links.*`
+subcolumns, live spans can read elements shifted in from them, and the part
+can become **unreadable**: every query that reads `Events.Attributes` or
+`Links.Attributes` from it fails with `CANNOT_READ_ALL_DATA` ("Cannot read all
+array values"), and a later mutation on it aborts with the same error.
+
+Cerberus judges the build of every server its ClickHouse fleet probe reaches:
+each `CERBERUS_CH_ADDRS` entry and every replica of `CERBERUS_SCHEMA_CLUSTER`.
+For a Replicated database (`CERBERUS_SCHEMA_DATABASE_REPLICATED`) with no
+cluster set, this check alone also reads the database's own replicas, through
+`clusterAllReplicas('<db>', system.one)`. Beyond its grants on the database,
+the cerberus user needs, on every ClickHouse line:
+
+```sql
+GRANT REMOTE ON *.* TO <cerberus user>;
+```
+
+and on ClickHouse 26.3 and later also:
+
+```sql
+GRANT SHOW COLUMNS ON system.one TO <cerberus user>;
+```
+
+`SELECT ON system.one` covers the second as well, and both statements are
+accepted on older lines, so granting both works everywhere. Without them the
+read fails with `ACCESS_DENIED` (code 497), the replicas' builds count as not
+read, and cerberus logs a warning naming the grants, once per distinct
+failure. From 25.9 on the error names the missing grant `READ ON REMOTE`,
+which `GRANT REMOTE ON *.*` gives. The check runs only when the knob is
+non-zero or the traces table carries the column TTL; with the knob at `0` and
+no TTL on the table it reads nothing and has no effect on readiness.
+
+With `CERBERUS_AUTO_CREATE_SCHEMA`, when any of those servers lacks the fix,
+or their builds have not all been read:
+
+- the schema apply removes any column TTL on `Events.Attributes` /
+  `Links.Attributes`, whatever the knob says, and logs a warning naming each
+  column it removed. It reads and alters the table that holds the columns —
+  `otel_traces`, or `otel_traces_local` on every shard under
+  `CERBERUS_CH_DATA_SHARDS` > 1 — with the same `ON CLUSTER` as the
+  rest of the schema;
+- a non-zero value is refused. The schema apply skips the traces schema and
+  still applies the metrics and logs schemas, and cerberus stays not ready,
+  retrying on every apply. When a reached server lacks the fix, startup fails
+  in the requirements check; when the probe has not read every server yet, the
+  check warns and a later apply proceeds once a re-probe reads them all.
+  Upgrade ClickHouse, or set the TTL to `0`.
+
+With the knob non-zero, every server must be read on every apply. One server
+down — a Replicated database's replica during a rolling restart, with no
+cluster set, or any replica of `CERBERUS_SCHEMA_CLUSTER` — leaves the builds
+not read, so the apply refuses the traces schema and cerberus stays not ready
+until that server answers again. Configuring the cluster does not avoid this,
+because the fleet probe then needs every replica of it. To serve through such
+an outage, set `CERBERUS_SCHEMA_TRACES_EVENTS_LINKS_TTL` to `0`: the apply
+removes the TTL and stops judging the fleet.
+
+A pass that misses a server on a fleet that does carry the fix still
+removes the TTL. The next apply on a fully read fleet puts it back, and
+putting a column TTL back schedules a `MATERIALIZE TTL` mutation over the
+whole traces table (`materialize_ttl_after_modify`, on by default). That
+mutation rewrites `Events.Attributes` / `Links.Attributes` in every part. An
+apply whose TTL is already in place schedules no mutation.
+
+Removing the TTL stops further damage. It does not recover the spans the TTL
+already emptied, and it does not repair an unreadable part. Without
+`CERBERUS_AUTO_CREATE_SCHEMA`, remove the TTL by hand on a pre-fix server.
+On a single server:
+
+```sql
+ALTER TABLE <db>.otel_traces MODIFY COLUMN `Events.Attributes` REMOVE TTL;
+ALTER TABLE <db>.otel_traces MODIFY COLUMN `Links.Attributes`  REMOVE TTL;
+```
+
+On a cluster, add `ON CLUSTER <cluster>` after the table name, unless the
+database uses the Replicated engine, which replicates the `ALTER` itself and
+rejects `ON CLUSTER`. Under `CERBERUS_CH_DATA_SHARDS` > 1 the TTL is on
+the per-shard local table, so alter `<db>.otel_traces_local` on every shard;
+the `otel_traces` Distributed wrapper carries no column TTL.
+
+The operator advisory, tsouza/cerberus#4550, carries the query that checks a
+traces table for the TTL.
 
 `ttl_only_drop_parts=1` (set on every auto-created table) governs only the
 table's own row-level DELETE TTL — whether ClickHouse may drop a whole part

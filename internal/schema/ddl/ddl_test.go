@@ -1118,3 +1118,48 @@ func TestConfigValidate_ColumnTTLNotShorterThanRowTTL(t *testing.T) {
 		})
 	}
 }
+
+// TestColumnDefinitionHasTTL pins the create_table_query reading the Nested
+// column TTL guard relies on, over the one-line shape system.tables reports:
+// a TTL after a codec, a definition with no TTL whose sibling has one, a
+// TTL expression with a string literal holding a comma and a paren, the
+// last column of the list, an index expression naming the column, and an
+// absent column.
+func TestColumnDefinitionHasTTL(t *testing.T) {
+	const create = "CREATE TABLE otel.otel_traces (`Timestamp` DateTime64(9) CODEC(Delta(8), ZSTD(1)), " +
+		"`Events.Name` Array(LowCardinality(String)) CODEC(ZSTD(1)), " +
+		"`Events.Attributes` Array(Map(LowCardinality(String), String)) CODEC(ZSTD(1)) TTL toDateTime(Timestamp) + toIntervalDay(7), " +
+		"`Links.TraceState` Array(String) CODEC(ZSTD(1)), " +
+		"`Links.Attributes` Array(Map(LowCardinality(String), String)) CODEC(ZSTD(1)), " +
+		"INDEX idx_ev mapKeys(`Links.Attributes`) TYPE bloom_filter GRANULARITY 1) " +
+		"ENGINE = MergeTree ORDER BY Timestamp SETTINGS index_granularity = 8192"
+	cases := []struct {
+		name   string
+		create string
+		column string
+		want   bool
+	}{
+		{"ttl after codec", create, "Events.Attributes", true},
+		{"no ttl, sibling has one, index names it", create, "Links.Attributes", false},
+		{"no ttl", create, "Events.Name", false},
+		{"absent column", create, "Links.SpanId", false},
+		{"absent table", "", "Events.Attributes", false},
+		{
+			"ttl expression with a literal holding a comma and a paren",
+			"CREATE TABLE t (`Timestamp` DateTime, `Links.Attributes` Array(Map(String, String)) TTL Timestamp + toIntervalDay(if('a,b)' = '', 1, 2))) ENGINE = MergeTree",
+			"Links.Attributes", true,
+		},
+		{
+			"last column, literal before the ttl keyword",
+			"CREATE TABLE t (`Timestamp` DateTime, `Events.Attributes` Array(String) DEFAULT [' TTL '])",
+			"Events.Attributes", false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := columnDefinitionHasTTL(tc.create, tc.column); got != tc.want {
+				t.Errorf("columnDefinitionHasTTL(%q) = %v; want %v", tc.column, got, tc.want)
+			}
+		})
+	}
+}

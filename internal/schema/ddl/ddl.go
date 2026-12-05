@@ -34,6 +34,7 @@ package ddl
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -44,6 +45,7 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/exporter/clickhouseexporter/sqltemplates"
 
+	"github.com/tsouza/cerberus/internal/chopt"
 	"github.com/tsouza/cerberus/internal/chsql"
 	"github.com/tsouza/cerberus/internal/schema"
 )
@@ -378,6 +380,13 @@ type Config struct {
 	// broadcasting it to every shard. That pin, not this key, is what makes
 	// the default read-correct for every shape cerberus emits.
 	DataShardingKey chsql.Frag
+
+	// Fleet reports the builds of the ClickHouse servers this schema's DDL
+	// lands on. The traces Events/Links column TTL guard calls it only when
+	// it has a verdict to reach — TracesEventsLinks is set or the table
+	// carries the TTL — so a reading that costs a query costs it only then
+	// (guardNestedColumnTTL). nil reads as a fleet whose builds are unknown.
+	Fleet func(context.Context) chopt.Fleet
 }
 
 // DatabaseEngine selects the ClickHouse database engine for the
@@ -509,6 +518,17 @@ func (t Tiering) configured() bool {
 // a column TTL that never fires before the row's own TTL deletes it first
 // is inert and rejected by Config.Validate, mirroring the existing
 // Tiering-vs-retention inert-combination check.
+//
+// The Nested-subcolumn TTL (TracesEventsLinks) is safe only on a ClickHouse
+// build carrying the chopt.NestedColumnTTLDefect fix. There an expired
+// span's Events.Attributes / Links.Attributes become arrays of empty maps of
+// the same length and every sibling subcolumn keeps its values; on an older
+// build the expiry empties the Nested block's shared array sizes in a Wide
+// part, wiping the expired span's Events.* / Links.* and shifting elements
+// into live spans. Unless Config.Fleet shows every server carrying the fix,
+// ApplyWithConfig removes any column TTL the table already carries on those
+// subcolumns, whatever TracesEventsLinks says, and refuses a non-zero
+// TracesEventsLinks (guardNestedColumnTTL).
 type ColumnTTL struct {
 	// LogsBody is the logs table's Body column TTL, keyed on Timestamp —
 	// the same time column TTL.Logs keys the row's own retention on.
@@ -519,7 +539,9 @@ type ColumnTTL struct {
 	// time column TTL.Traces keys the row's own retention on. One knob
 	// covers both subcolumns: they are each Nested block's own payload
 	// column and share a lifecycle the same way the five metrics tables
-	// share TTL.Metrics.
+	// share TTL.Metrics. Requires the Nested column TTL fix on every server
+	// of Config.Fleet (see the type's doc comment); ApplyWithConfig refuses
+	// it otherwise.
 	TracesEventsLinks time.Duration
 }
 
@@ -923,12 +945,24 @@ func ApplyWithConfig(ctx context.Context, conn driver.Conn, cfg Config, signals 
 			return fmt.Errorf("ddl: create database %s: %w", cfg.Database, err)
 		}
 	}
+	// The Nested column TTL guard runs ahead of the traces DDL. It strips a
+	// corrupting column TTL from an existing traces table first, so a refusal
+	// leaves that table safe; a refusal, or a guard that could not finish,
+	// skips the traces DDL alone and is returned once the other signals'
+	// DDL has run, so a traces-only problem never holds back metrics or logs.
+	var refused error
 	for _, s := range signals {
+		if s == Traces {
+			if err := guardNestedColumnTTL(ctx, conn, cfg); err != nil {
+				refused = err
+				continue
+			}
+		}
 		if err := applySignal(ctx, conn, cfg, s); err != nil {
-			return err
+			return errors.Join(err, refused)
 		}
 	}
-	return nil
+	return refused
 }
 
 // RenderAll returns, in execution order, the CREATE statements
@@ -1029,7 +1063,7 @@ func applySignal(ctx context.Context, conn driver.Conn, cfg Config, s Signal) er
 				downsampleExperimentalSetting: 1,
 			}))
 		}
-		if s == Logs && cfg.TextIndexEnabled && stmt == renderAddBodyTextIndex(textIndexTargetConfig(cfg)) {
+		if s == Logs && cfg.TextIndexEnabled && stmt == renderAddBodyTextIndex(physicalTableConfig(cfg, Logs)) {
 			hasTextIndex, probeErr := logsBodyTextIndexExists(ctx, conn, cfg)
 			if probeErr != nil {
 				return fmt.Errorf("ddl: inspect logs body text index: %w", probeErr)
@@ -1074,12 +1108,13 @@ func isDownsampleTierDDL(cfg Config, stmt string) bool {
 		stmt == renderDownsampleTierGaugeView(cfg)
 }
 
-// textIndexTargetConfig returns the physical logs-table config targeted by
-// renderSignal's idx_body_text ALTER. Data-sharded schemas put indexes on the
-// local MergeTree table; the public table is only a Distributed wrapper.
-func textIndexTargetConfig(cfg Config) Config {
+// physicalTableConfig returns the config naming signal s's physical
+// MergeTree tables: under DataShardCount > 1 the per-shard local tables
+// (dataShardLocalConfig), since the public name is only a Distributed
+// wrapper there, carrying no index, column TTL or data of its own.
+func physicalTableConfig(cfg Config, s Signal) Config {
 	if cfg.DataShardCount > 1 {
-		localCfg, _ := cfg.dataShardLocalConfig(Logs)
+		localCfg, _ := cfg.dataShardLocalConfig(s)
 		return localCfg
 	}
 	return cfg
@@ -1092,7 +1127,7 @@ func textIndexTargetConfig(cfg Config) Config {
 // index, while a legacy tokenbf_v1 schema finds none and receives the additive
 // idx_body_text upgrade.
 func logsBodyTextIndexExists(ctx context.Context, conn driver.Conn, cfg Config) (bool, error) {
-	target := textIndexTargetConfig(cfg)
+	target := physicalTableConfig(cfg, Logs)
 	query, args := chsql.NewQuery().
 		Select(chsql.Call("count")).
 		From(chsql.Qual("system", "data_skipping_indices")).
@@ -3009,7 +3044,8 @@ func isColumnStatisticsUnsupported(err error) bool {
 // stay strictly longer) and chsql.ModifyColumnTTLBuilder's doc comment for
 // the empirically-verified ClickHouse behavior (type re-declaration
 // required, indexed columns and Nested subcolumns both accept a TTL,
-// ttl_only_drop_parts does not block it).
+// ttl_only_drop_parts does not block it, a Nested subcolumn TTL is safe only
+// with the chopt.NestedColumnTTLDefect fix).
 const (
 	// eventsAttributesColumn / linksAttributesColumn name the traces spans
 	// table's two Nested-subcolumn TTL targets, materialized by ClickHouse
@@ -3045,6 +3081,170 @@ func renderTracesEventsLinksTTL(cfg Config) []string {
 		renderModifyColumnTTL(cfg, cfg.Tables.Traces, eventsAttributesColumn, attributesArrayColumnType, cfg.ColumnTTL.TracesEventsLinks),
 		renderModifyColumnTTL(cfg, cfg.Tables.Traces, linksAttributesColumn, attributesArrayColumnType, cfg.ColumnTTL.TracesEventsLinks),
 	}
+}
+
+// guardNestedColumnTTL protects the traces spans table on a server without
+// the chopt.NestedColumnTTLDefect fix. There a column TTL on
+// Events.Attributes / Links.Attributes empties the Nested block's shared
+// array sizes in a Wide part whenever it fires — a MATERIALIZE TTL mutation
+// (including the one the TTL ALTER itself schedules under
+// materialize_ttl_after_modify), a background merge once spans have expired,
+// or the insert of an already-expired span — wiping the expired span's
+// Events.Name / Events.Timestamp / Links.* and shifting elements into live
+// spans, or leaving a part no read of Events.Attributes can decode. The TTL
+// lives in the table's metadata, so it stays armed whether or not cerberus
+// runs.
+//
+// It judges cfg.Fleet, the build of every server the deployment's fleet
+// probe reaches. When one of them lacks the fix, or the fleet's builds are
+// not all known, it removes the TTL from both subcolumns whenever the table
+// carries one, whatever TracesEventsLinks says — removal is the data-safe
+// direction, and on a fleet later known to carry the fix the traces DDL puts
+// a configured TTL back — and then refuses a non-zero TracesEventsLinks. The
+// TTL is read from, and removed on, the table that carries the columns: the
+// per-shard local table under DataShardCount > 1, with the same ON CLUSTER
+// the TTL ALTER itself uses. With TracesEventsLinks at zero and no column TTL
+// on the table it consults no fleet, so the default path costs one
+// system.tables lookup.
+func guardNestedColumnTTL(ctx context.Context, conn driver.Conn, cfg Config) error {
+	target := physicalTableConfig(cfg, Traces)
+	table := target.Database + "." + target.Tables.Traces
+	ttlColumns, err := nestedColumnsWithTTL(ctx, conn, target.Database, target.Tables.Traces)
+	if err != nil {
+		return fmt.Errorf("ddl: read the column TTLs of %s: %w", table, err)
+	}
+	if len(ttlColumns) == 0 && cfg.ColumnTTL.TracesEventsLinks <= 0 {
+		return nil
+	}
+	reason, safe := nestedColumnTTLFleetVerdict(ctx, cfg.Fleet)
+	if safe {
+		return nil
+	}
+	for _, column := range ttlColumns {
+		stmt := chsql.AlterTableModifyColumnRemoveTTL(target.Database, target.Tables.Traces, column)
+		if cluster := target.tableCluster(); cluster != "" {
+			stmt.OnCluster(cluster)
+		}
+		if err := conn.Exec(ctx, stmt.SQL()); err != nil {
+			return fmt.Errorf("ddl: remove the column TTL from %s %s: %w", table, column, err)
+		}
+		slog.Default().Warn(
+			"ddl: removed a column TTL that corrupts the other Nested subcolumns unless every ClickHouse server "+
+				"carries the fix; spans it already expired cannot be recovered",
+			"table", table, "column", column, "reason", reason,
+		)
+	}
+	if cfg.ColumnTTL.TracesEventsLinks > 0 {
+		return fmt.Errorf(
+			"ddl: ColumnTTL.TracesEventsLinks (CERBERUS_SCHEMA_TRACES_EVENTS_LINKS_TTL) refused: %s. "+
+				"Upgrade ClickHouse or set the TTL to 0",
+			reason,
+		)
+	}
+	return nil
+}
+
+// nestedColumnTTLFleetUnknown is guardNestedColumnTTL's reason when the
+// fleet's builds are not all known: no fleet was given, or the reading
+// behind it did not reach every server.
+const nestedColumnTTLFleetUnknown = "the build of every ClickHouse server the traces DDL lands on is not known " +
+	"(the fleet probe has not reached them all, or a Replicated database's replicas could not be read), " +
+	"and each one needs the Nested column TTL fix (" + chopt.NestedColumnTTLDefect + ")"
+
+// nestedColumnTTLFleetVerdict judges fleet for the traces Events/Links column
+// TTL: safe when every build is known and carries the fix, otherwise the
+// reason it is not. A build without the fix decides on its own, even in a
+// fleet the probe did not read in full.
+func nestedColumnTTLFleetVerdict(ctx context.Context, fleet func(context.Context) chopt.Fleet) (reason string, safe bool) {
+	var f chopt.Fleet
+	if fleet != nil {
+		f = fleet(ctx)
+	}
+	if unsafe, ok := chopt.NestedColumnTTLUnsafeBuild(f.Versions); ok {
+		return chopt.NestedColumnTTLUnsafeReason(unsafe), false
+	}
+	if !f.Complete || len(f.Versions) == 0 {
+		return nestedColumnTTLFleetUnknown, false
+	}
+	return "", true
+}
+
+// nestedTTLColumns are the traces Nested subcolumns ColumnTTL.TracesEventsLinks
+// puts a TTL on, in the order renderTracesEventsLinksTTL alters them.
+var nestedTTLColumns = []string{eventsAttributesColumn, linksAttributesColumn}
+
+// nestedColumnsWithTTL returns which of nestedTTLColumns carry a column TTL
+// in database.table's current definition, read from system.tables. An
+// absent table carries none.
+func nestedColumnsWithTTL(ctx context.Context, conn driver.Conn, database, table string) ([]string, error) {
+	sql, args := chsql.NewQuery().
+		Select(chsql.Col("create_table_query")).
+		From(chsql.Qual("system", "tables")).
+		Where(chsql.Eq(chsql.Col("database"), chsql.Lit(database)), chsql.Eq(chsql.Col("name"), chsql.Lit(table))).
+		Build()
+	rows, err := conn.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+	var create string
+	for rows.Next() {
+		if err := rows.Scan(&create); err != nil {
+			return nil, err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, column := range nestedTTLColumns {
+		if columnDefinitionHasTTL(create, column) {
+			out = append(out, column)
+		}
+	}
+	return out, nil
+}
+
+// columnDefinitionHasTTL reports whether column's definition in a
+// system.tables create_table_query carries a TTL clause. ClickHouse renders
+// the column list on one line, each definition starting with the
+// backtick-quoted name after `(` or `, ` and running to the next `,` or `)`
+// outside parentheses and string literals; the TTL keyword sits at that same
+// top level of the definition.
+func columnDefinitionHasTTL(createQuery, column string) bool {
+	const ttlKeyword = " TTL "
+	name := "`" + column + "`"
+	start := -1
+	for _, lead := range []string{"(", ", "} {
+		if i := strings.Index(createQuery, lead+name+" "); i >= 0 && (start < 0 || i+len(lead) < start) {
+			start = i + len(lead)
+		}
+	}
+	if start < 0 {
+		return false
+	}
+	def := createQuery[start+len(name):]
+	depth, quoted := 0, false
+	for i := 0; i < len(def); i++ {
+		switch c := def[i]; {
+		case quoted && c == '\\':
+			i++
+		case c == '\'':
+			quoted = !quoted
+		case quoted:
+		case c == '(':
+			depth++
+		case c == ')' && depth == 0, c == ',' && depth == 0:
+			return false
+		case c == ')':
+			depth--
+		case depth == 0 && strings.HasPrefix(def[i:], ttlKeyword):
+			return true
+		}
+	}
+	return false
 }
 
 // renderModifyColumnTTL builds one idempotent MODIFY COLUMN TTL ALTER via
