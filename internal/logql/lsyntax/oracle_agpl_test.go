@@ -203,6 +203,128 @@ func TestAGPLOracle_Reject(t *testing.T) {
 	}
 }
 
+// TestAGPLOracle_NumberLiterals compares every row of numberLiteralCases
+// with Loki (see numberLiteralDisagreement for what must agree).
+func TestAGPLOracle_NumberLiterals(t *testing.T) {
+	for _, c := range numberLiteralCases {
+		if d := numberLiteralDisagreement(c.query); d != "" {
+			t.Errorf("%q: %s", c.query, d)
+		}
+	}
+}
+
+// Parts a generated number literal is assembled from: every combination of
+// a prefix, an integer part, a fraction, an exponent and a unit suffix,
+// including malformed ones, so each scanner branch and each error meets
+// Loki's answer.
+var (
+	genPrefixes  = []string{"", "0", "0x", "0X", "0o", "0O", "0b", "0B"}
+	genIntegers  = []string{"", "1", "17", "1_0", "1__0", "_1", "1_", "89", "fA"}
+	genFractions = []string{"", ".", ".5", ".a", "._5", ".5_"}
+	genExponents = []string{"", "e3", "E-3", "e1_0", "e", "e_1", "p4", "P-1", "p1f", "e309"}
+	genSuffixes  = []string{"", "KB", "ms", "h30m", "µs", "us", "_KB", "PB"}
+	// genPositions place the literal where its handling differs: after a
+	// space, a tab, a newline, a carriage return or no whitespace at all
+	// (the 0b prefix depends on it), and as a metric comparison operand.
+	genPositions = []string{
+		`{a="b"} | x > %s`,
+		"{a=\"b\"} | x >\t%s",
+		"{a=\"b\"} | x >\n%s",
+		"{a=\"b\"} | x >\r%s",
+		`{a="b"} | x>%s`,
+		`count_over_time({a="b"}[5m]) > %s`,
+	}
+)
+
+// TestAGPLOracle_GeneratedNumberLiterals compares cerberus with Loki over
+// the cross product of the gen* parts in every gen position.
+func TestAGPLOracle_GeneratedNumberLiterals(t *testing.T) {
+	compared, failed, first := 0, 0, ""
+	for _, prefix := range genPrefixes {
+		for _, integer := range genIntegers {
+			for _, fraction := range genFractions {
+				for _, exponent := range genExponents {
+					for _, suffix := range genSuffixes {
+						lit := prefix + integer + fraction + exponent + suffix
+						if !startsNumberLiteral(lit) {
+							continue
+						}
+						for _, pos := range genPositions {
+							q := fmt.Sprintf(pos, lit)
+							compared++
+							if d := numberLiteralDisagreement(q); d != "" {
+								failed++
+								if first == "" {
+									first = fmt.Sprintf("%q: %s", q, d)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if failed > 0 {
+		t.Errorf("%d of %d generated queries disagree with Loki; the first: %s", failed, compared, first)
+	}
+}
+
+// lokiGrammarError marks an error Loki's grammar raised, as opposed to one
+// its scanner raised on a token.
+const lokiGrammarError = "syntax error:"
+
+// packageAgnostic drops the parser package from Go type names a message
+// quotes (`*lsyntax.PipelineExpr`, `*syntax.PipelineExpr`), the way
+// normalize compares ASTs across the two packages.
+func packageAgnostic(msg string) string {
+	return strings.NewReplacer("*lsyntax.", "*", "*syntax.", "*").Replace(msg)
+}
+
+// startsNumberLiteral reports whether lit begins the way a number literal
+// does: a digit, or a radix point followed by a digit.
+func startsNumberLiteral(lit string) bool {
+	switch {
+	case lit == "":
+		return false
+	case isDigit(lit[0]):
+		return true
+	default:
+		return len(lit) > 1 && lit[0] == '.' && isDigit(lit[1])
+	}
+}
+
+// numberLiteralDisagreement parses q with cerberus and with Loki and
+// describes how the answers differ: acceptance, a lexer error's text, the
+// normalised AST, or String(). It returns "" when they agree.
+func numberLiteralDisagreement(q string) string {
+	mine, myErr := ParseExpr(q)
+	ref, refErr := lokisyntax.ParseExpr(q)
+	switch {
+	case (myErr == nil) != (refErr == nil):
+		return fmt.Sprintf("accept/reject disagreement: in-house err=%v, loki err=%v", myErr, refErr)
+	case myErr != nil:
+		// When Loki rejects the literal itself, its scanner's message must
+		// come back word for word. When Loki rejects the query in its
+		// grammar ("syntax error:"), the wording — and which of several
+		// errors is reported first — is #4201's to align; acceptance must
+		// still agree, as checked above.
+		mine, ref := packageAgnostic(myErr.Error()), packageAgnostic(refErr.Error())
+		if !strings.Contains(ref, lokiGrammarError) && mine != ref {
+			return fmt.Sprintf("reject message mismatch: in-house %q, loki %q", myErr, refErr)
+		}
+		return ""
+	}
+	if got, want := normalize(reflect.ValueOf(mine)), normalize(reflect.ValueOf(ref)); got != want {
+		return fmt.Sprintf("AST mismatch: in-house %s, loki %s", got, want)
+	}
+	// Loki wraps a binary operation's String() in parentheses; every other
+	// expression must render as Loki renders it.
+	if _, isBin := mine.(*BinOpExpr); !isBin && mine.String() != ref.String() {
+		return fmt.Sprintf("String() mismatch: in-house %q, loki %q", mine.String(), ref.String())
+	}
+	return ""
+}
+
 // normalize renders an AST value to a canonical, package-agnostic string
 // by walking exported fields. Two structurally equivalent trees from the
 // two different parser packages render identically.

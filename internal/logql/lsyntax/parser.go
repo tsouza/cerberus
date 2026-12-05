@@ -912,12 +912,11 @@ func (p *parser) parseSignedFloat() float64 {
 		p.advance()
 	}
 	num := p.expect(tkNumber, "number").str
-	lit := mustNewLiteralExpr(num, invert)
-	v, err := lit.Value()
-	if err != nil {
-		panic(err)
-	}
-	return v
+	// Loki's numberFilter productions read LiteralExpr.Val and drop the
+	// err strconv.ParseFloat may have set (syntax.y). Hex/octal/binary
+	// integers like `0x10` / `0o10` therefore compare against 0 rather
+	// than rejecting the query — parity means answering the same way.
+	return mustNewLiteralExpr(num, invert).Val
 }
 
 func stringMatchType(k tokenKind) labels.MatchType {

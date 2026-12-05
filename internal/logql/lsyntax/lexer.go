@@ -1,6 +1,7 @@
 package lsyntax
 
 import (
+	"fmt"
 	"strings"
 	"time"
 	"unicode"
@@ -503,61 +504,141 @@ func (l *lexer) scanString() {
 	l.toks = append(l.toks, token{kind: tkString, str: v, pos: start})
 }
 
-// scanHexRun consumes a `0x`/`0X`-prefixed run of hex digits starting at j,
-// returning the index just past the last consumed byte.
-func (l *lexer) scanHexRun(j int) int {
-	j += 2
-	for j < len(l.src) && isHexDigit(l.src[j]) {
-		j++
-	}
-	return j
+// Radixes a numeric literal can be written in.
+const (
+	binaryBase  = 2
+	octalBase   = 8
+	decimalBase = 10
+	hexBase     = 16
+)
+
+// numberRun is what one run of digits and '_' separators held.
+type numberRun struct {
+	end      int  // index just past the run
+	digit    bool // the run held at least one digit
+	under    bool // the run held at least one '_'
+	badDigit byte // first decimal digit not valid in an octal or binary run, or 0
 }
 
-// scanExponent consumes an `e`/`E` exponent (with optional sign) starting at
-// j, returning the index just past it. If no valid exponent follows, j is
-// returned unchanged.
-func (l *lexer) scanExponent(j int) int {
-	k := j + 1
-	if k < len(l.src) && (l.src[k] == '+' || l.src[k] == '-') {
-		k++
+// numberLiteral accumulates what the scan of one numeric literal has seen.
+type numberLiteral struct {
+	base     int
+	prefix   byte // 0 (decimal), '0' (legacy octal), 'x', 'o' or 'b'
+	digits   bool // the mantissa held at least one digit
+	under    bool // the literal held at least one '_'
+	float    bool // the literal has a radix point or an exponent
+	badDigit byte // first digit of the integer part not valid in the base, or 0
+}
+
+// take records a mantissa run and returns the index past it.
+func (lit *numberLiteral) take(r numberRun) int {
+	lit.digits = lit.digits || r.digit
+	lit.under = lit.under || r.under
+	return r.end
+}
+
+// asciiLower folds an ASCII upper-case letter to lower case. Setting the
+// 0x20 bit leaves lower-case letters and digits as they are.
+func asciiLower(b byte) byte { return ('a' - 'A') | b }
+
+// numberFollowsWhitespace reports whether the byte immediately before start
+// is a space, tab, newline or carriage return. A literal that follows one
+// never takes 0b as a binary prefix: `x > 0b1` is a digitless decimal
+// literal, while `x>0b1` is binary.
+func numberFollowsWhitespace(src string, start int) bool {
+	if start == 0 {
+		return false
 	}
-	if k < len(l.src) && isDigit(l.src[k]) {
-		j = k
-		for j < len(l.src) && isDigit(l.src[j]) {
-			j++
+	switch src[start-1] {
+	case ' ', '\t', '\n', '\r':
+		return true
+	}
+	return false
+}
+
+// scanDigits reads digits and '_' separators from j. A binary, octal or
+// decimal run reads every decimal digit and reports the first one the base
+// does not allow, so the caller can reject it with the literal's name; a hex
+// run reads hex digits.
+func (l *lexer) scanDigits(j, base int) numberRun {
+	r := numberRun{end: j}
+	for ; r.end < len(l.src); r.end++ {
+		b := l.src[r.end]
+		switch {
+		case b == '_':
+			r.under = true
+		case base == hexBase && isHexDigit(b), base != hexBase && isDigit(b):
+			r.digit = true
+			if base != hexBase && int(b-'0') >= base && r.badDigit == 0 {
+				r.badDigit = b
+			}
+		default:
+			return r
 		}
 	}
-	return j
+	return r
 }
 
-// scanDecimalRun consumes a decimal mantissa (integer part, optional
-// fraction, optional exponent) starting at j.
-func (l *lexer) scanDecimalRun(j int) int {
-	for j < len(l.src) && isDigit(l.src[j]) {
-		j++
+// litName names a numeric literal by its prefix, matching text/scanner.
+func litName(prefix byte) string {
+	switch prefix {
+	case 'x':
+		return "hexadecimal literal"
+	case 'o', '0':
+		return "octal literal"
+	case 'b':
+		return "binary literal"
+	default:
+		return "decimal literal"
 	}
-	if j < len(l.src) && l.src[j] == '.' {
-		j++
-		for j < len(l.src) && isDigit(l.src[j]) {
-			j++
+}
+
+// separatorsValid reports whether every '_' in the numeric literal lit
+// stands between two digits of the literal's base, or directly after a
+// 0x / 0o / 0b prefix and before a digit.
+func separatorsValid(lit string) bool {
+	hex, afterPrefix := false, -1
+	if len(lit) >= 2 && lit[0] == '0' {
+		switch asciiLower(lit[1]) {
+		case 'x':
+			hex, afterPrefix = true, 2
+		case 'o', 'b':
+			afterPrefix = 2
 		}
 	}
-	if j < len(l.src) && (l.src[j] == 'e' || l.src[j] == 'E') {
-		j = l.scanExponent(j)
+	digit := func(k int) bool {
+		if k < 0 || k >= len(lit) {
+			return false
+		}
+		if hex {
+			return isHexDigit(lit[k])
+		}
+		return isDigit(lit[k])
 	}
-	return j
+	for k := 0; k < len(lit); k++ {
+		if lit[k] != '_' {
+			continue
+		}
+		if (k != afterPrefix && !digit(k-1)) || !digit(k+1) {
+			return false
+		}
+	}
+	return true
 }
 
+// scanNumber lexes a numeric literal the way Loki's query scanner does,
+// then — on success — tries a duration or byte-size unit suffix. A malformed
+// literal (bad exponent, misplaced '_', …) becomes a ParseError at the
+// literal's start column, with Loki's message.
 func (l *lexer) scanNumber() {
 	start := l.pos
-	j := l.pos
-	if l.src[j] == '0' && j+1 < len(l.src) && (l.src[j+1] == 'x' || l.src[j+1] == 'X') {
-		j = l.scanHexRun(j)
-	} else {
-		j = l.scanDecimalRun(j)
+	end, msg := l.scanNumberLiteral(start)
+	if msg != "" {
+		l.fail(msg)
+		return
 	}
-	numText := l.src[start:j]
-	l.pos = j
+	numText := l.src[start:end]
+	l.pos = end
 
 	// Duration suffix (`5m`, `1h30m`).
 	if d, consumed, ok := l.trySuffix(numText, durationRune, func(s string) (time.Duration, bool) {
@@ -567,13 +648,120 @@ func (l *lexer) scanNumber() {
 		l.toks = append(l.toks, token{kind: tkDuration, dur: d, pos: start})
 		return
 	}
-	// Byte-size suffix (`1KB`, `1.5GiB`).
+	// Byte-size suffix (`1KB`, `1.5GiB`). Units whose first letter is an
+	// exponent letter (P, E) never reach here — scanExponent already failed.
 	if b, consumed, ok := l.tryBytesSuffix(numText); ok {
 		l.pos = consumed
 		l.toks = append(l.toks, token{kind: tkBytes, bytes: b, pos: start})
 		return
 	}
 	l.toks = append(l.toks, token{kind: tkNumber, str: numText, pos: start})
+}
+
+// scanNumberLiteral reads the numeric literal at start and returns the index
+// past it, or the scanner's error message.
+func (l *lexer) scanNumberLiteral(start int) (int, string) {
+	lit := numberLiteral{base: decimalBase}
+	j := start
+	if l.src[j] == '.' {
+		lit.float = true
+		j++
+	} else {
+		j = l.scanRadixPrefix(start, &lit)
+		integer := l.scanDigits(j, lit.base)
+		lit.badDigit = integer.badDigit
+		j = lit.take(integer)
+		if j < len(l.src) && l.src[j] == '.' {
+			lit.float = true
+			j++
+		}
+	}
+	if lit.float {
+		if lit.prefix == 'o' || lit.prefix == 'b' {
+			return 0, "invalid radix point in " + litName(lit.prefix)
+		}
+		j = lit.take(l.scanDigits(j, lit.base))
+	}
+	if !lit.digits {
+		return 0, litName(lit.prefix) + " has no digits"
+	}
+	j, msg := l.scanExponent(j, &lit)
+	if msg != "" {
+		return 0, msg
+	}
+	if !lit.float && lit.badDigit != 0 {
+		return 0, fmt.Sprintf("invalid digit %q in %s", rune(lit.badDigit), litName(lit.prefix))
+	}
+	if lit.under && !separatorsValid(l.src[start:j]) {
+		return 0, "'_' must separate successive digits"
+	}
+	return j, ""
+}
+
+// scanRadixPrefix reads a leading 0 and the radix letter after it, sets the
+// literal's base and prefix, and returns the index where its digits start.
+// A 0 followed by anything but x, o or a taken b is a legacy octal literal
+// whose leading 0 counts as a digit. Loki's scanner takes 0b as a binary
+// prefix only when the literal does not follow whitespace; after whitespace
+// the b ends a digitless decimal literal.
+func (l *lexer) scanRadixPrefix(start int, lit *numberLiteral) int {
+	if l.src[start] != '0' {
+		return start
+	}
+	j := start + 1
+	if j == len(l.src) {
+		lit.base, lit.prefix, lit.digits = octalBase, '0', true
+		return j
+	}
+	switch asciiLower(l.src[j]) {
+	case 'x':
+		lit.base, lit.prefix = hexBase, 'x'
+		return j + 1
+	case 'o':
+		lit.base, lit.prefix = octalBase, 'o'
+		return j + 1
+	case 'b':
+		if numberFollowsWhitespace(l.src, start) {
+			return j
+		}
+		lit.base, lit.prefix = binaryBase, 'b'
+		return j + 1
+	default:
+		lit.base, lit.prefix, lit.digits = octalBase, '0', true
+		return j
+	}
+}
+
+// scanExponent reads an exponent at j, if one is there, and returns the index
+// past it or the scanner's error message. An e exponent needs a decimal (or
+// legacy octal) mantissa and a p exponent a hex one; the letter is taken even
+// when it is wrong, so a byte unit starting with P or E (1PB, 1EB) fails here
+// rather than reaching tryBytesSuffix.
+func (l *lexer) scanExponent(j int, lit *numberLiteral) (int, string) {
+	if j == len(l.src) || (asciiLower(l.src[j]) != 'e' && asciiLower(l.src[j]) != 'p') {
+		if lit.prefix == 'x' && lit.float {
+			return 0, "hexadecimal mantissa requires a 'p' exponent"
+		}
+		return j, ""
+	}
+	e := l.src[j]
+	if asciiLower(e) == 'e' && lit.prefix != 0 && lit.prefix != '0' {
+		return 0, fmt.Sprintf("%q exponent requires decimal mantissa", rune(e))
+	}
+	if asciiLower(e) == 'p' && lit.prefix != 'x' {
+		return 0, fmt.Sprintf("%q exponent requires hexadecimal mantissa", rune(e))
+	}
+	j++
+	lit.float = true
+	if j < len(l.src) && (l.src[j] == '+' || l.src[j] == '-') {
+		j++
+	}
+	run := l.scanDigits(j, decimalBase)
+	if !run.digit {
+		return 0, "exponent has no digits"
+	}
+	lit.under = lit.under || run.under
+	return run.end, ""
 }
 
 // trySuffix attempts to read a unit suffix immediately following a

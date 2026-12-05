@@ -646,3 +646,33 @@ func TestParseExpr_JuxtaposedLabelFiltersAreAComma(t *testing.T) {
 		}
 	}
 }
+
+// TestParseExpr_UnderscoreLiteralFilterValue pins that a label filter over
+// `1_000` compares against exactly 1000, the value the chDB fixture
+// filter_numeric_underscore.txtar evaluates: the separators are dropped,
+// not kept in the number.
+func TestParseExpr_UnderscoreLiteralFilterValue(t *testing.T) {
+	const q = `{a="b"} | x > 1_000`
+	e, err := ParseExpr(q)
+	if err != nil {
+		t.Fatalf("ParseExpr(%q): %v", q, err)
+	}
+	pipe, ok := e.(*PipelineExpr)
+	if !ok {
+		t.Fatalf("ParseExpr(%q): got %T, want *PipelineExpr", q, e)
+	}
+	if len(pipe.MultiStages) != 1 {
+		t.Fatalf("ParseExpr(%q): MultiStages=%d, want 1", q, len(pipe.MultiStages))
+	}
+	stage, ok := pipe.MultiStages[0].(*LabelFilterExpr)
+	if !ok {
+		t.Fatalf("ParseExpr(%q): stage is %T, want *LabelFilterExpr", q, pipe.MultiStages[0])
+	}
+	nf, ok := stage.LabelFilterer.(*NumericLabelFilter)
+	if !ok {
+		t.Fatalf("ParseExpr(%q): filterer is %T, want *NumericLabelFilter", q, stage.LabelFilterer)
+	}
+	if nf.Value != 1000 {
+		t.Fatalf("ParseExpr(%q): NumericLabelFilter.Value = %v, want 1000", q, nf.Value)
+	}
+}

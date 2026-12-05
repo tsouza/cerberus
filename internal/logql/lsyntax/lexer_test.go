@@ -231,7 +231,7 @@ func TestLexScanMinus(t *testing.T) {
 	})
 }
 
-// --- scanNumber: hex literals, decimals, and exponents ---------------------
+// --- scanNumber: Go/Loki number literals (separators, prefixes, exponents) -
 
 func TestLexScanNumber(t *testing.T) {
 	cases := []struct {
@@ -242,9 +242,20 @@ func TestLexScanNumber(t *testing.T) {
 		{"0X1A", "0X1A"},
 		{"0", "0"},
 		{"01", "01"},
+		{"010", "010"},
 		{"1e5", "1e5"},
 		{"1E-3", "1E-3"},
 		{"5.25", "5.25"},
+		{"1_000", "1_000"},
+		{"1_0_0_0", "1_0_0_0"},
+		{"0o10", "0o10"},
+		{"0O10", "0O10"},
+		{"0x1p4", "0x1p4"},
+		{"0x1.0p0", "0x1.0p0"},
+		// Bare `0b101` (no preceding whitespace): Loki's Peek quirk
+		// accepts the binary prefix at the start of input.
+		{"0b101", "0b101"},
+		{"0b0", "0b0"},
 	}
 	for _, tc := range cases {
 		toks, err := lex(tc.src)
@@ -257,74 +268,174 @@ func TestLexScanNumber(t *testing.T) {
 	}
 }
 
-// --- scanHexRun: hex-digit run starting at an arbitrary offset -------------
-
-func TestLexerScanHexRun(t *testing.T) {
-	// The starting offset is NOT zero, so a mutation that discards the
-	// input `j` and hard-codes the post-prefix offset (e.g. `j = 2`
-	// instead of `j += 2`) is only detectable when the run doesn't start
-	// at position 0. "0x" sits at [2:4); the hex digits "1A" follow.
-	l := &lexer{src: ".." + "0x1A" + "z"}
-	got := l.scanHexRun(2)
-	const want = 6 // just past "0x1A", before 'z'
-	if got != want {
-		t.Errorf("scanHexRun(2) = %d, want %d", got, want)
+// TestLexScanNumberRejects pins the scanner errors text/scanner (and
+// Loki's fork) raise for malformed Go number literals. Each message is
+// byte-identical to Loki v3.7.1 so ParseExpr error strings stay in lockstep.
+func TestLexScanNumberRejects(t *testing.T) {
+	cases := []struct {
+		src     string
+		wantMsg string
+	}{
+		{"1e", "exponent has no digits"},
+		{"1e+", "exponent has no digits"},
+		{"1e+x", "exponent has no digits"},
+		{"1_", "'_' must separate successive digits"},
+		{"1__2", "'_' must separate successive digits"},
+		{"09", "invalid digit '9' in octal literal"},
+		{"0x1.", "hexadecimal mantissa requires a 'p' exponent"},
+		{"1PB", "'P' exponent requires hexadecimal mantissa"},
+		{"1PiB", "'P' exponent requires hexadecimal mantissa"},
+		{"1EB", "exponent has no digits"},
+		// After whitespace, Loki's Peek quirk refuses the binary prefix
+		// and reports a digit-less decimal (see numberFollowsWhitespace).
+		{"> 0b101", "decimal literal has no digits"},
+	}
+	for _, tc := range cases {
+		_, err := lex(tc.src)
+		if err == nil {
+			t.Errorf("lex(%q): expected error containing %q, got nil", tc.src, tc.wantMsg)
+			continue
+		}
+		if !strings.Contains(err.Error(), tc.wantMsg) {
+			t.Errorf("lex(%q): error = %q, want it to contain %q", tc.src, err, tc.wantMsg)
+		}
 	}
 }
 
-// --- scanExponent: `e`/`E` exponent boundary handling ----------------------
+// numberLiteralCases pins how a query parses for each numeric-literal
+// spelling: the parse error, or the parsed expression's String(). The
+// agpl_oracle build checks every row against Loki's own parser
+// (TestAGPLOracle_NumberLiterals): acceptance, the AST, String() except a
+// binary operation's parentheses, and the text of every error Loki's
+// scanner raises. A grammar error's wording is pinned here as cerberus
+// words it; aligning that with Loki is #4201.
+var numberLiteralCases = []struct {
+	query, wantErr, wantString string
+}{
+	// Issue #4200 and its neighbours.
+	{"{a=\"b\"} | x > 1_000", "", "{a=\"b\"} | x>1000"},
+	{"count_over_time({a=\"b\"}[5m]) > 1_000", "", "count_over_time({a=\"b\"}[5m]) > 1000"},
+	{"{a=\"b\"} | x > 0x1p4", "", "{a=\"b\"} | x>16"},
+	{"{a=\"b\"} | x > 0x10", "", "{a=\"b\"} | x>0"},
+	{"{a=\"b\"} | x > 0o10", "", "{a=\"b\"} | x>0"},
+	{"{a=\"b\"} | x > 010", "", "{a=\"b\"} | x>10"},
+	{"{a=\"b\"} | x > 1e3", "", "{a=\"b\"} | x>1000"},
+	{"{a=\"b\"} | x > 1_0_0_0", "", "{a=\"b\"} | x>1000"},
+	{"{a=\"b\"} | size > 1TB", "", "{a=\"b\"} | size>1.0TB"},
+	{"{a=\"b\"} | size > 1KB", "", "{a=\"b\"} | size>1.0kB"},
+	{"{a=\"b\"} | size > 1MB", "", "{a=\"b\"} | size>1.0MB"},
+	{"{a=\"b\"} | duration > 5m", "", "{a=\"b\"} | duration>5m0s"},
+	{"{a=\"b\"} | x>0b101", "", "{a=\"b\"} | x>0"},
+	{"{a=\"b\"} | size > 1PB", "parse error at line 1, col 18: 'P' exponent requires hexadecimal mantissa", ""},
+	{"{a=\"b\"} | size > 1PiB", "parse error at line 1, col 18: 'P' exponent requires hexadecimal mantissa", ""},
+	{"{a=\"b\"} | size > 1EB", "parse error at line 1, col 18: exponent has no digits", ""},
+	{"count_over_time({a=\"b\"}[5m]) > 0x10", "parse error : unable to parse literal as a float: strconv.ParseFloat: parsing \"0x10\": invalid syntax", ""},
+	{"{a=\"b\"} | x > 0b101", "parse error at line 1, col 15: decimal literal has no digits", ""},
+	{"{a=\"b\"} | x > 09", "parse error at line 1, col 15: invalid digit '9' in octal literal", ""},
+	{"{a=\"b\"} | x > 1_", "parse error at line 1, col 15: '_' must separate successive digits", ""},
+	// Separator placement, one row per position the check distinguishes.
+	{"{a=\"b\"} | x > 0x_1f", "", "{a=\"b\"} | x>0"},
+	{"{a=\"b\"} | x > 0o_17", "", "{a=\"b\"} | x>0"},
+	{"{a=\"b\"} | x>0b_101", "", "{a=\"b\"} | x>0"},
+	{"{a=\"b\"} | x > 0_17", "", "{a=\"b\"} | x>17"},
+	{"{a=\"b\"} | x > 0x1_f", "", "{a=\"b\"} | x>0"},
+	{"{a=\"b\"} | x > 1_000.5_0", "", "{a=\"b\"} | x>1000.5"},
+	{"{a=\"b\"} | x > 1e1_0", "", "{a=\"b\"} | x>10000000000"},
+	{"{a=\"b\"} | x > 0x1p1_0", "", "{a=\"b\"} | x>1024"},
+	{"{a=\"b\"} | x > 0x__1", "parse error at line 1, col 15: '_' must separate successive digits", ""},
+	{"{a=\"b\"} | x > 1__0", "parse error at line 1, col 15: '_' must separate successive digits", ""},
+	{"{a=\"b\"} | x > 1_.5", "parse error at line 1, col 15: '_' must separate successive digits", ""},
+	{"{a=\"b\"} | x > 1._5", "parse error at line 1, col 15: '_' must separate successive digits", ""},
+	{"{a=\"b\"} | x > 1e_1", "parse error at line 1, col 15: '_' must separate successive digits", ""},
+	{"{a=\"b\"} | x > 1e1__0", "parse error at line 1, col 15: '_' must separate successive digits", ""},
+	{"{a=\"b\"} | x > 1e1_", "parse error at line 1, col 15: '_' must separate successive digits", ""},
+	{"{a=\"b\"} | x > 0x1_p4", "parse error at line 1, col 15: '_' must separate successive digits", ""},
+	{"{a=\"b\"} | x > 0x1p_4", "parse error at line 1, col 15: '_' must separate successive digits", ""},
+	{"{a=\"b\"} | x > 0x_", "parse error at line 1, col 15: hexadecimal literal has no digits", ""},
+	// Prefixes, radix points, exponents and units.
+	{"{a=\"b\"} | x > 0X1F", "", "{a=\"b\"} | x>0"},
+	{"{a=\"b\"} | x > 0O17", "", "{a=\"b\"} | x>0"},
+	{"{a=\"b\"} | x>0B11", "", "{a=\"b\"} | x>0"},
+	{"{a=\"b\"} | x>0b2", "parse error at line 1, col 13: invalid digit '2' in binary literal", ""},
+	{"{a=\"b\"} | size>0B", "parse error at line 1, col 16: binary literal has no digits", ""},
+	{"{a=\"b\"} | size > 0B", "parse error at line 1, col 18: decimal literal has no digits", ""},
+	{"{a=\"b\"} | size>0b", "parse error at line 1, col 16: binary literal has no digits", ""},
+	{"{a=\"b\"} | size>0KB", "", "{a=\"b\"} | size>0B"},
+	{"{a=\"b\"} | x>0bx", "parse error at line 1, col 13: binary literal has no digits", ""},
+	{"{a=\"b\"} | x > 0", "", "{a=\"b\"} | x>0"},
+	{"{a=\"b\"} | x > 0.5", "", "{a=\"b\"} | x>0.5"},
+	{"{a=\"b\"} | x > .5", "", "{a=\"b\"} | x>0.5"},
+	{"{a=\"b\"} | x > 1.", "", "{a=\"b\"} | x>1"},
+	{"{a=\"b\"} | x > 1.5e-3", "", "{a=\"b\"} | x>0.0015"},
+	{"{a=\"b\"} | x > 1E+3", "", "{a=\"b\"} | x>1000"},
+	{"{a=\"b\"} | x > 09.5", "", "{a=\"b\"} | x>9.5"},
+	{"{a=\"b\"} | x > 08e1", "", "{a=\"b\"} | x>80"},
+	{"{a=\"b\"} | x > 0o8", "parse error at line 1, col 15: invalid digit '8' in octal literal", ""},
+	{"{a=\"b\"} | x > 0o1.5", "parse error at line 1, col 15: invalid radix point in octal literal", ""},
+	{"{a=\"b\"} | x>0b1.1", "parse error at line 1, col 13: invalid radix point in binary literal", ""},
+	{"{a=\"b\"} | x > 0x1.8p1", "", "{a=\"b\"} | x>3"},
+	{"{a=\"b\"} | x > 0x1.8", "parse error at line 1, col 15: hexadecimal mantissa requires a 'p' exponent", ""},
+	{"{a=\"b\"} | x > 0x1e3", "", "{a=\"b\"} | x>0"},
+	{"{a=\"b\"} | x > 0o1e3", "parse error at line 1, col 15: 'e' exponent requires decimal mantissa", ""},
+	{"{a=\"b\"} | x > 1p3", "parse error at line 1, col 15: 'p' exponent requires hexadecimal mantissa", ""},
+	{"{a=\"b\"} | x > 1e", "parse error at line 1, col 15: exponent has no digits", ""},
+	{"{a=\"b\"} | x > 1e+", "parse error at line 1, col 15: exponent has no digits", ""},
+	{"{a=\"b\"} | x > 0x", "parse error at line 1, col 15: hexadecimal literal has no digits", ""},
+	{"{a=\"b\"} | x > 0o", "parse error at line 1, col 15: octal literal has no digits", ""},
+	{"{a=\"b\"} | x > 1.5KB", "", "{a=\"b\"} | x>1.5kB"},
+	{"{a=\"b\"} | duration > 1h30m", "", "{a=\"b\"} | duration>1h30m0s"},
+	// First invalid digit, whitespace before 0b, upper-case prefixes,
+	// hex fractions, a hex exponent and float overflow.
+	{"{a=\"b\"} | x > 0o89", "parse error at line 1, col 15: invalid digit '8' in octal literal", ""},
+	{"{a=\"b\"} | x>0b23", "parse error at line 1, col 13: invalid digit '2' in binary literal", ""},
+	{"{a=\"b\"} | x > 0789", "parse error at line 1, col 15: invalid digit '8' in octal literal", ""},
+	{"{a=\"b\"} | x >\t0B1", "parse error at line 1, col 15: decimal literal has no digits", ""},
+	{"{a=\"b\"} | x >\n0B1", "parse error at line 2, col 1: decimal literal has no digits", ""},
+	{"{a=\"b\"} | x >\r0b1", "parse error at line 1, col 15: decimal literal has no digits", ""},
+	{"{a=\"b\"} | x > 0X_1F", "", "{a=\"b\"} | x>0"},
+	{"{a=\"b\"} | x > 0O_17", "", "{a=\"b\"} | x>0"},
+	{"{a=\"b\"} | x>0B_1", "", "{a=\"b\"} | x>0"},
+	{"{a=\"b\"} | x > 0X1_F", "", "{a=\"b\"} | x>0"},
+	{"{a=\"b\"} | x > 0x1.ap1", "", "{a=\"b\"} | x>3.25"},
+	{"{a=\"b\"} | x > 0xA.Bp-1", "", "{a=\"b\"} | x>5.34375"},
+	{"{a=\"b\"} | x > 0x1p1f", "parse error : syntax error: expected a label-filter operator after \"f\"", ""},
+	{"{a=\"b\"} | x > 1e309", "", "{a=\"b\"} | x>+Inf"},
+	{"{a=\"b\"} | x > -1e309", "", "{a=\"b\"} | x>-Inf"},
+}
 
-func TestLexScanExponentBoundaries(t *testing.T) {
-	cases := []struct {
-		name       string
-		src        string
-		wantKinds  []tokenKind
-		wantFirst  string
-		commentary string
-	}{
-		{
-			name:      "bare 'e' at end of input is not an exponent",
-			src:       "1e",
-			wantKinds: []tokenKind{tkNumber, tkIdentifier, tkEOF},
-			wantFirst: "1",
-		},
-		{
-			name:      "'e' with a sign but no digits, at end of input",
-			src:       "1e+",
-			wantKinds: []tokenKind{tkNumber, tkIdentifier, tkAdd, tkEOF},
-			wantFirst: "1",
-		},
-		{
-			name:      "'e' with a sign followed by a non-digit",
-			src:       "1e+x",
-			wantKinds: []tokenKind{tkNumber, tkIdentifier, tkAdd, tkIdentifier, tkEOF},
-			wantFirst: "1",
-		},
-		{
-			name:      "a genuine exponent is consumed whole",
-			src:       "1e5",
-			wantKinds: []tokenKind{tkNumber, tkEOF},
-			wantFirst: "1e5",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			toks, err := lex(tc.src)
-			if err != nil {
-				t.Fatalf("lex(%q): unexpected error: %v", tc.src, err)
-			}
-			if len(toks) != len(tc.wantKinds) {
-				t.Fatalf("lex(%q) = %+v, want %d tokens of kind %v", tc.src, toks, len(tc.wantKinds), tc.wantKinds)
-			}
-			for i, k := range tc.wantKinds {
-				if toks[i].kind != k {
-					t.Errorf("lex(%q): token[%d].kind = %v, want %v", tc.src, i, toks[i].kind, k)
+func TestNumberLiterals(t *testing.T) {
+	for _, c := range numberLiteralCases {
+		t.Run(c.query, func(t *testing.T) {
+			e, err := ParseExpr(c.query)
+			if c.wantErr != "" {
+				if err == nil || err.Error() != c.wantErr {
+					t.Fatalf("ParseExpr(%q) error = %v, want %q", c.query, err, c.wantErr)
 				}
+				return
 			}
-			if toks[0].str != tc.wantFirst {
-				t.Errorf("lex(%q): token[0].str = %q, want %q", tc.src, toks[0].str, tc.wantFirst)
+			if err != nil {
+				t.Fatalf("ParseExpr(%q) error = %v, want none", c.query, err)
+			}
+			if got := e.String(); got != c.wantString {
+				t.Fatalf("ParseExpr(%q).String() = %q, want %q", c.query, got, c.wantString)
 			}
 		})
+	}
+}
+
+// TestScanDigitsOffset pins that scanDigits advances from an arbitrary
+// start index rather than hard-coding an offset of 0 — a mutation that
+// discarded `j` would only be visible when the digit run sits past the
+// beginning of the source.
+func TestScanDigitsOffset(t *testing.T) {
+	l := &lexer{src: ".." + "1A" + "z"}
+	r := l.scanDigits(2, hexBase)
+	const want = 4 // just past "1A", before 'z'
+	if r.end != want {
+		t.Errorf("scanDigits(2, hexBase).end = %d, want %d", r.end, want)
+	}
+	if !r.digit {
+		t.Errorf("scanDigits(2, hexBase): digit = false, want true")
 	}
 }
 
