@@ -48,7 +48,7 @@ func (c *createQueryConn) Query(_ context.Context, query string, args ...any) (d
 	if table != c.createFor {
 		return emptyRows{}, nil
 	}
-	return &stringRows{values: []string{c.create}}, nil
+	return &stringRows{rows: [][]string{{c.create}}}, nil
 }
 
 func (c *createQueryConn) QueryRow(context.Context, string, ...any) driver.Row {
@@ -64,30 +64,6 @@ func queriedTable(args []any) string {
 	name, _ := args[len(args)-1].(string)
 	return name
 }
-
-// stringRows is a driver.Rows over one String column.
-type stringRows struct {
-	driver.Rows
-	values []string
-	next   int
-}
-
-func (r *stringRows) Next() bool {
-	r.next++
-	return r.next <= len(r.values)
-}
-
-func (r *stringRows) Scan(dest ...any) error {
-	p, ok := dest[0].(*string)
-	if !ok {
-		return fmt.Errorf("stringRows: scan into %T", dest[0])
-	}
-	*p = r.values[r.next-1]
-	return nil
-}
-
-func (r *stringRows) Err() error   { return nil }
-func (r *stringRows) Close() error { return nil }
 
 // fleetOf is a Config.Fleet reporting builds, read in full when complete.
 func fleetOf(t *testing.T, complete bool, builds ...string) func(context.Context) chopt.Fleet {

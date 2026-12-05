@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -30,25 +31,7 @@ func TestAutoCreateSchema_StartupWiring(t *testing.T) {
 	const unknownDatabaseCode = 81
 	ctx, cancel := context.WithTimeout(t.Context(), startupTestTimeout)
 	defer cancel()
-	container, err := tcclickhouse.Run(
-		ctx,
-		"clickhouse/clickhouse-server:25.9-alpine",
-		tcclickhouse.WithUsername("cerberus"),
-		tcclickhouse.WithPassword("cerberus"),
-		tcclickhouse.WithDatabase("default"),
-	)
-	if err != nil {
-		t.Fatalf("start clickhouse: %v", err)
-	}
-	t.Cleanup(func() { _ = container.Terminate(context.Background()) })
-	host, err := container.Host(ctx)
-	if err != nil {
-		t.Fatalf("host: %v", err)
-	}
-	port, err := container.MappedPort(ctx, "9000/tcp")
-	if err != nil {
-		t.Fatalf("port: %v", err)
-	}
+	addr := startAutoCreateClickHouse(ctx, t)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	for _, tc := range []struct {
 		name       string
@@ -60,7 +43,7 @@ func TestAutoCreateSchema_StartupWiring(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			database := "auto_create_" + tc.name
 			cfg := chclient.Config{
-				Addr:        fmt.Sprintf("%s:%s", host, port.Port()),
+				Addr:        addr,
 				Database:    database,
 				Username:    "cerberus",
 				Password:    "cerberus",
@@ -136,6 +119,108 @@ func TestAutoCreateSchema_StartupWiring(t *testing.T) {
 				t.Fatal("schema is not ready after repeated startup with an externally managed database")
 			}
 		})
+	}
+}
+
+// startAutoCreateClickHouse starts a ClickHouse server with only its
+// `default` database and returns its native-protocol address.
+func startAutoCreateClickHouse(ctx context.Context, t *testing.T) string {
+	t.Helper()
+	container, err := tcclickhouse.Run(
+		ctx,
+		"clickhouse/clickhouse-server:25.9-alpine",
+		tcclickhouse.WithUsername("cerberus"),
+		tcclickhouse.WithPassword("cerberus"),
+		tcclickhouse.WithDatabase("default"),
+	)
+	if err != nil {
+		t.Fatalf("start clickhouse: %v", err)
+	}
+	t.Cleanup(func() { _ = container.Terminate(context.Background()) })
+	host, err := container.Host(ctx)
+	if err != nil {
+		t.Fatalf("host: %v", err)
+	}
+	port, err := container.MappedPort(ctx, "9000/tcp")
+	if err != nil {
+		t.Fatalf("port: %v", err)
+	}
+	return fmt.Sprintf("%s:%s", host, port.Port())
+}
+
+// TestAutoCreateSchema_BlockedMetricNameRetypeKeepsReadiness starts cerberus
+// against a database where the collector created the sum table with
+// `MetricName String` and a projection reads that column, so the MetricName
+// check cannot retype it. Startup must still report the schema ready, with
+// the logs and traces tables created.
+func TestAutoCreateSchema_BlockedMetricNameRetypeKeepsReadiness(t *testing.T) {
+	const startupTestTimeout = 5 * time.Minute
+	const dialTimeout = 10 * time.Second
+	const database = "blocked_metric_name"
+	ctx, cancel := context.WithTimeout(t.Context(), startupTestTimeout)
+	defer cancel()
+	cfg := chclient.Config{
+		Addr:        startAutoCreateClickHouse(ctx, t),
+		Database:    "default",
+		Username:    "cerberus",
+		Password:    "cerberus",
+		DialTimeout: dialTimeout,
+	}
+	client, err := chclient.New(cfg)
+	if err != nil {
+		t.Fatalf("chclient.New: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	applyCfg := ddl.Config{Database: database}
+	stmts, err := ddl.RenderAll(applyCfg, []ddl.Signal{ddl.Metrics})
+	if err != nil {
+		t.Fatalf("render metrics DDL: %v", err)
+	}
+	sumCreate := stmts[slices.IndexFunc(stmts, func(s string) bool {
+		return strings.HasPrefix(s, "CREATE TABLE") && strings.Contains(s, `."otel_metrics_sum" `)
+	})]
+	for _, stmt := range []string{
+		"CREATE DATABASE " + database,
+		// The sum table as the stock collector declares MetricName.
+		strings.Replace(sumCreate, "MetricName LowCardinality(String)", "MetricName String", 1),
+		"ALTER TABLE " + database + ".otel_metrics_sum ADD PROJECTION proj_series " +
+			"(SELECT MetricName, Attributes, max(TimeUnix) GROUP BY MetricName, Attributes)",
+	} {
+		if err := client.Conn().Exec(ctx, stmt); err != nil {
+			t.Fatalf("exec %q: %v", stmt, err)
+		}
+	}
+	cfg.Database = database
+	target, err := chclient.New(cfg)
+	if err != nil {
+		t.Fatalf("chclient.New: %v", err)
+	}
+	t.Cleanup(func() { _ = target.Close() })
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	ready := setupSchema(ctx, logger, target, cfg, applyCfg, schema.DefaultOTelMetrics(), true, false)
+	if !ready() {
+		t.Fatal("schema is not ready after a startup whose MetricName retype was blocked")
+	}
+	tables := listTables(ctx, t, target, database)
+	for _, want := range []string{"otel_logs", "otel_metrics_gauge", "otel_traces"} {
+		if !slices.Contains(tables, want) {
+			t.Errorf("%s missing after startup: %v", want, tables)
+		}
+	}
+	query, args := chsql.NewQuery().
+		Select(chsql.Col("type")).
+		From(chsql.Qual("system", "columns")).
+		Where(chsql.And(
+			chsql.Eq(chsql.Col("database"), chsql.Lit(database)),
+			chsql.Eq(chsql.Col("table"), chsql.Lit("otel_metrics_sum")),
+			chsql.Eq(chsql.Col("name"), chsql.Lit("MetricName")),
+		)).Build()
+	var sumType string
+	if err := target.Conn().QueryRow(ctx, query, args...).Scan(&sumType); err != nil {
+		t.Fatalf("read the sum table's MetricName type: %v", err)
+	}
+	if sumType != "String" {
+		t.Errorf("sum MetricName type = %q; the blocked table must keep String", sumType)
 	}
 }
 

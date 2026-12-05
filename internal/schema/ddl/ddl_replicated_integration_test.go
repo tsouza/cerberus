@@ -43,7 +43,10 @@ const (
 	// embedded Keeper election. A saturated runner can therefore accept SQL
 	// before its single Keeper node can serve the first coordination request.
 	replicatedKeeperOperationTimeout = 60 * time.Second
-	replicatedServerConfigTemplate   = `<clickhouse>
+	// replicatedTestCluster is the one-host cluster the replicated server
+	// defines.
+	replicatedTestCluster          = "cerberus_test"
+	replicatedServerConfigTemplate = `<clickhouse>
     <keeper_server>
         <tcp_port>9181</tcp_port>
         <server_id>1</server_id>
@@ -71,6 +74,16 @@ const (
         <shard>01</shard>
         <replica>replica1</replica>
     </macros>
+    <remote_servers>
+        <%s>
+            <shard>
+                <replica>
+                    <host>localhost</host>
+                    <port>9000</port>
+                </replica>
+            </shard>
+        </%s>
+    </remote_servers>
 </clickhouse>
 `
 )
@@ -82,6 +95,18 @@ const (
 // it), exactly like a cold-cluster bootstrap against a clustered ClickHouse.
 func startClickHouseReplicated(t *testing.T) driver.Conn {
 	t.Helper()
+	// 24.8 is the oldest server cerberus starts against (versions.yaml
+	// boot_floor_clickhouse) and a version where a Replicated database
+	// rejects explicit ReplicatedMergeTree args (code 36) —
+	// the regression this test exists to catch. See replicatedServerConfig.
+	return startClickHouseReplicatedImage(t, "clickhouse/clickhouse-server:24.8-alpine")
+}
+
+// startClickHouseReplicatedImage is startClickHouseReplicated on the server
+// image given. The server also defines replicatedTestCluster, a one-host
+// cluster for ON CLUSTER DDL.
+func startClickHouseReplicatedImage(t *testing.T, image string) driver.Conn {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
@@ -89,18 +114,15 @@ func startClickHouseReplicated(t *testing.T) driver.Conn {
 	replicatedServerConfig := fmt.Sprintf(
 		replicatedServerConfigTemplate,
 		replicatedKeeperOperationTimeout.Milliseconds(),
+		replicatedTestCluster, replicatedTestCluster,
 	)
 	if err := os.WriteFile(cfgPath, []byte(replicatedServerConfig), 0o644); err != nil {
 		t.Fatalf("write replicated config: %v", err)
 	}
 
-	// 24.8 is the oldest server cerberus starts against (versions.yaml
-	// boot_floor_clickhouse) and a version where a Replicated database
-	// rejects explicit ReplicatedMergeTree args (code 36) —
-	// the regression this test exists to catch. See replicatedServerConfig.
 	container, err := tcclickhouse.Run(
 		ctx,
-		"clickhouse/clickhouse-server:24.8-alpine",
+		image,
 		tcclickhouse.WithUsername("cerberus"),
 		tcclickhouse.WithPassword("cerberus"),
 		tcclickhouse.WithConfigFile(cfgPath),
