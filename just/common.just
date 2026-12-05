@@ -15,6 +15,12 @@ CH_TEST_IMAGE := "clickhouse/clickhouse-server:25.9-alpine"
 CH_SCHEMA_TEXT_INDEX_IMAGE := "clickhouse/clickhouse-server:26.8-alpine"
 CH_TEST_IMAGE_PRIOR := "clickhouse/clickhouse-server:24.8-alpine"
 
+# CH_NESTED_TTL_PRE_FIX_IMAGE is a pinned build of a supported line without the
+# Nested column TTL fix (ClickHouse#129438, first in 26.8.48.11 on this line).
+# The column-TTL integration tests start it to prove the schema apply removes the
+# traces Events/Links column TTL and refuses the knob on such a server.
+CH_NESTED_TTL_PRE_FIX_IMAGE := "clickhouse/clickhouse-server:26.8.47.5-alpine"
+
 # CH_MIN_SUPPORTED_IMAGE is the build of the minimum supported ClickHouse line
 # (versions.yaml min_clickhouse) the real-server suites run as their oldest
 # supported server: test/regexjit's compiler-less build, test/querylog's

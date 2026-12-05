@@ -425,6 +425,40 @@ func TestAlterTableModifyColumnTTL_PanicsOnNonPositiveTTL(t *testing.T) {
 	}
 }
 
+// TestAlterTableModifyColumnRemoveTTL pins the column-TTL removal: the
+// optional <db>. qualifier, the IF EXISTS guard, a dotted Nested subcolumn
+// quoted as one identifier, and the optional ON CLUSTER clause.
+func TestAlterTableModifyColumnRemoveTTL(t *testing.T) {
+	cases := []struct {
+		name string
+		stmt *ModifyColumnRemoveTTLBuilder
+		want string
+	}{
+		{
+			"unqualified_table",
+			AlterTableModifyColumnRemoveTTL("", "otel_traces", "Events.Attributes"),
+			"ALTER TABLE otel_traces MODIFY COLUMN IF EXISTS `Events.Attributes` REMOVE TTL",
+		},
+		{
+			"qualified_table",
+			AlterTableModifyColumnRemoveTTL("otel", "otel_traces", "Links.Attributes"),
+			"ALTER TABLE otel.otel_traces MODIFY COLUMN IF EXISTS `Links.Attributes` REMOVE TTL",
+		},
+		{
+			"on_cluster",
+			AlterTableModifyColumnRemoveTTL("otel", "otel_traces", "Events.Attributes").OnCluster("prod"),
+			"ALTER TABLE otel.otel_traces ON CLUSTER `prod` MODIFY COLUMN IF EXISTS `Events.Attributes` REMOVE TTL",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.stmt.SQL(); got != tc.want {
+				t.Errorf("SQL() = %q; want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestAlterTableAddColumn pins the ADD COLUMN statement: the optional <db>.
 // qualifier, the idempotent IF NOT EXISTS guard, the quoted column name, the
 // caller's type fragment, and the optional ON CLUSTER clause. The guard is IF
