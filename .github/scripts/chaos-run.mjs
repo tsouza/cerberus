@@ -939,7 +939,7 @@ async function probeNetpolEnforcement() {
     '-c',
     'nc -w 5 -z clickhouse 9000 && echo REACHABLE || echo BLOCKED',
   ]);
-  let result = null;
+  let result;
   try {
     if (run.status !== 0) return null;
     // Wait for the pod to complete, then read its logs.

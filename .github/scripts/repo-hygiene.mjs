@@ -165,9 +165,10 @@ export const ROOT_ALLOWLIST = [
   'go.sum',
   'just',
   'lefthook.yml',
-  // The pinned commitlint toolchain. It sits beside .commitlintrc.json
-  // because commitlint resolves that config's `extends` from the config's own
-  // directory.
+  // The pinned root npm toolchain: commitlint, which sits beside
+  // .commitlintrc.json because commitlint resolves that config's `extends`
+  // from the config's own directory, and ESLint with its flat config.
+  'eslint.config.mjs',
   'package-lock.json',
   'package.json',
   'versions.yaml',

@@ -176,7 +176,7 @@ jobs:
       # this 5-minute job no longer spends its budget on an install.
       - name: Set up commitlint
         if: github.event_name == 'pull_request'
-        uses: ./.github/actions/setup-commitlint
+        uses: ./.github/actions/setup-node-toolchain
 
       - name: Guard the squash-subject gate logic
         if: github.event_name == 'pull_request'

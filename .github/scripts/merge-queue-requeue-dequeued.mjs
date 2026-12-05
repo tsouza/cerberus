@@ -132,7 +132,7 @@ export function queueStatus(comments) {
     try {
       return JSON.parse(m[1]);
     } catch (e) {
-      throw new Error(`Mergify status comment ${c.id} carries an unreadable payload: ${e.message}`);
+      throw new Error(`Mergify status comment ${c.id} carries an unreadable payload: ${e.message}`, { cause: e });
     }
   }
   return null;

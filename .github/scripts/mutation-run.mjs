@@ -284,7 +284,7 @@ function reportTotal(path) {
   try {
     document = JSON.parse(readFileSync(path, 'utf8'));
   } catch (cause) {
-    throw new Error(`cannot read gremlins report ${path}: ${cause.message}`);
+    throw new Error(`cannot read gremlins report ${path}: ${cause.message}`, { cause });
   }
   if (!Number.isSafeInteger(document.mutants_total) || document.mutants_total < 0) {
     throw new Error(`gremlins report ${path} has invalid mutants_total`);

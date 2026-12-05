@@ -23,10 +23,12 @@ toolchain.
 - `just vet-tagged` — type-check the build-tagged migration lanes no other recipe compiles.
 - `just build` — build cerberus into `./bin`.
 - `just lint` — `golangci-lint run` over both the untagged and the tagged build configurations,
-  plus the `go fix` fixed-point check over the same two.
+  plus the `go fix` fixed-point check over the same two, plus `lint-js`.
 - `just go-fix` — apply the pinned toolchain's `go fix` modernizers to every Go module, over both build
   configurations.
 - `just lint-actions` — `actionlint` over the workflow files.
+- `just lint-js` — ESLint (`eslint.config.mjs`, pinned in `package.json`; `npm ci` installs it) over
+  every `*.mjs` file.
 - `just lint-md` / `just fmt-md` — markdownlint-cli2 verify / auto-fix.
 - `just fmt` — `gofumpt` + `goimports -local` over the tree.
 - `just update-golden <shard>...` — regenerate the named generated artefacts (see invariant 9).

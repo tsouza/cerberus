@@ -893,7 +893,9 @@ export async function runMutant({
 
   const cleanControls = [];
   for (const detector of detectors) {
-    // eslint-disable-next-line no-await-in-loop -- detectors run sequentially by design: a clean-control failure must abort before any further work, and per-detector wall-clock budgets already assume no contention with a sibling detector's own run.
+    // Detectors run sequentially by design: a clean-control failure must abort
+    // before any further work, and per-detector wall-clock budgets already
+    // assume no contention with a sibling detector's own run.
     const result = await runGoTestFn({
       root,
       pkg: detector.package,
@@ -959,7 +961,7 @@ export async function runMutant({
 
   const mutantRuns = [];
   for (const detector of detectors) {
-    // eslint-disable-next-line no-await-in-loop -- sequential by design, see the clean-control loop above.
+    // Sequential by design, see the clean-control loop above.
     const result = await runGoTestFn({
       root,
       pkg: detector.package,

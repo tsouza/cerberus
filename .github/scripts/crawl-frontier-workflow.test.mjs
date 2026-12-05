@@ -8,7 +8,7 @@ const workflow = readFileSync(resolve('.github/workflows/e2e.yml'), 'utf8');
 test('dashboard release status needs and rejects the crawl-slice merge', () => {
   assert.match(
     workflow,
-    /dashboard:\n    name: dashboard\n    needs: \[dashboard-setup, dashboard-shard, dashboard-crawl-merge\]/,
+    /dashboard:\n {4}name: dashboard\n {4}needs: \[dashboard-setup, dashboard-shard, dashboard-crawl-merge\]/,
   );
   assert.match(
     workflow,
@@ -23,14 +23,14 @@ test('release PRs run the crawl matrix and its merge', () => {
   );
   assert.match(
     workflow,
-    /github\.event_name == 'schedule' \|\| startsWith\(github\.head_ref, 'release\/'\) \|\|\n      \(github\.event_name == 'workflow_dispatch'/,
+    /github\.event_name == 'schedule' \|\| startsWith\(github\.head_ref, 'release\/'\) \|\|\n {6}\(github\.event_name == 'workflow_dispatch'/,
   );
 });
 
 test('ordinary dispatches merge slices while k3d regeneration remains unsharded', () => {
   assert.match(
     workflow,
-    /github\.event_name == 'workflow_dispatch' &&\n      inputs\.update_crawl_inventory != 'k3d' && inputs\.update_crawl_inventory != 'both'/,
+    /github\.event_name == 'workflow_dispatch' &&\n {6}inputs\.update_crawl_inventory != 'k3d' && inputs\.update_crawl_inventory != 'both'/,
   );
   assert.match(
     workflow,

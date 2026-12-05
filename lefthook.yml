@@ -1,6 +1,6 @@
 # Lefthook config. Three stages, all of them cheap:
 #
-#   pre-commit — fast formatters on staged files only (sub-second).
+#   pre-commit — fast formatters and ESLint on staged files only (sub-second).
 #   commit-msg — commitlint on the message being written.
 #   pre-push   — Node-based discipline scans plus actionlint, run in
 #                parallel: about a second of wall-clock on an idle host
@@ -64,6 +64,15 @@ pre-commit:
       stage_fixed: true
       run: |
         node .github/scripts/markdownlint-run.mjs --staged {staged_files}
+    eslint:
+      # The same module `just lint-js` and ci.yml's `lint` job run, so the
+      # hook, the recipe and the required check share one config and one
+      # pinned ESLint. It loads ESLint in-process from the root node_modules
+      # (`npm ci`; `just install-tools` runs it) — about 0.4 s for a few
+      # files, with no `npm exec` startup. Reports only; it fixes nothing.
+      glob: "*.mjs"
+      run: |
+        node .github/scripts/eslint-run.mjs {staged_files}
 
 # pre-push runs once per `git push`. It carries the forbid-skip and
 # repo-hygiene gates — Node scans of a few hundred milliseconds each — and

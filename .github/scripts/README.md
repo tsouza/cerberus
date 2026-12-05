@@ -17,6 +17,12 @@ Each module:
 - `process.exit(1)` on failure, `0` on success — preserving the exact
   exit semantics of the bash it replaced.
 
+The one module that runs an npm package in-process is `eslint-run.mjs`: it
+imports ESLint from the root `node_modules`, installed from
+`package-lock.json` by `npm ci` (in CI, the `setup-node-toolchain`
+composite action). Every `*.mjs` file here is linted by it against the
+repo-root `eslint.config.mjs`.
+
 `lib/gh.mjs` is the shared helper library: workflow-command emitters
 (`error` / `notice` / `warning` / `group`), `capture` / `exec` / `git`
 wrappers around `node:child_process`, a `lsFiles` `git ls-files -z`
@@ -1942,6 +1948,34 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
     the `MD060` key turns the suite red instead of turning `just lint-md`
     quietly green — verified by re-pinning to the old 0.18.1 and watching both
     that case and the `chooseEngine` refusal case fail.
+- **`eslint-run.mjs`** — the ONLY ESLint invocation in the repository,
+  shared by three callers: `ci.yml`'s `lint` job, the `lint-js` recipe (and
+  so `just lint`), and lefthook's `eslint` pre-commit hook. It lints every
+  `*.mjs` file `git ls-files --cached --others --exclude-standard` lists
+  under the working directory, or the files it is given, against the repo-root
+  `eslint.config.mjs`: `js.configs.recommended` with `no-undef` and
+  `no-unused-vars` (an `_`-prefixed argument and a binding beside a
+  `...rest` are allowed) over the Node globals, plus
+  `eslint-plugin-import-x`'s error rules (`no-unresolved`, `named`,
+  `namespace`, `default`, `export`) with its Node resolver. An unused
+  `eslint-disable` directive is itself an error. ESLint, `@eslint/js`,
+  `globals` and `eslint-plugin-import-x` are exact-pinned in the root
+  `package.json`; the module loads ESLint from the root `node_modules` and
+  refuses one whose version differs from the pin, naming `npm ci` as the fix.
+  - Args: none lints the tree; `FILE...` lints the named files (the hook
+    passes the staged `*.mjs` files).
+  - Env: `GITHUB_ACTIONS` (when `true`, each finding is ALSO emitted as an
+    `::error file=,line=,col=,title=<rule>::` annotation; the stylish report is
+    printed either way).
+  - Exit: `0` when no file has a finding; `1` on any finding, or when ESLint
+    is missing or not the pinned version.
+  - Tests: `eslint-run.test.mjs` (run in `ci.yml` immediately before the
+    `eslint` step). It runs the CLI against the real config over throwaway
+    git repositories holding one defect each — an unused import, an undefined
+    name, an import of a missing named export, an import of a missing file —
+    and requires each to exit 1 naming its rule, then requires a clean tree to
+    pass. Turning any of those rules off in `eslint.config.mjs` turns its case
+    red.
 - **`doc-counts.mjs`** — `ci.yml`, the `forbid-skip` job step "Assert
   doc-stated counts match source". The assert-from-source gate that stops
   doc-stated integer counts from drifting away from the source structures

@@ -26,6 +26,7 @@ import {
   describeTrunk,
   fetchTrunkMeasurement,
   inspectEvidence,
+  normaliseGateOutcome,
   renderBanner,
   selectMeasuredRunCandidates,
 } from './coverage-verdict.mjs';
@@ -183,7 +184,7 @@ test('an empty floor-gate outcome is read as skipped, not as a broken run', () =
   assert.equal(v.verdict, VERDICT_BROKEN, 'un-normalised, an empty outcome IS broken — main() is what normalises it');
   const normalised = classifyMeasurement({
     runHeavy: 'false',
-    gateOutcome: '' || 'skipped',
+    gateOutcome: normaliseGateOutcome(''),
     evidence: absent,
     eventName: 'pull_request',
   });

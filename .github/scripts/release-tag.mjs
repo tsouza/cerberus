@@ -38,7 +38,7 @@ function git(args, { cwd, allowFailure = false } = {}) {
     return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   } catch (e) {
     if (allowFailure) return null;
-    throw new Error(`git ${args.join(' ')} failed: ${e.stderr?.toString().trim() || e.message}`);
+    throw new Error(`git ${args.join(' ')} failed: ${e.stderr?.toString().trim() || e.message}`, { cause: e });
   }
 }
 

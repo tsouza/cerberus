@@ -564,7 +564,7 @@ function main() {
 
   if (updating) {
     const recordPath = laneRecordPath(profilePath);
-    let recordText = null;
+    let recordText;
     try {
       recordText = readFileSync(recordPath, 'utf8');
     } catch {

@@ -203,7 +203,7 @@ const LANE_ID_RE = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/;
 const EXECUTION_ID_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const WORKFLOW_JOB_ID_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 const DOMAIN_RE = /^[a-z0-9][a-z0-9-]*$/;
-const UNSUPPORTED_GLOB_META_RE = /[?\[\]{}]/;
+const UNSUPPORTED_GLOB_META_RE = /[?[\]{}]/;
 
 export class ContractError extends Error {
   constructor(label, problems) {

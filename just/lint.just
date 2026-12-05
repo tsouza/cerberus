@@ -6,13 +6,15 @@
 # union from `.golangci.yml`, which is every tagged file in the tree; the second
 # names an inert tag to clear that union, which is the `!chdb` / `!chaos_sleep`
 # stubs. Every `//go:build` line in the tree is a single term, so the two passes
-# together leave no file unanalysed.
+# together leave no file unanalysed. The last line is `lint-js` below: ESLint
+# over every Node ESM script.
 
-# Run Go linters over both build configurations.
+# Run Go linters over both build configurations, then ESLint over the scripts.
 lint:
     golangci-lint run ./...
     golangci-lint run --build-tags {{LINT_UNTAGGED_BUILD}} ./...
     node .github/scripts/go-fix-check.mjs
+    node .github/scripts/eslint-run.mjs
 
 # `go fix` rewrites in every Go module, over the same two build configurations
 # `lint` checks: the tag union from `.golangci.yml`, then untagged. Review the diff before
@@ -33,6 +35,14 @@ go-fix:
 # Validate the GitHub Actions workflow files with actionlint.
 lint-actions:
     actionlint
+
+# ESLint over every `*.mjs` file, with the root `eslint.config.mjs` and the
+# ESLint the root `package.json` pins (install it with `npm ci`). The same
+# script runs in ci.yml's `lint` job and in lefthook's `pre-commit` hook.
+
+# Lint every Node ESM script with the pinned ESLint.
+lint-js:
+    node .github/scripts/eslint-run.mjs
 
 # The engine version and the glob set both live in
 # `.github/scripts/markdownlint-run.mjs`, which is also what ci.yml's `lint`

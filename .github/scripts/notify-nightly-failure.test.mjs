@@ -196,7 +196,7 @@ const ciWorkflow = readFileSync(resolve('.github/workflows/ci.yml'), 'utf8');
 test('nightly-health-notify needs every terminal job and runs on schedule only', () => {
   assert.match(
     e2eWorkflow,
-    /nightly-health-notify:\n    name: nightly-health-notify\n    needs:\n {6}\[compose-smoke, crawl-terminal, dashboard, dashboard-crawl-terminal, startup-bench, chaos, bwc-minio, datashard, datashard-replica-affinity, bwc-replicated\]\n {4}if: always\(\) && github\.event_name == 'schedule'/,
+    /nightly-health-notify:\n {4}name: nightly-health-notify\n {4}needs:\n {6}\[compose-smoke, crawl-terminal, dashboard, dashboard-crawl-terminal, startup-bench, chaos, bwc-minio, datashard, datashard-replica-affinity, bwc-replicated\]\n {4}if: always\(\) && github\.event_name == 'schedule'/,
   );
 });
 
@@ -210,7 +210,7 @@ test('the self-test runs on the PR path via ci.yml', () => {
 });
 
 test('every EXPERIMENTAL lane is a real terminal job the notify step still needs (advisory != dropped)', () => {
-  const needs = e2eWorkflow.match(/nightly-health-notify:\n    name: nightly-health-notify\n    needs:\n {6}\[([^\]]+)\]/);
+  const needs = e2eWorkflow.match(/nightly-health-notify:\n {4}name: nightly-health-notify\n {4}needs:\n {6}\[([^\]]+)\]/);
   assert.ok(needs, 'nightly-health-notify needs: list found');
   const jobs = needs[1].split(',').map((s) => s.trim());
   for (const lane of EXPERIMENTAL_LANES) {
