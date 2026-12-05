@@ -537,17 +537,14 @@ func (lit *numberLiteral) take(r numberRun) int {
 	return r.end
 }
 
-// asciiLower folds an ASCII letter to lowercase; non-letters are unchanged.
-// Same trick text/scanner uses (`('a' - 'A') | ch`).
+// asciiLower folds an ASCII upper-case letter to lower case. Setting the
+// 0x20 bit leaves lower-case letters and digits as they are.
 func asciiLower(b byte) byte { return ('a' - 'A') | b }
 
 // numberFollowsWhitespace reports whether the byte immediately before start
-// is whitespace. Loki's forked text/scanner (query_scanner.go) only treats
-// `0b`/`0B` as a binary prefix when Scanner.ch still holds the leading `0` —
-// which is true iff Scan started on that digit without skipping whitespace.
-// After whitespace, Peek returns the space and the binary arm is skipped,
-// producing "decimal literal has no digits". Modelling the preceding byte
-// matches that quirk without carrying a shadow ch field.
+// is a space, tab, newline or carriage return. A literal that follows one
+// never takes 0b as a binary prefix: `x > 0b1` is a digitless decimal
+// literal, while `x>0b1` is binary.
 func numberFollowsWhitespace(src string, start int) bool {
 	if start == 0 {
 		return false
@@ -637,7 +634,6 @@ func (l *lexer) scanNumber() {
 	start := l.pos
 	end, msg := l.scanNumberLiteral(start)
 	if msg != "" {
-		l.pos = start
 		l.fail(msg)
 		return
 	}
@@ -653,7 +649,7 @@ func (l *lexer) scanNumber() {
 		return
 	}
 	// Byte-size suffix (`1KB`, `1.5GiB`). Units whose first letter is an
-	// exponent letter (P, E) never reach here — scanNumber already failed.
+	// exponent letter (P, E) never reach here — scanExponent already failed.
 	if b, consumed, ok := l.tryBytesSuffix(numText); ok {
 		l.pos = consumed
 		l.toks = append(l.toks, token{kind: tkBytes, bytes: b, pos: start})

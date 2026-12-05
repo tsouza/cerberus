@@ -305,7 +305,10 @@ func TestLexScanNumberRejects(t *testing.T) {
 // numberLiteralCases pins how a query parses for each numeric-literal
 // spelling: the parse error, or the parsed expression's String(). The
 // agpl_oracle build checks every row against Loki's own parser
-// (TestAGPLOracle_NumberLiterals), so a row here is Loki's answer.
+// (TestAGPLOracle_NumberLiterals): acceptance, the AST, String() except a
+// binary operation's parentheses, and the text of every error Loki's
+// scanner raises. A grammar error's wording is pinned here as cerberus
+// words it; aligning that with Loki is #4201.
 var numberLiteralCases = []struct {
 	query, wantErr, wantString string
 }{
@@ -381,6 +384,23 @@ var numberLiteralCases = []struct {
 	{"{a=\"b\"} | x > 0o", "parse error at line 1, col 15: octal literal has no digits", ""},
 	{"{a=\"b\"} | x > 1.5KB", "", "{a=\"b\"} | x>1.5kB"},
 	{"{a=\"b\"} | duration > 1h30m", "", "{a=\"b\"} | duration>1h30m0s"},
+	// First invalid digit, whitespace before 0b, upper-case prefixes,
+	// hex fractions, a hex exponent and float overflow.
+	{"{a=\"b\"} | x > 0o89", "parse error at line 1, col 15: invalid digit '8' in octal literal", ""},
+	{"{a=\"b\"} | x>0b23", "parse error at line 1, col 13: invalid digit '2' in binary literal", ""},
+	{"{a=\"b\"} | x > 0789", "parse error at line 1, col 15: invalid digit '8' in octal literal", ""},
+	{"{a=\"b\"} | x >\t0B1", "parse error at line 1, col 15: decimal literal has no digits", ""},
+	{"{a=\"b\"} | x >\n0B1", "parse error at line 2, col 1: decimal literal has no digits", ""},
+	{"{a=\"b\"} | x >\r0b1", "parse error at line 1, col 15: decimal literal has no digits", ""},
+	{"{a=\"b\"} | x > 0X_1F", "", "{a=\"b\"} | x>0"},
+	{"{a=\"b\"} | x > 0O_17", "", "{a=\"b\"} | x>0"},
+	{"{a=\"b\"} | x>0B_1", "", "{a=\"b\"} | x>0"},
+	{"{a=\"b\"} | x > 0X1_F", "", "{a=\"b\"} | x>0"},
+	{"{a=\"b\"} | x > 0x1.ap1", "", "{a=\"b\"} | x>3.25"},
+	{"{a=\"b\"} | x > 0xA.Bp-1", "", "{a=\"b\"} | x>5.34375"},
+	{"{a=\"b\"} | x > 0x1p1f", "parse error : syntax error: expected a label-filter operator after \"f\"", ""},
+	{"{a=\"b\"} | x > 1e309", "", "{a=\"b\"} | x>+Inf"},
+	{"{a=\"b\"} | x > -1e309", "", "{a=\"b\"} | x>-Inf"},
 }
 
 func TestNumberLiterals(t *testing.T) {
