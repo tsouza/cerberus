@@ -62,11 +62,12 @@ func (r *recordingConn) Query(_ context.Context, query string, _ ...any) (driver
 			if engine == "" {
 				engine = "MergeTree"
 			}
-			create := "CREATE TABLE otel." + table + " (`MetricName` String"
+			elements := []string{"`MetricName` String"}
 			for _, name := range r.metricNameProjections[table] {
-				create += ", PROJECTION " + name + " (SELECT MetricName)"
+				elements = append(elements, "PROJECTION "+name+" (SELECT MetricName)")
 			}
-			rows.rows = append(rows.rows, []string{table, engine, create + ") ENGINE = " + engine})
+			create := "CREATE TABLE otel." + table + " (" + strings.Join(elements, ", ") + ") ENGINE = " + engine
+			rows.rows = append(rows.rows, []string{table, engine, create})
 		}
 	}
 	return rows, nil
