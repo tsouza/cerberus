@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -34,6 +35,7 @@ import {
   validateEntry,
   validateProvenance,
 } from './lib/mutation-cache.mjs';
+import { NOT_FOUND_NULL } from './lib/gh-api.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const runUrl = 'https://github.com/o/r/actions/runs/123';
@@ -309,6 +311,13 @@ test('the aggregator accepts runs and verified hits, and rejects anything unveri
   assert.notEqual(validateProvenance(null, { phase: 'p1', threshold: 90 }), null);
 });
 
+const headSha = 'a'.repeat(40);
+const mergeBaseSha = 'b'.repeat(40);
+
+// fakeApi answers verifyProducingRun's reads. `blobs` overrides the harness
+// files at the producing run's head, `baseBlobs` those at its merge base with
+// the PR's base branch; a path mapped to null is absent there, and a missing
+// path is a 404. `compare` overrides the compare endpoint's answer.
 function fakeApi(over = {}) {
   const repo = 'o/r';
   const run = {
@@ -319,19 +328,37 @@ function fakeApi(over = {}) {
     pull_requests: [{ number: 7 }],
     head_repository: { full_name: repo },
     head_branch: 'feature',
-    head_sha: 'h'.repeat(40),
+    head_sha: headSha,
     ...over.run,
   };
-  const pr = { head: { repo: { full_name: over.prRepo ?? repo }, ref: 'feature' } };
-  const blobs = { '.github/scripts/x.mjs': 'a1', ...over.blobs };
-  return async (path) => {
+  const pr = { head: { repo: { full_name: over.prRepo ?? repo }, ref: 'feature' }, base: { ref: 'main' }, ...over.pr };
+  const trees = {
+    [headSha]: { '.github/scripts/x.mjs': 'a1', ...over.blobs },
+    [mergeBaseSha]: { '.github/scripts/x.mjs': 'a1', ...over.baseBlobs },
+  };
+  const calls = [];
+  const api = async (path, { notFound } = {}) => {
+    calls.push(path);
     if (path === '/repos/o/r/actions/runs/123/attempts/1') return run;
     if (path === '/repos/o/r/actions/runs/123') return { ...run, status: 'in_progress' };
     if (path === '/repos/o/r/pulls/7') return pr;
+    if (path === `/repos/o/r/compare/main...${headSha}?per_page=1`) {
+      if (over.compare instanceof Error) throw over.compare;
+      return over.compare ?? { merge_base_commit: { sha: mergeBaseSha } };
+    }
     const m = path.match(/^\/repos\/o\/r\/contents\/(.+)\?ref=(.+)$/);
-    if (m && m[2] === run.head_sha) return { sha: blobs[m[1]] };
+    if (m && Object.hasOwn(trees, m[2])) {
+      const blob = trees[m[2]][m[1]];
+      if (blob === null || blob === undefined) {
+        if (notFound === NOT_FOUND_NULL) return null;
+        throw new Error(`HTTP 404 for ${path}`);
+      }
+      return typeof blob === 'string' ? { sha: blob } : blob;
+    }
     throw new Error(`unexpected ${path}`);
   };
+  api.calls = calls;
+  return api;
 }
 
 test('verifyProducingRun accepts only a completed mutation.yml pull_request run of this PR with this harness', async () => {
@@ -352,6 +379,47 @@ test('verifyProducingRun accepts only a completed mutation.yml pull_request run 
   for (const [name, [args, over]] of Object.entries(bad)) {
     assert.notEqual(await verifyProducingRun({ ...base, ...args, api: fakeApi(over) }), null, name);
   }
+});
+
+// A pull_request run runs the merge of its head into the base branch. A
+// harness file the branch left alone is the base branch's copy in that merge,
+// so main changing it after the branch forked must not refuse the entry; a
+// file the branch modified is the branch's own and must match byte for byte.
+test('verifyProducingRun trusts a differing harness file only where the producer ran the base branch copy', async () => {
+  const gh = '.github/scripts/lib/gh-api.mjs';
+  const base = {
+    repo: 'o/r',
+    prNumber: 7,
+    sourceRunUrl: 'https://github.com/o/r/actions/runs/123/attempts/1',
+    // gh-api.mjs as main carries it now; the branch forked before that change.
+    harness: { '.github/scripts/x.mjs': 'a1', [gh]: 'n2' },
+  };
+  const verify = (over) => verifyProducingRun({ ...base, api: fakeApi(over) });
+
+  // The branch did not modify gh-api.mjs: its head and merge base agree, so
+  // the producer ran the base branch's copy.
+  assert.equal(await verify({ blobs: { [gh]: 'o1' }, baseBlobs: { [gh]: 'o1' } }), null, 'main changed a file the branch left alone');
+  assert.equal(await verify({ blobs: { [gh]: null }, baseBlobs: { [gh]: null } }), null, 'main added a file the branch lacks');
+
+  const refused = {
+    'the branch modified the differing file': { blobs: { [gh]: 'm3' }, baseBlobs: { [gh]: 'o1' } },
+    'the branch added the differing file': { blobs: { [gh]: 'm3' }, baseBlobs: { [gh]: null } },
+    'the branch deleted the file': { blobs: { [gh]: null }, baseBlobs: { [gh]: 'o1' } },
+    'the merge base is not reported': { blobs: { [gh]: 'o1' }, baseBlobs: { [gh]: 'o1' }, compare: {} },
+    'the pull request names no base branch': { blobs: { [gh]: 'o1' }, baseBlobs: { [gh]: 'o1' }, pr: { base: {} } },
+  };
+  for (const [name, over] of Object.entries(refused)) {
+    assert.notEqual(await verify(over), null, name);
+  }
+  assert.match(await verify(refused['the branch modified the differing file']), /lib\/gh-api\.mjs differs .* its branch modified it/);
+  // Anything unreadable throws, which every caller treats as a refusal.
+  await assert.rejects(verify({ blobs: { [gh]: 'o1' }, compare: new Error('HTTP 500') }), /HTTP 500/, 'the compare call fails');
+  await assert.rejects(verify({ blobs: { [gh]: 'o1' }, baseBlobs: { [gh]: [{ sha: 'o1' }] } }), /names no blob/, 'a directory at the merge base');
+
+  // A harness identical at the head never reads the merge base.
+  const api = fakeApi({ blobs: { [gh]: 'n2' } });
+  assert.equal(await verifyProducingRun({ ...base, api }), null);
+  assert.ok(!api.calls.some((c) => c.includes('/compare/')), 'no compare call when every file matches at the head');
 });
 
 test('harnessBlobs uses git blob ids and covers the workflow and scripts', () => {
@@ -388,31 +456,88 @@ function absent(path) {
   }
 }
 
-function cli(t, env) {
-  const r = spawnSync(process.execPath, [join(here, 'mutation-cache.mjs'), 'check'], { env: { ...process.env, ...env }, encoding: 'utf8' });
-  return r;
+const repoRoot = join(here, '..', '..');
+
+// cli runs check mode from the repository root, where harnessBlobs reads the
+// harness, without blocking this process: a fakeGitHub server answers the
+// child's API reads from this event loop.
+function cli(env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [join(here, 'mutation-cache.mjs'), 'check'], { cwd: repoRoot, env: { ...process.env, ...env } });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('error', reject);
+    child.on('close', (status) => resolve({ status, stdout, stderr }));
+  });
 }
 
-test('check mode: a valid entry is a hit that writes the report; a corrupt or missing one is a miss', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'mutation-cache-cli-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+// fakeGitHub serves `routes` (request path and query -> JSON body) as the REST
+// API, answering 404 for anything else. Returns its base URL.
+async function fakeGitHub(t, routes) {
+  const server = createServer((req, res) => {
+    const body = routes[req.url];
+    res.writeHead(body === undefined ? 404 : 200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(body ?? { message: 'Not Found' }));
+  });
+  await new Promise((ready) => server.listen(0, '127.0.0.1', ready));
+  t.after(() => server.close());
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+// producerRoutes describes runUrl as a completed mutation.yml run of PR 7 in
+// o/r whose head carried this checkout's harness, except `headBlobs` at the
+// head and `baseBlobs` at its merge base with main.
+function producerRoutes({ headBlobs = {}, baseBlobs = {} } = {}) {
+  const routes = {
+    '/repos/o/r/actions/runs/123': {
+      repository: { full_name: 'o/r' },
+      path: PRODUCING_WORKFLOW,
+      event: 'pull_request',
+      status: 'completed',
+      pull_requests: [{ number: 7 }],
+      head_sha: headSha,
+    },
+    '/repos/o/r/pulls/7': { head: { repo: { full_name: 'o/r' }, ref: 'feature' }, base: { ref: 'main' } },
+    [`/repos/o/r/compare/main...${headSha}?per_page=1`]: { merge_base_commit: { sha: mergeBaseSha } },
+  };
+  for (const [path, sha] of Object.entries({ ...harnessBlobs(repoRoot), ...headBlobs })) {
+    routes[`/repos/o/r/contents/${path}?ref=${headSha}`] = { sha };
+  }
+  for (const [path, sha] of Object.entries(baseBlobs)) {
+    routes[`/repos/o/r/contents/${path}?ref=${mergeBaseSha}`] = { sha };
+  }
+  return routes;
+}
+
+async function checkEnv(t, dir, routes) {
   const env = {
     KEY: key, PHASE: 'p1', THRESHOLD: '90',
     ENTRY: join(dir, 'entry.json'), REPORT: join(dir, 'gremlins.json'),
     PROVENANCE: join(dir, 'provenance.json'), GITHUB_OUTPUT: join(dir, 'out'),
     MUTATION_CACHE: 'read-write',
     RESTORED: 'true', KEY_CACHEABLE: 'true', RUNNER_FILE: join(dir, 'runner.json'),
+    GITHUB_REPOSITORY: 'o/r', PR_NUMBER: '7', GITHUB_TOKEN: 'test-token',
+    GITHUB_API_URL: await fakeGitHub(t, routes),
   };
   writeFileSync(env.RUNNER_FILE, '{}');
   writeFileSync(env.GITHUB_OUTPUT, '');
-  let r = cli(t, env);
+  return env;
+}
+
+test('check mode: a valid entry is a hit that writes the report; a corrupt or missing one is a miss', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mutation-cache-cli-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const env = await checkEnv(t, dir, producerRoutes());
+  let r = await cli(env);
   assert.equal(r.status, 0, r.stdout);
   assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /hit=false/);
   assert.ok(absent(env.REPORT));
 
   writeFileSync(env.ENTRY, '{corrupt');
   writeFileSync(env.GITHUB_OUTPUT, '');
-  r = cli(t, env);
+  r = await cli(env);
   assert.equal(r.status, 0, r.stdout);
   assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /hit=false/);
   assert.ok(absent(env.ENTRY), 'a corrupt entry is discarded');
@@ -420,7 +545,7 @@ test('check mode: a valid entry is a hit that writes the report; a corrupt or mi
 
   writeFileSync(env.ENTRY, canonicalJson(good()));
   writeFileSync(env.GITHUB_OUTPUT, '');
-  r = cli(t, env);
+  r = await cli(env);
   assert.equal(r.status, 0, r.stdout);
   assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /hit=true/);
   assert.match(r.stdout, /cache HIT/);
@@ -435,7 +560,7 @@ test('check mode: a valid entry is a hit that writes the report; a corrupt or mi
     rmSync(env.REPORT, { force: true });
     writeFileSync(env.ENTRY, canonicalJson(good()));
     writeFileSync(env.GITHUB_OUTPUT, '');
-    r = cli(t, { ...env, ...over });
+    r = await cli({ ...env, ...over });
     assert.equal(r.status, 0, r.stdout);
     assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /hit=false/, JSON.stringify(over));
     assert.ok(absent(env.REPORT));
@@ -447,12 +572,54 @@ test('check mode: a valid entry is a hit that writes the report; a corrupt or mi
   writeFileSync(env.GITHUB_OUTPUT, '');
   for (const off of ['off', '']) {
     writeFileSync(env.ENTRY, canonicalJson(good()));
-    r = cli(t, { ...env, MUTATION_CACHE: off });
+    r = await cli({ ...env, MUTATION_CACHE: off });
     assert.equal(r.status, 0, r.stdout);
     assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /hit=false/);
     assert.ok(absent(env.REPORT));
     assert.ok(absent(env.ENTRY));
   }
+});
+
+// The aggregator fails a hit whose producing run does not verify, so the leg
+// must not carry one: such an entry is a miss, and the gremlins step (gated on
+// the cache step's `hit`) runs and records a `run` provenance instead.
+test('check mode: an entry whose producing run fails verification is a miss, so the leg runs gremlins', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mutation-cache-cli-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const gh = '.github/scripts/lib/gh-api.mjs';
+  const unverifiable = {
+    'a harness file the branch modified': [producerRoutes({ headBlobs: { [gh]: 'f'.repeat(40) }, baseBlobs: { [gh]: 'e'.repeat(40) } }), /fails verification: .*gh-api\.mjs differs .* its branch modified it/],
+    'a producing run the API cannot find': [{}, /fails verification: cannot verify it/],
+  };
+  for (const [name, [routes, why]] of Object.entries(unverifiable)) {
+    const env = await checkEnv(t, mkdtempSync(join(dir, 'case-')), routes);
+    writeFileSync(env.ENTRY, canonicalJson(good()));
+    const r = await cli(env);
+    assert.equal(r.status, 0, `${name}: ${r.stdout}${r.stderr}`);
+    assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /hit=false/, name);
+    assert.match(r.stdout, why, name);
+    assert.ok(absent(env.ENTRY), `${name}: the entry is discarded`);
+    assert.ok(absent(env.REPORT), `${name}: no stored report stands in for the run`);
+    assert.ok(absent(env.PROVENANCE), `${name}: no cache provenance reaches the aggregator`);
+  }
+  // The same entry is a hit once main, not the branch, changed that file.
+  const env = await checkEnv(t, mkdtempSync(join(dir, 'case-')), producerRoutes({ headBlobs: { [gh]: 'f'.repeat(40) }, baseBlobs: { [gh]: 'f'.repeat(40) } }));
+  writeFileSync(env.ENTRY, canonicalJson(good()));
+  const r = await cli(env);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /hit=true/);
+
+  // The leg's check step reaches the API, and a miss runs gremlins.
+  const wf = readFileSync(join(here, '..', 'workflows', 'mutation.yml'), 'utf8');
+  const step = (id) => {
+    const at = wf.indexOf(`- id: ${id}\n`);
+    assert.notEqual(at, -1, id);
+    const next = wf.slice(at + 1).search(/\n {6}- /);
+    return wf.slice(at, next === -1 ? undefined : at + 1 + next);
+  };
+  assert.match(step('cache'), /PR_NUMBER: \$\{\{ github\.event\.pull_request\.number \}\}/);
+  assert.match(step('cache'), /GITHUB_TOKEN: \$\{\{ github\.token \}\}/);
+  assert.match(step('run'), /if: steps\.cache\.outputs\.hit != 'true'/);
 });
 
 function commitAll(root, msg) {

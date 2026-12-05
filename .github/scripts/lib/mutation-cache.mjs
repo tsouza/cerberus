@@ -98,18 +98,24 @@
 //                an entry only when the restore step reported a hit on the
 //                exact key (RESTORED=true) and the leg is cacheable. It then
 //                recomputes the entry's digest, requires its key, phase and
-//                threshold to match, and re-applies the timed-out rule.
+//                threshold to match, re-applies the timed-out rule, and
+//                verifies the producing run as the aggregator does.
 //   the aggregator  recomputes each hit's key from its own checkout (taking
 //                only the runner description from the leg), rejects a leg that
 //                is not cacheable, validates the entry against that key, and
 //                verifies through the API that the entry's producing run is a
-//                completed pull_request run of mutation.yml for this PR whose
-//                head carried harness files byte-identical to the ones running
-//                now. An entry written by a run of a modified harness is
-//                therefore refused.
+//                completed pull_request run of mutation.yml for this PR that
+//                ran a trusted harness: every harness file its branch modified
+//                since the merge base is byte-identical to the one running
+//                now, and every other harness file it ran is the base
+//                branch's copy (verifyProducingRun in
+//                .github/scripts/mutation-cache.mjs). An entry written by a
+//                run of a modified harness is therefore refused.
 //
 // A missing, unparsable, tampered, mismatched or unverifiable entry is a miss
-// at the leg and a failure at the aggregator; it is never a pass.
+// at the leg and a failure at the aggregator; it is never a pass. The leg runs
+// the aggregator's checks before it uses a hit, so the aggregator's refusal is
+// a backstop against a leg that did not.
 //
 // NONDETERMINISTIC LEGS. A leg whose test binaries link rapid is cacheable only
 // when every such binary's package applies CERBERUS_RAPID_SEED to `rapid.seed`

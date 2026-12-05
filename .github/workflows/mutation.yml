@@ -175,10 +175,11 @@ jobs:
     # for a pass over work that should have run.
     if: ${{ needs.select.outputs.has_phases == 'true' }}
     runs-on: ubuntu-latest
-    # The per-mutant verdict cache's restore is chosen and verified through the
-    # API (mutation-cache.mjs mutant-pick), which lists this PR's cache entries
-    # and reads each candidate's producing run and the pull request it belongs
-    # to.
+    # A restored leg entry's producing run (mutation-cache.mjs check) and the
+    # per-mutant verdict cache's restore (mutant-pick) are verified through the
+    # API: mutant-pick lists this PR's cache entries, and both read the
+    # producing run, the pull request it belongs to, and the harness files at
+    # its head and merge base.
     permissions:
       contents: read
       actions: read
@@ -244,6 +245,10 @@ jobs:
           RESTORED: ${{ steps.restore.outputs.cache-hit }}
           KEY_CACHEABLE: ${{ steps.key.outputs.cacheable }}
           RUNNER_FILE: ${{ runner.temp }}/mutation-runner.json
+          # Verify the entry's producing run as the aggregator will; an entry
+          # that fails is a miss here, so the leg runs gremlins.
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GITHUB_TOKEN: ${{ github.token }}
       # On a leg miss, gremlins still reuses the verdict of every mutant whose
       # own inputs are unchanged: its per-mutant cache keys a mutant on its
       # mutated file, its package's `go test` closure, the toolchain and the
@@ -629,8 +634,10 @@ jobs:
       # Green legs are not enough: every selected phase must say where its
       # verdict came from. For a cache hit this job recomputes the leg's key
       # from its own checkout, validates the carried entry against it, and
-      # verifies through the API that the entry's producing run ran the same
-      # harness on this PR. An unverified hit is a failure, never a pass.
+      # verifies through the API that the entry's producing run ran a trusted
+      # harness on this PR (verifyProducingRun in mutation-cache.mjs). The leg
+      # already treated an unverifiable entry as a miss; an unverified hit
+      # here is a failure, never a pass.
       - if: needs.mutate.result == 'success'
         uses: actions/checkout@v7
         with:
