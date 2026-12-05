@@ -239,8 +239,7 @@ var (
 // TestAGPLOracle_GeneratedNumberLiterals compares cerberus with Loki over
 // the cross product of the gen* parts in every gen position.
 func TestAGPLOracle_GeneratedNumberLiterals(t *testing.T) {
-	const maxReported = 20
-	compared, failed := 0, 0
+	compared, failed, first := 0, 0, ""
 	for _, prefix := range genPrefixes {
 		for _, integer := range genIntegers {
 			for _, fraction := range genFractions {
@@ -253,13 +252,11 @@ func TestAGPLOracle_GeneratedNumberLiterals(t *testing.T) {
 						for _, pos := range genPositions {
 							q := fmt.Sprintf(pos, lit)
 							compared++
-							d := numberLiteralDisagreement(q)
-							if d == "" {
-								continue
-							}
-							failed++
-							if failed <= maxReported {
-								t.Errorf("%q: %s", q, d)
+							if d := numberLiteralDisagreement(q); d != "" {
+								failed++
+								if first == "" {
+									first = fmt.Sprintf("%q: %s", q, d)
+								}
 							}
 						}
 					}
@@ -268,7 +265,7 @@ func TestAGPLOracle_GeneratedNumberLiterals(t *testing.T) {
 		}
 	}
 	if failed > 0 {
-		t.Errorf("%d of %d generated queries disagree with Loki", failed, compared)
+		t.Errorf("%d of %d generated queries disagree with Loki; the first: %s", failed, compared, first)
 	}
 }
 
