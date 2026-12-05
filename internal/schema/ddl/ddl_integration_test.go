@@ -50,11 +50,14 @@ func TestApplyWithConfig_DownsampleTierExperimentalGate(t *testing.T) {
 	assertDefaultSetting()
 }
 
+// defaultClickHouseImage is the server startClickHouse runs.
+const defaultClickHouseImage = "clickhouse/clickhouse-server:26.8-alpine"
+
 // startClickHouse spins up a real ClickHouse via testcontainers and registers
 // cleanup for the container and its connection.
 func startClickHouse(t *testing.T) (driver.Conn, string) {
 	t.Helper()
-	return startClickHouseImage(t, "clickhouse/clickhouse-server:26.8-alpine")
+	return startClickHouseImage(t, defaultClickHouseImage)
 }
 
 // startClickHouseImage is startClickHouse against a named server image,

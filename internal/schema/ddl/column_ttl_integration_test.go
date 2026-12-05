@@ -604,11 +604,12 @@ const shardedTracesCluster = "cerberus_sharded"
 func TestApply_RemovesEventsLinksColumnTTLFromShardLocalTable(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "sharded.xml")
 	server := strings.Replace(
-		fmt.Sprintf(replicatedServerConfigTemplate, replicatedKeeperOperationTimeout.Milliseconds()),
-		"</clickhouse>",
-		"    <remote_servers>\n        <"+shardedTracesCluster+">\n            <shard>\n                <replica>\n"+
+		fmt.Sprintf(replicatedServerConfigTemplate, replicatedKeeperOperationTimeout.Milliseconds(),
+			replicatedTestCluster, replicatedTestCluster),
+		"    </remote_servers>",
+		"        <"+shardedTracesCluster+">\n            <shard>\n                <replica>\n"+
 			"                    <host>localhost</host>\n                    <port>9000</port>\n                </replica>\n"+
-			"            </shard>\n        </"+shardedTracesCluster+">\n    </remote_servers>\n</clickhouse>",
+			"            </shard>\n        </"+shardedTracesCluster+">\n    </remote_servers>",
 		1,
 	)
 	if err := os.WriteFile(cfgPath, []byte(server), 0o644); err != nil {

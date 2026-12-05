@@ -971,10 +971,20 @@ func ApplyWithConfig(ctx context.Context, conn driver.Conn, cfg Config, signals 
 // operators the exact schema cerberus expects before they provision anything.
 //
 // The statement text, their order, the CREATE DATABASE gating, and the
-// Replicated-engine validation are identical to ApplyWithConfig; the only
-// difference is that the statements are returned instead of Exec'd. Keeping
-// the two in lockstep is the contract TestRenderAll_MatchesApply pins: it runs
-// ApplyWithConfig against a recording conn and asserts the recorded statements
+// Replicated-engine validation are identical to ApplyWithConfig. Two steps of
+// ApplyWithConfig read the live tables, so RenderAll, which has no connection,
+// cannot show what they do:
+//
+//   - the logs idx_body_text ALTER is rendered, but ApplyWithConfig skips it
+//     when the logs table already carries a text index over lower(Body);
+//   - the metrics MetricName check (metric_name_type.go) renders nothing, but
+//     ApplyWithConfig may run a MODIFY COLUMN there, on a merge()-unioned
+//     metrics table whose MetricName type differs from the other unioned
+//     tables'.
+//
+// On a server where neither step finds anything to do, the two run the same
+// statements: TestRenderAll_MatchesApply runs ApplyWithConfig against a
+// recording conn reporting such a server and asserts the recorded statements
 // equal RenderAll's output.
 func RenderAll(cfg Config, signals []Signal) ([]string, error) {
 	cfg = cfg.withDefaults()
@@ -1035,11 +1045,14 @@ func renderCreateDatabase(cfg Config) string {
 // Traces in particular the lookup table must precede the materialized
 // view (the MV references it).
 func applySignal(ctx context.Context, conn driver.Conn, cfg Config, s Signal) error {
-	stmts, err := renderSignal(cfg, s)
+	plan, err := planSignal(cfg, s)
 	if err != nil {
 		return err
 	}
-	for _, stmt := range stmts {
+	for i, stmt := range plan.stmts {
+		if i == plan.checkAt {
+			plan.runMetricNameCheck(ctx, conn, cfg)
+		}
 		execCtx := ctx
 		if s == Metrics && cfg.DownsampleTierEnabled && isDownsampleTierDDL(cfg, stmt) {
 			// AggregateFunction(timeSeriesLastTwoSamples, ...) needs this
@@ -1080,6 +1093,9 @@ func applySignal(ctx context.Context, conn driver.Conn, cfg Config, s Signal) er
 			}
 			return fmt.Errorf("ddl: exec %s: %w", s, err)
 		}
+	}
+	if plan.checkAt == len(plan.stmts) {
+		plan.runMetricNameCheck(ctx, conn, cfg)
 	}
 	return nil
 }
@@ -1227,19 +1243,52 @@ func renderDistributedWrapper(cfg Config, table, localTable string) string {
 // signal's other statements (a Distributed wrapper only needs the local
 // table to already exist, which the preceding CREATE guarantees; it does
 // not care about ALTER ordering).
-func renderDataShardedSignal(cfg Config, s Signal) ([]string, error) {
+//
+// The metrics MetricName check moves from the local tables to the wrappers,
+// after the wrapper CREATEs, and only reports (metricNameReportOnly): see
+// metric_name_type.go.
+func planDataShardedSignal(cfg Config, s Signal) (signalPlan, error) {
 	localCfg, pairs := cfg.dataShardLocalConfig(s)
-	stmts, err := renderSignal(localCfg, s)
+	plan, err := planSignal(localCfg, s)
 	if err != nil {
-		return nil, err
+		return signalPlan{}, err
 	}
 	for _, p := range pairs {
-		stmts = append(stmts, renderDistributedWrapper(cfg, p.original, p.local))
+		plan.stmts = append(plan.stmts, renderDistributedWrapper(cfg, p.original, p.local))
 	}
-	return stmts, nil
+	if plan.metricNameCheck != nil {
+		plan.metricNameCheck = &metricNameCheck{tables: metricUnionTables(cfg), reportOnly: metricNameReportOnly(cfg)}
+		plan.checkAt = len(plan.stmts)
+	}
+	return plan, nil
 }
 
-// renderSignal returns the ordered list of CREATE statements for a signal.
+// signalPlan is what applySignal runs for one signal: its statements, in
+// order, and, for the metrics signal, the MetricName check, which runs right
+// before statement checkAt (checkAt == len(stmts) runs it after the last
+// statement). A plan with a nil metricNameCheck ignores checkAt.
+type signalPlan struct {
+	stmts           []string
+	metricNameCheck *metricNameCheck
+	checkAt         int
+}
+
+// runMetricNameCheck runs the plan's MetricName check, if it carries one.
+// The check never fails the apply: see metric_name_type.go.
+func (p signalPlan) runMetricNameCheck(ctx context.Context, conn driver.Conn, cfg Config) {
+	if p.metricNameCheck != nil {
+		p.metricNameCheck.run(ctx, conn, cfg)
+	}
+}
+
+// renderSignal returns the ordered list of statements for a signal: its plan's
+// statements, without the live-state MetricName check.
+func renderSignal(cfg Config, s Signal) ([]string, error) {
+	plan, err := planSignal(cfg, s)
+	return plan.stmts, err
+}
+
+// planSignal returns the plan for a signal.
 // Splitting this out from applySignal keeps the rendering logic testable
 // without a live ClickHouse connection.
 //
@@ -1251,9 +1300,9 @@ func renderDataShardedSignal(cfg Config, s Signal) ([]string, error) {
 // renderDistributedWrapper. Every curated ALTER/projection/index/codec
 // statement below therefore transparently targets the local table without
 // this switch needing to know DataShardCount exists.
-func renderSignal(cfg Config, s Signal) ([]string, error) {
+func planSignal(cfg Config, s Signal) (signalPlan, error) {
 	if cfg.DataShardCount > 1 {
-		return renderDataShardedSignal(cfg, s)
+		return planDataShardedSignal(cfg, s)
 	}
 	switch s {
 	case Metrics:
@@ -1266,13 +1315,17 @@ func renderSignal(cfg Config, s Signal) ([]string, error) {
 			renderMetricsTable(tmpl.ExpHistogram, cfg, cfg.Tables.MetricsExpHistogram, ttl),
 			renderMetricsTable(tmpl.Summary, cfg, cfg.Tables.MetricsSummary, ttl),
 		}
+		// The MetricName check runs right after the CREATEs, before every
+		// ALTER below: those ALTERs add the catalog projections, and a
+		// projection that reads MetricName blocks the retype.
+		checkAt := len(stmts)
 		// Each CREATE is immediately followed by the curated registry's
 		// idempotent ADD PROJECTION ALTERs on the same table — CREATE precedes
 		// ALTER in the slice and applySignal executes sequentially, so an ALTER
 		// never races a missing table. Only the catalog tables the metadata
 		// enumeration reads (gauge/sum/histogram, see metricTables() in
 		// internal/api/prom/metadata.go) carry the projections.
-		for _, table := range []string{cfg.Tables.MetricsGauge, cfg.Tables.MetricsSum, cfg.Tables.MetricsHistogram} {
+		for _, table := range metricCatalogTables(cfg) {
 			// Only the sum table carries isMonotonicColumn (see its doc
 			// comment) — metadataProjection's body widens for it alone.
 			hasMonotonic := table == cfg.Tables.MetricsSum
@@ -1329,11 +1382,11 @@ func renderSignal(cfg Config, s Signal) ([]string, error) {
 		if cfg.ColumnStatisticsEnabled {
 			stmts = append(stmts, renderMetricsColumnStatistics(cfg)...)
 		}
-		return stmts, nil
+		return signalPlan{stmts: stmts, metricNameCheck: &metricNameCheck{tables: metricUnionTables(cfg), reportOnly: metricNameReportOnly(cfg)}, checkAt: checkAt}, nil
 	case Logs:
 		logs, err := renderLogsTable(cfg)
 		if err != nil {
-			return nil, err
+			return signalPlan{}, err
 		}
 		// The curated Body codec ALTER (issue #2768) trails the CREATE the
 		// same way every other curated ALTER in this package trails its
@@ -1377,7 +1430,7 @@ func renderSignal(cfg Config, s Signal) ([]string, error) {
 				renderLokiLabelCatalogView(cfg),
 			)
 		}
-		return stmts, nil
+		return signalPlan{stmts: stmts}, nil
 	case Traces:
 		stmts := []string{
 			renderTracesTable(cfg),
@@ -1425,9 +1478,9 @@ func renderSignal(cfg Config, s Signal) ([]string, error) {
 		if cfg.TraceMaterializedAttributesEnabled {
 			stmts = append(stmts, renderTraceMaterializedAttrColumns(cfg)...)
 		}
-		return stmts, nil
+		return signalPlan{stmts: stmts}, nil
 	default:
-		return nil, fmt.Errorf("ddl: unknown signal: %d", int(s))
+		return signalPlan{}, fmt.Errorf("ddl: unknown signal: %d", int(s))
 	}
 }
 
@@ -1558,6 +1611,12 @@ var metricCatalogProjections = []metricProjection{
 			return q.GroupBy(chsql.Col(metricNameColumn))
 		},
 	},
+}
+
+// metricCatalogTables returns the metrics tables that carry the
+// metricCatalogProjections: gauge, sum and histogram.
+func metricCatalogTables(cfg Config) []string {
+	return []string{cfg.Tables.MetricsGauge, cfg.Tables.MetricsSum, cfg.Tables.MetricsHistogram}
 }
 
 // renderAddMetricProjection builds the idempotent ADD PROJECTION ALTER for one

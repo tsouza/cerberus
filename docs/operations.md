@@ -3537,10 +3537,12 @@ templates (the `sqltemplates` API exposed by the
 a stock OTel ClickHouse Exporter deployment. The five metrics tables
 (`otel_metrics_gauge`, `otel_metrics_sum`, `otel_metrics_histogram`,
 `otel_metrics_exponential_histogram`, `otel_metrics_summary`) differ from
-stock in two respects:
+stock in three respects:
 
 - They carry a **MetricName-first sort key**, where stock OTel-CH leads
   its `ORDER BY` with `ServiceName`.
+- Their `MetricName` column is `LowCardinality(String)`, where stock
+  OTel-CH declares `String`.
 - Their timestamp columns (`TimeUnix`, `StartTimeUnix`,
   `Exemplars.TimeUnix`) take the type
   `CERBERUS_SCHEMA_METRICS_TIMESTAMP_PRECISION` selects. The default,
@@ -3623,6 +3625,118 @@ The practical contract for adopters:
   tables that already exist** when cerberus creates some of them and a
   collector created others: metric tables that mix the two precisions fail
   startup.
+- **The gauge, sum and histogram tables need one `MetricName` type.**
+  Cerberus's templates declare it `LowCardinality(String)`; the stock
+  exporter's declare `String`. The read path unions those three tables
+  through `merge()` and filters `MetricName` in `PREWHERE`, which ClickHouse
+  rejects with code 182 (`ILLEGAL_PREWHERE`) while their types differ. The
+  schema apply checks the three right after its metrics `CREATE`s:
+  - When their types differ, the target is the type most of them carry (a
+    tie goes to gauge, then sum, then histogram).
+  - A table with another type is retyped to the target only when all of
+    these hold:
+    - the layout is single-node: `CERBERUS_CH_DATA_SHARDS` is at most 1,
+      `CERBERUS_SCHEMA_DATABASE_REPLICATED` is off, `CERBERUS_SCHEMA_CLUSTER`
+      is empty, `CERBERUS_SCHEMA_TABLE_ENGINE` is not a `Replicated*` engine, and
+      the table itself is a plain `MergeTree`;
+    - the change is `String` to `LowCardinality(String)` or back;
+    - no projection and no skip index on the table reads `MetricName`.
+  - The retype is a type-only `MODIFY COLUMN` sent with `alter_sync=0`: the
+    apply does not wait for the mutation that rewrites the column's parts,
+    and queries read the old parts with the new type meanwhile.
+  - Any other table with another type is left as it is, and the apply logs
+    one warning, `ddl: the metrics tables unioned through merge() have
+    different MetricName types, and cerberus left them unchanged`, naming
+    each table, its type and what blocked the retype. Repair it with
+    [Repairing mixed `MetricName` types](#repairing-mixed-metricname-types).
+  - The check never fails the apply: a failed probe or retype is logged,
+    readiness is unaffected, and the logs and traces DDL still runs.
+  - The exponential-histogram and summary tables are never checked or
+    retyped.
+  - Under data sharding the check reads the `Distributed` wrappers after
+    creating them.
+
+#### Repairing mixed `MetricName` types
+
+Run this when the apply warns that the metrics tables' `MetricName` types
+differ. The examples use database `otel`, the default table names, and
+`otel_metrics_sum` as the table to retype to `LowCardinality(String)`; use
+the table and target type the warning names.
+
+1. Read every type and what reads `MetricName` on the table to retype:
+
+   ```sql
+   SELECT table, type FROM system.columns
+   WHERE database = 'otel' AND name = 'MetricName'
+     AND table IN ('otel_metrics_gauge', 'otel_metrics_sum', 'otel_metrics_histogram');
+
+   SHOW CREATE TABLE otel.otel_metrics_sum;
+
+   SELECT name, expr, type, granularity FROM system.data_skipping_indices
+   WHERE database = 'otel' AND table = 'otel_metrics_sum';
+   ```
+
+   Keep the definition of every `PROJECTION` in the `SHOW CREATE TABLE`
+   output and of every skip index whose `expr` reads `MetricName`.
+
+2. Drop each of them, retype the column, re-add them, and rebuild them over
+   the existing parts. With the catalog projection `proj_series` and an
+   index `idx_metric_name`:
+
+   ```sql
+   ALTER TABLE otel.otel_metrics_sum DROP PROJECTION proj_series;
+   ALTER TABLE otel.otel_metrics_sum DROP INDEX idx_metric_name;
+   ALTER TABLE otel.otel_metrics_sum MODIFY COLUMN MetricName LowCardinality(String);
+   ALTER TABLE otel.otel_metrics_sum ADD PROJECTION proj_series
+       (SELECT MetricName, Attributes, max(TimeUnix) GROUP BY MetricName, Attributes);
+   ALTER TABLE otel.otel_metrics_sum MATERIALIZE PROJECTION proj_series;
+   ALTER TABLE otel.otel_metrics_sum ADD INDEX idx_metric_name MetricName
+       TYPE bloom_filter GRANULARITY 1;
+   ALTER TABLE otel.otel_metrics_sum MATERIALIZE INDEX idx_metric_name;
+   ```
+
+   Between the `DROP` and the `MATERIALIZE`, queries the projection or
+   index would serve read the table instead: the answers are the same, the
+   reads larger.
+
+3. Wait for the mutations to finish:
+
+   ```sql
+   SELECT command, is_done, latest_fail_reason FROM system.mutations
+   WHERE database = 'otel' AND table = 'otel_metrics_sum' AND NOT is_done;
+   ```
+
+On a `ReplicatedMergeTree` table each `ALTER` waits for the mutation the
+previous one started, so step 2 takes as long as rewriting the column and
+the projection on every replica; run it when the table can spare that.
+
+On a cluster (`CERBERUS_SCHEMA_CLUSTER` set, ordinary database), read the
+types on every host in step 1, since each host's tables can differ:
+
+```sql
+SELECT hostName() AS host, table, type
+FROM clusterAllReplicas('my_cluster', system.columns)
+WHERE database = 'otel' AND name = 'MetricName'
+  AND table IN ('otel_metrics_gauge', 'otel_metrics_sum', 'otel_metrics_histogram')
+ORDER BY host, table;
+```
+
+Then add `ON CLUSTER <cluster>` after the table name in every `ALTER`:
+
+```sql
+ALTER TABLE otel.otel_metrics_sum ON CLUSTER my_cluster MODIFY COLUMN MetricName LowCardinality(String);
+```
+
+In a `Replicated` database (`CERBERUS_SCHEMA_DATABASE_REPLICATED=true`),
+run the statements without `ON CLUSTER`; the database replicates them.
+
+Under data sharding, run the steps against `<table>_local` with
+`ON CLUSTER <cluster>`, then retype the `Distributed` wrapper, which holds
+its own copy of the column types:
+
+```sql
+ALTER TABLE otel.otel_metrics_sum ON CLUSTER my_cluster MODIFY COLUMN MetricName LowCardinality(String);
+```
 
 ### Metric name → table resolution
 

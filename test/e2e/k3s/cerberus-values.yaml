@@ -40,13 +40,15 @@ clickhouse:
   dialTimeout: 10s
 
 # Provision the OTel-CH schema at boot. The otel-collector's clickhouseexporter
-# (create_schema: true) also owns schema creation as telemetry first flows, but
-# that's gated on telemetry actually arriving — a cold cluster has a window
-# where the tables don't exist yet. Letting cerberus apply the same idempotent
-# DDL at startup shortens the not-ready window so the dashboard readiness wait
-# doesn't ride the collector's timing. The boot-time requirements check's
-# absent-schema branch is the real safety net (boots NOT READY and re-probes
-# rather than crash-looping).
+# (create_schema: true) creates the tables too, as soon as it starts, so on a
+# cold cluster the two writers race table by table, and they render different
+# metrics templates (test/e2e/k3s/README.md, "Two schema writers"). Cerberus's
+# idempotent apply adds its projections and indexes whichever writer created
+# each table. On a single-node layout it also retypes MetricName on a
+# gauge/sum/histogram table that disagrees with the other two when nothing
+# else reads that column; otherwise it warns (docs/operations.md, "Repairing
+# mixed MetricName types"). The boot-time requirements check's absent-schema
+# branch boots NOT READY and re-probes rather than crash-looping.
 autoCreate:
   schema: true
 

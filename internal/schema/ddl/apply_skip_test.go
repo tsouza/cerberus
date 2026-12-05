@@ -10,26 +10,96 @@ import (
 )
 
 // recordingConn is a driver.Conn that records the SQL passed to Exec and
-// no-ops it. Exec, Query and QueryRow are the calls ApplyWithConfig makes;
-// the embedded nil driver.Conn supplies the rest of the interface (never
-// called here).
+// no-ops it. QueryRow answers the logs body text-index probe; Query answers
+// the metrics MetricName check's three probes from metricNameTypes,
+// metricNameEngines (MergeTree when absent), metricNameProjections and
+// metricNameIndexes, and the traces Nested column TTL guard's read with no
+// rows (the traces table does not exist yet). The embedded nil driver.Conn
+// supplies the rest of the interface (never called here).
 type recordingConn struct {
 	driver.Conn
-	execs              []string
-	bodyTextIndexCount uint64
-	queryRowErr        error
+	execs                 []string
+	bodyTextIndexCount    uint64
+	queryRowErr           error
+	metricNameTypes       map[string]string
+	metricNameEngines     map[string]string
+	metricNameProjections map[string][]string
+	metricNameIndexes     map[string][]string
+	queryErr              error // fails every MetricName probe
+	execErr               map[string]error
+	queries               int // MetricName probes made
 }
 
 func (r *recordingConn) Exec(_ context.Context, query string, _ ...any) error {
 	r.execs = append(r.execs, query)
+	for marker, err := range r.execErr {
+		if strings.Contains(query, marker) {
+			return err
+		}
+	}
 	return nil
 }
 
-// Query answers every multi-row read with no rows: the traces table does not
-// exist yet, so the Nested column TTL guard finds no column TTL to remove.
-func (r *recordingConn) Query(context.Context, string, ...any) (driver.Rows, error) {
-	return emptyRows{}, nil
+func (r *recordingConn) Query(_ context.Context, query string, _ ...any) (driver.Rows, error) {
+	if strings.Contains(query, "`tables`") && !strings.Contains(query, "`engine`") {
+		// The traces Nested column TTL guard's create_table_query read.
+		return &stringRows{}, nil
+	}
+	r.queries++
+	if r.queryErr != nil {
+		return nil, r.queryErr
+	}
+	rows := &stringRows{}
+	switch {
+	case strings.Contains(query, "`columns`"):
+		for table, typ := range r.metricNameTypes {
+			rows.rows = append(rows.rows, []string{table, typ})
+		}
+	case strings.Contains(query, "`data_skipping_indices`"):
+		for table, names := range r.metricNameIndexes {
+			for _, name := range names {
+				rows.rows = append(rows.rows, []string{table, name})
+			}
+		}
+	case strings.Contains(query, "`tables`"):
+		for table := range r.metricNameTypes {
+			engine := r.metricNameEngines[table]
+			if engine == "" {
+				engine = "MergeTree"
+			}
+			elements := []string{"`MetricName` String"}
+			for _, name := range r.metricNameProjections[table] {
+				elements = append(elements, "PROJECTION "+name+" (SELECT MetricName)")
+			}
+			create := "CREATE TABLE otel." + table + " (" + strings.Join(elements, ", ") + ") ENGINE = " + engine
+			rows.rows = append(rows.rows, []string{table, engine, create})
+		}
+	}
+	return rows, nil
 }
+
+// stringRows is a driver.Rows over all-string rows, the shape every
+// MetricName check probe scans.
+type stringRows struct {
+	driver.Rows
+	rows [][]string
+	next int
+}
+
+func (r *stringRows) Next() bool {
+	r.next++
+	return r.next <= len(r.rows)
+}
+
+func (r *stringRows) Scan(dest ...any) error {
+	for i, v := range r.rows[r.next-1] {
+		*dest[i].(*string) = v
+	}
+	return nil
+}
+
+func (r *stringRows) Err() error   { return nil }
+func (r *stringRows) Close() error { return nil }
 
 // emptyRows is a driver.Rows with no rows; the embedded nil interface
 // supplies the methods an empty read never calls.
@@ -172,9 +242,11 @@ type cloudRefusingStatisticsConn struct {
 	skipped []string
 }
 
-// Query answers like recordingConn's: no traces table yet, so no column TTL.
+// Query answers the metrics MetricName type probe and the traces Nested
+// column TTL guard with no rows: metrics tables that agree need no
+// reconcile, and no traces table yet means no column TTL.
 func (c *cloudRefusingStatisticsConn) Query(context.Context, string, ...any) (driver.Rows, error) {
-	return emptyRows{}, nil
+	return &stringRows{}, nil
 }
 
 func (c *cloudRefusingStatisticsConn) Exec(_ context.Context, query string, _ ...any) error {
