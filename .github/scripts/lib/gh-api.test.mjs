@@ -15,6 +15,7 @@ import {
   ghHeaders,
   ghJSON,
   ghPaginate,
+  issueNumber,
   withPage,
 } from './gh-api.mjs';
 import { registryAttempts, transientHttpStatuses } from './registry.mjs';
@@ -188,6 +189,17 @@ test('ghJSON parses a 2xx body, resolves 204 to null, and merges init headers ov
   assert.equal(opts.method, 'POST');
   assert.equal(opts.headers.Authorization, 'Bearer t');
   assert.equal(opts.headers['Content-Type'], 'application/json');
+});
+
+test('issueNumber returns a positive integer from a number or a decimal string', () => {
+  assert.equal(issueNumber(4567), 4567);
+  assert.equal(issueNumber('4567'), 4567);
+});
+
+test('issueNumber refuses anything that could reshape the REST path', () => {
+  for (const bad of ['1/../../orgs/x', '12?per_page=1', '0', '-3', '1.5', ' 7', '0x10', '1e3', '', '9007199254740993', 0, -3, 1.5, NaN, null, undefined, true, {}]) {
+    assert.throws(() => issueNumber(bad, 'probe'), /^Error: probe: .* is not an issue or pull request number$/, `accepted ${String(bad)}`);
+  }
 });
 
 test('withPage appends per_page and page with the right separator', () => {
