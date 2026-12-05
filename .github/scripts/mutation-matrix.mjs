@@ -245,7 +245,7 @@ export function mutationPackageGlobs(registry) {
     }
     const stars = glob.indexOf('*');
     const invalidShape =
-      /[?\[\]{}]/.test(glob) ||
+      /[?[\]{}]/.test(glob) ||
       glob.startsWith('/') ||
       glob.split('/').some((segment) => segment === '' || segment === '.' || segment === '..') ||
       (stars !== -1 && (!glob.endsWith('/**') || glob.slice(0, -3).includes('*')));

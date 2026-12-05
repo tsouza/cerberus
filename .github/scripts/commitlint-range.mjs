@@ -122,7 +122,7 @@ export function selectLintableCommits(baseSha, headSha, opts = {}) {
 }
 
 // COMMITLINT_CLI — the commitlint entry point installed from
-// package-lock.json by the `.github/actions/setup-commitlint`
+// package-lock.json by the `.github/actions/setup-node-toolchain`
 // composite action (or `npm ci` locally). Invoked
 // with `node` directly rather than through `npx`, so a job whose node_modules
 // came from the cache needs no npm on PATH at all.

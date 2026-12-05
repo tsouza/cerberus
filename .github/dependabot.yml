@@ -111,8 +111,9 @@ updates:
         patterns:
           - "*"
 
-  # npm — the pinned commitlint toolchain the commit-message and PR-title
-  # gates install from its lockfile.
+  # npm — the root package.json: the pinned commitlint toolchain the
+  # commit-message and PR-title gates install from its lockfile, and the
+  # pinned ESLint toolchain the `lint` job runs.
   - package-ecosystem: npm
     directory: /
     schedule:
@@ -124,6 +125,6 @@ updates:
       - dependencies
       - npm
     groups:
-      commitlint-deps:
+      root-npm-deps:
         patterns:
           - "*"

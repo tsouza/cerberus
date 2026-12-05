@@ -177,7 +177,7 @@ export function inspectEvidence(profilePath, readFile = (p) => readFileSync(p, '
   }
 
   const recordPath = laneRecordPath(profilePath);
-  let recordText = null;
+  let recordText;
   try {
     recordText = readFile(recordPath);
   } catch {
@@ -422,6 +422,12 @@ export function renderBanner({ verdict, headline, detail, trunkLine, trunkBranch
   ].join('\n');
 }
 
+// normaliseGateOutcome reads an empty or unset floor-gate outcome as 'skipped':
+// a step that reported no outcome did not run.
+export function normaliseGateOutcome(raw) {
+  return raw || 'skipped';
+}
+
 async function main() {
   const runHeavy = process.env.RUN_HEAVY ?? '';
   // A step that reported no outcome did not run. GitHub sets `outcome` to
@@ -429,7 +435,7 @@ async function main() {
   // reach the same conclusion rather than the BROKEN branch below — otherwise
   // one runner-side surprise turns the required `coverage` context red on every
   // pull request in the repository, the exact inverse of this script's purpose.
-  const gateOutcome = process.env.GATE_OUTCOME || 'skipped';
+  const gateOutcome = normaliseGateOutcome(process.env.GATE_OUTCOME);
   const profilePath = process.env.COVERAGE_PROFILE || DEFAULT_PROFILE;
   const trunkBranch = process.env.TRUNK_BRANCH || 'main';
 

@@ -253,7 +253,7 @@ const REJECTION_SITE_RE =
 // scenario name inside the file). Both at once is not a shape any resolver
 // could check, so it is left unclassified — and unclassified is dangling.
 const SOURCE_PATH_RE =
-  /^(?<path>(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9_.\/-]+)(?:(?::(?<symbol>[A-Za-z_][A-Za-z0-9_]*))|(?:#(?<token>[^#:\s]+)))?$/;
+  /^(?<path>(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9_./-]+)(?:(?::(?<symbol>[A-Za-z_][A-Za-z0-9_]*))|(?:#(?<token>[^#:\s]+)))?$/;
 
 /**
  * Classifies a binding's test_ref into one of the six systems this module

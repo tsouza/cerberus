@@ -98,13 +98,13 @@ function readCanonicalJson(file, expectedBytes) {
   try {
     text = readFileSync(file, 'utf8');
   } catch (error) {
-    throw new Error(`${file}: ${error.message}`);
+    throw new Error(`${file}: ${error.message}`, { cause: error });
   }
   let value;
   try {
     value = JSON.parse(text);
   } catch (error) {
-    throw new Error(`${file}: malformed JSON: ${error.message}`);
+    throw new Error(`${file}: malformed JSON: ${error.message}`, { cause: error });
   }
   const canonical = expectedBytes?.(value) ?? canonicalJson(value);
   if (text !== canonical) {
@@ -119,7 +119,7 @@ function directoryEntries(dir) {
       a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
     );
   } catch (error) {
-    throw new Error(`${dir}: ${error.message}`);
+    throw new Error(`${dir}: ${error.message}`, { cause: error });
   }
 }
 

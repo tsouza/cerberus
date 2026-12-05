@@ -339,7 +339,7 @@ export function parseTopLevelConcurrency(workflowText) {
     if (line.trim() === '' || line.trimStart().startsWith('#')) continue;
     if (leadingSpaces(line) === 0) break;
     if (leadingSpaces(line) !== 2) continue;
-    const match = /^  ([a-z-]+):\s*(.*?)\s*$/.exec(line);
+    const match = /^ {2}([a-z-]+):\s*(.*?)\s*$/.exec(line);
     if (!match) continue;
     if (values.has(match[1])) {
       throw new Error(`duplicate concurrency key ${match[1]}`);
@@ -389,13 +389,13 @@ export function validateEnrolledWorkflow(workflow, workflowText, options = {}) {
 export function validateRunBoundNestedConcurrency(workflow, workflowText) {
   const problems = [];
   for (const line of String(workflowText).split(/\r?\n/)) {
-    if (/^      group:/.test(line) && !line.includes('github.run_id')) {
+    if (/^ {6}group:/.test(line) && !line.includes('github.run_id')) {
       problems.push(
         `${workflow}: job-level concurrency group is not bound to github.run_id: ${line.trim()}`,
       );
     }
     if (
-      /^      cancel-in-progress:/.test(line) &&
+      /^ {6}cancel-in-progress:/.test(line) &&
       line.trim() !== 'cancel-in-progress: false'
     ) {
       problems.push(

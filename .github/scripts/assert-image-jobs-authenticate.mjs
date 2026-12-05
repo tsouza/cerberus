@@ -793,7 +793,7 @@ class Resolver {
     const inner = { ...scope, ...assignments };
     const program = argv[0];
 
-    if (program === 'docker') return this.docker(argv, inner, findings, depth);
+    if (program === 'docker') return this.docker(argv, inner, findings);
     if (program === 'k3d') return this.k3d(argv, inner, findings, depth);
     if (program === 'just') return this.justRecipe(argv, inner, findings, depth);
     if (program === 'node') return this.node(argv, inner, findings, depth);
@@ -813,7 +813,7 @@ class Resolver {
     if (/\.sh$/.test(program)) return this.shellScript(program, inner, findings, depth);
   }
 
-  docker(argv, scope, findings, depth) {
+  docker(argv, scope, findings) {
     const rest = argv.slice(1).filter((t) => t !== '');
     const sub = rest.find((t) => !t.startsWith('-'));
     if (sub === 'login') {

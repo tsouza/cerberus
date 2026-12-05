@@ -237,7 +237,7 @@ export function mutatorVocabulary(root) {
   try {
     text = readFileSync(resolve(root, '.gremlins.yaml'), 'utf8');
   } catch (cause) {
-    throw new Error(`cannot read .gremlins.yaml: ${cause.message}`);
+    throw new Error(`cannot read .gremlins.yaml: ${cause.message}`, { cause });
   }
   const block = /^mutants:\s*$/m.exec(text);
   if (!block) {

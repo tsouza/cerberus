@@ -1,10 +1,14 @@
 {
-  "name": "cerberus-commitlint",
+  "name": "cerberus-node-toolchain",
   "private": true,
-  "description": "Pinned commitlint toolchain for the commit-message and PR-title gates.",
+  "description": "Pinned root npm toolchain: commitlint for the commit-message and PR-title gates, ESLint for the lint gate.",
   "license": "Apache-2.0",
   "devDependencies": {
     "@commitlint/cli": "21.2.4",
-    "@commitlint/config-conventional": "21.2.4"
+    "@commitlint/config-conventional": "21.2.4",
+    "@eslint/js": "10.0.1",
+    "eslint": "10.16.0",
+    "eslint-plugin-import-x": "4.19.0",
+    "globals": "17.15.0"
   }
 }
