@@ -10,8 +10,9 @@ import (
 )
 
 // recordingConn is a driver.Conn that records the SQL passed to Exec and
-// no-ops it. Only Exec is exercised by ApplyWithConfig; the embedded nil
-// driver.Conn supplies the rest of the interface (never called here).
+// no-ops it. Exec, Query and QueryRow are the calls ApplyWithConfig makes;
+// the embedded nil driver.Conn supplies the rest of the interface (never
+// called here).
 type recordingConn struct {
 	driver.Conn
 	execs              []string
@@ -23,6 +24,20 @@ func (r *recordingConn) Exec(_ context.Context, query string, _ ...any) error {
 	r.execs = append(r.execs, query)
 	return nil
 }
+
+// Query answers every multi-row read with no rows: the traces table does not
+// exist yet, so the Nested column TTL guard finds no column TTL to remove.
+func (r *recordingConn) Query(context.Context, string, ...any) (driver.Rows, error) {
+	return emptyRows{}, nil
+}
+
+// emptyRows is a driver.Rows with no rows; the embedded nil interface
+// supplies the methods an empty read never calls.
+type emptyRows struct{ driver.Rows }
+
+func (emptyRows) Next() bool   { return false }
+func (emptyRows) Err() error   { return nil }
+func (emptyRows) Close() error { return nil }
 
 func (r *recordingConn) QueryRow(context.Context, string, ...any) driver.Row {
 	return recordingRow{value: r.bodyTextIndexCount, err: r.queryRowErr}
@@ -155,6 +170,11 @@ type cloudRefusingStatisticsConn struct {
 	driver.Conn
 	execs   []string
 	skipped []string
+}
+
+// Query answers like recordingConn's: no traces table yet, so no column TTL.
+func (c *cloudRefusingStatisticsConn) Query(context.Context, string, ...any) (driver.Rows, error) {
+	return emptyRows{}, nil
 }
 
 func (c *cloudRefusingStatisticsConn) Exec(_ context.Context, query string, _ ...any) error {

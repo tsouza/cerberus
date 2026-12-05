@@ -894,6 +894,95 @@ resolved against a real ClickHouse 25.9 server before implementation:**
   bounded-width identifiers a real deployment gets negligible storage
   benefit from expiring early.
 
+  That verification ran on Compact parts, and only there did the expired
+  array read back as `[]` with its siblings intact. The subcolumns of a
+  Nested block share one array-sizes stream (`Events.size0`) in a Wide part,
+  the format of any production-sized part: a pre-fix server wrote the empty
+  array's sizes into that shared stream, so the expired span's
+  `Events.Name` / `Events.Timestamp` / `Links.*` were wiped too, and spans
+  after it in the part read elements shifted in from it. ClickHouse fixed
+  this in ClickHouse#129438 (backported to 26.3, 26.8, 26.9, 26.10 and
+  26.11): an expired subcolumn now keeps its length and holds its type's
+  default, `[{}, {}]` for the Map element. Two alternatives that would have
+  kept the old `[]` result were rejected. `share_nested_offsets = 0` gives
+  each array its own sizes stream, but the setting does not exist on 24.8 or
+  25.9, cannot be changed on an existing table, and drops the Nested
+  equal-length contract every `Events.*` reader relies on. A same-length
+  `DEFAULT` keyed on a sibling (`arrayMap(x -> map(), Events.Name)`) makes
+  `MATERIALIZE TTL` fail with `NOT_FOUND_COLUMN_IN_BLOCK` on every line,
+  because the TTL step reads only the TTL'd column and its key. So the knob
+  follows the fixed semantics, and the apply refuses it on a server without
+  the fix rather than letting it corrupt trace data there. A refusal alone
+  protects nothing on a table that already carries the TTL: it lives in the
+  table's metadata, and a pre-fix server applies it without cerberus running:
+  on `MATERIALIZE TTL` mutations, which rewrite the TTL'd subcolumn and the
+  shared sizes stream alone, on background merges once rows have expired, and
+  on inserts of rows already expired on arrival. The merge and insert paths
+  were verified on 26.8.40.7 with `materialize_ttl_after_modify = 0`, and on
+  25.9.7.56 an `OPTIMIZE ... FINAL` alone, with `system.mutations` empty,
+  left an `otel_traces` part that cannot be read: `Cannot read all array
+  values: read just 4 of 7 (while reading column Events.Attributes)`, code 33.
+  A damaged part therefore does not always read back as wiped or shifted
+  siblings; it can fail every query that reads the column, and a later
+  mutation on it aborts with `CANNOT_READ_ALL_DATA`. That is why the apply
+  also removes the TTL there whatever the knob says, before it refuses, and
+  why the operator docs say removal neither recovers the emptied spans nor
+  repairs an unreadable part. The integration tests force Wide parts for the
+  same reason; the fixed-semantics test fails on a pre-fix server with the
+  refusal bypassed, and the removal test, with the removal disabled, ends on
+  the `Cannot read all array values` error from its `MATERIALIZE TTL`.
+
+  The verdict is the fleet's, not the connected server's. A cluster can mix
+  builds during a rolling upgrade, and the fix is not monotone in the version
+  (26.3.72.6 carries it, 26.4–26.7 never do), so every build is judged rather
+  than the lowest. The boot requirements check, the schema apply and query
+  feature resolution all read the one fleet probe — every configured address
+  and every replica of the configured cluster. A check that read only the
+  connected server could pass at boot while the apply refused against another
+  replica, leaving cerberus not ready with nothing said at startup.
+
+  A Replicated database with no cluster set runs its DDL on hosts the fleet
+  probe does not enumerate, so the verdict alone reads them too, through
+  `clusterAllReplicas` on the database's name, and only when the knob is set
+  or the table carries the TTL. Widening the fleet probe itself to that read
+  was rejected. It is the Helm chart's own HA shape, where most deployments
+  never set the knob, and the read fails there in ordinary conditions: without
+  the `REMOTE` grant, or on 26.3 and later without `SHOW COLUMNS` on
+  `system.one` (code 497), before the database exists or when it is not
+  Replicated (`CLUSTER_DOESNT_EXIST`), and whenever one replica is down. Each
+  failure makes the probe pass incomplete, which turns every shape-defect gate
+  on, forces the condition cache off and drops the re-probe to its floor
+  interval. That would change query plans and performance for users who never
+  touched the knob. A failed read inside the verdict costs only users who set
+  the knob or carry the TTL, and it lands on the side the verdict already
+  takes for an unread fleet. A fleet the probe has not read in full counts as unknown:
+  the apply removes the TTL and refuses a non-zero knob, because removal is
+  the data-safe direction and the traces DDL puts a configured TTL back once a
+  probe reads every server and all carry the fix. The boot check only warns
+  on an unread fleet, because that state clears on a later probe; it fails on
+  a build without the fix, which does not.
+
+  Removing the TTL on a fleet the probe did not read in full has a cost when
+  the fleet turns out to carry the fix: the next apply puts the TTL back, and
+  re-adding a column TTL schedules a `MATERIALIZE TTL` mutation over the
+  whole table under `materialize_ttl_after_modify`. This is a cost of the
+  removal path only. On 26.8.47.5 a `MODIFY COLUMN ... TTL` that restates the
+  TTL a column already carries schedules no mutation, and neither does
+  `REMOVE TTL`, so an ordinary apply has never paid it; only the add after a
+  removal scheduled one (`system.mutations`, one `MATERIALIZE TTL` entry).
+  The cost is documented rather than avoided. Skipping the materialization
+  only for a re-add needs the apply to tell a re-add from a first enable, and
+  nothing in the table's definition records that a guard removed the TTL.
+  Stamping `materialize_ttl_after_modify = 0` on every TTL ALTER would change
+  first-enable semantics: existing parts would keep their payload until a
+  merge happened to rewrite them.
+
+  The ranges reuse the `BuildRange` table and the vendor-build wording a
+  `Feature`'s `UnsafeBuilds` use, so a vendor build is judged by its release
+  line and named as such. The TTL is not a `Feature` entry itself: the
+  registry is the `CERBERUS_CH_OPTIMIZATIONS` vocabulary of per-query
+  optimizations an operator selects, and a schema column TTL is neither.
+
 ## Why the text index takes a second name instead of an in-place type swap
 
 A second name, not an in-place type swap of `idx_lower_body`: ClickHouse
