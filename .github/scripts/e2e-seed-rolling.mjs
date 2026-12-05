@@ -43,8 +43,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import process from 'node:process';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { createFreshFileFd, error, log, notice, writeFreshFile } from './lib/gh.mjs';
-import { waitForPort } from './e2e-seed.mjs';
+import { capture, createFreshFileFd, error, log, notice, writeFreshFile } from './lib/gh.mjs';
+import { forwardDiagnostics, makeKubectl, waitForForward } from './lib/k8s.mjs';
 
 const NAMESPACE = process.env.NAMESPACE || 'cerberus';
 const PORT = Number(process.env.PORT || '19000');
@@ -55,9 +55,7 @@ const SEEDER_BIN = '/tmp/cerberus-e2e-seeder';
 const ROLLING_LOG = '/tmp/cerberus-e2e-seed-rolling.log';
 const ROLLING_PID = '/tmp/cerberus-e2e-seed-rolling.pid';
 
-// Matches the extracted bash's own budgets.
-const portWaitAttempts = 10;
-const portWaitIntervalMs = 1000;
+// Matches the extracted bash's own budget for the initial seed.
 const initialSeedWaitAttempts = 15;
 const initialSeedWaitIntervalMs = 2000;
 // The rolling cadence. One Go source — test/e2e/seed/cadence — is what the
@@ -95,9 +93,11 @@ async function main() {
   );
 
   log('    2) waiting for the forward to accept a connection');
-  const up = await waitForPort(PORT, { attempts: portWaitAttempts, intervalMs: portWaitIntervalMs });
-  if (!up) {
-    error(`port-forward to svc/clickhouse never accepted a connection on 127.0.0.1:${PORT} within ${portWaitAttempts}s`);
+  // The supervisor respawns a forward that exits, so only the bound ends this wait early.
+  const forward = await waitForForward(PORT);
+  if (!forward.ready) {
+    error(`port-forward to svc/clickhouse failed: ${forward.reason}`);
+    process.stderr.write(`${forwardDiagnostics(makeKubectl(capture, NAMESPACE), { service: 'clickhouse', logPath: PF_LOG })}\n`);
     process.exit(1);
   }
 

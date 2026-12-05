@@ -759,7 +759,7 @@ jobs:
       - name: Download compose crawl slices
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download ${{ github.run_id }} --pattern 'crawl-slice-compose-*' --dir crawl-slices
+        run: node .github/scripts/gh-run-download.mjs ${{ github.run_id }} --pattern 'crawl-slice-compose-*' --dir crawl-slices
       - name: Merge compose crawl slices and assert inventory
         env:
           CRAWL_SLICE_DIR: crawl-slices
@@ -1363,7 +1363,7 @@ jobs:
       - name: Download k3d crawl slices
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download ${{ github.run_id }} --pattern 'crawl-slice-k3d-*' --dir crawl-slices
+        run: node .github/scripts/gh-run-download.mjs ${{ github.run_id }} --pattern 'crawl-slice-k3d-*' --dir crawl-slices
       - name: Merge k3d crawl slices and assert inventory
         env:
           CRAWL_SLICE_DIR: crawl-slices

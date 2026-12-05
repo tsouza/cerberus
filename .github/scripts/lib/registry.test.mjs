@@ -19,7 +19,14 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 import { mirroredRef, retainedImages } from './mirror.mjs';
-import { MAX_CONCURRENT_PULLS, pullImageAsync, pullImages } from './registry.mjs';
+import {
+  MAX_CONCURRENT_PULLS,
+  isTransientHttpStatus,
+  pullImageAsync,
+  pullImages,
+  retryCommand,
+  transientHttpStatuses,
+} from './registry.mjs';
 
 const pullImagesScript = join(dirname(fileURLToPath(import.meta.url)), '..', 'pull-images.mjs');
 
@@ -275,4 +282,64 @@ test('pull-images.mjs exits 1 with an aggregate error naming each failed image',
   assert.match(aggregate, /^::error::1 of 9 image\(s\) could not be acquired: registry\.invalid\/bad:1/);
   // The per-image diagnosis is still printed, whole, before the aggregate.
   assert.match(res.stdout, /docker pull registry\.invalid\/bad:1 was refused by the registry's pull rate limit/);
+});
+
+// retryCommand — the shared loop every command-shaped fetch runs through
+// (go-module-fetch, go-mod-tidy-check, gh-run-download). Each case asserts the
+// ATTEMPT COUNT, because a loop that retried a real error and then failed
+// looks the same as one that did not on the exit status alone.
+function scripted(...results) {
+  const calls = [];
+  const spawn = (program, args) => {
+    calls.push([program, ...args]);
+    return results[Math.min(calls.length, results.length) - 1];
+  };
+  return { calls, spawn };
+}
+const quietly = { sleep: () => {}, onLog: () => {}, backoffStepSeconds: 1 };
+const http503 = { status: 1, stderr: 'error downloading slice: HTTP 503: 503 Egress is over the account limit.' };
+
+test('retryCommand retries a 503 and then succeeds', () => {
+  const { calls, spawn } = scripted(http503, { status: 0 });
+  const result = retryCommand({ argv: ['gh', 'run', 'download'], spawn, ...quietly });
+  assert.deepEqual(result, { status: 0, attempts: 2, verdict: 'succeeded' });
+  assert.equal(calls.length, 2);
+});
+
+test('retryCommand gives up after the attempt budget with the last status', () => {
+  const sleeps = [];
+  const { calls, spawn } = scripted(http503, http503, { status: 7, stderr: 'HTTP 504: Gateway Timeout' });
+  const result = retryCommand({ argv: ['x'], spawn, ...quietly, attempts: 3, sleep: (s) => sleeps.push(s) });
+  assert.deepEqual(result, { status: 7, attempts: 3, verdict: 'exhausted' });
+  assert.equal(calls.length, 3);
+  assert.deepEqual(sleeps, [1, 2], 'linear backoff between attempts, none after the last');
+});
+
+test('retryCommand does not retry a 404 or a 422', () => {
+  for (const stderr of ['HTTP 404: Not Found', 'HTTP 422: Unprocessable Entity']) {
+    const { calls, spawn } = scripted({ status: 1, stderr }, { status: 0 });
+    const result = retryCommand({ argv: ['x'], spawn, ...quietly, beforeRetry: () => assert.fail('no retry') });
+    assert.deepEqual(result, { status: 1, attempts: 1, verdict: 'not-transient' }, stderr);
+    assert.equal(calls.length, 1, stderr);
+  }
+});
+
+test('retryCommand asks neverRetryable first, even when the output also names a transient fault', () => {
+  const { calls, spawn } = scripted({ status: 1, stderr: 'HTTP 503 … SECURITY ERROR' }, { status: 0 });
+  const result = retryCommand({ argv: ['x'], spawn, ...quietly, neverRetryable: (o) => /SECURITY ERROR/.test(o) });
+  assert.deepEqual(result, { status: 1, attempts: 1, verdict: 'never-retryable' });
+  assert.equal(calls.length, 1);
+});
+
+test('retryCommand runs beforeRetry before each new attempt only', () => {
+  const before = [];
+  const { spawn } = scripted(http503, http503, { status: 0 });
+  retryCommand({ argv: ['x'], spawn, ...quietly, beforeRetry: (n) => before.push(n) });
+  assert.deepEqual(before, [2, 3]);
+});
+
+test('isTransientHttpStatus is exactly 502, 503 and 504', () => {
+  assert.deepEqual(transientHttpStatuses, [502, 503, 504]);
+  for (const s of [500, 501, 505, 404, 422, 429, 200]) assert.equal(isTransientHttpStatus(s), false, String(s));
+  for (const s of transientHttpStatuses) assert.equal(isTransientHttpStatus(s), true, String(s));
 });

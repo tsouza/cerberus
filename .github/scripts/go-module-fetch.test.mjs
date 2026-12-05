@@ -215,6 +215,10 @@ test('a fault reported on stdout rather than stderr is classified the same way',
 test('only fetch-only commands are eligible for the retry loop', () => {
   assert.equal(isFetchOnly(['go', 'mod', 'download']), true);
   assert.equal(isFetchOnly(['go', 'install', 'github.com/tsouza/gremlins/cmd/gremlins@v0.6.0']), true);
+  // go-mod-tidy-check.mjs: tidy resolves `all`, tests of dependencies included,
+  // which the warm step does not fetch (#4345). It compiles nothing and writes
+  // go.mod only on success, and its non-transient failures still stop at layer (b).
+  assert.equal(isFetchOnly(['go', 'mod', 'tidy']), true);
 
   // The commands whose failure carries real information. Each one must be
   // unwrappable by construction, so it can only ever fail on attempt 1.
@@ -223,12 +227,21 @@ test('only fetch-only commands are eligible for the retry loop', () => {
     ['go', 'build', './...'],
     ['go', 'list', '-tags', 'chdb', './...'],
     ['go', 'vet', './...'],
-    ['go', 'mod', 'tidy'],
     ['just', 'test'],
     ['gremlins', 'unleash'],
     ['node', '.github/scripts/coverage-package-floor.mjs'],
   ]) {
     assert.equal(isFetchOnly(argv), false, `${argv.join(' ')} must not be wrappable`);
+  }
+});
+
+test('runWithRetry itself refuses a command that is not fetch-only', () => {
+  for (const argv of [['go', 'test', './...'], ['just', 'test'], []]) {
+    assert.throws(
+      () => runWithRetry({ argv, spawn: () => assert.fail('never spawned'), sleep: silent, onLog: silent }),
+      /wraps fetch-only Go commands only/,
+      argv.join(' '),
+    );
   }
 });
 

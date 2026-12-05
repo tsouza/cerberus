@@ -14,9 +14,23 @@
 // is covered below.
 
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
-import { makeKubectl, clickhousePodName, chQuery, chQueryRaw, waitForClusterHealth } from './k8s.mjs';
+import {
+  chQuery,
+  chQueryRaw,
+  clickhousePodName,
+  forwardDiagnostics,
+  makeKubectl,
+  portOpen,
+  waitForClusterHealth,
+  waitForForward,
+} from './k8s.mjs';
 
 // fakeCapture — records every invocation and answers from a queue of
 // canned { status, stdout, stderr } results, FIFO.
@@ -151,4 +165,72 @@ test('the default cluster-health deadline spans enough half-lives to clear a sta
     `default deadline spans ${clusterHealthSettleHalfLives} half-lives; ${halfLivesToClear} are needed to decay errors_count=${maxStartupRaceErrors} to 0`,
   );
   assert.equal(clusterHealthDefaultDeadlineSeconds, clusterHealthSettleHalfLives * distributedReplicaErrorHalfLifeSeconds);
+});
+
+// waitForForward — the seed scripts' port-forward wait (#4421). Each case uses
+// a scripted probe, so only the wait's own decisions are under test.
+test('waitForForward returns ready as soon as the local port accepts', async () => {
+  let probes = 0;
+  const result = await waitForForward(19000, {
+    deadlineMs: 5_000,
+    intervalMs: 1,
+    portOpenFn: async () => ++probes >= 3,
+  });
+  assert.deepEqual(result, { ready: true });
+  assert.equal(probes, 3);
+});
+
+test('waitForForward fails at once when the forwarder exits, without waiting out the bound', async () => {
+  let probes = 0;
+  const started = Date.now();
+  const result = await waitForForward(19000, {
+    deadlineMs: 60_000,
+    intervalMs: 1,
+    portOpenFn: async () => { probes += 1; return false; },
+    forwarderExited: () => probes >= 2,
+  });
+  assert.equal(result.ready, false);
+  assert.match(result.reason, /exited before accepting/);
+  assert.ok(Date.now() - started < 5_000, 'an exited forwarder ends the wait, not the bound');
+});
+
+test('waitForForward gives up at its bound, naming it', async () => {
+  const result = await waitForForward(19000, { deadlineMs: 30, intervalMs: 5, portOpenFn: async () => false });
+  assert.equal(result.ready, false);
+  assert.match(result.reason, /no connection accepted on 127\.0\.0\.1:19000 within 0\.03s/);
+});
+
+test('portOpen reports a real listener open and a closed port closed', async () => {
+  const server = createServer().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address();
+  try {
+    assert.equal(await portOpen(port), true);
+  } finally {
+    server.close();
+  }
+  await once(server, 'close');
+  assert.equal(await portOpen(port), false);
+});
+
+test('forwardDiagnostics prints the forwarder log and the pods behind the Service', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pf-diag-'));
+  const logPath = join(dir, 'pf.log');
+  writeFileSync(logPath, 'supervisor: port-forward svc/clickhouse 19000:9000 exited; respawning in 1s\n');
+  const calls = [];
+  const kubectl = (args) => {
+    calls.push(args.join(' '));
+    if (args[1] === 'svc') return { status: 0, stdout: '{"app.kubernetes.io/component":"clickhouse"}', stderr: '' };
+    if (args[1] === 'pods') return { status: 0, stdout: 'cerberus-clickhouse-0   1/1   Running', stderr: '' };
+    return { status: 0, stdout: 'clickhouse   10.42.0.9:9000', stderr: '' };
+  };
+  try {
+    const out = forwardDiagnostics(kubectl, { service: 'clickhouse', logPath });
+    assert.match(out, /respawning in 1s/);
+    assert.match(out, /cerberus-clickhouse-0 {3}1\/1 {3}Running/);
+    assert.match(out, /10\.42\.0\.9:9000/);
+    assert.ok(calls.includes('get pods -l app.kubernetes.io/component=clickhouse -o wide'), calls.join('\n'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
