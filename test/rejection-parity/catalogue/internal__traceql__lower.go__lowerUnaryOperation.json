@@ -11,7 +11,7 @@
           "past exhaustive switch u.Op over [case traceql.OpExists, traceql.OpNotExists; case traceql.OpNot; case traceql.OpSub]"
         ],
         "callers": [
-          "lowerFieldExpr"
+          "lowerFieldExprAt"
         ]
       }
     }

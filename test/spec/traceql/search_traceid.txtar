@@ -1,7 +1,7 @@
 -- query.traceql --
 { resource.service.name = "frontend" } | select(span.http.method)
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, `SpanAttributes`[?] AS `http.method` FROM (SELECT * FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?))
+SELECT `TraceId`, `SpanId`, `Timestamp`, `SpanAttributes`[?] AS `0|http.method` FROM (SELECT * FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?))
 -- args --
 [0] string = "http.method"
 [1] string = "service.name"
@@ -20,11 +20,11 @@ INSERT INTO otel_traces VALUES
     ('aabbccddeeff00112233445566778899', '0000000000000003', toDateTime64('2026-01-01 00:00:02', 9), map('http.method', 'GET'), map('service.name', 'backend'));
 -- expected_rows --
 [
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_sel_str_http.method": "GET", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "0123456789abcdef0123456789abcdef", "service.name": "frontend"}, "2026-01-01T00:00:00Z", 0],
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_sel_str_http.method": "POST", "__cerberus_spanID": "0000000000000002", "__cerberus_traceID": "fedcba9876543210fedcba9876543210", "service.name": "frontend"}, "2026-01-01T00:00:01Z", 0]
+  ["", {"__cerberus_parentSpanID": "", "__cerberus_sel_str_0|http.method": "GET", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "0123456789abcdef0123456789abcdef", "service.name": "frontend"}, "2026-01-01T00:00:00Z", 0],
+  ["", {"__cerberus_parentSpanID": "", "__cerberus_sel_str_0|http.method": "POST", "__cerberus_spanID": "0000000000000002", "__cerberus_traceID": "fedcba9876543210fedcba9876543210", "service.name": "frontend"}, "2026-01-01T00:00:01Z", 0]
 ]
 -- chplan --
-Project [TraceId, SpanId, Timestamp, SpanAttributes["http.method"] AS http.method]
+Project [TraceId, SpanId, Timestamp, SpanAttributes["http.method"] AS 0|http.method]
   Filter predicate=(ResourceAttributes["service.name"] = "frontend")
     Scan(otel_traces)
 -- parity --
@@ -35,7 +35,7 @@ scope: full
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "__cerberus_sel_str_http.method"
+[3] string = "__cerberus_sel_str_0|http.method"
 [4] string = "http.method"
 [5] string = "service.name"
 [6] string = "frontend"

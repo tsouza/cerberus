@@ -1,11 +1,13 @@
 package tempo
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"runtime"
 	"slices"
@@ -1141,9 +1143,10 @@ const (
 	// searchKeySelIntPrefix / searchKeySelStrPrefix carry user-selected
 	// `| select(...)` attribute values through the canonical Labels map
 	// on the /api/search path. The wrap projection
-	// (selectedAttrKVPairs) emits one `<prefix><attrKey>` entry per
-	// selected attribute; toTraceSummaries / observeSpan strip the
-	// prefix and surface the value inside SpanSetSpan.Attributes as the
+	// (selectedAttrKVPairs) emits one `<prefix><alias>` entry per
+	// selected attribute, the alias traceql's SelectedAttributeAlias
+	// (`<position>|<name>`); toTraceSummaries / observeSpan strip the
+	// prefix, recover the name with SelectedAttributeName, and surface the value inside SpanSetSpan.Attributes as the
 	// OTLP AnyValue type the prefix names — intValue for the nested-set
 	// intrinsics (proto3 JSON renders int64 as a decimal string),
 	// stringValue for everything else (the OTel-CH Map(String,String)
@@ -1159,6 +1162,21 @@ const (
 	// and skips it from the attribute list — so the shaper mirrors that
 	// placement.
 	searchKeySelName = "__cerberus_sel_name"
+	// searchKeyGroupPrefix carries a by() group key of a `| select(...)`
+	// search whose spans by() still splits into spansets. The rest of the
+	// key is traceql's GroupKeyLabel (the by() stage's position, its
+	// GroupValueKind and the spanset attribute's name); the value is the
+	// key's text after groupValuePresent, or "" when the key is NULL.
+	// observeSpan files each span under its combination of these values, and
+	// each combination becomes one spanset carrying them as its attributes,
+	// in by() stage order.
+	searchKeyGroupPrefix = "__cerberus_grp_"
+	// groupValuePresent leads the text of every non-NULL group key, so a
+	// NULL key ("") never shares its text with a value.
+	groupValuePresent = "="
+	// groupValueNil is reference Tempo's text for its nil static
+	// (Static.EncodeToString), the stringValue a nil group key renders as.
+	groupValueNil = "nil"
 )
 
 // wrapWithSampleProjection adds a Project on top of plan that emits
@@ -1180,17 +1198,20 @@ const (
 //     `<group-keys>, <agg-funcs>`; SpanName / Timestamp / Duration
 //     don't exist in that scope. Synthesise MetricName="" and
 //     TimeUnix=now64(); read Value from the Aggregate's alias.
-//  4. Project — lowerSelect for `| select(...)` produces a user-shaped
-//     projection (TraceId, SpanId, Timestamp, <selected-attrs>) that
-//     doesn't expose SpanName / Duration / ResourceAttributes. Replace
+//  4. Project — decorateSelected for `| select(...)` produces a
+//     user-shaped projection over the span rows the query returns
+//     (TraceId, SpanId, Timestamp, <selected-attrs>, and the
+//     `__cerberus_group:` key of each by() stage still splitting them into
+//     spansets) that doesn't expose SpanName / Duration /
+//     ResourceAttributes. Replace
 //     the user Project with one rooted in the same input that emits the
 //     canonical Sample fields AND the selected values, each smuggled
 //     through a reserved `__cerberus_sel_*` Labels key that
 //     toTraceSummaries pivots into SpanSetSpan.Attributes — reference
 //     Tempo surfaces selected attributes there, and Grafana's Traces
 //     Drilldown structure tab hard-fails without nestedSetLeft /
-//     nestedSetRight. The spec fixtures that pin the lowerSelect shape
-//     go through chDB without wrap-projection so they're unaffected.
+//     nestedSetRight. The spec fixtures that pin the decorateSelected
+//     shape go through chDB without wrap-projection so they're unaffected.
 func wrapWithSampleProjection(plan chplan.Node, s schema.Traces, meta engine.Meta) chplan.Node {
 	switch {
 	case isStructuralJoin(plan):
@@ -1358,7 +1379,7 @@ func sampleProjectionsWithSelected(s schema.Traces, selectedKVs []chplan.Expr) [
 
 // selectedAttrKVPairs converts a user `| select(...)` Project's
 // aliased projections into reserved-key (LitString, value-expr) pairs
-// for the canonical Attributes map. The identity projections lowerSelect
+// for the canonical Attributes map. The identity projections decorateSelected
 // prepends (TraceId / SpanId / Timestamp) carry no alias and are
 // skipped; each aliased projection is classified by its lowered
 // expression shape:
@@ -1386,6 +1407,10 @@ func selectedAttrKVPairs(p *chplan.Project, s schema.Traces) []chplan.Expr {
 		if pr.Alias == "" {
 			continue
 		}
+		if label, ok := strings.CutPrefix(pr.Alias, traceql_lower.SelectedGroupKeyAliasPrefix); ok {
+			kvs = append(kvs, &chplan.LitString{V: searchKeyGroupPrefix + label}, groupKeyText(pr.Expr, label))
+			continue
+		}
 		key, val, ok := classifySelectedProjection(pr, s)
 		if !ok {
 			continue
@@ -1393,6 +1418,23 @@ func selectedAttrKVPairs(p *chplan.Project, s schema.Traces) []chplan.Expr {
 		kvs = append(kvs, &chplan.LitString{V: key}, val)
 	}
 	return kvs
+}
+
+// groupKeyText renders a by() group key as the String text the reserved
+// Labels map carries: groupValuePresent and the key's text — the enum
+// intrinsics lowercase, as reference Tempo encodes them — or "" for a NULL
+// key (concat of a NULL is NULL).
+func groupKeyText(key chplan.Expr, label string) chplan.Expr {
+	if _, kind, _, ok := traceql_lower.ParseGroupKeyLabel(label); ok && kind == traceql_lower.GroupValueEnum {
+		key = &chplan.FuncCall{Fn: chplan.FnLower, Args: []chplan.Expr{key}}
+	}
+	return &chplan.FuncCall{Fn: chplan.FnIfNull, Args: []chplan.Expr{
+		&chplan.FuncCall{Fn: chplan.FnConcat, Args: []chplan.Expr{
+			&chplan.LitString{V: groupValuePresent},
+			&chplan.FuncCall{Fn: chplan.FnToString, Args: []chplan.Expr{key}},
+		}},
+		&chplan.LitString{V: ""},
+	}}
 }
 
 // classifySelectedProjection maps one aliased select() projection onto
@@ -1564,7 +1606,7 @@ func isStructuralJoin(plan chplan.Node) bool {
 }
 
 // isProjectShape reports whether the plan root is a chplan.Project.
-// Today the only producer at HTTP layer is internal/traceql.lowerSelect
+// Today the only producer at HTTP layer is internal/traceql.decorateSelected
 // (the `| select(...)` pipeline element), which projects user-chosen
 // columns that don't match the canonical chclient.Sample shape; the
 // wrap drops the user Project and re-projects the underlying Scan to
@@ -2033,7 +2075,9 @@ func spansetAggregateSampleProjections() []chplan.Projection {
 //
 // SpanSets: rows that carry the reserved `__cerberus_spanID` slot
 // (populated by canonicalSampleProjections / rQualifiedSampleProjections)
-// are additionally collected into one SpanSet per trace — Tempo's wire
+// are additionally collected into spansets — one per trace, or one per
+// combination of by() group keys when by() stages still split the spans
+// (spansetGroup) — Tempo's wire
 // spec lists each matched span (spanID, name, startTimeUnixNano,
 // durationNanos) and Grafana's tableType='spans' transform (the Traces
 // Drilldown trace list) renders rows exclusively from
@@ -2103,12 +2147,12 @@ func toTraceSummaries(samples []chclient.Sample, spss int, meta engine.Meta) ([]
 			DurationMs:        int(a.durationNS / 1_000_000),
 			keepMatchedExtent: a.keepMatchedExtent,
 		}
-		if set := a.buildSpanSet(spss); set != nil {
-			// Both fields carry the same set: spanSets is what Grafana's
-			// tableType='spans' transform consumes, spanSet is the legacy
-			// single-set field Tempo still emits for older readers.
-			summary.SpanSets = []SpanSet{*set}
-			summary.SpanSet = set
+		if sets := a.buildSpanSets(spss); len(sets) > 0 {
+			// spanSets is what Grafana's tableType='spans' transform
+			// consumes; spanSet is the legacy single-set field Tempo still
+			// emits for older readers, its first spanset.
+			summary.SpanSets = sets
+			summary.SpanSet = &sets[0]
 		}
 		out = append(out, summary)
 		// Only flag traces where we actually have a real TraceID, the
@@ -2165,13 +2209,23 @@ type summaryAcc struct {
 	// Value contributions are ignored — they would otherwise pull
 	// the value back to the max single-span duration.
 	hasTraceDurationNs bool
-	// spans collects the matched-span rows (those carrying the
-	// reserved __cerberus_spanID slot) for the trace's SpanSet.
-	// Uncapped during accumulation; buildSpanSet sorts by
+	// spansets collects the matched-span rows (those carrying the
+	// reserved __cerberus_spanID slot), keyed by the spanset they belong
+	// to: the text of their by() group keys (spansetGroup), or "" when no
+	// by() splits the trace.
+	spansets map[string]*spansetAcc
+}
+
+// spansetAcc accumulates one spanset of a trace.
+type spansetAcc struct {
+	// attributes are the spanset's by() group keys, as reference Tempo's
+	// GroupOperation names and types them.
+	attributes []KeyValue
+	// spans is uncapped during accumulation; buildSpanSets sorts by
 	// (startTimeUnixNano, spanID) and truncates to spss.
 	spans []SpanSetSpan
-	// matched counts every matched-span row, including the ones
-	// the spss cap drops — surfaces as SpanSet.Matched.
+	// matched counts every span of the spanset, including the ones the
+	// spss cap drops — surfaces as SpanSet.Matched.
 	matched int
 }
 
@@ -2234,7 +2288,16 @@ func (a *summaryAcc) observeSpan(s chclient.Sample, ns int64, refsNameIntrinsic 
 	if !ok || spanID == "" {
 		return
 	}
-	a.matched++
+	key, attributes := spansetGroup(s.Labels)
+	set, ok := a.spansets[key]
+	if !ok {
+		if a.spansets == nil {
+			a.spansets = map[string]*spansetAcc{}
+		}
+		set = &spansetAcc{attributes: attributes}
+		a.spansets[key] = set
+	}
+	set.matched++
 	name := s.Labels[searchKeySelName]
 	if name == "" && refsNameIntrinsic {
 		name = s.MetricName
@@ -2246,7 +2309,7 @@ func (a *summaryAcc) observeSpan(s chclient.Sample, ns int64, refsNameIntrinsic 
 	if d := int64(s.Value); d > 0 {
 		durationNanos = strconv.FormatInt(d, 10)
 	}
-	a.spans = append(a.spans, SpanSetSpan{
+	set.spans = append(set.spans, SpanSetSpan{
 		SpanID:            spanID,
 		Name:              name,
 		StartTimeUnixNano: strconv.FormatInt(ns, 10),
@@ -2266,30 +2329,42 @@ func (a *summaryAcc) observeSpan(s chclient.Sample, ns int64, refsNameIntrinsic 
 // carry. Keys sort alphabetically for deterministic output (reference
 // Tempo's order is Go-map iteration order, i.e. unspecified).
 func selectedSpanAttributes(labels map[string]string) []KeyValue {
-	var out []KeyValue
+	// Each entry keeps its Labels key, which orders two attributes of one
+	// name in different scopes, so their order is deterministic too.
+	type entry struct {
+		label string
+		kv    KeyValue
+	}
+	var entries []entry
 	for k, v := range labels {
 		switch {
 		case strings.HasPrefix(k, searchKeySelIntPrefix):
 			val := v
-			out = append(out, KeyValue{
-				Key:   strings.TrimPrefix(k, searchKeySelIntPrefix),
+			entries = append(entries, entry{label: k, kv: KeyValue{
+				Key:   traceql_lower.SelectedAttributeName(strings.TrimPrefix(k, searchKeySelIntPrefix)),
 				Value: AnyValue{IntValue: &val},
-			})
+			}})
 		case strings.HasPrefix(k, searchKeySelStrPrefix):
 			if v == "" {
 				continue
 			}
 			val := v
-			out = append(out, KeyValue{
-				Key:   strings.TrimPrefix(k, searchKeySelStrPrefix),
+			entries = append(entries, entry{label: k, kv: KeyValue{
+				Key:   traceql_lower.SelectedAttributeName(strings.TrimPrefix(k, searchKeySelStrPrefix)),
 				Value: AnyValue{StringValue: &val},
-			})
+			}})
 		}
 	}
-	if len(out) == 0 {
+	if len(entries) == 0 {
 		return nil
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	slices.SortFunc(entries, func(a, b entry) int {
+		return cmp.Or(cmp.Compare(a.kv.Key, b.kv.Key), cmp.Compare(a.label, b.label))
+	})
+	out := make([]KeyValue, len(entries))
+	for i, e := range entries {
+		out[i] = e.kv
+	}
 	return out
 }
 
@@ -2349,32 +2424,117 @@ func (a *summaryAcc) observeRoot(s chclient.Sample, ns int64) {
 	}
 }
 
-// buildSpanSet materialises the trace's SpanSet: a deterministic spss
-// cap keeps the earliest spans by start time, spanID as the
-// total-order tie-break, so two runs over the same data (or two CH row
-// orders) emit the same set. Returns nil when no row carried the
-// reserved spanID slot (legacy / aggregate shapes) so the summary
-// omits the spanSet fields entirely.
-func (a *summaryAcc) buildSpanSet(spss int) *SpanSet {
-	if len(a.spans) == 0 {
-		return nil
+// spansetGroup returns the spanset a span row belongs to: a key that is the
+// text of its reserved by() group-key labels ("" when there are none), and
+// those keys as the spanset's attributes, in by() stage order — reference
+// Tempo's GroupOperation appends each stage's attribute after the ones it
+// copies forward, so a by() named twice adds two.
+func spansetGroup(labels map[string]string) (string, []KeyValue) {
+	type groupKey struct {
+		ordinal int
+		kind    traceql_lower.GroupValueKind
+		name    string
+		text    string
 	}
-	sort.Slice(a.spans, func(i, j int) bool {
-		// StartTimeUnixNano is FormatInt of UnixNano — compare
-		// numerically, not lexically (string compare breaks across
-		// digit-count boundaries).
-		ti, _ := strconv.ParseInt(a.spans[i].StartTimeUnixNano, 10, 64)
-		tj, _ := strconv.ParseInt(a.spans[j].StartTimeUnixNano, 10, 64)
-		if ti != tj {
-			return ti < tj
+	var keys []groupKey
+	for k, v := range labels {
+		label, ok := strings.CutPrefix(k, searchKeyGroupPrefix)
+		if !ok {
+			continue
 		}
-		return a.spans[i].SpanID < a.spans[j].SpanID
-	})
-	spans := a.spans
-	if len(spans) > spss {
-		spans = spans[:spss]
+		if ordinal, kind, name, ok := traceql_lower.ParseGroupKeyLabel(label); ok {
+			keys = append(keys, groupKey{ordinal: ordinal, kind: kind, name: name, text: v})
+		}
 	}
-	return &SpanSet{Spans: spans, Matched: a.matched}
+	if len(keys) == 0 {
+		return "", nil
+	}
+	slices.SortFunc(keys, func(a, b groupKey) int { return cmp.Compare(a.ordinal, b.ordinal) })
+	var key strings.Builder
+	attributes := make([]KeyValue, 0, len(keys))
+	for _, k := range keys {
+		key.WriteString(strconv.Quote(k.text))
+		attributes = append(attributes, KeyValue{Key: k.name, Value: groupValue(k.kind, k.text)})
+	}
+	return key.String(), attributes
+}
+
+// groupValue types a by() group key's text (groupKeyText) as reference
+// Tempo's spanset attribute value (Static.AsAnyValue), by the key's
+// GroupValueKind. A NULL key of a number kind is arithmetic over an absent
+// attribute, which Tempo evaluates to false; a NULL key of any other kind is
+// Tempo's nil, the stringValue groupValueNil. A value whose text does not
+// parse as its kind keeps its text, as a stringValue.
+func groupValue(kind traceql_lower.GroupValueKind, text string) AnyValue {
+	value, present := strings.CutPrefix(text, groupValuePresent)
+	if !present {
+		switch kind {
+		case traceql_lower.GroupValueBool, traceql_lower.GroupValueInt,
+			traceql_lower.GroupValueFloat, traceql_lower.GroupValueDuration:
+			f := false
+			return AnyValue{BoolValue: &f}
+		}
+		nilText := groupValueNil
+		return AnyValue{StringValue: &nilText}
+	}
+	switch kind {
+	case traceql_lower.GroupValueBool:
+		if b, err := strconv.ParseBool(value); err == nil {
+			return AnyValue{BoolValue: &b}
+		}
+	case traceql_lower.GroupValueInt:
+		if n, err := strconv.ParseInt(value, 10, 64); err == nil {
+			v := strconv.FormatInt(n, 10)
+			return AnyValue{IntValue: &v}
+		}
+		if f, err := strconv.ParseFloat(value, 64); err == nil {
+			d := Double(f)
+			return AnyValue{DoubleValue: &d}
+		}
+	case traceql_lower.GroupValueFloat:
+		if f, err := strconv.ParseFloat(value, 64); err == nil {
+			d := Double(f)
+			return AnyValue{DoubleValue: &d}
+		}
+	case traceql_lower.GroupValueDuration:
+		if f, err := strconv.ParseFloat(value, 64); err == nil {
+			d := time.Duration(int64(f)).String()
+			return AnyValue{StringValue: &d}
+		}
+	}
+	return AnyValue{StringValue: &value}
+}
+
+// buildSpanSets materialises the trace's spansets, ordered by their group
+// key text so two runs over the same data emit them in the same order
+// (reference Tempo's order is its group map's, unspecified). In each, a
+// deterministic spss cap keeps the earliest spans by start time, spanID as
+// the total-order tie-break, so two CH row orders emit the same set.
+// Returns nil when no row carried the reserved spanID slot (legacy /
+// aggregate shapes) so the summary omits the spanSet fields entirely.
+func (a *summaryAcc) buildSpanSets(spss int) []SpanSet {
+	keys := slices.Sorted(maps.Keys(a.spansets))
+	out := make([]SpanSet, 0, len(keys))
+	for _, k := range keys {
+		set := a.spansets[k]
+		sort.Slice(set.spans, func(i, j int) bool {
+			// StartTimeUnixNano is FormatInt of UnixNano — compare
+			// numerically, not lexically (string compare breaks across
+			// digit-count boundaries).
+			ti, _ := strconv.ParseInt(set.spans[i].StartTimeUnixNano, 10, 64)
+			tj, _ := strconv.ParseInt(set.spans[j].StartTimeUnixNano, 10, 64)
+			if ti != tj {
+				return ti < tj
+			}
+			return set.spans[i].SpanID < set.spans[j].SpanID
+		})
+		spans := set.spans
+		if len(spans) > spss {
+			spans = spans[:spss]
+		}
+		out = append(out, SpanSet{Spans: spans, Matched: set.matched, Attributes: set.attributes})
+	}
+	return out
 }
 
 // sortSummariesStartDesc applies Tempo's /api/search ordering:

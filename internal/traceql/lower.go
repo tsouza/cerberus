@@ -137,6 +137,17 @@ func lowerRoot(expr *traceql.RootExpr, s schema.Traces) (chplan.Node, error) {
 	}
 
 	plan := stage.node
+	if mp == nil && len(stage.selected) > 0 && stage.returnsSpanRows() {
+		// A search ending in span rows returns them with the selected
+		// attributes (and the by() keys still splitting them into spansets)
+		// read onto each span. A search ending in per-trace or per-group rows
+		// returns no span list to decorate; a metrics function reads spans,
+		// not their selected attributes.
+		plan, err = decorateSelected(stage, s)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if mp != nil {
 		// A metrics function observes spans, so the last stage feeds it the
 		// spans of each spanset that stage returns (pipelineStage.spans),
@@ -176,11 +187,11 @@ func lowerPipeline(p traceql.Pipeline, s schema.Traces) (pipelineStage, error) {
 		return pipelineStage{}, fmt.Errorf("traceql: empty pipeline")
 	}
 	p = withImplicitSpansetFilter(p)
-	plan, err := lowerPipelineElement(p.Elements[0], s)
+	first, err := lowerPipelineElement(p.Elements[0], s)
 	if err != nil {
 		return pipelineStage{}, err
 	}
-	stage := pipelineStage{node: plan, spans: spanGranularOperand(plan, s)}
+	stage := pipelineStage{node: first.spans, spans: spanGranularOperand(first.spans, s), selected: first.selected}
 	for _, el := range p.Elements[1:] {
 		stage, err = lowerFollowingStage(stage, el, s)
 		if err != nil {
@@ -448,10 +459,10 @@ func isThresholdBinaryOp(op chplan.BinaryOp) bool {
 	return false
 }
 
-// lowerFollowingElement layers an Aggregate, ScalarFilter or SelectOperation
-// onto the spans of the previous stage. lowerFollowingStage lowers
-// GroupOperation and CoalesceOperation itself, since each changes how the
-// spans split into spansets.
+// lowerFollowingElement layers an Aggregate or ScalarFilter onto the spans of
+// the previous stage. lowerFollowingStage lowers GroupOperation,
+// CoalesceOperation and SelectOperation itself, since each changes how the
+// spans split into spansets or which attributes decorate them.
 func lowerFollowingElement(prev chplan.Node, elem traceql.PipelineElement, s schema.Traces) (chplan.Node, error) {
 	switch v := elem.(type) {
 	case traceql.Aggregate:
@@ -462,10 +473,6 @@ func lowerFollowingElement(prev chplan.Node, elem traceql.PipelineElement, s sch
 		return lowerScalarFilter(prev, v, s)
 	case *traceql.ScalarFilter:
 		return lowerScalarFilter(prev, *v, s)
-	case traceql.SelectOperation:
-		return lowerSelect(prev, v, s)
-	case *traceql.SelectOperation:
-		return lowerSelect(prev, *v, s)
 	}
 	return nil, fmt.Errorf("traceql: pipeline tail element %T is unsupported", elem)
 }
@@ -550,19 +557,35 @@ func lowerScalarExpr(prev chplan.Node, e traceql.ScalarExpression, s schema.Trac
 
 // lowerPipelineElement dispatches the first TraceQL pipeline element to
 // its corresponding lowering routine: SpansetFilter or SpansetOperation.
-// Select, group and scalar filters are dispatched by lowerFollowingElement:
-// a pipeline that opens with one of them has had a `{ }` placed before it by
-// withImplicitSpansetFilter.
-func lowerPipelineElement(elem traceql.PipelineElement, s schema.Traces) (chplan.Node, error) {
+// Select, group, coalesce and scalar filters are dispatched by
+// lowerFollowingStage: a pipeline that opens with one of them has had a `{ }`
+// placed before it by withImplicitSpansetFilter.
+func lowerPipelineElement(elem traceql.PipelineElement, s schema.Traces) (spansetOperand, error) {
 	switch v := elem.(type) {
 	case *traceql.SpansetFilter:
-		return lowerSpansetFilter(v, s)
+		node, err := lowerSpansetFilter(v, s)
+		return spansetOperand{spans: node}, err
 	case traceql.SpansetOperation:
 		return lowerSpansetOperation(&v, s)
 	case *traceql.SpansetOperation:
 		return lowerSpansetOperation(v, s)
 	}
-	return nil, fmt.Errorf("traceql: pipeline element %T is unsupported", elem)
+	return spansetOperand{}, fmt.Errorf("traceql: pipeline element %T is unsupported", elem)
+}
+
+// spansetOperand is a lowered spanset expression: an operand of a spanset
+// operation, or the first element of a pipeline.
+type spansetOperand struct {
+	// spans is the span rows of every spanset the expression returns.
+	spans chplan.Node
+	// selected is every attribute a select() inside the expression names
+	// (pipelineStage.selected): reference Tempo decorates every span the
+	// query returns with them, whichever operand named them.
+	selected []traceql.Attribute
+	// groupKeys are the keys of the by() stages that still split each
+	// trace's spans into several spansets when the expression returns
+	// (pipelineStage.groupKeys); empty means one spanset per trace.
+	groupKeys []chplan.Expr
 }
 
 // lowerSpansetOperation handles structural relations (`A > B`, `A < B`,
@@ -574,15 +597,20 @@ func lowerPipelineElement(elem traceql.PipelineElement, s schema.Traces) (chplan
 // left-associatively, so chained operators parse as nested
 // SpansetOperation nodes that this function recurses into via
 // lowerSpansetExpr.
-func lowerSpansetOperation(op *traceql.SpansetOperation, s schema.Traces) (chplan.Node, error) {
-	left, err := lowerSpansetExpr(op.LHS, s)
+func lowerSpansetOperation(op *traceql.SpansetOperation, s schema.Traces) (spansetOperand, error) {
+	lhs, err := lowerSpansetExpr(op.LHS, s)
 	if err != nil {
-		return nil, err
+		return spansetOperand{}, err
 	}
-	right, err := lowerSpansetExpr(op.RHS, s)
+	rhs, err := lowerSpansetExpr(op.RHS, s)
 	if err != nil {
-		return nil, err
+		return spansetOperand{}, err
 	}
+	// Both operands' selected attributes decorate the spans the operation
+	// returns, and the operation returns one spanset per input spanset
+	// (addSpanset), so no group key survives it.
+	selected := withSelected(lhs.selected, rhs.selected)
+	left, right := lhs.spans, rhs.spans
 
 	// Set operations (`&&` / `||`) lower to a chplan.SetOperation; the
 	// emitter renders an identity-deduped UNION ALL of the two arms,
@@ -603,29 +631,29 @@ func lowerSpansetOperation(op *traceql.SpansetOperation, s schema.Traces) (chpla
 		// A bare selector is intentionally an open SELECT * scan everywhere
 		// else, but SetOperation needs a closed positional UNION contract so
 		// each arm's identity roles can be proved independently. Project only
-		// an arm that is still open after structural/plain alignment; explicit
-		// select() arms and structural envelopes already carry their truthful
-		// closed shape.
+		// an arm that is still open after structural/plain alignment;
+		// structural envelopes already carry their truthful closed shape.
 		if left.RowType().Open {
 			left = narrowSpanProjection(left, s)
 		}
 		if right.RowType().Open {
 			right = narrowSpanProjection(right, s)
 		}
-		return &chplan.SetOperation{
+		return spansetOperand{spans: &chplan.SetOperation{
 			Left:          left,
 			Right:         right,
 			Op:            setOp,
 			TraceIDColumn: s.TraceIDColumn,
 			SpanIDColumn:  s.SpanIDColumn,
-		}, nil
+		}, selected: selected}, nil
 	}
 
 	relation, err := mapStructuralOp(op.Op)
 	if err != nil {
-		return nil, err
+		return spansetOperand{}, err
 	}
-	return &chplan.StructuralJoin{
+	left, right = guardOneSpansetPerTrace(lhs, rhs, s)
+	return spansetOperand{spans: &chplan.StructuralJoin{
 		Left:                   left,
 		Right:                  right,
 		Op:                     relation,
@@ -634,7 +662,7 @@ func lowerSpansetOperation(op *traceql.SpansetOperation, s schema.Traces) (chpla
 		ParentSpanIDColumn:     s.ParentSpanIDColumn,
 		ExtraProjectionColumns: structuralExtraProjectionColumns(s),
 		CandidatePrefilter:     candidatePrefilterEligible(relation, left, right),
-	}, nil
+	}, selected: selected}, nil
 }
 
 // candidatePrefilterEligible reports whether a recursive descendant/ancestor
@@ -743,39 +771,20 @@ func alignUnionArms(left, right chplan.Node, s schema.Traces) (chplan.Node, chpl
 	ln, rn := isNarrowSpanArm(left, s), isNarrowSpanArm(right, s)
 	switch {
 	case ln && !rn:
-		if project, ok := right.(*chplan.Project); ok {
-			return projectSpanArm(left, project.Projections), right
-		}
 		return left, narrowSpanProjection(right, s)
 	case !ln && rn:
-		if project, ok := left.(*chplan.Project); ok {
-			return left, projectSpanArm(right, project.Projections)
-		}
 		return narrowSpanProjection(left, s), right
 	default:
 		return left, right
 	}
 }
 
-// projectSpanArm gives an already-narrow structural arm the same output shape
-// as a select() arm. Applying narrowSpanProjection after select() would read
-// columns that select intentionally removed. The select() arm's projections
-// are copied, then re-fitted to the narrow arm's rows: a materialized
-// attribute column the select() arm reads is not part of the narrow span
-// envelope, so the copy reads that attribute from its map.
-func projectSpanArm(n chplan.Node, projections []chplan.Projection) chplan.Node {
-	projections = chplan.CloneProjections(projections)
-	readSelectedAttributesFrom(projections, n.RowType())
-	return &chplan.Project{Input: n, Projections: projections}
-}
-
 // isNarrowSpanArm reports whether n's output is the narrow span
 // envelope rather than the full `SELECT *` table shape. SetOperation
 // output mirrors its arms (alignUnionArms keeps them consistent, and
-// the intersect emitter projects L.*), so recurse left. Project arms
-// only arise from narrowSpanProjection itself within spanset expressions.
-// Parenthesized pipelines make `| select(...)` valid as a set-op operand, so
-// recognize the projection's exact output shape rather than every Project.
+// the intersect emitter projects L.*), so recurse left. A parenthesised
+// pipeline operand can end in a Project of its own (a stage's span rows),
+// so only the projection's exact output shape counts, not every Project.
 func isNarrowSpanArm(n chplan.Node, s schema.Traces) bool {
 	switch v := n.(type) {
 	case *chplan.StructuralJoin:
@@ -789,8 +798,7 @@ func isNarrowSpanArm(n chplan.Node, s schema.Traces) bool {
 }
 
 // isNarrowSpanProjection identifies only the projection generated by
-// narrowSpanProjection. A select() Project has its own, caller-selected
-// columns and must not be treated as the structural envelope.
+// narrowSpanProjection, never any other Project an operand's rows end in.
 func isNarrowSpanProjection(p *chplan.Project, s schema.Traces) bool {
 	if len(p.Replacements) != 0 {
 		return false
@@ -844,10 +852,11 @@ func mapSetOp(op traceql.Operator) (chplan.SetOp, bool) {
 // — the nested case is what makes multi-hop chains (`A > B > C`) and
 // mixed direct/recursive chains (`A > B >> C`) work without any
 // dedicated lowering pass.
-func lowerSpansetExpr(e traceql.SpansetExpression, s schema.Traces) (chplan.Node, error) {
+func lowerSpansetExpr(e traceql.SpansetExpression, s schema.Traces) (spansetOperand, error) {
 	switch v := e.(type) {
 	case *traceql.SpansetFilter:
-		return lowerSpansetFilter(v, s)
+		node, err := lowerSpansetFilter(v, s)
+		return spansetOperand{spans: node}, err
 	case *traceql.SpansetOperation:
 		return lowerSpansetOperation(v, s)
 	case traceql.SpansetOperation:
@@ -857,7 +866,7 @@ func lowerSpansetExpr(e traceql.SpansetExpression, s schema.Traces) (chplan.Node
 	case traceql.Pipeline:
 		return lowerSpansetOperand(v, s)
 	}
-	return nil, fmt.Errorf("traceql: spanset expression %T is unsupported", e)
+	return spansetOperand{}, fmt.Errorf("traceql: spanset expression %T is unsupported", e)
 }
 
 // lowerSpansetOperand lowers a parenthesised sub-pipeline operand of a
@@ -865,12 +874,12 @@ func lowerSpansetExpr(e traceql.SpansetExpression, s schema.Traces) (chplan.Node
 // spansets its last stage returns — every operator downstream of here
 // combines spans, not per-trace or per-group rows. See spanGranularOperand
 // for the Tempo semantics that fixes.
-func lowerSpansetOperand(p traceql.Pipeline, s schema.Traces) (chplan.Node, error) {
+func lowerSpansetOperand(p traceql.Pipeline, s schema.Traces) (spansetOperand, error) {
 	stage, err := lowerPipeline(p, s)
 	if err != nil {
-		return nil, err
+		return spansetOperand{}, err
 	}
-	return stage.spans, nil
+	return spansetOperand{spans: stage.spans, selected: stage.selected, groupKeys: stage.groupKeys}, nil
 }
 
 // mapStructuralOp translates Tempo's structural Operator enum to the
@@ -983,20 +992,91 @@ func predicateUsesNestedSetColumns(expr chplan.Expr) bool {
 // aggregate argument and a compare() selection through
 // withTraceScopedValues.
 func lowerFieldExpr(e traceql.FieldExpression, s schema.Traces) (chplan.Expr, error) {
+	return lowerFieldExprAt(e, s, false)
+}
+
+// lowerValueFieldExpr lowers e in a value position outside any spanset filter
+// — a by() key — where reference Tempo evaluates every operator span by span
+// (FieldExpression.execute): each NOT in e, however deep, is the negation of
+// its operand (notContextValue), never the spanset filter's folding.
+func lowerValueFieldExpr(e traceql.FieldExpression, s schema.Traces) (chplan.Expr, error) {
+	return lowerFieldExprAt(e, s, true)
+}
+
+// lowerValueBoolean lowers a comparison or logical operation in a value
+// position to its boolean, false wherever SQL would answer NULL. Reference
+// Tempo's BinaryOperation.execute answers StaticFalse, never nil, when an
+// operand is nil or of a type the operator rejects (an absent attribute
+// compared with `>`, arithmetic over one), so a by() key over such a span
+// groups it with the false spans and labels it false.
+func lowerValueBoolean(b *traceql.BinaryOperation, s schema.Traces) (chplan.Expr, error) {
+	cmp, err := lowerBinaryOperation(b, s, true)
+	if err != nil {
+		return nil, err
+	}
+	return &chplan.FuncCall{Fn: chplan.FnIfNull, Args: []chplan.Expr{cmp, &chplan.LitBool{V: false}}}, nil
+}
+
+// nullOperandModulo makes a value-position modulo NULL when an operand is
+// NULL, as every other arithmetic operator is in SQL. The emitter computes `%`
+// as Go's math.Mod and reads a NULL operand as NaN, but over an absent
+// attribute reference Tempo's BinaryOperation.execute answers false rather
+// than NaN, which the search envelope renders for a NULL number. Multiplying
+// by nullIf(<both operands present>, false) keeps the result exact when both
+// are present and turns it NULL otherwise. Any other expression is returned
+// unchanged.
+func nullOperandModulo(e chplan.Expr) chplan.Expr {
+	mod, ok := e.(*chplan.Binary)
+	if !ok || mod.Op != chplan.OpMod {
+		return e
+	}
+	present := &chplan.Binary{
+		Op:    chplan.OpAnd,
+		Left:  &chplan.FuncCall{Fn: chplan.FnIsNotNull, Args: []chplan.Expr{chplan.CloneExpr(mod.Left)}},
+		Right: &chplan.FuncCall{Fn: chplan.FnIsNotNull, Args: []chplan.Expr{chplan.CloneExpr(mod.Right)}},
+	}
+	return &chplan.Binary{
+		Op:    chplan.OpMul,
+		Left:  mod,
+		Right: &chplan.FuncCall{Fn: chplan.FnNullIf, Args: []chplan.Expr{present, &chplan.LitBool{V: false}}},
+	}
+}
+
+// isArithmeticTraceQLOp reports whether op computes a number rather than a boolean.
+func isArithmeticTraceQLOp(op traceql.Operator) bool {
+	switch op {
+	case traceql.OpAdd, traceql.OpSub, traceql.OpMult, traceql.OpDiv, traceql.OpMod, traceql.OpPower:
+		return true
+	}
+	return false
+}
+
+// lowerFieldExprAt is lowerFieldExpr, or lowerValueFieldExpr when value.
+func lowerFieldExprAt(e traceql.FieldExpression, s schema.Traces, value bool) (chplan.Expr, error) {
+	// This generic dispatch only ever sees a NOT node inside a spanset filter
+	// for value (non-boolean) positions, where TraceQL's grammar does not
+	// actually allow `!(...)` — lowerBooleanFieldExpr intercepts every legal
+	// NOT position (top-level, AND/OR operand) before falling through here.
+	// notContextOrOperand is the conservative choice for that path: it folds
+	// a stray NOT to constant-false rather than constant-true.
+	notCtx := notContextOrOperand
+	if value {
+		notCtx = notContextValue
+	}
 	switch v := e.(type) {
 	case *traceql.BinaryOperation:
-		return lowerBinaryOperation(v, s)
+		if value && !isArithmeticTraceQLOp(v.Op) {
+			return lowerValueBoolean(v, s)
+		}
+		expr, err := lowerBinaryOperation(v, s, value)
+		if err != nil || !value {
+			return expr, err
+		}
+		return nullOperandModulo(expr), nil
 	case *traceql.UnaryOperation:
-		// This generic dispatch only ever sees a NOT node for value
-		// (non-boolean) positions, where TraceQL's grammar does not
-		// actually allow `!(...)` — lowerBooleanFieldExpr intercepts
-		// every legal NOT position (top-level, AND/OR operand) before
-		// falling through here. notContextOrOperand is the conservative
-		// choice for this unreachable-in-practice path: it folds a
-		// stray NOT to constant-false rather than constant-true.
-		return lowerUnaryOperation(*v, s, notContextOrOperand)
+		return lowerUnaryOperation(*v, s, notCtx)
 	case traceql.UnaryOperation:
-		return lowerUnaryOperation(v, s, notContextOrOperand)
+		return lowerUnaryOperation(v, s, notCtx)
 	case *traceql.Attribute:
 		return lowerAttributeValue(*v, s)
 	case traceql.Attribute:
@@ -1049,7 +1129,7 @@ func lowerBooleanFieldExpr(e traceql.FieldExpression, s schema.Traces, ctx notCo
 	if b, ok := e.(*traceql.BinaryOperation); ok && b.Op == traceql.OpOr && ctx == notContextTop {
 		return lowerTopLevelOr(b, s)
 	}
-	return lowerFieldExpr(e, s)
+	return lowerFieldExprAt(e, s, ctx == notContextValue)
 }
 
 // notContext identifies where a `!(...)` unary-NOT node sits in the
@@ -1069,6 +1149,11 @@ const (
 	notContextAndOperand
 	// notContextOrOperand is a direct operand of a logical OR.
 	notContextOrOperand
+	// notContextValue is a value position outside any spanset filter: a
+	// by() key or another expression Tempo evaluates span by span
+	// (UnaryOperation.execute), where a NOT is always the negation of its
+	// operand.
+	notContextValue
 )
 
 // lowerUnaryOperation handles the unary FieldExpression forms.
@@ -1188,8 +1273,9 @@ func lowerUnaryMinus(u traceql.UnaryOperation, s schema.Traces) (chplan.Expr, er
 
 // lowerUnaryNot lowers the boolean negation `!( <bool-expr> )`.
 //
-// Reference Tempo's `/api/search` evaluates this shape four DIFFERENT
-// ways, depending on the operand and on ctx. Rules 1, 3 and 4 were pinned
+// Reference Tempo's `/api/search` evaluates this shape in a spanset filter
+// four DIFFERENT ways, depending on the operand and on ctx; in a value
+// position (rule 5) it always negates. Rules 1, 3 and 4 were pinned
 // by differential probing against the instance and fixture the
 // compatibility/tempo harness uses (issues #1711/#1712); rule 2 is pinned by
 // that harness's corpus cases static_bool_and_not_static,
@@ -1229,6 +1315,11 @@ func lowerUnaryMinus(u traceql.UnaryOperation, s schema.Traces) (chplan.Expr, er
 //     test/spec/traceql/unary_not_or_composition.txtar (an OR-operand
 //     case) for a fixture pin of this behaviour.
 //
+//  5. notContextValue — the NOT sits in a value position outside any
+//     spanset filter, such as a by() key: Tempo's GroupOperation runs
+//     UnaryOperation.execute span by span, which negates its operand, so
+//     rules 2-4 never apply and negateValue lowers the negation.
+//
 // Everything else — an AND/OR-operand NOT wrapping a compound (AND/OR)
 // sub-expression — is genuinely unresolved: differential probing showed
 // reference's behaviour there is data-dependent and does not reduce to a
@@ -1250,6 +1341,9 @@ func lowerUnaryNot(u traceql.UnaryOperation, s schema.Traces, ctx notContext) (c
 		// `!(!(parent))` must lower via `ParentSpanId != ""`, not a bare
 		// ColumnRef.
 		return lowerBooleanFieldExpr(inner, s, ctx)
+	}
+	if ctx == notContextValue {
+		return negateValue(u.Expression, s)
 	}
 	if !traceql.ReferencesSpan(u.Expression) {
 		return negate(u.Expression, s, ctx)
@@ -1275,6 +1369,28 @@ func negate(e traceql.FieldExpression, s schema.Traces, ctx notContext) (chplan.
 		return nil, err
 	}
 	return &chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{inner}}, nil
+}
+
+// negateValue lowers `!(e)` in a value position (notContextValue): the
+// negation of e, as Tempo's UnaryOperation.execute computes it span by span.
+// A bare attribute operand is read as a boolean: its stored text "true" is
+// true, any other text false, and an absent attribute, which Tempo refuses to
+// negate (#4575), false.
+func negateValue(e traceql.FieldExpression, s schema.Traces) (chplan.Expr, error) {
+	attr, bare := fieldExprAttribute(e)
+	if !bare || attr.Intrinsic != traceql.IntrinsicNone {
+		return negate(e, s, notContextValue)
+	}
+	cell, err := lowerAttributeValue(attr, s)
+	if err != nil {
+		return nil, err
+	}
+	present := &chplan.FuncCall{Fn: chplan.FnNullIf, Args: []chplan.Expr{cell, &chplan.LitString{V: ""}}}
+	truth := &chplan.Binary{Op: chplan.OpEq, Left: present, Right: &chplan.LitString{V: "true"}}
+	return &chplan.FuncCall{Fn: chplan.FnIfNull, Args: []chplan.Expr{
+		&chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{truth}},
+		&chplan.LitBool{V: false},
+	}}, nil
 }
 
 // lowerTopLevelOr lowers an OR that is the whole spanset filter predicate and
@@ -1650,7 +1766,10 @@ func lowerAttributeExpr(a traceql.Attribute, s schema.Traces) (chplan.Expr, erro
 	return lowerAttribute(a, s)
 }
 
-func lowerBinaryOperation(b *traceql.BinaryOperation, s schema.Traces) (chplan.Expr, error) {
+// lowerBinaryOperation lowers a binary FieldExpression. value marks a value
+// position outside any spanset filter (lowerValueFieldExpr), which every
+// operand inherits.
+func lowerBinaryOperation(b *traceql.BinaryOperation, s schema.Traces, value bool) (chplan.Expr, error) {
 	// `attr = a || attr = b` is folded by the Tempo parser into a single
 	// `attr IN [a, b]` BinaryOperation (OpIn / OpNotIn) — Grafana's Traces
 	// Drilldown emits this shape for multi-value filters. Intercept it
@@ -1725,7 +1844,7 @@ func lowerBinaryOperation(b *traceql.BinaryOperation, s schema.Traces) (chplan.E
 	// value positions (`parent = "<hex>"` must keep reading the raw
 	// column), so they keep going through the generic lowerFieldExpr.
 	lowerOperand := func(e traceql.FieldExpression, s schema.Traces) (chplan.Expr, error) {
-		return lowerFieldExpr(e, s)
+		return lowerFieldExprAt(e, s, value)
 	}
 	if op == chplan.OpAnd || op == chplan.OpOr {
 		// AND/OR operands are never the top of the spanset filter's
@@ -1734,7 +1853,10 @@ func lowerBinaryOperation(b *traceql.BinaryOperation, s schema.Traces) (chplan.E
 		// lowerUnaryNot's doc comment for what notContextAndOperand /
 		// notContextOrOperand each resolve to instead.
 		operandCtx := notContextOrOperand
-		if op == chplan.OpAnd {
+		switch {
+		case value:
+			operandCtx = notContextValue
+		case op == chplan.OpAnd:
 			operandCtx = notContextAndOperand
 		}
 		lowerOperand = func(e traceql.FieldExpression, s schema.Traces) (chplan.Expr, error) {

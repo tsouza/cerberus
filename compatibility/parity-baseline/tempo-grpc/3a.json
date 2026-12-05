@@ -2,5 +2,7 @@
   "schema_version": 1,
   "head": "tempo-grpc",
   "bucket": "3a",
-  "cases": []
+  "cases": [
+    "search | spansets_and_over_by_operand"
+  ]
 }

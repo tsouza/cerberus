@@ -123,11 +123,11 @@ func structuralTwoPhaseTarget(plan chplan.Node) (*chplan.StructuralJoin, bool) {
 }
 
 // isPureSelectProjection reports whether p is a row-preserving `| select(...)`
-// projection directly over a structural join. A `| select(...)` is the only
-// lowering that wraps a StructuralJoin in a Project, and a Project is
+// projection directly over a structural join. decorateSelected's `| select(...)`
+// decoration is the only lowering that wraps a StructuralJoin in a Project, and a Project is
 // row-preserving by construction — it maps one input row to one output row;
 // row-collapsing lives in Aggregate nodes, never in a projection — and
-// lowerSelect always emits TraceId/SpanId/Timestamp first, so phase A can still
+// decorateSelected always emits TraceId/SpanId/Timestamp first, so phase A can still
 // rank over the inner join. Requiring the input to be the bare StructuralJoin
 // (NOT a NestedSetAnnotate / Aggregate / Filter / set-op, which would change the
 // scan or drop rows) is what makes the unwrap safe. The projection expressions
@@ -199,6 +199,11 @@ type SearchRun struct {
 // (withSpanDrainBudget); a future upfront gate would need a byte-cost signal, not
 // row counts — see TestPhaseAStaysNarrow.
 func (h *Handler) SearchResult(ctx context.Context, query string, limit int) (SearchRun, error) {
+	run, err := h.searchResult(ctx, query, limit)
+	return run, tempoSearchError(err)
+}
+
+func (h *Handler) searchResult(ctx context.Context, query string, limit int) (SearchRun, error) {
 	plan, meta, err := h.lang.Parse(ctx, query)
 	if err != nil {
 		return SearchRun{}, err
