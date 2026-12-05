@@ -512,32 +512,32 @@ func caseHTTPDispatchesObservedFromQueryLog(ctx context.Context, t *testing.T, r
 	for _, readRows := range shardStatements {
 		routedRows += readRows
 	}
-	// The HTTP transport opens a connection by running its hello under the
-	// dispatch's own query_id and log_comment, so the log holds a second
-	// finished initiator row with the statement's identity that is not the
-	// statement: the row the reader must not take for it, and exactly the
-	// statement the reader excludes.
-	helloRows, err := rig.a.admin.Conn().Query(ctx,
-		"SELECT DISTINCT query FROM system.query_log WHERE type = 'QueryFinish' AND is_initial_query = 1 AND log_comment = ? AND query != ? AND query_id IN (?)",
-		single, shardQuery, slices.Collect(maps.Keys(singleStatement)))
+	// The HTTP transport opens a connection with a hello statement of its own.
+	// It must run without the dispatch's query_id and log_comment: a finished
+	// initiator row carrying either identity that is not the statement would
+	// share the statement's (hostname, query_id) or shape, and the reader,
+	// which selects by log_comment and keeps one row per (hostname, query_id),
+	// would take it for the statement.
+	strayRows, err := rig.a.admin.Conn().Query(ctx,
+		"SELECT DISTINCT query FROM system.query_log WHERE type = 'QueryFinish' AND is_initial_query = 1 AND (log_comment = ? OR query_id IN (?)) AND query != ?",
+		single, slices.Collect(maps.Keys(singleStatement)), shardQuery)
 	if err != nil {
-		t.Fatalf("connection hello rows: %v", err)
+		t.Fatalf("rows under the HTTP statement's identity: %v", err)
 	}
-	var hellos []string
-	for helloRows.Next() {
+	var strays []string
+	for strayRows.Next() {
 		var q string
-		if err := helloRows.Scan(&q); err != nil {
-			t.Fatalf("connection hello rows: scan: %v", err)
+		if err := strayRows.Scan(&q); err != nil {
+			t.Fatalf("rows under the HTTP statement's identity: scan: %v", err)
 		}
-		hellos = append(hellos, q)
+		strays = append(strays, q)
 	}
-	if err := helloRows.Err(); err != nil {
-		t.Fatalf("connection hello rows: %v", err)
+	if err := strayRows.Err(); err != nil {
+		t.Fatalf("rows under the HTTP statement's identity: %v", err)
 	}
-	_ = helloRows.Close()
-	if len(hellos) != 1 || hellos[0] != chclient.HTTPConnectionHelloQuery {
-		t.Fatalf("other statements logged under the HTTP statement's identity: %q, want exactly the connection hello %q",
-			hellos, chclient.HTTPConnectionHelloQuery)
+	_ = strayRows.Close()
+	if len(strays) != 0 {
+		t.Fatalf("other statements logged under the HTTP statement's query_id or log_comment: %q, want none", strays)
 	}
 
 	reconcile(ctx, t, rig.a.admin, tracker, false, repeatPolls)

@@ -34,14 +34,18 @@ func fakeRolledBackServer(t *testing.T, node chopt.Version) *httptest.Server {
 		if strings.Contains(query, "version()") {
 			hello := &proto.Block{}
 			for _, col := range []struct{ name, typ string }{
-				{"displayName()", "String"}, {"version()", "String"}, {"revision()", "UInt32"}, {"timezone()", "String"},
+				{"displayName()", "String"},
+				{"version()", "String"},
+				{"revision()", "UInt32"},
+				{"serverTimezone()", "String"},
+				{"toUInt8(getSetting('readonly'))", "UInt8"},
 			} {
 				if err := hello.AddColumn(col.name, column.Type(col.typ)); err != nil {
 					t.Errorf("hello column %s: %v", col.name, err)
 					return
 				}
 			}
-			if err := hello.Append("rolled-back", node.String(), uint32(clickhouse.ClientTCPProtocolVersion), "UTC"); err != nil {
+			if err := hello.Append("rolled-back", node.String(), uint32(clickhouse.ClientTCPProtocolVersion), "UTC", uint8(0)); err != nil {
 				t.Errorf("hello row: %v", err)
 				return
 			}
