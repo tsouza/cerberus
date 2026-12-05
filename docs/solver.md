@@ -1066,10 +1066,9 @@ lookback and a reader that fell behind.
 If the packet path claimed any of its shards, the request is not recorded.
 
 **Record selection.** One row per physical query: `type = 'QueryFinish'`,
-`is_initial_query = 1`, one row per `(hostname, query_id)`, never the HTTP
-transport's connection hello (`SELECT displayName(), version(), revision(),
-timezone()`), which the driver runs under the `query_id` and `log_comment` of
-the dispatch that opened the connection. A `Distributed`
+`is_initial_query = 1`, one row per `(hostname, query_id)`. The HTTP
+transport's connection hello runs without the `query_id` and `log_comment` of
+the dispatch that opened the connection, so it never matches. A `Distributed`
 read also logs a child row on every other server that ran a piece of it, with
 its own `query_id`, the propagated `log_comment` and only that piece's
 `read_rows`; the initiator's row already sums every child, so child rows are
