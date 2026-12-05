@@ -2468,8 +2468,8 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
 - **`mutation-cache.mjs`** — `mutation.yml`, the `mutate` legs and the
   `mutation` aggregator. Drives the content-keyed verdict cache of one leg
   (`lib/mutation-cache.mjs` holds the key, entry and provenance rules), by
-  mode: `key` (write the leg's `key`), `check` (validate a restored entry,
-  set `hit`), `store` (record provenance, keep a timing-stable verdict, set
+  mode: `key` (write the leg's `key`), `check` (validate a restored entry
+  and verify its producing run, set `hit`), `store` (record provenance, keep a timing-stable verdict, set
   `cacheable`), `mutant-pick` / `mutant-verify` / `mutant-seal` (the
   per-mutant cache: pick a verified entry of this pull request's scope,
   believe the restored directory only when it matches, record the producing

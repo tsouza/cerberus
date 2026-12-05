@@ -12,12 +12,14 @@
 //              argument the workflow hands `go install`), MUTANT_TIMEOUT_MIN,
 //              MUTANT_TIMEOUT_MAX.
 //
-//   check      After the cache restore. Validate ENTRY against KEY. A valid
+//   check      After the cache restore. Validate ENTRY against KEY and its
+//              producing run through verifyProducingRun. A valid, verified
 //              entry writes its report to REPORT, prints the key, the run that
 //              produced it and its survivors, writes a `cache` PROVENANCE
 //              record, and sets `hit=true`. Anything else deletes ENTRY, says
-//              why, and sets `hit=false`.
-//              Env: KEY, PHASE, THRESHOLD, ENTRY, REPORT, PROVENANCE.
+//              why, and sets `hit=false`, so the leg runs gremlins.
+//              Env: KEY, PHASE, THRESHOLD, ENTRY, REPORT, PROVENANCE,
+//              PR_NUMBER, GITHUB_TOKEN.
 //
 //   store      After a real gremlins run produced REPORT. Writes a `run`
 //              PROVENANCE record, and writes ENTRY and sets `cacheable=true`
@@ -63,7 +65,7 @@ import { release } from 'node:os';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { DEFAULT_API_BASE, GITHUB_PER_PAGE, NOT_FOUND_THROW, ghJSON } from './lib/gh-api.mjs';
+import { DEFAULT_API_BASE, GITHUB_PER_PAGE, NOT_FOUND_NULL, NOT_FOUND_THROW, ghJSON } from './lib/gh-api.mjs';
 import { assertSafeArg, capture, error, log, notice, setOutput } from './lib/gh.mjs';
 import {
   buildEntry,
@@ -484,7 +486,7 @@ function writeProvenance(record) {
   writeCreating(required('PROVENANCE'), `${JSON.stringify(record, null, 2)}\n`);
 }
 
-function modeCheck() {
+async function modeCheck() {
   const key = required('KEY');
   const phase = required('PHASE');
   const entryPath = required('ENTRY');
@@ -518,6 +520,20 @@ function modeCheck() {
     return;
   }
   const { entry } = verdict;
+  // The aggregator refuses a hit whose producing run fails verification, so
+  // the leg verifies first and runs gremlins instead of carrying that hit.
+  let runProblem;
+  try {
+    runProblem = await producingRunVerifier(process.cwd())(entry.sourceRunUrl);
+  } catch (cause) {
+    runProblem = `cannot verify it (${cause instanceof Error ? cause.message : String(cause)})`;
+  }
+  if (runProblem !== null) {
+    notice(`mutation leg cache MISS for ${phase}: the entry's producing run fails verification: ${runProblem}; discarding the entry and running gremlins`);
+    rmSync(entryPath, { force: true });
+    setOutput('hit', 'false');
+    return;
+  }
   writeFileSync(report, JSON.stringify(entry.report));
   const lived = survivors(entry.report);
   notice(
@@ -581,11 +597,40 @@ export function harnessBlobs(root, dir = scriptsDir) {
   return out;
 }
 
+// blobAt is the blob id of `path` at commit `ref` through the contents API,
+// or null where the commit has no such path. A response that names no blob
+// (a directory, a submodule) throws, so it can never pass for a match.
+async function blobAt(api, repo, path, ref) {
+  const content = await api(`/repos/${repo}/contents/${path}?ref=${ref}`, { notFound: NOT_FOUND_NULL });
+  if (content === null) return null;
+  if (typeof content?.sha !== 'string') throw new Error(`the contents API names no blob for ${path} at ${ref}`);
+  return content.sha;
+}
+
 // verifyProducingRun checks, through the API, that `sourceRunUrl` names a
 // completed run of PRODUCING_WORKFLOW in `repo`, for a pull_request event of
-// PR `prNumber`, whose head commit carried harness files byte-identical to
-// `harness` — so the entry was written by the harness now running, not by a
-// modified one pushed earlier. `api(path)` returns parsed JSON or throws.
+// PR `prNumber`, that ran the harness now running — so the entry was written
+// by a trusted harness, not by a modified one pushed earlier. `harness` maps
+// each harness path to its blob id in this checkout. `api(path, { notFound })`
+// returns parsed JSON or throws; `notFound: NOT_FOUND_NULL` asks for null on
+// a 404.
+//
+// A pull_request run checks out the merge of the PR's head into its base
+// branch, not the head itself. For each harness file, the producer ran:
+//
+//   - the branch's version, where the branch modified the file since its
+//     merge base with the base branch. It is trusted only when the head's
+//     copy is byte-identical to the one running now.
+//   - the base branch's copy, where it did not (git's three-way merge takes
+//     the base side of a file one side left alone). That copy reached the
+//     base branch only through its own review, so it is trusted even when
+//     the base branch has changed it since and the copy running now differs.
+//
+// "The branch modified it" is read from the API alone — the merge base the
+// compare endpoint reports for the base branch and the producer's head, and
+// the file's blob at that merge base and at the head — never from the entry,
+// which the change under test can write. Anything that cannot be read refuses
+// the run.
 export async function verifyProducingRun({ repo, prNumber, sourceRunUrl, harness, api }) {
   const m = String(sourceRunUrl).match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\/([0-9]+)(\/attempts\/[0-9]+)?$/);
   if (m === null) return 'source run URL is malformed';
@@ -602,11 +647,50 @@ export async function verifyProducingRun({ repo, prNumber, sourceRunUrl, harness
   const listed = (run.pull_requests ?? []).some((p) => p.number === prNumber);
   const sameHead = run.head_repository?.full_name === pr?.head?.repo?.full_name && run.head_branch === pr?.head?.ref;
   if (!listed && !sameHead) return `source run is not a run of pull request #${prNumber}`;
+  const head = run.head_sha;
+  let mergeBase;
   for (const [path, sha] of Object.entries(harness).sort()) {
-    const remote = await api(`/repos/${repo}/contents/${path}?ref=${run.head_sha}`);
-    if (remote?.sha !== sha) return `source run's ${path} differs from the harness running now`;
+    const atHead = await blobAt(api, repo, path, head);
+    if (atHead === sha) continue;
+    if (mergeBase === undefined) {
+      const baseRef = String(pr?.base?.ref ?? '');
+      if (baseRef === '') return `pull request #${prNumber} names no base branch`;
+      const encoded = baseRef.split('/').map(encodeURIComponent).join('/');
+      const cmp = await api(`/repos/${repo}/compare/${encoded}...${head}?per_page=1`);
+      mergeBase = String(cmp?.merge_base_commit?.sha ?? '');
+      if (!/^[0-9a-f]{40}$/.test(mergeBase)) return `cannot read the merge base of the source run's head with ${baseRef}`;
+    }
+    if ((await blobAt(api, repo, path, mergeBase)) !== atHead) {
+      return `source run's ${path} differs from the harness running now, and its branch modified it`;
+    }
   }
   return null;
+}
+
+// githubApi is the REST client every mode that reads the API uses:
+// `api(path, { notFound })` returns parsed JSON, and a 404 throws unless
+// `notFound` is NOT_FOUND_NULL.
+function githubApi() {
+  const token = required('GITHUB_TOKEN');
+  const base = process.env.GITHUB_API_URL || DEFAULT_API_BASE;
+  return (path, { notFound = NOT_FOUND_THROW } = {}) => ghJSON(`${base}${path}`, { token, what: 'mutation-cache', notFound });
+}
+
+// producingRunVerifier binds verifyProducingRun to this run's repository,
+// pull request and checkout: `(sourceRunUrl) => problem`. The environment and
+// the harness are read on the first call, so an event that never verifies an
+// entry (a push carries no PR_NUMBER) never needs them.
+function producingRunVerifier(root) {
+  let bound;
+  return (sourceRunUrl) => {
+    bound ??= {
+      repo: required('GITHUB_REPOSITORY'),
+      prNumber: Number(required('PR_NUMBER')),
+      api: githubApi(),
+      harness: harnessBlobs(root),
+    };
+    return verifyProducingRun({ ...bound, sourceRunUrl });
+  };
 }
 
 // aggregateProblems checks every selected phase's provenance. For a cache
@@ -683,21 +767,14 @@ async function modeAggregate() {
     const d = provenanceDir(dir, phase, count);
     return { provenance: readJsonIfPresent(join(d, PROVENANCE_FILE)), entry: readJsonIfPresent(join(d, ENTRY_FILE)) };
   };
-  const repo = required('GITHUB_REPOSITORY');
-  const token = required('GITHUB_TOKEN');
-  const base = process.env.GITHUB_API_URL || DEFAULT_API_BASE;
-  const api = (path) => ghJSON(`${base}${path}`, { token, what: 'mutation-cache', notFound: NOT_FOUND_THROW });
-  let harness;
+  const verifyRun = producingRunVerifier(root);
   const problems = await aggregateProblems(matrix, read, {
     cacheAllowed: cacheEnabled(),
     recompute: (row, record) => {
       const { key, nondeterminism } = computeLegKey({ root, row, runner: record.runner });
       return { key, cacheable: nondeterminism.length === 0, reason: nondeterminism.join('; ') };
     },
-    verifyRun: (entry) => {
-      harness ??= harnessBlobs(root);
-      return verifyProducingRun({ repo, prNumber: Number(required('PR_NUMBER')), sourceRunUrl: entry.sourceRunUrl, harness, api });
-    },
+    verifyRun: (entry) => verifyRun(entry.sourceRunUrl),
   });
   if (problems.length > 0) {
     for (const p of problems) error(`mutation provenance: ${p}`);
@@ -736,7 +813,8 @@ export const MUTANT_CACHE_KEY_STEM = 'mutation-mutants-';
 
 // MUTANT_CACHE_MAX_CANDIDATES bounds how many of the newest matching entries
 // mutant-pick verifies before it settles for a miss. Each completed candidate
-// costs one contents call per harness file.
+// costs one contents call per harness file, plus one compare call and one more
+// contents call per file that differs from the harness running now.
 export const MUTANT_CACHE_MAX_CANDIDATES = 10;
 
 export function mutantCacheKeyPrefix(phase, salt) {
@@ -793,9 +871,9 @@ export async function pickMutantCacheEntry({ repo, prNumber, prefix, runId, runA
 // be used. null means it may; a string says why it is discarded. The restore
 // must have matched exactly the key mutant-pick chose, and the directory's
 // provenance must name the run attempt mutant-pick verified through
-// verifyProducingRun — the check the aggregator applies to a leg cache hit:
-// a completed pull_request run of mutation.yml for this PR whose harness is
-// byte-identical to the one running now.
+// verifyProducingRun — the check the leg and the aggregator apply to a leg
+// cache hit: a completed pull_request run of mutation.yml for this PR that ran
+// a trusted harness.
 export function mutantVerifyProblem({ provenance, restoredKey, pickedKey, pickedSourceRunUrl }) {
   if (!pickedKey || !pickedSourceRunUrl) return 'no entry was verified before the restore';
   if (restoredKey !== pickedKey) return `the restore matched ${JSON.stringify(restoredKey)}, not the verified ${JSON.stringify(pickedKey)}`;
@@ -820,12 +898,8 @@ async function modeMutantPick() {
     return;
   }
   const repo = required('GITHUB_REPOSITORY');
-  const token = required('GITHUB_TOKEN');
   const prNumber = Number(required('PR_NUMBER'));
-  const base = process.env.GITHUB_API_URL || DEFAULT_API_BASE;
-  const api = (path) => ghJSON(`${base}${path}`, { token, what: 'mutation-cache', notFound: NOT_FOUND_THROW });
-  const root = process.cwd();
-  let harness;
+  const api = githubApi();
   let picked;
   try {
     picked = await pickMutantCacheEntry({
@@ -835,10 +909,7 @@ async function modeMutantPick() {
       runId,
       runAttempt,
       api,
-      verifyRun: (sourceRunUrl) => {
-        harness ??= harnessBlobs(root);
-        return verifyProducingRun({ repo, prNumber, sourceRunUrl, harness, api });
-      },
+      verifyRun: producingRunVerifier(process.cwd()),
     });
   } catch (cause) {
     notice(`per-mutant verdict cache: cannot choose an entry (${cause instanceof Error ? cause.message : String(cause)}); every mutant runs`);
