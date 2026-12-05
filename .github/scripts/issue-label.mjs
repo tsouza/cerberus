@@ -77,7 +77,7 @@ import process from 'node:process';
 import { readFileSync } from 'node:fs';
 
 import { error, notice, log } from './lib/gh.mjs';
-import { NOT_FOUND_THROW, ghJSON as ghRequest, ghPaginate } from './lib/gh-api.mjs';
+import { NOT_FOUND_THROW, ghJSON as ghRequest, ghPaginate, issueNumber } from './lib/gh-api.mjs';
 import { labelsForTitle } from './pr-type-label.mjs';
 
 // ---------------------------------------------------------------------------
@@ -645,7 +645,7 @@ async function listOpenIssues(api, repo, token) {
 }
 
 async function addLabels(api, repo, token, number, labels) {
-  await ghRequest(`${api}/repos/${repo}/issues/${number}/labels`, {
+  await ghRequest(`${api}/repos/${repo}/issues/${issueNumber(number, 'label target')}/labels`, {
     token,
     what: `label issue #${number}`,
     notFound: NOT_FOUND_THROW,

@@ -48,7 +48,10 @@ behind every "skip these images" filter: `k3d-image-import.mjs`'s
 is REQUIRED — `NOT_FOUND_NULL` for a lookup that may legitimately miss,
 `NOT_FOUND_THROW` for a resource that must exist — so every caller states
 what a 404 means to it instead of inheriting one of eleven pasted copies that
-disagreed), and `ghPaginate({ url, token, pick, maxPages })` (every item across
+disagreed), `issueNumber(value, what)` (an issue or pull request number for a REST path,
+as a positive integer, refusing anything else so a value read from a file
+cannot add path segments or a query), and `ghPaginate({ url, token, pick,
+maxPages })` (every item across
 every `per_page=100` page, stopping on the first short one; with `maxPages`, a
 walk that never shortens throws instead of returning a silent prefix).
 A GET/HEAD that fails in transport, or is answered 502, 503 or 504, is retried
