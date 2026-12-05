@@ -1,6 +1,7 @@
 package tempo
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1162,14 +1163,18 @@ const (
 	searchKeySelName = "__cerberus_sel_name"
 	// searchKeyGroupPrefix carries a by() group key of a `| select(...)`
 	// search whose spans by() still splits into spansets. The rest of the
-	// key is traceql's GroupValueKind byte, a colon, and the spanset
-	// attribute's name (`by(span.rpc.method)`); the value is the key's text,
-	// or groupValueNil when the key is NULL. observeSpan files each span
-	// under its combination of these values, and each combination becomes
-	// one spanset carrying them as its attributes.
+	// key is traceql's GroupKeyLabel (the by() stage's position, its
+	// GroupValueKind and the spanset attribute's name); the value is the
+	// key's text after groupValuePresent, or "" when the key is NULL.
+	// observeSpan files each span under its combination of these values, and
+	// each combination becomes one spanset carrying them as its attributes,
+	// in by() stage order.
 	searchKeyGroupPrefix = "__cerberus_grp_"
-	// groupValueNil is the text of a NULL group key: reference Tempo's
-	// encoding of its nil static (Static.EncodeToString).
+	// groupValuePresent leads the text of every non-NULL group key, so a
+	// NULL key ("") never shares its text with a value.
+	groupValuePresent = "="
+	// groupValueNil is reference Tempo's text for its nil static
+	// (Static.EncodeToString), the stringValue a nil group key renders as.
 	groupValueNil = "nil"
 )
 
@@ -1192,17 +1197,20 @@ const (
 //     `<group-keys>, <agg-funcs>`; SpanName / Timestamp / Duration
 //     don't exist in that scope. Synthesise MetricName="" and
 //     TimeUnix=now64(); read Value from the Aggregate's alias.
-//  4. Project — lowerSelect for `| select(...)` produces a user-shaped
-//     projection (TraceId, SpanId, Timestamp, <selected-attrs>) that
-//     doesn't expose SpanName / Duration / ResourceAttributes. Replace
+//  4. Project — decorateSelected for `| select(...)` produces a
+//     user-shaped projection over the span rows the query returns
+//     (TraceId, SpanId, Timestamp, <selected-attrs>, and the
+//     `__cerberus_group:` key of each by() stage still splitting them into
+//     spansets) that doesn't expose SpanName / Duration /
+//     ResourceAttributes. Replace
 //     the user Project with one rooted in the same input that emits the
 //     canonical Sample fields AND the selected values, each smuggled
 //     through a reserved `__cerberus_sel_*` Labels key that
 //     toTraceSummaries pivots into SpanSetSpan.Attributes — reference
 //     Tempo surfaces selected attributes there, and Grafana's Traces
 //     Drilldown structure tab hard-fails without nestedSetLeft /
-//     nestedSetRight. The spec fixtures that pin the lowerSelect shape
-//     go through chDB without wrap-projection so they're unaffected.
+//     nestedSetRight. The spec fixtures that pin the decorateSelected
+//     shape go through chDB without wrap-projection so they're unaffected.
 func wrapWithSampleProjection(plan chplan.Node, s schema.Traces, meta engine.Meta) chplan.Node {
 	switch {
 	case isStructuralJoin(plan):
@@ -1370,7 +1378,7 @@ func sampleProjectionsWithSelected(s schema.Traces, selectedKVs []chplan.Expr) [
 
 // selectedAttrKVPairs converts a user `| select(...)` Project's
 // aliased projections into reserved-key (LitString, value-expr) pairs
-// for the canonical Attributes map. The identity projections lowerSelect
+// for the canonical Attributes map. The identity projections decorateSelected
 // prepends (TraceId / SpanId / Timestamp) carry no alias and are
 // skipped; each aliased projection is classified by its lowered
 // expression shape:
@@ -1412,15 +1420,19 @@ func selectedAttrKVPairs(p *chplan.Project, s schema.Traces) []chplan.Expr {
 }
 
 // groupKeyText renders a by() group key as the String text the reserved
-// Labels map carries: the enum intrinsics lowercase, as reference Tempo
-// encodes them, and a NULL key as groupValueNil.
+// Labels map carries: groupValuePresent and the key's text — the enum
+// intrinsics lowercase, as reference Tempo encodes them — or "" for a NULL
+// key (concat of a NULL is NULL).
 func groupKeyText(key chplan.Expr, label string) chplan.Expr {
-	if traceql_lower.GroupValueKind(label[0]) == traceql_lower.GroupValueEnum {
+	if _, kind, _, ok := traceql_lower.ParseGroupKeyLabel(label); ok && kind == traceql_lower.GroupValueEnum {
 		key = &chplan.FuncCall{Fn: chplan.FnLower, Args: []chplan.Expr{key}}
 	}
 	return &chplan.FuncCall{Fn: chplan.FnIfNull, Args: []chplan.Expr{
-		&chplan.FuncCall{Fn: chplan.FnToString, Args: []chplan.Expr{key}},
-		&chplan.LitString{V: groupValueNil},
+		&chplan.FuncCall{Fn: chplan.FnConcat, Args: []chplan.Expr{
+			&chplan.LitString{V: groupValuePresent},
+			&chplan.FuncCall{Fn: chplan.FnToString, Args: []chplan.Expr{key}},
+		}},
+		&chplan.LitString{V: ""},
 	}}
 }
 
@@ -1593,7 +1605,7 @@ func isStructuralJoin(plan chplan.Node) bool {
 }
 
 // isProjectShape reports whether the plan root is a chplan.Project.
-// Today the only producer at HTTP layer is internal/traceql.lowerSelect
+// Today the only producer at HTTP layer is internal/traceql.decorateSelected
 // (the `| select(...)` pipeline element), which projects user-chosen
 // columns that don't match the canonical chclient.Sample shape; the
 // wrap drops the user Project and re-projects the underlying Scan to
@@ -2062,7 +2074,9 @@ func spansetAggregateSampleProjections() []chplan.Projection {
 //
 // SpanSets: rows that carry the reserved `__cerberus_spanID` slot
 // (populated by canonicalSampleProjections / rQualifiedSampleProjections)
-// are additionally collected into one SpanSet per trace — Tempo's wire
+// are additionally collected into spansets — one per trace, or one per
+// combination of by() group keys when by() stages still split the spans
+// (spansetGroup) — Tempo's wire
 // spec lists each matched span (spanID, name, startTimeUnixNano,
 // durationNanos) and Grafana's tableType='spans' transform (the Traces
 // Drilldown trace list) renders rows exclusively from
@@ -2314,30 +2328,42 @@ func (a *summaryAcc) observeSpan(s chclient.Sample, ns int64, refsNameIntrinsic 
 // carry. Keys sort alphabetically for deterministic output (reference
 // Tempo's order is Go-map iteration order, i.e. unspecified).
 func selectedSpanAttributes(labels map[string]string) []KeyValue {
-	var out []KeyValue
+	// Each entry keeps its Labels key, which orders two attributes of one
+	// name in different scopes, so their order is deterministic too.
+	type entry struct {
+		label string
+		kv    KeyValue
+	}
+	var entries []entry
 	for k, v := range labels {
 		switch {
 		case strings.HasPrefix(k, searchKeySelIntPrefix):
 			val := v
-			out = append(out, KeyValue{
-				Key:   strings.TrimPrefix(k, searchKeySelIntPrefix),
+			entries = append(entries, entry{label: k, kv: KeyValue{
+				Key:   traceql_lower.SelectedAttributeName(strings.TrimPrefix(k, searchKeySelIntPrefix)),
 				Value: AnyValue{IntValue: &val},
-			})
+			}})
 		case strings.HasPrefix(k, searchKeySelStrPrefix):
 			if v == "" {
 				continue
 			}
 			val := v
-			out = append(out, KeyValue{
-				Key:   strings.TrimPrefix(k, searchKeySelStrPrefix),
+			entries = append(entries, entry{label: k, kv: KeyValue{
+				Key:   traceql_lower.SelectedAttributeName(strings.TrimPrefix(k, searchKeySelStrPrefix)),
 				Value: AnyValue{StringValue: &val},
-			})
+			}})
 		}
 	}
-	if len(out) == 0 {
+	if len(entries) == 0 {
 		return nil
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	slices.SortFunc(entries, func(a, b entry) int {
+		return cmp.Or(cmp.Compare(a.kv.Key, b.kv.Key), cmp.Compare(a.label, b.label))
+	})
+	out := make([]KeyValue, len(entries))
+	for i, e := range entries {
+		out[i] = e.kv
+	}
 	return out
 }
 
@@ -2398,39 +2424,82 @@ func (a *summaryAcc) observeRoot(s chclient.Sample, ns int64) {
 }
 
 // spansetGroup returns the spanset a span row belongs to: a key that is the
-// text of its reserved by() group-key labels in label order ("" when there
-// are none), and those keys as the spanset's attributes.
+// text of its reserved by() group-key labels ("" when there are none), and
+// those keys as the spanset's attributes, in by() stage order — reference
+// Tempo's GroupOperation appends each stage's attribute after the ones it
+// copies forward, so a by() named twice adds two.
 func spansetGroup(labels map[string]string) (string, []KeyValue) {
-	var names []string
-	for k := range labels {
-		if strings.HasPrefix(k, searchKeyGroupPrefix) {
-			names = append(names, k)
+	type groupKey struct {
+		ordinal int
+		kind    traceql_lower.GroupValueKind
+		name    string
+		text    string
+	}
+	var keys []groupKey
+	for k, v := range labels {
+		label, ok := strings.CutPrefix(k, searchKeyGroupPrefix)
+		if !ok {
+			continue
+		}
+		if ordinal, kind, name, ok := traceql_lower.ParseGroupKeyLabel(label); ok {
+			keys = append(keys, groupKey{ordinal: ordinal, kind: kind, name: name, text: v})
 		}
 	}
-	if len(names) == 0 {
+	if len(keys) == 0 {
 		return "", nil
 	}
-	sort.Strings(names)
+	slices.SortFunc(keys, func(a, b groupKey) int { return cmp.Compare(a.ordinal, b.ordinal) })
 	var key strings.Builder
-	attributes := make([]KeyValue, 0, len(names))
-	for _, k := range names {
-		kind, name, _ := strings.Cut(strings.TrimPrefix(k, searchKeyGroupPrefix), ":")
-		v := labels[k]
-		key.WriteString(strconv.Quote(v))
-		attributes = append(attributes, KeyValue{Key: name, Value: groupValue(kind, v)})
+	attributes := make([]KeyValue, 0, len(keys))
+	for _, k := range keys {
+		key.WriteString(strconv.Quote(k.text))
+		attributes = append(attributes, KeyValue{Key: k.name, Value: groupValue(k.kind, k.text)})
 	}
 	return key.String(), attributes
 }
 
-// groupValue types a by() group key's text as reference Tempo's spanset
-// attribute value (Static.AsAnyValue): a comparison is a boolValue, and
-// every other key — and a NULL key of any kind — a stringValue.
-func groupValue(kind, text string) AnyValue {
-	if kind != "" && traceql_lower.GroupValueKind(kind[0]) == traceql_lower.GroupValueBool && text != groupValueNil {
-		b := text == "1" || text == "true"
-		return AnyValue{BoolValue: &b}
+// groupValue types a by() group key's text (groupKeyText) as reference
+// Tempo's spanset attribute value (Static.AsAnyValue), by the key's
+// GroupValueKind. A NULL key of a number kind is arithmetic over an absent
+// attribute, which Tempo evaluates to false; a NULL key of any other kind is
+// Tempo's nil, the stringValue groupValueNil. A value whose text does not
+// parse as its kind keeps its text, as a stringValue.
+func groupValue(kind traceql_lower.GroupValueKind, text string) AnyValue {
+	value, present := strings.CutPrefix(text, groupValuePresent)
+	if !present {
+		switch kind {
+		case traceql_lower.GroupValueBool, traceql_lower.GroupValueInt,
+			traceql_lower.GroupValueFloat, traceql_lower.GroupValueDuration:
+			f := false
+			return AnyValue{BoolValue: &f}
+		}
+		nilText := groupValueNil
+		return AnyValue{StringValue: &nilText}
 	}
-	return AnyValue{StringValue: &text}
+	switch kind {
+	case traceql_lower.GroupValueBool:
+		if b, err := strconv.ParseBool(value); err == nil {
+			return AnyValue{BoolValue: &b}
+		}
+	case traceql_lower.GroupValueInt:
+		if n, err := strconv.ParseInt(value, 10, 64); err == nil {
+			v := strconv.FormatInt(n, 10)
+			return AnyValue{IntValue: &v}
+		}
+		if f, err := strconv.ParseFloat(value, 64); err == nil {
+			return AnyValue{DoubleValue: &f}
+		}
+	case traceql_lower.GroupValueFloat:
+		if f, err := strconv.ParseFloat(value, 64); err == nil {
+			return AnyValue{DoubleValue: &f}
+		}
+	case traceql_lower.GroupValueDuration:
+		if f, err := strconv.ParseFloat(value, 64); err == nil {
+			d := time.Duration(int64(f)).String()
+			return AnyValue{StringValue: &d}
+		}
+	}
+	return AnyValue{StringValue: &value}
 }
 
 // buildSpanSets materialises the trace's spansets, ordered by their group

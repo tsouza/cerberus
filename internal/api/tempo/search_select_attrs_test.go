@@ -90,11 +90,11 @@ func TestSearch_SelectAttributes_Surfaced(t *testing.T) {
 		}
 	}
 	for _, needle := range []string{
-		"__cerberus_sel_int_nestedSetLeft",
-		"__cerberus_sel_int_nestedSetRight",
-		"__cerberus_sel_int_nestedSetParent",
-		"__cerberus_sel_str_status",
-		"__cerberus_sel_str_service.name",
+		"__cerberus_sel_int_4|nestedSetLeft",
+		"__cerberus_sel_int_5|nestedSetRight",
+		"__cerberus_sel_int_3|nestedSetParent",
+		"__cerberus_sel_str_0|status",
+		"__cerberus_sel_str_1|service.name",
 		"__cerberus_sel_name",
 	} {
 		if !boundArgs[needle] {

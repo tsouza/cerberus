@@ -183,7 +183,7 @@ func groupSpans(prev chplan.Node, g traceql.GroupOperation, s schema.Traces) (ch
 	// value, so a numeric-kind column in it is read through the attribute
 	// map as well (readAttributeOutputFrom). A key that compares or computes
 	// keeps the numeric column its comparison reads.
-	key, err := lowerFieldExpr(g.Expression, materializedCarriedBy(prev.RowType(), s))
+	key, err := lowerValueFieldExpr(g.Expression, materializedCarriedBy(prev.RowType(), s))
 	if err != nil {
 		return nil, nil, err
 	}

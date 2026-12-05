@@ -59,13 +59,13 @@ func typeName(n chplan.Node) string {
 	return "other"
 }
 
-// TestLowerSelect_MaterializedAttributeReads pins which select() reads go
+// TestDecorateSelected_MaterializedAttributeReads pins which select() reads go
 // through a materialized attribute column. The column stands in for the
 // map cell only where it is value-identical to the cell (String kind) and
 // the rows the selected attributes decorate carry it (the span table under a
 // Filter). A numeric-kind column, the structural-join envelope, and a set
 // operation's aligned arms read the attribute map instead.
-func TestLowerSelect_MaterializedAttributeReads(t *testing.T) {
+func TestDecorateSelected_MaterializedAttributeReads(t *testing.T) {
 	t.Parallel()
 
 	s := schema.DefaultOTelTraces()

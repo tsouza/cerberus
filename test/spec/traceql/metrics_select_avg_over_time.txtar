@@ -1,0 +1,21 @@
+# A metrics function after select() reads every span column: select() returns
+# its spansets unchanged (reference Tempo's SelectOperation.evaluate), so
+# `select(name) | avg_over_time(duration)` averages the durations
+# `{ } | avg_over_time(duration)` averages: (50ms + 100ms + 200ms) / 3.
+-- query.traceql --
+{ } | select(name) | avg_over_time(duration)
+-- seed --
+CREATE TABLE otel_traces (
+    Duration UInt64,
+    TraceId String,
+    SpanId String
+) ENGINE = Memory;
+INSERT INTO otel_traces (Duration, TraceId, SpanId) VALUES
+    (50000000, 'a0000000000000000000000000000001', '0000000000000001'),
+    (100000000, 'a0000000000000000000000000000001', '0000000000000002'),
+    (200000000, 'a0000000000000000000000000000001', '0000000000000003');
+-- expected_rows --
+[]
+-- parity_exempt --
+reason: no-comparable-oracle
+detail: `{ } | select(name) | avg_over_time(duration)` answers with a time series rather than with a span set, so runTempoParity has no set of matched spans to compare

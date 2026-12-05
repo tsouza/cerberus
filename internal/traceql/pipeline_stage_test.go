@@ -65,8 +65,10 @@ func TestSelectPassesItsSpansetsThrough(t *testing.T) {
 // TestSelectDecoratesTheReturnedSpans pins where a search's selected
 // attributes are read: once, over the span rows the query returns (the rows
 // of the same query without the select()), along with the key of every by()
-// stage still splitting them into spansets, aliased with reference Tempo's
-// name for the spanset attribute (`by(name)`) and the kind of its value.
+// stage still splitting them into spansets, aliased with the stage's position,
+// the kind of its value and reference Tempo's name for the spanset attribute
+// (`by(name)`). Each selected attribute is aliased with its position and its
+// name, so one name in two scopes is two columns.
 func TestSelectDecoratesTheReturnedSpans(t *testing.T) {
 	t.Parallel()
 	s := schema.DefaultOTelTraces()
@@ -75,17 +77,21 @@ func TestSelectDecoratesTheReturnedSpans(t *testing.T) {
 		query, rows string
 		aliases     []string
 	}{
-		{`{ } | select(span.rpc.method)`, `{ }`, append(identity, "rpc.method")},
-		{`{ } | select(name) | select(name, kind)`, `{ }`, append(identity, "name", "kind")},
+		{`{ } | select(span.rpc.method)`, `{ }`, append(identity, "0|rpc.method")},
+		{`{ } | select(name) | select(name, kind)`, `{ }`, append(identity, "0|name", "1|kind")},
+		{
+			`{ } | select(span.rpc.method) | select(resource.rpc.method)`, `{ }`,
+			append(identity, "0|rpc.method", "1|rpc.method"),
+		},
 		{
 			`({ kind = server } | select(span.rpc.method)) || ({ kind = client })`,
 			`({ kind = server }) || ({ kind = client })`,
-			append(identity, "rpc.method"),
+			append(identity, "0|rpc.method"),
 		},
 		{
 			`({ kind = server } | select(span.rpc.method)) || ({ kind = client } | select(name))`,
 			`({ kind = server }) || ({ kind = client })`,
-			append(identity, "rpc.method", "name"),
+			append(identity, "0|rpc.method", "1|name"),
 		},
 	}
 	for _, tc := range cases {
@@ -101,8 +107,8 @@ func TestSelectDecoratesTheReturnedSpans(t *testing.T) {
 	// by() keys ride along, each the key its by() stage groups on.
 	const grouped = `{ } | by(name) | by(span.x > 1) | by(kind) | select(span.rpc.method)`
 	project := lowerProject(t, grouped, s)
-	want := append(identity, "rpc.method",
-		"__cerberus_group:s:by(name)", "__cerberus_group:b:by(span.x > 1)", "__cerberus_group:e:by(kind)")
+	want := append(identity, "0|rpc.method",
+		"__cerberus_group:0:s:by(name)", "__cerberus_group:1:b:by(span.x > 1)", "__cerberus_group:2:e:by(kind)")
 	if got := projectionAliases(project); !slices.Equal(got, want) {
 		t.Fatalf("%q projects %q, want %q", grouped, got, want)
 	}
@@ -114,6 +120,13 @@ func TestSelectDecoratesTheReturnedSpans(t *testing.T) {
 		if got := project.Projections[4+i].Expr; !got.Equal(agg.GroupBy[1]) {
 			t.Errorf("%q: the %s projection is not the key %s groups on", grouped, stage, stage)
 		}
+	}
+
+	// A by() named twice is two keys, as Tempo adds its attribute twice.
+	const repeated = `{ } | by(name) | by(name) | select(name)`
+	want = append(identity, "0|name", "__cerberus_group:0:s:by(name)", "__cerberus_group:1:s:by(name)")
+	if got := projectionAliases(lowerProject(t, repeated, s)); !slices.Equal(got, want) {
+		t.Errorf("%q projects %q, want %q", repeated, got, want)
 	}
 }
 

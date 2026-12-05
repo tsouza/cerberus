@@ -1,0 +1,27 @@
+# A search stage after select() reads every span column: select() returns its
+# spansets unchanged (reference Tempo's SelectOperation.evaluate), so
+# `select(name) | count() > 1` counts the spans `{ } | count() > 1` counts.
+# t1 holds three spans and t2 two, so both answer; t3 holds one.
+-- query.traceql --
+{ } | select(name) | count() > 1
+-- seed --
+CREATE TABLE otel_traces (
+    TraceId String,
+    SpanId String,
+    SpanName String,
+    Timestamp DateTime64(9),
+    ResourceAttributes Map(String, String),
+    Duration UInt64
+) ENGINE = Memory;
+INSERT INTO otel_traces VALUES
+    ('t1', 's1', 'GET /a', toDateTime64('2024-01-01 00:00:00', 9), map('service.name', 'frontend'), 10000000),
+    ('t1', 's2', 'GET /a', toDateTime64('2024-01-01 00:00:01', 9), map('service.name', 'frontend'), 20000000),
+    ('t1', 's3', 'db.query', toDateTime64('2024-01-01 00:00:02', 9), map('service.name', 'backend'), 30000000),
+    ('t2', 's4', 'GET /b', toDateTime64('2024-01-01 00:00:03', 9), map('service.name', 'checkout'), 10000000),
+    ('t2', 's5', 'cache.get', toDateTime64('2024-01-01 00:00:04', 9), map('service.name', 'cache'), 20000000),
+    ('t3', 's6', 'POST /c', toDateTime64('2024-01-01 00:00:05', 9), map('service.name', 'orders'), 10000000);
+-- expected_rows --
+[]
+-- parity_exempt --
+reason: no-comparable-oracle
+detail: `{ } | select(name) | count() > 1` reduces the spanset to one per-trace row carrying __cerberus_traceID and no __cerberus_spanID, so the answer is an aggregate rather than the span set runTempoParity compares

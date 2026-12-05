@@ -47,8 +47,10 @@ type SpanSet struct {
 	// list. proto3 JSON omits zero values, hence omitempty.
 	Matched int `json:"matched,omitempty"`
 	// Attributes are the spanset's own attributes: one per by() stage that
-	// split the trace's spans into this spanset, named and typed as
-	// reference Tempo's GroupOperation names and types them.
+	// split the trace's spans into this spanset, in stage order, named and
+	// typed as reference Tempo's GroupOperation names and types them. Tempo
+	// also adds one per spanset aggregate stage, which cerberus does not yet
+	// emit (#4573).
 	Attributes []KeyValue `json:"attributes,omitempty"`
 }
 

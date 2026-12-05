@@ -5,6 +5,8 @@ package traceql
 
 import (
 	"slices"
+	"strconv"
+	"strings"
 
 	traceql "github.com/tsouza/cerberus/internal/traceql/ast"
 
@@ -13,35 +15,77 @@ import (
 )
 
 // SelectedGroupKeyAliasPrefix starts the alias decorateSelected gives each
-// by() group key of span rows it decorates. The rest of the alias is the
-// key's GroupValueKind, a colon, and reference Tempo's name for the spanset
-// attribute the by() stage adds (`by(span.rpc.method)`):
-// `__cerberus_group:s:by(span.rpc.method)`. The /api/search envelope splits
+// by() group key of span rows it decorates. The rest of the alias is a group
+// key label (GroupKeyLabel): the by() stage's position among the pipeline's
+// by() stages, its GroupValueKind, and reference Tempo's name for the spanset
+// attribute it adds (`by(span.rpc.method)`), colon-separated:
+// `__cerberus_group:0:s:by(span.rpc.method)`. The /api/search envelope splits
 // each trace's spans into one spanset per distinct combination of these
-// values, and gives each spanset the attributes.
+// values, and gives each spanset the attributes in by() stage order.
 const SelectedGroupKeyAliasPrefix = "__cerberus_group:"
 
+// GroupKeyLabel is the label of the ordinal-th by() stage's group key, whose
+// spanset attribute is name, typed by kind.
+func GroupKeyLabel(ordinal int, kind GroupValueKind, name string) string {
+	return strconv.Itoa(ordinal) + ":" + string(kind) + ":" + name
+}
+
+// ParseGroupKeyLabel splits a GroupKeyLabel into its parts; ok is false when
+// label is not one.
+func ParseGroupKeyLabel(label string) (ordinal int, kind GroupValueKind, name string, ok bool) {
+	pos, rest, found := strings.Cut(label, ":")
+	if !found {
+		return 0, 0, "", false
+	}
+	ordinal, err := strconv.Atoi(pos)
+	if err != nil || len(rest) < len("k:") || rest[1] != ':' {
+		return 0, 0, "", false
+	}
+	return ordinal, GroupValueKind(rest[0]), rest[2:], true
+}
+
+// SelectedAttributeAlias is the alias decorateSelected gives the ordinal-th
+// selected attribute, whose response key is name (reference Tempo keys a
+// span's attributes by Attribute.Name). The ordinal keeps two attributes of
+// one name in different scopes (`span.service.name`, `resource.service.name`)
+// two columns.
+func SelectedAttributeAlias(ordinal int, name string) string {
+	return strconv.Itoa(ordinal) + "|" + name
+}
+
+// SelectedAttributeName returns the response key of a SelectedAttributeAlias.
+func SelectedAttributeName(alias string) string {
+	if _, name, ok := strings.Cut(alias, "|"); ok {
+		return name
+	}
+	return alias
+}
+
 // GroupValueKind says how the /api/search envelope types the value of a by()
-// key on the spanset attribute reference Tempo adds for it
-// (Static.AsAnyValue).
+// key on the spanset attribute reference Tempo adds for it: by the static
+// type the key evaluates to (Static.AsAnyValue).
 type GroupValueKind byte
 
 const (
-	// GroupValueString is a string key: an attribute (OTel-CH stores every
-	// attribute as a string) or a string intrinsic. The key's text is the
-	// value; a key that is absent on the span reads Tempo's nil, "nil".
+	// GroupValueString is a string key, the stringValue of its text. A bare
+	// attribute is one: OTel-CH stores every attribute value as a string. A
+	// bare attribute absent from a span reads "" rather than Tempo's nil
+	// (#4572).
 	GroupValueString GroupValueKind = 's'
-	// GroupValueBool is a comparison, a logical operation or a boolean
-	// literal: a boolValue.
+	// GroupValueBool is a comparison, a logical operation or another
+	// boolean: a boolValue.
 	GroupValueBool GroupValueKind = 'b'
+	// GroupValueInt is an integer (span:childCount, the nested-set
+	// intrinsics, integer arithmetic): an intValue.
+	GroupValueInt GroupValueKind = 'i'
+	// GroupValueFloat is a float: a doubleValue.
+	GroupValueFloat GroupValueKind = 'f'
+	// GroupValueDuration is a duration in nanoseconds, the stringValue of
+	// its Go duration text ("1.5ms"), as Tempo encodes a duration.
+	GroupValueDuration GroupValueKind = 'd'
 	// GroupValueEnum is the kind or status intrinsic: the lowercase word
 	// Tempo encodes it as ("server", "error").
 	GroupValueEnum GroupValueKind = 'e'
-	// GroupValueText is any other key — arithmetic, a duration or another
-	// numeric intrinsic — rendered as its ClickHouse text in a stringValue.
-	// Reference Tempo types those as an int, a double or a duration string
-	// (#ISSUE_TEXT_KIND).
-	GroupValueText GroupValueKind = 't'
 )
 
 // groupLabel is reference Tempo's spanset attribute for one by() stage: its
@@ -52,37 +96,22 @@ type groupLabel struct {
 	kind GroupValueKind
 }
 
-// groupValueKind classifies a by() key's FieldExpression by the static type
-// reference Tempo evaluates it to.
+// groupValueKind classifies a by() key by the static type reference Tempo
+// evaluates it to.
 func groupValueKind(e traceql.FieldExpression) GroupValueKind {
-	switch v := e.(type) {
-	case *traceql.BinaryOperation:
-		if v.Op.IsBoolean() {
-			return GroupValueBool
-		}
-	case traceql.UnaryOperation:
-		if v.Op.IsBoolean() {
-			return GroupValueBool
-		}
-	case *traceql.UnaryOperation:
-		if v.Op.IsBoolean() {
-			return GroupValueBool
-		}
-	}
-	a, ok := fieldExprAttribute(e)
-	if !ok {
-		return GroupValueText
-	}
-	switch a.Intrinsic {
-	case traceql.IntrinsicNone:
-		return GroupValueString
-	case traceql.IntrinsicName, traceql.IntrinsicStatusMessage, traceql.IntrinsicTraceRootSpan,
-		traceql.IntrinsicTraceRootService, traceql.IntrinsicInstrumentationName, traceql.IntrinsicInstrumentationVersion:
-		return GroupValueString
-	case traceql.IntrinsicKind, traceql.IntrinsicStatus:
+	switch traceql.ImpliedType(e) {
+	case traceql.TypeBoolean:
+		return GroupValueBool
+	case traceql.TypeInt:
+		return GroupValueInt
+	case traceql.TypeFloat:
+		return GroupValueFloat
+	case traceql.TypeDuration:
+		return GroupValueDuration
+	case traceql.TypeKind, traceql.TypeStatus:
 		return GroupValueEnum
 	}
-	return GroupValueText
+	return GroupValueString
 }
 
 // asSelectOperation unwraps a pipeline element into a SelectOperation when it
@@ -134,7 +163,7 @@ func decorateSelected(stage pipelineStage, s schema.Traces) (chplan.Node, error)
 		{Expr: &chplan.ColumnRef{Name: s.SpanIDColumn}},
 		{Expr: &chplan.ColumnRef{Name: s.TimestampColumn}},
 	}
-	for _, a := range stage.selected {
+	for i, a := range stage.selected {
 		var expr chplan.Expr
 		if col, ok := nestedSetColumn(a.Intrinsic); ok {
 			expr = &chplan.ColumnRef{Name: col}
@@ -145,14 +174,14 @@ func decorateSelected(stage pipelineStage, s schema.Traces) (chplan.Node, error)
 				return nil, err
 			}
 		}
-		projections = append(projections, chplan.Projection{Expr: expr, Alias: a.Name})
+		projections = append(projections, chplan.Projection{Expr: expr, Alias: SelectedAttributeAlias(i, a.Name)})
 	}
 	readSelectedAttributesFrom(projections, input.RowType())
 	for i, key := range stage.groupKeys {
 		label := stage.groupLabels[i]
 		projections = append(projections, chplan.Projection{
 			Expr:  chplan.CloneExpr(key),
-			Alias: SelectedGroupKeyAliasPrefix + string(label.kind) + ":" + label.name,
+			Alias: SelectedGroupKeyAliasPrefix + GroupKeyLabel(i, label.kind, label.name),
 		})
 	}
 	return &chplan.Project{Input: input, Projections: projections}, nil

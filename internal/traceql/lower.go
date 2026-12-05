@@ -459,10 +459,10 @@ func isThresholdBinaryOp(op chplan.BinaryOp) bool {
 	return false
 }
 
-// lowerFollowingElement layers an Aggregate, ScalarFilter or SelectOperation
-// onto the spans of the previous stage. lowerFollowingStage lowers
-// GroupOperation and CoalesceOperation itself, since each changes how the
-// spans split into spansets.
+// lowerFollowingElement layers an Aggregate or ScalarFilter onto the spans of
+// the previous stage. lowerFollowingStage lowers GroupOperation,
+// CoalesceOperation and SelectOperation itself, since each changes how the
+// spans split into spansets or which attributes decorate them.
 func lowerFollowingElement(prev chplan.Node, elem traceql.PipelineElement, s schema.Traces) (chplan.Node, error) {
 	switch v := elem.(type) {
 	case traceql.Aggregate:
@@ -557,9 +557,9 @@ func lowerScalarExpr(prev chplan.Node, e traceql.ScalarExpression, s schema.Trac
 
 // lowerPipelineElement dispatches the first TraceQL pipeline element to
 // its corresponding lowering routine: SpansetFilter or SpansetOperation.
-// Select, group and scalar filters are dispatched by lowerFollowingElement:
-// a pipeline that opens with one of them has had a `{ }` placed before it by
-// withImplicitSpansetFilter.
+// Select, group, coalesce and scalar filters are dispatched by
+// lowerFollowingStage: a pipeline that opens with one of them has had a `{ }`
+// placed before it by withImplicitSpansetFilter.
 func lowerPipelineElement(elem traceql.PipelineElement, s schema.Traces) (spansetOperand, error) {
 	switch v := elem.(type) {
 	case *traceql.SpansetFilter:
@@ -992,20 +992,62 @@ func predicateUsesNestedSetColumns(expr chplan.Expr) bool {
 // aggregate argument and a compare() selection through
 // withTraceScopedValues.
 func lowerFieldExpr(e traceql.FieldExpression, s schema.Traces) (chplan.Expr, error) {
+	return lowerFieldExprAt(e, s, false)
+}
+
+// lowerValueFieldExpr lowers e in a value position outside any spanset filter
+// — a by() key — where reference Tempo evaluates every operator span by span
+// (FieldExpression.execute): each NOT in e, however deep, is the negation of
+// its operand (notContextValue), never the spanset filter's folding.
+func lowerValueFieldExpr(e traceql.FieldExpression, s schema.Traces) (chplan.Expr, error) {
+	return lowerFieldExprAt(e, s, true)
+}
+
+// lowerValueBoolean lowers a comparison or logical operation in a value
+// position to its boolean, false wherever SQL would answer NULL. Reference
+// Tempo's BinaryOperation.execute answers StaticFalse, never nil, when an
+// operand is nil or of a type the operator rejects (an absent attribute
+// compared with `>`, arithmetic over one), so a by() key over such a span
+// groups it with the false spans and labels it false.
+func lowerValueBoolean(b *traceql.BinaryOperation, s schema.Traces) (chplan.Expr, error) {
+	cmp, err := lowerBinaryOperation(b, s, true)
+	if err != nil {
+		return nil, err
+	}
+	return &chplan.FuncCall{Fn: chplan.FnIfNull, Args: []chplan.Expr{cmp, &chplan.LitBool{V: false}}}, nil
+}
+
+// isArithmeticTraceQLOp reports whether op computes a number rather than a boolean.
+func isArithmeticTraceQLOp(op traceql.Operator) bool {
+	switch op {
+	case traceql.OpAdd, traceql.OpSub, traceql.OpMult, traceql.OpDiv, traceql.OpMod, traceql.OpPower:
+		return true
+	}
+	return false
+}
+
+// lowerFieldExprAt is lowerFieldExpr, or lowerValueFieldExpr when value.
+func lowerFieldExprAt(e traceql.FieldExpression, s schema.Traces, value bool) (chplan.Expr, error) {
+	// This generic dispatch only ever sees a NOT node inside a spanset filter
+	// for value (non-boolean) positions, where TraceQL's grammar does not
+	// actually allow `!(...)` — lowerBooleanFieldExpr intercepts every legal
+	// NOT position (top-level, AND/OR operand) before falling through here.
+	// notContextOrOperand is the conservative choice for that path: it folds
+	// a stray NOT to constant-false rather than constant-true.
+	notCtx := notContextOrOperand
+	if value {
+		notCtx = notContextValue
+	}
 	switch v := e.(type) {
 	case *traceql.BinaryOperation:
-		return lowerBinaryOperation(v, s)
+		if value && !isArithmeticTraceQLOp(v.Op) {
+			return lowerValueBoolean(v, s)
+		}
+		return lowerBinaryOperation(v, s, value)
 	case *traceql.UnaryOperation:
-		// This generic dispatch only ever sees a NOT node for value
-		// (non-boolean) positions, where TraceQL's grammar does not
-		// actually allow `!(...)` — lowerBooleanFieldExpr intercepts
-		// every legal NOT position (top-level, AND/OR operand) before
-		// falling through here. notContextOrOperand is the conservative
-		// choice for this unreachable-in-practice path: it folds a
-		// stray NOT to constant-false rather than constant-true.
-		return lowerUnaryOperation(*v, s, notContextOrOperand)
+		return lowerUnaryOperation(*v, s, notCtx)
 	case traceql.UnaryOperation:
-		return lowerUnaryOperation(v, s, notContextOrOperand)
+		return lowerUnaryOperation(v, s, notCtx)
 	case *traceql.Attribute:
 		return lowerAttributeValue(*v, s)
 	case traceql.Attribute:
@@ -1058,7 +1100,7 @@ func lowerBooleanFieldExpr(e traceql.FieldExpression, s schema.Traces, ctx notCo
 	if b, ok := e.(*traceql.BinaryOperation); ok && b.Op == traceql.OpOr && ctx == notContextTop {
 		return lowerTopLevelOr(b, s)
 	}
-	return lowerFieldExpr(e, s)
+	return lowerFieldExprAt(e, s, ctx == notContextValue)
 }
 
 // notContext identifies where a `!(...)` unary-NOT node sits in the
@@ -1078,6 +1120,11 @@ const (
 	notContextAndOperand
 	// notContextOrOperand is a direct operand of a logical OR.
 	notContextOrOperand
+	// notContextValue is a value position outside any spanset filter: a
+	// by() key or another expression Tempo evaluates span by span
+	// (UnaryOperation.execute), where a NOT is always the negation of its
+	// operand.
+	notContextValue
 )
 
 // lowerUnaryOperation handles the unary FieldExpression forms.
@@ -1260,7 +1307,7 @@ func lowerUnaryNot(u traceql.UnaryOperation, s schema.Traces, ctx notContext) (c
 		// ColumnRef.
 		return lowerBooleanFieldExpr(inner, s, ctx)
 	}
-	if !traceql.ReferencesSpan(u.Expression) {
+	if ctx == notContextValue || !traceql.ReferencesSpan(u.Expression) {
 		return negate(u.Expression, s, ctx)
 	}
 	if ctx == notContextTop {
@@ -1659,7 +1706,10 @@ func lowerAttributeExpr(a traceql.Attribute, s schema.Traces) (chplan.Expr, erro
 	return lowerAttribute(a, s)
 }
 
-func lowerBinaryOperation(b *traceql.BinaryOperation, s schema.Traces) (chplan.Expr, error) {
+// lowerBinaryOperation lowers a binary FieldExpression. value marks a value
+// position outside any spanset filter (lowerValueFieldExpr), which every
+// operand inherits.
+func lowerBinaryOperation(b *traceql.BinaryOperation, s schema.Traces, value bool) (chplan.Expr, error) {
 	// `attr = a || attr = b` is folded by the Tempo parser into a single
 	// `attr IN [a, b]` BinaryOperation (OpIn / OpNotIn) — Grafana's Traces
 	// Drilldown emits this shape for multi-value filters. Intercept it
@@ -1734,7 +1784,7 @@ func lowerBinaryOperation(b *traceql.BinaryOperation, s schema.Traces) (chplan.E
 	// value positions (`parent = "<hex>"` must keep reading the raw
 	// column), so they keep going through the generic lowerFieldExpr.
 	lowerOperand := func(e traceql.FieldExpression, s schema.Traces) (chplan.Expr, error) {
-		return lowerFieldExpr(e, s)
+		return lowerFieldExprAt(e, s, value)
 	}
 	if op == chplan.OpAnd || op == chplan.OpOr {
 		// AND/OR operands are never the top of the spanset filter's
@@ -1743,7 +1793,10 @@ func lowerBinaryOperation(b *traceql.BinaryOperation, s schema.Traces) (chplan.E
 		// lowerUnaryNot's doc comment for what notContextAndOperand /
 		// notContextOrOperand each resolve to instead.
 		operandCtx := notContextOrOperand
-		if op == chplan.OpAnd {
+		switch {
+		case value:
+			operandCtx = notContextValue
+		case op == chplan.OpAnd:
 			operandCtx = notContextAndOperand
 		}
 		lowerOperand = func(e traceql.FieldExpression, s schema.Traces) (chplan.Expr, error) {

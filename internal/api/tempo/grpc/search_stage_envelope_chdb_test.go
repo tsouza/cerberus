@@ -29,8 +29,9 @@ import (
 	"github.com/tsouza/cerberus/internal/traceql"
 )
 
-// stageEnvelopeSeed is one trace: a Server root `…001` (rpc.method=Root) with
-// two Client children, `…002` (ChildA) and `…003` (ChildB).
+// stageEnvelopeSeed is one trace: a Server root `…001` (rpc.method=Root,
+// num=5) with two Client children, `…002` (ChildA, no num) and `…003`
+// (ChildB, num=7). The reference ingests num as an int attribute.
 const stageEnvelopeSeed = `CREATE TABLE otel_traces (
     Timestamp DateTime64(9),
     TraceId String,
@@ -48,9 +49,9 @@ const stageEnvelopeSeed = `CREATE TABLE otel_traces (
     ScopeVersion String
 ) ENGINE = MergeTree ORDER BY (Timestamp, TraceId);
 INSERT INTO otel_traces VALUES
-    (toDateTime64('2026-05-13 12:00:00', 9), 'c0000000000000000000000000000001', '3000000000000001', '', 'root', 'Server', 'gateway', map('service.name', 'gateway'), map('rpc.method', 'Root'), 3000, 'Unset', '', '', ''),
+    (toDateTime64('2026-05-13 12:00:00', 9), 'c0000000000000000000000000000001', '3000000000000001', '', 'root', 'Server', 'gateway', map('service.name', 'gateway'), map('rpc.method', 'Root', 'num', '5'), 3000, 'Unset', '', '', ''),
     (toDateTime64('2026-05-13 12:00:01', 9), 'c0000000000000000000000000000001', '3000000000000002', '3000000000000001', 'child-a', 'Client', 'gateway', map('service.name', 'gateway'), map('rpc.method', 'ChildA'), 1000, 'Unset', '', '', ''),
-    (toDateTime64('2026-05-13 12:00:02', 9), 'c0000000000000000000000000000001', '3000000000000003', '3000000000000001', 'child-b', 'Client', 'gateway', map('service.name', 'gateway'), map('rpc.method', 'ChildB'), 1000, 'Unset', '', '', '');`
+    (toDateTime64('2026-05-13 12:00:02', 9), 'c0000000000000000000000000000001', '3000000000000003', '3000000000000001', 'child-b', 'Client', 'gateway', map('service.name', 'gateway'), map('rpc.method', 'ChildB', 'num', '7'), 1000, 'Unset', '', '', '');`
 
 // grpcRenderSearch drives query over the streaming Search RPC and renders
 // the answer as the tempo package's renderSearch renders the HTTP one: one
@@ -86,7 +87,7 @@ func grpcRenderSearch(ctx context.Context, t *testing.T, client tempopb.Streamin
 		for _, tr := range f.Traces {
 			var sets []string
 			for _, ss := range tr.SpanSets {
-				parts := []string{"[" + renderProtoKeyValues(ss.Attributes) + "]"}
+				parts := []string{"[" + strings.Join(protoKeyValueTexts(ss.Attributes), ",") + "]"}
 				for _, sp := range ss.Spans {
 					id := sp.SpanID[max(0, len(sp.SpanID)-3):]
 					if sp.Name != "" {
@@ -104,8 +105,16 @@ func grpcRenderSearch(ctx context.Context, t *testing.T, client tempopb.Streamin
 }
 
 // renderProtoKeyValues renders OTLP attributes as `key=<type>:<value>`,
-// sorted.
+// sorted (reference Tempo's span attribute order is its map's, unspecified).
 func renderProtoKeyValues(kvs []*commonv1.KeyValue) string {
+	out := protoKeyValueTexts(kvs)
+	slices.Sort(out)
+	return strings.Join(out, ",")
+}
+
+// protoKeyValueTexts renders OTLP attributes as `key=<type>:<value>`, in
+// their order: a spanset's attributes follow its pipeline's by() stages.
+func protoKeyValueTexts(kvs []*commonv1.KeyValue) []string {
 	out := make([]string, 0, len(kvs))
 	for _, kv := range kvs {
 		switch v := kv.GetValue().GetValue().(type) {
@@ -121,8 +130,7 @@ func renderProtoKeyValues(kvs []*commonv1.KeyValue) string {
 			out = append(out, kv.Key+"=?")
 		}
 	}
-	slices.Sort(out)
-	return strings.Join(out, ",")
+	return out
 }
 
 func TestSearchStagesAfterSelectAndBy_GRPC(t *testing.T) {
@@ -161,6 +169,31 @@ func TestSearchStagesAfterSelectAndBy_GRPC(t *testing.T) {
 		{"4377", `({ } | by(name)) >> ({ })`, multiple},
 		{"4377", `({ kind = server } | coalesce()) > ({ kind = client } | by(name))`, multiple},
 		{"4377", `({ } | by(name) | coalesce()) >> ({ })`, "001: [] 002(child-a){} 003(child-b){} m=2"},
+		// by() keys evaluated span by span as Tempo does: a comparison over
+		// the absent num is false, arithmetic keeps its number type, a NOT
+		// negates, and the attributes follow the by() stages in order.
+		{
+			"4386", `{ } | by(span.num > 1) | select(name)`,
+			"001: [by(span.num > 1)=b:false] 002(child-a){} m=1 | [by(span.num > 1)=b:true] 001(root){} 003(child-b){} m=2",
+		},
+		{
+			"4386", `{ } | by(span.num + 1) | select(name)`,
+			"001: [by(span.num + 1)=b:false] 002(child-a){} m=1 | [by(span.num + 1)=i:6] 001(root){} m=1 | [by(span.num + 1)=i:8] 003(child-b){} m=1",
+		},
+		{
+			"4386", `{ } | by(!(span.rpc.method = "Root")) | select(name)`,
+			"001: [by(!(span.rpc.method = `Root`))=b:false] 001(root){} m=1 | " +
+				"[by(!(span.rpc.method = `Root`))=b:true] 002(child-a){} 003(child-b){} m=2",
+		},
+		{
+			"4386", `{ } | by(span.rpc.method) | by(kind) | select(name)`,
+			"001: [by(span.rpc.method)=s:ChildA,by(kind)=s:client] 002(child-a){} m=1 | " +
+				"[by(span.rpc.method)=s:ChildB,by(kind)=s:client] 003(child-b){} m=1 | " +
+				"[by(span.rpc.method)=s:Root,by(kind)=s:server] 001(root){} m=1",
+		},
+		{"4386", `{ } | by(duration) | select(name)`, "001: [by(duration)=s:1µs] 002(child-a){} 003(child-b){} m=2 | [by(duration)=s:3µs] 001(root){} m=1"},
+		{"4377", `({ } | by(span.num > 1)) >> ({ })`, multiple},
+		{"4377", `({ kind = client } | by(span.num + 1)) >> ({ })`, multiple},
 	} {
 		t.Run(tc.issue+"/"+tc.query, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
