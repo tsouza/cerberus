@@ -44,6 +44,11 @@ func newCHOptLive(res chOptResolution) *chOptLive {
 	return l
 }
 
+// fleet returns the fleet of the resolution in force right now.
+func (l *chOptLive) fleet() chopt.Fleet {
+	return l.get().fleet()
+}
+
 // get returns the resolution in force right now.
 func (l *chOptLive) get() chOptResolution {
 	return *l.res.Load()
@@ -397,6 +402,7 @@ func reprobeCHOptimizations(
 			next = inForce
 			next.FleetIncomplete = !fleet.Complete
 			next.FleetHeld = fleet.Held
+			next.FleetBuilds = fleet.Versions
 		}
 		next.Set = next.Set.WithAnalyzerMandatory(analyzerMandatory).WithShapeDefects(shapeDefects).
 			WithPrewhereInWhereOrder(inWhereOrder)
@@ -502,6 +508,7 @@ func resolveCHOptimizationsOnce(
 		FleetIncomplete: !fleet.Complete,
 		FleetHeld:       fleet.Held,
 		QueryWorkload:   queryWorkload,
+		FleetBuilds:     fleet.Versions,
 	}, true
 }
 

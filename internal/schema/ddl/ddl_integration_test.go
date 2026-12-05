@@ -12,6 +12,7 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+	"github.com/testcontainers/testcontainers-go"
 	tcclickhouse "github.com/testcontainers/testcontainers-go/modules/clickhouse"
 
 	"github.com/tsouza/cerberus/internal/chsql"
@@ -53,15 +54,24 @@ func TestApplyWithConfig_DownsampleTierExperimentalGate(t *testing.T) {
 // cleanup for the container and its connection.
 func startClickHouse(t *testing.T) (driver.Conn, string) {
 	t.Helper()
+	return startClickHouseImage(t, "clickhouse/clickhouse-server:26.8-alpine")
+}
+
+// startClickHouseImage is startClickHouse against a named server image,
+// with any further container options (a server config file, say).
+func startClickHouseImage(t *testing.T, image string, opts ...testcontainers.ContainerCustomizer) (driver.Conn, string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
 	container, err := tcclickhouse.Run(
 		ctx,
-		"clickhouse/clickhouse-server:26.8-alpine",
-		tcclickhouse.WithUsername("cerberus"),
-		tcclickhouse.WithPassword("cerberus"),
-		tcclickhouse.WithDatabase("otel"),
+		image,
+		append([]testcontainers.ContainerCustomizer{
+			tcclickhouse.WithUsername("cerberus"),
+			tcclickhouse.WithPassword("cerberus"),
+			tcclickhouse.WithDatabase("otel"),
+		}, opts...)...,
 	)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)

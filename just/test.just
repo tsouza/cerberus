@@ -287,7 +287,7 @@ test-agpl-oracle:
 
 # Run the schema DDL and auto-create integration tests on real ClickHouse. Needs Docker.
 schema-ddl-test:
-    @just _pull-retry {{CH_TEST_IMAGE}} {{CH_TEST_IMAGE_PRIOR}} {{CH_SCHEMA_TEXT_INDEX_IMAGE}}
+    @just _pull-retry {{CH_TEST_IMAGE}} {{CH_TEST_IMAGE_PRIOR}} {{CH_SCHEMA_TEXT_INDEX_IMAGE}} {{CH_NESTED_TTL_PRE_FIX_IMAGE}}
     go test -timeout 20m -p=1 -race -tags=integration ./internal/schema/ddl/... ./cmd/cerberus/...
 
 # Run the ClickHouse upgrade-compatibility integration tests against real
