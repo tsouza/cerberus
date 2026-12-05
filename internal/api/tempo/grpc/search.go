@@ -9,6 +9,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/tsouza/cerberus/internal/thirdparty/tempopb"
+	commonv1 "github.com/tsouza/cerberus/internal/thirdparty/tempopb/common/v1"
 
 	"github.com/tsouza/cerberus/internal/api/tempo"
 	"github.com/tsouza/cerberus/internal/chclient"
@@ -273,7 +274,8 @@ func toTempopbTraceMetadata(t tempo.TraceSummary) *tempopb.TraceSearchMetadata {
 func toTempopbSpanSet(s tempo.SpanSet) *tempopb.SpanSet {
 	out := &tempopb.SpanSet{
 		//nolint:gosec // Matched counts CH result rows per trace; bounded far below uint32.
-		Matched: uint32(s.Matched),
+		Matched:    uint32(s.Matched),
+		Attributes: toCommonKeyValues(s.Attributes),
 	}
 	for _, sp := range s.Spans {
 		var start, dur uint64
@@ -288,7 +290,35 @@ func toTempopbSpanSet(s tempo.SpanSet) *tempopb.SpanSet {
 			Name:              sp.Name,
 			StartTimeUnixNano: start,
 			DurationNanos:     dur,
+			Attributes:        toCommonKeyValues(sp.Attributes),
 		})
+	}
+	return out
+}
+
+// toCommonKeyValues maps the JSON response's OTLP attributes onto their
+// proto form. An intValue is the decimal string proto3 JSON encodes an
+// int64 as; one that does not parse lands as 0, like the uint64 fields
+// toTempopbSpanSet parses.
+func toCommonKeyValues(kvs []tempo.KeyValue) []*commonv1.KeyValue {
+	if len(kvs) == 0 {
+		return nil
+	}
+	out := make([]*commonv1.KeyValue, 0, len(kvs))
+	for _, kv := range kvs {
+		v := &commonv1.AnyValue{}
+		switch {
+		case kv.Value.StringValue != nil:
+			v.Value = &commonv1.AnyValue_StringValue{StringValue: *kv.Value.StringValue}
+		case kv.Value.IntValue != nil:
+			n, _ := strconv.ParseInt(*kv.Value.IntValue, 10, 64)
+			v.Value = &commonv1.AnyValue_IntValue{IntValue: n}
+		case kv.Value.BoolValue != nil:
+			v.Value = &commonv1.AnyValue_BoolValue{BoolValue: *kv.Value.BoolValue}
+		case kv.Value.DoubleValue != nil:
+			v.Value = &commonv1.AnyValue_DoubleValue{DoubleValue: *kv.Value.DoubleValue}
+		}
+		out = append(out, &commonv1.KeyValue{Key: kv.Key, Value: v})
 	}
 	return out
 }

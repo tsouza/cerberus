@@ -1,4 +1,4 @@
-package prom
+package chclient
 
 import (
 	"errors"
@@ -6,14 +6,14 @@ import (
 	"strings"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
-
-	"github.com/tsouza/cerberus/internal/chclient"
 )
 
-// guardExceptionMessage accepts typed guard exceptions on both ClickHouse
-// dials, or an anchored chDB exception envelope at the unwrapped driver error.
-// A guard literal appearing only in failing SQL is not an exception message.
-func guardExceptionMessage(err error) (string, bool) {
+// GuardExceptionMessage returns the message of the emitter-planted guard
+// (throwIf and its siblings, EmittedGuardCodes) that aborted a query. It
+// accepts typed guard exceptions on both ClickHouse dials, or an anchored
+// chDB exception envelope at the unwrapped driver error. A guard literal
+// appearing only in failing SQL is not an exception message.
+func GuardExceptionMessage(err error) (string, bool) {
 	if err == nil {
 		return "", false
 	}
@@ -21,13 +21,13 @@ func guardExceptionMessage(err error) (string, bool) {
 	if errors.As(err, &ex) {
 		// A typed non-guard exception is authoritative; never reinterpret its
 		// SQL or any enclosing text as an untyped guard rejection.
-		msg, ok := chclient.ThrowIfMessage(ex)
+		msg, ok := ThrowIfMessage(ex)
 		if !ok {
 			return "", false
 		}
 		return decodedGuardMessage(msg), true
 	}
-	if msg, ok := chclient.ThrowIfMessage(err); ok {
+	if msg, ok := ThrowIfMessage(err); ok {
 		return decodedGuardMessage(msg), true
 	}
 	for errors.Unwrap(err) != nil {
@@ -51,11 +51,11 @@ func decodedGuardMessage(msg string) string {
 
 // stripGuardExceptionEnvelope cuts ClickHouse's text envelope,
 // `Code: <n>. DB::Exception: `, off a guard message for each code an
-// emitted guard can raise (chclient.EmittedGuardCodes — the same set
+// emitted guard can raise (EmittedGuardCodes — the same set
 // chclient wraps into a ThrowIfError on the typed path), so the two paths
 // cannot recognise different code sets.
 func stripGuardExceptionEnvelope(raw string) (string, bool) {
-	for _, code := range chclient.EmittedGuardCodes() {
+	for _, code := range EmittedGuardCodes() {
 		if msg, ok := strings.CutPrefix(raw, guardExceptionEnvelopePrefix(code)); ok {
 			return msg, true
 		}

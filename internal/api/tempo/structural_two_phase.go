@@ -199,6 +199,11 @@ type SearchRun struct {
 // (withSpanDrainBudget); a future upfront gate would need a byte-cost signal, not
 // row counts — see TestPhaseAStaysNarrow.
 func (h *Handler) SearchResult(ctx context.Context, query string, limit int) (SearchRun, error) {
+	run, err := h.searchResult(ctx, query, limit)
+	return run, tempoSearchError(err)
+}
+
+func (h *Handler) searchResult(ctx context.Context, query string, limit int) (SearchRun, error) {
 	plan, meta, err := h.lang.Parse(ctx, query)
 	if err != nil {
 		return SearchRun{}, err

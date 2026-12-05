@@ -107,6 +107,12 @@ const (
 	OpRegexMatchNone
 )
 
+// IsBoolean reports whether the operator yields a boolean result
+// independent of its operands.
+func (op Operator) IsBoolean() bool {
+	return op.isBoolean()
+}
+
 // isBoolean reports whether the operator yields a boolean result
 // independent of its operands.
 func (op Operator) isBoolean() bool {

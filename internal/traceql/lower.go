@@ -137,6 +137,17 @@ func lowerRoot(expr *traceql.RootExpr, s schema.Traces) (chplan.Node, error) {
 	}
 
 	plan := stage.node
+	if mp == nil && len(stage.selected) > 0 && stage.returnsSpanRows() {
+		// A search ending in span rows returns them with the selected
+		// attributes (and the by() keys still splitting them into spansets)
+		// read onto each span. A search ending in per-trace or per-group rows
+		// returns no span list to decorate; a metrics function reads spans,
+		// not their selected attributes.
+		plan, err = decorateSelected(stage, s)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if mp != nil {
 		// A metrics function observes spans, so the last stage feeds it the
 		// spans of each spanset that stage returns (pipelineStage.spans),
@@ -176,11 +187,11 @@ func lowerPipeline(p traceql.Pipeline, s schema.Traces) (pipelineStage, error) {
 		return pipelineStage{}, fmt.Errorf("traceql: empty pipeline")
 	}
 	p = withImplicitSpansetFilter(p)
-	plan, err := lowerPipelineElement(p.Elements[0], s)
+	first, err := lowerPipelineElement(p.Elements[0], s)
 	if err != nil {
 		return pipelineStage{}, err
 	}
-	stage := pipelineStage{node: plan, spans: spanGranularOperand(plan, s)}
+	stage := pipelineStage{node: first.spans, spans: spanGranularOperand(first.spans, s), selected: first.selected}
 	for _, el := range p.Elements[1:] {
 		stage, err = lowerFollowingStage(stage, el, s)
 		if err != nil {
@@ -462,10 +473,6 @@ func lowerFollowingElement(prev chplan.Node, elem traceql.PipelineElement, s sch
 		return lowerScalarFilter(prev, v, s)
 	case *traceql.ScalarFilter:
 		return lowerScalarFilter(prev, *v, s)
-	case traceql.SelectOperation:
-		return lowerSelect(prev, v, s)
-	case *traceql.SelectOperation:
-		return lowerSelect(prev, *v, s)
 	}
 	return nil, fmt.Errorf("traceql: pipeline tail element %T is unsupported", elem)
 }
@@ -553,16 +560,32 @@ func lowerScalarExpr(prev chplan.Node, e traceql.ScalarExpression, s schema.Trac
 // Select, group and scalar filters are dispatched by lowerFollowingElement:
 // a pipeline that opens with one of them has had a `{ }` placed before it by
 // withImplicitSpansetFilter.
-func lowerPipelineElement(elem traceql.PipelineElement, s schema.Traces) (chplan.Node, error) {
+func lowerPipelineElement(elem traceql.PipelineElement, s schema.Traces) (spansetOperand, error) {
 	switch v := elem.(type) {
 	case *traceql.SpansetFilter:
-		return lowerSpansetFilter(v, s)
+		node, err := lowerSpansetFilter(v, s)
+		return spansetOperand{spans: node}, err
 	case traceql.SpansetOperation:
 		return lowerSpansetOperation(&v, s)
 	case *traceql.SpansetOperation:
 		return lowerSpansetOperation(v, s)
 	}
-	return nil, fmt.Errorf("traceql: pipeline element %T is unsupported", elem)
+	return spansetOperand{}, fmt.Errorf("traceql: pipeline element %T is unsupported", elem)
+}
+
+// spansetOperand is a lowered spanset expression: an operand of a spanset
+// operation, or the first element of a pipeline.
+type spansetOperand struct {
+	// spans is the span rows of every spanset the expression returns.
+	spans chplan.Node
+	// selected is every attribute a select() inside the expression names
+	// (pipelineStage.selected): reference Tempo decorates every span the
+	// query returns with them, whichever operand named them.
+	selected []traceql.Attribute
+	// groupKeys are the keys of the by() stages that still split each
+	// trace's spans into several spansets when the expression returns
+	// (pipelineStage.groupKeys); empty means one spanset per trace.
+	groupKeys []chplan.Expr
 }
 
 // lowerSpansetOperation handles structural relations (`A > B`, `A < B`,
@@ -574,15 +597,20 @@ func lowerPipelineElement(elem traceql.PipelineElement, s schema.Traces) (chplan
 // left-associatively, so chained operators parse as nested
 // SpansetOperation nodes that this function recurses into via
 // lowerSpansetExpr.
-func lowerSpansetOperation(op *traceql.SpansetOperation, s schema.Traces) (chplan.Node, error) {
-	left, err := lowerSpansetExpr(op.LHS, s)
+func lowerSpansetOperation(op *traceql.SpansetOperation, s schema.Traces) (spansetOperand, error) {
+	lhs, err := lowerSpansetExpr(op.LHS, s)
 	if err != nil {
-		return nil, err
+		return spansetOperand{}, err
 	}
-	right, err := lowerSpansetExpr(op.RHS, s)
+	rhs, err := lowerSpansetExpr(op.RHS, s)
 	if err != nil {
-		return nil, err
+		return spansetOperand{}, err
 	}
+	// Both operands' selected attributes decorate the spans the operation
+	// returns, and the operation returns one spanset per input spanset
+	// (addSpanset), so no group key survives it.
+	selected := withSelected(lhs.selected, rhs.selected)
+	left, right := lhs.spans, rhs.spans
 
 	// Set operations (`&&` / `||`) lower to a chplan.SetOperation; the
 	// emitter renders an identity-deduped UNION ALL of the two arms,
@@ -603,29 +631,29 @@ func lowerSpansetOperation(op *traceql.SpansetOperation, s schema.Traces) (chpla
 		// A bare selector is intentionally an open SELECT * scan everywhere
 		// else, but SetOperation needs a closed positional UNION contract so
 		// each arm's identity roles can be proved independently. Project only
-		// an arm that is still open after structural/plain alignment; explicit
-		// select() arms and structural envelopes already carry their truthful
-		// closed shape.
+		// an arm that is still open after structural/plain alignment;
+		// structural envelopes already carry their truthful closed shape.
 		if left.RowType().Open {
 			left = narrowSpanProjection(left, s)
 		}
 		if right.RowType().Open {
 			right = narrowSpanProjection(right, s)
 		}
-		return &chplan.SetOperation{
+		return spansetOperand{spans: &chplan.SetOperation{
 			Left:          left,
 			Right:         right,
 			Op:            setOp,
 			TraceIDColumn: s.TraceIDColumn,
 			SpanIDColumn:  s.SpanIDColumn,
-		}, nil
+		}, selected: selected}, nil
 	}
 
 	relation, err := mapStructuralOp(op.Op)
 	if err != nil {
-		return nil, err
+		return spansetOperand{}, err
 	}
-	return &chplan.StructuralJoin{
+	left, right = guardOneSpansetPerTrace(lhs, rhs, s)
+	return spansetOperand{spans: &chplan.StructuralJoin{
 		Left:                   left,
 		Right:                  right,
 		Op:                     relation,
@@ -634,7 +662,7 @@ func lowerSpansetOperation(op *traceql.SpansetOperation, s schema.Traces) (chpla
 		ParentSpanIDColumn:     s.ParentSpanIDColumn,
 		ExtraProjectionColumns: structuralExtraProjectionColumns(s),
 		CandidatePrefilter:     candidatePrefilterEligible(relation, left, right),
-	}, nil
+	}, selected: selected}, nil
 }
 
 // candidatePrefilterEligible reports whether a recursive descendant/ancestor
@@ -743,39 +771,20 @@ func alignUnionArms(left, right chplan.Node, s schema.Traces) (chplan.Node, chpl
 	ln, rn := isNarrowSpanArm(left, s), isNarrowSpanArm(right, s)
 	switch {
 	case ln && !rn:
-		if project, ok := right.(*chplan.Project); ok {
-			return projectSpanArm(left, project.Projections), right
-		}
 		return left, narrowSpanProjection(right, s)
 	case !ln && rn:
-		if project, ok := left.(*chplan.Project); ok {
-			return left, projectSpanArm(right, project.Projections)
-		}
 		return narrowSpanProjection(left, s), right
 	default:
 		return left, right
 	}
 }
 
-// projectSpanArm gives an already-narrow structural arm the same output shape
-// as a select() arm. Applying narrowSpanProjection after select() would read
-// columns that select intentionally removed. The select() arm's projections
-// are copied, then re-fitted to the narrow arm's rows: a materialized
-// attribute column the select() arm reads is not part of the narrow span
-// envelope, so the copy reads that attribute from its map.
-func projectSpanArm(n chplan.Node, projections []chplan.Projection) chplan.Node {
-	projections = chplan.CloneProjections(projections)
-	readSelectedAttributesFrom(projections, n.RowType())
-	return &chplan.Project{Input: n, Projections: projections}
-}
-
 // isNarrowSpanArm reports whether n's output is the narrow span
 // envelope rather than the full `SELECT *` table shape. SetOperation
 // output mirrors its arms (alignUnionArms keeps them consistent, and
-// the intersect emitter projects L.*), so recurse left. Project arms
-// only arise from narrowSpanProjection itself within spanset expressions.
-// Parenthesized pipelines make `| select(...)` valid as a set-op operand, so
-// recognize the projection's exact output shape rather than every Project.
+// the intersect emitter projects L.*), so recurse left. A parenthesised
+// pipeline operand can end in a Project of its own (a stage's span rows),
+// so only the projection's exact output shape counts, not every Project.
 func isNarrowSpanArm(n chplan.Node, s schema.Traces) bool {
 	switch v := n.(type) {
 	case *chplan.StructuralJoin:
@@ -789,8 +798,7 @@ func isNarrowSpanArm(n chplan.Node, s schema.Traces) bool {
 }
 
 // isNarrowSpanProjection identifies only the projection generated by
-// narrowSpanProjection. A select() Project has its own, caller-selected
-// columns and must not be treated as the structural envelope.
+// narrowSpanProjection, never any other Project an operand's rows end in.
 func isNarrowSpanProjection(p *chplan.Project, s schema.Traces) bool {
 	if len(p.Replacements) != 0 {
 		return false
@@ -844,10 +852,11 @@ func mapSetOp(op traceql.Operator) (chplan.SetOp, bool) {
 // — the nested case is what makes multi-hop chains (`A > B > C`) and
 // mixed direct/recursive chains (`A > B >> C`) work without any
 // dedicated lowering pass.
-func lowerSpansetExpr(e traceql.SpansetExpression, s schema.Traces) (chplan.Node, error) {
+func lowerSpansetExpr(e traceql.SpansetExpression, s schema.Traces) (spansetOperand, error) {
 	switch v := e.(type) {
 	case *traceql.SpansetFilter:
-		return lowerSpansetFilter(v, s)
+		node, err := lowerSpansetFilter(v, s)
+		return spansetOperand{spans: node}, err
 	case *traceql.SpansetOperation:
 		return lowerSpansetOperation(v, s)
 	case traceql.SpansetOperation:
@@ -857,7 +866,7 @@ func lowerSpansetExpr(e traceql.SpansetExpression, s schema.Traces) (chplan.Node
 	case traceql.Pipeline:
 		return lowerSpansetOperand(v, s)
 	}
-	return nil, fmt.Errorf("traceql: spanset expression %T is unsupported", e)
+	return spansetOperand{}, fmt.Errorf("traceql: spanset expression %T is unsupported", e)
 }
 
 // lowerSpansetOperand lowers a parenthesised sub-pipeline operand of a
@@ -865,12 +874,12 @@ func lowerSpansetExpr(e traceql.SpansetExpression, s schema.Traces) (chplan.Node
 // spansets its last stage returns — every operator downstream of here
 // combines spans, not per-trace or per-group rows. See spanGranularOperand
 // for the Tempo semantics that fixes.
-func lowerSpansetOperand(p traceql.Pipeline, s schema.Traces) (chplan.Node, error) {
+func lowerSpansetOperand(p traceql.Pipeline, s schema.Traces) (spansetOperand, error) {
 	stage, err := lowerPipeline(p, s)
 	if err != nil {
-		return nil, err
+		return spansetOperand{}, err
 	}
-	return stage.spans, nil
+	return spansetOperand{spans: stage.spans, selected: stage.selected, groupKeys: stage.groupKeys}, nil
 }
 
 // mapStructuralOp translates Tempo's structural Operator enum to the

@@ -631,3 +631,9 @@ func cloneFloats(in []float64) []float64 {
 	copy(out, in)
 	return out
 }
+
+// CloneExpr returns a deep copy of e, so the copy can sit in a second place
+// in a plan, or be rewritten, without touching the original.
+func CloneExpr(e Expr) Expr {
+	return cloneExpr(e)
+}

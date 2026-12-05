@@ -1,0 +1,265 @@
+//go:build chdb
+
+// chDB-backed pins for the TraceQL stages that follow select() or by(), and
+// for spanset operations over such pipelines, on /api/search and
+// /api/metrics. Each query runs against the materializedSelectSeed trace (a
+// Server root `…001` with rpc.method=Root and two Client children, `…002`
+// ChildA and `…003` ChildB) with materialization off and on, and must answer
+// as reference Tempo does:
+//
+//   - select() returns its input spansets unchanged
+//     (SelectOperation.evaluate); the selected attributes decorate every span
+//     the query returns, whichever operand named them.
+//   - by() splits a trace's spans into one spanset per key value, and gives
+//     each spanset the attribute `by(<expr>)` (GroupOperation.evaluate).
+//   - a structural operator over an operand holding more than one spanset for
+//     a trace fails with errSpansetOperationMultiple, which Tempo's querier
+//     answers as HTTP 500 with the error's text.
+package tempo_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/tsouza/cerberus/internal/api/tempo"
+	"github.com/tsouza/cerberus/internal/traceql"
+)
+
+// renderSearch runs query on /api/search and renders its answer as one line
+// per trace: the trace ID, then each spanset as
+// `[<spanset attributes>] <span>{<span attributes>} … m=<matched>`, spansets
+// in sorted order (reference Tempo's order is unspecified). Span IDs are
+// their last three hex digits. A non-200 answer renders as its status and
+// body.
+func renderSearch(t *testing.T, srv *httptest.Server, query string) string {
+	t.Helper()
+	resp, err := http.Get(srv.URL + "/api/search?q=" + url.QueryEscape(query) + "&start=1777593600&end=1777680000&limit=20&spss=20")
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	body := readBody(t, resp)
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Sprintf("%d %s", resp.StatusCode, strings.TrimSpace(body))
+	}
+	var sr tempo.SearchResponse
+	if err := json.Unmarshal([]byte(body), &sr); err != nil {
+		t.Fatalf("decode: %v\nbody: %s", err, body)
+	}
+	var lines []string
+	for _, tr := range sr.Traces {
+		var sets []string
+		for _, ss := range tr.SpanSets {
+			parts := []string{"[" + renderKeyValues(ss.Attributes) + "]"}
+			for _, sp := range ss.Spans {
+				id := sp.SpanID[max(0, len(sp.SpanID)-3):]
+				if sp.Name != "" {
+					id += "(" + sp.Name + ")"
+				}
+				parts = append(parts, id+"{"+renderKeyValues(sp.Attributes)+"}")
+			}
+			sets = append(sets, strings.Join(parts, " ")+fmt.Sprintf(" m=%d", ss.Matched))
+		}
+		sort.Strings(sets)
+		lines = append(lines, tr.TraceID[len(tr.TraceID)-3:]+": "+strings.Join(sets, " | "))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// renderKeyValues renders OTLP attributes as `key=<type>:<value>`, sorted.
+func renderKeyValues(kvs []tempo.KeyValue) string {
+	out := make([]string, 0, len(kvs))
+	for _, kv := range kvs {
+		v := kv.Value
+		switch {
+		case v.StringValue != nil:
+			out = append(out, kv.Key+"=s:"+*v.StringValue)
+		case v.BoolValue != nil:
+			out = append(out, fmt.Sprintf("%s=b:%t", kv.Key, *v.BoolValue))
+		case v.IntValue != nil:
+			out = append(out, kv.Key+"=i:"+*v.IntValue)
+		case v.DoubleValue != nil:
+			out = append(out, fmt.Sprintf("%s=d:%g", kv.Key, *v.DoubleValue))
+		default:
+			out = append(out, kv.Key+"=?")
+		}
+	}
+	slices.Sort(out)
+	return strings.Join(out, ",")
+}
+
+// spansetOperationMultiple is the answer reference Tempo's querier gives a
+// structural operator over several spansets per trace.
+var spansetOperationMultiple = `500 {"traceID":"","spanID":"","error":true,"message":"` + traceql.SpansetOperationMultipleMessage + `"}`
+
+func TestSearchStagesAfterSelectAndBy_ChDB(t *testing.T) {
+	cases := []struct {
+		issue, query, want string
+	}{
+		// select() after by() and coalesce(): one spanset per group, each
+		// carrying its by() attribute; each span its selected attribute.
+		{
+			"4386", `{ } | by(span.rpc.method) | select(span.rpc.method)`,
+			"001: [by(span.rpc.method)=s:ChildA] 002{rpc.method=s:ChildA} m=1 | " +
+				"[by(span.rpc.method)=s:ChildB] 003{rpc.method=s:ChildB} m=1 | " +
+				"[by(span.rpc.method)=s:Root] 001{rpc.method=s:Root} m=1",
+		},
+		{
+			"4386", `{ kind = client } | coalesce() | select(span.rpc.method)`,
+			"001: [] 002{rpc.method=s:ChildA} 003{rpc.method=s:ChildB} m=2",
+		},
+		{
+			"4386", `{ } | by(kind) | select(name)`,
+			"001: [by(kind)=s:client] 002(child-a){} 003(child-b){} m=2 | [by(kind)=s:server] 001(root){} m=1",
+		},
+		{
+			"4386", `{ } | by(kind = server) | select(span.rpc.method)`,
+			"001: [by(kind = server)=b:false] 002{rpc.method=s:ChildA} 003{rpc.method=s:ChildB} m=2 | " +
+				"[by(kind = server)=b:true] 001{rpc.method=s:Root} m=1",
+		},
+		{
+			"4386", `{ } | by(kind) | by(span.rpc.method) | select(span.rpc.method)`,
+			"001: [by(kind)=s:client,by(span.rpc.method)=s:ChildA] 002{rpc.method=s:ChildA} m=1 | " +
+				"[by(kind)=s:client,by(span.rpc.method)=s:ChildB] 003{rpc.method=s:ChildB} m=1 | " +
+				"[by(kind)=s:server,by(span.rpc.method)=s:Root] 001{rpc.method=s:Root} m=1",
+		},
+		// A select() operand of a spanset operation: its attributes decorate
+		// every span the operation returns.
+		{
+			"4385", `({ kind = server } | select(span.rpc.method)) || ({ kind = client } > { kind = client })`,
+			"001: [] 001{rpc.method=s:Root} m=1",
+		},
+		{
+			"4385", `({ kind = server } | select(span.rpc.method)) || ({ kind = client })`,
+			"001: [] 001{rpc.method=s:Root} 002{rpc.method=s:ChildA} 003{rpc.method=s:ChildB} m=3",
+		},
+		{
+			"4385", `({ kind = server } | select(name)) || ({ kind = client } | select(span.rpc.method))`,
+			"001: [] 001(root){rpc.method=s:Root} 002(child-a){rpc.method=s:ChildA} 003(child-b){rpc.method=s:ChildB} m=3",
+		},
+		// A spanset operation over a by() or coalesce() pipeline.
+		{"4335", `({ } | by(rootName)) && ({ })`, "001: [] 001{} 002{} 003{} m=3"},
+		{"4335", `({ } | by(resource.service.name)) && ({ })`, "001: [] 001{} 002{} 003{} m=3"},
+		{"4335", `({ } | coalesce()) || ({ kind = server })`, "001: [] 001{} 002{} 003{} m=3"},
+		{"4335", `({ } | count() > 0) && ({ })`, "001: [] 001{} 002{} 003{} m=3"},
+		// && returns the spans of both sides (uniqueSpans).
+		{"4335", `({ } | by(name)) && ({ kind = client })`, "001: [] 001(root){} 002(child-a){} 003(child-b){} m=3"},
+		// A structural operator over an operand that by() splits into
+		// several spansets of a trace fails; over one spanset, or with no
+		// right-side spans in the trace, it answers. by(name) names the name
+		// intrinsic, so the spans carry their names.
+		{"4377", `({ } | by(name)) >> ({ })`, spansetOperationMultiple},
+		{"4377", `({ kind = server } | coalesce()) > ({ kind = client } | by(name))`, spansetOperationMultiple},
+		{"4377", `({ } | by(name)) !>> ({ })`, spansetOperationMultiple},
+		{"4377", `({ } | by(name)) &> ({ })`, spansetOperationMultiple},
+		{"4377", `({ } | by(name) | coalesce()) >> ({ })`, "001: [] 002(child-a){} 003(child-b){} m=2"},
+		{"4377", `({ kind = server } | by(name)) > ({ kind = client })`, "001: [] 002(child-a){} 003(child-b){} m=2"},
+		{"4377", `({ kind = server } | coalesce()) > ({ kind = client } | by(kind))`, "001: [] 002{} 003{} m=2"},
+		{"4377", `({ } | by(name)) >> ({ name = "absent" })`, ""},
+		{"4377", `({ } | by(name)) || ({ kind = server })`, "001: [] 001(root){} 002(child-a){} 003(child-b){} m=3"},
+	}
+	for _, materialized := range []bool{false, true} {
+		srv := newMaterializedSelectServer(t, materialized)
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("%s/materialized=%t/%s", tc.issue, materialized, tc.query), func(t *testing.T) {
+				if got := renderSearch(t, srv, tc.query); got != tc.want {
+					t.Errorf("got\n%s\nwant\n%s", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// TestStagesAfterSelectReadEverySpanColumn_ChDB pins that select() passes
+// its spansets through unchanged to the stage or metrics function after it
+// (#4373, #4290): each query answers exactly what it answers without the
+// select(), and that answer is not an error.
+func TestStagesAfterSelectReadEverySpanColumn_ChDB(t *testing.T) {
+	const metricsWindow = "&start=1777633200&end=1777636800&step=3600s"
+	pairs := []struct {
+		path, query, withoutSelect string
+	}{
+		{"/api/search", `{ } | select(name) | count() > 1`, `{ } | count() > 1`},
+		{"/api/search", `{ } | by(name) | select(name) | count() > 1`, `{ } | by(name) | count() > 1`},
+		{"/api/search", `{ } | by(kind) | select(name) | count() > 1`, `{ } | by(kind) | count() > 1`},
+		{"/api/search", `{ } | select(span.rpc.method) | by(name) | count() > 0`, `{ } | by(name) | count() > 0`},
+		{"/api/metrics/query_range", `{ } | select(name) | avg_over_time(duration)`, `{ } | avg_over_time(duration)`},
+		{"/api/metrics/query_range", `{ } | select(span.rpc.method) | rate() by (span.rpc.method)`, `{ } | rate() by (span.rpc.method)`},
+	}
+	for _, materialized := range []bool{false, true} {
+		srv := newMaterializedSelectServer(t, materialized)
+		get := func(t *testing.T, path, query string) string {
+			t.Helper()
+			params := "&start=1777593600&end=1777680000&limit=20&spss=20"
+			if path != "/api/search" {
+				params = metricsWindow
+			}
+			resp, err := http.Get(srv.URL + path + "?q=" + url.QueryEscape(query) + params)
+			if err != nil {
+				t.Fatalf("GET: %v", err)
+			}
+			body := readBody(t, resp)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("%s: status=%d body=%s", query, resp.StatusCode, body)
+			}
+			return body
+		}
+		for _, p := range pairs {
+			t.Run(fmt.Sprintf("materialized=%t/%s", materialized, p.query), func(t *testing.T) {
+				got, want := get(t, p.path, p.query), get(t, p.path, p.withoutSelect)
+				if got != want {
+					t.Errorf("%s answers\n%s\n%s answers\n%s", p.query, got, p.withoutSelect, want)
+				}
+			})
+		}
+	}
+}
+
+// groupedStagesSeed is two traces. `…001`: a Server root `…001` and Client
+// children `…002`, `…003`, all with trace.index=2, child.index 0 / 2 / 3, and
+// custom_tag checkout / checkout / cart. `…002`: a lone Server span `…004`,
+// earlier, with custom_tag cart, child.index 0, trace.index 0, in another
+// service.
+const groupedStagesSeed = `INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, SpanName, SpanKind, Duration, Timestamp, StatusCode, SpanAttributes, ResourceAttributes) VALUES
+    ('c0000000000000000000000000000001', '3000000000000001', '', 'root', 'Server', 3000, toDateTime64('2026-05-01 11:00:00.000000001', 9), 'Unset', map('custom_tag', 'checkout', 'child.index', '0', 'trace.index', '2'), map('service.name', 'gateway')),
+    ('c0000000000000000000000000000001', '3000000000000002', '3000000000000001', 'child-a', 'Client', 1000, toDateTime64('2026-05-01 11:00:00.000000002', 9), 'Unset', map('custom_tag', 'checkout', 'child.index', '2', 'trace.index', '2'), map('service.name', 'gateway')),
+    ('c0000000000000000000000000000001', '3000000000000003', '3000000000000001', 'child-b', 'Client', 1000, toDateTime64('2026-05-01 11:00:00.000000003', 9), 'Unset', map('custom_tag', 'cart', 'child.index', '3', 'trace.index', '2'), map('service.name', 'gateway')),
+    ('c0000000000000000000000000000002', '3000000000000004', '', 'solo', 'Server', 2000, toDateTime64('2026-05-01 10:00:00.000000001', 9), 'Unset', map('custom_tag', 'cart', 'child.index', '0', 'trace.index', '0'), map('service.name', 'other'));`
+
+// TestSearchStagesAfterGrouping_ChDB pins the stages after a regrouping
+// stage that #4290 lists: each answers the traces reference Tempo answers.
+// A search ending in an aggregate or a regrouping stage answers its traces
+// without spansets (#4316), so those render as the bare trace ID.
+func TestSearchStagesAfterGrouping_ChDB(t *testing.T) {
+	cases := []struct{ query, want string }{
+		{`{ span.custom_tag = "checkout" } | by(resource.service.name) | count() > 0`, "001: "},
+		{`{ } | by(name) | count() > 0`, "001: \n002: "},
+		{`{ } | by(rootName) | coalesce()`, "001: \n002: "},
+		{`{ } | coalesce() | by(name)`, "001: \n002: "},
+		{`{ } | by(span.child.index > 1) | count() > 0`, "001: \n002: "},
+		{`{ } | by(span.child.index > 1) | count() > 1`, "001: "},
+		{`{ } >> { } | by(span.child.index > 1) | count() > 0`, "001: "},
+		{`{ } | by(resource.service.name) | max(span.trace.index) > 1`, "001: "},
+		{
+			`{ } | by(name) | select(rootName)`,
+			"001: [by(name)=s:child-a] 002(child-a){} m=1 | [by(name)=s:child-b] 003(child-b){} m=1 | [by(name)=s:root] 001(root){} m=1\n" +
+				"002: [by(name)=s:solo] 004(solo){} m=1",
+		},
+	}
+	for _, materialized := range []bool{false, true} {
+		srv := newMaterializedServer(t, materialized, groupedStagesSeed)
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("materialized=%t/%s", materialized, tc.query), func(t *testing.T) {
+				if got := renderSearch(t, srv, tc.query); got != tc.want {
+					t.Errorf("got\n%s\nwant\n%s", got, tc.want)
+				}
+			})
+		}
+	}
+}

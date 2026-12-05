@@ -62,9 +62,9 @@ func typeName(n chplan.Node) string {
 // TestLowerSelect_MaterializedAttributeReads pins which select() reads go
 // through a materialized attribute column. The column stands in for the
 // map cell only where it is value-identical to the cell (String kind) and
-// the select() input's rows carry it (the span table under a Filter). A
-// numeric-kind column, the structural-join envelope, and a set operation's
-// aligned arms read the attribute map instead.
+// the rows the selected attributes decorate carry it (the span table under a
+// Filter). A numeric-kind column, the structural-join envelope, and a set
+// operation's aligned arms read the attribute map instead.
 func TestLowerSelect_MaterializedAttributeReads(t *testing.T) {
 	t.Parallel()
 
@@ -86,11 +86,11 @@ func TestLowerSelect_MaterializedAttributeReads(t *testing.T) {
 		{`{ kind = server } > { kind = client } | select(span.rpc.method)`, map[string][]string{"StructuralJoin": {""}}},
 		{`{ kind = server } >> { kind = client } | select(resource.k8s.namespace.name)`, map[string][]string{"StructuralJoin": {""}}},
 		{`{ kind = server } && { kind = client } | select(span.rpc.method)`, map[string][]string{"SetOperation": {""}}},
-		// A select() operand of a set operation keeps the column over its own
-		// Filter; the copy projected over the structural arm reads the map.
+		// A select() operand's attributes decorate the rows the whole query
+		// returns, here the set operation's aligned arms.
 		{
 			`({ kind = server } | select(span.rpc.method)) || ({ kind = client } > { kind = client })`,
-			map[string][]string{"Filter": {rpcMethod}, "StructuralJoin": {""}},
+			map[string][]string{"SetOperation": {""}},
 		},
 	}
 	for _, tc := range cases {
