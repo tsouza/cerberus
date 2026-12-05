@@ -21,9 +21,10 @@
 // the exit code alone.
 //
 //   (a) SCOPE. Only a fetch-only command may be wrapped at all, and that is
-//       enforced here rather than trusted to the call sites: `isFetchOnly()`
-//       accepts `go mod download` and `go install <pkg>@<version>` and refuses
-//       everything else. `go test`, `go list`, `go build`, `just <recipe>` and
+//       enforced in runWithRetry itself rather than trusted to the call sites:
+//       `isFetchOnly()` accepts `go mod download`, `go install <pkg>@<version>`
+//       and `go mod tidy` (which resolves and fetches but compiles nothing, and
+//       writes go.mod only when it succeeds) and refuses everything else. `go test`, `go list`, `go build`, `just <recipe>` and
 //       `gremlins unleash` are therefore unwrappable by construction and still
 //       fail on their first attempt — they simply stop needing the network,
 //       because the warm step has already fetched what they read.
@@ -70,13 +71,8 @@
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 
-import { capture, error, log, notice } from './lib/gh.mjs';
-import {
-  isTransientRegistryFailure,
-  readBackoffStepSeconds,
-  registryAttempts,
-  sleepSeconds,
-} from './lib/registry.mjs';
+import { capture, error, notice } from './lib/gh.mjs';
+import { readBackoffStepSeconds, registryAttempts, retryCommand } from './lib/registry.mjs';
 
 // Attempt N sleeps N × this. Shorter than the image-build wrapper's step
 // because a module fetch has no `FROM`-resolution tail behind it: a proxy blip
@@ -94,6 +90,7 @@ const goFetchBackoffStepEnvVar = 'GO_FETCH_BACKOFF_STEP_SECONDS';
 const fetchOnlyCommandPrefixes = [
   ['go', 'mod', 'download'],
   ['go', 'install'],
+  ['go', 'mod', 'tidy'],
 ];
 
 export function isFetchOnly(argv) {
@@ -126,43 +123,17 @@ export function goFetchNeverRetryable(text) {
   return goFetchNeverRetryablePatterns.some((re) => re.test(haystack));
 }
 
-// runWithRetry — the loop, with every collaborator injectable so the tests can
-// assert the ATTEMPT COUNT rather than only the exit status.
+// runWithRetry — the shared policy's loop (lib/registry.mjs retryCommand) with
+// this wrapper's layer (c) and backoff step. Every other collaborator stays
+// injectable so the tests assert the ATTEMPT COUNT rather than only the exit
+// status. go-mod-tidy-check.mjs runs `go mod tidy` through it too.
 //
-// Returns { status, attempts, verdict }:
-//   verdict `succeeded`       the command exited 0.
-//   verdict `never-retryable` layer (c) refused another attempt.
-//   verdict `not-transient`   layer (b) found no transport signature.
-//   verdict `exhausted`       every attempt hit a transport fault.
-export function runWithRetry(options) {
-  const {
-    argv,
-    attempts = registryAttempts,
-    backoffStepSeconds = goFetchBackoffStepSeconds,
-    spawn = (program, args) => capture(program, args),
-    sleep = sleepSeconds,
-    onLog = log,
-  } = options;
-
-  let used = 0;
-  let status = 1;
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    used = attempt;
-    onLog(`    ${argv.join(' ')} (attempt ${attempt}/${attempts})`);
-    const res = spawn(argv[0], argv.slice(1));
-    status = res.status;
-    if (status === 0) return { status, attempts: used, verdict: 'succeeded' };
-
-    const output = `${res.stdout ?? ''}${res.stderr ?? ''}`;
-    if (goFetchNeverRetryable(output)) {
-      return { status, attempts: used, verdict: 'never-retryable' };
-    }
-    if (!isTransientRegistryFailure(output)) {
-      return { status, attempts: used, verdict: 'not-transient' };
-    }
-    if (attempt < attempts) sleep(attempt * backoffStepSeconds);
+// Returns { status, attempts, verdict } as retryCommand does.
+export function runWithRetry({ backoffStepSeconds = goFetchBackoffStepSeconds, ...options }) {
+  if (!isFetchOnly(options.argv ?? [])) {
+    throw new Error(`runWithRetry wraps fetch-only Go commands only, not \`${(options.argv ?? []).join(' ')}\``);
   }
-  return { status, attempts: used, verdict: 'exhausted' };
+  return retryCommand({ ...options, backoffStepSeconds, neverRetryable: goFetchNeverRetryable });
 }
 
 // The command a bare invocation runs. Spelled once so the warm step in

@@ -1,5 +1,9 @@
-// registry.mjs — the one retry policy cerberus applies to every container
-// registry fetch its CI performs.
+// registry.mjs — the one retry policy cerberus applies to every network fetch
+// its CI performs: container registries, the Go module proxy, the GitHub REST
+// API (lib/gh-api.mjs) and the GitHub artifact store (gh-run-download.mjs).
+// The attempt budget, the linear backoff and the "is this failure worth
+// another attempt" classification live here once; each caller picks only its
+// backoff step.
 //
 // Two different fetches, one policy. The BuildKit *bootstrap* image is pulled
 // by the host daemon before buildx boots a builder from it
@@ -38,6 +42,11 @@
 //                                          network fault that another attempt
 //                                          can clear — false for a rate limit
 //                                          and false for a genuine build error.
+//   transientHttpStatuses                  the HTTP statuses that mean "not this
+//                                          time" (502, 503, 504).
+//   isTransientHttpStatus(status)          is a numeric status one of them?
+//   retryCommand(options)                  run a command under this policy and
+//                                          report the attempts it took.
 //   rateLimitDiagnosis(subject)            the one explanation every consumer
 //                                          prints for the rate-limit class.
 //   pullImageWithRetry(image, options)     acquire one image into the local
@@ -233,7 +242,24 @@ export function mirrorOnlyDiagnosis(image, consequence = '') {
 // linker, test or Dockerfile error — that distinction is what lets a caller
 // retry on this list and fail immediately off it, instead of retrying (and so
 // hiding) a real build failure.
+// The HTTP statuses a server answers when it could not serve this request but
+// may serve the next one: a gateway that got no answer from upstream (502), a
+// service shedding load or over an egress limit (503), and a gateway timeout
+// (504). A 500 is not on the list for an HTTP client: it is the server failing
+// on this particular request, and asking again repeats it.
+export const transientHttpStatuses = [502, 503, 504];
+
+export function isTransientHttpStatus(status) {
+  return transientHttpStatuses.includes(status);
+}
+
+// The GitHub CLI reports a refused API or artifact-store request as
+// `HTTP 503: …` (`error downloading crawl-slice-k3d-0: HTTP 503: 503 Egress is
+// over the account limit.`), so the same statuses are recognised in text.
+const transientHttpStatusInText = new RegExp(`\\bHTTP (?:${transientHttpStatuses.join('|')})\\b`);
+
 const transientRegistryFailurePatterns = [
+  transientHttpStatusInText,
   // BuildKit / containerd manifest + blob resolution against a registry that
   // answered with something other than the content.
   /unexpected status from (?:HEAD|GET|POST) request/i,
@@ -276,6 +302,50 @@ export function isTransientRegistryFailure(text) {
   const haystack = String(text ?? '');
   if (isRegistryRateLimit(haystack)) return false;
   return transientRegistryFailurePatterns.some((re) => re.test(haystack));
+}
+
+// retryCommand — run argv until it succeeds, under this policy, with every
+// collaborator injectable so a test can assert the ATTEMPT COUNT rather than
+// only the exit status (a wrapper that retried a real error and then failed
+// looks identical on the exit code alone).
+//
+// An attempt is retried only when its merged output names a transient fault
+// (isTransientRegistryFailure). `neverRetryable(output)` is asked FIRST and
+// wins outright, for a caller whose output can name a transport fault next to
+// a failure no retry may touch (a checksum refusal). `beforeRetry(attempt)`
+// runs before each new attempt, for a caller that must undo a partial one.
+//
+// Returns { status, attempts, verdict }:
+//   verdict `succeeded`       the command exited 0.
+//   verdict `never-retryable` neverRetryable refused another attempt.
+//   verdict `not-transient`   the output names no transient fault.
+//   verdict `exhausted`       every attempt hit a transient fault.
+export function retryCommand({
+  argv,
+  backoffStepSeconds,
+  attempts = registryAttempts,
+  neverRetryable = () => false,
+  beforeRetry = () => {},
+  spawn = (program, args) => capture(program, args),
+  sleep = sleepSeconds,
+  onLog = log,
+}) {
+  let used = 0;
+  let status = 1;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    used = attempt;
+    if (attempt > 1) beforeRetry(attempt);
+    onLog(`    ${argv.join(' ')} (attempt ${attempt}/${attempts})`);
+    const res = spawn(argv[0], argv.slice(1));
+    status = res.status;
+    if (status === 0) return { status, attempts: used, verdict: 'succeeded' };
+
+    const output = `${res.stdout ?? ''}${res.stderr ?? ''}`;
+    if (neverRetryable(output)) return { status, attempts: used, verdict: 'never-retryable' };
+    if (!isTransientRegistryFailure(output)) return { status, attempts: used, verdict: 'not-transient' };
+    if (attempt < attempts) sleep(attempt * backoffStepSeconds);
+  }
+  return { status, attempts: used, verdict: 'exhausted' };
 }
 
 // An acquisition is a single manifest plus a handful of layers, so a short step

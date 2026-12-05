@@ -17,6 +17,7 @@ import {
   ghPaginate,
   withPage,
 } from './gh-api.mjs';
+import { registryAttempts, transientHttpStatuses } from './registry.mjs';
 
 function response({ status = 200, statusText = 'OK', body = {} } = {}) {
   return { ok: status >= 200 && status < 300, status, statusText, json: async () => body };
@@ -64,14 +65,57 @@ test('ghJSON never retries a write transport or an aborted read', async () => {
 });
 
 test('ghJSON fails closed with request context after bounded transport retries', async () => {
-  const expectedReadAttempts = 3;
+  const expectedReadAttempts = registryAttempts;
   let calls = 0;
   await assert.rejects(() => ghJSON('https://api.invalid/provenance', {
     what: 'mutation provenance', notFound: NOT_FOUND_THROW,
     waitImpl: async () => {},
     fetchImpl: async () => { calls++; throw new TypeError('fetch failed'); },
-  }), /mutation provenance: fetch failed after 3 attempts for https:\/\/api.invalid\/provenance/);
+  }), new RegExp(`mutation provenance: fetch failed after ${registryAttempts} attempts for https://api.invalid/provenance`));
   assert.equal(calls, expectedReadAttempts);
+});
+
+test('ghJSON retries a read answered 502, 503 or 504, then returns the answer', async () => {
+  for (const status of transientHttpStatuses) {
+    let calls = 0;
+    const waits = [];
+    const body = await ghJSON('https://api.invalid/pulls/1', {
+      notFound: NOT_FOUND_THROW,
+      waitImpl: async (ms) => waits.push(ms),
+      fetchImpl: async () => (++calls === 1 ? response({ status, statusText: 'busy' }) : response({ body: { number: 1 } })),
+    });
+    assert.deepEqual(body, { number: 1 }, `status ${status}`);
+    assert.equal(calls, 2, `status ${status} is asked once more`);
+    assert.equal(waits.length, 1, `status ${status} waits before asking again`);
+  }
+});
+
+test('ghJSON gives up on a persistent 503 after the bounded attempts, naming the final status', async () => {
+  let calls = 0;
+  const waits = [];
+  await assert.rejects(
+    () => ghJSON('https://api.invalid/pulls/1', {
+      what: 'read merge-queue batch member #1',
+      notFound: NOT_FOUND_THROW,
+      waitImpl: async (ms) => waits.push(ms),
+      fetchImpl: async () => { calls++; return response({ status: 503, statusText: 'Service Unavailable' }); },
+    }),
+    new RegExp(`^Error: read merge-queue batch member #1: HTTP 503 Service Unavailable after ${registryAttempts} attempts for https://api\\.invalid/pulls/1$`),
+  );
+  assert.equal(calls, registryAttempts);
+  assert.deepEqual(waits, Array.from({ length: registryAttempts - 1 }, (_, i) => (i + 1) * waits[0]), 'linear backoff');
+});
+
+test('ghJSON never retries a write answered 503, nor a read answered 500, 404 or 422', async () => {
+  for (const [init, status] of [[{ method: 'POST' }, 503], [{}, 500], [{}, 404], [{}, 422]]) {
+    let calls = 0;
+    await assert.rejects(() => ghJSON('https://api.invalid/x', {
+      notFound: NOT_FOUND_THROW, init,
+      fetchImpl: async () => { calls++; return response({ status, statusText: 'no' }); },
+      waitImpl: async () => assert.fail(`${init.method ?? 'GET'} ${status} must not be retried`),
+    }), new RegExp(`HTTP ${status} no for`));
+    assert.equal(calls, 1, `${init.method ?? 'GET'} ${status}`);
+  }
 });
 
 test('ghHeaders pins the API version and carries the bearer token', () => {
@@ -107,9 +151,10 @@ test('ghJSON: NOT_FOUND_NULL returns null on 404 and still throws on any other n
         token: 't',
         what: 'read thing',
         notFound: NOT_FOUND_NULL,
-        fetchImpl: fakeFetch(() => ({ status: 503, statusText: 'Service Unavailable' })),
+        fetchImpl: fakeFetch(() => ({ status: 500, statusText: 'Internal Server Error' })),
+        waitImpl: async () => assert.fail('a 500 is not retried'),
       }),
-    /^Error: read thing: HTTP 503 Service Unavailable for https:\/\/api\.invalid\/x$/,
+    /^Error: read thing: HTTP 500 Internal Server Error for https:\/\/api\.invalid\/x$/,
   );
 });
 

@@ -27,6 +27,9 @@
 // that fires load right after `just e2e-datashard-up` can wait out the
 // same startup race, not just the one script that first hit it.
 
+import { existsSync, readFileSync } from 'node:fs';
+import { connect } from 'node:net';
+
 import { error } from './gh.mjs';
 import { pollUntil } from './poll.mjs';
 
@@ -194,4 +197,83 @@ export async function waitForClusterHealth(kubectl, target, chOpts, { cluster, d
     );
   }
   return (Date.now() - start) / 1000;
+}
+
+// ---------------------------------------------------------------------------
+// The seed scripts' port-forward wait (e2e-seed.mjs, e2e-seed-rolling.mjs).
+//
+// `kubectl port-forward` listens on its local port only after it has resolved
+// the Service to a pod and opened its stream to that pod through the API
+// server. While the cluster is absorbing a burst of new pods, as it is right
+// after an e2e bring-up applies its fixtures, that setup takes seconds instead
+// of a tenth of one. A fixed ten one-second probes lost that race (#4421). The
+// wait now ends on the forward itself: it returns as soon as the local port
+// accepts a connection, fails at once if the forwarder exits, and is bounded
+// only by kubectl's own default `--pod-running-timeout`, the longest kubectl
+// itself will wait for the pod before giving up.
+
+// kubectl's default `--pod-running-timeout`.
+export const kubectlPodRunningTimeoutMs = 60_000;
+export const forwardProbeIntervalMs = 500;
+
+// portOpen — true once a raw TCP connect to 127.0.0.1:port succeeds.
+export function portOpen(port) {
+  return new Promise((resolve) => {
+    const sock = connect({ host: '127.0.0.1', port }, () => {
+      sock.end();
+      resolve(true);
+    });
+    sock.on('error', () => resolve(false));
+  });
+}
+
+// waitForForward — { ready: true } once the forward's local port accepts a
+// connection; { ready: false, reason } when the forwarder exited first
+// (`forwarderExited`, for a forward that is not respawned by a supervisor) or
+// the bound passed.
+export async function waitForForward(
+  port,
+  {
+    deadlineMs = kubectlPodRunningTimeoutMs,
+    intervalMs = forwardProbeIntervalMs,
+    portOpenFn = portOpen,
+    forwarderExited = () => false,
+  } = {},
+) {
+  let exited = false;
+  const settled = await pollUntil(
+    async () => {
+      if (await portOpenFn(port)) return true;
+      exited = forwarderExited();
+      return exited;
+    },
+    { deadlineMs, intervalMs, label: 'port-forward' },
+  );
+  if (!settled) return { ready: false, reason: `no connection accepted on 127.0.0.1:${port} within ${deadlineMs / 1000}s` };
+  if (exited) return { ready: false, reason: 'the port-forward exited before accepting a connection' };
+  return { ready: true };
+}
+
+// forwardDiagnostics — what a failed forward wait prints: the forwarder's own
+// log, and the status of the pods behind the Service it forwards to.
+export function forwardDiagnostics(kubectl, { service, logPath }) {
+  const sections = [];
+  const log = existsSync(logPath) ? readFileSync(logPath, 'utf8').trim() : '';
+  sections.push(`--- port-forward log (${logPath}) ---\n${log || '(empty)'}`);
+  const selector = kubectl(['get', 'svc', service, '-o', 'jsonpath={.spec.selector}']);
+  let labels = '';
+  try {
+    labels = Object.entries(JSON.parse(selector.stdout || '{}')).map(([k, v]) => `${k}=${v}`).join(',');
+  } catch {
+    labels = '';
+  }
+  if (selector.status !== 0 || !labels) {
+    sections.push(`--- svc/${service} ---\n${(selector.stderr || 'no selector').trim()}`);
+    return sections.join('\n');
+  }
+  const pods = kubectl(['get', 'pods', '-l', labels, '-o', 'wide']);
+  sections.push(`--- pods behind svc/${service} (${labels}) ---\n${(pods.stdout || pods.stderr).trim()}`);
+  const endpoints = kubectl(['get', 'endpoints', service, '-o', 'wide']);
+  sections.push(`--- endpoints/${service} ---\n${(endpoints.stdout || endpoints.stderr).trim()}`);
+  return sections.join('\n');
 }

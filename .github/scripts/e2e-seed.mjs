@@ -24,44 +24,19 @@
 //   PORT       local port-forward port      (default 19000)
 //   LOG_PATH   port-forward stdout/stderr    (default /tmp/cerberus-e2e-seed-pf.log)
 //
-// Exit: the Go seeder's own exit status; 1 if the port-forward never
-// accepts a connection within the wait budget.
+// Exit: the Go seeder's own exit status; 1 if the port-forward exits or never
+// accepts a connection (lib/k8s.mjs waitForForward), after printing its log
+// and the ClickHouse pod's status.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { connect } from 'node:net';
 import process from 'node:process';
-import { setTimeout as sleep } from 'node:timers/promises';
 
-import { createFreshFileFd, error, log } from './lib/gh.mjs';
+import { capture, createFreshFileFd, error, log } from './lib/gh.mjs';
+import { forwardDiagnostics, makeKubectl, waitForForward } from './lib/k8s.mjs';
 
 const NAMESPACE = process.env.NAMESPACE || 'cerberus';
 const PORT = Number(process.env.PORT || '19000');
 const LOG_PATH = process.env.LOG_PATH || '/tmp/cerberus-e2e-seed-pf.log';
-
-// Matches the extracted bash's own wait budget: 10 attempts, 1s apart.
-const portWaitAttempts = 10;
-const portWaitIntervalMs = 1000;
-
-// portOpen — true once a raw TCP connect to 127.0.0.1:port succeeds,
-// exported so the wait loop's contract is testable with a real ephemeral
-// listener instead of a mocked network layer.
-export function portOpen(port) {
-  return new Promise((resolve) => {
-    const sock = connect({ host: '127.0.0.1', port }, () => {
-      sock.end();
-      resolve(true);
-    });
-    sock.on('error', () => resolve(false));
-  });
-}
-
-export async function waitForPort(port, { attempts = portWaitAttempts, intervalMs = portWaitIntervalMs, portOpenFn = portOpen } = {}) {
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    if (await portOpenFn(port)) return true;
-    if (attempt < attempts) await sleep(intervalMs);
-  }
-  return false;
-}
 
 async function main() {
   const logFd = createFreshFileFd(LOG_PATH);
@@ -77,9 +52,12 @@ async function main() {
   };
   process.on('exit', cleanup);
 
-  const up = await waitForPort(PORT);
-  if (!up) {
-    error(`port-forward to svc/clickhouse never accepted a connection on 127.0.0.1:${PORT} within ${portWaitAttempts}s`);
+  const forward = await waitForForward(PORT, {
+    forwarderExited: () => pf.exitCode !== null || pf.signalCode !== null,
+  });
+  if (!forward.ready) {
+    error(`port-forward to svc/clickhouse failed: ${forward.reason}`);
+    process.stderr.write(`${forwardDiagnostics(makeKubectl(capture, NAMESPACE), { service: 'clickhouse', logPath: LOG_PATH })}\n`);
     cleanup();
     process.exit(1);
   }
