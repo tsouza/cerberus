@@ -190,6 +190,11 @@ func groupSpans(prev chplan.Node, g traceql.GroupOperation, s schema.Traces) (ch
 	if _, bare := fieldExprAttribute(g.Expression); bare {
 		readAttributeOutputFrom(key, prev.RowType())
 	}
+	// A key that computes over a nested-set intrinsic (`by(nestedSetLeft >
+	// 1)`) reads the synthetic columns as a bare one does.
+	if predicateUsesNestedSetColumns(key) {
+		prev = annotateNestedSet(prev, s)
+	}
 	// A key reading a trace-scoped intrinsic (`by(rootName)`,
 	// `by(rootName = name)`) groups by each span's own trace's value, joined
 	// onto the spans.

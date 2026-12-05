@@ -316,7 +316,7 @@ func toCommonKeyValues(kvs []tempo.KeyValue) []*commonv1.KeyValue {
 		case kv.Value.BoolValue != nil:
 			v.Value = &commonv1.AnyValue_BoolValue{BoolValue: *kv.Value.BoolValue}
 		case kv.Value.DoubleValue != nil:
-			v.Value = &commonv1.AnyValue_DoubleValue{DoubleValue: *kv.Value.DoubleValue}
+			v.Value = &commonv1.AnyValue_DoubleValue{DoubleValue: float64(*kv.Value.DoubleValue)}
 		}
 		out = append(out, &commonv1.KeyValue{Key: kv.Key, Value: v})
 	}

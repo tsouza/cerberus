@@ -1017,6 +1017,31 @@ func lowerValueBoolean(b *traceql.BinaryOperation, s schema.Traces) (chplan.Expr
 	return &chplan.FuncCall{Fn: chplan.FnIfNull, Args: []chplan.Expr{cmp, &chplan.LitBool{V: false}}}, nil
 }
 
+// nullOperandModulo makes a value-position modulo NULL when an operand is
+// NULL, as every other arithmetic operator is in SQL. The emitter computes `%`
+// as Go's math.Mod and reads a NULL operand as NaN, but over an absent
+// attribute reference Tempo's BinaryOperation.execute answers false rather
+// than NaN, which the search envelope renders for a NULL number. Multiplying
+// by nullIf(<both operands present>, false) keeps the result exact when both
+// are present and turns it NULL otherwise. Any other expression is returned
+// unchanged.
+func nullOperandModulo(e chplan.Expr) chplan.Expr {
+	mod, ok := e.(*chplan.Binary)
+	if !ok || mod.Op != chplan.OpMod {
+		return e
+	}
+	present := &chplan.Binary{
+		Op:    chplan.OpAnd,
+		Left:  &chplan.FuncCall{Fn: chplan.FnIsNotNull, Args: []chplan.Expr{chplan.CloneExpr(mod.Left)}},
+		Right: &chplan.FuncCall{Fn: chplan.FnIsNotNull, Args: []chplan.Expr{chplan.CloneExpr(mod.Right)}},
+	}
+	return &chplan.Binary{
+		Op:    chplan.OpMul,
+		Left:  mod,
+		Right: &chplan.FuncCall{Fn: chplan.FnNullIf, Args: []chplan.Expr{present, &chplan.LitBool{V: false}}},
+	}
+}
+
 // isArithmeticTraceQLOp reports whether op computes a number rather than a boolean.
 func isArithmeticTraceQLOp(op traceql.Operator) bool {
 	switch op {
@@ -1043,7 +1068,11 @@ func lowerFieldExprAt(e traceql.FieldExpression, s schema.Traces, value bool) (c
 		if value && !isArithmeticTraceQLOp(v.Op) {
 			return lowerValueBoolean(v, s)
 		}
-		return lowerBinaryOperation(v, s, value)
+		expr, err := lowerBinaryOperation(v, s, value)
+		if err != nil || !value {
+			return expr, err
+		}
+		return nullOperandModulo(expr), nil
 	case *traceql.UnaryOperation:
 		return lowerUnaryOperation(*v, s, notCtx)
 	case traceql.UnaryOperation:
@@ -1244,8 +1273,9 @@ func lowerUnaryMinus(u traceql.UnaryOperation, s schema.Traces) (chplan.Expr, er
 
 // lowerUnaryNot lowers the boolean negation `!( <bool-expr> )`.
 //
-// Reference Tempo's `/api/search` evaluates this shape four DIFFERENT
-// ways, depending on the operand and on ctx. Rules 1, 3 and 4 were pinned
+// Reference Tempo's `/api/search` evaluates this shape in a spanset filter
+// four DIFFERENT ways, depending on the operand and on ctx; in a value
+// position (rule 5) it always negates. Rules 1, 3 and 4 were pinned
 // by differential probing against the instance and fixture the
 // compatibility/tempo harness uses (issues #1711/#1712); rule 2 is pinned by
 // that harness's corpus cases static_bool_and_not_static,
@@ -1285,6 +1315,11 @@ func lowerUnaryMinus(u traceql.UnaryOperation, s schema.Traces) (chplan.Expr, er
 //     test/spec/traceql/unary_not_or_composition.txtar (an OR-operand
 //     case) for a fixture pin of this behaviour.
 //
+//  5. notContextValue — the NOT sits in a value position outside any
+//     spanset filter, such as a by() key: Tempo's GroupOperation runs
+//     UnaryOperation.execute span by span, which negates its operand, so
+//     rules 2-4 never apply and negateValue lowers the negation.
+//
 // Everything else — an AND/OR-operand NOT wrapping a compound (AND/OR)
 // sub-expression — is genuinely unresolved: differential probing showed
 // reference's behaviour there is data-dependent and does not reduce to a
@@ -1307,7 +1342,10 @@ func lowerUnaryNot(u traceql.UnaryOperation, s schema.Traces, ctx notContext) (c
 		// ColumnRef.
 		return lowerBooleanFieldExpr(inner, s, ctx)
 	}
-	if ctx == notContextValue || !traceql.ReferencesSpan(u.Expression) {
+	if ctx == notContextValue {
+		return negateValue(u.Expression, s)
+	}
+	if !traceql.ReferencesSpan(u.Expression) {
 		return negate(u.Expression, s, ctx)
 	}
 	if ctx == notContextTop {
@@ -1331,6 +1369,28 @@ func negate(e traceql.FieldExpression, s schema.Traces, ctx notContext) (chplan.
 		return nil, err
 	}
 	return &chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{inner}}, nil
+}
+
+// negateValue lowers `!(e)` in a value position (notContextValue): the
+// negation of e, as Tempo's UnaryOperation.execute computes it span by span.
+// A bare attribute operand is read as a boolean: its stored text "true" is
+// true, any other text false, and an absent attribute, which Tempo refuses to
+// negate (#4575), false.
+func negateValue(e traceql.FieldExpression, s schema.Traces) (chplan.Expr, error) {
+	attr, bare := fieldExprAttribute(e)
+	if !bare || attr.Intrinsic != traceql.IntrinsicNone {
+		return negate(e, s, notContextValue)
+	}
+	cell, err := lowerAttributeValue(attr, s)
+	if err != nil {
+		return nil, err
+	}
+	present := &chplan.FuncCall{Fn: chplan.FnNullIf, Args: []chplan.Expr{cell, &chplan.LitString{V: ""}}}
+	truth := &chplan.Binary{Op: chplan.OpEq, Left: present, Right: &chplan.LitString{V: "true"}}
+	return &chplan.FuncCall{Fn: chplan.FnIfNull, Args: []chplan.Expr{
+		&chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{truth}},
+		&chplan.LitBool{V: false},
+	}}, nil
 }
 
 // lowerTopLevelOr lowers an OR that is the whole spanset filter predicate and

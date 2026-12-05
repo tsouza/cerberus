@@ -162,7 +162,7 @@ func TestParseRejectsChainBeforeItFolds(t *testing.T) {
 	if !strings.Contains(err.Error(), "name = 1") {
 		t.Errorf("message = %q, want it to name the unfolded comparison", err)
 	}
-	if strings.Contains(err.Error(), "in [") {
+	if strings.Contains(err.Error(), "IN [") {
 		t.Errorf("message = %q, want the pre-fold spelling, not the folded one", err)
 	}
 	// The same chain over the matching type stays accepted, and still
@@ -171,7 +171,7 @@ func TestParseRejectsChainBeforeItFolds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse of a well-typed chain = %v, want it accepted", err)
 	}
-	if got := expr.String(); !strings.Contains(got, "in [") {
+	if got := expr.String(); !strings.Contains(got, "IN [") {
 		t.Errorf("parsed to %q, want the array fold still applied", got)
 	}
 }

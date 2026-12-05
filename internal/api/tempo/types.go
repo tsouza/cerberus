@@ -1,5 +1,12 @@
 package tempo
 
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"strconv"
+)
+
 // Tempo HTTP API wire-format types. The shapes mirror Tempo's
 // documented schema so Grafana parses cerberus's responses without
 // datasource-specific quirks.
@@ -85,10 +92,57 @@ type KeyValue struct {
 // the typed fields is set. IntValue is a string because proto3 JSON
 // encodes int64 as a decimal string.
 type AnyValue struct {
-	StringValue *string  `json:"stringValue,omitempty"`
-	IntValue    *string  `json:"intValue,omitempty"`
-	BoolValue   *bool    `json:"boolValue,omitempty"`
-	DoubleValue *float64 `json:"doubleValue,omitempty"`
+	StringValue *string `json:"stringValue,omitempty"`
+	IntValue    *string `json:"intValue,omitempty"`
+	BoolValue   *bool   `json:"boolValue,omitempty"`
+	DoubleValue *Double `json:"doubleValue,omitempty"`
+}
+
+// Double is a proto3 JSON double: a JSON number, or for a non-finite value the
+// string "Infinity", "-Infinity" or "NaN", as reference Tempo's jsonpb
+// encoder writes it.
+type Double float64
+
+// MarshalJSON encodes d as proto3 JSON does.
+func (d Double) MarshalJSON() ([]byte, error) {
+	f := float64(d)
+	switch {
+	case math.IsNaN(f):
+		return []byte(`"NaN"`), nil
+	case math.IsInf(f, 1):
+		return []byte(`"Infinity"`), nil
+	case math.IsInf(f, -1):
+		return []byte(`"-Infinity"`), nil
+	}
+	return json.Marshal(f)
+}
+
+// UnmarshalJSON decodes a JSON number or a proto3 non-finite string.
+func (d *Double) UnmarshalJSON(b []byte) error {
+	var text string
+	if err := json.Unmarshal(b, &text); err == nil {
+		switch text {
+		case "NaN":
+			*d = Double(math.NaN())
+		case "Infinity":
+			*d = Double(math.Inf(1))
+		case "-Infinity":
+			*d = Double(math.Inf(-1))
+		default:
+			f, err := strconv.ParseFloat(text, 64)
+			if err != nil {
+				return fmt.Errorf("tempo: doubleValue %q: %w", text, err)
+			}
+			*d = Double(f)
+		}
+		return nil
+	}
+	var f float64
+	if err := json.Unmarshal(b, &f); err != nil {
+		return err
+	}
+	*d = Double(f)
+	return nil
 }
 
 // SearchMetrics is Tempo's per-search aggregate block. Cerberus

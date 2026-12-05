@@ -192,6 +192,15 @@ func TestSearchStagesAfterSelectAndBy_GRPC(t *testing.T) {
 				"[by(span.rpc.method)=s:Root,by(kind)=s:server] 001(root){} m=1",
 		},
 		{"4386", `{ } | by(duration) | select(name)`, "001: [by(duration)=s:1µs] 002(child-a){} 003(child-b){} m=2 | [by(duration)=s:3µs] 001(root){} m=1"},
+		{
+			"4386", `{ } | by(duration * 2) | select(name)`,
+			"001: [by(duration * 2)=d:2000] 002(child-a){} 003(child-b){} m=2 | [by(duration * 2)=d:6000] 001(root){} m=1",
+		},
+		{"4386", `{ } | by(nestedSetLeft / 0.0) | select(name)`, "001: [by(nestedSetLeft / 0.0)=d:+Inf] 001(root){} 002(child-a){} 003(child-b){} m=3"},
+		{
+			"4386", `{ } | by(span.num % 2) | select(name)`,
+			"001: [by(span.num % 2)=b:false] 002(child-a){} m=1 | [by(span.num % 2)=i:1] 001(root){} 003(child-b){} m=2",
+		},
 		{"4377", `({ } | by(span.num > 1)) >> ({ })`, multiple},
 		{"4377", `({ kind = client } | by(span.num + 1)) >> ({ })`, multiple},
 	} {

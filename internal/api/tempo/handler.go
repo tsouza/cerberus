@@ -1143,9 +1143,10 @@ const (
 	// searchKeySelIntPrefix / searchKeySelStrPrefix carry user-selected
 	// `| select(...)` attribute values through the canonical Labels map
 	// on the /api/search path. The wrap projection
-	// (selectedAttrKVPairs) emits one `<prefix><attrKey>` entry per
-	// selected attribute; toTraceSummaries / observeSpan strip the
-	// prefix and surface the value inside SpanSetSpan.Attributes as the
+	// (selectedAttrKVPairs) emits one `<prefix><alias>` entry per
+	// selected attribute, the alias traceql's SelectedAttributeAlias
+	// (`<position>|<name>`); toTraceSummaries / observeSpan strip the
+	// prefix, recover the name with SelectedAttributeName, and surface the value inside SpanSetSpan.Attributes as the
 	// OTLP AnyValue type the prefix names — intValue for the nested-set
 	// intrinsics (proto3 JSON renders int64 as a decimal string),
 	// stringValue for everything else (the OTel-CH Map(String,String)
@@ -2487,11 +2488,13 @@ func groupValue(kind traceql_lower.GroupValueKind, text string) AnyValue {
 			return AnyValue{IntValue: &v}
 		}
 		if f, err := strconv.ParseFloat(value, 64); err == nil {
-			return AnyValue{DoubleValue: &f}
+			d := Double(f)
+			return AnyValue{DoubleValue: &d}
 		}
 	case traceql_lower.GroupValueFloat:
 		if f, err := strconv.ParseFloat(value, 64); err == nil {
-			return AnyValue{DoubleValue: &f}
+			d := Double(f)
+			return AnyValue{DoubleValue: &d}
 		}
 	case traceql_lower.GroupValueDuration:
 		if f, err := strconv.ParseFloat(value, 64); err == nil {

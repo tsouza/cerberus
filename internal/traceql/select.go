@@ -75,13 +75,16 @@ const (
 	// GroupValueBool is a comparison, a logical operation or another
 	// boolean: a boolValue.
 	GroupValueBool GroupValueKind = 'b'
-	// GroupValueInt is an integer (span:childCount, the nested-set
-	// intrinsics, integer arithmetic): an intValue.
+	// GroupValueInt is an integer (the nested-set intrinsics, integer
+	// arithmetic): an intValue. Integer division computes a float, which
+	// renders as a doubleValue (#4576).
 	GroupValueInt GroupValueKind = 'i'
 	// GroupValueFloat is a float: a doubleValue.
 	GroupValueFloat GroupValueKind = 'f'
-	// GroupValueDuration is a duration in nanoseconds, the stringValue of
-	// its Go duration text ("1.5ms"), as Tempo encodes a duration.
+	// GroupValueDuration is a duration in nanoseconds (the duration
+	// intrinsics and their negation), the stringValue of its Go duration text
+	// ("1.5ms"), as Tempo encodes a duration. Arithmetic over a duration is
+	// a float.
 	GroupValueDuration GroupValueKind = 'd'
 	// GroupValueEnum is the kind or status intrinsic: the lowercase word
 	// Tempo encodes it as ("server", "error").
@@ -96,9 +99,30 @@ type groupLabel struct {
 	kind GroupValueKind
 }
 
-// groupValueKind classifies a by() key by the static type reference Tempo
-// evaluates it to.
+// groupValueKind classifies a by() key by the type of the static reference
+// Tempo evaluates it to (FieldExpression.execute), which Static.AsAnyValue
+// then encodes: a comparison, a logical operation and a NOT are booleans;
+// arithmetic is an integer when both operands are and a float otherwise
+// (BinaryOperation.execute keeps a type only for int∘int, and computes every
+// other numeric pair, durations included, in float64); a unary minus keeps
+// its operand's type; a bare field is its intrinsic's type, or a string.
 func groupValueKind(e traceql.FieldExpression) GroupValueKind {
+	switch v := e.(type) {
+	case *traceql.BinaryOperation:
+		if !isArithmeticTraceQLOp(v.Op) {
+			return GroupValueBool
+		}
+		return arithmeticKind(v)
+	}
+	if u, ok := asUnaryOperation(e); ok {
+		if u.Op != traceql.OpSub {
+			return GroupValueBool
+		}
+		if traceql.ImpliedType(u.Expression) == traceql.TypeDuration {
+			return GroupValueDuration
+		}
+		return numberKind(u.Expression)
+	}
 	switch traceql.ImpliedType(e) {
 	case traceql.TypeBoolean:
 		return GroupValueBool
@@ -112,6 +136,32 @@ func groupValueKind(e traceql.FieldExpression) GroupValueKind {
 		return GroupValueEnum
 	}
 	return GroupValueString
+}
+
+// arithmeticKind is the kind of an arithmetic operation's result: an integer
+// when both operands are integers, a float otherwise.
+func arithmeticKind(b *traceql.BinaryOperation) GroupValueKind {
+	if numberKind(b.LHS) == GroupValueInt && numberKind(b.RHS) == GroupValueInt {
+		return GroupValueInt
+	}
+	return GroupValueFloat
+}
+
+// numberKind is the number kind of an arithmetic operand. An attribute counts
+// as an integer, the type a numeric attribute most often carries; its value
+// still renders as a float when its text is not an integer.
+func numberKind(e traceql.FieldExpression) GroupValueKind {
+	if b, ok := e.(*traceql.BinaryOperation); ok && isArithmeticTraceQLOp(b.Op) {
+		return arithmeticKind(b)
+	}
+	if u, ok := asUnaryOperation(e); ok && u.Op == traceql.OpSub {
+		return numberKind(u.Expression)
+	}
+	switch traceql.ImpliedType(e) {
+	case traceql.TypeInt, traceql.TypeAttribute:
+		return GroupValueInt
+	}
+	return GroupValueFloat
 }
 
 // asSelectOperation unwraps a pipeline element into a SelectOperation when it
@@ -141,9 +191,9 @@ func withSelected(selected, attrs []traceql.Attribute) []traceql.Attribute {
 // decorateSelected lowers the selected attributes of a search whose last
 // stage returns span rows (pipelineStage.returnsSpanRows): a chplan.Project
 // of the span identity columns (TraceId, SpanId, Timestamp), each selected
-// attribute aliased to its TraceQL name, and — when by() stages still split
-// the spans into spansets — each group key aliased to
-// SelectedGroupKeyAliasPrefix and its label. The /api/search envelope reads
+// attribute aliased SelectedAttributeAlias (its position and its TraceQL
+// name), and — when by() stages still split the spans into spansets — each
+// group key aliased to SelectedGroupKeyAliasPrefix and its label. The /api/search envelope reads
 // the selected values onto each span and splits the spansets by the keys.
 //
 // Nested-set intrinsics (nestedSetParent / nestedSetLeft / nestedSetRight —

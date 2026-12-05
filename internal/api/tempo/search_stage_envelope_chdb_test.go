@@ -290,14 +290,15 @@ func TestSearchStagesAfterGrouping_ChDB(t *testing.T) {
 	}
 }
 
-// valueKeySeed is one trace `…005`: a Server root `…001` (num=5,
+// valueKeySeed is one trace `…005`: a Server root `…001` (num=5, flag=true,
 // rpc.method=Root, span service.name=span-svc) and Client children `…002`
-// (ChildA, no num) and `…003` (num=7, ChildB), all in resource service
-// gateway. The reference ingests num as an int attribute.
+// (ChildA, no num, no flag) and `…003` (num=7, flag=false, ChildB), all in
+// resource service gateway. The reference ingests num as an int attribute and
+// flag as a bool one.
 const valueKeySeed = `INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, SpanName, SpanKind, Duration, Timestamp, StatusCode, SpanAttributes, ResourceAttributes) VALUES
-    ('c0000000000000000000000000000005', '3000000000000001', '', 'root', 'Server', 3000, toDateTime64('2026-05-01 12:00:00.000000001', 9), 'Unset', map('num', '5', 'rpc.method', 'Root', 'service.name', 'span-svc'), map('service.name', 'gateway')),
+    ('c0000000000000000000000000000005', '3000000000000001', '', 'root', 'Server', 3000, toDateTime64('2026-05-01 12:00:00.000000001', 9), 'Unset', map('num', '5', 'flag', 'true', 'rpc.method', 'Root', 'service.name', 'span-svc'), map('service.name', 'gateway')),
     ('c0000000000000000000000000000005', '3000000000000002', '3000000000000001', 'child-a', 'Client', 1000, toDateTime64('2026-05-01 12:00:00.000000002', 9), 'Unset', map('rpc.method', 'ChildA'), map('service.name', 'gateway')),
-    ('c0000000000000000000000000000005', '3000000000000003', '3000000000000001', 'child-b', 'Client', 1000, toDateTime64('2026-05-01 12:00:00.000000003', 9), 'Unset', map('num', '7', 'rpc.method', 'ChildB'), map('service.name', 'gateway'));`
+    ('c0000000000000000000000000000005', '3000000000000003', '3000000000000001', 'child-b', 'Client', 1000, toDateTime64('2026-05-01 12:00:00.000000003', 9), 'Unset', map('num', '7', 'flag', 'false', 'rpc.method', 'ChildB'), map('service.name', 'gateway'));`
 
 // TestSearchByValueKeys_ChDB pins by() keys that reference Tempo evaluates
 // span by span (FieldExpression.execute) over valueKeySeed: a comparison or
@@ -331,6 +332,45 @@ func TestSearchByValueKeys_ChDB(t *testing.T) {
 		{
 			`{ } | by(span.num * 1.5) | select(name)`,
 			"005: [by(span.num * 1.5)=b:false] 002(child-a){} m=1 | [by(span.num * 1.5)=d:10.5] 003(child-b){} m=1 | [by(span.num * 1.5)=d:7.5] 001(root){} m=1",
+		},
+		// Arithmetic is an integer when both operands are and a float
+		// otherwise, durations included; a unary minus keeps its operand's
+		// type; a non-finite float is proto3 JSON's "Infinity".
+		{
+			`{ } | by(span.num + span.num) | select(name)`,
+			"005: [by(span.num + span.num)=b:false] 002(child-a){} m=1 | [by(span.num + span.num)=i:10] 001(root){} m=1 | " +
+				"[by(span.num + span.num)=i:14] 003(child-b){} m=1",
+		},
+		{
+			`{ span.num != nil } | by(-span.num) | select(name)`,
+			"005: [by(-span.num)=i:-5] 001(root){} m=1 | [by(-span.num)=i:-7] 003(child-b){} m=1",
+		},
+		{
+			`{ } | by(span.num % 2) | select(name)`,
+			"005: [by(span.num % 2)=b:false] 002(child-a){} m=1 | [by(span.num % 2)=i:1] 001(root){} 003(child-b){} m=2",
+		},
+		{
+			`{ } | by(duration * 2) | select(name)`,
+			"005: [by(duration * 2)=d:2000] 002(child-a){} 003(child-b){} m=2 | [by(duration * 2)=d:6000] 001(root){} m=1",
+		},
+		{
+			`{ } | by(nestedSetLeft / 0.0) | select(name)`,
+			"005: [by(nestedSetLeft / 0.0)=d:+Inf] 001(root){} 002(child-a){} 003(child-b){} m=3",
+		},
+		// A NOT over a bare boolean attribute negates the attribute's value.
+		{
+			`{ span.flag != nil } | by(!span.flag) | select(name)`,
+			"005: [by(!span.flag)=b:false] 001(root){} m=1 | [by(!span.flag)=b:true] 003(child-b){} m=1",
+		},
+		// A key folded to IN carries Tempo's spelling of the operator.
+		{
+			`{ } | by(span.num = 5 || span.num = 7) | select(name)`,
+			"005: [by(span.num IN [5, 7])=b:false] 002(child-a){} m=1 | [by(span.num IN [5, 7])=b:true] 001(root){} 003(child-b){} m=2",
+		},
+		// A key computing over a nested-set intrinsic reads the numbering.
+		{
+			`{ } | by(nestedSetLeft > 1) | select(name)`,
+			"005: [by(nestedSetLeft > 1)=b:false] 001(root){} m=1 | [by(nestedSetLeft > 1)=b:true] 002(child-a){} 003(child-b){} m=2",
 		},
 		{
 			`{ } | by(nestedSetParent) | select(name)`,
@@ -389,6 +429,52 @@ func TestSpansetGuardReadsTheSearchedTraces_ChDB(t *testing.T) {
 	}
 	for _, materialized := range []bool{false, true} {
 		srv := newMaterializedServer(t, materialized, groupedStagesSeed)
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("materialized=%t/%s", materialized, tc.query), func(t *testing.T) {
+				if got := renderSearchWindow(t, srv, tc.query, start, end); got != tc.want {
+					t.Errorf("got\n%s\nwant\n%s", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// guardWindowSeed is two traces around the window 10:00-10:30. `…a01`
+// overlaps it: Server spans `a` (09:40, lasting 30m) and `b` (09:41), and a
+// Client `c` under `b` at 10:10. `…a02` ends before it: Internal spans `a`
+// and `b` at 09:20 and a Consumer under `b`. `…a03` lies inside it: an
+// Internal `a` at 10:10 with a Consumer child `c`.
+const guardWindowSeed = `INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, SpanName, SpanKind, Duration, Timestamp, StatusCode, SpanAttributes, ResourceAttributes) VALUES
+    ('a0000000000000000000000000000a01', '4000000000000001', '', 'a', 'Server', 1800000000000, toDateTime64('2026-05-01 09:40:00', 9), 'Unset', map(), map('service.name', 'gateway')),
+    ('a0000000000000000000000000000a01', '4000000000000002', '4000000000000001', 'b', 'Server', 1000, toDateTime64('2026-05-01 09:41:00', 9), 'Unset', map(), map('service.name', 'gateway')),
+    ('a0000000000000000000000000000a01', '4000000000000003', '4000000000000002', 'c', 'Client', 1000, toDateTime64('2026-05-01 10:10:00', 9), 'Unset', map(), map('service.name', 'gateway')),
+    ('a0000000000000000000000000000a02', '5000000000000001', '', 'a', 'Internal', 1000, toDateTime64('2026-05-01 09:20:00', 9), 'Unset', map(), map('service.name', 'gateway')),
+    ('a0000000000000000000000000000a02', '5000000000000002', '5000000000000001', 'b', 'Internal', 1000, toDateTime64('2026-05-01 09:20:01', 9), 'Unset', map(), map('service.name', 'gateway')),
+    ('a0000000000000000000000000000a02', '5000000000000003', '5000000000000002', 'c', 'Consumer', 1000, toDateTime64('2026-05-01 09:20:02', 9), 'Unset', map(), map('service.name', 'gateway')),
+    ('a0000000000000000000000000000a03', '6000000000000001', '', 'a', 'Internal', 1000, toDateTime64('2026-05-01 10:10:00', 9), 'Unset', map(), map('service.name', 'gateway')),
+    ('a0000000000000000000000000000a03', '6000000000000002', '6000000000000001', 'c', 'Consumer', 1000, toDateTime64('2026-05-01 10:10:01', 9), 'Unset', map(), map('service.name', 'gateway'));`
+
+// TestSpansetGuardRaisesForEvaluatedTraces_ChDB pins that the guard fails a
+// trace the search evaluates through either operand, and only such a trace,
+// over guardWindowSeed and the window 10:00-10:30. In `…a01` only the Client
+// operand has spans inside the window, yet its Server operand splits into two
+// spansets over the whole trace, so Tempo fails; `…a02`, outside the window,
+// splits the inner operand of a nested operation, which Tempo never
+// evaluates.
+func TestSpansetGuardRaisesForEvaluatedTraces_ChDB(t *testing.T) {
+	const (
+		start = "1777629600" // 2026-05-01T10:00:00Z
+		end   = "1777631400" // 2026-05-01T10:30:00Z
+	)
+	cases := []struct{ query, want string }{
+		{`({ kind = server } | by(name)) >> ({ kind = client })`, spansetOperationMultiple},
+		{`({ kind = server } | by(name)) !>> ({ kind = client })`, spansetOperationMultiple},
+		{`({ kind = consumer } | by(kind)) >> (({ kind = internal } | by(name)) > ({ kind = consumer }))`, ""},
+		{`(({ kind = internal } | by(name)) > ({ kind = consumer })) || ({ kind = consumer })`, "a03: [] 002(c){} m=1"},
+		{`(({ kind = server } | by(name)) > ({ kind = client })) && ({ name = "c" })`, spansetOperationMultiple},
+	}
+	for _, materialized := range []bool{false, true} {
+		srv := newMaterializedServer(t, materialized, guardWindowSeed)
 		for _, tc := range cases {
 			t.Run(fmt.Sprintf("materialized=%t/%s", materialized, tc.query), func(t *testing.T) {
 				if got := renderSearchWindow(t, srv, tc.query, start, end); got != tc.want {
