@@ -2664,8 +2664,13 @@ func (r BuildRange) Contains(v Version) bool {
 
 // unsafeRanges returns every UnsafeBuilds range containing server.
 func (f Feature) unsafeRanges(server Version) []BuildRange {
+	return rangesContaining(f.UnsafeBuilds, server)
+}
+
+// rangesContaining returns every range of ranges containing server.
+func rangesContaining(ranges []BuildRange, server Version) []BuildRange {
 	var out []BuildRange
-	for _, r := range f.UnsafeBuilds {
+	for _, r := range ranges {
 		if r.Contains(server) {
 			out = append(out, r)
 		}

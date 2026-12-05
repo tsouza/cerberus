@@ -147,6 +147,9 @@ export const mirroredImages = [
   // reuse the querylog floor (24.8.14.39) and the chserver floor (25.3.14.14) above.
   'clickhouse/clickhouse-server:26.5.7.64-alpine',
   'clickhouse/clickhouse-server:26.8.10.6-alpine',
+  // The column-TTL integration tests' pre-fix server (CH_NESTED_TTL_PRE_FIX_IMAGE):
+  // the last 26.8 build before the Nested column TTL fix (ClickHouse#129438).
+  'clickhouse/clickhouse-server:26.8.47.5-alpine',
   // test/chserver's analyzer-posture probe: the first line whose analyzer is
   // mandatory. 26.9.1.1629, the line's first release, is the distinct-spill
   // probe's floor build: the first carrying the external DISTINCT.

@@ -971,11 +971,17 @@ func (a *ModifyColumnCodecBuilder) SQL() string {
 //
 // A Nested column's subcolumns (materialized by ClickHouse as ordinary
 // Array(...) columns, e.g. `Events.Attributes Array(Map(...))`) accept a
-// TTL the same way ordinary columns do — verified empirically that
-// `ALTER TABLE ... MATERIALIZE TTL` clears an expired row's Nested
-// subcolumn to its default (empty array) independently of a fresh row
-// sharing the same part, while every other subcolumn (and the row itself)
-// is untouched.
+// TTL the same way ordinary columns do. They share one array-sizes stream
+// in a Wide part, so what an expiry writes depends on the server: on a
+// build with the chopt.NestedColumnTTLDefect fix, `ALTER TABLE ...
+// MATERIALIZE TTL` turns an expired row's subcolumn into an array of its
+// type's default of the SAME length (`[{}, {}]` for a Map element) and
+// every sibling subcolumn keeps its values; on an older build it writes an
+// empty array whose sizes overwrite the shared stream, wiping the expired
+// row's siblings and shifting elements into the rows after it. This
+// builder renders the same statement for both; unless every server carries
+// the fix, internal/schema/ddl refuses a Nested-subcolumn TTL and removes one
+// an existing table carries (ModifyColumnRemoveTTLBuilder).
 //
 // Like every column TTL, this materializes lazily: the ALTER is
 // metadata-only, and existing parts keep their current values until a
@@ -1076,6 +1082,60 @@ func (a *ModifyColumnTTLBuilder) frag() Frag {
 // text via RenderDDL (which asserts the no-positional-bindings DDL
 // invariant).
 func (a *ModifyColumnTTLBuilder) SQL() string {
+	return RenderDDL(a.frag())
+}
+
+// ModifyColumnRemoveTTLBuilder renders
+// `ALTER TABLE [<db>.]<table> [ON CLUSTER x] MODIFY COLUMN IF EXISTS <col>
+// REMOVE TTL`, the inverse of ModifyColumnTTLBuilder: it drops a column's
+// TTL clause and leaves the type, codec and data untouched. ClickHouse
+// rejects it (code 36, "doesn't have TTL") on a column that carries no TTL,
+// so a caller wanting an idempotent removal checks the column first. Like
+// the other DDL builders it binds no positional `?` values.
+type ModifyColumnRemoveTTLBuilder struct {
+	database string // "" => unqualified table reference
+	table    string
+	column   string
+	cluster  string // "" => no ON CLUSTER clause
+}
+
+// AlterTableModifyColumnRemoveTTL starts a MODIFY COLUMN REMOVE TTL builder
+// for <column> (an ordinary column or a `Parent.Child` Nested subcolumn) of
+// [<database>.]<table>.
+func AlterTableModifyColumnRemoveTTL(database, table, column string) *ModifyColumnRemoveTTLBuilder {
+	return &ModifyColumnRemoveTTLBuilder{database: database, table: table, column: column}
+}
+
+// OnCluster adds an `ON CLUSTER <name>` clause, as ModifyColumnTTLBuilder's
+// OnCluster does.
+func (a *ModifyColumnRemoveTTLBuilder) OnCluster(name string) *ModifyColumnRemoveTTLBuilder {
+	a.cluster = name
+	return a
+}
+
+// frag assembles the statement from the same typed pieces
+// ModifyColumnTTLBuilder.frag uses.
+func (a *ModifyColumnRemoveTTLBuilder) frag() Frag {
+	return func(b *Builder) {
+		ddlToken("ALTER TABLE ")(b)
+		if a.database != "" {
+			BareIdent(a.database)(b)
+			ddlToken(".")(b)
+		}
+		BareIdent(a.table)(b)
+		if a.cluster != "" {
+			ddlToken(" ")(b)
+			OnCluster(a.cluster)(b)
+		}
+		ddlToken(" MODIFY COLUMN IF EXISTS ")(b)
+		Col(a.column)(b)
+		ddlToken(" REMOVE TTL")(b)
+	}
+}
+
+// SQL renders the ALTER TABLE MODIFY COLUMN REMOVE TTL statement to
+// ClickHouse text via RenderDDL.
+func (a *ModifyColumnRemoveTTLBuilder) SQL() string {
 	return RenderDDL(a.frag())
 }
 
