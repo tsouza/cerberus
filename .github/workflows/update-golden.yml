@@ -344,7 +344,7 @@ jobs:
         if: needs.plan.outputs.cardinality_predecessors != ''
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download ${{ github.run_id }} --pattern 'golden-patch-*' --dir patches
+        run: node .github/scripts/gh-run-download.mjs ${{ github.run_id }} --pattern 'golden-patch-*' --dir patches
 
       # Apply every selected predecessor's patch and commit it, so this leg's
       # OWN packaging step (below) sees only what IT changed. Without the
@@ -448,7 +448,7 @@ jobs:
       - name: Download every leg's patch
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download ${{ github.run_id }} --pattern 'cardinality-leg-patch-*' --dir patches
+        run: node .github/scripts/gh-run-download.mjs ${{ github.run_id }} --pattern 'cardinality-leg-patch-*' --dir patches
 
       # No commit here, unlike the leg's own predecessor-context step: the seal
       # test reads test/perf/cardinality-baseline/** straight off disk, and the
@@ -530,7 +530,7 @@ jobs:
       - name: Download shard patches
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download ${{ github.run_id }} --pattern 'golden-patch-*' --dir patches
+        run: node .github/scripts/gh-run-download.mjs ${{ github.run_id }} --pattern 'golden-patch-*' --dir patches
 
       - name: Validate, commit, and push once
         id: publish

@@ -285,7 +285,7 @@ jobs:
       - name: Download every leg's patch
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download ${{ github.run_id }} --pattern 'cardinality-leg-patch-*' --dir patches
+        run: node .github/scripts/gh-run-download.mjs ${{ github.run_id }} --pattern 'cardinality-leg-patch-*' --dir patches
 
       - name: Apply every leg's patch
         env:

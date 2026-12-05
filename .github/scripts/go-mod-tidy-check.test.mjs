@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { DEFAULT_MODULES, parseModules } from './go-mod-tidy-check.mjs';
+import { DEFAULT_MODULES, parseModules, tidyModule } from './go-mod-tidy-check.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI = join(HERE, 'go-mod-tidy-check.mjs');
@@ -54,5 +54,39 @@ test('the CLI passes when tidy changes nothing and fails with the diff when it d
     assert.match(res.stdout + res.stderr, /go mod tidy changed go\.mod\/go\.sum/);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// A scripted `go mod tidy`: each call answers the next result and records its cwd.
+function scriptedTidy(...results) {
+  const calls = [];
+  const spawn = (program, args, opts) => {
+    calls.push({ argv: [program, ...args], cwd: opts.cwd });
+    return results[Math.min(calls.length, results.length) - 1];
+  };
+  return { calls, spawn };
+}
+const quiet = { sleep: () => {}, onLog: () => {} };
+const proxyFault = {
+  status: 1,
+  stdout: '',
+  stderr: 'github.com/keybase/go-keychain@v0.0.1: read "https://proxy.golang.org/github.com/keybase/go-keychain/@v/v0.0.1.zip": ' +
+    'stream error: stream ID 353; INTERNAL_ERROR; received from peer\n',
+};
+
+test('a transient module-proxy fault during tidy is retried, then passes', () => {
+  const { calls, spawn } = scriptedTidy(proxyFault, { status: 0, stdout: '', stderr: '' });
+  const result = tidyModule('test/oracle', { spawn, ...quiet });
+  assert.equal(result.verdict, 'succeeded');
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls.map((c) => c.cwd), ['test/oracle', 'test/oracle']);
+  assert.deepEqual(calls[0].argv, ['go', 'mod', 'tidy']);
+});
+
+test('a non-transient tidy failure fails on the first attempt', () => {
+  for (const stderr of ['go: updates to go.mod needed\n', 'verifying example.com/y@v1.0.0: checksum mismatch\n']) {
+    const { calls, spawn } = scriptedTidy({ status: 1, stdout: '', stderr }, { status: 0 });
+    assert.throws(() => tidyModule('.', { spawn, ...quiet }), /go mod tidy failed in \. \(status 1, (not-transient|never-retryable) after 1 attempt/);
+    assert.equal(calls.length, 1, stderr);
   }
 });

@@ -177,7 +177,8 @@ test('workflow keeps write authority out of matrix jobs and publishes once', () 
   assert.match(workflow, /strategy:\n(?:\s+#.*\n)*\s+fail-fast: false\n\s+matrix:/);
   assert.match(workflow, /persist-credentials: false/);
   assert.match(workflow, /uses: actions\/upload-artifact@v7/);
-  assert.match(workflow, /gh run download/);
+  assert.match(workflow, /run: node \.github\/scripts\/gh-run-download\.mjs /);
+  assert.doesNotMatch(workflow, /run: gh run download/, 'a download retries a transient artifact-store answer');
   assert.match(workflow, /token: \$\{\{ secrets\.RELEASE_PAT \}\}/);
   assert.equal((workflow.match(/MODE: apply-push/g) ?? []).length, 1);
   assert.match(regenerate, /permissions:\n\s+contents: read/);

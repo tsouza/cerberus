@@ -45,6 +45,9 @@ what a 404 means to it instead of inheriting one of eleven pasted copies that
 disagreed), and `ghPaginate({ url, token, pick, maxPages })` (every item across
 every `per_page=100` page, stopping on the first short one; with `maxPages`, a
 walk that never shortens throws instead of returning a silent prefix).
+A GET/HEAD that fails in transport, or is answered 502, 503 or 504, is retried
+under `lib/registry.mjs`'s attempt budget with a linear backoff, and the final
+error names the last status; any other status and every write fail at once.
 `GITHUB_PER_PAGE` is the one named copy of the page size. Used by every
 script that reads the API: `forbid-deferral`, `rejection-parity-divergence-
 liveness`, `update-golden-guard`, `issue-label`, `chaos-not-applicable-rate`,
@@ -179,6 +182,17 @@ not two:
   `rateLimitDiagnosis()` is the one explanation every consumer prints for it.
 - **everything else**: a genuine build / command failure. Fails on the first
   attempt, unretried.
+
+The same module is the policy for every other network fetch CI performs: the
+Go module proxy (`go-module-fetch.mjs`, `go-mod-tidy-check.mjs`), the GitHub
+REST API (`lib/gh-api.mjs`) and the artifact store (`gh-run-download.mjs`).
+`transientHttpStatuses` (502, 503, 504) and `isTransientHttpStatus()` are the
+HTTP half of the transport class, also recognised in the GitHub CLI's
+`HTTP 503: …` output. `retryCommand({ argv, backoffStepSeconds,
+neverRetryable, beforeRetry, … })` is the loop for any command-shaped fetch: it
+asks `neverRetryable` first, retries only a transient fault, runs
+`beforeRetry` before each new attempt, and returns the attempt count and a
+verdict. Tested by `lib/registry.test.mjs`.
 
 `pullImageWithRetry(ref, …)` is that policy applied to acquiring one image, and
 is the only implementation of the loop: `pull-buildkit-image.mjs` (the buildx
@@ -2509,10 +2523,28 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
   `test/oracle`, which drifts the same way) and fails with the diff when
   go.mod / go.sum changed — goreleaser's `before` hook tidies on every
   release, so an untidy module means the release mutates the tree it cuts
-  from. Replaced an inline loop plus diff branch.
+  from. Replaced an inline loop plus diff branch. Each tidy runs through
+  `go-module-fetch.mjs`'s `runWithRetry`: tidy resolves `all`, tests of
+  dependencies included, which the warm step does not fetch, so a transient
+  module-proxy fault is retried; any other failure stops on the first attempt.
   - Env: `MODULES` (optional; default `. test/oracle`).
   - Exit: `0` when tidy changed nothing; `1` with the diff otherwise.
-  - Tests: `go-mod-tidy-check.test.mjs` (run in `ci.yml`, with a stub `go`).
+  - Tests: `go-mod-tidy-check.test.mjs` (run in `ci.yml`, with a stub `go` and
+    a scripted one for the retry).
+- **`gh-run-download.mjs`** — every workflow step that downloads its own run's
+  artifacts (`e2e.yml`'s compose and k3d crawl slices, `update-golden.yml`'s
+  golden and cardinality patches, `post-merge-drift.yml`'s cardinality patches).
+  Runs `gh run download <args>` under `lib/registry.mjs`'s `retryCommand`: a
+  502/503/504 from the artifact store (for example `HTTP 503: 503 Egress is
+  over the account limit.`) is retried with a linear backoff, while a 4xx or a
+  pattern no artifact matches fails on the first attempt. `gh run download`
+  refuses to extract over a file an earlier attempt wrote, so each retry first
+  removes the destination; `--dir` is required and must not exist beforehand,
+  so the script only ever removes what it created.
+  - Args: the `gh run download` arguments, `--dir` included.
+  - Env: `GH_DOWNLOAD_BACKOFF_STEP_SECONDS` (optional; default `10`).
+  - Exit: `gh run download`'s status; `1` when `--dir` is missing or exists.
+  - Tests: `gh-run-download.test.mjs` (run in `ci.yml`).
 - **`release-version-gate.mjs`** — `release.yml`, the `gate` job (app side).
   The publish-on-merge pipeline ships when a validated `release/*` PR is MERGED
   to main (not on a raw pushed tag — that trigger is retired). On the resulting
@@ -3417,12 +3449,14 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
   a CH-recreating scenario (port `19001` — distinct so it never races
   `e2e-seed-rolling`'s own long-lived forward). Opens a throwaway `kubectl
   port-forward svc/clickhouse <PORT>:9000`, waits for it to accept a
-  connection, runs the Go seeder (`test/e2e/seed/cmd/seed`) against it, and
-  tears the forward down on every exit path.
+  connection (`lib/k8s.mjs`'s `waitForForward`), runs the Go seeder
+  (`test/e2e/seed/cmd/seed`) against it, and tears the forward down on every
+  exit path.
   - Env: `NAMESPACE` (default `cerberus`), `PORT` (default `19000`),
     `LOG_PATH` (default `/tmp/cerberus-e2e-seed-pf.log`).
-  - Exit: the Go seeder's own exit status; `1` if the port-forward never
-    accepts a connection within its wait budget.
+  - Exit: the Go seeder's own exit status; `1` if the port-forward exits or
+    never accepts a connection, after printing its log and the status of the
+    pods behind `svc/clickhouse` (`forwardDiagnostics`).
 - **`e2e-seed-rolling.mjs`** — the Justfile (`e2e-seed-rolling`), extracted
   from the recipe's inline bash (cerberus issue #3096). Launches the
   reconnecting port-forward supervisor
@@ -3436,7 +3470,14 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
   #590/#615/#617/#693 just to survive Playwright suite drift.
   - Env: `NAMESPACE` (default `cerberus`), `PORT` (default `19000`).
   - Exit: `0` once the initial seed lands; `1` if the port-forward never
-    opens, or the initial seed does not land within its own wait budget.
+    opens (with the supervisor's log and the ClickHouse pod status printed),
+    or the initial seed does not land within its own wait budget.
+  - The forward wait is `lib/k8s.mjs`'s `waitForForward`, shared with
+    `e2e-seed.mjs`: it ends as soon as kubectl's local port accepts a
+    connection and is bounded by kubectl's own default
+    `--pod-running-timeout` (1 minute). kubectl opens its stream to the pod
+    before it listens, and that takes seconds while the cluster is absorbing
+    a burst of new pods, as it is right after an e2e bring-up.
 - **`e2e-seed-stop.mjs`** — the Justfile (`e2e-seed-stop`, also called from
   `e2e-down`), extracted from the recipe's inline bash (cerberus issue
   #3096). Idempotent teardown of the rolling seeder + its port-forward
@@ -4460,8 +4501,10 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
     fetch actually failed — so `all`, which adds the test dependencies OF
     dependencies, buys nothing.
   - It cannot mask a real failure, and each layer is asserted on the ATTEMPT
-    COUNT rather than the exit code. (a) `isFetchOnly()` refuses anything but
-    `go mod download` / `go install`, so `go test`, `go list`, `go build`,
+    COUNT rather than the exit code. (a) `isFetchOnly()`, checked inside
+    `runWithRetry` itself, refuses anything but `go mod download` / `go
+    install` / `go mod tidy` (which resolves and fetches but compiles nothing),
+    so `go test`, `go list`, `go build`,
     `just` and `gremlins unleash` are unwrappable by construction and still fail
     on attempt 1. (b) A retry requires an `isTransientRegistryFailure()` match,
     which a Go compile error never gets. (c) The never-retry set above is asked

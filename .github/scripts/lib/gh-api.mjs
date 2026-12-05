@@ -29,10 +29,13 @@
 //                           A 204 resolves to null. `init` is passed to fetch
 //                           (method, body) with the headers merged in;
 //                           `fetchImpl` is injectable for tests.
-//                           GET/HEAD transport failures receive three attempts
-//                           with linear backoff. HTTP failures, aborts, malformed
-//                           requests, and writes are not retried. `waitImpl` is
-//                           injectable so retry tests do not sleep.
+//                           A GET/HEAD that fails in transport, or is answered
+//                           502, 503 or 504, is retried under lib/registry.mjs's
+//                           attempt budget with a linear backoff; after the last
+//                           attempt the error names the final status. Every
+//                           other HTTP status, aborts, malformed requests and
+//                           writes are not retried. `waitImpl` is injectable so
+//                           retry tests do not sleep.
 //   withPage(url, page, perPage)
 //                           `url` with `per_page` and `page` appended.
 //   ghPaginate({ url, token, headers, what, pick, perPage, maxPages, fetchImpl })
@@ -46,6 +49,8 @@
 
 import { setTimeout as wait } from 'node:timers/promises';
 
+import { isTransientHttpStatus, registryAttempts } from './registry.mjs';
+
 export const GITHUB_API_VERSION = '2022-11-28';
 export const DEFAULT_API_BASE = 'https://api.github.com';
 export const GITHUB_PER_PAGE = 100;
@@ -55,8 +60,8 @@ export const NOT_FOUND_NULL = 'null';
 export const NOT_FOUND_THROW = 'throw';
 
 const DEFAULT_ACCEPT = 'application/vnd.github+json';
-const readTransportAttempts = 3;
-const readTransportBackoffMs = 1000;
+// Attempt N waits N × this before the next one.
+const readRetryBackoffMs = 1000;
 
 export function ghHeaders(token, { accept = DEFAULT_ACCEPT, userAgent } = {}) {
   const headers = {
@@ -84,28 +89,36 @@ export async function ghJSON(
     headers: { ...(token ? ghHeaders(token) : {}), ...(headers ?? {}), ...(init.headers ?? {}) },
   };
   const isRead = ['GET', 'HEAD'].includes(method.toUpperCase());
-  let res;
   for (let attempt = 1; ; attempt++) {
+    let res;
     try {
       res = await fetchImpl(url, request);
-      break;
     } catch (cause) {
       // Fetch rejects with this TypeError on transport failures. AbortError,
       // malformed requests, HTTP errors, and non-idempotent writes are not retried.
       const transportFailure = cause instanceof TypeError && cause.message === 'fetch failed';
       if (!isRead || !transportFailure || init.signal?.aborted) throw cause;
-      if (attempt === readTransportAttempts) {
+      if (attempt === registryAttempts) {
         throw new Error(`${what ?? method}: fetch failed after ${attempt} attempts for ${url}`, { cause });
       }
-      await waitImpl(attempt * readTransportBackoffMs);
+      await waitImpl(attempt * readRetryBackoffMs);
+      continue;
     }
+    const transientStatus = isRead && isTransientHttpStatus(res.status) && !init.signal?.aborted;
+    if (transientStatus && attempt < registryAttempts) {
+      // Release the connection the unread body holds before asking again.
+      await res.body?.cancel();
+      await waitImpl(attempt * readRetryBackoffMs);
+      continue;
+    }
+    if (res.status === HTTP_NOT_FOUND && notFound === NOT_FOUND_NULL) return null;
+    if (!res.ok) {
+      const after = transientStatus ? ` after ${attempt} attempts` : '';
+      throw new Error(`${what ?? method}: HTTP ${res.status} ${res.statusText}${after} for ${url}`);
+    }
+    if (res.status === HTTP_NO_CONTENT) return null;
+    return res.json();
   }
-  if (res.status === HTTP_NOT_FOUND && notFound === NOT_FOUND_NULL) return null;
-  if (!res.ok) {
-    throw new Error(`${what ?? method}: HTTP ${res.status} ${res.statusText} for ${url}`);
-  }
-  if (res.status === HTTP_NO_CONTENT) return null;
-  return res.json();
 }
 
 export function withPage(url, page, perPage = GITHUB_PER_PAGE) {
