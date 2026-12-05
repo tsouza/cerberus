@@ -265,7 +265,7 @@ export function forwardDiagnostics(kubectl, { service, logPath }) {
   try {
     labels = Object.entries(JSON.parse(selector.stdout || '{}')).map(([k, v]) => `${k}=${v}`).join(',');
   } catch {
-    labels = '';
+    // Not JSON: the Service reports no usable selector, so labels stays empty.
   }
   if (selector.status !== 0 || !labels) {
     sections.push(`--- svc/${service} ---\n${(selector.stderr || 'no selector').trim()}`);
