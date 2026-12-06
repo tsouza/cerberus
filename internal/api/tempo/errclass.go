@@ -100,12 +100,31 @@ const (
 // the guard as this error, whose text is Tempo's.
 var ErrSpansetOperationMultiple = errors.New(traceql_lower.SpansetOperationMultipleMessage)
 
+// EvaluationError is an error reference Tempo's engine returns while
+// evaluating a span (FieldExpression.execute: an integer division by zero, a
+// `!` over a non-boolean). The lowering raises its text through a guard
+// (traceql.EvaluationErrorMessage), and a search answers it as Tempo does.
+type EvaluationError struct {
+	// Message is Tempo's error text.
+	Message string
+}
+
+func (e *EvaluationError) Error() string { return e.Message }
+
 // tempoSearchError returns the error a search answers for err: the guard a
 // structural operator over several spansets per trace raises is
-// ErrSpansetOperationMultiple, every other error is itself.
+// ErrSpansetOperationMultiple, a guard raising one of Tempo's evaluation
+// errors is an EvaluationError, every other error is itself.
 func tempoSearchError(err error) error {
-	if msg, ok := chclient.GuardExceptionMessage(err); ok && strings.HasPrefix(msg, traceql_lower.SpansetOperationMultipleMessage) {
+	msg, ok := chclient.GuardExceptionMessage(err)
+	if !ok {
+		return err
+	}
+	if strings.HasPrefix(msg, traceql_lower.SpansetOperationMultipleMessage) {
 		return ErrSpansetOperationMultiple
+	}
+	if text, ok := traceql_lower.EvaluationErrorMessage(msg); ok {
+		return &EvaluationError{Message: text}
 	}
 	return err
 }
@@ -154,10 +173,10 @@ func ClassifyErr(err error) ErrClass {
 		return ErrClassParse
 	case errors.Is(err, errLowerStage):
 		return ErrClassLower
-	case errors.Is(err, ErrSpansetOperationMultiple):
-		// Reference Tempo's querier answers the engine's
-		// errSpansetOperationMultiple as an internal error: HTTP 500 with
-		// the error's text.
+	case errors.Is(err, ErrSpansetOperationMultiple), errors.As(err, new(*EvaluationError)):
+		// Reference Tempo's querier answers an engine evaluation error
+		// (errSpansetOperationMultiple among them) as an internal error:
+		// HTTP 500 with the error's text.
 		return ErrClassInternal
 	case strings.Contains(err.Error(), engineEmitStagePrefix):
 		return ErrClassInternal

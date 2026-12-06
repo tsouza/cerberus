@@ -1094,6 +1094,9 @@ func lowerFieldExprAt(e traceql.FieldExpression, s schema.Traces, value bool) (c
 // filter's whole predicate (lowerSpansetFilter), an AND/OR operand
 // (lowerBinaryOperation), and a logical-NOT operand (lowerUnaryNot).
 //
+// A bare attribute there reads as its boolean value (lowerAttributeIs):
+// `{ span.flag }` is `{ span.flag = true }`.
+//
 // Those are also the only positions where a bare `parent` (IntrinsicParent)
 // means TraceQL's "this span has a parent" boolean — ast.Attribute's own
 // impliedType() marks IntrinsicParent TypeNil (unlike every other backed
@@ -1122,6 +1125,9 @@ func lowerBooleanFieldExpr(e traceql.FieldExpression, s schema.Traces, ctx notCo
 			Left:  &chplan.ColumnRef{Name: s.ParentSpanIDColumn},
 			Right: &chplan.LitString{V: ""},
 		}, nil
+	}
+	if attr, ok := booleanReadAttribute(e); ok {
+		return lowerAttributeIs(attr, true, s)
 	}
 	if u, ok := asUnaryOperation(e); ok && u.Op == traceql.OpNot {
 		return lowerUnaryNot(u, s, ctx)
@@ -1373,24 +1379,13 @@ func negate(e traceql.FieldExpression, s schema.Traces, ctx notContext) (chplan.
 
 // negateValue lowers `!(e)` in a value position (notContextValue): the
 // negation of e, as Tempo's UnaryOperation.execute computes it span by span.
-// A bare attribute operand is read as a boolean: its stored text "true" is
-// true, any other text false, and an absent attribute, which Tempo refuses to
-// negate (#4575), false.
+// A bare attribute operand is read as a boolean, and a span on which it is
+// not one fails the query (negateAttributeValue).
 func negateValue(e traceql.FieldExpression, s schema.Traces) (chplan.Expr, error) {
-	attr, bare := fieldExprAttribute(e)
-	if !bare || attr.Intrinsic != traceql.IntrinsicNone {
-		return negate(e, s, notContextValue)
+	if attr, ok := booleanReadAttribute(e); ok {
+		return negateAttributeValue(attr, s)
 	}
-	cell, err := lowerAttributeValue(attr, s)
-	if err != nil {
-		return nil, err
-	}
-	present := &chplan.FuncCall{Fn: chplan.FnNullIf, Args: []chplan.Expr{cell, &chplan.LitString{V: ""}}}
-	truth := &chplan.Binary{Op: chplan.OpEq, Left: present, Right: &chplan.LitString{V: "true"}}
-	return &chplan.FuncCall{Fn: chplan.FnIfNull, Args: []chplan.Expr{
-		&chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{truth}},
-		&chplan.LitBool{V: false},
-	}}, nil
+	return negate(e, s, notContextValue)
 }
 
 // lowerTopLevelOr lowers an OR that is the whole spanset filter predicate and
@@ -1809,7 +1804,12 @@ func lowerBinaryOperation(b *traceql.BinaryOperation, s schema.Traces, value boo
 	// trace's overall time bounds), so the comparison is real rather
 	// than constant-false. Intercept before generic lowering would
 	// mis-resolve the name to a SpanAttributes map lookup.
-	if expr, handled, err := lowerTraceScopedBinary(b, op, s); handled {
+	if expr, handled, err := lowerTraceScopedBinary(b, op, s, value); handled {
+		return expr, err
+	}
+	// Integer `/`, `%` and `^` follow Tempo's int∘int arithmetic, ahead of
+	// the nested-set interception, whose positions are integers too.
+	if expr, handled, err := lowerIntegerArithmetic(b, op, s, value); handled {
 		return expr, err
 	}
 	// Nested-set intrinsics (nestedSetParent / nestedSetLeft /
@@ -1871,6 +1871,12 @@ func lowerBinaryOperation(b *traceql.BinaryOperation, s schema.Traces, value boo
 	if err != nil {
 		return nil, err
 	}
+	var operandGuards []chplan.Expr
+	if op == chplan.OpOr {
+		if operandGuards, err = orOperandGuards(b, s); err != nil {
+			return nil, err
+		}
+	}
 	// Map(String, String) coercion: SpanAttributes / ResourceAttributes
 	// are typed Map(String, String) in OTel-CH, so a bare
 	// `SpanAttributes['http.status_code'] >= 500` comparison fails in
@@ -1891,9 +1897,12 @@ func lowerBinaryOperation(b *traceql.BinaryOperation, s schema.Traces, value boo
 	// NO_COMMON_TYPE (the showcase's static:bool panel 502'd).
 	lhs, rhs = coerceBoolFieldAccess(op, lhs, rhs)
 	if folded, ok := foldTrivialBoolConjunct(op, lhs, rhs); ok {
-		return folded, nil
+		return conjoinAll(append(operandGuards, folded)), nil
 	}
 	cmp := chplan.Expr(&chplan.Binary{Op: op, Left: lhs, Right: rhs})
+	if len(operandGuards) > 0 {
+		return conjoinAll(append(operandGuards, cmp)), nil
+	}
 	if !needsAbsenceGuard(op, lhs, rhs) {
 		return cmp, nil
 	}
@@ -2650,7 +2659,7 @@ func traceScopedInSubquery(valueNode chplan.Node, pred chplan.Expr, s schema.Tra
 // Returns handled=false when neither operand references a trace-scoped
 // intrinsic (the caller continues with the next interceptor / generic
 // lowering).
-func lowerTraceScopedBinary(b *traceql.BinaryOperation, op chplan.BinaryOp, s schema.Traces) (chplan.Expr, bool, error) {
+func lowerTraceScopedBinary(b *traceql.BinaryOperation, op chplan.BinaryOp, s schema.Traces, value bool) (chplan.Expr, bool, error) {
 	// An operand that is not an attribute reads as the zero Attribute, whose
 	// IntrinsicNone is not trace-scoped, so the intrinsic test alone decides.
 	lAttr, _ := fieldExprAttribute(b.LHS)
@@ -2676,8 +2685,12 @@ func lowerTraceScopedBinary(b *traceql.BinaryOperation, op chplan.BinaryOp, s sc
 	// Arithmetic (`traceDuration * 2`, `traceDuration - duration`) is a
 	// per-span VALUE, not a predicate over the trace: the membership form
 	// would hand the enclosing comparison a boolean in its place. It reads
-	// the joined per-trace value whatever the other operand is.
-	if rowOperand || isArithmeticOp(op) {
+	// the joined per-trace value whatever the other operand is. So does a
+	// comparison in a value position (`by(traceDuration > 1ms)`): the caller
+	// joins the lookup it reads onto the spans through the same windowed
+	// lookup a bare trace-scoped key reads (withTraceScopedValues), where the
+	// membership form's own scan of the spans table has no window.
+	if rowOperand || isArithmeticOp(op) || value {
 		expr, err := traceScopedRowExpr(attr.Intrinsic, op, rhs, intrinsicOnLeft)
 		return expr, true, err
 	}
@@ -3369,9 +3382,10 @@ func coerceFieldAccess(expr chplan.Expr) chplan.Expr {
 // literal, an already-converted FuncCall — comes back unchanged, with
 // false. It is the one place a numeric reading of an attribute is built:
 // the filter path's comparisons and arithmetic (coerceFieldAccess), the
-// spanset aggregates (scalarAggLeaf), the `*_over_time` metrics
-// (metricsAggregateAttr) and histogram_over_time
-// (lowerMetricsHistogramOverTime) all call it.
+// integer arithmetic operands (lowerIntegerOperand), the `!` operand's
+// type probe (negateAttributeValue), the spanset aggregates
+// (scalarAggLeaf), the `*_over_time` metrics (metricsAggregateAttr) and
+// histogram_over_time (lowerMetricsHistogramOverTime) all call it.
 //
 // parse is the String-to-number conversion: FnToFloat64OrNull for a value
 // read as any number, FnToInt64OrNull for one only an integer qualifies

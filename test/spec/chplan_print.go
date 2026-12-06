@@ -1248,6 +1248,7 @@ var fnGoNames = map[chplan.Fn]string{
 	chplan.FnCeil:                             "FnCeil",
 	chplan.FnExp:                              "FnExp",
 	chplan.FnFloor:                            "FnFloor",
+	chplan.FnTrunc:                            "FnTrunc",
 	chplan.FnLn:                               "FnLn",
 	chplan.FnLog2:                             "FnLog2",
 	chplan.FnLog10:                            "FnLog10",
