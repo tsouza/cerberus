@@ -4,7 +4,8 @@
       "head": "traceql",
       "site": "internal/traceql/lower.go:lowerRoot#3bb91b26",
       "message": "traceql: empty pipeline",
-      "class": "",
+      "class": "internal",
+      "rationale": "internal invariant: Parse never returns an empty pipeline without an error, since every pipeline the grammar admits opens with a spanset expression, a scalar filter, by() or select()",
       "evidence": {
         "guard": [
           "past returning if expr == nil",
@@ -12,6 +13,9 @@
         ],
         "callers": [
           "LowerSearch"
+        ],
+        "cited": [
+          "Parse"
         ]
       }
     },
@@ -19,13 +23,17 @@
       "head": "traceql",
       "site": "internal/traceql/lower.go:lowerRoot#e52d8be5",
       "message": "traceql: nil RootExpr",
-      "class": "",
+      "class": "internal",
+      "rationale": "internal invariant: tempo's Parse never returns a nil RootExpr without an error",
       "evidence": {
         "guard": [
           "if expr == nil"
         ],
         "callers": [
           "LowerSearch"
+        ],
+        "cited": [
+          "Parse"
         ]
       }
     }
