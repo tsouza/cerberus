@@ -262,8 +262,8 @@ func TestCoerceBoolFieldAccess_OpGuard(t *testing.T) {
 func TestAlignUnionArms_SameShapePairsPassThrough(t *testing.T) {
 	t.Parallel()
 	s := schema.DefaultOTelTraces()
-	wide := func() chplan.Node { return spanScan(s) }
-	narrow := func() chplan.Node { return narrowSpanProjection(spanScan(s), s) }
+	wide := func() chplan.Node { return SpanScan(s) }
+	narrow := func() chplan.Node { return narrowSpanProjection(SpanScan(s), s) }
 	for _, tc := range []struct {
 		name        string
 		left, right chplan.Node
