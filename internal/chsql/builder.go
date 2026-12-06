@@ -644,6 +644,9 @@ func (b *Builder) Expr(x chplan.Expr) (err error) {
 	case *chplan.LitBool:
 		b.Arg(v.V)
 		return nil
+	case *chplan.LitNull:
+		InlineLit(nil)(b)
+		return nil
 	case *chplan.Binary:
 		return b.exprBinary(v)
 	case *chplan.InList:
@@ -2264,10 +2267,10 @@ func BareIdent(name string) Frag {
 }
 
 // InlineLit returns a Frag emitting v as an inline literal (no `?`
-// placeholder, no positional binding). Supports int64, int, float64,
-// and string (single-quoted with CH-style escaping for embedded `'`
-// and `\`). Used for values that are part of the query *shape* rather
-// than data:
+// placeholder, no positional binding). Supports nil (the NULL
+// literal), int64, int, bool, float64, and string (single-quoted with
+// CH-style escaping for embedded `'` and `\`). Used for values that are
+// part of the query *shape* rather than data:
 //
 //   - array literals `[0, 1, 2]` — the elements are CH-syntax constants;
 //   - default sentinel arguments like `toFloat64(0)` where the 0 is the
@@ -2282,6 +2285,8 @@ func BareIdent(name string) Frag {
 func InlineLit(v any) Frag {
 	return func(b *Builder) {
 		switch x := v.(type) {
+		case nil:
+			b.sb.WriteString("NULL")
 		case int64:
 			b.sb.WriteString(strconv.FormatInt(x, 10))
 		case int:

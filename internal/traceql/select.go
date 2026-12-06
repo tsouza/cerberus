@@ -69,8 +69,8 @@ type GroupValueKind byte
 const (
 	// GroupValueString is a string key, the stringValue of its text. A bare
 	// attribute is one: OTel-CH stores every attribute value as a string. A
-	// bare attribute absent from a span reads "" rather than Tempo's nil
-	// (#4572).
+	// bare attribute absent from a span is a NULL key, Tempo's nil, apart
+	// from the empty string.
 	GroupValueString GroupValueKind = 's'
 	// GroupValueBool is a comparison, a logical operation or another
 	// boolean: a boolValue.

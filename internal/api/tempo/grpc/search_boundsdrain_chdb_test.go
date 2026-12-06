@@ -114,7 +114,13 @@ func joinRows(rows []string) string {
 // fake instead).
 func dialChDBSearchServer(t *testing.T, c *chclienttest.Client) (tempopb.StreamingQuerierClient, func()) {
 	t.Helper()
-	handler := tempo.New(c, schema.DefaultOTelTraces(), "test", nil)
+	return dialChDBSearchServerSchema(t, c, schema.DefaultOTelTraces())
+}
+
+// dialChDBSearchServerSchema is dialChDBSearchServer over the traces schema s.
+func dialChDBSearchServerSchema(t *testing.T, c *chclienttest.Client, s schema.Traces) (tempopb.StreamingQuerierClient, func()) {
+	t.Helper()
+	handler := tempo.New(c, s, "test", nil)
 	svc := tempogrpc.NewService(handler, nil, nil)
 	srv := tempogrpc.NewServer(svc)
 	lis := bufconn.Listen(1 << 20)

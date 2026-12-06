@@ -181,14 +181,18 @@ func groupSpans(prev chplan.Node, g traceql.GroupOperation, s schema.Traces) (ch
 	// The key reads only the materialized columns the grouped rows carry
 	// (materializedCarriedBy). A bare attribute key is also the group's
 	// value, so a numeric-kind column in it is read through the attribute
-	// map as well (readAttributeOutputFrom). A key that compares or computes
-	// keeps the numeric column its comparison reads.
+	// map as well (readAttributeOutputFrom), and it is NULL on a span
+	// without the attribute (nullWhenAbsent). A key that compares or
+	// computes keeps the numeric column its comparison reads.
 	key, err := lowerValueFieldExpr(g.Expression, materializedCarriedBy(prev.RowType(), s))
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, bare := fieldExprAttribute(g.Expression); bare {
+	if attr, bare := fieldExprAttribute(g.Expression); bare {
 		readAttributeOutputFrom(key, prev.RowType())
+		if key, err = nullWhenAbsent(attr, key, s); err != nil {
+			return nil, nil, err
+		}
 	}
 	// A key that computes over a nested-set intrinsic (`by(nestedSetLeft >
 	// 1)`) reads the synthetic columns as a bare one does.
@@ -199,6 +203,47 @@ func groupSpans(prev chplan.Node, g traceql.GroupOperation, s schema.Traces) (ch
 	// `by(rootName = name)`) groups by each span's own trace's value, joined
 	// onto the spans.
 	return withTraceScopedValues(prev, s, key), key, nil
+}
+
+// nullWhenAbsent returns read, the value of the attribute a, made NULL on a
+// span that does not carry a. Reference Tempo's Attribute.execute answers nil
+// for such a span, and Static.MapKey keeps nil apart from the empty string,
+// so a by() key groups the spans without the attribute on their own, apart
+// from those whose value is "". The attribute map and its materialized
+// column both read "" there, so the presence comes from the map
+// (attributePresent). An intrinsic, or an event or link attribute, is
+// returned unchanged.
+func nullWhenAbsent(a traceql.Attribute, read chplan.Expr, s schema.Traces) (chplan.Expr, error) {
+	if a.Intrinsic != traceql.IntrinsicNone || a.Scope == traceql.AttributeScopeEvent || a.Scope == traceql.AttributeScopeLink {
+		return read, nil
+	}
+	present, err := attributePresent(a, s)
+	if err != nil {
+		return nil, err
+	}
+	return &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{present, read, &chplan.LitNull{}}}, nil
+}
+
+// attributePresent returns the predicate that a span carries the span,
+// resource, instrumentation or unscoped attribute a: the `a != nil` existence
+// probe (lowerNilComparison) of its scope, and for an unscoped attribute,
+// which lowerAttribute reads from the span map and then the resource map,
+// the probe of either.
+func attributePresent(a traceql.Attribute, s schema.Traces) (chplan.Expr, error) {
+	if a.Scope != traceql.AttributeScopeNone {
+		return lowerNilComparison(traceql.OpExists, a, s)
+	}
+	span, resource := a, a
+	span.Scope, resource.Scope = traceql.AttributeScopeSpan, traceql.AttributeScopeResource
+	onSpan, err := lowerNilComparison(traceql.OpExists, span, s)
+	if err != nil {
+		return nil, err
+	}
+	onResource, err := lowerNilComparison(traceql.OpExists, resource, s)
+	if err != nil {
+		return nil, err
+	}
+	return &chplan.Binary{Op: chplan.OpOr, Left: onSpan, Right: onResource}, nil
 }
 
 // groupAggregate builds the per-group Aggregate a by() stage lowers to: the
