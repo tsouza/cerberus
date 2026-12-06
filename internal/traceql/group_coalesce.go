@@ -190,7 +190,9 @@ func groupSpans(prev chplan.Node, g traceql.GroupOperation, s schema.Traces) (ch
 	}
 	if attr, bare := fieldExprAttribute(g.Expression); bare {
 		readAttributeOutputFrom(key, prev.RowType())
-		key = nullWhenAbsent(attr, key, s)
+		if key, err = nullWhenAbsent(attr, key, s); err != nil {
+			return nil, nil, err
+		}
 	}
 	// A key that computes over a nested-set intrinsic (`by(nestedSetLeft >
 	// 1)`) reads the synthetic columns as a bare one does.
@@ -211,49 +213,37 @@ func groupSpans(prev chplan.Node, g traceql.GroupOperation, s schema.Traces) (ch
 // column both read "" there, so the presence comes from the map
 // (attributePresent). An intrinsic, or an event or link attribute, is
 // returned unchanged.
-func nullWhenAbsent(a traceql.Attribute, read chplan.Expr, s schema.Traces) chplan.Expr {
-	present, ok := attributePresent(a, s)
-	if !ok {
-		return read
+func nullWhenAbsent(a traceql.Attribute, read chplan.Expr, s schema.Traces) (chplan.Expr, error) {
+	if a.Intrinsic != traceql.IntrinsicNone || a.Scope == traceql.AttributeScopeEvent || a.Scope == traceql.AttributeScopeLink {
+		return read, nil
 	}
-	return &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{present, read, &chplan.LitNull{}}}
+	present, err := attributePresent(a, s)
+	if err != nil {
+		return nil, err
+	}
+	return &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{present, read, &chplan.LitNull{}}}, nil
 }
 
-// attributePresent returns the predicate that a span carries the attribute
-// a, the presence Attribute.execute resolves: the span map for a span
-// attribute, the resource map for a resource attribute, either for an
-// unscoped one (lowerAttribute reads it span first, then resource), and the
-// instrumentation-scope map for an instrumentation attribute, false when the
-// schema has none. ok is false for an intrinsic and for an event or link
-// attribute.
-func attributePresent(a traceql.Attribute, s schema.Traces) (present chplan.Expr, ok bool) {
-	if a.Intrinsic != traceql.IntrinsicNone {
-		return nil, false
+// attributePresent returns the predicate that a span carries the span,
+// resource, instrumentation or unscoped attribute a: the `a != nil` existence
+// probe (lowerNilComparison) of its scope, and for an unscoped attribute,
+// which lowerAttribute reads from the span map and then the resource map,
+// the probe of either.
+func attributePresent(a traceql.Attribute, s schema.Traces) (chplan.Expr, error) {
+	if a.Scope != traceql.AttributeScopeNone {
+		return lowerNilComparison(traceql.OpExists, a, s)
 	}
-	contains := func(carrier string) chplan.Expr {
-		return &chplan.FuncCall{Fn: chplan.FnMapContainsKey, Args: []chplan.Expr{
-			&chplan.ColumnRef{Name: carrier},
-			&chplan.LitString{V: a.Name},
-		}}
+	span, resource := a, a
+	span.Scope, resource.Scope = traceql.AttributeScopeSpan, traceql.AttributeScopeResource
+	onSpan, err := lowerNilComparison(traceql.OpExists, span, s)
+	if err != nil {
+		return nil, err
 	}
-	switch a.Scope {
-	case traceql.AttributeScopeSpan:
-		return contains(s.AttributesColumn), true
-	case traceql.AttributeScopeResource:
-		return contains(s.ResourceAttributesColumn), true
-	case traceql.AttributeScopeNone:
-		return &chplan.Binary{
-			Op:    chplan.OpOr,
-			Left:  contains(s.AttributesColumn),
-			Right: contains(s.ResourceAttributesColumn),
-		}, true
-	case traceql.AttributeScopeInstrumentation:
-		if s.ScopeAttributesColumn == "" {
-			return &chplan.LitBool{V: false}, true
-		}
-		return contains(s.ScopeAttributesColumn), true
+	onResource, err := lowerNilComparison(traceql.OpExists, resource, s)
+	if err != nil {
+		return nil, err
 	}
-	return nil, false
+	return &chplan.Binary{Op: chplan.OpOr, Left: onSpan, Right: onResource}, nil
 }
 
 // groupAggregate builds the per-group Aggregate a by() stage lowers to: the
