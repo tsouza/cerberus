@@ -87,15 +87,29 @@ func (k ScanBoundKind) String() string {
 }
 
 // ScanBoundCols names the spans-schema columns the inspector recognizes inside
-// a spans-scan predicate. When a column name is empty the inspector is lenient
-// for that axis — it accepts a structurally-recognizable conjunct regardless of
-// the column it constrains. This lets RequireSpansScansBounded run at the emit
-// chokepoint (which has no schema) by deriving column names opportunistically
-// from any BoundedTraceScope in the tree.
+// a spans-scan predicate: the TraceId column a trace-id-set witness constrains
+// and the Timestamp column a request-window witness constrains. A column name
+// left empty proves nothing on that axis — no conjunct is read as a bound on a
+// column the schema does not name.
 type ScanBoundCols struct {
-	TraceID      string
-	Timestamp    string
-	ParentSpanID string
+	TraceID   string
+	Timestamp string
+}
+
+// scanBoundCols reads the TraceId and Timestamp columns off the roles the
+// lowering that owns the spans schema declared on s (RoleTraceID,
+// RoleTimestamp). A role s does not declare, or declares ambiguously, leaves
+// its column empty.
+func scanBoundCols(s *Scan) ScanBoundCols {
+	roles := Schema{Columns: s.Roles}
+	var cols ScanBoundCols
+	if c, err := roles.UniqueNamedRole(RoleTraceID); err == nil {
+		cols.TraceID = c.Name
+	}
+	if c, err := roles.UniqueNamedRole(RoleTimestamp); err == nil {
+		cols.Timestamp = c.Name
+	}
+	return cols
 }
 
 // scanBoundTimeFuncs is the set of CH time-literal constructors a windowed
@@ -164,10 +178,9 @@ func flattenConjuncts(e Expr) []Expr {
 //   - a `TraceId = <literal>` equality (the /traces/{id} singleton set):
 //     cardinality is 1.
 //
-// When cols.TraceID is empty the column checks accept any bare (unqualified)
-// ColumnRef — over a spans scan that is an id column, never an attribute
-// predicate (attribute INs / equalities carry a MapAccess / FieldAccess left,
-// not a bare ColumnRef).
+// Each form must constrain cols.TraceID: an equality or IN over any other
+// column (ParentSpanId, SpanName) proves no trace set, and an
+// empty cols.TraceID proves none at all.
 //
 // This is the ONE classifier both the emit-chokepoint invariant
 // (SpansScanResourceBound, which only needs presence — any cardinality
@@ -179,7 +192,7 @@ func flattenConjuncts(e Expr) []Expr {
 func TraceIDSetCardinality(c Expr, cols ScanBoundCols) (int64, bool) {
 	switch v := c.(type) {
 	case *BoundedTraceScope:
-		if cols.TraceID != "" && v.TraceIDColumn != cols.TraceID {
+		if cols.TraceID == "" || v.TraceIDColumn != cols.TraceID {
 			return 0, false
 		}
 		return v.TraceLimit, true
@@ -208,13 +221,17 @@ func isTraceIDSetConjunct(c Expr, cols ScanBoundCols) bool {
 	return ok
 }
 
-// isTraceIDCol reports whether e is the bare (unqualified) TraceId column.
+// isTraceIDCol reports whether e is the bare (unqualified) cols.TraceID
+// column.
 func isTraceIDCol(e Expr, cols ScanBoundCols) bool {
+	return isBareCol(e, cols.TraceID)
+}
+
+// isBareCol reports whether e is the bare (unqualified) column name; an empty
+// name matches nothing.
+func isBareCol(e Expr, name string) bool {
 	ref, ok := e.(*ColumnRef)
-	if !ok || ref.Qualifier != "" {
-		return false
-	}
-	return cols.TraceID == "" || ref.Name == cols.TraceID
+	return ok && name != "" && ref.Qualifier == "" && ref.Name == name
 }
 
 // isConstExpr reports whether e is a constant literal — the right-hand side of
@@ -229,8 +246,7 @@ func isConstExpr(e Expr) bool {
 
 // isTimestampWindowConjunct reports whether c is a request-window Timestamp
 // comparison: a Lt/Le/Gt/Ge Binary with the Timestamp column on one side and a
-// CH time-literal constructor (scanBoundTimeFuncs) on the other. When
-// cols.Timestamp is empty any bare ColumnRef satisfies the column side.
+// CH time-literal constructor (scanBoundTimeFuncs) on the other.
 func isTimestampWindowConjunct(c Expr, cols ScanBoundCols) bool {
 	b, ok := c.(*Binary)
 	if !ok {
@@ -245,14 +261,10 @@ func isTimestampWindowConjunct(c Expr, cols ScanBoundCols) bool {
 		(isTimestampCol(b.Right, cols) && isTimeLiteralCall(b.Left))
 }
 
-// isTimestampCol reports whether e is the bare Timestamp column (matching
-// cols.Timestamp, or any bare unqualified column when cols.Timestamp is empty).
+// isTimestampCol reports whether e is the bare (unqualified) cols.Timestamp
+// column.
 func isTimestampCol(e Expr, cols ScanBoundCols) bool {
-	ref, ok := e.(*ColumnRef)
-	if !ok || ref.Qualifier != "" {
-		return false
-	}
-	return cols.Timestamp == "" || ref.Name == cols.Timestamp
+	return isBareCol(e, cols.Timestamp)
 }
 
 // isTimeLiteralCall reports whether e is a CH time-literal constructor call
@@ -275,9 +287,20 @@ func isTimeLiteralCall(e Expr) bool {
 type ScanResourceBoundViolation struct {
 	// Table is the spans table whose Scan was unbounded.
 	Table string
+	// UndeclaredRoles is set when the Scan does not declare a unique TraceId
+	// or Timestamp role, so no conjunct on that column could bound it.
+	UndeclaredRoles bool
 }
 
 func (e *ScanResourceBoundViolation) Error() string {
+	if e.UndeclaredRoles {
+		return fmt.Sprintf(
+			"chplan: spans Scan of %q reaches emit with no resource bound — the Scan does not "+
+				"declare a unique TraceId and Timestamp role (chplan.RoleTraceID, chplan.RoleTimestamp), "+
+				"so no window or TraceId-set conjunct can bound it; the lowering must declare them on the Scan",
+			e.Table,
+		)
+	}
 	return fmt.Sprintf(
 		"chplan: spans Scan of %q reaches emit with no resource bound — "+
 			"every otel_traces scan must be partition-pruned (a request-window Timestamp "+
@@ -291,9 +314,12 @@ func (e *ScanResourceBoundViolation) Error() string {
 
 // RequireSpansScansBounded performs a generic full-tree descent over root,
 // finding every *Scan whose Table equals spansTable and verifying the predicate
-// at its nearest enclosing *Filter classifies as a recognized partition bound.
-// A spans Scan with no enclosing filter predicate — or a predicate that proves
-// no bound — yields a ScanResourceBoundViolation.
+// at its nearest enclosing *Filter classifies as a recognized partition bound,
+// read against the TraceId and Timestamp columns the Scan's own roles name
+// (scanBoundCols). The conjuncts accumulate down a chain of Filters and stop
+// at a Project or an Aggregate, whose output a Filter above it reads. A spans
+// Scan with no enclosing filter predicate — or a predicate that proves no
+// bound — yields a ScanResourceBoundViolation.
 //
 // Each relation that reads the spans table on its own is checked with a
 // fresh context — the outer spine's window, top-N and emitter window do not
@@ -322,7 +348,6 @@ func RequireSpansScansBounded(spansTable string, root Node) error {
 	if spansTable == "" || root == nil {
 		return nil
 	}
-	cols := deriveScanBoundCols(root)
 	var firstErr error
 	// emitWindowed: n lies on the input spine of a metrics node, whose spans
 	// scan the emitter bounds from the RangeWindow.
@@ -362,17 +387,27 @@ func RequireSpansScansBounded(spansTable string, root Node) error {
 			// Aggregate's input and re-accumulates below (e.g. boundNewestTraces'
 			// `| count() > N` leaf is bounded by its own stampSearchWindow,
 			// not the outer top-N Limit).
+			//
+			// A Filter above the Aggregate reads its output, not the scan's
+			// rows, so its predicate bounds nothing beneath: the accumulated
+			// conjuncts are dropped too.
 			for _, c := range n.Children() {
-				descend(c, pred, false, emitWindowed)
+				descend(c, nil, false, emitWindowed)
 			}
+		case *Project:
+			// A Filter above a Project reads the Project's output names, which
+			// need not name the scan's columns (`SpanName AS TraceId`), so its
+			// predicate is no witness for the scan beneath.
+			descend(v.Input, nil, underLimit, emitWindowed)
 		case *Scan:
 			if v.Table != spansTable {
 				return
 			}
+			cols := scanBoundCols(v)
 			if SpansScanResourceBound(pred, cols) != boundNone || underLimit || emitWindowed {
 				return
 			}
-			firstErr = &ScanResourceBoundViolation{Table: spansTable}
+			firstErr = &ScanResourceBoundViolation{Table: spansTable, UndeclaredRoles: cols.TraceID == "" || cols.Timestamp == ""}
 		default:
 			// Propagate the accumulated filter predicate + limit context down
 			// through non-Filter nodes so a Scan beneath an intervening
@@ -413,35 +448,4 @@ func conjoinScanPred(a, b Expr) Expr {
 	default:
 		return &Binary{Op: OpAnd, Left: a, Right: b}
 	}
-}
-
-// deriveScanBoundCols opportunistically lifts the spans column names from the
-// first BoundedTraceScope anywhere in root (predicate position included), so
-// the classifier can tighten its column matching even though the emit
-// chokepoint has no schema. When no BoundedTraceScope is present the returned
-// cols are empty and the classifier runs in its lenient, structurally-strict
-// mode.
-func deriveScanBoundCols(root Node) ScanBoundCols {
-	var cols ScanBoundCols
-	Walk(root, func(n Node) bool {
-		if cols.TraceID != "" {
-			return false
-		}
-		f, ok := n.(*Filter)
-		if !ok {
-			return true
-		}
-		InspectExpr(f.Predicate, func(e Expr) bool {
-			if bts, ok := e.(*BoundedTraceScope); ok && cols.TraceID == "" {
-				cols = ScanBoundCols{
-					TraceID:      bts.TraceIDColumn,
-					Timestamp:    bts.TimestampColumn,
-					ParentSpanID: bts.ParentSpanIDColumn,
-				}
-			}
-			return true
-		})
-		return true
-	})
-	return cols
 }

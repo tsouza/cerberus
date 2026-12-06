@@ -940,7 +940,7 @@ func lowerSpansetFilter(f *traceql.SpansetFilter, s schema.Traces) (chplan.Node,
 	if err != nil {
 		return nil, err
 	}
-	var input chplan.Node = spanScan(s)
+	var input chplan.Node = SpanScan(s)
 	// A position-dependent nested-set comparison
 	// (`nestedSetParent = 5`, `nestedSetLeft > 0`, …) lowers to a
 	// reference against a synthetic NestedSet*Column; back it with the
@@ -2481,7 +2481,7 @@ func traceScopedRootSpanCond(s schema.Traces) chplan.Expr {
 // GROUP BY TraceId above it runs over root rows alone instead of every
 // span in the window.
 func rootSpanScan(s schema.Traces) chplan.Node {
-	return &chplan.Filter{Input: spanScan(s), Predicate: traceScopedRootSpanCond(s)}
+	return &chplan.Filter{Input: SpanScan(s), Predicate: traceScopedRootSpanCond(s)}
 }
 
 // traceScopedValueAlias is the synthetic SELECT-list alias
@@ -2540,7 +2540,7 @@ func traceScopedValueNode(i traceql.Intrinsic, s schema.Traces, keyAlias, valueA
 		}
 		const startAlias, endAlias = "_cerb_trace_start_ns", "_cerb_trace_end_ns"
 		agg := &chplan.Aggregate{
-			Input: spanScan(s), GroupBy: groupBy, GroupByAliases: groupByAliases,
+			Input: SpanScan(s), GroupBy: groupBy, GroupByAliases: groupByAliases,
 			AggFuncs: []chplan.AggFunc{
 				{Fn: chplan.FnMin, Args: []chplan.Expr{tsNs()}, Alias: startAlias},
 				{Fn: chplan.FnMax, Args: []chplan.Expr{
