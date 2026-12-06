@@ -100,8 +100,17 @@ func TestSearchFieldExpressionEvaluation_ChDB(t *testing.T) {
 			"e01: [by(span.flag && (span.num > 1))=b:false] 002 003 | [by(span.flag && (span.num > 1))=b:true] 001\n" +
 				"e02: [by(span.flag && (span.num > 1))=b:false] 004",
 		},
-		// `!` over a span without flag fails the query.
+		// `!` over a boolean negates it; over any other operand it fails the
+		// query, naming the operand's type.
+		{
+			"4575", `{ span.flag != nil } | by(!span.flag) | select(name)`,
+			"e01: [by(!span.flag)=b:false] 001 | [by(!span.flag)=b:true] 003",
+		},
 		{"4575", `{ } | by(!span.flag) | select(name)`, "500 expression (!span.flag) expected a boolean, but got TypeNil"},
+		{"4575", `{ name = "root" } | by(!span.num) | select(name)`, "500 expression (!span.num) expected a boolean, but got TypeInt"},
+		{"4575", `{ name = "solo" } | by(!span.num) | select(name)`, "500 expression (!span.num) expected a boolean, but got TypeFloat"},
+		{"4575", `{ } | by(!resource.service.name) | select(name)`, "500 expression (!resource.service.name) expected a boolean, but got TypeString"},
+		{"4575", `{ } | by(!instrumentation.flag) | select(name)`, "500 expression (!instrumentation.flag) expected a boolean, but got TypeNil"},
 
 		// Integer `/` truncates; a float operand divides as a float, and an
 		// absent one makes the key false.
@@ -132,6 +141,10 @@ func TestSearchFieldExpressionEvaluation_ChDB(t *testing.T) {
 		{"4576", `{ span.num / 0 > 1 }`, "500 " + traceql.DivisionByZeroMessage},
 		{"4576", `{ span.num % 0 > 1 }`, "500 " + traceql.ModuloByZeroMessage},
 		{"4576", `{ } | by(nestedSetLeft % 0) | select(name)`, "500 " + traceql.ModuloByZeroMessage},
+		{"4576", `{ nestedSetLeft / 0 = 1 }`, "500 " + traceql.DivisionByZeroMessage},
+		{"4576", `{ name = "b" && nestedSetLeft % 0 = 1 }`, "500 " + traceql.ModuloByZeroMessage},
+		// No span is evaluated, so nothing fails.
+		{"4576", `{ name = "absent" && nestedSetLeft / 0 = 1 }`, ""},
 
 		// A by() key comparing traceDuration reads each trace's own duration.
 		{

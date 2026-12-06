@@ -39,9 +39,12 @@ const notBooleanMessageFormat = "expression (%s) expected a boolean, but got %s"
 
 // The StaticType names (StaticType.String) of the operands a `!` over a bare
 // attribute can read that are not booleans: an attribute the span does not
-// carry, and one whose stored text is neither "true" nor "false".
+// carry, and one whose stored text is an integer, another number, or neither
+// a number nor a boolean.
 const (
 	staticTypeNilName    = "TypeNil"
+	staticTypeIntName    = "TypeInt"
+	staticTypeFloatName  = "TypeFloat"
 	staticTypeStringName = "TypeString"
 )
 
@@ -100,6 +103,20 @@ func lowerAttributeIs(a traceql.Attribute, want bool, s schema.Traces) (chplan.E
 	return lowerBinaryOperation(&traceql.BinaryOperation{Op: traceql.OpEqual, LHS: a, RHS: traceql.NewStaticBool(want)}, s, false)
 }
 
+// attributeBooleanReads lowers what the bare attribute a reads as a boolean:
+// isTrue where it holds the boolean true, isFalse where it holds the boolean
+// false, and isBoolean where it holds either.
+func attributeBooleanReads(a traceql.Attribute, s schema.Traces) (isTrue, isFalse, isBoolean chplan.Expr, err error) {
+	if isTrue, err = lowerAttributeIs(a, true, s); err != nil {
+		return nil, nil, nil, err
+	}
+	if isFalse, err = lowerAttributeIs(a, false, s); err != nil {
+		return nil, nil, nil, err
+	}
+	isBoolean = &chplan.Binary{Op: chplan.OpOr, Left: chplan.CloneExpr(isTrue), Right: chplan.CloneExpr(isFalse)}
+	return isTrue, isFalse, isBoolean, nil
+}
+
 // orOperandGuards returns, for each operand of the logical OR b that reads a
 // bare attribute's boolean (booleanReadAttribute), the predicate that the
 // attribute holds a boolean at all. The OR is true only where every guard
@@ -109,10 +126,12 @@ func lowerAttributeIs(a traceql.Attribute, want bool, s schema.Traces) (chplan.E
 // not a boolean (isMatchingOperand / binaryTypesValid): `{ span.flag ||
 // name = "b" }` does not match a span named "b" that carries no flag. Under
 // `&&` the operand's own reading (lowerAttributeIs) is already false there, so
-// only `||` needs the guard. Past its first evaluations Tempo's branch
-// predictor can short-circuit on whichever operand it measured cheaper
-// (newBranchPredictor in ast.go), an order that depends on timing rather than
-// on the query; the lowering answers what the sampled evaluation answers.
+// only `||` needs the guard. That is the answer of the evaluations Tempo's
+// branch predictor samples (newBranchPredictor in ast.go). Once sampling ends
+// Tempo short-circuits on the left operand, after swapping the operands when
+// the right one measured cheaper, so a true left operand beside an absent
+// right one can match there: an answer that depends on how many spans were
+// evaluated before and on their timing, not on the query and the span.
 func orOperandGuards(b *traceql.BinaryOperation, s schema.Traces) ([]chplan.Expr, error) {
 	var guards []chplan.Expr
 	for _, e := range []traceql.FieldExpression{b.LHS, b.RHS} {
@@ -120,15 +139,11 @@ func orOperandGuards(b *traceql.BinaryOperation, s schema.Traces) ([]chplan.Expr
 		if !ok {
 			continue
 		}
-		isTrue, err := lowerAttributeIs(a, true, s)
+		_, _, isBoolean, err := attributeBooleanReads(a, s)
 		if err != nil {
 			return nil, err
 		}
-		isFalse, err := lowerAttributeIs(a, false, s)
-		if err != nil {
-			return nil, err
-		}
-		guards = append(guards, &chplan.Binary{Op: chplan.OpOr, Left: isTrue, Right: isFalse})
+		guards = append(guards, isBoolean)
 	}
 	return guards, nil
 }
@@ -136,14 +151,17 @@ func orOperandGuards(b *traceql.BinaryOperation, s schema.Traces) ([]chplan.Expr
 // negateAttributeValue lowers `!a` in a value position for a bare attribute
 // a: true where a is the boolean false, false where it is the boolean true.
 // UnaryOperation.execute fails the query for any other operand, with the
-// operand's type in the message: TypeNil for a span without a, TypeString for
-// one whose stored text is neither boolean.
+// operand's type in the message: TypeNil for a span without a, and for a
+// stored text that is no boolean the type the by() envelope reads it as
+// (groupValueKind) — TypeInt for an integer's text, TypeFloat for any other
+// number's, TypeString otherwise.
+//
+// The value is the sum of the raises, 0 unless one fails the query, and
+// isFalse, compared with 1, rather than a conjunction: ClickHouse folds a
+// conjunction with a constant false operand, such as the isFalse of an
+// attribute OTel-CH has no column for, without evaluating the raises.
 func negateAttributeValue(a traceql.Attribute, s schema.Traces) (chplan.Expr, error) {
-	isTrue, err := lowerAttributeIs(a, true, s)
-	if err != nil {
-		return nil, err
-	}
-	isFalse, err := lowerAttributeIs(a, false, s)
+	_, isFalse, isBoolean, err := attributeBooleanReads(a, s)
 	if err != nil {
 		return nil, err
 	}
@@ -151,22 +169,36 @@ func negateAttributeValue(a traceql.Attribute, s schema.Traces) (chplan.Expr, er
 	if err != nil {
 		return nil, err
 	}
-	text := traceql.UnaryOperation{Op: traceql.OpNot, Expression: a}.String()
-	notBoolean := &chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{
-		&chplan.Binary{Op: chplan.OpOr, Left: chplan.CloneExpr(isTrue), Right: chplan.CloneExpr(isFalse)},
-	}}
-	raise := &chplan.Binary{
-		Op: chplan.OpAdd,
-		Left: raiseIf(&chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{chplan.CloneExpr(present)}},
-			fmt.Sprintf(notBooleanMessageFormat, text, staticTypeNilName)),
-		Right: raiseIf(&chplan.Binary{Op: chplan.OpAnd, Left: present, Right: notBoolean},
-			fmt.Sprintf(notBooleanMessageFormat, text, staticTypeStringName)),
+	read, err := lowerAttributeValue(a, s)
+	if err != nil {
+		return nil, err
 	}
-	return &chplan.Binary{
-		Op:    chplan.OpAnd,
-		Left:  &chplan.Binary{Op: chplan.OpEq, Left: raise, Right: &chplan.LitInt{V: 0}},
-		Right: isFalse,
-	}, nil
+	text := traceql.UnaryOperation{Op: traceql.OpNot, Expression: a}.String()
+	raise := func(cond chplan.Expr, typeName string) chplan.Expr {
+		return raiseIf(cond, fmt.Sprintf(notBooleanMessageFormat, text, typeName))
+	}
+	not := func(e chplan.Expr) chplan.Expr { return &chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{e}} }
+	parses := func(parse chplan.Fn) chplan.Expr {
+		parsed, ok := parsedFieldAccess(chplan.CloneExpr(read), parse)
+		if !ok {
+			return &chplan.LitBool{V: false}
+		}
+		return &chplan.FuncCall{Fn: chplan.FnIsNotNull, Args: []chplan.Expr{parsed}}
+	}
+	nonBoolean := func() chplan.Expr {
+		return &chplan.Binary{Op: chplan.OpAnd, Left: chplan.CloneExpr(present), Right: not(chplan.CloneExpr(isBoolean))}
+	}
+	isInt, isNumber := parses(chplan.FnToInt64OrNull), parses(chplan.FnToFloat64OrNull)
+	value := chplan.Expr(isFalse)
+	for _, r := range []chplan.Expr{
+		raise(not(chplan.CloneExpr(present)), staticTypeNilName),
+		raise(&chplan.Binary{Op: chplan.OpAnd, Left: nonBoolean(), Right: chplan.CloneExpr(isInt)}, staticTypeIntName),
+		raise(conjoinAll([]chplan.Expr{nonBoolean(), not(isInt), chplan.CloneExpr(isNumber)}), staticTypeFloatName),
+		raise(&chplan.Binary{Op: chplan.OpAnd, Left: nonBoolean(), Right: not(isNumber)}, staticTypeStringName),
+	} {
+		value = &chplan.Binary{Op: chplan.OpAdd, Left: value, Right: r}
+	}
+	return &chplan.Binary{Op: chplan.OpEq, Left: value, Right: &chplan.LitInt{V: 1}}, nil
 }
 
 // integerOperatorDiffers reports whether op computes a different value over
@@ -198,11 +230,11 @@ func lowerIntegerArithmetic(b *traceql.BinaryOperation, op chplan.BinaryOp, s sc
 	}
 	l, lInt, ok, err := lowerIntegerOperand(b.LHS, s)
 	if err != nil || !ok {
-		return nil, ok, err
+		return nil, err != nil || ok, err
 	}
 	r, rInt, ok, err := lowerIntegerOperand(b.RHS, s)
 	if err != nil || !ok {
-		return nil, ok, err
+		return nil, err != nil || ok, err
 	}
 	isInt := slices.Concat(lInt, rInt)
 	integer := integerOperation(op, l, r, isInt)
@@ -250,7 +282,7 @@ func lowerIntegerOperand(e traceql.FieldExpression, s schema.Traces) (expr chpla
 			_, column := read.(*chplan.ColumnRef)
 			return read, nil, column, nil
 		}
-		integer, ok := integerFieldAccess(read)
+		integer, ok := parsedFieldAccess(read, chplan.FnToInt64OrNull)
 		if !ok {
 			return nil, nil, false, nil
 		}
@@ -282,25 +314,6 @@ func lowerIntegerOperand(e traceql.FieldExpression, s schema.Traces) (expr chpla
 	return nil, nil, false, nil
 }
 
-// integerFieldAccess reads an attribute read's stored text as an Int64
-// (toInt64OrNull), arm by arm for the unscoped coalesce. A numeric
-// materialized column already holds the integer, NULL where the text was
-// not one. ok is false for anything that is not an attribute read.
-func integerFieldAccess(read chplan.Expr) (chplan.Expr, bool) {
-	arms, rebuild, ok := attributeReadArms(read)
-	if !ok {
-		return nil, false
-	}
-	if readsNumericColumn(arms) {
-		return read, true
-	}
-	parsed := make([]chplan.Expr, len(arms))
-	for i, arm := range arms {
-		parsed[i] = &chplan.FuncCall{Fn: chplan.FnToInt64OrNull, Args: []chplan.Expr{arm}}
-	}
-	return rebuild(parsed), true
-}
-
 // integerOperation is BinaryOperation.execute's int∘int arithmetic over the
 // Int64 operands l and r, which are both integers where every isInt
 // predicate holds: `/` truncates toward zero (intDiv), `%` takes the
@@ -326,6 +339,11 @@ func integerOperation(op chplan.BinaryOp, l, r chplan.Expr, isInt []chplan.Expr)
 // (every isInt predicate holds). r is NULL rather than 0 elsewhere, so
 // ClickHouse's own division never raises its error in Tempo's place. A
 // non-zero literal divisor is returned as is.
+//
+// The raise is added to r before the zero becomes NULL, never added to a NULL:
+// over a literal zero divisor `nullIf(0, 0) + throwIf(...)` is a constant NULL
+// sum, which ClickHouse resolves without evaluating the raise, so a spanset
+// filter over it never failed.
 func nonZeroDivisor(r chplan.Expr, isInt []chplan.Expr, message string) chplan.Expr {
 	if lit, ok := r.(*chplan.LitInt); ok && lit.V != 0 {
 		return r
@@ -336,9 +354,6 @@ func nonZeroDivisor(r chplan.Expr, isInt []chplan.Expr, message string) chplan.E
 		raiseWhen = append(raiseWhen, chplan.CloneExpr(c))
 	}
 	raiseWhen = append(raiseWhen, zero)
-	return &chplan.Binary{
-		Op:    chplan.OpAdd,
-		Left:  &chplan.FuncCall{Fn: chplan.FnNullIf, Args: []chplan.Expr{r, &chplan.LitInt{V: 0}}},
-		Right: raiseIf(conjoinAll(raiseWhen), message),
-	}
+	raised := &chplan.Binary{Op: chplan.OpAdd, Left: r, Right: raiseIf(conjoinAll(raiseWhen), message)}
+	return &chplan.FuncCall{Fn: chplan.FnNullIf, Args: []chplan.Expr{raised, &chplan.LitInt{V: 0}}}
 }

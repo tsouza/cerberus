@@ -3391,19 +3391,32 @@ func coerceFieldAccess(expr chplan.Expr) chplan.Expr {
 			Right: coerceFieldAccess(v.Right),
 		}
 	}
+	if parsed, ok := parsedFieldAccess(expr, chplan.FnToFloat64OrNull); ok {
+		return parsed
+	}
+	return expr
+}
+
+// parsedFieldAccess reads the attribute read expr through parse, a
+// ClickHouse String-to-number parse that answers NULL on text it cannot
+// parse, applied to each arm. The unscoped coalesce's arms are parsed, not
+// the if() itself, so an unscoped attribute reads its number exactly as its
+// scoped spellings do: without this, `.http.status_code > 400` reverts to a
+// lexicographic string compare. A read of a numeric materialized column is
+// returned as is. ok is false when expr is not an attribute read.
+func parsedFieldAccess(expr chplan.Expr, parse chplan.Fn) (chplan.Expr, bool) {
 	arms, rebuild, ok := attributeReadArms(expr)
-	if !ok || readsNumericColumn(arms) {
-		return expr
+	if !ok {
+		return nil, false
 	}
-	// The unscoped coalesce's arms are coerced, not the if() itself, so an
-	// unscoped attribute compares numerically exactly as its scoped
-	// spellings do: without this, `.http.status_code > 400` reverts to a
-	// lexicographic string compare.
-	wrapped := make([]chplan.Expr, len(arms))
+	if readsNumericColumn(arms) {
+		return expr, true
+	}
+	parsed := make([]chplan.Expr, len(arms))
 	for i, arm := range arms {
-		wrapped[i] = &chplan.FuncCall{Fn: chplan.FnToFloat64OrNull, Args: []chplan.Expr{arm}}
+		parsed[i] = &chplan.FuncCall{Fn: parse, Args: []chplan.Expr{arm}}
 	}
-	return rebuild(wrapped)
+	return rebuild(parsed), true
 }
 
 // isAttributeRead reports whether e reads an attribute value: either a
