@@ -91,7 +91,7 @@ func TestNumericAttrCoercion(t *testing.T) {
 			// Aggregate-input coercion: `max(span.foo)` against a
 			// Map(String, String) attribute reads as String; without the
 			// wrap CH rejects `max(String) > 100` with NO_COMMON_TYPE.
-			// coerceMapNumericAggInput wraps the FieldAccess with
+			// numericAttributeValue wraps the FieldAccess with
 			// toFloat64OrNull — Null, not Zero, so a span that never
 			// carried the attribute is SKIPPED by the aggregate the way
 			// reference Tempo skips it, instead of contributing a real 0

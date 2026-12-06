@@ -452,6 +452,10 @@ const (
 	// worked case).
 	FnToInt64OrZero Fn = "toInt64OrZero"
 
+	// toInt64OrNull(x) — x cast to Nullable(Int64), or NULL if x cannot be
+	// parsed/represented: a String holding anything but an integer reads NULL.
+	FnToInt64OrNull Fn = "toInt64OrNull"
+
 	// toIntervalNanosecond(n) — the Interval value of n nanoseconds, usable in
 	// DateTime64 arithmetic.
 	FnToIntervalNanosecond Fn = "toIntervalNanosecond"

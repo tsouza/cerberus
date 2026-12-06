@@ -351,3 +351,40 @@ func TestJSONAttrs_UnionOfSpansets_ChDB(t *testing.T) {
 		t.Errorf("count_over_time by resource.service.name = %v, want %v", totals, want)
 	}
 }
+
+// TestJSONAttrs_SpansetAggregateFilter_ChDB pins a spanset aggregate filter
+// over JSON-typed attributes: the aggregate carries ResourceAttributes on
+// under its own alias, and the search envelope above it merges the trace
+// identity into them. Spans c and s carry custom_tag=checkout, so both
+// traces qualify, each named by its root.
+func TestJSONAttrs_SpansetAggregateFilter_ChDB(t *testing.T) {
+	srv := serve(t, newThreadingHandler(t, threadingJSONStrategies))
+	for _, q := range []string{
+		`{ span.custom_tag = "checkout" } | count() > 0`,
+		`{ span.custom_tag = "checkout" } | avg(duration) > 0`,
+	} {
+		t.Run(q, func(t *testing.T) {
+			body := getOK(t, srv.URL+"/api/search?"+url.Values{
+				"q":     {q},
+				"start": {fmt.Sprint(threadingStart.Unix())},
+				"end":   {fmt.Sprint(threadingEnd.Unix())},
+				"limit": {"20"},
+			}.Encode())
+			var sr tempo.SearchResponse
+			if err := json.Unmarshal([]byte(body), &sr); err != nil {
+				t.Fatalf("decode: %v\nbody: %s", err, body)
+			}
+			roots := map[string]string{}
+			for _, tr := range sr.Traces {
+				roots[tr.TraceID] = tr.RootServiceName + "/" + tr.RootTraceName
+			}
+			want := map[string]string{
+				"a0000000000000000000000000000001": "frontend/root",
+				"b0000000000000000000000000000002": "backend/solo",
+			}
+			if fmt.Sprint(roots) != fmt.Sprint(want) {
+				t.Errorf("root service/name per trace = %v, want %v", roots, want)
+			}
+		})
+	}
+}

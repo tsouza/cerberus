@@ -426,10 +426,18 @@ func newTrace(start time.Time, svc string, svcIdx, traceIdx int) *fixtureTrace {
 			Kind:              childKind,
 			StartTimeUnixNano: uint64(childStart.UnixNano()),
 			EndTimeUnixNano:   uint64(childStart.Add(childDur).UnixNano()),
-			Attributes: keyValues(map[string]string{
-				"child.index": fmt.Sprintf("%d", c),
-				"kind":        childKind.String(),
-			}),
+			Attributes: append(
+				keyValues(map[string]string{
+					"child.index": fmt.Sprintf("%d", c),
+					"kind":        childKind.String(),
+				}),
+				// child.weight is the fixture's one int-typed attribute: every
+				// other attribute is a string, which reference Tempo never
+				// reads as a number (Static.Float is NaN for a string). It
+				// spans 0 .. traceCount*4, so a numeric aggregate over it sees
+				// values below 2 and many power-of-two buckets.
+				intKeyValue("child.weight", int64(traceIdx*(c+1))),
+			),
 			Status: &otlptrace.Status{Code: statusCode, Message: statusMsg},
 		})
 	}
@@ -501,6 +509,11 @@ func keyValues(m map[string]string) []*commonv1.KeyValue {
 		})
 	}
 	return out
+}
+
+// intKeyValue is one int-typed OTLP attribute.
+func intKeyValue(key string, v int64) *commonv1.KeyValue {
+	return &commonv1.KeyValue{Key: key, Value: &commonv1.AnyValue{Value: &commonv1.AnyValue_IntValue{IntValue: v}}}
 }
 
 // pushOTLP dials Tempo over plaintext gRPC and exports the fixture as
@@ -612,17 +625,21 @@ func insertCHTraces(ctx context.Context, conn driver.Conn, traces []*fixtureTrac
 	return nil
 }
 
-// keyValuesToMap is the inverse of keyValues — handy for the CH side
-// which takes `map[string]string` for the Map(LowCardinality(String),
-// String) columns.
+// keyValuesToMap is the inverse of keyValues and intKeyValue — handy for the
+// CH side which takes `map[string]string` for the Map(LowCardinality(String),
+// String) columns. An int value is written as its decimal text, as the
+// OTel-CH exporter writes it (pcommon.Value.AsString).
 func keyValuesToMap(kvs []*commonv1.KeyValue) map[string]string {
 	out := make(map[string]string, len(kvs))
 	for _, kv := range kvs {
 		if kv == nil || kv.Value == nil {
 			continue
 		}
-		if sv, ok := kv.Value.Value.(*commonv1.AnyValue_StringValue); ok {
-			out[kv.Key] = sv.StringValue
+		switch v := kv.Value.Value.(type) {
+		case *commonv1.AnyValue_StringValue:
+			out[kv.Key] = v.StringValue
+		case *commonv1.AnyValue_IntValue:
+			out[kv.Key] = strconv.FormatInt(v.IntValue, 10)
 		}
 	}
 	return out

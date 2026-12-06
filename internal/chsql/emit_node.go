@@ -812,8 +812,15 @@ var intReturningAggregates = map[chplan.Fn]bool{
 // Aggregates whose CH return type is integer (see intReturningAggregates)
 // are wrapped in `toFloat64(...)` so the resulting column scans cleanly
 // into chclient.Sample.Value (`*float64`).
+//
+// `any(<JSON-strategy attribute column>)` renders as the picked value
+// converted to a Map(String,String) — see renamedJSONAttrMap.
 func aggFuncFrag(af chplan.AggFunc) Frag {
 	return func(b *Builder) {
+		if carried, ok := renamedJSONAttrMap(b, af); ok {
+			As(func(b *Builder) { _ = b.Expr(carried) }, af.Alias)(b)
+			return
+		}
 		name, err := resolveAggFuncName(af)
 		if err != nil {
 			if b.err == nil {

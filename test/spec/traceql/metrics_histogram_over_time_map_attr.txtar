@@ -1,0 +1,22 @@
+-- query.traceql --
+{} | histogram_over_time(span.child.index)
+-- seed --
+CREATE TABLE otel_traces (
+    TraceId String,
+    SpanId String,
+    SpanAttributes Map(String, String)
+) ENGINE = Memory;
+INSERT INTO otel_traces (TraceId, SpanId, SpanAttributes) VALUES
+    ('a0000000000000000000000000000001', '0000000000000001', map('child.index', '2')),
+    ('a0000000000000000000000000000001', '0000000000000002', map('child.index', '3')),
+    ('a0000000000000000000000000000001', '0000000000000003', map('child.index', '5')),
+    ('a0000000000000000000000000000001', '0000000000000004', map('child.index', '8')),
+    ('a0000000000000000000000000000001', '0000000000000005', map('child.index', 'abc')),
+    ('a0000000000000000000000000000001', '0000000000000006', map('child.index', '2.5')),
+    ('a0000000000000000000000000000001', '0000000000000007', map('child.index', '1')),
+    ('a0000000000000000000000000000001', '0000000000000008', map());
+-- expected_rows --
+[]
+-- parity_exempt --
+reason: no-comparable-oracle
+detail: `{} | histogram_over_time(span.child.index)` answers with a time series rather than with a span set, so runTempoParity has no set of matched spans to compare

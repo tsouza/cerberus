@@ -240,18 +240,17 @@ func metricsAggregateAttr(op traceql.MetricsAggregateOp, attr traceql.Attribute,
 	if attr == (traceql.Attribute{}) {
 		return nil, false, fmt.Errorf("traceql: %s requires an attribute operand", op)
 	}
-	// Map(String, String) coercion: see coerceMapNumericAggInput in
-	// aggregate.go. `*_over_time(span.foo)` resolves to a FieldAccess
-	// against SpanAttributes (typed String); wrap so the downstream CH
-	// aggregate (`max`/`min`/`sum`/`avg`/`quantiles`) sees a Float64.
+	// The operand is the attribute's number (numericAttributeValue, read
+	// as Float64), so the downstream CH aggregate
+	// (`max`/`min`/`sum`/`avg`/`quantiles`) sees a number whichever carrier
+	// holds the attribute.
 	//
-	// The wrap is `toFloat64OrNull`, so a span that never carried the
-	// attribute — or carried a value that is not a number — contributes
-	// NULL and every ClickHouse aggregate skips it. That is exactly what
-	// the reference does on this path: FloatizeAttribute
-	// (pkg/traceql/engine_metrics.go) answers TypeNil for both cases,
-	// NewOverTimeAggregator turns TypeNil into the NaN sentinel (that
-	// constructor's default getSpanAttValue closure in
+	// A span that never carried the attribute — or carried a value that is
+	// not a number — contributes NULL and every ClickHouse aggregate skips
+	// it. That is exactly what the reference does on this path:
+	// FloatizeAttribute (pkg/traceql/engine_metrics.go) answers TypeNil for
+	// both cases, NewOverTimeAggregator turns TypeNil into the NaN sentinel
+	// (that constructor's default getSpanAttValue closure in
 	// engine_metrics.go), and the min/max/sum reducers skip a NaN
 	// (engine_metrics_functions.go).
 	//
@@ -265,7 +264,7 @@ func metricsAggregateAttr(op traceql.MetricsAggregateOp, attr traceql.Attribute,
 	if err != nil {
 		return nil, false, err
 	}
-	expr, nullable = coerceMapNumericAggInput(attrExpr)
+	expr, nullable = numericAttributeValue(attrExpr, chplan.FnToFloat64OrNull)
 	if attr.Intrinsic == traceql.IntrinsicDuration {
 		expr = durationNsToSeconds(expr)
 	}
@@ -346,6 +345,13 @@ const histogramBucketAlias = "__bucket"
 // <attr> < 2 (bucketizeDuration / bucketizeAttribute return
 // NewStaticNil()); the SQL emitter mirrors that with a WHERE filter on
 // the operand.
+//
+// An attribute operand is read as an integer (numericAttributeValue with
+// FnToInt64OrNull). bucketizeAttribute buckets only a TypeInt (or
+// TypeDuration) value and drops every other span — a float, a string, an
+// absent attribute (FloatizeAttribute's TypeNil) — so a span counts only
+// when its value parses as an integer. Every other span reads NULL, which
+// the `>= 2` filter drops with the spans below 2.
 func lowerMetricsHistogramOverTime(prev chplan.Node, agg *traceql.MetricsAggregate, s schema.Traces) (chplan.Node, error) {
 	attr := agg.Attribute()
 	if attr == (traceql.Attribute{}) {
@@ -355,6 +361,7 @@ func lowerMetricsHistogramOverTime(prev chplan.Node, agg *traceql.MetricsAggrega
 	if err != nil {
 		return nil, err
 	}
+	attrExpr, _ = numericAttributeValue(attrExpr, chplan.FnToInt64OrNull)
 
 	groupBy, groupAliases, groupDisplay, err := lowerMetricsGroupBy(agg.GroupBy(), prev.RowType(), s)
 	if err != nil {
