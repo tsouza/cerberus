@@ -145,7 +145,7 @@ func TestScanResourceBound_RootLookupChokepointPins(t *testing.T) {
 
 	// Stripped: Aggregate(bare spans Scan) — no TraceId bound -> rejected.
 	stripped := chplan.Node(&chplan.Aggregate{
-		Input:          &chplan.Scan{Table: s.SpansTable},
+		Input:          tql.SpanScan(s),
 		GroupBy:        groupBy,
 		GroupByAliases: groupAliases,
 	})
@@ -156,7 +156,7 @@ func TestScanResourceBound_RootLookupChokepointPins(t *testing.T) {
 	// Bound: the same aggregate over a TraceId IN set -> accepted.
 	bounded := chplan.Node(&chplan.Aggregate{
 		Input: &chplan.Filter{
-			Input: &chplan.Scan{Table: s.SpansTable},
+			Input: tql.SpanScan(s),
 			Predicate: &chplan.InList{
 				Left: &chplan.ColumnRef{Name: s.TraceIDColumn},
 				List: []chplan.Expr{&chplan.LitString{V: "abc"}},

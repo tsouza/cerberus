@@ -719,7 +719,7 @@ func (h *Handler) handleSearchRecent(w http.ResponseWriter, r *http.Request) {
 	// Plan: Limit(OrderBy(Filter(Scan(otel_traces), Timestamp window)
 	// ORDER BY Timestamp DESC) LIMIT N) — the engine applies wrap-projection +
 	// optimizer + emit + execute.
-	plan := chplan.Node(&chplan.Scan{Table: s.SpansTable})
+	plan := chplan.Node(traceql_lower.SpanScan(s))
 	if window := scanTimestampWindow(s.TimestampColumn, start, end); window != nil {
 		plan = &chplan.Filter{Input: plan, Predicate: window}
 	}
@@ -945,7 +945,7 @@ func (h *Handler) lowerTraceByID(traceID string) (chplan.Node, error) {
 		pred = &chplan.Binary{Op: chplan.OpAnd, Left: pred, Right: h.traceIDTsWindow(id)}
 	}
 	return &chplan.Filter{
-		Input:     &chplan.Scan{Table: h.Schema.SpansTable},
+		Input:     traceql_lower.SpanScan(h.Schema),
 		Predicate: pred,
 	}, nil
 }

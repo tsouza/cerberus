@@ -21,7 +21,17 @@ const (
 	parentSpanCol = "ParentSpanId"
 )
 
-func spansScan() *Scan { return &Scan{Table: spansTable} }
+// spansScan is a spans Scan declaring the TraceId and Timestamp roles, as
+// every lowering that reads the spans table declares them.
+func spansScan() *Scan {
+	return &Scan{Table: spansTable, Roles: []Column{
+		{Name: traceIDCol, Role: RoleTraceID},
+		{Name: timestampCol, Role: RoleTimestamp},
+	}}
+}
+
+// spansCols is the columns spansScan's roles name.
+var spansCols = ScanBoundCols{TraceID: traceIDCol, Timestamp: timestampCol}
 
 func windowPred() Expr {
 	return &Binary{
@@ -64,9 +74,9 @@ func TestSpansScanResourceBound_Classification(t *testing.T) {
 		cols ScanBoundCols
 		want ScanBoundKind
 	}{
-		{"nil predicate is unbounded", nil, ScanBoundCols{}, boundNone},
-		{"attribute equality proves nothing", attrPred, ScanBoundCols{}, boundNone},
-		{"window comparison", windowPred(), ScanBoundCols{}, boundWindow},
+		{"nil predicate is unbounded", nil, spansCols, boundNone},
+		{"attribute equality proves nothing", attrPred, spansCols, boundNone},
+		{"window comparison", windowPred(), spansCols, boundWindow},
 		{
 			"sealed window comparison",
 			&Binary{
@@ -77,8 +87,8 @@ func TestSpansScanResourceBound_Classification(t *testing.T) {
 			ScanBoundCols{Timestamp: timestampCol},
 			boundWindow,
 		},
-		{"literal TraceId IN", traceIDInPred(), ScanBoundCols{}, boundTraceIDSet},
-		{"BoundedTraceScope", btsPred(), ScanBoundCols{}, boundTraceIDSet},
+		{"literal TraceId IN", traceIDInPred(), spansCols, boundTraceIDSet},
+		{"BoundedTraceScope", btsPred(), spansCols, boundTraceIDSet},
 		{
 			"TraceId equality singleton",
 			&Binary{Op: OpEq, Left: &ColumnRef{Name: traceIDCol}, Right: &LitString{V: "abc"}},
@@ -94,19 +104,19 @@ func TestSpansScanResourceBound_Classification(t *testing.T) {
 		{
 			"constant-false wins over everything else in the conjunction",
 			&Binary{Op: OpAnd, Left: &LitBool{V: false}, Right: windowPred()},
-			ScanBoundCols{},
+			spansCols,
 			boundEmpty,
 		},
 		{
 			"constant-TRUE is not a bound",
 			&Binary{Op: OpAnd, Left: &LitBool{V: true}, Right: attrPred},
-			ScanBoundCols{},
+			spansCols,
 			boundNone,
 		},
 		{
 			"trace-id set is reported ahead of a window in the same conjunction",
 			&Binary{Op: OpAnd, Left: windowPred(), Right: traceIDInPred()},
-			ScanBoundCols{},
+			spansCols,
 			boundTraceIDSet,
 		},
 		{
@@ -116,17 +126,17 @@ func TestSpansScanResourceBound_Classification(t *testing.T) {
 				Left:  &Binary{Op: OpAnd, Left: attrPred, Right: windowPred()},
 				Right: attrPred,
 			},
-			ScanBoundCols{},
+			spansCols,
 			boundWindow,
 		},
 		{
 			"NOT IN over TraceId is not a finite set",
 			&InList{Left: &ColumnRef{Name: traceIDCol}, List: []Expr{&LitString{V: "a"}}, Negated: true},
-			ScanBoundCols{},
+			spansCols,
 			boundNone,
 		},
 		{
-			"IN over a different column is rejected once the column is known",
+			"IN over a different column is not a trace-id set",
 			&InList{Left: &ColumnRef{Name: "SpanId"}, List: []Expr{&LitString{V: "a"}}},
 			ScanBoundCols{TraceID: traceIDCol},
 			boundNone,
@@ -186,13 +196,43 @@ func TestSpansScanResourceBound_Classification(t *testing.T) {
 			boundNone,
 		},
 		{
-			"window over a non-Timestamp column is rejected once the column is known",
+			"window over a non-Timestamp column is not a window",
 			&Binary{
 				Op:    OpGe,
 				Left:  &ColumnRef{Name: "Duration"},
 				Right: &FuncCall{Fn: FnFromUnixNanos, Args: []Expr{&LitInt{V: 1}}},
 			},
 			ScanBoundCols{Timestamp: timestampCol},
+			boundNone,
+		},
+		{
+			"equality on ParentSpanId is not a trace-id set",
+			&Binary{Op: OpEq, Left: &ColumnRef{Name: "ParentSpanId"}, Right: &LitString{V: ""}},
+			spansCols,
+			boundNone,
+		},
+		{
+			"equality on SpanName is not a trace-id set",
+			&Binary{Op: OpEq, Left: &ColumnRef{Name: "SpanName"}, Right: &LitString{V: "x"}},
+			spansCols,
+			boundNone,
+		},
+		{
+			"an undeclared TraceId column proves no trace-id set",
+			traceIDInPred(),
+			ScanBoundCols{Timestamp: timestampCol},
+			boundNone,
+		},
+		{
+			"an undeclared TraceId column proves no BoundedTraceScope",
+			btsPred(),
+			ScanBoundCols{Timestamp: timestampCol},
+			boundNone,
+		},
+		{
+			"an undeclared Timestamp column proves no window",
+			windowPred(),
+			ScanBoundCols{TraceID: traceIDCol},
 			boundNone,
 		},
 	}
@@ -317,8 +357,7 @@ func TestRequireSpansScansBounded_AcceptsEachBoundedForm(t *testing.T) {
 func TestRequireSpansScansBounded_AccumulatesConjunctsDownTheFilterSpine(t *testing.T) {
 	// Filter_window(Filter_attr(Scan)): neither filter alone is decisive at
 	// the leaf, but the accumulated conjunction is windowed.
-	// A map-attribute equality: unlike a bare `col = literal` it is not a
-	// TraceId singleton in either lenient or strict mode.
+	// A map-attribute equality, which is no TraceId singleton.
 	attr := &Binary{
 		Op:    OpEq,
 		Left:  &FieldAccess{Source: &ColumnRef{Name: "SpanAttributes"}, Path: "http.method"},
@@ -390,33 +429,39 @@ func TestRequireSpansScansBounded_MetricsSubtreesAreOwnedByTheirEmitters(t *test
 	}
 }
 
-func TestRequireSpansScansBounded_DerivesColumnsFromABoundedTraceScope(t *testing.T) {
-	// With a BoundedTraceScope in the tree the classifier learns the real
-	// column names, which makes an IN over a *different* column stop counting
-	// as a trace-id set. The sibling arm below would pass in lenient mode.
-	strict := &Filter{
-		Predicate: &Binary{Op: OpAnd, Left: btsPred(), Right: &LitBool{V: true}},
-		Input: &Project{Input: &Filter{
-			Predicate: &InList{Left: &ColumnRef{Name: "SpanId"}, List: []Expr{&LitString{V: "s"}}},
-			Input:     &Scan{Table: spansTable, Columns: []string{"SpanId"}},
-		}},
+func TestRequireSpansScansBounded_ReadsTheColumnsOffTheScanRoles(t *testing.T) {
+	// The witnesses are read against the columns the scan's own roles name,
+	// whether or not the plan carries a BoundedTraceScope: an equality on
+	// another bare column is no bound, and a scan declaring no TraceId role
+	// has no trace-id-set witness at all.
+	eq := func(col, v string) Expr {
+		return &Binary{Op: OpEq, Left: &ColumnRef{Name: col}, Right: &LitString{V: v}}
 	}
-	// The outer BoundedTraceScope conjunct is accumulated down the spine, so
-	// the leaf is bounded regardless — assert the derivation itself instead.
-	if got := deriveScanBoundCols(strict); got.TraceID != traceIDCol ||
-		got.Timestamp != timestampCol || got.ParentSpanID != parentSpanCol {
-		t.Fatalf("deriveScanBoundCols = %+v, want the BoundedTraceScope columns", got)
-	}
-	if got := deriveScanBoundCols(spansScan()); got != (ScanBoundCols{}) {
-		t.Fatalf("no BoundedTraceScope must yield empty cols, got %+v", got)
-	}
-	// Lenient (empty-cols) mode accepts the SpanId IN; strict mode does not.
-	spanIDIn := &InList{Left: &ColumnRef{Name: "SpanId"}, List: []Expr{&LitString{V: "s"}}}
-	if SpansScanResourceBound(spanIDIn, ScanBoundCols{}) != boundTraceIDSet {
-		t.Fatal("lenient mode must accept any bare-column IN")
-	}
-	if SpansScanResourceBound(spanIDIn, ScanBoundCols{TraceID: traceIDCol}) != boundNone {
-		t.Fatal("strict mode must reject an IN over a non-TraceId column")
+	roleless := &Scan{Table: spansTable}
+	renamed := &Scan{Table: spansTable, Roles: []Column{{Name: "trace", Role: RoleTraceID}}}
+	for _, tc := range []struct {
+		name    string
+		root    Node
+		bounded bool
+	}{
+		{"TraceId singleton", &Filter{Input: spansScan(), Predicate: eq(traceIDCol, "abc")}, true},
+		{"ParentSpanId equality", &Filter{Input: spansScan(), Predicate: eq("ParentSpanId", "")}, false},
+		{"SpanName equality", &Filter{Input: spansScan(), Predicate: eq("SpanName", "x")}, false},
+		{"TraceId singleton over a scan without roles", &Filter{Input: roleless, Predicate: eq(traceIDCol, "abc")}, false},
+		{"window over a scan without roles", &Filter{Input: roleless, Predicate: windowPred()}, false},
+		{"singleton over a renamed TraceId column", &Filter{Input: renamed, Predicate: eq("trace", "abc")}, true},
+		{"TraceId singleton over a renamed TraceId column", &Filter{Input: renamed, Predicate: eq(traceIDCol, "abc")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := RequireSpansScansBounded(spansTable, tc.root)
+			var v *ScanResourceBoundViolation
+			if tc.bounded && err != nil {
+				t.Fatalf("bounded scan rejected: %v", err)
+			}
+			if !tc.bounded && !errors.As(err, &v) {
+				t.Fatalf("want *ScanResourceBoundViolation, got %v", err)
+			}
+		})
 	}
 }
 

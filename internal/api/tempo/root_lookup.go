@@ -8,6 +8,7 @@ import (
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/chsql"
 	"github.com/tsouza/cerberus/internal/schema"
+	traceql_lower "github.com/tsouza/cerberus/internal/traceql"
 )
 
 // rootMetadata carries the root-span identification a follow-up CH
@@ -298,7 +299,7 @@ func buildRootLookupPlanWithin(s schema.Traces, traceIDs []string, outside chpla
 		Alias: traceEndNsCol,
 	}
 	agg := &chplan.Aggregate{
-		Input:          &chplan.Filter{Input: &chplan.Scan{Table: s.SpansTable}, Predicate: traceMatch},
+		Input:          &chplan.Filter{Input: traceql_lower.SpanScan(s), Predicate: traceMatch},
 		GroupBy:        []chplan.Expr{&chplan.ColumnRef{Name: s.TraceIDColumn}},
 		GroupByAliases: []string{"TraceId"},
 		AggFuncs:       []chplan.AggFunc{aggSpanName, aggSvc, aggTraceStart, aggTraceEnd},

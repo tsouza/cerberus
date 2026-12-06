@@ -359,7 +359,7 @@ func extendingTracePlan(s schema.Traces, ids []string, outside chplan.Expr) chpl
 	return &chplan.Project{
 		Input: &chplan.Limit{
 			Input: &chplan.Filter{
-				Input:     &chplan.Scan{Table: s.SpansTable},
+				Input:     traceql_lower.SpanScan(s),
 				Predicate: &chplan.Binary{Op: chplan.OpAnd, Left: traceIDsIn(s.TraceIDColumn, ids), Right: outside},
 			},
 			Count: 1,
