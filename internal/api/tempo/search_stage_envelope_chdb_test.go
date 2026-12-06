@@ -29,7 +29,7 @@
 // The OTel-ClickHouse attribute map stores every attribute value as text, so
 // a span attribute renders as a string where the reference ingests an int or
 // a bool (#4605), and a spanset lists its spans in start-time order, where
-// the reference's order is its fetch's; every other part of each expectation
+// the reference's order is its fetch's (#4609); every other part of each expectation
 // is the reference's answer over the same spans.
 package tempo_test
 
@@ -626,9 +626,10 @@ func TestSearchAggregateEndingReadsTheWindow_ChDB(t *testing.T) {
 		{`{ } | avg(span.num) > 0`, "001: [avg(span.num)=d:3] 002{num=s:2} 003{num=s:4} m=2"},
 		{`{ } | max(span.num) < 5`, "001: [max(span.num)=i:4] 002{num=s:2} 003{num=s:4} m=2"},
 		{`{ } | by(name) | count() > 0`, "001: [by(name)=s:child-a,count()=i:1] 002(child-a){} m=1 | [by(name)=s:child-b,count()=i:1] 003(child-b){} m=1"},
-		// An aggregate a later stage reads is a per-trace cohort, which reads
-		// the widened window as the search's own plan does: the first count()
-		// sees the root, the last one the window's two children.
+		{`{ } | by(resource.service.name) | count() = 2`, "001: [by(resource.service.name)=s:gateway,count()=i:2] 002{service.name=s:gateway} 003{service.name=s:gateway} m=2"},
+		// An aggregate a later stage reads still counts the widened window
+		// (#4610): the first count() sees the root, the last one the
+		// window's two children.
 		{`{ } | count() > 0 | count() > 1`, "001: [count()=i:3,count()=i:2] 002{} 003{} m=2"},
 	}
 	for _, materialized := range []bool{false, true} {

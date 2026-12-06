@@ -262,25 +262,6 @@ func New(client Querier, s schema.Traces, version string, logger *slog.Logger) *
 // the response serialisation.
 func (h *Handler) Lang() engine.Lang { return h.lang }
 
-// ToTraceSummaries is the package-level export of the toTraceSummaries
-// shaper used by /api/search. The gRPC Search RPC (see
-// internal/api/tempo/grpc/search.go) calls it to translate the cursor's
-// chclient.Sample stream into the per-trace summary shape that maps
-// onto tempopb.TraceSearchMetadata.
-//
-// Returns (summaries, missingRootTraceIDs); see toTraceSummaries for
-// the per-row grouping + root-resolution semantics. Equivalent to
-// calling toTraceSummaries directly inside the tempo package; the
-// re-export exists purely so external callers don't depend on an
-// unexported helper.
-//
-// spss caps the spans collected into each summary's SpanSet (Tempo's
-// `spss` / SpansPerSpanSet request param); <= 0 applies
-// DefaultSpansPerSpanSet.
-func ToTraceSummaries(samples []chclient.Sample, spss int) ([]TraceSummary, []string) {
-	return toTraceSummaries(samples, spss)
-}
-
 // ResolveMissingRoots issues the follow-up CH lookup that recovers root-
 // span identity + trace-wide duration for traces whose result set
 // lacked a true root row (typical for structural-join queries and
@@ -1933,7 +1914,7 @@ func spansetAggregateSampleProjections() []chplan.Projection {
 // spanID slot (legacy stub queriers, the per-trace or per-group rows of a
 // search whose last stage collapses its spans) contribute no SpanSet; the
 // spansets of such a search come from its spanset rows
-// (ResolveSearchSpanSets).
+// (resolveSearchSpanSets).
 //
 // Output ordering matches Tempo's /api/search: traces sort by
 // startTimeUnixNano descending (newest first), TraceID ascending as

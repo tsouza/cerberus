@@ -110,7 +110,7 @@ func (l *traceqlLang) Parse(ctx context.Context, query string) (chplan.Node, eng
 		Extra: map[string]any{
 			metaKeySearchTraceLimit: traceql_lower.SearchTraceLimit(ctx),
 			// Carry the span rows of the spansets a search whose last stage
-			// collapses its spans returns; see ResolveSearchSpanSets.
+			// collapses its spans returns; see resolveSearchSpanSets.
 			metaKeySpanSetsPlan: spanSets,
 			// Carry the trace-level summary fields reference Tempo leaves
 			// empty for a regrouped search; see FinishTraceSummaries.

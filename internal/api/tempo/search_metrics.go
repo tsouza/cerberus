@@ -16,7 +16,7 @@ import (
 // Search RPC, as the identically-named trailer). It counts the rows of the
 // search's own statement: the follow-up statements keyed by the returned
 // traces — their root spans (ResolveSearchRoots) and the spanset rows of a
-// search whose rows are one per trace or per group (ResolveSearchSpanSets) —
+// search whose rows are one per trace or per group (resolveSearchSpanSets) —
 // are not in it. For such a search it is that per-trace or per-group row
 // count.
 const HeaderInspectedSpans = "X-Cerberus-Inspected-Spans"

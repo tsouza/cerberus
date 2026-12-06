@@ -34,7 +34,9 @@ func PushLeafPredicate(n Node, pred Expr) Node {
 // Filter(Scan) / Scan leaves), and perTrace into every per-trace subquery the
 // spine carries: each trace-cohort subquery (CohortSubqueries) of a Filter or
 // TraceLookupFilter predicate, and each lookup relation of a
-// TraceLookupFilter. A bare Scan is wrapped in a Filter; a Filter(Scan) gets
+// TraceLookupFilter — except a lookup that aggregates the rows the
+// TraceLookupFilter reads (LookupsReadRows), which takes the window those rows
+// take. A bare Scan is wrapped in a Filter; a Filter(Scan) gets
 // rows conjoined; every interior node recurses into all children via the
 // exhaustively-tested RewriteChildren. A Node behind an Expr slot is invisible
 // to RewriteChildren, so the cohort subqueries are reached explicitly. Inside a

@@ -23,7 +23,7 @@ const metaKeySpanSetsPlan = "spanSetsPlan"
 //     pre-truncation grouping is the canonical InspectedTraces);
 //  3. truncate them to limit;
 //  4. read the spansets of a search whose rows collapse its spans
-//     (ResolveSearchSpanSets), whose failure fails the search;
+//     (resolveSearchSpanSets), whose failure fails the search;
 //  5. resolve the root of each trace whose rows lack it (ResolveSearchRoots)
 //     — typical for a structural join, which projects only matched
 //     children, and for a filter that never matches the root — where a
@@ -37,7 +37,7 @@ func (h *Handler) SearchSummaries(ctx context.Context, run SearchRun, limit, sps
 	summaries, missingRoots := toTraceSummaries(res.Samples, spss)
 	metrics, inspectedSpans := SearchMetricsFor(summaries, res.Samples)
 	summaries, missingRoots = TruncateSummaries(summaries, missingRoots, limit)
-	if err := h.ResolveSearchSpanSets(ctx, res.Meta, summaries, spss); err != nil {
+	if err := h.resolveSearchSpanSets(ctx, res.Meta, summaries, spss); err != nil {
 		return nil, SearchMetrics{}, 0, err
 	}
 	if len(missingRoots) > 0 {
@@ -49,7 +49,7 @@ func (h *Handler) SearchSummaries(ctx context.Context, run SearchRun, limit, sps
 	return summaries, metrics, inspectedSpans, nil
 }
 
-// ResolveSearchSpanSets gives each of summaries, shaped from a search whose
+// resolveSearchSpanSets gives each of summaries, shaped from a search whose
 // result meta is meta, the spansets reference Tempo returns for its trace,
 // when the search's own rows are one per trace or per group rather than its
 // spans (metaKeySpanSetsPlan). It reads those spans for the summaries' traces
@@ -57,7 +57,7 @@ func (h *Handler) SearchSummaries(ctx context.Context, run SearchRun, limit, sps
 // it is. spss caps the spans of each spanset as toTraceSummaries does. A
 // search whose rows are its spans has its spansets already and is left
 // unchanged.
-func (h *Handler) ResolveSearchSpanSets(ctx context.Context, meta engine.Meta, summaries []TraceSummary, spss int) error {
+func (h *Handler) resolveSearchSpanSets(ctx context.Context, meta engine.Meta, summaries []TraceSummary, spss int) error {
 	plan, _ := meta.Extra[metaKeySpanSetsPlan].(chplan.Node)
 	if plan == nil || len(summaries) == 0 {
 		return nil

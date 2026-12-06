@@ -79,7 +79,7 @@ func (s *Service) Search(req *tempopb.SearchRequest, stream tempopb.StreamingQue
 	// numbering walk bounds to the traces this stream will keep — same
 	// memory bound the HTTP /api/search path applies (#103). req.Limit==0
 	// falls back to the documented default so the bound matches the
-	// TruncateSummaries default below.
+	// truncation SearchSummaries applies below.
 	limit := int(req.Limit)
 	if limit <= 0 {
 		limit = tempo.DefaultSearchLimit
