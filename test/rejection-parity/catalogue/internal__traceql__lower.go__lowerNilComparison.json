@@ -14,7 +14,8 @@
           "if !ok"
         ],
         "callers": [
-          "lowerUnaryOperation"
+          "lowerUnaryOperation",
+          "negateAttributeValue"
         ]
       }
     },
@@ -30,7 +31,8 @@
           "if op == traceql.OpNotExists \u0026\u0026 attr.Scope == traceql.AttributeScopeResource \u0026\u0026 attr.Name == \"service.name\""
         ],
         "callers": [
-          "lowerUnaryOperation"
+          "lowerUnaryOperation",
+          "negateAttributeValue"
         ],
         "cited": [
           "Parse",

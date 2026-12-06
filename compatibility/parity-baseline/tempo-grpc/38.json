@@ -3,6 +3,7 @@
   "head": "tempo-grpc",
   "bucket": "38",
   "cases": [
+    "metrics_range | metrics_quantile_over_time_span_int_attr",
     "search | resource_deployment_env_not_nil"
   ]
 }

@@ -452,6 +452,10 @@ const (
 	// worked case).
 	FnToInt64OrZero Fn = "toInt64OrZero"
 
+	// toInt64OrNull(s) — the String s parsed as an Int64, or NULL when s is
+	// not an integer's decimal text ("5.0", "", "abc" are NULL).
+	FnToInt64OrNull Fn = "toInt64OrNull"
+
 	// toIntervalNanosecond(n) — the Interval value of n nanoseconds, usable in
 	// DateTime64 arithmetic.
 	FnToIntervalNanosecond Fn = "toIntervalNanosecond"
@@ -551,6 +555,9 @@ const (
 
 	// floor(x[, n]) — x rounded down to n decimal places (default 0).
 	FnFloor Fn = "floor"
+
+	// trunc(x) — x with its fractional part dropped, rounding toward zero.
+	FnTrunc Fn = "trunc"
 
 	// log(x) — the natural logarithm of x (CH's spelling for PromQL's ln).
 	FnLn Fn = "log"
