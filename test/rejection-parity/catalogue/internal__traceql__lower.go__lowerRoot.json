@@ -12,7 +12,7 @@
           "if len(expr.Pipeline.Elements) == 0"
         ],
         "callers": [
-          "Lower"
+          "LowerSearch"
         ],
         "cited": [
           "Parse"
@@ -30,7 +30,7 @@
           "if expr == nil"
         ],
         "callers": [
-          "Lower"
+          "LowerSearch"
         ],
         "cited": [
           "Parse"

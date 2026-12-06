@@ -95,11 +95,12 @@ func useExternalTraceIDTable(ids []string) bool {
 // never a wrong result, just no memory win.
 func structuralTwoPhaseTarget(plan chplan.Node) (*chplan.StructuralJoin, bool) {
 	root := plan
-	// Unwrap a single pure-select Project (`… >> … | select(attr)`). The select
-	// re-projects columns without dropping rows or mutating Timestamp, so phase A
-	// still ranks over the inner join and phase B hydrates the wrapped tree
-	// (restrictStructural walks into the Project to stamp the closure).
-	if p, ok := root.(*chplan.Project); ok && isPureSelectProjection(p) {
+	// Unwrap a single span-row Project (the search envelope's decoration of
+	// `… >> …`). It re-projects columns without dropping rows or mutating
+	// Timestamp, so phase A still ranks over the inner join and phase B
+	// hydrates the wrapped tree (restrictStructural walks into the Project to
+	// stamp the closure).
+	if p, ok := root.(*chplan.Project); ok && isSpanRowProjection(p) {
 		root = p.Input
 	}
 	sj, ok := root.(*chplan.StructuralJoin)
@@ -122,19 +123,21 @@ func structuralTwoPhaseTarget(plan chplan.Node) (*chplan.StructuralJoin, bool) {
 	return nil, false
 }
 
-// isPureSelectProjection reports whether p is a row-preserving `| select(...)`
-// projection directly over a structural join. decorateSelected's `| select(...)`
-// decoration is the only lowering that wraps a StructuralJoin in a Project, and a Project is
+// isSpanRowProjection reports whether p is a row-preserving projection
+// directly over a structural join: traceql's decorateSpans, which reads the
+// search envelope's values off the span rows a search returns, is the only
+// lowering that wraps a StructuralJoin in a Project, and a Project is
 // row-preserving by construction — it maps one input row to one output row;
 // row-collapsing lives in Aggregate nodes, never in a projection — and
-// decorateSelected always emits TraceId/SpanId/Timestamp first, so phase A can still
-// rank over the inner join. Requiring the input to be the bare StructuralJoin
-// (NOT a NestedSetAnnotate / Aggregate / Filter / set-op, which would change the
-// scan or drop rows) is what makes the unwrap safe. The projection expressions
-// themselves may be map-subscripts or other per-row scalars (a selected
-// attribute lowers to `ResourceAttributes['x']`, not a bare column) — those are
-// fine; only the input node kind matters.
-func isPureSelectProjection(p *chplan.Project) bool {
+// decorateSpans always emits TraceId/SpanId/Timestamp first, so phase A can
+// still rank over the inner join. Requiring the input to be the bare
+// StructuralJoin (NOT a NestedSetAnnotate / Aggregate / Filter / set-op /
+// TraceLookupFilter, which would change the scan or drop rows) is what makes
+// the unwrap safe. The projection expressions themselves may be
+// map-subscripts or other per-row scalars (an attribute lowers to
+// `ResourceAttributes['x']`, not a bare column) — those are fine; only the
+// input node kind matters.
+func isSpanRowProjection(p *chplan.Project) bool {
 	_, ok := p.Input.(*chplan.StructuralJoin)
 	return ok
 }
@@ -188,7 +191,7 @@ type SearchRun struct {
 // The structural split is default-on, switchable off
 // (CERBERUS_TEMPO_STRUCTURAL_TWO_PHASE=false); switched off, the split's
 // target (structuralTwoPhaseTarget: a recursive relation at the plan's root,
-// alone or under a pure select) runs as the single query over the request
+// alone or under a span-row projection) runs as the single query over the request
 // window, so it returns only its matching spans inside that window. Every
 // other shape keeps its drain.
 // Deliberately UNCONDITIONAL for every eligible shape — no density cost-gate:
@@ -234,15 +237,17 @@ func (h *Handler) searchResult(ctx context.Context, query string, limit int) (Se
 
 // drainsChosenTraces reports whether a lowered search plan reads its chosen
 // traces' matching spans in a phase B of its own: a spanset operation (`&&`,
-// `||`), a positive or union structural relation of any kind, a pipeline
-// filter or a `| select(...)`, over span filters with any trace-scoped
-// intrinsic or spanset-aggregate operand they carry. Every such shape is
+// `||`), a positive or union structural relation of any kind or a pipeline
+// filter, over span filters with any trace-scoped intrinsic or
+// spanset-aggregate operand they carry, under the projection that reads the
+// search envelope's values off its span rows (traceql's decorateSpans) or
+// not. Every such shape is
 // monotone in the window — reading more of a chosen trace's spans only adds
 // matching spans, never removes one — so each chosen trace keeps the spans it
 // matched inside the request window and gains its matching spans outside it.
 //
-// Excluded: the plain shape (a chplan.SearchTraceLimit root), which drains
-// inside its own plan; a negated structural relation, whose matches a wider
+// Excluded: the plain shape (a chplan.SearchTraceLimit, decorated or not),
+// which drains inside its own plan; a negated structural relation, whose matches a wider
 // read can remove (a span outside the window can be the ancestor that makes a
 // span inside it no longer match); the nested-set annotation; and a
 // top-level spanset aggregate, which returns one row per trace.
@@ -268,11 +273,12 @@ func drainsChosenTraces(n chplan.Node) bool {
 }
 
 // isStructuralSearch reports whether a lowered search plan is a structural
-// relation, alone or under a row-preserving `| select(...)`. SearchResult asks
+// relation, alone or under the projection that decorates its span rows for
+// the /api/search envelope (isSpanRowProjection). SearchResult asks
 // it after routing the recursive relations (structuralTwoPhaseTarget), so
 // there it answers for the direct ones.
 func isStructuralSearch(plan chplan.Node) bool {
-	if p, ok := plan.(*chplan.Project); ok && isPureSelectProjection(p) {
+	if p, ok := plan.(*chplan.Project); ok && isSpanRowProjection(p) {
 		plan = p.Input
 	}
 	_, ok := plan.(*chplan.StructuralJoin)
@@ -297,7 +303,7 @@ func isStructuralSearch(plan chplan.Node) bool {
 func (h *Handler) drainIfOutside(ctx context.Context, query string, res engine.Result, limit int) (SearchRun, error) {
 	run := SearchRun{Result: res}
 	outside := traceql_lower.SearchDrainOutside(ctx, h.Schema)
-	summaries, missing := toTraceSummaries(res.Samples, DefaultSpansPerSpanSet, res.Meta)
+	summaries, missing := toTraceSummaries(res.Samples, DefaultSpansPerSpanSet)
 	summaries, missing = TruncateSummaries(summaries, missing, limit)
 	if outside == nil || len(summaries) == 0 {
 		return run, nil
@@ -415,16 +421,23 @@ func (h *Handler) drainChosen(ctx context.Context, query string, ids []string, m
 	if err != nil {
 		return engine.Result{}, err
 	}
-	// A drain's span rows are not all read through a structural closure: a
-	// spanset operation's arms and a pipeline's span filter are plain span
-	// scans, so every leaf scan — per-trace subqueries and lookups included —
-	// takes a literal id list of its own. Each list costs SQL text at every
-	// site it is spliced into, so the chosen traces are read in batches whose
-	// lists fit traceIDLiteralByteBudget. Every
-	// trace's spans depend on that trace's rows alone, so the batches'
-	// results together are the single phase B's. The merged result's
-	// statement fields describe the first batch's statement; its ClickHouse
-	// time sums every batch's.
+	return h.runChosen(ctx, plan, ids, meta)
+}
+
+// runChosen runs plan restricted to the traces ids, as runPhaseB does for a
+// drain.
+//
+// A drain's span rows are not all read through a structural closure: a
+// spanset operation's arms and a pipeline's span filter are plain span
+// scans, so every leaf scan — per-trace subqueries and lookups included —
+// takes a literal id list of its own. Each list costs SQL text at every
+// site it is spliced into, so the chosen traces are read in batches whose
+// lists fit traceIDLiteralByteBudget. Every
+// trace's spans depend on that trace's rows alone, so the batches'
+// results together are the single phase B's. The merged result's
+// statement fields describe the first batch's statement; its ClickHouse
+// time sums every batch's.
+func (h *Handler) runChosen(ctx context.Context, plan chplan.Node, ids []string, meta engine.Meta) (engine.Result, error) {
 	var res engine.Result
 	for i, batch := range drainBatches(ids, drainLiteralSites(plan, h.ExternalTraceIDPush)) {
 		part, err := h.runPhaseB(ctx, plan, batch, meta, true)
@@ -671,8 +684,8 @@ func newestTracesPlan(input chplan.Node, s schema.Traces, limit int) chplan.Node
 // chclient.WithExternalTraceIDs. Returns the ids alongside the clone either
 // way, since the caller needs them again for that attach.
 func restrictStructural(plan chplan.Node, topN []string, externalEligible bool) (restricted chplan.Node, ids []string, external bool) {
-	// Clone as a plain Node (not *StructuralJoin): the plan may be a pure-select
-	// Project wrapped over the join (`… >> … | select(...)`), in which case the
+	// Clone as a plain Node (not *StructuralJoin): the plan may be a span-row
+	// Project wrapped over the join (decorateSpans over `… >> …`), in which case the
 	// root is the Project and the join sits beneath it. eachStructuralJoin walks
 	// into it either way, so the restriction is stamped whether the root is the
 	// join or a wrapper over it.

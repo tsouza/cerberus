@@ -466,7 +466,7 @@
       "required_evidence_classes": ["property", "execution"],
       "required_independence_groups": ["count-pipeline-property-oracle", "duration-aggregate-pipeline-property-oracle"],
       "blind_spots": [
-        "The property oracle's outcome rows carry the matching trace's TraceID (test/property/oracle/traceql/evaluator.go's Evaluate doc) and the comparator multiset-compares TraceIDs (TRACEQL-PROPERTY-EVIDENCE-TRACE-IDENTITY) — but only a per-trace SET for this pipeline shape, since /api/search's aggregate-shape summaries carry no SpanSet/Matched count to compare a multiplicity against.",
+        "The property oracle's outcome rows for this pipeline shape are the matched spans of each trace whose aggregate satisfies the scalar filter, carrying (TraceID, SpanID) (test/property/oracle/traceql/evaluator.go's Evaluate doc), compared as a set against the spans of /api/search's per-trace spansets (TRACEQL-PROPERTY-EVIDENCE-TRACE-IDENTITY); the aggregate's own value, which the spanset carries as a spanset attribute, is not compared by the property sweep.",
         "gen.TraceQLDataset draws at most 3 traces per iteration (traceQLMaxTraces); a dataset with many more traces sharing the same threshold-crossing aggregate value is not exercised by the property sweep."
       ],
       "related_contracts": ["TRACEQL-PROPERTY-EVIDENCE-TRACE-IDENTITY"],
@@ -564,7 +564,7 @@
     },
     {
       "id": "TRACEQL-PROPERTY-EVIDENCE-TRACE-IDENTITY",
-      "statement": "The randomized TraceQL property sweep's /api/search comparator (test/property/traceql_test.go, test/property/oracle/traceql/evaluator.go, test/property/framework.go's CompareTraceIdentityOutcomes) expresses every outcome as a per-TraceID multiset comparison against Tempo's /api/search wire contract — TraceSummary.TraceID plus, for a selector/structural/select() shape, SpanSet.Matched (the trace's true matched-span count) — rather than a bare row count. A run that matched the wrong traces at the same total row count, a missing or duplicated trace identity, or a scope-swapped match is caught. A trace-scoped aggregate pipeline shape (count()/avg|min|max|sum(duration)) compares only the SET of satisfying TraceIDs, since /api/search collapses an aggregate's matching rows to one summary per trace with no SpanSet at all (see TRACEQL-TRACE-SCOPED-AGGREGATE-PIPELINE). Neither shape infers per-SPAN identity — SpanID is never compared — because /api/search only exposes a capped spanSet as a diagnostic sample, not the true matched-span roster.",
+      "statement": "The randomized TraceQL property sweep's /api/search comparator (test/property/traceql_test.go, test/property/oracle/traceql/evaluator.go, test/property/framework.go's CompareTraceIdentityOutcomes) expresses every outcome as a set of matched-span identities against Tempo's /api/search wire contract — each TraceSummary.TraceID with the SpanSetSpan.SpanID of every span in its spanset, the runner requesting enough spans per spanset that the spanset lists all SpanSet.Matched spans — rather than a bare row count. A run that matched the wrong traces or the wrong spans at the same total row count, a missing or duplicated span identity, or a scope-swapped match is caught. This holds for every drawn shape: a selector, structural or select() shape and a trace-scoped aggregate pipeline shape (count()/avg|min|max|sum(duration)), whose kept traces each answer one spanset of their matched spans (see TRACEQL-TRACE-SCOPED-AGGREGATE-PIPELINE).",
       "scope": "head",
       "applicable_heads": ["HEAD-TRACEQL"],
       "applicable_capabilities": [],
@@ -572,8 +572,8 @@
       "required_evidence_classes": ["property"],
       "required_independence_groups": ["random-property-sweep"],
       "blind_spots": [
-        "SpanID identity within a matched trace is never verified — only the trace-level TraceID multiset and the wire's own SpanSet.Matched count are compared; a system that matched the wrong SPAN inside the right trace, holding that trace's total matched-span count constant, is indistinguishable from a correct match to this property lane.",
-        "The trace-scoped aggregate shapes (count()/avg|min|max|sum(duration)) compare only the SET of satisfying TraceIDs, never a per-trace multiplicity — /api/search's aggregate-shape summaries carry no SpanSet at all (the Aggregate collapses to one row per trace before the wire shaper ever sees it), so there is no wire-observable per-trace count beyond presence/absence for these shapes; see TRACEQL-TRACE-SCOPED-AGGREGATE-PIPELINE.",
+        "Only span identity is compared: the attributes a span or spanset carries (selected or filtered attributes, an aggregate's spanset attribute) are not, so a wrong attribute value on the right span passes this property lane.",
+        "The inspected-span cross-check (the X-Cerberus-Inspected-Spans header against the spansets' summed Matched count) applies only to the selector, structural and select() shapes, whose drained rows are the matched spans; an aggregate shape drains one row per trace and resolves its spansets' spans with a second query, so its spans are checked only through the identity comparison; see TRACEQL-TRACE-SCOPED-AGGREGATE-PIPELINE.",
         "The 17-shape roster (test/property/gen/shapes.go's traceQLShapeRoster) still fixes which query shapes are drawn; a shape combination outside the roster carries no property evidence of any kind, identity-aware or otherwise."
       ],
       "related_contracts": ["TRACEQL-ORACLE-AUTHORITY-SEPARATION", "TRACEQL-TRACE-SCOPED-AGGREGATE-PIPELINE", "TRACEQL-SELECT-PROJECTION-PRESERVES-MATCH-SET"],

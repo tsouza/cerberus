@@ -4,73 +4,23 @@
 package traceql
 
 import (
-	"slices"
-	"strconv"
-	"strings"
-
 	traceql "github.com/tsouza/cerberus/internal/traceql/ast"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
-// SelectedGroupKeyAliasPrefix starts the alias decorateSelected gives each
-// by() group key of span rows it decorates. The rest of the alias is a group
-// key label (GroupKeyLabel): the by() stage's position among the pipeline's
-// by() stages, its GroupValueKind, and reference Tempo's name for the spanset
-// attribute it adds (`by(span.rpc.method)`), colon-separated:
-// `__cerberus_group:0:s:by(span.rpc.method)`. The /api/search envelope splits
-// each trace's spans into one spanset per distinct combination of these
-// values, and gives each spanset the attributes in by() stage order.
-const SelectedGroupKeyAliasPrefix = "__cerberus_group:"
-
-// GroupKeyLabel is the label of the ordinal-th by() stage's group key, whose
-// spanset attribute is name, typed by kind.
-func GroupKeyLabel(ordinal int, kind GroupValueKind, name string) string {
-	return strconv.Itoa(ordinal) + ":" + string(kind) + ":" + name
-}
-
-// ParseGroupKeyLabel splits a GroupKeyLabel into its parts; ok is false when
-// label is not one.
-func ParseGroupKeyLabel(label string) (ordinal int, kind GroupValueKind, name string, ok bool) {
-	pos, rest, found := strings.Cut(label, ":")
-	if !found {
-		return 0, 0, "", false
-	}
-	ordinal, err := strconv.Atoi(pos)
-	if err != nil || len(rest) < len("k:") || rest[1] != ':' {
-		return 0, 0, "", false
-	}
-	return ordinal, GroupValueKind(rest[0]), rest[2:], true
-}
-
-// SelectedAttributeAlias is the alias decorateSelected gives the ordinal-th
-// selected attribute, whose response key is name (reference Tempo keys a
-// span's attributes by Attribute.Name). The ordinal keeps two attributes of
-// one name in different scopes (`span.service.name`, `resource.service.name`)
-// two columns.
-func SelectedAttributeAlias(ordinal int, name string) string {
-	return strconv.Itoa(ordinal) + "|" + name
-}
-
-// SelectedAttributeName returns the response key of a SelectedAttributeAlias.
-func SelectedAttributeName(alias string) string {
-	if _, name, ok := strings.Cut(alias, "|"); ok {
-		return name
-	}
-	return alias
-}
-
-// GroupValueKind says how the /api/search envelope types the value of a by()
-// key on the spanset attribute reference Tempo adds for it: by the static
-// type the key evaluates to (Static.AsAnyValue).
+// GroupValueKind says how the /api/search envelope types the value of a span
+// or spanset attribute — a field the fetch layer read, a by() key, a spanset
+// aggregate — by the static type reference Tempo evaluates it to, which
+// Static.AsAnyValue encodes.
 type GroupValueKind byte
 
 const (
 	// GroupValueString is a string key, the stringValue of its text. A bare
 	// attribute is one: OTel-CH stores every attribute value as a string. A
-	// bare attribute absent from a span reads "" rather than Tempo's nil
-	// (#4572).
+	// bare attribute absent from a span is a NULL key, Tempo's nil, apart
+	// from the empty string.
 	GroupValueString GroupValueKind = 's'
 	// GroupValueBool is a comparison, a logical operation or another
 	// boolean: a boolValue.
@@ -89,14 +39,6 @@ const (
 	// Tempo encodes it as ("server", "error").
 	GroupValueEnum GroupValueKind = 'e'
 )
-
-// groupLabel is reference Tempo's spanset attribute for one by() stage: its
-// name (GroupOperation.String, `by(span.rpc.method)`) and how its value is
-// typed.
-type groupLabel struct {
-	name string
-	kind GroupValueKind
-}
 
 // groupValueKind classifies a by() key by the type of the static reference
 // Tempo evaluates it to (FieldExpression.execute), which Static.AsAnyValue
@@ -175,77 +117,6 @@ func asSelectOperation(el traceql.PipelineElement) (traceql.SelectOperation, boo
 	return traceql.SelectOperation{}, false
 }
 
-// withSelected returns selected followed by each of attrs it does not
-// already hold, never modifying selected's backing array.
-func withSelected(selected, attrs []traceql.Attribute) []traceql.Attribute {
-	out := slices.Clip(selected)
-	for _, a := range attrs {
-		if !slices.ContainsFunc(out, func(b traceql.Attribute) bool { return b.String() == a.String() }) {
-			out = append(out, a)
-		}
-	}
-	return out
-}
-
-// decorateSelected lowers the selected attributes of a search whose last
-// stage returns span rows (pipelineStage.returnsSpanRows): a chplan.Project
-// of the span identity columns (TraceId, SpanId, Timestamp), each selected
-// attribute aliased SelectedAttributeAlias (its position and its TraceQL
-// name), and — when by() stages still split the spans into spansets — each
-// group key aliased to SelectedGroupKeyAliasPrefix and its label. The /api/search envelope reads
-// the selected values onto each span and splits the spansets by the keys.
-//
-// Nested-set intrinsics (nestedSetParent / nestedSetLeft / nestedSetRight —
-// what Grafana's Traces Drilldown "Structure" tab selects to rebuild the
-// service tree) have no OTel-CH backing column; when any of them is selected
-// the rows are wrapped in a chplan.NestedSetAnnotate, which recomputes
-// Tempo's ingest-time nested-set numbering from the (TraceId, SpanId,
-// ParentSpanId) adjacency at query time, and the projection reads the node's
-// synthetic Int64 columns.
-func decorateSelected(stage pipelineStage, s schema.Traces) (chplan.Node, error) {
-	input := stage.node
-	if selectsNestedSet(stage.selected) {
-		input = nestedSetAnnotate(input, s)
-	}
-	projections := []chplan.Projection{
-		{Expr: &chplan.ColumnRef{Name: s.TraceIDColumn}},
-		{Expr: &chplan.ColumnRef{Name: s.SpanIDColumn}},
-		{Expr: &chplan.ColumnRef{Name: s.TimestampColumn}},
-	}
-	for i, a := range stage.selected {
-		var expr chplan.Expr
-		if col, ok := nestedSetColumn(a.Intrinsic); ok {
-			expr = &chplan.ColumnRef{Name: col}
-		} else {
-			var err error
-			expr, err = lowerAttribute(a, s)
-			if err != nil {
-				return nil, err
-			}
-		}
-		projections = append(projections, chplan.Projection{Expr: expr, Alias: SelectedAttributeAlias(i, a.Name)})
-	}
-	readSelectedAttributesFrom(projections, input.RowType())
-	for i, key := range stage.groupKeys {
-		label := stage.groupLabels[i]
-		projections = append(projections, chplan.Projection{
-			Expr:  chplan.CloneExpr(key),
-			Alias: SelectedGroupKeyAliasPrefix + GroupKeyLabel(i, label.kind, label.name),
-		})
-	}
-	return &chplan.Project{Input: input, Projections: projections}, nil
-}
-
-// readSelectedAttributesFrom routes every materialized attribute read in
-// projections back to its attribute map unless a select() over rows of type
-// row may read the column in the map cell's place (readAttributeOutputFrom).
-// projections is rewritten in place.
-func readSelectedAttributesFrom(projections []chplan.Projection, row chplan.Schema) {
-	for _, projection := range projections {
-		readAttributeOutputFrom(projection.Expr, row)
-	}
-}
-
 // readAttributeOutputFrom routes every materialized attribute read in e (a
 // FieldAccess whose MaterializedColumn is set) back to its attribute map
 // unless an expression over rows of type row may read the column in the map
@@ -309,17 +180,6 @@ func carriedColumns(row chplan.Schema, registry map[string]string) map[string]st
 		}
 	}
 	return carried
-}
-
-// selectsNestedSet reports whether any selected attribute is one of
-// the nested-set intrinsics.
-func selectsNestedSet(attrs []traceql.Attribute) bool {
-	for _, a := range attrs {
-		if _, ok := nestedSetColumn(a.Intrinsic); ok {
-			return true
-		}
-	}
-	return false
 }
 
 // nestedSetColumn maps a nested-set intrinsic onto the synthetic

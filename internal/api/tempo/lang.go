@@ -100,10 +100,10 @@ func (l *traceqlLang) Parse(ctx context.Context, query string) (chplan.Node, eng
 		return nil, engine.Meta{}, fmt.Errorf("%w: %w", errParseStage, err)
 	}
 
-	// Lower pipeline-stage stopwatch. traceql.Lower opens its own
+	// Lower pipeline-stage stopwatch. traceql.LowerSearch opens its own
 	// cerbtrace.SpanLower span internally.
 	lowerT := telemetry.ObserveStage(telemetry.StageLower, l.Name())
-	plan, err := traceql_lower.Lower(ctx, spansetPipeline(expr), l.schema)
+	plan, spanSets, err := traceql_lower.LowerSearch(ctx, spansetPipeline(expr), l.schema)
 	lowerT.Done(ctx)
 	if err != nil {
 		return nil, engine.Meta{}, fmt.Errorf("%w: %w", errLowerStage, err)
@@ -118,12 +118,9 @@ func (l *traceqlLang) Parse(ctx context.Context, query string) (chplan.Node, eng
 		// (the parity counterpart to plain search's SearchTraceLimit node).
 		Extra: map[string]any{
 			metaKeySearchTraceLimit: traceql_lower.SearchTraceLimit(ctx),
-			// Carry whether the query named the `name` intrinsic, so the
-			// response shaper can populate spanSets[].spans[].name for
-			// exactly the queries reference Tempo populates it for. Must
-			// be computed here: this is the only place the parsed AST is
-			// still in hand.
-			metaKeyRefsNameIntrinsic: expr.ReferencesIntrinsic(traceql.IntrinsicName),
+			// Carry the span rows of the spansets a search whose last stage
+			// collapses its spans returns; see resolveSearchSpanSets.
+			metaKeySpanSetsPlan: spanSets,
 			// Carry the trace-level summary fields reference Tempo leaves
 			// empty for a regrouped search; see FinishTraceSummaries.
 			metaKeyUnsetTraceFields: unsetTraceFieldsFor(expr),

@@ -1041,17 +1041,17 @@ func compareOutcomeRows(want, got Outcome) string {
 // empty-label row count can never distinguish (the gap
 // TRACEQL-PROPERTY-EVIDENCE-TRACE-IDENTITY's evidence closes).
 //
-// Which identity depends on the shape, and both sides must agree on it:
+// Which identity depends on the rows, and both sides must agree on it:
 //
-//   - a selector, structural or select() answer is a SET of matched spans,
-//     every row carrying a TraceID and a SpanID (the wire's
+//   - span-shaped rows — every TraceQL /api/search answer: a selector,
+//     structural, select() or trace-scoped aggregate
+//     (count()/avg|min|max|sum(duration)) shape — are a SET of matched
+//     spans, every row carrying a TraceID and a SpanID (the wire's
 //     SpanSetSpan.SpanID; the oracle's own span id). The two sides'
 //     (TraceID, SpanID) sets must be equal, so the wrong sibling span
 //     inside the right trace fails even at the same per-trace count, and
 //     a span reported twice is a mismatch rather than a count.
-//   - a trace-scoped aggregate answer (count()/avg|min|max|sum(duration))
-//     is one row per satisfying trace with no span identity; the two
-//     sides' per-TraceID multisets must be equal.
+//   - rows with no span identity are compared as per-TraceID multisets.
 //
 // Every row carries a real TraceID (see test/property/oracle/traceql.
 // Evaluate and traceql_test.go's runCerberusTraceQL); an empty TraceID, or

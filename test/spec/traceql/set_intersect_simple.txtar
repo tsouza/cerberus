@@ -1,14 +1,20 @@
 -- query.traceql --
 { resource.service.name = "a" } && { duration > 1s }
 -- sql --
-SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM `otel_traces` WHERE ((`ResourceAttributes`[?] = ?) OR (`Duration` > ?)) QUALIFY max((`ResourceAttributes`[?] = ?)) OVER (PARTITION BY `TraceId`) AND max((`Duration` > ?)) OVER (PARTITION BY `TraceId`) LIMIT 1 BY `TraceId`, `SpanId`
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:service.name` FROM (SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM `otel_traces` WHERE ((`ResourceAttributes`[?] = ?) OR (`Duration` > ?)) QUALIFY max((`ResourceAttributes`[?] = ?)) OVER (PARTITION BY `TraceId`) AND max((`Duration` > ?)) OVER (PARTITION BY `TraceId`) LIMIT 1 BY `TraceId`, `SpanId`)
 -- args --
 [0] string = "service.name"
 [1] string = "a"
-[2] int64 = 1000000000
+[2] string = "="
 [3] string = "service.name"
-[4] string = "a"
-[5] int64 = 1000000000
+[4] string = ""
+[5] string = ""
+[6] string = "service.name"
+[7] string = "a"
+[8] int64 = 1000000000
+[9] string = "service.name"
+[10] string = "a"
+[11] int64 = 1000000000
 -- seed --
 CREATE TABLE otel_traces (
     TraceId String,
@@ -24,19 +30,20 @@ INSERT INTO otel_traces (TraceId, SpanId, Duration, _svc) VALUES
     ('a0000000000000000000000000000002', '0000000000000010', 5000000000, 'a');
 -- expected_rows --
 [
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001", "service.name": "a"}, "1970-01-01T00:00:00Z", 500000000],
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000002", "__cerberus_traceID": "a0000000000000000000000000000001", "service.name": "a"}, "1970-01-01T00:00:00Z", 2000000000],
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000003", "__cerberus_traceID": "a0000000000000000000000000000001", "service.name": "b"}, "1970-01-01T00:00:00Z", 3000000000],
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000010", "__cerberus_traceID": "a0000000000000000000000000000002", "service.name": "a"}, "1970-01-01T00:00:00Z", 5000000000]
+  ["", {"__cerberus_attr:0:s:service.name": "", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000003", "__cerberus_traceID": "a0000000000000000000000000000001", "service.name": "b"}, "1970-01-01T00:00:00Z", 3000000000],
+  ["", {"__cerberus_attr:0:s:service.name": "=a", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001", "service.name": "a"}, "1970-01-01T00:00:00Z", 500000000],
+  ["", {"__cerberus_attr:0:s:service.name": "=a", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000002", "__cerberus_traceID": "a0000000000000000000000000000001", "service.name": "a"}, "1970-01-01T00:00:00Z", 2000000000],
+  ["", {"__cerberus_attr:0:s:service.name": "=a", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000010", "__cerberus_traceID": "a0000000000000000000000000000002", "service.name": "a"}, "1970-01-01T00:00:00Z", 5000000000]
 ]
 -- chplan --
-SetOperation op=&&
-  Project [TraceId, SpanId, ParentSpanId, SpanName, Duration, Timestamp, ResourceAttributes, SpanAttributes, StatusCode, StatusMessage, SpanKind, ScopeName, ScopeVersion]
-    Filter predicate=(ResourceAttributes["service.name"] = "a")
-      Scan(otel_traces)
-  Project [TraceId, SpanId, ParentSpanId, SpanName, Duration, Timestamp, ResourceAttributes, SpanAttributes, StatusCode, StatusMessage, SpanKind, ScopeName, ScopeVersion]
-    Filter predicate=(Duration > 1000000000)
-      Scan(otel_traces)
+Project [TraceId, SpanId, Timestamp, FnIf((ResourceAttributes["service.name"] = "a"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["service.name"])), ""), "") AS __cerberus_attr:0:s:service.name]
+  SetOperation op=&&
+    Project [TraceId, SpanId, ParentSpanId, SpanName, Duration, Timestamp, ResourceAttributes, SpanAttributes, StatusCode, StatusMessage, SpanKind, ScopeName, ScopeVersion]
+      Filter predicate=(ResourceAttributes["service.name"] = "a")
+        Scan(otel_traces)
+    Project [TraceId, SpanId, ParentSpanId, SpanName, Duration, Timestamp, ResourceAttributes, SpanAttributes, StatusCode, StatusMessage, SpanKind, ScopeName, ScopeVersion]
+      Filter predicate=(Duration > 1000000000)
+        Scan(otel_traces)
 -- parity --
 oracle: tempo
 endpoint: /api/search
@@ -45,12 +52,19 @@ scope: full
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "service.name"
-[4] string = "a"
-[5] int64 = 1000000000
-[6] string = "service.name"
-[7] string = "a"
-[8] int64 = 1000000000
+[3] string = "__cerberus_attr:0:s:service.name"
+[4] string = "service.name"
+[5] string = "a"
+[6] string = "="
+[7] string = "service.name"
+[8] string = ""
+[9] string = ""
+[10] string = "service.name"
+[11] string = "a"
+[12] int64 = 1000000000
+[13] string = "service.name"
+[14] string = "a"
+[15] int64 = 1000000000
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -59,4 +73,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM `otel_traces` WHERE ((`ResourceAttributes`[?] = ?) OR (`Duration` > ?)) QUALIFY max((`ResourceAttributes`[?] = ?)) OVER (PARTITION BY `TraceId`) AND max((`Duration` > ?)) OVER (PARTITION BY `TraceId`) LIMIT 1 BY `TraceId`, `SpanId`)
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM `otel_traces` WHERE ((`ResourceAttributes`[?] = ?) OR (`Duration` > ?)) QUALIFY max((`ResourceAttributes`[?] = ?)) OVER (PARTITION BY `TraceId`) AND max((`Duration` > ?)) OVER (PARTITION BY `TraceId`) LIMIT 1 BY `TraceId`, `SpanId`)

@@ -10,7 +10,6 @@ import (
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/chsql"
 	"github.com/tsouza/cerberus/internal/schema"
-	"github.com/tsouza/cerberus/internal/traceql"
 )
 
 // TestLowerMultiHopChain confirms that a left-associative chain of `>`
@@ -30,7 +29,7 @@ func TestLowerMultiHopChain(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 
-	plan, err := traceql.Lower(context.Background(), expr, s)
+	plan, err := lowerMatching(context.Background(), expr, s)
 	if err != nil {
 		t.Fatalf("Lower: %v", err)
 	}
@@ -67,7 +66,7 @@ func TestLowerRecursiveDescendant(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 
-	plan, err := traceql.Lower(context.Background(), expr, s)
+	plan, err := lowerMatching(context.Background(), expr, s)
 	if err != nil {
 		t.Fatalf("Lower: %v", err)
 	}
@@ -98,7 +97,7 @@ func TestLowerRecursiveAncestor(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 
-	plan, err := traceql.Lower(context.Background(), expr, s)
+	plan, err := lowerMatching(context.Background(), expr, s)
 	if err != nil {
 		t.Fatalf("Lower: %v", err)
 	}
@@ -127,7 +126,7 @@ func TestEmitRecursiveDescendant_EndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	plan, err := traceql.Lower(context.Background(), expr, s)
+	plan, err := lowerMatching(context.Background(), expr, s)
 	if err != nil {
 		t.Fatalf("Lower: %v", err)
 	}

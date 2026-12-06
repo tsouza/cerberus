@@ -47,11 +47,20 @@ const TraceLookupKeyColumn = "_cerb_lookup_trace_id"
 //
 // The trace id of an Input row is the column carrying [RoleTraceID] in
 // Input's row type.
+//
+// A lookup reads a per-trace value of the whole trace — its root, its
+// extent — so a window bounding Input bounds each lookup with the per-trace
+// window instead (PushLeafWindow). With LookupsReadRows set, each lookup is
+// instead an aggregate of the very rows Input reads — the spanset aggregate a
+// search ends in, joined beside its input to keep and decorate the spans of
+// the spansets it passes — and takes the search's window as Input does. Only
+// the /api/search lowering sets it; a metrics pipeline never does.
 type TraceLookupFilter struct {
-	Input         Node
-	Lookups       []Node
-	Predicate     Expr
-	ExposeLookups bool
+	Input           Node
+	Lookups         []Node
+	Predicate       Expr
+	ExposeLookups   bool
+	LookupsReadRows bool
 }
 
 func (*TraceLookupFilter) planNode() {}
@@ -64,7 +73,7 @@ func (f *TraceLookupFilter) Children() []Node {
 func (f *TraceLookupFilter) Equal(other Node) bool {
 	o, ok := other.(*TraceLookupFilter)
 	if !ok || len(f.Lookups) != len(o.Lookups) || f.ExposeLookups != o.ExposeLookups ||
-		(f.Predicate == nil) != (o.Predicate == nil) {
+		f.LookupsReadRows != o.LookupsReadRows || (f.Predicate == nil) != (o.Predicate == nil) {
 		return false
 	}
 	if f.Predicate != nil && !f.Predicate.Equal(o.Predicate) {

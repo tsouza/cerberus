@@ -13,7 +13,12 @@ import (
 // is what the trace-limit / two-phase resource-bound tests assert stays
 // O(output) as the seeded input scales. Tempo's wire format has no field
 // for it, so it rides as a cerberus response header (and, on the gRPC
-// Search RPC, as the identically-named trailer).
+// Search RPC, as the identically-named trailer). It counts the rows of the
+// search's own statement: the follow-up statements keyed by the returned
+// traces — their root spans (ResolveSearchRoots) and the spanset rows of a
+// search whose rows are one per trace or per group (resolveSearchSpanSets) —
+// are not in it. For such a search it is that per-trace or per-group row
+// count.
 const HeaderInspectedSpans = "X-Cerberus-Inspected-Spans"
 
 // SearchMetricsFor is the ONE definition of the /api/search accounting.

@@ -46,17 +46,16 @@ type pipelineStage struct {
 	// groupKeys are the keys of the by() stages that split each trace's spans
 	// into spansets, in pipeline order; empty means one spanset per trace.
 	groupKeys []chplan.Expr
-	// groupLabels describes each of groupKeys as reference Tempo's spanset
-	// attribute for its by() stage (groupLabel), in the same order.
-	groupLabels []groupLabel
-	// selected is every attribute a select() stage of the pipeline, or of a
-	// spanset-operation operand it reads, names: first-seen order, no
-	// repeats. Reference Tempo's select() returns its input spansets
-	// unchanged (SelectOperation.evaluate); the attributes are fetched for
-	// every span the query returns, in the fetch layer's second pass. So a
-	// select() never narrows the rows a later stage reads, and the
-	// attributes decorate the final span rows once (decorateSelected).
-	selected []traceql.Attribute
+	// spansetAttrs are the attributes reference Tempo gives each spanset the
+	// stage returns, in stage order: each by() stage's key and each spanset
+	// aggregate's value since the last coalesce(), which returns spansets
+	// with none (CoalesceOperation.evaluate). select() adds none
+	// (SelectOperation.evaluate); its attributes are fetched for every span
+	// the query returns (spanAttributesOf).
+	spansetAttrs []spansetAttr
+	// aggregates is true for a spanset aggregate stage, whose value is the
+	// last of spansetAttrs.
+	aggregates bool
 }
 
 // returnsSpanRows reports whether the stage's node is its span rows, as it
@@ -70,15 +69,17 @@ func (p pipelineStage) returnsSpanRows() bool {
 // lowerFollowingStage lowers el over the spansets prev returns.
 //
 //   - by(k) keeps every span and splits each spanset further by k, so the
-//     stage's spans are prev's and its group keys gain k.
+//     stage's spans are prev's and its group keys and spanset attributes
+//     gain k.
 //   - coalesce() merges each trace's spansets back into one, so the stage's
-//     spans are prev's with no group key.
+//     spans are prev's with no group key and no spanset attribute.
 //   - A spanset aggregate or scalar filter evaluates once per spanset —
 //     per trace, or per group under a by() (groupPerSpanset) — and its
 //     spans are the spans of the spansets it passes (spanGranularOperand).
+//     Its spanset attributes gain the aggregate's value (aggregateAttr).
 //   - select(...) returns the spansets it reads unchanged: its spans, group
-//     keys and node are prev's span rows, and its attributes join the
-//     pipeline's selected list.
+//     keys and spanset attributes are prev's, and its node is prev's span
+//     rows.
 func lowerFollowingStage(prev pipelineStage, el traceql.PipelineElement, s schema.Traces) (pipelineStage, error) {
 	if g, ok := asGroupOperation(el); ok {
 		spans, key, err := groupSpans(prev.spans, g, s)
@@ -87,26 +88,24 @@ func lowerFollowingStage(prev pipelineStage, el traceql.PipelineElement, s schem
 		}
 		keys := append(slices.Clip(prev.groupKeys), key)
 		return pipelineStage{
-			node:        groupAggregate(spans, spansetGroupKey(keys), s),
-			spans:       spans,
-			groupKeys:   keys,
-			groupLabels: append(slices.Clip(prev.groupLabels), groupLabel{name: g.String(), kind: groupValueKind(g.Expression)}),
-			selected:    prev.selected,
+			node:         groupAggregate(spans, spansetGroupKey(keys), s),
+			spans:        spans,
+			groupKeys:    keys,
+			spansetAttrs: append(slices.Clip(prev.spansetAttrs), groupAttr(g, key)),
 		}, nil
 	}
 	if isCoalesceOperation(el) {
-		return pipelineStage{node: lowerCoalesce(prev.spans, s), spans: prev.spans, selected: prev.selected}, nil
+		return pipelineStage{node: lowerCoalesce(prev.spans, s), spans: prev.spans}, nil
 	}
 	if sel, ok := asSelectOperation(el); ok {
 		if len(sel.Attrs()) == 0 {
 			return pipelineStage{}, fmt.Errorf("traceql: `| select(...)` requires at least one attribute")
 		}
 		return pipelineStage{
-			node:        prev.spans,
-			spans:       prev.spans,
-			groupKeys:   prev.groupKeys,
-			groupLabels: prev.groupLabels,
-			selected:    withSelected(prev.selected, sel.Attrs()),
+			node:         prev.spans,
+			spans:        prev.spans,
+			groupKeys:    prev.groupKeys,
+			spansetAttrs: prev.spansetAttrs,
 		}, nil
 	}
 	node, err := lowerFollowingElement(prev.spans, el, s)
@@ -116,12 +115,18 @@ func lowerFollowingStage(prev pipelineStage, el traceql.PipelineElement, s schem
 	if len(prev.groupKeys) > 0 {
 		groupPerSpanset(node, spansetGroupKey(prev.groupKeys), s)
 	}
+	attrs := prev.spansetAttrs
+	a, aggregates := stageAggregate(el)
+	aggregates = aggregates && spansetAggregate(node, s) != nil
+	if aggregates {
+		attrs = append(slices.Clip(attrs), aggregateAttr(a, node, prev.groupKeys, len(attrs), s))
+	}
 	return pipelineStage{
-		node:        node,
-		spans:       spanGranularOperand(node, s),
-		groupKeys:   prev.groupKeys,
-		groupLabels: prev.groupLabels,
-		selected:    prev.selected,
+		node:         node,
+		spans:        spanGranularOperand(node, s),
+		groupKeys:    prev.groupKeys,
+		spansetAttrs: attrs,
+		aggregates:   aggregates,
 	}, nil
 }
 
@@ -181,14 +186,18 @@ func groupSpans(prev chplan.Node, g traceql.GroupOperation, s schema.Traces) (ch
 	// The key reads only the materialized columns the grouped rows carry
 	// (materializedCarriedBy). A bare attribute key is also the group's
 	// value, so a numeric-kind column in it is read through the attribute
-	// map as well (readAttributeOutputFrom). A key that compares or computes
-	// keeps the numeric column its comparison reads.
+	// map as well (readAttributeOutputFrom), and it is NULL on a span
+	// without the attribute (nullWhenAbsent). A key that compares or
+	// computes keeps the numeric column its comparison reads.
 	key, err := lowerValueFieldExpr(g.Expression, materializedCarriedBy(prev.RowType(), s))
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, bare := fieldExprAttribute(g.Expression); bare {
+	if attr, bare := fieldExprAttribute(g.Expression); bare {
 		readAttributeOutputFrom(key, prev.RowType())
+		if key, err = nullWhenAbsent(attr, key, s); err != nil {
+			return nil, nil, err
+		}
 	}
 	// A key that computes over a nested-set intrinsic (`by(nestedSetLeft >
 	// 1)`) reads the synthetic columns as a bare one does.
@@ -199,6 +208,47 @@ func groupSpans(prev chplan.Node, g traceql.GroupOperation, s schema.Traces) (ch
 	// `by(rootName = name)`) groups by each span's own trace's value, joined
 	// onto the spans.
 	return withTraceScopedValues(prev, s, key), key, nil
+}
+
+// nullWhenAbsent returns read, the value of the attribute a, made NULL on a
+// span that does not carry a. Reference Tempo's Attribute.execute answers nil
+// for such a span, and Static.MapKey keeps nil apart from the empty string,
+// so a by() key groups the spans without the attribute on their own, apart
+// from those whose value is "". The attribute map and its materialized
+// column both read "" there, so the presence comes from the map
+// (attributePresent). An intrinsic, or an event or link attribute, is
+// returned unchanged.
+func nullWhenAbsent(a traceql.Attribute, read chplan.Expr, s schema.Traces) (chplan.Expr, error) {
+	if a.Intrinsic != traceql.IntrinsicNone || a.Scope == traceql.AttributeScopeEvent || a.Scope == traceql.AttributeScopeLink {
+		return read, nil
+	}
+	present, err := attributePresent(a, s)
+	if err != nil {
+		return nil, err
+	}
+	return &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{present, read, &chplan.LitNull{}}}, nil
+}
+
+// attributePresent returns the predicate that a span carries the span,
+// resource, instrumentation or unscoped attribute a: the `a != nil` existence
+// probe (lowerNilComparison) of its scope, and for an unscoped attribute,
+// which lowerAttribute reads from the span map and then the resource map,
+// the probe of either.
+func attributePresent(a traceql.Attribute, s schema.Traces) (chplan.Expr, error) {
+	if a.Scope != traceql.AttributeScopeNone {
+		return lowerNilComparison(traceql.OpExists, a, s)
+	}
+	span, resource := a, a
+	span.Scope, resource.Scope = traceql.AttributeScopeSpan, traceql.AttributeScopeResource
+	onSpan, err := lowerNilComparison(traceql.OpExists, span, s)
+	if err != nil {
+		return nil, err
+	}
+	onResource, err := lowerNilComparison(traceql.OpExists, resource, s)
+	if err != nil {
+		return nil, err
+	}
+	return &chplan.Binary{Op: chplan.OpOr, Left: onSpan, Right: onResource}, nil
 }
 
 // groupAggregate builds the per-group Aggregate a by() stage lowers to: the
