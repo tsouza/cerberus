@@ -85,11 +85,9 @@ type SpanSetJSON struct {
 
 // SpanJSON is the differ's view of one tempopb.Span inside a SpanSet.
 // StartTimeUnixNano / DurationNanos are uint64 proto fields → decimal
-// strings on the wire. Attributes deliberately have no field here: the
-// attribute list Tempo attaches to each matched span is derived from
-// the query's condition columns (a presentation projection, not span
-// identity), and the comparator pins identity + timing — spanID, name,
-// start, duration — which is what Grafana's spans table renders.
+// strings on the wire. The comparator pins identity + timing — spanID,
+// name, start, duration; the span and spanset attributes are not compared
+// (#4606).
 type SpanJSON struct {
 	SpanID            string `json:"spanID"`
 	Name              string `json:"name,omitempty"`

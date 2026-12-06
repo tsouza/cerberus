@@ -576,36 +576,11 @@ func (h *Handler) handleSearch(w http.ResponseWriter, r *http.Request) {
 	res := run.Result
 	h.Logger.Debug("cerberus tempo search", "traceql", telemetry.SanitizeForLog(q), "sql", res.SQL, "args", telemetry.SanitizeArgsForLog(res.Args))
 
-	summaries, missingRoots := toTraceSummaries(res.Samples, spss)
-	// Accounted BEFORE TruncateSummaries — see SearchMetricsFor for why the
-	// pre-truncation grouping is the canonical InspectedTraces.
-	metrics, inspectedSpans := SearchMetricsFor(summaries, res.Samples)
-	summaries, missingRoots = TruncateSummaries(summaries, missingRoots, limit)
-	if err := h.ResolveSearchSpanSets(ctx, res.Meta, summaries, spss); err != nil {
+	summaries, metrics, inspectedSpans, err := h.SearchSummaries(ctx, run, limit, spss)
+	if err != nil {
 		writeError(w, httpErrStatus(r.Context(), err), "", "", err)
 		return
 	}
-	if len(missingRoots) > 0 {
-		// The result set lacked a root row for some traces — typical
-		// for structural-join queries (the join projects only matched
-		// children) and filter predicates that never match the root
-		// (`{ status = error }`, `{ kind = consumer }`). Issue a
-		// follow-up lookup against otel_traces filtered to root spans
-		// of the affected TraceIDs and patch RootServiceName /
-		// RootTraceName before responding.
-		//
-		// A lookup failure WARN-degrades instead of failing the search:
-		// the affected summaries keep the earliest matched span's name
-		// and service, since the failure leaves unknown whether the
-		// trace has a root. Reference Tempo likewise treats root
-		// metadata as best-effort and answers 200 for a trace whose
-		// root it lacks.
-		if lookupErr := h.ResolveSearchRoots(ctx, run, summaries, missingRoots); lookupErr != nil {
-			h.Logger.Warn("cerberus tempo root-span lookup failed",
-				"err", lookupErr, "missing", len(missingRoots))
-		}
-	}
-	FinishTraceSummaries(summaries, res.Meta)
 	httperr.WriteEngineHeaders(w, res.Headers)
 	writeInspectedSpans(w, inspectedSpans)
 	writeJSON(w, http.StatusOK, SearchResponse{
@@ -1955,9 +1930,10 @@ func spansetAggregateSampleProjections() []chplan.Projection {
 // spans-per-spanset request param, default 3) with Matched carrying the
 // uncapped total; the kept spans are the earliest by start time
 // (spanID tie-break) so the cap is deterministic. Rows without the
-// spanID slot (legacy stub queriers, spanset-aggregate projections that
-// collapse spans into one row per trace) contribute no SpanSet and the
-// summary omits the fields — same wire shape as before.
+// spanID slot (legacy stub queriers, the per-trace or per-group rows of a
+// search whose last stage collapses its spans) contribute no SpanSet; the
+// spansets of such a search come from its spanset rows
+// (ResolveSearchSpanSets).
 //
 // Output ordering matches Tempo's /api/search: traces sort by
 // startTimeUnixNano descending (newest first), TraceID ascending as

@@ -273,7 +273,8 @@ func drainsChosenTraces(n chplan.Node) bool {
 }
 
 // isStructuralSearch reports whether a lowered search plan is a structural
-// relation, alone or under a row-preserving `| select(...)`. SearchResult asks
+// relation, alone or under the projection that decorates its span rows for
+// the /api/search envelope (isSpanRowProjection). SearchResult asks
 // it after routing the recursive relations (structuralTwoPhaseTarget), so
 // there it answers for the direct ones.
 func isStructuralSearch(plan chplan.Node) bool {

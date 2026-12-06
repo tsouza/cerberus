@@ -178,6 +178,9 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 		if v.ExposeLookups {
 			expose = " exposeLookups"
 		}
+		if v.LookupsReadRows {
+			expose += " lookupsReadRows"
+		}
 		fmt.Fprintf(b, "%sTraceLookupFilter lookups=%d predicate=%s%s\n", indent, len(v.Lookups), printExpr(v.Predicate), expose)
 		printChild(b, visited, v.Input, depth+1)
 		for _, lookup := range v.Lookups {

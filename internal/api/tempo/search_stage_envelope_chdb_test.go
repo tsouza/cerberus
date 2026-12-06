@@ -28,8 +28,9 @@
 //
 // The OTel-ClickHouse attribute map stores every attribute value as text, so
 // a span attribute renders as a string where the reference ingests an int or
-// a bool (#4595); every other part of each expectation is the reference's
-// answer over the same spans.
+// a bool (#4605), and a spanset lists its spans in start-time order, where
+// the reference's order is its fetch's; every other part of each expectation
+// is the reference's answer over the same spans.
 package tempo_test
 
 import (
@@ -588,6 +589,50 @@ func TestSpansetGuardRaisesForEvaluatedTraces_ChDB(t *testing.T) {
 	}
 	for _, materialized := range []bool{false, true} {
 		srv := newMaterializedServer(t, materialized, guardWindowSeed)
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("materialized=%t/%s", materialized, tc.query), func(t *testing.T) {
+				if got := renderSearchWindow(t, srv, tc.query, start, end); got != tc.want {
+					t.Errorf("got\n%s\nwant\n%s", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// windowEdgeSeed is one trace straddling the start of the window 11:30-13:00:
+// a root `…001` at 11:00 (span.num 9) and two children `…002` and `…003` at
+// 12:00 (span.num 2 and 4).
+const windowEdgeSeed = `INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, SpanName, SpanKind, Duration, Timestamp, StatusCode, SpanAttributes, ResourceAttributes) VALUES
+    ('e0000000000000000000000000000001', '7000000000000001', '', 'root', 'Server', 1000, toDateTime64('2026-05-01 11:00:00', 9), 'Unset', map('num', '9'), map('service.name', 'gateway')),
+    ('e0000000000000000000000000000001', '7000000000000002', '7000000000000001', 'child-a', 'Client', 1000, toDateTime64('2026-05-01 12:00:00', 9), 'Unset', map('num', '2'), map('service.name', 'gateway')),
+    ('e0000000000000000000000000000001', '7000000000000003', '7000000000000001', 'child-b', 'Client', 1000, toDateTime64('2026-05-01 12:00:01', 9), 'Unset', map('num', '4'), map('service.name', 'gateway'));`
+
+// TestSearchAggregateEndingReadsTheWindow_ChDB pins that the spansets of a
+// search ending in a spanset aggregate read the span rows the search's own
+// aggregate reads, over windowEdgeSeed and the window 11:30-13:00. A spanset
+// aggregate at the top of a query aggregates the matched spans inside the
+// window alone (docs/operations.md), so the trace passes on its two children
+// and its spanset holds them with the aggregate's value over them, never
+// the root the per-trace window would also read.
+func TestSearchAggregateEndingReadsTheWindow_ChDB(t *testing.T) {
+	const (
+		start = "1777635000" // 2026-05-01T11:30:00Z
+		end   = "1777640400" // 2026-05-01T13:00:00Z
+	)
+	cases := []struct{ query, want string }{
+		{`{ } | count() > 0`, "001: [count()=i:2] 002{} 003{} m=2"},
+		{`{ } | count() = 2`, "001: [count()=i:2] 002{} 003{} m=2"},
+		{`{ } | count() > 2`, ""},
+		{`{ } | avg(span.num) > 0`, "001: [avg(span.num)=d:3] 002{num=s:2} 003{num=s:4} m=2"},
+		{`{ } | max(span.num) < 5`, "001: [max(span.num)=i:4] 002{num=s:2} 003{num=s:4} m=2"},
+		{`{ } | by(name) | count() > 0`, "001: [by(name)=s:child-a,count()=i:1] 002(child-a){} m=1 | [by(name)=s:child-b,count()=i:1] 003(child-b){} m=1"},
+		// An aggregate a later stage reads is a per-trace cohort, which reads
+		// the widened window as the search's own plan does: the first count()
+		// sees the root, the last one the window's two children.
+		{`{ } | count() > 0 | count() > 1`, "001: [count()=i:3,count()=i:2] 002{} 003{} m=2"},
+	}
+	for _, materialized := range []bool{false, true} {
+		srv := newMaterializedServer(t, materialized, windowEdgeSeed)
 		for _, tc := range cases {
 			t.Run(fmt.Sprintf("materialized=%t/%s", materialized, tc.query), func(t *testing.T) {
 				if got := renderSearchWindow(t, srv, tc.query, start, end); got != tc.want {

@@ -93,6 +93,9 @@ type spansetAttr struct {
 	// lookup is the per-trace relation, keyed by chplan.TraceLookupKeyColumn,
 	// whose column text reads; nil when text reads the span row alone.
 	lookup chplan.Node
+	// kept, set beside lookup, is true on a span row whose spanset lookup
+	// holds: one the aggregate passes.
+	kept chplan.Expr
 }
 
 // groupAttr is the spanset attribute a `by(g)` stage adds, whose group key
@@ -150,7 +153,32 @@ func aggregateAttr(a traceql.Aggregate, node chplan.Node, keys []chplan.Expr, or
 		// the lookup is a tree of its own so the stamping passes rewrite each
 		// in its place.
 		lookup: chplan.CloneNode(lookup),
+		kept: &chplan.FuncCall{Fn: chplan.FnMapContainsKey, Args: []chplan.Expr{
+			&chplan.ColumnRef{Name: column}, chplan.CloneExpr(spanKey),
+		}},
 	}
+}
+
+// aggregateEndingSpans returns the span rows, and the spanset attributes
+// they carry, of the spansets a search returns whose last stage is the
+// spanset aggregate stage. The search's own plan evaluates that aggregate
+// over the span rows it reads (stage.node), so the spans here are kept by
+// the same aggregate over the same rows: its lookup, joined beside the
+// aggregate's input and reading the rows that input reads
+// (chplan.TraceLookupFilter.LookupsReadRows). A following stage reads the
+// spans the per-trace cohort keeps instead (stage.spans,
+// spanGranularOperand).
+func aggregateEndingSpans(stage pipelineStage, s schema.Traces) (chplan.Node, []spansetAttr) {
+	last := len(stage.spansetAttrs) - 1
+	a := stage.spansetAttrs[last]
+	attrs := append(slices.Clip(stage.spansetAttrs[:last]), spansetAttr{name: a.name, kind: a.kind, text: a.text})
+	return &chplan.TraceLookupFilter{
+		Input:           chplan.CloneNode(spansetAggregate(stage.node, s).Input),
+		Lookups:         []chplan.Node{chplan.CloneNode(a.lookup)},
+		Predicate:       chplan.CloneExpr(a.kept),
+		ExposeLookups:   true,
+		LookupsReadRows: true,
+	}, attrs
 }
 
 // spansetKeyText is the text a spanset aggregate's lookup keys a spanset by:
@@ -255,8 +283,10 @@ func spanAttributesOf(expr *traceql.RootExpr) []spanAttribute {
 // Tempo returns on a search span that a span row holds: an attribute of the
 // span, its resource or its instrumentation scope, the span name (returned
 // as tempopb.Span.Name), and the intrinsics kind, status, statusMessage,
-// the nested-set positions and the instrumentation scope's name and version.
-// Event and link fields (#4602) are not read onto span rows.
+// span:parentID, the nested-set positions and the instrumentation scope's
+// name and version. span:parentID reads no column while #4601 stands, so
+// spanAttributeValue leaves it out. Event and link fields (#4602) are not
+// read onto span rows.
 func returnedOnSpans(a traceql.Attribute) bool {
 	if a.Parent {
 		return false
@@ -270,7 +300,7 @@ func returnedOnSpans(a traceql.Attribute) bool {
 		}
 		return false
 	case traceql.IntrinsicName, traceql.IntrinsicKind, traceql.IntrinsicStatus, traceql.IntrinsicStatusMessage,
-		traceql.IntrinsicNestedSetLeft, traceql.IntrinsicNestedSetRight, traceql.IntrinsicNestedSetParent,
+		traceql.IntrinsicParentID, traceql.IntrinsicNestedSetLeft, traceql.IntrinsicNestedSetRight, traceql.IntrinsicNestedSetParent,
 		traceql.IntrinsicInstrumentationName, traceql.IntrinsicInstrumentationVersion:
 		return true
 	}

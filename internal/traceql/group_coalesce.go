@@ -53,6 +53,9 @@ type pipelineStage struct {
 	// (SelectOperation.evaluate); its attributes are fetched for every span
 	// the query returns (spanAttributesOf).
 	spansetAttrs []spansetAttr
+	// aggregates is true for a spanset aggregate stage, whose value is the
+	// last of spansetAttrs.
+	aggregates bool
 }
 
 // returnsSpanRows reports whether the stage's node is its span rows, as it
@@ -113,7 +116,9 @@ func lowerFollowingStage(prev pipelineStage, el traceql.PipelineElement, s schem
 		groupPerSpanset(node, spansetGroupKey(prev.groupKeys), s)
 	}
 	attrs := prev.spansetAttrs
-	if a, ok := stageAggregate(el); ok && spansetAggregate(node, s) != nil {
+	a, aggregates := stageAggregate(el)
+	aggregates = aggregates && spansetAggregate(node, s) != nil
+	if aggregates {
 		attrs = append(slices.Clip(attrs), aggregateAttr(a, node, prev.groupKeys, len(attrs), s))
 	}
 	return pipelineStage{
@@ -121,6 +126,7 @@ func lowerFollowingStage(prev pipelineStage, el traceql.PipelineElement, s schem
 		spans:        spanGranularOperand(node, s),
 		groupKeys:    prev.groupKeys,
 		spansetAttrs: attrs,
+		aggregates:   aggregates,
 	}, nil
 }
 

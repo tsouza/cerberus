@@ -46,8 +46,11 @@ func Lower(ctx context.Context, expr *traceql.RootExpr, s schema.Traces) (chplan
 // collapses its spans — a spanset aggregate, by() or coalesce(), whose plan
 // returns one row per trace or per group — the span rows of the spansets
 // that stage returns, decorated for the /api/search envelope
-// (decorateSpans). spanSets is nil for every other query. It is windowed as
-// plan is; the search handlers read it for the traces plan answers.
+// (decorateSpans). spanSets is nil for every other query. It reads the
+// window plan reads: its spans and the aggregate keeping them read the span
+// rows plan's own aggregation reads, and the per-trace subqueries inside it
+// the widened window. The search handlers read it for the traces plan
+// answers.
 func LowerSearch(ctx context.Context, expr *traceql.RootExpr, s schema.Traces) (plan, spanSets chplan.Node, err error) {
 	_, span := tracer.Start(ctx, cerbtrace.SpanLower, trace.WithAttributes(cerbtrace.AttrQL.String("traceql")))
 	defer span.End()
@@ -161,11 +164,15 @@ func lowerRoot(expr *traceql.RootExpr, s schema.Traces) (plan, spanSets chplan.N
 		attrs := spanAttributesOf(expr)
 		switch {
 		case !stage.returnsSpanRows():
-			decorated, err := decorateSpans(stage.spans, stage.spansetAttrs, attrs, s)
+			spans, spansetAttrs := stage.spans, stage.spansetAttrs
+			if stage.aggregates {
+				spans, spansetAttrs = aggregateEndingSpans(stage, s)
+			}
+			decorated, err := decorateSpans(spans, spansetAttrs, attrs, s)
 			if err != nil {
 				return nil, nil, err
 			}
-			// stage.spans is also the input of stage.node: the spanset rows
+			// The spans share their input with stage.node: the spanset rows
 			// are a tree of their own, stamped and restricted apart.
 			spanSets = chplan.CloneNode(decorated)
 		case len(attrs) > 0 || len(stage.spansetAttrs) > 0:
