@@ -20,8 +20,10 @@ import "github.com/tsouza/cerberus/internal/chplan"
 // stranding kept rows at the 0/0/0 LEFT-JOIN default and unbounding the
 // structural closures. That is a real bug, so the rule fails closed.
 //
-// The accepted witness set matches chplan.SpansScanResourceBound's form-b
-// classification exactly (chplan.TraceIDSetCardinality): a BoundedTraceScope
+// The accepted witness set is chplan.SpansScanResourceBound's form-b
+// classification (chplan.TraceIDSetCardinality), read against the
+// NestedSetAnnotate's TraceIDColumn where the emit chokepoint reads the spans
+// Scan's declared TraceId role: a BoundedTraceScope
 // subquery, OR a literal InList over TraceId whose length equals TraceLimit —
 // the shape a resolve-in-Go-and-splice-literals rewrite of the subquery
 // produces (#1702). A drifted witness (wrong cardinality, or a shape neither

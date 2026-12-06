@@ -17,6 +17,16 @@ import (
 
 const spansTable = "otel_traces"
 
+// spansScan is a spans Scan declaring the TraceId and Timestamp roles, as
+// every spans scan cerberus builds declares them; the guard reads both
+// columns off those roles.
+func spansScan() *chplan.Scan {
+	return &chplan.Scan{Table: spansTable, Roles: []chplan.Column{
+		{Name: "TraceId", Role: chplan.RoleTraceID},
+		{Name: "Timestamp", Role: chplan.RoleTimestamp},
+	}}
+}
+
 func tsWindowPred() chplan.Expr {
 	t := time.Date(2026, 5, 12, 10, 0, 0, 0, time.UTC)
 	return &chplan.Binary{
@@ -30,7 +40,7 @@ func tsWindowPred() chplan.Expr {
 }
 
 func TestRequireSpansScansBounded_RejectsBareScan(t *testing.T) {
-	plan := &chplan.Scan{Table: spansTable}
+	plan := spansScan()
 	err := chplan.RequireSpansScansBounded(spansTable, plan)
 	var v *chplan.ScanResourceBoundViolation
 	if !errors.As(err, &v) {
@@ -39,7 +49,7 @@ func TestRequireSpansScansBounded_RejectsBareScan(t *testing.T) {
 }
 
 func TestRequireSpansScansBounded_TableScopedNoop(t *testing.T) {
-	plan := &chplan.Scan{Table: spansTable}
+	plan := spansScan()
 	// Empty spans table => the invariant is a no-op (PromQL / metrics path).
 	if err := chplan.RequireSpansScansBounded("", plan); err != nil {
 		t.Fatalf("empty spans table must be a no-op, got %v", err)
@@ -67,7 +77,7 @@ func TestRequireSpansScansBounded_AcceptsBoundedLeaves(t *testing.T) {
 	}
 	for name, pred := range cases {
 		t.Run(name, func(t *testing.T) {
-			plan := &chplan.Filter{Input: &chplan.Scan{Table: spansTable}, Predicate: pred}
+			plan := &chplan.Filter{Input: spansScan(), Predicate: pred}
 			if err := chplan.RequireSpansScansBounded(spansTable, plan); err != nil {
 				t.Fatalf("%s leaf must be accepted, got %v", name, err)
 			}
@@ -80,7 +90,7 @@ func TestRequireSpansScansBounded_AccumulatesConjunctsDownSpine(t *testing.T) {
 	// the descent must ACCUMULATE conjuncts so the window (on the outer Filter)
 	// is recognised at the leaf, not replaced by the inner attribute predicate.
 	attrFilter := &chplan.Filter{
-		Input: &chplan.Scan{Table: spansTable},
+		Input: spansScan(),
 		Predicate: &chplan.Binary{
 			Op:    chplan.OpEq,
 			Left:  &chplan.MapAccess{Map: &chplan.ColumnRef{Name: "SpanAttributes"}, Key: &chplan.LitString{V: "http.method"}},
@@ -104,7 +114,7 @@ func TestRequireSpansScansBounded_LimitTopNIsBounded(t *testing.T) {
 	plan := &chplan.Limit{
 		Count: 20,
 		Input: &chplan.OrderBy{
-			Input: &chplan.Scan{Table: spansTable},
+			Input: spansScan(),
 			Keys:  []chplan.OrderKey{{Expr: &chplan.ColumnRef{Name: "Timestamp"}, Desc: true}},
 		},
 	}
@@ -121,7 +131,7 @@ func TestRequireSpansScansBounded_LimitDoesNotCrossAggregate(t *testing.T) {
 	plan := &chplan.Limit{
 		Count: 20,
 		Input: &chplan.Aggregate{
-			Input:          &chplan.Scan{Table: spansTable},
+			Input:          spansScan(),
 			GroupBy:        []chplan.Expr{&chplan.ColumnRef{Name: "TraceId"}},
 			GroupByAliases: []string{"TraceId"},
 		},
@@ -137,7 +147,7 @@ func TestRequireSpansScansBounded_LimitDoesNotCrossAggregate(t *testing.T) {
 		Count: 20,
 		Input: &chplan.Aggregate{
 			Input: &chplan.Filter{
-				Input:     &chplan.Scan{Table: spansTable},
+				Input:     spansScan(),
 				Predicate: tsWindowPred(),
 			},
 			GroupBy:        []chplan.Expr{&chplan.ColumnRef{Name: "TraceId"}},
@@ -156,7 +166,7 @@ func TestRequireSpansScansBounded_SkipsMetricsEmitterInner(t *testing.T) {
 	plan := &chplan.RangeWindow{
 		Input: &chplan.MetricsAggregate{
 			Op:    chplan.MetricsOpRate,
-			Inner: &chplan.Scan{Table: spansTable},
+			Inner: spansScan(),
 		},
 		TimestampColumn: "Timestamp",
 	}
@@ -174,7 +184,7 @@ func TestRequireSpansScansBounded_AcceptsConstantFalse(t *testing.T) {
 	// must be accepted, not rejected as unbounded. rootName / traceDuration are
 	// no longer in that set (issue #1711).
 	bare := &chplan.Filter{
-		Input:     &chplan.Scan{Table: spansTable},
+		Input:     spansScan(),
 		Predicate: &chplan.LitBool{V: false},
 	}
 	if err := chplan.RequireSpansScansBounded(spansTable, bare); err != nil {
@@ -182,7 +192,7 @@ func TestRequireSpansScansBounded_AcceptsConstantFalse(t *testing.T) {
 	}
 	// A `false AND <window>` conjunction (pre-ConstantFold shape) is also empty.
 	conj := &chplan.Filter{
-		Input: &chplan.Scan{Table: spansTable},
+		Input: spansScan(),
 		Predicate: &chplan.Binary{
 			Op:    chplan.OpAnd,
 			Left:  &chplan.LitBool{V: false},
@@ -194,7 +204,7 @@ func TestRequireSpansScansBounded_AcceptsConstantFalse(t *testing.T) {
 	}
 	// But a constant-TRUE predicate reads everything — still unbounded.
 	allRows := &chplan.Filter{
-		Input:     &chplan.Scan{Table: spansTable},
+		Input:     spansScan(),
 		Predicate: &chplan.LitBool{V: true},
 	}
 	var v *chplan.ScanResourceBoundViolation
@@ -206,7 +216,7 @@ func TestRequireSpansScansBounded_AcceptsConstantFalse(t *testing.T) {
 func TestRequireSpansScansBounded_AcceptsTraceIDEquality(t *testing.T) {
 	// /traces/{id}: a `TraceId = <id>` singleton is a finite trace set.
 	plan := &chplan.Filter{
-		Input: &chplan.Scan{Table: spansTable},
+		Input: spansScan(),
 		Predicate: &chplan.Binary{
 			Op:    chplan.OpEq,
 			Left:  &chplan.ColumnRef{Name: "TraceId"},
@@ -228,7 +238,7 @@ func TestRequireSpansScansBounded_RejectsAttributeInList(t *testing.T) {
 		},
 		List: []chplan.Expr{&chplan.LitString{V: "GET"}, &chplan.LitString{V: "POST"}},
 	}
-	plan := &chplan.Filter{Input: &chplan.Scan{Table: spansTable}, Predicate: pred}
+	plan := &chplan.Filter{Input: spansScan(), Predicate: pred}
 	var v *chplan.ScanResourceBoundViolation
 	if !errors.As(chplan.RequireSpansScansBounded(spansTable, plan), &v) {
 		t.Fatalf("attribute IN-list must NOT count as a trace-id set bound")
@@ -240,7 +250,7 @@ func TestRequireSpansScansBounded_DescendsNestedPlan(t *testing.T) {
 	// reached by the generic descent.
 	bounded := &chplan.Aggregate{
 		Input: &chplan.Filter{
-			Input: &chplan.Scan{Table: spansTable},
+			Input: spansScan(),
 			Predicate: &chplan.InList{
 				Left: &chplan.ColumnRef{Name: "TraceId"},
 				List: []chplan.Expr{&chplan.LitString{V: "abc"}},
@@ -255,7 +265,7 @@ func TestRequireSpansScansBounded_DescendsNestedPlan(t *testing.T) {
 
 	// The same shape with the bound stripped is rejected.
 	unbounded := &chplan.Aggregate{
-		Input:          &chplan.Scan{Table: spansTable},
+		Input:          spansScan(),
 		GroupBy:        []chplan.Expr{&chplan.ColumnRef{Name: "TraceId"}},
 		GroupByAliases: []string{"TraceId"},
 	}

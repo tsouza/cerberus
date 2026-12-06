@@ -15,10 +15,13 @@ import (
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/chopt"
 	"github.com/tsouza/cerberus/internal/choptwire"
+	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/chsql"
+	"github.com/tsouza/cerberus/internal/engine"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
 	traceql_lower "github.com/tsouza/cerberus/internal/traceql"
+	traceqlast "github.com/tsouza/cerberus/internal/traceql/ast"
 )
 
 // searchTraceLimitImage is the boot floor (versions.yaml
@@ -86,7 +89,8 @@ var (
 // TestSearchTraceLimitReadsNoMoreThanTheUnboundedSearch runs span-filtered
 // searches on the boot-floor server with the search trace limit and without it,
 // under the strategies auto resolves for that server.
-// The unlimited search reads every matching span once. The limited one reads
+// The unlimited search reads every matching span in the request window once
+// (searchTraceLimitWindowedRead). The limited one reads
 // the matching spans' trace id and timestamp to rank the traces, then the
 // rest of the row only for the chosen traces' spans, so over spans whose
 // payload outweighs what the ranking reads it reads no more bytes than the
@@ -435,17 +439,23 @@ func searchTraceLimitHandler(t *testing.T, s *server, set chopt.EnabledSet, p se
 	return h
 }
 
-// searchTraceLimitRun searches query over window for limit traces, with the
-// search trace limit when limited.
+// searchTraceLimitRun searches query over window for limit traces when
+// limited, and otherwise reads every matching span in window once
+// (searchTraceLimitWindowedRead).
 func searchTraceLimitRun(ctx context.Context, t *testing.T, s *server, h *tempo.Handler, query string, window searchTraceLimitWindow, limit int, limited bool) searchTraceLimitResult {
 	t.Helper()
 	qid := "search-trace-limit-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	rctx := chclient.WithQueryID(ctx, qid)
-	if limited {
-		rctx = traceql_lower.WithSearchTraceLimit(rctx, limit)
-	}
 	rctx = traceql_lower.WithSearchWindow(rctx, window.start, window.end)
-	res, err := h.SearchResult(rctx, query, limit)
+	var res engine.Result
+	var err error
+	if limited {
+		var run tempo.SearchRun
+		run, err = h.SearchResult(traceql_lower.WithSearchTraceLimit(rctx, limit), query, limit)
+		res = run.Result
+	} else {
+		res, err = searchTraceLimitWindowedRead(rctx, h, query, window)
+	}
 	if err != nil {
 		t.Fatalf("search %s (limited %v): %v", query, limited, err)
 	}
@@ -474,6 +484,33 @@ func searchTraceLimitRun(ctx context.Context, t *testing.T, s *server, h *tempo.
 		t.Fatalf("read query_log for %s: %v", qid, err)
 	}
 	return run
+}
+
+// searchTraceLimitWindowedRead runs query's search plan with no trace
+// limit, its spans scans bounded by window as a search's request window bounds
+// them: the rows read [window.start, window.end], a per-trace subquery the
+// window widened by the schema's maximum trace duration. Every search carries
+// a trace limit, which is what folds the request window into the plan, so a
+// plan without one is bounded here rather than reading full retention.
+func searchTraceLimitWindowedRead(ctx context.Context, h *tempo.Handler, query string, window searchTraceLimitWindow) (engine.Result, error) {
+	expr, err := traceqlast.Parse(query)
+	if err != nil {
+		return engine.Result{}, err
+	}
+	plan, err := traceql_lower.Lower(ctx, expr, h.Schema)
+	if err != nil {
+		return engine.Result{}, err
+	}
+	bound := func(start, end time.Time) chplan.Expr {
+		return &chplan.Binary{
+			Op:    chplan.OpAnd,
+			Left:  chplan.TimestampBound(chplan.OpGe, start, h.Schema.TimestampColumn),
+			Right: chplan.TimestampBound(chplan.OpLe, end, h.Schema.TimestampColumn),
+		}
+	}
+	rows := bound(window.start, window.end)
+	perTrace := bound(window.start.Add(-h.Schema.MaxTraceDuration), window.end.Add(h.Schema.MaxTraceDuration))
+	return h.Engine.QueryPlan(ctx, h.Lang(), chplan.PushLeafWindow(plan, rows, perTrace), engine.Meta{ResponseShape: "tempo-trace"})
 }
 
 // newestTraces returns the IDs of the n traces that start last, newest
