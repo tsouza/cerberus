@@ -3280,32 +3280,6 @@ func isOrderingComparisonOp(op chplan.BinaryOp) bool {
 	return false
 }
 
-// coerceFieldAccess wraps every FieldAccess inside expr in
-// toFloat64OrNull(...), recursing into arithmetic Binary nodes so a
-// nested `.a + .b` becomes `toFloat64OrNull(.a) + toFloat64OrNull(.b)`.
-// Non-arithmetic sub-expressions (literals, ColumnRefs, FuncCalls
-// already produced by a deeper coercion) pass through unchanged.
-//
-// Why OrNull rather than the bare cast: the Map(String, String)
-// subscript returns ” for absent keys and arbitrary text for
-// non-numeric values; bare toFloat64(”) makes ClickHouse abort the
-// whole query ("Cannot parse string") — so any numeric comparison over
-// a table where even ONE row lacks the attribute 502'd. OrNull turns
-// unparseable values into NULL, the comparison evaluates NULL, and
-// WHERE drops the row — exactly Tempo's reference semantics (a span
-// without the attribute, or with a non-numeric value, simply doesn't
-// match). OrZero would instead make `{ .x < 5 }` match spans that
-// never carried x at all.
-//
-// A FieldAccess whose MaterializedColumnNumeric is set (cerberus issue
-// #2869) skips the wrap entirely: its materialized column is already a
-// native ClickHouse numeric type (e.g. Nullable(Int32) for
-// http.status_code) provisioned DEFAULT to<Type>OrNull(<map>[<key>]) —
-// see schema.NumericMaterializedAttributeColumnType — so it already
-// carries the exact same "NULL for absent/non-numeric" semantics OrNull
-// exists to simulate here, computed once at the column instead of once
-// per query. Wrapping it in toFloat64OrNull again would be redundant at
-// best and a needless Int32->Float64 widening at worst.
 // attributeReadArms decomposes a lowered attribute read into the
 // FieldAccess value arms it can resolve to, plus the function that puts a
 // rewritten set of arms back into the same shape. ok is false for anything
@@ -3323,7 +3297,7 @@ func isOrderingComparisonOp(op chplan.BinaryOp) bool {
 //     a value at all — rebuilding it keeps the condition and swaps the arms.
 //
 // Three callers need that decomposition for three different reasons —
-// coerceFieldAccess rewrites the arms, attributeExistsPredicate folds them
+// numericAttributeValue rewrites the arms, attributeExistsPredicate folds them
 // into an existence probe, and coerceBoolFieldAccess only asks what kind of
 // column they are — which is why this returns the arms AND a rebuild rather
 // than being a plain map: a caller that does not rewrite ignores the
@@ -3364,14 +3338,22 @@ func attributeReadArms(e chplan.Expr) (arms []*chplan.FieldAccess, rebuild func(
 // to a materialized column of a native ClickHouse numeric type
 // (schema.MaterializedColumnKindNumeric, cerberus issue #2869).
 //
-// Any arm rather than all: such a column is Nullable and DEFAULT
-// to<Type>OrNull(<map>[<key>]), so it already carries both the numeric type
-// and the "NULL for absent or non-numeric" semantics the three callers
-// would otherwise be synthesising. A read that can resolve to one is
-// therefore left alone by all three — no toFloat64OrNull wrap, no bool
-// stringification, no existence probe — and treating the mixed unscoped
-// case as numeric keeps that decision identical however the arms are
-// provisioned.
+// Such a column is Nullable and DEFAULT to<Type>OrNull(<map>[<key>]), so it
+// already carries both the numeric type and the "NULL for absent or
+// non-numeric" semantics its callers would otherwise be synthesising:
+// coerceBoolFieldAccess leaves the bool operand unstringified and
+// attributeExistsPredicate builds no existence probe. That holds for a read
+// whose every arm is such a column, as the scoped `span.http.status_code`
+// is.
+//
+// It does not hold for a mixed unscoped read, whose span arm is a numeric
+// column and whose resource arm is the String map (`.http.status_code`).
+// The test answers true for it, and the read reaches ClickHouse as
+// if(cond, Nullable(Int32), String), which has no common type: ClickHouse
+// rejects it with code 386. A string, regex or bool comparison over that
+// read fails that way (#4587). numericAttributeValue does not call this
+// test: it converts each arm by its own carrier, so the two sides meet as
+// numbers.
 func readsNumericColumn(arms []*chplan.FieldAccess) bool {
 	for _, arm := range arms {
 		if arm.MaterializedColumnNumeric {
@@ -3381,6 +3363,12 @@ func readsNumericColumn(arms []*chplan.FieldAccess) bool {
 	return false
 }
 
+// coerceFieldAccess converts every attribute read inside expr to its
+// number (numericAttributeValue, read as Float64), recursing into
+// arithmetic Binary nodes so a nested `.a + .b` becomes
+// `toFloat64OrNull(.a) + toFloat64OrNull(.b)`. Non-arithmetic
+// sub-expressions (literals, ColumnRefs, FuncCalls already produced by a
+// deeper coercion) pass through unchanged.
 func coerceFieldAccess(expr chplan.Expr) chplan.Expr {
 	// Arithmetic recurses before the attribute-read decomposition: `.a + .b`
 	// is not an attribute read, it is a tree of two of them.
@@ -3391,32 +3379,76 @@ func coerceFieldAccess(expr chplan.Expr) chplan.Expr {
 			Right: coerceFieldAccess(v.Right),
 		}
 	}
-	if parsed, ok := parsedFieldAccess(expr, chplan.FnToFloat64OrNull); ok {
-		return parsed
-	}
-	return expr
+	value, _ := numericAttributeValue(expr, chplan.FnToFloat64OrNull)
+	return value
 }
 
-// parsedFieldAccess reads the attribute read expr through parse, a
-// ClickHouse String-to-number parse that answers NULL on text it cannot
-// parse, applied to each arm. The unscoped coalesce's arms are parsed, not
-// the if() itself, so an unscoped attribute reads its number exactly as its
-// scoped spellings do: without this, `.http.status_code > 400` reverts to a
-// lexicographic string compare. A read of a numeric materialized column is
-// returned as is. ok is false when expr is not an attribute read.
-func parsedFieldAccess(expr chplan.Expr, parse chplan.Fn) (chplan.Expr, bool) {
+// numericAttributeValue returns the number an attribute read holds, read
+// from whichever carrier holds it, and reports whether expr was an
+// attribute read at all. Anything else — an intrinsic ColumnRef, a
+// literal, an already-converted FuncCall — comes back unchanged, with
+// false. It is the one place a numeric reading of an attribute is built:
+// the filter path's comparisons and arithmetic (coerceFieldAccess), the
+// integer arithmetic operands (lowerIntegerOperand), the `!` operand's
+// type probe (negateAttributeValue), the spanset aggregates
+// (scalarAggLeaf), the `*_over_time` metrics (metricsAggregateAttr) and
+// histogram_over_time (lowerMetricsHistogramOverTime) all call it.
+//
+// parse is the String-to-number conversion: FnToFloat64OrNull for a value
+// read as any number, FnToInt64OrNull for one only an integer qualifies
+// as. Each arm of the read (attributeReadArms: one for a scoped read, the
+// span and resource sides for an unscoped one) is converted by its own
+// carrier:
+//
+//   - the attribute map (Map(String, String)) and the JSON attribute column
+//     both read as a String — chsql renders a JSON-strategy FieldAccess as
+//     the path's String subcolumn coalesced to the empty string
+//     (jsonAttrCoalesce), the same text a Map subscript answers, the empty
+//     string for an absent key included — so the arm is wrapped in parse.
+//     That read sees a JSON value only when it is a JSON string; a JSON
+//     number or bool reads as absent (#4588);
+//   - a numeric materialized column (FieldAccess.MaterializedColumnNumeric,
+//     e.g. Nullable(Int32) for http.status_code) is already the number,
+//     provisioned DEFAULT to<Type>OrNull(<map>[<key>]) (see
+//     schema.NumericMaterializedAttributeColumnType), so the arm is read as
+//     it is: parse takes only a String, and ClickHouse rejects the column
+//     with ILLEGAL_TYPE_OF_ARGUMENT;
+//   - a String-typed materialized column holds the map's text and is
+//     wrapped like the map.
+//
+// Per arm rather than per read because an unscoped read can mix them: only
+// the span side of `.http.status_code` is a materialized column, and
+// if(cond, Nullable(Int32), String) has no common type — ClickHouse
+// rejects it before any conversion of the whole if() could run. With each
+// arm converted the two sides meet as numbers.
+//
+// The parse is the OrNull form, so every carrier answers NULL for a span
+// that does not carry the attribute or carries something that is not a
+// number of the asked kind, as the numeric column already does: a bare
+// cast aborts the whole query on the first such span (ClickHouse "Cannot
+// parse string"), and OrZero would count the span as a real 0. NULL is
+// what WHERE drops and every ClickHouse aggregate skips; how that matches
+// reference Tempo is each caller's to state, because it differs by path
+// (scalarAggLeaf, metricsAggregateAttr, lowerMetricsHistogramOverTime).
+//
+// The String carriers keep no record of the attribute's OTel type, so a
+// string attribute whose text is a number reads as that number here, where
+// reference Tempo reads a string as no number at all (Static.Float is NaN
+// for TypeString). #4595 tracks that divergence.
+func numericAttributeValue(expr chplan.Expr, parse chplan.Fn) (chplan.Expr, bool) {
 	arms, rebuild, ok := attributeReadArms(expr)
 	if !ok {
-		return nil, false
+		return expr, false
 	}
-	if readsNumericColumn(arms) {
-		return expr, true
-	}
-	parsed := make([]chplan.Expr, len(arms))
+	values := make([]chplan.Expr, len(arms))
 	for i, arm := range arms {
-		parsed[i] = &chplan.FuncCall{Fn: parse, Args: []chplan.Expr{arm}}
+		if arm.MaterializedColumnNumeric {
+			values[i] = arm
+			continue
+		}
+		values[i] = &chplan.FuncCall{Fn: parse, Args: []chplan.Expr{arm}}
 	}
-	return rebuild(parsed), true
+	return rebuild(values), true
 }
 
 // isAttributeRead reports whether e reads an attribute value: either a

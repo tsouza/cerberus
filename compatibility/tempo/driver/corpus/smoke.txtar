@@ -44,7 +44,9 @@
 #     telemetry.sdk="cerberus-tempo-compat-seeder", trace.fixture="pr3"
 #   * Span attrs (root): http.method=GET, http.target=/api/<svc>/<idx>,
 #     trace.index=<idx>
-#   * Span attrs (child): child.index, kind
+#   * Span attrs (child): child.index, kind, and the int-typed
+#     child.weight = traceIdx * (childIdx + 1) (every other attr is a
+#     string)
 #   * Status: Ok (default), Error for every 5th child
 #   * Anchor: rolling — recomputed per run as `now() - 5m` (see
 #     driver/seeder.go::currentAnchor). Each trace shifted by (svcIdx*25 +
@@ -573,7 +575,7 @@ search
 -- expected_max_traces --
 500
 
-# --- Metrics pipeline: /api/metrics/query_range (8) ---
+# --- Metrics pipeline: /api/metrics/query_range (14) ---
 # These hit cerberus's /api/metrics/query_range (implemented today —
 # see internal/api/tempo/metrics_query_range.go) and Tempo's native
 # /api/metrics/query_range. The wire shape is `{series:[{labels,
@@ -804,6 +806,47 @@ samples_non_negative
 metrics_histogram_over_time_duration
 -- query --
 { } | histogram_over_time(duration)
+-- endpoint --
+metrics_range
+-- step --
+60s
+-- expected_min_series --
+1
+-- expected_max_series --
+50
+-- semantic_checks --
+samples_non_negative
+
+# Attribute histogram over a map-held int attribute. Reference Tempo's
+# bucketizeAttribute buckets a TypeInt value v >= 2 under Log2Bucketize(v),
+# the next power of two at or above it, and drops a span whose value is
+# below 2, not an int, or absent. cerberus reads the value from the
+# Map(String, String) attribute carrier, where the int is its decimal text,
+# so the case grades both the conversion of the String cell and the bucket
+# label (a plain power of two, no seconds rebase).
+-- name --
+metrics_histogram_over_time_span_int_attr
+-- query --
+{ } | histogram_over_time(span.child.weight)
+-- endpoint --
+metrics_range
+-- step --
+60s
+-- expected_min_series --
+2
+-- expected_max_series --
+50
+-- semantic_checks --
+samples_non_negative
+
+# Quantile over the same int attribute. Reference Tempo's
+# quantile_over_time buckets the operand as histogram_over_time does and
+# reads the quantile from those buckets, so the case grades the String
+# cell's conversion through the quantile bucket path.
+-- name --
+metrics_quantile_over_time_span_int_attr
+-- query --
+{ } | quantile_over_time(span.child.weight, 0.5)
 -- endpoint --
 metrics_range
 -- step --

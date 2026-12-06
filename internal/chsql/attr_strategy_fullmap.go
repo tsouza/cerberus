@@ -124,6 +124,36 @@ func projectedExpr(b *Builder, expr chplan.Expr) chplan.Expr {
 	return expr
 }
 
+// renamedJSONAttrMap returns the expression aggFuncFrag renders for an
+// aggregate that carries a JSON-strategy attribute column on under its own
+// alias — `any(<col>) AS <alias>`, the representative ResourceAttributes the
+// TraceQL spanset aggregates and by() carry as ResourceAttrs — and false
+// for every other aggregate. The expression is
+// jsonFullMapReconstruction(any(<col>)): the picked value as a genuine
+// Map(String,String).
+//
+// The alias is where the carrier type would otherwise be lost. Every
+// consumer above the aggregate reads the carried attributes by the alias,
+// and the strategies resolve a column by its stored name, so a
+// mapConcat(<alias>, …) never learns its operand is JSON and ClickHouse
+// rejects it (arrayConcat on a JSON argument, ILLEGAL_TYPE_OF_ARGUMENT).
+// Converting at the aggregate gives the alias the Map type every consumer of
+// a non-bare map is already written against — the rule projectedExpr
+// applies to a JSON column projected under an alias — and converts one
+// picked value per group rather than one per input row. An aggregate that
+// keeps the column's own name keeps its JSON type, since the name-keyed
+// lookup above it still resolves to JSON.
+func renamedJSONAttrMap(b *Builder, af chplan.AggFunc) (chplan.Expr, bool) {
+	if af.Fn != chplan.FnAny || len(af.Args) != 1 || len(af.Params) != 0 || len(af.Combinators) != 0 {
+		return nil, false
+	}
+	col, ok := jsonAttrColumn(b, af.Args[0])
+	if !ok || af.Alias == col.Name {
+		return nil, false
+	}
+	return jsonFullMapReconstruction(&chplan.FuncCall{Fn: chplan.FnAny, Args: []chplan.Expr{col}}), true
+}
+
 // jsonFullMapFns are the chplan Fn identifiers that read or build a WHOLE
 // Map(String,String) rather than resolving one key (chplan.MapAccess /
 // FnMapContainsKey, already covered by exprMapAccess / exprMapContainsKey).
@@ -183,15 +213,16 @@ func JSONAttrMapReconstruction(col string) Frag {
 	return func(b *Builder) { _ = b.Expr(expr) }
 }
 
-// jsonFullMapReconstruction returns the chplan.Expr a bare JSON-strategy
-// attribute-map ColumnRef must be substituted with wherever a full-map
-// operation needs a genuine Map(String,String) operand — see the file doc
-// for why. col is referenced exactly once (inside toJSONString), so unlike
-// jsonFlattenPairs's internal fan-out this does not duplicate the column
-// reference itself.
-func jsonFullMapReconstruction(col *chplan.ColumnRef) chplan.Expr {
+// jsonFullMapReconstruction returns the chplan.Expr a JSON-typed attribute
+// value must be substituted with wherever a full-map operation needs a
+// genuine Map(String,String) operand — see the file doc for why. value is a
+// bare JSON-strategy ColumnRef, or the `any(<column>)` renamedJSONAttrMap
+// reads it through. value is referenced exactly once (inside toJSONString),
+// so unlike jsonFlattenPairs's internal fan-out this does not duplicate the
+// column reference itself.
+func jsonFullMapReconstruction(value chplan.Expr) chplan.Expr {
 	pairs := jsonFlattenPairs(
-		&chplan.FuncCall{Fn: chplan.FnToJSONString, Args: []chplan.Expr{col}},
+		&chplan.FuncCall{Fn: chplan.FnToJSONString, Args: []chplan.Expr{value}},
 		maxJSONAttrFlattenDepth,
 	)
 	return &chplan.FuncCall{
