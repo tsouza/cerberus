@@ -1610,7 +1610,7 @@ func lowerNilComparison(op traceql.Operator, attr traceql.Attribute, s schema.Tr
 		}
 		return &chplan.NestedArrayExists{
 			Column:   col,
-			SubField: "Attributes",
+			SubField: nestedAttributes,
 			Key:      key,
 			Presence: presence,
 		}, nil
@@ -1694,7 +1694,7 @@ func lowerIntrinsicNilComparison(op traceql.Operator, attr traceql.Attribute, s 
 		// Nested element, so element presence answers the probe.
 		return &chplan.NestedArrayExists{
 			Column:   s.EventsColumn,
-			SubField: "Name",
+			SubField: eventName,
 			Presence: chplan.PresenceHasKey,
 		}, nil
 	case traceql.IntrinsicLinkTraceID, traceql.IntrinsicLinkSpanID:
@@ -1704,7 +1704,7 @@ func lowerIntrinsicNilComparison(op traceql.Operator, attr traceql.Attribute, s 
 		// ≥1 link, same shape as the event probe.
 		return &chplan.NestedArrayExists{
 			Column:   s.LinksColumn,
-			SubField: "TraceId",
+			SubField: linkTraceID,
 			Presence: chplan.PresenceHasKey,
 		}, nil
 	}
@@ -1774,7 +1774,7 @@ func lowerAttributeExpr(a traceql.Attribute, s schema.Traces) (chplan.Expr, erro
 		}
 		return &chplan.NestedArrayExists{
 			Column:   col,
-			SubField: "Attributes",
+			SubField: nestedAttributes,
 			Key:      key,
 			Presence: chplan.PresenceHasKey,
 		}, nil
@@ -2189,8 +2189,8 @@ func lowerInOperation(b *traceql.BinaryOperation, s schema.Traces) (chplan.Expr,
 	if pred, absent := absentAttributePredicate(attr, s); absent {
 		return pred, nil
 	}
-	if _, nested := nestedScopeOf(attr); nested {
-		return lowerNestedArrayFold(b.Op, attr, elems, s)
+	if fold, ok := lowerNestedArrayFold(b.Op, attr, elems, s); ok {
+		return fold, nil
 	}
 
 	if isTraceScopedIntrinsic(attr.Intrinsic) {
@@ -2296,8 +2296,8 @@ func lowerRegexMatchArray(b *traceql.BinaryOperation, s schema.Traces) (chplan.E
 	if pred, absent := absentAttributePredicate(attr, s); absent {
 		return pred, nil
 	}
-	if _, nested := nestedScopeOf(attr); nested {
-		return lowerNestedArrayFold(b.Op, attr, elems, s)
+	if fold, ok := lowerNestedArrayFold(b.Op, attr, elems, s); ok {
+		return fold, nil
 	}
 	// A trace-scoped intrinsic (rootName / rootServiceName) has no per-span
 	// column, so the folded tree compares its per-trace value — exactly as
@@ -2312,10 +2312,7 @@ func lowerRegexMatchArray(b *traceql.BinaryOperation, s schema.Traces) (chplan.E
 		}
 	}
 
-	elemOp, combineOp := chplan.OpMatch, chplan.OpOr
-	if matchAll {
-		elemOp, combineOp = chplan.OpNotMatch, chplan.OpAnd
-	}
+	elemOp, combineOp := foldElementOps(b.Op)
 	// Each element goes through the same numeric-materialized stringify the
 	// scalar regex path applies: match() cannot take the Nullable(Int32)
 	// column a routed numeric attribute reads from, so without this a
@@ -3869,17 +3866,17 @@ func nestedIntrinsicTarget(a traceql.Attribute, s schema.Traces) (col, sub strin
 		if s.EventsColumn == "" {
 			return "", "", false
 		}
-		return s.EventsColumn, "Name", true
+		return s.EventsColumn, eventName, true
 	case traceql.IntrinsicLinkTraceID:
 		if s.LinksColumn == "" {
 			return "", "", false
 		}
-		return s.LinksColumn, "TraceId", true
+		return s.LinksColumn, linkTraceID, true
 	case traceql.IntrinsicLinkSpanID:
 		if s.LinksColumn == "" {
 			return "", "", false
 		}
-		return s.LinksColumn, "SpanId", true
+		return s.LinksColumn, linkSpanID, true
 	}
 	return "", "", false
 }
@@ -3905,7 +3902,7 @@ func lowerNestedAttrBinary(b *traceql.BinaryOperation, op chplan.BinaryOp, s sch
 		}
 		return &chplan.NestedArrayExists{
 			Column:   col,
-			SubField: "Attributes",
+			SubField: nestedAttributes,
 			Key:      key,
 			Op:       op,
 			Value:    val,
@@ -3922,7 +3919,7 @@ func lowerNestedAttrBinary(b *traceql.BinaryOperation, op chplan.BinaryOp, s sch
 		}
 		return &chplan.NestedArrayExists{
 			Column:   col,
-			SubField: "Attributes",
+			SubField: nestedAttributes,
 			Key:      key,
 			Op:       flipComparisonOp(op),
 			Value:    val,
@@ -3976,29 +3973,27 @@ func nestedAttrTarget(a traceql.Attribute, s schema.Traces) (col, key string, ok
 
 // lowerNestedArrayFold lowers an array operator the parser folds an `||` of
 // `=` or `=~`, or an `&&` of `!=` or `!~`, into (OpIn, OpRegexMatchAny,
-// OpNotIn, OpRegexMatchNone) when its attribute is an event or link field:
-// the per-element comparisons the unfolded spelling lowers to, one
-// chplan.NestedArrayExists per element of elems, joined as the fold joined
-// them.
-func lowerNestedArrayFold(op traceql.Operator, attr traceql.Attribute, elems []chplan.Expr, s schema.Traces) (chplan.Expr, error) {
+// OpNotIn, OpRegexMatchNone) when its attribute is an event or link field
+// the schema has a column for: the per-element comparisons the unfolded
+// spelling lowers to, one chplan.NestedArrayExists per element of elems,
+// joined as the fold joined them. An event or link attribute holds its value
+// as text, so a non-string element compares as its text. ok is false for
+// any other attribute, which the caller lowers as the unfolded spelling's
+// generic lowering does.
+func lowerNestedArrayFold(op traceql.Operator, attr traceql.Attribute, elems []chplan.Expr, s schema.Traces) (chplan.Expr, bool) {
 	col, sub, ok := nestedIntrinsicTarget(attr, s)
 	key := ""
 	if !ok {
+		if _, nested := nestedScopedAttr(attr); !nested {
+			return nil, false
+		}
 		sub = nestedAttributes
-		col, key, ok = nestedAttrTarget(attr, s)
+		if col, key, ok = nestedAttrTarget(attr, s); !ok {
+			return nil, false
+		}
+		elems = literalTexts(elems)
 	}
-	if !ok {
-		return nil, fmt.Errorf("traceql: %s comparison on %s is unsupported — the configured schema has no %s column", op, attr, attr.Scope)
-	}
-	elemOp, combine := chplan.OpEq, chplan.OpOr
-	switch op {
-	case traceql.OpNotIn:
-		elemOp, combine = chplan.OpNe, chplan.OpAnd
-	case traceql.OpRegexMatchAny:
-		elemOp = chplan.OpMatch
-	case traceql.OpRegexMatchNone:
-		elemOp, combine = chplan.OpNotMatch, chplan.OpAnd
-	}
+	elemOp, combine := foldElementOps(op)
 	var tree chplan.Expr
 	for _, elem := range elems {
 		cmp := &chplan.NestedArrayExists{Column: col, SubField: sub, Key: key, Op: elemOp, Value: elem}
@@ -4008,7 +4003,42 @@ func lowerNestedArrayFold(op traceql.Operator, attr traceql.Attribute, elems []c
 		}
 		tree = &chplan.Binary{Op: combine, Left: tree, Right: cmp}
 	}
-	return tree, nil
+	return tree, true
+}
+
+// foldElementOps returns, for an array operator the parser folds a chain of
+// comparisons into, the comparison each element takes and the connective
+// that joins them: `=` under OR for OpIn, `!=` under AND for OpNotIn, `=~`
+// under OR for OpRegexMatchAny and `!~` under AND for OpRegexMatchNone.
+func foldElementOps(op traceql.Operator) (elem, combine chplan.BinaryOp) {
+	switch op {
+	case traceql.OpNotIn:
+		return chplan.OpNe, chplan.OpAnd
+	case traceql.OpRegexMatchAny:
+		return chplan.OpMatch, chplan.OpOr
+	case traceql.OpRegexMatchNone:
+		return chplan.OpNotMatch, chplan.OpAnd
+	}
+	return chplan.OpEq, chplan.OpOr
+}
+
+// literalTexts returns elems with each integer, float or boolean literal
+// replaced by its text, the form a Map(String, String) value holds it in.
+func literalTexts(elems []chplan.Expr) []chplan.Expr {
+	out := make([]chplan.Expr, len(elems))
+	for i, e := range elems {
+		switch v := e.(type) {
+		case *chplan.LitInt:
+			out[i] = &chplan.LitString{V: strconv.FormatInt(v.V, 10)}
+		case *chplan.LitFloat:
+			out[i] = &chplan.LitString{V: strconv.FormatFloat(v.V, 'f', -1, 64)}
+		case *chplan.LitBool:
+			out[i] = &chplan.LitString{V: strconv.FormatBool(v.V)}
+		default:
+			out[i] = e
+		}
+	}
+	return out
 }
 
 // flipComparisonOp swaps the direction of an asymmetric comparison so

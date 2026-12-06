@@ -75,6 +75,8 @@ func TestSearchEventLinkFields_GRPC(t *testing.T) {
 		{`{ event:name != "log" }`, "001: [] 001{event:name=s:exception} 002{event:name=s:retry} m=2"},
 		{`{ event:name != "log" && event.exception.type = "IOError" }`, "001: [] 001{event:name=s:exception,exception.type=s:IOError} 002{event:name=s:exception,exception.type=s:IOError} m=2"},
 		{`{ event.level = nil }`, "001: [] 001{level=s:nil} 002{level=s:nil} m=2"},
+		{`{ event.exception.type >= "A" && event.exception.type < "J" }`, "001: [] 001{exception.type=s:TimeoutError} 002{exception.type=s:IOError} m=2"},
+		{`{ kind = client || (event:name != "zz" && event:name != "yy") }`, "001: [] 001{event:name=s:exception} 002{event:name=s:retry,kind=s:client} 003{event:name=s:,kind=s:client} m=3"},
 		{`{ kind = server } > { event.exception.type = "IOError" }`, "001: [] 002{exception.type=s:IOError} m=1"},
 		{`{ link.relation = "follows" }`, "001: [] 001{relation=s:follows} 002{relation=s:follows} m=2"},
 		{`{ link:traceID != nil }`, "001: [] 001{link:traceID=s:b000000000000000000000000000001} 002{link:traceID=s:a2000000000000000000000000000002} m=2"},

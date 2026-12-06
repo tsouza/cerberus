@@ -95,6 +95,19 @@ var eventLinkFieldCases = []struct{ query, want string }{
 	// Under AllConditions the first pass loads only from the elements that
 	// satisfy every event condition.
 	{`{ event:name != "log" && event.exception.type = "IOError" }`, "001: [] 001{event:name=s:exception,exception.type=s:IOError} 002{event:name=s:exception,exception.type=s:IOError} m=2"},
+	// Conditions on one attribute share one value predicate, so an element
+	// loads its value when the value satisfies either of them.
+	{`{ event.exception.type >= "A" && event.exception.type < "J" }`, "001: [] 001{exception.type=s:TimeoutError} 002{exception.type=s:IOError} m=2"},
+	{`{ event.exception.type = "IOError" && event.exception.type != "X" }`, "001: [] 001{exception.type=s:TimeoutError} 002{exception.type=s:IOError} m=2"},
+	// An unscoped condition clears AllConditions: every element loads.
+	{`{ .rpc.method = "ChildA" && event:name != "log" && event.exception.type = "IOError" }`, "001: [] 002{event:name=s:retry,exception.type=s:IOError,rpc.method=s:ChildA} m=1"},
+	// The folded array operators compare each element; a non-string
+	// element compares as text.
+	{`{ event.exception.type =~ "IO.*" || event.exception.type =~ "Time.*" }`, "001: [] 001{exception.type=s:TimeoutError} 002{exception.type=s:IOError} m=2"},
+	{`{ kind = server || (event:name !~ "lo.*" && event:name !~ "zz.*") }`, "001: [] 001{event:name=s:exception,kind=s:server} 002{event:name=s:retry} m=2"},
+	{`{ event.level = 1 || event.level = 2 }`, ""},
+	// A not-in predicate keeps the empty row of a span without events.
+	{`{ kind = client || (event:name != "zz" && event:name != "yy") }`, "001: [] 001{event:name=s:exception} 002{event:name=s:retry,kind=s:client} 003{event:name=s:,kind=s:client} m=3"},
 	// The second pass (select) reads every element, after the first.
 	{`{ event.exception.type = "IOError" } | select(event:name)`, "001: [] 001{event:name=s:exception,exception.type=s:IOError} 002{event:name=s:retry,exception.type=s:IOError} m=2"},
 	{`{ event.level = nil } | select(event.level)`, "001: [] 001{level=s:info} 002{level=s:nil} m=2"},
@@ -116,6 +129,11 @@ var eventLinkFieldCases = []struct{ query, want string }{
 	{`{ link.relation = "parent" } | select(link:traceID)`, "001: [] 002{link:traceID=s:a2000000000000000000000000000002,relation=s:parent} m=1"},
 	{`{ kind = client } | select(link:spanID, link:traceID)`, "001: [] 002{kind=s:client,link:spanID=s:00000000000000b2,link:traceID=s:a2000000000000000000000000000002} 003{kind=s:client,link:spanID=s:0000000000000000,link:traceID=s:} m=2"},
 	{`{ link.peer = nil }`, "001: [] 001{peer=s:nil} 002{peer=s:nil} m=2"},
+	{`{ kind = client || (link:traceID != "aa" && link:traceID != "bb") }`, "001: [] 001{link:traceID=s:b000000000000000000000000000001} 002{kind=s:client,link:traceID=s:a2000000000000000000000000000002} 003{kind=s:client,link:traceID=s:} m=3"},
+	// A link ID literal Tempo cannot read as an ID builds no predicate: the
+	// field loads from every link and from a span without links.
+	{`{ kind = client || link:spanID != "zz" }`, "001: [] 001{link:spanID=s:0000000000000a01} 002{kind=s:client,link:spanID=s:00000000000000b2} 003{kind=s:client,link:spanID=s:0000000000000000} m=3"},
+	{`{ kind = client || link:traceID = "nothex" }`, "001: [] 002{kind=s:client,link:traceID=s:a2000000000000000000000000000002} 003{kind=s:client,link:traceID=s:} m=2"},
 }
 
 // TestSearchEventLinkFields_ChDB pins the event and link fields each matched

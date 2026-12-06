@@ -5,6 +5,7 @@ package traceql
 
 import (
 	"slices"
+	"strings"
 
 	traceql "github.com/tsouza/cerberus/internal/traceql/ast"
 
@@ -151,29 +152,22 @@ type nestedField struct {
 	// value is the element's value as a condition compares it, and text the
 	// value reference Tempo returns.
 	value, text chplan.Expr
-	// absent, set for an intrinsic, is the value reference Tempo returns
-	// for it on a span without elements, which a condition with no
-	// predicate loads.
-	absent *string
 }
 
 // field returns how an element of r holds a, an event or link field.
 func (r *nestedReader) field(a traceql.Attribute) nestedField {
 	switch a.Intrinsic {
 	case traceql.IntrinsicEventName:
-		empty := ""
 		v := r.elementOf(eventName)
-		return nestedField{sub: eventName, value: v, text: v, absent: &empty}
+		return nestedField{sub: eventName, value: v, text: v}
 	case traceql.IntrinsicLinkTraceID:
-		empty := ""
 		v := r.elementOf(linkTraceID)
-		return nestedField{sub: linkTraceID, value: v, absent: &empty, text: &chplan.FuncCall{
+		return nestedField{sub: linkTraceID, value: v, text: &chplan.FuncCall{
 			Fn: chplan.FnRegexReplaceFirst, Args: []chplan.Expr{v, &chplan.LitString{V: linkTraceIDLeadingZeros}, &chplan.LitString{V: ""}},
 		}}
 	case traceql.IntrinsicLinkSpanID:
-		zeros := absentLinkSpanID
 		v := r.elementOf(linkSpanID)
-		return nestedField{sub: linkSpanID, value: v, text: v, absent: &zeros}
+		return nestedField{sub: linkSpanID, value: v, text: v}
 	}
 	attrs := r.elementOf(nestedAttributes)
 	v := &chplan.Subscript{Container: attrs, Key: &chplan.LitString{V: a.Name}}
@@ -207,7 +201,10 @@ func (r *nestedReader) loads(c traceql.FetchCondition) (chplan.Expr, error) {
 		return conjoin(&chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{f.has}},
 			&chplan.Binary{Op: chplan.OpGt, Left: keys, Right: &chplan.LitInt{V: 0}}), nil
 	}
-	cmp, err := elementComparison(c.Op, f.value, c.Operand)
+	if unparsedLinkID(c) {
+		return &chplan.LitBool{V: true}, nil
+	}
+	cmp, err := elementComparison(c.Op, f.value, c.Operand, f.has != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -219,33 +216,33 @@ func (r *nestedReader) loads(c traceql.FetchCondition) (chplan.Expr, error) {
 
 // elementComparison compares an element's value with operand under op, as
 // the event and link spanset filters compare it (lowerNestedAttrBinary,
-// lowerNestedIntrinsicBinary), with the array operators the parser folds an
-// `||` of `=` or `=~`, or an `&&` of `!=` or `!~`, into.
-func elementComparison(op traceql.Operator, value chplan.Expr, operand traceql.Static) (chplan.Expr, error) {
+// lowerNestedIntrinsicBinary, lowerNestedArrayFold), with the array operators
+// the parser folds an `||` of `=` or `=~`, or an `&&` of `!=` or `!~`, into.
+// text is true for a value an attribute map holds, whose folded elements
+// compare as text.
+func elementComparison(op traceql.Operator, value chplan.Expr, operand traceql.Static, text bool) (chplan.Expr, error) {
 	switch op {
 	case traceql.OpIn, traceql.OpNotIn, traceql.OpRegexMatchAny, traceql.OpRegexMatchNone:
 		elems, err := lowerStaticArray(operand)
 		if err != nil {
 			return nil, err
 		}
-		switch op {
-		case traceql.OpIn:
-			return &chplan.InList{Left: value, List: elems}, nil
-		case traceql.OpNotIn:
-			return &chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{&chplan.InList{Left: value, List: elems}}}, nil
+		if text {
+			elems = literalTexts(elems)
 		}
-		elemOp, combine := chplan.OpMatch, chplan.OpOr
-		if op == traceql.OpRegexMatchNone {
-			elemOp, combine = chplan.OpNotMatch, chplan.OpAnd
-		}
-		var tree chplan.Expr = &chplan.LitBool{V: op == traceql.OpRegexMatchNone}
-		for i, e := range elems {
+		elemOp, combine := foldElementOps(op)
+		var tree chplan.Expr
+		for _, e := range elems {
 			cmp := &chplan.Binary{Op: elemOp, Left: chplan.CloneExpr(value), Right: e}
-			if i == 0 {
+			if tree == nil {
 				tree = cmp
 				continue
 			}
 			tree = &chplan.Binary{Op: combine, Left: tree, Right: cmp}
+		}
+		if tree == nil {
+			// An empty set: no element is in it, every element is outside it.
+			return &chplan.LitBool{V: combine == chplan.OpAnd}, nil
 		}
 		return tree, nil
 	}
@@ -260,16 +257,135 @@ func elementComparison(op traceql.Operator, value chplan.Expr, operand traceql.S
 	return &chplan.Binary{Op: cop, Left: value, Right: rhs}, nil
 }
 
+// unparsedLinkID reports whether c compares link:traceID or link:spanID with
+// a literal reference Tempo cannot read as an ID. createBytesPredicate then
+// builds no predicate, so the fetch loads the field from every element and
+// from a span without links.
+func unparsedLinkID(c traceql.FetchCondition) bool {
+	span := c.Attribute.Intrinsic == traceql.IntrinsicLinkSpanID
+	if !span && c.Attribute.Intrinsic != traceql.IntrinsicLinkTraceID {
+		return false
+	}
+	switch c.Op {
+	case traceql.OpNone, traceql.OpExists, traceql.OpNotExists:
+		return false
+	}
+	ids := []string{c.Operand.EncodeToString(false)}
+	if strs, ok := c.Operand.StringArray(); ok {
+		ids = strs
+	}
+	for _, id := range ids {
+		if !tempoLinkID(id, span) {
+			return true
+		}
+	}
+	return false
+}
+
+// Byte lengths of a span ID and a trace ID.
+const (
+	spanIDBytes  = 8
+	traceIDBytes = 16
+)
+
+// tempoLinkID reports whether reference Tempo reads id as a span ID (span)
+// or a trace ID: hex digits only, once a span ID's leading zeros are
+// stripped, and no longer than the ID (util.HexStringToSpanID,
+// util.HexStringToTraceID).
+func tempoLinkID(id string, span bool) bool {
+	if span {
+		id = strings.TrimLeft(id, "0")
+	}
+	for _, c := range id {
+		if !strings.ContainsRune("0123456789abcdefABCDEF", c) {
+			return false
+		}
+	}
+	size := (len(id) + 1) / 2
+	if span {
+		return size <= spanIDBytes
+	}
+	return size <= traceIDBytes
+}
+
+// loadsAbsent reports whether c loads its intrinsic's absent value
+// (nestedField.absent) from a span without elements: a condition with no
+// predicate, a not-in predicate (StringNotInPredicate, ByteNotInPredicate),
+// which keeps the empty row, or a link ID literal Tempo cannot read.
+func loadsAbsent(c traceql.FetchCondition) bool {
+	if _, hasAbsent := nestedIntrinsicAbsent(c.Attribute); !hasAbsent {
+		return false
+	}
+	return c.Op == traceql.OpNone || c.Op == traceql.OpNotIn || unparsedLinkID(c)
+}
+
+// nestedIntrinsicAbsent returns the value reference Tempo returns for the
+// event or link intrinsic a on a span without elements: event:name and
+// link:traceID render the empty ID as "", link:spanID pads it to sixteen
+// zeros (util.SpanIDToHexString). ok is false for any other field.
+func nestedIntrinsicAbsent(a traceql.Attribute) (string, bool) {
+	switch a.Intrinsic {
+	case traceql.IntrinsicEventName, traceql.IntrinsicLinkTraceID:
+		return "", true
+	case traceql.IntrinsicLinkSpanID:
+		return absentLinkSpanID, true
+	}
+	return "", false
+}
+
+// sameElementPredicate is the predicate an element satisfies when vParquet4
+// joins it under the first pass's AllConditions: each intrinsic condition,
+// and each `= nil` condition, holds on it, and for each attribute the other
+// conditions read, its value satisfies one of them. Every attribute
+// condition of a scope shares one iterator whose value predicates are ORed
+// (createAttributeIterator), and the element must load every attribute they
+// name (minAttributes), while each intrinsic and each `= nil` condition is an
+// iterator of its own.
+func (r *nestedReader) sameElementPredicate(conds []traceql.FetchCondition) (chplan.Expr, error) {
+	var out chplan.Expr
+	var attrs []traceql.Attribute
+	for _, c := range conds {
+		if c.Attribute.Intrinsic != traceql.IntrinsicNone || c.Op == traceql.OpNotExists {
+			holds, err := r.loads(c)
+			if err != nil {
+				return nil, err
+			}
+			out = conjoin(out, holds)
+			continue
+		}
+		if !slices.ContainsFunc(attrs, c.Attribute.SameField) {
+			attrs = append(attrs, c.Attribute)
+		}
+	}
+	for _, a := range attrs {
+		var either chplan.Expr
+		for _, c := range conds {
+			if c.Op == traceql.OpNotExists || !c.Attribute.SameField(a) {
+				continue
+			}
+			holds, err := r.loads(c)
+			if err != nil {
+				return nil, err
+			}
+			either = disjoin(either, holds)
+		}
+		out = conjoin(out, either)
+	}
+	return out, nil
+}
+
 // nestedFieldText is the text decorateSpans projects for a, an event or link
 // field, on a span row: valueText of the value the last element that loads
 // it holds, the second pass's elements after the first's, or "" when no
 // element loads it. ok is false when the schema has no column for a's
 // scope.
 //
-// The first pass loads from the elements that satisfy every condition in
-// a.sameElement, the second from every element. A span without elements
-// returns an intrinsic's absent value when a condition reads it with no
-// predicate in a pass that reads every element.
+// The first pass loads from the elements that satisfy a.sameElement
+// (sameElementPredicate), the second from every element. A span without
+// elements is one empty row to the fetch: it returns an intrinsic's absent
+// value (nestedIntrinsicAbsent) when one of the field's conditions of a pass
+// loads it (loadsAbsent), and the first pass's restriction keeps the empty
+// row only when every condition in it loads the absent value too.
 func nestedFieldText(a spanAttribute, s schema.Traces) (chplan.Expr, bool, error) {
 	scope, _ := nestedScopeOf(a.attr)
 	column := s.EventsColumn
@@ -281,13 +397,9 @@ func nestedFieldText(a spanAttribute, s schema.Traces) (chplan.Expr, bool, error
 	}
 	r := &nestedReader{column: column}
 	f := r.field(a.attr)
-	var sameElement chplan.Expr
-	for _, c := range a.sameElement {
-		holds, err := r.loads(c)
-		if err != nil {
-			return nil, false, err
-		}
-		sameElement = conjoin(sameElement, holds)
+	sameElement, err := r.sameElementPredicate(a.sameElement)
+	if err != nil {
+		return nil, false, err
 	}
 	loaded := valueText(f.text, GroupValueString)
 	if f.has != nil && slices.ContainsFunc(a.conds, func(c traceql.FetchCondition) bool { return c.Op == traceql.OpNotExists }) {
@@ -298,10 +410,6 @@ func nestedFieldText(a spanAttribute, s schema.Traces) (chplan.Expr, bool, error
 	var bodies []chplan.Expr
 	absentLoaded := false
 	for _, second := range []bool{false, true} {
-		// An element of the first pass's restricted set satisfies every
-		// first-pass condition on a's scope, a's own among them, so the set
-		// alone decides which of its elements load a.
-		restricted := !second && sameElement != nil
 		var when chplan.Expr
 		for _, c := range a.conds {
 			if c.SecondPass != second {
@@ -311,23 +419,19 @@ func nestedFieldText(a spanAttribute, s schema.Traces) (chplan.Expr, bool, error
 			if err != nil {
 				return nil, false, err
 			}
-			if restricted {
-				holds = sameElement
-			}
 			when = disjoin(when, holds)
-			absentLoaded = absentLoaded || (c.Op == traceql.OpNone && !restricted)
-			if restricted {
-				break
-			}
+			emptyRowKept := second || !slices.ContainsFunc(a.sameElement, func(c traceql.FetchCondition) bool { return !loadsAbsent(c) })
+			absentLoaded = absentLoaded || (loadsAbsent(c) && emptyRowKept)
 		}
 		if when == nil {
 			continue
 		}
+		if !second && sameElement != nil {
+			when = conjoin(chplan.CloneExpr(sameElement), when)
+		}
 		body := chplan.CloneExpr(loaded)
 		if lit, always := when.(*chplan.LitBool); !always || !lit.V {
-			body = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
-				chplan.CloneExpr(when), body, &chplan.LitString{V: ""},
-			}}
+			body = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{when, body, &chplan.LitString{V: ""}}}
 		}
 		bodies = append(bodies, body)
 	}
@@ -346,9 +450,9 @@ func nestedFieldText(a spanAttribute, s schema.Traces) (chplan.Expr, bool, error
 		all,
 	}}
 	text := chplan.Expr(&chplan.FuncCall{Fn: chplan.FnArrayElement, Args: []chplan.Expr{kept, &chplan.LitInt{V: lastElement}}})
-	if f.absent != nil && absentLoaded {
+	if absent, ok := nestedIntrinsicAbsent(a.attr); ok && absentLoaded {
 		none := &chplan.Binary{Op: chplan.OpEq, Left: &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{r.array(f.sub)}}, Right: &chplan.LitInt{V: 0}}
-		text = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{none, &chplan.LitString{V: AttributeValuePresent + *f.absent}, text}}
+		text = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{none, &chplan.LitString{V: AttributeValuePresent + absent}, text}}
 	}
 	return text, true, nil
 }
