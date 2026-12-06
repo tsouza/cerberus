@@ -362,7 +362,9 @@ require, since every linked test binary emits a row for every block it
 links. `just/test.just`'s `_coverage-fold` recipe (a single-file, in-place
 fold) and `coverage-merge.mjs`'s two folds (the ratchet-shard fold and the
 cover.out+cover-chdb.out merge) all call `writeFoldedProfile()` here instead
-of each hand-copying the same three-line awk pipeline.
+of each hand-copying the same three-line awk pipeline. `writeFoldedProfile()`
+reads each input a chunk at a time (`readProfileLines()`), so a raw profile
+longer than the longest string V8 holds still folds.
 
 `lib/regen-diff.mjs` (issue #3095, epic #3091) is `printDiffStat(paths,
 label)` — the "review this diff before committing" banner every
