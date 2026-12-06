@@ -245,9 +245,8 @@ func TestMaterializedAttributeReadsPastPrunedScan_ChDB(t *testing.T) {
 		{`{ rootName = "root" } | select(span.rpc.method)`, search, "ChildA"},
 		{`{ kind = server } >> { kind = client } | select(span.rpc.method, nestedSetParent)`, search, "ChildA"},
 		{`({ kind = server } &>> { }) || ({ kind = server }) | select(resource.k8s.namespace.name, nestedSetParent)`, search, "ns-b"},
-		// A by() search answers no spanSets yet (#4316), so the pin is the
-		// matched trace itself.
-		{`{ kind = client } | by(span.rpc.method)`, search, "c0000000000000000000000000000001"},
+		{`{ kind = client } | by(span.rpc.method)`, search, "ChildA"},
+		{`{ span.rpc.method != "Root" } | count() > 1`, search, "ChildB"},
 		{`{ } | rate() by (span.rpc.method)`, metrics, "Root"},
 		{`{ } | count_over_time() by (resource.k8s.namespace.name)`, metrics, "ns-a"},
 	}

@@ -9,7 +9,6 @@ import (
 
 	"github.com/tsouza/cerberus/internal/chsql"
 	"github.com/tsouza/cerberus/internal/schema"
-	"github.com/tsouza/cerberus/internal/traceql"
 )
 
 // emitTraceQL parses, lowers, and emits query against schema s, failing the
@@ -30,7 +29,7 @@ func emitTraceQLWithArgs(t *testing.T, query string, s schema.Traces) (string, [
 	if err != nil {
 		t.Fatalf("Parse(%q): %v", query, err)
 	}
-	plan, err := traceql.Lower(context.Background(), expr, s)
+	plan, err := lowerMatching(context.Background(), expr, s)
 	if err != nil {
 		t.Fatalf("Lower(%q): %v", query, err)
 	}

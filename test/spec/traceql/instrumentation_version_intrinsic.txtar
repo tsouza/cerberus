@@ -1,9 +1,13 @@
 -- query.traceql --
 { instrumentation:version = "1.2.3" }
 -- sql --
-SELECT * FROM `otel_traces` WHERE (`ScopeVersion` = ?)
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((`ScopeVersion` = ?), ifNull(concat(?, toString(`ScopeVersion`)), ?), ?) AS `__cerberus_attr:0:s:instrumentation:version` FROM (SELECT * FROM `otel_traces` WHERE (`ScopeVersion` = ?))
 -- args --
 [0] string = "1.2.3"
+[1] string = "="
+[2] string = ""
+[3] string = ""
+[4] string = "1.2.3"
 -- seed --
 CREATE TABLE otel_traces (
     _idx UInt64,
@@ -16,11 +20,12 @@ INSERT INTO otel_traces (_idx, TraceId, SpanId) VALUES
     (1, 'a0000000000000000000000000000001', '0000000000000002');
 -- expected_rows --
 [
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
+  ["", {"__cerberus_attr:0:s:instrumentation:version": "=1.2.3", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
 ]
 -- chplan --
-Filter predicate=(ScopeVersion = "1.2.3")
-  Scan(otel_traces)
+Project [TraceId, SpanId, Timestamp, FnIf((ScopeVersion = "1.2.3"), FnIfNull(FnConcat("=", FnToString(ScopeVersion)), ""), "") AS __cerberus_attr:0:s:instrumentation:version]
+  Filter predicate=(ScopeVersion = "1.2.3")
+    Scan(otel_traces)
 -- parity --
 oracle: tempo
 endpoint: /api/search
@@ -29,7 +34,12 @@ scope: full
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "1.2.3"
+[3] string = "__cerberus_attr:0:s:instrumentation:version"
+[4] string = "1.2.3"
+[5] string = "="
+[6] string = ""
+[7] string = ""
+[8] string = "1.2.3"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -38,4 +48,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `ScopeVersion`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`ScopeVersion` = ?))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`ScopeVersion` = ?), ifNull(concat(?, toString(`ScopeVersion`)), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `ScopeVersion`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`ScopeVersion` = ?))

@@ -10,26 +10,39 @@ and no Timestamp predicate was emitted at all.
 -- query.traceql --
 { resource.service.name = "a" } && { span.http.status_code = 500 }
 -- sql --
-SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM `otel_traces` WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)) AND ((`ResourceAttributes`[?] = ?) OR (toFloat64OrNull(`SpanAttributes`[?]) = ?)) QUALIFY max((`ResourceAttributes`[?] = ?)) OVER (PARTITION BY `TraceId`) AND max((toFloat64OrNull(`SpanAttributes`[?]) = ?)) OVER (PARTITION BY `TraceId`) LIMIT 1 BY `TraceId`, `SpanId`
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:service.name`, if((toFloat64OrNull(`SpanAttributes`[?]) = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:1:s:http.status_code` FROM (SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM `otel_traces` WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)) AND ((`ResourceAttributes`[?] = ?) OR (toFloat64OrNull(`SpanAttributes`[?]) = ?)) QUALIFY max((`ResourceAttributes`[?] = ?)) OVER (PARTITION BY `TraceId`) AND max((toFloat64OrNull(`SpanAttributes`[?]) = ?)) OVER (PARTITION BY `TraceId`) LIMIT 1 BY `TraceId`, `SpanId`)
 -- args --
-[0] int64 = 1782571392000000000
-[1] int64 = 1782573192000000000
-[2] string = "service.name"
-[3] string = "a"
-[4] string = "http.status_code"
-[5] int64 = 500
-[6] string = "service.name"
-[7] string = "a"
-[8] string = "http.status_code"
-[9] int64 = 500
+[0] string = "service.name"
+[1] string = "a"
+[2] string = "="
+[3] string = "service.name"
+[4] string = ""
+[5] string = ""
+[6] string = "http.status_code"
+[7] int64 = 500
+[8] string = "="
+[9] string = "http.status_code"
+[10] string = ""
+[11] string = ""
+[12] int64 = 1782571392000000000
+[13] int64 = 1782573192000000000
+[14] string = "service.name"
+[15] string = "a"
+[16] string = "http.status_code"
+[17] int64 = 500
+[18] string = "service.name"
+[19] string = "a"
+[20] string = "http.status_code"
+[21] int64 = 500
 -- chplan --
-SetOperation op=&&
-  Project [TraceId, SpanId, ParentSpanId, SpanName, Duration, Timestamp, ResourceAttributes, SpanAttributes, StatusCode, StatusMessage, SpanKind, ScopeName, ScopeVersion]
-    Filter predicate=((ResourceAttributes["service.name"] = "a") AND ((Timestamp >= FnFromUnixNanos(1782571392000000000)) AND (Timestamp <= FnFromUnixNanos(1782573192000000000))))
-      Scan(otel_traces)
-  Project [TraceId, SpanId, ParentSpanId, SpanName, Duration, Timestamp, ResourceAttributes, SpanAttributes, StatusCode, StatusMessage, SpanKind, ScopeName, ScopeVersion]
-    Filter predicate=((FnToFloat64OrNull(SpanAttributes["http.status_code"]) = 500) AND ((Timestamp >= FnFromUnixNanos(1782571392000000000)) AND (Timestamp <= FnFromUnixNanos(1782573192000000000))))
-      Scan(otel_traces)
+Project [TraceId, SpanId, Timestamp, FnIf((ResourceAttributes["service.name"] = "a"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["service.name"])), ""), "") AS __cerberus_attr:0:s:service.name, FnIf((FnToFloat64OrNull(SpanAttributes["http.status_code"]) = 500), FnIfNull(FnConcat("=", FnToString(SpanAttributes["http.status_code"])), ""), "") AS __cerberus_attr:1:s:http.status_code]
+  SetOperation op=&&
+    Project [TraceId, SpanId, ParentSpanId, SpanName, Duration, Timestamp, ResourceAttributes, SpanAttributes, StatusCode, StatusMessage, SpanKind, ScopeName, ScopeVersion]
+      Filter predicate=((ResourceAttributes["service.name"] = "a") AND ((Timestamp >= FnFromUnixNanos(1782571392000000000)) AND (Timestamp <= FnFromUnixNanos(1782573192000000000))))
+        Scan(otel_traces)
+    Project [TraceId, SpanId, ParentSpanId, SpanName, Duration, Timestamp, ResourceAttributes, SpanAttributes, StatusCode, StatusMessage, SpanKind, ScopeName, ScopeVersion]
+      Filter predicate=((FnToFloat64OrNull(SpanAttributes["http.status_code"]) = 500) AND ((Timestamp >= FnFromUnixNanos(1782571392000000000)) AND (Timestamp <= FnFromUnixNanos(1782573192000000000))))
+        Scan(otel_traces)
 -- parity_exempt --
 reason: emitted-sql-only
 detail: `{ resource.service.name = "a" } && { span.http.status_code = 500 }` carries no `seed:` or `expected_rows:` — it pins the emitted SQL for this shape, and executes no answer for any oracle to compare
@@ -37,16 +50,30 @@ detail: `{ resource.service.name = "a" } && { span.http.status_code = 500 }` car
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] int64 = 1782571392000000000
-[4] int64 = 1782573192000000000
-[5] string = "service.name"
-[6] string = "a"
-[7] string = "http.status_code"
-[8] int64 = 500
-[9] string = "service.name"
-[10] string = "a"
+[3] string = "__cerberus_attr:0:s:service.name"
+[4] string = "service.name"
+[5] string = "a"
+[6] string = "="
+[7] string = "service.name"
+[8] string = ""
+[9] string = ""
+[10] string = "__cerberus_attr:1:s:http.status_code"
 [11] string = "http.status_code"
 [12] int64 = 500
+[13] string = "="
+[14] string = "http.status_code"
+[15] string = ""
+[16] string = ""
+[17] int64 = 1782571392000000000
+[18] int64 = 1782573192000000000
+[19] string = "service.name"
+[20] string = "a"
+[21] string = "http.status_code"
+[22] int64 = 500
+[23] string = "service.name"
+[24] string = "a"
+[25] string = "http.status_code"
+[26] int64 = 500
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -55,4 +82,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM `otel_traces` WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)) AND ((`ResourceAttributes`[?] = ?) OR (toFloat64OrNull(`SpanAttributes`[?]) = ?)) QUALIFY max((`ResourceAttributes`[?] = ?)) OVER (PARTITION BY `TraceId`) AND max((toFloat64OrNull(`SpanAttributes`[?]) = ?)) OVER (PARTITION BY `TraceId`) LIMIT 1 BY `TraceId`, `SpanId`)
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?), ?, if((toFloat64OrNull(`SpanAttributes`[?]) = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM `otel_traces` WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)) AND ((`ResourceAttributes`[?] = ?) OR (toFloat64OrNull(`SpanAttributes`[?]) = ?)) QUALIFY max((`ResourceAttributes`[?] = ?)) OVER (PARTITION BY `TraceId`) AND max((toFloat64OrNull(`SpanAttributes`[?]) = ?)) OVER (PARTITION BY `TraceId`) LIMIT 1 BY `TraceId`, `SpanId`)

@@ -38,12 +38,26 @@ var tracer = otel.Tracer("github.com/tsouza/cerberus/internal/traceql")
 // grammar doesn't carry the range argument in the AST. See
 // docs/upstream-forks.md.
 func Lower(ctx context.Context, expr *traceql.RootExpr, s schema.Traces) (chplan.Node, error) {
+	plan, _, err := LowerSearch(ctx, expr, s)
+	return plan, err
+}
+
+// LowerSearch is Lower, also returning, for a search whose last stage
+// collapses its spans — a spanset aggregate, by() or coalesce(), whose plan
+// returns one row per trace or per group — the span rows of the spansets
+// that stage returns, decorated for the /api/search envelope
+// (decorateSpans). spanSets is nil for every other query. It reads the
+// window plan reads: its spans and the aggregate keeping them read the span
+// rows plan's own aggregation reads, and the per-trace subqueries inside it
+// the widened window. The search handlers read it for the traces plan
+// answers.
+func LowerSearch(ctx context.Context, expr *traceql.RootExpr, s schema.Traces) (plan, spanSets chplan.Node, err error) {
 	_, span := tracer.Start(ctx, cerbtrace.SpanLower, trace.WithAttributes(cerbtrace.AttrQL.String("traceql")))
 	defer span.End()
-	plan, err := lowerRoot(expr, s)
+	plan, spanSets, err = lowerRoot(expr, s)
 	if err != nil {
 		span.RecordError(err)
-		return nil, err
+		return nil, nil, err
 	}
 	// The request window resolves from ctx for BOTH the span-search path
 	// (handler.go WithSearchWindow) and the metrics handlers (which thread it too
@@ -85,6 +99,9 @@ func Lower(ctx context.Context, expr *traceql.RootExpr, s schema.Traces) (chplan
 		// instead of full retention. Runs last so it skips the already-windowed
 		// plain-search SearchTraceLimit node (no double-fold).
 		plan = stampSearchWindow(plan, searchTraceLimit(ctx), start, end, s)
+		// The spanset rows read the window plan reads; the handlers restrict
+		// them to the traces plan answers.
+		spanSets = stampSearchWindow(spanSets, searchTraceLimit(ctx), start, end, s)
 	}
 	// RECURSIVE-ARM stamping is UNIVERSAL — search AND metrics. The
 	// EMITTER-SYNTHETIC recursive spans scans (the nested-set numbering CTE on
@@ -100,18 +117,19 @@ func Lower(ctx context.Context, expr *traceql.RootExpr, s schema.Traces) (chplan
 	// trace limit, so it runs for every plan; a zero window no-ops, keeping
 	// non-windowed callers byte-identical.
 	plan = stampRecursiveScanWindow(plan, start, end, s)
+	spanSets = stampRecursiveScanWindow(spanSets, start, end, s)
 	span.SetAttributes(cerbtrace.AttrPlanNodeCount.Int(cerbtrace.CountNodes(plan)))
-	return plan, nil
+	return plan, spanSets, nil
 }
 
 // lowerRoot is the body of Lower minus the span bookkeeping; split so
 // the public entry point keeps tracing concerns separate.
-func lowerRoot(expr *traceql.RootExpr, s schema.Traces) (chplan.Node, error) {
+func lowerRoot(expr *traceql.RootExpr, s schema.Traces) (plan, spanSets chplan.Node, err error) {
 	if expr == nil {
-		return nil, fmt.Errorf("traceql: nil RootExpr")
+		return nil, nil, fmt.Errorf("traceql: nil RootExpr")
 	}
 	if len(expr.Pipeline.Elements) == 0 {
-		return nil, fmt.Errorf("traceql: empty pipeline")
+		return nil, nil, fmt.Errorf("traceql: empty pipeline")
 	}
 
 	// A metrics function never sees a `by(X)` stage right before it, so those
@@ -133,19 +151,35 @@ func lowerRoot(expr *traceql.RootExpr, s schema.Traces) (chplan.Node, error) {
 
 	stage, err := lowerPipeline(pipeline, s)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	plan := stage.node
-	if mp == nil && len(stage.selected) > 0 && stage.returnsSpanRows() {
-		// A search ending in span rows returns them with the selected
-		// attributes (and the by() keys still splitting them into spansets)
-		// read onto each span. A search ending in per-trace or per-group rows
-		// returns no span list to decorate; a metrics function reads spans,
-		// not their selected attributes.
-		plan, err = decorateSelected(stage, s)
-		if err != nil {
-			return nil, err
+	plan = stage.node
+	if mp == nil {
+		// A search returns the spans of the spansets its last stage returns,
+		// each with the attributes reference Tempo returns on it and on its
+		// spanset. A last stage that returns span rows is that answer; one
+		// that collapses them keeps its per-trace rows for the trace summary,
+		// and its spans are read apart, for the traces it answers.
+		attrs := spanAttributesOf(expr)
+		switch {
+		case !stage.returnsSpanRows():
+			spans, spansetAttrs := stage.spans, stage.spansetAttrs
+			if stage.aggregates {
+				spans, spansetAttrs = aggregateEndingSpans(stage, s)
+			}
+			decorated, err := decorateSpans(spans, spansetAttrs, attrs, s)
+			if err != nil {
+				return nil, nil, err
+			}
+			// The spans share their input with stage.node: the spanset rows
+			// are a tree of their own, stamped and restricted apart.
+			spanSets = chplan.CloneNode(decorated)
+		case len(attrs) > 0 || len(stage.spansetAttrs) > 0:
+			plan, err = decorateSpans(stage.spans, stage.spansetAttrs, attrs, s)
+			if err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	if mp != nil {
@@ -154,16 +188,16 @@ func lowerRoot(expr *traceql.RootExpr, s schema.Traces) (chplan.Node, error) {
 		// never a per-trace or per-group row.
 		plan, err = lowerMetricsPipeline(stage.spans, mp, s)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if expr.MetricsSecondStage != nil {
 		plan, err = lowerMetricsSecondStage(plan, expr.MetricsSecondStage)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return plan, nil
+	return plan, spanSets, nil
 }
 
 // lowerPipeline folds a TraceQL Pipeline into a chplan tree: the first
@@ -191,7 +225,7 @@ func lowerPipeline(p traceql.Pipeline, s schema.Traces) (pipelineStage, error) {
 	if err != nil {
 		return pipelineStage{}, err
 	}
-	stage := pipelineStage{node: first.spans, spans: spanGranularOperand(first.spans, s), selected: first.selected}
+	stage := pipelineStage{node: first.spans, spans: spanGranularOperand(first.spans, s)}
 	for _, el := range p.Elements[1:] {
 		stage, err = lowerFollowingStage(stage, el, s)
 		if err != nil {
@@ -578,10 +612,6 @@ func lowerPipelineElement(elem traceql.PipelineElement, s schema.Traces) (spanse
 type spansetOperand struct {
 	// spans is the span rows of every spanset the expression returns.
 	spans chplan.Node
-	// selected is every attribute a select() inside the expression names
-	// (pipelineStage.selected): reference Tempo decorates every span the
-	// query returns with them, whichever operand named them.
-	selected []traceql.Attribute
 	// groupKeys are the keys of the by() stages that still split each
 	// trace's spans into several spansets when the expression returns
 	// (pipelineStage.groupKeys); empty means one spanset per trace.
@@ -606,10 +636,9 @@ func lowerSpansetOperation(op *traceql.SpansetOperation, s schema.Traces) (spans
 	if err != nil {
 		return spansetOperand{}, err
 	}
-	// Both operands' selected attributes decorate the spans the operation
-	// returns, and the operation returns one spanset per input spanset
-	// (addSpanset), so no group key survives it.
-	selected := withSelected(lhs.selected, rhs.selected)
+	// The operation returns one spanset per input spanset (addSpanset), a
+	// clone of the input's with no attribute, so neither a group key nor a
+	// spanset attribute survives it.
 	left, right := lhs.spans, rhs.spans
 
 	// Set operations (`&&` / `||`) lower to a chplan.SetOperation; the
@@ -645,7 +674,7 @@ func lowerSpansetOperation(op *traceql.SpansetOperation, s schema.Traces) (spans
 			Op:            setOp,
 			TraceIDColumn: s.TraceIDColumn,
 			SpanIDColumn:  s.SpanIDColumn,
-		}, selected: selected}, nil
+		}}, nil
 	}
 
 	relation, err := mapStructuralOp(op.Op)
@@ -662,7 +691,7 @@ func lowerSpansetOperation(op *traceql.SpansetOperation, s schema.Traces) (spans
 		ParentSpanIDColumn:     s.ParentSpanIDColumn,
 		ExtraProjectionColumns: structuralExtraProjectionColumns(s),
 		CandidatePrefilter:     candidatePrefilterEligible(relation, left, right),
-	}, selected: selected}, nil
+	}}, nil
 }
 
 // candidatePrefilterEligible reports whether a recursive descendant/ancestor
@@ -879,7 +908,7 @@ func lowerSpansetOperand(p traceql.Pipeline, s schema.Traces) (spansetOperand, e
 	if err != nil {
 		return spansetOperand{}, err
 	}
-	return spansetOperand{spans: stage.spans, selected: stage.selected, groupKeys: stage.groupKeys}, nil
+	return spansetOperand{spans: stage.spans, groupKeys: stage.groupKeys}, nil
 }
 
 // mapStructuralOp translates Tempo's structural Operator enum to the

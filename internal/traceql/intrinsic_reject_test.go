@@ -8,7 +8,6 @@ import (
 
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/schema"
-	"github.com/tsouza/cerberus/internal/traceql"
 	"github.com/tsouza/cerberus/test/spec"
 )
 
@@ -45,7 +44,7 @@ func TestUnbackedIntrinsicComparisonsLowerConstant(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Parse(%q): %v", q, err)
 		}
-		if _, err := traceql.Lower(context.Background(), expr, s); err != nil {
+		if _, err := lowerMatching(context.Background(), expr, s); err != nil {
 			t.Errorf("Lower(%q): want successful constant lowering, got error: %v", q, err)
 		}
 	}
@@ -80,7 +79,7 @@ func TestTraceScopedIntrinsicsLowerRealSubquery(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Parse(%q): %v", q, err)
 		}
-		plan, err := traceql.Lower(context.Background(), expr, s)
+		plan, err := lowerMatching(context.Background(), expr, s)
 		if err != nil {
 			t.Fatalf("Lower(%q): %v", q, err)
 		}
@@ -118,7 +117,7 @@ func TestNestedIntrinsicsLowerInComparisons(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Parse(%q): %v", q, err)
 		}
-		if _, err := traceql.Lower(context.Background(), expr, s); err != nil {
+		if _, err := lowerMatching(context.Background(), expr, s); err != nil {
 			t.Errorf("Lower(%q): unexpected error: %v", q, err)
 		}
 	}
@@ -146,7 +145,7 @@ func TestUnaryNotReferenceBugParity(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Parse(%q): %v", q, err)
 		}
-		plan, err := traceql.Lower(context.Background(), expr, s)
+		plan, err := lowerMatching(context.Background(), expr, s)
 		if err != nil {
 			t.Fatalf("Lower(%q): %v", q, err)
 		}
@@ -284,7 +283,7 @@ func TestChildCountAnswersOneStatusClassForEveryOperator(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Parse(%q): %v", q, err)
 		}
-		if _, err := traceql.Lower(context.Background(), expr, s); err != nil {
+		if _, err := lowerMatching(context.Background(), expr, s); err != nil {
 			t.Errorf("Lower(%q): want a constant-false lowering (2xx empty), got error: %v", q, err)
 		}
 	}
@@ -314,7 +313,7 @@ func TestSpanFreeOperandOfTopLevelOr(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Parse(%q): %v", q, err)
 		}
-		plan, err := traceql.Lower(context.Background(), expr, s)
+		plan, err := lowerMatching(context.Background(), expr, s)
 		if err != nil {
 			t.Fatalf("Lower(%q): %v", q, err)
 		}

@@ -458,8 +458,8 @@ func lowerMetricsGroupBy(attrs []traceql.Attribute, row chplan.Schema, s schema.
 // "error" (pkg/traceql engine.go AsAnyValue → EncodeToString; Kind /
 // Status stringers in enum_statics.go). Wrapping the group expression
 // in `lower(...)` makes both the GROUP BY key and the projected label
-// value match reference. Mirrors classifySelectedProjection's
-// treatment of the same columns on the `| select(...)` path.
+// value match reference. Mirrors valueText's treatment of the same
+// columns on the /api/search envelope's span and spanset attributes.
 func wireNormalizeGroupValue(a traceql.Attribute, e chplan.Expr) chplan.Expr {
 	switch a.Intrinsic {
 	case traceql.IntrinsicKind, traceql.IntrinsicStatus:

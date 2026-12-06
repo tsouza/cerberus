@@ -90,11 +90,16 @@ func PushLeafWindow(n Node, rows, perTrace Expr) Node {
 		// comparison against a literal, OR'd with a row comparison
 		// (`{ rootName = name || traceDuration > 1s }`), keeps its per-trace
 		// membership subquery in this predicate. Each lookup relation is a
-		// per-trace subquery; the row source takes the rows predicate.
+		// per-trace subquery, unless it aggregates the rows the row source
+		// reads (LookupsReadRows); the row source takes the rows predicate.
 		PushLeafPredicateIntoCohort(v.Predicate, perTrace)
 		out := *v
 		out.Lookups = make([]Node, len(v.Lookups))
 		for i, lookup := range v.Lookups {
+			if v.LookupsReadRows {
+				out.Lookups[i] = PushLeafWindow(lookup, rows, perTrace)
+				continue
+			}
 			out.Lookups[i] = PushLeafPredicate(lookup, perTrace)
 		}
 		out.Input = PushLeafWindow(v.Input, rows, perTrace)

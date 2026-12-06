@@ -2,8 +2,12 @@
 { status = ok }
 -- args --
 [0] string = "Ok"
+[1] string = "="
+[2] string = ""
+[3] string = ""
+[4] string = "Ok"
 -- sql --
-SELECT * FROM `otel_traces` WHERE (`StatusCode` = ?)
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((`StatusCode` = ?), ifNull(concat(?, toString(lower(`StatusCode`))), ?), ?) AS `__cerberus_attr:0:e:status` FROM (SELECT * FROM `otel_traces` WHERE (`StatusCode` = ?))
 -- seed --
 CREATE TABLE otel_traces (
     StatusCode String,
@@ -16,11 +20,12 @@ INSERT INTO otel_traces (StatusCode, TraceId, SpanId) VALUES
     ('Unset', 'a0000000000000000000000000000001', '0000000000000003');
 -- expected_rows --
 [
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
+  ["", {"__cerberus_attr:0:e:status": "=ok", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
 ]
 -- chplan --
-Filter predicate=(StatusCode = "Ok")
-  Scan(otel_traces)
+Project [TraceId, SpanId, Timestamp, FnIf((StatusCode = "Ok"), FnIfNull(FnConcat("=", FnToString(FnLower(StatusCode))), ""), "") AS __cerberus_attr:0:e:status]
+  Filter predicate=(StatusCode = "Ok")
+    Scan(otel_traces)
 -- parity --
 oracle: tempo
 endpoint: /api/search
@@ -29,7 +34,12 @@ scope: full
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "Ok"
+[3] string = "__cerberus_attr:0:e:status"
+[4] string = "Ok"
+[5] string = "="
+[6] string = ""
+[7] string = ""
+[8] string = "Ok"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -38,4 +48,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `StatusCode`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`StatusCode` = ?))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`StatusCode` = ?), ifNull(concat(?, toString(lower(`StatusCode`))), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `StatusCode`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`StatusCode` = ?))

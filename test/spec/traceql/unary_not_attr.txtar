@@ -12,12 +12,19 @@ INSERT INTO otel_traces (SpanId) VALUES
 -- expected_rows --
 []
 -- args --
-[0] bool = false
+[0] string = "flavor"
+[1] string = "v1"
+[2] string = "="
+[3] string = "flavor"
+[4] string = ""
+[5] string = ""
+[6] bool = false
 -- chplan --
-Filter predicate=false
-  Scan(otel_traces)
+Project [TraceId, SpanId, Timestamp, FnIf((SpanAttributes["flavor"] = "v1"), FnIfNull(FnConcat("=", FnToString(SpanAttributes["flavor"])), ""), "") AS __cerberus_attr:0:s:flavor]
+  Filter predicate=false
+    Scan(otel_traces)
 -- sql --
-SELECT * FROM `otel_traces` WHERE ?
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:flavor` FROM (SELECT * FROM `otel_traces` WHERE ?)
 -- parity_exempt --
 reason: reference-fetch-layer
 detail: `{ !(span.flavor = "v1") }` is a whole-filter unary NOT: reference /api/search matches zero traces (probed in #1711/#1712, which is what lowerUnaryNot implements), while the pipeline-only oracle returns the logically correct answer
@@ -25,7 +32,14 @@ detail: `{ !(span.flavor = "v1") }` is a whole-filter unary NOT: reference /api/
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] bool = false
+[3] string = "__cerberus_attr:0:s:flavor"
+[4] string = "flavor"
+[5] string = "v1"
+[6] string = "="
+[7] string = "flavor"
+[8] string = ""
+[9] string = ""
+[10] bool = false
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -34,4 +48,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE ?)
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE ?)

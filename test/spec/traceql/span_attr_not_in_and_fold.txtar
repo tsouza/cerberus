@@ -13,19 +13,28 @@ INSERT INTO otel_traces (SpanId, TraceId) VALUES
     ('dddd', 'a0000000000000000000000000000001');
 -- expected_rows --
 [
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "cccc", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0],
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "dddd", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
+  ["", {"__cerberus_attr:0:s:http.method": "=DELETE", "__cerberus_parentSpanID": "", "__cerberus_spanID": "cccc", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0],
+  ["", {"__cerberus_attr:0:s:http.method": "=PUT", "__cerberus_parentSpanID": "", "__cerberus_spanID": "dddd", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
 ]
 -- args --
 [0] string = "http.method"
 [1] string = "http.method"
 [2] string = "GET"
 [3] string = "POST"
+[4] string = "="
+[5] string = "http.method"
+[6] string = ""
+[7] string = ""
+[8] string = "http.method"
+[9] string = "http.method"
+[10] string = "GET"
+[11] string = "POST"
 -- chplan --
-Filter predicate=(FnMapContainsKey(SpanAttributes, "http.method") AND FnNot((SpanAttributes["http.method"] IN ("GET", "POST"))))
-  Scan(otel_traces)
+Project [TraceId, SpanId, Timestamp, FnIf((FnMapContainsKey(SpanAttributes, "http.method") AND FnNot((SpanAttributes["http.method"] IN ("GET", "POST")))), FnIfNull(FnConcat("=", FnToString(SpanAttributes["http.method"])), ""), "") AS __cerberus_attr:0:s:http.method]
+  Filter predicate=(FnMapContainsKey(SpanAttributes, "http.method") AND FnNot((SpanAttributes["http.method"] IN ("GET", "POST"))))
+    Scan(otel_traces)
 -- sql --
-SELECT * FROM `otel_traces` WHERE mapContains(`SpanAttributes`, ?) AND not((`SpanAttributes`[?] IN (?, ?)))
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((mapContains(`SpanAttributes`, ?) AND not((`SpanAttributes`[?] IN (?, ?)))), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:http.method` FROM (SELECT * FROM `otel_traces` WHERE mapContains(`SpanAttributes`, ?) AND not((`SpanAttributes`[?] IN (?, ?))))
 -- parity --
 oracle: tempo
 endpoint: /api/search
@@ -34,10 +43,19 @@ scope: full
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "http.method"
+[3] string = "__cerberus_attr:0:s:http.method"
 [4] string = "http.method"
-[5] string = "GET"
-[6] string = "POST"
+[5] string = "http.method"
+[6] string = "GET"
+[7] string = "POST"
+[8] string = "="
+[9] string = "http.method"
+[10] string = ""
+[11] string = ""
+[12] string = "http.method"
+[13] string = "http.method"
+[14] string = "GET"
+[15] string = "POST"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -46,4 +64,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE mapContains(`SpanAttributes`, ?) AND not((`SpanAttributes`[?] IN (?, ?))))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((mapContains(`SpanAttributes`, ?) AND not((`SpanAttributes`[?] IN (?, ?)))), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE mapContains(`SpanAttributes`, ?) AND not((`SpanAttributes`[?] IN (?, ?))))

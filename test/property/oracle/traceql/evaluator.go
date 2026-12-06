@@ -32,27 +32,21 @@ const nsPerMillisecond = 1_000_000
 //     TraceID, is the projection that lines up with the wire contract;
 //     select() only adds projected columns, never changes which spans
 //     survive, so it shares this branch rather than getting its own;
-//   - one row per matching trace whose per-trace `count()` /
-//     `avg|min|max|sum(duration)` aggregate satisfies the scalar filter,
-//     TraceID set to that trace. TraceQL's pipeline aggregates are
-//     trace-scoped per the spec — `{ ... } | count() > 0` returns one row
-//     per matching trace, not a single corpus-wide aggregate — and
-//     /api/search's aggregate-shape summaries carry no SpanSet at all (the
-//     Aggregate collapses to one row per trace before the wire shaper ever
-//     sees it: internal/api/tempo/handler.go's isSpansetAggregateShape +
-//     spansetAggregateSampleProjections branch), so this branch's
-//     projection is a plain per-trace SET rather than a multiset;
+//   - for `| count()` / `| avg|min|max|sum(duration)` followed by a
+//     scalar filter, one row per matching span, carrying its (TraceID,
+//     SpanID), of each trace whose per-trace aggregate satisfies the
+//     filter. TraceQL's pipeline aggregates are trace-scoped per the spec
+//     — `{ ... } | count() > 0` keeps whole per-trace spansets, not a
+//     single corpus-wide aggregate — and /api/search answers each kept
+//     spanset with its spans, so this branch shares the per-span
+//     projection;
 //   - zero rows when no trace's aggregate satisfies the predicate;
 //   - an Err otherwise (parse failure / unsupported shape).
 //
-// property.CompareTraceIdentityOutcomes is the comparator these two
-// distinct row shapes are built for: it multiset-compares rows by TraceID,
-// so a selector/select() shape's per-span multiplicity and a pipeline
-// shape's per-trace uniqueness both get exactly the identity check their
-// own wire projection supports — see runCerberusTraceQL in
-// test/property/traceql_test.go for the cerberus-side mirror of both
-// shapes off the same TraceSummary array cerberus's /api/search actually
-// returns.
+// property.CompareTraceIdentityOutcomes compares the two sides as SETS of
+// span identities — see runCerberusTraceQL in test/property/traceql_test.go
+// for the cerberus-side mirror off the same TraceSummary array cerberus's
+// /api/search actually returns.
 func Evaluate(d property.Dataset, q property.Query) property.Outcome {
 	parsed, err := parseQuery(q.String)
 	if err != nil {
@@ -73,17 +67,36 @@ func Evaluate(d property.Dataset, q property.Query) property.Outcome {
 		// SpanSet.Spans. Labels stay empty (this family never uses the
 		// default label-keyed comparator); Timestamp + Value stay zero so
 		// nothing beyond the identity drives the comparison.
-		rows := make([]property.OutcomeRow, 0, len(matched))
-		for _, sv := range matched {
-			rows = append(rows, property.OutcomeRow{Labels: map[string]string{}, TraceID: sv.traceID, SpanID: sv.spanID})
-		}
-		return property.Outcome{Rows: rows}
+		return spanRows(matched)
 	case pipelineCount:
 		return countPipelineOutcome(matched, parsed.pipeline)
 	case pipelineMetric:
 		return metricPipelineOutcome(matched, parsed.pipeline)
 	}
 	return property.Outcome{Err: fmt.Errorf("oracle: unhandled pipeline kind %v", parsed.pipeline.kind)}
+}
+
+// spanRows is one outcome row per span, carrying that span's (TraceID,
+// SpanID). Labels stay empty (this family never uses the default
+// label-keyed comparator); Timestamp + Value stay zero so nothing beyond
+// the identity drives the comparison.
+func spanRows(spans []spanView) property.Outcome {
+	rows := make([]property.OutcomeRow, 0, len(spans))
+	for _, sv := range spans {
+		rows = append(rows, property.OutcomeRow{Labels: map[string]string{}, TraceID: sv.traceID, SpanID: sv.spanID})
+	}
+	return property.Outcome{Rows: rows}
+}
+
+// spansOfTraces keeps the spans whose trace is in keep.
+func spansOfTraces(spans []spanView, keep map[string]bool) []spanView {
+	var out []spanView
+	for _, sv := range spans {
+		if keep[sv.traceID] {
+			out = append(out, sv)
+		}
+	}
+	return out
 }
 
 // spanView is the oracle's per-span snapshot: just the fields the
@@ -611,22 +624,19 @@ func groupByTraceID(spans []spanView) map[string]int64 {
 	return out
 }
 
-// countPipelineOutcome implements `| count() OP N`: one outcome row,
-// TraceID set to that trace, per trace whose per-trace count of matched
-// spans satisfies the predicate.
+// countPipelineOutcome implements `| count() OP N`: one outcome row per
+// matched span of each trace whose per-trace count of matched spans
+// satisfies the predicate.
 func countPipelineOutcome(spans []spanView, pl pipeline) property.Outcome {
 	cmp, err := int64Comparator(pl.op)
 	if err != nil {
 		return property.Outcome{Err: err}
 	}
-	perTrace := groupByTraceID(spans)
-	rows := make([]property.OutcomeRow, 0, len(perTrace))
-	for traceID, count := range perTrace {
-		if cmp(count, pl.n) {
-			rows = append(rows, property.OutcomeRow{Labels: map[string]string{}, TraceID: traceID})
-		}
+	keep := map[string]bool{}
+	for traceID, count := range groupByTraceID(spans) {
+		keep[traceID] = cmp(count, pl.n)
 	}
-	return property.Outcome{Rows: rows}
+	return spanRows(spansOfTraces(spans, keep))
 }
 
 // aggregateDurations reduces a trace's matched-span durations (ns)
@@ -671,8 +681,8 @@ func aggregateDurations(fn string, durations []int64) (float64, error) {
 }
 
 // metricPipelineOutcome implements `| avg|min|max|sum(duration) OP
-// Nms`: one outcome row, TraceID set to that trace, per trace whose
-// per-trace duration aggregate satisfies the predicate.
+// Nms`: one outcome row per matched span of each trace whose per-trace
+// duration aggregate satisfies the predicate.
 func metricPipelineOutcome(spans []spanView, pl pipeline) property.Outcome {
 	perTrace := map[string][]int64{}
 	for _, sv := range spans {
@@ -682,17 +692,15 @@ func metricPipelineOutcome(spans []spanView, pl pipeline) property.Outcome {
 	if err != nil {
 		return property.Outcome{Err: err}
 	}
-	rows := make([]property.OutcomeRow, 0, len(perTrace))
+	keep := map[string]bool{}
 	for traceID, durations := range perTrace {
 		value, err := aggregateDurations(pl.fn, durations)
 		if err != nil {
 			return property.Outcome{Err: err}
 		}
-		if cmp(value, float64(pl.thresholdNs)) {
-			rows = append(rows, property.OutcomeRow{Labels: map[string]string{}, TraceID: traceID})
-		}
+		keep[traceID] = cmp(value, float64(pl.thresholdNs))
 	}
-	return property.Outcome{Rows: rows}
+	return spanRows(spansOfTraces(spans, keep))
 }
 
 // parsedQuery is what parseQuery returns: the base spanset/structural
