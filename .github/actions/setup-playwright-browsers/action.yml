@@ -1,11 +1,12 @@
 name: Setup Playwright browsers (cached)
 description: >
   Install the Playwright npm deps, the chromium browser binary, and its OS
-  shared-library deps. Caches ~/.cache/ms-playwright and the apt archives for
-  those OS deps, both keyed on the EXACT resolved Playwright version, so the
-  ~15-min Microsoft-CDN chromium download and the apt fetch are each paid once
-  per version (across all shards and all runs) instead of on every shard of
-  every run. The apt install additionally retries with backoff.
+  shared-library deps. Caches ~/.cache/ms-playwright keyed on the EXACT
+  resolved Playwright version, so the ~15-min Microsoft-CDN chromium download
+  is paid once per version (across all shards and all runs) instead of on
+  every shard of every run. Caches the .debs of the OS deps the runner image
+  lacks, keyed on that missing set, and installs from them with no apt source
+  contacted; apt's network path is the fallback, with deadlines and retries.
 
 # Why a composite action: the same install+cache logic runs in three e2e jobs
 # (compose-smoke-shard, compose-smoke-shard-info, dashboard-shard). Keeping the
@@ -66,15 +67,34 @@ runs:
         path: ~/.cache/ms-playwright
         key: playwright-browsers-${{ runner.os }}-${{ steps.pw.outputs.version }}
 
-    # Cache the downloaded .deb packages apt fetches for chromium's OS
-    # shared-library deps, keyed the same as the browser cache (Playwright
-    # version tracks the required package set closely enough to be a useful
-    # proxy key). This never risks installing a stale/wrong package: apt
-    # verifies every cached .deb against the current Packages index checksum
-    # before using it and silently re-downloads on a mismatch, so a runner
-    # image bump just falls back to a normal fetch rather than corrupting
-    # anything - a cache miss here costs nothing beyond what today already
-    # pays.
+    # Which of chromium's OS packages this runner image lacks, from
+    # Playwright's own package list for the host and dpkg's installed set
+    # (setup-playwright-chromium.mjs `plan`). Its `apt_cache_key` is the OS
+    # release plus a hash of that missing set and apt's architecture variants,
+    # empty when nothing is missing.
+    - name: Plan chromium OS packages
+      id: deps
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: node "$GITHUB_WORKSPACE/.github/scripts/setup-playwright-chromium.mjs" plan
+
+    # Cache the .deb packages of chromium's OS deps the runner image lacks,
+    # plus everything their install pulls in. The install step below installs
+    # them straight from this directory, by path, with every apt source
+    # switched off, so a dead or stalled mirror cannot fail a run that has
+    # them; only a package not staged here sends it to the network.
+    #
+    # The key is the missing set itself (with the OS release and the
+    # Playwright version): a runner image that lacks the same packages
+    # restores the same .debs, and an image that lacks a different set misses
+    # once, installs from the network, and saves its own. The OS release
+    # keeps one Ubuntu release's .debs from ever being offered to another, and
+    # the architecture variants (`amd64v3` on the 26.04 image) keep a
+    # variant build from a host that cannot run it.
+    # Installing a staged .deb by path does not consult the Packages index,
+    # so what keeps a wrong .deb out is apt's own dependency check against
+    # the installed system, plus the script never handing apt a .deb at or
+    # below an installed version. Nothing is missing -> no key, no cache step.
     #
     # The path is a staging dir under $HOME, NOT /var/cache/apt/archives
     # itself, because actions/cache's restore step runs as the unprivileged
@@ -102,29 +122,27 @@ runs:
     # green, just having quietly paid a full apt re-fetch on every single
     # run instead of the one-fetch-per-Playwright-version this cache exists
     # to buy. Caching a staging dir under $HOME sidesteps the collision
-    # entirely - nothing on the image ever pre-populates it - and the two
-    # steps below bridge it to and from /var/cache/apt/archives with
-    # best-effort, no-clobber copies.
-    # `v2` in the key (not just the path change above) is load-bearing:
-    # actions/cache bakes the ABSOLUTE paths it archived into the saved
-    # blob, so restoring under the OLD key with the NEW `path:` would still
-    # extract straight back to /var/cache/apt/archives - the exact
-    # permission collision this fix exists to avoid - because the stale
-    # blob under the old key was saved with those old paths, not these new
-    # ones. Bumping the key forces a clean cache under the new staging
-    # scheme instead of ever touching that stale blob.
+    # entirely - nothing on the image ever pre-populates it.
+    # The key prefix is versioned because actions/cache bakes the ABSOLUTE
+    # paths it archived into the saved blob: restoring an old key under a
+    # new `path:` would still extract to the old paths. `v2` moved the cache
+    # off /var/cache/apt/archives for that reason; `v3` drops the v2 blobs,
+    # which were keyed on the Playwright version alone and so could hand an
+    # older Ubuntu release's .debs to a newer runner image.
     - name: Cache apt archives for chromium OS deps
+      if: steps.deps.outputs.apt_cache_key != ''
       uses: actions/cache@v5
       with:
         path: ~/.cache/apt-archives-chromium/*.deb
-        key: playwright-chromium-apt-v2-${{ runner.os }}-${{ steps.pw.outputs.version }}
+        key: playwright-chromium-apt-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.pw.outputs.version }}-${{ steps.deps.outputs.apt_cache_key }}
 
-    # Bridge INTO apt's own cache dir: `-n` (no-clobber) means this can never
-    # fail to overwrite a root-owned file the way the direct-path cache used
-    # to - it just skips any name apt already has, and apt re-fetches
-    # anything it still can't reuse (harmless, per the checksum-verification
-    # note above). Best-effort: an empty/missing staging dir (cache miss) is
-    # a silent no-op, not an error.
+    # Bridge INTO apt's own cache dir, for the network fallback only (the
+    # offline install reads the staging dir directly): apt reuses a cached
+    # .deb whose checksum matches the current Packages index and fetches
+    # anything else. `-n` (no-clobber) means this can never fail to overwrite
+    # a root-owned file the way the direct-path cache used to - it just skips
+    # any name apt already has. Best-effort: an empty/missing staging dir
+    # (cache miss) is a silent no-op, not an error.
     - name: Merge staged apt archives into apt's cache dir
       shell: bash
       run: |
@@ -139,9 +157,7 @@ runs:
     # the working archive.ubuntu.com fallback the same apt run already falls
     # back to for other sources. Shortening both makes a bad source fail over
     # faster instead of eating the attempt; system-wide apt.conf.d applies to
-    # apt-get however it's invoked, including from inside `npx playwright
-    # install-deps`, which does not expose its own apt flags to set this on
-    # its command line directly.
+    # every apt-get the install step below runs.
     - name: Fail over from a stalled apt mirror faster
       shell: bash
       run: |
@@ -165,93 +181,19 @@ runs:
         # (slower but working) failover path instead of erroring the job.
         sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt 2>/dev/null || true
 
-    # Cache HIT: browser binaries are already restored; only install the OS
-    # shared-library deps. Cache MISS: download chromium AND install OS deps.
-    # Both apt-touching branches retry with backoff under a per-attempt
-    # `timeout` - the Ubuntu package mirror this runner talks to
-    # (azure.archive.ubuntu.com, falling back to archive.ubuntu.com)
-    # occasionally STALLS rather than failing outright (observed: apt sitting
-    # on `Ign:` lines with no exit for 20+ minutes), so retrying only on a
-    # nonzero exit is not enough - a hung attempt has to be killed by a
-    # deadline before the loop can retry it, or it just burns the whole job's
-    # time budget on one stuck attempt (the same failure shape `go mod
-    # download` guards against with an identical attempt-loop, though that
-    # one relies on the download command's own retry/failure behavior rather
-    # than needing an explicit `timeout` - `go mod download` does not hang
-    # silently the way this apt stall did).
-    - name: Install chromium (deps only on hit, browser + deps on miss)
+    # On a browser-cache miss, download chromium first (no `--with-deps`).
+    # Then install the OS deps by the cheapest route that works:
+    # nothing when the image has them, the staged .debs with every apt source
+    # switched off when those cover the missing set, and the network
+    # (deadlines, retries, a failed `apt-get update` tolerated) only for what
+    # is left. The script then copies the .deb of every package the install
+    # added or changed into the staging dir, which actions/cache's own
+    # end-of-job step saves when its key missed. The why of each route, the
+    # deadlines and the apt-state cleanup between attempts lives in
+    # .github/scripts/setup-playwright-chromium.mjs.
+    - name: Install chromium and its OS deps
       shell: bash
       working-directory: ${{ inputs.working-directory }}
-      run: |
-        # attempt_timeout_secs bounds a single attempt; retries is how many
-        # attempts install_with_retry makes before giving up. Deps-only is a
-        # local apt op (small package set) so a stuck attempt is killed
-        # quickly and retried more times; the miss path also downloads the
-        # CDN-hosted chromium binary the browser cache normally avoids
-        # entirely, so each attempt gets more room but fewer retries - both
-        # bound worst case to well under a typical 30m job timeout.
-        # `timeout` only signals the direct child (npx) it spawns, not the
-        # apt-get grandchild npx shells out to - a killed attempt can leave
-        # that apt-get running as an orphan, still holding /var/lib/apt's
-        # locks, so the very next attempt fails instantly with "Could not
-        # get lock" instead of getting a clean retry (observed on a real
-        # run). Force-clear that state before every retry: kill any
-        # surviving apt/dpkg processes, drop the lock files they hold, and
-        # let dpkg finish configuring whatever the killed attempt left
-        # half-installed. Safe to run even when nothing needs cleaning - a
-        # command failure that was NOT an apt lock issue just gets retried
-        # as it would have anyway.
-        clean_apt_state() {
-          sudo pkill -9 -f 'apt-get|/usr/lib/apt/methods' >/dev/null 2>&1 || true
-          sudo rm -f /var/lib/apt/lists/lock /var/cache/apt/archives/lock \
-            /var/lib/dpkg/lock /var/lib/dpkg/lock-frontend
-          sudo dpkg --configure -a >/dev/null 2>&1 || true
-        }
-
-        install_with_retry() {
-          local attempt_timeout_secs="$1" retries="$2"
-          shift 2
-          for attempt in $(seq 1 "$retries"); do
-            if timeout "$attempt_timeout_secs" "$@"; then
-              return 0
-            fi
-            if [ "$attempt" = "$retries" ]; then
-              echo "$* timed out or failed after $retries attempts" >&2
-              return 1
-            fi
-            echo "$* attempt $attempt timed out or failed (${attempt_timeout_secs}s budget), retrying after backoff" >&2
-            clean_apt_state
-            sleep $(( attempt * 10 ))
-          done
-        }
-
-        if [ "${{ steps.cache.outputs.cache-hit }}" = "true" ]; then
-          echo "Playwright browser cache hit - installing OS deps only."
-          install_with_retry 240 3 npx playwright install-deps chromium
-        else
-          # 1200s (20m) per attempt because the CDN chromium download this
-          # branch also does is itself normally ~15m (see this action's
-          # description) - a shorter attempt timeout would kill a slow-but-
-          # healthy first-ever download, not just a genuine hang. This path
-          # only runs right after a Playwright version bump (the apt/browser
-          # caches are shared across every shard and run at a given version),
-          # so it is rare enough that a generous worst case here is fine.
-          echo "Playwright browser cache miss - downloading chromium + OS deps."
-          install_with_retry 1200 2 npx playwright install --with-deps chromium
-        fi
-
-    # Bridge back OUT of apt's cache dir, so the staging directory holds
-    # whatever apt-get freshly fetched above and actions/cache's own
-    # (automatic, end-of-job) save step - which also runs unprivileged - can
-    # read and archive it. `sudo cp -n` first (apt's fetched .debs are
-    # root-owned) then `chown` the staging copies to the runner user;
-    # `-n` here means a .deb this job already had staged (from a prior
-    # partial restore) is left alone rather than re-copied and re-chowned
-    # pointlessly. Best-effort: nothing to copy on an apt-op-free run is a
-    # silent no-op, not an error.
-    - name: Copy freshly-fetched apt archives back into the staging directory
-      shell: bash
-      run: |
-        mkdir -p ~/.cache/apt-archives-chromium
-        sudo cp -n /var/cache/apt/archives/*.deb ~/.cache/apt-archives-chromium/ 2>/dev/null || true
-        sudo chown "$(id -u):$(id -g)" ~/.cache/apt-archives-chromium/*.deb 2>/dev/null || true
+      env:
+        BROWSER_CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+      run: node "$GITHUB_WORKSPACE/.github/scripts/setup-playwright-chromium.mjs" install

@@ -3578,6 +3578,34 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
   - Exit: `0` once every non-excluded image verifies in containerd; `1` as
     soon as one exhausts its import attempts, or when `docker info` fails and
     no import path can be chosen.
+- **`setup-playwright-chromium.mjs`** — the
+  `setup-playwright-browsers` composite action (`e2e.yml`'s compose and
+  dashboard shards). `plan` reads Playwright's own chromium OS-package list for
+  the host (`npx playwright install-deps --dry-run chromium` with an `apt-get`
+  shim first on `PATH` that records its arguments), drops what dpkg has
+  installed, and writes `apt_cache_key` — the OS release plus a hash of the
+  missing set and apt's `APT::Architecture-Variants`, empty when nothing is
+  missing — for the staged-`.deb` cache.
+  `install` downloads chromium on a browser-cache miss (`npx playwright install
+  chromium`, 1200 s deadline, 2 attempts), then installs the missing packages:
+  nothing to do when none are missing; else the staged `.deb`s by path with
+  every apt source switched off (`Dir::Etc::SourceList=/dev/null`, an empty
+  `Dir::Etc::SourceParts`), skipping a `.deb` at or below the installed version
+  and a package staged at two versions; else `apt-get update` (a failure or
+  deadline is a `::warning::`, not the end of the attempt) and `apt-get
+  install` of the missing names, 240 s deadline each, 3 attempts, with stray
+  apt processes, locks and half-configured packages cleared between them.
+  After an install it copies the `.deb` of every package the install added or
+  changed, at its installed version, from apt's archive cache into the staging
+  directory, matching a file named for an architecture variant (`amd64v3`) to
+  the architecture dpkg records (`amd64`). `setup-playwright-chromium.test.mjs` drives every route against a
+  fake apt and dpkg with a source down (`ci.yml`).
+  - Usage: `node .github/scripts/setup-playwright-chromium.mjs plan|install`.
+  - Env: `PLAYWRIGHT_DIR` (default cwd), `APT_STAGING_DIR` (default
+    `~/.cache/apt-archives-chromium`), `BROWSER_CACHE_HIT` (`true` skips the
+    download), `APT_ARCHIVES_DIR` (default `/var/cache/apt/archives`).
+  - Exit: `0` once chromium and every package Playwright lists are installed,
+    or the plan is written; `1` otherwise.
 - **`promql-surface-gate.mjs`** — `compatibility.yml`, the
   `compatibility/promql-surface` job (reference-backed full-surface PromQL
   rejection-completeness gate, #106). Stands up a flag-enabled reference
