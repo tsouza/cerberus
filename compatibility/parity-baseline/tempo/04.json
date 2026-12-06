@@ -4,6 +4,7 @@
   "bucket": "04",
   "cases": [
     "metrics_range | metrics_rate_after_leading_aggregate_filter",
+    "search | spansets_count_filter",
     "tags_v2 | tags_v2_instrumentation"
   ]
 }
