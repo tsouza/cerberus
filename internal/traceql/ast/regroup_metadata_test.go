@@ -156,3 +156,53 @@ func TestFetchConditionsPassAndAllConditions(t *testing.T) {
 		t.Error("nil RootExpr reported fetch conditions")
 	}
 }
+
+// TestFetchConditionsNilComparisonOperator pins that a nil comparison hands
+// the fetch layer its existence operator, which decides the "nil" value an
+// event or link element loads.
+func TestFetchConditionsNilComparisonOperator(t *testing.T) {
+	t.Parallel()
+
+	for query, want := range map[string]Operator{
+		`{ event.level = nil }`:  OpNotExists,
+		`{ event.level != nil }`: OpExists,
+	} {
+		expr, err := Parse(query)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", query, err)
+		}
+		conds := expr.FetchConditions()
+		if len(conds) != 1 || conds[0].Op != want {
+			t.Errorf("%s: FetchConditions() = %+v, want one condition with %s", query, conds, want)
+		}
+	}
+}
+
+// TestAttributeSameField pins which attributes name one field: an intrinsic
+// matches only the same intrinsic, whatever its spelling, and an attribute
+// matches the same name in the same scope and parent qualification.
+func TestAttributeSameField(t *testing.T) {
+	t.Parallel()
+
+	name := NewIntrinsic(IntrinsicName)
+	spelled := name
+	spelled.Spelling = IntrinsicName
+	cases := []struct {
+		a, b Attribute
+		want bool
+	}{
+		{name, spelled, true},
+		{name, NewIntrinsic(IntrinsicKind), false},
+		{name, NewAttribute("name"), false},
+		{NewAttribute("name"), name, false},
+		{NewAttribute("a"), NewAttribute("a"), true},
+		{NewAttribute("a"), NewAttribute("b"), false},
+		{NewScopedAttribute(AttributeScopeEvent, false, "a"), NewScopedAttribute(AttributeScopeLink, false, "a"), false},
+		{NewScopedAttribute(AttributeScopeSpan, true, "a"), NewScopedAttribute(AttributeScopeSpan, false, "a"), false},
+	}
+	for _, tc := range cases {
+		if got := tc.a.SameField(tc.b); got != tc.want {
+			t.Errorf("%s.SameField(%s) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
