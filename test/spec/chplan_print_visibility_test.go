@@ -118,6 +118,7 @@ var chplanExprPrototypes = []chplan.Expr{
 	(*chplan.LitBool)(nil),
 	(*chplan.LitFloat)(nil),
 	(*chplan.LitInt)(nil),
+	(*chplan.LitNull)(nil),
 	(*chplan.LitString)(nil),
 	(*chplan.MapAccess)(nil),
 	(*chplan.MapWithoutEmptyValues)(nil),

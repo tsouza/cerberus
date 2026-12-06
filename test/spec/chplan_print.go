@@ -906,6 +906,8 @@ func printExpr(e chplan.Expr) string {
 		return strconv.FormatFloat(v.V, 'g', -1, 64)
 	case *chplan.LitBool:
 		return strconv.FormatBool(v.V)
+	case *chplan.LitNull:
+		return "NULL"
 	case *chplan.Binary:
 		return fmt.Sprintf("(%s %s %s)", printExpr(v.Left), v.Op, printExpr(v.Right))
 	case *chplan.InList:

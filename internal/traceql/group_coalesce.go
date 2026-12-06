@@ -181,14 +181,16 @@ func groupSpans(prev chplan.Node, g traceql.GroupOperation, s schema.Traces) (ch
 	// The key reads only the materialized columns the grouped rows carry
 	// (materializedCarriedBy). A bare attribute key is also the group's
 	// value, so a numeric-kind column in it is read through the attribute
-	// map as well (readAttributeOutputFrom). A key that compares or computes
-	// keeps the numeric column its comparison reads.
+	// map as well (readAttributeOutputFrom), and it is NULL on a span
+	// without the attribute (nullWhenAbsent). A key that compares or
+	// computes keeps the numeric column its comparison reads.
 	key, err := lowerValueFieldExpr(g.Expression, materializedCarriedBy(prev.RowType(), s))
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, bare := fieldExprAttribute(g.Expression); bare {
+	if attr, bare := fieldExprAttribute(g.Expression); bare {
 		readAttributeOutputFrom(key, prev.RowType())
+		key = nullWhenAbsent(attr, key, s)
 	}
 	// A key that computes over a nested-set intrinsic (`by(nestedSetLeft >
 	// 1)`) reads the synthetic columns as a bare one does.
@@ -199,6 +201,59 @@ func groupSpans(prev chplan.Node, g traceql.GroupOperation, s schema.Traces) (ch
 	// `by(rootName = name)`) groups by each span's own trace's value, joined
 	// onto the spans.
 	return withTraceScopedValues(prev, s, key), key, nil
+}
+
+// nullWhenAbsent returns read, the value of the attribute a, made NULL on a
+// span that does not carry a. Reference Tempo's Attribute.execute answers nil
+// for such a span, and Static.MapKey keeps nil apart from the empty string,
+// so a by() key groups the spans without the attribute on their own, apart
+// from those whose value is "". The attribute map and its materialized
+// column both read "" there, so the presence comes from the map
+// (attributePresent). An intrinsic, or an event or link attribute, is
+// returned unchanged.
+func nullWhenAbsent(a traceql.Attribute, read chplan.Expr, s schema.Traces) chplan.Expr {
+	present, ok := attributePresent(a, s)
+	if !ok {
+		return read
+	}
+	return &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{present, read, &chplan.LitNull{}}}
+}
+
+// attributePresent returns the predicate that a span carries the attribute
+// a, the presence Attribute.execute resolves: the span map for a span
+// attribute, the resource map for a resource attribute, either for an
+// unscoped one (lowerAttribute reads it span first, then resource), and the
+// instrumentation-scope map for an instrumentation attribute, false when the
+// schema has none. ok is false for an intrinsic and for an event or link
+// attribute.
+func attributePresent(a traceql.Attribute, s schema.Traces) (present chplan.Expr, ok bool) {
+	if a.Intrinsic != traceql.IntrinsicNone {
+		return nil, false
+	}
+	contains := func(carrier string) chplan.Expr {
+		return &chplan.FuncCall{Fn: chplan.FnMapContainsKey, Args: []chplan.Expr{
+			&chplan.ColumnRef{Name: carrier},
+			&chplan.LitString{V: a.Name},
+		}}
+	}
+	switch a.Scope {
+	case traceql.AttributeScopeSpan:
+		return contains(s.AttributesColumn), true
+	case traceql.AttributeScopeResource:
+		return contains(s.ResourceAttributesColumn), true
+	case traceql.AttributeScopeNone:
+		return &chplan.Binary{
+			Op:    chplan.OpOr,
+			Left:  contains(s.AttributesColumn),
+			Right: contains(s.ResourceAttributesColumn),
+		}, true
+	case traceql.AttributeScopeInstrumentation:
+		if s.ScopeAttributesColumn == "" {
+			return &chplan.LitBool{V: false}, true
+		}
+		return contains(s.ScopeAttributesColumn), true
+	}
+	return nil, false
 }
 
 // groupAggregate builds the per-group Aggregate a by() stage lowers to: the
