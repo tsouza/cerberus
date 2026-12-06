@@ -62,6 +62,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -408,15 +409,48 @@ func queryNestedSet(ctx context.Context, t *testing.T, conn driver.Conn, sqlStr 
 		t.Fatalf("Structure query failed on real ClickHouse (error 49 = illegal recursive subquery is the chDB-blind seam):\n--- err ---\n%v\n--- sql ---\n%s", err, sqlStr)
 	}
 	defer func() { _ = rows.Close() }()
+	// The rows are the /api/search envelope's: TraceId, SpanId, Timestamp,
+	// then one text column per returned span field, aliased
+	// SpanAttributeAliasPrefix + AttributeLabel and valued
+	// AttributeValuePresent + the value.
+	columns := rows.Columns()
+	field := map[string]int{}
+	for i, c := range columns {
+		if label, ok := strings.CutPrefix(c, tql.SpanAttributeAliasPrefix); ok {
+			if _, _, name, ok := tql.ParseAttributeLabel(label); ok {
+				field[name] = i
+			}
+		}
+	}
 	var out []nestedSetRow
 	for rows.Next() {
 		var traceID, spanID string
 		var ts time.Time
-		var parent, left, right int64
-		if err := rows.Scan(&traceID, &spanID, &ts, &parent, &left, &right); err != nil {
+		texts := make([]string, len(columns))
+		dest := []any{&traceID, &spanID, &ts}
+		for i := len(dest); i < len(columns); i++ {
+			dest = append(dest, &texts[i])
+		}
+		if err := rows.Scan(dest...); err != nil {
 			t.Fatalf("scan nested-set row: %v", err)
 		}
-		out = append(out, nestedSetRow{traceID: traceID, parent: parent, left: left, right: right})
+		position := func(name string) int64 {
+			i, ok := field[name]
+			if !ok {
+				t.Fatalf("nested-set row has no %s column: %v", name, columns)
+			}
+			v, err := strconv.ParseInt(strings.TrimPrefix(texts[i], tql.AttributeValuePresent), 10, 64)
+			if err != nil {
+				t.Fatalf("nested-set %s = %q: %v", name, texts[i], err)
+			}
+			return v
+		}
+		out = append(out, nestedSetRow{
+			traceID: traceID,
+			parent:  position("nestedSetParent"),
+			left:    position("nestedSetLeft"),
+			right:   position("nestedSetRight"),
+		})
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("drain Structure rows: %v", err)
