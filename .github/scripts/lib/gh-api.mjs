@@ -36,6 +36,13 @@
 //                           other HTTP status, aborts, malformed requests and
 //                           writes are not retried. `waitImpl` is injectable so
 //                           retry tests do not sleep.
+//   issueNumber(value, what)
+//                           `value` as a positive integer, for an issue or pull
+//                           request number placed in a REST path. Accepts a
+//                           number or a string of decimal digits; anything
+//                           else throws `<what>: ... is not an issue or pull
+//                           request number`, so a value read from a file can
+//                           never add path segments or a query to the URL.
 //   withPage(url, page, perPage)
 //                           `url` with `per_page` and `page` appended.
 //   ghPaginate({ url, token, headers, what, pick, perPage, maxPages, fetchImpl })
@@ -119,6 +126,16 @@ export async function ghJSON(
     if (res.status === HTTP_NO_CONTENT) return null;
     return res.json();
   }
+}
+
+const decimalIssueNumber = /^[1-9][0-9]*$/;
+
+export function issueNumber(value, what = 'issue number') {
+  const digits = typeof value === 'number' ? String(value) : value;
+  if (typeof digits !== 'string' || !decimalIssueNumber.test(digits) || !Number.isSafeInteger(Number(digits))) {
+    throw new Error(`${what}: ${JSON.stringify(value)} is not an issue or pull request number`);
+  }
+  return Number(digits);
 }
 
 export function withPage(url, page, perPage = GITHUB_PER_PAGE) {

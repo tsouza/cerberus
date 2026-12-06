@@ -48,7 +48,10 @@ behind every "skip these images" filter: `k3d-image-import.mjs`'s
 is REQUIRED — `NOT_FOUND_NULL` for a lookup that may legitimately miss,
 `NOT_FOUND_THROW` for a resource that must exist — so every caller states
 what a 404 means to it instead of inheriting one of eleven pasted copies that
-disagreed), and `ghPaginate({ url, token, pick, maxPages })` (every item across
+disagreed), `issueNumber(value, what)` (an issue or pull request number for a REST path,
+as a positive integer, refusing anything else so a value read from a file
+cannot add path segments or a query), and `ghPaginate({ url, token, pick,
+maxPages })` (every item across
 every `per_page=100` page, stopping on the first short one; with `maxPages`, a
 walk that never shortens throws instead of returning a silent prefix).
 A GET/HEAD that fails in transport, or is answered 502, 503 or 504, is retried
@@ -359,7 +362,9 @@ require, since every linked test binary emits a row for every block it
 links. `just/test.just`'s `_coverage-fold` recipe (a single-file, in-place
 fold) and `coverage-merge.mjs`'s two folds (the ratchet-shard fold and the
 cover.out+cover-chdb.out merge) all call `writeFoldedProfile()` here instead
-of each hand-copying the same three-line awk pipeline.
+of each hand-copying the same three-line awk pipeline. `writeFoldedProfile()`
+reads each input a chunk at a time (`readProfileLines()`), so a raw profile
+longer than the longest string V8 holds still folds.
 
 `lib/regen-diff.mjs` (issue #3095, epic #3091) is `printDiffStat(paths,
 label)` — the "review this diff before committing" banner every
@@ -2465,8 +2470,8 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
 - **`mutation-cache.mjs`** — `mutation.yml`, the `mutate` legs and the
   `mutation` aggregator. Drives the content-keyed verdict cache of one leg
   (`lib/mutation-cache.mjs` holds the key, entry and provenance rules), by
-  mode: `key` (write the leg's `key`), `check` (validate a restored entry,
-  set `hit`), `store` (record provenance, keep a timing-stable verdict, set
+  mode: `key` (write the leg's `key`), `check` (validate a restored entry
+  and verify its producing run, set `hit`), `store` (record provenance, keep a timing-stable verdict, set
   `cacheable`), `mutant-pick` / `mutant-verify` / `mutant-seal` (the
   per-mutant cache: pick a verified entry of this pull request's scope,
   believe the restored directory only when it matches, record the producing

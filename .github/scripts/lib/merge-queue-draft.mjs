@@ -32,7 +32,7 @@
 //   resolveMergeQueueBatch({ number, repository, apiBase, token, fetchImpl })
 //     → { draft, batch: [{ number, title, body, author }] }
 
-import { ghJSON, NOT_FOUND_THROW } from './gh-api.mjs';
+import { ghJSON, issueNumber, NOT_FOUND_THROW } from './gh-api.mjs';
 
 export const MERGE_QUEUE_AUTHOR = 'mergify[bot]';
 export const MERGE_QUEUE_BRANCH_PREFIX = 'mergify/merge-queue/';
@@ -84,7 +84,8 @@ export function batchNumbers(body) {
 // the draft at or ahead of it.
 const CONTAINED = new Set(['ahead', 'identical']);
 
-export async function resolveMergeQueueBatch({ number: draftNumber, repository, apiBase, token, fetchImpl }) {
+export async function resolveMergeQueueBatch({ number, repository, apiBase, token, fetchImpl }) {
+  const draftNumber = issueNumber(number, 'merge-queue draft number');
   const draft = await ghJSON(`${apiBase}/repos/${repository}/pulls/${draftNumber}`, {
     token,
     what: `read merge-queue draft #${draftNumber}`,
