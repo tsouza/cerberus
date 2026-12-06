@@ -26,8 +26,7 @@ const (
 	// boolean: a boolValue.
 	GroupValueBool GroupValueKind = 'b'
 	// GroupValueInt is an integer (the nested-set intrinsics, integer
-	// arithmetic): an intValue. Integer division computes a float, which
-	// renders as a doubleValue (#4576).
+	// arithmetic): an intValue.
 	GroupValueInt GroupValueKind = 'i'
 	// GroupValueFloat is a float: a doubleValue.
 	GroupValueFloat GroupValueKind = 'f'

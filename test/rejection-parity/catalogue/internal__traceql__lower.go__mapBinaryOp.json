@@ -12,6 +12,7 @@
         ],
         "callers": [
           "lowerBinaryOperation",
+          "lowerIntegerOperand",
           "lowerMetricsFilter",
           "lowerScalarFilter"
         ],
