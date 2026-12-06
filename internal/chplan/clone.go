@@ -435,6 +435,8 @@ func cloneExpr(e Expr) Expr {
 	case *LitBool:
 		c := *v
 		return &c
+	case *LitNull:
+		return &LitNull{}
 	case *BareIdent:
 		c := *v
 		return &c
