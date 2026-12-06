@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"net/http/httptest"
 	"net/url"
 	"slices"
@@ -185,7 +186,8 @@ func nonZeroSamples(series map[string][]tempo.MetricsSample) map[string][]tempo.
 // metrics over http.status_code: every span that carries a number counts,
 // and a span without one is skipped (FloatizeAttribute answers TypeNil).
 // An ungrouped series is named after its aggregation, as reference's
-// UngroupedAggregator names it.
+// UngroupedAggregator names it. quantile_over_time reads the same numbers
+// through its power-of-two buckets and is labelled by its quantile.
 func TestAggregateInputCarrier_MetricsOverTime_ChDB(t *testing.T) {
 	at := func(v float64) []tempo.MetricsSample {
 		return []tempo.MetricsSample{{TimestampMs: carrierStepMs, Value: v}}
@@ -200,6 +202,11 @@ func TestAggregateInputCarrier_MetricsOverTime_ChDB(t *testing.T) {
 			"{span.rpc.method=Root}": at(200), "{span.rpc.method=ChildA}": at(503), "{span.rpc.method=ChildB}": at(404),
 		}},
 		{`{ } | max_over_time(.http.status_code)`, map[string][]tempo.MetricsSample{"{__name__=max_over_time}": at(503)}},
+		// The status codes bucket as 256:1 and 512:2. Reference's
+		// Log2Quantile reads p=.5 as ceil(.5*3) = 2 samples: the 256
+		// bucket holds 1, so the quantile lands halfway (1 of the 512
+		// bucket's 2) between log2(256) and log2(512), 2^8.5.
+		{`{ } | quantile_over_time(span.http.status_code, .5)`, map[string][]tempo.MetricsSample{"{p=0.5}": at(math.Pow(2, 8.5))}},
 	}
 	for name, deploy := range carrierDeployments {
 		t.Run(name, func(t *testing.T) {

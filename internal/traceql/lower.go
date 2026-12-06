@@ -3338,15 +3338,22 @@ func attributeReadArms(e chplan.Expr) (arms []*chplan.FieldAccess, rebuild func(
 // to a materialized column of a native ClickHouse numeric type
 // (schema.MaterializedColumnKindNumeric, cerberus issue #2869).
 //
-// Any arm rather than all: such a column is Nullable and DEFAULT
-// to<Type>OrNull(<map>[<key>]), so it already carries both the numeric type
-// and the "NULL for absent or non-numeric" semantics the two callers would
-// otherwise be synthesising. A read that can resolve to one is therefore
-// left alone by both — no bool stringification, no existence probe — and
-// treating the mixed unscoped case as numeric keeps that decision identical
-// however the arms are provisioned. The numeric conversion asks per arm
-// instead (numericAttributeValue), because it rewrites each arm's value
-// rather than deciding about the read as a whole.
+// Such a column is Nullable and DEFAULT to<Type>OrNull(<map>[<key>]), so it
+// already carries both the numeric type and the "NULL for absent or
+// non-numeric" semantics its callers would otherwise be synthesising:
+// coerceBoolFieldAccess leaves the bool operand unstringified and
+// attributeExistsPredicate builds no existence probe. That holds for a read
+// whose every arm is such a column, as the scoped `span.http.status_code`
+// is.
+//
+// It does not hold for a mixed unscoped read, whose span arm is a numeric
+// column and whose resource arm is the String map (`.http.status_code`).
+// The test answers true for it, and the read reaches ClickHouse as
+// if(cond, Nullable(Int32), String), which has no common type: ClickHouse
+// rejects it with code 386. A string, regex or bool comparison over that
+// read fails that way (#4587). numericAttributeValue does not call this
+// test: it converts each arm by its own carrier, so the two sides meet as
+// numbers.
 func readsNumericColumn(arms []*chplan.FieldAccess) bool {
 	for _, arm := range arms {
 		if arm.MaterializedColumnNumeric {
