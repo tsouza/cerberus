@@ -1,0 +1,20 @@
+{
+  "entries": [
+    {
+      "head": "traceql",
+      "site": "internal/traceql/lower.go:lowerNestedArrayFold#18ac2ac9",
+      "message": "traceql: %s comparison on %s is unsupported — the configured schema has no %s column",
+      "class": "internal",
+      "rationale": "the default OTel-CH traces schema configures the Events and Links columns this branch checks; reachable only under a schema override that drops one",
+      "evidence": {
+        "guard": [
+          "if !ok"
+        ],
+        "callers": [
+          "lowerInOperation",
+          "lowerRegexMatchArray"
+        ]
+      }
+    }
+  ]
+}

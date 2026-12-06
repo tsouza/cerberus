@@ -12,6 +12,7 @@
           "if !ok"
         ],
         "callers": [
+          "elementComparison",
           "lowerFieldExprAt",
           "lowerIntegerOperand",
           "lowerScalarExpr"
@@ -23,15 +24,20 @@
       "site": "internal/traceql/lower.go:lowerStatic#25110d71",
       "message": "traceql: static literal type %s is unsupported",
       "class": "internal",
-      "rationale": "every static type the pinned grammar produces in lowerable positions (int / float / string / bool / duration / status / kind) is handled; array statics do not parse",
+      "rationale": "every static type the pinned grammar produces in lowerable positions (int / float / string / bool / duration / status / kind) is handled; array statics do not parse, and elementComparison lowers the array operand of a folded comparison through lowerStaticArray instead",
       "evidence": {
         "guard": [
           "past exhaustive switch st.Type over [case traceql.TypeString; case traceql.TypeInt; case traceql.TypeFloat; case traceql.TypeBoolean; case traceql.TypeDuration; case traceql.TypeStatus; case traceql.TypeKind]"
         ],
         "callers": [
+          "elementComparison",
           "lowerFieldExprAt",
           "lowerIntegerOperand",
           "lowerScalarExpr"
+        ],
+        "cited": [
+          "elementComparison",
+          "lowerStaticArray"
         ]
       }
     },
@@ -47,6 +53,7 @@
           "if !ok"
         ],
         "callers": [
+          "elementComparison",
           "lowerFieldExprAt",
           "lowerIntegerOperand",
           "lowerScalarExpr"

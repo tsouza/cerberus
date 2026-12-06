@@ -2189,6 +2189,9 @@ func lowerInOperation(b *traceql.BinaryOperation, s schema.Traces) (chplan.Expr,
 	if pred, absent := absentAttributePredicate(attr, s); absent {
 		return pred, nil
 	}
+	if _, nested := nestedScopeOf(attr); nested {
+		return lowerNestedArrayFold(b.Op, attr, elems, s)
+	}
 
 	if isTraceScopedIntrinsic(attr.Intrinsic) {
 		in := chplan.Expr(&chplan.InList{Left: &chplan.ColumnRef{Name: traceScopedValueAlias}, List: elems})
@@ -2292,6 +2295,9 @@ func lowerRegexMatchArray(b *traceql.BinaryOperation, s schema.Traces) (chplan.E
 	}
 	if pred, absent := absentAttributePredicate(attr, s); absent {
 		return pred, nil
+	}
+	if _, nested := nestedScopeOf(attr); nested {
+		return lowerNestedArrayFold(b.Op, attr, elems, s)
 	}
 	// A trace-scoped intrinsic (rootName / rootServiceName) has no per-span
 	// column, so the folded tree compares its per-trace value — exactly as
@@ -3966,6 +3972,43 @@ func nestedAttrTarget(a traceql.Attribute, s schema.Traces) (col, key string, ok
 		return s.EventsColumn, a.Name, true
 	}
 	return "", "", false
+}
+
+// lowerNestedArrayFold lowers an array operator the parser folds an `||` of
+// `=` or `=~`, or an `&&` of `!=` or `!~`, into (OpIn, OpRegexMatchAny,
+// OpNotIn, OpRegexMatchNone) when its attribute is an event or link field:
+// the per-element comparisons the unfolded spelling lowers to, one
+// chplan.NestedArrayExists per element of elems, joined as the fold joined
+// them.
+func lowerNestedArrayFold(op traceql.Operator, attr traceql.Attribute, elems []chplan.Expr, s schema.Traces) (chplan.Expr, error) {
+	col, sub, ok := nestedIntrinsicTarget(attr, s)
+	key := ""
+	if !ok {
+		sub = nestedAttributes
+		col, key, ok = nestedAttrTarget(attr, s)
+	}
+	if !ok {
+		return nil, fmt.Errorf("traceql: %s comparison on %s is unsupported — the configured schema has no %s column", op, attr, attr.Scope)
+	}
+	elemOp, combine := chplan.OpEq, chplan.OpOr
+	switch op {
+	case traceql.OpNotIn:
+		elemOp, combine = chplan.OpNe, chplan.OpAnd
+	case traceql.OpRegexMatchAny:
+		elemOp = chplan.OpMatch
+	case traceql.OpRegexMatchNone:
+		elemOp, combine = chplan.OpNotMatch, chplan.OpAnd
+	}
+	var tree chplan.Expr
+	for _, elem := range elems {
+		cmp := &chplan.NestedArrayExists{Column: col, SubField: sub, Key: key, Op: elemOp, Value: elem}
+		if tree == nil {
+			tree = cmp
+			continue
+		}
+		tree = &chplan.Binary{Op: combine, Left: tree, Right: cmp}
+	}
+	return tree, nil
 }
 
 // flipComparisonOp swaps the direction of an asymmetric comparison so

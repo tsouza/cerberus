@@ -238,6 +238,11 @@ func aggregateValueKind(a traceql.Aggregate) GroupValueKind {
 type spanAttribute struct {
 	attr  traceql.Attribute
 	conds []traceql.FetchCondition
+	// sameElement, for an event or link field, holds the first-pass
+	// conditions on its scope's fields that every element the first pass
+	// loads it from satisfies (sameElementConditions); nil when the first
+	// pass reads every element.
+	sameElement []traceql.FetchCondition
 }
 
 // spanAttributesOf returns the fields reference Tempo returns on the spans of
@@ -252,17 +257,25 @@ type spanAttribute struct {
 // An unscoped attribute is two fields, the span's and the resource's: the
 // storage layer reads both for its condition, so a span returns each that
 // satisfies it.
+//
+// An event or link field holds one value per element, and its value on a
+// span is the one the last element that loads it holds (nestedFieldText).
 func spanAttributesOf(expr *traceql.RootExpr) []spanAttribute {
 	var out []spanAttribute
+	conds := expr.FetchConditions()
+	sameElement := sameElementConditions(expr, conds)
 	add := func(c traceql.FetchCondition) {
 		i := slices.IndexFunc(out, func(a spanAttribute) bool { return a.attr.SameField(c.Attribute) })
 		if i < 0 {
 			out = append(out, spanAttribute{attr: c.Attribute})
+			if scope, ok := nestedScopeOf(c.Attribute); ok {
+				out[len(out)-1].sameElement = sameElement[scope]
+			}
 			i = len(out) - 1
 		}
 		out[i].conds = append(out[i].conds, c)
 	}
-	for _, c := range expr.FetchConditions() {
+	for _, c := range conds {
 		if !returnedOnSpans(c.Attribute) {
 			continue
 		}
@@ -281,12 +294,12 @@ func spanAttributesOf(expr *traceql.RootExpr) []spanAttribute {
 
 // returnedOnSpans reports whether a is a field whose loaded value reference
 // Tempo returns on a search span that a span row holds: an attribute of the
-// span, its resource or its instrumentation scope, the span name (returned
-// as tempopb.Span.Name), and the intrinsics kind, status, statusMessage,
-// span:parentID, the nested-set positions and the instrumentation scope's
-// name and version. span:parentID reads no column while #4601 stands, so
-// spanAttributeValue leaves it out. Event and link fields (#4602) are not
-// read onto span rows.
+// span, its resource, its instrumentation scope, its events or its links,
+// the span name (returned as tempopb.Span.Name), and the intrinsics kind,
+// status, statusMessage, span:parentID, the nested-set positions, the
+// instrumentation scope's name and version, event:name, link:traceID and
+// link:spanID. span:parentID reads no column while #4601 stands, so
+// spanAttributeValue leaves it out.
 func returnedOnSpans(a traceql.Attribute) bool {
 	if a.Parent {
 		return false
@@ -294,14 +307,15 @@ func returnedOnSpans(a traceql.Attribute) bool {
 	switch a.Intrinsic {
 	case traceql.IntrinsicNone:
 		switch a.Scope {
-		case traceql.AttributeScopeNone, traceql.AttributeScopeSpan,
-			traceql.AttributeScopeResource, traceql.AttributeScopeInstrumentation:
+		case traceql.AttributeScopeNone, traceql.AttributeScopeSpan, traceql.AttributeScopeResource,
+			traceql.AttributeScopeInstrumentation, traceql.AttributeScopeEvent, traceql.AttributeScopeLink:
 			return true
 		}
 		return false
 	case traceql.IntrinsicName, traceql.IntrinsicKind, traceql.IntrinsicStatus, traceql.IntrinsicStatusMessage,
 		traceql.IntrinsicParentID, traceql.IntrinsicNestedSetLeft, traceql.IntrinsicNestedSetRight, traceql.IntrinsicNestedSetParent,
-		traceql.IntrinsicInstrumentationName, traceql.IntrinsicInstrumentationVersion:
+		traceql.IntrinsicInstrumentationName, traceql.IntrinsicInstrumentationVersion,
+		traceql.IntrinsicEventName, traceql.IntrinsicLinkTraceID, traceql.IntrinsicLinkSpanID:
 		return true
 	}
 	return false
@@ -317,12 +331,16 @@ func returnedOnSpans(a traceql.Attribute) bool {
 // A span attribute's text is the field's value when the span carries it and
 // the value satisfies one of the field's fetch conditions, or one of them
 // reads it with no predicate; otherwise it is "", which the envelope leaves
-// out. The rows carry the spanset aggregates' per-trace lookups the spanset
-// attributes read, and the nested-set numbering
-// (chplan.NestedSetAnnotate) when a nested-set position is returned and the
-// rows do not already carry it.
+// out. An event or link field's text is nestedFieldText's. The rows carry
+// the spanset aggregates' per-trace lookups the spanset attributes read, the
+// nested-set numbering (chplan.NestedSetAnnotate) when a nested-set position
+// is returned and the rows do not already carry it, and the Events and Links
+// sub-columns an event or link field reads (carrySpanColumns).
 func decorateSpans(spans chplan.Node, spansetAttrs []spansetAttr, attrs []spanAttribute, s schema.Traces) (chplan.Node, error) {
 	input := spans
+	if cols := uncarriedNestedColumns(attrs, input.RowType(), s); len(cols) > 0 {
+		input = carrySpanColumns(input, cols, s)
+	}
 	row := input.RowType()
 	projections := []chplan.Projection{
 		{Expr: &chplan.ColumnRef{Name: s.TraceIDColumn}},
@@ -363,8 +381,20 @@ func decorateSpans(spans chplan.Node, spansetAttrs []spansetAttr, attrs []spanAt
 // spanAttributeText is the alias and text decorateSpans projects for the
 // ordinal-th span attribute a over rows of type row. ok is false for an
 // attribute no span row carries a value of: an instrumentation-scope
-// attribute where the schema has no scope-attributes map.
+// attribute where the schema has no scope-attributes map, and an event or
+// link field where the schema has no column for its scope.
 func spanAttributeText(ordinal int, a spanAttribute, row chplan.Schema, s schema.Traces) (alias string, text chplan.Expr, ok bool, err error) {
+	if _, nested := nestedScopeOf(a.attr); nested {
+		text, ok, err := nestedFieldText(a, s)
+		if err != nil || !ok || !carriesColumnsOf(row, text) {
+			return "", nil, false, err
+		}
+		name := a.attr.Name
+		if a.attr.Intrinsic != traceql.IntrinsicNone {
+			name = a.attr.Intrinsic.String()
+		}
+		return SpanAttributeAliasPrefix + AttributeLabel(ordinal, GroupValueString, name), text, true, nil
+	}
 	carried := materializedCarriedBy(row, s)
 	value, kind, err := spanAttributeValue(a, row, carried)
 	if err != nil || value == nil {
