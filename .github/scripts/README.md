@@ -3582,7 +3582,8 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
   the host (`npx playwright install-deps --dry-run chromium` with an `apt-get`
   shim first on `PATH` that records its arguments), drops what dpkg has
   installed, and writes `apt_cache_key` — the OS release plus a hash of the
-  missing set, empty when nothing is missing — for the staged-`.deb` cache.
+  missing set and apt's `APT::Architecture-Variants`, empty when nothing is
+  missing — for the staged-`.deb` cache.
   `install` downloads chromium on a browser-cache miss (`npx playwright install
   chromium`, 1200 s deadline, 2 attempts), then installs the missing packages:
   nothing to do when none are missing; else the staged `.deb`s by path with
@@ -3594,7 +3595,8 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
   apt processes, locks and half-configured packages cleared between them.
   After an install it copies the `.deb` of every package the install added or
   changed, at its installed version, from apt's archive cache into the staging
-  directory. `setup-playwright-chromium.test.mjs` drives every route against a
+  directory, matching a file named for an architecture variant (`amd64v3`) to
+  the architecture dpkg records (`amd64`). `setup-playwright-chromium.test.mjs` drives every route against a
   fake apt and dpkg with a source down (`ci.yml`).
   - Usage: `node .github/scripts/setup-playwright-chromium.mjs plan|install`.
   - Env: `PLAYWRIGHT_DIR` (default cwd), `APT_STAGING_DIR` (default

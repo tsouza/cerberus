@@ -166,7 +166,10 @@ export function missingPackages(required, status) {
 }
 
 // debFileName — the name apt gives a downloaded archive: `<name>_<version>_<arch>.deb`
-// with the version's epoch colon escaped as `%3a`.
+// with the version's epoch colon escaped as `%3a`. The `<arch>` apt writes can
+// be an architecture variant of the one dpkg records (`amd64v3` for `amd64`
+// on a runner image that enables the variant), so a lookup goes through
+// debMatches rather than this name.
 export function debFileName(name, version, arch) {
   return `${name}_${version.replaceAll(':', '%3a')}_${arch}.deb`;
 }
@@ -179,12 +182,22 @@ export function parseDebFileName(file) {
   return { name: m[1], version: m[2].replaceAll('%3a', ':'), arch: m[3], file };
 }
 
-export function listStaged(stagingDir) {
-  if (!existsSync(stagingDir)) return [];
-  return readdirSync(stagingDir)
+export function listDebs(dir) {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
     .map(parseDebFileName)
     .filter((d) => d !== null)
-    .map((d) => ({ ...d, path: join(stagingDir, d.file) }));
+    .map((d) => ({ ...d, path: join(dir, d.file) }));
+}
+
+// archMatches — whether a .deb named for fileArch is the build of a package
+// dpkg records as dpkgArch: the same architecture, or a variant of it.
+export function archMatches(dpkgArch, fileArch) {
+  return fileArch === dpkgArch || fileArch.startsWith(dpkgArch);
+}
+
+function debMatches(deb, name, version, arch) {
+  return deb.name === name && deb.version === version && archMatches(arch, deb.arch);
 }
 
 function versionGreater(runner, a, b) {
@@ -208,7 +221,7 @@ export function offlineInstallSet({ runner, staged, status, missing }) {
       continue;
     }
     const [deb] = debs;
-    const installed = (status.get(name) ?? []).filter((e) => e.installed && e.arch === deb.arch);
+    const installed = (status.get(name) ?? []).filter((e) => e.installed && archMatches(e.arch, deb.arch));
     if (installed.length === 0 || installed.every((e) => versionGreater(runner, deb.version, e.version))) {
       paths.push(deb.path);
     }
@@ -224,6 +237,8 @@ export function offlineInstallSet({ runner, staged, status, missing }) {
 // staged files stay readable to actions/cache's unprivileged save step.
 export function stageChangedPackages({ before, after, archivesDir, stagingDir }) {
   mkdirSync(stagingDir, { recursive: true });
+  const staged = listDebs(stagingDir);
+  const archived = listDebs(archivesDir);
   const copied = [];
   const unstaged = [];
   for (const [name, entries] of after) {
@@ -231,13 +246,13 @@ export function stageChangedPackages({ before, after, archivesDir, stagingDir })
       if (!entry.installed) continue;
       const prior = (before.get(name) ?? []).find((e) => e.installed && e.arch === entry.arch);
       if (prior && prior.version === entry.version) continue;
-      const file = debFileName(name, entry.version, entry.arch);
-      if (existsSync(join(stagingDir, file))) continue;
-      if (existsSync(join(archivesDir, file))) {
-        copyFileSync(join(archivesDir, file), join(stagingDir, file));
-        copied.push(file);
+      if (staged.some((d) => debMatches(d, name, entry.version, entry.arch))) continue;
+      const deb = archived.find((d) => debMatches(d, name, entry.version, entry.arch));
+      if (deb) {
+        copyFileSync(deb.path, join(stagingDir, deb.file));
+        copied.push(deb.file);
       } else {
-        unstaged.push(file);
+        unstaged.push(debFileName(name, entry.version, entry.arch));
       }
     }
   }
@@ -341,7 +356,7 @@ export function installOsDeps({ runner, sleep = sleepSeconds, playwrightDir, sta
     return { ok: true, route };
   };
 
-  const offline = offlineInstallSet({ runner, staged: listStaged(stagingDir), status: before, missing });
+  const offline = offlineInstallSet({ runner, staged: listDebs(stagingDir), status: before, missing });
   if (offline.ambiguous.length > 0) {
     warning(`Staged at more than one version, so not installed offline: ${offline.ambiguous.join(' ')}`);
   }
@@ -393,13 +408,31 @@ export function osReleaseId(text) {
   return `${field('ID')}-${field('VERSION_ID')}`;
 }
 
+// aptArchitectureVariants — apt's `APT::Architecture-Variants` setting, as
+// `apt-config dump` prints it ('' when unset). A runner image that enables a
+// variant (`amd64v3`) fetches builds for it, which a host without that
+// variant must never be offered.
+export function aptArchitectureVariants(runner) {
+  const res = runner('apt-config', ['dump'], { capture: true });
+  if (res.status !== 0) throw new Error(`apt-config dump exited ${res.status}`);
+  return res.stdout
+    .split('\n')
+    .filter((line) => line.startsWith('APT::Architecture-Variants'))
+    .join('\n');
+}
+
 // plan — the missing package set and the staging cache key derived from it:
-// the OS release plus a hash of the sorted missing names, or '' when nothing
-// is missing (there is then nothing to stage or restore).
+// the OS release plus a hash of the sorted missing names and apt's
+// architecture variants, or '' when nothing is missing (there is then nothing
+// to stage or restore).
 export function plan({ runner, playwrightDir, osRelease }) {
   const missing = missingPackages(playwrightPackages({ runner, playwrightDir }), dpkgStatus(runner));
   if (missing.length === 0) return { missing, key: '' };
-  const digest = createHash('sha256').update([...missing].sort().join('\n')).digest('hex').slice(0, cacheKeyHashChars);
+  const digest = createHash('sha256')
+    .update([...missing].sort().join('\n'))
+    .update(`\n${aptArchitectureVariants(runner)}`)
+    .digest('hex')
+    .slice(0, cacheKeyHashChars);
   return { missing, key: `${osReleaseId(osRelease)}-${digest}` };
 }
 

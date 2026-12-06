@@ -59,7 +59,18 @@ function compareVersions(a, b) {
 // fakeHost — the world the runner below answers from. `installed` maps a
 // package to its installed version; `archive` maps it to the version a source
 // offers and its dependencies; `down` names the sources refusing connections.
-function fakeHost({ installed = { libnss3: '3.0' }, archive = baseArchive(), down = [], staged = [], stagingDir, archivesDir } = {}) {
+// `fileArch` is the architecture apt writes into a fetched .deb's file name,
+// which an architecture-variant image (`amd64v3`) makes differ from dpkg's.
+function fakeHost({
+  installed = { libnss3: '3.0' },
+  archive = baseArchive(),
+  down = [],
+  staged = [],
+  stagingDir,
+  archivesDir,
+  fileArch = arch,
+  aptConfig = '',
+} = {}) {
   const root = mkdtempSync(join(tmpdir(), 'pw-chromium-test-'));
   const host = {
     root,
@@ -68,6 +79,8 @@ function fakeHost({ installed = { libnss3: '3.0' }, archive = baseArchive(), dow
     down: new Set(down),
     stagingDir: stagingDir ?? join(root, 'staging'),
     archivesDir: archivesDir ?? join(root, 'archives'),
+    fileArch,
+    aptConfig,
     calls: [],
     sleeps: [],
     fetched: [],
@@ -76,7 +89,7 @@ function fakeHost({ installed = { libnss3: '3.0' }, archive = baseArchive(), dow
   mkdirSync(host.archivesDir, { recursive: true });
   for (const name of staged) {
     const pkg = host.archive[name];
-    writeFileSync(join(host.stagingDir, debFileName(name, pkg.version, arch)), `${name}\n`);
+    writeFileSync(join(host.stagingDir, debFileName(name, pkg.version, fileArch)), `${name}\n`);
   }
   host.runner = (cmd, args, opts = {}) => {
     host.calls.push([cmd, ...args].join(' '));
@@ -143,7 +156,7 @@ function aptInstall(host, args) {
     host.installed.set(name, version);
     if (fetch) {
       host.fetched.push(name);
-      writeFileSync(join(host.archivesDir, debFileName(name, version, arch)), `${name}\n`);
+      writeFileSync(join(host.archivesDir, debFileName(name, version, host.fileArch)), `${name}\n`);
     }
   }
   return { status: 0, stdout: '' };
@@ -172,6 +185,9 @@ function run(host, cmd, args, opts) {
   if (cmd === 'dpkg-query') {
     const lines = [...host.installed].map(([name, version]) => `${name}\t${arch}\t${version}\tii \n`);
     return { status: 0, stdout: lines.join('') };
+  }
+  if (cmd === 'apt-config' && args[0] === 'dump') {
+    return { status: 0, stdout: `APT "";\nAPT::Architecture "amd64";\n${host.aptConfig}` };
   }
   if (cmd === 'dpkg' && args[0] === '--compare-versions') {
     return { status: compareVersions(args[1], args[3]) > 0 ? 0 : 1, stdout: '' };
@@ -259,6 +275,20 @@ test('staged .debs that cannot install offline fall back to the apt sources', (t
   assert.ok(existsSync(join(host.stagingDir, 'xfonts-utils_7.7_amd64.deb')), 'the fetched package is staged for next time');
 });
 
+test('an architecture-variant .deb (amd64v3 for dpkg amd64) is staged after a network install and installed offline the next run', (t) => {
+  const first = fakeHost({ down: ['security'], fileArch: 'amd64v3' });
+  t.after(() => rmSync(first.root, { recursive: true, force: true }));
+  assert.deepEqual(install(first), { ok: true, route: 'network' });
+  assert.deepEqual(readdirSync(first.stagingDir).sort(), [
+    'fonts-unifont_16.0_amd64v3.deb',
+    'xfonts-scalable_1.0_amd64v3.deb',
+    'xfonts-utils_7.7_amd64v3.deb',
+  ]);
+  const second = fakeHost({ down: ['security', 'archive'], stagingDir: first.stagingDir, fileArch: 'amd64v3' });
+  t.after(() => rmSync(second.root, { recursive: true, force: true }));
+  assert.deepEqual(install(second), { ok: true, route: 'offline' });
+});
+
 test('a direct package missing from the staging directory skips the offline attempt', (t) => {
   const host = fakeHost({ down: ['security'], staged: ['xfonts-scalable', 'xfonts-utils'] });
   t.after(() => rmSync(host.root, { recursive: true, force: true }));
@@ -327,7 +357,7 @@ test('osReleaseId reads ID and VERSION_ID, quoted or not', () => {
   assert.equal(osReleaseId(''), 'unknown-unknown');
 });
 
-test('plan keys the staging cache on the OS release and the missing set, and is empty when nothing is missing', (t) => {
+test('plan keys the staging cache on the OS release, the missing set and apt\'s architecture variants, and is empty when nothing is missing', (t) => {
   const osRelease = 'ID=ubuntu\nVERSION_ID="26.04"\n';
   const host = fakeHost();
   t.after(() => rmSync(host.root, { recursive: true, force: true }));
@@ -336,6 +366,9 @@ test('plan keys the staging cache on the OS release and the missing set, and is 
   assert.match(first.key, /^ubuntu-26\.04-[0-9a-f]{16}$/);
   assert.equal(plan({ runner: host.runner, playwrightDir: host.root, osRelease }).key, first.key);
   assert.notEqual(plan({ runner: host.runner, playwrightDir: host.root, osRelease: 'ID=ubuntu\nVERSION_ID=24.04\n' }).key, first.key);
+  host.aptConfig = 'APT::Architecture-Variants "amd64v3";\n';
+  assert.notEqual(plan({ runner: host.runner, playwrightDir: host.root, osRelease }).key, first.key);
+  host.aptConfig = '';
   host.installed.set('fonts-unifont', '16.0');
   assert.notEqual(plan({ runner: host.runner, playwrightDir: host.root, osRelease }).key, first.key);
   host.installed.set('xfonts-scalable', '1.0');

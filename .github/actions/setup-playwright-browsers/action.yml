@@ -70,7 +70,8 @@ runs:
     # Which of chromium's OS packages this runner image lacks, from
     # Playwright's own package list for the host and dpkg's installed set
     # (setup-playwright-chromium.mjs `plan`). Its `apt_cache_key` is the OS
-    # release plus a hash of that missing set, empty when nothing is missing.
+    # release plus a hash of that missing set and apt's architecture variants,
+    # empty when nothing is missing.
     - name: Plan chromium OS packages
       id: deps
       shell: bash
@@ -87,7 +88,9 @@ runs:
     # Playwright version): a runner image that lacks the same packages
     # restores the same .debs, and an image that lacks a different set misses
     # once, installs from the network, and saves its own. The OS release
-    # keeps one Ubuntu release's .debs from ever being offered to another.
+    # keeps one Ubuntu release's .debs from ever being offered to another, and
+    # the architecture variants (`amd64v3` on the 26.04 image) keep a
+    # variant build from a host that cannot run it.
     # Installing a staged .deb by path does not consult the Packages index,
     # so what keeps a wrong .deb out is apt's own dependency check against
     # the installed system, plus the script never handing apt a .deb at or
