@@ -287,9 +287,20 @@ func isTimeLiteralCall(e Expr) bool {
 type ScanResourceBoundViolation struct {
 	// Table is the spans table whose Scan was unbounded.
 	Table string
+	// UndeclaredRoles is set when the Scan does not declare a unique TraceId
+	// or Timestamp role, so no conjunct on that column could bound it.
+	UndeclaredRoles bool
 }
 
 func (e *ScanResourceBoundViolation) Error() string {
+	if e.UndeclaredRoles {
+		return fmt.Sprintf(
+			"chplan: spans Scan of %q reaches emit with no resource bound — the Scan does not "+
+				"declare a unique TraceId and Timestamp role (chplan.RoleTraceID, chplan.RoleTimestamp), "+
+				"so no window or TraceId-set conjunct can bound it; the lowering must declare them on the Scan",
+			e.Table,
+		)
+	}
 	return fmt.Sprintf(
 		"chplan: spans Scan of %q reaches emit with no resource bound — "+
 			"every otel_traces scan must be partition-pruned (a request-window Timestamp "+
@@ -305,8 +316,10 @@ func (e *ScanResourceBoundViolation) Error() string {
 // finding every *Scan whose Table equals spansTable and verifying the predicate
 // at its nearest enclosing *Filter classifies as a recognized partition bound,
 // read against the TraceId and Timestamp columns the Scan's own roles name
-// (scanBoundCols). A spans Scan with no enclosing filter predicate — or a
-// predicate that proves no bound — yields a ScanResourceBoundViolation.
+// (scanBoundCols). The conjuncts accumulate down a chain of Filters and stop
+// at a Project or an Aggregate, whose output a Filter above it reads. A spans
+// Scan with no enclosing filter predicate — or a predicate that proves no
+// bound — yields a ScanResourceBoundViolation.
 //
 // Each relation that reads the spans table on its own is checked with a
 // fresh context — the outer spine's window, top-N and emitter window do not
@@ -374,17 +387,27 @@ func RequireSpansScansBounded(spansTable string, root Node) error {
 			// Aggregate's input and re-accumulates below (e.g. boundNewestTraces'
 			// `| count() > N` leaf is bounded by its own stampSearchWindow,
 			// not the outer top-N Limit).
+			//
+			// A Filter above the Aggregate reads its output, not the scan's
+			// rows, so its predicate bounds nothing beneath: the accumulated
+			// conjuncts are dropped too.
 			for _, c := range n.Children() {
-				descend(c, pred, false, emitWindowed)
+				descend(c, nil, false, emitWindowed)
 			}
+		case *Project:
+			// A Filter above a Project reads the Project's output names, which
+			// need not name the scan's columns (`SpanName AS TraceId`), so its
+			// predicate is no witness for the scan beneath.
+			descend(v.Input, nil, underLimit, emitWindowed)
 		case *Scan:
 			if v.Table != spansTable {
 				return
 			}
-			if SpansScanResourceBound(pred, scanBoundCols(v)) != boundNone || underLimit || emitWindowed {
+			cols := scanBoundCols(v)
+			if SpansScanResourceBound(pred, cols) != boundNone || underLimit || emitWindowed {
 				return
 			}
-			firstErr = &ScanResourceBoundViolation{Table: spansTable}
+			firstErr = &ScanResourceBoundViolation{Table: spansTable, UndeclaredRoles: cols.TraceID == "" || cols.Timestamp == ""}
 		default:
 			// Propagate the accumulated filter predicate + limit context down
 			// through non-Filter nodes so a Scan beneath an intervening

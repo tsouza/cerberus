@@ -450,6 +450,48 @@ func TestRequireSpansScansBounded_ReadsTheColumnsOffTheScanRoles(t *testing.T) {
 		{"TraceId singleton over a scan without roles", &Filter{Input: roleless, Predicate: eq(traceIDCol, "abc")}, false},
 		{"window over a scan without roles", &Filter{Input: roleless, Predicate: windowPred()}, false},
 		{"singleton over a renamed TraceId column", &Filter{Input: renamed, Predicate: eq("trace", "abc")}, true},
+		{
+			"window over a renamed Timestamp column",
+			&Filter{
+				Input:     &Scan{Table: spansTable, Roles: []Column{{Name: "ts", Role: RoleTimestamp}}},
+				Predicate: &Binary{Op: OpGe, Left: &ColumnRef{Name: "ts"}, Right: &FuncCall{Fn: FnFromUnixNanos, Args: []Expr{&LitInt{V: 1}}}},
+			},
+			true,
+		},
+		{
+			"TraceId singleton over a scan with two TraceId roles",
+			&Filter{
+				Input: &Scan{Table: spansTable, Roles: []Column{
+					{Name: traceIDCol, Role: RoleTraceID}, {Name: "OtherId", Role: RoleTraceID},
+				}},
+				Predicate: eq(traceIDCol, "abc"),
+			},
+			false,
+		},
+		{"qualified TraceId singleton", &Filter{Input: spansScan(), Predicate: &Binary{
+			Op: OpEq, Left: &ColumnRef{Name: traceIDCol, Qualifier: "t"}, Right: &LitString{V: "abc"},
+		}}, false},
+		{
+			"TraceId singleton over a Project renaming another column to TraceId",
+			&Filter{Predicate: eq(traceIDCol, "abc"), Input: &Project{
+				Input:       spansScan(),
+				Projections: []Projection{{Expr: &ColumnRef{Name: "SpanName"}, Alias: traceIDCol}},
+			}},
+			false,
+		},
+		{
+			"window over an Aggregate's output",
+			&Filter{Predicate: windowPred(), Input: &Aggregate{
+				Input:    spansScan(),
+				AggFuncs: []AggFunc{{Fn: FnMax, Args: []Expr{&ColumnRef{Name: timestampCol}}, Alias: timestampCol}},
+			}},
+			false,
+		},
+		{
+			"window beneath a Project",
+			&Project{Input: &Filter{Input: spansScan(), Predicate: windowPred()}, Projections: []Projection{{Expr: &ColumnRef{Name: "SpanName"}}}},
+			true,
+		},
 		{"TraceId singleton over a renamed TraceId column", &Filter{Input: renamed, Predicate: eq(traceIDCol, "abc")}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -460,6 +502,31 @@ func TestRequireSpansScansBounded_ReadsTheColumnsOffTheScanRoles(t *testing.T) {
 			}
 			if !tc.bounded && !errors.As(err, &v) {
 				t.Fatalf("want *ScanResourceBoundViolation, got %v", err)
+			}
+		})
+	}
+}
+
+func TestRequireSpansScansBounded_NamesUndeclaredRoles(t *testing.T) {
+	// A scan that declares no TraceId and Timestamp roles is reported as
+	// such, a declared scan with no bound is not.
+	window := func(in Node) Node { return &Filter{Input: in, Predicate: windowPred()} }
+	attr := &Binary{Op: OpEq, Left: &ColumnRef{Name: "SpanName"}, Right: &LitString{V: "x"}}
+	for _, tc := range []struct {
+		name       string
+		root       Node
+		undeclared bool
+	}{
+		{"window over a scan without roles", window(&Scan{Table: spansTable}), true},
+		{"attribute equality over a declared scan", &Filter{Input: spansScan(), Predicate: attr}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var v *ScanResourceBoundViolation
+			if err := RequireSpansScansBounded(spansTable, tc.root); !errors.As(err, &v) {
+				t.Fatalf("want *ScanResourceBoundViolation, got %v", err)
+			}
+			if v.UndeclaredRoles != tc.undeclared || strings.Contains(v.Error(), "declare a unique TraceId") != tc.undeclared {
+				t.Fatalf("UndeclaredRoles = %t, message %q; want %t", v.UndeclaredRoles, v.Error(), tc.undeclared)
 			}
 		})
 	}
