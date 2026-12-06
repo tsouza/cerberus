@@ -138,8 +138,10 @@ func TestWrapMetricsForSample_QuantileAttrsIncludeBucket(t *testing.T) {
 	}
 
 	// Args are (key, value) pairs. The SQL-side key is `__bucket`; the
-	// value is `toString(__bucket)` so the row stream can pluck the
-	// bucket-edge float out of `chclient.Sample.Labels` as a string.
+	// value is `toString(assumeNotNull(__bucket))` so the row stream can
+	// pluck the bucket-edge float out of `chclient.Sample.Labels` as a
+	// string, and the label map is a Map(String, String) even when the
+	// bucket column is Nullable.
 	foundBucketKey := false
 	foundBucketCol := false
 	for i, arg := range call.Args {
@@ -148,8 +150,10 @@ func TestWrapMetricsForSample_QuantileAttrsIncludeBucket(t *testing.T) {
 			if i+1 < len(call.Args) {
 				if fc, ok := call.Args[i+1].(*chplan.FuncCall); ok && fc.Fn == chplan.FnToString {
 					if len(fc.Args) == 1 {
-						if col, ok := fc.Args[0].(*chplan.ColumnRef); ok && col.Name == "__bucket" {
-							foundBucketCol = true
+						if nn, ok := fc.Args[0].(*chplan.FuncCall); ok && nn.Fn == chplan.FnAssumeNotNull && len(nn.Args) == 1 {
+							if col, ok := nn.Args[0].(*chplan.ColumnRef); ok && col.Name == "__bucket" {
+								foundBucketCol = true
+							}
 						}
 					}
 				}
@@ -166,7 +170,7 @@ func TestWrapMetricsForSample_QuantileAttrsIncludeBucket(t *testing.T) {
 		t.Errorf("map args do not include '__bucket' literal key:\n  %v", call.Args)
 	}
 	if !foundBucketCol {
-		t.Errorf("map args do not pair '__bucket' wire key with toString(`__bucket`)")
+		t.Errorf("map args do not pair '__bucket' wire key with toString(assumeNotNull(`__bucket`))")
 	}
 }
 

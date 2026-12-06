@@ -107,3 +107,14 @@ func (l *LitBool) Equal(other Expr) bool {
 	o, ok := other.(*LitBool)
 	return ok && l.V == o.V
 }
+
+// LitNull is the SQL NULL literal, typed Nullable(Nothing): beside a value of
+// type T, as an if() branch, it makes the result Nullable(T).
+type LitNull struct{}
+
+func (*LitNull) exprNode() {}
+
+func (*LitNull) Equal(other Expr) bool {
+	_, ok := other.(*LitNull)
+	return ok
+}

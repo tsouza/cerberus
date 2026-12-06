@@ -1,0 +1,11 @@
+{
+  "fixture": "traceql/metrics_histogram_over_time_map_attr",
+  "fan_factor": 1,
+  "scan_rows": 8,
+  "peak_intermediate": 8,
+  "has_cross_join": false,
+  "has_array_join": false,
+  "has_recursive_cte": false,
+  "max_recursion_depth": 0,
+  "uncountable_levels": 0
+}

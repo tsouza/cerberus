@@ -48,7 +48,7 @@ func inspectExpr(e Expr, visit func(Expr) bool, nodeVisit func(Node)) {
 		return
 	}
 	switch v := e.(type) {
-	case *ColumnRef, *LitString, *InlineString, *LitInt, *LitFloat, *LitBool, *BareIdent, *BoundedTraceScope:
+	case *ColumnRef, *LitString, *InlineString, *LitInt, *LitFloat, *LitBool, *LitNull, *BareIdent, *BoundedTraceScope:
 		// Leaf expressions: no sub-expressions. BoundedTraceScope carries
 		// only column names + a limit (the top-N subquery is re-derived at
 		// emit time), so it has nothing to descend into.

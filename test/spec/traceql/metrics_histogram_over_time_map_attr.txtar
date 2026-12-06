@@ -1,0 +1,51 @@
+-- query.traceql --
+{} | histogram_over_time(span.child.index)
+-- seed --
+CREATE TABLE otel_traces (
+    TraceId String,
+    SpanId String,
+    SpanAttributes Map(String, String)
+) ENGINE = Memory;
+INSERT INTO otel_traces (TraceId, SpanId, SpanAttributes) VALUES
+    ('a0000000000000000000000000000001', '0000000000000001', map('child.index', '2')),
+    ('a0000000000000000000000000000001', '0000000000000002', map('child.index', '3')),
+    ('a0000000000000000000000000000001', '0000000000000003', map('child.index', '5')),
+    ('a0000000000000000000000000000001', '0000000000000004', map('child.index', '8')),
+    ('a0000000000000000000000000000001', '0000000000000005', map('child.index', 'abc')),
+    ('a0000000000000000000000000000001', '0000000000000006', map('child.index', '2.5')),
+    ('a0000000000000000000000000000001', '0000000000000007', map('child.index', '1')),
+    ('a0000000000000000000000000000001', '0000000000000008', map());
+-- expected_rows --
+[
+  [2, 1],
+  [4, 1],
+  [8, 2]
+]
+-- parity_exempt --
+reason: no-comparable-oracle
+detail: `{} | histogram_over_time(span.child.index)` answers with a time series rather than with a span set, so runTempoParity has no set of matched spans to compare
+-- args --
+[0] string = "child.index"
+[1] int64 = 1
+[2] bool = true
+[3] string = "child.index"
+-- args_optimized --
+[0] string = "child.index"
+[1] int64 = 1
+[2] bool = true
+[3] string = "child.index"
+-- chplan --
+MetricsHistogramOverTime attr=FnToInt64OrNull(SpanAttributes["child.index"]) bucketAlias=__bucket valueAlias=Value perTraceLookback=1h0m0s
+  Filter predicate=true
+    Scan(otel_traces)
+-- settings --
+enable_analyzer=1
+enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
+log_comment=cerb:node
+max_bytes_before_external_group_by=536870912
+max_bytes_before_external_sort=536870912
+use_query_condition_cache=1
+-- sql --
+SELECT pow(2, ceil(log2(toFloat64(toInt64OrNull(`SpanAttributes`[?]))))) AS `__bucket`, toFloat64(count(?)) AS `Value` FROM (SELECT * FROM `otel_traces` WHERE ?) WHERE toInt64OrNull(`SpanAttributes`[?]) >= 2 GROUP BY `__bucket`
+-- sql_optimized --
+SELECT pow(2, ceil(log2(toFloat64(toInt64OrNull(`SpanAttributes`[?]))))) AS `__bucket`, toFloat64(count(?)) AS `Value` FROM (SELECT * FROM `otel_traces` WHERE ?) WHERE toInt64OrNull(`SpanAttributes`[?]) >= 2 GROUP BY `__bucket`

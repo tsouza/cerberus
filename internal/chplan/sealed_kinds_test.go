@@ -40,6 +40,7 @@ func allExprKinds() []Expr {
 		&LitInt{},
 		&LitFloat{},
 		&LitBool{},
+		&LitNull{},
 		&BareIdent{},
 		&Binary{},
 		&FuncCall{},
