@@ -159,8 +159,13 @@ var operatorSymbols = map[Operator]string{
 	OpSpansetUnionDescendant: "&>>",
 	OpExists:                 "!= nil",
 	OpNotExists:              "= nil",
-	OpIn:                     "in",
-	OpNotIn:                  "not in",
+	// The array operators exist only after the or-to-in fold; reference
+	// Tempo spells them in capitals, and a by() key over a folded
+	// expression carries the spelling in its spanset attribute name.
+	OpIn:             "IN",
+	OpNotIn:          "NOT IN",
+	OpRegexMatchAny:  "MATCH ANY",
+	OpRegexMatchNone: "MATCH NONE",
 }
 
 func (op Operator) String() string {

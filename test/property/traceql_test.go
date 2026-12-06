@@ -416,7 +416,7 @@ func runCerberusTraceQL(ctx context.Context, baseURL string, q property.Query) p
 // trace-scoped aggregate (count()/avg|min|max|sum(duration)) shape, whose
 // collapsed-to-one-row-per-trace summaries carry no SpanSet at all
 // (isSpansetAggregateShape's branch never populates the reserved
-// __cerberus_spanID slot, so buildSpanSet returns nil). Distinguishing the
+// __cerberus_spanID slot, so buildSpanSets returns nil). Distinguishing the
 // two shapes from the wire response alone — rather than from the query
 // text — means this helper never needs to duplicate the oracle's own
 // parser: a summary's SpanSet presence already tells us which projection

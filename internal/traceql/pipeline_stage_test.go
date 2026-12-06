@@ -1,6 +1,7 @@
 package traceql
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -21,7 +22,6 @@ func TestStageAfterGroupOrCoalesceReadsSpans(t *testing.T) {
 		{`{ } | coalesce() | rate()`, `{ } | rate()`},
 		{`{ } | count() > 1 | coalesce() | rate()`, `{ } | count() > 1 | rate()`},
 		{`{ } | by(name) | select(name) | rate()`, `{ } | select(name) | rate()`},
-		{`{ } | by(name) | select(name)`, `{ } | select(name)`},
 		{`{ } | by(name) | coalesce() | count() > 1`, `{ } | count() > 1`},
 		{`{ } | by(name) | coalesce() | count() > 1 | rate()`, `{ } | count() > 1 | rate()`},
 		{`{ } | count() > 1 | coalesce()`, `{ } | count() > 1 | coalesce() | coalesce()`},
@@ -37,6 +37,114 @@ func TestStageAfterGroupOrCoalesceReadsSpans(t *testing.T) {
 			t.Errorf("%q did not lower equivalently to %q", p[0], p[1])
 		}
 	}
+}
+
+// TestSelectPassesItsSpansetsThrough pins that select() returns the spansets
+// it reads unchanged, as reference Tempo's SelectOperation.evaluate does: a
+// stage or a metrics function after it reads every column of the spans, so
+// each query lowers exactly as the same query without the select().
+func TestSelectPassesItsSpansetsThrough(t *testing.T) {
+	t.Parallel()
+	s := schema.DefaultOTelTraces()
+	pairs := [][2]string{
+		{`{ } | select(name) | count() > 1`, `{ } | count() > 1`},
+		{`{ } | select(name) | avg_over_time(duration)`, `{ } | avg_over_time(duration)`},
+		{`{ } | select(span.rpc.method) | rate() by (span.rpc.method)`, `{ } | rate() by (span.rpc.method)`},
+		{`{ } | by(name) | select(name) | count() > 1`, `{ } | by(name) | count() > 1`},
+		{`{ } | select(name) | by(name)`, `{ } | by(name)`},
+	}
+	for _, p := range pairs {
+		got := lowerPlain(t, p[0], s)
+		want := lowerPlain(t, p[1], s)
+		if !got.Equal(want) {
+			t.Errorf("%q did not lower equivalently to %q", p[0], p[1])
+		}
+	}
+}
+
+// TestSelectDecoratesTheReturnedSpans pins where a search's selected
+// attributes are read: once, over the span rows the query returns (the rows
+// of the same query without the select()), along with the key of every by()
+// stage still splitting them into spansets, aliased with the stage's position,
+// the kind of its value and reference Tempo's name for the spanset attribute
+// (`by(name)`). Each selected attribute is aliased with its position and its
+// name, so one name in two scopes is two columns.
+func TestSelectDecoratesTheReturnedSpans(t *testing.T) {
+	t.Parallel()
+	s := schema.DefaultOTelTraces()
+	identity := []string{"", "", ""}
+	cases := []struct {
+		query, rows string
+		aliases     []string
+	}{
+		{`{ } | select(span.rpc.method)`, `{ }`, append(identity, "0|rpc.method")},
+		{`{ } | select(name) | select(name, kind)`, `{ }`, append(identity, "0|name", "1|kind")},
+		{
+			`{ } | select(span.rpc.method) | select(resource.rpc.method)`, `{ }`,
+			append(identity, "0|rpc.method", "1|rpc.method"),
+		},
+		{
+			`({ kind = server } | select(span.rpc.method)) || ({ kind = client })`,
+			`({ kind = server }) || ({ kind = client })`,
+			append(identity, "0|rpc.method"),
+		},
+		{
+			`({ kind = server } | select(span.rpc.method)) || ({ kind = client } | select(name))`,
+			`({ kind = server }) || ({ kind = client })`,
+			append(identity, "0|rpc.method", "1|name"),
+		},
+	}
+	for _, tc := range cases {
+		project := lowerProject(t, tc.query, s)
+		if got := projectionAliases(project); !slices.Equal(got, tc.aliases) {
+			t.Errorf("%q projects %q, want %q", tc.query, got, tc.aliases)
+		}
+		if !project.Input.Equal(lowerPlain(t, tc.rows, s)) {
+			t.Errorf("%q decorates rows other than those of %q", tc.query, tc.rows)
+		}
+	}
+
+	// by() keys ride along, each the key its by() stage groups on.
+	const grouped = `{ } | by(name) | by(span.x > 1) | by(kind) | select(span.rpc.method)`
+	project := lowerProject(t, grouped, s)
+	want := append(identity, "0|rpc.method",
+		"__cerberus_group:0:s:by(name)", "__cerberus_group:1:b:by(span.x > 1)", "__cerberus_group:2:e:by(kind)")
+	if got := projectionAliases(project); !slices.Equal(got, want) {
+		t.Fatalf("%q projects %q, want %q", grouped, got, want)
+	}
+	for i, stage := range []string{`by(name)`, `by(span.x > 1)`, `by(kind)`} {
+		agg, ok := lowerPlain(t, `{ } | `+stage, s).(*chplan.Aggregate)
+		if !ok || len(agg.GroupBy) != 2 {
+			t.Fatalf("%q does not lower to a per-group aggregate", stage)
+		}
+		if got := project.Projections[4+i].Expr; !got.Equal(agg.GroupBy[1]) {
+			t.Errorf("%q: the %s projection is not the key %s groups on", grouped, stage, stage)
+		}
+	}
+
+	// A by() named twice is two keys, as Tempo adds its attribute twice.
+	const repeated = `{ } | by(name) | by(name) | select(name)`
+	want = append(identity, "0|name", "__cerberus_group:0:s:by(name)", "__cerberus_group:1:s:by(name)")
+	if got := projectionAliases(lowerProject(t, repeated, s)); !slices.Equal(got, want) {
+		t.Errorf("%q projects %q, want %q", repeated, got, want)
+	}
+}
+
+func lowerProject(t *testing.T, query string, s schema.Traces) *chplan.Project {
+	t.Helper()
+	project, ok := lowerPlain(t, query, s).(*chplan.Project)
+	if !ok {
+		t.Fatalf("%q does not lower to a projection", query)
+	}
+	return project
+}
+
+func projectionAliases(p *chplan.Project) []string {
+	out := make([]string, 0, len(p.Projections))
+	for _, pr := range p.Projections {
+		out = append(out, pr.Alias)
+	}
+	return out
 }
 
 // TestAggregateAfterGroupEvaluatesPerGroup pins that a spanset aggregate

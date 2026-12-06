@@ -3,6 +3,7 @@
   "head": "tempo-grpc",
   "bucket": "1a",
   "cases": [
+    "search | spansets_and_over_by_root_name",
     "tag_values_v2 | tag_values_v2_intrinsic_scoped_by_query",
     "tags_v1 | tags_v1_scoped_by_query"
   ]

@@ -19,6 +19,13 @@ type FieldExpression interface {
 	isFieldExpression()
 }
 
+// ImpliedType returns the static type e evaluates to as far as the query text
+// fixes it, or TypeAttribute when it is a bare attribute whose type only its
+// value decides.
+func ImpliedType(e FieldExpression) StaticType {
+	return e.impliedType()
+}
+
 // ScalarExpression is an aggregate-producing or constant expression usable
 // on either side of a scalar filter (e.g. `| count() > 2`).
 type ScalarExpression interface {

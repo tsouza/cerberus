@@ -1301,12 +1301,12 @@ func classifyDrainError(err error) error {
 }
 
 // throwIfMessageMatches reports whether err carries msg as a throwIf guard's
-// message. guardExceptionMessage verifies the exception code and extracts
+// message. chclient.GuardExceptionMessage verifies the exception code and extracts
 // its message on both typed production dials and the untyped chDB path.
 // Only a message prefix matches: failing SQL can contain every guard literal
 // without any of those guards having fired.
 func throwIfMessageMatches(err error, msg string) bool {
-	guard, ok := guardExceptionMessage(err)
+	guard, ok := chclient.GuardExceptionMessage(err)
 	return ok && strings.HasPrefix(guard, msg)
 }
 
@@ -1326,7 +1326,7 @@ func throwIfMessageMatches(err error, msg string) bool {
 // Detection uses the same verified exception message as throwIfMessageMatches;
 // the dynamic prefix must start that message, never occur inside SQL text.
 func duplicateSeriesTagsMessage(err error) (string, bool) {
-	msg, ok := guardExceptionMessage(err)
+	msg, ok := chclient.GuardExceptionMessage(err)
 	if !ok {
 		return "", false
 	}

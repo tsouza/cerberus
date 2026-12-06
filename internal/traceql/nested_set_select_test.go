@@ -54,7 +54,7 @@ func TestSelectNestedSet_WrapsAnnotate(t *testing.T) {
 	}
 	found := 0
 	for _, pr := range p.Projections {
-		col, want := wantAlias[pr.Alias]
+		col, want := wantAlias[traceql.SelectedAttributeName(pr.Alias)]
 		if !want {
 			continue
 		}
@@ -96,7 +96,7 @@ func TestSelectWithoutNestedSet_NoAnnotate(t *testing.T) {
 // TestNestedSetOutsideSelectAnnotates pins the non-select bare
 // reference positions: by() grouping and aggregate operands recompute
 // the nested-set numbering via the same NestedSetAnnotate pass
-// lowerSelect applies, then read the synthetic column. Reference Tempo
+// decorateSelected applies, then read the synthetic column. Reference Tempo
 // materialises these positions and /api/search accepts the queries (the
 // rejection-parity layer flagged the old 422s as wrong_rejections).
 func TestNestedSetOutsideSelectAnnotates(t *testing.T) {

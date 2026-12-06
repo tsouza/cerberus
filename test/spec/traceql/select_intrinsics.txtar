@@ -14,16 +14,16 @@ INSERT INTO otel_traces VALUES
     ('a0000000000000000000000000000002', '0000000000000002', toDateTime64('2026-01-01 00:00:01', 9), 'healthz', 'Ok', 'Client');
 -- expected_rows --
 [
-  ["checkout", {"__cerberus_parentSpanID": "", "__cerberus_sel_name": "checkout", "__cerberus_sel_str_kind": "server", "__cerberus_sel_str_status": "error", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "2026-01-01T00:00:00Z", 0]
+  ["checkout", {"__cerberus_parentSpanID": "", "__cerberus_sel_name": "checkout", "__cerberus_sel_str_1|status": "error", "__cerberus_sel_str_2|kind": "server", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "2026-01-01T00:00:00Z", 0]
 ]
 -- args --
 [0] string = "Error"
 -- chplan --
-Project [TraceId, SpanId, Timestamp, SpanName AS name, StatusCode AS status, SpanKind AS kind, SpanId AS span:id]
+Project [TraceId, SpanId, Timestamp, SpanName AS 0|name, StatusCode AS 1|status, SpanKind AS 2|kind, SpanId AS 3|span:id]
   Filter predicate=(StatusCode = "Error")
     Scan(otel_traces)
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, `SpanName` AS `name`, `StatusCode` AS `status`, `SpanKind` AS `kind`, `SpanId` AS `span:id` FROM (SELECT * FROM `otel_traces` WHERE (`StatusCode` = ?))
+SELECT `TraceId`, `SpanId`, `Timestamp`, `SpanName` AS `0|name`, `StatusCode` AS `1|status`, `SpanKind` AS `2|kind`, `SpanId` AS `3|span:id` FROM (SELECT * FROM `otel_traces` WHERE (`StatusCode` = ?))
 -- parity --
 oracle: tempo
 endpoint: /api/search
@@ -33,8 +33,8 @@ scope: full
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
 [3] string = "__cerberus_sel_name"
-[4] string = "__cerberus_sel_str_status"
-[5] string = "__cerberus_sel_str_kind"
+[4] string = "__cerberus_sel_str_1|status"
+[5] string = "__cerberus_sel_str_2|kind"
 [6] string = "Error"
 -- settings --
 enable_analyzer=1

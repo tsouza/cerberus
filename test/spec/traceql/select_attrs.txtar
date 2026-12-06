@@ -1,7 +1,7 @@
 -- query.traceql --
 { resource.service.name = "frontend" } | select(span.http.method, span.http.status_code)
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, `SpanAttributes`[?] AS `http.method`, `SpanAttributes`[?] AS `http.status_code` FROM (SELECT * FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?))
+SELECT `TraceId`, `SpanId`, `Timestamp`, `SpanAttributes`[?] AS `0|http.method`, `SpanAttributes`[?] AS `1|http.status_code` FROM (SELECT * FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?))
 -- args --
 [0] string = "http.method"
 [1] string = "http.status_code"
@@ -20,10 +20,10 @@ INSERT INTO otel_traces VALUES
     ('a0000000000000000000000000000002', '0000000000000002', toDateTime64('2026-01-01 00:00:01', 9), map('http.method', 'POST', 'http.status_code', '500'), map('service.name', 'backend'));
 -- expected_rows --
 [
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_sel_str_http.method": "GET", "__cerberus_sel_str_http.status_code": "200", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001", "service.name": "frontend"}, "2026-01-01T00:00:00Z", 0]
+  ["", {"__cerberus_parentSpanID": "", "__cerberus_sel_str_0|http.method": "GET", "__cerberus_sel_str_1|http.status_code": "200", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001", "service.name": "frontend"}, "2026-01-01T00:00:00Z", 0]
 ]
 -- chplan --
-Project [TraceId, SpanId, Timestamp, SpanAttributes["http.method"] AS http.method, SpanAttributes["http.status_code"] AS http.status_code]
+Project [TraceId, SpanId, Timestamp, SpanAttributes["http.method"] AS 0|http.method, SpanAttributes["http.status_code"] AS 1|http.status_code]
   Filter predicate=(ResourceAttributes["service.name"] = "frontend")
     Scan(otel_traces)
 -- parity --
@@ -34,9 +34,9 @@ scope: full
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "__cerberus_sel_str_http.method"
+[3] string = "__cerberus_sel_str_0|http.method"
 [4] string = "http.method"
-[5] string = "__cerberus_sel_str_http.status_code"
+[5] string = "__cerberus_sel_str_1|http.status_code"
 [6] string = "http.status_code"
 [7] string = "service.name"
 [8] string = "frontend"

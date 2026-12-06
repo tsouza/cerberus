@@ -2,16 +2,19 @@
   "entries": [
     {
       "head": "traceql",
-      "site": "internal/traceql/select.go:lowerSelect#bba2e3bc",
+      "site": "internal/traceql/group_coalesce.go:lowerFollowingStage#bba2e3bc",
       "message": "traceql: `| select(...)` requires at least one attribute",
       "class": "internal",
       "rationale": "the grammar rejects an empty select() as a parse error",
       "evidence": {
         "guard": [
-          "if len(attrs) == 0"
+          "past returning if g, ok := asGroupOperation(el); ok",
+          "past returning if isCoalesceOperation(el)",
+          "if sel, ok := asSelectOperation(el); ok",
+          "if len(sel.Attrs()) == 0"
         ],
         "callers": [
-          "lowerFollowingElement"
+          "lowerPipeline"
         ]
       }
     }

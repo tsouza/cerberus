@@ -19,11 +19,11 @@ INSERT INTO otel_traces VALUES
 [0] string = "service.name"
 [1] string = "frontend"
 -- chplan --
-Project [TraceId, SpanId, Timestamp, Duration AS duration]
+Project [TraceId, SpanId, Timestamp, Duration AS 0|duration]
   Filter predicate=(ResourceAttributes["service.name"] = "frontend")
     Scan(otel_traces)
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, `Duration` AS `duration` FROM (SELECT * FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?))
+SELECT `TraceId`, `SpanId`, `Timestamp`, `Duration` AS `0|duration` FROM (SELECT * FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?))
 -- parity --
 oracle: tempo
 endpoint: /api/search
