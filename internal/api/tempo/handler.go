@@ -1281,15 +1281,10 @@ func wrapWithSampleProjection(plan chplan.Node, s schema.Traces, meta engine.Met
 			Projections: spansetAggregateSampleProjections(),
 		}
 	case isAggregateShape(plan):
-		// MetricsAggregate / MetricsSecondStage output is just
-		// (group-keys, agg-func-aliases). SpanName / Timestamp /
-		// Duration aren't in scope; synthesise the missing pieces.
-		// The aggregate's alias is "Value" by convention. The metrics
-		// paths bypass wrapWithSampleProjection (see
-		// metrics_query_range.go / metrics_query_instant.go), so this
-		// branch only fires when a metrics-pipeline query somehow
-		// lands on /api/search; the empty-MetricName synthesis keeps
-		// the response shape sane.
+		// An Aggregate's output is just (group-keys, agg-func-aliases).
+		// SpanName / Timestamp / Duration aren't in scope; synthesise
+		// the missing pieces. The aggregate's alias is "Value" by
+		// convention.
 		return &chplan.Project{Input: plan, Projections: []chplan.Projection{
 			{Expr: &chplan.LitString{V: ""}, Alias: sampleMetricNameCol},
 			{Expr: emptyAttrsMap(), Alias: sampleAttributesCol},
@@ -1888,14 +1883,6 @@ func isAggregateShape(plan chplan.Node) bool {
 	switch v := plan.(type) {
 	case *chplan.Aggregate:
 		return true
-	case *chplan.MetricsAggregate:
-		// TraceQL metrics-pipeline output: same SELECT-list shape as
-		// chplan.Aggregate (group-keys + Value alias).
-		return true
-	case *chplan.MetricsSecondStage:
-		// TraceQL second-stage transforms (topk / bottomk / threshold)
-		// preserve the inner aggregate's SELECT-list shape — recurse.
-		return isAggregateShape(v.Input)
 	case *chplan.Filter:
 		return isAggregateShape(v.Input)
 	case *chplan.Project:
@@ -1913,9 +1900,6 @@ func isAggregateShape(plan chplan.Node) bool {
 // ResourceAttrs / TimeUnix) alongside Value. The scalar-filter HAVING
 // wrap (`| count() > 0`) puts a Filter on top — recurse through
 // Filter so both `| count()` and `| count() > 0` hit this branch.
-// MetricsAggregate / MetricsSecondStage (metrics-pipeline output)
-// deliberately fall through; the metrics search-envelope shape is
-// distinct (no TraceId group key, no `__cerberus_traceID` thread).
 func isSpansetAggregateShape(plan chplan.Node) bool {
 	a := spansetAggregateRoot(plan)
 	return a != nil && aggregateCarriesSpansetEnvelope(a)
