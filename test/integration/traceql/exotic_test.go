@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"testing"
 	"time"
 
@@ -29,7 +28,10 @@ const searchWindowMargin = time.Hour
 // mounts the real tempo.Handler, and runs every ExoticMatrix query through
 // both cerberus's parse -> lower -> optimize -> emit -> execute HTTP pipeline
 // and the independent from-scratch property oracle. CompareOutcomes checks
-// the resulting inspected-span multiset exactly.
+// the resulting matched-span multiset exactly: one row per span the
+// response's spansets report matched (SpanSet.Matched, uncapped by spss), for
+// a spanset filter and for a spanset aggregate pipeline, whose kept traces
+// each answer one spanset of their matched spans.
 //
 // This is orthogonal to TraceQL roundtrip: roundtrip pins self-derived SQL and
 // expected_rows, while this suite computes its expected answer at runtime
@@ -85,13 +87,13 @@ func runSearch(ctx context.Context, baseURL string, query property.Query) proper
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return property.Outcome{Err: fmt.Errorf("decode body: %w; status=%d body=%s", err, resp.StatusCode, body)}
 	}
-	inspectedSpans, err := strconv.Atoi(resp.Header.Get(tempo.HeaderInspectedSpans))
-	if err != nil {
-		return property.Outcome{Err: fmt.Errorf("%s header %q: %w", tempo.HeaderInspectedSpans, resp.Header.Get(tempo.HeaderInspectedSpans), err)}
-	}
-	rows := make([]property.OutcomeRow, 0, inspectedSpans)
-	for range inspectedSpans {
-		rows = append(rows, property.OutcomeRow{Labels: map[string]string{}})
+	var rows []property.OutcomeRow
+	for _, tr := range parsed.Traces {
+		for _, set := range tr.SpanSets {
+			for range set.Matched {
+				rows = append(rows, property.OutcomeRow{Labels: map[string]string{}})
+			}
+		}
 	}
 	return property.Outcome{Rows: rows}
 }
