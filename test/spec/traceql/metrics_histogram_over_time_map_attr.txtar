@@ -35,7 +35,7 @@ detail: `{} | histogram_over_time(span.child.index)` answers with a time series 
 [2] bool = true
 [3] string = "child.index"
 -- chplan --
-MetricsHistogramOverTime attr=toInt64OrNull(SpanAttributes["child.index"]) bucketAlias=__bucket valueAlias=Value perTraceLookback=1h0m0s
+MetricsHistogramOverTime attr=FnToInt64OrNull(SpanAttributes["child.index"]) bucketAlias=__bucket valueAlias=Value perTraceLookback=1h0m0s
   Filter predicate=true
     Scan(otel_traces)
 -- settings --
