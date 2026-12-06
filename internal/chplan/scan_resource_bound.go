@@ -410,8 +410,8 @@ func RequireSpansScansBounded(spansTable string, root Node) error {
 			firstErr = &ScanResourceBoundViolation{Table: spansTable, UndeclaredRoles: cols.TraceID == "" || cols.Timestamp == ""}
 		default:
 			// Propagate the accumulated filter predicate + limit context down
-			// through non-Filter nodes so a Scan beneath an intervening
-			// Project / Aggregate still sees its governing bounds.
+			// through every other node (an OrderBy, a SetOperation) so a Scan
+			// beneath it still sees its governing bounds.
 			for _, c := range n.Children() {
 				descend(c, pred, underLimit, emitWindowed)
 			}
