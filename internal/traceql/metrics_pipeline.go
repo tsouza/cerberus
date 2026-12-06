@@ -349,9 +349,12 @@ const histogramBucketAlias = "__bucket"
 // An attribute operand is read as an integer (numericAttributeValue with
 // FnToInt64OrNull). bucketizeAttribute buckets only a TypeInt (or
 // TypeDuration) value and drops every other span — a float, a string, an
-// absent attribute (FloatizeAttribute's TypeNil) — so a span counts only
-// when its value parses as an integer. Every other span reads NULL, which
-// the `>= 2` filter drops with the spans below 2.
+// absent attribute (FloatizeAttribute's TypeNil). The String carriers keep
+// the value's text but not its type, so a span counts when that text is an
+// integer: an int attribute counts, as in reference, and so do a string
+// whose text is an integer and a float the exporter wrote without a
+// fraction ("4" for 4.0), which reference drops (#4595). Every other span
+// reads NULL, which the `>= 2` filter drops with the spans below 2.
 func lowerMetricsHistogramOverTime(prev chplan.Node, agg *traceql.MetricsAggregate, s schema.Traces) (chplan.Node, error) {
 	attr := agg.Attribute()
 	if attr == (traceql.Attribute{}) {

@@ -3383,7 +3383,9 @@ func coerceFieldAccess(expr chplan.Expr) chplan.Expr {
 //     both read as a String — chsql renders a JSON-strategy FieldAccess as
 //     the path's String subcolumn coalesced to the empty string
 //     (jsonAttrCoalesce), the same text a Map subscript answers, the empty
-//     string for an absent key included — so the arm is wrapped in parse;
+//     string for an absent key included — so the arm is wrapped in parse.
+//     That read sees a JSON value only when it is a JSON string; a JSON
+//     number or bool reads as absent (#4588);
 //   - a numeric materialized column (FieldAccess.MaterializedColumnNumeric,
 //     e.g. Nullable(Int32) for http.status_code) is already the number,
 //     provisioned DEFAULT to<Type>OrNull(<map>[<key>]) (see
@@ -3403,11 +3405,15 @@ func coerceFieldAccess(expr chplan.Expr) chplan.Expr {
 // that does not carry the attribute or carries something that is not a
 // number of the asked kind, as the numeric column already does: a bare
 // cast aborts the whole query on the first such span (ClickHouse "Cannot
-// parse string"), and OrZero would count the span as a real 0. Reference
-// Tempo leaves such a span out of a numeric comparison, and of every
-// numeric aggregate — see scalarAggLeaf, metricsAggregateAttr and
-// lowerMetricsHistogramOverTime for each path's reference reading — and
-// NULL is what WHERE drops and every ClickHouse aggregate skips.
+// parse string"), and OrZero would count the span as a real 0. NULL is
+// what WHERE drops and every ClickHouse aggregate skips; how that matches
+// reference Tempo is each caller's to state, because it differs by path
+// (scalarAggLeaf, metricsAggregateAttr, lowerMetricsHistogramOverTime).
+//
+// The String carriers keep no record of the attribute's OTel type, so a
+// string attribute whose text is a number reads as that number here, where
+// reference Tempo reads a string as no number at all (Static.Float is NaN
+// for TypeString). #4595 tracks that divergence.
 func numericAttributeValue(expr chplan.Expr, parse chplan.Fn) (chplan.Expr, bool) {
 	arms, rebuild, ok := attributeReadArms(expr)
 	if !ok {

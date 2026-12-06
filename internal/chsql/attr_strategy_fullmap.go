@@ -140,13 +140,15 @@ func projectedExpr(b *Builder, expr chplan.Expr) chplan.Expr {
 // Converting at the aggregate gives the alias the Map type every consumer of
 // a non-bare map is already written against — the rule projectedExpr
 // applies to a JSON column projected under an alias — and converts one
-// picked value per group rather than one per input row.
+// picked value per group rather than one per input row. An aggregate that
+// keeps the column's own name keeps its JSON type, since the name-keyed
+// lookup above it still resolves to JSON.
 func renamedJSONAttrMap(b *Builder, af chplan.AggFunc) (chplan.Expr, bool) {
 	if af.Fn != chplan.FnAny || len(af.Args) != 1 || len(af.Params) != 0 || len(af.Combinators) != 0 {
 		return nil, false
 	}
 	col, ok := jsonAttrColumn(b, af.Args[0])
-	if !ok {
+	if !ok || af.Alias == col.Name {
 		return nil, false
 	}
 	return jsonFullMapReconstruction(&chplan.FuncCall{Fn: chplan.FnAny, Args: []chplan.Expr{col}}), true

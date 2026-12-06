@@ -5,8 +5,14 @@
 // materialized column (`http.status_code`, Nullable(Int32)) and the JSON
 // attribute column. The spanset aggregates on /api/search, the
 // `*_over_time` metrics and `histogram_over_time` on /api/metrics all read
-// the same seeded spans, and each deployment must give the answer reference
-// Tempo gives over them.
+// the same seeded spans, and every deployment must give the same answer.
+//
+// The expected answers are reference Tempo's for the seeded numbers as OTel
+// int attributes, which the exporter writes into the attribute map as their
+// decimal text. The JSON deployment holds the same text as JSON strings:
+// that is the JSON value this read sees, and a JSON number reads as absent
+// (#4588). A string-typed attribute whose text is a number is a different
+// reference answer, which the String carriers cannot tell apart (#4595).
 package tempo_test
 
 import (
@@ -110,7 +116,8 @@ const carrierJSONTable = "aggregate_input_carrier_json"
 
 // carrierDeployments are the three ways the seeded attributes are stored:
 // the attribute map alone, the map with the default materialized columns
-// routed, and JSON-typed SpanAttributes and ResourceAttributes.
+// routed, and JSON-typed SpanAttributes and ResourceAttributes holding each
+// value as a JSON string.
 var carrierDeployments = map[string]func(t *testing.T) *httptest.Server{
 	"map": func(t *testing.T) *httptest.Server {
 		return newMaterializedServer(t, false, carrierSeed("otel_traces", mapLiteral))

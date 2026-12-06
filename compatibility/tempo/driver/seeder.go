@@ -434,7 +434,7 @@ func newTrace(start time.Time, svc string, svcIdx, traceIdx int) *fixtureTrace {
 				// child.weight is the fixture's one int-typed attribute: every
 				// other attribute is a string, which reference Tempo never
 				// reads as a number (Static.Float is NaN for a string). It
-				// spans 0 .. traceCount*4, so a numeric aggregate over it sees
+				// spans 0 .. (traceCount-1)*4, so a numeric aggregate over it sees
 				// values below 2 and many power-of-two buckets.
 				intKeyValue("child.weight", int64(traceIdx*(c+1))),
 			),

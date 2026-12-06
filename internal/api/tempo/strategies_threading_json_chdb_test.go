@@ -352,16 +352,17 @@ func TestJSONAttrs_UnionOfSpansets_ChDB(t *testing.T) {
 	}
 }
 
-// TestJSONAttrs_SpansetAggregateFilter_ChDB pins a spanset aggregate filter
-// over JSON-typed attributes: the aggregate carries ResourceAttributes on
-// under its own alias, and the search envelope above it merges the trace
-// identity into them. Spans c and s carry custom_tag=checkout, so both
-// traces qualify, each named by its root.
+// TestJSONAttrs_SpansetAggregateFilter_ChDB pins a spanset aggregate filter,
+// and by(), over JSON-typed attributes: the aggregate carries
+// ResourceAttributes on under its own alias, and the search envelope above
+// it merges the trace identity into them. Spans c and s carry
+// custom_tag=checkout, so both traces qualify, each named by its root.
 func TestJSONAttrs_SpansetAggregateFilter_ChDB(t *testing.T) {
 	srv := serve(t, newThreadingHandler(t, threadingJSONStrategies))
 	for _, q := range []string{
 		`{ span.custom_tag = "checkout" } | count() > 0`,
 		`{ span.custom_tag = "checkout" } | avg(duration) > 0`,
+		`{ span.custom_tag = "checkout" } | by(resource.service.name)`,
 	} {
 		t.Run(q, func(t *testing.T) {
 			body := getOK(t, srv.URL+"/api/search?"+url.Values{
