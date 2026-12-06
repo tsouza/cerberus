@@ -1,10 +1,22 @@
 -- query.traceql --
 { "prod" != link.environment }
 -- sql --
-SELECT * FROM `otel_traces` WHERE arrayExists(x -> x[?] != ?, `Links`.`Attributes`)
+SELECT `TraceId`, `SpanId`, `Timestamp`, arrayElement(arrayFilter(t -> (t != ?), arrayConcat(arrayMap(x_Attributes -> if(((mapContains(x_Attributes, ?) AND (x_Attributes[?] != ?)) AND (mapContains(x_Attributes, ?) AND (x_Attributes[?] != ?))), ifNull(concat(?, toString(x_Attributes[?])), ?), ?), `Links.Attributes`))), ?) AS `__cerberus_attr:0:s:environment` FROM (SELECT * FROM `otel_traces` WHERE arrayExists(x -> x[?] != ?, `Links`.`Attributes`))
 -- args --
-[0] string = "environment"
-[1] string = "prod"
+[0] string = ""
+[1] string = "environment"
+[2] string = "environment"
+[3] string = "prod"
+[4] string = "environment"
+[5] string = "environment"
+[6] string = "prod"
+[7] string = "="
+[8] string = "environment"
+[9] string = ""
+[10] string = ""
+[11] int64 = -1
+[12] string = "environment"
+[13] string = "prod"
 -- seed --
 CREATE TABLE otel_traces (
     _idx UInt64,
@@ -17,11 +29,12 @@ INSERT INTO otel_traces (_idx, TraceId, SpanId) VALUES
     (1, 'a0000000000000000000000000000001', '0000000000000002');
 -- expected_rows --
 [
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
+  ["", {"__cerberus_attr:0:s:environment": "=staging", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
 ]
 -- chplan --
-Filter predicate=nestedArrayExists(Links.Attributes["environment"] != "prod")
-  Scan(otel_traces)
+Project [TraceId, SpanId, Timestamp, FnArrayElement(FnArrayFilter(t -> (t != ""), FnArrayConcat(FnArrayMap(x_Attributes -> FnIf(((FnMapContainsKey(x_Attributes, "environment") AND (x_Attributes["environment"] != "prod")) AND (FnMapContainsKey(x_Attributes, "environment") AND (x_Attributes["environment"] != "prod"))), FnIfNull(FnConcat("=", FnToString(x_Attributes["environment"])), ""), ""), Links.Attributes))), -1) AS __cerberus_attr:0:s:environment]
+  Filter predicate=nestedArrayExists(Links.Attributes["environment"] != "prod")
+    Scan(otel_traces)
 -- parity --
 oracle: tempo
 endpoint: /api/search
@@ -30,8 +43,21 @@ scope: full
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "environment"
-[4] string = "prod"
+[3] string = "__cerberus_attr:0:s:environment"
+[4] string = ""
+[5] string = "environment"
+[6] string = "environment"
+[7] string = "prod"
+[8] string = "environment"
+[9] string = "environment"
+[10] string = "prod"
+[11] string = "="
+[12] string = "environment"
+[13] string = ""
+[14] string = ""
+[15] int64 = -1
+[16] string = "environment"
+[17] string = "prod"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -40,4 +66,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `Links`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE arrayExists(x -> x[?] != ?, `Links`.`Attributes`))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, arrayElement(arrayFilter(t -> (t != ?), arrayConcat(arrayMap(x_Attributes -> if(((mapContains(x_Attributes, ?) AND (x_Attributes[?] != ?)) AND (mapContains(x_Attributes, ?) AND (x_Attributes[?] != ?))), ifNull(concat(?, toString(x_Attributes[?])), ?), ?), `Links.Attributes`))), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `Links`, `Links.Attributes`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE arrayExists(x -> x[?] != ?, `Links`.`Attributes`))
