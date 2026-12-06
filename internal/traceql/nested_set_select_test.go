@@ -54,14 +54,25 @@ func TestSelectNestedSet_WrapsAnnotate(t *testing.T) {
 	}
 	found := 0
 	for _, pr := range p.Projections {
-		col, want := wantAlias[traceql.SelectedAttributeName(pr.Alias)]
-		if !want {
+		label, ok := strings.CutPrefix(pr.Alias, traceql.SpanAttributeAliasPrefix)
+		if !ok {
+			continue
+		}
+		_, _, name, ok := traceql.ParseAttributeLabel(label)
+		col, want := wantAlias[name]
+		if !ok || !want {
 			continue
 		}
 		found++
-		ref, ok := pr.Expr.(*chplan.ColumnRef)
-		if !ok || ref.Name != col {
-			t.Errorf("projection %q = %#v, want ColumnRef{%s}", pr.Alias, pr.Expr, col)
+		reads := false
+		chplan.InspectExpr(pr.Expr, func(x chplan.Expr) bool {
+			if ref, ok := x.(*chplan.ColumnRef); ok && ref.Name == col {
+				reads = true
+			}
+			return true
+		})
+		if !reads {
+			t.Errorf("projection %q = %s, want a read of %s", pr.Alias, spec.PrintChplan(&chplan.Project{Input: p.Input, Projections: []chplan.Projection{pr}}), col)
 		}
 	}
 	if found != 3 {
@@ -96,7 +107,7 @@ func TestSelectWithoutNestedSet_NoAnnotate(t *testing.T) {
 // TestNestedSetOutsideSelectAnnotates pins the non-select bare
 // reference positions: by() grouping and aggregate operands recompute
 // the nested-set numbering via the same NestedSetAnnotate pass
-// decorateSelected applies, then read the synthetic column. Reference Tempo
+// decorateSpans applies, then read the synthetic column. Reference Tempo
 // materialises these positions and /api/search accepts the queries (the
 // rejection-parity layer flagged the old 422s as wrong_rejections).
 func TestNestedSetOutsideSelectAnnotates(t *testing.T) {
@@ -139,7 +150,7 @@ func TestUnionArmAlignment(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Parse: %v", err)
 		}
-		plan, err := traceql.Lower(context.Background(), expr, s)
+		plan, err := lowerMatching(context.Background(), expr, s)
 		if err != nil {
 			t.Fatalf("Lower: %v", err)
 		}
@@ -174,7 +185,7 @@ func TestUnionArmAlignment(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Parse: %v", err)
 		}
-		plan, err := traceql.Lower(context.Background(), expr, s)
+		plan, err := lowerMatching(context.Background(), expr, s)
 		if err != nil {
 			t.Fatalf("Lower: %v", err)
 		}

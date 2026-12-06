@@ -1,25 +1,36 @@
 //go:build chdb
 
-// chDB-backed pins for the TraceQL stages that follow select() or by(), and
-// for spanset operations over such pipelines, on /api/search and
-// /api/metrics. Each query runs against the materializedSelectSeed trace (a
-// Server root `…001` with rpc.method=Root and two Client children, `…002`
-// ChildA and `…003` ChildB) with materialization off and on, and must answer
-// as reference Tempo does:
+// chDB-backed pins for the /api/search envelope — the spansets each trace
+// answers, their attributes and their spans' — for the TraceQL stages that
+// follow select() or by(), spanset aggregates, and spanset operations over
+// such pipelines, on /api/search and /api/metrics. Each query runs against a
+// seed with materialization off and on, and must answer as reference Tempo
+// does:
 //
 //   - select() returns its input spansets unchanged
-//     (SelectOperation.evaluate); the selected attributes decorate every span
-//     the query returns, whichever operand named them.
+//     (SelectOperation.evaluate).
 //   - by() splits a trace's spans into one spanset per key value, and gives
-//     each spanset the attribute `by(<expr>)` (GroupOperation.evaluate).
+//     each spanset the attribute `by(<expr>)` (GroupOperation.evaluate); a
+//     spanset aggregate gives each spanset it keeps the attribute `<agg>`
+//     (Aggregate.evaluate), after the earlier stages'; coalesce() and a
+//     spanset operation return spansets with none.
+//   - a search whose last stage collapses its spans (an aggregate, by(),
+//     coalesce()) still answers each trace's spansets and their spans.
+//   - each span carries every field the fetch layer loaded for it
+//     (asTraceSearchMetadata): a field one of the query's conditions reads
+//     with no predicate (a select(), a by() key, an aggregate operand, `!=
+//     nil`), or whose value satisfies one of the conditions that compare it;
+//     the name in the span's name, the rest as attributes. An unscoped
+//     attribute is two fields, the span's and the resource's.
 //   - a structural operator over an operand holding more than one spanset for
 //     a trace fails with errSpansetOperationMultiple, which Tempo's querier
 //     answers as HTTP 500 with the error's text.
 //
-// A span's attribute list holds the attributes the query selects. Reference
-// Tempo also returns the attributes its filters and by() keys read (kind, a
-// resource attribute); cerberus does not yet, which #4388 tracks, so the
-// expectations list the selected attributes alone.
+// The OTel-ClickHouse attribute map stores every attribute value as text, so
+// a span attribute renders as a string where the reference ingests an int or
+// a bool (#4605), and a spanset lists its spans in start-time order, where
+// the reference's order is its fetch's (#4609); every other part of each expectation
+// is the reference's answer over the same spans.
 package tempo_test
 
 import (
@@ -132,50 +143,52 @@ func TestSearchStagesAfterSelectAndBy_ChDB(t *testing.T) {
 		},
 		{
 			"4386", `{ kind = client } | coalesce() | select(span.rpc.method)`,
-			"001: [] 002{rpc.method=s:ChildA} 003{rpc.method=s:ChildB} m=2",
+			"001: [] 002{kind=s:client,rpc.method=s:ChildA} 003{kind=s:client,rpc.method=s:ChildB} m=2",
 		},
 		{
 			"4386", `{ } | by(kind) | select(name)`,
-			"001: [by(kind)=s:client] 002(child-a){} 003(child-b){} m=2 | [by(kind)=s:server] 001(root){} m=1",
+			"001: [by(kind)=s:client] 002(child-a){kind=s:client} 003(child-b){kind=s:client} m=2 | " +
+				"[by(kind)=s:server] 001(root){kind=s:server} m=1",
 		},
 		{
 			"4386", `{ } | by(kind = server) | select(span.rpc.method)`,
 			"001: [by(kind = server)=b:false] 002{rpc.method=s:ChildA} 003{rpc.method=s:ChildB} m=2 | " +
-				"[by(kind = server)=b:true] 001{rpc.method=s:Root} m=1",
+				"[by(kind = server)=b:true] 001{kind=s:server,rpc.method=s:Root} m=1",
 		},
 		// Each by() attribute is typed as Tempo types the key's value: a
 		// duration as its Go duration text.
 		{
 			"4386", `{ } | by(duration) | select(name)`,
-			"001: [by(duration)=s:1µs] 002(child-a){} 003(child-b){} m=2 | [by(duration)=s:3µs] 001(root){} m=1",
+			"001: [by(duration)=s:1µs] 002(child-a){} 003(child-b){} m=2 | " +
+				"[by(duration)=s:3µs] 001(root){} m=1",
 		},
 		{
 			"4386", `{ } | by(kind) | by(span.rpc.method) | select(span.rpc.method)`,
-			"001: [by(kind)=s:client,by(span.rpc.method)=s:ChildA] 002{rpc.method=s:ChildA} m=1 | " +
-				"[by(kind)=s:client,by(span.rpc.method)=s:ChildB] 003{rpc.method=s:ChildB} m=1 | " +
-				"[by(kind)=s:server,by(span.rpc.method)=s:Root] 001{rpc.method=s:Root} m=1",
+			"001: [by(kind)=s:client,by(span.rpc.method)=s:ChildA] 002{kind=s:client,rpc.method=s:ChildA} m=1 | " +
+				"[by(kind)=s:client,by(span.rpc.method)=s:ChildB] 003{kind=s:client,rpc.method=s:ChildB} m=1 | " +
+				"[by(kind)=s:server,by(span.rpc.method)=s:Root] 001{kind=s:server,rpc.method=s:Root} m=1",
 		},
 		// A select() operand of a spanset operation: its attributes decorate
 		// every span the operation returns.
 		{
 			"4385", `({ kind = server } | select(span.rpc.method)) || ({ kind = client } > { kind = client })`,
-			"001: [] 001{rpc.method=s:Root} m=1",
+			"001: [] 001{kind=s:server,rpc.method=s:Root} m=1",
 		},
 		{
 			"4385", `({ kind = server } | select(span.rpc.method)) || ({ kind = client })`,
-			"001: [] 001{rpc.method=s:Root} 002{rpc.method=s:ChildA} 003{rpc.method=s:ChildB} m=3",
+			"001: [] 001{kind=s:server,rpc.method=s:Root} 002{kind=s:client,rpc.method=s:ChildA} 003{kind=s:client,rpc.method=s:ChildB} m=3",
 		},
 		{
 			"4385", `({ kind = server } | select(name)) || ({ kind = client } | select(span.rpc.method))`,
-			"001: [] 001(root){rpc.method=s:Root} 002(child-a){rpc.method=s:ChildA} 003(child-b){rpc.method=s:ChildB} m=3",
+			"001: [] 001(root){kind=s:server,rpc.method=s:Root} 002(child-a){kind=s:client,rpc.method=s:ChildA} 003(child-b){kind=s:client,rpc.method=s:ChildB} m=3",
 		},
 		// A spanset operation over a by() or coalesce() pipeline.
 		{"4335", `({ } | by(rootName)) && ({ })`, "001: [] 001{} 002{} 003{} m=3"},
-		{"4335", `({ } | by(resource.service.name)) && ({ })`, "001: [] 001{} 002{} 003{} m=3"},
-		{"4335", `({ } | coalesce()) || ({ kind = server })`, "001: [] 001{} 002{} 003{} m=3"},
+		{"4335", `({ } | by(resource.service.name)) && ({ })`, "001: [] 001{service.name=s:gateway} 002{service.name=s:gateway} 003{service.name=s:gateway} m=3"},
+		{"4335", `({ } | coalesce()) || ({ kind = server })`, "001: [] 001{kind=s:server} 002{} 003{} m=3"},
 		{"4335", `({ } | count() > 0) && ({ })`, "001: [] 001{} 002{} 003{} m=3"},
 		// && returns the spans of both sides (uniqueSpans).
-		{"4335", `({ } | by(name)) && ({ kind = client })`, "001: [] 001(root){} 002(child-a){} 003(child-b){} m=3"},
+		{"4335", `({ } | by(name)) && ({ kind = client })`, "001: [] 001(root){} 002(child-a){kind=s:client} 003(child-b){kind=s:client} m=3"},
 		// A structural operator over an operand that by() splits into
 		// several spansets of a trace fails; over one spanset, or with no
 		// right-side spans in the trace, it answers. by(name) names the name
@@ -185,10 +198,15 @@ func TestSearchStagesAfterSelectAndBy_ChDB(t *testing.T) {
 		{"4377", `({ } | by(name)) !>> ({ })`, spansetOperationMultiple},
 		{"4377", `({ } | by(name)) &> ({ })`, spansetOperationMultiple},
 		{"4377", `({ } | by(name) | coalesce()) >> ({ })`, "001: [] 002(child-a){} 003(child-b){} m=2"},
-		{"4377", `({ kind = server } | by(name)) > ({ kind = client })`, "001: [] 002(child-a){} 003(child-b){} m=2"},
-		{"4377", `({ kind = server } | coalesce()) > ({ kind = client } | by(kind))`, "001: [] 002{} 003{} m=2"},
+		{"4377", `({ kind = server } | by(name)) > ({ kind = client })`, "001: [] 002(child-a){kind=s:client} 003(child-b){kind=s:client} m=2"},
+		{"4377", `({ kind = server } | coalesce()) > ({ kind = client } | by(kind))`, "001: [] 002{kind=s:client} 003{kind=s:client} m=2"},
 		{"4377", `({ } | by(name)) >> ({ name = "absent" })`, ""},
-		{"4377", `({ } | by(name)) || ({ kind = server })`, "001: [] 001(root){} 002(child-a){} 003(child-b){} m=3"},
+		{"4377", `({ } | by(name)) || ({ kind = server })`, "001: [] 001(root){kind=s:server} 002(child-a){} 003(child-b){} m=3"},
+		// A stage after select() reads every column of the spans select()
+		// passes through, and the spans keep the selected fields.
+		{"4373", `{ } | select(name) | count() > 1`, "001: [count()=i:3] 001(root){} 002(child-a){} 003(child-b){} m=3"},
+		{"4373", `{ } | by(name) | select(name) | count() > 1`, ""},
+		{"4373", `{ } | by(kind) | select(name) | count() > 1`, "001: [by(kind)=s:client,count()=i:2] 002(child-a){kind=s:client} 003(child-b){kind=s:client} m=2"},
 	}
 	for _, materialized := range []bool{false, true} {
 		srv := newMaterializedSelectServer(t, materialized)
@@ -203,18 +221,15 @@ func TestSearchStagesAfterSelectAndBy_ChDB(t *testing.T) {
 }
 
 // TestStagesAfterSelectReadEverySpanColumn_ChDB pins that select() passes
-// its spansets through unchanged to the stage or metrics function after it
-// (#4373, #4290): each query answers exactly what it answers without the
-// select(), and that answer is not an error.
+// its spansets through unchanged to the metrics function after it (#4373,
+// #4290): each query answers exactly what it answers without the select(),
+// and that answer is not an error. A search keeps the selected fields on its
+// spans, so TestSearchStagesAfterSelectAndBy_ChDB pins those.
 func TestStagesAfterSelectReadEverySpanColumn_ChDB(t *testing.T) {
 	const metricsWindow = "&start=1777633200&end=1777636800&step=3600s"
 	pairs := []struct {
 		path, query, withoutSelect string
 	}{
-		{"/api/search", `{ } | select(name) | count() > 1`, `{ } | count() > 1`},
-		{"/api/search", `{ } | by(name) | select(name) | count() > 1`, `{ } | by(name) | count() > 1`},
-		{"/api/search", `{ } | by(kind) | select(name) | count() > 1`, `{ } | by(kind) | count() > 1`},
-		{"/api/search", `{ } | select(span.rpc.method) | by(name) | count() > 0`, `{ } | by(name) | count() > 0`},
 		{"/api/metrics/query_range", `{ } | select(name) | avg_over_time(duration)`, `{ } | avg_over_time(duration)`},
 		{"/api/metrics/query_range", `{ } | select(span.rpc.method) | rate() by (span.rpc.method)`, `{ } | rate() by (span.rpc.method)`},
 	}
@@ -247,6 +262,63 @@ func TestStagesAfterSelectReadEverySpanColumn_ChDB(t *testing.T) {
 	}
 }
 
+// TestSearchSpanAttributes_ChDB pins the fields each matched span carries
+// (#4388, #4387), the spansets of a search whose last stage collapses its
+// spans (#4316) and the attributes a spanset aggregate gives its spansets
+// (#4573), over materializedSelectSeed.
+func TestSearchSpanAttributes_ChDB(t *testing.T) {
+	cases := []struct {
+		issue, query, want string
+	}{
+		// A condition's field is loaded where its value satisfies the
+		// condition; the name is returned as the span's name.
+		{"4388", `{ kind = client }`, "001: [] 002{kind=s:client} 003{kind=s:client} m=2"},
+		{"4388", `{ kind = client } | select(span.rpc.method)`, "001: [] 002{kind=s:client,rpc.method=s:ChildA} 003{kind=s:client,rpc.method=s:ChildB} m=2"},
+		{"4388", `{ span.rpc.method = "ChildA" || kind = server }`, "001: [] 001{kind=s:server} 002{rpc.method=s:ChildA} m=2"},
+		{"4388", `{ name = "child-a" || kind = server }`, "001: [] 001{kind=s:server} 002(child-a){} m=2"},
+		{"4388", `{ status = unset && kind = server }`, "001: [] 001{kind=s:server,status=s:unset} m=1"},
+		{"4388", `{ statusMessage = "" && kind = server }`, "001: [] 001{kind=s:server,statusMessage=s:} m=1"},
+		{"4388", `{ nestedSetParent < 0 }`, "001: [] 001{nestedSetParent=i:-1} m=1"},
+		{"4388", `{ } | select(nestedSetLeft, nestedSetRight, nestedSetParent)`, "001: [] 001{nestedSetLeft=i:1,nestedSetParent=i:-1,nestedSetRight=i:6} 002{nestedSetLeft=i:2,nestedSetParent=i:1,nestedSetRight=i:3} 003{nestedSetLeft=i:4,nestedSetParent=i:1,nestedSetRight=i:5} m=3"},
+		{"4388", `{ span.http.status_code =~ "5.*" }`, "001: [] 002{http.status_code=s:503} m=1"},
+		{"4388", `{ span.rpc.method != "Root" }`, "001: [] 002{rpc.method=s:ChildA} 003{rpc.method=s:ChildB} m=2"},
+		{"4388", `{ resource.k8s.namespace.name = "ns-a" || span.http.status_code = "404" }`, "001: [] 002{k8s.namespace.name=s:ns-a} 003{http.status_code=s:404} m=2"},
+		{"4388", `{ kind = server } > { kind = client }`, "001: [] 002{kind=s:client} 003{kind=s:client} m=2"},
+		{"4388", `{ kind = server } >> { span.rpc.method = "ChildB" }`, "001: [] 003{rpc.method=s:ChildB} m=1"},
+		{"4388", `({ } | count() > 2) && ({ kind = client })`, "001: [] 001{} 002{kind=s:client} 003{kind=s:client} m=3"},
+		// An unscoped attribute is the span's and the resource's.
+		{"4387", `{ kind = client } | select(.rpc.method)`, "001: [] 002{kind=s:client,rpc.method=s:ChildA} 003{kind=s:client,rpc.method=s:ChildB} m=2"},
+		{"4387", `{ .rpc.method = "ChildB" }`, "001: [] 003{rpc.method=s:ChildB} m=1"},
+		{"4387", `{ kind = server } | select(.service.name)`, "001: [] 001{kind=s:server,service.name=s:gateway} m=1"},
+		// A search whose last stage collapses its spans answers their
+		// spansets.
+		{"4316", `{ kind = server } | by(name)`, "001: [by(name)=s:root] 001(root){kind=s:server} m=1"},
+		{"4316", `{ kind = server } | count() > 0`, "001: [count()=i:1] 001{kind=s:server} m=1"},
+		{"4316", `{ } | count() > 1`, "001: [count()=i:3] 001{} 002{} 003{} m=3"},
+		{"4316", `{ kind = client } | coalesce()`, "001: [] 002{kind=s:client} 003{kind=s:client} m=2"},
+		{"4316", `{ kind = client } | by(span.rpc.method) | coalesce()`, "001: [] 002{kind=s:client,rpc.method=s:ChildA} 003{kind=s:client,rpc.method=s:ChildB} m=2"},
+		{"4316", `{ } | count() > 0 | by(kind)`, "001: [count()=i:3,by(kind)=s:client] 002{kind=s:client} 003{kind=s:client} m=2 | " +
+			"[count()=i:3,by(kind)=s:server] 001{kind=s:server} m=1"},
+		{"4316", `{ } | min(duration) > 0`, "001: [min(duration)=s:1µs] 001{} 002{} 003{} m=3"},
+		// A spanset aggregate's attribute follows the earlier stages'.
+		{"4573", `{ } | count() > 1 | select(name)`, "001: [count()=i:3] 001(root){} 002(child-a){} 003(child-b){} m=3"},
+		{"4573", `{ } | by(name) | count() > 0 | select(name)`, "001: [by(name)=s:child-a,count()=i:1] 002(child-a){} m=1 | " +
+			"[by(name)=s:child-b,count()=i:1] 003(child-b){} m=1 | " +
+			"[by(name)=s:root,count()=i:1] 001(root){} m=1"},
+		{"4573", `{ } | avg(duration) > 0 | select(name)`, "001: [avg(duration)=s:1.666µs] 001(root){} 002(child-a){} 003(child-b){} m=3"},
+	}
+	for _, materialized := range []bool{false, true} {
+		srv := newMaterializedSelectServer(t, materialized)
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("%s/materialized=%t/%s", tc.issue, materialized, tc.query), func(t *testing.T) {
+				if got := renderSearch(t, srv, tc.query); got != tc.want {
+					t.Errorf("got\n%s\nwant\n%s", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
 // groupedStagesSeed is two traces. `…001`: a Server root `…001` and Client
 // children `…002`, `…003`, all with trace.index=2, child.index 0 / 2 / 3, and
 // custom_tag checkout / checkout / cart. `…002`: a lone Server span `…004`,
@@ -259,23 +331,43 @@ const groupedStagesSeed = `INSERT INTO otel_traces (TraceId, SpanId, ParentSpanI
     ('c0000000000000000000000000000002', '3000000000000004', '', 'solo', 'Server', 2000, toDateTime64('2026-05-01 10:00:00.000000001', 9), 'Unset', map('custom_tag', 'cart', 'child.index', '0', 'trace.index', '0'), map('service.name', 'other'));`
 
 // TestSearchStagesAfterGrouping_ChDB pins the stages after a regrouping
-// stage that #4290 lists: each answers the traces reference Tempo answers.
-// A search ending in an aggregate or a regrouping stage answers its traces
-// without spansets (#4316), so those render as the bare trace ID.
+// stage that #4290 lists, and the field aggregates after coalesce() or
+// another field aggregate that #4407 lists: each answers the spansets
+// reference Tempo answers, with the aggregate attributes in stage order
+// (#4573, #4316).
 func TestSearchStagesAfterGrouping_ChDB(t *testing.T) {
 	cases := []struct{ query, want string }{
-		{`{ span.custom_tag = "checkout" } | by(resource.service.name) | count() > 0`, "001: "},
-		{`{ } | by(name) | count() > 0`, "001: \n002: "},
-		{`{ } | by(rootName) | coalesce()`, "001: \n002: "},
-		{`{ } | coalesce() | by(name)`, "001: \n002: "},
-		{`{ } | by(span.child.index > 1) | count() > 0`, "001: \n002: "},
-		{`{ } | by(span.child.index > 1) | count() > 1`, "001: "},
-		{`{ } >> { } | by(span.child.index > 1) | count() > 0`, "001: "},
-		{`{ } | by(resource.service.name) | max(span.trace.index) > 1`, "001: "},
+		{`{ span.custom_tag = "checkout" } | by(resource.service.name) | count() > 0`, "001: [by(resource.service.name)=s:gateway,count()=i:2] 001{custom_tag=s:checkout,service.name=s:gateway} 002{custom_tag=s:checkout,service.name=s:gateway} m=2"},
+		{`{ } | by(name) | count() > 0`, "001: [by(name)=s:child-a,count()=i:1] 002(child-a){} m=1 | " +
+			"[by(name)=s:child-b,count()=i:1] 003(child-b){} m=1 | " +
+			"[by(name)=s:root,count()=i:1] 001(root){} m=1\n" +
+			"002: [by(name)=s:solo,count()=i:1] 004(solo){} m=1"},
+		{`{ } | by(rootName) | coalesce()`, "001: [] 001{} 002{} 003{} m=3\n002: [] 004{} m=1"},
+		{`{ } | coalesce() | by(name)`, "001: [by(name)=s:child-a] 002(child-a){} m=1 | [by(name)=s:child-b] 003(child-b){} m=1 | " +
+			"[by(name)=s:root] 001(root){} m=1\n002: [by(name)=s:solo] 004(solo){} m=1"},
+		{`{ } | by(span.child.index > 1) | count() > 0`, "001: [by(span.child.index > 1)=b:false,count()=i:1] 001{} m=1 | " +
+			"[by(span.child.index > 1)=b:true,count()=i:2] 002{child.index=s:2} 003{child.index=s:3} m=2\n" +
+			"002: [by(span.child.index > 1)=b:false,count()=i:1] 004{} m=1"},
+		{`{ } | by(span.child.index > 1) | count() > 1`, "001: [by(span.child.index > 1)=b:true,count()=i:2] 002{child.index=s:2} 003{child.index=s:3} m=2"},
+		{`{ } >> { } | by(span.child.index > 1) | count() > 0`, "001: [by(span.child.index > 1)=b:true,count()=i:2] 002{child.index=s:2} 003{child.index=s:3} m=2"},
+		{`{ } | by(resource.service.name) | max(span.trace.index) > 1`, "001: [by(resource.service.name)=s:gateway,max(span.trace.index)=i:2] 001{service.name=s:gateway,trace.index=s:2} 002{service.name=s:gateway,trace.index=s:2} 003{service.name=s:gateway,trace.index=s:2} m=3"},
+		{`{ } | coalesce() | max(span.trace.index) > 1`, "001: [max(span.trace.index)=i:2] 001{trace.index=s:2} 002{trace.index=s:2} 003{trace.index=s:2} m=3"},
+		{`{ } | max(span.trace.index) > 0 | max(span.trace.index) > 0`, "001: [max(span.trace.index)=i:2,max(span.trace.index)=i:2] 001{trace.index=s:2} 002{trace.index=s:2} 003{trace.index=s:2} m=3"},
+		{`{ } >> { } | max(span.child.index) > 0 | max(span.child.index) > 0`, "001: [max(span.child.index)=i:3,max(span.child.index)=i:3] 002{child.index=s:2} 003{child.index=s:3} m=2"},
+		{`{ } | count() > 0 | max(span.trace.index) > 0`, "001: [count()=i:3,max(span.trace.index)=i:2] 001{trace.index=s:2} 002{trace.index=s:2} 003{trace.index=s:2} m=3"},
+		{`{ } | count() > 0 | by(span.custom_tag) | count() > 1`, "001: [count()=i:3,by(span.custom_tag)=s:checkout,count()=i:2] 001{custom_tag=s:checkout} 002{custom_tag=s:checkout} m=2"},
+		// avg() of a number is a float, of a duration a duration; sum()
+		// keeps its operand's type.
+		{`{ } | avg(span.child.index) > 0`, "001: [avg(span.child.index)=d:1.6666666666666667] 001{child.index=s:0} 002{child.index=s:2} 003{child.index=s:3} m=3"},
+		{`{ } | by(span.custom_tag) | avg(duration) > 0`, "001: [by(span.custom_tag)=s:cart,avg(duration)=s:1µs] 003{custom_tag=s:cart} m=1 | " +
+			"[by(span.custom_tag)=s:checkout,avg(duration)=s:2µs] 001{custom_tag=s:checkout} 002{custom_tag=s:checkout} m=2\n" +
+			"002: [by(span.custom_tag)=s:cart,avg(duration)=s:2µs] 004{custom_tag=s:cart} m=1"},
+		{`{ } | sum(span.child.index) > 0`, "001: [sum(span.child.index)=i:5] 001{child.index=s:0} 002{child.index=s:2} 003{child.index=s:3} m=3"},
+		{`{ } | by(span.custom_tag) | count() > 1 | select(name)`, "001: [by(span.custom_tag)=s:checkout,count()=i:2] 001(root){custom_tag=s:checkout} 002(child-a){custom_tag=s:checkout} m=2"},
 		{
 			`{ } | by(name) | select(rootName)`,
-			"001: [by(name)=s:child-a] 002(child-a){} m=1 | [by(name)=s:child-b] 003(child-b){} m=1 | [by(name)=s:root] 001(root){} m=1\n" +
-				"002: [by(name)=s:solo] 004(solo){} m=1",
+			"001: [by(name)=s:child-a] 002(child-a){} m=1 | [by(name)=s:child-b] 003(child-b){} m=1 | " +
+				"[by(name)=s:root] 001(root){} m=1\n002: [by(name)=s:solo] 004(solo){} m=1",
 		},
 	}
 	for _, materialized := range []bool{false, true} {
@@ -310,77 +402,92 @@ func TestSearchByValueKeys_ChDB(t *testing.T) {
 	cases := []struct{ query, want string }{
 		{
 			`{ } | by(span.num > 1) | select(name)`,
-			"005: [by(span.num > 1)=b:false] 002(child-a){} m=1 | [by(span.num > 1)=b:true] 001(root){} 003(child-b){} m=2",
+			"005: [by(span.num > 1)=b:false] 002(child-a){} m=1 | " +
+				"[by(span.num > 1)=b:true] 001(root){num=s:5} 003(child-b){num=s:7} m=2",
 		},
 		{
 			`{ } | by(span.num > 6) | select(name)`,
-			"005: [by(span.num > 6)=b:false] 001(root){} 002(child-a){} m=2 | [by(span.num > 6)=b:true] 003(child-b){} m=1",
+			"005: [by(span.num > 6)=b:false] 001(root){} 002(child-a){} m=2 | " +
+				"[by(span.num > 6)=b:true] 003(child-b){num=s:7} m=1",
 		},
 		{
 			`{ } | by(!(span.num > 6)) | select(name)`,
-			"005: [by(!(span.num > 6))=b:false] 003(child-b){} m=1 | [by(!(span.num > 6))=b:true] 001(root){} 002(child-a){} m=2",
+			"005: [by(!(span.num > 6))=b:false] 003(child-b){num=s:7} m=1 | " +
+				"[by(!(span.num > 6))=b:true] 001(root){} 002(child-a){} m=2",
 		},
 		{
 			`{ } | by(!(span.rpc.method = "Root")) | select(name)`,
-			"005: [by(!(span.rpc.method = `Root`))=b:false] 001(root){} m=1 | " +
+			"005: [by(!(span.rpc.method = `Root`))=b:false] 001(root){rpc.method=s:Root} m=1 | " +
 				"[by(!(span.rpc.method = `Root`))=b:true] 002(child-a){} 003(child-b){} m=2",
 		},
 		{
 			`{ } | by(span.num + 1) | select(name)`,
-			"005: [by(span.num + 1)=b:false] 002(child-a){} m=1 | [by(span.num + 1)=i:6] 001(root){} m=1 | [by(span.num + 1)=i:8] 003(child-b){} m=1",
+			"005: [by(span.num + 1)=b:false] 002(child-a){} m=1 | " +
+				"[by(span.num + 1)=i:6] 001(root){num=s:5} m=1 | " +
+				"[by(span.num + 1)=i:8] 003(child-b){num=s:7} m=1",
 		},
 		{
 			`{ } | by(span.num * 1.5) | select(name)`,
-			"005: [by(span.num * 1.5)=b:false] 002(child-a){} m=1 | [by(span.num * 1.5)=d:10.5] 003(child-b){} m=1 | [by(span.num * 1.5)=d:7.5] 001(root){} m=1",
+			"005: [by(span.num * 1.5)=b:false] 002(child-a){} m=1 | " +
+				"[by(span.num * 1.5)=d:10.5] 003(child-b){num=s:7} m=1 | " +
+				"[by(span.num * 1.5)=d:7.5] 001(root){num=s:5} m=1",
 		},
 		// Arithmetic is an integer when both operands are and a float
 		// otherwise, durations included; a unary minus keeps its operand's
 		// type; a non-finite float is proto3 JSON's "Infinity".
 		{
 			`{ } | by(span.num + span.num) | select(name)`,
-			"005: [by(span.num + span.num)=b:false] 002(child-a){} m=1 | [by(span.num + span.num)=i:10] 001(root){} m=1 | " +
-				"[by(span.num + span.num)=i:14] 003(child-b){} m=1",
+			"005: [by(span.num + span.num)=b:false] 002(child-a){} m=1 | " +
+				"[by(span.num + span.num)=i:10] 001(root){num=s:5} m=1 | " +
+				"[by(span.num + span.num)=i:14] 003(child-b){num=s:7} m=1",
 		},
 		{
 			`{ span.num != nil } | by(-span.num) | select(name)`,
-			"005: [by(-span.num)=i:-5] 001(root){} m=1 | [by(-span.num)=i:-7] 003(child-b){} m=1",
+			"005: [by(-span.num)=i:-5] 001(root){num=s:5} m=1 | " +
+				"[by(-span.num)=i:-7] 003(child-b){num=s:7} m=1",
 		},
 		{
 			`{ } | by(span.num % 2) | select(name)`,
-			"005: [by(span.num % 2)=b:false] 002(child-a){} m=1 | [by(span.num % 2)=i:1] 001(root){} 003(child-b){} m=2",
+			"005: [by(span.num % 2)=b:false] 002(child-a){} m=1 | " +
+				"[by(span.num % 2)=i:1] 001(root){num=s:5} 003(child-b){num=s:7} m=2",
 		},
 		{
 			`{ } | by(duration * 2) | select(name)`,
-			"005: [by(duration * 2)=d:2000] 002(child-a){} 003(child-b){} m=2 | [by(duration * 2)=d:6000] 001(root){} m=1",
+			"005: [by(duration * 2)=d:2000] 002(child-a){} 003(child-b){} m=2 | " +
+				"[by(duration * 2)=d:6000] 001(root){} m=1",
 		},
 		{
 			`{ } | by(nestedSetLeft / 0.0) | select(name)`,
-			"005: [by(nestedSetLeft / 0.0)=d:+Inf] 001(root){} 002(child-a){} 003(child-b){} m=3",
+			"005: [by(nestedSetLeft / 0.0)=d:+Inf] 001(root){nestedSetLeft=i:1} 002(child-a){nestedSetLeft=i:2} 003(child-b){nestedSetLeft=i:4} m=3",
 		},
 		// A NOT over a bare boolean attribute negates the attribute's value.
 		{
 			`{ span.flag != nil } | by(!span.flag) | select(name)`,
-			"005: [by(!span.flag)=b:false] 001(root){} m=1 | [by(!span.flag)=b:true] 003(child-b){} m=1",
+			"005: [by(!span.flag)=b:false] 001(root){flag=s:true} m=1 | " +
+				"[by(!span.flag)=b:true] 003(child-b){flag=s:false} m=1",
 		},
 		// A key folded to IN carries Tempo's spelling of the operator.
 		{
 			`{ } | by(span.num = 5 || span.num = 7) | select(name)`,
-			"005: [by(span.num IN [5, 7])=b:false] 002(child-a){} m=1 | [by(span.num IN [5, 7])=b:true] 001(root){} 003(child-b){} m=2",
+			"005: [by(span.num IN [5, 7])=b:false] 002(child-a){} m=1 | " +
+				"[by(span.num IN [5, 7])=b:true] 001(root){num=s:5} 003(child-b){num=s:7} m=2",
 		},
 		// A key computing over a nested-set intrinsic reads the numbering.
 		{
 			`{ } | by(nestedSetLeft > 1) | select(name)`,
-			"005: [by(nestedSetLeft > 1)=b:false] 001(root){} m=1 | [by(nestedSetLeft > 1)=b:true] 002(child-a){} 003(child-b){} m=2",
+			"005: [by(nestedSetLeft > 1)=b:false] 001(root){} m=1 | " +
+				"[by(nestedSetLeft > 1)=b:true] 002(child-a){nestedSetLeft=i:2} 003(child-b){nestedSetLeft=i:4} m=2",
 		},
 		{
 			`{ } | by(nestedSetParent) | select(name)`,
-			"005: [by(nestedSetParent)=i:-1] 001(root){} m=1 | [by(nestedSetParent)=i:1] 002(child-a){} 003(child-b){} m=2",
+			"005: [by(nestedSetParent)=i:-1] 001(root){nestedSetParent=i:-1} m=1 | " +
+				"[by(nestedSetParent)=i:1] 002(child-a){nestedSetParent=i:1} 003(child-b){nestedSetParent=i:1} m=2",
 		},
 		{
 			`{ } | by(span.rpc.method) | by(kind) | select(name)`,
-			"005: [by(span.rpc.method)=s:ChildA,by(kind)=s:client] 002(child-a){} m=1 | " +
-				"[by(span.rpc.method)=s:ChildB,by(kind)=s:client] 003(child-b){} m=1 | " +
-				"[by(span.rpc.method)=s:Root,by(kind)=s:server] 001(root){} m=1",
+			"005: [by(span.rpc.method)=s:ChildA,by(kind)=s:client] 002(child-a){kind=s:client,rpc.method=s:ChildA} m=1 | " +
+				"[by(span.rpc.method)=s:ChildB,by(kind)=s:client] 003(child-b){kind=s:client,rpc.method=s:ChildB} m=1 | " +
+				"[by(span.rpc.method)=s:Root,by(kind)=s:server] 001(root){kind=s:server,rpc.method=s:Root} m=1",
 		},
 		{
 			`{ } | by(name) | by(name) | select(name)`,
@@ -391,8 +498,15 @@ func TestSearchByValueKeys_ChDB(t *testing.T) {
 		// One name selected in two scopes is two attributes.
 		{
 			`({ kind = server } | select(span.service.name)) || ({ kind = client } | select(resource.service.name))`,
-			"005: [] 001{service.name=s:gateway,service.name=s:span-svc} 002{service.name=s:gateway} 003{service.name=s:gateway} m=3",
+			"005: [] 001{kind=s:server,service.name=s:gateway,service.name=s:span-svc} 002{kind=s:client,service.name=s:gateway} 003{kind=s:client,service.name=s:gateway} m=3",
 		},
+		// An unscoped attribute is the span's and the resource's: a span
+		// returns each one its conditions load.
+		{`{ } | select(.service.name)`, "005: [] 001{service.name=s:gateway,service.name=s:span-svc} 002{service.name=s:gateway} 003{service.name=s:gateway} m=3"},
+		{`{ .service.name = "span-svc" }`, "005: [] 001{service.name=s:span-svc} m=1"},
+		{`{ .service.name = "gateway" }`, "005: [] 002{service.name=s:gateway} 003{service.name=s:gateway} m=2"},
+		{`{ } | by(.service.name)`, "005: [by(.service.name)=s:gateway] 002{service.name=s:gateway} 003{service.name=s:gateway} m=2 | " +
+			"[by(.service.name)=s:span-svc] 001{service.name=s:gateway,service.name=s:span-svc} m=1"},
 		{`({ } | by(span.num > 1)) >> ({ })`, spansetOperationMultiple},
 		{`({ kind = client } | by(span.num + 1)) >> ({ })`, spansetOperationMultiple},
 		{`({ } | by(!(span.rpc.method = "Root"))) >> ({ })`, spansetOperationMultiple},
@@ -470,11 +584,56 @@ func TestSpansetGuardRaisesForEvaluatedTraces_ChDB(t *testing.T) {
 		{`({ kind = server } | by(name)) >> ({ kind = client })`, spansetOperationMultiple},
 		{`({ kind = server } | by(name)) !>> ({ kind = client })`, spansetOperationMultiple},
 		{`({ kind = consumer } | by(kind)) >> (({ kind = internal } | by(name)) > ({ kind = consumer }))`, ""},
-		{`(({ kind = internal } | by(name)) > ({ kind = consumer })) || ({ kind = consumer })`, "a03: [] 002(c){} m=1"},
+		{`(({ kind = internal } | by(name)) > ({ kind = consumer })) || ({ kind = consumer })`, "a03: [] 002(c){kind=s:consumer} m=1"},
 		{`(({ kind = server } | by(name)) > ({ kind = client })) && ({ name = "c" })`, spansetOperationMultiple},
 	}
 	for _, materialized := range []bool{false, true} {
 		srv := newMaterializedServer(t, materialized, guardWindowSeed)
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("materialized=%t/%s", materialized, tc.query), func(t *testing.T) {
+				if got := renderSearchWindow(t, srv, tc.query, start, end); got != tc.want {
+					t.Errorf("got\n%s\nwant\n%s", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// windowEdgeSeed is one trace straddling the start of the window 11:30-13:00:
+// a root `…001` at 11:00 (span.num 9) and two children `…002` and `…003` at
+// 12:00 (span.num 2 and 4).
+const windowEdgeSeed = `INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, SpanName, SpanKind, Duration, Timestamp, StatusCode, SpanAttributes, ResourceAttributes) VALUES
+    ('e0000000000000000000000000000001', '7000000000000001', '', 'root', 'Server', 1000, toDateTime64('2026-05-01 11:00:00', 9), 'Unset', map('num', '9'), map('service.name', 'gateway')),
+    ('e0000000000000000000000000000001', '7000000000000002', '7000000000000001', 'child-a', 'Client', 1000, toDateTime64('2026-05-01 12:00:00', 9), 'Unset', map('num', '2'), map('service.name', 'gateway')),
+    ('e0000000000000000000000000000001', '7000000000000003', '7000000000000001', 'child-b', 'Client', 1000, toDateTime64('2026-05-01 12:00:01', 9), 'Unset', map('num', '4'), map('service.name', 'gateway'));`
+
+// TestSearchAggregateEndingReadsTheWindow_ChDB pins that the spansets of a
+// search ending in a spanset aggregate read the span rows the search's own
+// aggregate reads, over windowEdgeSeed and the window 11:30-13:00. A spanset
+// aggregate at the top of a query aggregates the matched spans inside the
+// window alone (docs/operations.md), so the trace passes on its two children
+// and its spanset holds them with the aggregate's value over them, never
+// the root the per-trace window would also read.
+func TestSearchAggregateEndingReadsTheWindow_ChDB(t *testing.T) {
+	const (
+		start = "1777635000" // 2026-05-01T11:30:00Z
+		end   = "1777640400" // 2026-05-01T13:00:00Z
+	)
+	cases := []struct{ query, want string }{
+		{`{ } | count() > 0`, "001: [count()=i:2] 002{} 003{} m=2"},
+		{`{ } | count() = 2`, "001: [count()=i:2] 002{} 003{} m=2"},
+		{`{ } | count() > 2`, ""},
+		{`{ } | avg(span.num) > 0`, "001: [avg(span.num)=d:3] 002{num=s:2} 003{num=s:4} m=2"},
+		{`{ } | max(span.num) < 5`, "001: [max(span.num)=i:4] 002{num=s:2} 003{num=s:4} m=2"},
+		{`{ } | by(name) | count() > 0`, "001: [by(name)=s:child-a,count()=i:1] 002(child-a){} m=1 | [by(name)=s:child-b,count()=i:1] 003(child-b){} m=1"},
+		{`{ } | by(resource.service.name) | count() = 2`, "001: [by(resource.service.name)=s:gateway,count()=i:2] 002{service.name=s:gateway} 003{service.name=s:gateway} m=2"},
+		// An aggregate a later stage reads still counts the widened window
+		// (#4610): the first count() sees the root, the last one the
+		// window's two children.
+		{`{ } | count() > 0 | count() > 1`, "001: [count()=i:3,count()=i:2] 002{} 003{} m=2"},
+	}
+	for _, materialized := range []bool{false, true} {
+		srv := newMaterializedServer(t, materialized, windowEdgeSeed)
 		for _, tc := range cases {
 			t.Run(fmt.Sprintf("materialized=%t/%s", materialized, tc.query), func(t *testing.T) {
 				if got := renderSearchWindow(t, srv, tc.query, start, end); got != tc.want {

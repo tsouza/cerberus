@@ -391,7 +391,9 @@ func searchWindowFromCtx(ctx context.Context) (time.Time, time.Time) {
 // Only the plain-search shape is matched — a bare Scan (`{}`) or a
 // Filter(Scan) (`{ <matchers> }`), alone or as the Input of a
 // TraceLookupFilter (`{ rootName = name }`, whose output rows are its Input's
-// span rows, so ranking them by trace is the same top-N). Metrics pipelines (Aggregate), structural
+// span rows, so ranking them by trace is the same top-N), each also under the
+// Project decorateSpans reads the search envelope's values off it with
+// (bounded below the Project). Metrics pipelines (Aggregate), structural
 // joins, set operations, and the already-bounded nested-set / structure-tab
 // plans (handled by stampNestedSetTraceLimit) are returned unchanged: those
 // either don't drain per-trace summaries or carry their own bound.
@@ -399,21 +401,40 @@ func stampSearchTraceLimit(plan chplan.Node, limit int64, start, end time.Time, 
 	if limit <= 0 || plan == nil {
 		return plan
 	}
+	if p, ok := plan.(*chplan.Project); ok && isPlainSearchShape(p.Input) {
+		// The span rows decorateSpans decorates for the search envelope are
+		// the same rows; bound them below the decoration, whose reads the
+		// drained source carries.
+		var reads []chplan.Expr
+		for _, pr := range p.Projections {
+			reads = append(reads, pr.Expr)
+		}
+		bounded := *p
+		bounded.Input = searchTraceLimitOver(p.Input, reads, limit, start, end, s)
+		return &bounded
+	}
 	if !isPlainSearchShape(plan) {
 		return plan
 	}
+	return searchTraceLimitOver(plan, nil, limit, start, end, s)
+}
+
+// searchTraceLimitOver is the SearchTraceLimit stampSearchTraceLimit bounds
+// the plain-search row source plan with, the drained source also carrying
+// every column the expressions alsoRead read.
+func searchTraceLimitOver(plan chplan.Node, alsoRead []chplan.Expr, limit int64, start, end time.Time, s schema.Traces) chplan.Node {
 	// The drain is built from a clone before the rank source is folded into
 	// plan in place: boundSearchRowSource windows the per-trace subqueries it
 	// reaches where they stand.
 	var drain chplan.Node
 	if drainStart, drainEnd, widened := drainWindow(start, end, s); widened {
 		source := dropTraceScopedConjuncts(chplan.CloneNode(plan), s.TraceIDColumn)
-		drain = boundSearchRowSource(source, nil, drainStart, drainEnd, start, end, s)
+		drain = boundSearchRowSource(source, alsoRead, drainStart, drainEnd, start, end, s)
+	}
+	if drain == nil {
+		return &chplan.SearchTraceLimit{Input: boundSearchRowSource(plan, alsoRead, start, end, start, end, s), TraceLimit: limit}
 	}
 	rank := boundSearchRowSource(plan, nil, start, end, start, end, s)
-	if drain == nil {
-		return &chplan.SearchTraceLimit{Input: rank, TraceLimit: limit}
-	}
 	return &chplan.SearchTraceLimit{Input: drain, Rank: rank, TraceLimit: limit}
 }
 
@@ -649,8 +670,8 @@ func boundPlainSearchSource(
 // consumed by the search response projection, the trace-ranking drain, and
 // the query predicate, including the materialized attribute column a
 // FieldAccess lowered over the open span row reads in its map cell's place.
-// A per-trace lookup column a TraceLookupFilter joins in
-// (traceScopedLookups) is not a span column and stays out. SearchTraceLimit is only constructed for the bounded
+// A per-trace lookup column a TraceLookupFilter joins in (traceScopedLookups,
+// a spanset aggregate's values) is not a span column and stays out. SearchTraceLimit is only constructed for the bounded
 // search path, whose caller always applies the canonical sample projection.
 func searchTraceLimitInputColumns(existing []string, reads []chplan.Expr, s schema.Traces) []string {
 	columns := make(map[string]struct{}, len(existing))
@@ -673,7 +694,7 @@ func searchTraceLimitInputColumns(existing []string, reads []chplan.Expr, s sche
 		chplan.InspectExpr(e, func(expr chplan.Expr) bool {
 			switch v := expr.(type) {
 			case *chplan.ColumnRef:
-				if !isTraceScopedLookupColumn(v.Name) {
+				if !isTraceScopedLookupColumn(v.Name) && !isSpansetAttrColumn(v.Name) {
 					add(v.Name)
 				}
 			case *chplan.FieldAccess:

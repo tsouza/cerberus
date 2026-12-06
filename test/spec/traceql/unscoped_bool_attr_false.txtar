@@ -15,7 +15,7 @@ INSERT INTO otel_traces (TraceId, SpanId, _hit) VALUES
     ('a0000000000000000000000000000004', '0000000000000004', false);
 -- expected_rows --
 [
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000002", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
+  ["", {"__cerberus_attr:0:s:cache.hit": "=false", "__cerberus_attr:1:s:cache.hit": "", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000002", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
 ]
 -- parity --
 oracle: tempo
@@ -23,22 +23,49 @@ endpoint: /api/search
 scope: full
 -- args --
 [0] string = "cache.hit"
-[1] string = "cache.hit"
-[2] string = "cache.hit"
-[3] string = "false"
+[1] string = "false"
+[2] string = "="
+[3] string = "cache.hit"
+[4] string = ""
+[5] string = ""
+[6] string = "cache.hit"
+[7] string = "false"
+[8] string = "="
+[9] string = "cache.hit"
+[10] string = ""
+[11] string = ""
+[12] string = "cache.hit"
+[13] string = "cache.hit"
+[14] string = "cache.hit"
+[15] string = "false"
 -- chplan --
-Filter predicate=(FnIf(FnMapContainsKey(SpanAttributes, "cache.hit"), SpanAttributes["cache.hit"], ResourceAttributes["cache.hit"]) = "false")
-  Scan(otel_traces)
+Project [TraceId, SpanId, Timestamp, FnIf((SpanAttributes["cache.hit"] = "false"), FnIfNull(FnConcat("=", FnToString(SpanAttributes["cache.hit"])), ""), "") AS __cerberus_attr:0:s:cache.hit, FnIf((ResourceAttributes["cache.hit"] = "false"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["cache.hit"])), ""), "") AS __cerberus_attr:1:s:cache.hit]
+  Filter predicate=(FnIf(FnMapContainsKey(SpanAttributes, "cache.hit"), SpanAttributes["cache.hit"], ResourceAttributes["cache.hit"]) = "false")
+    Scan(otel_traces)
 -- sql --
-SELECT * FROM `otel_traces` WHERE (if(mapContains(`SpanAttributes`, ?), `SpanAttributes`[?], `ResourceAttributes`[?]) = ?)
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:cache.hit`, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:1:s:cache.hit` FROM (SELECT * FROM `otel_traces` WHERE (if(mapContains(`SpanAttributes`, ?), `SpanAttributes`[?], `ResourceAttributes`[?]) = ?))
 -- args_optimized --
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "cache.hit"
+[3] string = "__cerberus_attr:0:s:cache.hit"
 [4] string = "cache.hit"
-[5] string = "cache.hit"
-[6] string = "false"
+[5] string = "false"
+[6] string = "="
+[7] string = "cache.hit"
+[8] string = ""
+[9] string = ""
+[10] string = "__cerberus_attr:1:s:cache.hit"
+[11] string = "cache.hit"
+[12] string = "false"
+[13] string = "="
+[14] string = "cache.hit"
+[15] string = ""
+[16] string = ""
+[17] string = "cache.hit"
+[18] string = "cache.hit"
+[19] string = "cache.hit"
+[20] string = "false"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -47,4 +74,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (if(mapContains(`SpanAttributes`, ?), `SpanAttributes`[?], `ResourceAttributes`[?]) = ?))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?), ?, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (if(mapContains(`SpanAttributes`, ?), `SpanAttributes`[?], `ResourceAttributes`[?]) = ?))

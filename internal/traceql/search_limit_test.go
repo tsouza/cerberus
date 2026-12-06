@@ -98,7 +98,7 @@ func TestSearchWindow_MetricsGuard(t *testing.T) {
 func TestSearchWindow_PlainNotDoubleFolded(t *testing.T) {
 	t.Parallel()
 	plan := lowerSearchWindowed(t, `{ resource.service.name = "a" }`, 20, winStart, winEnd)
-	limited, ok := plan.(*chplan.SearchTraceLimit)
+	limited, ok := Undecorated(plan).(*chplan.SearchTraceLimit)
 	if !ok || limited.Rank == nil {
 		t.Fatalf("lowered plan = %T, want a *chplan.SearchTraceLimit with a Rank", plan)
 	}
@@ -115,7 +115,7 @@ func TestSearchTraceLimit_PlainInputSchemaIsClosed(t *testing.T) {
 	t.Parallel()
 
 	plan := lowerSearch(t, `{ resource.service.name = "frontend" }`, 20)
-	limited, ok := plan.(*chplan.SearchTraceLimit)
+	limited, ok := Undecorated(plan).(*chplan.SearchTraceLimit)
 	if !ok {
 		t.Fatalf("lowered plan = %T, want *chplan.SearchTraceLimit", plan)
 	}
@@ -359,7 +359,7 @@ func TestSearchWindow_GroupByAggregateWindowed(t *testing.T) {
 func TestSearchWindow_TraceScopedCohortWindowed(t *testing.T) {
 	t.Parallel()
 	plan := lowerSearchWindowed(t, `{ traceDuration > 1s }`, 200, winStart, winEnd)
-	stl, ok := plan.(*chplan.SearchTraceLimit)
+	stl, ok := Undecorated(plan).(*chplan.SearchTraceLimit)
 	if !ok {
 		t.Fatalf("plan = %T, want *chplan.SearchTraceLimit", plan)
 	}
@@ -436,7 +436,7 @@ func TestDropTraceScopedConjuncts(t *testing.T) {
 func TestSearchTraceLimit_SpanOperandLookupBounded(t *testing.T) {
 	t.Parallel()
 	plan := lowerSearchWindowed(t, `{ rootName = name || traceDuration > 2s }`, 20, winStart, winEnd)
-	stl, ok := plan.(*chplan.SearchTraceLimit)
+	stl, ok := Undecorated(plan).(*chplan.SearchTraceLimit)
 	if !ok {
 		t.Fatalf("plan = %T, want *chplan.SearchTraceLimit", plan)
 	}

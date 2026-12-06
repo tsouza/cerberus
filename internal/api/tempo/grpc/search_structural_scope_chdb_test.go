@@ -47,8 +47,7 @@ import (
 // cases in this file place no two candidate spans of the same trace at the
 // same count, so the per-trace multiset is already an exact assertion here.
 // Sorted so callers can assert it with reflect.DeepEqual / slices.Equal
-// without depending on wire order. A trace with no SpanSet at all (the
-// aggregate-pipeline shape, not used by either case in this file)
+// without depending on wire order. A trace with no SpanSet at all
 // contributes nothing.
 func grpcSearchTraceQL(ctx context.Context, t *testing.T, client tempopb.StreamingQuerierClient, query string, start, end time.Time) []string {
 	t.Helper()

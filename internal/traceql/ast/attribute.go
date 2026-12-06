@@ -77,6 +77,16 @@ func NewIntrinsic(n Intrinsic) Attribute {
 	return Attribute{Scope: AttributeScopeNone, Name: n.String(), Intrinsic: n}
 }
 
+// SameField reports whether a and b name the same field: the same
+// intrinsic whatever its spelling, or the same attribute name in the same
+// scope and parent qualification.
+func (a Attribute) SameField(b Attribute) bool {
+	if a.Intrinsic != IntrinsicNone || b.Intrinsic != IntrinsicNone {
+		return a.Intrinsic == b.Intrinsic
+	}
+	return a.Name == b.Name && a.Scope == b.Scope && a.Parent == b.Parent
+}
+
 func (a Attribute) String() string {
 	// The surface path is the qualifiers, `parent` then the scope, and the
 	// name, joined by dots. An unqualified user attribute is written with a

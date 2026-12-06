@@ -120,11 +120,11 @@ func TestPlainSearchZeroLookbackIsTheRank(t *testing.T) {
 	const query = `{ resource.service.name = "a" && name = "b" }`
 	zero := schema.DefaultOTelTraces()
 	zero.MaxTraceDuration = 0
-	single, ok := lowerWithSchema(t, ctx, query, zero).(*chplan.SearchTraceLimit)
+	single, ok := Undecorated(lowerWithSchema(t, ctx, query, zero)).(*chplan.SearchTraceLimit)
 	if !ok || single.Rank != nil {
 		t.Fatalf("zero-lookback plain search = %#v, want a SearchTraceLimit without a Rank", single)
 	}
-	drained, ok := lowerWithSchema(t, ctx, query, schema.DefaultOTelTraces()).(*chplan.SearchTraceLimit)
+	drained, ok := Undecorated(lowerWithSchema(t, ctx, query, schema.DefaultOTelTraces())).(*chplan.SearchTraceLimit)
 	if !ok || drained.Rank == nil {
 		t.Fatalf("plain search = %#v, want a SearchTraceLimit with a Rank", drained)
 	}

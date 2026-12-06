@@ -34,7 +34,9 @@ func PushLeafPredicate(n Node, pred Expr) Node {
 // Filter(Scan) / Scan leaves), and perTrace into every per-trace subquery the
 // spine carries: each trace-cohort subquery (CohortSubqueries) of a Filter or
 // TraceLookupFilter predicate, and each lookup relation of a
-// TraceLookupFilter. A bare Scan is wrapped in a Filter; a Filter(Scan) gets
+// TraceLookupFilter — except a lookup that aggregates the rows the
+// TraceLookupFilter reads (LookupsReadRows), which takes the window those rows
+// take. A bare Scan is wrapped in a Filter; a Filter(Scan) gets
 // rows conjoined; every interior node recurses into all children via the
 // exhaustively-tested RewriteChildren. A Node behind an Expr slot is invisible
 // to RewriteChildren, so the cohort subqueries are reached explicitly. Inside a
@@ -90,11 +92,16 @@ func PushLeafWindow(n Node, rows, perTrace Expr) Node {
 		// comparison against a literal, OR'd with a row comparison
 		// (`{ rootName = name || traceDuration > 1s }`), keeps its per-trace
 		// membership subquery in this predicate. Each lookup relation is a
-		// per-trace subquery; the row source takes the rows predicate.
+		// per-trace subquery, unless it aggregates the rows the row source
+		// reads (LookupsReadRows); the row source takes the rows predicate.
 		PushLeafPredicateIntoCohort(v.Predicate, perTrace)
 		out := *v
 		out.Lookups = make([]Node, len(v.Lookups))
 		for i, lookup := range v.Lookups {
+			if v.LookupsReadRows {
+				out.Lookups[i] = PushLeafWindow(lookup, rows, perTrace)
+				continue
+			}
 			out.Lookups[i] = PushLeafPredicate(lookup, perTrace)
 		}
 		out.Input = PushLeafWindow(v.Input, rows, perTrace)

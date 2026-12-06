@@ -44,20 +44,17 @@
 //	}
 //
 // Each TraceSummary carries a real TraceID (internal/api/tempo/handler.go's
-// toTraceSummaries) plus, for a selector/structural/select() shape, a
-// SpanSet whose Matched field is the trace's TRUE matched-span count
-// (uncapped by the spss display limit). runCerberusTraceQL reshapes the
-// response into one property.OutcomeRow per matched span — TraceID
-// repeated Matched times per trace — mirroring the oracle's own per-span
-// row shape (oracle/traceql.Evaluate's doc). A trace-scoped aggregate
-// pipeline (count()/avg|min|max|sum(duration)) collapses to one summary
-// row per trace with no SpanSet at all, so those traces contribute exactly
-// one row each — again mirroring the oracle's per-trace SET projection for
-// that shape. property.CompareTraceIdentityOutcomes then multiset-compares
-// rows by TraceID: a substituted, missing, duplicated, or scope-swapped
-// trace identity is caught even when the total row count agrees, which
-// the previous inspected-span-count-only comparison could not
-// distinguish.
+// toTraceSummaries) plus a SpanSet whose Matched field is the trace's
+// TRUE matched-span count (uncapped by the spss display limit).
+// runCerberusTraceQL reshapes the response into one property.OutcomeRow
+// per matched span, carrying its (TraceID, SpanID), mirroring the oracle's
+// own per-span row shape (oracle/traceql.Evaluate's doc) for every shape:
+// a trace-scoped aggregate pipeline (count()/avg|min|max|sum(duration))
+// answers each kept trace's spanset with its spans too.
+// property.CompareTraceIdentityOutcomes then compares the span-identity
+// sets: a substituted, missing, duplicated, or scope-swapped span is caught
+// even when the total row count agrees, which the previous
+// inspected-span-count-only comparison could not distinguish.
 //
 // The TraceSummary collapse rule (Tempo keys by SpanName+Timestamp,
 // merging spans that share that tuple) is avoided by the generator:
@@ -311,20 +308,18 @@ func TestTraceQL_PropertyShapeRoster(t *testing.T) {
 //	}
 //
 // traceIdentityRows reshapes parsed.Traces into one OutcomeRow per matched
-// span (TraceID repeated by that trace's SpanSet.Matched count) for a
-// selector/structural/select() shape, or exactly one row per trace for a
-// trace-scoped aggregate shape whose summaries carry no SpanSet at all —
-// see its own doc for the full projection this mirrors on the oracle
-// side (oracle/traceql.Evaluate's doc).
+// span — see its own doc for the full projection this mirrors on the
+// oracle side (oracle/traceql.Evaluate's doc).
 //
-// The X-Cerberus-Inspected-Spans header — the drained span-ROW count,
+// The X-Cerberus-Inspected-Spans header — the drained row count,
 // independent of how toTraceSummaries grouped them — is cross-checked
 // against the reshaped rows' own total below as a secondary, complementary
-// signal: for the selector/structural/select() shapes (the only shapes
-// whose summaries carry a SpanSet, so the only shapes this check applies
-// to) the two must agree, or the wire reply is internally inconsistent
-// (a malformed-reply case that must stay red rather than silently produce
-// a green row-count coincidence).
+// signal: for the selector/structural/select() shapes, whose drained rows
+// are the matched spans themselves, the two must agree, or the wire reply
+// is internally inconsistent (a malformed-reply case that must stay red
+// rather than silently produce a green row-count coincidence). An
+// aggregate shape drains one row per trace and resolves its spansets'
+// spans separately, so the check does not apply to it.
 // propertyWindowMarginSec brackets the dataset anchor by ~a year on each
 // side — wide enough that the /api/search window can never clip a generated
 // span, while still being a real (non-windowless) request that skips the
@@ -395,11 +390,11 @@ func runCerberusTraceQL(ctx context.Context, baseURL string, q property.Query) p
 		}
 	}
 
-	rows, matchedTotal, anySpanSet, err := traceIdentityRows(parsed.Traces)
+	rows, matchedTotal, aggregated, err := traceIdentityRows(parsed.Traces)
 	if err != nil {
 		return property.Outcome{Err: err}
 	}
-	if anySpanSet && matchedTotal != inspectedSpans {
+	if !aggregated && matchedTotal != inspectedSpans {
 		return property.Outcome{
 			Err: fmt.Errorf("property: trace summaries' matched-span total=%d disagrees with %s header=%d",
 				matchedTotal, tempo.HeaderInspectedSpans, inspectedSpans),
@@ -411,34 +406,28 @@ func runCerberusTraceQL(ctx context.Context, baseURL string, q property.Query) p
 // traceIdentityRows reshapes a /api/search response's TraceSummary array
 // into the OutcomeRow shape property.CompareTraceIdentityOutcomes expects:
 // one row per matched SPAN, carrying the span's own (TraceID, SpanID) from
-// SpanSet.Spans (see internal/api/tempo/handler.go's observeSpan), for a
-// selector/structural/select() shape, or exactly one row per trace for a
-// trace-scoped aggregate (count()/avg|min|max|sum(duration)) shape, whose
-// collapsed-to-one-row-per-trace summaries carry no SpanSet at all
-// (isSpansetAggregateShape's branch never populates the reserved
-// __cerberus_spanID slot, so buildSpanSets returns nil). Distinguishing the
-// two shapes from the wire response alone — rather than from the query
-// text — means this helper never needs to duplicate the oracle's own
-// parser: a summary's SpanSet presence already tells us which projection
-// its endpoint promises.
+// SpanSet.Spans (see internal/api/tempo/handler.go's observeSpan). A
+// summary with no SpanSet contributes a row with no SpanID, which the
+// comparator reports against the oracle's span rows.
 //
 // The runner requests propertySpansPerSpanSet spans per spanset so every
 // matched span's identity is present; a spanset whose Spans list is shorter
 // than its own Matched count (the trace's true matched-span count, uncapped
 // by spss) is an error, never a silently narrower comparison.
 //
-// Returns the rows, the summed per-trace matched-span count (0 when no
-// summary carried a SpanSet), and whether any summary carried one at all
-// (so the caller's inspected-span cross-check can skip the aggregate shape,
-// which has no wire-observable per-trace count to check it against).
-func traceIdentityRows(traces []tempo.TraceSummary) (rows []property.OutcomeRow, matchedTotal int, anySpanSet bool, err error) {
+// Returns the rows, the summed per-trace matched-span count, and whether
+// any spanset carries spanset attributes — the attribute an aggregate stage
+// adds (count(), avg(duration), …) — which tells the caller, from the wire
+// response alone rather than from the query text, that the drain was one
+// row per trace and the inspected-span cross-check does not apply.
+func traceIdentityRows(traces []tempo.TraceSummary) (rows []property.OutcomeRow, matchedTotal int, aggregated bool, err error) {
 	for _, tr := range traces {
 		if len(tr.SpanSets) == 0 {
 			rows = append(rows, property.OutcomeRow{Labels: map[string]string{}, TraceID: tr.TraceID})
 			continue
 		}
-		anySpanSet = true
 		set := tr.SpanSets[0]
+		aggregated = aggregated || len(set.Attributes) > 0
 		matchedTotal += set.Matched
 		if len(set.Spans) != set.Matched {
 			return nil, 0, false, fmt.Errorf(
@@ -454,5 +443,5 @@ func traceIdentityRows(traces []tempo.TraceSummary) (rows []property.OutcomeRow,
 			rows = append(rows, property.OutcomeRow{Labels: map[string]string{}, TraceID: tr.TraceID, SpanID: span.SpanID})
 		}
 	}
-	return rows, matchedTotal, anySpanSet, nil
+	return rows, matchedTotal, aggregated, nil
 }
