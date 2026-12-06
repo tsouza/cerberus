@@ -1,12 +1,26 @@
 -- query.traceql --
 { resource.service.name = "frontend" } | select(resource.service.namespace, resource.k8s.cluster.name)
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, `ResourceAttributes`[?] AS `0|service.namespace`, `ResourceAttributes`[?] AS `1|k8s.cluster.name` FROM (SELECT * FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?))
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:service.name`, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:1:s:service.namespace`, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:2:s:k8s.cluster.name` FROM (SELECT * FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?))
 -- args --
-[0] string = "service.namespace"
-[1] string = "k8s.cluster.name"
-[2] string = "service.name"
-[3] string = "frontend"
+[0] string = "service.name"
+[1] string = "frontend"
+[2] string = "="
+[3] string = "service.name"
+[4] string = ""
+[5] string = ""
+[6] string = "service.namespace"
+[7] string = "="
+[8] string = "service.namespace"
+[9] string = ""
+[10] string = ""
+[11] string = "k8s.cluster.name"
+[12] string = "="
+[13] string = "k8s.cluster.name"
+[14] string = ""
+[15] string = ""
+[16] string = "service.name"
+[17] string = "frontend"
 -- seed --
 CREATE TABLE otel_traces (
     TraceId String,
@@ -19,10 +33,10 @@ INSERT INTO otel_traces VALUES
     ('a0000000000000000000000000000002', '0000000000000002', toDateTime64('2026-01-01 00:00:01', 9), map('service.name', 'backend',  'service.namespace', 'api', 'k8s.cluster.name', 'stg'));
 -- expected_rows --
 [
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_sel_str_0|service.namespace": "web", "__cerberus_sel_str_1|k8s.cluster.name": "prod", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001", "k8s.cluster.name": "prod", "service.name": "frontend", "service.namespace": "web"}, "2026-01-01T00:00:00Z", 0]
+  ["", {"__cerberus_attr:0:s:service.name": "=frontend", "__cerberus_attr:1:s:service.namespace": "=web", "__cerberus_attr:2:s:k8s.cluster.name": "=prod", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001", "k8s.cluster.name": "prod", "service.name": "frontend", "service.namespace": "web"}, "2026-01-01T00:00:00Z", 0]
 ]
 -- chplan --
-Project [TraceId, SpanId, Timestamp, ResourceAttributes["service.namespace"] AS 0|service.namespace, ResourceAttributes["k8s.cluster.name"] AS 1|k8s.cluster.name]
+Project [TraceId, SpanId, Timestamp, FnIf((ResourceAttributes["service.name"] = "frontend"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["service.name"])), ""), "") AS __cerberus_attr:0:s:service.name, FnIf(FnMapContainsKey(ResourceAttributes, "service.namespace"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["service.namespace"])), ""), "") AS __cerberus_attr:1:s:service.namespace, FnIf(FnMapContainsKey(ResourceAttributes, "k8s.cluster.name"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["k8s.cluster.name"])), ""), "") AS __cerberus_attr:2:s:k8s.cluster.name]
   Filter predicate=(ResourceAttributes["service.name"] = "frontend")
     Scan(otel_traces)
 -- parity --
@@ -33,12 +47,27 @@ scope: full
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "__cerberus_sel_str_0|service.namespace"
-[4] string = "service.namespace"
-[5] string = "__cerberus_sel_str_1|k8s.cluster.name"
-[6] string = "k8s.cluster.name"
+[3] string = "__cerberus_attr:0:s:service.name"
+[4] string = "service.name"
+[5] string = "frontend"
+[6] string = "="
 [7] string = "service.name"
-[8] string = "frontend"
+[8] string = ""
+[9] string = ""
+[10] string = "__cerberus_attr:1:s:service.namespace"
+[11] string = "service.namespace"
+[12] string = "="
+[13] string = "service.namespace"
+[14] string = ""
+[15] string = ""
+[16] string = "__cerberus_attr:2:s:k8s.cluster.name"
+[17] string = "k8s.cluster.name"
+[18] string = "="
+[19] string = "k8s.cluster.name"
+[20] string = ""
+[21] string = ""
+[22] string = "service.name"
+[23] string = "frontend"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -47,4 +76,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, `ResourceAttributes`[?], ?, `ResourceAttributes`[?])) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?), ?, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?), ?, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?))
