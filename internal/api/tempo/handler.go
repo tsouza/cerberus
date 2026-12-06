@@ -1216,11 +1216,12 @@ func wrapWithSampleProjection(plan chplan.Node, s schema.Traces, meta engine.Met
 	switch {
 	case isStructuralJoin(plan):
 		// CH's column-resolution at the outer SELECT layer depends on
-		// the L side of the inner `SELECT R.* FROM (L) AS L INNER JOIN
-		// (R) AS R ON ...`:
+		// the L side of the inner structural join (`SELECT R.* FROM (R)
+		// AS R LEFT SEMI JOIN (L) AS L ON ...` for `>` / `<`):
 		//
 		//   - For direct ops (>, <, ~), L emits `SELECT * FROM
-		//     otel_traces WHERE ...` (all columns); CH leaves R's
+		//     otel_traces WHERE ...` (all columns, or for ~ its
+		//     per-parent aggregate of them); CH leaves R's
 		//     columns reachable as `R.<col>` in the outer scope but
 		//     refuses bare `<col>` because L and R share names.
 		//   - For recursive ops (>>, <<), L is a `WITH RECURSIVE`
@@ -1469,7 +1470,7 @@ func classifySelectedProjection(pr chplan.Projection, s schema.Traces) (string, 
 // (`>` / `<` / `~`) where the lowering wraps the join in an inner
 // `SELECT R.TraceId AS TraceId, R.SpanId AS SpanId, R.ParentSpanId AS
 // ParentSpanId, R.* EXCEPT (TraceId, SpanId, ParentSpanId) FROM
-// (otel_traces) L INNER JOIN (otel_traces) R ON …` (see chsql
+// (otel_traces) R LEFT SEMI JOIN (otel_traces) L ON …` (see chsql
 // structural-join wrap landed in PR #489). After that wrap, R's
 // columns are exposed at the inner subquery's output without any
 // qualifier, so the outer projections must use bare names — adding

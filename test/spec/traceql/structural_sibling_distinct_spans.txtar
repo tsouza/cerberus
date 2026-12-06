@@ -1,0 +1,32 @@
+-- query.traceql --
+{ name = "leaf" } ~ { name = "leaf" }
+-- seed --
+CREATE TABLE otel_traces (
+    TraceId String,
+    SpanId String,
+    ParentSpanId String,
+    SpanName String DEFAULT '',
+    Duration UInt64 DEFAULT 0,
+    Timestamp UInt64 DEFAULT 0,
+    ResourceAttributes Map(String, String) DEFAULT map('service.name', 'gw'),
+    SpanAttributes Map(String, String) DEFAULT map(),
+    StatusCode String DEFAULT '',
+    StatusMessage String DEFAULT '',
+    SpanKind String DEFAULT '',
+    ScopeName String DEFAULT '',
+    ScopeVersion String DEFAULT ''
+) ENGINE = Memory;
+INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, SpanName) VALUES
+    ('d0000000000000000000000000000d01', '5000000000000001', '',                 'root'),
+    ('d0000000000000000000000000000d01', '5000000000000002', '5000000000000001', 'mid'),
+    ('d0000000000000000000000000000d01', '5000000000000003', '5000000000000002', 'leaf'),
+    ('d0000000000000000000000000000d01', '5000000000000004', '5000000000000002', 'leaf'),
+    ('d0000000000000000000000000000d01', '5000000000000005', '5000000000000002', 'leaf'),
+    ('d0000000000000000000000000000d01', '5000000000000006', '5000000000000001', 'leaf'),
+    ('d0000000000000000000000000000d01', '5000000000000007', '5000000000000003', 'deep');
+-- expected_rows --
+[]
+-- parity --
+oracle: tempo
+endpoint: /api/search
+scope: full
