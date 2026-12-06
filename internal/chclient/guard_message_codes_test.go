@@ -1,24 +1,22 @@
-package prom
+package chclient
 
 import (
 	"strconv"
 	"testing"
-
-	"github.com/tsouza/cerberus/internal/chclient"
 )
 
 // TestStripGuardExceptionEnvelope_RecognisesEveryEmittedGuardCode pins that
 // the chDB text-envelope path decodes a guard message for EVERY error code
-// chclient's typed path wraps into a ThrowIfError, and for no other: the
-// prefixes are derived from chclient.EmittedGuardCodes rather than
+// the typed path wraps into a ThrowIfError, and for no other: the
+// prefixes are derived from EmittedGuardCodes rather than
 // respelled here, so a code added on one side cannot be missing on the
 // other.
 func TestStripGuardExceptionEnvelope_RecognisesEveryEmittedGuardCode(t *testing.T) {
 	t.Parallel()
 
-	codes := chclient.EmittedGuardCodes()
+	codes := EmittedGuardCodes()
 	if len(codes) == 0 {
-		t.Fatal("chclient reports no emitted guard codes; the loop below would be vacuous")
+		t.Fatal("no emitted guard codes; the loop below would be vacuous")
 	}
 	const guard = "cerberus guard: histogram merge budget exceeded"
 	for _, code := range codes {

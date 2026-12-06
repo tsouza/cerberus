@@ -2,5 +2,7 @@
   "schema_version": 1,
   "head": "tempo",
   "bucket": "21",
-  "cases": []
+  "cases": [
+    "search | structural_over_by_coalesce_operand"
+  ]
 }

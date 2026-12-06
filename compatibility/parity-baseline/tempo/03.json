@@ -4,6 +4,7 @@
   "bucket": "03",
   "cases": [
     "search | scalar_filter_arithmetic_lhs_rejected",
+    "search | structural_over_by_operand_rejected",
     "tag_values_v1 | tag_values_v1_service_name"
   ]
 }

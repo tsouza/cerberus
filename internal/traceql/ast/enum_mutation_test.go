@@ -76,7 +76,8 @@ func TestOperatorString(t *testing.T) {
 		OpSpansetNotAncestor: "!<<", OpSpansetNotDescendant: "!>>",
 		OpSpansetUnionChild: "&>", OpSpansetUnionParent: "&<", OpSpansetUnionSibling: "&~",
 		OpSpansetUnionAncestor: "&<<", OpSpansetUnionDescendant: "&>>",
-		OpExists: "!= nil", OpNotExists: "= nil", OpIn: "in", OpNotIn: "not in",
+		OpExists: "!= nil", OpNotExists: "= nil", OpIn: "IN", OpNotIn: "NOT IN",
+		OpRegexMatchAny: "MATCH ANY", OpRegexMatchNone: "MATCH NONE",
 	}
 	for op, want := range cases {
 		if got := op.String(); got != want {

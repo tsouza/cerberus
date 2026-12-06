@@ -3,6 +3,7 @@
   "head": "tempo-grpc",
   "bucket": "39",
   "cases": [
-    "search | set_or_two_kinds"
+    "search | set_or_two_kinds",
+    "search | spansets_union_over_coalesce_operand"
   ]
 }

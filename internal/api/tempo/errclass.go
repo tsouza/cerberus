@@ -9,6 +9,7 @@ import (
 	"github.com/tsouza/cerberus/internal/api/httperr"
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/telemetry"
+	traceql_lower "github.com/tsouza/cerberus/internal/traceql"
 )
 
 // This file owns the ONE error classification the Tempo head has. Every
@@ -92,6 +93,23 @@ const (
 	ErrClassUpstream
 )
 
+// ErrSpansetOperationMultiple is reference Tempo's errSpansetOperationMultiple:
+// a structural spanset operator read an operand holding more than one
+// spanset for a trace. The lowering plants a guard that raises its message
+// (traceql.SpansetOperationMultipleMessage), and tempoSearchError answers
+// the guard as this error, whose text is Tempo's.
+var ErrSpansetOperationMultiple = errors.New(traceql_lower.SpansetOperationMultipleMessage)
+
+// tempoSearchError returns the error a search answers for err: the guard a
+// structural operator over several spansets per trace raises is
+// ErrSpansetOperationMultiple, every other error is itself.
+func tempoSearchError(err error) error {
+	if msg, ok := chclient.GuardExceptionMessage(err); ok && strings.HasPrefix(msg, traceql_lower.SpansetOperationMultipleMessage) {
+		return ErrSpansetOperationMultiple
+	}
+	return err
+}
+
 // ClassifyErr maps a Tempo pipeline error onto its ErrClass.
 //
 // Order is load-bearing. Cancellation is tested first because a cancelled
@@ -136,6 +154,11 @@ func ClassifyErr(err error) ErrClass {
 		return ErrClassParse
 	case errors.Is(err, errLowerStage):
 		return ErrClassLower
+	case errors.Is(err, ErrSpansetOperationMultiple):
+		// Reference Tempo's querier answers the engine's
+		// errSpansetOperationMultiple as an internal error: HTTP 500 with
+		// the error's text.
+		return ErrClassInternal
 	case strings.Contains(err.Error(), engineEmitStagePrefix):
 		return ErrClassInternal
 	case strings.Contains(err.Error(), engineExecuteStagePrefix):

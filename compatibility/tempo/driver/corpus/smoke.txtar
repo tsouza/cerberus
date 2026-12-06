@@ -419,6 +419,94 @@ search
 checkout
 
 -- name --
+spansets_and_over_by_operand
+# A spanset operation whose operand ends in by(): Tempo evaluates both
+# operands on each trace and `&&` returns the spans of every spanset of
+# both, so the by() split does not change which spans come back.
+-- query --
+({ } | by(resource.service.name)) && ({ kind = server })
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+200
+
+-- name --
+spansets_and_over_by_root_name
+-- query --
+({ } | by(rootName)) && ({ })
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+200
+
+-- name --
+spansets_union_over_coalesce_operand
+-- query --
+({ } | coalesce()) || ({ kind = server })
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+200
+
+-- name --
+spansets_union_over_select_operand
+# A spanset operation over a select() operand answers with the spans of
+# both operands. The differ compares the spans, not their attributes; the
+# handler chDB tests pin the attributes.
+-- query --
+({ kind = server } | select(span.http.method)) || ({ span.child.index = "0" })
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+200
+
+-- name --
+structural_over_by_coalesce_operand
+# by() followed by coalesce() returns one spanset per trace, so a
+# structural operator over it answers.
+-- query --
+({ kind = server } | by(name) | coalesce()) > ({ })
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+200
+
+-- name --
+structural_over_by_operand_rejected
+# A structural operator over an operand that by() splits into several
+# spansets of a trace fails in Tempo with errSpansetOperationMultiple
+# ("spanset operators are not supported for multiple spansets per
+# trace. consider using coalesce()"), answered as HTTP 500. Every
+# seeded rooted trace holds spans of several names, so by(name) splits
+# each of them. Graded on HTTP status only.
+-- query --
+({ } | by(name)) >> ({ })
+-- endpoint --
+search
+-- expect_status --
+500
+
+-- name --
 spansets_payments_spss_capped
 # 3-5 matched spans per trace against spss=1 — the cap truncates on
 # both sides, so the differ checks matched totals + kept-span counts

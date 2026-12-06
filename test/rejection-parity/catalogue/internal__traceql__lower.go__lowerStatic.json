@@ -12,7 +12,7 @@
           "if !ok"
         ],
         "callers": [
-          "lowerFieldExpr",
+          "lowerFieldExprAt",
           "lowerScalarExpr"
         ]
       }
@@ -28,7 +28,7 @@
           "past exhaustive switch st.Type over [case traceql.TypeString; case traceql.TypeInt; case traceql.TypeFloat; case traceql.TypeBoolean; case traceql.TypeDuration; case traceql.TypeStatus; case traceql.TypeKind]"
         ],
         "callers": [
-          "lowerFieldExpr",
+          "lowerFieldExprAt",
           "lowerScalarExpr"
         ]
       }
@@ -45,7 +45,7 @@
           "if !ok"
         ],
         "callers": [
-          "lowerFieldExpr",
+          "lowerFieldExprAt",
           "lowerScalarExpr"
         ]
       }

@@ -41,13 +41,30 @@ type pipelineStage struct {
 	node chplan.Node
 	// spans is the span rows of every spanset the stage returns — what a
 	// following stage, a metrics function and a spanset-operation operand
-	// read. They carry every span column, except after select(), whose rows
-	// carry the span identity, the timestamp and the selected attributes
-	// alone (#4373).
+	// read. They carry every span column.
 	spans chplan.Node
 	// groupKeys are the keys of the by() stages that split each trace's spans
 	// into spansets, in pipeline order; empty means one spanset per trace.
 	groupKeys []chplan.Expr
+	// groupLabels describes each of groupKeys as reference Tempo's spanset
+	// attribute for its by() stage (groupLabel), in the same order.
+	groupLabels []groupLabel
+	// selected is every attribute a select() stage of the pipeline, or of a
+	// spanset-operation operand it reads, names: first-seen order, no
+	// repeats. Reference Tempo's select() returns its input spansets
+	// unchanged (SelectOperation.evaluate); the attributes are fetched for
+	// every span the query returns, in the fetch layer's second pass. So a
+	// select() never narrows the rows a later stage reads, and the
+	// attributes decorate the final span rows once (decorateSelected).
+	selected []traceql.Attribute
+}
+
+// returnsSpanRows reports whether the stage's node is its span rows, as it
+// is for a spanset filter, a spanset operation and select(). A spanset
+// aggregate, by() and coalesce() collapse their spans into per-trace or
+// per-group rows for the /api/search envelope instead.
+func (p pipelineStage) returnsSpanRows() bool {
+	return p.node == p.spans
 }
 
 // lowerFollowingStage lowers el over the spansets prev returns.
@@ -59,9 +76,9 @@ type pipelineStage struct {
 //   - A spanset aggregate or scalar filter evaluates once per spanset —
 //     per trace, or per group under a by() (groupPerSpanset) — and its
 //     spans are the spans of the spansets it passes (spanGranularOperand).
-//   - select(...) returns the spansets it reads, so it keeps prev's group
-//     keys; its spans are its own span rows, which carry the selected
-//     attributes a spanset-operation operand returns.
+//   - select(...) returns the spansets it reads unchanged: its spans, group
+//     keys and node are prev's span rows, and its attributes join the
+//     pipeline's selected list.
 func lowerFollowingStage(prev pipelineStage, el traceql.PipelineElement, s schema.Traces) (pipelineStage, error) {
 	if g, ok := asGroupOperation(el); ok {
 		spans, key, err := groupSpans(prev.spans, g, s)
@@ -69,10 +86,28 @@ func lowerFollowingStage(prev pipelineStage, el traceql.PipelineElement, s schem
 			return pipelineStage{}, err
 		}
 		keys := append(slices.Clip(prev.groupKeys), key)
-		return pipelineStage{node: groupAggregate(spans, spansetGroupKey(keys), s), spans: spans, groupKeys: keys}, nil
+		return pipelineStage{
+			node:        groupAggregate(spans, spansetGroupKey(keys), s),
+			spans:       spans,
+			groupKeys:   keys,
+			groupLabels: append(slices.Clip(prev.groupLabels), groupLabel{name: g.String(), kind: groupValueKind(g.Expression)}),
+			selected:    prev.selected,
+		}, nil
 	}
 	if isCoalesceOperation(el) {
-		return pipelineStage{node: lowerCoalesce(prev.spans, s), spans: prev.spans}, nil
+		return pipelineStage{node: lowerCoalesce(prev.spans, s), spans: prev.spans, selected: prev.selected}, nil
+	}
+	if sel, ok := asSelectOperation(el); ok {
+		if len(sel.Attrs()) == 0 {
+			return pipelineStage{}, fmt.Errorf("traceql: `| select(...)` requires at least one attribute")
+		}
+		return pipelineStage{
+			node:        prev.spans,
+			spans:       prev.spans,
+			groupKeys:   prev.groupKeys,
+			groupLabels: prev.groupLabels,
+			selected:    withSelected(prev.selected, sel.Attrs()),
+		}, nil
 	}
 	node, err := lowerFollowingElement(prev.spans, el, s)
 	if err != nil {
@@ -81,7 +116,13 @@ func lowerFollowingStage(prev pipelineStage, el traceql.PipelineElement, s schem
 	if len(prev.groupKeys) > 0 {
 		groupPerSpanset(node, spansetGroupKey(prev.groupKeys), s)
 	}
-	return pipelineStage{node: node, spans: spanGranularOperand(node, s), groupKeys: prev.groupKeys}, nil
+	return pipelineStage{
+		node:        node,
+		spans:       spanGranularOperand(node, s),
+		groupKeys:   prev.groupKeys,
+		groupLabels: prev.groupLabels,
+		selected:    prev.selected,
+	}, nil
 }
 
 // spansetGroupKey is the one GROUP BY key that stands for keys: the key
@@ -142,12 +183,17 @@ func groupSpans(prev chplan.Node, g traceql.GroupOperation, s schema.Traces) (ch
 	// value, so a numeric-kind column in it is read through the attribute
 	// map as well (readAttributeOutputFrom). A key that compares or computes
 	// keeps the numeric column its comparison reads.
-	key, err := lowerFieldExpr(g.Expression, materializedCarriedBy(prev.RowType(), s))
+	key, err := lowerValueFieldExpr(g.Expression, materializedCarriedBy(prev.RowType(), s))
 	if err != nil {
 		return nil, nil, err
 	}
 	if _, bare := fieldExprAttribute(g.Expression); bare {
 		readAttributeOutputFrom(key, prev.RowType())
+	}
+	// A key that computes over a nested-set intrinsic (`by(nestedSetLeft >
+	// 1)`) reads the synthetic columns as a bare one does.
+	if predicateUsesNestedSetColumns(key) {
+		prev = annotateNestedSet(prev, s)
 	}
 	// A key reading a trace-scoped intrinsic (`by(rootName)`,
 	// `by(rootName = name)`) groups by each span's own trace's value, joined

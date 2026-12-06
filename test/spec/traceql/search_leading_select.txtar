@@ -42,7 +42,7 @@ scope: full
 [3] string = "__cerberus_sel_name"
 [4] bool = true
 -- chplan --
-Project [TraceId, SpanId, Timestamp, SpanName AS name]
+Project [TraceId, SpanId, Timestamp, SpanName AS 0|name]
   Filter predicate=true
     Scan(otel_traces)
 -- settings --
@@ -53,6 +53,6 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, `SpanName` AS `name` FROM (SELECT * FROM `otel_traces` WHERE ?)
+SELECT `TraceId`, `SpanId`, `Timestamp`, `SpanName` AS `0|name` FROM (SELECT * FROM `otel_traces` WHERE ?)
 -- sql_optimized --
 SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, toString(`SpanName`))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE ?)
