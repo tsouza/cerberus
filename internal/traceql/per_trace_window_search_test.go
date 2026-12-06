@@ -163,7 +163,7 @@ func TestSearchPerTraceSubqueriesReadWidenedWindow(t *testing.T) {
 			}
 			// The plain shape drains in its own plan; a spanset operation
 			// drains in the search handler's phase B.
-			_, plain := plan.(*chplan.SearchTraceLimit)
+			_, plain := Undecorated(plan).(*chplan.SearchTraceLimit)
 			if plain != (drainLeaves > 0) {
 				t.Fatalf("plain shape %v with %d drain leaves", plain, drainLeaves)
 			}

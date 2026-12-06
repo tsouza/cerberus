@@ -290,12 +290,8 @@ func anyOperandType(StaticType) bool { return true }
 // validate reports the first static rule violation in r, or nil when the
 // whole tree validates.
 //
-// The pipeline traversal deliberately mirrors ReferencesIntrinsic's
-// (references.go) node for node, down to reusing spansetFilterExpression:
-// both walks answer a question about the WHOLE query, so a node one of
-// them reaches and the other does not is a bug in whichever is the
-// shorter. The metrics second stage carries no expression, so
-// ReferencesIntrinsic does not walk it; validate checks only the topk /
+// The pipeline traversal walks every stage of the WHOLE query. The metrics
+// second stage carries no expression; validate checks only the topk /
 // bottomk limit there (validateSecondStage).
 func (r *RootExpr) validate() error {
 	if r == nil {
@@ -762,4 +758,22 @@ func validateRegexPattern(o *BinaryOperation) error {
 		return newValidationError(invalidRegexFormat, o.RHS.String())
 	}
 	return nil
+}
+
+// spansetFilterExpression returns the filter expression behind either form
+// of SpansetFilter. The parser builds the pointer form, but every method
+// on SpansetFilter has a value receiver, so the value form satisfies
+// PipelineElement and SpansetExpression too; accepting both keeps a
+// hand-constructed AST from silently walking past a filter.
+func spansetFilterExpression(e any) (FieldExpression, bool) {
+	switch f := e.(type) {
+	case *SpansetFilter:
+		if f == nil {
+			return nil, false
+		}
+		return f.Expression, true
+	case SpansetFilter:
+		return f.Expression, true
+	}
+	return nil, false
 }

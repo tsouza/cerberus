@@ -18,24 +18,40 @@ endpoint: /api/search
 scope: full
 -- expected_rows --
 [
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000002", "__cerberus_traceID": "a0000000000000000000000000000002", "service.name": "frontend"}, "2026-01-01T00:00:01Z", 0]
+  ["", {"__cerberus_attr:0:s:color": "=", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000002", "__cerberus_traceID": "a0000000000000000000000000000002", "service.name": "frontend"}, "2026-01-01T00:00:01Z", 0]
 ]
 -- args --
 [0] string = "color"
 [1] string = "color"
 [2] string = "m"
+[3] string = "="
+[4] string = "color"
+[5] string = ""
+[6] string = ""
+[7] string = "color"
+[8] string = "color"
+[9] string = "m"
 -- chplan --
-Filter predicate=(FnMapContainsKey(SpanAttributes, "color") AND (SpanAttributes["color"] < "m"))
-  Scan(otel_traces)
+Project [TraceId, SpanId, Timestamp, FnIf((FnMapContainsKey(SpanAttributes, "color") AND (SpanAttributes["color"] < "m")), FnIfNull(FnConcat("=", FnToString(SpanAttributes["color"])), ""), "") AS __cerberus_attr:0:s:color]
+  Filter predicate=(FnMapContainsKey(SpanAttributes, "color") AND (SpanAttributes["color"] < "m"))
+    Scan(otel_traces)
 -- sql --
-SELECT * FROM `otel_traces` WHERE mapContains(`SpanAttributes`, ?) AND (`SpanAttributes`[?] < ?)
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((mapContains(`SpanAttributes`, ?) AND (`SpanAttributes`[?] < ?)), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:color` FROM (SELECT * FROM `otel_traces` WHERE mapContains(`SpanAttributes`, ?) AND (`SpanAttributes`[?] < ?))
 -- args_optimized --
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "color"
+[3] string = "__cerberus_attr:0:s:color"
 [4] string = "color"
-[5] string = "m"
+[5] string = "color"
+[6] string = "m"
+[7] string = "="
+[8] string = "color"
+[9] string = ""
+[10] string = ""
+[11] string = "color"
+[12] string = "color"
+[13] string = "m"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -44,4 +60,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE mapContains(`SpanAttributes`, ?) AND (`SpanAttributes`[?] < ?))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((mapContains(`SpanAttributes`, ?) AND (`SpanAttributes`[?] < ?)), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE mapContains(`SpanAttributes`, ?) AND (`SpanAttributes`[?] < ?))

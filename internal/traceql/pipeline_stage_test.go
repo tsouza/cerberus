@@ -31,8 +31,10 @@ func TestStageAfterGroupOrCoalesceReadsSpans(t *testing.T) {
 		{`({ } | coalesce()) || ({ name = "c" })`, `({ }) || ({ name = "c" })`},
 	}
 	for _, p := range pairs {
-		got := lowerPlain(t, p[0], s)
-		want := lowerPlain(t, p[1], s)
+		// The spans each search returns carry the fields its own stages
+		// read; the spans themselves are the same.
+		got := Undecorated(lowerPlain(t, p[0], s))
+		want := Undecorated(lowerPlain(t, p[1], s))
 		if !got.Equal(want) {
 			t.Errorf("%q did not lower equivalently to %q", p[0], p[1])
 		}
@@ -62,36 +64,48 @@ func TestSelectPassesItsSpansetsThrough(t *testing.T) {
 	}
 }
 
-// TestSelectDecoratesTheReturnedSpans pins where a search's selected
+// TestSearchDecoratesTheReturnedSpans pins where a search's span and spanset
 // attributes are read: once, over the span rows the query returns (the rows
-// of the same query without the select()), along with the key of every by()
-// stage still splitting them into spansets, aliased with the stage's position,
-// the kind of its value and reference Tempo's name for the spanset attribute
-// (`by(name)`). Each selected attribute is aliased with its position and its
-// name, so one name in two scopes is two columns.
-func TestSelectDecoratesTheReturnedSpans(t *testing.T) {
+// of the same query without the select()). Each field reference Tempo's fetch
+// layer reads is a span attribute aliased with its position, the kind of its
+// value and its name, so one name in two scopes is two columns; the span name
+// has an alias of its own. Each by() stage still splitting the rows into
+// spansets adds a spanset attribute aliased with the stage's position, the
+// kind of its value and reference Tempo's name for it (`by(name)`).
+func TestSearchDecoratesTheReturnedSpans(t *testing.T) {
 	t.Parallel()
 	s := schema.DefaultOTelTraces()
 	identity := []string{"", "", ""}
+	attr := func(ordinal int, kind GroupValueKind, name string) string {
+		return SpanAttributeAliasPrefix + AttributeLabel(ordinal, kind, name)
+	}
+	spanset := func(ordinal int, kind GroupValueKind, name string) string {
+		return SpansetAttributeAliasPrefix + AttributeLabel(ordinal, kind, name)
+	}
 	cases := []struct {
 		query, rows string
 		aliases     []string
 	}{
-		{`{ } | select(span.rpc.method)`, `{ }`, append(identity, "0|rpc.method")},
-		{`{ } | select(name) | select(name, kind)`, `{ }`, append(identity, "0|name", "1|kind")},
+		{`{ kind = server }`, `{ kind = server }`, append(identity, attr(0, GroupValueEnum, "kind"))},
+		{
+			`{ name = "a" || span.rpc.method = "b" }`, `{ name = "a" || span.rpc.method = "b" }`,
+			append(identity, SpanNameAlias, attr(1, GroupValueString, "rpc.method")),
+		},
+		{`{ } | select(span.rpc.method)`, `{ }`, append(identity, attr(0, GroupValueString, "rpc.method"))},
+		{`{ } | select(name) | select(name, kind)`, `{ }`, append(identity, SpanNameAlias, attr(1, GroupValueEnum, "kind"))},
 		{
 			`{ } | select(span.rpc.method) | select(resource.rpc.method)`, `{ }`,
-			append(identity, "0|rpc.method", "1|rpc.method"),
+			append(identity, attr(0, GroupValueString, "rpc.method"), attr(1, GroupValueString, "rpc.method")),
 		},
 		{
 			`({ kind = server } | select(span.rpc.method)) || ({ kind = client })`,
 			`({ kind = server }) || ({ kind = client })`,
-			append(identity, "0|rpc.method"),
+			append(identity, attr(0, GroupValueEnum, "kind"), attr(1, GroupValueString, "rpc.method")),
 		},
 		{
 			`({ kind = server } | select(span.rpc.method)) || ({ kind = client } | select(name))`,
 			`({ kind = server }) || ({ kind = client })`,
-			append(identity, "0|rpc.method", "1|name"),
+			append(identity, attr(0, GroupValueEnum, "kind"), attr(1, GroupValueString, "rpc.method"), SpanNameAlias),
 		},
 	}
 	for _, tc := range cases {
@@ -99,7 +113,7 @@ func TestSelectDecoratesTheReturnedSpans(t *testing.T) {
 		if got := projectionAliases(project); !slices.Equal(got, tc.aliases) {
 			t.Errorf("%q projects %q, want %q", tc.query, got, tc.aliases)
 		}
-		if !project.Input.Equal(lowerPlain(t, tc.rows, s)) {
+		if !project.Input.Equal(Undecorated(lowerPlain(t, tc.rows, s))) {
 			t.Errorf("%q decorates rows other than those of %q", tc.query, tc.rows)
 		}
 	}
@@ -107,24 +121,28 @@ func TestSelectDecoratesTheReturnedSpans(t *testing.T) {
 	// by() keys ride along, each the key its by() stage groups on.
 	const grouped = `{ } | by(name) | by(span.x > 1) | by(kind) | select(span.rpc.method)`
 	project := lowerProject(t, grouped, s)
-	want := append(identity, "0|rpc.method",
-		"__cerberus_group:0:s:by(name)", "__cerberus_group:1:b:by(span.x > 1)", "__cerberus_group:2:e:by(kind)")
+	want := append(identity, SpanNameAlias, attr(1, GroupValueString, "x"), attr(2, GroupValueEnum, "kind"),
+		attr(3, GroupValueString, "rpc.method"),
+		spanset(0, GroupValueString, "by(name)"), spanset(1, GroupValueBool, "by(span.x > 1)"), spanset(2, GroupValueEnum, "by(kind)"))
 	if got := projectionAliases(project); !slices.Equal(got, want) {
 		t.Fatalf("%q projects %q, want %q", grouped, got, want)
 	}
-	for i, stage := range []string{`by(name)`, `by(span.x > 1)`, `by(kind)`} {
-		agg, ok := lowerPlain(t, `{ } | `+stage, s).(*chplan.Aggregate)
+	for i, stage := range []struct {
+		by   string
+		kind GroupValueKind
+	}{{`by(name)`, GroupValueString}, {`by(span.x > 1)`, GroupValueBool}, {`by(kind)`, GroupValueEnum}} {
+		agg, ok := lowerPlain(t, `{ } | `+stage.by, s).(*chplan.Aggregate)
 		if !ok || len(agg.GroupBy) != 2 {
-			t.Fatalf("%q does not lower to a per-group aggregate", stage)
+			t.Fatalf("%q does not lower to a per-group aggregate", stage.by)
 		}
-		if got := project.Projections[4+i].Expr; !got.Equal(agg.GroupBy[1]) {
-			t.Errorf("%q: the %s projection is not the key %s groups on", grouped, stage, stage)
+		if got := project.Projections[len(identity)+4+i].Expr; !got.Equal(valueText(agg.GroupBy[1], stage.kind)) {
+			t.Errorf("%q: the %s projection is not the text of the key %s groups on", grouped, stage.by, stage.by)
 		}
 	}
 
 	// A by() named twice is two keys, as Tempo adds its attribute twice.
 	const repeated = `{ } | by(name) | by(name) | select(name)`
-	want = append(identity, "0|name", "__cerberus_group:0:s:by(name)", "__cerberus_group:1:s:by(name)")
+	want = append(identity, SpanNameAlias, spanset(0, GroupValueString, "by(name)"), spanset(1, GroupValueString, "by(name)"))
 	if got := projectionAliases(lowerProject(t, repeated, s)); !slices.Equal(got, want) {
 		t.Errorf("%q projects %q, want %q", repeated, got, want)
 	}

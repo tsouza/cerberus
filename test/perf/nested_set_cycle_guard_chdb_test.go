@@ -212,11 +212,15 @@ func TestNestedSet_CycleGuard_ChDB(t *testing.T) {
 	// for every span reachable from a root, so the acyclic trace's three
 	// spans all qualify.
 	const acyclicTrace = "a0000000000000000000000000000001"
-	// nestedSetLeft is the second selected attribute, aliased by its position.
-	leftColumn := "`" + traceql.SelectedAttributeAlias(1, "nestedSetLeft") + "`"
+	// nestedSetLeft is the second span attribute the search returns, aliased
+	// by its position; its text is traceql.AttributeValuePresent and the
+	// number ("" when absent).
+	leftColumn := "`" + traceql.SpanAttributeAliasPrefix +
+		traceql.AttributeLabel(1, traceql.GroupValueInt, "nestedSetLeft") + "`"
 	var acyclicNumbered int64
 	if err := dbOK.QueryRow(
-		"SELECT count() FROM "+inner+" WHERE TraceId = '"+acyclicTrace+"' AND "+leftColumn+" > 0",
+		"SELECT count() FROM "+inner+" WHERE TraceId = '"+acyclicTrace+"' AND toInt64OrZero(substring("+
+			leftColumn+", 2)) > 0",
 		boundedArgs...,
 	).Scan(&acyclicNumbered); err != nil {
 		t.Fatalf("passes-after: acyclic-numbering probe errored: %v", err)

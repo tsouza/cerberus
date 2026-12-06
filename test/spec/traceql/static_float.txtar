@@ -1,12 +1,24 @@
 -- query.traceql --
 { .ratio = 0.95 }
 -- sql --
-SELECT * FROM `otel_traces` WHERE (if(mapContains(`SpanAttributes`, ?), toFloat64OrNull(`SpanAttributes`[?]), toFloat64OrNull(`ResourceAttributes`[?])) = toFloat64(?))
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((toFloat64OrNull(`SpanAttributes`[?]) = toFloat64(?)), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:ratio`, if((toFloat64OrNull(`ResourceAttributes`[?]) = toFloat64(?)), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:1:s:ratio` FROM (SELECT * FROM `otel_traces` WHERE (if(mapContains(`SpanAttributes`, ?), toFloat64OrNull(`SpanAttributes`[?]), toFloat64OrNull(`ResourceAttributes`[?])) = toFloat64(?)))
 -- args --
 [0] string = "ratio"
-[1] string = "ratio"
-[2] string = "ratio"
-[3] float64 = 0.95
+[1] float64 = 0.95
+[2] string = "="
+[3] string = "ratio"
+[4] string = ""
+[5] string = ""
+[6] string = "ratio"
+[7] float64 = 0.95
+[8] string = "="
+[9] string = "ratio"
+[10] string = ""
+[11] string = ""
+[12] string = "ratio"
+[13] string = "ratio"
+[14] string = "ratio"
+[15] float64 = 0.95
 -- seed --
 CREATE TABLE otel_traces (
     _idx UInt64,
@@ -19,11 +31,12 @@ INSERT INTO otel_traces (_idx, TraceId, SpanId) VALUES
     (1, 'a0000000000000000000000000000001', '0000000000000002');
 -- expected_rows --
 [
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
+  ["", {"__cerberus_attr:0:s:ratio": "=0.95", "__cerberus_attr:1:s:ratio": "", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
 ]
 -- chplan --
-Filter predicate=(FnIf(FnMapContainsKey(SpanAttributes, "ratio"), FnToFloat64OrNull(SpanAttributes["ratio"]), FnToFloat64OrNull(ResourceAttributes["ratio"])) = 0.95)
-  Scan(otel_traces)
+Project [TraceId, SpanId, Timestamp, FnIf((FnToFloat64OrNull(SpanAttributes["ratio"]) = 0.95), FnIfNull(FnConcat("=", FnToString(SpanAttributes["ratio"])), ""), "") AS __cerberus_attr:0:s:ratio, FnIf((FnToFloat64OrNull(ResourceAttributes["ratio"]) = 0.95), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["ratio"])), ""), "") AS __cerberus_attr:1:s:ratio]
+  Filter predicate=(FnIf(FnMapContainsKey(SpanAttributes, "ratio"), FnToFloat64OrNull(SpanAttributes["ratio"]), FnToFloat64OrNull(ResourceAttributes["ratio"])) = 0.95)
+    Scan(otel_traces)
 -- parity --
 oracle: tempo
 endpoint: /api/search
@@ -32,10 +45,24 @@ scope: full
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "ratio"
+[3] string = "__cerberus_attr:0:s:ratio"
 [4] string = "ratio"
-[5] string = "ratio"
-[6] float64 = 0.95
+[5] float64 = 0.95
+[6] string = "="
+[7] string = "ratio"
+[8] string = ""
+[9] string = ""
+[10] string = "__cerberus_attr:1:s:ratio"
+[11] string = "ratio"
+[12] float64 = 0.95
+[13] string = "="
+[14] string = "ratio"
+[15] string = ""
+[16] string = ""
+[17] string = "ratio"
+[18] string = "ratio"
+[19] string = "ratio"
+[20] float64 = 0.95
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -44,4 +71,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (if(mapContains(`SpanAttributes`, ?), toFloat64OrNull(`SpanAttributes`[?]), toFloat64OrNull(`ResourceAttributes`[?])) = toFloat64(?)))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((toFloat64OrNull(`SpanAttributes`[?]) = toFloat64(?)), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?), ?, if((toFloat64OrNull(`ResourceAttributes`[?]) = toFloat64(?)), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (if(mapContains(`SpanAttributes`, ?), toFloat64OrNull(`SpanAttributes`[?]), toFloat64OrNull(`ResourceAttributes`[?])) = toFloat64(?)))

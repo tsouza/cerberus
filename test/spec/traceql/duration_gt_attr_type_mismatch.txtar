@@ -13,15 +13,21 @@ INSERT INTO otel_traces (Duration, TraceId, SpanId) VALUES
     (30000000, 'a0000000000000000000000000000001', '0000000000000003');
 -- expected_rows --
 [
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000002", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 20000000]
+  ["", {"__cerberus_attr:0:s:budget_ns": "=5000000", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000002", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 20000000]
 ]
 -- args --
 [0] string = "budget_ns"
+[1] string = "="
+[2] string = "budget_ns"
+[3] string = ""
+[4] string = ""
+[5] string = "budget_ns"
 -- chplan --
-Filter predicate=(Duration > FnToFloat64OrNull(SpanAttributes["budget_ns"]))
-  Scan(otel_traces)
+Project [TraceId, SpanId, Timestamp, FnIf(FnMapContainsKey(SpanAttributes, "budget_ns"), FnIfNull(FnConcat("=", FnToString(SpanAttributes["budget_ns"])), ""), "") AS __cerberus_attr:0:s:budget_ns]
+  Filter predicate=(Duration > FnToFloat64OrNull(SpanAttributes["budget_ns"]))
+    Scan(otel_traces)
 -- sql --
-SELECT * FROM `otel_traces` WHERE (`Duration` > toFloat64OrNull(`SpanAttributes`[?]))
+SELECT `TraceId`, `SpanId`, `Timestamp`, if(mapContains(`SpanAttributes`, ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:budget_ns` FROM (SELECT * FROM `otel_traces` WHERE (`Duration` > toFloat64OrNull(`SpanAttributes`[?])))
 -- parity_exempt --
 reason: oracle-untyped-attributes
 detail: `{ duration > span.budget_ns }` compares the attribute against the `duration` INTRINSIC, not a literal, so collectAttrTypeHints records no type for span.budget_ns and the reference engine compares a Duration static against a String static (never equal, never ordered) where cerberus casts the attribute through toFloat64OrNull
@@ -29,7 +35,13 @@ detail: `{ duration > span.budget_ns }` compares the attribute against the `dura
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "budget_ns"
+[3] string = "__cerberus_attr:0:s:budget_ns"
+[4] string = "budget_ns"
+[5] string = "="
+[6] string = "budget_ns"
+[7] string = ""
+[8] string = ""
+[9] string = "budget_ns"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -38,4 +50,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`Duration` > toFloat64OrNull(`SpanAttributes`[?])))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if(mapContains(`SpanAttributes`, ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`Duration` > toFloat64OrNull(`SpanAttributes`[?])))

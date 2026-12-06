@@ -22,18 +22,30 @@ INSERT INTO otel_traces VALUES
     ('b0000000000000000000000000000002', '2000000000000002', toDateTime64('2026-05-01 11:00:01', 9), 'Unset', map('http.method', 'GET'), map('service.name', 'frontend'));
 -- expected_rows --
 [
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_sel_str_0|http.method": "POST", "__cerberus_sel_str_1|service.name": "checkout", "__cerberus_spanID": "2000000000000001", "__cerberus_traceID": "b0000000000000000000000000000001", "service.name": "checkout"}, "2026-05-01T11:00:00Z", 0]
+  ["", {"__cerberus_attr:0:e:status": "=error", "__cerberus_attr:1:s:http.method": "=POST", "__cerberus_attr:2:s:service.name": "=checkout", "__cerberus_parentSpanID": "", "__cerberus_spanID": "2000000000000001", "__cerberus_traceID": "b0000000000000000000000000000001", "service.name": "checkout"}, "2026-05-01T11:00:00Z", 0]
 ]
 -- args --
-[0] string = "http.method"
-[1] string = "service.name"
-[2] string = "Error"
+[0] string = "Error"
+[1] string = "="
+[2] string = ""
+[3] string = ""
+[4] string = "http.method"
+[5] string = "="
+[6] string = "http.method"
+[7] string = ""
+[8] string = ""
+[9] string = "service.name"
+[10] string = "="
+[11] string = "service.name"
+[12] string = ""
+[13] string = ""
+[14] string = "Error"
 -- chplan --
-Project [TraceId, SpanId, Timestamp, SpanAttributes["http.method"] AS 0|http.method, ResourceAttributes["service.name"] AS 1|service.name]
+Project [TraceId, SpanId, Timestamp, FnIf((StatusCode = "Error"), FnIfNull(FnConcat("=", FnToString(FnLower(StatusCode))), ""), "") AS __cerberus_attr:0:e:status, FnIf(FnMapContainsKey(SpanAttributes, "http.method"), FnIfNull(FnConcat("=", FnToString(SpanAttributes["http.method"])), ""), "") AS __cerberus_attr:1:s:http.method, FnIf(FnMapContainsKey(ResourceAttributes, "service.name"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["service.name"])), ""), "") AS __cerberus_attr:2:s:service.name]
   Filter predicate=(StatusCode = "Error")
     Scan(otel_traces)
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, `SpanAttributes`[?] AS `0|http.method`, `ResourceAttributes`[?] AS `1|service.name` FROM (SELECT * FROM `otel_traces` WHERE (`StatusCode` = ?))
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((`StatusCode` = ?), ifNull(concat(?, toString(lower(`StatusCode`))), ?), ?) AS `__cerberus_attr:0:e:status`, if(mapContains(`SpanAttributes`, ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:1:s:http.method`, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:2:s:service.name` FROM (SELECT * FROM `otel_traces` WHERE (`StatusCode` = ?))
 -- parity --
 oracle: tempo
 endpoint: /api/search
@@ -42,11 +54,24 @@ scope: full
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "__cerberus_sel_str_0|http.method"
-[4] string = "http.method"
-[5] string = "__cerberus_sel_str_1|service.name"
-[6] string = "service.name"
-[7] string = "Error"
+[3] string = "__cerberus_attr:0:e:status"
+[4] string = "Error"
+[5] string = "="
+[6] string = ""
+[7] string = ""
+[8] string = "__cerberus_attr:1:s:http.method"
+[9] string = "http.method"
+[10] string = "="
+[11] string = "http.method"
+[12] string = ""
+[13] string = ""
+[14] string = "__cerberus_attr:2:s:service.name"
+[15] string = "service.name"
+[16] string = "="
+[17] string = "service.name"
+[18] string = ""
+[19] string = ""
+[20] string = "Error"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -55,4 +80,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, `SpanAttributes`[?], ?, `ResourceAttributes`[?])) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `StatusCode`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`StatusCode` = ?))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`StatusCode` = ?), ifNull(concat(?, toString(lower(`StatusCode`))), ?), ?), ?, if(mapContains(`SpanAttributes`, ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?), ?, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `StatusCode`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`StatusCode` = ?))

@@ -3,6 +3,7 @@
   "head": "tempo",
   "bucket": "12",
   "cases": [
+    "search | spansets_coalesce",
     "search | spansets_resource_checkout_complete",
     "search | status_not_nil"
   ]

@@ -8,7 +8,6 @@ import (
 
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/schema"
-	"github.com/tsouza/cerberus/internal/traceql"
 )
 
 // TestLowerSetOps exercises the spanset set-op (`&&`, `||`) and the
@@ -26,7 +25,7 @@ func TestLowerSetOps(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Parse: %v", err)
 		}
-		plan, err := traceql.Lower(context.Background(), expr, s)
+		plan, err := lowerMatching(context.Background(), expr, s)
 		if err != nil {
 			t.Fatalf("Lower: %v", err)
 		}
@@ -49,7 +48,7 @@ func TestLowerSetOps(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Parse: %v", err)
 		}
-		plan, err := traceql.Lower(context.Background(), expr, s)
+		plan, err := lowerMatching(context.Background(), expr, s)
 		if err != nil {
 			t.Fatalf("Lower: %v", err)
 		}
@@ -68,7 +67,7 @@ func TestLowerSetOps(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Parse: %v", err)
 		}
-		plan, err := traceql.Lower(context.Background(), expr, s)
+		plan, err := lowerMatching(context.Background(), expr, s)
 		if err != nil {
 			t.Fatalf("Lower: %v", err)
 		}
@@ -122,7 +121,7 @@ func TestLowerNegatedAndUnionStructural(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Parse(%q): %v", tc.query, err)
 			}
-			plan, err := traceql.Lower(context.Background(), expr, s)
+			plan, err := lowerMatching(context.Background(), expr, s)
 			if err != nil {
 				t.Fatalf("Lower(%q): %v", tc.query, err)
 			}

@@ -90,7 +90,7 @@ func TestEvaluate_Shapes(t *testing.T) {
 		{"shape0_bare_selector", `{ resource.service.name = "api" }`, 2},            // r1, r2
 		{"shape0_bare_selector_no_match", `{ resource.service.name = "cache" }`, 0}, // no span uses this service
 
-		{"shape1_count_satisfied", `{ resource.cluster = "east" } | count() = 2`, 1}, // t1 has 2 east-cluster spans
+		{"shape1_count_satisfied", `{ resource.cluster = "east" } | count() = 2`, 2}, // t1 has 2 east-cluster spans, both kept
 		{"shape1_count_unsatisfied", `{ resource.cluster = "east" } | count() = 3`, 0},
 
 		{"shape2_attr_beyond_service", `{ resource.cluster = "west" }`, 2}, // g1, r2
@@ -120,11 +120,11 @@ func TestEvaluate_Shapes(t *testing.T) {
 		{"shape11_structural_descendant_match", `{ resource.service.name = "api" } >> { resource.service.name = "batch" }`, 1}, // g1's ancestor r1 is api
 		{"shape11_structural_descendant_excludes_self", `{ resource.service.name = "web" } >> { resource.service.name = "web" }`, 0},
 
-		{"shape12_avg", `{ resource.cluster = "east" } | avg(duration) > 60ms`, 1}, // (50+100)/2=75 > 60
+		{"shape12_avg", `{ resource.cluster = "east" } | avg(duration) > 60ms`, 2}, // (50+100)/2=75 > 60: t1's r1 and c1
 		{"shape12_avg_unsatisfied", `{ resource.cluster = "east" } | avg(duration) > 80ms`, 0},
-		{"shape12_min", `{ resource.cluster = "east" } | min(duration) <= 50ms`, 1},
-		{"shape12_max", `{ resource.cluster = "east" } | max(duration) >= 100ms`, 1},
-		{"shape12_sum", `{ resource.cluster = "east" } | sum(duration) = 150ms`, 1},
+		{"shape12_min", `{ resource.cluster = "east" } | min(duration) <= 50ms`, 2},
+		{"shape12_max", `{ resource.cluster = "east" } | max(duration) >= 100ms`, 2},
+		{"shape12_sum", `{ resource.cluster = "east" } | sum(duration) = 150ms`, 2},
 
 		{"shape13_select", `{ resource.service.name = "api" } | select(span.http.method)`, 2}, // same row count as the bare selector
 	}
@@ -370,16 +370,23 @@ func TestEvaluate_RowsCarryTraceIdentity(t *testing.T) {
 	})
 
 	// count() is trace-scoped: t1's 2 east-cluster spans satisfy
-	// `count() = 2`, so the pipeline contributes exactly ONE t1 row, never
-	// two — a set, not the selector shape's per-span multiset.
-	t.Run("aggregate pipeline emits exactly one row per satisfying trace", func(t *testing.T) {
+	// `count() = 2`, so the pipeline keeps t1's spanset whole: one row per
+	// kept span (r1 = s1, c1 = s2), each carrying its own span id.
+	t.Run("aggregate pipeline emits the spans of each satisfying trace", func(t *testing.T) {
 		out := evalQ(t, `{ resource.cluster = "east" } | count() = 2`)
 		if out.Err != nil {
 			t.Fatalf("unexpected error: %v", out.Err)
 		}
-		want := map[string]int{"t1": 1}
+		want := map[string]int{"t1": 2}
 		if got := traceIDMultiset(out.Rows); !mapsEqual(got, want) {
 			t.Fatalf("TraceID multiset = %v, want %v", got, want)
+		}
+		spans := map[string]bool{}
+		for _, row := range out.Rows {
+			spans[row.SpanID] = true
+		}
+		if !spans["s1"] || !spans["s2"] || len(spans) != 2 {
+			t.Fatalf("span ids = %v, want s1 and s2", spans)
 		}
 	})
 
