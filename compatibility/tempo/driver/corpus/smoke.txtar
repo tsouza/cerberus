@@ -575,7 +575,7 @@ search
 -- expected_max_traces --
 500
 
-# --- Metrics pipeline: /api/metrics/query_range (13) ---
+# --- Metrics pipeline: /api/metrics/query_range (14) ---
 # These hit cerberus's /api/metrics/query_range (implemented today —
 # see internal/api/tempo/metrics_query_range.go) and Tempo's native
 # /api/metrics/query_range. The wire shape is `{series:[{labels,
@@ -834,6 +834,25 @@ metrics_range
 60s
 -- expected_min_series --
 2
+-- expected_max_series --
+50
+-- semantic_checks --
+samples_non_negative
+
+# Quantile over the same int attribute. Reference Tempo's
+# quantile_over_time buckets the operand as histogram_over_time does and
+# reads the quantile from those buckets, so the case grades the String
+# cell's conversion through the quantile bucket path.
+-- name --
+metrics_quantile_over_time_span_int_attr
+-- query --
+{ } | quantile_over_time(span.child.weight, 0.5)
+-- endpoint --
+metrics_range
+-- step --
+60s
+-- expected_min_series --
+1
 -- expected_max_series --
 50
 -- semantic_checks --
