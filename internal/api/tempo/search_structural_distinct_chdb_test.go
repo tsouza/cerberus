@@ -11,6 +11,7 @@ package tempo_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -193,4 +194,46 @@ func TestStructuralMetricsCountDistinctSpans_ChDB(t *testing.T) {
 			}
 		})
 	}
+}
+
+// structuralRedeliveredSeed is one trace `…d02`: a root `…101` (root) with
+// one child `…102` (only) whose row is stored twice, as an at-least-once
+// OTLP redelivery leaves it. Reference Tempo combines the redelivered span
+// into one, so `…102` has no sibling.
+const structuralRedeliveredSeed = `INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, SpanName, SpanKind, Duration, Timestamp, StatusCode, SpanAttributes, ResourceAttributes) VALUES
+    ('d0000000000000000000000000000d02', '6000000000000101', '', 'root', 'Server', 9000, toDateTime64('2026-05-01 12:00:00.000000011', 9), 'Unset', map(), map('service.name', 'gw')),
+    ('d0000000000000000000000000000d02', '6000000000000102', '6000000000000101', 'only', 'Client', 1000, toDateTime64('2026-05-01 12:00:00.000000012', 9), 'Unset', map(), map('service.name', 'gw')),
+    ('d0000000000000000000000000000d02', '6000000000000102', '6000000000000101', 'only', 'Client', 1000, toDateTime64('2026-05-01 12:00:00.000000012', 9), 'Unset', map(), map('service.name', 'gw'));`
+
+// TestSiblingOfRedeliveredSpan_ChDB pins that a span stored as two rows is
+// not its own sibling: `~` finds no sibling of `…102`, and `!~` keeps it.
+// The `!~` case reads which spans answer, not how many rows each fills —
+// a search lists a span stored as several rows once per row, which #4600
+// tracks.
+func TestSiblingOfRedeliveredSpan_ChDB(t *testing.T) {
+	srv := newMaterializedServer(t, false, structuralRedeliveredSeed)
+	for _, tc := range []struct{ query, want string }{
+		{`{ name = "only" } ~ { name = "only" }`, ""},
+		{`{ } ~ { }`, ""},
+		{`{ } &~ { }`, ""},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			if got := renderSpanIdentities(t, srv, tc.query); got != tc.want {
+				t.Errorf("got\n%s\nwant\n%s", got, tc.want)
+			}
+		})
+	}
+	t.Run(`{ } !~ { }`, func(t *testing.T) {
+		ids := map[string]bool{}
+		for _, tr := range searchTraces(t, srv, `{ } !~ { }`) {
+			for _, ss := range tr.SpanSets {
+				for _, sp := range ss.Spans {
+					ids[sp.SpanID] = true
+				}
+			}
+		}
+		if want := map[string]bool{"6000000000000101": true, "6000000000000102": true}; !maps.Equal(ids, want) {
+			t.Errorf("spans %v, want %v", slices.Sorted(maps.Keys(ids)), slices.Sorted(maps.Keys(want)))
+		}
+	})
 }

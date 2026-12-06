@@ -65,7 +65,8 @@ func effectiveRecursionDepth(maxDepth int) int {
 // span's columns (TraceQL convention: `A > B` returns the matched B
 // spans).
 //
-// Direct ops (single INNER JOIN, MaxDepth ignored):
+// Direct ops (a single join, each R span once, MaxDepth ignored; see
+// emitStructuralDirectJoin and emitStructuralSiblingJoin for the shapes):
 //
 //	StructuralChild  (`>`):  L.SpanID = R.ParentSpanID  (R's parent matches L)
 //	StructuralParent (`<`):  L.ParentSpanID = R.SpanID  (R is L's parent)
@@ -84,10 +85,11 @@ func effectiveRecursionDepth(maxDepth int) int {
 // iteration. MaxDepth (when > 0) caps the iteration count; 0 means
 // unbounded. The final SELECT inner-joins R against the closure.
 //
-// Negated ops (`!>` / `!<` / `!~` / `!>>` / `!<<`) reuse the relation
-// predicate but swap the final outer INNER JOIN for a LEFT ANTI JOIN
-// keyed (R left, L right) on the same relation. The result is the
-// set of R rows for which no L participates in the relation.
+// Negated ops (`!>` / `!<` / `!>>` / `!<<`) reuse the relation
+// predicate but join R LEFT ANTI JOIN L (R left, L right) on the same
+// relation; `!~` keeps the R rows whose per-parent L aggregate holds no
+// other span. The result is the set of R rows for which no L
+// participates in the relation.
 //
 // Union ops (`&>` / `&<` / `&~` / `&>>` / `&<<`) emit the positive
 // relation twice — once projecting R.*, once projecting L.* — and
@@ -238,17 +240,17 @@ func (e *emitter) emitStructuralDirectJoin(j *chplan.StructuralJoin) error {
 // Shapes:
 //
 //   - `~` (positive) and `!~` (negated): the L side collapses to one row
-//     per (TraceId, ParentSpanId) carrying the group's span count + span-id
+//     per (TraceId, ParentSpanId) carrying the group's distinct span-id
 //     set, joined to R on the equality keys. R has a sibling iff the group
 //     contains an L span other than R itself:
-//     `_l_cnt - has(_l_span_ids, R.SpanId) > 0`. One L row per group keeps
+//     `length(_l_span_ids) - has(_l_span_ids, R.SpanId) > 0`. One L row per group keeps
 //     each R span once however many siblings it has, as Tempo's relation
 //     answers the set of matching spans. The positive form INNER JOINs and
 //     keeps rows where that quantity is above 0; the negated form LEFT
 //     JOINs (an anti join cannot express the inequality, since the
 //     non-match decision happens inside the join) and keeps rows where it
-//     is 0 — including rows with no L group at all (LEFT JOIN defaults:
-//     _l_cnt = 0, _l_span_ids = []).
+//     is 0 — including rows with no L group at all (LEFT JOIN default:
+//     _l_span_ids = []).
 //   - `&~` (union): INNER JOIN on (TraceId, ParentSpanId) equality with
 //     the distinct-span rule (`L.SpanId != R.SpanId`) in WHERE, emitted
 //     twice (projecting R.* and L.*) and glued by emitStructuralSpanUnion,
@@ -296,12 +298,10 @@ func (e *emitter) emitStructuralSiblingJoin(j *chplan.StructuralJoin) error {
 		return e.emitStructuralSpanUnion(j, rightArm, leftArm)
 	}
 
-	// Aggregate L per (TraceId, ParentSpanId): how many L spans the
-	// group holds and which span ids they are.
-	// `_l_cnt` / `_l_span_ids` are emitter-pinned bare aliases (no
-	// backticks); the AS suffix rides verbatim while count() /
-	// groupUniqArray(...) compose as Frags.
-	cntAgg := func(b *Builder) { Call("count")(b); verbatim(" AS _l_cnt")(b) }
+	// Aggregate L per (TraceId, ParentSpanId): the distinct span ids the
+	// group holds. `_l_span_ids` is an emitter-pinned bare alias (no
+	// backticks); the AS suffix rides verbatim while groupUniqArray(...)
+	// composes as a Frag.
 	spanIDsAgg := func(b *Builder) {
 		Call("groupUniqArray", Col(j.SpanIDColumn))(b)
 		verbatim(" AS _l_span_ids")(b)
@@ -310,18 +310,22 @@ func (e *emitter) emitStructuralSiblingJoin(j *chplan.StructuralJoin) error {
 		Select(
 			Col(j.TraceIDColumn),
 			Col(j.ParentSpanIDColumn),
-			cntAgg,
 			spanIDsAgg,
 		).
 		From(aliasedFrag(leftSub, "_l")).
 		GroupBy(Col(j.TraceIDColumn), Col(j.ParentSpanIDColumn))
-	// `(L._l_cnt - has(L._l_span_ids, R.<spanID>))`: the number of L
-	// siblings other than R itself. The two synthetic aggregate columns
-	// are referenced bare-qualified (`L._l_cnt`) — emitter-pinned tokens,
-	// so verbatim; the has() call and arithmetic compose as Frags.
+	// `(length(L._l_span_ids) - has(L._l_span_ids, R.<spanID>))`: the
+	// number of distinct L siblings other than R itself. Counting distinct
+	// ids keeps a span stored as several rows (an at-least-once redelivery)
+	// one span, never its own sibling; and an array column is never
+	// Nullable, so a LEFT JOIN miss reads [] (length 0) whatever
+	// join_use_nulls says. The synthetic aggregate column is referenced
+	// bare-qualified (`L._l_span_ids`) — an emitter-pinned token, so
+	// verbatim; the calls and arithmetic compose as Frags.
+	spanIDs := verbatim("L._l_span_ids")
 	otherSiblings := Paren(Sub(
-		verbatim("L._l_cnt"),
-		Call("has", verbatim("L._l_span_ids"), qualColFrag("R", j.SpanIDColumn)),
+		Call("length", spanIDs),
+		Call("has", spanIDs, qualColFrag("R", j.SpanIDColumn)),
 	))
 	join, where := InnerJoin, Gt(otherSiblings, InlineLit(0))
 	if j.Op.IsNegated() {

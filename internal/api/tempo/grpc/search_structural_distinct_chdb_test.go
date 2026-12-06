@@ -94,10 +94,14 @@ func TestSearchStructuralReturnsDistinctSpans_GRPC(t *testing.T) {
 		{`{ } ~ { }`, "d01: 002 003 004 005 006 m=5"},
 		{`{ name = "leaf" } !< { }`, "d01: 003 004 005 006 007 m=5"},
 		{`{ name = "leaf" } !~ { }`, "d01: 001 006 007 m=3"},
+		{`{ } !> { }`, "d01: 001 m=1"},
 		{`{ name = "leaf" } &< { name = "mid" }`, "d01: 002 003 004 005 m=4"},
 		{`{ name = "leaf" } &~ { name = "leaf" }`, "d01: 003 004 005 m=3"},
+		{`{ name = "leaf" } &> { }`, "d01: 003 007 m=2"},
 		{`{ name = "leaf" } << { }`, "d01: 001 002 m=2"},
 		{`{ name = "mid" } >> { }`, "d01: 003 004 005 007 m=4"},
+		{`{ } >> { }`, "d01: 002 003 004 005 006 007 m=6"},
+		{`{ } << { }`, "d01: 001 002 003 m=3"},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
