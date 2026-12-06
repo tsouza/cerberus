@@ -71,10 +71,7 @@ func wrapHistogramForSample(rw *chplan.RangeWindow, m *chplan.MetricsHistogramOv
 	args = append(
 		args,
 		&chplan.LitString{V: tempoQuantileBucketLabel},
-		&chplan.FuncCall{
-			Fn:   chplan.FnToString,
-			Args: []chplan.Expr{&chplan.ColumnRef{Name: m.BucketAlias}},
-		},
+		bucketLabelValue(m.BucketAlias),
 	)
 
 	return &chplan.Project{

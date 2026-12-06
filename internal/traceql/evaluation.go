@@ -179,7 +179,7 @@ func negateAttributeValue(a traceql.Attribute, s schema.Traces) (chplan.Expr, er
 	}
 	not := func(e chplan.Expr) chplan.Expr { return &chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{e}} }
 	parses := func(parse chplan.Fn) chplan.Expr {
-		parsed, ok := parsedFieldAccess(chplan.CloneExpr(read), parse)
+		parsed, ok := numericAttributeValue(chplan.CloneExpr(read), parse)
 		if !ok {
 			return &chplan.LitBool{V: false}
 		}
@@ -282,7 +282,7 @@ func lowerIntegerOperand(e traceql.FieldExpression, s schema.Traces) (expr chpla
 			_, column := read.(*chplan.ColumnRef)
 			return read, nil, column, nil
 		}
-		integer, ok := parsedFieldAccess(read, chplan.FnToInt64OrNull)
+		integer, ok := numericAttributeValue(read, chplan.FnToInt64OrNull)
 		if !ok {
 			return nil, nil, false, nil
 		}

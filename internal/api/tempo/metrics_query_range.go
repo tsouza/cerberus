@@ -494,6 +494,26 @@ const tempoMetricNameLabel = "__name__"
 // client; it's purely an internal-routing key.
 const tempoQuantileBucketLabel = "__bucket"
 
+// bucketLabelValue renders the bucket column `bucket` as the value of the
+// `__bucket` label. The bucket is computed from the aggregate's numeric
+// operand, which is Nullable when the operand is an attribute parsed from
+// a String carrier or a Nullable materialized column; stringified as is,
+// it would make the label map a `Map(String, Nullable(String))`, which
+// the native-protocol row decoder cannot scan into a sample's labels. No
+// bucket is NULL: a bucket is computed only from an operand of at least
+// 2, and every other row is dropped (histogram_over_time) or placed in
+// bucket 0 (quantile_over_time). So the Nullable wrapper is dropped
+// before the value is stringified, and no value changes.
+func bucketLabelValue(bucket string) chplan.Expr {
+	return &chplan.FuncCall{
+		Fn: chplan.FnToString,
+		Args: []chplan.Expr{&chplan.FuncCall{
+			Fn:   chplan.FnAssumeNotNull,
+			Args: []chplan.Expr{&chplan.ColumnRef{Name: bucket}},
+		}},
+	}
+}
+
 // tempoQuantileLabel mirrors the `p` label Tempo's HistogramAggregator
 // (engine_metrics.go) appends to every series produced by
 // `quantile_over_time(...)`. The label value is the phi formatted via
@@ -580,10 +600,7 @@ func wrapMetricsForSample(inner chplan.Node, m *chplan.MetricsAggregate) chplan.
 		args = append(
 			args,
 			&chplan.LitString{V: tempoQuantileBucketLabel},
-			&chplan.FuncCall{
-				Fn:   chplan.FnToString,
-				Args: []chplan.Expr{&chplan.ColumnRef{Name: tempoQuantileBucketLabel}},
-			},
+			bucketLabelValue(tempoQuantileBucketLabel),
 		)
 		attrs = &chplan.FuncCall{Fn: chplan.FnMap, Args: args}
 	case len(m.GroupBy) == 0:

@@ -121,9 +121,9 @@ type scalarAggLeafResult struct {
 	// aggregate's Input must be wrapped in annotateNestedSet before the
 	// AggFunc's Args can resolve.
 	needsNestedSet bool
-	// nullable is true when the leaf reads a Map-carried attribute and so
-	// went through coerceMapNumericAggInput's toFloat64OrNull wrap: every
-	// span it skipped contributes nothing, so the aggregate answers NULL
+	// nullable is true when the leaf reads an attribute, whose number
+	// (numericAttributeValue) is NULL on a span that does not carry one:
+	// every span it skipped contributes nothing, so the aggregate answers NULL
 	// for a trace whose spans were ALL skipped — the case reference Tempo
 	// drops out of the answer entirely. See dropNullValueRows.
 	nullable bool
@@ -182,14 +182,30 @@ func scalarAggLeaf(agg traceql.Aggregate, s schema.Traces, alias string) (scalar
 		return scalarAggLeafResult{}, err
 	}
 
-	// Map(String, String) coercion: when the aggregate input is a
-	// FieldAccess against SpanAttributes / ResourceAttributes the value
-	// is a String. ClickHouse refuses `max(String) > 100` with
-	// NO_COMMON_TYPE; wrap in `toFloat64OrNull(...)` at lowering time so
-	// the aggregate sees a Float64 and the downstream numeric comparison
-	// resolves. Intrinsic ColumnRefs (Duration etc.) lower to a bare
-	// ColumnRef and pass through unchanged.
-	arg, nullable := coerceMapNumericAggInput(arg)
+	// An attribute operand is read as its number (numericAttributeValue):
+	// ClickHouse refuses `max(String) > 100` with NO_COMMON_TYPE, and a
+	// numeric materialized column needs no conversion at all. Intrinsic
+	// ColumnRefs (Duration etc.) and already-converted arithmetic pass
+	// through unchanged.
+	//
+	// A span that does not carry the attribute reads NULL, which the
+	// aggregate skips. Reference Tempo skips it too: each of
+	// pkg/traceql/ast_execute.go's Aggregate.evaluate avg/max/min/sum arms
+	// opens its span loop with `if val.IsNil() { continue }`. OrZero instead
+	// folded the attribute-less span in as a real 0 — `avg(span.size)` over
+	// spans carrying 10 and 20 plus one carrying nothing answered 10 where
+	// reference answers 15, and `min` answered 0 where reference answers 10.
+	//
+	// A value that is present but not a number reads NULL as well, and that
+	// is a choice rather than a reproduction. Reference keeps such a span —
+	// a TypeString value is not nil — and then cannot do arithmetic with
+	// it: sumInto returns without summing when the two Statics disagree on
+	// type while the avg divisor still counts the span, and compare falls
+	// back to ordering by type ordinal (ast.go). The result is not a number
+	// the attribute ever carried. Skipping is the only reading that keeps a
+	// numeric aggregate numeric, and it is what the metrics path's reference
+	// does (metricsAggregateAttr).
+	arg, nullable := numericAttributeValue(arg, chplan.FnToFloat64OrNull)
 
 	return scalarAggLeafResult{
 		fn:       chplan.AggFunc{Fn: chFunc, Args: []chplan.Expr{arg}, Alias: alias},
@@ -293,66 +309,9 @@ func minAggFunc(col, alias string) chplan.AggFunc {
 	}
 }
 
-// coerceMapNumericAggInput wraps Map-subscript expressions
-// (`SpanAttributes['foo']`, `ResourceAttributes['foo']`) with
-// `toFloat64OrNull(...)` so they can flow into a numeric CH aggregate
-// (`max`/`min`/`sum`/`avg`/`quantiles`). The OTel-CH attribute carriers
-// are typed `Map(String, String)`, so a bare subscript returns String —
-// CH then refuses to compare the aggregate against a numeric literal
-// with NO_COMMON_TYPE. Reports whether it wrapped, so the caller knows
-// the aggregate's result is now Nullable.
-//
-// Why `OrNull` and not `OrZero`: the map subscript yields ” for a key
-// the span never carried. Reference Tempo does not fold that span into
-// the aggregate — it SKIPS it, on both paths. The spanset aggregates
-// test `val.IsNil()` and `continue` — the guard each of
-// pkg/traceql/ast_execute.go's Aggregate.evaluate avg/max/min/sum arms
-// opens its span loop with; the metrics path funnels the read through
-// FloatizeAttribute (pkg/traceql/engine_metrics.go), which answers
-// TypeNil for the missing key, and NewOverTimeAggregator turns TypeNil
-// into the NaN sentinel its reducers skip (that constructor's default
-// getSpanAttValue closure in engine_metrics.go,
-// engine_metrics_functions.go). `toFloat64OrNull` reproduces that: NULL,
-// which every ClickHouse aggregate ignores. `OrZero` instead folded the
-// attribute-less span in as a real 0 — `avg(span.size)` over spans
-// carrying 10 and 20 plus one carrying nothing answered 10 where
-// reference answers 15, and `min` answered 0 where reference answers 10.
-//
-// The wrap also nulls a key that IS present but whose value is not a
-// number. On the metrics path that is again exactly reference:
-// FloatizeAttribute maps the NaN that Static.Float returns for every
-// non-numeric type (ast.go) back to TypeNil. On the spanset-aggregate
-// path reference instead keeps such a span — a TypeString value is not
-// nil — and then cannot do arithmetic with it: sumInto returns without
-// summing when the two Statics disagree on type while the avg divisor
-// still counts the span, and compare falls back to ordering by type
-// ordinal (ast.go). The result is not a number the attribute ever
-// carried. Skipping is the only reading that keeps a numeric aggregate
-// numeric, so cerberus skips on both paths rather than reproducing that.
-//
-// Skipping also matches what the FILTER path in this package already
-// does — coerceFieldAccess in lower.go wraps with `toFloat64OrNull`, and
-// its doc comment derives the same reference semantics for comparisons.
-// The previous `OrZero` here justified itself by analogy to Loki's
-// typed-label-filter fallback, which is a different language with a
-// different reference engine and says nothing about what Tempo answers.
-//
-// Pass-through for everything else: intrinsic ColumnRefs (Duration,
-// already Int64) need no cast; pre-wrapped FuncCalls (e.g. an
-// arithmetic Binary that was already coerced) keep their existing
-// shape.
-func coerceMapNumericAggInput(expr chplan.Expr) (chplan.Expr, bool) {
-	if isAttributeRead(expr) {
-		return &chplan.FuncCall{
-			Fn:   chplan.FnToFloat64OrNull,
-			Args: []chplan.Expr{expr},
-		}, true
-	}
-	return expr, false
-}
-
 // dropNullValueRows wraps agg in the `isNotNull(<alias>)` filter that drops a
-// trace whose every span was skipped by the NULL coercion above.
+// trace whose every span was skipped by scalarAggLeaf's attribute operand
+// (numericAttributeValue reads NULL on a span without a number).
 //
 // Reference Tempo drops the spanset outright in that case: each of the four
 // spanset aggregates starts from a nil accumulator and, having skipped every
