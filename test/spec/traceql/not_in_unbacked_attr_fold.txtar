@@ -22,10 +22,11 @@ scope: full
 -- args --
 [0] bool = false
 -- chplan --
-Filter predicate=false
-  Scan(otel_traces)
+Project [TraceId, SpanId, Timestamp]
+  Filter predicate=false
+    Scan(otel_traces)
 -- sql --
-SELECT * FROM `otel_traces` WHERE ?
+SELECT `TraceId`, `SpanId`, `Timestamp` FROM (SELECT * FROM `otel_traces` WHERE ?)
 -- args_optimized --
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"

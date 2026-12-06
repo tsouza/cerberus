@@ -202,24 +202,26 @@ var stubFixtures = map[string]func() *StubQuerier{
 	},
 
 	// tempo-search-select mirrors the select() rows in
-	// internal/api/tempo/search_select_attrs_test.go: selected values
-	// ride reserved __cerberus_sel_* slots (int-typed nested-set
-	// intrinsics, string-typed attributes, the span name).
+	// internal/api/tempo/search_select_attrs_test.go: the span name and
+	// attributes ride reserved slots (traceql.SpanNameAlias and the
+	// traceql.SpanAttributeAliasPrefix labels, int-typed nested-set
+	// intrinsics and string-typed attributes), each value led by
+	// traceql.AttributeValuePresent.
 	"tempo-search-select": func() *StubQuerier {
 		return &StubQuerier{Samples: []chclient.Sample{
 			{
 				MetricName: "GET /home",
 				Labels: map[string]string{
-					"service.name":                       "frontend",
-					"__cerberus_traceID":                 StubTraceID,
-					"__cerberus_parentSpanID":            "",
-					"__cerberus_spanID":                  "1000000000000001",
-					"__cerberus_sel_name":                "GET /home",
-					"__cerberus_sel_int_nestedSetParent": "-1",
-					"__cerberus_sel_int_nestedSetLeft":   "1",
-					"__cerberus_sel_int_nestedSetRight":  "8",
-					"__cerberus_sel_str_status":          "unset",
-					"__cerberus_sel_str_service.name":    "frontend",
+					"service.name":                        "frontend",
+					"__cerberus_traceID":                  StubTraceID,
+					"__cerberus_parentSpanID":             "",
+					"__cerberus_spanID":                   "1000000000000001",
+					"__cerberus_name":                     "=GET /home",
+					"__cerberus_attr:0:i:nestedSetParent": "=-1",
+					"__cerberus_attr:5:i:nestedSetLeft":   "=1",
+					"__cerberus_attr:6:i:nestedSetRight":  "=8",
+					"__cerberus_attr:2:e:status":          "=unset",
+					"__cerberus_attr:3:s:service.name":    "=frontend",
 				},
 				Timestamp: stubTempoAnchor,
 				Value:     1000,
@@ -227,16 +229,16 @@ var stubFixtures = map[string]func() *StubQuerier{
 			{
 				MetricName: "checkout",
 				Labels: map[string]string{
-					"service.name":                       "checkout",
-					"__cerberus_traceID":                 StubTraceID,
-					"__cerberus_parentSpanID":            "1000000000000001",
-					"__cerberus_spanID":                  "1000000000000003",
-					"__cerberus_sel_name":                "checkout",
-					"__cerberus_sel_int_nestedSetParent": "1",
-					"__cerberus_sel_int_nestedSetLeft":   "4",
-					"__cerberus_sel_int_nestedSetRight":  "7",
-					"__cerberus_sel_str_status":          "error",
-					"__cerberus_sel_str_service.name":    "checkout",
+					"service.name":                        "checkout",
+					"__cerberus_traceID":                  StubTraceID,
+					"__cerberus_parentSpanID":             "1000000000000001",
+					"__cerberus_spanID":                   "1000000000000003",
+					"__cerberus_name":                     "=checkout",
+					"__cerberus_attr:0:i:nestedSetParent": "=1",
+					"__cerberus_attr:5:i:nestedSetLeft":   "=4",
+					"__cerberus_attr:6:i:nestedSetRight":  "=7",
+					"__cerberus_attr:2:e:status":          "=error",
+					"__cerberus_attr:3:s:service.name":    "=checkout",
 				},
 				Timestamp: stubTempoAnchor.Add(2 * time.Millisecond),
 				Value:     700,

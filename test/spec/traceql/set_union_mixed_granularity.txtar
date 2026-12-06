@@ -33,30 +33,43 @@ INSERT INTO otel_traces (TraceId, SpanId, Region, Tier) VALUES
     ('t3', 's4', 'eu', 'gold');
 -- expected_rows --
 [
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "s1", "__cerberus_traceID": "t1"}, "1970-01-01T00:00:00Z", 0],
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "s2", "__cerberus_traceID": "t1"}, "1970-01-01T00:00:00Z", 0],
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "s4", "__cerberus_traceID": "t3"}, "1970-01-01T00:00:00Z", 0]
+  ["", {"__cerberus_attr:0:s:region": "", "__cerberus_attr:1:s:tier": "=gold", "__cerberus_parentSpanID": "", "__cerberus_spanID": "s4", "__cerberus_traceID": "t3"}, "1970-01-01T00:00:00Z", 0],
+  ["", {"__cerberus_attr:0:s:region": "=us", "__cerberus_attr:1:s:tier": "", "__cerberus_parentSpanID": "", "__cerberus_spanID": "s1", "__cerberus_traceID": "t1"}, "1970-01-01T00:00:00Z", 0],
+  ["", {"__cerberus_attr:0:s:region": "=us", "__cerberus_attr:1:s:tier": "", "__cerberus_parentSpanID": "", "__cerberus_spanID": "s2", "__cerberus_traceID": "t1"}, "1970-01-01T00:00:00Z", 0]
 ]
 -- args --
 [0] string = "region"
 [1] string = "us"
-[2] int64 = 1
+[2] string = "="
 [3] string = "region"
-[4] string = "us"
-[5] int64 = 1
+[4] string = ""
+[5] string = ""
 [6] string = "tier"
 [7] string = "gold"
+[8] string = "="
+[9] string = "tier"
+[10] string = ""
+[11] string = ""
+[12] string = "region"
+[13] string = "us"
+[14] int64 = 1
+[15] string = "region"
+[16] string = "us"
+[17] int64 = 1
+[18] string = "tier"
+[19] string = "gold"
 -- chplan --
-SetOperation op=||
-  Project [TraceId, SpanId, ParentSpanId, SpanName, Duration, Timestamp, ResourceAttributes, SpanAttributes, StatusCode, StatusMessage, SpanKind, ScopeName, ScopeVersion]
-    Filter predicate=(TraceId IN {Project [TraceId] ; Filter predicate=(Value > 1) ; Aggregate groupBy=[TraceId AS TraceId] funcs=[FnCount(1) AS Value] ; Filter predicate=(SpanAttributes["region"] = "us") ; Scan(otel_traces)})
-      Filter predicate=(SpanAttributes["region"] = "us")
+Project [TraceId, SpanId, Timestamp, FnIf((SpanAttributes["region"] = "us"), FnIfNull(FnConcat("=", FnToString(SpanAttributes["region"])), ""), "") AS __cerberus_attr:0:s:region, FnIf((SpanAttributes["tier"] = "gold"), FnIfNull(FnConcat("=", FnToString(SpanAttributes["tier"])), ""), "") AS __cerberus_attr:1:s:tier]
+  SetOperation op=||
+    Project [TraceId, SpanId, ParentSpanId, SpanName, Duration, Timestamp, ResourceAttributes, SpanAttributes, StatusCode, StatusMessage, SpanKind, ScopeName, ScopeVersion]
+      Filter predicate=(TraceId IN {Project [TraceId] ; Filter predicate=(Value > 1) ; Aggregate groupBy=[TraceId AS TraceId] funcs=[FnCount(1) AS Value] ; Filter predicate=(SpanAttributes["region"] = "us") ; Scan(otel_traces)})
+        Filter predicate=(SpanAttributes["region"] = "us")
+          Scan(otel_traces)
+    Project [TraceId, SpanId, ParentSpanId, SpanName, Duration, Timestamp, ResourceAttributes, SpanAttributes, StatusCode, StatusMessage, SpanKind, ScopeName, ScopeVersion]
+      Filter predicate=(SpanAttributes["tier"] = "gold")
         Scan(otel_traces)
-  Project [TraceId, SpanId, ParentSpanId, SpanName, Duration, Timestamp, ResourceAttributes, SpanAttributes, StatusCode, StatusMessage, SpanKind, ScopeName, ScopeVersion]
-    Filter predicate=(SpanAttributes["tier"] = "gold")
-      Scan(otel_traces)
 -- sql --
-SELECT * FROM ((SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM (SELECT * FROM (SELECT * FROM `otel_traces` WHERE (`SpanAttributes`[?] = ?)) WHERE `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, toFloat64(count(?)) AS `Value` FROM (SELECT * FROM `otel_traces` WHERE (`SpanAttributes`[?] = ?)) GROUP BY `TraceId`) WHERE (`Value` > ?))))) UNION ALL (SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM (SELECT * FROM `otel_traces` WHERE (`SpanAttributes`[?] = ?)))) LIMIT 1 BY `TraceId`, `SpanId`
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:region`, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:1:s:tier` FROM (SELECT * FROM ((SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM (SELECT * FROM (SELECT * FROM `otel_traces` WHERE (`SpanAttributes`[?] = ?)) WHERE `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, toFloat64(count(?)) AS `Value` FROM (SELECT * FROM `otel_traces` WHERE (`SpanAttributes`[?] = ?)) GROUP BY `TraceId`) WHERE (`Value` > ?))))) UNION ALL (SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM (SELECT * FROM `otel_traces` WHERE (`SpanAttributes`[?] = ?)))) LIMIT 1 BY `TraceId`, `SpanId`)
 -- parity --
 oracle: tempo
 endpoint: /api/search
@@ -65,14 +78,28 @@ scope: full
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "region"
-[4] string = "us"
-[5] int64 = 1
-[6] string = "region"
-[7] string = "us"
-[8] int64 = 1
-[9] string = "tier"
-[10] string = "gold"
+[3] string = "__cerberus_attr:0:s:region"
+[4] string = "region"
+[5] string = "us"
+[6] string = "="
+[7] string = "region"
+[8] string = ""
+[9] string = ""
+[10] string = "__cerberus_attr:1:s:tier"
+[11] string = "tier"
+[12] string = "gold"
+[13] string = "="
+[14] string = "tier"
+[15] string = ""
+[16] string = ""
+[17] string = "region"
+[18] string = "us"
+[19] int64 = 1
+[20] string = "region"
+[21] string = "us"
+[22] int64 = 1
+[23] string = "tier"
+[24] string = "gold"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -82,4 +109,4 @@ max_bytes_before_external_sort=536870912
 min_table_rows_to_use_projection_index=0
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT * FROM ((SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `ScopeName`, `ScopeVersion`, `SpanAttributes`, `SpanId`, `SpanKind`, `SpanName`, `StatusCode`, `StatusMessage`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`SpanAttributes`[?] = ?) AND `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, toFloat64(count(?)) AS `Value` FROM (SELECT * FROM `otel_traces` WHERE (`SpanAttributes`[?] = ?)) GROUP BY `TraceId`) WHERE (`Value` > ?))))) UNION ALL (SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `ScopeName`, `ScopeVersion`, `SpanAttributes`, `SpanId`, `SpanKind`, `SpanName`, `StatusCode`, `StatusMessage`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`SpanAttributes`[?] = ?)))) LIMIT 1 BY `TraceId`, `SpanId`)
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?), ?, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT * FROM ((SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `ScopeName`, `ScopeVersion`, `SpanAttributes`, `SpanId`, `SpanKind`, `SpanName`, `StatusCode`, `StatusMessage`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`SpanAttributes`[?] = ?) AND `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, toFloat64(count(?)) AS `Value` FROM (SELECT * FROM `otel_traces` WHERE (`SpanAttributes`[?] = ?)) GROUP BY `TraceId`) WHERE (`Value` > ?))))) UNION ALL (SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `ScopeName`, `ScopeVersion`, `SpanAttributes`, `SpanId`, `SpanKind`, `SpanName`, `StatusCode`, `StatusMessage`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`SpanAttributes`[?] = ?)))) LIMIT 1 BY `TraceId`, `SpanId`)

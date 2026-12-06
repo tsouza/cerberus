@@ -13,17 +13,23 @@ INSERT INTO otel_traces VALUES
     ('a0000000000000000000000000000002', '0000000000000002', toDateTime64('2026-01-01 00:00:01', 9), 90000000, map('service.name', 'backend'));
 -- expected_rows --
 [
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001", "service.name": "frontend"}, "2026-01-01T00:00:00Z", 150000000]
+  ["", {"__cerberus_attr:0:s:service.name": "=frontend", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001", "service.name": "frontend"}, "2026-01-01T00:00:00Z", 150000000]
 ]
 -- args --
 [0] string = "service.name"
 [1] string = "frontend"
+[2] string = "="
+[3] string = "service.name"
+[4] string = ""
+[5] string = ""
+[6] string = "service.name"
+[7] string = "frontend"
 -- chplan --
-Project [TraceId, SpanId, Timestamp, Duration AS 0|duration]
+Project [TraceId, SpanId, Timestamp, FnIf((ResourceAttributes["service.name"] = "frontend"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["service.name"])), ""), "") AS __cerberus_attr:0:s:service.name]
   Filter predicate=(ResourceAttributes["service.name"] = "frontend")
     Scan(otel_traces)
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, `Duration` AS `0|duration` FROM (SELECT * FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?))
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:service.name` FROM (SELECT * FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?))
 -- parity --
 oracle: tempo
 endpoint: /api/search
@@ -32,8 +38,15 @@ scope: full
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "service.name"
-[4] string = "frontend"
+[3] string = "__cerberus_attr:0:s:service.name"
+[4] string = "service.name"
+[5] string = "frontend"
+[6] string = "="
+[7] string = "service.name"
+[8] string = ""
+[9] string = ""
+[10] string = "service.name"
+[11] string = "frontend"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -42,4 +55,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?))

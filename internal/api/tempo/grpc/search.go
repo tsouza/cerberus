@@ -79,7 +79,7 @@ func (s *Service) Search(req *tempopb.SearchRequest, stream tempopb.StreamingQue
 	// numbering walk bounds to the traces this stream will keep — same
 	// memory bound the HTTP /api/search path applies (#103). req.Limit==0
 	// falls back to the documented default so the bound matches the
-	// TruncateSummaries default below.
+	// truncation SearchSummaries applies below.
 	limit := int(req.Limit)
 	if limit <= 0 {
 		limit = tempo.DefaultSearchLimit
@@ -125,34 +125,16 @@ func (s *Service) Search(req *tempopb.SearchRequest, stream tempopb.StreamingQue
 	if err != nil {
 		return grpcStatusFor(err)
 	}
-	res := run.Result
-	samples := res.Samples
-
 	// Honour the request's SpansPerSpanSet + Limit the same way the
 	// HTTP handler honours `spss` + `limit` (zero values fall back to
-	// Tempo's documented defaults inside the shared helpers), so the
-	// streaming path stays wire-equivalent with /api/search.
-	summaries, missingRoots := tempo.ToTraceSummaries(samples, int(req.SpansPerSpanSet), res.Meta)
-	// Accounted BEFORE the truncation below, off the SAME shared helper the
-	// HTTP handler uses — tempo.SearchMetricsFor documents why the
-	// pre-truncation distinct-trace count is the canonical InspectedTraces
-	// and why the span-drain volume rides its own signal instead.
-	searchMetrics, inspectedSpans := tempo.SearchMetricsFor(summaries, samples)
-	// Use the clamped `limit` (not the raw req.Limit) so the truncation honours
+	// Tempo's documented defaults inside the shared helper), so the
+	// streaming path stays wire-equivalent with /api/search. The clamped
+	// `limit` (not the raw req.Limit) truncates, so the truncation honours
 	// the same ceiling the trace-limit pushdown above was bounded to.
-	summaries, missingRoots = tempo.TruncateSummaries(summaries, missingRoots, limit)
-	if len(missingRoots) > 0 {
-		// Same best-effort policy the HTTP handler uses: log + ignore
-		// a follow-up lookup failure (the earliest-span fallback in
-		// summaries stays in place). Errors here are NOT surfaced to
-		// the client — a downgraded summary is preferable to a hard
-		// 5xx when the primary query already succeeded.
-		if err := s.Handler.ResolveSearchRoots(ctx, run, summaries, missingRoots); err != nil {
-			s.Logger.Warn("tempo gRPC root-span lookup failed",
-				"err", err, "missing", len(missingRoots))
-		}
+	summaries, searchMetrics, inspectedSpans, err := s.Handler.SearchSummaries(ctx, run, limit, int(req.SpansPerSpanSet))
+	if err != nil {
+		return grpcStatusFor(err)
 	}
-	tempo.FinishTraceSummaries(summaries, res.Meta)
 
 	// Frame-batch the summaries into searchFrameSize-sized chunks. Every
 	// frame — intermediate shards AND the tail — carries the same

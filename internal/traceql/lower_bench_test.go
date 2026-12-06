@@ -69,9 +69,11 @@ func TestAllocs_Lower(t *testing.T) {
 		query  string
 		maxAvg float64
 	}{
-		// Baselines: 13 / 23 / 13 — ceilings = baseline × ~3.
+		// Baselines: 16 / 93 / 17 — ceilings = baseline × ~3. The structural
+		// chain also lowers the attribute both its filters read onto the
+		// spans it returns (the /api/search envelope's span attributes).
 		{"attribute_matcher", `{ duration > 100ms }`, 40},
-		{"structural_chain", `{ resource.service.name = "api" } < { resource.service.name = "frontend" }`, 70},
+		{"structural_chain", `{ resource.service.name = "api" } < { resource.service.name = "frontend" }`, 280},
 		{"metrics_pipeline", `{} | rate()`, 40},
 	}
 	for _, tc := range cases {

@@ -20,12 +20,13 @@ func TestTraceLookupFilter_Equal(t *testing.T) {
 		t.Fatal("identical TraceLookupFilter nodes must be Equal")
 	}
 	mutations := map[string]func(*chplan.TraceLookupFilter){
-		"Input":         func(n *chplan.TraceLookupFilter) { n.Input = &chplan.Scan{Table: "other"} },
-		"Lookups order": func(n *chplan.TraceLookupFilter) { n.Lookups[0], n.Lookups[1] = n.Lookups[1], n.Lookups[0] },
-		"Lookups count": func(n *chplan.TraceLookupFilter) { n.Lookups = n.Lookups[:1] },
-		"Predicate":     func(n *chplan.TraceLookupFilter) { n.Predicate = &chplan.LitBool{V: true} },
-		"Predicate nil": func(n *chplan.TraceLookupFilter) { n.Predicate = nil },
-		"ExposeLookups": func(n *chplan.TraceLookupFilter) { n.ExposeLookups = true },
+		"Input":           func(n *chplan.TraceLookupFilter) { n.Input = &chplan.Scan{Table: "other"} },
+		"Lookups order":   func(n *chplan.TraceLookupFilter) { n.Lookups[0], n.Lookups[1] = n.Lookups[1], n.Lookups[0] },
+		"Lookups count":   func(n *chplan.TraceLookupFilter) { n.Lookups = n.Lookups[:1] },
+		"Predicate":       func(n *chplan.TraceLookupFilter) { n.Predicate = &chplan.LitBool{V: true} },
+		"Predicate nil":   func(n *chplan.TraceLookupFilter) { n.Predicate = nil },
+		"ExposeLookups":   func(n *chplan.TraceLookupFilter) { n.ExposeLookups = true },
+		"LookupsReadRows": func(n *chplan.TraceLookupFilter) { n.LookupsReadRows = true },
 	}
 	for field, mutate := range mutations {
 		other := traceLookupFilter()
@@ -93,6 +94,40 @@ func TestTraceLookupFilter_RowTypeExposesLookupValues(t *testing.T) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("exposing RowType = %v, want %v", got, want)
+		}
+	}
+}
+
+// TestTraceLookupFilter_WindowedLookups pins the window PushLeafWindow gives a
+// lookup: the per-trace window for a lookup of a per-trace value, and the
+// rows window Input takes for a lookup that aggregates Input's own rows
+// (LookupsReadRows).
+func TestTraceLookupFilter_WindowedLookups(t *testing.T) {
+	t.Parallel()
+	rows := &chplan.LitBool{V: true}
+	perTrace := &chplan.LitBool{V: false}
+	for _, readsRows := range []bool{false, true} {
+		n := traceLookupFilter()
+		n.LookupsReadRows = readsRows
+		out, ok := chplan.PushLeafWindow(n, rows, perTrace).(*chplan.TraceLookupFilter)
+		if !ok {
+			t.Fatalf("LookupsReadRows=%t: PushLeafWindow returned a %T", readsRows, out)
+		}
+		want := chplan.Expr(perTrace)
+		if readsRows {
+			want = rows
+		}
+		for i, lookup := range append([]chplan.Node{out.Input}, out.Lookups...) {
+			f, ok := lookup.(*chplan.Filter)
+			if !ok {
+				t.Fatalf("LookupsReadRows=%t: child %d = %T, want a windowed Filter", readsRows, i, lookup)
+			}
+			if i == 0 && f.Predicate != rows {
+				t.Errorf("LookupsReadRows=%t: Input predicate = %v, want the rows window", readsRows, f.Predicate)
+			}
+			if i > 0 && f.Predicate != want {
+				t.Errorf("LookupsReadRows=%t: lookup %d predicate = %v, want %v", readsRows, i-1, f.Predicate, want)
+			}
 		}
 	}
 }

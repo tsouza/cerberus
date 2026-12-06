@@ -33,9 +33,9 @@ INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, SpanName, SpanKind, Dura
     ('a0000000000000000000000000000003', '0000000000000020', '', 'root', 'Server', 10, toDateTime64('2026-01-01 00:00:03', 9), 'Unset', map('a', 'x'));
 -- expected_rows --
 [
-  ["child", {"__cerberus_parentSpanID": "0000000000000001", "__cerberus_spanID": "0000000000000002", "__cerberus_traceID": "a0000000000000000000000000000001"}, "2026-01-01T00:00:01Z", 10],
-  ["root", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "2026-01-01T00:00:00Z", 10],
-  ["root", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000010", "__cerberus_traceID": "a0000000000000000000000000000002"}, "2026-01-01T00:00:02Z", 10]
+  ["child", {"__cerberus_attr:0:s:a": "", "__cerberus_attr:1:s:b": "=y", "__cerberus_attr:2:s:c": "", "__cerberus_parentSpanID": "0000000000000001", "__cerberus_spanID": "0000000000000002", "__cerberus_traceID": "a0000000000000000000000000000001"}, "2026-01-01T00:00:01Z", 10],
+  ["root", {"__cerberus_attr:0:s:a": "", "__cerberus_attr:1:s:b": "", "__cerberus_attr:2:s:c": "=z", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000010", "__cerberus_traceID": "a0000000000000000000000000000002"}, "2026-01-01T00:00:02Z", 10],
+  ["root", {"__cerberus_attr:0:s:a": "=x", "__cerberus_attr:1:s:b": "", "__cerberus_attr:2:s:c": "", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "2026-01-01T00:00:00Z", 10]
 ]
 -- parity --
 oracle: tempo
@@ -44,40 +44,80 @@ scope: full
 -- args --
 [0] string = "a"
 [1] string = "x"
-[2] string = "b"
-[3] string = "y"
-[4] string = "a"
-[5] string = "x"
+[2] string = "="
+[3] string = "a"
+[4] string = ""
+[5] string = ""
 [6] string = "b"
 [7] string = "y"
-[8] string = "c"
-[9] string = "z"
+[8] string = "="
+[9] string = "b"
+[10] string = ""
+[11] string = ""
+[12] string = "c"
+[13] string = "z"
+[14] string = "="
+[15] string = "c"
+[16] string = ""
+[17] string = ""
+[18] string = "a"
+[19] string = "x"
+[20] string = "b"
+[21] string = "y"
+[22] string = "a"
+[23] string = "x"
+[24] string = "b"
+[25] string = "y"
+[26] string = "c"
+[27] string = "z"
 -- args_optimized --
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "a"
-[4] string = "x"
-[5] string = "b"
-[6] string = "y"
+[3] string = "__cerberus_attr:0:s:a"
+[4] string = "a"
+[5] string = "x"
+[6] string = "="
 [7] string = "a"
-[8] string = "x"
-[9] string = "b"
-[10] string = "y"
-[11] string = "c"
-[12] string = "z"
+[8] string = ""
+[9] string = ""
+[10] string = "__cerberus_attr:1:s:b"
+[11] string = "b"
+[12] string = "y"
+[13] string = "="
+[14] string = "b"
+[15] string = ""
+[16] string = ""
+[17] string = "__cerberus_attr:2:s:c"
+[18] string = "c"
+[19] string = "z"
+[20] string = "="
+[21] string = "c"
+[22] string = ""
+[23] string = ""
+[24] string = "a"
+[25] string = "x"
+[26] string = "b"
+[27] string = "y"
+[28] string = "a"
+[29] string = "x"
+[30] string = "b"
+[31] string = "y"
+[32] string = "c"
+[33] string = "z"
 -- chplan --
-SetOperation op=||
-  SetOperation op=&&
+Project [TraceId, SpanId, Timestamp, FnIf((SpanAttributes["a"] = "x"), FnIfNull(FnConcat("=", FnToString(SpanAttributes["a"])), ""), "") AS __cerberus_attr:0:s:a, FnIf((SpanAttributes["b"] = "y"), FnIfNull(FnConcat("=", FnToString(SpanAttributes["b"])), ""), "") AS __cerberus_attr:1:s:b, FnIf((SpanAttributes["c"] = "z"), FnIfNull(FnConcat("=", FnToString(SpanAttributes["c"])), ""), "") AS __cerberus_attr:2:s:c]
+  SetOperation op=||
+    SetOperation op=&&
+      Project [TraceId, SpanId, ParentSpanId, SpanName, Duration, Timestamp, ResourceAttributes, SpanAttributes, StatusCode, StatusMessage, SpanKind, ScopeName, ScopeVersion]
+        Filter predicate=(SpanAttributes["a"] = "x")
+          Scan(otel_traces)
+      Project [TraceId, SpanId, ParentSpanId, SpanName, Duration, Timestamp, ResourceAttributes, SpanAttributes, StatusCode, StatusMessage, SpanKind, ScopeName, ScopeVersion]
+        Filter predicate=(SpanAttributes["b"] = "y")
+          Scan(otel_traces)
     Project [TraceId, SpanId, ParentSpanId, SpanName, Duration, Timestamp, ResourceAttributes, SpanAttributes, StatusCode, StatusMessage, SpanKind, ScopeName, ScopeVersion]
-      Filter predicate=(SpanAttributes["a"] = "x")
+      Filter predicate=(SpanAttributes["c"] = "z")
         Scan(otel_traces)
-    Project [TraceId, SpanId, ParentSpanId, SpanName, Duration, Timestamp, ResourceAttributes, SpanAttributes, StatusCode, StatusMessage, SpanKind, ScopeName, ScopeVersion]
-      Filter predicate=(SpanAttributes["b"] = "y")
-        Scan(otel_traces)
-  Project [TraceId, SpanId, ParentSpanId, SpanName, Duration, Timestamp, ResourceAttributes, SpanAttributes, StatusCode, StatusMessage, SpanKind, ScopeName, ScopeVersion]
-    Filter predicate=(SpanAttributes["c"] = "z")
-      Scan(otel_traces)
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -86,6 +126,6 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql --
-SELECT * FROM ((SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM `otel_traces` WHERE ((`SpanAttributes`[?] = ?) OR (`SpanAttributes`[?] = ?)) QUALIFY max((`SpanAttributes`[?] = ?)) OVER (PARTITION BY `TraceId`) AND max((`SpanAttributes`[?] = ?)) OVER (PARTITION BY `TraceId`) LIMIT 1 BY `TraceId`, `SpanId`) UNION ALL (SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM (SELECT * FROM `otel_traces` WHERE (`SpanAttributes`[?] = ?)))) LIMIT 1 BY `TraceId`, `SpanId`
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:a`, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:1:s:b`, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:2:s:c` FROM (SELECT * FROM ((SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM `otel_traces` WHERE ((`SpanAttributes`[?] = ?) OR (`SpanAttributes`[?] = ?)) QUALIFY max((`SpanAttributes`[?] = ?)) OVER (PARTITION BY `TraceId`) AND max((`SpanAttributes`[?] = ?)) OVER (PARTITION BY `TraceId`) LIMIT 1 BY `TraceId`, `SpanId`) UNION ALL (SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM (SELECT * FROM `otel_traces` WHERE (`SpanAttributes`[?] = ?)))) LIMIT 1 BY `TraceId`, `SpanId`)
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT * FROM ((SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM `otel_traces` WHERE ((`SpanAttributes`[?] = ?) OR (`SpanAttributes`[?] = ?)) QUALIFY max((`SpanAttributes`[?] = ?)) OVER (PARTITION BY `TraceId`) AND max((`SpanAttributes`[?] = ?)) OVER (PARTITION BY `TraceId`) LIMIT 1 BY `TraceId`, `SpanId`) UNION ALL (SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `ScopeName`, `ScopeVersion`, `SpanAttributes`, `SpanId`, `SpanKind`, `SpanName`, `StatusCode`, `StatusMessage`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`SpanAttributes`[?] = ?)))) LIMIT 1 BY `TraceId`, `SpanId`)
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?), ?, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?), ?, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT * FROM ((SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM `otel_traces` WHERE ((`SpanAttributes`[?] = ?) OR (`SpanAttributes`[?] = ?)) QUALIFY max((`SpanAttributes`[?] = ?)) OVER (PARTITION BY `TraceId`) AND max((`SpanAttributes`[?] = ?)) OVER (PARTITION BY `TraceId`) LIMIT 1 BY `TraceId`, `SpanId`) UNION ALL (SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `ScopeName`, `ScopeVersion`, `SpanAttributes`, `SpanId`, `SpanKind`, `SpanName`, `StatusCode`, `StatusMessage`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`SpanAttributes`[?] = ?)))) LIMIT 1 BY `TraceId`, `SpanId`)

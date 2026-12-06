@@ -1,15 +1,35 @@
 -- query.traceql --
 { .a + .b > 10 }
 -- sql --
-SELECT * FROM `otel_traces` WHERE ((if(mapContains(`SpanAttributes`, ?), toFloat64OrNull(`SpanAttributes`[?]), toFloat64OrNull(`ResourceAttributes`[?])) + if(mapContains(`SpanAttributes`, ?), toFloat64OrNull(`SpanAttributes`[?]), toFloat64OrNull(`ResourceAttributes`[?]))) > ?)
+SELECT `TraceId`, `SpanId`, `Timestamp`, if(mapContains(`SpanAttributes`, ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:a`, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:1:s:a`, if(mapContains(`SpanAttributes`, ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:2:s:b`, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:3:s:b` FROM (SELECT * FROM `otel_traces` WHERE ((if(mapContains(`SpanAttributes`, ?), toFloat64OrNull(`SpanAttributes`[?]), toFloat64OrNull(`ResourceAttributes`[?])) + if(mapContains(`SpanAttributes`, ?), toFloat64OrNull(`SpanAttributes`[?]), toFloat64OrNull(`ResourceAttributes`[?]))) > ?))
 -- args --
 [0] string = "a"
-[1] string = "a"
+[1] string = "="
 [2] string = "a"
-[3] string = "b"
-[4] string = "b"
-[5] string = "b"
-[6] int64 = 10
+[3] string = ""
+[4] string = ""
+[5] string = "a"
+[6] string = "="
+[7] string = "a"
+[8] string = ""
+[9] string = ""
+[10] string = "b"
+[11] string = "="
+[12] string = "b"
+[13] string = ""
+[14] string = ""
+[15] string = "b"
+[16] string = "="
+[17] string = "b"
+[18] string = ""
+[19] string = ""
+[20] string = "a"
+[21] string = "a"
+[22] string = "a"
+[23] string = "b"
+[24] string = "b"
+[25] string = "b"
+[26] int64 = 10
 -- seed --
 CREATE TABLE otel_traces (
     _idx UInt64,
@@ -22,11 +42,12 @@ INSERT INTO otel_traces (_idx, TraceId, SpanId) VALUES
     (1, 'a0000000000000000000000000000001', '0000000000000002');
 -- expected_rows --
 [
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
+  ["", {"__cerberus_attr:0:s:a": "=7", "__cerberus_attr:1:s:a": "", "__cerberus_attr:2:s:b": "=8", "__cerberus_attr:3:s:b": "", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
 ]
 -- chplan --
-Filter predicate=((FnIf(FnMapContainsKey(SpanAttributes, "a"), FnToFloat64OrNull(SpanAttributes["a"]), FnToFloat64OrNull(ResourceAttributes["a"])) + FnIf(FnMapContainsKey(SpanAttributes, "b"), FnToFloat64OrNull(SpanAttributes["b"]), FnToFloat64OrNull(ResourceAttributes["b"]))) > 10)
-  Scan(otel_traces)
+Project [TraceId, SpanId, Timestamp, FnIf(FnMapContainsKey(SpanAttributes, "a"), FnIfNull(FnConcat("=", FnToString(SpanAttributes["a"])), ""), "") AS __cerberus_attr:0:s:a, FnIf(FnMapContainsKey(ResourceAttributes, "a"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["a"])), ""), "") AS __cerberus_attr:1:s:a, FnIf(FnMapContainsKey(SpanAttributes, "b"), FnIfNull(FnConcat("=", FnToString(SpanAttributes["b"])), ""), "") AS __cerberus_attr:2:s:b, FnIf(FnMapContainsKey(ResourceAttributes, "b"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["b"])), ""), "") AS __cerberus_attr:3:s:b]
+  Filter predicate=((FnIf(FnMapContainsKey(SpanAttributes, "a"), FnToFloat64OrNull(SpanAttributes["a"]), FnToFloat64OrNull(ResourceAttributes["a"])) + FnIf(FnMapContainsKey(SpanAttributes, "b"), FnToFloat64OrNull(SpanAttributes["b"]), FnToFloat64OrNull(ResourceAttributes["b"]))) > 10)
+    Scan(otel_traces)
 -- parity_exempt --
 reason: oracle-untyped-attributes
 detail: `{ span.a + span.b > 10 }` compares the SUM of two attributes against the literal, so neither attribute is itself an operand of a comparison with a literal and collectAttrTypeHints (test/spec/parityoracle/traceql/oracle.go) records no type for either; the reference engine adds two String statics, gets nil, and matches nothing where cerberus casts both through toFloat64OrNull
@@ -34,13 +55,37 @@ detail: `{ span.a + span.b > 10 }` compares the SUM of two attributes against th
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "a"
+[3] string = "__cerberus_attr:0:s:a"
 [4] string = "a"
-[5] string = "a"
-[6] string = "b"
-[7] string = "b"
-[8] string = "b"
-[9] int64 = 10
+[5] string = "="
+[6] string = "a"
+[7] string = ""
+[8] string = ""
+[9] string = "__cerberus_attr:1:s:a"
+[10] string = "a"
+[11] string = "="
+[12] string = "a"
+[13] string = ""
+[14] string = ""
+[15] string = "__cerberus_attr:2:s:b"
+[16] string = "b"
+[17] string = "="
+[18] string = "b"
+[19] string = ""
+[20] string = ""
+[21] string = "__cerberus_attr:3:s:b"
+[22] string = "b"
+[23] string = "="
+[24] string = "b"
+[25] string = ""
+[26] string = ""
+[27] string = "a"
+[28] string = "a"
+[29] string = "a"
+[30] string = "b"
+[31] string = "b"
+[32] string = "b"
+[33] int64 = 10
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -49,4 +94,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE ((if(mapContains(`SpanAttributes`, ?), toFloat64OrNull(`SpanAttributes`[?]), toFloat64OrNull(`ResourceAttributes`[?])) + if(mapContains(`SpanAttributes`, ?), toFloat64OrNull(`SpanAttributes`[?]), toFloat64OrNull(`ResourceAttributes`[?]))) > ?))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if(mapContains(`SpanAttributes`, ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?), ?, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?), ?, if(mapContains(`SpanAttributes`, ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?), ?, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE ((if(mapContains(`SpanAttributes`, ?), toFloat64OrNull(`SpanAttributes`[?]), toFloat64OrNull(`ResourceAttributes`[?])) + if(mapContains(`SpanAttributes`, ?), toFloat64OrNull(`SpanAttributes`[?]), toFloat64OrNull(`ResourceAttributes`[?]))) > ?))

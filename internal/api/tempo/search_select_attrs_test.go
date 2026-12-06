@@ -4,45 +4,60 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/tsouza/cerberus/internal/api/tempo"
 	"github.com/tsouza/cerberus/internal/chclient"
+	traceql_lower "github.com/tsouza/cerberus/internal/traceql"
 )
 
 // TestSearch_SelectAttributes_Surfaced pins the /api/search response
-// shaping for `| select(...)` queries: the wrap projection smuggles
-// each selected value through a reserved `__cerberus_sel_*` Labels
-// key and toTraceSummaries pivots them into
-// spanSets[].spans[].attributes — int-typed entries surface as OTLP
-// intValue (nested-set intrinsics; zero values INCLUDED, matching
-// reference Tempo's explicit-selection behaviour), string entries as
-// stringValue with empty values dropped (absent map keys), and the
-// selected span name lands on the dedicated `name` field exactly
-// where reference Tempo puts it (tempopb.Span.Name), not in the
-// attribute list.
+// shaping of the span attributes a search returns: the lowering projects
+// each field reference Tempo's fetch layer reads under a reserved alias
+// (traceql.SpanAttributeAliasPrefix, its position, its kind and its name) as
+// its value text, the wrap projection carries them through the Labels map,
+// and toTraceSummaries pivots them into spanSets[].spans[].attributes —
+// int-typed entries surface as OTLP intValue (nested-set intrinsics; zero
+// values INCLUDED, matching reference Tempo's explicit-selection
+// behaviour), the enum intrinsics and strings as stringValue, an empty text
+// (a field the span does not return) dropped — and the span name lands on
+// the dedicated `name` field exactly where reference Tempo puts it
+// (tempopb.Span.Name), not in the attribute list.
 func TestSearch_SelectAttributes_Surfaced(t *testing.T) {
 	t.Parallel()
 
+	attr := func(ordinal int, kind traceql_lower.GroupValueKind, name string) string {
+		return traceql_lower.SpanAttributeAliasPrefix + traceql_lower.AttributeLabel(ordinal, kind, name)
+	}
+	present := func(v string) string { return traceql_lower.AttributeValuePresent + v }
+	var (
+		nestedSetParent = attr(0, traceql_lower.GroupValueInt, "nestedSetParent")
+		kind            = attr(1, traceql_lower.GroupValueEnum, "kind")
+		status          = attr(2, traceql_lower.GroupValueEnum, "status")
+		serviceName     = attr(3, traceql_lower.GroupValueString, "service.name")
+		nestedSetLeft   = attr(5, traceql_lower.GroupValueInt, "nestedSetLeft")
+		nestedSetRight  = attr(6, traceql_lower.GroupValueInt, "nestedSetRight")
+	)
 	ts := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
 	q := &stubQuerier{samples: []chclient.Sample{
 		{
 			MetricName: "GET /home",
 			Labels: map[string]string{
-				"service.name":                       "frontend",
-				"__cerberus_traceID":                 "a1",
-				"__cerberus_parentSpanID":            "",
-				"__cerberus_spanID":                  "1000000000000001",
-				"__cerberus_sel_name":                "GET /home",
-				"__cerberus_sel_int_nestedSetParent": "-1",
-				"__cerberus_sel_int_nestedSetLeft":   "1",
-				"__cerberus_sel_int_nestedSetRight":  "8",
-				"__cerberus_sel_str_status":          "unset",
-				"__cerberus_sel_str_service.name":    "frontend",
-				// Absent map attribute — the Map(String,String)
-				// subscript returns ''; the shaper must drop it.
-				"__cerberus_sel_str_http.method": "",
+				"service.name":              "frontend",
+				"__cerberus_traceID":        "a1",
+				"__cerberus_parentSpanID":   "",
+				"__cerberus_spanID":         "1000000000000001",
+				traceql_lower.SpanNameAlias: present("GET /home"),
+				nestedSetParent:             present("-1"),
+				nestedSetLeft:               present("1"),
+				nestedSetRight:              present("8"),
+				status:                      present("unset"),
+				serviceName:                 present("frontend"),
+				// kind = server does not hold for this span: the fetch
+				// layer does not return its kind.
+				kind: "",
 			},
 			Timestamp: ts,
 			Value:     1000,
@@ -50,17 +65,17 @@ func TestSearch_SelectAttributes_Surfaced(t *testing.T) {
 		{
 			MetricName: "checkout",
 			Labels: map[string]string{
-				"service.name":                       "checkout",
-				"__cerberus_traceID":                 "a1",
-				"__cerberus_parentSpanID":            "1000000000000001",
-				"__cerberus_spanID":                  "1000000000000003",
-				"__cerberus_sel_name":                "checkout",
-				"__cerberus_sel_int_nestedSetParent": "1",
-				"__cerberus_sel_int_nestedSetLeft":   "4",
-				"__cerberus_sel_int_nestedSetRight":  "7",
-				"__cerberus_sel_str_status":          "error",
-				"__cerberus_sel_str_service.name":    "checkout",
-				"__cerberus_sel_str_http.method":     "",
+				"service.name":              "checkout",
+				"__cerberus_traceID":        "a1",
+				"__cerberus_parentSpanID":   "1000000000000001",
+				"__cerberus_spanID":         "1000000000000003",
+				traceql_lower.SpanNameAlias: present("checkout"),
+				nestedSetParent:             present("1"),
+				nestedSetLeft:               present("4"),
+				nestedSetRight:              present("7"),
+				status:                      present("error"),
+				serviceName:                 present("checkout"),
+				kind:                        present("server"),
 			},
 			Timestamp: ts.Add(2 * time.Millisecond),
 			Value:     700,
@@ -79,25 +94,14 @@ func TestSearch_SelectAttributes_Surfaced(t *testing.T) {
 		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
 	}
 
-	// The emitted query must carry the reserved select slots so the
-	// rows can round-trip the selected values. The map() keys are
-	// LitString expressions → bound as `?` args, so assert on the
-	// bound arg list rather than the SQL text.
-	boundArgs := make(map[string]bool, len(q.lastArgs))
-	for _, a := range q.lastArgs {
-		if s, ok := a.(string); ok {
-			boundArgs[s] = true
-		}
-	}
+	// The emitted query must carry the reserved attribute slots so the rows
+	// can round-trip the values. The map() keys are LitString expressions →
+	// bound as `?` args, so assert on the bound arg list rather than the SQL
+	// text.
 	for _, needle := range []string{
-		"__cerberus_sel_int_4|nestedSetLeft",
-		"__cerberus_sel_int_5|nestedSetRight",
-		"__cerberus_sel_int_3|nestedSetParent",
-		"__cerberus_sel_str_0|status",
-		"__cerberus_sel_str_1|service.name",
-		"__cerberus_sel_name",
+		nestedSetParent, kind, status, serviceName, traceql_lower.SpanNameAlias, nestedSetLeft, nestedSetRight,
 	} {
-		if !boundArgs[needle] {
+		if !slices.Contains(q.lastArgs, any(needle)) {
 			t.Errorf("emitted query missing reserved slot %q in bound args\nargs: %v", needle, q.lastArgs)
 		}
 	}
@@ -125,14 +129,14 @@ func TestSearch_SelectAttributes_Surfaced(t *testing.T) {
 			name: "GET /home",
 			ints: map[string]string{"nestedSetParent": "-1", "nestedSetLeft": "1", "nestedSetRight": "8"},
 			strs: map[string]string{"status": "unset", "service.name": "frontend"},
-			// 3 int + 2 str; the empty http.method entry is dropped.
+			// 3 int + 2 str; the empty kind entry is dropped.
 			nKeys: 5,
 		},
 		"1000000000000003": {
 			name:  "checkout",
 			ints:  map[string]string{"nestedSetParent": "1", "nestedSetLeft": "4", "nestedSetRight": "7"},
-			strs:  map[string]string{"status": "error", "service.name": "checkout"},
-			nKeys: 5,
+			strs:  map[string]string{"status": "error", "service.name": "checkout", "kind": "server"},
+			nKeys: 6,
 		},
 	}
 	for _, sp := range spans {
@@ -167,8 +171,8 @@ func TestSearch_SelectAttributes_Surfaced(t *testing.T) {
 				t.Errorf("span %s attr %q = %+v, want stringValue %q", sp.SpanID, k, av, v)
 			}
 		}
-		if _, ok := got["http.method"]; ok {
-			t.Errorf("span %s carries empty-valued http.method attr; reference omits absent attributes", sp.SpanID)
+		if _, ok := got["kind"]; ok && sp.SpanID == "1000000000000001" {
+			t.Errorf("span %s carries an empty-valued kind attr; reference omits a field it does not return", sp.SpanID)
 		}
 	}
 }
