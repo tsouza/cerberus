@@ -9,7 +9,7 @@ import (
 // fnRender renders a chplan.Fn's full call expression — name, parens and
 // args together — for a ClickHouse shape the plain `<name>(<args>)`
 // writer in exprFunc / resolveAggFuncName cannot produce (a call whose
-// argument list isn't a flat positional list, say). None of the 149 Fn
+// argument list isn't a flat positional list, say). None of the Fn
 // constants declared in internal/chplan/fn.go need one today — every
 // current spelling is a plain CH identifier applied to positional args —
 // so no entry below sets it. The hook exists so the first irregular
@@ -161,6 +161,7 @@ var fnResolutions = map[chplan.Fn]fnResolution{
 	chplan.FnToFloat64OrNull:           {Name: "toFloat64OrNull"},
 	chplan.FnToFloat64OrZero:           {Name: "toFloat64OrZero"},
 	chplan.FnToInt64:                   {Name: "toInt64"},
+	chplan.FnToInt64OrNull:             {Name: "toInt64OrNull"},
 	chplan.FnToInt64OrZero:             {Name: "toInt64OrZero"},
 	chplan.FnToIntervalNanosecond:      {Name: "toIntervalNanosecond"},
 	chplan.FnToNullable:                {Name: "toNullable"},
@@ -193,6 +194,7 @@ var fnResolutions = map[chplan.Fn]fnResolution{
 	chplan.FnCeil:          {Name: "ceil"},
 	chplan.FnExp:           {Name: "exp"},
 	chplan.FnFloor:         {Name: "floor"},
+	chplan.FnTrunc:         {Name: "trunc"},
 	chplan.FnLn:            {Name: "log"},
 	chplan.FnLog2:          {Name: "log2"},
 	chplan.FnLog10:         {Name: "log10"},
