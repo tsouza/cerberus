@@ -14,9 +14,10 @@ import (
 
 // TestDrainsChosenTraces pins which lowered search shapes drain their chosen
 // traces in a phase B of their own: the monotone spanset operations,
-// pipeline selects and positive or union structural relations do; the plain
-// shape (drained inside its own plan), a negated relation anywhere in the
-// plan, the nested-set annotation and a top-level spanset aggregate do not.
+// pipeline selects over them and positive or union structural relations do;
+// the plain shape (drained inside its own plan, selected or not), a negated
+// relation anywhere in the plan, the nested-set annotation and a top-level
+// spanset aggregate do not.
 func TestDrainsChosenTraces(t *testing.T) {
 	t.Parallel()
 	s := schema.DefaultOTelTraces()
@@ -30,7 +31,7 @@ func TestDrainsChosenTraces(t *testing.T) {
 		{`{ resource.service.name = "a" } && { name = "b" }`, true},
 		{`{ name = "a" } || { name = "b" }`, true},
 		{`({ name = "a" } && { name = "b" }) || { name = "c" }`, true},
-		{`{ name = "a" } | select(span.x)`, true},
+		{`({ name = "a" } && { name = "b" }) | select(span.x)`, true},
 		{`{ rootName = name } && { kind = server }`, true},
 		{`({ span.region = "us" } | count() > 1) && ({ name = "b" })`, true},
 		{`{ name = "a" } >> { name = "b" }`, true},
@@ -40,6 +41,7 @@ func TestDrainsChosenTraces(t *testing.T) {
 		{`{ name = "a" } >> { name = "b" } | select(span.x)`, true},
 		{`({ name = "a" } > { name = "b" }) || { name = "c" }`, true},
 		{`{ name = "a" }`, false},
+		{`{ name = "a" } | select(span.x)`, false},
 		{`{ rootName = "checkout" }`, false},
 		{`{ name = "a" } !>> { name = "b" }`, false},
 		{`{ name = "a" } !> { name = "b" }`, false},
@@ -111,7 +113,7 @@ func TestDrainLiteralSites(t *testing.T) {
 	}{
 		{`{ name = "a" } && { name = "b" }`, 2, 0},
 		{`{ name = "a" } || { name = "b" } || { name = "c" }`, 3, 0},
-		{`{ name = "a" } | select(span.x)`, 1, 0},
+		{`({ name = "a" } && { name = "b" }) | select(span.x)`, 2, 0},
 		{`({ span.region = "us" } | count() > 1) && ({ name = "b" })`, 3, 0},
 		{`{ name = "a" } >> { name = "b" }`, 2, 1},
 		{`({ name = "a" } > { name = "b" }) || { name = "c" }`, 3, 1},

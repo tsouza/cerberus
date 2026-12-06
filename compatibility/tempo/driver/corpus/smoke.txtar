@@ -369,7 +369,7 @@ search
 -- expected_root_name_re --
 ^GET /api/
 
-# --- SpanSets (4) ---
+# --- SpanSets ---
 # Cases with an explicit -- spss -- switch on the differ's per-trace
 # spanSets comparison (spanID sets, matched totals, per-span
 # name/start/duration). Grafana's Traces Drilldown trace list
@@ -475,6 +475,56 @@ search
 1
 -- expected_max_traces --
 200
+
+-- name --
+spansets_by_kind
+# by() splits each checkout trace's 3-5 spans into one spanset per kind, so
+# the differ compares the spans across a trace's spansets.
+-- query --
+{ resource.service.name = "checkout" } | by(kind)
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+200
+-- expected_services --
+checkout
+
+-- name --
+spansets_count_filter
+# A spanset aggregate filter keeps the spanset of each trace whose count
+# passes: the checkout traces of four and five spans, with every span.
+-- query --
+{ resource.service.name = "checkout" } | count() > 3
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+200
+-- expected_services --
+checkout
+
+-- name --
+spansets_coalesce
+# coalesce() merges the per-kind spansets back into one per trace.
+-- query --
+{ resource.service.name = "checkout" } | by(kind) | coalesce()
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+200
+-- expected_services --
+checkout
 
 -- name --
 structural_over_by_coalesce_operand

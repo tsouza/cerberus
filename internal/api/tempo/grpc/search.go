@@ -132,7 +132,7 @@ func (s *Service) Search(req *tempopb.SearchRequest, stream tempopb.StreamingQue
 	// HTTP handler honours `spss` + `limit` (zero values fall back to
 	// Tempo's documented defaults inside the shared helpers), so the
 	// streaming path stays wire-equivalent with /api/search.
-	summaries, missingRoots := tempo.ToTraceSummaries(samples, int(req.SpansPerSpanSet), res.Meta)
+	summaries, missingRoots := tempo.ToTraceSummaries(samples, int(req.SpansPerSpanSet))
 	// Accounted BEFORE the truncation below, off the SAME shared helper the
 	// HTTP handler uses — tempo.SearchMetricsFor documents why the
 	// pre-truncation distinct-trace count is the canonical InspectedTraces
@@ -141,6 +141,9 @@ func (s *Service) Search(req *tempopb.SearchRequest, stream tempopb.StreamingQue
 	// Use the clamped `limit` (not the raw req.Limit) so the truncation honours
 	// the same ceiling the trace-limit pushdown above was bounded to.
 	summaries, missingRoots = tempo.TruncateSummaries(summaries, missingRoots, limit)
+	if err := s.Handler.ResolveSearchSpanSets(ctx, res.Meta, summaries, int(req.SpansPerSpanSet)); err != nil {
+		return grpcStatusFor(err)
+	}
 	if len(missingRoots) > 0 {
 		// Same best-effort policy the HTTP handler uses: log + ignore
 		// a follow-up lookup failure (the earliest-span fallback in

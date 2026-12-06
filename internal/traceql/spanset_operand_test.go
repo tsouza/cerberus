@@ -20,7 +20,7 @@ func lowerOperandQuery(t *testing.T, ctx context.Context, q string, s schema.Tra
 	if err != nil {
 		t.Fatalf("Parse(%s): %v", q, err)
 	}
-	plan, err := traceql.Lower(ctx, expr, s)
+	plan, err := lowerMatching(ctx, expr, s)
 	if err != nil {
 		t.Fatalf("Lower(%s): %v", q, err)
 	}

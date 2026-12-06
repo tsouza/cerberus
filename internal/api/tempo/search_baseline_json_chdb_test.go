@@ -113,8 +113,9 @@ func newSearchBaselineServer(t *testing.T, c *chclienttest.Client, table, ddl, s
 //
 // A second case adds `| select(resource.deploy.env)` to prove the
 // generic ResourceAttributes content actually reaches the wire too (via
-// selectedAttrKVPairs' `__cerberus_sel_str_*` reserved-key convention,
-// itself folded into the SAME mergedAttrs map) — not merely the three
+// envelopeKVPairs' reserved span-attribute keys, traceql's
+// SpanAttributeAliasPrefix, themselves folded into the SAME mergedAttrs
+// map) — not merely the three
 // fixed reserved keys every response carries regardless of content.
 func TestSearch_JSONResourceAttributes_BaselineResponse_ChDB(t *testing.T) {
 	c := chclienttest.NewChDB(t)

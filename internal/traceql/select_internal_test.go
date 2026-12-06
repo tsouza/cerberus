@@ -6,11 +6,11 @@ import (
 	"github.com/tsouza/cerberus/internal/chplan"
 )
 
-// TestReadSelectedAttributesFrom pins each condition under which a select()
+// TestReadAttributeOutputFrom pins each condition under which an output value
 // keeps a materialized attribute read: a String-kind column on an open row
 // type, or on a closed one that names the column. A numeric-kind column,
 // or a closed row type that does not name the column, reads the map.
-func TestReadSelectedAttributesFrom(t *testing.T) {
+func TestReadAttributeOutputFrom(t *testing.T) {
 	t.Parallel()
 
 	const column = "__cerberus_materialized_rpc.method"
@@ -39,7 +39,7 @@ func TestReadSelectedAttributesFrom(t *testing.T) {
 				MaterializedColumn:        column,
 				MaterializedColumnNumeric: tc.numeric,
 			}
-			readSelectedAttributesFrom([]chplan.Projection{{Expr: f, Alias: "rpc.method"}}, tc.row)
+			readAttributeOutputFrom(f, tc.row)
 			if f.MaterializedColumn != tc.want {
 				t.Errorf("MaterializedColumn = %q, want %q", f.MaterializedColumn, tc.want)
 			}

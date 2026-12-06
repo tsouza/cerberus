@@ -277,13 +277,8 @@ func (h *Handler) Lang() engine.Lang { return h.lang }
 // spss caps the spans collected into each summary's SpanSet (Tempo's
 // `spss` / SpansPerSpanSet request param); <= 0 applies
 // DefaultSpansPerSpanSet.
-//
-// meta is the engine.Result.Meta of the query that produced samples. It
-// carries the per-query response-shaping bits the row stream cannot —
-// today whether the query named the `name` intrinsic (see observeSpan) —
-// so passing a zero Meta silently shapes the response as if it hadn't.
-func ToTraceSummaries(samples []chclient.Sample, spss int, meta engine.Meta) ([]TraceSummary, []string) {
-	return toTraceSummaries(samples, spss, meta)
+func ToTraceSummaries(samples []chclient.Sample, spss int) ([]TraceSummary, []string) {
+	return toTraceSummaries(samples, spss)
 }
 
 // ResolveMissingRoots issues the follow-up CH lookup that recovers root-
@@ -581,11 +576,15 @@ func (h *Handler) handleSearch(w http.ResponseWriter, r *http.Request) {
 	res := run.Result
 	h.Logger.Debug("cerberus tempo search", "traceql", telemetry.SanitizeForLog(q), "sql", res.SQL, "args", telemetry.SanitizeArgsForLog(res.Args))
 
-	summaries, missingRoots := toTraceSummaries(res.Samples, spss, res.Meta)
+	summaries, missingRoots := toTraceSummaries(res.Samples, spss)
 	// Accounted BEFORE TruncateSummaries — see SearchMetricsFor for why the
 	// pre-truncation grouping is the canonical InspectedTraces.
 	metrics, inspectedSpans := SearchMetricsFor(summaries, res.Samples)
 	summaries, missingRoots = TruncateSummaries(summaries, missingRoots, limit)
+	if err := h.ResolveSearchSpanSets(ctx, res.Meta, summaries, spss); err != nil {
+		writeError(w, httpErrStatus(r.Context(), err), "", "", err)
+		return
+	}
 	if len(missingRoots) > 0 {
 		// The result set lacked a root row for some traces — typical
 		// for structural-join queries (the join projects only matched
@@ -750,7 +749,7 @@ func (h *Handler) handleSearchRecent(w http.ResponseWriter, r *http.Request) {
 	// /search/recent has no TraceQL query, so res.Meta carries no
 	// name-intrinsic bit and spans come back with name unset — the same
 	// shape reference Tempo returns for a query that names no intrinsic.
-	summaries, missingRoots := toTraceSummaries(res.Samples, DefaultSpansPerSpanSet, res.Meta)
+	summaries, missingRoots := toTraceSummaries(res.Samples, DefaultSpansPerSpanSet)
 	if len(missingRoots) > 0 {
 		roots, lookupErr := h.resolveTraceRoots(ctx, missingRoots)
 		if lookupErr != nil {
@@ -1139,41 +1138,12 @@ const (
 	// it carries the root's service.name; otherwise the root lookup
 	// names it (observeRoot).
 	searchKeyRootMatched = "__cerberus_rootMatched"
+	// The span rows of a search also carry, under their own projection
+	// aliases (traceql.SpanNameAlias, traceql.SpanAttributeAliasPrefix,
+	// traceql.SpansetAttributeAliasPrefix), the span name, the span
+	// attributes and the spanset attributes the envelope returns; the
+	// aliases are in this same reserved namespace.
 
-	// searchKeySelIntPrefix / searchKeySelStrPrefix carry user-selected
-	// `| select(...)` attribute values through the canonical Labels map
-	// on the /api/search path. The wrap projection
-	// (selectedAttrKVPairs) emits one `<prefix><alias>` entry per
-	// selected attribute, the alias traceql's SelectedAttributeAlias
-	// (`<position>|<name>`); toTraceSummaries / observeSpan strip the
-	// prefix, recover the name with SelectedAttributeName, and surface the value inside SpanSetSpan.Attributes as the
-	// OTLP AnyValue type the prefix names — intValue for the nested-set
-	// intrinsics (proto3 JSON renders int64 as a decimal string),
-	// stringValue for everything else (the OTel-CH Map(String,String)
-	// carriers erase the original attribute type; reference Tempo's
-	// typed parquet columns don't — a pre-existing schema-level
-	// divergence for non-string span attributes).
-	searchKeySelIntPrefix = "__cerberus_sel_int_"
-	searchKeySelStrPrefix = "__cerberus_sel_str_"
-	// searchKeySelName carries the span name when `| select(name)`
-	// requested it. Reference Tempo populates tempopb.Span.Name (NOT an
-	// attribute) for selected names — pkg/traceql/engine.go
-	// asTraceSearchMetadata reads the IntrinsicName attr into span.name
-	// and skips it from the attribute list — so the shaper mirrors that
-	// placement.
-	searchKeySelName = "__cerberus_sel_name"
-	// searchKeyGroupPrefix carries a by() group key of a `| select(...)`
-	// search whose spans by() still splits into spansets. The rest of the
-	// key is traceql's GroupKeyLabel (the by() stage's position, its
-	// GroupValueKind and the spanset attribute's name); the value is the
-	// key's text after groupValuePresent, or "" when the key is NULL.
-	// observeSpan files each span under its combination of these values, and
-	// each combination becomes one spanset carrying them as its attributes,
-	// in by() stage order.
-	searchKeyGroupPrefix = "__cerberus_grp_"
-	// groupValuePresent leads the text of every non-NULL group key, so a
-	// NULL key ("") never shares its text with a value.
-	groupValuePresent = "="
 	// groupValueNil is reference Tempo's text for its nil static
 	// (Static.EncodeToString), the stringValue a nil group key renders as.
 	groupValueNil = "nil"
@@ -1198,20 +1168,14 @@ const (
 //     `<group-keys>, <agg-funcs>`; SpanName / Timestamp / Duration
 //     don't exist in that scope. Synthesise MetricName="" and
 //     TimeUnix=now64(); read Value from the Aggregate's alias.
-//  4. Project — decorateSelected for `| select(...)` produces a
-//     user-shaped projection over the span rows the query returns
-//     (TraceId, SpanId, Timestamp, <selected-attrs>, and the
-//     `__cerberus_group:` key of each by() stage still splitting them into
-//     spansets) that doesn't expose SpanName / Duration /
-//     ResourceAttributes. Replace
-//     the user Project with one rooted in the same input that emits the
-//     canonical Sample fields AND the selected values, each smuggled
-//     through a reserved `__cerberus_sel_*` Labels key that
-//     toTraceSummaries pivots into SpanSetSpan.Attributes — reference
-//     Tempo surfaces selected attributes there, and Grafana's Traces
-//     Drilldown structure tab hard-fails without nestedSetLeft /
-//     nestedSetRight. The spec fixtures that pin the decorateSelected
-//     shape go through chDB without wrap-projection so they're unaffected.
+//  4. Project — traceql's decorateSpans projects the span rows a
+//     search returns (TraceId, SpanId, Timestamp) with the span name, the
+//     span attributes and the spanset attributes the envelope returns,
+//     each under a reserved alias and as its value text, but not the
+//     SpanName / Duration / ResourceAttributes columns. Replace the Project
+//     with one rooted in the same input that emits the canonical Sample
+//     fields AND those values, each under its alias as a Labels key, which
+//     toTraceSummaries reads into the spansets and their spans.
 func wrapWithSampleProjection(plan chplan.Node, s schema.Traces, meta engine.Meta) chplan.Node {
 	switch {
 	case isStructuralJoin(plan):
@@ -1297,21 +1261,13 @@ func wrapWithSampleProjection(plan chplan.Node, s schema.Traces, meta engine.Met
 			{Expr: &chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{&chplan.ColumnRef{Name: "Value"}}}, Alias: "Value"},
 		}}
 	case isProjectShape(plan):
-		// `| select(...)` lowering produces Project(Filter?(Scan)) —
-		// or Project(NestedSetAnnotate(...)) when nested-set intrinsics
-		// were selected — with a user-defined column list. The HTTP
-		// search envelope needs the canonical Sample columns PLUS the
-		// user-selected attribute values (reference Tempo surfaces them
-		// inside spanSets[].spans[].attributes; Grafana's Traces
-		// Drilldown structure tab hard-fails without nestedSetLeft /
-		// nestedSetRight there). Replace the user Project with the
-		// canonical one rooted in the same input, smuggling each
-		// selected value through a reserved `__cerberus_sel_*` Labels
-		// key that toTraceSummaries pivots into SpanSetSpan.Attributes.
+		// decorateSpans's projection of the span rows a search returns. The
+		// spec fixtures that pin its shape go through chDB without the wrap
+		// projection.
 		p := plan.(*chplan.Project)
 		return &chplan.Project{
 			Input:       p.Input,
-			Projections: sampleProjectionsWithSelected(s, selectedAttrKVPairs(p, s)),
+			Projections: sampleProjectionsWithSelected(s, envelopeKVPairs(p)),
 		}
 	}
 
@@ -1348,8 +1304,8 @@ func canonicalSampleProjections(s schema.Traces) []chplan.Projection {
 
 // sampleProjectionsWithSelected is canonicalSampleProjections with
 // extra (LitString key, String-typed value expr) pairs appended to the
-// reserved map — the `__cerberus_sel_*` entries that carry user-
-// selected `| select(...)` attribute values to the response shaper.
+// reserved map — the envelopeKVPairs entries that carry a search's span and
+// spanset attributes to the response shaper.
 func sampleProjectionsWithSelected(s schema.Traces, selectedKVs []chplan.Expr) []chplan.Projection {
 	mapArgs := []chplan.Expr{
 		&chplan.LitString{V: searchKeyTraceID},
@@ -1377,92 +1333,20 @@ func sampleProjectionsWithSelected(s schema.Traces, selectedKVs []chplan.Expr) [
 	}
 }
 
-// selectedAttrKVPairs converts a user `| select(...)` Project's
-// aliased projections into reserved-key (LitString, value-expr) pairs
-// for the canonical Attributes map. The identity projections decorateSelected
-// prepends (TraceId / SpanId / Timestamp) carry no alias and are
-// skipped; each aliased projection is classified by its lowered
-// expression shape:
-//
-//   - nested-set synthetic columns → `__cerberus_sel_int_<name>` with
-//     the Int64 value stringified (the shaper re-types it as an OTLP
-//     intValue, matching reference Tempo's TypeInt statics).
-//   - SpanName → `__cerberus_sel_name` (populates SpanSetSpan.Name,
-//     reference Tempo's placement for selected names).
-//   - StatusCode / SpanKind → `__cerberus_sel_str_<name>` lowercased:
-//     OTel-CH stores the TitleCase enum words ("Error", "Server")
-//     while reference Tempo's wire encoding is lowercase ("error",
-//     "server" — traceql.Static.EncodeToString).
-//   - StatusMessage / ScopeName / ScopeVersion → plain string entries.
-//   - Map lookups (span./resource./instrumentation-scoped attributes)
-//     → plain string entries under the attribute key (reference uses
-//     the scope-less Attribute.Name as the wire key too).
-//   - TraceId / SpanId / Duration / Timestamp / ParentSpanId
-//     projections are dropped: reference Tempo skips those intrinsics
-//     in the per-span attribute list (engine.go asTraceSearchMetadata)
-//     because they already ride dedicated SpanSetSpan fields.
-func selectedAttrKVPairs(p *chplan.Project, s schema.Traces) []chplan.Expr {
+// envelopeKVPairs converts the aliased projections of decorateSpans's
+// Project — the span name, the span attributes and the spanset attributes,
+// each its value text — into (LitString alias, value) pairs for the reserved
+// Attributes map. The identity projections carry no alias and are skipped.
+func envelopeKVPairs(p *chplan.Project) []chplan.Expr {
 	var kvs []chplan.Expr
 	for _, pr := range p.Projections {
-		if pr.Alias == "" {
-			continue
+		if pr.Alias == traceql_lower.SpanNameAlias ||
+			strings.HasPrefix(pr.Alias, traceql_lower.SpanAttributeAliasPrefix) ||
+			strings.HasPrefix(pr.Alias, traceql_lower.SpansetAttributeAliasPrefix) {
+			kvs = append(kvs, &chplan.LitString{V: pr.Alias}, pr.Expr)
 		}
-		if label, ok := strings.CutPrefix(pr.Alias, traceql_lower.SelectedGroupKeyAliasPrefix); ok {
-			kvs = append(kvs, &chplan.LitString{V: searchKeyGroupPrefix + label}, groupKeyText(pr.Expr, label))
-			continue
-		}
-		key, val, ok := classifySelectedProjection(pr, s)
-		if !ok {
-			continue
-		}
-		kvs = append(kvs, &chplan.LitString{V: key}, val)
 	}
 	return kvs
-}
-
-// groupKeyText renders a by() group key as the String text the reserved
-// Labels map carries: groupValuePresent and the key's text — the enum
-// intrinsics lowercase, as reference Tempo encodes them — or "" for a NULL
-// key (concat of a NULL is NULL).
-func groupKeyText(key chplan.Expr, label string) chplan.Expr {
-	if _, kind, _, ok := traceql_lower.ParseGroupKeyLabel(label); ok && kind == traceql_lower.GroupValueEnum {
-		key = &chplan.FuncCall{Fn: chplan.FnLower, Args: []chplan.Expr{key}}
-	}
-	return &chplan.FuncCall{Fn: chplan.FnIfNull, Args: []chplan.Expr{
-		&chplan.FuncCall{Fn: chplan.FnConcat, Args: []chplan.Expr{
-			&chplan.LitString{V: groupValuePresent},
-			&chplan.FuncCall{Fn: chplan.FnToString, Args: []chplan.Expr{key}},
-		}},
-		&chplan.LitString{V: ""},
-	}}
-}
-
-// classifySelectedProjection maps one aliased select() projection onto
-// its reserved Labels key + String-typed value expression. ok=false
-// means the projection has no per-span attribute representation (see
-// selectedAttrKVPairs for the rationale per shape).
-func classifySelectedProjection(pr chplan.Projection, s schema.Traces) (string, chplan.Expr, bool) {
-	toStr := func(e chplan.Expr) chplan.Expr {
-		return &chplan.FuncCall{Fn: chplan.FnToString, Args: []chplan.Expr{e}}
-	}
-	switch e := pr.Expr.(type) {
-	case *chplan.ColumnRef:
-		switch e.Name {
-		case chplan.NestedSetLeftColumn, chplan.NestedSetRightColumn, chplan.NestedSetParentColumn:
-			return searchKeySelIntPrefix + pr.Alias, toStr(e), true
-		case s.SpanNameColumn:
-			return searchKeySelName, toStr(e), true
-		case s.StatusCodeColumn, s.SpanKindColumn:
-			return searchKeySelStrPrefix + pr.Alias,
-				toStr(&chplan.FuncCall{Fn: chplan.FnLower, Args: []chplan.Expr{e}}), true
-		case s.StatusMessageColumn, s.ScopeNameColumn, s.ScopeVersionColumn:
-			return searchKeySelStrPrefix + pr.Alias, toStr(e), true
-		}
-		return "", nil, false
-	case *chplan.FieldAccess:
-		return searchKeySelStrPrefix + pr.Alias, e, true
-	}
-	return "", nil, false
 }
 
 // rQualifiedSampleProjections is preserved for direct structural ops
@@ -1606,12 +1490,12 @@ func isStructuralJoin(plan chplan.Node) bool {
 }
 
 // isProjectShape reports whether the plan root is a chplan.Project.
-// Today the only producer at HTTP layer is internal/traceql.decorateSelected
-// (the `| select(...)` pipeline element), which projects user-chosen
-// columns that don't match the canonical chclient.Sample shape; the
-// wrap drops the user Project and re-projects the underlying Scan to
-// keep the search-result envelope intact. See the
-// wrapWithSampleProjection switch comment for the rationale.
+// Today the only producer at HTTP layer is internal/traceql's
+// decorateSpans, which projects the search envelope's values off the span
+// rows a search returns, in a shape that doesn't match the canonical
+// chclient.Sample one; the wrap replaces that Project with one over the same
+// input that carries both. See the wrapWithSampleProjection switch comment
+// for the rationale.
 func isProjectShape(plan chplan.Node) bool {
 	_, ok := plan.(*chplan.Project)
 	return ok
@@ -1629,20 +1513,6 @@ func searchLimitFromMeta(meta engine.Meta) int64 {
 		return v
 	}
 	return 0
-}
-
-// metaKeyRefsNameIntrinsic keys the "this query named the `name` intrinsic"
-// bit the TraceQL Lang stashes in engine.Meta.Extra (set in lang.go from
-// ast.RootExpr.ReferencesIntrinsic) so the response shaper can decide
-// whether spanSets[].spans[].name is populated. See observeSpan.
-const metaKeyRefsNameIntrinsic = "refsNameIntrinsic"
-
-// refsNameIntrinsicFromMeta reads that bit, defaulting to false for the
-// plan-only paths that never run the parser (/api/search/recent builds its
-// chplan directly, and stub-querier fixtures construct Meta by hand).
-func refsNameIntrinsicFromMeta(meta engine.Meta) bool {
-	v, _ := meta.Extra[metaKeyRefsNameIntrinsic].(bool)
-	return v
 }
 
 // spansetRowsPerTrace returns a spanset-aggregate plan with one row per
@@ -2101,11 +1971,10 @@ func spansetAggregateSampleProjections() []chplan.Projection {
 // filter queries (`{ status = error }`, `{ kind = consumer }`) only
 // match child spans. resolveTraceRoots fetches the real root from
 // otel_traces and patches the affected summaries.
-func toTraceSummaries(samples []chclient.Sample, spss int, meta engine.Meta) ([]TraceSummary, []string) {
+func toTraceSummaries(samples []chclient.Sample, spss int) ([]TraceSummary, []string) {
 	if spss <= 0 {
 		spss = DefaultSpansPerSpanSet
 	}
-	withName := refsNameIntrinsicFromMeta(meta)
 	byTrace := map[string]*summaryAcc{}
 	for _, s := range samples {
 		traceID, hasID := s.Labels[searchKeyTraceID]
@@ -2126,7 +1995,7 @@ func toTraceSummaries(samples []chclient.Sample, spss int, meta engine.Meta) ([]
 			a.startNS = ns
 		}
 		a.observeDuration(s)
-		a.observeSpan(s, ns, withName)
+		a.observeSpan(s, ns)
 		a.observeRoot(s, ns)
 	}
 	out := make([]TraceSummary, 0, len(byTrace))
@@ -2255,35 +2124,16 @@ func (a *summaryAcc) observeDuration(s chclient.Sample) {
 // stub-querier rows don't, and their summaries omit spanSets entirely
 // rather than fabricating a span list.
 //
-// Name is populated exactly when the query named the `name` intrinsic,
-// which is the rule reference Tempo follows: asTraceSearchMetadata
-// (pkg/traceql/engine.go) sets tempopb.Span.Name only when
-// NewIntrinsic(IntrinsicName) is present in the span's AllAttributes,
-// and an intrinsic lands there only if the query put a condition on it.
-// Both halves of that rule are load-bearing, and getting one without the
-// other is a per-span field_mismatch in the compatibility differ:
-//
-//   - `{ resource.service.name = "checkout" }` never names `name`, so
-//     reference emits `name: ""` and so do we. refsNameIntrinsic is false.
-//   - `{ name = "GET /x" }` / `{ name != nil }` / `{ .a = 1 } >> { name = "b" }`
-//     do name it, so reference emits the span name and so do we — sourced
-//     from Sample.MetricName, which canonicalSampleProjections already
-//     aliases from the SpanName column on every search projection.
-//
-// The reference rule is query-wide rather than per-filter because
-// upstream's RootExpr.extractConditions folds every stage into one
-// FetchSpansRequest; ast.RootExpr.ReferencesIntrinsic mirrors that scope.
-//
-// `| select(name)` is the same rule reached by a second route: it puts
-// the span name in the reserved searchKeySelName slot, which wins here
-// because it is the value the projection actually selected.
-//
-// Attributes carries the user-selected `| select(...)` values smuggled
-// through the `__cerberus_sel_*` reserved Labels keys — Tempo's wire
-// spec puts them in spanSets[].spans[].attributes and Grafana's Traces
-// Drilldown structure tab hard-fails (`nestedSetLeft not found!`)
-// when its selected nested-set bounds are missing.
-func (a *summaryAcc) observeSpan(s chclient.Sample, ns int64, refsNameIntrinsic bool) {
+// The span's name and attributes are the ones its row carries
+// (traceql.SpanNameAlias, traceql.SpanAttributeAliasPrefix): reference Tempo
+// returns, on each span, every field its fetch layer loaded for the span
+// (asTraceSearchMetadata, pkg/traceql/engine.go) — the name in
+// tempopb.Span.Name, everything else in its attributes — and the lowering
+// reads each such field onto the row exactly when the fetch layer loads it
+// (traceql's decorateSpans). Grafana's Traces Drilldown structure tab
+// hard-fails (`nestedSetLeft not found!`) when its selected nested-set
+// bounds are missing.
+func (a *summaryAcc) observeSpan(s chclient.Sample, ns int64) {
 	spanID, ok := s.Labels[searchKeySpanID]
 	if !ok || spanID == "" {
 		return
@@ -2298,10 +2148,7 @@ func (a *summaryAcc) observeSpan(s chclient.Sample, ns int64, refsNameIntrinsic 
 		a.spansets[key] = set
 	}
 	set.matched++
-	name := s.Labels[searchKeySelName]
-	if name == "" && refsNameIntrinsic {
-		name = s.MetricName
-	}
+	name, _ := strings.CutPrefix(s.Labels[traceql_lower.SpanNameAlias], traceql_lower.AttributeValuePresent)
 	// DurationNanos: proto3 JSON encodes the uint64 as a decimal
 	// string and omits zero values; Sample.Value carries the per-row
 	// Duration column in nanoseconds on this path.
@@ -2314,52 +2161,36 @@ func (a *summaryAcc) observeSpan(s chclient.Sample, ns int64, refsNameIntrinsic 
 		Name:              name,
 		StartTimeUnixNano: strconv.FormatInt(ns, 10),
 		DurationNanos:     durationNanos,
-		Attributes:        selectedSpanAttributes(s.Labels),
+		Attributes:        spanAttributes(s.Labels),
 	})
 }
 
-// selectedSpanAttributes pivots the reserved `__cerberus_sel_int_*` /
-// `__cerberus_sel_str_*` Labels entries into the OTLP KeyValue list
-// for one SpanSetSpan. Int entries always surface (the nested-set
-// synthetic columns default to 0 for unnumbered spans, and reference
-// Tempo returns those zeros verbatim when the intrinsics are
-// explicitly selected); string entries with an empty value are dropped
-// — the OTel-CH Map(String,String) subscript returns ” for absent
-// keys, and reference Tempo simply omits attributes the span doesn't
-// carry. Keys sort alphabetically for deterministic output (reference
-// Tempo's order is Go-map iteration order, i.e. unspecified).
-func selectedSpanAttributes(labels map[string]string) []KeyValue {
-	// Each entry keeps its Labels key, which orders two attributes of one
-	// name in different scopes, so their order is deterministic too.
+// spanAttributes reads the span attributes a span row carries
+// (traceql.SpanAttributeAliasPrefix labels) into the OTLP KeyValue list of
+// its SpanSetSpan, each typed by its label's GroupValueKind. An empty text is
+// a field the span does not return. Keys sort alphabetically, and two of one
+// name (one name in two scopes) by their position, for a deterministic order
+// (reference Tempo's is its map's, unspecified).
+func spanAttributes(labels map[string]string) []KeyValue {
 	type entry struct {
-		label string
-		kv    KeyValue
+		ordinal int
+		kv      KeyValue
 	}
 	var entries []entry
 	for k, v := range labels {
-		switch {
-		case strings.HasPrefix(k, searchKeySelIntPrefix):
-			val := v
-			entries = append(entries, entry{label: k, kv: KeyValue{
-				Key:   traceql_lower.SelectedAttributeName(strings.TrimPrefix(k, searchKeySelIntPrefix)),
-				Value: AnyValue{IntValue: &val},
-			}})
-		case strings.HasPrefix(k, searchKeySelStrPrefix):
-			if v == "" {
-				continue
-			}
-			val := v
-			entries = append(entries, entry{label: k, kv: KeyValue{
-				Key:   traceql_lower.SelectedAttributeName(strings.TrimPrefix(k, searchKeySelStrPrefix)),
-				Value: AnyValue{StringValue: &val},
-			}})
+		label, ok := strings.CutPrefix(k, traceql_lower.SpanAttributeAliasPrefix)
+		if !ok || v == "" {
+			continue
+		}
+		if ordinal, kind, name, ok := traceql_lower.ParseAttributeLabel(label); ok {
+			entries = append(entries, entry{ordinal: ordinal, kv: KeyValue{Key: name, Value: groupValue(kind, v)}})
 		}
 	}
 	if len(entries) == 0 {
 		return nil
 	}
 	slices.SortFunc(entries, func(a, b entry) int {
-		return cmp.Or(cmp.Compare(a.kv.Key, b.kv.Key), cmp.Compare(a.label, b.label))
+		return cmp.Or(cmp.Compare(a.kv.Key, b.kv.Key), cmp.Compare(a.ordinal, b.ordinal))
 	})
 	out := make([]KeyValue, len(entries))
 	for i, e := range entries {
@@ -2425,10 +2256,10 @@ func (a *summaryAcc) observeRoot(s chclient.Sample, ns int64) {
 }
 
 // spansetGroup returns the spanset a span row belongs to: a key that is the
-// text of its reserved by() group-key labels ("" when there are none), and
-// those keys as the spanset's attributes, in by() stage order — reference
-// Tempo's GroupOperation appends each stage's attribute after the ones it
-// copies forward, so a by() named twice adds two.
+// text of its spanset attribute labels (traceql.SpansetAttributeAliasPrefix;
+// "" when there are none), and those as the spanset's attributes, in stage
+// order — reference Tempo's GroupOperation and Aggregate append each stage's
+// attribute after the ones they copy forward, so a by() named twice adds two.
 func spansetGroup(labels map[string]string) (string, []KeyValue) {
 	type groupKey struct {
 		ordinal int
@@ -2438,11 +2269,11 @@ func spansetGroup(labels map[string]string) (string, []KeyValue) {
 	}
 	var keys []groupKey
 	for k, v := range labels {
-		label, ok := strings.CutPrefix(k, searchKeyGroupPrefix)
+		label, ok := strings.CutPrefix(k, traceql_lower.SpansetAttributeAliasPrefix)
 		if !ok {
 			continue
 		}
-		if ordinal, kind, name, ok := traceql_lower.ParseGroupKeyLabel(label); ok {
+		if ordinal, kind, name, ok := traceql_lower.ParseAttributeLabel(label); ok {
 			keys = append(keys, groupKey{ordinal: ordinal, kind: kind, name: name, text: v})
 		}
 	}
@@ -2459,14 +2290,15 @@ func spansetGroup(labels map[string]string) (string, []KeyValue) {
 	return key.String(), attributes
 }
 
-// groupValue types a by() group key's text (groupKeyText) as reference
-// Tempo's spanset attribute value (Static.AsAnyValue), by the key's
-// GroupValueKind. A NULL key of a number kind is arithmetic over an absent
-// attribute, which Tempo evaluates to false; a NULL key of any other kind is
-// Tempo's nil, the stringValue groupValueNil. A value whose text does not
-// parse as its kind keeps its text, as a stringValue.
+// groupValue types a span or spanset attribute's value text (traceql's
+// valueText) as reference Tempo's attribute value (Static.AsAnyValue), by the
+// attribute's GroupValueKind. An empty text is a NULL by() key: of a number
+// kind it is arithmetic over an absent attribute, which Tempo evaluates to
+// false; of any other kind it is Tempo's nil, the stringValue groupValueNil.
+// A value whose text does not parse as its kind keeps its text, as a
+// stringValue.
 func groupValue(kind traceql_lower.GroupValueKind, text string) AnyValue {
-	value, present := strings.CutPrefix(text, groupValuePresent)
+	value, present := strings.CutPrefix(text, traceql_lower.AttributeValuePresent)
 	if !present {
 		switch kind {
 		case traceql_lower.GroupValueBool, traceql_lower.GroupValueInt,
