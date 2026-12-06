@@ -936,6 +936,13 @@ jobs:
           node .github/scripts/run-node-tests.mjs .github/scripts/e2e-datashard-verify.test.mjs
           node .github/scripts/run-node-tests.mjs .github/scripts/e2e-bwc-replicated-verify.test.mjs
           node .github/scripts/run-node-tests.mjs .github/scripts/e2e-bwc-shutdown-verify.test.mjs
+      # The e2e lanes' chromium OS-package install
+      # (.github/actions/setup-playwright-browsers): the offline install from
+      # the staged .debs while an apt source is down, the tolerated
+      # `apt-get update` failure, and the staging of every package an install
+      # adds, against a fake apt and dpkg.
+      - name: Self-test the setup-playwright-chromium .mjs helper
+        run: node .github/scripts/run-node-tests.mjs .github/scripts/setup-playwright-chromium.test.mjs
       # Baseline diff-stat helper extraction (#3095, epic #3091): the
       # shared `git --no-pager diff --stat` banner every update-*-baseline /
       # gen-config-docs / bench-report / migration-golden recipe now calls

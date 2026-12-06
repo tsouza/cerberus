@@ -439,7 +439,8 @@ jobs:
       # Installs npm deps + chromium, caching ~/.cache/ms-playwright keyed on
       # the resolved Playwright version. Shared key across every shard of every
       # run -> the ~15-min CDN chromium download is paid once per version, not
-      # once per shard. On a cache hit it runs only `install-deps` (fast).
+      # once per shard. The chromium OS packages come from the image or the
+      # staged .deb cache with no apt source contacted when they can.
       - name: install Playwright + browsers (cached)
         uses: ./.github/actions/setup-playwright-browsers
 
