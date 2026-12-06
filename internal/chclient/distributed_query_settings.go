@@ -203,7 +203,7 @@ package chclient
 //
 //   - TraceQL's structural-child/parent/sibling operators (`>` / `<` / `~`)
 //     — internal/chsql/structural_join.go's emitStructuralDirectJoin/
-//     emitStructuralSiblingJoin — INNER-JOIN an L subquery against an R
+//     emitStructuralSiblingJoin — join an L subquery against an R
 //     subquery, both ultimately Scan(s.SpansTable).
 //   - TraceQL's descendant/ancestor operators (`>>` / `<<`) — emitStructuralRecursive
 //     — additionally run a `WITH RECURSIVE` closure whose step arm
