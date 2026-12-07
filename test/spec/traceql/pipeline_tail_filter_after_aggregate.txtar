@@ -1,0 +1,39 @@
+# A spanset filter after a spanset aggregate filter reads the spans of the
+# spansets the aggregate passed, and keeps the aggregate's value on the
+# spanset (reference Tempo's SpansetFilter.evaluate clones its input
+# spanset). Trace ...03's error span is dropped with its one-span trace by
+# count() > 1, which a filter over the spans table would keep.
+#
+#   trace ...01  2 spans  passes count() > 1; its error root ...01/1 is kept
+#   trace ...02  1 span   dropped by count() > 1
+#   trace ...03  1 span   dropped by count() > 1, though its span is an error
+-- query.traceql --
+{ } | count() > 1 | { status = error }
+-- seed --
+CREATE TABLE otel_traces (
+    TraceId String,
+    SpanId String,
+    ParentSpanId String,
+    SpanName String DEFAULT '',
+    Duration UInt64 DEFAULT 0,
+    Timestamp DateTime64(9),
+    ResourceAttributes Map(String, String) DEFAULT map(),
+    SpanAttributes Map(String, String) DEFAULT map(),
+    ServiceName String DEFAULT '',
+    StatusCode String DEFAULT '',
+    StatusMessage String DEFAULT '',
+    SpanKind String DEFAULT '',
+    ScopeName String DEFAULT '',
+    ScopeVersion String DEFAULT ''
+) ENGINE = MergeTree ORDER BY (Timestamp, SpanId);
+INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, Duration, SpanName, StatusCode) VALUES
+    ('a0000000000000000000000000000001', '0000000000000001', '', toDateTime64('2024-01-01 00:00:30', 9), 1000000000, 'a', 'Error'),
+    ('a0000000000000000000000000000001', '0000000000000002', '0000000000000001', toDateTime64('2024-01-01 00:00:31', 9), 1000000000, 'b', 'Unset'),
+    ('a0000000000000000000000000000002', '0000000000000003', '', toDateTime64('2024-01-01 00:00:40', 9), 1000000000, 'c', 'Unset'),
+    ('a0000000000000000000000000000003', '0000000000000004', '', toDateTime64('2024-01-01 00:00:50', 9), 1000000000, 'd', 'Error');
+-- expected_rows --
+[]
+-- parity --
+oracle: tempo
+endpoint: /api/search
+scope: full

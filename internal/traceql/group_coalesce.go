@@ -56,6 +56,9 @@ type pipelineStage struct {
 	// aggregates is true for a spanset aggregate stage, whose value is the
 	// last of spansetAttrs.
 	aggregates bool
+	// selected is true once a select() stage has run: reference Tempo
+	// evaluates every later stage in its second pass (lowerSpansetStage).
+	selected bool
 }
 
 // returnsSpanRows reports whether the stage's node is its span rows, as it
@@ -80,7 +83,12 @@ func (p pipelineStage) returnsSpanRows() bool {
 //   - select(...) returns the spansets it reads unchanged: its spans, group
 //     keys and spanset attributes are prev's, and its node is prev's span
 //     rows.
+//   - A spanset filter or spanset operation evaluates over each spanset prev
+//     returns (lowerSpansetStage).
 func lowerFollowingStage(prev pipelineStage, el traceql.PipelineElement, s schema.Traces) (pipelineStage, error) {
+	if isSpansetExpression(el) {
+		return lowerSpansetStage(prev, el, s)
+	}
 	if g, ok := asGroupOperation(el); ok {
 		spans, key, err := groupSpans(prev.spans, g, s)
 		if err != nil {
@@ -92,10 +100,11 @@ func lowerFollowingStage(prev pipelineStage, el traceql.PipelineElement, s schem
 			spans:        spans,
 			groupKeys:    keys,
 			spansetAttrs: append(slices.Clip(prev.spansetAttrs), groupAttr(g, key)),
+			selected:     prev.selected,
 		}, nil
 	}
 	if isCoalesceOperation(el) {
-		return pipelineStage{node: lowerCoalesce(prev.spans, s), spans: prev.spans}, nil
+		return pipelineStage{node: lowerCoalesce(prev.spans, s), spans: prev.spans, selected: prev.selected}, nil
 	}
 	if sel, ok := asSelectOperation(el); ok {
 		if len(sel.Attrs()) == 0 {
@@ -106,6 +115,7 @@ func lowerFollowingStage(prev pipelineStage, el traceql.PipelineElement, s schem
 			spans:        prev.spans,
 			groupKeys:    prev.groupKeys,
 			spansetAttrs: prev.spansetAttrs,
+			selected:     true,
 		}, nil
 	}
 	node, err := lowerFollowingElement(prev.spans, el, s)
@@ -127,7 +137,59 @@ func lowerFollowingStage(prev pipelineStage, el traceql.PipelineElement, s schem
 		groupKeys:    prev.groupKeys,
 		spansetAttrs: attrs,
 		aggregates:   aggregates,
+		selected:     prev.selected,
 	}, nil
+}
+
+// lowerSpansetStage lowers a spanset filter or spanset operation that follows
+// another stage over the spansets prev returns.
+//
+// Reference Tempo evaluates such a stage over each input spanset
+// (SpansetFilter.evaluate in pkg/traceql/ast.go, SpansetOperation.evaluate in
+// pkg/traceql/ast_execute.go): it keeps the spans of the spanset the
+// expression matches, and drops a spanset none of whose spans it matches.
+// A spanset it keeps is a clone of the input's, so the spanset attributes
+// prev gave it — a by() key, a spanset aggregate's value — and the split into
+// spansets stay. The stage's spans are the expression lowered over prev's
+// span rows instead of the spans table (lowerPipelineElement).
+//
+// Two shapes are rejected (#4640). A spanset operation after by() would
+// relate spans across the several spansets by() splits a trace into, where
+// Tempo relates spans within one. A stage after select() reads, in Tempo's
+// second pass, as nil every field the stages before select() did not load
+// (#4603).
+func lowerSpansetStage(prev pipelineStage, el traceql.PipelineElement, s schema.Traces) (pipelineStage, error) {
+	_, filter := el.(*traceql.SpansetFilter)
+	after := ""
+	switch {
+	case prev.selected:
+		after = "select()"
+	case !filter && len(prev.groupKeys) > 0:
+		after = "by()"
+	}
+	if after != "" {
+		return pipelineStage{}, fmt.Errorf("traceql: pipeline stage %s after %s is unsupported", el, after)
+	}
+	operand, err := lowerPipelineElement(el, prev.spans, s)
+	if err != nil {
+		return pipelineStage{}, err
+	}
+	return pipelineStage{
+		node:         operand.spans,
+		spans:        operand.spans,
+		groupKeys:    prev.groupKeys,
+		spansetAttrs: prev.spansetAttrs,
+	}, nil
+}
+
+// isSpansetExpression reports whether el is a spanset filter or a spanset
+// operation, the stages lowerPipelineElement lowers.
+func isSpansetExpression(el traceql.PipelineElement) bool {
+	switch el.(type) {
+	case *traceql.SpansetFilter, traceql.SpansetOperation, *traceql.SpansetOperation:
+		return true
+	}
+	return false
 }
 
 // spansetGroupKey is the one GROUP BY key that stands for keys: the key

@@ -1,0 +1,36 @@
+# A spanset filter after by() evaluates over each group by() split a trace
+# into, and keeps the by() key on the spansets it keeps. Only the group of
+# trace ...01 named b holds a span the filter matches.
+#
+#   group ...01/a  span 1  dropped
+#   group ...01/b  span 2  kept
+#   group ...02/c  span 3  dropped
+-- query.traceql --
+by(name) | { name = "b" }
+-- seed --
+CREATE TABLE otel_traces (
+    TraceId String,
+    SpanId String,
+    ParentSpanId String,
+    SpanName String DEFAULT '',
+    Duration UInt64 DEFAULT 0,
+    Timestamp DateTime64(9),
+    ResourceAttributes Map(String, String) DEFAULT map(),
+    SpanAttributes Map(String, String) DEFAULT map(),
+    ServiceName String DEFAULT '',
+    StatusCode String DEFAULT '',
+    StatusMessage String DEFAULT '',
+    SpanKind String DEFAULT '',
+    ScopeName String DEFAULT '',
+    ScopeVersion String DEFAULT ''
+) ENGINE = MergeTree ORDER BY (Timestamp, SpanId);
+INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, Duration, SpanName, StatusCode) VALUES
+    ('a0000000000000000000000000000001', '0000000000000001', '', toDateTime64('2024-01-01 00:00:30', 9), 1000000000, 'a', 'Error'),
+    ('a0000000000000000000000000000001', '0000000000000002', '0000000000000001', toDateTime64('2024-01-01 00:00:31', 9), 1000000000, 'b', 'Unset'),
+    ('a0000000000000000000000000000002', '0000000000000003', '', toDateTime64('2024-01-01 00:00:40', 9), 1000000000, 'c', 'Unset');
+-- expected_rows --
+[]
+-- parity --
+oracle: tempo
+endpoint: /api/search
+scope: full
