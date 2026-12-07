@@ -39,7 +39,11 @@
 #     + 2-4 children (rotating kinds, every 5th child = ERROR)
 #   * One more trace, orphan/0 (service "orphan"), with no root span: an
 #     entry span (Server, "orphan.entry", 2s) whose parent is never
-#     ingested, and its child ("orphan.child"); no span attributes
+#     ingested, and its child ("orphan.child"). Each carries one event
+#     (int attributes code and duration) and one link (string severity,
+#     int http_status), and the entry span the int span attribute
+#     fetch.probe; no other span carries an event, a link or an attribute
+#     of the two
 #   * Resource attrs: service.name, deployment.env="compat-test",
 #     telemetry.sdk="cerberus-tempo-compat-seeder", trace.fixture="pr3"
 #   * Span attrs (root): http.method=GET, http.target=/api/<svc>/<idx>,
@@ -1287,11 +1291,9 @@ event
 # `event` is a first-class upstream scope (traceql.AttributeScopeEvent).
 # Cerberus enumerates it from the OTel-CH `Events`.`Attributes` Nested
 # column; reference Tempo from vparquet4's event-attribute branch. The
-# seeder writes no span events, so both sides report an empty scope list
-# — and this case pins that they agree on *empty*, not that cerberus
-# 400s where Tempo answers. No subset assertion: an
-# `-- expected_values --` here would be asserting against data the
-# fixture doesn't contain.
+# seeder writes events on the rootless trace's two spans only, so both
+# sides report their attribute keys — and this case pins that they agree,
+# not that cerberus 400s where Tempo answers.
 
 -- name --
 tags_v2_link
@@ -1301,7 +1303,7 @@ tags_v2
 link
 # Same shape as tags_v2_event one column over: cerberus reads
 # `Links`.`Attributes`, Tempo reads its link-attribute branch, and the
-# seeder writes no span links, so both report an empty scope list.
+# seeder writes links on the rootless trace's two spans only.
 
 -- name --
 tags_v2_trace
@@ -2166,6 +2168,128 @@ metrics_range
 samples_non_negative
 
 -- name --
+fetch_static_left_event_ge
+# The fetch condition keeps the operator as written, `event.code >= 500`, so
+# only orphan.child (event code 500) is fetched, and the filter holds for it.
+# A backend that evaluates the filter over every span also matches
+# orphan.entry (code 404).
+-- query --
+{ 500 >= event.code }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+1
+
+-- name --
+fetch_static_left_event_duration
+# The fetch condition is `event.duration < 100ms` and the filter requires
+# the opposite strict ordering, so no fetched span satisfies it. A backend
+# that evaluates the filter over every span matches orphan.child (event
+# duration 200ms, as int nanoseconds).
+-- query --
+{ 100ms < event.duration }
+-- endpoint --
+search
+-- expected_min_traces --
+0
+-- expected_max_traces --
+0
+
+-- name --
+fetch_static_left_link_ge
+# The fetch condition is `link.severity >= "warn"`: orphan.child ("warn") is
+# fetched and kept. A backend that evaluates the filter over every span also
+# matches orphan.entry ("error").
+-- query --
+{ "warn" >= link.severity }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+1
+
+-- name --
+fetch_static_left_link_gt
+# The fetch condition is `link.severity > "warn"`, the filter its strict
+# mirror image, so no fetched span satisfies it. A backend that evaluates the
+# filter over every span matches orphan.entry ("error").
+-- query --
+{ "warn" > link.severity }
+-- endpoint --
+search
+-- expected_min_traces --
+0
+-- expected_max_traces --
+0
+
+-- name --
+fetch_static_left_link_le
+# The fetch condition is `link.severity <= "info"`, which fetches
+# orphan.entry ("error"), and the filter, `"info" <= link.severity`, rejects
+# it. A backend that evaluates the filter over every span matches
+# orphan.child ("warn").
+-- query --
+{ "info" <= link.severity }
+-- endpoint --
+search
+-- expected_min_traces --
+0
+-- expected_max_traces --
+0
+
+-- name --
+fetch_static_left_link_lt
+# The fetch condition is `link.severity < "info"`, the filter its strict
+# mirror image. A backend that evaluates the filter over every span matches
+# orphan.child ("warn").
+-- query --
+{ "info" < link.severity }
+-- endpoint --
+search
+-- expected_min_traces --
+0
+-- expected_max_traces --
+0
+
+-- name --
+fetch_static_left_link_numeric
+# The fetch condition is `link.http_status < 500`, the filter its strict
+# mirror image. A backend that evaluates the filter over every span matches
+# orphan.child (900).
+-- query --
+{ 500 < link.http_status }
+-- endpoint --
+search
+-- expected_min_traces --
+0
+-- expected_max_traces --
+0
+
+-- name --
+fetch_nil_on_arithmetic
+# The arithmetic reads span.fetch.probe with no predicate, so only the spans
+# carrying it are fetched: orphan.entry. The existence test on the
+# arithmetic is true for each. A backend that evaluates it over every span
+# matches every span of every trace.
+-- query --
+{ (span.fetch.probe + 1) != nil }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+1
+
+-- name --
 scoped_span_kind_consumer
 # Seed `{ kind = client }`. The child spans rotate through every kind,
 # so consumer spans exist in many traces.
@@ -2291,9 +2415,10 @@ search
 
 -- name --
 scoped_link_trace_id_absent
-# The seeder emits no span links, so no trace matches on either backend.
+# The seeder's only links, on the rootless trace's spans, point at a trace no
+# span carries, so no link names this trace id on either backend.
 -- query --
-{ link:traceID != nil }
+{ link:traceID = "ffffffffffffffffffffffffffffffff" }
 -- endpoint --
 search
 -- expected_max_traces --

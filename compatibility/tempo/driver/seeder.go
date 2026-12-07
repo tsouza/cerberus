@@ -311,6 +311,48 @@ const (
 	rootlessChildSpan     = rootlessTraceDuration / 4
 )
 
+// The rootless trace's two spans also carry the fields the corpus's
+// literal-on-the-left fetch-layer cases compare (the "Fetch-layer
+// conditions" block): each span one event and one link, whose attributes
+// differ between the two spans so that a comparison read with the operator
+// as written fetches one span and its mirror image the other, and on the
+// entry span alone the int span attribute fetchProbeSpanAttr. No other trace
+// carries an event, a link, or that attribute.
+const (
+	fetchProbeSpanAttr           = "fetch.probe"
+	fetchProbeEventName          = "compat.fetch-probe"
+	fetchProbeEntryEventCode     = 404
+	fetchProbeChildEventCode     = 500
+	fetchProbeEntryEventDuration = int64(50 * time.Millisecond)
+	fetchProbeChildEventDuration = int64(200 * time.Millisecond)
+	fetchProbeEntryLinkSeverity  = "error"
+	fetchProbeChildLinkSeverity  = "warn"
+	fetchProbeEntryLinkStatus    = 200
+	fetchProbeChildLinkStatus    = 900
+)
+
+// fetchProbeEvent is a rootless-trace span's one event, at t, with the int
+// attributes code and duration.
+func fetchProbeEvent(t time.Time, code, duration int64) *otlptrace.Span_Event {
+	return &otlptrace.Span_Event{
+		TimeUnixNano: uint64(t.UnixNano()),
+		Name:         fetchProbeEventName,
+		Attributes:   []*commonv1.KeyValue{intKeyValue("code", code), intKeyValue("duration", duration)},
+	}
+}
+
+// fetchProbeLink is a rootless-trace span's one link, to a span no trace
+// carries, with the attributes severity (a string) and http_status (an int).
+func fetchProbeLink(severity string, status int64) *otlptrace.Span_Link {
+	linked := deriveTraceID(rootlessService, rootlessMissingParent)
+	linkedSpan := deriveSpanID(rootlessService, rootlessMissingParent, rootlessMissingParent)
+	return &otlptrace.Span_Link{
+		TraceId:    linked[:],
+		SpanId:     linkedSpan[:],
+		Attributes: append(keyValues(map[string]string{"severity": severity}), intKeyValue("http_status", status)),
+	}
+}
+
 // newRootlessTrace builds a trace whose root span was never ingested: its
 // entry span names a parent no trace carries, and a second span is that
 // entry span's child. Reference Tempo answers such a trace with an empty
@@ -337,6 +379,9 @@ func newRootlessTrace(start time.Time) *fixtureTrace {
 				Kind:              otlptrace.Span_SPAN_KIND_SERVER,
 				StartTimeUnixNano: uint64(ts.UnixNano()),
 				EndTimeUnixNano:   uint64(ts.Add(rootlessTraceDuration).UnixNano()),
+				Attributes:        []*commonv1.KeyValue{intKeyValue(fetchProbeSpanAttr, 1)},
+				Events:            []*otlptrace.Span_Event{fetchProbeEvent(ts, fetchProbeEntryEventCode, fetchProbeEntryEventDuration)},
+				Links:             []*otlptrace.Span_Link{fetchProbeLink(fetchProbeEntryLinkSeverity, fetchProbeEntryLinkStatus)},
 				Status:            &otlptrace.Status{Code: otlptrace.Status_STATUS_CODE_OK},
 			},
 			{
@@ -347,6 +392,8 @@ func newRootlessTrace(start time.Time) *fixtureTrace {
 				Kind:              otlptrace.Span_SPAN_KIND_CLIENT,
 				StartTimeUnixNano: uint64(childStart.UnixNano()),
 				EndTimeUnixNano:   uint64(childStart.Add(rootlessChildSpan).UnixNano()),
+				Events:            []*otlptrace.Span_Event{fetchProbeEvent(childStart, fetchProbeChildEventCode, fetchProbeChildEventDuration)},
+				Links:             []*otlptrace.Span_Link{fetchProbeLink(fetchProbeChildLinkSeverity, fetchProbeChildLinkStatus)},
 				Status:            &otlptrace.Status{Code: otlptrace.Status_STATUS_CODE_OK},
 			},
 		},
