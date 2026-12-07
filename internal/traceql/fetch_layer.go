@@ -533,7 +533,7 @@ func unscopedReads(b *traceql.BinaryOperation) []traceql.Attribute {
 				out = append(out, x)
 			}
 		case *traceql.BinaryOperation:
-			if !comparisonOperator(x.Op) && x.Op != traceql.OpAnd && x.Op != traceql.OpOr {
+			if isArithmeticTraceQLOp(x.Op) {
 				walk(x.LHS)
 				walk(x.RHS)
 			}
@@ -566,10 +566,7 @@ func readsAttribute(e traceql.FieldExpression, a traceql.Attribute) bool {
 	case traceql.Attribute:
 		return x.SameField(a)
 	case *traceql.BinaryOperation:
-		if comparisonOperator(x.Op) || x.Op == traceql.OpAnd || x.Op == traceql.OpOr {
-			return false
-		}
-		return readsAttribute(x.LHS, a) || readsAttribute(x.RHS, a)
+		return isArithmeticTraceQLOp(x.Op) && (readsAttribute(x.LHS, a) || readsAttribute(x.RHS, a))
 	case traceql.UnaryOperation:
 		return x.Op == traceql.OpSub && readsAttribute(x.Expression, a)
 	}
