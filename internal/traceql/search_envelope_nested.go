@@ -474,14 +474,11 @@ func uncarriedNestedColumns(attrs []spanAttribute, row chplan.Schema, s schema.T
 		if err != nil || !ok {
 			continue
 		}
-		chplan.InspectExpr(text, func(e chplan.Expr) bool {
-			if ref, isRef := e.(*chplan.ColumnRef); isRef && !slices.Contains(cols, ref.Name) {
-				if _, has := row.ByName(ref.Name); !has {
-					cols = append(cols, ref.Name)
-				}
+		for _, c := range uncarriedSpanColumns(text, row) {
+			if !slices.Contains(cols, c) {
+				cols = append(cols, c)
 			}
-			return true
-		})
+		}
 	}
 	return cols
 }

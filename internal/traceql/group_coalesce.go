@@ -84,10 +84,11 @@ func (p pipelineStage) returnsSpanRows() bool {
 //     keys and spanset attributes are prev's, and its node is prev's span
 //     rows.
 //   - A spanset filter or spanset operation evaluates over each spanset prev
-//     returns (lowerSpansetStage).
-func lowerFollowingStage(prev pipelineStage, el traceql.PipelineElement, s schema.Traces) (pipelineStage, error) {
-	if isSpansetExpression(el) {
-		return lowerSpansetStage(prev, el, s)
+//     returns, under the query's fetch request (fetchAll, lowerPipeline;
+//     lowerSpansetStage).
+func lowerFollowingStage(prev pipelineStage, el traceql.PipelineElement, fetchAll bool, s schema.Traces) (pipelineStage, error) {
+	if filters, ok := spansetExpressionFilters(el); ok {
+		return lowerSpansetStage(prev, el, filters, fetchAll, s)
 	}
 	if g, ok := asGroupOperation(el); ok {
 		spans, key, err := groupSpans(prev.spans, g, s)
@@ -141,8 +142,8 @@ func lowerFollowingStage(prev pipelineStage, el traceql.PipelineElement, s schem
 	}, nil
 }
 
-// lowerSpansetStage lowers a spanset filter or spanset operation that follows
-// another stage over the spansets prev returns.
+// lowerSpansetStage lowers el, a spanset filter or a spanset operation over
+// the spanset filters filters, over the spansets prev returns.
 //
 // Reference Tempo evaluates such a stage over each input spanset
 // (SpansetFilter.evaluate in pkg/traceql/ast.go, SpansetOperation.evaluate in
@@ -150,27 +151,64 @@ func lowerFollowingStage(prev pipelineStage, el traceql.PipelineElement, s schem
 // expression matches, and drops a spanset none of whose spans it matches.
 // A spanset it keeps is a clone of the input's, so the spanset attributes
 // prev gave it — a by() key, a spanset aggregate's value — and the split into
-// spansets stay. The stage's spans are the expression lowered over prev's
-// span rows instead of the spans table (lowerPipelineElement).
+// spansets stay. Each filter evaluates its expression span by span
+// (FieldExpression.execute, notContextValue) over prev's span rows. When
+// those rows are a closed span envelope (a structural relation or a set
+// operation), every column a filter reads is carried onto them once, so the
+// arms of a set operation over them keep one column list.
 //
-// Two shapes are rejected (#4640). A spanset operation after by() would
-// relate spans across the several spansets by() splits a trace into, where
-// Tempo relates spans within one. A stage after select() reads, in Tempo's
-// second pass, as nil every field the stages before select() did not load
-// (#4603).
-func lowerSpansetStage(prev pipelineStage, el traceql.PipelineElement, s schema.Traces) (pipelineStage, error) {
+// Tempo evaluates the stage over the spans its fetch layer returned. The
+// lowering is exact over them except in four shapes, which are rejected
+// (#4640):
+//
+//   - a spanset operation after by(), which would relate spans across the
+//     several spansets by() splits a trace into, where Tempo relates spans
+//     within one;
+//   - a stage after select(), which reads, in Tempo's second pass, as nil
+//     every field the stages before select() did not load (#4603);
+//   - a negation when the fetch request keeps AllConditions (fetchAll): the
+//     fetch returns only spans that satisfy the condition the negation's
+//     operand hands it, so the operand holds on every span the stage reads
+//     (#4402);
+//   - a nested-set position when the fetch request does not keep
+//     AllConditions: on a span whose position its predicate does not load,
+//     Tempo reads 0 (#4643).
+func lowerSpansetStage(prev pipelineStage, el traceql.PipelineElement, filters []*traceql.SpansetFilter, fetchAll bool, s schema.Traces) (pipelineStage, error) {
 	_, filter := el.(*traceql.SpansetFilter)
-	after := ""
+	src := spansetSource{rows: prev.spans, notCtx: notContextValue}
+	unsupported := ""
 	switch {
 	case prev.selected:
-		after = "select()"
+		unsupported = "after select()"
 	case !filter && len(prev.groupKeys) > 0:
-		after = "by()"
+		unsupported = "after by()"
 	}
-	if after != "" {
-		return pipelineStage{}, fmt.Errorf("traceql: pipeline stage %s after %s is unsupported", el, after)
+	var carry []string
+	for _, f := range filters {
+		switch {
+		case unsupported != "":
+		case fetchAll && fieldExprAny(f.Expression, isNegation):
+			unsupported = "negating a condition where the fetch request keeps only spans that satisfy every condition"
+		case !fetchAll && fieldExprAny(f.Expression, isNestedSetPosition):
+			unsupported = "reading a nested-set position where the fetch request keeps spans that satisfy any condition"
+		}
+		pred, err := spansetFilterPredicate(f, src, s)
+		if err != nil {
+			return pipelineStage{}, err
+		}
+		for _, c := range uncarriedSpanColumns(pred, src.rows.RowType()) {
+			if !slices.Contains(carry, c) {
+				carry = append(carry, c)
+			}
+		}
 	}
-	operand, err := lowerPipelineElement(el, prev.spans, s)
+	if unsupported != "" {
+		return pipelineStage{}, fmt.Errorf("traceql: pipeline stage %s is unsupported %s", el, unsupported)
+	}
+	if len(carry) > 0 {
+		src.rows = carrySpanColumns(src.rows, carry, s)
+	}
+	operand, err := lowerPipelineElement(el, src, s)
 	if err != nil {
 		return pipelineStage{}, err
 	}
@@ -182,14 +220,69 @@ func lowerSpansetStage(prev pipelineStage, el traceql.PipelineElement, s schema.
 	}, nil
 }
 
-// isSpansetExpression reports whether el is a spanset filter or a spanset
-// operation, the stages lowerPipelineElement lowers.
-func isSpansetExpression(el traceql.PipelineElement) bool {
-	switch el.(type) {
-	case *traceql.SpansetFilter, traceql.SpansetOperation, *traceql.SpansetOperation:
+// spansetExpressionFilters returns the spanset filters of el when el is a
+// spanset filter or a spanset operation over spanset filters, the spanset
+// expressions the grammar admits after a `|`; ok is false for any other
+// stage.
+func spansetExpressionFilters(el traceql.PipelineElement) (filters []*traceql.SpansetFilter, ok bool) {
+	switch v := el.(type) {
+	case *traceql.SpansetFilter:
+		return []*traceql.SpansetFilter{v}, true
+	case traceql.SpansetOperation:
+		return spansetOperationFilters(v.LHS, v.RHS)
+	case *traceql.SpansetOperation:
+		return spansetOperationFilters(v.LHS, v.RHS)
+	}
+	return nil, false
+}
+
+// spansetOperationFilters returns the spanset filters of a spanset
+// operation's operands; ok is false when an operand is a parenthesised
+// pipeline, which the grammar admits only in a pipeline's first stage.
+func spansetOperationFilters(operands ...traceql.SpansetExpression) ([]*traceql.SpansetFilter, bool) {
+	var filters []*traceql.SpansetFilter
+	for _, operand := range operands {
+		fs, ok := spansetExpressionFilters(operand)
+		if !ok {
+			return nil, false
+		}
+		filters = append(filters, fs...)
+	}
+	return filters, true
+}
+
+// fieldExprAny reports whether match holds for e or for any field expression
+// inside it.
+func fieldExprAny(e traceql.FieldExpression, match func(traceql.FieldExpression) bool) bool {
+	if match(e) {
 		return true
 	}
+	switch v := e.(type) {
+	case *traceql.BinaryOperation:
+		return fieldExprAny(v.LHS, match) || fieldExprAny(v.RHS, match)
+	case traceql.UnaryOperation:
+		return fieldExprAny(v.Expression, match)
+	case *traceql.UnaryOperation:
+		return fieldExprAny(v.Expression, match)
+	}
 	return false
+}
+
+// isNegation reports whether e is a logical NOT.
+func isNegation(e traceql.FieldExpression) bool {
+	_, ok := asUnaryNot(e)
+	return ok
+}
+
+// isNestedSetPosition reports whether e reads a nested-set position:
+// nestedSetLeft, nestedSetRight or nestedSetParent.
+func isNestedSetPosition(e traceql.FieldExpression) bool {
+	a, ok := fieldExprAttribute(e)
+	if !ok {
+		return false
+	}
+	_, ok = nestedSetColumn(a.Intrinsic)
+	return ok
 }
 
 // spansetGroupKey is the one GROUP BY key that stands for keys: the key

@@ -1,7 +1,7 @@
 # A structural relation after a spanset aggregate filter relates the spans
 # of the spansets the aggregate passed: span ...01/2 is the child of
-# ...01/1 in the one trace with more than one span. Trace ...03's lone span
-# has no parent, and trace ...02 is dropped by count() > 1.
+# ...01/1 in the one trace with more than one span. Traces ...02 and ...03,
+# one span each, are dropped by count() > 1.
 -- query.traceql --
 { } | count() > 1 | { } > { }
 -- seed --

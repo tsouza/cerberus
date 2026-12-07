@@ -2,14 +2,14 @@
   "entries": [
     {
       "head": "traceql",
-      "site": "internal/traceql/group_coalesce.go:lowerSpansetStage#5bfe1748",
-      "message": "traceql: pipeline stage %s after %s is unsupported",
+      "site": "internal/traceql/group_coalesce.go:lowerSpansetStage#cc08210c",
+      "message": "traceql: pipeline stage %s is unsupported %s",
       "class": "divergence",
       "trigger_query": "by(name) | { } \u0026\u0026 { status = error }",
       "tracking_issue": 4640,
       "evidence": {
         "guard": [
-          "if after != \"\""
+          "if unsupported != \"\""
         ],
         "callers": [
           "lowerFollowingStage"
