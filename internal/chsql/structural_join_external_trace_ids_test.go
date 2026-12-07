@@ -27,7 +27,7 @@ func TestEmitStructuralRecursive_AnchorCarriesExternalTraceIDTable(t *testing.T)
 	if !strings.Contains(sql, "AS _seed WHERE `TraceId` IN (SELECT `TraceId` FROM `cerberus_phase_b_trace_ids`)") {
 		t.Fatalf("external trace-id table reference missing from the anchor seed:\n%s", sql)
 	}
-	if strings.Contains(sql, "IN ('") {
+	if strings.Contains(sql, "`TraceId` IN ('") {
 		t.Fatalf("external-table plan must not ALSO splice a literal IN list:\n%s", sql)
 	}
 }

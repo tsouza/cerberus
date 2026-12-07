@@ -78,8 +78,8 @@ func TestTraceScopedRootlessMembershipForm(t *testing.T) {
 			t.Errorf("Lower(%q): negated membership = %v, want %v (a rootless trace must match exactly when the empty root identity satisfies the comparison)",
 				tc.query, negated, tc.rootlessMatches)
 		}
-		if !aggregatesRootSpansOnly(in.Subquery) {
-			t.Errorf("Lower(%q): per-trace aggregate does not read a root-only (ParentSpanId = '') span scan", tc.query)
+		if !aggregatesRootSpansOnly(in.Subquery, s) {
+			t.Errorf("Lower(%q): per-trace aggregate does not read a root-only (RootSpanCond) span scan", tc.query)
 		}
 	}
 }
@@ -96,8 +96,8 @@ func membershipOf(e chplan.Expr) (in *chplan.InSubquery, negated bool) {
 }
 
 // aggregatesRootSpansOnly reports whether the subquery's Aggregate reads
-// a Filter(ParentSpanId = "") directly over the span scan.
-func aggregatesRootSpansOnly(n chplan.Node) bool {
+// a Filter(RootSpanCond) directly over the span scan.
+func aggregatesRootSpansOnly(n chplan.Node, s schema.Traces) bool {
 	for n != nil {
 		if agg, ok := n.(*chplan.Aggregate); ok {
 			f, ok := agg.Input.(*chplan.Filter)
@@ -107,13 +107,7 @@ func aggregatesRootSpansOnly(n chplan.Node) bool {
 			if _, ok := f.Input.(*chplan.Scan); !ok {
 				return false
 			}
-			cond, ok := f.Predicate.(*chplan.Binary)
-			if !ok || cond.Op != chplan.OpEq {
-				return false
-			}
-			col, colOK := cond.Left.(*chplan.ColumnRef)
-			lit, litOK := cond.Right.(*chplan.LitString)
-			return colOK && litOK && col.Name == "ParentSpanId" && lit.V == ""
+			return f.Predicate.Equal(traceql.RootSpanCond(s))
 		}
 		children := n.Children()
 		if len(children) != 1 {

@@ -1,14 +1,16 @@
 -- query.traceql --
 { nestedSetParent < 0 }
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, if((`ParentSpanId` = ?), ifNull(concat(?, toString(?)), ?), ?) AS `__cerberus_attr:0:i:nestedSetParent` FROM (SELECT * FROM `otel_traces` WHERE (`ParentSpanId` = ?))
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((`ParentSpanId` IN (?, ?)), ifNull(concat(?, toString(?)), ?), ?) AS `__cerberus_attr:0:i:nestedSetParent` FROM (SELECT * FROM `otel_traces` WHERE (`ParentSpanId` IN (?, ?)))
 -- args --
 [0] string = ""
-[1] string = "="
-[2] int64 = -1
-[3] string = ""
+[1] string = "0000000000000000"
+[2] string = "="
+[3] int64 = -1
 [4] string = ""
 [5] string = ""
+[6] string = ""
+[7] string = "0000000000000000"
 -- seed --
 CREATE TABLE otel_traces (
     SpanId String,
@@ -19,15 +21,18 @@ INSERT INTO otel_traces (SpanId, ParentSpanId, TraceId) VALUES
     ('aaaa', '', 'a0000000000000000000000000000001'),
     ('bbbb', 'aaaa', 'a0000000000000000000000000000001'),
     ('cccc', 'bbbb', 'a0000000000000000000000000000001'),
-    ('dddd', '', 'a0000000000000000000000000000001');
+    ('dddd', '', 'a0000000000000000000000000000001'),
+    ('eeee', '0000000000000000', 'a0000000000000000000000000000002'),
+    ('ffff', 'eeee', 'a0000000000000000000000000000002');
 -- expected_rows --
 [
   ["", {"__cerberus_attr:0:i:nestedSetParent": "=-1", "__cerberus_parentSpanID": "", "__cerberus_spanID": "aaaa", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0],
-  ["", {"__cerberus_attr:0:i:nestedSetParent": "=-1", "__cerberus_parentSpanID": "", "__cerberus_spanID": "dddd", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
+  ["", {"__cerberus_attr:0:i:nestedSetParent": "=-1", "__cerberus_parentSpanID": "", "__cerberus_spanID": "dddd", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0],
+  ["", {"__cerberus_attr:0:i:nestedSetParent": "=-1", "__cerberus_parentSpanID": "0000000000000000", "__cerberus_spanID": "eeee", "__cerberus_traceID": "a0000000000000000000000000000002"}, "1970-01-01T00:00:00Z", 0]
 ]
 -- chplan --
-Project [TraceId, SpanId, Timestamp, FnIf((ParentSpanId = ""), FnIfNull(FnConcat("=", FnToString(-1)), ""), "") AS __cerberus_attr:0:i:nestedSetParent]
-  Filter predicate=(ParentSpanId = "")
+Project [TraceId, SpanId, Timestamp, FnIf((ParentSpanId IN ("", "0000000000000000")), FnIfNull(FnConcat("=", FnToString(-1)), ""), "") AS __cerberus_attr:0:i:nestedSetParent]
+  Filter predicate=(ParentSpanId IN ("", "0000000000000000"))
     Scan(otel_traces)
 -- parity --
 oracle: tempo
@@ -39,11 +44,13 @@ scope: full
 [2] string = "__cerberus_spanID"
 [3] string = "__cerberus_attr:0:i:nestedSetParent"
 [4] string = ""
-[5] string = "="
-[6] int64 = -1
-[7] string = ""
+[5] string = "0000000000000000"
+[6] string = "="
+[7] int64 = -1
 [8] string = ""
 [9] string = ""
+[10] string = ""
+[11] string = "0000000000000000"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -52,4 +59,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`ParentSpanId` = ?), ifNull(concat(?, toString(?)), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`ParentSpanId` = ?))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`ParentSpanId` IN (?, ?)), ifNull(concat(?, toString(?)), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`ParentSpanId` IN (?, ?)))

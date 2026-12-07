@@ -234,12 +234,12 @@ func stampSearchWindow(plan chplan.Node, limit int64, start, end time.Time, s sc
 }
 
 // inputGuaranteesRootInResult reports whether every trace n emits is
-// guaranteed to carry its own root span (ParentSpanId = "") in the result —
+// guaranteed to carry its own root span (ParentlessCond) in the result —
 // the precondition for bounding the numbering walk by root-span Timestamp.
 //
 // The recognised shape is the Grafana Traces Drilldown structure-tab input:
 // a `||` SetOperation where (1) one arm is a bare root-span filter
-// (`{ nestedSetParent < 0 }`, lowered to Filter(ParentSpanId = "") over a
+// (`{ nestedSetParent < 0 }`, lowered to Filter(ParentlessCond) over a
 // Scan, optionally re-projected) — which re-adds every trace's root — and
 // (2) BOTH arms emit only spans belonging to root-bearing traces, so every
 // trace in the result carries its root.
@@ -275,7 +275,7 @@ func inputGuaranteesRootInResult(n chplan.Node, parentSpanIDCol string) bool {
 }
 
 // armEmitsOnlyRootBearingTraces reports whether every span n emits belongs to
-// a trace that carries a root span (ParentSpanId = "") — the per-arm half of
+// a trace that carries a root span (ParentlessCond) — the per-arm half of
 // inputGuaranteesRootInResult. Two shapes qualify: a bare root-span filter
 // (it emits roots), and a positive descendant/child structural join whose
 // ANCESTOR side (Left) is a root filter (every emitted span descends from a
@@ -298,10 +298,10 @@ func armEmitsOnlyRootBearingTraces(n chplan.Node, parentSpanIDCol string) bool {
 	}
 }
 
-// isRootSpanFilter reports whether n is a root-span filter
-// (`ParentSpanId = ""`) over a Scan, looking through a bare passthrough
-// Project (the union-arm-alignment lowering re-projects the plain arm to
-// match the structural arm's column list without changing its rows).
+// isRootSpanFilter reports whether n is a root-span filter (ParentlessCond)
+// over a Scan, looking through a bare passthrough Project (the
+// union-arm-alignment lowering re-projects the plain arm to match the
+// structural arm's column list without changing its rows).
 func isRootSpanFilter(n chplan.Node, parentSpanIDCol string) bool {
 	if p, ok := n.(*chplan.Project); ok {
 		n = p.Input
@@ -313,16 +313,7 @@ func isRootSpanFilter(n chplan.Node, parentSpanIDCol string) bool {
 	if _, ok := f.Input.(*chplan.Scan); !ok {
 		return false
 	}
-	b, ok := f.Predicate.(*chplan.Binary)
-	if !ok || b.Op != chplan.OpEq {
-		return false
-	}
-	col, ok := b.Left.(*chplan.ColumnRef)
-	if !ok {
-		return false
-	}
-	lit, ok := b.Right.(*chplan.LitString)
-	return ok && col.Name == parentSpanIDCol && lit.V == rootParentSpanID
+	return f.Predicate.Equal(parentlessIn(parentSpanIDCol, false))
 }
 
 // searchWindowKey types the context value carrying /api/search's request

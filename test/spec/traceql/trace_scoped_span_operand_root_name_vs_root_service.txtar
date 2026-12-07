@@ -39,14 +39,15 @@ CREATE TABLE otel_traces (
     StatusMessage String DEFAULT '',
     SpanKind String DEFAULT '',
     ScopeName String DEFAULT '',
-    ScopeVersion String DEFAULT ''
-) ENGINE = Memory;
+    ScopeVersion String DEFAULT '',
+    Links Nested(TraceId String, SpanId String, TraceState String, Attributes Map(LowCardinality(String), String))
+) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, Duration, SpanName, ServiceName, SpanKind, ResourceAttributes, SpanAttributes) VALUES
     ('a0000000000000000000000000000001', '0000000000000001', '',                 toDateTime64('2024-01-01 00:00:00', 9), 3000000000, 'm', 'frontend', 'Server',   map('service.name', 'frontend'), map()),
     ('a0000000000000000000000000000001', '0000000000000002', '0000000000000001', toDateTime64('2024-01-01 00:00:01', 9), 1000000000, 'm', 'backend',  'Client',   map('service.name', 'backend'),  map('peer', 'm')),
     ('a0000000000000000000000000000001', '0000000000000003', '0000000000000001', toDateTime64('2024-01-01 00:00:01', 9), 2000000000, 'a', 'frontend', 'Internal', map('service.name', 'frontend'), map()),
     ('a0000000000000000000000000000001', '0000000000000004', '0000000000000001', toDateTime64('2024-01-01 00:00:02', 9), 500000000,  'z', 'db',       'Client',   map('service.name', 'db'),       map('peer', 'x')),
-    ('a0000000000000000000000000000002', '0000000000000010', '0000000000000000', toDateTime64('2024-01-01 00:00:00', 9), 2000000000, 'b', 'svc-b',    'Internal', map('service.name', 'svc-b'),    map()),
+    ('a0000000000000000000000000000002', '0000000000000010', '00000000000000ff', toDateTime64('2024-01-01 00:00:00', 9), 2000000000, 'b', 'svc-b',    'Internal', map('service.name', 'svc-b'),    map()),
     ('a0000000000000000000000000000002', '0000000000000011', '0000000000000010', toDateTime64('2024-01-01 00:00:01', 9), 1000000000, '',  '',         'Server',   map('service.name', ''),         map()),
     ('a0000000000000000000000000000003', '0000000000000020', '',                 toDateTime64('2024-01-01 00:00:00', 9), 1000000000, 'n', 'api',      'Server',   map('service.name', 'api'),      map()),
     ('a0000000000000000000000000000003', '0000000000000021', '0000000000000020', toDateTime64('2024-01-01 00:00:00', 9), 1000000000, 'c', 'api',      'Client',   map('service.name', 'api'),      map('peer', 'n')),
@@ -55,7 +56,7 @@ INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, Duration, Spa
 -- expected_rows --
 [
   ["", {"__cerberus_parentSpanID": "0000000000000010", "__cerberus_spanID": "0000000000000011", "__cerberus_traceID": "a0000000000000000000000000000002", "service.name": ""}, "2024-01-01T00:00:01Z", 1000000000],
-  ["b", {"__cerberus_parentSpanID": "0000000000000000", "__cerberus_spanID": "0000000000000010", "__cerberus_traceID": "a0000000000000000000000000000002", "service.name": "svc-b"}, "2024-01-01T00:00:00Z", 2000000000]
+  ["b", {"__cerberus_parentSpanID": "00000000000000ff", "__cerberus_spanID": "0000000000000010", "__cerberus_traceID": "a0000000000000000000000000000002", "service.name": "svc-b"}, "2024-01-01T00:00:00Z", 2000000000]
 ]
 -- parity --
 oracle: tempo
@@ -63,25 +64,37 @@ endpoint: /api/search
 scope: full
 -- args --
 [0] string = ""
-[1] string = ""
-[2] string = ""
-[3] string = ""
+[1] string = "0000000000000000"
+[2] string = "opentracing.ref_type"
+[3] string = "child_of"
+[4] string = ""
+[5] string = "0000000000000000"
+[6] string = "opentracing.ref_type"
+[7] string = "child_of"
+[8] string = ""
+[9] string = ""
 -- args_optimized --
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
 [3] string = ""
-[4] string = ""
-[5] string = ""
-[6] string = ""
+[4] string = "0000000000000000"
+[5] string = "opentracing.ref_type"
+[6] string = "child_of"
+[7] string = ""
+[8] string = "0000000000000000"
+[9] string = "opentracing.ref_type"
+[10] string = "child_of"
+[11] string = ""
+[12] string = ""
 -- chplan --
 TraceLookupFilter lookups=2 predicate=(FnIfNull(_cerb_root_name, "") = FnIfNull(_cerb_root_service_name, ""))
   Scan(otel_traces)
-  Aggregate groupBy=[TraceId AS _cerb_lookup_trace_id] funcs=[FnArgMin(SpanName, Timestamp) AS _cerb_root_name]
-    Filter predicate=(ParentSpanId = "")
+  Aggregate groupBy=[TraceId AS _cerb_lookup_trace_id] funcs=[FnArgMax(SpanName, FnTuple(Timestamp, SpanId)) AS _cerb_root_name]
+    Filter predicate=((ParentSpanId IN ("", "0000000000000000")) AND FnNot(FnArrayExists((lt, la) -> ((lt = TraceId) AND (la["opentracing.ref_type"] = "child_of")), Links.TraceId, Links.Attributes)))
       Scan(otel_traces)
-  Aggregate groupBy=[TraceId AS _cerb_lookup_trace_id] funcs=[FnArgMin(ServiceName, Timestamp) AS _cerb_root_service_name]
-    Filter predicate=(ParentSpanId = "")
+  Aggregate groupBy=[TraceId AS _cerb_lookup_trace_id] funcs=[FnArgMax(ServiceName, FnTuple(Timestamp, SpanId)) AS _cerb_root_service_name]
+    Filter predicate=((ParentSpanId IN ("", "0000000000000000")) AND FnNot(FnArrayExists((lt, la) -> ((lt = TraceId) AND (la["opentracing.ref_type"] = "child_of")), Links.TraceId, Links.Attributes)))
       Scan(otel_traces)
 -- settings --
 enable_analyzer=1
@@ -90,8 +103,9 @@ log_comment=cerb:project;agg=1;join
 max_bytes_before_external_group_by=536870912
 max_bytes_before_external_join=536870912
 max_bytes_before_external_sort=536870912
+min_table_rows_to_use_projection_index=0
 use_query_condition_cache=1
 -- sql --
-SELECT `m`.* FROM (SELECT * FROM `otel_traces`) AS m LEFT JOIN (SELECT `TraceId` AS `_cerb_lookup_trace_id`, argMin(`SpanName`, `Timestamp`) AS `_cerb_root_name` FROM (SELECT * FROM `otel_traces` WHERE (`ParentSpanId` = ?)) GROUP BY `_cerb_lookup_trace_id`) AS l0 ON m.`TraceId` = l0.`_cerb_lookup_trace_id` LEFT JOIN (SELECT `TraceId` AS `_cerb_lookup_trace_id`, argMin(`ServiceName`, `Timestamp`) AS `_cerb_root_service_name` FROM (SELECT * FROM `otel_traces` WHERE (`ParentSpanId` = ?)) GROUP BY `_cerb_lookup_trace_id`) AS l1 ON m.`TraceId` = l1.`_cerb_lookup_trace_id` WHERE (ifNull(`_cerb_root_name`, ?) = ifNull(`_cerb_root_service_name`, ?))
+SELECT `m`.* FROM (SELECT * FROM `otel_traces`) AS m LEFT JOIN (SELECT `TraceId` AS `_cerb_lookup_trace_id`, argMax(`SpanName`, tuple(`Timestamp`, `SpanId`)) AS `_cerb_root_name` FROM (SELECT * FROM `otel_traces` PREWHERE (`ParentSpanId` IN (?, ?)) WHERE not(arrayExists((lt, la) -> ((lt = `TraceId`) AND (la[?] = ?)), `Links.TraceId`, `Links.Attributes`))) GROUP BY `_cerb_lookup_trace_id`) AS l0 ON m.`TraceId` = l0.`_cerb_lookup_trace_id` LEFT JOIN (SELECT `TraceId` AS `_cerb_lookup_trace_id`, argMax(`ServiceName`, tuple(`Timestamp`, `SpanId`)) AS `_cerb_root_service_name` FROM (SELECT * FROM `otel_traces` PREWHERE (`ParentSpanId` IN (?, ?)) WHERE not(arrayExists((lt, la) -> ((lt = `TraceId`) AND (la[?] = ?)), `Links.TraceId`, `Links.Attributes`))) GROUP BY `_cerb_lookup_trace_id`) AS l1 ON m.`TraceId` = l1.`_cerb_lookup_trace_id` WHERE (ifNull(`_cerb_root_name`, ?) = ifNull(`_cerb_root_service_name`, ?))
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `m`.* FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces`) AS m LEFT JOIN (SELECT `TraceId` AS `_cerb_lookup_trace_id`, argMin(`SpanName`, `Timestamp`) AS `_cerb_root_name` FROM (SELECT `ParentSpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`ParentSpanId` = ?)) GROUP BY `_cerb_lookup_trace_id`) AS l0 ON m.`TraceId` = l0.`_cerb_lookup_trace_id` LEFT JOIN (SELECT `TraceId` AS `_cerb_lookup_trace_id`, argMin(`ServiceName`, `Timestamp`) AS `_cerb_root_service_name` FROM (SELECT `ParentSpanId`, `ServiceName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`ParentSpanId` = ?)) GROUP BY `_cerb_lookup_trace_id`) AS l1 ON m.`TraceId` = l1.`_cerb_lookup_trace_id` WHERE (ifNull(`_cerb_root_name`, ?) = ifNull(`_cerb_root_service_name`, ?)))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `m`.* FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces`) AS m LEFT JOIN (SELECT `TraceId` AS `_cerb_lookup_trace_id`, argMax(`SpanName`, tuple(`Timestamp`, `SpanId`)) AS `_cerb_root_name` FROM (SELECT `Links.Attributes`, `Links.TraceId`, `ParentSpanId`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`ParentSpanId` IN (?, ?)) AND not(arrayExists((lt, la) -> ((lt = `TraceId`) AND (la[?] = ?)), `Links.TraceId`, `Links.Attributes`))) GROUP BY `_cerb_lookup_trace_id`) AS l0 ON m.`TraceId` = l0.`_cerb_lookup_trace_id` LEFT JOIN (SELECT `TraceId` AS `_cerb_lookup_trace_id`, argMax(`ServiceName`, tuple(`Timestamp`, `SpanId`)) AS `_cerb_root_service_name` FROM (SELECT `Links.Attributes`, `Links.TraceId`, `ParentSpanId`, `ServiceName`, `SpanId`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`ParentSpanId` IN (?, ?)) AND not(arrayExists((lt, la) -> ((lt = `TraceId`) AND (la[?] = ?)), `Links.TraceId`, `Links.Attributes`))) GROUP BY `_cerb_lookup_trace_id`) AS l1 ON m.`TraceId` = l1.`_cerb_lookup_trace_id` WHERE (ifNull(`_cerb_root_name`, ?) = ifNull(`_cerb_root_service_name`, ?)))

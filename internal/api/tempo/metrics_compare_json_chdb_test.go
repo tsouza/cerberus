@@ -39,7 +39,6 @@ import (
 	"github.com/tsouza/cerberus/internal/api/tempo"
 	"github.com/tsouza/cerberus/internal/chclienttest"
 	"github.com/tsouza/cerberus/internal/chsql"
-	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // compareTracesDDL renders an otel_traces-shaped table with an independent
@@ -90,7 +89,7 @@ func compareServer(t *testing.T, c *chclienttest.Client, table, spanAttrType, pr
 	t.Helper()
 	c.Seed(t, compareTracesDDL(table, spanAttrType))
 	c.Seed(t, compareSeed(table, presentAttrLit, absentAttrLit))
-	s := schema.DefaultOTelTraces()
+	s := linklessTraces()
 	s.SpansTable = table
 	h := tempo.New(c, s, "v-test", nil)
 	h.Strategies = chsql.NewSchemaStrategiesCell(chsql.ResolvedSchemaStrategies{Traces: chsql.SchemaStrategies{Attrs: strategies}})

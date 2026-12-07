@@ -77,7 +77,7 @@ func newMaterializedServer(t *testing.T, materialized bool, seed string) *httpte
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, materializedSelectDDL)
 	c.Seed(t, seed)
-	s := schema.DefaultOTelTraces()
+	s := linklessTraces()
 	if materialized {
 		s.MaterializedSpanAttributeColumns = schema.DefaultMaterializedSpanAttributeColumns()
 		s.MaterializedResourceAttributeColumns = schema.DefaultMaterializedResourceAttributeColumns()

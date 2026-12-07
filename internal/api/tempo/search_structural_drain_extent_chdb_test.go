@@ -76,7 +76,7 @@ func (c *spansStatementClient) take() []string {
 // set to maxTraceDuration.
 func newStatementServer(t *testing.T, c *spansStatementClient, maxTraceDuration time.Duration) *httptest.Server {
 	t.Helper()
-	s := schema.DefaultOTelTraces()
+	s := bareTraces()
 	s.MaxTraceDuration = maxTraceDuration
 	h := tempo.New(c, s, "v-test", nil)
 	mux := http.NewServeMux()
@@ -93,11 +93,9 @@ func newStatementServer(t *testing.T, c *spansStatementClient, maxTraceDuration 
 // Over insideSeed no chosen trace has a span outside the window, so the
 // drained search returns the request window's answer — every trace summary
 // equal, root metadata included — through as many statements as the request
-// window's search. For a direct relation, when some chosen trace lacks its
-// root row, the root lookup carries the outside-window question and the
-// statement count is the same; when every chosen trace has its root row, the
-// question is one extra statement reading the trace-id and timestamp columns
-// alone. A recursive relation reads its chosen traces drained in its phase B
+// window's search: for a direct relation the summary lookup, which every
+// search issues for its chosen traces, carries the outside-window question.
+// A recursive relation reads its chosen traces drained in its phase B
 // in place of the request window's phase B, so it issues the same statements.
 //
 // Over shortIDSeed the short trace has span e4 outside the window, and every
@@ -113,23 +111,20 @@ func TestSearch_StructuralDrainOnlyOutside_ChDB(t *testing.T) {
 	narrow := newStatementServer(t, c, 0)
 	for _, tc := range []struct {
 		query string
-		// extentStatement is whether the outside-window question needs a
-		// statement of its own: every chosen trace carries its root row.
-		extentStatement bool
 		// recursive is whether the relation is recursive, read in a phase A
 		// and a drained phase B whatever the chosen traces' extent.
 		recursive bool
 		// outsideSpans is the short trace's span ids over shortIDSeed.
 		outsideSpans []string
 	}{
-		{`{ name = "op-6" } > { name = "op-2" }`, false, false, []string{"e3", "e4"}},
-		{`{ name = "op-6" } > { name = "op-2" } | select(span.x)`, false, false, []string{"e3", "e4"}},
-		{`{ name = "op-1" } ~ { name = "op-2" }`, false, false, []string{"e3", "e4"}},
-		{`{ name = "op-1" } < { name = "op-6" }`, true, false, []string{"e1"}},
-		{`{ name = "op-6" } &> { name = "op-2" }`, true, false, []string{"e1", "e3", "e4"}},
-		{`{ name = "op-6" } >> { name = "op-2" }`, false, true, []string{"e3", "e4"}},
-		{`{ name = "op-6" } >> { name = "op-2" } | select(span.x)`, false, true, []string{"e3", "e4"}},
-		{`{ name = "op-6" } &>> { name = "op-2" }`, false, true, []string{"e1", "e3", "e4"}},
+		{`{ name = "op-6" } > { name = "op-2" }`, false, []string{"e3", "e4"}},
+		{`{ name = "op-6" } > { name = "op-2" } | select(span.x)`, false, []string{"e3", "e4"}},
+		{`{ name = "op-1" } ~ { name = "op-2" }`, false, []string{"e3", "e4"}},
+		{`{ name = "op-1" } < { name = "op-6" }`, false, []string{"e1"}},
+		{`{ name = "op-6" } &> { name = "op-2" }`, false, []string{"e1", "e3", "e4"}},
+		{`{ name = "op-6" } >> { name = "op-2" }`, true, []string{"e3", "e4"}},
+		{`{ name = "op-6" } >> { name = "op-2" } | select(span.x)`, true, []string{"e3", "e4"}},
+		{`{ name = "op-6" } &>> { name = "op-2" }`, true, []string{"e1", "e3", "e4"}},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			path := fmt.Sprintf("/api/search?q=%s&limit=2&spss=20%s", url.QueryEscape(tc.query), drainWindow)
@@ -147,20 +142,8 @@ func TestSearch_StructuralDrainOnlyOutside_ChDB(t *testing.T) {
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("drained search over traces inside the window answered\n%+v\nwant the request window's\n%+v", got, want)
 			}
-			wantStmts := len(narrowStmts)
-			if tc.extentStatement {
-				wantStmts++
-			}
-			if len(drainedStmts) != wantStmts {
-				t.Fatalf("drained search issued %d statements, want %d:\n%s", len(drainedStmts), wantStmts, strings.Join(drainedStmts, "\n"))
-			}
-			if tc.extentStatement {
-				extent := drainedStmts[len(drainedStmts)-1]
-				for _, wide := range []string{"ResourceAttributes", "SpanAttributes", "SpanName"} {
-					if strings.Contains(extent, wide) {
-						t.Errorf("outside-window statement reads %s: %s", wide, extent)
-					}
-				}
+			if len(drainedStmts) != len(narrowStmts) {
+				t.Fatalf("drained search issued %d statements, want the request window's %d:\n%s", len(drainedStmts), len(narrowStmts), strings.Join(drainedStmts, "\n"))
 			}
 
 			c.Seed(t, tracesDDL)

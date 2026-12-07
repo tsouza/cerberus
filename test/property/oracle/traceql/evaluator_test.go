@@ -146,8 +146,10 @@ func TestEvaluate_StructuralRelationsExcludeOrphanChains(t *testing.T) {
 	dataset := buildDataset(
 		testSpan{trace: "rooted", id: "root", parent: "", service: "root", name: "root"},
 		testSpan{trace: "rooted", id: "child", parent: "root", service: "child", name: "child"},
-		testSpan{trace: "orphan", id: "orphan", parent: "0000000000000000", service: "orphan", name: "orphan"},
+		testSpan{trace: "orphan", id: "orphan", parent: "00000000000000ff", service: "orphan", name: "orphan"},
 		testSpan{trace: "orphan", id: "orphan-child", parent: "orphan", service: "orphan-child", name: "orphan-child"},
+		testSpan{trace: "zero", id: "zero-root", parent: "0000000000000000", service: "zero-root", name: "zero-root"},
+		testSpan{trace: "zero", id: "zero-child", parent: "zero-root", service: "zero-child", name: "zero-child"},
 	)
 
 	for _, tc := range []struct {
@@ -159,6 +161,7 @@ func TestEvaluate_StructuralRelationsExcludeOrphanChains(t *testing.T) {
 		{"orphan_child_does_not_match", `{ resource.service.name = "orphan" } > { resource.service.name = "orphan-child" }`, 0},
 		{"orphan_descendant_does_not_match", `{ resource.service.name = "orphan" } >> { resource.service.name = "orphan-child" }`, 0},
 		{"plain_filter_still_sees_orphan", `{ resource.service.name = "orphan" }`, 1},
+		{"zero_parent_is_a_root", `{ resource.service.name = "zero-root" } > { resource.service.name = "zero-child" }`, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := Evaluate(dataset, property.Query{String: tc.query})

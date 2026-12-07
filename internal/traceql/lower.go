@@ -1140,9 +1140,9 @@ func lowerFieldExprAt(e traceql.FieldExpression, s schema.Traces, value bool) (c
 // ParentSpanId is a real ClickHouse String column, and a bare String
 // reference is not a valid boolean filter predicate — ClickHouse rejects it
 // with ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER ("Invalid type for filter") — so
-// synthesise the presence check instead of a bare ColumnRef. Mirrors
-// rootnessReduction's identical `ParentSpanId != ""` pattern for the related
-// nestedSetParent root-ness reduction.
+// synthesise the presence check instead of a bare ColumnRef: the negation of
+// ParentlessCond, as rootnessReduction's for the related nestedSetParent
+// root-ness reduction.
 //
 // ctx identifies e's position in the spanset filter's boolean-expression
 // tree — see notContext — which determines how a NOT node found at (or
@@ -1150,11 +1150,7 @@ func lowerFieldExprAt(e traceql.FieldExpression, s schema.Traces, value bool) (c
 // lowerUnaryNot's doc comment.
 func lowerBooleanFieldExpr(e traceql.FieldExpression, s schema.Traces, ctx notContext) (chplan.Expr, error) {
 	if attr, ok := fieldExprAttribute(e); ok && attr.Intrinsic == traceql.IntrinsicParent {
-		return &chplan.Binary{
-			Op:    chplan.OpNe,
-			Left:  &chplan.ColumnRef{Name: s.ParentSpanIDColumn},
-			Right: &chplan.LitString{V: ""},
-		}, nil
+		return parentlessIn(s.ParentSpanIDColumn, true), nil
 	}
 	if attr, ok := booleanReadAttribute(e); ok {
 		return lowerAttributeIs(attr, true, s)
@@ -2476,54 +2472,123 @@ func isTraceScopedIntrinsic(i traceql.Intrinsic) bool {
 	return ok
 }
 
-// rootParentSpanID is the ParentSpanId value that makes a span the ROOT
-// of its trace, and the ONLY one: reference Tempo's rootness test is
-// `Span.IsRoot()`, which is `len(ParentSpanID) == 0`
-// (tempodb/encoding/vparquet4/schema.go), and the OTel-CH exporter
-// writes exactly that empty string for a parentless span
-// (traceutil.SpanIDToHexOrEmptyString maps an all-zero span id to "").
-// Every other value NAMES a parent span — whether or not a row carrying
-// that SpanId is in the data.
-const rootParentSpanID = ""
+// IsRootParentSpanID reports whether a ParentSpanId value names no parent
+// (schema.ParentlessSpanIDs).
+func IsRootParentSpanID(id string) bool {
+	return slices.Contains(schema.ParentlessSpanIDs(), id)
+}
 
-// traceScopedRootSpanCond is the root-span test behind the trace-scoped
-// root-identity intrinsics: `{ rootName = … }` / `{ rootServiceName = … }`
+// ParentlessCond is the span-level test for a span without a parent: its
+// ParentSpanId is one of schema.ParentlessSpanIDs. It decides the root of
+// the nested-set intrinsics, the `parent` presence test and the trace-level
+// root (RootSpanCond).
+func ParentlessCond(s schema.Traces) chplan.Expr { return parentlessIn(s.ParentSpanIDColumn, false) }
+
+// parentlessIn is `<col> IN (<schema.ParentlessSpanIDs>)`, or its NOT IN
+// when negated.
+func parentlessIn(col string, negated bool) *chplan.InList {
+	ids := schema.ParentlessSpanIDs()
+	list := make([]chplan.Expr, len(ids))
+	for i, id := range ids {
+		list[i] = &chplan.LitString{V: id}
+	}
+	return &chplan.InList{Left: &chplan.ColumnRef{Name: col}, List: list, Negated: negated}
+}
+
+// childOfRefTypeKey / childOfRefType are the span-link attribute and value
+// that mark a link as the OpenTracing child_of reference.
+const (
+	childOfRefTypeKey = "opentracing.ref_type"
+	childOfRefType    = "child_of"
+)
+
+// childOfLinkTraceIDParam / childOfLinkAttrsParam name the arrayExists
+// lambda parameters binding one link's trace id and attributes.
+const (
+	childOfLinkTraceIDParam = "lt"
+	childOfLinkAttrsParam   = "la"
+)
+
+// linksTraceIDSubfield / linksAttributesSubfield are the sub-fields of the
+// OTel-CH Links Nested column the child_of test reads.
+const (
+	linksTraceIDSubfield    = "TraceId"
+	linksAttributesSubfield = "Attributes"
+)
+
+// RootSpanCond is the test for the span reference Tempo names as its
+// trace's root (tempodb/encoding/vparquet5/schema.go
+// traceToParquetWithMapping): the span that answers the trace-scoped
+// root-identity intrinsics — `{ rootName = … }` / `{ rootServiceName = … }`
 // (traceScopedValueNode) and the `| compare()` root lookup
-// (metrics_compare.go's compareRootLookup).
+// (metrics_compare.go's compareRootLookup) — and an /api/search summary's
+// rootTraceName / rootServiceName (internal/api/tempo's summary lookup).
+// Among a trace's spans that pass it, RootSpanOrder picks the root.
 //
-// It is an equality against rootParentSpanID, not a membership that also
-// accepts the all-zero 16-hex-digit spelling. Upstream numbers a trace
-// from spans whose ParentSpanID is EMPTY and nothing else, so a span
-// naming an all-zero parent is an ordinary child whose parent row simply
-// is not in the data: reference leaves such a trace's RootSpanName /
-// RootServiceName empty, and `{ rootName = "…" }` therefore matches
-// nothing in it (issue #1990, confirmed against Tempo's own engine by
-// the TraceQL parity oracle). Accepting the all-zero spelling made
-// cerberus answer with that trace's spans where reference answered with
-// none.
-//
-// The /api/search root-span DECORATION (internal/api/tempo/root_lookup.go's
-// rootCond, and the summariser's observeRoot) deliberately keeps the wider
-// marker set: it is a best-effort label for the wire response — it already
-// falls back to the earliest span when a trace has no root at all, where
-// reference reports an empty name — not a predicate that decides which
-// spans a query matches.
-func traceScopedRootSpanCond(s schema.Traces) chplan.Expr {
+// A span passes when it has no parent (ParentlessCond) and carries no link
+// to a span of its own trace whose opentracing.ref_type attribute is
+// child_of. A schema with no links column has no such link, and the test is
+// the parent test alone.
+func RootSpanCond(s schema.Traces) chplan.Expr {
+	parentless := ParentlessCond(s)
+	if s.LinksColumn == "" {
+		return parentless
+	}
+	// Each sub-field is read by its flattened column name (`Links.TraceId`),
+	// a column of the table and of every projection over it, which both of
+	// ClickHouse's analyzers resolve.
+	linkColumn := func(sub string) chplan.Expr {
+		return &chplan.ColumnRef{Name: s.LinksColumn + "." + sub}
+	}
+	childOfLink := &chplan.FuncCall{Fn: chplan.FnArrayExists, Args: []chplan.Expr{
+		&chplan.Lambda{
+			Params: []string{childOfLinkTraceIDParam, childOfLinkAttrsParam},
+			Body: &chplan.Binary{
+				Op: chplan.OpAnd,
+				Left: &chplan.Binary{
+					Op:    chplan.OpEq,
+					Left:  &chplan.BareIdent{Name: childOfLinkTraceIDParam},
+					Right: &chplan.ColumnRef{Name: s.TraceIDColumn},
+				},
+				Right: &chplan.Binary{
+					Op:    chplan.OpEq,
+					Left:  &chplan.MapAccess{Map: &chplan.BareIdent{Name: childOfLinkAttrsParam}, Key: &chplan.LitString{V: childOfRefTypeKey}},
+					Right: &chplan.LitString{V: childOfRefType},
+				},
+			},
+		},
+		linkColumn(linksTraceIDSubfield),
+		linkColumn(linksAttributesSubfield),
+	}}
 	return &chplan.Binary{
-		Op:    chplan.OpEq,
-		Left:  &chplan.ColumnRef{Name: s.ParentSpanIDColumn},
-		Right: &chplan.LitString{V: rootParentSpanID},
+		Op:    chplan.OpAnd,
+		Left:  parentless,
+		Right: &chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{childOfLink}},
 	}
 }
 
+// RootSpanOrder is the order the root is picked by among a trace's spans
+// that pass RootSpanCond: the greatest (start time, span id), read with
+// argMax. Reference Tempo picks the last such span in the order it stored
+// the trace's spans — the order the spans arrived in — which ClickHouse
+// does not record; the latest start, span id breaking a tie, is that span
+// whenever a trace's spans arrive in start order, the order Tempo's own
+// SortTrace gives a trace it combines from parts.
+func RootSpanOrder(s schema.Traces) chplan.Expr {
+	return &chplan.FuncCall{Fn: chplan.FnTuple, Args: []chplan.Expr{
+		&chplan.ColumnRef{Name: s.TimestampColumn},
+		&chplan.ColumnRef{Name: s.SpanIDColumn},
+	}}
+}
+
 // rootSpanScan is the span scan narrowed to root spans
-// (traceScopedRootSpanCond): the one input both root-identity resolvers —
+// (RootSpanCond): the one input both root-identity resolvers —
 // traceScopedValueNode and metrics_compare.go's compareRootLookup —
 // aggregate per trace. Only a root span can name a trace's root, so the
 // GROUP BY TraceId above it runs over root rows alone instead of every
 // span in the window.
 func rootSpanScan(s schema.Traces) chplan.Node {
-	return &chplan.Filter{Input: SpanScan(s), Predicate: traceScopedRootSpanCond(s)}
+	return &chplan.Filter{Input: SpanScan(s), Predicate: RootSpanCond(s)}
 }
 
 // traceScopedValueAlias is the synthetic SELECT-list alias
@@ -2538,8 +2603,7 @@ const traceScopedValueAlias = "_cerb_trace_scoped_val"
 // ones.
 //
 // rootService / rootName aggregate rootSpanScan — root spans only — with
-// a single argMin keyed on Timestamp (the earliest root-flagged row,
-// mirroring root_lookup.go's technique), so the result has one row per
+// a single argMax keyed on RootSpanOrder, so the result has one row per
 // trace that HAS a root span and none for a trace without one. That
 // missing row is not the answer for a rootless trace: reference Tempo
 // gives such a trace an empty root name, and traceScopedMembership is
@@ -2557,11 +2621,8 @@ func traceScopedValueNode(i traceql.Intrinsic, s schema.Traces, keyAlias, valueA
 		return &chplan.Aggregate{
 			Input: rootSpanScan(s), GroupBy: groupBy, GroupByAliases: groupByAliases,
 			AggFuncs: []chplan.AggFunc{{
-				Fn: chplan.FnArgMin,
-				Args: []chplan.Expr{
-					&chplan.ColumnRef{Name: column},
-					&chplan.ColumnRef{Name: s.TimestampColumn},
-				},
+				Fn:    chplan.FnArgMax,
+				Args:  []chplan.Expr{&chplan.ColumnRef{Name: column}, RootSpanOrder(s)},
 				Alias: valueAlias,
 			}},
 		}
@@ -3675,7 +3736,7 @@ const (
 
 // rootnessReduction returns the cheap ParentSpanId-based predicate for a
 // `nestedSetParent <op> <int>` comparison whose result can be represented by
-// `ParentSpanId = ”`, `ParentSpanId != ”`, or a constant across Tempo's
+// ParentlessCond, its negation, or a constant across Tempo's
 // root (-1), unnumbered (0), and rooted non-root (>=1) domains. It reports
 // ok=false when distinguishing an orphan from a rooted non-root requires the
 // annotation pass.
@@ -3694,15 +3755,12 @@ func rootnessReduction(op chplan.BinaryOp, lit traceql.Static, s schema.Traces) 
 	if !constant {
 		return nil, false
 	}
-	parentCol := &chplan.ColumnRef{Name: s.ParentSpanIDColumn}
-	// Rootness is the empty ParentSpanId and nothing else — the same
-	// rule traceScopedRootSpanCond encodes; see rootParentSpanID.
-	empty := &chplan.LitString{V: rootParentSpanID}
+	// A span-level root is a span without a parent (ParentlessCond).
 	switch {
 	case root && !unnumbered && !rootedNonRoot:
-		return &chplan.Binary{Op: chplan.OpEq, Left: parentCol, Right: empty}, true
+		return parentlessIn(s.ParentSpanIDColumn, false), true
 	case !root && unnumbered && rootedNonRoot:
-		return &chplan.Binary{Op: chplan.OpNe, Left: parentCol, Right: empty}, true
+		return parentlessIn(s.ParentSpanIDColumn, true), true
 	case root == unnumbered && unnumbered == rootedNonRoot:
 		return &chplan.LitBool{V: root}, true
 	default:
