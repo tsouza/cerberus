@@ -1,0 +1,19 @@
+-- query.traceql --
+{ !(name = resource.service.name) }
+-- seed --
+CREATE TABLE otel_traces (
+    TraceId String,
+    SpanId String,
+    SpanName String,
+    ResourceAttributes Map(String, String)
+) ENGINE = MergeTree ORDER BY SpanId;
+INSERT INTO otel_traces (TraceId, SpanId, SpanName, ResourceAttributes) VALUES
+    ('a0000000000000000000000000000001', 'aaaa', 'checkout', map('service.name', 'checkout')),
+    ('a0000000000000000000000000000001', 'bbbb', 'charge', map('service.name', 'checkout')),
+    ('a0000000000000000000000000000002', 'cccc', 'lookup', map('service.name', 'payments'));
+-- expected_rows --
+[]
+-- parity --
+oracle: tempo
+endpoint: /api/search
+scope: full

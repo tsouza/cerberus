@@ -1,0 +1,20 @@
+-- query.traceql --
+{ !(rootName = name) }
+-- seed --
+CREATE TABLE otel_traces (
+    TraceId String,
+    SpanId String,
+    ParentSpanId String,
+    SpanName String,
+    Timestamp DateTime64(9)
+) ENGINE = MergeTree ORDER BY SpanId;
+INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, SpanName, Timestamp) VALUES
+    ('a0000000000000000000000000000001', 'aaaa', '', 'GET /checkout', toDateTime64('2026-05-01 11:00:00.000000001', 9)),
+    ('a0000000000000000000000000000001', 'bbbb', 'aaaa', 'charge', toDateTime64('2026-05-01 11:00:00.000000002', 9)),
+    ('a0000000000000000000000000000002', 'cccc', '', 'GET /payments', toDateTime64('2026-05-01 11:00:01.000000001', 9));
+-- expected_rows --
+[]
+-- parity --
+oracle: tempo
+endpoint: /api/search
+scope: full
