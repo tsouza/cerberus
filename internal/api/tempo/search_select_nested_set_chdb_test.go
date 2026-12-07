@@ -70,7 +70,7 @@ func newTempoChDBServer(t *testing.T) *httptest.Server {
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, tracesDDL)
 	c.Seed(t, tracesSeed)
-	h := tempo.New(c, linklessTraces(), "v-test", nil)
+	h := tempo.New(c, bareTraces(), "v-test", nil)
 	mux := http.NewServeMux()
 	h.Mount(mux)
 	srv := httptest.NewServer(mux)

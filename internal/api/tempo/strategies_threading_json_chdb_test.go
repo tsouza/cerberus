@@ -64,7 +64,7 @@ func newThreadingHandler(t *testing.T, strategies chsql.SchemaStrategies) *tempo
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, jsonAttrTracesDDL(threadingTable, "JSON", "JSON"))
 	c.Seed(t, threadingSeed())
-	s := linklessTraces()
+	s := bareTraces()
 	s.SpansTable = threadingTable
 	h := tempo.New(c, s, "v-test", nil)
 	h.Strategies = chsql.NewSchemaStrategiesCell(chsql.ResolvedSchemaStrategies{Traces: strategies})

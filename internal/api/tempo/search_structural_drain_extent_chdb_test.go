@@ -76,7 +76,7 @@ func (c *spansStatementClient) take() []string {
 // set to maxTraceDuration.
 func newStatementServer(t *testing.T, c *spansStatementClient, maxTraceDuration time.Duration) *httptest.Server {
 	t.Helper()
-	s := linklessTraces()
+	s := bareTraces()
 	s.MaxTraceDuration = maxTraceDuration
 	h := tempo.New(c, s, "v-test", nil)
 	mux := http.NewServeMux()

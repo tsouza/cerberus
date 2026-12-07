@@ -147,7 +147,7 @@ func TestMetricsStatementWindow_ChDB(t *testing.T) {
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, tracesDDL)
 	c.Seed(t, statementWindowSeed)
-	s := linklessTraces()
+	s := bareTraces()
 	if s.MaxTraceDuration != time.Hour {
 		t.Fatalf("the seed places traces 04 and 05 around a one-hour maximum trace duration, the default is %s", s.MaxTraceDuration)
 	}

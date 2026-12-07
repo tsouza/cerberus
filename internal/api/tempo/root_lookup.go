@@ -78,7 +78,7 @@ func summaryTraceIDs(summaries []TraceSummary) []string {
 //
 //	SELECT
 //	  argMaxIf(SpanName, (Timestamp, SpanId), <RootSpanCond>) AS RootSpanName,
-//	  argMaxIf(ResourceAttributes['service.name'], (Timestamp, SpanId), <RootSpanCond>) AS RootSvc,
+//	  argMaxIf(ServiceName, (Timestamp, SpanId), <RootSpanCond>) AS RootSvc,
 //	  min(toUnixTimestamp64Nano(Timestamp)) AS TraceStartNs,
 //	  max(toUnixTimestamp64Nano(Timestamp) + toInt64(Duration)) AS TraceEndNs
 //	FROM otel_traces
@@ -113,10 +113,10 @@ func (h *Handler) resolveTraceRootsWithin(ctx context.Context, traceIDs []string
 	//
 	// The traces SchemaStrategies are threaded here too (cerberus issue
 	// #3062): this is a second hand-rolled direct-chsql.Emit path that
-	// bypasses the engine's automatic threading (see
-	// buildRootLookupPlan's aggSvc, a bare chplan.MapAccess against
-	// ResourceAttributesColumn) — without this line a JSON-typed
-	// ResourceAttributes column would fail this query with
+	// bypasses the engine's automatic threading (see rootServiceName, a
+	// bare chplan.MapAccess against ResourceAttributesColumn for a schema
+	// with no dedicated service.name column) — without this line a
+	// JSON-typed ResourceAttributes column would fail this query with
 	// ILLEGAL_TYPE_OF_ARGUMENT exactly like runPhaseA's own
 	// bypass did before it was fixed. Unlike that one, a failure here
 	// WARN-degrades (handleSearch drops root enrichment on error) rather
@@ -225,19 +225,12 @@ func buildRootLookupPlanWithin(s schema.Traces, traceIDs []string, outside chpla
 		},
 		Alias: "RootSpanName",
 	}
-	// argMaxIf(ResourceAttributes['service.name'], (Timestamp, SpanId), rootCond) AS RootSvc.
+	// argMaxIf(ServiceName, (Timestamp, SpanId), rootCond) AS RootSvc.
 	aggSvc := chplan.AggFunc{
 		Fn:          chplan.FnArgMax,
 		Combinators: []chplan.AggCombinator{chplan.CombIf},
-		Args: []chplan.Expr{
-			&chplan.MapAccess{
-				Map: &chplan.ColumnRef{Name: s.ResourceAttributesColumn},
-				Key: &chplan.LitString{V: "service.name"},
-			},
-			rootOrder,
-			rootCond,
-		},
-		Alias: "RootSvc",
+		Args:        []chplan.Expr{rootServiceName(s), rootOrder, rootCond},
+		Alias:       "RootSvc",
 	}
 	// min(toUnixTimestamp64Nano(Timestamp)) AS TraceStartNs — the
 	// earliest span-start across the trace, in nanoseconds since the
@@ -323,6 +316,21 @@ func buildRootLookupPlanWithin(s schema.Traces, traceIDs []string, outside chpla
 			{Expr: chplan.NowNano(), Alias: sampleTimeUnixCol},
 			{Expr: &chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{traceDurationNs}}, Alias: "Value"},
 		},
+	}
+}
+
+// rootServiceName is a span's service.name as the summary lookup reads it:
+// the schema's dedicated service.name column, which the OTel-CH exporter
+// fills from the resource attribute and which the lookup reads for every span
+// of a trace at a fraction of the whole ResourceAttributes map's bytes, or the
+// resource attribute where the schema names no such column.
+func rootServiceName(s schema.Traces) chplan.Expr {
+	if s.ServiceNameColumn != "" {
+		return &chplan.ColumnRef{Name: s.ServiceNameColumn}
+	}
+	return &chplan.MapAccess{
+		Map: &chplan.ColumnRef{Name: s.ResourceAttributesColumn},
+		Key: &chplan.LitString{V: "service.name"},
 	}
 }
 

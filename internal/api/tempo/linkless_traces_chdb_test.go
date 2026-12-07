@@ -12,3 +12,12 @@ func linklessTraces() schema.Traces {
 	s.LinksColumn = ""
 	return s
 }
+
+// bareTraces is linklessTraces for a fixture table that declares no
+// ServiceName column either: the schema names no dedicated service.name
+// column, so a statement reads the service from ResourceAttributes.
+func bareTraces() schema.Traces {
+	s := linklessTraces()
+	s.ServiceNameColumn = ""
+	return s
+}

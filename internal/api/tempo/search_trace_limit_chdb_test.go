@@ -100,7 +100,7 @@ func newManyTracesChDBServer(t *testing.T, seed string) *httptest.Server {
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, tracesDDL)
 	c.Seed(t, seed)
-	h := tempo.New(c, linklessTraces(), "v-test", nil)
+	h := tempo.New(c, bareTraces(), "v-test", nil)
 	mux := http.NewServeMux()
 	h.Mount(mux)
 	srv := httptest.NewServer(mux)

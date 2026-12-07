@@ -129,7 +129,7 @@ var carrierDeployments = map[string]func(t *testing.T) *httptest.Server{
 		c := chclienttest.NewChDB(t)
 		c.Seed(t, jsonAttrTracesDDL(carrierJSONTable, "JSON", "JSON"))
 		c.Seed(t, carrierSeed(carrierJSONTable, jsonLiteral))
-		s := linklessTraces()
+		s := bareTraces()
 		s.SpansTable = carrierJSONTable
 		h := tempo.New(c, s, "v-test", nil)
 		h.Strategies = chsql.NewSchemaStrategiesCell(chsql.ResolvedSchemaStrategies{Traces: threadingJSONStrategies})

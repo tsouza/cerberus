@@ -35,6 +35,7 @@ func TestResolveSummaryTraces_ParseDepthFlatAt1500IDs_ChDB(t *testing.T) {
     Duration Int64,
     Timestamp DateTime64(9),
     ResourceAttributes Map(String, String),
+    ServiceName LowCardinality(String),
     Links Nested(TraceId String, SpanId String, TraceState String, Attributes Map(LowCardinality(String), String))
 ) ENGINE = MergeTree() ORDER BY (Timestamp);`)
 	// One real trace among the 1500 looked-up IDs: a root span (empty
@@ -42,8 +43,8 @@ func TestResolveSummaryTraces_ParseDepthFlatAt1500IDs_ChDB(t *testing.T) {
 	// 1499 IDs have no rows — the lookup legitimately returns nothing
 	// for them and the caller's fallback stays in place.
 	c.Seed(t, `INSERT INTO otel_traces VALUES
-    ('a0000000000000000000000000000001', '1000000000000001', '', 'GET /home', 1000000000, toDateTime64('2026-05-01 10:00:00.000000000', 9), map('service.name', 'frontend'), [], [], [], []),
-    ('a0000000000000000000000000000001', '1000000000000002', '1000000000000001', 'auth', 500000000, toDateTime64('2026-05-01 10:00:01.000000000', 9), map('service.name', 'auth'), [], [], [], []);`)
+    ('a0000000000000000000000000000001', '1000000000000001', '', 'GET /home', 1000000000, toDateTime64('2026-05-01 10:00:00.000000000', 9), map('service.name', 'frontend'), 'frontend', [], [], [], []),
+    ('a0000000000000000000000000000001', '1000000000000002', '1000000000000001', 'auth', 500000000, toDateTime64('2026-05-01 10:00:01.000000000', 9), map('service.name', 'auth'), 'auth', [], [], [], []);`)
 
 	h := tempo.New(c, schema.DefaultOTelTraces(), "v-test", nil)
 

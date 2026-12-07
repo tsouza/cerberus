@@ -152,7 +152,7 @@ func newAttrStrategyChDBServer(t *testing.T, c *chclienttest.Client, table, ddl,
 	t.Helper()
 	c.Seed(t, ddl)
 	c.Seed(t, seed)
-	s := linklessTraces()
+	s := bareTraces()
 	s.SpansTable = table
 	h := tempo.New(c, s, "v-test", nil)
 	h.Strategies = chsql.NewSchemaStrategiesCell(chsql.ResolvedSchemaStrategies{Traces: chsql.SchemaStrategies{Attrs: attrStrategies}})
