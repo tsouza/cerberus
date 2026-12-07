@@ -206,7 +206,7 @@ func buildRootLookupPlanWithin(s schema.Traces, traceIDs []string, outside chpla
 	// matter how many traces the lookup reads. The ids are the search summaries' trace ids,
 	// the trace-id column's values as stored, so the list matches a
 	// stored id shorter than the canonical 32 hex characters too.
-	var traceMatch chplan.Expr = inStringList(s.TraceIDColumn, traceIDs)
+	traceMatch := inStringList(s.TraceIDColumn, traceIDs)
 	if s.TraceIDTsEnabled {
 		// The trace-id → time-range lookup table bounds the read to the
 		// traces' own time span, a superset of every span's timestamp, so
