@@ -2,5 +2,7 @@
   "schema_version": 1,
   "head": "tempo-grpc",
   "bucket": "31",
-  "cases": []
+  "cases": [
+    "search | pipeline_tail_structural_after_aggregate"
+  ]
 }
