@@ -43,7 +43,7 @@ func TestBuildRootLookupPlan_SQLShape(t *testing.T) {
 		t.Errorf("SQL must pick the root by argMaxIf over (Timestamp, SpanId); got %s", sql)
 	}
 	// A span with a child_of link to its own trace is not a root.
-	if !strings.Contains(sql, "not(arrayExists(l -> ((tupleElement(l, ?) = `TraceId`) AND (tupleElement(l, ?)[?] = ?)), `Links`))") {
+	if !strings.Contains(sql, "not(arrayExists((lt, la) -> ((lt = `TraceId`) AND (la[?] = ?)), `Links.TraceId`, `Links.Attributes`))") {
 		t.Errorf("SQL must exclude spans with a same-trace child_of link; got %s", sql)
 	}
 	// Must alias one aggregate as RootSpanName so the outer Project
@@ -331,5 +331,30 @@ func TestApplyRootMetadata_PatchesDurationMs(t *testing.T) {
 	}
 	if got := summaries[2].DurationMs; got != 60 {
 		t.Errorf("trace c DurationMs: got %d, want 60 (no lookup row; the rows' extent stays)", got)
+	}
+}
+
+// TestBuildRootLookupPlan_TraceIDTsWindow pins that the summary lookup reads
+// the traces' time span off the trace-id lookup table when the schema enables
+// it, so the spans read is pruned by Timestamp, and that it reads no such
+// table otherwise.
+func TestBuildRootLookupPlan_TraceIDTsWindow(t *testing.T) {
+	t.Parallel()
+	ids := []string{"0123456789abcdef0123456789abcdef"}
+	for _, enabled := range []bool{false, true} {
+		s := schema.DefaultOTelTraces()
+		s.TraceIDTsEnabled = enabled
+		sql, _, err := chsql.Emit(context.Background(), buildRootLookupPlan(s, ids))
+		if err != nil {
+			t.Fatalf("Emit(TraceIDTsEnabled=%v): %v", enabled, err)
+		}
+		reads := strings.Contains(sql, s.TraceIDTsTable)
+		if reads != enabled {
+			t.Errorf("TraceIDTsEnabled=%v: lookup reads %s = %v:\n%s", enabled, s.TraceIDTsTable, reads, sql)
+		}
+		bounded := strings.Contains(sql, "`Timestamp` >= (SELECT")
+		if bounded != enabled {
+			t.Errorf("TraceIDTsEnabled=%v: lookup bounds Timestamp = %v:\n%s", enabled, bounded, sql)
+		}
 	}
 }

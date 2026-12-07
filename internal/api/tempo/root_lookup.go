@@ -206,7 +206,17 @@ func buildRootLookupPlanWithin(s schema.Traces, traceIDs []string, outside chpla
 	// matter how many traces the lookup reads. The ids are the search summaries' trace ids,
 	// the trace-id column's values as stored, so the list matches a
 	// stored id shorter than the canonical 32 hex characters too.
-	traceMatch := inStringList(s.TraceIDColumn, traceIDs)
+	var traceMatch chplan.Expr = inStringList(s.TraceIDColumn, traceIDs)
+	if s.TraceIDTsEnabled {
+		// The trace-id → time-range lookup table bounds the read to the
+		// traces' own time span, a superset of every span's timestamp, so
+		// ClickHouse prunes partitions and granules by Timestamp before it
+		// probes the TraceId index — as a trace-by-id read does
+		// (traceIDTsWindow).
+		lo, hi := chplan.TraceIDTsBounds(s.TraceIDTsTable, s.TraceIDTsStartColumn, s.TraceIDTsEndColumn, s.TimestampColumn,
+			func() chplan.Expr { return inStringList(s.TraceIDColumn, traceIDs) })
+		traceMatch = &chplan.Binary{Op: chplan.OpAnd, Left: traceMatch, Right: &chplan.Binary{Op: chplan.OpAnd, Left: lo, Right: hi}}
+	}
 
 	// rootCond is reference Tempo's root-span test, and rootOrder the order
 	// its argMaxIf aggregates pick the root by among the spans that pass it;

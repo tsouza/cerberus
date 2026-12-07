@@ -19,7 +19,9 @@ INSERT INTO otel_traces (SpanId, ParentSpanId, TraceId) VALUES
     ('aaaa', '', 'a0000000000000000000000000000001'),
     ('bbbb', 'aaaa', 'a0000000000000000000000000000001'),
     ('cccc', 'bbbb', 'a0000000000000000000000000000001'),
-    ('dddd', '', 'a0000000000000000000000000000001');
+    ('dddd', '', 'a0000000000000000000000000000001'),
+    ('eeee', '0000000000000000', 'a0000000000000000000000000000002'),
+    ('ffff', 'eeee', 'a0000000000000000000000000000002');
 -- expected_rows --
 [
   ["", {"__cerberus_attr:0:i:nestedSetParent": "=-1", "__cerberus_parentSpanID": "", "__cerberus_spanID": "aaaa", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0],

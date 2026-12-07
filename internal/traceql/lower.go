@@ -1140,9 +1140,9 @@ func lowerFieldExprAt(e traceql.FieldExpression, s schema.Traces, value bool) (c
 // ParentSpanId is a real ClickHouse String column, and a bare String
 // reference is not a valid boolean filter predicate — ClickHouse rejects it
 // with ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER ("Invalid type for filter") — so
-// synthesise the presence check instead of a bare ColumnRef. Mirrors
-// rootnessReduction's identical `ParentSpanId != ""` pattern for the related
-// nestedSetParent root-ness reduction.
+// synthesise the presence check instead of a bare ColumnRef: the negation of
+// ParentlessCond, as rootnessReduction's for the related nestedSetParent
+// root-ness reduction.
 //
 // ctx identifies e's position in the spanset filter's boolean-expression
 // tree — see notContext — which determines how a NOT node found at (or
@@ -1150,11 +1150,7 @@ func lowerFieldExprAt(e traceql.FieldExpression, s schema.Traces, value bool) (c
 // lowerUnaryNot's doc comment.
 func lowerBooleanFieldExpr(e traceql.FieldExpression, s schema.Traces, ctx notContext) (chplan.Expr, error) {
 	if attr, ok := fieldExprAttribute(e); ok && attr.Intrinsic == traceql.IntrinsicParent {
-		return &chplan.Binary{
-			Op:    chplan.OpNe,
-			Left:  &chplan.ColumnRef{Name: s.ParentSpanIDColumn},
-			Right: &chplan.LitString{V: ""},
-		}, nil
+		return parentlessIn(s.ParentSpanIDColumn, true), nil
 	}
 	if attr, ok := booleanReadAttribute(e); ok {
 		return lowerAttributeIs(attr, true, s)
@@ -2473,23 +2469,27 @@ func isTraceScopedIntrinsic(i traceql.Intrinsic) bool {
 	return ok
 }
 
-// rootParentSpanID is the ParentSpanId value the OTel-CH exporter writes
-// for a span without a parent (traceutil.SpanIDToHexOrEmptyString maps an
-// all-zero span id to ""). It is the span-level rootness test of the
-// nested-set intrinsics.
-const rootParentSpanID = ""
-
-// allZeroParentSpanID is the all-zero span id in the hex spelling a writer
-// other than the OTel-CH exporter stores for a span without a parent.
-// Reference Tempo never stores it: its distributor re-marshals every trace
-// through pdata, whose SpanID writes nothing for an all-zero id, so the span
-// reaches its writer with an empty parent.
-const allZeroParentSpanID = "0000000000000000"
-
 // IsRootParentSpanID reports whether a ParentSpanId value names no parent
-// for RootSpanCond: the empty value or the all-zero span id.
+// (schema.ParentlessSpanIDs).
 func IsRootParentSpanID(id string) bool {
-	return id == rootParentSpanID || id == allZeroParentSpanID
+	return slices.Contains(schema.ParentlessSpanIDs(), id)
+}
+
+// ParentlessCond is the span-level test for a span without a parent: its
+// ParentSpanId is one of schema.ParentlessSpanIDs. It decides the root of
+// the nested-set intrinsics, the `parent` presence test and the trace-level
+// root (RootSpanCond).
+func ParentlessCond(s schema.Traces) chplan.Expr { return parentlessIn(s.ParentSpanIDColumn, false) }
+
+// parentlessIn is `<col> IN (<schema.ParentlessSpanIDs>)`, or its NOT IN
+// when negated.
+func parentlessIn(col string, negated bool) *chplan.InList {
+	ids := schema.ParentlessSpanIDs()
+	list := make([]chplan.Expr, len(ids))
+	for i, id := range ids {
+		list[i] = &chplan.LitString{V: id}
+	}
+	return &chplan.InList{Left: &chplan.ColumnRef{Name: col}, List: list, Negated: negated}
 }
 
 // childOfRefTypeKey / childOfRefType are the span-link attribute and value
@@ -2499,10 +2499,12 @@ const (
 	childOfRefType    = "child_of"
 )
 
-// childOfLinkParam names the arrayExists lambda parameter binding one link:
-// one element of the Links Nested column read whole, a tuple of its
-// sub-fields.
-const childOfLinkParam = "l"
+// childOfLinkTraceIDParam / childOfLinkAttrsParam name the arrayExists
+// lambda parameters binding one link's trace id and attributes.
+const (
+	childOfLinkTraceIDParam = "lt"
+	childOfLinkAttrsParam   = "la"
+)
 
 // linksTraceIDSubfield / linksAttributesSubfield are the sub-fields of the
 // OTel-CH Links Nested column the child_of test reads.
@@ -2520,45 +2522,40 @@ const (
 // rootTraceName / rootServiceName (internal/api/tempo's summary lookup).
 // Among a trace's spans that pass it, RootSpanOrder picks the root.
 //
-// A span passes when its ParentSpanId names no parent (IsRootParentSpanID:
-// empty, or the all-zero span id, which upstream stores as empty) and it
-// carries no link to a span of its own trace whose opentracing.ref_type
-// attribute is child_of. A schema with no links column has no such link,
-// and the test is the parent test alone.
+// A span passes when it has no parent (ParentlessCond) and carries no link
+// to a span of its own trace whose opentracing.ref_type attribute is
+// child_of. A schema with no links column has no such link, and the test is
+// the parent test alone.
 func RootSpanCond(s schema.Traces) chplan.Expr {
-	parentless := &chplan.InList{
-		Left: &chplan.ColumnRef{Name: s.ParentSpanIDColumn},
-		List: []chplan.Expr{&chplan.LitString{V: rootParentSpanID}, &chplan.LitString{V: allZeroParentSpanID}},
-	}
+	parentless := ParentlessCond(s)
 	if s.LinksColumn == "" {
 		return parentless
 	}
-	// The lambda reads each link whole, by its sub-fields' names, so the
-	// column the predicate reads is the Links carrier itself, as for a
-	// link-scoped attribute (chplan.NestedArrayExists).
-	linkField := func(name string) chplan.Expr {
-		return &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{
-			&chplan.BareIdent{Name: childOfLinkParam}, &chplan.LitString{V: name},
-		}}
+	// Each sub-field is read by its flattened column name (`Links.TraceId`),
+	// a column of the table and of every projection over it, which both of
+	// ClickHouse's analyzers resolve.
+	linkColumn := func(sub string) chplan.Expr {
+		return &chplan.ColumnRef{Name: s.LinksColumn + "." + sub}
 	}
 	childOfLink := &chplan.FuncCall{Fn: chplan.FnArrayExists, Args: []chplan.Expr{
 		&chplan.Lambda{
-			Params: []string{childOfLinkParam},
+			Params: []string{childOfLinkTraceIDParam, childOfLinkAttrsParam},
 			Body: &chplan.Binary{
 				Op: chplan.OpAnd,
 				Left: &chplan.Binary{
 					Op:    chplan.OpEq,
-					Left:  linkField(linksTraceIDSubfield),
+					Left:  &chplan.BareIdent{Name: childOfLinkTraceIDParam},
 					Right: &chplan.ColumnRef{Name: s.TraceIDColumn},
 				},
 				Right: &chplan.Binary{
 					Op:    chplan.OpEq,
-					Left:  &chplan.MapAccess{Map: linkField(linksAttributesSubfield), Key: &chplan.LitString{V: childOfRefTypeKey}},
+					Left:  &chplan.MapAccess{Map: &chplan.BareIdent{Name: childOfLinkAttrsParam}, Key: &chplan.LitString{V: childOfRefTypeKey}},
 					Right: &chplan.LitString{V: childOfRefType},
 				},
 			},
 		},
-		&chplan.ColumnRef{Name: s.LinksColumn},
+		linkColumn(linksTraceIDSubfield),
+		linkColumn(linksAttributesSubfield),
 	}}
 	return &chplan.Binary{
 		Op:    chplan.OpAnd,
@@ -3736,7 +3733,7 @@ const (
 
 // rootnessReduction returns the cheap ParentSpanId-based predicate for a
 // `nestedSetParent <op> <int>` comparison whose result can be represented by
-// `ParentSpanId = ”`, `ParentSpanId != ”`, or a constant across Tempo's
+// ParentlessCond, its negation, or a constant across Tempo's
 // root (-1), unnumbered (0), and rooted non-root (>=1) domains. It reports
 // ok=false when distinguishing an orphan from a rooted non-root requires the
 // annotation pass.
@@ -3755,14 +3752,12 @@ func rootnessReduction(op chplan.BinaryOp, lit traceql.Static, s schema.Traces) 
 	if !constant {
 		return nil, false
 	}
-	parentCol := &chplan.ColumnRef{Name: s.ParentSpanIDColumn}
-	// A span-level root is the empty ParentSpanId; see rootParentSpanID.
-	empty := &chplan.LitString{V: rootParentSpanID}
+	// A span-level root is a span without a parent (ParentlessCond).
 	switch {
 	case root && !unnumbered && !rootedNonRoot:
-		return &chplan.Binary{Op: chplan.OpEq, Left: parentCol, Right: empty}, true
+		return parentlessIn(s.ParentSpanIDColumn, false), true
 	case !root && unnumbered && rootedNonRoot:
-		return &chplan.Binary{Op: chplan.OpNe, Left: parentCol, Right: empty}, true
+		return parentlessIn(s.ParentSpanIDColumn, true), true
 	case root == unnumbered && unnumbered == rootedNonRoot:
 		return &chplan.LitBool{V: root}, true
 	default:

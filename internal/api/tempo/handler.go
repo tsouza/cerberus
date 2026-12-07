@@ -940,16 +940,10 @@ func stripLeadingHexZeros(col string) chplan.Expr {
 // rather than synthesising a key from (SpanName + Timestamp).
 //
 // searchKeyParentSpanID reuses the same `__cerberus_parentSpanID` slot
-// on the /api/search path so toTraceSummaries can identify the per-trace
-// root span — the row where ParentSpanId is empty (legacy / stub
-// queriers) or `"0"` (the post-strip form of `0000000000000000`, the
-// on-disk shape for a true root span; stripLeadingHexZeros always
-// retains ≥ 1 hex digit). Without this, the shaper anchors
-// RootServiceName / RootTraceName on whichever span CH happens to
-// return first, which for multi-span traces is typically a child span
-// (Tempo's wire spec says rootTraceName is the name of the span at the
-// top of the trace tree). See toTraceSummaries for the resolution
-// logic and the fallback rules for broken or truncated traces.
+// on the /api/search path so toTraceSummaries can identify a root span
+// among the rows (observeRoot), the summary's root when the summary
+// lookup has no row for its trace. See toTraceSummaries for the
+// resolution logic and the fallback rules for broken or truncated traces.
 const (
 	traceByIDKeyTraceID       = "__cerberus_traceID"
 	traceByIDKeySpanID        = "__cerberus_spanID"
@@ -1822,7 +1816,8 @@ type summaryAcc struct {
 	// regardless of root status. Used as the fallback anchor for
 	// truncated traces where no root is in the matched set.
 	earliestStartNS int64
-	// hasRoot is true once we've seen a span with ParentSpanId == "".
+	// hasRoot is true once we've seen a row of a span without a parent
+	// (traceql.IsRootParentSpanID).
 	hasRoot bool
 	// hasTraceDurationNs is set the first time a row supplies the
 	// `__cerberus_traceDurationNs` reserved-key entry. Once true,
@@ -2192,6 +2187,16 @@ func groupTraceBatches(samples []chclient.Sample) []traceBatch {
 // this helper only maps the intermediate onto the SpanEntry fields
 // Grafana's trace-view consumes, keeping ResourceAttributes
 // (un-prefixed entries) on the Resource.Attributes map.
+// traceParentSpanID is a trace-by-id span's ParentSpanId as reference Tempo
+// returns it: empty for a span without a parent, whichever of
+// schema.ParentlessSpanIDs the row stores.
+func traceParentSpanID(meta map[string]string) string {
+	if id := meta[traceByIDKeyParentSpanID]; !traceql_lower.IsRootParentSpanID(id) {
+		return id
+	}
+	return ""
+}
+
 func groupBatches(samples []chclient.Sample) []ResourceSpans {
 	groups := groupTraceBatches(samples)
 	out := make([]ResourceSpans, 0, len(groups))
@@ -2201,7 +2206,7 @@ func groupBatches(samples []chclient.Sample) []ResourceSpans {
 			rs.Spans = append(rs.Spans, SpanEntry{
 				TraceID:           row.meta[traceByIDKeyTraceID],
 				SpanID:            row.meta[traceByIDKeySpanID],
-				ParentSpanID:      row.meta[traceByIDKeyParentSpanID],
+				ParentSpanID:      traceParentSpanID(row.meta),
 				Name:              row.sample.MetricName,
 				Kind:              row.meta[traceByIDKeySpanKind],
 				StartTimeUnixNano: strconv.FormatInt(row.sample.Timestamp.UnixNano(), 10),

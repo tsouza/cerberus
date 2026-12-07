@@ -2,7 +2,8 @@
 # ParentSpanId column: SiblingOf is
 # `a.nestedSetParent == b.nestedSetParent && a.nestedSetParent != 0 &&
 # b.nestedSetParent != 0`, and the numbering only ever starts at a span
-# whose ParentSpanId is EMPTY. This fixture pins the two ends of that rule
+# whose ParentSpanId names no parent (empty, or the all-zero id upstream
+# stores as empty). This fixture pins the two ends of that rule
 # that a raw-column join gets wrong in opposite directions (issue #1990):
 #
 #   trace t1  s1 (x) and s2 (y), BOTH roots (ParentSpanId = '')
@@ -18,8 +19,10 @@
 #             -> NOT siblings. The shared parent row exists, but its whole
 #                subtree is unreachable from a root, so every row keeps
 #                nestedSetParent = 0 (issue #2128's depth-2 boundary).
+#   trace t4  z1 (x) and z2 (y) both store the all-zero parent, which
+#             upstream stores as empty -> two roots, siblings like t1's.
 #
-# `~` projects the right-hand side, so the answer is s2 and s4.
+# `~` projects the right-hand side, so the answer is s2, s4 and z2.
 -- query.traceql --
 { resource.service.name = "x" } ~ { resource.service.name = "y" }
 -- seed --
@@ -47,7 +50,9 @@ INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, SpanName, _svc) VALUES
     ('t2', 's4', 'p1',     'child-b', 'y'),
     ('t3', 'q1', 'absent', 'orphan-parent', 'p'),
     ('t3', 's5', 'q1',     'orphan-a', 'x'),
-    ('t3', 's6', 'q1',     'orphan-b', 'y');
+    ('t3', 's6', 'q1',     'orphan-b', 'y'),
+    ('t4', 'z1', '0000000000000000', 'zero-root-a', 'x'),
+    ('t4', 'z2', '0000000000000000', 'zero-root-b', 'y');
 -- expected_rows --
 [
   ["child-b", {"__cerberus_attr:0:s:service.name": "=y", "__cerberus_parentSpanID": "p1", "__cerberus_spanID": "s4", "__cerberus_traceID": "t2", "service.name": "y"}, "1970-01-01T00:00:00Z", 0],

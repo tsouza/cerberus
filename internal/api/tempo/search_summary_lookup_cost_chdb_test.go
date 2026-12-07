@@ -65,8 +65,8 @@ func lookupCostSeed() string {
 	return "INSERT INTO otel_traces VALUES " + strings.Join(rows, ",\n")
 }
 
-// argsClient records every spans-table statement a handler sends, with its
-// arguments.
+// argsClient records every spans-table statement a handler sends that
+// ClickHouse answers, with its arguments.
 type argsClient struct {
 	*chclienttest.Client
 	mu    sync.Mutex
@@ -79,12 +79,13 @@ type lookupCostStatement struct {
 }
 
 func (c *argsClient) Query(ctx context.Context, sql string, args ...any) ([]chclient.Sample, error) {
-	if strings.Contains(sql, "otel_traces") {
+	rows, err := c.Client.Query(ctx, sql, args...)
+	if err == nil && strings.Contains(sql, "otel_traces") {
 		c.mu.Lock()
 		c.stmts = append(c.stmts, lookupCostStatement{sql, args})
 		c.mu.Unlock()
 	}
-	return c.Client.Query(ctx, sql, args...)
+	return rows, err
 }
 
 // TestSearchSummaryLookupCost_ChDB pins what the summary lookup adds to a

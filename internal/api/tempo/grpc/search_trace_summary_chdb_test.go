@@ -177,6 +177,9 @@ func newSummaryServers(t *testing.T) (string, tempopb.StreamingQuerierClient) {
 // trace's full extent (#4315). `{ kind = server }` matches each trace's
 // server spans — the root in most, both parentless spans in two, the
 // non-root linked span in one; `{ kind = client }` never matches a root.
+// The structural relations and `nestedSetParent = -1` read the span-level
+// root the nested-set numbering starts from, which the all-zero parent of
+// trace ...06 also names (#4630): every trace answers each of them.
 func TestSearchSummaryTraceFields_ChDB(t *testing.T) {
 	httpURL, client := newSummaryServers(t)
 	for _, query := range []string{
@@ -184,6 +187,9 @@ func TestSearchSummaryTraceFields_ChDB(t *testing.T) {
 		`{ kind = server } | count() > 0`,
 		`{ kind = server } | by(name)`,
 		`{ kind = client }`,
+		`{ kind = server } >> { }`,
+		`{ kind = server } > { }`,
+		`{ nestedSetParent = -1 }`,
 	} {
 		t.Run(query, func(t *testing.T) {
 			for transport, got := range searchBoth(t, httpURL, client, query) {

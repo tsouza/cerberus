@@ -370,6 +370,9 @@ func TestSearch_GroupsByTraceID(t *testing.T) {
 // spec: rootTraceName is the name of the span at the top of the trace
 // tree.
 //
+// The stub answers the summary lookup with no row, so this pins the
+// summary's own rows' root, which stands when the lookup has none.
+//
 // Pins the bug behind ~4 Tempo compat cases (status_eq_error /
 // set_or_two_kinds / set_and_checkout_and_status_error /
 // descendant_op_payments_to_consumer / direct_parent_op_checkout_to_child)
@@ -578,83 +581,6 @@ func TestSearch_RootSpanResolution_TruncatedTrace(t *testing.T) {
 	}
 }
 
-// TestSearch_RootSpanResolution_StrippedZero pins root classification
-// for the legacy stripped form of an all-zero ParentSpanId: a single
-// `"0"`. The pre-#209 search projection routed ParentSpanId through
-// `replaceRegexpOne(col, '^0+([0-9a-f])', '\\1')` which collapsed
-// `"0000000000000000"` to `"0"`. The shaper still accepts the `"0"`
-// form for back-compat with the historical projection variant.
-// Without it, structural-join queries (`>>`, `<<`, `>`, `<`) would
-// report a child span's name as rootTraceName because the search
-// projection's per-trace root row would be mis-classified.
-//
-// See TestSearch_RootSpanResolution_FullHexZero for the post-#209
-// canonical form (the full 16-char zero hex the OTel-CH exporter
-// writes and the current passthrough projection surfaces verbatim).
-//
-// Pins the failure-mode behind descendant_op_payments_to_consumer /
-// direct_parent_op_checkout_to_child / set_and_checkout_and_status_error
-// / status_eq_error in the Tempo compat report — see PR description.
-func TestSearch_RootSpanResolution_StrippedZero(t *testing.T) {
-	t.Parallel()
-	const traceID = "ffffffffffffffffffffffffffffffff"
-	const rootSpanID = "1"
-	q := &stubQuerier{
-		samples: []chclient.Sample{
-			// Child span — parent points at the root, which after
-			// stripLeadingHexZeros renders as "1".
-			{
-				MetricName: "payments.child.3",
-				Labels: map[string]string{
-					"service.name":            "payments",
-					"__cerberus_traceID":      traceID,
-					"__cerberus_parentSpanID": rootSpanID,
-				},
-				Timestamp: time.Date(2026, 5, 12, 10, 0, 0, 25_000_000, time.UTC),
-				Value:     30_000_000,
-			},
-			// The actual root span — on-disk ParentSpanId is
-			// "0000000000000000", which stripLeadingHexZeros collapses
-			// to "0" (single hex digit, never empty). The shaper must
-			// accept this as a root marker.
-			{
-				MetricName: "GET /api/payments/1",
-				Labels: map[string]string{
-					"service.name":            "payments",
-					"__cerberus_traceID":      traceID,
-					"__cerberus_parentSpanID": "0",
-				},
-				Timestamp: time.Date(2026, 5, 12, 10, 0, 0, 0, time.UTC),
-				Value:     120_000_000,
-			},
-		},
-	}
-	srv := newServer(q, "v1.0.0-test")
-	t.Cleanup(srv.Close)
-
-	resp, err := http.Get(srv.URL + "/api/search?q=%7B%20status%20%3D%20error%20%7D")
-	if err != nil {
-		t.Fatalf("GET: %v", err)
-	}
-	defer resp.Body.Close()
-	var sr tempo.SearchResponse
-	if err := json.NewDecoder(resp.Body).Decode(&sr); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if len(sr.Traces) != 1 {
-		t.Fatalf("expected 1 trace, got %d", len(sr.Traces))
-	}
-	got := sr.Traces[0]
-	if got.RootTraceName != "GET /api/payments/1" {
-		t.Errorf("RootTraceName: got %q, want %q (stripped-zero parent must classify as root)",
-			got.RootTraceName, "GET /api/payments/1")
-	}
-	if got.RootServiceName != "payments" {
-		t.Errorf("RootServiceName: got %q, want %q",
-			got.RootServiceName, "payments")
-	}
-}
-
 // TestSearch_RootSpanResolution_FullHexZero pins root classification
 // for the canonical post-#209 wire shape: the OTel-CH exporter writes
 // an all-zero ParentSpanId as the full 16-char zero hex string
@@ -662,8 +588,10 @@ func TestSearch_RootSpanResolution_StrippedZero(t *testing.T) {
 // column verbatim (no more `replaceRegexpOne`-driven stripping). The
 // shaper must classify a row whose `__cerberus_parentSpanID` slot
 // holds the 16-char zero hex as a root span; without it the same
-// structural-join regressions covered by the stripped-zero sibling
-// test would resurface on traces that include a true OTel root span.
+// structural-join regressions would resurface on traces whose root row a
+// writer stored with the all-zero parent (schema.ParentlessSpanIDs). The
+// stub answers the summary lookup with no row, so this pins the rows' own
+// root, which stands when the lookup has none.
 //
 // Also pins the spec-side invariant: the TraceID emitted on the wire
 // is the canonical 32-char lowercase-hex form (issue #209), NOT the
@@ -745,11 +673,10 @@ func TestSearch_RootSpanResolution_FullHexZero(t *testing.T) {
 // __cerberus_parentSpanID is a non-empty / non-zero hex value pointing
 // at the actual root).
 //
-// The handler must detect the missing-root case, issue a follow-up
-// query against otel_traces filtered to
-// `ParentSpanId IN (”, '0000000000000000') AND TraceId IN (...)`, and
-// patch RootServiceName / RootTraceName on the affected summaries
-// before responding. This test stubs both stages: the first query
+// The handler must issue the summary lookup against otel_traces for the
+// returned traces (`TraceId IN (...)`, the root picked by
+// traceql.RootSpanCond / RootSpanOrder) and set RootServiceName /
+// RootTraceName on the summaries before responding. This test stubs both stages: the first query
 // returns child rows; the second returns the recovered root for one
 // of the two traces and nothing for the other (modelling a true
 // truncation), letting us assert both code paths.

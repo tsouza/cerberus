@@ -324,7 +324,7 @@ func TestLowerNestedSetBinary_FloatLiteralTakesTheGeneralPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lowerNestedSetBinary(nestedSetParent < 0): %v", err)
 	}
-	if cmp, ok := expr.(*chplan.Binary); !ok || !cmp.Left.Equal(&chplan.ColumnRef{Name: s.ParentSpanIDColumn}) {
+	if !expr.Equal(ParentlessCond(s)) {
 		t.Errorf("nestedSetParent < 0 = %#v, want the ParentSpanId rootness test", expr)
 	}
 }

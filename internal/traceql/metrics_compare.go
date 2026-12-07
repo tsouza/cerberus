@@ -155,7 +155,7 @@ func lowerMetricsCompare(prev chplan.Node, mc *traceql.MetricsCompare, s schema.
 
 	// rootName / rootServiceName are trace-level columns in vparquet;
 	// OTel-CH derives them by joining each span's trace to its root span
-	// (empty ParentSpanId). Requires the parent-span-id, trace-id and
+	// (RootSpanCond). Requires the parent-span-id, trace-id and
 	// service-name columns; schemas that blank any of them skip the two
 	// trace-scoped attributes rather than failing the whole query.
 	if s.ParentSpanIDColumn != "" && s.TraceIDColumn != "" && s.SpanNameColumn != "" && s.ServiceNameColumn != "" {
