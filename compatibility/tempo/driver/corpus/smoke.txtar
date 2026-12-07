@@ -40,6 +40,13 @@
 #   * One more trace, orphan/0 (service "orphan"), with no root span: an
 #     entry span (Server, "orphan.entry", 2s) whose parent is never
 #     ingested, and its child ("orphan.child"); no span attributes
+#   * Four more traces, summary/0..3 (service "summary"), each an entry
+#     span (Server, "summary.entry.<i>", 100ms) and a child
+#     ("summary.child.<i>", Client) ending 150ms into the trace:
+#     summary/1 adds a second parentless span ("summary.second-root",
+#     starting 20ms in, pushed after the entry span); summary/2's entry
+#     span links child_of to a span of its own trace; summary/3's entry
+#     span names the all-zero span id as its parent
 #   * Resource attrs: service.name, deployment.env="compat-test",
 #     telemetry.sdk="cerberus-tempo-compat-seeder", trace.fixture="pr3"
 #   * Span attrs (root): http.method=GET, http.target=/api/<svc>/<idx>,
@@ -51,7 +58,7 @@
 #   * Anchor: rolling — recomputed per run as `now() - 5m` (see
 #     driver/seeder.go::currentAnchor). Each trace shifted by (svcIdx*25 +
 #     traceIdx) seconds — the last rooted trace lands ~100s after anchor,
-#     and the rootless trace at 100s.
+#     the rootless trace at 100s, and summary/<i> at 101+i s.
 #
 # Diff strategy reminder (see differ.go top-of-file):
 #   * Trace IDs are the diff key as-is: cerberus emits the real
@@ -2580,3 +2587,88 @@ metrics_range
 60s
 -- expect_status --
 400
+
+# --- Search summary trace-level fields (#4315, #4326) ---
+#
+# A search summary's rootTraceName / rootServiceName name the trace's root
+# span and its durationMs is the whole trace's extent, whichever spans the
+# query matched. The summary/<i> traces (seeder.go::newSummaryTraces) each
+# end 150ms in, past their entry spans' 100ms:
+#   * summary/0 — one root, matched by `kind = server`;
+#   * summary/1 — two parentless spans pushed in start order: the later,
+#     "summary.second-root", is the root on both backends;
+#   * summary/2 — the parentless entry span links child_of to its own
+#     trace, so the trace has no root;
+#   * summary/3 — the entry span names the all-zero parent, which
+#     reference Tempo stores as no parent: it is the root.
+# The differ compares every returned trace's rootTraceName,
+# rootServiceName and durationMs between the backends.
+
+-- name --
+search_summary_root_matched
+-- query --
+{ resource.service.name = "summary" && kind = server }
+-- endpoint --
+search
+-- expected_min_traces --
+4
+-- expected_max_traces --
+4
+
+-- name --
+search_summary_root_matched_count
+-- query --
+{ resource.service.name = "summary" && kind = server } | count() > 0
+-- endpoint --
+search
+-- expected_min_traces --
+4
+-- expected_max_traces --
+4
+
+-- name --
+search_summary_root_matched_by_name
+-- query --
+{ resource.service.name = "summary" && kind = server } | by(name)
+-- endpoint --
+search
+-- expected_min_traces --
+4
+-- expected_max_traces --
+4
+
+-- name --
+search_summary_root_unmatched
+-- query --
+{ resource.service.name = "summary" && kind = client }
+-- endpoint --
+search
+-- expected_min_traces --
+4
+-- expected_max_traces --
+4
+
+-- name --
+search_summary_root_name_intrinsic
+# Only summary/1's root is named "summary.second-root"; its other
+# parentless span is not its root.
+-- query --
+{ rootName = "summary.second-root" }
+-- endpoint --
+search
+-- expected_min_traces --
+1
+-- expected_max_traces --
+1
+
+-- name --
+search_summary_root_service_intrinsic
+# summary/2 has no root, so three of the four summary traces match.
+-- query --
+{ rootServiceName = "summary" }
+-- endpoint --
+search
+-- expected_min_traces --
+3
+-- expected_max_traces --
+3

@@ -2473,15 +2473,24 @@ func isTraceScopedIntrinsic(i traceql.Intrinsic) bool {
 	return ok
 }
 
-// rootParentSpanID is the ParentSpanId value that makes a span the ROOT
-// of its trace, and the ONLY one: reference Tempo's rootness test is
-// `Span.IsRoot()`, which is `len(ParentSpanID) == 0`
-// (tempodb/encoding/vparquet4/schema.go), and the OTel-CH exporter
-// writes exactly that empty string for a parentless span
-// (traceutil.SpanIDToHexOrEmptyString maps an all-zero span id to "").
-// Every other value NAMES a parent span — whether or not a row carrying
-// that SpanId is in the data.
+// rootParentSpanID is the ParentSpanId value the OTel-CH exporter writes
+// for a span without a parent (traceutil.SpanIDToHexOrEmptyString maps an
+// all-zero span id to ""). It is the span-level rootness test of the
+// nested-set intrinsics.
 const rootParentSpanID = ""
+
+// allZeroParentSpanID is the all-zero span id in the hex spelling a writer
+// other than the OTel-CH exporter stores for a span without a parent.
+// Reference Tempo never stores it: its distributor re-marshals every trace
+// through pdata, whose SpanID writes nothing for an all-zero id, so the span
+// reaches its writer with an empty parent.
+const allZeroParentSpanID = "0000000000000000"
+
+// IsRootParentSpanID reports whether a ParentSpanId value names no parent
+// for RootSpanCond: the empty value or the all-zero span id.
+func IsRootParentSpanID(id string) bool {
+	return id == rootParentSpanID || id == allZeroParentSpanID
+}
 
 // childOfRefTypeKey / childOfRefType are the span-link attribute and value
 // that mark a link as the OpenTracing child_of reference.
@@ -2490,12 +2499,10 @@ const (
 	childOfRefType    = "child_of"
 )
 
-// childOfLinkTraceIDParam / childOfLinkAttrsParam name the arrayExists
-// lambda parameters binding one link's trace id and attributes.
-const (
-	childOfLinkTraceIDParam = "lt"
-	childOfLinkAttrsParam   = "la"
-)
+// childOfLinkParam names the arrayExists lambda parameter binding one link:
+// one element of the Links Nested column read whole, a tuple of its
+// sub-fields.
+const childOfLinkParam = "l"
 
 // linksTraceIDSubfield / linksAttributesSubfield are the sub-fields of the
 // OTel-CH Links Nested column the child_of test reads.
@@ -2513,46 +2520,45 @@ const (
 // rootTraceName / rootServiceName (internal/api/tempo's summary lookup).
 // Among a trace's spans that pass it, RootSpanOrder picks the root.
 //
-// A span passes when it has no parent and carries no link to a span of its
-// own trace whose opentracing.ref_type attribute is child_of. A schema with
-// no links column has no such link, and the test is the parent test alone.
-//
-// The parent test is an equality against rootParentSpanID, not a
-// membership that also accepts the all-zero 16-hex-digit spelling.
-// Upstream tests the stored parent's length and nothing else, so a span
-// naming an all-zero parent is an ordinary child whose parent row simply is
-// not in the data: reference leaves such a trace's RootSpanName /
-// RootServiceName empty, and `{ rootName = "…" }` therefore matches nothing
-// in it (issue #1990, confirmed against Tempo's own engine by the TraceQL
-// parity oracle).
+// A span passes when its ParentSpanId names no parent (IsRootParentSpanID:
+// empty, or the all-zero span id, which upstream stores as empty) and it
+// carries no link to a span of its own trace whose opentracing.ref_type
+// attribute is child_of. A schema with no links column has no such link,
+// and the test is the parent test alone.
 func RootSpanCond(s schema.Traces) chplan.Expr {
-	parentless := &chplan.Binary{
-		Op:    chplan.OpEq,
-		Left:  &chplan.ColumnRef{Name: s.ParentSpanIDColumn},
-		Right: &chplan.LitString{V: rootParentSpanID},
+	parentless := &chplan.InList{
+		Left: &chplan.ColumnRef{Name: s.ParentSpanIDColumn},
+		List: []chplan.Expr{&chplan.LitString{V: rootParentSpanID}, &chplan.LitString{V: allZeroParentSpanID}},
 	}
 	if s.LinksColumn == "" {
 		return parentless
 	}
+	// The lambda reads each link whole, by its sub-fields' names, so the
+	// column the predicate reads is the Links carrier itself, as for a
+	// link-scoped attribute (chplan.NestedArrayExists).
+	linkField := func(name string) chplan.Expr {
+		return &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{
+			&chplan.BareIdent{Name: childOfLinkParam}, &chplan.LitString{V: name},
+		}}
+	}
 	childOfLink := &chplan.FuncCall{Fn: chplan.FnArrayExists, Args: []chplan.Expr{
 		&chplan.Lambda{
-			Params: []string{childOfLinkTraceIDParam, childOfLinkAttrsParam},
+			Params: []string{childOfLinkParam},
 			Body: &chplan.Binary{
 				Op: chplan.OpAnd,
 				Left: &chplan.Binary{
 					Op:    chplan.OpEq,
-					Left:  &chplan.BareIdent{Name: childOfLinkTraceIDParam},
+					Left:  linkField(linksTraceIDSubfield),
 					Right: &chplan.ColumnRef{Name: s.TraceIDColumn},
 				},
 				Right: &chplan.Binary{
 					Op:    chplan.OpEq,
-					Left:  &chplan.MapAccess{Map: &chplan.BareIdent{Name: childOfLinkAttrsParam}, Key: &chplan.LitString{V: childOfRefTypeKey}},
+					Left:  &chplan.MapAccess{Map: linkField(linksAttributesSubfield), Key: &chplan.LitString{V: childOfRefTypeKey}},
 					Right: &chplan.LitString{V: childOfRefType},
 				},
 			},
 		},
-		&chplan.ColumnRef{Qualifier: s.LinksColumn, Name: linksTraceIDSubfield},
-		&chplan.ColumnRef{Qualifier: s.LinksColumn, Name: linksAttributesSubfield},
+		&chplan.ColumnRef{Name: s.LinksColumn},
 	}}
 	return &chplan.Binary{
 		Op:    chplan.OpAnd,
@@ -3750,8 +3756,7 @@ func rootnessReduction(op chplan.BinaryOp, lit traceql.Static, s schema.Traces) 
 		return nil, false
 	}
 	parentCol := &chplan.ColumnRef{Name: s.ParentSpanIDColumn}
-	// Rootness is the empty ParentSpanId and nothing else — the parent
-	// test RootSpanCond encodes; see rootParentSpanID.
+	// A span-level root is the empty ParentSpanId; see rootParentSpanID.
 	empty := &chplan.LitString{V: rootParentSpanID}
 	switch {
 	case root && !unnumbered && !rootedNonRoot:

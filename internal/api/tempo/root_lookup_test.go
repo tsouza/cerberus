@@ -18,8 +18,8 @@ import (
 //  1. Group by TraceId and emit argMaxIf(SpanName, (Timestamp, SpanId),
 //     <root test>) AS RootSpanName, so the latest root span wins when a
 //     trace has several.
-//  2. Test rootness as an empty ParentSpanId and no child_of link to the
-//     span's own trace, and filter on the TraceIDs so the scan is bounded.
+//  2. Test rootness as a ParentSpanId naming no parent (empty or all-zero)
+//     and no child_of link to the span's own trace, and filter on the TraceIDs so the scan is bounded.
 //  3. Project the canonical Sample shape (MetricName, Attributes,
 //     TimeUnix, Value) so chclient.Sample decodes the rows positionally
 //     — the resolveTraceRoots caller reads SpanName off MetricName and
@@ -43,7 +43,7 @@ func TestBuildRootLookupPlan_SQLShape(t *testing.T) {
 		t.Errorf("SQL must pick the root by argMaxIf over (Timestamp, SpanId); got %s", sql)
 	}
 	// A span with a child_of link to its own trace is not a root.
-	if !strings.Contains(sql, "not(arrayExists((lt, la) -> ((lt = `TraceId`) AND (la[?] = ?)), `Links`.`TraceId`, `Links`.`Attributes`))") {
+	if !strings.Contains(sql, "not(arrayExists(l -> ((tupleElement(l, ?) = `TraceId`) AND (tupleElement(l, ?)[?] = ?)), `Links`))") {
 		t.Errorf("SQL must exclude spans with a same-trace child_of link; got %s", sql)
 	}
 	// Must alias one aggregate as RootSpanName so the outer Project
@@ -137,20 +137,22 @@ func TestBuildRootLookupPlan_SQLShape(t *testing.T) {
 		}
 	}
 
-	// The parent test is an equality against the empty spelling alone:
-	// a stored all-zero parent names a parent (reference Tempo tests the
-	// parent's length).
-	if !strings.Contains(sql, "(`ParentSpanId` = ?)") {
-		t.Errorf("SQL must test ParentSpanId for equality; got %s", sql)
+	// The parent test accepts the empty and the all-zero spelling: both
+	// name no parent (reference Tempo stores an all-zero parent as empty).
+	if !strings.Contains(sql, "(`ParentSpanId` IN (?, ?))") {
+		t.Errorf("SQL must test ParentSpanId for membership in the parentless spellings; got %s", sql)
 	}
-	var sawEmptyParent bool
+	var sawEmptyParent, sawZeroParent bool
 	for _, a := range args {
 		switch a {
 		case "":
 			sawEmptyParent = true
 		case "0000000000000000":
-			t.Errorf("ParentSpanId test must not accept the all-zero spelling; args %v", args)
+			sawZeroParent = true
 		}
+	}
+	if !sawZeroParent {
+		t.Errorf("expected the all-zero ParentSpanId literal in args; got %v", args)
 	}
 	if !sawEmptyParent {
 		t.Errorf("expected empty-string ParentSpanId literal in args; got %v", args)

@@ -1713,7 +1713,7 @@ func spansetAggregateSampleProjections() []chplan.Projection {
 //     trace-wide span, not the matched row's own Duration.
 //
 // Root-span resolution off the rows (observeRoot):
-//   - Prefer a row whose ParentSpanId is empty; among several, the
+//   - Prefer a row whose ParentSpanId names no parent; among several, the
 //     greatest (start time, span id), the order the summary lookup picks
 //     by (traceql.RootSpanOrder).
 //   - When no row is a root (the query matched only children, the
@@ -1952,16 +1952,17 @@ func spanAttributes(labels map[string]string) []KeyValue {
 }
 
 // observeRoot reads the root-span metadata one row offers. A row whose
-// reserved __cerberus_parentSpanID slot is present and empty is a root
-// span, ParentSpanId's one parentless spelling (traceql.RootSpanCond, whose
-// link test the row cannot apply); among several, the greatest (start time,
-// span id) wins, as in the summary lookup (traceql.RootSpanOrder). Until a root is seen, the earliest row anchors
+// reserved __cerberus_parentSpanID slot is present and names no parent
+// (traceql.IsRootParentSpanID) is a root span — RootSpanCond's parent test;
+// the row carries no links for its link test — and among several, the
+// greatest (start time, span id) wins, as in the summary lookup
+// (traceql.RootSpanOrder). Until a root is seen, the earliest row anchors
 // the trace. A row without the slot (a per-trace aggregate row, a stub
 // querier's) is never a root.
 func (a *summaryAcc) observeRoot(s chclient.Sample, ns int64) {
 	parentID, hasParentSlot := s.Labels[searchKeyParentSpanID]
 	spanID := s.Labels[searchKeySpanID]
-	isRoot := hasParentSlot && parentID == ""
+	isRoot := hasParentSlot && traceql_lower.IsRootParentSpanID(parentID)
 	switch {
 	case isRoot && (!a.hasRoot || ns > a.rootStartNS || (ns == a.rootStartNS && spanID > a.rootSpanID)):
 		a.hasRoot = true

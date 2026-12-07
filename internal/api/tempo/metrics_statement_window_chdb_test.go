@@ -24,7 +24,6 @@ import (
 
 	"github.com/tsouza/cerberus/internal/api/tempo"
 	"github.com/tsouza/cerberus/internal/chclienttest"
-	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // The request window: start 10:01:00, end 10:02:00, step 60s, so the
@@ -148,7 +147,7 @@ func TestMetricsStatementWindow_ChDB(t *testing.T) {
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, tracesDDL)
 	c.Seed(t, statementWindowSeed)
-	s := schema.DefaultOTelTraces()
+	s := linklessTraces()
 	if s.MaxTraceDuration != time.Hour {
 		t.Fatalf("the seed places traces 04 and 05 around a one-hour maximum trace duration, the default is %s", s.MaxTraceDuration)
 	}

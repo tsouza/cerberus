@@ -1,11 +1,13 @@
 # `rootName` is a TRACE-scoped intrinsic: it resolves to the name of the
-# trace's ROOT span, and a span is the root only when its ParentSpanId is
-# EMPTY — upstream's Span.IsRoot() is `len(ParentSpanID) == 0`, and a
-# trace with no such span has an empty RootSpanName that matches nothing.
-# The fixture is built so a lowering that resolved root identity from an
-# arbitrary span (the `any(SpanName)` shape, rather than argMin over the
-# root spans alone) would be caught, and so would one that read
-# a parent naming a row that is not in the data as rootness:
+# trace's ROOT span. A span is the root when its ParentSpanId names no
+# parent — empty, or the all-zero span id, which reference Tempo stores as
+# empty (its distributor re-marshals every span through pdata, which writes
+# nothing for an all-zero id) — and a trace with no such span has an empty
+# RootSpanName that matches nothing. The fixture is built so a lowering that
+# resolved root identity from an arbitrary span (the `any(SpanName)` shape,
+# rather than one picked among the root spans alone) would be caught, and so
+# would one that read a parent naming a row that is not in the data as
+# rootness, or one that read the all-zero parent as a parent:
 #
 #   trace ...0001  root  'GET /api/checkout'  (ParentSpanId = '')     -> MATCHES
 #                  child 'charge'
@@ -13,15 +15,18 @@
 #                  child 'GET /api/checkout'   <- the over-match trap:
 #                        the needle name IS present in this trace, but
 #                        not on its root span.
-#   trace ...0003  span  'GET /api/checkout'  (ParentSpanId = all-zero hex,
-#                        a value NO row in the trace carries)          -> must NOT match
+#   trace ...0003  span  'GET /api/checkout'  (its parent is a span
+#                        NO row in the trace carries)                  -> must NOT match
 #                  child 'charge'              <- the second trap: an absent
 #                        parent row is not rootness. This trace has no root
-#                        at all, so its rootName is '' (issue #1990).
+#                        at all, so its rootName is ''.
+#   trace ...0004  root  'GET /api/checkout'  (ParentSpanId = all-zero)  -> MATCHES
+#                  child 'charge'              <- the third trap: the
+#                        all-zero parent names no parent.
 #
 # A matching trace contributes ALL of its spans (the filter selects
 # traces, and /api/search returns the trace's spans), so the expected
-# row set is trace 1 in full and nothing from traces 2 or 3.
+# row set is traces 1 and 4 in full and nothing from traces 2 or 3.
 -- query.traceql --
 { rootName = "GET /api/checkout" }
 -- seed --
@@ -41,14 +46,16 @@ CREATE TABLE otel_traces (
     ScopeName String DEFAULT '',
     ScopeVersion String DEFAULT '',
     Links Nested(TraceId String, SpanId String, TraceState String, Attributes Map(LowCardinality(String), String))
-) ENGINE = Memory;
+) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, SpanName) VALUES
     ('a0000000000000000000000000000001', '0000000000000001', '',                 toDateTime64('2024-01-01 00:00:00', 9), 'GET /api/checkout'),
     ('a0000000000000000000000000000001', '0000000000000002', '0000000000000001', toDateTime64('2024-01-01 00:00:01', 9), 'charge'),
     ('a0000000000000000000000000000002', '0000000000000010', '',                 toDateTime64('2024-01-01 00:00:00', 9), 'POST /api/orders'),
     ('a0000000000000000000000000000002', '0000000000000011', '0000000000000010', toDateTime64('2024-01-01 00:00:01', 9), 'GET /api/checkout'),
-    ('a0000000000000000000000000000003', '0000000000000020', '0000000000000000', toDateTime64('2024-01-01 00:00:00', 9), 'GET /api/checkout'),
-    ('a0000000000000000000000000000003', '0000000000000021', '0000000000000020', toDateTime64('2024-01-01 00:00:01', 9), 'charge');
+    ('a0000000000000000000000000000003', '0000000000000020', '00000000000000ff', toDateTime64('2024-01-01 00:00:00', 9), 'GET /api/checkout'),
+    ('a0000000000000000000000000000003', '0000000000000021', '0000000000000020', toDateTime64('2024-01-01 00:00:01', 9), 'charge'),
+    ('a0000000000000000000000000000004', '0000000000000030', '0000000000000000', toDateTime64('2024-01-01 00:00:00', 9), 'GET /api/checkout'),
+    ('a0000000000000000000000000000004', '0000000000000031', '0000000000000030', toDateTime64('2024-01-01 00:00:01', 9), 'charge');
 -- expected_rows --
 [
   ["GET /api/checkout", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "2024-01-01T00:00:00Z", 0],

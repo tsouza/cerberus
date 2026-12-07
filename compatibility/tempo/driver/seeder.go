@@ -282,14 +282,15 @@ func runSeed(args []string) error {
 // produces the same byte content, so reseeding gives both backends a
 // stable diff base.
 func buildFixture(start time.Time) []*fixtureTrace {
-	out := make([]*fixtureTrace, 0, len(services)*traceCount+1)
+	out := make([]*fixtureTrace, 0, len(services)*traceCount+1+summaryTraceCount)
 	for si, svc := range services {
 		for i := range traceCount {
 			t := newTrace(start, svc, si, i)
 			out = append(out, t)
 		}
 	}
-	return append(out, newRootlessTrace(start))
+	out = append(out, newRootlessTrace(start))
+	return append(out, newSummaryTraces(start)...)
 }
 
 // rootlessService is the service of the fixture's one trace without a root
@@ -351,6 +352,99 @@ func newRootlessTrace(start time.Time) *fixtureTrace {
 			},
 		},
 	}
+}
+
+// summaryService is the service of the fixture's traces that pin a search
+// summary's trace-level fields: rootTraceName, rootServiceName and
+// durationMs. Their trace IDs derive from (summaryService, i) for i in
+// [0, summaryTraceCount), so the corpus can address one as
+// `-- traceid_template -- summary/<i>`.
+const summaryService = "summary"
+
+// The summary traces, by index: each starts one second after the one before
+// it, the first one second after the rootless trace.
+const (
+	// summaryExtentTrace has a root span whose child ends after it, so
+	// the trace's extent outlasts the root (#4315).
+	summaryExtentTrace = iota
+	// summarySeveralRootsTrace has two spans without a parent, pushed in
+	// start order: reference Tempo names the later one the root (#4326).
+	summarySeveralRootsTrace
+	// summaryChildOfTrace's one span without a parent links child_of to a
+	// span of its own trace, so the trace has no root (#4326).
+	summaryChildOfTrace
+	// summaryZeroParentTrace's entry span names the all-zero span id as
+	// its parent, which reference Tempo stores as no parent, so the span
+	// is the root (#4326).
+	summaryZeroParentTrace
+	summaryTraceCount
+)
+
+// summaryRootSpan is the duration of each summary trace's entry spans, and
+// summaryChildEnd how far into the trace its child ends: past the entry
+// spans' end, so the trace's extent is the child's end.
+const (
+	summaryRootSpan = 100 * time.Millisecond
+	summaryChildEnd = 150 * time.Millisecond
+	// summaryChildStart is the child's offset into the trace, and
+	// summarySecondRoot the second parentless span's.
+	summaryChildStart = 10 * time.Millisecond
+	summarySecondRoot = 20 * time.Millisecond
+)
+
+// summaryLinkedSpan is the span index the child_of link names: a span
+// the trace never carries, as an OpenTracing bridge's reference to a
+// parent another process reports.
+const summaryLinkedSpan = 98
+
+// childOfRefType is the link attribute an OpenTracing bridge writes for a
+// child_of reference.
+var childOfRefType = map[string]string{"opentracing.ref_type": "child_of"}
+
+// newSummaryTraces builds the summary traces (summaryExtentTrace and the
+// rest). Each has an entry span and a child of it that ends
+// summaryChildEnd into the trace.
+func newSummaryTraces(start time.Time) []*fixtureTrace {
+	out := make([]*fixtureTrace, 0, summaryTraceCount)
+	zeroParent := [8]byte{}
+	for i := range summaryTraceCount {
+		traceID := deriveTraceID(summaryService, i)
+		entryID := deriveSpanID(summaryService, i, 1)
+		childID := deriveSpanID(summaryService, i, 2)
+		ts := start.Add(time.Duration(len(services)*traceCount+1+i) * time.Second)
+		span := func(id [8]byte, parent []byte, name string, kind otlptrace.Span_SpanKind, from, to time.Duration) *otlptrace.Span {
+			return &otlptrace.Span{
+				TraceId:           traceID[:],
+				SpanId:            id[:],
+				ParentSpanId:      parent,
+				Name:              name,
+				Kind:              kind,
+				StartTimeUnixNano: uint64(ts.Add(from).UnixNano()), //nolint:gosec // seeder-controlled 2026 ns, fits int64
+				EndTimeUnixNano:   uint64(ts.Add(to).UnixNano()),   //nolint:gosec // seeder-controlled 2026 ns, fits int64
+				Status:            &otlptrace.Status{Code: otlptrace.Status_STATUS_CODE_OK},
+			}
+		}
+		entry := span(entryID, nil, fmt.Sprintf("summary.entry.%d", i), otlptrace.Span_SPAN_KIND_SERVER, 0, summaryRootSpan)
+		child := span(childID, entryID[:], fmt.Sprintf("summary.child.%d", i), otlptrace.Span_SPAN_KIND_CLIENT, summaryChildStart, summaryChildEnd)
+		spans := []*otlptrace.Span{entry}
+		switch i {
+		case summarySeveralRootsTrace:
+			secondID := deriveSpanID(summaryService, i, 3)
+			spans = append(spans, span(secondID, nil, "summary.second-root", otlptrace.Span_SPAN_KIND_SERVER, summarySecondRoot, summaryRootSpan))
+		case summaryChildOfTrace:
+			linked := deriveSpanID(summaryService, i, summaryLinkedSpan)
+			entry.Links = []*otlptrace.Span_Link{{TraceId: traceID[:], SpanId: linked[:], Attributes: keyValues(childOfRefType)}}
+		case summaryZeroParentTrace:
+			entry.ParentSpanId = zeroParent[:]
+		}
+		out = append(out, &fixtureTrace{
+			service:  summaryService,
+			resAttrs: fixtureResourceAttrs(summaryService),
+			traceID:  traceID,
+			spans:    append(spans, child),
+		})
+	}
+	return out
 }
 
 // newTrace builds one trace's spans: a root + 2..4 children. Counts
@@ -579,7 +673,8 @@ func insertCHTraces(ctx context.Context, conn driver.Conn, traces []*fixtureTrac
         SpanName, SpanKind, ServiceName,
         ScopeName, ScopeVersion,
         ResourceAttributes, SpanAttributes,
-        Duration, StatusCode, StatusMessage
+        Duration, StatusCode, StatusMessage,
+        Links.TraceId, Links.SpanId, Links.TraceState, Links.Attributes
     )`)
 	if err != nil {
 		return fmt.Errorf("prepare batch: %w", err)
@@ -592,6 +687,18 @@ func insertCHTraces(ctx context.Context, conn driver.Conn, traces []*fixtureTrac
 			// non-negative difference of two such values.
 			ts := time.Unix(0, int64(s.StartTimeUnixNano))               //nolint:gosec // seeder-controlled 2026 ns, fits int64
 			dur := int64(s.EndTimeUnixNano) - int64(s.StartTimeUnixNano) //nolint:gosec // seeder-controlled 2026 ns, fits int64
+			// The Links Nested column's parallel arrays, as the OTel-CH
+			// exporter writes them.
+			linkTraceIDs := make([]string, len(s.Links))
+			linkSpanIDs := make([]string, len(s.Links))
+			linkStates := make([]string, len(s.Links))
+			linkAttrs := make([]map[string]string, len(s.Links))
+			for i, l := range s.Links {
+				linkTraceIDs[i] = hex.EncodeToString(l.TraceId)
+				linkSpanIDs[i] = hex.EncodeToString(l.SpanId)
+				linkStates[i] = l.TraceState
+				linkAttrs[i] = keyValuesToMap(l.Attributes)
+			}
 			if err := batch.Append(
 				ts,
 				hex.EncodeToString(s.TraceId),
@@ -614,6 +721,7 @@ func insertCHTraces(ctx context.Context, conn driver.Conn, traces []*fixtureTrac
 				uint64(dur), //nolint:gosec // dur is positive (end > start)
 				statusCodeCH(s.Status),
 				statusMessage(s.Status),
+				linkTraceIDs, linkSpanIDs, linkStates, linkAttrs,
 			); err != nil {
 				return fmt.Errorf("append span %s: %w", s.Name, err)
 			}

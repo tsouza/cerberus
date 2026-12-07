@@ -7,7 +7,7 @@
 #
 #   trace ...0001  root  'GET /api/checkout'                      -> must NOT match
 #   trace ...0002  root  'POST /api/orders'                       -> must NOT match
-#   trace ...0003  no root (ParentSpanId = all-zero hex)          -> MATCHES
+#   trace ...0003  no root (its parent is a span no row carries)  -> MATCHES
 -- query.traceql --
 { rootName = "" }
 -- seed --
@@ -27,13 +27,13 @@ CREATE TABLE otel_traces (
     ScopeName String DEFAULT '',
     ScopeVersion String DEFAULT '',
     Links Nested(TraceId String, SpanId String, TraceState String, Attributes Map(LowCardinality(String), String))
-) ENGINE = Memory;
+) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, SpanName) VALUES
     ('a0000000000000000000000000000001', '0000000000000001', '',                 toDateTime64('2024-01-01 00:00:00', 9), 'GET /api/checkout'),
     ('a0000000000000000000000000000001', '0000000000000002', '0000000000000001', toDateTime64('2024-01-01 00:00:01', 9), 'charge'),
     ('a0000000000000000000000000000002', '0000000000000010', '',                 toDateTime64('2024-01-01 00:00:00', 9), 'POST /api/orders'),
     ('a0000000000000000000000000000002', '0000000000000011', '0000000000000010', toDateTime64('2024-01-01 00:00:01', 9), 'GET /api/checkout'),
-    ('a0000000000000000000000000000003', '0000000000000020', '0000000000000000', toDateTime64('2024-01-01 00:00:00', 9), 'GET /api/checkout'),
+    ('a0000000000000000000000000000003', '0000000000000020', '00000000000000ff', toDateTime64('2024-01-01 00:00:00', 9), 'GET /api/checkout'),
     ('a0000000000000000000000000000003', '0000000000000021', '0000000000000020', toDateTime64('2024-01-01 00:00:01', 9), 'charge');
 -- expected_rows --
 [
