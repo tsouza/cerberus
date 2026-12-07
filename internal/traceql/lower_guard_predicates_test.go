@@ -14,7 +14,7 @@ import (
 // differs from it in exactly the part the guard tests, which it rejects.
 
 // orFilterPipeline parses q and returns its pipeline with the first spanset
-// filter in the pointer form withoutFetchlessOrOperands reads.
+// filter in its pointer form.
 func orFilterPipeline(t *testing.T, q string) tempoql.Pipeline {
 	t.Helper()
 	p := mustParseTraceQL(t, q).Pipeline
@@ -32,95 +32,6 @@ func orFilterPipeline(t *testing.T, q string) tempoql.Pipeline {
 func filterExpression(t *testing.T, q string) tempoql.FieldExpression {
 	t.Helper()
 	return orFilterPipeline(t, q).Elements[0].(*tempoql.SpansetFilter).Expression
-}
-
-// droppedFetchlessOperand reports whether withoutFetchlessOrOperands
-// rewrote p's first filter, dropping the OR operand that fetches nothing.
-func droppedFetchlessOperand(p tempoql.Pipeline) bool {
-	before := p.Elements[0].(*tempoql.SpansetFilter).Expression
-	after := withoutFetchlessOrOperands(p).Elements[0].(*tempoql.SpansetFilter).Expression
-	return after != before
-}
-
-// TestWithoutFetchlessOrOperands_PointerScalarFilterStage pins the
-// `*ScalarFilter` arm of stagesAddNoFetchCondition. A scalar filter adds
-// no fetch condition only when neither side does: `avg(duration) > 1`
-// fetches every span carrying a duration through its left side, so the
-// OR keeps its static operand, while `count() > 1` adds nothing and the
-// static is dropped.
-func TestWithoutFetchlessOrOperands_PointerScalarFilterStage(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		query   string
-		dropped bool
-	}{
-		{`{ span.a = "x" || true } | count() > 1`, true},
-		{`{ span.a = "x" || true } | avg(duration) > 1`, false},
-	} {
-		p := orFilterPipeline(t, tc.query)
-		sf, ok := p.Elements[1].(tempoql.ScalarFilter)
-		if !ok {
-			t.Fatalf("Parse(%q).Pipeline[1] = %T, want ScalarFilter", tc.query, p.Elements[1])
-		}
-		p.Elements[1] = &sf
-		if got := droppedFetchlessOperand(p); got != tc.dropped {
-			t.Errorf("%s with a *ScalarFilter stage: dropped the static operand = %v, want %v", tc.query, got, tc.dropped)
-		}
-	}
-}
-
-// TestScalarAddsNoFetchCondition_PointerAggregate pins the `*Aggregate` arm
-// of scalarAddsNoFetchCondition: an aggregate over no field (count())
-// adds no fetch condition, an aggregate over a field does.
-func TestScalarAddsNoFetchCondition_PointerAggregate(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		query string
-		none  bool
-	}{
-		{`{ } | count() > 1`, true},
-		{`{ } | avg(duration) > 1`, false},
-	} {
-		sf, ok := mustParseTraceQL(t, tc.query).Pipeline.Elements[1].(tempoql.ScalarFilter)
-		if !ok {
-			t.Fatalf("Parse(%q).Pipeline[1] is not a ScalarFilter", tc.query)
-		}
-		agg, ok := sf.LHS.(tempoql.Aggregate)
-		if !ok {
-			t.Fatalf("Parse(%q) scalar filter LHS = %T, want Aggregate", tc.query, sf.LHS)
-		}
-		if got := scalarAddsNoFetchCondition(&agg); got != tc.none {
-			t.Errorf("scalarAddsNoFetchCondition(&%s) = %v, want %v", agg.String(), got, tc.none)
-		}
-	}
-}
-
-// TestWithoutFetchlessOrOperands_ExistenceOperands pins singleFetchCondition's
-// unary arm. `= nil` and `!= nil` on a span-filtered attribute are one
-// fetch condition each, so the OR drops its static operand. An existence
-// test on an attribute the fetch layer does not filter per span (an event
-// attribute) is not, and neither is a unary operator other than the two
-// existence tests: the OR is left whole.
-func TestWithoutFetchlessOrOperands_ExistenceOperands(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		query   string
-		dropped bool
-	}{
-		{`{ span.a != nil || true }`, true},
-		{`{ span.a = nil || true }`, true},
-		{`{ resource.a = nil || true }`, true},
-		{`{ event.a != nil || true }`, false},
-		{`{ event.a = nil || true }`, false},
-	} {
-		if got := droppedFetchlessOperand(orFilterPipeline(t, tc.query)); got != tc.dropped {
-			t.Errorf("%s: dropped the static operand = %v, want %v", tc.query, got, tc.dropped)
-		}
-	}
-	notAttr := tempoql.UnaryOperation{Op: tempoql.OpNot, Expression: tempoql.NewScopedAttribute(tempoql.AttributeScopeSpan, false, "a")}
-	if singleFetchCondition(notAttr) {
-		t.Errorf("singleFetchCondition(!span.a) = true, want false: only = nil and != nil are one fetch condition")
-	}
 }
 
 // TestAsUnaryNot_OnlyTheNotOperator pins asUnaryNot to the `!` operator:

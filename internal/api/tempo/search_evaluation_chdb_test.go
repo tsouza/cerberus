@@ -92,8 +92,11 @@ func TestSearchFieldExpressionEvaluation_ChDB(t *testing.T) {
 		{"4575", `{ .flag }`, "e01: [] 001"},
 		{"4575", `{ span.flag && span.num > 1 }`, "e01: [] 001"},
 		// An absent or non-boolean operand makes `||` false: `002` is named
-		// "b" but carries no flag.
-		{"4575", `{ span.flag || name = "b" }`, "e01: [] 001"},
+		// "b" but carries no flag. A scoped attribute on the left of `||`
+		// leaves the fetch request's AllConditions set, so the fetch layer
+		// returns only spans that carry span.flag and are named "b", and no
+		// span does. An unscoped one clears it, so `001` is fetched and kept.
+		{"4575", `{ span.flag || name = "b" }`, ""},
 		{"4575", `{ .flag || name = "b" }`, "e01: [] 001"},
 		{
 			"4575", `{ } | by(span.flag && span.num > 1) | select(name)`,

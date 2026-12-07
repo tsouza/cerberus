@@ -477,7 +477,7 @@ func returnedWhen(a spanAttribute, value chplan.Expr, carried schema.Traces) (ch
 		case traceql.OpNotExists:
 			// Satisfied only by a span without the field, which has no value.
 		default:
-			cmp, err := lowerBooleanFieldExpr(&traceql.BinaryOperation{Op: c.Op, LHS: c.Attribute, RHS: c.Operand}, carried, notContextTop)
+			cmp, err := lowerBooleanFieldExpr(&traceql.BinaryOperation{Op: c.Op, LHS: c.Attribute, RHS: c.Operand}, carried, false)
 			if err != nil {
 				return nil, err
 			}

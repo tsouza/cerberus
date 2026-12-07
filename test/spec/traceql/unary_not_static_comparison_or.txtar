@@ -52,6 +52,6 @@ use_query_condition_cache=1
 SELECT `TraceId`, `SpanId`, `Timestamp`, if((`SpanKind` = ?), ifNull(concat(?, toString(lower(`SpanKind`))), ?), ?) AS `__cerberus_attr:0:e:kind` FROM (SELECT * FROM `otel_traces` WHERE (`SpanKind` = ?))
 -- parity_exempt --
 reason: reference-fetch-layer
-detail: `{ kind = server || !("a" = "b") }` has a span-free operand of the filter's top-level OR, which reference /api/search folds to a Static that fetches no span; internal/traceql/lower.go's lowerTopLevelOr drops it
+detail: `{ kind = server || !("a" = "b") }` has a span-free operand of the filter's top-level OR, which reference /api/search folds to a Static that fetches no span; internal/traceql/fetch_layer.go evaluates the filter over the spans the other operand fetches
 -- sql_optimized --
 SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`SpanKind` = ?), ifNull(concat(?, toString(lower(`SpanKind`))), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanKind`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`SpanKind` = ?))

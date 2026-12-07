@@ -115,10 +115,14 @@ func TestLower_RootIdiomLiteralVariants(t *testing.T) {
 		// actual annotation rather than a ParentSpanId rootness shortcut.
 		{`{ nestedSetParent = 0 }`, `(__cerberus_ns_parent = 0)`},
 		{`{ nestedSetParent != 0 }`, `(__cerberus_ns_parent != 0)`},
-		// Literal-on-the-left spelling flips the comparison.
-		{`{ 0 > nestedSetParent }`, `(ParentSpanId = "")`},
+		// Literal-on-the-left spelling flips the comparison. Reference
+		// Tempo's fetch layer reads it with the operator as written
+		// (withFetchedSpans): `0 > nestedSetParent` fetches the spans with
+		// `nestedSetParent > 0`, none of them a root, and `-1 <
+		// nestedSetParent` fetches those below -1, which no span is.
+		{`{ 0 > nestedSetParent }`, `((__cerberus_ns_parent > 0) AND (ParentSpanId = ""))`},
 		{`{ -1 >= nestedSetParent }`, `(ParentSpanId = "")`},
-		{`{ -1 < nestedSetParent }`, `(ParentSpanId != "")`},
+		{`{ -1 < nestedSetParent }`, `false`},
 		// A leading unary minus on the nested-set attribute itself
 		// (rejection-parity's wrong_rejection on `{ -nestedSetParent = 2 }`
 		// — reference Tempo accepts it, cerberus 422'd because the fast

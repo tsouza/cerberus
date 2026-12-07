@@ -21,7 +21,7 @@ INSERT INTO otel_traces (SpanId, SpanKind, TraceId) VALUES
 ]
 -- parity_exempt --
 reason: reference-fetch-layer
-detail: `{ kind = server || true }` has a span-free operand of the filter's top-level OR, which reference /api/search fetches no span for; internal/traceql/lower.go's lowerTopLevelOr drops it
+detail: `{ kind = server || true }` has a span-free operand of the filter's top-level OR, which reference /api/search fetches no span for; internal/traceql/fetch_layer.go evaluates the filter over the spans the other operand fetches
 -- args --
 [0] string = "Server"
 [1] string = "="

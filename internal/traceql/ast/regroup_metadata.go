@@ -112,6 +112,19 @@ func (r *RootExpr) FetchConditions() []FetchCondition {
 	return append(slices.Clip(c.conds), c.secondPass...)
 }
 
+// FetchRequest returns the first pass of reference Tempo's fetch request for
+// r's spanset pipeline: its conditions, in the order extractConditions
+// appends them, and its AllConditions flag. A metrics pipeline adds second-
+// pass conditions only, so it changes neither.
+func (r *RootExpr) FetchRequest() (conds []FetchCondition, all bool) {
+	if r == nil {
+		return nil, true
+	}
+	c := fetchConditions{all: true}
+	c.pipeline(r.Pipeline)
+	return c.conds, c.all
+}
+
 // fetchConditions accumulates the first-pass conditions (conds), the
 // second-pass ones (secondPass) and the AllConditions flag the way Tempo's
 // FetchSpansRequest does.
@@ -169,7 +182,7 @@ func (c *fetchConditions) readsUnfiltered(a Attribute) bool {
 
 func (c *fetchConditions) element(elem any) {
 	if expr, ok := spansetFilterExpression(elem); ok {
-		c.field(expr)
+		c.filter(expr)
 		return
 	}
 	switch e := elem.(type) {
@@ -177,6 +190,11 @@ func (c *fetchConditions) element(elem any) {
 		c.field(e.Expression)
 		c.all = false
 	case SpansetOperation:
+		// SpansetOperation.extractConditions: a structural operator reads
+		// its relation's nested-set intrinsic with no predicate.
+		if in, ok := structuralIntrinsic(e.Op); ok {
+			c.add(NewIntrinsic(in), OpNone, Static{})
+		}
 		c.element(e.LHS)
 		c.element(e.RHS)
 		c.all = false
@@ -195,6 +213,84 @@ func (c *fetchConditions) element(elem any) {
 		c.pipeline(e)
 	}
 	// CoalesceOperation reads nothing.
+}
+
+// filter mirrors SpansetFilter.extractConditions: the expression's
+// conditions, then, for a filter the parser folds to a Static true, a
+// span-start-time read with no predicate that matches every span, unless an
+// intrinsic is already read with none.
+func (c *fetchConditions) filter(expr FieldExpression) {
+	c.field(expr)
+	if ReferencesSpan(expr) {
+		return
+	}
+	if v, known := staticBool(expr); known && !v {
+		return
+	}
+	for _, fc := range c.conds {
+		if fc.Attribute.Intrinsic != IntrinsicNone && fc.Op == OpNone {
+			return
+		}
+	}
+	c.add(NewIntrinsic(IntrinsicSpanStartTime), OpNone, Static{})
+}
+
+// structuralIntrinsic is the nested-set intrinsic a structural spanset
+// operator's fetch condition reads, by relation; the spanset `&&` and `||`
+// read none.
+func structuralIntrinsic(op Operator) (Intrinsic, bool) {
+	switch op {
+	case OpSpansetDescendant, OpSpansetAncestor, OpSpansetNotDescendant, OpSpansetNotAncestor,
+		OpSpansetUnionDescendant, OpSpansetUnionAncestor:
+		return IntrinsicStructuralDescendant, true
+	case OpSpansetChild, OpSpansetParent, OpSpansetNotChild, OpSpansetNotParent,
+		OpSpansetUnionChild, OpSpansetUnionParent:
+		return IntrinsicStructuralChild, true
+	case OpSpansetSibling, OpSpansetNotSibling, OpSpansetUnionSibling:
+		return IntrinsicStructuralSibling, true
+	}
+	return IntrinsicNone, false
+}
+
+// staticBool is the boolean a span-free expression evaluates to, which the
+// reference parser folds it to: a boolean literal, a negation, a logical AND
+// or OR, or an equality between literals. known is false for any other
+// shape.
+func staticBool(e FieldExpression) (v, known bool) {
+	switch x := e.(type) {
+	case Static:
+		return x.Bool()
+	case UnaryOperation:
+		if x.Op != OpNot {
+			return false, false
+		}
+		v, known = staticBool(x.Expression)
+		return !v, known
+	case *BinaryOperation:
+		if x == nil {
+			return false, false
+		}
+		switch x.Op {
+		case OpAnd, OpOr:
+			l, lk := staticBool(x.LHS)
+			r, rk := staticBool(x.RHS)
+			if !lk || !rk {
+				return false, false
+			}
+			if x.Op == OpAnd {
+				return l && r, true
+			}
+			return l || r, true
+		case OpEqual, OpNotEqual:
+			l, lok := x.LHS.(Static)
+			r, rok := x.RHS.(Static)
+			if !lok || !rok {
+				return false, false
+			}
+			return l.Equals(&r) == (x.Op == OpEqual), true
+		}
+	}
+	return false, false
 }
 
 func (c *fetchConditions) scalar(se ScalarExpression) {
@@ -231,34 +327,55 @@ func (c *fetchConditions) field(fe FieldExpression) {
 // comparison builds no predicate (literalCondition); any other attribute
 // operand is read with no predicate. A literal on the left is kept as the
 // operand of the operator unchanged, as Tempo keeps it.
+//
+// The reference parser folds a span-free operand to a Static, so one here
+// takes the Static arms (attributeVsStatic).
 func (c *fetchConditions) binary(o *BinaryOperation) {
-	switch l := o.LHS.(type) {
-	case Attribute:
-		switch r := o.RHS.(type) {
-		case Static:
-			op, operand := literalCondition(o.Op, r)
-			c.add(l, op, operand)
-		case Attribute:
-			c.add(l, OpNone, Static{})
-			c.add(r, OpNone, Static{})
-		default:
-			c.add(l, OpNone, Static{})
-			c.field(o.RHS)
-		}
-	case Static:
-		switch r := o.RHS.(type) {
-		case Static:
-		case Attribute:
-			op, operand := literalCondition(o.Op, l)
-			c.add(r, op, operand)
-		default:
-			c.field(o.RHS)
-		}
+	lhsStatic, rhsStatic := !ReferencesSpan(o.LHS), !ReferencesSpan(o.RHS)
+	switch {
+	case isAttribute(o.LHS) && rhsStatic:
+		c.attributeVsStatic(o.LHS.(Attribute), o.Op, o.RHS)
+	case isAttribute(o.LHS) && isAttribute(o.RHS):
+		c.add(o.LHS.(Attribute), OpNone, Static{})
+		c.add(o.RHS.(Attribute), OpNone, Static{})
+	case isAttribute(o.LHS):
+		c.add(o.LHS.(Attribute), OpNone, Static{})
+		c.field(o.RHS)
+	case lhsStatic && rhsStatic:
+	case lhsStatic && isAttribute(o.RHS):
+		c.attributeVsStatic(o.RHS.(Attribute), o.Op, o.LHS)
+	case lhsStatic:
+		c.field(o.RHS)
 	default:
 		c.field(o.LHS)
 		c.field(o.RHS)
 		c.all = c.all && o.Op != OpOr
 	}
+}
+
+func isAttribute(e FieldExpression) bool {
+	_, ok := e.(Attribute)
+	return ok
+}
+
+// attributeVsStatic adds the condition a comparison between a and the
+// span-free operand hands the fetch layer, with the operator as written: the
+// literal the parser folds the operand to (a literal itself, or the boolean
+// staticBool reads) under literalCondition. An operand of any other shape
+// folds to a value this walk does not compute, so a is read with no
+// predicate: a superset of the spans the folded condition selects.
+func (c *fetchConditions) attributeVsStatic(a Attribute, op Operator, operand FieldExpression) {
+	lit, ok := operand.(Static)
+	if !ok {
+		v, known := staticBool(operand)
+		if !known {
+			c.add(a, OpNone, Static{})
+			return
+		}
+		lit = NewStaticBool(v)
+	}
+	op, lit = literalCondition(op, lit)
+	c.add(a, op, lit)
 }
 
 // literalCondition is the operator and operand an attribute-vs-literal

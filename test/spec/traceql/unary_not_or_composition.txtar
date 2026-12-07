@@ -29,7 +29,7 @@ Project [TraceId, SpanId, Timestamp, FnIf(((SpanKind = "Server") OR (SpanKind = 
 SELECT `TraceId`, `SpanId`, `Timestamp`, if(((`SpanKind` = ?) OR (`SpanKind` = ?)), ifNull(concat(?, toString(lower(`SpanKind`))), ?), ?) AS `__cerberus_attr:0:e:kind` FROM (SELECT * FROM `otel_traces` WHERE (`SpanKind` = ?))
 -- parity_exempt --
 reason: reference-fetch-layer
-detail: `{ !(kind = server) || kind = client }` has a NOT operand of a logical OR, which reference /api/search silently drops in its fetch layer and internal/traceql/lower.go's lowerUnaryNot reproduces (#1712)
+detail: `{ !(kind = server) || kind = client }` has a NOT operand of a logical OR, whose operand's condition reference /api/search fetches un-negated, so the NOT rejects every fetched server span; internal/traceql/fetch_layer.go reproduces it (#1712)
 -- args_optimized --
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
