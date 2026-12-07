@@ -154,3 +154,179 @@ func TestSearchEventLinkFields_ChDB(t *testing.T) {
 		})
 	}
 }
+
+// crossKeySeed holds the spans of eventLinkSeed with span.peer=ChildA on
+// the Client `…002`, and a second trace whose Internal `…004` has no span
+// attributes and one exception event without attributes. The gRPC Search
+// test seeds the same spans.
+const crossKeySeed = `INSERT INTO otel_traces (Timestamp, TraceId, SpanId, ParentSpanId, SpanName, SpanKind, ServiceName, ResourceAttributes, SpanAttributes, Duration, StatusCode, StatusMessage, ScopeName, ScopeVersion,
+    ` + "`Events.Timestamp`, `Events.Name`, `Events.Attributes`, `Links.TraceId`, `Links.SpanId`, `Links.TraceState`, `Links.Attributes`" + `) VALUES
+    (toDateTime64('2026-05-13 12:00:00.000000001', 9), 'c0000000000000000000000000000001', '3000000000000001', '', 'root', 'Server', 'gateway', map('service.name', 'gateway'), map('rpc.method', 'Root'), 3000, 'Unset', '', '', '',
+        [toDateTime64('2026-05-13 12:00:00.000000101', 9), toDateTime64('2026-05-13 12:00:00.000000201', 9), toDateTime64('2026-05-13 12:00:00.000000301', 9)], ['exception', 'log', 'exception'],
+        [map('exception.type', 'IOError', 'exception.message', 'm1'), map('level', 'info'), map('exception.type', 'TimeoutError', 'exception.message', 'IOError')],
+        ['0b000000000000000000000000000001'], ['0000000000000a01'], [''], [map('relation', 'follows')]),
+    (toDateTime64('2026-05-13 12:00:00.000000002', 9), 'c0000000000000000000000000000001', '3000000000000002', '3000000000000001', 'child-a', 'Client', 'gateway', map('service.name', 'gateway'), map('rpc.method', 'ChildA', 'peer', 'ChildA'), 1000, 'Unset', '', '', '',
+        [toDateTime64('2026-05-13 12:00:00.000000102', 9), toDateTime64('2026-05-13 12:00:00.000000202', 9)], ['exception', 'retry'],
+        [map('exception.type', 'IOError'), map()],
+        ['a1000000000000000000000000000001', 'a2000000000000000000000000000002'], ['00000000000000b1', '00000000000000b2'], ['', ''], [map('relation', 'parent'), map('relation', 'follows', 'peer', 'x')]),
+    (toDateTime64('2026-05-13 12:00:00.000000003', 9), 'c0000000000000000000000000000001', '3000000000000003', '3000000000000001', 'child-b', 'Client', 'gateway', map('service.name', 'gateway'), map('rpc.method', 'ChildB'), 1000, 'Unset', '', '', '',
+        [], [], [], [], [], [], []),
+    (toDateTime64('2026-05-13 12:00:00.000000004', 9), 'c0000000000000000000000000000002', '3000000000000004', '', 'lonely', 'Internal', 'gateway', map('service.name', 'gateway'), map(), 1000, 'Unset', '', '', '',
+        [toDateTime64('2026-05-13 12:00:00.000000104', 9)], ['exception'], [map()], [], [], [], []);`
+
+// dedicatedColumnSeed is one trace whose spans carry attributes vParquet4
+// keeps in dedicated columns (resource service.name and cluster, span
+// http.method and http.url) beside attributes it pools: the Server
+// `…005` (resource cluster=c1, region=eu, tier=gold; span http.method=GET,
+// region=GET, env=eu), the Client `…006` (resource zone=eu; span
+// http.url=/a, env=prod) and the Client `…007` (no resource attribute but
+// service.name; span http.method=POST only). The gRPC Search test seeds the
+// same spans.
+const dedicatedColumnSeed = `INSERT INTO otel_traces (Timestamp, TraceId, SpanId, ParentSpanId, SpanName, SpanKind, ServiceName, ResourceAttributes, SpanAttributes, Duration, StatusCode, StatusMessage, ScopeName, ScopeVersion,
+    ` + "`Events.Timestamp`, `Events.Name`, `Events.Attributes`, `Links.TraceId`, `Links.SpanId`, `Links.TraceState`, `Links.Attributes`" + `) VALUES
+    (toDateTime64('2026-05-13 12:00:00.000000015', 9), 'c0000000000000000000000000000003', '3000000000000005', '', 'res-root', 'Server', 'svc3', map('service.name', 'svc3', 'cluster', 'c1', 'region', 'eu', 'tier', 'gold'), map('http.method', 'GET', 'region', 'GET', 'env', 'eu'), 2000, 'Unset', '', '', '', [], [], [], [], [], [], []),
+    (toDateTime64('2026-05-13 12:00:00.000000016', 9), 'c0000000000000000000000000000003', '3000000000000006', '3000000000000005', 'res-child', 'Client', 'svc3', map('service.name', 'svc3', 'zone', 'eu'), map('http.url', '/a', 'env', 'prod'), 500, 'Unset', '', '', '', [], [], [], [], [], [], []),
+    (toDateTime64('2026-05-13 12:00:00.000000017', 9), 'c0000000000000000000000000000003', '3000000000000007', '3000000000000005', 'res-bare', 'Client', 'svc3', map('service.name', 'svc3'), map('http.method', 'POST'), 500, 'Unset', '', '', '', [], [], [], [], [], [], []);`
+
+// defaultDedicatedSeed is one trace whose spans carry attributes a
+// default-configured vParquet4 block keeps in the dedicated columns
+// backend.DefaultDedicatedColumns adds: the Server `…008` (span
+// http.route=/r, env=/r), the Client `…009` (span env=x and the text
+// http.status_code=200), the Client `…00a` (span url.path=/p only) and the
+// Client `…00b` (no span attribute). The gRPC Search test seeds the
+// same spans.
+const defaultDedicatedSeed = `INSERT INTO otel_traces (Timestamp, TraceId, SpanId, ParentSpanId, SpanName, SpanKind, ServiceName, ResourceAttributes, SpanAttributes, Duration, StatusCode, StatusMessage, ScopeName, ScopeVersion,
+    ` + "`Events.Timestamp`, `Events.Name`, `Events.Attributes`, `Links.TraceId`, `Links.SpanId`, `Links.TraceState`, `Links.Attributes`" + `) VALUES
+    (toDateTime64('2026-05-13 12:00:00.000000020', 9), 'c0000000000000000000000000000004', '3000000000000008', '', 'r-root', 'Server', 'svc4', map('service.name', 'svc4'), map('http.route', '/r', 'env', '/r'), 2000, 'Unset', '', '', '', [], [], [], [], [], [], []),
+    (toDateTime64('2026-05-13 12:00:00.000000021', 9), 'c0000000000000000000000000000004', '3000000000000009', '3000000000000008', 'r-a', 'Client', 'svc4', map('service.name', 'svc4'), map('env', 'x', 'http.status_code', '200'), 500, 'Unset', '', '', '', [], [], [], [], [], [], []),
+    (toDateTime64('2026-05-13 12:00:00.000000022', 9), 'c0000000000000000000000000000004', '300000000000000a', '3000000000000008', 'r-b', 'Client', 'svc4', map('service.name', 'svc4'), map('url.path', '/p'), 500, 'Unset', '', '', '', [], [], [], [], [], [], []),
+    (toDateTime64('2026-05-13 12:00:00.000000023', 9), 'c0000000000000000000000000000004', '300000000000000b', '3000000000000008', 'r-c', 'Client', 'svc4', map('service.name', 'svc4'), map(), 500, 'Unset', '', '', '', [], [], [], [], [], [], []);`
+
+// crossKeyFieldSeeds are the conditions whose fields reference Tempo's
+// pooled attribute iterator and nil iterators load, grouped by the seed they
+// run over, with its answer.
+var crossKeyFieldSeeds = []struct {
+	name, seed string
+	cases      []struct{ query, want string }
+}{
+	{"crossKeySeed", crossKeySeed, []struct{ query, want string }{
+		// A key's value loads when it satisfies a predicate written for
+		// another key of the same scope and pass.
+		{`{ span.peer = "ChildA" || span.rpc.method = "Nope" }`, "001: [] 002{peer=s:ChildA,rpc.method=s:ChildA} m=1"},
+		{`{ span.rpc.method =~ "Child.*" || span.peer = "Root" }`, "001: [] 002{peer=s:ChildA,rpc.method=s:ChildA} 003{rpc.method=s:ChildB} m=2"},
+		{`{ span.peer = "ChildA" || span.rpc.method != "ChildA" }`, "001: [] 001{rpc.method=s:Root} 002{peer=s:ChildA,rpc.method=s:ChildA} 003{rpc.method=s:ChildB} m=3"},
+		{`{ .peer = "ChildA" || .rpc.method = "Nope" }`, "001: [] 002{peer=s:ChildA,rpc.method=s:ChildA} m=1"},
+		// A presence test in the pool loads every key the pool reads.
+		{`{ span.peer != nil || span.rpc.method = "Root" }`, "001: [] 001{rpc.method=s:Root} 002{peer=s:ChildA,rpc.method=s:ChildA} m=2"},
+		// Each pass pools its own conditions: select()'s second pass does not
+		// load rpc.method=Root, which the first pass's predicate rejects.
+		{`{ span.rpc.method = "ChildA" || kind = server } | select(span.peer)`, "001: [] 001{kind=s:server} 002{peer=s:ChildA,rpc.method=s:ChildA} m=2"},
+		// The pool spans every spanset filter of the query.
+		{`{ span.rpc.method = "Root" } > { span.peer = "ChildA" || span.rpc.method = "Nope" }`, "001: [] 002{peer=s:ChildA,rpc.method=s:ChildA} m=1"},
+		{`{ span.peer = "ChildA" || span.rpc.method = "Nope" } && { kind = client }`, "001: [] 002{kind=s:client,peer=s:ChildA,rpc.method=s:ChildA} 003{kind=s:client} m=2"},
+		{`{ span.peer = "ChildA" || span.rpc.method = "Root" } | by(kind) | count() > 0`, "001: [by(kind)=s:client,count()=i:1] 002{kind=s:client,peer=s:ChildA,rpc.method=s:ChildA} m=1 | [by(kind)=s:server,count()=i:1] 001{kind=s:server,rpc.method=s:Root} m=1"},
+		// Event and link elements pool their scope's predicates too, and the
+		// last element that loads a key wins.
+		{`{ event.exception.type = "IOError" || event.exception.message = "nope" }`, "001: [] 001{exception.message=s:IOError,exception.type=s:IOError} 002{exception.type=s:IOError} m=2"},
+		{`{ event.exception.type = "IOError" || event.exception.message != nil }`, "001: [] 001{exception.message=s:IOError,exception.type=s:TimeoutError} 002{exception.type=s:IOError} m=2"},
+		{`{ kind = server || event.exception.message = "IOError" || event.exception.type = "m1" }`, "001: [] 001{exception.message=s:IOError,exception.type=s:IOError,kind=s:server} m=1"},
+		{`{ event.exception.type =~ "IO.*" || event.exception.message =~ ".*1" }`, "001: [] 001{exception.message=s:IOError,exception.type=s:IOError} 002{exception.type=s:IOError} m=2"},
+		{`{ kind = server } > { event.exception.type = "IOError" || event.exception.message = "nope" }`, "001: [] 002{exception.type=s:IOError} m=1"},
+		{`{ link.relation != nil || link.peer = "zz" }`, "001: [] 001{relation=s:follows} 002{peer=s:x,relation=s:follows} m=2"},
+		{`{ link.relation = "parent" || link.peer = "follows" }`, "001: [] 002{relation=s:follows} m=1"},
+		// Under AllConditions an element passes the first pass when each key
+		// the conditions name satisfies one of the pooled predicates: the
+		// third exception (TimeoutError, message IOError) passes.
+		{`{ event.exception.type = "IOError" && event.exception.message =~ ".+" }`, "001: [] 001{exception.message=s:IOError,exception.type=s:TimeoutError} m=1"},
+		// `= nil` loads "nil" on a span that carries other pooled attributes.
+		{`{ span.peer = nil && kind = server }`, "001: [] 001{kind=s:server,peer=s:nil} m=1"},
+		{`{ span.peer = nil && span.rpc.method = "Root" }`, "001: [] 001{peer=s:nil,rpc.method=s:Root} m=1"},
+	}},
+	{"dedicatedColumnSeed", dedicatedColumnSeed, []struct{ query, want string }{
+		{`{ span.rpc.method = nil && kind = server }`, "003: [] 005{kind=s:server,rpc.method=s:nil} m=1"},
+		{`{ resource.region = nil && resource.zone = "eu" }`, "003: [] 006{region=s:nil,zone=s:eu} m=1"},
+		{`{ resource.zone = nil && kind = server }`, "003: [] 005{kind=s:server,zone=s:nil} m=1"},
+		// Resource attributes pool among themselves.
+		{`{ resource.tier = "gold" || resource.zone = "eu" || resource.region = "gold" }`, "003: [] 005{region=s:eu,tier=s:gold} 006{zone=s:eu} m=2"},
+		{`{ resource.tier != nil || resource.region = "x" }`, "003: [] 005{region=s:eu,tier=s:gold} m=1"},
+		// A dedicated column's `= nil` loads "nil" wherever the column is
+		// empty; its conditions stay out of the pool.
+		{`{ resource.cluster = nil && kind = client }`, "003: [] 006{cluster=s:nil,kind=s:client} 007{cluster=s:nil,kind=s:client} m=2"},
+		{`{ resource.k8s.pod.name = nil && kind = server }`, "003: [] 005{k8s.pod.name=s:nil,kind=s:server} m=1"},
+		{`{ span.http.method = nil && kind = client }`, "003: [] 006{http.method=s:nil,kind=s:client} m=1"},
+		{`{ span.http.method = "GET" || span.region = "POST" }`, "003: [] 005{http.method=s:GET} m=1"},
+		{`{ resource.tier = "gold" || resource.region = "c1" || resource.cluster = "eu" }`, "003: [] 005{tier=s:gold} m=1"},
+		// A literal of another type than a dedicated column's joins the pool,
+		// which never finds the column's key.
+		{`{ span.http.method = 5 || span.region = "GET" }`, "003: [] 005{region=s:GET} m=1"},
+		{`{ resource.cluster = 5 || resource.tier = "gold" || resource.region = "c1" }`, "003: [] 005{tier=s:gold} m=1"},
+	}},
+	{"defaultDedicatedSeed", defaultDedicatedSeed, []struct{ query, want string }{
+		// The columns backend.DefaultDedicatedColumns adds stay out of the
+		// pool, and do not count as attributes the span carries.
+		{`{ span.http.route = "zz" || span.env = "/r" }`, "004: [] 008{env=s:/r} m=1"},
+		{`{ span.env = "zz" || span.http.route = "/r" || kind = server }`, "004: [] 008{http.route=s:/r,kind=s:server} m=1"},
+		{`{ span.http.route != nil || span.env = "zz" }`, "004: [] 008{http.route=s:/r} m=1"},
+		{`{ span.http.route = nil && kind = client }`, "004: [] 009{http.route=s:nil,kind=s:client} 00a{http.route=s:nil,kind=s:client} 00b{http.route=s:nil,kind=s:client} m=3"},
+		{`{ span.url.path = nil && kind = client }`, "004: [] 009{kind=s:client,url.path=s:nil} 00b{kind=s:client,url.path=s:nil} m=2"},
+		// A number column's attribute compared with a literal of another type
+		// is read as text, and takes the pool.
+		{`{ span.http.status_code = "zzz" || span.env = "200" || kind = client }`, "004: [] 009{http.status_code=s:200,kind=s:client} 00a{kind=s:client} 00b{kind=s:client} m=3"},
+	}},
+}
+
+// TestSearchCrossKeyFields_ChDB pins the values each matched span carries
+// on /api/search from reference Tempo's pooled attribute iterator and its
+// nil iterators (#4616). Each seed runs in a chDB session of its own,
+// opened after the previous one closes.
+func TestSearchCrossKeyFields_ChDB(t *testing.T) {
+	for _, set := range crossKeyFieldSeeds {
+		t.Run(set.name, func(t *testing.T) {
+			c := chclienttest.NewChDB(t)
+			c.Seed(t, eventLinkDDL)
+			c.Seed(t, set.seed)
+			mux := http.NewServeMux()
+			tempo.New(c, schema.DefaultOTelTraces(), "v-test", nil).Mount(mux)
+			srv := httptest.NewServer(mux)
+			t.Cleanup(srv.Close)
+			for _, tc := range set.cases {
+				t.Run("4616/"+tc.query, func(t *testing.T) {
+					if got := renderSearchWindow(t, srv, tc.query, eventLinkWindowStart, eventLinkWindowEnd); got != tc.want {
+						t.Errorf("got\n%s\nwant\n%s", got, tc.want)
+					}
+				})
+			}
+		})
+	}
+}
+
+// crossKeyMaterializedSeed is crossKeySeed's trace `…01` in the materialized
+// table (materializedSelectDDL), whose rpc.method has a column of its own.
+const crossKeyMaterializedSeed = `INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, SpanName, SpanKind, Duration, Timestamp, StatusCode, SpanAttributes, ResourceAttributes) VALUES
+    ('c0000000000000000000000000000001', '3000000000000001', '', 'root', 'Server', 3000, toDateTime64('2026-05-13 12:00:00.000000001', 9), 'Unset', map('rpc.method', 'Root'), map('service.name', 'gateway')),
+    ('c0000000000000000000000000000001', '3000000000000002', '3000000000000001', 'child-a', 'Client', 1000, toDateTime64('2026-05-13 12:00:00.000000002', 9), 'Unset', map('rpc.method', 'ChildA', 'peer', 'ChildA'), map('service.name', 'gateway')),
+    ('c0000000000000000000000000000001', '3000000000000003', '3000000000000001', 'child-b', 'Client', 1000, toDateTime64('2026-05-13 12:00:00.000000003', 9), 'Unset', map('rpc.method', 'ChildB'), map('service.name', 'gateway'));`
+
+// TestSearchCrossKeyFields_Materialized pins that the pooled and nil values
+// answer the same with the materialized attribute columns routed as without
+// them: a field read through its own column still takes the pool.
+func TestSearchCrossKeyFields_Materialized(t *testing.T) {
+	for _, materialized := range []bool{false, true} {
+		t.Run(fmt.Sprintf("materialized=%t", materialized), func(t *testing.T) {
+			srv := newMaterializedServer(t, materialized, crossKeyMaterializedSeed)
+			for _, tc := range []struct{ query, want string }{
+				{`{ span.peer = "ChildA" || span.rpc.method = "Nope" }`, "001: [] 002{peer=s:ChildA,rpc.method=s:ChildA} m=1"},
+				{`{ span.rpc.method =~ "Child.*" || span.peer = "Root" }`, "001: [] 002{peer=s:ChildA,rpc.method=s:ChildA} 003{rpc.method=s:ChildB} m=2"},
+				{`{ span.peer != nil || span.rpc.method = "Root" }`, "001: [] 001{rpc.method=s:Root} 002{peer=s:ChildA,rpc.method=s:ChildA} m=2"},
+				{`{ span.peer = nil && kind = server }`, "001: [] 001{kind=s:server,peer=s:nil} m=1"},
+				{`{ span.rpc.method = "Root" } > { span.peer = "ChildA" || span.rpc.method = "Nope" }`, "001: [] 002{peer=s:ChildA,rpc.method=s:ChildA} m=1"},
+			} {
+				t.Run("4616/"+tc.query, func(t *testing.T) {
+					if got := renderSearchWindow(t, srv, tc.query, eventLinkWindowStart, eventLinkWindowEnd); got != tc.want {
+						t.Errorf("got\n%s\nwant\n%s", got, tc.want)
+					}
+				})
+			}
+		})
+	}
+}

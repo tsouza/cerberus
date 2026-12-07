@@ -1,7 +1,7 @@
 -- query.traceql --
 { resource.service.name = "frontend" } | select(resource.service.namespace, resource.k8s.cluster.name)
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:service.name`, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:1:s:service.namespace`, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:2:s:k8s.cluster.name` FROM (SELECT * FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?))
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:service.name`, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:2:s:k8s.cluster.name`, mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), mapFilter((k, v) -> (isNotNull(v) AND (has(array(?), k) AND ?)), map(?, if(mapContains(`ResourceAttributes`, ?), toString(`ResourceAttributes`[?]), NULL)))) AS `__cerberus_attrs:resource` FROM (SELECT * FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?))
 -- args --
 [0] string = "service.name"
 [1] string = "frontend"
@@ -9,18 +9,22 @@ SELECT `TraceId`, `SpanId`, `Timestamp`, if((`ResourceAttributes`[?] = ?), ifNul
 [3] string = "service.name"
 [4] string = ""
 [5] string = ""
-[6] string = "service.namespace"
+[6] string = "k8s.cluster.name"
 [7] string = "="
-[8] string = "service.namespace"
+[8] string = "k8s.cluster.name"
 [9] string = ""
 [10] string = ""
-[11] string = "k8s.cluster.name"
-[12] string = "="
-[13] string = "k8s.cluster.name"
-[14] string = ""
-[15] string = ""
-[16] string = "service.name"
-[17] string = "frontend"
+[11] string = "service.namespace"
+[12] string = "__cerberus_attr:1:s:service.namespace"
+[13] string = ""
+[14] string = "="
+[15] string = "service.namespace"
+[16] bool = true
+[17] string = "service.namespace"
+[18] string = "service.namespace"
+[19] string = "service.namespace"
+[20] string = "service.name"
+[21] string = "frontend"
 -- seed --
 CREATE TABLE otel_traces (
     TraceId String,
@@ -36,7 +40,7 @@ INSERT INTO otel_traces VALUES
   ["", {"__cerberus_attr:0:s:service.name": "=frontend", "__cerberus_attr:1:s:service.namespace": "=web", "__cerberus_attr:2:s:k8s.cluster.name": "=prod", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001", "k8s.cluster.name": "prod", "service.name": "frontend", "service.namespace": "web"}, "2026-01-01T00:00:00Z", 0]
 ]
 -- chplan --
-Project [TraceId, SpanId, Timestamp, FnIf((ResourceAttributes["service.name"] = "frontend"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["service.name"])), ""), "") AS __cerberus_attr:0:s:service.name, FnIf(FnMapContainsKey(ResourceAttributes, "service.namespace"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["service.namespace"])), ""), "") AS __cerberus_attr:1:s:service.namespace, FnIf(FnMapContainsKey(ResourceAttributes, "k8s.cluster.name"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["k8s.cluster.name"])), ""), "") AS __cerberus_attr:2:s:k8s.cluster.name]
+Project [TraceId, SpanId, Timestamp, FnIf((ResourceAttributes["service.name"] = "frontend"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["service.name"])), ""), "") AS __cerberus_attr:0:s:service.name, FnIf(FnMapContainsKey(ResourceAttributes, "k8s.cluster.name"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["k8s.cluster.name"])), ""), "") AS __cerberus_attr:2:s:k8s.cluster.name, FnMapApply((k, v) -> FnTuple(FnTransform(k, FnArray("service.namespace"), FnArray("__cerberus_attr:1:s:service.namespace"), ""), FnConcat("=", FnAssumeNotNull(v))), FnMapFilter((k, v) -> (FnIsNotNull(v) AND (FnArrayHas(FnArray("service.namespace"), k) AND true)), FnMap("service.namespace", FnIf(FnMapContainsKey(ResourceAttributes, "service.namespace"), FnToString(ResourceAttributes["service.namespace"]), NULL)))) AS __cerberus_attrs:resource]
   Filter predicate=(ResourceAttributes["service.name"] = "frontend")
     Scan(otel_traces)
 -- parity --
@@ -54,20 +58,22 @@ scope: full
 [7] string = "service.name"
 [8] string = ""
 [9] string = ""
-[10] string = "__cerberus_attr:1:s:service.namespace"
-[11] string = "service.namespace"
+[10] string = "__cerberus_attr:2:s:k8s.cluster.name"
+[11] string = "k8s.cluster.name"
 [12] string = "="
-[13] string = "service.namespace"
+[13] string = "k8s.cluster.name"
 [14] string = ""
 [15] string = ""
-[16] string = "__cerberus_attr:2:s:k8s.cluster.name"
-[17] string = "k8s.cluster.name"
-[18] string = "="
-[19] string = "k8s.cluster.name"
-[20] string = ""
-[21] string = ""
-[22] string = "service.name"
-[23] string = "frontend"
+[16] string = "service.namespace"
+[17] string = "__cerberus_attr:1:s:service.namespace"
+[18] string = ""
+[19] string = "="
+[20] string = "service.namespace"
+[21] string = "service.namespace"
+[22] string = "service.namespace"
+[23] string = "service.namespace"
+[24] string = "service.name"
+[25] string = "frontend"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -76,4 +82,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?), ?, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?), ?, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?), ?, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?)), mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), mapFilter((k, v) -> (isNotNull(v) AND has(array(?), k)), map(?, if(mapContains(`ResourceAttributes`, ?), toString(`ResourceAttributes`[?]), NULL))))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?))

@@ -9,20 +9,27 @@ INSERT INTO otel_traces (SpanId, TraceId) VALUES
     ('aaaa', 'a0000000000000000000000000000001'),
     ('bbbb', 'a0000000000000000000000000000001');
 -- expected_rows --
-[]
+[
+  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "aaaa", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0],
+  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "bbbb", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
+]
 -- args --
 [0] string = "a"
-[1] string = "="
-[2] string = "a"
-[3] string = ""
-[4] string = ""
-[5] string = "a"
+[1] string = "__cerberus_attr:0:s:a"
+[2] string = ""
+[3] string = "="
+[4] string = "a"
+[5] bool = true
+[6] string = "a"
+[7] string = "a"
+[8] string = "a"
+[9] bool = true
 -- chplan --
-Project [TraceId, SpanId, Timestamp, FnIf(FnMapContainsKey(SpanAttributes, "a"), FnIfNull(FnConcat("=", FnToString(SpanAttributes["a"])), ""), "") AS __cerberus_attr:0:s:a]
-  Filter predicate=FnMapContainsKey(SpanAttributes, "a")
+Project [TraceId, SpanId, Timestamp, FnMapApply((k, v) -> FnTuple(FnTransform(k, FnArray("a"), FnArray("__cerberus_attr:0:s:a"), ""), FnConcat("=", FnAssumeNotNull(v))), FnMapFilter((k, v) -> (FnIsNotNull(v) AND (FnArrayHas(FnArray("a"), k) AND true)), FnMap("a", FnIf(FnMapContainsKey(SpanAttributes, "a"), FnToString(SpanAttributes["a"]), NULL)))) AS __cerberus_attrs:span]
+  Filter predicate=true
     Scan(otel_traces)
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, if(mapContains(`SpanAttributes`, ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:a` FROM (SELECT * FROM `otel_traces` WHERE mapContains(`SpanAttributes`, ?))
+SELECT `TraceId`, `SpanId`, `Timestamp`, mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), mapFilter((k, v) -> (isNotNull(v) AND (has(array(?), k) AND ?)), map(?, if(mapContains(`SpanAttributes`, ?), toString(`SpanAttributes`[?]), NULL)))) AS `__cerberus_attrs:span` FROM (SELECT * FROM `otel_traces` WHERE ?)
 -- parity_exempt --
 reason: reference-fetch-layer
 detail: `{ (span.a + 1) != nil }` reads span.a with no predicate, so reference /api/search's fetch layer returns only the spans that carry it; internal/traceql/fetch_layer.go reproduces it, while the pipeline-only oracle evaluates the filter, true for every span, over every span
@@ -30,13 +37,15 @@ detail: `{ (span.a + 1) != nil }` reads span.a with no predicate, so reference /
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "__cerberus_attr:0:s:a"
-[4] string = "a"
-[5] string = "="
-[6] string = "a"
-[7] string = ""
-[8] string = ""
+[3] string = "a"
+[4] string = "__cerberus_attr:0:s:a"
+[5] string = ""
+[6] string = "="
+[7] string = "a"
+[8] string = "a"
 [9] string = "a"
+[10] string = "a"
+[11] bool = true
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -45,4 +54,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if(mapContains(`SpanAttributes`, ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE mapContains(`SpanAttributes`, ?))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`), mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), mapFilter((k, v) -> (isNotNull(v) AND has(array(?), k)), map(?, if(mapContains(`SpanAttributes`, ?), toString(`SpanAttributes`[?]), NULL))))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE ?)

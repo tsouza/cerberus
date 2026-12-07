@@ -16,19 +16,23 @@ INSERT INTO otel_traces (_idx, TraceId, SpanId) VALUES
 ]
 -- args --
 [0] string = "x"
-[1] string = "="
-[2] string = "x"
-[3] string = ""
-[4] string = ""
-[5] int64 = 0
+[1] string = "__cerberus_attr:0:s:x"
+[2] string = ""
+[3] string = "="
+[4] string = "x"
+[5] bool = true
 [6] string = "x"
-[7] int64 = -3
+[7] string = "x"
+[8] string = "x"
+[9] int64 = 0
+[10] string = "x"
+[11] int64 = -3
 -- chplan --
-Project [TraceId, SpanId, Timestamp, FnIf(FnMapContainsKey(SpanAttributes, "x"), FnIfNull(FnConcat("=", FnToString(SpanAttributes["x"])), ""), "") AS __cerberus_attr:0:s:x]
+Project [TraceId, SpanId, Timestamp, FnMapApply((k, v) -> FnTuple(FnTransform(k, FnArray("x"), FnArray("__cerberus_attr:0:s:x"), ""), FnConcat("=", FnAssumeNotNull(v))), FnMapFilter((k, v) -> (FnIsNotNull(v) AND (FnArrayHas(FnArray("x"), k) AND true)), FnMap("x", FnIf(FnMapContainsKey(SpanAttributes, "x"), FnToString(SpanAttributes["x"]), NULL)))) AS __cerberus_attrs:span]
   Filter predicate=((0 - FnToFloat64OrNull(SpanAttributes["x"])) > -3)
     Scan(otel_traces)
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, if(mapContains(`SpanAttributes`, ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:x` FROM (SELECT * FROM `otel_traces` WHERE ((? - toFloat64OrNull(`SpanAttributes`[?])) > ?))
+SELECT `TraceId`, `SpanId`, `Timestamp`, mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), mapFilter((k, v) -> (isNotNull(v) AND (has(array(?), k) AND ?)), map(?, if(mapContains(`SpanAttributes`, ?), toString(`SpanAttributes`[?]), NULL)))) AS `__cerberus_attrs:span` FROM (SELECT * FROM `otel_traces` WHERE ((? - toFloat64OrNull(`SpanAttributes`[?])) > ?))
 -- parity_exempt --
 reason: oracle-untyped-attributes
 detail: `{ -span.x > -3 }` reaches the attribute only through a unary minus; collectAttrTypeHints records a type only for an attribute that is itself one operand of a comparison with a literal, so span.x stays a String static and the reference engine's unary minus fails with "expected a numeric, but got TypeString" where cerberus casts it through toFloat64OrNull
@@ -36,15 +40,17 @@ detail: `{ -span.x > -3 }` reaches the attribute only through a unary minus; col
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "__cerberus_attr:0:s:x"
-[4] string = "x"
-[5] string = "="
-[6] string = "x"
-[7] string = ""
-[8] string = ""
-[9] int64 = 0
+[3] string = "x"
+[4] string = "__cerberus_attr:0:s:x"
+[5] string = ""
+[6] string = "="
+[7] string = "x"
+[8] string = "x"
+[9] string = "x"
 [10] string = "x"
-[11] int64 = -3
+[11] int64 = 0
+[12] string = "x"
+[13] int64 = -3
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -53,4 +59,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if(mapContains(`SpanAttributes`, ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE ((? - toFloat64OrNull(`SpanAttributes`[?])) > ?))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`), mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), mapFilter((k, v) -> (isNotNull(v) AND has(array(?), k)), map(?, if(mapContains(`SpanAttributes`, ?), toString(`SpanAttributes`[?]), NULL))))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE ((? - toFloat64OrNull(`SpanAttributes`[?])) > ?))

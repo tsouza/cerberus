@@ -2,15 +2,19 @@
 { resource.replicas <= 5 }
 -- args --
 [0] string = "replicas"
-[1] int64 = 5
-[2] string = "="
-[3] string = "replicas"
-[4] string = ""
-[5] string = ""
-[6] string = "replicas"
-[7] int64 = 5
+[1] string = "__cerberus_attr:0:s:replicas"
+[2] string = ""
+[3] string = "="
+[4] string = "replicas"
+[5] string = "value"
+[6] int64 = 5
+[7] string = "value"
+[8] string = "replicas"
+[9] string = "replicas"
+[10] string = "replicas"
+[11] int64 = 5
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, if((toFloat64OrNull(`ResourceAttributes`[?]) <= ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:replicas` FROM (SELECT * FROM `otel_traces` WHERE (toFloat64OrNull(`ResourceAttributes`[?]) <= ?))
+SELECT `TraceId`, `SpanId`, `Timestamp`, mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), mapFilter((k, v) -> (isNotNull(v) AND (has(array(?), k) AND arrayExists(m -> (toFloat64OrNull(m[?]) <= ?), array(map(?, assumeNotNull(v)))))), map(?, toString(`ResourceAttributes`[?])))) AS `__cerberus_attrs:resource` FROM (SELECT * FROM `otel_traces` WHERE (toFloat64OrNull(`ResourceAttributes`[?]) <= ?))
 -- seed --
 CREATE TABLE otel_traces (
     Duration UInt64,
@@ -28,7 +32,7 @@ INSERT INTO otel_traces (Duration, TraceId, SpanId) VALUES
   ["", {"__cerberus_attr:0:s:replicas": "=5", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000002", "__cerberus_traceID": "a0000000000000000000000000000001", "replicas": "5"}, "1970-01-01T00:00:00Z", 20000000]
 ]
 -- chplan --
-Project [TraceId, SpanId, Timestamp, FnIf((FnToFloat64OrNull(ResourceAttributes["replicas"]) <= 5), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["replicas"])), ""), "") AS __cerberus_attr:0:s:replicas]
+Project [TraceId, SpanId, Timestamp, FnMapApply((k, v) -> FnTuple(FnTransform(k, FnArray("replicas"), FnArray("__cerberus_attr:0:s:replicas"), ""), FnConcat("=", FnAssumeNotNull(v))), FnMapFilter((k, v) -> (FnIsNotNull(v) AND (FnArrayHas(FnArray("replicas"), k) AND FnArrayExists(m -> (FnToFloat64OrNull(m["value"]) <= 5), FnArray(FnMap("value", FnAssumeNotNull(v)))))), FnMap("replicas", FnToString(ResourceAttributes["replicas"])))) AS __cerberus_attrs:resource]
   Filter predicate=(FnToFloat64OrNull(ResourceAttributes["replicas"]) <= 5)
     Scan(otel_traces)
 -- parity --
@@ -39,15 +43,18 @@ scope: full
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "__cerberus_attr:0:s:replicas"
-[4] string = "replicas"
-[5] int64 = 5
+[3] string = "replicas"
+[4] string = "__cerberus_attr:0:s:replicas"
+[5] string = ""
 [6] string = "="
 [7] string = "replicas"
-[8] string = ""
-[9] string = ""
-[10] string = "replicas"
-[11] int64 = 5
+[8] string = "value"
+[9] int64 = 5
+[10] string = "value"
+[11] string = "replicas"
+[12] string = "replicas"
+[13] string = "replicas"
+[14] int64 = 5
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -56,4 +63,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((toFloat64OrNull(`ResourceAttributes`[?]) <= ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (toFloat64OrNull(`ResourceAttributes`[?]) <= ?))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`), mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), mapFilter((k, v) -> (isNotNull(v) AND (has(array(?), k) AND arrayExists(m -> (toFloat64OrNull(m[?]) <= ?), array(map(?, assumeNotNull(v)))))), map(?, toString(`ResourceAttributes`[?]))))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (toFloat64OrNull(`ResourceAttributes`[?]) <= ?))
