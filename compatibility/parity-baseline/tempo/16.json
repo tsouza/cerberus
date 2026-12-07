@@ -2,5 +2,7 @@
   "schema_version": 1,
   "head": "tempo",
   "bucket": "16",
-  "cases": []
+  "cases": [
+    "metrics_range | fetch_metrics_skips_filter"
+  ]
 }

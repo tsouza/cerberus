@@ -3,6 +3,7 @@
   "head": "tempo-grpc",
   "bucket": "33",
   "cases": [
+    "search | fetch_not_attribute_vs_attribute",
     "search | kind_eq_server",
     "search | scoped_span_duration_gt",
     "tags_v2 | tags_v2_span",
