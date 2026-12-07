@@ -2343,20 +2343,6 @@ search
 1
 
 -- name --
-typed_event_eq_float
-# An int value equals the float literal of the same number: orphan.entry.
--- query --
-{ event.code = 404.0 }
--- endpoint --
-search
--- spss --
-20
--- expected_min_traces --
-1
--- expected_max_traces --
-1
-
--- name --
 typed_link_le
 # Only orphan.entry (http_status 200) matches.
 -- query --

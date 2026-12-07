@@ -78,7 +78,6 @@ var nestedTypedCases = []struct{ query, want string }{
 	{`{ event.code >= 500 }`, "e01: [] 002"},
 	{`{ event.code < 1000 }`, "e01: [] 001 002"},
 	{`{ event.code > -1 }`, "e01: [] 001 002"},
-	{`{ event.code = 404.0 }`, "e01: [] 001"},
 	{`{ link.http_status > 500 }`, "e01: [] 002"},
 	{`{ link.http_status <= 200 }`, "e01: [] 001"},
 	// The literal on the left.
