@@ -1897,9 +1897,10 @@ search
 # vparquet createAllIterator). Without an OR every condition must hold, with
 # one any must; a negation hands the layer its operand's conditions
 # un-negated, a span-free operand none, and a literal on the left of a
-# comparison keeps the operator as written. Each case's bounds tell
-# reference's answer from the one a backend that evaluates the filter over
-# every span gives.
+# comparison keeps the operator as written. Each case's trace-count bounds,
+# and the per-span comparison spss turns on for a case that returns spans,
+# tell reference's answer from the one a backend that evaluates the filter
+# over every span gives.
 
 -- name --
 fetch_not_attribute_vs_attribute
@@ -1911,6 +1912,8 @@ fetch_not_attribute_vs_attribute
 { !(name = resource.service.name) }
 -- endpoint --
 search
+-- spss --
+20
 -- expected_min_traces --
 100
 -- expected_max_traces --
@@ -1925,6 +1928,8 @@ fetch_not_root_name_vs_name
 { !(rootName = name) }
 -- endpoint --
 search
+-- spss --
+20
 -- expected_min_traces --
 100
 -- expected_max_traces --
@@ -1959,6 +1964,23 @@ search
 0
 
 -- name --
+fetch_or_compound_true
+# The compound operand fetches the Server spans and the error spans, and the
+# filter holds for each: every trace matches with those spans alone. A
+# backend that evaluates `|| true` over every span returns every span of
+# every trace, which spss turns into a per-span difference.
+-- query --
+{ (kind = server && status = error) || true }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+101
+-- expected_max_traces --
+101
+
+-- name --
 fetch_or_compound_not_static
 # `!("a" = "b")` folds to true and fetches nothing of its own; the compound
 # operand fetches the Server spans and the error spans, and the filter holds
@@ -1968,6 +1990,8 @@ fetch_or_compound_not_static
 { (kind = server && status = error) || !("a" = "b") }
 -- endpoint --
 search
+-- spss --
+20
 -- expected_min_traces --
 101
 -- expected_max_traces --
@@ -1982,6 +2006,8 @@ fetch_not_or_true
 { !(kind = client) || true }
 -- endpoint --
 search
+-- spss --
+20
 -- expected_min_traces --
 1
 -- expected_max_traces --
@@ -1997,6 +2023,8 @@ fetch_or_not_static_beside_spanset_and
 { resource.service.name = "checkout" || !("test" = "other") } && { kind = server }
 -- endpoint --
 search
+-- spss --
+20
 -- expected_min_traces --
 101
 -- expected_max_traces --
@@ -2011,6 +2039,8 @@ fetch_trace_scoped_or_not_static
 { traceDuration > 1000s || !("a" = "b") }
 -- endpoint --
 search
+-- spss --
+20
 -- expected_min_traces --
 101
 -- expected_max_traces --
@@ -2026,6 +2056,8 @@ fetch_static_left_or_true
 { "2" < span.child.index || true }
 -- endpoint --
 search
+-- spss --
+20
 -- expected_min_traces --
 100
 -- expected_max_traces --
