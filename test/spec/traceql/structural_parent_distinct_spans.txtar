@@ -26,29 +26,41 @@ INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, SpanName) VALUES
     ('d0000000000000000000000000000d01', '5000000000000007', '5000000000000003', 'deep');
 -- expected_rows --
 [
-  ["mid", {"__cerberus_parentSpanID": "5000000000000001", "__cerberus_spanID": "5000000000000002", "__cerberus_traceID": "d0000000000000000000000000000d01", "service.name": "gw"}, "1970-01-01T00:00:00Z", 0]
+  ["mid", {"__cerberus_name": "=mid", "__cerberus_parentSpanID": "5000000000000001", "__cerberus_spanID": "5000000000000002", "__cerberus_traceID": "d0000000000000000000000000000d01", "service.name": "gw"}, "1970-01-01T00:00:00Z", 0]
 ]
 -- parity --
 oracle: tempo
 endpoint: /api/search
 scope: full
 -- args --
-[0] string = "mid"
-[1] string = "leaf"
-[2] string = "leaf"
+[0] string = "leaf"
+[1] string = "mid"
+[2] string = "="
+[3] string = ""
+[4] string = ""
+[5] string = "mid"
+[6] string = "leaf"
+[7] string = "leaf"
 -- args_optimized --
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "mid"
+[3] string = "__cerberus_name"
 [4] string = "leaf"
-[5] string = "leaf"
+[5] string = "mid"
+[6] string = "="
+[7] string = ""
+[8] string = ""
+[9] string = "mid"
+[10] string = "leaf"
+[11] string = "leaf"
 -- chplan --
-StructuralJoin op=<
-  Filter predicate=(SpanName = "leaf")
-    Scan(otel_traces)
-  Filter predicate=(SpanName = "mid")
-    Scan(otel_traces)
+Project [TraceId, SpanId, Timestamp, FnIf(((SpanName = "leaf") OR (SpanName = "mid")), FnIfNull(FnConcat("=", FnToString(SpanName)), ""), "") AS __cerberus_name]
+  StructuralJoin op=<
+    Filter predicate=(SpanName = "leaf")
+      Scan(otel_traces)
+    Filter predicate=(SpanName = "mid")
+      Scan(otel_traces)
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -59,6 +71,6 @@ max_bytes_before_external_sort=536870912
 min_table_rows_to_use_projection_index=0
 use_query_condition_cache=1
 -- sql --
-SELECT R.`TraceId` AS `TraceId`, R.`SpanId` AS `SpanId`, R.`ParentSpanId` AS `ParentSpanId`, R.`SpanName` AS `SpanName`, R.`Duration` AS `Duration`, R.`Timestamp` AS `Timestamp`, R.`ResourceAttributes` AS `ResourceAttributes`, R.`SpanAttributes` AS `SpanAttributes`, R.`StatusCode` AS `StatusCode`, R.`StatusMessage` AS `StatusMessage`, R.`SpanKind` AS `SpanKind`, R.`ScopeName` AS `ScopeName`, R.`ScopeVersion` AS `ScopeVersion` FROM (SELECT * FROM `otel_traces` WHERE (`SpanName` = ?)) AS R LEFT SEMI JOIN (SELECT * FROM (SELECT * FROM `otel_traces` WHERE (`SpanName` = ?)) AS _rooted_l WHERE (`TraceId`, `SpanId`) GLOBAL IN (WITH RECURSIVE _struct_rooted_1 AS (SELECT DISTINCT `TraceId`, `SpanId`, `ParentSpanId`, 0 AS _depth FROM `otel_traces` WHERE `ParentSpanId` = '' AND `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM `otel_traces` WHERE (`SpanName` = ?))) UNION ALL SELECT DISTINCT t.`TraceId`, t.`SpanId`, t.`ParentSpanId`, c._depth + 1 FROM `otel_traces` AS t INNER JOIN _struct_rooted_1 AS c ON t.`TraceId` = c.`TraceId` AND t.`ParentSpanId` = c.`SpanId` WHERE c._depth < 128) SELECT DISTINCT `TraceId`, `SpanId` FROM _struct_rooted_1)) AS L ON L.`TraceId` = R.`TraceId` AND L.`ParentSpanId` = R.`SpanId`
+SELECT `TraceId`, `SpanId`, `Timestamp`, if(((`SpanName` = ?) OR (`SpanName` = ?)), ifNull(concat(?, toString(`SpanName`)), ?), ?) AS `__cerberus_name` FROM (SELECT R.`TraceId` AS `TraceId`, R.`SpanId` AS `SpanId`, R.`ParentSpanId` AS `ParentSpanId`, R.`SpanName` AS `SpanName`, R.`Duration` AS `Duration`, R.`Timestamp` AS `Timestamp`, R.`ResourceAttributes` AS `ResourceAttributes`, R.`SpanAttributes` AS `SpanAttributes`, R.`StatusCode` AS `StatusCode`, R.`StatusMessage` AS `StatusMessage`, R.`SpanKind` AS `SpanKind`, R.`ScopeName` AS `ScopeName`, R.`ScopeVersion` AS `ScopeVersion` FROM (SELECT * FROM `otel_traces` WHERE (`SpanName` = ?)) AS R LEFT SEMI JOIN (SELECT * FROM (SELECT * FROM `otel_traces` WHERE (`SpanName` = ?)) AS _rooted_l WHERE (`TraceId`, `SpanId`) GLOBAL IN (WITH RECURSIVE _struct_rooted_1 AS (SELECT DISTINCT `TraceId`, `SpanId`, `ParentSpanId`, 0 AS _depth FROM `otel_traces` WHERE `ParentSpanId` = '' AND `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM `otel_traces` WHERE (`SpanName` = ?))) UNION ALL SELECT DISTINCT t.`TraceId`, t.`SpanId`, t.`ParentSpanId`, c._depth + 1 FROM `otel_traces` AS t INNER JOIN _struct_rooted_1 AS c ON t.`TraceId` = c.`TraceId` AND t.`ParentSpanId` = c.`SpanId` WHERE c._depth < 128) SELECT DISTINCT `TraceId`, `SpanId` FROM _struct_rooted_1)) AS L ON L.`TraceId` = R.`TraceId` AND L.`ParentSpanId` = R.`SpanId`)
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT R.`TraceId` AS `TraceId`, R.`SpanId` AS `SpanId`, R.`ParentSpanId` AS `ParentSpanId`, R.`SpanName` AS `SpanName`, R.`Duration` AS `Duration`, R.`Timestamp` AS `Timestamp`, R.`ResourceAttributes` AS `ResourceAttributes`, R.`SpanAttributes` AS `SpanAttributes`, R.`StatusCode` AS `StatusCode`, R.`StatusMessage` AS `StatusMessage`, R.`SpanKind` AS `SpanKind`, R.`ScopeName` AS `ScopeName`, R.`ScopeVersion` AS `ScopeVersion` FROM (SELECT * FROM `otel_traces` WHERE (`SpanName` = ?)) AS R LEFT SEMI JOIN (SELECT * FROM (SELECT * FROM `otel_traces` WHERE (`SpanName` = ?)) AS _rooted_l WHERE (`TraceId`, `SpanId`) GLOBAL IN (WITH RECURSIVE _struct_rooted_1 AS (SELECT DISTINCT `TraceId`, `SpanId`, `ParentSpanId`, 0 AS _depth FROM `otel_traces` WHERE `ParentSpanId` = '' AND `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM `otel_traces` WHERE (`SpanName` = ?))) UNION ALL SELECT DISTINCT t.`TraceId`, t.`SpanId`, t.`ParentSpanId`, c._depth + 1 FROM `otel_traces` AS t INNER JOIN _struct_rooted_1 AS c ON t.`TraceId` = c.`TraceId` AND t.`ParentSpanId` = c.`SpanId` WHERE c._depth < 128) SELECT DISTINCT `TraceId`, `SpanId` FROM _struct_rooted_1)) AS L ON L.`TraceId` = R.`TraceId` AND L.`ParentSpanId` = R.`SpanId`)
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if(((`SpanName` = ?) OR (`SpanName` = ?)), ifNull(concat(?, toString(`SpanName`)), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT R.`TraceId` AS `TraceId`, R.`SpanId` AS `SpanId`, R.`ParentSpanId` AS `ParentSpanId`, R.`SpanName` AS `SpanName`, R.`Duration` AS `Duration`, R.`Timestamp` AS `Timestamp`, R.`ResourceAttributes` AS `ResourceAttributes`, R.`SpanAttributes` AS `SpanAttributes`, R.`StatusCode` AS `StatusCode`, R.`StatusMessage` AS `StatusMessage`, R.`SpanKind` AS `SpanKind`, R.`ScopeName` AS `ScopeName`, R.`ScopeVersion` AS `ScopeVersion` FROM (SELECT * FROM `otel_traces` WHERE (`SpanName` = ?)) AS R LEFT SEMI JOIN (SELECT * FROM (SELECT * FROM `otel_traces` WHERE (`SpanName` = ?)) AS _rooted_l WHERE (`TraceId`, `SpanId`) GLOBAL IN (WITH RECURSIVE _struct_rooted_1 AS (SELECT DISTINCT `TraceId`, `SpanId`, `ParentSpanId`, 0 AS _depth FROM `otel_traces` WHERE `ParentSpanId` = '' AND `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM `otel_traces` WHERE (`SpanName` = ?))) UNION ALL SELECT DISTINCT t.`TraceId`, t.`SpanId`, t.`ParentSpanId`, c._depth + 1 FROM `otel_traces` AS t INNER JOIN _struct_rooted_1 AS c ON t.`TraceId` = c.`TraceId` AND t.`ParentSpanId` = c.`SpanId` WHERE c._depth < 128) SELECT DISTINCT `TraceId`, `SpanId` FROM _struct_rooted_1)) AS L ON L.`TraceId` = R.`TraceId` AND L.`ParentSpanId` = R.`SpanId`)
