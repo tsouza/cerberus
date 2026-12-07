@@ -32,10 +32,9 @@ INSERT INTO otel_traces (_idx, TraceId, SpanId) VALUES
 Project [TraceId, SpanId, Timestamp, FnArrayElement(FnArrayFilter(t -> (t != ""), FnArrayConcat(FnArrayMap(x_Attributes -> FnIf(((FnMapContainsKey(x_Attributes, "http_status") AND (FnToFloat64OrNull(x_Attributes["http_status"]) < 500)) AND (FnMapContainsKey(x_Attributes, "http_status") AND (FnToFloat64OrNull(x_Attributes["http_status"]) < 500))), FnIfNull(FnConcat("=", FnToString(x_Attributes["http_status"])), ""), ""), Links.Attributes))), -1) AS __cerberus_attr:0:s:http_status]
   Filter predicate=false
     Scan(otel_traces)
--- parity --
-oracle: tempo
-endpoint: /api/search
-scope: full
+-- parity_exempt --
+reason: reference-fetch-layer
+detail: `{ 500 < link.http_status }` has a literal on the left of an ordering comparison, which reference /api/search hands its fetch layer with the operator as written, so the layer returns the spans the filter rejects; internal/traceql/fetch_layer.go reproduces it, while the pipeline-only oracle evaluates the filter over every span
 -- args_optimized --
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
