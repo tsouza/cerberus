@@ -19,10 +19,9 @@ INSERT INTO otel_traces (_idx, TraceId, SpanId) VALUES
 -- chplan --
 Filter predicate=false
   Scan(otel_traces)
--- parity --
-oracle: tempo
-endpoint: /api/search
-scope: full
+-- parity_exempt --
+reason: reference-fetch-layer
+detail: `{ 100ms < event.duration }` has a literal on the left of an ordering comparison, which reference /api/search hands its fetch layer with the operator as written, so the layer returns the spans the filter rejects; internal/traceql/fetch_layer.go reproduces it, while the pipeline-only oracle evaluates the filter over every span
 -- args_optimized --
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
