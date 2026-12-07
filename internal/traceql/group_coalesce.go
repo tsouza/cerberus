@@ -84,11 +84,10 @@ func (p pipelineStage) returnsSpanRows() bool {
 //     keys and spanset attributes are prev's, and its node is prev's span
 //     rows.
 //   - A spanset filter or spanset operation evaluates over each spanset prev
-//     returns, under the query's fetch request (fetchAll, lowerPipeline;
-//     lowerSpansetStage).
-func lowerFollowingStage(prev pipelineStage, el traceql.PipelineElement, fetchAll bool, s schema.Traces) (pipelineStage, error) {
+//     returns (lowerSpansetStage).
+func lowerFollowingStage(prev pipelineStage, el traceql.PipelineElement, fetchDependent bool, s schema.Traces) (pipelineStage, error) {
 	if filters, ok := spansetExpressionFilters(el); ok {
-		return lowerSpansetStage(prev, el, filters, fetchAll, s)
+		return lowerSpansetStage(prev, el, filters, fetchDependent, s)
 	}
 	if g, ok := asGroupOperation(el); ok {
 		spans, key, err := groupSpans(prev.spans, g, s)
@@ -157,23 +156,20 @@ func lowerFollowingStage(prev pipelineStage, el traceql.PipelineElement, fetchAl
 // operation), every column a filter reads is carried onto them once, so the
 // arms of a set operation over them keep one column list.
 //
-// Tempo evaluates the stage over the spans its fetch layer returned. The
-// lowering is exact over them except in four shapes, which are rejected
-// (#4640):
+// Tempo evaluates the stage over the spans its fetch layer returned, and
+// builds one fetch request from every stage of the query. The lowering
+// reads every span the previous stage returned, which is exact unless the
+// query's spanset filters read something that request decides. Three shapes
+// are rejected (#4640):
 //
 //   - a spanset operation after by(), which would relate spans across the
 //     several spansets by() splits a trace into, where Tempo relates spans
 //     within one;
 //   - a stage after select(), which reads, in Tempo's second pass, as nil
 //     every field the stages before select() did not load (#4603);
-//   - a negation when the fetch request keeps AllConditions (fetchAll): the
-//     fetch returns only spans that satisfy the condition the negation's
-//     operand hands it, so the operand holds on every span the stage reads
-//     (#4402);
-//   - a nested-set position when the fetch request does not keep
-//     AllConditions: on a span whose position its predicate does not load,
-//     Tempo reads 0 (#4643).
-func lowerSpansetStage(prev pipelineStage, el traceql.PipelineElement, filters []*traceql.SpansetFilter, fetchAll bool, s schema.Traces) (pipelineStage, error) {
+//   - a query one of whose spanset filters reads what the fetch layer
+//     decides (fetchDependent, readsFetchLayer).
+func lowerSpansetStage(prev pipelineStage, el traceql.PipelineElement, filters []*traceql.SpansetFilter, fetchDependent bool, s schema.Traces) (pipelineStage, error) {
 	_, filter := el.(*traceql.SpansetFilter)
 	src := spansetSource{rows: prev.spans, notCtx: notContextValue}
 	unsupported := ""
@@ -182,16 +178,14 @@ func lowerSpansetStage(prev pipelineStage, el traceql.PipelineElement, filters [
 		unsupported = "after select()"
 	case !filter && len(prev.groupKeys) > 0:
 		unsupported = "after by()"
+	case fetchDependent:
+		unsupported = "in a query whose spanset filters read what the fetch layer decides"
+	}
+	if unsupported != "" {
+		return pipelineStage{}, fmt.Errorf("traceql: pipeline stage %s is unsupported %s", el, unsupported)
 	}
 	var carry []string
 	for _, f := range filters {
-		switch {
-		case unsupported != "":
-		case fetchAll && fieldExprAny(f.Expression, isNegation):
-			unsupported = "negating a condition where the fetch request keeps only spans that satisfy every condition"
-		case !fetchAll && fieldExprAny(f.Expression, isNestedSetPosition):
-			unsupported = "reading a nested-set position where the fetch request keeps spans that satisfy any condition"
-		}
 		pred, err := spansetFilterPredicate(f, src, s)
 		if err != nil {
 			return pipelineStage{}, err
@@ -201,9 +195,6 @@ func lowerSpansetStage(prev pipelineStage, el traceql.PipelineElement, filters [
 				carry = append(carry, c)
 			}
 		}
-	}
-	if unsupported != "" {
-		return pipelineStage{}, fmt.Errorf("traceql: pipeline stage %s is unsupported %s", el, unsupported)
 	}
 	if len(carry) > 0 {
 		src.rows = carrySpanColumns(src.rows, carry, s)
@@ -266,6 +257,76 @@ func fieldExprAny(e traceql.FieldExpression, match func(traceql.FieldExpression)
 		return fieldExprAny(v.Expression, match)
 	}
 	return false
+}
+
+// readsFetchLayer reports whether a spanset filter of p reads something
+// reference Tempo's fetch layer decides rather than its evaluator: which
+// spans the fetch returns, or which value it loads for a span. These are the
+// constructs whose answer depends on the whole query's fetch request
+// (BinaryOperation and UnaryOperation extractConditions in
+// pkg/traceql/ast_conditions.go, vParquet4's span.AttributeFor):
+//
+//   - a negation, whose operand's condition the fetch applies un-negated
+//     (#4402);
+//   - a static or a bare attribute as an operand of `&&` or `||`, which
+//     leaves AllConditions set where a comparison would clear it (#4402);
+//   - a static on the left of a comparison, whose condition keeps the
+//     operator as written (#4406);
+//   - a comparison with nil (`= nil`, `!= nil`), whose condition the fetch
+//     reads in its own way (#4634);
+//   - a nested-set position, which Tempo reads as 0 on a span it did not
+//     load it for (#4643).
+func readsFetchLayer(p traceql.Pipeline) bool {
+	for _, el := range p.Elements {
+		filters, _ := spansetExpressionFilters(el)
+		for _, f := range filters {
+			if fieldExprAny(f.Expression, fetchDecides) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// fetchDecides reports whether e itself is one of the constructs
+// readsFetchLayer lists.
+func fetchDecides(e traceql.FieldExpression) bool {
+	if isNegation(e) || isNestedSetPosition(e) {
+		return true
+	}
+	if u, ok := asUnaryOperation(e); ok {
+		return u.Op == traceql.OpExists || u.Op == traceql.OpNotExists
+	}
+	b, ok := e.(*traceql.BinaryOperation)
+	if !ok {
+		return false
+	}
+	if _, static := asStatic(b.LHS); static {
+		return true
+	}
+	if b.Op == traceql.OpAnd || b.Op == traceql.OpOr {
+		for _, operand := range []traceql.FieldExpression{b.LHS, b.RHS} {
+			_, static := asStatic(operand)
+			_, attribute := fieldExprAttribute(operand)
+			if static || attribute {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// asStatic unwraps e into a Static when it is one, in value or pointer form.
+func asStatic(e traceql.FieldExpression) (traceql.Static, bool) {
+	switch v := e.(type) {
+	case traceql.Static:
+		return v, true
+	case *traceql.Static:
+		if v != nil {
+			return *v, true
+		}
+	}
+	return traceql.Static{}, false
 }
 
 // isNegation reports whether e is a logical NOT.

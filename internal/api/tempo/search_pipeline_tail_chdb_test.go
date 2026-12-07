@@ -81,29 +81,6 @@ func TestSearchSpansetStageAfterAnotherStage_ChDB(t *testing.T) {
 		{`{ } | coalesce() | { name = "b" }`, []string{
 			"001: [] 012(b){} m=1",
 		}},
-		// With an aggregate, a by() or an OR, the fetch request does not keep
-		// AllConditions and returns every span (`{ }` hands it a match-all
-		// condition), so the filter evaluates its NOT span by span.
-		{`{ } | count() > 0 | { !(status = error) }`, []string{
-			"002: [count()=i:1] 013{} m=1",
-			"001: [count()=i:2] 012{} m=1",
-		}},
-		{`{ } | { status = error || !(name = "b") }`, []string{
-			"003: [] 014{status=s:error} m=1",
-			"002: [] 013{} m=1",
-			"001: [] 011{status=s:error} m=1",
-		}},
-		{`{ } | count() > 0 | { kind = server && !(status = error) }`, []string{
-			"002: [count()=i:1] 013{kind=s:server} m=1",
-			"001: [count()=i:2] 012{kind=s:server} m=1",
-		}},
-		{`by(name) | { !(status = error) }`, []string{
-			"002: [by(name)=s:c] 013(c){} m=1",
-			"001: [by(name)=s:b] 012(b){} m=1",
-		}},
-		{`{ } | count() > 1 | { span.rpc.method = "B" || !(name = "a") }`, []string{
-			"001: [count()=i:2] 012{rpc.method=s:B} m=1",
-		}},
 		// A filter after a structural relation reads the attribute over the
 		// relation's span envelope, which carries no materialized column.
 		{`{ } > { } | { span.rpc.method = "B" }`, []string{
@@ -136,7 +113,6 @@ func TestMetricsSpansetStageAfterAnotherStage_ChDB(t *testing.T) {
 		// Trace ...003's error span goes with its one-span trace.
 		{`{ resource.service.name = "tail" } | count() > 1 | { status = error } | count_over_time()`, 1},
 		{`{ resource.service.name = "tail" } | by(name) | { name = "b" } | count_over_time()`, 1},
-		{`{ resource.service.name = "tail" } | count() > 0 | { !(status = error) } | count_over_time()`, 2},
 		{`{ resource.service.name = "tail" } | count() > 1 | { } > { } | count_over_time()`, 1},
 	}
 	for _, materialized := range []bool{false, true} {
@@ -225,9 +201,8 @@ func TestSearchSpansetFilterAfterRelationReadsEventFields_ChDB(t *testing.T) {
 
 // TestSearchSpansetStageAfterSelectOrGroupRejected_ChDB pins the shapes
 // still rejected (#4640): a spanset operation while a by() split is in
-// effect, a spanset filter or operation after select(), a negation where
-// the fetch request keeps AllConditions, and a nested-set position where it
-// does not.
+// effect, a spanset filter or operation after select(), and any such stage
+// in a query whose spanset filters read what Tempo's fetch layer decides.
 func TestSearchSpansetStageAfterSelectOrGroupRejected_ChDB(t *testing.T) {
 	srv := newMaterializedServer(t, false, pipelineTailSeed)
 	for _, query := range []string{
@@ -236,7 +211,13 @@ func TestSearchSpansetStageAfterSelectOrGroupRejected_ChDB(t *testing.T) {
 		`{ } | select(name) | { status = error }`,
 		`{ } | select(name) | { } && { }`,
 		`{ } | { !(status = error) }`,
-		`{ } | { kind = server && !(status = error) }`,
+		`{ } | count() > 0 | { !(status = error) }`,
+		`{ } | count() > 0 | { kind = server && !(status = error) }`,
+		`{ !(status = error) } | count() > 0 | { }`,
+		`{ } | { status = error || !(name = "b") }`,
+		`{ } | { true || status = error }`,
+		`{ } | count() > 0 | { 5 < span.n }`,
+		`{ } | count() > 0 | { span.foo = nil }`,
 		`{ } | count() > 0 | { nestedSetParent != -1 }`,
 		`by(name) | { nestedSetLeft = 0 }`,
 	} {

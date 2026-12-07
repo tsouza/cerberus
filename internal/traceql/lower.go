@@ -149,7 +149,7 @@ func lowerRoot(expr *traceql.RootExpr, s schema.Traces) (plan, spanSets chplan.N
 		pipeline = dropGroupByBeforeMetrics(pipeline)
 	}
 
-	stage, err := lowerPipeline(pipeline, tableSource(s), expr.FetchAllConditions(), s)
+	stage, err := lowerPipeline(pipeline, tableSource(s), readsFetchLayer(expr.Pipeline), s)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -217,11 +217,11 @@ func lowerRoot(expr *traceql.RootExpr, s schema.Traces) (plan, spanSets chplan.N
 // A pipeline that opens with a scalar filter, `by(...)` or `select(...)`
 // lowers as if `{ }` came first (withImplicitSpansetFilter).
 //
-// The first element is evaluated over src. fetchAll is whether reference
-// Tempo's fetch request for the query keeps only the spans that satisfy every
-// condition (RootExpr.FetchAllConditions), which a spanset filter or spanset
-// operation after another stage depends on (lowerSpansetStage).
-func lowerPipeline(p traceql.Pipeline, src spansetSource, fetchAll bool, s schema.Traces) (pipelineStage, error) {
+// The first element is evaluated over src. fetchDependent is whether a
+// spanset filter of the query reads what reference Tempo's fetch layer
+// decides (readsFetchLayer), which rejects a spanset filter or spanset
+// operation after another stage (lowerSpansetStage).
+func lowerPipeline(p traceql.Pipeline, src spansetSource, fetchDependent bool, s schema.Traces) (pipelineStage, error) {
 	if len(p.Elements) == 0 {
 		return pipelineStage{}, fmt.Errorf("traceql: empty pipeline")
 	}
@@ -232,7 +232,7 @@ func lowerPipeline(p traceql.Pipeline, src spansetSource, fetchAll bool, s schem
 	}
 	stage := pipelineStage{node: first.spans, spans: spanGranularOperand(first.spans, s)}
 	for _, el := range p.Elements[1:] {
-		stage, err = lowerFollowingStage(stage, el, fetchAll, s)
+		stage, err = lowerFollowingStage(stage, el, fetchDependent, s)
 		if err != nil {
 			return pipelineStage{}, err
 		}
@@ -912,8 +912,8 @@ func lowerSpansetExpr(e traceql.SpansetExpression, src spansetSource, s schema.T
 // for the Tempo semantics that fixes.
 //
 // The grammar admits a parenthesised pipeline operand only in a pipeline's
-// first stage, so the operand reads the spans table. Its query's fetch request
-// does not keep AllConditions: SpansetOperation.extractConditions clears it.
+// first stage, and no spanset filter or spanset operation after another stage
+// inside it, so the operand reads the spans table and fetchDependent is moot.
 func lowerSpansetOperand(p traceql.Pipeline, s schema.Traces) (spansetOperand, error) {
 	stage, err := lowerPipeline(p, tableSource(s), false, s)
 	if err != nil {
@@ -977,8 +977,8 @@ type spansetSource struct {
 	// notCtx is notContextTop for a pipeline's first element, whose NOT and
 	// OR rules model the spans reference Tempo's fetch layer returns, and
 	// notContextValue after another stage, where each span the stage before
-	// returned is evaluated as FieldExpression.execute does
-	// (lowerSpansetStage).
+	// returned is evaluated as FieldExpression.execute does. The two agree on
+	// every filter lowerSpansetStage accepts (readsFetchLayer).
 	notCtx notContext
 }
 
