@@ -8,6 +8,7 @@
     "search | scoped_link_trace_id_present",
     "search | scoped_span_id_not_nil",
     "search | static_bool_or_true_beside_span",
-    "search | structural_parent_distinct_spans"
+    "search | structural_parent_distinct_spans",
+    "tag_values_v2 | tag_values_v2_condition_group_metrics_query"
   ]
 }

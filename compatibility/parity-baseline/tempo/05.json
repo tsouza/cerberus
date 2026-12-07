@@ -5,6 +5,7 @@
   "cases": [
     "metrics_range | drilldown_breakdown_kind_not_nil",
     "search | aggregate_avg_trace_duration_gt_1s",
-    "search | scoped_trace_root_name_regex"
+    "search | scoped_trace_root_name_regex",
+    "tag_values_v2 | tag_values_v2_condition_group_literal"
   ]
 }
