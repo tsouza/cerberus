@@ -3503,6 +3503,12 @@ const (
 	// matches *no* row on the right. Used by structural_join.go for
 	// the negated TraceQL operators (`!>`, `!<`, `!~`, `!>>`, `!<<`).
 	LeftAntiJoin JoinKind = "LEFT ANTI JOIN"
+	// LeftSemiJoin renders as "LEFT SEMI JOIN" — ClickHouse-specific
+	// flavour that returns each row from the left side whose ON predicate
+	// matches *at least one* row on the right, once however many match.
+	// Used by structural_join.go for the positive direct TraceQL
+	// operators (`>`, `<`).
+	LeftSemiJoin JoinKind = "LEFT SEMI JOIN"
 )
 
 // joinClause is one entry in a QueryBuilder's join chain. Rendered
