@@ -3,6 +3,8 @@
   "head": "tempo-grpc",
   "bucket": "11",
   "cases": [
+    "search | fetch_static_or_compound",
+    "search | fetch_trace_scoped_or_not_static",
     "search | group_by_root_name"
   ]
 }

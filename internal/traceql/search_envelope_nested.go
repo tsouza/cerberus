@@ -229,8 +229,8 @@ func (r *nestedReader) loads(c traceql.FetchCondition) (chplan.Expr, error) {
 // the event and link spanset filters compare it (lowerNestedAttrBinary,
 // lowerNestedIntrinsicBinary, lowerNestedArrayFold), with the array operators
 // the parser folds an `||` of `=` or `=~`, or an `&&` of `!=` or `!~`, into.
-// text is true for a value an attribute map holds, whose folded elements
-// compare as text.
+// text is true for a value an attribute map holds: its folded elements
+// compare as text, and a single comparison is typed by typedElementOperand.
 func elementComparison(op traceql.Operator, value chplan.Expr, operand traceql.Static, text bool) (chplan.Expr, error) {
 	switch op {
 	case traceql.OpIn, traceql.OpNotIn, traceql.OpRegexMatchAny, traceql.OpRegexMatchNone:
@@ -264,6 +264,12 @@ func elementComparison(op traceql.Operator, value chplan.Expr, operand traceql.S
 	rhs, err := lowerStatic(operand)
 	if err != nil {
 		return nil, err
+	}
+	if text {
+		var numeric bool
+		if cop, rhs, numeric = typedElementOperand(cop, rhs, false); numeric {
+			value = &chplan.FuncCall{Fn: chplan.FnToFloat64OrNull, Args: []chplan.Expr{value}}
+		}
 	}
 	return &chplan.Binary{Op: cop, Left: value, Right: rhs}, nil
 }

@@ -393,7 +393,7 @@ func poolPredicate(pool []traceql.FetchCondition, s schema.Traces) (pred chplan.
 	lowered.MaterializedSpanAttributeColumns = nil
 	attr := traceql.Attribute{Scope: traceql.AttributeScopeSpan, Name: poolValueKey}
 	for _, c := range pool {
-		cmp, err := lowerBooleanFieldExpr(&traceql.BinaryOperation{Op: c.Op, LHS: attr, RHS: c.Operand}, lowered, notContextTop)
+		cmp, err := lowerBooleanFieldExpr(&traceql.BinaryOperation{Op: c.Op, LHS: attr, RHS: c.Operand}, lowered, false)
 		if err != nil {
 			return nil, false, err
 		}

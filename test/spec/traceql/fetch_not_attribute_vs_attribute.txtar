@@ -1,0 +1,62 @@
+-- query.traceql --
+{ !(name = resource.service.name) }
+-- seed --
+CREATE TABLE otel_traces (
+    TraceId String,
+    SpanId String,
+    SpanName String,
+    ResourceAttributes Map(String, String)
+) ENGINE = MergeTree ORDER BY SpanId;
+INSERT INTO otel_traces (TraceId, SpanId, SpanName, ResourceAttributes) VALUES
+    ('a0000000000000000000000000000001', 'aaaa', 'checkout', map('service.name', 'checkout')),
+    ('a0000000000000000000000000000001', 'bbbb', 'charge', map('service.name', 'checkout')),
+    ('a0000000000000000000000000000002', 'cccc', 'lookup', map('service.name', 'payments'));
+-- expected_rows --
+[
+  ["charge", {"__cerberus_attr:1:s:service.name": "=checkout", "__cerberus_name": "=charge", "__cerberus_parentSpanID": "", "__cerberus_spanID": "bbbb", "__cerberus_traceID": "a0000000000000000000000000000001", "service.name": "checkout"}, "1970-01-01T00:00:00Z", 0],
+  ["lookup", {"__cerberus_attr:1:s:service.name": "=payments", "__cerberus_name": "=lookup", "__cerberus_parentSpanID": "", "__cerberus_spanID": "cccc", "__cerberus_traceID": "a0000000000000000000000000000002", "service.name": "payments"}, "1970-01-01T00:00:00Z", 0]
+]
+-- parity --
+oracle: tempo
+endpoint: /api/search
+scope: full
+-- args --
+[0] string = "="
+[1] string = ""
+[2] string = "service.name"
+[3] string = "="
+[4] string = "service.name"
+[5] string = ""
+[6] string = ""
+[7] string = "service.name"
+[8] string = "service.name"
+-- args_optimized --
+[0] string = "__cerberus_traceID"
+[1] string = "__cerberus_parentSpanID"
+[2] string = "__cerberus_spanID"
+[3] string = "__cerberus_name"
+[4] string = "="
+[5] string = ""
+[6] string = "__cerberus_attr:1:s:service.name"
+[7] string = "service.name"
+[8] string = "="
+[9] string = "service.name"
+[10] string = ""
+[11] string = ""
+[12] string = "service.name"
+[13] string = "service.name"
+-- chplan --
+Project [TraceId, SpanId, Timestamp, FnIfNull(FnConcat("=", FnToString(SpanName)), "") AS __cerberus_name, FnIf(FnMapContainsKey(ResourceAttributes, "service.name"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["service.name"])), ""), "") AS __cerberus_attr:1:s:service.name]
+  Filter predicate=FnNot((FnMapContainsKey(ResourceAttributes, "service.name") AND (SpanName = ResourceAttributes["service.name"])))
+    Scan(otel_traces)
+-- settings --
+enable_analyzer=1
+enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
+log_comment=cerb:project
+max_bytes_before_external_group_by=536870912
+max_bytes_before_external_sort=536870912
+use_query_condition_cache=1
+-- sql --
+SELECT `TraceId`, `SpanId`, `Timestamp`, ifNull(concat(?, toString(`SpanName`)), ?) AS `__cerberus_name`, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:1:s:service.name` FROM (SELECT * FROM `otel_traces` WHERE not((mapContains(`ResourceAttributes`, ?) AND (`SpanName` = `ResourceAttributes`[?]))))
+-- sql_optimized --
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, ifNull(concat(?, toString(`SpanName`)), ?), ?, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE not((mapContains(`ResourceAttributes`, ?) AND (`SpanName` = `ResourceAttributes`[?]))))

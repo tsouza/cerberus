@@ -31,6 +31,13 @@ type NestedArrayExists struct {
 	// scoped attributes and nested intrinsics. When Presence is not
 	// PresenceCompare, Op and Value are unused (Value is nil).
 	Presence NestedPresence
+	// Numeric reads each element's value as a number before the
+	// comparison: `toFloat64OrNull(x[Key]) <Op> <Value>`. The OTel-CH
+	// Attributes maps are String-valued, so a comparison against a number
+	// needs the conversion ClickHouse will not infer; a value that does not
+	// parse reads NULL and the element does not match. Like Op and Value,
+	// it applies only when Presence is PresenceCompare.
+	Numeric bool
 }
 
 // NestedPresence enumerates the existence-probe modes of
@@ -68,7 +75,7 @@ func (n *NestedArrayExists) Equal(other Expr) bool {
 	if !ok {
 		return false
 	}
-	if n.Column != o.Column || n.SubField != o.SubField || n.Key != o.Key || n.Op != o.Op || n.Presence != o.Presence {
+	if n.Column != o.Column || n.SubField != o.SubField || n.Key != o.Key || n.Op != o.Op || n.Presence != o.Presence || n.Numeric != o.Numeric {
 		return false
 	}
 	if n.Value == nil || o.Value == nil {

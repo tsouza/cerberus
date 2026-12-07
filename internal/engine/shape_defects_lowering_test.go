@@ -123,7 +123,11 @@ func TestShapeDefects_RealLowerings(t *testing.T) {
 			return lowerTraceQL(t, `{ trace:id = "`+shapeDefectTestTraceIDValue+`" }`)
 		}, 1, nil},
 		{"traceql trace-id with a negated mixed conjunction", func(t *testing.T) chplan.Node {
-			return lowerTraceQL(t, `{ trace:id = "`+shapeDefectTestTraceIDValue+`" && !(trace:id = "`+shapeDefectTestTraceIDValue+`" && span.foo = "nope") }`)
+			// The unscoped .foo clears reference Tempo's AllConditions, so the
+			// fetch layer implies no part of the negated conjunction and the
+			// filter keeps it (internal/traceql/fetch_layer.go), as
+			// test/chserver's projection-filtering probe does.
+			return lowerTraceQL(t, `{ trace:id = "`+shapeDefectTestTraceIDValue+`" && !(trace:id = "`+shapeDefectTestTraceIDValue+`" && .foo = "nope") }`)
 		}, 1, 0},
 		{"traceql trace-id with a negated disjunction", func(t *testing.T) chplan.Node {
 			return lowerTraceQL(t, `{ trace:id = "`+shapeDefectTestTraceIDValue+`" && !(trace:id = "`+shapeDefectTestTraceIDValue+`" || span.foo = "nope") }`)

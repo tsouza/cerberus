@@ -4,6 +4,7 @@
   "bucket": "3d",
   "cases": [
     "metrics_range | metrics_quantile_over_time_p95",
+    "search | fetch_static_left_event_duration",
     "search | set_or_two_services",
     "search | spansets_by_kind",
     "tag_values_v2 | tag_values_v2_service_name",

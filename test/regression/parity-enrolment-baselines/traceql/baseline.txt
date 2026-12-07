@@ -41,15 +41,10 @@ event_attribute.txtar
 event_attribute_regex.txtar
 event_name.txtar
 event_name_intrinsic.txtar
+fetch_not_attribute_vs_attribute.txtar
+fetch_not_root_name_vs_name.txtar
 flip_event_eq_fallthrough.txtar
-flip_event_ge.txtar
-flip_event_lt_duration.txtar
-flip_link_ge.txtar
-flip_link_gt.txtar
-flip_link_le.txtar
-flip_link_lt.txtar
 flip_link_ne_fallthrough.txtar
-flip_link_numeric.txtar
 float_attr.txtar
 http_status_int.txtar
 instrumentation_name_intrinsic.txtar
@@ -72,7 +67,6 @@ nested_set_left_position.txtar
 nested_set_parent_nonroot.txtar
 nested_set_parent_root.txtar
 nested_set_parent_rooted_positive.txtar
-nil_on_arithmetic_expr.txtar
 not_eq_attr.txtar
 not_eq_attr_absent_key.txtar
 not_in_unbacked_attr_fold.txtar

@@ -122,7 +122,15 @@ var statementWindowCases = []statementWindowCase{
 			"[start, end] only f1 and 71 are, and a numbering that read 10:00:00 or the lookback would number c2, d2 or 83",
 	},
 	{
+		// The filter reads intrinsics only, so Tempo's metrics engine counts
+		// the spans its fetch layer returns without evaluating the filter
+		// (engine_metrics.go optimize), and those are every span row.
 		query: `{ rootName = name } | count_over_time()`,
+		want:  []float64{8, 3},
+		why:   "every span row: the filter reads two intrinsics with no predicate, and Tempo evaluates no filter then",
+	},
+	{
+		query: `{ rootName = name && resource.service.name = "svc" } | count_over_time()`,
 		want:  []float64{4, 2},
 		why: "a1, b1, d2 and 81, then f1 and 71, d2's root d1 lying inside the lookback; read inside the " +
 			"statement's span alone d2 has no root (3, 2), and read past the lookback e2 resolves root 'z' (5, 2)",
@@ -135,6 +143,11 @@ var statementWindowCases = []statementWindowCase{
 	},
 	{
 		query: `{ traceDuration > duration } | count_over_time()`,
+		want:  []float64{8, 3},
+		why:   "every span row: the filter reads two intrinsics with no predicate, and Tempo evaluates no filter then",
+	},
+	{
+		query: `{ traceDuration > duration && resource.service.name = "svc" } | count_over_time()`,
 		want:  []float64{7, 2},
 		why: "the spans of every trace longer than its 0.1s spans: every span row but e2, then b2 and f1; " +
 			"measured inside the statement's span alone (5, 1), and measured past the lookback (8, 3)",
