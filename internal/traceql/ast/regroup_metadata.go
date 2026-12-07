@@ -91,11 +91,14 @@ func elemRegroups(elem any) bool {
 // (pkg/traceql storage.go Condition): an attribute the fetch layer reads, and
 // the predicate it reads it under, Op over the literal Operand. Op is OpNone
 // for an attribute read with no predicate; OpExists and OpNotExists take no
-// operand.
+// operand. SecondPass marks a condition of the second fetch pass
+// (FetchSpansRequest.SecondPassConditions), which reads the spans the first
+// pass returned again after the pipeline evaluated them.
 type FetchCondition struct {
-	Attribute Attribute
-	Op        Operator
-	Operand   Static
+	Attribute  Attribute
+	Op         Operator
+	Operand    Static
+	SecondPass bool
 }
 
 // FetchConditions returns the conditions reference Tempo's fetch request
@@ -112,7 +115,23 @@ func (r *RootExpr) FetchConditions() []FetchCondition {
 	}
 	c := fetchConditions{all: true}
 	c.pipeline(r.Pipeline)
-	return append(slices.Clip(c.conds), c.secondPass...)
+	second := slices.Clone(c.secondPass)
+	for i := range second {
+		second[i].SecondPass = true
+	}
+	return append(slices.Clip(c.conds), second...)
+}
+
+// FetchAllConditions reports whether reference Tempo's fetch request for r's
+// spanset pipeline sets AllConditions: its first pass returns only the spans
+// that satisfy every first-pass condition.
+func (r *RootExpr) FetchAllConditions() bool {
+	if r == nil {
+		return false
+	}
+	c := fetchConditions{all: true}
+	c.pipeline(r.Pipeline)
+	return c.all
 }
 
 // FetchRequest is reference Tempo's fetch request for a whole query
