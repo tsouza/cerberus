@@ -4,6 +4,7 @@
   "bucket": "30",
   "cases": [
     "search | coalesce_root_service_name_eq",
-    "search | fetch_not_or_true"
+    "search | fetch_not_or_true",
+    "search | typed_event_ge"
   ]
 }
