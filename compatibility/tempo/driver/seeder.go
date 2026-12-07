@@ -626,7 +626,9 @@ func insertCHTraces(ctx context.Context, conn driver.Conn, traces []*fixtureTrac
         SpanName, SpanKind, ServiceName,
         ScopeName, ScopeVersion,
         ResourceAttributes, SpanAttributes,
-        Duration, StatusCode, StatusMessage
+        Duration, StatusCode, StatusMessage,
+        Events.Timestamp, Events.Name, Events.Attributes,
+        Links.TraceId, Links.SpanId, Links.TraceState, Links.Attributes
     )`)
 	if err != nil {
 		return fmt.Errorf("prepare batch: %w", err)
@@ -639,6 +641,7 @@ func insertCHTraces(ctx context.Context, conn driver.Conn, traces []*fixtureTrac
 			// non-negative difference of two such values.
 			ts := time.Unix(0, int64(s.StartTimeUnixNano))               //nolint:gosec // seeder-controlled 2026 ns, fits int64
 			dur := int64(s.EndTimeUnixNano) - int64(s.StartTimeUnixNano) //nolint:gosec // seeder-controlled 2026 ns, fits int64
+			events, links := eventColumns(s.Events), linkColumns(s.Links)
 			if err := batch.Append(
 				ts,
 				hex.EncodeToString(s.TraceId),
@@ -661,6 +664,8 @@ func insertCHTraces(ctx context.Context, conn driver.Conn, traces []*fixtureTrac
 				uint64(dur), //nolint:gosec // dur is positive (end > start)
 				statusCodeCH(s.Status),
 				statusMessage(s.Status),
+				events.timestamps, events.names, events.attributes,
+				links.traceIDs, links.spanIDs, links.traceStates, links.attributes,
 			); err != nil {
 				return fmt.Errorf("append span %s: %w", s.Name, err)
 			}
@@ -670,6 +675,58 @@ func insertCHTraces(ctx context.Context, conn driver.Conn, traces []*fixtureTrac
 		return fmt.Errorf("send batch: %w", err)
 	}
 	return nil
+}
+
+// eventsNested is a span's events as the OTel-CH exporter's Events Nested
+// columns: one array per sub-column, index-aligned.
+type eventsNested struct {
+	timestamps []time.Time
+	names      []string
+	attributes []map[string]string
+}
+
+// eventColumns lays a span's events out as the Events Nested columns, so the
+// read path sees the same events the OTLP push hands reference Tempo.
+func eventColumns(events []*otlptrace.Span_Event) eventsNested {
+	out := eventsNested{
+		timestamps: make([]time.Time, 0, len(events)),
+		names:      make([]string, 0, len(events)),
+		attributes: make([]map[string]string, 0, len(events)),
+	}
+	for _, e := range events {
+		out.timestamps = append(out.timestamps, time.Unix(0, int64(e.TimeUnixNano))) //nolint:gosec // seeder-controlled 2026 ns, fits int64
+		out.names = append(out.names, e.Name)
+		out.attributes = append(out.attributes, keyValuesToMap(e.Attributes))
+	}
+	return out
+}
+
+// linksNested is a span's links as the OTel-CH exporter's Links Nested
+// columns: one array per sub-column, index-aligned, ids hex-encoded as the
+// exporter writes them.
+type linksNested struct {
+	traceIDs    []string
+	spanIDs     []string
+	traceStates []string
+	attributes  []map[string]string
+}
+
+// linkColumns lays a span's links out as the Links Nested columns, so the
+// read path sees the same links the OTLP push hands reference Tempo.
+func linkColumns(links []*otlptrace.Span_Link) linksNested {
+	out := linksNested{
+		traceIDs:    make([]string, 0, len(links)),
+		spanIDs:     make([]string, 0, len(links)),
+		traceStates: make([]string, 0, len(links)),
+		attributes:  make([]map[string]string, 0, len(links)),
+	}
+	for _, l := range links {
+		out.traceIDs = append(out.traceIDs, hex.EncodeToString(l.TraceId))
+		out.spanIDs = append(out.spanIDs, hex.EncodeToString(l.SpanId))
+		out.traceStates = append(out.traceStates, l.TraceState)
+		out.attributes = append(out.attributes, keyValuesToMap(l.Attributes))
+	}
+	return out
 }
 
 // keyValuesToMap is the inverse of keyValues and intKeyValue — handy for the
