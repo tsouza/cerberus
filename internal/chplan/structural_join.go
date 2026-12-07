@@ -29,7 +29,7 @@ package chplan
 //	StructuralUnionSibling    — `A &~ B`
 //
 // Direct parent-child (`>` / `<`) and sibling (`~`) emit as a single
-// INNER JOIN on (TraceID, SpanID/ParentSpanID). Recursive forms
+// join on (TraceID, SpanID/ParentSpanID). Recursive forms
 // (`>>` / `<<`) walk the parent chain via a CH `WITH RECURSIVE` CTE
 // — see internal/chsql/structural_join.go for the emission strategy.
 //
@@ -129,7 +129,7 @@ func (op StructuralOp) Positive() StructuralOp {
 // than the cap the walk still terminates at the natural fixpoint, so
 // the cap is invisible in the common case. The optimizer may set this
 // from a configured ceiling. For the direct ops (`>` / `<` / `~`) the
-// field is ignored: those always emit a single-level INNER JOIN.
+// field is ignored: those always emit a single-level join.
 //
 // ExtraProjectionColumns lists non-key columns the emitter should re-
 // expose as bare-name aliases in the wrap subquery (in addition to the

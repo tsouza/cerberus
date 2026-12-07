@@ -826,7 +826,8 @@ func lowerSpansetOperand(p traceql.Pipeline, s schema.Traces) (spansetOperand, e
 // (`!>` / `!<` / `!>>` / `!<<` / `!~`), and the union-prefixed
 // variants (`&>` / `&<` / `&>>` / `&<<` / `&~`). The negated forms
 // lower to the same StructuralJoin shape with a `Not…` Op constant;
-// the emitter swaps the outer INNER JOIN for a LEFT ANTI JOIN. The
+// the emitter renders the negated relation (a LEFT ANTI JOIN, or for
+// `!~` the per-parent sibling aggregate). The
 // union forms lower to a `Union…` Op constant; the emitter emits the
 // positive relation twice (once projecting each side) glued with a
 // UNION ALL deduped on span identity.
