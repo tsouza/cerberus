@@ -4,6 +4,7 @@
   "bucket": "14",
   "cases": [
     "search | direct_child_op_client_under_checkout",
+    "search | typed_link_bool_ne",
     "tag_values_v2 | tag_values_v2_malformed_query_unfiltered"
   ]
 }

@@ -143,13 +143,13 @@ func isSpanRowProjection(p *chplan.Project) bool {
 }
 
 // SearchRun is what SearchResult returns: the eager engine.Result both Search
-// transports shape into trace summaries, plus the root metadata the search
-// already looked up for its chosen traces. ResolveSearchRoots reuses that
-// metadata instead of issuing the root lookup again.
+// transports shape into trace summaries, plus the summary lookup's answer the
+// search already read for its chosen traces. resolveSummaryTraces reuses that
+// answer instead of issuing the lookup again.
 type SearchRun struct {
 	engine.Result
-	// roots is the root lookup's answer for every chosen trace, keyed by trace
-	// id, when rootsLooked is set.
+	// roots is the summary lookup's answer for every chosen trace, keyed by
+	// trace id, when rootsLooked is set.
 	roots       map[string]rootMetadata
 	rootsLooked bool
 }
@@ -158,7 +158,7 @@ type SearchRun struct {
 // SINGLE place the two-phase split decision lives, so the HTTP and gRPC heads
 // physically cannot diverge — the HTTP-only two-phase gap this closes.
 // Callers apply toTraceSummaries / TruncateSummaries / spss over the run's
-// Samples, then ResolveSearchRoots.
+// Samples, then resolveSummaryTraces.
 //
 // A positive recursive structural search (`A >> B` / `A << B`, plus negated
 // `!>>` / union `&>>`) lowers to a WITH RECURSIVE closure INNER JOINed to the
@@ -295,41 +295,25 @@ func isStructuralSearch(plan chplan.Node) bool {
 // read drained (drainChosen) and that read answers the search in place of
 // res.
 //
-// The question rides the root lookup when a chosen trace lacks its root row,
-// the lookup the callers would otherwise issue for those traces: it covers
-// every chosen trace, and the run carries its answer for ResolveSearchRoots.
-// Otherwise it is a statement of its own that reads the chosen traces'
-// Timestamp alone and stops at the first span it finds.
+// The question rides the summary lookup (resolveTraceRootsWithin), which the
+// callers issue for every chosen trace anyway, and the run carries its answer
+// for resolveSummaryTraces.
 func (h *Handler) drainIfOutside(ctx context.Context, query string, res engine.Result, limit int) (SearchRun, error) {
 	run := SearchRun{Result: res}
 	outside := traceql_lower.SearchDrainOutside(ctx, h.Schema)
-	summaries, missing := toTraceSummaries(res.Samples, DefaultSpansPerSpanSet)
-	summaries, missing = TruncateSummaries(summaries, missing, limit)
+	summaries := TruncateSummaries(toTraceSummaries(res.Samples, DefaultSpansPerSpanSet), limit)
 	if outside == nil || len(summaries) == 0 {
 		return run, nil
 	}
-	chosen := make([]string, len(summaries))
-	for i := range summaries {
-		chosen[i] = summaries[i].TraceID
-	}
+	chosen := summaryTraceIDs(summaries)
 	extends := true
-	if len(missing) > 0 {
-		roots, err := h.resolveTraceRootsWithin(ctx, chosen, outside)
-		if err != nil {
-			h.Logger.Warn("cerberus tempo search root and extent lookup failed; reading the chosen traces drained",
-				"err", err, "traces", len(chosen))
-		} else {
-			run.roots, run.rootsLooked = roots, true
-			extends = anyExtendsOutside(chosen, roots)
-		}
+	roots, err := h.resolveTraceRootsWithin(ctx, chosen, outside)
+	if err != nil {
+		h.Logger.Warn("cerberus tempo search summary lookup failed; reading the chosen traces drained",
+			"err", err, "traces", len(chosen))
 	} else {
-		ids, err := h.queryTraceIDs(ctx, extendingTracePlan(h.Schema, chosen, outside), "search extent")
-		if err != nil {
-			h.Logger.Warn("cerberus tempo search extent lookup failed; reading the chosen traces drained",
-				"err", err, "traces", len(chosen))
-		} else {
-			extends = len(ids) > 0
-		}
+		run.roots, run.rootsLooked = roots, true
+		extends = anyExtendsOutside(chosen, roots)
 	}
 	if !extends {
 		return run, nil
@@ -352,26 +336,6 @@ func anyExtendsOutside(chosen []string, roots map[string]rootMetadata) bool {
 		}
 	}
 	return false
-}
-
-// extendingTracePlan selects at most one trace id among ids whose trace has a
-// span matching outside:
-//
-//	Project[TraceId]
-//	  Limit(1)
-//	    Filter(TraceId IN ids AND outside)
-//	      Scan
-func extendingTracePlan(s schema.Traces, ids []string, outside chplan.Expr) chplan.Node {
-	return &chplan.Project{
-		Input: &chplan.Limit{
-			Input: &chplan.Filter{
-				Input:     traceql_lower.SpanScan(s),
-				Predicate: &chplan.Binary{Op: chplan.OpAnd, Left: traceIDsIn(s.TraceIDColumn, ids), Right: outside},
-			},
-			Count: 1,
-		},
-		Projections: []chplan.Projection{{Expr: &chplan.ColumnRef{Name: s.TraceIDColumn}}},
-	}
 }
 
 // runTwoPhase executes a search in two phases and returns the engine.Result

@@ -1,9 +1,23 @@
 -- query.traceql --
 { event.exception.type = nil }
 -- sql --
-SELECT * FROM `otel_traces` WHERE arrayExists(x -> not(mapContains(x, ?)), `Events`.`Attributes`)
+SELECT `TraceId`, `SpanId`, `Timestamp`, mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), arrayFold((acc, e) -> mapUpdate(acc, e), arrayMap(x_Attributes -> if((not(mapContains(x_Attributes, ?)) AND (length(mapKeys(x_Attributes)) > ?)), mapFilter((k, v) -> (v != ?), map(?, if((not(mapContains(x_Attributes, ?)) AND (length(mapKeys(x_Attributes)) > ?)), ?, ?))), CAST(map(), ?)), `Events.Attributes`), CAST(map(), ?))) AS `__cerberus_attrs:event` FROM (SELECT * FROM `otel_traces` WHERE arrayExists(x -> not(mapContains(x, ?)), `Events`.`Attributes`))
 -- args --
 [0] string = "exception.type"
+[1] string = "__cerberus_attr:0:s:exception.type"
+[2] string = ""
+[3] string = "="
+[4] string = "exception.type"
+[5] int64 = 0
+[6] string = ""
+[7] string = "exception.type"
+[8] string = "exception.type"
+[9] int64 = 0
+[10] string = "nil"
+[11] string = ""
+[12] string = "Map(String,String)"
+[13] string = "Map(String,String)"
+[14] string = "exception.type"
 -- seed --
 CREATE TABLE otel_traces (
     _idx UInt64,
@@ -17,11 +31,12 @@ INSERT INTO otel_traces (_idx, TraceId, SpanId) VALUES
     (2, 'a0000000000000000000000000000001', '0000000000000003');
 -- expected_rows --
 [
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000002", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
+  ["", {"__cerberus_attr:0:s:exception.type": "=nil", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000002", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
 ]
 -- chplan --
-Filter predicate=nestedArrayExists(Events.Attributes lacksKey "exception.type")
-  Scan(otel_traces)
+Project [TraceId, SpanId, Timestamp, FnMapApply((k, v) -> FnTuple(FnTransform(k, FnArray("exception.type"), FnArray("__cerberus_attr:0:s:exception.type"), ""), FnConcat("=", FnAssumeNotNull(v))), FnArrayFold((acc, e) -> FnMapUpdate(acc, e), FnArrayMap(x_Attributes -> FnIf((FnNot(FnMapContainsKey(x_Attributes, "exception.type")) AND (FnLength(FnMapKeys(x_Attributes)) > 0)), FnMapFilter((k, v) -> (v != ""), FnMap("exception.type", FnIf((FnNot(FnMapContainsKey(x_Attributes, "exception.type")) AND (FnLength(FnMapKeys(x_Attributes)) > 0)), "nil", ""))), FnCast(FnMap(), "Map(String,String)")), Events.Attributes), FnCast(FnMap(), "Map(String,String)"))) AS __cerberus_attrs:event]
+  Filter predicate=nestedArrayExists(Events.Attributes lacksKey "exception.type")
+    Scan(otel_traces)
 -- parity_exempt --
 reason: reference-fetch-layer
 detail: `{ event.exception.type = nil }` is upstream's unary OpNotExists, which tests for the Static string "nil" that only the fetch layer's key-absence iterator writes, so the in-process engine matches nothing at all
@@ -30,6 +45,20 @@ detail: `{ event.exception.type = nil }` is upstream's unary OpNotExists, which 
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
 [3] string = "exception.type"
+[4] string = "__cerberus_attr:0:s:exception.type"
+[5] string = ""
+[6] string = "="
+[7] string = "exception.type"
+[8] int64 = 0
+[9] string = ""
+[10] string = "exception.type"
+[11] string = "exception.type"
+[12] int64 = 0
+[13] string = "nil"
+[14] string = ""
+[15] string = "Map(String,String)"
+[16] string = "Map(String,String)"
+[17] string = "exception.type"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -38,4 +67,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `Events`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE arrayExists(x -> not(mapContains(x, ?)), `Events`.`Attributes`))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`), mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), arrayFold((acc, e) -> mapUpdate(acc, e), arrayMap(x_Attributes -> if((not(mapContains(x_Attributes, ?)) AND (length(mapKeys(x_Attributes)) > ?)), mapFilter((k, v) -> (v != ?), map(?, if((not(mapContains(x_Attributes, ?)) AND (length(mapKeys(x_Attributes)) > ?)), ?, ?))), CAST(map(), ?)), `Events.Attributes`), CAST(map(), ?)))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `Events`, `Events.Attributes`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE arrayExists(x -> not(mapContains(x, ?)), `Events`.`Attributes`))

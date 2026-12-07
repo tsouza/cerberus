@@ -54,7 +54,7 @@ func Lower(ctx context.Context, expr *traceql.RootExpr, s schema.Traces) (chplan
 func LowerSearch(ctx context.Context, expr *traceql.RootExpr, s schema.Traces) (plan, spanSets chplan.Node, err error) {
 	_, span := tracer.Start(ctx, cerbtrace.SpanLower, trace.WithAttributes(cerbtrace.AttrQL.String("traceql")))
 	defer span.End()
-	plan, spanSets, err = lowerRoot(expr, s)
+	plan, spanSets, err = lowerRoot(expr, s, !tagValuesFilter(ctx))
 	if err != nil {
 		span.RecordError(err)
 		return nil, nil, err
@@ -124,7 +124,7 @@ func LowerSearch(ctx context.Context, expr *traceql.RootExpr, s schema.Traces) (
 
 // lowerRoot is the body of Lower minus the span bookkeeping; split so
 // the public entry point keeps tracing concerns separate.
-func lowerRoot(expr *traceql.RootExpr, s schema.Traces) (plan, spanSets chplan.Node, err error) {
+func lowerRoot(expr *traceql.RootExpr, s schema.Traces, fetched bool) (plan, spanSets chplan.Node, err error) {
 	if expr == nil {
 		return nil, nil, fmt.Errorf("traceql: nil RootExpr")
 	}
@@ -140,10 +140,14 @@ func lowerRoot(expr *traceql.RootExpr, s schema.Traces) (plan, spanSets chplan.N
 	// stage of `by(X) | rate()` leaves that `{ }` behind instead of an empty
 	// pipeline.
 	//
-	// The span-free operands of the first filter's top-level OR are dropped
-	// before either rewrite, while the pipeline still holds every stage that
-	// hands Tempo's fetch layer a condition (withoutFetchlessOrOperands).
-	pipeline := withImplicitSpansetFilter(withoutFetchlessOrOperands(expr.Pipeline))
+	// Each spanset filter is restricted to the spans reference Tempo's fetch
+	// layer returns before either rewrite, while the pipeline still holds
+	// every stage that hands that layer a condition (withFetchedSpans).
+	pipeline := expr.Pipeline
+	if fetched {
+		pipeline = withFetchedSpans(expr, pipeline)
+	}
+	pipeline = withImplicitSpansetFilter(pipeline)
 	mp := expr.MetricsPipeline
 	if mp != nil {
 		pipeline = dropGroupByBeforeMetrics(pipeline)
@@ -249,101 +253,6 @@ func withImplicitSpansetFilter(p traceql.Pipeline) traceql.Pipeline {
 	}
 	matchAll := &traceql.SpansetFilter{Expression: traceql.NewStaticBool(true)}
 	return traceql.Pipeline{Elements: append([]traceql.PipelineElement{matchAll}, p.Elements...)}
-}
-
-// withoutFetchlessOrOperands returns p with the span-free operands of its
-// first spanset filter's top-level OR chain removed, when that filter alone
-// decides which spans reference Tempo evaluates it over. Otherwise it returns
-// p unchanged.
-//
-// Reference Tempo builds one fetch request for the whole query
-// (pkg/traceql ast_conditions.go, ast.go extractConditions). An OR clears
-// FetchSpansRequest.AllConditions, so the fetch layer returns every span that
-// matches any one condition, and the filter is evaluated over those spans
-// only. Its parser has already folded each span-free operand to a Static, and
-// a Static hands the fetch layer no condition: beside a span-referencing
-// operand it adds no span. `{ kind = server || true }` answers the server
-// spans, which is what the filter answers with the operand dropped.
-//
-// The drop is exact under two conditions. First, the filter's conditions are
-// the whole first-pass request: no stage after it adds one before a
-// select(), after which Tempo moves every condition to the second pass
-// (Pipeline.extractConditions), and a metrics function adds second-pass
-// conditions only (stagesAddNoFetchCondition). Second, every span-referencing
-// operand is one span-level condition (singleFetchCondition). Anywhere else
-// the spans Tempo fetches depend on conditions outside the OR's own operands,
-// and the filter keeps the lowering v1.24.0 gave it (lowerTopLevelOr). That
-// lowering is Tempo's answer in some of those shapes and not in others
-// (#4402).
-func withoutFetchlessOrOperands(p traceql.Pipeline) traceql.Pipeline {
-	if len(p.Elements) == 0 {
-		return p
-	}
-	f, ok := p.Elements[0].(*traceql.SpansetFilter)
-	if !ok || !stagesAddNoFetchCondition(p.Elements[1:]) {
-		return p
-	}
-	b, ok := f.Expression.(*traceql.BinaryOperation)
-	if !ok || b.Op != traceql.OpOr || !traceql.ReferencesSpan(b) {
-		return p
-	}
-	operands := orChainOperands(b)
-	kept := make([]traceql.FieldExpression, 0, len(operands))
-	for _, e := range operands {
-		if !traceql.ReferencesSpan(e) {
-			continue
-		}
-		if !singleFetchCondition(e) {
-			return p
-		}
-		kept = append(kept, e)
-	}
-	if len(kept) == len(operands) {
-		return p
-	}
-	elements := slices.Clone(p.Elements)
-	elements[0] = &traceql.SpansetFilter{Expression: orOf(kept)}
-	return traceql.Pipeline{Elements: elements}
-}
-
-// stagesAddNoFetchCondition reports whether the pipeline stages after the
-// first spanset filter hand reference Tempo's first fetch pass no condition:
-// each is a coalesce() or a scalar filter over count() and a literal, up to
-// the first select(), after which every stage feeds the second pass only.
-func stagesAddNoFetchCondition(stages []traceql.PipelineElement) bool {
-	for _, el := range stages {
-		switch v := el.(type) {
-		case traceql.SelectOperation, *traceql.SelectOperation:
-			return true
-		case traceql.CoalesceOperation, *traceql.CoalesceOperation:
-		case traceql.ScalarFilter:
-			if !scalarAddsNoFetchCondition(v.LHS) || !scalarAddsNoFetchCondition(v.RHS) {
-				return false
-			}
-		case *traceql.ScalarFilter:
-			if !scalarAddsNoFetchCondition(v.LHS) || !scalarAddsNoFetchCondition(v.RHS) {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-// scalarAddsNoFetchCondition reports whether a scalar-filter side hands the
-// fetch layer no condition: a literal, or an aggregate over no field
-// (count()). An aggregate over a field fetches every span carrying it.
-func scalarAddsNoFetchCondition(e traceql.ScalarExpression) bool {
-	switch v := e.(type) {
-	case traceql.Static, *traceql.Static:
-		return true
-	case traceql.Aggregate:
-		return v.InnerExpr() == nil
-	case *traceql.Aggregate:
-		return v.InnerExpr() == nil
-	}
-	return false
 }
 
 // isLeadingStage reports whether elem is one of the non-spanset stages Tempo's
@@ -962,11 +871,7 @@ func mapStructuralOp(op traceql.Operator) (chplan.StructuralOp, error) {
 // otel_traces. The field expression is recursively lowered into a
 // chplan.Expr predicate.
 func lowerSpansetFilter(f *traceql.SpansetFilter, s schema.Traces) (chplan.Node, error) {
-	// notContextTop: f.Expression is the very top of the spanset filter's
-	// boolean tree, where a NOT over a span-referencing expression matches
-	// no span and a span-free NOT operand of a top-level OR is dropped (see
-	// lowerUnaryNot and lowerTopLevelOr).
-	pred, err := lowerBooleanFieldExpr(f.Expression, s, notContextTop)
+	pred, err := lowerBooleanFieldExpr(f.Expression, s, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1028,7 +933,7 @@ func lowerFieldExpr(e traceql.FieldExpression, s schema.Traces) (chplan.Expr, er
 // lowerValueFieldExpr lowers e in a value position outside any spanset filter
 // — a by() key — where reference Tempo evaluates every operator span by span
 // (FieldExpression.execute): each NOT in e, however deep, is the negation of
-// its operand (notContextValue), never the spanset filter's folding.
+// its operand.
 func lowerValueFieldExpr(e traceql.FieldExpression, s schema.Traces) (chplan.Expr, error) {
 	return lowerFieldExprAt(e, s, true)
 }
@@ -1083,16 +988,6 @@ func isArithmeticTraceQLOp(op traceql.Operator) bool {
 
 // lowerFieldExprAt is lowerFieldExpr, or lowerValueFieldExpr when value.
 func lowerFieldExprAt(e traceql.FieldExpression, s schema.Traces, value bool) (chplan.Expr, error) {
-	// This generic dispatch only ever sees a NOT node inside a spanset filter
-	// for value (non-boolean) positions, where TraceQL's grammar does not
-	// actually allow `!(...)` — lowerBooleanFieldExpr intercepts every legal
-	// NOT position (top-level, AND/OR operand) before falling through here.
-	// notContextOrOperand is the conservative choice for that path: it folds
-	// a stray NOT to constant-false rather than constant-true.
-	notCtx := notContextOrOperand
-	if value {
-		notCtx = notContextValue
-	}
 	switch v := e.(type) {
 	case *traceql.BinaryOperation:
 		if value && !isArithmeticTraceQLOp(v.Op) {
@@ -1104,9 +999,9 @@ func lowerFieldExprAt(e traceql.FieldExpression, s schema.Traces, value bool) (c
 		}
 		return nullOperandModulo(expr), nil
 	case *traceql.UnaryOperation:
-		return lowerUnaryOperation(*v, s, notCtx)
+		return lowerUnaryOperation(*v, s, value)
 	case traceql.UnaryOperation:
-		return lowerUnaryOperation(v, s, notCtx)
+		return lowerUnaryOperation(v, s, value)
 	case *traceql.Attribute:
 		return lowerAttributeValue(*v, s)
 	case traceql.Attribute:
@@ -1140,57 +1035,24 @@ func lowerFieldExprAt(e traceql.FieldExpression, s schema.Traces, value bool) (c
 // ParentSpanId is a real ClickHouse String column, and a bare String
 // reference is not a valid boolean filter predicate — ClickHouse rejects it
 // with ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER ("Invalid type for filter") — so
-// synthesise the presence check instead of a bare ColumnRef. Mirrors
-// rootnessReduction's identical `ParentSpanId != ""` pattern for the related
-// nestedSetParent root-ness reduction.
+// synthesise the presence check instead of a bare ColumnRef: the negation of
+// ParentlessCond, as rootnessReduction's for the related nestedSetParent
+// root-ness reduction.
 //
-// ctx identifies e's position in the spanset filter's boolean-expression
-// tree — see notContext — which determines how a NOT node found at (or
-// under) e resolves reference Tempo's evaluation quirks; see
-// lowerUnaryNot's doc comment.
-func lowerBooleanFieldExpr(e traceql.FieldExpression, s schema.Traces, ctx notContext) (chplan.Expr, error) {
+// value marks a value position outside any spanset filter, such as a by()
+// key, where a NOT negates its operand span by span (lowerUnaryNot).
+func lowerBooleanFieldExpr(e traceql.FieldExpression, s schema.Traces, value bool) (chplan.Expr, error) {
 	if attr, ok := fieldExprAttribute(e); ok && attr.Intrinsic == traceql.IntrinsicParent {
-		return &chplan.Binary{
-			Op:    chplan.OpNe,
-			Left:  &chplan.ColumnRef{Name: s.ParentSpanIDColumn},
-			Right: &chplan.LitString{V: ""},
-		}, nil
+		return parentlessIn(s.ParentSpanIDColumn, true), nil
 	}
 	if attr, ok := booleanReadAttribute(e); ok {
 		return lowerAttributeIs(attr, true, s)
 	}
 	if u, ok := asUnaryOperation(e); ok && u.Op == traceql.OpNot {
-		return lowerUnaryNot(u, s, ctx)
+		return lowerUnaryNot(u, s, value)
 	}
-	if b, ok := e.(*traceql.BinaryOperation); ok && b.Op == traceql.OpOr && ctx == notContextTop {
-		return lowerTopLevelOr(b, s)
-	}
-	return lowerFieldExprAt(e, s, ctx == notContextValue)
+	return lowerFieldExprAt(e, s, value)
 }
-
-// notContext identifies where a `!(...)` unary-NOT node sits in the
-// spanset filter's boolean-expression tree. Reference Tempo's `/api/search`
-// evaluates a NOT node differently depending on this position — see
-// lowerUnaryNot's doc comment for the reference-probed rationale behind
-// each case.
-type notContext int
-
-const (
-	// notContextTop is the entire spanset filter predicate. A NOT there
-	// over a span-referencing expression is constant-false unless doubly
-	// negated (issue #1712); a NOT over a span-free expression is
-	// evaluated.
-	notContextTop notContext = iota
-	// notContextAndOperand is a direct operand of a logical AND.
-	notContextAndOperand
-	// notContextOrOperand is a direct operand of a logical OR.
-	notContextOrOperand
-	// notContextValue is a value position outside any spanset filter: a
-	// by() key or another expression Tempo evaluates span by span
-	// (UnaryOperation.execute), where a NOT is always the negation of its
-	// operand.
-	notContextValue
-)
 
 // lowerUnaryOperation handles the unary FieldExpression forms.
 //
@@ -1244,7 +1106,7 @@ const (
 //     [attributeHasNoBacking]. `= nil` is rejected by the OpNotExists
 //     guard that covers every intrinsic (upstream ast_validate.go:
 //     "intrinsics cannot be = nil"), not by anything childCount-specific.
-func lowerUnaryOperation(u traceql.UnaryOperation, s schema.Traces, ctx notContext) (chplan.Expr, error) {
+func lowerUnaryOperation(u traceql.UnaryOperation, s schema.Traces, value bool) (chplan.Expr, error) {
 	switch u.Op {
 	case traceql.OpExists, traceql.OpNotExists:
 		attr, ok := fieldExprAttribute(u.Expression)
@@ -1262,7 +1124,7 @@ func lowerUnaryOperation(u traceql.UnaryOperation, s schema.Traces, ctx notConte
 		}
 		return lowerNilComparison(u.Op, attr, s)
 	case traceql.OpNot:
-		return lowerUnaryNot(u, s, ctx)
+		return lowerUnaryNot(u, s, value)
 	case traceql.OpSub:
 		return lowerUnaryMinus(u, s)
 	}
@@ -1307,107 +1169,45 @@ func lowerUnaryMinus(u traceql.UnaryOperation, s schema.Traces) (chplan.Expr, er
 	}, nil
 }
 
-// lowerUnaryNot lowers the boolean negation `!( <bool-expr> )`.
+// lowerUnaryNot lowers the boolean negation `!(e)`: SQL `not(e)`, Tempo's
+// own UnaryOperation.execute OpNot. A double negation lowers as its operand.
 //
-// Reference Tempo's `/api/search` evaluates this shape in a spanset filter
-// four DIFFERENT ways, depending on the operand and on ctx; in a value
-// position (rule 5) it always negates. Rules 1, 3 and 4 were pinned
-// by differential probing against the instance and fixture the
-// compatibility/tempo harness uses (issues #1711/#1712); rule 2 is pinned by
-// that harness's corpus cases static_bool_and_not_static,
-// static_bool_and_not_static_false, static_bool_top_not_static and
-// static_bool_nested_or_not_static:
+// In a spanset filter the negation is evaluated over the spans reference
+// Tempo's fetch layer returns, which withFetchedSpans restricts the filter
+// to. A negation hands that layer its operand's conditions un-negated, so
+// `{ !(kind = server) }` fetches the server spans and answers none, while
+// `{ !(name = resource.service.name) }` reads both fields with no predicate,
+// fetches every span and answers those whose name differs. A negation of a
+// span-free operand is a constant, which ClickHouse evaluates as Tempo's
+// parser folds it.
 //
-//  1. Double negation always cancels, regardless of ctx: `!(!(x))`
-//     evaluates exactly like `x` on its own. This is checked first and
-//     unconditionally, before any of the position-specific rules below —
-//     `!(!(!(!(kind = server))))` still cancels down to `kind = server`.
-//
-//  2. <expr> references no span field (a comparison between two statics,
-//     such as `("test" = "test")`): reference evaluates the NOT. Its parser
-//     folds a span-free expression to a Static before execution
-//     (pkg/traceql/ast.go newBinaryOperation / newUnaryOperation), so the
-//     NOT never reaches the fetch layer whose behaviour the two rules below
-//     reproduce. Cerberus lowers it to SQL `not(<inner>)`, which ClickHouse
-//     evaluates to the same constant — `{ ("test" = "test") &&
-//     !("test" = "test") }` matches no span, and `{ !("a" = "b") }`
-//     matches every span. An operand of the filter's top-level OR beside a
-//     span-referencing operand is the exception: there the Static's answer
-//     depends on the spans Tempo's fetch layer returns, and
-//     withoutFetchlessOrOperands or lowerTopLevelOr drops it before this
-//     function sees it.
-//
-//  3. notContextTop — the NOT node IS the entire spanset filter
-//     predicate (`{ !(<expr>) }`, nothing else in the `{ }`): reference
-//     matches ZERO traces, regardless of what <expr> is (a single
-//     comparison, a satisfiable AND, or a satisfiable OR).
-//
-//  4. notContextAndOperand / notContextOrOperand — the NOT node is a
-//     direct operand of a logical AND/OR, and <expr> (after the double-
-//     negation check above) is a single comparison (NOT itself a
-//     compound AND/OR): reference silently drops the NOT operand,
-//     behaving as if it were that combinator's identity element —
-//     `x && !(<comparison>)` ≡ `x`, `x || !(<comparison>)` ≡ `x`. See
-//     test/spec/traceql/unary_not_or_composition.txtar (an OR-operand
-//     case) for a fixture pin of this behaviour.
-//
-//  5. notContextValue — the NOT sits in a value position outside any
-//     spanset filter, such as a by() key: Tempo's GroupOperation runs
-//     UnaryOperation.execute span by span, which negates its operand, so
-//     rules 2-4 never apply and negateValue lowers the negation.
-//
-// Everything else — an AND/OR-operand NOT wrapping a compound (AND/OR)
-// sub-expression — is genuinely unresolved: differential probing showed
-// reference's behaviour there is data-dependent and does not reduce to a
-// single clean rule (e.g. `x && !(a && b)` does not behave as a simple
-// identity element the way `x && !(a)` does). No corpus case or fixture
-// exercises that shape, so rather than guess and risk shipping a
-// confidently-wrong answer, this function falls back to the
-// logically-correct translation there: SQL `not(<inner>)` (Tempo's own
-// UnaryOperation.execute OpNot semantics), wrapping the recursively
-// lowered operand in `chplan.FuncCall{Fn: chplan.FnNot}`.
-func lowerUnaryNot(u traceql.UnaryOperation, s schema.Traces, ctx notContext) (chplan.Expr, error) {
+// In a value position (value), such as a by() key, a bare attribute operand
+// is read as a boolean, and a span on which it is not one fails the query
+// (negateValue).
+func lowerUnaryNot(u traceql.UnaryOperation, s schema.Traces, value bool) (chplan.Expr, error) {
 	if inner, ok := asUnaryNot(u.Expression); ok {
-		// Double negation cancels unconditionally: lower the
-		// doubly-wrapped operand as if neither `!` were there, at the
-		// SAME ctx (a further NOT inside <inner> re-applies this same
-		// rule, still in this position). The NOT operand is a boolean
-		// position — same rationale as the AND/OR operand rewrite in
-		// lowerBinaryOperation (see lowerBooleanFieldExpr's doc comment):
-		// `!(!(parent))` must lower via `ParentSpanId != ""`, not a bare
-		// ColumnRef.
-		return lowerBooleanFieldExpr(inner, s, ctx)
+		// The operand of a NOT is a boolean position, so `!(!(parent))`
+		// lowers through `ParentSpanId != ""`, not a bare ColumnRef.
+		return lowerBooleanFieldExpr(inner, s, value)
 	}
-	if ctx == notContextValue {
+	if value {
 		return negateValue(u.Expression, s)
 	}
-	if !traceql.ReferencesSpan(u.Expression) {
-		return negate(u.Expression, s, ctx)
-	}
-	if ctx == notContextTop {
-		return &chplan.LitBool{V: false}, nil
-	}
-	if !isCompoundBoolean(u.Expression) {
-		// notContextAndOperand → true (AND's identity element, so
-		// foldTrivialBoolConjunct collapses `x && true` to `x`);
-		// notContextOrOperand → false (OR's identity element, collapsing
-		// `x || false` to `x`).
-		return &chplan.LitBool{V: ctx == notContextAndOperand}, nil
-	}
-	return negate(u.Expression, s, ctx)
+	return negate(u.Expression, s, false)
 }
 
-// negate lowers e at ctx and wraps it in SQL `not(...)`: the logically
-// correct translation of `!(e)`, Tempo's own UnaryOperation.execute OpNot.
-func negate(e traceql.FieldExpression, s schema.Traces, ctx notContext) (chplan.Expr, error) {
-	inner, err := lowerBooleanFieldExpr(e, s, ctx)
+// negate lowers e, in a value position when value, and wraps it in SQL
+// `not(...)`: the logically correct translation of `!(e)`, Tempo's own
+// UnaryOperation.execute OpNot.
+func negate(e traceql.FieldExpression, s schema.Traces, value bool) (chplan.Expr, error) {
+	inner, err := lowerBooleanFieldExpr(e, s, value)
 	if err != nil {
 		return nil, err
 	}
 	return &chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{inner}}, nil
 }
 
-// negateValue lowers `!(e)` in a value position (notContextValue): the
+// negateValue lowers `!(e)` in a value position: the
 // negation of e, as Tempo's UnaryOperation.execute computes it span by span.
 // A bare attribute operand is read as a boolean, and a span on which it is
 // not one fails the query (negateAttributeValue).
@@ -1415,154 +1215,7 @@ func negateValue(e traceql.FieldExpression, s schema.Traces) (chplan.Expr, error
 	if attr, ok := booleanReadAttribute(e); ok {
 		return negateAttributeValue(attr, s)
 	}
-	return negate(e, s, notContextValue)
-}
-
-// lowerTopLevelOr lowers an OR that is the whole spanset filter predicate and
-// references a span, with each span-free NOT operand that rule 4 of
-// lowerUnaryNot drops (orIdentityNot) dropped as OR's identity element.
-//
-// It applies where withoutFetchlessOrOperands keeps the span-free operands,
-// and it gives the filter the lowering v1.24.0 gave it. Reference Tempo's
-// parser folds every span-free NOT to a Static `true`, whose answer there
-// depends on the spans the rest of the query fetches: beside a trace-scoped
-// condition Tempo fetches every span, so evaluating the operand is its
-// answer, and beside a compound operand neither lowering is (#4402). A
-// span-free operand that is not such a NOT keeps its evaluated lowering, so
-// `{ (A && B) || !false }` and `{ (A && B) || !("a" = "b") }` answer
-// differently, where Tempo answers both alike (#4402). An OR that references
-// no span is a Static in reference and is evaluated whole. The remaining
-// operands lower exactly as they would inside the OR, as OR operands.
-func lowerTopLevelOr(b *traceql.BinaryOperation, s schema.Traces) (chplan.Expr, error) {
-	if !traceql.ReferencesSpan(b) {
-		return lowerFieldExpr(b, s)
-	}
-	operands := orChainOperands(b)
-	kept := slices.DeleteFunc(slices.Clone(operands), func(e traceql.FieldExpression) bool {
-		return !traceql.ReferencesSpan(e) && orIdentityNot(e)
-	})
-	if len(kept) == len(operands) {
-		return lowerFieldExpr(b, s)
-	}
-	return lowerBooleanFieldExpr(orOf(kept), s, notContextOrOperand)
-}
-
-// orIdentityNot reports whether rule 4 of lowerUnaryNot, as v1.24.0 applied
-// it to every OR operand, lowers e as OR's identity element: e is a NOT that
-// remains after pairs of NOTs cancel (rule 1), over an operand that is not
-// itself a logical AND or OR. A double negation lowers as its operand, and a
-// NOT over a compound operand is evaluated.
-func orIdentityNot(e traceql.FieldExpression) bool {
-	operand, ok := asUnaryNot(e)
-	if !ok {
-		return false
-	}
-	if inner, ok := asUnaryNot(operand); ok {
-		return orIdentityNot(inner)
-	}
-	return !isCompoundBoolean(operand)
-}
-
-// orOf joins operands, of which there is at least one, into a left-deep
-// logical OR chain.
-func orOf(operands []traceql.FieldExpression) traceql.FieldExpression {
-	pred := operands[0]
-	for _, e := range operands[1:] {
-		pred = &traceql.BinaryOperation{Op: traceql.OpOr, LHS: pred, RHS: e}
-	}
-	return pred
-}
-
-// orChainOperands flattens the logical OR tree rooted at b into its
-// non-OR operands, left to right.
-func orChainOperands(b *traceql.BinaryOperation) []traceql.FieldExpression {
-	var out []traceql.FieldExpression
-	for _, e := range []traceql.FieldExpression{b.LHS, b.RHS} {
-		if inner, ok := e.(*traceql.BinaryOperation); ok && inner.Op == traceql.OpOr {
-			out = append(out, orChainOperands(inner)...)
-			continue
-		}
-		out = append(out, e)
-	}
-	return out
-}
-
-// singleFetchCondition reports whether e hands reference Tempo's fetch layer
-// exactly one span-level condition that selects the spans e matches: an
-// existence test on an attribute, or a boolean comparison between an
-// attribute and a non-nil static, including the parser's OR folds `IN` and
-// regex-match-any (pkg/traceql ast_conditions.go). extractConditions reads
-// every other shape with OpNone, or as several conditions.
-//
-// A static on the left counts only for `=` and `!=`: extractConditions keeps
-// the operator as written, so `5 < span.foo` fetches `span.foo < 5`. The
-// attribute must be filtered per span (spanFetchAttribute).
-func singleFetchCondition(e traceql.FieldExpression) bool {
-	if u, ok := asUnaryOperation(e); ok {
-		if u.Op != traceql.OpExists && u.Op != traceql.OpNotExists {
-			return false
-		}
-		attr, ok := fieldExprAttribute(u.Expression)
-		return ok && spanFetchAttribute(attr)
-	}
-	b, ok := e.(*traceql.BinaryOperation)
-	if !ok {
-		return false
-	}
-	switch b.Op {
-	case traceql.OpEqual, traceql.OpNotEqual, traceql.OpRegex, traceql.OpNotRegex,
-		traceql.OpGreater, traceql.OpGreaterEqual, traceql.OpLess, traceql.OpLessEqual,
-		traceql.OpIn, traceql.OpRegexMatchAny:
-	default:
-		return false
-	}
-	attrAndStatic := func(attrSide, staticSide traceql.FieldExpression) bool {
-		attr, ok := fieldExprAttribute(attrSide)
-		lit, static := fieldExprStatic(staticSide)
-		return ok && spanFetchAttribute(attr) && static && !lit.IsNil()
-	}
-	symmetric := b.Op == traceql.OpEqual || b.Op == traceql.OpNotEqual
-	return attrAndStatic(b.LHS, b.RHS) || (symmetric && attrAndStatic(b.RHS, b.LHS))
-}
-
-// spanFetchAttribute reports whether reference Tempo's vparquet4 fetch layer
-// filters each span by a condition on a: a span, resource or unscoped
-// attribute, or a span-level intrinsic (tempodb/encoding/vparquet4
-// block_traceql.go categorizeConditions). A trace-scoped condition switches
-// span filtering off when AllConditions is false, so the fetch layer returns
-// every span (createAllIterator); event, link and instrumentation conditions
-// are matched on their own iterators.
-func spanFetchAttribute(a traceql.Attribute) bool {
-	if a.Intrinsic == traceql.IntrinsicNone {
-		switch a.Scope {
-		case traceql.AttributeScopeNone, traceql.AttributeScopeSpan, traceql.AttributeScopeResource:
-			return true
-		}
-		return false
-	}
-	switch a.Intrinsic {
-	case traceql.IntrinsicName, traceql.IntrinsicStatus, traceql.IntrinsicStatusMessage,
-		traceql.IntrinsicDuration, traceql.IntrinsicKind, traceql.IntrinsicSpanID,
-		traceql.IntrinsicParentID, traceql.IntrinsicNestedSetLeft,
-		traceql.IntrinsicNestedSetRight, traceql.IntrinsicNestedSetParent:
-		return true
-	}
-	return false
-}
-
-// isCompoundBoolean reports whether e is itself a logical AND/OR
-// BinaryOperation (either the pointer or value FieldExpression form the
-// parser produces) — the distinction lowerUnaryNot needs between "a
-// single comparison wrapped by NOT" (reference drops it as the parent
-// combinator's identity element) and "a compound AND/OR wrapped by NOT"
-// (reference's behaviour there isn't a clean identity rule, so cerberus
-// computes the correct answer instead — see lowerUnaryNot's doc comment).
-func isCompoundBoolean(e traceql.FieldExpression) bool {
-	b, ok := e.(*traceql.BinaryOperation)
-	if !ok {
-		return false
-	}
-	return b.Op == traceql.OpAnd || b.Op == traceql.OpOr
+	return negate(e, s, true)
 }
 
 // asUnaryOperation unwraps e into a UnaryOperation value, handling both
@@ -1611,7 +1264,7 @@ func lowerNilComparison(op traceql.Operator, attr traceql.Attribute, s schema.Tr
 		}
 		return &chplan.NestedArrayExists{
 			Column:   col,
-			SubField: "Attributes",
+			SubField: nestedAttributes,
 			Key:      key,
 			Presence: presence,
 		}, nil
@@ -1695,7 +1348,7 @@ func lowerIntrinsicNilComparison(op traceql.Operator, attr traceql.Attribute, s 
 		// Nested element, so element presence answers the probe.
 		return &chplan.NestedArrayExists{
 			Column:   s.EventsColumn,
-			SubField: "Name",
+			SubField: eventName,
 			Presence: chplan.PresenceHasKey,
 		}, nil
 	case traceql.IntrinsicLinkTraceID, traceql.IntrinsicLinkSpanID:
@@ -1705,7 +1358,7 @@ func lowerIntrinsicNilComparison(op traceql.Operator, attr traceql.Attribute, s 
 		// ≥1 link, same shape as the event probe.
 		return &chplan.NestedArrayExists{
 			Column:   s.LinksColumn,
-			SubField: "TraceId",
+			SubField: linkTraceID,
 			Presence: chplan.PresenceHasKey,
 		}, nil
 	}
@@ -1775,7 +1428,7 @@ func lowerAttributeExpr(a traceql.Attribute, s schema.Traces) (chplan.Expr, erro
 		}
 		return &chplan.NestedArrayExists{
 			Column:   col,
-			SubField: "Attributes",
+			SubField: nestedAttributes,
 			Key:      key,
 			Presence: chplan.PresenceHasKey,
 		}, nil
@@ -1877,20 +1530,8 @@ func lowerBinaryOperation(b *traceql.BinaryOperation, s schema.Traces, value boo
 		return lowerFieldExprAt(e, s, value)
 	}
 	if op == chplan.OpAnd || op == chplan.OpOr {
-		// AND/OR operands are never the top of the spanset filter's
-		// boolean tree, so a NOT operand here never takes
-		// reference's top-level-only constant-false bug path — see
-		// lowerUnaryNot's doc comment for what notContextAndOperand /
-		// notContextOrOperand each resolve to instead.
-		operandCtx := notContextOrOperand
-		switch {
-		case value:
-			operandCtx = notContextValue
-		case op == chplan.OpAnd:
-			operandCtx = notContextAndOperand
-		}
 		lowerOperand = func(e traceql.FieldExpression, s schema.Traces) (chplan.Expr, error) {
-			return lowerBooleanFieldExpr(e, s, operandCtx)
+			return lowerBooleanFieldExpr(e, s, value)
 		}
 	}
 	lhs, err := lowerOperand(b.LHS, s)
@@ -2190,6 +1831,9 @@ func lowerInOperation(b *traceql.BinaryOperation, s schema.Traces) (chplan.Expr,
 	if pred, absent := absentAttributePredicate(attr, s); absent {
 		return pred, nil
 	}
+	if fold, ok := lowerNestedArrayFold(b.Op, attr, elems, s); ok {
+		return fold, nil
+	}
 
 	if isTraceScopedIntrinsic(attr.Intrinsic) {
 		in := chplan.Expr(&chplan.InList{Left: &chplan.ColumnRef{Name: traceScopedValueAlias}, List: elems})
@@ -2294,6 +1938,9 @@ func lowerRegexMatchArray(b *traceql.BinaryOperation, s schema.Traces) (chplan.E
 	if pred, absent := absentAttributePredicate(attr, s); absent {
 		return pred, nil
 	}
+	if fold, ok := lowerNestedArrayFold(b.Op, attr, elems, s); ok {
+		return fold, nil
+	}
 	// A trace-scoped intrinsic (rootName / rootServiceName) has no per-span
 	// column, so the folded tree compares its per-trace value — exactly as
 	// the unfolded `=~` / `!~` spelling does through lowerTraceScopedBinary.
@@ -2307,10 +1954,7 @@ func lowerRegexMatchArray(b *traceql.BinaryOperation, s schema.Traces) (chplan.E
 		}
 	}
 
-	elemOp, combineOp := chplan.OpMatch, chplan.OpOr
-	if matchAll {
-		elemOp, combineOp = chplan.OpNotMatch, chplan.OpAnd
-	}
+	elemOp, combineOp := foldElementOps(b.Op)
 	// Each element goes through the same numeric-materialized stringify the
 	// scalar regex path applies: match() cannot take the Nullable(Int32)
 	// column a routed numeric attribute reads from, so without this a
@@ -2473,54 +2117,123 @@ func isTraceScopedIntrinsic(i traceql.Intrinsic) bool {
 	return ok
 }
 
-// rootParentSpanID is the ParentSpanId value that makes a span the ROOT
-// of its trace, and the ONLY one: reference Tempo's rootness test is
-// `Span.IsRoot()`, which is `len(ParentSpanID) == 0`
-// (tempodb/encoding/vparquet4/schema.go), and the OTel-CH exporter
-// writes exactly that empty string for a parentless span
-// (traceutil.SpanIDToHexOrEmptyString maps an all-zero span id to "").
-// Every other value NAMES a parent span — whether or not a row carrying
-// that SpanId is in the data.
-const rootParentSpanID = ""
+// IsRootParentSpanID reports whether a ParentSpanId value names no parent
+// (schema.ParentlessSpanIDs).
+func IsRootParentSpanID(id string) bool {
+	return slices.Contains(schema.ParentlessSpanIDs(), id)
+}
 
-// traceScopedRootSpanCond is the root-span test behind the trace-scoped
-// root-identity intrinsics: `{ rootName = … }` / `{ rootServiceName = … }`
+// ParentlessCond is the span-level test for a span without a parent: its
+// ParentSpanId is one of schema.ParentlessSpanIDs. It decides the root of
+// the nested-set intrinsics, the `parent` presence test and the trace-level
+// root (RootSpanCond).
+func ParentlessCond(s schema.Traces) chplan.Expr { return parentlessIn(s.ParentSpanIDColumn, false) }
+
+// parentlessIn is `<col> IN (<schema.ParentlessSpanIDs>)`, or its NOT IN
+// when negated.
+func parentlessIn(col string, negated bool) *chplan.InList {
+	ids := schema.ParentlessSpanIDs()
+	list := make([]chplan.Expr, len(ids))
+	for i, id := range ids {
+		list[i] = &chplan.LitString{V: id}
+	}
+	return &chplan.InList{Left: &chplan.ColumnRef{Name: col}, List: list, Negated: negated}
+}
+
+// childOfRefTypeKey / childOfRefType are the span-link attribute and value
+// that mark a link as the OpenTracing child_of reference.
+const (
+	childOfRefTypeKey = "opentracing.ref_type"
+	childOfRefType    = "child_of"
+)
+
+// childOfLinkTraceIDParam / childOfLinkAttrsParam name the arrayExists
+// lambda parameters binding one link's trace id and attributes.
+const (
+	childOfLinkTraceIDParam = "lt"
+	childOfLinkAttrsParam   = "la"
+)
+
+// linksTraceIDSubfield / linksAttributesSubfield are the sub-fields of the
+// OTel-CH Links Nested column the child_of test reads.
+const (
+	linksTraceIDSubfield    = "TraceId"
+	linksAttributesSubfield = "Attributes"
+)
+
+// RootSpanCond is the test for the span reference Tempo names as its
+// trace's root (tempodb/encoding/vparquet5/schema.go
+// traceToParquetWithMapping): the span that answers the trace-scoped
+// root-identity intrinsics — `{ rootName = … }` / `{ rootServiceName = … }`
 // (traceScopedValueNode) and the `| compare()` root lookup
-// (metrics_compare.go's compareRootLookup).
+// (metrics_compare.go's compareRootLookup) — and an /api/search summary's
+// rootTraceName / rootServiceName (internal/api/tempo's summary lookup).
+// Among a trace's spans that pass it, RootSpanOrder picks the root.
 //
-// It is an equality against rootParentSpanID, not a membership that also
-// accepts the all-zero 16-hex-digit spelling. Upstream numbers a trace
-// from spans whose ParentSpanID is EMPTY and nothing else, so a span
-// naming an all-zero parent is an ordinary child whose parent row simply
-// is not in the data: reference leaves such a trace's RootSpanName /
-// RootServiceName empty, and `{ rootName = "…" }` therefore matches
-// nothing in it (issue #1990, confirmed against Tempo's own engine by
-// the TraceQL parity oracle). Accepting the all-zero spelling made
-// cerberus answer with that trace's spans where reference answered with
-// none.
-//
-// The /api/search root-span DECORATION (internal/api/tempo/root_lookup.go's
-// rootCond, and the summariser's observeRoot) deliberately keeps the wider
-// marker set: it is a best-effort label for the wire response — it already
-// falls back to the earliest span when a trace has no root at all, where
-// reference reports an empty name — not a predicate that decides which
-// spans a query matches.
-func traceScopedRootSpanCond(s schema.Traces) chplan.Expr {
+// A span passes when it has no parent (ParentlessCond) and carries no link
+// to a span of its own trace whose opentracing.ref_type attribute is
+// child_of. A schema with no links column has no such link, and the test is
+// the parent test alone.
+func RootSpanCond(s schema.Traces) chplan.Expr {
+	parentless := ParentlessCond(s)
+	if s.LinksColumn == "" {
+		return parentless
+	}
+	// Each sub-field is read by its flattened column name (`Links.TraceId`),
+	// a column of the table and of every projection over it, which both of
+	// ClickHouse's analyzers resolve.
+	linkColumn := func(sub string) chplan.Expr {
+		return &chplan.ColumnRef{Name: s.LinksColumn + "." + sub}
+	}
+	childOfLink := &chplan.FuncCall{Fn: chplan.FnArrayExists, Args: []chplan.Expr{
+		&chplan.Lambda{
+			Params: []string{childOfLinkTraceIDParam, childOfLinkAttrsParam},
+			Body: &chplan.Binary{
+				Op: chplan.OpAnd,
+				Left: &chplan.Binary{
+					Op:    chplan.OpEq,
+					Left:  &chplan.BareIdent{Name: childOfLinkTraceIDParam},
+					Right: &chplan.ColumnRef{Name: s.TraceIDColumn},
+				},
+				Right: &chplan.Binary{
+					Op:    chplan.OpEq,
+					Left:  &chplan.MapAccess{Map: &chplan.BareIdent{Name: childOfLinkAttrsParam}, Key: &chplan.LitString{V: childOfRefTypeKey}},
+					Right: &chplan.LitString{V: childOfRefType},
+				},
+			},
+		},
+		linkColumn(linksTraceIDSubfield),
+		linkColumn(linksAttributesSubfield),
+	}}
 	return &chplan.Binary{
-		Op:    chplan.OpEq,
-		Left:  &chplan.ColumnRef{Name: s.ParentSpanIDColumn},
-		Right: &chplan.LitString{V: rootParentSpanID},
+		Op:    chplan.OpAnd,
+		Left:  parentless,
+		Right: &chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{childOfLink}},
 	}
 }
 
+// RootSpanOrder is the order the root is picked by among a trace's spans
+// that pass RootSpanCond: the greatest (start time, span id), read with
+// argMax. Reference Tempo picks the last such span in the order it stored
+// the trace's spans — the order the spans arrived in — which ClickHouse
+// does not record; the latest start, span id breaking a tie, is that span
+// whenever a trace's spans arrive in start order, the order Tempo's own
+// SortTrace gives a trace it combines from parts.
+func RootSpanOrder(s schema.Traces) chplan.Expr {
+	return &chplan.FuncCall{Fn: chplan.FnTuple, Args: []chplan.Expr{
+		&chplan.ColumnRef{Name: s.TimestampColumn},
+		&chplan.ColumnRef{Name: s.SpanIDColumn},
+	}}
+}
+
 // rootSpanScan is the span scan narrowed to root spans
-// (traceScopedRootSpanCond): the one input both root-identity resolvers —
+// (RootSpanCond): the one input both root-identity resolvers —
 // traceScopedValueNode and metrics_compare.go's compareRootLookup —
 // aggregate per trace. Only a root span can name a trace's root, so the
 // GROUP BY TraceId above it runs over root rows alone instead of every
 // span in the window.
 func rootSpanScan(s schema.Traces) chplan.Node {
-	return &chplan.Filter{Input: SpanScan(s), Predicate: traceScopedRootSpanCond(s)}
+	return &chplan.Filter{Input: SpanScan(s), Predicate: RootSpanCond(s)}
 }
 
 // traceScopedValueAlias is the synthetic SELECT-list alias
@@ -2535,8 +2248,7 @@ const traceScopedValueAlias = "_cerb_trace_scoped_val"
 // ones.
 //
 // rootService / rootName aggregate rootSpanScan — root spans only — with
-// a single argMin keyed on Timestamp (the earliest root-flagged row,
-// mirroring root_lookup.go's technique), so the result has one row per
+// a single argMax keyed on RootSpanOrder, so the result has one row per
 // trace that HAS a root span and none for a trace without one. That
 // missing row is not the answer for a rootless trace: reference Tempo
 // gives such a trace an empty root name, and traceScopedMembership is
@@ -2554,11 +2266,8 @@ func traceScopedValueNode(i traceql.Intrinsic, s schema.Traces, keyAlias, valueA
 		return &chplan.Aggregate{
 			Input: rootSpanScan(s), GroupBy: groupBy, GroupByAliases: groupByAliases,
 			AggFuncs: []chplan.AggFunc{{
-				Fn: chplan.FnArgMin,
-				Args: []chplan.Expr{
-					&chplan.ColumnRef{Name: column},
-					&chplan.ColumnRef{Name: s.TimestampColumn},
-				},
+				Fn:    chplan.FnArgMax,
+				Args:  []chplan.Expr{&chplan.ColumnRef{Name: column}, RootSpanOrder(s)},
 				Alias: valueAlias,
 			}},
 		}
@@ -3672,7 +3381,7 @@ const (
 
 // rootnessReduction returns the cheap ParentSpanId-based predicate for a
 // `nestedSetParent <op> <int>` comparison whose result can be represented by
-// `ParentSpanId = ”`, `ParentSpanId != ”`, or a constant across Tempo's
+// ParentlessCond, its negation, or a constant across Tempo's
 // root (-1), unnumbered (0), and rooted non-root (>=1) domains. It reports
 // ok=false when distinguishing an orphan from a rooted non-root requires the
 // annotation pass.
@@ -3691,15 +3400,12 @@ func rootnessReduction(op chplan.BinaryOp, lit traceql.Static, s schema.Traces) 
 	if !constant {
 		return nil, false
 	}
-	parentCol := &chplan.ColumnRef{Name: s.ParentSpanIDColumn}
-	// Rootness is the empty ParentSpanId and nothing else — the same
-	// rule traceScopedRootSpanCond encodes; see rootParentSpanID.
-	empty := &chplan.LitString{V: rootParentSpanID}
+	// A span-level root is a span without a parent (ParentlessCond).
 	switch {
 	case root && !unnumbered && !rootedNonRoot:
-		return &chplan.Binary{Op: chplan.OpEq, Left: parentCol, Right: empty}, true
+		return parentlessIn(s.ParentSpanIDColumn, false), true
 	case !root && unnumbered && rootedNonRoot:
-		return &chplan.Binary{Op: chplan.OpNe, Left: parentCol, Right: empty}, true
+		return parentlessIn(s.ParentSpanIDColumn, true), true
 	case root == unnumbered && unnumbered == rootedNonRoot:
 		return &chplan.LitBool{V: root}, true
 	default:
@@ -3864,66 +3570,100 @@ func nestedIntrinsicTarget(a traceql.Attribute, s schema.Traces) (col, sub strin
 		if s.EventsColumn == "" {
 			return "", "", false
 		}
-		return s.EventsColumn, "Name", true
+		return s.EventsColumn, eventName, true
 	case traceql.IntrinsicLinkTraceID:
 		if s.LinksColumn == "" {
 			return "", "", false
 		}
-		return s.LinksColumn, "TraceId", true
+		return s.LinksColumn, linkTraceID, true
 	case traceql.IntrinsicLinkSpanID:
 		if s.LinksColumn == "" {
 			return "", "", false
 		}
-		return s.LinksColumn, "SpanId", true
+		return s.LinksColumn, linkSpanID, true
 	}
 	return "", "", false
 }
 
-// lowerNestedAttrBinary recognises the
+// lowerNestedAttrBinary lowers a comparison with a link- or event-scoped
+// attribute on either side,
 //
-//	<link|event>.<name> <op> <literal>
+//	<link|event>.<name> <op> <value>
 //
-// shape and returns a chplan.NestedArrayExists. The LHS/RHS may be in
-// either order in upstream TraceQL ASTs; we normalise so the attribute
-// reference is always the implicit `x[?]` and the literal is the RHS
-// of the comparison. Returns ok=false when neither side is a link- or
-// event-scoped attribute (the caller falls back to flat Binary lowering).
+// to a chplan.NestedArrayExists: the attribute becomes the implicit per-element
+// read `x[?]`, and the other side, a literal or any value expression, its
+// operand, with the operator flipped when the attribute was on the right.
+// Returns ok=false when neither side is a link- or event-scoped attribute
+// (the caller falls back to flat Binary lowering).
 func lowerNestedAttrBinary(b *traceql.BinaryOperation, op chplan.BinaryOp, s schema.Traces) (chplan.Expr, bool) {
-	if lhsAttr, ok := nestedScopedAttr(b.LHS); ok {
-		col, key, ok := nestedAttrTarget(lhsAttr, s)
-		if !ok {
+	attrSide, valueSide, valueOp := b.LHS, b.RHS, op
+	attr, ok := nestedScopedAttr(attrSide)
+	if !ok {
+		if attr, ok = nestedScopedAttr(b.RHS); !ok {
 			return nil, false
 		}
-		val, err := lowerFieldExpr(b.RHS, s)
-		if err != nil {
-			return nil, false
-		}
-		return &chplan.NestedArrayExists{
-			Column:   col,
-			SubField: "Attributes",
-			Key:      key,
-			Op:       op,
-			Value:    val,
-		}, true
+		valueSide, valueOp = b.LHS, flipComparisonOp(op)
 	}
-	if rhsAttr, ok := nestedScopedAttr(b.RHS); ok {
-		col, key, ok := nestedAttrTarget(rhsAttr, s)
-		if !ok {
-			return nil, false
-		}
-		val, err := lowerFieldExpr(b.LHS, s)
-		if err != nil {
-			return nil, false
-		}
-		return &chplan.NestedArrayExists{
-			Column:   col,
-			SubField: "Attributes",
-			Key:      key,
-			Op:       flipComparisonOp(op),
-			Value:    val,
-		}, true
+	col, key, ok := nestedAttrTarget(attr, s)
+	if !ok {
+		return nil, false
 	}
-	return nil, false
+	val, err := lowerFieldExpr(valueSide, s)
+	if err != nil {
+		return nil, false
+	}
+	return nestedAttrComparison(col, key, valueOp, val, numericIntrinsicOperand(valueSide)), true
+}
+
+// nestedAttrComparison builds the per-element comparison of an event or
+// link attribute against val, typed by typedElementOperand.
+func nestedAttrComparison(col, key string, op chplan.BinaryOp, val chplan.Expr, numericPeer bool) *chplan.NestedArrayExists {
+	op, val, numeric := typedElementOperand(op, val, numericPeer)
+	return &chplan.NestedArrayExists{
+		Column:   col,
+		SubField: nestedAttributes,
+		Key:      key,
+		Op:       op,
+		Value:    val,
+		Numeric:  numeric,
+	}
+}
+
+// typedElementOperand types the comparison of an event or link attribute's
+// element value with operand the way the span and resource maps type
+// theirs (coerceNumericFieldAccess, coerceBoolFieldAccess). The Events /
+// Links Attributes maps are String-valued, and reference Tempo never matches
+// a comparison between values of different types:
+//
+//   - Against a number — a numeric literal, arithmetic, or a numeric
+//     intrinsic (numericPeer) — the element is read as one (numeric reports
+//     it: toFloat64OrNull, NULL for a value that does not parse, which
+//     matches nothing).
+//   - Under an ordering operator against another attribute, both are read as
+//     numbers, the operand through coerceFieldAccess; as text the comparison
+//     would be lexicographic, and an absent operand, read as "", would order below
+//     every value.
+//   - Against a boolean, the element compares with the "true" / "false" text
+//     the OTel-CH exporter stores. `!= true` reads as `= "false"` (and `!=
+//     false` as `= "true"`): as a text inequality it would match every value
+//     that is not a boolean at all.
+//
+// Left as-is, a number or boolean comparison is a String-vs-number ClickHouse
+// rejects with NO_COMMON_TYPE, failing the whole query. The spanset filter
+// (nestedAttrComparison) and the search envelope's field loading
+// (elementComparison) both type through here.
+func typedElementOperand(op chplan.BinaryOp, operand chplan.Expr, numericPeer bool) (typedOp chplan.BinaryOp, typed chplan.Expr, numeric bool) {
+	if bv, ok := operand.(*chplan.LitBool); ok && (op == chplan.OpEq || op == chplan.OpNe) {
+		want := bv.V
+		if op == chplan.OpNe {
+			want = !want
+		}
+		return chplan.OpEq, &chplan.LitString{V: strconv.FormatBool(want)}, false
+	}
+	if isOrderingComparisonOp(op) && isAttributeRead(operand) {
+		return op, coerceFieldAccess(operand), true
+	}
+	return op, operand, isComparisonOp(op) && (numericPeer || isNumericExpr(operand))
 }
 
 // nestedScopedAttr returns the attribute if e is a link- or event-scoped
@@ -3967,6 +3707,76 @@ func nestedAttrTarget(a traceql.Attribute, s schema.Traces) (col, key string, ok
 		return s.EventsColumn, a.Name, true
 	}
 	return "", "", false
+}
+
+// lowerNestedArrayFold lowers an array operator the parser folds an `||` of
+// `=` or `=~`, or an `&&` of `!=` or `!~`, into (OpIn, OpRegexMatchAny,
+// OpNotIn, OpRegexMatchNone) when its attribute is an event or link field
+// the schema has a column for: the per-element comparisons the unfolded
+// spelling lowers to, one chplan.NestedArrayExists per element of elems,
+// joined as the fold joined them. An event or link attribute holds its value
+// as text, so a non-string element compares as its text. ok is false for
+// any other attribute, which the caller lowers as the unfolded spelling's
+// generic lowering does.
+func lowerNestedArrayFold(op traceql.Operator, attr traceql.Attribute, elems []chplan.Expr, s schema.Traces) (chplan.Expr, bool) {
+	col, sub, ok := nestedIntrinsicTarget(attr, s)
+	key := ""
+	if !ok {
+		if _, nested := nestedScopedAttr(attr); !nested {
+			return nil, false
+		}
+		sub = nestedAttributes
+		if col, key, ok = nestedAttrTarget(attr, s); !ok {
+			return nil, false
+		}
+		elems = literalTexts(elems)
+	}
+	elemOp, combine := foldElementOps(op)
+	var tree chplan.Expr
+	for _, elem := range elems {
+		cmp := &chplan.NestedArrayExists{Column: col, SubField: sub, Key: key, Op: elemOp, Value: elem}
+		if tree == nil {
+			tree = cmp
+			continue
+		}
+		tree = &chplan.Binary{Op: combine, Left: tree, Right: cmp}
+	}
+	return tree, true
+}
+
+// foldElementOps returns, for an array operator the parser folds a chain of
+// comparisons into, the comparison each element takes and the connective
+// that joins them: `=` under OR for OpIn, `!=` under AND for OpNotIn, `=~`
+// under OR for OpRegexMatchAny and `!~` under AND for OpRegexMatchNone.
+func foldElementOps(op traceql.Operator) (elem, combine chplan.BinaryOp) {
+	switch op {
+	case traceql.OpNotIn:
+		return chplan.OpNe, chplan.OpAnd
+	case traceql.OpRegexMatchAny:
+		return chplan.OpMatch, chplan.OpOr
+	case traceql.OpRegexMatchNone:
+		return chplan.OpNotMatch, chplan.OpAnd
+	}
+	return chplan.OpEq, chplan.OpOr
+}
+
+// literalTexts returns elems with each integer, float or boolean literal
+// replaced by its text, the form a Map(String, String) value holds it in.
+func literalTexts(elems []chplan.Expr) []chplan.Expr {
+	out := make([]chplan.Expr, len(elems))
+	for i, e := range elems {
+		switch v := e.(type) {
+		case *chplan.LitInt:
+			out[i] = &chplan.LitString{V: strconv.FormatInt(v.V, 10)}
+		case *chplan.LitFloat:
+			out[i] = &chplan.LitString{V: strconv.FormatFloat(v.V, 'f', -1, 64)}
+		case *chplan.LitBool:
+			out[i] = &chplan.LitString{V: strconv.FormatBool(v.V)}
+		default:
+			out[i] = e
+		}
+	}
+	return out
 }
 
 // flipComparisonOp swaps the direction of an asymmetric comparison so

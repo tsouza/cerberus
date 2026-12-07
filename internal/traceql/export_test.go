@@ -24,6 +24,7 @@ func Undecorated(plan chplan.Node) chplan.Node {
 func isEnvelopeProjection(p *chplan.Project) bool {
 	for _, pr := range p.Projections {
 		if pr.Alias == SpanNameAlias || strings.HasPrefix(pr.Alias, SpanAttributeAliasPrefix) ||
+			strings.HasPrefix(pr.Alias, SpanAttributeMapAliasPrefix) ||
 			strings.HasPrefix(pr.Alias, SpansetAttributeAliasPrefix) {
 			return true
 		}

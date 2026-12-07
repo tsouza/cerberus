@@ -36,8 +36,9 @@ var spanOperandSeed = []string{
 		StatusMessage String DEFAULT '',
 		SpanKind String DEFAULT '',
 		ScopeName String DEFAULT '',
-		ScopeVersion String DEFAULT ''
-	) ENGINE = Memory`,
+		ScopeVersion String DEFAULT '',
+		Links Nested(TraceId String, SpanId String, TraceState String, Attributes Map(LowCardinality(String), String))
+	) ENGINE = MergeTree ORDER BY tuple()`,
 	`INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, SpanName, ServiceName, ResourceAttributes) VALUES
 		('t1', 'r1', '',   toDateTime64('2024-01-01 00:00:00', 9), 'checkout', 'frontend', map('service.name', 'frontend')),
 		('t1', 'c1', 'r1', toDateTime64('2024-01-01 00:00:01', 9), 'checkout', 'backend',  map('service.name', 'backend')),

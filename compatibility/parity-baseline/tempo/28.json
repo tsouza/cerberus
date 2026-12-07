@@ -3,6 +3,7 @@
   "head": "tempo",
   "bucket": "28",
   "cases": [
+    "search | typed_link_string_ne_bool",
     "tags_v2 | tags_v2_link"
   ]
 }

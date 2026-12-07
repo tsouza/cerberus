@@ -15,7 +15,6 @@ import (
 
 	"github.com/tsouza/cerberus/internal/api/tempo"
 	"github.com/tsouza/cerberus/internal/chclienttest"
-	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // regroupSeed: three traces with the same shape and service mix, so a
@@ -66,7 +65,7 @@ func newRegroupChDBServer(t *testing.T) *httptest.Server {
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, regroupDDL)
 	c.Seed(t, regroupSeed)
-	h := tempo.New(c, schema.DefaultOTelTraces(), "v-test", nil)
+	h := tempo.New(c, linklessTraces(), "v-test", nil)
 	mux := http.NewServeMux()
 	h.Mount(mux)
 	srv := httptest.NewServer(mux)
@@ -209,9 +208,8 @@ func TestSearch_Regroup_StructuralSource_ChDB(t *testing.T) {
 
 // TestSearch_Regroup_MatchedRoot_ChDB pins the summary of a trace whose
 // matched spans include its root alone: the ancestors of the db span, and
-// the server spans. The summary names the root, and durationMs stays the
-// matched spans' extent, as it is for a search that returns the root row
-// itself (#4315).
+// the server spans. The summary names the root and reports the trace's whole
+// extent, which reaches past the root's own end (#4315).
 func TestSearch_Regroup_MatchedRoot_ChDB(t *testing.T) {
 	srv := newRegroupChDBServer(t)
 	for _, q := range []string{
@@ -221,16 +219,7 @@ func TestSearch_Regroup_MatchedRoot_ChDB(t *testing.T) {
 		`{ kind = server } | coalesce()`,
 	} {
 		t.Run(q, func(t *testing.T) {
-			got := runRegroupSearch(t, srv, q, 20)
-			want := []string{"GET /c", "GET /b", "GET /a"}
-			if len(got) != len(want) {
-				t.Fatalf("got %d traces, want %d: %+v", len(got), len(want), got)
-			}
-			for i, tr := range got {
-				if tr.RootTraceName != want[i] || tr.RootServiceName != "frontend" || tr.DurationMs != 100 {
-					t.Errorf("trace %d = {rootTraceName %q, rootServiceName %q, durationMs %d}, want {%q, \"frontend\", 100}", i, tr.RootTraceName, tr.RootServiceName, tr.DurationMs, want[i])
-				}
-			}
+			wantRegroupTraces(t, runRegroupSearch(t, srv, q, 20), "GET /c", "GET /b", "GET /a")
 		})
 	}
 }
@@ -243,7 +232,7 @@ func TestSearch_Regroup_RootlessTrace_ChDB(t *testing.T) {
 	c.Seed(t, regroupDDL)
 	c.Seed(t, `INSERT INTO otel_traces VALUES
     ('c0000000000000000000000000000009', '3000000000000092', '3000000000000091', 'db', 'Client', 140000000, toDateTime64('2026-05-01 11:00:00.010', 9), 'Unset', '', '', '', map(), map('service.name', 'backend'), 'backend');`)
-	h := tempo.New(c, schema.DefaultOTelTraces(), "v-test", nil)
+	h := tempo.New(c, linklessTraces(), "v-test", nil)
 	mux := http.NewServeMux()
 	h.Mount(mux)
 	srv := httptest.NewServer(mux)

@@ -4,6 +4,7 @@
   "bucket": "1e",
   "cases": [
     "search | duration_gt_100ms",
-    "search | span_http_method_eq_get"
+    "search | span_http_method_eq_get",
+    "search | typed_link_string_eq_number"
   ]
 }

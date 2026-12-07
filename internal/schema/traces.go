@@ -411,6 +411,16 @@ func DefaultMaterializedResourceAttributeColumns() map[string]string {
 // reads.
 const DefaultMaxTraceDuration = time.Hour
 
+// ParentlessSpanIDs are the ParentSpanId values of a span without a parent:
+// the empty value the OTel-CH exporter writes for one
+// (traceutil.SpanIDToHexOrEmptyString maps an all-zero span id to ""), and
+// the all-zero span id in hex, which a writer outside OTel may store.
+// Reference Tempo reads both as no parent: its distributor re-marshals every
+// trace through pdata, whose SpanID writes nothing for an all-zero id, so the
+// span reaches its writer with an empty parent. Every other value names a
+// parent span, whether or not a row carrying that SpanId is in the data.
+func ParentlessSpanIDs() []string { return []string{"", "0000000000000000"} }
+
 // DefaultOTelTraces returns the schema produced by the upstream OTel
 // ClickHouse Exporter for traces.
 func DefaultOTelTraces() Traces {

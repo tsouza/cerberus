@@ -103,7 +103,7 @@ type MetricsCompare struct {
 	RootLookupTraceIDTsStartColumn string
 	RootLookupTraceIDTsEndColumn   string
 	// InnerRootScoped is set by lowering when Inner is confined to root spans
-	// (ParentSpanId = ''). It lets the emitter prune the root-lookup scan by the
+	// (traceql.ParentlessCond). It lets the emitter prune the root-lookup scan by the
 	// request-window Timestamp losslessly — the seed's roots are then in-window
 	// by construction. Only meaningful when RootLookup != nil.
 	InnerRootScoped bool

@@ -69,10 +69,14 @@ func projectionTraceID(i int) string {
 }
 
 // negatedAndTraceQL selects every span of one trace through a negated
-// compound over the projection key: no span carries span.foo = "nope", so the
+// compound over the projection key: no span carries foo = "nope", so the
 // negation keeps all of them. It lowers to PREWHERE (TraceId = ?) WHERE … AND
-// not((TraceId = ?) AND (SpanAttributes[?] = ?)), the ClickHouse#120286 shape.
-var negatedAndTraceQL = fmt.Sprintf(`{ trace:id = "%s" && !(trace:id = "%s" && span.foo = "nope") }`,
+// not((TraceId = ?) AND (… = ?)), the ClickHouse#120286 shape. The attribute
+// is unscoped so that reference Tempo's fetch layer, whose AllConditions an
+// unscoped attribute clears, returns every span of the trace for the negation
+// to keep (internal/traceql/fetch_layer.go); a scoped span.foo would fetch
+// only the spans carrying foo = "nope", and there are none.
+var negatedAndTraceQL = fmt.Sprintf(`{ trace:id = "%s" && !(trace:id = "%s" && .foo = "nope") }`,
 	projectionTraceID(projectionTraceIndex), projectionTraceID(projectionTraceIndex))
 
 // plainTraceQL selects every span of the same trace by its id alone.

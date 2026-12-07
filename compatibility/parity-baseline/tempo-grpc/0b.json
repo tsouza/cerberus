@@ -3,6 +3,7 @@
   "head": "tempo-grpc",
   "bucket": "0b",
   "cases": [
-    "metrics_range | metrics_histogram_over_time_duration"
+    "metrics_range | metrics_histogram_over_time_duration",
+    "search | search_summary_root_service_intrinsic"
   ]
 }

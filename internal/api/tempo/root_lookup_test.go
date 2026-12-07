@@ -11,16 +11,15 @@ import (
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
-// TestBuildRootLookupPlan_SQLShape pins the SQL shape emitted by the
-// follow-up root-lookup the /api/search shaper issues when the
-// original result set lacks a root row. The query must:
+// TestBuildRootLookupPlan_SQLShape pins the SQL shape of the summary
+// lookup the /api/search shaper issues for the traces it returns. The
+// query must:
 //
-//  1. Group by TraceId and emit argMin(SpanName, Timestamp) AS
-//     RootSpanName so the earliest root span (smallest Timestamp)
-//     wins under broken-trace shapes with multiple roots.
-//  2. Filter on the OTel-CH on-disk root markers (empty / 16-char-zero
-//     ParentSpanId) AND on the affected TraceIDs so only true root
-//     rows are aggregated and the scan is bounded.
+//  1. Group by TraceId and emit argMaxIf(SpanName, (Timestamp, SpanId),
+//     <root test>) AS RootSpanName, so the latest root span wins when a
+//     trace has several.
+//  2. Test rootness as a ParentSpanId naming no parent (empty or all-zero)
+//     and no child_of link to the span's own trace, and filter on the TraceIDs so the scan is bounded.
 //  3. Project the canonical Sample shape (MetricName, Attributes,
 //     TimeUnix, Value) so chclient.Sample decodes the rows positionally
 //     — the resolveTraceRoots caller reads SpanName off MetricName and
@@ -38,10 +37,14 @@ func TestBuildRootLookupPlan_SQLShape(t *testing.T) {
 		t.Fatalf("Emit: %v", err)
 	}
 
-	// Must aggregate via argMin(SpanName, Timestamp) so the earliest
-	// root span wins for broken traces.
-	if !strings.Contains(sql, "argMin") {
-		t.Errorf("SQL must use argMin for per-trace root selection; got %s", sql)
+	// Must aggregate via argMaxIf over (Timestamp, SpanId) so the latest
+	// root span wins when a trace has several.
+	if !strings.Contains(sql, "argMaxIf(`SpanName`, tuple(`Timestamp`, `SpanId`), ") {
+		t.Errorf("SQL must pick the root by argMaxIf over (Timestamp, SpanId); got %s", sql)
+	}
+	// A span with a child_of link to its own trace is not a root.
+	if !strings.Contains(sql, "not(arrayExists((lt, la) -> ((lt = `TraceId`) AND (la[?] = ?)), `Links.TraceId`, `Links.Attributes`))") {
+		t.Errorf("SQL must exclude spans with a same-trace child_of link; got %s", sql)
 	}
 	// Must alias one aggregate as RootSpanName so the outer Project
 	// can project it as MetricName.
@@ -89,15 +92,10 @@ func TestBuildRootLookupPlan_SQLShape(t *testing.T) {
 	if !strings.Contains(sql, "toInt64") {
 		t.Errorf("SQL must cast Duration to Int64 so the sum stays signed; got %s", sql)
 	}
-	// The root-span identifying aggregates must use argMinIf so the
-	// (ParentSpanId IN ('', '0000000000000000')) condition carries
-	// inside the same GROUP BY group as the unconditional trace
-	// start / end aggregates. The previous shape filtered with WHERE
-	// ParentSpanId IN (...) AND ..., which would have scoped the
-	// trace-duration aggregates to root spans only and under-
-	// reported by definition.
-	if !strings.Contains(sql, "argMinIf") {
-		t.Errorf("SQL must use argMinIf so root-span identity scopes ParentSpanId without restricting the trace-duration aggregates; got %s", sql)
+	// The root test rides the aggregates' If condition, not the WHERE
+	// clause, so the trace start / end aggregates still see every span.
+	if strings.Contains(sql, "WHERE (`ParentSpanId`") || strings.Contains(sql, "AND (`ParentSpanId`") {
+		t.Errorf("SQL must not filter rows on ParentSpanId; got %s", sql)
 	}
 
 	// Args must include each TraceID exactly as given: the ids are the
@@ -139,29 +137,25 @@ func TestBuildRootLookupPlan_SQLShape(t *testing.T) {
 		}
 	}
 
-	// Empty parent-span-id literal must appear so the IN list matches
-	// the OTel-CH on-disk empty form (hex.EncodeToString(nil) → "").
-	var sawEmptyParent bool
+	// The parent test accepts the empty and the all-zero spelling: both
+	// name no parent (reference Tempo stores an all-zero parent as empty).
+	if !strings.Contains(sql, "(`ParentSpanId` IN (?, ?))") {
+		t.Errorf("SQL must test ParentSpanId for membership in the parentless spellings; got %s", sql)
+	}
+	var sawEmptyParent, sawZeroParent bool
 	for _, a := range args {
-		if s, ok := a.(string); ok && s == "" {
+		switch a {
+		case "":
 			sawEmptyParent = true
-			break
-		}
-	}
-	if !sawEmptyParent {
-		t.Errorf("expected empty-string ParentSpanId literal in args; got %v", args)
-	}
-	// 16-char zero form must appear so the IN list also matches
-	// producers that store the canonical hex-encoded all-zero shape.
-	var sawZeroParent bool
-	for _, a := range args {
-		if s, ok := a.(string); ok && s == "0000000000000000" {
+		case "0000000000000000":
 			sawZeroParent = true
-			break
 		}
 	}
 	if !sawZeroParent {
-		t.Errorf("expected 16-char-zero ParentSpanId literal in args; got %v", args)
+		t.Errorf("expected the all-zero ParentSpanId literal in args; got %v", args)
+	}
+	if !sawEmptyParent {
+		t.Errorf("expected empty-string ParentSpanId literal in args; got %v", args)
 	}
 }
 
@@ -307,26 +301,20 @@ func TestApplyRootMetadata_EmptyRootsNoop(t *testing.T) {
 	}
 }
 
-// TestApplyRootMetadata_PatchesDurationMs covers the duration-patch
-// arm: the follow-up lookup query surfaces the whole-trace wall-
-// clock span via rootMetadata.TraceDurationNs, and the merge step
-// must convert it to milliseconds and overwrite the per-row
-// Sample.Value fallback toTraceSummaries computed from matched
-// child spans. Mirrors the structural-join / status-filter compat
-// cases that pre-fix reported durationMs from a single child span
-// instead of the trace-wide span Tempo emits.
+// TestApplyRootMetadata_PatchesDurationMs covers the duration arm: the
+// summary lookup's whole-trace extent (rootMetadata.TraceDurationNs)
+// replaces the extent toTraceSummaries read off the matched rows, an
+// instant trace's zero included, and a trace the lookup has no row for
+// keeps its rows' extent.
 func TestApplyRootMetadata_PatchesDurationMs(t *testing.T) {
 	t.Parallel()
 	summaries := []TraceSummary{
-		// trace a: per-row fallback computed 20ms; the follow-up
-		// lookup recovers the trace-wide 150ms span.
+		// trace a: the rows' extent is 20ms; the trace spans 150ms.
 		{TraceID: "a", DurationMs: 20},
-		// trace b: lookup recovered no positive duration (e.g. a
-		// single-instant trace, or a fixture with no spans seeded
-		// post-search-window) — the per-row fallback (80ms) stays.
+		// trace b: an instant trace; the rows read 80ms off a stale
+		// fallback, and the lookup's zero replaces it.
 		{TraceID: "b", DurationMs: 80},
-		// trace c: lookup absent (true truncation) — DurationMs
-		// untouched.
+		// trace c: no lookup row — DurationMs untouched.
 		{TraceID: "c", DurationMs: 60},
 	}
 	roots := map[string]rootMetadata{
@@ -336,30 +324,37 @@ func TestApplyRootMetadata_PatchesDurationMs(t *testing.T) {
 	applyRootMetadata(summaries, roots)
 
 	if got := summaries[0].DurationMs; got != 150 {
-		t.Errorf("trace a DurationMs: got %d, want 150 (lookup-recovered trace-wide span)", got)
+		t.Errorf("trace a DurationMs: got %d, want 150 (the trace's whole extent)", got)
 	}
-	if got := summaries[1].DurationMs; got != 80 {
-		t.Errorf("trace b DurationMs: got %d, want 80 (lookup carried no duration; per-row fallback preserved)", got)
+	if got := summaries[1].DurationMs; got != 0 {
+		t.Errorf("trace b DurationMs: got %d, want 0 (an instant trace's extent)", got)
 	}
 	if got := summaries[2].DurationMs; got != 60 {
-		t.Errorf("trace c DurationMs: got %d, want 60 (lookup absent; per-row fallback preserved)", got)
+		t.Errorf("trace c DurationMs: got %d, want 60 (no lookup row; the rows' extent stays)", got)
 	}
 }
 
-// TestApplyRootMetadata_NegativeDurationIgnored guards against the
-// (defensively-handled) corrupt-fixture path where TraceEndNs <
-// TraceStartNs leaks through resolveTraceRoots. The patch must not
-// rewrite DurationMs to a negative integer.
-func TestApplyRootMetadata_NegativeDurationIgnored(t *testing.T) {
+// TestBuildRootLookupPlan_TraceIDTsWindow pins that the summary lookup reads
+// the traces' time span off the trace-id lookup table when the schema enables
+// it, so the spans read is pruned by Timestamp, and that it reads no such
+// table otherwise.
+func TestBuildRootLookupPlan_TraceIDTsWindow(t *testing.T) {
 	t.Parallel()
-	summaries := []TraceSummary{
-		{TraceID: "a", DurationMs: 42},
-	}
-	roots := map[string]rootMetadata{
-		"a": {ServiceName: "svc", SpanName: "name", TraceDurationNs: -1},
-	}
-	applyRootMetadata(summaries, roots)
-	if summaries[0].DurationMs != 42 {
-		t.Errorf("negative TraceDurationNs must be ignored; got DurationMs=%d", summaries[0].DurationMs)
+	ids := []string{"0123456789abcdef0123456789abcdef"}
+	for _, enabled := range []bool{false, true} {
+		s := schema.DefaultOTelTraces()
+		s.TraceIDTsEnabled = enabled
+		sql, _, err := chsql.Emit(context.Background(), buildRootLookupPlan(s, ids))
+		if err != nil {
+			t.Fatalf("Emit(TraceIDTsEnabled=%v): %v", enabled, err)
+		}
+		reads := strings.Contains(sql, s.TraceIDTsTable)
+		if reads != enabled {
+			t.Errorf("TraceIDTsEnabled=%v: lookup reads %s = %v:\n%s", enabled, s.TraceIDTsTable, reads, sql)
+		}
+		bounded := strings.Contains(sql, "`Timestamp` >= (SELECT")
+		if bounded != enabled {
+			t.Errorf("TraceIDTsEnabled=%v: lookup bounds Timestamp = %v:\n%s", enabled, bounded, sql)
+		}
 	}
 }

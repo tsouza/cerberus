@@ -313,6 +313,15 @@ func buildTrace(t trace, hints attrTypeHints) (builtTrace, error) {
 	}
 
 	var roots []Span
+	for i := range t.spans {
+		// Upstream's distributor re-marshals every trace through pdata,
+		// which writes nothing for an all-zero span id, so a span seeded
+		// with the all-zero parent reaches upstream's writer with an empty
+		// one. Read it the same way.
+		if t.spans[i].ParentSpanID == allZeroSpanID {
+			t.spans[i].ParentSpanID = ""
+		}
+	}
 	for _, s := range t.spans {
 		if s.ParentSpanID == "" {
 			roots = append(roots, s)
@@ -397,16 +406,29 @@ type traceMeta struct {
 // service name from.
 const serviceNameAttr = "service.name"
 
+// allZeroSpanID is the hex spelling of the all-zero span id, which pdata
+// marshals as no span id at all.
+const allZeroSpanID = "0000000000000000"
+
+// childOfRefTypeKey / childOfRefType are the link attribute and value of an
+// OpenTracing child_of reference.
+const (
+	childOfRefTypeKey = "opentracing.ref_type"
+	childOfRefType    = "child_of"
+)
+
 // traceMetaOf derives the trace-level intrinsics the same way upstream's
-// writer does: the duration is the whole trace's span (max end minus min
-// start) rather than any one span's, and the root name/service come from
-// the root span.
+// writer does (tempodb/encoding/vparquet5/schema.go
+// traceToParquetWithMapping): the duration is the whole trace's span (max
+// end minus min start) rather than any one span's, and the root name/service
+// come from the root span — a span without a parent that carries no
+// child_of link to a span of its own trace.
 //
-// Upstream takes the FIRST root it encounters while scanning the trace,
-// which is an order it never defines. Taking the lowest span ID makes the
-// choice deterministic here; a trace with two roots and two different root
-// names has no defined answer on either side, and a fixture that depended
-// on one is asking about scan order rather than about TraceQL.
+// Upstream takes the LAST such span in the order it stored the trace's
+// spans, the order they arrived in, which a seeded row set does not carry.
+// The greatest (start time, span id) is that span when the spans arrive in
+// start order, and it is the rule cerberus answers by
+// (internal/traceql's RootSpanOrder), so the oracle reads that order.
 func traceMetaOf(t trace, roots []Span) traceMeta {
 	meta := traceMeta{id: t.id}
 
@@ -422,17 +444,33 @@ func traceMetaOf(t trace, roots []Span) traceMeta {
 	}
 	meta.durationNanos = end - start
 
-	if len(roots) > 0 {
-		root := roots[0]
-		for _, r := range roots[1:] {
-			if r.SpanID < root.SpanID {
-				root = r
-			}
+	var root *Span
+	for i := range roots {
+		r := &roots[i]
+		if hasChildOfLink(*r, t.id) {
+			continue
 		}
+		if root == nil || r.StartUnixNano > root.StartUnixNano ||
+			(r.StartUnixNano == root.StartUnixNano && r.SpanID > root.SpanID) {
+			root = r
+		}
+	}
+	if root != nil {
 		meta.rootSpanName = root.Name
 		meta.rootServiceName = root.resourceAttributes()[serviceNameAttr]
 	}
 	return meta
+}
+
+// hasChildOfLink reports whether s links to a span of the trace traceID
+// with an opentracing.ref_type attribute of child_of.
+func hasChildOfLink(s Span, traceID string) bool {
+	for _, l := range s.Links {
+		if l.TraceID == traceID && l.Attrs[childOfRefTypeKey] == childOfRefType {
+			return true
+		}
+	}
+	return false
 }
 
 // newEngineSpan constructs the vparquet4 span the engine will evaluate,

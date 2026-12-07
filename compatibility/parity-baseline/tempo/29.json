@@ -4,6 +4,8 @@
   "bucket": "29",
   "cases": [
     "search | dotted_attr_name_collision",
+    "search | fetch_and_not_status",
+    "search | scoped_link_trace_id_present",
     "search | scoped_span_id_not_nil",
     "search | static_bool_or_true_beside_span",
     "search | structural_parent_distinct_spans"

@@ -27,6 +27,9 @@ INSERT INTO otel_traces (SpanId, SpanKind, TraceId) VALUES
 [2] string = ""
 [3] string = ""
 [4] string = "Server"
+[5] string = "Server"
+[6] string = "a"
+[7] string = "b"
 -- args_optimized --
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
@@ -37,9 +40,12 @@ INSERT INTO otel_traces (SpanId, SpanKind, TraceId) VALUES
 [6] string = ""
 [7] string = ""
 [8] string = "Server"
+[9] string = "Server"
+[10] string = "a"
+[11] string = "b"
 -- chplan --
 Project [TraceId, SpanId, Timestamp, FnIf((SpanKind = "Server"), FnIfNull(FnConcat("=", FnToString(FnLower(SpanKind))), ""), "") AS __cerberus_attr:0:e:kind]
-  Filter predicate=(SpanKind = "Server")
+  Filter predicate=((SpanKind = "Server") AND ((SpanKind = "Server") OR FnNot(("a" = "b"))))
     Scan(otel_traces)
 -- settings --
 enable_analyzer=1
@@ -49,9 +55,9 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, if((`SpanKind` = ?), ifNull(concat(?, toString(lower(`SpanKind`))), ?), ?) AS `__cerberus_attr:0:e:kind` FROM (SELECT * FROM `otel_traces` WHERE (`SpanKind` = ?))
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((`SpanKind` = ?), ifNull(concat(?, toString(lower(`SpanKind`))), ?), ?) AS `__cerberus_attr:0:e:kind` FROM (SELECT * FROM `otel_traces` PREWHERE (`SpanKind` = ?) WHERE ((`SpanKind` = ?) OR not((? = ?))))
 -- parity_exempt --
 reason: reference-fetch-layer
-detail: `{ kind = server || !("a" = "b") }` has a span-free operand of the filter's top-level OR, which reference /api/search folds to a Static that fetches no span; internal/traceql/lower.go's lowerTopLevelOr drops it
+detail: `{ kind = server || !("a" = "b") }` has a span-free operand of the filter's top-level OR, which reference /api/search folds to a Static that fetches no span; internal/traceql/fetch_layer.go evaluates the filter over the spans the other operand fetches
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`SpanKind` = ?), ifNull(concat(?, toString(lower(`SpanKind`))), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanKind`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`SpanKind` = ?))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`SpanKind` = ?), ifNull(concat(?, toString(lower(`SpanKind`))), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanKind`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` PREWHERE (`SpanKind` = ?) WHERE ((`SpanKind` = ?) OR not((? = ?))))

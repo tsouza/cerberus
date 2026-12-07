@@ -247,52 +247,6 @@ func New(client Querier, s schema.Traces, version string, logger *slog.Logger) *
 // the response serialisation.
 func (h *Handler) Lang() engine.Lang { return h.lang }
 
-// ResolveMissingRoots issues the follow-up CH lookup that recovers root-
-// span identity + trace-wide duration for traces whose result set
-// lacked a true root row (typical for structural-join queries and
-// `{ status = error }` style predicates that only match child spans),
-// then patches the affected summaries in place. Mirrors the HTTP
-// handler's post-search resolution step so the gRPC Search RPC produces
-// byte-equivalent trace metadata for the same TraceQL input.
-//
-// `missing` may be nil/empty (no-op fast path). Returns a non-nil error
-// only when the follow-up CH query fails — callers typically log + ignore
-// (the earliest-span fallback in summaries stays in place), matching the
-// HTTP handler's "best-effort" semantics.
-func (h *Handler) ResolveMissingRoots(ctx context.Context, summaries []TraceSummary, missing []string) error {
-	if len(missing) == 0 {
-		return nil
-	}
-	roots, err := h.resolveTraceRoots(ctx, missing)
-	if err != nil {
-		return err
-	}
-	applyRootMetadata(summaries, roots)
-	return nil
-}
-
-// ResolveSearchRoots patches the summaries whose trace ids are in missing
-// with their root metadata, as ResolveMissingRoots does, for summaries shaped
-// from run. When the search already looked up its chosen traces' roots
-// (SearchRun), that answer is reused for the missing ones and no lookup is
-// issued; otherwise it is ResolveMissingRoots.
-func (h *Handler) ResolveSearchRoots(ctx context.Context, run SearchRun, summaries []TraceSummary, missing []string) error {
-	if len(missing) == 0 {
-		return nil
-	}
-	if !run.rootsLooked {
-		return h.ResolveMissingRoots(ctx, summaries, missing)
-	}
-	roots := make(map[string]rootMetadata, len(missing))
-	for _, id := range missing {
-		if root, ok := run.roots[id]; ok {
-			roots[id] = root
-		}
-	}
-	applyRootMetadata(summaries, roots)
-	return nil
-}
-
 // Mount registers the Tempo-compatible endpoints under /api/ on mux.
 // /api/echo + /api/status/version satisfy Grafana's datasource health
 // check; /api/search runs a TraceQL query; /api/traces/{id} fetches a
@@ -408,33 +362,15 @@ func positiveIntParam(r *http.Request, name string, def int) int {
 // TruncateSummaries enforces Tempo's `limit` request param on a
 // toTraceSummaries result: keeps the first `limit` summaries (the slice
 // arrives sorted startTimeUnixNano-desc, so these are the newest traces
-// — Tempo's ordering) and filters the missing-root TraceID list down to
-// the kept traces so the follow-up root lookup never queries traces the
-// response won't include. limit <= 0 applies DefaultSearchLimit.
-// Exported for the gRPC Search RPC, which shares the HTTP path's
-// summary pipeline.
-func TruncateSummaries(summaries []TraceSummary, missing []string, limit int) ([]TraceSummary, []string) {
+// — Tempo's ordering). limit <= 0 applies DefaultSearchLimit.
+func TruncateSummaries(summaries []TraceSummary, limit int) []TraceSummary {
 	if limit <= 0 {
 		limit = DefaultSearchLimit
 	}
 	if len(summaries) <= limit {
-		return summaries, missing
+		return summaries
 	}
-	summaries = summaries[:limit]
-	if len(missing) == 0 {
-		return summaries, missing
-	}
-	kept := make(map[string]struct{}, len(summaries))
-	for _, t := range summaries {
-		kept[t.TraceID] = struct{}{}
-	}
-	filtered := missing[:0]
-	for _, id := range missing {
-		if _, ok := kept[id]; ok {
-			filtered = append(filtered, id)
-		}
-	}
-	return summaries, filtered
+	return summaries[:limit]
 }
 
 // withSpanDrainBudget attaches the fail-closed wide-projection byte budget to
@@ -690,15 +626,9 @@ func (h *Handler) handleSearchRecent(w http.ResponseWriter, r *http.Request) {
 	// /search/recent has no TraceQL query, so res.Meta carries no
 	// name-intrinsic bit and spans come back with name unset — the same
 	// shape reference Tempo returns for a query that names no intrinsic.
-	summaries, missingRoots := toTraceSummaries(res.Samples, DefaultSpansPerSpanSet)
-	if len(missingRoots) > 0 {
-		roots, lookupErr := h.resolveTraceRoots(ctx, missingRoots)
-		if lookupErr != nil {
-			h.Logger.Warn("cerberus tempo root-span lookup failed",
-				"err", lookupErr, "missing", len(missingRoots))
-		} else {
-			applyRootMetadata(summaries, roots)
-		}
+	summaries := toTraceSummaries(res.Samples, DefaultSpansPerSpanSet)
+	if err := h.resolveSummaryTraces(ctx, SearchRun{}, summaries); err != nil {
+		h.Logger.Warn("cerberus tempo search summary lookup failed", "err", err, "traces", len(summaries))
 	}
 	FinishTraceSummaries(summaries, res.Meta)
 	// /search/recent applies its limit SQL-side (chplan.Limit), so the
@@ -995,16 +925,10 @@ func stripLeadingHexZeros(col string) chplan.Expr {
 // rather than synthesising a key from (SpanName + Timestamp).
 //
 // searchKeyParentSpanID reuses the same `__cerberus_parentSpanID` slot
-// on the /api/search path so toTraceSummaries can identify the per-trace
-// root span — the row where ParentSpanId is empty (legacy / stub
-// queriers) or `"0"` (the post-strip form of `0000000000000000`, the
-// on-disk shape for a true root span; stripLeadingHexZeros always
-// retains ≥ 1 hex digit). Without this, the shaper anchors
-// RootServiceName / RootTraceName on whichever span CH happens to
-// return first, which for multi-span traces is typically a child span
-// (Tempo's wire spec says rootTraceName is the name of the span at the
-// top of the trace tree). See toTraceSummaries for the resolution
-// logic and the fallback rules for broken or truncated traces.
+// on the /api/search path so toTraceSummaries can identify a root span
+// among the rows (observeRoot), the summary's root when the summary
+// lookup has no row for its trace. See toTraceSummaries for the
+// resolution logic and the fallback rules for broken or truncated traces.
 const (
 	traceByIDKeyTraceID       = "__cerberus_traceID"
 	traceByIDKeySpanID        = "__cerberus_spanID"
@@ -1072,13 +996,6 @@ const (
 	// the slot empty and fall back to chclient.Sample.Value (the
 	// per-row Duration), preserving the historical shape.
 	searchKeyTraceDurationNs = "__cerberus_traceDurationNs"
-	// searchKeyRootMatched is the reserved Labels key carrying, on the
-	// per-trace row of a search ending in by() or coalesce()
-	// (regroupSampleProjections), whether the trace's matched spans
-	// include a root span: "1" or "0". The row names that root only when
-	// it carries the root's service.name; otherwise the root lookup
-	// names it (observeRoot).
-	searchKeyRootMatched = "__cerberus_rootMatched"
 	// The span rows of a search also carry, under their own projection
 	// aliases (traceql.SpanNameAlias, traceql.SpanAttributeAliasPrefix,
 	// traceql.SpansetAttributeAliasPrefix), the span name, the span
@@ -1175,10 +1092,10 @@ func wrapWithSampleProjection(plan chplan.Node, s schema.Traces, meta engine.Met
 		// per trace first. boundNewestTraces caps the result to
 		// the newest `limit` qualifying traces server-side, below the
 		// projection so the TraceStartNs sort key is still in scope.
-		if perTrace, named, ok := regroupRowsPerTrace(plan, s); ok {
+		if perTrace, ok := regroupRowsPerTrace(plan, s); ok {
 			return &chplan.Project{
 				Input:       boundNewestTraces(perTrace, searchLimitFromMeta(meta)),
-				Projections: regroupSampleProjections(named),
+				Projections: regroupSampleProjections(),
 			}
 		}
 		return &chplan.Project{
@@ -1203,7 +1120,7 @@ func wrapWithSampleProjection(plan chplan.Node, s schema.Traces, meta engine.Met
 		p := plan.(*chplan.Project)
 		return &chplan.Project{
 			Input:       p.Input,
-			Projections: sampleProjectionsWithSelected(s, envelopeKVPairs(p)),
+			Projections: sampleProjectionsWithSelected(s, envelopeKVPairs(p), envelopeMaps(p)...),
 		}
 	}
 
@@ -1241,8 +1158,9 @@ func canonicalSampleProjections(s schema.Traces) []chplan.Projection {
 // sampleProjectionsWithSelected is canonicalSampleProjections with
 // extra (LitString key, String-typed value expr) pairs appended to the
 // reserved map — the envelopeKVPairs entries that carry a search's span and
-// spanset attributes to the response shaper.
-func sampleProjectionsWithSelected(s schema.Traces, selectedKVs []chplan.Expr) []chplan.Projection {
+// spanset attributes to the response shaper — and the maps selectedMaps of
+// further such entries (envelopeMaps) concatenated after it.
+func sampleProjectionsWithSelected(s schema.Traces, selectedKVs []chplan.Expr, selectedMaps ...chplan.Expr) []chplan.Projection {
 	mapArgs := []chplan.Expr{
 		&chplan.LitString{V: searchKeyTraceID},
 		stripLeadingHexZeros(s.TraceIDColumn),
@@ -1253,10 +1171,10 @@ func sampleProjectionsWithSelected(s schema.Traces, selectedKVs []chplan.Expr) [
 	}
 	mapArgs = append(mapArgs, selectedKVs...)
 	reservedMap := &chplan.FuncCall{Fn: chplan.FnMap, Args: mapArgs}
-	mergedAttrs := &chplan.FuncCall{Fn: chplan.FnMapMerge, Args: []chplan.Expr{
+	mergedAttrs := &chplan.FuncCall{Fn: chplan.FnMapMerge, Args: append([]chplan.Expr{
 		&chplan.ColumnRef{Name: s.ResourceAttributesColumn},
 		reservedMap,
-	}}
+	}, selectedMaps...)}
 	return []chplan.Projection{
 		{Expr: &chplan.ColumnRef{Name: s.SpanNameColumn}, Alias: sampleMetricNameCol},
 		{Expr: mergedAttrs, Alias: sampleAttributesCol},
@@ -1283,6 +1201,19 @@ func envelopeKVPairs(p *chplan.Project) []chplan.Expr {
 		}
 	}
 	return kvs
+}
+
+// envelopeMaps returns the map projections of decorateSpans's Project
+// (traceql.SpanAttributeMapAliasPrefix): each maps the reserved aliases of
+// one scope's span attributes to their value texts.
+func envelopeMaps(p *chplan.Project) []chplan.Expr {
+	var maps []chplan.Expr
+	for _, pr := range p.Projections {
+		if strings.HasPrefix(pr.Alias, traceql_lower.SpanAttributeMapAliasPrefix) {
+			maps = append(maps, pr.Expr)
+		}
+	}
+	return maps
 }
 
 // rQualifiedSampleProjections is preserved for direct structural ops
@@ -1495,15 +1426,6 @@ func envelopeMergeFn(alias string) chplan.Fn {
 	return chplan.FnAny
 }
 
-// regroupRootMatchedAlias / regroupRootNameAlias / regroupRootServiceAlias
-// name the per-trace columns of a search ending in by() or coalesce() that
-// record whether a root span matched, and that root's name and service.
-const (
-	regroupRootMatchedAlias = "RootMatched"
-	regroupRootNameAlias    = "RootName"
-	regroupRootServiceAlias = "RootService"
-)
-
 // regroupEnvelopeAliases are the envelope columns of a by() or coalesce()
 // aggregate the per-trace aggregate of regroupRowsPerTrace carries over:
 // those regroupSampleProjections and boundNewestTraces read.
@@ -1517,76 +1439,34 @@ var regroupEnvelopeAliases = []string{"Value", sampleTimeUnixCol, traceStartNsCo
 // (spansetRowsPerTrace) yields, since each fold composes with the stage's
 // own aggregate (sum of counts, min of mins, max of maxes).
 //
-// From the matched spans the row reads whether a root span matched and, when
-// named is true, that root's name and service; a trace whose root did not
-// match is named by the root lookup. named is false over a structural
-// relation: the relation holds every column read above it for each of its
-// rows, so the names are left to the root lookup, which reads them for the
-// few traces the search returns, and a trace whose root matched keeps its
-// matched spans' extent there (observeRoot).
-//
 // ok is false for any other plan, and for a stage whose envelope column is
 // not the aggregate its fold composes with.
-func regroupRowsPerTrace(plan chplan.Node, s schema.Traces) (agg *chplan.Aggregate, named, ok bool) {
+func regroupRowsPerTrace(plan chplan.Node, s schema.Traces) (*chplan.Aggregate, bool) {
 	stage, isAgg := plan.(*chplan.Aggregate)
 	if !isAgg || len(stage.GroupBy) != 2 {
-		return nil, false, false
+		return nil, false
 	}
 	if ref, isRef := stage.GroupBy[0].(*chplan.ColumnRef); !isRef || ref.Qualifier != "" || ref.Name != s.TraceIDColumn {
-		return nil, false, false
+		return nil, false
 	}
 	byAlias := make(map[string]chplan.AggFunc, len(stage.AggFuncs))
 	for _, af := range stage.AggFuncs {
 		byAlias[af.Alias] = af
 	}
-	funcs := make([]chplan.AggFunc, 0, len(regroupEnvelopeAliases)+3)
+	funcs := make([]chplan.AggFunc, 0, len(regroupEnvelopeAliases))
 	for _, alias := range regroupEnvelopeAliases {
 		af, found := byAlias[alias]
 		if !found || !foldComposes(af.Fn, envelopeMergeFn(alias)) {
-			return nil, false, false
+			return nil, false
 		}
 		funcs = append(funcs, af)
-	}
-	root := isRootSpan(s)
-	funcs = append(funcs, chplan.AggFunc{Fn: chplan.FnMax, Args: []chplan.Expr{root}, Alias: regroupRootMatchedAlias})
-	named = !readsStructuralRelation(stage.Input)
-	if named {
-		funcs = append(
-			funcs,
-			chplan.AggFunc{Fn: chplan.FnArgMax, Args: []chplan.Expr{&chplan.ColumnRef{Name: s.SpanNameColumn}, root}, Alias: regroupRootNameAlias},
-			chplan.AggFunc{Fn: chplan.FnArgMax, Args: []chplan.Expr{serviceNameOf(stage.Input.RowType(), s), root}, Alias: regroupRootServiceAlias},
-		)
 	}
 	return &chplan.Aggregate{
 		Input:          stage.Input,
 		GroupBy:        []chplan.Expr{&chplan.ColumnRef{Name: s.TraceIDColumn}},
 		GroupByAliases: []string{"TraceId"},
 		AggFuncs:       funcs,
-	}, named, true
-}
-
-// readsStructuralRelation reports whether n reads a structural relation.
-func readsStructuralRelation(n chplan.Node) bool {
-	found := false
-	chplan.Walk(n, func(c chplan.Node) bool {
-		if _, ok := c.(*chplan.StructuralJoin); ok {
-			found = true
-		}
-		return !found
-	})
-	return found
-}
-
-// serviceNameOf is the service name of a row of rows: the schema's dedicated
-// service.name column where rows are known to carry it, and the resource
-// attribute otherwise, which every span row carries.
-func serviceNameOf(rows chplan.Schema, s schema.Traces) chplan.Expr {
-	if s.ServiceNameColumn != "" {
-		if _, ok := rows.ByName(s.ServiceNameColumn); ok {
-			return &chplan.ColumnRef{Name: s.ServiceNameColumn}
-		}
-	}
-	return &chplan.MapAccess{Map: &chplan.ColumnRef{Name: s.ResourceAttributesColumn}, Key: &chplan.LitString{V: "service.name"}}
+	}, true
 }
 
 // foldComposes reports whether folding per-group results of fn with merge
@@ -1598,43 +1478,21 @@ func foldComposes(fn, merge chplan.Fn) bool {
 	return fn == merge
 }
 
-// isRootSpan is whether a span row is a root span: its ParentSpanId is one of
-// the forms observeRoot reads as no parent.
-func isRootSpan(s schema.Traces) chplan.Expr {
-	list := make([]chplan.Expr, len(rootParentSpanIDs))
-	for i, id := range rootParentSpanIDs {
-		list[i] = &chplan.LitString{V: id}
-	}
-	return &chplan.InList{Left: &chplan.ColumnRef{Name: s.ParentSpanIDColumn}, List: list}
-}
-
-// rootParentSpanIDs are the ParentSpanId values of a root span: empty, or an
-// all-zero identifier.
-var rootParentSpanIDs = []string{"", "0", "0000000000000000"}
-
 // regroupSampleProjections shapes the per-trace rows of regroupRowsPerTrace
-// into the search envelope spansetAggregateSampleProjections builds, with the
-// root-matched flag in place of a representative span's ParentSpanId, and
-// the matched root's name and service when the rows carry them (named).
-func regroupSampleProjections(named bool) []chplan.Projection {
-	toString := func(e chplan.Expr) chplan.Expr {
-		return &chplan.FuncCall{Fn: chplan.FnToString, Args: []chplan.Expr{e}}
-	}
+// into the search envelope spansetAggregateSampleProjections builds, without
+// a representative span's name and ParentSpanId: the summary lookup names
+// every returned trace's root (resolveSummaryTraces).
+func regroupSampleProjections() []chplan.Projection {
 	pairs := []chplan.Expr{
 		&chplan.LitString{V: searchKeyTraceID},
 		stripLeadingHexZeros("TraceId"),
-		&chplan.LitString{V: searchKeyRootMatched},
-		toString(&chplan.ColumnRef{Name: regroupRootMatchedAlias}),
 		&chplan.LitString{V: searchKeyTraceDurationNs},
-		toString(&chplan.Binary{Op: chplan.OpSub, Left: &chplan.ColumnRef{Name: traceEndNsCol}, Right: &chplan.ColumnRef{Name: traceStartNsCol}}),
-	}
-	var name chplan.Expr = &chplan.LitString{V: ""}
-	if named {
-		pairs = append(pairs, &chplan.LitString{V: "service.name"}, toString(&chplan.ColumnRef{Name: regroupRootServiceAlias}))
-		name = &chplan.ColumnRef{Name: regroupRootNameAlias}
+		&chplan.FuncCall{Fn: chplan.FnToString, Args: []chplan.Expr{
+			&chplan.Binary{Op: chplan.OpSub, Left: &chplan.ColumnRef{Name: traceEndNsCol}, Right: &chplan.ColumnRef{Name: traceStartNsCol}},
+		}},
 	}
 	return []chplan.Projection{
-		{Expr: name, Alias: sampleMetricNameCol},
+		{Expr: &chplan.LitString{V: ""}, Alias: sampleMetricNameCol},
 		{Expr: &chplan.FuncCall{Fn: chplan.FnMap, Args: pairs}, Alias: sampleAttributesCol},
 		{Expr: &chplan.ColumnRef{Name: sampleTimeUnixCol}, Alias: sampleTimeUnixCol},
 		{Expr: &chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{&chplan.ColumnRef{Name: "Value"}}}, Alias: "Value"},
@@ -1823,12 +1681,13 @@ func spansetAggregateSampleProjections() []chplan.Projection {
 
 // toTraceSummaries pivots samples into the per-trace summary shape
 // Tempo's /api/search returns. Each unique TraceID becomes one
-// summary; StartTimeUnixNano is the earliest span timestamp seen and
-// DurationMs reports the **whole-trace** wall-clock span (max-end
-// minus min-start across every span in the trace) for the
-// spanset-aggregate path, falling back to the max per-row Sample.Value
-// when the reserved `__cerberus_traceDurationNs` slot is absent (non-
-// aggregate /api/search rows, older fixtures, stub queriers).
+// summary; StartTimeUnixNano is the earliest span timestamp seen.
+// RootServiceName, RootTraceName and DurationMs are read off the rows
+// themselves; the summary lookup (resolveSummaryTraces) replaces them with
+// the whole trace's for every summary it answers, and these stand only for
+// a summary it does not. DurationMs is the rows' extent: the reserved
+// `__cerberus_traceDurationNs` slot when a row carries it, otherwise the
+// max per-row Sample.Value.
 //
 // chclient.Sample's MetricName carries SpanName here (per the wrap
 // projection above) and Attributes carries ResourceAttributes plus
@@ -1846,19 +1705,14 @@ func spansetAggregateSampleProjections() []chplan.Projection {
 //     Matches Tempo's /api/search wire spec for durationMs: a
 //     trace-wide span, not the matched row's own Duration.
 //
-// Root-span resolution:
-//   - Prefer the row where ParentSpanId == "" (the actual root). Among
-//     multiple roots (broken trace), the earliest by start time wins —
-//     same fallback Tempo uses internally.
-//   - When no row in the matched set is a root (truncated trace; the
-//     matcher only hit children, the common case for structural-join
-//     queries and `{ status = error }` against fixtures where only
-//     child spans satisfy the predicate), the second return value
-//     surfaces the missing-root TraceIDs so the caller can issue a
-//     follow-up root-lookup query (see resolveTraceRoots) and patch
-//     RootServiceName / RootTraceName before responding. Until that
-//     follow-up resolves, the summary anchors on the earliest-span
-//     fallback so a response is always emitted.
+// Root-span resolution off the rows (observeRoot):
+//   - Prefer a row whose ParentSpanId names no parent; among several, the
+//     greatest (start time, span id), the order the summary lookup picks
+//     by (traceql.RootSpanOrder).
+//   - When no row is a root (the query matched only children, the
+//     common case for structural-join queries and `{ status = error }`),
+//     the summary anchors on the earliest matched span so a response is
+//     always emitted.
 //
 // Defensive: samples missing the reserved trace-ID key (older fixtures,
 // stub queriers in tests) fall back to (SpanName | Timestamp) so
@@ -1889,15 +1743,7 @@ func spansetAggregateSampleProjections() []chplan.Projection {
 // startTimeUnixNano descending (newest first), TraceID ascending as
 // the deterministic tie-break. Callers enforce the request's `limit`
 // by truncating the returned slice.
-//
-// Returns (summaries, missingRootTraceIDs). `missingRootTraceIDs`
-// contains the stripped-zero-form TraceID of every trace whose result
-// set lacked a true root span — the structural-join SQL only returns
-// the join's right-side rows (no root row by construction), and many
-// filter queries (`{ status = error }`, `{ kind = consumer }`) only
-// match child spans. resolveTraceRoots fetches the real root from
-// otel_traces and patches the affected summaries.
-func toTraceSummaries(samples []chclient.Sample, spss int) ([]TraceSummary, []string) {
+func toTraceSummaries(samples []chclient.Sample, spss int) []TraceSummary {
 	if spss <= 0 {
 		spss = DefaultSpansPerSpanSet
 	}
@@ -1925,7 +1771,6 @@ func toTraceSummaries(samples []chclient.Sample, spss int) ([]TraceSummary, []st
 		a.observeRoot(s, ns)
 	}
 	out := make([]TraceSummary, 0, len(byTrace))
-	var missing []string
 	for k, a := range byTrace {
 		// Emit the real TraceID when the projection supplied one;
 		// otherwise surface the synthetic key (back-compat for stub
@@ -1939,8 +1784,7 @@ func toTraceSummaries(samples []chclient.Sample, spss int) ([]TraceSummary, []st
 			RootServiceName:   a.serviceName,
 			RootTraceName:     a.traceName,
 			StartTimeUnixNano: strconv.FormatInt(a.startNS, 10),
-			DurationMs:        int(a.durationNS / 1_000_000),
-			keepMatchedExtent: a.keepMatchedExtent,
+			DurationMs:        int(time.Duration(a.durationNS).Milliseconds()),
 		}
 		if sets := a.buildSpanSets(spss); len(sets) > 0 {
 			// spanSets is what Grafana's tableType='spans' transform
@@ -1950,20 +1794,9 @@ func toTraceSummaries(samples []chclient.Sample, spss int) ([]TraceSummary, []st
 			summary.SpanSet = &sets[0]
 		}
 		out = append(out, summary)
-		// Only flag traces where we actually have a real TraceID, the
-		// projection populated the __cerberus_parentSpanID slot for at
-		// least one row (so we can trust "no root present"), and no
-		// row in the result set was a root span. The synthetic-key
-		// fallback path (no real TraceID) can't be looked up; the
-		// no-parent-slot path is the legacy fixture / stub-querier
-		// shape and stays on the earliest-span anchor.
-		if a.traceID != "" && a.sawParentSlot && !a.hasRoot {
-			missing = append(missing, a.traceID)
-		}
 	}
 	sortSummariesStartDesc(out)
-	sort.Strings(missing)
-	return out, missing
+	return out
 }
 
 // summaryAcc accumulates one trace's worth of /api/search rows while
@@ -1974,30 +1807,17 @@ type summaryAcc struct {
 	traceName   string
 	startNS     int64
 	durationNS  int64
-	// rootStartNS pins the timestamp of the best root-span candidate
-	// seen so far (smallest start time wins ties). 0 means "no
-	// root span seen yet"; we anchor on the earliest-span fallback
-	// in that case.
+	// rootStartNS / rootSpanID pin the best root-span candidate seen so
+	// far: the greatest (start time, span id) among the root rows.
 	rootStartNS int64
+	rootSpanID  string
 	// earliestStartNS pins the earliest-by-timestamp span seen,
 	// regardless of root status. Used as the fallback anchor for
 	// truncated traces where no root is in the matched set.
 	earliestStartNS int64
-	// hasRoot is true once we've seen a span with ParentSpanId == "".
+	// hasRoot is true once we've seen a row of a span without a parent
+	// (traceql.IsRootParentSpanID).
 	hasRoot bool
-	// sawParentSlot is true once any of the trace's rows supplied
-	// the reserved `__cerberus_parentSpanID` slot or the
-	// `__cerberus_rootMatched` flag. When false the
-	// shaper can't distinguish root from child (e.g. legacy fixtures
-	// + stub queriers that never populate the slot), so the
-	// missing-root follow-up lookup is suppressed and the
-	// earliest-span fallback handles the trace alone.
-	sawParentSlot bool
-	// keepMatchedExtent is set when a per-trace row reports that a
-	// root span matched (`__cerberus_rootMatched`): the root lookup
-	// names the root but leaves durationMs at the matched spans'
-	// extent.
-	keepMatchedExtent bool
 	// hasTraceDurationNs is set the first time a row supplies the
 	// `__cerberus_traceDurationNs` reserved-key entry. Once true,
 	// `durationNS` carries the trace-wide span and per-row Sample.
@@ -2125,58 +1945,28 @@ func spanAttributes(labels map[string]string) []KeyValue {
 	return out
 }
 
-// observeRoot resolves root-span metadata for one row. The reserved
-// __cerberus_parentSpanID slot carries the parent ID; an empty value
-// (`""`), a single `"0"`, or the full 16-zero hex string
-// (`"0000000000000000"`) all mean this row is the root span. The
-// OTel-CH exporter writes ParentSpanId as a 16-char lowercase-hex
-// string; the canonical/r-qualified projections now surface that
-// column verbatim (post-#209 fix: no more leading-zero stripping on
-// the OUTPUT side), so a true root span arrives as the full 16-char
-// zero hex. The `""` / `"0"` forms are accepted for back-compat with
-// legacy fixtures, stub queriers, and the pre-fix stripped projection
-// variant respectively.
-//
-// When the slot is missing (older fixtures / stub queriers), treat
-// every row as a non-root candidate so the fallback path runs —
-// `parentID, hasParentSlot := ...` captures the "did we get the
-// projection" signal independently of the emptiness check.
+// observeRoot reads the root-span metadata one row offers. A row whose
+// reserved __cerberus_parentSpanID slot is present and names no parent
+// (traceql.IsRootParentSpanID) is a root span — RootSpanCond's parent test;
+// the row carries no links for its link test — and among several, the
+// greatest (start time, span id) wins, as in the summary lookup
+// (traceql.RootSpanOrder). Until a root is seen, the earliest row anchors
+// the trace. A row without the slot (a per-trace aggregate row, a stub
+// querier's) is never a root.
 func (a *summaryAcc) observeRoot(s chclient.Sample, ns int64) {
-	if flag, ok := s.Labels[searchKeyRootMatched]; ok {
-		// A per-trace row. It names a matched root when it carries the
-		// root's service; otherwise the root lookup names the root, and
-		// a matched root keeps the matched spans' extent, as a matched
-		// root row does.
-		a.sawParentSlot = true
-		svc, named := s.Labels["service.name"]
-		switch {
-		case flag == "1" && named:
-			a.hasRoot, a.rootStartNS, a.serviceName, a.traceName = true, ns, svc, s.MetricName
-		case flag == "1":
-			a.keepMatchedExtent = true
-		}
-		return
-	}
 	parentID, hasParentSlot := s.Labels[searchKeyParentSpanID]
-	if hasParentSlot {
-		a.sawParentSlot = true
-	}
-	isRoot := hasParentSlot && slices.Contains(rootParentSpanIDs, parentID)
-	svc := s.Labels["service.name"]
+	spanID := s.Labels[searchKeySpanID]
+	isRoot := hasParentSlot && traceql_lower.IsRootParentSpanID(parentID)
 	switch {
-	case isRoot && (!a.hasRoot || ns < a.rootStartNS):
-		// First root, or an earlier root (broken trace with
-		// multiple ParentSpanId="" spans — Tempo picks the
-		// earliest by start time, we mirror that).
+	case isRoot && (!a.hasRoot || ns > a.rootStartNS || (ns == a.rootStartNS && spanID > a.rootSpanID)):
 		a.hasRoot = true
 		a.rootStartNS = ns
-		a.serviceName = svc
+		a.rootSpanID = spanID
+		a.serviceName = s.Labels["service.name"]
 		a.traceName = s.MetricName
 	case !a.hasRoot && (a.earliestStartNS == 0 || ns < a.earliestStartNS):
-		// No root seen yet (truncated trace) — anchor on the
-		// earliest-by-timestamp child as a graceful fallback.
 		a.earliestStartNS = ns
-		a.serviceName = svc
+		a.serviceName = s.Labels["service.name"]
 		a.traceName = s.MetricName
 	}
 }
@@ -2396,6 +2186,16 @@ func groupTraceBatches(samples []chclient.Sample) []traceBatch {
 // this helper only maps the intermediate onto the SpanEntry fields
 // Grafana's trace-view consumes, keeping ResourceAttributes
 // (un-prefixed entries) on the Resource.Attributes map.
+// traceParentSpanID is a trace-by-id span's ParentSpanId as reference Tempo
+// returns it: empty for a span without a parent, whichever of
+// schema.ParentlessSpanIDs the row stores.
+func traceParentSpanID(meta map[string]string) string {
+	if id := meta[traceByIDKeyParentSpanID]; !traceql_lower.IsRootParentSpanID(id) {
+		return id
+	}
+	return ""
+}
+
 func groupBatches(samples []chclient.Sample) []ResourceSpans {
 	groups := groupTraceBatches(samples)
 	out := make([]ResourceSpans, 0, len(groups))
@@ -2405,7 +2205,7 @@ func groupBatches(samples []chclient.Sample) []ResourceSpans {
 			rs.Spans = append(rs.Spans, SpanEntry{
 				TraceID:           row.meta[traceByIDKeyTraceID],
 				SpanID:            row.meta[traceByIDKeySpanID],
-				ParentSpanID:      row.meta[traceByIDKeyParentSpanID],
+				ParentSpanID:      traceParentSpanID(row.meta),
 				Name:              row.sample.MetricName,
 				Kind:              row.meta[traceByIDKeySpanKind],
 				StartTimeUnixNano: strconv.FormatInt(row.sample.Timestamp.UnixNano(), 10),

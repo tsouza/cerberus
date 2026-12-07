@@ -1,18 +1,29 @@
 -- query.traceql --
 { resource.service.name = "x" && link.environment = "staging" }
 -- args --
-[0] string = "service.name"
-[1] string = "x"
-[2] string = "="
-[3] string = "service.name"
-[4] string = ""
-[5] string = ""
-[6] string = "service.name"
-[7] string = "x"
-[8] string = "environment"
-[9] string = "staging"
+[0] string = "environment"
+[1] string = "__cerberus_attr:1:s:environment"
+[2] string = ""
+[3] string = "="
+[4] string = "environment"
+[5] string = "staging"
+[6] int64 = 1
+[7] string = "environment"
+[8] string = "staging"
+[9] string = "Map(String,String)"
+[10] string = "Map(String,String)"
+[11] string = "service.name"
+[12] string = "x"
+[13] string = "="
+[14] string = "service.name"
+[15] string = ""
+[16] string = ""
+[17] string = "service.name"
+[18] string = "x"
+[19] string = "environment"
+[20] string = "staging"
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:service.name` FROM (SELECT * FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?) AND arrayExists(x -> x[?] = ?, `Links`.`Attributes`))
+SELECT `TraceId`, `SpanId`, `Timestamp`, mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), arrayFold((acc, e) -> mapUpdate(acc, e), arrayMap(x_Attributes -> if((length(mapKeys(mapFilter((k, v) -> (has(array(?), k) AND (v = ?)), x_Attributes))) = ?), mapFilter((k, v) -> (has(array(?), k) AND (v = ?)), x_Attributes), CAST(map(), ?)), `Links.Attributes`), CAST(map(), ?))) AS `__cerberus_attrs:link`, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:service.name` FROM (SELECT * FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?) AND arrayExists(x -> x[?] = ?, `Links`.`Attributes`))
 -- seed --
 CREATE TABLE otel_traces (
     _idx UInt64,
@@ -26,10 +37,10 @@ INSERT INTO otel_traces (_idx, TraceId, SpanId) VALUES
     (1, 'a0000000000000000000000000000001', '0000000000000002');
 -- expected_rows --
 [
-  ["", {"__cerberus_attr:0:s:service.name": "=x", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001", "service.name": "x"}, "1970-01-01T00:00:00Z", 0]
+  ["", {"__cerberus_attr:0:s:service.name": "=x", "__cerberus_attr:1:s:environment": "=staging", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001", "service.name": "x"}, "1970-01-01T00:00:00Z", 0]
 ]
 -- chplan --
-Project [TraceId, SpanId, Timestamp, FnIf((ResourceAttributes["service.name"] = "x"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["service.name"])), ""), "") AS __cerberus_attr:0:s:service.name]
+Project [TraceId, SpanId, Timestamp, FnMapApply((k, v) -> FnTuple(FnTransform(k, FnArray("environment"), FnArray("__cerberus_attr:1:s:environment"), ""), FnConcat("=", FnAssumeNotNull(v))), FnArrayFold((acc, e) -> FnMapUpdate(acc, e), FnArrayMap(x_Attributes -> FnIf((FnLength(FnMapKeys(FnMapFilter((k, v) -> (FnArrayHas(FnArray("environment"), k) AND (v = "staging")), x_Attributes))) = 1), FnMapFilter((k, v) -> (FnArrayHas(FnArray("environment"), k) AND (v = "staging")), x_Attributes), FnCast(FnMap(), "Map(String,String)")), Links.Attributes), FnCast(FnMap(), "Map(String,String)"))) AS __cerberus_attrs:link, FnIf((ResourceAttributes["service.name"] = "x"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["service.name"])), ""), "") AS __cerberus_attr:0:s:service.name]
   Filter predicate=((ResourceAttributes["service.name"] = "x") AND nestedArrayExists(Links.Attributes["environment"] = "staging"))
     Scan(otel_traces)
 -- parity --
@@ -47,10 +58,21 @@ scope: full
 [7] string = "service.name"
 [8] string = ""
 [9] string = ""
-[10] string = "service.name"
-[11] string = "x"
-[12] string = "environment"
-[13] string = "staging"
+[10] string = "environment"
+[11] string = "__cerberus_attr:1:s:environment"
+[12] string = ""
+[13] string = "="
+[14] string = "environment"
+[15] string = "staging"
+[16] int64 = 1
+[17] string = "environment"
+[18] string = "staging"
+[19] string = "Map(String,String)"
+[20] string = "Map(String,String)"
+[21] string = "service.name"
+[22] string = "x"
+[23] string = "environment"
+[24] string = "staging"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -59,4 +81,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `Links`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?) AND arrayExists(x -> x[?] = ?, `Links`.`Attributes`))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?)), mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), arrayFold((acc, e) -> mapUpdate(acc, e), arrayMap(x_Attributes -> if((length(mapKeys(mapFilter((k, v) -> (has(array(?), k) AND (v = ?)), x_Attributes))) = ?), mapFilter((k, v) -> (has(array(?), k) AND (v = ?)), x_Attributes), CAST(map(), ?)), `Links.Attributes`), CAST(map(), ?)))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `Links`, `Links.Attributes`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?) AND arrayExists(x -> x[?] = ?, `Links`.`Attributes`))

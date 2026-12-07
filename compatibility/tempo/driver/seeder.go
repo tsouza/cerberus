@@ -282,14 +282,15 @@ func runSeed(args []string) error {
 // produces the same byte content, so reseeding gives both backends a
 // stable diff base.
 func buildFixture(start time.Time) []*fixtureTrace {
-	out := make([]*fixtureTrace, 0, len(services)*traceCount+1)
+	out := make([]*fixtureTrace, 0, len(services)*traceCount+1+summaryTraceCount)
 	for si, svc := range services {
 		for i := range traceCount {
 			t := newTrace(start, svc, si, i)
 			out = append(out, t)
 		}
 	}
-	return append(out, newRootlessTrace(start))
+	out = append(out, newRootlessTrace(start))
+	return append(out, newSummaryTraces(start)...)
 }
 
 // rootlessService is the service of the fixture's one trace without a root
@@ -310,6 +311,52 @@ const (
 	rootlessTraceDuration = 2 * time.Second
 	rootlessChildSpan     = rootlessTraceDuration / 4
 )
+
+// The rootless trace's two spans also carry the fields the corpus's
+// "Fetch-layer conditions" and "Typed event and link comparisons" blocks
+// compare: each span one event (int attributes) and one link (a string, an
+// int and a bool attribute), whose values differ between the two spans so
+// that a comparison read with the operator as written fetches one span and
+// its mirror image the other, and on the entry span alone the int span
+// attribute fetchProbeSpanAttr. No other trace carries an event, a link, or
+// that attribute.
+const (
+	fetchProbeSpanAttr           = "fetch.probe"
+	fetchProbeEventName          = "compat.fetch-probe"
+	fetchProbeEntryEventCode     = 404
+	fetchProbeChildEventCode     = 500
+	fetchProbeEntryEventDuration = int64(50 * time.Millisecond)
+	fetchProbeChildEventDuration = int64(200 * time.Millisecond)
+	fetchProbeEntryLinkSeverity  = "error"
+	fetchProbeChildLinkSeverity  = "warn"
+	fetchProbeEntryLinkStatus    = 200
+	fetchProbeChildLinkStatus    = 900
+	fetchProbeEntryLinkSampled   = false
+	fetchProbeChildLinkSampled   = true
+)
+
+// fetchProbeEvent is a rootless-trace span's one event, at t, with the int
+// attributes code and duration.
+func fetchProbeEvent(t time.Time, code, duration int64) *otlptrace.Span_Event {
+	return &otlptrace.Span_Event{
+		TimeUnixNano: uint64(t.UnixNano()),
+		Name:         fetchProbeEventName,
+		Attributes:   []*commonv1.KeyValue{intKeyValue("code", code), intKeyValue("duration", duration)},
+	}
+}
+
+// fetchProbeLink is a rootless-trace span's one link, to a span no trace
+// carries, with the attributes severity (a string), http_status (an int) and
+// sampled (a bool).
+func fetchProbeLink(severity string, status int64, sampled bool) *otlptrace.Span_Link {
+	linked := deriveTraceID(rootlessService, rootlessMissingParent)
+	linkedSpan := deriveSpanID(rootlessService, rootlessMissingParent, rootlessMissingParent)
+	return &otlptrace.Span_Link{
+		TraceId:    linked[:],
+		SpanId:     linkedSpan[:],
+		Attributes: append(keyValues(map[string]string{"severity": severity}), intKeyValue("http_status", status), boolKeyValue("sampled", sampled)),
+	}
+}
 
 // newRootlessTrace builds a trace whose root span was never ingested: its
 // entry span names a parent no trace carries, and a second span is that
@@ -337,6 +384,9 @@ func newRootlessTrace(start time.Time) *fixtureTrace {
 				Kind:              otlptrace.Span_SPAN_KIND_SERVER,
 				StartTimeUnixNano: uint64(ts.UnixNano()),
 				EndTimeUnixNano:   uint64(ts.Add(rootlessTraceDuration).UnixNano()),
+				Attributes:        []*commonv1.KeyValue{intKeyValue(fetchProbeSpanAttr, 1)},
+				Events:            []*otlptrace.Span_Event{fetchProbeEvent(ts, fetchProbeEntryEventCode, fetchProbeEntryEventDuration)},
+				Links:             []*otlptrace.Span_Link{fetchProbeLink(fetchProbeEntryLinkSeverity, fetchProbeEntryLinkStatus, fetchProbeEntryLinkSampled)},
 				Status:            &otlptrace.Status{Code: otlptrace.Status_STATUS_CODE_OK},
 			},
 			{
@@ -347,10 +397,107 @@ func newRootlessTrace(start time.Time) *fixtureTrace {
 				Kind:              otlptrace.Span_SPAN_KIND_CLIENT,
 				StartTimeUnixNano: uint64(childStart.UnixNano()),
 				EndTimeUnixNano:   uint64(childStart.Add(rootlessChildSpan).UnixNano()),
+				Events:            []*otlptrace.Span_Event{fetchProbeEvent(childStart, fetchProbeChildEventCode, fetchProbeChildEventDuration)},
+				Links:             []*otlptrace.Span_Link{fetchProbeLink(fetchProbeChildLinkSeverity, fetchProbeChildLinkStatus, fetchProbeChildLinkSampled)},
 				Status:            &otlptrace.Status{Code: otlptrace.Status_STATUS_CODE_OK},
 			},
 		},
 	}
+}
+
+// summaryService is the service of the fixture's traces that pin a search
+// summary's trace-level fields: rootTraceName, rootServiceName and
+// durationMs. Their trace IDs derive from (summaryService, i) for i in
+// [0, summaryTraceCount), so the corpus can address one as
+// `-- traceid_template -- summary/<i>`.
+const summaryService = "summary"
+
+// The summary traces, by index: each starts one second after the one before
+// it, the first one second after the rootless trace.
+const (
+	// summaryExtentTrace has a root span whose child ends after it, so
+	// the trace's extent outlasts the root (#4315).
+	summaryExtentTrace = iota
+	// summarySeveralRootsTrace has two spans without a parent, pushed in
+	// start order: reference Tempo names the later one the root (#4326).
+	summarySeveralRootsTrace
+	// summaryChildOfTrace's one span without a parent links child_of to a
+	// span of its own trace, so the trace has no root (#4326).
+	summaryChildOfTrace
+	// summaryZeroParentTrace's entry span names the all-zero span id as
+	// its parent, which reference Tempo stores as no parent, so the span
+	// is the root (#4326).
+	summaryZeroParentTrace
+	summaryTraceCount
+)
+
+// summaryRootSpan is the duration of each summary trace's entry spans, and
+// summaryChildEnd how far into the trace its child ends: past the entry
+// spans' end, so the trace's extent is the child's end.
+const (
+	summaryRootSpan = 100 * time.Millisecond
+	summaryChildEnd = 150 * time.Millisecond
+	// summaryChildStart is the child's offset into the trace, and
+	// summarySecondRoot the second parentless span's.
+	summaryChildStart = 10 * time.Millisecond
+	summarySecondRoot = 20 * time.Millisecond
+)
+
+// summaryLinkedSpan is the span index the child_of link names: a span
+// the trace never carries, as an OpenTracing bridge's reference to a
+// parent another process reports.
+const summaryLinkedSpan = 98
+
+// childOfRefType is the link attribute an OpenTracing bridge writes for a
+// child_of reference.
+var childOfRefType = map[string]string{"opentracing.ref_type": "child_of"}
+
+// newSummaryTraces builds the summary traces (summaryExtentTrace and the
+// rest). Each has an entry span and a child of it that ends
+// summaryChildEnd into the trace.
+func newSummaryTraces(start time.Time) []*fixtureTrace {
+	out := make([]*fixtureTrace, 0, summaryTraceCount)
+	zeroParent := [8]byte{}
+	for i := range summaryTraceCount {
+		traceID := deriveTraceID(summaryService, i)
+		entryID := deriveSpanID(summaryService, i, 1)
+		childID := deriveSpanID(summaryService, i, 2)
+		ts := start.Add(time.Duration(len(services)*traceCount+1+i) * time.Second)
+		span := func(id [8]byte, parent []byte, name string, kind otlptrace.Span_SpanKind, from, to time.Duration) *otlptrace.Span {
+			return &otlptrace.Span{
+				TraceId:           traceID[:],
+				SpanId:            id[:],
+				ParentSpanId:      parent,
+				Name:              name,
+				Kind:              kind,
+				StartTimeUnixNano: uint64(ts.Add(from).UnixNano()), //nolint:gosec // seeder-controlled 2026 ns, fits int64
+				EndTimeUnixNano:   uint64(ts.Add(to).UnixNano()),   //nolint:gosec // seeder-controlled 2026 ns, fits int64
+				Status:            &otlptrace.Status{Code: otlptrace.Status_STATUS_CODE_OK},
+			}
+		}
+		entry := span(entryID, nil, fmt.Sprintf("summary.entry.%d", i), otlptrace.Span_SPAN_KIND_SERVER, 0, summaryRootSpan)
+		child := span(childID, entryID[:], fmt.Sprintf("summary.child.%d", i), otlptrace.Span_SPAN_KIND_CLIENT, summaryChildStart, summaryChildEnd)
+		spans := []*otlptrace.Span{entry}
+		switch i {
+		case summaryExtentTrace:
+			// The shared shape alone: one root, outlasted by its child.
+		case summarySeveralRootsTrace:
+			secondID := deriveSpanID(summaryService, i, 3)
+			spans = append(spans, span(secondID, nil, "summary.second-root", otlptrace.Span_SPAN_KIND_SERVER, summarySecondRoot, summaryRootSpan))
+		case summaryChildOfTrace:
+			linked := deriveSpanID(summaryService, i, summaryLinkedSpan)
+			entry.Links = []*otlptrace.Span_Link{{TraceId: traceID[:], SpanId: linked[:], Attributes: keyValues(childOfRefType)}}
+		case summaryZeroParentTrace:
+			entry.ParentSpanId = zeroParent[:]
+		}
+		out = append(out, &fixtureTrace{
+			service:  summaryService,
+			resAttrs: fixtureResourceAttrs(summaryService),
+			traceID:  traceID,
+			spans:    append(spans, child),
+		})
+	}
+	return out
 }
 
 // newTrace builds one trace's spans: a root + 2..4 children. Counts
@@ -516,6 +663,11 @@ func intKeyValue(key string, v int64) *commonv1.KeyValue {
 	return &commonv1.KeyValue{Key: key, Value: &commonv1.AnyValue{Value: &commonv1.AnyValue_IntValue{IntValue: v}}}
 }
 
+// boolKeyValue is one bool-typed OTLP attribute.
+func boolKeyValue(key string, v bool) *commonv1.KeyValue {
+	return &commonv1.KeyValue{Key: key, Value: &commonv1.AnyValue{Value: &commonv1.AnyValue_BoolValue{BoolValue: v}}}
+}
+
 // pushOTLP dials Tempo over plaintext gRPC and exports the fixture as
 // one ExportTraceServiceRequest per trace. Per-trace batching keeps
 // each request tiny and well under the 4MB default message limit.
@@ -579,7 +731,9 @@ func insertCHTraces(ctx context.Context, conn driver.Conn, traces []*fixtureTrac
         SpanName, SpanKind, ServiceName,
         ScopeName, ScopeVersion,
         ResourceAttributes, SpanAttributes,
-        Duration, StatusCode, StatusMessage
+        Duration, StatusCode, StatusMessage,
+        Events.Timestamp, Events.Name, Events.Attributes,
+        Links.TraceId, Links.SpanId, Links.TraceState, Links.Attributes
     )`)
 	if err != nil {
 		return fmt.Errorf("prepare batch: %w", err)
@@ -592,6 +746,7 @@ func insertCHTraces(ctx context.Context, conn driver.Conn, traces []*fixtureTrac
 			// non-negative difference of two such values.
 			ts := time.Unix(0, int64(s.StartTimeUnixNano))               //nolint:gosec // seeder-controlled 2026 ns, fits int64
 			dur := int64(s.EndTimeUnixNano) - int64(s.StartTimeUnixNano) //nolint:gosec // seeder-controlled 2026 ns, fits int64
+			events, links := eventColumns(s.Events), linkColumns(s.Links)
 			if err := batch.Append(
 				ts,
 				hex.EncodeToString(s.TraceId),
@@ -614,6 +769,8 @@ func insertCHTraces(ctx context.Context, conn driver.Conn, traces []*fixtureTrac
 				uint64(dur), //nolint:gosec // dur is positive (end > start)
 				statusCodeCH(s.Status),
 				statusMessage(s.Status),
+				events.timestamps, events.names, events.attributes,
+				links.traceIDs, links.spanIDs, links.traceStates, links.attributes,
 			); err != nil {
 				return fmt.Errorf("append span %s: %w", s.Name, err)
 			}
@@ -625,10 +782,63 @@ func insertCHTraces(ctx context.Context, conn driver.Conn, traces []*fixtureTrac
 	return nil
 }
 
-// keyValuesToMap is the inverse of keyValues and intKeyValue — handy for the
-// CH side which takes `map[string]string` for the Map(LowCardinality(String),
-// String) columns. An int value is written as its decimal text, as the
-// OTel-CH exporter writes it (pcommon.Value.AsString).
+// eventsNested is a span's events as the OTel-CH exporter's Events Nested
+// columns: one array per sub-column, index-aligned.
+type eventsNested struct {
+	timestamps []time.Time
+	names      []string
+	attributes []map[string]string
+}
+
+// eventColumns lays a span's events out as the Events Nested columns, so the
+// read path sees the same events the OTLP push hands reference Tempo.
+func eventColumns(events []*otlptrace.Span_Event) eventsNested {
+	out := eventsNested{
+		timestamps: make([]time.Time, 0, len(events)),
+		names:      make([]string, 0, len(events)),
+		attributes: make([]map[string]string, 0, len(events)),
+	}
+	for _, e := range events {
+		out.timestamps = append(out.timestamps, time.Unix(0, int64(e.TimeUnixNano))) //nolint:gosec // seeder-controlled 2026 ns, fits int64
+		out.names = append(out.names, e.Name)
+		out.attributes = append(out.attributes, keyValuesToMap(e.Attributes))
+	}
+	return out
+}
+
+// linksNested is a span's links as the OTel-CH exporter's Links Nested
+// columns: one array per sub-column, index-aligned, ids hex-encoded as the
+// exporter writes them.
+type linksNested struct {
+	traceIDs    []string
+	spanIDs     []string
+	traceStates []string
+	attributes  []map[string]string
+}
+
+// linkColumns lays a span's links out as the Links Nested columns, so the
+// read path sees the same links the OTLP push hands reference Tempo.
+func linkColumns(links []*otlptrace.Span_Link) linksNested {
+	out := linksNested{
+		traceIDs:    make([]string, 0, len(links)),
+		spanIDs:     make([]string, 0, len(links)),
+		traceStates: make([]string, 0, len(links)),
+		attributes:  make([]map[string]string, 0, len(links)),
+	}
+	for _, l := range links {
+		out.traceIDs = append(out.traceIDs, hex.EncodeToString(l.TraceId))
+		out.spanIDs = append(out.spanIDs, hex.EncodeToString(l.SpanId))
+		out.traceStates = append(out.traceStates, l.TraceState)
+		out.attributes = append(out.attributes, keyValuesToMap(l.Attributes))
+	}
+	return out
+}
+
+// keyValuesToMap is the inverse of keyValues, intKeyValue and boolKeyValue —
+// handy for the CH side which takes `map[string]string` for the
+// Map(LowCardinality(String), String) columns. An int value is written as its
+// decimal text and a bool as "true" / "false", as the OTel-CH exporter writes
+// them (pcommon.Value.AsString).
 func keyValuesToMap(kvs []*commonv1.KeyValue) map[string]string {
 	out := make(map[string]string, len(kvs))
 	for _, kv := range kvs {
@@ -640,6 +850,8 @@ func keyValuesToMap(kvs []*commonv1.KeyValue) map[string]string {
 			out[kv.Key] = v.StringValue
 		case *commonv1.AnyValue_IntValue:
 			out[kv.Key] = strconv.FormatInt(v.IntValue, 10)
+		case *commonv1.AnyValue_BoolValue:
+			out[kv.Key] = strconv.FormatBool(v.BoolValue)
 		}
 	}
 	return out

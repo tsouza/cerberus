@@ -187,7 +187,11 @@ func (h *Handler) tagNarrowingOf(ctx context.Context, route TagsRoute, raw strin
 			return n, nil
 		}
 	}
-	plan, err := traceql_lower.Lower(traceql_lower.WithSearchWindow(ctx, start, end), conditionGroupsQuery(groups), h.Schema)
+	// The groups already are the conditions the storage layer reads, so the
+	// query that joins them lowers without the search path's fetch-layer
+	// restriction.
+	lowerCtx := traceql_lower.WithTagValuesFilter(traceql_lower.WithSearchWindow(ctx, start, end))
+	plan, err := traceql_lower.Lower(lowerCtx, conditionGroupsQuery(groups), h.Schema)
 	if err != nil {
 		return n, nil
 	}

@@ -986,14 +986,16 @@ func printExpr(e chplan.Expr) string {
 			return fmt.Sprintf("nestedArrayExists(%s.%s lacksKey %q)",
 				v.Column, v.SubField, v.Key)
 		}
-		if v.Key == "" {
-			// Direct-subfield comparison (nested intrinsics like
-			// event:name → Events.Name) — no map-key lookup.
-			return fmt.Sprintf("nestedArrayExists(%s.%s %s %s)",
-				v.Column, v.SubField, v.Op, printExpr(v.Value))
+		elem := fmt.Sprintf("%s.%s", v.Column, v.SubField)
+		if v.Key != "" {
+			// A map-key lookup; a direct-subfield comparison (nested
+			// intrinsics like event:name → Events.Name) has none.
+			elem = fmt.Sprintf("%s[%q]", elem, v.Key)
 		}
-		return fmt.Sprintf("nestedArrayExists(%s.%s[%q] %s %s)",
-			v.Column, v.SubField, v.Key, v.Op, printExpr(v.Value))
+		if v.Numeric {
+			elem = "toFloat64OrNull(" + elem + ")"
+		}
+		return fmt.Sprintf("nestedArrayExists(%s %s %s)", elem, v.Op, printExpr(v.Value))
 	case *chplan.Lambda:
 		if len(v.Params) == 1 {
 			return fmt.Sprintf("%s -> %s", v.Params[0], printExpr(v.Body))
