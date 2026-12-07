@@ -276,7 +276,8 @@ func (c *fetchConditions) element(elem any) {
 // filter mirrors SpansetFilter.extractConditions: the expression's
 // conditions, then, for a filter the parser folds to a Static true, a
 // span-start-time read with no predicate that matches every span, unless an
-// intrinsic is already read with none.
+// intrinsic is already read with none. A span-free filter staticBool cannot
+// fold is read as true, where Tempo folds it to its value (#4625).
 func (c *fetchConditions) filter(expr FieldExpression) {
 	c.field(expr)
 	if ReferencesSpan(expr) {
@@ -467,7 +468,8 @@ func isAttribute(e FieldExpression) bool {
 // literal the parser folds the operand to (a literal itself, or the boolean
 // staticBool reads) under literalCondition. An operand of any other shape
 // folds to a value this walk does not compute, so a is read with no
-// predicate: a superset of the spans the folded condition selects.
+// predicate: a superset of the spans the folded condition selects, where
+// Tempo reads the folded value (#4625).
 func (c *fetchConditions) attributeVsStatic(a Attribute, op Operator, operand FieldExpression) {
 	lit, ok := operand.(Static)
 	if !ok {
