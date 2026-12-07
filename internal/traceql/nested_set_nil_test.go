@@ -95,16 +95,16 @@ func TestLower_RootIdiomLiteralVariants(t *testing.T) {
 		// selects non-root spans, true/false are whole-table constants.
 		wantPredicate string
 	}{
-		{`{ nestedSetParent < 0 }`, `(ParentSpanId = "")`},
-		{`{ nestedSetParent <= -1 }`, `(ParentSpanId = "")`},
-		{`{ nestedSetParent = -1 }`, `(ParentSpanId = "")`},
+		{`{ nestedSetParent < 0 }`, `(ParentSpanId IN ("", "0000000000000000"))`},
+		{`{ nestedSetParent <= -1 }`, `(ParentSpanId IN ("", "0000000000000000"))`},
+		{`{ nestedSetParent = -1 }`, `(ParentSpanId IN ("", "0000000000000000"))`},
 		{`{ nestedSetParent < 1 }`, `(__cerberus_ns_parent < 1)`},
 		{`{ nestedSetParent <= 0 }`, `(__cerberus_ns_parent <= 0)`},
-		{`{ nestedSetParent >= 0 }`, `(ParentSpanId != "")`},
+		{`{ nestedSetParent >= 0 }`, `(ParentSpanId NOT IN ("", "0000000000000000"))`},
 		{`{ nestedSetParent >= 1 }`, `(__cerberus_ns_parent >= 1)`},
-		{`{ nestedSetParent > -1 }`, `(ParentSpanId != "")`},
+		{`{ nestedSetParent > -1 }`, `(ParentSpanId NOT IN ("", "0000000000000000"))`},
 		{`{ nestedSetParent > 0 }`, `(__cerberus_ns_parent > 0)`},
-		{`{ nestedSetParent != -1 }`, `(ParentSpanId != "")`},
+		{`{ nestedSetParent != -1 }`, `(ParentSpanId NOT IN ("", "0000000000000000"))`},
 		// Strictly below the root position: false for root (-1) and
 		// for every non-root position (>= 1) — constant false.
 		{`{ nestedSetParent < -1 }`, `false`},
@@ -121,7 +121,7 @@ func TestLower_RootIdiomLiteralVariants(t *testing.T) {
 		// filter rejects: `0 > nestedSetParent` fetches those with
 		// `nestedSetParent > 0`, and `-1 < nestedSetParent` those below -1.
 		{`{ 0 > nestedSetParent }`, `false`},
-		{`{ -1 >= nestedSetParent }`, `(ParentSpanId = "")`},
+		{`{ -1 >= nestedSetParent }`, `(ParentSpanId IN ("", "0000000000000000"))`},
 		{`{ -1 < nestedSetParent }`, `false`},
 		// A leading unary minus on the nested-set attribute itself
 		// (rejection-parity's wrong_rejection on `{ -nestedSetParent = 2 }`
@@ -129,10 +129,10 @@ func TestLower_RootIdiomLiteralVariants(t *testing.T) {
 		// path only ever matched a bare attribute operand). `-x op v` is
 		// `x flip(op) -v`, so these must match their already-pinned
 		// negated-literal equivalents above exactly.
-		{`{ -nestedSetParent = 1 }`, `(ParentSpanId = "")`},        // nestedSetParent = -1
-		{`{ -nestedSetParent < 0 }`, `(__cerberus_ns_parent > 0)`}, // nestedSetParent > 0
-		{`{ -nestedSetParent <= 0 }`, `(ParentSpanId != "")`},      // nestedSetParent >= 0
-		{`{ 2 = -nestedSetParent }`, `false`},                      // nestedSetParent = -2 (outside {-1} ∪ {>= 1})
+		{`{ -nestedSetParent = 1 }`, `(ParentSpanId IN ("", "0000000000000000"))`},      // nestedSetParent = -1
+		{`{ -nestedSetParent < 0 }`, `(__cerberus_ns_parent > 0)`},                      // nestedSetParent > 0
+		{`{ -nestedSetParent <= 0 }`, `(ParentSpanId NOT IN ("", "0000000000000000"))`}, // nestedSetParent >= 0
+		{`{ 2 = -nestedSetParent }`, `false`},                                           // nestedSetParent = -2 (outside {-1} ∪ {>= 1})
 	}
 	for _, tc := range cases {
 		t.Run(tc.query, func(t *testing.T) {

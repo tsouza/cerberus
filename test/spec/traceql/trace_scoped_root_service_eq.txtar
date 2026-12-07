@@ -16,8 +16,9 @@ CREATE TABLE otel_traces (
     StatusMessage String DEFAULT '',
     SpanKind String DEFAULT '',
     ScopeName String DEFAULT '',
-    ScopeVersion String DEFAULT ''
-) ENGINE = Memory;
+    ScopeVersion String DEFAULT '',
+    Links Nested(TraceId String, SpanId String, TraceState String, Attributes Map(LowCardinality(String), String))
+) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, ServiceName) VALUES
     ('a0000000000000000000000000000001', '0000000000000001', '',                 toDateTime64('2024-01-01 00:00:00', 9), 'checkout'),
     ('a0000000000000000000000000000001', '0000000000000002', '0000000000000001', toDateTime64('2024-01-01 00:00:01', 9), 'db'),
@@ -29,12 +30,15 @@ INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, ServiceName) 
 ]
 -- args --
 [0] string = ""
-[1] string = "checkout"
+[1] string = "0000000000000000"
+[2] string = "opentracing.ref_type"
+[3] string = "child_of"
+[4] string = "checkout"
 -- chplan --
-Filter predicate=(TraceId IN {Project [TraceId] ; Filter predicate=(_cerb_trace_scoped_val = "checkout") ; Aggregate groupBy=[TraceId AS TraceId] funcs=[FnArgMin(ServiceName, Timestamp) AS _cerb_trace_scoped_val] ; Filter predicate=(ParentSpanId = "") ; Scan(otel_traces)})
+Filter predicate=(TraceId IN {Project [TraceId] ; Filter predicate=(_cerb_trace_scoped_val = "checkout") ; Aggregate groupBy=[TraceId AS TraceId] funcs=[FnArgMax(ServiceName, FnTuple(Timestamp, SpanId)) AS _cerb_trace_scoped_val] ; Filter predicate=((ParentSpanId IN ("", "0000000000000000")) AND FnNot(FnArrayExists((lt, la) -> ((lt = TraceId) AND (la["opentracing.ref_type"] = "child_of")), Links.TraceId, Links.Attributes))) ; Scan(otel_traces)})
   Scan(otel_traces)
 -- sql --
-SELECT * FROM `otel_traces` WHERE `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, argMin(`ServiceName`, `Timestamp`) AS `_cerb_trace_scoped_val` FROM (SELECT * FROM `otel_traces` WHERE (`ParentSpanId` = ?)) GROUP BY `TraceId`) WHERE (`_cerb_trace_scoped_val` = ?)))
+SELECT * FROM `otel_traces` WHERE `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, argMax(`ServiceName`, tuple(`Timestamp`, `SpanId`)) AS `_cerb_trace_scoped_val` FROM (SELECT * FROM `otel_traces` PREWHERE (`ParentSpanId` IN (?, ?)) WHERE not(arrayExists((lt, la) -> ((lt = `TraceId`) AND (la[?] = ?)), `Links.TraceId`, `Links.Attributes`))) GROUP BY `TraceId`) WHERE (`_cerb_trace_scoped_val` = ?)))
 -- parity --
 oracle: tempo
 endpoint: /api/search
@@ -44,7 +48,10 @@ scope: full
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
 [3] string = ""
-[4] string = "checkout"
+[4] string = "0000000000000000"
+[5] string = "opentracing.ref_type"
+[6] string = "child_of"
+[7] string = "checkout"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -54,4 +61,4 @@ max_bytes_before_external_sort=536870912
 min_table_rows_to_use_projection_index=0
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, argMin(`ServiceName`, `Timestamp`) AS `_cerb_trace_scoped_val` FROM (SELECT * FROM `otel_traces` WHERE (`ParentSpanId` = ?)) GROUP BY `TraceId`) WHERE (`_cerb_trace_scoped_val` = ?))))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, argMax(`ServiceName`, tuple(`Timestamp`, `SpanId`)) AS `_cerb_trace_scoped_val` FROM (SELECT * FROM `otel_traces` PREWHERE (`ParentSpanId` IN (?, ?)) WHERE not(arrayExists((lt, la) -> ((lt = `TraceId`) AND (la[?] = ?)), `Links.TraceId`, `Links.Attributes`))) GROUP BY `TraceId`) WHERE (`_cerb_trace_scoped_val` = ?))))

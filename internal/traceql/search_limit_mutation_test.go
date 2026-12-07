@@ -149,71 +149,28 @@ func TestStampRecursiveScanWindow_EndOnlyStillStamps(t *testing.T) {
 // tests build their root-span predicates against.
 const parentSpanIDColForTest = "ParentSpanId"
 
-// rootFilterOverScan builds a Filter(Scan) whose predicate is
-// `<left> <op> <right>` — the shape isRootSpanFilter inspects.
-func rootFilterOverScan(op chplan.BinaryOp, left, right chplan.Expr) *chplan.Filter {
-	return &chplan.Filter{
-		Input:     &chplan.Scan{},
-		Predicate: &chplan.Binary{Op: op, Left: left, Right: right},
-	}
-}
-
-// TestIsRootSpanFilter_NonEqOpRejected pins the
-// search_limit.go:`!ok || b.Op != chplan.OpEq` disjunction in
-// isRootSpanFilter. The predicate here IS a *Binary
-// (`!ok` false) but its op is `<`, not `=` (`b.Op != OpEq` true), so the OR is
-// true and the shape is rejected. The INVERT_LOGICAL mutant `&&` would be false
-// (one operand false) and fall through to accept a NON-equality predicate as a
-// root-span filter — bounding a shape whose root membership is not guaranteed.
-func TestIsRootSpanFilter_NonEqOpRejected(t *testing.T) {
+// TestIsRootSpanFilter_OnlyTheParentlessTest pins that isRootSpanFilter
+// accepts a Filter(Scan) whose predicate is exactly ParentlessCond over the
+// parent-span column, and rejects every near miss: its negation, another
+// column, another literal set, and the equality against the empty literal
+// alone, which leaves out the all-zero spelling of a span without a parent.
+func TestIsRootSpanFilter_OnlyTheParentlessTest(t *testing.T) {
 	t.Parallel()
-	f := rootFilterOverScan(chplan.OpLt,
-		&chplan.ColumnRef{Name: parentSpanIDColForTest},
-		&chplan.LitString{V: ""})
-	if isRootSpanFilter(f, parentSpanIDColForTest) {
-		t.Errorf("isRootSpanFilter accepted a `%s < \"\"` predicate; want rejected (only OpEq is a root filter)", parentSpanIDColForTest)
+	over := func(pred chplan.Expr) *chplan.Filter { return &chplan.Filter{Input: &chplan.Scan{}, Predicate: pred} }
+	if !isRootSpanFilter(over(parentlessIn(parentSpanIDColForTest, false)), parentSpanIDColForTest) {
+		t.Errorf("isRootSpanFilter rejected ParentlessCond over %s", parentSpanIDColForTest)
 	}
-	// Sanity: the same predicate with OpEq IS a root filter — proves the test
-	// isolates the op, not some other rejection.
-	eq := rootFilterOverScan(chplan.OpEq,
-		&chplan.ColumnRef{Name: parentSpanIDColForTest},
-		&chplan.LitString{V: ""})
-	if !isRootSpanFilter(eq, parentSpanIDColForTest) {
-		t.Errorf("isRootSpanFilter rejected the canonical `%s = \"\"` root filter", parentSpanIDColForTest)
-	}
-}
-
-// TestIsRootSpanFilter_WrongColumnRejected pins the FIRST `&&` of
-// search_limit.go:`ok && col.Name == parentSpanIDCol && lit.V == rootParentSpanID`.
-// The predicate is a
-// well-formed `<col> = ""` over the WRONG column: `ok` true, the column check
-// false, the empty-string check true. The AND chain is false (rejected). The
-// INVERT_LOGICAL mutant `ok || col.Name == parentSpanIDCol && lit.V == ""`
-// short-circuits on `ok` alone and would ACCEPT a non-ParentSpanId column as a
-// root filter.
-func TestIsRootSpanFilter_WrongColumnRejected(t *testing.T) {
-	t.Parallel()
-	f := rootFilterOverScan(chplan.OpEq,
-		&chplan.ColumnRef{Name: "SpanName"}, // not the parent-span column
-		&chplan.LitString{V: ""})
-	if isRootSpanFilter(f, parentSpanIDColForTest) {
-		t.Errorf("isRootSpanFilter accepted a `SpanName = \"\"` predicate; want rejected (column must be %s)", parentSpanIDColForTest)
-	}
-}
-
-// TestIsRootSpanFilter_NonEmptyLiteralRejected pins the SECOND `&&` of
-// search_limit.go:`ok && col.Name == parentSpanIDCol && lit.V == rootParentSpanID`
-// (`rootParentSpanID` is `""`). The predicate is `<parentCol> =
-// "srv"`: `ok` true, column matches, but the literal is NON-empty. The AND chain
-// is false (rejected). The INVERT_LOGICAL mutant `(ok && col.Name == …) ||
-// lit.V == ""` is true on the left conjunction alone and would ACCEPT a
-// `ParentSpanId = "srv"` predicate — a child-span filter, not a root filter.
-func TestIsRootSpanFilter_NonEmptyLiteralRejected(t *testing.T) {
-	t.Parallel()
-	f := rootFilterOverScan(chplan.OpEq,
-		&chplan.ColumnRef{Name: parentSpanIDColForTest},
-		&chplan.LitString{V: "srv"}) // non-empty ⇒ not a root filter
-	if isRootSpanFilter(f, parentSpanIDColForTest) {
-		t.Errorf("isRootSpanFilter accepted a `%s = \"srv\"` predicate; want rejected (root filter needs the empty literal)", parentSpanIDColForTest)
+	for name, pred := range map[string]chplan.Expr{
+		"negated":     parentlessIn(parentSpanIDColForTest, true),
+		"wrongColumn": parentlessIn("SpanName", false),
+		"otherLiterals": &chplan.InList{
+			Left: &chplan.ColumnRef{Name: parentSpanIDColForTest},
+			List: []chplan.Expr{&chplan.LitString{V: ""}, &chplan.LitString{V: "srv"}},
+		},
+		"emptyOnly": &chplan.Binary{Op: chplan.OpEq, Left: &chplan.ColumnRef{Name: parentSpanIDColForTest}, Right: &chplan.LitString{V: ""}},
+	} {
+		if isRootSpanFilter(over(pred), parentSpanIDColForTest) {
+			t.Errorf("%s: isRootSpanFilter accepted %#v; want rejected", name, pred)
+		}
 	}
 }

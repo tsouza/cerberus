@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tsouza/cerberus/internal/chclienttest"
+	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/thirdparty/tempopb"
 )
 
@@ -104,7 +105,7 @@ var nestedTypedCases = []struct{ query, want string }{
 func TestSearchNestedAttributeTyped_GRPC(t *testing.T) {
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, nestedTypedSeed)
-	client, cleanup := dialChDBSearchServer(t, c)
+	client, cleanup := dialChDBSearchServerSchema(t, c, schema.DefaultOTelTraces())
 	t.Cleanup(cleanup)
 
 	start := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)

@@ -3,9 +3,11 @@ package traceql
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/test/property"
 )
 
@@ -526,16 +528,17 @@ func evalBase(spans []spanView, b baseQuery) ([]spanView, error) {
 }
 
 // rootedSpanKeys reconstructs the subset TraceQL's ingest-time nested-set
-// walk can reach. Only an empty ParentSpanID starts a trace; any other value,
-// including the 16-zero spelling, names a parent and leaves the span orphaned
-// when no such parent row exists.
+// walk can reach. A span without a parent starts a trace: an empty
+// ParentSpanID, or the 16-zero spelling, which reference Tempo stores as
+// empty (schema.ParentlessSpanIDs). Any other value names a parent and leaves
+// the span orphaned when no such parent row exists.
 func rootedSpanKeys(spans []spanView) map[spanKey]bool {
 	children := make(map[spanKey][]spanKey, len(spans))
 	rooted := make(map[spanKey]bool, len(spans))
 	queue := make([]spanKey, 0, len(spans))
 	for _, sv := range spans {
 		key := spanKey{sv.traceID, sv.spanID}
-		if sv.parentID == "" {
+		if slices.Contains(schema.ParentlessSpanIDs(), sv.parentID) {
 			rooted[key] = true
 			queue = append(queue, key)
 			continue

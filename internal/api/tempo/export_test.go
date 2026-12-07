@@ -1,6 +1,9 @@
 package tempo
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // AlignMetricsWindowForTest re-exports alignMetricsWindow for the
 // external tempo_test package — the grid-snap formula is pure and
@@ -67,3 +70,11 @@ const (
 // inside it) so the external tempo_test package can pin its SQL shape
 // directly, mirroring the re-export pattern above.
 var BuildAttributeValuesSQLForTest = buildAttributeValuesSQL
+
+// ResolveSummaryTracesForTest runs the search summary lookup for
+// summaries, as a search that read no lookup of its own does
+// (resolveSummaryTraces), so the lookup's statement can be driven at a
+// size no seeded search reaches cheaply.
+func (h *Handler) ResolveSummaryTracesForTest(ctx context.Context, summaries []TraceSummary) error {
+	return h.resolveSummaryTraces(ctx, SearchRun{}, summaries)
+}

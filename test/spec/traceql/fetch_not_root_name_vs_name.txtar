@@ -6,7 +6,8 @@ CREATE TABLE otel_traces (
     SpanId String,
     ParentSpanId String,
     SpanName String,
-    Timestamp DateTime64(9)
+    Timestamp DateTime64(9),
+    Links Nested(TraceId String, SpanId String, TraceState String, Attributes Map(LowCardinality(String), String))
 ) ENGINE = MergeTree ORDER BY SpanId;
 INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, SpanName, Timestamp) VALUES
     ('a0000000000000000000000000000001', 'aaaa', '', 'GET /checkout', toDateTime64('2026-05-01 11:00:00.000000001', 9)),

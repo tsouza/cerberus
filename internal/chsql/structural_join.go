@@ -5,21 +5,29 @@ import (
 	"strconv"
 
 	"github.com/tsouza/cerberus/internal/chplan"
+	"github.com/tsouza/cerberus/internal/schema"
 )
 
-// rootParentSpanID is the ParentSpanId value that makes a span the ROOT
-// of its trace, and the only one. Reference Tempo's rootness test is
+// parentlessFrag is `<col> IN (<schema.ParentlessSpanIDs>)`: the test for a
+// span that is the ROOT of its trace. Reference Tempo's rootness test is
 // `Span.IsRoot()` — `len(ParentSpanID) == 0`
-// (tempodb/encoding/vparquet4/schema.go) — and its nested-set numbering
-// walk starts from exactly those spans, leaving everything it cannot
-// reach at 0/0/0, which every structural operator reads as "missing
-// data, never a match". The OTel-CH exporter writes this same empty
-// string for a parentless span (traceutil.SpanIDToHexOrEmptyString).
+// (tempodb/encoding/vparquet4/schema.go) — over a parent it stores empty
+// for both spellings schema.ParentlessSpanIDs lists, and its nested-set
+// numbering walk starts from exactly those spans, leaving everything it
+// cannot reach at 0/0/0, which every structural operator reads as "missing
+// data, never a match".
 //
 // Any other value NAMES a parent span, whether or not a row carrying
 // that SpanId is in the data: an absent parent row makes a span an
 // orphan, never a root.
-const rootParentSpanID = ""
+func parentlessFrag(col Frag) Frag {
+	ids := schema.ParentlessSpanIDs()
+	lits := make([]Frag, len(ids))
+	for i, id := range ids {
+		lits[i] = InlineLit(id)
+	}
+	return In(col, lits...)
+}
 
 // defaultStructuralRecursionDepth caps the WITH RECURSIVE closure walk
 // for `>>` / `<<` (and their negated / union variants) when the plan
@@ -345,7 +353,7 @@ func (e *emitter) emitStructuralSiblingJoin(j *chplan.StructuralJoin) error {
 // with a bounded downward closure:
 //
 //	WITH RECURSIVE rooted AS (
-//	  SELECT ids FROM spans WHERE ParentSpanId = '' AND TraceId IN (<L scope>)
+//	  SELECT ids FROM spans WHERE ParentSpanId IN ('', '0000000000000000') AND TraceId IN (<L scope>)
 //	  UNION ALL
 //	  SELECT child.ids FROM spans child JOIN rooted parent ON child.parent = parent.id
 //	)
@@ -377,7 +385,7 @@ func (e *emitter) rootedStructuralLeftSub(j *chplan.StructuralJoin, leftSub Frag
 		return nil, err
 	}
 	anchorConds := []Frag{
-		Eq(Col(j.ParentSpanIDColumn), InlineLit(rootParentSpanID)),
+		parentlessFrag(Col(j.ParentSpanIDColumn)),
 		anchorTraceIn,
 	}
 	winLo, winHi := spansScanWindowFrags(j.TimestampColumn, j.WindowStartNano, j.WindowEndNano)

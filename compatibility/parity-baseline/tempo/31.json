@@ -2,8 +2,5 @@
   "schema_version": 1,
   "head": "tempo",
   "bucket": "31",
-  "cases": [
-    "search | fetch_static_left_link_lt",
-    "search | scoped_link_trace_id_absent"
-  ]
+  "cases": []
 }
