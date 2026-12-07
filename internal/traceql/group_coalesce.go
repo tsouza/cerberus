@@ -196,9 +196,7 @@ func lowerSpansetStage(prev pipelineStage, el traceql.PipelineElement, filters [
 			}
 		}
 	}
-	if len(carry) > 0 {
-		src.rows = carrySpanColumns(src.rows, carry, s)
-	}
+	src.rows = carrySpanColumns(src.rows, carry, s)
 	operand, err := lowerPipelineElement(el, src, s)
 	if err != nil {
 		return pipelineStage{}, err
@@ -322,9 +320,7 @@ func asStatic(e traceql.FieldExpression) (traceql.Static, bool) {
 	case traceql.Static:
 		return v, true
 	case *traceql.Static:
-		if v != nil {
-			return *v, true
-		}
+		return *v, true
 	}
 	return traceql.Static{}, false
 }
