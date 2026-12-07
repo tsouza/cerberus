@@ -1962,9 +1962,9 @@ search
 -- spss --
 20
 -- expected_min_traces --
-101
+105
 -- expected_max_traces --
-101
+105
 
 -- name --
 fetch_not_root_name_vs_name
@@ -1978,9 +1978,9 @@ search
 -- spss --
 20
 -- expected_min_traces --
-101
+105
 -- expected_max_traces --
-101
+105
 
 -- name --
 fetch_and_not_kind
@@ -2023,9 +2023,9 @@ search
 -- spss --
 20
 -- expected_min_traces --
-101
+105
 -- expected_max_traces --
-101
+105
 
 -- name --
 fetch_or_compound_not_static
@@ -2040,15 +2040,15 @@ search
 -- spss --
 20
 -- expected_min_traces --
-101
+105
 -- expected_max_traces --
-101
+105
 
 -- name --
 fetch_not_or_true
 # The fetched spans are the client spans, and the filter holds for each:
 # the traces with a client span match. A backend that evaluates the filter
-# over every span matches all 101 traces.
+# over every span matches all 105 traces.
 -- query --
 { !(kind = client) || true }
 -- endpoint --
@@ -2073,9 +2073,9 @@ search
 -- spss --
 20
 -- expected_min_traces --
-101
+105
 -- expected_max_traces --
-101
+105
 
 -- name --
 fetch_trace_scoped_or_not_static
@@ -2089,16 +2089,16 @@ search
 -- spss --
 20
 -- expected_min_traces --
-101
+105
 -- expected_max_traces --
-101
+105
 
 -- name --
 fetch_static_left_or_true
 # The fetch condition is `span.child.index < "2"`, the operator as written,
 # so the fetched spans are the first two children of each rooted trace and
 # the filter holds for each: the 100 rooted traces match, not the orphan. A
-# backend that evaluates the filter over every span matches all 101.
+# backend that evaluates the filter over every span matches all 105.
 -- query --
 { "2" < span.child.index || true }
 -- endpoint --
@@ -2114,7 +2114,7 @@ search
 fetch_static_or_compound
 # A literal on the left of an OR leaves every condition required, so the
 # fetched spans are the Server spans in error, of which there are none. A
-# backend that evaluates `true ||` over every span matches all 101 traces.
+# backend that evaluates `true ||` over every span matches all 105 traces.
 -- query --
 { true || (kind = server && status = error) }
 -- endpoint --
