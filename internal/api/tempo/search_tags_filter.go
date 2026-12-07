@@ -145,12 +145,16 @@ type tagNarrowing struct {
 // condition of one group, so the filter is the disjunction of the groups'
 // conjunctions. A query that yields no group narrows nothing, and so does a
 // group with a condition on an unscoped attribute, which the storage layer
-// answers with the unfiltered set; a query whose OR branches expand past
-// traceql.MaxConditionGroups is a client error.
+// answers with the unfiltered set, or a group whose only conditions are on
+// IDs or start times, which it does not read (unreadTagCondition). A query
+// whose OR branches expand past traceql.MaxConditionGroups is a client
+// error, and so is one whose groups count past it twice over for an
+// unscoped requested tag.
 //
-// On a tag-VALUE request, tag is the requested tag. A group holding an
-// equality between that tag and a literal answers the literal without a
-// lookup and leaves the filter; the lookup runs only for the other groups.
+// On a tag-VALUE request, tag is the requested tag. When a literal can stand
+// for its stored values (literalAnswersTag), a group holding an equality
+// between that tag and a literal answers the literal without a lookup and
+// leaves the filter; the lookup runs only for the other groups.
 func (h *Handler) tagNarrowingOf(ctx context.Context, route TagsRoute, raw string, tag *traceql.Attribute, start, end time.Time) (tagNarrowing, error) {
 	raw = route.narrowingQuery(raw)
 	if raw == "" {
@@ -164,7 +168,7 @@ func (h *Handler) tagNarrowingOf(ctx context.Context, route TagsRoute, raw strin
 		return tagNarrowing{}, nil
 	}
 	var n tagNarrowing
-	if tag != nil {
+	if tag != nil && literalAnswersTag(*tag) {
 		groups = slices.DeleteFunc(groups, func(g []traceql.FetchCondition) bool {
 			i := slices.IndexFunc(g, func(c traceql.FetchCondition) bool {
 				return c.Op == traceql.OpEqual && c.Attribute.SameField(*tag)
@@ -180,9 +184,25 @@ func (h *Handler) tagNarrowingOf(ctx context.Context, route TagsRoute, raw strin
 			return n, nil
 		}
 	}
+	// An unscoped requested tag is looked up under both scopes, each group
+	// once per scope, so its groups count twice against the cap.
+	if tag != nil && tag.Unscoped() && len(groups)*unscopedTagScopes > traceql.MaxConditionGroups {
+		return tagNarrowing{}, fmt.Errorf("%w: %w (limit: %d). Reduce the number of OR conditions in the query",
+			errParseStage, traceql.ErrTooManyConditionGroups, traceql.MaxConditionGroups)
+	}
+	// The storage layer reads no ID or start-time condition when it narrows
+	// tag discovery; a group left with none matches every span.
+	for i, g := range groups {
+		groups[i] = slices.DeleteFunc(slices.Clone(g), func(c traceql.FetchCondition) bool {
+			return unreadTagCondition(c.Attribute.Intrinsic)
+		})
+		if len(groups[i]) == 0 {
+			return n, nil
+		}
+	}
 	for _, g := range groups {
 		if slices.ContainsFunc(g, func(c traceql.FetchCondition) bool {
-			return c.Attribute.Intrinsic == traceql.IntrinsicNone && c.Attribute.Scope == traceql.AttributeScopeNone
+			return c.Attribute.Unscoped()
 		}) {
 			return n, nil
 		}
@@ -205,6 +225,36 @@ func (h *Handler) tagNarrowingOf(ctx context.Context, route TagsRoute, raw strin
 	traceql_lower.BoundPerTraceCohorts(pred, start, end, h.Schema)
 	n.filter, err = spanPredicateFrag(pred)
 	return n, err
+}
+
+// unscopedTagScopes is the number of scopes an unscoped requested tag is
+// looked up under: span and resource.
+const unscopedTagScopes = 2
+
+// unreadTagCondition reports whether a condition on intrinsic is one the
+// storage layer skips when it narrows tag discovery: span and trace IDs and
+// start times (vparquet's autocomplete iterators), which it does not fetch.
+func unreadTagCondition(intrinsic traceql.Intrinsic) bool {
+	switch intrinsic {
+	case traceql.IntrinsicSpanID, traceql.IntrinsicSpanStartTime,
+		traceql.IntrinsicTraceID, traceql.IntrinsicTraceStartTime:
+		return true
+	}
+	return false
+}
+
+// literalAnswersTag reports whether a literal compared with tag can stand in
+// for the values a lookup of tag reads: an attribute, whose map stores the
+// literal's text, or the span name or status message, stored as the text
+// they compare with. A kind, status or duration is stored in a form of its
+// own (`Server`, `Error`, nanoseconds), and the lookup is what renders it
+// consistently, so a group naming one narrows the lookup instead.
+func literalAnswersTag(tag traceql.Attribute) bool {
+	switch tag.Intrinsic {
+	case traceql.IntrinsicNone, traceql.IntrinsicName, traceql.IntrinsicStatusMessage:
+		return true
+	}
+	return false
 }
 
 // conditionGroupsQuery is the spanset filter a span satisfies when it

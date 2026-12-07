@@ -91,6 +91,9 @@ func TestTagDiscoveryConditionGroups_GRPC(t *testing.T) {
 		{"span.child.index", `{ !(resource.service.name = "checkout") }`, "0 1"},
 		{"span.child.index", `{ span.child.index = "9" || resource.service.name = "payments" }`, "2 9"},
 		{"span.child.index", `{ .service.name = "checkout" }`, "0 1 2"},
+		{"span.child.index", `{ resource.service.name = "checkout" && span.x = `, "0 1"},
+		{"span.child.index", `{ resource.service.name = "checkout" } | { span.x = }`, "0 1 2"},
+		{"span.child.index", `{ span:id = "0000000000000002" }`, "0 1 2"},
 	} {
 		t.Run("values/"+tc.q, func(t *testing.T) {
 			got, err := values(t, tc.tag, tc.q)
@@ -143,6 +146,27 @@ func TestTagDiscoveryConditionGroups_GRPC(t *testing.T) {
 		var st interface{ GRPCStatus() *status.Status }
 		if !errors.As(err, &st) || st.GRPCStatus().Code() != codes.InvalidArgument {
 			t.Errorf("err %v, want InvalidArgument for a query past the condition-group cap", err)
+		}
+	})
+
+	// An unscoped requested tag counts each group twice, once per scope.
+	t.Run("unscoped tag cap", func(t *testing.T) {
+		for _, tc := range []struct {
+			groups int
+			ok     bool
+		}{{traceql.MaxConditionGroups / 2, true}, {traceql.MaxConditionGroups/2 + 1, false}} {
+			branches := make([]string, tc.groups)
+			for i := range branches {
+				branches[i] = fmt.Sprintf(`span.a = "%d"`, i)
+			}
+			_, err := values(t, ".child.index", "{ "+strings.Join(branches, " || ")+" }")
+			var st interface{ GRPCStatus() *status.Status }
+			if tc.ok && err != nil {
+				t.Errorf("%d groups: %v, want an answer", tc.groups, err)
+			}
+			if !tc.ok && (!errors.As(err, &st) || st.GRPCStatus().Code() != codes.InvalidArgument) {
+				t.Errorf("%d groups: err %v, want InvalidArgument", tc.groups, err)
+			}
 		}
 	})
 }

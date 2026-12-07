@@ -69,12 +69,13 @@ func ParseTagScope(raw string) (string, error) {
 //
 // query is the caller's optional TraceQL narrowing filter — the `q`
 // URL parameter on the HTTP routes, SearchTagsRequest.Query over gRPC.
-// It goes through the same parse + lower + predicate extraction the
-// HTTP routes use (tagQueryFilter), so the two surfaces cannot drift on
-// which spans a `q` selects either. Empty means no narrowing, and the
-// lookups render exactly the SQL they did before `q` existed. A `q`
-// that cannot be parsed, lowered, or reduced to a span-row predicate falls
-// back to the unfiltered set, matching Tempo's autocomplete contract.
+// It narrows by the same condition groups the HTTP routes read
+// (tagQueryFilter), so the two surfaces cannot drift on which spans a `q`
+// selects either. Empty means no narrowing, and the lookups render exactly
+// the SQL they did before `q` existed. A `q` that does not parse, or whose
+// groups cannot be lowered to a span-row predicate, falls back to the
+// unfiltered set, matching Tempo's autocomplete contract; one whose OR
+// branches expand past traceql.MaxConditionGroups is a client error.
 //
 // route says which tag-name route is asking, and decides whether query
 // is honoured at all: only V2 takes a narrowing query, so a V1 caller's
@@ -145,13 +146,16 @@ func (h *Handler) ResolveTagName(name string) (ResolvedTagName, error) {
 // query is the caller's optional TraceQL narrowing filter — the `q` URL
 // parameter on the HTTP routes, SearchTagValuesRequest.Query over gRPC —
 // and route says which tag-value route is asking, which is what decides
-// whether the query is honoured at all. Both go through the same
-// tagQueryFilter the tag-NAME routes use, so a `q` selects the same spans
-// on every discovery route and on both transports. An empty (or
+// whether the query is honoured at all. The narrowing is the same condition
+// groups the tag-NAME routes read (tagNarrowingOf), on both transports,
+// except that a group comparing the requested tag with a literal answers
+// that literal instead of narrowing the lookup. An empty (or
 // route-discarded) query yields a nil filter, and a nil filter appends no
-// clause: the lookup renders exactly the SQL it did before `q` existed.
-// A `q` that cannot be parsed, lowered, or reduced to a span-row predicate
-// falls back to the unfiltered set, matching Tempo's autocomplete contract.
+// clause: the lookup renders exactly the SQL it did before `q` existed. A
+// `q` that does not parse, or whose groups cannot be lowered to a span-row
+// predicate, falls back to the unfiltered set, matching Tempo's
+// autocomplete contract; one whose OR branches expand past
+// traceql.MaxConditionGroups is a client error.
 func (h *Handler) FetchTagValues(
 	ctx context.Context, r ResolvedTagName, route TagsRoute, query string, start, end time.Time,
 ) (values []string, valueType string, err error) {

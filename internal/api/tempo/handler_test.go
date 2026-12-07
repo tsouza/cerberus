@@ -23,6 +23,9 @@ type stubQuerier struct {
 	err      error
 	lastSQL  string
 	lastArgs []any
+	// stringsCalls records every QueryStrings statement and its args, in
+	// order, for tests that issue more than one.
+	stringsCalls []stubCall
 	// stringsBySQL lets tests stub multiple back-to-back QueryStrings
 	// calls (e.g. /search/tags issues one query per attribute map);
 	// when set, the longest substring match against the incoming SQL
@@ -81,9 +84,16 @@ func (s *stubQuerier) Query(ctx context.Context, sql string, args ...any) ([]chc
 	return s.samples, nil
 }
 
+// stubCall is one statement a stubQuerier received.
+type stubCall struct {
+	sql  string
+	args []any
+}
+
 func (s *stubQuerier) QueryStrings(_ context.Context, sql string, args ...any) ([]string, error) {
 	s.lastSQL = sql
 	s.lastArgs = args
+	s.stringsCalls = append(s.stringsCalls, stubCall{sql: sql, args: args})
 	if s.err != nil {
 		return nil, s.err
 	}

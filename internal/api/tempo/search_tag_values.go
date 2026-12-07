@@ -137,11 +137,11 @@ func (h *Handler) respondTagValues(w http.ResponseWriter, r *http.Request, route
 	}
 	defer cancel()
 
-	// The optional `?q=` narrowing filter — the same one the tag-NAME
-	// routes take, resolved through the same tagQueryFilter so a `q`
-	// selects the same spans wherever it is sent. It is read after the
-	// window so a request that gets both wrong reports the window first,
-	// matching upstream's parameter order.
+	// The optional `?q=` narrowing, resolved by the same condition groups
+	// the tag-NAME routes read (tagNarrowingOf); a group that compares this
+	// tag with a literal answers the literal instead of narrowing the
+	// lookup. It is read after the window so a request that gets both wrong
+	// reports the window first, matching upstream's parameter order.
 	narrowing, err := h.tagNarrowingOf(ctx, route, r.URL.Query().Get("q"), requestedTag(name), start, end)
 	if err != nil {
 		writeError(w, tagsErrStatus(err), "", "", err)
@@ -765,6 +765,17 @@ type resolvedTagName struct {
 	MapScope      attrMapScope
 }
 
+// requestedTag is the attribute a tag-values request names, for matching
+// it against the conditions of its `q` (tagNarrowingOf), or nil when name
+// does not parse as one.
+func requestedTag(name string) *traceql.Attribute {
+	attr, err := traceql.ParseIdentifier(name)
+	if err != nil {
+		return nil
+	}
+	return &attr
+}
+
 // resolveTagName parses the URL `name` segment as a TraceQL attribute
 // identifier and maps it onto the cerberus tag-values pipeline.
 //
@@ -782,17 +793,6 @@ type resolvedTagName struct {
 // Returns the resolved layout plus the parser error, if any. Callers
 // that want to enforce TraceQL strictness (V2) should reject when
 // parseErr != nil.
-// requestedTag is the attribute a tag-values request names, for matching
-// it against the conditions of its `q` (tagNarrowingOf), or nil when name
-// does not parse as one.
-func requestedTag(name string) *traceql.Attribute {
-	attr, err := traceql.ParseIdentifier(name)
-	if err != nil {
-		return nil
-	}
-	return &attr
-}
-
 func resolveTagName(name string, s schema.Traces) (resolvedTagName, error) {
 	// Cheap intrinsic short-circuit: if `name` is a bare intrinsic
 	// keyword we recognise we don't need to invoke the parser at all.

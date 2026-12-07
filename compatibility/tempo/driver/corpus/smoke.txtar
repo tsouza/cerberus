@@ -1500,12 +1500,11 @@ tag_values_v2
 span.child.index
 -- query --
 { trace:rootName = "nonexistent" || true }
--- expected_min_values --
-0
--- expected_max_values --
-0
 -- expected_absent_values --
 0
+1
+2
+3
 
 -- name --
 tag_values_v2_condition_group_negated
@@ -1593,11 +1592,12 @@ span
 -- query --
 { trace:rootName = "nonexistent" || true }
 # The tag-name routes narrow by the same condition groups: no root is named
-# `nonexistent`, so no span name matches.
--- expected_min_values --
-0
--- expected_max_values --
-0
+# `nonexistent`, so no attribute the spans carry matches. A narrowed lookup
+# still lists the dedicated and well-known columns that hold a value in the
+# block (vparquet tagNamesForSpecialColumns), and every root span carries
+# http.method.
+-- expected_values --
+http.method
 -- expected_absent_values --
 child.index
 

@@ -669,7 +669,7 @@ func narrowingQuery(q string) bool {
 	}
 	for _, g := range groups {
 		for _, c := range g {
-			if c.Attribute.Intrinsic == traceql.IntrinsicNone && c.Attribute.Scope == traceql.AttributeScopeNone {
+			if c.Attribute.Unscoped() {
 				return false
 			}
 		}

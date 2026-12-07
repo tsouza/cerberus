@@ -35,11 +35,13 @@ func Parse(s string) (expr *RootExpr, err error) {
 // ParseLenient parses autocomplete-shaped TraceQL as reference Tempo's
 // ParseLenient (pkg/traceql/lenient_parser.go) does. A query that parses and
 // validates is returned as written, with none of Parse's rewrites
-// (ParseNoOptimizations). Otherwise the comparison operator of each matcher
-// whose right-hand operand has not been typed yet is removed, which leaves
-// its attribute bare; the cleaned query is parsed, a spanset filter that is
-// a bare attribute alone becomes `true` (removeBareAttributes), and the
-// result is validated and rewritten as Parse rewrites it.
+// (ParseNoOptimizations). Otherwise the query is cleaned (cleanLenient): the
+// comparison operator of each matcher with no value is removed, connectors
+// and parentheses left with nothing to join are removed, and unclosed braces
+// are closed. The cleaned query is parsed, a spanset filter that is a bare
+// attribute alone becomes `true` (removeBareAttributes), and the result is
+// validated and rewritten as Parse rewrites it. When the cleaned query does
+// not parse either, the original error is returned.
 func ParseLenient(s string) (*RootExpr, error) {
 	root, originalErr := parseTree(s)
 	if originalErr == nil {
@@ -51,8 +53,8 @@ func ParseLenient(s string) (*RootExpr, error) {
 	if lexErr != nil {
 		return nil, originalErr
 	}
-	cleaned, changed := removeIncompleteMatchers(toks)
-	if !changed {
+	cleaned, ok := cleanLenient(toks)
+	if !ok {
 		return nil, originalErr
 	}
 	root, err := parseTokens(cleaned)
@@ -110,57 +112,13 @@ func validateAndRewrite(root *RootExpr) (*RootExpr, error) {
 	return applyRewrites(root), nil
 }
 
-// removeIncompleteMatchers removes the comparison operator of each matcher
-// whose right-hand operand has not been typed yet, leaving its attribute
-// bare. Working on the native lexer tokens keeps quoted attribute names and
-// string literals opaque and avoids a second, subtly different TraceQL
-// tokenizer in the API layer.
-func removeIncompleteMatchers(toks []token) ([]token, bool) {
-	out := make([]token, 0, len(toks))
-	for i, tok := range toks {
-		if isComparisonToken(tok.kind) && i > 0 && !isMatcherStartBoundary(toks[i-1].kind) &&
-			i+1 < len(toks) && isIncompleteMatcherBoundary(toks[i+1].kind) {
-			continue
-		}
-		out = append(out, tok)
-	}
-	return out, len(out) != len(toks)
-}
-
-func isComparisonToken(kind tokenKind) bool {
-	switch kind {
-	case tokEq, tokNeq, tokRe, tokNre, tokGt, tokGte, tokLt, tokLte:
-		return true
-	default:
-		return false
-	}
-}
-
-func isIncompleteMatcherBoundary(kind tokenKind) bool {
-	switch kind {
-	case tokCloseBrace, tokCloseParen, tokAnd, tokOr, tokPipe, tokEOF:
-		return true
-	default:
-		return false
-	}
-}
-
-func isMatcherStartBoundary(kind tokenKind) bool {
-	switch kind {
-	case tokOpenBrace, tokOpenParen, tokAnd, tokOr, tokPipe:
-		return true
-	default:
-		return false
-	}
-}
-
 // parseTree runs the grammar alone, producing the raw tree with none of
-// Parse's static-validation pass or rewrites applied. ParseIdentifier is
-// the one caller: it wraps a bare attribute reference in a synthetic
-// `{ ... }` to reuse the grammar, and that wrapper is never a real span
-// filter, so the reference's boolean-result rule (a genuine `{ duration }`
-// query is rejected; `ParseIdentifier("duration")` must not be) does not
-// apply to it.
+// Parse's static-validation pass or rewrites applied. Parse and
+// ParseLenient validate its tree themselves. ParseIdentifier wraps a bare
+// attribute reference in a synthetic `{ ... }` to reuse the grammar, and that
+// wrapper is never a real span filter, so the reference's boolean-result rule
+// (a genuine `{ duration }` query is rejected; `ParseIdentifier("duration")`
+// must not be) does not apply to it.
 func parseTree(s string) (expr *RootExpr, err error) {
 	toks, lexErr := tokenize(s)
 	if lexErr != nil {

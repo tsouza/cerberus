@@ -63,8 +63,17 @@ var conditionGroupValueCases = []struct{ tag, q, want string }{
 	// condition by an incomplete matcher, narrow nothing.
 	{"span.child.index", `{ .service.name = "checkout" }`, "0 1 2"},
 	{"span.child.index", `{ resource.service.name = "checkout" || span.x = }`, "0 1 2"},
-	// An incomplete matcher beside a complete one leaves the complete one.
+	// An incomplete matcher beside a complete one leaves the complete one,
+	// with the dangling connector and unclosed brace cleaned as Tempo cleans
+	// them; the pipeline after the first `|` is not cleaned, so an
+	// incomplete matcher there leaves the query unparsed.
 	{"span.child.index", `{ resource.service.name = "payments" && span.x = }`, "2"},
+	{"span.child.index", `{ resource.service.name = "checkout" && span.x = `, "0 1"},
+	{"span.child.index", `{ resource.service.name = "checkout" && }`, "0 1"},
+	{"span.child.index", `{ resource.service.name = "checkout" } | { span.x = }`, "0 1 2"},
+	// ID and start-time conditions are not read when tag discovery narrows.
+	{"span.child.index", `{ span:id = "0000000000000002" }`, "0 1 2"},
+	{"span.child.index", `{ trace:id = "a0000000000000000000000000000aa1" && resource.service.name = "payments" }`, "2"},
 }
 
 // conditionGroupNameCases are span-scope tag-name requests on
@@ -112,6 +121,59 @@ func TestTagDiscoveryConditionGroupsCap(t *testing.T) {
 	}
 }
 
+// TestTagDiscoveryConditionGroupsUnscopedTagCap pins that an unscoped
+// requested tag counts each condition group twice, once per scope, against
+// the cap: 50 groups answer, 51 are a client error.
+func TestTagDiscoveryConditionGroupsUnscopedTagCap(t *testing.T) {
+	srv := newMaterializedServer(t, false, conditionGroupsSeed)
+	for _, tc := range []struct {
+		groups int
+		want   int
+	}{
+		{traceql.MaxConditionGroups / 2, http.StatusOK},
+		{traceql.MaxConditionGroups/2 + 1, http.StatusBadRequest},
+	} {
+		branches := make([]string, tc.groups)
+		for i := range branches {
+			branches[i] = fmt.Sprintf(`span.a = "%d"`, i)
+		}
+		q := "{ " + strings.Join(branches, " || ") + " }"
+		resp, err := http.Get(srv.URL + "/api/v2/search/tag/.child.index/values?q=" + url.QueryEscape(q) + "&" + conditionGroupsWindow)
+		if err != nil {
+			t.Fatalf("GET: %v", err)
+		}
+		if body := readBody(t, resp); resp.StatusCode != tc.want {
+			t.Errorf("%d groups: status=%d body=%s; want %d", tc.groups, resp.StatusCode, body, tc.want)
+		}
+	}
+}
+
+// TestTagDiscoveryLiteralKeepsOneSpelling pins that a literal compared with a
+// kind, status or duration narrows the lookup rather than answering itself:
+// the literal's spelling (`server`, `error`, `5s`) is not the stored one
+// (`Server`, `Error`, nanoseconds), and answering both would list one value
+// twice.
+func TestTagDiscoveryLiteralKeepsOneSpelling(t *testing.T) {
+	srv := newMaterializedServer(t, false, conditionGroupsSeed)
+	for _, tc := range []struct{ tag, q string }{
+		{"kind", `{ kind = server || resource.service.name = "payments" }`},
+		{"status", `{ status = unset || resource.service.name = "checkout" }`},
+		{"duration", `{ duration = 1000ns || resource.service.name = "payments" }`},
+	} {
+		values := strings.Fields(conditionGroupTagValues(t, srv, tc.tag, tc.q))
+		if len(values) == 0 {
+			t.Errorf("%s %s: no values; want the lookup's", tc.tag, tc.q)
+		}
+		seen := map[string]bool{}
+		for _, v := range values {
+			if seen[strings.ToLower(v)] {
+				t.Errorf("%s %s: %q listed twice: %v", tc.tag, tc.q, v, values)
+			}
+			seen[strings.ToLower(v)] = true
+		}
+	}
+}
+
 // conditionGroupTagValues issues GET /api/v2/search/tag/<tag>/values with q
 // and returns the values, sorted and space-separated.
 func conditionGroupTagValues(t *testing.T, srv *httptest.Server, tag, q string) string {
@@ -136,11 +198,37 @@ func conditionGroupTagValues(t *testing.T, srv *httptest.Server, tag, q string) 
 	return strings.Join(values, " ")
 }
 
+// TestTagDiscoveryNarrowedNamesKeepDedicatedColumns pins that a narrowed
+// tag-name lookup also lists the scope's dedicated and well-known attributes
+// carrying a value in the window, whatever the narrowing matched, as
+// reference Tempo's FetchTagNames does (tagNamesForSpecialColumns):
+// service.name is a dedicated resource column, child.index is no column of
+// its own.
+func TestTagDiscoveryNarrowedNamesKeepDedicatedColumns(t *testing.T) {
+	srv := newMaterializedServer(t, false, conditionGroupsSeed)
+	for _, tc := range []struct{ scope, q, want string }{
+		{"resource", `{ trace:rootName = "nonexistent" || true }`, "service.name"},
+		{"resource", `{ span.child.index = "2" }`, "service.name"},
+		{"span", `{ trace:rootName = "nonexistent" || true }`, ""},
+	} {
+		if got := conditionGroupTagNames(t, srv, tc.scope, tc.q); got != tc.want {
+			t.Errorf("scope=%s q=%s: got %q, want %q", tc.scope, tc.q, got, tc.want)
+		}
+	}
+}
+
 // conditionGroupSpanTagNames issues GET /api/v2/search/tags?scope=span with
 // q and returns the span-scope names, sorted and space-separated.
 func conditionGroupSpanTagNames(t *testing.T, srv *httptest.Server, q string) string {
 	t.Helper()
-	resp, err := http.Get(srv.URL + "/api/v2/search/tags?scope=span&q=" + url.QueryEscape(q) + "&" + conditionGroupsWindow)
+	return conditionGroupTagNames(t, srv, "span", q)
+}
+
+// conditionGroupTagNames issues GET /api/v2/search/tags?scope=<scope> with q
+// and returns that scope's names, sorted and space-separated.
+func conditionGroupTagNames(t *testing.T, srv *httptest.Server, scope, q string) string {
+	t.Helper()
+	resp, err := http.Get(srv.URL + "/api/v2/search/tags?scope=" + scope + "&q=" + url.QueryEscape(q) + "&" + conditionGroupsWindow)
 	if err != nil {
 		t.Fatalf("GET: %v", err)
 	}
@@ -154,7 +242,7 @@ func conditionGroupSpanTagNames(t *testing.T, srv *httptest.Server, q string) st
 	}
 	var names []string
 	for _, s := range sr.Scopes {
-		if s.Name == "span" {
+		if s.Name == scope {
 			names = append(names, s.Tags...)
 		}
 	}

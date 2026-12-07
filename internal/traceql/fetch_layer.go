@@ -85,6 +85,13 @@ var dedicatedColumnAttrs = map[traceql.AttributeScope][]string{
 	},
 }
 
+// DedicatedColumnAttributes returns the attributes of scope that vparquet
+// stores in columns of their own (dedicatedColumnAttrs); nil for a scope with
+// none.
+func DedicatedColumnAttributes(scope traceql.AttributeScope) []string {
+	return slices.Clone(dedicatedColumnAttrs[scope])
+}
+
 // fetchRestriction is the predicate a span satisfies when reference Tempo's
 // fetch layer returns it, over the fields of one span. With all set it is the
 // conjunction of groups, each the disjunction of its parts; otherwise it is
@@ -245,7 +252,7 @@ func appendUnique(list []traceql.FieldExpression, e traceql.FieldExpression) []t
 // (`.foo`), which the storage layer matches on either the span or its
 // resource and which clears AllConditions.
 func unscopedAttribute(a traceql.Attribute) bool {
-	return a.Intrinsic == traceql.IntrinsicNone && a.Scope == traceql.AttributeScopeNone && !a.Parent
+	return a.Unscoped() && !a.Parent
 }
 
 // traceLevelIntrinsic reports whether a is an intrinsic of the whole trace,
