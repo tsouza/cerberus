@@ -160,9 +160,10 @@ func fetchRestrictionOf(req traceql.FetchRequest) *fetchRestriction {
 // sharedColumnGroups returns a group per attribute the request reads from
 // its scope's shared key and value columns: the attribute carried with a
 // value satisfying one of the scope's predicates, or carried at all when the
-// scope reads an attribute with no predicate. An absence test reads its own
-// attribute only. An unscoped attribute is read from both the span's and the
-// resource's columns, as an attribute of each.
+// scope reads an attribute with no predicate. An absence test is read apart
+// (a nil-value iterator of its own), as a group of its own. An unscoped
+// attribute is read from both the span's and the resource's columns, as an
+// attribute of each.
 func sharedColumnGroups(conds []traceql.FetchCondition) []fetchGroup {
 	type pool struct {
 		scope traceql.AttributeScope
@@ -180,8 +181,13 @@ func sharedColumnGroups(conds []traceql.FetchCondition) []fetchGroup {
 		pools = append(pools, p)
 		return p
 	}
+	var groups []fetchGroup
 	for _, c := range conds {
 		if ownColumn(c.Attribute) || c.Attribute.Parent {
+			continue
+		}
+		if c.Op == traceql.OpNotExists {
+			groups = append(groups, fetchGroup{parts: []traceql.FieldExpression{fetchConditionPredicate(c, c.Attribute)}})
 			continue
 		}
 		scopes := []traceql.AttributeScope{c.Attribute.Scope}
@@ -196,29 +202,21 @@ func sharedColumnGroups(conds []traceql.FetchCondition) []fetchGroup {
 			p.conds = append(p.conds, c)
 		}
 	}
-	var groups []fetchGroup
 	for _, p := range pools {
 		presence := slices.ContainsFunc(p.conds, func(c traceql.FetchCondition) bool {
 			return c.Op == traceql.OpNone || c.Op == traceql.OpExists
 		})
 		for _, name := range p.names {
 			a := traceql.NewScopedAttribute(p.scope, false, name)
+			if presence {
+				groups = append(groups, fetchGroup{parts: []traceql.FieldExpression{presenceOf(a)}})
+				continue
+			}
 			var g fetchGroup
 			for _, c := range p.conds {
-				switch {
-				case c.Op == traceql.OpNotExists:
-					if c.Attribute.Name == name {
-						g.parts = appendUnique(g.parts, fetchConditionPredicate(c, a))
-					}
-				case presence:
-					g.parts = appendUnique(g.parts, traceql.UnaryOperation{Op: traceql.OpExists, Expression: a})
-				default:
-					g.parts = appendUnique(g.parts, fetchConditionPredicate(c, a))
-				}
+				g.parts = appendUnique(g.parts, fetchConditionPredicate(c, a))
 			}
-			if len(g.parts) > 0 {
-				groups = append(groups, g)
-			}
+			groups = append(groups, g)
 		}
 	}
 	return groups
@@ -284,10 +282,11 @@ func fetchConditionPredicate(c traceql.FetchCondition, a traceql.Attribute) trac
 // counts the spans the first pass of req fetches without evaluating the
 // query's spanset pipeline over them (engine_metrics.go optimize): every
 // condition must hold, none reads an unscoped attribute or a field another
-// condition reads, the second pass reads intrinsics only and selects nothing
-// else, and with the second pass moved into it the first pass holds one
-// condition, or intrinsics only. The second pass always reads the span start
-// time, so only a first pass of intrinsics, or none, qualifies.
+// condition reads, nothing is selected beyond the conditions, and both passes
+// read intrinsics only. Tempo also skips a first pass of one condition of
+// any kind once the second pass moves into it, but the second pass always
+// reads the span start time, so a first pass of one non-intrinsic condition
+// never is one condition then.
 func metricsSkipsSecondPass(req traceql.FetchRequest) bool {
 	if !req.AllConditions || req.SecondPassSelectAll {
 		return false
@@ -300,15 +299,8 @@ func metricsSkipsSecondPass(req traceql.FetchRequest) bool {
 			return false
 		}
 	}
-	intrinsic := func(c traceql.FetchCondition) bool { return c.Attribute.Intrinsic != traceql.IntrinsicNone }
-	conds := req.Conditions
-	if len(req.SecondPass) > 0 {
-		if slices.ContainsFunc(req.SecondPass, func(c traceql.FetchCondition) bool { return !intrinsic(c) }) {
-			return false
-		}
-		conds = append(slices.Clip(conds), req.SecondPass...)
-	}
-	return len(conds) == 1 || (len(conds) > 0 && !slices.ContainsFunc(conds, func(c traceql.FetchCondition) bool { return !intrinsic(c) }))
+	conds := append(slices.Clip(req.Conditions), req.SecondPass...)
+	return !slices.ContainsFunc(conds, func(c traceql.FetchCondition) bool { return c.Attribute.Intrinsic == traceql.IntrinsicNone })
 }
 
 // withFetchedSpans returns p with every spanset filter of reference Tempo's
@@ -349,9 +341,6 @@ func mapFirstPassFilters(p traceql.Pipeline, f func(traceql.FieldExpression) tra
 func mapFilters(el traceql.PipelineElement, f func(traceql.FieldExpression) traceql.FieldExpression) traceql.PipelineElement {
 	switch e := el.(type) {
 	case *traceql.SpansetFilter:
-		if e == nil {
-			return el
-		}
 		return &traceql.SpansetFilter{Expression: f(e.Expression)}
 	case traceql.SpansetOperation:
 		if lhs, ok := mapFilters(e.LHS, f).(traceql.SpansetExpression); ok {
@@ -422,7 +411,7 @@ func (r *fetchRestriction) contradicts(x traceql.FieldExpression) bool {
 			return len(g.parts) == 1 && sameCondition(c, g.parts[0])
 		})
 	}
-	if b, ok := x.(*traceql.BinaryOperation); ok && b != nil &&
+	if b, ok := x.(*traceql.BinaryOperation); ok &&
 		(b.Op == traceql.OpLess || b.Op == traceql.OpGreater) && !traceql.ReferencesSpan(b.LHS) {
 		return implied(&traceql.BinaryOperation{Op: b.Op, LHS: b.RHS, RHS: b.LHS})
 	}
@@ -475,7 +464,7 @@ func selectsWithinAny(d traceql.FieldExpression, parts []traceql.FieldExpression
 		return true
 	}
 	b, ok := withoutDoubleNegation(d).(*traceql.BinaryOperation)
-	if !ok || b == nil || !comparisonOperator(b.Op) {
+	if !ok || !comparisonOperator(b.Op) {
 		return false
 	}
 	for _, a := range unscopedReads(b) {
@@ -520,7 +509,7 @@ func selectsWithin(d, p traceql.FieldExpression) bool {
 		return attr.SameField(a)
 	}
 	b, ok := d.(*traceql.BinaryOperation)
-	if !ok || b == nil || !comparisonOperator(b.Op) {
+	if !ok || !comparisonOperator(b.Op) {
 		return false
 	}
 	return readsAttribute(b.LHS, a) || readsAttribute(b.RHS, a)
@@ -544,7 +533,7 @@ func unscopedReads(b *traceql.BinaryOperation) []traceql.Attribute {
 				out = append(out, x)
 			}
 		case *traceql.BinaryOperation:
-			if x != nil && !comparisonOperator(x.Op) && x.Op != traceql.OpAnd && x.Op != traceql.OpOr {
+			if !comparisonOperator(x.Op) && x.Op != traceql.OpAnd && x.Op != traceql.OpOr {
 				walk(x.LHS)
 				walk(x.RHS)
 			}
@@ -577,7 +566,7 @@ func readsAttribute(e traceql.FieldExpression, a traceql.Attribute) bool {
 	case traceql.Attribute:
 		return x.SameField(a)
 	case *traceql.BinaryOperation:
-		if x == nil || comparisonOperator(x.Op) || x.Op == traceql.OpAnd || x.Op == traceql.OpOr {
+		if comparisonOperator(x.Op) || x.Op == traceql.OpAnd || x.Op == traceql.OpOr {
 			return false
 		}
 		return readsAttribute(x.LHS, a) || readsAttribute(x.RHS, a)
@@ -597,7 +586,7 @@ func sameCondition(x, c traceql.FieldExpression) bool {
 		return true
 	}
 	b, ok := x.(*traceql.BinaryOperation)
-	if !ok || b == nil || (b.Op != traceql.OpEqual && b.Op != traceql.OpNotEqual) {
+	if !ok || (b.Op != traceql.OpEqual && b.Op != traceql.OpNotEqual) {
 		return false
 	}
 	swapped := &traceql.BinaryOperation{Op: b.Op, LHS: b.RHS, RHS: b.LHS}
@@ -608,7 +597,7 @@ func sameCondition(x, c traceql.FieldExpression) bool {
 // non-AND operands, left to right.
 func topLevelConjuncts(e traceql.FieldExpression) []traceql.FieldExpression {
 	b, ok := e.(*traceql.BinaryOperation)
-	if !ok || b == nil || b.Op != traceql.OpAnd {
+	if !ok || b.Op != traceql.OpAnd {
 		return []traceql.FieldExpression{e}
 	}
 	return append(topLevelConjuncts(b.LHS), topLevelConjuncts(b.RHS)...)
@@ -618,7 +607,7 @@ func topLevelConjuncts(e traceql.FieldExpression) []traceql.FieldExpression {
 // operands, left to right.
 func orOperands(e traceql.FieldExpression) []traceql.FieldExpression {
 	b, ok := e.(*traceql.BinaryOperation)
-	if !ok || b == nil || b.Op != traceql.OpOr {
+	if !ok || b.Op != traceql.OpOr {
 		return []traceql.FieldExpression{e}
 	}
 	return append(orOperands(b.LHS), orOperands(b.RHS)...)

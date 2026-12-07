@@ -124,6 +124,31 @@ func TestWithFetchedSpans(t *testing.T) {
 		{`{ span.foo = "x" && !(kind = server) } | rate()`, `{ false }`},
 		{`{ !(span.foo = "x") } | rate()`, `{ false }`},
 		{`{ !(status = error) } | compare({ kind = server })`, `{ false }`},
+		// A field read with no predicate is satisfied by every span, whatever
+		// else reads it, and the fields after it are still read.
+		{`{ name = span.x && !(name = "a") }`, "{ (name = span.x) && !(name = `a`) }"},
+		{`{ name = span.x && !(kind = server) }`, `{ false }`},
+		// An absence test is read apart from its scope's shared columns.
+		{`{ span.a = nil && span.b = "x" }`, "{ span.a = nil && (span.b = `x`) }"},
+		{`{ span.a = nil && !(span.b = "x") }`, `{ false }`},
+		// A comparison reading an attribute, through arithmetic or a unary
+		// minus, selects only spans that carry it.
+		{`{ -span.a > 1 && !(span.b = "y") }`, "{ span.b != nil && ((-span.a > 1) && !(span.b = `y`)) }"},
+		{`{ -.a > 1 }`, `{ -.a > 1 }`},
+		{`{ .a + .b > 1 }`, `{ (.a + .b) > 1 }`},
+		{`{ .a = "x" }`, "{ .a = `x` }"},
+		// A span-free filter the parser folds to true, as staticBool cannot
+		// tell, reads the span start time, which every span satisfies; so
+		// does one beside an attribute read with no predicate, or an
+		// intrinsic read with one.
+		{`{ 1 + 1 = 2 } && { !(kind = server) }`, `{ (1 + 1) = 2 } && { !(kind = server) }`},
+		{`{ span.a = span.b } && { true }`, `{ span.a = span.b } && { true }`},
+		{`{ kind = server } && { true }`, `{ kind = server } && { true }`},
+		// A metrics query whose request reads one field twice, an unscoped
+		// attribute, or a non-intrinsic field evaluates its filter.
+		{`{ kind = server && kind = client } | rate()`, `{ (kind = server) && (kind = client) }`},
+		{`{ !(.foo = "x") } | rate()`, "{ ((span.foo = `x`) || (resource.foo = `x`)) && !(.foo = `x`) }"},
+		{`{ !(kind = server) } | rate() by (span.foo)`, `{ false }`},
 		// A filter after select() is evaluated in the second pass.
 		{`{ kind = server } | select(span.foo) | { !(kind = client) }`, `{ kind = server } | select(span.foo) | { !(kind = client) }`},
 	} {
