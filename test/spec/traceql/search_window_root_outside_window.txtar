@@ -33,7 +33,8 @@ CREATE TABLE otel_traces (
     StatusMessage String DEFAULT '',
     SpanKind String DEFAULT '',
     ScopeName String DEFAULT '',
-    ScopeVersion String DEFAULT ''
+    ScopeVersion String DEFAULT '',
+    Links Nested(TraceId String, SpanId String, TraceState String, Attributes Map(LowCardinality(String), String))
 ) ENGINE = MergeTree ORDER BY (Timestamp, SpanId);
 INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, Duration, SpanName) VALUES
     ('b0000000000000000000000000000001', '0000000000000001', '',                 toDateTime64('2026-01-01 00:00:00', 9), 500000000,  'checkout'),
@@ -55,9 +56,12 @@ scope: full
 [2] int64 = 1767225601000000000
 [3] int64 = 1767229200000000000
 [4] string = ""
-[5] int64 = 1767222001000000000
-[6] int64 = 1767232800000000000
-[7] string = "checkout"
+[5] string = "0000000000000000"
+[6] int64 = 1767222001000000000
+[7] int64 = 1767232800000000000
+[8] string = "opentracing.ref_type"
+[9] string = "child_of"
+[10] string = "checkout"
 -- args_optimized --
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
@@ -67,14 +71,17 @@ scope: full
 [5] int64 = 1767225601000000000
 [6] int64 = 1767229200000000000
 [7] string = ""
-[8] int64 = 1767222001000000000
-[9] int64 = 1767232800000000000
-[10] string = "checkout"
+[8] string = "0000000000000000"
+[9] int64 = 1767222001000000000
+[10] int64 = 1767232800000000000
+[11] string = "opentracing.ref_type"
+[12] string = "child_of"
+[13] string = "checkout"
 -- chplan --
 SearchTraceLimit traceLimit=20 rank=second-child
   Filter predicate=((Timestamp >= FnFromUnixNanos(1767222001000000000)) AND (Timestamp <= FnFromUnixNanos(1767232800000000000)))
     Scan(otel_traces, columns=[Duration, ParentSpanId, ResourceAttributes, SpanId, SpanName, Timestamp, TraceId])
-  Filter predicate=(((TraceId IN {Project [TraceId] ; Filter predicate=(_cerb_trace_scoped_val = "checkout") ; Aggregate groupBy=[TraceId AS TraceId] funcs=[FnArgMin(SpanName, Timestamp) AS _cerb_trace_scoped_val] ; Filter predicate=((ParentSpanId = "") AND ((Timestamp >= FnFromUnixNanos(1767222001000000000)) AND (Timestamp <= FnFromUnixNanos(1767232800000000000)))) ; Scan(otel_traces)}) AND (Timestamp >= FnFromUnixNanos(1767225601000000000))) AND (Timestamp <= FnFromUnixNanos(1767229200000000000)))
+  Filter predicate=(((TraceId IN {Project [TraceId] ; Filter predicate=(_cerb_trace_scoped_val = "checkout") ; Aggregate groupBy=[TraceId AS TraceId] funcs=[FnArgMax(SpanName, FnTuple(Timestamp, SpanId)) AS _cerb_trace_scoped_val] ; Filter predicate=(((ParentSpanId IN ("", "0000000000000000")) AND FnNot(FnArrayExists((lt, la) -> ((lt = TraceId) AND (la["opentracing.ref_type"] = "child_of")), Links.TraceId, Links.Attributes))) AND ((Timestamp >= FnFromUnixNanos(1767222001000000000)) AND (Timestamp <= FnFromUnixNanos(1767232800000000000)))) ; Scan(otel_traces)}) AND (Timestamp >= FnFromUnixNanos(1767225601000000000))) AND (Timestamp <= FnFromUnixNanos(1767229200000000000)))
     Scan(otel_traces, columns=[Duration, ParentSpanId, ResourceAttributes, SpanId, SpanName, Timestamp, TraceId])
 -- settings --
 enable_analyzer=1
@@ -85,6 +92,6 @@ max_bytes_before_external_sort=536870912
 min_table_rows_to_use_projection_index=0
 use_query_condition_cache=1
 -- sql --
-SELECT s.* FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?))) AS s WHERE `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)) AND `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, argMin(`SpanName`, `Timestamp`) AS `_cerb_trace_scoped_val` FROM (SELECT * FROM `otel_traces` PREWHERE (`ParentSpanId` = ?) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?))) GROUP BY `TraceId`) WHERE (`_cerb_trace_scoped_val` = ?)))) GROUP BY `TraceId` ORDER BY min(`Timestamp`) DESC, `TraceId` LIMIT 20)
+SELECT s.* FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?))) AS s WHERE `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)) AND `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, argMax(`SpanName`, tuple(`Timestamp`, `SpanId`)) AS `_cerb_trace_scoped_val` FROM (SELECT * FROM `otel_traces` PREWHERE (`ParentSpanId` IN (?, ?)) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)) AND not(arrayExists((lt, la) -> ((lt = `TraceId`) AND (la[?] = ?)), `Links.TraceId`, `Links.Attributes`))) GROUP BY `TraceId`) WHERE (`_cerb_trace_scoped_val` = ?)))) GROUP BY `TraceId` ORDER BY min(`Timestamp`) DESC, `TraceId` LIMIT 20)
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT s.* FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?))) AS s WHERE `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)) AND `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, argMin(`SpanName`, `Timestamp`) AS `_cerb_trace_scoped_val` FROM (SELECT * FROM `otel_traces` PREWHERE (`ParentSpanId` = ?) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?))) GROUP BY `TraceId`) WHERE (`_cerb_trace_scoped_val` = ?)))) GROUP BY `TraceId` ORDER BY min(`Timestamp`) DESC, `TraceId` LIMIT 20))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT s.* FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?))) AS s WHERE `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)) AND `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, argMax(`SpanName`, tuple(`Timestamp`, `SpanId`)) AS `_cerb_trace_scoped_val` FROM (SELECT * FROM `otel_traces` PREWHERE (`ParentSpanId` IN (?, ?)) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)) AND not(arrayExists((lt, la) -> ((lt = `TraceId`) AND (la[?] = ?)), `Links.TraceId`, `Links.Attributes`))) GROUP BY `TraceId`) WHERE (`_cerb_trace_scoped_val` = ?)))) GROUP BY `TraceId` ORDER BY min(`Timestamp`) DESC, `TraceId` LIMIT 20))

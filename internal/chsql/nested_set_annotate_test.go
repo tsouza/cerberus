@@ -301,7 +301,7 @@ func TestNestedSetAnnotate_TraceLimit_BoundsAnchorScope(t *testing.T) {
 	if got := strings.Count(sql, wantBinding); got != 1 {
 		t.Errorf("top-N binding must be defined exactly once, got %d;\nwant substring: %s\ngot:\n%s", got, wantBinding, sql)
 	}
-	wantBound := "WHERE `ParentSpanId` = '' AND has(_cerberus_trace_scope, `TraceId`)"
+	wantBound := "WHERE `ParentSpanId` IN ('', '0000000000000000') AND has(_cerberus_trace_scope, `TraceId`)"
 	if !strings.Contains(sql, wantBound) {
 		t.Errorf("bounded anchor scope missing;\nwant substring: %s\ngot:\n%s", wantBound, sql)
 	}
@@ -320,7 +320,7 @@ func TestNestedSetAnnotate_TraceLimit_BoundsAnchorScope(t *testing.T) {
 // unwindowedTopN is the newest-N root selection a TraceLimit of 200 derives
 // when no request window narrows it — the exact text both the numbering walk
 // and a leaf BoundedTraceScope gate bind, asserted byte-for-byte below.
-const unwindowedTopN = "(SELECT `TraceId` FROM `otel_traces` WHERE `ParentSpanId` = '' GROUP BY `TraceId` ORDER BY min(`Timestamp`) DESC, `TraceId` LIMIT 200)"
+const unwindowedTopN = "(SELECT `TraceId` FROM `otel_traces` WHERE `ParentSpanId` IN ('', '0000000000000000') GROUP BY `TraceId` ORDER BY min(`Timestamp`) DESC, `TraceId` LIMIT 200)"
 
 // TestNestedSetAnnotate_TraceLimit_NumberingMatchesLeafGate pins the
 // load-bearing identity: the top-N binding the numbering anchor scope emits is
@@ -383,7 +383,7 @@ func TestNestedSetAnnotate_TraceLimit_WindowedNumberingMatchesLeafGate(t *testin
 		startNano int64 = 1767225600000000000
 		endNano   int64 = 1767225602000000000
 	)
-	const topN = "(SELECT `TraceId` FROM `otel_traces` WHERE `ParentSpanId` = '' AND `Timestamp` >= fromUnixTimestamp64Nano(1767225600000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1767225602000000000) GROUP BY `TraceId` ORDER BY min(`Timestamp`) DESC, `TraceId` LIMIT 200)"
+	const topN = "(SELECT `TraceId` FROM `otel_traces` WHERE `ParentSpanId` IN ('', '0000000000000000') AND `Timestamp` >= fromUnixTimestamp64Nano(1767225600000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1767225602000000000) GROUP BY `TraceId` ORDER BY min(`Timestamp`) DESC, `TraceId` LIMIT 200)"
 	const binding = "WITH (SELECT groupArray(`TraceId`) FROM " + topN + ") AS _cerberus_trace_scope"
 
 	n := nsAnnotateOver(drilldownUnionInput())
@@ -449,7 +449,7 @@ func TestNestedSetAnnotate_TraceLimit_ZeroUnbounded(t *testing.T) {
 		t.Fatalf("Emit: %v", err)
 	}
 	// The anchor scope is the bare UNION-ALL superset, no newest-N wrap.
-	wantUnbounded := "WHERE `ParentSpanId` = '' AND `TraceId` GLOBAL IN (((SELECT `TraceId` FROM (SELECT `TraceId`, `SpanId`, `ParentSpanId` FROM `otel_traces` WHERE (`ParentSpanId` = ?))) UNION ALL (SELECT `TraceId` FROM (SELECT `TraceId`, `SpanId`, `ParentSpanId` FROM `otel_traces` WHERE (`SpanKind` = ?)))) UNION ALL (SELECT `TraceId` FROM (SELECT `TraceId`, `SpanId`, `ParentSpanId` FROM `otel_traces` WHERE (`ParentSpanId` = ?)))) UNION ALL"
+	wantUnbounded := "WHERE `ParentSpanId` IN ('', '0000000000000000') AND `TraceId` GLOBAL IN (((SELECT `TraceId` FROM (SELECT `TraceId`, `SpanId`, `ParentSpanId` FROM `otel_traces` WHERE (`ParentSpanId` = ?))) UNION ALL (SELECT `TraceId` FROM (SELECT `TraceId`, `SpanId`, `ParentSpanId` FROM `otel_traces` WHERE (`SpanKind` = ?)))) UNION ALL (SELECT `TraceId` FROM (SELECT `TraceId`, `SpanId`, `ParentSpanId` FROM `otel_traces` WHERE (`ParentSpanId` = ?)))) UNION ALL"
 	if !strings.Contains(sql, wantUnbounded) {
 		t.Errorf("unbounded anchor scope changed;\nwant substring: %s\ngot:\n%s", wantUnbounded, sql)
 	}

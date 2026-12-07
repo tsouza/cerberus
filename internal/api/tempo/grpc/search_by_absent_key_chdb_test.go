@@ -141,7 +141,7 @@ func TestSearchByAbsentAttributeKey_GRPC(t *testing.T) {
 		c := chclienttest.NewChDB(t)
 		c.Seed(t, absentKeyDDL)
 		c.Seed(t, absentKeySeed)
-		s := schema.DefaultOTelTraces()
+		s := linklessTraces()
 		if materialized {
 			s.MaterializedSpanAttributeColumns = schema.DefaultMaterializedSpanAttributeColumns()
 			s.MaterializedResourceAttributeColumns = schema.DefaultMaterializedResourceAttributeColumns()

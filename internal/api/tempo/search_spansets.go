@@ -24,26 +24,23 @@ const metaKeySpanSetsPlan = "spanSetsPlan"
 //  3. truncate them to limit;
 //  4. read the spansets of a search whose rows collapse its spans
 //     (resolveSearchSpanSets), whose failure fails the search;
-//  5. resolve the root of each trace whose rows lack it (ResolveSearchRoots)
-//     — typical for a structural join, which projects only matched
-//     children, and for a filter that never matches the root — where a
-//     failure WARN-degrades instead of failing the search: the affected
-//     summaries keep the earliest matched span's name and service, since the
-//     failure leaves unknown whether the trace has a root, and reference
-//     Tempo likewise treats root metadata as best-effort;
+//  5. set each summary's root and extent to its whole trace's
+//     (resolveSummaryTraces) — the rows hold only the spans the query
+//     matched — where a failure WARN-degrades instead of failing the
+//     search: the summaries keep what their rows offered (observeRoot, the
+//     matched spans' extent), and reference Tempo likewise treats root
+//     metadata as best-effort;
 //  6. finish them (FinishTraceSummaries).
 func (h *Handler) SearchSummaries(ctx context.Context, run SearchRun, limit, spss int) ([]TraceSummary, SearchMetrics, int, error) {
 	res := run.Result
-	summaries, missingRoots := toTraceSummaries(res.Samples, spss)
+	summaries := toTraceSummaries(res.Samples, spss)
 	metrics, inspectedSpans := SearchMetricsFor(summaries, res.Samples)
-	summaries, missingRoots = TruncateSummaries(summaries, missingRoots, limit)
+	summaries = TruncateSummaries(summaries, limit)
 	if err := h.resolveSearchSpanSets(ctx, res.Meta, summaries, spss); err != nil {
 		return nil, SearchMetrics{}, 0, err
 	}
-	if len(missingRoots) > 0 {
-		if err := h.ResolveSearchRoots(ctx, run, summaries, missingRoots); err != nil {
-			h.Logger.Warn("cerberus tempo root-span lookup failed", "err", err, "missing", len(missingRoots))
-		}
+	if err := h.resolveSummaryTraces(ctx, run, summaries); err != nil {
+		h.Logger.Warn("cerberus tempo search summary lookup failed", "err", err, "traces", len(summaries))
 	}
 	FinishTraceSummaries(summaries, res.Meta)
 	return summaries, metrics, inspectedSpans, nil
@@ -62,15 +59,11 @@ func (h *Handler) resolveSearchSpanSets(ctx context.Context, meta engine.Meta, s
 	if plan == nil || len(summaries) == 0 {
 		return nil
 	}
-	ids := make([]string, len(summaries))
-	for i, summary := range summaries {
-		ids[i] = summary.TraceID
-	}
-	res, err := h.runChosen(ctx, plan, ids, meta)
+	res, err := h.runChosen(ctx, plan, summaryTraceIDs(summaries), meta)
 	if err != nil {
 		return err
 	}
-	withSpans, _ := toTraceSummaries(res.Samples, spss)
+	withSpans := toTraceSummaries(res.Samples, spss)
 	byTrace := make(map[string]TraceSummary, len(withSpans))
 	for _, summary := range withSpans {
 		byTrace[summary.TraceID] = summary
