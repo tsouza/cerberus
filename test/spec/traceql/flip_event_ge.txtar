@@ -10,7 +10,7 @@ SELECT * FROM `otel_traces` WHERE arrayExists(x -> x[?] >= ?, `Events`.`Attribut
 -- seed --
 CREATE TABLE otel_traces (
     _idx UInt64,
-    `Events.Attributes` Array(Map(String, Int64)) MATERIALIZED if(_idx = 0, [map('code', toInt64(200))], [map('code', toInt64(900))]),
+    `Events.Attributes` Array(Map(String, String)) MATERIALIZED if(_idx = 0, [map('code', '200')], [map('code', '900')]),
     TraceId String,
     SpanId String
 ) ENGINE = MergeTree ORDER BY _idx;

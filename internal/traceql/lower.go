@@ -3534,41 +3534,46 @@ func nestedIntrinsicTarget(a traceql.Attribute, s schema.Traces) (col, sub strin
 // of the comparison. Returns ok=false when neither side is a link- or
 // event-scoped attribute (the caller falls back to flat Binary lowering).
 func lowerNestedAttrBinary(b *traceql.BinaryOperation, op chplan.BinaryOp, s schema.Traces) (chplan.Expr, bool) {
-	if lhsAttr, ok := nestedScopedAttr(b.LHS); ok {
-		col, key, ok := nestedAttrTarget(lhsAttr, s)
-		if !ok {
+	attrSide, valueSide, valueOp := b.LHS, b.RHS, op
+	attr, ok := nestedScopedAttr(attrSide)
+	if !ok {
+		if attr, ok = nestedScopedAttr(b.RHS); !ok {
 			return nil, false
 		}
-		val, err := lowerFieldExpr(b.RHS, s)
-		if err != nil {
-			return nil, false
-		}
-		return &chplan.NestedArrayExists{
-			Column:   col,
-			SubField: "Attributes",
-			Key:      key,
-			Op:       op,
-			Value:    val,
-		}, true
+		valueSide, valueOp = b.LHS, flipComparisonOp(op)
 	}
-	if rhsAttr, ok := nestedScopedAttr(b.RHS); ok {
-		col, key, ok := nestedAttrTarget(rhsAttr, s)
-		if !ok {
-			return nil, false
-		}
-		val, err := lowerFieldExpr(b.LHS, s)
-		if err != nil {
-			return nil, false
-		}
-		return &chplan.NestedArrayExists{
-			Column:   col,
-			SubField: "Attributes",
-			Key:      key,
-			Op:       flipComparisonOp(op),
-			Value:    val,
-		}, true
+	col, key, ok := nestedAttrTarget(attr, s)
+	if !ok {
+		return nil, false
 	}
-	return nil, false
+	val, err := lowerFieldExpr(valueSide, s)
+	if err != nil {
+		return nil, false
+	}
+	return nestedAttrComparison(col, key, valueOp, val, numericIntrinsicOperand(valueSide)), true
+}
+
+// nestedAttrComparison builds the per-element comparison of an event or
+// link attribute against val, typed the way the span and resource maps
+// type theirs (coerceNumericFieldAccess, coerceBoolFieldAccess): the
+// Events / Links Attributes maps are String-valued, so against a number —
+// a numeric literal, arithmetic, or a numeric intrinsic (numericPeer) — the
+// element is read as one through toFloat64OrNull, and an `=` / `!=`
+// against a boolean compares the "true" / "false" text the OTel-CH
+// exporter stores. Left as-is, either comparison is a String-vs-number
+// ClickHouse rejects with NO_COMMON_TYPE, failing the whole search.
+func nestedAttrComparison(col, key string, op chplan.BinaryOp, val chplan.Expr, numericPeer bool) *chplan.NestedArrayExists {
+	if bv, ok := val.(*chplan.LitBool); ok && (op == chplan.OpEq || op == chplan.OpNe) {
+		val = &chplan.LitString{V: strconv.FormatBool(bv.V)}
+	}
+	return &chplan.NestedArrayExists{
+		Column:   col,
+		SubField: "Attributes",
+		Key:      key,
+		Op:       op,
+		Value:    val,
+		Numeric:  isComparisonOp(op) && (numericPeer || isNumericExpr(val)),
+	}
 }
 
 // nestedScopedAttr returns the attribute if e is a link- or event-scoped

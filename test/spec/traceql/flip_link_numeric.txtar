@@ -7,7 +7,7 @@ SELECT * FROM `otel_traces` WHERE ?
 -- seed --
 CREATE TABLE otel_traces (
     _idx UInt64,
-    `Links.Attributes` Array(Map(String, Int64)) MATERIALIZED if(_idx = 0, [map('http_status', toInt64(900))], [map('http_status', toInt64(200))]),
+    `Links.Attributes` Array(Map(String, String)) MATERIALIZED if(_idx = 0, [map('http_status', '900')], [map('http_status', '200')]),
     TraceId String,
     SpanId String
 ) ENGINE = MergeTree ORDER BY _idx;

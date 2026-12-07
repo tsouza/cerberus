@@ -7,7 +7,7 @@ SELECT * FROM `otel_traces` WHERE ?
 -- seed --
 CREATE TABLE otel_traces (
     _idx UInt64,
-    `Events.Attributes` Array(Map(String, Int64)) MATERIALIZED if(_idx = 0, [map('duration', toInt64(200000000))], [map('duration', toInt64(50000000))]),
+    `Events.Attributes` Array(Map(String, String)) MATERIALIZED if(_idx = 0, [map('duration', '200000000')], [map('duration', '50000000')]),
     TraceId String,
     SpanId String
 ) ENGINE = MergeTree ORDER BY _idx;

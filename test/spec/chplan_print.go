@@ -992,6 +992,10 @@ func printExpr(e chplan.Expr) string {
 			return fmt.Sprintf("nestedArrayExists(%s.%s %s %s)",
 				v.Column, v.SubField, v.Op, printExpr(v.Value))
 		}
+		if v.Numeric {
+			return fmt.Sprintf("nestedArrayExists(toFloat64OrNull(%s.%s[%q]) %s %s)",
+				v.Column, v.SubField, v.Key, v.Op, printExpr(v.Value))
+		}
 		return fmt.Sprintf("nestedArrayExists(%s.%s[%q] %s %s)",
 			v.Column, v.SubField, v.Key, v.Op, printExpr(v.Value))
 	case *chplan.Lambda:

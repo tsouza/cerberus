@@ -882,6 +882,9 @@ func (b *Builder) exprNestedArrayExists(n *chplan.NestedArrayExists) error {
 	if n.Key != "" {
 		elem = Subscript(elem, Lit(n.Key))
 	}
+	if n.Numeric {
+		elem = Call(string(chplan.FnToFloat64OrNull), elem)
+	}
 	switch n.Op {
 	case chplan.OpMatch, chplan.OpNotMatch:
 		b.regexMatcher(n.Op, elem, n.Value)
