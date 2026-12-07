@@ -1,7 +1,7 @@
 -- query.traceql --
 { 500 >= event.code }
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), arrayFold((acc, e) -> mapUpdate(acc, e), arrayMap(x_Attributes -> if((length(mapKeys(mapFilter((k, v) -> (has(array(?), k) AND (v >= ?)), x_Attributes))) = ?), mapFilter((k, v) -> (has(array(?), k) AND (v >= ?)), x_Attributes), CAST(map(), ?)), `Events.Attributes`), CAST(map(), ?))) AS `__cerberus_attrs:event` FROM (SELECT * FROM `otel_traces` WHERE arrayExists(x -> x[?] <= ?, `Events`.`Attributes`))
+SELECT `TraceId`, `SpanId`, `Timestamp`, mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), arrayFold((acc, e) -> mapUpdate(acc, e), arrayMap(x_Attributes -> if((length(mapKeys(mapFilter((k, v) -> (has(array(?), k) AND (toFloat64OrNull(v) >= ?)), x_Attributes))) = ?), mapFilter((k, v) -> (has(array(?), k) AND (toFloat64OrNull(v) >= ?)), x_Attributes), CAST(map(), ?)), `Events.Attributes`), CAST(map(), ?))) AS `__cerberus_attrs:event` FROM (SELECT * FROM `otel_traces` WHERE arrayExists(x -> toFloat64OrNull(x[?]) >= ?, `Events`.`Attributes`) AND arrayExists(x -> toFloat64OrNull(x[?]) <= ?, `Events`.`Attributes`))
 -- args --
 [0] string = "code"
 [1] string = "__cerberus_attr:0:s:code"
@@ -16,6 +16,8 @@ SELECT `TraceId`, `SpanId`, `Timestamp`, mapApply((k, v) -> tuple(transform(k, a
 [10] string = "Map(String,String)"
 [11] string = "code"
 [12] int64 = 500
+[13] string = "code"
+[14] int64 = 500
 -- seed --
 CREATE TABLE otel_traces (
     _idx UInt64,
@@ -27,12 +29,10 @@ INSERT INTO otel_traces (_idx, TraceId, SpanId) VALUES
     (0, 'a0000000000000000000000000000001', '0000000000000001'),
     (1, 'a0000000000000000000000000000001', '0000000000000002');
 -- expected_rows --
-[
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
-]
+[]
 -- chplan --
-Project [TraceId, SpanId, Timestamp, FnMapApply((k, v) -> FnTuple(FnTransform(k, FnArray("code"), FnArray("__cerberus_attr:0:s:code"), ""), FnConcat("=", FnAssumeNotNull(v))), FnArrayFold((acc, e) -> FnMapUpdate(acc, e), FnArrayMap(x_Attributes -> FnIf((FnLength(FnMapKeys(FnMapFilter((k, v) -> (FnArrayHas(FnArray("code"), k) AND (v >= 500)), x_Attributes))) = 1), FnMapFilter((k, v) -> (FnArrayHas(FnArray("code"), k) AND (v >= 500)), x_Attributes), FnCast(FnMap(), "Map(String,String)")), Events.Attributes), FnCast(FnMap(), "Map(String,String)"))) AS __cerberus_attrs:event]
-  Filter predicate=nestedArrayExists(Events.Attributes["code"] <= 500)
+Project [TraceId, SpanId, Timestamp, FnMapApply((k, v) -> FnTuple(FnTransform(k, FnArray("code"), FnArray("__cerberus_attr:0:s:code"), ""), FnConcat("=", FnAssumeNotNull(v))), FnArrayFold((acc, e) -> FnMapUpdate(acc, e), FnArrayMap(x_Attributes -> FnIf((FnLength(FnMapKeys(FnMapFilter((k, v) -> (FnArrayHas(FnArray("code"), k) AND (FnToFloat64OrNull(v) >= 500)), x_Attributes))) = 1), FnMapFilter((k, v) -> (FnArrayHas(FnArray("code"), k) AND (FnToFloat64OrNull(v) >= 500)), x_Attributes), FnCast(FnMap(), "Map(String,String)")), Events.Attributes), FnCast(FnMap(), "Map(String,String)"))) AS __cerberus_attrs:event]
+  Filter predicate=(nestedArrayExists(toFloat64OrNull(Events.Attributes["code"]) >= 500) AND nestedArrayExists(toFloat64OrNull(Events.Attributes["code"]) <= 500))
     Scan(otel_traces)
 -- parity_exempt --
 reason: reference-fetch-layer
@@ -54,6 +54,8 @@ detail: `{ 500 >= event.code }` has a literal on the left of an ordering compari
 [13] string = "Map(String,String)"
 [14] string = "code"
 [15] int64 = 500
+[16] string = "code"
+[17] int64 = 500
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -62,4 +64,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`), mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), arrayFold((acc, e) -> mapUpdate(acc, e), arrayMap(x_Attributes -> if((length(mapKeys(mapFilter((k, v) -> (has(array(?), k) AND (v >= ?)), x_Attributes))) = ?), mapFilter((k, v) -> (has(array(?), k) AND (v >= ?)), x_Attributes), CAST(map(), ?)), `Events.Attributes`), CAST(map(), ?)))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `Events`, `Events.Attributes`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE arrayExists(x -> x[?] <= ?, `Events`.`Attributes`))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`), mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), arrayFold((acc, e) -> mapUpdate(acc, e), arrayMap(x_Attributes -> if((length(mapKeys(mapFilter((k, v) -> (has(array(?), k) AND (toFloat64OrNull(v) >= ?)), x_Attributes))) = ?), mapFilter((k, v) -> (has(array(?), k) AND (toFloat64OrNull(v) >= ?)), x_Attributes), CAST(map(), ?)), `Events.Attributes`), CAST(map(), ?)))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `Events`, `Events.Attributes`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE arrayExists(x -> toFloat64OrNull(x[?]) >= ?, `Events`.`Attributes`) AND arrayExists(x -> toFloat64OrNull(x[?]) <= ?, `Events`.`Attributes`))
