@@ -1218,7 +1218,7 @@ func wrapWithSampleProjection(plan chplan.Node, s schema.Traces, meta engine.Met
 		p := plan.(*chplan.Project)
 		return &chplan.Project{
 			Input:       p.Input,
-			Projections: sampleProjectionsWithSelected(s, envelopeKVPairs(p)),
+			Projections: sampleProjectionsWithSelected(s, envelopeKVPairs(p), envelopeMaps(p)...),
 		}
 	}
 
@@ -1256,8 +1256,9 @@ func canonicalSampleProjections(s schema.Traces) []chplan.Projection {
 // sampleProjectionsWithSelected is canonicalSampleProjections with
 // extra (LitString key, String-typed value expr) pairs appended to the
 // reserved map — the envelopeKVPairs entries that carry a search's span and
-// spanset attributes to the response shaper.
-func sampleProjectionsWithSelected(s schema.Traces, selectedKVs []chplan.Expr) []chplan.Projection {
+// spanset attributes to the response shaper — and the maps selectedMaps of
+// further such entries (envelopeMaps) concatenated after it.
+func sampleProjectionsWithSelected(s schema.Traces, selectedKVs []chplan.Expr, selectedMaps ...chplan.Expr) []chplan.Projection {
 	mapArgs := []chplan.Expr{
 		&chplan.LitString{V: searchKeyTraceID},
 		stripLeadingHexZeros(s.TraceIDColumn),
@@ -1268,10 +1269,10 @@ func sampleProjectionsWithSelected(s schema.Traces, selectedKVs []chplan.Expr) [
 	}
 	mapArgs = append(mapArgs, selectedKVs...)
 	reservedMap := &chplan.FuncCall{Fn: chplan.FnMap, Args: mapArgs}
-	mergedAttrs := &chplan.FuncCall{Fn: chplan.FnMapMerge, Args: []chplan.Expr{
+	mergedAttrs := &chplan.FuncCall{Fn: chplan.FnMapMerge, Args: append([]chplan.Expr{
 		&chplan.ColumnRef{Name: s.ResourceAttributesColumn},
 		reservedMap,
-	}}
+	}, selectedMaps...)}
 	return []chplan.Projection{
 		{Expr: &chplan.ColumnRef{Name: s.SpanNameColumn}, Alias: sampleMetricNameCol},
 		{Expr: mergedAttrs, Alias: sampleAttributesCol},
@@ -1298,6 +1299,19 @@ func envelopeKVPairs(p *chplan.Project) []chplan.Expr {
 		}
 	}
 	return kvs
+}
+
+// envelopeMaps returns the map projections of decorateSpans's Project
+// (traceql.SpanAttributeMapAliasPrefix): each maps the reserved aliases of
+// one scope's span attributes to their value texts.
+func envelopeMaps(p *chplan.Project) []chplan.Expr {
+	var maps []chplan.Expr
+	for _, pr := range p.Projections {
+		if strings.HasPrefix(pr.Alias, traceql_lower.SpanAttributeMapAliasPrefix) {
+			maps = append(maps, pr.Expr)
+		}
+	}
+	return maps
 }
 
 // rQualifiedSampleProjections is preserved for direct structural ops

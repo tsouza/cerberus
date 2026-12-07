@@ -188,6 +188,19 @@ const dedicatedColumnSeed = `INSERT INTO otel_traces (Timestamp, TraceId, SpanId
     (toDateTime64('2026-05-13 12:00:00.000000016', 9), 'c0000000000000000000000000000003', '3000000000000006', '3000000000000005', 'res-child', 'Client', 'svc3', map('service.name', 'svc3', 'zone', 'eu'), map('http.url', '/a', 'env', 'prod'), 500, 'Unset', '', '', '', [], [], [], [], [], [], []),
     (toDateTime64('2026-05-13 12:00:00.000000017', 9), 'c0000000000000000000000000000003', '3000000000000007', '3000000000000005', 'res-bare', 'Client', 'svc3', map('service.name', 'svc3'), map('http.method', 'POST'), 500, 'Unset', '', '', '', [], [], [], [], [], [], []);`
 
+// defaultDedicatedSeed is one trace whose spans carry attributes a
+// default-configured vParquet4 block keeps in the dedicated columns
+// backend.DefaultDedicatedColumns adds: the Server `…008` (span
+// http.route=/r, env=/r), the Client `…009` (span env=x), the Client `…00a`
+// (span url.path=/p only) and the Client `…00b` (no span attribute). The
+// gRPC Search test seeds the same spans.
+const defaultDedicatedSeed = `INSERT INTO otel_traces (Timestamp, TraceId, SpanId, ParentSpanId, SpanName, SpanKind, ServiceName, ResourceAttributes, SpanAttributes, Duration, StatusCode, StatusMessage, ScopeName, ScopeVersion,
+    ` + "`Events.Timestamp`, `Events.Name`, `Events.Attributes`, `Links.TraceId`, `Links.SpanId`, `Links.TraceState`, `Links.Attributes`" + `) VALUES
+    (toDateTime64('2026-05-13 12:00:00.000000020', 9), 'c0000000000000000000000000000004', '3000000000000008', '', 'r-root', 'Server', 'svc4', map('service.name', 'svc4'), map('http.route', '/r', 'env', '/r'), 2000, 'Unset', '', '', '', [], [], [], [], [], [], []),
+    (toDateTime64('2026-05-13 12:00:00.000000021', 9), 'c0000000000000000000000000000004', '3000000000000009', '3000000000000008', 'r-a', 'Client', 'svc4', map('service.name', 'svc4'), map('env', 'x'), 500, 'Unset', '', '', '', [], [], [], [], [], [], []),
+    (toDateTime64('2026-05-13 12:00:00.000000022', 9), 'c0000000000000000000000000000004', '300000000000000a', '3000000000000008', 'r-b', 'Client', 'svc4', map('service.name', 'svc4'), map('url.path', '/p'), 500, 'Unset', '', '', '', [], [], [], [], [], [], []),
+    (toDateTime64('2026-05-13 12:00:00.000000023', 9), 'c0000000000000000000000000000004', '300000000000000b', '3000000000000008', 'r-c', 'Client', 'svc4', map('service.name', 'svc4'), map(), 500, 'Unset', '', '', '', [], [], [], [], [], [], []);`
+
 // crossKeyFieldSeeds are the conditions whose fields reference Tempo's
 // pooled attribute iterator and nil iterators load, grouped by the seed they
 // run over, with its answer.
@@ -242,6 +255,19 @@ var crossKeyFieldSeeds = []struct {
 		{`{ span.http.method = nil && kind = client }`, "003: [] 006{http.method=s:nil,kind=s:client} m=1"},
 		{`{ span.http.method = "GET" || span.region = "POST" }`, "003: [] 005{http.method=s:GET} m=1"},
 		{`{ resource.tier = "gold" || resource.region = "c1" || resource.cluster = "eu" }`, "003: [] 005{tier=s:gold} m=1"},
+		// A literal of another type than a dedicated column's joins the pool,
+		// which never finds the column's key.
+		{`{ span.http.method = 5 || span.region = "GET" }`, "003: [] 005{region=s:GET} m=1"},
+		{`{ resource.cluster = 5 || resource.tier = "gold" || resource.region = "c1" }`, "003: [] 005{tier=s:gold} m=1"},
+	}},
+	{"defaultDedicatedSeed", defaultDedicatedSeed, []struct{ query, want string }{
+		// The columns backend.DefaultDedicatedColumns adds stay out of the
+		// pool, and do not count as attributes the span carries.
+		{`{ span.http.route = "zz" || span.env = "/r" }`, "004: [] 008{env=s:/r} m=1"},
+		{`{ span.env = "zz" || span.http.route = "/r" || kind = server }`, "004: [] 008{http.route=s:/r,kind=s:server} m=1"},
+		{`{ span.http.route != nil || span.env = "zz" }`, "004: [] 008{http.route=s:/r} m=1"},
+		{`{ span.http.route = nil && kind = client }`, "004: [] 009{http.route=s:nil,kind=s:client} 00a{http.route=s:nil,kind=s:client} 00b{http.route=s:nil,kind=s:client} m=3"},
+		{`{ span.url.path = nil && kind = client }`, "004: [] 009{kind=s:client,url.path=s:nil} 00b{kind=s:client,url.path=s:nil} m=2"},
 	}},
 }
 

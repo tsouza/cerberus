@@ -2,6 +2,7 @@ package traceql
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -68,8 +69,9 @@ func TestSelectPassesItsSpansetsThrough(t *testing.T) {
 // attributes are read: once, over the span rows the query returns (the rows
 // of the same query without the select()). Each field reference Tempo's fetch
 // layer reads is a span attribute aliased with its position, the kind of its
-// value and its name, so one name in two scopes is two columns; the span name
-// has an alias of its own. Each by() stage still splitting the rows into
+// value and its name, so one name in two scopes is two fields; the span name
+// has an alias of its own, and an attribute no dedicated column holds rides
+// in its scope's map (SpanAttributeMapAliasPrefix). Each by() stage still splitting the rows into
 // spansets adds a spanset attribute aliased with the stage's position, the
 // kind of its value and reference Tempo's name for it (`by(name)`).
 func TestSearchDecoratesTheReturnedSpans(t *testing.T) {
@@ -89,23 +91,23 @@ func TestSearchDecoratesTheReturnedSpans(t *testing.T) {
 		{`{ kind = server }`, `{ kind = server }`, append(identity, attr(0, GroupValueEnum, "kind"))},
 		{
 			`{ name = "a" || span.rpc.method = "b" }`, `{ name = "a" || span.rpc.method = "b" }`,
-			append(identity, SpanNameAlias, attr(1, GroupValueString, "rpc.method")),
+			append(identity, SpanNameAlias, SpanAttributeMapAliasPrefix+"span", attr(1, GroupValueString, "rpc.method")),
 		},
-		{`{ } | select(span.rpc.method)`, `{ }`, append(identity, attr(0, GroupValueString, "rpc.method"))},
+		{`{ } | select(span.rpc.method)`, `{ }`, append(identity, SpanAttributeMapAliasPrefix+"span", attr(0, GroupValueString, "rpc.method"))},
 		{`{ } | select(name) | select(name, kind)`, `{ }`, append(identity, SpanNameAlias, attr(1, GroupValueEnum, "kind"))},
 		{
 			`{ } | select(span.rpc.method) | select(resource.rpc.method)`, `{ }`,
-			append(identity, attr(0, GroupValueString, "rpc.method"), attr(1, GroupValueString, "rpc.method")),
+			append(identity, SpanAttributeMapAliasPrefix+"span", attr(0, GroupValueString, "rpc.method"), SpanAttributeMapAliasPrefix+"resource", attr(1, GroupValueString, "rpc.method")),
 		},
 		{
 			`({ kind = server } | select(span.rpc.method)) || ({ kind = client })`,
 			`({ kind = server }) || ({ kind = client })`,
-			append(identity, attr(0, GroupValueEnum, "kind"), attr(1, GroupValueString, "rpc.method")),
+			append(identity, attr(0, GroupValueEnum, "kind"), SpanAttributeMapAliasPrefix+"span", attr(1, GroupValueString, "rpc.method")),
 		},
 		{
 			`({ kind = server } | select(span.rpc.method)) || ({ kind = client } | select(name))`,
 			`({ kind = server }) || ({ kind = client })`,
-			append(identity, attr(0, GroupValueEnum, "kind"), attr(1, GroupValueString, "rpc.method"), SpanNameAlias),
+			append(identity, attr(0, GroupValueEnum, "kind"), SpanNameAlias, SpanAttributeMapAliasPrefix+"span", attr(1, GroupValueString, "rpc.method")),
 		},
 	}
 	for _, tc := range cases {
@@ -121,8 +123,8 @@ func TestSearchDecoratesTheReturnedSpans(t *testing.T) {
 	// by() keys ride along, each the key its by() stage groups on.
 	const grouped = `{ } | by(name) | by(span.x > 1) | by(kind) | select(span.rpc.method)`
 	project := lowerProject(t, grouped, s)
-	want := append(identity, SpanNameAlias, attr(1, GroupValueString, "x"), attr(2, GroupValueEnum, "kind"),
-		attr(3, GroupValueString, "rpc.method"),
+	want := append(identity, SpanNameAlias, attr(2, GroupValueEnum, "kind"),
+		SpanAttributeMapAliasPrefix+"span", attr(1, GroupValueString, "x"), attr(3, GroupValueString, "rpc.method"),
 		spanset(0, GroupValueString, "by(name)"), spanset(1, GroupValueBool, "by(span.x > 1)"), spanset(2, GroupValueEnum, "by(kind)"))
 	if got := projectionAliases(project); !slices.Equal(got, want) {
 		t.Fatalf("%q projects %q, want %q", grouped, got, want)
@@ -135,7 +137,7 @@ func TestSearchDecoratesTheReturnedSpans(t *testing.T) {
 		if !ok || len(agg.GroupBy) != 2 {
 			t.Fatalf("%q does not lower to a per-group aggregate", stage.by)
 		}
-		if got := project.Projections[len(identity)+4+i].Expr; !got.Equal(valueText(agg.GroupBy[1], stage.kind)) {
+		if got := project.Projections[len(identity)+3+i].Expr; !got.Equal(valueText(agg.GroupBy[1], stage.kind)) {
 			t.Errorf("%q: the %s projection is not the text of the key %s groups on", grouped, stage.by, stage.by)
 		}
 	}
@@ -161,6 +163,16 @@ func projectionAliases(p *chplan.Project) []string {
 	out := make([]string, 0, len(p.Projections))
 	for _, pr := range p.Projections {
 		out = append(out, pr.Alias)
+		if !strings.HasPrefix(pr.Alias, SpanAttributeMapAliasPrefix) {
+			continue
+		}
+		// A scope's map carries its fields' aliases as literals.
+		chplan.InspectExpr(pr.Expr, func(e chplan.Expr) bool {
+			if lit, ok := e.(*chplan.LitString); ok && strings.HasPrefix(lit.V, SpanAttributeAliasPrefix) {
+				out = append(out, lit.V)
+			}
+			return true
+		})
 	}
 	return out
 }

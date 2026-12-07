@@ -32,11 +32,11 @@ const (
 	nestedTextParam = "t"
 	// lastElement is arrayElement's index of an array's last element.
 	lastElement = -1
-	// nestedNilText is the value reference Tempo loads for an `= nil`
+	// nilValueText is the value reference Tempo loads for an `= nil`
 	// condition on a span or element that lacks the attribute (nilLoaded,
 	// nestedReader.loads): vParquet4 reads the missing key as the string
 	// "nil".
-	nestedNilText = "nil"
+	nilValueText = "nil"
 	// linkTraceIDLeadingZeros matches the leading zeros reference Tempo
 	// strips from a link's trace ID (util.TraceIDToHexString).
 	linkTraceIDLeadingZeros = "^0+"
@@ -183,7 +183,7 @@ func (r *nestedReader) field(a traceql.Attribute) nestedField {
 
 // loads is the predicate under which an element of r loads c's field for
 // c: the element carries the field, and its value satisfies c's comparison
-// when c has one. An `= nil` condition loads nestedNilText from an element
+// when c has one. An `= nil` condition loads nilValueText from an element
 // that carries attributes but not this one.
 func (r *nestedReader) loads(c traceql.FetchCondition) (chplan.Expr, error) {
 	f := r.field(c.Attribute)
@@ -337,21 +337,20 @@ func nestedIntrinsicAbsent(a traceql.Attribute) (string, bool) {
 
 // sameElementPredicate is the predicate an element satisfies when vParquet4
 // joins it under the first pass's AllConditions: each intrinsic condition,
-// and each `= nil` condition, holds on it, and each attribute the other
-// conditions name loads from it. Those conditions are the scope's pooled
-// conditions of the first pass, whose iterator loads an attribute's value
-// when it satisfies any of their predicates (poolLoads), and the element
-// must load every attribute they name (minAttributes), while each intrinsic
-// and each `= nil` condition is an iterator of its own.
+// and each `= nil` condition, holds on it, and each attribute the scope's
+// pooled conditions name loads from it. Their iterator loads an attribute's
+// value when it satisfies any of their predicates (poolLoaded), and the
+// element must load every attribute they name (minAttributes), while each
+// intrinsic and each `= nil` condition is an iterator of its own.
 func (r *nestedReader) sameElementPredicate(conds []traceql.FetchCondition) (chplan.Expr, error) {
 	var out chplan.Expr
 	var pool []traceql.FetchCondition
-	var attrs []traceql.Attribute
+	var names []string
 	for _, c := range conds {
 		if scope, ok := pooledScope(c.Attribute); ok && pooledCondition(c, scope) {
 			pool = append(pool, c)
-			if !slices.ContainsFunc(attrs, c.Attribute.SameField) {
-				attrs = append(attrs, c.Attribute)
+			if !slices.Contains(names, c.Attribute.Name) {
+				names = append(names, c.Attribute.Name)
 			}
 			continue
 		}
@@ -361,45 +360,147 @@ func (r *nestedReader) sameElementPredicate(conds []traceql.FetchCondition) (chp
 		}
 		out = conjoin(out, holds)
 	}
-	for _, a := range attrs {
-		holds, err := r.poolLoads(a, pool)
-		if err != nil {
-			return nil, err
-		}
-		out = conjoin(out, holds)
+	if len(names) == 0 {
+		return out, nil
 	}
-	return out, nil
+	loaded, err := r.poolLoaded(names, pool)
+	if err != nil {
+		return nil, err
+	}
+	every := &chplan.Binary{
+		Op:    chplan.OpEq,
+		Left:  &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{&chplan.FuncCall{Fn: chplan.FnMapKeys, Args: []chplan.Expr{loaded}}}},
+		Right: &chplan.LitInt{V: int64(len(names))},
+	}
+	return conjoin(out, every), nil
 }
 
-// poolLoads is the predicate under which an element of r loads a, an event
-// or link attribute, for its scope's pooled conditions pool: the element
-// carries a, and its value satisfies one of their predicates, or one of
+// poolLoaded is the map of the attributes named names that an element of r
+// loads for its scope's pooled conditions pool: the entries whose value
+// satisfies one of their predicates, compared as the event and link filters
+// compare an element's text (elementComparison), or every entry when one of
 // them has none (poolUnfiltered).
-func (r *nestedReader) poolLoads(a traceql.Attribute, pool []traceql.FetchCondition) (chplan.Expr, error) {
-	f := r.field(a)
-	if poolUnfiltered(pool) {
-		return f.has, nil
-	}
-	var satisfied chplan.Expr
-	for _, c := range pool {
-		cmp, err := elementComparison(c.Op, chplan.CloneExpr(f.value), c.Operand, true)
-		if err != nil {
-			return nil, err
+//
+//	mapFilter((k, v) -> has([<names>], k) AND (<pool over v>), x_Attributes)
+func (r *nestedReader) poolLoaded(names []string, pool []traceql.FetchCondition) (chplan.Expr, error) {
+	var pred chplan.Expr = &chplan.LitBool{V: true}
+	if !poolUnfiltered(pool) {
+		pred = nil
+		for _, c := range pool {
+			cmp, err := elementComparison(c.Op, &chplan.BareIdent{Name: poolValueParam}, c.Operand, true)
+			if err != nil {
+				return nil, err
+			}
+			pred = disjoin(pred, cmp)
 		}
-		satisfied = disjoin(satisfied, cmp)
 	}
-	return conjoin(f.has, satisfied), nil
+	set := &chplan.FuncCall{Fn: chplan.FnArray}
+	for _, name := range names {
+		set.Args = append(set.Args, &chplan.LitString{V: name})
+	}
+	keyRead := &chplan.FuncCall{Fn: chplan.FnArrayHas, Args: []chplan.Expr{set, &chplan.BareIdent{Name: poolKeyParam}}}
+	return &chplan.FuncCall{Fn: chplan.FnMapFilter, Args: []chplan.Expr{
+		&chplan.Lambda{Params: []string{poolKeyParam, poolValueParam}, Body: conjoin(keyRead, pred)},
+		r.elementOf(nestedAttributes),
+	}}, nil
+}
+
+// nestedScopeMapText is the map projection of the values the pooled
+// iterator and the nil iterators of scope, the event or the link scope, load
+// for fields on a span row. Pass by pass, each element contributes the
+// entries it loads (poolLoaded) and "nil" for a field an `= nil` condition of
+// the pass reads that the element lacks while carrying other attributes;
+// the first pass reads only the elements that satisfy its AllConditions
+// restriction (sameElementPredicate). The second pass's elements follow the
+// first's, and the last element that loads a field gives its value
+// (AllAttributes):
+//
+//	arrayFold((acc, e) -> mapUpdate(acc, e), arrayConcat(<first pass>, <second pass>), CAST(map(), 'Map(String,String)'))
+//
+// ok is false when the schema has no column for scope.
+func nestedScopeMapText(scope traceql.AttributeScope, fields []pooledFieldAt, s schema.Traces) (chplan.Expr, bool, error) {
+	column := s.EventsColumn
+	if scope == traceql.AttributeScopeLink {
+		column = s.LinksColumn
+	}
+	if column == "" {
+		return nil, false, nil
+	}
+	r := &nestedReader{column: column}
+	var passes []chplan.Expr
+	for pass := range fetchPasses {
+		read, pool := passFields(fields, pass)
+		var parts []chplan.Expr
+		if len(read) > 0 {
+			names := make([]string, 0, len(read))
+			for _, f := range read {
+				names = append(names, f.attr.attr.Name)
+			}
+			loaded, err := r.poolLoaded(names, pool)
+			if err != nil {
+				return nil, false, err
+			}
+			parts = append(parts, loaded)
+		}
+		nilEntries := &chplan.FuncCall{Fn: chplan.FnMap}
+		for _, f := range fields {
+			for _, c := range f.attr.conds {
+				if c.Op != traceql.OpNotExists || passOf(c) != pass {
+					continue
+				}
+				holds, err := r.loads(c)
+				if err != nil {
+					return nil, false, err
+				}
+				nilEntries.Args = append(nilEntries.Args, &chplan.LitString{V: f.attr.attr.Name}, &chplan.FuncCall{
+					Fn: chplan.FnIf, Args: []chplan.Expr{holds, &chplan.LitString{V: nilValueText}, &chplan.LitString{V: ""}},
+				})
+				break
+			}
+		}
+		if len(nilEntries.Args) > 0 {
+			parts = append(parts, nonEmptyTexts(nilEntries))
+		}
+		if len(parts) == 0 {
+			continue
+		}
+		body := mapsConcat(parts)
+		if pass == 0 && len(fields) > 0 && fields[0].attr.sameElement != nil {
+			sameElement, err := r.sameElementPredicate(fields[0].attr.sameElement)
+			if err != nil {
+				return nil, false, err
+			}
+			body = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{sameElement, body, emptyTextMap()}}
+		}
+		passes = append(passes, r.mapElements(body))
+	}
+	if len(passes) == 0 {
+		return nil, false, nil
+	}
+	all := passes[0]
+	if len(passes) > 1 {
+		all = &chplan.FuncCall{Fn: chplan.FnArrayConcat, Args: passes}
+	}
+	folded := &chplan.FuncCall{Fn: chplan.FnArrayFold, Args: []chplan.Expr{
+		&chplan.Lambda{Params: []string{poolAccParam, poolElemParam}, Body: &chplan.FuncCall{Fn: chplan.FnMapUpdate, Args: []chplan.Expr{
+			&chplan.BareIdent{Name: poolAccParam}, &chplan.BareIdent{Name: poolElemParam},
+		}}},
+		all,
+		emptyTextMap(),
+	}}
+	return labelledTexts(fields, folded), true, nil
 }
 
 // nestedFieldText is the text decorateSpans projects for a, an event or link
-// field, on a span row: valueText of the value the last element that loads
-// it holds, the second pass's elements after the first's, or "" when no
-// element loads it. ok is false when the schema has no column for a's
-// scope.
+// intrinsic (event:name, link:traceID, link:spanID), on a span row:
+// valueText of the value the last element that loads it holds, the second
+// pass's elements after the first's, or "" when no element loads it. ok is
+// false when the schema has no column for a's scope. An event or link
+// attribute is carried by its scope's map instead (nestedScopeMapText).
 //
 // The first pass loads from the elements that satisfy a.sameElement
 // (sameElementPredicate), the second from every element. A span without
-// elements is one empty row to the fetch: it returns an intrinsic's absent
+// elements is one empty row to the fetch: it returns the intrinsic's absent
 // value (nestedIntrinsicAbsent) when one of the field's conditions of a pass
 // loads it (loadsAbsent), and the first pass's restriction keeps the empty
 // row only when every condition in it loads the absent value too.
@@ -419,24 +520,12 @@ func nestedFieldText(a spanAttribute, s schema.Traces) (chplan.Expr, bool, error
 		return nil, false, err
 	}
 	loaded := valueText(f.text, GroupValueString)
-	if f.has != nil && loadsNil(a) {
-		loaded = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
-			chplan.CloneExpr(f.has), loaded, &chplan.LitString{V: AttributeValuePresent + nestedNilText},
-		}}
-	}
 	var bodies []chplan.Expr
 	absentLoaded := false
-	for pass, second := range []bool{false, true} {
+	for _, second := range []bool{false, true} {
 		var when chplan.Expr
-		if pool := a.pools[pass]; pool != nil {
-			holds, err := r.poolLoads(a.attr, pool)
-			if err != nil {
-				return nil, false, err
-			}
-			when = holds
-		}
 		for _, c := range a.conds {
-			if c.SecondPass != second || (a.pools[pass] != nil && pooledCondition(c, scope)) {
+			if c.SecondPass != second {
 				continue
 			}
 			holds, err := r.loads(c)
@@ -482,23 +571,16 @@ func nestedFieldText(a spanAttribute, s schema.Traces) (chplan.Expr, bool, error
 }
 
 // uncarriedNestedColumns returns the Nested sub-columns the event and link
-// fields in attrs read that rows of type row do not carry: on a closed row
-// type, the narrow span envelope of a structural relation or a spanset
+// projections nested read that rows of type row do not carry: on a closed
+// row type, the narrow span envelope of a structural relation or a spanset
 // operation (structuralExtraProjectionColumns), which names none of them.
-func uncarriedNestedColumns(attrs []spanAttribute, row chplan.Schema, s schema.Traces) []string {
+func uncarriedNestedColumns(nested []chplan.Projection, row chplan.Schema) []string {
 	if row.Open {
 		return nil
 	}
 	var cols []string
-	for _, a := range attrs {
-		if _, nested := nestedScopeOf(a.attr); !nested {
-			continue
-		}
-		text, ok, err := nestedFieldText(a, s)
-		if err != nil || !ok {
-			continue
-		}
-		chplan.InspectExpr(text, func(e chplan.Expr) bool {
+	for _, p := range nested {
+		chplan.InspectExpr(p.Expr, func(e chplan.Expr) bool {
 			if ref, isRef := e.(*chplan.ColumnRef); isRef && !slices.Contains(cols, ref.Name) {
 				if _, has := row.ByName(ref.Name); !has {
 					cols = append(cols, ref.Name)

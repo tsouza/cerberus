@@ -4,6 +4,7 @@
 package traceql
 
 import (
+	"errors"
 	"slices"
 
 	traceql "github.com/tsouza/cerberus/internal/traceql/ast"
@@ -22,9 +23,13 @@ import (
 // that loads the string "nil" for a span or element whose scope carries
 // other pooled-column attributes but not this one. An attribute a dedicated
 // column holds is read by that column's own iterator: its value loads under
-// its own conditions only, an `= nil` condition loads "nil" wherever the
-// column is empty, and its key does not count as an attribute the scope
-// carries.
+// its own conditions of the column's type only, an `= nil` condition loads
+// "nil" wherever the column is empty, and its key does not count as an
+// attribute the scope carries.
+//
+// A span row carries the values the pooled iterator loads for one scope as
+// one map projection (SpanAttributeMapAliasPrefix), so the pool's
+// predicates are written once per scope and pass, not once per field.
 
 // fetchPasses is the number of fetch passes: the first, and the second
 // (FetchCondition.SecondPass).
@@ -38,8 +43,10 @@ func passOf(c traceql.FetchCondition) int {
 	return 0
 }
 
-// dedicatedColumns are the attributes vParquet4 keeps in dedicated columns,
-// by scope, with each column's type (WellKnownColumnLookups).
+// dedicatedColumns are the attributes a default-configured vParquet4 block
+// keeps in dedicated columns, by scope, with each column's type: the fixed
+// WellKnownColumnLookups, and the block's DedicatedColumns, which default to
+// backend.DefaultDedicatedColumns (tempodb/backend/block_meta.go).
 var dedicatedColumns = map[traceql.AttributeScope]map[string]traceql.StaticType{
 	traceql.AttributeScopeResource: {
 		"service.name":       traceql.TypeString,
@@ -53,10 +60,24 @@ var dedicatedColumns = map[traceql.AttributeScope]map[string]traceql.StaticType{
 		"k8s.container.name": traceql.TypeString,
 	},
 	traceql.AttributeScopeSpan: {
-		"http.method":      traceql.TypeString,
-		"http.url":         traceql.TypeString,
-		"http.status_code": traceql.TypeInt,
+		"http.method":               traceql.TypeString,
+		"http.url":                  traceql.TypeString,
+		"http.status_code":          traceql.TypeInt,
+		"http.route":                traceql.TypeString,
+		"http.request.method":       traceql.TypeString,
+		"http.response.status_code": traceql.TypeInt,
+		"url.path":                  traceql.TypeString,
+		"url.route":                 traceql.TypeString,
+		"server.address":            traceql.TypeString,
+		"server.port":               traceql.TypeInt,
 	},
+}
+
+// dedicatedField reports whether a dedicated column of scope holds the
+// attribute name.
+func dedicatedField(name string, scope traceql.AttributeScope) bool {
+	_, ok := dedicatedColumns[scope][name]
+	return ok
 }
 
 // dedicatedCondition reports whether vParquet4 reads c, a condition on an
@@ -81,6 +102,18 @@ func dedicatedCondition(c traceql.FetchCondition, scope traceql.AttributeScope) 
 		return typ == traceql.TypeInt
 	}
 	return false
+}
+
+// loadsDedicated reports whether c loads the value of its attribute, which
+// a dedicated column of scope holds: the column's iterator reads c
+// (dedicatedCondition), or the column holds numbers and c compares with a
+// literal of another type. A string column holds the attribute whatever text
+// it carries, so a condition the pooled iterator reads never finds its key.
+// Whether a number column holds a value depends on the type the storage
+// recorded, which the OTel-ClickHouse attribute maps do not keep (#4605), so
+// the value is read as a text the pooled iterator finds.
+func loadsDedicated(c traceql.FetchCondition, scope traceql.AttributeScope) bool {
+	return dedicatedCondition(c, scope) || dedicatedColumns[scope][c.Attribute.Name] != traceql.TypeString
 }
 
 // readsScope reports whether c reads an attribute of scope: one of that
@@ -120,13 +153,25 @@ func pooledScope(a traceql.Attribute) (traceql.AttributeScope, bool) {
 	return traceql.AttributeScopeNone, false
 }
 
+// pooledField reports the scope whose pooled iterator loads a's value: the
+// scope of a, an attribute no dedicated column holds (pooledScope).
+func pooledField(a traceql.Attribute) (traceql.AttributeScope, bool) {
+	scope, ok := pooledScope(a)
+	if !ok || dedicatedField(a.Name, scope) {
+		return traceql.AttributeScopeNone, false
+	}
+	return scope, true
+}
+
 // poolsOf returns, for each fetch pass, the pooled conditions that load a's
 // value in that pass: every pooled condition of a's scope in the pass when
 // one of a's own conditions of the pass is pooled, none otherwise. conds are
-// all of the search's fetch conditions.
+// all of the search's fetch conditions. A dedicated column's attribute takes
+// none: its own condition with a literal of another type joins the pool, but
+// the pooled iterator never finds the key, whose value sits in the column.
 func poolsOf(a spanAttribute, conds []traceql.FetchCondition) [fetchPasses][]traceql.FetchCondition {
 	var pools [fetchPasses][]traceql.FetchCondition
-	scope, ok := pooledScope(a.attr)
+	scope, ok := pooledField(a.attr)
 	if !ok {
 		return pools
 	}
@@ -185,7 +230,7 @@ func nilLoaded(a traceql.Attribute, scope traceql.AttributeScope, s schema.Trace
 	absent := &chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{&chplan.FuncCall{
 		Fn: chplan.FnMapContainsKey, Args: []chplan.Expr{&chplan.ColumnRef{Name: column}, &chplan.LitString{V: a.Name}},
 	}}}
-	if _, dedicated := dedicatedColumns[scope][a.Name]; dedicated {
+	if dedicatedField(a.Name, scope) {
 		return absent
 	}
 	return conjoin(absent, carriesPooledKey(column, scope))
@@ -196,7 +241,6 @@ func nilLoaded(a traceql.Attribute, scope traceql.AttributeScope, s schema.Trace
 //
 //	arrayExists(k -> NOT has([<dedicated keys>], k), mapKeys(<column>))
 func carriesPooledKey(column string, scope traceql.AttributeScope) chplan.Expr {
-	const keyParam = "k"
 	keys := &chplan.FuncCall{Fn: chplan.FnMapKeys, Args: []chplan.Expr{&chplan.ColumnRef{Name: column}}}
 	dedicated := dedicatedColumns[scope]
 	if len(dedicated) == 0 {
@@ -212,9 +256,324 @@ func carriesPooledKey(column string, scope traceql.AttributeScope) chplan.Expr {
 		set.Args = append(set.Args, &chplan.LitString{V: name})
 	}
 	return &chplan.FuncCall{Fn: chplan.FnArrayExists, Args: []chplan.Expr{
-		&chplan.Lambda{Params: []string{keyParam}, Body: &chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{
-			&chplan.FuncCall{Fn: chplan.FnArrayHas, Args: []chplan.Expr{set, &chplan.BareIdent{Name: keyParam}}},
+		&chplan.Lambda{Params: []string{poolKeyParam}, Body: &chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{
+			&chplan.FuncCall{Fn: chplan.FnArrayHas, Args: []chplan.Expr{set, &chplan.BareIdent{Name: poolKeyParam}}},
 		}}},
 		keys,
+	}}
+}
+
+// SpanAttributeMapAliasPrefix starts the alias of a projection that carries
+// the span attributes of one scope as a map from each attribute's alias
+// (SpanAttributeAliasPrefix and its AttributeLabel) to its value text
+// (valueText); the scope's name follows the prefix. The envelope reads the
+// map's entries as it reads the span attribute projections.
+const SpanAttributeMapAliasPrefix = "__cerberus_attrs:"
+
+// Lambda parameters of the pooled-attribute maps.
+const (
+	// poolKeyParam and poolValueParam bind one entry of an attribute map.
+	poolKeyParam   = "k"
+	poolValueParam = "v"
+	// poolAccParam and poolElemParam bind arrayFold's accumulator and the
+	// element map it folds in.
+	poolAccParam  = "acc"
+	poolElemParam = "e"
+	// poolValueMapParam binds the one-entry map poolPredicate reads a
+	// value through, under the key poolValueKey.
+	poolValueMapParam = "m"
+	poolValueKey      = "v"
+	// poolValueMapColumn names, while poolPredicate lowers the pool, the
+	// attribute map it then rebinds to poolValueMapParam. It names no
+	// column of any table.
+	poolValueMapColumn = "__cerberus_pool_value"
+)
+
+// notNullValue is the map entry's value poolValueParam, which a span-scope
+// map holds as Nullable(String) (scopeAttributeMapText), as a String.
+func notNullValue() chplan.Expr {
+	return &chplan.FuncCall{Fn: chplan.FnAssumeNotNull, Args: []chplan.Expr{&chplan.BareIdent{Name: poolValueParam}}}
+}
+
+// textMapType is the type of a map from an attribute's alias or key to its
+// text.
+const textMapType = "Map(String,String)"
+
+// pooledFieldAt is one field a scope's attribute map carries, at its ordinal
+// among the span attributes.
+type pooledFieldAt struct {
+	ordinal int
+	attr    spanAttribute
+}
+
+// pooledInAPass reports whether a pooled condition reads a in either pass.
+func pooledInAPass(a spanAttribute) bool {
+	return slices.ContainsFunc(a.pools[:], func(pool []traceql.FetchCondition) bool { return pool != nil })
+}
+
+// pooledFieldsOf returns, by scope, the fields of attrs whose values the
+// pooled iterator and the nil iterators of their scope load: the attributes
+// no dedicated column holds (pooledField).
+func pooledFieldsOf(attrs []spanAttribute) map[traceql.AttributeScope][]pooledFieldAt {
+	out := map[traceql.AttributeScope][]pooledFieldAt{}
+	for i, a := range attrs {
+		if scope, ok := pooledField(a.attr); ok {
+			out[scope] = append(out[scope], pooledFieldAt{ordinal: i, attr: a})
+		}
+	}
+	return out
+}
+
+// labelledTexts maps each entry of loaded, a map from an attribute name of
+// fields to its value, to the field's alias and the value's valueText:
+//
+//	mapApply((k, v) -> (transform(k, [<names>], [<aliases>], ''), concat('=', v)), loaded)
+func labelledTexts(fields []pooledFieldAt, loaded chplan.Expr) chplan.Expr {
+	names := &chplan.FuncCall{Fn: chplan.FnArray}
+	aliases := &chplan.FuncCall{Fn: chplan.FnArray}
+	for _, f := range fields {
+		names.Args = append(names.Args, &chplan.LitString{V: f.attr.attr.Name})
+		aliases.Args = append(aliases.Args, &chplan.LitString{V: SpanAttributeAliasPrefix + AttributeLabel(f.ordinal, GroupValueString, f.attr.attr.Name)})
+	}
+	return &chplan.FuncCall{Fn: chplan.FnMapApply, Args: []chplan.Expr{
+		&chplan.Lambda{Params: []string{poolKeyParam, poolValueParam}, Body: &chplan.FuncCall{Fn: chplan.FnTuple, Args: []chplan.Expr{
+			&chplan.FuncCall{Fn: chplan.FnTransform, Args: []chplan.Expr{
+				&chplan.BareIdent{Name: poolKeyParam}, names, aliases, &chplan.LitString{V: ""},
+			}},
+			&chplan.FuncCall{Fn: chplan.FnConcat, Args: []chplan.Expr{
+				&chplan.LitString{V: AttributeValuePresent}, notNullValue(),
+			}},
+		}}},
+		loaded,
+	}}
+}
+
+// namesOf is the array literal of the attribute names of fields.
+func namesOf(fields []pooledFieldAt) chplan.Expr {
+	out := &chplan.FuncCall{Fn: chplan.FnArray}
+	for _, f := range fields {
+		out.Args = append(out.Args, &chplan.LitString{V: f.attr.attr.Name})
+	}
+	return out
+}
+
+// poolLoadedBy is the predicate under which the pooled iterator of one pass
+// loads the entry (poolKeyParam, poolValueParam) of an attribute map: its
+// key is one of the fields the pass reads with a pooled condition, and its
+// value satisfies pred.
+func poolLoadedBy(fields []pooledFieldAt, pred chplan.Expr) chplan.Expr {
+	keyRead := &chplan.FuncCall{Fn: chplan.FnArrayHas, Args: []chplan.Expr{namesOf(fields), &chplan.BareIdent{Name: poolKeyParam}}}
+	return conjoin(keyRead, pred)
+}
+
+// passFields returns the fields of fields read by a pooled condition in
+// pass, and that pass's pool.
+func passFields(fields []pooledFieldAt, pass int) ([]pooledFieldAt, []traceql.FetchCondition) {
+	var out []pooledFieldAt
+	var pool []traceql.FetchCondition
+	for _, f := range fields {
+		if f.attr.pools[pass] != nil {
+			out = append(out, f)
+			pool = f.attr.pools[pass]
+		}
+	}
+	return out, pool
+}
+
+// poolPredicate is the predicate a value of a span, resource or
+// instrumentation-scope attribute satisfies when it satisfies one of pool's
+// conditions, compared as the spanset filter compares an attribute of that
+// scope (lowerBooleanFieldExpr). It reads the value poolValueParam through
+// a one-entry map:
+//
+//	arrayExists(m -> <conditions over m['v']>, [map('v', v)])
+//
+// so each condition is lowered once for every field the pool loads.
+// needsPresence reports whether a span without the attribute, whose read is
+// the empty string, could satisfy pred: the pool reads with no predicate, or
+// a condition's lowering guards on the key (needsAbsenceGuard). The value
+// is then read only where the span carries it.
+func poolPredicate(pool []traceql.FetchCondition, s schema.Traces) (pred chplan.Expr, needsPresence bool, err error) {
+	if poolUnfiltered(pool) {
+		return &chplan.LitBool{V: true}, true, nil
+	}
+	lowered := s
+	lowered.AttributesColumn = poolValueMapColumn
+	lowered.MaterializedSpanAttributeColumns = nil
+	attr := traceql.Attribute{Scope: traceql.AttributeScopeSpan, Name: poolValueKey}
+	for _, c := range pool {
+		cmp, err := lowerBooleanFieldExpr(&traceql.BinaryOperation{Op: c.Op, LHS: attr, RHS: c.Operand}, lowered, notContextTop)
+		if err != nil {
+			return nil, false, err
+		}
+		pred = disjoin(pred, cmp)
+	}
+	chplan.InspectExpr(pred, func(x chplan.Expr) bool {
+		if f, ok := x.(*chplan.FuncCall); ok && f.Fn == chplan.FnMapContainsKey {
+			needsPresence = true
+		}
+		return true
+	})
+	if err := rebindPoolValueMap(pred); err != nil {
+		return nil, false, err
+	}
+	return &chplan.FuncCall{Fn: chplan.FnArrayExists, Args: []chplan.Expr{
+		&chplan.Lambda{Params: []string{poolValueMapParam}, Body: pred},
+		&chplan.FuncCall{Fn: chplan.FnArray, Args: []chplan.Expr{&chplan.FuncCall{Fn: chplan.FnMap, Args: []chplan.Expr{
+			&chplan.LitString{V: poolValueKey}, notNullValue(),
+		}}}},
+	}}, needsPresence, nil
+}
+
+// rebindPoolValueMap rewrites, in place, every read of poolValueMapColumn in
+// e to the lambda parameter poolValueMapParam: an attribute read's map and a
+// mapContains argument. It fails on any other read of the column.
+func rebindPoolValueMap(e chplan.Expr) error {
+	isValueMap := func(x chplan.Expr) bool {
+		ref, ok := x.(*chplan.ColumnRef)
+		return ok && ref.Name == poolValueMapColumn
+	}
+	param := func() chplan.Expr { return &chplan.BareIdent{Name: poolValueMapParam} }
+	chplan.InspectExpr(e, func(x chplan.Expr) bool {
+		switch v := x.(type) {
+		case *chplan.FieldAccess:
+			if isValueMap(v.Source) {
+				v.Source = param()
+			}
+		case *chplan.FuncCall:
+			for i, arg := range v.Args {
+				if isValueMap(arg) {
+					v.Args[i] = param()
+				}
+			}
+		}
+		return true
+	})
+	left := false
+	chplan.InspectExpr(e, func(x chplan.Expr) bool {
+		left = left || isValueMap(x)
+		return true
+	})
+	if left {
+		return errUnboundPoolValue
+	}
+	return nil
+}
+
+// errUnboundPoolValue reports a pool condition whose lowering reads the
+// value some other way than rebindPoolValueMap rewrites.
+var errUnboundPoolValue = errors.New("traceql: a pooled condition reads its value outside an attribute read")
+
+// scopeAttributeMapText is the map projection of the values the pooled
+// iterator and the nil iterators of scope load for fields on a span row of
+// type row: each field's value (spanAttributeValue) that the span carries,
+// when a pass reads the field with a pooled condition and the value
+// satisfies the pass's pool, and "nil" for a field an `= nil` condition
+// reads and the span lacks (nilLoaded). Each value and each pool is written
+// once:
+//
+//	mapApply(<aliases>, mapFilter((k, v) -> isNotNull(v) AND (<passes over v>), map('<name>', if(<present>, toString(<value>), NULL), …)))
+//
+// ok is false when no field has a value on rows of type row.
+func scopeAttributeMapText(scope traceql.AttributeScope, fields []pooledFieldAt, row chplan.Schema, s schema.Traces) (chplan.Expr, bool, error) {
+	carried := materializedCarriedBy(row, s)
+	var present []pooledFieldAt
+	var reads []chplan.Expr
+	for _, f := range fields {
+		value, _, err := spanAttributeValue(f.attr, row, carried)
+		if err != nil {
+			return nil, false, err
+		}
+		if value != nil {
+			present = append(present, f)
+			reads = append(reads, value)
+		}
+	}
+	if len(present) == 0 {
+		return nil, false, nil
+	}
+	var loads chplan.Expr
+	guarded := make([]bool, len(present))
+	for pass := range fetchPasses {
+		read, pool := passFields(present, pass)
+		if len(read) == 0 {
+			continue
+		}
+		pred, needsPresence, err := poolPredicate(pool, s)
+		if err != nil {
+			return nil, false, err
+		}
+		loads = disjoin(loads, poolLoadedBy(read, pred))
+		for i, f := range present {
+			guarded[i] = guarded[i] || (needsPresence && f.attr.pools[pass] != nil)
+		}
+	}
+	values := &chplan.FuncCall{Fn: chplan.FnMap}
+	for i, f := range present {
+		if !pooledInAPass(f.attr) {
+			continue
+		}
+		text := chplan.Expr(&chplan.FuncCall{Fn: chplan.FnToString, Args: []chplan.Expr{reads[i]}})
+		if carries, ok := attributeExistsPredicate(reads[i]); ok && guarded[i] {
+			text = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{carries, text, &chplan.LitNull{}}}
+		}
+		values.Args = append(values.Args, &chplan.LitString{V: f.attr.attr.Name}, text)
+	}
+	var parts []chplan.Expr
+	if loads != nil {
+		notNull := &chplan.FuncCall{Fn: chplan.FnIsNotNull, Args: []chplan.Expr{&chplan.BareIdent{Name: poolValueParam}}}
+		parts = append(parts, labelledTexts(present, &chplan.FuncCall{Fn: chplan.FnMapFilter, Args: []chplan.Expr{
+			&chplan.Lambda{Params: []string{poolKeyParam, poolValueParam}, Body: conjoin(notNull, loads)},
+			values,
+		}}))
+	}
+	nilEntries := &chplan.FuncCall{Fn: chplan.FnMap}
+	for _, f := range present {
+		if !loadsNil(f.attr) {
+			continue
+		}
+		absent := nilLoaded(f.attr.attr, scope, s)
+		if absent == nil || !carriesColumnsOf(row, absent) {
+			continue
+		}
+		nilEntries.Args = append(
+			nilEntries.Args,
+			&chplan.LitString{V: SpanAttributeAliasPrefix + AttributeLabel(f.ordinal, GroupValueString, f.attr.attr.Name)},
+			&chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
+				absent, &chplan.LitString{V: AttributeValuePresent + nilValueText}, &chplan.LitString{V: ""},
+			}},
+		)
+	}
+	if len(nilEntries.Args) > 0 {
+		parts = append(parts, nonEmptyTexts(nilEntries))
+	}
+	if len(parts) == 0 {
+		return nil, false, nil
+	}
+	return mapsConcat(parts), true, nil
+}
+
+// nonEmptyTexts keeps the entries of m whose text is not "".
+func nonEmptyTexts(m chplan.Expr) chplan.Expr {
+	return &chplan.FuncCall{Fn: chplan.FnMapFilter, Args: []chplan.Expr{
+		&chplan.Lambda{Params: []string{poolKeyParam, poolValueParam}, Body: &chplan.Binary{
+			Op: chplan.OpNe, Left: &chplan.BareIdent{Name: poolValueParam}, Right: &chplan.LitString{V: ""},
+		}},
+		m,
+	}}
+}
+
+// mapsConcat is the one map of parts, or their mapConcat.
+func mapsConcat(parts []chplan.Expr) chplan.Expr {
+	if len(parts) == 1 {
+		return parts[0]
+	}
+	return &chplan.FuncCall{Fn: chplan.FnMapMerge, Args: parts}
+}
+
+// emptyTextMap is an empty map of textMapType.
+func emptyTextMap() chplan.Expr {
+	return &chplan.FuncCall{Fn: chplan.FnCast, Args: []chplan.Expr{
+		&chplan.FuncCall{Fn: chplan.FnMap}, &chplan.LitString{V: textMapType},
 	}}
 }
