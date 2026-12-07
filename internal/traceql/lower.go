@@ -54,7 +54,7 @@ func Lower(ctx context.Context, expr *traceql.RootExpr, s schema.Traces) (chplan
 func LowerSearch(ctx context.Context, expr *traceql.RootExpr, s schema.Traces) (plan, spanSets chplan.Node, err error) {
 	_, span := tracer.Start(ctx, cerbtrace.SpanLower, trace.WithAttributes(cerbtrace.AttrQL.String("traceql")))
 	defer span.End()
-	plan, spanSets, err = lowerRoot(expr, s)
+	plan, spanSets, err = lowerRoot(expr, s, !tagValuesFilter(ctx))
 	if err != nil {
 		span.RecordError(err)
 		return nil, nil, err
@@ -124,7 +124,7 @@ func LowerSearch(ctx context.Context, expr *traceql.RootExpr, s schema.Traces) (
 
 // lowerRoot is the body of Lower minus the span bookkeeping; split so
 // the public entry point keeps tracing concerns separate.
-func lowerRoot(expr *traceql.RootExpr, s schema.Traces) (plan, spanSets chplan.Node, err error) {
+func lowerRoot(expr *traceql.RootExpr, s schema.Traces, fetched bool) (plan, spanSets chplan.Node, err error) {
 	if expr == nil {
 		return nil, nil, fmt.Errorf("traceql: nil RootExpr")
 	}
@@ -143,7 +143,11 @@ func lowerRoot(expr *traceql.RootExpr, s schema.Traces) (plan, spanSets chplan.N
 	// Each spanset filter is restricted to the spans reference Tempo's fetch
 	// layer returns before either rewrite, while the pipeline still holds
 	// every stage that hands that layer a condition (withFetchedSpans).
-	pipeline := withImplicitSpansetFilter(withFetchedSpans(expr, expr.Pipeline))
+	pipeline := expr.Pipeline
+	if fetched {
+		pipeline = withFetchedSpans(expr, pipeline)
+	}
+	pipeline = withImplicitSpansetFilter(pipeline)
 	mp := expr.MetricsPipeline
 	if mp != nil {
 		pipeline = dropGroupByBeforeMetrics(pipeline)

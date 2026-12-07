@@ -1,6 +1,9 @@
 package ast
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // This file answers one question about a parsed search query: does
 // reference Tempo leave a trace-level search-summary field unset for it?
@@ -112,17 +115,32 @@ func (r *RootExpr) FetchConditions() []FetchCondition {
 	return append(slices.Clip(c.conds), c.secondPass...)
 }
 
-// FetchRequest returns the first pass of reference Tempo's fetch request for
-// r's spanset pipeline: its conditions, in the order extractConditions
-// appends them, and its AllConditions flag. A metrics pipeline adds second-
-// pass conditions only, so it changes neither.
-func (r *RootExpr) FetchRequest() (conds []FetchCondition, all bool) {
+// FetchRequest is reference Tempo's fetch request for a whole query
+// (FetchSpansRequest, built by RootExpr.extractConditions): the first-pass
+// conditions, in the order extractConditions appends them, the
+// AllConditions flag, the second-pass conditions and SecondPassSelectAll.
+type FetchRequest struct {
+	Conditions          []FetchCondition
+	AllConditions       bool
+	SecondPass          []FetchCondition
+	SecondPassSelectAll bool
+}
+
+// FetchRequest returns reference Tempo's fetch request for r, its metrics
+// pipeline's conditions and the metrics engine's span start time included.
+func (r *RootExpr) FetchRequest() FetchRequest {
 	if r == nil {
-		return nil, true
+		return FetchRequest{AllConditions: true}
 	}
 	c := fetchConditions{all: true}
 	c.pipeline(r.Pipeline)
-	return c.conds, c.all
+	if r.MetricsPipeline != nil {
+		c.metrics(r.MetricsPipeline)
+		// The metrics engine reads every span's start time
+		// (CompileMetricsQueryRange).
+		c.readInSecondPass(NewIntrinsic(IntrinsicSpanStartTime))
+	}
+	return FetchRequest{Conditions: c.conds, AllConditions: c.all, SecondPass: c.secondPass, SecondPassSelectAll: c.selectAll}
 }
 
 // fetchConditions accumulates the first-pass conditions (conds), the
@@ -132,10 +150,50 @@ type fetchConditions struct {
 	conds      []FetchCondition
 	secondPass []FetchCondition
 	all        bool
+	selectAll  bool
 }
 
 func (c *fetchConditions) add(a Attribute, op Operator, operand Static) {
 	c.conds = append(c.conds, FetchCondition{Attribute: a, Op: op, Operand: operand})
+}
+
+// metrics mirrors the metrics functions' extractConditions: the
+// aggregated attribute and each by() attribute are read with no predicate in
+// the second pass, unless a pass already reads them; compare() reads every
+// field of the spans it is handed (SecondPassSelectAll).
+func (c *fetchConditions) metrics(fs FirstStageElement) {
+	switch m := fs.(type) {
+	case *MetricsAggregate:
+		c.readInSecondPass(m.Attribute())
+		for _, b := range m.GroupBy() {
+			if c.all {
+				c.readInSecondPass(b)
+			} else if !slices.ContainsFunc(c.secondPass, func(fc FetchCondition) bool { return fc.Attribute.SameField(b) }) {
+				c.secondPass = append(c.secondPass, FetchCondition{Attribute: b, Op: OpNone})
+			}
+		}
+	case *AverageOverTimeAggregator:
+		c.readInSecondPass(m.Attribute())
+		for _, b := range m.GroupBy() {
+			c.readInSecondPass(b)
+		}
+	case *MetricsCompare:
+		c.selectAll = true
+	}
+}
+
+// readInSecondPass appends a no-predicate second-pass read of a, unless a is
+// the zero Attribute or either pass already names it (HasAttribute).
+func (c *fetchConditions) readInSecondPass(a Attribute) {
+	if a.Name == "" && a.Intrinsic == IntrinsicNone {
+		return
+	}
+	for _, list := range [][]FetchCondition{c.conds, c.secondPass} {
+		if slices.ContainsFunc(list, func(fc FetchCondition) bool { return fc.Attribute.SameField(a) }) {
+			return
+		}
+	}
+	c.secondPass = append(c.secondPass, FetchCondition{Attribute: a, Op: OpNone})
 }
 
 // pipeline mirrors Pipeline.extractConditions: after a select() stage every
@@ -254,8 +312,8 @@ func structuralIntrinsic(op Operator) (Intrinsic, bool) {
 
 // staticBool is the boolean a span-free expression evaluates to, which the
 // reference parser folds it to: a boolean literal, a negation, a logical AND
-// or OR, or an equality between literals. known is false for any other
-// shape.
+// or OR, or an equality or ordering between literals. known is false for any
+// other shape.
 func staticBool(e FieldExpression) (v, known bool) {
 	switch x := e.(type) {
 	case Static:
@@ -288,9 +346,55 @@ func staticBool(e FieldExpression) (v, known bool) {
 				return false, false
 			}
 			return l.Equals(&r) == (x.Op == OpEqual), true
+		case OpGreater, OpGreaterEqual, OpLess, OpLessEqual:
+			l, lok := x.LHS.(Static)
+			r, rok := x.RHS.(Static)
+			if !lok || !rok {
+				return false, false
+			}
+			return staticOrder(x.Op, l, r)
 		}
 	}
 	return false, false
+}
+
+// staticOrder is the ordering comparison op between two literals: numbers
+// (integers and floats, or two durations) by value, strings lexically, as Tempo's
+// BinaryOperation.execute compares them. known is false for literals of
+// other or mismatched types, which Tempo's comparison answers false for, a
+// value this walk leaves to ClickHouse.
+func staticOrder(op Operator, l, r Static) (v, known bool) {
+	numeric := func(t StaticType) bool { return t == TypeInt || t == TypeFloat }
+	var cmp int
+	switch {
+	case numeric(l.Type) && numeric(r.Type), l.Type == TypeDuration && r.Type == TypeDuration:
+		cmp = compareFloat(l.Float(), r.Float())
+	case l.Type == TypeString && r.Type == TypeString:
+		cmp = strings.Compare(l.EncodeToString(false), r.EncodeToString(false))
+	default:
+		return false, false
+	}
+	switch op {
+	case OpGreater:
+		return cmp > 0, true
+	case OpGreaterEqual:
+		return cmp >= 0, true
+	case OpLess:
+		return cmp < 0, true
+	case OpLessEqual:
+		return cmp <= 0, true
+	}
+	return false, false
+}
+
+func compareFloat(a, b float64) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
 }
 
 func (c *fetchConditions) scalar(se ScalarExpression) {

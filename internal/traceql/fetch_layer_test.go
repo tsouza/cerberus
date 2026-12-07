@@ -1,8 +1,11 @@
 package traceql
 
 import (
+	"context"
 	"testing"
 
+	"github.com/tsouza/cerberus/internal/chplan"
+	"github.com/tsouza/cerberus/internal/schema"
 	tempo "github.com/tsouza/cerberus/internal/traceql/ast"
 )
 
@@ -46,7 +49,9 @@ func TestWithFetchedSpans(t *testing.T) {
 		// A trace-level condition beside an OR filters no span.
 		{`{ traceDuration > 1000s || !("a" = "b") }`, "{ (traceDuration > 16m40s) || !(`a` = `b`) }"},
 		// A literal on the left keeps its operator (#4406).
-		{`{ "2" < span.child.index }`, "{ (span.child.index < `2`) && (`2` < span.child.index) }"},
+		{`{ "2" < span.child.index }`, `{ false }`},
+		{`{ 0 > nestedSetParent }`, `{ false }`},
+		{`{ 1s < traceDuration }`, `{ false }`},
 		{`{ "2" < span.child.index || true }`, "{ (span.child.index < `2`) && ((`2` < span.child.index) || true) }"},
 		{`{ span.child.index > "2" }`, "{ span.child.index > `2` }"},
 		{`{ "x" = span.foo }`, "{ `x` = span.foo }"},
@@ -76,6 +81,49 @@ func TestWithFetchedSpans(t *testing.T) {
 		// reads nothing.
 		{`{ true } && { kind = server }`, `{ true } && { kind = server }`},
 		{`{ false } || { !(kind = server) }`, `{ (kind = server) && false } || { false }`},
+		// Attributes outside a dedicated column are read from their scope's
+		// shared columns, each tested against every predicate of the scope:
+		// a span carrying span.kind with a value matching `.+` is fetched.
+		{
+			`{ span.child.index =~ ".+" && !(span.kind = "SPAN_KIND_SERVER") }`,
+			"{ ((span.kind =~ `.+`) || (span.kind = `SPAN_KIND_SERVER`)) && ((span.child.index =~ `.+`) && !(span.kind = `SPAN_KIND_SERVER`)) }",
+		},
+		{`{ span.a != nil && !(span.b = "y") }`, "{ span.b != nil && (span.a != nil && !(span.b = `y`)) }"},
+		{
+			`{ span.a > 1 && span.a < 10 && !(span.b = 1) }`,
+			"{ (((span.b > 1) || (span.b < 10)) || (span.b = 1)) && (((span.a > 1) && (span.a < 10)) && !(span.b = 1)) }",
+		},
+		{
+			`{ !(span.child.index = "0" || span.kind = "1") }`,
+			"{ ((((span.child.index = `0`) || (span.child.index = `1`)) || (span.kind = `0`)) || (span.kind = `1`)) && !((span.child.index = `0`) || (span.kind = `1`)) }",
+		},
+		{`{ span.a = "x" && !(span.a = "y") }`, "{ (span.a = `x`) && !(span.a = `y`) }"},
+		{`{ resource.service.name = "a" && !(span.foo = "b") }`, `{ false }`},
+		{`{ event.foo = "x" && !(kind = server) }`, `{ false }`},
+		{`{ instrumentation.foo = "x" && !(kind = server) }`, `{ false }`},
+		// A trace id, like any trace-level intrinsic, filters no span when
+		// AllConditions is cleared.
+		{`{ trace:id = "abc" || true }`, "{ (trace:id = `abc`) || true }"},
+		// A span-free filter the parser folds to false adds no condition.
+		{`{ 2 < 1 } || { !(span.x = 1) }`, `{ (span.x = 1) && (2 < 1) } || { false }`},
+		// A dedicated column read with no predicate is satisfied by every span.
+		{`{ !(kind = server) } | by(span.server.port)`, `{ !(kind = server) } | by(span.server.port)`},
+		// Stages after the filter: an aggregate clears AllConditions.
+		{`{ !(kind = server) } | count() > 1`, `{ false } | count() > 1`},
+		{`{ !(kind = server) } | coalesce()`, `{ false } | coalesce()`},
+		{`{ !(kind = server) } | select(span.foo) | by(span.foo)`, `{ false } | select(span.foo) | by(span.foo)`},
+		{`{ kind = server } > { !(kind = client) }`, `{ kind = server } > { !(kind = client) }`},
+		{`{ kind = server || true } | rate() by (span.foo)`, `{ (kind = server) && ((kind = server) || true) }`},
+		// A metrics query whose request reads intrinsics only is answered
+		// from the fetched spans, the filter unevaluated.
+		{`{ !(status = error) } | rate()`, `{ status = error }`},
+		{`{ kind = client && !(status = error) } | rate()`, `{ (kind = client) && (status = error) }`},
+		{`{ 2ms < duration } | rate()`, `{ duration < 2ms }`},
+		{`{ rootName = name } | count_over_time()`, `{ true }`},
+		// Otherwise the filter is evaluated over the fetched spans.
+		{`{ span.foo = "x" && !(kind = server) } | rate()`, `{ false }`},
+		{`{ !(span.foo = "x") } | rate()`, `{ false }`},
+		{`{ !(status = error) } | compare({ kind = server })`, `{ false }`},
 		// A filter after select() is evaluated in the second pass.
 		{`{ kind = server } | select(span.foo) | { !(kind = client) }`, `{ kind = server } | select(span.foo) | { !(kind = client) }`},
 	} {
@@ -85,6 +133,43 @@ func TestWithFetchedSpans(t *testing.T) {
 		}
 		if got := withFetchedSpans(expr, expr.Pipeline).String(); got != tc.want {
 			t.Errorf("withFetchedSpans(%s)\n got: %s\nwant: %s", tc.query, got, tc.want)
+		}
+	}
+}
+
+// TestTagValuesFilterLowersUnfetched pins that the `q` filter of a
+// tag-values request lowers without the fetch layer's restriction: Tempo
+// narrows tag values by the query's condition groups, not by fetching spans.
+func TestTagValuesFilterLowersUnfetched(t *testing.T) {
+	t.Parallel()
+	expr, err := tempo.Parse(`{ kind = client && !(status = error) }`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := schema.DefaultOTelTraces()
+	for _, tc := range []struct {
+		ctx          context.Context
+		wantConstant bool
+	}{
+		{context.Background(), true},
+		{WithTagValuesFilter(context.Background()), false},
+	} {
+		plan, err := Lower(tc.ctx, expr, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var f *chplan.Filter
+		chplan.Walk(plan, func(n chplan.Node) bool {
+			if filter, ok := n.(*chplan.Filter); ok && f == nil {
+				f = filter
+			}
+			return f == nil
+		})
+		if f == nil {
+			t.Fatalf("Lower: no Filter in %T", plan)
+		}
+		if _, constant := f.Predicate.(*chplan.LitBool); constant != tc.wantConstant {
+			t.Errorf("tag-values filter %v: predicate %#v, want a constant %v", tc.ctx != context.Background(), f.Predicate, tc.wantConstant)
 		}
 	}
 }

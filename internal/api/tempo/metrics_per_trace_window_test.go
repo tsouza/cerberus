@@ -184,17 +184,20 @@ func TestMetricsPerTraceSubqueriesWindowed(t *testing.T) {
 		// sources they filter, times the renders of the metrics input.
 		sites boundSites
 	}{
-		// The lookup and the span rows it is joined onto.
-		{"root_name_span_operand", `{ rootName = name } | rate()`, lookupSites},
+		// The lookup and the span rows it is joined onto. A filter that
+		// reads intrinsics only is not evaluated by Tempo's metrics engine
+		// (engine_metrics.go optimize), so the shapes whose lookups this
+		// pins also read resource.service.name.
+		{"root_name_span_operand", `{ rootName = name && resource.service.name != nil } | rate()`, lookupSites},
 		{"root_service_span_operand", `{ rootServiceName = resource.service.name } | count_over_time()`, lookupSites},
-		{"trace_duration_span_operand", `{ traceDuration > duration } | rate()`, lookupSites},
+		{"trace_duration_span_operand", `{ traceDuration > duration && resource.service.name != nil } | rate()`, lookupSites},
 		// The membership subquery and the span rows it filters.
 		{"trace_duration_literal", `{ traceDuration > 1s } | rate()`, membershipSites},
 		{"root_name_literal_negated", `{ rootName != "x" } | count_over_time()`, membershipSites},
 		// The lookup, the membership subquery in the conjunct below the join,
 		// and the span rows both of them filter.
-		{"lookup_and_membership", `{ rootName = name && traceDuration > 1s } | rate()`, boundSites{perTrace: 2, rows: 1}},
-		{"quantile", `{ rootName = name } | quantile_over_time(duration, .9)`, lookupSites},
+		{"lookup_and_membership", `{ rootName = name && traceDuration > 1s && resource.service.name != nil } | rate()`, boundSites{perTrace: 2, rows: 1}},
+		{"quantile", `{ rootName = name && resource.service.name != nil } | quantile_over_time(duration, .9)`, lookupSites},
 		{"grouped", `{ rootName = name } | rate() by (resource.service.name)`, lookupSites.times(inputRendersGrouped)},
 		// A per-trace shape on one operand of a structural join, beside an
 		// operand that carries none.
@@ -216,7 +219,7 @@ func TestMetricsPerTraceSubqueriesWindowed(t *testing.T) {
 // histogram_over_time matrix statement.
 func TestMetricsPerTraceSubqueriesWindowedHistogram(t *testing.T) {
 	t.Parallel()
-	plan := lowerMetricsWithWindow(t, `{ rootName = name } | histogram_over_time(duration)`, perTraceWindowStart, perTraceWindowEnd)
+	plan := lowerMetricsWithWindow(t, `{ rootName = name && resource.service.name != nil } | histogram_over_time(duration)`, perTraceWindowStart, perTraceWindowEnd)
 	hist, ok := unwrapMetricsRoot[*chplan.MetricsHistogramOverTime](plan)
 	if !ok {
 		t.Fatalf("plan is not a histogram: %T", plan)
@@ -252,7 +255,7 @@ func TestMetricsPerTraceSubqueriesWindowedCompare(t *testing.T) {
 // exemplar statement, which renders the metrics input outside chsql.Emit.
 func TestMetricsPerTraceSubqueriesWindowedExemplars(t *testing.T) {
 	t.Parallel()
-	plan := lowerMetricsWithWindow(t, `{ rootName = name } | rate()`, perTraceWindowStart, perTraceWindowEnd)
+	plan := lowerMetricsWithWindow(t, `{ rootName = name && resource.service.name != nil } | rate()`, perTraceWindowStart, perTraceWindowEnd)
 	m, ok := unwrapMetricsRoot[*chplan.MetricsAggregate](plan)
 	if !ok {
 		t.Fatalf("plan is not a metrics aggregate: %T", plan)

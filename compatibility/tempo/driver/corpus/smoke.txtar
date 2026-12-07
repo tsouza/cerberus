@@ -1895,9 +1895,11 @@ search
 # Reference Tempo evaluates a spanset filter only over the spans its fetch
 # layer returns for the query's conditions (pkg/traceql ast_conditions.go;
 # vparquet createAllIterator). Without an OR every condition must hold, with
-# one any must; a negation hands the layer its operand's conditions
-# un-negated, a span-free operand none, and a literal on the left of a
-# comparison keeps the operator as written. Each case's trace-count bounds,
+# one any must; an attribute outside a dedicated column is tested against
+# every predicate of its scope; a negation hands the layer its operand's
+# conditions un-negated, a span-free operand none, and a literal on the left
+# of a comparison keeps the operator as written. A metrics query whose
+# request reads intrinsics only counts the fetched spans unfiltered. Each case's trace-count bounds,
 # and the per-span comparison spss turns on for a case that returns spans,
 # tell reference's answer from the one a backend that evaluates the filter
 # over every span gives.
@@ -1915,15 +1917,15 @@ search
 -- spss --
 20
 -- expected_min_traces --
-100
+101
 -- expected_max_traces --
 101
 
 -- name --
 fetch_not_root_name_vs_name
 # Every span is fetched; each rooted trace has a child not named after its
-# root, so every rooted trace matches. A backend that empties every
-# top-level NOT matches none.
+# root, and the orphan trace has no root, so every trace matches. A backend
+# that empties every top-level NOT matches none.
 -- query --
 { !(rootName = name) }
 -- endpoint --
@@ -1931,7 +1933,7 @@ search
 -- spss --
 20
 -- expected_min_traces --
-100
+101
 -- expected_max_traces --
 101
 
@@ -2091,6 +2093,44 @@ search
 0
 -- expected_max_traces --
 0
+
+-- name --
+fetch_shared_attribute_columns
+# span.child.index and span.kind are read from the span's shared attribute
+# columns, each tested against both predicates: every child carries a kind
+# matching `.+`, so every child is fetched and the negation keeps the
+# children whose kind is not a server's. A backend that drops the NOT keeps
+# the server children too; one that reads each attribute against its own
+# predicate alone fetches only server children and matches none.
+-- query --
+{ span.child.index =~ ".+" && !(span.kind = "SPAN_KIND_SERVER") }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+100
+
+-- name --
+fetch_metrics_skips_filter
+# The request reads one intrinsic, status, so reference Tempo's metrics
+# engine counts the spans its fetch layer returns for `status = error` and
+# never evaluates the negation (engine_metrics.go optimize): the error spans
+# are counted. A backend that evaluates the filter counts nothing.
+-- query --
+{ !(status = error) } | count_over_time()
+-- endpoint --
+metrics_range
+-- step --
+60s
+-- expected_min_series --
+1
+-- expected_max_series --
+1
+-- semantic_checks --
+samples_non_negative
 
 -- name --
 scoped_span_kind_consumer
