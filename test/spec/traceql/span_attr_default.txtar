@@ -1,7 +1,7 @@
 -- query.traceql --
 { .http.method = "GET" }
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:http.method`, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:1:s:http.method` FROM (SELECT * FROM `otel_traces` WHERE (if(mapContains(`SpanAttributes`, ?), `SpanAttributes`[?], `ResourceAttributes`[?]) = ?))
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:http.method`, mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), mapFilter((k, v) -> (isNotNull(v) AND (has(array(?), k) AND arrayExists(m -> (m[?] = ?), array(map(?, assumeNotNull(v)))))), map(?, toString(`ResourceAttributes`[?])))) AS `__cerberus_attrs:resource` FROM (SELECT * FROM `otel_traces` WHERE (if(mapContains(`SpanAttributes`, ?), `SpanAttributes`[?], `ResourceAttributes`[?]) = ?))
 -- args --
 [0] string = "http.method"
 [1] string = "GET"
@@ -10,15 +10,19 @@ SELECT `TraceId`, `SpanId`, `Timestamp`, if((`SpanAttributes`[?] = ?), ifNull(co
 [4] string = ""
 [5] string = ""
 [6] string = "http.method"
-[7] string = "GET"
-[8] string = "="
-[9] string = "http.method"
-[10] string = ""
-[11] string = ""
-[12] string = "http.method"
-[13] string = "http.method"
+[7] string = "__cerberus_attr:1:s:http.method"
+[8] string = ""
+[9] string = "="
+[10] string = "http.method"
+[11] string = "value"
+[12] string = "GET"
+[13] string = "value"
 [14] string = "http.method"
-[15] string = "GET"
+[15] string = "http.method"
+[16] string = "http.method"
+[17] string = "http.method"
+[18] string = "http.method"
+[19] string = "GET"
 -- seed --
 CREATE TABLE otel_traces (
     _idx UInt64,
@@ -31,10 +35,10 @@ INSERT INTO otel_traces (_idx, TraceId, SpanId) VALUES
     (1, 'a0000000000000000000000000000001', '0000000000000002');
 -- expected_rows --
 [
-  ["", {"__cerberus_attr:0:s:http.method": "=GET", "__cerberus_attr:1:s:http.method": "", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
+  ["", {"__cerberus_attr:0:s:http.method": "=GET", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
 ]
 -- chplan --
-Project [TraceId, SpanId, Timestamp, FnIf((SpanAttributes["http.method"] = "GET"), FnIfNull(FnConcat("=", FnToString(SpanAttributes["http.method"])), ""), "") AS __cerberus_attr:0:s:http.method, FnIf((ResourceAttributes["http.method"] = "GET"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["http.method"])), ""), "") AS __cerberus_attr:1:s:http.method]
+Project [TraceId, SpanId, Timestamp, FnIf((SpanAttributes["http.method"] = "GET"), FnIfNull(FnConcat("=", FnToString(SpanAttributes["http.method"])), ""), "") AS __cerberus_attr:0:s:http.method, FnMapApply((k, v) -> FnTuple(FnTransform(k, FnArray("http.method"), FnArray("__cerberus_attr:1:s:http.method"), ""), FnConcat("=", FnAssumeNotNull(v))), FnMapFilter((k, v) -> (FnIsNotNull(v) AND (FnArrayHas(FnArray("http.method"), k) AND FnArrayExists(m -> (m["value"] = "GET"), FnArray(FnMap("value", FnAssumeNotNull(v)))))), FnMap("http.method", FnToString(ResourceAttributes["http.method"])))) AS __cerberus_attrs:resource]
   Filter predicate=(FnIf(FnMapContainsKey(SpanAttributes, "http.method"), SpanAttributes["http.method"], ResourceAttributes["http.method"]) = "GET")
     Scan(otel_traces)
 -- parity --
@@ -52,17 +56,20 @@ scope: full
 [7] string = "http.method"
 [8] string = ""
 [9] string = ""
-[10] string = "__cerberus_attr:1:s:http.method"
-[11] string = "http.method"
-[12] string = "GET"
+[10] string = "http.method"
+[11] string = "__cerberus_attr:1:s:http.method"
+[12] string = ""
 [13] string = "="
 [14] string = "http.method"
-[15] string = ""
-[16] string = ""
-[17] string = "http.method"
+[15] string = "value"
+[16] string = "GET"
+[17] string = "value"
 [18] string = "http.method"
 [19] string = "http.method"
-[20] string = "GET"
+[20] string = "http.method"
+[21] string = "http.method"
+[22] string = "http.method"
+[23] string = "GET"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -71,4 +78,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?), ?, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (if(mapContains(`SpanAttributes`, ?), `SpanAttributes`[?], `ResourceAttributes`[?]) = ?))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?)), mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), mapFilter((k, v) -> (isNotNull(v) AND (has(array(?), k) AND arrayExists(m -> (m[?] = ?), array(map(?, assumeNotNull(v)))))), map(?, toString(`ResourceAttributes`[?]))))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (if(mapContains(`SpanAttributes`, ?), `SpanAttributes`[?], `ResourceAttributes`[?]) = ?))

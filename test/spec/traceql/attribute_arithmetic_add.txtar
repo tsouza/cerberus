@@ -1,35 +1,45 @@
 -- query.traceql --
 { .a + .b > 10 }
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, if(mapContains(`SpanAttributes`, ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:a`, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:1:s:a`, if(mapContains(`SpanAttributes`, ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:2:s:b`, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:3:s:b` FROM (SELECT * FROM `otel_traces` WHERE ((if(mapContains(`SpanAttributes`, ?), toFloat64OrNull(`SpanAttributes`[?]), toFloat64OrNull(`ResourceAttributes`[?])) + if(mapContains(`SpanAttributes`, ?), toFloat64OrNull(`SpanAttributes`[?]), toFloat64OrNull(`ResourceAttributes`[?]))) > ?))
+SELECT `TraceId`, `SpanId`, `Timestamp`, mapApply((k, v) -> tuple(transform(k, array(?, ?), array(?, ?), ?), concat(?, assumeNotNull(v))), mapFilter((k, v) -> (isNotNull(v) AND (has(array(?, ?), k) AND ?)), map(?, if(mapContains(`SpanAttributes`, ?), toString(`SpanAttributes`[?]), NULL), ?, if(mapContains(`SpanAttributes`, ?), toString(`SpanAttributes`[?]), NULL)))) AS `__cerberus_attrs:span`, mapApply((k, v) -> tuple(transform(k, array(?, ?), array(?, ?), ?), concat(?, assumeNotNull(v))), mapFilter((k, v) -> (isNotNull(v) AND (has(array(?, ?), k) AND ?)), map(?, if(mapContains(`ResourceAttributes`, ?), toString(`ResourceAttributes`[?]), NULL), ?, if(mapContains(`ResourceAttributes`, ?), toString(`ResourceAttributes`[?]), NULL)))) AS `__cerberus_attrs:resource` FROM (SELECT * FROM `otel_traces` WHERE ((if(mapContains(`SpanAttributes`, ?), toFloat64OrNull(`SpanAttributes`[?]), toFloat64OrNull(`ResourceAttributes`[?])) + if(mapContains(`SpanAttributes`, ?), toFloat64OrNull(`SpanAttributes`[?]), toFloat64OrNull(`ResourceAttributes`[?]))) > ?))
 -- args --
 [0] string = "a"
-[1] string = "="
-[2] string = "a"
-[3] string = ""
+[1] string = "b"
+[2] string = "__cerberus_attr:0:s:a"
+[3] string = "__cerberus_attr:2:s:b"
 [4] string = ""
-[5] string = "a"
-[6] string = "="
-[7] string = "a"
-[8] string = ""
-[9] string = ""
-[10] string = "b"
-[11] string = "="
+[5] string = "="
+[6] string = "a"
+[7] string = "b"
+[8] bool = true
+[9] string = "a"
+[10] string = "a"
+[11] string = "a"
 [12] string = "b"
-[13] string = ""
-[14] string = ""
-[15] string = "b"
-[16] string = "="
-[17] string = "b"
-[18] string = ""
+[13] string = "b"
+[14] string = "b"
+[15] string = "a"
+[16] string = "b"
+[17] string = "__cerberus_attr:1:s:a"
+[18] string = "__cerberus_attr:3:s:b"
 [19] string = ""
-[20] string = "a"
+[20] string = "="
 [21] string = "a"
-[22] string = "a"
-[23] string = "b"
-[24] string = "b"
-[25] string = "b"
-[26] int64 = 10
+[22] string = "b"
+[23] bool = true
+[24] string = "a"
+[25] string = "a"
+[26] string = "a"
+[27] string = "b"
+[28] string = "b"
+[29] string = "b"
+[30] string = "a"
+[31] string = "a"
+[32] string = "a"
+[33] string = "b"
+[34] string = "b"
+[35] string = "b"
+[36] int64 = 10
 -- seed --
 CREATE TABLE otel_traces (
     _idx UInt64,
@@ -42,10 +52,10 @@ INSERT INTO otel_traces (_idx, TraceId, SpanId) VALUES
     (1, 'a0000000000000000000000000000001', '0000000000000002');
 -- expected_rows --
 [
-  ["", {"__cerberus_attr:0:s:a": "=7", "__cerberus_attr:1:s:a": "", "__cerberus_attr:2:s:b": "=8", "__cerberus_attr:3:s:b": "", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
+  ["", {"__cerberus_attr:0:s:a": "=7", "__cerberus_attr:2:s:b": "=8", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
 ]
 -- chplan --
-Project [TraceId, SpanId, Timestamp, FnIf(FnMapContainsKey(SpanAttributes, "a"), FnIfNull(FnConcat("=", FnToString(SpanAttributes["a"])), ""), "") AS __cerberus_attr:0:s:a, FnIf(FnMapContainsKey(ResourceAttributes, "a"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["a"])), ""), "") AS __cerberus_attr:1:s:a, FnIf(FnMapContainsKey(SpanAttributes, "b"), FnIfNull(FnConcat("=", FnToString(SpanAttributes["b"])), ""), "") AS __cerberus_attr:2:s:b, FnIf(FnMapContainsKey(ResourceAttributes, "b"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["b"])), ""), "") AS __cerberus_attr:3:s:b]
+Project [TraceId, SpanId, Timestamp, FnMapApply((k, v) -> FnTuple(FnTransform(k, FnArray("a", "b"), FnArray("__cerberus_attr:0:s:a", "__cerberus_attr:2:s:b"), ""), FnConcat("=", FnAssumeNotNull(v))), FnMapFilter((k, v) -> (FnIsNotNull(v) AND (FnArrayHas(FnArray("a", "b"), k) AND true)), FnMap("a", FnIf(FnMapContainsKey(SpanAttributes, "a"), FnToString(SpanAttributes["a"]), NULL), "b", FnIf(FnMapContainsKey(SpanAttributes, "b"), FnToString(SpanAttributes["b"]), NULL)))) AS __cerberus_attrs:span, FnMapApply((k, v) -> FnTuple(FnTransform(k, FnArray("a", "b"), FnArray("__cerberus_attr:1:s:a", "__cerberus_attr:3:s:b"), ""), FnConcat("=", FnAssumeNotNull(v))), FnMapFilter((k, v) -> (FnIsNotNull(v) AND (FnArrayHas(FnArray("a", "b"), k) AND true)), FnMap("a", FnIf(FnMapContainsKey(ResourceAttributes, "a"), FnToString(ResourceAttributes["a"]), NULL), "b", FnIf(FnMapContainsKey(ResourceAttributes, "b"), FnToString(ResourceAttributes["b"]), NULL)))) AS __cerberus_attrs:resource]
   Filter predicate=((FnIf(FnMapContainsKey(SpanAttributes, "a"), FnToFloat64OrNull(SpanAttributes["a"]), FnToFloat64OrNull(ResourceAttributes["a"])) + FnIf(FnMapContainsKey(SpanAttributes, "b"), FnToFloat64OrNull(SpanAttributes["b"]), FnToFloat64OrNull(ResourceAttributes["b"]))) > 10)
     Scan(otel_traces)
 -- parity_exempt --
@@ -55,37 +65,41 @@ detail: `{ span.a + span.b > 10 }` compares the SUM of two attributes against th
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "__cerberus_attr:0:s:a"
-[4] string = "a"
-[5] string = "="
-[6] string = "a"
+[3] string = "a"
+[4] string = "b"
+[5] string = "__cerberus_attr:0:s:a"
+[6] string = "__cerberus_attr:2:s:b"
 [7] string = ""
-[8] string = ""
-[9] string = "__cerberus_attr:1:s:a"
-[10] string = "a"
-[11] string = "="
+[8] string = "="
+[9] string = "a"
+[10] string = "b"
+[11] string = "a"
 [12] string = "a"
-[13] string = ""
-[14] string = ""
-[15] string = "__cerberus_attr:2:s:b"
+[13] string = "a"
+[14] string = "b"
+[15] string = "b"
 [16] string = "b"
-[17] string = "="
+[17] string = "a"
 [18] string = "b"
-[19] string = ""
-[20] string = ""
-[21] string = "__cerberus_attr:3:s:b"
-[22] string = "b"
-[23] string = "="
+[19] string = "__cerberus_attr:1:s:a"
+[20] string = "__cerberus_attr:3:s:b"
+[21] string = ""
+[22] string = "="
+[23] string = "a"
 [24] string = "b"
-[25] string = ""
-[26] string = ""
+[25] string = "a"
+[26] string = "a"
 [27] string = "a"
-[28] string = "a"
-[29] string = "a"
+[28] string = "b"
+[29] string = "b"
 [30] string = "b"
-[31] string = "b"
-[32] string = "b"
-[33] int64 = 10
+[31] string = "a"
+[32] string = "a"
+[33] string = "a"
+[34] string = "b"
+[35] string = "b"
+[36] string = "b"
+[37] int64 = 10
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -94,4 +108,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if(mapContains(`SpanAttributes`, ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?), ?, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?), ?, if(mapContains(`SpanAttributes`, ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?), ?, if(mapContains(`ResourceAttributes`, ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE ((if(mapContains(`SpanAttributes`, ?), toFloat64OrNull(`SpanAttributes`[?]), toFloat64OrNull(`ResourceAttributes`[?])) + if(mapContains(`SpanAttributes`, ?), toFloat64OrNull(`SpanAttributes`[?]), toFloat64OrNull(`ResourceAttributes`[?]))) > ?))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`), mapApply((k, v) -> tuple(transform(k, array(?, ?), array(?, ?), ?), concat(?, assumeNotNull(v))), mapFilter((k, v) -> (isNotNull(v) AND has(array(?, ?), k)), map(?, if(mapContains(`SpanAttributes`, ?), toString(`SpanAttributes`[?]), NULL), ?, if(mapContains(`SpanAttributes`, ?), toString(`SpanAttributes`[?]), NULL)))), mapApply((k, v) -> tuple(transform(k, array(?, ?), array(?, ?), ?), concat(?, assumeNotNull(v))), mapFilter((k, v) -> (isNotNull(v) AND has(array(?, ?), k)), map(?, if(mapContains(`ResourceAttributes`, ?), toString(`ResourceAttributes`[?]), NULL), ?, if(mapContains(`ResourceAttributes`, ?), toString(`ResourceAttributes`[?]), NULL))))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE ((if(mapContains(`SpanAttributes`, ?), toFloat64OrNull(`SpanAttributes`[?]), toFloat64OrNull(`ResourceAttributes`[?])) + if(mapContains(`SpanAttributes`, ?), toFloat64OrNull(`SpanAttributes`[?]), toFloat64OrNull(`ResourceAttributes`[?]))) > ?))

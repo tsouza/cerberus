@@ -1,22 +1,21 @@
 -- query.traceql --
 { link.environment = "prod" }
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, arrayElement(arrayFilter(t -> (t != ?), arrayConcat(arrayMap(x_Attributes -> if(((mapContains(x_Attributes, ?) AND (x_Attributes[?] = ?)) AND (mapContains(x_Attributes, ?) AND (x_Attributes[?] = ?))), ifNull(concat(?, toString(x_Attributes[?])), ?), ?), `Links.Attributes`))), ?) AS `__cerberus_attr:0:s:environment` FROM (SELECT * FROM `otel_traces` WHERE arrayExists(x -> x[?] = ?, `Links`.`Attributes`))
+SELECT `TraceId`, `SpanId`, `Timestamp`, mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), arrayFold((acc, e) -> mapUpdate(acc, e), arrayMap(x_Attributes -> if((length(mapKeys(mapFilter((k, v) -> (has(array(?), k) AND (v = ?)), x_Attributes))) = ?), mapFilter((k, v) -> (has(array(?), k) AND (v = ?)), x_Attributes), CAST(map(), ?)), `Links.Attributes`), CAST(map(), ?))) AS `__cerberus_attrs:link` FROM (SELECT * FROM `otel_traces` WHERE arrayExists(x -> x[?] = ?, `Links`.`Attributes`))
 -- args --
-[0] string = ""
-[1] string = "environment"
-[2] string = "environment"
-[3] string = "prod"
+[0] string = "environment"
+[1] string = "__cerberus_attr:0:s:environment"
+[2] string = ""
+[3] string = "="
 [4] string = "environment"
-[5] string = "environment"
-[6] string = "prod"
-[7] string = "="
-[8] string = "environment"
-[9] string = ""
-[10] string = ""
-[11] int64 = -1
-[12] string = "environment"
-[13] string = "prod"
+[5] string = "prod"
+[6] int64 = 1
+[7] string = "environment"
+[8] string = "prod"
+[9] string = "Map(String,String)"
+[10] string = "Map(String,String)"
+[11] string = "environment"
+[12] string = "prod"
 -- seed --
 CREATE TABLE otel_traces (
     _idx UInt64,
@@ -32,7 +31,7 @@ INSERT INTO otel_traces (_idx, TraceId, SpanId) VALUES
   ["", {"__cerberus_attr:0:s:environment": "=prod", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
 ]
 -- chplan --
-Project [TraceId, SpanId, Timestamp, FnArrayElement(FnArrayFilter(t -> (t != ""), FnArrayConcat(FnArrayMap(x_Attributes -> FnIf(((FnMapContainsKey(x_Attributes, "environment") AND (x_Attributes["environment"] = "prod")) AND (FnMapContainsKey(x_Attributes, "environment") AND (x_Attributes["environment"] = "prod"))), FnIfNull(FnConcat("=", FnToString(x_Attributes["environment"])), ""), ""), Links.Attributes))), -1) AS __cerberus_attr:0:s:environment]
+Project [TraceId, SpanId, Timestamp, FnMapApply((k, v) -> FnTuple(FnTransform(k, FnArray("environment"), FnArray("__cerberus_attr:0:s:environment"), ""), FnConcat("=", FnAssumeNotNull(v))), FnArrayFold((acc, e) -> FnMapUpdate(acc, e), FnArrayMap(x_Attributes -> FnIf((FnLength(FnMapKeys(FnMapFilter((k, v) -> (FnArrayHas(FnArray("environment"), k) AND (v = "prod")), x_Attributes))) = 1), FnMapFilter((k, v) -> (FnArrayHas(FnArray("environment"), k) AND (v = "prod")), x_Attributes), FnCast(FnMap(), "Map(String,String)")), Links.Attributes), FnCast(FnMap(), "Map(String,String)"))) AS __cerberus_attrs:link]
   Filter predicate=nestedArrayExists(Links.Attributes["environment"] = "prod")
     Scan(otel_traces)
 -- parity --
@@ -43,21 +42,19 @@ scope: full
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "__cerberus_attr:0:s:environment"
-[4] string = ""
-[5] string = "environment"
-[6] string = "environment"
-[7] string = "prod"
-[8] string = "environment"
-[9] string = "environment"
-[10] string = "prod"
-[11] string = "="
-[12] string = "environment"
-[13] string = ""
-[14] string = ""
-[15] int64 = -1
-[16] string = "environment"
-[17] string = "prod"
+[3] string = "environment"
+[4] string = "__cerberus_attr:0:s:environment"
+[5] string = ""
+[6] string = "="
+[7] string = "environment"
+[8] string = "prod"
+[9] int64 = 1
+[10] string = "environment"
+[11] string = "prod"
+[12] string = "Map(String,String)"
+[13] string = "Map(String,String)"
+[14] string = "environment"
+[15] string = "prod"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -66,4 +63,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, arrayElement(arrayFilter(t -> (t != ?), arrayConcat(arrayMap(x_Attributes -> if(((mapContains(x_Attributes, ?) AND (x_Attributes[?] = ?)) AND (mapContains(x_Attributes, ?) AND (x_Attributes[?] = ?))), ifNull(concat(?, toString(x_Attributes[?])), ?), ?), `Links.Attributes`))), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `Links`, `Links.Attributes`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE arrayExists(x -> x[?] = ?, `Links`.`Attributes`))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`), mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), arrayFold((acc, e) -> mapUpdate(acc, e), arrayMap(x_Attributes -> if((length(mapKeys(mapFilter((k, v) -> (has(array(?), k) AND (v = ?)), x_Attributes))) = ?), mapFilter((k, v) -> (has(array(?), k) AND (v = ?)), x_Attributes), CAST(map(), ?)), `Links.Attributes`), CAST(map(), ?)))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `Links`, `Links.Attributes`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE arrayExists(x -> x[?] = ?, `Links`.`Attributes`))
