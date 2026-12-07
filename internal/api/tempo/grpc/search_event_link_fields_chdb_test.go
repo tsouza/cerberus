@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tsouza/cerberus/internal/chclienttest"
+	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // eventLinkSeed is the tempo package's eventLinkSeed (#4612): one trace whose
@@ -67,7 +68,7 @@ INSERT INTO otel_traces (Timestamp, TraceId, SpanId, ParentSpanId, SpanName, Spa
 func TestSearchEventLinkFields_GRPC(t *testing.T) {
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, eventLinkSeed)
-	client, cleanup := dialChDBSearchServer(t, c)
+	client, cleanup := dialChDBSearchServerSchema(t, c, schema.DefaultOTelTraces())
 	t.Cleanup(cleanup)
 
 	for _, tc := range []struct{ query, want string }{
