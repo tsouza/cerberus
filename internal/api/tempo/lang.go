@@ -11,6 +11,7 @@ import (
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/telemetry"
 	traceql_lower "github.com/tsouza/cerberus/internal/traceql"
+	traceql "github.com/tsouza/cerberus/internal/traceql/ast"
 )
 
 // errParseStage / errLowerStage are sentinel markers the Lang adapter
@@ -81,6 +82,14 @@ func (l *traceqlLang) EmitSchemaStrategies(ctx context.Context) chsql.SchemaStra
 	return l.strategies(ctx)
 }
 
+// spansetPipeline is expr without its metrics stages. A search answers the
+// spansets of a query's spanset pipeline: reference Tempo's
+// Engine.ExecuteSearch evaluates rootExpr.Pipeline alone, so a metrics query
+// on search answers the spansets of its first stage.
+func spansetPipeline(expr *traceql.RootExpr) *traceql.RootExpr {
+	return &traceql.RootExpr{Pipeline: expr.Pipeline, Hints: expr.Hints}
+}
+
 func (l *traceqlLang) Parse(ctx context.Context, query string) (chplan.Node, engine.Meta, error) {
 	// Parse pipeline-stage stopwatch — mirrors the inlined handler so
 	// cerberus.queries.parse_duration_ms keeps its per-head label.
@@ -94,7 +103,7 @@ func (l *traceqlLang) Parse(ctx context.Context, query string) (chplan.Node, eng
 	// Lower pipeline-stage stopwatch. traceql.LowerSearch opens its own
 	// cerbtrace.SpanLower span internally.
 	lowerT := telemetry.ObserveStage(telemetry.StageLower, l.Name())
-	plan, spanSets, err := traceql_lower.LowerSearch(ctx, expr, l.schema)
+	plan, spanSets, err := traceql_lower.LowerSearch(ctx, spansetPipeline(expr), l.schema)
 	lowerT.Done(ctx)
 	if err != nil {
 		return nil, engine.Meta{}, fmt.Errorf("%w: %w", errLowerStage, err)

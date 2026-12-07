@@ -5,7 +5,10 @@ import (
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
-func spanScan(s schema.Traces) *chplan.Scan {
+// SpanScan is a Scan of s's spans table declaring the roles of its id and
+// timestamp columns, which the plan's consumers — the trace-lookup joins, the
+// emit-time spans-scan bound guard — read the columns off.
+func SpanScan(s schema.Traces) *chplan.Scan {
 	return &chplan.Scan{Table: s.SpansTable, Roles: []chplan.Column{
 		{Name: s.TraceIDColumn, Role: chplan.RoleTraceID},
 		{Name: s.SpanIDColumn, Role: chplan.RoleSpanID},
