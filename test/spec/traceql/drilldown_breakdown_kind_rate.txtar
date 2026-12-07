@@ -1,10 +1,11 @@
 -- query.traceql --
 {nestedSetParent<0 && true && kind != nil} | rate() by(kind)
 -- sql --
-SELECT lower(`SpanKind`) AS `kind`, toFloat64(count(?)) AS `Value` FROM (SELECT * FROM `otel_traces` WHERE (`ParentSpanId` = ?)) GROUP BY `kind`
+SELECT lower(`SpanKind`) AS `kind`, toFloat64(count(?)) AS `Value` FROM (SELECT * FROM `otel_traces` WHERE (`ParentSpanId` IN (?, ?))) GROUP BY `kind`
 -- args --
 [0] int64 = 1
 [1] string = ""
+[2] string = "0000000000000000"
 -- seed --
 CREATE TABLE otel_traces (
     TraceId String DEFAULT 't1',
@@ -24,7 +25,7 @@ INSERT INTO otel_traces (SpanId, ParentSpanId, SpanKind) VALUES
 ]
 -- chplan --
 MetricsAggregate op=rate groupBy=[FnLower(SpanKind) AS kind] valueAlias=Value perTraceLookback=1h0m0s
-  Filter predicate=(ParentSpanId = "")
+  Filter predicate=(ParentSpanId IN ("", "0000000000000000"))
     Scan(otel_traces)
 -- parity_exempt --
 reason: no-comparable-oracle
@@ -32,6 +33,7 @@ detail: `{nestedSetParent<0 && true && kind != nil} | rate() by(kind)` projects 
 -- args_optimized --
 [0] int64 = 1
 [1] string = ""
+[2] string = "0000000000000000"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -40,4 +42,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT lower(`SpanKind`) AS `kind`, toFloat64(count(?)) AS `Value` FROM (SELECT `ParentSpanId`, `SpanKind` FROM `otel_traces` WHERE (`ParentSpanId` = ?)) GROUP BY `kind`
+SELECT lower(`SpanKind`) AS `kind`, toFloat64(count(?)) AS `Value` FROM (SELECT `ParentSpanId`, `SpanKind` FROM `otel_traces` WHERE (`ParentSpanId` IN (?, ?))) GROUP BY `kind`

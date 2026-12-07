@@ -79,13 +79,11 @@ scope: full
 [12] string = "Client"
 [13] string = ""
 [14] string = "0000000000000000"
-[15] string = "TraceId"
-[16] string = "Attributes"
-[17] string = "opentracing.ref_type"
-[18] string = "child_of"
-[19] string = ""
-[20] string = "peer"
-[21] string = "x"
+[15] string = "opentracing.ref_type"
+[16] string = "child_of"
+[17] string = ""
+[18] string = "peer"
+[19] string = "x"
 -- args_optimized --
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
@@ -108,20 +106,18 @@ scope: full
 [18] string = "Client"
 [19] string = ""
 [20] string = "0000000000000000"
-[21] string = "TraceId"
-[22] string = "Attributes"
-[23] string = "opentracing.ref_type"
-[24] string = "child_of"
-[25] string = ""
-[26] string = "peer"
-[27] string = "x"
+[21] string = "opentracing.ref_type"
+[22] string = "child_of"
+[23] string = ""
+[24] string = "peer"
+[25] string = "x"
 -- chplan --
 Project [TraceId, SpanId, Timestamp, FnIf((SpanKind = "Client"), FnIfNull(FnConcat("=", FnToString(FnLower(SpanKind))), ""), "") AS __cerberus_attr:0:e:kind, FnIfNull(FnConcat("=", FnToString(SpanName)), "") AS __cerberus_name, FnIf((SpanAttributes["peer"] = "x"), FnIfNull(FnConcat("=", FnToString(SpanAttributes["peer"])), ""), "") AS __cerberus_attr:2:s:peer]
   TraceLookupFilter lookups=1 predicate=FnNot(((FnIfNull(_cerb_root_name, "") = SpanName) OR (SpanAttributes["peer"] = "x")))
     Filter predicate=(SpanKind = "Client")
       Scan(otel_traces)
     Aggregate groupBy=[TraceId AS _cerb_lookup_trace_id] funcs=[FnArgMax(SpanName, FnTuple(Timestamp, SpanId)) AS _cerb_root_name]
-      Filter predicate=((ParentSpanId IN ("", "0000000000000000")) AND FnNot(FnArrayExists(l -> ((FnTupleElement(l, "TraceId") = TraceId) AND (FnTupleElement(l, "Attributes")["opentracing.ref_type"] = "child_of")), Links)))
+      Filter predicate=((ParentSpanId IN ("", "0000000000000000")) AND FnNot(FnArrayExists((lt, la) -> ((lt = TraceId) AND (la["opentracing.ref_type"] = "child_of")), Links.TraceId, Links.Attributes)))
         Scan(otel_traces)
 -- settings --
 enable_analyzer=1
@@ -133,6 +129,6 @@ max_bytes_before_external_sort=536870912
 min_table_rows_to_use_projection_index=0
 use_query_condition_cache=1
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, if((`SpanKind` = ?), ifNull(concat(?, toString(lower(`SpanKind`))), ?), ?) AS `__cerberus_attr:0:e:kind`, ifNull(concat(?, toString(`SpanName`)), ?) AS `__cerberus_name`, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:2:s:peer` FROM (SELECT `m`.* FROM (SELECT * FROM `otel_traces` WHERE (`SpanKind` = ?)) AS m LEFT JOIN (SELECT `TraceId` AS `_cerb_lookup_trace_id`, argMax(`SpanName`, tuple(`Timestamp`, `SpanId`)) AS `_cerb_root_name` FROM (SELECT * FROM `otel_traces` PREWHERE (`ParentSpanId` IN (?, ?)) WHERE not(arrayExists(l -> ((tupleElement(l, ?) = `TraceId`) AND (tupleElement(l, ?)[?] = ?)), `Links`))) GROUP BY `_cerb_lookup_trace_id`) AS l0 ON m.`TraceId` = l0.`_cerb_lookup_trace_id` WHERE not(((ifNull(`_cerb_root_name`, ?) = `SpanName`) OR (`SpanAttributes`[?] = ?))))
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((`SpanKind` = ?), ifNull(concat(?, toString(lower(`SpanKind`))), ?), ?) AS `__cerberus_attr:0:e:kind`, ifNull(concat(?, toString(`SpanName`)), ?) AS `__cerberus_name`, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:2:s:peer` FROM (SELECT `m`.* FROM (SELECT * FROM `otel_traces` WHERE (`SpanKind` = ?)) AS m LEFT JOIN (SELECT `TraceId` AS `_cerb_lookup_trace_id`, argMax(`SpanName`, tuple(`Timestamp`, `SpanId`)) AS `_cerb_root_name` FROM (SELECT * FROM `otel_traces` PREWHERE (`ParentSpanId` IN (?, ?)) WHERE not(arrayExists((lt, la) -> ((lt = `TraceId`) AND (la[?] = ?)), `Links.TraceId`, `Links.Attributes`))) GROUP BY `_cerb_lookup_trace_id`) AS l0 ON m.`TraceId` = l0.`_cerb_lookup_trace_id` WHERE not(((ifNull(`_cerb_root_name`, ?) = `SpanName`) OR (`SpanAttributes`[?] = ?))))
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`SpanKind` = ?), ifNull(concat(?, toString(lower(`SpanKind`))), ?), ?), ?, ifNull(concat(?, toString(`SpanName`)), ?), ?, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `m`.* FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanKind`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`SpanKind` = ?)) AS m LEFT JOIN (SELECT `TraceId` AS `_cerb_lookup_trace_id`, argMax(`SpanName`, tuple(`Timestamp`, `SpanId`)) AS `_cerb_root_name` FROM (SELECT `Links`, `ParentSpanId`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` PREWHERE (`ParentSpanId` IN (?, ?)) WHERE not(arrayExists(l -> ((tupleElement(l, ?) = `TraceId`) AND (tupleElement(l, ?)[?] = ?)), `Links`))) GROUP BY `_cerb_lookup_trace_id`) AS l0 ON m.`TraceId` = l0.`_cerb_lookup_trace_id` WHERE not(((ifNull(`_cerb_root_name`, ?) = `SpanName`) OR (`SpanAttributes`[?] = ?))))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`SpanKind` = ?), ifNull(concat(?, toString(lower(`SpanKind`))), ?), ?), ?, ifNull(concat(?, toString(`SpanName`)), ?), ?, if((`SpanAttributes`[?] = ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `m`.* FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanKind`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`SpanKind` = ?)) AS m LEFT JOIN (SELECT `TraceId` AS `_cerb_lookup_trace_id`, argMax(`SpanName`, tuple(`Timestamp`, `SpanId`)) AS `_cerb_root_name` FROM (SELECT `Links.Attributes`, `Links.TraceId`, `ParentSpanId`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`ParentSpanId` IN (?, ?)) AND not(arrayExists((lt, la) -> ((lt = `TraceId`) AND (la[?] = ?)), `Links.TraceId`, `Links.Attributes`))) GROUP BY `_cerb_lookup_trace_id`) AS l0 ON m.`TraceId` = l0.`_cerb_lookup_trace_id` WHERE not(((ifNull(`_cerb_root_name`, ?) = `SpanName`) OR (`SpanAttributes`[?] = ?))))
