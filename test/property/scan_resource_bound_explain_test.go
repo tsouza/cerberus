@@ -149,7 +149,7 @@ func emitWindowScan(t *testing.T, s schema.Traces, start, end time.Time) string 
 		}
 	}
 	plan := chplan.Node(&chplan.Filter{
-		Input: &chplan.Scan{Table: s.SpansTable},
+		Input: tql.SpanScan(s),
 		Predicate: &chplan.Binary{
 			Op:    chplan.OpAnd,
 			Left:  tsBound(chplan.OpGe, start),
@@ -196,7 +196,7 @@ func TestScanResourceBound_PartitionPruneEXPLAIN(t *testing.T) {
 	// Form-b: the root-lookup bound shape (a literal TraceId IN set), emitted
 	// by the real chsql emitter, must read at most one trace's rows.
 	rootShape := chplan.Node(&chplan.Filter{
-		Input: &chplan.Scan{Table: s.SpansTable},
+		Input: tql.SpanScan(s),
 		Predicate: &chplan.InList{
 			Left: &chplan.ColumnRef{Name: s.TraceIDColumn},
 			List: []chplan.Expr{&chplan.LitString{V: "trace_b"}},

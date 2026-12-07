@@ -75,7 +75,7 @@ jobs:
       # `just capture-release-perf-baseline` below — the same recipe
       # `just release-prep` runs, so the two release paths stage the same
       # artefact the same way.
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a  # v2.90.12
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960  # v2.90.13
         with:
           tool: just@1.46.0
 

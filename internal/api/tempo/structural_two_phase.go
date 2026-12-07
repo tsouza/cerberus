@@ -90,7 +90,7 @@ func useExternalTraceIDTable(ids []string) bool {
 // (`&>>`) two-arm shape is admitted on the same footing: each arm INNER JOINs on
 // TraceId to a restricted closure side, so neither the canonical anchor nor the
 // inverse closure step leaks. Direct ops (`>` / `<` / `~`) have a far cheaper
-// single-INNER-JOIN projection and are excluded. Any other wrapped shape (a set
+// single-join projection and are excluded. Any other wrapped shape (a set
 // operation, an aggregate, a NestedSetAnnotate) falls to the single-query path —
 // never a wrong result, just no memory win.
 func structuralTwoPhaseTarget(plan chplan.Node) (*chplan.StructuralJoin, bool) {
@@ -365,7 +365,7 @@ func extendingTracePlan(s schema.Traces, ids []string, outside chplan.Expr) chpl
 	return &chplan.Project{
 		Input: &chplan.Limit{
 			Input: &chplan.Filter{
-				Input:     &chplan.Scan{Table: s.SpansTable},
+				Input:     traceql_lower.SpanScan(s),
 				Predicate: &chplan.Binary{Op: chplan.OpAnd, Left: traceIDsIn(s.TraceIDColumn, ids), Right: outside},
 			},
 			Count: 1,

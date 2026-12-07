@@ -136,6 +136,8 @@ structural_not_child.txtar
 structural_not_descendant.txtar
 structural_not_parent.txtar
 structural_not_sibling.txtar
+structural_parent_distinct_spans.txtar
+structural_sibling_distinct_spans.txtar
 structural_union_child.txtar
 structural_union_descendant.txtar
 structural_union_sibling.txtar

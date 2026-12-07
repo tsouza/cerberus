@@ -128,7 +128,7 @@ jobs:
 
       - uses: ./.github/actions/setup-go
 
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a  # v2.90.12
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960  # v2.90.13
         with:
           tool: just@1.46.0
       - name: test
@@ -165,7 +165,7 @@ jobs:
         with:
           also-warm: test/oracle/go.mod
 
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a  # v2.90.12
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960  # v2.90.13
         with:
           tool: just@1.46.0
       - name: build + type-check the tagged lanes
@@ -812,7 +812,7 @@ jobs:
       # script; the suite pins the rendering and the verdict truth table.
       - name: Self-test the docs-only filter
         run: node .github/scripts/run-node-tests.mjs .github/scripts/docs-only-filter.test.mjs
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a  # v2.90.12
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960  # v2.90.13
         with:
           tool: just@1.46.0
       # The four steps below are cerberus issue #3436's merge fence: the
@@ -1827,7 +1827,7 @@ jobs:
       # code (a renumbered field, a dropped case) changes the wire format
       # without failing any round-trip test, since marshal and unmarshal come
       # from the same file.
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a  # v2.90.12
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960  # v2.90.13
         with:
           tool: just@1.46.0
       - name: Install the pinned Go formatters

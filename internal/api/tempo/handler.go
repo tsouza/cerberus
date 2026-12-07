@@ -674,7 +674,7 @@ func (h *Handler) handleSearchRecent(w http.ResponseWriter, r *http.Request) {
 	// Plan: Limit(OrderBy(Filter(Scan(otel_traces), Timestamp window)
 	// ORDER BY Timestamp DESC) LIMIT N) — the engine applies wrap-projection +
 	// optimizer + emit + execute.
-	plan := chplan.Node(&chplan.Scan{Table: s.SpansTable})
+	plan := chplan.Node(traceql_lower.SpanScan(s))
 	if window := scanTimestampWindow(s.TimestampColumn, start, end); window != nil {
 		plan = &chplan.Filter{Input: plan, Predicate: window}
 	}
@@ -900,7 +900,7 @@ func (h *Handler) lowerTraceByID(traceID string) (chplan.Node, error) {
 		pred = &chplan.Binary{Op: chplan.OpAnd, Left: pred, Right: h.traceIDTsWindow(id)}
 	}
 	return &chplan.Filter{
-		Input:     &chplan.Scan{Table: h.Schema.SpansTable},
+		Input:     traceql_lower.SpanScan(h.Schema),
 		Predicate: pred,
 	}, nil
 }
@@ -1136,13 +1136,13 @@ func wrapWithSampleProjection(plan chplan.Node, s schema.Traces, meta engine.Met
 	switch {
 	case isStructuralJoin(plan):
 		// CH's column-resolution at the outer SELECT layer depends on
-		// the L side of the inner `SELECT R.* FROM (L) AS L INNER JOIN
-		// (R) AS R ON ...`:
+		// the L side of the inner structural join:
 		//
-		//   - For direct ops (>, <, ~), L emits `SELECT * FROM
-		//     otel_traces WHERE ...` (all columns); CH leaves R's
+		//   - For direct ops (>, <, ~), L is a subquery sharing column
+		//     names with R (`SELECT * FROM otel_traces WHERE ...`, or
+		//     for ~ its per-parent aggregate); CH leaves R's
 		//     columns reachable as `R.<col>` in the outer scope but
-		//     refuses bare `<col>` because L and R share names.
+		//     refuses a bare `<col>` that both sides name.
 		//   - For recursive ops (>>, <<), L is a `WITH RECURSIVE`
 		//     closure CTE that only selects (TraceId, SpanId); CH
 		//     narrows R-side resolution to those two columns and
@@ -1157,10 +1157,10 @@ func wrapWithSampleProjection(plan chplan.Node, s schema.Traces, meta engine.Met
 		// Negated variants (`!>`, `!<`, `!~`, `!>>`, `!<<`) and union
 		// variants (`&>`, `&<`, `&~`, `&>>`, `&<<`) share their
 		// positive cousin's outer column-resolution shape: the
-		// emitter rewrites the SELECT for negated forms (R becomes
-		// the FROM source, closure is anti-joined) and emits two
-		// INNER-JOIN arms glued by an identity-deduped UNION ALL for
-		// union forms.
+		// emitter reads R as the FROM source for negated forms (the
+		// L side or closure anti-joined) and emits two INNER-JOIN
+		// arms glued by an identity-deduped UNION ALL for union
+		// forms.
 		// In both cases the outer scope's bare-column ambiguity (or
 		// lack thereof) mirrors the positive base relation, so we
 		// branch on `Positive()` rather than the raw Op.
@@ -1201,15 +1201,10 @@ func wrapWithSampleProjection(plan chplan.Node, s schema.Traces, meta engine.Met
 			Projections: spansetAggregateSampleProjections(),
 		}
 	case isAggregateShape(plan):
-		// MetricsAggregate / MetricsSecondStage output is just
-		// (group-keys, agg-func-aliases). SpanName / Timestamp /
-		// Duration aren't in scope; synthesise the missing pieces.
-		// The aggregate's alias is "Value" by convention. The metrics
-		// paths bypass wrapWithSampleProjection (see
-		// metrics_query_range.go / metrics_query_instant.go), so this
-		// branch only fires when a metrics-pipeline query somehow
-		// lands on /api/search; the empty-MetricName synthesis keeps
-		// the response shape sane.
+		// An Aggregate's output is just (group-keys, agg-func-aliases).
+		// SpanName / Timestamp / Duration aren't in scope; synthesise
+		// the missing pieces. The aggregate's alias is "Value" by
+		// convention.
 		return &chplan.Project{Input: plan, Projections: []chplan.Projection{
 			{Expr: &chplan.LitString{V: ""}, Alias: sampleMetricNameCol},
 			{Expr: emptyAttrsMap(), Alias: sampleAttributesCol},
@@ -1309,7 +1304,7 @@ func envelopeKVPairs(p *chplan.Project) []chplan.Expr {
 // (`>` / `<` / `~`) where the lowering wraps the join in an inner
 // `SELECT R.TraceId AS TraceId, R.SpanId AS SpanId, R.ParentSpanId AS
 // ParentSpanId, R.* EXCEPT (TraceId, SpanId, ParentSpanId) FROM
-// (otel_traces) L INNER JOIN (otel_traces) R ON …` (see chsql
+// (otel_traces) R <join> (L) L ON …` (see chsql
 // structural-join wrap landed in PR #489). After that wrap, R's
 // columns are exposed at the inner subquery's output without any
 // qualifier, so the outer projections must use bare names — adding
@@ -1714,14 +1709,6 @@ func isAggregateShape(plan chplan.Node) bool {
 	switch v := plan.(type) {
 	case *chplan.Aggregate:
 		return true
-	case *chplan.MetricsAggregate:
-		// TraceQL metrics-pipeline output: same SELECT-list shape as
-		// chplan.Aggregate (group-keys + Value alias).
-		return true
-	case *chplan.MetricsSecondStage:
-		// TraceQL second-stage transforms (topk / bottomk / threshold)
-		// preserve the inner aggregate's SELECT-list shape — recurse.
-		return isAggregateShape(v.Input)
 	case *chplan.Filter:
 		return isAggregateShape(v.Input)
 	case *chplan.Project:
@@ -1739,9 +1726,6 @@ func isAggregateShape(plan chplan.Node) bool {
 // ResourceAttrs / TimeUnix) alongside Value. The scalar-filter HAVING
 // wrap (`| count() > 0`) puts a Filter on top — recurse through
 // Filter so both `| count()` and `| count() > 0` hit this branch.
-// MetricsAggregate / MetricsSecondStage (metrics-pipeline output)
-// deliberately fall through; the metrics search-envelope shape is
-// distinct (no TraceId group key, no `__cerberus_traceID` thread).
 func isSpansetAggregateShape(plan chplan.Node) bool {
 	a := spansetAggregateRoot(plan)
 	return a != nil && aggregateCarriesSpansetEnvelope(a)

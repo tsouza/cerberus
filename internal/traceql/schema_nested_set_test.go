@@ -53,7 +53,7 @@ func TestNestedSetAnnotatePreservesClosedChildIdentities(t *testing.T) {
 func TestNestedSetAnnotatePreservesOpenInputWithConfiguredIdentities(t *testing.T) {
 	t.Parallel()
 	s := schema.DefaultOTelTraces()
-	open := spanScan(s)
+	open := SpanScan(s)
 	plan := nestedSetAnnotate(open, s)
 	if plan.Input != open {
 		t.Fatal("nested-set constructor replaced open pass-through input")
