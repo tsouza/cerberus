@@ -174,7 +174,7 @@ func TestSearchCrossKeyFields_GRPC(t *testing.T) {
 			c := chclienttest.NewChDB(t)
 			c.Seed(t, eventLinkDDL)
 			c.Seed(t, set.seed)
-			client, cleanup := dialChDBSearchServer(t, c)
+			client, cleanup := dialChDBSearchServerSchema(t, c, schema.DefaultOTelTraces())
 			t.Cleanup(cleanup)
 			for _, tc := range set.cases {
 				t.Run("4616/"+tc.query, func(t *testing.T) {
