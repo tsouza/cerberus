@@ -37,7 +37,7 @@ INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, SpanName) VAL
     ('a0000000000000000000000000000003', '0000000000000021', '0000000000000020', toDateTime64('2024-01-01 00:00:01', 9), 'charge');
 -- expected_rows --
 [
-  ["GET /api/checkout", {"__cerberus_parentSpanID": "0000000000000000", "__cerberus_spanID": "0000000000000020", "__cerberus_traceID": "a0000000000000000000000000000003"}, "2024-01-01T00:00:00Z", 0],
+  ["GET /api/checkout", {"__cerberus_parentSpanID": "00000000000000ff", "__cerberus_spanID": "0000000000000020", "__cerberus_traceID": "a0000000000000000000000000000003"}, "2024-01-01T00:00:00Z", 0],
   ["charge", {"__cerberus_parentSpanID": "0000000000000020", "__cerberus_spanID": "0000000000000021", "__cerberus_traceID": "a0000000000000000000000000000003"}, "2024-01-01T00:00:01Z", 0]
 ]
 -- parity --
@@ -46,15 +46,25 @@ endpoint: /api/search
 scope: full
 -- args --
 [0] string = ""
-[1] string = ""
+[1] string = "0000000000000000"
+[2] string = "TraceId"
+[3] string = "Attributes"
+[4] string = "opentracing.ref_type"
+[5] string = "child_of"
+[6] string = ""
 -- args_optimized --
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
 [3] string = ""
-[4] string = ""
+[4] string = "0000000000000000"
+[5] string = "TraceId"
+[6] string = "Attributes"
+[7] string = "opentracing.ref_type"
+[8] string = "child_of"
+[9] string = ""
 -- chplan --
-Filter predicate=FnNot((TraceId IN {Project [TraceId] ; Filter predicate=FnNot((_cerb_trace_scoped_val = "")) ; Aggregate groupBy=[TraceId AS TraceId] funcs=[FnArgMin(SpanName, Timestamp) AS _cerb_trace_scoped_val] ; Filter predicate=(ParentSpanId = "") ; Scan(otel_traces)}))
+Filter predicate=FnNot((TraceId IN {Project [TraceId] ; Filter predicate=FnNot((_cerb_trace_scoped_val = "")) ; Aggregate groupBy=[TraceId AS TraceId] funcs=[FnArgMax(SpanName, FnTuple(Timestamp, SpanId)) AS _cerb_trace_scoped_val] ; Filter predicate=((ParentSpanId IN ("", "0000000000000000")) AND FnNot(FnArrayExists(l -> ((FnTupleElement(l, "TraceId") = TraceId) AND (FnTupleElement(l, "Attributes")["opentracing.ref_type"] = "child_of")), Links))) ; Scan(otel_traces)}))
   Scan(otel_traces)
 -- settings --
 enable_analyzer=1
@@ -65,6 +75,6 @@ max_bytes_before_external_sort=536870912
 min_table_rows_to_use_projection_index=0
 use_query_condition_cache=1
 -- sql --
-SELECT * FROM `otel_traces` WHERE not(`TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, argMin(`SpanName`, `Timestamp`) AS `_cerb_trace_scoped_val` FROM (SELECT * FROM `otel_traces` WHERE (`ParentSpanId` = ?)) GROUP BY `TraceId`) WHERE not((`_cerb_trace_scoped_val` = ?)))))
+SELECT * FROM `otel_traces` WHERE not(`TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, argMax(`SpanName`, tuple(`Timestamp`, `SpanId`)) AS `_cerb_trace_scoped_val` FROM (SELECT * FROM `otel_traces` PREWHERE (`ParentSpanId` IN (?, ?)) WHERE not(arrayExists(l -> ((tupleElement(l, ?) = `TraceId`) AND (tupleElement(l, ?)[?] = ?)), `Links`))) GROUP BY `TraceId`) WHERE not((`_cerb_trace_scoped_val` = ?)))))
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE not(`TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, argMin(`SpanName`, `Timestamp`) AS `_cerb_trace_scoped_val` FROM (SELECT * FROM `otel_traces` WHERE (`ParentSpanId` = ?)) GROUP BY `TraceId`) WHERE not((`_cerb_trace_scoped_val` = ?))))))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE not(`TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, argMax(`SpanName`, tuple(`Timestamp`, `SpanId`)) AS `_cerb_trace_scoped_val` FROM (SELECT * FROM `otel_traces` PREWHERE (`ParentSpanId` IN (?, ?)) WHERE not(arrayExists(l -> ((tupleElement(l, ?) = `TraceId`) AND (tupleElement(l, ?)[?] = ?)), `Links`))) GROUP BY `TraceId`) WHERE not((`_cerb_trace_scoped_val` = ?))))))

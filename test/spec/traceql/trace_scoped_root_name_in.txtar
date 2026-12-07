@@ -29,13 +29,18 @@ INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, SpanName) VAL
 ]
 -- args --
 [0] string = ""
-[1] string = "checkout"
-[2] string = "billing"
+[1] string = "0000000000000000"
+[2] string = "TraceId"
+[3] string = "Attributes"
+[4] string = "opentracing.ref_type"
+[5] string = "child_of"
+[6] string = "checkout"
+[7] string = "billing"
 -- chplan --
-Filter predicate=(TraceId IN {Project [TraceId] ; Filter predicate=(_cerb_trace_scoped_val IN ("checkout", "billing")) ; Aggregate groupBy=[TraceId AS TraceId] funcs=[FnArgMin(SpanName, Timestamp) AS _cerb_trace_scoped_val] ; Filter predicate=(ParentSpanId = "") ; Scan(otel_traces)})
+Filter predicate=(TraceId IN {Project [TraceId] ; Filter predicate=(_cerb_trace_scoped_val IN ("checkout", "billing")) ; Aggregate groupBy=[TraceId AS TraceId] funcs=[FnArgMax(SpanName, FnTuple(Timestamp, SpanId)) AS _cerb_trace_scoped_val] ; Filter predicate=((ParentSpanId IN ("", "0000000000000000")) AND FnNot(FnArrayExists(l -> ((FnTupleElement(l, "TraceId") = TraceId) AND (FnTupleElement(l, "Attributes")["opentracing.ref_type"] = "child_of")), Links))) ; Scan(otel_traces)})
   Scan(otel_traces)
 -- sql --
-SELECT * FROM `otel_traces` WHERE `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, argMin(`SpanName`, `Timestamp`) AS `_cerb_trace_scoped_val` FROM (SELECT * FROM `otel_traces` WHERE (`ParentSpanId` = ?)) GROUP BY `TraceId`) WHERE (`_cerb_trace_scoped_val` IN (?, ?))))
+SELECT * FROM `otel_traces` WHERE `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, argMax(`SpanName`, tuple(`Timestamp`, `SpanId`)) AS `_cerb_trace_scoped_val` FROM (SELECT * FROM `otel_traces` PREWHERE (`ParentSpanId` IN (?, ?)) WHERE not(arrayExists(l -> ((tupleElement(l, ?) = `TraceId`) AND (tupleElement(l, ?)[?] = ?)), `Links`))) GROUP BY `TraceId`) WHERE (`_cerb_trace_scoped_val` IN (?, ?))))
 -- parity --
 oracle: tempo
 endpoint: /api/search
@@ -45,8 +50,13 @@ scope: full
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
 [3] string = ""
-[4] string = "checkout"
-[5] string = "billing"
+[4] string = "0000000000000000"
+[5] string = "TraceId"
+[6] string = "Attributes"
+[7] string = "opentracing.ref_type"
+[8] string = "child_of"
+[9] string = "checkout"
+[10] string = "billing"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -56,4 +66,4 @@ max_bytes_before_external_sort=536870912
 min_table_rows_to_use_projection_index=0
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, argMin(`SpanName`, `Timestamp`) AS `_cerb_trace_scoped_val` FROM (SELECT * FROM `otel_traces` WHERE (`ParentSpanId` = ?)) GROUP BY `TraceId`) WHERE (`_cerb_trace_scoped_val` IN (?, ?)))))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, argMax(`SpanName`, tuple(`Timestamp`, `SpanId`)) AS `_cerb_trace_scoped_val` FROM (SELECT * FROM `otel_traces` PREWHERE (`ParentSpanId` IN (?, ?)) WHERE not(arrayExists(l -> ((tupleElement(l, ?) = `TraceId`) AND (tupleElement(l, ?)[?] = ?)), `Links`))) GROUP BY `TraceId`) WHERE (`_cerb_trace_scoped_val` IN (?, ?)))))
