@@ -16,9 +16,10 @@ import (
 // An event or link field reads one value per element of its Nested column
 // (Events, Links), and reference Tempo returns one of them on a search span.
 // Its vParquet4 storage layer loads, pass by pass, the value of each element
-// that satisfies one of the field's conditions of that pass, and appends the
-// second pass's values after the first's; asTraceSearchMetadata returns
-// span.AllAttributes(), where the last value loaded for a field wins
+// that satisfies one of the field's conditions of that pass, for an
+// attribute one of its scope's pooled conditions of that pass (poolsOf), and
+// appends the second pass's values after the first's; asTraceSearchMetadata
+// returns span.AllAttributes(), where the last value loaded for a field wins
 // (tempodb/encoding/vparquet4/block_traceql.go: eventCollector,
 // linkCollector, AllAttributes). The span row computes that value with the
 // array functions below, one lambda over the Nested sub-columns per pass.
@@ -32,8 +33,9 @@ const (
 	// lastElement is arrayElement's index of an array's last element.
 	lastElement = -1
 	// nestedNilText is the value reference Tempo loads for an `= nil`
-	// condition on an element that carries attributes but not this one:
-	// vParquet4 reads the element's missing key as the string "nil".
+	// condition on a span or element that lacks the attribute (nilLoaded,
+	// nestedReader.loads): vParquet4 reads the missing key as the string
+	// "nil".
 	nestedNilText = "nil"
 	// linkTraceIDLeadingZeros matches the leading zeros reference Tempo
 	// strips from a link's trace ID (util.TraceIDToHexString).
@@ -335,43 +337,58 @@ func nestedIntrinsicAbsent(a traceql.Attribute) (string, bool) {
 
 // sameElementPredicate is the predicate an element satisfies when vParquet4
 // joins it under the first pass's AllConditions: each intrinsic condition,
-// and each `= nil` condition, holds on it, and for each attribute the other
-// conditions read, its value satisfies one of them. Every attribute
-// condition of a scope shares one iterator whose value predicates are ORed
-// (createAttributeIterator), and the element must load every attribute they
-// name (minAttributes), while each intrinsic and each `= nil` condition is an
-// iterator of its own.
+// and each `= nil` condition, holds on it, and each attribute the other
+// conditions name loads from it. Those conditions are the scope's pooled
+// conditions of the first pass, whose iterator loads an attribute's value
+// when it satisfies any of their predicates (poolLoads), and the element
+// must load every attribute they name (minAttributes), while each intrinsic
+// and each `= nil` condition is an iterator of its own.
 func (r *nestedReader) sameElementPredicate(conds []traceql.FetchCondition) (chplan.Expr, error) {
 	var out chplan.Expr
+	var pool []traceql.FetchCondition
 	var attrs []traceql.Attribute
 	for _, c := range conds {
-		if c.Attribute.Intrinsic != traceql.IntrinsicNone || c.Op == traceql.OpNotExists {
-			holds, err := r.loads(c)
-			if err != nil {
-				return nil, err
+		if scope, ok := pooledScope(c.Attribute); ok && pooledCondition(c, scope) {
+			pool = append(pool, c)
+			if !slices.ContainsFunc(attrs, c.Attribute.SameField) {
+				attrs = append(attrs, c.Attribute)
 			}
-			out = conjoin(out, holds)
 			continue
 		}
-		if !slices.ContainsFunc(attrs, c.Attribute.SameField) {
-			attrs = append(attrs, c.Attribute)
+		holds, err := r.loads(c)
+		if err != nil {
+			return nil, err
 		}
+		out = conjoin(out, holds)
 	}
 	for _, a := range attrs {
-		var either chplan.Expr
-		for _, c := range conds {
-			if c.Op == traceql.OpNotExists || !c.Attribute.SameField(a) {
-				continue
-			}
-			holds, err := r.loads(c)
-			if err != nil {
-				return nil, err
-			}
-			either = disjoin(either, holds)
+		holds, err := r.poolLoads(a, pool)
+		if err != nil {
+			return nil, err
 		}
-		out = conjoin(out, either)
+		out = conjoin(out, holds)
 	}
 	return out, nil
+}
+
+// poolLoads is the predicate under which an element of r loads a, an event
+// or link attribute, for its scope's pooled conditions pool: the element
+// carries a, and its value satisfies one of their predicates, or one of
+// them has none (poolUnfiltered).
+func (r *nestedReader) poolLoads(a traceql.Attribute, pool []traceql.FetchCondition) (chplan.Expr, error) {
+	f := r.field(a)
+	if poolUnfiltered(pool) {
+		return f.has, nil
+	}
+	var satisfied chplan.Expr
+	for _, c := range pool {
+		cmp, err := elementComparison(c.Op, chplan.CloneExpr(f.value), c.Operand, true)
+		if err != nil {
+			return nil, err
+		}
+		satisfied = disjoin(satisfied, cmp)
+	}
+	return conjoin(f.has, satisfied), nil
 }
 
 // nestedFieldText is the text decorateSpans projects for a, an event or link
@@ -402,17 +419,24 @@ func nestedFieldText(a spanAttribute, s schema.Traces) (chplan.Expr, bool, error
 		return nil, false, err
 	}
 	loaded := valueText(f.text, GroupValueString)
-	if f.has != nil && slices.ContainsFunc(a.conds, func(c traceql.FetchCondition) bool { return c.Op == traceql.OpNotExists }) {
+	if f.has != nil && loadsNil(a) {
 		loaded = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
 			chplan.CloneExpr(f.has), loaded, &chplan.LitString{V: AttributeValuePresent + nestedNilText},
 		}}
 	}
 	var bodies []chplan.Expr
 	absentLoaded := false
-	for _, second := range []bool{false, true} {
+	for pass, second := range []bool{false, true} {
 		var when chplan.Expr
+		if pool := a.pools[pass]; pool != nil {
+			holds, err := r.poolLoads(a.attr, pool)
+			if err != nil {
+				return nil, false, err
+			}
+			when = holds
+		}
 		for _, c := range a.conds {
-			if c.SecondPass != second {
+			if c.SecondPass != second || (a.pools[pass] != nil && pooledCondition(c, scope)) {
 				continue
 			}
 			holds, err := r.loads(c)

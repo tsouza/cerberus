@@ -243,16 +243,22 @@ type spanAttribute struct {
 	// loads it from satisfies (sameElementConditions); nil when the first
 	// pass reads every element.
 	sameElement []traceql.FetchCondition
+	// pools holds, per fetch pass, the pooled conditions that load the
+	// field's value in that pass (poolsOf).
+	pools [fetchPasses][]traceql.FetchCondition
 }
 
 // spanAttributesOf returns the fields reference Tempo returns on the spans of
 // expr's answer, in the order its fetch request first names them.
 //
-// Its storage layer loads a field's value for a span when the value
-// satisfies one of the field's conditions or one of them has no predicate,
-// and asTraceSearchMetadata (pkg/traceql/engine.go) returns every loaded
-// value but the trace-level intrinsics, the span and trace ids and the
-// duration. returnedOnSpans says which fields that leaves.
+// Its storage layer loads an intrinsic's or a dedicated column's value for a
+// span when the value satisfies one of the field's conditions or one of them
+// has no predicate, any other attribute's value when it satisfies one of its
+// scope's pooled conditions of a pass the field is read in (poolsOf), and the
+// string "nil" for an `= nil` condition (nilLoaded). asTraceSearchMetadata
+// (pkg/traceql/engine.go) returns every loaded value but the trace-level
+// intrinsics, the span and trace ids and the duration. returnedOnSpans says
+// which fields that leaves.
 //
 // An unscoped attribute is two fields, the span's and the resource's: the
 // storage layer reads both for its condition, so a span returns each that
@@ -288,6 +294,9 @@ func spanAttributesOf(expr *traceql.RootExpr) []spanAttribute {
 			scoped.Attribute.Scope = scope
 			add(scoped)
 		}
+	}
+	for i := range out {
+		out[i].pools = poolsOf(out[i], conds)
 	}
 	return out
 }
@@ -329,9 +338,10 @@ func returnedOnSpans(a traceql.Attribute) bool {
 // (SpansetAttributeAliasPrefix), each as its valueText.
 //
 // A span attribute's text is the field's value when the span carries it and
-// the value satisfies one of the field's fetch conditions, or one of them
-// reads it with no predicate; otherwise it is "", which the envelope leaves
-// out. An event or link field's text is nestedFieldText's. The rows carry
+// the value satisfies one of the conditions that load it (returnedWhen), or
+// one of them reads it with no predicate; "nil" when one of its conditions
+// is `= nil` and the span lacks it (nilLoaded); otherwise "", which the
+// envelope leaves out. An event or link field's text is nestedFieldText's. The rows carry
 // the spanset aggregates' per-trace lookups the spanset attributes read, the
 // nested-set numbering (chplan.NestedSetAnnotate) when a nested-set position
 // is returned and the rows do not already carry it, and the Events and Links
@@ -407,6 +417,11 @@ func spanAttributeText(ordinal int, a spanAttribute, row chplan.Schema, s schema
 	text = valueText(value, kind)
 	if when != nil {
 		text = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{when, text, &chplan.LitString{V: ""}}}
+	}
+	if scope, ok := pooledScope(a.attr); ok && loadsNil(a) {
+		if absent := nilLoaded(a.attr, scope, s); absent != nil && carriesColumnsOf(row, absent) {
+			text = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{absent, &chplan.LitString{V: AttributeValuePresent + nestedNilText}, text}}
+		}
 	}
 	if a.attr.Intrinsic == traceql.IntrinsicName {
 		return SpanNameAlias, text, true, nil
@@ -493,21 +508,34 @@ func admitsRootsOnly(conds []traceql.FetchCondition) bool {
 }
 
 // returnedWhen is the condition under which a span row returns value, a's
-// field: the span carries the field and one of a's fetch conditions reads it
-// with no predicate, or the value satisfies one of their comparisons (whose
-// lowering already admits no span without the field). It is nil when every
-// span returns it: a field every span carries, read with no predicate.
+// field: the span carries the field and the value satisfies one of the
+// conditions that load it — the pooled conditions of each pass a is read in
+// (a.pools), and a's own conditions an intrinsic's or a dedicated column's
+// iterator reads — or one of them reads it with no value predicate.
+// Comparisons lower over a's own field, whose lowering already admits no
+// span without it. It is nil when every span returns the field: one every
+// span carries, read with no predicate.
 func returnedWhen(a spanAttribute, value chplan.Expr, carried schema.Traces) (chplan.Expr, error) {
-	var satisfied chplan.Expr
+	scope, pooled := pooledScope(a.attr)
+	var loading []traceql.FetchCondition
+	for _, pool := range a.pools {
+		loading = append(loading, pool...)
+	}
 	for _, c := range a.conds {
+		if !pooled || !pooledCondition(c, scope) {
+			loading = append(loading, c)
+		}
+	}
+	var satisfied chplan.Expr
+	for _, c := range loading {
 		switch c.Op {
 		case traceql.OpNone, traceql.OpExists:
 			present, _ := attributeExistsPredicate(value)
 			return present, nil
 		case traceql.OpNotExists:
-			// Satisfied only by a span without the field, which has no value.
+			// Satisfied only by a span without the field (nilLoaded).
 		default:
-			cmp, err := lowerBooleanFieldExpr(&traceql.BinaryOperation{Op: c.Op, LHS: c.Attribute, RHS: c.Operand}, carried, notContextTop)
+			cmp, err := lowerBooleanFieldExpr(&traceql.BinaryOperation{Op: c.Op, LHS: a.attr, RHS: c.Operand}, carried, notContextTop)
 			if err != nil {
 				return nil, err
 			}
