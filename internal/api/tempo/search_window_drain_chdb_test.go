@@ -63,7 +63,7 @@ func newDrainChDBServer(t *testing.T, maxTraceDuration time.Duration) *httptest.
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, tracesDDL)
 	c.Seed(t, drainSeed)
-	s := schema.DefaultOTelTraces()
+	s := linklessTraces()
 	s.MaxTraceDuration = maxTraceDuration
 	h := tempo.New(c, s, "v-test", nil)
 	mux := http.NewServeMux()
@@ -182,7 +182,7 @@ func TestSearch_WindowDrainManyTraces_ChDB(t *testing.T) {
 		for _, stmt := range drainManySeed {
 			c.Seed(t, stmt)
 		}
-		s := schema.DefaultOTelTraces()
+		s := linklessTraces()
 		s.MaxTraceDuration = lookback
 		h := tempo.New(c, s, "v-test", nil)
 		mux := http.NewServeMux()
@@ -251,7 +251,7 @@ func TestSearch_StructuralShortTraceID_ChDB(t *testing.T) {
 		c := chclienttest.NewChDB(t)
 		c.Seed(t, tracesDDL)
 		c.Seed(t, shortIDSeed)
-		s := schema.DefaultOTelTraces()
+		s := linklessTraces()
 		s.MaxTraceDuration = lookback
 		h := tempo.New(c, s, "v-test", nil)
 		mux := http.NewServeMux()
@@ -312,7 +312,7 @@ func TestSearch_ShortTraceIDRootMetadata_ChDB(t *testing.T) {
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, tracesDDL)
 	c.Seed(t, shortIDSeed)
-	h := tempo.New(c, schema.DefaultOTelTraces(), "v-test", nil)
+	h := tempo.New(c, linklessTraces(), "v-test", nil)
 	mux := http.NewServeMux()
 	h.Mount(mux)
 	srv := httptest.NewServer(mux)

@@ -26,7 +26,6 @@ import (
 
 	"github.com/tsouza/cerberus/internal/api/tempo"
 	"github.com/tsouza/cerberus/internal/chclienttest"
-	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // tracesDDL is the OTel-CH traces shape covering every column the
@@ -71,7 +70,7 @@ func newTempoChDBServer(t *testing.T) *httptest.Server {
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, tracesDDL)
 	c.Seed(t, tracesSeed)
-	h := tempo.New(c, schema.DefaultOTelTraces(), "v-test", nil)
+	h := tempo.New(c, linklessTraces(), "v-test", nil)
 	mux := http.NewServeMux()
 	h.Mount(mux)
 	srv := httptest.NewServer(mux)

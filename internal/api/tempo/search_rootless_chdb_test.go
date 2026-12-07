@@ -12,7 +12,6 @@ import (
 
 	"github.com/tsouza/cerberus/internal/api/tempo"
 	"github.com/tsouza/cerberus/internal/chclienttest"
-	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // rootlessSeed: trace ...1 has a root; trace ...2 has none — its entry span
@@ -35,7 +34,7 @@ func newRootlessChDBServer(t *testing.T) *httptest.Server {
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, regroupDDL)
 	c.Seed(t, rootlessSeed)
-	h := tempo.New(c, schema.DefaultOTelTraces(), "v-test", nil)
+	h := tempo.New(c, linklessTraces(), "v-test", nil)
 	mux := http.NewServeMux()
 	h.Mount(mux)
 	srv := httptest.NewServer(mux)

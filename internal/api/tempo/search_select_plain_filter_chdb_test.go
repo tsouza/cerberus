@@ -27,7 +27,6 @@ import (
 
 	"github.com/tsouza/cerberus/internal/api/tempo"
 	"github.com/tsouza/cerberus/internal/chclienttest"
-	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // plainFilterSeed: two single-span traces — one Error span carrying an
@@ -42,7 +41,7 @@ func newPlainFilterChDBServer(t *testing.T) *httptest.Server {
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, tracesDDL)
 	c.Seed(t, plainFilterSeed)
-	h := tempo.New(c, schema.DefaultOTelTraces(), "v-test", nil)
+	h := tempo.New(c, linklessTraces(), "v-test", nil)
 	mux := http.NewServeMux()
 	h.Mount(mux)
 	srv := httptest.NewServer(mux)
@@ -117,7 +116,7 @@ func TestSearch_SelectAttrs_BareScan_ChDB(t *testing.T) {
 	c.Seed(t, tracesDDL)
 	c.Seed(t, `INSERT INTO otel_traces VALUES
     ('b0000000000000000000000000000003', '2000000000000003', '', 'GET /solo', 'Server', 900, toDateTime64('2026-05-01 11:00:00.000000003', 9), 'Unset', '', '', '', map('http.method', 'GET'), map('service.name', 'solo'));`)
-	h := tempo.New(c, schema.DefaultOTelTraces(), "v-test", nil)
+	h := tempo.New(c, linklessTraces(), "v-test", nil)
 	mux := http.NewServeMux()
 	h.Mount(mux)
 	srv := httptest.NewServer(mux)

@@ -124,11 +124,12 @@ CREATE TABLE otel_traces (
     ScopeName String,
     ScopeVersion String,
     ResourceAttributes Map(LowCardinality(String), String),
-    SpanAttributes Map(LowCardinality(String), String)
+    SpanAttributes Map(LowCardinality(String), String),
+    Links Nested(TraceId String, SpanId String, TraceState String, Attributes Map(LowCardinality(String), String))
 ) ENGINE = Memory;
 INSERT INTO otel_traces VALUES
-    (toDateTime64(1778580030, 9), 't1', 's1', '', 'GET /home', 'Server', 'shop', 'Ok', '', '', '', map('service.name', 'shop'), map('http.method', 'GET')),
-    (toDateTime64(1778580040, 9), 't1', 's2', 's1', 'charge', 'Client', 'shop', 'Error', 'boom', '', '', map('service.name', 'shop'), map());
+    (toDateTime64(1778580030, 9), 't1', 's1', '', 'GET /home', 'Server', 'shop', 'Ok', '', '', '', map('service.name', 'shop'), map('http.method', 'GET'), [], [], [], []),
+    (toDateTime64(1778580040, 9), 't1', 's2', 's1', 'charge', 'Client', 'shop', 'Error', 'boom', '', '', map('service.name', 'shop'), map(), [], [], [], []);
 -- expected_rows --
 [
   [0, "instrumentation:name", "", 1],

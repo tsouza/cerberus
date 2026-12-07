@@ -181,9 +181,9 @@ func lowerMetricsCompare(prev chplan.Node, mc *traceql.MetricsCompare, s schema.
 
 // compareRootLookup builds the per-trace root-span relation:
 //
-//	SELECT <TraceId>, argMin(<SpanName>, <Timestamp>)    AS __root_name,
-//	       argMin(<ServiceName>, <Timestamp>)            AS __root_service_name
-//	FROM <spans> WHERE <ParentSpanId> = '' GROUP BY <TraceId>
+//	SELECT <TraceId>, argMax(<SpanName>, (<Timestamp>, <SpanId>))    AS __root_name,
+//	       argMax(<ServiceName>, (<Timestamp>, <SpanId>))            AS __root_service_name
+//	FROM <spans> WHERE <RootSpanCond> GROUP BY <TraceId>
 //
 // One row per trace; the compare emitter LEFT JOINs it on TraceId so
 // every span row carries its trace's rootName / rootServiceName —
@@ -194,33 +194,22 @@ func lowerMetricsCompare(prev chplan.Node, mc *traceql.MetricsCompare, s schema.
 //
 // The input is rootSpanScan — the same root-only scan the
 // `{ rootName = … }` spanset filter (lower.go's traceScopedValueNode)
-// aggregates, so the two query-answering resolvers agree on what a root
-// span is, and both agree with upstream's Span.IsRoot().
-// argMin keyed on Timestamp picks
-// the EARLIEST root-flagged span rather than an arbitrary one, so a
-// trace carrying more than one root-flagged row (a partial/merged trace)
-// gets a stable answer instead of one that changes between runs of the
-// same query — the `any()` nondeterminism of issue #1481, which this
-// relation shared with the spanset-aggregate path that issue cites.
+// aggregates — and the root is picked by RootSpanOrder, so the two
+// query-answering resolvers and the /api/search summaries name the same
+// root, deterministically, for a trace with several root spans.
 func compareRootLookup(s schema.Traces) chplan.Node {
 	return &chplan.Aggregate{
 		Input:   rootSpanScan(s),
 		GroupBy: []chplan.Expr{&chplan.ColumnRef{Name: s.TraceIDColumn}},
 		AggFuncs: []chplan.AggFunc{
 			{
-				Fn: chplan.FnArgMin,
-				Args: []chplan.Expr{
-					&chplan.ColumnRef{Name: s.SpanNameColumn},
-					&chplan.ColumnRef{Name: s.TimestampColumn},
-				},
+				Fn:    chplan.FnArgMax,
+				Args:  []chplan.Expr{&chplan.ColumnRef{Name: s.SpanNameColumn}, RootSpanOrder(s)},
 				Alias: rootNameAlias,
 			},
 			{
-				Fn: chplan.FnArgMin,
-				Args: []chplan.Expr{
-					&chplan.ColumnRef{Name: s.ServiceNameColumn},
-					&chplan.ColumnRef{Name: s.TimestampColumn},
-				},
+				Fn:    chplan.FnArgMax,
+				Args:  []chplan.Expr{&chplan.ColumnRef{Name: s.ServiceNameColumn}, RootSpanOrder(s)},
 				Alias: rootServiceAlias,
 			},
 		},

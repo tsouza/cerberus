@@ -29,7 +29,6 @@ import (
 	"github.com/tsouza/cerberus/internal/api/tempo"
 	"github.com/tsouza/cerberus/internal/chclienttest"
 	"github.com/tsouza/cerberus/internal/chsql"
-	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // carrierSpan is one seeded span; attrs are its span attributes as stored
@@ -130,7 +129,7 @@ var carrierDeployments = map[string]func(t *testing.T) *httptest.Server{
 		c := chclienttest.NewChDB(t)
 		c.Seed(t, jsonAttrTracesDDL(carrierJSONTable, "JSON", "JSON"))
 		c.Seed(t, carrierSeed(carrierJSONTable, jsonLiteral))
-		s := schema.DefaultOTelTraces()
+		s := linklessTraces()
 		s.SpansTable = carrierJSONTable
 		h := tempo.New(c, s, "v-test", nil)
 		h.Strategies = chsql.NewSchemaStrategiesCell(chsql.ResolvedSchemaStrategies{Traces: threadingJSONStrategies})

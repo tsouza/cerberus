@@ -43,11 +43,26 @@ type stubQuerier struct {
 	// wide-projection drain byte budget — lets the no-bypass ratchet test
 	// assert every wide-map drain endpoint attaches it.
 	sawByteBudget bool
+	// lookupSQL / lookupArgs record the last search summary lookup
+	// (summaryLookupMarker), which lastSQL / lastArgs leave out so they
+	// keep the search's own statement. The lookup answers from
+	// samplesBySQL alone: by default it finds no row, and every summary
+	// keeps what the search's own rows offered.
+	lookupSQL  string
+	lookupArgs []any
 }
 
+// summaryLookupMarker is a fragment only the search summary lookup's SQL
+// carries: its root-span-name aggregate's alias.
+const summaryLookupMarker = "AS `RootSpanName`"
+
 func (s *stubQuerier) Query(ctx context.Context, sql string, args ...any) ([]chclient.Sample, error) {
-	s.lastSQL = sql
-	s.lastArgs = args
+	lookup := strings.Contains(sql, summaryLookupMarker)
+	if lookup {
+		s.lookupSQL, s.lookupArgs = sql, args
+	} else {
+		s.lastSQL, s.lastArgs = sql, args
+	}
 	s.queriedSQLs = append(s.queriedSQLs, sql)
 	if chclient.DrainByteBudgetFromContext(ctx) != nil {
 		s.sawByteBudget = true
@@ -59,6 +74,9 @@ func (s *stubQuerier) Query(ctx context.Context, sql string, args ...any) ([]chc
 		if strings.Contains(sql, needle) {
 			return rows, nil
 		}
+	}
+	if lookup {
+		return nil, nil
 	}
 	return s.samples, nil
 }
@@ -426,16 +444,16 @@ func TestSearch_RootSpanResolution(t *testing.T) {
 	}
 }
 
-// TestSearch_RootSpanResolution_MultipleRoots covers the broken-trace
-// fallback: when two spans both have ParentSpanId="" (the trace was
-// chopped during collection so multiple roots are present), Tempo
-// anchors on the earliest by start time. The shaper mirrors that.
+// TestSearch_RootSpanResolution_MultipleRoots covers the search rows'
+// own root when the summary lookup finds no row for the trace: of two
+// spans whose ParentSpanId is empty, the one with the latest start names
+// the trace, the order the lookup picks by (traceql.RootSpanOrder).
 func TestSearch_RootSpanResolution_MultipleRoots(t *testing.T) {
 	t.Parallel()
 	const traceID = "dddddddddddddddddddddddddddddddd"
 	q := &stubQuerier{
 		samples: []chclient.Sample{
-			// Later "root" (broken trace).
+			// Later root — should win.
 			{
 				MetricName: "later-root",
 				Labels: map[string]string{
@@ -446,7 +464,7 @@ func TestSearch_RootSpanResolution_MultipleRoots(t *testing.T) {
 				Timestamp: time.Date(2026, 5, 12, 10, 0, 5, 0, time.UTC),
 				Value:     100_000_000,
 			},
-			// Earlier "root" — should win.
+			// Earlier root.
 			{
 				MetricName: "earliest-root",
 				Labels: map[string]string{
@@ -474,13 +492,13 @@ func TestSearch_RootSpanResolution_MultipleRoots(t *testing.T) {
 	if len(sr.Traces) != 1 {
 		t.Fatalf("expected 1 trace, got %d", len(sr.Traces))
 	}
-	if sr.Traces[0].RootTraceName != "earliest-root" {
-		t.Errorf("RootTraceName: got %q, want %q (earliest of multiple roots)",
-			sr.Traces[0].RootTraceName, "earliest-root")
+	if sr.Traces[0].RootTraceName != "later-root" {
+		t.Errorf("RootTraceName: got %q, want %q (latest of multiple roots)",
+			sr.Traces[0].RootTraceName, "later-root")
 	}
-	if sr.Traces[0].RootServiceName != "svcA" {
+	if sr.Traces[0].RootServiceName != "svcB" {
 		t.Errorf("RootServiceName: got %q, want %q",
-			sr.Traces[0].RootServiceName, "svcA")
+			sr.Traces[0].RootServiceName, "svcB")
 	}
 }
 
@@ -858,8 +876,8 @@ func TestSearch_StructuralJoin_RootSurfaced(t *testing.T) {
 	if lookupSQL == "" {
 		t.Fatalf("no follow-up root-lookup query was issued; queries=%v", q.queriedSQLs)
 	}
-	if !strings.Contains(lookupSQL, "argMin") {
-		t.Errorf("lookup SQL must use argMin to pick the per-trace root span; got %s", lookupSQL)
+	if !strings.Contains(lookupSQL, "argMaxIf") {
+		t.Errorf("lookup SQL must use argMaxIf to pick the per-trace root span; got %s", lookupSQL)
 	}
 	if !strings.Contains(lookupSQL, "ParentSpanId") {
 		t.Errorf("lookup SQL must filter on ParentSpanId; got %s", lookupSQL)

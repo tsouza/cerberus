@@ -26,7 +26,6 @@ import (
 	"github.com/tsouza/cerberus/internal/api/tempo"
 	"github.com/tsouza/cerberus/internal/chclienttest"
 	"github.com/tsouza/cerberus/internal/chsql"
-	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // threadingTable is the JSON-typed spans table this file seeds.
@@ -65,7 +64,7 @@ func newThreadingHandler(t *testing.T, strategies chsql.SchemaStrategies) *tempo
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, jsonAttrTracesDDL(threadingTable, "JSON", "JSON"))
 	c.Seed(t, threadingSeed())
-	s := schema.DefaultOTelTraces()
+	s := linklessTraces()
 	s.SpansTable = threadingTable
 	h := tempo.New(c, s, "v-test", nil)
 	h.Strategies = chsql.NewSchemaStrategiesCell(chsql.ResolvedSchemaStrategies{Traces: strategies})

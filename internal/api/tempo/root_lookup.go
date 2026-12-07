@@ -3,6 +3,7 @@ package tempo
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -11,24 +12,13 @@ import (
 	traceql_lower "github.com/tsouza/cerberus/internal/traceql"
 )
 
-// rootMetadata carries the root-span identification a follow-up CH
-// lookup recovers for a single trace. Empty fields mean the lookup
-// found no row matching (TraceId, ParentSpanId IN (empty or zero hex)) for
-// that TraceId — a true truncation where the trace's root is not in
-// otel_traces, vs. a structural-join / status-filter where the root
-// is present but absent from the original result set.
+// rootMetadata is what the summary lookup (resolveTraceRoots) answers for
+// one trace: its root span's name and service, and its whole extent.
 //
-// TraceDurationNs carries the whole-trace wall-clock span
-// (`max(span.end) - min(span.start)` across every span of the trace,
-// in nanoseconds). Tempo's /api/search reports `durationMs` as the
-// trace-wide wall-clock span, not the matched row's per-span
-// Duration; the search result set typically contains only matched
-// child spans (structural-join queries, `{ status = error }` against
-// child-only fixtures), so the per-row Sample.Value fallback in
-// toTraceSummaries under-reports vs. Tempo. The same follow-up CH
-// query that recovers RootSpanName + RootServiceName also computes
-// the trace-wide duration so applyRootMetadata can patch DurationMs
-// alongside the root identity.
+// ServiceName and SpanName are both empty for a trace none of whose spans
+// passes traceql.RootSpanCond. TraceDurationNs is the trace's extent
+// in nanoseconds, from its earliest span start to its latest span end
+// across every span of the trace, matched or not.
 type rootMetadata struct {
 	ServiceName     string
 	SpanName        string
@@ -49,46 +39,57 @@ const searchKeySpansOutside = "__cerberus_spansOutside"
 // its outside predicate.
 const spansOutsideCol = "SpansOutside"
 
-// resolveTraceRoots issues a follow-up CH query that fetches each
-// missing trace's root-span identity (SpanName + service.name) and the
-// whole-trace duration. The /api/search wrap projection projects only
-// the spans matched by the user's TraceQL predicate, so structural-
-// join queries (`>`, `<`, `>>`, `<<`, set ops) and filter queries that
-// exclude the root span (`{ status = error }` on a fixture where only
-// children carry that status) deliver result sets without a root row
-// and with per-span (not trace-wide) durations. The shaper anchors on
-// the earliest matched span as a fallback, but Tempo's wire spec pins
-// rootTraceName / rootServiceName to the **actual** root span at the
-// top of the trace tree and `durationMs` to the trace-wide wall-clock
-// span. This helper recovers both.
+// resolveSummaryTraces sets every summary of summaries, shaped from run, to
+// its whole trace's root and extent (applyRootMetadata): the answer run
+// already carries for its chosen traces when the search read it
+// (SearchRun), and otherwise one summary lookup (resolveTraceRoots) for the
+// summaries' traces.
+func (h *Handler) resolveSummaryTraces(ctx context.Context, run SearchRun, summaries []TraceSummary) error {
+	if run.rootsLooked {
+		applyRootMetadata(summaries, run.roots)
+		return nil
+	}
+	roots, err := h.resolveTraceRoots(ctx, summaryTraceIDs(summaries))
+	if err != nil {
+		return err
+	}
+	applyRootMetadata(summaries, roots)
+	return nil
+}
+
+// summaryTraceIDs returns the trace ids of summaries, in order.
+func summaryTraceIDs(summaries []TraceSummary) []string {
+	ids := make([]string, len(summaries))
+	for i := range summaries {
+		ids[i] = summaries[i].TraceID
+	}
+	return ids
+}
+
+// resolveTraceRoots runs the summary lookup for the traces traceIDs: one
+// statement that reads every span of those traces and answers, per trace,
+// the root span reference Tempo reports in a search summary
+// (rootTraceName, rootServiceName) and the trace's whole extent
+// (durationMs). A search's own rows hold only the spans its query matched,
+// which need not include the root and need not cover the trace, so the
+// search summaries read both from this lookup for every trace they return.
 //
-// Implementation: a chplan tree built by hand (no parser, no
-// optimizer pass needed) lowering to:
+// The statement is buildRootLookupPlan's:
 //
 //	SELECT
-//	  argMinIf(SpanName, Timestamp, ParentSpanId = '' OR ParentSpanId = '0000000000000000') AS RootSpanName,
-//	  argMinIf(ResourceAttributes['service.name'], Timestamp, ParentSpanId = '' OR ParentSpanId = '0000000000000000') AS RootSvc,
+//	  argMaxIf(SpanName, (Timestamp, SpanId), <RootSpanCond>) AS RootSpanName,
+//	  argMaxIf(ResourceAttributes['service.name'], (Timestamp, SpanId), <RootSpanCond>) AS RootSvc,
 //	  min(toUnixTimestamp64Nano(Timestamp)) AS TraceStartNs,
 //	  max(toUnixTimestamp64Nano(Timestamp) + toInt64(Duration)) AS TraceEndNs
 //	FROM otel_traces
 //	WHERE TraceId IN ('<id-1>', '<id-2>', ...)
 //	GROUP BY TraceId
 //
-// then an outer Project rewrites the Aggregate's columns into the
-// canonical chclient.Sample envelope (MetricName / Attributes /
-// TimeUnix / Value). Value carries `TraceEndNs - TraceStartNs` as
-// float64 so applyRootMetadata can patch summary.DurationMs alongside
-// the root identity.
+// under an outer Project into the chclient.Sample envelope (MetricName /
+// Attributes / TimeUnix / Value), Value carrying TraceEndNs - TraceStartNs.
 //
-// The WHERE clause is intentionally TraceId-only (no ParentSpanId
-// restriction) so the trace start/end aggregates see every span,
-// not just the root row. argMinIf isolates the root-span identity
-// inside the same group so the query stays a single round trip.
-//
-// Result is keyed by the canonical 32-char lowercase-hex TraceID (the
-// form the /api/search shaper surfaces on the wire post-#209; pre-fix,
-// this was the leading-zero-stripped variant). Returns an empty map
-// when traceIDs is empty; never returns nil on success.
+// Result is keyed by trace id as the search summaries carry it. Returns an
+// empty map when traceIDs is empty; never returns nil on success.
 func (h *Handler) resolveTraceRoots(ctx context.Context, traceIDs []string) (map[string]rootMetadata, error) {
 	return h.resolveTraceRootsWithin(ctx, traceIDs, nil)
 }
@@ -150,10 +151,9 @@ func (h *Handler) resolveTraceRootsWithin(ctx context.Context, traceIDs []string
 		// Sample.Value carries the trace-wide duration in nanoseconds
 		// (TraceEndNs - TraceStartNs), cast to float64 by the outer
 		// Project so the chclient cursor decodes positionally. The
-		// difference is non-negative by construction (max ≥ min); a
-		// negative read indicates a corrupt fixture and is treated as
-		// "no duration recovered" so the shaper's per-row fallback
-		// stays in place.
+		// difference is non-negative by construction (max ≥ min, every
+		// Duration non-negative); a negative read can only come from a
+		// negative stored Duration and reads as an instant trace.
 		var durationNs int64
 		if s.Value > 0 {
 			durationNs = int64(s.Value)
@@ -172,27 +172,19 @@ func (h *Handler) resolveTraceRootsWithin(ctx context.Context, traceIDs []string
 // Extracted so the SQL shape can be tested in isolation without going
 // through the chclient stub.
 //
-// The shape is intentionally rendered through the canonical wrap-
-// projection format (MetricName, Attributes, TimeUnix, Value) so the
-// existing chclient.Sample decoding picks it up without a new path.
-// The Attributes map carries the stripped-zero TraceID (the search-
-// path identity key) plus the root span's service.name; MetricName
-// carries the root SpanName. The `TimeUnix` column is a constant
-// placeholder (`now64(9)`) — the follow-up lookup contributes per-
-// trace metadata, not per-row timing. The `Value` column carries the
-// trace-wide wall-clock duration in nanoseconds (max-end minus min-
-// start across every span of the trace) cast to float64 so the
-// chclient cursor decodes positionally; the shaper's
-// applyRootMetadata reads it back and surfaces durationMs =
-// TraceDurationNs / 1e6 alongside the recovered root identity.
+// The shape is rendered through the canonical wrap-projection format
+// (MetricName, Attributes, TimeUnix, Value) so the existing
+// chclient.Sample decoding picks it up without a new path. MetricName
+// carries the root span's name, the Attributes map the trace id (the
+// search-path identity key) and the root span's service.name. TimeUnix is
+// a constant placeholder (`now64(9)`): the lookup contributes per-trace
+// metadata, not per-row timing. Value carries the trace's extent in
+// nanoseconds (latest span end minus earliest span start across every
+// span of the trace) as float64.
 //
-// The filter is TraceId-only (no ParentSpanId restriction) so the
-// trace start / end aggregates see every span of each affected
-// trace, not just the root row. The root-span identifying
-// aggregates use argMinIf with the (ParentSpanId IN (”,
-// '0000000000000000')) condition so they pick the earliest root
-// span within the same GROUP BY group — keeping the lookup a single
-// round trip while distinguishing root vs. non-root rows.
+// The filter is TraceId-only (no ParentSpanId restriction) so the extent
+// aggregates see every span of each trace; the root aggregates carry the
+// root-span test as their If condition, so one GROUP BY computes both.
 func buildRootLookupPlan(s schema.Traces, traceIDs []string) chplan.Node {
 	return buildRootLookupPlanWithin(s, traceIDs, nil)
 }
@@ -211,53 +203,38 @@ func buildRootLookupPlanWithin(s schema.Traces, traceIDs []string, outside chpla
 	// compose-smoke run 27307036248 with missing=1006) and the search
 	// response silently loses its root decoration. The IN tuple's
 	// elements are AST siblings, so parse depth stays constant no
-	// matter how many traces need root enrichment. Restricting to
-	// TraceId only lets the trace start / end aggregates see every span
-	// of the trace; argMinIf (below) carries the ParentSpanId
-	// restriction on the root-span identifying aggregates so the same
-	// group computes both. The ids are the search summaries' trace ids,
+	// matter how many traces the lookup reads. The ids are the search summaries' trace ids,
 	// the trace-id column's values as stored, so the list matches a
 	// stored id shorter than the canonical 32 hex characters too.
 	traceMatch := inStringList(s.TraceIDColumn, traceIDs)
 
-	// rootCond expresses ParentSpanId IN ('', '0000000000000000') — the
-	// on-disk root marker (pre-strip empty form + canonical 16-char
-	// zero form). Reused inside both argMinIf aggregates so they pick
-	// the root span among each TraceId group.
-	//
-	// This decoration is WIDER than the rootness test that answers a
-	// query. `{ rootName = … }` (internal/traceql/lower.go's
-	// traceScopedRootSpanCond) accepts only the empty spelling, because
-	// upstream's Span.IsRoot() is `len(ParentSpanID) == 0` and a query
-	// must return the spans reference returns (issue #1990). Here the
-	// wider marker decides whether a summary names a root at all: a trace
-	// whose only parentless span spells its parent as the zero hex reports
-	// that span as root, where reference Tempo reports the trace rootless.
-	// The OTel-CH exporter writes an absent parent as the empty string, so
-	// only another writer produces that spelling (issue #4326).
-	rootCond := inStringList(s.ParentSpanIDColumn, []string{"", "0000000000000000"})
+	// rootCond is reference Tempo's root-span test, and rootOrder the order
+	// its argMaxIf aggregates pick the root by among the spans that pass it;
+	// the trace-scoped root intrinsics apply the same two.
+	rootCond := traceql_lower.RootSpanCond(s)
+	rootOrder := traceql_lower.RootSpanOrder(s)
 
-	// argMinIf(SpanName, Timestamp, rootCond) AS RootSpanName.
+	// argMaxIf(SpanName, (Timestamp, SpanId), rootCond) AS RootSpanName.
 	aggSpanName := chplan.AggFunc{
-		Fn:          chplan.FnArgMin,
+		Fn:          chplan.FnArgMax,
 		Combinators: []chplan.AggCombinator{chplan.CombIf},
 		Args: []chplan.Expr{
 			&chplan.ColumnRef{Name: s.SpanNameColumn},
-			&chplan.ColumnRef{Name: s.TimestampColumn},
+			rootOrder,
 			rootCond,
 		},
 		Alias: "RootSpanName",
 	}
-	// argMinIf(ResourceAttributes['service.name'], Timestamp, rootCond) AS RootSvc.
+	// argMaxIf(ResourceAttributes['service.name'], (Timestamp, SpanId), rootCond) AS RootSvc.
 	aggSvc := chplan.AggFunc{
-		Fn:          chplan.FnArgMin,
+		Fn:          chplan.FnArgMax,
 		Combinators: []chplan.AggCombinator{chplan.CombIf},
 		Args: []chplan.Expr{
 			&chplan.MapAccess{
 				Map: &chplan.ColumnRef{Name: s.ResourceAttributesColumn},
 				Key: &chplan.LitString{V: "service.name"},
 			},
-			&chplan.ColumnRef{Name: s.TimestampColumn},
+			rootOrder,
 			rootCond,
 		},
 		Alias: "RootSvc",
@@ -382,36 +359,22 @@ func inStringList(col string, vals []string) chplan.Expr {
 	}
 }
 
-// applyRootMetadata patches each summary whose TraceID appears in
-// roots with the looked-up RootServiceName / RootTraceName /
-// DurationMs. Skips summaries with no matching root entry (the
-// lookup failed or returned no row for the trace; the earliest-span
-// fallback that toTraceSummaries already populated stays in place).
+// applyRootMetadata sets each summary whose TraceID appears in roots to
+// the summary lookup's answer for its trace: RootTraceName,
+// RootServiceName and DurationMs. A summary with no entry (the lookup
+// failed or found no row for the trace) keeps the values toTraceSummaries
+// read off the search's own rows.
 //
-// A lookup row answers for the whole trace, so its root identity
-// replaces the fallback even when empty: a trace none of whose spans is
-// a root carries no root span name and no root service, the fields
-// reference Tempo reads off the root span. FinishTraceSummaries then
-// reports the empty rootServiceName as rootSpanNotYetReceivedText.
-//
-// The duration patch is the source of truth for traces whose result
-// set lacked a root row: toTraceSummaries' fallback path picks the
-// max per-row Sample.Value, which for structural-join / status-
-// filter queries (where the result set only carries matched child
-// spans) under-reports vs. Tempo's trace-wide wall-clock span. The
-// follow-up CH query computes (max(Timestamp + Duration) -
-// min(Timestamp)) across every span of each affected trace and
-// surfaces the result via rootMetadata.TraceDurationNs; we patch it
-// in here when positive so summary.DurationMs matches Tempo. A summary
-// whose matched spans include the root (keepMatchedExtent) keeps its
-// matched extent, as one built from a matched root row does.
+// A lookup row answers for the whole trace, so its root identity replaces
+// the search rows' even when empty: a trace none of whose spans is a root
+// carries no root span name and no root service, the fields reference Tempo
+// reads off the root span. FinishTraceSummaries then reports the empty
+// rootServiceName as rootSpanNotYetReceivedText. Its extent replaces the
+// matched spans' extent the same way, an instant trace's zero included.
 //
 // Modifies the summaries slice in place; the slice header itself
 // (length, capacity, ordering) is unchanged.
 func applyRootMetadata(summaries []TraceSummary, roots map[string]rootMetadata) {
-	if len(roots) == 0 {
-		return
-	}
 	for i := range summaries {
 		root, ok := roots[summaries[i].TraceID]
 		if !ok {
@@ -419,12 +382,6 @@ func applyRootMetadata(summaries []TraceSummary, roots map[string]rootMetadata) 
 		}
 		summaries[i].RootTraceName = root.SpanName
 		summaries[i].RootServiceName = root.ServiceName
-		// Patch DurationMs only when the lookup recovered a positive
-		// trace-wide span (negative would indicate a corrupt fixture;
-		// zero means a single-instant trace and is indistinguishable
-		// from "no duration computed" so the per-row fallback stays).
-		if root.TraceDurationNs > 0 && !summaries[i].keepMatchedExtent {
-			summaries[i].DurationMs = int(root.TraceDurationNs / 1_000_000)
-		}
+		summaries[i].DurationMs = int(time.Duration(root.TraceDurationNs).Milliseconds())
 	}
 }

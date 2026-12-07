@@ -80,7 +80,6 @@ import (
 	"github.com/tsouza/cerberus/internal/api/tempo"
 	"github.com/tsouza/cerberus/internal/chclienttest"
 	"github.com/tsouza/cerberus/internal/chsql"
-	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // jsonAttrTracesDDL renders an otel_traces-shaped table named table with
@@ -153,7 +152,7 @@ func newAttrStrategyChDBServer(t *testing.T, c *chclienttest.Client, table, ddl,
 	t.Helper()
 	c.Seed(t, ddl)
 	c.Seed(t, seed)
-	s := schema.DefaultOTelTraces()
+	s := linklessTraces()
 	s.SpansTable = table
 	h := tempo.New(c, s, "v-test", nil)
 	h.Strategies = chsql.NewSchemaStrategiesCell(chsql.ResolvedSchemaStrategies{Traces: chsql.SchemaStrategies{Attrs: attrStrategies}})
