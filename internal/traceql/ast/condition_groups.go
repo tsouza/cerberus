@@ -29,45 +29,61 @@ var ErrTooManyConditionGroups = errors.New("maximum condition groups reached")
 // condition. It returns ErrTooManyConditionGroups when the OR branches
 // expand past MaxConditionGroups.
 func ExtractConditionGroups(query string) ([][]FetchCondition, error) {
-	query = strings.TrimSpace(query)
-	if query == "" {
+	head := leadingSpansetFilter(query)
+	if head == nil {
 		return nil, nil
 	}
-	expr, err := ParseLenient(query)
-	if err != nil {
-		return nil, nil
-	}
-	filter := firstSpansetFilter(expr.Pipeline)
-	if filter == nil {
-		return nil, nil
-	}
-	groups, reachedMax := splitConditions(filter.Expression)
-	for i, g := range groups {
-		g = slices.DeleteFunc(g, func(c FetchCondition) bool { return c.Op == OpNone })
-		if len(g) == 0 {
+	groups, overflow := expandGroups(flattenConditions(head.Expression, OpNone))
+	for i := range groups {
+		if groups[i] = withPredicates(groups[i]); len(groups[i]) == 0 {
 			return nil, nil
 		}
-		groups[i] = g
 	}
-	if reachedMax {
-		return nil, fmt.Errorf("%w (limit: %d). Reduce the number of OR conditions in the query", ErrTooManyConditionGroups, MaxConditionGroups)
+	if overflow {
+		return nil, TooManyConditionGroupsError()
 	}
 	return groups, nil
 }
 
-// firstSpansetFilter returns the spanset filter p opens with, looking into a
-// nested pipeline, or nil when p opens with anything else (findSpansetFilter).
-func firstSpansetFilter(p Pipeline) *SpansetFilter {
-	if len(p.Elements) == 0 {
+// TooManyConditionGroupsError is the client error for a tag-discovery query
+// past MaxConditionGroups, worded as reference Tempo words it.
+func TooManyConditionGroupsError() error {
+	return fmt.Errorf("%w (limit: %d). Reduce the number of OR conditions in the query", ErrTooManyConditionGroups, MaxConditionGroups)
+}
+
+// leadingSpansetFilter parses query leniently and returns the spanset filter
+// its pipeline opens with, looking into nested pipelines, or nil when the
+// query is empty, does not parse, or opens with anything else.
+func leadingSpansetFilter(query string) *SpansetFilter {
+	if strings.TrimSpace(query) == "" {
 		return nil
 	}
-	switch e := p.Elements[0].(type) {
-	case *SpansetFilter:
-		return e
-	case Pipeline:
-		return firstSpansetFilter(e)
+	root, err := ParseLenient(query)
+	if err != nil {
+		return nil
+	}
+	for p := root.Pipeline; len(p.Elements) > 0; {
+		switch head := p.Elements[0].(type) {
+		case *SpansetFilter:
+			return head
+		case Pipeline:
+			p = head
+		default:
+			return nil
+		}
 	}
 	return nil
+}
+
+// withPredicates returns the conditions of group that carry a predicate.
+func withPredicates(group []FetchCondition) []FetchCondition {
+	kept := make([]FetchCondition, 0, len(group))
+	for _, c := range group {
+		if c.Op != OpNone {
+			kept = append(kept, c)
+		}
+	}
+	return kept
 }
 
 // conditionOperation is one operand of the expanded expression: an AND of
@@ -77,53 +93,34 @@ type conditionOperation struct {
 	branches [][]FetchCondition
 }
 
-// splitConditions expands e into condition groups (splitReqConditions):
-// each OR operation multiplies the groups by its branch count, up to
-// MaxConditionGroups, and each AND operation adds its conditions to every
-// group. Empty groups are dropped. reachedMax reports that the expansion was
-// cut at MaxConditionGroups.
-func splitConditions(e FieldExpression) (groups [][]FetchCondition, reachedMax bool) {
-	ops := flattenConditions(e, OpNone)
-	total := 1
+// expandGroups returns the condition groups ops expand to, the cartesian
+// product of their OR branches in Tempo's order (splitReqConditions), each
+// group also holding every AND operation's conditions; overflow reports that
+// the product exceeds MaxConditionGroups, past which no group is built.
+// Group i takes, from each OR operation, the branch its position selects
+// when the groups are counted in mixed radix: the first OR operation varies
+// fastest, and every later one advances once per full cycle of the ones
+// before it, the cycle length saturating at MaxConditionGroups.
+func expandGroups(ops []conditionOperation) (groups [][]FetchCondition, overflow bool) {
+	product := 1
 	for _, op := range ops {
 		if op.or {
-			total *= len(op.branches)
-			if total > MaxConditionGroups {
-				total = MaxConditionGroups
-				break
-			}
+			product = min(product*len(op.branches), MaxConditionGroups+1)
 		}
 	}
-	groups = make([][]FetchCondition, total)
-	repeats := 1
-	for _, op := range ops {
-		branch, repeated := 0, 0
-		for i := range total {
+	groups = make([][]FetchCondition, min(product, MaxConditionGroups))
+	for i := range groups {
+		cycle := 1
+		for _, op := range ops {
 			if !op.or {
-				for _, conds := range op.branches {
-					groups[i] = append(groups[i], conds...)
-				}
+				groups[i] = append(groups[i], slices.Concat(op.branches...)...)
 				continue
 			}
-			groups[i] = append(groups[i], op.branches[branch]...)
-			repeated++
-			if repeated == repeats {
-				repeated = 0
-				branch++
-			}
-			if branch >= len(op.branches) {
-				branch = 0
-			}
-		}
-		if op.or {
-			repeats *= len(op.branches)
-			if repeats > MaxConditionGroups {
-				repeats = MaxConditionGroups
-				reachedMax = true
-			}
+			groups[i] = append(groups[i], op.branches[(i/cycle)%len(op.branches)]...)
+			cycle = min(cycle*len(op.branches), MaxConditionGroups)
 		}
 	}
-	return slices.DeleteFunc(groups, func(g []FetchCondition) bool { return len(g) == 0 }), reachedMax
+	return slices.DeleteFunc(groups, func(g []FetchCondition) bool { return len(g) == 0 }), product > MaxConditionGroups
 }
 
 // flattenConditions walks e into its condition operations

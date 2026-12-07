@@ -187,8 +187,7 @@ func (h *Handler) tagNarrowingOf(ctx context.Context, route TagsRoute, raw strin
 	// An unscoped requested tag is looked up under both scopes, each group
 	// once per scope, so its groups count twice against the cap.
 	if tag != nil && tag.Unscoped() && len(groups)*unscopedTagScopes > traceql.MaxConditionGroups {
-		return tagNarrowing{}, fmt.Errorf("%w: %w (limit: %d). Reduce the number of OR conditions in the query",
-			errParseStage, traceql.ErrTooManyConditionGroups, traceql.MaxConditionGroups)
+		return tagNarrowing{}, fmt.Errorf("%w: %w", errParseStage, traceql.TooManyConditionGroupsError())
 	}
 	// The storage layer reads no ID or start-time condition when it narrows
 	// tag discovery; a group left with none matches every span.
@@ -235,12 +234,15 @@ const unscopedTagScopes = 2
 // storage layer skips when it narrows tag discovery: span and trace IDs and
 // start times (vparquet's autocomplete iterators), which it does not fetch.
 func unreadTagCondition(intrinsic traceql.Intrinsic) bool {
-	switch intrinsic {
-	case traceql.IntrinsicSpanID, traceql.IntrinsicSpanStartTime,
-		traceql.IntrinsicTraceID, traceql.IntrinsicTraceStartTime:
-		return true
-	}
-	return false
+	return unreadTagIntrinsics[intrinsic]
+}
+
+// unreadTagIntrinsics are the intrinsics unreadTagCondition reports.
+var unreadTagIntrinsics = map[traceql.Intrinsic]bool{
+	traceql.IntrinsicSpanID:         true,
+	traceql.IntrinsicSpanStartTime:  true,
+	traceql.IntrinsicTraceID:        true,
+	traceql.IntrinsicTraceStartTime: true,
 }
 
 // literalAnswersTag reports whether a literal compared with tag can stand in
