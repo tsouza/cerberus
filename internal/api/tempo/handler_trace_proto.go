@@ -122,7 +122,7 @@ func groupBatchesProto(samples []chclient.Sample) *tempopb.Trace {
 			ss.Spans = append(ss.Spans, &tracev1.Span{
 				TraceId:           hexToBytesPadded(row.meta[traceByIDKeyTraceID], traceIDByteLen),
 				SpanId:            hexToBytesPadded(row.meta[traceByIDKeySpanID], spanIDByteLen),
-				ParentSpanId:      hexToBytesPadded(row.meta[traceByIDKeyParentSpanID], spanIDByteLen),
+				ParentSpanId:      hexToBytesPadded(traceParentSpanID(row.meta), spanIDByteLen),
 				Name:              row.sample.MetricName,
 				Kind:              spanKindFromCH(row.meta[traceByIDKeySpanKind]),
 				StartTimeUnixNano: uint64(row.sample.Timestamp.UnixNano()),

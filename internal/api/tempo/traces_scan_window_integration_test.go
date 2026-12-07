@@ -343,7 +343,7 @@ func scanWinDoGet(t *testing.T, mux *http.ServeMux, q *loggedCappedQuerier, mark
 
 // scanWinRequestReadRows flushes the query log and sums read_rows across every
 // QueryFinish carrying marker — the genuine row count the production request
-// touched across all its CH queries (search + any missing-root resolve).
+// touched across all its CH queries (search + its summary lookup).
 func scanWinRequestReadRows(ctx context.Context, t *testing.T, conn driver.Conn, marker string) uint64 {
 	t.Helper()
 	if err := conn.Exec(ctx, "SYSTEM FLUSH LOGS"); err != nil {

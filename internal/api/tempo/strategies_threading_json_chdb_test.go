@@ -3,7 +3,7 @@
 // chDB-backed coverage of every Tempo statement the handler emits on its own
 // — outside the engine's Lang-driven threading — against a table whose
 // SpanAttributes and ResourceAttributes are both JSON-typed: the metrics
-// exemplars, the histogram and scalar metrics matrices, the missing-root
+// exemplars, the histogram and scalar metrics matrices, the search summary
 // lookup, and the tag-discovery lookups the gRPC service shares. Each one
 // renders a Map subscript, which ClickHouse rejects on a JSON column
 // (ILLEGAL_TYPE_OF_ARGUMENT), unless the request's traces strategies reach
@@ -26,7 +26,6 @@ import (
 	"github.com/tsouza/cerberus/internal/api/tempo"
 	"github.com/tsouza/cerberus/internal/chclienttest"
 	"github.com/tsouza/cerberus/internal/chsql"
-	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // threadingTable is the JSON-typed spans table this file seeds.
@@ -65,7 +64,7 @@ func newThreadingHandler(t *testing.T, strategies chsql.SchemaStrategies) *tempo
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, jsonAttrTracesDDL(threadingTable, "JSON", "JSON"))
 	c.Seed(t, threadingSeed())
-	s := schema.DefaultOTelTraces()
+	s := bareTraces()
 	s.SpansTable = threadingTable
 	h := tempo.New(c, s, "v-test", nil)
 	h.Strategies = chsql.NewSchemaStrategiesCell(chsql.ResolvedSchemaStrategies{Traces: strategies})
@@ -154,11 +153,12 @@ func TestJSONAttrs_MetricsHistogram_ChDB(t *testing.T) {
 	}
 }
 
-// TestJSONAttrs_SearchResolvesMissingRoot_ChDB pins the missing-root lookup
-// (resolveTraceRoots) over a JSON-typed ResourceAttributes: trace a's
-// matched span is its child, so the root's service — frontend, read from
-// ResourceAttributes by the lookup — names the trace.
-func TestJSONAttrs_SearchResolvesMissingRoot_ChDB(t *testing.T) {
+// TestJSONAttrs_SearchSummaryLookup_ChDB pins the search summary lookup
+// (resolveTraceRoots) over a JSON-typed ResourceAttributes, which it reads
+// the root's service from on a table with no ServiceName column: trace a's
+// matched span is its child, so the root's service — frontend — names the
+// trace.
+func TestJSONAttrs_SearchSummaryLookup_ChDB(t *testing.T) {
 	srv := serve(t, newThreadingHandler(t, threadingJSONStrategies))
 	body := getOK(t, srv.URL+"/api/search?"+url.Values{
 		"q":     {`{ span.custom_tag = "checkout" }`},

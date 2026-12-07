@@ -40,6 +40,13 @@
 #   * One more trace, orphan/0 (service "orphan"), with no root span: an
 #     entry span (Server, "orphan.entry", 2s) whose parent is never
 #     ingested, and its child ("orphan.child"); no span attributes
+#   * Four more traces, summary/0..3 (service "summary"), each an entry
+#     span (Server, "summary.entry.<i>", 100ms) and a child
+#     ("summary.child.<i>", Client) ending 150ms into the trace:
+#     summary/1 adds a second parentless span ("summary.second-root",
+#     starting 20ms in, pushed after the entry span); summary/2's entry
+#     span links child_of to a span of its own trace; summary/3's entry
+#     span names the all-zero span id as its parent
 #   * Resource attrs: service.name, deployment.env="compat-test",
 #     telemetry.sdk="cerberus-tempo-compat-seeder", trace.fixture="pr3"
 #   * Span attrs (root): http.method=GET, http.target=/api/<svc>/<idx>,
@@ -51,7 +58,7 @@
 #   * Anchor: rolling — recomputed per run as `now() - 5m` (see
 #     driver/seeder.go::currentAnchor). Each trace shifted by (svcIdx*25 +
 #     traceIdx) seconds — the last rooted trace lands ~100s after anchor,
-#     and the rootless trace at 100s.
+#     the rootless trace at 100s, and summary/<i> at 101+i s.
 #
 # Diff strategy reminder (see differ.go top-of-file):
 #   * Trace IDs are the diff key as-is: cerberus emits the real
@@ -781,9 +788,10 @@ samples_non_negative
 metrics_rate_after_group_aggregate_filter
 # A spanset-aggregate filter after by() counts the spans of each group. The
 # seeder gives a trace's children distinct kinds and its root kind Server, so
-# the only group of more than one span is a root with a Server child: the rate
-# counts those two spans of each such trace. Counting per trace instead would
-# keep every span of every trace.
+# the only groups of more than one span are a root with a Server child and
+# summary/1's two parentless Server spans: the rate counts those two spans of
+# each such trace. Counting per trace instead would keep every span of every
+# trace.
 -- query --
 { } | by(kind) | count() > 1 | rate()
 -- endpoint --
@@ -1301,7 +1309,8 @@ tags_v2
 link
 # Same shape as tags_v2_event one column over: cerberus reads
 # `Links`.`Attributes`, Tempo reads its link-attribute branch, and the
-# seeder writes no span links, so both report an empty scope list.
+# seeder's one span link (summary/2's child_of link) carries the one key
+# both report.
 
 -- name --
 tags_v2_trace
@@ -1783,8 +1792,9 @@ search
 #     lists that the seeder fixture populates with a value a case can
 #     bound (span:kind, span:name, span:duration, span:status,
 #     span:statusMessage, span:id, span:parentID, instrumentation:name,
-#     instrumentation:version) or provably leaves empty (event:name,
-#     link:traceID — the seeder emits no span events and no links).
+#     instrumentation:version) or provably leaves empty (event:name — the
+#     seeder emits no span events), and link:traceID, which only
+#     summary/2's one link carries.
 #   * Shapes: each intrinsic is compared with the operator of the
 #     matching seed in the grammar's test/expression.txt (`{ kind = client
 #     }`, `{ .a =~ "test" }`, `{ duration > 1s }`, `{ status != error }`,
@@ -1821,16 +1831,16 @@ search
 -- name --
 static_bool_and_not_static_false
 # The same shape with the negated comparison false: `true && !false` is
-# true for every span, so all 101 traces match. A backend that answers the
+# true for every span, so all 105 traces match. A backend that answers the
 # NOT over a static as constant-false matches none.
 -- query --
 { ("test" = "test") && !("test" = "other") }
 -- endpoint --
 search
 -- expected_min_traces --
-101
+105
 -- expected_max_traces --
-101
+105
 
 -- name --
 static_bool_top_not_static
@@ -1843,9 +1853,9 @@ static_bool_top_not_static
 -- endpoint --
 search
 -- expected_min_traces --
-101
+105
 -- expected_max_traces --
-101
+105
 
 -- name --
 static_bool_or_not_static_beside_span
@@ -1853,7 +1863,7 @@ static_bool_or_not_static_beside_span
 # a span-referencing comparison. Reference folds `!false` to a Static, which
 # hands its fetch layer no condition, so only the 25 checkout traces the
 # sibling's condition fetches match. A backend that evaluates the NOT as
-# true for every span matches all 101 traces.
+# true for every span matches all 105 traces.
 -- query --
 { resource.service.name = "checkout" || !("test" = "other") }
 -- endpoint --
@@ -1867,7 +1877,7 @@ search
 static_bool_or_true_beside_span
 # The literal `true` as an operand of the top-level OR beside a
 # span-referencing comparison: the same fetch-layer restriction as above, so
-# the 25 checkout traces match, not all 101.
+# the 25 checkout traces match, not all 105.
 -- query --
 { resource.service.name = "checkout" || true }
 -- endpoint --
@@ -1881,47 +1891,47 @@ search
 static_bool_nested_or_not_static
 # The same NOT under an OR nested inside an AND: reference evaluates the
 # folded `true` there, so the OR holds for every span and every trace's
-# Server root matches (all 101 traces). A backend that drops the NOT as the
+# Server root matches (all 105 traces). A backend that drops the NOT as the
 # OR's identity element matches only the 25 checkout traces.
 -- query --
 { (resource.service.name = "checkout" || !("test" = "other")) && kind = server }
 -- endpoint --
 search
 -- expected_min_traces --
-101
+105
 -- expected_max_traces --
-101
+105
 
 -- name --
 static_bool_or_true_beside_spanset_and
 # `|| true` in a filter that shares the fetch request with another filter:
 # reference fetches the checkout spans and the Server spans, and the left
 # filter holds for every fetched span, so every trace with a Server root
-# matches (all 101). A backend that drops the `true` matches only the 25
+# matches (all 105). A backend that drops the `true` matches only the 25
 # checkout traces.
 -- query --
 { resource.service.name = "checkout" || true } && { kind = server }
 -- endpoint --
 search
 -- expected_min_traces --
-101
+105
 -- expected_max_traces --
-101
+105
 
 -- name --
 static_bool_or_true_beside_trace_scoped
 # `|| true` beside a trace-scoped condition: reference does not filter spans
 # by a trace-level condition in an OR, so it fetches every span and the
-# filter holds for each; all 101 traces match although no root span is
+# filter holds for each; all 105 traces match although no root span is
 # named `nonexistent`. A backend that drops the `true` matches none.
 -- query --
 { trace:rootName = "nonexistent" || true }
 -- endpoint --
 search
 -- expected_min_traces --
-101
+105
 -- expected_max_traces --
-101
+105
 
 -- name --
 scoped_span_kind_consumer
@@ -2048,14 +2058,17 @@ search
 0
 
 -- name --
-scoped_link_trace_id_absent
-# The seeder emits no span links, so no trace matches on either backend.
+scoped_link_trace_id_present
+# The seeder emits one span link, summary/2's child_of link, so exactly that
+# trace matches on both backends.
 -- query --
 { link:traceID != nil }
 -- endpoint --
 search
+-- expected_min_traces --
+1
 -- expected_max_traces --
-0
+1
 
 -- name --
 cross_scope_attribute_never_equal
@@ -2580,3 +2593,88 @@ metrics_range
 60s
 -- expect_status --
 400
+
+# --- Search summary trace-level fields (#4315, #4326) ---
+#
+# A search summary's rootTraceName / rootServiceName name the trace's root
+# span and its durationMs is the whole trace's extent, whichever spans the
+# query matched. The summary/<i> traces (seeder.go::newSummaryTraces) each
+# end 150ms in, past their entry spans' 100ms:
+#   * summary/0 — one root, matched by `kind = server`;
+#   * summary/1 — two parentless spans pushed in start order: the later,
+#     "summary.second-root", is the root on both backends;
+#   * summary/2 — the parentless entry span links child_of to its own
+#     trace, so the trace has no root;
+#   * summary/3 — the entry span names the all-zero parent, which
+#     reference Tempo stores as no parent: it is the root.
+# The differ compares every returned trace's rootTraceName,
+# rootServiceName and durationMs between the backends.
+
+-- name --
+search_summary_root_matched
+-- query --
+{ resource.service.name = "summary" && kind = server }
+-- endpoint --
+search
+-- expected_min_traces --
+4
+-- expected_max_traces --
+4
+
+-- name --
+search_summary_root_matched_count
+-- query --
+{ resource.service.name = "summary" && kind = server } | count() > 0
+-- endpoint --
+search
+-- expected_min_traces --
+4
+-- expected_max_traces --
+4
+
+-- name --
+search_summary_root_matched_by_name
+-- query --
+{ resource.service.name = "summary" && kind = server } | by(name)
+-- endpoint --
+search
+-- expected_min_traces --
+4
+-- expected_max_traces --
+4
+
+-- name --
+search_summary_root_unmatched
+-- query --
+{ resource.service.name = "summary" && kind = client }
+-- endpoint --
+search
+-- expected_min_traces --
+4
+-- expected_max_traces --
+4
+
+-- name --
+search_summary_root_name_intrinsic
+# Only summary/1's root is named "summary.second-root"; its other
+# parentless span is not its root.
+-- query --
+{ rootName = "summary.second-root" }
+-- endpoint --
+search
+-- expected_min_traces --
+1
+-- expected_max_traces --
+1
+
+-- name --
+search_summary_root_service_intrinsic
+# summary/2 has no root, so three of the four summary traces match.
+-- query --
+{ rootServiceName = "summary" }
+-- endpoint --
+search
+-- expected_min_traces --
+3
+-- expected_max_traces --
+3

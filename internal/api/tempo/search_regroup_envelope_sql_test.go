@@ -8,9 +8,8 @@ import (
 
 // TestSearch_RegroupEnvelope_SQLShape pins the statement a search ending in
 // by() or coalesce() sends: one aggregate per trace over the stage's own
-// input, recording whether a root span matched. Over a scan it also reads
-// the matched root's name and service; over a structural relation it reads
-// neither, and the root lookup names the root. Each query below would
+// input, which reads no root span, since the summary lookup names every
+// returned trace's root. Each query below would
 // otherwise group by trace and key (or span) first, holding a representative
 // span's name, ResourceAttributes and ParentSpanId per group, and fold the
 // groups into traces in a second aggregate.
@@ -33,26 +32,15 @@ func TestSearch_RegroupEnvelope_SQLShape(t *testing.T) {
 				"any(`SpanName`)",
 				"any(`ResourceAttributes`",
 				"any(`ParentSpanId`)",
+				"AS `RootName`",
+				"AS `RootMatched`",
 			} {
 				if strings.Contains(sql, absent) {
 					t.Errorf("SQL contains %q:\n%s", absent, sql)
 				}
 			}
-			rootName := "argMax(`SpanName`, (`ParentSpanId` IN (?, ?, ?))) AS `RootName`"
-			if strings.Contains(q, ">>") {
-				if strings.Contains(sql, rootName) {
-					t.Errorf("SQL over a structural relation reads the root's name:\n%s", sql)
-				}
-			} else if !strings.Contains(sql, rootName) {
-				t.Errorf("SQL lacks %q:\n%s", rootName, sql)
-			}
-			for _, want := range []string{
-				"GROUP BY `TraceId`",
-				"max((`ParentSpanId` IN (?, ?, ?))) AS `RootMatched`",
-			} {
-				if !strings.Contains(sql, want) {
-					t.Errorf("SQL lacks %q:\n%s", want, sql)
-				}
+			if !strings.Contains(sql, "GROUP BY `TraceId`") {
+				t.Errorf("SQL lacks the per-trace aggregate:\n%s", sql)
 			}
 		})
 	}

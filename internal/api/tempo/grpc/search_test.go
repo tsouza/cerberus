@@ -110,9 +110,7 @@ func (s *stubCursorQuerier) QueryStrings(_ context.Context, sql string, _ ...any
 // canonical wrap-projection output: MetricName carries SpanName, the
 // reserved __cerberus_traceID label carries the 32-char hex TraceID,
 // Timestamp carries the span start, Value carries the per-row span
-// duration in ns. Spans are root-anchored (ParentSpanID == "0" — the
-// post-strip form of 0000000000000000) so toTraceSummaries doesn't
-// flag the trace as missing-root.
+// duration in ns. Spans carry ParentSpanID "0", a parent no row has.
 func makeSearchRow(traceID, spanName, service string, ts time.Time, durationMs int64) chclient.Sample {
 	return chclient.Sample{
 		MetricName: spanName,

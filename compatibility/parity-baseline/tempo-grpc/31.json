@@ -2,7 +2,5 @@
   "schema_version": 1,
   "head": "tempo-grpc",
   "bucket": "31",
-  "cases": [
-    "search | scoped_link_trace_id_absent"
-  ]
+  "cases": []
 }

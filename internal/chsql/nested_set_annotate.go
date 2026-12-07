@@ -233,7 +233,7 @@ func (e *emitter) buildNestedSetNumbering(n *chplan.NestedSetAnnotate, scope Fra
 		)
 	}
 
-	// Anchor: the root spans (ParentSpanId = '') of every trace the
+	// Anchor: the root spans (parentlessFrag) of every trace the
 	// input touches. The trace-id IN scope keeps the walk off
 	// unrelated traces; the walk itself is NOT time-bounded (Tempo
 	// numbers whole traces at ingest, search window notwithstanding).
@@ -286,7 +286,7 @@ func (e *emitter) buildNestedSetNumbering(n *chplan.NestedSetAnnotate, scope Fra
 
 	anchorConds := appendNonNilFrags(
 		[]Frag{
-			Eq(Col(n.ParentSpanIDColumn), InlineLit(rootParentSpanID)),
+			parentlessFrag(Col(n.ParentSpanIDColumn)),
 			// scope already carries its own parens; InSubquery adds none,
 			// giving `<TraceId> IN (SELECT …)` with a single paren pair.
 			anchorTraceIn,
@@ -565,7 +565,7 @@ func (e *emitter) traceScopeFrag(n chplan.Node, traceIDCol string) (Frag, error)
 // fromUnixTimestamp64Nano(nano)`), and because both call sites pass the SAME
 // nanos the numbering scope and leaf gate stay byte-identical.
 func boundedRootScopeFrag(spansTable, traceIDCol, parentCol, tsCol string, limit, startNano, endNano int64) Frag {
-	where := []Frag{Eq(Col(parentCol), InlineLit(""))}
+	where := []Frag{parentlessFrag(Col(parentCol))}
 	if startNano != 0 {
 		where = append(where, Gte(Col(tsCol), Call("fromUnixTimestamp64Nano", InlineLit(startNano))))
 	}
