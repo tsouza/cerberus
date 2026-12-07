@@ -32,21 +32,26 @@ func Parse(s string) (expr *RootExpr, err error) {
 	return validateAndRewrite(root)
 }
 
-// ParseLenient parses autocomplete-shaped TraceQL. It first preserves Parse's
-// strict result exactly; only after that fails does it replace a comparison
-// with no right-hand operand by `true` and retry. This matches Tempo tag
-// discovery semantics: valid conjuncts still narrow, while the half-typed
-// matcher contributes no condition yet.
+// ParseLenient parses autocomplete-shaped TraceQL as reference Tempo's
+// ParseLenient (pkg/traceql/lenient_parser.go) does. A query that parses and
+// validates is returned as written, with none of Parse's rewrites
+// (ParseNoOptimizations). Otherwise the comparison operator of each matcher
+// whose right-hand operand has not been typed yet is removed, which leaves
+// its attribute bare; the cleaned query is parsed, a spanset filter that is
+// a bare attribute alone becomes `true` (removeBareAttributes), and the
+// result is validated and rewritten as Parse rewrites it.
 func ParseLenient(s string) (*RootExpr, error) {
-	expr, originalErr := Parse(s)
+	root, originalErr := parseTree(s)
 	if originalErr == nil {
-		return expr, nil
+		if originalErr = root.validate(); originalErr == nil {
+			return root, nil
+		}
 	}
 	toks, lexErr := tokenize(s)
 	if lexErr != nil {
 		return nil, originalErr
 	}
-	cleaned, changed := replaceIncompleteMatchers(toks)
+	cleaned, changed := removeIncompleteMatchers(toks)
 	if !changed {
 		return nil, originalErr
 	}
@@ -54,11 +59,35 @@ func ParseLenient(s string) (*RootExpr, error) {
 	if err != nil {
 		return nil, originalErr
 	}
-	expr, err = validateAndRewrite(root)
+	removeBareAttributes(root.Pipeline)
+	expr, err := validateAndRewrite(root)
 	if err != nil {
 		return nil, originalErr
 	}
 	return expr, nil
+}
+
+// removeBareAttributes replaces each spanset filter of p, at any depth, whose
+// whole expression is a bare attribute, the leftover of an incomplete
+// matcher, with `true`.
+func removeBareAttributes(p Pipeline) {
+	for _, el := range p.Elements {
+		removeBareAttributesIn(el)
+	}
+}
+
+func removeBareAttributesIn(el any) {
+	switch e := el.(type) {
+	case *SpansetFilter:
+		if _, ok := e.Expression.(Attribute); ok {
+			e.Expression = NewStaticBool(true)
+		}
+	case SpansetOperation:
+		removeBareAttributesIn(e.LHS)
+		removeBareAttributesIn(e.RHS)
+	case Pipeline:
+		removeBareAttributes(e)
+	}
 }
 
 func validateAndRewrite(root *RootExpr) (*RootExpr, error) {
@@ -81,43 +110,21 @@ func validateAndRewrite(root *RootExpr) (*RootExpr, error) {
 	return applyRewrites(root), nil
 }
 
-// replaceIncompleteMatchers substitutes a field comparison whose RHS has not
-// been typed yet with boolean true. Working on the native lexer tokens keeps
-// quoted attribute names and string literals opaque and avoids a second,
-// subtly different TraceQL tokenizer in the API layer.
-func replaceIncompleteMatchers(toks []token) ([]token, bool) {
-	remove := make([]bool, len(toks))
-	replace := make(map[int]token)
-	for i, tok := range toks {
-		if !isComparisonToken(tok.kind) || i+1 >= len(toks) || !isIncompleteMatcherBoundary(toks[i+1].kind) {
-			continue
-		}
-		start := i - 1
-		for start >= 0 && !isMatcherStartBoundary(toks[start].kind) {
-			start--
-		}
-		start++
-		if start >= i {
-			continue
-		}
-		for j := start; j <= i; j++ {
-			remove[j] = true
-		}
-		replace[start] = token{kind: tokTrue, line: toks[start].line, col: toks[start].col}
-	}
-	if len(replace) == 0 {
-		return toks, false
-	}
+// removeIncompleteMatchers removes the comparison operator of each matcher
+// whose right-hand operand has not been typed yet, leaving its attribute
+// bare. Working on the native lexer tokens keeps quoted attribute names and
+// string literals opaque and avoids a second, subtly different TraceQL
+// tokenizer in the API layer.
+func removeIncompleteMatchers(toks []token) ([]token, bool) {
 	out := make([]token, 0, len(toks))
 	for i, tok := range toks {
-		if replacement, ok := replace[i]; ok {
-			out = append(out, replacement)
+		if isComparisonToken(tok.kind) && i > 0 && !isMatcherStartBoundary(toks[i-1].kind) &&
+			i+1 < len(toks) && isIncompleteMatcherBoundary(toks[i+1].kind) {
+			continue
 		}
-		if !remove[i] {
-			out = append(out, tok)
-		}
+		out = append(out, tok)
 	}
-	return out, true
+	return out, len(out) != len(toks)
 }
 
 func isComparisonToken(kind tokenKind) bool {

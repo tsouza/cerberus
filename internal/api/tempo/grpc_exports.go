@@ -10,6 +10,7 @@ import (
 	"github.com/tsouza/cerberus/internal/engine"
 	"github.com/tsouza/cerberus/internal/telemetry"
 	traceql_lower "github.com/tsouza/cerberus/internal/traceql"
+	traceql "github.com/tsouza/cerberus/internal/traceql/ast"
 )
 
 // This file exports a narrow, deliberately-small surface of the Tempo
@@ -112,6 +113,9 @@ type ResolvedTagName struct {
 	// handler treats them as opaque and just passes the struct back
 	// into BuildTagValuesSQL.
 	mapScope attrMapScope
+	// tag is the attribute the name parses as, which a `q` condition
+	// comparing it with a literal answers directly (tagNarrowingOf).
+	tag *traceql.Attribute
 }
 
 // ResolveTagName parses the URL-path / RPC-field tag name as a
@@ -127,6 +131,7 @@ func (h *Handler) ResolveTagName(name string) (ResolvedTagName, error) {
 		IntrinsicName: r.IntrinsicName,
 		Key:           r.Key,
 		mapScope:      r.MapScope,
+		tag:           requestedTag(name),
 	}, err
 }
 
@@ -150,10 +155,18 @@ func (h *Handler) ResolveTagName(name string) (ResolvedTagName, error) {
 func (h *Handler) FetchTagValues(
 	ctx context.Context, r ResolvedTagName, route TagsRoute, query string, start, end time.Time,
 ) (values []string, valueType string, err error) {
-	filter, err := h.tagQueryFilter(ctx, route, query, start, end)
+	narrowing, err := h.tagNarrowingOf(ctx, route, query, r.tag, start, end)
 	if err != nil {
 		return nil, "", err
 	}
+	if narrowing.skipLookup {
+		valueType = "string"
+		if r.IsIntrinsic {
+			valueType = intrinsicType(r.IntrinsicName)
+		}
+		return sortedUnique(narrowing.literals), valueType, nil
+	}
+	filter := narrowing.filter
 	var (
 		sqlStr        string
 		args          []any
@@ -176,7 +189,7 @@ func (h *Handler) FetchTagValues(
 	if err != nil {
 		return nil, "", err
 	}
-	return sortedUnique(raw), valueType, nil
+	return sortedUnique(append(raw, narrowing.literals...)), valueType, nil
 }
 
 // ExecMetricsRangeResult is the post-execution intermediate shape the

@@ -3,11 +3,13 @@ package tempo
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/chsql"
 	traceql_lower "github.com/tsouza/cerberus/internal/traceql"
+	traceql "github.com/tsouza/cerberus/internal/traceql/ast"
 )
 
 // This file implements the optional `q=<TraceQL>` narrowing filter on the
@@ -107,48 +109,128 @@ func (rt TagsRoute) narrowingQuery(raw string) string {
 }
 
 // tagQueryFilter turns the raw `q` query parameter into the extra WHERE
-// conjunct a discovery lookup runs under — the per-scope key lookups on
-// the name routes, the per-key value lookups on the value routes. An
-// empty `q` — and any `q` at all on a V1 route, which does not take
-// one — yields a nil Frag, and a nil Frag adds no clause, so those
-// requests are unchanged down to the
-// rendered SQL. Routing the parameter through TagsRoute here rather than at
-// the call sites is what keeps a V1 caller from ever reaching the parser:
-// upstream answers a malformed V1 `q` with a 200 and the unfiltered key
-// set, and a route that parsed it would answer 400 instead.
-//
-// V2 tag discovery deliberately follows Tempo's backwards-compatible
-// leniency: incomplete matchers retain their valid conjuncts, while a query
-// that still cannot parse, lower, or reduce to one span-row predicate falls
-// back to the unfiltered set. Grafana sends those half-typed queries during
-// autocomplete, and upstream treats an extraction failure as no filter rather
-// than a client error.
+// conjunct a tag-NAME lookup runs under (tagNarrowingOf, with no tag). An
+// empty `q`, and any `q` at all on a V1 route, which does not take one,
+// yields a nil Frag, and a nil Frag adds no clause, so those requests are
+// unchanged down to the rendered SQL. Routing the parameter through
+// TagsRoute here rather than at the call sites is what keeps a V1 caller
+// from ever reaching the parser: upstream answers a malformed V1 `q` with a
+// 200 and the unfiltered key set, and a route that parsed it would answer
+// 400 instead.
 func (h *Handler) tagQueryFilter(ctx context.Context, route TagsRoute, raw string, start, end time.Time) (chsql.Frag, error) {
+	n, err := h.tagNarrowingOf(ctx, route, raw, nil, start, end)
+	return n.filter, err
+}
+
+// tagNarrowing is what a tag-discovery request's `q` narrows its lookup to.
+type tagNarrowing struct {
+	// filter is the span-row predicate the lookup reads under; nil narrows
+	// nothing.
+	filter chsql.Frag
+	// literals are the values a tag-VALUE request answers without reading
+	// them: the literal of each condition group that compares the requested
+	// tag for equality.
+	literals []string
+	// skipLookup is set when every condition group is such a group, so the
+	// values are the literals alone.
+	skipLookup bool
+}
+
+// tagNarrowingOf derives a discovery lookup's narrowing from `q` the way
+// reference Tempo does (traceql.ExtractConditionGroups, then
+// Engine.ExecuteTagValues / ExecuteTagNames and vparquet's FetchTagValues /
+// FetchTagNames). `q` is reduced to condition groups: one per combination of
+// its first spanset filter's OR branches, each the conditions its
+// comparisons hand the fetch layer. A span qualifies when it satisfies every
+// condition of one group, so the filter is the disjunction of the groups'
+// conjunctions. A query that yields no group narrows nothing, and so does a
+// group with a condition on an unscoped attribute, which the storage layer
+// answers with the unfiltered set; a query whose OR branches expand past
+// traceql.MaxConditionGroups is a client error.
+//
+// On a tag-VALUE request, tag is the requested tag. A group holding an
+// equality between that tag and a literal answers the literal without a
+// lookup and leaves the filter; the lookup runs only for the other groups.
+func (h *Handler) tagNarrowingOf(ctx context.Context, route TagsRoute, raw string, tag *traceql.Attribute, start, end time.Time) (tagNarrowing, error) {
 	raw = route.narrowingQuery(raw)
 	if raw == "" {
-		return nil, nil
+		return tagNarrowing{}, nil
 	}
-	ctx = traceql_lower.WithSearchWindow(ctx, start, end)
-	expr, err := parseLenientExpr(ctx, raw)
+	groups, err := traceql.ExtractConditionGroups(raw)
 	if err != nil {
-		return nil, nil
+		return tagNarrowing{}, fmt.Errorf("%w: %w", errParseStage, err)
 	}
-	plan, err := traceql_lower.Lower(ctx, expr, h.Schema)
+	if len(groups) == 0 {
+		return tagNarrowing{}, nil
+	}
+	var n tagNarrowing
+	if tag != nil {
+		groups = slices.DeleteFunc(groups, func(g []traceql.FetchCondition) bool {
+			i := slices.IndexFunc(g, func(c traceql.FetchCondition) bool {
+				return c.Op == traceql.OpEqual && c.Attribute.SameField(*tag)
+			})
+			if i < 0 {
+				return false
+			}
+			n.literals = append(n.literals, g[i].Operand.EncodeToString(false))
+			return true
+		})
+		if len(groups) == 0 {
+			n.skipLookup = true
+			return n, nil
+		}
+	}
+	for _, g := range groups {
+		if slices.ContainsFunc(g, func(c traceql.FetchCondition) bool {
+			return c.Attribute.Intrinsic == traceql.IntrinsicNone && c.Attribute.Scope == traceql.AttributeScopeNone
+		}) {
+			return n, nil
+		}
+	}
+	plan, err := traceql_lower.Lower(traceql_lower.WithSearchWindow(ctx, start, end), conditionGroupsQuery(groups), h.Schema)
 	if err != nil {
-		return nil, nil
+		return n, nil
 	}
 	pred, ok := spanRowPredicate(plan)
 	if !ok {
-		return nil, nil
-	}
-	if literal, ok := pred.(*chplan.LitBool); ok && literal.V {
-		return nil, nil
+		return n, nil
 	}
 	// A trace-scoped intrinsic compared with a literal lowers to a membership
 	// subquery over the spans table; it reads the request window widened by
 	// the maximum trace duration, as the search path's per-trace subqueries do.
 	traceql_lower.BoundPerTraceCohorts(pred, start, end, h.Schema)
-	return spanPredicateFrag(pred)
+	n.filter, err = spanPredicateFrag(pred)
+	return n, err
+}
+
+// conditionGroupsQuery is the spanset filter a span satisfies when it
+// satisfies every condition of one of groups: the disjunction of the groups'
+// conjunctions, each condition its attribute compared with its literal, or
+// its existence test.
+func conditionGroupsQuery(groups [][]traceql.FetchCondition) *traceql.RootExpr {
+	var disjunction traceql.FieldExpression
+	for _, g := range groups {
+		var conjunction traceql.FieldExpression
+		for _, c := range g {
+			var e traceql.FieldExpression = &traceql.BinaryOperation{Op: c.Op, LHS: c.Attribute, RHS: c.Operand}
+			if c.Op == traceql.OpExists || c.Op == traceql.OpNotExists {
+				e = traceql.UnaryOperation{Op: c.Op, Expression: c.Attribute}
+			}
+			conjunction = joinWith(traceql.OpAnd, conjunction, e)
+		}
+		disjunction = joinWith(traceql.OpOr, disjunction, conjunction)
+	}
+	return &traceql.RootExpr{Pipeline: traceql.Pipeline{Elements: []traceql.PipelineElement{
+		&traceql.SpansetFilter{Expression: disjunction},
+	}}}
+}
+
+// joinWith returns e joined onto acc by op, or e when acc is nil.
+func joinWith(op traceql.Operator, acc, e traceql.FieldExpression) traceql.FieldExpression {
+	if acc == nil {
+		return e
+	}
+	return &traceql.BinaryOperation{Op: op, LHS: acc, RHS: e}
 }
 
 // spanRowPredicate extracts the span-row predicate from a lowered plain

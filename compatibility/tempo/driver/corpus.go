@@ -631,11 +631,12 @@ func validateTagAssertions(cur CorpusCase) error {
 	// `q` on a tag-discovery route means opposite things on the two
 	// versions, and a case that sends one has to say which it is testing.
 	//
-	// A V2 route narrows a recoverable query, but deliberately treats a query
-	// the lenient autocomplete parser cannot recover as no filter. The two
-	// shapes need opposite assertions: a recoverable query names something
-	// omitted by the smaller result, while an unextractable query names
-	// something from the complete result and cannot claim it is absent.
+	// A V2 route narrows by the query's condition groups, and a query that
+	// yields none, or a group on an unscoped attribute, narrows nothing
+	// (narrowingQuery). The two shapes need opposite assertions: a narrowing
+	// query names something omitted by the smaller result, while a
+	// non-narrowing one names something from the complete result and cannot
+	// claim it is absent.
 	if err := validateNarrowingTagAssertions(cur); err != nil {
 		return err
 	}
@@ -657,22 +658,40 @@ func validateTagAssertions(cur CorpusCase) error {
 	return nil
 }
 
+// narrowingQuery reports whether reference Tempo narrows a tag-discovery
+// lookup by q: q yields condition groups (traceql.ExtractConditionGroups) and
+// none of them holds a condition on an unscoped attribute, which the storage
+// layer answers with the unfiltered set.
+func narrowingQuery(q string) bool {
+	groups, err := traceql.ExtractConditionGroups(q)
+	if err != nil || len(groups) == 0 {
+		return false
+	}
+	for _, g := range groups {
+		for _, c := range g {
+			if c.Attribute.Intrinsic == traceql.IntrinsicNone && c.Attribute.Scope == traceql.AttributeScopeNone {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func validateNarrowingTagAssertions(cur CorpusCase) error {
 	if cur.Query == "" || !narrowingTagEndpoint(cur.Endpoint) {
 		return nil
 	}
-	_, unextractable := traceql.ParseLenient(cur.Query)
-	if unextractable == nil {
+	if narrowingQuery(cur.Query) {
 		if len(cur.ExpectedAbsentValues) == 0 {
-			return fmt.Errorf("case %q: endpoint=%s with a recoverable -- query -- requires -- expected_absent_values -- (an entry the unscoped answer carries and the scoped one must not), otherwise the case cannot tell a honoured `q` from an ignored one", cur.Name, cur.Endpoint)
+			return fmt.Errorf("case %q: endpoint=%s with a narrowing -- query -- requires -- expected_absent_values -- (an entry the unscoped answer carries and the scoped one must not), otherwise the case cannot tell a honoured `q` from an ignored one", cur.Name, cur.Endpoint)
 		}
 		return nil
 	}
 	if len(cur.ExpectedAbsentValues) != 0 {
-		return fmt.Errorf("case %q: endpoint=%s with an unextractable -- query -- cannot carry -- expected_absent_values -- (V2 answers the unfiltered set)", cur.Name, cur.Endpoint)
+		return fmt.Errorf("case %q: endpoint=%s with a non-narrowing -- query -- cannot carry -- expected_absent_values -- (V2 answers the unfiltered set)", cur.Name, cur.Endpoint)
 	}
 	if len(cur.ExpectedValues) == 0 {
-		return fmt.Errorf("case %q: endpoint=%s with an unextractable -- query -- requires -- expected_values -- from the unfiltered answer", cur.Name, cur.Endpoint)
+		return fmt.Errorf("case %q: endpoint=%s with a non-narrowing -- query -- requires -- expected_values -- from the unfiltered answer", cur.Name, cur.Endpoint)
 	}
 	return nil
 }
