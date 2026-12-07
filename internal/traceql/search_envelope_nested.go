@@ -256,7 +256,7 @@ func elementComparison(op traceql.Operator, value chplan.Expr, operand traceql.S
 	}
 	if text {
 		var numeric bool
-		if rhs, numeric = typedElementOperand(cop, rhs, false); numeric {
+		if cop, rhs, numeric = typedElementOperand(cop, rhs, false); numeric {
 			value = &chplan.FuncCall{Fn: chplan.FnToFloat64OrNull, Args: []chplan.Expr{value}}
 		}
 	}

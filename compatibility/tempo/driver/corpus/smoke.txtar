@@ -2289,6 +2289,156 @@ search
 -- expected_max_traces --
 1
 
+# --- Typed event and link comparisons (#4623) ---
+#
+# The rootless trace's orphan.entry carries event code 404 and a link with
+# severity "error", http_status 200 and sampled false; orphan.child carries
+# event code 500 and a link with severity "warn", http_status 900 and sampled
+# true; only orphan.entry carries span.fetch.probe = 1. The OTel-ClickHouse
+# maps store each value as text, so a backend comparing that text with a
+# number or a boolean as written either fails the query or answers a
+# different span set.
+
+-- name --
+typed_event_ge
+# Only orphan.child (code 500) matches.
+-- query --
+{ event.code >= 500 }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+1
+
+-- name --
+typed_event_lt_four_digits
+# Both spans match. As text, "404" and "500" order above "1000", so a
+# text comparison matches neither.
+-- query --
+{ event.code < 1000 }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+1
+
+-- name --
+typed_event_ne
+# Only orphan.entry (code 404) matches.
+-- query --
+{ event.code != 500 }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+1
+
+-- name --
+typed_event_eq_float
+# An int value equals the float literal of the same number: orphan.entry.
+-- query --
+{ event.code = 404.0 }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+1
+
+-- name --
+typed_link_le
+# Only orphan.entry (http_status 200) matches.
+-- query --
+{ link.http_status <= 200 }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+1
+
+-- name --
+typed_event_vs_span_attr
+# Both are read as numbers: orphan.entry (404 > 1) matches, and
+# orphan.child, which has no span.fetch.probe, does not. As text,
+# orphan.child also matches ("500" > "").
+-- query --
+{ event.code > span.fetch.probe }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+1
+
+-- name --
+typed_link_bool_eq
+# Only orphan.child (sampled true) matches.
+-- query --
+{ link.sampled = true }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+1
+
+-- name --
+typed_link_bool_ne
+# Only orphan.entry (sampled false) matches.
+-- query --
+{ link.sampled != true }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+1
+
+-- name --
+typed_link_string_ne_bool
+# A string never compares with a boolean, so no span matches. As a text
+# inequality every severity would.
+-- query --
+{ link.severity != true }
+-- endpoint --
+search
+-- expected_min_traces --
+0
+-- expected_max_traces --
+0
+
+-- name --
+typed_link_string_eq_number
+# A string never equals a number, so no span matches.
+-- query --
+{ link.severity = 1 }
+-- endpoint --
+search
+-- expected_min_traces --
+0
+-- expected_max_traces --
+0
+
 -- name --
 scoped_span_kind_consumer
 # Seed `{ kind = client }`. The child spans rotate through every kind,

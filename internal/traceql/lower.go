@@ -3527,15 +3527,16 @@ func nestedIntrinsicTarget(a traceql.Attribute, s schema.Traces) (col, sub strin
 	return "", "", false
 }
 
-// lowerNestedAttrBinary recognises the
+// lowerNestedAttrBinary lowers a comparison with a link- or event-scoped
+// attribute on either side,
 //
-//	<link|event>.<name> <op> <literal>
+//	<link|event>.<name> <op> <value>
 //
-// shape and returns a chplan.NestedArrayExists. The LHS/RHS may be in
-// either order in upstream TraceQL ASTs; we normalise so the attribute
-// reference is always the implicit `x[?]` and the literal is the RHS
-// of the comparison. Returns ok=false when neither side is a link- or
-// event-scoped attribute (the caller falls back to flat Binary lowering).
+// to a chplan.NestedArrayExists: the attribute becomes the implicit per-element
+// read `x[?]`, and the other side, a literal or any value expression, its
+// operand, with the operator flipped when the attribute was on the right.
+// Returns ok=false when neither side is a link- or event-scoped attribute
+// (the caller falls back to flat Binary lowering).
 func lowerNestedAttrBinary(b *traceql.BinaryOperation, op chplan.BinaryOp, s schema.Traces) (chplan.Expr, bool) {
 	attrSide, valueSide, valueOp := b.LHS, b.RHS, op
 	attr, ok := nestedScopedAttr(attrSide)
@@ -3559,7 +3560,7 @@ func lowerNestedAttrBinary(b *traceql.BinaryOperation, op chplan.BinaryOp, s sch
 // nestedAttrComparison builds the per-element comparison of an event or
 // link attribute against val, typed by typedElementOperand.
 func nestedAttrComparison(col, key string, op chplan.BinaryOp, val chplan.Expr, numericPeer bool) *chplan.NestedArrayExists {
-	val, numeric := typedElementOperand(op, val, numericPeer)
+	op, val, numeric := typedElementOperand(op, val, numericPeer)
 	return &chplan.NestedArrayExists{
 		Column:   col,
 		SubField: nestedAttributes,
@@ -3573,19 +3574,38 @@ func nestedAttrComparison(col, key string, op chplan.BinaryOp, val chplan.Expr, 
 // typedElementOperand types the comparison of an event or link attribute's
 // element value with operand the way the span and resource maps type
 // theirs (coerceNumericFieldAccess, coerceBoolFieldAccess). The Events /
-// Links Attributes maps are String-valued, so against a number — a numeric
-// literal, arithmetic, or a numeric intrinsic (numericPeer) — the element is
-// read as one (numeric reports it: toFloat64OrNull, NULL for a value that
-// does not parse), and an `=` / `!=` against a boolean compares the "true" /
-// "false" text the OTel-CH exporter stores. Left as-is, either comparison is
-// a String-vs-number ClickHouse rejects with NO_COMMON_TYPE, failing the
-// whole query. The spanset filter (nestedAttrComparison) and the search
-// envelope's field loading (elementComparison) both type through here.
-func typedElementOperand(op chplan.BinaryOp, operand chplan.Expr, numericPeer bool) (typed chplan.Expr, numeric bool) {
+// Links Attributes maps are String-valued, and reference Tempo never matches
+// a comparison between values of different types:
+//
+//   - Against a number — a numeric literal, arithmetic, or a numeric
+//     intrinsic (numericPeer) — the element is read as one (numeric reports
+//     it: toFloat64OrNull, NULL for a value that does not parse, which
+//     matches nothing).
+//   - Under an ordering operator against another attribute, both are read as
+//     numbers, the operand through coerceFieldAccess; as text the comparison
+//     would be lexicographic, and an absent operand, read as "", would order below
+//     every value.
+//   - Against a boolean, the element compares with the "true" / "false" text
+//     the OTel-CH exporter stores. `!= true` reads as `= "false"` (and `!=
+//     false` as `= "true"`): as a text inequality it would match every value
+//     that is not a boolean at all.
+//
+// Left as-is, a number or boolean comparison is a String-vs-number ClickHouse
+// rejects with NO_COMMON_TYPE, failing the whole query. The spanset filter
+// (nestedAttrComparison) and the search envelope's field loading
+// (elementComparison) both type through here.
+func typedElementOperand(op chplan.BinaryOp, operand chplan.Expr, numericPeer bool) (typedOp chplan.BinaryOp, typed chplan.Expr, numeric bool) {
 	if bv, ok := operand.(*chplan.LitBool); ok && (op == chplan.OpEq || op == chplan.OpNe) {
-		return &chplan.LitString{V: strconv.FormatBool(bv.V)}, false
+		want := bv.V
+		if op == chplan.OpNe {
+			want = !want
+		}
+		return chplan.OpEq, &chplan.LitString{V: strconv.FormatBool(want)}, false
 	}
-	return operand, isComparisonOp(op) && (numericPeer || isNumericExpr(operand))
+	if isOrderingComparisonOp(op) && isAttributeRead(operand) {
+		return op, coerceFieldAccess(operand), true
+	}
+	return op, operand, isComparisonOp(op) && (numericPeer || isNumericExpr(operand))
 }
 
 // nestedScopedAttr returns the attribute if e is a link- or event-scoped

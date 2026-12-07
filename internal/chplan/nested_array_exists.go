@@ -35,7 +35,8 @@ type NestedArrayExists struct {
 	// comparison: `toFloat64OrNull(x[Key]) <Op> <Value>`. The OTel-CH
 	// Attributes maps are String-valued, so a comparison against a number
 	// needs the conversion ClickHouse will not infer; a value that does not
-	// parse reads NULL and the element does not match.
+	// parse reads NULL and the element does not match. Like Op and Value,
+	// it applies only when Presence is PresenceCompare.
 	Numeric bool
 }
 

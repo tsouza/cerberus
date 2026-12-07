@@ -312,12 +312,13 @@ const (
 )
 
 // The rootless trace's two spans also carry the fields the corpus's
-// literal-on-the-left fetch-layer cases compare (the "Fetch-layer
-// conditions" block): each span one event and one link, whose attributes
-// differ between the two spans so that a comparison read with the operator
-// as written fetches one span and its mirror image the other, and on the
-// entry span alone the int span attribute fetchProbeSpanAttr. No other trace
-// carries an event, a link, or that attribute.
+// "Fetch-layer conditions" and "Typed event and link comparisons" blocks
+// compare: each span one event (int attributes) and one link (a string, an
+// int and a bool attribute), whose values differ between the two spans so
+// that a comparison read with the operator as written fetches one span and
+// its mirror image the other, and on the entry span alone the int span
+// attribute fetchProbeSpanAttr. No other trace carries an event, a link, or
+// that attribute.
 const (
 	fetchProbeSpanAttr           = "fetch.probe"
 	fetchProbeEventName          = "compat.fetch-probe"
@@ -329,6 +330,8 @@ const (
 	fetchProbeChildLinkSeverity  = "warn"
 	fetchProbeEntryLinkStatus    = 200
 	fetchProbeChildLinkStatus    = 900
+	fetchProbeEntryLinkSampled   = false
+	fetchProbeChildLinkSampled   = true
 )
 
 // fetchProbeEvent is a rootless-trace span's one event, at t, with the int
@@ -342,14 +345,15 @@ func fetchProbeEvent(t time.Time, code, duration int64) *otlptrace.Span_Event {
 }
 
 // fetchProbeLink is a rootless-trace span's one link, to a span no trace
-// carries, with the attributes severity (a string) and http_status (an int).
-func fetchProbeLink(severity string, status int64) *otlptrace.Span_Link {
+// carries, with the attributes severity (a string), http_status (an int) and
+// sampled (a bool).
+func fetchProbeLink(severity string, status int64, sampled bool) *otlptrace.Span_Link {
 	linked := deriveTraceID(rootlessService, rootlessMissingParent)
 	linkedSpan := deriveSpanID(rootlessService, rootlessMissingParent, rootlessMissingParent)
 	return &otlptrace.Span_Link{
 		TraceId:    linked[:],
 		SpanId:     linkedSpan[:],
-		Attributes: append(keyValues(map[string]string{"severity": severity}), intKeyValue("http_status", status)),
+		Attributes: append(keyValues(map[string]string{"severity": severity}), intKeyValue("http_status", status), boolKeyValue("sampled", sampled)),
 	}
 }
 
@@ -381,7 +385,7 @@ func newRootlessTrace(start time.Time) *fixtureTrace {
 				EndTimeUnixNano:   uint64(ts.Add(rootlessTraceDuration).UnixNano()),
 				Attributes:        []*commonv1.KeyValue{intKeyValue(fetchProbeSpanAttr, 1)},
 				Events:            []*otlptrace.Span_Event{fetchProbeEvent(ts, fetchProbeEntryEventCode, fetchProbeEntryEventDuration)},
-				Links:             []*otlptrace.Span_Link{fetchProbeLink(fetchProbeEntryLinkSeverity, fetchProbeEntryLinkStatus)},
+				Links:             []*otlptrace.Span_Link{fetchProbeLink(fetchProbeEntryLinkSeverity, fetchProbeEntryLinkStatus, fetchProbeEntryLinkSampled)},
 				Status:            &otlptrace.Status{Code: otlptrace.Status_STATUS_CODE_OK},
 			},
 			{
@@ -393,7 +397,7 @@ func newRootlessTrace(start time.Time) *fixtureTrace {
 				StartTimeUnixNano: uint64(childStart.UnixNano()),
 				EndTimeUnixNano:   uint64(childStart.Add(rootlessChildSpan).UnixNano()),
 				Events:            []*otlptrace.Span_Event{fetchProbeEvent(childStart, fetchProbeChildEventCode, fetchProbeChildEventDuration)},
-				Links:             []*otlptrace.Span_Link{fetchProbeLink(fetchProbeChildLinkSeverity, fetchProbeChildLinkStatus)},
+				Links:             []*otlptrace.Span_Link{fetchProbeLink(fetchProbeChildLinkSeverity, fetchProbeChildLinkStatus, fetchProbeChildLinkSampled)},
 				Status:            &otlptrace.Status{Code: otlptrace.Status_STATUS_CODE_OK},
 			},
 		},
@@ -563,6 +567,11 @@ func intKeyValue(key string, v int64) *commonv1.KeyValue {
 	return &commonv1.KeyValue{Key: key, Value: &commonv1.AnyValue{Value: &commonv1.AnyValue_IntValue{IntValue: v}}}
 }
 
+// boolKeyValue is one bool-typed OTLP attribute.
+func boolKeyValue(key string, v bool) *commonv1.KeyValue {
+	return &commonv1.KeyValue{Key: key, Value: &commonv1.AnyValue{Value: &commonv1.AnyValue_BoolValue{BoolValue: v}}}
+}
+
 // pushOTLP dials Tempo over plaintext gRPC and exports the fixture as
 // one ExportTraceServiceRequest per trace. Per-trace batching keeps
 // each request tiny and well under the 4MB default message limit.
@@ -729,10 +738,11 @@ func linkColumns(links []*otlptrace.Span_Link) linksNested {
 	return out
 }
 
-// keyValuesToMap is the inverse of keyValues and intKeyValue — handy for the
-// CH side which takes `map[string]string` for the Map(LowCardinality(String),
-// String) columns. An int value is written as its decimal text, as the
-// OTel-CH exporter writes it (pcommon.Value.AsString).
+// keyValuesToMap is the inverse of keyValues, intKeyValue and boolKeyValue —
+// handy for the CH side which takes `map[string]string` for the
+// Map(LowCardinality(String), String) columns. An int value is written as its
+// decimal text and a bool as "true" / "false", as the OTel-CH exporter writes
+// them (pcommon.Value.AsString).
 func keyValuesToMap(kvs []*commonv1.KeyValue) map[string]string {
 	out := make(map[string]string, len(kvs))
 	for _, kv := range kvs {
@@ -744,6 +754,8 @@ func keyValuesToMap(kvs []*commonv1.KeyValue) map[string]string {
 			out[kv.Key] = v.StringValue
 		case *commonv1.AnyValue_IntValue:
 			out[kv.Key] = strconv.FormatInt(v.IntValue, 10)
+		case *commonv1.AnyValue_BoolValue:
+			out[kv.Key] = strconv.FormatBool(v.BoolValue)
 		}
 	}
 	return out
