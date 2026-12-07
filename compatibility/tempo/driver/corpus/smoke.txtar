@@ -21,11 +21,11 @@
 #     trace:rootName / trace:duration comparisons to constant-false
 #     instead of computing real answers; now lowers to a real per-trace
 #     correlated subquery (#1711).
-#   * negated_kind_not_client — reference Tempo returns empty for any
-#     top-level `!(<comparison>)` spanset filter regardless of the
-#     inner comparison's selectivity; cerberus now reproduces that
-#     bit-for-bit instead of computing the logically-correct
-#     (non-empty) answer (#1712).
+#   * negated_kind_not_client — reference Tempo's fetch layer returns the
+#     spans the negated comparison selects, so a top-level
+#     `!(<attribute> <op> <literal>)` spanset filter rejects every one and
+#     matches nothing; cerberus reproduces that instead of computing the
+#     logically-correct (non-empty) answer (#1712).
 #
 # The shadow test runs the SAME 20 search categories against a fake
 # in-process span set; this corpus runs the SAME categories against
@@ -1711,10 +1711,10 @@ groupby_labels_present:kind
 #     trace:rootName / trace:duration now lower to a real per-trace
 #     correlated subquery instead of folding to constant-false.
 #   * negated_kind_not_client (#1712) — reference Tempo's `/api/search`
-#     always empties a top-level `!(<comparison>)` spanset filter
-#     regardless of the inner comparison; cerberus now reproduces that
-#     bit-for-bit instead of computing the logically-correct answer, so
-#     both backends agree the case returns zero traces.
+#     fetches the spans a negated attribute-vs-literal comparison
+#     selects and the negation rejects each of them; cerberus reproduces
+#     the fetch layer instead of computing the logically-correct answer,
+#     so both backends agree the case returns zero traces.
 
 -- name --
 scoped_trace_root_service
@@ -1760,10 +1760,10 @@ search
 
 -- name --
 negated_kind_not_client
-# Reference Tempo empties ANY top-level `!(<comparison>)` spanset filter
-# regardless of the inner comparison's selectivity (#1712) — cerberus
-# matches that bit-for-bit, so both backends must agree on zero traces
-# even though `kind = client` alone matches plenty of spans.
+# Reference Tempo fetches only the client spans for `!(kind = client)`
+# (a negation hands the fetch layer its operand's condition un-negated) and
+# the negation rejects each of them (#1712), so both backends must agree on
+# zero traces even though `kind = client` alone matches plenty of spans.
 -- query --
 { !(kind = client) }
 -- endpoint --
@@ -1922,6 +1922,248 @@ search
 101
 -- expected_max_traces --
 101
+
+# --- Fetch-layer conditions (#4311, #4402, #4406) ---
+#
+# Reference Tempo evaluates a spanset filter only over the spans its fetch
+# layer returns for the query's conditions (pkg/traceql ast_conditions.go;
+# vparquet createAllIterator). Without an OR every condition must hold, with
+# one any must; an attribute outside a dedicated column is tested against
+# every predicate of its scope; a negation hands the layer its operand's
+# conditions un-negated, a span-free operand none, and a literal on the left
+# of a comparison keeps the operator as written. A metrics query whose
+# request reads intrinsics only counts the fetched spans unfiltered. Each case's trace-count bounds,
+# and the per-span comparison spss turns on for a case that returns spans,
+# tell reference's answer from the one a backend that evaluates the filter
+# over every span gives.
+
+-- name --
+fetch_not_attribute_vs_attribute
+# Both fields are read with no predicate, so every span is fetched and the
+# negation is evaluated: no span is named after its service, so every
+# trace matches (100 rooted, and the orphan). A backend that empties every
+# top-level NOT matches none.
+-- query --
+{ !(name = resource.service.name) }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+101
+-- expected_max_traces --
+101
+
+-- name --
+fetch_not_root_name_vs_name
+# Every span is fetched; each rooted trace has a child not named after its
+# root, and the orphan trace has no root, so every trace matches. A backend
+# that empties every top-level NOT matches none.
+-- query --
+{ !(rootName = name) }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+101
+-- expected_max_traces --
+101
+
+-- name --
+fetch_and_not_kind
+# The fetched spans are checkout Server spans, and the negation rejects
+# every one. A backend that drops the NOT operand matches the 25 checkout
+# traces.
+-- query --
+{ resource.service.name = "checkout" && !(kind = server) }
+-- endpoint --
+search
+-- expected_min_traces --
+0
+-- expected_max_traces --
+0
+
+-- name --
+fetch_and_not_status
+# The fetched spans are client spans with status error, and the negation
+# rejects every one. A backend that drops the NOT operand matches every
+# trace with a client span.
+-- query --
+{ kind = client && !(status = error) }
+-- endpoint --
+search
+-- expected_min_traces --
+0
+-- expected_max_traces --
+0
+
+-- name --
+fetch_or_compound_true
+# The compound operand fetches the Server spans and the error spans, and the
+# filter holds for each: every trace matches with those spans alone. A
+# backend that evaluates `|| true` over every span returns every span of
+# every trace, which spss turns into a per-span difference.
+-- query --
+{ (kind = server && status = error) || true }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+101
+-- expected_max_traces --
+101
+
+-- name --
+fetch_or_compound_not_static
+# `!("a" = "b")` folds to true and fetches nothing of its own; the compound
+# operand fetches the Server spans and the error spans, and the filter holds
+# for each, so every trace matches. A backend that drops the NOT operand
+# matches only the traces with a Server span in error, none.
+-- query --
+{ (kind = server && status = error) || !("a" = "b") }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+101
+-- expected_max_traces --
+101
+
+-- name --
+fetch_not_or_true
+# The fetched spans are the client spans, and the filter holds for each:
+# the traces with a client span match. A backend that evaluates the filter
+# over every span matches all 101 traces.
+-- query --
+{ !(kind = client) || true }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+100
+
+-- name --
+fetch_or_not_static_beside_spanset_and
+# The two filters share one fetch request: the checkout spans and the Server
+# spans are fetched, the left filter holds for each, so every trace with a
+# Server root matches. A backend that drops the NOT operand matches only the
+# 25 checkout traces.
+-- query --
+{ resource.service.name = "checkout" || !("test" = "other") } && { kind = server }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+101
+-- expected_max_traces --
+101
+
+-- name --
+fetch_trace_scoped_or_not_static
+# A trace-level condition in an OR filters no span, so every span is fetched
+# and the filter holds for each: every trace matches. A backend that drops
+# the NOT operand matches none.
+-- query --
+{ traceDuration > 1000s || !("a" = "b") }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+101
+-- expected_max_traces --
+101
+
+-- name --
+fetch_static_left_or_true
+# The fetch condition is `span.child.index < "2"`, the operator as written,
+# so the fetched spans are the first two children of each rooted trace and
+# the filter holds for each: the 100 rooted traces match, not the orphan. A
+# backend that evaluates the filter over every span matches all 101.
+-- query --
+{ "2" < span.child.index || true }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+100
+-- expected_max_traces --
+100
+
+-- name --
+fetch_static_or_compound
+# A literal on the left of an OR leaves every condition required, so the
+# fetched spans are the Server spans in error, of which there are none. A
+# backend that evaluates `true ||` over every span matches all 101 traces.
+-- query --
+{ true || (kind = server && status = error) }
+-- endpoint --
+search
+-- expected_min_traces --
+0
+-- expected_max_traces --
+0
+
+-- name --
+fetch_static_left_ordering
+# The fetch condition is `span.child.index < "2"` and the filter requires
+# `span.child.index > "2"`, so no fetched span satisfies it. A backend that
+# evaluates the filter over every span matches the traces with a fourth
+# child.
+-- query --
+{ "2" < span.child.index }
+-- endpoint --
+search
+-- expected_min_traces --
+0
+-- expected_max_traces --
+0
+
+-- name --
+fetch_shared_attribute_columns
+# span.child.index and span.kind are read from the span's shared attribute
+# columns, each tested against both predicates: every child carries a kind
+# matching `.+`, so every child is fetched and the negation keeps the
+# children whose kind is not a server's. A backend that drops the NOT keeps
+# the server children too; one that reads each attribute against its own
+# predicate alone fetches only server children and matches none.
+-- query --
+{ span.child.index =~ ".+" && !(span.kind = "SPAN_KIND_SERVER") }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+100
+
+-- name --
+fetch_metrics_skips_filter
+# The request reads one intrinsic, status, so reference Tempo's metrics
+# engine counts the spans its fetch layer returns for `status = error` and
+# never evaluates the negation (engine_metrics.go optimize): the error spans
+# are counted. A backend that evaluates the filter counts nothing.
+-- query --
+{ !(status = error) } | count_over_time()
+-- endpoint --
+metrics_range
+-- step --
+60s
+-- expected_min_series --
+1
+-- expected_max_series --
+1
+-- semantic_checks --
+samples_non_negative
 
 -- name --
 scoped_span_kind_consumer

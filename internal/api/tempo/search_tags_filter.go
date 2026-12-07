@@ -128,7 +128,7 @@ func (h *Handler) tagQueryFilter(ctx context.Context, route TagsRoute, raw strin
 	if raw == "" {
 		return nil, nil
 	}
-	ctx = traceql_lower.WithSearchWindow(ctx, start, end)
+	ctx = traceql_lower.WithTagValuesFilter(traceql_lower.WithSearchWindow(ctx, start, end))
 	expr, err := parseLenientExpr(ctx, raw)
 	if err != nil {
 		return nil, nil

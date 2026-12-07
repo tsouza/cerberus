@@ -273,15 +273,16 @@ const (
 	//     models its fetch-layer half, handing the oracle every span of each
 	//     trace whose time range overlaps the window (selectTraces).
 	//
-	//   - `{ !(<expr>) }` as the whole spanset filter, and a NOT operand
-	//     of a logical AND/OR wrapping a single comparison. Reference
-	//     `/api/search` matches ZERO traces for the first and silently
-	//     drops the operand for the second, established by differential
-	//     probing against a real instance (#1711/#1712) and implemented
-	//     in internal/traceql/lower.go's lowerUnaryNot. The in-process
-	//     engine, having no fetch layer, returns the logically correct
-	//     answer instead — so the oracle and the endpoint disagree, and
-	//     cerberus matches the endpoint, which is the contract it ships.
+	//   - a spanset filter whose answer depends on the spans the fetch
+	//     layer returns: a NOT, which hands that layer its operand's
+	//     conditions un-negated (`{ !(kind = server) }` fetches the server
+	//     spans and answers none), a span-free operand of an OR, and a
+	//     literal on the left of an ordering comparison. Reference
+	//     `/api/search` evaluates the filter over the fetched spans only,
+	//     which internal/traceql/fetch_layer.go reproduces. The in-process
+	//     engine, having no fetch layer, evaluates it over every span
+	//     instead — so the oracle and the endpoint disagree, and cerberus
+	//     matches the endpoint, which is the contract it ships.
 	//
 	//   - `<attribute> = nil`, whose answer upstream produces with the
 	//     fetch layer and the pipeline acting as two halves of ONE
