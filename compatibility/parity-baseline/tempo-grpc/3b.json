@@ -3,6 +3,7 @@
   "head": "tempo-grpc",
   "bucket": "3b",
   "cases": [
-    "metrics_instant | metrics_count_over_time_instant"
+    "metrics_instant | metrics_count_over_time_instant",
+    "search | fetch_static_left_link_numeric"
   ]
 }

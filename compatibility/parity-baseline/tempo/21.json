@@ -3,6 +3,7 @@
   "head": "tempo",
   "bucket": "21",
   "cases": [
+    "search | fetch_static_left_link_le",
     "search | structural_over_by_coalesce_operand"
   ]
 }
