@@ -1,10 +1,12 @@
 -- query.traceql --
 { 500 >= event.code }
 -- sql --
-SELECT * FROM `otel_traces` WHERE arrayExists(x -> x[?] <= ?, `Events`.`Attributes`)
+SELECT * FROM `otel_traces` WHERE arrayExists(x -> x[?] >= ?, `Events`.`Attributes`) AND arrayExists(x -> x[?] <= ?, `Events`.`Attributes`)
 -- args --
 [0] string = "code"
 [1] int64 = 500
+[2] string = "code"
+[3] int64 = 500
 -- seed --
 CREATE TABLE otel_traces (
     _idx UInt64,
@@ -16,11 +18,9 @@ INSERT INTO otel_traces (_idx, TraceId, SpanId) VALUES
     (0, 'a0000000000000000000000000000001', '0000000000000001'),
     (1, 'a0000000000000000000000000000001', '0000000000000002');
 -- expected_rows --
-[
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
-]
+[]
 -- chplan --
-Filter predicate=nestedArrayExists(Events.Attributes["code"] <= 500)
+Filter predicate=(nestedArrayExists(Events.Attributes["code"] >= 500) AND nestedArrayExists(Events.Attributes["code"] <= 500))
   Scan(otel_traces)
 -- parity --
 oracle: tempo
@@ -32,6 +32,8 @@ scope: full
 [2] string = "__cerberus_spanID"
 [3] string = "code"
 [4] int64 = 500
+[5] string = "code"
+[6] int64 = 500
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -40,4 +42,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `Events`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE arrayExists(x -> x[?] <= ?, `Events`.`Attributes`))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `Events`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE arrayExists(x -> x[?] >= ?, `Events`.`Attributes`) AND arrayExists(x -> x[?] <= ?, `Events`.`Attributes`))

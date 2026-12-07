@@ -20,13 +20,16 @@ INSERT INTO otel_traces (SpanId, SpanKind, TraceId) VALUES
 [2] string = "="
 [3] string = ""
 [4] string = ""
-[5] string = "Client"
+[5] string = "Server"
+[6] string = "Client"
+[7] string = "Server"
+[8] string = "Client"
 -- chplan --
 Project [TraceId, SpanId, Timestamp, FnIf(((SpanKind = "Server") OR (SpanKind = "Client")), FnIfNull(FnConcat("=", FnToString(FnLower(SpanKind))), ""), "") AS __cerberus_attr:0:e:kind]
-  Filter predicate=(SpanKind = "Client")
+  Filter predicate=(((SpanKind = "Server") OR (SpanKind = "Client")) AND (FnNot((SpanKind = "Server")) OR (SpanKind = "Client")))
     Scan(otel_traces)
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, if(((`SpanKind` = ?) OR (`SpanKind` = ?)), ifNull(concat(?, toString(lower(`SpanKind`))), ?), ?) AS `__cerberus_attr:0:e:kind` FROM (SELECT * FROM `otel_traces` WHERE (`SpanKind` = ?))
+SELECT `TraceId`, `SpanId`, `Timestamp`, if(((`SpanKind` = ?) OR (`SpanKind` = ?)), ifNull(concat(?, toString(lower(`SpanKind`))), ?), ?) AS `__cerberus_attr:0:e:kind` FROM (SELECT * FROM `otel_traces` PREWHERE ((`SpanKind` = ?) OR (`SpanKind` = ?)) WHERE (not((`SpanKind` = ?)) OR (`SpanKind` = ?)))
 -- parity_exempt --
 reason: reference-fetch-layer
 detail: `{ !(kind = server) || kind = client }` has a NOT operand of a logical OR, whose operand's condition reference /api/search fetches un-negated, so the NOT rejects every fetched server span; internal/traceql/fetch_layer.go reproduces it (#1712)
@@ -40,7 +43,10 @@ detail: `{ !(kind = server) || kind = client }` has a NOT operand of a logical O
 [6] string = "="
 [7] string = ""
 [8] string = ""
-[9] string = "Client"
+[9] string = "Server"
+[10] string = "Client"
+[11] string = "Server"
+[12] string = "Client"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -49,4 +55,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if(((`SpanKind` = ?) OR (`SpanKind` = ?)), ifNull(concat(?, toString(lower(`SpanKind`))), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanKind`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`SpanKind` = ?))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if(((`SpanKind` = ?) OR (`SpanKind` = ?)), ifNull(concat(?, toString(lower(`SpanKind`))), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanKind`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` PREWHERE ((`SpanKind` = ?) OR (`SpanKind` = ?)) WHERE (not((`SpanKind` = ?)) OR (`SpanKind` = ?)))

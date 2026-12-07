@@ -41,6 +41,8 @@ event_attribute.txtar
 event_attribute_regex.txtar
 event_name.txtar
 event_name_intrinsic.txtar
+fetch_not_attribute_vs_attribute.txtar
+fetch_not_root_name_vs_name.txtar
 flip_event_eq_fallthrough.txtar
 flip_event_ge.txtar
 flip_event_lt_duration.txtar
