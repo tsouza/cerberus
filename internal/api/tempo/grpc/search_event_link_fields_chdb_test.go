@@ -133,13 +133,14 @@ const dedicatedColumnSeed = `INSERT INTO otel_traces (Timestamp, TraceId, SpanId
 // defaultDedicatedSeed is one trace whose spans carry attributes a
 // default-configured vParquet4 block keeps in the dedicated columns
 // backend.DefaultDedicatedColumns adds: the Server `…008` (span
-// http.route=/r, env=/r), the Client `…009` (span env=x), the Client `…00a`
-// (span url.path=/p only) and the Client `…00b` (no span attribute). The tempo
-// package's /api/search test seeds the same spans.
+// http.route=/r, env=/r), the Client `…009` (span env=x and the text
+// http.status_code=200), the Client `…00a` (span url.path=/p only) and the
+// Client `…00b` (no span attribute). The tempo package's /api/search
+// test seeds the same spans.
 const defaultDedicatedSeed = `INSERT INTO otel_traces (Timestamp, TraceId, SpanId, ParentSpanId, SpanName, SpanKind, ServiceName, ResourceAttributes, SpanAttributes, Duration, StatusCode, StatusMessage, ScopeName, ScopeVersion,
     ` + "`Events.Timestamp`, `Events.Name`, `Events.Attributes`, `Links.TraceId`, `Links.SpanId`, `Links.TraceState`, `Links.Attributes`" + `) VALUES
     (toDateTime64('2026-05-13 12:00:00.000000020', 9), 'c0000000000000000000000000000004', '3000000000000008', '', 'r-root', 'Server', 'svc4', map('service.name', 'svc4'), map('http.route', '/r', 'env', '/r'), 2000, 'Unset', '', '', '', [], [], [], [], [], [], []),
-    (toDateTime64('2026-05-13 12:00:00.000000021', 9), 'c0000000000000000000000000000004', '3000000000000009', '3000000000000008', 'r-a', 'Client', 'svc4', map('service.name', 'svc4'), map('env', 'x'), 500, 'Unset', '', '', '', [], [], [], [], [], [], []),
+    (toDateTime64('2026-05-13 12:00:00.000000021', 9), 'c0000000000000000000000000000004', '3000000000000009', '3000000000000008', 'r-a', 'Client', 'svc4', map('service.name', 'svc4'), map('env', 'x', 'http.status_code', '200'), 500, 'Unset', '', '', '', [], [], [], [], [], [], []),
     (toDateTime64('2026-05-13 12:00:00.000000022', 9), 'c0000000000000000000000000000004', '300000000000000a', '3000000000000008', 'r-b', 'Client', 'svc4', map('service.name', 'svc4'), map('url.path', '/p'), 500, 'Unset', '', '', '', [], [], [], [], [], [], []),
     (toDateTime64('2026-05-13 12:00:00.000000023', 9), 'c0000000000000000000000000000004', '300000000000000b', '3000000000000008', 'r-c', 'Client', 'svc4', map('service.name', 'svc4'), map(), 500, 'Unset', '', '', '', [], [], [], [], [], [], []);`
 

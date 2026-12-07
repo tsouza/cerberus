@@ -45,9 +45,11 @@ func TestPoolsOf(t *testing.T) {
 		{`{ span.http.status_code = 200 || span.foo = "x" }`, "span.foo", []string{"span.foo = `x`", ""}},
 		{`{ span.http.status_code = 200 || span.foo = "x" }`, "span.http.status_code", []string{"", ""}},
 		// A literal of another type falls through to the pooled iterator,
-		// which never finds the dedicated column's key.
-		{`{ span.http.status_code = "200" || span.foo = "x" }`, "span.foo", []string{"span.http.status_code = `200`,span.foo = `x`", ""}},
-		{`{ span.http.status_code = "200" || span.foo = "x" }`, "span.http.status_code", []string{"", ""}},
+		// which never finds a string column's key, and reads a number
+		// column's attribute as text.
+		{`{ span.http.method = 5 || span.foo = "x" }`, "span.foo", []string{"span.http.method = 5,span.foo = `x`", ""}},
+		{`{ span.http.method = 5 || span.foo = "x" }`, "span.http.method", []string{"", ""}},
+		{`{ span.http.status_code = "200" || span.foo = "x" }`, "span.http.status_code", []string{"span.http.status_code = `200`,span.foo = `x`", ""}},
 		// backend.DefaultDedicatedColumns adds dedicated columns of its own.
 		{`{ span.http.route = "/r" || span.foo = "x" }`, "span.foo", []string{"span.foo = `x`", ""}},
 		// An unscoped condition reads both scopes; http.method has a

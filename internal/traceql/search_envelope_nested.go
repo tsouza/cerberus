@@ -53,6 +53,15 @@ const (
 	linkSpanID       = "SpanId"
 )
 
+// nestedColumn is the Nested column of scope, the event or the link scope;
+// "" when the schema has none.
+func nestedColumn(scope traceql.AttributeScope, s schema.Traces) string {
+	if scope == traceql.AttributeScopeLink {
+		return s.LinksColumn
+	}
+	return s.EventsColumn
+}
+
 // nestedScopeOf reports the scope of the Nested column a field lives in: the
 // event scope for an event attribute and event:name, the link scope for a
 // link attribute, link:traceID and link:spanID. ok is false for any other
@@ -311,7 +320,7 @@ func tempoLinkID(id string, span bool) bool {
 }
 
 // loadsAbsent reports whether c loads its intrinsic's absent value
-// (nestedField.absent) from a span without elements: a condition with no
+// (nestedIntrinsicAbsent) from a span without elements: a condition with no
 // predicate, a not-in predicate (StringNotInPredicate, ByteNotInPredicate),
 // which keeps the empty row, or a link ID literal Tempo cannot read.
 func loadsAbsent(c traceql.FetchCondition) bool {
@@ -394,13 +403,8 @@ func (r *nestedReader) poolLoaded(names []string, pool []traceql.FetchCondition)
 			pred = disjoin(pred, cmp)
 		}
 	}
-	set := &chplan.FuncCall{Fn: chplan.FnArray}
-	for _, name := range names {
-		set.Args = append(set.Args, &chplan.LitString{V: name})
-	}
-	keyRead := &chplan.FuncCall{Fn: chplan.FnArrayHas, Args: []chplan.Expr{set, &chplan.BareIdent{Name: poolKeyParam}}}
 	return &chplan.FuncCall{Fn: chplan.FnMapFilter, Args: []chplan.Expr{
-		&chplan.Lambda{Params: []string{poolKeyParam, poolValueParam}, Body: conjoin(keyRead, pred)},
+		&chplan.Lambda{Params: []string{poolKeyParam, poolValueParam}, Body: conjoin(keyIn(names), pred)},
 		r.elementOf(nestedAttributes),
 	}}, nil
 }
@@ -419,10 +423,7 @@ func (r *nestedReader) poolLoaded(names []string, pool []traceql.FetchCondition)
 //
 // ok is false when the schema has no column for scope.
 func nestedScopeMapText(scope traceql.AttributeScope, fields []pooledFieldAt, s schema.Traces) (chplan.Expr, bool, error) {
-	column := s.EventsColumn
-	if scope == traceql.AttributeScopeLink {
-		column = s.LinksColumn
-	}
+	column := nestedColumn(scope, s)
 	if column == "" {
 		return nil, false, nil
 	}
@@ -432,11 +433,7 @@ func nestedScopeMapText(scope traceql.AttributeScope, fields []pooledFieldAt, s 
 		read, pool := passFields(fields, pass)
 		var parts []chplan.Expr
 		if len(read) > 0 {
-			names := make([]string, 0, len(read))
-			for _, f := range read {
-				names = append(names, f.attr.attr.Name)
-			}
-			loaded, err := r.poolLoaded(names, pool)
+			loaded, err := r.poolLoaded(namesOf(read), pool)
 			if err != nil {
 				return nil, false, err
 			}
@@ -506,10 +503,7 @@ func nestedScopeMapText(scope traceql.AttributeScope, fields []pooledFieldAt, s 
 // row only when every condition in it loads the absent value too.
 func nestedFieldText(a spanAttribute, s schema.Traces) (chplan.Expr, bool, error) {
 	scope, _ := nestedScopeOf(a.attr)
-	column := s.EventsColumn
-	if scope == traceql.AttributeScopeLink {
-		column = s.LinksColumn
-	}
+	column := nestedColumn(scope, s)
 	if column == "" {
 		return nil, false, nil
 	}

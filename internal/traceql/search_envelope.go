@@ -373,7 +373,7 @@ func decorateSpans(spans chplan.Node, spansetAttrs []spansetAttr, attrs []spanAt
 	}
 	numbered := false
 	for i, a := range attrs {
-		if _, inMap := pooledField(a.attr); inMap {
+		if _, inMap := pooledField(a); inMap {
 			continue
 		}
 		if _, isNested := nestedScopeOf(a.attr); isNested {
@@ -561,8 +561,9 @@ func admitsRootsOnly(conds []traceql.FetchCondition) bool {
 
 // returnedWhen is the condition under which a span row returns value, a's
 // field, an intrinsic or an attribute a dedicated column holds: the span
-// carries the field and the value satisfies one of the conditions that load
-// it (loadsDedicated), or one of them reads it with no predicate.
+// carries the field and the value satisfies one of the conditions its own
+// iterator reads (dedicatedCondition for an attribute), or one of them reads
+// it with no predicate.
 // Comparisons lower over a's own field, whose lowering already admits no
 // span without it. It is nil when every span returns the field: one every
 // span carries, read with no predicate.
@@ -570,7 +571,7 @@ func returnedWhen(a spanAttribute, value chplan.Expr, carried schema.Traces) (ch
 	scope, attribute := pooledScope(a.attr)
 	var satisfied chplan.Expr
 	for _, c := range a.conds {
-		if attribute && !loadsDedicated(c, scope) {
+		if attribute && !dedicatedCondition(c, scope) {
 			continue
 		}
 		switch c.Op {

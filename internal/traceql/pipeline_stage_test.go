@@ -71,9 +71,10 @@ func TestSelectPassesItsSpansetsThrough(t *testing.T) {
 // layer reads is a span attribute aliased with its position, the kind of its
 // value and its name, so one name in two scopes is two fields; the span name
 // has an alias of its own, and an attribute no dedicated column holds rides
-// in its scope's map (SpanAttributeMapAliasPrefix). Each by() stage still splitting the rows into
-// spansets adds a spanset attribute aliased with the stage's position, the
-// kind of its value and reference Tempo's name for it (`by(name)`).
+// in its scope's map (SpanAttributeMapAliasPrefix). Each by() stage still
+// splitting the rows into spansets adds a spanset attribute aliased with the
+// stage's position, the kind of its value and reference Tempo's name for it
+// (`by(name)`).
 func TestSearchDecoratesTheReturnedSpans(t *testing.T) {
 	t.Parallel()
 	s := schema.DefaultOTelTraces()

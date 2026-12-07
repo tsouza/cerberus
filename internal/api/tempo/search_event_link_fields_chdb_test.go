@@ -191,13 +191,14 @@ const dedicatedColumnSeed = `INSERT INTO otel_traces (Timestamp, TraceId, SpanId
 // defaultDedicatedSeed is one trace whose spans carry attributes a
 // default-configured vParquet4 block keeps in the dedicated columns
 // backend.DefaultDedicatedColumns adds: the Server `…008` (span
-// http.route=/r, env=/r), the Client `…009` (span env=x), the Client `…00a`
-// (span url.path=/p only) and the Client `…00b` (no span attribute). The
-// gRPC Search test seeds the same spans.
+// http.route=/r, env=/r), the Client `…009` (span env=x and the text
+// http.status_code=200), the Client `…00a` (span url.path=/p only) and the
+// Client `…00b` (no span attribute). The gRPC Search test seeds the
+// same spans.
 const defaultDedicatedSeed = `INSERT INTO otel_traces (Timestamp, TraceId, SpanId, ParentSpanId, SpanName, SpanKind, ServiceName, ResourceAttributes, SpanAttributes, Duration, StatusCode, StatusMessage, ScopeName, ScopeVersion,
     ` + "`Events.Timestamp`, `Events.Name`, `Events.Attributes`, `Links.TraceId`, `Links.SpanId`, `Links.TraceState`, `Links.Attributes`" + `) VALUES
     (toDateTime64('2026-05-13 12:00:00.000000020', 9), 'c0000000000000000000000000000004', '3000000000000008', '', 'r-root', 'Server', 'svc4', map('service.name', 'svc4'), map('http.route', '/r', 'env', '/r'), 2000, 'Unset', '', '', '', [], [], [], [], [], [], []),
-    (toDateTime64('2026-05-13 12:00:00.000000021', 9), 'c0000000000000000000000000000004', '3000000000000009', '3000000000000008', 'r-a', 'Client', 'svc4', map('service.name', 'svc4'), map('env', 'x'), 500, 'Unset', '', '', '', [], [], [], [], [], [], []),
+    (toDateTime64('2026-05-13 12:00:00.000000021', 9), 'c0000000000000000000000000000004', '3000000000000009', '3000000000000008', 'r-a', 'Client', 'svc4', map('service.name', 'svc4'), map('env', 'x', 'http.status_code', '200'), 500, 'Unset', '', '', '', [], [], [], [], [], [], []),
     (toDateTime64('2026-05-13 12:00:00.000000022', 9), 'c0000000000000000000000000000004', '300000000000000a', '3000000000000008', 'r-b', 'Client', 'svc4', map('service.name', 'svc4'), map('url.path', '/p'), 500, 'Unset', '', '', '', [], [], [], [], [], [], []),
     (toDateTime64('2026-05-13 12:00:00.000000023', 9), 'c0000000000000000000000000000004', '300000000000000b', '3000000000000008', 'r-c', 'Client', 'svc4', map('service.name', 'svc4'), map(), 500, 'Unset', '', '', '', [], [], [], [], [], [], []);`
 
@@ -268,6 +269,9 @@ var crossKeyFieldSeeds = []struct {
 		{`{ span.http.route != nil || span.env = "zz" }`, "004: [] 008{http.route=s:/r} m=1"},
 		{`{ span.http.route = nil && kind = client }`, "004: [] 009{http.route=s:nil,kind=s:client} 00a{http.route=s:nil,kind=s:client} 00b{http.route=s:nil,kind=s:client} m=3"},
 		{`{ span.url.path = nil && kind = client }`, "004: [] 009{kind=s:client,url.path=s:nil} 00b{kind=s:client,url.path=s:nil} m=2"},
+		// A number column's attribute compared with a literal of another type
+		// is read as text, and takes the pool.
+		{`{ span.http.status_code = "zzz" || span.env = "200" || kind = client }`, "004: [] 009{http.status_code=s:200,kind=s:client} 00a{kind=s:client} 00b{kind=s:client} m=3"},
 	}},
 }
 
@@ -286,6 +290,37 @@ func TestSearchCrossKeyFields_ChDB(t *testing.T) {
 			srv := httptest.NewServer(mux)
 			t.Cleanup(srv.Close)
 			for _, tc := range set.cases {
+				t.Run("4616/"+tc.query, func(t *testing.T) {
+					if got := renderSearchWindow(t, srv, tc.query, eventLinkWindowStart, eventLinkWindowEnd); got != tc.want {
+						t.Errorf("got\n%s\nwant\n%s", got, tc.want)
+					}
+				})
+			}
+		})
+	}
+}
+
+// crossKeyMaterializedSeed is crossKeySeed's trace `…01` in the materialized
+// table (materializedSelectDDL), whose rpc.method has a column of its own.
+const crossKeyMaterializedSeed = `INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, SpanName, SpanKind, Duration, Timestamp, StatusCode, SpanAttributes, ResourceAttributes) VALUES
+    ('c0000000000000000000000000000001', '3000000000000001', '', 'root', 'Server', 3000, toDateTime64('2026-05-13 12:00:00.000000001', 9), 'Unset', map('rpc.method', 'Root'), map('service.name', 'gateway')),
+    ('c0000000000000000000000000000001', '3000000000000002', '3000000000000001', 'child-a', 'Client', 1000, toDateTime64('2026-05-13 12:00:00.000000002', 9), 'Unset', map('rpc.method', 'ChildA', 'peer', 'ChildA'), map('service.name', 'gateway')),
+    ('c0000000000000000000000000000001', '3000000000000003', '3000000000000001', 'child-b', 'Client', 1000, toDateTime64('2026-05-13 12:00:00.000000003', 9), 'Unset', map('rpc.method', 'ChildB'), map('service.name', 'gateway'));`
+
+// TestSearchCrossKeyFields_Materialized pins that the pooled and nil values
+// answer the same with the materialized attribute columns routed as without
+// them: a field read through its own column still takes the pool.
+func TestSearchCrossKeyFields_Materialized(t *testing.T) {
+	for _, materialized := range []bool{false, true} {
+		t.Run(fmt.Sprintf("materialized=%t", materialized), func(t *testing.T) {
+			srv := newMaterializedServer(t, materialized, crossKeyMaterializedSeed)
+			for _, tc := range []struct{ query, want string }{
+				{`{ span.peer = "ChildA" || span.rpc.method = "Nope" }`, "001: [] 002{peer=s:ChildA,rpc.method=s:ChildA} m=1"},
+				{`{ span.rpc.method =~ "Child.*" || span.peer = "Root" }`, "001: [] 002{peer=s:ChildA,rpc.method=s:ChildA} 003{rpc.method=s:ChildB} m=2"},
+				{`{ span.peer != nil || span.rpc.method = "Root" }`, "001: [] 001{rpc.method=s:Root} 002{peer=s:ChildA,rpc.method=s:ChildA} m=2"},
+				{`{ span.peer = nil && kind = server }`, "001: [] 001{kind=s:server,peer=s:nil} m=1"},
+				{`{ span.rpc.method = "Root" } > { span.peer = "ChildA" || span.rpc.method = "Nope" }`, "001: [] 002{peer=s:ChildA,rpc.method=s:ChildA} m=1"},
+			} {
 				t.Run("4616/"+tc.query, func(t *testing.T) {
 					if got := renderSearchWindow(t, srv, tc.query, eventLinkWindowStart, eventLinkWindowEnd); got != tc.want {
 						t.Errorf("got\n%s\nwant\n%s", got, tc.want)
