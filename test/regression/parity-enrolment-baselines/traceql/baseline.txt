@@ -79,6 +79,11 @@ not_in_unbacked_attr_fold.txtar
 not_regex_attr.txtar
 or_two_attrs.txtar
 parent_of.txtar
+pipeline_tail_filter_after_aggregate.txtar
+pipeline_tail_filter_after_group.txtar
+pipeline_tail_filter_after_match_all.txtar
+pipeline_tail_set_operation_after_match_all.txtar
+pipeline_tail_structural_after_aggregate.txtar
 recursive_ancestor.txtar
 recursive_descendant.txtar
 recursive_mixed.txtar

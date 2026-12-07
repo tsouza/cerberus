@@ -32,8 +32,76 @@ INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, Duration, Spa
     ('a0000000000000000000000000000002', '0000000000000003', '', toDateTime64('2024-01-01 00:00:40', 9), 1000000000, 'c', 'Unset'),
     ('a0000000000000000000000000000003', '0000000000000004', '', toDateTime64('2024-01-01 00:00:50', 9), 1000000000, 'd', 'Error');
 -- expected_rows --
-[]
+[
+  ["a", {"__cerberus_attr:0:e:status": "=error", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_spanset:0:i:count()": "=2", "__cerberus_traceID": "a0000000000000000000000000000001"}, "2024-01-01T00:00:30Z", 1000000000]
+]
 -- parity --
 oracle: tempo
 endpoint: /api/search
 scope: full
+-- args --
+[0] string = "Error"
+[1] string = "="
+[2] string = ""
+[3] string = ""
+[4] string = ""
+[5] bool = true
+[6] int64 = 1
+[7] bool = true
+[8] int64 = 1
+[9] string = "Error"
+[10] bool = false
+[11] string = ""
+[12] string = "="
+[13] string = ""
+[14] int64 = 1
+[15] bool = true
+[16] int64 = 1
+-- args_optimized --
+[0] string = "__cerberus_traceID"
+[1] string = "__cerberus_parentSpanID"
+[2] string = "__cerberus_spanID"
+[3] string = "__cerberus_attr:0:e:status"
+[4] string = "Error"
+[5] string = "="
+[6] string = ""
+[7] string = ""
+[8] string = "__cerberus_spanset:0:i:count()"
+[9] string = ""
+[10] int64 = 1
+[11] bool = true
+[12] int64 = 1
+[13] string = "Error"
+[14] bool = false
+[15] string = ""
+[16] string = "="
+[17] string = ""
+[18] int64 = 1
+[19] bool = true
+[20] int64 = 1
+-- chplan --
+Project [TraceId, SpanId, Timestamp, FnIf((StatusCode = "Error"), FnIfNull(FnConcat("=", FnToString(FnLower(StatusCode))), ""), "") AS __cerberus_attr:0:e:status, FnArrayElement(_cerb_spanset_attr_0, "") AS __cerberus_spanset:0:i:count()]
+  TraceLookupFilter lookups=1 predicate=<nil> exposeLookups
+    Filter predicate=FnIfNull((StatusCode = "Error"), false)
+      Filter predicate=(TraceId IN {Project [TraceId] ; Filter predicate=(Value > 1) ; Aggregate groupBy=[TraceId AS TraceId] funcs=[FnCount(1) AS Value] ; Filter predicate=true ; Scan(otel_traces)})
+        Filter predicate=true
+          Scan(otel_traces)
+    Project [_cerb_lookup_trace_id, FnMapFromArrays(_cerb_keys, _cerb_values) AS _cerb_spanset_attr_0]
+      Aggregate groupBy=[TraceId AS _cerb_lookup_trace_id] funcs=[FnGroupArray("") AS _cerb_keys, FnGroupArray(FnIfNull(FnConcat("=", FnToString(Value)), "")) AS _cerb_values]
+        Filter predicate=(Value > 1)
+          Aggregate groupBy=[TraceId AS TraceId] funcs=[FnCount(1) AS Value]
+            Filter predicate=true
+              Scan(otel_traces)
+-- settings --
+enable_analyzer=1
+enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
+log_comment=cerb:project;agg=1;join
+max_bytes_before_external_group_by=536870912
+max_bytes_before_external_join=536870912
+max_bytes_before_external_sort=536870912
+min_table_rows_to_use_projection_index=0
+use_query_condition_cache=1
+-- sql --
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((`StatusCode` = ?), ifNull(concat(?, toString(lower(`StatusCode`))), ?), ?) AS `__cerberus_attr:0:e:status`, arrayElement(`_cerb_spanset_attr_0`, ?) AS `__cerberus_spanset:0:i:count()` FROM (SELECT `m`.*, `l0`.`_cerb_spanset_attr_0` AS `_cerb_spanset_attr_0` FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM `otel_traces` WHERE ?) WHERE `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, toFloat64(count(?)) AS `Value` FROM (SELECT * FROM `otel_traces` WHERE ?) GROUP BY `TraceId`) WHERE (`Value` > ?)))) WHERE ifNull((`StatusCode` = ?), ?)) AS m LEFT JOIN (SELECT `_cerb_lookup_trace_id`, mapFromArrays(`_cerb_keys`, `_cerb_values`) AS `_cerb_spanset_attr_0` FROM (SELECT `TraceId` AS `_cerb_lookup_trace_id`, groupArray(?) AS `_cerb_keys`, groupArray(ifNull(concat(?, toString(`Value`)), ?)) AS `_cerb_values` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, toFloat64(count(?)) AS `Value` FROM (SELECT * FROM `otel_traces` WHERE ?) GROUP BY `TraceId`) WHERE (`Value` > ?)) GROUP BY `_cerb_lookup_trace_id`)) AS l0 ON m.`TraceId` = l0.`_cerb_lookup_trace_id`)
+-- sql_optimized --
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`StatusCode` = ?), ifNull(concat(?, toString(lower(`StatusCode`))), ?), ?), ?, arrayElement(`_cerb_spanset_attr_0`, ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `m`.*, `l0`.`_cerb_spanset_attr_0` AS `_cerb_spanset_attr_0` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `StatusCode`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, toFloat64(count(?)) AS `Value` FROM (SELECT * FROM `otel_traces` WHERE ?) GROUP BY `TraceId`) WHERE (`Value` > ?))) AND ifNull((`StatusCode` = ?), ?)) AS m LEFT JOIN (SELECT `_cerb_lookup_trace_id`, mapFromArrays(`_cerb_keys`, `_cerb_values`) AS `_cerb_spanset_attr_0` FROM (SELECT `TraceId` AS `_cerb_lookup_trace_id`, groupArray(?) AS `_cerb_keys`, groupArray(ifNull(concat(?, toString(`Value`)), ?)) AS `_cerb_values` FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, toFloat64(count(?)) AS `Value` FROM (SELECT `TraceId` FROM `otel_traces` WHERE ?) GROUP BY `TraceId`) WHERE (`Value` > ?)) GROUP BY `_cerb_lookup_trace_id`)) AS l0 ON m.`TraceId` = l0.`_cerb_lookup_trace_id`)
