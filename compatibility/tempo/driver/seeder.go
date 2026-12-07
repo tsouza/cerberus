@@ -428,6 +428,8 @@ func newSummaryTraces(start time.Time) []*fixtureTrace {
 		child := span(childID, entryID[:], fmt.Sprintf("summary.child.%d", i), otlptrace.Span_SPAN_KIND_CLIENT, summaryChildStart, summaryChildEnd)
 		spans := []*otlptrace.Span{entry}
 		switch i {
+		case summaryExtentTrace:
+			// The shared shape alone: one root, outlasted by its child.
 		case summarySeveralRootsTrace:
 			secondID := deriveSpanID(summaryService, i, 3)
 			spans = append(spans, span(secondID, nil, "summary.second-root", otlptrace.Span_SPAN_KIND_SERVER, summarySecondRoot, summaryRootSpan))
