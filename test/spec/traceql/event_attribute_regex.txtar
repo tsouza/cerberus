@@ -1,31 +1,26 @@
 -- query.traceql --
 { event.exception.message =~ ".*timeout.*" }
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, arrayElement(arrayFilter(t -> (t != ?), arrayConcat(arrayMap(x_Attributes -> if(((mapContains(x_Attributes, ?) AND if(isValidUTF8(x_Attributes[?]), match(x_Attributes[?], ?), match(arrayStringConcat(arrayMap(utf8_chunk -> if(isValidUTF8(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4)))), concat(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4) + 1)))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, 1)))), arraySplit(utf8_byte -> bitAnd(reinterpretAsUInt8(utf8_byte), 192) != 128, splitByString('', x_Attributes[?])))), ?))) AND (mapContains(x_Attributes, ?) AND if(isValidUTF8(x_Attributes[?]), match(x_Attributes[?], ?), match(arrayStringConcat(arrayMap(utf8_chunk -> if(isValidUTF8(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4)))), concat(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4) + 1)))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, 1)))), arraySplit(utf8_byte -> bitAnd(reinterpretAsUInt8(utf8_byte), 192) != 128, splitByString('', x_Attributes[?])))), ?)))), ifNull(concat(?, toString(x_Attributes[?])), ?), ?), `Events.Attributes`))), ?) AS `__cerberus_attr:0:s:exception.message` FROM (SELECT * FROM `otel_traces` WHERE arrayExists(x -> if(isValidUTF8(x[?]), match(x[?], ?), match(arrayStringConcat(arrayMap(utf8_chunk -> if(isValidUTF8(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4)))), concat(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4) + 1)))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, 1)))), arraySplit(utf8_byte -> bitAnd(reinterpretAsUInt8(utf8_byte), 192) != 128, splitByString('', x[?])))), ?)), `Events`.`Attributes`))
+SELECT `TraceId`, `SpanId`, `Timestamp`, mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), arrayFold((acc, e) -> mapUpdate(acc, e), arrayMap(x_Attributes -> if((length(mapKeys(mapFilter((k, v) -> (has(array(?), k) AND if(isValidUTF8(v), match(v, ?), match(arrayStringConcat(arrayMap(utf8_chunk -> if(isValidUTF8(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4)))), concat(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4) + 1)))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, 1)))), arraySplit(utf8_byte -> bitAnd(reinterpretAsUInt8(utf8_byte), 192) != 128, splitByString('', v)))), ?))), x_Attributes))) = ?), mapFilter((k, v) -> (has(array(?), k) AND if(isValidUTF8(v), match(v, ?), match(arrayStringConcat(arrayMap(utf8_chunk -> if(isValidUTF8(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4)))), concat(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4) + 1)))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, 1)))), arraySplit(utf8_byte -> bitAnd(reinterpretAsUInt8(utf8_byte), 192) != 128, splitByString('', v)))), ?))), x_Attributes), CAST(map(), ?)), `Events.Attributes`), CAST(map(), ?))) AS `__cerberus_attrs:event` FROM (SELECT * FROM `otel_traces` WHERE arrayExists(x -> if(isValidUTF8(x[?]), match(x[?], ?), match(arrayStringConcat(arrayMap(utf8_chunk -> if(isValidUTF8(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4)))), concat(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4) + 1)))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, 1)))), arraySplit(utf8_byte -> bitAnd(reinterpretAsUInt8(utf8_byte), 192) != 128, splitByString('', x[?])))), ?)), `Events`.`Attributes`))
 -- args --
-[0] string = ""
-[1] string = "exception.message"
-[2] string = "exception.message"
-[3] string = "exception.message"
-[4] string = "^(?:.*timeout.*)$"
-[5] string = "exception.message"
+[0] string = "exception.message"
+[1] string = "__cerberus_attr:0:s:exception.message"
+[2] string = ""
+[3] string = "="
+[4] string = "exception.message"
+[5] string = "^(?:.*timeout.*)$"
 [6] string = "^(?:.*timeout.*)$"
-[7] string = "exception.message"
+[7] int64 = 1
 [8] string = "exception.message"
-[9] string = "exception.message"
+[9] string = "^(?:.*timeout.*)$"
 [10] string = "^(?:.*timeout.*)$"
-[11] string = "exception.message"
-[12] string = "^(?:.*timeout.*)$"
-[13] string = "="
+[11] string = "Map(String,String)"
+[12] string = "Map(String,String)"
+[13] string = "exception.message"
 [14] string = "exception.message"
-[15] string = ""
-[16] string = ""
-[17] int64 = -1
-[18] string = "exception.message"
-[19] string = "exception.message"
-[20] string = "^(?:.*timeout.*)$"
-[21] string = "exception.message"
-[22] string = "^(?:.*timeout.*)$"
+[15] string = "^(?:.*timeout.*)$"
+[16] string = "exception.message"
+[17] string = "^(?:.*timeout.*)$"
 -- seed --
 CREATE TABLE otel_traces (
     _idx UInt64,
@@ -41,7 +36,7 @@ INSERT INTO otel_traces (_idx, TraceId, SpanId) VALUES
   ["", {"__cerberus_attr:0:s:exception.message": "=db timeout after 5s", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
 ]
 -- chplan --
-Project [TraceId, SpanId, Timestamp, FnArrayElement(FnArrayFilter(t -> (t != ""), FnArrayConcat(FnArrayMap(x_Attributes -> FnIf(((FnMapContainsKey(x_Attributes, "exception.message") AND (x_Attributes["exception.message"] =~ ".*timeout.*")) AND (FnMapContainsKey(x_Attributes, "exception.message") AND (x_Attributes["exception.message"] =~ ".*timeout.*"))), FnIfNull(FnConcat("=", FnToString(x_Attributes["exception.message"])), ""), ""), Events.Attributes))), -1) AS __cerberus_attr:0:s:exception.message]
+Project [TraceId, SpanId, Timestamp, FnMapApply((k, v) -> FnTuple(FnTransform(k, FnArray("exception.message"), FnArray("__cerberus_attr:0:s:exception.message"), ""), FnConcat("=", FnAssumeNotNull(v))), FnArrayFold((acc, e) -> FnMapUpdate(acc, e), FnArrayMap(x_Attributes -> FnIf((FnLength(FnMapKeys(FnMapFilter((k, v) -> (FnArrayHas(FnArray("exception.message"), k) AND (v =~ ".*timeout.*")), x_Attributes))) = 1), FnMapFilter((k, v) -> (FnArrayHas(FnArray("exception.message"), k) AND (v =~ ".*timeout.*")), x_Attributes), FnCast(FnMap(), "Map(String,String)")), Events.Attributes), FnCast(FnMap(), "Map(String,String)"))) AS __cerberus_attrs:event]
   Filter predicate=nestedArrayExists(Events.Attributes["exception.message"] =~ ".*timeout.*")
     Scan(otel_traces)
 -- parity --
@@ -52,30 +47,24 @@ scope: full
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "__cerberus_attr:0:s:exception.message"
-[4] string = ""
-[5] string = "exception.message"
-[6] string = "exception.message"
+[3] string = "exception.message"
+[4] string = "__cerberus_attr:0:s:exception.message"
+[5] string = ""
+[6] string = "="
 [7] string = "exception.message"
 [8] string = "^(?:.*timeout.*)$"
-[9] string = "exception.message"
-[10] string = "^(?:.*timeout.*)$"
+[9] string = "^(?:.*timeout.*)$"
+[10] int64 = 1
 [11] string = "exception.message"
-[12] string = "exception.message"
-[13] string = "exception.message"
-[14] string = "^(?:.*timeout.*)$"
-[15] string = "exception.message"
-[16] string = "^(?:.*timeout.*)$"
-[17] string = "="
-[18] string = "exception.message"
-[19] string = ""
-[20] string = ""
-[21] int64 = -1
-[22] string = "exception.message"
-[23] string = "exception.message"
-[24] string = "^(?:.*timeout.*)$"
-[25] string = "exception.message"
-[26] string = "^(?:.*timeout.*)$"
+[12] string = "^(?:.*timeout.*)$"
+[13] string = "^(?:.*timeout.*)$"
+[14] string = "Map(String,String)"
+[15] string = "Map(String,String)"
+[16] string = "exception.message"
+[17] string = "exception.message"
+[18] string = "^(?:.*timeout.*)$"
+[19] string = "exception.message"
+[20] string = "^(?:.*timeout.*)$"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -84,4 +73,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, arrayElement(arrayFilter(t -> (t != ?), arrayConcat(arrayMap(x_Attributes -> if(((mapContains(x_Attributes, ?) AND if(isValidUTF8(x_Attributes[?]), match(x_Attributes[?], ?), match(arrayStringConcat(arrayMap(utf8_chunk -> if(isValidUTF8(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4)))), concat(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4) + 1)))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, 1)))), arraySplit(utf8_byte -> bitAnd(reinterpretAsUInt8(utf8_byte), 192) != 128, splitByString('', x_Attributes[?])))), ?))) AND (mapContains(x_Attributes, ?) AND if(isValidUTF8(x_Attributes[?]), match(x_Attributes[?], ?), match(arrayStringConcat(arrayMap(utf8_chunk -> if(isValidUTF8(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4)))), concat(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4) + 1)))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, 1)))), arraySplit(utf8_byte -> bitAnd(reinterpretAsUInt8(utf8_byte), 192) != 128, splitByString('', x_Attributes[?])))), ?)))), ifNull(concat(?, toString(x_Attributes[?])), ?), ?), `Events.Attributes`))), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `Events`, `Events.Attributes`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE arrayExists(x -> if(isValidUTF8(x[?]), match(x[?], ?), match(arrayStringConcat(arrayMap(utf8_chunk -> if(isValidUTF8(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4)))), concat(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4) + 1)))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, 1)))), arraySplit(utf8_byte -> bitAnd(reinterpretAsUInt8(utf8_byte), 192) != 128, splitByString('', x[?])))), ?)), `Events`.`Attributes`))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`), mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), arrayFold((acc, e) -> mapUpdate(acc, e), arrayMap(x_Attributes -> if((length(mapKeys(mapFilter((k, v) -> (has(array(?), k) AND if(isValidUTF8(v), match(v, ?), match(arrayStringConcat(arrayMap(utf8_chunk -> if(isValidUTF8(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4)))), concat(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4) + 1)))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, 1)))), arraySplit(utf8_byte -> bitAnd(reinterpretAsUInt8(utf8_byte), 192) != 128, splitByString('', v)))), ?))), x_Attributes))) = ?), mapFilter((k, v) -> (has(array(?), k) AND if(isValidUTF8(v), match(v, ?), match(arrayStringConcat(arrayMap(utf8_chunk -> if(isValidUTF8(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4)))), concat(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4) + 1)))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, 1)))), arraySplit(utf8_byte -> bitAnd(reinterpretAsUInt8(utf8_byte), 192) != 128, splitByString('', v)))), ?))), x_Attributes), CAST(map(), ?)), `Events.Attributes`), CAST(map(), ?)))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `Events`, `Events.Attributes`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE arrayExists(x -> if(isValidUTF8(x[?]), match(x[?], ?), match(arrayStringConcat(arrayMap(utf8_chunk -> if(isValidUTF8(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4)))), concat(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4) + 1)))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, 1)))), arraySplit(utf8_byte -> bitAnd(reinterpretAsUInt8(utf8_byte), 192) != 128, splitByString('', x[?])))), ?)), `Events`.`Attributes`))

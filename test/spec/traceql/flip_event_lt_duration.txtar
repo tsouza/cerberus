@@ -1,22 +1,21 @@
 -- query.traceql --
 { 100ms < event.duration }
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, arrayElement(arrayFilter(t -> (t != ?), arrayConcat(arrayMap(x_Attributes -> if(((mapContains(x_Attributes, ?) AND (x_Attributes[?] < ?)) AND (mapContains(x_Attributes, ?) AND (x_Attributes[?] < ?))), ifNull(concat(?, toString(x_Attributes[?])), ?), ?), `Events.Attributes`))), ?) AS `__cerberus_attr:0:s:duration` FROM (SELECT * FROM `otel_traces` WHERE arrayExists(x -> x[?] > ?, `Events`.`Attributes`))
+SELECT `TraceId`, `SpanId`, `Timestamp`, mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), arrayFold((acc, e) -> mapUpdate(acc, e), arrayMap(x_Attributes -> if((length(mapKeys(mapFilter((k, v) -> (has(array(?), k) AND (v < ?)), x_Attributes))) = ?), mapFilter((k, v) -> (has(array(?), k) AND (v < ?)), x_Attributes), CAST(map(), ?)), `Events.Attributes`), CAST(map(), ?))) AS `__cerberus_attrs:event` FROM (SELECT * FROM `otel_traces` WHERE arrayExists(x -> x[?] > ?, `Events`.`Attributes`))
 -- args --
-[0] string = ""
-[1] string = "duration"
-[2] string = "duration"
-[3] int64 = 100000000
+[0] string = "duration"
+[1] string = "__cerberus_attr:0:s:duration"
+[2] string = ""
+[3] string = "="
 [4] string = "duration"
-[5] string = "duration"
-[6] int64 = 100000000
-[7] string = "="
-[8] string = "duration"
-[9] string = ""
-[10] string = ""
-[11] int64 = -1
-[12] string = "duration"
-[13] int64 = 100000000
+[5] int64 = 100000000
+[6] int64 = 1
+[7] string = "duration"
+[8] int64 = 100000000
+[9] string = "Map(String,String)"
+[10] string = "Map(String,String)"
+[11] string = "duration"
+[12] int64 = 100000000
 -- seed --
 CREATE TABLE otel_traces (
     _idx UInt64,
@@ -29,10 +28,10 @@ INSERT INTO otel_traces (_idx, TraceId, SpanId) VALUES
     (1, 'a0000000000000000000000000000001', '0000000000000002');
 -- expected_rows --
 [
-  ["", {"__cerberus_attr:0:s:duration": "", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
+  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
 ]
 -- chplan --
-Project [TraceId, SpanId, Timestamp, FnArrayElement(FnArrayFilter(t -> (t != ""), FnArrayConcat(FnArrayMap(x_Attributes -> FnIf(((FnMapContainsKey(x_Attributes, "duration") AND (x_Attributes["duration"] < 100000000)) AND (FnMapContainsKey(x_Attributes, "duration") AND (x_Attributes["duration"] < 100000000))), FnIfNull(FnConcat("=", FnToString(x_Attributes["duration"])), ""), ""), Events.Attributes))), -1) AS __cerberus_attr:0:s:duration]
+Project [TraceId, SpanId, Timestamp, FnMapApply((k, v) -> FnTuple(FnTransform(k, FnArray("duration"), FnArray("__cerberus_attr:0:s:duration"), ""), FnConcat("=", FnAssumeNotNull(v))), FnArrayFold((acc, e) -> FnMapUpdate(acc, e), FnArrayMap(x_Attributes -> FnIf((FnLength(FnMapKeys(FnMapFilter((k, v) -> (FnArrayHas(FnArray("duration"), k) AND (v < 100000000)), x_Attributes))) = 1), FnMapFilter((k, v) -> (FnArrayHas(FnArray("duration"), k) AND (v < 100000000)), x_Attributes), FnCast(FnMap(), "Map(String,String)")), Events.Attributes), FnCast(FnMap(), "Map(String,String)"))) AS __cerberus_attrs:event]
   Filter predicate=nestedArrayExists(Events.Attributes["duration"] > 100000000)
     Scan(otel_traces)
 -- parity --
@@ -43,21 +42,19 @@ scope: full
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
-[3] string = "__cerberus_attr:0:s:duration"
-[4] string = ""
-[5] string = "duration"
-[6] string = "duration"
-[7] int64 = 100000000
-[8] string = "duration"
-[9] string = "duration"
-[10] int64 = 100000000
-[11] string = "="
-[12] string = "duration"
-[13] string = ""
-[14] string = ""
-[15] int64 = -1
-[16] string = "duration"
-[17] int64 = 100000000
+[3] string = "duration"
+[4] string = "__cerberus_attr:0:s:duration"
+[5] string = ""
+[6] string = "="
+[7] string = "duration"
+[8] int64 = 100000000
+[9] int64 = 1
+[10] string = "duration"
+[11] int64 = 100000000
+[12] string = "Map(String,String)"
+[13] string = "Map(String,String)"
+[14] string = "duration"
+[15] int64 = 100000000
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -66,4 +63,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, arrayElement(arrayFilter(t -> (t != ?), arrayConcat(arrayMap(x_Attributes -> if(((mapContains(x_Attributes, ?) AND (x_Attributes[?] < ?)) AND (mapContains(x_Attributes, ?) AND (x_Attributes[?] < ?))), ifNull(concat(?, toString(x_Attributes[?])), ?), ?), `Events.Attributes`))), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `Events`, `Events.Attributes`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE arrayExists(x -> x[?] > ?, `Events`.`Attributes`))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`), mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), arrayFold((acc, e) -> mapUpdate(acc, e), arrayMap(x_Attributes -> if((length(mapKeys(mapFilter((k, v) -> (has(array(?), k) AND (v < ?)), x_Attributes))) = ?), mapFilter((k, v) -> (has(array(?), k) AND (v < ?)), x_Attributes), CAST(map(), ?)), `Events.Attributes`), CAST(map(), ?)))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `Events`, `Events.Attributes`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE arrayExists(x -> x[?] > ?, `Events`.`Attributes`))
