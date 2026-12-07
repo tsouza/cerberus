@@ -1,6 +1,9 @@
 package ast
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // TestRegroupLeavesTraceFieldUnset pins, for each of the three trace-level
 // search-summary fields, which queries reference Tempo answers with the field
@@ -108,5 +111,98 @@ func TestRegroupLeavesTraceFieldUnset_OtherIntrinsics(t *testing.T) {
 	var nilExpr *RootExpr
 	if nilExpr.RegroupLeavesTraceFieldUnset(IntrinsicTraceRootSpan) {
 		t.Error("nil RootExpr reported a field unset")
+	}
+}
+
+// TestFetchConditionsPassAndAllConditions pins which fetch pass each
+// condition belongs to and when the first pass keeps AllConditions, as
+// reference Tempo's Compile builds its FetchSpansRequest: select() and every
+// stage after it read in the second pass, and a by(), an aggregate, a
+// spanset operation or an OR clears AllConditions.
+func TestFetchConditionsPassAndAllConditions(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		query      string
+		secondPass []bool
+		all        bool
+	}{
+		{`{ event:name != "log" && event.exception.type = "IOError" }`, []bool{false, false}, true},
+		{`{ event.exception.type = "IOError" || kind = server }`, []bool{false, false}, false},
+		{`{ event.exception.type = "IOError" } | select(event:name)`, []bool{false, true}, true},
+		{`{ link.relation = "parent" } | select(link:traceID) | by(name)`, []bool{false, true, true}, true},
+		{`{ event:name = "exception" } | by(kind)`, []bool{false, false}, false},
+		{`{ event:name = "exception" } && { kind = client }`, []bool{false, false}, false},
+	}
+	for _, tc := range cases {
+		expr, err := Parse(tc.query)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", tc.query, err)
+		}
+		conds := expr.FetchConditions()
+		got := make([]bool, len(conds))
+		for i, c := range conds {
+			got[i] = c.SecondPass
+		}
+		if !slices.Equal(got, tc.secondPass) {
+			t.Errorf("%s: SecondPass = %v, want %v", tc.query, got, tc.secondPass)
+		}
+		if all := expr.FetchAllConditions(); all != tc.all {
+			t.Errorf("%s: FetchAllConditions() = %v, want %v", tc.query, all, tc.all)
+		}
+	}
+	var nilExpr *RootExpr
+	if nilExpr.FetchAllConditions() || nilExpr.FetchConditions() != nil {
+		t.Error("nil RootExpr reported fetch conditions")
+	}
+}
+
+// TestFetchConditionsNilComparisonOperator pins that a nil comparison hands
+// the fetch layer its existence operator, which decides the "nil" value an
+// event or link element loads.
+func TestFetchConditionsNilComparisonOperator(t *testing.T) {
+	t.Parallel()
+
+	for query, want := range map[string]Operator{
+		`{ event.level = nil }`:  OpNotExists,
+		`{ event.level != nil }`: OpExists,
+	} {
+		expr, err := Parse(query)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", query, err)
+		}
+		conds := expr.FetchConditions()
+		if len(conds) != 1 || conds[0].Op != want {
+			t.Errorf("%s: FetchConditions() = %+v, want one condition with %s", query, conds, want)
+		}
+	}
+}
+
+// TestAttributeSameField pins which attributes name one field: an intrinsic
+// matches only the same intrinsic, whatever its spelling, and an attribute
+// matches the same name in the same scope and parent qualification.
+func TestAttributeSameField(t *testing.T) {
+	t.Parallel()
+
+	name := NewIntrinsic(IntrinsicName)
+	spelled := name
+	spelled.Spelling = IntrinsicName
+	cases := []struct {
+		a, b Attribute
+		want bool
+	}{
+		{name, spelled, true},
+		{name, NewIntrinsic(IntrinsicKind), false},
+		{name, NewAttribute("name"), false},
+		{NewAttribute("name"), name, false},
+		{NewAttribute("a"), NewAttribute("a"), true},
+		{NewAttribute("a"), NewAttribute("b"), false},
+		{NewScopedAttribute(AttributeScopeEvent, false, "a"), NewScopedAttribute(AttributeScopeLink, false, "a"), false},
+		{NewScopedAttribute(AttributeScopeSpan, true, "a"), NewScopedAttribute(AttributeScopeSpan, false, "a"), false},
+	}
+	for _, tc := range cases {
+		if got := tc.a.SameField(tc.b); got != tc.want {
+			t.Errorf("%s.SameField(%s) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
 	}
 }

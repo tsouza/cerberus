@@ -102,10 +102,10 @@ func TestLowerLinkAndEvent(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Lower(%q): %v", tc.query, err)
 			}
-			pred := filterPredicate(t, plan)
-			n, ok := pred.(*chplan.NestedArrayExists)
+			filter := searchFilter(t, plan)
+			n, ok := filter.Predicate.(*chplan.NestedArrayExists)
 			if !ok {
-				t.Fatalf("predicate type = %T, want *chplan.NestedArrayExists", pred)
+				t.Fatalf("predicate type = %T, want *chplan.NestedArrayExists", filter.Predicate)
 			}
 			if n.Column != tc.wantCol {
 				t.Errorf("Column = %q, want %q", n.Column, tc.wantCol)
@@ -127,7 +127,7 @@ func TestLowerLinkAndEvent(t *testing.T) {
 				t.Errorf("Value = %q, want %q", gotVal.V, tc.wantValStr)
 			}
 
-			sqlStr, args, err := chsql.Emit(context.Background(), plan)
+			sqlStr, args, err := chsql.Emit(context.Background(), filter)
 			if err != nil {
 				t.Fatalf("Emit: %v", err)
 			}
@@ -208,14 +208,19 @@ func TestLowerNestedArrayExistsEqual(t *testing.T) {
 	}
 }
 
-// filterPredicate extracts the predicate of the top-level chplan.Filter
-// (or t.Fatal if the plan isn't shaped as Filter(Scan)). Centralises the
-// type assertions used by every test case in this file.
-func filterPredicate(t *testing.T, plan chplan.Node) chplan.Expr {
+// searchFilter extracts the chplan.Filter a search plan's span projection
+// reads (the event or link field the filter reads is projected onto each
+// span), or t.Fatal if the plan isn't shaped as Project(Filter(Scan)).
+// Centralises the type assertions used by every test case in this file.
+func searchFilter(t *testing.T, plan chplan.Node) *chplan.Filter {
 	t.Helper()
-	f, ok := plan.(*chplan.Filter)
+	p, ok := plan.(*chplan.Project)
 	if !ok {
-		t.Fatalf("plan = %T, want *chplan.Filter", plan)
+		t.Fatalf("plan = %T, want *chplan.Project", plan)
 	}
-	return f.Predicate
+	f, ok := p.Input.(*chplan.Filter)
+	if !ok {
+		t.Fatalf("plan input = %T, want *chplan.Filter", p.Input)
+	}
+	return f
 }
