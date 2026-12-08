@@ -30,8 +30,8 @@ const arithmeticChainSpans = 100_000
 // nested in the one before it, and refused 60 at its lambda depth; the
 // chains here analysed in under two seconds on a two-CPU server. An integer
 // chain computes each operation in Int64 as well as in Float64, and measured
-// up to about 2x its float twin there (3x in chDB); the wall bound carries
-// headroom for runner noise.
+// up to about 3.2x its float twin there (4.6x in chDB); the wall bound
+// carries headroom for runner noise.
 const (
 	maxArithmeticChainAnalysis  = 10 * time.Second
 	arithmeticChainWallRatioMax = 5.0

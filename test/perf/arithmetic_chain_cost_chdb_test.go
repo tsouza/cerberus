@@ -84,15 +84,18 @@ var moduloChainOperatorCounts = []int{2, 4, 8, 16}
 const inlineChainOperators = 3
 
 // The most an integer chain's wall may be over its float twin's: a chain
-// lowered with its operands repeated (up to inlineChainOperators), which measured 1.1x to 1.5x in
-// chDB, the cost of parsing each read as an integer too, and a longer one,
-// which also computes each operation in Int64 and measured up to 2.5x at 30
-// operators and 3.2x at 120 (an integer division costs ClickHouse about four
-// float ones). Each bound carries headroom for runner noise, as
+// lowered with its operands repeated (up to inlineChainOperators), which
+// measured 1.0x to 1.45x in chDB, the cost of parsing each read as an
+// integer too, and a longer one, which also computes each operation in
+// Int64: 1.2x to 2.8x over a literal (an integer division costs ClickHouse
+// about four float ones), up to 4.6x at 30 operators over a new attribute at
+// each (whose float values one arrayFold computes, a fold step per
+// operation), and below 1x with `%` (whose float branch the integer chain
+// spares most spans). Each bound carries headroom for runner noise, as
 // wallRatioHeadroom does.
 const (
 	inlineChainWallRatioBound = 2.5
-	chainWallRatioBound       = 4.5
+	chainWallRatioBound       = 6.0
 )
 
 // maxChainAnalysisSeconds is the most time ClickHouse may take to analyse
