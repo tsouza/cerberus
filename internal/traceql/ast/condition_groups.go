@@ -62,7 +62,10 @@ func leadingSpansetFilter(query string) *SpansetFilter {
 	if err != nil {
 		return nil
 	}
-	for p := root.Pipeline; len(p.Elements) > 0; {
+	for p := root.Pipeline; ; {
+		if len(p.Elements) == 0 {
+			return nil
+		}
 		switch head := p.Elements[0].(type) {
 		case *SpansetFilter:
 			return head
@@ -72,7 +75,6 @@ func leadingSpansetFilter(query string) *SpansetFilter {
 			return nil
 		}
 	}
-	return nil
 }
 
 // withPredicates returns the conditions of group that carry a predicate.
@@ -146,7 +148,7 @@ func flattenConditions(e FieldExpression, parent Operator) []conditionOperation 
 			}
 		}
 		return []conditionOperation{{branches: [][]FetchCondition{joined}}}
-	case parent == OpOr && b.Op == OpOr, b.Op == OpAnd:
+	case b.Op == OpAnd:
 		return append(lhs, rhs...)
 	}
 	or := conditionOperation{or: true}

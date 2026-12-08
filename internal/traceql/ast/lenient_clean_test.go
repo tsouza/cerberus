@@ -35,11 +35,13 @@ func TestCleanLenient(t *testing.T) {
 		{`{ .a = 1 && && .b = 1 }`, `{ .a = 1 && .b = 1 }`},
 		{`{ .a = 1 || && .b = 1 }`, `{ .a = 1 && .b = 1 }`},
 		{`{ .a = 1 } && { .b = 1 }`, `{ .a = 1 } && { .b = 1 }`},
+		{`1 && 2`, `1 && 2`},
 		// Parentheses whose contents all went, nested or not, go too.
 		{`{ ( && ) && .a = 1 }`, `{ .a = 1 }`},
 		{`{ ( ( || ) ) || .a = 1 }`, `{ .a = 1 }`},
 		{`{ ( .a = ) }`, `{ ( .a ) }`},
 		{`{ ( .a = 1 ) && ( || ) }`, `{ ( .a = 1 ) }`},
+		{`{ ( .a = 1 && }`, `{ ( .a = 1 }`},
 		// Unclosed braces are closed.
 		{`{ .a = 1`, `{ .a = 1 }`},
 		{`{ .a = 1 } && { .b =`, `{ .a = 1 } && { .b }`},
@@ -106,4 +108,23 @@ func renderTokens(toks []token) string {
 		glue = strings.HasSuffix(word, ".") && tk.kind != tokIdentifier
 	}
 	return strings.Join(out, " ")
+}
+
+// TestAttributeUnscoped pins which attributes read the span and the resource
+// attributes alike.
+func TestAttributeUnscoped(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		attr Attribute
+		want bool
+	}{
+		{NewScopedAttribute(AttributeScopeNone, false, "a"), true},
+		{NewScopedAttribute(AttributeScopeSpan, false, "a"), false},
+		{NewScopedAttribute(AttributeScopeResource, false, "a"), false},
+		{NewIntrinsic(IntrinsicName), false},
+	} {
+		if got := tc.attr.Unscoped(); got != tc.want {
+			t.Errorf("%s.Unscoped() = %v, want %v", tc.attr, got, tc.want)
+		}
+	}
 }

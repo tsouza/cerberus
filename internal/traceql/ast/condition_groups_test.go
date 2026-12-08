@@ -59,6 +59,7 @@ func TestExtractConditionGroups(t *testing.T) {
 		{`{ (.foo = "bar" || .baz = "qux") }`, "[.foo = `bar`] | [.baz = `qux`]"},
 		// A repeated branch is kept once, and the branches after it stay.
 		{`{ .a = 1 || .a = 1 || .b = 2 }`, "[.a = 1] | [.b = 2]"},
+		{`{ (.a = 1 || .a = 2) || (.a = 1 || .b = 3) }`, "[.a = 1] | [.a = 2] | [.b = 3]"},
 		{`{ (.foo = "bar" || .baz = "qux") && duration > 1s }`, "[.foo = `bar`, duration > 1s] | [.baz = `qux`, duration > 1s]"},
 		{
 			`{ name = "abc" && ((.attr = "123" && .foo = "bar") || .service = "b" || .env = "staging") }`,

@@ -8,8 +8,8 @@ import "slices"
 // Only the tokens before the first pipe are cleaned; the pipeline after it is
 // kept as written.
 //
-//   - The comparison operator of a matcher whose attribute is not followed by
-//     an operator and a value is removed, leaving the attribute bare
+//   - The comparison operator of a matcher whose attribute is followed by an
+//     operator but not a value is removed, leaving the attribute bare
 //     (markIncompleteMatchers).
 //   - An `&&` or `||` with no operand left on one side — next to a brace, a
 //     parenthesis, another connector, or the start or end of the cleaned part —
@@ -38,7 +38,7 @@ func cleanLenient(toks []token) ([]token, bool) {
 	markIncompleteMatchers(toks, head, remove)
 	cleanDanglingConnectors(toks, head, remove)
 
-	out := make([]token, 0, len(toks)+1)
+	out := make([]token, 0, len(toks))
 	depth := 0
 	for i, t := range toks {
 		if remove[i] || t.kind == tokEOF {
@@ -63,48 +63,27 @@ func cleanLenient(toks []token) ([]token, bool) {
 
 // markIncompleteMatchers marks for removal the comparison operator of each
 // attribute in view (indices into toks) that is followed by an operator but
-// not by a value.
+// not by a value. A scoped attribute is tested at its scope prefix and again
+// at its name, which is an attribute start of its own, so an operator after
+// the name is found whatever the prefix.
 func markIncompleteMatchers(toks []token, view []int, remove []bool) {
 	kind := func(j int) tokenKind { return toks[view[j]].kind }
 	for j := 0; j < len(view); {
-		if !startsAttributeToken(kind(j)) {
-			j++
-			continue
-		}
-		start := j
-		j = skipScopePrefix(view, toks, j)
 		switch {
-		case j+2 < len(view) && isComparisonToken(kind(j+1)) && isValueToken(kind(j+2)):
+		case !startsAttributeToken(kind(j)) || j+1 >= len(view) || !isComparisonToken(kind(j+1)):
+			j++
+		case j+2 < len(view) && isValueToken(kind(j+2)):
 			j += 3
-		case j+1 < len(view) && isComparisonToken(kind(j+1)):
+		default:
 			remove[view[j+1]] = true
 			j += 2
-		default:
-			j = start + 1
 		}
 	}
-}
-
-// skipScopePrefix returns the position in view of the attribute name that
-// the attribute starting at j names: past its scope prefix, or j itself for a
-// bare intrinsic or identifier.
-func skipScopePrefix(view []int, toks []token, j int) int {
-	switch toks[view[j]].kind {
-	case tokParentDot:
-		j++
-		if j < len(view) && (toks[view[j]].kind == tokSpanDot || toks[view[j]].kind == tokResourceDot) {
-			j++
-		}
-	case tokDot, tokSpanDot, tokResourceDot, tokEventDot, tokLinkDot, tokInstrDot,
-		tokEventColon, tokLinkColon, tokTraceColon, tokSpanColon, tokInstrColon:
-		j++
-	}
-	return j
 }
 
 // cleanDanglingConnectors marks for removal, until nothing more changes, each
 // `&&` / `||` in view with no operand on one side and each pair of
-// parentheses whose contents are all marked.
+// parentheses with nothing unmarked between them.
 func cleanDanglingConnectors(toks []token, view []int, remove []bool) {
 	for changed := true; changed; {
 		changed = false
@@ -114,16 +93,20 @@ func cleanDanglingConnectors(toks []token, view []int, remove []bool) {
 			}
 			switch toks[i].kind {
 			case tokAnd, tokOr:
-				prev, next := adjacentKept(toks, view, remove, j, -1), adjacentKept(toks, view, remove, j, 1)
-				if prev < 0 || next < 0 ||
+				_, prev, hasPrev := nearestKept(toks, view, remove, j, -1)
+				_, next, hasNext := nearestKept(toks, view, remove, j, 1)
+				if !hasPrev || !hasNext ||
 					prev == tokOpenBrace || prev == tokOpenParen || prev == tokAnd || prev == tokOr ||
 					next == tokCloseBrace || next == tokCloseParen || next == tokAnd || next == tokOr {
 					remove[i] = true
 					changed = true
 				}
 			case tokOpenParen:
-				if closing, empty := emptiedParens(toks, view, remove, j); closing >= 0 && empty {
-					remove[i], remove[view[closing]] = true, true
+				// Every token between the pair is marked exactly when the
+				// first unmarked token after the opening one closes it: an
+				// unmarked inner parenthesis would itself be unmarked content.
+				if k, next, ok := nearestKept(toks, view, remove, j, 1); ok && next == tokCloseParen {
+					remove[i], remove[view[k]] = true, true
 					changed = true
 				}
 			}
@@ -131,42 +114,16 @@ func cleanDanglingConnectors(toks []token, view []int, remove []bool) {
 	}
 }
 
-// adjacentKept returns the kind of the nearest unmarked token from position
-// j of view in direction dir, or -1 when there is none.
-func adjacentKept(toks []token, view []int, remove []bool, j, dir int) tokenKind {
+// nearestKept returns the position in view, and the kind, of the nearest
+// unmarked token from position j in direction dir; ok is false when there is
+// none.
+func nearestKept(toks []token, view []int, remove []bool, j, dir int) (pos int, kind tokenKind, ok bool) {
 	for k := j + dir; k >= 0 && k < len(view); k += dir {
 		if !remove[view[k]] {
-			return toks[view[k]].kind
+			return k, toks[view[k]].kind, true
 		}
 	}
-	return -1
-}
-
-// emptiedParens finds the unmarked closing parenthesis matching the one at
-// position j of view, and reports whether every token between them is
-// marked.
-func emptiedParens(toks []token, view []int, remove []bool, j int) (closing int, empty bool) {
-	depth := 0
-	for k := j + 1; k < len(view); k++ {
-		if remove[view[k]] {
-			continue
-		}
-		switch toks[view[k]].kind {
-		case tokOpenParen:
-			depth++
-		case tokCloseParen:
-			if depth == 0 {
-				for m := j + 1; m < k; m++ {
-					if !remove[view[m]] {
-						return k, false
-					}
-				}
-				return k, true
-			}
-			depth--
-		}
-	}
-	return -1, false
+	return 0, tokEOF, false
 }
 
 // startsAttributeToken reports whether kind begins an attribute reference: a
