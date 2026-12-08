@@ -2058,12 +2058,13 @@ func lowerRegexMatchArray(b *traceql.BinaryOperation, s schema.Traces) (chplan.E
 //
 // Arithmetic over such an operand is StaticFalse too, and so is arithmetic
 // over that false: BinaryOperation.execute answers StaticFalse for an
-// operand whose type the operator rejects, at every level above. So an
-// arithmetic operation with an operand that evaluates to it (absentValued)
-// is the constant false, and so is a comparison of one with anything but a
-// boolean: false compared with a number or a string is a type mismatch,
-// StaticFalse. A comparison with a boolean compares the two booleans, which
-// the generic lowering of the constant does.
+// operand whose type the operator rejects, at each binary operation above.
+// So an arithmetic operation with an operand that evaluates to it
+// (absentValued) is the constant false, and so is a comparison of one with
+// an operand that is never a boolean (neverBoolean): false compared with a
+// number or a string is a type mismatch, StaticFalse. A comparison with any
+// other operand may compare two booleans, which the generic lowering of the
+// constant does.
 func lowerAbsentFieldBinary(b *traceql.BinaryOperation, s schema.Traces) (chplan.Expr, bool) {
 	if a, ok := fieldExprAttribute(b.LHS); ok && attributeHasNoBacking(a, s) {
 		return &chplan.LitBool{V: false}, true
@@ -2078,10 +2079,24 @@ func lowerAbsentFieldBinary(b *traceql.BinaryOperation, s schema.Traces) (chplan
 	if !lhs && !rhs {
 		return nil, false
 	}
-	if !isArithmeticTraceQLOp(b.Op) && (booleanLiteral(b.LHS) || booleanLiteral(b.RHS)) {
+	if !isArithmeticTraceQLOp(b.Op) && !(lhs && neverBoolean(b.RHS, s)) && !(rhs && neverBoolean(b.LHS, s)) {
 		return nil, false
 	}
 	return &chplan.LitBool{V: false}, true
+}
+
+// neverBoolean reports whether e evaluates to a number or a string on every
+// span: a literal other than a boolean, or arithmetic over no attribute with
+// no carrier (absentValued).
+func neverBoolean(e traceql.FieldExpression, s schema.Traces) bool {
+	if st, ok := fieldExprStatic(e); ok {
+		return st.Type != traceql.TypeBoolean && st.Type != traceql.TypeNil
+	}
+	if b, ok := e.(*traceql.BinaryOperation); ok {
+		return isArithmeticTraceQLOp(b.Op) && !absentValued(b, s)
+	}
+	u, ok := asUnaryOperation(e)
+	return ok && u.Op == traceql.OpSub
 }
 
 // absentValued reports whether e is arithmetic that evaluates to Tempo's
@@ -2101,12 +2116,6 @@ func absentValued(e traceql.FieldExpression, s schema.Traces) bool {
 		}
 	}
 	return false
-}
-
-// booleanLiteral reports whether e is the literal true or false.
-func booleanLiteral(e traceql.FieldExpression) bool {
-	st, ok := fieldExprStatic(e)
-	return ok && st.Type == traceql.TypeBoolean
 }
 
 // isComparisonTraceQLOp reports whether op compares two values.

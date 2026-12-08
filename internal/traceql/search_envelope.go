@@ -138,13 +138,15 @@ func integerKeyText(value, integers chplan.Expr) chplan.Expr {
 	text := func() chplan.Expr {
 		return &chplan.FuncCall{Fn: chplan.FnToString, Args: []chplan.Expr{chplan.CloneExpr(v)}}
 	}
-	whole := &chplan.Binary{
-		Op: chplan.OpAnd,
-		Left: &chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{
+	// A whole double written in digits alone; ClickHouse writes one of 1e21
+	// or more with an exponent, which already reads as a double.
+	whole := conjoinAll([]chplan.Expr{
+		&chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{
 			&chplan.FuncCall{Fn: chplan.FnIsInfinite, Args: []chplan.Expr{chplan.CloneExpr(v)}},
 		}},
-		Right: &chplan.Binary{Op: chplan.OpEq, Left: chplan.CloneExpr(v), Right: &chplan.FuncCall{Fn: chplan.FnTrunc, Args: []chplan.Expr{chplan.CloneExpr(v)}}},
-	}
+		&chplan.Binary{Op: chplan.OpEq, Left: chplan.CloneExpr(v), Right: &chplan.FuncCall{Fn: chplan.FnTrunc, Args: []chplan.Expr{chplan.CloneExpr(v)}}},
+		&chplan.Binary{Op: chplan.OpEq, Left: &chplan.FuncCall{Fn: chplan.FnCountSubstrings, Args: []chplan.Expr{text(), &chplan.LitString{V: doubleExponentMark}}}, Right: &chplan.LitInt{V: 0}},
+	})
 	double := &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
 		whole,
 		&chplan.FuncCall{Fn: chplan.FnConcat, Args: []chplan.Expr{text(), &chplan.LitString{V: wholeDoubleFraction}}},
@@ -152,6 +154,9 @@ func integerKeyText(value, integers chplan.Expr) chplan.Expr {
 	}}
 	return scope.close(&chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{integer, text(), double}})
 }
+
+// doubleExponentMark marks the exponent of a double's text.
+const doubleExponentMark = "e"
 
 // wholeDoubleFraction is the fractional part integerKeyText writes after a
 // whole double.

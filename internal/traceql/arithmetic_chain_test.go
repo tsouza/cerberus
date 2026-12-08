@@ -51,8 +51,8 @@ func chainQuery(op string, n int, right bool) string {
 }
 
 // maxChainOperators is the longest chain the linearity pin lowers, past the
-// lengths where the lowering binds a repeated attribute read and nests a
-// first binding (maxInlineAttributeReads, maxNestedArithmeticLevels).
+// lengths where the lowering opens a second region of an integer chain and
+// leaves a float chain to the nested lowering (maxNestedArithmeticLevels).
 const maxChainOperators = 160
 
 // TestIntegerArithmeticChainLoweringIsLinear pins #4678: the lowered plan

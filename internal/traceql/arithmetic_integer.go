@@ -16,9 +16,9 @@ import (
 // maxArithmeticScopeNodes is the most plan expression nodes the values an
 // integer expression carries between its operations (integerTree) may hold
 // before the lowering binds them in a region of their own
-// (arithmeticScope). An operation reads some of them twice: a divisor and
-// the dividend it raises after, and the integer value it reads in a float
-// context as well. So the values grow faster than the expression, and
+// (arithmeticScope). An operation reads some of them twice: a divisor, the
+// integer predicates and the divisors its raise follows, and the integer
+// value it reads in a float context as well. So the values grow faster than the expression, and
 // binding them past this size keeps the plan linear.
 const maxArithmeticScopeNodes = 128
 
@@ -46,10 +46,11 @@ const maxArithmeticScopeNodes = 128
 // error is raised where the integer value leaves the integers: an integer
 // value that is NULL although every attribute under it is an integer was
 // divided by zero on the way. In an expression with both, each operation
-// raises its own error where its dividend is an integer and its divisor 0,
-// as integerOperation raises it. That raise reads the dividend, so it
-// follows every raise under the dividend and the divisor, as Tempo raises
-// the error of an operation after evaluating both of its operands.
+// raises its own error where every attribute under its dividend is an
+// integer and its divisor 0, as integerOperation raises it. That raise reads
+// the divisor and the divisors that raise under the dividend, so ClickHouse
+// evaluates it after every raise under both operands, as Tempo raises the
+// error of an operation after evaluating both of them.
 //
 // ok is false when an operand is not one lowerIntegerOperand lowers, which
 // keeps the float lowering for the whole expression, as
@@ -70,19 +71,23 @@ func lowerIntegerTree(b *traceql.BinaryOperation, s schema.Traces, value bool) (
 	if !t.analyze(b, &divides, &modulos) {
 		return nil, false, nil
 	}
-	switch {
-	case divides && !modulos:
-		t.deferred = DivisionByZeroMessage
-	case modulos && !divides:
-		t.deferred = ModuloByZeroMessage
-	}
 	attrs := t.attrs[b]
-	t.mark(b, len(attrs))
+	if t.mark(b, len(attrs)) {
+		// Where an operation's integer value can be read in a float context,
+		// the float values are computed in a fold (integerFold), which raises
+		// nothing, and each operation raises its own error.
+		switch {
+		case divides && !modulos:
+			t.deferred = DivisionByZeroMessage
+		case modulos && !divides:
+			t.deferred = ModuloByZeroMessage
+		}
+	}
 	root, ok, err := t.lower(b)
 	if err != nil || !ok {
 		return nil, ok, err
 	}
-	if len(attrs) > 0 && root.value == nil && root.scope != nil {
+	if len(attrs) > 0 && root.value == nil && root.pending == nil && root.scope != nil {
 		// The float value is the float lowering of the whole expression, and
 		// the integer value a region's lambda: each is written where the
 		// if() reads it, so ClickHouse computes each only on the spans its
@@ -118,6 +123,19 @@ func lowerIntegerTree(b *traceql.BinaryOperation, s schema.Traces, value bool) (
 		return result, true, nil
 	}
 	return root.scope.close(result), true, nil
+}
+
+// folds reports whether b, of operator op over l, is computed in an
+// integerFold: an operation the fold computes as the integer lowering does
+// (any but `^`, whose integer value is a float), whose float value is not
+// the float lowering of its subtree, that is a `%`, reads an integer value
+// in a float context, or is over a fold. One over no attribute is always an
+// integer, and its float value is its integer one.
+func (t *integerTree) folds(b *traceql.BinaryOperation, op chplan.BinaryOp, l *intValue) bool {
+	if t.pure[b] || op == chplan.OpPow || len(t.attrs[b]) == 0 {
+		return false
+	}
+	return op == chplan.OpMod || t.growth[b] || l.pending != nil
 }
 
 // integerTree is the state of one lowerIntegerTree lowering.
@@ -158,10 +176,127 @@ type intValue struct {
 	attrs   []int
 	scope   *arithmeticScope
 	depth   int
+	// raised are divisors under x that raise their own error, written in
+	// x's scope, which an operation over x reads to raise after them.
+	raised []chplan.Expr
+	// pending is x's float value while it is a fold the operation above x
+	// may extend; value is nil then.
+	pending *pendingFold
 	// leaf is the key of an attribute or intrinsic read, and columns whether
 	// the expressions read a column at all.
 	leaf    string
 	columns bool
+}
+
+// pendingFold is a float value computed as the fold integerFold writes from
+// integer and value over its operations, kept open for further ones. ops are
+// the distinct operators so far; the operations of regions the fold has
+// passed through are carried as the arrays of their operator indexes,
+// integer operands and float operands (each nil before the first region
+// closes), and those of the current region are steps.
+type pendingFold struct {
+	integer, value          chplan.Expr
+	ops                     []chplan.BinaryOp
+	codes, integers, values chplan.Expr
+	steps                   []integerFoldStep
+}
+
+// arrays are the fold's operator indexes, integer operands and float
+// operands: the carried arrays followed by the current region's steps.
+func (f *pendingFold) arrays() (codes, integers, values chplan.Expr) {
+	stepCodes := make([]chplan.Expr, len(f.steps))
+	stepIntegers := make([]chplan.Expr, len(f.steps))
+	stepValues := make([]chplan.Expr, len(f.steps))
+	for i, st := range f.steps {
+		stepCodes[i] = &chplan.LitInt{V: int64(slices.Index(f.ops, st.op))}
+		stepIntegers[i], stepValues[i] = st.integer, st.value
+	}
+	join := func(carried chplan.Expr, step []chplan.Expr) chplan.Expr {
+		arr := chplan.Expr(&chplan.FuncCall{Fn: chplan.FnArray, Args: step})
+		switch {
+		case carried == nil:
+			return arr
+		case len(step) == 0:
+			return carried
+		}
+		return &chplan.FuncCall{Fn: chplan.FnArrayConcat, Args: []chplan.Expr{carried, arr}}
+	}
+	return join(f.codes, stepCodes), join(f.integers, stepIntegers), join(f.values, stepValues)
+}
+
+// integerFoldStep is one operation of an integerFold, by an operand whose
+// integer and float values are integer and value.
+type integerFoldStep struct {
+	op             chplan.BinaryOp
+	integer, value chplan.Expr
+}
+
+// integerFoldType is the type of an integerFold's value so far: the integer
+// value and the float one.
+const integerFoldType = "Tuple(Nullable(Int64), Nullable(Float64))"
+
+// The positions of the integer and the float value in an integerFold's
+// value so far.
+const (
+	foldIntegerElement = iota + 1
+	foldValueElement
+)
+
+// integerFold is the float value of a left-nested run of operations over an
+// operation whose integer and float values are integer and value: one
+// arrayFold over the run's operands, whose value so far is both. Each step
+// computes the operation's integer value as integerOperation does, NULL
+// where an operand is not an integer or a divisor is 0, and its float value:
+// the integer one where it is an integer, otherwise the float operation over
+// the float values. Its lambda writes each operator once, so the modulo
+// emulation is written once for the run. It raises nothing: the integer
+// value of the run (integerTree.integerOperation) raises its errors.
+func (t *integerTree) integerFold(f *pendingFold) chplan.Expr {
+	accParam, opParam, intParam, valueParam := t.names.name(), t.names.name(), t.names.name(), t.names.name()
+	acc := &chplan.BareIdent{Name: accParam}
+	element := func(i int) chplan.Expr {
+		return &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{chplan.CloneExpr(acc), &chplan.LitInt{V: int64(i)}}}
+	}
+	byOperator := func(step func(chplan.BinaryOp) chplan.Expr) chplan.Expr {
+		body := step(f.ops[len(f.ops)-1])
+		for code := len(f.ops) - 2; code >= 0; code-- {
+			body = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
+				&chplan.Binary{Op: chplan.OpEq, Left: &chplan.BareIdent{Name: opParam}, Right: &chplan.LitInt{V: int64(code)}},
+				step(f.ops[code]),
+				body,
+			}}
+		}
+		return body
+	}
+	integer := byOperator(func(op chplan.BinaryOp) chplan.Expr {
+		x := chplan.Expr(&chplan.BareIdent{Name: intParam})
+		if op == chplan.OpDiv || op == chplan.OpMod {
+			fn := chplan.FnIntDiv
+			if op == chplan.OpMod {
+				fn = chplan.FnModulo
+			}
+			return &chplan.FuncCall{Fn: fn, Args: []chplan.Expr{element(foldIntegerElement), &chplan.FuncCall{Fn: chplan.FnNullIf, Args: []chplan.Expr{x, &chplan.LitInt{V: 0}}}}}
+		}
+		return &chplan.Binary{Op: op, Left: element(foldIntegerElement), Right: x}
+	})
+	float := byOperator(func(op chplan.BinaryOp) chplan.Expr {
+		return floatStep(op, element(foldValueElement), &chplan.BareIdent{Name: valueParam}, t.value)
+	})
+	value := &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
+		&chplan.FuncCall{Fn: chplan.FnIsNotNull, Args: []chplan.Expr{chplan.CloneExpr(integer)}},
+		&chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{chplan.CloneExpr(integer)}},
+		float,
+	}}
+	typed := func(integer, value chplan.Expr) chplan.Expr {
+		return &chplan.FuncCall{Fn: chplan.FnCast, Args: []chplan.Expr{
+			&chplan.FuncCall{Fn: chplan.FnTuple, Args: []chplan.Expr{integer, value}},
+			&chplan.LitString{V: integerFoldType},
+		}}
+	}
+	codes, integers, values := f.arrays()
+	lambda := &chplan.Lambda{Params: []string{accParam, opParam, intParam, valueParam}, Body: typed(integer, value)}
+	fold := &chplan.FuncCall{Fn: chplan.FnArrayFold, Args: []chplan.Expr{lambda, codes, integers, values, typed(f.integer, f.value)}}
+	return &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{fold, &chplan.LitInt{V: foldValueElement}}}
 }
 
 // conjunct is one integer predicate, keyed by the attribute or binding it
@@ -282,6 +417,11 @@ func (t *integerTree) lower(e traceql.FieldExpression) (*intValue, bool, error) 
 		if err != nil || !ok {
 			return nil, ok, err
 		}
+		if x.pending != nil {
+			if _, err := t.valueOf(x); err != nil {
+				return nil, true, err
+			}
+		}
 		x.expr, x.leaf = e, ""
 		x.integer = negated(x.integer, negations)
 		if x.value != nil {
@@ -361,8 +501,33 @@ func (t *integerTree) lowerOperation(b *traceql.BinaryOperation) (*intValue, boo
 		depth:   max(l.depth, r.depth) + 1,
 		columns: l.columns || r.columns,
 	}
-	x.integer = t.integerOperation(op, l.integer, r.integer)
-	if !t.pure[b] {
+	x.integer, x.raised = t.integerOperation(op, l, r)
+	if t.folds(b, op, l) {
+		// An operation whose float value is not the float lowering of its
+		// subtree, a `%` or one whose integer value can be read in a float
+		// context, and each operation over it, are one fold (integerFold)
+		// computing both the integer value and the float one, so that no
+		// operation's integer value is written again for its float value and
+		// the modulo emulation is written once for the run.
+		rv, err := t.valueOf(r)
+		if err != nil {
+			return nil, true, err
+		}
+		step := integerFoldStep{op: op, integer: chplan.CloneExpr(r.integer), value: rv}
+		if l.pending == nil {
+			lv, err := t.valueOf(l)
+			if err != nil {
+				return nil, true, err
+			}
+			l.pending = &pendingFold{integer: chplan.CloneExpr(l.integer), value: lv}
+		}
+		f := *l.pending
+		f.steps = append(slices.Clip(f.steps), step)
+		if !slices.Contains(f.ops, op) {
+			f.ops = append(slices.Clip(f.ops), op)
+		}
+		x.pending = &f
+	} else if !t.pure[b] {
 		lv, err := t.valueOf(l)
 		if err != nil {
 			return nil, true, err
@@ -373,7 +538,7 @@ func (t *integerTree) lowerOperation(b *traceql.BinaryOperation) (*intValue, boo
 		}
 		x.value = &chplan.Binary{Op: op, Left: lv, Right: rv}
 		if op == chplan.OpMod {
-			x.value = moduloFold(lv, []chplan.BinaryOp{op}, []chplan.Expr{rv}, false, t.value, t.names)
+			x.value = moduloFold(lv, []foldStep{{op: op, operand: rv}}, false, t.value, t.names)
 		}
 		switch {
 		case !t.growth[b]:
@@ -393,26 +558,41 @@ func (t *integerTree) lowerOperation(b *traceql.BinaryOperation) (*intValue, boo
 	return x, true, nil
 }
 
-// integerOperation is integerOperation's int∘int arithmetic. A divisor
-// other than a non-zero literal is made NULL where it is 0 when the
-// expression defers the error (checked raises it), and raises it where the
-// dividend is an integer otherwise.
-func (t *integerTree) integerOperation(op chplan.BinaryOp, l, r chplan.Expr) chplan.Expr {
+// integerOperation is integerOperation's int∘int arithmetic, and the
+// divisors whose raises it follows. A divisor other than a non-zero literal
+// is made NULL where it is 0 when the expression defers the error (checked
+// raises it), and raises it where the dividend is an integer otherwise.
+// That raise reads the divisors under the dividend that raise, so ClickHouse
+// evaluates it after theirs; the operation's own divisor stands for its
+// raise, and for theirs, to the operation above.
+func (t *integerTree) integerOperation(op chplan.BinaryOp, l, r *intValue) (integer chplan.Expr, raised []chplan.Expr) {
+	raised = append(slices.Clip(l.raised), r.raised...)
 	if op != chplan.OpDiv && op != chplan.OpMod {
-		return integerOperation(op, l, r, nil)
+		return integerOperation(op, l.integer, r.integer, nil), raised
 	}
-	if lit, ok := r.(*chplan.LitInt); ok && lit.V != 0 {
-		return integerOperation(op, l, r, nil)
+	if lit, ok := r.integer.(*chplan.LitInt); ok && lit.V != 0 {
+		return integerOperation(op, l.integer, r.integer, nil), raised
 	}
 	if t.deferred == "" {
-		dividend := &chplan.FuncCall{Fn: chplan.FnIsNotNull, Args: []chplan.Expr{chplan.CloneExpr(l)}}
-		return integerOperation(op, l, r, []chplan.Expr{dividend})
+		// The dividend is an integer where every attribute under it is
+		// one; reading the divisors that raised under it makes this raise
+		// follow theirs.
+		when := make([]chplan.Expr, 0, len(l.conj)+len(l.raised))
+		for _, c := range l.conj {
+			when = append(when, chplan.CloneExpr(c.expr))
+		}
+
+		integer = integerOperation(op, l.integer, r.integer, when)
+		if call, ok := integer.(*chplan.FuncCall); ok {
+			return integer, []chplan.Expr{call.Args[1]}
+		}
+		return integer, raised
 	}
 	fn := chplan.FnIntDiv
 	if op == chplan.OpMod {
 		fn = chplan.FnModulo
 	}
-	return &chplan.FuncCall{Fn: fn, Args: []chplan.Expr{l, &chplan.FuncCall{Fn: chplan.FnNullIf, Args: []chplan.Expr{r, &chplan.LitInt{V: 0}}}}}
+	return &chplan.FuncCall{Fn: fn, Args: []chplan.Expr{l.integer, &chplan.FuncCall{Fn: chplan.FnNullIf, Args: []chplan.Expr{r.integer, &chplan.LitInt{V: 0}}}}}, raised
 }
 
 // checked is the integer value integer, raising the expression's deferred
@@ -432,9 +612,13 @@ func (t *integerTree) checked(integer chplan.Expr, conj []conjunct) chplan.Expr 
 	return &chplan.Binary{Op: chplan.OpAdd, Left: integer, Right: raiseIf(cond, t.deferred)}
 }
 
-// valueOf is x's float value, the float lowering of x's expression where x
-// carries none, read in x's scope.
+// valueOf is x's float value: its pending fold written out, or the float
+// lowering of x's expression where x carries none, read in x's scope.
 func (t *integerTree) valueOf(x *intValue) (chplan.Expr, error) {
+	if x.pending != nil {
+		x.value = t.integerFold(x.pending)
+		x.pending = nil
+	}
 	if x.value != nil {
 		return x.value, nil
 	}
@@ -468,6 +652,7 @@ func (x *intValue) exceeds(limit int) bool {
 	for _, c := range x.conj {
 		exprs = append(exprs, c.expr)
 	}
+
 	count := 0
 	for _, e := range exprs {
 		if e == nil {
@@ -535,7 +720,15 @@ func (t *integerTree) rebind(x *intValue) {
 // has any; x then reads the tuple's elements.
 func (t *integerTree) bindIn(x *intValue, scope *arithmeticScope) {
 	elems := []chplan.Expr{x.integer}
-	valueAt, conjAt := 0, 0
+	valueAt, conjAt, foldAt := 0, 0, 0
+	f := x.pending
+	if f != nil {
+		// The fold carries on in scope: its initial values and arrays so
+		// far are bound with x's values.
+		codes, integers, values := f.arrays()
+		elems = append(elems, f.integer, f.value, codes, integers, values)
+		foldAt = len(elems) - 4
+	}
 	if x.value != nil {
 		elems = append(elems, x.value)
 		valueAt = len(elems)
@@ -559,5 +752,11 @@ func (t *integerTree) bindIn(x *intValue, scope *arithmeticScope) {
 	if conjAt > 0 {
 		x.conj = []conjunct{{key: "binding:" + ref.(*chplan.BareIdent).Name, expr: element(conjAt)}}
 	}
-	x.scope, x.depth, x.leaf = scope, 0, ""
+	if f != nil {
+		x.pending = &pendingFold{
+			integer: element(foldAt), value: element(foldAt + 1), ops: f.ops,
+			codes: element(foldAt + 2), integers: element(foldAt + 3), values: element(foldAt + 4),
+		}
+	}
+	x.scope, x.depth, x.leaf, x.raised = scope, 0, "", nil
 }

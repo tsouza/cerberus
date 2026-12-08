@@ -65,10 +65,22 @@ func TestSearchArithmeticOperands_ChDB(t *testing.T) {
 			"4693", `{ } | ` + absentKey + ` | select(name)`,
 			"e01: [" + absentKey + "=b:false] 001 002 003\ne02: [" + absentKey + "=b:false] 004",
 		},
+		// The comparison of that false with a boolean compares two
+		// booleans: span.flag is true on `001` and false on `003`, and
+		// num > 6 is false on `001` and `004`. Two false operands are equal.
+		{"4693", `{ (instrumentation.x + span.num) = span.flag }`, "e01: [] 003"},
+		{"4693", `{ (instrumentation.x + span.num) != span.flag }`, "e01: [] 001"},
+		{"4693", `{ (instrumentation.x + span.num) = (span.num > 6) }`, "e01: [] 001\ne02: [] 004"},
+		{"4693", `{ (instrumentation.x + span.num) = (instrumentation.y + span.num) }`, "e01: [] 001 002 003\ne02: [] 004"},
 		// num is the integer 5 on `001` and the float 2.5 on `004`.
 		{"4694", `{ name = "solo" } | by(span.num * 2) | select(name)`, "e02: [by(span.num * 2)=d:5] 004"},
 		{"4694", `{ name = "solo" } | by(span.num / 0.5) | select(name)`, "e02: [by(span.num / 0.5)=d:5] 004"},
 		{"4694", `{ name = "root" } | by(span.num * 2) | select(name)`, "e01: [by(span.num * 2)=i:10] 001"},
+		// A whole double past 1e21, which ClickHouse writes with an exponent.
+		{
+			"4694", `{ name = "solo" } | by(span.num * 4000000000000000000 * 1000) | select(name)`,
+			"e02: [by((span.num * 4000000000000000000) * 1000)=d:1e+22] 004",
+		},
 		{
 			"4694", `{ name = "solo" } | by(span.num * 2 / 1 / 1 / 1) | select(name)`,
 			"e02: [by((((span.num * 2) / 1) / 1) / 1)=d:5] 004",

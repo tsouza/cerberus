@@ -224,6 +224,10 @@ func (u *uniqueExprs) add(e traceql.FieldExpression) {
 	}
 }
 
+// filterOperandsInPlace is the number of a filter's OR operands, and of its
+// top-level conjuncts, restrict holds in place before it allocates.
+const filterOperandsInPlace = 8
+
 // smallSetSize is the most elements a smallSet scans; a larger one is
 // indexed in a map. Most queries read a handful of fields, for which the
 // scan allocates less than the map.
@@ -499,9 +503,9 @@ func (r *fetchRestriction) restrict(e traceql.FieldExpression) traceql.FieldExpr
 	}
 	// Each conjunct's OR operands, in one slice, and the end of each
 	// conjunct's.
-	var operandsBuf [smallSetSize]filterOperand
+	var operandsBuf [filterOperandsInPlace]filterOperand
 	operands := operandsBuf[:0]
-	var endsBuf [smallSetSize]int
+	var endsBuf [filterOperandsInPlace]int
 	ends := endsBuf[:0]
 	for _, x := range conjuncts {
 		for _, d := range orOperands(x) {
@@ -529,7 +533,8 @@ func (r *fetchRestriction) restrict(e traceql.FieldExpression) traceql.FieldExpr
 // literal on the left whose condition, read with the operator as written, is
 // such a part: `0 > x` against `x > 0`. Cleared, the restriction implies the disjunction of its parts,
 // which x contradicts when x negates a disjunction among whose operands
-// every part appears.
+// every part appears. It indexes the groups' sole parts (r.sole) the first
+// time it needs them.
 func (r *fetchRestriction) contradicts(x traceql.FieldExpression) bool {
 	x = withoutDoubleNegation(x)
 	if !r.all {

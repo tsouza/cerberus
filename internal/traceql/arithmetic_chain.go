@@ -15,7 +15,8 @@ import (
 
 // This file lowers long arithmetic expressions so that the lowered plan and
 // the emitted SQL grow linearly with the expression, and so that the lambdas
-// ClickHouse analyses never nest inside one another.
+// ClickHouse analyses nest no deeper, whatever its length, than a region's
+// over a fold's.
 //
 // ClickHouse has no binding construct of its own: an alias is substituted
 // where it is read, so a value read twice is written, and analysed, twice.
@@ -25,10 +26,11 @@ import (
 // one-element arrays. A long expression is computed in regions
 // (arithmeticScope), each a lambda over the values it reads: the region
 // beneath it, the attribute reads and the operands. Every value is written
-// in the array arguments, and a lambda body reads parameters and literals
-// alone, so regions nest through their array arguments and never inside a
-// body. A run of `%` is one arrayFold over its operands (moduloFold), so the
-// modulo emulation the emitter writes for `%` is written once per run.
+// in the array arguments, and a region's body reads its parameters, the
+// literals and the folds over them, so regions nest through their array
+// arguments and never inside a body. A run of `%` is one arrayFold over its
+// operands (moduloFold, integerFold), whose lambda the emitter's modulo
+// emulation nests in, so the emulation is written once per run.
 //
 // A float chain (lowerFloatArithmeticChain, floatArithmetic) is computed in
 // regions of maxNestedArithmeticLevels operations. A chain nests one region
@@ -130,17 +132,6 @@ func (s *arithmeticScope) close(body chplan.Expr) chplan.Expr {
 	}
 	mapped := &chplan.FuncCall{Fn: chplan.FnArrayMap, Args: args}
 	return &chplan.FuncCall{Fn: chplan.FnArrayElement, Args: []chplan.Expr{mapped, &chplan.LitInt{V: boundElement}}}
-}
-
-// exprExceeds reports whether e holds more than limit expression nodes,
-// counting no further than the first one past it.
-func exprExceeds(e chplan.Expr, limit int) bool {
-	count := 0
-	chplan.InspectExpr(e, func(chplan.Expr) bool {
-		count++
-		return count <= limit
-	})
-	return count > limit
 }
 
 // arithmeticOperatorsExceed reports whether e holds more than limit
@@ -470,16 +461,15 @@ func (f *floatArithmetic) lowerSpine(spine arithmeticSpine) (chplan.Expr, error)
 					end = k
 				}
 			}
-			var ops []chplan.BinaryOp
-			var run []chplan.Expr
+			var run []foldStep
 			for ; i <= end; i++ {
 				x, err := operand(spine.steps[i].operand)
 				if err != nil {
 					return nil, err
 				}
-				ops, run = append(ops, spine.steps[i].op), append(run, x)
+				run = append(run, foldStep{op: spine.steps[i].op, operand: x})
 			}
-			acc = moduloFold(acc, ops, run, st.flipped, f.value, f.names)
+			acc = moduloFold(acc, run, st.flipped, f.value, f.names)
 		default:
 			x, err := operand(st.operand)
 			if err != nil {
@@ -499,60 +489,89 @@ func (f *floatArithmetic) lowerSpine(spine arithmeticSpine) (chplan.Expr, error)
 	return scope.close(acc), nil
 }
 
-// moduloFold is the value acc takes under a run of operations, the i-th
-// ops[i] by operands[i], `acc op x`, or `x op acc` when flipped: one
-// arrayFold whose lambda writes each operator once, the modulo emulation the
-// emitter writes for `%` among them, whatever the run's length. A run of
-// more than one operator folds over each step's operator too, as its index
-// in the run's operators.
+// foldStep is one operation of a moduloFold: the value so far, acc, becomes
+// `acc op operand`, or `operand op acc` when the fold is flipped.
+type foldStep struct {
+	op      chplan.BinaryOp
+	operand chplan.Expr
+}
+
+// moduloFold is the value acc takes under a run of steps: one arrayFold
+// whose lambda writes each operator once, the modulo emulation the emitter
+// writes for `%` among them, whatever the run's length. A run of more than
+// one operator folds over each step's operator too, as its index in the
+// run's operators.
 //
 // In a value position an operation over a NULL operand (an absent attribute)
 // is NULL, Tempo's false: the emulation reads a NULL operand as NaN, so `%`
 // there is NULL where an operand is (nullOperandModulo).
-func moduloFold(acc chplan.Expr, ops []chplan.BinaryOp, operands []chplan.Expr, flipped, value bool, names *arithmeticNames) chplan.Expr {
+func moduloFold(acc chplan.Expr, steps []foldStep, flipped, value bool, names *arithmeticNames) chplan.Expr {
 	accParam, opParam, xParam := names.name(), names.name(), names.name()
+	ops := make([]chplan.BinaryOp, len(steps))
+	operands := make([]chplan.Expr, len(steps))
+	for i, st := range steps {
+		ops[i], operands[i] = st.op, st.operand
+	}
+	body, codes := foldOperators(ops, opParam, func(op chplan.BinaryOp) chplan.Expr {
+		l, r := chplan.Expr(&chplan.BareIdent{Name: accParam}), chplan.Expr(&chplan.BareIdent{Name: xParam})
+		if flipped {
+			l, r = r, l
+		}
+		return floatStep(op, l, r, value)
+	})
+	params, arrays := []string{accParam}, []chplan.Expr(nil)
+	if codes != nil {
+		params, arrays = append(params, opParam), append(arrays, codes)
+	}
+	params, arrays = append(params, xParam), append(arrays, &chplan.FuncCall{Fn: chplan.FnArray, Args: operands})
+	args := append([]chplan.Expr{&chplan.Lambda{Params: params, Body: nullableFloat(body)}}, arrays...)
+	return &chplan.FuncCall{Fn: chplan.FnArrayFold, Args: append(args, nullableFloat(acc))}
+}
+
+// floatStep is the float operation op over l and r, NULL in a value
+// position where an operand of `%` is (moduloFold).
+func floatStep(op chplan.BinaryOp, l, r chplan.Expr, value bool) chplan.Expr {
+	e := chplan.Expr(&chplan.Binary{Op: op, Left: l, Right: r})
+	if value {
+		e = nullOperandModulo(e)
+	}
+	return e
+}
+
+// foldOperators is the lambda body of a fold over ops: step of the one
+// operator, or a multiIf over each operator, chosen by the operator's index
+// in the fold's distinct operators read from opParam. codes is the array of
+// those indexes, one per step, or nil for one operator.
+func foldOperators(ops []chplan.BinaryOp, opParam string, step func(chplan.BinaryOp) chplan.Expr) (body, codes chplan.Expr) {
 	var distinct []chplan.BinaryOp
-	codes := make([]chplan.Expr, len(ops))
+	indexes := make([]chplan.Expr, len(ops))
 	for i, op := range ops {
 		code := slices.Index(distinct, op)
 		if code < 0 {
 			code = len(distinct)
 			distinct = append(distinct, op)
 		}
-		codes[i] = &chplan.LitInt{V: int64(code)}
+		indexes[i] = &chplan.LitInt{V: int64(code)}
 	}
-	step := func(op chplan.BinaryOp) chplan.Expr {
-		l, r := chplan.Expr(&chplan.BareIdent{Name: accParam}), chplan.Expr(&chplan.BareIdent{Name: xParam})
-		if flipped {
-			l, r = r, l
-		}
-		e := chplan.Expr(&chplan.Binary{Op: op, Left: l, Right: r})
-		if value {
-			e = nullOperandModulo(e)
-		}
-		return e
+	if len(distinct) == 1 {
+		return step(distinct[0]), nil
 	}
-	body := step(distinct[0])
-	params := []string{accParam, xParam}
-	arrays := []chplan.Expr{&chplan.FuncCall{Fn: chplan.FnArray, Args: operands}}
-	if len(distinct) > 1 {
-		branches := make([]chplan.Expr, 0, 2*len(distinct)-1)
-		for code, op := range distinct[:len(distinct)-1] {
-			branches = append(branches,
-				&chplan.Binary{Op: chplan.OpEq, Left: &chplan.BareIdent{Name: opParam}, Right: &chplan.LitInt{V: int64(code)}},
-				step(op))
-		}
-		body = &chplan.FuncCall{Fn: chplan.FnMultiIf, Args: append(branches, step(distinct[len(distinct)-1]))}
-		params = []string{accParam, opParam, xParam}
-		arrays = []chplan.Expr{&chplan.FuncCall{Fn: chplan.FnArray, Args: codes}, arrays[0]}
+	branches := make([]chplan.Expr, 0, 2*len(distinct)-1)
+	for code, op := range distinct[:len(distinct)-1] {
+		branches = append(branches,
+			&chplan.Binary{Op: chplan.OpEq, Left: &chplan.BareIdent{Name: opParam}, Right: &chplan.LitInt{V: int64(code)}},
+			step(op))
 	}
-	float := func(e chplan.Expr) chplan.Expr {
-		return &chplan.FuncCall{Fn: chplan.FnToNullable, Args: []chplan.Expr{
-			&chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{e}},
-		}}
-	}
-	args := append([]chplan.Expr{&chplan.Lambda{Params: params, Body: float(body)}}, arrays...)
-	return &chplan.FuncCall{Fn: chplan.FnArrayFold, Args: append(args, float(acc))}
+	body = &chplan.FuncCall{Fn: chplan.FnMultiIf, Args: append(branches, step(distinct[len(distinct)-1]))}
+	return body, &chplan.FuncCall{Fn: chplan.FnArray, Args: indexes}
+}
+
+// nullableFloat is e as a Nullable(Float64), the type of a moduloFold's
+// value so far.
+func nullableFloat(e chplan.Expr) chplan.Expr {
+	return &chplan.FuncCall{Fn: chplan.FnToNullable, Args: []chplan.Expr{
+		&chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{e}},
+	}}
 }
 
 // floatChainOperand reports whether e is an operand lowerBinaryOperation
