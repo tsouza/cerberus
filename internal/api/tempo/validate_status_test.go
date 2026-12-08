@@ -63,7 +63,7 @@ func TestReferenceValidateRejectionsAre400(t *testing.T) {
 // TestReferenceSyntaxErrorsAre400 pins that a query reference Tempo's parser
 // rejects answers 400 with that parser's own message, line and column on
 // every surface that parses a client's TraceQL: its token spelling, the
-// expected tokens it lists, and the line 0 it reports past a multi-rune
+// expected tokens it lists, and the zeroed line it reports past a multi-rune
 // token.
 func TestReferenceSyntaxErrorsAre400(t *testing.T) {
 	t.Parallel()

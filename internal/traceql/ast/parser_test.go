@@ -554,7 +554,7 @@ func TestParseHintClauses(t *testing.T) {
 
 // TestParseSyntaxErrorText pins the reference parser's syntax-error text: its
 // spelling of every token, the expected tokens it lists (none where its
-// state admits more than four), and the position it reports, line 0 once
+// state admits more than four), and the position it reports, a zeroed line once
 // the scanner has read past the token's first rune. A lexical error is
 // reported only when the parse reaches it.
 func TestParseSyntaxErrorText(t *testing.T) {
@@ -586,6 +586,11 @@ func TestParseSyntaxErrorText(t *testing.T) {
 		{`{ } | compare({ .a = 1 }, 1, 2 foo`, "parse error at line 1, col 32: syntax error: unexpected IDENTIFIER, expecting ,"},
 		{`{ .a = "x" } with (a = 1 foo`, "parse error at line 1, col 26: syntax error: unexpected IDENTIFIER, expecting ) or ,"},
 		{`{ trace:foo }`, "parse error at line 1, col 9: syntax error: unexpected IDENTIFIER, expecting duration or rootName or rootService or id"},
+		{`{ event:foo }`, "parse error at line 1, col 9: syntax error: unexpected IDENTIFIER, expecting name or timeSinceStart"},
+		{`{ link:foo }`, "parse error at line 1, col 8: syntax error: unexpected IDENTIFIER, expecting traceID or spanID"},
+		{`{ instrumentation:foo }`, "parse error at line 1, col 19: syntax error: unexpected IDENTIFIER, expecting name or version"},
+		{`{ span: }`, "parse error at line 1, col 9: syntax error: unexpected }"},
+		{`{ .a = 1 } && ( ( |`, "parse error at line 1, col 19: syntax error: unexpected |, expecting { or ("},
 		{`{ nil }`, "parse error at line 1, col 7: syntax error: unexpected }, expecting = or !="},
 		{`( ( { }`, "parse error at line 1, col 8: syntax error: unexpected $end, expecting ) or |"},
 		{`{ } && |`, "parse error at line 1, col 8: syntax error: unexpected |, expecting { or ("},

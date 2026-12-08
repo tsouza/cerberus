@@ -357,7 +357,7 @@ func tokenize(input string) ([]token, error) {
 // any rune has been consumed past that token (text/scanner's Next
 // invalidates the line and keeps the column). A token that ends with such a
 // rune — a multi-rune operator, a scope prefix, a duration, an attribute
-// name — therefore sits on line 0.
+// name — therefore reports its line as zero.
 func (l *lexer) pos() (int, int) {
 	return l.scanner.Line, l.scanner.Column
 }

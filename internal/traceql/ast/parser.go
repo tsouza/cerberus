@@ -310,15 +310,16 @@ func (c *cursor) parseRoot() *RootExpr {
 	var m1 FirstStageElement
 	var m2 SecondStageElement
 
+	// A metrics first stage ends the spanset pipeline: its second-stage
+	// pipeline consumes every `|` that follows it.
 	for c.kind() == tokPipe {
-		if isMetricsFirstStage(c.p.toks[c.pos+1].kind) {
-			c.advance() // consume PIPE
+		c.advance() // consume PIPE
+		if isMetricsFirstStage(c.kind()) {
 			m1 = c.parseMetricsFirstStage()
 			m2 = c.parseSecondStagePipeline()
-			break
+		} else {
+			elems = append(elems, c.parsePipelineStage(laterStage))
 		}
-		c.advance() // consume PIPE
-		elems = append(elems, c.parsePipelineStage(laterStage))
 	}
 
 	var lead PipelineElement
@@ -574,13 +575,15 @@ func (c *cursor) parseSpansetPrimary(operands spansetOperands) SpansetExpression
 
 // followsSpansetOperator reports whether the current token stands where a
 // spanset operator's right operand begins, past any parentheses opened
-// there: a spanset filter or a parenthesis is all that may begin it.
+// there: a spanset filter or a parenthesis is all that may begin it. A
+// spanset-filter operand never opens the query — the leading stage takes
+// either operand family — so a token other than a parenthesis precedes it.
 func (c *cursor) followsSpansetOperator() bool {
 	i := c.pos - 1
-	for i >= 0 && c.p.toks[i].kind == tokOpenParen {
+	for c.p.toks[i].kind == tokOpenParen {
 		i--
 	}
-	return i >= 0 && spansetBinPrec(c.p.toks[i].kind) != 0
+	return spansetBinPrec(c.p.toks[i].kind) != 0
 }
 
 // parseParenPipeline parses the contents of a parenthesised spanset, which may
@@ -696,8 +699,9 @@ func (c *cursor) parseFieldPrimary() FieldExpression {
 		return inner
 	case tokNil:
 		// nil is an operand of `=` and `!=` alone: past their right side,
-		// one of them must follow it.
-		rhs := c.pos > 0 && isNilComparison(c.p.toks[c.pos-1].kind)
+		// one of them must follow it. A field expression never opens the
+		// query, so a token precedes it.
+		rhs := isNilComparison(c.p.toks[c.pos-1].kind)
 		c.advance()
 		if !rhs && !isNilComparison(c.kind()) {
 			c.unexpected(tokEq, tokNeq)
