@@ -219,9 +219,9 @@ type SymbolProbe struct {
 // covers — each parser.Functions function, then each [promAggregators]
 // aggregator — with its domain-aware probe. It needs no verdict, so it is
 // what .github/scripts/promql-surface-gate.mjs probes the live reference
-// with when it regenerates the artifact (cmd/promql-probes prints it): a
-// parser bump that grows the surface reaches the artifact without first
-// passing through the inventory, whose generation reads the artifact.
+// with when it regenerates the artifact (TestPromQLReferenceProbes writes
+// it): a parser bump that grows the surface reaches the artifact without
+// first passing through the inventory, whose generation reads the artifact.
 func PromQLReferenceProbes() []SymbolProbe {
 	names := make([]string, 0, len(promparser.Functions))
 	for name := range promparser.Functions {

@@ -85,8 +85,8 @@
 //   REGENERATE     when "1", rewrite ARTIFACT + ARTIFACT_DIR from the live
 //                  reference and exit 0 (artifact-regeneration mode),
 //                  probing every symbol the pinned parser defines with the
-//                  probe `go run ./test/surface-parity/cmd/promql-probes`
-//                  prints (so it needs Go); otherwise verify the symbols
+//                  probe test/surface-parity's TestPromQLReferenceProbes
+//                  writes (so it needs Go); otherwise verify the symbols
 //                  the committed inventory records.
 //   KEEP_REF       when "1", leave the reference container running on exit
 //                  (local debugging).
@@ -307,16 +307,25 @@ function showcaseRejectionExprs(dash) {
 
 // parserProbes returns every symbol the verdict artifact covers with its
 // probe, as test/surface-parity derives them from the pinned parser
-// (cmd/promql-probes). Regenerate mode reads them from there rather than
-// from the inventory, because the inventory's own generation needs a
-// verdict for every parser symbol: a parser bump that adds a function
-// would otherwise leave each waiting on the other.
+// (TestPromQLReferenceProbes writes them where SURFACE_PROMQL_PROBES_OUT
+// names). Regenerate mode reads them from there rather than from the
+// inventory, because the inventory's own generation needs a verdict for
+// every parser symbol: a parser bump that adds a function would otherwise
+// leave each waiting on the other.
 function parserProbes() {
-  const res = capture('go', ['run', './test/surface-parity/cmd/promql-probes']);
-  if (res.status !== 0) {
-    die(`go run ./test/surface-parity/cmd/promql-probes failed: ${res.stderr}`);
+  const dir = mkdtempSync(join(tmpdir(), 'promql-probes-'));
+  const out = join(dir, 'probes.json');
+  try {
+    const res = capture('go', ['test', '-count=1', '-run', '^TestPromQLReferenceProbes$', './test/surface-parity/'], {
+      env: { ...process.env, SURFACE_PROMQL_PROBES_OUT: out },
+    });
+    if (res.status !== 0) {
+      die(`go test -run TestPromQLReferenceProbes ./test/surface-parity/ failed: ${res.stdout}${res.stderr}`);
+    }
+    return JSON.parse(readFileSync(out, 'utf8'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
-  return JSON.parse(res.stdout);
 }
 
 async function main() {

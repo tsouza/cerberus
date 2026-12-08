@@ -4,7 +4,9 @@
       "head": "promql",
       "site": "internal/promql/range_modifiers.go:rangeModifierError#6a8fd2dc",
       "message": "promql: cerberus cannot answer the %s modifier on a range selector outside a function call (%s)",
-      "class": "",
+      "class": "divergence",
+      "trigger_query": "demo_memory_usage_bytes[5m] anchored",
+      "tracking_issue": 4667,
       "evidence": {
         "guard": [
           "past returning if !vs.Anchored \u0026\u0026 !vs.Smoothed",
@@ -13,13 +15,16 @@
         "callers": [
           "walk"
         ]
-      }
+      },
+      "since": "2026-12-08"
     },
     {
       "head": "promql",
       "site": "internal/promql/range_modifiers.go:rangeModifierError#b6254442",
       "message": "promql: cerberus cannot answer %s() over a range selector carrying the %s modifier (%s): the lowering reads the range the way it reads an unmodified one",
-      "class": "",
+      "class": "divergence",
+      "trigger_query": "rate(demo_cpu_usage_seconds_total[5m] anchored)",
+      "tracking_issue": 4667,
       "evidence": {
         "guard": [
           "past returning if !vs.Anchored \u0026\u0026 !vs.Smoothed",
@@ -29,7 +34,8 @@
         "callers": [
           "walk"
         ]
-      }
+      },
+      "since": "2026-12-08"
     }
   ]
 }

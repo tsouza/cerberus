@@ -67,5 +67,5 @@ func instantModifierError(vs *parser.VectorSelector) error {
 // rangeModifierFunctionError is Prometheus's evaluation error for the
 // modifier over a function outside its safe set.
 func rangeModifierFunctionError(modifier string, safe map[string]struct{}, fn string) error {
-	return fmt.Errorf("%s modifier can only be used with: %s - not with %s", modifier, strings.Join(slices.Sorted(maps.Keys(safe)), ", "), fn)
+	return verbatimErrorf("%s modifier can only be used with: %s - not with %s", modifier, strings.Join(slices.Sorted(maps.Keys(safe)), ", "), fn)
 }
