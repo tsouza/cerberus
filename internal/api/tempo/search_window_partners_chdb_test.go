@@ -5,7 +5,8 @@
 // relation reads its partner spans, its root walk and its closure over the
 // request window widened by the maximum trace duration (#4312), and a
 // nested-set search numbers each chosen trace over that window and returns
-// every matching span of it there (#4313).
+// every matching span of it there (#4313), as does a search ending in by() or
+// coalesce() (#4687).
 package tempo_test
 
 import (
@@ -71,6 +72,24 @@ func TestSearch_WindowPartners_ChDB(t *testing.T) {
 			"4313", `({ nestedSetParent < 0 } &>> { resource.service.name = "db" }) || ({ nestedSetParent < 0 }) | select(nestedSetParent)`, drainWindowStart, drainWindowEnd,
 			"001: [] 0a1{nestedSetParent=i:-1} 0a3{nestedSetParent=i:2,service.name=s:db} 0a5{nestedSetParent=i:3,service.name=s:db} m=3\n" +
 				"003: [] 0c1{nestedSetParent=i:-1} 0c3{nestedSetParent=i:2,service.name=s:db} m=2",
+		},
+		// A search ending in by() or coalesce() regroups its matching spans:
+		// each chosen trace returns the spansets of every matching span over
+		// the widened window.
+		{
+			"4687", `{ resource.service.name = "db" } | by(name)`, drainWindowStart, drainWindowEnd,
+			"001: [by(name)=s:commit] 0a5(commit){service.name=s:db} m=1 | [by(name)=s:query] 0a3(query){service.name=s:db} m=1\n" +
+				"003: [by(name)=s:query] 0c3(query){service.name=s:db} m=1",
+		},
+		{
+			"4687", `{ resource.service.name = "db" } | coalesce()`, drainWindowStart, drainWindowEnd,
+			"001: [] 0a3{service.name=s:db} 0a5{service.name=s:db} m=2\n" +
+				"003: [] 0c3{service.name=s:db} m=1",
+		},
+		{
+			"4687", `{ resource.service.name = "db" } | by(nestedSetParent)`, drainWindowStart, drainWindowEnd,
+			"001: [by(nestedSetParent)=i:2] 0a3{nestedSetParent=i:2,service.name=s:db} m=1 | [by(nestedSetParent)=i:3] 0a5{nestedSetParent=i:3,service.name=s:db} m=1\n" +
+				"003: [by(nestedSetParent)=i:2] 0c3{nestedSetParent=i:2,service.name=s:db} m=1",
 		},
 	} {
 		t.Run(tc.issue+"/"+tc.query, func(t *testing.T) {

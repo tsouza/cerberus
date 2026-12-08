@@ -627,13 +627,12 @@ inside `[start, end]`, then returns every matching span of each chosen trace
 inside `[start - L, end + L]`, the spans outside the query window included.
 A trace whose matching spans all lie outside `[start, end]` is not chosen.
 Spanset filters, spanset operations (`&&`, `||`), structural relations of
-every kind, a select of a nested-set intrinsic and a `select(...)` over any of
-them return the widened spans. Every other search returns the matching spans
-inside `[start, end]` alone:
+every kind, a select of a nested-set intrinsic, and a `select(...)`, `by(...)`
+or `coalesce()` over any of them return the widened spans. Every other search
+returns the matching spans inside `[start, end]` alone:
 
-- a spanset aggregate or grouping at the top of the query
-  (`{ … } | count() > 1`, `{ … } | by(…)`), which aggregates the matched span
-  rows;
+- a spanset aggregate at the end of the query (`{ … } | count() > 1`), which
+  aggregates the matched span rows;
 - with `CERBERUS_TEMPO_STRUCTURAL_TWO_PHASE=false`, a recursive structural
   relation at the top of the query, alone or under a `select(...)`.
 

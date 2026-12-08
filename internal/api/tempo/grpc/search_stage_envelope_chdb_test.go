@@ -77,8 +77,14 @@ const stageEnvelopeDDL = `CREATE TABLE otel_traces (
 // last three hex digits. A failed RPC renders as its code and message.
 func grpcRenderSearch(ctx context.Context, t *testing.T, client tempopb.StreamingQuerierClient, query string) string {
 	t.Helper()
-	start := time.Date(2026, 5, 13, 11, 0, 0, 0, time.UTC)
-	end := time.Date(2026, 5, 13, 13, 0, 0, 0, time.UTC)
+	return grpcRenderSearchWindow(ctx, t, client, query,
+		time.Date(2026, 5, 13, 11, 0, 0, 0, time.UTC), time.Date(2026, 5, 13, 13, 0, 0, 0, time.UTC))
+}
+
+// grpcRenderSearchWindow is grpcRenderSearch over the request window
+// [start, end].
+func grpcRenderSearchWindow(ctx context.Context, t *testing.T, client tempopb.StreamingQuerierClient, query string, start, end time.Time) string {
+	t.Helper()
 	stream, err := client.Search(ctx, &tempopb.SearchRequest{
 		Query: query,
 		Limit: 20,

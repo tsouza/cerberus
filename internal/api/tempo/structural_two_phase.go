@@ -256,8 +256,12 @@ func (h *Handler) searchResult(ctx context.Context, query string, limit int) (Se
 // Excluded: the plain shape (a chplan.SearchTraceLimit, decorated or not)
 // and a nested-set annotation bounded to the response's traces (the
 // structure tab, NestedSetAnnotate.TraceLimit), which each drain inside
-// their own plan; and a top-level spanset aggregate, which returns one row
-// per trace.
+// their own plan; a top-level spanset aggregate, which returns one row per
+// trace; and the spans of the spansets a spanset aggregate passes (a
+// TraceLookupFilter whose lookups aggregate its own rows), whose value a
+// wider read changes. A search ending in by() or coalesce() returns one row
+// per group, and the span rows of its spansets drain
+// (traceqlLang.drainedSpanSets).
 func drainsChosenTraces(n chplan.Node) bool {
 	switch v := n.(type) {
 	case *chplan.Scan:
@@ -267,7 +271,9 @@ func drainsChosenTraces(n chplan.Node) bool {
 	case *chplan.Project:
 		return drainsChosenTraces(v.Input)
 	case *chplan.TraceLookupFilter:
-		return drainsChosenTraces(v.Input)
+		// Lookups that aggregate the very rows Input reads (a spanset
+		// aggregate's value) change as the read widens.
+		return !v.LookupsReadRows && drainsChosenTraces(v.Input)
 	case *chplan.NestedSetAnnotate:
 		return v.TraceLimit == 0 && drainsChosenTraces(v.Input)
 	case *chplan.SetOperation:

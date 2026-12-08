@@ -222,6 +222,8 @@ func TestTraceWindowReadBound_ChDB(t *testing.T) {
 		{"/api/search", `{ name = "op-0" } !>> { name = "op-3" }`},
 		{"/api/search", `{ name = "op-0" } &>> { name = "op-3" }`},
 		{"/api/search", `{ name = "op-3" } | select(nestedSetParent)`},
+		{"/api/search", `{ name = "op-3" } | by(name)`},
+		{"/api/search", `{ name = "op-3" } | coalesce()`},
 		{"/api/search", `({ nestedSetParent < 0 } &>> { kind = server }) || ({ nestedSetParent < 0 }) | select(nestedSetParent)`},
 	} {
 		t.Run(tc.path+"/"+tc.query, func(t *testing.T) {

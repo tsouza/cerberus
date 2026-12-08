@@ -671,9 +671,11 @@ relation was not monotone in the window — reading more of a chosen trace could
 add the partner span that removes a match — and it kept the request window's
 answer. A nested-set annotation drains for the same reason: its numbering walk
 reads the widened window in both phases, so a span numbered in the ranking
-keeps its numbers in the drain. A top-level spanset aggregate keeps the request
-window's answer because its count would then cover spans the ranking never
-saw.
+keeps its numbers in the drain. A search ending in `by()` or `coalesce()` drains its spansets too: the
+stages keep every matching span and only regroup it, so the traces chosen
+over the window keep their spansets there and gain those of their spans
+outside it. A top-level spanset aggregate keeps the request window's answer
+because its count would then cover spans the ranking never saw.
 
 ## Why a structural relation and the nested-set numbering read the widened window
 
