@@ -409,17 +409,13 @@ func isThresholdBinaryOp(op chplan.BinaryOp) bool {
 	return false
 }
 
-// lowerFollowingElement layers an Aggregate or ScalarFilter onto the spans of
-// the previous stage. lowerFollowingStage lowers GroupOperation,
-// CoalesceOperation and SelectOperation itself, since each changes how the
-// spans split into spansets or which attributes decorate them, and hands a
-// spanset filter or spanset operation to lowerSpansetStage.
+// lowerFollowingElement layers a ScalarFilter onto the spans of the previous
+// stage. lowerFollowingStage lowers GroupOperation, CoalesceOperation and
+// SelectOperation itself, since each changes how the spans split into
+// spansets or which attributes decorate them, and hands a spanset filter or
+// spanset operation to lowerSpansetStage.
 func lowerFollowingElement(prev chplan.Node, elem traceql.PipelineElement, s schema.Traces) (chplan.Node, error) {
 	switch v := elem.(type) {
-	case traceql.Aggregate:
-		return lowerAggregate(prev, v, s)
-	case *traceql.Aggregate:
-		return lowerAggregate(prev, *v, s)
 	case traceql.ScalarFilter:
 		return lowerScalarFilter(prev, v, s)
 	case *traceql.ScalarFilter:
@@ -488,10 +484,9 @@ func lowerSimpleScalarFilter(prev chplan.Node, sf traceql.ScalarFilter, op chpla
 // chplan.Node (when the expression aggregates / produces a series) or
 // a chplan.Expr (when it's a literal). Returns `any`; callers
 // type-assert based on context. Used only by lowerSimpleScalarFilter's
-// fast path (validation in ast.Parse already excludes
-// ast.ScalarOperation, so it need not handle that case) and by
-// lowerFollowingElement's defensive `*traceql.Aggregate` pipeline-tail
-// dispatch.
+// fast path: validation in ast.Parse already excludes
+// ast.ScalarOperation and ast.ScalarPipeline, so it need not handle
+// either.
 func lowerScalarExpr(prev chplan.Node, e traceql.ScalarExpression, s schema.Traces) (any, error) {
 	switch v := e.(type) {
 	case traceql.Aggregate:

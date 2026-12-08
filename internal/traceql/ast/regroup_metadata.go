@@ -284,8 +284,6 @@ func (c *fetchConditions) element(elem any) {
 		for _, a := range e.Attrs() {
 			c.secondPass = append(c.secondPass, FetchCondition{Attribute: a, Op: OpNone})
 		}
-	case Aggregate:
-		c.scalar(e)
 	case Pipeline:
 		c.pipeline(e)
 	}
@@ -427,8 +425,9 @@ func (c *fetchConditions) scalar(se ScalarExpression) {
 	case ScalarOperation:
 		c.scalar(s.LHS)
 		c.scalar(s.RHS)
-	case Pipeline:
-		c.pipeline(s)
+	case ScalarPipeline:
+		c.pipeline(s.Stages)
+		c.scalar(s.Aggregate)
 	}
 }
 

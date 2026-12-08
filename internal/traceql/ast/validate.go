@@ -431,8 +431,6 @@ func validatePipelineElement(elem PipelineElement) error {
 			return newValidationError(groupReferencesSpanFormat, e.String())
 		}
 		return nil
-	case Aggregate:
-		return validateAggregate(e)
 	case Pipeline:
 		return validatePipeline(e)
 	}
@@ -527,12 +525,15 @@ func ReferencesSpan(fe FieldExpression) bool {
 	return false
 }
 
-// validateScalarFilterStage validates a scalar filter stage: each operand's
-// own rules first, then the operand shapes a scalar filter admits — a single
-// aggregate on the left and a literal on the right, either one possibly
-// parenthesised — then the operand types. Arithmetic on either side, a
-// literal on the left, or an aggregate on the right is rejected with the
-// reference's message for that side.
+// validateScalarFilterStage validates a scalar filter: each operand's own
+// rules first, then the operand types, then the operand shapes a scalar
+// filter admits — a single aggregate on the left and a literal on the right,
+// either one possibly parenthesised. Arithmetic on either side, a literal on
+// the left, a scalar pipeline on either side, or an aggregate on the right is
+// rejected with the reference's message for that side. The order is the
+// reference's (pkg/traceql/ast_validate.go's `ScalarFilter.validate`): a
+// comparison between a scalar pipeline and a string reports the type
+// mismatch, not the unsupported left side.
 //
 // The surface is exactly the reference's on purpose. Cerberus once lowered
 // arithmetic between aggregates and an aggregate on the right (#1708,
@@ -546,13 +547,16 @@ func validateScalarFilterStage(f ScalarFilter) error {
 	if err := validateScalarExpr(f.RHS); err != nil {
 		return err
 	}
+	if err := matchOperands(f.Op, f.LHS, f.RHS, f); err != nil {
+		return err
+	}
 	if !isAggregateOperand(f.LHS) {
 		return &ValidationError{msg: scalarFilterLHSUnsupported}
 	}
 	if !isStaticOperand(f.RHS) {
 		return &ValidationError{msg: scalarFilterRHSUnsupported}
 	}
-	return matchOperands(f.Op, f.LHS, f.RHS, f)
+	return nil
 }
 
 // isAggregateOperand reports whether a scalar operand is a single aggregate.
@@ -585,8 +589,11 @@ func validateScalarExpr(se ScalarExpression) error {
 		return validateScalarOperation(s)
 	case Aggregate:
 		return validateAggregate(s)
-	case Pipeline:
-		return validatePipeline(s)
+	case ScalarPipeline:
+		if err := validatePipeline(s.Stages); err != nil {
+			return err
+		}
+		return validateAggregate(s.Aggregate)
 	}
 	return nil
 }

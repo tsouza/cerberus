@@ -16,11 +16,13 @@ var nestingDepthError = "syntax error: expression deeper than " + strconv.Itoa(m
 // well-formed query whose expression is exactly `levels` deep, counting the
 // levels the way maxNestingDepth's comment does.
 var nestingShapes = map[string]func(levels int) string{
-	// The pipeline's spanset expression is one level, each parenthesis
-	// around it one more.
+	// The chain's spanset expression and its right operand are two levels,
+	// each parenthesis around that operand one more. (At the start of a
+	// query, the parser first asks how far a run of parentheses parses, and
+	// replays that parse, so the run there is bounded by the tokenizer.)
 	"parenthesised spanset filter": func(levels int) string {
-		n := levels - 1
-		return strings.Repeat("(", n) + "{ }" + strings.Repeat(")", n)
+		n := levels - 2
+		return "{ } && " + strings.Repeat("(", n) + "{ }" + strings.Repeat(")", n)
 	},
 	// The spanset expression and the field expression are two levels, each
 	// parenthesis inside the braces one more.

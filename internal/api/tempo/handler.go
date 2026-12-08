@@ -1078,8 +1078,8 @@ func wrapWithSampleProjection(plan chplan.Node, s schema.Traces, meta engine.Met
 			return &chplan.Project{Input: plan, Projections: rQualifiedSampleProjections(s)}
 		}
 	case isSpansetAggregateShape(plan):
-		// `| count()` / `| avg()` / `| sum()` / `| min()` / `| max()`
-		// — second-stage spanset aggregates lowered by
+		// `| count() > N` / `| avg() > N` / `| sum() > N` / `| min() > N` /
+		// `| max() > N` — the spanset aggregates of scalar filters, lowered by
 		// internal/traceql/aggregate.go. The Aggregate groups by
 		// TraceId so the per-trace search envelope is preserved (one
 		// row per matching trace). lowerAggregate piggybacks the
@@ -1573,7 +1573,7 @@ func isAggregateShape(plan chplan.Node) bool {
 // list carries the envelope-column aliases (MetricName /
 // ResourceAttrs / TimeUnix) alongside Value. The scalar-filter HAVING
 // wrap (`| count() > 0`) puts a Filter on top — recurse through
-// Filter so both `| count()` and `| count() > 0` hit this branch.
+// Filter so the scalar filter's Aggregate under it hits this branch.
 func isSpansetAggregateShape(plan chplan.Node) bool {
 	a := spansetAggregateRoot(plan)
 	return a != nil && aggregateCarriesSpansetEnvelope(a)

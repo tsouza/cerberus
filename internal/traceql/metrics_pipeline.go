@@ -10,9 +10,10 @@ import (
 )
 
 // metricsValueAlias is the column alias the lowered Aggregate gives the
-// metric output. Matches the alias used by `| count()`, `| sum(...)` &c.
-// in aggregate.go so downstream code (the upcoming
-// /api/metrics/query_range handler) can refer to it uniformly.
+// metric output. Matches the alias the spanset aggregate of a scalar filter
+// (`| count() > 1`, `| sum(...) > 1s` &c.) uses in aggregate.go so
+// downstream code (the upcoming /api/metrics/query_range handler) can refer
+// to it uniformly.
 const metricsValueAlias = "Value"
 
 // lowerMetricsPipeline lowers `RootExpr.MetricsPipeline` — i.e. the
