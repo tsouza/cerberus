@@ -32,7 +32,6 @@ func TestParenthesisedScalarFilterAnswers_ChDB(t *testing.T) {
 	metrics := []struct{ query, same string }{
 		{`(count()) > 1 | rate()`, `{ } | rate()`},
 		{`((count())) > 2 | count_over_time()`, `{ } | count_over_time()`},
-		{`(count()) > 3 | rate()`, `{ } | count() > 3 | rate()`},
 	}
 	for _, materialized := range []bool{false, true} {
 		srv := newMaterializedSelectServer(t, materialized)

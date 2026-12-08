@@ -63,7 +63,7 @@ func TestWithFetchedSpans(t *testing.T) {
 		// The filter already requires what the fetch layer does.
 		{`{ kind = server }`, `{ kind = server }`},
 		{`{ kind = server && status = error }`, `{ (kind = server) && (status = error) }`},
-		{`({ kind = server }) && ({ status = error })`, `({ kind = server }) && ({ status = error })`},
+		{`{ kind = server } && { status = error }`, `({ kind = server }) && ({ status = error })`},
 		{`{ span.a + span.b > 10 }`, `{ (span.a + span.b) > 10 }`},
 		{`{ !(!(kind = server)) }`, `{ !!(kind = server) }`},
 		// A negated comparison of two attributes fetches the spans that
@@ -73,13 +73,13 @@ func TestWithFetchedSpans(t *testing.T) {
 		{`{ .foo = "x" && !(kind = server) }`, "{ (.foo = `x`) && !(kind = server) }"},
 		// A structural relation reads a nested-set intrinsic with no
 		// predicate, so every span is fetched.
-		{`({ kind = server }) >> ({ !(status = error) })`, `({ kind = server }) >> ({ !(status = error) })`},
+		{`{ kind = server } >> { !(status = error) }`, `({ kind = server }) >> ({ !(status = error) })`},
 		// A by() attribute is read with no predicate, beside the filter's.
 		{`{ !(kind = server) } | by(span.foo)`, `{ ((kind = server) || span.foo != nil) && !(kind = server) } | by(span.foo)`},
 		// A span-free filter that the parser folds to true reads the span
 		// start time, which every span satisfies; one folded to false
 		// reads nothing.
-		{`({ true }) && ({ kind = server })`, `({ true }) && ({ kind = server })`},
+		{`{ true } && { kind = server }`, `({ true }) && ({ kind = server })`},
 		{`{ false } || { !(kind = server) }`, `({ (kind = server) && false }) || ({ false })`},
 		// Attributes outside a dedicated column are read from their scope's
 		// shared columns, each tested against every predicate of the scope:
@@ -112,7 +112,7 @@ func TestWithFetchedSpans(t *testing.T) {
 		{`{ !(kind = server) } | count() > 1`, `{ false } | (count()) > 1`},
 		{`{ !(kind = server) } | coalesce()`, `{ false } | coalesce()`},
 		{`{ !(kind = server) } | select(span.foo) | by(span.foo)`, `{ false } | select(span.foo) | by(span.foo)`},
-		{`({ kind = server }) > ({ !(kind = client) })`, `({ kind = server }) > ({ !(kind = client) })`},
+		{`{ kind = server } > { !(kind = client) }`, `({ kind = server }) > ({ !(kind = client) })`},
 		{`{ kind = server || true } | rate() by (span.foo)`, `{ (kind = server) && ((kind = server) || true) }`},
 		// A metrics query whose request reads intrinsics only is answered
 		// from the fetched spans, the filter unevaluated.
@@ -142,8 +142,8 @@ func TestWithFetchedSpans(t *testing.T) {
 		// does one beside an attribute read with no predicate, or an
 		// intrinsic read with one.
 		{`{ 1 + 1 = 2 } && { !(kind = server) }`, `({ (1 + 1) = 2 }) && ({ !(kind = server) })`},
-		{`({ span.a = span.b }) && ({ true })`, `({ span.a = span.b }) && ({ true })`},
-		{`({ kind = server }) && ({ true })`, `({ kind = server }) && ({ true })`},
+		{`{ span.a = span.b } && { true }`, `({ span.a = span.b }) && ({ true })`},
+		{`{ kind = server } && { true }`, `({ kind = server }) && ({ true })`},
 		// A metrics query whose request reads one field twice, an unscoped
 		// attribute, or a non-intrinsic field evaluates its filter.
 		{`{ kind = server && kind = client } | rate()`, `{ (kind = server) && (kind = client) }`},

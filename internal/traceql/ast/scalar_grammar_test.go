@@ -106,6 +106,7 @@ func TestScalarOperationStringRoundTrips(t *testing.T) {
 		{`{ } | (1 - 2) - 3 = 1 - (2 - 3)`, "{ true } | ((1 - 2) - 3) = (1 - (2 - 3))"},
 		{`{ } | 2 ^ (3 ^ 4) < (2 ^ 3) ^ 4`, "{ true } | (2 ^ (3 ^ 4)) < ((2 ^ 3) ^ 4)"},
 		{`{ } | count() > 2 * (1s + 2)`, "{ true } | (count()) > (2 * (1s + 2))"},
+		{`{ } | -1 < count() + -1.5 * -2s`, "{ true } | -1 < ((count()) + (-1.5 * -2s))"},
 		{`({ } | count()) - (({ } | count()) - ({ } | count())) > 1`, "(({ true }|count()) - (({ true }|count()) - ({ true }|count()))) > 1"},
 		{`({ } | count()) > (({ } | count()) + ({ } | count())) * ({ } | count())`, "({ true }|count()) > ((({ true }|count()) + ({ true }|count())) * ({ true }|count()))"},
 	}
@@ -180,10 +181,10 @@ func TestParseScalarOperandRejections(t *testing.T) {
 }
 
 // TestParseDeeplyNestedParentheses pins that a run of nested parentheses,
-// each of which may open several constructs, parses to the grammar's verdict
-// without the parser re-reading the tokens inside once per enclosing
-// parenthesis: each parenthesised production is parsed once per position
-// (memoized), so the parse stays linear in the query's length.
+// each of which may open several constructs, parses to the grammar's verdict.
+// The parser asks of each parenthesis which construct it opens (speculate);
+// without memoized keeping each answer to one parse per position, the
+// questions nest, and this run of 5000 would not finish.
 func TestParseDeeplyNestedParentheses(t *testing.T) {
 	t.Parallel()
 	const depth = 5000

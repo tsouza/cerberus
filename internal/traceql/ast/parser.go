@@ -491,8 +491,7 @@ func (c *cursor) parseScalarPipelineOperand() ScalarExpression {
 // parenthesis (parseScalarPipelineOperand).
 func (c *cursor) scalarPipelineOperand() any {
 	c.advance()
-	if c.runHoldsScalarPipelineOperand() ||
-		(c.kind() == tokOpenParen && !c.isScalarParen() && !c.isSpansetParen()) {
+	if c.kind() == tokOpenParen && !c.isScalarParen() && !c.isSpansetParen() {
 		inner := c.parseScalarPipelineExpr(0)
 		if _, ok := c.accept(tokCloseParen); !ok {
 			c.failUnexpected()
@@ -505,13 +504,12 @@ func (c *cursor) scalarPipelineOperand() any {
 // parseScalarPipeline parses the inside of a scalar pipeline, after its
 // opening parenthesis: a spanset pipeline, a `|`, an aggregate and the
 // closing parenthesis. An aggregate followed by anything but that
-// parenthesis begins a scalar filter stage of the pipeline instead.
+// parenthesis begins a scalar filter stage of the pipeline instead. The
+// first stage holds no parenthesised pipeline: parseScalarPipelineOperand
+// comes here only when the parenthesis after the opening one, if any, holds a
+// scalar or a spanset expression.
 func (c *cursor) parseScalarPipeline() ScalarPipeline {
-	first := c.parsePipelineStage(leadingStage)
-	if c.kind() == tokPipe && carriesWrappedPipeline(first) {
-		c.failUnexpected()
-	}
-	elems := []PipelineElement{first}
+	elems := []PipelineElement{c.parsePipelineStage(leadingStage)}
 	for {
 		if c.kind() != tokPipe {
 			c.fail("syntax error: unexpected %s, expecting %s", c.kind(), tokPipe)
@@ -754,7 +752,7 @@ func (c *cursor) spansetParen() any {
 	c.advance()
 	inner := c.parseSpansetExpr(2, filterOperands)
 	if c.kind() == tokPipe {
-		c.fail("syntax error: unexpected %s", tokPipe)
+		c.failUnexpected()
 	}
 	c.expect(tokCloseParen)
 	return inner
@@ -782,7 +780,7 @@ func (c *cursor) wrappedParen() any {
 func (c *cursor) parseParenPipeline() SpansetExpression {
 	first := c.parsePipelineStage(leadingStage)
 	if c.kind() == tokPipe && carriesWrappedPipeline(first) {
-		c.fail("syntax error: unexpected %s", tokPipe)
+		c.failUnexpected()
 	}
 	if c.kind() != tokPipe {
 		if _, scalar := first.(ScalarFilter); !scalar {
@@ -1034,22 +1032,14 @@ func (c *cursor) parseScalarPrimary() ScalarExpression {
 	switch c.kind() {
 	case tokOpenParen:
 		return c.memoized(scalarParenProduction, c.scalarParen).(ScalarExpression)
-	case tokInteger:
-		return NewStaticInt(c.advance().i)
-	case tokFloat:
-		return NewStaticFloat(c.advance().f)
-	case tokDuration:
-		return NewStaticDuration(c.advance().d)
+	case tokInteger, tokFloat, tokDuration:
+		s, _ := c.tryParseStatic()
+		return s
 	case tokSub:
-		c.advance()
-		switch c.kind() {
-		case tokInteger:
-			return NewStaticInt(-c.advance().i)
-		case tokFloat:
-			return NewStaticFloat(-c.advance().f)
-		case tokDuration:
-			return NewStaticDuration(-c.advance().d)
+		if s, ok := c.tryParseStatic(); ok {
+			return s
 		}
+		c.advance()
 		c.fail("syntax error: unexpected %s, expecting %s or %s or %s", c.kind(), tokInteger, tokFloat, tokDuration)
 	}
 	c.failUnexpected()

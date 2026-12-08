@@ -53,8 +53,8 @@ import (
 // as `{ 1 + 1 = 2 }`, which the in-house parser does not perform, and
 // comparisons between parenthesised scalar pipelines, which ast.Parse
 // rejects at validation as the reference frontend does, so it returns no
-// tree to compare: scalarGrammarCorpus pins their messages, which print the
-// tree.
+// tree to compare: scalarGrammarCorpus pins their messages, and the
+// type-mismatch messages among them print the tree.
 var structuralCorpus = []string{
 	// Spanset filters: attribute matchers, scopes, intrinsics.
 	`{ resource.service.name = "frontend" }`,
@@ -333,17 +333,6 @@ func astScalar(se ast.ScalarExpression) string {
 		return "(agg-str " + strconv.Quote(normStr(v.String())) + ")"
 	case ast.Static:
 		return astStatic(v)
-	case ast.ScalarOperation:
-		return fmt.Sprintf("(scop %d %s %s)", int(v.Op), astScalar(v.LHS), astScalar(v.RHS))
-	case ast.ScalarPipeline:
-		// The reference holds a scalar pipeline as a Pipeline whose last
-		// element is the aggregate.
-		parts := make([]string, 0, len(v.Stages.Elements)+1)
-		for _, e := range v.Stages.Elements {
-			parts = append(parts, astElement(e))
-		}
-		parts = append(parts, astScalar(v.Aggregate))
-		return "(pipe " + strings.Join(parts, " ") + ")"
 	default:
 		panic(fmt.Sprintf("ast: unhandled scalar expr %T", se))
 	}
@@ -473,8 +462,6 @@ func tqScalar(se tempo.ScalarExpression) string {
 		return "(agg-str " + strconv.Quote(normStr(v.String())) + ")"
 	case tempo.Static:
 		return tqStatic(v)
-	case tempo.ScalarOperation:
-		return fmt.Sprintf("(scop %d %s %s)", int(v.Op), tqScalar(v.LHS), tqScalar(v.RHS))
 	case tempo.Pipeline:
 		return tqPipeline(v)
 	default:

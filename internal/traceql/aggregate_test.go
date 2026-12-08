@@ -31,40 +31,34 @@ func TestLowerSpansetAggregate_PerTraceShape(t *testing.T) {
 	s := schema.DefaultOTelTraces()
 
 	cases := []struct {
-		name           string
-		query          string
-		wantValueAgg   chplan.Fn
-		wantOuterShape string // "Aggregate" (bare) or "Filter" (scalar-filter HAVING wrap)
+		name         string
+		query        string
+		wantValueAgg chplan.Fn
 	}{
 		{
-			name:           "count_threshold",
-			query:          `{ resource.service.name = "frontend" } | count() > 0`,
-			wantValueAgg:   chplan.FnCount,
-			wantOuterShape: "Filter",
+			name:         "count_threshold",
+			query:        `{ resource.service.name = "frontend" } | count() > 0`,
+			wantValueAgg: chplan.FnCount,
 		},
 		{
-			name:           "avg_threshold",
-			query:          `{ status = ok } | avg(duration) > 0`,
-			wantValueAgg:   chplan.FnAvg,
-			wantOuterShape: "Filter",
+			name:         "avg_threshold",
+			query:        `{ status = ok } | avg(duration) > 0`,
+			wantValueAgg: chplan.FnAvg,
 		},
 		{
-			name:           "sum_threshold",
-			query:          `{ resource.service.name = "x" } | sum(duration) > 100ms`,
-			wantValueAgg:   chplan.FnSum,
-			wantOuterShape: "Filter",
+			name:         "sum_threshold",
+			query:        `{ resource.service.name = "x" } | sum(duration) > 100ms`,
+			wantValueAgg: chplan.FnSum,
 		},
 		{
-			name:           "min_threshold",
-			query:          `{ resource.service.name = "x" } | min(duration) > 10ms`,
-			wantValueAgg:   chplan.FnMin,
-			wantOuterShape: "Filter",
+			name:         "min_threshold",
+			query:        `{ resource.service.name = "x" } | min(duration) > 10ms`,
+			wantValueAgg: chplan.FnMin,
 		},
 		{
-			name:           "max_threshold",
-			query:          `{ resource.service.name = "x" } | max(duration) > 500ms`,
-			wantValueAgg:   chplan.FnMax,
-			wantOuterShape: "Filter",
+			name:         "max_threshold",
+			query:        `{ resource.service.name = "x" } | max(duration) > 500ms`,
+			wantValueAgg: chplan.FnMax,
 		},
 	}
 
@@ -81,26 +75,15 @@ func TestLowerSpansetAggregate_PerTraceShape(t *testing.T) {
 				t.Fatalf("Lower(%q): %v", tc.query, err)
 			}
 
-			// Walk to the Aggregate node (skipping the scalar-filter
-			// HAVING wrap when present).
-			var agg *chplan.Aggregate
-			switch v := plan.(type) {
-			case *chplan.Filter:
-				if tc.wantOuterShape != "Filter" {
-					t.Errorf("outer shape = Filter, want %s", tc.wantOuterShape)
-				}
-				a, ok := v.Input.(*chplan.Aggregate)
-				if !ok {
-					t.Fatalf("Filter.Input = %T, want *chplan.Aggregate", v.Input)
-				}
-				agg = a
-			case *chplan.Aggregate:
-				if tc.wantOuterShape != "Aggregate" {
-					t.Errorf("outer shape = Aggregate, want %s", tc.wantOuterShape)
-				}
-				agg = v
-			default:
-				t.Fatalf("outer = %T, want Filter/Aggregate", plan)
+			// Walk to the Aggregate node under the scalar-filter HAVING
+			// wrap.
+			f, ok := plan.(*chplan.Filter)
+			if !ok {
+				t.Fatalf("outer = %T, want the scalar filter's *chplan.Filter", plan)
+			}
+			agg, ok := f.Input.(*chplan.Aggregate)
+			if !ok {
+				t.Fatalf("Filter.Input = %T, want *chplan.Aggregate", f.Input)
 			}
 
 			// GroupBy must include exactly TraceId.

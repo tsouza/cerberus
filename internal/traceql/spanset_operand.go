@@ -130,10 +130,11 @@ func havingRefs(e chplan.Expr) map[string]bool {
 	return refs
 }
 
-// spansetAggregate returns the spanset aggregate at the root of n — the
-// Aggregate under the `| count() > N` scalar-filter Filter (and the
-// `Value IS NOT NULL` Filter a nullable aggregate carries,
-// dropNullValueRows) — and nil for every other shape. The aggregate groups per trace, or per (trace, group key)
+// spansetAggregate returns the spanset aggregate at the root of n, under
+// any Filters stacked on it — the `| count() > N` scalar-filter Filter and
+// the `Value IS NOT NULL` Filter a nullable aggregate carries
+// (dropNullValueRows) — or with none, as by()'s groupAggregate builds it,
+// and nil for every other shape. The aggregate groups per trace, or per (trace, group key)
 // after a by() stage (groupPerSpanset).
 func spansetAggregate(n chplan.Node, s schema.Traces) *chplan.Aggregate {
 	for {

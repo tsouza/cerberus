@@ -52,7 +52,9 @@ func TestSpansetShapeSyntaxErrorsAre400(t *testing.T) {
 // scalar pipelines, which the reference parses and its frontend's validation
 // rejects, and a scalar operand the reference's grammar rejects are a 400 on
 // every surface that parses a client's TraceQL, carrying the reference's
-// message.
+// message. The reference spells its literal tokens in upper case
+// (`unexpected STRING`), which cerberus does not until #4173 is fixed, so the
+// message is compared case-insensitively.
 func TestScalarGrammarErrorsAre400(t *testing.T) {
 	t.Parallel()
 
@@ -66,8 +68,8 @@ func TestScalarGrammarErrorsAre400(t *testing.T) {
 		{`{ } | server`, "parse error at line 1, col 7: syntax error: unexpected server"},
 		{`{ } | true > count()`, "parse error at line 1, col 7: syntax error: unexpected true"},
 		{`{ } | (count()) = ok`, "parse error at line 1, col 19: syntax error: unexpected ok"},
-		{`{ } | -count() < 1`, "parse error at line 1, col 8: syntax error: unexpected count, expecting "},
-		{`{ } | count() > "a"`, "parse error at line 1, col 17: syntax error: unexpected "},
+		{`{ } | -count() < 1`, "parse error at line 1, col 8: syntax error: unexpected count, expecting INTEGER or FLOAT or DURATION"},
+		{`{ } | count() > "a"`, "parse error at line 1, col 17: syntax error: unexpected STRING"},
 	}
 	surfaces := parseSurfaces(t)
 	for _, c := range cases {
@@ -80,7 +82,7 @@ func TestScalarGrammarErrorsAre400(t *testing.T) {
 					if status != http.StatusBadRequest {
 						t.Errorf("status: got %d want %d (msg=%s)", status, http.StatusBadRequest, msg)
 					}
-					if !strings.Contains(msg, c.want) {
+					if !strings.Contains(strings.ToLower(msg), strings.ToLower(c.want)) {
 						t.Errorf("message %q does not carry %q", msg, c.want)
 					}
 				})
