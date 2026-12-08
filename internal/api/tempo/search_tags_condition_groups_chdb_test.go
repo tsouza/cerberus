@@ -160,6 +160,9 @@ func TestTagDiscoveryConditionGroupsUnscopedTagCap(t *testing.T) {
 func TestTagDiscoveryEmptyWindow(t *testing.T) {
 	srv := newMaterializedServer(t, false, conditionGroupsSeed)
 	const emptyWindow = "start=1&end=100"
+	// One-sided windows hold no span either: the seed lies after the only
+	// end bound, and before the only start bound.
+	const endBeforeSpans, startAfterSpans = "end=1777593600", "start=1777680000"
 	branches := make([]string, traceql.MaxConditionGroups/2+1)
 	for i := range branches {
 		branches[i] = fmt.Sprintf(`span.a = "%d"`, i)
@@ -169,6 +172,10 @@ func TestTagDiscoveryEmptyWindow(t *testing.T) {
 		{"span.child.index", `{ span.child.index = "7" }`, emptyWindow, ""},
 		{"span.child.index", `{ span.child.index = "7" || resource.service.name = "payments" }`, emptyWindow, ""},
 		{".child.index", pastCap, emptyWindow, ""},
+		{"span.child.index", `{ span.child.index = "7" }`, endBeforeSpans, ""},
+		{"span.child.index", `{ span.child.index = "7" }`, startAfterSpans, ""},
+		{".child.index", pastCap, endBeforeSpans, ""},
+		{".child.index", pastCap, startAfterSpans, ""},
 		{"span.child.index", `{ span.child.index = "7" }`, conditionGroupsWindow, "7"},
 		{"span.child.index", `{ span.child.index = "7" || resource.service.name = "nonexistent" }`, conditionGroupsWindow, "7"},
 	} {

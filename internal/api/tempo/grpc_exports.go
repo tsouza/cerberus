@@ -195,7 +195,7 @@ func (h *Handler) FetchTagValues(
 	if err != nil {
 		return nil, "", err
 	}
-	values, err = h.withLiterals(ctx, narrowing, raw, start, end)
+	values, err = h.withLiterals(ctx, narrowing, raw, true, start, end)
 	if err != nil {
 		return nil, "", err
 	}

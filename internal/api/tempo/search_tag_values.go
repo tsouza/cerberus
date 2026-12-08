@@ -208,7 +208,7 @@ func (h *Handler) respondTagValues(w http.ResponseWriter, r *http.Request, route
 			return
 		}
 	}
-	values, err = h.withLiterals(ctx, narrowing, values, start, end)
+	values, err = h.withLiterals(ctx, narrowing, values, !fromCatalog, start, end)
 	if err != nil {
 		writeError(w, tagsErrStatus(err), "", "", err)
 		return

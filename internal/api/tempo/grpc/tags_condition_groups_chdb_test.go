@@ -149,15 +149,26 @@ func TestTagDiscoveryConditionGroups_GRPC(t *testing.T) {
 		for i := range branches {
 			branches[i] = fmt.Sprintf(`span.a = "%d"`, i)
 		}
+		// A zero bound leaves its side open: the seed lies after the only
+		// end bound, and before the only start bound.
 		const emptyStart, emptyEnd = 1, 100
-		for _, tc := range []struct{ tag, q string }{
-			{"span.child.index", `{ span.child.index = "7" }`},
-			{"span.child.index", `{ span.child.index = "7" || resource.service.name = "payments" }`},
-			{".child.index", "{ " + strings.Join(branches, " || ") + " }"},
+		const endBeforeSpans, startAfterSpans = 1777593600, 1777680000
+		pastCap := "{ " + strings.Join(branches, " || ") + " }"
+		for _, tc := range []struct {
+			tag, q     string
+			start, end uint32
+		}{
+			{"span.child.index", `{ span.child.index = "7" }`, emptyStart, emptyEnd},
+			{"span.child.index", `{ span.child.index = "7" || resource.service.name = "payments" }`, emptyStart, emptyEnd},
+			{".child.index", pastCap, emptyStart, emptyEnd},
+			{"span.child.index", `{ span.child.index = "7" }`, 0, endBeforeSpans},
+			{"span.child.index", `{ span.child.index = "7" }`, startAfterSpans, 0},
+			{".child.index", pastCap, 0, endBeforeSpans},
+			{".child.index", pastCap, startAfterSpans, 0},
 		} {
-			got, err := valuesIn(t, tc.tag, tc.q, emptyStart, emptyEnd)
+			got, err := valuesIn(t, tc.tag, tc.q, tc.start, tc.end)
 			if err != nil || got != "" {
-				t.Errorf("%s: values %q, %v; want none", tc.q, got, err)
+				t.Errorf("%s over (%d, %d): values %q, %v; want none", tc.q, tc.start, tc.end, got, err)
 			}
 		}
 		for _, q := range []string{`{ span.child.index = "7" }`, `{ span.child.index = "7" || resource.service.name = "nonexistent" }`} {

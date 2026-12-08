@@ -278,12 +278,14 @@ func (h *Handler) windowHoldsSpans(ctx context.Context, start, end time.Time) (b
 }
 
 // withLiterals adds the narrowing's literals to the values a lookup read.
-// Reference Tempo answers a literal only from a block the request searches:
-// a value the lookup read proves the window holds spans, and an empty lookup
-// leaves windowHoldsSpans to decide. tagNarrowingOf has already decided for
-// a narrowing that skips the lookup.
-func (h *Handler) withLiterals(ctx context.Context, n tagNarrowing, looked []string, start, end time.Time) ([]string, error) {
-	if len(n.literals) == 0 || n.skipLookup || len(looked) > 0 {
+// Reference Tempo answers a literal only from a block the request searches.
+// windowed reports whether looked was read from the request window, so that
+// a value in it proves the window holds spans; the tag catalog's values are
+// read from all of the data and prove nothing about the window. Otherwise
+// windowHoldsSpans decides. tagNarrowingOf has already decided for a
+// narrowing that skips the lookup.
+func (h *Handler) withLiterals(ctx context.Context, n tagNarrowing, looked []string, windowed bool, start, end time.Time) ([]string, error) {
+	if len(n.literals) == 0 || n.skipLookup || (windowed && len(looked) > 0) {
 		return sortedUnique(append(looked, n.literals...)), nil
 	}
 	holds, err := h.windowHoldsSpans(ctx, start, end)
@@ -293,7 +295,7 @@ func (h *Handler) withLiterals(ctx context.Context, n tagNarrowing, looked []str
 	if !holds {
 		return sortedUnique(looked), nil
 	}
-	return sortedUnique(n.literals), nil
+	return sortedUnique(append(looked, n.literals...)), nil
 }
 
 // unscopedTagScopes is the number of scopes an unscoped requested tag is
