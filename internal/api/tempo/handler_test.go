@@ -1307,7 +1307,7 @@ func TestSearch_SpansetAggregate_PerTrace(t *testing.T) {
 //
 // Pre-fix shape: durationMs = max(per-row Duration) which on a
 // multi-span trace under-reports vs Tempo's actual root-span span;
-// for `| count()` the per-row Value is the count integer and the
+// for `| count() > N` the per-row Value is the count integer and the
 // shaper effectively reported 0ms.
 func TestSearch_SpansetAggregate_DurationMsReflectsWholeTrace(t *testing.T) {
 	t.Parallel()

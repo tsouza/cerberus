@@ -259,12 +259,6 @@ func collectTraceQLPipelineElement(ids map[string]bool, el ast.PipelineElement) 
 			collectTraceQLScalarExpr(ids, v.LHS)
 			collectTraceQLScalarExpr(ids, v.RHS)
 		}
-	case ast.Aggregate:
-		collectTraceQLAggregate(ids, v)
-	case *ast.Aggregate:
-		if v != nil {
-			collectTraceQLAggregate(ids, *v)
-		}
 	case ast.SelectOperation:
 		ids["pipe:select"] = true
 		for _, a := range v.Attrs() {

@@ -5,7 +5,7 @@
       "site": "internal/traceql/ast/validate.go:validateAggregate#36d74e4f",
       "message": "aggregate field expressions must resolve to a number type: %s",
       "class": "rejection",
-      "trigger_query": "{ } | max(name) \u003e \"a\"",
+      "trigger_query": "{ } | max(name) \u003e 1",
       "evidence": {
         "guard": [
           "past returning if inner == nil",
@@ -13,7 +13,6 @@
           "if t != TypeAttribute \u0026\u0026 !t.isNumeric()"
         ],
         "callers": [
-          "validatePipelineElement",
           "validateScalarExpr"
         ]
       }
@@ -32,7 +31,6 @@
           "if !ReferencesSpan(inner)"
         ],
         "callers": [
-          "validatePipelineElement",
           "validateScalarExpr"
         ]
       }

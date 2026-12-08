@@ -3,6 +3,7 @@
   "head": "tempo",
   "bucket": "00",
   "cases": [
+    "metrics_range | metrics_rate_after_parenthesised_leading_aggregate_filter",
     "search | fetch_and_not_kind",
     "search | pipeline_tail_filter_after_by",
     "search | scoped_instrumentation_name",
