@@ -43,7 +43,6 @@ scope: full
 [4] bool = true
 [5] bool = true
 [6] string = "Error"
-[7] bool = false
 -- args_optimized --
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
@@ -55,10 +54,8 @@ scope: full
 [7] string = ""
 [8] bool = true
 [9] string = "Error"
-[10] bool = false
-[11] bool = true
-[12] string = "Error"
-[13] bool = false
+[10] bool = true
+[11] string = "Error"
 -- chplan --
 Project [TraceId, SpanId, Timestamp, FnIf((StatusCode = "Error"), FnIfNull(FnConcat("=", FnToString(FnLower(StatusCode))), ""), "") AS __cerberus_attr:0:e:status]
   SetOperation op=&&
@@ -67,7 +64,7 @@ Project [TraceId, SpanId, Timestamp, FnIf((StatusCode = "Error"), FnIfNull(FnCon
         Filter predicate=true
           Scan(otel_traces)
     Project [TraceId, SpanId, ParentSpanId, SpanName, Duration, Timestamp, ResourceAttributes, SpanAttributes, StatusCode, StatusMessage, SpanKind, ScopeName, ScopeVersion]
-      Filter predicate=FnIfNull((StatusCode = "Error"), false)
+      Filter predicate=(StatusCode = "Error")
         Filter predicate=true
           Scan(otel_traces)
 -- settings --
@@ -78,6 +75,6 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, if((`StatusCode` = ?), ifNull(concat(?, toString(lower(`StatusCode`))), ?), ?) AS `__cerberus_attr:0:e:status` FROM (SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM `otel_traces` PREWHERE ? WHERE ? QUALIFY max(ifNull((`StatusCode` = ?), ?)) OVER (PARTITION BY `TraceId`) LIMIT 1 BY `TraceId`, `SpanId`)
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((`StatusCode` = ?), ifNull(concat(?, toString(lower(`StatusCode`))), ?), ?) AS `__cerberus_attr:0:e:status` FROM (SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM `otel_traces` PREWHERE ? WHERE ? QUALIFY max((`StatusCode` = ?)) OVER (PARTITION BY `TraceId`) LIMIT 1 BY `TraceId`, `SpanId`)
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`StatusCode` = ?), ifNull(concat(?, toString(lower(`StatusCode`))), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM `otel_traces` WHERE (? OR ifNull((`StatusCode` = ?), ?)) QUALIFY max(?) OVER (PARTITION BY `TraceId`) AND max(ifNull((`StatusCode` = ?), ?)) OVER (PARTITION BY `TraceId`) LIMIT 1 BY `TraceId`, `SpanId`)
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`StatusCode` = ?), ifNull(concat(?, toString(lower(`StatusCode`))), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Duration`, `Timestamp`, `ResourceAttributes`, `SpanAttributes`, `StatusCode`, `StatusMessage`, `SpanKind`, `ScopeName`, `ScopeVersion` FROM `otel_traces` WHERE (? OR (`StatusCode` = ?)) QUALIFY max(?) OVER (PARTITION BY `TraceId`) AND max((`StatusCode` = ?)) OVER (PARTITION BY `TraceId`) LIMIT 1 BY `TraceId`, `SpanId`)

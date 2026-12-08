@@ -43,7 +43,6 @@ scope: full
 [3] string = ""
 [4] bool = true
 [5] string = "b"
-[6] bool = false
 -- args_optimized --
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
@@ -55,10 +54,9 @@ scope: full
 [7] string = "="
 [8] string = ""
 [9] string = "b"
-[10] bool = false
 -- chplan --
 Project [TraceId, SpanId, Timestamp, FnIfNull(FnConcat("=", FnToString(SpanName)), "") AS __cerberus_name, FnIfNull(FnConcat("=", FnToString(SpanName)), "") AS __cerberus_spanset:0:s:by(name)]
-  Filter predicate=FnIfNull((SpanName = "b"), false)
+  Filter predicate=(SpanName = "b")
     Filter predicate=true
       Scan(otel_traces)
 -- settings --
@@ -69,6 +67,6 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, ifNull(concat(?, toString(`SpanName`)), ?) AS `__cerberus_name`, ifNull(concat(?, toString(`SpanName`)), ?) AS `__cerberus_spanset:0:s:by(name)` FROM (SELECT * FROM (SELECT * FROM `otel_traces` WHERE ?) WHERE ifNull((`SpanName` = ?), ?))
+SELECT `TraceId`, `SpanId`, `Timestamp`, ifNull(concat(?, toString(`SpanName`)), ?) AS `__cerberus_name`, ifNull(concat(?, toString(`SpanName`)), ?) AS `__cerberus_spanset:0:s:by(name)` FROM (SELECT * FROM (SELECT * FROM `otel_traces` WHERE ?) WHERE (`SpanName` = ?))
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, ifNull(concat(?, toString(`SpanName`)), ?), ?, ifNull(concat(?, toString(`SpanName`)), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE ifNull((`SpanName` = ?), ?))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, ifNull(concat(?, toString(`SpanName`)), ?), ?, ifNull(concat(?, toString(`SpanName`)), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`SpanName` = ?))

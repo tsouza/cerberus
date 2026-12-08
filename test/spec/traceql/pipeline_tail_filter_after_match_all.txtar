@@ -42,9 +42,8 @@ scope: full
 [1] string = "="
 [2] string = ""
 [3] string = ""
-[4] bool = true
+[4] string = "Error"
 [5] string = "Error"
-[6] bool = false
 -- args_optimized --
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
@@ -55,11 +54,11 @@ scope: full
 [6] string = ""
 [7] string = ""
 [8] string = "Error"
-[9] bool = false
+[9] string = "Error"
 -- chplan --
 Project [TraceId, SpanId, Timestamp, FnIf((StatusCode = "Error"), FnIfNull(FnConcat("=", FnToString(FnLower(StatusCode))), ""), "") AS __cerberus_attr:0:e:status]
-  Filter predicate=FnIfNull((StatusCode = "Error"), false)
-    Filter predicate=true
+  Filter predicate=(StatusCode = "Error")
+    Filter predicate=(StatusCode = "Error")
       Scan(otel_traces)
 -- settings --
 enable_analyzer=1
@@ -69,6 +68,6 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, if((`StatusCode` = ?), ifNull(concat(?, toString(lower(`StatusCode`))), ?), ?) AS `__cerberus_attr:0:e:status` FROM (SELECT * FROM (SELECT * FROM `otel_traces` WHERE ?) WHERE ifNull((`StatusCode` = ?), ?))
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((`StatusCode` = ?), ifNull(concat(?, toString(lower(`StatusCode`))), ?), ?) AS `__cerberus_attr:0:e:status` FROM (SELECT * FROM (SELECT * FROM `otel_traces` WHERE (`StatusCode` = ?)) WHERE (`StatusCode` = ?))
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`StatusCode` = ?), ifNull(concat(?, toString(lower(`StatusCode`))), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `StatusCode`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE ifNull((`StatusCode` = ?), ?))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`StatusCode` = ?), ifNull(concat(?, toString(lower(`StatusCode`))), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `StatusCode`, `Timestamp`, `TraceId` FROM `otel_traces` PREWHERE (`StatusCode` = ?) WHERE (`StatusCode` = ?))
