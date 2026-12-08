@@ -30,8 +30,9 @@ func TestParseRejectsTypeMismatch(t *testing.T) {
 		{`{ name > 3 && resource.service.name = "api" }`, "name > 3"},
 		// …and through a structural operation's nested filters.
 		{`{ .a = 1 } >> { name > 3 }`, "name > 3"},
-		// …and a scalar filter's aggregate side.
-		{`{ } | max(duration) > "slow"`, `max(duration) > ` + "`slow`"},
+		// …and a comparison between a scalar pipeline and a string, quoted
+		// as the reference prints it.
+		{`({ } | max(duration)) > "slow"`, `({ true }|max(duration)) > ` + "`slow`"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.query, func(t *testing.T) {
@@ -232,18 +233,26 @@ func assertValidationError(t *testing.T, query string, err error, wantSubstr str
 
 // TestParseRejectsAggregateNonNumeric pins the reference's aggregate
 // result-type rule (issue #2035, `Aggregate.validate`): `max` / `min` /
-// `sum` / `avg` must resolve to a number, and `name` is always a String.
+// `sum` / `avg` must resolve to a number, and `name` is always a String. The
+// reference's frontend validates every query it parses, a scalar filter's
+// aggregate and a scalar pipeline's alike, and answers each of these with
+// the message pinned here.
 func TestParseRejectsAggregateNonNumeric(t *testing.T) {
-	cases := []string{
-		`{ } | max(name) > "a"`,
-		`{ } | avg(name) > "a"`,
-		`{ } | min(name) > "a"`,
-		`{ } | sum(name) > "a"`,
+	cases := []struct{ query, want string }{
+		{`{ } | max(name) > 1`, "max(name)"},
+		{`{ } | avg(name) > 1`, "avg(name)"},
+		{`{ } | min(name) > 1s`, "min(name)"},
+		{`{ } | sum(name) >= 1.5`, "sum(name)"},
+		{`{ } | 1 < avg(name)`, "avg(name)"},
+		{`({ } | max(name)) > 1`, "max(name)"},
 	}
-	for _, q := range cases {
-		t.Run(q, func(t *testing.T) {
-			_, err := Parse(q)
-			assertValidationError(t, q, err, "aggregate field expressions must resolve to a number type")
+	for _, tc := range cases {
+		t.Run(tc.query, func(t *testing.T) {
+			_, err := Parse(tc.query)
+			want := "invalid TraceQL query: aggregate field expressions must resolve to a number type: " + tc.want
+			if err == nil || err.Error() != want {
+				t.Fatalf("Parse(%q) error = %v, want %q", tc.query, err, want)
+			}
 		})
 	}
 }

@@ -18,6 +18,46 @@ import (
 // ScalarOperation) by the static role of its operands.
 type parser struct {
 	toks []token
+
+	// memo holds the outcome of each parenthesised production parsed so
+	// far, by production and starting position (memoized), and runHolds the
+	// answers of runHoldsScalarPipelineOperand, so a query is parsed in time
+	// linear in its length however deeply its parentheses nest.
+	memo     map[memoKey]memoEntry
+	runHolds map[int]bool
+}
+
+// production names a parenthesised construct whose parse the parser
+// memoises by starting position.
+type production int
+
+const (
+	// scalarParenProduction is a parenthesised scalar expression,
+	// `(count() + 1)` (scalarParen).
+	scalarParenProduction production = iota
+	// spansetParenProduction is a parenthesised spanset expression,
+	// `({ } && { })` (spansetParen).
+	spansetParenProduction
+	// wrappedParenProduction is a parenthesised pipeline or spanset
+	// expression opening a pipeline or a wrapped spanset operand
+	// (wrappedParen).
+	wrappedParenProduction
+	// scalarPipelineOperandProduction is an operand of a comparison between
+	// scalar pipelines (scalarPipelineOperand).
+	scalarPipelineOperandProduction
+)
+
+type memoKey struct {
+	prod production
+	pos  int
+}
+
+// memoEntry is the outcome of parsing a production from one position: the
+// node and the position after it, or the syntax error.
+type memoEntry struct {
+	node any
+	end  int
+	err  *parseErr
 }
 
 // parseErr is thrown via panic during parsing and recovered at the top level,
@@ -119,6 +159,65 @@ func (c *cursor) fail(format string, args ...any) {
 		panic(parseErr{msg: t.str, line: t.line, col: t.col})
 	}
 	panic(parseErr{msg: fmt.Sprintf(format, args...), line: t.line, col: t.col})
+}
+
+// memoized parses prod from the cursor with parse, or replays the outcome of
+// an earlier parse of prod from the same position: the cursor moves past the
+// node, or the same syntax error is raised again.
+func (c *cursor) memoized(prod production, parse func() any) any {
+	key := memoKey{prod: prod, pos: c.pos}
+	e, seen := c.p.memo[key]
+	if !seen {
+		e = c.parseEntry(parse)
+		if c.p.memo == nil {
+			c.p.memo = map[memoKey]memoEntry{}
+		}
+		c.p.memo[key] = e
+	}
+	if e.err != nil {
+		panic(*e.err)
+	}
+	c.pos = e.end
+	return e.node
+}
+
+// parseEntry runs parse from the cursor and records its outcome.
+func (c *cursor) parseEntry(parse func() any) (e memoEntry) {
+	defer func() {
+		if r := recover(); r != nil {
+			pe, ok := r.(parseErr)
+			if !ok {
+				panic(r)
+			}
+			e = memoEntry{err: &pe}
+		}
+	}()
+	node := parse()
+	return memoEntry{node: node, end: c.pos}
+}
+
+// speculate reports whether prod parses from the cursor without a syntax
+// error, and leaves the cursor where it was.
+//
+// The reference grammar is LALR(1): it shifts a run of opening parentheses
+// without deciding what each one opens and reduces them once the tokens
+// inside tell. Recursive descent has to choose on the way in, so where a
+// parenthesis may open more than one construct the parser asks whether the
+// tokens from it on parse as one of them, and otherwise parses another.
+// memoized keeps each such question to one parse per position.
+func (c *cursor) speculate(prod production, parse func() any) (ok bool) {
+	start := c.pos
+	defer func() {
+		c.pos = start
+		if r := recover(); r != nil {
+			if _, isParseErr := r.(parseErr); !isParseErr {
+				panic(r)
+			}
+			ok = false
+		}
+	}()
+	c.memoized(prod, parse)
+	return true
 }
 
 // =====================================================================
@@ -301,6 +400,9 @@ func scalarFilterOp(k tokenKind) Operator {
 // =====================================================================
 
 func (c *cursor) parseRoot() *RootExpr {
+	if c.runHoldsScalarPipelineOperand() {
+		return c.parseScalarPipelineComparison()
+	}
 	first := c.parsePipelineStage(leadingStage)
 	if c.kind() == tokPipe && carriesWrappedPipeline(first) {
 		c.unexpected(tokWith)
@@ -338,7 +440,11 @@ func (c *cursor) parseRoot() *RootExpr {
 	default:
 		root = newRootExprWithMetricsTwoStage(lead, m1, m2)
 	}
+	return c.finishRoot(root)
+}
 
+// finishRoot parses the hints that may end a query and the end of the input.
+func (c *cursor) finishRoot(root *RootExpr) *RootExpr {
 	// A query may carry several hint clauses; the last one is the query's
 	// hints, as the reference's root production keeps it.
 	for c.kind() == tokWith {
@@ -351,6 +457,127 @@ func (c *cursor) parseRoot() *RootExpr {
 		c.unexpected(tokWith)
 	}
 	return root
+}
+
+// parseScalarPipelineComparison parses a query that is one comparison whose
+// left side is a scalar pipeline expression: `({ } | count()) > 1`,
+// `({ } | count()) + ({ } | count()) > ({ } | avg(duration))`. Its right
+// side is a scalar pipeline expression or a literal, which is never negated
+// here, and only hints may follow it.
+func (c *cursor) parseScalarPipelineComparison() *RootExpr {
+	lhs := c.parseScalarPipelineExpr(0)
+	if !isScalarFilterOp(c.kind()) {
+		c.unexpected()
+	}
+	op := scalarFilterOp(c.advance().kind)
+	var rhs ScalarExpression
+	if c.kind() == tokOpenParen {
+		rhs = c.parseScalarPipelineExpr(0)
+	} else {
+		if c.kind() == tokSub {
+			c.unexpected()
+		}
+		s, ok := c.tryParseStatic()
+		if !ok {
+			c.unexpected()
+		}
+		rhs = s
+	}
+	return c.finishRoot(newRootExpr(ScalarFilter{Op: op, LHS: lhs, RHS: rhs}))
+}
+
+// parseScalarPipelineExpr parses arithmetic over scalar pipeline operands.
+func (c *cursor) parseScalarPipelineExpr(minPrec int) ScalarExpression {
+	return c.climbScalar(c.parseScalarPipelineOperand(), minPrec, c.parseScalarPipelineOperand)
+}
+
+// isScalarPipelineOperand reports whether the parenthesis at the cursor
+// opens a scalar pipeline operand (parseScalarPipelineOperand). At the start
+// of a query that parenthesis may also open a parenthesised pipeline, a
+// parenthesised spanset expression or a parenthesised scalar expression.
+func (c *cursor) isScalarPipelineOperand() bool {
+	return c.speculate(scalarPipelineOperandProduction, c.scalarPipelineOperand)
+}
+
+// runHoldsScalarPipelineOperand reports whether one of the run of opening
+// parentheses at the cursor opens a scalar pipeline operand. Every
+// parenthesis of the run before that one then opens a parenthesised scalar
+// pipeline expression whatever follows it, since nothing else begins with a
+// scalar pipeline operand: `(({ } | count()) > 1)` is a syntax error at its
+// `>`, where the inner parenthesis has to close first.
+func (c *cursor) runHoldsScalarPipelineOperand() bool {
+	if c.kind() != tokOpenParen {
+		return false
+	}
+	start := c.pos
+	if v, seen := c.p.runHolds[start]; seen {
+		return v
+	}
+	v := c.isScalarPipelineOperand()
+	if !v {
+		c.pos++
+		v = c.runHoldsScalarPipelineOperand()
+		c.pos = start
+	}
+	if c.p.runHolds == nil {
+		c.p.runHolds = map[int]bool{}
+	}
+	c.p.runHolds[start] = v
+	return v
+}
+
+// parseScalarPipelineOperand parses an operand of arithmetic or a
+// comparison between scalar pipelines: a scalar pipeline,
+// `({ } | count())`, or a parenthesised scalar pipeline expression,
+// `(({ } | count()) + ({ } | count()))`. A scalar pipeline's own pipeline
+// may open with a parenthesised scalar or spanset expression; a parenthesis
+// that opens neither opens a scalar pipeline operand, so the outer one opens
+// a parenthesised scalar pipeline expression.
+func (c *cursor) parseScalarPipelineOperand() ScalarExpression {
+	if c.kind() != tokOpenParen {
+		c.unexpected(tokOpenParen)
+	}
+	return c.memoized(scalarPipelineOperandProduction, c.scalarPipelineOperand).(ScalarExpression)
+}
+
+// scalarPipelineOperand parses a scalar pipeline operand from its opening
+// parenthesis (parseScalarPipelineOperand).
+func (c *cursor) scalarPipelineOperand() any {
+	c.advance()
+	if c.kind() == tokOpenParen && !c.isScalarParen() && !c.isSpansetParen() {
+		inner := c.parseScalarPipelineExpr(0)
+		if _, ok := c.accept(tokCloseParen); !ok {
+			c.unexpected()
+		}
+		return inner
+	}
+	return c.parseScalarPipeline()
+}
+
+// parseScalarPipeline parses the inside of a scalar pipeline, after its
+// opening parenthesis: a spanset pipeline, a `|`, an aggregate and the
+// closing parenthesis. An aggregate followed by anything but that
+// parenthesis begins a scalar filter stage of the pipeline instead. The
+// first stage holds no parenthesised pipeline: parseScalarPipelineOperand
+// comes here only when the parenthesis after the opening one, if any, holds a
+// scalar or a spanset expression.
+func (c *cursor) parseScalarPipeline() ScalarPipeline {
+	elems := []PipelineElement{c.parsePipelineStage(leadingStage)}
+	for {
+		if c.kind() != tokPipe {
+			c.unexpected(tokPipe)
+		}
+		c.advance()
+		if !isAggregateKeyword(c.kind()) {
+			elems = append(elems, c.parsePipelineStage(laterStage))
+			continue
+		}
+		agg := c.parseAggregate()
+		if _, ok := c.accept(tokCloseParen); ok {
+			return ScalarPipeline{Stages: Pipeline{Elements: elems}, Aggregate: agg}
+		}
+		elems = append(elems, c.parseScalarFilter(c.climbScalar(agg, 0, c.parseScalarPrimary)))
+	}
 }
 
 // newRootExpr wraps a bare pipeline element into a single-element pipeline,
@@ -394,18 +621,22 @@ const (
 // parsePipelineStage parses one stage of a spanset pipeline. Every stage
 // permits the same scalar-filter, grouping and selection forms. Only a later
 // stage may be coalesce, and only a leading stage may open a parenthesised
-// pipeline. A later stage that opens with a parenthesis is a parenthesised
-// spanset expression or the parenthesised scalar expression a scalar filter
-// begins with (parseLaterParenStage); a leading stage does not parse a
-// parenthesised scalar expression (#4178).
+// pipeline. A stage that opens with a parenthesis may also open the
+// parenthesised scalar expression a scalar filter begins with: a later stage
+// tells the two apart by the token after the parentheses
+// (parseLaterParenStage), a leading stage by whether the parenthesis holds a
+// scalar expression (isScalarParen).
 func (c *cursor) parsePipelineStage(at stagePosition) PipelineElement {
-	if c.kind() == tokOpenParen && at == laterStage {
+	k := c.kind()
+	switch {
+	case k == tokOpenParen && at == laterStage:
 		return c.parseLaterParenStage()
-	}
-	if isAggregateKeyword(c.kind()) {
+	case k == tokOpenParen && c.isScalarParen():
+		return c.parseScalarStage()
+	case isAggregateKeyword(k), isNumericLiteralStart(k):
 		return c.parseScalarStage()
 	}
-	switch c.kind() {
+	switch k {
 	case tokBy:
 		return c.parseGroupOperation()
 	case tokCoalesce:
@@ -415,18 +646,27 @@ func (c *cursor) parsePipelineStage(at stagePosition) PipelineElement {
 		return c.parseCoalesceOperation()
 	case tokSelect:
 		return c.parseSelectOperation()
-	case tokInteger, tokFloat, tokDuration, tokString, tokTrue, tokFalse,
-		tokStatusOk, tokStatusError, tokStatusUnset,
-		tokKindUnspecified, tokKindInternal, tokKindServer, tokKindClient,
-		tokKindProducer, tokKindConsumer, tokSub:
-		// A leading literal can only begin a scalar filter (e.g. `2 > count()`).
-		return c.parseScalarStage()
-	default:
+	case tokOpenBrace, tokOpenParen:
 		if at == leadingStage {
 			return c.parseSpansetExpr(2, eitherOperands)
 		}
 		return c.parseSpansetExpr(2, filterOperands)
 	}
+	c.unexpected()
+	return nil
+}
+
+// isScalarParen reports whether the parenthesis at the cursor holds a scalar
+// expression, `(count())` or `(1 + 2)`. At the start of a pipeline that
+// parenthesis may also open a parenthesised pipeline or spanset expression.
+func (c *cursor) isScalarParen() bool {
+	return c.speculate(scalarParenProduction, c.scalarParen)
+}
+
+// isSpansetParen reports whether the parenthesis at the cursor holds a
+// spanset expression, `({ } && { })`.
+func (c *cursor) isSpansetParen() bool {
+	return c.speculate(spansetParenProduction, c.spansetParen)
 }
 
 // parseLaterParenStage parses a later pipeline stage that opens with a
@@ -454,11 +694,15 @@ func (c *cursor) parseLaterParenStage() PipelineElement {
 	return nil
 }
 
-// parseScalarStage parses an aggregate-or-literal-led stage, which is a
-// scalar filter: a scalar expression, a comparison operator, and a second
-// scalar expression.
+// parseScalarStage parses a stage that opens with a scalar expression, which
+// is a scalar filter.
 func (c *cursor) parseScalarStage() PipelineElement {
-	lhs := c.parseScalarExpr(0)
+	return c.parseScalarFilter(c.parseScalarExpr(0))
+}
+
+// parseScalarFilter parses the rest of a scalar filter whose left scalar
+// expression is lhs: a comparison operator and a second scalar expression.
+func (c *cursor) parseScalarFilter(lhs ScalarExpression) ScalarFilter {
 	if !isScalarFilterOp(c.kind()) {
 		c.unexpected()
 	}
@@ -540,26 +784,9 @@ func (c *cursor) parseSpansetPrimary(operands spansetOperands) SpansetExpression
 	case c.kind() == tokOpenBrace && operands != wrappedOperands:
 		return c.parseSpansetFilter()
 	case c.kind() == tokOpenParen && operands == filterOperands:
-		c.advance()
-		inner := c.parseSpansetExpr(2, filterOperands)
-		if c.kind() == tokPipe {
-			c.unexpected()
-		}
-		// A spanset operator may continue the expression instead.
-		c.expectUnlisted(tokCloseParen)
-		return inner
+		return c.memoized(spansetParenProduction, c.spansetParen).(SpansetExpression)
 	case c.kind() == tokOpenParen:
-		c.advance()
-		inner, wrapped := c.parseParenPipeline()
-		// A pipeline may continue with a `|` instead; an operation over
-		// parenthesised pipelines with a spanset operator, too many
-		// tokens to list.
-		if wrapped {
-			c.expectUnlisted(tokCloseParen)
-		} else {
-			c.expectOr(tokCloseParen, tokPipe)
-		}
-		return inner
+		return c.memoized(wrappedParenProduction, c.wrappedParen).(SpansetExpression)
 	}
 	switch {
 	case operands == wrappedOperands:
@@ -571,6 +798,35 @@ func (c *cursor) parseSpansetPrimary(operands spansetOperands) SpansetExpression
 		c.unexpected()
 	}
 	return nil
+}
+
+// spansetParen parses a parenthesised spanset expression from its opening
+// parenthesis: spanset filters and the operators over them, with no `|`.
+func (c *cursor) spansetParen() any {
+	c.advance()
+	inner := c.parseSpansetExpr(2, filterOperands)
+	if c.kind() == tokPipe {
+		c.unexpected()
+	}
+	// A spanset operator may continue the expression instead.
+	c.expectUnlisted(tokCloseParen)
+	return inner
+}
+
+// wrappedParen parses a parenthesised pipeline or spanset expression from its
+// opening parenthesis (parseParenPipeline).
+func (c *cursor) wrappedParen() any {
+	c.advance()
+	inner, wrapped := c.parseParenPipeline()
+	// A pipeline may continue with a `|` instead; an operation over
+	// parenthesised pipelines with a spanset operator, too many tokens to
+	// list.
+	if wrapped {
+		c.expectUnlisted(tokCloseParen)
+	} else {
+		c.expectOr(tokCloseParen, tokPipe)
+	}
+	return inner
 }
 
 // followsSpansetOperator reports whether the current token stands where a
@@ -810,7 +1066,14 @@ func isNilStatic(e FieldExpression) bool {
 // =====================================================================
 
 func (c *cursor) parseScalarExpr(minPrec int) ScalarExpression {
-	left := c.parseScalarPrimary()
+	return c.climbScalar(c.parseScalarPrimary(), minPrec, c.parseScalarPrimary)
+}
+
+// climbScalar continues the scalar arithmetic whose first operand, left, is
+// parsed, reading each further operand with operand: the scalar operands of a
+// scalar filter (parseScalarPrimary) or the scalar pipeline operands of a
+// comparison between scalar pipelines (parseScalarPipelineOperand).
+func (c *cursor) climbScalar(left ScalarExpression, minPrec int, operand func() ScalarExpression) ScalarExpression {
 	for {
 		k := c.kind()
 		prec := scalarArithPrec(k)
@@ -822,7 +1085,7 @@ func (c *cursor) parseScalarExpr(minPrec int) ScalarExpression {
 		if k == tokPow {
 			nextMin = prec
 		}
-		right := c.parseScalarExpr(nextMin)
+		right := c.climbScalar(operand(), nextMin, operand)
 		left = ScalarOperation{Op: fieldBinOp(k), LHS: left, RHS: right}
 	}
 	return left
@@ -848,27 +1111,39 @@ func isNumericLiteralStart(k tokenKind) bool {
 	return false
 }
 
+// parseScalarPrimary parses an operand of a scalar expression: an aggregate,
+// a number, a negated number, or a parenthesised scalar expression. The
+// grammar admits no other literal here, and negates only a number.
 func (c *cursor) parseScalarPrimary() ScalarExpression {
 	if isAggregateKeyword(c.kind()) {
 		return c.parseAggregate()
 	}
 	switch c.kind() {
 	case tokOpenParen:
-		c.advance()
-		inner := c.parseScalarExpr(0)
-		// The reference parser reports a token that neither closes the
-		// parenthesis nor continues the expression inside it with no
-		// expected alternatives: more tokens are valid here than it lists.
-		if _, ok := c.accept(tokCloseParen); !ok {
-			c.unexpected()
-		}
-		return inner
-	}
-	if s, ok := c.tryParseStatic(); ok {
+		return c.memoized(scalarParenProduction, c.scalarParen).(ScalarExpression)
+	case tokInteger, tokFloat, tokDuration:
+		s, _ := c.tryParseStatic()
 		return s
+	case tokSub:
+		if s, ok := c.tryParseStatic(); ok {
+			return s
+		}
+		c.advance()
+		c.unexpected(tokInteger, tokFloat, tokDuration)
 	}
 	c.unexpected()
 	return nil
+}
+
+// scalarParen parses a parenthesised scalar expression from its opening
+// parenthesis.
+func (c *cursor) scalarParen() any {
+	c.advance()
+	inner := c.parseScalarExpr(0)
+	if _, ok := c.accept(tokCloseParen); !ok {
+		c.unexpected()
+	}
+	return inner
 }
 
 func (c *cursor) parseAggregate() Aggregate {
@@ -909,7 +1184,7 @@ func (c *cursor) closeList() {
 // =====================================================================
 
 // tryParseStatic parses a literal value if the current token begins one. It
-// also handles the `- <number>` literal form used in scalar contexts.
+// also reads `- <number>` as a negative number.
 func (c *cursor) tryParseStatic() (Static, bool) {
 	switch c.kind() {
 	case tokString:

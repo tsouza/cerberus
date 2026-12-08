@@ -65,30 +65,6 @@ func TestLowerPointerFormDispatch(t *testing.T) {
 		}
 	})
 
-	t.Run("following_aggregate_pointer", func(t *testing.T) {
-		t.Parallel()
-		// `{ a } | count() > 0` parses as Pipeline = [SpansetFilter,
-		// ScalarFilter]. The ScalarFilter's LHS is an Aggregate (value).
-		// Wrap that Aggregate in a pointer and stuff it in the Pipeline
-		// directly: the result is Pipeline = [SpansetFilter, *Aggregate]
-		// which exercises lowerFollowingElement's `*traceql.Aggregate`
-		// arm. (The grammar doesn't write a bare aggregate to a pipeline
-		// element, but the dispatcher allows for it.)
-		expr := mustParse(t, `{ resource.service.name = "a" } | count() > 0`)
-		sf, ok := expr.Pipeline.Elements[1].(tempo.ScalarFilter)
-		if !ok {
-			t.Fatalf("Pipeline[1] = %T; want ScalarFilter", expr.Pipeline.Elements[1])
-		}
-		agg, ok := sf.LHS.(tempo.Aggregate)
-		if !ok {
-			t.Fatalf("ScalarFilter.LHS = %T; want Aggregate", sf.LHS)
-		}
-		expr.Pipeline.Elements[1] = &agg
-		if _, err := traceql.Lower(context.Background(), expr, s); err != nil {
-			t.Fatalf("Lower(*Aggregate as pipeline tail): %v", err)
-		}
-	})
-
 	t.Run("following_scalar_filter_pointer", func(t *testing.T) {
 		t.Parallel()
 		// Parsed ScalarFilter is value-form; wrap in pointer to hit the

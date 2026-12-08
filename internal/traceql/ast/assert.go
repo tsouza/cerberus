@@ -10,8 +10,8 @@ var (
 	_ FieldExpression = UnaryOperation{}
 
 	_ ScalarExpression = Static{}
-	_ ScalarExpression = Pipeline{}
 	_ ScalarExpression = Aggregate{}
+	_ ScalarExpression = ScalarPipeline{}
 	_ ScalarExpression = ScalarOperation{}
 
 	_ SpansetExpression = Pipeline{}
@@ -26,7 +26,6 @@ var (
 	_ PipelineElement = GroupOperation{}
 	_ PipelineElement = CoalesceOperation{}
 	_ PipelineElement = SelectOperation{}
-	_ PipelineElement = Aggregate{}
 
 	_ FirstStageElement = (*MetricsAggregate)(nil)
 	_ FirstStageElement = (*AverageOverTimeAggregator)(nil)

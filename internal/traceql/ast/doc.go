@@ -16,4 +16,10 @@
 // Internal representation choices (e.g. how a Static stores its value)
 // are cerberus's own and intentionally differ from upstream; only the
 // exported contract is held stable.
+//
+// One node has no reference counterpart: ScalarPipeline, the parenthesised
+// pipeline ending in an aggregate that a comparison between scalar
+// pipelines takes as an operand. The reference holds it as a Pipeline whose
+// last element is the Aggregate; cerberus keeps Aggregate out of the
+// pipeline stages, so that a pipeline never ends in a bare aggregate.
 package ast

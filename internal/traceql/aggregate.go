@@ -13,9 +13,9 @@ import (
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
-// Aggregate output-column aliases for the second-stage spanset
-// aggregates (`| count()`, `| sum(...)`, `| avg(...)`, `| max(...)`,
-// `| min(...)`).
+// Aggregate output-column aliases for the spanset aggregate a scalar
+// filter compares (`| count() > 1`, `| sum(...) > 1s`, `| avg(...)`,
+// `| max(...)`, `| min(...)` under a comparison).
 //
 // TraceQL semantics make the spanset aggregates trace-scoped: `{ ... }
 // | count() > 0` returns one row per matching trace, NOT a single
@@ -70,8 +70,9 @@ const (
 	aggTraceEndNsAlias   = "TraceEndNs"
 )
 
-// lowerAggregate handles `| count()`, `| sum(...)`, `| avg(...)`,
-// `| max(...)`, `| min(...)`. count() has no inner expression — we
+// lowerAggregate lowers the spanset aggregate a scalar filter compares:
+// `count()`, `sum(...)`, `avg(...)`, `max(...)`, `min(...)` on the left of
+// `| count() > 1` and its kin. count() has no inner expression — we
 // aggregate the constant 1 per row. The other four read the inner
 // FieldExpression via the in-house Aggregate.InnerExpr() accessor
 // (internal/traceql/ast).
@@ -322,14 +323,15 @@ func minAggFunc(col, alias string) chplan.AggFunc {
 // value, because a GROUP BY key with rows still produces a row; this filter
 // is what turns that NULL back into "no row".
 //
-// It matters even though `{} | avg(span.size) > 5` already drops the NULL
-// through its own comparison: a trailing aggregate with no comparison
-// (`{} | avg(span.size)`) has no such filter, and the /api/search wire
-// shape has no representation for a NULL Value — the spec round-trip
-// surfaces it as a literal `null`, and the production scan binds a plain
-// float64 destination (chclient.Sample.Value), which a NULL leaves at its
-// zero value. Either way the trace is reported with a fabricated aggregate
-// instead of being omitted.
+// Every aggregate the grammar produces is the left side of a scalar filter,
+// and that filter's comparison (`{} | avg(span.size) > 5`) drops the NULL
+// row on its own. The /api/search wire shape has no representation for a
+// NULL Value — the spec round-trip surfaces it as a literal `null`, and the
+// production scan binds a plain float64 destination (chclient.Sample.Value),
+// which a NULL leaves at its zero value — so a reader of the Aggregate below
+// that comparison (spansetAggregate) would report a fabricated aggregate
+// instead of omitting the trace. Whether any such reader still needs this
+// Filter is #4661.
 //
 // A Filter ABOVE the Aggregate rather than the Aggregate's own `Having`
 // slot: `Value` is the aggregate's OUTPUT alias, and the scalar-filter path
