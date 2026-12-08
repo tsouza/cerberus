@@ -1,7 +1,7 @@
 -- query.traceql --
 { "warn" >= link.severity }
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), arrayFold((acc, e) -> mapUpdate(acc, e), arrayMap(x_Attributes -> if((length(mapKeys(mapFilter((k, v) -> (has(array(?), k) AND (v >= ?)), x_Attributes))) = ?), mapFilter((k, v) -> (has(array(?), k) AND (v >= ?)), x_Attributes), CAST(map(), ?)), `Links.Attributes`), CAST(map(), ?))) AS `__cerberus_attrs:link` FROM (SELECT * FROM `otel_traces` WHERE arrayExists(x -> x[?] <= ?, `Links`.`Attributes`))
+SELECT `TraceId`, `SpanId`, `Timestamp`, mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), arrayFold((acc, e) -> mapUpdate(acc, e), arrayMap(x_Attributes -> if((length(mapKeys(mapFilter((k, v) -> (has(array(?), k) AND (v >= ?)), x_Attributes))) = ?), mapFilter((k, v) -> (has(array(?), k) AND (v >= ?)), x_Attributes), CAST(map(), ?)), `Links.Attributes`), CAST(map(), ?))) AS `__cerberus_attrs:link` FROM (SELECT * FROM `otel_traces` WHERE arrayExists(x -> x[?] >= ?, `Links`.`Attributes`) AND arrayExists(x -> x[?] <= ?, `Links`.`Attributes`))
 -- args --
 [0] string = "severity"
 [1] string = "__cerberus_attr:0:s:severity"
@@ -16,6 +16,8 @@ SELECT `TraceId`, `SpanId`, `Timestamp`, mapApply((k, v) -> tuple(transform(k, a
 [10] string = "Map(String,String)"
 [11] string = "severity"
 [12] string = "warn"
+[13] string = "severity"
+[14] string = "warn"
 -- seed --
 CREATE TABLE otel_traces (
     _idx UInt64,
@@ -27,17 +29,14 @@ INSERT INTO otel_traces (_idx, TraceId, SpanId) VALUES
     (0, 'a0000000000000000000000000000001', '0000000000000001'),
     (1, 'a0000000000000000000000000000001', '0000000000000002');
 -- expected_rows --
-[
-  ["", {"__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0]
-]
+[]
 -- chplan --
 Project [TraceId, SpanId, Timestamp, FnMapApply((k, v) -> FnTuple(FnTransform(k, FnArray("severity"), FnArray("__cerberus_attr:0:s:severity"), ""), FnConcat("=", FnAssumeNotNull(v))), FnArrayFold((acc, e) -> FnMapUpdate(acc, e), FnArrayMap(x_Attributes -> FnIf((FnLength(FnMapKeys(FnMapFilter((k, v) -> (FnArrayHas(FnArray("severity"), k) AND (v >= "warn")), x_Attributes))) = 1), FnMapFilter((k, v) -> (FnArrayHas(FnArray("severity"), k) AND (v >= "warn")), x_Attributes), FnCast(FnMap(), "Map(String,String)")), Links.Attributes), FnCast(FnMap(), "Map(String,String)"))) AS __cerberus_attrs:link]
-  Filter predicate=nestedArrayExists(Links.Attributes["severity"] <= "warn")
+  Filter predicate=(nestedArrayExists(Links.Attributes["severity"] >= "warn") AND nestedArrayExists(Links.Attributes["severity"] <= "warn"))
     Scan(otel_traces)
--- parity --
-oracle: tempo
-endpoint: /api/search
-scope: full
+-- parity_exempt --
+reason: reference-fetch-layer
+detail: `{ "warn" >= link.severity }` has a literal on the left of an ordering comparison, which reference /api/search hands its fetch layer with the operator as written, so the layer returns the spans the filter rejects; internal/traceql/fetch_layer.go reproduces it, while the pipeline-only oracle evaluates the filter over every span
 -- args_optimized --
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
@@ -55,6 +54,8 @@ scope: full
 [13] string = "Map(String,String)"
 [14] string = "severity"
 [15] string = "warn"
+[16] string = "severity"
+[17] string = "warn"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -63,4 +64,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`), mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), arrayFold((acc, e) -> mapUpdate(acc, e), arrayMap(x_Attributes -> if((length(mapKeys(mapFilter((k, v) -> (has(array(?), k) AND (v >= ?)), x_Attributes))) = ?), mapFilter((k, v) -> (has(array(?), k) AND (v >= ?)), x_Attributes), CAST(map(), ?)), `Links.Attributes`), CAST(map(), ?)))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `Links`, `Links.Attributes`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE arrayExists(x -> x[?] <= ?, `Links`.`Attributes`))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`), mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), arrayFold((acc, e) -> mapUpdate(acc, e), arrayMap(x_Attributes -> if((length(mapKeys(mapFilter((k, v) -> (has(array(?), k) AND (v >= ?)), x_Attributes))) = ?), mapFilter((k, v) -> (has(array(?), k) AND (v >= ?)), x_Attributes), CAST(map(), ?)), `Links.Attributes`), CAST(map(), ?)))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `Links`, `Links.Attributes`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE arrayExists(x -> x[?] >= ?, `Links`.`Attributes`) AND arrayExists(x -> x[?] <= ?, `Links`.`Attributes`))

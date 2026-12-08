@@ -2,5 +2,7 @@
   "schema_version": 1,
   "head": "tempo",
   "bucket": "07",
-  "cases": []
+  "cases": [
+    "search | fetch_static_left_or_true"
+  ]
 }

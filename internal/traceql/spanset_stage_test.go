@@ -31,19 +31,23 @@ func TestSpansetStageRejections(t *testing.T) {
 		{`{ } | select(name) | { status = error }`, "after select()"},
 		{`{ } | select(name) | { } && { }`, "after select()"},
 		{`{ } | select(name) | count() > 0`, ""},
-		// A query whose spanset filters read what the fetch layer decides,
-		// in the later stage or in the first filter.
-		{`{ } | { !(status = error) }`, "fetch layer"},
-		{`{ !(status = error) } | count() > 0 | { }`, "fetch layer"},
-		{`{ } | { span.flag && status = error }`, "fetch layer"},
-		{`{ } | { status = error || span.flag }`, "fetch layer"},
-		{`{ } | count() > 0 | { 5 < span.n }`, "fetch layer"},
+		// A query one of whose spanset filters reads a value the fetch layer
+		// may not have loaded, in the later stage or in the first filter.
 		{`{ } | count() > 0 | { span.foo = nil }`, "fetch layer"},
 		{`{ } | count() > 0 | { span.foo != nil }`, "fetch layer"},
+		{`{ } | count() > 0 | { 5 < span.n }`, "fetch layer"},
+		{`{ 5 <= span.n } | count() > 0 | { }`, "fetch layer"},
 		{`{ } | count() > 0 | { nestedSetParent != -1 }`, "fetch layer"},
+		// The fetch restriction covers a negation, a literal beside a logical
+		// operator and an equality with a literal on the left.
+		{`{ } | { !(status = error) }`, ""},
+		{`{ !(status = error) } | count() > 0 | { }`, ""},
+		{`{ } | { true || status = error }`, ""},
+		{`{ } | { span.flag && status = error }`, ""},
+		{`{ } | count() > 0 | { "x" = span.foo }`, ""},
+		{`{ } | count() > 0 | { "x" != span.foo }`, ""},
 		{`{ } | count() > 0 | { span.n > 5 }`, ""},
 		{`{ } | { status = error && kind = server }`, ""},
-		{`{ } | { status = error || kind = server }`, ""},
 		{`{ } | { } && { status = error }`, ""},
 	}
 	for _, tc := range cases {
@@ -62,16 +66,21 @@ func TestSpansetStageRejections(t *testing.T) {
 }
 
 // TestReadsFetchLayerReadsStaticsInEitherForm pins that a static on the left
-// of a comparison counts in the pointer form a hand-built expression may
-// carry, as it does in the value form the parser produces.
+// of an ordering counts in the pointer form a hand-built expression may
+// carry, as it does in the value form the parser produces, and that a
+// pipeline of one stage is not read.
 func TestReadsFetchLayerReadsStaticsInEitherForm(t *testing.T) {
 	t.Parallel()
 	five := tempoql.NewStaticInt(5)
 	n := tempoql.NewScopedAttribute(tempoql.AttributeScopeSpan, false, "n")
 	for _, lhs := range []tempoql.FieldExpression{five, &five} {
 		filter := &tempoql.SpansetFilter{Expression: &tempoql.BinaryOperation{Op: tempoql.OpLess, LHS: lhs, RHS: n}}
-		if !readsFetchLayer(tempoql.Pipeline{Elements: []tempoql.PipelineElement{filter}}) {
+		later := &tempoql.SpansetFilter{Expression: tempoql.NewStaticBool(true)}
+		if !readsFetchLayer(tempoql.Pipeline{Elements: []tempoql.PipelineElement{filter, later}}) {
 			t.Errorf("%T on the left of a comparison does not read the fetch layer", lhs)
+		}
+		if readsFetchLayer(tempoql.Pipeline{Elements: []tempoql.PipelineElement{filter}}) {
+			t.Errorf("a pipeline of one stage, %T on the left, reads the fetch layer", lhs)
 		}
 	}
 }

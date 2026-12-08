@@ -4,6 +4,7 @@
   "bucket": "37",
   "cases": [
     "search | aggregate_max_trace_duration_minus_duration",
+    "search | fetch_static_left_link_ge",
     "search | spansets_and_unions_distinct_spans"
   ]
 }

@@ -826,7 +826,7 @@ func (b *Builder) exprSubscript(s *chplan.Subscript) error {
 //
 //	arrayExists(x -> x[?] <op> ?, `<Column>`.`<SubField>`)
 //
-// against the public Builder helpers. Two refinements over the naive
+// against the public Builder helpers. The refinements over the naive
 // form:
 //
 //   - Key == "" means the Nested subfield itself is the comparison
@@ -846,6 +846,9 @@ func (b *Builder) exprSubscript(s *chplan.Subscript) error {
 //     …)` (HasKey), `arrayExists(x -> not(mapContains(x, ?)), …)`
 //     (LacksKey), and `notEmpty(…)` for the empty-Key HasKey form
 //     (nested intrinsics — any element at all).
+//   - Numeric reads the element as a number, `toFloat64OrNull(x[?])
+//     <op> ?`: the OTel-CH Attributes maps are String-valued, and
+//     ClickHouse compares a String with a number only after a conversion.
 func (b *Builder) exprNestedArrayExists(n *chplan.NestedArrayExists) error {
 	switch n.Presence {
 	case chplan.PresenceHasKey, chplan.PresenceLacksKey:
@@ -881,6 +884,9 @@ func (b *Builder) exprNestedArrayExists(n *chplan.NestedArrayExists) error {
 	elem := BareIdent("x")
 	if n.Key != "" {
 		elem = Subscript(elem, Lit(n.Key))
+	}
+	if n.Numeric {
+		elem = Call(string(chplan.FnToFloat64OrNull), elem)
 	}
 	switch n.Op {
 	case chplan.OpMatch, chplan.OpNotMatch:

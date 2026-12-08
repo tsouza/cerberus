@@ -3,6 +3,7 @@
   "head": "tempo",
   "bucket": "0e",
   "cases": [
+    "search | fetch_not_root_name_vs_name",
     "search | group_by_trace_duration_arith",
     "tags_v2 | tags_v2_event"
   ]

@@ -3,6 +3,7 @@
   "head": "tempo",
   "bucket": "00",
   "cases": [
+    "search | fetch_and_not_kind",
     "search | pipeline_tail_filter_after_by",
     "search | scoped_instrumentation_name",
     "search | scoped_span_status_message"
