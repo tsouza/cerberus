@@ -18,8 +18,8 @@
     },
     "bindings": {
       "draft": 0,
-      "active": 148,
-      "total": 148
+      "active": 153,
+      "total": 153
     },
     "executions": {
       "total": 0
@@ -45,7 +45,7 @@
     "surface-parity-symbol": 0,
     "rejection-parity-site": 1,
     "oracle-inventory-case": 0,
-    "source-path": 91,
+    "source-path": 96,
     "unclassified": 0
   },
   "lane_inventory": {
@@ -88,10 +88,15 @@
           "BINDING-SIGNAL-LABEL-MATCHER-SET-REWRITE",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-RECURSIVE-ARM-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-DRAIN-HANDLER",
@@ -311,11 +316,16 @@
           "BINDING-TRACEQL-SPAN-ATTRIBUTE-TYPE-COERCION-BOOL-DIFFERENTIAL",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-NESTED-SET-SPEC",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-RECURSIVE-ARM-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-ROOT-NAME-LOOKUP-SPEC",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-STRUCTURAL-CHILD-SPEC",
@@ -377,10 +387,15 @@
           "BINDING-SIGNAL-LABEL-MATCHER-SET-REWRITE",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-RECURSIVE-ARM-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-DRAIN-HANDLER",
@@ -458,11 +473,16 @@
           "BINDING-TRACEQL-SPAN-ATTRIBUTE-TYPE-COERCION-BOOL-DIFFERENTIAL",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-NESTED-SET-SPEC",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-RECURSIVE-ARM-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-ROOT-NAME-LOOKUP-SPEC",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-STRUCTURAL-CHILD-SPEC",
@@ -512,10 +532,15 @@
           "BINDING-SIGNAL-ADMISSION-TRACEQL-WIRING",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-RECURSIVE-ARM-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-DRAIN-HANDLER"
         ],
@@ -577,10 +602,15 @@
           "BINDING-SIGNAL-LABEL-MATCHER-SET-REWRITE",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-RECURSIVE-ARM-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-DRAIN-HANDLER",
@@ -657,11 +687,16 @@
           "BINDING-TRACEQL-SPAN-ATTRIBUTE-TYPE-COERCION-BOOL-DIFFERENTIAL",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-NESTED-SET-SPEC",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-RECURSIVE-ARM-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-ROOT-NAME-LOOKUP-SPEC",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-STRUCTURAL-CHILD-SPEC",
@@ -760,11 +795,16 @@
           "BINDING-TRACEQL-SPAN-ATTRIBUTE-TYPE-COERCION-BOOL-DIFFERENTIAL",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-NESTED-SET-SPEC",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-RECURSIVE-ARM-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-ROOT-NAME-LOOKUP-SPEC",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-STRUCTURAL-CHILD-SPEC",
@@ -825,10 +865,15 @@
           "BINDING-SIGNAL-MIGRATION-WIRE-TIER2-FIRING",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-RECURSIVE-ARM-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-DRAIN-HANDLER",
@@ -866,10 +911,15 @@
           "BINDING-SIGNAL-LABEL-MATCHER-SET-REWRITE",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-RECURSIVE-ARM-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-DRAIN-HANDLER"
         ],
@@ -905,10 +955,15 @@
           "BINDING-SIGNAL-LABEL-MATCHER-SET-REWRITE",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-RECURSIVE-ARM-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-DRAIN-HANDLER"
         ],
@@ -951,10 +1006,15 @@
           "BINDING-SIGNAL-LABEL-MATCHER-SET-REWRITE",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-RECURSIVE-ARM-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-DRAIN-HANDLER",
@@ -999,10 +1059,15 @@
           "BINDING-SIGNAL-LABEL-MATCHER-SET-REWRITE",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-RECURSIVE-ARM-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-DRAIN-HANDLER",
@@ -1050,10 +1115,15 @@
           "BINDING-SIGNAL-LABEL-MATCHER-SET-REWRITE",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-RECURSIVE-ARM-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-DRAIN-HANDLER",
@@ -1131,11 +1201,16 @@
           "BINDING-TRACEQL-SPAN-ATTRIBUTE-TYPE-COERCION-BOOL-DIFFERENTIAL",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-NESTED-SET-SPEC",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-RECURSIVE-ARM-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-ROOT-NAME-LOOKUP-SPEC",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-STRUCTURAL-CHILD-SPEC",
@@ -1194,10 +1269,15 @@
           "BINDING-SIGNAL-LABEL-MATCHER-SET-REWRITE",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-RECURSIVE-ARM-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-DRAIN-HANDLER",
@@ -1310,11 +1390,16 @@
           "BINDING-TRACEQL-SPAN-ATTRIBUTE-TYPE-COERCION-BOOL-DIFFERENTIAL",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-NESTED-SET-SPEC",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-RECURSIVE-ARM-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-ROOT-NAME-LOOKUP-SPEC",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-STRUCTURAL-CHILD-SPEC",
@@ -1384,10 +1469,15 @@
           "BINDING-SIGNAL-MIGRATION-WIRE-TIER2-FIRING",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-RECURSIVE-ARM-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-DRAIN-HANDLER"
         ],
@@ -1615,10 +1705,15 @@
           "BINDING-TRACEQL-ORACLE-AUTHORITY-LIVE-REFERENCE",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
           "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-RECURSIVE-ARM-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-COHORT-RECURSIVE-EMIT",
           "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-DRAIN-HANDLER",
@@ -15900,7 +15995,7 @@
       "replaces": null,
       "replaced_by": null,
       "blind_spots": [
-        "The answers are executed for count_over_time() on /api/metrics/query_range (TestMetricsStatementWindow_ChDB and the metrics_window spec fixtures) and for /api/search; histogram_over_time, quantile_over_time, compare(), the exemplar statement and the instant query's (start, end] span are checked only by the bounds the Go tests in internal/api/tempo/metrics_per_trace_window_test.go and metrics_recursive_window_test.go assert on the emitted statement, never by a chDB answer.",
+        "The chDB answers for histogram_over_time, quantile_over_time, compare(), the exemplar statement and the instant query (internal/api/tempo/metrics_function_window_chdb_test.go) are reference Tempo's, so no root they resolve lies beyond the maximum trace duration: a per-trace window widened past that duration, or the exemplar statement's per-trace bound dropped (its lookup then reads the whole trace, as Tempo does), changes none of them and is checked only by the bounds the Go tests in internal/api/tempo/metrics_per_trace_window_test.go assert on the emitted statement.",
         "A recursive scan inside a per-trace subquery (a structural closure under `| count() > 1`) is checked only by the windows TestMetricsRecursiveScanWindowCohortAndOriginal and TestSearchCohortStructuralClosureReadsWidenedWindow assert on the plan; no chDB answer places a span of such a trace beyond the maximum trace duration.",
         "No reference differential covers the metrics half: its fixtures are parity_exempt (a time series has no span set to compare), so it is checked against cerberus's own expected rows. On the search half a trace longer than the maximum trace duration is where cerberus and reference Tempo part by design: search_window_trace_longer_than_max_duration.txtar is parity_exempt, since Tempo reads the whole stored trace."
       ],
@@ -15936,11 +16031,16 @@
             "binding_ids": [
               "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COHORT-RECURSIVE-EMIT",
               "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-EMIT",
+              "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
               "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
+              "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
               "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
               "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-EMIT",
+              "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+              "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
               "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-NESTED-SET-SPEC",
               "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
+              "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
               "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-RECURSIVE-ARM-EMIT",
               "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-ROOT-NAME-LOOKUP-SPEC",
               "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-STRUCTURAL-CHILD-SPEC",
@@ -15981,7 +16081,12 @@
           "metrics-window-handler-chdb": {
             "status": "unknown",
             "binding_ids": [
-              "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER"
+              "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
+              "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
+              "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
+              "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+              "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
+              "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER"
             ]
           },
           "search-window-drain-handler-chdb": {
@@ -16298,6 +16403,154 @@
           ]
         },
         {
+          "id": "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
+          "verifier": {
+            "id": "VERIFIER-CHDB-HANDLER-ROUNDTRIP",
+            "name": "chDB handler roundtrip",
+            "substrate": "chdb",
+            "relative_cost": "low",
+            "detects": [
+              "wrong resource- or attribute-scope projection reaching the real wire response",
+              "a schema override (a custom table or column name) the handler fails to honor end to end",
+              "a subquery of the statement that reads a different time span than the window the handler builds, on a seed that places spans on both sides of each bound"
+            ],
+            "cannot_detect": [
+              "semantic drift against the reference backend's own engine — chDB is cerberus's own embedded ClickHouse, not a reference implementation (see VERIFIER-REFERENCE-DIFFERENTIAL)",
+              "production-cluster-only behavior (a real clickhouse-go connection, cluster-specific settings) — see VERIFIER-REAL-CLICKHOUSE-INTEGRATION"
+            ],
+            "complemented_by": [
+              "VERIFIER-REAL-CLICKHOUSE-INTEGRATION"
+            ]
+          },
+          "evidence_class": "execution",
+          "independence_group": "metrics-window-handler-chdb",
+          "test_ref": "internal/api/tempo/metrics_function_window_chdb_test.go:TestMetricsFunctionWindowCompare_ChDB",
+          "evidence_system": "source-path",
+          "observed": {
+            "status": "unknown",
+            "observed_at": null,
+            "run_ref": null,
+            "execution_id": null,
+            "execution_count": 0
+          },
+          "obligations": [
+            {
+              "lane_id": "chdb.ch-server-safety",
+              "context_name": "ch-server-safety",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "chdb.perf-guards",
+              "context_name": "perf-guards",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "chdb.probe",
+              "context_name": "probe",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "chdb.regex-jit",
+              "context_name": "regex-jit",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "chdb.strict-scan",
+              "context_name": "strict-scan",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "ci.agpl-clean",
+              "context_name": "agpl-clean",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "ci.check",
+              "context_name": "check",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "compatibility.gate",
+              "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "compatibility.tempo",
+              "context_name": "compatibility/tempo",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "e2e.chaos",
+              "context_name": "chaos",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "e2e.compose-crawl",
+              "context_name": "crawl-terminal",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "e2e.compose-smoke",
+              "context_name": "compose-smoke",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "e2e.dashboard",
+              "context_name": "dashboard",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "e2e.quickstart",
+              "context_name": "quickstart",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "e2e.startup-bench",
+              "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "performance.benchmark",
+              "context_name": "benchstat diff (baseline vs ref)",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "performance.profile",
+              "context_name": "profile",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "quality.coverage-enrollment",
+              "context_name": "coverage",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "quality.coverage-measured",
+              "context_name": "coverage",
+              "merge_required": true,
+              "release_required": true
+            }
+          ]
+        },
+        {
           "id": "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
           "verifier": {
             "id": "VERIFIER-GO-UNIT-TEST",
@@ -16317,6 +16570,154 @@
           "evidence_class": "execution",
           "independence_group": "statement-window-emit-shape",
           "test_ref": "internal/api/tempo/metrics_per_trace_window_test.go:TestMetricsPerTraceSubqueriesWindowedExemplars",
+          "evidence_system": "source-path",
+          "observed": {
+            "status": "unknown",
+            "observed_at": null,
+            "run_ref": null,
+            "execution_id": null,
+            "execution_count": 0
+          },
+          "obligations": [
+            {
+              "lane_id": "chdb.ch-server-safety",
+              "context_name": "ch-server-safety",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "chdb.perf-guards",
+              "context_name": "perf-guards",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "chdb.probe",
+              "context_name": "probe",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "chdb.regex-jit",
+              "context_name": "regex-jit",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "chdb.strict-scan",
+              "context_name": "strict-scan",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "ci.agpl-clean",
+              "context_name": "agpl-clean",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "ci.check",
+              "context_name": "check",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "compatibility.gate",
+              "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "compatibility.tempo",
+              "context_name": "compatibility/tempo",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "e2e.chaos",
+              "context_name": "chaos",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "e2e.compose-crawl",
+              "context_name": "crawl-terminal",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "e2e.compose-smoke",
+              "context_name": "compose-smoke",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "e2e.dashboard",
+              "context_name": "dashboard",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "e2e.quickstart",
+              "context_name": "quickstart",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "e2e.startup-bench",
+              "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "performance.benchmark",
+              "context_name": "benchstat diff (baseline vs ref)",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "performance.profile",
+              "context_name": "profile",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "quality.coverage-enrollment",
+              "context_name": "coverage",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "quality.coverage-measured",
+              "context_name": "coverage",
+              "merge_required": true,
+              "release_required": true
+            }
+          ]
+        },
+        {
+          "id": "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
+          "verifier": {
+            "id": "VERIFIER-CHDB-HANDLER-ROUNDTRIP",
+            "name": "chDB handler roundtrip",
+            "substrate": "chdb",
+            "relative_cost": "low",
+            "detects": [
+              "wrong resource- or attribute-scope projection reaching the real wire response",
+              "a schema override (a custom table or column name) the handler fails to honor end to end",
+              "a subquery of the statement that reads a different time span than the window the handler builds, on a seed that places spans on both sides of each bound"
+            ],
+            "cannot_detect": [
+              "semantic drift against the reference backend's own engine — chDB is cerberus's own embedded ClickHouse, not a reference implementation (see VERIFIER-REFERENCE-DIFFERENTIAL)",
+              "production-cluster-only behavior (a real clickhouse-go connection, cluster-specific settings) — see VERIFIER-REAL-CLICKHOUSE-INTEGRATION"
+            ],
+            "complemented_by": [
+              "VERIFIER-REAL-CLICKHOUSE-INTEGRATION"
+            ]
+          },
+          "evidence_class": "execution",
+          "independence_group": "metrics-window-handler-chdb",
+          "test_ref": "internal/api/tempo/metrics_function_window_chdb_test.go:TestMetricsFunctionWindowExemplars_ChDB",
           "evidence_system": "source-path",
           "observed": {
             "status": "unknown",
@@ -16736,6 +17137,302 @@
           ]
         },
         {
+          "id": "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+          "verifier": {
+            "id": "VERIFIER-CHDB-HANDLER-ROUNDTRIP",
+            "name": "chDB handler roundtrip",
+            "substrate": "chdb",
+            "relative_cost": "low",
+            "detects": [
+              "wrong resource- or attribute-scope projection reaching the real wire response",
+              "a schema override (a custom table or column name) the handler fails to honor end to end",
+              "a subquery of the statement that reads a different time span than the window the handler builds, on a seed that places spans on both sides of each bound"
+            ],
+            "cannot_detect": [
+              "semantic drift against the reference backend's own engine — chDB is cerberus's own embedded ClickHouse, not a reference implementation (see VERIFIER-REFERENCE-DIFFERENTIAL)",
+              "production-cluster-only behavior (a real clickhouse-go connection, cluster-specific settings) — see VERIFIER-REAL-CLICKHOUSE-INTEGRATION"
+            ],
+            "complemented_by": [
+              "VERIFIER-REAL-CLICKHOUSE-INTEGRATION"
+            ]
+          },
+          "evidence_class": "execution",
+          "independence_group": "metrics-window-handler-chdb",
+          "test_ref": "internal/api/tempo/metrics_function_window_chdb_test.go:TestMetricsFunctionWindowHistogram_ChDB",
+          "evidence_system": "source-path",
+          "observed": {
+            "status": "unknown",
+            "observed_at": null,
+            "run_ref": null,
+            "execution_id": null,
+            "execution_count": 0
+          },
+          "obligations": [
+            {
+              "lane_id": "chdb.ch-server-safety",
+              "context_name": "ch-server-safety",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "chdb.perf-guards",
+              "context_name": "perf-guards",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "chdb.probe",
+              "context_name": "probe",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "chdb.regex-jit",
+              "context_name": "regex-jit",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "chdb.strict-scan",
+              "context_name": "strict-scan",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "ci.agpl-clean",
+              "context_name": "agpl-clean",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "ci.check",
+              "context_name": "check",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "compatibility.gate",
+              "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "compatibility.tempo",
+              "context_name": "compatibility/tempo",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "e2e.chaos",
+              "context_name": "chaos",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "e2e.compose-crawl",
+              "context_name": "crawl-terminal",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "e2e.compose-smoke",
+              "context_name": "compose-smoke",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "e2e.dashboard",
+              "context_name": "dashboard",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "e2e.quickstart",
+              "context_name": "quickstart",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "e2e.startup-bench",
+              "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "performance.benchmark",
+              "context_name": "benchstat diff (baseline vs ref)",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "performance.profile",
+              "context_name": "profile",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "quality.coverage-enrollment",
+              "context_name": "coverage",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "quality.coverage-measured",
+              "context_name": "coverage",
+              "merge_required": true,
+              "release_required": true
+            }
+          ]
+        },
+        {
+          "id": "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
+          "verifier": {
+            "id": "VERIFIER-CHDB-HANDLER-ROUNDTRIP",
+            "name": "chDB handler roundtrip",
+            "substrate": "chdb",
+            "relative_cost": "low",
+            "detects": [
+              "wrong resource- or attribute-scope projection reaching the real wire response",
+              "a schema override (a custom table or column name) the handler fails to honor end to end",
+              "a subquery of the statement that reads a different time span than the window the handler builds, on a seed that places spans on both sides of each bound"
+            ],
+            "cannot_detect": [
+              "semantic drift against the reference backend's own engine — chDB is cerberus's own embedded ClickHouse, not a reference implementation (see VERIFIER-REFERENCE-DIFFERENTIAL)",
+              "production-cluster-only behavior (a real clickhouse-go connection, cluster-specific settings) — see VERIFIER-REAL-CLICKHOUSE-INTEGRATION"
+            ],
+            "complemented_by": [
+              "VERIFIER-REAL-CLICKHOUSE-INTEGRATION"
+            ]
+          },
+          "evidence_class": "execution",
+          "independence_group": "metrics-window-handler-chdb",
+          "test_ref": "internal/api/tempo/metrics_function_window_chdb_test.go:TestMetricsFunctionWindowInstant_ChDB",
+          "evidence_system": "source-path",
+          "observed": {
+            "status": "unknown",
+            "observed_at": null,
+            "run_ref": null,
+            "execution_id": null,
+            "execution_count": 0
+          },
+          "obligations": [
+            {
+              "lane_id": "chdb.ch-server-safety",
+              "context_name": "ch-server-safety",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "chdb.perf-guards",
+              "context_name": "perf-guards",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "chdb.probe",
+              "context_name": "probe",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "chdb.regex-jit",
+              "context_name": "regex-jit",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "chdb.strict-scan",
+              "context_name": "strict-scan",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "ci.agpl-clean",
+              "context_name": "agpl-clean",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "ci.check",
+              "context_name": "check",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "compatibility.gate",
+              "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "compatibility.tempo",
+              "context_name": "compatibility/tempo",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "e2e.chaos",
+              "context_name": "chaos",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "e2e.compose-crawl",
+              "context_name": "crawl-terminal",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "e2e.compose-smoke",
+              "context_name": "compose-smoke",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "e2e.dashboard",
+              "context_name": "dashboard",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "e2e.quickstart",
+              "context_name": "quickstart",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "e2e.startup-bench",
+              "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "performance.benchmark",
+              "context_name": "benchstat diff (baseline vs ref)",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "performance.profile",
+              "context_name": "profile",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "quality.coverage-enrollment",
+              "context_name": "coverage",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "quality.coverage-measured",
+              "context_name": "coverage",
+              "merge_required": true,
+              "release_required": true
+            }
+          ]
+        },
+        {
           "id": "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-NESTED-SET-SPEC",
           "verifier": {
             "id": "VERIFIER-SPEC-FIXTURE-ROUNDTRIP",
@@ -16843,6 +17540,154 @@
           "evidence_class": "execution",
           "independence_group": "statement-window-emit-shape",
           "test_ref": "internal/api/tempo/metrics_per_trace_window_test.go:TestMetricsPerTraceSubqueriesWindowed",
+          "evidence_system": "source-path",
+          "observed": {
+            "status": "unknown",
+            "observed_at": null,
+            "run_ref": null,
+            "execution_id": null,
+            "execution_count": 0
+          },
+          "obligations": [
+            {
+              "lane_id": "chdb.ch-server-safety",
+              "context_name": "ch-server-safety",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "chdb.perf-guards",
+              "context_name": "perf-guards",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "chdb.probe",
+              "context_name": "probe",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "chdb.regex-jit",
+              "context_name": "regex-jit",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "chdb.strict-scan",
+              "context_name": "strict-scan",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "ci.agpl-clean",
+              "context_name": "agpl-clean",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "ci.check",
+              "context_name": "check",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "compatibility.gate",
+              "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "compatibility.tempo",
+              "context_name": "compatibility/tempo",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "e2e.chaos",
+              "context_name": "chaos",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "e2e.compose-crawl",
+              "context_name": "crawl-terminal",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "e2e.compose-smoke",
+              "context_name": "compose-smoke",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "e2e.dashboard",
+              "context_name": "dashboard",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "e2e.quickstart",
+              "context_name": "quickstart",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "e2e.startup-bench",
+              "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "performance.benchmark",
+              "context_name": "benchstat diff (baseline vs ref)",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "performance.profile",
+              "context_name": "profile",
+              "merge_required": false,
+              "release_required": true
+            },
+            {
+              "lane_id": "quality.coverage-enrollment",
+              "context_name": "coverage",
+              "merge_required": true,
+              "release_required": true
+            },
+            {
+              "lane_id": "quality.coverage-measured",
+              "context_name": "coverage",
+              "merge_required": true,
+              "release_required": true
+            }
+          ]
+        },
+        {
+          "id": "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
+          "verifier": {
+            "id": "VERIFIER-CHDB-HANDLER-ROUNDTRIP",
+            "name": "chDB handler roundtrip",
+            "substrate": "chdb",
+            "relative_cost": "low",
+            "detects": [
+              "wrong resource- or attribute-scope projection reaching the real wire response",
+              "a schema override (a custom table or column name) the handler fails to honor end to end",
+              "a subquery of the statement that reads a different time span than the window the handler builds, on a seed that places spans on both sides of each bound"
+            ],
+            "cannot_detect": [
+              "semantic drift against the reference backend's own engine — chDB is cerberus's own embedded ClickHouse, not a reference implementation (see VERIFIER-REFERENCE-DIFFERENTIAL)",
+              "production-cluster-only behavior (a real clickhouse-go connection, cluster-specific settings) — see VERIFIER-REAL-CLICKHOUSE-INTEGRATION"
+            ],
+            "complemented_by": [
+              "VERIFIER-REAL-CLICKHOUSE-INTEGRATION"
+            ]
+          },
+          "evidence_class": "execution",
+          "independence_group": "metrics-window-handler-chdb",
+          "test_ref": "internal/api/tempo/metrics_function_window_chdb_test.go:TestMetricsFunctionWindowQuantile_ChDB",
           "evidence_system": "source-path",
           "observed": {
             "status": "unknown",
@@ -19904,6 +20749,61 @@
             "timeout_seconds": 120,
             "evidence_kind": "execution",
             "requires_chdb": true
+          },
+          {
+            "id": "metrics-function-window-histogram-handler",
+            "package": "./internal/api/tempo",
+            "test_run": "^TestMetricsFunctionWindowHistogram_ChDB$",
+            "build_tags": [
+              "chdb"
+            ],
+            "timeout_seconds": 120,
+            "evidence_kind": "execution",
+            "requires_chdb": true
+          },
+          {
+            "id": "metrics-function-window-quantile-handler",
+            "package": "./internal/api/tempo",
+            "test_run": "^TestMetricsFunctionWindowQuantile_ChDB$",
+            "build_tags": [
+              "chdb"
+            ],
+            "timeout_seconds": 120,
+            "evidence_kind": "execution",
+            "requires_chdb": true
+          },
+          {
+            "id": "metrics-function-window-compare-handler",
+            "package": "./internal/api/tempo",
+            "test_run": "^TestMetricsFunctionWindowCompare_ChDB$",
+            "build_tags": [
+              "chdb"
+            ],
+            "timeout_seconds": 120,
+            "evidence_kind": "execution",
+            "requires_chdb": true
+          },
+          {
+            "id": "metrics-function-window-exemplars-handler",
+            "package": "./internal/api/tempo",
+            "test_run": "^TestMetricsFunctionWindowExemplars_ChDB$",
+            "build_tags": [
+              "chdb"
+            ],
+            "timeout_seconds": 120,
+            "evidence_kind": "execution",
+            "requires_chdb": true
+          },
+          {
+            "id": "metrics-function-window-instant-handler",
+            "package": "./internal/api/tempo",
+            "test_run": "^TestMetricsFunctionWindowInstant_ChDB$",
+            "build_tags": [
+              "chdb"
+            ],
+            "timeout_seconds": 120,
+            "evidence_kind": "execution",
+            "requires_chdb": true
           }
         ],
         "evidence_kind": "execution",
@@ -19915,7 +20815,7 @@
         "status": "killed",
         "bucket": "denominator",
         "equivalence_review": null,
-        "notes": "Deletes the loop in windowPerTrace's TraceLookupFilter arm (internal/chplan/per_trace_window.go) that pushes the per-trace window, the RangeWindow's input span widened by the maximum trace duration on both sides (PerTraceWindowBound), into each lookup relation. The membership subqueries of the lookup's predicate and the span rows the lookup is joined onto keep their bounds, so only one subquery arm loses its window: the lookup that resolves rootName, rootServiceName or traceDuration for a comparison with a span value reads the spans table across full retention. The search path windows its lookups in internal/traceql/search_limit.go's boundSearchRowSource and in chplan.PushLeafWindow, and is untouched, so this is a metrics-statement mutation. The detector, TestMetricsStatementWindow_ChDB (internal/api/tempo/metrics_statement_window_chdb_test.go), drives the real /api/metrics/query_range handler on chDB over a seed with a trace whose root span starts 2h before the window, 1h beyond the default maximum trace duration. Two of its cases fail, `{ rootName = name && resource.service.name = \"svc\" }` and `{ traceDuration > duration && resource.service.name = \"svc\" }`, whose non-intrinsic condition makes Tempo's metrics engine evaluate the filter: the unwindowed lookup carries no window and no TraceId set (the rootName lookup's `ParentSpanId = ''` conjunct is no bound), so the emit-time spans-scan guard (chplan.RequireSpansScansBounded) rejects the statement and the handler answers 500 where the unmutated statement answers 200. The detector also kills a per-trace window narrowed to the statement's own span or widened past the lookback on either side, and a structural step arm or numbering that reads outside the statement's span, but those are not this record's mutation. It needs the chdb build tag and libchdb.so."
+        "notes": "Deletes the loop in windowPerTrace's TraceLookupFilter arm (internal/chplan/per_trace_window.go) that pushes the per-trace window, the RangeWindow's input span widened by the maximum trace duration on both sides (PerTraceWindowBound), into each lookup relation. The membership subqueries of the lookup's predicate and the span rows the lookup is joined onto keep their bounds, so only one subquery arm loses its window: the lookup that resolves rootName, rootServiceName or traceDuration for a comparison with a span value reads the spans table across full retention. The search path windows its lookups in internal/traceql/search_limit.go's boundSearchRowSource and in chplan.PushLeafWindow, and is untouched, so this is a metrics-statement mutation. The detector, TestMetricsStatementWindow_ChDB (internal/api/tempo/metrics_statement_window_chdb_test.go), drives the real /api/metrics/query_range handler on chDB over a seed with a trace whose root span starts 2h before the window, 1h beyond the default maximum trace duration. Two of its cases fail, `{ rootName = name && resource.service.name = \"svc\" }` and `{ traceDuration > duration && resource.service.name = \"svc\" }`, whose non-intrinsic condition makes Tempo's metrics engine evaluate the filter: the unwindowed lookup carries no window and no TraceId set (the rootName lookup's `ParentSpanId = ''` conjunct is no bound), so the emit-time spans-scan guard (chplan.RequireSpansScansBounded) rejects the statement and the handler answers 500 where the unmutated statement answers 200. The detector also kills a per-trace window narrowed to the statement's own span or widened past the lookback on either side, and a structural step arm or numbering that reads outside the statement's span, but those are not this record's mutation. It needs the chdb build tag and libchdb.so. Each metrics function has its own detector over the same mutation, every one a chDB round trip through the real handler on internal/api/tempo/metrics_function_window_chdb_test.go's seed, whose filter `{ rootName = name && resource.env = \"prod\" }` resolves rootName through the dropped lookup, and whose resource.env condition, which Tempo's allIntrinsics does not admit, makes Tempo evaluate the filter: TestMetricsFunctionWindowHistogram_ChDB (histogram_over_time), TestMetricsFunctionWindowQuantile_ChDB (quantile_over_time), TestMetricsFunctionWindowCompare_ChDB (compare()), TestMetricsFunctionWindowExemplars_ChDB (the exemplar statement beside the matrix statement) and TestMetricsFunctionWindowInstant_ChDB (/api/metrics/query). Each fails on a 500: the spans-scan guard rejects the unwindowed lookup in the matrix (or instant) statement, before the exemplar statement runs."
       },
       {
         "id": "MUTANT-TRACEQL-SCOPE-SWAP",
