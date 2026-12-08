@@ -328,6 +328,7 @@ const longestScopePrefix = 9
 // identifier rather than re-tokenised.
 type lexer struct {
 	scanner scanner.Scanner
+	src     *sourceReader
 	errs    []error
 
 	parsingAttribute bool
@@ -335,8 +336,8 @@ type lexer struct {
 }
 
 func newLexer(input string) *lexer {
-	l := &lexer{}
-	l.scanner.Init(strings.NewReader(input))
+	l := &lexer{src: &sourceReader{input: input}}
+	l.scanner.Init(l.src)
 	l.scanner.Error = func(_ *scanner.Scanner, msg string) {
 		l.errs = append(l.errs, errors.New(msg))
 	}
@@ -417,7 +418,7 @@ func tokenize(input string) ([]token, error) {
 		if err != nil {
 			return nil, err
 		}
-		toks = append(toks, t)
+		toks = appendDoubling(toks, t, len(input)+1)
 		if t.kind == tokEOF {
 			return toks, nil
 		}
@@ -589,12 +590,32 @@ func (l *lexer) parseQuotedAttribute() (string, error) {
 // prefix — `span.` or `resource.` — that may follow `parent.`. It returns the
 // scope token and consumes it only when the lookahead succeeds.
 func (l *lexer) tryScopeAttribute() (tokenKind, bool) {
-	probe := l.scanner // value copy; advancing this does not move the real scanner
+	p := l.probe()
+	prefix := scopePrefix(&p)
+	if p.fellBack {
+		p = l.probeCopy()
+		prefix = scopePrefix(&p)
+		l.endProbeCopy()
+	}
+
+	k := keywordTokens[prefix]
+	if (k == tokSpanDot || k == tokResourceDot) && l.currentScope == tokParentDot {
+		for i := 0; i < len(prefix); i++ {
+			l.scanner.Next()
+		}
+		return k, true
+	}
+	return 0, false
+}
+
+// scopePrefix reads from p the run of attribute runes up to and including
+// the first '.', or what of it precedes a rune that cannot continue it.
+func scopePrefix(p *runeProbe) string {
 	var sb strings.Builder
-	for probe.Peek() != scanner.EOF {
-		r := probe.Peek()
+	for p.Peek() != scanner.EOF {
+		r := p.Peek()
 		if r == '.' {
-			sb.WriteRune(probe.Next())
+			sb.WriteRune(p.Next())
 			break
 		}
 		if !allowedInBareAttribute(r) {
@@ -603,23 +624,15 @@ func (l *lexer) tryScopeAttribute() (tokenKind, bool) {
 		// `>=` here would be indistinguishable from `>`: the '.' arm above
 		// fires first, so sb holds at most len(prefix)-1 bytes while a
 		// dot-terminated prefix is being scanned, and the only two prefixes
-		// this function acts on are 5 and 9 bytes long. Both forms build
+		// tryScopeAttribute acts on are 5 and 9 bytes long. Both forms build
 		// them, and every longer run ends on a string no keyword matches.
 		// See lexer_mutation_test.go's NOT KILLABLE footer.
 		if sb.Len() > longestScopePrefix {
 			break
 		}
-		sb.WriteRune(probe.Next())
+		sb.WriteRune(p.Next())
 	}
-
-	k := keywordTokens[sb.String()]
-	if (k == tokSpanDot || k == tokResourceDot) && l.currentScope == tokParentDot {
-		for i := 0; i < sb.Len(); i++ {
-			l.scanner.Next()
-		}
-		return k, true
-	}
-	return 0, false
+	return sb.String()
 }
 
 // tryScanDuration extends an already-scanned number into a duration
@@ -643,10 +656,22 @@ func (l *lexer) tryScanDuration(number string) (time.Duration, bool) {
 // peekDurationSuffix returns, without consuming them, the runes from the
 // cursor up to the first one a duration literal cannot hold.
 func (l *lexer) peekDurationSuffix() []rune {
-	probe := l.scanner // a value copy: reading it leaves l.scanner in place
+	p := l.probe()
+	suffix := durationSuffix(&p)
+	if p.fellBack {
+		p = l.probeCopy()
+		suffix = durationSuffix(&p)
+		l.endProbeCopy()
+	}
+	return suffix
+}
+
+// durationSuffix reads from p the runes up to the first one a duration
+// literal cannot hold.
+func durationSuffix(p *runeProbe) []rune {
 	var suffix []rune
-	for continuesDuration(probe.Peek()) {
-		suffix = append(suffix, probe.Next())
+	for continuesDuration(p.Peek()) {
+		suffix = append(suffix, p.Next())
 	}
 	return suffix
 }
