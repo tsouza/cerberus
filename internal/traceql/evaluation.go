@@ -303,7 +303,7 @@ func lowerIntegerOperand(e traceql.FieldExpression, s schema.Traces) (expr chpla
 		if err != nil || !ok {
 			return nil, nil, ok, err
 		}
-		return &chplan.Binary{Op: chplan.OpSub, Left: &chplan.LitInt{V: 0}, Right: operand}, isInt, true, nil
+		return negation(operand), isInt, true, nil
 	}
 	if b, isBinary := e.(*traceql.BinaryOperation); isBinary && isArithmeticTraceQLOp(b.Op) {
 		op, err := mapBinaryOp(b.Op)

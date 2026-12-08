@@ -11,12 +11,11 @@
           "past exhaustive switch v := e.(type) over [case *traceql.BinaryOperation; case *traceql.UnaryOperation; case traceql.UnaryOperation; case *traceql.Attribute; case traceql.Attribute; case *traceql.Static; case traceql.Static]"
         ],
         "callers": [
+          "lower",
           "lowerBinaryOperation",
           "lowerBooleanFieldExpr",
           "lowerFieldExpr",
-          "lowerFloatArithmeticChain",
           "lowerIntegerArithmetic",
-          "lowerOperation",
           "lowerValueFieldExpr"
         ]
       }

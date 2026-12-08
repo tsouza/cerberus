@@ -16,7 +16,9 @@
           "lowerIntegerOperand",
           "lowerMetricsFilter",
           "lowerOperation",
-          "lowerScalarFilter"
+          "lowerScalarFilter",
+          "spineOf",
+          "step"
         ],
         "cited": [
           "elementComparison",
