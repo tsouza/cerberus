@@ -15,16 +15,14 @@
 // Each answer is reference Tempo's (pkg/traceql/engine_metrics.go): a span is
 // counted when its start lies in the request's (start, end] after Tempo moves
 // start one step earlier for a range query (AlignRequest), it lands in the
-// bucket its start falls in, and rootName is read from the whole trace. The
-// seed keeps every trace whose spans the queries count inside the maximum
-// trace duration, so reading the whole trace and reading the widened window
-// give the same root.
+// right-closed bucket its start falls in, and rootName is read from the whole
+// trace. Every root the queries resolve lies inside the maximum trace
+// duration of the spans that read it, so reading the whole trace and reading
+// the widened window give the same root.
 package tempo_test
 
 import (
 	"encoding/json"
-	"math"
-	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
@@ -35,7 +33,7 @@ import (
 	"github.com/tsouza/cerberus/internal/chclienttest"
 )
 
-// functionWindowSeed holds five traces around the statementWindow* request
+// functionWindowSeed holds six traces around the statementWindow* request
 // window (start 10:01:00, end 10:02:00, step 60s). A range query counts
 // (10:00:00, 10:02:00], the first anchor, 10:01:00, counting
 // (10:00:00, 10:01:00]; the instant query counts (10:01:00, 10:02:00]. The
@@ -47,7 +45,7 @@ import (
 //	  a1 root 'r' 10:00:20  2^26        matches
 //	  a2 ⤷ a1 'r' 10:00:30  2^26        matches
 //	  a3 ⤷ a1 'x' 10:00:40  2^30        no match: name is not the root's
-//	  a4 ⤷ a1 'r' 08:30:00  2^30        before the lookback: read by no subquery, counted by none
+//	  a4 ⤷ a1 'r' 08:30:00  2^30        before the lookback, before every window
 //	trace 02  root before the statement's span, inside the lookback
 //	  b1 root 'k' 09:30:00  2^30        read by the lookup only
 //	  b2 ⤷ b1 'k' 10:00:50  2^30 Error  matches through b1
@@ -58,38 +56,44 @@ import (
 //	trace 04  root in (start, end]
 //	  c1 root 'q' 10:01:30  2^28        matches
 //	  c2 ⤷ c1 'q' 10:01:40  2^26        matches
-//	  c3 ⤷ c1 'q' 10:30:00  2^26        after end, inside the lookback: counted by none
-//	  c4 ⤷ c1 'q' 11:30:00  2^26        after the lookback: read by no subquery, counted by none
-//	trace 05  another service
-//	  o1 root 'o' 10:00:35  2^30        no match: resource.service.name is not "svc"
+//	  c3 ⤷ c1 'q' 10:30:00  2^26        after end, inside the lookback
+//	  c4 ⤷ c1 'q' 11:30:00  2^26        after the lookback, after every window
+//	trace 05  spans on start and on end
+//	  e1 root 'v' 10:01:00  2^28        matches: the first anchor's, not the instant query's
+//	  e2 ⤷ e1 'v' 10:02:00  2^28        matches: the second anchor's and the instant query's
+//	trace 06  another deployment
+//	  o1 root 'o' 10:00:35  2^30        no match: resource.env is not "prod"
 //
-// The first anchor's matching spans are a1, a2, b2 and d2; the second's are
-// b3, c1 and c2. Read inside the statement's span alone, b2 and b3 have no
-// root and match nothing. a4 and c4 lie beyond the lookback, so traces 01
-// and 04 outlast the maximum trace duration, but neither is a root: the
-// answer is the same whether a subquery reads them or not, which is what
-// keeps it reference Tempo's, read over the whole trace.
+// The first anchor's matching spans are a1, a2, b2, d2 and e1; the second's
+// are b3, c1, c2 and e2. Read inside the statement's span alone, b2, b3 and
+// d2 have no root and match nothing. a4 and c4 lie beyond the lookback, but
+// neither is a root, so no answer depends on whether a subquery reads them:
+// an answer that did would differ from reference Tempo's, which reads the
+// whole trace.
 const functionWindowSeed = `INSERT INTO otel_traces VALUES
-    ('f1000000000000000000000000000001', '00000000000000a1', '',                 'r', 'Server',   67108864,   toDateTime64('2026-05-12 10:00:20', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
-    ('f1000000000000000000000000000001', '00000000000000a2', '00000000000000a1', 'r', 'Internal', 67108864,   toDateTime64('2026-05-12 10:00:30', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
-    ('f1000000000000000000000000000001', '00000000000000a3', '00000000000000a1', 'x', 'Internal', 1073741824, toDateTime64('2026-05-12 10:00:40', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
-    ('f1000000000000000000000000000001', '00000000000000a4', '00000000000000a1', 'r', 'Internal', 1073741824, toDateTime64('2026-05-12 08:30:00', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
-    ('f1000000000000000000000000000002', '00000000000000b1', '',                 'k', 'Server',   1073741824, toDateTime64('2026-05-12 09:30:00', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
-    ('f1000000000000000000000000000002', '00000000000000b2', '00000000000000b1', 'k', 'Internal', 1073741824, toDateTime64('2026-05-12 10:00:50', 9), 'Error', '', '', '', map(), map('service.name', 'svc')),
-    ('f1000000000000000000000000000002', '00000000000000b3', '00000000000000b1', 'k', 'Internal', 67108864,   toDateTime64('2026-05-12 10:01:20', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
-    ('f1000000000000000000000000000003', '00000000000000d1', '',                 'w', 'Server',   268435456,  toDateTime64('2026-05-12 10:00:00', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
-    ('f1000000000000000000000000000003', '00000000000000d2', '00000000000000d1', 'w', 'Internal', 268435456,  toDateTime64('2026-05-12 10:00:10', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
-    ('f1000000000000000000000000000004', '00000000000000c1', '',                 'q', 'Server',   268435456,  toDateTime64('2026-05-12 10:01:30', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
-    ('f1000000000000000000000000000004', '00000000000000c2', '00000000000000c1', 'q', 'Internal', 67108864,   toDateTime64('2026-05-12 10:01:40', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
-    ('f1000000000000000000000000000004', '00000000000000c3', '00000000000000c1', 'q', 'Internal', 67108864,   toDateTime64('2026-05-12 10:30:00', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
-    ('f1000000000000000000000000000004', '00000000000000c4', '00000000000000c1', 'q', 'Internal', 67108864,   toDateTime64('2026-05-12 11:30:00', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
-    ('f1000000000000000000000000000005', '00000000000000o1', '',                 'o', 'Server',   1073741824, toDateTime64('2026-05-12 10:00:35', 9), 'Unset', '', '', '', map(), map('service.name', 'other'));`
+    ('f1000000000000000000000000000001', '00000000000000a1', '',                 'r', 'Server',   67108864,   toDateTime64('2026-05-12 10:00:20', 9), 'Unset', '', '', '', map(), map('service.name', 'svc', 'env', 'prod')),
+    ('f1000000000000000000000000000001', '00000000000000a2', '00000000000000a1', 'r', 'Internal', 67108864,   toDateTime64('2026-05-12 10:00:30', 9), 'Unset', '', '', '', map(), map('service.name', 'svc', 'env', 'prod')),
+    ('f1000000000000000000000000000001', '00000000000000a3', '00000000000000a1', 'x', 'Internal', 1073741824, toDateTime64('2026-05-12 10:00:40', 9), 'Unset', '', '', '', map(), map('service.name', 'svc', 'env', 'prod')),
+    ('f1000000000000000000000000000001', '00000000000000a4', '00000000000000a1', 'r', 'Internal', 1073741824, toDateTime64('2026-05-12 08:30:00', 9), 'Unset', '', '', '', map(), map('service.name', 'svc', 'env', 'prod')),
+    ('f1000000000000000000000000000002', '00000000000000b1', '',                 'k', 'Server',   1073741824, toDateTime64('2026-05-12 09:30:00', 9), 'Unset', '', '', '', map(), map('service.name', 'svc', 'env', 'prod')),
+    ('f1000000000000000000000000000002', '00000000000000b2', '00000000000000b1', 'k', 'Internal', 1073741824, toDateTime64('2026-05-12 10:00:50', 9), 'Error', '', '', '', map(), map('service.name', 'svc', 'env', 'prod')),
+    ('f1000000000000000000000000000002', '00000000000000b3', '00000000000000b1', 'k', 'Internal', 67108864,   toDateTime64('2026-05-12 10:01:20', 9), 'Unset', '', '', '', map(), map('service.name', 'svc', 'env', 'prod')),
+    ('f1000000000000000000000000000003', '00000000000000d1', '',                 'w', 'Server',   268435456,  toDateTime64('2026-05-12 10:00:00', 9), 'Unset', '', '', '', map(), map('service.name', 'svc', 'env', 'prod')),
+    ('f1000000000000000000000000000003', '00000000000000d2', '00000000000000d1', 'w', 'Internal', 268435456,  toDateTime64('2026-05-12 10:00:10', 9), 'Unset', '', '', '', map(), map('service.name', 'svc', 'env', 'prod')),
+    ('f1000000000000000000000000000004', '00000000000000c1', '',                 'q', 'Server',   268435456,  toDateTime64('2026-05-12 10:01:30', 9), 'Unset', '', '', '', map(), map('service.name', 'svc', 'env', 'prod')),
+    ('f1000000000000000000000000000004', '00000000000000c2', '00000000000000c1', 'q', 'Internal', 67108864,   toDateTime64('2026-05-12 10:01:40', 9), 'Unset', '', '', '', map(), map('service.name', 'svc', 'env', 'prod')),
+    ('f1000000000000000000000000000004', '00000000000000c3', '00000000000000c1', 'q', 'Internal', 67108864,   toDateTime64('2026-05-12 10:30:00', 9), 'Unset', '', '', '', map(), map('service.name', 'svc', 'env', 'prod')),
+    ('f1000000000000000000000000000004', '00000000000000c4', '00000000000000c1', 'q', 'Internal', 67108864,   toDateTime64('2026-05-12 11:30:00', 9), 'Unset', '', '', '', map(), map('service.name', 'svc', 'env', 'prod')),
+    ('f1000000000000000000000000000005', '00000000000000e1', '',                 'v', 'Server',   268435456,  toDateTime64('2026-05-12 10:01:00', 9), 'Unset', '', '', '', map(), map('service.name', 'svc', 'env', 'prod')),
+    ('f1000000000000000000000000000005', '00000000000000e2', '00000000000000e1', 'v', 'Internal', 268435456,  toDateTime64('2026-05-12 10:02:00', 9), 'Unset', '', '', '', map(), map('service.name', 'svc', 'env', 'prod')),
+    ('f1000000000000000000000000000006', '00000000000000o1', '',                 'o', 'Server',   1073741824, toDateTime64('2026-05-12 10:00:35', 9), 'Unset', '', '', '', map(), map('service.name', 'svc', 'env', 'dev'));`
 
 // functionWindowFilter selects the spans named as their trace's root, through
-// a per-trace rootName lookup. Its non-intrinsic condition makes Tempo's
-// metrics engine evaluate the filter rather than count every fetched span
-// (engine_metrics.go optimize).
-const functionWindowFilter = `{ rootName = name && resource.service.name = "svc" }`
+// a per-trace rootName lookup. resource.env is not one of the conditions
+// Tempo's metrics engine treats as intrinsic (engine_metrics.go
+// allIntrinsics, which admits resource.service.name), so Tempo keeps the
+// second pass and evaluates the filter rather than count every fetched span.
+const functionWindowFilter = `{ rootName = name && resource.env = "prod" }`
 
 // The log2 duration buckets of the seed's spans, in seconds: Tempo's
 // Log2Bucketize of 2^26, 2^28 and 2^30 nanoseconds.
@@ -107,27 +111,15 @@ func functionWindowServer(t *testing.T) *httptest.Server {
 	c.Seed(t, functionWindowSeed)
 	s := bareTraces()
 	if s.MaxTraceDuration != time.Hour {
-		t.Fatalf("the seed places a4, b1 and c4 around a one-hour maximum trace duration, the default is %s", s.MaxTraceDuration)
+		t.Fatalf("the seed places b1, a4 and c4 around a one-hour maximum trace duration, the default is %s", s.MaxTraceDuration)
 	}
-	h := tempo.New(c, s, "v-test", nil)
-	mux := http.NewServeMux()
-	h.Mount(mux)
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	return srv
+	return serve(t, tempo.New(c, s, "v-test", nil))
 }
 
 // getFunctionWindowJSON GETs u, requires a 200 and decodes the body into out.
 func getFunctionWindowJSON(t *testing.T, u string, out any) string {
 	t.Helper()
-	resp, err := http.Get(u)
-	if err != nil {
-		t.Fatalf("GET: %v", err)
-	}
-	body := readBody(t, resp)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
-	}
+	body := getOK(t, u)
 	if err := json.Unmarshal([]byte(body), out); err != nil {
 		t.Fatalf("decode: %v\nbody: %s", err, body)
 	}
@@ -183,13 +175,14 @@ func labelValue(labels []tempo.MetricsLabel, key string) (string, bool) {
 func TestMetricsFunctionWindowHistogram_ChDB(t *testing.T) {
 	srv := functionWindowServer(t)
 	out, body := queryFunctionWindowRange(t, srv, functionWindowFilter+` | histogram_over_time(duration)`)
-	// First anchor: a1 and a2 (2^26), d2 (2^28), b2 (2^30). Second: b3 and
-	// c2 (2^26), c1 (2^28). Read inside the statement's span alone, the 2^30
-	// series would be 0 at the first anchor and the 2^26 series 1 at the
-	// second; read over [start, end] the first anchor would count nothing.
+	// First anchor: a1 and a2 (2^26), d2 and e1 (2^28), b2 (2^30). Second:
+	// b3 and c2 (2^26), c1 and e2 (2^28). Read inside the statement's span
+	// alone, b2, b3 and d2 lose their roots: 2^26 [2 1], 2^28 [1 2] and no
+	// 2^30 series. Counting a3, whose name is not its root's, would make the
+	// first anchor's 2^30 count 2.
 	want := map[float64][]float64{
 		functionWindowBucket26: {2, 2},
-		functionWindowBucket28: {1, 1},
+		functionWindowBucket28: {2, 2},
 		functionWindowBucket30: {1, 0},
 	}
 	got := map[float64][]float64{}
@@ -222,19 +215,15 @@ func TestMetricsFunctionWindowQuantile_ChDB(t *testing.T) {
 	if len(out.Series) != 1 {
 		t.Fatalf("want one series, got %d: %s", len(out.Series), body)
 	}
-	// First anchor: four samples, 2 + 1 + 1 over the 2^26, 2^28 and 2^30
-	// buckets; p90 reads ceil(3.6) = 4 of them and ends on the 2^30 bucket's
-	// edge. Without b2 it would read 3 of 3 and end on the 2^28 edge.
-	// Second anchor: three samples, 2 + 1 over the 2^26 and 2^28 buckets;
-	// p90 reads ceil(2.7) = 3 and ends on the 2^28 edge.
+	// First anchor: five samples, 2 + 2 + 1 over the 2^26, 2^28 and 2^30
+	// buckets; p90 reads ceil(4.5) = 5 of them and ends on the 2^30 bucket's
+	// edge. Without b2 and d2 it would read 3 of 3 (a1, a2, e1) and end on
+	// the 2^28 edge. Second anchor: four samples, 2 + 2 over the 2^26 and
+	// 2^28 buckets; p90 reads ceil(3.6) = 4 and ends on the 2^28 edge. A
+	// quantile that ends on a bucket's edge is that edge exactly.
 	want := []float64{functionWindowBucket30, functionWindowBucket28}
-	got := seriesSamples(t, out.Series[0], body)
-	const relTolerance = 1e-12
-	for i := range want {
-		if math.Abs(got[i]-want[i]) > relTolerance*want[i] {
-			t.Errorf("samples = %v, want %v: %s", got, want, body)
-			break
-		}
+	if got := seriesSamples(t, out.Series[0], body); !slices.Equal(got, want) {
+		t.Errorf("samples = %v, want %v: %s", got, want, body)
 	}
 }
 
@@ -245,18 +234,21 @@ func TestMetricsFunctionWindowCompare_ChDB(t *testing.T) {
 	srv := functionWindowServer(t)
 	out, body := queryFunctionWindowRange(t, srv, functionWindowFilter+` | compare({ status = error })`)
 	// The selection is b2 alone, at the first anchor. The baseline is a1 and
-	// a2 ('r') and d2 ('w') at the first anchor, b3 ('k') and c1 and c2 ('q')
-	// at the second. Read inside the statement's span alone, b2 and b3 would
-	// match nothing: no selection, and no baseline 'k'.
+	// a2 ('r'), d2 ('w') and e1 ('v') at the first anchor, b3 ('k'), c1 and
+	// c2 ('q') and e2 ('v') at the second. Read inside the statement's span
+	// alone, b2, b3 and d2 would match nothing: no selection, and no
+	// baseline 'k' or 'w'.
 	type key struct{ metaType, name string }
+	const totalName = "nil" // a totals series carries the attribute with the value nil
 	want := map[key][]float64{
-		{"selection", "k"}:      {1, 0},
-		{"selection_total", ""}: {1, 0},
-		{"baseline", "r"}:       {2, 0},
-		{"baseline", "w"}:       {1, 0},
-		{"baseline", "k"}:       {0, 1},
-		{"baseline", "q"}:       {0, 2},
-		{"baseline_total", ""}:  {3, 3},
+		{"selection", "k"}:             {1, 0},
+		{"selection_total", totalName}: {1, 0},
+		{"baseline", "r"}:              {2, 0},
+		{"baseline", "w"}:              {1, 0},
+		{"baseline", "v"}:              {1, 1},
+		{"baseline", "k"}:              {0, 1},
+		{"baseline", "q"}:              {0, 2},
+		{"baseline_total", totalName}:  {4, 4},
 	}
 	got := map[key][]float64{}
 	for _, s := range out.Series {
@@ -265,11 +257,7 @@ func TestMetricsFunctionWindowCompare_ChDB(t *testing.T) {
 		if !ok {
 			continue
 		}
-		k := key{metaType: metaType, name: name}
-		if metaType == "selection_total" || metaType == "baseline_total" {
-			k.name = ""
-		}
-		got[k] = seriesSamples(t, s, body)
+		got[key{metaType: metaType, name: name}] = seriesSamples(t, s, body)
 	}
 	if len(got) != len(want) {
 		t.Errorf("name series = %v, want %v: %s", got, want, body)
@@ -285,7 +273,7 @@ func TestMetricsFunctionWindowCompare_ChDB(t *testing.T) {
 // first anchor's one matching error span is its exemplar.
 func TestMetricsFunctionWindowExemplars_ChDB(t *testing.T) {
 	srv := functionWindowServer(t)
-	q := `{ rootName = name && resource.service.name = "svc" && status = error } | count_over_time()`
+	q := `{ rootName = name && resource.env = "prod" && status = error } | count_over_time()`
 	out, body := queryFunctionWindowRange(t, srv, q)
 	if len(out.Series) != 1 {
 		t.Fatalf("want one series, got %d: %s", len(out.Series), body)
@@ -307,6 +295,9 @@ func TestMetricsFunctionWindowExemplars_ChDB(t *testing.T) {
 		t.Errorf("exemplar trace %s span %s, want trace f1000000000000000000000000000002 span 00000000000000b2: %s",
 			ex.TraceID, ex.SpanID, body)
 	}
+	// Reference Tempo stamps the exemplar with b2's start, 10:00:50; cerberus
+	// stamps it with the anchor, 10:01:00 (#4651). Both lie in the first
+	// anchor's bucket, which is what this window pin asserts.
 	firstBucketLowerMs := (statementWindowStart - statementWindowStep).Milliseconds()
 	if ex.Timestamp <= firstBucketLowerMs || ex.Timestamp > statementWindowStart.Milliseconds() {
 		t.Errorf("exemplar at %d ms, want it in the first anchor's bucket (%d, %d]: %s",
@@ -327,9 +318,11 @@ func TestMetricsFunctionWindowInstant_ChDB(t *testing.T) {
 	if len(out.Series) != 1 {
 		t.Fatalf("want one series, got %d: %s", len(out.Series), body)
 	}
-	// b3, c1 and c2. Counting (start - step, end] would add a1, a2, b2 and
-	// d2 (7); reading the lookup inside (start, end] alone would lose b3 (2).
-	const want = 3
+	// b3, c1, c2 and e2 (on end). Counting e1 (on start) as well would read
+	// [start, end] (5); counting (start - step, end] would add a1, a2, b2, d2
+	// and e1 (9); reading the lookup inside (start, end] alone would lose b3
+	// (3).
+	const want = 4
 	if got := out.Series[0].Value; got != want {
 		t.Errorf("value = %v, want %d: %s", got, want, body)
 	}

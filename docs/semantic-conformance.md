@@ -918,6 +918,7 @@ Every subquery a TraceQL statement renders over the spans table reads the span i
 
 **Blind spots:**
 
+- The chDB answers for histogram\_over\_time, quantile\_over\_time, compare(), the exemplar statement and the instant query (internal/api/tempo/metrics\_function\_window\_chdb\_test.go) are reference Tempo's, so no root they resolve lies beyond the maximum trace duration: a per-trace window widened past that duration, or the exemplar statement's per-trace bound dropped (its lookup then reads the whole trace, as Tempo does), changes none of them and is checked only by the bounds the Go tests in internal/api/tempo/metrics\_per\_trace\_window\_test.go assert on the emitted statement.
 - A recursive scan inside a per-trace subquery (a structural closure under \`| count() > 1\`) is checked only by the windows TestMetricsRecursiveScanWindowCohortAndOriginal and TestSearchCohortStructuralClosureReadsWidenedWindow assert on the plan; no chDB answer places a span of such a trace beyond the maximum trace duration.
 - No reference differential covers the metrics half: its fixtures are parity\_exempt (a time series has no span set to compare), so it is checked against cerberus's own expected rows. On the search half a trace longer than the maximum trace duration is where cerberus and reference Tempo part by design: search\_window\_trace\_longer\_than\_max\_duration.txtar is parity\_exempt, since Tempo reads the whole stored trace.
 
