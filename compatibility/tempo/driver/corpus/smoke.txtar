@@ -1487,6 +1487,121 @@ tag_values_v2
 3
 
 -- name --
+tag_values_v2_condition_group_static_branch
+-- endpoint --
+tag_values_v2
+# Reference Tempo narrows tag values by the query's condition groups
+# (pkg/traceql/lenient_extract.go ExtractConditionGroups): one per OR branch
+# of the first spanset filter. A Static contributes no condition, so the
+# `true` branch is dropped and the trace-scoped branch narrows alone; no root
+# is named `nonexistent`, so no value matches. A backend that answers the
+# search's spans would answer every child.index.
+-- tag_name --
+span.child.index
+-- query --
+{ trace:rootName = "nonexistent" || true }
+-- expected_absent_values --
+0
+1
+2
+3
+
+-- name --
+tag_values_v2_condition_group_negated
+-- endpoint --
+tag_values_v2
+# A negation hands the condition groups its operand's condition un-negated,
+# so the checkout spans' service name is the one value.
+-- tag_name --
+.service.name
+-- query --
+{ !(resource.service.name = "checkout") }
+-- expected_min_values --
+1
+-- expected_max_values --
+1
+-- expected_values --
+checkout
+-- expected_absent_values --
+payments
+
+-- name --
+tag_values_v2_condition_group_metrics_query
+-- endpoint --
+tag_values_v2
+# Only the first spanset filter narrows, so a metrics query narrows as its
+# filter does.
+-- tag_name --
+.service.name
+-- query --
+{ resource.service.name = "checkout" } | rate()
+-- expected_min_values --
+1
+-- expected_max_values --
+1
+-- expected_values --
+checkout
+-- expected_absent_values --
+payments
+
+-- name --
+tag_values_v2_condition_group_literal
+-- endpoint --
+tag_values_v2
+# A group comparing the requested tag with a literal answers the literal
+# without reading it (Engine.ExecuteTagValues), present in the data or not.
+-- tag_name --
+span.child.index
+-- query --
+{ span.child.index = "7" }
+-- expected_min_values --
+1
+-- expected_max_values --
+1
+-- expected_values --
+7
+-- expected_absent_values --
+0
+
+-- name --
+tag_values_v2_condition_group_unscoped
+-- endpoint --
+tag_values_v2
+# A condition on an unscoped attribute makes the storage layer answer the
+# unfiltered values, so every seeded child.index is one.
+-- tag_name --
+span.child.index
+-- query --
+{ .child.index = "0" }
+-- expected_min_values --
+4
+-- expected_max_values --
+4
+-- expected_values --
+0
+1
+2
+3
+
+-- name --
+tags_v2_condition_group_static_branch
+-- endpoint --
+tags_v2
+-- scope --
+span
+-- query --
+{ trace:rootName = "nonexistent" || true }
+# The tag-name routes narrow by the same condition groups: no root is named
+# `nonexistent`, so no attribute the spans carry matches. A narrowed lookup
+# still lists the dedicated and well-known columns that hold a value in the
+# block (vparquet tagNamesForSpecialColumns), and every root span carries
+# http.method.
+-- expected_values --
+http.method
+-- expected_absent_values --
+child.index
+
+-- name --
 tag_values_v2_intrinsic_scoped_by_query
 -- endpoint --
 tag_values_v2

@@ -10,6 +10,7 @@ import (
 	"github.com/tsouza/cerberus/internal/engine"
 	"github.com/tsouza/cerberus/internal/telemetry"
 	traceql_lower "github.com/tsouza/cerberus/internal/traceql"
+	traceql "github.com/tsouza/cerberus/internal/traceql/ast"
 )
 
 // This file exports a narrow, deliberately-small surface of the Tempo
@@ -68,12 +69,13 @@ func ParseTagScope(raw string) (string, error) {
 //
 // query is the caller's optional TraceQL narrowing filter — the `q`
 // URL parameter on the HTTP routes, SearchTagsRequest.Query over gRPC.
-// It goes through the same parse + lower + predicate extraction the
-// HTTP routes use (tagQueryFilter), so the two surfaces cannot drift on
-// which spans a `q` selects either. Empty means no narrowing, and the
-// lookups render exactly the SQL they did before `q` existed. A `q`
-// that cannot be parsed, lowered, or reduced to a span-row predicate falls
-// back to the unfiltered set, matching Tempo's autocomplete contract.
+// It narrows by the same condition groups the HTTP routes read
+// (tagQueryFilter), so the two surfaces cannot drift on which spans a `q`
+// selects either. Empty means no narrowing, and the lookups render exactly
+// the SQL they did before `q` existed. A `q` that does not parse, or whose
+// groups cannot be lowered to a span-row predicate, falls back to the
+// unfiltered set, matching Tempo's autocomplete contract; one whose OR
+// branches expand past traceql.MaxConditionGroups is a client error.
 //
 // route says which tag-name route is asking, and decides whether query
 // is honoured at all: only V2 takes a narrowing query, so a V1 caller's
@@ -112,6 +114,9 @@ type ResolvedTagName struct {
 	// handler treats them as opaque and just passes the struct back
 	// into BuildTagValuesSQL.
 	mapScope attrMapScope
+	// tag is the attribute the name parses as, which a `q` condition
+	// comparing it with a literal answers directly (tagNarrowingOf).
+	tag *traceql.Attribute
 }
 
 // ResolveTagName parses the URL-path / RPC-field tag name as a
@@ -127,6 +132,7 @@ func (h *Handler) ResolveTagName(name string) (ResolvedTagName, error) {
 		IntrinsicName: r.IntrinsicName,
 		Key:           r.Key,
 		mapScope:      r.MapScope,
+		tag:           requestedTag(name),
 	}, err
 }
 
@@ -140,20 +146,31 @@ func (h *Handler) ResolveTagName(name string) (ResolvedTagName, error) {
 // query is the caller's optional TraceQL narrowing filter — the `q` URL
 // parameter on the HTTP routes, SearchTagValuesRequest.Query over gRPC —
 // and route says which tag-value route is asking, which is what decides
-// whether the query is honoured at all. Both go through the same
-// tagQueryFilter the tag-NAME routes use, so a `q` selects the same spans
-// on every discovery route and on both transports. An empty (or
+// whether the query is honoured at all. The narrowing is the same condition
+// groups the tag-NAME routes read (tagNarrowingOf), on both transports,
+// except that a group comparing the requested tag with a literal answers
+// that literal instead of narrowing the lookup. An empty (or
 // route-discarded) query yields a nil filter, and a nil filter appends no
-// clause: the lookup renders exactly the SQL it did before `q` existed.
-// A `q` that cannot be parsed, lowered, or reduced to a span-row predicate
-// falls back to the unfiltered set, matching Tempo's autocomplete contract.
+// clause: the lookup renders exactly the SQL it did before `q` existed. A
+// `q` that does not parse, or whose groups cannot be lowered to a span-row
+// predicate, falls back to the unfiltered set, matching Tempo's
+// autocomplete contract; one whose OR branches expand past
+// traceql.MaxConditionGroups is a client error.
 func (h *Handler) FetchTagValues(
 	ctx context.Context, r ResolvedTagName, route TagsRoute, query string, start, end time.Time,
 ) (values []string, valueType string, err error) {
-	filter, err := h.tagQueryFilter(ctx, route, query, start, end)
+	narrowing, err := h.tagNarrowingOf(ctx, route, query, r.tag, start, end)
 	if err != nil {
 		return nil, "", err
 	}
+	if narrowing.skipLookup {
+		valueType = "string"
+		if r.IsIntrinsic {
+			valueType = intrinsicType(r.IntrinsicName)
+		}
+		return sortedUnique(narrowing.literals), valueType, nil
+	}
+	filter := narrowing.filter
 	var (
 		sqlStr        string
 		args          []any
@@ -176,7 +193,7 @@ func (h *Handler) FetchTagValues(
 	if err != nil {
 		return nil, "", err
 	}
-	return sortedUnique(raw), valueType, nil
+	return sortedUnique(append(raw, narrowing.literals...)), valueType, nil
 }
 
 // ExecMetricsRangeResult is the post-execution intermediate shape the

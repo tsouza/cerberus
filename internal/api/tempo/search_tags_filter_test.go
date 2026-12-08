@@ -62,8 +62,10 @@ func tagsURL(route, scope, q string, hasQ bool) string {
 }
 
 // tagsLookup drives one route and reports the status, the response body,
-// and the last SQL + args the handler sent to ClickHouse. `scope=span`
-// keeps it to a single lookup so lastSQL is unambiguous.
+// and the SQL + args of the span-scope key lookup the handler sent to
+// ClickHouse. `scope=span` keeps it to that one lookup; a narrowed lookup is
+// followed by an unfiltered one for the scope's dedicated columns
+// (collectAttributeTagScopes), so the first statement is the narrowed one.
 func tagsLookup(t *testing.T, q string, hasQ bool, route string, keys map[string][]string) (int, string, string, []any) {
 	t.Helper()
 	stub := &stubQuerier{strings: []string{"http.method"}, stringsBySQL: keys}
@@ -75,7 +77,11 @@ func tagsLookup(t *testing.T, q string, hasQ bool, route string, keys map[string
 		t.Fatalf("GET %s: %v", route, err)
 	}
 	defer resp.Body.Close()
-	return resp.StatusCode, readBody(t, resp), stub.lastSQL, stub.lastArgs
+	body := readBody(t, resp)
+	if len(stub.stringsCalls) == 0 {
+		return resp.StatusCode, body, "", nil
+	}
+	return resp.StatusCode, body, stub.stringsCalls[0].sql, stub.stringsCalls[0].args
 }
 
 // TestSearchTagsQuery_NarrowsLookupSQL is the #1820 regression: a `q`

@@ -3,6 +3,7 @@ package tempo
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sort"
 	"time"
 
@@ -10,6 +11,8 @@ import (
 	"github.com/tsouza/cerberus/internal/engine"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/telemetry"
+	traceql_lower "github.com/tsouza/cerberus/internal/traceql"
+	traceql "github.com/tsouza/cerberus/internal/traceql/ast"
 )
 
 // intrinsicTags is the static list of Tempo "intrinsic" attribute names
@@ -271,12 +274,41 @@ func (h *Handler) collectAttributeTagScopes(
 			h.Logger.Error("cerberus tempo tag-key lookup failed", "scope", src.name, "err", err)
 			return nil, err
 		}
+		if dedicated := dedicatedTagNames(src.name); filter != nil && len(dedicated) > 0 {
+			// A narrowed lookup also lists the scope's dedicated and
+			// well-known attributes that carry a value anywhere in the
+			// window, whatever the narrowing matched: reference Tempo's
+			// FetchTagNames ends by adding them from the block's column
+			// statistics (vparquet tagNamesForSpecialColumns).
+			present, err := h.fetchTagKeys(ctx, src, nil, start, end, strategies)
+			if err != nil {
+				h.Logger.Error("cerberus tempo tag-key lookup failed", "scope", src.name, "err", err)
+				return nil, err
+			}
+			for _, k := range present {
+				if slices.Contains(dedicated, k) {
+					tags = append(tags, k)
+				}
+			}
+		}
 		if tags = sortedUnique(tags); len(tags) == 0 {
 			continue
 		}
 		scopes = append(scopes, TagScope{Name: src.name, Tags: tags})
 	}
 	return scopes, nil
+}
+
+// dedicatedTagNames returns the attributes of the named tag scope that
+// reference Tempo stores in dedicated or well-known columns.
+func dedicatedTagNames(scope string) []string {
+	switch scope {
+	case tagScopeSpan:
+		return traceql_lower.DedicatedColumnAttributes(traceql.AttributeScopeSpan)
+	case tagScopeResource:
+		return traceql_lower.DedicatedColumnAttributes(traceql.AttributeScopeResource)
+	}
+	return nil
 }
 
 // attributeTagScope binds one scope bucket to the CH projection that

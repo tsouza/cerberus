@@ -137,16 +137,17 @@ func (h *Handler) respondTagValues(w http.ResponseWriter, r *http.Request, route
 	}
 	defer cancel()
 
-	// The optional `?q=` narrowing filter — the same one the tag-NAME
-	// routes take, resolved through the same tagQueryFilter so a `q`
-	// selects the same spans wherever it is sent. It is read after the
-	// window so a request that gets both wrong reports the window first,
-	// matching upstream's parameter order.
-	filter, err := h.tagQueryFilter(ctx, route, r.URL.Query().Get("q"), start, end)
+	// The optional `?q=` narrowing, resolved by the same condition groups
+	// the tag-NAME routes read (tagNarrowingOf); a group that compares this
+	// tag with a literal answers the literal instead of narrowing the
+	// lookup. It is read after the window so a request that gets both wrong
+	// reports the window first, matching upstream's parameter order.
+	narrowing, err := h.tagNarrowingOf(ctx, route, r.URL.Query().Get("q"), requestedTag(name), start, end)
 	if err != nil {
 		writeError(w, tagsErrStatus(err), "", "", err)
 		return
 	}
+	filter := narrowing.filter
 
 	resolved, _ := resolveTagName(name, h.Schema)
 
@@ -170,10 +171,13 @@ func (h *Handler) respondTagValues(w http.ResponseWriter, r *http.Request, route
 	var values []string
 	valueTyp := "string"
 	fromCatalog := false
-	if h.TagCatalogEnabled && tagValuesCatalogEligible(resolved, filter, windowless) {
+	if h.TagCatalogEnabled && !narrowing.skipLookup && tagValuesCatalogEligible(resolved, filter, windowless) {
 		values, fromCatalog = h.tagValuesFromCatalog(ctx, resolved)
 	}
-	if !fromCatalog && !instrumentationUnconfigured {
+	if resolved.IsIntrinsic {
+		valueTyp = intrinsicType(resolved.IntrinsicName)
+	}
+	if !fromCatalog && !instrumentationUnconfigured && !narrowing.skipLookup {
 		var (
 			sqlStr        string
 			args          []any
@@ -181,7 +185,6 @@ func (h *Handler) respondTagValues(w http.ResponseWriter, r *http.Request, route
 		)
 		if resolved.IsIntrinsic {
 			sqlStr, args, physicalScans = buildIntrinsicValuesSQL(h.Schema, resolved.IntrinsicCol, filter, start, end, h.tracesStrategies(ctx))
-			valueTyp = intrinsicType(resolved.IntrinsicName)
 		} else {
 			sqlStr, args, physicalScans = buildAttributeValuesSQL(h.Schema, resolved.Key, resolved.MapScope, filter, start, end, h.tracesStrategies(ctx))
 		}
@@ -204,8 +207,8 @@ func (h *Handler) respondTagValues(w http.ResponseWriter, r *http.Request, route
 			writeError(w, tagsErrStatus(err), "", "", err)
 			return
 		}
-		values = sortedUnique(values)
 	}
+	values = sortedUnique(append(values, narrowing.literals...))
 
 	if route == TagValuesRouteV2 {
 		out := make([]TagValueV2, 0, len(values))
@@ -760,6 +763,17 @@ type resolvedTagName struct {
 	IntrinsicName string
 	Key           string
 	MapScope      attrMapScope
+}
+
+// requestedTag is the attribute a tag-values request names, for matching
+// it against the conditions of its `q` (tagNarrowingOf), or nil when name
+// does not parse as one.
+func requestedTag(name string) *traceql.Attribute {
+	attr, err := traceql.ParseIdentifier(name)
+	if err != nil {
+		return nil
+	}
+	return &attr
 }
 
 // resolveTagName parses the URL `name` segment as a TraceQL attribute

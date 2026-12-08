@@ -3,11 +3,13 @@ package tempo
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/chsql"
 	traceql_lower "github.com/tsouza/cerberus/internal/traceql"
+	traceql "github.com/tsouza/cerberus/internal/traceql/ast"
 )
 
 // This file implements the optional `q=<TraceQL>` narrowing filter on the
@@ -107,48 +109,184 @@ func (rt TagsRoute) narrowingQuery(raw string) string {
 }
 
 // tagQueryFilter turns the raw `q` query parameter into the extra WHERE
-// conjunct a discovery lookup runs under — the per-scope key lookups on
-// the name routes, the per-key value lookups on the value routes. An
-// empty `q` — and any `q` at all on a V1 route, which does not take
-// one — yields a nil Frag, and a nil Frag adds no clause, so those
-// requests are unchanged down to the
-// rendered SQL. Routing the parameter through TagsRoute here rather than at
-// the call sites is what keeps a V1 caller from ever reaching the parser:
-// upstream answers a malformed V1 `q` with a 200 and the unfiltered key
-// set, and a route that parsed it would answer 400 instead.
-//
-// V2 tag discovery deliberately follows Tempo's backwards-compatible
-// leniency: incomplete matchers retain their valid conjuncts, while a query
-// that still cannot parse, lower, or reduce to one span-row predicate falls
-// back to the unfiltered set. Grafana sends those half-typed queries during
-// autocomplete, and upstream treats an extraction failure as no filter rather
-// than a client error.
+// conjunct a tag-NAME lookup runs under (tagNarrowingOf, with no tag). An
+// empty `q`, and any `q` at all on a V1 route, which does not take one,
+// yields a nil Frag, and a nil Frag adds no clause, so those requests are
+// unchanged down to the rendered SQL. Routing the parameter through
+// TagsRoute here rather than at the call sites is what keeps a V1 caller
+// from ever reaching the parser: upstream answers a malformed V1 `q` with a
+// 200 and the unfiltered key set, and a route that parsed it would answer
+// 400 instead.
 func (h *Handler) tagQueryFilter(ctx context.Context, route TagsRoute, raw string, start, end time.Time) (chsql.Frag, error) {
+	n, err := h.tagNarrowingOf(ctx, route, raw, nil, start, end)
+	return n.filter, err
+}
+
+// tagNarrowing is what a tag-discovery request's `q` narrows its lookup to.
+type tagNarrowing struct {
+	// filter is the span-row predicate the lookup reads under; nil narrows
+	// nothing.
+	filter chsql.Frag
+	// literals are the values a tag-VALUE request answers without reading
+	// them: the literal of each condition group that compares the requested
+	// tag for equality.
+	literals []string
+	// skipLookup is set when every condition group is such a group, so the
+	// values are the literals alone.
+	skipLookup bool
+}
+
+// tagNarrowingOf derives a discovery lookup's narrowing from `q` the way
+// reference Tempo does (traceql.ExtractConditionGroups, then
+// Engine.ExecuteTagValues / ExecuteTagNames and vparquet's FetchTagValues /
+// FetchTagNames). `q` is reduced to condition groups: one per combination of
+// its first spanset filter's OR branches, each the conditions its
+// comparisons hand the fetch layer. A span qualifies when it satisfies every
+// condition of one group, so the filter is the disjunction of the groups'
+// conjunctions. A query that yields no group narrows nothing, and so does a
+// group with a condition on an unscoped attribute, which the storage layer
+// answers with the unfiltered set, or a group whose only conditions are on
+// IDs or start times, which it does not read (unreadTagCondition). A query
+// whose OR branches expand past traceql.MaxConditionGroups is a client
+// error, and so is one whose groups count past it twice over for an
+// unscoped requested tag.
+//
+// On a tag-VALUE request, tag is the requested tag. When a literal can stand
+// for its stored values (literalAnswersTag), a group holding an equality
+// between that tag and a literal answers the literal without a lookup and
+// leaves the filter; the lookup runs only for the other groups.
+func (h *Handler) tagNarrowingOf(ctx context.Context, route TagsRoute, raw string, tag *traceql.Attribute, start, end time.Time) (tagNarrowing, error) {
 	raw = route.narrowingQuery(raw)
 	if raw == "" {
-		return nil, nil
+		return tagNarrowing{}, nil
 	}
-	ctx = traceql_lower.WithTagValuesFilter(traceql_lower.WithSearchWindow(ctx, start, end))
-	expr, err := parseLenientExpr(ctx, raw)
+	groups, err := traceql.ExtractConditionGroups(raw)
 	if err != nil {
-		return nil, nil
+		return tagNarrowing{}, fmt.Errorf("%w: %w", errParseStage, err)
 	}
-	plan, err := traceql_lower.Lower(ctx, expr, h.Schema)
+	if len(groups) == 0 {
+		return tagNarrowing{}, nil
+	}
+	var n tagNarrowing
+	if tag != nil && literalAnswersTag(*tag) {
+		groups = slices.DeleteFunc(groups, func(g []traceql.FetchCondition) bool {
+			i := slices.IndexFunc(g, func(c traceql.FetchCondition) bool {
+				return c.Op == traceql.OpEqual && c.Attribute.SameField(*tag)
+			})
+			if i < 0 {
+				return false
+			}
+			n.literals = append(n.literals, g[i].Operand.EncodeToString(false))
+			return true
+		})
+		if len(groups) == 0 {
+			n.skipLookup = true
+			return n, nil
+		}
+	}
+	// An unscoped requested tag is looked up under both scopes, each group
+	// once per scope, so its groups count twice against the cap.
+	if tag != nil && tag.Unscoped() && len(groups)*unscopedTagScopes > traceql.MaxConditionGroups {
+		return tagNarrowing{}, fmt.Errorf("%w: %w", errParseStage, traceql.TooManyConditionGroupsError())
+	}
+	// The storage layer reads no ID or start-time condition when it narrows
+	// tag discovery; a group left with none matches every span.
+	for i, g := range groups {
+		groups[i] = slices.DeleteFunc(slices.Clone(g), func(c traceql.FetchCondition) bool {
+			return unreadTagCondition(c.Attribute.Intrinsic)
+		})
+		if len(groups[i]) == 0 {
+			return n, nil
+		}
+	}
+	for _, g := range groups {
+		if slices.ContainsFunc(g, func(c traceql.FetchCondition) bool {
+			return c.Attribute.Unscoped()
+		}) {
+			return n, nil
+		}
+	}
+	// The groups already are the conditions the storage layer reads, so the
+	// query that joins them lowers without the search path's fetch-layer
+	// restriction.
+	lowerCtx := traceql_lower.WithTagValuesFilter(traceql_lower.WithSearchWindow(ctx, start, end))
+	plan, err := traceql_lower.Lower(lowerCtx, conditionGroupsQuery(groups), h.Schema)
 	if err != nil {
-		return nil, nil
+		return n, nil
 	}
 	pred, ok := spanRowPredicate(plan)
 	if !ok {
-		return nil, nil
-	}
-	if literal, ok := pred.(*chplan.LitBool); ok && literal.V {
-		return nil, nil
+		return n, nil
 	}
 	// A trace-scoped intrinsic compared with a literal lowers to a membership
 	// subquery over the spans table; it reads the request window widened by
 	// the maximum trace duration, as the search path's per-trace subqueries do.
 	traceql_lower.BoundPerTraceCohorts(pred, start, end, h.Schema)
-	return spanPredicateFrag(pred)
+	n.filter, err = spanPredicateFrag(pred)
+	return n, err
+}
+
+// unscopedTagScopes is the number of scopes an unscoped requested tag is
+// looked up under: span and resource.
+const unscopedTagScopes = 2
+
+// unreadTagCondition reports whether a condition on intrinsic is one the
+// storage layer skips when it narrows tag discovery: span and trace IDs and
+// start times (vparquet's autocomplete iterators), which it does not fetch.
+func unreadTagCondition(intrinsic traceql.Intrinsic) bool {
+	return unreadTagIntrinsics[intrinsic]
+}
+
+// unreadTagIntrinsics are the intrinsics unreadTagCondition reports.
+var unreadTagIntrinsics = map[traceql.Intrinsic]bool{
+	traceql.IntrinsicSpanID:         true,
+	traceql.IntrinsicSpanStartTime:  true,
+	traceql.IntrinsicTraceID:        true,
+	traceql.IntrinsicTraceStartTime: true,
+}
+
+// literalAnswersTag reports whether a literal compared with tag can stand in
+// for the values a lookup of tag reads: an attribute, whose map stores the
+// literal's text, or the span name or status message, stored as the text
+// they compare with. A kind, status or duration is stored in a form of its
+// own (`Server`, `Error`, nanoseconds), and the lookup is what renders it
+// consistently, so a group naming one narrows the lookup instead.
+func literalAnswersTag(tag traceql.Attribute) bool {
+	switch tag.Intrinsic {
+	case traceql.IntrinsicNone, traceql.IntrinsicName, traceql.IntrinsicStatusMessage:
+		return true
+	}
+	return false
+}
+
+// conditionGroupsQuery is the spanset filter a span satisfies when it
+// satisfies every condition of one of groups: the disjunction of the groups'
+// conjunctions, each condition its attribute compared with its literal, or
+// its existence test.
+func conditionGroupsQuery(groups [][]traceql.FetchCondition) *traceql.RootExpr {
+	var disjunction traceql.FieldExpression
+	for _, g := range groups {
+		var conjunction traceql.FieldExpression
+		for _, c := range g {
+			var e traceql.FieldExpression = &traceql.BinaryOperation{Op: c.Op, LHS: c.Attribute, RHS: c.Operand}
+			if c.Op == traceql.OpExists || c.Op == traceql.OpNotExists {
+				e = traceql.UnaryOperation{Op: c.Op, Expression: c.Attribute}
+			}
+			conjunction = joinWith(traceql.OpAnd, conjunction, e)
+		}
+		disjunction = joinWith(traceql.OpOr, disjunction, conjunction)
+	}
+	return &traceql.RootExpr{Pipeline: traceql.Pipeline{Elements: []traceql.PipelineElement{
+		&traceql.SpansetFilter{Expression: disjunction},
+	}}}
+}
+
+// joinWith returns e joined onto acc by op, or e when acc is nil.
+func joinWith(op traceql.Operator, acc, e traceql.FieldExpression) traceql.FieldExpression {
+	if acc == nil {
+		return e
+	}
+	return &traceql.BinaryOperation{Op: op, LHS: acc, RHS: e}
 }
 
 // spanRowPredicate extracts the span-row predicate from a lowered plain
