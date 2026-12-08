@@ -330,10 +330,12 @@ func newLexer(input string) *lexer {
 func tokenize(input string) ([]token, error) {
 	l := newLexer(input)
 	var toks []token
-	// open counts the parentheses not yet closed. Each one opens at least
-	// one expression level, so a run past maxNestingDepth is the parser's
-	// depth error already, reported here before the rest of the input is
-	// read into tokens.
+	// open counts the parentheses not yet closed. Every parenthesis either
+	// opens an expression level or is a call's whose arguments hold no
+	// parenthesis (`count(`, `select(`, `rate(`, `with (`), so a run past
+	// maxNestingDepth is past the parser's depth bound, give or take the
+	// one such call that may close it. It is reported here, before the rest
+	// of the input is read into tokens.
 	open := 0
 	for {
 		t := l.next()

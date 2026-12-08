@@ -47,7 +47,7 @@ var nestingShapes = map[string]func(levels int) string{
 		return "{ " + strings.Repeat("1 ^ ", levels-3) + "1 = 1 }"
 	},
 	// A `||` chain inside by() is the same field chain outside any spanset
-	// filter: the pipeline's spanset expression is the other level.
+	// filter: `levels` operands make it `levels` tall.
 	"or chain in by": func(levels int) string {
 		return "{ } | by(true" + strings.Repeat(" || true", levels-1) + ")"
 	},
@@ -172,6 +172,32 @@ func TestNestingDepthBoundCountsTreeHeight(t *testing.T) {
 	if _, err := Parse(pipeline); err == nil || !strings.Contains(err.Error(), nestingDepthError) {
 		t.Errorf("a chain over a tall parenthesised pipeline: got %v; want %q", err, nestingDepthError)
 	}
+	// A scalar filter is as tall as its taller side, and a parenthesised
+	// pipeline as its tallest stage, wherever it stands: a chain over either
+	// is as tall as both together.
+	tallStage := "{ }" + strings.Repeat(" && { }", maxNestingDepth*3/5)
+	overChain := strings.Repeat(" && ({ } | by(.a))", maxNestingDepth/2)
+	for name, q := range map[string]string{
+		"scalar filter": "({ } | count()" + strings.Repeat(" + count()", maxNestingDepth*3/5) + " > 1)" + overChain,
+		"first stage":   "(" + tallStage + " | by(.a))" + overChain,
+		"middle stage":  "({ } | " + tallStage + " | by(.a))" + overChain,
+	} {
+		if _, err := Parse(q); err == nil || !strings.Contains(err.Error(), nestingDepthError) {
+			t.Errorf("a chain over a tall %s: got %v; want %q", name, err, nestingDepthError)
+		}
+	}
+	// A unary operator is one more node over its operand: unary operators
+	// over a chain are as tall as both together, though they nest only as
+	// deep as the operators.
+	unary := maxNestingDepth * 3 / 5
+	for name, q := range map[string]string{
+		"not":   "{ " + strings.Repeat("!", unary) + "(true" + strings.Repeat(" || true", unary) + ") }",
+		"minus": "{ " + strings.Repeat("-", unary) + "(1" + strings.Repeat(" + 1", unary) + ") = 1 }",
+	} {
+		if _, err := Parse(q); err == nil || !strings.Contains(err.Error(), nestingDepthError) {
+			t.Errorf("%s over a chain: got %v; want %q", name, err, nestingDepthError)
+		}
+	}
 	// A chain whose every operand nests a few levels is as tall as the
 	// chain and as deep as one operand: the levels an operand opens close
 	// with it.
@@ -198,5 +224,18 @@ func TestNestingDepthBoundCountsTreeHeight(t *testing.T) {
 		if _, err := Parse(q); err != nil {
 			t.Errorf("%s, about %d tall: %v", name, half+2, err)
 		}
+	}
+}
+
+// TestNestingDepthBoundIgnoresUnopenedCloses pins that a `)` with nothing
+// open buys no room for more `(`: the tokenizer stops at the 10,001st open
+// parenthesis whatever unmatched ones precede it, rather than reading the
+// whole input to report the stray `)`.
+func TestNestingDepthBoundIgnoresUnopenedCloses(t *testing.T) {
+	t.Parallel()
+	const stray = 100
+	q := strings.Repeat(")", stray) + strings.Repeat("(", maxNestingDepth+stray/2)
+	if _, err := Parse(q); err == nil || !strings.Contains(err.Error(), nestingDepthError) {
+		t.Errorf("got %v; want %q", err, nestingDepthError)
 	}
 }

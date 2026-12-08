@@ -43,13 +43,16 @@ type cursor struct {
 // maxNestingDepth bounds how deep a query's expressions may go, two ways.
 // The parser may not open more than this many spanset, field or scalar
 // expressions inside one another: it descends once per opened expression.
-// And no expression it builds may be taller than this: a leaf counts one, a
-// spanset filter one more than its expression, and a binary operator one
-// more than the taller of its operands, so a chain of `&&`, `||` or `+`
-// counts one per operator, however it is parenthesised. A parenthesis or a
-// unary operator opens an expression, so the first bound counts it. Every pass over the
-// finished tree (validation, rewrites, condition extraction, lowering,
-// emission) recurses over its height. The two bounds together keep a query
+// And no spanset, field or scalar expression it builds may be taller than
+// this: a leaf counts one, a spanset filter or unary operator one more than
+// its operand, and a binary operator one more than the taller of its
+// operands, so a chain of `&&`, `||` or `+` counts one per operator, however
+// it is parenthesised. A parenthesis builds no node; it opens an expression,
+// which the first bound counts. The nodes around those expressions
+// (pipelines, scalar filters, aggregates, by()) are not counted, and add at
+// most a few levels per opened expression. Every pass over the finished tree
+// (validation, rewrites, condition extraction, lowering, emission) recurses
+// over its height. The two bounds together keep a query
 // from exhausting the goroutine stack, which is fatal and cannot be
 // recovered, whatever size cap the request passed. A query past either is a
 // syntax error at the token where it goes too deep.
@@ -598,7 +601,6 @@ func (c *cursor) parseParenPipeline() SpansetExpression {
 	elems := []PipelineElement{first}
 	for c.kind() == tokPipe {
 		c.advance()
-		c.height = 0
 		elems = append(elems, c.parsePipelineStage(laterStage))
 		height = max(height, c.height)
 	}
@@ -673,10 +675,12 @@ func (c *cursor) parseFieldUnary() FieldExpression {
 	case tokSub:
 		c.advance()
 		operand := c.parseFieldExpr(precNot)
+		c.built(c.height + 1)
 		return makeFieldUnary(OpSub, operand)
 	case tokNot:
 		c.advance()
 		operand := c.parseFieldExpr(precMul)
+		c.built(c.height + 1)
 		return makeFieldUnary(OpNot, operand)
 	default:
 		return c.parseFieldPrimary()
