@@ -462,7 +462,7 @@ func nestedCallSubqueryShape(expr parser.Expr) bool {
 	if !ok {
 		return false
 	}
-	arity, matrixArg := subqueryInnerRangeFnShape(call.Func.Name)
+	arity, matrixArg := subqueryInnerRangeFnShape(call)
 	if len(call.Args) != arity {
 		return false
 	}

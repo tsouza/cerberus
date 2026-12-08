@@ -599,6 +599,7 @@ var rangeVectorFloatOnlyDropFuncs = map[string]bool{
 	"max_over_time":       true,
 	"ts_of_max_over_time": true,
 	"ts_of_min_over_time": true,
+	fnIntegral:            true,
 }
 
 // dropExpHistogramSamplesForRangeVector recognises a range-vector

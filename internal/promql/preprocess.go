@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/prometheus/prometheus/promql/parser"
+
+	"github.com/tsouza/cerberus/internal/promql/promparse"
 )
 
 // preprocessQuery returns expr as Prometheus's engine evaluates it for a
@@ -16,10 +18,26 @@ import (
 //     grid, a frame shift or a run of a split range never changes what
 //     they name. Without a request range ([Lower]) `start()` and `end()`
 //     name no instant and are left for the lowering to reject.
+//   - Every duration expression — a range selector's range, a selector's
+//     or subquery's offset, a subquery's range and step, spelled as
+//     arithmetic, `step()`, `range()`, `min()` or `max()` — is evaluated
+//     into the field the lowering reads (Range, OriginalOffset, Step), as
+//     Prometheus's durationVisitor evaluates it once per query, with the
+//     request's step and its end minus start ([promparse.EvalDuration]).
+//     The grammar leaves those fields at zero for an expression, so no
+//     lowering ever reads a range, offset or step from the expression's
+//     zero field. A value the engine refuses (a range or step that is not
+//     positive, a division by zero) is a *promparse.DurationError, the
+//     first in the order Prometheus walks the query.
 //   - A subquery's range, offset and step are truncated to whole
 //     milliseconds, as Prometheus's subqueryTimeRange reads them
 //     (durationMilliseconds): the step is the interval the inner
 //     expression is evaluated at, the range and offset place the grid.
+//
+// A query carrying an `anchored` or `smoothed` modifier whose answer the
+// modifier changes is rejected ([rangeModifierError]), after every
+// duration expression is evaluated, as Prometheus evaluates them while it
+// builds the query and refuses the modifier only while it evaluates it.
 //
 // A subquery whose step truncates to zero milliseconds is rejected:
 // Prometheus aligns the inner evaluation's start by dividing by that
@@ -27,6 +45,10 @@ import (
 //
 // expr itself is never modified: a rewritten node is a copy ([mapExpr]).
 func preprocessQuery(expr parser.Expr, start, end time.Time, step time.Duration) (parser.Expr, error) {
+	durations := durationContext{step: step, queryRange: end.Sub(start)}
+	if err := checkQuery(expr, durations); err != nil {
+		return nil, err
+	}
 	var err error
 	out := mapExpr(expr, func(node parser.Expr) parser.Expr {
 		switch n := node.(type) {
@@ -34,15 +56,28 @@ func preprocessQuery(expr parser.Expr, start, end time.Time, step time.Duration)
 			if v, ok := queryContextValue(n.Func.Name, start, end, step); ok {
 				return &parser.NumberLiteral{Val: v, PosRange: n.PosRange}
 			}
-		case *parser.SubqueryExpr:
-			if err == nil {
-				err = checkSubqueryStep(n.Step)
+		case *parser.VectorSelector:
+			if n.OriginalOffsetExpr != nil {
+				cp := *n
+				cp.OriginalOffset = durations.value(n.OriginalOffsetExpr, true)
+				return &cp
 			}
-			cp := *n
-			cp.Range = n.Range.Truncate(time.Millisecond)
-			cp.OriginalOffset = n.OriginalOffset.Truncate(time.Millisecond)
-			cp.Offset = n.Offset.Truncate(time.Millisecond)
-			cp.Step = n.Step.Truncate(time.Millisecond)
+		case *parser.MatrixSelector:
+			if n.RangeExpr != nil {
+				cp := *n
+				cp.Range = durations.value(n.RangeExpr, false)
+				return &cp
+			}
+		case *parser.SubqueryExpr:
+			sq := durations.subquery(n)
+			if err == nil {
+				err = checkSubqueryStep(sq.Step)
+			}
+			cp := *sq
+			cp.Range = sq.Range.Truncate(time.Millisecond)
+			cp.OriginalOffset = sq.OriginalOffset.Truncate(time.Millisecond)
+			cp.Offset = sq.Offset.Truncate(time.Millisecond)
+			cp.Step = sq.Step.Truncate(time.Millisecond)
 			if cp != *n {
 				return &cp
 			}
@@ -53,6 +88,106 @@ func preprocessQuery(expr parser.Expr, start, end time.Time, step time.Duration)
 		return nil, err
 	}
 	return out, nil
+}
+
+// durationContext evaluates a query's duration expressions for one request:
+// its step and its end minus start.
+type durationContext struct {
+	step, queryRange time.Duration
+}
+
+// checkQuery returns the first duration expression in expr the engine
+// refuses, in the order Prometheus's durationVisitor meets them (parser.Walk's
+// pre-order, and within a subquery its offset, then its step, then its
+// range), or else the first modifier [rangeModifierError] rejects.
+func checkQuery(expr parser.Expr, d durationContext) error {
+	var c queryCheck
+	c.walk(expr, d, nil, false)
+	if c.duration != nil {
+		return c.duration
+	}
+	return c.modifier
+}
+
+// queryCheck accumulates the first error of each kind [checkQuery] reports.
+type queryCheck struct {
+	duration, modifier error
+}
+
+// walk visits node and its subtree in pre-order. call is the function call
+// node is an argument of, looking through parentheses as Prometheus's
+// PreprocessExpr unwraps them from a call's arguments; inMatrix reports
+// whether node is a range selector's own selector.
+func (c *queryCheck) walk(node parser.Node, d durationContext, call *parser.Call, inMatrix bool) {
+	if c.duration != nil {
+		return
+	}
+	switch n := node.(type) {
+	case *parser.VectorSelector:
+		c.duration = d.checkOne(n.OriginalOffsetExpr, true)
+		if c.modifier == nil && !inMatrix {
+			c.modifier = instantModifierError(n)
+		}
+	case *parser.MatrixSelector:
+		c.duration = d.checkOne(n.RangeExpr, false)
+		if vs, ok := n.VectorSelector.(*parser.VectorSelector); ok && c.modifier == nil {
+			c.modifier = rangeModifierError(vs, call)
+		}
+	case *parser.SubqueryExpr:
+		if c.duration = d.checkOne(n.OriginalOffsetExpr, true); c.duration == nil {
+			if c.duration = d.checkOne(n.StepExpr, false); c.duration == nil {
+				c.duration = d.checkOne(n.RangeExpr, false)
+			}
+		}
+	}
+	childCall, childInMatrix := (*parser.Call)(nil), false
+	switch n := node.(type) {
+	case *parser.Call:
+		childCall = n
+	case *parser.ParenExpr:
+		childCall = call
+	case *parser.MatrixSelector:
+		childInMatrix = true
+	}
+	for child := range parser.ChildrenIter(node) {
+		c.walk(child, d, childCall, childInMatrix)
+	}
+}
+
+// checkOne returns the error the engine gives the duration expression e, or
+// nil when e is absent or evaluates.
+func (d durationContext) checkOne(e *parser.DurationExpr, allowNegative bool) error {
+	if e == nil {
+		return nil
+	}
+	_, err := promparse.EvalDuration(e, d.step, d.queryRange, allowNegative)
+	return err
+}
+
+// value returns e's evaluated duration. [durationContext.check] has already
+// refused every query holding an expression it cannot evaluate.
+func (d durationContext) value(e parser.Expr, allowNegative bool) time.Duration {
+	v, _ := promparse.EvalDuration(e, d.step, d.queryRange, allowNegative)
+	return v
+}
+
+// subquery returns n with its offset, step and range expressions evaluated
+// into OriginalOffset, Step and Range, or n itself when it has none.
+func (d durationContext) subquery(n *parser.SubqueryExpr) *parser.SubqueryExpr {
+	if n.OriginalOffsetExpr == nil && n.StepExpr == nil && n.RangeExpr == nil {
+		return n
+	}
+	cp := *n
+	if n.OriginalOffsetExpr != nil {
+		cp.OriginalOffset = d.value(n.OriginalOffsetExpr, true)
+	}
+	if n.StepExpr != nil {
+		cp.Step = d.value(n.StepExpr, false)
+	}
+	if n.RangeExpr != nil {
+		cp.Range = d.value(n.RangeExpr, false)
+	}
+	return &cp
 }
 
 // queryContextValue returns the value Prometheus folds the query-context

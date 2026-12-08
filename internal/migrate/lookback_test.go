@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -148,5 +149,48 @@ func TestMaxLookbackMarshalsDeterministically(t *testing.T) {
 	}
 	if i, j := strings.Index(string(first), "rule:a.yml"), strings.Index(string(first), "rule:z.yml"); i > j {
 		t.Errorf("by_query is not sorted by source:\n%s", first)
+	}
+}
+
+// TestMaxLookback_DurationExpressions pins that a range or offset spelled as
+// a duration expression reaches back by its value, that one naming the
+// request's step() or range() is set aside rather than read as zero, and
+// that one Prometheus refuses is accounted as unparseable.
+func TestMaxLookback_DurationExpressions(t *testing.T) {
+	t.Parallel()
+	c := Corpus{Queries: []CorpusQuery{
+		{Lang: LangPromQL, Source: "range", Expr: `rate(m[1h+1h])`},
+		{Lang: LangPromQL, Source: "offset", Expr: `m offset (30m*2)`},
+		{Lang: LangPromQL, Source: "subquery", Expr: `max_over_time(m[1h*3:1m] offset (1h/2))`},
+		{Lang: LangPromQL, Source: "step", Expr: `rate(m[5m+step()])`},
+		{Lang: LangPromQL, Source: "range-fn", Expr: `max_over_time(m[range():1m])`},
+		{Lang: LangPromQL, Source: "refused", Expr: `rate(m[2m-2m])`},
+	}}
+	lb := MaxLookback(c)
+	got := map[string]time.Duration{}
+	for _, q := range lb.ByQuery {
+		got[q.Source] = time.Duration(q.Reach)
+	}
+	want := map[string]time.Duration{"range": 2 * time.Hour, "offset": time.Hour, "subquery": 3*time.Hour + 30*time.Minute}
+	if len(got) != len(want) {
+		t.Fatalf("ByQuery = %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("reach of %s = %v, want %v", k, got[k], v)
+		}
+	}
+	if time.Duration(lb.Longest) != 3*time.Hour+30*time.Minute {
+		t.Errorf("Longest = %v, want 3h30m", time.Duration(lb.Longest))
+	}
+	var anchored []string
+	for _, e := range lb.Anchored {
+		anchored = append(anchored, e.Source)
+	}
+	if !slices.Equal(anchored, []string{"range-fn", "step"}) {
+		t.Errorf("Anchored = %v, want [range-fn step]", anchored)
+	}
+	if len(lb.Unparseable) != 1 || lb.Unparseable[0].Source != "refused" {
+		t.Errorf("Unparseable = %+v, want the refused range only", lb.Unparseable)
 	}
 }

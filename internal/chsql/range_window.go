@@ -459,6 +459,8 @@ func (e *emitter) emitRangeWindow(r *chplan.RangeWindow) error {
 		return e.emitRangeWindowHoltWinters(r)
 	case "deriv":
 		return e.emitRangeWindowDeriv(r)
+	case "integral":
+		return e.emitRangeWindowIntegral(r)
 	case "resets":
 		return e.emitRangeWindowResets(r)
 	case "changes":
@@ -3649,6 +3651,89 @@ func (e *emitter) emitRangeWindowDeriv(r *chplan.RangeWindow) error {
 		)
 	}
 	return e.emitWindowedArrayPairsAnchored(r, writer, 2)
+}
+
+// Prometheus's integral() quadrature strategies, the values of its optional
+// second argument.
+const (
+	integralLeftPoint   = 0
+	integralRightPoint  = 1
+	integralTrapezoidal = 2
+)
+
+// emitRangeWindowIntegral emits SQL for `integral(v[range], strategy)`, the
+// discrete integral of the window's float samples over time, as
+// Prometheus's funcIntegral computes it:
+//
+//   - each adjacent sample pair (prev, curr) contributes
+//     value * (curr.T - prev.T) in seconds, where value is prev's value
+//     (left-point, strategy 0), curr's (right-point, 1) or their mean
+//     (trapezoidal, 2, the default);
+//   - a NaN value counts as zero;
+//   - the mean of two finite values whose sum overflows is prev/2 + curr/2;
+//   - the contributions are summed with Kahan compensation (sumKahan);
+//   - a window of one sample answers 0, an empty window no sample.
+//
+// The strategy is r.Scalars[0] or r.ScalarExprs[0], absent for the
+// one-argument form. A strategy that is not a whole number in [0, 2] is the
+// trapezoidal rule, as Prometheus falls back to it (with a warning).
+func (e *emitter) emitRangeWindowIntegral(r *chplan.RangeWindow) error {
+	var strategy Frag
+	switch {
+	case len(r.ScalarExprs) == 1:
+		sExpr := r.ScalarExprs[0]
+		strategy = func(b *Builder) { _ = b.Expr(sExpr) }
+	case len(r.Scalars) == 1:
+		v := r.Scalars[0]
+		strategy = func(b *Builder) { b.Arg(v) }
+	case len(r.Scalars)+len(r.ScalarExprs) == 0:
+		strategy = InlineLit(int64(integralTrapezoidal))
+	default:
+		return fmt.Errorf("%w: integral takes at most 1 scalar (strategy), got %d literals + %d exprs",
+			ErrUnsupported, len(r.Scalars), len(r.ScalarExprs))
+	}
+	validStrategy := And(
+		Call("isFinite", strategy),
+		Eq(strategy, Call("trunc", strategy)),
+		Gte(strategy, InlineLit(int64(integralLeftPoint))),
+		Lte(strategy, InlineLit(int64(integralTrapezoidal))),
+	)
+	effective := If(validStrategy, strategy, InlineLit(int64(integralTrapezoidal)))
+	nanAsZero := func(pair string) Frag {
+		v := Call("tupleElement", BareIdent(pair), InlineLit(int64(2)))
+		return If(Call("isNaN", v), InlineLit(float64(0)), v)
+	}
+	prev, curr := nanAsZero("p"), nanAsZero("c")
+	half := InlineLit(float64(2))
+	trapezoid := If(
+		And(Call("isInfinite", Add(prev, curr)), Call("isFinite", prev), Call("isFinite", curr)),
+		Add(Div(prev, half), Div(curr, half)),
+		Div(Paren(Add(prev, curr)), half),
+	)
+	dt := secondsBetweenFrag(
+		Call("tupleElement", BareIdent("p"), InlineLit(int64(1))),
+		Call("tupleElement", BareIdent("c"), InlineLit(int64(1))),
+	)
+	term := Mul(
+		Call(
+			"multiIf",
+			Eq(effective, InlineLit(int64(integralLeftPoint))), prev,
+			Eq(effective, InlineLit(int64(integralRightPoint))), curr,
+			trapezoid,
+		),
+		Paren(dt),
+	)
+	value := Call(
+		"arrayReduce",
+		InlineLit("sumKahan"),
+		Call(
+			"arrayMap",
+			Lambda2("p", "c", term),
+			Call("arrayPopBack", BareIdent("window_pairs")),
+			Call("arrayPopFront", BareIdent("window_pairs")),
+		),
+	)
+	return e.emitWindowedArrayPairs(r, value, 1)
 }
 
 // emitRangeWindowResets emits SQL for `resets(v[range])`.

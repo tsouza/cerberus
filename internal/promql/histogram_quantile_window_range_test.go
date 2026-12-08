@@ -9,10 +9,12 @@
 package promql
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/prometheus/promql/parser"
 
@@ -26,8 +28,9 @@ import (
 // diverges. It used to spell `parser.Options{EnableExperimentalFunctions: true}`
 // itself, which made it an eleventh copy asserting about the other ten.
 //
-// promparse.New leaves Options.ExperimentalDurationExpr unset, which is what
-// [TestPromQLGrammarRefusesNonPositiveMatrixRange] turns on its head.
+// promparse.New parses duration expressions, whose zero Range
+// [TestPreprocessNeverLeavesNonPositiveMatrixRange] pins never reaches the
+// matcher.
 var windowRangeProbeParser = promparse.New()
 
 // histogramQuantileShapeCorpus enumerates the histogram_quantile arguments
@@ -166,40 +169,76 @@ func TestMatchHistogramAggIdiomAlwaysYieldsPositiveWindowRange(t *testing.T) {
 	}
 }
 
-// TestPromQLGrammarRefusesNonPositiveMatrixRange pins the other half of the
+// TestPreprocessNeverLeavesNonPositiveMatrixRange pins the other half of the
 // invariant: `ms.Range`, the matcher's second windowRange source, can never
-// reach it as zero.
+// reach it as zero or negative.
 //
-// The grammar's `positive_duration_expr` nonterminal rejects a non-positive
-// literal outright, and a MatrixSelector's Range is populated from a
-// *NumberLiteral only — a duration EXPRESSION leaves Range at zero and moves
-// the value into RangeExpr. That second spelling is what
-// [windowRangeProbeParser]'s options close off: with
-// Options.ExperimentalDurationExpr unset, the grammar records
-// "experimental duration expression is not enabled" and ParseExpr returns an
-// error instead of an expression with a zero Range.
-func TestPromQLGrammarRefusesNonPositiveMatrixRange(t *testing.T) {
+// The grammar rejects a non-positive literal range outright. A duration
+// EXPRESSION (`[1m+1m]`, `[2m-2m]`, `[step()]`) parses, with MatrixSelector.Range
+// left at zero and the value in RangeExpr; [preprocessQuery], which every
+// lowering entry point runs before anything reads the AST, either evaluates it
+// into Range or refuses the query with a *promparse.DurationError, as
+// Prometheus's engine does. The guard holds with no parser option: the parser
+// accepts every expression below.
+func TestPreprocessNeverLeavesNonPositiveMatrixRange(t *testing.T) {
 	t.Parallel()
 
 	for _, q := range []string{
-		// Non-positive literals.
 		"rate(http_req_duration_seconds_bucket[0s])",
 		"rate(http_req_duration_seconds_bucket[0m])",
 		"rate(http_req_duration_seconds_bucket[0])",
 		"rate(http_req_duration_seconds_bucket[-5m])",
 		"histogram_quantile(0.9, sum by(le)(rate(http_req_duration_seconds_bucket[0s])))",
-		// Duration expressions — the only spelling that leaves
-		// MatrixSelector.Range at zero on a successful parse.
+	} {
+		if _, err := windowRangeProbeParser.ParseExpr(q); err == nil {
+			t.Fatalf("ParseExpr(%q) succeeded; the grammar refuses a non-positive literal range", q)
+		}
+	}
+
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	requests := map[string]struct {
+		start, end time.Time
+		step       time.Duration
+	}{
+		"instant": {start, start, 0},
+		"range":   {start, start.Add(time.Hour), time.Minute},
+	}
+	for _, q := range []string{
 		"rate(http_req_duration_seconds_bucket[1m+1m])",
 		"rate(http_req_duration_seconds_bucket[2m-2m])",
 		"rate(http_req_duration_seconds_bucket[1m*0])",
 		"rate(http_req_duration_seconds_bucket[step()])",
 		"rate(http_req_duration_seconds_bucket[range()])",
+		"rate(http_req_duration_seconds_bucket[1m-step()])",
+		"histogram_quantile(0.9, sum by(le)(rate(http_req_duration_seconds_bucket[1m+1m])))",
 		"histogram_quantile(0.9, sum by(le)(rate(http_req_duration_seconds_bucket[2m-2m])))",
+		"histogram_quantile(0.9, sum by(le)(rate(http_req_duration_seconds_bucket[step()])))",
 	} {
-		if _, err := windowRangeProbeParser.ParseExpr(q); err == nil {
-			t.Fatalf("ParseExpr(%q) succeeded; a zero MatrixSelector.Range would then "+
-				"reach matchHistogramAggIdiom's `windowRange: ms.Range` assignment", q)
+		expr, err := windowRangeProbeParser.ParseExpr(q)
+		if err != nil {
+			t.Fatalf("ParseExpr(%q): %v", q, err)
+		}
+		for name, req := range requests {
+			pre, err := preprocessQuery(expr, req.start, req.end, req.step)
+			if err != nil {
+				var de *promparse.DurationError
+				if !errors.As(err, &de) {
+					t.Fatalf("%s %q: preprocessQuery refused with %v, want a *promparse.DurationError", name, q, err)
+				}
+				continue
+			}
+			parser.Inspect(pre, func(node parser.Node, _ []parser.Node) error {
+				if ms, ok := node.(*parser.MatrixSelector); ok && ms.Range <= 0 {
+					t.Fatalf("%s %q: a MatrixSelector reaches the lowering with Range %v", name, q, ms.Range)
+				}
+				return nil
+			})
+			if call, ok := pre.(*parser.Call); ok && call.Func.Name == "histogram_quantile" {
+				shape, ok := matchHistogramAggIdiom(call.Args[1], schema.DefaultOTelMetrics())
+				if !ok || shape.windowRange <= 0 {
+					t.Fatalf("%s %q: matchHistogramAggIdiom = %v, windowRange %v; want a match with a positive window", name, q, ok, shape.windowRange)
+				}
+			}
 		}
 	}
 }

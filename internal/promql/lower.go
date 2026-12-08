@@ -3116,14 +3116,15 @@ func lowerCallOverSubquery(c *parser.Call, sq *parser.SubqueryExpr, s schema.Met
 }
 
 // matrixSelectorArg validates that c carries exactly one range-vector
-// argument and unwraps it to the (MatrixSelector, its inner VectorSelector)
-// pair lowerRangeVectorCall's generic path operates on. Split out of
+// argument (plus `integral`'s optional strategy scalar) and unwraps it to
+// the (MatrixSelector, its inner VectorSelector) pair lowerRangeVectorCall's
+// generic path operates on. Split out of
 // lowerRangeVectorCall itself so that function's own maintainability index
 // stays clear of golangci-lint's `maintidx` floor (.golangci.yml) — this
 // block is a self-contained validate-and-unwrap step with no dependency on
 // anything lowerRangeVectorCall does afterward.
 func matrixSelectorArg(c *parser.Call) (*parser.MatrixSelector, *parser.VectorSelector, error) {
-	if len(c.Args) != 1 {
+	if len(c.Args) != 1 && (c.Func.Name != fnIntegral || len(c.Args) != integralWithStrategyArity) {
 		return nil, nil, fmt.Errorf("promql: %s expects exactly 1 argument, got %d", c.Func.Name, len(c.Args))
 	}
 	arg := peelWrappers(c.Args[0])
@@ -3302,6 +3303,13 @@ func lowerRangeVectorCall(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chpla
 		TimestampColumn: s.TimestampColumn,
 		ValueColumn:     s.ValueColumn,
 		GroupBy:         []chplan.Expr{&chplan.ColumnRef{Name: s.AttributesColumn}},
+	}
+	// integral's optional strategy is the one extra scalar this generic path
+	// carries, bound as the subquery paths bind it.
+	if c.Func.Name == fnIntegral {
+		if _, _, err := threadOuterRangeFnScalars(c, rw, s, ctx); err != nil {
+			return nil, err
+		}
 	}
 	rw.StartBeyond, rw.EndBeyond = ctx.domain.windowBeyond(ms)
 	if ctx.bucketRowsAnswer(rw) {

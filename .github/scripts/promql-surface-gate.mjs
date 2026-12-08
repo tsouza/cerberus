@@ -83,8 +83,11 @@
 //   SHOWCASE       path to showcase-promql.json
 //                  (default test/e2e/grafana/compose/dashboards/showcase-promql.json)
 //   REGENERATE     when "1", rewrite ARTIFACT + ARTIFACT_DIR from the live
-//                  reference and exit 0 (artifact-regeneration mode);
-//                  otherwise verify.
+//                  reference and exit 0 (artifact-regeneration mode),
+//                  probing every symbol the pinned parser defines with the
+//                  probe `go run ./test/surface-parity/cmd/promql-probes`
+//                  prints (so it needs Go); otherwise verify the symbols
+//                  the committed inventory records.
 //   KEEP_REF       when "1", leave the reference container running on exit
 //                  (local debugging).
 //
@@ -302,6 +305,20 @@ function showcaseRejectionExprs(dash) {
   return [...exprs];
 }
 
+// parserProbes returns every symbol the verdict artifact covers with its
+// probe, as test/surface-parity derives them from the pinned parser
+// (cmd/promql-probes). Regenerate mode reads them from there rather than
+// from the inventory, because the inventory's own generation needs a
+// verdict for every parser symbol: a parser bump that adds a function
+// would otherwise leave each waiting on the other.
+function parserProbes() {
+  const res = capture('go', ['run', './test/surface-parity/cmd/promql-probes']);
+  if (res.status !== 0) {
+    die(`go run ./test/surface-parity/cmd/promql-probes failed: ${res.stderr}`);
+  }
+  return JSON.parse(res.stdout);
+}
+
 async function main() {
   let inv;
   try {
@@ -309,9 +326,9 @@ async function main() {
   } catch (e) {
     die(`cannot read/parse shards under ${INVENTORY}: ${e.message}`);
   }
-  const symbols = promSymbols(inv);
+  const symbols = REGENERATE ? parserProbes() : promSymbols(inv);
   if (symbols.length === 0) {
-    die(`${INVENTORY} carries no promql fn/aggregator entries`);
+    die(`no promql fn/aggregator symbols to probe`);
   }
 
   startReference();

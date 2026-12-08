@@ -207,6 +207,37 @@ var promModifiers = []struct {
 	{"at_end", promGauge + " @ end()"},
 }
 
+// SymbolProbe is one PromQL parser symbol whose reference verdict the
+// pinned artifact records, with the probe query that decides it.
+type SymbolProbe struct {
+	Symbol string `json:"symbol"`
+	Kind   string `json:"kind"`
+	Probe  string `json:"probe"`
+}
+
+// PromQLReferenceProbes returns every symbol promql-reference-verdicts/
+// covers — each parser.Functions function, then each [promAggregators]
+// aggregator — with its domain-aware probe. It needs no verdict, so it is
+// what .github/scripts/promql-surface-gate.mjs probes the live reference
+// with when it regenerates the artifact (cmd/promql-probes prints it): a
+// parser bump that grows the surface reaches the artifact without first
+// passing through the inventory, whose generation reads the artifact.
+func PromQLReferenceProbes() []SymbolProbe {
+	names := make([]string, 0, len(promparser.Functions))
+	for name := range promparser.Functions {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]SymbolProbe, 0, len(names)+len(promAggregators))
+	for _, name := range names {
+		out = append(out, SymbolProbe{Symbol: "fn:" + name, Kind: "function", Probe: promQLFunctionProbe(promparser.Functions[name])})
+	}
+	for _, op := range promAggregators {
+		out = append(out, SymbolProbe{Symbol: "agg:" + op, Kind: "aggregator", Probe: promQLAggregatorProbe(op)})
+	}
+	return out
+}
+
 // probePromQL enumerates the PromQL parser symbol table, synthesizes a
 // domain-aware probe per symbol, runs the cerberus verdict, reads the
 // flag-enabled-reference verdict from the pinned artifact, and
@@ -231,46 +262,19 @@ func probePromQL() ([]Entry, error) {
 
 	var entries []Entry
 
-	// Functions — parser.Functions is the authoritative map; the pinned
-	// flag-enabled reference verdict is the oracle.
-	names := make([]string, 0, len(promparser.Functions))
-	for name := range promparser.Functions {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		fn := promparser.Functions[name]
-		probe := promQLFunctionProbe(fn)
-		cv, cerr := cerberusVerdictPromQL(probe)
-		rv, rerr := ref.verdict("fn:" + name)
+	// Functions and aggregators — the pinned flag-enabled reference
+	// verdict is the oracle.
+	for _, sp := range PromQLReferenceProbes() {
+		cv, cerr := cerberusVerdictPromQL(sp.Probe)
+		rv, rerr := ref.verdict(sp.Symbol)
 		if rerr != nil {
 			return nil, rerr
 		}
 		entries = append(entries, Entry{
 			Head:          "promql",
-			Symbol:        "fn:" + name,
-			Kind:          "function",
-			Probe:         probe,
-			Cerberus:      cv,
-			Reference:     rv,
-			Class:         classify(cv, rv),
-			CerberusError: cerr,
-		})
-	}
-
-	// Aggregators.
-	for _, op := range promAggregators {
-		probe := promQLAggregatorProbe(op)
-		cv, cerr := cerberusVerdictPromQL(probe)
-		rv, rerr := ref.verdict("agg:" + op)
-		if rerr != nil {
-			return nil, rerr
-		}
-		entries = append(entries, Entry{
-			Head:          "promql",
-			Symbol:        "agg:" + op,
-			Kind:          "aggregator",
-			Probe:         probe,
+			Symbol:        sp.Symbol,
+			Kind:          sp.Kind,
+			Probe:         sp.Probe,
 			Cerberus:      cv,
 			Reference:     rv,
 			Class:         classify(cv, rv),

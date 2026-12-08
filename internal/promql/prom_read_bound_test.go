@@ -92,14 +92,29 @@ func TestPromSelectorHint(t *testing.T) {
 	}
 }
 
-// TestPromSelectorHint_ExtendedRangeSelectorsDoNotParse pins why
-// promSelectorHint has no arm for the `anchored` and `smoothed` modifiers:
-// the parser cerberus parses with refuses them.
-func TestPromSelectorHint_ExtendedRangeSelectorsDoNotParse(t *testing.T) {
-	for _, q := range []string{`rate(m[5m] anchored)`, `rate(m[5m] smoothed)`, `m smoothed`} {
-		if _, err := promparse.New().ParseExpr(q); err == nil {
-			t.Fatalf("%q parses; promSelectorHint does not widen the read for its modifier", q)
+// TestPromSelectorHint_ExtendedRangeSelectorsNeverLower pins why
+// promSelectorHint has no arm for the `smoothed` modifier or for `anchored`
+// on a range selector, both of which widen the read: the lowering rejects
+// every query carrying one, so no such selector reaches the hint. `anchored`
+// on an instant selector, which Prometheus ignores, does lower, reading what
+// the bare selector reads.
+func TestPromSelectorHint_ExtendedRangeSelectorsNeverLower(t *testing.T) {
+	at := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	lower := func(q string) error {
+		expr, err := promparse.New().ParseExpr(q)
+		if err != nil {
+			t.Fatalf("ParseExpr(%q): %v", q, err)
 		}
+		_, err = LowerAt(context.Background(), expr, schema.DefaultOTelMetrics(), at, at)
+		return err
+	}
+	for _, q := range []string{`rate(m[5m] anchored)`, `rate(m[5m] smoothed)`, `m smoothed`, `m[5m] anchored`} {
+		if err := lower(q); err == nil {
+			t.Fatalf("%q lowers; promSelectorHint does not widen the read for its modifier", q)
+		}
+	}
+	if err := lower(`m anchored`); err != nil {
+		t.Fatalf("`m anchored` does not lower: %v", err)
 	}
 }
 

@@ -39,8 +39,9 @@ type rangeWindowSurfaces struct {
 //
 // Membership notes, carried from the set this replaced:
 //
-//   - predict_linear / holt_winters / quantile_over_time carry extra
-//     scalar arguments beyond the subquery itself; the PromQL head
+//   - predict_linear / holt_winters / quantile_over_time, and integral
+//     with its optional strategy, carry extra scalar arguments beyond the
+//     subquery itself; the PromQL head
 //     threads them onto the RangeWindow the same way its non-subquery
 //     lowerers do (#1456).
 //   - `double_exponential_smoothing` is absent deliberately. It is a
@@ -93,6 +94,7 @@ var rangeWindowFuncs = map[string]rangeWindowSurfaces{
 	"ts_of_max_over_time":   {promQL: true},
 	"ts_of_min_over_time":   {promQL: true},
 	"predict_linear":        {promQL: true},
+	"integral":              {promQL: true},
 	"holt_winters":          {promQL: true},
 	"quantile_over_time":    {promQL: true},
 	// LogQL's `rate()` over a log stream. No PromQL parser produces the
