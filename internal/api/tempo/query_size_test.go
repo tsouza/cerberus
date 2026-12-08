@@ -5,6 +5,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/tsouza/cerberus/internal/schema"
 )
@@ -35,6 +36,19 @@ func sizeCapQuery(t *testing.T, n int) string {
 	return q
 }
 
+// multibyteSizeCapQuery is sizeCapQuery padded with a two-byte rune
+// instead of `x`: n bytes long but about half as many runes.
+func multibyteSizeCapQuery(t *testing.T, n int) string {
+	t.Helper()
+	const head, tail, twoByteRune = `{ .pad = "`, `" } | rate()`, "é"
+	pad := n - len(head) - len(tail)
+	q := head + strings.Repeat(twoByteRune, pad/len(twoByteRune)) + strings.Repeat("x", pad%len(twoByteRune)) + tail
+	if len(q) != n {
+		t.Fatalf("multibyteSizeCapQuery(%d) built %d bytes", n, len(q))
+	}
+	return q
+}
+
 // shortQueryBytes is the length of the control query the at-limit outcome is
 // compared with: far below any cap, so it shows what a surface answers for
 // the query shape itself.
@@ -42,13 +56,19 @@ const shortQueryBytes = 64
 
 // TestQueryExpressionSizeCap pins reference Tempo's query-size cap on every
 // surface that parses a client's TraceQL: a query one byte longer than 128
-// KiB answers 400 with Tempo's message, and a query of exactly 128 KiB
-// answers what the same query shape answers far below the cap.
+// KiB answers 400 with Tempo's message, also when its bytes are two-byte
+// runes, and a query of exactly 128 KiB answers what the same query shape
+// answers far below the cap.
 func TestQueryExpressionSizeCap(t *testing.T) {
 	t.Parallel()
 
 	maxBytes := schema.DefaultMaxQueryExpressionSizeBytes
 	over := sizeCapQuery(t, maxBytes+1)
+	// Over the cap in bytes, under it in runes: Tempo measures bytes.
+	overMultibyte := multibyteSizeCapQuery(t, maxBytes+1)
+	if runes := utf8.RuneCountInString(overMultibyte); runes > maxBytes {
+		t.Fatalf("the two-byte-rune query has %d runes; want at most %d", runes, maxBytes)
+	}
 	atLimit := sizeCapQuery(t, maxBytes)
 	short := sizeCapQuery(t, shortQueryBytes)
 	for _, ep := range parseSurfaces(t) {
@@ -57,6 +77,10 @@ func TestQueryExpressionSizeCap(t *testing.T) {
 			status, msg := ep.invoke(t, newPipelineHandler(), over)
 			if status != http.StatusBadRequest || msg != tempoDefaultSizeCapMessage {
 				t.Errorf("128 KiB + 1 byte: got %d %q; want %d %q", status, msg, http.StatusBadRequest, tempoDefaultSizeCapMessage)
+			}
+			status, msg = ep.invoke(t, newPipelineHandler(), overMultibyte)
+			if status != http.StatusBadRequest || msg != tempoDefaultSizeCapMessage {
+				t.Errorf("128 KiB + 1 byte of two-byte runes: got %d %q; want %d %q", status, msg, http.StatusBadRequest, tempoDefaultSizeCapMessage)
 			}
 			wantStatus, wantMsg := ep.invoke(t, newPipelineHandler(), short)
 			if wantStatus != http.StatusOK {

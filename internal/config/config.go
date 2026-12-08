@@ -2281,11 +2281,10 @@ func headKnobsFromEnv(v *viper.Viper, file *Lookup) (headKnobs, error) {
 	if traces.MaxTraceDuration, err = getNonNegativeDuration(v, envTempoMaxTraceDuration); err != nil {
 		return headKnobs{}, err
 	}
-	if traces.MaxQueryExpressionSizeBytes, err = getByteSizeInt(v, envTempoMaxQueryExprSize); err != nil {
-		return headKnobs{}, err
-	}
-	if traces.MaxQueryExpressionSizeBytes == 0 {
-		return headKnobs{}, fmt.Errorf("%s: must be > 0", envTempoMaxQueryExprSize)
+	traces.MaxQueryExpressionSizeBytes, err = getByteSizeInt(v, envTempoMaxQueryExprSize)
+	if err != nil || traces.MaxQueryExpressionSizeBytes == 0 {
+		return headKnobs{}, fmt.Errorf("%s: must be a byte size > 0, got %q",
+			envTempoMaxQueryExprSize, getString(v, envTempoMaxQueryExprSize))
 	}
 	return headKnobs{lokiPatternsMinVolume: minVolume, traces: traces}, nil
 }

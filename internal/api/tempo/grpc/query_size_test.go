@@ -29,7 +29,11 @@ func paddedMetricsQuery(t *testing.T, n int) string {
 	if pad < 0 {
 		t.Fatalf("paddedMetricsQuery(%d): shorter than the query's fixed text", n)
 	}
-	return head + strings.Repeat("x", pad) + tail
+	q := head + strings.Repeat("x", pad) + tail
+	if len(q) != n {
+		t.Fatalf("paddedMetricsQuery(%d) built %d bytes", n, len(q))
+	}
+	return q
 }
 
 // TestQueryExpressionSizeCapOverGRPC pins reference Tempo's query-size cap on
