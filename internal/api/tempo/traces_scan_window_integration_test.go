@@ -184,15 +184,18 @@ func TestTracesScanWindowRealCH(t *testing.T) {
 		{
 			// Grafana Traces Drilldown "Structure" tab: union-structural arm OR'd
 			// with the plain root filter, piped into select() over the nested-set
-			// intrinsics — the recursive numbering CTE OOM shape. Measured 50884
-			// (50.9x partition-spans) on a correctly-windowed run.
+			// intrinsics — the recursive numbering CTE OOM shape. Its closures,
+			// numbering walk and rows read the request window widened by the
+			// maximum trace duration, which reaches into the neighbouring
+			// day-partitions. Measured 61920 (61.9x partition-spans) on a
+			// correctly-windowed run; 80x keeps ~1.3x headroom.
 			name: "structure_tab_search",
 			path: "/api/search",
 			params: url.Values{
 				"q":     {`({ nestedSetParent < 0 } &>> { kind = server }) || ({ nestedSetParent < 0 }) | select(nestedSetParent, nestedSetLeft, nestedSetRight)`},
 				"limit": {"20"},
 			},
-			readRowsFactor: 60,
+			readRowsFactor: 80,
 		},
 		{
 			// Grafana Traces Drilldown "Comparison" tab: compare() matrix, whose
@@ -292,7 +295,7 @@ func TestTracesScanWindowRealCH(t *testing.T) {
 			// readRows: a factor set so large the bound could never meaningfully
 			// fail (e.g. a future typo) is caught here rather than silently
 			// passing vacuously. scanWinTotalSpans*scanWinBoundSlackMultiplier
-			// sits comfortably above every case's real measured bound (60000 at
+			// sits comfortably above every case's real measured bound (80000 at
 			// most) while staying well below what even a partial no-prune
 			// regression would read.
 			const scanWinBoundSlackMultiplier = 3
