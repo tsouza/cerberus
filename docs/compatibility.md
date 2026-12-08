@@ -395,7 +395,7 @@ one:
   builds its own `promql.Engine` in-process. Most PromQL fixtures live in
   the spec lane, and a change is graded here first.
 - **The compat lane** (`compatibility/prometheus/`, described above)
-  diffs against a real, separately started `prom/prometheus:v3.15.0`
+  diffs against a real, separately started `prom/prometheus:v3.16.0`
   server — the higher-confidence surface, and, per invariant 7
   (`CLAUDE.md`), the one whose behaviour is authoritative for all three
   heads.
@@ -413,9 +413,9 @@ oracle's `EnableDelayedNameRemoval` constant and fails if they disagree,
 so a change to either side surfaces as a CI failure naming both sites.
 
 One residual difference is intentional: the oracle's parser options
-(`promqltest.TestParserOpts`) accept a broader grammar — experimental
-functions, extended range selectors, duration expressions, binop fill
-modifiers — than the compat server's single enabled flag. That is a PARSE
+(`promqltest.TestParserOpts`) accept a broader grammar — binop fill
+modifiers and unquoted Unicode letters and dots in names — than the compat
+server, which enables only experimental functions. That is a PARSE
 acceptance difference, not an ANSWER difference (an upstream parse
 rejection on a cerberus-only extension is a fact about the fixture, not a
 parity failure), so it is not held to the same rule. See

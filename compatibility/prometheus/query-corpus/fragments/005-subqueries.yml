@@ -132,3 +132,18 @@
   # Each inner step of a subquery over a bare selector is an instant
   # selection, which a stale marker ends.
   - query: 'count_over_time(demo_disappearing_requests_total[10m:1m])'
+
+  # Duration expressions in a range, an offset, and a subquery's range and
+  # step, including the request's step() and range(), and two Prometheus
+  # refuses while it builds the query.
+  - query: 'rate(demo_cpu_usage_seconds_total[1m+1m])'
+  - query: 'demo_memory_usage_bytes offset (1m*2)'
+  - query: 'rate(demo_cpu_usage_seconds_total[2m] offset -(30s))'
+  - query: 'max_over_time(demo_memory_usage_bytes[5m+5m:30s*2])'
+  - query: 'max_over_time(demo_memory_usage_bytes[step()*4:step()])'
+  - query: 'avg_over_time(demo_memory_usage_bytes[range()])'
+  - query: 'rate(demo_cpu_usage_seconds_total[1m+1m] @ end())'
+  - query: 'rate(demo_cpu_usage_seconds_total[2m-2m])'
+    should_fail: true
+  - query: 'demo_memory_usage_bytes offset (1m / (1m - 1m))'
+    should_fail: true

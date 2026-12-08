@@ -205,11 +205,11 @@ func TestInstantDomainParity_ChDB(t *testing.T) {
 			"past_ceiling_ts_of_max", `ts_of_max_over_time(vector(1)[5m:1m] @ 10000000000)`, instantDomainEval,
 			[]instantDomainRow{idRow(noLabels, idConst(9999999960))},
 		},
-		// Prometheus reports max(t, 0) for the last sample of a float-only
-		// window, so a window before 1970 reports 0.
+		// The last sample's timestamp, before 1970 too: Prometheus's wrapped
+		// instant in 1754 for year one, as for timestamp() above.
 		{
 			"year_one_ts_of_last", `ts_of_last_over_time(vector(1)[5m:1m] @ -62135596800)`, instantDomainEval,
-			[]instantDomainRow{idRow(noLabels, idConst(0))},
+			[]instantDomainRow{idRow(noLabels, idConst(-6795364620))},
 		},
 		// Mixes of a constant arm and a read: `or` keeps the constant
 		// side, arithmetic answers nothing.

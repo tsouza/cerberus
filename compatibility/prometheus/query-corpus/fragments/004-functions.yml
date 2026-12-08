@@ -114,3 +114,17 @@
   # absent() fires at a stale marker, while an earlier raw sample is still
   # inside the lookback.
   - query: 'absent(demo_disappearing_requests_total{instance="demo.promlabs.com:10001"})'
+  # integral(): the trapezoidal default, each named strategy, and a strategy
+  # outside 0-2, which Prometheus answers with the trapezoidal rule.
+  - query: 'integral(demo_memory_usage_bytes[5m])'
+  - query: 'integral(demo_memory_usage_bytes[5m], 0)'
+  - query: 'integral(demo_memory_usage_bytes[5m], 1)'
+  - query: 'integral(demo_memory_usage_bytes[5m], 2)'
+  - query: 'integral(demo_memory_usage_bytes[5m], 2.5)'
+  - query: 'integral(rate(demo_cpu_usage_seconds_total[1m])[5m:30s])'
+  # The anchored and smoothed range-selector modifiers over a function outside
+  # the modifier's safe set: Prometheus refuses the query.
+  - query: 'max_over_time(demo_memory_usage_bytes[5m] anchored)'
+    should_fail: true
+  - query: 'changes(demo_memory_usage_bytes[5m] smoothed)'
+    should_fail: true

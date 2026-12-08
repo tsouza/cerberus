@@ -3,11 +3,14 @@ package migrate
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
 	"github.com/prometheus/common/model"
 	promparser "github.com/prometheus/prometheus/promql/parser"
+
+	"github.com/tsouza/cerberus/internal/promql/promparse"
 )
 
 // LookbackVersion is the schema version stamped into every emitted Lookback.
@@ -37,14 +40,20 @@ const LookbackVersion = 1
 // deliberately NOT folded in: it is a server setting, not a property of the
 // operator's query, and adding it here would make the retention figure move
 // when an unrelated flag changes.
+//
+// A range or offset spelled as a duration expression (`[1m+1m]`,
+// `offset (1h*2)`) reaches back by the value it evaluates to; the walk runs
+// only after [anchorReason] has set aside every query whose durations name
+// the request's `step()` or `range()`, and after [checkDurations] has
+// refused every expression Prometheus refuses.
 func reachOf(node promparser.Node) time.Duration {
 	switch n := node.(type) {
 	case *promparser.VectorSelector:
-		return n.OriginalOffset
+		return durationOf(n.OriginalOffset, n.OriginalOffsetExpr)
 	case *promparser.MatrixSelector:
-		return n.Range + reachOf(n.VectorSelector)
+		return durationOf(n.Range, n.RangeExpr) + reachOf(n.VectorSelector)
 	case *promparser.SubqueryExpr:
-		return n.Range + n.OriginalOffset + reachOf(n.Expr)
+		return durationOf(n.Range, n.RangeExpr) + durationOf(n.OriginalOffset, n.OriginalOffsetExpr) + reachOf(n.Expr)
 	default:
 		var max time.Duration
 		for i, child := range promparser.Children(node) {
@@ -55,6 +64,50 @@ func reachOf(node promparser.Node) time.Duration {
 		}
 		return max
 	}
+}
+
+// durationOf returns a range or offset: literal when expr is nil, else
+// expr's value. expr names neither `step()` nor `range()` and evaluates
+// ([checkDurations]), so the request's step and range it is evaluated with
+// are never read.
+func durationOf(literal time.Duration, expr *promparser.DurationExpr) time.Duration {
+	if expr == nil {
+		return literal
+	}
+	d, _ := promparse.EvalDuration(expr, 0, 0, true)
+	return d
+}
+
+// checkDurations returns the error Prometheus refuses a query with for the
+// first of its duration expressions it cannot evaluate (a range or step that
+// is not positive, a division by zero), or nil. An expression naming the
+// request's `step()` or `range()` is valid or not only per request, so it is
+// not checked.
+func checkDurations(node promparser.Node) error {
+	var err error
+	promparser.Inspect(node, func(n promparser.Node, _ []promparser.Node) error {
+		for _, op := range promparse.Durations(n) {
+			if op.Expr != nil && err == nil && !requestDurationExpr(op.Expr) {
+				_, err = promparse.EvalDuration(op.Expr, 0, 0, op.AllowNegative)
+			}
+		}
+		return err
+	})
+	return err
+}
+
+// requestDurationExpr reports whether e names the request's `step()` or
+// `range()`.
+func requestDurationExpr(e *promparser.DurationExpr) bool {
+	if e == nil {
+		return false
+	}
+	if e.Op == promparser.STEP || e.Op == promparser.RANGE {
+		return true
+	}
+	lhs, _ := e.LHS.(*promparser.DurationExpr)
+	rhs, _ := e.RHS.(*promparser.DurationExpr)
+	return requestDurationExpr(lhs) || requestDurationExpr(rhs)
 }
 
 // QueryLookback is one PromQL corpus query's reach, carried with the provenance
@@ -77,8 +130,11 @@ type QueryLookback struct {
 //   - Anchored    — PromQL queries pinned by an `@` modifier. Their reach is
 //     measured from a fixed instant rather than from evaluation time, so it is
 //     not a lookback and cannot be folded into Longest without inventing a clock.
+//     A query whose range or offset names the request's `step()` or `range()`
+//     is listed here too: its reach depends on the request.
 //   - NonPromQL   — LogQL / TraceQL entries; this walk is the PromQL AST's.
-//   - Unparseable — entries the PromQL parser rejected.
+//   - Unparseable — entries the PromQL parser rejected, and those whose
+//     duration expressions Prometheus refuses.
 //
 // len(ByQuery) + len(Anchored) + len(NonPromQL) + len(Unparseable) always equals
 // the number of corpus queries.
@@ -123,6 +179,13 @@ func MaxLookback(c Corpus) Lookback {
 			lb.Anchored = append(lb.Anchored, SkippedEntry{Source: q.Source, Reason: why})
 			continue
 		}
+		if err := checkDurations(ast); err != nil {
+			lb.Unparseable = append(lb.Unparseable, SkippedEntry{
+				Source: q.Source,
+				Reason: fmt.Sprintf("PromQL Prometheus refuses: %v", err),
+			})
+			continue
+		}
 		reach := reachOf(ast)
 		if reach > longest {
 			longest = reach
@@ -143,8 +206,11 @@ func MaxLookback(c Corpus) Lookback {
 	return lb
 }
 
-// anchorReason reports why an expression is pinned to a fixed instant, or the
-// empty string when its reach is a plain relative lookback. An `@` modifier —
+// anchorReason reports why an expression's reach cannot be stated offline, or
+// the empty string when its reach is a plain relative lookback. A range or
+// offset that names the request's `step()` or `range()` reaches back by an
+// amount only the request decides. A subquery step that names them does not
+// move the reach. An `@` modifier —
 // absolute (`@ 1600000000`) or window-relative (`@ start()` / `@ end()`) —
 // evaluates its selector at an instant that is not the query's own evaluation
 // time, so the distance it reads back cannot be stated as a lookback offline.
@@ -156,15 +222,27 @@ func anchorReason(node promparser.Node) string {
 			startOrEnd promparser.ItemType
 			text       string
 		)
+		// The ranges and offsets that make up the reach; a subquery's step
+		// does not.
+		var reach []*promparser.DurationExpr
 		switch v := n.(type) {
 		case *promparser.VectorSelector:
 			ts, startOrEnd, text = v.Timestamp, v.StartOrEnd, v.String()
+			reach = []*promparser.DurationExpr{v.OriginalOffsetExpr}
+		case *promparser.MatrixSelector:
+			text = v.String()
+			reach = []*promparser.DurationExpr{v.RangeExpr}
 		case *promparser.SubqueryExpr:
 			ts, startOrEnd, text = v.Timestamp, v.StartOrEnd, v.String()
+			reach = []*promparser.DurationExpr{v.RangeExpr, v.OriginalOffsetExpr}
 		default:
 			return nil
 		}
 		switch {
+		case slices.ContainsFunc(reach, requestDurationExpr):
+			reason = fmt.Sprintf(
+				"a range or offset names the request's step() or range() (%s); its reach is not a lookback", text,
+			)
 		case ts != nil:
 			reason = fmt.Sprintf(
 				"pinned to an absolute instant by an @ modifier (%s); its reach is not a lookback", text,

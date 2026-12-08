@@ -8,6 +8,7 @@
     "42",
     "demo_memory_usage_bytes >= 1.2345",
     "last_over_time(demo_memory_usage_bytes[1h])",
+    "max_over_time(demo_memory_usage_bytes[5m] anchored)",
     "min without(instance, type) (demo_memory_usage_bytes)",
     "rate(demo_cpu_usage_seconds_total[1m]) + rate(demo_cpu_usage_seconds_total[1m])",
     "stddev_over_time(demo_memory_usage_bytes[1h])",

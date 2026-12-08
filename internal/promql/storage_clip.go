@@ -37,6 +37,7 @@ var sampleSetRangeFunctions = map[string]bool{
 	"first_over_time":              true,
 	fnHoltWinters:                  true,
 	"idelta":                       true,
+	fnIntegral:                     true,
 	"irate":                        true,
 	lastOverTimeWindowFn:           true,
 	"mad_over_time":                true,

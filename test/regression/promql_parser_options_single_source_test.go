@@ -7,16 +7,12 @@ package regression
 // `parser.NewParser(parser.Options{EnableExperimentalFunctions: true})` inline
 // — the PromQL HTTP handler, both offline explain langs, the migration rule
 // graph and six bench-report harnesses — with nothing holding the ten in
-// agreement. That is a DRY defect on its face, but one of those options is
-// load-bearing: with ExperimentalDurationExpr unset the grammar rejects a
-// duration EXPRESSION, which is the only spelling that parses to a ZERO
-// MatrixSelector.Range, and the histogram-quantile lowerings bind their window
-// and staleness bounds from that field with no positivity guard (the guards
-// were deleted in #2970 on precisely that proof). Enabling the option at ONE
-// entry point would have re-opened a degenerate window THERE while the other
-// nine stayed correct, and no test in the tree would have said so — the pin
-// that asserts the invariant constructed an ELEVENTH copy of the options, so
-// it was asserting about itself.
+// agreement. That is a DRY defect on its face, and the options decide which
+// syntax reaches the lowering: an option enabled at ONE entry point admits
+// syntax the lowering has no arm for THERE while the other nine refuse it,
+// and no test in the tree would have said so — the pin that asserted the
+// invariant constructed an ELEVENTH copy of the options, so it was asserting
+// about itself.
 //
 // WHAT THIS ENFORCES. [promparse.New] is the single construction site. Any
 // other non-test file that calls the upstream parser's NewParser is a site
@@ -133,9 +129,8 @@ func TestPromQLParserOptionsHaveASingleSource(t *testing.T) {
 
 	if len(offenders) > 0 {
 		t.Fatalf("non-test files construct a PromQL parser outside %s:\n  %s\n\n"+
-			"Each such site carries its own copy of parser.Options, and one of those options "+
-			"(ExperimentalDurationExpr) decides whether MatrixSelector.Range can be zero — which "+
-			"the histogram-quantile lowerings bind their window from without a positivity guard. "+
+			"Each such site carries its own copy of parser.Options, which decide what syntax "+
+			"reaches the lowering. "+
 			"Call %s() instead; if the options genuinely need to differ at this site, that is a "+
 			"lowering question, not a local flag.",
 			promparseImplFile, strings.Join(offenders, "\n  "), promparseSelector)

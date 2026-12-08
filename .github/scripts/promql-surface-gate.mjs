@@ -83,8 +83,11 @@
 //   SHOWCASE       path to showcase-promql.json
 //                  (default test/e2e/grafana/compose/dashboards/showcase-promql.json)
 //   REGENERATE     when "1", rewrite ARTIFACT + ARTIFACT_DIR from the live
-//                  reference and exit 0 (artifact-regeneration mode);
-//                  otherwise verify.
+//                  reference and exit 0 (artifact-regeneration mode),
+//                  probing every symbol the pinned parser defines with the
+//                  probe test/surface-parity's TestPromQLReferenceProbes
+//                  writes (so it needs Go); otherwise verify the symbols
+//                  the committed inventory records.
 //   KEEP_REF       when "1", leave the reference container running on exit
 //                  (local debugging).
 //
@@ -302,6 +305,29 @@ function showcaseRejectionExprs(dash) {
   return [...exprs];
 }
 
+// parserProbes returns every symbol the verdict artifact covers with its
+// probe, as test/surface-parity derives them from the pinned parser
+// (TestPromQLReferenceProbes writes them where SURFACE_PROMQL_PROBES_OUT
+// names). Regenerate mode reads them from there rather than from the
+// inventory, because the inventory's own generation needs a verdict for
+// every parser symbol: a parser bump that adds a function would otherwise
+// leave each waiting on the other.
+function parserProbes() {
+  const dir = mkdtempSync(join(tmpdir(), 'promql-probes-'));
+  const out = join(dir, 'probes.json');
+  try {
+    const res = capture('go', ['test', '-count=1', '-run', '^TestPromQLReferenceProbes$', './test/surface-parity/'], {
+      env: { ...process.env, SURFACE_PROMQL_PROBES_OUT: out },
+    });
+    if (res.status !== 0) {
+      die(`go test -run TestPromQLReferenceProbes ./test/surface-parity/ failed: ${res.stdout}${res.stderr}`);
+    }
+    return JSON.parse(readFileSync(out, 'utf8'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   let inv;
   try {
@@ -309,9 +335,9 @@ async function main() {
   } catch (e) {
     die(`cannot read/parse shards under ${INVENTORY}: ${e.message}`);
   }
-  const symbols = promSymbols(inv);
+  const symbols = REGENERATE ? parserProbes() : promSymbols(inv);
   if (symbols.length === 0) {
-    die(`${INVENTORY} carries no promql fn/aggregator entries`);
+    die(`no promql fn/aggregator symbols to probe`);
   }
 
   startReference();

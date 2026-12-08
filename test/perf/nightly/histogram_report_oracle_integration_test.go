@@ -148,7 +148,7 @@ func loadHistogramReportOracle(ctx context.Context, t *testing.T, client *chclie
 	const oracleMaxSamples = 20_000_000
 	const oracleTimeout = 2 * time.Minute
 	engine := promengine.NewEngine(promengine.EngineOpts{MaxSamples: oracleMaxSamples, Timeout: oracleTimeout, LookbackDelta: lookback})
-	query, err := engine.NewRangeQuery(ctx, queryable, promengine.NewPrometheusQueryOpts(false, lookback), expression, start, end, step)
+	query, err := engine.NewRangeQuery(ctx, queryable, promengine.NewPrometheusQueryOpts(false, lookback, nil), expression, start, end, step)
 	if err != nil {
 		t.Fatal(err)
 	}

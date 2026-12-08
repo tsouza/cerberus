@@ -14,6 +14,7 @@
     "idelta(demo_cpu_usage_seconds_total[15m])",
     "idelta(demo_shifting_latency_exp_hist[1m])",
     "increase(demo_delta_requests_total[15s])",
+    "integral(rate(demo_cpu_usage_seconds_total[1m])[5m:30s])",
     "label_replace(demo_num_cpus, \"job\", \"\", \"dst\", \".*\")",
     "max by(instance, type) (demo_memory_usage_bytes)",
     "max_over_time(absent(demo_memory_usage_bytes)[5m:1m])",

@@ -12,6 +12,7 @@
     "demo_memory_usage_bytes != (1 * 2 + 4 / 6 - 10)",
     "demo_memory_usage_bytes offset 10m",
     "increase(demo_delta_requests_total[1h])",
+    "integral(demo_memory_usage_bytes[5m], 2.5)",
     "min by(instance) (demo_memory_usage_bytes)",
     "min without() (demo_memory_usage_bytes)",
     "quantile_over_time(0.75, demo_memory_usage_bytes[1h])",

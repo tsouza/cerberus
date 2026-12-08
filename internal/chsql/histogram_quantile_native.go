@@ -85,14 +85,10 @@
 //     Regions: idx ∈ [1, nlen] is the negative-side walk;
 //     idx = nlen+1 is the zero bucket; idx > nlen+1 is the positive
 //     walk. (nlen = length(NegativeBucketCounts).)
-//  5. fraction = rebasedRank / bucketCount(valueIdx), where
-//     valueIdx normally equals idx. For a NaN Sum, reference Prometheus
-//     continues the forward iterator to its end to detect NaN skew after
-//     rebasing the rank in idx. That annotation scan leaves `bucket` on
-//     the final iterated bucket, and the subsequent interpolation uses
-//     that bucket's geometry and count. valueIdx reproduces that observable
-//     behavior by selecting the last positive bucket, otherwise the
-//     populated zero bucket, otherwise the last negative bucket.
+//  5. fraction = rebasedRank / bucketCount(idx), interpolated in the
+//     rank-walk stop bucket's geometry, a NaN Sum included: reference
+//     Prometheus's NaN-skew annotation scan counts the remaining buckets
+//     without moving the selected one.
 //     rebasedRank is reference's own per-direction rebasing of the
 //     remaining rank, and each arm is written against the running count
 //     THAT arm accumulated (step 4's cum / revCum), clamped to rankBase
@@ -194,7 +190,6 @@ const (
 	hqQuantileRevCumColumn         = "_cerb_hq_revcum"
 	hqQuantileIdxColumn            = "_cerb_hq_idx"
 	hqQuantileRunningCountColumn   = "_cerb_hq_count"
-	hqQuantileValueIdxColumn       = "_cerb_hq_value_idx"
 	hqQuantileFirstPopulatedColumn = "_cerb_hq_first_populated"
 	hqQuantileLastPopulatedColumn  = "_cerb_hq_last_populated"
 )
@@ -205,7 +200,6 @@ type hqNativeHelperColumns struct {
 	revCum         string
 	idx            string
 	runningCount   string
-	valueIdx       string
 	firstPopulated string
 	lastPopulated  string
 }
@@ -439,7 +433,6 @@ func hqNativeBindPrepared(h *chplan.HistogramQuantileNative, needsReverse bool, 
 func hqNativeBoundValue(h *chplan.HistogramQuantileNative, prepared hqNativeHelperColumns, suffix string) Frag {
 	idxName := hqQuantileIdxColumn + suffix
 	runningCountName := hqQuantileRunningCountColumn + suffix
-	valueIdxName := hqQuantileValueIdxColumn + suffix
 	idxW := newHQNativeWriters(h, prepared)
 	return hqNativeLet([]hqNativeBinding{{idxName, idxW.idx()}}, func() Frag {
 		indexed := prepared
@@ -447,11 +440,9 @@ func hqNativeBoundValue(h *chplan.HistogramQuantileNative, prepared hqNativeHelp
 		stopW := newHQNativeWriters(h, indexed)
 		return hqNativeLet([]hqNativeBinding{
 			{runningCountName, stopW.runningCount()},
-			{valueIdxName, stopW.valueIdx()},
 		}, func() Frag {
 			helpers := indexed
 			helpers.runningCount = runningCountName
-			helpers.valueIdx = valueIdxName
 			return histogramQuantileNativeValueFrag(h, helpers)
 		})
 	})
@@ -528,7 +519,7 @@ func histogramQuantileNativeValueFrag(h *chplan.HistogramQuantileNative, helpers
 		"pow",
 		w.base(),
 		Sub(
-			Add(Add(Col(no), Paren(Sub(w.nLen(), w.valueIdx()))), InlineLit(1)),
+			Add(Add(Col(no), Paren(Sub(w.nLen(), w.idx()))), InlineLit(1)),
 			w.fraction(),
 		),
 	))
@@ -547,7 +538,7 @@ func histogramQuantileNativeValueFrag(h *chplan.HistogramQuantileNative, helpers
 		"pow",
 		w.base(),
 		Add(
-			Add(Col(po), Paren(Sub(Sub(w.valueIdx(), w.nLen()), InlineLit(2)))),
+			Add(Col(po), Paren(Sub(Sub(w.idx(), w.nLen()), InlineLit(2)))),
 			w.fraction(),
 		),
 	)
@@ -601,8 +592,8 @@ func histogramQuantileNativeValueFrag(h *chplan.HistogramQuantileNative, helpers
 				If(Eq(w.phi(), InlineLit(0)), phiLow,
 					If(Eq(w.phi(), InlineLit(1)), phiHigh,
 						If(Eq(w.idx(), InlineLit(0)), exhausted,
-							If(Lte(w.valueIdx(), w.nLen()), negInterp,
-								If(Eq(w.valueIdx(), Add(w.nLen(), InlineLit(1))), zeroInterp, posInterp))))))))
+							If(Lte(w.idx(), w.nLen()), negInterp,
+								If(Eq(w.idx(), Add(w.nLen(), InlineLit(1))), zeroInterp, posInterp))))))))
 
 	if h.PhiExpr == nil {
 		return core
@@ -632,7 +623,6 @@ type hqNativeWriters struct {
 	idx           func() Frag
 	runningCount  func() Frag
 	rebasedRank   func() Frag
-	valueIdx      func() Frag
 	nLen          func() Frag
 	pLen          func() Frag
 	zt            func() Frag
@@ -961,17 +951,6 @@ func newHQNativeWriters(h *chplan.HistogramQuantileNative, helpers hqNativeHelpe
 			Eq(Col(zc), InlineLit(0)),
 		)
 	}
-	// valueIdx is the bucket whose geometry and count reference uses for
-	// interpolation. Normally it is the rank walk's stop bucket. With a
-	// NaN Sum, Prometheus continues the forward iterator after rebasing the
-	// rank so it can detect NaN skew; that scan leaves the iterator on its
-	// final bucket, which the subsequent interpolation observes.
-	w.valueIdx = func() Frag {
-		if helpers.valueIdx != "" {
-			return Col(helpers.valueIdx)
-		}
-		return If(w.sumIsNaN(), w.lastIterated(), w.idx())
-	}
 	// first / last POPULATED position in the same concatenated walk order
 	// `cum` uses, so they index into the identical bucket geometry the
 	// interpolation branches read. Reference Prometheus's rank walk skips
@@ -1039,15 +1018,12 @@ func newHQNativeWriters(h *chplan.HistogramQuantileNative, helpers hqNativeHelpe
 			w.zt(),
 		)
 	}
-	// fraction = rebasedRank / bucketCount(valueIdx). The numerator is
-	// rebased in the rank-walk stop bucket, while the denominator follows
-	// valueIdx: for a NaN Sum, reference's trailing annotation scan leaves
-	// `bucket` on the final iterated bucket before it divides by
-	// bucket.Count.
+	// fraction = rebasedRank / bucketCount(idx), both in the rank-walk stop
+	// bucket.
 	w.fraction = func() Frag {
 		return Div(
 			Paren(w.rebasedRank()),
-			Subscript(w.buckets(), w.valueIdx()),
+			Subscript(w.buckets(), w.idx()),
 		)
 	}
 

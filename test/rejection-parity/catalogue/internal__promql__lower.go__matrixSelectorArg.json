@@ -5,10 +5,10 @@
       "site": "internal/promql/lower.go:matrixSelectorArg#064574ba",
       "message": "promql: %s expects exactly 1 argument, got %d",
       "class": "internal",
-      "rationale": "parser-enforced arity: the range-vector functions are pinned at one argument in parser.Functions",
+      "rationale": "parser-enforced arity: the range-vector functions are pinned at one argument in parser.Functions, and integral at one or two (Variadic 1), which this guard admits",
       "evidence": {
         "guard": [
-          "if len(c.Args) != 1"
+          "if len(c.Args) != 1 \u0026\u0026 (c.Func.Name != fnIntegral || len(c.Args) != integralWithStrategyArity)"
         ],
         "callers": [
           "lowerRangeVectorCall"
@@ -23,7 +23,7 @@
       "rationale": "the parser only builds MatrixSelector around a VectorSelector",
       "evidence": {
         "guard": [
-          "past returning if len(c.Args) != 1",
+          "past returning if len(c.Args) != 1 \u0026\u0026 (c.Func.Name != fnIntegral || len(c.Args) != integralWithStrategyArity)",
           "past returning if !ok",
           "if !ok"
         ],
@@ -40,7 +40,7 @@
       "rationale": "subquery arguments are intercepted by lowerOuterRangeFnOverSubquery; the parser's typechecker admits only matrix-typed arguments otherwise",
       "evidence": {
         "guard": [
-          "past returning if len(c.Args) != 1",
+          "past returning if len(c.Args) != 1 \u0026\u0026 (c.Func.Name != fnIntegral || len(c.Args) != integralWithStrategyArity)",
           "if !ok"
         ],
         "callers": [

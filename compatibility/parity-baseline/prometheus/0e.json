@@ -4,6 +4,7 @@
   "bucket": "0e",
   "cases": [
     "avg_over_time(demo_memory_usage_bytes[5m])",
+    "avg_over_time(demo_memory_usage_bytes[range()])",
     "delta(demo_cpu_usage_seconds_total[15s] offset 10m)",
     "delta(demo_cpu_usage_seconds_total[5m] offset -5m)",
     "demo_memory_usage_bytes ^ on(instance, job, type) demo_memory_usage_bytes",

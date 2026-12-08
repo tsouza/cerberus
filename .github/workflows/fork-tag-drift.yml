@@ -11,6 +11,10 @@ name: fork-tag-drift
 # `require` and the reference image. `.github/scripts/fork-tag-drift.mjs` has
 # the logic; docs/upstream-forks.md describes the flow.
 #
+# The job also fails when the forks-monitor itself has stopped
+# (`.github/scripts/fork-monitor-health.mjs`), since a stopped monitor mints
+# no tags and leaves the drift step above with nothing to report.
+#
 # Token: the pull request has to run its checks, which a push or a pull
 # request made with GITHUB_TOKEN does not do, so the checkout persists
 # RELEASE_PAT as the push credential and `gh` uses it too. The job checks
@@ -45,8 +49,19 @@ jobs:
       - name: fork-tag-drift self-test
         run: node .github/scripts/run-node-tests.mjs .github/scripts/fork-tag-drift.test.mjs
 
+      - name: fork-monitor-health self-test
+        run: node .github/scripts/run-node-tests.mjs .github/scripts/fork-monitor-health.test.mjs
+
       - name: Bump stale fork replaces
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.RELEASE_PAT }}
         run: node .github/scripts/fork-tag-drift.mjs
+
+      # Last, so a stopped monitor still lets the bumps above go out. It fails
+      # this job when the forks-monitor's workflow is not active, its last
+      # success is stale, or the newest Prometheus release has no fork tag.
+      - name: Check the forks-monitor is cutting tags
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+        run: node .github/scripts/fork-monitor-health.mjs
