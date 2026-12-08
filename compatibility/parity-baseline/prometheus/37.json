@@ -5,6 +5,7 @@
   "cases": [
     "0.12345 > demo_memory_usage_bytes",
     "day_of_week(demo_batch_last_success_timestamp_seconds offset 10m)",
+    "demo_memory_usage_bytes offset (1m / (1m - 1m))",
     "demo_num_cpus + on(instance) demo_num_cpus",
     "hour(avg_over_time({__name__=~\"demo_disk_usage_bytes|demo_disk_total_bytes\"}[1h]))",
     "increase(demo_disappearing_requests_total[1s])",

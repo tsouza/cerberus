@@ -332,7 +332,7 @@ func dropFamilyRangeVectorCallOverExpHistogramSubqueryInner(expr parser.Expr, s 
 	if !ok || !histogramSubqueryFloatOnlyDropFunc(call.Func.Name) {
 		return nil, false, nil
 	}
-	arity, matrixArg := subqueryInnerRangeFnShape(call.Func.Name)
+	arity, matrixArg := subqueryInnerRangeFnShape(call)
 	if len(call.Args) != arity {
 		return nil, false, nil
 	}
@@ -977,7 +977,7 @@ func lowerSubqueryOverCall(
 	if !chplan.IsPromQLRangeWindowFunc(canonicalRangeWindowFunc(call.Func.Name)) {
 		return lowerSubqueryOverInstantCall(sub, call, step, s, ctx)
 	}
-	arity, matrixArg := subqueryInnerRangeFnShape(call.Func.Name)
+	arity, matrixArg := subqueryInnerRangeFnShape(call)
 	if len(call.Args) != arity {
 		return nil, fmt.Errorf("promql: subquery inner %s expects exactly %d argument(s), got %d",
 			call.Func.Name, arity, len(call.Args))
@@ -1094,14 +1094,19 @@ func lowerSubqueryOverCall(
 // `double_exponential_smoothing(m[5m], 0.5, 0.5)[10m:1m]` (a shape
 // reference Prometheus answers) from being rejected as "expects exactly
 // 1 argument".
-func subqueryInnerRangeFnShape(fn string) (arity, matrixArg int) {
-	switch fn {
+func subqueryInnerRangeFnShape(call *parser.Call) (arity, matrixArg int) {
+	switch call.Func.Name {
 	case fnPredictLinear:
 		return 2, 0
 	case fnHoltWinters, "double_exponential_smoothing":
 		return 3, 0
 	case fnQuantileOverTime:
 		return 2, 1
+	case fnIntegral:
+		// The strategy argument is optional.
+		if len(call.Args) == integralWithStrategyArity {
+			return integralWithStrategyArity, 0
+		}
 	}
 	return 1, 0
 }
@@ -2076,6 +2081,24 @@ func threadOuterRangeFnScalars(
 			return nil, false, ferr
 		}
 		bindHoltWintersFactors(rw, sf, tf, sfExpr, tfExpr)
+	case fnIntegral:
+		if len(outer.Args) != integralWithStrategyArity {
+			// The one-argument form: the emitter's default strategy.
+			return value, false, nil
+		}
+		if strategy, ok := tryScalarLiteral(outer.Args[1]); ok {
+			rw.Scalars = []float64{strategy}
+		} else {
+			// A chplan.RangeWindow scalar argument is evaluated inside the
+			// windowed-array emitter, whose scope carries the window's own arrays
+			// rather than a per-row evaluation anchor, so the value binds once per
+			// statement here.
+			computed, cerr := lowerScalarArg(outer.Args[1], s, ctx.withPinnedScalars())
+			if cerr != nil {
+				return nil, false, cerr
+			}
+			rw.ScalarExprs = []chplan.Expr{computed}
+		}
 	case "quantile_over_time":
 		if len(outer.Args) != 2 {
 			return nil, false, fmt.Errorf("promql: quantile_over_time expects 2 arguments, got %d", len(outer.Args))

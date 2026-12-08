@@ -1547,6 +1547,15 @@ func classifyEngineError(err error) error {
 	if ae := classifySentinelError(err); ae != nil {
 		return ae
 	}
+	// A duration expression the engine refuses (`x[2m-2m]`, `x[5m:step()]`
+	// in an instant query) is refused by reference Prometheus while it
+	// builds the query, before evaluation: 400 errorType=bad_data, though
+	// cerberus only meets it once the lowering has the request's step and
+	// range.
+	var de *promparse.DurationError
+	if errors.As(err, &de) {
+		return &apiError{Kind: ErrBadData, Err: err, Status: http.StatusBadRequest}
+	}
 	var ps *parseStageError
 	if errors.As(err, &ps) {
 		switch ps.stage {

@@ -7,6 +7,7 @@
     "NaN",
     "abs(demo_latency_exp_hist)",
     "avg_over_time(demo_memory_usage_bytes[5m] offset 1m)",
+    "changes(demo_memory_usage_bytes[5m] smoothed)",
     "delta(nonexistent_metric[5m])",
     "demo_memory_usage_bytes[5m]",
     "demo_sparse_memory_bytes unless demo_memory_usage_bytes",

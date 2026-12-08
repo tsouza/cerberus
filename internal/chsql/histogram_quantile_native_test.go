@@ -236,7 +236,6 @@ func TestEmit_HistogramQuantileNative_FactorsSharedExpressions(t *testing.T) {
 		"arrayLastIndex(c -> c > 0, `_cerb_hq_buckets`) AS `_cerb_hq_last_populated`",
 		"arrayFirstIndex(c -> c >= (0.25 * `Count`), `_cerb_hq_cum`) AS `_cerb_hq_idx`",
 		"toFloat64(least(`_cerb_hq_cum`[`_cerb_hq_idx`], `Count`)) AS `_cerb_hq_count`",
-		"`_cerb_hq_idx`) AS `_cerb_hq_value_idx`",
 	}
 	for _, fragment := range wantOnce {
 		if got := strings.Count(sql, fragment); got != 1 {

@@ -1,0 +1,17 @@
+{
+  "entries": [
+    {
+      "head": "promql",
+      "site": "internal/promql/range_modifiers.go:rangeModifierFunctionError#f8e262bb",
+      "message": "%s modifier can only be used with: %s - not with %s",
+      "class": "rejection",
+      "trigger_query": "max_over_time(demo_memory_usage_bytes[5m] anchored)",
+      "evidence": {
+        "guard": null,
+        "callers": [
+          "rangeModifierError"
+        ]
+      }
+    }
+  ]
+}

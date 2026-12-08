@@ -3,6 +3,7 @@
   "head": "tempo",
   "bucket": "15",
   "cases": [
-    "metrics_range | metrics_rate_after_aggregate_filter_coalesce"
+    "metrics_range | metrics_rate_after_aggregate_filter_coalesce",
+    "tag_values_v2 | tag_values_v2_condition_group_unscoped_cap"
   ]
 }

@@ -208,10 +208,8 @@ func (p metricsPipeline) Route(ctx context.Context, r metricsPipelineRouter) err
 		}
 		return r.Histogram(ctx, p.histogram)
 	case metricsPipelineCompare:
-		if len(p.Stages) > 0 {
-			return p.rejectSecondStage("compare()",
-				"compare() series carry the __meta_type split, not a scalar Value to rank or threshold")
-		}
+		// Validation rejects a compare() with a second stage before any
+		// route (ast's validate), so p.Stages is empty here.
 		return r.Compare(ctx, p.compare)
 	case metricsPipelineUnclassified:
 	}
