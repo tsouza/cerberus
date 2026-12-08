@@ -362,6 +362,51 @@
       "status": "active"
     },
     {
+      "id": "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+      "contract": "TRACEQL-STATEMENT-WINDOW-PER-TRACE-LOOKBACK",
+      "verifier": "VERIFIER-CHDB-HANDLER-ROUNDTRIP",
+      "evidence_class": "execution",
+      "independence_group": "metrics-window-handler-chdb",
+      "test_ref": "internal/api/tempo/metrics_function_window_chdb_test.go:TestMetricsFunctionWindowHistogram_ChDB",
+      "status": "active"
+    },
+    {
+      "id": "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
+      "contract": "TRACEQL-STATEMENT-WINDOW-PER-TRACE-LOOKBACK",
+      "verifier": "VERIFIER-CHDB-HANDLER-ROUNDTRIP",
+      "evidence_class": "execution",
+      "independence_group": "metrics-window-handler-chdb",
+      "test_ref": "internal/api/tempo/metrics_function_window_chdb_test.go:TestMetricsFunctionWindowQuantile_ChDB",
+      "status": "active"
+    },
+    {
+      "id": "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
+      "contract": "TRACEQL-STATEMENT-WINDOW-PER-TRACE-LOOKBACK",
+      "verifier": "VERIFIER-CHDB-HANDLER-ROUNDTRIP",
+      "evidence_class": "execution",
+      "independence_group": "metrics-window-handler-chdb",
+      "test_ref": "internal/api/tempo/metrics_function_window_chdb_test.go:TestMetricsFunctionWindowCompare_ChDB",
+      "status": "active"
+    },
+    {
+      "id": "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
+      "contract": "TRACEQL-STATEMENT-WINDOW-PER-TRACE-LOOKBACK",
+      "verifier": "VERIFIER-CHDB-HANDLER-ROUNDTRIP",
+      "evidence_class": "execution",
+      "independence_group": "metrics-window-handler-chdb",
+      "test_ref": "internal/api/tempo/metrics_function_window_chdb_test.go:TestMetricsFunctionWindowExemplars_ChDB",
+      "status": "active"
+    },
+    {
+      "id": "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
+      "contract": "TRACEQL-STATEMENT-WINDOW-PER-TRACE-LOOKBACK",
+      "verifier": "VERIFIER-CHDB-HANDLER-ROUNDTRIP",
+      "evidence_class": "execution",
+      "independence_group": "metrics-window-handler-chdb",
+      "test_ref": "internal/api/tempo/metrics_function_window_chdb_test.go:TestMetricsFunctionWindowInstant_ChDB",
+      "status": "active"
+    },
+    {
       "id": "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-DRAIN-HANDLER",
       "contract": "TRACEQL-STATEMENT-WINDOW-PER-TRACE-LOOKBACK",
       "verifier": "VERIFIER-CHDB-HANDLER-ROUNDTRIP",

@@ -487,7 +487,6 @@
       "required_evidence_classes": ["execution"],
       "required_independence_groups": ["metrics-window-spec-fixture", "search-window-spec-fixture", "metrics-window-handler-chdb", "search-window-drain-handler-chdb", "statement-window-emit-shape"],
       "blind_spots": [
-        "The answers are executed for count_over_time() on /api/metrics/query_range (TestMetricsStatementWindow_ChDB and the metrics_window spec fixtures) and for /api/search; histogram_over_time, quantile_over_time, compare(), the exemplar statement and the instant query's (start, end] span are checked only by the bounds the Go tests in internal/api/tempo/metrics_per_trace_window_test.go and metrics_recursive_window_test.go assert on the emitted statement, never by a chDB answer.",
         "A recursive scan inside a per-trace subquery (a structural closure under `| count() > 1`) is checked only by the windows TestMetricsRecursiveScanWindowCohortAndOriginal and TestSearchCohortStructuralClosureReadsWidenedWindow assert on the plan; no chDB answer places a span of such a trace beyond the maximum trace duration.",
         "No reference differential covers the metrics half: its fixtures are parity_exempt (a time series has no span set to compare), so it is checked against cerberus's own expected rows. On the search half a trace longer than the maximum trace duration is where cerberus and reference Tempo part by design: search_window_trace_longer_than_max_duration.txtar is parity_exempt, since Tempo reads the whole stored trace."
       ],
