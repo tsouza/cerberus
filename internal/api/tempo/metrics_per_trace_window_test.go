@@ -215,11 +215,12 @@ func TestMetricsPerTraceSubqueriesWindowed(t *testing.T) {
 // operand (Left) carries a per-trace shape, beside an answer operand that
 // carries none. The relation evaluates each trace whole
 // (chplan.WindowTraceEvaluation): the partner's span rows and its per-trace
-// subquery both read the RangeWindow's input span widened by the maximum
-// trace duration, in each render of the partner, while the answer operand —
-// the spans the metric counts — reads the input span itself, in each of its
-// renders. Both windows are inclusive, so each exclusive lower instant binds
-// as the nanosecond after it, and no bound takes the exclusive form.
+// subquery, and the answer operand, all read the RangeWindow's input span
+// widened by the maximum trace duration, in each of their renders; the
+// RangeWindow emitter alone keeps the spans the metric counts inside the
+// input span. The widened window is inclusive, so its exclusive lower
+// instant binds as the nanosecond after it, and no bound takes the exclusive
+// form.
 func TestMetricsStructuralPartnerReadsTraceWindow(t *testing.T) {
 	t.Parallel()
 	const (
@@ -252,7 +253,7 @@ func TestMetricsStructuralPartnerReadsTraceWindow(t *testing.T) {
 					counts[v]++
 				}
 			}
-			wantTrace := (tc.partner.perTrace + tc.partner.rows) * structuralLeftRenders
+			wantTrace := (tc.partner.perTrace+tc.partner.rows)*structuralLeftRenders + tc.answer
 			for _, want := range []struct {
 				name    string
 				instant int64
@@ -260,8 +261,8 @@ func TestMetricsStructuralPartnerReadsTraceWindow(t *testing.T) {
 			}{
 				{"trace window lower", traceLo + afterExclusiveBound, wantTrace},
 				{"trace window upper", traceHi, wantTrace},
-				{"input span lower", rowsLo + afterExclusiveBound, tc.answer},
-				{"input span upper", rowsHi, tc.answer},
+				{"input span lower", rowsLo + afterExclusiveBound, 0},
+				{"input span upper", rowsHi, 0},
 			} {
 				if got := counts[want.instant]; got != want.count {
 					t.Errorf("%s instant bound %d times, want %d\n--- sql ---\n%s", want.name, got, want.count, sql)

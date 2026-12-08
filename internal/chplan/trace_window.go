@@ -202,11 +202,13 @@ func (t *traceWindower) walk(n Node, read traceRead) Node {
 
 // raiseInRows conjoins rows into the condition of every throwIf predicate
 // carries, in place: a row read over the trace window raises only when it
-// also lies in the statement window. A raise reports a trace the statement
-// evaluates, and a partner side reads the spans of traces it does not (a
-// trace no span of whose answer side lies in the statement window); every
-// trace it evaluates has an answer-side row in the statement window, which
-// carries the same raise.
+// also lies in the statement window. A partner side read over the trace
+// window also reads traces the statement does not evaluate (no span of
+// whose answer side lies in the statement window), and a raise must not fail
+// the statement for them. The spanset guard loses nothing by it: every trace
+// the statement evaluates has an answer-side row in the statement window,
+// which carries the same raise. An evaluation error that only a partner span
+// outside the statement window raises goes unreported (#4686).
 func raiseInRows(predicate, rows Expr) {
 	if rows == nil {
 		return
@@ -290,13 +292,15 @@ func CohortSubqueries(e Expr) []*InSubquery {
 	return out
 }
 
-// carriesRecursiveScan reports whether n, or a subquery behind one of its
-// expressions, holds a NestedSetAnnotate or a StructuralJoin.
-func carriesRecursiveScan(n Node) bool {
+// evaluatesTraces reports whether n, or a subquery behind one of its
+// expressions, evaluates a trace against more than the rows it returns: a
+// structural relation, a nested-set numbering or a spanset operation, each of
+// which reads other spans of the trace than the ones it returns.
+func evaluatesTraces(n Node) bool {
 	found := false
 	WalkDeep(n, func(x Node) bool {
 		switch x.(type) {
-		case *NestedSetAnnotate, *StructuralJoin:
+		case *NestedSetAnnotate, *StructuralJoin, *SetOperation:
 			found = true
 		}
 		return !found

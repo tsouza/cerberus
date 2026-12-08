@@ -127,6 +127,21 @@ var statementWindowCases = []statementWindowCase{
 			"over the statement's span alone c2, d2 and 83 are not (4, 3), and e2's root lies past the lookback",
 	},
 	{
+		// The structural arm matches nothing, so the answer is the spanset
+		// operation's: c2's partner c1 lies on 10:00:00, outside the
+		// statement's span, and Tempo evaluates `&&` over the whole trace.
+		query: `({ name = "c" } && { name = "r" }) || ({ name = "zzz" } > { name = "zzz" }) | count_over_time()`,
+		want:  []float64{6, 1},
+		why: "the `c` and `r` spans of every trace holding both: a1, a2, b1, c2, 81 and 83, then b2; read over " +
+			"the statement's span alone, c2 loses its `r` partner c1 (5, 1)",
+	},
+	{
+		query: `{ } > ({ name = "c" } && { name = "r" }) | count_over_time()`,
+		want:  []float64{3, 1},
+		why: "a2, c2 and 83, then b2: the `c` spans with a parent, of every trace holding both names; read over " +
+			"the statement's span alone c2 loses its `r` partner c1",
+	},
+	{
 		// The filter reads intrinsics only, so Tempo's metrics engine counts
 		// the spans its fetch layer returns without evaluating the filter
 		// (engine_metrics.go optimize), and those are every span row.

@@ -59,10 +59,11 @@ func leafWindow(t *testing.T, what string, n Node) Expr {
 // and closure, the nested-set numbering walk, a recursive scan inside a
 // per-trace subquery — reads the RangeWindow's input span
 // (Start - Offset - Range, End - Offset] widened by the lookback on both
-// sides, inclusive bounds, so the lower one moves one nanosecond later. The
-// relation's partner side reads that widened span too, and its answer side
-// reads the input span. Every other arm returns inner itself, and inner is
-// never modified.
+// sides, inclusive bounds, so the lower one moves one nanosecond later. Both
+// sides of the relation read that widened span too: reference Tempo
+// time-checks only the spans the metric counts, which the RangeWindow
+// emitter bounds. Every other arm returns inner itself, and inner is never
+// modified.
 func TestWindowMetricsInnerRecursiveScans(t *testing.T) {
 	t.Parallel()
 	const lookback = perTraceTestLookback
@@ -86,8 +87,11 @@ func TestWindowMetricsInnerRecursiveScans(t *testing.T) {
 		upper := rw.End.Add(-rw.Offset)
 		wantStart := lower.Add(-lookback).UnixNano() + 1
 		wantEnd := upper.Add(lookback).UnixNano()
-		rows := nanoWindow(lower.UnixNano()+1, upper.UnixNano(), tsCol)
-		trace := nanoWindow(wantStart, wantEnd, tsCol)
+		trace := &Binary{
+			Op:    OpAnd,
+			Left:  TimestampBound(OpGe, time.Unix(0, wantStart), tsCol),
+			Right: TimestampBound(OpLe, time.Unix(0, wantEnd), tsCol),
+		}
 
 		join, ok := got.Input.(*StructuralJoin)
 		if !ok {
@@ -100,8 +104,8 @@ func TestWindowMetricsInnerRecursiveScans(t *testing.T) {
 		if join.RowsStartNano != 0 || join.RowsEndNano != 0 {
 			t.Errorf("positive StructuralJoin rows window = [%d, %d], want unset", join.RowsStartNano, join.RowsEndNano)
 		}
-		if w := leafWindow(t, "answer side", join.Right); w == nil || !w.Equal(rows) {
-			t.Errorf("answer side reads %v, want the input span %v", w, rows)
+		if w := leafWindow(t, "answer side", join.Right); w == nil || !w.Equal(trace) {
+			t.Errorf("answer side reads %v, want the widened span %v", w, trace)
 		}
 		numbering, ok := join.Left.(*NestedSetAnnotate)
 		if !ok {

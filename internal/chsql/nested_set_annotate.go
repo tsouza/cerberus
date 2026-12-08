@@ -154,8 +154,8 @@ func (e *emitter) emitNestedSetAnnotate(n *chplan.NestedSetAnnotate) error {
 	if n.TraceLimit > 0 {
 		// Fail closed: the bounded structure-tab path always carries a request
 		// window (the search handler clamps to DefaultSearchLookback), so on the
-		// production search path a zero window here means the walk's anchor /
-		// step scans would read full retention behind the inert TraceId-IN.
+		// production search path a zero ranking window here means the top-N
+		// scope scan would read full retention.
 		if err := requireSpansScanWindow(e.ctxSpansTable, n.SpansTable, n.TimestampColumn, n.WindowStartNano, n.WindowEndNano); err != nil {
 			return err
 		}
@@ -167,6 +167,12 @@ func (e *emitter) emitNestedSetAnnotate(n *chplan.NestedSetAnnotate) error {
 		}
 	}
 
+	// Fail closed: on the production search path a numbering whose walk
+	// opted into windowing (TimestampColumn set) but reaches emit with a zero
+	// trace window would read full retention behind the inert TraceId-IN.
+	if err := requireSpansScanWindow(e.ctxSpansTable, n.SpansTable, n.TimestampColumn, n.ScanStartNano, n.ScanEndNano); err != nil {
+		return err
+	}
 	numbering, err := e.buildNestedSetNumbering(n, scope)
 	if err != nil {
 		return err

@@ -1,27 +1,15 @@
 GAP-3 (#1109): a structural `>>` search windows the L (seed) and R leaf scans,
 AND the recursive closure's bare `t`-scan. That `t`-scan is emitter-synthetic
 (not a chplan leaf), so the leaf-window pass cannot reach it; it is stamped
-directly by StampRecursiveScanWindow, which lands a bare `Timestamp >= ... AND <= ...`
-conjunct on the physical `otel_traces` scan inside the recursive arm. This is the
-partition prune the inert `t.TraceId IN (<seed>)` membership can never deliver:
-only a Timestamp predicate sitting on the scan prunes the toDate(Timestamp)
-partitions, so without it the closure re-scans full retention (the GAP-3 OOM).
-Tradeoff (accepted): windowing `t` drops off-window connective spans, so a chain
-whose intermediate hops straddle the window edge degrades to a partial closure —
-the same residual the seed-trace-id top-N already accepts (kept traces sit in
-the window).
-
-Memory bound (Bug 2 / structural-closure top-N): with a `search_limit`, every
-structural leaf (the L seed, the step's `_seed_ids` re-render, and the R scan)
-also carries `TraceId IN (SELECT TraceId FROM otel_traces WHERE ParentSpanId=''
-... GROUP BY TraceId ORDER BY min(Timestamp) DESC, TraceId LIMIT 20)` — the SAME
-top-N-newest-root BoundedTraceScope gate the nested-set structure-tab path uses
-(boundedRootScopeFrag). The scan was already windowed (the GAP-3 fix above), but
-the closure seed still ran over EVERY in-window trace and only truncated to N
-afterward, peaking the WITH RECURSIVE working set past the per-query memory cap
-(prod `{} >> {}` read ~525K rows and OOM'd). The gate restricts the closure seed
-to the N requested traces, matching the nested-set path's ranking so the two
-search paths keep the same traces. stampStructuralTraceLimit pushes it.
+directly by chplan.WindowTraceEvaluation, which lands a bare
+`Timestamp >= ... AND <= ...` conjunct on the physical `otel_traces` scan inside
+the recursive arm. This is the partition prune the inert
+`t.TraceId IN (<seed>)` membership can never deliver: only a Timestamp
+predicate sitting on the scan prunes the toDate(Timestamp) partitions, so
+without it the closure re-scans full retention (the GAP-3 OOM). The closure,
+the root walk and the L seed read the request window widened by the maximum
+trace duration on both sides, and the R leaf the request window, so a trace no
+longer than that duration is walked whole.
 
 -- search_limit --
 20

@@ -1,16 +1,15 @@
 GAP-3 (#1109): a select(nestedSet*) compound search windows the row-source
 leaves (under NestedSetAnnotate.Input) AND the nested-set numbering CTE
 (_cerberus_ns_paths). The CTE's anchor/step scans are emitter-synthetic, so the
-leaf-window pass cannot reach them; StampRecursiveScanWindow stamps them directly,
-landing a bare `Timestamp >= ... AND <= ...` conjunct on both the anchor
-(`ParentSpanId = ''`) and the recursive step scan of the physical `otel_traces`.
-That Timestamp predicate is what prunes the toDate(Timestamp) partitions — the
-inert `TraceId IN (<top-N>)` membership alone never does, so without it the
-numbering CTE re-scans full retention (the GAP-3 OOM). The top-N traces it
-numbers are already window-bounded by the ranking, so windowing the numbering
-scans drops no kept trace's structure; an intermediate hop that straddles the
-window edge degrades to a partial path, the same residual the top-N accepts.
-
+leaf-window pass cannot reach them; chplan.WindowTraceEvaluation stamps them
+directly, landing a bare `Timestamp >= ... AND <= ...` conjunct on both the
+anchor (`ParentSpanId = ''`) and the recursive step scan of the physical
+`otel_traces`. That Timestamp predicate is what prunes the toDate(Timestamp)
+partitions — the inert `TraceId IN (<top-N>)` membership alone never does, so
+without it the numbering CTE re-scans full retention (the GAP-3 OOM). The
+numbering reads the request window widened by the maximum trace duration on
+both sides, so a trace no longer than that duration is numbered whole, from a
+root that may precede the window.
 -- search_limit --
 20
 -- search_window --
