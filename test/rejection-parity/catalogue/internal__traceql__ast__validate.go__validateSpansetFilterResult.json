@@ -12,7 +12,7 @@
           "if t != TypeAttribute \u0026\u0026 t != TypeBoolean"
         ],
         "callers": [
-          "validate",
+          "validateCompare",
           "validatePipelineElement",
           "validateSpansetExpr"
         ]

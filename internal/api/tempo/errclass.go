@@ -113,6 +113,16 @@ type EvaluationError struct {
 
 func (e *EvaluationError) Error() string { return e.Message }
 
+// querierError is an error reference Tempo's querier returns from a lookup
+// as it is, with no status of its own, so its query frontend answers it as
+// an internal error: HTTP 500, codes.Internal over gRPC, with the error's
+// text. It is an answer, not a fault of the ClickHouse transport.
+type querierError struct{ err error }
+
+func (e *querierError) Error() string { return e.err.Error() }
+
+func (e *querierError) Unwrap() error { return e.err }
+
 // tempoSearchError returns the error a search answers for err: the guard a
 // structural operator over several spansets per trace raises is
 // ErrSpansetOperationMultiple, a guard raising one of Tempo's evaluation
@@ -176,10 +186,7 @@ func ClassifyErr(err error) ErrClass {
 		return ErrClassParse
 	case errors.Is(err, errLowerStage):
 		return ErrClassLower
-	case errors.Is(err, ErrSpansetOperationMultiple), errors.As(err, new(*EvaluationError)):
-		// Reference Tempo's querier answers an engine evaluation error
-		// (errSpansetOperationMultiple among them) as an internal error:
-		// HTTP 500 with the error's text.
+	case isReferenceInternalError(err):
 		return ErrClassInternal
 	case strings.Contains(err.Error(), engineEmitStagePrefix):
 		return ErrClassInternal
@@ -187,6 +194,16 @@ func ClassifyErr(err error) ErrClass {
 		return ErrClassUpstream
 	}
 	return ErrClassInternal
+}
+
+// isReferenceInternalError reports whether err is one reference Tempo
+// answers as an internal error, HTTP 500 with the error's text: an engine
+// evaluation error (errSpansetOperationMultiple among them), or any other
+// error its querier returns with no status of its own (querierError).
+func isReferenceInternalError(err error) bool {
+	return errors.Is(err, ErrSpansetOperationMultiple) ||
+		errors.As(err, new(*EvaluationError)) ||
+		errors.As(err, new(*querierError))
 }
 
 // HTTPStatus renders an ErrClass as the status the Tempo HTTP handlers
@@ -227,9 +244,10 @@ func httpErrStatus(ctx context.Context, err error) int {
 // unclassified failure here IS the upstream transport fault the marker
 // would have named — 502, not the 500 an engine-routed handler defaults to.
 // Every classified sentinel (budgets, breaker, timeout, cancellation)
-// resolves identically to the rest of the head.
+// resolves identically to the rest of the head, and so does an error
+// reference Tempo answers as an internal error (isReferenceInternalError).
 func tagsErrStatus(err error) int {
-	if c := ClassifyErr(err); c != ErrClassInternal {
+	if c := ClassifyErr(err); c != ErrClassInternal || isReferenceInternalError(err) {
 		return c.HTTPStatus()
 	}
 	return http.StatusBadGateway

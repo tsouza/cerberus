@@ -1,0 +1,60 @@
+{
+  "entries": [
+    {
+      "head": "traceql",
+      "site": "internal/traceql/ast/validate.go:validateCompare#571280cd",
+      "message": "compare() top number of values must be integer greater than 0",
+      "class": "rejection",
+      "trigger_query": "{ } | compare({ .a = 1 }, 0)",
+      "endpoint": "traceql_metrics",
+      "evidence": {
+        "guard": [
+          "past returning if err := validateSpansetFilterResult(cmp.Filter(), cmp.Filter().Expression); err != nil",
+          "if cmp.TopN() \u003c= 0"
+        ],
+        "callers": [
+          "validateFirstStage"
+        ]
+      }
+    },
+    {
+      "head": "traceql",
+      "site": "internal/traceql/ast/validate.go:validateCompare#ba5bb2c1",
+      "message": "compare() timestamps must be positive integer unix nanoseconds",
+      "class": "rejection",
+      "trigger_query": "{ } | compare({ .a = 1 }, 1, 0, 5)",
+      "endpoint": "traceql_metrics",
+      "evidence": {
+        "guard": [
+          "past returning if err := validateSpansetFilterResult(cmp.Filter(), cmp.Filter().Expression); err != nil",
+          "past returning if cmp.TopN() \u003c= 0",
+          "past returning if cmp.Start() == 0 \u0026\u0026 cmp.End() == 0",
+          "if cmp.Start() \u003c= 0 || cmp.End() \u003c= 0"
+        ],
+        "callers": [
+          "validateFirstStage"
+        ]
+      }
+    },
+    {
+      "head": "traceql",
+      "site": "internal/traceql/ast/validate.go:validateCompare#d96dcb03",
+      "message": "compare() end timestamp must be greater than start timestamp",
+      "class": "rejection",
+      "trigger_query": "{ } | compare({ .a = 1 }, 1, 5, 2)",
+      "endpoint": "traceql_metrics",
+      "evidence": {
+        "guard": [
+          "past returning if err := validateSpansetFilterResult(cmp.Filter(), cmp.Filter().Expression); err != nil",
+          "past returning if cmp.TopN() \u003c= 0",
+          "past returning if cmp.Start() == 0 \u0026\u0026 cmp.End() == 0",
+          "past returning if cmp.Start() \u003c= 0 || cmp.End() \u003c= 0",
+          "if cmp.End() \u003c= cmp.Start()"
+        ],
+        "callers": [
+          "validateFirstStage"
+        ]
+      }
+    }
+  ]
+}

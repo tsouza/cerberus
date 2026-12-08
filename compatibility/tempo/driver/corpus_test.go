@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -745,6 +746,33 @@ child.index
 				t.Fatal("want a parse error, got nil")
 			}
 		})
+	}
+}
+
+// TestParseCorpus_TagsQueryStatusParity pins that a status-parity case on a
+// narrowing tag route loads without the body assertions a body case needs:
+// it parses no body, and may carry none.
+func TestParseCorpus_TagsQueryStatusParity(t *testing.T) {
+	t.Parallel()
+	const src = `-- name --
+q_values_status
+-- endpoint --
+tag_values_v2
+-- tag_name --
+.child.index
+-- query --
+{ span.a = "0" || span.a = "1" }
+-- expect_status --
+500
+-- expect_grpc_code --
+Internal
+`
+	cases, err := parseCorpus(strings.NewReader(src), "t.txtar")
+	if err != nil {
+		t.Fatalf("parseCorpus: %v", err)
+	}
+	if len(cases) != 1 || cases[0].ExpectedStatus != http.StatusInternalServerError || cases[0].ExpectedGRPCCode != codes.Internal {
+		t.Fatalf("cases = %+v, want one case expecting 500 and Internal", cases)
 	}
 }
 
