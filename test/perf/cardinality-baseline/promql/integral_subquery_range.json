@@ -1,0 +1,11 @@
+{
+  "fixture": "promql/integral_subquery_range",
+  "fan_factor": 1.1612903225806452,
+  "scan_rows": 31,
+  "peak_intermediate": 36,
+  "has_cross_join": false,
+  "has_array_join": true,
+  "has_recursive_cte": false,
+  "max_recursion_depth": 0,
+  "uncountable_levels": 0
+}

@@ -1,0 +1,11 @@
+{
+  "fixture": "promql/subquery_at_fixed_window_nested",
+  "fan_factor": 1,
+  "scan_rows": 32,
+  "peak_intermediate": 32,
+  "has_cross_join": true,
+  "has_array_join": true,
+  "has_recursive_cte": false,
+  "max_recursion_depth": 0,
+  "uncountable_levels": 0
+}

@@ -4,8 +4,7 @@
       "head": "promql",
       "site": "internal/promql/subquery.go:threadOuterRangeFnScalars#2b0de462",
       "message": "promql: predict_linear expects 2 arguments, got %d",
-      "class": "internal",
-      "rationale": "parser-enforced arity: predict_linear is pinned at two arguments, so every one of this site's callers — each gated on the identical arity check before reaching it — can never observe a call with a different count",
+      "class": "",
       "evidence": {
         "guard": [
           "case fnPredictLinear of switch outer.Func.Name",
@@ -15,6 +14,7 @@
           "dropFamilyRangeVectorCallOverExpHistogramSubqueryInner",
           "lowerOuterRangeFnOverHistogramSubquery",
           "lowerOuterRangeFnOverSubquery",
+          "lowerRangeVectorCall",
           "lowerSubqueryOverCall",
           "lowerSubqueryOverCallSubquery"
         ]
@@ -24,8 +24,7 @@
       "head": "promql",
       "site": "internal/promql/subquery.go:threadOuterRangeFnScalars#682124f4",
       "message": "promql: quantile_over_time expects 2 arguments, got %d",
-      "class": "internal",
-      "rationale": "parser-enforced arity: quantile_over_time is pinned at two arguments, so every one of this site's callers — each gated on the identical arity check before reaching it — can never observe a call with a different count",
+      "class": "",
       "evidence": {
         "guard": [
           "case \"quantile_over_time\" of switch outer.Func.Name",
@@ -35,6 +34,7 @@
           "dropFamilyRangeVectorCallOverExpHistogramSubqueryInner",
           "lowerOuterRangeFnOverHistogramSubquery",
           "lowerOuterRangeFnOverSubquery",
+          "lowerRangeVectorCall",
           "lowerSubqueryOverCall",
           "lowerSubqueryOverCallSubquery"
         ]
@@ -44,8 +44,7 @@
       "head": "promql",
       "site": "internal/promql/subquery.go:threadOuterRangeFnScalars#ceef5c3b",
       "message": "promql: holt_winters expects 3 arguments, got %d",
-      "class": "internal",
-      "rationale": "parser-enforced arity: double_exponential_smoothing is pinned at three arguments, so every one of this site's callers — each gated on the identical arity check before reaching it — can never observe a call with a different count",
+      "class": "",
       "evidence": {
         "guard": [
           "case \"holt_winters\", \"double_exponential_smoothing\" of switch outer.Func.Name",
@@ -55,6 +54,7 @@
           "dropFamilyRangeVectorCallOverExpHistogramSubqueryInner",
           "lowerOuterRangeFnOverHistogramSubquery",
           "lowerOuterRangeFnOverSubquery",
+          "lowerRangeVectorCall",
           "lowerSubqueryOverCall",
           "lowerSubqueryOverCallSubquery"
         ]

@@ -1,0 +1,11 @@
+{
+  "fixture": "promql/duration_expr_subquery_range_step",
+  "fan_factor": 2.5806451612903225,
+  "scan_rows": 31,
+  "peak_intermediate": 80,
+  "has_cross_join": false,
+  "has_array_join": true,
+  "has_recursive_cte": false,
+  "max_recursion_depth": 0,
+  "uncountable_levels": 0
+}
