@@ -602,26 +602,49 @@ func validateScalarExpr(se ScalarExpression) error {
 // mismatch is the one reported, so the message names the sub-expression
 // that is actually wrong rather than the whole filter.
 func validateFieldExpr(fe FieldExpression) error {
+	_, err := validateFieldExprType(fe)
+	return err
+}
+
+// validateFieldExprType is validateFieldExpr, returning fe's implied type.
+// Each operation's type is computed from the types its operands' walks
+// returned, so the walk reads every node once however deep the expression.
+func validateFieldExprType(fe FieldExpression) (StaticType, error) {
 	switch e := fe.(type) {
 	case *BinaryOperation:
-		if err := validateFieldExpr(e.LHS); err != nil {
-			return err
+		lhsT, err := validateFieldExprType(e.LHS)
+		if err != nil {
+			return TypeNil, err
 		}
-		if err := validateFieldExpr(e.RHS); err != nil {
-			return err
+		rhsT, err := validateFieldExprType(e.RHS)
+		if err != nil {
+			return TypeNil, err
 		}
-		if err := matchOperands(e.Op, e.LHS, e.RHS, e); err != nil {
-			return err
+		if err := matchOperandTypes(e.Op, lhsT, rhsT, e.LHS, e.RHS, e); err != nil {
+			return TypeNil, err
 		}
-		return validateRegexPattern(e)
+		if err := validateRegexPattern(e); err != nil {
+			return TypeNil, err
+		}
+		return operationType(e.Op, knownType(lhsT), knownType(rhsT)), nil
 	case UnaryOperation:
-		if err := validateFieldExpr(e.Expression); err != nil {
-			return err
+		t, err := validateFieldExprType(e.Expression)
+		if err != nil {
+			return TypeNil, err
 		}
-		return validateUnaryOperand(e)
+		if err := validateUnaryOperand(e, t); err != nil {
+			return TypeNil, err
+		}
+		return unaryOperationType(e.Op, knownType(t)), nil
 	}
 	// Attribute and Static are leaves.
-	return nil
+	return fe.impliedType(), nil
+}
+
+// knownType is a type already computed, for operationType and
+// unaryOperationType.
+func knownType(t StaticType) func() StaticType {
+	return func() StaticType { return t }
 }
 
 // matchOperands applies the two operand-type rules to one binary node,
@@ -631,8 +654,11 @@ func validateFieldExpr(fe FieldExpression) error {
 // fundamental complaint; binaryTypesValid then asks whether THIS operator
 // accepts operands of this (now mutually compatible) type.
 func matchOperands(op Operator, lhs, rhs typedExpression, node Element) error {
-	lhsT := lhs.impliedType()
-	rhsT := rhs.impliedType()
+	return matchOperandTypes(op, lhs.impliedType(), rhs.impliedType(), lhs, rhs, node)
+}
+
+// matchOperandTypes is matchOperands over the operands' types lhsT and rhsT.
+func matchOperandTypes(op Operator, lhsT, rhsT StaticType, lhs, rhs typedExpression, node Element) error {
 	if !lhsT.comparableWith(rhsT) {
 		return newValidationError(typeMismatchFormat, node.String())
 	}
@@ -662,16 +688,16 @@ func isParentMarker(e typedExpression) bool {
 	return ok && a.Intrinsic == IntrinsicParent
 }
 
-// validateUnaryOperand applies the reference's unary operand-type rule —
+// validateUnaryOperand applies the reference's unary operand-type rule to
+// o, whose operand's type is t —
 // `{ -name = "a" }`: unary `-` requires a numeric operand — after the
 // `= nil` rule, in the reference's own order (pkg/traceql/ast_validate.go's
 // `UnaryOperation.validate` checks the nil clause before it reads
 // impliedType).
-func validateUnaryOperand(o UnaryOperation) error {
+func validateUnaryOperand(o UnaryOperation, t StaticType) error {
 	if err := validateNilComparison(o); err != nil {
 		return err
 	}
-	t := o.Expression.impliedType()
 	if !o.Op.acceptsUnaryOperand(t) {
 		return newValidationError(illegalOperationTypeFormat, o.String())
 	}

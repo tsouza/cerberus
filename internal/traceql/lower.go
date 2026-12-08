@@ -1218,16 +1218,20 @@ func lowerUnaryOperation(u traceql.UnaryOperation, s schema.Traces, value bool) 
 // coerceNumericFieldAccess, so duration/int/float operands all land as
 // Float64 — numerically identical to reference's typed negation for the
 // comparisons TraceQL allows (`<neg-expr> <op> <numeric-literal>`).
+//
+// A run of unary minuses lowers to the one or two negations unaryMinusRun
+// reduces it to, which compute the run's value.
 func lowerUnaryMinus(u traceql.UnaryOperation, s schema.Traces) (chplan.Expr, error) {
-	operand, err := lowerFieldExpr(u.Expression, s)
+	inner, negations := unaryMinusRun(u)
+	operand, err := lowerFieldExpr(inner, s)
 	if err != nil {
 		return nil, err
 	}
-	return &chplan.Binary{
-		Op:    chplan.OpSub,
-		Left:  &chplan.LitInt{V: 0},
-		Right: coerceFieldAccess(operand),
-	}, nil
+	operand = coerceFieldAccess(operand)
+	for range negations {
+		operand = negation(operand)
+	}
+	return operand, nil
 }
 
 // lowerUnaryNot lowers the boolean negation `!(e)`: SQL `not(e)`, Tempo's
@@ -1587,6 +1591,11 @@ func lowerBinaryOperation(b *traceql.BinaryOperation, s schema.Traces, value boo
 	// filter-predicate-typed) ColumnRef. Every other op's operands are
 	// value positions (`parent = "<hex>"` must keep reading the raw
 	// column), so they keep going through the generic lowerFieldExpr.
+	// A long chain of one arithmetic operator binds its value every so many
+	// operations, and an attribute it reads many times once.
+	if expr, handled, err := lowerFloatArithmeticChain(b, op, s, value); handled {
+		return expr, err
+	}
 	lowerOperand := func(e traceql.FieldExpression, s schema.Traces) (chplan.Expr, error) {
 		return lowerFieldExprAt(e, s, value)
 	}
@@ -3163,22 +3172,15 @@ func readsNumericColumn(arms []*chplan.FieldAccess) bool {
 	return false
 }
 
-// coerceFieldAccess converts every attribute read inside expr to its
-// number (numericAttributeValue, read as Float64), recursing into
-// arithmetic Binary nodes so a nested `.a + .b` becomes
-// `toFloat64OrNull(.a) + toFloat64OrNull(.b)`. Non-arithmetic
-// sub-expressions (literals, ColumnRefs, FuncCalls already produced by a
-// deeper coercion) pass through unchanged.
+// coerceFieldAccess converts an attribute read to its number
+// (numericAttributeValue, read as Float64). Anything else passes through
+// unchanged: literals, ColumnRefs, FuncCalls, and arithmetic, whose operands
+// are converted where the arithmetic is built (lowerBinaryOperation,
+// lowerUnaryMinus), so `.a + .b` is already
+// `toFloat64OrNull(.a) + toFloat64OrNull(.b)`. Converting only the read
+// itself keeps an arithmetic chain's lowering linear in its length: each
+// operator converts its two operands, never the chain beneath them again.
 func coerceFieldAccess(expr chplan.Expr) chplan.Expr {
-	// Arithmetic recurses before the attribute-read decomposition: `.a + .b`
-	// is not an attribute read, it is a tree of two of them.
-	if v, ok := expr.(*chplan.Binary); ok && isArithmeticOp(v.Op) {
-		return &chplan.Binary{
-			Op:    v.Op,
-			Left:  coerceFieldAccess(v.Left),
-			Right: coerceFieldAccess(v.Right),
-		}
-	}
 	value, _ := numericAttributeValue(expr, chplan.FnToFloat64OrNull)
 	return value
 }

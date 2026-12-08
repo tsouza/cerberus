@@ -224,9 +224,19 @@ func integerOperatorDiffers(op chplan.BinaryOp) bool {
 // Tempo computes it for a float operand. So the lowering is
 // `if(<every attribute operand is an integer>, <integer result>, <float
 // result>)`, and the bare integer result when no operand is an attribute.
+// An operation of more than maxInlineArithmeticOperators operators computes
+// the same value through lowerIntegerTree, which lowers each operand once
+// where this lowering repeats it at every operation above.
 func lowerIntegerArithmetic(b *traceql.BinaryOperation, op chplan.BinaryOp, s schema.Traces, value bool) (chplan.Expr, bool, error) {
 	if !integerOperatorDiffers(op) || arithmeticKind(b) != GroupValueInt {
 		return nil, false, nil
+	}
+	if arithmeticOperatorsExceed(b, maxInlineArithmeticOperators) {
+		expr, ok, err := lowerIntegerTree(b, s, value)
+		if err != nil || !ok {
+			return nil, err != nil, err
+		}
+		return expr, true, nil
 	}
 	l, lInt, ok, err := lowerIntegerOperand(b.LHS, s)
 	if err != nil || !ok {
