@@ -261,10 +261,10 @@ func (h *Handler) ExecMetricsRange(ctx context.Context, query string, start, end
 	}
 
 	parseT := telemetry.ObserveStage(telemetry.StageParse, telemetry.QLTraceQL)
-	expr, perr := parseExpr(ctx, query)
+	expr, perr := parseExpr(ctx, query, h.Schema.MaxQueryExpressionSizeBytes)
 	parseT.Done(ctx)
 	if perr != nil {
-		return ExecMetricsRangeResult{}, fmt.Errorf("%w: %w", errParseStage, perr)
+		return ExecMetricsRangeResult{}, parseStageError(perr)
 	}
 	// Thread the request window onto ctx so lowering arms the window of the
 	// EMITTER-SYNTHETIC recursive spans scans of a metrics-over-structural /
@@ -326,10 +326,10 @@ func (h *Handler) ExecMetricsInstant(ctx context.Context, query string, start, e
 	}
 
 	parseT := telemetry.ObserveStage(telemetry.StageParse, telemetry.QLTraceQL)
-	expr, perr := parseExpr(ctx, query)
+	expr, perr := parseExpr(ctx, query, h.Schema.MaxQueryExpressionSizeBytes)
 	parseT.Done(ctx)
 	if perr != nil {
-		return ExecMetricsInstantResult{}, fmt.Errorf("%w: %w", errParseStage, perr)
+		return ExecMetricsInstantResult{}, parseStageError(perr)
 	}
 	// Thread the request window onto ctx so lowering arms the window of the
 	// EMITTER-SYNTHETIC recursive spans scans of a metrics-over-structural /

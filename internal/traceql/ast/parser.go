@@ -53,11 +53,13 @@ type memoKey struct {
 }
 
 // memoEntry is the outcome of parsing a production from one position: the
-// node and the position after it, or the syntax error.
+// node, its height (cursor.height) and the position after it, or the syntax
+// error.
 type memoEntry struct {
-	node any
-	end  int
-	err  *parseErr
+	node   any
+	height int
+	end    int
+	err    *parseErr
 }
 
 // parseErr is thrown via panic during parsing and recovered at the top level,
@@ -73,6 +75,68 @@ type parseErr struct {
 type cursor struct {
 	p   *parser
 	pos int
+	// depth counts the expression productions open around the current
+	// token, and height is the height of the expression the last of them
+	// built; see maxNestingDepth.
+	depth  int
+	height int
+}
+
+// maxNestingDepth bounds how deep a query's expressions may go, two ways.
+// The parser may not open more than this many spanset, field or scalar
+// expressions inside one another on its call stack: it descends once per
+// opened expression. (A memoised production replays a parse made earlier
+// from another point of the stack, so its levels count where they were
+// parsed; the stack is bounded either way.)
+// And no spanset, field or scalar expression it builds may be taller than
+// this: a leaf counts one, a spanset filter or unary operator one more than
+// its operand, and a binary operator one more than the taller of its
+// operands, so a chain of `&&`, `||` or `+` counts one per operator, however
+// it is parenthesised. A parenthesis builds no node; it opens an expression,
+// which the first bound counts. The nodes around those expressions
+// (pipelines, scalar filters, aggregates, by()) are not counted, and add at
+// most a few levels per opened expression. Every pass over the finished tree
+// (validation, rewrites, condition extraction, lowering, emission) recurses
+// over its height. The two bounds together keep a query
+// from exhausting the goroutine stack, which is fatal and cannot be
+// recovered, whatever size cap the request passed. A query past either is a
+// syntax error at the token where it goes too deep.
+//
+// Reference Tempo's goyacc parser keeps its state on a heap stack and has
+// no such bound. Ten thousand levels is far more than any query a person or
+// Grafana writes, and more than twenty times below the shallowest stack
+// overflow measured on the passes it guards, at Go's default stack limit: a
+// chain of `>>` overflows the SQL emitter at about 215,000 operators, a
+// chain of `||` the lowering at about 250,000, and a run of `(` this parser
+// at about 990,000 (each measured under a 16 or 64 MiB stack limit and
+// scaled to the 512 MiB a stack can reach under the default).
+const maxNestingDepth = 10_000
+
+// enter opens one more expression production, failing past
+// maxNestingDepth. Each expression production calls it first and defers
+// restoreDepth.
+func (c *cursor) enter() {
+	if c.depth++; c.depth > maxNestingDepth {
+		c.fail("%s", nestingDepthMessage())
+	}
+}
+
+// restoreDepth returns the depth to what it was when a production began.
+func (c *cursor) restoreDepth(depth int) { c.depth = depth }
+
+// built records the height of the expression just built, failing past
+// maxNestingDepth.
+func (c *cursor) built(height int) {
+	if height > maxNestingDepth {
+		c.fail("%s", nestingDepthMessage())
+	}
+	c.height = height
+}
+
+// nestingDepthMessage is the syntax error a query past maxNestingDepth
+// answers, from the parser or from tokenize's early stop on parentheses.
+func nestingDepthMessage() string {
+	return fmt.Sprintf("syntax error: expression deeper than %d levels", maxNestingDepth)
 }
 
 func (c *cursor) peek() token     { return c.p.toks[c.pos] }
@@ -178,6 +242,7 @@ func (c *cursor) memoized(prod production, parse func() any) any {
 		panic(*e.err)
 	}
 	c.pos = e.end
+	c.height = e.height
 	return e.node
 }
 
@@ -193,7 +258,7 @@ func (c *cursor) parseEntry(parse func() any) (e memoEntry) {
 		}
 	}()
 	node := parse()
-	return memoEntry{node: node, end: c.pos}
+	return memoEntry{node: node, height: c.height, end: c.pos}
 }
 
 // speculate reports whether prod parses from the cursor without a syntax
@@ -488,7 +553,7 @@ func (c *cursor) parseScalarPipelineComparison() *RootExpr {
 
 // parseScalarPipelineExpr parses arithmetic over scalar pipeline operands.
 func (c *cursor) parseScalarPipelineExpr(minPrec int) ScalarExpression {
-	return c.climbScalar(c.parseScalarPipelineOperand(), minPrec, c.parseScalarPipelineOperand)
+	return c.parseScalarWith(minPrec, c.parseScalarPipelineOperand)
 }
 
 // isScalarPipelineOperand reports whether the parenthesis at the cursor
@@ -563,6 +628,8 @@ func (c *cursor) scalarPipelineOperand() any {
 // scalar or a spanset expression.
 func (c *cursor) parseScalarPipeline() ScalarPipeline {
 	elems := []PipelineElement{c.parsePipelineStage(leadingStage)}
+	// The scalar pipeline reports its tallest stage's height.
+	height := c.height
 	for {
 		if c.kind() != tokPipe {
 			c.unexpected(tokPipe)
@@ -570,13 +637,17 @@ func (c *cursor) parseScalarPipeline() ScalarPipeline {
 		c.advance()
 		if !isAggregateKeyword(c.kind()) {
 			elems = append(elems, c.parsePipelineStage(laterStage))
+			height = max(height, c.height)
 			continue
 		}
+		c.height = 1 // the aggregate, unless its argument is taller
 		agg := c.parseAggregate()
 		if _, ok := c.accept(tokCloseParen); ok {
+			c.height = max(height, c.height)
 			return ScalarPipeline{Stages: Pipeline{Elements: elems}, Aggregate: agg}
 		}
 		elems = append(elems, c.parseScalarFilter(c.climbScalar(agg, 0, c.parseScalarPrimary)))
+		height = max(height, c.height)
 	}
 }
 
@@ -703,11 +774,14 @@ func (c *cursor) parseScalarStage() PipelineElement {
 // parseScalarFilter parses the rest of a scalar filter whose left scalar
 // expression is lhs: a comparison operator and a second scalar expression.
 func (c *cursor) parseScalarFilter(lhs ScalarExpression) ScalarFilter {
+	lhsHeight := c.height
 	if !isScalarFilterOp(c.kind()) {
 		c.unexpected()
 	}
 	op := scalarFilterOp(c.advance().kind)
 	rhs := c.parseScalarExpr(0)
+	// The filter reports its taller side's height.
+	c.height = max(lhsHeight, c.height)
 	return ScalarFilter{Op: op, LHS: lhs, RHS: rhs}
 }
 
@@ -759,7 +833,11 @@ const (
 )
 
 func (c *cursor) parseSpansetExpr(minPrec int, operands spansetOperands) SpansetExpression {
+	defer c.restoreDepth(c.depth)
+	c.enter()
+	c.height = 1 // a leaf, unless the primary builds a taller expression
 	left := c.parseSpansetPrimary(operands)
+	height := c.height
 	if operands == eitherOperands {
 		operands = filterOperands
 		if carriesWrappedPipeline(left) {
@@ -774,8 +852,11 @@ func (c *cursor) parseSpansetExpr(minPrec int, operands spansetOperands) Spanset
 		}
 		c.advance()
 		right := c.parseSpansetExpr(prec+1, operands)
+		height = max(height, c.height) + 1
+		c.built(height)
 		left = SpansetOperation{Op: spansetBinOp(k), LHS: left, RHS: right}
 	}
+	c.height = height
 	return left
 }
 
@@ -867,11 +948,15 @@ func (c *cursor) parseParenPipeline() (inner SpansetExpression, wrapped bool) {
 		}
 		return asPipeline(first), wrapped
 	}
+	// The pipeline reports its tallest stage's height.
+	height := c.height
 	elems := []PipelineElement{first}
 	for c.kind() == tokPipe {
 		c.advance()
 		elems = append(elems, c.parsePipelineStage(laterStage))
+		height = max(height, c.height)
 	}
+	c.height = height
 	return Pipeline{Elements: elems}, wrapped
 }
 
@@ -902,6 +987,7 @@ func (c *cursor) parseSpansetFilter() *SpansetFilter {
 		return &SpansetFilter{Expression: NewStaticBool(true)}
 	}
 	fe := c.parseFieldExpr(0)
+	c.built(c.height + 1)
 	c.expectUnlisted(tokCloseBrace)
 	return &SpansetFilter{Expression: fe}
 }
@@ -911,7 +997,11 @@ func (c *cursor) parseSpansetFilter() *SpansetFilter {
 // =====================================================================
 
 func (c *cursor) parseFieldExpr(minPrec int) FieldExpression {
+	defer c.restoreDepth(c.depth)
+	c.enter()
+	c.height = 1 // a leaf, unless the primary builds a taller expression
 	left := c.parseFieldUnary()
+	height := c.height
 	for {
 		k := c.kind()
 		prec := fieldBinPrec(k)
@@ -924,8 +1014,11 @@ func (c *cursor) parseFieldExpr(minPrec int) FieldExpression {
 			nextMin = prec // right associative
 		}
 		right := c.parseFieldExpr(nextMin)
+		height = max(height, c.height) + 1
+		c.built(height)
 		left = makeFieldBinary(fieldBinOp(k), left, right)
 	}
+	c.height = height
 	return left
 }
 
@@ -934,10 +1027,12 @@ func (c *cursor) parseFieldUnary() FieldExpression {
 	case tokSub:
 		c.advance()
 		operand := c.parseFieldExpr(precNot)
+		c.built(c.height + 1)
 		return makeFieldUnary(OpSub, operand)
 	case tokNot:
 		c.advance()
 		operand := c.parseFieldExpr(precMul)
+		c.built(c.height + 1)
 		return makeFieldUnary(OpNot, operand)
 	default:
 		return c.parseFieldPrimary()
@@ -1066,14 +1161,25 @@ func isNilStatic(e FieldExpression) bool {
 // =====================================================================
 
 func (c *cursor) parseScalarExpr(minPrec int) ScalarExpression {
-	return c.climbScalar(c.parseScalarPrimary(), minPrec, c.parseScalarPrimary)
+	return c.parseScalarWith(minPrec, c.parseScalarPrimary)
+}
+
+// parseScalarWith parses scalar arithmetic whose operands operand reads: the
+// scalar expression production, for maxNestingDepth's bounds.
+func (c *cursor) parseScalarWith(minPrec int, operand func() ScalarExpression) ScalarExpression {
+	defer c.restoreDepth(c.depth)
+	c.enter()
+	c.height = 1 // a leaf, unless the operand builds a taller expression
+	return c.climbScalar(operand(), minPrec, operand)
 }
 
 // climbScalar continues the scalar arithmetic whose first operand, left, is
 // parsed, reading each further operand with operand: the scalar operands of a
 // scalar filter (parseScalarPrimary) or the scalar pipeline operands of a
-// comparison between scalar pipelines (parseScalarPipelineOperand).
+// comparison between scalar pipelines (parseScalarPipelineOperand). The
+// cursor's height is left's on entry and the result's on return.
 func (c *cursor) climbScalar(left ScalarExpression, minPrec int, operand func() ScalarExpression) ScalarExpression {
+	height := c.height
 	for {
 		k := c.kind()
 		prec := scalarArithPrec(k)
@@ -1085,9 +1191,12 @@ func (c *cursor) climbScalar(left ScalarExpression, minPrec int, operand func() 
 		if k == tokPow {
 			nextMin = prec
 		}
-		right := c.climbScalar(operand(), nextMin, operand)
+		right := c.parseScalarWith(nextMin, operand)
+		height = max(height, c.height) + 1
+		c.built(height)
 		left = ScalarOperation{Op: fieldBinOp(k), LHS: left, RHS: right}
 	}
+	c.height = height
 	return left
 }
 

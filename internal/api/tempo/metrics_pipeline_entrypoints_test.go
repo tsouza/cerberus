@@ -163,7 +163,7 @@ var metricsEntrypoints = []metricsEntrypoint{
 			}
 			ctx := ExplainContext(context.Background(),
 				pipelineFixtureStart, pipelineFixtureEnd, DefaultSearchLimit)
-			expr, perr := parseExpr(ctx, query)
+			expr, perr := parseExpr(ctx, query, h.Schema.MaxQueryExpressionSizeBytes)
 			if perr != nil {
 				return errOutcome(perr)
 			}

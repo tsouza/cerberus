@@ -1,6 +1,7 @@
 package ast
 
 import (
+	"errors"
 	"fmt"
 )
 
@@ -121,8 +122,12 @@ func validateAndRewrite(root *RootExpr) (*RootExpr, error) {
 // must not be) does not apply to it.
 func parseTree(s string) (expr *RootExpr, err error) {
 	// A lexical error is the last token of the stream, which the parser
-	// reports when it reaches it.
-	toks, _ := tokenize(s)
+	// reports when it reaches it. The nesting-depth bound is the one error
+	// the tokenizer reports itself, before reading the rest of the input.
+	toks, lexErr := tokenize(s)
+	if pe := (*ParseError)(nil); errors.As(lexErr, &pe) {
+		return nil, pe
+	}
 	return parseTokens(toks)
 }
 
