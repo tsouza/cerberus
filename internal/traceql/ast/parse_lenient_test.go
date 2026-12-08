@@ -38,10 +38,10 @@ func TestParseLenientCleansAsTempo(t *testing.T) {
 		{query: `{ 2 = .b `, want: `{ 2 = .b }`},
 		{query: `{resource.service_name = "foo" && span.http.target=`, want: "{ (resource.service_name = `foo`) && span.http.target }"},
 		// Spanset operations and the pipeline.
-		{query: `{ span.a = } && { span.b = "x" }`, want: "{ true } && { span.b = `x` }"},
-		{query: `{ .a = } >> { .b = } >> { .c = "foo" }`, want: "{ true } >> { true } >> { .c = `foo` }"},
+		{query: `{ span.a = } && { span.b = "x" }`, want: "({ true }) && ({ span.b = `x` })"},
+		{query: `{ .a = } >> { .b = } >> { .c = "foo" }`, want: "(({ true }) >> ({ true })) >> ({ .c = `foo` })"},
 		{query: `{ .foo = "bar" && .baz = } | rate() by (.qux)`, want: "{ (.foo = `bar`) && .baz } | rate() by(.qux)"},
-		{query: `{ .foo = } | count() > 5`, want: `{ true } | count() > 5`},
+		{query: `{ .foo = } | count() > 5`, want: `{ true } | (count()) > 5`},
 		{query: `{ span.a = "x" || span.a = "y" }`, want: "{ (span.a = `x`) || (span.a = `y`) }", strictParses: true},
 	} {
 		if _, err := Parse(tc.query); (err == nil) != tc.strictParses {

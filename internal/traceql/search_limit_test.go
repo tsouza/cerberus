@@ -340,7 +340,8 @@ func TestSearchWindow_MetricsNotFolded(t *testing.T) {
 }
 
 // TestSearchWindow_GroupByAggregateWindowed — a by(...) grouping aggregate is
-// windowed like the bare aggregate (same chplan.Aggregate node, same recurse).
+// windowed like a scalar filter's aggregate (same chplan.Aggregate node, same
+// recurse).
 func TestSearchWindow_GroupByAggregateWindowed(t *testing.T) {
 	t.Parallel()
 	plan := lowerSearchWindowed(t, `{ resource.service.name = "a" } | by(name)`, 200, winStart, winEnd)

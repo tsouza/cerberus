@@ -10,6 +10,7 @@
         "guard": [
           "past returning if err := validateScalarExpr(f.LHS); err != nil",
           "past returning if err := validateScalarExpr(f.RHS); err != nil",
+          "past returning if err := matchOperands(f.Op, f.LHS, f.RHS, f); err != nil",
           "if !isAggregateOperand(f.LHS)"
         ],
         "callers": [
@@ -28,6 +29,7 @@
         "guard": [
           "past returning if err := validateScalarExpr(f.LHS); err != nil",
           "past returning if err := validateScalarExpr(f.RHS); err != nil",
+          "past returning if err := matchOperands(f.Op, f.LHS, f.RHS, f); err != nil",
           "past returning if !isAggregateOperand(f.LHS)",
           "if !isStaticOperand(f.RHS)"
         ],

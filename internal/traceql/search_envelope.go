@@ -196,16 +196,11 @@ func isSpansetAttrColumn(name string) bool {
 	return strings.HasPrefix(name, spansetAttrColumnPrefix)
 }
 
-// stageAggregate returns the spanset aggregate a pipeline stage evaluates: a
-// bare aggregate, or the aggregate a scalar filter compares (validation
-// admits no other scalar-filter operand, lowerScalarFilter). ok is false for
-// any other stage.
+// stageAggregate returns the spanset aggregate a pipeline stage evaluates:
+// the aggregate a scalar filter compares (validation admits no other
+// scalar-filter operand, lowerScalarFilter). ok is false for any other stage.
 func stageAggregate(el traceql.PipelineElement) (traceql.Aggregate, bool) {
 	switch v := el.(type) {
-	case traceql.Aggregate:
-		return v, true
-	case *traceql.Aggregate:
-		return *v, true
 	case traceql.ScalarFilter:
 		a, ok := v.LHS.(traceql.Aggregate)
 		return a, ok

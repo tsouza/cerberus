@@ -1,6 +1,7 @@
 package ast
 
 import (
+	"errors"
 	"fmt"
 )
 
@@ -122,6 +123,9 @@ func validateAndRewrite(root *RootExpr) (*RootExpr, error) {
 func parseTree(s string) (expr *RootExpr, err error) {
 	toks, lexErr := tokenize(s)
 	if lexErr != nil {
+		if pe := (*ParseError)(nil); errors.As(lexErr, &pe) {
+			return nil, pe
+		}
 		return nil, newParseError(lexErr.Error(), 0, 0)
 	}
 	return parseTokens(toks)

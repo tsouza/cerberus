@@ -134,7 +134,20 @@ func (o ScalarOperation) impliedType() StaticType {
 }
 
 func (o ScalarOperation) String() string {
-	return o.LHS.String() + " " + o.Op.String() + " " + o.RHS.String()
+	return wrapScalar(o.LHS) + " " + o.Op.String() + " " + wrapScalar(o.RHS)
+}
+
+// wrapScalar renders an operand of a scalar operation or a scalar filter as
+// the reference does: a literal bare and anything else in parentheses, so
+// the printed text parses back to the same tree and a validation message
+// quoting it reads as the reference's. A ScalarPipeline prints its own
+// parentheses.
+func wrapScalar(e ScalarExpression) string {
+	switch e.(type) {
+	case Static, ScalarPipeline:
+		return e.String()
+	}
+	return "(" + e.String() + ")"
 }
 
 // impliedType is the package-internal type-inference contract. Each

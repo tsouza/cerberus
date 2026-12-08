@@ -753,6 +753,24 @@ metrics_range
 samples_non_negative
 
 -- name --
+metrics_rate_after_parenthesised_leading_aggregate_filter
+# A parenthesised scalar expression reads as the bare operand, and may open a
+# query, so this answers what metrics_rate_after_leading_aggregate_filter
+# answers.
+-- query --
+(count()) > 3 | rate()
+-- endpoint --
+metrics_range
+-- step --
+60s
+-- expected_min_series --
+1
+-- expected_max_series --
+1
+-- semantic_checks --
+samples_non_negative
+
+-- name --
 metrics_rate_after_leading_by
 # A by() stage right before a metrics function is invisible to it: the
 # reference observes every span of every group and labels a series only from
@@ -3200,6 +3218,24 @@ scalar_filter_aggregate_rhs_rejected
 # supported"), a 400 on both. Carries the gRPC sibling for the same reason.
 -- query --
 { } | count() > count()
+-- endpoint --
+search
+-- expect_status --
+400
+-- expect_grpc_code --
+InvalidArgument
+
+-- name --
+scalar_pipeline_comparison_rejected
+# A query may be one comparison between parenthesised pipelines that end in
+# an aggregate. Both backends parse this one as a scalar filter over two
+# scalar pipelines, not as a structural operation between two spansets, and
+# reject it at validation, which admits a single aggregate on the left
+# ("invalid TraceQL query: scalar filter lhs of type (%v) not yet
+# supported"), a 400 on both. Carries the gRPC sibling for the reason
+# scalar_filter_arithmetic_lhs_rejected gives.
+-- query --
+({ } | count()) > ({ } | count())
 -- endpoint --
 search
 -- expect_status --

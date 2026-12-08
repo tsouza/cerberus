@@ -94,10 +94,10 @@ func (l *traceqlLang) Parse(ctx context.Context, query string) (chplan.Node, eng
 	// Parse pipeline-stage stopwatch — mirrors the inlined handler so
 	// cerberus.queries.parse_duration_ms keeps its per-head label.
 	parseT := telemetry.ObserveStage(telemetry.StageParse, l.Name())
-	expr, err := parseExpr(ctx, query)
+	expr, err := parseExpr(ctx, query, l.schema.MaxQueryExpressionSizeBytes)
 	parseT.Done(ctx)
 	if err != nil {
-		return nil, engine.Meta{}, fmt.Errorf("%w: %w", errParseStage, err)
+		return nil, engine.Meta{}, parseStageError(err)
 	}
 
 	// Lower pipeline-stage stopwatch. traceql.LowerSearch opens its own

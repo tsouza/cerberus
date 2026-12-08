@@ -5,6 +5,7 @@
   "cases": [
     "search | coalesce_root_service_name_eq",
     "search | fetch_not_or_true",
+    "search | scalar_pipeline_comparison_rejected",
     "search | typed_event_ge"
   ]
 }
