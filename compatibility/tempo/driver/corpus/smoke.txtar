@@ -1602,6 +1602,24 @@ span.child.index
 3
 
 -- name --
+tag_values_v2_condition_group_unscoped_cap
+-- endpoint --
+tag_values_v2
+# An unscoped requested tag is looked up under both scopes, so its condition
+# groups count twice against the cap of 100: 51 groups pass the frontend's
+# check of the query and fail in the querier (Engine.ExecuteTagValues), which
+# passes the error up with no status of its own. The frontend answers it as
+# an internal error on both transports.
+-- tag_name --
+.child.index
+-- query --
+{ span.a = "0" || span.a = "1" || span.a = "2" || span.a = "3" || span.a = "4" || span.a = "5" || span.a = "6" || span.a = "7" || span.a = "8" || span.a = "9" || span.a = "10" || span.a = "11" || span.a = "12" || span.a = "13" || span.a = "14" || span.a = "15" || span.a = "16" || span.a = "17" || span.a = "18" || span.a = "19" || span.a = "20" || span.a = "21" || span.a = "22" || span.a = "23" || span.a = "24" || span.a = "25" || span.a = "26" || span.a = "27" || span.a = "28" || span.a = "29" || span.a = "30" || span.a = "31" || span.a = "32" || span.a = "33" || span.a = "34" || span.a = "35" || span.a = "36" || span.a = "37" || span.a = "38" || span.a = "39" || span.a = "40" || span.a = "41" || span.a = "42" || span.a = "43" || span.a = "44" || span.a = "45" || span.a = "46" || span.a = "47" || span.a = "48" || span.a = "49" || span.a = "50" }
+-- expect_status --
+500
+-- expect_grpc_code --
+Internal
+
+-- name --
 tags_v2_condition_group_static_branch
 -- endpoint --
 tags_v2

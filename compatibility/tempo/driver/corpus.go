@@ -677,8 +677,11 @@ func narrowingQuery(q string) bool {
 	return true
 }
 
+// validateNarrowingTagAssertions requires the body assertions that tell an
+// honoured `q` from an ignored one. A status-parity case parses no body and
+// carries none (validateExpectedStatus), so it is exempt.
 func validateNarrowingTagAssertions(cur CorpusCase) error {
-	if cur.Query == "" || !narrowingTagEndpoint(cur.Endpoint) {
+	if cur.Query == "" || !narrowingTagEndpoint(cur.Endpoint) || statusParityCase(cur) {
 		return nil
 	}
 	if narrowingQuery(cur.Query) {
@@ -694,6 +697,12 @@ func validateNarrowingTagAssertions(cur CorpusCase) error {
 		return fmt.Errorf("case %q: endpoint=%s with a non-narrowing -- query -- requires -- expected_values -- from the unfiltered answer", cur.Name, cur.Endpoint)
 	}
 	return nil
+}
+
+// statusParityCase reports whether cur asserts a rejection status, over
+// HTTP or gRPC, rather than a body.
+func statusParityCase(cur CorpusCase) bool {
+	return cur.ExpectedStatus != 0 || cur.ExpectedGRPCCode != codes.OK
 }
 
 // validateExpectedStatus enforces the status-parity axis's invariants.

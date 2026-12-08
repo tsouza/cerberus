@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -359,6 +360,44 @@ func TestSearchTagValues_CatalogHit(t *testing.T) {
 	}
 	if !contains(body.TagValues, "GET") || !contains(body.TagValues, "POST") {
 		t.Errorf("expected catalog-sourced values in response: %v", body.TagValues)
+	}
+}
+
+// TestSearchTagValues_CatalogValuesDoNotAnswerLiterals pins that a
+// windowless V2 request served from the tag catalog answers a `q` literal
+// only when the request window holds spans, as the live lookup and the gRPC
+// RPC, which has no catalog, answer it. The catalog holds values read from
+// all of the data, so they prove nothing about the window: here the window
+// holds no span, and the literal `PUT` is not answered.
+func TestSearchTagValues_CatalogValuesDoNotAnswerLiterals(t *testing.T) {
+	t.Parallel()
+	q := &stubQuerier{stringsBySQL: map[string][]string{
+		"tempo_tag_catalog": {"GET"},
+	}}
+	srv := newCatalogServer(q, "v1.0.0-test")
+	t.Cleanup(srv.Close)
+
+	// The unscoped condition leaves the narrowing without a filter, so the
+	// catalog serves the lookup; the literal group answers `PUT`.
+	resp, err := http.Get(srv.URL + "/api/v2/search/tag/span.http.method/values?q=" +
+		url.QueryEscape(`{ span.http.method = "PUT" || .x = "1" }`))
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, readBody(t, resp))
+	}
+	var body tempo.SearchTagValuesResponseV2
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	var values []string
+	for _, v := range body.TagValues {
+		values = append(values, v.Value)
+	}
+	if !contains(values, "GET") || contains(values, "PUT") {
+		t.Errorf("values %v, want the catalog's GET and no literal PUT over a window holding no span", values)
 	}
 }
 

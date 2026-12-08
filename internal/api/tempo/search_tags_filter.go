@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/chsql"
 	traceql_lower "github.com/tsouza/cerberus/internal/traceql"
@@ -132,7 +133,8 @@ type tagNarrowing struct {
 	// tag for equality.
 	literals []string
 	// skipLookup is set when every condition group is such a group, so the
-	// values are the literals alone.
+	// values are the literals alone, or when the window holds no spans, so
+	// the values are none.
 	skipLookup bool
 }
 
@@ -148,13 +150,18 @@ type tagNarrowing struct {
 // answers with the unfiltered set, or a group whose only conditions are on
 // IDs or start times, which it does not read (unreadTagCondition). A query
 // whose OR branches expand past traceql.MaxConditionGroups is a client
-// error, and so is one whose groups count past it twice over for an
-// unscoped requested tag.
+// error. One whose groups count past it twice over for an unscoped
+// requested tag fails as reference Tempo's querier fails it
+// (Engine.ExecuteTagValues), with an error its frontend answers as an
+// internal error (querierError).
 //
 // On a tag-VALUE request, tag is the requested tag. When a literal can stand
 // for its stored values (literalAnswersTag), a group holding an equality
 // between that tag and a literal answers the literal without a lookup and
-// leaves the filter; the lookup runs only for the other groups.
+// leaves the filter; the lookup runs only for the other groups. Reference
+// Tempo answers those literals, and fails the unscoped tag's lookup past
+// the cap, only from a block the request searches, so over a window that
+// holds no spans the narrowing answers nothing (windowHoldsSpans).
 func (h *Handler) tagNarrowingOf(ctx context.Context, route TagsRoute, raw string, tag *traceql.Attribute, start, end time.Time) (tagNarrowing, error) {
 	raw = route.narrowingQuery(raw)
 	if raw == "" {
@@ -179,15 +186,32 @@ func (h *Handler) tagNarrowingOf(ctx context.Context, route TagsRoute, raw strin
 			n.literals = append(n.literals, g[i].Operand.EncodeToString(false))
 			return true
 		})
-		if len(groups) == 0 {
-			n.skipLookup = true
-			return n, nil
-		}
 	}
 	// An unscoped requested tag is looked up under both scopes, each group
-	// once per scope, so its groups count twice against the cap.
-	if tag != nil && tag.Unscoped() && len(groups)*unscopedTagScopes > traceql.MaxConditionGroups {
-		return tagNarrowing{}, fmt.Errorf("%w: %w", errParseStage, traceql.TooManyConditionGroupsError())
+	// once per scope, so its groups count twice against the cap. Reference
+	// Tempo checks this in its querier, past the frontend's check of the
+	// query itself, and passes the error up with no status.
+	pastCap := tag != nil && tag.Unscoped() && len(groups)*unscopedTagScopes > traceql.MaxConditionGroups
+	// Reference Tempo answers the literals, and fails a lookup past the cap,
+	// in Engine.ExecuteTagValues, which runs once per block the request
+	// searches: over a window that holds no spans it does neither, and the
+	// answer is empty. Where a lookup runs for other groups, the values it
+	// reads settle that instead (withLiterals).
+	if pastCap || (len(n.literals) > 0 && len(groups) == 0) {
+		holds, err := h.windowHoldsSpans(ctx, start, end)
+		if err != nil {
+			return tagNarrowing{}, err
+		}
+		if !holds {
+			return tagNarrowing{skipLookup: true}, nil
+		}
+	}
+	if pastCap {
+		return tagNarrowing{}, &querierError{traceql.TooManyConditionGroupsError()}
+	}
+	if len(groups) == 0 {
+		n.skipLookup = true
+		return n, nil
 	}
 	// The storage layer reads no ID or start-time condition when it narrows
 	// tag discovery; a group left with none matches every span.
@@ -224,6 +248,54 @@ func (h *Handler) tagNarrowingOf(ctx context.Context, route TagsRoute, raw strin
 	traceql_lower.BoundPerTraceCohorts(pred, start, end, h.Schema)
 	n.filter, err = spanPredicateFrag(pred)
 	return n, err
+}
+
+// windowHoldsSpans reports whether any span starts in the window a
+// tag-values lookup reads, bounded as the lookup bounds it: from start and
+// to end, a zero bound leaving that side open. It stands for whether
+// reference Tempo has a block to search: Tempo searches each block whose
+// time range overlaps the window, and only its live store when either bound
+// is zero (the frontend's tag sharder), so a window inside a block's range
+// that holds none of its spans' starts reads as empty here (#4682).
+func (h *Handler) windowHoldsSpans(ctx context.Context, start, end time.Time) (bool, error) {
+	sb := chsql.NewQuery().
+		Select(chsql.Call("toString", chsql.Col(h.Schema.TimestampColumn))).
+		From(chsql.PhysicalTable(h.Schema.SpansTable)).
+		WithSchemaStrategies(h.tracesStrategies(ctx)).
+		Limit(1)
+	if !start.IsZero() {
+		sb.Where(tempoTimeGteFrag(h.Schema.TimestampColumn, start))
+	}
+	if !end.IsZero() {
+		sb.Where(tempoTimeLteFrag(h.Schema.TimestampColumn, end))
+	}
+	sqlStr, args, physicalScans := sb.BuildCounted()
+	rows, err := h.Client.QueryStrings(chclient.WithDataShardFanoutMultiplier(ctx, physicalScans), sqlStr, args...)
+	if err != nil {
+		return false, err
+	}
+	return len(rows) > 0, nil
+}
+
+// withLiterals adds the narrowing's literals to the values a lookup read.
+// Reference Tempo answers a literal only from a block the request searches.
+// windowed reports whether looked was read from the request window, so that
+// a value in it proves the window holds spans; the tag catalog's values are
+// read from all of the data and prove nothing about the window. Otherwise
+// windowHoldsSpans decides. tagNarrowingOf has already decided for a
+// narrowing that skips the lookup.
+func (h *Handler) withLiterals(ctx context.Context, n tagNarrowing, looked []string, windowed bool, start, end time.Time) ([]string, error) {
+	if len(n.literals) == 0 || n.skipLookup || (windowed && len(looked) > 0) {
+		return sortedUnique(append(looked, n.literals...)), nil
+	}
+	holds, err := h.windowHoldsSpans(ctx, start, end)
+	if err != nil {
+		return nil, err
+	}
+	if !holds {
+		return sortedUnique(looked), nil
+	}
+	return sortedUnique(append(looked, n.literals...)), nil
 }
 
 // unscopedTagScopes is the number of scopes an unscoped requested tag is
