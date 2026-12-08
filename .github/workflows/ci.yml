@@ -1156,6 +1156,10 @@ jobs:
       - name: Assert the fork-tag drift planner
         run: node .github/scripts/run-node-tests.mjs .github/scripts/fork-tag-drift.test.mjs
 
+      # Same reason: fork-monitor-health.mjs runs only inside fork-tag-drift.yml.
+      - name: Assert the forks-monitor health check
+        run: node .github/scripts/run-node-tests.mjs .github/scripts/fork-monitor-health.test.mjs
+
       # Third consumer (#2437's periodic self-check) — same reason.
       - name: Assert the perf-nightly-selfcheck-health notifier cannot go silently hollow
         run: node .github/scripts/run-node-tests.mjs .github/scripts/notify-perf-nightly-selfcheck-failure.test.mjs

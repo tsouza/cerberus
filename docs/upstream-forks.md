@@ -59,6 +59,21 @@ Fidelity is held by two independent layers, neither of which links the AGPL pars
 
 With a base chosen, the monitor rebases `cerberus-<branch>` onto it, runs the configured subtree tests, force-pushes the branch and mints the new tag: the release's library version on `track: release`, the next patch on `track: main` (plus the per-submodule tags for collector-contrib). On a rebase conflict or red tests it opens, or comments on, one issue per fork and failure kind in the monitor repo, and leaves the fork untouched.
 
+## Monitor health
+
+GitHub disables a scheduled workflow after 60 days with no activity in its repository, and a stopped monitor mints no tags, which fork-tag drift cannot tell apart from an upstream with no new release. The last step of `.github/workflows/fork-tag-drift.yml`, `.github/scripts/fork-monitor-health.mjs`, fails the job when any of these holds:
+
+- the monitor's `daily.yml` is not `active`;
+- its last successful run is more than 3 days old (`MONITOR_STALENESS_DAYS`), or it has none;
+- the newest upstream Prometheus release was published more than 3 days ago and `tsouza/prometheus` has no `v0.(100*MAJOR+MINOR).PATCH-cerberus-parser` tag for it.
+
+To recover, re-enable the workflow and dispatch a run, then resolve whatever its open `monitor-failure` issues name:
+
+```bash
+gh workflow enable daily.yml -R tsouza/cerberus-forks-monitor
+gh workflow run daily.yml -R tsouza/cerberus-forks-monitor
+```
+
 ## Fork-tag drift
 
 Dependabot does not rewrite `replace` targets. `.github/workflows/fork-tag-drift.yml` does, daily at 11:23 UTC (an hour after the forks-monitor) and on dispatch, through `.github/scripts/fork-tag-drift.mjs`:
@@ -171,6 +186,7 @@ One kind of `go.mod` directive sits outside the `tsouza/*` fork boundary and is 
 - `.github/dependabot.yml` — the daily `upstream-parsers` and `prometheus-release` groups.
 - `.github/workflows/auto-merge-deps.yml` — queues trusted patch-only bumps into the merge queue.
 - `.github/workflows/fork-tag-drift.yml` / `.github/scripts/fork-tag-drift.mjs` — moves `replace` targets onto new fork tags.
+- `.github/scripts/fork-monitor-health.mjs` — fails the drift job when the forks-monitor has stopped cutting tags.
 - `.github/scripts/agpl-clean.mjs` — the licence gate (fails if any AGPL module is in `cmd/cerberus`'s build graph).
 - `.golangci.yml` — `forbidigo` rule blocking `unsafe.Pointer` / `reflect.Value.FieldByName` anywhere under `internal/**`.
 - `internal/logql/lsyntax`, `internal/logql/logpattern`, `internal/drain`, `internal/traceql/ast` — the in-house Apache parsers.
