@@ -3,6 +3,7 @@ package ast
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"text/scanner"
@@ -286,16 +287,31 @@ func (k tokenKind) String() string {
 	return fmt.Sprintf("token(%d)", int(k))
 }
 
-// token is one lexical unit. The value carriers are mutually exclusive: only
-// the one relevant to kind is populated.
+// token is one lexical unit. Its value is str for a string literal, an
+// identifier or raw text, and num for a number: an integer literal as is, a
+// duration literal's nanoseconds, and a float literal's IEEE 754 bits. A
+// parse holds a token per token of the query read so far, so the token is
+// kept small.
 type token struct {
 	kind tokenKind
-	str  string        // string literal, identifier, or raw text
-	i    int           // integer literal
-	f    float64       // float literal
-	d    time.Duration // duration literal
-	line int
-	col  int
+	str  string
+	num  int64
+	line int32
+	col  int32
+}
+
+// integer returns an integer literal's value.
+func (t token) integer() int { return int(t.num) }
+
+// float returns a float literal's value.
+func (t token) float() float64 { return math.Float64frombits(uint64(t.num)) }
+
+// duration returns a duration literal's value.
+func (t token) duration() time.Duration { return time.Duration(t.num) }
+
+// floatToken builds a float literal's token.
+func floatToken(f float64, line, col int32) token {
+	return token{kind: tokFloat, num: int64(math.Float64bits(f)), line: line, col: col}
 }
 
 const escapeRunes = `\"`
@@ -325,49 +341,89 @@ func newLexer(input string) *lexer {
 	return l
 }
 
-// tokenize drains the input into a flat token slice terminated by a single
-// tokEOF. A non-nil error is returned on the first lexical failure.
-func tokenize(input string) ([]token, error) {
-	l := newLexer(input)
-	var toks []token
-	// open counts the parentheses not yet closed. Every parenthesis either
-	// opens an expression level or is a call's whose arguments hold no
-	// parenthesis (`count(`, `select(`, `rate(`, `with (`), so a run past
-	// maxNestingDepth is past the parser's depth bound, give or take the
-	// one such call that may close it. It is reported here, before the rest
-	// of the input is read into tokens.
-	open := 0
-	for {
-		t := l.next()
-		if t.kind == tokError {
-			if len(l.errs) > 0 {
-				return nil, l.errs[0]
-			}
-			return nil, errors.New("lexer error")
+// tokenSource reads the input one token at a time, for a parser that reads
+// tokens only as far as it parses (parser.at). A source reports the same
+// failures, at the same token, as reading the whole input up front would.
+type tokenSource struct {
+	lexer *lexer
+	// open counts the parentheses not yet closed. More than
+	// MaxNestingDepth open at once is refused at the one past it, before
+	// the rest of the input is read (MaxNestingDepth).
+	open int
+	done bool
+}
+
+func newTokenSource(input string) *tokenSource {
+	return &tokenSource{lexer: newLexer(input)}
+}
+
+// next returns the next token. The error is the input's first lexical
+// failure, or the nesting-depth error at the parenthesis past
+// MaxNestingDepth. Past the end of the input, next returns tokEOF.
+func (s *tokenSource) next() (token, error) {
+	if s.done {
+		return token{kind: tokEOF}, nil
+	}
+	l := s.lexer
+	t := l.next()
+	if t.kind == tokError {
+		s.done = true
+		if len(l.errs) > 0 {
+			return token{}, l.errs[0]
 		}
-		switch t.kind {
-		case tokOpenParen:
-			if open++; open > maxNestingDepth {
-				return nil, newParseError(nestingDepthMessage(), t.line, t.col)
-			}
-		case tokCloseParen:
-			// A `)` with nothing open is a syntax error the parser reports;
-			// counting it would let a run of them buy room for more `(`.
-			open = max(open-1, 0)
+		return token{}, errors.New("lexer error")
+	}
+	switch t.kind {
+	case tokOpenParen:
+		if s.open++; s.open > MaxNestingDepth {
+			s.done = true
+			return token{}, newParseError(nestingDepthMessage(), int(t.line), int(t.col))
+		}
+	case tokCloseParen:
+		// A `)` with nothing open is a syntax error the parser reports;
+		// counting it would let a run of them buy room for more `(`.
+		s.open = max(s.open-1, 0)
+	case tokEOF:
+		s.done = true
+		// The scanner reports some malformed input without a token
+		// error; that is the input's failure once it is all read.
+		if len(l.errs) > 0 {
+			return token{}, l.errs[0]
+		}
+	}
+	return t, nil
+}
+
+// drain reads the rest of the input without keeping it, and returns the
+// failure next would report on the way, if any.
+func (s *tokenSource) drain() error {
+	for !s.done {
+		if _, err := s.next(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// tokenize reads the whole input into a token slice terminated by a single
+// tokEOF. A non-nil error is the first failure tokenSource reports.
+func tokenize(input string) ([]token, error) {
+	src := newTokenSource(input)
+	var toks []token
+	for {
+		t, err := src.next()
+		if err != nil {
+			return nil, err
 		}
 		toks = append(toks, t)
 		if t.kind == tokEOF {
-			break
+			return toks, nil
 		}
 	}
-	if len(l.errs) > 0 {
-		return nil, l.errs[0]
-	}
-	return toks, nil
 }
 
-func (l *lexer) pos() (int, int) {
-	return l.scanner.Line, l.scanner.Column
+func (l *lexer) pos() (line, col int32) {
+	return int32(l.scanner.Line), int32(l.scanner.Column)
 }
 
 func (l *lexer) errf(format string, args ...any) token {
@@ -417,24 +473,24 @@ func (l *lexer) next() token {
 	case scanner.Int:
 		text := l.scanner.TokenText()
 		if d, ok := l.tryScanDuration(text); ok {
-			return token{kind: tokDuration, d: d, line: line, col: col}
+			return token{kind: tokDuration, num: int64(d), line: line, col: col}
 		}
 		n, err := strconv.Atoi(text)
 		if err != nil {
 			return l.errf("%s", err.Error())
 		}
-		return token{kind: tokInteger, i: n, line: line, col: col}
+		return token{kind: tokInteger, num: int64(n), line: line, col: col}
 
 	case scanner.Float:
 		text := l.scanner.TokenText()
 		if d, ok := l.tryScanDuration(text); ok {
-			return token{kind: tokDuration, d: d, line: line, col: col}
+			return token{kind: tokDuration, num: int64(d), line: line, col: col}
 		}
 		f, err := strconv.ParseFloat(text, 64)
 		if err != nil {
 			return l.errf("%s", err.Error())
 		}
-		return token{kind: tokFloat, f: f, line: line, col: col}
+		return floatToken(f, line, col)
 	}
 
 	// Greedily extend the current text with following runes as long as the

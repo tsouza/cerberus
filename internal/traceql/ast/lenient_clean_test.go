@@ -96,7 +96,7 @@ func renderTokens(toks []token) string {
 		case tokIdentifier:
 			word = tk.str
 		case tokInteger:
-			word = strconv.Itoa(tk.i)
+			word = strconv.Itoa(tk.integer())
 		default:
 			word = spell[tk.kind]
 		}

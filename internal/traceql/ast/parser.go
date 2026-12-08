@@ -8,8 +8,9 @@ import (
 )
 
 // parser is a hand-written recursive-descent + precedence-climbing parser over
-// the token slice produced by the lexer. It produces the native TraceQL AST
-// directly, building the same node shapes the grammar's actions describe.
+// the tokens of a query, read from the lexer only as far as it parses (at).
+// It produces the native TraceQL AST directly, building the same node shapes
+// the grammar's actions describe.
 //
 // The grammar shares one operator-precedence table across its field, spanset
 // and scalar expression layers; the parser encodes that table once (see the
@@ -17,15 +18,60 @@ import (
 // to the layer-appropriate node (BinaryOperation / SpansetOperation /
 // ScalarOperation) by the static role of its operands.
 type parser struct {
+	// toks holds the tokens read so far; src reads the rest, and is nil
+	// when the parser was given all of them.
 	toks []token
+	src  *tokenSource
+	// maxToks is the most tokens the input can hold: one per byte, and the
+	// end of the input.
+	maxToks int
 
 	// memo holds the outcome of each parenthesised production parsed so
-	// far, by production and starting position (memoized), and runHolds the
-	// answers of runHoldsScalarPipelineOperand, so a query is parsed in time
-	// linear in its length however deeply its parentheses nest.
-	memo     map[memoKey]memoEntry
-	runHolds map[int]bool
+	// far, by production and then by starting position (memoized), so a
+	// query is parsed in time linear in its length however deeply its
+	// parentheses nest. An outcome is an index into outcomes, plus one, so
+	// that zero is a parse not yet made. A parse that fails by replaying
+	// the failure of a parse at the next parenthesis shares its outcome, so
+	// a failing run of parentheses holds one outcome, not one a level.
+	memo     [productionCount][]int32
+	outcomes []memoEntry
 }
+
+// at returns the token at position i, reading tokens up to it. Past the end
+// of the input it returns the tokEOF that ends every token slice. A
+// lexical failure on the way aborts the parse with a sourceFailure.
+func (p *parser) at(i int) token {
+	for i >= len(p.toks) && p.src != nil {
+		t, err := p.src.next()
+		if err != nil {
+			panic(sourceFailure{err})
+		}
+		p.toks = appendDoubling(p.toks, t, p.maxToks)
+		if t.kind == tokEOF {
+			p.src = nil
+		}
+	}
+	return p.toks[min(i, len(p.toks)-1)]
+}
+
+// appendDoubling appends v to s, doubling s's capacity, up to limit, when it
+// is full. append grows a large slice by a quarter, so a slice built one
+// element at a time allocates about five times its final size on the way;
+// doubling allocates about twice, and the limit keeps the last doubling
+// from reserving room the slice can never fill.
+func appendDoubling[T any](s []T, v T, limit int) []T {
+	if len(s) == cap(s) {
+		grown := make([]T, len(s), max(min(2*cap(s), limit), len(s)+1))
+		copy(grown, s)
+		s = grown
+	}
+	return append(s, v)
+}
+
+// sourceFailure carries a failure of the token source out of the parse. It
+// is what reading the whole input before parsing would have reported, so it
+// wins over any syntax error the parse would have reached.
+type sourceFailure struct{ err error }
 
 // production names a parenthesised construct whose parse the parser
 // memoises by starting position.
@@ -45,21 +91,37 @@ const (
 	// scalarPipelineOperandProduction is an operand of a comparison between
 	// scalar pipelines (scalarPipelineOperand).
 	scalarPipelineOperandProduction
+	// fieldParenProduction is a parenthesised field expression,
+	// `(.a = 1 || .b = 2)` (fieldParen).
+	fieldParenProduction
+
+	// productionCount is the number of productions.
+	productionCount
 )
 
-type memoKey struct {
-	prod production
-	pos  int
+// parseProduction parses prod from its opening parenthesis at the cursor.
+func (c *cursor) parseProduction(prod production) any {
+	switch prod {
+	case scalarParenProduction:
+		return c.scalarParen()
+	case spansetParenProduction:
+		return c.spansetParen()
+	case wrappedParenProduction:
+		return c.wrappedParen()
+	case scalarPipelineOperandProduction:
+		return c.scalarPipelineOperand()
+	default:
+		return c.fieldParen()
+	}
 }
 
 // memoEntry is the outcome of parsing a production from one position: the
-// node, its height (cursor.height) and the position after it, or the syntax
-// error.
+// node and its height (cursor.height) and the position after it, or the
+// syntax error as a *parseErr node. The zero entry is a parse not yet made.
 type memoEntry struct {
 	node   any
-	height int
-	end    int
-	err    *parseErr
+	height int32
+	end    int32
 }
 
 // parseErr is thrown via panic during parsing and recovered at the top level,
@@ -77,46 +139,88 @@ type cursor struct {
 	pos int
 	// depth counts the expression productions open around the current
 	// token, and height is the height of the expression the last of them
-	// built; see maxNestingDepth.
+	// built; see MaxNestingDepth.
 	depth  int
 	height int
 }
 
-// maxNestingDepth bounds how deep a query's expressions may go, two ways.
-// The parser may not open more than this many spanset, field or scalar
-// expressions inside one another on its call stack: it descends once per
-// opened expression. (A memoised production replays a parse made earlier
-// from another point of the stack, so its levels count where they were
-// parsed; the stack is bounded either way.)
-// And no spanset, field or scalar expression it builds may be taller than
-// this: a leaf counts one, a spanset filter or unary operator one more than
-// its operand, and a binary operator one more than the taller of its
-// operands, so a chain of `&&`, `||` or `+` counts one per operator, however
-// it is parenthesised. A parenthesis builds no node; it opens an expression,
-// which the first bound counts. The nodes around those expressions
-// (pipelines, scalar filters, aggregates, by()) are not counted, and add at
-// most a few levels per opened expression. Every pass over the finished tree
-// (validation, rewrites, condition extraction, lowering, emission) recurses
-// over its height. The two bounds together keep a query
-// from exhausting the goroutine stack, which is fatal and cannot be
-// recovered, whatever size cap the request passed. A query past either is a
-// syntax error at the token where it goes too deep.
+// MaxNestingDepth bounds how deep a query may nest, three ways.
+//
+//   - Parentheses. No more than this many may be open at once: the token
+//     source refuses the one past it before it reads on (tokenSource). The
+//     parser parses a run of parentheses without descending once per
+//     parenthesis (memoized), so this bounds the tokens and parse outcomes a
+//     run holds, not the stack.
+//   - Recursion. The parser may not open more than this many spanset, field
+//     or scalar expressions inside one another on its call stack. A unary
+//     operator's operand counts as one: the parser reads a run of them in
+//     one loop (parseFieldUnary), but each is a node over the next. (A
+//     memoised production replays a parse made earlier from another point
+//     of the stack, so its levels count where they were parsed; the stack is
+//     bounded either way.)
+//   - Height. No spanset, field or scalar expression the parser builds may
+//     be taller than this: a leaf counts one, a spanset filter or unary
+//     operator one more than its operand, and a binary operator one more
+//     than the taller of its operands, so a chain of `&&`, `||` or `+` counts
+//     one per operator, however it is parenthesised. A parenthesis builds no
+//     node. The nodes around those expressions (pipelines, scalar filters,
+//     aggregates, by()) are not counted, and add at most a few levels per
+//     opened expression.
+//
+// Every pass over the finished tree (validation, rewrites, condition
+// extraction, lowering, emission) recurses over its height, so the bounds
+// keep a query from exhausting the goroutine stack, which is fatal and
+// cannot be recovered, whatever size cap the request passed. A query past
+// any of them is a syntax error at the token where it goes too deep.
+//
+// The bound is set from the measured stack overflows: it is
+// shallowestStackOverflow scaled by stackOverflowMargin, 138,600 levels,
+// about 59,000 (30%) below the shallowest overflow. It is above the most
+// levels a query within Tempo's default 131,072-byte size cap can reach
+// (every level costs at least one byte, and a query's own spanset and field
+// expressions open two more), so no query the default cap admits reaches
+// it. Only a query past a raised cap can.
 //
 // Reference Tempo's goyacc parser keeps its state on a heap stack and has
-// no such bound. Ten thousand levels is far more than any query a person or
-// Grafana writes, and more than twenty times below the shallowest stack
-// overflow measured on the passes it guards, at Go's default stack limit: a
-// chain of `>>` overflows the SQL emitter at about 215,000 operators, a
-// chain of `||` the lowering at about 250,000, and a run of `(` this parser
-// at about 990,000 (each measured under a 16 or 64 MiB stack limit and
-// scaled to the 512 MiB a stack can reach under the default).
-const maxNestingDepth = 10_000
+// no such bound.
+const MaxNestingDepth = shallowestStackOverflow * stackOverflowMargin / 100
+
+// shallowestStackOverflow is the fewest levels at which a pass over a
+// query was measured to overflow the goroutine stack, at Go's default
+// limit: a stack doubles as it grows and the limit is 10^9 bytes, so it
+// reaches 512 MiB. Each recursive stage was driven through the HTTP search,
+// metrics and tag-discovery handlers with the depth bound lifted. The
+// shallowest overflows, per shape:
+//
+//	chain of `~`                       SQL emitter     about 198,000
+//	chain of field `||` or `&&`        lowering        about 200,000
+//	chain of `>>`, `<<`, `!>>`, `&>>`  SQL emitter     about 212,000
+//	chain of spanset `&&`, `||`, `>`   lowering        about 272,000
+//	chain of `+`, `*` or `=`           lowering        about 280,000
+//	run of unary `-` over an attribute lowering        about 304,000
+//	chain of `^`                       SQL builder     about 480,000
+//	run of `!` over an attribute       condition walk  about 592,000
+//	tag-discovery `q` with a `||`      extraction      about 1,600,000
+//
+// Each was measured under a 16 MiB stack limit and scaled to 512 MiB; the
+// `~` chain was confirmed at the default limit, where 190,000 operators
+// answer and 206,000 overflow. The parser itself does not overflow at any
+// depth the bound admits. Under the race detector,
+// which the unit tests run with, the `~` chain overflows at about 156,000,
+// still above the bound.
+const shallowestStackOverflow = 198_000
+
+// stackOverflowMargin is the percentage of shallowestStackOverflow
+// MaxNestingDepth admits. The 30% left over absorbs a deeper call stack
+// around the parse than the measuring handler's, and stack frames that
+// grow with later changes or another Go toolchain.
+const stackOverflowMargin = 70
 
 // enter opens one more expression production, failing past
-// maxNestingDepth. Each expression production calls it first and defers
+// MaxNestingDepth. Each expression production calls it first and defers
 // restoreDepth.
 func (c *cursor) enter() {
-	if c.depth++; c.depth > maxNestingDepth {
+	if c.depth++; c.depth > MaxNestingDepth {
 		c.fail("%s", nestingDepthMessage())
 	}
 }
@@ -125,26 +229,29 @@ func (c *cursor) enter() {
 func (c *cursor) restoreDepth(depth int) { c.depth = depth }
 
 // built records the height of the expression just built, failing past
-// maxNestingDepth.
+// MaxNestingDepth.
 func (c *cursor) built(height int) {
-	if height > maxNestingDepth {
+	if height > MaxNestingDepth {
 		c.fail("%s", nestingDepthMessage())
 	}
 	c.height = height
 }
 
-// nestingDepthMessage is the syntax error a query past maxNestingDepth
-// answers, from the parser or from tokenize's early stop on parentheses.
+// nestingDepthMessage is the syntax error a query past MaxNestingDepth
+// answers, from the parser or from the token source's stop on parentheses.
 func nestingDepthMessage() string {
-	return fmt.Sprintf("syntax error: expression deeper than %d levels", maxNestingDepth)
+	return fmt.Sprintf("syntax error: expression deeper than %d levels", MaxNestingDepth)
 }
 
-func (c *cursor) peek() token     { return c.p.toks[c.pos] }
-func (c *cursor) kind() tokenKind { return c.p.toks[c.pos].kind }
+func (c *cursor) peek() token     { return c.p.at(c.pos) }
+func (c *cursor) kind() tokenKind { return c.p.at(c.pos).kind }
+
+// kindAt returns the kind of the token at position i.
+func (c *cursor) kindAt(i int) tokenKind { return c.p.at(i).kind }
 
 func (c *cursor) advance() token {
-	t := c.p.toks[c.pos]
-	if c.pos < len(c.p.toks)-1 {
+	t := c.p.at(c.pos)
+	if t.kind != tokEOF {
 		c.pos++
 	}
 	return t
@@ -167,7 +274,7 @@ func (c *cursor) expect(k tokenKind) token {
 
 func (c *cursor) fail(format string, args ...any) {
 	t := c.peek()
-	panic(parseErr{msg: fmt.Sprintf(format, args...), line: t.line, col: t.col})
+	panic(&parseErr{msg: fmt.Sprintf(format, args...), line: int(t.line), col: int(t.col)})
 }
 
 // failUnexpected fails on the current token with no expected alternatives,
@@ -177,40 +284,129 @@ func (c *cursor) failUnexpected() {
 	c.fail("syntax error: unexpected %s", c.kind())
 }
 
-// memoized parses prod from the cursor with parse, or replays the outcome of
-// an earlier parse of prod from the same position: the cursor moves past the
+// memoized parses prod from the cursor, or replays the outcome of an earlier
+// parse of prod from the same position: the cursor moves past the
 // node, or the same syntax error is raised again.
-func (c *cursor) memoized(prod production, parse func() any) any {
-	key := memoKey{prod: prod, pos: c.pos}
-	e, seen := c.p.memo[key]
-	if !seen {
-		e = c.parseEntry(parse)
-		if c.p.memo == nil {
-			c.p.memo = map[memoKey]memoEntry{}
-		}
-		c.p.memo[key] = e
+//
+// The outcome of a production depends only on the tokens from its position,
+// so a run of opening parentheses after the cursor is parsed from its
+// innermost parenthesis outwards first (parseRunInward): each parse there
+// replays the one inside it rather than descending into it, and the stack
+// stays as shallow for a run of a hundred thousand parentheses as for one.
+func (c *cursor) memoized(prod production) any {
+	e := c.outcome(prod)
+	if pe, failed := e.node.(*parseErr); failed {
+		panic(pe)
 	}
-	if e.err != nil {
-		panic(*e.err)
-	}
-	c.pos = e.end
-	c.height = e.height
+	c.pos = int(e.end)
+	c.height = int(e.height)
 	return e.node
 }
 
-// parseEntry runs parse from the cursor and records its outcome.
-func (c *cursor) parseEntry(parse func() any) (e memoEntry) {
+// outcome returns the outcome of parsing prod from the cursor, parsing it
+// first if no parse from there was made yet. The cursor is left where it
+// was.
+func (c *cursor) outcome(prod production) memoEntry {
+	start := c.pos
+	e := c.memoEntryAt(prod, start)
+	if e.node == nil {
+		c.parseRunInward(prod)
+		e = c.parseEntry(prod)
+		c.setMemoEntry(prod, start, e)
+		c.pos = start
+	}
+	return e
+}
+
+func (c *cursor) memoEntryAt(prod production, pos int) memoEntry {
+	if m := c.p.memo[prod]; pos < len(m) && m[pos] != 0 {
+		return c.p.outcomes[m[pos]-1]
+	}
+	return memoEntry{}
+}
+
+func (c *cursor) setMemoEntry(prod production, pos int, e memoEntry) {
+	p := c.p
+	m := p.memo[prod]
+	if pos >= len(m) {
+		grown := make([]int32, max(min(2*len(m), p.maxToks), len(p.toks)))
+		copy(grown, m)
+		m = grown
+		p.memo[prod] = m
+	}
+	if pe, failed := e.node.(*parseErr); failed {
+		for _, inner := range p.memo {
+			if pos+1 < len(inner) && inner[pos+1] != 0 && p.outcomes[inner[pos+1]-1].node == pe {
+				m[pos] = inner[pos+1]
+				return
+			}
+		}
+	}
+	p.outcomes = appendDoubling(p.outcomes, e, math.MaxInt)
+	m[pos] = int32(len(p.outcomes))
+}
+
+// fieldRunProductions and queryRunProductions are the productions a parse
+// may begin at the parenthesis right after its own (runProductions).
+var (
+	fieldRunProductions = []production{fieldParenProduction}
+	queryRunProductions = []production{scalarParenProduction, spansetParenProduction, wrappedParenProduction, scalarPipelineOperandProduction}
+)
+
+// runProductions lists the productions a parse of prod may begin at the
+// parenthesis right after its own: a field expression's parentheses hold
+// field expressions only, and the other productions hold one another.
+func runProductions(prod production) []production {
+	if prod == fieldParenProduction {
+		return fieldRunProductions
+	}
+	return queryRunProductions
+}
+
+// parseRunInward parses, for the parenthesis at the cursor, the run of
+// opening parentheses that follows it, innermost first, for every production
+// a parse of prod may begin there (runProductions). A field expression's run
+// may hold unary operators between its parentheses, `(!(-(`, which the
+// parse of each parenthesis reads before it reaches the next one. The
+// cursor is left where it was.
+func (c *cursor) parseRunInward(prod production) {
+	start := c.pos
+	field := prod == fieldParenProduction
+	end := start + 1
+	for k := c.kindAt(end); k == tokOpenParen || (field && (k == tokNot || k == tokSub)); k = c.kindAt(end) {
+		end++
+	}
+	prods := runProductions(prod)
+	for open := end - 1; open > start; open-- {
+		if c.kindAt(open) != tokOpenParen {
+			continue
+		}
+		for _, q := range prods {
+			if c.memoEntryAt(q, open).node == nil {
+				c.pos = open
+				c.setMemoEntry(q, open, c.parseEntry(q))
+			}
+		}
+	}
+	c.pos = start
+}
+
+// parseEntry parses prod from the cursor and records its outcome. The parse
+// starts from a leaf's height, whatever the cursor held before it.
+func (c *cursor) parseEntry(prod production) (e memoEntry) {
+	defer c.restoreDepth(c.depth)
 	defer func() {
 		if r := recover(); r != nil {
-			pe, ok := r.(parseErr)
+			pe, ok := r.(*parseErr)
 			if !ok {
 				panic(r)
 			}
-			e = memoEntry{err: &pe}
+			e = memoEntry{node: pe}
 		}
 	}()
-	node := parse()
-	return memoEntry{node: node, height: c.height, end: c.pos}
+	c.height = 1
+	node := c.parseProduction(prod)
+	return memoEntry{node: node, height: int32(c.height), end: int32(c.pos)}
 }
 
 // speculate reports whether prod parses from the cursor without a syntax
@@ -222,18 +418,12 @@ func (c *cursor) parseEntry(parse func() any) (e memoEntry) {
 // parenthesis may open more than one construct the parser asks whether the
 // tokens from it on parse as one of them, and otherwise parses another.
 // memoized keeps each such question to one parse per position.
-func (c *cursor) speculate(prod production, parse func() any) (ok bool) {
-	start := c.pos
-	defer func() {
-		c.pos = start
-		if r := recover(); r != nil {
-			if _, isParseErr := r.(parseErr); !isParseErr {
-				panic(r)
-			}
-			ok = false
-		}
-	}()
-	c.memoized(prod, parse)
+func (c *cursor) speculate(prod production) bool {
+	e := c.outcome(prod)
+	if _, failed := e.node.(*parseErr); failed {
+		return false
+	}
+	c.height = int(e.height)
 	return true
 }
 
@@ -430,7 +620,7 @@ func (c *cursor) parseRoot() *RootExpr {
 	var m2 SecondStageElement
 
 	for c.kind() == tokPipe {
-		if isMetricsFirstStage(c.p.toks[c.pos+1].kind) {
+		if isMetricsFirstStage(c.kindAt(c.pos + 1)) {
 			c.advance() // consume PIPE
 			m1 = c.parseMetricsFirstStage()
 			m2 = c.parseSecondStagePipeline()
@@ -508,7 +698,7 @@ func (c *cursor) parseScalarPipelineExpr(minPrec int) ScalarExpression {
 // of a query that parenthesis may also open a parenthesised pipeline, a
 // parenthesised spanset expression or a parenthesised scalar expression.
 func (c *cursor) isScalarPipelineOperand() bool {
-	return c.speculate(scalarPipelineOperandProduction, c.scalarPipelineOperand)
+	return c.speculate(scalarPipelineOperandProduction)
 }
 
 // runHoldsScalarPipelineOperand reports whether one of the run of opening
@@ -518,24 +708,14 @@ func (c *cursor) isScalarPipelineOperand() bool {
 // scalar pipeline operand: `(({ } | count()) > 1)` is a syntax error at its
 // `>`, where the inner parenthesis has to close first.
 func (c *cursor) runHoldsScalarPipelineOperand() bool {
-	if c.kind() != tokOpenParen {
-		return false
-	}
 	start := c.pos
-	if v, seen := c.p.runHolds[start]; seen {
-		return v
+	defer func() { c.pos = start }()
+	for ; c.kind() == tokOpenParen; c.pos++ {
+		if c.isScalarPipelineOperand() {
+			return true
+		}
 	}
-	v := c.isScalarPipelineOperand()
-	if !v {
-		c.pos++
-		v = c.runHoldsScalarPipelineOperand()
-		c.pos = start
-	}
-	if c.p.runHolds == nil {
-		c.p.runHolds = map[int]bool{}
-	}
-	c.p.runHolds[start] = v
-	return v
+	return false
 }
 
 // parseScalarPipelineOperand parses an operand of arithmetic or a
@@ -549,7 +729,7 @@ func (c *cursor) parseScalarPipelineOperand() ScalarExpression {
 	if c.kind() != tokOpenParen {
 		c.fail("syntax error: unexpected %s, expecting %s", c.kind(), tokOpenParen)
 	}
-	return c.memoized(scalarPipelineOperandProduction, c.scalarPipelineOperand).(ScalarExpression)
+	return c.memoized(scalarPipelineOperandProduction).(ScalarExpression)
 }
 
 // scalarPipelineOperand parses a scalar pipeline operand from its opening
@@ -678,13 +858,13 @@ func (c *cursor) parsePipelineStage(at stagePosition) PipelineElement {
 // expression, `(count())` or `(1 + 2)`. At the start of a pipeline that
 // parenthesis may also open a parenthesised pipeline or spanset expression.
 func (c *cursor) isScalarParen() bool {
-	return c.speculate(scalarParenProduction, c.scalarParen)
+	return c.speculate(scalarParenProduction)
 }
 
 // isSpansetParen reports whether the parenthesis at the cursor holds a
 // spanset expression, `({ } && { })`.
 func (c *cursor) isSpansetParen() bool {
-	return c.speculate(spansetParenProduction, c.spansetParen)
+	return c.speculate(spansetParenProduction)
 }
 
 // parseLaterParenStage parses a later pipeline stage that opens with a
@@ -695,13 +875,13 @@ func (c *cursor) isSpansetParen() bool {
 // `{ } | (count() > 1)` is a syntax error at its `>`. Any other token is
 // unexpected where it stands.
 func (c *cursor) parseLaterParenStage() PipelineElement {
-	// The token slice always ends with the end-of-input token, which ends
-	// the run of parentheses.
+	// The input always ends with the end-of-input token, which ends the run
+	// of parentheses.
 	first := c.pos
-	for c.p.toks[first].kind == tokOpenParen {
+	for c.kindAt(first) == tokOpenParen {
 		first++
 	}
-	switch k := c.p.toks[first].kind; {
+	switch k := c.kindAt(first); {
 	case k == tokOpenBrace:
 		return c.parseSpansetExpr(2, filterOperands)
 	case isAggregateKeyword(k), isNumericLiteralStart(k):
@@ -812,9 +992,9 @@ func (c *cursor) parseSpansetPrimary(operands spansetOperands) SpansetExpression
 	case c.kind() == tokOpenBrace && operands != wrappedOperands:
 		return c.parseSpansetFilter()
 	case c.kind() == tokOpenParen && operands == filterOperands:
-		return c.memoized(spansetParenProduction, c.spansetParen).(SpansetExpression)
+		return c.memoized(spansetParenProduction).(SpansetExpression)
 	case c.kind() == tokOpenParen:
-		return c.memoized(wrappedParenProduction, c.wrappedParen).(SpansetExpression)
+		return c.memoized(wrappedParenProduction).(SpansetExpression)
 	}
 	switch operands {
 	case filterOperands:
@@ -923,7 +1103,14 @@ func (c *cursor) parseFieldExpr(minPrec int) FieldExpression {
 	defer c.restoreDepth(c.depth)
 	c.enter()
 	c.height = 1 // a leaf, unless the primary builds a taller expression
-	left := c.parseFieldUnary()
+	return c.climbField(c.parseFieldUnary(), minPrec)
+}
+
+// climbField continues the field expression whose first operand, left, is
+// parsed, with the binary operators that bind at least as tightly as
+// minPrec. The cursor's height is left's on entry and the result's on
+// return.
+func (c *cursor) climbField(left FieldExpression, minPrec int) FieldExpression {
 	height := c.height
 	for {
 		k := c.kind()
@@ -945,30 +1132,50 @@ func (c *cursor) parseFieldExpr(minPrec int) FieldExpression {
 	return left
 }
 
-func (c *cursor) parseFieldUnary() FieldExpression {
-	switch c.kind() {
-	case tokSub:
-		c.advance()
-		operand := c.parseFieldExpr(precNot)
-		c.built(c.height + 1)
-		return makeFieldUnary(OpSub, operand)
-	case tokNot:
-		c.advance()
-		operand := c.parseFieldExpr(precMul)
-		c.built(c.height + 1)
-		return makeFieldUnary(OpNot, operand)
-	default:
-		return c.parseFieldPrimary()
+// unaryOperandPrec is the precedence a unary operator's operand climbs to:
+// a product or a power binds inside the operator, `-a * b` is `-(a * b)` and
+// `!a * b` is `!(a * b)`, and a sum or a comparison does not, `-a + b` is
+// `(-a) + b`.
+func unaryOperandPrec(k tokenKind) int {
+	if k == tokSub {
+		return precNot
 	}
+	return precMul
+}
+
+// parseFieldUnary parses a field expression's operand: a primary, or a run
+// of unary operators over one. Each operator's operand is the field
+// expression climbed to unaryOperandPrec from the operator after it, so a
+// run is read in one loop and built from its innermost operator outwards,
+// rather than descending once per operator: a run of a hundred thousand `!`
+// costs no more stack than one. Each operator still opens one expression
+// level, as the field expression it reads is one.
+func (c *cursor) parseFieldUnary() FieldExpression {
+	base := c.depth
+	defer c.restoreDepth(base)
+	var ops []tokenKind
+	for k := c.kind(); k == tokSub || k == tokNot; k = c.kind() {
+		ops = append(ops, c.advance().kind)
+		c.enter()
+	}
+	operand := c.parseFieldPrimary()
+	for i := len(ops) - 1; i >= 0; i-- {
+		c.depth = base + i + 1
+		operand = c.climbField(operand, unaryOperandPrec(ops[i]))
+		c.built(c.height + 1)
+		op := OpNot
+		if ops[i] == tokSub {
+			op = OpSub
+		}
+		operand = makeFieldUnary(op, operand)
+	}
+	return operand
 }
 
 func (c *cursor) parseFieldPrimary() FieldExpression {
 	switch c.kind() {
 	case tokOpenParen:
-		c.advance()
-		inner := c.parseFieldExpr(0)
-		c.expect(tokCloseParen)
-		return inner
+		return c.memoized(fieldParenProduction).(FieldExpression)
 	case tokNil:
 		c.advance()
 		return NewStaticNil()
@@ -977,6 +1184,15 @@ func (c *cursor) parseFieldPrimary() FieldExpression {
 		return s
 	}
 	return c.parseAttributeNode()
+}
+
+// fieldParen parses a parenthesised field expression from its opening
+// parenthesis.
+func (c *cursor) fieldParen() any {
+	c.advance()
+	inner := c.parseFieldExpr(0)
+	c.expect(tokCloseParen)
+	return inner
 }
 
 // makeFieldBinary builds a binary field node, applying the grammar's nil
@@ -1076,7 +1292,7 @@ func (c *cursor) parseScalarExpr(minPrec int) ScalarExpression {
 }
 
 // parseScalarWith parses scalar arithmetic whose operands operand reads: the
-// scalar expression production, for maxNestingDepth's bounds.
+// scalar expression production, for MaxNestingDepth's bounds.
 func (c *cursor) parseScalarWith(minPrec int, operand func() ScalarExpression) ScalarExpression {
 	defer c.restoreDepth(c.depth)
 	c.enter()
@@ -1140,7 +1356,7 @@ func (c *cursor) parseScalarPrimary() ScalarExpression {
 	}
 	switch c.kind() {
 	case tokOpenParen:
-		return c.memoized(scalarParenProduction, c.scalarParen).(ScalarExpression)
+		return c.memoized(scalarParenProduction).(ScalarExpression)
 	case tokInteger, tokFloat, tokDuration:
 		s, _ := c.tryParseStatic()
 		return s
@@ -1204,11 +1420,11 @@ func (c *cursor) tryParseStatic() (Static, bool) {
 	case tokString:
 		return NewStaticString(c.advance().str), true
 	case tokInteger:
-		return NewStaticInt(c.advance().i), true
+		return NewStaticInt(c.advance().integer()), true
 	case tokFloat:
-		return NewStaticFloat(c.advance().f), true
+		return NewStaticFloat(c.advance().float()), true
 	case tokDuration:
-		return NewStaticDuration(c.advance().d), true
+		return NewStaticDuration(c.advance().duration()), true
 	case tokTrue:
 		c.advance()
 		return NewStaticBool(true), true
@@ -1244,16 +1460,16 @@ func (c *cursor) tryParseStatic() (Static, bool) {
 		return NewStaticKind(KindConsumer), true
 	case tokSub:
 		// negative numeric literal
-		switch c.p.toks[c.pos+1].kind {
+		switch c.kindAt(c.pos + 1) {
 		case tokInteger:
 			c.advance()
-			return NewStaticInt(-c.advance().i), true
+			return NewStaticInt(-c.advance().integer()), true
 		case tokFloat:
 			c.advance()
-			return NewStaticFloat(-c.advance().f), true
+			return NewStaticFloat(-c.advance().float()), true
 		case tokDuration:
 			c.advance()
-			return NewStaticDuration(-c.advance().d), true
+			return NewStaticDuration(-c.advance().duration()), true
 		}
 		return Static{}, false
 	case tokIdentifier:
@@ -1553,9 +1769,9 @@ func (c *cursor) parseNumericList() []float64 {
 func (c *cursor) parseNumeric() float64 {
 	switch c.kind() {
 	case tokInteger:
-		return float64(c.advance().i)
+		return float64(c.advance().integer())
 	case tokFloat:
-		return c.advance().f
+		return c.advance().float()
 	default:
 		c.fail("syntax error: unexpected %s, expecting a number", c.kind())
 		return 0
@@ -1586,7 +1802,7 @@ func (c *cursor) parseCompare() FirstStageElement {
 }
 
 func (c *cursor) expectInteger() int {
-	return c.expect(tokInteger).i
+	return c.expect(tokInteger).integer()
 }
 
 // =====================================================================
@@ -1606,7 +1822,7 @@ func (c *cursor) parseSecondStagePipeline() SecondStageElement {
 				chain = newChainedSecondStage()
 			}
 			chain.Append(mf, " ")
-		case c.kind() == tokPipe && isSecondStageKeyword(c.p.toks[c.pos+1].kind):
+		case c.kind() == tokPipe && isSecondStageKeyword(c.kindAt(c.pos+1)):
 			c.advance() // PIPE
 			ts := c.parseTopKBottomK()
 			if chain == nil {
@@ -1652,11 +1868,11 @@ func (c *cursor) parseMetricsFilterValue() float64 {
 	var v float64
 	switch c.kind() {
 	case tokInteger:
-		v = float64(c.advance().i)
+		v = float64(c.advance().integer())
 	case tokFloat:
-		v = c.advance().f
+		v = c.advance().float()
 	case tokDuration:
-		v = float64(c.advance().d) / float64(time.Second)
+		v = float64(c.advance().duration()) / float64(time.Second)
 	default:
 		c.fail("syntax error: unexpected %s, expecting a metrics filter value", c.kind())
 	}
