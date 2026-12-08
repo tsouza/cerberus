@@ -155,7 +155,8 @@ func TestMaxLookbackMarshalsDeterministically(t *testing.T) {
 // TestMaxLookback_DurationExpressions pins that a range or offset spelled as
 // a duration expression reaches back by its value, that one naming the
 // request's step() or range() is set aside rather than read as zero, and
-// that one Prometheus refuses is accounted as unparseable.
+// that one Prometheus refuses is accounted as unparseable. A subquery step
+// naming step() leaves the reach readable.
 func TestMaxLookback_DurationExpressions(t *testing.T) {
 	t.Parallel()
 	c := Corpus{Queries: []CorpusQuery{
@@ -164,6 +165,7 @@ func TestMaxLookback_DurationExpressions(t *testing.T) {
 		{Lang: LangPromQL, Source: "subquery", Expr: `max_over_time(m[1h*3:1m] offset (1h/2))`},
 		{Lang: LangPromQL, Source: "step", Expr: `rate(m[5m+step()])`},
 		{Lang: LangPromQL, Source: "range-fn", Expr: `max_over_time(m[range():1m])`},
+		{Lang: LangPromQL, Source: "step-fn", Expr: `max_over_time(m[1h:step()])`},
 		{Lang: LangPromQL, Source: "refused", Expr: `rate(m[2m-2m])`},
 	}}
 	lb := MaxLookback(c)
@@ -171,7 +173,7 @@ func TestMaxLookback_DurationExpressions(t *testing.T) {
 	for _, q := range lb.ByQuery {
 		got[q.Source] = time.Duration(q.Reach)
 	}
-	want := map[string]time.Duration{"range": 2 * time.Hour, "offset": time.Hour, "subquery": 3*time.Hour + 30*time.Minute}
+	want := map[string]time.Duration{"range": 2 * time.Hour, "offset": time.Hour, "subquery": 3*time.Hour + 30*time.Minute, "step-fn": time.Hour}
 	if len(got) != len(want) {
 		t.Fatalf("ByQuery = %v, want %v", got, want)
 	}

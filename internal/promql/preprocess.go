@@ -122,21 +122,20 @@ func (c *queryCheck) walk(node parser.Node, d durationContext, call *parser.Call
 	if c.duration != nil {
 		return
 	}
-	switch n := node.(type) {
-	case *parser.VectorSelector:
-		c.duration = d.checkOne(n.OriginalOffsetExpr, true)
-		if c.modifier == nil && !inMatrix {
-			c.modifier = instantModifierError(n)
+	for _, op := range promparse.Durations(node) {
+		if c.duration == nil {
+			c.duration = d.checkOne(op.Expr, op.AllowNegative)
 		}
-	case *parser.MatrixSelector:
-		c.duration = d.checkOne(n.RangeExpr, false)
-		if vs, ok := n.VectorSelector.(*parser.VectorSelector); ok && c.modifier == nil {
-			c.modifier = rangeModifierError(vs, call)
-		}
-	case *parser.SubqueryExpr:
-		if c.duration = d.checkOne(n.OriginalOffsetExpr, true); c.duration == nil {
-			if c.duration = d.checkOne(n.StepExpr, false); c.duration == nil {
-				c.duration = d.checkOne(n.RangeExpr, false)
+	}
+	if c.modifier == nil {
+		switch n := node.(type) {
+		case *parser.VectorSelector:
+			if !inMatrix {
+				c.modifier = instantModifierError(n)
+			}
+		case *parser.MatrixSelector:
+			if vs, ok := n.VectorSelector.(*parser.VectorSelector); ok {
+				c.modifier = rangeModifierError(vs, call)
 			}
 		}
 	}
@@ -164,8 +163,8 @@ func (d durationContext) checkOne(e *parser.DurationExpr, allowNegative bool) er
 	return err
 }
 
-// value returns e's evaluated duration. [durationContext.check] has already
-// refused every query holding an expression it cannot evaluate.
+// value returns e's evaluated duration. [checkQuery] has already refused
+// every query holding an expression it cannot evaluate.
 func (d durationContext) value(e parser.Expr, allowNegative bool) time.Duration {
 	v, _ := promparse.EvalDuration(e, d.step, d.queryRange, allowNegative)
 	return v

@@ -195,8 +195,9 @@ func TestEmitHistogramQuantilesNative_SingleSelectOverBoundary(t *testing.T) {
 }
 
 // TestEmitHistogramQuantilesNative_BindsEachLevelsStopOnce pins that each
-// level binds its own rank-walk stop index and running count exactly once, under names no other level shares, and that the rank walk
-// itself is rendered once per arm a level can take. Rendered at every use
+// level binds its own rank-walk stop index and running count exactly once,
+// under names no other level shares, and that the rank walk itself is
+// rendered once per arm a level can take. Rendered at every use
 // site instead, the walk and the values read off it repeat many times per
 // level, and on ClickHouse's analyzer that repetition is planning cost.
 func TestEmitHistogramQuantilesNative_BindsEachLevelsStopOnce(t *testing.T) {

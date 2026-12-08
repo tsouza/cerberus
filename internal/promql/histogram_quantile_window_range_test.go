@@ -29,8 +29,8 @@ import (
 // itself, which made it an eleventh copy asserting about the other ten.
 //
 // promparse.New parses duration expressions, whose zero Range
-// [TestPreprocessNeverLeavesNonPositiveMatrixRange] pins never reaches the
-// matcher.
+// [TestPreprocessReadsMatrixRangeFromItsExpression] pins the matcher never
+// reads.
 var windowRangeProbeParser = promparse.New()
 
 // histogramQuantileShapeCorpus enumerates the histogram_quantile arguments
@@ -169,9 +169,9 @@ func TestMatchHistogramAggIdiomAlwaysYieldsPositiveWindowRange(t *testing.T) {
 	}
 }
 
-// TestPreprocessNeverLeavesNonPositiveMatrixRange pins the other half of the
-// invariant: `ms.Range`, the matcher's second windowRange source, can never
-// reach it as zero or negative.
+// TestPreprocessReadsMatrixRangeFromItsExpression pins the other half of the
+// invariant: `ms.Range`, the matcher's second windowRange source, is never
+// read as the zero the grammar leaves for a duration expression.
 //
 // The grammar rejects a non-positive literal range outright. A duration
 // EXPRESSION (`[1m+1m]`, `[2m-2m]`, `[step()]`) parses, with MatrixSelector.Range
@@ -180,7 +180,12 @@ func TestMatchHistogramAggIdiomAlwaysYieldsPositiveWindowRange(t *testing.T) {
 // into Range or refuses the query with a *promparse.DurationError, as
 // Prometheus's engine does. The guard holds with no parser option: the parser
 // accepts every expression below.
-func TestPreprocessNeverLeavesNonPositiveMatrixRange(t *testing.T) {
+//
+// An expression under a millisecond (`[1ms/2]`) passes the engine's
+// positivity check and truncates to a zero range, as Prometheus reads it too;
+// the spec fixture histogram_quantile_classic_submillisecond_range_expr pins
+// that such a window answers what Prometheus answers.
+func TestPreprocessReadsMatrixRangeFromItsExpression(t *testing.T) {
 	t.Parallel()
 
 	for _, q := range []string{
@@ -228,8 +233,13 @@ func TestPreprocessNeverLeavesNonPositiveMatrixRange(t *testing.T) {
 				continue
 			}
 			parser.Inspect(pre, func(node parser.Node, _ []parser.Node) error {
-				if ms, ok := node.(*parser.MatrixSelector); ok && ms.Range <= 0 {
-					t.Fatalf("%s %q: a MatrixSelector reaches the lowering with Range %v", name, q, ms.Range)
+				ms, ok := node.(*parser.MatrixSelector)
+				if !ok || ms.RangeExpr == nil {
+					return nil
+				}
+				want, _ := promparse.EvalDuration(ms.RangeExpr, req.step, req.end.Sub(req.start), false)
+				if ms.Range != want || want <= 0 {
+					t.Fatalf("%s %q: a MatrixSelector reaches the lowering with Range %v, want its expression's %v", name, q, ms.Range, want)
 				}
 				return nil
 			})

@@ -58,10 +58,10 @@ figure here can only ever be what the ledger tallies.
 
 | Head      | Symbols probed | Supported (incl. experimental) | Intentionally rejected (parity) | Wrong-rejected symbols |
 | --------- | -------------- | ------------------------------ | ------------------------------- | ---------------------- |
-| PromQL    | 124            | 124                            | 0                               | 0                      |
+| PromQL    | 125            | 125                            | 0                               | 0                      |
 | LogQL     | 62             | 62                             | 0                               | 0                      |
 | TraceQL   | 45             | 45                             | 0                               | 0                      |
-| **Total** | **231**        | **231**                        | **0**                           | **0**                  |
+| **Total** | **232**        | **232**                        | **0**                           | **0**                  |
 
 <!-- END AUTOGEN: coverage-glance -->
 
@@ -155,7 +155,7 @@ The `Probe` column is the exact query the ledger evaluates for that symbol.
 
 <!-- BEGIN AUTOGEN: coverage-tables (.github/scripts/gen-coverage.mjs) -->
 
-### PromQL (124 symbols)
+### PromQL (125 symbols)
 
 #### Aggregations
 
@@ -222,6 +222,7 @@ The `Probe` column is the exact query the ledger evaluates for that symbol.
 | `idelta`                       | `idelta(http_server_request_duration_count[5m])`                                 | Supported                |
 | `increase`                     | `increase(http_server_request_duration_count[5m])`                               | Supported                |
 | `info`                         | `info(http_server_request_duration_count)`                                       | Supported (experimental) |
+| `integral`                     | `integral(up[5m], 0.5)`                                                          | Supported                |
 | `irate`                        | `irate(http_server_request_duration_count[5m])`                                  | Supported                |
 | `label_join`                   | `label_join(up, "dst", ",", "job")`                                              | Supported                |
 | `label_replace`                | `label_replace(up, "dst", "$1", "job", "(.*)")`                                  | Supported                |

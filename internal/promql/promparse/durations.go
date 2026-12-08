@@ -121,3 +121,34 @@ func evalDurationSeconds(e parser.Expr, step, queryRange time.Duration) (float64
 		return 0, fmt.Errorf("%w type %T", errUnexpectedDuration, n)
 	}
 }
+
+// DurationOperand is one duration expression a node carries, nil when the
+// node spells that duration as a literal or not at all.
+type DurationOperand struct {
+	Expr *parser.DurationExpr
+	// AllowNegative is true for an offset, false for a range or a step.
+	AllowNegative bool
+}
+
+// maxDurationOperands is the most duration expressions one node carries: a
+// subquery's offset, step and range.
+const maxDurationOperands = 3
+
+// Durations returns the duration expressions node carries, in the order
+// Prometheus's durationVisitor evaluates them: a selector's offset, a range
+// selector's range, and a subquery's offset, then step, then range.
+func Durations(node parser.Node) [maxDurationOperands]DurationOperand {
+	switch n := node.(type) {
+	case *parser.VectorSelector:
+		return [maxDurationOperands]DurationOperand{{Expr: n.OriginalOffsetExpr, AllowNegative: true}}
+	case *parser.MatrixSelector:
+		return [maxDurationOperands]DurationOperand{{Expr: n.RangeExpr}}
+	case *parser.SubqueryExpr:
+		return [maxDurationOperands]DurationOperand{
+			{Expr: n.OriginalOffsetExpr, AllowNegative: true},
+			{Expr: n.StepExpr},
+			{Expr: n.RangeExpr},
+		}
+	}
+	return [maxDurationOperands]DurationOperand{}
+}

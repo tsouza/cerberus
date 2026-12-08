@@ -3668,8 +3668,11 @@ const (
 //     (left-point, strategy 0), curr's (right-point, 1) or their mean
 //     (trapezoidal, 2, the default);
 //   - a NaN value counts as zero;
-//   - the mean of two finite values whose sum overflows is prev/2 + curr/2;
-//   - the contributions are summed with Kahan compensation (sumKahan);
+//   - the trapezoidal mean is the compensated sum prev + curr halved, or
+//     the compensated sum prev/2 + curr/2 when two finite values overflow;
+//   - the contributions and their compensations are summed with
+//     Prometheus's kahansum.Inc ([kahanIncFrag]), and the answer is the
+//     sum plus its compensation, or the sum alone when it is infinite;
 //   - a window of one sample answers 0, an empty window no sample.
 //
 // The strategy is r.Scalars[0] or r.ScalarExprs[0], absent for the
@@ -3699,39 +3702,83 @@ func (e *emitter) emitRangeWindowIntegral(r *chplan.RangeWindow) error {
 	effective := If(validStrategy, strategy, InlineLit(int64(integralTrapezoidal)))
 	nanAsZero := func(pair string) Frag {
 		v := Call("tupleElement", BareIdent(pair), InlineLit(int64(2)))
-		return If(Call("isNaN", v), InlineLit(float64(0)), v)
+		return If(Call("isNaN", v), zeroFloat64(), v)
 	}
 	prev, curr := nanAsZero("p"), nanAsZero("c")
 	half := InlineLit(float64(2))
+	// The trapezoid's (value, compensation): Prometheus's
+	// kahansum.Inc(curr, prev, 0) halved, or kahansum.Inc(curr/2, prev/2, 0)
+	// for two finite values whose sum overflows.
+	halved := func(t Frag) Frag {
+		return Call(
+			"tuple",
+			Div(Call("tupleElement", t, InlineLit(int64(1))), half),
+			Div(Call("tupleElement", t, InlineLit(int64(2))), half),
+		)
+	}
 	trapezoid := If(
-		And(Call("isInfinite", Add(prev, curr)), Call("isFinite", prev), Call("isFinite", curr)),
-		Add(Div(prev, half), Div(curr, half)),
-		Div(Paren(Add(prev, curr)), half),
+		And(Call("isInfinite", Paren(Add(prev, curr))), Call("isFinite", prev), Call("isFinite", curr)),
+		kahanIncFrag(Div(curr, half), Div(prev, half), zeroFloat64()),
+		halved(kahanIncFrag(curr, prev, zeroFloat64())),
 	)
 	dt := secondsBetweenFrag(
 		Call("tupleElement", BareIdent("p"), InlineLit(int64(1))),
 		Call("tupleElement", BareIdent("c"), InlineLit(int64(1))),
 	)
-	term := Mul(
-		Call(
-			"multiIf",
-			Eq(effective, InlineLit(int64(integralLeftPoint))), prev,
-			Eq(effective, InlineLit(int64(integralRightPoint))), curr,
-			trapezoid,
-		),
-		Paren(dt),
+	// Each pair's (value, compensation) and its seconds apart.
+	term := Call(
+		"multiIf",
+		Eq(effective, InlineLit(int64(integralLeftPoint))), Call("tuple", prev, zeroFloat64()),
+		Eq(effective, InlineLit(int64(integralRightPoint))), Call("tuple", curr, zeroFloat64()),
+		trapezoid,
 	)
-	value := Call(
-		"arrayReduce",
-		InlineLit("sumKahan"),
-		Call(
-			"arrayMap",
-			Lambda2("p", "c", term),
+	pairs := func(body Frag) Frag {
+		return Call(
+			"arrayMap", Lambda2("p", "c", body),
 			Call("arrayPopBack", BareIdent("window_pairs")),
 			Call("arrayPopFront", BareIdent("window_pairs")),
-		),
+		)
+	}
+	// sum, c = kahansum.Inc(value*dt, sum, c + compensation*dt), per pair.
+	acc := func(n int64) Frag { return Call("tupleElement", BareIdent("acc"), InlineLit(n)) }
+	v := func(n int64) Frag { return Call("tupleElement", BareIdent("v"), InlineLit(n)) }
+	step := func(b *Builder) {
+		b.Lambda([]string{"acc", "v", "d"}, func(b *Builder) {
+			kahanIncFrag(Mul(v(1), BareIdent("d")), acc(1), Add(acc(2), Mul(v(2), BareIdent("d"))))(b)
+		})
+	}
+	folded := Call("arrayFold", step, pairs(term), pairs(dt), Call("tuple", zeroFloat64(), zeroFloat64()))
+	sum := Call("tupleElement", folded, InlineLit(int64(1)))
+	value := If(
+		Call("isInfinite", sum),
+		sum,
+		Add(sum, Call("tupleElement", folded, InlineLit(int64(2)))),
 	)
 	return e.emitWindowedArrayPairs(r, value, 1)
+}
+
+// kahanIncFrag renders Prometheus's kahansum.Inc(inc, sum, c) as a
+// (sum, compensation) tuple: t = sum + inc, and the compensation grows by
+// the rounding error of that addition, taken from the larger operand
+// (Neumaier's variant), or resets to 0 when t is infinite.
+func kahanIncFrag(inc, sum, c Frag) Frag {
+	t := Paren(Add(sum, inc))
+	return Call(
+		"tuple",
+		t,
+		Call(
+			"multiIf",
+			Call("isInfinite", t), zeroFloat64(),
+			Gte(Call("abs", sum), Call("abs", inc)), Add(c, Paren(Add(Paren(Sub(sum, t)), inc))),
+			Add(c, Paren(Add(Paren(Sub(inc, t)), sum))),
+		),
+	)
+}
+
+// zeroFloat64 renders a Float64 zero, so the branches of a conditional over
+// (sum, compensation) tuples share one type.
+func zeroFloat64() Frag {
+	return Call("toFloat64", InlineLit(int64(0)))
 }
 
 // emitRangeWindowResets emits SQL for `resets(v[range])`.

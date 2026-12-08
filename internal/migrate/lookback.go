@@ -80,24 +80,16 @@ func durationOf(literal time.Duration, expr *promparser.DurationExpr) time.Durat
 
 // checkDurations returns the error Prometheus refuses a query with for the
 // first of its duration expressions it cannot evaluate (a range or step that
-// is not positive, a division by zero), or nil.
+// is not positive, a division by zero), or nil. An expression naming the
+// request's `step()` or `range()` is valid or not only per request, so it is
+// not checked.
 func checkDurations(node promparser.Node) error {
 	var err error
 	promparser.Inspect(node, func(n promparser.Node, _ []promparser.Node) error {
-		check := func(e *promparser.DurationExpr, allowNegative bool) {
-			if e != nil && err == nil {
-				_, err = promparse.EvalDuration(e, 0, 0, allowNegative)
+		for _, op := range promparse.Durations(n) {
+			if op.Expr != nil && err == nil && !requestDurationExpr(op.Expr) {
+				_, err = promparse.EvalDuration(op.Expr, 0, 0, op.AllowNegative)
 			}
-		}
-		switch v := n.(type) {
-		case *promparser.VectorSelector:
-			check(v.OriginalOffsetExpr, true)
-		case *promparser.MatrixSelector:
-			check(v.RangeExpr, false)
-		case *promparser.SubqueryExpr:
-			check(v.OriginalOffsetExpr, true)
-			check(v.StepExpr, false)
-			check(v.RangeExpr, false)
 		}
 		return err
 	})
@@ -106,15 +98,16 @@ func checkDurations(node promparser.Node) error {
 
 // requestDurationExpr reports whether e names the request's `step()` or
 // `range()`.
-func requestDurationExpr(e promparser.Expr) bool {
-	d, ok := e.(*promparser.DurationExpr)
-	if !ok || d == nil {
+func requestDurationExpr(e *promparser.DurationExpr) bool {
+	if e == nil {
 		return false
 	}
-	if d.Op == promparser.STEP || d.Op == promparser.RANGE {
+	if e.Op == promparser.STEP || e.Op == promparser.RANGE {
 		return true
 	}
-	return requestDurationExpr(d.LHS) || requestDurationExpr(d.RHS)
+	lhs, _ := e.LHS.(*promparser.DurationExpr)
+	rhs, _ := e.RHS.(*promparser.DurationExpr)
+	return requestDurationExpr(lhs) || requestDurationExpr(rhs)
 }
 
 // QueryLookback is one PromQL corpus query's reach, carried with the provenance
@@ -216,7 +209,8 @@ func MaxLookback(c Corpus) Lookback {
 // anchorReason reports why an expression's reach cannot be stated offline, or
 // the empty string when its reach is a plain relative lookback. A range or
 // offset that names the request's `step()` or `range()` reaches back by an
-// amount only the request decides. An `@` modifier —
+// amount only the request decides. A subquery step that names them does not
+// move the reach. An `@` modifier —
 // absolute (`@ 1600000000`) or window-relative (`@ start()` / `@ end()`) —
 // evaluates its selector at an instant that is not the query's own evaluation
 // time, so the distance it reads back cannot be stated as a lookback offline.
@@ -228,22 +222,24 @@ func anchorReason(node promparser.Node) string {
 			startOrEnd promparser.ItemType
 			text       string
 		)
-		var durations []promparser.Expr
+		// The ranges and offsets that make up the reach; a subquery's step
+		// does not.
+		var reach []*promparser.DurationExpr
 		switch v := n.(type) {
 		case *promparser.VectorSelector:
 			ts, startOrEnd, text = v.Timestamp, v.StartOrEnd, v.String()
-			durations = []promparser.Expr{v.OriginalOffsetExpr}
+			reach = []*promparser.DurationExpr{v.OriginalOffsetExpr}
 		case *promparser.MatrixSelector:
 			text = v.String()
-			durations = []promparser.Expr{v.RangeExpr}
+			reach = []*promparser.DurationExpr{v.RangeExpr}
 		case *promparser.SubqueryExpr:
 			ts, startOrEnd, text = v.Timestamp, v.StartOrEnd, v.String()
-			durations = []promparser.Expr{v.RangeExpr, v.OriginalOffsetExpr}
+			reach = []*promparser.DurationExpr{v.RangeExpr, v.OriginalOffsetExpr}
 		default:
 			return nil
 		}
 		switch {
-		case slices.ContainsFunc(durations, requestDurationExpr):
+		case slices.ContainsFunc(reach, requestDurationExpr):
 			reason = fmt.Sprintf(
 				"a range or offset names the request's step() or range() (%s); its reach is not a lookback", text,
 			)

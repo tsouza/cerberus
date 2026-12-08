@@ -49,7 +49,7 @@ func rangeModifierError(vs *parser.VectorSelector, call *parser.Call) error {
 	if _, ok := safe[call.Func.Name]; !ok {
 		return rangeModifierFunctionError(modifier, safe, call.Func.Name)
 	}
-	return fmt.Errorf("promql: cerberus cannot answer %s() over a %s range selector (%s): the lowering reads the range the way it reads an unmodified one", call.Func.Name, modifier, vs)
+	return fmt.Errorf("promql: cerberus cannot answer %s() over a range selector carrying the %s modifier (%s): the lowering reads the range the way it reads an unmodified one", call.Func.Name, modifier, vs)
 }
 
 // instantModifierError returns the rejection of the instant selector vs when
