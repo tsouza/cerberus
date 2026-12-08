@@ -60,7 +60,7 @@ func TestTagDiscoveryConditionGroups_GRPC(t *testing.T) {
 	//nolint:gosec // the fixture window is bounded well under 2^32 seconds.
 	start, end := uint32(time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC).Unix()), uint32(time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC).Unix())
 
-	values := func(t *testing.T, tag, q string) (string, error) {
+	valuesIn := func(t *testing.T, tag, q string, start, end uint32) (string, error) {
 		t.Helper()
 		stream, err := client.SearchTagValuesV2(context.Background(), &tempopb.SearchTagValuesRequest{TagName: tag, Query: q, Start: start, End: end})
 		if err != nil {
@@ -81,6 +81,10 @@ func TestTagDiscoveryConditionGroups_GRPC(t *testing.T) {
 		}
 		sort.Strings(out)
 		return strings.Join(out, " "), nil
+	}
+	values := func(t *testing.T, tag, q string) (string, error) {
+		t.Helper()
+		return valuesIn(t, tag, q, start, end)
 	}
 	for _, tc := range []struct{ tag, q, want string }{
 		{"span.child.index", `{ resource.service.name = "checkout" }`, "0 1"},
@@ -151,30 +155,16 @@ func TestTagDiscoveryConditionGroups_GRPC(t *testing.T) {
 			{"span.child.index", `{ span.child.index = "7" || resource.service.name = "payments" }`},
 			{".child.index", "{ " + strings.Join(branches, " || ") + " }"},
 		} {
-			stream, err := client.SearchTagValuesV2(context.Background(), &tempopb.SearchTagValuesRequest{TagName: tc.tag, Query: tc.q, Start: emptyStart, End: emptyEnd})
-			if err != nil {
-				t.Fatalf("SearchTagValuesV2: %v", err)
-			}
-			var got []string
-			for {
-				f, err := stream.Recv()
-				if err == io.EOF {
-					break
-				}
-				if err != nil {
-					t.Fatalf("%s: recv: %v", tc.q, err)
-				}
-				for _, v := range f.TagValues {
-					got = append(got, v.Value)
-				}
-			}
-			if len(got) != 0 {
-				t.Errorf("%s: values %v, want none", tc.q, got)
+			got, err := valuesIn(t, tc.tag, tc.q, emptyStart, emptyEnd)
+			if err != nil || got != "" {
+				t.Errorf("%s: values %q, %v; want none", tc.q, got, err)
 			}
 		}
-		got, err := values(t, "span.child.index", `{ span.child.index = "7" }`)
-		if err != nil || got != "7" {
-			t.Errorf("over the seeded window: %q, %v; want the literal 7", got, err)
+		for _, q := range []string{`{ span.child.index = "7" }`, `{ span.child.index = "7" || resource.service.name = "nonexistent" }`} {
+			got, err := values(t, "span.child.index", q)
+			if err != nil || got != "7" {
+				t.Errorf("%s over the seeded window: %q, %v; want the literal 7", q, got, err)
+			}
 		}
 	})
 

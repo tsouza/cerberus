@@ -254,11 +254,11 @@ func TestAdvanceClampsAtEOF(t *testing.T) {
 	}
 }
 
-// TestMetricsFirstStageBreaksAtTrailingPipe pins that a metrics first stage
+// TestMetricsFirstStageEndsSpansetPipeline pins that a metrics first stage
 // ends the spanset pipeline: a `|` after it opens a second stage, so a
 // second metrics first stage there (`| rate()`) is rejected rather than read
 // as a pipeline stage that overwrites the first.
-func TestMetricsFirstStageBreaksAtTrailingPipe(t *testing.T) {
+func TestMetricsFirstStageEndsSpansetPipeline(t *testing.T) {
 	t.Parallel()
 
 	// Baseline: a single metrics first stage parses cleanly.

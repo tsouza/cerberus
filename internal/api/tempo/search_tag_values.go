@@ -208,7 +208,11 @@ func (h *Handler) respondTagValues(w http.ResponseWriter, r *http.Request, route
 			return
 		}
 	}
-	values = sortedUnique(append(values, narrowing.literals...))
+	values, err = h.withLiterals(ctx, narrowing, values, start, end)
+	if err != nil {
+		writeError(w, tagsErrStatus(err), "", "", err)
+		return
+	}
 
 	if route == TagValuesRouteV2 {
 		out := make([]TagValueV2, 0, len(values))

@@ -77,6 +77,41 @@ var parseErrorLexical = []string{
 	`{ .a = 1 } | rate() with (a = 'xy')`,
 }
 
+// parseErrorIssueRows are queries pinned as written, so their columns are
+// the ones the issues that report them give: token spelling and the line a
+// post-pipeline token reports (#4173), the expected tokens a syntax error
+// lists (#4179), and the hint grammar (#4652), whose first row the
+// reference accepts.
+var parseErrorIssueRows = []string{
+	`({ } | count() > 1) && 1`,
+	`{ } | count() > 1 && { }`,
+	`by(.a) | ( )`,
+	`({ } | rate())`,
+	`{ } | >>`,
+	`{ } | rate() | foo`,
+	`{ } with (a = 1) with (b = 2)`,
+	`{ } | rate() with (sample = -0.5)`,
+	`{ .a = 1 } with (a = -1)`,
+}
+
+// TestParserIssueRows_AB pins cerberus's verdict on each of
+// parseErrorIssueRows to the reference frontend's: accepted by both, or
+// rejected by both with the same message, line and column.
+func TestParserIssueRows_AB(t *testing.T) {
+	for _, q := range parseErrorIssueRows {
+		t.Run(q, func(t *testing.T) {
+			want := referenceFrontendError(q)
+			got := ""
+			if _, err := ast.Parse(q); err != nil {
+				got = err.Error()
+			}
+			if got != want {
+				t.Fatalf("divergence:\n tempo: %q\n  ours: %q", want, got)
+			}
+		})
+	}
+}
+
 // TestParserSyntaxErrors_AB pins cerberus's parse error — message, line and
 // column — to the reference parser's over a generated corpus of malformed
 // queries: every query the reference parser rejects among each seed's

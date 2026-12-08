@@ -76,6 +76,7 @@ func TestReferenceSyntaxErrorsAre400(t *testing.T) {
 		{`{ } | >>`, "parse error at line 0, col 7: syntax error: unexpected >>"},
 		{`{ } | rate() | foo`, "parse error at line 1, col 16: syntax error: unexpected IDENTIFIER, expecting topk or bottomk"},
 		{`{ } | rate() with (sample = -0.5)`, "parse error at line 1, col 29: syntax error: unexpected -"},
+		{`{ .a = 1 } with (a = -1)`, "parse error at line 1, col 22: syntax error: unexpected -"},
 	}
 	surfaces := parseSurfaces(t)
 	for _, c := range cases {
@@ -95,4 +96,24 @@ func TestReferenceSyntaxErrorsAre400(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSearchAcceptsSeveralHintClauses pins that a search query carrying
+// several `with()` clauses, which reference Tempo's grammar accepts
+// (`root: root hints`), is answered on HTTP /api/search. The gRPC Search
+// twin runs over chDB (grpc's TestSearchHintClauses_GRPC).
+func TestSearchAcceptsSeveralHintClauses(t *testing.T) {
+	t.Parallel()
+
+	const query = `{ } with (a = 1) with (b = 2)`
+	for _, ep := range parseSurfaces(t) {
+		if ep.name != searchSurfaceHTTP {
+			continue
+		}
+		if status, msg := ep.invoke(t, newPipelineHandler(), query); status != http.StatusOK {
+			t.Errorf("%s: status %d (msg=%s), want 200", ep.name, status, msg)
+		}
+		return
+	}
+	t.Fatalf("parseSurfaces has no %q surface", searchSurfaceHTTP)
 }

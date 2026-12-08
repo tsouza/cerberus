@@ -20,6 +20,9 @@ const wrappedPipelineSyntaxError = "syntax error: unexpected |, expecting with"
 // (parseSurfaces).
 const metricsEntrypointExplainName = "explain offline preview"
 
+// searchSurfaceHTTP names parseSurfaces' HTTP /api/search surface.
+const searchSurfaceHTTP = "http /api/search"
+
 // parseSurfaces is every entrypoint that parses a client's TraceQL: the
 // serving metrics entrypoints, HTTP /api/search, the SearchResult core the
 // gRPC Search RPC shares with it, and the offline explain preview through
@@ -39,7 +42,7 @@ func parseSurfaces(t *testing.T) []metricsEntrypoint {
 	return append(
 		out,
 		metricsEntrypoint{
-			name: "http /api/search",
+			name: searchSurfaceHTTP,
 			invoke: func(t *testing.T, h *Handler, query string) (int, string) {
 				vals := url.Values{}
 				vals.Set("q", query)

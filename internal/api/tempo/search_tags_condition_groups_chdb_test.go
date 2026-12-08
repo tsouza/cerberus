@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/tsouza/cerberus/internal/api/tempo"
+	"github.com/tsouza/cerberus/internal/chclienttest"
 	traceql "github.com/tsouza/cerberus/internal/traceql/ast"
 )
 
@@ -169,6 +170,7 @@ func TestTagDiscoveryEmptyWindow(t *testing.T) {
 		{"span.child.index", `{ span.child.index = "7" || resource.service.name = "payments" }`, emptyWindow, ""},
 		{".child.index", pastCap, emptyWindow, ""},
 		{"span.child.index", `{ span.child.index = "7" }`, conditionGroupsWindow, "7"},
+		{"span.child.index", `{ span.child.index = "7" || resource.service.name = "nonexistent" }`, conditionGroupsWindow, "7"},
 	} {
 		resp, err := http.Get(srv.URL + "/api/v2/search/tag/" + url.PathEscape(tc.tag) + "/values?q=" + url.QueryEscape(tc.q) + "&" + tc.window)
 		if err != nil {
@@ -188,6 +190,40 @@ func TestTagDiscoveryEmptyWindow(t *testing.T) {
 		}
 		if got := strings.Join(values, " "); got != tc.want {
 			t.Errorf("%s over %s: values %q, want %q", tc.q, tc.window, got, tc.want)
+		}
+	}
+}
+
+// TestTagDiscoveryLiteralReads pins how many statements a tag-values request
+// whose `q` holds a literal reads: a literal-only `q` reads one, the check
+// that the window holds spans; a `q` that also holds other groups reads the
+// lookup, and the check only when the lookup reads no value, since a value
+// already proves the window holds spans.
+func TestTagDiscoveryLiteralReads(t *testing.T) {
+	c := chclienttest.NewChDB(t)
+	c.Seed(t, materializedSelectDDL)
+	c.Seed(t, conditionGroupsSeed)
+	rc := &spansStatementClient{Client: c}
+	mux := http.NewServeMux()
+	tempo.New(rc, linklessTraces(), "v-test", nil).Mount(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	for _, tc := range []struct {
+		q          string
+		want       string
+		statements int
+	}{
+		{`{ span.child.index = "7" }`, "7", 1},
+		{`{ span.child.index = "7" || resource.service.name = "payments" }`, "2 7", 1},
+		{`{ span.child.index = "7" || resource.service.name = "nonexistent" }`, "7", 2},
+	} {
+		rc.take()
+		if got := conditionGroupTagValues(t, srv, "span.child.index", tc.q); got != tc.want {
+			t.Errorf("%s: values %q, want %q", tc.q, got, tc.want)
+		}
+		if got := len(rc.take()); got != tc.statements {
+			t.Errorf("%s: read %d statements, want %d", tc.q, got, tc.statements)
 		}
 	}
 }

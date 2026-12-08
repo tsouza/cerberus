@@ -195,8 +195,9 @@ func (h *Handler) tagNarrowingOf(ctx context.Context, route TagsRoute, raw strin
 	// Reference Tempo answers the literals, and fails a lookup past the cap,
 	// in Engine.ExecuteTagValues, which runs once per block the request
 	// searches: over a window that holds no spans it does neither, and the
-	// answer is empty.
-	if pastCap || len(n.literals) > 0 {
+	// answer is empty. Where a lookup runs for other groups, the values it
+	// reads settle that instead (withLiterals).
+	if pastCap || (len(n.literals) > 0 && len(groups) == 0) {
 		holds, err := h.windowHoldsSpans(ctx, start, end)
 		if err != nil {
 			return tagNarrowing{}, err
@@ -249,21 +250,23 @@ func (h *Handler) tagNarrowingOf(ctx context.Context, route TagsRoute, raw strin
 	return n, err
 }
 
-// windowHoldsSpans reports whether any span starts in [start, end], or in
-// the whole table when either bound is zero: whether the window holds data
-// for reference Tempo to search. Tempo searches every block whose time range
-// overlaps the window, and every block when either bound is zero
-// (includeBlock); spans are the finest grain cerberus stores, so a window
-// that falls inside a block's range but holds none of its spans' starts is
-// read as empty here.
+// windowHoldsSpans reports whether any span starts in the window a
+// tag-values lookup reads, bounded as the lookup bounds it: from start and
+// to end, a zero bound leaving that side open. It stands for whether
+// reference Tempo has a block to search: Tempo searches each block whose
+// time range overlaps the window, and only its live store when either bound
+// is zero (the frontend's tag sharder), so a window inside a block's range
+// that holds none of its spans' starts reads as empty here (#4682).
 func (h *Handler) windowHoldsSpans(ctx context.Context, start, end time.Time) (bool, error) {
 	sb := chsql.NewQuery().
 		Select(chsql.Call("toString", chsql.Col(h.Schema.TimestampColumn))).
 		From(chsql.PhysicalTable(h.Schema.SpansTable)).
 		WithSchemaStrategies(h.tracesStrategies(ctx)).
 		Limit(1)
-	if !start.IsZero() && !end.IsZero() {
+	if !start.IsZero() {
 		sb.Where(tempoTimeGteFrag(h.Schema.TimestampColumn, start))
+	}
+	if !end.IsZero() {
 		sb.Where(tempoTimeLteFrag(h.Schema.TimestampColumn, end))
 	}
 	sqlStr, args, physicalScans := sb.BuildCounted()
@@ -272,6 +275,25 @@ func (h *Handler) windowHoldsSpans(ctx context.Context, start, end time.Time) (b
 		return false, err
 	}
 	return len(rows) > 0, nil
+}
+
+// withLiterals adds the narrowing's literals to the values a lookup read.
+// Reference Tempo answers a literal only from a block the request searches:
+// a value the lookup read proves the window holds spans, and an empty lookup
+// leaves windowHoldsSpans to decide. tagNarrowingOf has already decided for
+// a narrowing that skips the lookup.
+func (h *Handler) withLiterals(ctx context.Context, n tagNarrowing, looked []string, start, end time.Time) ([]string, error) {
+	if len(n.literals) == 0 || n.skipLookup || len(looked) > 0 {
+		return sortedUnique(append(looked, n.literals...)), nil
+	}
+	holds, err := h.windowHoldsSpans(ctx, start, end)
+	if err != nil {
+		return nil, err
+	}
+	if !holds {
+		return sortedUnique(looked), nil
+	}
+	return sortedUnique(n.literals), nil
 }
 
 // unscopedTagScopes is the number of scopes an unscoped requested tag is

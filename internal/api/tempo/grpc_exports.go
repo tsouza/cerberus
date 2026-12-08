@@ -195,7 +195,11 @@ func (h *Handler) FetchTagValues(
 	if err != nil {
 		return nil, "", err
 	}
-	return sortedUnique(append(raw, narrowing.literals...)), valueType, nil
+	values, err = h.withLiterals(ctx, narrowing, raw, start, end)
+	if err != nil {
+		return nil, "", err
+	}
+	return values, valueType, nil
 }
 
 // ExecMetricsRangeResult is the post-execution intermediate shape the
