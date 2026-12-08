@@ -16,10 +16,10 @@ import (
 // [rangeModifierFunctionError] spells.
 var (
 	anchoredSafeFunctions = map[string]struct{}{
-		"changes": {}, "delta": {}, "increase": {}, "rate": {}, "resets": {},
+		changesWindowFn: {}, deltaWindowFn: {}, increaseWindowFn: {}, rateWindowFn: {}, resetsWindowFn: {},
 	}
 	smoothedSafeFunctions = map[string]struct{}{
-		"delta": {}, "increase": {}, "rate": {},
+		deltaWindowFn: {}, increaseWindowFn: {}, rateWindowFn: {},
 	}
 )
 

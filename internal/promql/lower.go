@@ -3115,6 +3115,41 @@ func lowerCallOverSubquery(c *parser.Call, sq *parser.SubqueryExpr, s schema.Met
 	return lowerOuterRangeFnOverSubquery(c, sq, s, ctx)
 }
 
+// newRangeVectorWindow is the RangeWindow lowerRangeVectorCall's generic
+// path reduces c's range selector ms with, over inner, the selector's rows,
+// anchored at anchor. integral's optional strategy is the one extra scalar
+// this path carries, bound as the subquery paths bind it;
+// threadOuterRangeFnScalars leaves the window as it is for every other
+// function that reaches here.
+func newRangeVectorWindow(c *parser.Call, inner chplan.Node, ms *parser.MatrixSelector, anchor evalAnchor, s schema.Metrics, ctx lowerCtx) (*chplan.RangeWindow, error) {
+	rw := &chplan.RangeWindow{
+		Input:           inner,
+		Func:            c.Func.Name,
+		Range:           ms.Range,
+		End:             anchor.End(),
+		Offset:          anchor.Offset,
+		TimestampColumn: s.TimestampColumn,
+		ValueColumn:     s.ValueColumn,
+		GroupBy:         []chplan.Expr{&chplan.ColumnRef{Name: s.AttributesColumn}},
+	}
+	if _, _, err := threadOuterRangeFnScalars(c, rw, s, ctx); err != nil {
+		return nil, err
+	}
+	rw.StartBeyond, rw.EndBeyond = ctx.domain.windowBeyond(ms)
+	return rw, nil
+}
+
+// dropFloatOnlyRangeVectorHistograms answers the empty plan a float-only
+// range-vector reducer ([rangeVectorFloatOnlyDropFuncs]) gives a window of
+// exclusively histogram samples ([dropExpHistogramSamplesForRangeVector]);
+// matched is false for any other function or selector.
+func dropFloatOnlyRangeVectorHistograms(fn string, ms *parser.MatrixSelector, s schema.Metrics, ctx lowerCtx) (chplan.Node, bool, error) {
+	if !rangeVectorFloatOnlyDropFuncs[fn] {
+		return nil, false, nil
+	}
+	return dropExpHistogramSamplesForRangeVector(ms, s, ctx)
+}
+
 // matrixSelectorArg validates that c carries exactly one range-vector
 // argument (plus `integral`'s optional strategy scalar) and unwraps it to
 // the (MatrixSelector, its inner VectorSelector) pair lowerRangeVectorCall's
@@ -3251,10 +3286,8 @@ func lowerRangeVectorCall(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chpla
 	// histogram sample rather than drop it (last_over_time /
 	// first_over_time), so the check is keyed on the function name
 	// rather than applied unconditionally.
-	if rangeVectorFloatOnlyDropFuncs[c.Func.Name] {
-		if node, matched, err := dropExpHistogramSamplesForRangeVector(ms, s, ctx); matched {
-			return node, err
-		}
+	if node, matched, err := dropFloatOnlyRangeVectorHistograms(c.Func.Name, ms, s, ctx); matched {
+		return node, err
 	}
 
 	anchor, err := anchorFromSelector(vs, ctx)
@@ -3294,24 +3327,10 @@ func lowerRangeVectorCall(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chpla
 	if err != nil {
 		return nil, err
 	}
-	rw := &chplan.RangeWindow{
-		Input:           inner,
-		Func:            c.Func.Name,
-		Range:           ms.Range,
-		End:             anchor.End(),
-		Offset:          anchor.Offset,
-		TimestampColumn: s.TimestampColumn,
-		ValueColumn:     s.ValueColumn,
-		GroupBy:         []chplan.Expr{&chplan.ColumnRef{Name: s.AttributesColumn}},
+	rw, err := newRangeVectorWindow(c, inner, ms, anchor, s, ctx)
+	if err != nil {
+		return nil, err
 	}
-	// integral's optional strategy is the one extra scalar this generic path
-	// carries, bound as the subquery paths bind it.
-	if c.Func.Name == fnIntegral {
-		if _, _, err := threadOuterRangeFnScalars(c, rw, s, ctx); err != nil {
-			return nil, err
-		}
-	}
-	rw.StartBeyond, rw.EndBeyond = ctx.domain.windowBeyond(ms)
 	if ctx.bucketRowsAnswer(rw) {
 		attachDeltaPrefixAggregateArm(rw, c.Func.Name, vs, s, temporalityCol, rangeCtx)
 		attachDownsampleTierArm(rw, c.Func.Name, vs, s, rangeCtx)
