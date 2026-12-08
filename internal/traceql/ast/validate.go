@@ -130,6 +130,17 @@ const (
 // `bottomk(N)` second stage whose N is not positive.
 const secondStageLimitNotPositive = "limit must be greater than 0"
 
+// The compare() rules, in the reference's wording: its top-N argument and
+// its window (pkg/traceql/engine_metrics_compare.go's
+// `MetricsCompare.validate`), and its exclusion of every second stage
+// (pkg/traceql/ast_validate.go's `RootExpr.validate`).
+const (
+	compareTopNNotPositive       = "compare() top number of values must be integer greater than 0"
+	compareTimestampsNotPositive = "compare() timestamps must be positive integer unix nanoseconds"
+	compareEndNotAfterStart      = "compare() end timestamp must be greater than start timestamp"
+	compareWithSecondStage       = "`compare()` cannot be used with second stage functions"
+)
+
 // maxGroupBys is the reference engine's hard ceiling on the number of
 // `by(...)` keys a metrics aggregate may carry — pkg/traceql/engine_metrics.go's
 // own `maxGroupBys`, where it sizes the fixed-length `SeriesMapKey` array that
@@ -288,7 +299,9 @@ var unaryOperandRules = map[Operator]func(StaticType) bool{
 func anyOperandType(StaticType) bool { return true }
 
 // validate reports the first static rule violation in r, or nil when the
-// whole tree validates.
+// whole tree validates. It checks the spanset pipeline, then the metrics
+// first stage, then the second stage, and last that a compare() first stage
+// has no second stage, the order the reference reports in.
 //
 // The pipeline traversal walks every stage of the WHOLE query. The metrics
 // second stage carries no expression; validate checks only the topk /
@@ -300,16 +313,39 @@ func (r *RootExpr) validate() error {
 	if err := validatePipeline(r.Pipeline); err != nil {
 		return err
 	}
-	// compare() is the one metrics first stage carrying a filter, and its
-	// filter is a SpansetFilter like any other — same boolean-result rule.
-	if cmp, ok := r.MetricsPipeline.(*MetricsCompare); ok && cmp.Filter() != nil {
-		if err := validateSpansetFilterResult(cmp.Filter(), cmp.Filter().Expression); err != nil {
-			return err
-		}
-	} else if err := validateFirstStage(r.MetricsPipeline); err != nil {
+	if err := validateFirstStage(r.MetricsPipeline); err != nil {
 		return err
 	}
-	return validateSecondStage(r.MetricsSecondStage)
+	if err := validateSecondStage(r.MetricsSecondStage); err != nil {
+		return err
+	}
+	if _, compare := r.MetricsPipeline.(*MetricsCompare); compare && r.MetricsSecondStage != nil {
+		return &ValidationError{msg: compareWithSecondStage}
+	}
+	return nil
+}
+
+// validateCompare applies the reference's compare() rules: its filter is a
+// SpansetFilter like any other, under the same boolean-result rule; its
+// top-N is positive; and its window, when given, is two positive
+// timestamps, the end after the start.
+func validateCompare(cmp *MetricsCompare) error {
+	if err := validateSpansetFilterResult(cmp.Filter(), cmp.Filter().Expression); err != nil {
+		return err
+	}
+	if cmp.TopN() <= 0 {
+		return &ValidationError{msg: compareTopNNotPositive}
+	}
+	if cmp.Start() == 0 && cmp.End() == 0 {
+		return nil
+	}
+	if cmp.Start() <= 0 || cmp.End() <= 0 {
+		return &ValidationError{msg: compareTimestampsNotPositive}
+	}
+	if cmp.End() <= cmp.Start() {
+		return &ValidationError{msg: compareEndNotAfterStart}
+	}
+	return nil
 }
 
 // validateSecondStage rejects a `topk(N)` or `bottomk(N)` second stage whose
@@ -331,8 +367,9 @@ func validateSecondStage(ss SecondStageElement) error {
 	return nil
 }
 
-// validateFirstStage applies the reference's metrics-aggregate rules — the
-// phi range and the `by(...)` ceiling. Both live on the reference's own
+// validateFirstStage applies the reference's metrics first-stage rules:
+// compare()'s (validateCompare), and the metrics-aggregate rules — the
+// phi range and the `by(...)` ceiling. The aggregate rules live on the reference's own
 // `MetricsAggregate.validate` / `averageOverTimeAggregator.validate`
 // (in pkg/traceql/ast_metrics.go and engine_metrics_average.go) rather than
 // in ast_validate.go, but they are static rules over the parsed tree exactly
@@ -344,6 +381,11 @@ func validateSecondStage(ss SecondStageElement) error {
 // count against the ceiling.
 func validateFirstStage(fs FirstStageElement) error {
 	switch a := fs.(type) {
+	case *MetricsCompare:
+		if a == nil {
+			return nil
+		}
+		return validateCompare(a)
 	case *MetricsAggregate:
 		if a == nil {
 			return nil

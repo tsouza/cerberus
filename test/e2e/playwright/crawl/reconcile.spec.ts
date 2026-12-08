@@ -363,7 +363,7 @@ test.describe('isTransientMalformedTraceQLFailure', () => {
     // different `unexpected <token>` and must still fail loudly.
     for (const body of [
       'parse error: syntax error: unexpected }',
-      'parse error: syntax error: unexpected identifier',
+      'parse error: syntax error: unexpected IDENTIFIER',
       'parse error: syntax error: unexpected (',
       '{"error":true,"message":"internal error"}',
     ]) {
@@ -519,7 +519,7 @@ test.describe('isTransientMalformedTraceQLSearch', () => {
     });
     expect(
       isTransientMalformedTraceQLSearch(
-        noQ('{"error":true,"message":"traceql parse stage: parse error at line 1, col 3: syntax error: unexpected \\u0026\\u0026, expecting an attribute"}'),
+        noQ('{"error":true,"message":"traceql parse stage: parse error at line 0, col 3: syntax error: unexpected \\u0026\\u0026"}'),
       ),
     ).toBe(true);
     expect(

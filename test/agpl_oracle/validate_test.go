@@ -14,7 +14,8 @@ import (
 // is the static validation the reference's query frontend runs after parsing
 // (ParseNoOptimizations, then Validate). It covers the scalar-filter operand
 // shapes and the topk / bottomk limit, at each position a pipeline carries
-// them, and the order in which rules report when several apply.
+// them, compare()'s arguments and second stages, and the order in which
+// rules report when several apply.
 var validateCorpus = []string{
 	// The operand shapes a scalar filter admits.
 	`{ } | count() > 1`,
@@ -61,6 +62,20 @@ var validateCorpus = []string{
 	`{ } | compare({ .a = 1 }) | topk(0)`,
 	`{ } | quantile_over_time(duration, 2) | topk(0)`,
 	`{ } | count() + 1 > 2 | rate() | topk(0)`,
+	// compare()'s top-N and window, its exclusion of every second stage,
+	// and the order those rules report in.
+	`{ } | compare({ .a = 1 }, 0)`,
+	`{ } | compare({ .a = 1 }, 1, 5, 2)`,
+	`{ } | compare({ .a = 1 }, 1, 5, 5)`,
+	`{ } | compare({ .a = 1 }, 1, 0, 5)`,
+	`{ } | compare({ .a = 1 }, 1, 5, 0)`,
+	`{ } | compare({ .a = 1 }, 1, 0, 0)`,
+	`{ } | compare({ .a = 1 }, 1, 2, 5)`,
+	`{ } | compare({ .a = 1 }) | topk(1)`,
+	`{ } | compare({ .a = 1 }) > 1`,
+	`{ } | compare({ .a = 1 }, 0) | topk(0)`,
+	`{ } | compare({ .a = 1 }, 0, 5, 2)`,
+	`{ } | compare({ .a = 1 }, 1, 5, 2) > 1`,
 }
 
 // referenceFrontendError is the error text the reference's query frontend
