@@ -137,6 +137,47 @@ func TestTagDiscoveryConditionGroups_GRPC(t *testing.T) {
 		})
 	}
 
+	// A window holding no spans answers no value: reference Tempo answers a
+	// literal, and fails an unscoped tag's lookup past the cap, only from a
+	// block the request searches.
+	t.Run("empty window", func(t *testing.T) {
+		branches := make([]string, traceql.MaxConditionGroups/2+1)
+		for i := range branches {
+			branches[i] = fmt.Sprintf(`span.a = "%d"`, i)
+		}
+		const emptyStart, emptyEnd = 1, 100
+		for _, tc := range []struct{ tag, q string }{
+			{"span.child.index", `{ span.child.index = "7" }`},
+			{"span.child.index", `{ span.child.index = "7" || resource.service.name = "payments" }`},
+			{".child.index", "{ " + strings.Join(branches, " || ") + " }"},
+		} {
+			stream, err := client.SearchTagValuesV2(context.Background(), &tempopb.SearchTagValuesRequest{TagName: tc.tag, Query: tc.q, Start: emptyStart, End: emptyEnd})
+			if err != nil {
+				t.Fatalf("SearchTagValuesV2: %v", err)
+			}
+			var got []string
+			for {
+				f, err := stream.Recv()
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					t.Fatalf("%s: recv: %v", tc.q, err)
+				}
+				for _, v := range f.TagValues {
+					got = append(got, v.Value)
+				}
+			}
+			if len(got) != 0 {
+				t.Errorf("%s: values %v, want none", tc.q, got)
+			}
+		}
+		got, err := values(t, "span.child.index", `{ span.child.index = "7" }`)
+		if err != nil || got != "7" {
+			t.Errorf("over the seeded window: %q, %v; want the literal 7", got, err)
+		}
+	})
+
 	t.Run("cap", func(t *testing.T) {
 		branches := make([]string, traceql.MaxConditionGroups+1)
 		for i := range branches {

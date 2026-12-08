@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/chsql"
 	traceql_lower "github.com/tsouza/cerberus/internal/traceql"
@@ -132,7 +133,8 @@ type tagNarrowing struct {
 	// tag for equality.
 	literals []string
 	// skipLookup is set when every condition group is such a group, so the
-	// values are the literals alone.
+	// values are the literals alone, or when the window holds no spans, so
+	// the values are none.
 	skipLookup bool
 }
 
@@ -156,7 +158,10 @@ type tagNarrowing struct {
 // On a tag-VALUE request, tag is the requested tag. When a literal can stand
 // for its stored values (literalAnswersTag), a group holding an equality
 // between that tag and a literal answers the literal without a lookup and
-// leaves the filter; the lookup runs only for the other groups.
+// leaves the filter; the lookup runs only for the other groups. Reference
+// Tempo answers those literals, and fails the unscoped tag's lookup past
+// the cap, only from a block the request searches, so over a window that
+// holds no spans the narrowing answers nothing (windowHoldsSpans).
 func (h *Handler) tagNarrowingOf(ctx context.Context, route TagsRoute, raw string, tag *traceql.Attribute, start, end time.Time) (tagNarrowing, error) {
 	raw = route.narrowingQuery(raw)
 	if raw == "" {
@@ -181,17 +186,31 @@ func (h *Handler) tagNarrowingOf(ctx context.Context, route TagsRoute, raw strin
 			n.literals = append(n.literals, g[i].Operand.EncodeToString(false))
 			return true
 		})
-		if len(groups) == 0 {
-			n.skipLookup = true
-			return n, nil
-		}
 	}
 	// An unscoped requested tag is looked up under both scopes, each group
 	// once per scope, so its groups count twice against the cap. Reference
 	// Tempo checks this in its querier, past the frontend's check of the
 	// query itself, and passes the error up with no status.
-	if tag != nil && tag.Unscoped() && len(groups)*unscopedTagScopes > traceql.MaxConditionGroups {
+	pastCap := tag != nil && tag.Unscoped() && len(groups)*unscopedTagScopes > traceql.MaxConditionGroups
+	// Reference Tempo answers the literals, and fails a lookup past the cap,
+	// in Engine.ExecuteTagValues, which runs once per block the request
+	// searches: over a window that holds no spans it does neither, and the
+	// answer is empty.
+	if pastCap || len(n.literals) > 0 {
+		holds, err := h.windowHoldsSpans(ctx, start, end)
+		if err != nil {
+			return tagNarrowing{}, err
+		}
+		if !holds {
+			return tagNarrowing{skipLookup: true}, nil
+		}
+	}
+	if pastCap {
 		return tagNarrowing{}, &querierError{traceql.TooManyConditionGroupsError()}
+	}
+	if len(groups) == 0 {
+		n.skipLookup = true
+		return n, nil
 	}
 	// The storage layer reads no ID or start-time condition when it narrows
 	// tag discovery; a group left with none matches every span.
@@ -228,6 +247,29 @@ func (h *Handler) tagNarrowingOf(ctx context.Context, route TagsRoute, raw strin
 	traceql_lower.BoundPerTraceCohorts(pred, start, end, h.Schema)
 	n.filter, err = spanPredicateFrag(pred)
 	return n, err
+}
+
+// windowHoldsSpans reports whether any span starts in [start, end], a zero
+// bound leaving that side open: whether the window holds data for reference
+// Tempo to search.
+func (h *Handler) windowHoldsSpans(ctx context.Context, start, end time.Time) (bool, error) {
+	sb := chsql.NewQuery().
+		Select(chsql.Call("toString", chsql.Col(h.Schema.TimestampColumn))).
+		From(chsql.PhysicalTable(h.Schema.SpansTable)).
+		WithSchemaStrategies(h.tracesStrategies(ctx)).
+		Limit(1)
+	if !start.IsZero() {
+		sb.Where(tempoTimeGteFrag(h.Schema.TimestampColumn, start))
+	}
+	if !end.IsZero() {
+		sb.Where(tempoTimeLteFrag(h.Schema.TimestampColumn, end))
+	}
+	sqlStr, args, physicalScans := sb.BuildCounted()
+	rows, err := h.Client.QueryStrings(chclient.WithDataShardFanoutMultiplier(ctx, physicalScans), sqlStr, args...)
+	if err != nil {
+		return false, err
+	}
+	return len(rows) > 0, nil
 }
 
 // unscopedTagScopes is the number of scopes an unscoped requested tag is

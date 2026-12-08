@@ -152,6 +152,46 @@ func TestTagDiscoveryConditionGroupsUnscopedTagCap(t *testing.T) {
 	}
 }
 
+// TestTagDiscoveryEmptyWindow pins that a window holding no spans answers no
+// value, as reference Tempo does: it answers a literal, and fails an
+// unscoped tag's lookup past the condition-group cap, only from a block the
+// request searches (Engine.ExecuteTagValues).
+func TestTagDiscoveryEmptyWindow(t *testing.T) {
+	srv := newMaterializedServer(t, false, conditionGroupsSeed)
+	const emptyWindow = "start=1&end=100"
+	branches := make([]string, traceql.MaxConditionGroups/2+1)
+	for i := range branches {
+		branches[i] = fmt.Sprintf(`span.a = "%d"`, i)
+	}
+	pastCap := "{ " + strings.Join(branches, " || ") + " }"
+	for _, tc := range []struct{ tag, q, window, want string }{
+		{"span.child.index", `{ span.child.index = "7" }`, emptyWindow, ""},
+		{"span.child.index", `{ span.child.index = "7" || resource.service.name = "payments" }`, emptyWindow, ""},
+		{".child.index", pastCap, emptyWindow, ""},
+		{"span.child.index", `{ span.child.index = "7" }`, conditionGroupsWindow, "7"},
+	} {
+		resp, err := http.Get(srv.URL + "/api/v2/search/tag/" + url.PathEscape(tc.tag) + "/values?q=" + url.QueryEscape(tc.q) + "&" + tc.window)
+		if err != nil {
+			t.Fatalf("GET: %v", err)
+		}
+		body := readBody(t, resp)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s over %s: status=%d body=%s; want 200", tc.q, tc.window, resp.StatusCode, body)
+		}
+		var sr tempo.SearchTagValuesResponseV2
+		if err := json.Unmarshal([]byte(body), &sr); err != nil {
+			t.Fatalf("decode: %v\nbody: %s", err, body)
+		}
+		values := make([]string, 0, len(sr.TagValues))
+		for _, v := range sr.TagValues {
+			values = append(values, v.Value)
+		}
+		if got := strings.Join(values, " "); got != tc.want {
+			t.Errorf("%s over %s: values %q, want %q", tc.q, tc.window, got, tc.want)
+		}
+	}
+}
+
 // TestTagDiscoveryLiteralKeepsOneSpelling pins that a literal compared with a
 // kind, status or duration narrows the lookup rather than answering itself:
 // the literal's spelling (`server`, `error`, `5s`) is not the stored one
