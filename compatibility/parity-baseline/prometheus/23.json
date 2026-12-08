@@ -15,6 +15,7 @@
     "demo_memory_usage_bytes - time()",
     "demo_memory_usage_bytes < on(instance, job, type) demo_memory_usage_bytes",
     "max_over_time(demo_memory_usage_bytes[5m] offset -1m)",
+    "max_over_time(demo_memory_usage_bytes[step()*4:step()])",
     "quantile_over_time(0.5, demo_memory_usage_bytes[1m])",
     "stdvar_over_time(demo_memory_usage_bytes[1m])",
     "sum by(instance, type) (demo_memory_usage_bytes) > on(instance, type) group_left(job) demo_memory_usage_bytes",

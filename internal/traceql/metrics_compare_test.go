@@ -189,43 +189,20 @@ func bareSelectionOp(t *testing.T, mc *chplan.MetricsCompare) chplan.BinaryOp {
 	return bin.Op
 }
 
-// TestLowerMetricsCompare_ZeroStartNoWindow — a compare window whose start
-// is exactly 0 is NOT a window: the `startNs > 0 && endNs > 0` guard is
-// false (0 is not > 0), so the selection stays the bare `status = error`
-// filter (top-level OpEq), never AND(window, filter).
-//
-// This pins the boundary + logical operators on that guard: turning the
-// left `>` into `>=` (0 >= 0 is true), or the `&&` into `||`
-// (false || true is true), would wrongly wrap the selection in the
-// (start, end] window — flipping the top-level op from OpEq to OpAnd.
-func TestLowerMetricsCompare_ZeroStartNoWindow(t *testing.T) {
+// TestLowerMetricsCompare_ZeroWindowIsNoWindow — an explicit window of
+// two zeros is no window, as the omitted one is: the selection stays the
+// bare `status = error` filter (top-level OpEq), never AND(window, filter).
+// A window with only one zero bound never reaches the lowering: Parse
+// rejects it (ast's TestParseRejectsCompareArgumentsAndSecondStages).
+func TestLowerMetricsCompare_ZeroWindowIsNoWindow(t *testing.T) {
 	t.Parallel()
 
-	mc := lowerCompare(t, `{} | compare({status = error}, 5, 0, 1300)`)
-	if mc.StartNs != 0 || mc.EndNs != 1300 {
-		t.Fatalf("window = (%d, %d], want (0, 1300]", mc.StartNs, mc.EndNs)
+	mc := lowerCompare(t, `{} | compare({status = error}, 5, 0, 0)`)
+	if mc.StartNs != 0 || mc.EndNs != 0 {
+		t.Fatalf("window = (%d, %d], want unset", mc.StartNs, mc.EndNs)
 	}
 	if op := bareSelectionOp(t, mc); op != chplan.OpEq {
-		t.Errorf("Selection top-level op = %v, want OpEq (bare filter, no window ANDed for startNs=0)", op)
-	}
-}
-
-// TestLowerMetricsCompare_ZeroEndNoWindow — the mirror of the start=0 case:
-// an end of exactly 0 also fails the guard (0 is not > 0), so the
-// selection stays the bare filter.
-//
-// Turning the right `>` into `>=` (0 >= 0 is true), or the `&&` into `||`
-// (true || false is true), would wrongly add the window and flip the
-// top-level op to OpAnd.
-func TestLowerMetricsCompare_ZeroEndNoWindow(t *testing.T) {
-	t.Parallel()
-
-	mc := lowerCompare(t, `{} | compare({status = error}, 5, 1100, 0)`)
-	if mc.StartNs != 1100 || mc.EndNs != 0 {
-		t.Fatalf("window = (%d, %d], want (1100, 0]", mc.StartNs, mc.EndNs)
-	}
-	if op := bareSelectionOp(t, mc); op != chplan.OpEq {
-		t.Errorf("Selection top-level op = %v, want OpEq (bare filter, no window ANDed for endNs=0)", op)
+		t.Errorf("Selection top-level op = %v, want OpEq (bare filter, no window ANDed)", op)
 	}
 }
 

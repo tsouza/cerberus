@@ -10,4 +10,11 @@ const (
 	// fnQuantileOverTime is the PromQL and plan IR name of
 	// quantile_over_time.
 	fnQuantileOverTime = "quantile_over_time"
+	// fnIntegral is the PromQL and plan IR name of integral.
+	fnIntegral = "integral"
 )
+
+// integralWithStrategyArity is the argument count of
+// `integral(v range-vector, strategy scalar)`, the form that names its
+// quadrature strategy.
+const integralWithStrategyArity = 2

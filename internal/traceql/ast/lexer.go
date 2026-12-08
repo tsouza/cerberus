@@ -260,8 +260,12 @@ var keywordTokens = map[string]tokenKind{
 	"with":                tokWith,
 }
 
-// tokenSpelling is the reverse of keywordTokens, used to render expected-token
-// names in parse errors ("expected }" rather than "expected token 4").
+// tokenSpelling is the reverse of keywordTokens, used to render token names
+// in parse errors ("unexpected }" rather than "unexpected token 4"). A token
+// with a fixed spelling is named by it; a token class with no fixed
+// spelling (a literal, an identifier, the attribute terminator) is named in
+// upper case, as the reference parser names it, and the end of input is
+// `$end`.
 var tokenSpelling = func() map[tokenKind]string {
 	m := make(map[tokenKind]string, len(keywordTokens))
 	for s, k := range keywordTokens {
@@ -271,12 +275,12 @@ var tokenSpelling = func() map[tokenKind]string {
 		}
 	}
 	m[tokEOF] = "$end"
-	m[tokString] = "string"
-	m[tokInteger] = "integer"
-	m[tokFloat] = "float"
-	m[tokDuration] = "duration"
-	m[tokIdentifier] = "identifier"
-	m[tokEndAttribute] = "end of attribute"
+	m[tokString] = "STRING"
+	m[tokInteger] = "INTEGER"
+	m[tokFloat] = "FLOAT"
+	m[tokDuration] = "DURATION"
+	m[tokIdentifier] = "IDENTIFIER"
+	m[tokEndAttribute] = "END_ATTRIBUTE"
 	return m
 }()
 
@@ -312,8 +316,8 @@ func (t token) float() float64 {
 func (t token) duration() time.Duration { return time.Duration(t.num) }
 
 // floatToken builds a float literal's token.
-func floatToken(f float64, line, col int32) token {
-	return token{kind: tokFloat, num: int64(math.Float64bits(f)), line: line, col: col} //nolint:gosec // G115: num holds the float's bits; the conversion reinterprets them.
+func floatToken(f float64) token {
+	return token{kind: tokFloat, num: int64(math.Float64bits(f))} //nolint:gosec // G115: num holds the float's bits; the conversion reinterprets them.
 }
 
 const escapeRunes = `\"`
@@ -329,7 +333,7 @@ const longestScopePrefix = 9
 type lexer struct {
 	scanner scanner.Scanner
 	src     *sourceReader
-	errs    []error
+	errs    []token
 
 	parsingAttribute bool
 	currentScope     tokenKind
@@ -339,14 +343,18 @@ func newLexer(input string) *lexer {
 	l := &lexer{src: &sourceReader{input: input}}
 	l.scanner.Init(l.src)
 	l.scanner.Error = func(_ *scanner.Scanner, msg string) {
-		l.errs = append(l.errs, errors.New(msg))
+		l.errf("%s", msg)
 	}
 	return l
 }
 
 // tokenSource reads the input one token at a time, for a parser that reads
-// tokens only as far as it parses (parser.at). A source reports the same
-// failures, at the same token, as reading the whole input up front would.
+// tokens only as far as it parses (parser.at). Its tokens end with a single
+// tokEOF, or, when the input holds a lexical error, with a tokError token
+// in place of the token the error arose in, carrying the error's message in
+// str and its position; the parser reports a tokError only when it reaches
+// it, so a syntax error earlier in the input is the one reported, as it is
+// by a parser that lexes on demand.
 type tokenSource struct {
 	lexer *lexer
 	// open counts the parentheses not yet closed. More than
@@ -360,21 +368,18 @@ func newTokenSource(input string) *tokenSource {
 	return &tokenSource{lexer: newLexer(input)}
 }
 
-// next returns the next token. The error is the input's first lexical
-// failure, or the nesting-depth error at the parenthesis past
-// MaxNestingDepth. Past the end of the input, next returns tokEOF.
+// next returns the next token. The error is the nesting-depth error at the
+// parenthesis past MaxNestingDepth, the one error the source reports
+// itself. Past the last token, next returns tokEOF.
 func (s *tokenSource) next() (token, error) {
 	if s.done {
 		return token{kind: tokEOF}, nil
 	}
 	l := s.lexer
 	t := l.next()
-	if t.kind == tokError {
+	if len(l.errs) > 0 {
 		s.done = true
-		if len(l.errs) > 0 {
-			return token{}, l.errs[0]
-		}
-		return token{}, errors.New("lexer error")
+		return l.errs[0], nil
 	}
 	switch t.kind {
 	case tokOpenParen:
@@ -388,17 +393,12 @@ func (s *tokenSource) next() (token, error) {
 		s.open = max(s.open-1, 0)
 	case tokEOF:
 		s.done = true
-		// The scanner reports some malformed input without a token
-		// error; that is the input's failure once it is all read.
-		if len(l.errs) > 0 {
-			return token{}, l.errs[0]
-		}
 	}
 	return t, nil
 }
 
 // drain reads the rest of the input without keeping it, and returns the
-// failure next would report on the way, if any.
+// nesting-depth error if next reports it on the way.
 func (s *tokenSource) drain() error {
 	for !s.done {
 		if _, err := s.next(); err != nil {
@@ -408,8 +408,10 @@ func (s *tokenSource) drain() error {
 	return nil
 }
 
-// tokenize reads the whole input into a token slice terminated by a single
-// tokEOF. A non-nil error is the first failure tokenSource reports.
+// tokenize reads the whole input into a token slice, which ends as a
+// tokenSource's tokens do. The error is the nesting-depth error, or the
+// lexical error the last token stands for, for a caller that needs a clean
+// token stream.
 func tokenize(input string) ([]token, error) {
 	src := newTokenSource(input)
 	var toks []token
@@ -419,12 +421,21 @@ func tokenize(input string) ([]token, error) {
 			return nil, err
 		}
 		toks = appendDoubling(toks, t, len(input)+1)
-		if t.kind == tokEOF {
+		switch t.kind {
+		case tokEOF:
 			return toks, nil
+		case tokError:
+			return toks, errors.New(t.str)
 		}
 	}
 }
 
+// pos is the scanner's position, which locates every token and lexical
+// error: the start of the token it last scanned, with the line zeroed once
+// any rune has been consumed past that token (text/scanner's Next
+// invalidates the line and keeps the column). A token that ends with such a
+// rune — a multi-rune operator, a scope prefix, a duration, an attribute
+// name — therefore reports its line as zero.
 func (l *lexer) pos() (line, col int32) {
 	return toInt32(l.scanner.Line), toInt32(l.scanner.Column)
 }
@@ -439,71 +450,79 @@ func toInt32(v int) int32 {
 	return int32(v)
 }
 
+// errf records a lexical error at the scanner's position and returns the
+// tokError token standing for it.
 func (l *lexer) errf(format string, args ...any) token {
 	line, col := l.pos()
-	l.errs = append(l.errs, fmt.Errorf(format, args...))
-	return token{kind: tokError, line: line, col: col}
+	t := token{kind: tokError, str: fmt.Sprintf(format, args...), line: line, col: col}
+	l.errs = append(l.errs, t)
+	return t
 }
 
-// next returns the next token, advancing the underlying scanner. It mirrors
+// next returns the next token, located at the scanner's position once the
+// token is consumed (see pos).
+func (l *lexer) next() token {
+	t := l.scan()
+	t.line, t.col = l.pos()
+	return t
+}
+
+// scan reads the next token, advancing the underlying scanner. It mirrors
 // the TraceQL lexing rules: attribute-mode capture, multi-rune operator
 // disambiguation, and duration-aware number scanning.
-func (l *lexer) next() token {
-	line, col := l.pos()
-
+func (l *lexer) scan() token {
 	// Attribute mode ends as soon as the next rune can't belong to an
 	// attribute name; emit the synthetic terminator the grammar expects.
 	if l.parsingAttribute && !allowedInBareAttribute(l.scanner.Peek()) {
 		l.parsingAttribute = false
-		return token{kind: tokEndAttribute, line: line, col: col}
+		return token{kind: tokEndAttribute}
 	}
 
 	if l.parsingAttribute {
 		if scopeTok, ok := l.tryScopeAttribute(); ok {
 			l.currentScope = scopeTok
-			return token{kind: scopeTok, line: line, col: col}
+			return token{kind: scopeTok}
 		}
 		name, err := l.parseAttribute()
 		if err != nil {
 			return l.errf("%s", err.Error())
 		}
-		return token{kind: tokIdentifier, str: name, line: line, col: col}
+		return token{kind: tokIdentifier, str: name}
 	}
 
 	r := l.scanner.Scan()
-	line, col = l.pos()
 	switch r {
 	case scanner.EOF:
-		return token{kind: tokEOF, line: line, col: col}
+		return token{kind: tokEOF}
 
 	case scanner.String, scanner.RawString:
 		unquoted, err := strconv.Unquote(l.scanner.TokenText())
 		if err != nil {
 			return l.errf("%s", err.Error())
 		}
-		return token{kind: tokString, str: unquoted, line: line, col: col}
+		return token{kind: tokString, str: unquoted}
 
 	case scanner.Int:
 		text := l.scanner.TokenText()
 		if d, ok := l.tryScanDuration(text); ok {
-			return token{kind: tokDuration, num: int64(d), line: line, col: col}
+			return token{kind: tokDuration, num: int64(d)}
 		}
 		n, err := strconv.Atoi(text)
 		if err != nil {
 			return l.errf("%s", err.Error())
 		}
-		return token{kind: tokInteger, num: int64(n), line: line, col: col}
+		return token{kind: tokInteger, num: int64(n)}
 
 	case scanner.Float:
 		text := l.scanner.TokenText()
 		if d, ok := l.tryScanDuration(text); ok {
-			return token{kind: tokDuration, num: int64(d), line: line, col: col}
+			return token{kind: tokDuration, num: int64(d)}
 		}
 		f, err := strconv.ParseFloat(text, 64)
 		if err != nil {
 			return l.errf("%s", err.Error())
 		}
-		return floatToken(f, line, col)
+		return floatToken(f)
 	}
 
 	// Greedily extend the current text with following runes as long as the
@@ -528,17 +547,17 @@ func (l *lexer) next() token {
 			l.currentScope = multi
 		}
 		l.parsingAttribute = startsAttribute(multi)
-		return token{kind: multi, line: line, col: col}
+		return token{kind: multi}
 	}
 
 	if k, ok := keywordTokens[l.scanner.TokenText()]; ok {
 		l.parsingAttribute = startsAttribute(k)
-		return token{kind: k, line: line, col: col}
+		return token{kind: k}
 	}
 
 	// Anything else is a bare identifier (resolved later against the
 	// intrinsic table, or rejected as unknown).
-	return token{kind: tokIdentifier, str: l.scanner.TokenText(), line: line, col: col}
+	return token{kind: tokIdentifier, str: l.scanner.TokenText()}
 }
 
 // parseAttribute consumes a run of attribute runes — including quoted

@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/tsouza/cerberus/internal/api/tempo"
+	"github.com/tsouza/cerberus/internal/chclienttest"
 	traceql "github.com/tsouza/cerberus/internal/traceql/ast"
 )
 
@@ -123,15 +124,18 @@ func TestTagDiscoveryConditionGroupsCap(t *testing.T) {
 
 // TestTagDiscoveryConditionGroupsUnscopedTagCap pins that an unscoped
 // requested tag counts each condition group twice, once per scope, against
-// the cap: 50 groups answer, 51 are a client error.
+// the cap: 50 groups answer, and 51 fail as reference Tempo's querier fails
+// them (Engine.ExecuteTagValues), whose frontend answers the error it
+// passes up as an internal error: 500 with the cap's message.
 func TestTagDiscoveryConditionGroupsUnscopedTagCap(t *testing.T) {
 	srv := newMaterializedServer(t, false, conditionGroupsSeed)
 	for _, tc := range []struct {
-		groups int
-		want   int
+		groups  int
+		want    int
+		message string
 	}{
-		{traceql.MaxConditionGroups / 2, http.StatusOK},
-		{traceql.MaxConditionGroups/2 + 1, http.StatusBadRequest},
+		{traceql.MaxConditionGroups / 2, http.StatusOK, ""},
+		{traceql.MaxConditionGroups/2 + 1, http.StatusInternalServerError, traceql.TooManyConditionGroupsError().Error()},
 	} {
 		branches := make([]string, tc.groups)
 		for i := range branches {
@@ -142,8 +146,91 @@ func TestTagDiscoveryConditionGroupsUnscopedTagCap(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GET: %v", err)
 		}
-		if body := readBody(t, resp); resp.StatusCode != tc.want {
-			t.Errorf("%d groups: status=%d body=%s; want %d", tc.groups, resp.StatusCode, body, tc.want)
+		body := readBody(t, resp)
+		if resp.StatusCode != tc.want || !strings.Contains(body, tc.message) {
+			t.Errorf("%d groups: status=%d body=%s; want %d carrying %q", tc.groups, resp.StatusCode, body, tc.want, tc.message)
+		}
+	}
+}
+
+// TestTagDiscoveryEmptyWindow pins that a window holding no spans answers no
+// value, as reference Tempo does: it answers a literal, and fails an
+// unscoped tag's lookup past the condition-group cap, only from a block the
+// request searches (Engine.ExecuteTagValues).
+func TestTagDiscoveryEmptyWindow(t *testing.T) {
+	srv := newMaterializedServer(t, false, conditionGroupsSeed)
+	const emptyWindow = "start=1&end=100"
+	// One-sided windows hold no span either: the seed lies after the only
+	// end bound, and before the only start bound.
+	const endBeforeSpans, startAfterSpans = "end=1777593600", "start=1777680000"
+	branches := make([]string, traceql.MaxConditionGroups/2+1)
+	for i := range branches {
+		branches[i] = fmt.Sprintf(`span.a = "%d"`, i)
+	}
+	pastCap := "{ " + strings.Join(branches, " || ") + " }"
+	for _, tc := range []struct{ tag, q, window, want string }{
+		{"span.child.index", `{ span.child.index = "7" }`, emptyWindow, ""},
+		{"span.child.index", `{ span.child.index = "7" || resource.service.name = "payments" }`, emptyWindow, ""},
+		{".child.index", pastCap, emptyWindow, ""},
+		{"span.child.index", `{ span.child.index = "7" }`, endBeforeSpans, ""},
+		{"span.child.index", `{ span.child.index = "7" }`, startAfterSpans, ""},
+		{".child.index", pastCap, endBeforeSpans, ""},
+		{".child.index", pastCap, startAfterSpans, ""},
+		{"span.child.index", `{ span.child.index = "7" }`, conditionGroupsWindow, "7"},
+		{"span.child.index", `{ span.child.index = "7" || resource.service.name = "nonexistent" }`, conditionGroupsWindow, "7"},
+	} {
+		resp, err := http.Get(srv.URL + "/api/v2/search/tag/" + url.PathEscape(tc.tag) + "/values?q=" + url.QueryEscape(tc.q) + "&" + tc.window)
+		if err != nil {
+			t.Fatalf("GET: %v", err)
+		}
+		body := readBody(t, resp)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s over %s: status=%d body=%s; want 200", tc.q, tc.window, resp.StatusCode, body)
+		}
+		var sr tempo.SearchTagValuesResponseV2
+		if err := json.Unmarshal([]byte(body), &sr); err != nil {
+			t.Fatalf("decode: %v\nbody: %s", err, body)
+		}
+		values := make([]string, 0, len(sr.TagValues))
+		for _, v := range sr.TagValues {
+			values = append(values, v.Value)
+		}
+		if got := strings.Join(values, " "); got != tc.want {
+			t.Errorf("%s over %s: values %q, want %q", tc.q, tc.window, got, tc.want)
+		}
+	}
+}
+
+// TestTagDiscoveryLiteralReads pins how many statements a tag-values request
+// whose `q` holds a literal reads: a literal-only `q` reads one, the check
+// that the window holds spans; a `q` that also holds other groups reads the
+// lookup, and the check only when the lookup reads no value, since a value
+// already proves the window holds spans.
+func TestTagDiscoveryLiteralReads(t *testing.T) {
+	c := chclienttest.NewChDB(t)
+	c.Seed(t, materializedSelectDDL)
+	c.Seed(t, conditionGroupsSeed)
+	rc := &spansStatementClient{Client: c}
+	mux := http.NewServeMux()
+	tempo.New(rc, linklessTraces(), "v-test", nil).Mount(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	for _, tc := range []struct {
+		q          string
+		want       string
+		statements int
+	}{
+		{`{ span.child.index = "7" }`, "7", 1},
+		{`{ span.child.index = "7" || resource.service.name = "payments" }`, "2 7", 1},
+		{`{ span.child.index = "7" || resource.service.name = "nonexistent" }`, "7", 2},
+	} {
+		rc.take()
+		if got := conditionGroupTagValues(t, srv, "span.child.index", tc.q); got != tc.want {
+			t.Errorf("%s: values %q, want %q", tc.q, got, tc.want)
+		}
+		if got := len(rc.take()); got != tc.statements {
+			t.Errorf("%s: read %d statements, want %d", tc.q, got, tc.statements)
 		}
 	}
 }

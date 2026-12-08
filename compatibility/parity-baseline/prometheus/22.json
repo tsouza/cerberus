@@ -16,6 +16,7 @@
     "min_over_time(demo_memory_usage_bytes[5m] offset 5m)",
     "month(avg_over_time({__name__=~\"demo_disk_usage_bytes|demo_disk_total_bytes\"}[5m]))",
     "rate(demo_cpu_usage_seconds_total[1m] offset 1m)",
+    "rate(demo_cpu_usage_seconds_total[2m] offset -(30s))",
     "sum by(instance, type) (demo_memory_usage_bytes) % on(instance, type) group_left(job) demo_memory_usage_bytes",
     "time() - time()",
     "time() > demo_memory_usage_bytes",

@@ -1,0 +1,25 @@
+{
+  "entries": [
+    {
+      "head": "traceql",
+      "site": "internal/traceql/ast/validate.go:validate#991ffd9c",
+      "message": "`compare()` cannot be used with second stage functions",
+      "class": "rejection",
+      "trigger_query": "{ } | compare({ .a = 1 }) | topk(1)",
+      "endpoint": "traceql_metrics",
+      "evidence": {
+        "guard": [
+          "past returning if r == nil",
+          "past returning if err := validatePipeline(r.Pipeline); err != nil",
+          "past returning if err := validateFirstStage(r.MetricsPipeline); err != nil",
+          "past returning if err := validateSecondStage(r.MetricsSecondStage); err != nil",
+          "if _, compare := r.MetricsPipeline.(*MetricsCompare); compare \u0026\u0026 r.MetricsSecondStage != nil"
+        ],
+        "callers": [
+          "ParseLenient",
+          "validateAndRewrite"
+        ]
+      }
+    }
+  ]
+}

@@ -195,7 +195,6 @@ const maxCapLexicalErrorParseTime = 15 * time.Second
 // the answer, found in time linear in the query.
 func TestCapNestingWithLexicalErrorParsesInLinearTime(t *testing.T) {
 	t.Parallel()
-	const lexicalError = "parse error : literal not terminated"
 	for name, unit := range map[string]string{
 		"spanset operands":         "({ } && ",
 		"scalar pipeline operands": "(((((({ } | count()) + ",
@@ -203,6 +202,8 @@ func TestCapNestingWithLexicalErrorParsesInLinearTime(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			q := strings.Repeat(unit, (defaultSizeCap-1)/len(unit)) + "`"
+			// The unterminated literal is the query's last byte.
+			lexicalError := "parse error at line 1, col " + strconv.Itoa(len(q)) + ": literal not terminated"
 			for entry, parse := range parseEntries {
 				start := time.Now()
 				err := parse(q)

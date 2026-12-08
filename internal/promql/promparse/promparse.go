@@ -6,11 +6,15 @@
 // which are reference code, not cerberus's — goes through [New]. The ten production sites that used to spell the options inline
 // — the HTTP handler, both offline explain langs, the migration rule graph and
 // the six bench-report harnesses — held one policy in ten statements with
-// nothing keeping them in agreement, and one of those options is load-bearing
-// (see [New]). test/regression's
+// nothing keeping them in agreement, and the options decide which syntax
+// reaches the lowering (see [New]). test/regression's
 // TestPromQLParserOptionsHaveASingleSource fails on any non-test file that
 // constructs a parser directly, so an eleventh site cannot quietly choose
 // different options.
+//
+// The package also evaluates the duration expressions that grammar parses
+// ([EvalDuration]), the one piece of query construction Prometheus's engine
+// performs before reading any data that every PromQL entry point needs.
 package promparse
 
 import "github.com/prometheus/prometheus/promql/parser"
@@ -21,37 +25,24 @@ import "github.com/prometheus/prometheus/promql/parser"
 // functions behind it, and cerberus lowers members of that set, so parsing
 // without it would reject queries the engine can answer.
 //
-// The other three [parser.Options] fields are OFF, and that is a decision with
-// a consumer rather than a default nobody revisited.
+// EnableBinopFillModifiers and EnableUnquotedUTF8Names are OFF, as they are
+// on the reference server the compatibility lanes grade against.
+// EnableBinopFillModifiers admits the `fill` binary-operator modifiers,
+// which the lowering has no arm for. EnableUnquotedUTF8Names admits
+// unquoted Unicode letters and dots in names.
 //
-// ExperimentalDurationExpr is the load-bearing one. The grammar populates
-// MatrixSelector.Range from a *NumberLiteral only; a duration EXPRESSION
-// (`[1m+1m]`, `[2m-2m]`, `[step()]`) parses to a ZERO Range with the value
-// moved into MatrixSelector.RangeExpr instead. With the option unset the
-// grammar records "experimental duration expression is not enabled" and
-// ParseExpr returns an error, so a zero Range never reaches the engine.
+// The grammar parses the rest of its surface unconditionally, and two parts
+// of it reach the lowering with a field it reads left at zero or a modifier
+// it has no arm for:
 //
-// The histogram-quantile lowerings rest on exactly that. Cerberus binds the
-// window from internal/promql/histogram_quantile.go:`windowRange: ms.Range`,
-// and both lowerings then derive the window's left bound and its staleness
-// lower bound from it with NO positivity guard —
-// internal/promql/histogram_quantile.go:lowerHistogramQuantileAgg:`rangeStart := windowLeftBoundExpr(anchor, shape.windowRange)`
-// and its native sibling lowerHistogramQuantileNativeAgg.
-// Those guards were deleted in #2970 on the proof that the field is always
-// positive, and this option being off is what carries the proof. Enabling it
-// re-opens a degenerate window: a zero-width `TimeUnix` range on the classic
-// path, and a scan with no lower time bound at all once the staleness
-// predicate is dropped. internal/promql's
-// TestPromQLGrammarRefusesNonPositiveMatrixRange parses through THIS function
-// and turns red the moment the option flips.
-//
-// EnableExtendedRangeSelectors and EnableBinopFillModifiers are off for a
-// weaker but still concrete reason: the lowering has no arm for the syntax
-// they admit. `VectorSelector.Anchored` is read nowhere in internal/promql —
-// only internal/api/prom/parse_query_ast.go:`"anchored":   vs.Anchored,`
-// echoes it back on the AST-rendering endpoint — so a query carrying one of
-// those modifiers would parse and then lower as though the modifier were
-// absent. Enabling either is a lowering change, not a parser flag.
+//   - a duration expression (`[1m+1m]`, `offset (1m*2)`, `[5m:step()]`)
+//     leaves MatrixSelector.Range, a selector's or subquery's
+//     OriginalOffset, or SubqueryExpr.Range / Step at zero and stores the
+//     expression; internal/promql's preprocessQuery evaluates every one
+//     with [EvalDuration] before anything reads the field;
+//   - the `anchored` and `smoothed` range-selector modifiers set
+//     VectorSelector.Anchored / Smoothed; preprocessQuery rejects every
+//     query whose answer they change.
 func New() parser.Parser {
 	return parser.NewParser(parser.Options{EnableExperimentalFunctions: true})
 }

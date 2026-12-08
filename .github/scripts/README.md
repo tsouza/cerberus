@@ -2700,6 +2700,16 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
     `1` on a parse failure / `helm push` / `oras push` error, or when the
     version-gate cannot definitively determine existence (fails closed, with one
     `::error::`).
+- **`fork-monitor-health.mjs`** — `fork-tag-drift.yml`, the last step of the
+  daily `drift` job. Fails when `tsouza/cerberus-forks-monitor` has stopped
+  cutting fork tags: its `daily.yml` is not `active`, its last successful run
+  is older than `MONITOR_STALENESS_DAYS` (3), or the newest upstream Prometheus
+  release is older than that bound and `tsouza/prometheus` has no
+  `v0.(100*MAJOR+MINOR).PATCH-cerberus-parser` tag for it.
+  - Env: `GH_TOKEN`, `FORK_HOST` (default `https://github.com`). Suite:
+    `fork-monitor-health.test.mjs`.
+  - Exit: `0` when the chain is alive; `1` on any of the three conditions or a
+    failed gh / git call.
 - **`fork-tag-drift.mjs`** — `fork-tag-drift.yml`, the daily `drift` job.
   Reads every tracked go.mod's `tsouza/*` fork `replace` lines, lists each
   fork's `-cerberus-*` tags with `git ls-remote`, and picks the newest version

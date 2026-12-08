@@ -533,6 +533,83 @@ func TestParseHints(t *testing.T) {
 	}
 }
 
+// TestParseHintClauses pins the reference grammar's hint clauses: a query
+// may carry several, the last of which holds its hints, and a hint's value
+// is a literal with no minus sign before it.
+func TestParseHintClauses(t *testing.T) {
+	t.Parallel()
+	expr := mustParse(t, `{ } with (a = 1) with (b = 2)`)
+	if expr.Hints == nil || len(expr.Hints.Hints) != 1 || expr.Hints.Hints[0].Name != "b" {
+		t.Fatalf("Hints = %#v; want the last clause's one hint, b", expr.Hints)
+	}
+	for q, want := range map[string]string{
+		`{ } | rate() with (sample = -0.5)`: "parse error at line 1, col 29: syntax error: unexpected -",
+		`{ .a = 1 } with (a = -1)`:          "parse error at line 1, col 22: syntax error: unexpected -",
+	} {
+		if _, err := Parse(q); err == nil || err.Error() != want {
+			t.Errorf("Parse(%q) = %v; want %q", q, err, want)
+		}
+	}
+}
+
+// TestParseSyntaxErrorText pins the reference parser's syntax-error text: its
+// spelling of every token, the expected tokens it lists (none where its
+// state admits more than four), and the position it reports, a zeroed line once
+// the scanner has read past the token's first rune. A lexical error is
+// reported only when the parse reaches it.
+func TestParseSyntaxErrorText(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ query, want string }{
+		// Token spelling and the post-pipeline line.
+		{`({ } | count() > 1) && 1`, "parse error at line 1, col 24: syntax error: unexpected INTEGER, expecting ("},
+		{`{ } | count() > 1 && { }`, "parse error at line 0, col 19: syntax error: unexpected &&, expecting with"},
+		{`{ } foo`, "parse error at line 1, col 5: syntax error: unexpected IDENTIFIER, expecting with"},
+		{`{ parent. }`, "parse error at line 0, col 3: syntax error: unexpected END_ATTRIBUTE, expecting IDENTIFIER or resource. or span."},
+		// No expectation list where too many tokens may follow.
+		{`by(.a) | ( )`, "parse error at line 1, col 12: syntax error: unexpected )"},
+		{`({ } | rate())`, "parse error at line 1, col 8: syntax error: unexpected rate"},
+		{`{ } | >>`, "parse error at line 0, col 7: syntax error: unexpected >>"},
+		{`{ span:foo }`, "parse error at line 1, col 8: syntax error: unexpected IDENTIFIER"},
+		{`{ .a = nil foo }`, "parse error at line 1, col 12: syntax error: unexpected IDENTIFIER"},
+		{`{ } && ( { }`, "parse error at line 1, col 13: syntax error: unexpected $end"},
+		{`( ( { } | count() > 1 ) && ( { } | count() > 1 )`, "parse error at line 1, col 49: syntax error: unexpected $end"},
+		{`{ .a = 1 &&`, "parse error at line 1, col 12: syntax error: unexpected $end"},
+		{`{ } | count() >`, "parse error at line 1, col 16: syntax error: unexpected $end"},
+		// The list the reference's state gives.
+		{`{ } | rate() | foo`, "parse error at line 1, col 16: syntax error: unexpected IDENTIFIER, expecting topk or bottomk"},
+		{`{ .a = 1 } | rate() > foo`, "parse error at line 1, col 23: syntax error: unexpected IDENTIFIER, expecting INTEGER or FLOAT or DURATION or -"},
+		{`{ .a = 1 } | rate() > - foo`, "parse error at line 1, col 25: syntax error: unexpected IDENTIFIER, expecting INTEGER or FLOAT or DURATION"},
+		{`{ } | quantile_over_time(.a, foo`, "parse error at line 1, col 30: syntax error: unexpected IDENTIFIER, expecting INTEGER or FLOAT"},
+		{`{ } | quantile_over_time(.a, 0.5 foo`, "parse error at line 1, col 34: syntax error: unexpected IDENTIFIER, expecting ) or ,"},
+		{`{ } | select(.a foo`, "parse error at line 1, col 17: syntax error: unexpected IDENTIFIER, expecting ) or ,"},
+		{`{ } | compare({ .a = 1 } foo`, "parse error at line 1, col 26: syntax error: unexpected IDENTIFIER, expecting ) or ,"},
+		{`{ } | compare({ .a = 1 }, 1, 2 foo`, "parse error at line 1, col 32: syntax error: unexpected IDENTIFIER, expecting ,"},
+		{`{ .a = "x" } with (a = 1 foo`, "parse error at line 1, col 26: syntax error: unexpected IDENTIFIER, expecting ) or ,"},
+		{`{ trace:foo }`, "parse error at line 1, col 9: syntax error: unexpected IDENTIFIER, expecting duration or rootName or rootService or id"},
+		{`{ event:foo }`, "parse error at line 1, col 9: syntax error: unexpected IDENTIFIER, expecting name or timeSinceStart"},
+		{`{ link:foo }`, "parse error at line 1, col 8: syntax error: unexpected IDENTIFIER, expecting traceID or spanID"},
+		{`{ instrumentation:foo }`, "parse error at line 1, col 19: syntax error: unexpected IDENTIFIER, expecting name or version"},
+		{`{ span: }`, "parse error at line 1, col 9: syntax error: unexpected }"},
+		{`{ .a = 1 } && ( ( |`, "parse error at line 1, col 19: syntax error: unexpected |, expecting { or ("},
+		{`{ nil }`, "parse error at line 1, col 7: syntax error: unexpected }, expecting = or !="},
+		{`( ( { }`, "parse error at line 1, col 8: syntax error: unexpected $end, expecting ) or |"},
+		{`{ } && |`, "parse error at line 1, col 8: syntax error: unexpected |, expecting { or ("},
+		// Lexical errors, where the parse reaches them.
+		{`{ .a = "x }`, "parse error at line 1, col 8: literal not terminated"},
+		{`{ ."a }`, `parse error at line 0, col 3: unexpected EOF, expecting "`},
+		{`{ } } "x`, "parse error at line 1, col 5: syntax error: unexpected }, expecting with"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.query, func(t *testing.T) {
+			t.Parallel()
+			_, err := Parse(tc.query)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("Parse(%q) = %v; want %q", tc.query, err, tc.want)
+			}
+		})
+	}
+}
+
 // TestParseRejections pins that malformed queries return an error.
 func TestParseRejections(t *testing.T) {
 	t.Parallel()

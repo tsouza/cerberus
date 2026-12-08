@@ -10,8 +10,10 @@
     "histogram_quantile(0.99, rate(demo_shifting_latency_exp_hist[1m]))",
     "increase(demo_delta_requests_total[1s])",
     "increase(nonexistent_metric[5m])",
+    "integral(demo_memory_usage_bytes[5m], 2)",
     "max_over_time(demo_memory_usage_bytes[5m] offset -5m)",
     "quantile_over_time(1, demo_memory_usage_bytes[15m])",
+    "rate(demo_cpu_usage_seconds_total[1m+1m] @ end())",
     "rate(demo_cpu_usage_seconds_total[5m] offset -1m)",
     "sum_over_time(demo_memory_usage_bytes[5m] offset -5m)"
   ]

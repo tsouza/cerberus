@@ -22,9 +22,9 @@ type parser struct {
 	// when the parser was given all of them or has read them all.
 	toks []token
 	src  *tokenSource
-	// srcErr is the token source's failure, if it failed. It is what reading
-	// the whole input before parsing would have reported, so it is the
-	// parse's answer whatever the parse reaches.
+	// srcErr is the token source's nesting-depth error, if it reported
+	// one. It is what reading the whole input before parsing would have
+	// reported, so it is the parse's answer whatever the parse reaches.
 	srcErr error
 	// maxToks is the most tokens the input can hold: one per byte, and the
 	// end of the input.
@@ -42,10 +42,11 @@ type parser struct {
 }
 
 // at returns the token at position i, reading tokens up to it; the parse
-// reads no further than the tokEOF that ends every token slice. When the
-// token source fails, at records the failure (srcErr) and ends the tokens
-// there, so the parse winds down through its ordinary syntax errors rather
-// than unwinding every open production at once.
+// reads no further than the tokEOF or tokError that ends every token slice.
+// When the token source reports the nesting-depth error, at records it
+// (srcErr) and ends the tokens there, so the parse winds down through its
+// ordinary syntax errors rather than unwinding every open production at
+// once.
 func (p *parser) at(i int) token {
 	for i >= len(p.toks) && p.src != nil {
 		t, err := p.src.next()
@@ -54,7 +55,7 @@ func (p *parser) at(i int) token {
 			t = token{kind: tokEOF}
 		}
 		p.toks = appendDoubling(p.toks, t, p.maxToks)
-		if t.kind == tokEOF {
+		if t.kind == tokEOF || t.kind == tokError {
 			p.src = nil
 		}
 	}
@@ -253,7 +254,7 @@ func (c *cursor) kindAt(i int) tokenKind { return c.p.at(i).kind }
 
 func (c *cursor) advance() token {
 	t := c.p.at(c.pos)
-	if t.kind != tokEOF {
+	if t.kind != tokEOF && t.kind != tokError {
 		c.pos++
 	}
 	return t
@@ -267,23 +268,71 @@ func (c *cursor) accept(k tokenKind) (token, bool) {
 }
 
 func (c *cursor) expect(k tokenKind) token {
-	t := c.peek()
-	if t.kind != k {
-		c.fail("syntax error: unexpected %s, expecting %s", t.kind, k)
+	if c.kind() != k {
+		c.unexpected(k)
 	}
 	return c.advance()
 }
 
-func (c *cursor) fail(format string, args ...any) {
-	t := c.peek()
-	panic(&parseErr{msg: fmt.Sprintf(format, args...), line: int(t.line), col: int(t.col)})
+// maxExpectedTokens is the most expected tokens a syntax error lists.
+const maxExpectedTokens = 4
+
+// expectOr consumes the current token if it is k, and otherwise raises the
+// syntax error that lists k and the others, the tokens that may stand in
+// its place, in that order.
+func (c *cursor) expectOr(k tokenKind, others ...tokenKind) token {
+	if c.kind() != k {
+		c.unexpected(append([]tokenKind{k}, others...)...)
+	}
+	return c.advance()
 }
 
-// failUnexpected fails on the current token with no expected alternatives,
-// as the reference parser reports a token where more tokens are valid than
-// it lists.
-func (c *cursor) failUnexpected() {
-	c.fail("syntax error: unexpected %s", c.kind())
+// expectUnlisted consumes the current token if it is k, and otherwise raises
+// the syntax error that lists no expected token: too many tokens may stand
+// in its place to list (see unexpected), as where a field operator may
+// continue the field expression k closes.
+func (c *cursor) expectUnlisted(k tokenKind) token {
+	if c.kind() != k {
+		c.unexpected()
+	}
+	return c.advance()
+}
+
+// unexpected raises the syntax error for the current token, listing the
+// tokens expected in its place, as the reference's generated parser words
+// it. That parser lists the tokens its state can shift only when there are
+// at most maxExpectedTokens of them, and otherwise names the unexpected
+// token alone, as a call with no expected tokens does. Its state is the one
+// reached once every reduction the unexpected token does not prevent has
+// been made, so the list a call site gives depends on how much of the query
+// before it is complete.
+func (c *cursor) unexpected(expected ...tokenKind) {
+	if len(expected) > maxExpectedTokens {
+		expected = nil
+	}
+	var msg strings.Builder
+	msg.WriteString("syntax error: unexpected ")
+	msg.WriteString(c.kind().String())
+	for i, k := range expected {
+		if i == 0 {
+			msg.WriteString(", expecting ")
+		} else {
+			msg.WriteString(" or ")
+		}
+		msg.WriteString(k.String())
+	}
+	c.fail("%s", msg.String())
+}
+
+// fail raises a syntax error at the current token. A tokError there is the
+// lexical error the token stream ends with (tokenize), which no production
+// accepts: the parser has reached it, so it is the error reported.
+func (c *cursor) fail(format string, args ...any) {
+	t := c.peek()
+	if t.kind == tokError {
+		panic(&parseErr{msg: t.str, line: int(t.line), col: int(t.col)})
+	}
+	panic(&parseErr{msg: fmt.Sprintf(format, args...), line: int(t.line), col: int(t.col)})
 }
 
 // memoized parses prod from the cursor, or replays the outcome of an earlier
@@ -613,22 +662,23 @@ func (c *cursor) parseRoot() *RootExpr {
 	}
 	first := c.parsePipelineStage(leadingStage)
 	if c.kind() == tokPipe && carriesWrappedPipeline(first) {
-		c.fail("syntax error: unexpected %s, expecting %s", tokPipe, tokWith)
+		c.unexpected(tokWith)
 	}
 	elems := []PipelineElement{first}
 
 	var m1 FirstStageElement
 	var m2 SecondStageElement
 
+	// A metrics first stage ends the spanset pipeline: its second-stage
+	// pipeline consumes every `|` that follows it.
 	for c.kind() == tokPipe {
-		if isMetricsFirstStage(c.kindAt(c.pos + 1)) {
-			c.advance() // consume PIPE
+		c.advance() // consume PIPE
+		if isMetricsFirstStage(c.kind()) {
 			m1 = c.parseMetricsFirstStage()
 			m2 = c.parseSecondStagePipeline()
-			break
+		} else {
+			elems = append(elems, c.parsePipelineStage(laterStage))
 		}
-		c.advance() // consume PIPE
-		elems = append(elems, c.parsePipelineStage(laterStage))
 	}
 
 	var lead PipelineElement
@@ -652,12 +702,16 @@ func (c *cursor) parseRoot() *RootExpr {
 
 // finishRoot parses the hints that may end a query and the end of the input.
 func (c *cursor) finishRoot(root *RootExpr) *RootExpr {
-	if c.kind() == tokWith {
+	// A query may carry several hint clauses; the last one is the query's
+	// hints, as the reference's root production keeps it.
+	for c.kind() == tokWith {
 		root.Hints = c.parseHints()
 	}
 
+	// A token that cannot continue the query ends it, and the reference
+	// reports it where only `with` may follow a complete query.
 	if c.kind() != tokEOF {
-		c.fail("syntax error: unexpected %s, expecting %s", c.kind(), tokEOF)
+		c.unexpected(tokWith)
 	}
 	return root
 }
@@ -670,7 +724,7 @@ func (c *cursor) finishRoot(root *RootExpr) *RootExpr {
 func (c *cursor) parseScalarPipelineComparison() *RootExpr {
 	lhs := c.parseScalarPipelineExpr(0)
 	if !isScalarFilterOp(c.kind()) {
-		c.failUnexpected()
+		c.unexpected()
 	}
 	op := scalarFilterOp(c.advance().kind)
 	var rhs ScalarExpression
@@ -678,11 +732,11 @@ func (c *cursor) parseScalarPipelineComparison() *RootExpr {
 		rhs = c.parseScalarPipelineExpr(0)
 	} else {
 		if c.kind() == tokSub {
-			c.failUnexpected()
+			c.unexpected()
 		}
 		s, ok := c.tryParseStatic()
 		if !ok {
-			c.failUnexpected()
+			c.unexpected()
 		}
 		rhs = s
 	}
@@ -728,7 +782,7 @@ func (c *cursor) runHoldsScalarPipelineOperand() bool {
 // a parenthesised scalar pipeline expression.
 func (c *cursor) parseScalarPipelineOperand() ScalarExpression {
 	if c.kind() != tokOpenParen {
-		c.fail("syntax error: unexpected %s, expecting %s", c.kind(), tokOpenParen)
+		c.unexpected(tokOpenParen)
 	}
 	return c.memoized(scalarPipelineOperandProduction).(ScalarExpression)
 }
@@ -740,7 +794,7 @@ func (c *cursor) scalarPipelineOperand() any {
 	if c.kind() == tokOpenParen && !c.isScalarParen() && !c.isSpansetParen() {
 		inner := c.parseScalarPipelineExpr(0)
 		if _, ok := c.accept(tokCloseParen); !ok {
-			c.failUnexpected()
+			c.unexpected()
 		}
 		return inner
 	}
@@ -760,7 +814,7 @@ func (c *cursor) parseScalarPipeline() ScalarPipeline {
 	height := c.height
 	for {
 		if c.kind() != tokPipe {
-			c.fail("syntax error: unexpected %s, expecting %s", c.kind(), tokPipe)
+			c.unexpected(tokPipe)
 		}
 		c.advance()
 		if !isAggregateKeyword(c.kind()) {
@@ -840,7 +894,7 @@ func (c *cursor) parsePipelineStage(at stagePosition) PipelineElement {
 		return c.parseGroupOperation()
 	case tokCoalesce:
 		if at == leadingStage {
-			c.failUnexpected()
+			c.unexpected()
 		}
 		return c.parseCoalesceOperation()
 	case tokSelect:
@@ -851,7 +905,7 @@ func (c *cursor) parsePipelineStage(at stagePosition) PipelineElement {
 		}
 		return c.parseSpansetExpr(2, filterOperands)
 	}
-	c.failUnexpected()
+	c.unexpected()
 	return nil
 }
 
@@ -876,8 +930,8 @@ func (c *cursor) isSpansetParen() bool {
 // `{ } | (count() > 1)` is a syntax error at its `>`. Any other token is
 // unexpected where it stands.
 func (c *cursor) parseLaterParenStage() PipelineElement {
-	// The input always ends with the end-of-input token, which ends the run
-	// of parentheses.
+	// The input always ends with the end-of-input token or a lexical error
+	// (tokenSource), either of which ends the run of parentheses.
 	first := c.pos
 	for c.kindAt(first) == tokOpenParen {
 		first++
@@ -889,7 +943,7 @@ func (c *cursor) parseLaterParenStage() PipelineElement {
 		return c.parseScalarStage()
 	}
 	c.pos = first
-	c.failUnexpected()
+	c.unexpected()
 	return nil
 }
 
@@ -904,7 +958,7 @@ func (c *cursor) parseScalarStage() PipelineElement {
 func (c *cursor) parseScalarFilter(lhs ScalarExpression) ScalarFilter {
 	lhsHeight := c.height
 	if !isScalarFilterOp(c.kind()) {
-		c.failUnexpected()
+		c.unexpected()
 	}
 	op := scalarFilterOp(c.advance().kind)
 	rhs := c.parseScalarExpr(0)
@@ -917,7 +971,7 @@ func (c *cursor) parseGroupOperation() PipelineElement {
 	c.expect(tokBy)
 	c.expect(tokOpenParen)
 	fe := c.parseFieldExpr(0)
-	c.expect(tokCloseParen)
+	c.expectUnlisted(tokCloseParen)
 	return GroupOperation{Expression: fe}
 }
 
@@ -932,7 +986,7 @@ func (c *cursor) parseSelectOperation() PipelineElement {
 	c.expect(tokSelect)
 	c.expect(tokOpenParen)
 	attrs := c.parseAttributeList()
-	c.expect(tokCloseParen)
+	c.closeList()
 	return newSelectOperation(attrs)
 }
 
@@ -997,13 +1051,14 @@ func (c *cursor) parseSpansetPrimary(operands spansetOperands) SpansetExpression
 	case c.kind() == tokOpenParen:
 		return c.memoized(wrappedParenProduction).(SpansetExpression)
 	}
-	switch operands {
-	case filterOperands:
-		c.fail("syntax error: unexpected %s, expecting %s or %s", c.kind(), tokOpenBrace, tokOpenParen)
-	case wrappedOperands:
-		c.fail("syntax error: unexpected %s, expecting %s", c.kind(), tokOpenParen)
+	switch {
+	case operands == wrappedOperands:
+		c.unexpected(tokOpenParen)
+	case operands == filterOperands && c.followsSpansetOperator():
+		c.unexpected(tokOpenBrace, tokOpenParen)
 	default:
-		c.fail("syntax error: unexpected %s, expecting a spanset", c.kind())
+		// The start of a stage, where far more than a spanset may begin.
+		c.unexpected()
 	}
 	return nil
 }
@@ -1014,9 +1069,10 @@ func (c *cursor) spansetParen() any {
 	c.advance()
 	inner := c.parseSpansetExpr(2, filterOperands)
 	if c.kind() == tokPipe {
-		c.failUnexpected()
+		c.unexpected()
 	}
-	c.expect(tokCloseParen)
+	// A spanset operator may continue the expression instead.
+	c.expectUnlisted(tokCloseParen)
 	return inner
 }
 
@@ -1024,9 +1080,27 @@ func (c *cursor) spansetParen() any {
 // opening parenthesis (parseParenPipeline).
 func (c *cursor) wrappedParen() any {
 	c.advance()
-	inner := c.parseParenPipeline()
-	c.expect(tokCloseParen)
+	inner, wrapped := c.parseParenPipeline()
+	// A pipeline may continue with a `|` instead; an operation over
+	// parenthesised pipelines with a spanset operator, too many tokens to
+	// list.
+	if wrapped {
+		c.expectUnlisted(tokCloseParen)
+	} else {
+		c.expectOr(tokCloseParen, tokPipe)
+	}
 	return inner
+}
+
+// followsSpansetOperator reports whether the current token stands where a
+// spanset operator's right operand begins, past any parentheses opened
+// there: a spanset filter or a parenthesis is all that may begin it.
+func (c *cursor) followsSpansetOperator() bool {
+	i := c.pos - 1
+	for i >= 0 && c.kindAt(i) == tokOpenParen {
+		i--
+	}
+	return i >= 0 && spansetBinPrec(c.kindAt(i)) != 0
 }
 
 // parseParenPipeline parses the contents of a parenthesised spanset, which may
@@ -1039,18 +1113,22 @@ func (c *cursor) wrappedParen() any {
 // sees `(count() > 1) | rate()` exactly as it sees `({ } | count() > 1) |
 // rate()`. ScalarFilter has to be named: it is a SpansetExpression too, so the
 // type assertion alone would unwrap it.
-func (c *cursor) parseParenPipeline() SpansetExpression {
+//
+// wrapped reports whether the contents are themselves parenthesised
+// pipelines, alone or under spanset operators, rather than a pipeline.
+func (c *cursor) parseParenPipeline() (inner SpansetExpression, wrapped bool) {
 	first := c.parsePipelineStage(leadingStage)
-	if c.kind() == tokPipe && carriesWrappedPipeline(first) {
-		c.failUnexpected()
+	wrapped = carriesWrappedPipeline(first)
+	if c.kind() == tokPipe && wrapped {
+		c.unexpected()
 	}
 	if c.kind() != tokPipe {
 		if _, scalar := first.(ScalarFilter); !scalar {
 			if se, ok := first.(SpansetExpression); ok {
-				return se
+				return se, wrapped
 			}
 		}
-		return asPipeline(first)
+		return asPipeline(first), wrapped
 	}
 	// The pipeline reports its tallest stage's height.
 	height := c.height
@@ -1061,7 +1139,7 @@ func (c *cursor) parseParenPipeline() SpansetExpression {
 		height = max(height, c.height)
 	}
 	c.height = height
-	return Pipeline{Elements: elems}
+	return Pipeline{Elements: elems}, wrapped
 }
 
 // carriesWrappedPipeline reports whether a pipeline's first stage is, or
@@ -1092,7 +1170,7 @@ func (c *cursor) parseSpansetFilter() *SpansetFilter {
 	}
 	fe := c.parseFieldExpr(0)
 	c.built(c.height + 1)
-	c.expect(tokCloseBrace)
+	c.expectUnlisted(tokCloseBrace)
 	return &SpansetFilter{Expression: fe}
 }
 
@@ -1171,7 +1249,13 @@ func (c *cursor) parseFieldPrimary() FieldExpression {
 	case tokOpenParen:
 		return c.memoized(fieldParenProduction).(FieldExpression)
 	case tokNil:
+		// nil is an operand of `=` and `!=` alone: past their right side,
+		// one of them must follow it.
+		rhs := c.pos > 0 && isNilComparison(c.kindAt(c.pos-1))
 		c.advance()
+		if !rhs && !isNilComparison(c.kind()) {
+			c.unexpected(tokEq, tokNeq)
+		}
 		return NewStaticNil()
 	}
 	if s, ok := c.tryParseStatic(); ok {
@@ -1185,8 +1269,14 @@ func (c *cursor) parseFieldPrimary() FieldExpression {
 func (c *cursor) fieldParen() any {
 	c.advance()
 	inner := c.parseFieldExpr(0)
-	c.expect(tokCloseParen)
+	c.expectUnlisted(tokCloseParen)
 	return inner
+}
+
+// isNilComparison reports whether k is one of the two comparisons that take
+// a nil operand, `=` and `!=`.
+func isNilComparison(k tokenKind) bool {
+	return k == tokEq || k == tokNeq
 }
 
 // makeFieldBinary builds a binary field node, applying the grammar's nil
@@ -1359,9 +1449,9 @@ func (c *cursor) parseScalarPrimary() ScalarExpression {
 			return s
 		}
 		c.advance()
-		c.fail("syntax error: unexpected %s, expecting %s or %s or %s", c.kind(), tokInteger, tokFloat, tokDuration)
+		c.unexpected(tokInteger, tokFloat, tokDuration)
 	}
-	c.failUnexpected()
+	c.unexpected()
 	return nil
 }
 
@@ -1371,7 +1461,7 @@ func (c *cursor) scalarParen() any {
 	c.advance()
 	inner := c.parseScalarExpr(0)
 	if _, ok := c.accept(tokCloseParen); !ok {
-		c.failUnexpected()
+		c.unexpected()
 	}
 	return inner
 }
@@ -1399,8 +1489,14 @@ func (c *cursor) parseAggregate() Aggregate {
 func (c *cursor) parseAggregateArg() FieldExpression {
 	c.expect(tokOpenParen)
 	fe := c.parseFieldExpr(0)
-	c.expect(tokCloseParen)
+	c.expectUnlisted(tokCloseParen)
 	return fe
+}
+
+// closeList consumes the `)` that closes a comma-separated list. A `,` may
+// continue the list instead.
+func (c *cursor) closeList() {
+	c.expectOr(tokCloseParen, tokComma)
 }
 
 // =====================================================================
@@ -1512,7 +1608,7 @@ func (c *cursor) parseAttributeNode() Attribute {
 		tokEventDot, tokLinkDot, tokInstrDot:
 		return c.parseAttributeField()
 	default:
-		c.fail("syntax error: unexpected %s, expecting an attribute", k)
+		c.unexpected()
 		return Attribute{}
 	}
 }
@@ -1550,14 +1646,27 @@ func bareIntrinsic(k tokenKind) (Intrinsic, bool) {
 
 func (c *cursor) parseScopedIntrinsic() Attribute {
 	scope := c.advance().kind
-	field := c.advance().kind
-	in, spelling, ok := scopedIntrinsic(scope, field)
+	in, spelling, ok := scopedIntrinsic(scope, c.kind())
 	if !ok {
-		c.fail("syntax error: %s is not a valid scoped intrinsic", field)
+		c.unexpected(scopedIntrinsicFields(scope)...)
 	}
+	c.advance()
 	attr := NewIntrinsic(in)
 	attr.Spelling = spelling
 	return attr
+}
+
+// scopedIntrinsicFields lists the intrinsic keywords scope may prefix, in
+// the order the reference parser lists expected tokens: the order of the
+// intrinsic keyword kinds, tokIDuration through tokVersion.
+func scopedIntrinsicFields(scope tokenKind) []tokenKind {
+	var fields []tokenKind
+	for k := tokIDuration; k <= tokVersion; k++ {
+		if _, _, ok := scopedIntrinsic(scope, k); ok {
+			fields = append(fields, k)
+		}
+	}
+	return fields
 }
 
 // scopedIntrinsic resolves a scope-colon token pair (span:, trace:, …) to
@@ -1654,7 +1763,7 @@ func (c *cursor) parseAttributeField() Attribute {
 			c.expect(tokEndAttribute)
 			return NewScopedAttribute(AttributeScopeSpan, true, name)
 		default:
-			name := c.expect(tokIdentifier).str
+			name := c.expectOr(tokIdentifier, tokResourceDot, tokSpanDot).str
 			c.expect(tokEndAttribute)
 			return NewScopedAttribute(AttributeScopeNone, true, name)
 		}
@@ -1671,7 +1780,7 @@ func (c *cursor) parseAttributeField() Attribute {
 		c.expect(tokEndAttribute)
 		return NewScopedAttribute(AttributeScopeInstrumentation, false, name)
 	default:
-		c.fail("syntax error: unexpected %s, expecting an attribute scope", scope)
+		c.unexpected()
 		return Attribute{}
 	}
 }
@@ -1721,7 +1830,7 @@ func (c *cursor) parseMetricsFirstStage() FirstStageElement {
 		attr := c.parseAttributeNode()
 		c.expect(tokComma)
 		qs := c.parseNumericList()
-		c.expect(tokCloseParen)
+		c.closeList()
 		return newMetricsAggregate(MetricsAggregateQuantileOverTime, attr, c.parseOptionalBy(), qs)
 	case tokCompare:
 		return c.parseCompare()
@@ -1746,7 +1855,7 @@ func (c *cursor) parseOptionalBy() []Attribute {
 	c.advance()
 	c.expect(tokOpenParen)
 	attrs := c.parseAttributeList()
-	c.expect(tokCloseParen)
+	c.closeList()
 	return attrs
 }
 
@@ -1767,7 +1876,7 @@ func (c *cursor) parseNumeric() float64 {
 	case tokFloat:
 		return c.advance().float()
 	default:
-		c.fail("syntax error: unexpected %s, expecting a number", c.kind())
+		c.unexpected(tokInteger, tokFloat)
 		return 0
 	}
 }
@@ -1789,9 +1898,11 @@ func (c *cursor) parseCompare() FirstStageElement {
 			start = c.expectInteger()
 			c.expect(tokComma)
 			end = c.expectInteger()
+			c.expect(tokCloseParen)
+			return newMetricsCompare(filter, topN, start, end)
 		}
 	}
-	c.expect(tokCloseParen)
+	c.closeList()
 	return newMetricsCompare(filter, topN, start, end)
 }
 
@@ -1816,8 +1927,11 @@ func (c *cursor) parseSecondStagePipeline() SecondStageElement {
 				chain = newChainedSecondStage()
 			}
 			chain.Append(mf, " ")
-		case c.kind() == tokPipe && isSecondStageKeyword(c.kindAt(c.pos+1)):
+		case c.kind() == tokPipe:
 			c.advance() // PIPE
+			if !isSecondStageKeyword(c.kind()) {
+				c.unexpected(tokTopK, tokBottomK)
+			}
 			ts := c.parseTopKBottomK()
 			if chain == nil {
 				chain = newChainedSecondStage()
@@ -1868,7 +1982,10 @@ func (c *cursor) parseMetricsFilterValue() float64 {
 	case tokDuration:
 		v = float64(c.advance().duration()) / float64(time.Second)
 	default:
-		c.fail("syntax error: unexpected %s, expecting a metrics filter value", c.kind())
+		if neg {
+			c.unexpected(tokInteger, tokFloat, tokDuration)
+		}
+		c.unexpected(tokInteger, tokFloat, tokDuration, tokSub)
 	}
 	if neg {
 		return -v
@@ -1888,16 +2005,21 @@ func (c *cursor) parseHints() *Hints {
 		c.advance()
 		hints = append(hints, c.parseHint())
 	}
-	c.expect(tokCloseParen)
+	c.closeList()
 	return &Hints{Hints: hints}
 }
 
 func (c *cursor) parseHint() *Hint {
 	name := c.expect(tokIdentifier).str
 	c.expect(tokEq)
+	// A hint's value is a literal as written: tryParseStatic's
+	// negative-number form belongs to scalar operands alone.
+	if c.kind() == tokSub {
+		c.unexpected()
+	}
 	val, ok := c.tryParseStatic()
 	if !ok {
-		c.fail("syntax error: expected a static hint value")
+		c.unexpected()
 	}
 	return &Hint{Name: name, Value: val}
 }

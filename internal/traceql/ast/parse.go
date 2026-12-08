@@ -133,29 +133,22 @@ func validateAndRewrite(root *RootExpr) (*RootExpr, error) {
 // (a genuine `{ duration }` query is rejected; `ParseIdentifier("duration")`
 // must not be) does not apply to it.
 //
-// The parser reads the tokens only as far as it parses. A query that goes
-// too deep is refused at the token where it does, and the rest of it is
-// never read. Otherwise the rest is read without being kept: a lexical
-// failure anywhere in the input is the answer, as it would be had the whole
-// input been read first.
+// The parser reads the tokens only as far as it parses, and reports a
+// lexical error when it reaches it. A query that goes too deep is refused
+// at the token where it does, and the rest of it is never read. Otherwise
+// the rest is read without being kept: the token source's nesting-depth
+// error is the answer if it reports it anywhere before a lexical error, as
+// it would be had the whole input been read first.
 func parseTree(s string) (expr *RootExpr, err error) {
 	src := newTokenSource(s)
 	expr, err = parse(&parser{src: src, maxToks: len(s) + 1})
 	if tooDeep(err) {
 		return nil, err
 	}
-	if lexErr := src.drain(); lexErr != nil {
-		return nil, sourceError(lexErr)
+	if stop := src.drain(); stop != nil {
+		return nil, stop
 	}
 	return expr, err
-}
-
-// sourceError is the parse error a token source's failure answers.
-func sourceError(lexErr error) *ParseError {
-	if pe := (*ParseError)(nil); errors.As(lexErr, &pe) {
-		return pe
-	}
-	return newParseError(lexErr.Error(), 0, 0)
 }
 
 // parseTokens parses a query from its whole token slice.
@@ -175,7 +168,7 @@ func parse(p *parser) (expr *RootExpr, err error) {
 			expr, err = nil, newParseError(pe.msg, pe.line, pe.col)
 		}
 		if p.srcErr != nil {
-			expr, err = nil, sourceError(p.srcErr)
+			expr, err = nil, p.srcErr
 		}
 	}()
 

@@ -60,7 +60,7 @@ func TestTagDiscoveryConditionGroups_GRPC(t *testing.T) {
 	//nolint:gosec // the fixture window is bounded well under 2^32 seconds.
 	start, end := uint32(time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC).Unix()), uint32(time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC).Unix())
 
-	values := func(t *testing.T, tag, q string) (string, error) {
+	valuesIn := func(t *testing.T, tag, q string, start, end uint32) (string, error) {
 		t.Helper()
 		stream, err := client.SearchTagValuesV2(context.Background(), &tempopb.SearchTagValuesRequest{TagName: tag, Query: q, Start: start, End: end})
 		if err != nil {
@@ -81,6 +81,10 @@ func TestTagDiscoveryConditionGroups_GRPC(t *testing.T) {
 		}
 		sort.Strings(out)
 		return strings.Join(out, " "), nil
+	}
+	values := func(t *testing.T, tag, q string) (string, error) {
+		t.Helper()
+		return valuesIn(t, tag, q, start, end)
 	}
 	for _, tc := range []struct{ tag, q, want string }{
 		{"span.child.index", `{ resource.service.name = "checkout" }`, "0 1"},
@@ -137,6 +141,44 @@ func TestTagDiscoveryConditionGroups_GRPC(t *testing.T) {
 		})
 	}
 
+	// A window holding no spans answers no value: reference Tempo answers a
+	// literal, and fails an unscoped tag's lookup past the cap, only from a
+	// block the request searches.
+	t.Run("empty window", func(t *testing.T) {
+		branches := make([]string, traceql.MaxConditionGroups/2+1)
+		for i := range branches {
+			branches[i] = fmt.Sprintf(`span.a = "%d"`, i)
+		}
+		// A zero bound leaves its side open: the seed lies after the only
+		// end bound, and before the only start bound.
+		const emptyStart, emptyEnd = 1, 100
+		const endBeforeSpans, startAfterSpans = 1777593600, 1777680000
+		pastCap := "{ " + strings.Join(branches, " || ") + " }"
+		for _, tc := range []struct {
+			tag, q     string
+			start, end uint32
+		}{
+			{"span.child.index", `{ span.child.index = "7" }`, emptyStart, emptyEnd},
+			{"span.child.index", `{ span.child.index = "7" || resource.service.name = "payments" }`, emptyStart, emptyEnd},
+			{".child.index", pastCap, emptyStart, emptyEnd},
+			{"span.child.index", `{ span.child.index = "7" }`, 0, endBeforeSpans},
+			{"span.child.index", `{ span.child.index = "7" }`, startAfterSpans, 0},
+			{".child.index", pastCap, 0, endBeforeSpans},
+			{".child.index", pastCap, startAfterSpans, 0},
+		} {
+			got, err := valuesIn(t, tc.tag, tc.q, tc.start, tc.end)
+			if err != nil || got != "" {
+				t.Errorf("%s over (%d, %d): values %q, %v; want none", tc.q, tc.start, tc.end, got, err)
+			}
+		}
+		for _, q := range []string{`{ span.child.index = "7" }`, `{ span.child.index = "7" || resource.service.name = "nonexistent" }`} {
+			got, err := values(t, "span.child.index", q)
+			if err != nil || got != "7" {
+				t.Errorf("%s over the seeded window: %q, %v; want the literal 7", q, got, err)
+			}
+		}
+	})
+
 	t.Run("cap", func(t *testing.T) {
 		branches := make([]string, traceql.MaxConditionGroups+1)
 		for i := range branches {
@@ -149,7 +191,9 @@ func TestTagDiscoveryConditionGroups_GRPC(t *testing.T) {
 		}
 	})
 
-	// An unscoped requested tag counts each group twice, once per scope.
+	// An unscoped requested tag counts each group twice, once per scope,
+	// and past the cap fails as reference Tempo's querier fails it: an
+	// error its frontend answers with codes.Internal and the cap's message.
 	t.Run("unscoped tag cap", func(t *testing.T) {
 		for _, tc := range []struct {
 			groups int
@@ -164,8 +208,9 @@ func TestTagDiscoveryConditionGroups_GRPC(t *testing.T) {
 			if tc.ok && err != nil {
 				t.Errorf("%d groups: %v, want an answer", tc.groups, err)
 			}
-			if !tc.ok && (!errors.As(err, &st) || st.GRPCStatus().Code() != codes.InvalidArgument) {
-				t.Errorf("%d groups: err %v, want InvalidArgument", tc.groups, err)
+			if !tc.ok && (!errors.As(err, &st) || st.GRPCStatus().Code() != codes.Internal ||
+				st.GRPCStatus().Message() != traceql.TooManyConditionGroupsError().Error()) {
+				t.Errorf("%d groups: err %v, want Internal with the cap's message", tc.groups, err)
 			}
 		}
 	})

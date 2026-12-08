@@ -50,9 +50,9 @@ func mixedNestedLastPoint(step time.Time) time.Time {
 //
 // Each query is asked over three windows: one holding float and
 // histogram samples, one holding only histogram samples and one holding
-// only float samples. All samples lie before 1970, so ts_of_last_over_time
-// answers 0 over a window holding one kind and the window's last instant
-// over a window holding both.
+// only float samples. All samples lie before 1970, and ts_of_last_over_time
+// answers the window's last instant holding a sample, whichever kinds it
+// holds.
 func TestMixedOrNestedSubquerySelectParity_ChDB(t *testing.T) {
 	subtests := spec.NewSubtestShard(t)
 	noLabels := map[string]string{}
@@ -61,26 +61,21 @@ func TestMixedOrNestedSubquerySelectParity_ChDB(t *testing.T) {
 		return mixedNestedLastPoint(step).Sub(mixedNestedFirstPoint(step)).Minutes() + 1
 	}
 	tsOfFirst := func(step time.Time) float64 { return float64(mixedNestedFirstPoint(step).Unix()) }
+	tsOfLast := func(step time.Time) float64 { return float64(mixedNestedLastPoint(step).Unix()) }
 	windows := []struct {
 		name string
 		eval time.Time
-		// kinds is how many sample kinds every window of this case holds.
-		kinds int
 		// changes and resets are the window's own counts: the float
 		// sequence 3, 5, 5, ... changes once, the histogram sequence
 		// changes once when it is in the window from minute 1, and a
 		// switch of sample kind is both a change and a reset.
 		changes, resets float64
 	}{
-		{"both_kinds", mixedNestedMinute(5), 2, 3, 1},
-		{"histogram_only", mixedNestedMinute(13), 1, 0, 0},
-		{"float_only", mixedNestedMinute(0), 1, 1, 0},
+		{"both_kinds", mixedNestedMinute(5), 3, 1},
+		{"histogram_only", mixedNestedMinute(13), 0, 0},
+		{"float_only", mixedNestedMinute(0), 1, 0},
 	}
 	for _, w := range windows {
-		tsOfLast := idConst(0)
-		if w.kinds == 2 {
-			tsOfLast = idStepSeconds
-		}
 		cases := []struct {
 			fn    string
 			value func(step time.Time) float64
