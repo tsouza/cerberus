@@ -155,7 +155,9 @@ func (h *Handler) ResolveTagName(name string) (ResolvedTagName, error) {
 // `q` that does not parse, or whose groups cannot be lowered to a span-row
 // predicate, falls back to the unfiltered set, matching Tempo's
 // autocomplete contract; one whose OR branches expand past
-// traceql.MaxConditionGroups is a client error.
+// traceql.MaxConditionGroups is a client error, and one whose groups count
+// past it twice over for an unscoped tag is the internal error reference
+// Tempo's querier answers (tagNarrowingOf).
 func (h *Handler) FetchTagValues(
 	ctx context.Context, r ResolvedTagName, route TagsRoute, query string, start, end time.Time,
 ) (values []string, valueType string, err error) {

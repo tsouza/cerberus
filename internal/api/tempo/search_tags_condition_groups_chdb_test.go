@@ -123,15 +123,18 @@ func TestTagDiscoveryConditionGroupsCap(t *testing.T) {
 
 // TestTagDiscoveryConditionGroupsUnscopedTagCap pins that an unscoped
 // requested tag counts each condition group twice, once per scope, against
-// the cap: 50 groups answer, 51 are a client error.
+// the cap: 50 groups answer, and 51 fail as reference Tempo's querier fails
+// them (Engine.ExecuteTagValues), whose frontend answers the error it
+// passes up as an internal error: 500 with the cap's message.
 func TestTagDiscoveryConditionGroupsUnscopedTagCap(t *testing.T) {
 	srv := newMaterializedServer(t, false, conditionGroupsSeed)
 	for _, tc := range []struct {
-		groups int
-		want   int
+		groups  int
+		want    int
+		message string
 	}{
-		{traceql.MaxConditionGroups / 2, http.StatusOK},
-		{traceql.MaxConditionGroups/2 + 1, http.StatusBadRequest},
+		{traceql.MaxConditionGroups / 2, http.StatusOK, ""},
+		{traceql.MaxConditionGroups/2 + 1, http.StatusInternalServerError, traceql.TooManyConditionGroupsError().Error()},
 	} {
 		branches := make([]string, tc.groups)
 		for i := range branches {
@@ -142,8 +145,9 @@ func TestTagDiscoveryConditionGroupsUnscopedTagCap(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GET: %v", err)
 		}
-		if body := readBody(t, resp); resp.StatusCode != tc.want {
-			t.Errorf("%d groups: status=%d body=%s; want %d", tc.groups, resp.StatusCode, body, tc.want)
+		body := readBody(t, resp)
+		if resp.StatusCode != tc.want || !strings.Contains(body, tc.message) {
+			t.Errorf("%d groups: status=%d body=%s; want %d carrying %q", tc.groups, resp.StatusCode, body, tc.want, tc.message)
 		}
 	}
 }

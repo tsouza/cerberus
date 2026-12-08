@@ -149,7 +149,9 @@ func TestTagDiscoveryConditionGroups_GRPC(t *testing.T) {
 		}
 	})
 
-	// An unscoped requested tag counts each group twice, once per scope.
+	// An unscoped requested tag counts each group twice, once per scope,
+	// and past the cap fails as reference Tempo's querier fails it: an
+	// error its frontend answers with codes.Internal and the cap's message.
 	t.Run("unscoped tag cap", func(t *testing.T) {
 		for _, tc := range []struct {
 			groups int
@@ -164,8 +166,9 @@ func TestTagDiscoveryConditionGroups_GRPC(t *testing.T) {
 			if tc.ok && err != nil {
 				t.Errorf("%d groups: %v, want an answer", tc.groups, err)
 			}
-			if !tc.ok && (!errors.As(err, &st) || st.GRPCStatus().Code() != codes.InvalidArgument) {
-				t.Errorf("%d groups: err %v, want InvalidArgument", tc.groups, err)
+			if !tc.ok && (!errors.As(err, &st) || st.GRPCStatus().Code() != codes.Internal ||
+				st.GRPCStatus().Message() != traceql.TooManyConditionGroupsError().Error()) {
+				t.Errorf("%d groups: err %v, want Internal with the cap's message", tc.groups, err)
 			}
 		}
 	})

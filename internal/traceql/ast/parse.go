@@ -120,10 +120,9 @@ func validateAndRewrite(root *RootExpr) (*RootExpr, error) {
 // (a genuine `{ duration }` query is rejected; `ParseIdentifier("duration")`
 // must not be) does not apply to it.
 func parseTree(s string) (expr *RootExpr, err error) {
-	toks, lexErr := tokenize(s)
-	if lexErr != nil {
-		return nil, newParseError(lexErr.Error(), 0, 0)
-	}
+	// A lexical error is the last token of the stream, which the parser
+	// reports when it reaches it.
+	toks, _ := tokenize(s)
 	return parseTokens(toks)
 }
 

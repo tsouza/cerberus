@@ -571,6 +571,57 @@ func TestParseRejectsUnsupportedScalarFilterOperands(t *testing.T) {
 	}
 }
 
+// TestParseRejectsCompareArgumentsAndSecondStages pins reference Tempo's
+// compare() rules: a positive top-N, a window of two positive timestamps
+// with the end after the start, and no second stage, each reported in the
+// reference's order.
+func TestParseRejectsCompareArgumentsAndSecondStages(t *testing.T) {
+	const (
+		topN      = "invalid TraceQL query: compare() top number of values must be integer greater than 0"
+		positive  = "invalid TraceQL query: compare() timestamps must be positive integer unix nanoseconds"
+		endAfter  = "invalid TraceQL query: compare() end timestamp must be greater than start timestamp"
+		secondOne = "invalid TraceQL query: `compare()` cannot be used with second stage functions"
+		limit     = "invalid TraceQL query: limit must be greater than 0"
+	)
+	cases := []struct{ query, want string }{
+		{`{ } | compare({ .a = 1 }, 0)`, topN},
+		{`{ } | compare({ .a = 1 }, 1, 5, 2)`, endAfter},
+		{`{ } | compare({ .a = 1 }, 1, 5, 5)`, endAfter},
+		{`{ } | compare({ .a = 1 }, 1, 0, 5)`, positive},
+		{`{ } | compare({ .a = 1 }, 1, 5, 0)`, positive},
+		{`{ } | compare({ .a = 1 }) | topk(1)`, secondOne},
+		{`{ } | compare({ .a = 1 }) > 1`, secondOne},
+		{`{ } | compare({ .a = 1 }, 0) | topk(0)`, topN},
+		{`{ } | compare({ .a = 1 }, 0, 5, 2)`, topN},
+		{`{ } | compare({ .a = 1 }) | topk(0)`, limit},
+		{`{ } | compare({ .a = 1 }, 1, 5, 2) > 1`, endAfter},
+		{`{ } | compare({ duration }, 0)`, "invalid TraceQL query: span filter field expressions must resolve to a boolean: { duration }"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.query, func(t *testing.T) {
+			_, err := Parse(tc.query)
+			var verr *ValidationError
+			if !errors.As(err, &verr) {
+				t.Fatalf("Parse(%q) error = %T (%v), want *ValidationError", tc.query, err, err)
+			}
+			if got := verr.Error(); got != tc.want {
+				t.Fatalf("Parse(%q) = %q, want %q", tc.query, got, tc.want)
+			}
+		})
+	}
+	// The window rules reject only a window that is given and wrong.
+	for _, q := range []string{
+		`{ } | compare({ .a = 1 }, 1, 2, 5)`,
+		`{ } | compare({ .a = 1 }, 1, 0, 0)`,
+		`{ } | compare({ .a = 1 }, 1)`,
+		`{ } | compare({ .a = 1 })`,
+	} {
+		if _, err := Parse(q); err != nil {
+			t.Errorf("Parse(%q) = %v, want no error", q, err)
+		}
+	}
+}
+
 // TestParseRejectsNonPositiveSecondStageLimit pins the topk / bottomk limit
 // rule, alone and anywhere in a chain of second stages, and its place after
 // the pipeline's and the first stage's rules.

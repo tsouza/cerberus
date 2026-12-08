@@ -148,8 +148,10 @@ type tagNarrowing struct {
 // answers with the unfiltered set, or a group whose only conditions are on
 // IDs or start times, which it does not read (unreadTagCondition). A query
 // whose OR branches expand past traceql.MaxConditionGroups is a client
-// error, and so is one whose groups count past it twice over for an
-// unscoped requested tag.
+// error. One whose groups count past it twice over for an unscoped
+// requested tag fails as reference Tempo's querier fails it
+// (Engine.ExecuteTagValues), with an error its frontend answers as an
+// internal error (querierError).
 //
 // On a tag-VALUE request, tag is the requested tag. When a literal can stand
 // for its stored values (literalAnswersTag), a group holding an equality
@@ -185,9 +187,11 @@ func (h *Handler) tagNarrowingOf(ctx context.Context, route TagsRoute, raw strin
 		}
 	}
 	// An unscoped requested tag is looked up under both scopes, each group
-	// once per scope, so its groups count twice against the cap.
+	// once per scope, so its groups count twice against the cap. Reference
+	// Tempo checks this in its querier, past the frontend's check of the
+	// query itself, and passes the error up with no status.
 	if tag != nil && tag.Unscoped() && len(groups)*unscopedTagScopes > traceql.MaxConditionGroups {
-		return tagNarrowing{}, fmt.Errorf("%w: %w", errParseStage, traceql.TooManyConditionGroupsError())
+		return tagNarrowing{}, &querierError{traceql.TooManyConditionGroupsError()}
 	}
 	// The storage layer reads no ID or start-time condition when it narrows
 	// tag discovery; a group left with none matches every span.
