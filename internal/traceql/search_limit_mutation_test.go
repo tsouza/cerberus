@@ -119,8 +119,8 @@ func TestSearchTraceLimit_MinimumPositiveRoundTrips(t *testing.T) {
 }
 
 // TestStampTraceWindow_EndOnlyStillStamps pins the
-// search_limit.go:`start.IsZero() && end.IsZero()` guard in
-// stampTraceWindow. An end-only window (start zero, end set) has exactly one
+// search_limit.go:stampTraceWindow:`start.IsZero() && end.IsZero()` guard.
+// An end-only window (start zero, end set) has exactly one
 // operand true, so the AND is false and the walk proceeds to stamp the trace
 // window, the request end widened by the maximum trace duration, onto the
 // StructuralJoin. The INVERT_LOGICAL mutant `||` would be true and
