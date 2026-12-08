@@ -15,6 +15,7 @@
           "lowerBinaryOperation",
           "lowerIntegerOperand",
           "lowerMetricsFilter",
+          "lowerOperation",
           "lowerScalarFilter"
         ],
         "cited": [

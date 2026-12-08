@@ -14,7 +14,9 @@
           "lowerBinaryOperation",
           "lowerBooleanFieldExpr",
           "lowerFieldExpr",
+          "lowerFloatArithmeticChain",
           "lowerIntegerArithmetic",
+          "lowerOperation",
           "lowerValueFieldExpr"
         ]
       }
