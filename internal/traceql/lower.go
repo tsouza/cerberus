@@ -153,7 +153,7 @@ func lowerRoot(expr *traceql.RootExpr, s schema.Traces, fetched bool) (plan, spa
 		pipeline = dropGroupByBeforeMetrics(pipeline)
 	}
 
-	stage, err := lowerPipeline(pipeline, s)
+	stage, err := lowerPipeline(pipeline, nil, readsFetchLayer(expr.Pipeline), s)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -220,18 +220,25 @@ func lowerRoot(expr *traceql.RootExpr, s schema.Traces, fetched bool) (plan, spa
 //
 // A pipeline that opens with a scalar filter, `by(...)` or `select(...)`
 // lowers as if `{ }` came first (withImplicitSpansetFilter).
-func lowerPipeline(p traceql.Pipeline, s schema.Traces) (pipelineStage, error) {
+//
+// The first element is evaluated over the span rows of source, or over the
+// spans table when source is nil.
+// fetchDependent is whether a spanset filter of the query reads a value
+// reference Tempo's fetch layer may not have loaded (readsFetchLayer), which
+// rejects a spanset filter or spanset operation after another stage
+// (lowerSpansetStage).
+func lowerPipeline(p traceql.Pipeline, source chplan.Node, fetchDependent bool, s schema.Traces) (pipelineStage, error) {
 	if len(p.Elements) == 0 {
 		return pipelineStage{}, fmt.Errorf("traceql: empty pipeline")
 	}
 	p = withImplicitSpansetFilter(p)
-	first, err := lowerPipelineElement(p.Elements[0], s)
+	first, err := lowerPipelineElement(p.Elements[0], source, s)
 	if err != nil {
 		return pipelineStage{}, err
 	}
 	stage := pipelineStage{node: first.spans, spans: spanGranularOperand(first.spans, s)}
 	for _, el := range p.Elements[1:] {
-		stage, err = lowerFollowingStage(stage, el, s)
+		stage, err = lowerFollowingStage(stage, el, fetchDependent, s)
 		if err != nil {
 			return pipelineStage{}, err
 		}
@@ -405,7 +412,8 @@ func isThresholdBinaryOp(op chplan.BinaryOp) bool {
 // lowerFollowingElement layers an Aggregate or ScalarFilter onto the spans of
 // the previous stage. lowerFollowingStage lowers GroupOperation,
 // CoalesceOperation and SelectOperation itself, since each changes how the
-// spans split into spansets or which attributes decorate them.
+// spans split into spansets or which attributes decorate them, and hands a
+// spanset filter or spanset operation to lowerSpansetStage.
 func lowerFollowingElement(prev chplan.Node, elem traceql.PipelineElement, s schema.Traces) (chplan.Node, error) {
 	switch v := elem.(type) {
 	case traceql.Aggregate:
@@ -498,20 +506,21 @@ func lowerScalarExpr(prev chplan.Node, e traceql.ScalarExpression, s schema.Trac
 	return nil, fmt.Errorf("traceql: scalar expression %T is unsupported", e)
 }
 
-// lowerPipelineElement dispatches the first TraceQL pipeline element to
-// its corresponding lowering routine: SpansetFilter or SpansetOperation.
-// Select, group, coalesce and scalar filters are dispatched by
-// lowerFollowingStage: a pipeline that opens with one of them has had a `{ }`
-// placed before it by withImplicitSpansetFilter.
-func lowerPipelineElement(elem traceql.PipelineElement, s schema.Traces) (spansetOperand, error) {
+// lowerPipelineElement dispatches a spanset expression stage, SpansetFilter
+// or SpansetOperation, to its lowering routine, evaluated over the span rows of source. It lowers
+// a pipeline's first element, and a spanset filter or spanset operation after
+// another stage (lowerSpansetStage). Select, group, coalesce and scalar
+// filters are dispatched by lowerFollowingStage: a pipeline that opens with
+// one of them has had a `{ }` placed before it by withImplicitSpansetFilter.
+func lowerPipelineElement(elem traceql.PipelineElement, source chplan.Node, s schema.Traces) (spansetOperand, error) {
 	switch v := elem.(type) {
 	case *traceql.SpansetFilter:
-		node, err := lowerSpansetFilter(v, s)
+		node, err := lowerSpansetFilter(v, source, s)
 		return spansetOperand{spans: node}, err
 	case traceql.SpansetOperation:
-		return lowerSpansetOperation(&v, s)
+		return lowerSpansetOperation(&v, source, s)
 	case *traceql.SpansetOperation:
-		return lowerSpansetOperation(v, s)
+		return lowerSpansetOperation(v, source, s)
 	}
 	return spansetOperand{}, fmt.Errorf("traceql: pipeline element %T is unsupported", elem)
 }
@@ -535,13 +544,13 @@ type spansetOperand struct {
 // out of the binary StructuralJoin shape — the Tempo grammar binds `>`
 // left-associatively, so chained operators parse as nested
 // SpansetOperation nodes that this function recurses into via
-// lowerSpansetExpr.
-func lowerSpansetOperation(op *traceql.SpansetOperation, s schema.Traces) (spansetOperand, error) {
-	lhs, err := lowerSpansetExpr(op.LHS, s)
+// lowerSpansetExpr. Both operands are evaluated over the span rows of source.
+func lowerSpansetOperation(op *traceql.SpansetOperation, source chplan.Node, s schema.Traces) (spansetOperand, error) {
+	lhs, err := lowerSpansetExpr(op.LHS, source, s)
 	if err != nil {
 		return spansetOperand{}, err
 	}
-	rhs, err := lowerSpansetExpr(op.RHS, s)
+	rhs, err := lowerSpansetExpr(op.RHS, source, s)
 	if err != nil {
 		return spansetOperand{}, err
 	}
@@ -789,16 +798,16 @@ func mapSetOp(op traceql.Operator) (chplan.SetOp, bool) {
 // a SpansetOperation). Handles SpansetFilter and nested SpansetOperation
 // — the nested case is what makes multi-hop chains (`A > B > C`) and
 // mixed direct/recursive chains (`A > B >> C`) work without any
-// dedicated lowering pass.
-func lowerSpansetExpr(e traceql.SpansetExpression, s schema.Traces) (spansetOperand, error) {
+// dedicated lowering pass. Every operand is evaluated over the span rows of source.
+func lowerSpansetExpr(e traceql.SpansetExpression, source chplan.Node, s schema.Traces) (spansetOperand, error) {
 	switch v := e.(type) {
 	case *traceql.SpansetFilter:
-		node, err := lowerSpansetFilter(v, s)
+		node, err := lowerSpansetFilter(v, source, s)
 		return spansetOperand{spans: node}, err
 	case *traceql.SpansetOperation:
-		return lowerSpansetOperation(v, s)
+		return lowerSpansetOperation(v, source, s)
 	case traceql.SpansetOperation:
-		return lowerSpansetOperation(&v, s)
+		return lowerSpansetOperation(&v, source, s)
 	case *traceql.Pipeline:
 		return lowerSpansetOperand(*v, s)
 	case traceql.Pipeline:
@@ -812,8 +821,12 @@ func lowerSpansetExpr(e traceql.SpansetExpression, s schema.Traces) (spansetOper
 // spansets its last stage returns — every operator downstream of here
 // combines spans, not per-trace or per-group rows. See spanGranularOperand
 // for the Tempo semantics that fixes.
+//
+// The grammar admits a parenthesised pipeline operand only in a pipeline's
+// first stage, and no spanset filter or spanset operation after another stage
+// inside it, so the operand reads the spans table and fetchDependent is moot.
 func lowerSpansetOperand(p traceql.Pipeline, s schema.Traces) (spansetOperand, error) {
-	stage, err := lowerPipeline(p, s)
+	stage, err := lowerPipeline(p, nil, false, s)
 	if err != nil {
 		return spansetOperand{}, err
 	}
@@ -867,15 +880,20 @@ func mapStructuralOp(op traceql.Operator) (chplan.StructuralOp, error) {
 	return "", fmt.Errorf("traceql: spanset op %s is not a structural relation", op)
 }
 
-// lowerSpansetFilter turns `{ <field-expr> }` into Scan + Filter on
-// otel_traces. The field expression is recursively lowered into a
-// chplan.Expr predicate.
-func lowerSpansetFilter(f *traceql.SpansetFilter, s schema.Traces) (chplan.Node, error) {
-	pred, err := lowerBooleanFieldExpr(f.Expression, s, false)
+// lowerSpansetFilter turns `{ <field-expr> }` into a Filter over the spans
+// table (SpanScan) for a pipeline's own first element, where source is nil,
+// and over a copy of source's span rows, the spans of the spansets the stage
+// before returned, for a filter after another stage (lowerSpansetStage). The
+// field expression is lowered by spansetFilterPredicate.
+func lowerSpansetFilter(f *traceql.SpansetFilter, source chplan.Node, s schema.Traces) (chplan.Node, error) {
+	pred, err := spansetFilterPredicate(f, source, s)
 	if err != nil {
 		return nil, err
 	}
 	var input chplan.Node = SpanScan(s)
+	if source != nil {
+		input = chplan.CloneNode(source)
+	}
 	// A position-dependent nested-set comparison
 	// (`nestedSetParent = 5`, `nestedSetLeft > 0`, …) lowers to a
 	// reference against a synthetic NestedSet*Column; back it with the
@@ -888,6 +906,54 @@ func lowerSpansetFilter(f *traceql.SpansetFilter, s schema.Traces) (chplan.Node,
 		return input, nil
 	}
 	return traceScopedFilter(input, pred, s), nil
+}
+
+// spansetFilterPredicate lowers f's field expression into a chplan.Expr
+// predicate over source's rows, reading only the materialized columns those
+// rows carry (materializedCarriedBy), or over the spans table, which carries
+// every column, when source is nil.
+func spansetFilterPredicate(f *traceql.SpansetFilter, source chplan.Node, s schema.Traces) (chplan.Expr, error) {
+	if source != nil {
+		s = materializedCarriedBy(source.RowType(), s)
+	}
+	return lowerBooleanFieldExpr(f.Expression, s, false)
+}
+
+// uncarriedSpanColumns returns the spans-table columns pred reads that rows of
+// type row do not carry: on a closed row type, the narrow span envelope
+// (structuralExtraProjectionColumns), the columns it does not name, such as
+// the Nested sub-column an event or link condition reads (a
+// chplan.NestedArrayExists names it by its parts). The synthetic columns a
+// filter provides for itself, the nested-set numbering (annotateNestedSet)
+// and the trace-scoped lookups (traceScopedFilter), are left out, as is a
+// lambda's parameter.
+func uncarriedSpanColumns(pred chplan.Expr, row chplan.Schema) []string {
+	if row.Open {
+		return nil
+	}
+	var cols []string
+	params := map[string]bool{}
+	carry := func(name string) {
+		if _, has := row.ByName(name); !has && !slices.Contains(cols, name) {
+			cols = append(cols, name)
+		}
+	}
+	chplan.InspectExpr(pred, func(e chplan.Expr) bool {
+		switch v := e.(type) {
+		case *chplan.Lambda:
+			for _, p := range v.Params {
+				params[p] = true
+			}
+		case *chplan.NestedArrayExists:
+			carry(v.Column + "." + v.SubField)
+		case *chplan.ColumnRef:
+			if !params[v.Name] && !predicateUsesNestedSetColumns(v) && len(traceScopedLookupsRead(v)) == 0 {
+				carry(v.Name)
+			}
+		}
+		return true
+	})
+	return cols
 }
 
 // predicateUsesNestedSetColumns reports whether expr references any of

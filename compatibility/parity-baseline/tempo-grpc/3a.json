@@ -3,6 +3,7 @@
   "head": "tempo-grpc",
   "bucket": "3a",
   "cases": [
+    "search | pipeline_tail_filter_after_match_all",
     "search | search_summary_root_name_intrinsic",
     "search | spansets_and_over_by_operand"
   ]

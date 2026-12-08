@@ -8,6 +8,7 @@
       "rationale": "the grammar rejects an empty select() as a parse error",
       "evidence": {
         "guard": [
+          "past returning if filters, ok := spansetExpressionFilters(el); ok",
           "past returning if g, ok := asGroupOperation(el); ok",
           "past returning if isCoalesceOperation(el)",
           "if sel, ok := asSelectOperation(el); ok",

@@ -4,6 +4,7 @@
   "bucket": "2e",
   "cases": [
     "search | coalesce_root_name_exists",
+    "search | pipeline_tail_set_operation_after_match_all",
     "search | search_summary_root_matched_by_name"
   ]
 }

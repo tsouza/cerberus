@@ -3223,6 +3223,88 @@ metrics_range
 -- expect_status --
 400
 
+# --- A spanset filter or spanset operation after another stage ---
+#
+# Tempo evaluates a spanset expression after another stage over each spanset
+# that stage returned (SpansetFilter.evaluate, SpansetOperation.evaluate):
+# it keeps the spans of a spanset the expression matches, drops a spanset it
+# matches none of, and keeps the spanset's attributes.
+
+-- name --
+pipeline_tail_filter_after_match_all
+# The error children of every trace.
+-- query --
+{ } | { status = error }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+200
+
+-- name --
+pipeline_tail_filter_after_aggregate
+# The error children of the traces with four children, each spanset
+# keeping count() = 5; an error child of a smaller trace is dropped with
+# its trace.
+-- query --
+{ } | count() > 4 | { status = error }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+200
+
+-- name --
+pipeline_tail_filter_after_by
+# The error children, in the by(kind) group of their kind, each spanset
+# keeping its by(kind) key.
+-- query --
+{ } | by(kind) | { status = error }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+200
+
+-- name --
+pipeline_tail_set_operation_after_match_all
+# Every span of a trace with an error child: both operands evaluate over
+# the trace's spanset, and && keeps the spans of either.
+-- query --
+{ } | { } && { status = error }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+200
+
+-- name --
+pipeline_tail_structural_after_aggregate
+# The error children of the server roots of the traces with at least three
+# children, each spanset keeping its count().
+-- query --
+{ } | count() > 3 | { kind = server } > { status = error }
+-- endpoint --
+search
+-- spss --
+20
+-- expected_min_traces --
+1
+-- expected_max_traces --
+200
+
 # --- Search summary trace-level fields (#4315, #4326) ---
 #
 # A search summary's rootTraceName / rootServiceName name the trace's root

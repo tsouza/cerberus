@@ -4,6 +4,7 @@
   "bucket": "31",
   "cases": [
     "search | fetch_static_left_link_lt",
+    "search | pipeline_tail_structural_after_aggregate",
     "search | scoped_link_trace_id_absent"
   ]
 }

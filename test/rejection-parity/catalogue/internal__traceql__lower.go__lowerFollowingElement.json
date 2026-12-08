@@ -4,18 +4,20 @@
       "head": "traceql",
       "site": "internal/traceql/lower.go:lowerFollowingElement#2dc247dc",
       "message": "traceql: pipeline tail element %T is unsupported",
-      "class": "divergence",
-      "trigger_query": "{ } | { status = error }",
-      "tracking_issue": 4365,
+      "class": "internal",
+      "rationale": "type-switch default: lowerFollowingStage lowers by(), coalesce(), select() and every spanset filter or spanset operation (spansetExpressionFilters) itself, so the later stage it passes here is a scalar filter or an aggregate, the only other stages the grammar admits after a `|`",
       "evidence": {
         "guard": [
           "past exhaustive switch v := elem.(type) over [case traceql.Aggregate; case *traceql.Aggregate; case traceql.ScalarFilter; case *traceql.ScalarFilter]"
         ],
         "callers": [
           "lowerFollowingStage"
+        ],
+        "cited": [
+          "lowerFollowingStage",
+          "spansetExpressionFilters"
         ]
-      },
-      "since": "2026-11-18"
+      }
     }
   ]
 }

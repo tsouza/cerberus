@@ -1,0 +1,72 @@
+# A spanset filter after by() evaluates over each group by() split a trace
+# into, and keeps the by() key on the spansets it keeps. Only the group of
+# trace ...01 named b holds a span the filter matches.
+#
+#   group ...01/a  span 1  dropped
+#   group ...01/b  span 2  kept
+#   group ...02/c  span 3  dropped
+-- query.traceql --
+by(name) | { name = "b" }
+-- seed --
+CREATE TABLE otel_traces (
+    TraceId String,
+    SpanId String,
+    ParentSpanId String,
+    SpanName String DEFAULT '',
+    Duration UInt64 DEFAULT 0,
+    Timestamp DateTime64(9),
+    ResourceAttributes Map(String, String) DEFAULT map(),
+    SpanAttributes Map(String, String) DEFAULT map(),
+    ServiceName String DEFAULT '',
+    StatusCode String DEFAULT '',
+    StatusMessage String DEFAULT '',
+    SpanKind String DEFAULT '',
+    ScopeName String DEFAULT '',
+    ScopeVersion String DEFAULT ''
+) ENGINE = MergeTree ORDER BY (Timestamp, SpanId);
+INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, Duration, SpanName, StatusCode) VALUES
+    ('a0000000000000000000000000000001', '0000000000000001', '', toDateTime64('2024-01-01 00:00:30', 9), 1000000000, 'a', 'Error'),
+    ('a0000000000000000000000000000001', '0000000000000002', '0000000000000001', toDateTime64('2024-01-01 00:00:31', 9), 1000000000, 'b', 'Unset'),
+    ('a0000000000000000000000000000002', '0000000000000003', '', toDateTime64('2024-01-01 00:00:40', 9), 1000000000, 'c', 'Unset');
+-- expected_rows --
+[
+  ["b", {"__cerberus_name": "=b", "__cerberus_parentSpanID": "0000000000000001", "__cerberus_spanID": "0000000000000002", "__cerberus_spanset:0:s:by(name)": "=b", "__cerberus_traceID": "a0000000000000000000000000000001"}, "2024-01-01T00:00:31Z", 1000000000]
+]
+-- parity --
+oracle: tempo
+endpoint: /api/search
+scope: full
+-- args --
+[0] string = "="
+[1] string = ""
+[2] string = "="
+[3] string = ""
+[4] bool = true
+[5] string = "b"
+-- args_optimized --
+[0] string = "__cerberus_traceID"
+[1] string = "__cerberus_parentSpanID"
+[2] string = "__cerberus_spanID"
+[3] string = "__cerberus_name"
+[4] string = "="
+[5] string = ""
+[6] string = "__cerberus_spanset:0:s:by(name)"
+[7] string = "="
+[8] string = ""
+[9] string = "b"
+-- chplan --
+Project [TraceId, SpanId, Timestamp, FnIfNull(FnConcat("=", FnToString(SpanName)), "") AS __cerberus_name, FnIfNull(FnConcat("=", FnToString(SpanName)), "") AS __cerberus_spanset:0:s:by(name)]
+  Filter predicate=(SpanName = "b")
+    Filter predicate=true
+      Scan(otel_traces)
+-- settings --
+enable_analyzer=1
+enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
+log_comment=cerb:project
+max_bytes_before_external_group_by=536870912
+max_bytes_before_external_sort=536870912
+use_query_condition_cache=1
+-- sql --
+SELECT `TraceId`, `SpanId`, `Timestamp`, ifNull(concat(?, toString(`SpanName`)), ?) AS `__cerberus_name`, ifNull(concat(?, toString(`SpanName`)), ?) AS `__cerberus_spanset:0:s:by(name)` FROM (SELECT * FROM (SELECT * FROM `otel_traces` WHERE ?) WHERE (`SpanName` = ?))
+-- sql_optimized --
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, ifNull(concat(?, toString(`SpanName`)), ?), ?, ifNull(concat(?, toString(`SpanName`)), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`SpanName` = ?))

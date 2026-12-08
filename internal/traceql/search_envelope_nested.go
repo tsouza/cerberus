@@ -580,14 +580,11 @@ func uncarriedNestedColumns(nested []chplan.Projection, row chplan.Schema) []str
 	}
 	var cols []string
 	for _, p := range nested {
-		chplan.InspectExpr(p.Expr, func(e chplan.Expr) bool {
-			if ref, isRef := e.(*chplan.ColumnRef); isRef && !slices.Contains(cols, ref.Name) {
-				if _, has := row.ByName(ref.Name); !has {
-					cols = append(cols, ref.Name)
-				}
+		for _, c := range uncarriedSpanColumns(p.Expr, row) {
+			if !slices.Contains(cols, c) {
+				cols = append(cols, c)
 			}
-			return true
-		})
+		}
 	}
 	return cols
 }
