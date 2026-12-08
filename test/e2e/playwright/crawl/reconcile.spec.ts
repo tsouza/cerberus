@@ -363,7 +363,7 @@ test.describe('isTransientMalformedTraceQLFailure', () => {
     // different `unexpected <token>` and must still fail loudly.
     for (const body of [
       'parse error: syntax error: unexpected }',
-      'parse error: syntax error: unexpected identifier',
+      'parse error: syntax error: unexpected IDENTIFIER',
       'parse error: syntax error: unexpected (',
       '{"error":true,"message":"internal error"}',
     ]) {
