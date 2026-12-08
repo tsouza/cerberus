@@ -617,7 +617,10 @@ spanset operation (`({ … } | count() > 1) && { … }`), the non-root selection
 - the relation's walk from each trace's root, and the recursive closure of
   `>>` and `<<`;
 - the nested-set numbering (`nestedSetLeft`, `nestedSetRight`,
-  `nestedSetParent`).
+  `nestedSetParent`);
+- on a metrics query over any of these or over a spanset operation (`&&`,
+  `||`), every read of the metric's input: the metric still counts only the
+  spans inside its own window.
 
 A windowed search chooses its top `limit` traces from their matching spans
 inside `[start, end]`, then returns every matching span of each chosen trace

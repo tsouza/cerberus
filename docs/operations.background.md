@@ -689,10 +689,13 @@ them, and a metric dropped a span whose parent preceded its window. Reading
 them over the window widened by the maximum trace duration evaluates every
 trace no longer than that duration whole, and stays bounded.
 
-Only the reads a trace is evaluated against are widened. The spans a statement
-answers with keep the statement window, so a search still chooses its traces
-from their matching spans inside the request window and a metric still counts
-the spans whose start lies in its window. A union relation (`&>>`) returns
+Only the reads a trace is evaluated against are widened. The spans a search
+answers with keep the request window, so it still chooses its traces from
+their matching spans inside it. A metric counts the spans whose start lies in
+its window, which the RangeWindow already enforces around the metric's input,
+so every read inside that input — both operands of a spanset operation as well
+as a relation's partner side — reads the widened window: narrowing an operand
+of `&&` to the window would drop a span whose partner precedes it. A union relation (`&>>`) returns
 the spans of both sides, and each side is the other's partner, so it reads both
 sides widened and keeps the spans of its output inside the window: rendering
 each side twice, once per role, would double the relation's statement for the
@@ -709,13 +712,13 @@ one statement instead of draining in a second phase, which would run the whole
 union and both closures twice.
 
 Measured on ClickHouse 26.8 over 8M spans in seven day-partitions with a
-one-hour window and limit 20, the widened reads cost a search up to 1.5 times
-the rows read and up to 2.4 times the peak memory of v1.25.0 (the structure tab
+one-hour window and limit 20, the widened reads cost a search up to 1.9 times
+the rows read and up to 2.8 times the peak memory of v1.25.0 (the structure tab
 4.2 times the rows, within 2 MiB of its memory). A metrics statement over a
-structural relation or the numbering reads less: its partner side used to read
-full retention, which no partition bound reached, and now reads the widened
-window — 34.4M to 5.1M rows for `{ } > { } | rate()` and 98.5M to 5.0M for
-`{ nestedSetLeft > 0 } | rate()`.
+structural relation, the numbering or a spanset operation reads less: its
+partner side or its operands used to read full retention, which no partition
+bound reached, and now read the widened window — 34.4M to 5.2M rows for
+`{ } > { } | rate()` and 98.5M to 7.1M for `{ nestedSetLeft > 0 } | rate()`.
 
 ## Why the TraceId lookup projection covers logs as well as traces
 
