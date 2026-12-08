@@ -169,7 +169,8 @@ func ClassifyErr(err error) ErrClass {
 		errors.Is(err, chclient.ErrMemoryLimitExceeded):
 		return ErrClassResourceExhausted
 	case errors.Is(err, errParseStage),
-		errors.Is(err, errNotMetricsPipeline):
+		errors.Is(err, errNotMetricsPipeline),
+		errors.As(err, new(*QueryExpressionTooLargeError)):
 		return ErrClassParse
 	case errors.Is(err, errLowerStage):
 		return ErrClassLower

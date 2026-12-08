@@ -46,11 +46,16 @@ var tracer = otel.Tracer("github.com/tsouza/cerberus/internal/api/tempo")
 
 // parseExpr wraps traceql.Parse in a `parse` pipeline-stage span. The
 // QL identifier and the (truncated) query string land on the span as
-// `cerberus.ql` + `cerberus.query`.
-func parseExpr(ctx context.Context, query string) (*traceql.RootExpr, error) {
+// `cerberus.ql` + `cerberus.query`. A query longer than maxBytes is refused
+// with a *QueryExpressionTooLargeError before the parser reads it.
+func parseExpr(ctx context.Context, query string, maxBytes int) (*traceql.RootExpr, error) {
 	_, span := tracer.Start(ctx, cerbtrace.SpanParse,
 		trace.WithAttributes(cerbtrace.ParseAttrs("traceql", query)...))
 	defer span.End()
+	if err := checkQueryExpressionSize(query, maxBytes); err != nil {
+		span.RecordError(err)
+		return nil, err
+	}
 	expr, err := traceql.Parse(query)
 	if err != nil {
 		span.RecordError(err)

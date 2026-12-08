@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	traceql_lower "github.com/tsouza/cerberus/internal/traceql"
 )
 
 // wrappedPipelineSyntaxError is the reference parser's message for a `|`
@@ -49,7 +51,11 @@ func parseSurfaces(t *testing.T) []metricsEntrypoint {
 		metricsEntrypoint{
 			name: "grpc Search (SearchResult)",
 			invoke: func(_ *testing.T, h *Handler, query string) (int, string) {
-				_, err := h.SearchResult(context.Background(), query, DefaultSearchLimit)
+				// The trace limit and window the Search RPC threads onto its
+				// context before it calls SearchResult.
+				ctx := traceql_lower.WithSearchTraceLimit(context.Background(), DefaultSearchLimit)
+				ctx = traceql_lower.WithSearchWindow(ctx, pipelineFixtureStart, pipelineFixtureEnd)
+				_, err := h.SearchResult(ctx, query, DefaultSearchLimit)
 				return errOutcome(err)
 			},
 		},
