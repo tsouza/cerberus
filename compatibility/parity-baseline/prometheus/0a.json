@@ -15,6 +15,7 @@
     "demo_memory_usage_bytes >= bool 1.2345",
     "increase(demo_cpu_usage_seconds_total[15s] offset 10m)",
     "increase(demo_cpu_usage_seconds_total[1s] offset 10m)",
+    "integral(demo_memory_usage_bytes[5m], 1)",
     "max_over_time(demo_memory_usage_bytes[1m])",
     "max_over_time(label_replace(demo_memory_usage_bytes, \"replaced\", \"$1\", \"instance\", \"(.*)\")[5m:1m])",
     "min by(instance, type) (demo_memory_usage_bytes)",
