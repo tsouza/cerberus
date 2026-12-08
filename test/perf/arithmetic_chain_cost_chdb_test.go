@@ -61,15 +61,29 @@ const (
 	arithmeticChainWallIters = 9
 )
 
-// shortChainOperators is the longest short chain PRONG 2 runs.
-const shortChainOperators = 3
+// chainOperatorCounts are the chain lengths PRONG 2 runs: the expressions
+// lowered with their operands repeated at each operation (up to
+// traceql.MaxInlineArithmeticOperators), and the longer ones lowerIntegerTree
+// lowers.
+var chainOperatorCounts = []int{1, 2, 3, 4, 8, 16, 30, 120}
 
-// shortChainWallRatioBound is the most a short integer chain's wall may be
-// over its float twin's. Over this seed the integer chains measured 1.1x
-// (one operator) to 1.5x (two and three) in chDB, the cost of parsing each
-// read as an integer too; the bound carries headroom for runner noise, as
-// wallRatioHeadroom does.
-const shortChainWallRatioBound = 2.5
+// distinctChainOperatorCounts are the lengths PRONG 2 runs a chain over
+// distinct attributes at. Its float twin nests an operation per operator,
+// with a multiplication in each, which ClickHouse parses no deeper than this.
+var distinctChainOperatorCounts = []int{1, 2, 3, 4, 8, 16, 30}
+
+// moduloChainOperatorCounts are the lengths PRONG 2 runs a chain with `%`
+// at. A float `%` is the emitter's modulo emulation, which costs each span a
+// fold of its own, so these stop shorter.
+var moduloChainOperatorCounts = []int{2, 4, 8, 16}
+
+// chainWallRatioBound is the most an integer chain's wall may be over its
+// float twin's. TODO measured.
+const chainWallRatioBound = 2.5
+
+// maxChainAnalysisSeconds is the most time ClickHouse may take to analyse
+// an integer chain. TODO measured.
+const maxChainAnalysisSeconds = 2.0
 
 // arithmeticChainDDL is the spans table, with the columns a search plan
 // reads.
@@ -89,7 +103,9 @@ func arithmeticChainInsert() string {
 SELECT toDateTime64('2026-05-01 00:00:00', 9) + INTERVAL number MICROSECOND,
        leftPad(lower(hex(intDiv(number, 8))), 32, '0'),
        leftPad(lower(hex(number)), 16, '0'),
-       map('a', if(number %% %d = 0, '2.5', toString(number %% %d + 1))),
+       map('a', if(number %% %d = 0, '2.5', toString(number %% %d + 1)),
+           'b', toString(number %% 7 + 1), 'c', toString(number %% 5 + 1), 'd', toString(number %% 3 + 1),
+           'e', toString(number %% 11 + 1), 'f', toString(number %% 13 + 1), 'g', toString(number %% 17 + 1)),
        map('service.name', 'svc')
 FROM numbers(%d)`, arithmeticChainFloatEvery, arithmeticChainDistinctValues, arithmeticChainRows)
 }
@@ -132,7 +148,75 @@ func TestArithmeticChainLoweringCost(t *testing.T) {
 	}
 }
 
-func TestShortArithmeticChainExecutionCost(t *testing.T) {
+// chainTwin is one chain shape PRONG 2 runs: its integer chain of n
+// operators, and the float twin v1.25.0 lowers alike.
+type chainTwin struct {
+	name           string
+	integer, float func(n int) string
+	operators      []int
+}
+
+// chainOf is `.a` followed by n operations, the i-th (from 0) op(i) by
+// operand(i).
+func chainOf(n int, op, operand func(i int) string) string {
+	var b strings.Builder
+	b.WriteString("{ .a")
+	for i := range n {
+		b.WriteString(" " + op(i) + " " + operand(i))
+	}
+	b.WriteString(" > 1 }")
+	return b.String()
+}
+
+// distinctAttrs are the attributes a distinct-attribute chain cycles
+// through, each an integer on every span.
+var distinctAttrs = []string{".b", ".c", ".d", ".e", ".f", ".g"}
+
+func divide(int) string { return "/" }
+
+func alternate(i int) string {
+	if i%2 == 0 {
+		return "/"
+	}
+	return "%"
+}
+
+var chainTwins = []chainTwin{
+	{
+		name:      "/ literal",
+		integer:   func(n int) string { return chainOf(n, divide, func(int) string { return "3" }) },
+		float:     func(n int) string { return chainOf(n, divide, func(int) string { return "3.0" }) },
+		operators: chainOperatorCounts,
+	},
+	{
+		name:      "/ and % literal",
+		integer:   func(n int) string { return chainOf(n, alternate, func(int) string { return "3" }) },
+		float:     func(n int) string { return chainOf(n, alternate, func(int) string { return "3.0" }) },
+		operators: moduloChainOperatorCounts,
+	},
+	{
+		name: "/ distinct attributes",
+		integer: func(n int) string {
+			return chainOf(n, divide, func(i int) string { return distinctAttrs[i%len(distinctAttrs)] })
+		},
+		float: func(n int) string {
+			return chainOf(n, divide, func(i int) string { return "(" + distinctAttrs[i%len(distinctAttrs)] + " * 1.0)" })
+		},
+		operators: distinctChainOperatorCounts,
+	},
+	{
+		name: "/ and % distinct attributes",
+		integer: func(n int) string {
+			return chainOf(n, alternate, func(i int) string { return distinctAttrs[i%len(distinctAttrs)] })
+		},
+		float: func(n int) string {
+			return chainOf(n, alternate, func(i int) string { return "(" + distinctAttrs[i%len(distinctAttrs)] + " * 1.0)" })
+		},
+		operators: moduloChainOperatorCounts,
+	},
+}
+
+func TestArithmeticChainExecutionCost(t *testing.T) {
 	sess, err := chdb.NewSession("")
 	if err != nil {
 		t.Fatalf("open chdb session: %v", err)
@@ -143,19 +227,23 @@ func TestShortArithmeticChainExecutionCost(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { _, _ = sessionQuery(sess, "DROP TABLE IF EXISTS otel_traces") })
-	for operators := 1; operators <= shortChainOperators; operators++ {
-		integer := "{ .a" + strings.Repeat(" / 3", operators) + " > 1 }"
-		float := "{ .a" + strings.Repeat(" / 3.0", operators) + " > 1 }"
-		intWall, intRows := bestOfSessionWall(t, sess, integer)
-		floatWall, floatRows := bestOfSessionWall(t, sess, float)
-		ratio := intWall / floatWall
-		t.Logf("%d operators: integer %.1fms, float twin %.1fms (%.2fx); rows to read %q and %q",
-			operators, intWall*1000, floatWall*1000, ratio, intRows, floatRows)
-		if intRows != floatRows {
-			t.Errorf("%d operators: the integer chain reads %q, the float twin %q", operators, intRows, floatRows)
-		}
-		if ratio > shortChainWallRatioBound {
-			t.Errorf("%d operators: the integer chain took %.2fx the float twin's wall, past %.1fx", operators, ratio, shortChainWallRatioBound)
+	for _, twin := range chainTwins {
+		for _, operators := range twin.operators {
+			integer, float := twin.integer(operators), twin.float(operators)
+			intCost, floatCost := bestOfSessionWall(t, sess, integer), bestOfSessionWall(t, sess, float)
+			ratio := intCost.wall / floatCost.wall
+			t.Logf("%s, %d operators: integer %.1fms (analysis %.1fms), float twin %.1fms (analysis %.1fms), %.2fx; rows to read %q and %q",
+				twin.name, operators, intCost.wall*1000, intCost.analysis*1000, floatCost.wall*1000, floatCost.analysis*1000,
+				ratio, intCost.rows, floatCost.rows)
+			if intCost.rows != floatCost.rows {
+				t.Errorf("%s, %d operators: the integer chain reads %q, the float twin %q", twin.name, operators, intCost.rows, floatCost.rows)
+			}
+			if ratio > chainWallRatioBound {
+				t.Errorf("%s, %d operators: the integer chain took %.2fx the float twin's wall, past %.1fx", twin.name, operators, ratio, chainWallRatioBound)
+			}
+			if intCost.analysis > maxChainAnalysisSeconds {
+				t.Errorf("%s, %d operators: ClickHouse analysed the integer chain in %.2fs, past %.1fs", twin.name, operators, intCost.analysis, maxChainAnalysisSeconds)
+			}
 		}
 	}
 }
@@ -176,20 +264,37 @@ func sessionQuery(sess *chdb.Session, stmt string) (string, error) {
 // query condition cache would answer a repeated filter from the first run.
 const arithmeticChainSettings = " SETTINGS use_query_condition_cache = 0"
 
-// bestOfSessionWall is the fastest of arithmeticChainWallIters runs of
-// query's search statement, by ClickHouse's own elapsed time in seconds,
-// after one untimed warm-up, and the rows ClickHouse plans to read for it
-// (EXPLAIN ESTIMATE).
-func bestOfSessionWall(t *testing.T, sess *chdb.Session, query string) (best float64, rowsRead string) {
+// chainCost is what bestOfSessionWall measures of a query: its best wall
+// and its analysis, each in seconds by ClickHouse's own elapsed time, and the
+// rows ClickHouse plans to read for it (EXPLAIN ESTIMATE).
+type chainCost struct {
+	wall, analysis float64
+	rows           string
+}
+
+// bestOfSessionWall measures query's search statement: the fastest of
+// arithmeticChainWallIters runs after one untimed warm-up, the time
+// ClickHouse takes to analyse it (EXPLAIN, which plans the statement and runs
+// none of it), and the rows it plans to read.
+func bestOfSessionWall(t *testing.T, sess *chdb.Session, query string) chainCost {
 	t.Helper()
+	var cost chainCost
 	sqlText, args, err := lowerSearchSQL(query)
 	if err != nil {
 		t.Fatalf("%s: %v", query, err)
 	}
 	stmt := "SELECT count() FROM (" + strings.TrimRight(profile.InlineArgs(sqlText, args), "; \n") + ")"
-	if rowsRead, err = sessionQuery(sess, "EXPLAIN ESTIMATE "+stmt); err != nil {
+	if cost.rows, err = sessionQuery(sess, "EXPLAIN ESTIMATE "+stmt); err != nil {
 		t.Fatalf("%s: estimate: %v", query, err)
 	}
+	explained, err := sess.Query("EXPLAIN "+stmt, "TSV")
+	if err != nil {
+		t.Fatalf("%s: explain: %v", query, err)
+	}
+	if e := explained.Error(); e != nil {
+		t.Fatalf("%s: explain: %v", query, e)
+	}
+	cost.analysis = explained.Elapsed()
 	stmt += arithmeticChainSettings
 	if _, err := sessionQuery(sess, stmt); err != nil {
 		t.Fatalf("%s: warm-up: %v", query, err)
@@ -202,9 +307,9 @@ func bestOfSessionWall(t *testing.T, sess *chdb.Session, query string) (best flo
 		if e := res.Error(); e != nil {
 			t.Fatalf("%s: %v", query, e)
 		}
-		if elapsed := res.Elapsed(); i == 0 || elapsed < best {
-			best = elapsed
+		if elapsed := res.Elapsed(); i == 0 || elapsed < cost.wall {
+			cost.wall = elapsed
 		}
 	}
-	return best, rowsRead
+	return cost
 }

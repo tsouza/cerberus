@@ -99,6 +99,10 @@ func DedicatedColumnAttributes(scope traceql.AttributeScope) []string {
 type fetchRestriction struct {
 	all    bool
 	groups []fetchGroup
+	// sole holds the text of each group's part when it has one, built
+	// where contradicts first reads it.
+	sole        smallSet[string]
+	soleIndexed bool
 }
 
 // fetchGroup is one field the fetch layer tests: a span satisfies it when it
@@ -116,55 +120,172 @@ func fetchRestrictionOf(req traceql.FetchRequest) *fetchRestriction {
 		return nil
 	}
 	all := req.AllConditions && !slices.ContainsFunc(conds, func(c traceql.FetchCondition) bool { return unscopedAttribute(c.Attribute) })
+	// The conditions on each field: indexed once when there are many,
+	// scanned for each field (SameField) when there are few.
+	var byField map[fieldKey][]traceql.FetchCondition
+	if len(conds) > smallSetSize {
+		byField = map[fieldKey][]traceql.FetchCondition{}
+		for _, c := range conds {
+			k := fieldKeyOf(c.Attribute)
+			byField[k] = append(byField[k], c)
+		}
+	}
 	var groups []fetchGroup
-	var fields []traceql.Attribute
+	var fields smallSet[fieldKey]
 	everySpan := false
 	for _, c := range conds {
-		if !ownColumn(c.Attribute) || slices.ContainsFunc(fields, c.Attribute.SameField) {
+		k := fieldKeyOf(c.Attribute)
+		if !ownColumn(c.Attribute) || fields.has(k) {
 			continue
 		}
 		if !all && traceLevelIntrinsic(c.Attribute) {
 			return nil
 		}
-		fields = append(fields, c.Attribute)
-		var g fetchGroup
-		for _, o := range conds {
+		fields.add(k)
+		var g uniqueExprs
+		every := false
+		on := conds
+		if byField != nil {
+			on = byField[k]
+		}
+		for _, o := range on {
 			if !o.Attribute.SameField(c.Attribute) {
 				continue
 			}
 			if satisfiedByEverySpan(o) {
-				g.parts = nil
+				every = true
 				break
 			}
-			g.parts = appendUnique(g.parts, fetchConditionPredicate(o, o.Attribute))
+			g.add(fetchConditionPredicate(o, o.Attribute))
 		}
-		if g.parts == nil {
+		if every {
 			everySpan = true
 			continue
 		}
-		groups = append(groups, g)
+		groups = append(groups, fetchGroup{parts: g.list})
 	}
 	groups = append(groups, sharedColumnGroups(conds)...)
 	if !all {
 		if everySpan {
 			return nil
 		}
-		var parts []traceql.FieldExpression
+		var parts uniqueExprs
 		for _, g := range groups {
 			for _, p := range g.parts {
-				parts = appendUnique(parts, p)
+				parts.add(p)
 			}
 		}
-		if len(parts) == 0 {
+		if len(parts.list) == 0 {
 			return nil
 		}
-		return &fetchRestriction{groups: []fetchGroup{{parts: parts}}}
+		return &fetchRestriction{groups: []fetchGroup{{parts: parts.list}}}
 	}
 	if len(groups) == 0 {
 		return nil
 	}
 	return &fetchRestriction{all: true, groups: groups}
 }
+
+// fieldKey is what Attribute.SameField compares: an intrinsic, or the name,
+// scope and parent of an attribute.
+type fieldKey struct {
+	intrinsic traceql.Intrinsic
+	name      string
+	scope     traceql.AttributeScope
+	parent    bool
+}
+
+func fieldKeyOf(a traceql.Attribute) fieldKey {
+	if a.Intrinsic != traceql.IntrinsicNone {
+		return fieldKey{intrinsic: a.Intrinsic}
+	}
+	return fieldKey{name: a.Name, scope: a.Scope, parent: a.Parent}
+}
+
+// uniqueExprs is a list of expressions with no two equal: no two with the
+// same text. A list of one is rendered as text only once a second
+// expression arrives.
+type uniqueExprs struct {
+	list  []traceql.FieldExpression
+	texts smallSet[string]
+}
+
+// add appends e unless an equal expression is in the list.
+func (u *uniqueExprs) add(e traceql.FieldExpression) {
+	if len(u.list) == 0 {
+		u.list = append(u.list, e)
+		return
+	}
+	if u.texts.empty() {
+		u.texts.add(u.list[0].String())
+	}
+	if u.texts.add(e.String()) {
+		u.list = append(u.list, e)
+	}
+}
+
+// smallSetSize is the most elements a smallSet scans; a larger one is
+// indexed in a map. Most queries read a handful of fields, for which the
+// scan allocates less than the map.
+const smallSetSize = 8
+
+// smallSet is a set that scans its elements while they are few, held in
+// place, and indexes them once they are many, so that a query reading many
+// fields costs each a lookup and one reading few allocates nothing.
+type smallSet[K comparable] struct {
+	few   [smallSetSize]K
+	n     int
+	index map[K]struct{}
+}
+
+func (s *smallSet[K]) empty() bool { return s.size() == 0 }
+
+func (s *smallSet[K]) has(k K) bool {
+	if s.index != nil {
+		_, ok := s.index[k]
+		return ok
+	}
+	return slices.Contains(s.few[:s.n], k)
+}
+
+// add adds k and reports whether it was not in the set already.
+func (s *smallSet[K]) add(k K) bool {
+	if s.has(k) {
+		return false
+	}
+	switch {
+	case s.index != nil:
+		s.index[k] = struct{}{}
+	case s.n < smallSetSize:
+		s.few[s.n] = k
+		s.n++
+	default:
+		s.index = make(map[K]struct{}, 2*smallSetSize)
+		for _, x := range s.few {
+			s.index[x] = struct{}{}
+		}
+		s.index[k] = struct{}{}
+		s.few, s.n = [smallSetSize]K{}, 0
+	}
+	return true
+}
+
+// each calls f for each element until f returns true, and reports whether
+// it did.
+func (s *smallSet[K]) each(f func(K) bool) bool {
+	if s.index != nil {
+		for k := range s.index {
+			if f(k) {
+				return true
+			}
+		}
+		return false
+	}
+	return slices.ContainsFunc(s.few[:s.n], f)
+}
+
+// size is the number of elements.
+func (s *smallSet[K]) size() int { return s.n + len(s.index) }
 
 // sharedColumnGroups returns a group per attribute the request reads from
 // its scope's shared key and value columns: the attribute carried with a
@@ -177,6 +298,7 @@ func sharedColumnGroups(conds []traceql.FetchCondition) []fetchGroup {
 	type pool struct {
 		scope traceql.AttributeScope
 		names []string
+		named smallSet[string]
 		conds []traceql.FetchCondition
 	}
 	var pools []*pool
@@ -205,7 +327,7 @@ func sharedColumnGroups(conds []traceql.FetchCondition) []fetchGroup {
 		}
 		for _, scope := range scopes {
 			p := poolOf(scope)
-			if !slices.Contains(p.names, c.Attribute.Name) {
+			if p.named.add(c.Attribute.Name) {
 				p.names = append(p.names, c.Attribute.Name)
 			}
 			p.conds = append(p.conds, c)
@@ -221,11 +343,11 @@ func sharedColumnGroups(conds []traceql.FetchCondition) []fetchGroup {
 				groups = append(groups, fetchGroup{parts: []traceql.FieldExpression{presenceOf(a)}})
 				continue
 			}
-			var g fetchGroup
+			var g uniqueExprs
 			for _, c := range p.conds {
-				g.parts = appendUnique(g.parts, fetchConditionPredicate(c, a))
+				g.add(fetchConditionPredicate(c, a))
 			}
-			groups = append(groups, g)
+			groups = append(groups, fetchGroup{parts: g.list})
 		}
 	}
 	return groups
@@ -238,14 +360,6 @@ func ownColumn(a traceql.Attribute) bool {
 		return true
 	}
 	return !a.Parent && slices.Contains(dedicatedColumnAttrs[a.Scope], a.Name)
-}
-
-// appendUnique appends e to list unless an equal expression is in it.
-func appendUnique(list []traceql.FieldExpression, e traceql.FieldExpression) []traceql.FieldExpression {
-	if slices.ContainsFunc(list, func(x traceql.FieldExpression) bool { return x.String() == e.String() }) {
-		return list
-	}
-	return append(list, e)
 }
 
 // unscopedAttribute reports whether a is an attribute with no scope
@@ -383,9 +497,22 @@ func (r *fetchRestriction) restrict(e traceql.FieldExpression) traceql.FieldExpr
 	if slices.ContainsFunc(conjuncts, r.contradicts) {
 		return traceql.NewStaticBool(false)
 	}
+	// Each conjunct's OR operands, in one slice, and the end of each
+	// conjunct's.
+	var operandsBuf [smallSetSize]filterOperand
+	operands := operandsBuf[:0]
+	var endsBuf [smallSetSize]int
+	ends := endsBuf[:0]
+	for _, x := range conjuncts {
+		for _, d := range orOperands(x) {
+			operands = append(operands, filterOperand{expr: d})
+		}
+		ends = append(ends, len(operands))
+	}
 	var parts []traceql.FieldExpression
 	for _, g := range r.groups {
-		if !requires(conjuncts, g.parts) {
+		index := indexParts(g.parts)
+		if !requires(operands, ends, &index) {
 			parts = append(parts, orOf(g.parts))
 		}
 	}
@@ -410,15 +537,28 @@ func (r *fetchRestriction) contradicts(x traceql.FieldExpression) bool {
 		if !ok {
 			return false
 		}
-		disjuncts := orOperands(withoutDoubleNegation(operand))
+		var disjuncts smallSet[string]
+		for _, d := range orOperands(withoutDoubleNegation(operand)) {
+			t := conditionTexts(d)
+			disjuncts.add(t.text)
+			if t.swapped != "" {
+				disjuncts.add(t.swapped)
+			}
+		}
 		return !slices.ContainsFunc(r.groups[0].parts, func(p traceql.FieldExpression) bool {
-			return !slices.ContainsFunc(disjuncts, func(d traceql.FieldExpression) bool { return sameCondition(d, p) })
+			return !disjuncts.has(p.String())
 		})
 	}
 	implied := func(c traceql.FieldExpression) bool {
-		return slices.ContainsFunc(r.groups, func(g fetchGroup) bool {
-			return len(g.parts) == 1 && sameCondition(c, g.parts[0])
-		})
+		if !r.soleIndexed {
+			for _, g := range r.groups {
+				if len(g.parts) == 1 {
+					r.sole.add(g.parts[0].String())
+				}
+			}
+			r.soleIndexed = true
+		}
+		return conditionTexts(c).in(&r.sole)
 	}
 	if b, ok := x.(*traceql.BinaryOperation); ok &&
 		(b.Op == traceql.OpLess || b.Op == traceql.OpGreater) && !traceql.ReferencesSpan(b.LHS) {
@@ -449,38 +589,105 @@ func withoutDoubleNegation(e traceql.FieldExpression) traceql.FieldExpression {
 	}
 }
 
-// requires reports whether a filter whose top-level conjuncts are conjuncts
-// selects only spans satisfying one of parts: some conjunct's every OR
-// operand selects only spans satisfying one of them (selectsWithin).
-func requires(conjuncts, parts []traceql.FieldExpression) bool {
-	return slices.ContainsFunc(conjuncts, func(x traceql.FieldExpression) bool {
-		return !slices.ContainsFunc(orOperands(x), func(d traceql.FieldExpression) bool {
-			return !selectsWithinAny(d, parts)
-		})
-	})
-}
-
-// selectsWithinAny reports whether every span the filter operand d selects
-// satisfies one of parts: one part holds every such span (selectsWithin), or
-// d compares an unscoped attribute, which a span resolves on itself or on its
-// resource, and on each of the two either its presence or the comparison
-// holds within one of parts.
-func selectsWithinAny(d traceql.FieldExpression, parts []traceql.FieldExpression) bool {
-	within := func(d traceql.FieldExpression) bool {
-		return slices.ContainsFunc(parts, func(p traceql.FieldExpression) bool { return selectsWithin(d, p) })
-	}
-	if within(d) {
-		return true
-	}
-	b, ok := withoutDoubleNegation(d).(*traceql.BinaryOperation)
-	if !ok || !comparisonOperator(b.Op) {
-		return false
-	}
-	for _, a := range unscopedReads(b) {
-		if within(presenceOf(traceql.NewScopedAttribute(traceql.AttributeScopeSpan, false, a.Name))) &&
-			within(presenceOf(traceql.NewScopedAttribute(traceql.AttributeScopeResource, false, a.Name))) {
+// requires reports whether a filter whose top-level conjuncts' OR operands
+// are operands, each conjunct's ending at its entry of ends, selects only
+// spans satisfying one of the indexed parts: some conjunct's every OR
+// operand selects only spans satisfying one of them
+// (filterOperand.selectsWithinAny).
+func requires(operands []filterOperand, ends []int, index *partsIndex) bool {
+	start := 0
+	for _, end := range ends {
+		every := true
+		for j := start; j < end && every; j++ {
+			every = operands[j].selectsWithinAny(index)
+		}
+		if every {
 			return true
 		}
+		start = end
+	}
+	return false
+}
+
+// partsIndex is a restriction group's parts, indexed for selectsWithin: the
+// text of each part, and the fields whose presence is a part.
+type partsIndex struct {
+	texts    smallSet[string]
+	presence smallSet[fieldKey]
+}
+
+func indexParts(parts []traceql.FieldExpression) partsIndex {
+	var index partsIndex
+	for _, p := range parts {
+		index.texts.add(p.String())
+		if u, ok := p.(traceql.UnaryOperation); ok && u.Op == traceql.OpExists {
+			if a, ok := u.Expression.(traceql.Attribute); ok {
+				index.presence.add(fieldKeyOf(a))
+			}
+		}
+	}
+	return index
+}
+
+// presents reports whether the presence of one of fields is a part.
+func (index *partsIndex) presents(fields *smallSet[fieldKey]) bool {
+	if index.presence.size() <= fields.size() {
+		return index.presence.each(fields.has)
+	}
+	return fields.each(index.presence.has)
+}
+
+// filterOperand is an OR operand of a filter's top-level conjunct, read once
+// for every group it is tested against (selectsWithinAny), as far as the
+// groups need.
+type filterOperand struct {
+	expr traceql.FieldExpression
+	// within is the operand as itself, read once read is set.
+	within filterRead
+	read   bool
+	// comparison is set once unscoped and scoped are: when the operand
+	// compares an unscoped attribute, the name of each it reads, and the
+	// comparison read on the span's attributes and on its resource's.
+	comparison bool
+	unscoped   smallSet[string]
+	scoped     []filterRead
+}
+
+// filterRead is what selectsWithin reads of a filter operand: the texts of
+// the conditions it is (conditionTexts), and the fields whose presence it
+// requires: the attribute it reads as a boolean, or those a comparison
+// reads.
+type filterRead struct {
+	texts  conditionText
+	fields smallSet[fieldKey]
+}
+
+func filterReadOf(d traceql.FieldExpression) filterRead {
+	d = withoutDoubleNegation(d)
+	r := filterRead{texts: conditionTexts(d)}
+	if attr, ok := d.(traceql.Attribute); ok {
+		r.fields.add(fieldKeyOf(attr))
+		return r
+	}
+	b, ok := d.(*traceql.BinaryOperation)
+	if !ok || !comparisonOperator(b.Op) {
+		return r
+	}
+	for _, operand := range []traceql.FieldExpression{b.LHS, b.RHS} {
+		walkAttributeReads(operand, func(a traceql.Attribute) { r.fields.add(fieldKeyOf(a)) })
+	}
+	return r
+}
+
+// readComparison sets the operand's unscoped and scoped reads.
+func (o *filterOperand) readComparison() {
+	o.comparison = true
+	b, ok := withoutDoubleNegation(o.expr).(*traceql.BinaryOperation)
+	if !ok || !comparisonOperator(b.Op) {
+		return
+	}
+	for _, a := range unscopedReads(b) {
+		o.unscoped.add(a.Name)
 	}
 	scoped := func(scope traceql.AttributeScope) traceql.FieldExpression {
 		c := *b
@@ -492,36 +699,45 @@ func selectsWithinAny(d traceql.FieldExpression, parts []traceql.FieldExpression
 		return &c
 	}
 	span, resource := scoped(traceql.AttributeScopeSpan), scoped(traceql.AttributeScopeResource)
-	return span.String() != b.String() && within(span) && within(resource)
+	if span.String() != b.String() {
+		o.scoped = []filterRead{filterReadOf(span), filterReadOf(resource)}
+	}
 }
 
-// selectsWithin reports whether every span the filter operand d selects
-// satisfies the part p: d is p (sameCondition), or p is an attribute's
-// presence and d is that attribute read as a boolean, or a comparison
-// reading it. A comparison with an absent attribute is false in Tempo
-// (BinaryOperation.execute answers StaticFalse for operands of mismatched
-// types), so it selects only spans that carry the attribute.
-func selectsWithin(d, p traceql.FieldExpression) bool {
-	d = withoutDoubleNegation(d)
-	if sameCondition(d, p) {
+// selectsWithinAny reports whether every span the filter operand selects
+// satisfies one of the indexed parts: one part holds every such span
+// (selectsWithin), or the operand compares an unscoped attribute, which a
+// span resolves on itself or on its resource, and on each of the two either
+// its presence or the comparison holds within one of the parts.
+func (o *filterOperand) selectsWithinAny(index *partsIndex) bool {
+	if !o.read {
+		o.within, o.read = filterReadOf(o.expr), true
+	}
+	if o.within.selectsWithin(index) {
 		return true
 	}
-	u, ok := p.(traceql.UnaryOperation)
-	if !ok || u.Op != traceql.OpExists {
-		return false
+	if !o.comparison {
+		o.readComparison()
 	}
-	a, ok := u.Expression.(traceql.Attribute)
-	if !ok {
-		return false
+	resolvedOnBoth := index.presence.each(func(k fieldKey) bool {
+		return k.scope == traceql.AttributeScopeSpan && !k.parent && k.intrinsic == traceql.IntrinsicNone && o.unscoped.has(k.name) &&
+			index.presence.has(fieldKey{name: k.name, scope: traceql.AttributeScopeResource})
+	})
+	if resolvedOnBoth {
+		return true
 	}
-	if attr, ok := d.(traceql.Attribute); ok {
-		return attr.SameField(a)
-	}
-	b, ok := d.(*traceql.BinaryOperation)
-	if !ok || !comparisonOperator(b.Op) {
-		return false
-	}
-	return readsAttribute(b.LHS, a) || readsAttribute(b.RHS, a)
+	return len(o.scoped) > 0 && o.scoped[0].selectsWithin(index) && o.scoped[1].selectsWithin(index)
+}
+
+// selectsWithin reports whether every span the filter operand selects
+// satisfies one of the indexed parts: the operand is a part
+// (conditionTexts), or a part is an attribute's presence and the operand is
+// that attribute read as a boolean, or a comparison reading it. A comparison
+// with an absent attribute is false in Tempo (BinaryOperation.execute
+// answers StaticFalse for operands of mismatched types), so it selects only
+// spans that carry the attribute.
+func (r *filterRead) selectsWithin(index *partsIndex) bool {
+	return r.texts.in(&index.texts) || index.presents(&r.fields)
 }
 
 // presenceOf is the existence test on a.
@@ -568,35 +784,47 @@ func comparisonOperator(op traceql.Operator) bool {
 	return false
 }
 
-// readsAttribute reports whether the value expression e reads a, as itself
-// or as an operand of arithmetic: a value that is absent when a is.
-func readsAttribute(e traceql.FieldExpression, a traceql.Attribute) bool {
+// walkAttributeReads calls read for each attribute the value expression e
+// reads, as itself or as an operand of arithmetic: a value that is absent
+// when the attribute is.
+func walkAttributeReads(e traceql.FieldExpression, read func(traceql.Attribute)) {
 	switch x := e.(type) {
 	case traceql.Attribute:
-		return x.SameField(a)
+		read(x)
 	case *traceql.BinaryOperation:
-		return isArithmeticTraceQLOp(x.Op) && (readsAttribute(x.LHS, a) || readsAttribute(x.RHS, a))
+		if isArithmeticTraceQLOp(x.Op) {
+			walkAttributeReads(x.LHS, read)
+			walkAttributeReads(x.RHS, read)
+		}
 	case traceql.UnaryOperation:
-		return x.Op == traceql.OpSub && readsAttribute(x.Expression, a)
+		if x.Op == traceql.OpSub {
+			walkAttributeReads(x.Expression, read)
+		}
 	}
-	return false
 }
 
-// sameCondition reports whether the filter conjunct x selects the spans the
-// fetch condition predicate c selects: x is c as written, up to pairs of
-// negations, or x is c's equality or inequality with its operands swapped,
-// which the fetch layer reads with the attribute first.
-func sameCondition(x, c traceql.FieldExpression) bool {
+// conditionTexts are the texts of the fetch condition predicates whose
+// spans the filter conjunct x selects: x as written, up to pairs of
+// negations, and an equality or inequality with its operands swapped, which
+// the fetch layer reads with the attribute first.
+func conditionTexts(x traceql.FieldExpression) conditionText {
 	x = withoutDoubleNegation(x)
-	if x.String() == c.String() {
-		return true
+	t := conditionText{text: x.String()}
+	if b, ok := x.(*traceql.BinaryOperation); ok && (b.Op == traceql.OpEqual || b.Op == traceql.OpNotEqual) {
+		t.swapped = (&traceql.BinaryOperation{Op: b.Op, LHS: b.RHS, RHS: b.LHS}).String()
 	}
-	b, ok := x.(*traceql.BinaryOperation)
-	if !ok || (b.Op != traceql.OpEqual && b.Op != traceql.OpNotEqual) {
-		return false
-	}
-	swapped := &traceql.BinaryOperation{Op: b.Op, LHS: b.RHS, RHS: b.LHS}
-	return swapped.String() == c.String()
+	return t
+}
+
+// conditionText is the text of a filter conjunct as written, and of an
+// equality or inequality with its operands swapped, or "".
+type conditionText struct {
+	text, swapped string
+}
+
+// in reports whether one of the texts is in set.
+func (t conditionText) in(set *smallSet[string]) bool {
+	return set.has(t.text) || (t.swapped != "" && set.has(t.swapped))
 }
 
 // topLevelConjuncts flattens the logical AND tree rooted at e into its

@@ -14,21 +14,33 @@ import (
 )
 
 // This file lowers long arithmetic expressions so that the lowered plan and
-// the emitted SQL grow linearly with the expression, and so that ClickHouse
-// can parse the statement however long the expression is.
+// the emitted SQL grow linearly with the expression, and so that the lambdas
+// ClickHouse analyses never nest inside one another.
 //
 // ClickHouse has no binding construct of its own: an alias is substituted
 // where it is read, so a value read twice is written, and analysed, twice.
 // The one construct that evaluates a value once and lets an expression read
 // it any number of times is a lambda parameter: v is bound to p for body as
 // `arrayMap(p -> body, [v])[1]`, which ClickHouse evaluates over
-// one-element arrays, at the cost of one lambda per binding. A long chain of
-// one operator (lowerFloatArithmeticChain) is computed in segments, each a
-// lambda over the segment before it and the operands it reads
-// (chainSegment). A long integer arithmetic expression (lowerIntegerTree)
-// binds a value only where it would otherwise write it a second time
-// (letChain). Everything else is the nested ClickHouse expression the
-// shorter lowering writes, operation for operation.
+// one-element arrays. A long expression is computed in regions
+// (arithmeticScope), each a lambda over the values it reads: the region
+// beneath it, the attribute reads and the operands. Every value is written
+// in the array arguments, and a lambda body reads parameters and literals
+// alone, so regions nest through their array arguments and never inside a
+// body. A run of `%` is one arrayFold over its operands (moduloFold), so the
+// modulo emulation the emitter writes for `%` is written once per run.
+//
+// A float chain (lowerFloatArithmeticChain, floatArithmetic) is computed in
+// regions of maxNestedArithmeticLevels operations. A chain nests one region
+// in the next through its array arguments, a few levels of ClickHouse's
+// max_parser_depth and max_ast_depth each, and ClickHouse parses a chain of
+// several thousand operations: past that, the parser's backtracking over the
+// parenthesised operations of each region reaches max_parser_backtracks
+// (1,000,000 by default) and ClickHouse refuses the statement. A tree that
+// branches, both operands of an operation being arithmetic, nests the
+// operand's own chain in an array argument as well. An integer expression
+// (lowerIntegerTree) opens a region where a value would otherwise be
+// written a second time once too often (integerTree).
 
 // maxInlineArithmeticOperators is the most operators an integer arithmetic
 // expression (lowerIntegerArithmetic) lowers with each operand's integer
@@ -36,98 +48,84 @@ import (
 // lowered by lowerIntegerTree.
 const maxInlineArithmeticOperators = 3
 
-// maxNestedArithmeticLevels is the most operations the lowering nests in one
-// ClickHouse expression before it binds the value computed so far, and the
-// longest chain lowerFloatArithmeticChain leaves to the nested lowering. ClickHouse
-// refuses a statement nested deeper than max_parser_depth and max_ast_depth
-// (1000 by default), and each nested arithmetic operation costs it a few
-// levels of both.
-const maxNestedArithmeticLevels = 64
+// maxNestedArithmeticLevels is the most operations of a chain the lowering
+// nests in one ClickHouse expression, and the longest chain
+// lowerFloatArithmeticChain leaves to the nested lowering. ClickHouse refuses
+// a statement nested deeper than max_parser_depth or max_ast_depth (1000 by
+// default); a nested arithmetic operation costs about five levels of the
+// first, and a region nested in the next one through its array arguments
+// about six.
+const maxNestedArithmeticLevels = 128
 
-// maxInlineAttributeReads is the most times lowerIntegerTree writes one
-// attribute's read into an expression; an attribute read more often is read
-// once, bound to a parameter. A read is a map subscript, or an unscoped
-// read's choice between two, under a number conversion: about a hundred
-// bytes of SQL, so a chain over one attribute would otherwise outgrow the
-// statement-size bound long before the query-length cap.
-const maxInlineAttributeReads = 64
+// maxNestedModuloOperations is the most float `%` of a chain
+// lowerFloatArithmeticChain leaves to the nested lowering. The emitter
+// writes `%` as a modulo emulation of about 400 AST elements, so a chain of
+// them nested reaches ClickHouse's max_ast_elements (50,000 by default) long
+// before its depth; past this many, the chain's `%` are folded
+// (moduloFold).
+const maxNestedModuloOperations = 16
 
-// maxDuplicatedExprNodes is the size, in plan expression nodes, of the
-// largest value the lowering writes a second time where it reads a value
-// twice: a literal, a column, a parameter, or a field of one. A larger
-// value is bound once.
-const maxDuplicatedExprNodes = 4
-
-// maxIntegerConjuncts is the longest conjunction of integer predicates
-// (one per attribute) the lowering writes at each operation before it binds
-// the conjunction once.
-const maxIntegerConjuncts = 8
-
-// The prefixes of the lambda parameters letChain binds: an attribute read,
-// and a value computed from earlier ones.
-const (
-	attributeReadParamPrefix = "__ta"
-	boundValueParamPrefix    = "__tv"
-)
+// arithmeticParamPrefix prefixes the lambda parameters an arithmeticScope
+// binds.
+const arithmeticParamPrefix = "__ta"
 
 // boundElement is the position of the one element arrayMap returns over the
-// one-element arrays letChain binds.
+// one-element arrays an arithmeticScope binds.
 const boundElement = 1
 
-// letChain is a sequence of bindings, each a lambda parameter for a value
-// computed once: the attribute reads, which read no other binding, and the
-// values computed from them, each of which may read the ones bound before it.
-type letChain struct {
-	readParams  []string
-	readValues  []chplan.Expr
-	valueParams []string
-	values      []chplan.Expr
+// arithmeticNames numbers the lambda parameters of one lowering, so that no
+// two of its lambdas share a parameter name.
+type arithmeticNames struct{ next int }
+
+func (n *arithmeticNames) name() string {
+	p := arithmeticParamPrefix + strconv.Itoa(n.next)
+	n.next++
+	return p
 }
 
-// bindRead binds an attribute read and returns the parameter that reads it.
-func (c *letChain) bindRead(v chplan.Expr) chplan.Expr {
-	p := attributeReadParamPrefix + strconv.Itoa(len(c.readParams))
-	c.readParams = append(c.readParams, p)
-	c.readValues = append(c.readValues, v)
-	return &chplan.BareIdent{Name: p}
+// arithmeticScope is one region of a long arithmetic expression, computed in
+// one lambda over the values it reads:
+// `arrayMap((p0, p1, …) -> body, [v0], [v1], …)[1]`. A value read under the
+// same key is bound once.
+type arithmeticScope struct {
+	names  *arithmeticNames
+	params []string
+	values []chplan.Expr
+	keyed  map[string]chplan.Expr
 }
 
-// bind binds v and returns the parameter that reads it.
-func (c *letChain) bind(v chplan.Expr) chplan.Expr {
-	p := boundValueParamPrefix + strconv.Itoa(len(c.valueParams))
-	c.valueParams = append(c.valueParams, p)
-	c.values = append(c.values, v)
-	return &chplan.BareIdent{Name: p}
+func newArithmeticScope(names *arithmeticNames) *arithmeticScope {
+	return &arithmeticScope{names: names}
 }
 
-// bindLarge is v when v is small enough to write twice, and the parameter
-// bound to v otherwise.
-func (c *letChain) bindLarge(v chplan.Expr) chplan.Expr {
-	if !exprExceeds(v, maxDuplicatedExprNodes) {
-		return v
+// bind binds v and returns the parameter that reads it. A non-empty key
+// names what v reads, and a second value under the same key reads the first
+// one's parameter.
+func (s *arithmeticScope) bind(key string, v chplan.Expr) chplan.Expr {
+	if ref, ok := s.keyed[key]; ok && key != "" {
+		return chplan.CloneExpr(ref)
 	}
-	return c.bind(v)
+	ref := &chplan.BareIdent{Name: s.names.name()}
+	s.params = append(s.params, ref.Name)
+	s.values = append(s.values, v)
+	if key != "" {
+		if s.keyed == nil {
+			s.keyed = map[string]chplan.Expr{}
+		}
+		s.keyed[key] = ref
+	}
+	return chplan.CloneExpr(ref)
 }
 
-// wrap is body with every binding in scope: the attribute reads in one
-// arrayMap over all of them, and each value in an arrayMap of its own, inside
-// the ones it reads.
-func (c *letChain) wrap(body chplan.Expr) chplan.Expr {
-	for i := len(c.values) - 1; i >= 0; i-- {
-		body = bindAll([]chplan.Expr{c.values[i]}, []string{c.valueParams[i]}, body)
+// close is body computed over the scope's values: body itself when the scope
+// binds none.
+func (s *arithmeticScope) close(body chplan.Expr) chplan.Expr {
+	if len(s.params) == 0 {
+		return body
 	}
-	if len(c.readValues) > 0 {
-		body = bindAll(c.readValues, c.readParams, body)
-	}
-	return body
-}
-
-// bindAll is body with each params[i] bound to values[i]:
-// `arrayMap((p0, p1, …) -> body, [v0], [v1], …)[1]`.
-func bindAll(values []chplan.Expr, params []string, body chplan.Expr) chplan.Expr {
-	args := make([]chplan.Expr, 0, len(values)+1)
-	args = append(args, &chplan.Lambda{Params: params, Body: body})
-	for _, v := range values {
+	args := make([]chplan.Expr, 0, len(s.values)+1)
+	args = append(args, &chplan.Lambda{Params: s.params, Body: body})
+	for _, v := range s.values {
 		args = append(args, &chplan.FuncCall{Fn: chplan.FnArray, Args: []chplan.Expr{v}})
 	}
 	mapped := &chplan.FuncCall{Fn: chplan.FnArrayMap, Args: args}
@@ -193,6 +191,14 @@ func negation(x chplan.Expr) chplan.Expr {
 	return &chplan.Binary{Op: chplan.OpSub, Left: &chplan.LitInt{V: 0}, Right: x}
 }
 
+// negated is x under n negations.
+func negated(x chplan.Expr, n int) chplan.Expr {
+	for range n {
+		x = negation(x)
+	}
+	return x
+}
+
 // plainAttribute reports whether a is a span, resource or unscoped attribute
 // of the span itself, an operand none of lowerBinaryOperation's
 // interceptions claims an operation over.
@@ -207,184 +213,351 @@ func plainAttribute(a traceql.Attribute) bool {
 	return false
 }
 
-// arithmeticChain is the chain of one operator an arithmetic operation
-// heads: the operation's operand that is the same operator, and that one's,
-// down to the first operand that is not. operands is in evaluation order:
-// the chain starts from operands[0] and applies the operator with each later
-// one. A left-associative chain `((x0 op x1) op x2)` steps `acc op x`; a
-// right-associative one `x2 op (x1 op x0)` steps `x op acc`.
-type arithmeticChain struct {
-	operands []traceql.FieldExpression
-	right    bool
+// spineStep is one step of an arithmeticSpine: the value so far, acc, is
+// negated negations times when op is zero, and is otherwise combined with
+// operand: `acc op operand`, or `operand op acc` when flipped.
+type spineStep struct {
+	op        chplan.BinaryOp
+	negations int
+	operand   traceql.FieldExpression
+	flipped   bool
 }
 
-// chainOf returns the chain b heads: down its left operand when that is the
-// same operator, otherwise down its right operand.
-func chainOf(b *traceql.BinaryOperation) arithmeticChain {
-	sameOp := func(e traceql.FieldExpression) (*traceql.BinaryOperation, bool) {
-		o, ok := e.(*traceql.BinaryOperation)
-		return o, ok && o.Op == b.Op
-	}
-	if _, left := sameOp(b.LHS); left {
-		rights := []traceql.FieldExpression{b.RHS}
-		cur := b.LHS
-		for o, ok := sameOp(cur); ok; o, ok = sameOp(cur) {
-			rights = append(rights, o.RHS)
-			cur = o.LHS
+// arithmeticSpine is an arithmetic expression read as a chain: the value
+// starts from first and each step, in evaluation order, applies one
+// operation of the expression to the value so far. The chain follows the
+// left operand of each operation where that is itself a step of the chain,
+// otherwise the right one; the operand it does not follow is the step's
+// operand.
+type arithmeticSpine struct {
+	first traceql.FieldExpression
+	steps []spineStep
+}
+
+// operations is the number of binary operations among the spine's steps.
+func (s arithmeticSpine) operations() int {
+	n := 0
+	for _, st := range s.steps {
+		if st.op != "" {
+			n++
 		}
-		operands := []traceql.FieldExpression{cur}
-		for i := len(rights) - 1; i >= 0; i-- {
-			operands = append(operands, rights[i])
+	}
+	return n
+}
+
+// spineOf reads e as a chain of the operations step admits, and of the
+// unary minuses over them.
+func spineOf(e traceql.FieldExpression, step func(*traceql.BinaryOperation) bool) (arithmeticSpine, error) {
+	follows := func(e traceql.FieldExpression) bool {
+		if u, ok := asUnaryOperation(e); ok && u.Op == traceql.OpSub {
+			e, _ = unaryMinusRun(u)
 		}
-		return arithmeticChain{operands: operands}
+		b, ok := e.(*traceql.BinaryOperation)
+		return ok && step(b)
 	}
-	lefts := []traceql.FieldExpression{b.LHS}
-	cur := b.RHS
-	for o, ok := sameOp(cur); ok; o, ok = sameOp(cur) {
-		lefts = append(lefts, o.LHS)
-		cur = o.RHS
+	var top []spineStep
+	cur := e
+	for {
+		if u, ok := asUnaryOperation(cur); ok && u.Op == traceql.OpSub {
+			inner, negations := unaryMinusRun(u)
+			if !follows(inner) {
+				break
+			}
+			top = append(top, spineStep{negations: negations})
+			cur = inner
+			continue
+		}
+		b, ok := cur.(*traceql.BinaryOperation)
+		if !ok || !step(b) {
+			break
+		}
+		op, err := mapBinaryOp(b.Op)
+		if err != nil {
+			return arithmeticSpine{}, err
+		}
+		if follows(b.RHS) && !follows(b.LHS) {
+			top = append(top, spineStep{op: op, operand: b.LHS, flipped: true})
+			cur = b.RHS
+			continue
+		}
+		top = append(top, spineStep{op: op, operand: b.RHS})
+		cur = b.LHS
+		if !follows(cur) {
+			break
+		}
 	}
-	operands := []traceql.FieldExpression{cur}
-	for i := len(lefts) - 1; i >= 0; i-- {
-		operands = append(operands, lefts[i])
+	slices.Reverse(top)
+	return arithmeticSpine{first: cur, steps: top}, nil
+}
+
+// floatArithmetic lowers arithmetic as float operations: each operation one
+// ClickHouse arithmetic operator over the float values of its operands, as
+// lowerBinaryOperation lowers an operation it does not intercept.
+type floatArithmetic struct {
+	s     schema.Traces
+	value bool
+	names *arithmeticNames
+	// pure lowers every arithmetic operation as a float operation: the float
+	// branch of integer arithmetic (integerTree). Otherwise an operation
+	// lowerBinaryOperation lowers another way, integer arithmetic or an
+	// interception, is an operand, lowered by lowerFieldExprAt.
+	pure bool
+	// kinds remembers numberKind for the operations it was asked of.
+	kinds map[*traceql.BinaryOperation]GroupValueKind
+}
+
+// step reports whether b is an operation the lowering computes as a float
+// operation.
+func (f *floatArithmetic) step(b *traceql.BinaryOperation) bool {
+	if !isArithmeticTraceQLOp(b.Op) {
+		return false
 	}
-	return arithmeticChain{operands: operands, right: true}
+	if f.pure {
+		return true
+	}
+	if !floatChainOperand(b.LHS) || !floatChainOperand(b.RHS) {
+		return false
+	}
+	op, err := mapBinaryOp(b.Op)
+	return err == nil && (!integerOperatorDiffers(op) || f.kind(b) != GroupValueInt)
+}
+
+// kind is arithmeticKind(b), remembered for each operation of a chain.
+func (f *floatArithmetic) kind(b *traceql.BinaryOperation) GroupValueKind {
+	if k, ok := f.kinds[b]; ok {
+		return k
+	}
+	numberOf := func(e traceql.FieldExpression) GroupValueKind {
+		if u, ok := asUnaryOperation(e); ok && u.Op == traceql.OpSub {
+			e, _ = unaryMinusRun(u)
+		}
+		if o, ok := e.(*traceql.BinaryOperation); ok && isArithmeticTraceQLOp(o.Op) {
+			return f.kind(o)
+		}
+		return numberKind(e)
+	}
+	k := GroupValueFloat
+	if numberOf(b.LHS) == GroupValueInt && numberOf(b.RHS) == GroupValueInt {
+		k = GroupValueInt
+	}
+	if f.kinds == nil {
+		f.kinds = map[*traceql.BinaryOperation]GroupValueKind{}
+	}
+	f.kinds[b] = k
+	return k
 }
 
 // lowerFloatArithmeticChain lowers an arithmetic operation that heads a
-// chain of more than maxNestedArithmeticLevels operations of one operator
-// as the nested lowering lowers it, one Binary per operation over the
-// coerced operands, in segments of at most maxNestedArithmeticLevels
-// operations (chainSegment).
-//
-// It lowers only a chain the nested lowering lowers that way at every level:
-// one whose operands are span, resource or unscoped attributes, number
-// literals or arithmetic, which none of lowerBinaryOperation's interceptions
-// (absent carriers, intrinsics, event and link attributes) claims; and,
-// under `/`, `%` or `^`, one whose first operation is not
-// lowerIntegerArithmetic's, so that no later one is either. handled is false
-// for any other operation.
-func lowerFloatArithmeticChain(b *traceql.BinaryOperation, op chplan.BinaryOp, s schema.Traces, value bool) (chplan.Expr, bool, error) {
+// chain of more than maxNestedArithmeticLevels operations lowerBinaryOperation
+// computes as float operations (floatArithmetic.step), or of more than
+// maxNestedModuloOperations such `%`, in regions of maxNestedArithmeticLevels
+// operations. handled is false for any other operation, which the nested
+// lowering keeps.
+func lowerFloatArithmeticChain(b *traceql.BinaryOperation, s schema.Traces, value bool) (chplan.Expr, bool, error) {
 	if !isArithmeticTraceQLOp(b.Op) {
 		return nil, false, nil
 	}
-	chain := chainOf(b)
-	if len(chain.operands)-1 <= maxNestedArithmeticLevels ||
-		slices.ContainsFunc(chain.operands, func(e traceql.FieldExpression) bool { return !floatChainOperand(e) }) {
+	f := &floatArithmetic{s: s, value: value, names: &arithmeticNames{}}
+	if !f.step(b) {
 		return nil, false, nil
 	}
-	if integerOperatorDiffers(op) && numberKind(chain.operands[0]) == GroupValueInt && numberKind(chain.operands[1]) == GroupValueInt {
-		return nil, false, nil
-	}
-	// Each attribute is lowered once, and read again in every segment
-	// that reads it.
-	reads := map[traceql.Attribute]chplan.Expr{}
-	lowerOperand := func(seg *chainSegment, operand traceql.FieldExpression) (chplan.Expr, error) {
-		a, isAttr := fieldExprAttribute(operand)
-		if read, ok := reads[a]; isAttr && ok {
-			return seg.read(a, chplan.CloneExpr(read)), nil
-		}
-		x, err := lowerFieldExprAt(operand, s, value)
-		if err != nil {
-			return nil, err
-		}
-		x = coerceFieldAccess(x)
-		if _, isStatic := fieldExprStatic(operand); isStatic {
-			return x, nil
-		}
-		if isAttr {
-			reads[a] = x
-			return seg.read(a, chplan.CloneExpr(x)), nil
-		}
-		return seg.bind(x), nil
-	}
-	seg := &chainSegment{}
-	acc, err := lowerOperand(seg, chain.operands[0])
+	spine, err := spineOf(b, f.step)
 	if err != nil {
 		return nil, true, err
 	}
-	for i, operand := range chain.operands[1:] {
-		// nullOperandModulo reads both operands a second time, so a
-		// value-position `%` reads the value so far as a parameter at
-		// every operation.
-		if i > 0 && (i%maxNestedArithmeticLevels == 0 || value && op == chplan.OpMod) {
-			closed := seg.close(acc)
-			seg = &chainSegment{}
-			acc = seg.bind(closed)
+	modulos := 0
+	for _, st := range spine.steps {
+		if st.op == chplan.OpMod {
+			modulos++
 		}
-		x, err := lowerOperand(seg, operand)
+	}
+	if len(spine.steps) <= maxNestedArithmeticLevels && modulos <= maxNestedModuloOperations {
+		return nil, false, nil
+	}
+	expr, err := f.lowerSpine(spine)
+	return expr, true, err
+}
+
+// lower lowers e: a leaf, or an operation's chain.
+func (f *floatArithmetic) lower(e traceql.FieldExpression) (chplan.Expr, error) {
+	if b, ok := e.(*traceql.BinaryOperation); ok && f.step(b) {
+		spine, err := spineOf(b, f.step)
 		if err != nil {
-			return nil, true, err
+			return nil, err
 		}
-		acc = chain.step(acc, x, func(l, r chplan.Expr) chplan.Expr {
-			result := chplan.Expr(&chplan.Binary{Op: op, Left: l, Right: r})
-			if value {
-				result = nullOperandModulo(result)
+		return f.lowerSpine(spine)
+	}
+	if u, ok := asUnaryOperation(e); ok && u.Op == traceql.OpSub && f.pure {
+		inner, negations := unaryMinusRun(u)
+		x, err := f.lower(inner)
+		if err != nil {
+			return nil, err
+		}
+		return negated(x, negations), nil
+	}
+	if f.pure {
+		if a, ok := fieldExprAttribute(e); ok {
+			read, err := lowerAttributeValue(a, f.s)
+			if err != nil {
+				return nil, err
 			}
-			return result
-		})
+			return coerceFieldAccess(read), nil
+		}
+		if st, ok := fieldExprStatic(e); ok {
+			return lowerStatic(st)
+		}
 	}
-	return seg.close(acc), true, nil
-}
-
-// chainSegmentParamPrefix prefixes the parameters of a chainSegment.
-const chainSegmentParamPrefix = "__ts"
-
-// chainSegment is a run of at most maxNestedArithmeticLevels operations of a
-// chain, computed in a lambda over the values it reads:
-// `arrayMap((p0, p1, …) -> <operations over p0, p1, …>, [v0], [v1], …)[1]`.
-// The values are the segment before it, the attribute reads and the
-// arithmetic operands, each written in the array arguments, where the
-// lambda body holds parameters alone. So no lambda body holds another
-// segment, or a column a lambda cannot resolve, such as a nested-set
-// position: an alias over a joined table.
-type chainSegment struct {
-	params []string
-	values []chplan.Expr
-	reads  map[traceql.Attribute]chplan.Expr
-}
-
-// bind adds v to the segment's values and returns its parameter.
-func (c *chainSegment) bind(v chplan.Expr) chplan.Expr {
-	p := chainSegmentParamPrefix + strconv.Itoa(len(c.params))
-	c.params = append(c.params, p)
-	c.values = append(c.values, v)
-	return &chplan.BareIdent{Name: p}
-}
-
-// read is the parameter that reads a in the segment, bound to read the first
-// time the segment reads a.
-func (c *chainSegment) read(a traceql.Attribute, read chplan.Expr) chplan.Expr {
-	if ref, ok := c.reads[a]; ok {
-		return chplan.CloneExpr(ref)
+	x, err := lowerFieldExprAt(e, f.s, f.value)
+	if err != nil {
+		return nil, err
 	}
-	if c.reads == nil {
-		c.reads = map[traceql.Attribute]chplan.Expr{}
-	}
-	c.reads[a] = c.bind(read)
-	return chplan.CloneExpr(c.reads[a])
+	return coerceFieldAccess(x), nil
 }
 
-// close is the segment's lambda over its values, computing body.
-func (c *chainSegment) close(body chplan.Expr) chplan.Expr {
-	if len(c.params) == 0 {
-		return body
+// operandKey is the key a region binds e's lowered value under: an
+// attribute's name, so that a region reads each attribute once, or "" for
+// any other operand.
+func operandKey(e traceql.FieldExpression) string {
+	if a, ok := fieldExprAttribute(e); ok {
+		return "float:" + a.String()
 	}
-	return bindAll(c.values, c.params, body)
+	return ""
 }
 
-// step applies the operator, apply, to the value so far and an operand in
-// the chain's order.
-func (c arithmeticChain) step(acc, x chplan.Expr, apply func(l, r chplan.Expr) chplan.Expr) chplan.Expr {
-	if c.right {
-		return apply(x, acc)
+// lowerSpine lowers a chain: nested ClickHouse operations when it holds at
+// most maxNestedArithmeticLevels steps, otherwise regions of that many
+// levels, each a lambda over the region before it and the operands it reads.
+// A run of `%` is one level, one fold (moduloFold).
+func (f *floatArithmetic) lowerSpine(spine arithmeticSpine) (chplan.Expr, error) {
+	nested := len(spine.steps) <= maxNestedArithmeticLevels
+	var scope *arithmeticScope
+	if !nested {
+		scope = newArithmeticScope(f.names)
 	}
-	return apply(acc, x)
+	operand := func(e traceql.FieldExpression) (chplan.Expr, error) {
+		x, err := f.lower(e)
+		if err != nil || nested {
+			return x, err
+		}
+		if _, literal := fieldExprStatic(e); literal {
+			return x, nil
+		}
+		return scope.bind(operandKey(e), x), nil
+	}
+	acc, err := operand(spine.first)
+	if err != nil {
+		return nil, err
+	}
+	levels := 0
+	for i := 0; i < len(spine.steps); levels++ {
+		if !nested && levels == maxNestedArithmeticLevels {
+			closed := scope.close(acc)
+			scope = newArithmeticScope(f.names)
+			acc = scope.bind("", closed)
+			levels = 0
+		}
+		st := spine.steps[i]
+		switch st.op {
+		case "":
+			acc = negated(acc, st.negations)
+			i++
+		case chplan.OpMod:
+			// The run from this `%` to the last `%` its direction reaches
+			// is one fold, which writes the modulo emulation once.
+			end := i
+			for k := i; k < len(spine.steps) && spine.steps[k].op != "" && spine.steps[k].flipped == st.flipped; k++ {
+				if spine.steps[k].op == chplan.OpMod {
+					end = k
+				}
+			}
+			var ops []chplan.BinaryOp
+			var run []chplan.Expr
+			for ; i <= end; i++ {
+				x, err := operand(spine.steps[i].operand)
+				if err != nil {
+					return nil, err
+				}
+				ops, run = append(ops, spine.steps[i].op), append(run, x)
+			}
+			acc = moduloFold(acc, ops, run, st.flipped, f.value, f.names)
+		default:
+			x, err := operand(st.operand)
+			if err != nil {
+				return nil, err
+			}
+			if st.flipped {
+				acc = &chplan.Binary{Op: st.op, Left: x, Right: acc}
+			} else {
+				acc = &chplan.Binary{Op: st.op, Left: acc, Right: x}
+			}
+			i++
+		}
+	}
+	if nested {
+		return acc, nil
+	}
+	return scope.close(acc), nil
 }
 
-// floatChainOperand reports whether e is an operand lowerFloatArithmeticChain
-// lowers: a span, resource or unscoped attribute, a number literal, or
-// arithmetic.
+// moduloFold is the value acc takes under a run of operations, the i-th
+// ops[i] by operands[i], `acc op x`, or `x op acc` when flipped: one
+// arrayFold whose lambda writes each operator once, the modulo emulation the
+// emitter writes for `%` among them, whatever the run's length. A run of
+// more than one operator folds over each step's operator too, as its index
+// in the run's operators.
+//
+// In a value position an operation over a NULL operand (an absent attribute)
+// is NULL, Tempo's false: the emulation reads a NULL operand as NaN, so `%`
+// there is NULL where an operand is (nullOperandModulo).
+func moduloFold(acc chplan.Expr, ops []chplan.BinaryOp, operands []chplan.Expr, flipped, value bool, names *arithmeticNames) chplan.Expr {
+	accParam, opParam, xParam := names.name(), names.name(), names.name()
+	var distinct []chplan.BinaryOp
+	codes := make([]chplan.Expr, len(ops))
+	for i, op := range ops {
+		code := slices.Index(distinct, op)
+		if code < 0 {
+			code = len(distinct)
+			distinct = append(distinct, op)
+		}
+		codes[i] = &chplan.LitInt{V: int64(code)}
+	}
+	step := func(op chplan.BinaryOp) chplan.Expr {
+		l, r := chplan.Expr(&chplan.BareIdent{Name: accParam}), chplan.Expr(&chplan.BareIdent{Name: xParam})
+		if flipped {
+			l, r = r, l
+		}
+		e := chplan.Expr(&chplan.Binary{Op: op, Left: l, Right: r})
+		if value {
+			e = nullOperandModulo(e)
+		}
+		return e
+	}
+	body := step(distinct[0])
+	params := []string{accParam, xParam}
+	arrays := []chplan.Expr{&chplan.FuncCall{Fn: chplan.FnArray, Args: operands}}
+	if len(distinct) > 1 {
+		branches := make([]chplan.Expr, 0, 2*len(distinct)-1)
+		for code, op := range distinct[:len(distinct)-1] {
+			branches = append(branches,
+				&chplan.Binary{Op: chplan.OpEq, Left: &chplan.BareIdent{Name: opParam}, Right: &chplan.LitInt{V: int64(code)}},
+				step(op))
+		}
+		body = &chplan.FuncCall{Fn: chplan.FnMultiIf, Args: append(branches, step(distinct[len(distinct)-1]))}
+		params = []string{accParam, opParam, xParam}
+		arrays = []chplan.Expr{&chplan.FuncCall{Fn: chplan.FnArray, Args: codes}, arrays[0]}
+	}
+	float := func(e chplan.Expr) chplan.Expr {
+		return &chplan.FuncCall{Fn: chplan.FnToNullable, Args: []chplan.Expr{
+			&chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{e}},
+		}}
+	}
+	args := append([]chplan.Expr{&chplan.Lambda{Params: params, Body: float(body)}}, arrays...)
+	return &chplan.FuncCall{Fn: chplan.FnArrayFold, Args: append(args, float(acc))}
+}
+
+// floatChainOperand reports whether e is an operand lowerBinaryOperation
+// lowers no other way in an arithmetic operation: a span, resource or
+// unscoped attribute, a number literal, or arithmetic.
 func floatChainOperand(e traceql.FieldExpression) bool {
 	if a, ok := fieldExprAttribute(e); ok {
 		return plainAttribute(a)

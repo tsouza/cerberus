@@ -100,10 +100,106 @@ type spansetAttr struct {
 }
 
 // groupAttr is the spanset attribute a `by(g)` stage adds, whose group key
-// key lowers to: named `by(<expr>)`, typed as Tempo types the key's value.
-func groupAttr(g traceql.GroupOperation, key chplan.Expr) spansetAttr {
+// key lowers to: named `by(<expr>)`, typed as Tempo types the key's value. A
+// key that lowers to a boolean constant is a boolean whatever its
+// expression: arithmetic over an attribute with no carrier is Tempo's
+// StaticFalse (lowerAbsentFieldBinary).
+//
+// An integer kind is the type of an expression over integers: Tempo
+// computes arithmetic over an attribute on its integer path only on a span
+// whose attribute holds an integer, and on its float path, a double even
+// when it is a whole number, on any other (integerKeyText).
+func groupAttr(g traceql.GroupOperation, key chplan.Expr, s schema.Traces) (spansetAttr, error) {
 	kind := groupValueKind(g.Expression)
-	return spansetAttr{name: g.String(), kind: kind, text: valueText(chplan.CloneExpr(key), kind)}
+	if _, constant := key.(*chplan.LitBool); constant {
+		kind = GroupValueBool
+	}
+	value := chplan.CloneExpr(key)
+	if kind == GroupValueInt {
+		integers, err := integerReads(g.Expression, s)
+		if err != nil {
+			return spansetAttr{}, err
+		}
+		if integers != nil {
+			value = integerKeyText(value, integers)
+		}
+	}
+	return spansetAttr{name: g.String(), kind: kind, text: valueText(value, kind)}, nil
+}
+
+// integerKeyText is the text of the value of a by() key of integer kind,
+// which is an integer on a span where integers holds and a double otherwise.
+// A double's text that would read as an integer, a whole number, is written
+// with a fractional part, so that groupValue reads it as the double Tempo
+// returns (Static.AsAnyValue).
+func integerKeyText(value, integers chplan.Expr) chplan.Expr {
+	scope := newArithmeticScope(&arithmeticNames{})
+	v, integer := scope.bind("", value), scope.bind("", integers)
+	text := func() chplan.Expr {
+		return &chplan.FuncCall{Fn: chplan.FnToString, Args: []chplan.Expr{chplan.CloneExpr(v)}}
+	}
+	whole := &chplan.Binary{
+		Op: chplan.OpAnd,
+		Left: &chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{
+			&chplan.FuncCall{Fn: chplan.FnIsInfinite, Args: []chplan.Expr{chplan.CloneExpr(v)}},
+		}},
+		Right: &chplan.Binary{Op: chplan.OpEq, Left: chplan.CloneExpr(v), Right: &chplan.FuncCall{Fn: chplan.FnTrunc, Args: []chplan.Expr{chplan.CloneExpr(v)}}},
+	}
+	double := &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
+		whole,
+		&chplan.FuncCall{Fn: chplan.FnConcat, Args: []chplan.Expr{text(), &chplan.LitString{V: wholeDoubleFraction}}},
+		text(),
+	}}
+	return scope.close(&chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{integer, text(), double}})
+}
+
+// wholeDoubleFraction is the fractional part integerKeyText writes after a
+// whole double.
+const wholeDoubleFraction = ".0"
+
+// integerReads is the predicate under which the arithmetic expression e
+// computes on Tempo's integer path: every attribute it reads holds an
+// integer. It is nil when e reads no attribute, and so is always an integer
+// over integers, or reads one whose value is not a number read
+// (numericAttributeValue).
+func integerReads(e traceql.FieldExpression, s schema.Traces) (chplan.Expr, error) {
+	var preds []chplan.Expr
+	seen := map[fieldKey]bool{}
+	var err error
+	ok := true
+	var walk func(traceql.FieldExpression)
+	walk = func(e traceql.FieldExpression) {
+		if b, isBinary := e.(*traceql.BinaryOperation); isBinary && isArithmeticTraceQLOp(b.Op) {
+			walk(b.LHS)
+			walk(b.RHS)
+			return
+		}
+		if u, isUnary := asUnaryOperation(e); isUnary && u.Op == traceql.OpSub {
+			walk(u.Expression)
+			return
+		}
+		a, isAttr := fieldExprAttribute(e)
+		if !isAttr || a.Intrinsic != traceql.IntrinsicNone || seen[fieldKeyOf(a)] || err != nil {
+			return
+		}
+		seen[fieldKeyOf(a)] = true
+		read, lerr := lowerAttributeValue(a, s)
+		if lerr != nil {
+			err = lerr
+			return
+		}
+		integer, numeric := numericAttributeValue(read, chplan.FnToInt64OrNull)
+		if !numeric {
+			ok = false
+			return
+		}
+		preds = append(preds, &chplan.FuncCall{Fn: chplan.FnIsNotNull, Args: []chplan.Expr{integer}})
+	}
+	walk(e)
+	if err != nil || !ok || len(preds) == 0 {
+		return nil, err
+	}
+	return conjoinAll(preds), nil
 }
 
 // aggregateAttr is the spanset attribute the spanset aggregate a, lowered to
@@ -266,14 +362,16 @@ func spanAttributesOf(expr *traceql.RootExpr) []spanAttribute {
 	var out []spanAttribute
 	conds := expr.FetchConditions()
 	sameElement := sameElementConditions(expr, conds)
+	index := map[fieldKey]int{}
 	add := func(c traceql.FetchCondition) {
-		i := slices.IndexFunc(out, func(a spanAttribute) bool { return a.attr.SameField(c.Attribute) })
-		if i < 0 {
+		i, ok := index[fieldKeyOf(c.Attribute)]
+		if !ok {
 			out = append(out, spanAttribute{attr: c.Attribute})
 			if scope, ok := nestedScopeOf(c.Attribute); ok {
 				out[len(out)-1].sameElement = sameElement[scope]
 			}
 			i = len(out) - 1
+			index[fieldKeyOf(c.Attribute)] = i
 		}
 		out[i].conds = append(out[i].conds, c)
 	}
@@ -291,8 +389,9 @@ func spanAttributesOf(expr *traceql.RootExpr) []spanAttribute {
 			add(scoped)
 		}
 	}
+	pools := map[scopePass][]traceql.FetchCondition{}
 	for i := range out {
-		out[i].pools = poolsOf(out[i], conds)
+		out[i].pools = poolsOf(out[i], conds, pools)
 	}
 	return out
 }

@@ -1227,11 +1227,7 @@ func lowerUnaryMinus(u traceql.UnaryOperation, s schema.Traces) (chplan.Expr, er
 	if err != nil {
 		return nil, err
 	}
-	operand = coerceFieldAccess(operand)
-	for range negations {
-		operand = negation(operand)
-	}
-	return operand, nil
+	return negated(coerceFieldAccess(operand), negations), nil
 }
 
 // lowerUnaryNot lowers the boolean negation `!(e)`: SQL `not(e)`, Tempo's
@@ -1593,7 +1589,7 @@ func lowerBinaryOperation(b *traceql.BinaryOperation, s schema.Traces, value boo
 	// column), so they keep going through the generic lowerFieldExpr.
 	// A long chain of one arithmetic operator binds its value every so many
 	// operations, and an attribute it reads many times once.
-	if expr, handled, err := lowerFloatArithmeticChain(b, op, s, value); handled {
+	if expr, handled, err := lowerFloatArithmeticChain(b, s, value); handled {
 		return expr, err
 	}
 	lowerOperand := func(e traceql.FieldExpression, s schema.Traces) (chplan.Expr, error) {
@@ -2059,6 +2055,15 @@ func lowerRegexMatchArray(b *traceql.BinaryOperation, s schema.Traces) (chplan.E
 // (=, !=, <, <=, >, >=, =~, !~) evaluate StaticFalse, so the predicate
 // is constant-false. Returns handled=false when neither operand is an
 // unbacked attribute (the caller continues with generic lowering).
+//
+// Arithmetic over such an operand is StaticFalse too, and so is arithmetic
+// over that false: BinaryOperation.execute answers StaticFalse for an
+// operand whose type the operator rejects, at every level above. So an
+// arithmetic operation with an operand that evaluates to it (absentValued)
+// is the constant false, and so is a comparison of one with anything but a
+// boolean: false compared with a number or a string is a type mismatch,
+// StaticFalse. A comparison with a boolean compares the two booleans, which
+// the generic lowering of the constant does.
 func lowerAbsentFieldBinary(b *traceql.BinaryOperation, s schema.Traces) (chplan.Expr, bool) {
 	if a, ok := fieldExprAttribute(b.LHS); ok && attributeHasNoBacking(a, s) {
 		return &chplan.LitBool{V: false}, true
@@ -2066,7 +2071,52 @@ func lowerAbsentFieldBinary(b *traceql.BinaryOperation, s schema.Traces) (chplan
 	if a, ok := fieldExprAttribute(b.RHS); ok && attributeHasNoBacking(a, s) {
 		return &chplan.LitBool{V: false}, true
 	}
-	return nil, false
+	if !isArithmeticTraceQLOp(b.Op) && !isComparisonTraceQLOp(b.Op) {
+		return nil, false
+	}
+	lhs, rhs := absentValued(b.LHS, s), absentValued(b.RHS, s)
+	if !lhs && !rhs {
+		return nil, false
+	}
+	if !isArithmeticTraceQLOp(b.Op) && (booleanLiteral(b.LHS) || booleanLiteral(b.RHS)) {
+		return nil, false
+	}
+	return &chplan.LitBool{V: false}, true
+}
+
+// absentValued reports whether e is arithmetic that evaluates to Tempo's
+// StaticFalse on every span: an operation with an operand that is an
+// attribute with no carrier (attributeHasNoBacking), or such arithmetic.
+func absentValued(e traceql.FieldExpression, s schema.Traces) bool {
+	b, ok := e.(*traceql.BinaryOperation)
+	if !ok || !isArithmeticTraceQLOp(b.Op) {
+		return false
+	}
+	for _, operand := range []traceql.FieldExpression{b.LHS, b.RHS} {
+		if a, ok := fieldExprAttribute(operand); ok && attributeHasNoBacking(a, s) {
+			return true
+		}
+		if absentValued(operand, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// booleanLiteral reports whether e is the literal true or false.
+func booleanLiteral(e traceql.FieldExpression) bool {
+	st, ok := fieldExprStatic(e)
+	return ok && st.Type == traceql.TypeBoolean
+}
+
+// isComparisonTraceQLOp reports whether op compares two values.
+func isComparisonTraceQLOp(op traceql.Operator) bool {
+	switch op {
+	case traceql.OpEqual, traceql.OpNotEqual, traceql.OpGreater, traceql.OpGreaterEqual,
+		traceql.OpLess, traceql.OpLessEqual, traceql.OpRegex, traceql.OpNotRegex:
+		return true
+	}
+	return false
 }
 
 // absentAttributePredicate reports whether attr resolves to a column
@@ -3367,8 +3417,16 @@ func isNumericExpr(expr chplan.Expr) bool {
 //     just its 2xx status.
 //
 // Returns handled=false when neither side references a nested-set
-// intrinsic (the caller continues with generic lowering).
+// intrinsic (the caller continues with generic lowering), and for an
+// arithmetic operation: the generic lowering reads a nested-set operand as
+// its synthetic column (lowerAttributeExpr) and keeps the operands in source
+// order, as Tempo's BinaryOperation.execute computes `lhs - rhs`. Moving the
+// position to the left is a comparison's symmetry, which `-`, `/`, `%` and
+// `^` do not have.
 func lowerNestedSetBinary(b *traceql.BinaryOperation, op chplan.BinaryOp, s schema.Traces) (chplan.Expr, bool, error) {
+	if isArithmeticOp(op) {
+		return nil, false, nil
+	}
 	var attr traceql.Attribute
 	var other traceql.FieldExpression
 	flipped, negated := false, false
