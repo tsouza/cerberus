@@ -2079,7 +2079,7 @@ func lowerAbsentFieldBinary(b *traceql.BinaryOperation, s schema.Traces) (chplan
 	if !lhs && !rhs {
 		return nil, false
 	}
-	if !isArithmeticTraceQLOp(b.Op) && !(lhs && neverBoolean(b.RHS, s)) && !(rhs && neverBoolean(b.LHS, s)) {
+	if !isArithmeticTraceQLOp(b.Op) && (!lhs || !neverBoolean(b.RHS, s)) && (!rhs || !neverBoolean(b.LHS, s)) {
 		return nil, false
 	}
 	return &chplan.LitBool{V: false}, true

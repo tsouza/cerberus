@@ -502,60 +502,77 @@ func (t *integerTree) lowerOperation(b *traceql.BinaryOperation) (*intValue, boo
 		columns: l.columns || r.columns,
 	}
 	x.integer, x.raised = t.integerOperation(op, l, r)
-	if t.folds(b, op, l) {
-		// An operation whose float value is not the float lowering of its
-		// subtree, a `%` or one whose integer value can be read in a float
-		// context, and each operation over it, are one fold (integerFold)
-		// computing both the integer value and the float one, so that no
-		// operation's integer value is written again for its float value and
-		// the modulo emulation is written once for the run.
-		rv, err := t.valueOf(r)
-		if err != nil {
-			return nil, true, err
-		}
-		step := integerFoldStep{op: op, integer: chplan.CloneExpr(r.integer), value: rv}
-		if l.pending == nil {
-			lv, err := t.valueOf(l)
-			if err != nil {
-				return nil, true, err
-			}
-			l.pending = &pendingFold{integer: chplan.CloneExpr(l.integer), value: lv}
-		}
-		f := *l.pending
-		f.steps = append(slices.Clip(f.steps), step)
-		if !slices.Contains(f.ops, op) {
-			f.ops = append(slices.Clip(f.ops), op)
-		}
-		x.pending = &f
-	} else if !t.pure[b] {
-		lv, err := t.valueOf(l)
-		if err != nil {
-			return nil, true, err
-		}
-		rv, err := t.valueOf(r)
-		if err != nil {
-			return nil, true, err
-		}
-		x.value = &chplan.Binary{Op: op, Left: lv, Right: rv}
-		if op == chplan.OpMod {
-			x.value = moduloFold(lv, []foldStep{{op: op, operand: rv}}, false, t.value, t.names)
-		}
-		switch {
-		case !t.growth[b]:
-		case len(x.attrs) == 0:
-			x.value = t.checked(chplan.CloneExpr(x.integer), nil)
-		default:
-			x.value = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
-				conjunction(x.conj),
-				&chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{t.checked(chplan.CloneExpr(x.integer), x.conj)}},
-				x.value,
-			}}
-		}
+	switch {
+	case t.folds(b, op, l):
+		err = t.extendFold(x, op, l, r)
+	case !t.pure[b]:
+		err = t.operationValue(x, b, op, l, r)
+	}
+	if err != nil {
+		return nil, true, err
 	}
 	if x.depth >= maxNestedArithmeticLevels || x.exceeds(maxArithmeticScopeNodes) {
 		t.rebind(x)
 	}
 	return x, true, nil
+}
+
+// extendFold computes x, the operation op over l and r, in the fold over l
+// (integerFold), starting one over l when l carries none. An operation whose
+// float value is not the float lowering of its subtree, a `%` or one whose
+// integer value can be read in a float context, and each operation over it,
+// are one fold computing both the integer value and the float one, so that no
+// operation's integer value is written again for its float value and the
+// modulo emulation is written once for the run.
+func (t *integerTree) extendFold(x *intValue, op chplan.BinaryOp, l, r *intValue) error {
+	rv, err := t.valueOf(r)
+	if err != nil {
+		return err
+	}
+	if l.pending == nil {
+		lv, err := t.valueOf(l)
+		if err != nil {
+			return err
+		}
+		l.pending = &pendingFold{integer: chplan.CloneExpr(l.integer), value: lv}
+	}
+	f := *l.pending
+	f.steps = append(slices.Clip(f.steps), integerFoldStep{op: op, integer: chplan.CloneExpr(r.integer), value: rv})
+	if !slices.Contains(f.ops, op) {
+		f.ops = append(slices.Clip(f.ops), op)
+	}
+	x.pending = &f
+	return nil
+}
+
+// operationValue computes x's float value, of the operation op over l and r,
+// as a float operation over theirs, or its integer value where b's can be
+// read in a float context (growth).
+func (t *integerTree) operationValue(x *intValue, b *traceql.BinaryOperation, op chplan.BinaryOp, l, r *intValue) error {
+	lv, err := t.valueOf(l)
+	if err != nil {
+		return err
+	}
+	rv, err := t.valueOf(r)
+	if err != nil {
+		return err
+	}
+	x.value = &chplan.Binary{Op: op, Left: lv, Right: rv}
+	if op == chplan.OpMod {
+		x.value = moduloFold(lv, []foldStep{{op: op, operand: rv}}, false, t.value, t.names)
+	}
+	switch {
+	case !t.growth[b]:
+	case len(x.attrs) == 0:
+		x.value = t.checked(chplan.CloneExpr(x.integer), nil)
+	default:
+		x.value = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
+			conjunction(x.conj),
+			&chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{t.checked(chplan.CloneExpr(x.integer), x.conj)}},
+			x.value,
+		}}
+	}
+	return nil
 }
 
 // integerOperation is integerOperation's int∘int arithmetic, and the

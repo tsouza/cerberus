@@ -225,17 +225,6 @@ type arithmeticSpine struct {
 	steps []spineStep
 }
 
-// operations is the number of binary operations among the spine's steps.
-func (s arithmeticSpine) operations() int {
-	n := 0
-	for _, st := range s.steps {
-		if st.op != "" {
-			n++
-		}
-	}
-	return n
-}
-
 // spineOf reads e as a chain of the operations step admits, and of the
 // unary minuses over them.
 func spineOf(e traceql.FieldExpression, step func(*traceql.BinaryOperation) bool) (arithmeticSpine, error) {
