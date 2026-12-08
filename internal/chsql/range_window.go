@@ -3230,15 +3230,13 @@ func (e *emitter) emitRangeWindowTsOfOverTime(r *chplan.RangeWindow) error {
 		tsExpr = tupleTsFrag(Subscript(BareIdent("window_pairs"), InlineLit(int64(1))), r.TimeShiftMillis)
 	case "ts_of_last_over_time":
 		// Prometheus reports max(tf, th), the later of the last float's
-		// and the last histogram's timestamps, with th = 0 for a window
-		// holding no histogram. A float-only window whose last sample lies
-		// before the Unix epoch therefore reports 0, not its timestamp.
+		// and the last histogram's timestamps, each math.MinInt64 for a
+		// window holding none of that kind. A float-only window therefore
+		// reports its last sample's timestamp, before the Unix epoch too.
 		last := Subscript(BareIdent("window_pairs"), Call("length", BareIdent("window_pairs")))
-		tsExpr = millisToEpochSecondsFrag(Call(
-			"greatest",
+		tsExpr = millisToEpochSecondsFrag(
 			tsMillisFrag(Call("tupleElement", last, InlineLit(int64(1))), r.TimeShiftMillis),
-			InlineLit(int64(0)),
-		))
+		)
 	case "ts_of_max_over_time":
 		// Timestamp of the max-valued sample; on a value tie the LATEST
 		// sample wins (Prom's forward `cur >= maxVal`). See tsOfExtremeFrag

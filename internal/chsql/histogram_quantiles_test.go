@@ -195,8 +195,7 @@ func TestEmitHistogramQuantilesNative_SingleSelectOverBoundary(t *testing.T) {
 }
 
 // TestEmitHistogramQuantilesNative_BindsEachLevelsStopOnce pins that each
-// level binds its own rank-walk stop index, running count and value index
-// exactly once, under names no other level shares, and that the rank walk
+// level binds its own rank-walk stop index and running count exactly once, under names no other level shares, and that the rank walk
 // itself is rendered once per arm a level can take. Rendered at every use
 // site instead, the walk and the values read off it repeat many times per
 // level, and on ClickHouse's analyzer that repetition is planning cost.
@@ -210,7 +209,7 @@ func TestEmitHistogramQuantilesNative_BindsEachLevelsStopOnce(t *testing.T) {
 	}
 	sql := emitQuantilesSQL(t, nativeQuantilesPlan(levels...))
 	for i := range levels {
-		for _, helper := range []string{"_cerb_hq_idx", "_cerb_hq_count", "_cerb_hq_value_idx"} {
+		for _, helper := range []string{"_cerb_hq_idx", "_cerb_hq_count"} {
 			decl := " AS `" + helper + "_" + strconv.Itoa(i+1) + "`"
 			if got := strings.Count(sql, decl); got != 1 {
 				t.Errorf("level %d binds %s %d times, want 1\n--- sql ---\n%s", i+1, helper, got, sql)

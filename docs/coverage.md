@@ -121,7 +121,7 @@ instants does not.
 `start()`, `end()`, `range()` and `step()` are experimental upstream and
 **Supported** in cerberus. Cerberus folds each to a constant once per query,
 wherever it sits (at the root, as a scalar argument, inside a subquery), exactly
-as `foldQueryContextFunctions` does in Prometheus v3.15.0, the release its
+as `foldQueryContextFunctions` does in Prometheus v3.16.0, the release its
 parser, its test oracle and the surface-parity reference server all run:
 
 | Function  | Instant query at `t` | Range query over `[start, end]` |
