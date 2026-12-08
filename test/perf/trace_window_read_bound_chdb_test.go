@@ -30,6 +30,7 @@ package perf
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -225,9 +226,7 @@ func TestTraceWindowReadBound_ChDB(t *testing.T) {
 	} {
 		t.Run(tc.path+"/"+tc.query, func(t *testing.T) {
 			params := url.Values{"q": {tc.query}}
-			for k, v := range window {
-				params[k] = v
-			}
+			maps.Copy(params, window)
 			if tc.path == "/api/search" {
 				params.Set("limit", strconv.Itoa(traceWindowSearchLimit))
 			} else {
