@@ -23,6 +23,13 @@ var nestingShapes = map[string]func(levels int) string{
 	"unary not": func(levels int) string {
 		return "{ " + strings.Repeat("!", levels-2) + "true }"
 	},
+	// Each `-` opens one more field expression. The product the innermost
+	// one takes opens its right operand one level below it, and the
+	// parenthesis there one more, which add no height. The spanset and field
+	// expressions are the other two levels.
+	"unary minus over a product": func(levels int) string {
+		return "{ " + strings.Repeat("-", levels-4) + ".a * (2) }"
+	},
 	// Each `||` sinks the chain before it one node deeper.
 	"or chain": func(levels int) string {
 		return "{ true" + strings.Repeat(" || true", levels-2) + " }"

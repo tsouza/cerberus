@@ -291,7 +291,7 @@ func (k tokenKind) String() string {
 // identifier or raw text, and num for a number: an integer literal as is, a
 // duration literal's nanoseconds, and a float literal's IEEE 754 bits. A
 // parse holds a token per token of the query read so far, so the token is
-// kept small.
+// kept small: the three numbers share one field, and positions are 32-bit.
 type token struct {
 	kind tokenKind
 	str  string
@@ -304,14 +304,16 @@ type token struct {
 func (t token) integer() int { return int(t.num) }
 
 // float returns a float literal's value.
-func (t token) float() float64 { return math.Float64frombits(uint64(t.num)) }
+func (t token) float() float64 {
+	return math.Float64frombits(uint64(t.num)) //nolint:gosec // G115: num holds the float's bits; the conversion reinterprets them.
+}
 
 // duration returns a duration literal's value.
 func (t token) duration() time.Duration { return time.Duration(t.num) }
 
 // floatToken builds a float literal's token.
 func floatToken(f float64, line, col int32) token {
-	return token{kind: tokFloat, num: int64(math.Float64bits(f)), line: line, col: col}
+	return token{kind: tokFloat, num: int64(math.Float64bits(f)), line: line, col: col} //nolint:gosec // G115: num holds the float's bits; the conversion reinterprets them.
 }
 
 const escapeRunes = `\"`
@@ -423,7 +425,17 @@ func tokenize(input string) ([]token, error) {
 }
 
 func (l *lexer) pos() (line, col int32) {
-	return int32(l.scanner.Line), int32(l.scanner.Column)
+	return toInt32(l.scanner.Line), toInt32(l.scanner.Column)
+}
+
+// toInt32 narrows a position, a count or a height the parser keeps, each of
+// which the query's length bounds. A query long enough to overflow one is
+// gigabytes past what any transport admits, so reaching it is a defect.
+func toInt32(v int) int32 {
+	if v < math.MinInt32 || v > math.MaxInt32 {
+		panic(fmt.Sprintf("traceql parser: %d does not fit the parser's 32-bit positions", v))
+	}
+	return int32(v)
 }
 
 func (l *lexer) errf(format string, args ...any) token {

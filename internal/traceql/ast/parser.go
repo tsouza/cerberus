@@ -41,8 +41,8 @@ type parser struct {
 	outcomes []memoEntry
 }
 
-// at returns the token at position i, reading tokens up to it. Past the end
-// of the input it returns the tokEOF that ends every token slice. When the
+// at returns the token at position i, reading tokens up to it; the parse
+// reads no further than the tokEOF that ends every token slice. When the
 // token source fails, at records the failure (srcErr) and ends the tokens
 // there, so the parse winds down through its ordinary syntax errors rather
 // than unwinding every open production at once.
@@ -58,17 +58,17 @@ func (p *parser) at(i int) token {
 			p.src = nil
 		}
 	}
-	return p.toks[min(i, len(p.toks)-1)]
+	return p.toks[i]
 }
 
-// appendDoubling appends v to s, doubling s's capacity, up to limit, when it
-// is full. append grows a large slice by a quarter, so a slice built one
+// appendDoubling appends v to s, about doubling s's capacity, up to limit,
+// when it is full; limit is at least the slice's final length. append grows a large slice by a quarter, so a slice built one
 // element at a time allocates about five times its final size on the way;
 // doubling allocates about twice, and the limit keeps the last doubling
 // from reserving room the slice can never fill.
 func appendDoubling[T any](s []T, v T, limit int) []T {
 	if len(s) == cap(s) {
-		grown := make([]T, len(s), max(min(2*cap(s), limit), len(s)+1))
+		grown := make([]T, len(s), min(2*cap(s)+1, limit))
 		copy(grown, s)
 		s = grown
 	}
@@ -345,7 +345,7 @@ func (c *cursor) setMemoEntry(prod production, pos int, e memoEntry) {
 		}
 	}
 	p.outcomes = appendDoubling(p.outcomes, e, math.MaxInt)
-	m[pos] = int32(len(p.outcomes))
+	m[pos] = toInt32(len(p.outcomes))
 }
 
 // fieldRunProductions and queryRunProductions are the productions a parse
@@ -379,7 +379,7 @@ func (c *cursor) parseRunInward(prod production) {
 		end++
 	}
 	prods := runProductions(prod)
-	for open := end - 1; open > start; open-- {
+	for open := end - 1; open != start; open-- {
 		if c.kindAt(open) != tokOpenParen {
 			continue
 		}
@@ -408,7 +408,7 @@ func (c *cursor) parseEntry(prod production) (e memoEntry) {
 	}()
 	c.height = 1
 	node := c.parseProduction(prod)
-	return memoEntry{node: node, height: int32(c.height), end: int32(c.pos)}
+	return memoEntry{node: node, height: toInt32(c.height), end: toInt32(c.pos)}
 }
 
 // speculate reports whether prod parses from the cursor without a syntax
@@ -446,7 +446,6 @@ func (c *cursor) speculate(prod production) bool {
 const (
 	precCmp = 3
 	precAdd = 4
-	precNot = 5
 	precMul = 6
 	precPow = 7
 )
@@ -1134,20 +1133,13 @@ func (c *cursor) climbField(left FieldExpression, minPrec int) FieldExpression {
 	return left
 }
 
-// unaryOperandPrec is the precedence a unary operator's operand climbs to:
-// a product or a power binds inside the operator, `-a * b` is `-(a * b)` and
-// `!a * b` is `!(a * b)`, and a sum or a comparison does not, `-a + b` is
-// `(-a) + b`.
-func unaryOperandPrec(k tokenKind) int {
-	if k == tokSub {
-		return precNot
-	}
-	return precMul
-}
-
 // parseFieldUnary parses a field expression's operand: a primary, or a run
 // of unary operators over one. Each operator's operand is the field
-// expression climbed to unaryOperandPrec from the operator after it, so a
+// expression climbed to precMul from the operator after it: a product or a
+// power binds inside the operator, `-a * b` is `-(a * b)`, and a sum or a
+// comparison does not, `-a + b` is `(-a) + b`. (The grammar ranks `!` and
+// unary `-` at NOT, between ADD and MUL, where no binary operator sits, so
+// climbing to MUL climbs past the same operators.) So a
 // run is read in one loop and built from its innermost operator outwards,
 // rather than descending once per operator: a run of a hundred thousand `!`
 // costs no more stack than one. Each operator still opens one expression
@@ -1163,7 +1155,7 @@ func (c *cursor) parseFieldUnary() FieldExpression {
 	operand := c.parseFieldPrimary()
 	for i := len(ops) - 1; i >= 0; i-- {
 		c.depth = base + i + 1
-		operand = c.climbField(operand, unaryOperandPrec(ops[i]))
+		operand = c.climbField(operand, precMul)
 		c.built(c.height + 1)
 		op := OpNot
 		if ops[i] == tokSub {
