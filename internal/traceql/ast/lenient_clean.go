@@ -1,5 +1,7 @@
 package ast
 
+import "slices"
+
 // cleanLenient cleans the tokens of a query that does not parse the way
 // reference Tempo's lenient parser does (pkg/traceql/lenient_parser.go,
 // removeIncompleteMatchers), and reports false when nothing is left to parse.
@@ -50,13 +52,7 @@ func cleanLenient(toks []token) ([]token, bool) {
 			depth--
 		}
 	}
-	kept := 0
-	for _, t := range out {
-		if t.kind != tokEndAttribute {
-			kept++
-		}
-	}
-	if kept == 0 {
+	if !slices.ContainsFunc(out, func(t token) bool { return t.kind != tokEndAttribute }) {
 		return nil, false
 	}
 	for ; depth > 0; depth-- {
