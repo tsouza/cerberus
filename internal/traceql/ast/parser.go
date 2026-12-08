@@ -63,13 +63,23 @@ func (c *cursor) expect(k tokenKind) token {
 // maxExpectedTokens is the most expected tokens a syntax error lists.
 const maxExpectedTokens = 4
 
-// expectAmong consumes the current token if it is k, and otherwise raises
-// the syntax error that lists expected in its place: k among the other
-// tokens that may continue the query there, or nothing when they are too
-// many to list (see unexpected).
-func (c *cursor) expectAmong(k tokenKind, expected ...tokenKind) token {
+// expectOr consumes the current token if it is k, and otherwise raises the
+// syntax error that lists k and the others, the tokens that may stand in
+// its place, in that order.
+func (c *cursor) expectOr(k tokenKind, others ...tokenKind) token {
 	if c.kind() != k {
-		c.unexpected(expected...)
+		c.unexpected(append([]tokenKind{k}, others...)...)
+	}
+	return c.advance()
+}
+
+// expectUnlisted consumes the current token if it is k, and otherwise raises
+// the syntax error that lists no expected token: too many tokens may stand
+// in its place to list (see unexpected), as where a field operator may
+// continue the field expression k closes.
+func (c *cursor) expectUnlisted(k tokenKind) token {
+	if c.kind() != k {
+		c.unexpected()
 	}
 	return c.advance()
 }
@@ -426,8 +436,8 @@ func (c *cursor) parsePipelineStage(at stagePosition) PipelineElement {
 // `{ } | (count() > 1)` is a syntax error at its `>`. Any other token is
 // unexpected where it stands.
 func (c *cursor) parseLaterParenStage() PipelineElement {
-	// The token slice always ends with the end-of-input token, which ends
-	// the run of parentheses.
+	// The token slice always ends with the end-of-input token or a lexical
+	// error (tokenize), either of which ends the run of parentheses.
 	first := c.pos
 	for c.p.toks[first].kind == tokOpenParen {
 		first++
@@ -460,7 +470,7 @@ func (c *cursor) parseGroupOperation() PipelineElement {
 	c.expect(tokBy)
 	c.expect(tokOpenParen)
 	fe := c.parseFieldExpr(0)
-	c.closeFieldExpr(tokCloseParen)
+	c.expectUnlisted(tokCloseParen)
 	return GroupOperation{Expression: fe}
 }
 
@@ -535,7 +545,7 @@ func (c *cursor) parseSpansetPrimary(operands spansetOperands) SpansetExpression
 			c.unexpected()
 		}
 		// A spanset operator may continue the expression instead.
-		c.expectAmong(tokCloseParen)
+		c.expectUnlisted(tokCloseParen)
 		return inner
 	case c.kind() == tokOpenParen:
 		c.advance()
@@ -544,9 +554,9 @@ func (c *cursor) parseSpansetPrimary(operands spansetOperands) SpansetExpression
 		// parenthesised pipelines with a spanset operator, too many
 		// tokens to list.
 		if wrapped {
-			c.expectAmong(tokCloseParen)
+			c.expectUnlisted(tokCloseParen)
 		} else {
-			c.expectAmong(tokCloseParen, tokCloseParen, tokPipe)
+			c.expectOr(tokCloseParen, tokPipe)
 		}
 		return inner
 	}
@@ -635,7 +645,7 @@ func (c *cursor) parseSpansetFilter() *SpansetFilter {
 		return &SpansetFilter{Expression: NewStaticBool(true)}
 	}
 	fe := c.parseFieldExpr(0)
-	c.closeFieldExpr(tokCloseBrace)
+	c.expectUnlisted(tokCloseBrace)
 	return &SpansetFilter{Expression: fe}
 }
 
@@ -682,7 +692,7 @@ func (c *cursor) parseFieldPrimary() FieldExpression {
 	case tokOpenParen:
 		c.advance()
 		inner := c.parseFieldExpr(0)
-		c.closeFieldExpr(tokCloseParen)
+		c.expectUnlisted(tokCloseParen)
 		return inner
 	case tokNil:
 		// nil is an operand of `=` and `!=` alone: past their right side,
@@ -883,21 +893,14 @@ func (c *cursor) parseAggregate() Aggregate {
 func (c *cursor) parseAggregateArg() FieldExpression {
 	c.expect(tokOpenParen)
 	fe := c.parseFieldExpr(0)
-	c.closeFieldExpr(tokCloseParen)
+	c.expectUnlisted(tokCloseParen)
 	return fe
 }
 
 // closeList consumes the `)` that closes a comma-separated list. A `,` may
 // continue the list instead.
 func (c *cursor) closeList() {
-	c.expectAmong(tokCloseParen, tokCloseParen, tokComma)
-}
-
-// closeFieldExpr consumes the token k that closes a field expression. A
-// field operator may continue the expression instead, too many tokens to
-// list.
-func (c *cursor) closeFieldExpr(k tokenKind) {
-	c.expectAmong(k)
+	c.expectOr(tokCloseParen, tokComma)
 }
 
 // =====================================================================
@@ -1164,7 +1167,7 @@ func (c *cursor) parseAttributeField() Attribute {
 			c.expect(tokEndAttribute)
 			return NewScopedAttribute(AttributeScopeSpan, true, name)
 		default:
-			name := c.expectAmong(tokIdentifier, tokIdentifier, tokResourceDot, tokSpanDot).str
+			name := c.expectOr(tokIdentifier, tokResourceDot, tokSpanDot).str
 			c.expect(tokEndAttribute)
 			return NewScopedAttribute(AttributeScopeNone, true, name)
 		}

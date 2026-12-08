@@ -519,7 +519,7 @@ test.describe('isTransientMalformedTraceQLSearch', () => {
     });
     expect(
       isTransientMalformedTraceQLSearch(
-        noQ('{"error":true,"message":"traceql parse stage: parse error at line 1, col 3: syntax error: unexpected \\u0026\\u0026, expecting an attribute"}'),
+        noQ('{"error":true,"message":"traceql parse stage: parse error at line 0, col 3: syntax error: unexpected \\u0026\\u0026"}'),
       ),
     ).toBe(true);
     expect(

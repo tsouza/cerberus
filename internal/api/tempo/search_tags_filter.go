@@ -249,19 +249,21 @@ func (h *Handler) tagNarrowingOf(ctx context.Context, route TagsRoute, raw strin
 	return n, err
 }
 
-// windowHoldsSpans reports whether any span starts in [start, end], a zero
-// bound leaving that side open: whether the window holds data for reference
-// Tempo to search.
+// windowHoldsSpans reports whether any span starts in [start, end], or in
+// the whole table when either bound is zero: whether the window holds data
+// for reference Tempo to search. Tempo searches every block whose time range
+// overlaps the window, and every block when either bound is zero
+// (includeBlock); spans are the finest grain cerberus stores, so a window
+// that falls inside a block's range but holds none of its spans' starts is
+// read as empty here.
 func (h *Handler) windowHoldsSpans(ctx context.Context, start, end time.Time) (bool, error) {
 	sb := chsql.NewQuery().
 		Select(chsql.Call("toString", chsql.Col(h.Schema.TimestampColumn))).
 		From(chsql.PhysicalTable(h.Schema.SpansTable)).
 		WithSchemaStrategies(h.tracesStrategies(ctx)).
 		Limit(1)
-	if !start.IsZero() {
+	if !start.IsZero() && !end.IsZero() {
 		sb.Where(tempoTimeGteFrag(h.Schema.TimestampColumn, start))
-	}
-	if !end.IsZero() {
 		sb.Where(tempoTimeLteFrag(h.Schema.TimestampColumn, end))
 	}
 	sqlStr, args, physicalScans := sb.BuildCounted()

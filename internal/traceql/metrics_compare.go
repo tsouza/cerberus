@@ -121,7 +121,9 @@ func lowerMetricsCompare(prev chplan.Node, mc *traceql.MetricsCompare, s schema.
 	endNs := int64(mc.End())
 	// Validation admits a window only as two positive timestamps, the end
 	// after the start, and no window as two zeros (ast's validateCompare),
-	// so a positive end is a window.
+	// so a positive end is a window. Tempo's engine guards with
+	// `start > 0 && end > 0`, which no validated window tells apart from
+	// this one.
 	if endNs > 0 {
 		// Tempo's isSelection only evaluates the filter for spans whose
 		// start time falls in (start, end]; everything else is baseline.
