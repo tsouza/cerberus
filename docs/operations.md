@@ -593,58 +593,70 @@ sweep; a tighter allowlist lets you run leaner.
 
 ### Maximum trace duration
 
-The TraceQL head reads every per-trace value from a window wider than the
-query's own. `CERBERUS_TEMPO_MAX_TRACE_DURATION` (default `1h`) is the longest
-trace it assumes, and each per-trace lookup reads the trace's spans inside the
-query window widened by that duration on both sides:
+The TraceQL head evaluates each trace from a window wider than the query's
+own. `CERBERUS_TEMPO_MAX_TRACE_DURATION` (default `1h`) is the longest trace it
+assumes, and everything a trace is evaluated against reads the trace's spans
+inside the query window widened by that duration on both sides:
 
 | Endpoint                                         | Window the traces are chosen from | Window the returned spans come from | Window each per-trace lookup reads |
 | ------------------------------------------------ | --------------------------------- | ----------------------------------- | ---------------------------------- |
 | `/api/search`                                    | `[start, end]`                    | `[start - L, end + L]`              | `[start - L, end + L]`             |
 | `/api/metrics/query_range`, `/api/metrics/query` | —                                 | `(start - step, end]`               | `(start - step - L, end + L]`      |
 
-`L` is the configured duration. The per-trace values are `rootName`,
+`L` is the configured duration. The per-trace lookups are `rootName`,
 `rootServiceName` and `traceDuration`, in every form a query uses them — a
 comparison with a literal, with a span operand, and inside a spanset operation —
-plus the per-trace cohort behind a spanset aggregate used as an operand of a
-spanset operation (`({ … } | count() > 1) && { … }`) and the non-root
-selection of `compare()`.
+the per-trace cohort behind a spanset aggregate used as an operand of a
+spanset operation (`({ … } | count() > 1) && { … }`), the non-root selection of
+`compare()`, and what a structural relation or the nested-set numbering reads:
+
+- the partner side of a structural relation — the operand whose spans the
+  relation tests the returned spans against: the left operand of a positive or
+  negated relation, and both operands of a union relation (`&>>`), which
+  returns its spans inside the window the returned spans come from;
+- the relation's walk from each trace's root, and the recursive closure of
+  `>>` and `<<`;
+- the nested-set numbering (`nestedSetLeft`, `nestedSetRight`,
+  `nestedSetParent`).
 
 A windowed search chooses its top `limit` traces from their matching spans
 inside `[start, end]`, then returns every matching span of each chosen trace
 inside `[start - L, end + L]`, the spans outside the query window included.
 A trace whose matching spans all lie outside `[start, end]` is not chosen.
-Spanset filters, spanset operations (`&&`, `||`), positive structural relations
-and a `select(...)` over them return the widened spans. Every other search
-returns the matching spans inside `[start, end]` alone, among them:
+Spanset filters, spanset operations (`&&`, `||`), structural relations of
+every kind, a select of a nested-set intrinsic and a `select(...)` over any of
+them return the widened spans. Every other search returns the matching spans
+inside `[start, end]` alone:
 
 - a spanset aggregate or grouping at the top of the query
   (`{ … } | count() > 1`, `{ … } | by(…)`), which aggregates the matched span
   rows;
-- a query containing a negated structural relation (`!>>`, `!>`, `!<<`, `!<`,
-  `!~`), whose matches a wider read can remove;
-- a select of a nested-set intrinsic (`nestedSetLeft`, `nestedSetRight`,
-  `nestedSetParent`);
 - with `CERBERUS_TEMPO_STRUCTURAL_TWO_PHASE=false`, a recursive structural
   relation at the top of the query, alone or under a `select(...)`.
 
 A metrics query counts the spans inside its own window.
 
 A trace no longer than `L` reads the same values reference Tempo reads, which
-measures the whole stored trace of every trace that overlaps the window: a root
-span that starts before the window resolves `rootName` and `rootServiceName`,
-and a trace that ends after the window is measured to its last span.
+evaluates the whole stored trace of every trace that overlaps the window: a
+root span that starts before the window resolves `rootName` and
+`rootServiceName`, a trace that ends after the window is measured to its last
+span, a span inside the window keeps an ancestor or a root that starts before
+it, and the nested-set numbering counts every span of the trace.
 
 A trace longer than `L` is clipped at the widened edges:
 
 - a root span that starts before `start - L` is not read, so `rootName` and
   `rootServiceName` read `""`, as for a trace with no root span;
-- `traceDuration` covers only the trace's spans inside the widened window.
+- `traceDuration` covers only the trace's spans inside the widened window;
+- a structural relation and the nested-set numbering see only the trace's
+  spans inside the widened window, so a span whose ancestor or root starts
+  before `start - L` has none.
 
 Set `L` at or above the longest trace the instrumented services emit. Every
 per-trace scan reads `2 × L` more of the time axis than the query window, so a
-15-minute search reads 2 hours 15 minutes for its per-trace lookups at the
-default; raising `L` raises that cost in proportion. `0` reads per-trace values
+15-minute search reads 2 hours 15 minutes for its per-trace lookups, its
+structural partner spans and its nested-set numbering at the default; raising
+`L` raises that cost in proportion. `0` reads per-trace values
 and search spans from the query window alone, which clips every trace that
 crosses a window edge.
 

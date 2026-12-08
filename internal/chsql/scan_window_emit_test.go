@@ -17,8 +17,8 @@ import (
 
 // Phase-4 emitter coverage for the spans-scan WINDOW invariant. These tests
 // mirror the requireInstantScanBound fail-closed tests: an emitter-synthetic
-// recursive / grouped spans scan that opted into request-window partition
-// pruning (TimestampColumn stamped by the search lowering) but reaches emit
+// recursive / grouped spans scan that opted into window partition pruning
+// (TimestampColumn stamped by chplan.WindowTraceEvaluation) but reaches emit
 // with a ZERO window must be rejected (ErrUnboundedSpansScan) rather than
 // silently rendering a full-retention scan behind the inert `TraceId IN (seed)`
 // membership. The positive cases assert the recursive arm / root-lookup scan
@@ -42,6 +42,14 @@ const (
 
 func scanWindowEmitBounds() (time.Time, time.Time) {
 	return time.Unix(0, scanWindowEmitStartNano).UTC(), time.Unix(0, scanWindowEmitEndNano).UTC()
+}
+
+// scanWindowEmitTraceWindow returns the trace window of a search over
+// scanWindowEmitBounds: the request window widened by the default maximum
+// trace duration on both sides, the window every recursive scan reads.
+func scanWindowEmitTraceWindow() (loNano, hiNano int64) {
+	lookback := schema.DefaultOTelTraces().MaxTraceDuration.Nanoseconds()
+	return scanWindowEmitStartNano - lookback, scanWindowEmitEndNano + lookback
 }
 
 // lowerWindowedSearch lowers a TraceQL search query through the real lowering
@@ -72,7 +80,7 @@ func emitSpansScoped(t *testing.T, plan chplan.Node) (string, error) {
 	return sql, err
 }
 
-// zeroStructuralWindows clears the request window on every StructuralJoin while
+// zeroStructuralWindows clears the trace window on every StructuralJoin while
 // LEAVING TimestampColumn set, simulating a node that opted into windowing but
 // reaches emit with a zero window — exactly what the fail-closed guard exists
 // to catch.
@@ -91,8 +99,8 @@ func zeroStructuralWindows(plan chplan.Node) {
 func zeroNestedSetWindows(plan chplan.Node) {
 	chplan.Walk(plan, func(n chplan.Node) bool {
 		if ns, ok := n.(*chplan.NestedSetAnnotate); ok {
-			ns.WindowStartNano = 0
-			ns.WindowEndNano = 0
+			ns.ScanStartNano = 0
+			ns.ScanEndNano = 0
 		}
 		return true
 	})
@@ -114,8 +122,9 @@ func TestEmitStructuralRecursiveStepWindowed(t *testing.T) {
 	if !strings.Contains(sql, structuralRecursiveStepFrom) {
 		t.Fatalf("emitted SQL has no recursive `otel_traces AS t` step — shape changed, assertion vacuous:\n%s", sql)
 	}
-	lo := fmt.Sprintf("%s(%d)", fromUnixNanoCall, scanWindowEmitStartNano)
-	hi := fmt.Sprintf("%s(%d)", fromUnixNanoCall, scanWindowEmitEndNano)
+	traceLo, traceHi := scanWindowEmitTraceWindow()
+	lo := fmt.Sprintf("%s(%d)", fromUnixNanoCall, traceLo)
+	hi := fmt.Sprintf("%s(%d)", fromUnixNanoCall, traceHi)
 	if !strings.Contains(sql, lo) || !strings.Contains(sql, hi) {
 		t.Errorf("recursive step `t` scan is not window-bounded (missing inline %s / %s):\n%s", lo, hi, sql)
 	}
@@ -146,11 +155,12 @@ func TestEmitNestedSetAnchorStepWindowed(t *testing.T) {
 	if !strings.Contains(sql, "_cerberus_ns_paths") {
 		t.Fatalf("emitted SQL has no nested-set numbering CTE — shape changed, assertion vacuous:\n%s", sql)
 	}
-	lo := fmt.Sprintf("%s(%d)", fromUnixNanoCall, scanWindowEmitStartNano)
-	hi := fmt.Sprintf("%s(%d)", fromUnixNanoCall, scanWindowEmitEndNano)
-	// The numbering anchor + step both render the inline window; at minimum the
-	// recursive-arm prune must be present (only emitter-synthetic scans inline
-	// the nanos — chplan leaves use `?`).
+	traceLo, traceHi := scanWindowEmitTraceWindow()
+	lo := fmt.Sprintf("%s(%d)", fromUnixNanoCall, traceLo)
+	hi := fmt.Sprintf("%s(%d)", fromUnixNanoCall, traceHi)
+	// The numbering anchor + step both render the inline trace window; at
+	// minimum the recursive-arm prune must be present (only emitter-synthetic
+	// scans inline the nanos — chplan leaves use `?`).
 	if strings.Count(sql, lo) < 2 || strings.Count(sql, hi) < 2 {
 		t.Errorf("nested-set anchor+step not both window-bounded (inline %s count=%d, %s count=%d, want >= 2 each):\n%s",
 			lo, strings.Count(sql, lo), hi, strings.Count(sql, hi), sql)
@@ -230,7 +240,7 @@ func assertAnchorArmsWindowed(t *testing.T, sql string, wantClosures int, loNano
 	hi := fmt.Sprintf("%s(%d)", fromUnixNanoCall, hiNano)
 	for i, arm := range arms {
 		if !strings.Contains(arm, lo) || !strings.Contains(arm, hi) {
-			t.Errorf("closure %d: anchor arm's `_seed` scope carries no request window (missing inline %s / %s) — the seed scan reads full retention:\narm: %s\nfull SQL:\n%s",
+			t.Errorf("closure %d: anchor arm's `_seed` scope carries no trace window (missing inline %s / %s) — the seed scan reads full retention:\narm: %s\nfull SQL:\n%s",
 				i, lo, hi, arm, sql)
 		}
 	}
@@ -272,29 +282,31 @@ func TestEmitStructuralRecursiveAnchorWindowed(t *testing.T) {
 				if err != nil {
 					t.Fatalf("windowed structural emit: %v", err)
 				}
-				assertAnchorArmsWindowed(t, sql, tc.closures, scanWindowEmitStartNano, scanWindowEmitEndNano)
+				traceLo, traceHi := scanWindowEmitTraceWindow()
+				assertAnchorArmsWindowed(t, sql, tc.closures, traceLo, traceHi)
 			})
 		}
 	})
 
 	t.Run("metrics", func(t *testing.T) {
 		t.Parallel()
-		// The metrics path folds NO window onto the chplan leaves (the
-		// RangeWindow wrap bounds the metrics leaf, and it cannot reach below
-		// a WITH RECURSIVE), so the anchor arm's own bound is the whole fix
-		// here. It reads the RangeWindow's input span (start - step, end]:
-		// inclusive from the nanosecond after start - step.
+		// The RangeWindow wrap bounds the metrics leaf but cannot reach below
+		// a WITH RECURSIVE, so the anchor arm's own bound is what keeps the
+		// seed scan off full retention. It reads the RangeWindow's input span
+		// (start - step, end] widened by the maximum trace duration:
+		// inclusive from the nanosecond after start - step - L.
 		sql, err := emitStructuralMetricsRange(t, `{ } >> { } | rate()`, start, end)
 		if err != nil {
 			t.Fatalf("windowed metrics structural emit: %v", err)
 		}
-		assertAnchorArmsWindowed(t, sql, 1, scanWindowEmitStartNano-scanWindowEmitStep.Nanoseconds()+1, scanWindowEmitEndNano)
+		traceLo, traceHi := scanWindowEmitTraceWindow()
+		assertAnchorArmsWindowed(t, sql, 1, traceLo-scanWindowEmitStep.Nanoseconds()+1, traceHi)
 	})
 }
 
-// emitStructuralMetricsRange lowers a metrics-over-structural pipeline with the
-// request window on the context (no /api/search limit — the metrics path) and
-// wraps it in the RangeWindow the /api/metrics/query_range handler builds,
+// emitStructuralMetricsRange lowers a metrics-over-structural pipeline as the
+// metrics handlers do (no request window or /api/search limit on the context)
+// and wraps it in the RangeWindow the /api/metrics/query_range handler builds,
 // exactly as emitCompareInRangeWindow does for compare().
 func emitStructuralMetricsRange(t *testing.T, q string, start, end time.Time) (string, error) {
 	t.Helper()
@@ -303,7 +315,7 @@ func emitStructuralMetricsRange(t *testing.T, q string, start, end time.Time) (s
 	if err != nil {
 		t.Fatalf("parse %q: %v", q, err)
 	}
-	plan, err := tql.Lower(tql.WithSearchWindow(context.Background(), start, end), expr, s)
+	plan, err := tql.Lower(context.Background(), expr, s)
 	if err != nil {
 		t.Fatalf("lower %q: %v", q, err)
 	}

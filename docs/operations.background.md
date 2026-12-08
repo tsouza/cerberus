@@ -662,11 +662,17 @@ chosen traces in batches whose lists fit the same literal budget the structural
 split uses. Every trace's spans depend on that trace's rows alone, so the
 batches' rows together are the single statement's.
 
-A negated structural relation keeps the request window's answer because it is
-not monotone in the window: reading more of a chosen trace can add the partner
-span that removes a match, so a trace chosen over the window could come back
-with fewer spans than it matched there, or with none. A top-level spanset
-aggregate keeps it because its count would then cover spans the ranking never
+A negated structural relation drains like the positive ones because its
+partner side is read over the widened window in the ranking as in the drain:
+the partner span that would remove a match outside the window is already read
+when the traces are chosen, so widening the read of the returned side only adds
+matching spans. Before the partner side read the widened window, a negated
+relation was not monotone in the window — reading more of a chosen trace could
+add the partner span that removes a match — and it kept the request window's
+answer. A nested-set annotation drains for the same reason: its numbering walk
+reads the widened window in both phases, so a span numbered in the ranking
+keeps its numbers in the drain. A top-level spanset aggregate keeps the request
+window's answer because its count would then cover spans the ranking never
 saw.
 
 ## Why the TraceId lookup projection covers logs as well as traces

@@ -2,6 +2,7 @@ package chplan_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 )
@@ -98,22 +99,35 @@ func TestTraceLookupFilter_RowTypeExposesLookupValues(t *testing.T) {
 	}
 }
 
-// TestTraceLookupFilter_WindowedLookups pins the window PushLeafWindow gives a
-// lookup: the per-trace window for a lookup of a per-trace value, and the
+// TestTraceLookupFilter_WindowedLookups pins the window WindowTraceEvaluation
+// gives a lookup: the trace window for a lookup of a per-trace value, and the
 // rows window Input takes for a lookup that aggregates Input's own rows
 // (LookupsReadRows).
 func TestTraceLookupFilter_WindowedLookups(t *testing.T) {
 	t.Parallel()
-	rows := &chplan.LitBool{V: true}
-	perTrace := &chplan.LitBool{V: false}
+	const tsCol = "Timestamp"
+	window := chplan.TraceWindow{
+		RowsStartNano: 100, RowsEndNano: 200,
+		TraceStartNano: 50, TraceEndNano: 250,
+		TimestampColumn: tsCol,
+	}
+	between := func(lo, hi int64) chplan.Expr {
+		return &chplan.Binary{
+			Op:    chplan.OpAnd,
+			Left:  chplan.TimestampBound(chplan.OpGe, time.Unix(0, lo), tsCol),
+			Right: chplan.TimestampBound(chplan.OpLe, time.Unix(0, hi), tsCol),
+		}
+	}
+	rows := between(window.RowsStartNano, window.RowsEndNano)
+	perTrace := between(window.TraceStartNano, window.TraceEndNano)
 	for _, readsRows := range []bool{false, true} {
 		n := traceLookupFilter()
 		n.LookupsReadRows = readsRows
-		out, ok := chplan.PushLeafWindow(n, rows, perTrace).(*chplan.TraceLookupFilter)
+		out, ok := chplan.WindowTraceEvaluation(n, window).(*chplan.TraceLookupFilter)
 		if !ok {
-			t.Fatalf("LookupsReadRows=%t: PushLeafWindow returned a %T", readsRows, out)
+			t.Fatalf("LookupsReadRows=%t: WindowTraceEvaluation returned a %T", readsRows, out)
 		}
-		want := chplan.Expr(perTrace)
+		want := perTrace
 		if readsRows {
 			want = rows
 		}
@@ -122,10 +136,10 @@ func TestTraceLookupFilter_WindowedLookups(t *testing.T) {
 			if !ok {
 				t.Fatalf("LookupsReadRows=%t: child %d = %T, want a windowed Filter", readsRows, i, lookup)
 			}
-			if i == 0 && f.Predicate != rows {
+			if i == 0 && !f.Predicate.Equal(rows) {
 				t.Errorf("LookupsReadRows=%t: Input predicate = %v, want the rows window", readsRows, f.Predicate)
 			}
-			if i > 0 && f.Predicate != want {
+			if i > 0 && !f.Predicate.Equal(want) {
 				t.Errorf("LookupsReadRows=%t: lookup %d predicate = %v, want %v", readsRows, i-1, f.Predicate, want)
 			}
 		}

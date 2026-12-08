@@ -43,8 +43,9 @@ const anchorWindowSpansDDL = "CREATE TABLE otel_traces (" +
 // anchorWindowSeed is one three-span trace INSIDE the scanWindowEmitBounds
 // window — root (service.name=a) -> mid (http.status_code=500) -> leaf (client)
 // — so the chain query matches exactly the leaf span, plus one span of the same
-// shape in a DIFFERENT day partition OUTSIDE the window, which the anchor bound
-// must exclude.
+// shape in a DIFFERENT day partition OUTSIDE the trace window (the request
+// window widened by the maximum trace duration), which the anchor bound must
+// exclude.
 const anchorWindowSeed = "INSERT INTO otel_traces VALUES " +
 	"('t1','s1','','root','Server',1,toDateTime64('2026-06-27 14:45:00',9),'Unset','','','',map(),map('service.name','a'))," +
 	"('t1','s2','s1','mid','Server',1,toDateTime64('2026-06-27 14:46:00',9),'Unset','','','',map('http.status_code','500'),map())," +
@@ -87,8 +88,10 @@ func TestStructuralAnchorWindow_ChainExecutes_ChDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("emit: %v", err)
 	}
-	// The chain emits two closures; both anchor arms must carry the window.
-	assertAnchorArmsWindowed(t, sql, 2, scanWindowEmitStartNano, scanWindowEmitEndNano)
+	// The chain emits two closures; both anchor arms must carry the trace
+	// window.
+	traceLo, traceHi := scanWindowEmitTraceWindow()
+	assertAnchorArmsWindowed(t, sql, 2, traceLo, traceHi)
 
 	// count() over the statement rather than a row drain: chdb-go's parquet
 	// driver reads the wide span envelope back column-by-column, and the row

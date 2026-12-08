@@ -233,16 +233,16 @@ func collectStructuralWindows(n chplan.Node, inCohort bool, cohort, rows *[][2]i
 	}
 }
 
-// TestSearchCohortStructuralClosureReadsWidenedWindow pins the per-trace
-// window on a structural closure's recursive arm: a closure inside a
-// spanset-aggregate operand's cohort is part of that per-trace subquery and
-// reads [start - L, end + L], while a closure on the span rows the search
-// matches reads [start, end].
-func TestSearchCohortStructuralClosureReadsWidenedWindow(t *testing.T) {
+// TestSearchStructuralClosuresReadTraceWindow pins the trace window on a
+// structural closure's recursive arms: a closure inside a spanset-aggregate
+// operand's cohort, part of that per-trace subquery, and a closure on the span
+// rows the search matches both read [start - L, end + L], since each
+// evaluates its traces whole.
+func TestSearchStructuralClosuresReadTraceWindow(t *testing.T) {
 	t.Parallel()
 	lookback := schema.DefaultOTelTraces().MaxTraceDuration
 	if lookback <= 0 {
-		t.Fatalf("default maximum trace duration %s: the two windows cannot be told apart", lookback)
+		t.Fatalf("default maximum trace duration %s: the trace window and the request window cannot be told apart", lookback)
 	}
 	const searchLimit = 20
 	plan := lowerSearchWindowed(t,
@@ -253,14 +253,12 @@ func TestSearchCohortStructuralClosureReadsWidenedWindow(t *testing.T) {
 	if len(cohort) == 0 || len(rows) == 0 {
 		t.Fatalf("%d cohort and %d row closures; the query must exercise both", len(cohort), len(rows))
 	}
-	for _, w := range cohort {
-		if want := [2]int64{winStart.Add(-lookback).UnixNano(), winEnd.Add(lookback).UnixNano()}; w != want {
-			t.Errorf("cohort closure window %v, want %v", w, want)
-		}
-	}
-	for _, w := range rows {
-		if want := [2]int64{winStart.UnixNano(), winEnd.UnixNano()}; w != want {
-			t.Errorf("row closure window %v, want %v", w, want)
+	want := [2]int64{winStart.Add(-lookback).UnixNano(), winEnd.Add(lookback).UnixNano()}
+	for name, windows := range map[string][][2]int64{"cohort": cohort, "row": rows} {
+		for _, w := range windows {
+			if w != want {
+				t.Errorf("%s closure window %v, want %v", name, w, want)
+			}
 		}
 	}
 }

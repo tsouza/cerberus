@@ -26,14 +26,14 @@ import "time"
 // spans inside it, and the MergeTree read under the join or the membership
 // test is pruned to it.
 //
-// The recursive spans scans of a structural relation or of the nested-set
-// numbering (StructuralJoin, NestedSetAnnotate) are synthesised by the
-// emitter inside a WITH RECURSIVE, where no predicate reaches either. Each
-// carries its own window, which is set to the same input span
-// (windowMetricsRecursiveScans), and to that span widened by the lookback
-// inside a per-trace subquery, so the closure and the numbering read every
-// span the metric's anchors read: a child inside the span whose parent
-// precedes start keeps its parent.
+// A metrics pipeline over a structural relation or the nested-set numbering
+// evaluates each trace against more than its own rows: a relation's partner
+// side, the recursive spans scans the emitter synthesises inside a WITH
+// RECURSIVE (the relation's root walk and closure, the numbering walk). All
+// of those read the input span widened by the lookback, and the rows the
+// metric counts read the input span (WindowTraceEvaluation through
+// metricsTraceWindow), so a child inside the span whose parent or root
+// precedes it keeps its parent and its root.
 
 // rangeWindowInputSpan returns the instants of rw's input span,
 // (lower, upper], and whether rw carries a request window. A zero Range reads
@@ -116,8 +116,9 @@ func BoundMetricsPerTraceSubqueries(root Node) Node {
 // replaced by WindowPerTraceSubqueries of it: rw's input bound
 // (RangeWindowInputBound over the node's own input timestamp column) on the
 // plain row sources, and that bound widened by the node's PerTraceLookback
-// (PerTraceWindowBound) on the per-trace subqueries, and rw's input span on
-// its recursive spans scans (windowMetricsRecursiveScans). metrics is never
+// (PerTraceWindowBound) on the per-trace subqueries — or, for an Inner that
+// carries a structural relation or a nested-set numbering,
+// WindowTraceEvaluation of it under metricsTraceWindow. metrics is never
 // modified; any other node type, a window with no request span, or an Inner
 // with neither a per-trace subquery nor a recursive spans scan returns
 // metrics itself.
@@ -175,14 +176,45 @@ func windowCohortSubqueries(e, window Expr) (Expr, bool) {
 	return bounded, true
 }
 
-// windowMetricsInner is WindowPerTraceSubqueries of a metrics node's inner
-// under rw's input bound over tsCol, widened by lookback for the per-trace
-// subqueries, with its recursive spans scans reading the same spans
-// (windowMetricsRecursiveScans), and whether that changed it.
+// windowMetricsInner bounds a metrics node's inner under rw, over the input
+// timestamp column tsCol, and reports whether that changed it; inner is never
+// modified. An inner that carries a structural relation or a nested-set
+// numbering is evaluated over whole traces: it takes
+// WindowTraceEvaluation under metricsTraceWindow. Any other inner takes
+// WindowPerTraceSubqueries: rw's input bound on the plain row sources its
+// per-trace subqueries filter, and that bound widened by lookback on the
+// per-trace subqueries.
 func windowMetricsInner(rw *RangeWindow, inner Node, tsCol string, lookback time.Duration) (Node, bool) {
+	if inner != nil && carriesRecursiveScan(inner) {
+		w, ok := metricsTraceWindow(rw, tsCol, lookback)
+		if !ok {
+			return inner, false
+		}
+		return WindowTraceEvaluation(CloneNode(inner), w), true
+	}
 	bounded := WindowPerTraceSubqueries(inner, RangeWindowInputBound(rw, tsCol), PerTraceWindowBound(rw, tsCol, lookback))
-	bounded = windowMetricsRecursiveScans(rw, bounded, lookback)
 	return bounded, bounded != inner
+}
+
+// metricsTraceWindow is the TraceWindow of a metrics inner under rw over
+// tsCol: its rows read rw's input span (Start - Offset - Range, End - Offset],
+// and everything a trace is evaluated against reads that span widened by
+// lookback on both sides. A TraceWindow is inclusive at both ends, so each
+// exclusive lower instant becomes the nanosecond after it. ok is false when
+// rw carries no request window or tsCol is empty.
+func metricsTraceWindow(rw *RangeWindow, tsCol string, lookback time.Duration) (TraceWindow, bool) {
+	lower, upper, ok := rangeWindowInputSpan(rw)
+	if !ok || tsCol == "" {
+		return TraceWindow{}, false
+	}
+	const afterExclusiveBound = 1 // nanosecond
+	return TraceWindow{
+		RowsStartNano:   lower.UnixNano() + afterExclusiveBound,
+		RowsEndNano:     upper.UnixNano(),
+		TraceStartNano:  lower.Add(-lookback).UnixNano() + afterExclusiveBound,
+		TraceEndNano:    upper.Add(lookback).UnixNano(),
+		TimestampColumn: tsCol,
+	}, true
 }
 
 // WindowPerTraceSubqueries returns a copy of n in which perTrace bounds every
@@ -197,8 +229,10 @@ func windowMetricsInner(rw *RangeWindow, inner Node, tsCol string, lookback time
 //     plain row source.
 //
 // No other leaf takes either: a metrics row source that carries no per-trace
-// subquery is bounded by the RangeWindow emitter alone, and a structural
-// join's operands keep reading what they read today.
+// subquery is bounded by the RangeWindow emitter alone. An inner that carries
+// a structural relation or a nested-set numbering takes WindowTraceEvaluation
+// instead (windowMetricsInner), which tells the relation's partner side from
+// its answer side.
 //
 // n is never modified. It is returned itself when rows or perTrace is nil or
 // n carries no per-trace subquery.

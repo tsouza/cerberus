@@ -1,0 +1,63 @@
+# The Grafana Traces Drilldown structure-tab shape over a windowed search
+# returns a chosen trace's matching span after the window:
+# `({ nestedSetParent < 0 } &>> { resource.service.name = "db" }) || ({ nestedSetParent < 0 }) | select(nestedSetParent)`.
+#
+# The request window is [10:00:00, 11:00:00]. The search keeps the traces
+# whose roots are the newest inside it (its BoundedTraceScope gate), then
+# returns every matching span of each over the window widened by the maximum
+# trace duration (1h), [09:00:00, 12:00:00], numbered over that same window,
+# as reference Tempo returns the matching spans of every trace that overlaps
+# the window, numbered whole at ingest.
+#
+#   trace d1  a4 and a5 after the window
+#     a1 root   frontend 'checkout' 10:59:00   [1,10]
+#     a2 ⤷ a1   backend  'pay'      10:59:30   [2,7]
+#     a3 ⤷ a2   db       'query'    10:59:50   [3,6]
+#     a5 ⤷ a3   db       'commit'   11:00:40   [4,5]
+#     a4 ⤷ a1   backend  'ship'     11:00:30   [8,9]
+#   trace d3  inside the window
+#     c1 root   frontend 'checkout' 10:10:00   [1,6]
+#     c2 ⤷ c1   backend  'pay'      10:10:10   [2,5]
+#     c3 ⤷ c2   db       'query'    10:10:20   [3,4]
+#
+# Matches a1 (nestedSetParent -1), a3 (2) and a5 (3), and c1 (-1) and c3 (2).
+# Read over the request window alone, a5 would be missing.
+-- search_limit --
+20
+-- search_window --
+1777629600 1777633200
+-- query.traceql --
+({ nestedSetParent < 0 } &>> { resource.service.name = "db" }) || ({ nestedSetParent < 0 }) | select(nestedSetParent)
+-- seed --
+CREATE TABLE otel_traces (
+    TraceId String,
+    SpanId String,
+    ParentSpanId String,
+    SpanName String DEFAULT '',
+    Duration UInt64 DEFAULT 0,
+    Timestamp DateTime64(9),
+    ResourceAttributes Map(String, String) DEFAULT map(),
+    SpanAttributes Map(String, String) DEFAULT map(),
+    ServiceName String DEFAULT '',
+    StatusCode String DEFAULT '',
+    StatusMessage String DEFAULT '',
+    SpanKind String DEFAULT '',
+    ScopeName String DEFAULT '',
+    ScopeVersion String DEFAULT '',
+    Links Nested(TraceId String, SpanId String, TraceState String, Attributes Map(LowCardinality(String), String))
+) ENGINE = MergeTree ORDER BY (Timestamp, SpanId);
+INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, Duration, SpanName, ResourceAttributes) VALUES
+    ('d1000000000000000000000000000001', '00000000000000a1', '',                 toDateTime64('2026-05-01 10:59:00', 9), 1000000000, 'checkout', map('service.name', 'frontend')),
+    ('d1000000000000000000000000000001', '00000000000000a2', '00000000000000a1', toDateTime64('2026-05-01 10:59:30', 9), 1000000000, 'pay',      map('service.name', 'backend')),
+    ('d1000000000000000000000000000001', '00000000000000a3', '00000000000000a2', toDateTime64('2026-05-01 10:59:50', 9), 1000000000, 'query',    map('service.name', 'db')),
+    ('d1000000000000000000000000000001', '00000000000000a4', '00000000000000a1', toDateTime64('2026-05-01 11:00:30', 9), 1000000000, 'ship',     map('service.name', 'backend')),
+    ('d1000000000000000000000000000001', '00000000000000a5', '00000000000000a3', toDateTime64('2026-05-01 11:00:40', 9), 1000000000, 'commit',   map('service.name', 'db')),
+    ('d3000000000000000000000000000003', '00000000000000c1', '',                 toDateTime64('2026-05-01 10:10:00', 9), 1000000000, 'checkout', map('service.name', 'frontend')),
+    ('d3000000000000000000000000000003', '00000000000000c2', '00000000000000c1', toDateTime64('2026-05-01 10:10:10', 9), 1000000000, 'pay',      map('service.name', 'backend')),
+    ('d3000000000000000000000000000003', '00000000000000c3', '00000000000000c2', toDateTime64('2026-05-01 10:10:20', 9), 1000000000, 'query',    map('service.name', 'db'));
+-- expected_rows --
+[]
+-- parity --
+oracle: tempo
+endpoint: /api/search
+scope: full

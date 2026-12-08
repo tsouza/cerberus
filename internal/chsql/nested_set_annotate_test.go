@@ -390,14 +390,17 @@ func TestNestedSetAnnotate_TraceLimit_WindowedNumberingMatchesLeafGate(t *testin
 	n.TraceLimit = 200
 	n.WindowStartNano = startNano
 	n.WindowEndNano = endNano
-	// Production's chplan.StampRecursiveScanWindow stamps the
-	// window on EVERY recursive scan in the tree — the outer NestedSetAnnotate
-	// AND the structural-union row source's own closure. Mirror that here on the
-	// inner StructuralJoin so the emitted statement is fully partition-bounded: a
-	// windowed numbering over a windowless structural closure is a shape the
-	// lowering never produces, and the universal emit guard (spansscan) rejects
-	// the windowless recursive otel_traces scan it would otherwise emit. The
-	// asserted windowed top-N (driven by NestedSetAnnotate.Window*) is unchanged.
+	// Production's chplan.WindowTraceEvaluation stamps a window on EVERY
+	// recursive scan in the tree — the outer NestedSetAnnotate's numbering
+	// walk AND the structural-union row source's own closure. Mirror that here
+	// so the emitted statement is fully partition-bounded: a windowed numbering
+	// over a windowless walk or structural closure is a shape the lowering
+	// never produces, and the universal emit guard (spansscan) rejects the
+	// windowless recursive otel_traces scan it would otherwise emit. The
+	// asserted windowed top-N (driven by NestedSetAnnotate.Window*) is
+	// independent of the walk's window.
+	n.ScanStartNano = startNano
+	n.ScanEndNano = endNano
 	sj := n.Input.(*chplan.Project).Input.(*chplan.SetOperation).Left.(*chplan.StructuralJoin)
 	sj.TimestampColumn = "Timestamp"
 	sj.WindowStartNano = startNano

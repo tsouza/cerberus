@@ -38,7 +38,7 @@ func TestMetricsAfterGroupOrCoalesceEmitsBounded(t *testing.T) {
 		for _, path := range paths {
 			t.Run(query+"/"+path.name, func(t *testing.T) {
 				t.Parallel()
-				wrapped := path.wrap(t, lowerMetricsWithWindow(t, query, start, end), start, end)
+				wrapped := path.wrap(t, lowerMetrics(t, query), start, end)
 				if err := chplan.RequireSpansScansBounded(s.SpansTable, chplan.BoundMetricsPerTraceSubqueries(wrapped)); err != nil {
 					t.Fatalf("RequireSpansScansBounded: %v", err)
 				}

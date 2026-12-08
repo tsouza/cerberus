@@ -363,8 +363,10 @@ func (e *emitter) emitStructuralSiblingJoin(j *chplan.StructuralJoin) error {
 // expensive operand remains single-evaluation. Gating L is sufficient for
 // every structural flavour: a positive relation edge carries rootedness to
 // its partner, while an unrooted L contributes no match to a negated relation.
-// The physical root/step scans inherit the structural node's request window
-// and phase-B trace restriction, and recursion shares the package depth cap.
+// The physical root/step scans inherit the structural node's trace window
+// (WindowStartNano: the statement window widened by the maximum trace
+// duration, so a root preceding the statement window is found) and phase-B
+// trace restriction, and recursion shares the package depth cap.
 func (e *emitter) rootedStructuralLeftSub(j *chplan.StructuralJoin, leftSub Frag) (Frag, error) {
 	table := findScanTable(j.Left)
 	if table == "" {
@@ -535,14 +537,21 @@ func structuralUnionOutputCols(j *chplan.StructuralJoin) []string {
 // documents. It falls back to `*` (an empty select list) only on the
 // `<side>.* EXCEPT (…)` arm shape, where the column set is not knowable at
 // emit time.
+//
+// A union relation whose rows the statement answers with keeps the spans of
+// its output that lie in the statement window (RowsStartNano): each side
+// read the trace window as the other's partner, so a span outside the
+// statement window can take part in the relation without being returned.
 func (e *emitter) emitStructuralSpanUnion(j *chplan.StructuralJoin, rightArm, leftArm *QueryBuilder) error {
 	var proj []Frag
 	for _, col := range structuralUnionOutputCols(j) {
 		proj = append(proj, Col(col))
 	}
+	rowsLo, rowsHi := spansScanWindowFrags(j.TimestampColumn, j.RowsStartNano, j.RowsEndNano)
 	sb := NewQuery().
 		Select(proj...).
 		From(Paren(UnionAll(rightArm.Frag(), leftArm.Frag()))).
+		Where(appendNonNilFrags(nil, rowsLo, rowsHi)...).
 		Limit(unionDedupLimitPerIdentity).
 		LimitBy(Col(j.TraceIDColumn), Col(j.SpanIDColumn))
 	return e.emitSelect(sb)
@@ -625,8 +634,8 @@ func structuralDirectOnFrag(j *chplan.StructuralJoin, rel Frag) Frag {
 // JOIN ON `t.TraceId = c.TraceId` already confines `t` to the closure's
 // working trace set (every c.TraceId originates in the anchor seed), so the IN
 // was redundant with the join. The step scan is instead bounded by the
-// stamped request window (a direct `Timestamp` partition-prune predicate; see
-// chplan.StampRecursiveScanWindow) and, on the two-phase phase-B path, by the top-N
+// stamped trace window (a direct `Timestamp` partition-prune predicate; see
+// chplan.WindowTraceEvaluation) and, on the two-phase phase-B path, by the top-N
 // trace-id literal set (TraceIDRestriction). The ANCHOR arm takes the same
 // stamped window (structuralAnchorWindowFrags) — it is a CTE arm too, so nothing
 // outside the closure prunes its seed scan — plus, where the plan sets them, the
@@ -739,7 +748,7 @@ func (e *emitter) emitStructuralRecursive(j *chplan.StructuralJoin) error {
 			verbatim("0 AS _depth"),
 		).
 		From(aliasedFrag(leftSub, "_seed"))
-	// Restrict the anchor seed: the request window whenever the node was
+	// Restrict the anchor seed: the trace window whenever the node was
 	// window-stamped (the seed sits INSIDE the CTE, so nothing outside the
 	// closure prunes its scan), plus the candidate prefilter when the plan
 	// opted in (both sides selective, sparse — the L-intersect-R set) and/or
@@ -961,10 +970,10 @@ func (e *emitter) buildStructuralInverseClosure(j *chplan.StructuralJoin, rightS
 // the fromSpansScan site.
 func structuralStepWhere(j *chplan.StructuralJoin) []Frag {
 	conds := []Frag{structuralDepthBoundFrag(j.MaxDepth)}
-	// Bound the step's physical `t` scan of the spans table to the request
+	// Bound the step's physical `t` scan of the spans table to the trace
 	// window so ClickHouse prunes partitions. Omitted (no-op) when the node was
-	// not window-stamped (TimestampColumn / Window* unset on the metrics / spec
-	// / direct-join paths), keeping that output byte-identical; armed and
+	// not window-stamped (TimestampColumn / Window* unset on the spec /
+	// direct-join paths), keeping that output byte-identical; armed and
 	// fail-closed on the production search path (see requireSpansScanWindow at
 	// the emit sites).
 	winLo, winHi := spansScanWindowFrags(j.TimestampColumn, j.WindowStartNano, j.WindowEndNano)
@@ -981,7 +990,7 @@ func structuralStepWhere(j *chplan.StructuralJoin) []Frag {
 // anchor seed: the candidate prefilter (both sides selective — restrict seeds
 // to traces present on the OTHER side too) plus the node-only bounds every
 // anchor gets (structuralAnchorNodeBounds — the two-phase trace-id restriction
-// and the request-window partition-prune bound). The prefilter is
+// and the trace-window partition-prune bound). The prefilter is
 // canonical-closure-only: the inverse closure's seed IS the other side
 // already, so intersecting it with itself would be a no-op at best. All are
 // pure pruning bounds, and a plan that sets none gets an empty slice so the
@@ -1017,7 +1026,7 @@ func structuralAnchorNodeBounds(j *chplan.StructuralJoin) []Frag {
 	return append(conds, structuralAnchorWindowFrags(j)...)
 }
 
-// structuralAnchorWindowFrags returns the request-window conjuncts for a
+// structuralAnchorWindowFrags returns the trace-window conjuncts for a
 // recursive closure's ANCHOR arm — the bound that makes the seed derived table
 // (`(<L>) AS _seed`) partition-prunable.
 //
@@ -1028,19 +1037,15 @@ func structuralAnchorNodeBounds(j *chplan.StructuralJoin) []Frag {
 // without a bound in the anchor's OWN scope the seed reads full retention: the
 // anchor-arm half of the whole-table read #1109 fixed on the step arm (#1942).
 // Inside the anchor the seed is a plain derived table, so this conjunct pushes
-// down into it and the partitions prune — the same shape that already prunes the
-// structural join's `(<R>) AS R` side under the enclosing window.
+// down into it and the partitions prune.
 //
 // Empty (no-op) when the node was not window-stamped (TimestampColumn / Window*
 // unset on the spec / direct-join / windowless paths), keeping that output
-// byte-identical. On the /api/search path the seed's own leaf scan ALSO carries
-// the same [start,end] fold (traceql.stampSearchWindow), so there the conjunct
-// is redundant and merely idempotent; every OTHER windowed caller — the metrics
-// range / instant handlers (HTTP and gRPC), the tag-filter lookup, explain —
-// threads a window with NO leaf fold, and for those this is the only bound the
-// anchor arm gets. Rendering it unconditionally is what keeps the arm
-// self-bounding rather than dependent on which caller happened to window the
-// leaves, exactly as the step arm's own bound is.
+// byte-identical. The seed is the relation's partner side, whose leaves
+// chplan.WindowTraceEvaluation folds the same trace window into, so the
+// conjunct is redundant there and merely idempotent; rendering it
+// unconditionally keeps the arm self-bounding rather than dependent on which
+// pass windowed the leaves, exactly as the step arm's own bound is.
 func structuralAnchorWindowFrags(j *chplan.StructuralJoin) []Frag {
 	winLo, winHi := spansScanWindowFrags(j.TimestampColumn, j.WindowStartNano, j.WindowEndNano)
 	return appendNonNilFrags(nil, winLo, winHi)

@@ -1,0 +1,46 @@
+# A metrics pipeline over a structural relation counts a span whose parent
+# starts before the span its RangeWindow reads, when the parent lies within
+# the maximum trace duration (1h) of it. The window is start 00:01:00, end
+# 00:02:00, step 60s, so the RangeWindow reads (00:00:00, 00:02:00], and the
+# relation's partner side and root walk read (23:00:00, 01:02:00].
+#
+#   trace ...01  runs 23:59:30 to 00:01:30
+#     0001 root 'r' 23:59:30 +120s   before the RangeWindow's span
+#     0002 ⤷ 0001  'c' 00:00:30      first bucket, (00:00:00, 00:01:00]
+#     0003 ⤷ 0001  'c' 00:02:10      after end
+#
+# Reference Tempo fetches the trace, which overlaps the window, evaluates the
+# relation over all of its spans and counts 0002, whose own start lies in the
+# first bucket; neither 0001 nor 0003 starts inside the window. Read over the
+# RangeWindow's span alone, the relation would not see 0001, and the first
+# bucket would read 0.
+-- query.traceql --
+{ } > { } | count_over_time()
+-- metrics_window --
+1704067260 1704067320 60
+-- seed --
+CREATE TABLE otel_traces (
+    TraceId String,
+    SpanId String,
+    ParentSpanId String,
+    SpanName String DEFAULT '',
+    Duration UInt64 DEFAULT 0,
+    Timestamp DateTime64(9),
+    ResourceAttributes Map(String, String) DEFAULT map(),
+    SpanAttributes Map(String, String) DEFAULT map(),
+    ServiceName String DEFAULT '',
+    StatusCode String DEFAULT '',
+    StatusMessage String DEFAULT '',
+    SpanKind String DEFAULT '',
+    ScopeName String DEFAULT '',
+    ScopeVersion String DEFAULT ''
+) ENGINE = MergeTree ORDER BY (Timestamp, SpanId);
+INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, Duration, SpanName) VALUES
+    ('b0000000000000000000000000000001', '0000000000000001', '',                 toDateTime64('2023-12-31 23:59:30', 9), 120000000000, 'r'),
+    ('b0000000000000000000000000000001', '0000000000000002', '0000000000000001', toDateTime64('2024-01-01 00:00:30', 9), 1000000,      'c'),
+    ('b0000000000000000000000000000001', '0000000000000003', '0000000000000001', toDateTime64('2024-01-01 00:02:10', 9), 1000000,      'c');
+-- expected_rows --
+[]
+-- parity_exempt --
+reason: no-comparable-oracle
+detail: `{ } > { } | count_over_time()` answers with a time series rather than with a span set, so runTempoParity has no set of matched spans to compare

@@ -1,21 +1,21 @@
-# A metrics pipeline over the nested-set numbering reads the spans its
-# RangeWindow reads: the window is start 00:01:00, end 00:02:00, step 60s,
-# so the RangeWindow, and with it the numbering's recursive scope, reads
-# (00:00:00, 00:02:00].
+# A metrics pipeline over the nested-set numbering counts the spans whose
+# start lies in the span its RangeWindow reads, numbered over the whole trace
+# of each: the window is start 00:01:00, end 00:02:00, step 60s, so the
+# RangeWindow reads (00:00:00, 00:02:00], and the numbering's recursive walk
+# reads that span widened by the maximum trace duration (1h),
+# (23:00:00, 01:02:00].
 #
 #   trace ...01  root 0001 00:00:20, child 0002 00:00:30  (both before start)
 #   trace ...02  root 0010 00:01:20, child 0011 00:01:30
 #   trace ...03  root 0020 00:00:50 (before start), child 0021 00:01:30
 #   trace ...04  root 0030 00:00:00 (on the exclusive lower bound), child 0031 00:00:10
 #
-# Every span is numbered from its trace's root, so each bucket counts its
-# three spans. Numbered over [start, end] alone, no span of the first bucket
-# and not 0021, whose root 0020 precedes start, would be numbered, and the
-# buckets would read 0 and 2.
-#
-# Root 0030 sits on the span's exclusive lower bound, so it is not numbered
-# and neither is its child 0031: neither is counted. A bound that included
-# 00:00:00 would number 0031, and the first bucket would read 4.
+# Every span is numbered from its trace's root, so the first bucket counts
+# 0001, 0002, 0020 and 0031, and the second 0010, 0011 and 0021. Root 0030
+# sits on the span's exclusive lower bound, so it is not counted, but it
+# numbers its child 0031: reference Tempo numbers every trace whole at
+# ingest. Numbered over the RangeWindow's span alone, 0031 would not be, and
+# the first bucket would read 3.
 -- query.traceql --
 { nestedSetLeft > 0 } | count_over_time()
 -- metrics_window --

@@ -501,16 +501,14 @@ func searchTraceLimitWindowedRead(ctx context.Context, h *tempo.Handler, query s
 	if err != nil {
 		return engine.Result{}, err
 	}
-	bound := func(start, end time.Time) chplan.Expr {
-		return &chplan.Binary{
-			Op:    chplan.OpAnd,
-			Left:  chplan.TimestampBound(chplan.OpGe, start, h.Schema.TimestampColumn),
-			Right: chplan.TimestampBound(chplan.OpLe, end, h.Schema.TimestampColumn),
-		}
-	}
-	rows := bound(window.start, window.end)
-	perTrace := bound(window.start.Add(-h.Schema.MaxTraceDuration), window.end.Add(h.Schema.MaxTraceDuration))
-	return h.Engine.QueryPlan(ctx, h.Lang(), chplan.PushLeafWindow(plan, rows, perTrace), engine.Meta{ResponseShape: "tempo-trace"})
+	bounded := chplan.WindowTraceEvaluation(plan, chplan.TraceWindow{
+		RowsStartNano:   window.start.UnixNano(),
+		RowsEndNano:     window.end.UnixNano(),
+		TraceStartNano:  window.start.Add(-h.Schema.MaxTraceDuration).UnixNano(),
+		TraceEndNano:    window.end.Add(h.Schema.MaxTraceDuration).UnixNano(),
+		TimestampColumn: h.Schema.TimestampColumn,
+	})
+	return h.Engine.QueryPlan(ctx, h.Lang(), bounded, engine.Meta{ResponseShape: "tempo-trace"})
 }
 
 // newestTraces returns the IDs of the n traces that start last, newest

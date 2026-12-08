@@ -50,7 +50,7 @@ const TraceLookupKeyColumn = "_cerb_lookup_trace_id"
 //
 // A lookup reads a per-trace value of the whole trace — its root, its
 // extent — so a window bounding Input bounds each lookup with the per-trace
-// window instead (PushLeafWindow). With LookupsReadRows set, each lookup is
+// window instead (WindowTraceEvaluation). With LookupsReadRows set, each lookup is
 // instead an aggregate of the very rows Input reads — the spanset aggregate a
 // search ends in, joined beside its input to keep and decorate the spans of
 // the spansets it passes — and takes the search's window as Input does. Only

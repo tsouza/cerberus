@@ -59,65 +59,51 @@ func LowerSearch(ctx context.Context, expr *traceql.RootExpr, s schema.Traces) (
 		span.RecordError(err)
 		return nil, nil, err
 	}
-	// The request window resolves from ctx for BOTH the span-search path
-	// (handler.go WithSearchWindow) and the metrics handlers (which thread it too
-	// — see internal/api/tempo/metrics_query_range.go et al.). searchWindowFromCtx
-	// returns zero times for callers that pass no window (spec/property harnesses,
-	// /traces/{id}).
-	start, end := searchWindowFromCtx(ctx)
-	// A drain lowering (WithSearchDrain) reads the window widened by the
-	// maximum trace duration, and its per-trace subqueries read no further.
-	start, end, s = drainLowering(ctx, start, end, s)
-	// LEAF stamping is SEARCH-ONLY. The /api/search trace-limit + window folds
-	// apply to the chplan-leaf scans of a SPAN search plan. A metrics query
-	// (MetricsPipeline / MetricsSecondStage) gets its leaf time bound from the
-	// /api/metrics/query_range handler's RangeWindow wrap, never from these
-	// stamps — and its leaves must NOT take the request window even if the query
-	// is (mis)routed through /api/search with a limit. Gating here keeps the
-	// "only span plans reach these stamps' chplan.PushLeafPredicate" invariant
-	// enforced rather than conventional, so the generic leaf recurse can never
-	// fold the request window onto a metrics-pipeline leaf.
+	// A span search reads the request window the search handlers thread
+	// (WithSearchWindow); searchWindowFromCtx returns zero times for callers
+	// that pass no window (spec/property harnesses, /traces/{id}). A metrics
+	// pipeline is windowed at emit time instead, from the RangeWindow the
+	// metrics handlers wrap it in (chplan.BoundMetricsPerTraceSubqueries), so
+	// none of these stamps reaches a metrics plan's leaves.
 	if expr.MetricsPipeline == nil && expr.MetricsSecondStage == nil {
+		start, end := searchWindowFromCtx(ctx)
+		// A drain lowering (WithSearchDrain) reads the window widened by the
+		// maximum trace duration, and its per-trace subqueries read no further.
+		rowsStart, rowsEnd, rowsSchema := drainLowering(ctx, start, end, s)
+		limit := searchTraceLimit(ctx)
 		// Bound the nested-set numbering walk to the N traces /api/search will
 		// return, ranked within the request window (no-op unless the request set
 		// a limit AND the plan is a select() over the Drilldown structure shape
-		// — see search_limit.go).
-		plan = stampNestedSetTraceLimit(plan, searchTraceLimit(ctx), start, end, s)
+		// — see search_limit.go). A drain ranks over the request window too:
+		// it reads the traces chosen over it.
+		plan = stampNestedSetTraceLimit(plan, limit, start, end, s)
+		// That bound chooses the response's traces itself, inside the plan,
+		// so the plan reads their rows drained, as the plain shape's
+		// SearchTraceLimit does: no second phase reads them again.
+		if numberingBoundToResponse(plan) {
+			rowsStart, rowsEnd, rowsSchema = drainLowering(WithSearchDrain(ctx), start, end, s)
+		}
 		// Push the response trace limit + request window into the plain-search
 		// row source (a bare Scan or Filter(Scan)) so /api/search drains only the
 		// N newest traces in the window instead of buffering every matching span
 		// (the summaries-drain OOM). No-op unless the request set a limit AND the
 		// plan is a plain search — structural / set-op plans are left unchanged.
-		plan = stampSearchTraceLimit(plan, searchTraceLimit(ctx), start, end, s)
+		plan = stampSearchTraceLimit(plan, limit, rowsStart, rowsEnd, rowsSchema)
 		// Bound a plain search ending in coalesce() or a bare by() the same
 		// way, below the stage's aggregate, so it groups only the spans of the
 		// traces the response keeps (see search_limit.go).
-		plan = stampEnvelopeAggregateTraceLimit(plan, searchTraceLimit(ctx), start, end, s)
-		// Fold the request window into the leaf scans of the COMPOUND search
-		// shapes (&&/||, structural, select(nestedSet*), AGGREGATE) that
-		// stampSearchTraceLimit leaves untouched, so they scan only [start, end]
-		// instead of full retention. Runs last so it skips the already-windowed
-		// plain-search SearchTraceLimit node (no double-fold).
-		plan = stampSearchWindow(plan, searchTraceLimit(ctx), start, end, s)
+		plan = stampEnvelopeAggregateTraceLimit(plan, limit, rowsStart, rowsEnd, rowsSchema)
+		// Every other read takes the search's TraceWindow: the span rows the
+		// search answers with read the request window, and everything a
+		// trace is evaluated against — per-trace subqueries, structural
+		// partner sides, the recursive root walks, closures and nested-set
+		// numbering walks — reads it widened by the maximum trace duration.
+		// The plain-search SearchTraceLimit built above keeps its windows.
+		plan = stampTraceWindow(plan, limit, rowsStart, rowsEnd, rowsSchema)
 		// The spanset rows read the window plan reads; the handlers restrict
 		// them to the traces plan answers.
-		spanSets = stampSearchWindow(spanSets, searchTraceLimit(ctx), start, end, s)
+		spanSets = stampTraceWindow(spanSets, limit, rowsStart, rowsEnd, rowsSchema)
 	}
-	// RECURSIVE-ARM stamping is UNIVERSAL — search AND metrics. The
-	// EMITTER-SYNTHETIC recursive spans scans (the nested-set numbering CTE on
-	// NestedSetAnnotate, the structural closure's anchor and step arms on
-	// StructuralJoin) scan the physical spans table directly inside a WITH
-	// RECURSIVE, where no leaf predicate reaches. The stamp arms their window
-	// with the request window; on the metrics path the emitter then sets it to
-	// the span the RangeWindow reads (chplan.BoundMetricsPerTraceSubqueries), so
-	// a metrics pipeline over a structural / nested-set source
-	// (`{ } >> { } | rate()`) neither reads full retention behind the inert
-	// `TraceId IN (<seed>)` nor misses a parent that precedes start. The stamp
-	// needs only a non-zero [start,end] + tsCol, independent of the response
-	// trace limit, so it runs for every plan; a zero window no-ops, keeping
-	// non-windowed callers byte-identical.
-	plan = stampRecursiveScanWindow(plan, start, end, s)
-	spanSets = stampRecursiveScanWindow(spanSets, start, end, s)
 	span.SetAttributes(cerbtrace.AttrPlanNodeCount.Int(cerbtrace.CountNodes(plan)))
 	return plan, spanSets, nil
 }

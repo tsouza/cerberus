@@ -1,0 +1,60 @@
+# A windowed negated structural search sees an ancestor that starts before
+# the window: `{ name = "pay" } !>> { name = "commit" }`.
+#
+# The request window is [11:00:35, 12:00:00]; the relation reads its partner
+# spans, root walk and closure over it widened by the maximum trace duration
+# (1h), [10:00:35, 13:00:00], as reference Tempo evaluates the relation over
+# every span of each trace that overlaps the window.
+#
+#   trace d1  overlaps the window through a5 alone
+#     a1 root   'checkout' 10:59:00   before the window
+#     a2 ⤷ a1   'pay'      10:59:30   before the window
+#     a3 ⤷ a2   'query'    10:59:50   before the window
+#     a5 ⤷ a3   'commit'   11:00:40
+#   trace d4  inside the window
+#     e1 root   'checkout' 11:00:50
+#     e2 ⤷ e1   'commit'   11:00:55
+#   trace d5  inside the window
+#     f1 root   'commit'   11:01:00
+#
+# Matches e2 and f1, which have no `pay` ancestor; a5's ancestor a2 lies
+# before the window. Read over the request window alone, a5 would have no
+# ancestor and would match too.
+-- search_limit --
+20
+-- search_window --
+1777633235 1777636800
+-- query.traceql --
+{ name = "pay" } !>> { name = "commit" }
+-- seed --
+CREATE TABLE otel_traces (
+    TraceId String,
+    SpanId String,
+    ParentSpanId String,
+    SpanName String DEFAULT '',
+    Duration UInt64 DEFAULT 0,
+    Timestamp DateTime64(9),
+    ResourceAttributes Map(String, String) DEFAULT map(),
+    SpanAttributes Map(String, String) DEFAULT map(),
+    ServiceName String DEFAULT '',
+    StatusCode String DEFAULT '',
+    StatusMessage String DEFAULT '',
+    SpanKind String DEFAULT '',
+    ScopeName String DEFAULT '',
+    ScopeVersion String DEFAULT '',
+    Links Nested(TraceId String, SpanId String, TraceState String, Attributes Map(LowCardinality(String), String))
+) ENGINE = MergeTree ORDER BY (Timestamp, SpanId);
+INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, Duration, SpanName) VALUES
+    ('d1000000000000000000000000000001', '00000000000000a1', '',                 toDateTime64('2026-05-01 10:59:00', 9), 1000000000, 'checkout'),
+    ('d1000000000000000000000000000001', '00000000000000a2', '00000000000000a1', toDateTime64('2026-05-01 10:59:30', 9), 1000000000, 'pay'),
+    ('d1000000000000000000000000000001', '00000000000000a3', '00000000000000a2', toDateTime64('2026-05-01 10:59:50', 9), 1000000000, 'query'),
+    ('d1000000000000000000000000000001', '00000000000000a5', '00000000000000a3', toDateTime64('2026-05-01 11:00:40', 9), 1000000000, 'commit'),
+    ('d4000000000000000000000000000004', '00000000000000e1', '',                 toDateTime64('2026-05-01 11:00:50', 9), 1000000000, 'checkout'),
+    ('d4000000000000000000000000000004', '00000000000000e2', '00000000000000e1', toDateTime64('2026-05-01 11:00:55', 9), 1000000000, 'commit'),
+    ('d5000000000000000000000000000005', '00000000000000f1', '',                 toDateTime64('2026-05-01 11:01:00', 9), 1000000000, 'commit');
+-- expected_rows --
+[]
+-- parity --
+oracle: tempo
+endpoint: /api/search
+scope: full

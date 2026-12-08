@@ -172,21 +172,23 @@ type SearchRun struct {
 // trace's matching spans outside the request window too, when its plan drains
 // (drainsChosenTraces):
 //
-//   - A direct structural relation (`>`, `<`, `~` and their union forms,
-//     alone or under a `| select(...)`) first runs as the single query over
-//     the request window. drainIfOutside then asks whether any chosen trace
-//     has a span inside the drain window but outside the request window. Only
-//     then does it re-read the chosen traces drained (drainChosen) and answer
-//     from that read instead.
+//   - A direct structural relation (`>`, `<`, `~` and their negated and
+//     union forms, alone or under a `| select(...)`) first runs as the single
+//     query over the request window. drainIfOutside then asks whether any
+//     chosen trace has a span inside the drain window but outside the request
+//     window. Only then does it re-read the chosen traces drained
+//     (drainChosen) and answer from that read instead.
 //   - A recursive structural relation (the split's target) reads its phase B
 //     drained: its phase B is a read of its own whichever window it reads, so
 //     reading the drain window in it costs no extra statement.
-//   - Any other draining shape (a spanset operation, a pipeline) ranks its
-//     top-N traces over the request window in phase A (newestTracesPlan) and
-//     reads them drained in phase B.
+//   - Any other draining shape (a spanset operation, a pipeline, a
+//     nested-set annotation) ranks its top-N traces over the request window
+//     in phase A (newestTracesPlan) and reads them drained in phase B.
 //
-// The plain shape drains inside its own plan (chplan.SearchTraceLimit's Rank)
-// and stays on the single-query path, as does every other shape.
+// The plain shape drains inside its own plan (chplan.SearchTraceLimit's Rank),
+// as does the structure tab's bounded nested-set numbering (its
+// BoundedTraceScope gate chooses the traces), and stays on the single-query
+// path, as does every other shape.
 //
 // The structural split is default-on, switchable off
 // (CERBERUS_TEMPO_STRUCTURAL_TWO_PHASE=false); switched off, the split's
@@ -237,20 +239,25 @@ func (h *Handler) searchResult(ctx context.Context, query string, limit int) (Se
 
 // drainsChosenTraces reports whether a lowered search plan reads its chosen
 // traces' matching spans in a phase B of its own: a spanset operation (`&&`,
-// `||`), a positive or union structural relation of any kind or a pipeline
-// filter, over span filters with any trace-scoped intrinsic or
+// `||`), a structural relation of any kind, a nested-set annotation or a
+// pipeline filter, over span filters with any trace-scoped intrinsic or
 // spanset-aggregate operand they carry, under the projection that reads the
 // search envelope's values off its span rows (traceql's decorateSpans) or
-// not. Every such shape is
-// monotone in the window — reading more of a chosen trace's spans only adds
-// matching spans, never removes one — so each chosen trace keeps the spans it
-// matched inside the request window and gains its matching spans outside it.
+// not. Every such shape is monotone in the window its span rows read —
+// reading more of a chosen trace's spans only adds matching spans, never
+// removes one — so each chosen trace keeps the spans it matched inside the
+// request window and gains its matching spans outside it. A structural
+// relation or a nested-set numbering is so only because everything a trace
+// is evaluated against already reads the window widened by the maximum trace
+// duration (chplan.WindowTraceEvaluation): the partner side whose span can
+// make a negated relation's span stop matching, the root walk, the closure
+// and the numbering walk read the same spans in the ranking as in the drain.
 //
-// Excluded: the plain shape (a chplan.SearchTraceLimit, decorated or not),
-// which drains inside its own plan; a negated structural relation, whose matches a wider
-// read can remove (a span outside the window can be the ancestor that makes a
-// span inside it no longer match); the nested-set annotation; and a
-// top-level spanset aggregate, which returns one row per trace.
+// Excluded: the plain shape (a chplan.SearchTraceLimit, decorated or not)
+// and a nested-set annotation bounded to the response's traces (the
+// structure tab, NestedSetAnnotate.TraceLimit), which each drain inside
+// their own plan; and a top-level spanset aggregate, which returns one row
+// per trace.
 func drainsChosenTraces(n chplan.Node) bool {
 	switch v := n.(type) {
 	case *chplan.Scan:
@@ -261,15 +268,36 @@ func drainsChosenTraces(n chplan.Node) bool {
 		return drainsChosenTraces(v.Input)
 	case *chplan.TraceLookupFilter:
 		return drainsChosenTraces(v.Input)
+	case *chplan.NestedSetAnnotate:
+		return v.TraceLimit == 0 && drainsChosenTraces(v.Input)
 	case *chplan.SetOperation:
 		switch v.Op {
 		case chplan.SetIntersect, chplan.SetUnion:
 			return drainsChosenTraces(v.Left) && drainsChosenTraces(v.Right)
 		}
 	case *chplan.StructuralJoin:
-		return !v.Op.IsNegated() && drainsChosenTraces(v.Left) && drainsChosenTraces(v.Right)
+		return drainsChosenTraces(v.Left) && drainsChosenTraces(v.Right)
 	}
 	return false
+}
+
+// ChosenTracesSource returns the rows SearchResult answers a windowed search
+// with, as one row source, for a caller that runs one statement where
+// SearchResult runs two: plan is the search lowered over the request window,
+// drained the same search lowered under traceql_lower.WithSearchDrain. When
+// the search drains, that is drained restricted to the limit traces
+// newestTracesPlan chooses over plan — the traces phase A chooses — and ok
+// is true; otherwise SearchResult answers with plan itself, which is
+// returned. The spec lanes answer a windowed search fixture with it.
+func ChosenTracesSource(ctx context.Context, plan, drained chplan.Node, s schema.Traces, limit int) (source chplan.Node, ok bool) {
+	if !traceql_lower.SearchDrains(ctx, s) || !drainsChosenTraces(plan) {
+		return plan, false
+	}
+	chosen := &chplan.InSubquery{
+		Left:     &chplan.ColumnRef{Name: s.TraceIDColumn},
+		Subquery: newestTracesPlan(chplan.CloneNode(plan), s, limit),
+	}
+	return chplan.PushLeafPredicate(drained, chosen), true
 }
 
 // isStructuralSearch reports whether a lowered search plan is a structural

@@ -155,30 +155,39 @@ type StructuralJoin struct {
 
 	MaxDepth int
 
-	// TimestampColumn names the spans Timestamp column the recursive
-	// closure's step scan is partition-pruned on. It is set together with
-	// WindowStartNano / WindowEndNano by the /api/search lowering window
-	// stamp; left "" on every other path (metrics, spec/property
-	// harnesses, direct-join tests), in which case the emitter renders the
-	// step scan without a request-window predicate (byte-identical to the
-	// pre-window output). When set, it also arms the emit-time fail-closed
-	// guard (chsql.requireSpansScanWindow): a step scan that opted into
-	// windowing but reaches emit with a zero window is rejected rather than
-	// scanning full retention.
+	// TimestampColumn names the spans Timestamp column the window fields
+	// below bound. It is set together with them by WindowTraceEvaluation;
+	// left "" on every other path (the spec/property harnesses, direct-join
+	// tests), in which case the emitter renders the recursive spans scans
+	// without a window predicate. When set, it also arms the emit-time
+	// fail-closed guard (chsql.requireSpansScanWindow): a recursive scan that
+	// opted into windowing but reaches emit with a zero window is rejected
+	// rather than scanning full retention.
 	TimestampColumn string
 
-	// WindowStartNano / WindowEndNano (unix nanoseconds, 0 = unset) carry the
-	// /api/search request window the recursive closure's step scan of the spans
-	// table is bounded by, so ClickHouse can partition-prune it instead of
-	// reading full retention to satisfy the inert `t.TraceId IN (<seed>)`
-	// membership (the seed-id IN never prunes partitions). They are set
-	// alongside TimestampColumn on the search path only; every other path leaves
-	// them 0 and the step scan stays unwindowed. The window bounds which spans
-	// the walk traverses — at the window edge a trace whose intermediate spans
-	// fall outside [start,end] degrades to a partial closure, the same residual
-	// approximation boundedRootScopeFrag already accepts to keep the gate cheap.
+	// WindowStartNano / WindowEndNano (unix nanoseconds, both inclusive,
+	// 0 = unset) bound every spans scan the emitter synthesises for this
+	// relation — the root walk gating Left, and the recursive closure's
+	// anchor and step arms — to the statement's trace window: the statement
+	// window widened by the maximum trace duration on both sides
+	// (TraceWindow). A trace no longer than that duration which overlaps the
+	// statement window is walked whole, so a span inside the window keeps an
+	// ancestor or a root that precedes it. The window also lets ClickHouse
+	// partition-prune those scans, which the inert `t.TraceId IN (<seed>)`
+	// membership never does.
 	WindowStartNano int64
 	WindowEndNano   int64
+
+	// RowsStartNano / RowsEndNano (unix nanoseconds, both inclusive,
+	// 0 = unset) bound a union relation's (`&>>`) output rows to the
+	// statement window. A union returns the spans of both sides that take
+	// part in it, so each side is also the other's partner and reads the
+	// trace window; the relation then keeps the spans that lie in the
+	// statement window, as a positive relation's answer side reads it.
+	// WindowTraceEvaluation sets them on a union relation whose rows the
+	// statement answers with; every other relation leaves them 0.
+	RowsStartNano int64
+	RowsEndNano   int64
 
 	// TraceIDRestriction, when non-empty, confines every physical spans scan
 	// of the closure (the anchor seed, the recursive step `t`, and the R
@@ -247,7 +256,9 @@ func (j *StructuralJoin) Equal(other Node) bool {
 	}
 	if j.TimestampColumn != o.TimestampColumn ||
 		j.WindowStartNano != o.WindowStartNano ||
-		j.WindowEndNano != o.WindowEndNano {
+		j.WindowEndNano != o.WindowEndNano ||
+		j.RowsStartNano != o.RowsStartNano ||
+		j.RowsEndNano != o.RowsEndNano {
 		return false
 	}
 	if j.CandidatePrefilter != o.CandidatePrefilter {
