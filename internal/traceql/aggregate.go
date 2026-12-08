@@ -13,9 +13,9 @@ import (
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
-// Aggregate output-column aliases for the second-stage spanset
-// aggregates (`| count()`, `| sum(...)`, `| avg(...)`, `| max(...)`,
-// `| min(...)`).
+// Aggregate output-column aliases for the spanset aggregate a scalar
+// filter compares (`| count() > 1`, `| sum(...) > 1s`, `| avg(...)`,
+// `| max(...)`, `| min(...)` under a comparison).
 //
 // TraceQL semantics make the spanset aggregates trace-scoped: `{ ... }
 // | count() > 0` returns one row per matching trace, NOT a single
@@ -70,8 +70,9 @@ const (
 	aggTraceEndNsAlias   = "TraceEndNs"
 )
 
-// lowerAggregate handles `| count()`, `| sum(...)`, `| avg(...)`,
-// `| max(...)`, `| min(...)`. count() has no inner expression — we
+// lowerAggregate lowers the spanset aggregate a scalar filter compares:
+// `count()`, `sum(...)`, `avg(...)`, `max(...)`, `min(...)` on the left of
+// `| count() > 1` and its kin. count() has no inner expression — we
 // aggregate the constant 1 per row. The other four read the inner
 // FieldExpression via the in-house Aggregate.InnerExpr() accessor
 // (internal/traceql/ast).

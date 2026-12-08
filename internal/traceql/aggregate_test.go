@@ -11,9 +11,9 @@ import (
 	"github.com/tsouza/cerberus/internal/traceql"
 )
 
-// TestLowerSpansetAggregate_PerTraceShape asserts that
-// `| count()` / `| avg()` / `| sum()` / `| min()` / `| max()`
-// — the second-stage spanset aggregates — lower to a
+// TestLowerSpansetAggregate_PerTraceShape asserts that the spanset
+// aggregate a scalar filter compares — `count()` / `avg()` / `sum()` /
+// `min()` / `max()` in `| count() > 0` and its kin — lowers to a
 // chplan.Aggregate with TraceId in GroupBy and the per-trace
 // envelope columns (MetricName / ResourceAttrs / TimeUnix) in
 // AggFuncs. Pins the wire contract behind the per-trace

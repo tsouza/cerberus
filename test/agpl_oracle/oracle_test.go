@@ -292,8 +292,6 @@ func astElement(e ast.PipelineElement) string {
 		return "(coalesce)"
 	case ast.SelectOperation:
 		return "(select-str " + strconv.Quote(normStr(v.String())) + ")"
-	case ast.Aggregate:
-		return "(agg-str " + strconv.Quote(normStr(v.String())) + ")"
 	case ast.Pipeline:
 		return astPipeline(v)
 	default:
@@ -324,8 +322,17 @@ func astScalar(se ast.ScalarExpression) string {
 		return "(agg-str " + strconv.Quote(normStr(v.String())) + ")"
 	case ast.Static:
 		return astStatic(v)
-	case ast.Pipeline:
-		return astPipeline(v)
+	case ast.ScalarOperation:
+		return fmt.Sprintf("(scop %d %s %s)", int(v.Op), astScalar(v.LHS), astScalar(v.RHS))
+	case ast.ScalarPipeline:
+		// The reference holds a scalar pipeline as a Pipeline whose last
+		// element is the aggregate.
+		parts := make([]string, 0, len(v.Stages.Elements)+1)
+		for _, e := range v.Stages.Elements {
+			parts = append(parts, astElement(e))
+		}
+		parts = append(parts, astScalar(v.Aggregate))
+		return "(pipe " + strings.Join(parts, " ") + ")"
 	default:
 		panic(fmt.Sprintf("ast: unhandled scalar expr %T", se))
 	}
@@ -455,6 +462,8 @@ func tqScalar(se tempo.ScalarExpression) string {
 		return "(agg-str " + strconv.Quote(normStr(v.String())) + ")"
 	case tempo.Static:
 		return tqStatic(v)
+	case tempo.ScalarOperation:
+		return fmt.Sprintf("(scop %d %s %s)", int(v.Op), tqScalar(v.LHS), tqScalar(v.RHS))
 	case tempo.Pipeline:
 		return tqPipeline(v)
 	default:
