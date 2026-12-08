@@ -54,11 +54,13 @@ import (
 
 type tagValuesFilterKey struct{}
 
-// WithTagValuesFilter returns ctx marked as lowering the `q` filter of a
-// tag-values request. Reference Tempo narrows tag values by the query's
-// condition groups (pkg/traceql lenient_extract.go ExtractConditionGroups),
-// not by fetching spans and evaluating the query over them, so the lowering
-// leaves its spanset filters unrestricted by the fetch layer (#4409).
+// WithTagValuesFilter returns ctx marked as lowering a tag-discovery
+// request's narrowing filter. Reference Tempo narrows tag names and values by
+// the query's condition groups (pkg/traceql lenient_extract.go
+// ExtractConditionGroups), not by fetching spans and evaluating the query
+// over them; the filter joining those groups already is what the storage
+// layer reads, so the lowering leaves its spanset filters unrestricted by the
+// fetch layer.
 func WithTagValuesFilter(ctx context.Context) context.Context {
 	return context.WithValue(ctx, tagValuesFilterKey{}, true)
 }
@@ -81,6 +83,13 @@ var dedicatedColumnAttrs = map[traceql.AttributeScope][]string{
 		"http.request.method", "http.response.status_code", "http.route",
 		"url.path", "url.route", "server.address", "server.port",
 	},
+}
+
+// DedicatedColumnAttributes returns the attributes of scope that vparquet
+// stores in columns of their own (dedicatedColumnAttrs); nil for a scope with
+// none.
+func DedicatedColumnAttributes(scope traceql.AttributeScope) []string {
+	return slices.Clone(dedicatedColumnAttrs[scope])
 }
 
 // fetchRestriction is the predicate a span satisfies when reference Tempo's
@@ -243,7 +252,7 @@ func appendUnique(list []traceql.FieldExpression, e traceql.FieldExpression) []t
 // (`.foo`), which the storage layer matches on either the span or its
 // resource and which clears AllConditions.
 func unscopedAttribute(a traceql.Attribute) bool {
-	return a.Intrinsic == traceql.IntrinsicNone && a.Scope == traceql.AttributeScopeNone && !a.Parent
+	return a.Unscoped() && !a.Parent
 }
 
 // traceLevelIntrinsic reports whether a is an intrinsic of the whole trace,

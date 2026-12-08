@@ -5,6 +5,7 @@
   "cases": [
     "metrics_range | metrics_histogram_over_time_span_int_attr",
     "search | coalesce_all_spans",
-    "search | duration_gt_dynamic_attribute"
+    "search | duration_gt_dynamic_attribute",
+    "tag_values_v2 | tag_values_v2_condition_group_negated"
   ]
 }

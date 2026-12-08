@@ -6,6 +6,7 @@
     "search | fetch_and_not_kind",
     "search | pipeline_tail_filter_after_by",
     "search | scoped_instrumentation_name",
-    "search | scoped_span_status_message"
+    "search | scoped_span_status_message",
+    "tag_values_v2 | tag_values_v2_condition_group_static_branch"
   ]
 }

@@ -1,145 +1,70 @@
 package ast
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
-func TestParseLenientRemovesIncompleteMatchers(t *testing.T) {
+// TestParseLenientCleansAsTempo pins the lenient parse on reference Tempo's
+// own cases (pkg/traceql/lenient_parser_test.go): the operator of a matcher
+// with no value is removed, a connector left with nothing to join and an
+// emptied pair of parentheses go with it, unclosed braces are closed, a filter
+// left with its attribute alone becomes `true`, and the pipeline after the
+// first `|` is kept as written.
+func TestParseLenientCleansAsTempo(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name       string
-		query      string
-		want       string
-		wantAbsent string
+	for _, tc := range []struct {
+		query, want string
+		// strictParses marks a query the strict parse accepts; the lenient
+		// parse returns it as written, with none of Parse's rewrites.
+		strictParses bool
 	}{
-		{
-			name:       "only incomplete matcher",
-			query:      `{ resource.cluster = }`,
-			want:       "true",
-			wantAbsent: "cluster",
-		},
-		{
-			name:       "valid conjunct survives",
-			query:      `{ span.http.method = "GET" && resource.cluster = }`,
-			want:       "http.method",
-			wantAbsent: "cluster",
-		},
-		{
-			name:       "multiple incomplete matchers",
-			query:      `{ span.partial = || resource.cluster = }`,
-			want:       "true",
-			wantAbsent: "partial",
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if _, err := Parse(tc.query); err == nil {
-				t.Fatalf("strict Parse(%q) succeeded; autocomplete leniency leaked into the language parser", tc.query)
-			}
-			expr, err := ParseLenient(tc.query)
-			if err != nil {
-				t.Fatalf("ParseLenient(%q): %v", tc.query, err)
-			}
-			rendered := expr.String()
-			if !strings.Contains(rendered, tc.want) {
-				t.Fatalf("ParseLenient(%q) = %q, want fragment %q", tc.query, rendered, tc.want)
-			}
-			if strings.Contains(rendered, tc.wantAbsent) {
-				t.Fatalf("ParseLenient(%q) = %q, incomplete matcher %q survived", tc.query, rendered, tc.wantAbsent)
-			}
-		})
-	}
-}
-
-func TestParseLenientKeepsUnrelatedSyntaxErrors(t *testing.T) {
-	t.Parallel()
-	if _, err := ParseLenient("{{{"); err == nil {
-		t.Fatal("ParseLenient accepted an unrelated malformed query")
+		{query: `{ resource.cluster = }`, want: `{ true }`},
+		{query: `{ span.http.method = "GET" && resource.cluster = }`, want: "{ (span.http.method = `GET`) && resource.cluster }"},
+		{query: `{ span.partial = || resource.cluster = }`, want: `{ span.partial || resource.cluster }`},
+		{query: `{ .a = && .b = && .c = 1 }`, want: `{ (.a && .b) && (.c = 1) }`},
+		{query: `{ .a > && .b < }`, want: `{ .a && .b }`},
+		{query: `{ !.foo = }`, want: `{ !.foo }`},
+		{query: `{ parent.span.foo = }`, want: `{ true }`},
+		{query: `{ event:name = }`, want: `{ true }`},
+		{query: `{ (.a = ) && .b = 1 }`, want: `{ .a && (.b = 1) }`},
+		{query: `{ ((.a = ) && .b = 1) || .c = 2 }`, want: `{ (.a && (.b = 1)) || (.c = 2) }`},
+		{query: `{ 200 = .status_code && .method = }`, want: `{ (200 = .status_code) && .method }`},
+		{query: `{ span."foo bar" = "baz" && resource."service name" = }`, want: "{ (span.\"foo bar\" = `baz`) && resource.\"service name\" }"},
+		// A connector with nothing on one side, and parentheses left empty.
+		{query: `{ resource.service.name = "checkout" && }`, want: "{ resource.service.name = `checkout` }"},
+		{query: `{ ( .a = "x" || ) }`, want: "{ .a = `x` }"},
+		{query: `{ && }`, want: `{ true }`},
+		// Unclosed braces are closed.
+		{query: `{ .a = 1 && .b =`, want: `{ (.a = 1) && .b }`},
+		{query: `{ 2 = .b `, want: `{ 2 = .b }`},
+		{query: `{resource.service_name = "foo" && span.http.target=`, want: "{ (resource.service_name = `foo`) && span.http.target }"},
+		// Spanset operations and the pipeline.
+		{query: `{ span.a = } && { span.b = "x" }`, want: "{ true } && { span.b = `x` }"},
+		{query: `{ .a = } >> { .b = } >> { .c = "foo" }`, want: "{ true } >> { true } >> { .c = `foo` }"},
+		{query: `{ .foo = "bar" && .baz = } | rate() by (.qux)`, want: "{ (.foo = `bar`) && .baz } | rate() by(.qux)"},
+		{query: `{ .foo = } | count() > 5`, want: `{ true } | count() > 5`},
+		{query: `{ span.a = "x" || span.a = "y" }`, want: "{ (span.a = `x`) || (span.a = `y`) }", strictParses: true},
+	} {
+		if _, err := Parse(tc.query); (err == nil) != tc.strictParses {
+			t.Fatalf("strict Parse(%q) error = %v, want an error: %v", tc.query, err, !tc.strictParses)
+		}
+		expr, err := ParseLenient(tc.query)
+		if err != nil {
+			t.Fatalf("ParseLenient(%q): %v", tc.query, err)
+		}
+		if got := expr.String(); got != tc.want {
+			t.Errorf("ParseLenient(%q) = %s, want %s", tc.query, got, tc.want)
+		}
 	}
 }
 
-func TestReplaceIncompleteMatchersRequiresOperandAndRightBoundary(t *testing.T) {
+// TestParseLenientKeepsUnrecoveredErrors pins the queries the cleanup does not
+// rescue: a syntax error it does not touch, and an incomplete matcher after
+// the first `|`, which the cleanup leaves as written.
+func TestParseLenientKeepsUnrecoveredErrors(t *testing.T) {
 	t.Parallel()
-
-	tests := []struct {
-		name        string
-		tokens      []token
-		wantChanged bool
-		wantKinds   []tokenKind
-	}{
-		{
-			name:      "comparison cannot be its own operand",
-			tokens:    []token{{kind: tokOpenBrace}, {kind: tokEq}, {kind: tokCloseBrace}},
-			wantKinds: []tokenKind{tokOpenBrace, tokEq, tokCloseBrace},
-		},
-		{
-			name:      "right operand is not incomplete",
-			tokens:    []token{{kind: tokName}, {kind: tokEq}, {kind: tokInteger}},
-			wantKinds: []tokenKind{tokName, tokEq, tokInteger},
-		},
-		{
-			name:      "trailing comparison has no boundary token",
-			tokens:    []token{{kind: tokName}, {kind: tokEq}},
-			wantKinds: []tokenKind{tokName, tokEq},
-		},
-		{
-			name:        "operand may start the token slice",
-			tokens:      []token{{kind: tokName}, {kind: tokEq}, {kind: tokCloseBrace}},
-			wantChanged: true,
-			wantKinds:   []tokenKind{tokTrue, tokCloseBrace},
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got, changed := replaceIncompleteMatchers(tc.tokens)
-			if changed != tc.wantChanged {
-				t.Fatalf("replaceIncompleteMatchers changed = %v, want %v", changed, tc.wantChanged)
-			}
-			if len(got) != len(tc.wantKinds) {
-				t.Fatalf("replaceIncompleteMatchers returned %d tokens, want %d: %+v", len(got), len(tc.wantKinds), got)
-			}
-			for i, want := range tc.wantKinds {
-				if got[i].kind != want {
-					t.Fatalf("replaceIncompleteMatchers token %d = %v, want %v", i, got[i].kind, want)
-				}
-			}
-		})
-	}
-}
-
-// TestReplaceIncompleteMatchersScansPastAnUnrepairableComparison pins that a
-// comparison with no operand to its left — one that sits directly on a matcher
-// start boundary, so the backward scan lands on the comparison itself — is
-// SKIPPED rather than ending the scan. Turning that `continue` into a `break`
-// abandons every later token, so the genuinely incomplete matcher after it is
-// left in place and the lenient parse reports no change at all.
-func TestReplaceIncompleteMatchersScansPastAnUnrepairableComparison(t *testing.T) {
-	t.Parallel()
-	// `{ = && .x = }`: the first `=` has no left operand; the second one has.
-	toks := []token{
-		{kind: tokOpenBrace},
-		{kind: tokEq},
-		{kind: tokAnd},
-		{kind: tokName},
-		{kind: tokEq},
-		{kind: tokCloseBrace},
-	}
-	want := []tokenKind{tokOpenBrace, tokEq, tokAnd, tokTrue, tokCloseBrace}
-
-	got, changed := replaceIncompleteMatchers(toks)
-	if !changed {
-		t.Fatalf("replaceIncompleteMatchers changed = false, want true: the second matcher is repairable")
-	}
-	if len(got) != len(want) {
-		t.Fatalf("replaceIncompleteMatchers returned %d tokens, want %d: %+v", len(got), len(want), got)
-	}
-	for i, w := range want {
-		if got[i].kind != w {
-			t.Fatalf("replaceIncompleteMatchers token %d = %v, want %v", i, got[i].kind, w)
+	for _, q := range []string{`{{{`, `{ .foo = "bar" } | { .baz = }`} {
+		if _, err := ParseLenient(q); err == nil {
+			t.Errorf("ParseLenient(%q) succeeded, want the original parse error", q)
 		}
 	}
 }

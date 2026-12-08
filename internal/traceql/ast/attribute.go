@@ -77,6 +77,12 @@ func NewIntrinsic(n Intrinsic) Attribute {
 	return Attribute{Scope: AttributeScopeNone, Name: n.String(), Intrinsic: n}
 }
 
+// Unscoped reports whether a is an attribute named with no scope (`.foo`),
+// which reads the span and the resource attributes alike.
+func (a Attribute) Unscoped() bool {
+	return a.Intrinsic == IntrinsicNone && a.Scope == AttributeScopeNone
+}
+
 // SameField reports whether a and b name the same field: the same
 // intrinsic whatever its spelling, or the same attribute name in the same
 // scope and parent qualification.

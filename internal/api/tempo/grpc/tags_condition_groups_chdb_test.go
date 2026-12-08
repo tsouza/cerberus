@@ -1,0 +1,172 @@
+//go:build chdb
+
+// chDB-backed pin for the `q` narrowing of the V2 tag-discovery RPCs: the
+// gRPC counterpart of api/tempo's TestTagDiscoveryConditionGroups_ChDB.
+package grpc_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/tsouza/cerberus/internal/chclienttest"
+	"github.com/tsouza/cerberus/internal/thirdparty/tempopb"
+	traceql "github.com/tsouza/cerberus/internal/traceql/ast"
+)
+
+// conditionGroupsSeed is two traces. Trace `…a1` (service checkout) is a
+// root `GET /checkout` with children carrying child.index "0" and "1".
+// Trace `…a2` (service payments) is a root `GET /payments` with a child
+// carrying child.index "2".
+const conditionGroupsSeed = `CREATE TABLE otel_traces (
+    Timestamp DateTime64(9),
+    TraceId String,
+    SpanId String,
+    ParentSpanId String,
+    SpanName String,
+    SpanKind LowCardinality(String),
+    ServiceName LowCardinality(String),
+    ResourceAttributes Map(String, String),
+    SpanAttributes Map(String, String),
+    Duration Int64,
+    StatusCode LowCardinality(String),
+    StatusMessage String,
+    ScopeName String,
+    ScopeVersion String
+) ENGINE = MergeTree ORDER BY (Timestamp, TraceId);
+INSERT INTO otel_traces VALUES
+    (toDateTime64('2026-05-01 11:00:00.000000001', 9), 'a0000000000000000000000000000aa1', '0000000000000001', '',                 'GET /checkout', 'Server',   'checkout', map('service.name', 'checkout'), map(),                    3000000, 'Unset', '', '', ''),
+    (toDateTime64('2026-05-01 11:00:00.000000002', 9), 'a0000000000000000000000000000aa1', '0000000000000002', '0000000000000001', 'charge',        'Client',   'checkout', map('service.name', 'checkout'), map('child.index', '0'), 1000,    'Unset', '', '', ''),
+    (toDateTime64('2026-05-01 11:00:00.000000003', 9), 'a0000000000000000000000000000aa1', '0000000000000003', '0000000000000001', 'render',        'Internal', 'checkout', map('service.name', 'checkout'), map('child.index', '1'), 1000,    'Unset', '', '', ''),
+    (toDateTime64('2026-05-01 11:00:01.000000001', 9), 'a0000000000000000000000000000aa2', '0000000000000004', '',                 'GET /payments', 'Server',   'payments', map('service.name', 'payments'), map(),                    3000000, 'Unset', '', '', ''),
+    (toDateTime64('2026-05-01 11:00:01.000000002', 9), 'a0000000000000000000000000000aa2', '0000000000000005', '0000000000000004', 'settle',        'Client',   'payments', map('service.name', 'payments'), map('child.index', '2'), 1000,    'Unset', '', '', '');`
+
+// TestTagDiscoveryConditionGroups_GRPC pins the values and span-scope names
+// the V2 tag RPCs stream for a `q`: reference Tempo's answer, narrowed by
+// the query's condition groups.
+func TestTagDiscoveryConditionGroups_GRPC(t *testing.T) {
+	c := chclienttest.NewChDB(t)
+	c.Seed(t, conditionGroupsSeed)
+	client, cleanup := dialChDBSearchServer(t, c)
+	t.Cleanup(cleanup)
+	//nolint:gosec // the fixture window is bounded well under 2^32 seconds.
+	start, end := uint32(time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC).Unix()), uint32(time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC).Unix())
+
+	values := func(t *testing.T, tag, q string) (string, error) {
+		t.Helper()
+		stream, err := client.SearchTagValuesV2(context.Background(), &tempopb.SearchTagValuesRequest{TagName: tag, Query: q, Start: start, End: end})
+		if err != nil {
+			return "", err
+		}
+		var out []string
+		for {
+			f, err := stream.Recv()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return "", err
+			}
+			for _, v := range f.TagValues {
+				out = append(out, v.Value)
+			}
+		}
+		sort.Strings(out)
+		return strings.Join(out, " "), nil
+	}
+	for _, tc := range []struct{ tag, q, want string }{
+		{"span.child.index", `{ resource.service.name = "checkout" }`, "0 1"},
+		{"span.child.index", `{ trace:rootName = "nonexistent" || true }`, ""},
+		{"span.child.index", `{ trace:rootName = "GET /payments" }`, "2"},
+		{"span.child.index", `{ resource.service.name = "payments" } | rate()`, "2"},
+		{"span.child.index", `{ resource.service.name = "checkout" } >> { span.child.index = "0" }`, "0 1 2"},
+		{"span.child.index", `{ !(resource.service.name = "checkout") }`, "0 1"},
+		{"span.child.index", `{ span.child.index = "9" || resource.service.name = "payments" }`, "2 9"},
+		{"span.child.index", `{ .service.name = "checkout" }`, "0 1 2"},
+		{"span.child.index", `{ resource.service.name = "checkout" && span.x = `, "0 1"},
+		{"span.child.index", `{ resource.service.name = "checkout" } | { span.x = }`, "0 1 2"},
+		{"span.child.index", `{ span:id = "0000000000000002" }`, "0 1 2"},
+	} {
+		t.Run("values/"+tc.q, func(t *testing.T) {
+			got, err := values(t, tc.tag, tc.q)
+			if err != nil {
+				t.Fatalf("SearchTagValuesV2: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	for _, tc := range []struct{ q, want string }{
+		{`{ trace:rootName = "nonexistent" || true }`, ""},
+		{`{ resource.service.name = "nonexistent" } | rate()`, ""},
+	} {
+		t.Run("names/"+tc.q, func(t *testing.T) {
+			stream, err := client.SearchTagsV2(context.Background(), &tempopb.SearchTagsRequest{Scope: "span", Query: tc.q, Start: start, End: end})
+			if err != nil {
+				t.Fatalf("SearchTagsV2: %v", err)
+			}
+			var names []string
+			for {
+				f, err := stream.Recv()
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					t.Fatalf("recv: %v", err)
+				}
+				for _, s := range f.Scopes {
+					if s.Name == "span" {
+						names = append(names, s.Tags...)
+					}
+				}
+			}
+			sort.Strings(names)
+			if got := strings.Join(names, " "); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("cap", func(t *testing.T) {
+		branches := make([]string, traceql.MaxConditionGroups+1)
+		for i := range branches {
+			branches[i] = fmt.Sprintf(`span.a = "%d"`, i)
+		}
+		_, err := values(t, "span.child.index", "{ "+strings.Join(branches, " || ")+" }")
+		var st interface{ GRPCStatus() *status.Status }
+		if !errors.As(err, &st) || st.GRPCStatus().Code() != codes.InvalidArgument {
+			t.Errorf("err %v, want InvalidArgument for a query past the condition-group cap", err)
+		}
+	})
+
+	// An unscoped requested tag counts each group twice, once per scope.
+	t.Run("unscoped tag cap", func(t *testing.T) {
+		for _, tc := range []struct {
+			groups int
+			ok     bool
+		}{{traceql.MaxConditionGroups / 2, true}, {traceql.MaxConditionGroups/2 + 1, false}} {
+			branches := make([]string, tc.groups)
+			for i := range branches {
+				branches[i] = fmt.Sprintf(`span.a = "%d"`, i)
+			}
+			_, err := values(t, ".child.index", "{ "+strings.Join(branches, " || ")+" }")
+			var st interface{ GRPCStatus() *status.Status }
+			if tc.ok && err != nil {
+				t.Errorf("%d groups: %v, want an answer", tc.groups, err)
+			}
+			if !tc.ok && (!errors.As(err, &st) || st.GRPCStatus().Code() != codes.InvalidArgument) {
+				t.Errorf("%d groups: err %v, want InvalidArgument", tc.groups, err)
+			}
+		}
+	})
+}

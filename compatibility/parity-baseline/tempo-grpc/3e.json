@@ -6,6 +6,7 @@
     "search | fetch_nil_on_arithmetic",
     "search | group_by_root_name_eq_name",
     "search | resource_service_name_eq_nil_rejected",
-    "search | scoped_event_name_absent"
+    "search | scoped_event_name_absent",
+    "tag_values_v2 | tag_values_v2_condition_group_unscoped"
   ]
 }
