@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // nestingDepthError is the text the parser fails with one level past
@@ -155,6 +156,55 @@ func TestNestingDepthBoundSurvivesHugeInput(t *testing.T) {
 			}
 			if groups, err := ExtractConditionGroups(in.query); groups != nil || err != nil {
 				t.Errorf("ExtractConditionGroups: got %v, %v; want no groups and no error, as for any query that does not parse", groups, err)
+			}
+		})
+	}
+}
+
+// TestNestingDepthBoundIgnoresTheRest pins that a query is refused at the
+// token where it goes past MaxNestingDepth, and the rest of it is never
+// read: a lexical error after that point is not the answer.
+func TestNestingDepthBoundIgnoresTheRest(t *testing.T) {
+	t.Parallel()
+	for name, in := range deepInputs() {
+		q := in.query + " `unterminated"
+		for entry, parse := range parseEntries {
+			if err := parse(q); err == nil || !strings.Contains(err.Error(), nestingDepthError) {
+				t.Errorf("%s %s with a lexical error after it: got %v; want %q", entry, name, err, nestingDepthError)
+			}
+		}
+	}
+}
+
+// maxCapLexicalErrorParseTime bounds how long a query within the default
+// size cap that nests deeply and ends in a lexical error takes to parse:
+// well under a second, a few seconds under the race detector. Carrying the
+// lexical error out of every open production one at a time took time
+// quadratic in the nesting: 67 s for `({ } && ` repeated to the cap.
+const maxCapLexicalErrorParseTime = 15 * time.Second
+
+// TestCapNestingWithLexicalErrorParsesInLinearTime pins that a lexical
+// error at the end of a deeply nested query within the default size cap is
+// the answer, found in time linear in the query.
+func TestCapNestingWithLexicalErrorParsesInLinearTime(t *testing.T) {
+	t.Parallel()
+	const lexicalError = "parse error : literal not terminated"
+	for name, unit := range map[string]string{
+		"spanset operands":         "({ } && ",
+		"scalar pipeline operands": "(((((({ } | count()) + ",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			q := strings.Repeat(unit, (defaultSizeCap-1)/len(unit)) + "`"
+			for entry, parse := range parseEntries {
+				start := time.Now()
+				err := parse(q)
+				if elapsed := time.Since(start); elapsed > maxCapLexicalErrorParseTime {
+					t.Errorf("%s took %v; want at most %v", entry, elapsed, maxCapLexicalErrorParseTime)
+				}
+				if err == nil || err.Error() != lexicalError {
+					t.Errorf("%s: got %v; want %q", entry, err, lexicalError)
+				}
 			}
 		})
 	}

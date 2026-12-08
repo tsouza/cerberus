@@ -19,9 +19,13 @@ import (
 // ScalarOperation) by the static role of its operands.
 type parser struct {
 	// toks holds the tokens read so far; src reads the rest, and is nil
-	// when the parser was given all of them.
+	// when the parser was given all of them or has read them all.
 	toks []token
 	src  *tokenSource
+	// srcErr is the token source's failure, if it failed. It is what reading
+	// the whole input before parsing would have reported, so it is the
+	// parse's answer whatever the parse reaches.
+	srcErr error
 	// maxToks is the most tokens the input can hold: one per byte, and the
 	// end of the input.
 	maxToks int
@@ -38,13 +42,16 @@ type parser struct {
 }
 
 // at returns the token at position i, reading tokens up to it. Past the end
-// of the input it returns the tokEOF that ends every token slice. A
-// lexical failure on the way aborts the parse with a sourceFailure.
+// of the input it returns the tokEOF that ends every token slice. When the
+// token source fails, at records the failure (srcErr) and ends the tokens
+// there, so the parse winds down through its ordinary syntax errors rather
+// than unwinding every open production at once.
 func (p *parser) at(i int) token {
 	for i >= len(p.toks) && p.src != nil {
 		t, err := p.src.next()
 		if err != nil {
-			panic(sourceFailure{err})
+			p.srcErr = err
+			t = token{kind: tokEOF}
 		}
 		p.toks = appendDoubling(p.toks, t, p.maxToks)
 		if t.kind == tokEOF {
@@ -67,11 +74,6 @@ func appendDoubling[T any](s []T, v T, limit int) []T {
 	}
 	return append(s, v)
 }
-
-// sourceFailure carries a failure of the token source out of the parse. It
-// is what reading the whole input before parsing would have reported, so it
-// wins over any syntax error the parse would have reached.
-type sourceFailure struct{ err error }
 
 // production names a parenthesised construct whose parse the parser
 // memoises by starting position.

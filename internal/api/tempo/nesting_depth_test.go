@@ -76,7 +76,7 @@ func tallChainQuery() string {
 // /api/search a query whose height comes from chains rather than nesting.
 // The bound measures the tree the parser builds, so the query answers the
 // bound's parse error with 400. Grown to the 4 MiB the gRPC transport
-// admits, the same shape builds a tree about 900,000 tall, which no pass
+// admits, the same shape builds a tree about 1,000,000 tall, which no pass
 // over it would survive.
 func TestTallQueryAnswersParseError(t *testing.T) {
 	t.Parallel()

@@ -168,14 +168,14 @@ func parse(p *parser) (expr *RootExpr, err error) {
 
 	defer func() {
 		if r := recover(); r != nil {
-			switch f := r.(type) {
-			case *parseErr:
-				expr, err = nil, newParseError(f.msg, f.line, f.col)
-			case sourceFailure:
-				expr, err = nil, sourceError(f.err)
-			default:
+			pe, ok := r.(*parseErr)
+			if !ok {
 				panic(r)
 			}
+			expr, err = nil, newParseError(pe.msg, pe.line, pe.col)
+		}
+		if p.srcErr != nil {
+			expr, err = nil, sourceError(p.srcErr)
 		}
 	}()
 
