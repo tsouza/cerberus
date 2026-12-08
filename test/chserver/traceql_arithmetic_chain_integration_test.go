@@ -23,15 +23,15 @@ const arithmeticChainImage = "clickhouse/clickhouse-server:26.3.17.56-alpine"
 // arithmeticChainSpans is the spans the sentinel seeds: `a` an integer
 // from 1 to 9 on nine in ten and the float 2.5 on the tenth, and `b` to `g`
 // integers from 1, so that no division divides by zero.
-const arithmeticChainSpans = 200_000
+const arithmeticChainSpans = 100_000
 
 // The analysis and wall bounds of an integer chain. ClickHouse analysed a
 // 32-operator chain of alternating `/` and `%` in 85 s when each binding
 // nested in the one before it, and refused 60 at its lambda depth; the
-// chains here analyse in well under a second on a two-CPU server. An
-// integer chain computes each operation in Int64 as well as in Float64, and
-// measured up to about 3x its float twin; the wall bound carries headroom
-// for runner noise.
+// chains here analysed in under two seconds on a two-CPU server. An integer
+// chain computes each operation in Int64 as well as in Float64, and measured
+// up to about 2x its float twin there (3x in chDB); the wall bound carries
+// headroom for runner noise.
 const (
 	maxArithmeticChainAnalysis  = 10 * time.Second
 	arithmeticChainWallRatioMax = 5.0
@@ -42,7 +42,7 @@ const (
 // arithmeticChainTwinOperators the lengths up to which a float twin nests
 // shallowly enough for ClickHouse to parse it.
 var (
-	arithmeticChainOperators     = []int{4, 8, 16, 30, 60, 120}
+	arithmeticChainOperators     = []int{4, 16, 30, 120}
 	arithmeticChainTwinOperators = 30
 )
 

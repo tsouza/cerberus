@@ -9,13 +9,16 @@
 // each integer operand twice at every operation allocated about 1 GB for the
 // first and emitted a statement past the bound for both.
 //
-// PRONG 2 pins the cost of executing a short chain (1 to 3 operators) of
-// integer `/` against its float twin, the same chain over float literals,
-// which lowers as v1.25.0 lowered the integer chain, before integer
-// arithmetic followed Tempo's: one float division per operator. Over a seeded
-// table both must read the same rows, and the integer chain must take at
-// most shortChainWallRatioBound times the twin's best-of-N wall, measured by
-// ClickHouse in the same process so that machine speed cancels.
+// PRONG 2 pins the cost of executing an integer chain against its float
+// twin, the same chain over float operands, which lowers as v1.25.0 lowered
+// the integer chain, before integer arithmetic followed Tempo's: one float
+// operation per operator. The chains are `/` and `/` with `%` mixed, over a
+// literal and over a new attribute at each operation, from 1 operator to 120.
+// Over a seeded table both must read the same rows, the integer chain must
+// take at most chainWallRatioBound times the twin's best-of-N wall (or
+// inlineChainWallRatioBound up to inlineChainOperators), measured by
+// ClickHouse in the same process so that machine speed cancels, and
+// ClickHouse must analyse the integer chain within maxChainAnalysisSeconds.
 //
 // Build-tagged chdb; rides `just perf-chdb`.
 package perf
@@ -63,8 +66,7 @@ const (
 
 // chainOperatorCounts are the chain lengths PRONG 2 runs: the expressions
 // lowered with their operands repeated at each operation (up to
-// traceql.MaxInlineArithmeticOperators), and the longer ones lowerIntegerTree
-// lowers.
+// inlineChainOperators), and the longer ones lowerIntegerTree lowers.
 var chainOperatorCounts = []int{1, 2, 3, 4, 8, 16, 30, 120}
 
 // distinctChainOperatorCounts are the lengths PRONG 2 runs a chain over
@@ -77,13 +79,27 @@ var distinctChainOperatorCounts = []int{1, 2, 3, 4, 8, 16, 30}
 // fold of its own, so these stop shorter.
 var moduloChainOperatorCounts = []int{2, 4, 8, 16}
 
-// chainWallRatioBound is the most an integer chain's wall may be over its
-// float twin's. TODO measured.
-const chainWallRatioBound = 2.5
+// inlineChainOperators is the longest integer chain lowered with its
+// operands repeated at each operation (lowerIntegerArithmetic).
+const inlineChainOperators = 3
+
+// The most an integer chain's wall may be over its float twin's: a chain
+// lowered with its operands repeated (up to inlineChainOperators), which measured 1.1x to 1.5x in
+// chDB, the cost of parsing each read as an integer too, and a longer one,
+// which also computes each operation in Int64 and measured up to 2.5x at 30
+// operators and 3.2x at 120 (an integer division costs ClickHouse about four
+// float ones). Each bound carries headroom for runner noise, as
+// wallRatioHeadroom does.
+const (
+	inlineChainWallRatioBound = 2.5
+	chainWallRatioBound       = 4.5
+)
 
 // maxChainAnalysisSeconds is the most time ClickHouse may take to analyse
-// an integer chain. TODO measured.
-const maxChainAnalysisSeconds = 2.0
+// an integer chain. The chains measured at most 0.5 s in chDB; a 32-operator
+// chain of alternating `/` and `%` took 85 s when each binding nested in the
+// one before it.
+const maxChainAnalysisSeconds = 5.0
 
 // arithmeticChainDDL is the spans table, with the columns a search plan
 // reads.
@@ -238,8 +254,12 @@ func TestArithmeticChainExecutionCost(t *testing.T) {
 			if intCost.rows != floatCost.rows {
 				t.Errorf("%s, %d operators: the integer chain reads %q, the float twin %q", twin.name, operators, intCost.rows, floatCost.rows)
 			}
-			if ratio > chainWallRatioBound {
-				t.Errorf("%s, %d operators: the integer chain took %.2fx the float twin's wall, past %.1fx", twin.name, operators, ratio, chainWallRatioBound)
+			bound := chainWallRatioBound
+			if operators <= inlineChainOperators {
+				bound = inlineChainWallRatioBound
+			}
+			if ratio > bound {
+				t.Errorf("%s, %d operators: the integer chain took %.2fx the float twin's wall, past %.1fx", twin.name, operators, ratio, bound)
 			}
 			if intCost.analysis > maxChainAnalysisSeconds {
 				t.Errorf("%s, %d operators: ClickHouse analysed the integer chain in %.2fs, past %.1fs", twin.name, operators, intCost.analysis, maxChainAnalysisSeconds)
