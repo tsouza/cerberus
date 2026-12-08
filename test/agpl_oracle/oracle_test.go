@@ -49,10 +49,12 @@ import (
 // structuralCorpus is the subset both parsers expose structurally: spanset
 // filters, field expressions, scalar filters, set/structural spanset
 // operations, group/select/coalesce pipeline elements, and aggregates compared
-// over scalars. It excludes the two transforms the in-house parser
-// intentionally defers (general two-static binary constant folding such as
-// `{ 1 + 1 = 2 }`, and parenthesized top-level scalar pipelines) — documented
-// gaps, not fidelity bugs, that diverge by design.
+// over scalars. It excludes general two-static binary constant folding such
+// as `{ 1 + 1 = 2 }`, which the in-house parser does not perform, and
+// comparisons between parenthesised scalar pipelines, which ast.Parse
+// rejects at validation as the reference frontend does, so it returns no
+// tree to compare: scalarGrammarCorpus pins their messages, which print the
+// tree.
 var structuralCorpus = []string{
 	// Spanset filters: attribute matchers, scopes, intrinsics.
 	`{ resource.service.name = "frontend" }`,
@@ -96,6 +98,15 @@ var structuralCorpus = []string{
 	`{ .a = 1 } | max(duration) > 500ms`,
 	`{ .a = 1 } | min(duration) < 1s`,
 	`{ .a = 1 } | sum(duration) > 1s`,
+
+	// Parenthesised scalar expressions, read as the bare operand, opening a
+	// query, a later stage or a parenthesised pipeline.
+	`(count()) > 1`,
+	`((count())) > 1`,
+	`((count()) > 1)`,
+	`(max(duration)) > (1s)`,
+	`{ .a = 1 } | (count()) > (1)`,
+	`({ } | count() > 1) && ((count()) > 1)`,
 
 	// Structural / set spanset operations.
 	`{ .a = 1 } >> { .b = 2 }`,

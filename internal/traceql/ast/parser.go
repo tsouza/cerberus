@@ -19,12 +19,45 @@ import (
 type parser struct {
 	toks []token
 
-	// scalarParens and scalarPipelineOperands memoise, by token position,
-	// the answers of isScalarParen and isScalarPipelineOperand, so a run of
-	// nested parentheses is speculated over once per parenthesis.
-	scalarParens           map[int]bool
-	spansetParens          map[int]bool
-	scalarPipelineOperands map[int]bool
+	// memo holds the outcome of each parenthesised production parsed so
+	// far, by production and starting position (memoized), and runHolds the
+	// answers of runHoldsScalarPipelineOperand, so a query is parsed in time
+	// linear in its length however deeply its parentheses nest.
+	memo     map[memoKey]memoEntry
+	runHolds map[int]bool
+}
+
+// production names a parenthesised construct whose parse the parser
+// memoises by starting position.
+type production int
+
+const (
+	// scalarParenProduction is a parenthesised scalar expression,
+	// `(count() + 1)` (scalarParen).
+	scalarParenProduction production = iota
+	// spansetParenProduction is a parenthesised spanset expression,
+	// `({ } && { })` (spansetParen).
+	spansetParenProduction
+	// wrappedParenProduction is a parenthesised pipeline or spanset
+	// expression opening a pipeline or a wrapped spanset operand
+	// (wrappedParen).
+	wrappedParenProduction
+	// scalarPipelineOperandProduction is an operand of a comparison between
+	// scalar pipelines (scalarPipelineOperand).
+	scalarPipelineOperandProduction
+)
+
+type memoKey struct {
+	prod production
+	pos  int
+}
+
+// memoEntry is the outcome of parsing a production from one position: the
+// node and the position after it, or the syntax error.
+type memoEntry struct {
+	node any
+	end  int
+	err  *parseErr
 }
 
 // parseErr is thrown via panic during parsing and recovered at the top level,
@@ -80,20 +113,52 @@ func (c *cursor) failUnexpected() {
 	c.fail("syntax error: unexpected %s", c.kind())
 }
 
-// speculate reports whether parse runs from the cursor without a syntax
-// error, and leaves the cursor where it was. memo caches the answer by
-// starting position.
+// memoized parses prod from the cursor with parse, or replays the outcome of
+// an earlier parse of prod from the same position: the cursor moves past the
+// node, or the same syntax error is raised again.
+func (c *cursor) memoized(prod production, parse func() any) any {
+	key := memoKey{prod: prod, pos: c.pos}
+	e, seen := c.p.memo[key]
+	if !seen {
+		e = c.parseEntry(parse)
+		if c.p.memo == nil {
+			c.p.memo = map[memoKey]memoEntry{}
+		}
+		c.p.memo[key] = e
+	}
+	if e.err != nil {
+		panic(*e.err)
+	}
+	c.pos = e.end
+	return e.node
+}
+
+// parseEntry runs parse from the cursor and records its outcome.
+func (c *cursor) parseEntry(parse func() any) (e memoEntry) {
+	defer func() {
+		if r := recover(); r != nil {
+			pe, ok := r.(parseErr)
+			if !ok {
+				panic(r)
+			}
+			e = memoEntry{err: &pe}
+		}
+	}()
+	node := parse()
+	return memoEntry{node: node, end: c.pos}
+}
+
+// speculate reports whether prod parses from the cursor without a syntax
+// error, and leaves the cursor where it was.
 //
 // The reference grammar is LALR(1): it shifts a run of opening parentheses
 // without deciding what each one opens and reduces them once the tokens
 // inside tell. Recursive descent has to choose on the way in, so where a
 // parenthesis may open more than one construct the parser asks whether the
 // tokens from it on parse as one of them, and otherwise parses another.
-func (c *cursor) speculate(memo *map[int]bool, parse func()) (ok bool) {
+// memoized keeps each such question to one parse per position.
+func (c *cursor) speculate(prod production, parse func() any) (ok bool) {
 	start := c.pos
-	if v, seen := (*memo)[start]; seen {
-		return v
-	}
 	defer func() {
 		c.pos = start
 		if r := recover(); r != nil {
@@ -102,12 +167,8 @@ func (c *cursor) speculate(memo *map[int]bool, parse func()) (ok bool) {
 			}
 			ok = false
 		}
-		if *memo == nil {
-			*memo = map[int]bool{}
-		}
-		(*memo)[start] = ok
 	}()
-	parse()
+	c.memoized(prod, parse)
 	return true
 }
 
@@ -382,7 +443,7 @@ func (c *cursor) parseScalarPipelineExpr(minPrec int) ScalarExpression {
 // of a query that parenthesis may also open a parenthesised pipeline, a
 // parenthesised spanset expression or a parenthesised scalar expression.
 func (c *cursor) isScalarPipelineOperand() bool {
-	return c.speculate(&c.p.scalarPipelineOperands, func() { c.parseScalarPipelineOperand() })
+	return c.speculate(scalarPipelineOperandProduction, c.scalarPipelineOperand)
 }
 
 // runHoldsScalarPipelineOperand reports whether one of the run of opening
@@ -392,14 +453,24 @@ func (c *cursor) isScalarPipelineOperand() bool {
 // scalar pipeline operand: `(({ } | count()) > 1)` is a syntax error at its
 // `>`, where the inner parenthesis has to close first.
 func (c *cursor) runHoldsScalarPipelineOperand() bool {
-	start := c.pos
-	defer func() { c.pos = start }()
-	for ; c.kind() == tokOpenParen; c.pos++ {
-		if c.isScalarPipelineOperand() {
-			return true
-		}
+	if c.kind() != tokOpenParen {
+		return false
 	}
-	return false
+	start := c.pos
+	if v, seen := c.p.runHolds[start]; seen {
+		return v
+	}
+	v := c.isScalarPipelineOperand()
+	if !v {
+		c.pos++
+		v = c.runHoldsScalarPipelineOperand()
+		c.pos = start
+	}
+	if c.p.runHolds == nil {
+		c.p.runHolds = map[int]bool{}
+	}
+	c.p.runHolds[start] = v
+	return v
 }
 
 // parseScalarPipelineOperand parses an operand of arithmetic or a
@@ -413,6 +484,12 @@ func (c *cursor) parseScalarPipelineOperand() ScalarExpression {
 	if c.kind() != tokOpenParen {
 		c.fail("syntax error: unexpected %s, expecting %s", c.kind(), tokOpenParen)
 	}
+	return c.memoized(scalarPipelineOperandProduction, c.scalarPipelineOperand).(ScalarExpression)
+}
+
+// scalarPipelineOperand parses a scalar pipeline operand from its opening
+// parenthesis (parseScalarPipelineOperand).
+func (c *cursor) scalarPipelineOperand() any {
 	c.advance()
 	if c.runHoldsScalarPipelineOperand() ||
 		(c.kind() == tokOpenParen && !c.isScalarParen() && !c.isSpansetParen()) {
@@ -532,13 +609,13 @@ func (c *cursor) parsePipelineStage(at stagePosition) PipelineElement {
 // expression, `(count())` or `(1 + 2)`. At the start of a pipeline that
 // parenthesis may also open a parenthesised pipeline or spanset expression.
 func (c *cursor) isScalarParen() bool {
-	return c.speculate(&c.p.scalarParens, func() { c.parseScalarPrimary() })
+	return c.speculate(scalarParenProduction, c.scalarParen)
 }
 
 // isSpansetParen reports whether the parenthesis at the cursor holds a
 // spanset expression, `({ } && { })`.
 func (c *cursor) isSpansetParen() bool {
-	return c.speculate(&c.p.spansetParens, func() { c.parseSpansetPrimary(filterOperands) })
+	return c.speculate(spansetParenProduction, c.spansetParen)
 }
 
 // parseLaterParenStage parses a later pipeline stage that opens with a
@@ -656,18 +733,9 @@ func (c *cursor) parseSpansetPrimary(operands spansetOperands) SpansetExpression
 	case c.kind() == tokOpenBrace && operands != wrappedOperands:
 		return c.parseSpansetFilter()
 	case c.kind() == tokOpenParen && operands == filterOperands:
-		c.advance()
-		inner := c.parseSpansetExpr(2, filterOperands)
-		if c.kind() == tokPipe {
-			c.fail("syntax error: unexpected %s", tokPipe)
-		}
-		c.expect(tokCloseParen)
-		return inner
+		return c.memoized(spansetParenProduction, c.spansetParen).(SpansetExpression)
 	case c.kind() == tokOpenParen:
-		c.advance()
-		inner := c.parseParenPipeline()
-		c.expect(tokCloseParen)
-		return inner
+		return c.memoized(wrappedParenProduction, c.wrappedParen).(SpansetExpression)
 	}
 	switch operands {
 	case filterOperands:
@@ -678,6 +746,27 @@ func (c *cursor) parseSpansetPrimary(operands spansetOperands) SpansetExpression
 		c.fail("syntax error: unexpected %s, expecting a spanset", c.kind())
 	}
 	return nil
+}
+
+// spansetParen parses a parenthesised spanset expression from its opening
+// parenthesis: spanset filters and the operators over them, with no `|`.
+func (c *cursor) spansetParen() any {
+	c.advance()
+	inner := c.parseSpansetExpr(2, filterOperands)
+	if c.kind() == tokPipe {
+		c.fail("syntax error: unexpected %s", tokPipe)
+	}
+	c.expect(tokCloseParen)
+	return inner
+}
+
+// wrappedParen parses a parenthesised pipeline or spanset expression from its
+// opening parenthesis (parseParenPipeline).
+func (c *cursor) wrappedParen() any {
+	c.advance()
+	inner := c.parseParenPipeline()
+	c.expect(tokCloseParen)
+	return inner
 }
 
 // parseParenPipeline parses the contents of a parenthesised spanset, which may
@@ -944,12 +1033,7 @@ func (c *cursor) parseScalarPrimary() ScalarExpression {
 	}
 	switch c.kind() {
 	case tokOpenParen:
-		c.advance()
-		inner := c.parseScalarExpr(0)
-		if _, ok := c.accept(tokCloseParen); !ok {
-			c.failUnexpected()
-		}
-		return inner
+		return c.memoized(scalarParenProduction, c.scalarParen).(ScalarExpression)
 	case tokInteger:
 		return NewStaticInt(c.advance().i)
 	case tokFloat:
@@ -970,6 +1054,17 @@ func (c *cursor) parseScalarPrimary() ScalarExpression {
 	}
 	c.failUnexpected()
 	return nil
+}
+
+// scalarParen parses a parenthesised scalar expression from its opening
+// parenthesis.
+func (c *cursor) scalarParen() any {
+	c.advance()
+	inner := c.parseScalarExpr(0)
+	if _, ok := c.accept(tokCloseParen); !ok {
+		c.failUnexpected()
+	}
+	return inner
 }
 
 func (c *cursor) parseAggregate() Aggregate {
