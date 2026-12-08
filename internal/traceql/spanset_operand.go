@@ -92,8 +92,8 @@ func nullSafeKey(key chplan.Expr) chplan.Expr {
 // cohort projects the group key alone, so every other function in
 // lowerAggregate's /api/search envelope — span name, resource attributes,
 // trace start/end — would be computed over the whole scan and then thrown
-// away. A bare `| count()` operand has no HAVING to satisfy, so its cohort is
-// every group the aggregate produces and no function is read.
+// away. An aggregate with no HAVING Filter above it has nothing to satisfy, so
+// its cohort is every group the aggregate produces and no function is read.
 func cohortAggregate(n chplan.Node, agg *chplan.Aggregate, keep map[string]bool) chplan.Node {
 	f, ok := n.(*chplan.Filter)
 	if !ok {
@@ -130,11 +130,11 @@ func havingRefs(e chplan.Expr) map[string]bool {
 	return refs
 }
 
-// spansetAggregate returns the spanset aggregate at the root of n —
-// either the bare `| count()` Aggregate or the same node under the
-// `| count() > N` scalar-filter Filter (and the `Value IS NOT NULL` Filter
-// a nullable aggregate carries, dropNullValueRows) — and nil for every
-// other shape. The aggregate groups per trace, or per (trace, group key)
+// spansetAggregate returns the spanset aggregate at the root of n, under
+// any Filters stacked on it — the `| count() > N` scalar-filter Filter and
+// the `Value IS NOT NULL` Filter a nullable aggregate carries
+// (dropNullValueRows) — or with none, as by()'s groupAggregate builds it,
+// and nil for every other shape. The aggregate groups per trace, or per (trace, group key)
 // after a by() stage (groupPerSpanset).
 func spansetAggregate(n chplan.Node, s schema.Traces) *chplan.Aggregate {
 	for {

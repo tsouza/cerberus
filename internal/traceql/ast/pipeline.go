@@ -55,21 +55,7 @@ type Pipeline struct {
 }
 
 func (Pipeline) isPipelineElement()   {}
-func (Pipeline) isScalarExpression()  {}
 func (Pipeline) isSpansetExpression() {}
-
-// impliedType reports the static type of the pipeline's result: a bare
-// `{ ... }` yields a spanset, while a trailing aggregate determines the
-// type of an aggregating pipeline.
-func (p Pipeline) impliedType() StaticType {
-	if len(p.Elements) == 0 {
-		return TypeSpanset
-	}
-	if agg, ok := p.Elements[len(p.Elements)-1].(Aggregate); ok {
-		return agg.impliedType()
-	}
-	return TypeSpanset
-}
 
 func (p Pipeline) String() string {
 	parts := make([]string, len(p.Elements))
@@ -102,8 +88,10 @@ type SpansetOperation struct {
 func (SpansetOperation) isPipelineElement()   {}
 func (SpansetOperation) isSpansetExpression() {}
 
+// String renders each operand in parentheses, as the reference does, so the
+// printed text parses back to the same tree.
 func (o SpansetOperation) String() string {
-	return o.LHS.String() + " " + o.Op.String() + " " + o.RHS.String()
+	return "(" + o.LHS.String() + ") " + o.Op.String() + " (" + o.RHS.String() + ")"
 }
 
 // ScalarFilter compares two scalar expressions (`| count() > 2`).
@@ -117,7 +105,7 @@ func (ScalarFilter) isPipelineElement()   {}
 func (ScalarFilter) isSpansetExpression() {}
 
 func (f ScalarFilter) String() string {
-	return f.LHS.String() + " " + f.Op.String() + " " + f.RHS.String()
+	return wrapScalar(f.LHS) + " " + f.Op.String() + " " + wrapScalar(f.RHS)
 }
 
 // GroupOperation is a `| by(<expression>)` stage.
@@ -163,9 +151,10 @@ func (o SelectOperation) String() string {
 }
 
 // Aggregate is an aggregate over a spanset (`count()`, `sum(<expr>)` and the
-// like), which a parsed query holds as an operand of a scalar filter
-// (`{ } | count() > 1`). The op and inner expression are private and
-// exposed through Op and InnerExpr.
+// like). A parsed query holds it as an operand of a scalar filter
+// (`{ } | count() > 1`) or as the last stage of a ScalarPipeline; it is
+// never a pipeline stage of its own. The op and inner expression are private
+// and exposed through Op and InnerExpr.
 type Aggregate struct {
 	op AggregateOp
 	e  FieldExpression
@@ -181,7 +170,6 @@ func (a Aggregate) Op() AggregateOp { return a.op }
 // InnerExpr returns the aggregated expression (nil for count()).
 func (a Aggregate) InnerExpr() FieldExpression { return a.e }
 
-func (Aggregate) isPipelineElement()  {}
 func (Aggregate) isScalarExpression() {}
 
 func (a Aggregate) impliedType() StaticType {
@@ -202,4 +190,31 @@ func (a Aggregate) String() string {
 		operand = a.e.String()
 	}
 	return a.op.String() + "(" + operand + ")"
+}
+
+// ScalarPipeline is a parenthesised pipeline that ends in an aggregate,
+// `({ } | count())`: a scalar operand of the comparison a query may consist
+// of, `({ } | count()) > 1`. Stages holds the pipeline before the aggregate.
+type ScalarPipeline struct {
+	Stages    Pipeline
+	Aggregate Aggregate
+}
+
+func (ScalarPipeline) isScalarExpression() {}
+
+// impliedType is the type of the aggregate the pipeline ends in.
+func (p ScalarPipeline) impliedType() StaticType {
+	return p.Aggregate.impliedType()
+}
+
+// String renders the pipeline in its parentheses, its stages joined by a
+// bare `|`, as the reference prints a pipeline inside the validation
+// messages that quote one.
+func (p ScalarPipeline) String() string {
+	parts := make([]string, 0, len(p.Stages.Elements)+1)
+	for _, e := range p.Stages.Elements {
+		parts = append(parts, e.String())
+	}
+	parts = append(parts, p.Aggregate.String())
+	return "(" + strings.Join(parts, "|") + ")"
 }
