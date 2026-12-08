@@ -58,10 +58,10 @@ figure here can only ever be what the ledger tallies.
 
 | Head      | Symbols probed | Supported (incl. experimental) | Intentionally rejected (parity) | Wrong-rejected symbols |
 | --------- | -------------- | ------------------------------ | ------------------------------- | ---------------------- |
-| PromQL    | 124            | 124                            | 0                               | 0                      |
+| PromQL    | 125            | 125                            | 0                               | 0                      |
 | LogQL     | 62             | 62                             | 0                               | 0                      |
 | TraceQL   | 45             | 45                             | 0                               | 0                      |
-| **Total** | **231**        | **231**                        | **0**                           | **0**                  |
+| **Total** | **232**        | **232**                        | **0**                           | **0**                  |
 
 <!-- END AUTOGEN: coverage-glance -->
 
@@ -84,9 +84,9 @@ single canonical probe, so a function that lowers `sort_by_label(v, "l")` and
 rejects `sort_by_label(v)` still counts as one supported symbol.
 
 Shape-level wrong-rejections are measured separately, by the rejection-parity
-catalogue: across all three heads it records **3** open divergences — queries
+catalogue: across all three heads it records **6** open divergences — queries
 the reference backend answers and cerberus rejects. Two are argument shapes;
-the third is a TraceQL spanset filter or spanset operation after another pipeline stage, where it follows `by()` or `select()` or sits in a query whose spanset filters read what reference Tempo's fetch layer decides. Each is one `class: "divergence"` row in
+one is a TraceQL spanset filter or spanset operation after another pipeline stage, where it follows `by()` or `select()` or sits in a query whose spanset filters read what reference Tempo's fetch layer decides; three are PromQL queries whose answer the `anchored` or `smoothed` range-selector modifier changes. Each is one `class: "divergence"` row in
 [`test/rejection-parity/catalogue/`](../test/rejection-parity/catalogue),
 carries an open GitHub issue tracking its closure, and is re-verified against
 both backends on every compat run in both directions — cerberus must still
@@ -121,7 +121,7 @@ instants does not.
 `start()`, `end()`, `range()` and `step()` are experimental upstream and
 **Supported** in cerberus. Cerberus folds each to a constant once per query,
 wherever it sits (at the root, as a scalar argument, inside a subquery), exactly
-as `foldQueryContextFunctions` does in Prometheus v3.15.0, the release its
+as `foldQueryContextFunctions` does in Prometheus v3.16.0, the release its
 parser, its test oracle and the surface-parity reference server all run:
 
 | Function  | Instant query at `t` | Range query over `[start, end]` |
@@ -155,7 +155,7 @@ The `Probe` column is the exact query the ledger evaluates for that symbol.
 
 <!-- BEGIN AUTOGEN: coverage-tables (.github/scripts/gen-coverage.mjs) -->
 
-### PromQL (124 symbols)
+### PromQL (125 symbols)
 
 #### Aggregations
 
@@ -222,6 +222,7 @@ The `Probe` column is the exact query the ledger evaluates for that symbol.
 | `idelta`                       | `idelta(http_server_request_duration_count[5m])`                                 | Supported                |
 | `increase`                     | `increase(http_server_request_duration_count[5m])`                               | Supported                |
 | `info`                         | `info(http_server_request_duration_count)`                                       | Supported (experimental) |
+| `integral`                     | `integral(up[5m], 0.5)`                                                          | Supported                |
 | `irate`                        | `irate(http_server_request_duration_count[5m])`                                  | Supported                |
 | `label_join`                   | `label_join(up, "dst", ",", "job")`                                              | Supported                |
 | `label_replace`                | `label_replace(up, "dst", "$1", "job", "(.*)")`                                  | Supported                |

@@ -1051,6 +1051,7 @@ const (
 	envDebugPProf                   = "CERBERUS_DEBUG_PPROF"
 	envTempoStructuralTwoPhase      = "CERBERUS_TEMPO_STRUCTURAL_TWO_PHASE"
 	envTempoMaxTraceDuration        = "CERBERUS_TEMPO_MAX_TRACE_DURATION"
+	envTempoMaxQueryExprSize        = "CERBERUS_TEMPO_MAX_QUERY_EXPRESSION_SIZE_BYTES"
 	envAutoCreateSchema             = "CERBERUS_AUTO_CREATE_SCHEMA"
 	envAutoCreateDatabase           = "CERBERUS_AUTO_CREATE_DATABASE"
 	envSchemaCluster                = "CERBERUS_SCHEMA_CLUSTER"
@@ -1506,6 +1507,7 @@ var allEnvKeys = []string{
 	envDebugPProf,
 	envTempoStructuralTwoPhase,
 	envTempoMaxTraceDuration,
+	envTempoMaxQueryExprSize,
 	envAutoCreateSchema,
 	envAutoCreateDatabase,
 	envSchemaCluster,
@@ -1689,6 +1691,7 @@ func newDefaults() *viper.Viper {
 	// internal/schema owns the default (DefaultOTelTraces carries it to every
 	// caller that builds a traces schema without this loader).
 	v.SetDefault(envTempoMaxTraceDuration, schema.DefaultMaxTraceDuration.String())
+	v.SetDefault(envTempoMaxQueryExprSize, schema.DefaultMaxQueryExpressionSizeBytes)
 	v.SetDefault(envAutoCreateSchema, defaultAutoCreateSchema)
 	// Schema-provisioning bool + duration knobs need a non-empty default so
 	// the getBool / getDuration parsers don't reject an unset value. The
@@ -2255,16 +2258,20 @@ func queryTimeoutFromEnv(v *viper.Viper) (time.Duration, error) {
 
 // headKnobs are the per-head query settings FromEnv reads through
 // headKnobsFromEnv: the Loki patterns volume floor and the traces schema the
-// Tempo head lowers with, carrying its maximum trace duration.
+// Tempo head lowers with, carrying its maximum trace duration and its maximum
+// query expression size.
 type headKnobs struct {
 	lokiPatternsMinVolume int
 	traces                schema.Traces
 }
 
-// headKnobsFromEnv reads CERBERUS_LOKI_PATTERNS_MIN_VOLUME and
-// CERBERUS_TEMPO_MAX_TRACE_DURATION onto the file-overridden traces schema.
-// Factored out of FromEnv to keep that function under golangci-lint's funlen
-// cap. A negative or malformed maximum trace duration is rejected.
+// headKnobsFromEnv reads CERBERUS_LOKI_PATTERNS_MIN_VOLUME,
+// CERBERUS_TEMPO_MAX_TRACE_DURATION and
+// CERBERUS_TEMPO_MAX_QUERY_EXPRESSION_SIZE_BYTES onto the file-overridden
+// traces schema. Factored out of FromEnv to keep that function under
+// golangci-lint's funlen cap. A negative or malformed maximum trace duration
+// is rejected, and so is a maximum query expression size that is not a
+// positive byte size: zero would refuse every query.
 func headKnobsFromEnv(v *viper.Viper, file *Lookup) (headKnobs, error) {
 	minVolume, err := lokiPatternsMinVolumeFromEnv(v)
 	if err != nil {
@@ -2273,6 +2280,11 @@ func headKnobsFromEnv(v *viper.Viper, file *Lookup) (headKnobs, error) {
 	traces := schema.DefaultOTelTracesFrom(file.String)
 	if traces.MaxTraceDuration, err = getNonNegativeDuration(v, envTempoMaxTraceDuration); err != nil {
 		return headKnobs{}, err
+	}
+	traces.MaxQueryExpressionSizeBytes, err = getByteSizeInt(v, envTempoMaxQueryExprSize)
+	if err != nil || traces.MaxQueryExpressionSizeBytes == 0 {
+		return headKnobs{}, fmt.Errorf("%s: must be a byte size > 0, got %q",
+			envTempoMaxQueryExprSize, getString(v, envTempoMaxQueryExprSize))
 	}
 	return headKnobs{lokiPatternsMinVolume: minVolume, traces: traces}, nil
 }

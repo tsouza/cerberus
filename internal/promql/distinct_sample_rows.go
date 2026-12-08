@@ -145,6 +145,7 @@ var distinctSampleRowsFuncs = map[string]bool{
 	"irate":                 true,
 	"idelta":                true,
 	"deriv":                 true,
+	fnIntegral:              true,
 	fnPredictLinear:         true,
 	fnHoltWinters:           true,
 	"changes":               true,

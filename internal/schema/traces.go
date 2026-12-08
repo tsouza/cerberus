@@ -136,6 +136,14 @@ type Traces struct {
 	// CERBERUS_TEMPO_MAX_TRACE_DURATION (internal/config).
 	MaxTraceDuration time.Duration
 
+	// MaxQueryExpressionSizeBytes is the longest TraceQL expression, in
+	// bytes, the TraceQL head accepts on search, the metrics endpoints and
+	// the offline explain preview. A longer one is refused before it is
+	// parsed. Defaults to DefaultMaxQueryExpressionSizeBytes; the operator
+	// sets it with CERBERUS_TEMPO_MAX_QUERY_EXPRESSION_SIZE_BYTES
+	// (internal/config).
+	MaxQueryExpressionSizeBytes int
+
 	// TraceIDColumn names the trace-id column. Upstream `traces_table.sql`
 	// types it `String`, not FixedString: the OTel ClickHouse Exporter
 	// writes the already hex-encoded form (`hex.EncodeToString`, lowercase,
@@ -411,6 +419,11 @@ func DefaultMaterializedResourceAttributeColumns() map[string]string {
 // reads.
 const DefaultMaxTraceDuration = time.Hour
 
+// DefaultMaxQueryExpressionSizeBytes is Traces.MaxQueryExpressionSizeBytes's
+// default: 128 KiB, the default of Tempo's query-frontend
+// max_query_expression_size_bytes.
+const DefaultMaxQueryExpressionSizeBytes = 128 * 1024
+
 // ParentlessSpanIDs are the ParentSpanId values of a span without a parent:
 // the empty value the OTel-CH exporter writes for one
 // (traceutil.SpanIDToHexOrEmptyString maps an all-zero span id to ""), and
@@ -425,28 +438,29 @@ func ParentlessSpanIDs() []string { return []string{"", "0000000000000000"} }
 // ClickHouse Exporter for traces.
 func DefaultOTelTraces() Traces {
 	return Traces{
-		SpansTable:               "otel_traces",
-		TraceIDTsTable:           "otel_traces_trace_id_ts",
-		TraceIDTsStartColumn:     "Start",
-		TraceIDTsEndColumn:       "End",
-		TraceIDTsEnabled:         false,
-		MaxTraceDuration:         DefaultMaxTraceDuration,
-		TraceIDColumn:            "TraceId",
-		SpanIDColumn:             "SpanId",
-		ParentSpanIDColumn:       "ParentSpanId",
-		TraceStateColumn:         "TraceState",
-		SpanNameColumn:           "SpanName",
-		SpanKindColumn:           "SpanKind",
-		ServiceNameColumn:        "ServiceName",
-		DurationColumn:           "Duration",
-		StartTimeColumn:          "Timestamp",
-		EndTimeColumn:            "Timestamp", // OTel-CH stores duration; end = start + duration
-		StatusCodeColumn:         "StatusCode",
-		StatusMessageColumn:      "StatusMessage",
-		AttributesColumn:         "SpanAttributes",
-		ResourceAttributesColumn: "ResourceAttributes",
-		ScopeNameColumn:          "ScopeName",
-		ScopeVersionColumn:       "ScopeVersion",
+		SpansTable:                  "otel_traces",
+		TraceIDTsTable:              "otel_traces_trace_id_ts",
+		TraceIDTsStartColumn:        "Start",
+		TraceIDTsEndColumn:          "End",
+		TraceIDTsEnabled:            false,
+		MaxTraceDuration:            DefaultMaxTraceDuration,
+		MaxQueryExpressionSizeBytes: DefaultMaxQueryExpressionSizeBytes,
+		TraceIDColumn:               "TraceId",
+		SpanIDColumn:                "SpanId",
+		ParentSpanIDColumn:          "ParentSpanId",
+		TraceStateColumn:            "TraceState",
+		SpanNameColumn:              "SpanName",
+		SpanKindColumn:              "SpanKind",
+		ServiceNameColumn:           "ServiceName",
+		DurationColumn:              "Duration",
+		StartTimeColumn:             "Timestamp",
+		EndTimeColumn:               "Timestamp", // OTel-CH stores duration; end = start + duration
+		StatusCodeColumn:            "StatusCode",
+		StatusMessageColumn:         "StatusMessage",
+		AttributesColumn:            "SpanAttributes",
+		ResourceAttributesColumn:    "ResourceAttributes",
+		ScopeNameColumn:             "ScopeName",
+		ScopeVersionColumn:          "ScopeVersion",
 		// Upstream traces_table.sql has no ScopeAttributes column; leave
 		// empty so callers that consult it can skip the projection.
 		ScopeAttributesColumn: "",

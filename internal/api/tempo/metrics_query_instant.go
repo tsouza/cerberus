@@ -92,7 +92,7 @@ func (h *Handler) handleMetricsQueryInstant(w http.ResponseWriter, r *http.Reque
 	// we can wrap the lowered plan with the matrix-shape RangeWindow
 	// before engine.QueryPlan runs.
 	parseT := telemetry.ObserveStage(telemetry.StageParse, telemetry.QLTraceQL)
-	expr, perr := parseExpr(ctx, q)
+	expr, perr := parseExpr(ctx, q, h.Schema.MaxQueryExpressionSizeBytes)
 	parseT.Done(ctx)
 	if perr != nil {
 		writeError(w, http.StatusBadRequest, "", "", perr)

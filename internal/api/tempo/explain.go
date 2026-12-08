@@ -74,9 +74,9 @@ type explainLang struct {
 // range matrix plan, everything else falls through to the shared search
 // lowering (which reads the window + trace limit already threaded onto ctx).
 func (l *explainLang) Parse(ctx context.Context, query string) (chplan.Node, engine.Meta, error) {
-	expr, err := parseExpr(ctx, query)
+	expr, err := parseExpr(ctx, query, l.schema.MaxQueryExpressionSizeBytes)
 	if err != nil {
-		return nil, engine.Meta{}, fmt.Errorf("%w: %w", errParseStage, err)
+		return nil, engine.Meta{}, parseStageError(err)
 	}
 	if expr.MetricsPipeline != nil || expr.MetricsSecondStage != nil {
 		return l.parseMetrics(ctx, expr)

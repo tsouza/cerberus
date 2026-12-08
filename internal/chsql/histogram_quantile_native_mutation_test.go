@@ -100,9 +100,8 @@ func TestMutation_HQNativeArmSelectFiniteSum_BackwardAtReverseWalkPhi(t *testing
 // array walk per use, which is the unbounded-cost shape the binding exists to
 // avoid.
 //
-// Kills the three surviving CONDITIONALS_NEGATION mutants of that test:
-// histogram_quantile_native.go:`helpers.revCum != ""`,
-// histogram_quantile_native.go:`helpers.valueIdx != ""` and
+// Kills the surviving CONDITIONALS_NEGATION mutants of that test:
+// histogram_quantile_native.go:`helpers.revCum != ""` and
 // histogram_quantile_native.go:`helperCol != ""` (shared by firstPopulated
 // and lastPopulated).
 //
@@ -117,7 +116,6 @@ func TestMutation_HQNativeHelperColumns_MaterializedOnceAndReadBack(t *testing.T
 	// bound to …
 	for _, want := range []string{
 		"arrayReverse(arrayCumSum(arrayReverse(`_cerb_hq_buckets`))) AS `_cerb_hq_revcum`",
-		"`_cerb_hq_idx`) AS `_cerb_hq_value_idx`",
 		"arrayFirstIndex(c -> c > 0, `_cerb_hq_buckets`) AS `_cerb_hq_first_populated`",
 		"arrayLastIndex(c -> c > 0, `_cerb_hq_buckets`) AS `_cerb_hq_last_populated`",
 	} {
@@ -128,7 +126,7 @@ func TestMutation_HQNativeHelperColumns_MaterializedOnceAndReadBack(t *testing.T
 	// … and READ BACK through that alias everywhere it is used.
 	for _, want := range []string{
 		"`_cerb_hq_revcum`[`_cerb_hq_idx`]",
-		"if(`_cerb_hq_value_idx` <= length(`NegativeBucketCounts`)",
+		"if(`_cerb_hq_idx` <= length(`NegativeBucketCounts`)",
 		"if(`_cerb_hq_first_populated` <= length(`NegativeBucketCounts`)",
 		"if(`_cerb_hq_last_populated` <= length(`NegativeBucketCounts`)",
 	} {

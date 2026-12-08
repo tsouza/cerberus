@@ -2,10 +2,10 @@
 
 // chDB proof, against the Prometheus reference engine, that the ts_of_*
 // family reports Prometheus's own value for windows whose samples lie
-// before the Unix epoch: ts_of_last_over_time answers max(tf, th) with
-// an absent kind's timestamp defaulting to 0, so a window holding only
-// one kind of sample, all before 1970, answers 0; ts_of_first_over_time's
-// absent kind defaults to the largest int64 and never wins.
+// before the Unix epoch: ts_of_last_over_time answers max(tf, th) and
+// ts_of_first_over_time min(tf, th), an absent kind's timestamp defaulting
+// to the smallest and the largest int64, so neither ever wins and each
+// answers its window's last or first sample timestamp, before 1970 too.
 package promql_test
 
 import (
@@ -72,28 +72,27 @@ func TestTsOfBeforeEpochParity_ChDB(t *testing.T) {
 		labels map[string]string
 		value  func(instant time.Time) float64
 	}{
-		// A window holding only histogram samples answers 0 for
-		// ts_of_last and the earliest sample's timestamp for ts_of_first.
-		{"hist_ts_of_last", `ts_of_last_over_time(` + beforeEpochHistMetric + `[10m]%s)`, hist, idConst(0)},
+		// A window holding only histogram samples answers its last and
+		// earliest sample timestamps. A subquery's samples are its grid
+		// instants, the last of which is the evaluation instant.
+		{"hist_ts_of_last", `ts_of_last_over_time(` + beforeEpochHistMetric + `[10m]%s)`, hist, idConst(beforeEpochSeconds(2 * time.Minute))},
 		{"hist_ts_of_first", `ts_of_first_over_time(` + beforeEpochHistMetric + `[10m]%s)`, hist, idConst(beforeEpochSeconds(time.Minute))},
-		{"hist_subquery_ts_of_last", `ts_of_last_over_time(` + beforeEpochHistMetric + `[10m:1m]%s)`, hist, idConst(0)},
+		{"hist_subquery_ts_of_last", `ts_of_last_over_time(` + beforeEpochHistMetric + `[10m:1m]%s)`, hist, idStepSeconds},
 		{"hist_subquery_ts_of_first", `ts_of_first_over_time(` + beforeEpochHistMetric + `[10m:1m]%s)`, hist, idConst(beforeEpochSeconds(time.Minute))},
 		// A subquery over a subquery, and ts_of under a subquery over a
 		// subquery.
-		{"hist_nested_subquery_ts_of_last", `ts_of_last_over_time(last_over_time(` + beforeEpochHistMetric + `[1m:1m])[10m:1m]%s)`, hist, idConst(0)},
-		{"hist_ts_of_last_in_subquery", `max_over_time(ts_of_last_over_time(` + beforeEpochHistMetric + `[10m:1m])[1m:1m]%s)`, hist, idConst(0)},
+		{"hist_nested_subquery_ts_of_last", `ts_of_last_over_time(last_over_time(` + beforeEpochHistMetric + `[1m:1m])[10m:1m]%s)`, hist, idStepSeconds},
+		{"hist_ts_of_last_in_subquery", `max_over_time(ts_of_last_over_time(` + beforeEpochHistMetric + `[10m:1m])[1m:1m]%s)`, hist, idStepSeconds},
 		// The float path, as a guard.
-		{"float_ts_of_last", `ts_of_last_over_time(` + beforeEpochFloatMetric + `[10m]%s)`, float, idConst(0)},
+		{"float_ts_of_last", `ts_of_last_over_time(` + beforeEpochFloatMetric + `[10m]%s)`, float, idConst(beforeEpochSeconds(-3 * time.Minute))},
 		{"float_ts_of_first", `ts_of_first_over_time(` + beforeEpochFloatMetric + `[10m]%s)`, float, idConst(beforeEpochSeconds(-4 * time.Minute))},
-		// A mixed window holding both kinds answers the later of its last
-		// float and last histogram timestamps, the window's own last grid
-		// instant, which lies before 1970.
+		// A mixed window answers the later of its last float and last
+		// histogram timestamps, the window's own last grid instant, which
+		// lies before 1970, whether it holds both kinds or one.
 		{"mixed_ts_of_last", `ts_of_last_over_time(` + mixed + `[10m:1m]%s)`, noLabels, idStepSeconds},
 		{"mixed_ts_of_first", `ts_of_first_over_time(` + mixed + `[10m:1m]%s)`, noLabels, idConst(beforeEpochSeconds(-4 * time.Minute))},
 		{"mixed_nested_subquery_ts_of_last", `ts_of_last_over_time(last_over_time(` + mixed + `[1m:1m])[10m:1m]%s)`, noLabels, idStepSeconds},
-		// A mixed relation whose window holds only histogram rows answers
-		// 0, as a histogram-only window does.
-		{"mixed_hist_only_window_ts_of_last", `ts_of_last_over_time(` + mixed + `[2m:1m]%s)`, noLabels, idConst(0)},
+		{"mixed_hist_only_window_ts_of_last", `ts_of_last_over_time(` + mixed + `[2m:1m]%s)`, noLabels, idStepSeconds},
 	}
 	for _, tc := range cases {
 		pinned := []instantDomainRow{idRow(tc.labels, func(time.Time) float64 { return tc.value(at) })}

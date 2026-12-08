@@ -21,7 +21,7 @@ Three upstream deps route through `github.com/tsouza/*` forks. Each is wired by 
 | [`tsouza/opentelemetry-collector-contrib`](https://github.com/tsouza/opentelemetry-collector-contrib) | `cerberus-ddl`       | the `sqltemplates` hoist, the MetricName-first metrics sort key, the `LowCardinality(String)` metrics `MetricName` and the metrics timestamp precision | forks-monitor, `track: main`     | `v0.0.N-cerberus-ddl`, plus per-submodule tags  |
 | [`tsouza/tempo`](https://github.com/tsouza/tempo)                                                     | `cerberus-accessors` | exported accessors for test-only oracles                                                                                                               | by hand                          | `v0.0.N-cerberus-accessors`                     |
 
-- **`tsouza/prometheus`** sits on an upstream **release** commit, never on upstream `main`: the `v3.15.0` release, commit `5241a27fe3c6983549fccc32f6e65917408c63cd`, the revision the `prom/prometheus:v3.15.0` reference image reports. Its tag is that release's Go-library version, `v0.315.0-cerberus-parser` for `v3.15.0`. Cerberus's parser, the spec lane's in-process oracle (`test/spec/parityoracle/promql`, which runs the same module's `promql.Engine`) and the compat reference server are one Prometheus release.
+- **`tsouza/prometheus`** sits on an upstream **release** commit, never on upstream `main`: the `v3.16.0` release, commit `e2e28adeee2c5883d000fc82aca6008cfbf7e96d`, the revision the `prom/prometheus:v3.16.0` reference image reports. Its tag is that release's Go-library version, `v0.316.0-cerberus-parser` for `v3.16.0`. Cerberus's parser, the spec lane's in-process oracle (`test/spec/parityoracle/promql`, which runs the same module's `promql.Engine`) and the compat reference server are one Prometheus release.
 - **`tsouza/opentelemetry-collector-contrib`** exposes the OTel-CH exporter's DDL templates (`sqltemplates`) as a Go API. `internal/schema/ddl/` renders `CREATE TABLE` from upstream's own templates; there is no hand-maintained DDL. The rendered DDL matches the stock exporter's except on the five metrics tables (`metrics_{gauge,sum,histogram,exp_histogram,summary}_table.sql`). The fork parameterises their timestamp columns' type and the sort key's time element: `sqltemplates.MetricsCreateTables(sqltemplates.MetricsTimestampNanos)` renders `DateTime64(9)`, `MetricsTimestampSeconds` renders `DateTime`, and the exported `Metrics*CreateTable` variables are the seconds rendering. Both renderings lead the sort key with `MetricName`:
 
   ```text
@@ -32,7 +32,7 @@ Three upstream deps route through `github.com/tsouza/*` forks. Each is wired by 
   `CERBERUS_SCHEMA_METRICS_TIMESTAMP_PRECISION` picks the rendering. Both renderings also declare `MetricName LowCardinality(String)`, where the stock templates declare `MetricName String`. The traces and logs tables are stock. The metrics sort key, the `MetricName` type, and the timestamp type under the default `nanos`, are where cerberus's auto-created schema differs from a stock OTel-CH deployment; [`operations.md`](operations.md#schema-divergence-metrics-sort-key-and-timestamp-type) has the operator-facing view. The fork also carries per-submodule tags (`exporter/clickhouseexporter/v…`, `internal/coreinternal/v…`, `pkg/core/xidutils/v…`, `pkg/translator/jaeger/v…`) at the same SHA, one for each submodule `go.mod` replaces.
 - **`tsouza/tempo`** carries accessor-only patches, consumed by test-only code: `pkg/traceql` accessors, and `vparquet4.NewSpan`, a data-only constructor for the concrete span type that `DescendantOf` / `ChildOf` / `SiblingOf` operate on, which `test/spec/parityoracle/traceql` uses to run upstream's structural operators over spans read from chDB.
 
-`grafana/loki/v3` is a **plain upstream require** (no fork), consumed by the AGPL test-only oracles. `grafana/tempo` is required at an upstream pseudo-version and `prometheus/prometheus` at the release's library version (`v0.315.0`); each is `replace`d by its fork tag. The `require` line records the upstream base the fork sits on, which is what the version-skew gate below reads, and the fork tag is what compiles.
+`grafana/loki/v3` is a **plain upstream require** (no fork), consumed by the AGPL test-only oracles. `grafana/tempo` is required at an upstream pseudo-version and `prometheus/prometheus` at the release's library version (`v0.316.0`); each is `replace`d by its fork tag. The `require` line records the upstream base the fork sits on, which is what the version-skew gate below reads, and the fork tag is what compiles.
 
 Routing tempo through a fork does not move it into the binary: `cmd/cerberus` imports no `grafana/tempo` package at all (its wire types are the in-house `internal/thirdparty/tempopb`), and `pkg/traceql` / `tempodb/**` are reachable only from `agpl_oracle`-tagged test code.
 
@@ -58,6 +58,21 @@ Fidelity is held by two independent layers, neither of which links the AGPL pars
 - **`track: main`** (collector-contrib) — `upstream/main`, but only when `git log <last-tag>..upstream/main -- <relevant_paths>` is non-empty; otherwise the fork is skipped.
 
 With a base chosen, the monitor rebases `cerberus-<branch>` onto it, runs the configured subtree tests, force-pushes the branch and mints the new tag: the release's library version on `track: release`, the next patch on `track: main` (plus the per-submodule tags for collector-contrib). On a rebase conflict or red tests it opens, or comments on, one issue per fork and failure kind in the monitor repo, and leaves the fork untouched.
+
+## Monitor health
+
+GitHub disables a scheduled workflow after 60 days with no activity in its repository, and a stopped monitor mints no tags, which fork-tag drift cannot tell apart from an upstream with no new release. The last step of `.github/workflows/fork-tag-drift.yml`, `.github/scripts/fork-monitor-health.mjs`, fails the job when any of these holds:
+
+- the monitor's `daily.yml` is not `active`;
+- its last successful run is more than 3 days old (`MONITOR_STALENESS_DAYS`), or it has none;
+- the newest upstream Prometheus release was published more than 3 days ago and `tsouza/prometheus` has no `v0.(100*MAJOR+MINOR).PATCH-cerberus-parser` tag for it.
+
+To recover, re-enable the workflow and dispatch a run, then resolve whatever its open `monitor-failure` issues name:
+
+```bash
+gh workflow enable daily.yml -R tsouza/cerberus-forks-monitor
+gh workflow run daily.yml -R tsouza/cerberus-forks-monitor
+```
 
 ## Fork-tag drift
 
@@ -171,6 +186,7 @@ One kind of `go.mod` directive sits outside the `tsouza/*` fork boundary and is 
 - `.github/dependabot.yml` — the daily `upstream-parsers` and `prometheus-release` groups.
 - `.github/workflows/auto-merge-deps.yml` — queues trusted patch-only bumps into the merge queue.
 - `.github/workflows/fork-tag-drift.yml` / `.github/scripts/fork-tag-drift.mjs` — moves `replace` targets onto new fork tags.
+- `.github/scripts/fork-monitor-health.mjs` — fails the drift job when the forks-monitor has stopped cutting tags.
 - `.github/scripts/agpl-clean.mjs` — the licence gate (fails if any AGPL module is in `cmd/cerberus`'s build graph).
 - `.golangci.yml` — `forbidigo` rule blocking `unsafe.Pointer` / `reflect.Value.FieldByName` anywhere under `internal/**`.
 - `internal/logql/lsyntax`, `internal/logql/logpattern`, `internal/drain`, `internal/traceql/ast` — the in-house Apache parsers.

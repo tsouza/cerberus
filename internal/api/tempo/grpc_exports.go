@@ -255,10 +255,10 @@ func (h *Handler) ExecMetricsRange(ctx context.Context, query string, start, end
 	}
 
 	parseT := telemetry.ObserveStage(telemetry.StageParse, telemetry.QLTraceQL)
-	expr, perr := parseExpr(ctx, query)
+	expr, perr := parseExpr(ctx, query, h.Schema.MaxQueryExpressionSizeBytes)
 	parseT.Done(ctx)
 	if perr != nil {
-		return ExecMetricsRangeResult{}, fmt.Errorf("%w: %w", errParseStage, perr)
+		return ExecMetricsRangeResult{}, parseStageError(perr)
 	}
 	lowerT := telemetry.ObserveStage(telemetry.StageLower, telemetry.QLTraceQL)
 	plan, lerr := traceql_lower.Lower(ctx, expr, h.Schema)
@@ -313,10 +313,10 @@ func (h *Handler) ExecMetricsInstant(ctx context.Context, query string, start, e
 	}
 
 	parseT := telemetry.ObserveStage(telemetry.StageParse, telemetry.QLTraceQL)
-	expr, perr := parseExpr(ctx, query)
+	expr, perr := parseExpr(ctx, query, h.Schema.MaxQueryExpressionSizeBytes)
 	parseT.Done(ctx)
 	if perr != nil {
-		return ExecMetricsInstantResult{}, fmt.Errorf("%w: %w", errParseStage, perr)
+		return ExecMetricsInstantResult{}, parseStageError(perr)
 	}
 	lowerT := telemetry.ObserveStage(telemetry.StageLower, telemetry.QLTraceQL)
 	plan, lerr := traceql_lower.Lower(ctx, expr, h.Schema)
