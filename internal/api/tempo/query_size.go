@@ -24,9 +24,9 @@ func (e *QueryExpressionTooLargeError) Error() string {
 }
 
 // checkQueryExpressionSize refuses a query longer than maxBytes bytes.
-// parseExpr runs it ahead of the parser, whose recursion depth grows with
-// the query's nesting: a long enough run of `(` exhausts the goroutine
-// stack, which no recover catches.
+// parseExpr runs it ahead of the parser, as Tempo's validator runs ahead of
+// its handlers' work. It bounds what a query costs to read; how deep one may
+// nest is the parser's own bound, whatever this one is set to.
 func checkQueryExpressionSize(query string, maxBytes int) error {
 	if len(query) > maxBytes {
 		return &QueryExpressionTooLargeError{MaxBytes: maxBytes}

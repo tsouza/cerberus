@@ -33,7 +33,49 @@ type parseErr struct {
 type cursor struct {
 	p   *parser
 	pos int
+	// depth is how deep the expression under construction sits; see
+	// maxNestingDepth.
+	depth int
 }
+
+// maxNestingDepth bounds how deep a query's expressions may go. Each
+// spanset, field or scalar expression the parser opens counts one level,
+// and so does each binary operator chained onto an expression, since it
+// sinks the operands before it one node deeper in the tree: a parenthesis,
+// a unary operator, a right-associative `^` and every `&&`, `||` or `+` in
+// a chain all add one. The parser descends once per opened level, and the
+// passes over the finished tree (validation, rewrites, lowering, emission)
+// recurse over its depth, so this bound is what keeps a query from
+// exhausting the goroutine stack, which is fatal and cannot be recovered,
+// whatever size cap the request passed. A query past it is a syntax error at
+// the token that goes one level too deep.
+//
+// Reference Tempo's goyacc parser keeps its state on a heap stack and has
+// no such bound. Ten thousand levels is far more than any query a person or
+// Grafana writes. The shallowest stack overflows measured are a run of `(`
+// in the parser, at about 401,000 levels (the race-instrumented build of the
+// scalar-expression grammar), and a chain of `||` in the lowering, at about
+// 250,000 conditions (31,000 under a 64 MiB stack limit, eight times that
+// under Go's default), so the bound sits 25 times below either.
+const maxNestingDepth = 10_000
+
+// enter takes the expression under construction one level deeper, failing
+// past maxNestingDepth.
+func (c *cursor) enter() {
+	if c.depth++; c.depth > maxNestingDepth {
+		c.fail("%s", nestingDepthMessage())
+	}
+}
+
+// nestingDepthMessage is the syntax error a query past maxNestingDepth
+// answers, from the parser or from tokenize's early stop on parentheses.
+func nestingDepthMessage() string {
+	return fmt.Sprintf("syntax error: expression deeper than %d levels", maxNestingDepth)
+}
+
+// restoreDepth returns the depth to what it was when a production began,
+// undoing every level it entered. Each expression production defers it.
+func (c *cursor) restoreDepth(depth int) { c.depth = depth }
 
 func (c *cursor) peek() token     { return c.p.toks[c.pos] }
 func (c *cursor) kind() tokenKind { return c.p.toks[c.pos].kind }
@@ -455,6 +497,8 @@ const (
 )
 
 func (c *cursor) parseSpansetExpr(minPrec int, operands spansetOperands) SpansetExpression {
+	defer c.restoreDepth(c.depth)
+	c.enter()
 	left := c.parseSpansetPrimary(operands)
 	if operands == eitherOperands {
 		operands = filterOperands
@@ -470,6 +514,7 @@ func (c *cursor) parseSpansetExpr(minPrec int, operands spansetOperands) Spanset
 		}
 		c.advance()
 		right := c.parseSpansetExpr(prec+1, operands)
+		c.enter()
 		left = SpansetOperation{Op: spansetBinOp(k), LHS: left, RHS: right}
 	}
 	return left
@@ -571,6 +616,8 @@ func (c *cursor) parseSpansetFilter() *SpansetFilter {
 // =====================================================================
 
 func (c *cursor) parseFieldExpr(minPrec int) FieldExpression {
+	defer c.restoreDepth(c.depth)
+	c.enter()
 	left := c.parseFieldUnary()
 	for {
 		k := c.kind()
@@ -584,6 +631,7 @@ func (c *cursor) parseFieldExpr(minPrec int) FieldExpression {
 			nextMin = prec // right associative
 		}
 		right := c.parseFieldExpr(nextMin)
+		c.enter()
 		left = makeFieldBinary(fieldBinOp(k), left, right)
 	}
 	return left
@@ -714,6 +762,8 @@ func isNilStatic(e FieldExpression) bool {
 // =====================================================================
 
 func (c *cursor) parseScalarExpr(minPrec int) ScalarExpression {
+	defer c.restoreDepth(c.depth)
+	c.enter()
 	left := c.parseScalarPrimary()
 	for {
 		k := c.kind()
@@ -727,6 +777,7 @@ func (c *cursor) parseScalarExpr(minPrec int) ScalarExpression {
 			nextMin = prec
 		}
 		right := c.parseScalarExpr(nextMin)
+		c.enter()
 		left = ScalarOperation{Op: fieldBinOp(k), LHS: left, RHS: right}
 	}
 	return left

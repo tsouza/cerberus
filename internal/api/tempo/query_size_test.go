@@ -2,7 +2,6 @@ package tempo
 
 import (
 	"net/http"
-	"runtime/debug"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -121,25 +120,21 @@ func TestQueryExpressionSizeCapFollowsSchema(t *testing.T) {
 	}
 }
 
-// TestDeepestQueryUnderCapAnswersParseError drives the deepest nesting the
-// cap admits — 128 KiB of `(` — through every surface and asserts each
-// answers the parse error reference Tempo answers (400) rather than
-// overflowing the goroutine stack, which would kill the test process. The
-// surfaces run one after another, and each subtest hands its memory back
-// before the next starts: a parse grows its goroutine's stack in
-// proportion to the nesting depth, to a few hundred MiB here, and a dead
-// goroutine's stack stays resident until a collection frees it.
+// TestDeepestQueryUnderCapAnswersParseError drives the longest run of `(`
+// the default cap admits, 128 KiB, through every surface. The cap admits
+// it, the parser's nesting-depth bound refuses it, and each surface answers
+// 400 with that parse error, the status reference Tempo answers for the
+// same unparseable query.
 func TestDeepestQueryUnderCapAnswersParseError(t *testing.T) {
+	t.Parallel()
+	const depthError = "syntax error: expression deeper than 10000 levels"
 	parens := strings.Repeat("(", schema.DefaultMaxQueryExpressionSizeBytes)
 	for _, ep := range parseSurfaces(t) {
 		t.Run(ep.name, func(t *testing.T) {
-			t.Cleanup(debug.FreeOSMemory)
+			t.Parallel()
 			status, msg := ep.invoke(t, newPipelineHandler(), parens)
-			if status != http.StatusBadRequest {
-				t.Errorf("status: got %d want %d (msg=%.200s)", status, http.StatusBadRequest, msg)
-			}
-			if msg == tempoDefaultSizeCapMessage {
-				t.Errorf("a query of exactly the maximum size was refused by the cap")
+			if status != http.StatusBadRequest || !strings.Contains(msg, depthError) {
+				t.Errorf("got %d %.200q; want %d carrying %q", status, msg, http.StatusBadRequest, depthError)
 			}
 		})
 	}
