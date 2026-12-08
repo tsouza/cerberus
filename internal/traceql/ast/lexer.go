@@ -349,7 +349,9 @@ func tokenize(input string) ([]token, error) {
 				return nil, newParseError(nestingDepthMessage(), t.line, t.col)
 			}
 		case tokCloseParen:
-			open--
+			// A `)` with nothing open is a syntax error the parser reports;
+			// counting it would let a run of them buy room for more `(`.
+			open = max(open-1, 0)
 		}
 		toks = append(toks, t)
 		if t.kind == tokEOF {

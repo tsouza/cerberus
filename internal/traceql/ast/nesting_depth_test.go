@@ -40,9 +40,27 @@ var nestingShapes = map[string]func(levels int) string{
 	"spanset and chain": func(levels int) string {
 		return "{ }" + strings.Repeat(" && { }", levels-1)
 	},
-	// Each `^` opens one more right-hand field expression and sinks nothing.
+	// Each `^` nests one more right-hand field expression. The spanset
+	// expression, the `=` over the power and the innermost operand are the
+	// other three levels.
 	"right-associative power": func(levels int) string {
-		return "{ " + strings.Repeat("1 ^ ", levels-2) + "1 = 1 }"
+		return "{ " + strings.Repeat("1 ^ ", levels-3) + "1 = 1 }"
+	},
+	// A `||` chain inside by() is the same field chain outside any spanset
+	// filter: the pipeline's spanset expression is the other level.
+	"or chain in by": func(levels int) string {
+		return "{ } | by(true" + strings.Repeat(" || true", levels-1) + ")"
+	},
+	// Parentheses around a scalar literal open one scalar expression each,
+	// with no function-call parenthesis among them.
+	"parenthesised scalar literal": func(levels int) string {
+		n := levels - 1
+		return "{ } | " + strings.Repeat("(", n) + "1" + strings.Repeat(")", n) + " < count()"
+	},
+	// Each `+` between aggregates sinks the scalar chain before it one
+	// node deeper.
+	"scalar add chain": func(levels int) string {
+		return "{ } | count()" + strings.Repeat(" + count()", levels-1) + " > 1"
 	},
 	// A scalar filter's left side: the pipeline stage is the first scalar
 	// expression, each parenthesis one more.
@@ -53,15 +71,17 @@ var nestingShapes = map[string]func(levels int) string{
 }
 
 // TestNestingDepthBound pins maxNestingDepth on every production that adds
-// a level: a query exactly maxNestingDepth deep parses, one level deeper is
-// the bound's syntax error, through Parse, ParseLenient and ParseIdentifier.
+// a level: a query exactly maxNestingDepth deep parses, and one level deeper
+// is the bound's syntax error through Parse and ParseLenient.
 func TestNestingDepthBound(t *testing.T) {
 	t.Parallel()
 	for name, build := range nestingShapes {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if _, err := Parse(build(maxNestingDepth)); err != nil {
-				t.Errorf("Parse at %d levels: %v", maxNestingDepth, err)
+			// The grammar alone: a scalar filter over a chain of aggregates
+			// parses, though validation then rejects it, as Tempo's does.
+			if _, err := parseTree(build(maxNestingDepth)); err != nil {
+				t.Errorf("parse at %d levels: %v", maxNestingDepth, err)
 			}
 			for entry, parse := range map[string]func(string) error{
 				"Parse":        func(q string) error { _, err := Parse(q); return err },
@@ -104,7 +124,7 @@ func TestNestingDepthBoundSurvivesHugeInput(t *testing.T) {
 // maxDeepParseAlloc bounds what parsing fourMiB of `(` may allocate. The
 // tokenizer stops at the parenthesis that goes past maxNestingDepth, so the
 // parse holds the tokens of ten thousand of them, about a MiB; reading the
-// whole input into tokens first would take 256 MiB.
+// whole input into tokens first allocates about 1.6 GB.
 const maxDeepParseAlloc = 16 << 20
 
 // TestNestingDepthBoundStopsTokenizing pins that a run of `(` past the bound
@@ -121,5 +141,62 @@ func TestNestingDepthBoundStopsTokenizing(t *testing.T) {
 	}
 	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > maxDeepParseAlloc {
 		t.Errorf("parsing %d bytes of ( allocated %d bytes; want at most %d", fourMiB, alloc, maxDeepParseAlloc)
+	}
+}
+
+// tallChain nests `levels` parenthesised spanset expressions, each the
+// first operand of a chain of `chain` `&&` operators: few levels deep, but
+// a tree about levels × chain tall, since every chain sinks the
+// parenthesised one before it.
+func tallChain(levels, chain int) string {
+	return strings.Repeat("(", levels) + "{ }" + strings.Repeat(strings.Repeat(" && { }", chain)+")", levels)
+}
+
+// TestNestingDepthBoundCountsTreeHeight pins that the bound measures the
+// height of the tree the parser builds, not only how deep it recurses: a
+// chain over a parenthesised chain is as tall as both together.
+func TestNestingDepthBoundCountsTreeHeight(t *testing.T) {
+	t.Parallel()
+	const levels, chain = 100, 200 // 100 levels deep, about 20,100 tall
+	if _, err := Parse(tallChain(levels, chain)); err == nil || !strings.Contains(err.Error(), nestingDepthError) {
+		t.Errorf("a chain of chains %d tall: got %v; want %q", levels*(chain+1), err, nestingDepthError)
+	}
+	field := "{ " + strings.Repeat("(", levels) + "true" + strings.Repeat(strings.Repeat(" || true", chain)+")", levels) + " }"
+	if _, err := Parse(field); err == nil || !strings.Contains(err.Error(), nestingDepthError) {
+		t.Errorf("a field chain of chains %d tall: got %v; want %q", levels*(chain+1), err, nestingDepthError)
+	}
+	// A parenthesised pipeline is as tall as its tallest stage, here a later
+	// one: a chain over it is as tall as both together.
+	pipeline := "({ } | { }" + strings.Repeat(" && { }", maxNestingDepth*3/5) + ")" +
+		strings.Repeat(" && ({ } | by(.a))", maxNestingDepth/2)
+	if _, err := Parse(pipeline); err == nil || !strings.Contains(err.Error(), nestingDepthError) {
+		t.Errorf("a chain over a tall parenthesised pipeline: got %v; want %q", err, nestingDepthError)
+	}
+	// A chain whose every operand nests a few levels is as tall as the
+	// chain and as deep as one operand: the levels an operand opens close
+	// with it.
+	const operands, nest = 3000, 3
+	wrap := func(leaf string) string {
+		return strings.Repeat("(", nest) + leaf + strings.Repeat(")", nest)
+	}
+	wide := map[string]string{
+		"spanset": wrap("{ }") + strings.Repeat(" && "+wrap("{ }"), operands),
+		"field":   "{ " + wrap("true") + strings.Repeat(" || "+wrap("true"), operands) + " }",
+		"scalar":  "{ } | " + wrap("1") + strings.Repeat(" + "+wrap("1"), operands) + " < count()",
+	}
+	for name, q := range wide {
+		if _, err := parseTree(q); err != nil {
+			t.Errorf("a %s chain of %d operands each %d deep: %v", name, operands+1, nest, err)
+		}
+	}
+	// Half the bound as a chain and half as nesting, in either order, is
+	// within it.
+	const half = maxNestingDepth / 2
+	chainFirst := "{ }" + strings.Repeat(" && { }", half) + " && " + strings.Repeat("(", half) + "{ }" + strings.Repeat(")", half)
+	nestingFirst := strings.Repeat("(", half) + "{ }" + strings.Repeat(")", half) + strings.Repeat(" && { }", half)
+	for name, q := range map[string]string{"chain first": chainFirst, "nesting first": nestingFirst} {
+		if _, err := Parse(q); err != nil {
+			t.Errorf("%s, about %d tall: %v", name, half+2, err)
+		}
 	}
 }

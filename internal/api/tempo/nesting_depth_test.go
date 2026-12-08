@@ -61,6 +61,27 @@ func TestDeepQueryPastRaisedSizeCapAnswersParseError(t *testing.T) {
 	}
 }
 
+// tallChainQuery nests 200 parenthesised spanset expressions, each the
+// first operand of a chain of 100 `&&`: 80 KB, well within the size cap,
+// that recurses about 200 deep and builds a tree about 20,000 tall.
+func tallChainQuery() string {
+	const levels, chain = 200, 100
+	return "{}|" + strings.Repeat("(", levels) + "{}" + strings.Repeat(strings.Repeat("&&{}", chain)+")", levels)
+}
+
+// TestTallQueryAnswersParseError sends /api/search a query whose height
+// comes from chains rather than nesting. The bound measures the tree the
+// parser builds, so the query answers the bound's parse error with 400.
+// Grown past the 4 MiB the gRPC transport admits, the same shape builds a
+// tree about 900,000 tall, which no pass over it would survive.
+func TestTallQueryAnswersParseError(t *testing.T) {
+	t.Parallel()
+	rec := serveDirect(&stubQuerier{}, schema.DefaultOTelTraces(), "/api/search?"+url.Values{"q": {tallChainQuery()}}.Encode())
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), nestingDepthSyntaxError) {
+		t.Errorf("got %d %.300s; want %d carrying %q", rec.Code, rec.Body.String(), http.StatusBadRequest, nestingDepthSyntaxError)
+	}
+}
+
 // tagLookup is what a tag-discovery request answered and what it asked
 // ClickHouse.
 type tagLookup struct {
