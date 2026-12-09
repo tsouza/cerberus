@@ -4,6 +4,34 @@ All notable changes to cerberus will be documented in this file. The format roug
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Metric names outside the Prometheus name grammar are returned as stored (#4710).**
+  - A stored metric name holding a character outside `[a-zA-Z0-9_:.]` (other than a `/` separator) is now returned exactly as stored, where v1.25.0 replaced each such byte with `_`. For example, `spéll_utf8` was `sp__ll_utf8` and is now `spéll_utf8`; `spell-dash` was `spell_dash` and is now `spell-dash`; the companions of a classic histogram `spell-lat` were `spell_lat_bucket`, `spell_lat_count` and `spell_lat_sum` and are now `spell-lat_bucket`, `spell-lat_count` and `spell-lat_sum`. A name holding invalid UTF-8 is returned with U+FFFD for each invalid byte: `spell\xFF_invalid` was `spell__invalid` and is now `spell�_invalid`.
+  - This is the spelling Prometheus 3 gives a UTF-8 metric name. Every endpoint uses it: `/api/v1/label/__name__/values`, `/api/v1/series`, `/api/v1/metadata`, and the `__name__` label of `query` and `query_range` results.
+  - Queries, Grafana panels, alerts and recording rules that select such a metric by its old underscore spelling (`sp__ll_utf8`, `{__name__=~"spell_dash"}`) return no data after the upgrade, with no error. Rewrite them with the stored name, quoted: `{"spéll_utf8"}` or `{__name__="spell-dash"}`.
+  - Plain names (`http_requests_total`) and OTel dotted names (`http.server.duration`, returned as `http_server_duration`) keep their spelling.
+  - A few names made only of letters, digits and separators change too, because no underscore spelling selects them back: a name starting with a digit or a `.` (`1st_metric` was `_1st_metric`); a name with a `/` whose separators do not run dots, then slashes, then underscores (`a/b.c` was `a_b_c`); and a name mixing `.` and `_` over more than six separators (`a_b.c_d.e_f.g_h` was `a_b_c_d_e_f_g_h`).
+  - To list the affected names before upgrading, run this against the metric tables (default table names shown). A classic histogram is listed by its `_bucket` companion; its `_count` and `_sum` companions change with it:
+
+    ```sql
+    SELECT MetricName
+    FROM
+    (
+        SELECT MetricName FROM otel_metrics_gauge GROUP BY MetricName
+        UNION DISTINCT
+        SELECT MetricName FROM otel_metrics_sum GROUP BY MetricName
+        UNION DISTINCT
+        SELECT concat(MetricName, '_bucket') AS MetricName FROM otel_metrics_histogram GROUP BY MetricName
+    )
+    WHERE NOT match(MetricName, '^[a-zA-Z_:][a-zA-Z0-9_:./]*$')
+       OR (position(MetricName, '/') > 0 AND match(MetricName, '/.*\\.|_.*[./]'))
+       OR (countMatches(MetricName, '[._/]') > 6 AND length(arrayDistinct(extractAll(MetricName, '[._/]'))) > 1)
+    ORDER BY MetricName
+    ```
+
+  - After upgrading, the affected names are exactly the names `/api/v1/label/__name__/values` returns that do not match `^[a-zA-Z_:][a-zA-Z0-9_:]*$`.
+
 ## [v1.25.0] — 2026-11-22
 
 ### Upgrade notes
