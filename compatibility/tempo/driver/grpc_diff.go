@@ -437,7 +437,11 @@ func fetchGRPCSearch(ctx context.Context, client tempopb.StreamingQuerierClient,
 			return nil, fmt.Errorf("recv Search frame: %w", err)
 		}
 		for _, t := range frame.Traces {
-			traces = append(traces, traceSummaryFromProto(t))
+			summary, err := traceSummaryFromProto(t)
+			if err != nil {
+				return nil, fmt.Errorf("convert Search frame trace %s: %w", t.GetTraceID(), err)
+			}
+			traces = append(traces, summary)
 		}
 	}
 	return marshalDiffBody(SearchResponse{Traces: traces})

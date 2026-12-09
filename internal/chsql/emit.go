@@ -446,6 +446,18 @@ type emitter struct {
 	// without newEmitter still hands out unique names within itself.
 	cteSeq *int
 
+	// scanTables remembers scanTable's answer for each node it walked, and
+	// setOperationRows rowType's for each set operation it read.
+	scanTables       map[chplan.Node]string
+	setOperationRows map[*chplan.SetOperation]chplan.Schema
+
+	// renderingSpansetChain marks the relational rendering of a chain of
+	// spanset operations the fold may render instead, and
+	// unfoldableSpansetChains the relations of chains it cannot
+	// (emitSpansetOperation).
+	renderingSpansetChain   bool
+	unfoldableSpansetChains map[chplan.Node]bool
+
 	// shared is the statement's shared-subplan hoisting state
 	// (emit_shared_subplan.go), set by EmitCounted and carried by pointer to
 	// every sub-emitter, since their text lands in the same statement. nil —
@@ -574,7 +586,7 @@ func (e *emitter) emitNode(n chplan.Node) error {
 	case *chplan.InfoJoin:
 		return e.emitInfoJoin(v)
 	case *chplan.StructuralJoin:
-		return e.emitStructuralJoin(v)
+		return e.emitSpansetOperation(v, func() error { return e.emitStructuralJoin(v) })
 	case *chplan.NestedSetAnnotate:
 		return e.emitNestedSetAnnotate(v)
 	case *chplan.TraceLookupFilter:
@@ -586,7 +598,7 @@ func (e *emitter) emitNode(n chplan.Node) error {
 	case *chplan.CrossJoin:
 		return e.emitCrossJoin(v)
 	case *chplan.SetOperation:
-		return e.emitSetOperation(v)
+		return e.emitSpansetOperation(v, func() error { return e.emitSetOperation(v) })
 	case *chplan.UnionAll:
 		return e.emitUnionAll(v)
 	default:

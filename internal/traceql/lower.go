@@ -537,6 +537,12 @@ type spansetOperand struct {
 	// trace's spans into several spansets when the expression returns
 	// (pipelineStage.groupKeys); empty means one spanset per trace.
 	groupKeys []chplan.Expr
+	// arm is spans' shape as an arm of a set operation when the expression
+	// is a set operation, nil otherwise. A set operation's rows are its
+	// left arm's, so reading the shape off the plan walks the left arms of
+	// a chain of them, once per operation of the chain: time quadratic in
+	// its length.
+	arm *unionArm
 }
 
 // lowerSpansetOperation handles structural relations (`A > B`, `A < B`,
@@ -577,25 +583,29 @@ func lowerSpansetOperation(op *traceql.SpansetOperation, source chplan.Node, s s
 		// `({...} &>> {...}) || ({...})` — needs the wide arm projected
 		// down to the same ordered column list. Both ops emit a UNION,
 		// so both need the alignment.
-		left, right = alignUnionArms(left, right, s)
+		la, ra := lhs.unionArm(s), rhs.unionArm(s)
+		left, right, la, ra = alignUnionArms(left, right, la, ra, s)
 		// A bare selector is intentionally an open SELECT * scan everywhere
 		// else, but SetOperation needs a closed positional UNION contract so
 		// each arm's identity roles can be proved independently. Project only
 		// an arm that is still open after structural/plain alignment;
 		// structural envelopes already carry their truthful closed shape.
-		if left.RowType().Open {
-			left = narrowSpanProjection(left, s)
+		if la.open {
+			left, la = narrowSpanProjection(left, s), narrowArm
 		}
-		if right.RowType().Open {
+		if ra.open {
 			right = narrowSpanProjection(right, s)
 		}
+		// The operation's rows are its left arm's (chplan.SetOperation's
+		// RowType), so an operation over it reads la without walking down
+		// to the arm.
 		return spansetOperand{spans: &chplan.SetOperation{
 			Left:          left,
 			Right:         right,
 			Op:            setOp,
 			TraceIDColumn: s.TraceIDColumn,
 			SpanIDColumn:  s.SpanIDColumn,
-		}}, nil
+		}, arm: &la}, nil
 	}
 
 	relation, err := mapStructuralOp(op.Op)
@@ -708,31 +718,55 @@ func structuralExtraProjectionColumns(s schema.Traces) []string {
 	return cols
 }
 
-// alignUnionArms gives both `||` arms the same positional column
-// shape. A StructuralJoin arm exposes the narrow span envelope —
-// (TraceID, SpanID, ParentSpanID) + structuralExtraProjectionColumns,
-// in that order (see chsql.structuralProjectionFrags) — while plain
-// Filter/Scan arms expose every table column via `SELECT *`. When the
-// two shapes mix, the wide arm is wrapped in a Project emitting
-// exactly the narrow list so ClickHouse's positional UNION matches
-// column-for-column. Same-shape pairs pass through untouched (two wide
-// arms are deduped on span identity like any other pair).
-func alignUnionArms(left, right chplan.Node, s schema.Traces) (chplan.Node, chplan.Node) {
-	ln, rn := isNarrowSpanArm(left, s), isNarrowSpanArm(right, s)
+// unionArm is what a set operation reads of an operand's rows to give both
+// arms the same positional column shape. A StructuralJoin arm exposes the
+// narrow span envelope — (TraceID, SpanID, ParentSpanID) +
+// structuralExtraProjectionColumns, in that order (see
+// chsql.structuralProjectionFrags) — while plain Filter/Scan arms expose
+// every table column via `SELECT *`. When the two shapes mix, the wide arm
+// is wrapped in a Project emitting exactly the narrow list so ClickHouse's
+// positional UNION matches column-for-column. Same-shape pairs pass through
+// untouched (two wide arms are deduped on span identity like any other
+// pair).
+type unionArm struct {
+	// narrow reports whether the rows are the narrow span envelope rather
+	// than the full `SELECT *` table shape (isNarrowSpanArm).
+	narrow bool
+	// open reports whether the row type is open, a bare `SELECT *` scan.
+	open bool
+}
+
+// narrowArm is an arm projected to the narrow span envelope.
+var narrowArm = unionArm{narrow: true}
+
+// alignUnionArms gives both arms of a set operation, of shapes la and ra,
+// the same positional column shape, and returns the arms with their shapes:
+// a mixed pair has its wide arm projected to the narrow envelope, and a
+// same-shape pair passes through untouched.
+func alignUnionArms(left, right chplan.Node, la, ra unionArm, s schema.Traces) (chplan.Node, chplan.Node, unionArm, unionArm) {
 	switch {
-	case ln && !rn:
-		return left, narrowSpanProjection(right, s)
-	case !ln && rn:
-		return narrowSpanProjection(left, s), right
+	case la.narrow && !ra.narrow:
+		return left, narrowSpanProjection(right, s), la, narrowArm
+	case !la.narrow && ra.narrow:
+		return narrowSpanProjection(left, s), right, narrowArm, ra
 	default:
-		return left, right
+		return left, right, la, ra
 	}
+}
+
+// unionArm is o's rows as an arm of a set operation: the shape a set
+// operation lowered over it recorded, or else read off its plan.
+func (o spansetOperand) unionArm(s schema.Traces) unionArm {
+	if o.arm != nil {
+		return *o.arm
+	}
+	return unionArm{narrow: isNarrowSpanArm(o.spans, s), open: o.spans.RowType().Open}
 }
 
 // isNarrowSpanArm reports whether n's output is the narrow span
 // envelope rather than the full `SELECT *` table shape. SetOperation
-// output mirrors its arms (alignUnionArms keeps them consistent, and
-// the intersect emitter projects L.*), so recurse left. A parenthesised
+// output mirrors its arms (lowerSpansetOperation keeps them consistent,
+// and the intersect emitter projects L.*), so recurse left. A parenthesised
 // pipeline operand can end in a Project of its own (a stage's span rows),
 // so only the projection's exact output shape counts, not every Project.
 func isNarrowSpanArm(n chplan.Node, s schema.Traces) bool {

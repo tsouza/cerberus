@@ -35,3 +35,7 @@ func isEnvelopeProjection(p *chplan.Project) bool {
 // MaxInlineArithmeticOperators is maxInlineArithmeticOperators, the longest
 // integer arithmetic lowered with its operands repeated at each operation.
 const MaxInlineArithmeticOperators = maxInlineArithmeticOperators
+
+// MaxRegionedArithmeticOperations is maxRegionedArithmeticOperations, the
+// longest float chain lowered in regions of nested operations.
+const MaxRegionedArithmeticOperations = maxRegionedArithmeticOperations

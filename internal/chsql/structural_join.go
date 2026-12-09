@@ -368,7 +368,7 @@ func (e *emitter) emitStructuralSiblingJoin(j *chplan.StructuralJoin) error {
 // duration, so a root preceding the statement window is found) and phase-B
 // trace restriction, and recursion shares the package depth cap.
 func (e *emitter) rootedStructuralLeftSub(j *chplan.StructuralJoin, leftSub Frag) (Frag, error) {
-	table := findScanTable(j.Left)
+	table := e.scanTable(j.Left)
 	if table == "" {
 		return nil, fmt.Errorf("%w: StructuralJoin needs a Scan in L subtree for rootedness", ErrUnsupported)
 	}
@@ -693,7 +693,7 @@ func (e *emitter) emitStructuralRecursive(j *chplan.StructuralJoin) error {
 	// inside the L subtree. The recursive step needs an explicit table
 	// reference rather than re-running the L subquery (which would
 	// duplicate filter work and double-count anchors).
-	table := findScanTable(j.Left)
+	table := e.scanTable(j.Left)
 	if table == "" {
 		return fmt.Errorf("%w: recursive StructuralJoin needs a Scan in L subtree", ErrUnsupported)
 	}
@@ -1142,17 +1142,39 @@ func structuralDepthBoundFrag(maxDepth int) Frag {
 // resolve the otel_traces table name (which may have been renamed via
 // schema config) without re-emitting the entire L subquery for each
 // recursion step. Returns "" when no Scan is found.
-func findScanTable(n chplan.Node) string {
+func findScanTable(n chplan.Node) string { return scanTableIn(n, nil) }
+
+// scanTable is findScanTable(n), remembered for every node of n's subtree
+// the walk reads. Each relation of a chain asks for the table of the chain
+// beneath it, so walking that chain again each time cost time quadratic in
+// the chain's length.
+func (e *emitter) scanTable(n chplan.Node) string {
+	if e.scanTables == nil {
+		e.scanTables = map[chplan.Node]string{}
+	}
+	return scanTableIn(n, e.scanTables)
+}
+
+// scanTableIn is findScanTable, reading and recording the answer for each
+// node it walks in memo when memo is not nil.
+func scanTableIn(n chplan.Node, memo map[chplan.Node]string) string {
 	if n == nil {
 		return ""
 	}
 	if s, ok := n.(*chplan.Scan); ok {
 		return s.Table
 	}
+	if t, ok := memo[n]; ok {
+		return t
+	}
+	t := ""
 	for _, c := range n.Children() {
-		if t := findScanTable(c); t != "" {
-			return t
+		if t = scanTableIn(c, memo); t != "" {
+			break
 		}
 	}
-	return ""
+	if memo != nil {
+		memo[n] = t
+	}
+	return t
 }
