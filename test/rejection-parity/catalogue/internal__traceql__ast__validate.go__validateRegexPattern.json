@@ -12,7 +12,7 @@
           "if !ok"
         ],
         "callers": [
-          "validateFieldExpr"
+          "validateFieldExprType"
         ]
       }
     },
@@ -30,7 +30,7 @@
           "if _, err := regexp.Compile(static.EncodeToString(false)); err != nil"
         ],
         "callers": [
-          "validateFieldExpr"
+          "validateFieldExprType"
         ]
       }
     }

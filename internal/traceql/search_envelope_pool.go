@@ -170,7 +170,10 @@ func pooledField(a spanAttribute) (traceql.AttributeScope, bool) {
 // all of the search's fetch conditions. An attribute a dedicated column
 // holds takes none (pooledField): its own condition with a literal of another
 // type joins the pool, but the pooled iterator never finds its key.
-func poolsOf(a spanAttribute, conds []traceql.FetchCondition) [fetchPasses][]traceql.FetchCondition {
+//
+// A pool depends on the scope and the pass alone, so the fields of one scope
+// share it: cache holds each pool built, keyed by both.
+func poolsOf(a spanAttribute, conds []traceql.FetchCondition, cache map[scopePass][]traceql.FetchCondition) [fetchPasses][]traceql.FetchCondition {
 	var pools [fetchPasses][]traceql.FetchCondition
 	scope, ok := pooledField(a)
 	if !ok {
@@ -181,13 +184,25 @@ func poolsOf(a spanAttribute, conds []traceql.FetchCondition) [fetchPasses][]tra
 		if pools[pass] != nil || !pooledCondition(own, scope) {
 			continue
 		}
-		for _, c := range conds {
-			if passOf(c) == pass && pooledCondition(c, scope) {
-				pools[pass] = append(pools[pass], c)
+		key := scopePass{scope: scope, pass: pass}
+		pool, built := cache[key]
+		if !built {
+			for _, c := range conds {
+				if passOf(c) == pass && pooledCondition(c, scope) {
+					pool = append(pool, c)
+				}
 			}
+			cache[key] = pool
 		}
+		pools[pass] = pool
 	}
 	return pools
+}
+
+// scopePass keys a pool by its attribute scope and fetch pass.
+type scopePass struct {
+	scope traceql.AttributeScope
+	pass  int
 }
 
 // poolUnfiltered reports whether one of pool's conditions reads its

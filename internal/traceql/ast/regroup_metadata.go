@@ -170,6 +170,36 @@ type fetchConditions struct {
 	secondPass []FetchCondition
 	all        bool
 	selectAll  bool
+	// spanRefs memoises referencesSpan per binary operation.
+	spanRefs map[*BinaryOperation]bool
+}
+
+// referencesSpan is ReferencesSpan, remembering the answer for each binary
+// operation over another operation. The walk asks it of the operands of
+// every operation it visits, so without the memo a chain of n operations is
+// walked n times.
+func (c *fetchConditions) referencesSpan(fe FieldExpression) bool {
+	switch e := fe.(type) {
+	case *BinaryOperation:
+		if e == nil {
+			return false
+		}
+		if !isOperation(e.LHS) && !isOperation(e.RHS) {
+			return ReferencesSpan(e)
+		}
+		if refs, ok := c.spanRefs[e]; ok {
+			return refs
+		}
+		refs := c.referencesSpan(e.LHS) || c.referencesSpan(e.RHS)
+		if c.spanRefs == nil {
+			c.spanRefs = map[*BinaryOperation]bool{}
+		}
+		c.spanRefs[e] = refs
+		return refs
+	case UnaryOperation:
+		return c.referencesSpan(e.Expression)
+	}
+	return ReferencesSpan(fe)
 }
 
 func (c *fetchConditions) add(a Attribute, op Operator, operand Static) {
@@ -297,7 +327,7 @@ func (c *fetchConditions) element(elem any) {
 // fold is read as true, where Tempo folds it to its value (#4625).
 func (c *fetchConditions) filter(expr FieldExpression) {
 	c.field(expr)
-	if ReferencesSpan(expr) {
+	if c.referencesSpan(expr) {
 		return
 	}
 	if v, known := staticBool(expr); known && !v {
@@ -454,7 +484,7 @@ func (c *fetchConditions) field(fe FieldExpression) {
 // The reference parser folds a span-free operand to a Static, so one here
 // takes the Static arms (attributeVsStatic).
 func (c *fetchConditions) binary(o *BinaryOperation) {
-	lhsStatic, rhsStatic := !ReferencesSpan(o.LHS), !ReferencesSpan(o.RHS)
+	lhsStatic, rhsStatic := !c.referencesSpan(o.LHS), !c.referencesSpan(o.RHS)
 	switch {
 	case isAttribute(o.LHS) && rhsStatic:
 		c.attributeVsStatic(o.LHS.(Attribute), o.Op, o.RHS)

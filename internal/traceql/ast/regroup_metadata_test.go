@@ -206,3 +206,31 @@ func TestAttributeSameField(t *testing.T) {
 		}
 	}
 }
+
+// TestReferencesSpanRemembersOnlyOperationsOverOperations pins
+// fetchConditions.referencesSpan's memo: an operation whose operands are
+// both leaves is answered by ReferencesSpan without allocating the memo,
+// and an operation over another operation is remembered, so that the walk
+// over a chain reads each operation once.
+func TestReferencesSpanRemembersOnlyOperationsOverOperations(t *testing.T) {
+	leaf := &BinaryOperation{Op: OpAdd, LHS: NewAttribute("a"), RHS: NewStaticInt(1)}
+	var c fetchConditions
+	if !c.referencesSpan(leaf) {
+		t.Fatalf("referencesSpan(%s) = false, want true", leaf)
+	}
+	if c.spanRefs != nil {
+		t.Errorf("referencesSpan(%s) allocated the memo for an operation over two leaves", leaf)
+	}
+	for _, chain := range []*BinaryOperation{
+		{Op: OpAdd, LHS: leaf, RHS: NewStaticInt(2)},
+		{Op: OpAdd, LHS: NewStaticInt(2), RHS: leaf},
+	} {
+		c := fetchConditions{}
+		if !c.referencesSpan(chain) {
+			t.Fatalf("referencesSpan(%s) = false, want true", chain)
+		}
+		if refs, ok := c.spanRefs[chain]; !ok || !refs {
+			t.Errorf("referencesSpan(%s) remembered %t, %t; want true, true", chain, refs, ok)
+		}
+	}
+}
