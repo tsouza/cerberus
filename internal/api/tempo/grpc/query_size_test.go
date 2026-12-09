@@ -36,6 +36,40 @@ func paddedMetricsQuery(t *testing.T, n int) string {
 	return q
 }
 
+// parsingRPCs are the streaming RPCs whose query reference Tempo's frontend
+// pipelines validate and parse: Search, MetricsQueryRange and
+// MetricsQueryInstant. Each call returns the frames the stream answered.
+var parsingRPCs = []struct {
+	name string
+	call func(ctx context.Context, t *testing.T, c tempopb.StreamingQuerierClient, query string) (any, error)
+}{
+	{"Search", func(ctx context.Context, t *testing.T, c tempopb.StreamingQuerierClient, query string) (any, error) {
+		stream, err := c.Search(ctx, &tempopb.SearchRequest{Query: query})
+		if err != nil {
+			return nil, err
+		}
+		return recvAll[tempopb.SearchResponse](t, stream)
+	}},
+	{"MetricsQueryRange", func(ctx context.Context, t *testing.T, c tempopb.StreamingQuerierClient, query string) (any, error) {
+		stream, err := c.MetricsQueryRange(ctx, &tempopb.QueryRangeRequest{
+			Query: query, Start: metricsFixtureStartNs, End: metricsFixtureEndNs, Step: metricsFixtureStepNs,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return recvAll[tempopb.QueryRangeResponse](t, stream)
+	}},
+	{"MetricsQueryInstant", func(ctx context.Context, t *testing.T, c tempopb.StreamingQuerierClient, query string) (any, error) {
+		stream, err := c.MetricsQueryInstant(ctx, &tempopb.QueryInstantRequest{
+			Query: query, Start: metricsFixtureStartNs, End: metricsFixtureEndNs,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return recvAll[tempopb.QueryInstantResponse](t, stream)
+	}},
+}
+
 // TestQueryExpressionSizeCapOverGRPC pins reference Tempo's query-size cap on
 // the streaming RPCs whose frontend pipelines carry its query validator —
 // Search, MetricsQueryRange and MetricsQueryInstant: a query one byte longer
@@ -44,41 +78,8 @@ func paddedMetricsQuery(t *testing.T, n int) string {
 func TestQueryExpressionSizeCapOverGRPC(t *testing.T) {
 	t.Parallel()
 
-	rpcs := []struct {
-		name string
-		call func(ctx context.Context, t *testing.T, c tempopb.StreamingQuerierClient, query string) error
-	}{
-		{"Search", func(ctx context.Context, t *testing.T, c tempopb.StreamingQuerierClient, query string) error {
-			stream, err := c.Search(ctx, &tempopb.SearchRequest{Query: query})
-			if err != nil {
-				return err
-			}
-			_, err = recvAll[tempopb.SearchResponse](t, stream)
-			return err
-		}},
-		{"MetricsQueryRange", func(ctx context.Context, t *testing.T, c tempopb.StreamingQuerierClient, query string) error {
-			stream, err := c.MetricsQueryRange(ctx, &tempopb.QueryRangeRequest{
-				Query: query, Start: metricsFixtureStartNs, End: metricsFixtureEndNs, Step: metricsFixtureStepNs,
-			})
-			if err != nil {
-				return err
-			}
-			_, err = recvAll[tempopb.QueryRangeResponse](t, stream)
-			return err
-		}},
-		{"MetricsQueryInstant", func(ctx context.Context, t *testing.T, c tempopb.StreamingQuerierClient, query string) error {
-			stream, err := c.MetricsQueryInstant(ctx, &tempopb.QueryInstantRequest{
-				Query: query, Start: metricsFixtureStartNs, End: metricsFixtureEndNs,
-			})
-			if err != nil {
-				return err
-			}
-			_, err = recvAll[tempopb.QueryInstantResponse](t, stream)
-			return err
-		}},
-	}
 	maxBytes := schema.DefaultMaxQueryExpressionSizeBytes
-	for _, rpc := range rpcs {
+	for _, rpc := range parsingRPCs {
 		t.Run(rpc.name, func(t *testing.T) {
 			t.Parallel()
 			client, cleanup := newMetricsTestServer(t, &metricsFakeQuerier{})
@@ -86,12 +87,12 @@ func TestQueryExpressionSizeCapOverGRPC(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			t.Cleanup(cancel)
 
-			err := rpc.call(ctx, t, client, paddedMetricsQuery(t, maxBytes+1))
+			_, err := rpc.call(ctx, t, client, paddedMetricsQuery(t, maxBytes+1))
 			st, ok := status.FromError(err)
 			if err == nil || !ok || st.Code() != codes.InvalidArgument || st.Message() != tempoDefaultSizeCapMessage {
 				t.Errorf("128 KiB + 1 byte: got %v; want %s %q", err, codes.InvalidArgument, tempoDefaultSizeCapMessage)
 			}
-			if err := rpc.call(ctx, t, client, paddedMetricsQuery(t, maxBytes)); err != nil {
+			if _, err := rpc.call(ctx, t, client, paddedMetricsQuery(t, maxBytes)); err != nil {
 				t.Errorf("exactly 128 KiB: got %v; want the query answered", err)
 			}
 		})

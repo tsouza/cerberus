@@ -20,11 +20,11 @@ func TestNumberWithDurationSuffix(t *testing.T) {
 		for _, tk := range toks {
 			switch tk.kind {
 			case tokDuration:
-				fmt.Fprintf(&out, "D(%v) ", tk.d)
+				fmt.Fprintf(&out, "D(%v) ", tk.duration())
 			case tokInteger:
-				fmt.Fprintf(&out, "I(%d) ", tk.i)
+				fmt.Fprintf(&out, "I(%d) ", tk.integer())
 			case tokFloat:
-				fmt.Fprintf(&out, "F(%v) ", tk.f)
+				fmt.Fprintf(&out, "F(%v) ", tk.float())
 			case tokEOF:
 				out.WriteString("EOF")
 			default:
