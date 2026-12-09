@@ -527,8 +527,8 @@ type foldStep struct {
 // foldShape is how an arithmeticFold computes: flipped puts the value so
 // far on the right of each operation; value marks a value position; integer
 // computes in Int64, for operands that are all integers, rather than in
-// Nullable(Float64); and compact writes one operand repeated once
-// (operandArray).
+// Nullable(Float64); and compact writes each run of one operand repeated
+// once (compactArray).
 type foldShape struct {
 	flipped, value, integer, compact bool
 }
@@ -569,26 +569,48 @@ func arithmeticFold(acc chplan.Expr, steps []foldStep, shape foldShape, names *a
 	}
 	operandsArray := chplan.Expr(&chplan.FuncCall{Fn: chplan.FnArray, Args: operands})
 	if shape.compact {
-		operandsArray = operandArray(operands)
+		operandsArray = compactArray(operands)
 	}
 	params, arrays = append(params, xParam), append(arrays, operandsArray)
 	args := append([]chplan.Expr{&chplan.Lambda{Params: params, Body: typed(body)}}, arrays...)
 	return &chplan.FuncCall{Fn: chplan.FnArrayFold, Args: append(args, typed(acc))}
 }
 
-// operandArray is the array of a fold's operands: one operand repeated is
-// written once, `arrayWithConstant(<n>, <operand>)`, so a chain repeating
-// one operand writes it once however long the chain.
-func operandArray(operands []chplan.Expr) chplan.Expr {
-	for _, x := range operands[1:] {
-		if !x.Equal(operands[0]) {
-			return &chplan.FuncCall{Fn: chplan.FnArray, Args: operands}
+// compactArrayRun is the shortest run of one repeated element compactArray
+// writes once: the arrayWithConstant and the arrayConcat around it take
+// about as many bytes as this many elements written out.
+const compactArrayRun = 8
+
+// compactArray is the array of elems, each run of at least compactArrayRun
+// equal elements written once, `arrayWithConstant(<n>, <element>)`, and
+// concatenated (arrayConcat) with the elements between the runs. So a fold
+// over one operand repeated writes it once however long the chain.
+func compactArray(elems []chplan.Expr) chplan.Expr {
+	var parts, loose []chplan.Expr
+	flush := func() {
+		if len(loose) > 0 {
+			parts = append(parts, &chplan.FuncCall{Fn: chplan.FnArray, Args: loose})
+			loose = nil
 		}
 	}
-	if len(operands) == 1 {
-		return &chplan.FuncCall{Fn: chplan.FnArray, Args: operands}
+	for i := 0; i < len(elems); {
+		j := i + 1
+		for j < len(elems) && elems[j].Equal(elems[i]) {
+			j++
+		}
+		if j-i < compactArrayRun {
+			loose = append(loose, elems[i:j]...)
+		} else {
+			flush()
+			parts = append(parts, &chplan.FuncCall{Fn: chplan.FnArrayWithConstant, Args: []chplan.Expr{&chplan.LitInt{V: int64(j - i)}, elems[i]}})
+		}
+		i = j
 	}
-	return &chplan.FuncCall{Fn: chplan.FnArrayWithConstant, Args: []chplan.Expr{&chplan.LitInt{V: int64(len(operands))}, operands[0]}}
+	flush()
+	if len(parts) == 1 {
+		return parts[0]
+	}
+	return &chplan.FuncCall{Fn: chplan.FnArrayConcat, Args: parts}
 }
 
 // floatStep is the float operation op over l and r, NULL in a value
