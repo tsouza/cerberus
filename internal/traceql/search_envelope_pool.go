@@ -24,9 +24,9 @@ import (
 // that loads the string "nil" for a span or element whose scope carries
 // other pooled-column attributes but not this one. An attribute a dedicated
 // column holds is read by that column's own iterator: its value loads under
-// its own conditions of the column's type only, an `= nil` condition loads
-// "nil" wherever the column is empty, and its key does not count as an
-// attribute the scope carries.
+// its own conditions of the column's type only, an `= nil` condition or a
+// read with no predicate loads "nil" wherever the column is empty, and its
+// key does not count as an attribute the scope carries.
 //
 // A span row carries the values the pooled iterator loads for one scope as
 // one map projection (SpanAttributeMapAliasPrefix), so the pool's
@@ -215,10 +215,10 @@ func poolUnfiltered(pool []traceql.FetchCondition) bool {
 }
 
 // loadsNil reports whether one of a's own conditions loads the string "nil"
-// for a span or element without the field, a's scope: an `= nil`, or a read
-// with no predicate of the dedicated column that holds a. vParquet4 reads
-// such a column with no predicate on every span, and its span, resource and
-// instrumentation collectors record a null cell as the string "nil"
+// for a span or element without the field: an `= nil`, or a read with no
+// predicate of the dedicated column of scope, a's scope, that holds a.
+// vParquet4 reads such a column with no predicate on every span, and its span
+// and resource collectors record a null cell as the string "nil"
 // (block_traceql.go).
 func loadsNil(a spanAttribute, scope traceql.AttributeScope) bool {
 	return slices.ContainsFunc(a.conds, func(c traceql.FetchCondition) bool {
@@ -241,9 +241,9 @@ func scopeAttributeMap(scope traceql.AttributeScope, s schema.Traces) string {
 }
 
 // nilLoaded is the condition under which a span row returns the string
-// "nil" for a, a field of scope one of whose conditions is `= nil`: the
-// span's map lacks the key and, unless a dedicated column holds a, holds a
-// key no dedicated column holds. nil when the schema has no map for scope.
+// "nil" for a, a field of scope one of whose conditions loads it (loadsNil):
+// the span's map lacks the key and, unless a dedicated column holds a, holds
+// a key no dedicated column holds. nil when the schema has no map for scope.
 func nilLoaded(a traceql.Attribute, scope traceql.AttributeScope, s schema.Traces) chplan.Expr {
 	column := scopeAttributeMap(scope, s)
 	if column == "" {
@@ -495,8 +495,9 @@ var errUnboundPoolValue = errors.New("traceql: a pooled condition reads its valu
 // when a pass reads the field with a pooled condition and the value
 // satisfies the pass's pool, or one of the field's own conditions a
 // dedicated number column reads holds (pooledField), and "nil" for a field
-// an `= nil` condition reads and the span lacks (nilLoaded). Each value and
-// each pool is written once:
+// that loads it (loadsNil) and the span lacks (nilLoaded). Each value is
+// written once, and each pool's load once; the entry kinds
+// (scopeEntryKinds) lower the typed conditions again:
 //
 //	mapApply(<aliases>, mapConcat(
 //	    mapFilter((k, v) -> isNotNull(v) AND (<loads over k, v>), map('<name>', if(<present>, toString(<value>), NULL), …)),
@@ -545,9 +546,7 @@ func scopeAttributeMapText(scope traceql.AttributeScope, fields []pooledFieldAt,
 		}
 	}
 	for _, f := range present {
-		own := slices.DeleteFunc(slices.Clone(f.attr.conds), func(c traceql.FetchCondition) bool {
-			return c.Op == traceql.OpNotExists || !dedicatedCondition(c, scope)
-		})
+		own := ownDedicatedConditions(f.attr, scope)
 		if len(own) > 0 {
 			if err := addLoad([]pooledFieldAt{f}, own); err != nil {
 				return nil, false, err
@@ -603,9 +602,7 @@ func scopeEntryKinds(scope traceql.AttributeScope, fields []pooledFieldAt, s sch
 		if !dedicated || columnKind == GroupValueString {
 			continue
 		}
-		own := slices.DeleteFunc(slices.Clone(f.attr.conds), func(c traceql.FetchCondition) bool {
-			return c.Op == traceql.OpNotExists || !dedicatedCondition(c, scope)
-		})
+		own := ownDedicatedConditions(f.attr, scope)
 		if len(own) == 0 {
 			continue
 		}
@@ -615,19 +612,36 @@ func scopeEntryKinds(scope traceql.AttributeScope, fields []pooledFieldAt, s sch
 		}
 		kinds.add(conjoin(keyIn([]string{f.attr.attr.Name}), holds), columnKind)
 	}
-	for pass := range fetchPasses {
-		if read, pool := passFields(fields, pass); len(read) > 0 {
-			if err := kinds.addLiterals(namesOf(read), pool, pred); err != nil {
-				return nil, err
-			}
-		}
+	if err := kinds.addLiterals(passLoads(fields), pred); err != nil {
+		return nil, err
 	}
 	kinds.addNumbers(numericNames(fields))
 	return kinds.expr(), nil
 }
 
-// scopeNilEntries maps the name of each field of fields an `= nil` condition
-// reads to "nil" on a span that lacks it (nilLoaded), or is nil when no such
+// ownDedicatedConditions returns the conditions of a, a field of scope,
+// that read the dedicated column holding it and load a value: all but its
+// `= nil` ones.
+func ownDedicatedConditions(a spanAttribute, scope traceql.AttributeScope) []traceql.FetchCondition {
+	return slices.DeleteFunc(slices.Clone(a.conds), func(c traceql.FetchCondition) bool {
+		return c.Op == traceql.OpNotExists || !dedicatedCondition(c, scope)
+	})
+}
+
+// passLoads returns the pooled loads of fields, one per fetch pass that
+// reads one of them.
+func passLoads(fields []pooledFieldAt) []poolLoad {
+	var out []poolLoad
+	for pass := range fetchPasses {
+		if read, pool := passFields(fields, pass); len(read) > 0 {
+			out = append(out, poolLoad{names: namesOf(read), conds: pool})
+		}
+	}
+	return out
+}
+
+// scopeNilEntries maps the name of each field of fields that loads "nil"
+// (loadsNil) to it on a span that lacks it (nilLoaded), or is nil when no such
 // field exists. A key that the scope's map lacks loads "nil" when the map
 // holds another pooled key (carriesPooledKey), which is tested once for the
 // pooled fields; a dedicated column's key loads it whenever it is absent.

@@ -13,9 +13,11 @@ import (
 // Tempo returns the type its block stored (Static.AsAnyValue), and the
 // OTel-ClickHouse attribute maps keep only the text, so the envelope types a
 // value by what the query fixes about it, as docs/engine.md ("TraceQL search
-// attribute types") states. A condition's int, float or boolean literal fixes
-// the type of the values it loads because Tempo's fetch layer reads such a
-// condition from that typed value column alone (createAttributeIterator).
+// attribute types") states. A condition's int, float or boolean literal gives
+// the values it loads its type because Tempo's fetch layer reads such a
+// condition from that typed value column (createAttributeIterator); a value
+// the same iterator also loads with no predicate can be of any stored type,
+// which the text alone does not tell (#4717).
 
 // literalKinds are the kinds a literal operand gives the values its
 // condition loads, in the order a value satisfying several takes them.
@@ -53,31 +55,44 @@ func conditionsOfKind(conds []traceql.FetchCondition, kind GroupValueKind) []tra
 
 // entryKinds builds the kind of one entry (poolKeyParam, poolValueParam) of a
 // scope's attribute map: the kind of the first arm whose predicate holds, and
-// GroupValueString when none does.
+// GroupValueString when none does. Every arm also requires the entry's text
+// to be one a value of its kind is written as (kindShaped), so a predicate a
+// text of another kind satisfies, such as `!= true`, types no such text.
 type entryKinds struct {
 	arms []chplan.Expr
 }
 
-// add appends an arm: kind when when holds.
+// add appends an arm: kind when when holds on an entry whose text is shaped
+// as kind.
 func (k *entryKinds) add(when chplan.Expr, kind GroupValueKind) {
-	k.arms = append(k.arms, when, kindText(kind))
+	k.arms = append(k.arms, conjoin(when, kindShaped(kind)), kindText(kind))
 }
 
-// addLiterals appends, for each kind of literalKinds, the arm that holds on
-// an entry whose key is one of names and whose value satisfies a condition
-// of conds with a literal of that kind. pred lowers those conditions to the
-// predicate over the entry's value.
-func (k *entryKinds) addLiterals(names []string, conds []traceql.FetchCondition, pred func([]traceql.FetchCondition) (chplan.Expr, error)) error {
+// poolLoad is one pool's load of an attribute map: the names of the fields
+// it reads and its conditions.
+type poolLoad struct {
+	names []string
+	conds []traceql.FetchCondition
+}
+
+// addLiterals appends, for each kind of literalKinds in turn and for each
+// load, the arm that holds on an entry whose key is one of the load's names
+// and whose value satisfies one of its conditions with a literal of that
+// kind. pred lowers those conditions to the predicate over the entry's
+// value.
+func (k *entryKinds) addLiterals(loads []poolLoad, pred func([]traceql.FetchCondition) (chplan.Expr, error)) error {
 	for _, kind := range literalKinds {
-		typed := conditionsOfKind(conds, kind)
-		if len(typed) == 0 {
-			continue
+		for _, l := range loads {
+			typed := conditionsOfKind(l.conds, kind)
+			if len(typed) == 0 {
+				continue
+			}
+			holds, err := pred(typed)
+			if err != nil {
+				return err
+			}
+			k.add(conjoin(keyIn(l.names), holds), kind)
 		}
-		holds, err := pred(typed)
-		if err != nil {
-			return err
-		}
-		k.add(conjoin(keyIn(names), holds), kind)
 	}
 	return nil
 }
@@ -89,13 +104,31 @@ func (k *entryKinds) addNumbers(names []string) {
 	if len(names) == 0 {
 		return
 	}
+	k.add(keyIn(names), GroupValueInt)
+	k.add(keyIn(names), GroupValueFloat)
+}
+
+// otelBoolTexts are the texts the OTel-ClickHouse exporter writes a boolean
+// attribute value as.
+var otelBoolTexts = []string{"true", "false"}
+
+// kindShaped holds on an entry whose text is one a value of kind is written
+// as: a boolean's text, an integer, or a number.
+func kindShaped(kind GroupValueKind) chplan.Expr {
 	parses := func(fn chplan.Fn) chplan.Expr {
-		return conjoin(keyIn(names), &chplan.FuncCall{Fn: chplan.FnIsNotNull, Args: []chplan.Expr{
+		return &chplan.FuncCall{Fn: chplan.FnIsNotNull, Args: []chplan.Expr{
 			&chplan.FuncCall{Fn: fn, Args: []chplan.Expr{notNullValue()}},
-		}})
+		}}
 	}
-	k.add(parses(chplan.FnToInt64OrNull), GroupValueInt)
-	k.add(parses(chplan.FnToFloat64OrNull), GroupValueFloat)
+	switch kind {
+	case GroupValueBool:
+		return &chplan.FuncCall{Fn: chplan.FnArrayHas, Args: []chplan.Expr{stringArray(otelBoolTexts), notNullValue()}}
+	case GroupValueInt:
+		return parses(chplan.FnToInt64OrNull)
+	case GroupValueFloat:
+		return parses(chplan.FnToFloat64OrNull)
+	}
+	return &chplan.LitBool{V: true}
 }
 
 // expr is the entry's kind, as the one-letter text of a GroupValueKind; nil

@@ -363,7 +363,8 @@ type spanAttribute struct {
 // span when the value satisfies one of the field's conditions or one of them
 // has no predicate, any other attribute's value when it satisfies one of its
 // scope's pooled conditions of a pass the field is read in (poolsOf), and the
-// string "nil" for an `= nil` condition (nilLoaded). asTraceSearchMetadata
+// string "nil" for an `= nil` condition or a read with no predicate of a
+// dedicated column (loadsNil). asTraceSearchMetadata
 // (pkg/traceql/engine.go) returns every loaded value but the trace-level
 // intrinsics, the span and trace ids and the duration. returnedOnSpans says
 // which fields that leaves.
@@ -455,7 +456,8 @@ func returnedOnSpans(a traceql.Attribute) bool {
 // An intrinsic's or a dedicated column's text is the field's value when the
 // span carries it and the value satisfies one of the conditions that load
 // it (returnedWhen), or one of them reads it with no predicate; "nil" when
-// one of its conditions is `= nil` and the span lacks it (nilLoaded);
+// one of its conditions loads it (loadsNil) and the span lacks it
+// (nilLoaded);
 // otherwise "", which the envelope leaves out. An event or link intrinsic's
 // text is nestedFieldText's. The rows carry the spanset aggregates'
 // per-trace lookups the spanset attributes read, the nested-set numbering

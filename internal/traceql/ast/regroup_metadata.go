@@ -181,8 +181,10 @@ type fetchConditions struct {
 // an operand of arithmetic or of a unary minus, the operand of a max(),
 // min(), sum() or avg() spanset aggregate, and an operand of an ordering
 // comparison (<, <=, >, >=) or of a comparison with arithmetic, whose other
-// side is not a literal. A literal operand types the comparison itself
-// (FetchCondition.Operand). An attribute repeats once per read.
+// side is neither a literal nor a string field (name, rootName and the
+// other string intrinsics, which only a string compares with). A literal
+// operand types the comparison itself (FetchCondition.Operand). An attribute
+// repeats once per read.
 func (r *RootExpr) NumericReads() []Attribute {
 	if r == nil {
 		return nil
@@ -549,7 +551,8 @@ func (c *fetchConditions) binary(o *BinaryOperation) {
 	switch {
 	case o.Op.isArithmetic():
 		c.readNumeric(o.LHS, o.RHS)
-	case !lhsStatic && !rhsStatic && (o.Op.isOrdering() || isArithmeticOperation(o.LHS) || isArithmeticOperation(o.RHS)):
+	case !lhsStatic && !rhsStatic && (o.Op.isOrdering() || isArithmeticOperation(o.LHS) || isArithmeticOperation(o.RHS)) &&
+		ImpliedType(o.LHS) != TypeString && ImpliedType(o.RHS) != TypeString:
 		c.readNumeric(o.LHS, o.RHS)
 	}
 	switch {

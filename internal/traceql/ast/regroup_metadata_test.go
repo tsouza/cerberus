@@ -255,6 +255,8 @@ func TestNumericReads(t *testing.T) {
 		{`{ } | by(span.a + 1)`, []string{"span.a"}},
 		{`{ } | select(span.a) | avg(span.b) > 1`, []string{"span.b"}},
 		{`{ span.a > 1 }`, nil},
+		{`{ span.a > name }`, nil},
+		{`{ rootServiceName <= span.a }`, nil},
 		{`{ span.a = span.b }`, nil},
 		{`{ } | count() > 1`, nil},
 		{`{ } | select(span.a)`, nil},
