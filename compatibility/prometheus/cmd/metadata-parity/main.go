@@ -202,6 +202,13 @@ func dataShapes() []dataShape {
 	return out
 }
 
+// The verdicts a CaseResult carries; see CaseResult.Verdict.
+const (
+	verdictParity    = "parity"
+	verdictMismatch  = "mismatch"
+	verdictHardError = "hard_error"
+)
+
 // CaseResult is one (endpoint, shape) pair's outcome on both backends.
 type CaseResult struct {
 	Endpoint string `json:"endpoint"`
@@ -212,9 +219,9 @@ type CaseResult struct {
 	CerberusStatus int `json:"cerberusStatus"`
 	Expect         int `json:"expect"`
 
-	// Verdict: "parity" (both backends answered `expect`), "mismatch"
+	// Verdict: verdictParity (both backends answered `expect`), verdictMismatch
 	// (at least one backend diverged from `expect` — a real bug, never
-	// an allow-list entry), or "hard_error" (transport failure or a 5xx
+	// an allow-list entry), or verdictHardError (transport failure or a 5xx
 	// on either side — infrastructure, not a parity verdict).
 	Verdict string `json:"verdict"`
 	Detail  string `json:"detail,omitempty"`
@@ -263,9 +270,9 @@ func run() error {
 			res := runCase(client, *refURL, *cerbURL, ep, sh)
 			rep.Total++
 			switch res.Verdict {
-			case "parity":
+			case verdictParity:
 				rep.Parity++
-			case "mismatch":
+			case verdictMismatch:
 				rep.Mismatch++
 			default:
 				rep.HardError++
@@ -277,9 +284,9 @@ func run() error {
 		res := runDataCase(client, *refURL, *cerbURL, ds, startTime, endTime)
 		rep.Total++
 		switch res.Verdict {
-		case "parity":
+		case verdictParity:
 			rep.Parity++
-		case "mismatch":
+		case verdictMismatch:
 			rep.Mismatch++
 		default:
 			rep.HardError++
@@ -294,7 +301,7 @@ func run() error {
 		"==> metadata-parity: total=%d parity=%d mismatch=%d hard_error=%d -> %s\n",
 		rep.Total, rep.Parity, rep.Mismatch, rep.HardError, *report)
 	for _, c := range rep.Cases {
-		if c.Verdict != "parity" {
+		if c.Verdict != verdictParity {
 			fmt.Fprintf(os.Stderr, "    [%s] %s match[]=%q (want %d): ref=%d cerberus=%d %s\n",
 				c.Verdict, c.Endpoint, c.Match, c.Expect, c.RefStatus, c.CerberusStatus, c.Detail)
 		}
@@ -330,25 +337,25 @@ func runCase(client *http.Client, refURL, cerbURL string, ep metadataEndpoint, s
 
 	switch {
 	case refErr != nil:
-		res.Verdict = "hard_error"
+		res.Verdict = verdictHardError
 		res.Detail = "reference fetch: " + refErr.Error()
 	case cerbErr != nil:
-		res.Verdict = "hard_error"
+		res.Verdict = verdictHardError
 		res.Detail = "cerberus fetch: " + cerbErr.Error()
 	case refStatus/100 == 5 || cerbStatus/100 == 5:
-		res.Verdict = "hard_error"
+		res.Verdict = verdictHardError
 		res.Detail = fmt.Sprintf("5xx: ref=%q cerberus=%q", snippet(refBody), snippet(cerbBody))
 	case refStatus == sh.expect && cerbStatus == sh.expect:
-		res.Verdict = "parity"
+		res.Verdict = verdictParity
 	case refStatus != sh.expect && cerbStatus != sh.expect:
-		res.Verdict = "mismatch"
+		res.Verdict = verdictMismatch
 		res.Detail = fmt.Sprintf("both diverged from expected %d (ref body=%q; cerberus body=%q)",
 			sh.expect, snippet(refBody), snippet(cerbBody))
 	case refStatus != sh.expect:
-		res.Verdict = "mismatch"
+		res.Verdict = verdictMismatch
 		res.Detail = fmt.Sprintf("reference diverged from expected %d (body=%q)", sh.expect, snippet(refBody))
 	default:
-		res.Verdict = "mismatch"
+		res.Verdict = verdictMismatch
 		res.Detail = fmt.Sprintf("cerberus diverged from expected %d (body=%q)", sh.expect, snippet(cerbBody))
 	}
 	return res
@@ -371,19 +378,19 @@ func runDataCase(client *http.Client, refURL, cerbURL string, ds dataShape, star
 
 	switch {
 	case refErr != nil:
-		res.Verdict = "hard_error"
+		res.Verdict = verdictHardError
 		res.Detail = "reference fetch: " + refErr.Error()
 		return res
 	case cerbErr != nil:
-		res.Verdict = "hard_error"
+		res.Verdict = verdictHardError
 		res.Detail = "cerberus fetch: " + cerbErr.Error()
 		return res
 	case refStatus/100 == 5 || cerbStatus/100 == 5:
-		res.Verdict = "hard_error"
+		res.Verdict = verdictHardError
 		res.Detail = fmt.Sprintf("5xx: ref=%q cerberus=%q", snippet(refBody), snippet(cerbBody))
 		return res
 	case refStatus != http.StatusOK || cerbStatus != http.StatusOK:
-		res.Verdict = "mismatch"
+		res.Verdict = verdictMismatch
 		res.Detail = fmt.Sprintf("want 200 from both (ref body=%q; cerberus body=%q)", snippet(refBody), snippet(cerbBody))
 		return res
 	}
@@ -391,16 +398,16 @@ func runDataCase(client *http.Client, refURL, cerbURL string, ds dataShape, star
 	cerbData, cerbDecodeErr := sortedData(cerbBody)
 	switch {
 	case refDecodeErr != nil || cerbDecodeErr != nil:
-		res.Verdict = "mismatch"
+		res.Verdict = verdictMismatch
 		res.Detail = fmt.Sprintf("undecodable data: ref=%v cerberus=%v", refDecodeErr, cerbDecodeErr)
 	case len(refData) == 0:
-		res.Verdict = "mismatch"
+		res.Verdict = verdictMismatch
 		res.Detail = "the reference selected nothing: the seeded compat_meta_* families are missing, so the case compares nothing"
 	case !slices.Equal(refData, cerbData):
-		res.Verdict = "mismatch"
+		res.Verdict = verdictMismatch
 		res.Detail = fmt.Sprintf("ref=%q cerberus=%q", refData, cerbData)
 	default:
-		res.Verdict = "parity"
+		res.Verdict = verdictParity
 	}
 	return res
 }
