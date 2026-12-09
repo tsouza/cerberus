@@ -178,6 +178,12 @@ const (
 // negated regex, and several match[] at once. A regex reading a name only
 // through cerberus's metric-name-grammar normalisation has no reference
 // answer, and none is asked for here.
+//
+// On /api/v1/label/__name__/values the shapes selecting the Prometheus-
+// grammar and the non-ASCII names are asked too: both backends spell those
+// names as stored. An OTel-dotted name is spelled in the Prometheus grammar
+// by cerberus and as stored by the reference, so no shape selecting it is
+// asked there.
 func dataShapes() []dataShape {
 	selectors := []struct {
 		desc     string
@@ -191,13 +197,25 @@ func dataShapes() []dataShape {
 		{"negated regex", []string{`{__name__!~"compat_meta_plain", job="` + metaNamesJob + `"}`}},
 		{"several match[]", []string{`{__name__="compat_meta_plain"}`, `{__name__=~"compat.meta.dotted"}`}},
 	}
-	out := make([]dataShape, 0, 2*len(selectors))
+	nameSelectors := []struct {
+		desc     string
+		matchers []string
+	}{
+		{"exact name", []string{`{__name__="compat_meta_plain"}`}},
+		{"exact non-ASCII name", []string{`{__name__="compat_méta_utf8"}`}},
+		{"regex reading a non-ASCII name", []string{`{__name__=~"compat_m.ta_utf8"}`}},
+		{"several match[]", []string{`{__name__="compat_meta_plain"}`, `{__name__=~"compat_m.ta_.*"}`}},
+	}
+	out := make([]dataShape, 0, 2*len(selectors)+len(nameSelectors))
 	for _, sel := range selectors {
 		out = append(
 			out,
 			dataShape{desc: "labels: " + sel.desc, path: "/api/v1/labels", matchers: sel.matchers},
 			dataShape{desc: "label values: " + sel.desc, path: "/api/v1/label/" + metaNamesFormLabel + "/values", matchers: sel.matchers},
 		)
+	}
+	for _, sel := range nameSelectors {
+		out = append(out, dataShape{desc: "metric names: " + sel.desc, path: "/api/v1/label/__name__/values", matchers: sel.matchers})
 	}
 	return out
 }

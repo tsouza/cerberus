@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // promLabelCandidateCache memoises [PromLabelToOTelCandidates] keyed by
@@ -34,6 +35,11 @@ import (
 // need the powerset walk. Names like `job` / `__name__` never reach
 // the cache.
 var promLabelCandidateCache sync.Map // map[string][]string
+
+// maxRewritableUnderscores is the most rewritable underscores
+// [PromLabelToOTelCandidates] enumerates every dot subset and separator
+// zone of; past it, only the uniform expansions are candidates.
+const maxRewritableUnderscores = 6
 
 // PromLabelToOTelCandidates returns the list of OTel-attribute-key
 // candidates a Prom matcher name `s` could resolve to inside CH-stored
@@ -154,7 +160,6 @@ func computePromLabelCandidates(s string) []string {
 		out = append(out, v)
 	}
 
-	const maxRewritableUnderscores = 6
 	if len(positions) > maxRewritableUnderscores {
 		// Fallback: emit `s` + the two uniform expansions (all-dots,
 		// all-slashes). The dot powerset and zone enumeration are dropped
@@ -480,4 +485,85 @@ func NormalizeLabelNames(in []string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// WireMetricName returns the `__name__` value the Prometheus surface gives
+// the stored metric name s, the one spelling every endpoint advertises it
+// under and a `__name__` equality matcher selects it back by:
+//
+//   - the Prometheus-grammar spelling [OTelToPromMetric] gives it, when the
+//     candidate spellings an equality matcher on that spelling reads
+//     ([PromLabelToOTelCandidates]) hold s — a name whose only
+//     out-of-grammar characters are the `.` and `/` separators the
+//     candidates re-expand (`http.server.duration` → `http_server_duration`);
+//   - s itself otherwise, as Prometheus advertises a UTF-8 metric name: a
+//     name holding a character no candidate re-expands (`métrica_total`,
+//     `foo-lat`, `1st_metric`) has no grammar spelling a matcher selects it
+//     back by;
+//   - for s holding invalid UTF-8, the reading Go gives it, each invalid
+//     byte a U+FFFD: the JSON encoder writes that reading on the wire, and a
+//     `__name__` matcher on it selects s ([promql] reads a stored name the
+//     same way).
+func WireMetricName(s string) string {
+	if !utf8.ValidString(s) {
+		return string([]rune(s))
+	}
+	escaped := OTelToPromMetric(s)
+	if isPromLabelCandidate(escaped, s) {
+		return escaped
+	}
+	return s
+}
+
+// isPromLabelCandidate reports whether s is one of
+// PromLabelToOTelCandidates(p), without enumerating the candidates: s is p
+// with some of p's rewritable underscores written as `.` or `/`, in a
+// pattern the enumeration reaches — any mix of `_` and `.` (the dot
+// powerset), or `.`, then `/`, then `_` runs in that order (the separator
+// zones), and past maxRewritableUnderscores the uniform patterns only.
+func isPromLabelCandidate(p, s string) bool {
+	if p == s {
+		return true
+	}
+	if len(p) != len(s) || p == "" || strings.HasPrefix(p, "__") {
+		return false
+	}
+	start := 0
+	if p[0] == '_' {
+		start = 1
+	}
+	const (
+		dotZone = iota
+		slashZone
+		underscoreZone
+	)
+	rewritable, dots, slashes, underscores := 0, 0, 0, 0
+	zone, zoned := dotZone, true
+	for i := 0; i < len(p); i++ {
+		if i < start || p[i] != '_' {
+			if s[i] != p[i] {
+				return false
+			}
+			continue
+		}
+		rewritable++
+		switch s[i] {
+		case '.':
+			dots++
+			zoned = zoned && zone == dotZone
+		case '/':
+			slashes++
+			zoned = zoned && zone != underscoreZone
+			zone = max(zone, slashZone)
+		case '_':
+			underscores++
+			zone = underscoreZone
+		default:
+			return false
+		}
+	}
+	if rewritable > maxRewritableUnderscores {
+		return dots == rewritable || slashes == rewritable || underscores == rewritable
+	}
+	return slashes == 0 || zoned
 }

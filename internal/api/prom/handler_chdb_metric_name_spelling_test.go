@@ -1,0 +1,395 @@
+//go:build chdb
+
+// chDB round-trips of the spelling the Prometheus surface gives a stored
+// metric name, and of the name resolution behind regex `__name__`
+// selectors.
+//
+// Every name `/api/v1/label/__name__/values` advertises must select the
+// series it was derived from through a `__name__` equality, a regex
+// accepting that name alone, an instant query and a range query, and every
+// series must carry that name as its `__name__` — as in Prometheus, where
+// a metric name is one label value. The stored forms: a Prometheus-grammar
+// name, OTel-dotted names (gauge and classic histogram), a name holding a
+// non-ASCII character, a name holding a `-`, and a name holding an invalid
+// UTF-8 byte.
+//
+// The histogram base classification behind a bare name's companion
+// fan-out holds a base whose stored spelling no equality candidate of its
+// Prometheus-grammar spelling reaches, and a base whose samples straddle
+// the window with none inside it.
+//
+// A regex `__name__` selector in a query or a range query answers exactly
+// what the union of the equality selectors on the names it accepts
+// answers: the name resolution that prunes its scan selects the same rows
+// the regex does, through rate, subqueries, offsets, `@` and histogram
+// companions.
+
+package prom_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// spellingStart / spellingEnd bound the window every metadata case requests.
+var (
+	spellingStart = time.Date(2026, 12, 7, 13, 0, 0, 0, time.UTC)
+	spellingEnd   = spellingStart.Add(time.Hour)
+	// spellingEval is the instant the instant queries evaluate at: inside
+	// the window, after every in-window sample.
+	spellingEval = spellingStart.Add(50 * time.Minute)
+)
+
+// spellingSeed seeds the stored forms, each series at one-minute steps
+// across [spellingStart+20m, spellingStart+45m] with a counter-shaped value,
+// and the straddling histogram's rows outside the window.
+func spellingSeed() string {
+	var gauge, sum, hist []string
+	for i := range 26 {
+		ts := spellingStart.Add(20*time.Minute + time.Duration(i)*time.Minute).Format("2006-01-02 15:04:05.000")
+		at := fmt.Sprintf("toDateTime64('%s', 9)", ts)
+		v := 10 * (i + 1)
+		for _, row := range []struct{ name, job string }{
+			{"'spell_plain'", "plain"},
+			{"'spell.dotted.gauge'", "dotted"},
+			{"'spéll_utf8'", "utf8"},
+			{"'spell-dash'", "dash"},
+			{"concat('spell', unhex('FF'), '_invalid')", "invalid"},
+		} {
+			gauge = append(gauge, fmt.Sprintf("(%s, '', '', map('job', '%s'), %s, %d)", row.name, row.job, at, v))
+		}
+		sum = append(sum, fmt.Sprintf("('spell_lat_count', '', '', map('job', 'decoy'), %s, %d)", at, v))
+		sum = append(sum, fmt.Sprintf("('straddle_seconds_count', '', '', map('job', 'straddle_sum'), %s, %d)", at, v))
+		for _, row := range []struct{ name, job string }{
+			{"spell-lat", "hist_dash"},
+			{"spell.hist.seconds", "hist_dotted"},
+		} {
+			hist = append(hist, fmt.Sprintf("('%s', '', '', map('job', '%s'), %s, %d, %d.5, [%d, %d], [0.5])", row.name, row.job, at, 2*v, v, v, v))
+		}
+	}
+	for _, at := range []time.Time{spellingStart.Add(-30 * time.Minute), spellingEnd.Add(30 * time.Minute)} {
+		hist = append(hist, fmt.Sprintf("('straddle_seconds', '', '', map('job', 'straddle'), toDateTime64('%s', 9), 2, 1.5, [1, 1], [0.5])",
+			at.Format("2006-01-02 15:04:05.000")))
+	}
+	return metaShapedMetricsDDL + `
+INSERT INTO otel_metrics_gauge (MetricName, MetricDescription, MetricUnit, Attributes, TimeUnix, Value) VALUES
+    ` + strings.Join(gauge, ",\n    ") + `;
+INSERT INTO otel_metrics_sum (MetricName, MetricDescription, MetricUnit, Attributes, TimeUnix, Value) VALUES
+    ` + strings.Join(sum, ",\n    ") + `;
+INSERT INTO otel_metrics_histogram (MetricName, MetricDescription, MetricUnit, Attributes, TimeUnix, Count, Sum, BucketCounts, ExplicitBounds) VALUES
+    ` + strings.Join(hist, ",\n    ") + `;`
+}
+
+// spellingAdvertised is every name the catalog advertises over the seed:
+// each stored form under its wire spelling, the histogram bases as their
+// companions.
+var spellingAdvertised = []string{
+	"spell-dash",
+	"spell-lat_bucket",
+	"spell-lat_count",
+	"spell-lat_sum",
+	"spell_dotted_gauge",
+	"spell_hist_seconds_bucket",
+	"spell_hist_seconds_count",
+	"spell_hist_seconds_sum",
+	"spell_lat_count",
+	"spell_plain",
+	"spell\uFFFD_invalid",
+	"spéll_utf8",
+	"straddle_seconds_count",
+}
+
+// spellingGet issues one metadata request over the window and returns the
+// body, failing on a non-200 status.
+func spellingGet(t *testing.T, srvURL, path string, matchers ...string) string {
+	t.Helper()
+	q := url.Values{
+		"start": {fmt.Sprint(spellingStart.Unix())},
+		"end":   {fmt.Sprint(spellingEnd.Unix())},
+	}
+	for _, m := range matchers {
+		q.Add("match[]", m)
+	}
+	resp, err := http.Get(srvURL + path + "?" + q.Encode())
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	body := readBody(t, resp)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s %v: status=%d body=%s", path, matchers, resp.StatusCode, body)
+	}
+	return body
+}
+
+// spellingNameJobs reduces a /api/v1/series answer to `<__name__>/<job>`
+// per distinct pair, sorted.
+func spellingNameJobs(t *testing.T, body string) []string {
+	t.Helper()
+	seen := map[string]bool{}
+	for _, s := range decodeSeriesData(t, body) {
+		seen[s["__name__"]+"/"+s["job"]] = true
+	}
+	out := make([]string, 0, len(seen))
+	for k := range seen {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// TestMetricNameSpelling_AdvertisedNamesSelectTheirSeries_ChDB pins that
+// every advertised name selects back exactly the series carrying it, on
+// every endpoint and through every matcher form.
+func TestMetricNameSpelling_AdvertisedNamesSelectTheirSeries_ChDB(t *testing.T) {
+	srv, _ := newChDBServer(t, spellingSeed())
+
+	advertised := decodeStringData(t, spellingGet(t, srv.URL, "/api/v1/label/__name__/values"))
+	if !slices.Equal(advertised, spellingAdvertised) {
+		t.Fatalf("/label/__name__/values:\n got  %q\n want %q", advertised, spellingAdvertised)
+	}
+	for _, name := range advertised {
+		t.Run(name, func(t *testing.T) {
+			selectors := []string{
+				"{__name__=" + strconv.QuoteToASCII(name) + "}",
+				"{__name__=~" + strconv.QuoteToASCII(regexp.QuoteMeta(name)) + "}",
+			}
+			var series []string
+			for _, sel := range selectors {
+				got := spellingNameJobs(t, spellingGet(t, srv.URL, "/api/v1/series", sel))
+				if len(got) == 0 {
+					t.Fatalf("/series %s selects nothing", sel)
+				}
+				for _, s := range got {
+					if n, _, _ := strings.Cut(s, "/"); n != name {
+						t.Errorf("/series %s returns a series named %q", sel, n)
+					}
+				}
+				if series == nil {
+					series = got
+				} else if !slices.Equal(got, series) {
+					t.Errorf("/series %s = %q; the equality selects %q", sel, got, series)
+				}
+				names := decodeStringData(t, spellingGet(t, srv.URL, "/api/v1/label/__name__/values", sel))
+				if !slices.Equal(names, []string{name}) {
+					t.Errorf("/label/__name__/values %s = %q", sel, names)
+				}
+			}
+			if strings.HasSuffix(name, "_bucket") {
+				// A bucket series is selected per `le`; the instant query
+				// below reads the companion rows the same way the
+				// series endpoint does.
+				return
+			}
+			for _, sel := range selectors {
+				vec := decodeVectorQuery(t, srv.URL, sel, spellingEval.Unix())
+				if len(vec) == 0 {
+					t.Fatalf("instant query %s answers nothing", sel)
+				}
+				for _, s := range vec {
+					if s.Metric["__name__"] != name {
+						t.Errorf("instant query %s answers a series named %q", sel, s.Metric["__name__"])
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestMetricNameSpelling_HistogramBaseClassification_ChDB pins the bare-name
+// companion fan-out over the histogram base classification, which reads
+// only the rows of the names the matchers ask about.
+func TestMetricNameSpelling_HistogramBaseClassification_ChDB(t *testing.T) {
+	srv, _ := newChDBServer(t, spellingSeed())
+
+	cases := []struct {
+		name     string
+		matchers []string
+		series   []string
+	}{
+		{
+			name:     "a base stored under a spelling no candidate reaches fans out under that spelling",
+			matchers: []string{`{__name__="spell-lat"}`},
+			series:   []string{"spell-lat_bucket/hist_dash", "spell-lat_count/hist_dash", "spell-lat_sum/hist_dash"},
+		},
+		{
+			name:     "its grammar spelling names no base, so no companion is read",
+			matchers: []string{`{__name__="spell_lat"}`},
+		},
+		{
+			name:     "a dotted base fans out under its grammar spelling",
+			matchers: []string{`{__name__="spell_hist_seconds"}`},
+			series:   []string{"spell_hist_seconds_bucket/hist_dotted", "spell_hist_seconds_count/hist_dotted", "spell_hist_seconds_sum/hist_dotted"},
+		},
+		{
+			name:     "a base with no sample inside the window is no base",
+			matchers: []string{`{__name__="straddle_seconds"}`},
+		},
+		{
+			name:     "a regex reads the companions of the bases it accepts",
+			matchers: []string{`{__name__=~"s(pell|traddle).*_count"}`},
+			series:   []string{"spell-lat_count/hist_dash", "spell_hist_seconds_count/hist_dotted", "spell_lat_count/decoy", "straddle_seconds_count/straddle_sum"},
+		},
+		{
+			name:     "a regex beside a negated regex",
+			matchers: []string{`{__name__=~"spell.*_(sum|count)", __name__!~"spell_.*"}`},
+			series:   []string{"spell-lat_count/hist_dash", "spell-lat_sum/hist_dash"},
+		},
+		{
+			name:     "several match[]",
+			matchers: []string{`{__name__="spell-lat"}`, `{__name__=~"spell_hist_seconds_sum"}`},
+			series:   []string{"spell-lat_bucket/hist_dash", "spell-lat_count/hist_dash", "spell-lat_sum/hist_dash", "spell_hist_seconds_sum/hist_dotted"},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := spellingNameJobs(t, spellingGet(t, srv.URL, "/api/v1/series", c.matchers...)); !equalStringSlice(got, c.series) {
+				t.Errorf("/series:\n got  %q\n want %q", got, c.series)
+			}
+		})
+	}
+}
+
+// spellingRange is one range query's answer, keyed by its series' label
+// set and holding each step's value.
+type spellingRange map[string][][2]any
+
+// spellingQueryRange issues a range query over the window at one-minute
+// steps and decodes its matrix.
+func spellingQueryRange(t *testing.T, srvURL, query string) spellingRange {
+	t.Helper()
+	q := url.Values{
+		"query": {query},
+		"start": {fmt.Sprint(spellingStart.Unix())},
+		"end":   {fmt.Sprint(spellingEnd.Unix())},
+		"step":  {"60"},
+	}
+	resp, err := http.Get(srvURL + "/api/v1/query_range?" + q.Encode())
+	if err != nil {
+		t.Fatalf("GET %s: %v", query, err)
+	}
+	body := readBody(t, resp)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("query_range %s: status=%d body=%s", query, resp.StatusCode, body)
+	}
+	var parsed struct {
+		Data struct {
+			ResultType string `json:"resultType"`
+			Result     []struct {
+				Metric map[string]string `json:"metric"`
+				Values [][2]any          `json:"values"`
+			} `json:"result"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
+		t.Fatalf("decode %s: %v\n%s", query, err, body)
+	}
+	out := spellingRange{}
+	for _, r := range parsed.Data.Result {
+		key, err := json.Marshal(r.Metric)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[string(key)] = r.Values
+	}
+	return out
+}
+
+// spellingInstant is one instant query's answer, keyed by its series'
+// label set.
+func spellingInstant(t *testing.T, srvURL, query string, at time.Time) map[string]any {
+	t.Helper()
+	out := map[string]any{}
+	for _, s := range decodeVectorQuery(t, srvURL, query, at.Unix()) {
+		key, err := json.Marshal(s.Metric)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[string(key)] = s.Value[1]
+	}
+	return out
+}
+
+// TestMetricNameSpelling_RegexSelectorsAnswerTheirNamesUnion_ChDB pins that
+// a regex `__name__` selector in a query answers what the equality
+// selectors on the names it accepts answer together, in every query shape
+// the name resolution prunes.
+func TestMetricNameSpelling_RegexSelectorsAnswerTheirNamesUnion_ChDB(t *testing.T) {
+	srv, _ := newChDBServer(t, spellingSeed())
+
+	// shape wraps a selector into the query under test.
+	shapes := map[string]func(sel string) string{
+		"selector":          func(sel string) string { return sel },
+		"rate":              func(sel string) string { return "rate(" + sel + "[5m])" },
+		"offset":            func(sel string) string { return "rate(" + sel + "[5m] offset 3m)" },
+		"at_end":            func(sel string) string { return "last_over_time(" + sel + "[10m] @ end())" },
+		"subquery":          func(sel string) string { return "max_over_time(rate(" + sel + "[5m])[10m:1m])" },
+		"aggregate":         func(sel string) string { return "sum by (__name__, job, le) (" + sel + ")" },
+		"count_over_time":   func(sel string) string { return "count_over_time(" + sel + "[10m])" },
+		"nested_offset_sub": func(sel string) string { return "min_over_time((" + sel + " offset 2m)[7m:30s] offset 1m)" },
+	}
+	// Each regex and the advertised names it accepts. The series of no two
+	// names share a label set once a function drops the name, so the union
+	// of the equality selectors is the regex selector's answer.
+	regexes := []struct {
+		regex string
+		names []string
+	}{
+		{`spell_(plain|dotted_gauge)`, []string{"spell_plain", "spell_dotted_gauge"}},
+		{`sp.ll.utf8|spell.dash`, []string{"spéll_utf8", "spell-dash"}},
+		{`spell._invalid`, []string{"spell\uFFFD_invalid"}},
+		{`spell(-lat|_hist_seconds)_count`, []string{"spell-lat_count", "spell_hist_seconds_count"}},
+		{`spell-lat_bucket`, []string{"spell-lat_bucket"}},
+	}
+	for shapeName, shape := range shapes {
+		for _, re := range regexes {
+			t.Run(shapeName+"/"+re.regex, func(t *testing.T) {
+				regexQuery := shape(fmt.Sprintf("{__name__=~%q}", re.regex))
+				equalities := make([]string, 0, len(re.names))
+				for _, n := range re.names {
+					equalities = append(equalities, shape("{__name__="+strconv.QuoteToASCII(n)+"}"))
+				}
+				union := strings.Join(equalities, " or ")
+				if got, want := spellingQueryRange(t, srv.URL, regexQuery), spellingQueryRange(t, srv.URL, union); !rangeAnswersEqual(got, want) {
+					t.Errorf("range %s:\n got  %v\n want %v (%s)", regexQuery, got, want, union)
+				}
+				if got, want := spellingInstant(t, srv.URL, regexQuery, spellingEval), spellingInstant(t, srv.URL, union, spellingEval); !instantAnswersEqual(got, want) {
+					t.Errorf("instant %s:\n got  %v\n want %v (%s)", regexQuery, got, want, union)
+				}
+			})
+		}
+	}
+}
+
+func rangeAnswersEqual(a, b spellingRange) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		vb, ok := b[k]
+		if !ok || fmt.Sprint(va) != fmt.Sprint(vb) {
+			return false
+		}
+	}
+	return true
+}
+
+func instantAnswersEqual(a, b map[string]any) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		if vb, ok := b[k]; !ok || fmt.Sprint(va) != fmt.Sprint(vb) {
+			return false
+		}
+	}
+	return true
+}

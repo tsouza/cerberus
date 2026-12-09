@@ -38,6 +38,12 @@
     # cases below are where this family's cross-backend comparison is
     # meaningful.
   - query: '{job="demo", __name__!~"demo_cpu_usage_seconds.*|demo_delta_requests_total"}'
+  # A metric name holding a non-ASCII character is spelled as stored on
+  # both backends, and that spelling selects its series: compat_méta_utf8
+  # (cmd/seed) beside a Prometheus-grammar name.
+  - query: '{__name__="compat_méta_utf8"}'
+  - query: '{__name__=~"compat_m.ta_utf8|compat_meta_plain"}'
+  - query: 'count_over_time({__name__=~"compat_m.ta_utf8|compat_meta_plain"}[5m])'
   - query: "nonexistent_metric_name"
   - query: 'demo_memory_usage_bytes offset {{.offset}}'
     variant_args: ['offset']

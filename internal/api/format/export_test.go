@@ -13,3 +13,7 @@ func ComputePromLabelCandidatesForTest(s string) []string {
 	}
 	return computePromLabelCandidates(s)
 }
+
+// IsPromLabelCandidateForTest exposes isPromLabelCandidate so its
+// structural reading can be held to the enumeration it stands for.
+func IsPromLabelCandidateForTest(p, s string) bool { return isPromLabelCandidate(p, s) }

@@ -249,7 +249,7 @@ func lowerFitted(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Node,
 func LowerMetadataRange(ctx context.Context, expr parser.Expr, s schema.Metrics, start, end time.Time) (chplan.Node, error) {
 	_, span := tracer.Start(ctx, cerbtrace.SpanLower, trace.WithAttributes(cerbtrace.AttrQL.String("promql")))
 	defer span.End()
-	plan, err := lower(expr, s, lowerCtx{
+	plan, err := lower(matchReplacementCharNames(expr), s, lowerCtx{
 		start:             start,
 		end:               end,
 		metadataFullRange: true,
@@ -1267,7 +1267,7 @@ func lowerVectorSelector(v *parser.VectorSelector, s schema.Metrics, ctx lowerCt
 
 	scan := scanFromTables(tables, s)
 
-	matchers, membership := resolvedNameMatchers(matchers, tables, storedMetricName(s), s, ctx)
+	matchers, membership := resolvedNameMatchers(matchers, tables, storedMetricName(s), s, nameResolutionWindow(v, ctx))
 	pred := andExpr(membership, buildPredicate(matchers, s))
 	// Build the input subtree the LWR / range-vector pipeline consumes.
 	// For the classic-histogram companion path we project the source
@@ -2771,8 +2771,16 @@ func rawLabelValueExpr(s schema.Metrics, promLabel string) chplan.Expr {
 //     match(<normalised>, re)`: the raw and normalised spellings are
 //     one logical series set, so the negation must reject both.
 //
-// A metadata lowering evaluates the regex shapes once per stored name
-// rather than once per row: see [resolvedNameMatchers].
+// The wire spells a stored name in the Prometheus grammar exactly when
+// these candidates of that spelling hold it, and by the stored name
+// itself otherwise ([format.WireMetricName]), so an equality on any
+// advertised name selects the stored names advertised under it. A value
+// holding U+FFFD reaches this function as a regex
+// ([matchReplacementCharNames]).
+//
+// The regex shapes are evaluated once per stored name rather than once
+// per row wherever the lowering bounds the instants the scan reads: see
+// [resolvedNameMatchers].
 //
 // Values with no rewritable underscore (`up`, `gen`) — and values that
 // produce a single candidate — keep the legacy single-comparison
@@ -2781,12 +2789,16 @@ func rawLabelValueExpr(s schema.Metrics, promLabel string) chplan.Expr {
 // the chsql emitter's PREWHERE promotion treats it exactly like the
 // single equality it replaces.
 // promMetricNormalizePattern is the SQL-side mirror of
-// [format.OTelToPromMetric]: every byte outside the Prom metric-name
-// grammar `[a-zA-Z0-9_:]` is rewritten to `_`. Used by the regex
-// `__name__` arm of [metricNamePredicate] to compare the
+// [format.OTelToPromMetric] over the names the wire spells in the
+// Prometheus grammar ([format.WireMetricName]): every character outside
+// the Prom metric-name grammar `[a-zA-Z0-9_:]` is rewritten to `_`. Used
+// by the regex `__name__` arm of [metricNamePredicate] to compare the
 // Prom-normalised spelling of a stored (possibly dotted) MetricName
-// against the user's regex. Keep in lock-step with the Go-side
-// normaliser in internal/api/format/otelname.go.
+// against the user's regex. Over a name the wire spells as stored, it
+// rewrites a multi-byte character to one `_` where the Go normaliser
+// writes one per byte; the raw arm already reads that name's wire
+// spelling. Keep in lock-step with the Go-side normaliser in
+// internal/api/format/otelname.go.
 const promMetricNormalizePattern = "[^a-zA-Z0-9_:]"
 
 func metricNamePredicate(m *labels.Matcher, s schema.Metrics) chplan.Expr {

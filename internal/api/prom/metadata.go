@@ -476,12 +476,12 @@ func (h *Handler) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Group by metric name; each metric gets a slice of entries. Names
-	// pass through Prom's metric-name grammar (`OTelToPromMetric`) so
-	// OTel-dotted metric names (`http.server.duration`) surface as the
-	// underscored form expected by `/api/v1/label/__name__/values`.
+	// take their wire spelling (`format.WireMetricName`) so OTel-dotted
+	// metric names (`http.server.duration`) surface as the underscored form
+	// `/api/v1/label/__name__/values` advertises.
 	grouped := make(map[string][]MetricMetaEntry, len(rows))
 	for _, row := range rows {
-		name := format.OTelToPromMetric(row.Name)
+		name := format.WireMetricName(row.Name)
 		grouped[name] = append(grouped[name], MetricMetaEntry{
 			Type: row.Type,
 			Help: row.Description,
@@ -899,8 +899,7 @@ func (h *Handler) fetchMetricNameValues(ctx context.Context, start, end time.Tim
 	if len(bareTables) > 0 {
 		bare, err := timeCH(ctx, func() ([]string, error) {
 			return h.queryStringsDegradingUnknownTable(ctx, bareTables, func(tables []string) (string, []any, int) {
-				sql, physicalScans := h.metricNamesSQL(ctx, tables, start, end, nowAnchored)
-				return sql, nil, physicalScans
+				return h.metricNamesSQL(ctx, tables, start, end, nowAnchored, nil)
 			})
 		})
 		if err != nil {
@@ -913,7 +912,7 @@ func (h *Handler) fetchMetricNameValues(ctx context.Context, start, end time.Tim
 		values = normalizeMetricValues(bare)
 	}
 	if histogramTable != "" {
-		bases, err := h.histogramBaseNames(ctx, start, end, nowAnchored)
+		bases, err := h.histogramBaseNames(ctx, start, end, nowAnchored, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -962,9 +961,13 @@ func (h *Handler) fetchMetricNameValues(ctx context.Context, start, end time.Tim
 // false. A sample after such an end is one a producer timestamped ahead of
 // the server's clock, so the recheck's name set is usually empty. A window
 // that ends in the past keeps the WHERE-bounded DISTINCT, where nearly every
-// live name has a sample after end and the recheck would cover them all.
-// Both shapes return exactly the names with a sample in [start, end].
-func (h *Handler) histogramBaseNames(ctx context.Context, start, end time.Time, nowAnchored bool) ([]string, error) {
+// live name has a sample after end and the recheck would cover them all; a
+// non-nil filter ([promql.HistogramBaseNameFilter], the names a matcher
+// fan-out classifies) narrows it to the rows it keeps, so the MetricName key
+// prunes the read to those names.
+// Both shapes return exactly the names with a sample in [start, end] — with a
+// filter, every one of them whose wire spelling the fan-out can ask about.
+func (h *Handler) histogramBaseNames(ctx context.Context, start, end time.Time, nowAnchored bool, filter chplan.Expr) ([]string, error) {
 	_, histogramTable := h.catalogNameTables()
 	if histogramTable == "" {
 		return nil, nil
@@ -975,8 +978,7 @@ func (h *Handler) histogramBaseNames(ctx context.Context, start, end time.Time, 
 			if upToEnd {
 				return h.metricNamesUpToEndSQL(ctx, tables, start, end)
 			}
-			sql, physicalScans := h.metricNamesSQL(ctx, tables, start, end, nowAnchored)
-			return sql, nil, physicalScans
+			return h.metricNamesSQL(ctx, tables, start, end, nowAnchored, filter)
 		})
 	})
 	if err != nil {
@@ -1389,10 +1391,10 @@ func (h *Handler) expandMetadataMatchers(
 		other        []*labels.Matcher
 	}
 	var needResolution []unpinned
-	needsHistogramBases := false
+	var pinnedBases []string
 	for _, matcher := range matchers {
-		if _, ok := bareHistogramBaseName(h.parser, matcher); ok {
-			needsHistogramBases = true
+		if base, ok := bareHistogramBaseName(h.parser, matcher); ok {
+			pinnedBases = append(pinnedBases, base)
 		}
 		nameMatchers, other, ok := unpinnedMetricNameMatchers(h.parser, matcher)
 		if !ok {
@@ -1402,9 +1404,14 @@ func (h *Handler) expandMetadataMatchers(
 	}
 
 	var bases []string
-	if needsHistogramBases || len(needResolution) > 0 {
+	if len(pinnedBases) > 0 || len(needResolution) > 0 {
+		unpinnedNames := make([][]*labels.Matcher, len(needResolution))
+		for i, u := range needResolution {
+			unpinnedNames[i] = u.nameMatchers
+		}
+		filter := promql.HistogramBaseNameFilter(pinnedBases, unpinnedNames, h.Schema, start, end)
 		var err error
-		bases, err = h.histogramBaseNames(ctx, start, end, nowAnchored)
+		bases, err = h.histogramBaseNames(ctx, start, end, nowAnchored, filter)
 		if err != nil {
 			return nil, err
 		}
@@ -1784,8 +1791,10 @@ func (h *Handler) metadataSincePred(ctx context.Context, start time.Time) chsql.
 //     answered exactly from per-name min/max alone (a name whose samples
 //     straddle but skip the window would be a false positive), and the
 //     request's own range is where MergeTree partition pruning already bounds
-//     the scan.
-func (h *Handler) metricNamesSQL(ctx context.Context, tables []string, start, end time.Time, nowAnchored bool) (sql string, physicalScans int) {
+//     the scan. A non-nil filter, a predicate over the stored row, joins the
+//     WHERE, so the MetricName primary key prunes the scan to the names it
+//     keeps.
+func (h *Handler) metricNamesSQL(ctx context.Context, tables []string, start, end time.Time, nowAnchored bool, filter chplan.Expr) (sql string, args []any, physicalScans int) {
 	metricCol := h.Schema.MetricNameColumn
 	parts := make([]chsql.Frag, 0, len(tables))
 	if nowAnchored {
@@ -1808,6 +1817,9 @@ func (h *Handler) metricNamesSQL(ctx context.Context, tables []string, start, en
 			if pred != nil {
 				arm = arm.Where(pred)
 			}
+			if filter != nil {
+				arm = arm.Where(func(b *chsql.Builder) { _ = b.Expr(filter) })
+			}
 			parts = append(parts, arm.Frag())
 		}
 	}
@@ -1815,8 +1827,7 @@ func (h *Handler) metricNamesSQL(ctx context.Context, tables []string, start, en
 		Select(chsql.As(distinctIdent("value"), "")).
 		From(chsql.Paren(chsql.UnionAll(parts...))).
 		OrderBy(chsql.Col("value"), false)
-	sql, _, physicalScans = outer.BuildCounted()
-	return sql, physicalScans
+	return outer.BuildCounted()
 }
 
 // metricNamesUpToEndSQL returns the distinct MetricName values with a sample
@@ -1844,8 +1855,7 @@ func (h *Handler) metricNamesSQL(ctx context.Context, tables []string, start, en
 func (h *Handler) metricNamesUpToEndSQL(ctx context.Context, tables []string, start, end time.Time) (sql string, args []any, physicalScans int) {
 	upper, ok := chplan.AtMostBound(end)
 	if !ok {
-		sql, physicalScans = h.metricNamesSQL(ctx, tables, start, end, true)
-		return sql, nil, physicalScans
+		return h.metricNamesSQL(ctx, tables, start, end, true, nil)
 	}
 	metricCol := h.Schema.MetricNameColumn
 	strategies := h.metricsStrategies(ctx)
@@ -2166,24 +2176,24 @@ func matcherSubqueryFrag(sql string, args []any, physicalScans int) chsql.Frag {
 	return chsql.Subquery(chsql.PreRenderedSQL{SQL: sql, Args: args, PhysicalScans: physicalScans})
 }
 
-// normalizeMetricValues runs each candidate through OTelToPromMetric
-// (Prom's metric-name grammar) and de-dupes the result. Collision
-// policy: a naturally-shaped entry wins over a rewrite that would
-// land on the same target. Used on `/api/v1/label/__name__/values`.
+// normalizeMetricValues spells each stored name the way the wire
+// advertises it ([format.WireMetricName]) and de-dupes the result.
+// Collision policy: a naturally-shaped entry wins over a rewrite that
+// would land on the same target. Used on `/api/v1/label/__name__/values`.
 func normalizeMetricValues(in []string) []string {
 	if len(in) == 0 {
 		return in
 	}
 	natural := make(map[string]struct{}, len(in))
 	for _, s := range in {
-		if s != "" && s == format.OTelToPromMetric(s) {
+		if s != "" && s == format.WireMetricName(s) {
 			natural[s] = struct{}{}
 		}
 	}
 	seen := make(map[string]struct{}, len(in))
 	out := make([]string, 0, len(in))
 	for _, s := range in {
-		n := format.OTelToPromMetric(s)
+		n := format.WireMetricName(s)
 		if n == "" {
 			continue
 		}

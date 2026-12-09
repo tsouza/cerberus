@@ -1,7 +1,8 @@
 //go:build integration
 
 // metadata_name_pruning_realch_integration_test.go — real-ClickHouse perf
-// sentinel for the Prometheus metadata endpoints' `__name__` matchers.
+// sentinel for the Prometheus metadata endpoints' `__name__` matchers, and
+// for regex `__name__` selectors in query_range.
 //
 // /api/v1/labels, /api/v1/series and /api/v1/label/<name>/values with
 // `start`/`end` and `match[]`, as Grafana Metrics Drilldown sends them, must
@@ -16,9 +17,14 @@
 // through a real prom.Handler, and reads each request's own rows read,
 // peak memory and projections back from system.query_log. The statement
 // that enumerates the histogram base names a bare name or a regex is
-// classified against is counted apart (histogramEnumerationMarker). It runs on the
-// minimum supported ClickHouse line, the line the issue reporting the
-// unpruned scan ran.
+// classified against is counted apart (histogramEnumerationMarker), and
+// held to a tenth of the window's histogram rows for a window ending in
+// the past. query_range over regex `__name__` selectors — alone, under
+// rate, a subquery and histogram_quantile, and over the histogram arms —
+// must read only the rows of the matched names too, through a name
+// resolution that reads an aggregating projection. It runs on the minimum
+// supported ClickHouse line, the line the issue reporting the unpruned scan
+// ran.
 //
 // Run locally with:
 //
@@ -39,6 +45,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/api/types/container"
+	"github.com/testcontainers/testcontainers-go"
 	tcclickhouse "github.com/testcontainers/testcontainers-go/modules/clickhouse"
 
 	"github.com/tsouza/cerberus/internal/api/prom"
@@ -50,6 +58,11 @@ import (
 // namePruningCHImage is the minimum supported ClickHouse line's pinned build
 // (the Justfile's CH_MIN_SUPPORTED_IMAGE).
 const namePruningCHImage = "clickhouse/clickhouse-server:26.3.17.56-alpine"
+
+// namePruningServerMemoryBytes caps the throwaway server's memory: a
+// request that reads the whole seeded window stays far below it, and a
+// runaway one burns a bounded share of the host.
+const namePruningServerMemoryBytes = 4 << 30 // 4 GiB
 
 // The seed: namePruningNames filler names per table, namePruningRowsPerName
 // rows each, and the target families the matchers select, which hold
@@ -64,7 +77,9 @@ const (
 // minNamePruneFactor is how many times fewer rows than the window holds a
 // request whose matchers select the target families must read. The targets
 // and the per-part projection rows the resolution reads come to a few
-// percent of the window; a matcher tested row by row reads all of it.
+// percent of the window; a matcher tested row by row reads all of it. The
+// histogram base enumeration of a window ending in the past is held to the
+// same factor of the window's histogram rows.
 const minNamePruneFactor = 10
 
 // namePruningProjections are the aggregating projections a regex `__name__`
@@ -95,6 +110,33 @@ var namePruningCases = []namePruningCase{
 		regex:    true,
 		jobs:     []string{namePruningTargetJob, "target_histogram"},
 	},
+}
+
+// namePruningQueryCase is one query_range shape, over the window ending in
+// the past at a one-minute step.
+type namePruningQueryCase struct {
+	name, query string
+	// regex is true when the query holds a regex `__name__` selector,
+	// whose names are resolved from a projection and whose scans must
+	// prune to them.
+	regex bool
+	// jobs are the `job` values of the answer's series.
+	jobs []string
+}
+
+// namePruningQueryCases are the query_range shapes: regex `__name__`
+// selectors alone, under rate, a subquery, the classic-histogram companion
+// and bucket arms and histogram_quantile; and, for the record, an exact
+// name and a selector with no `__name__` matcher, whose reads the name
+// resolution leaves as they are.
+var namePruningQueryCases = []namePruningQueryCase{
+	{name: "regex", query: `{__name__=~".*fleeting_provisioner_instances.*"}`, regex: true, jobs: []string{namePruningTargetJob, "target_sum"}},
+	{name: "rate_literal_set", query: `rate({__name__=~"fleeting_provisioner_instances_total|fleeting_provisioner_capacity"}[5m])`, regex: true, jobs: []string{"target_dotted", "target_sum"}},
+	{name: "subquery", query: `max_over_time(rate({__name__=~"fleeting_provisioner_instances_t.*"}[5m])[10m:1m])`, regex: true, jobs: []string{"target_sum"}},
+	{name: "histogram_companions", query: `{__name__=~"fleeting_latency_seconds_(count|sum)"}`, regex: true, jobs: []string{"target_histogram"}},
+	{name: "histogram_quantile", query: `histogram_quantile(0.9, sum by (job, le) (rate({__name__=~"fleeting_latency_seconds_bucket"}[5m])))`, regex: true, jobs: []string{"target_histogram"}},
+	{name: "exact", query: `fleeting_provisioner_instances`, jobs: []string{namePruningTargetJob}},
+	{name: "no_name", query: `{job="target_dotted"}`, jobs: []string{"target_dotted"}},
 }
 
 // namePruningEndpoints are the matched metadata endpoints.
@@ -135,6 +177,9 @@ func TestMetadataEndpoints_RealClickHouse_NameMatchersPruneOnMetricName(t *testi
 		tcclickhouse.WithUsername("cerberus"),
 		tcclickhouse.WithPassword("cerberus"),
 		tcclickhouse.WithDatabase("default"),
+		testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
+			hc.Memory = namePruningServerMemoryBytes
+		}),
 	)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
@@ -176,6 +221,7 @@ func TestMetadataEndpoints_RealClickHouse_NameMatchersPruneOnMetricName(t *testi
 		"past":       {seedStart.Add(-time.Minute), now.Add(-30 * time.Second)},
 		"ending_now": {seedStart.Add(-time.Minute), now.Add(time.Minute)},
 	}
+	histogramRows := uint64(namePruningNames*namePruningRowsPerName + namePruningRowsPerName)
 	for windowName, w := range windows {
 		for _, endpoint := range namePruningEndpoints {
 			for _, c := range namePruningCases {
@@ -191,15 +237,106 @@ func TestMetadataEndpoints_RealClickHouse_NameMatchersPruneOnMetricName(t *testi
 						t.Errorf("read %d rows of the window's %d: the MetricName key did not prune the scan to the matched names "+
 							"(want at most 1/%d of the window)", stats.scanRows, seeded, minNamePruneFactor)
 					}
-					if c.regex && !slices.ContainsFunc(stats.projections, func(p string) bool {
-						return slices.ContainsFunc(namePruningProjections, func(want string) bool { return strings.HasSuffix(p, "."+want) })
-					}) {
+					if c.regex && !readNamePruningProjection(stats.projections) {
 						t.Errorf("the regex `__name__` resolution read no aggregating projection: %v", stats.projections)
+					}
+					// A window ending at or after now enumerates the bases
+					// from the max(TimeUnix) projections; one ending in the
+					// past reads the histogram rows of the names the
+					// matchers ask about.
+					if windowName == "past" && stats.enumerationRows*minNamePruneFactor > histogramRows {
+						t.Errorf("the histogram base enumeration read %d rows of the window's %d histogram rows "+
+							"(want at most 1/%d): it was not narrowed to the names the matchers ask about",
+							stats.enumerationRows, histogramRows, minNamePruneFactor)
 					}
 				})
 			}
 		}
 	}
+
+	for _, c := range namePruningQueryCases {
+		t.Run("query_range/"+c.name, func(t *testing.T) {
+			queryID := fmt.Sprintf("name-pruning-query-%s-%d", c.name, time.Now().UnixNano())
+			body := namePruningQueryRange(t, mux, c.query, windows["past"][0], windows["past"][1], queryID)
+			assertNamePruningQueryAnswer(t, body, c.jobs)
+
+			stats := namePruningStats(ctx, t, client, queryID)
+			t.Logf("read_rows=%d of %d, memory_usage=%d, projections=%v", stats.scanRows, seeded, stats.memory, stats.projections)
+			if !c.regex {
+				return
+			}
+			if stats.scanRows*minNamePruneFactor > seeded {
+				t.Errorf("read %d rows of the window's %d: the MetricName key did not prune the scans to the matched names "+
+					"(want at most 1/%d of the window)", stats.scanRows, seeded, minNamePruneFactor)
+			}
+			if !readNamePruningProjection(stats.projections) {
+				t.Errorf("the regex `__name__` resolution read no aggregating projection: %v", stats.projections)
+			}
+		})
+	}
+}
+
+// namePruningQueryRange issues one query_range through mux over [start,
+// end] at a one-minute step, stamping its statements with queryID, and
+// returns the body of its 200 answer.
+func namePruningQueryRange(t *testing.T, mux *http.ServeMux, query string, start, end time.Time, queryID string) []byte {
+	t.Helper()
+	q := url.Values{
+		"query": {query},
+		"start": {fmt.Sprint(start.Unix())},
+		"end":   {fmt.Sprint(end.Unix())},
+		"step":  {"60"},
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/query_range?"+q.Encode(), nil)
+	req = req.WithContext(chclient.WithQueryID(req.Context(), queryID))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	body, err := io.ReadAll(rec.Result().Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("query_range %s: status=%d body=%s", query, rec.Code, body)
+	}
+	return body
+}
+
+// assertNamePruningQueryAnswer checks the `job` values of a matrix answer's
+// series.
+func assertNamePruningQueryAnswer(t *testing.T, body []byte, jobs []string) {
+	t.Helper()
+	var env struct {
+		Status string `json:"status"`
+		Data   struct {
+			Result []struct {
+				Metric map[string]string `json:"metric"`
+			} `json:"result"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &env); err != nil || env.Status != "success" {
+		t.Fatalf("undecodable answer (%v): %s", err, body)
+	}
+	seen := map[string]bool{}
+	for _, r := range env.Data.Result {
+		seen[r.Metric["job"]] = true
+	}
+	got := make([]string, 0, len(seen))
+	for j := range seen {
+		got = append(got, j)
+	}
+	sort.Strings(got)
+	if !slices.Equal(got, jobs) {
+		t.Errorf("series jobs = %v; want %v", got, jobs)
+	}
+}
+
+// readNamePruningProjection reports whether projections, as
+// system.query_log lists them, hold an aggregating projection a name
+// resolution reads.
+func readNamePruningProjection(projections []string) bool {
+	return slices.ContainsFunc(projections, func(p string) bool {
+		return slices.ContainsFunc(namePruningProjections, func(want string) bool { return strings.HasSuffix(p, "."+want) })
+	})
 }
 
 // seedNamePruning writes the filler families into the gauge, sum and

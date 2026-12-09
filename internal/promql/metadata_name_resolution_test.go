@@ -126,8 +126,7 @@ func resolutionTables(t *testing.T, sub chplan.Node, s schema.Metrics) []string 
 // metadata lowering of a regex `__name__` selector filters each scan by the
 // stored names ClickHouse resolves first, `MetricName IN (<resolution>)`,
 // rather than by the regex row by row, so the MetricName primary key prunes
-// the scan; that the resolution reads the scan's own tables; and that the
-// query lowering keeps the row-level regex.
+// the scan, and that the resolution reads the scan's own tables.
 func TestMetadataLowering_ResolvesRegexNamesToMembership(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 7, 13, 53, 0, 0, time.UTC)
@@ -176,20 +175,6 @@ func TestMetadataLowering_ResolvesRegexNamesToMembership(t *testing.T) {
 					})
 				})
 			}
-		}
-	}
-
-	expr, err := parser.NewParser(parser.Options{}).ParseExpr(selectors[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan, err := LowerAtRange(context.Background(), expr, schema.DefaultOTelMetrics(), start, end, time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range scanFilters(plan) {
-		if nameMembership(f.pred, schema.DefaultOTelMetrics()) != nil {
-			t.Errorf("query lowering resolves metric names: %#v", f.pred)
 		}
 	}
 }
