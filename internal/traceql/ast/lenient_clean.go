@@ -94,12 +94,13 @@ func markIncompleteMatchers(toks []token, view []int, remove []bool) {
 //
 // A token's rule reads only its nearest unmarked neighbours, so a pass
 // changes nothing at a token whose neighbours are those it last kept it
-// with. The kept tokens are linked to their neighbours, and a pass visits
-// only the tokens whose neighbours changed: when a mark unlinks tokens, the
-// unmarked token after them is visited next in the same pass, as the scan
-// reaches it, and the one before them, which the scan has passed, in the
-// next. Every token is visited once plus once per neighbour it loses, so
-// the work is linear in the tokens, however deep the parentheses nest.
+// with. The unmarked tokens are linked to their neighbours; the first pass
+// visits every connector and opening parenthesis, and a later one only those
+// whose neighbours changed. When a mark unlinks tokens, the unmarked token
+// after them is visited next in the same pass, as the scan reaches it, and
+// the one before them, which the scan has passed, in the next pass. A token
+// is visited once, and once more per mark beside it, so the work is linear
+// in the tokens, however deep the parentheses nest.
 func cleanDanglingConnectors(toks []token, view []int, remove []bool) {
 	n := len(view)
 	// prev[j] and next[j] are the positions in view of the unmarked tokens
@@ -116,7 +117,9 @@ func cleanDanglingConnectors(toks []token, view []int, remove []bool) {
 			next[last] = j
 		}
 		last = j
-		pass = append(pass, j)
+		if cleanable(toks[i].kind) {
+			pass = append(pass, j)
+		}
 	}
 	if last >= 0 {
 		next[last] = n
@@ -138,8 +141,8 @@ func cleanDanglingConnectors(toks []token, view []int, remove []bool) {
 	}
 	for len(pass) > 0 {
 		var again []int
-		// at is the last position this pass visited, and then the next one
-		// it visits when a mark sets it.
+		// at is the position this pass visited last; after a mark, it is
+		// the position to visit next, and visitNext is set.
 		at, visitNext := -1, false
 		for k := 0; ; {
 			if !visitNext {
@@ -178,7 +181,7 @@ func cleanDanglingConnectors(toks []token, view []int, remove []bool) {
 			default:
 				continue
 			}
-			if before >= 0 && (len(again) == 0 || again[len(again)-1] != before) {
+			if cleanable(kind(before)) && (len(again) == 0 || again[len(again)-1] != before) {
 				again = append(again, before)
 			}
 			if after < n {
@@ -187,6 +190,13 @@ func cleanDanglingConnectors(toks []token, view []int, remove []bool) {
 		}
 		pass = again
 	}
+}
+
+// cleanable reports whether a token of kind can be marked by its own rule:
+// a connector or an opening parenthesis. Visiting any other token changes
+// nothing.
+func cleanable(kind tokenKind) bool {
+	return kind == tokAnd || kind == tokOr || kind == tokOpenParen
 }
 
 // isOpeningOrConnector reports whether kind, before a connector, leaves it
