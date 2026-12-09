@@ -419,7 +419,7 @@ func (h *Handler) handleQuery(w http.ResponseWriter, r *http.Request) {
 	// matrix-typed expression (`up[5m]`, `up[5m:1m]`) selects the
 	// instant-matrix pivot below — reference Prometheus answers all
 	// four result types on /api/v1/query.
-	expr, err := h.parseExpr(ctx, q)
+	expr, err := h.parseEvalExpr(ctx, q)
 	if err != nil {
 		h.respondError(r.Context(), w, &apiError{Kind: ErrBadData, Err: err, Status: http.StatusBadRequest})
 		return
@@ -640,7 +640,7 @@ func (h *Handler) handleQueryRange(w http.ResponseWriter, r *http.Request) {
 	// Parse up front: the expression type gate below and the scalar
 	// fold both need the AST. Mirrors upstream Prometheus's
 	// web/api/v1.queryRange ordering (parse → type check → engine).
-	expr, err := h.parseExpr(ctx, q)
+	expr, err := h.parseEvalExpr(ctx, q)
 	if err != nil {
 		h.respondError(r.Context(), w, &apiError{Kind: ErrBadData, Err: err, Status: http.StatusBadRequest})
 		return
@@ -877,6 +877,20 @@ func (h *Handler) parseExpr(ctx context.Context, query string) (promparser.Expr,
 		return nil, err
 	}
 	return expr, nil
+}
+
+// parseEvalExpr is parseExpr for the endpoints that evaluate the query —
+// /query, /query_range and /query_exemplars — with every run of nested
+// parentheses collapsed to one pair ([promql.CollapseParenChains]), so the
+// passes those endpoints run over the expression recurse as deep as its
+// operators nest, not as deep as its parentheses do. /format_query and
+// /parse_query answer the expression as written and keep parseExpr.
+func (h *Handler) parseEvalExpr(ctx context.Context, query string) (promparser.Expr, error) {
+	expr, err := h.parseExpr(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	return promql.CollapseParenChains(expr), nil
 }
 
 // parseMatchSelector parses one `match[]` value the way upstream Prometheus

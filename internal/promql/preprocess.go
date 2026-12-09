@@ -43,8 +43,13 @@ import (
 // Prometheus aligns the inner evaluation's start by dividing by that
 // interval and fails the query on the division by zero.
 //
+// Every run of nested parentheses is collapsed to one pair first
+// ([CollapseParenChains]), so neither this pass nor any the lowering runs
+// after it recurses once per parenthesis.
+//
 // expr itself is never modified: a rewritten node is a copy ([mapExpr]).
 func preprocessQuery(expr parser.Expr, start, end time.Time, step time.Duration) (parser.Expr, error) {
+	expr = CollapseParenChains(expr)
 	durations := durationContext{step: step, queryRange: end.Sub(start)}
 	if err := checkQuery(expr, durations); err != nil {
 		return nil, err
