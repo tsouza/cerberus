@@ -65,7 +65,7 @@ func expandBareHistogramMatcher(parser promparser.Parser, matcher string, s sche
 	out = append(out, matcher)
 	seen := map[string]struct{}{matcher: {}}
 	for _, companion := range companions {
-		variant := companionMatcherString(matcher, base, companion)
+		variant := companionMatcherString(parser, matcher, base, companion)
 		if variant == "" {
 			continue
 		}
@@ -125,11 +125,14 @@ func equalNameMatcher(ms []*labels.Matcher) string {
 // `{__name__="name", …}` becomes `{__name__="companion", …}`; bare
 // `name` becomes bare `companion`.
 //
-// Returns "" when the rewrite isn't trivially safe (e.g. the matcher
-// has been pre-rewritten by normalizeDottedSelectors into a shape the
-// simple replacement doesn't recognise). The caller treats an empty
-// return as "skip this variant" — the bare-name arm still runs.
-func companionMatcherString(matcher, base, companion string) string {
+// Any other spelling of the selector — the quoted name of a UTF-8 metric
+// (`{"foo-lat"}`), an escaped character in the name — is rendered from its
+// parsed matchers with the name pinned to companion ([selectorString]).
+//
+// Returns "" when the matcher does not parse to a single selector. The
+// caller treats an empty return as "skip this variant" — the bare-name arm
+// still runs.
+func companionMatcherString(parser promparser.Parser, matcher, base, companion string) string {
 	trimmed := strings.TrimSpace(matcher)
 	// `__name__="<base>"` inside a `{…}` matcher group — rewrite the
 	// quoted value in place. This is the shape normalizeDottedSelectors
@@ -148,5 +151,19 @@ func companionMatcherString(matcher, base, companion string) string {
 			return companion + rest
 		}
 	}
-	return ""
+	expr, err := parser.ParseExpr(matcher)
+	if err != nil {
+		return ""
+	}
+	vs, err := singleVectorSelector(expr)
+	if err != nil {
+		return ""
+	}
+	other := make([]*labels.Matcher, 0, len(vs.LabelMatchers))
+	for _, m := range vs.LabelMatchers {
+		if m.Name != model.MetricNameLabel {
+			other = append(other, m)
+		}
+	}
+	return pinnedNameMatcherString(companion, other)
 }

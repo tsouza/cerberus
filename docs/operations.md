@@ -1879,16 +1879,32 @@ must stay orders below the unprojected baseline), so a silent fall-back to
 full scans fails CI rather than degrading prod.
 
 The `match[]`-driven endpoints (`/api/v1/series`, `/api/v1/labels`,
-`/api/v1/label/<name>/values`) read the same projections for a regex
-`__name__` matcher: each scan is filtered by
-`MetricName IN (SELECT MetricName FROM <table> WHERE indexHint(<window>)
-GROUP BY MetricName HAVING <the matcher>)`, so ClickHouse evaluates the
-regex once per stored name and the primary key prunes the scan to the
-matched names' rows. `indexHint` keeps the name read to the window's parts
+`/api/v1/label/<name>/values`), `/api/v1/query` and `/api/v1/query_range`
+read the same projections for a regex `__name__` matcher: each scan is
+filtered by `MetricName IN (SELECT MetricName FROM <table> WHERE
+indexHint(<window>) GROUP BY MetricName HAVING <the matcher>)`, so
+ClickHouse evaluates the regex once per stored name and the primary key
+prunes the scan to the matched names' rows. The window is the request's own
+for a metadata endpoint; for a query it is the span Prometheus reads for the
+selector — the evaluation range, reached back by the selector's lookback or
+range, its offsets and its subqueries, or its `@` instant — widened by one
+evaluation step. `indexHint` keeps the name read to the window's parts
 without filtering a row, so the projection still serves it; a part without
-the projection is read for `MetricName` within those parts. The
+the projection is read for `MetricName` within those parts. A query reads
+no name from a metric table it knows is absent: a scan over the gauge and
+sum tables reads them through `merge()`, which skips an absent table, so on
+a deployment missing one of them the query keeps the row-level regex
+instead. Cerberus learns which metric tables are absent when ClickHouse
+first rejects a query with `UNKNOWN_TABLE`: it looks the tables up in
+`system.tables`, runs the query once more, and holds the finding for a
+minute, after which the next query that reads the table repeats the
+rejection and the lookup. In a window that
+ends in the past, the classic-histogram base names the `match[]` fan-out
+classifies a bare name or a regex against are read only for the names those
+matchers ask about. The
 `test/spec/metadata_name_pruning_realch_integration_test.go` sentinel holds
-these requests to a tenth of the window's rows on the minimum supported
+these requests, the base-name read and `query_range` over regex `__name__`
+selectors to a tenth of the window's rows on the minimum supported
 ClickHouse line.
 
 `ADD PROJECTION IF NOT EXISTS` is metadata-only and idempotent, so the
@@ -3827,8 +3843,22 @@ GCP shape — contiguous dots, then slashes, then underscores. So
 `cloudsql_googleapis_com_database_up` resolves to the slashed raw name
 without any write-side renaming. The candidate set stays bounded (a
 typical histogram chip ≈ 90 variants), so the `/series` metadata fan-out
-stays one round-trip. Arbitrary interleaved separators (`a/b.c/d`) are out
-of scope — real OTel/GCP names don't use them.
+stays one round-trip.
+
+Every endpoint names a series by one spelling, the one
+`/api/v1/label/__name__/values` advertises: the underscored name when the
+candidate set of that name holds the stored one, and the stored name itself
+otherwise — as Prometheus names a UTF-8 metric. A stored name holding any
+other character outside the grammar (`métrica_total`, `foo-lat`), starting
+with a digit, or mixing separators the candidate set does not enumerate
+(`a/b.c`) is therefore advertised, returned and selected as stored
+(`{"métrica_total"}`, `{__name__="foo-lat"}`). A stored name holding invalid
+UTF-8 is spelled with a U+FFFD for each invalid byte, and a `__name__`
+equality on that spelling (`{__name__="m\ufffdx"}`) selects it. A classic
+histogram's companion series are spelled each by its whole name
+(`<base>_bucket`, `_count`, `_sum`), and its family — a bare base in
+`match[]`, a key of `/api/v1/metadata` — is spelled as its companions are,
+less the suffix.
 
 ### Shutdown
 

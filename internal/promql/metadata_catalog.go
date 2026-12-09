@@ -102,7 +102,7 @@ func lowerMetadataCatalog(
 ) (chplan.Node, error) {
 	_, span := tracer.Start(ctx, cerbtrace.SpanLower, trace.WithAttributes(cerbtrace.AttrQL.String("promql")))
 	defer span.End()
-	plan, err := lower(expr, s, lowerCtx{
+	plan, err := lower(matchReplacementCharNames(expr), s, lowerCtx{
 		start:             start,
 		end:               end,
 		metadataFullRange: true,
