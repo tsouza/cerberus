@@ -119,12 +119,14 @@ func (c *cursor) parseProduction(prod production) any {
 }
 
 // memoEntry is the outcome of parsing a production from one position: the
-// node and its height (cursor.height) and the position after it, or the
-// syntax error as a *parseErr node. The zero entry is a parse not yet made.
+// node, its height (cursor.height), whether it carries a parenthesised
+// pipeline (cursor.wrapped) and the position after it, or the syntax error as
+// a *parseErr node. The zero entry is a parse not yet made.
 type memoEntry struct {
-	node   any
-	height int32
-	end    int32
+	node    any
+	height  int32
+	end     int32
+	wrapped bool
 }
 
 // parseErr is thrown via panic during parsing and recovered at the top level,
@@ -145,6 +147,26 @@ type cursor struct {
 	// built; see MaxNestingDepth.
 	depth  int
 	height int
+	// wrapped reports whether the spanset expression or pipeline stage the
+	// cursor parsed last is, or holds as a spanset-operation operand at any
+	// depth, a parenthesised pipeline: the only parse that yields a Pipeline
+	// inside a stage (parseParenPipeline). The grammar begins a `|`-chained
+	// pipeline with a spanset expression (spanset filters and the operators
+	// over them, however parenthesised) or with a bare scalar filter,
+	// `by(...)` or `select(...)`; a parenthesised pipeline belongs to the
+	// separate wrapped form, which no production lets a `|` follow.
+	// `({ } | count() > 1) | rate()` and
+	// `({ } | count() > 1) && ({ } | count() > 1) | rate()` are therefore
+	// syntax errors, while `({ } && { }) | rate()`, whose parentheses hold no
+	// pipeline, is not.
+	//
+	// Each parse sets it from its own operands as it returns, as it sets
+	// height: an operation's operands are of the family its first operand
+	// decides (spansetOperands), so an operation carries a parenthesised
+	// pipeline exactly when its first operand does. Reading it off the
+	// finished tree instead walked every operand again at each level of
+	// parentheses, time quadratic in the query.
+	wrapped bool
 }
 
 // MaxNestingDepth bounds how deep a query may nest, three ways.
@@ -351,6 +373,7 @@ func (c *cursor) memoized(prod production) any {
 	}
 	c.pos = int(e.end)
 	c.height = int(e.height)
+	c.wrapped = e.wrapped
 	return e.node
 }
 
@@ -457,7 +480,7 @@ func (c *cursor) parseEntry(prod production) (e memoEntry) {
 	}()
 	c.height = 1
 	node := c.parseProduction(prod)
-	return memoEntry{node: node, height: toInt32(c.height), end: toInt32(c.pos)}
+	return memoEntry{node: node, height: toInt32(c.height), end: toInt32(c.pos), wrapped: c.wrapped}
 }
 
 // speculate reports whether prod parses from the cursor without a syntax
@@ -661,7 +684,7 @@ func (c *cursor) parseRoot() *RootExpr {
 		return c.parseScalarPipelineComparison()
 	}
 	first := c.parsePipelineStage(leadingStage)
-	if c.kind() == tokPipe && carriesWrappedPipeline(first) {
+	if c.kind() == tokPipe && c.wrapped {
 		c.unexpected(tokWith)
 	}
 	elems := []PipelineElement{first}
@@ -880,6 +903,19 @@ const (
 // (parseLaterParenStage), a leading stage by whether the parenthesis holds a
 // scalar expression (isScalarParen).
 func (c *cursor) parsePipelineStage(at stagePosition) PipelineElement {
+	stage := c.parseStage(at)
+	switch stage.(type) {
+	case *SpansetFilter, SpansetOperation, Pipeline:
+		// parseSpansetExpr set wrapped.
+	default:
+		c.wrapped = false
+	}
+	return stage
+}
+
+// parseStage parses a pipeline stage for parsePipelineStage, which sets the
+// cursor's wrapped for a stage parseSpansetExpr did not parse.
+func (c *cursor) parseStage(at stagePosition) PipelineElement {
 	k := c.kind()
 	switch {
 	case k == tokOpenParen && at == laterStage:
@@ -1019,10 +1055,10 @@ func (c *cursor) parseSpansetExpr(minPrec int, operands spansetOperands) Spanset
 	c.enter()
 	c.height = 1 // a leaf, unless the primary builds a taller expression
 	left := c.parseSpansetPrimary(operands)
-	height := c.height
+	height, wrapped := c.height, c.wrapped
 	if operands == eitherOperands {
 		operands = filterOperands
-		if carriesWrappedPipeline(left) {
+		if wrapped {
 			operands = wrappedOperands
 		}
 	}
@@ -1038,7 +1074,7 @@ func (c *cursor) parseSpansetExpr(minPrec int, operands spansetOperands) Spanset
 		c.built(height)
 		left = SpansetOperation{Op: spansetBinOp(k), LHS: left, RHS: right}
 	}
-	c.height = height
+	c.height, c.wrapped = height, wrapped
 	return left
 }
 
@@ -1071,6 +1107,7 @@ func (c *cursor) spansetParen() any {
 	if c.kind() == tokPipe {
 		c.unexpected()
 	}
+	c.wrapped = false
 	// A spanset operator may continue the expression instead.
 	c.expectUnlisted(tokCloseParen)
 	return inner
@@ -1089,6 +1126,8 @@ func (c *cursor) wrappedParen() any {
 	} else {
 		c.expectOr(tokCloseParen, tokPipe)
 	}
+	_, pipeline := inner.(Pipeline)
+	c.wrapped = wrapped || pipeline
 	return inner
 }
 
@@ -1109,8 +1148,8 @@ func (c *cursor) followsSpansetOperator() bool {
 // Only a spanset expression proper — spanset filters and the operators over
 // them — comes back unwrapped. Any other single stage (a scalar filter, a
 // `by(...)`, a `select(...)`) is a one-stage pipeline in parentheses and comes
-// back as a Pipeline, the same as a `|`-chained one, so carriesWrappedPipeline
-// sees `(count() > 1) | rate()` exactly as it sees `({ } | count() > 1) |
+// back as a Pipeline, the same as a `|`-chained one, so the cursor's wrapped
+// reads `(count() > 1) | rate()` exactly as it reads `({ } | count() > 1) |
 // rate()`. ScalarFilter has to be named: it is a SpansetExpression too, so the
 // type assertion alone would unwrap it.
 //
@@ -1118,7 +1157,7 @@ func (c *cursor) followsSpansetOperator() bool {
 // pipelines, alone or under spanset operators, rather than a pipeline.
 func (c *cursor) parseParenPipeline() (inner SpansetExpression, wrapped bool) {
 	first := c.parsePipelineStage(leadingStage)
-	wrapped = carriesWrappedPipeline(first)
+	wrapped = c.wrapped
 	if c.kind() == tokPipe && wrapped {
 		c.unexpected()
 	}
@@ -1142,28 +1181,8 @@ func (c *cursor) parseParenPipeline() (inner SpansetExpression, wrapped bool) {
 	return Pipeline{Elements: elems}, wrapped
 }
 
-// carriesWrappedPipeline reports whether a pipeline's first stage is, or
-// holds as a spanset-operation operand at any depth, a parenthesised
-// pipeline — the only parse that yields a Pipeline inside a stage
-// (parseParenPipeline). The grammar begins a `|`-chained pipeline with a
-// spanset expression (spanset filters and the operators over them, however
-// parenthesised) or with a bare scalar filter, `by(...)` or `select(...)`; a
-// parenthesised pipeline belongs to the separate wrapped form, which no
-// production lets a `|` follow. `({ } | count() > 1) | rate()` and
-// `({ } | count() > 1) && ({ } | count() > 1) | rate()` are therefore syntax
-// errors, while `({ } && { }) | rate()`, whose parentheses hold no pipeline,
-// is not.
-func carriesWrappedPipeline(e PipelineElement) bool {
-	switch v := e.(type) {
-	case Pipeline:
-		return true
-	case SpansetOperation:
-		return carriesWrappedPipeline(v.LHS) || carriesWrappedPipeline(v.RHS)
-	}
-	return false
-}
-
 func (c *cursor) parseSpansetFilter() *SpansetFilter {
+	c.wrapped = false
 	c.expect(tokOpenBrace)
 	if _, ok := c.accept(tokCloseBrace); ok {
 		return &SpansetFilter{Expression: NewStaticBool(true)}
