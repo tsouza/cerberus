@@ -1,11 +1,8 @@
 package chclient
 
 import (
-	"errors"
 	"strings"
 	"testing"
-
-	"github.com/ClickHouse/clickhouse-go/v2/lib/column"
 )
 
 // TestCheckLabelMapScan pins which ClickHouse column types the row path can
@@ -47,17 +44,14 @@ func TestCheckLabelMapScan(t *testing.T) {
 }
 
 // TestCheckLabelMapScanNullableIsTheDriverError pins the Nullable-valued
-// rejection to the driver's converter error, the one the native scan of a
-// `Map(String, Nullable(String))` label map returns.
+// rejection to the driver's converter error, worded as the native row scan
+// of a `Map(String, Nullable(String))` label map words it.
 func TestCheckLabelMapScanNullableIsTheDriverError(t *testing.T) {
 	t.Parallel()
 	const chType = "Map(String, Nullable(String))"
+	const native = "clickhouse [ScanRow]: (Attributes) converting Map(String, Nullable(String)) to *map[string]string is unsupported. try using map[string]*string"
 	err := CheckLabelMapScan("Attributes", chType)
-	var conv *column.ColumnConverterError
-	if !errors.As(err, &conv) {
-		t.Fatalf("CheckLabelMapScan(%q) = %v, want a *column.ColumnConverterError", chType, err)
-	}
-	if conv.Op != "ScanRow" || conv.From != chType || conv.To != "*map[string]string" {
-		t.Errorf("converter error = %+v, want ScanRow from %s to *map[string]string", *conv, chType)
+	if err == nil || !strings.HasSuffix(err.Error(), native) {
+		t.Fatalf("CheckLabelMapScan(%q) = %v, want it to end with the native scan error %q", chType, err, native)
 	}
 }

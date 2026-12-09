@@ -353,7 +353,7 @@ func compareSummary(key string, a, b TraceSummary, aLabel, bLabel string, opts D
 
 	if opts.CompareSpanSets {
 		reasons = append(reasons, compareSpanSets(key, a, b, aLabel, bLabel, opts)...)
-		reasons = append(reasons, compareSpanSetAttributes(key, a, b, aLabel, bLabel, opts)...)
+		reasons = append(reasons, compareSpanSetsByIdentity(key, a, b, aLabel, bLabel, opts)...)
 	}
 
 	return reasons
@@ -370,13 +370,18 @@ func compareSummary(key string, a, b TraceSummary, aLabel, bLabel string, opts D
 func flattenSpanSets(t TraceSummary) (spans []SpanJSON, matched int) {
 	for _, s := range spanSetsOf(t) {
 		spans = append(spans, s.Spans...)
-		if s.Matched > 0 {
-			matched += s.Matched
-		} else {
-			matched += len(s.Spans)
-		}
+		matched += spanSetMatched(s)
 	}
 	return spans, matched
+}
+
+// spanSetMatched is a spanset's uncapped matched total: its `matched`
+// field, or its own span count when proto3 JSON omitted a zero.
+func spanSetMatched(s SpanSetJSON) int {
+	if s.Matched > 0 {
+		return s.Matched
+	}
+	return len(s.Spans)
 }
 
 // spanSetsOf returns a summary's spanSets, falling back to the legacy
@@ -410,17 +415,19 @@ func canonicalSpanID(id string) string {
 //     tableType='spans' transform (the Traces Drilldown trace list).
 //   - The uncapped `matched` totals must agree exactly: both backends
 //     evaluated the same TraceQL over the same seed.
-//   - A span both sides kept carries the same attributes on both
-//     (compareSpanAttributes), whether or not the cap truncated either
-//     side: the cap decides which spans survive, never what a kept span
-//     carries.
+//   - A span both sides kept carries the same name, startTimeUnixNano,
+//     durationNanos and attributes on both (compareSpan), whether or not
+//     the cap truncated either side: the cap decides which spans survive,
+//     never what a kept span carries.
 //   - When the spss cap truncated either side (len(spans) < matched),
-//     only the kept-span COUNT is compared beyond that — upstream leaves
-//     the choice of which matched spans survive the cap unspecified, so
-//     a per-ID diff would flag spurious subset divergence.
+//     the kept-span COUNT is the only further check — upstream leaves the
+//     choice of which matched spans survive the cap unspecified, so a
+//     per-ID presence diff would flag spurious subset divergence.
 //   - When both sides are complete (len(spans) == matched), the spanID
-//     sets must match exactly, and per-span name / startTimeUnixNano /
-//     durationNanos are compared on the intersection.
+//     sets must match exactly.
+//
+// How the spans divide among a trace's spansets is
+// compareSpanSetsByIdentity's concern.
 func compareSpanSets(key string, a, b TraceSummary, aLabel, bLabel string, opts DiffOptions) []DiffReason {
 	var reasons []DiffReason
 	aSpans, aMatched := flattenSpanSets(a)
@@ -451,71 +458,23 @@ func compareSpanSets(key string, a, b TraceSummary, aLabel, bLabel string, opts 
 				key, aLabel, len(aSpans), bLabel, len(bSpans)),
 		})
 	}
-	aByID := make(map[string]SpanJSON, len(aSpans))
-	for _, s := range aSpans {
-		aByID[canonicalSpanID(s.SpanID)] = s
-	}
-	bByID := make(map[string]SpanJSON, len(bSpans))
-	for _, s := range bSpans {
-		bByID[canonicalSpanID(s.SpanID)] = s
-	}
-	var ids []string
-	for id := range aByID {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		if bs, ok := bByID[id]; ok {
-			reasons = append(reasons, compareSpanAttributes(key, id, aByID[id], bs, aLabel, bLabel, opts)...)
-		}
+	aByID := spansByID(aSpans)
+	bByID := spansByID(bSpans)
+	onlyA, both, onlyB := splitSpanIDs(aByID, bByID)
+	for _, id := range both {
+		reasons = append(reasons, compareSpan(key, id, aByID[id], bByID[id], aLabel, bLabel, opts)...)
 	}
 	if len(aSpans) < aMatched || len(bSpans) < bMatched {
-		// Capped on at least one side — the count + matched checks above
-		// are the strongest order-insensitive assertions available.
 		return reasons
 	}
-
-	for _, id := range ids {
-		as := aByID[id]
-		bs, ok := bByID[id]
-		if !ok {
-			reasons = append(reasons, DiffReason{
-				Kind: reasonKindFieldMismatch,
-				Detail: fmt.Sprintf("key %s: span %s present in %s but missing in %s",
-					key, id, aLabel, bLabel),
-			})
-			continue
-		}
-		if as.Name != bs.Name {
-			reasons = append(reasons, DiffReason{
-				Kind: reasonKindFieldMismatch,
-				Detail: fmt.Sprintf("key %s span %s: name %s=%q vs %s=%q",
-					key, id, aLabel, as.Name, bLabel, bs.Name),
-			})
-		}
-		if !uintStringsEqual(as.StartTimeUnixNano, bs.StartTimeUnixNano) {
-			reasons = append(reasons, DiffReason{
-				Kind: reasonKindFieldMismatch,
-				Detail: fmt.Sprintf("key %s span %s: startTimeUnixNano %s=%q vs %s=%q",
-					key, id, aLabel, as.StartTimeUnixNano, bLabel, bs.StartTimeUnixNano),
-			})
-		}
-		if !uintStringsEqual(as.DurationNanos, bs.DurationNanos) {
-			reasons = append(reasons, DiffReason{
-				Kind: reasonKindFieldMismatch,
-				Detail: fmt.Sprintf("key %s span %s: durationNanos %s=%q vs %s=%q",
-					key, id, aLabel, as.DurationNanos, bLabel, bs.DurationNanos),
-			})
-		}
+	for _, id := range onlyA {
+		reasons = append(reasons, DiffReason{
+			Kind: reasonKindFieldMismatch,
+			Detail: fmt.Sprintf("key %s: span %s present in %s but missing in %s",
+				key, id, aLabel, bLabel),
+		})
 	}
-	var extra []string
-	for id := range bByID {
-		if _, ok := aByID[id]; !ok {
-			extra = append(extra, id)
-		}
-	}
-	sort.Strings(extra)
-	for _, id := range extra {
+	for _, id := range onlyB {
 		reasons = append(reasons, DiffReason{
 			Kind: reasonKindFieldMismatch,
 			Detail: fmt.Sprintf("key %s: span %s present in %s but missing in %s",
@@ -523,6 +482,64 @@ func compareSpanSets(key string, a, b TraceSummary, aLabel, bLabel string, opts 
 		})
 	}
 	return reasons
+}
+
+// spansByID indexes spans by their canonical span ID.
+func spansByID(spans []SpanJSON) map[string]SpanJSON {
+	out := make(map[string]SpanJSON, len(spans))
+	for _, s := range spans {
+		out[canonicalSpanID(s.SpanID)] = s
+	}
+	return out
+}
+
+// splitSpanIDs returns, sorted, the span IDs only a holds, those both hold,
+// and those only b holds.
+func splitSpanIDs(a, b map[string]SpanJSON) (onlyA, both, onlyB []string) {
+	for id := range a {
+		if _, ok := b[id]; ok {
+			both = append(both, id)
+		} else {
+			onlyA = append(onlyA, id)
+		}
+	}
+	for id := range b {
+		if _, ok := a[id]; !ok {
+			onlyB = append(onlyB, id)
+		}
+	}
+	sort.Strings(onlyA)
+	sort.Strings(both)
+	sort.Strings(onlyB)
+	return onlyA, both, onlyB
+}
+
+// compareSpan diffs one span both sides kept: its name, start, duration
+// and attributes.
+func compareSpan(key, id string, as, bs SpanJSON, aLabel, bLabel string, opts DiffOptions) []DiffReason {
+	var reasons []DiffReason
+	if as.Name != bs.Name {
+		reasons = append(reasons, DiffReason{
+			Kind: reasonKindFieldMismatch,
+			Detail: fmt.Sprintf("key %s span %s: name %s=%q vs %s=%q",
+				key, id, aLabel, as.Name, bLabel, bs.Name),
+		})
+	}
+	if !uintStringsEqual(as.StartTimeUnixNano, bs.StartTimeUnixNano) {
+		reasons = append(reasons, DiffReason{
+			Kind: reasonKindFieldMismatch,
+			Detail: fmt.Sprintf("key %s span %s: startTimeUnixNano %s=%q vs %s=%q",
+				key, id, aLabel, as.StartTimeUnixNano, bLabel, bs.StartTimeUnixNano),
+		})
+	}
+	if !uintStringsEqual(as.DurationNanos, bs.DurationNanos) {
+		reasons = append(reasons, DiffReason{
+			Kind: reasonKindFieldMismatch,
+			Detail: fmt.Sprintf("key %s span %s: durationNanos %s=%q vs %s=%q",
+				key, id, aLabel, as.DurationNanos, bLabel, bs.DurationNanos),
+		})
+	}
+	return append(reasons, compareSpanAttributes(key, id, as, bs, aLabel, bLabel, opts)...)
 }
 
 // uintStringsEqual compares two proto3-JSON uint64 decimal strings

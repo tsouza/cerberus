@@ -19,7 +19,7 @@
 // field-tolerance rule, every canonical-key alignment, every assertion
 // lives in exactly one place.
 //
-// Two encoding conventions carry over from the HTTP/protojson wire shape
+// Three encoding conventions carry over from the HTTP/protojson wire shape
 // and need to be reproduced by hand here (the gRPC proto structs give
 // native Go types, not JSON strings):
 //

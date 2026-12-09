@@ -4,72 +4,102 @@ package chclienttest
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 )
 
-// nullableLabelMapSeedDDL carries the label map typed the way a metrics
-// query that folds a Nullable column into its labels types it. No value is
-// NULL: the native driver rejects the column by its type, not by its rows.
-const nullableLabelMapSeedDDL = `CREATE TABLE nullable_label_map_probe (
+// labelMapProbeSeedDDL carries one label map typed the way a metrics query
+// that folds a Nullable column into its labels types it, and one typed as
+// every production label map is. No value is NULL: the native driver
+// rejects the Nullable column by its type, not by its rows.
+const labelMapProbeSeedDDL = `CREATE TABLE label_map_probe (
     MetricName String,
-    Attributes Map(String, Nullable(String)),
+    NullableAttrs Map(String, Nullable(String)),
+    StringAttrs Map(String, String),
     TimeUnix DateTime64(9),
     Value Float64
 ) ENGINE = Memory;
-INSERT INTO nullable_label_map_probe VALUES ('m', map('le', '0.5'), '2026-01-01 00:00:00', 1);`
+INSERT INTO label_map_probe VALUES ('m', map('le', '0.5'), map('le', '0.5'), '2026-01-01 00:00:00', 1);`
+
+// Column expressions for the probe queries: the Nullable-valued label map
+// and the scannable one.
+const (
+	nullableLabelMap = "NullableAttrs"
+	stringLabelMap   = "StringAttrs"
+)
 
 // nullableLabelMapType is the column type the native driver refuses to scan
 // into the map[string]string label destination.
 const nullableLabelMapType = "Map(String, Nullable(String))"
 
-// TestQueryRejectsNullableLabelMap pins the chDB client to the native
-// driver's label-map scan contract: a `Map(String, Nullable(String))`
-// Attributes column fails the query with an error naming the type, as the
-// native chclient scan does, instead of decoding through the JSON round trip.
-func TestQueryRejectsNullableLabelMap(t *testing.T) {
-	c := NewChDB(t)
-	c.Seed(t, nullableLabelMapSeedDDL)
+// emptyFilter keeps no row of label_map_probe.
+const emptyFilter = " WHERE Value < 0"
 
-	const query = `SELECT MetricName, Attributes, TimeUnix, Value FROM nullable_label_map_probe`
-	got, err := c.Query(context.Background(), query)
-	if err == nil {
-		t.Fatalf("Query = %+v, nil; want an error naming %s", got, nullableLabelMapType)
+// labelMapProbes are one query per Querier method that decodes a label
+// map, and per label-map position it decodes, with the Nullable map at that
+// position (labelMap) and the scannable map at every other.
+func labelMapProbes(c *Client) map[string]func(ctx context.Context, labelMap, filter string) error {
+	other := func(pos, at int, labelMap string) string {
+		if pos == at {
+			return labelMap
+		}
+		return stringLabelMap
 	}
-	if !strings.Contains(err.Error(), nullableLabelMapType) {
-		t.Fatalf("Query error = %q; want it to name %s", err, nullableLabelMapType)
+	probes := map[string]func(ctx context.Context, labelMap, filter string) error{
+		"Query": func(ctx context.Context, labelMap, filter string) error {
+			_, err := c.Query(ctx, "SELECT MetricName, "+labelMap+" AS Attributes, TimeUnix, Value FROM label_map_probe"+filter)
+			return err
+		},
+		"QueryLabelSets": func(ctx context.Context, labelMap, filter string) error {
+			_, err := c.QueryLabelSets(ctx, "SELECT "+labelMap+" AS Attributes FROM label_map_probe"+filter)
+			return err
+		},
+		"QueryIndexVolume": func(ctx context.Context, labelMap, filter string) error {
+			_, err := c.QueryIndexVolume(ctx, "SELECT "+labelMap+" AS labels, toUInt64(1) AS bytes FROM label_map_probe"+filter)
+			return err
+		},
 	}
-
-	// The label-set decode binds the same destination.
-	if _, err := c.QueryLabelSets(context.Background(), `SELECT Attributes FROM nullable_label_map_probe`); err == nil ||
-		!strings.Contains(err.Error(), nullableLabelMapType) {
-		t.Fatalf("QueryLabelSets error = %v; want it to name %s", err, nullableLabelMapType)
+	for _, at := range []int{exemplarAttributesColumn, exemplarExemplarAttributesColumn} {
+		probes[fmt.Sprintf("QueryExemplars/column %d", at)] = func(ctx context.Context, labelMap, filter string) error {
+			_, err := c.QueryExemplars(ctx, "SELECT MetricName, "+other(exemplarAttributesColumn, at, labelMap)+
+				" AS Attributes, 'svc' AS ServiceName, TimeUnix AS Timestamp, Value, 'trace' AS TraceID, 'span' AS SpanID, "+
+				other(exemplarExemplarAttributesColumn, at, labelMap)+" AS ExemplarAttributes FROM label_map_probe"+filter)
+			return err
+		}
 	}
+	for _, at := range []int{detectedFieldAttributesColumn, detectedFieldResourceColumn, detectedFieldLogfmtColumn, detectedFieldJSONColumn} {
+		probes[fmt.Sprintf("QueryDetectedFieldRows/column %d", at)] = func(ctx context.Context, labelMap, filter string) error {
+			_, err := c.QueryDetectedFieldRows(ctx, "SELECT 'line' AS Line, "+
+				other(detectedFieldAttributesColumn, at, labelMap)+" AS log_attributes, "+
+				other(detectedFieldResourceColumn, at, labelMap)+" AS stream_labels, "+
+				other(detectedFieldLogfmtColumn, at, labelMap)+" AS logfmt_fields, "+
+				other(detectedFieldJSONColumn, at, labelMap)+" AS json_fields FROM label_map_probe"+filter)
+			return err
+		}
+	}
+	return probes
 }
 
-// TestQueryAcceptsStringLabelMap is the control: the same rows with a
-// `Map(String, String)` label map decode, and an empty Nullable-typed result
-// decodes too, since the native driver only rejects the type when it scans
-// a row.
-func TestQueryAcceptsStringLabelMap(t *testing.T) {
+// TestLabelMapScanContract pins the chDB client to the native driver's
+// label-map scan contract on every Querier method that decodes a label map:
+// a `Map(String, Nullable(String))` column at any label-map position fails
+// with an error naming the type, as the native chclient scan does, instead
+// of decoding through the JSON round trip — also when the result is empty,
+// since the type is the query's whatever rows it returns. The same query
+// over a `Map(String, String)` column decodes.
+func TestLabelMapScanContract(t *testing.T) {
 	c := NewChDB(t)
-	c.Seed(t, nullableLabelMapSeedDDL)
-
-	got, err := c.Query(context.Background(),
-		`SELECT MetricName, CAST(Attributes, 'Map(String, String)') AS Attributes, TimeUnix, Value FROM nullable_label_map_probe`)
-	if err != nil {
-		t.Fatalf("Query: %v", err)
-	}
-	if len(got) != 1 || got[0].Labels["le"] != "0.5" {
-		t.Fatalf("Query = %+v; want one sample labelled le=0.5", got)
-	}
-
-	empty, err := c.Query(context.Background(),
-		`SELECT MetricName, Attributes, TimeUnix, Value FROM nullable_label_map_probe WHERE Value < 0`)
-	if err != nil {
-		t.Fatalf("Query over an empty result: %v", err)
-	}
-	if len(empty) != 0 {
-		t.Fatalf("Query over an empty result = %+v; want none", empty)
+	c.Seed(t, labelMapProbeSeedDDL)
+	ctx := context.Background()
+	for name, probe := range labelMapProbes(c) {
+		for _, filter := range []string{"", emptyFilter} {
+			if err := probe(ctx, nullableLabelMap, filter); err == nil || !strings.Contains(err.Error(), nullableLabelMapType) {
+				t.Errorf("%s over a Nullable label map (filter %q): error = %v; want one naming %s", name, filter, err, nullableLabelMapType)
+			}
+			if err := probe(ctx, stringLabelMap, filter); err != nil {
+				t.Errorf("%s over a Map(String, String) label map (filter %q): %v", name, filter, err)
+			}
+		}
 	}
 }

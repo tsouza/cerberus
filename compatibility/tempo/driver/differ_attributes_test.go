@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -227,4 +228,35 @@ func TestGRPCSearchAttributeDiff(t *testing.T) {
 	requireEqual(t, body("error", 1), body("error", 1))
 	requireAttributeDiff(t, body("error", 1), body("ok", 1), `attribute "status"`)
 	requireAttributeDiff(t, body("error", 1), body("error", 2), `attributes tempo=["count()"={"intValue":"1"}] vs cerberus=["count()"={"intValue":"2"}]`)
+}
+
+// TestCompare_SpanSetMembership: a span filed under the wrong by() group
+// diffs even though the trace's matched total and span union agree.
+func TestCompare_SpanSetMembership(t *testing.T) {
+	t.Parallel()
+	group := func(kind, spans string, matched int) string {
+		return `{"spans":[` + spans + `],"matched":` + strconv.Itoa(matched) +
+			`,"attributes":[{"key":"by(kind)","value":{"stringValue":"` + kind + `"}}]}`
+	}
+	s1 := `{"spanID":"0000000000000001","startTimeUnixNano":"1000"}`
+	s2 := `{"spanID":"0000000000000002","startTimeUnixNano":"1000"}`
+	s3 := `{"spanID":"0000000000000003","startTimeUnixNano":"1000"}`
+	tempo := searchBody(`[` + group("server", s1, 1) + `,` + group("client", s2+`,`+s3, 2) + `]`)
+
+	requireEqual(t, tempo, searchBody(`[`+group("client", s3+`,`+s2, 2)+`,`+group("server", s1, 1)+`]`))
+	requireAttributeDiff(t, tempo, searchBody(`[`+group("server", s1+`,`+s2, 2)+`,`+group("client", s3, 1)+`]`),
+		`spanset ["by(kind)"={"stringValue":"server"}]: matched tempo=1 vs cerberus=2`)
+	requireAttributeDiff(t, tempo, searchBody(`[`+group("server", s2, 1)+`,`+group("client", s1+`,`+s3, 2)+`]`),
+		`spanset ["by(kind)"={"stringValue":"server"}]: spans only in tempo=[0000000000000001], only in cerberus=[0000000000000002]`)
+}
+
+// TestCompare_CappedSpanFields: a span both sides kept under the spss cap
+// is compared field by field, like an uncapped one.
+func TestCompare_CappedSpanFields(t *testing.T) {
+	t.Parallel()
+	capped := func(name string) []byte {
+		return searchBody(`[{"spans":[{"spanID":"0000000000000001","name":"` + name + `","startTimeUnixNano":"1000"}],"matched":4}]`)
+	}
+	requireEqual(t, capped("GET /"), capped("GET /"))
+	requireAttributeDiff(t, capped("GET /"), capped("POST /"), `name tempo="GET /" vs cerberus="POST /"`)
 }

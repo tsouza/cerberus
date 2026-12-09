@@ -388,7 +388,7 @@ func (c *Client) Query(ctx context.Context, query string, args ...any) ([]chclie
 		return nil, fmt.Errorf("chclienttest: rows.Err: %w", err)
 	}
 	_ = rows.Close()
-	if err := c.checkLabelMaps(ctx, len(out) > 0, query, args, sampleLabelsColumn); err != nil {
+	if err := c.checkLabelMaps(ctx, query, args, sampleLabelsColumn); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -524,7 +524,7 @@ func (c *Client) QueryDetectedFieldRows(ctx context.Context, query string, args 
 		return nil, fmt.Errorf("chclienttest: rows.Err: %w", err)
 	}
 	_ = rows.Close()
-	if err := c.checkLabelMaps(ctx, len(out) > 0, query, args,
+	if err := c.checkLabelMaps(ctx, query, args,
 		detectedFieldAttributesColumn, detectedFieldResourceColumn,
 		detectedFieldLogfmtColumn, detectedFieldJSONColumn); err != nil {
 		return nil, err
@@ -615,7 +615,7 @@ func (c *Client) QueryExemplars(ctx context.Context, query string, args ...any) 
 		return nil, fmt.Errorf("chclienttest: rows.Err: %w", err)
 	}
 	_ = rows.Close()
-	if err := c.checkLabelMaps(ctx, len(out) > 0, query, args, exemplarAttributesColumn, exemplarExemplarAttributesColumn); err != nil {
+	if err := c.checkLabelMaps(ctx, query, args, exemplarAttributesColumn, exemplarExemplarAttributesColumn); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -651,7 +651,7 @@ func (c *Client) QueryLabelSets(ctx context.Context, query string, args ...any) 
 		return nil, fmt.Errorf("chclienttest: rows.Err: %w", err)
 	}
 	_ = rows.Close()
-	if err := c.checkLabelMaps(ctx, len(out) > 0, query, args, labelSetColumn); err != nil {
+	if err := c.checkLabelMaps(ctx, query, args, labelSetColumn); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -772,7 +772,7 @@ func (c *Client) QueryIndexVolume(ctx context.Context, query string, args ...any
 		return nil, fmt.Errorf("chclienttest: rows.Err: %w", err)
 	}
 	_ = rows.Close()
-	if err := c.checkLabelMaps(ctx, len(out) > 0, query, args, indexVolumeLabelsColumn); err != nil {
+	if err := c.checkLabelMaps(ctx, query, args, indexVolumeLabelsColumn); err != nil {
 		return nil, err
 	}
 	return out, nil

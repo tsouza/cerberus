@@ -16,6 +16,10 @@
 // whose key starts with "by". Tempo never returns two spansets with the
 // same identity for one trace, and the order of a trace's spansets is the
 // order shards answered in, so position across spansets is not compared.
+// When a trace has more than one spanset, each aligned pair also compares
+// its own matched total and, when neither side was capped, its spanID set,
+// so a span filed under the wrong by() group diffs even though the trace's
+// totals agree.
 //
 // A value is compared as the AnyValue object proto3 JSON renders, after
 // canonicalizeJSON: the AnyValue field name is the value's type, so a
@@ -83,15 +87,18 @@ func attributesByName(attrs []AttributeJSON) map[string][]string {
 	return out
 }
 
-// compareSpanSetAttributes diffs the spanset attributes of two
-// same-TraceID summaries, aligning spansets by their by() identity.
+// compareSpanSetsByIdentity diffs the spansets of two same-TraceID
+// summaries, aligned by their by() identity: their attributes always, and
+// their membership when either side split the trace into several spansets.
 // Spanset presence itself is compareSpanSets' concern, so a trace with no
-// spansets on either side is left to it.
-func compareSpanSetAttributes(key string, a, b TraceSummary, aLabel, bLabel string, opts DiffOptions) []DiffReason {
+// spansets on either side is left to it; so is membership of a trace's
+// single spanset, which the trace-wide comparison already covers.
+func compareSpanSetsByIdentity(key string, a, b TraceSummary, aLabel, bLabel string, opts DiffOptions) []DiffReason {
 	aSets, bSets := spanSetsOf(a), spanSetsOf(b)
 	if len(aSets) == 0 || len(bSets) == 0 {
 		return nil
 	}
+	compareMembership := len(aSets) > 1 || len(bSets) > 1
 	aByID := spanSetsByIdentity(aSets)
 	bByID := spanSetsByIdentity(bSets)
 	ids := make([]string, 0, len(aByID)+len(bByID))
@@ -116,16 +123,45 @@ func compareSpanSetAttributes(key string, a, b TraceSummary, aLabel, bLabel stri
 			continue
 		}
 		for i := range as {
-			if spanSetAttributesEqual(as[i].Attributes, bs[i].Attributes, opts) {
-				continue
+			if !spanSetAttributesEqual(as[i].Attributes, bs[i].Attributes, opts) {
+				reasons = append(reasons, DiffReason{
+					Kind: reasonKindFieldMismatch,
+					Detail: fmt.Sprintf("key %s: spanset %s: attributes %s=%s vs %s=%s",
+						key, describeIdentity(id), aLabel, renderAttributes(as[i].Attributes),
+						bLabel, renderAttributes(bs[i].Attributes)),
+				})
 			}
-			reasons = append(reasons, DiffReason{
-				Kind: reasonKindFieldMismatch,
-				Detail: fmt.Sprintf("key %s: spanset %s: attributes %s=%s vs %s=%s",
-					key, describeIdentity(id), aLabel, renderAttributes(as[i].Attributes),
-					bLabel, renderAttributes(bs[i].Attributes)),
-			})
+			if compareMembership {
+				reasons = append(reasons, compareSpanSetMembership(key, describeIdentity(id), as[i], bs[i], aLabel, bLabel)...)
+			}
 		}
+	}
+	return reasons
+}
+
+// compareSpanSetMembership diffs which spans one aligned pair of spansets
+// holds: the matched totals, and the spanID sets when neither side was
+// capped (a capped side kept an unspecified subset).
+func compareSpanSetMembership(key, identity string, a, b SpanSetJSON, aLabel, bLabel string) []DiffReason {
+	var reasons []DiffReason
+	aMatched, bMatched := spanSetMatched(a), spanSetMatched(b)
+	if aMatched != bMatched {
+		reasons = append(reasons, DiffReason{
+			Kind: reasonKindFieldMismatch,
+			Detail: fmt.Sprintf("key %s: spanset %s: matched %s=%d vs %s=%d",
+				key, identity, aLabel, aMatched, bLabel, bMatched),
+		})
+	}
+	if len(a.Spans) < aMatched || len(b.Spans) < bMatched {
+		return reasons
+	}
+	onlyA, _, onlyB := splitSpanIDs(spansByID(a.Spans), spansByID(b.Spans))
+	if len(onlyA) > 0 || len(onlyB) > 0 {
+		reasons = append(reasons, DiffReason{
+			Kind: reasonKindFieldMismatch,
+			Detail: fmt.Sprintf("key %s: spanset %s: spans only in %s=%v, only in %s=%v",
+				key, identity, aLabel, onlyA, bLabel, onlyB),
+		})
 	}
 	return reasons
 }

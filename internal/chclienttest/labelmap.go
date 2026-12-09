@@ -59,14 +59,11 @@ const (
 // prepareQuery's Map rewrite, so DESCRIBE reports the types the native
 // protocol would carry.
 //
-// The native driver rejects the type only when it scans a row, so the check
-// runs only for a result that returned one: an empty result decodes on both
-// paths. The caller closes its result rows first, so the DESCRIBE reuses the
-// session's connection.
-func (c *Client) checkLabelMaps(ctx context.Context, sawRow bool, query string, args []any, positions ...int) error {
-	if !sawRow {
-		return nil
-	}
+// The check runs whether or not the query returned a row: the type is fixed
+// by the query, so a test whose seed yields no rows still fails on a type
+// every non-empty answer would be refused for. The caller closes its result
+// rows first, so the DESCRIBE reuses the session's connection.
+func (c *Client) checkLabelMaps(ctx context.Context, query string, args []any, positions ...int) error {
 	rows, err := c.queryContext(ctx, testsql.DescribeResult(query), args...)
 	if err != nil {
 		return fmt.Errorf("chclienttest: describe result columns: %w", err)

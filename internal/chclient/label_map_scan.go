@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/column"
 )
 
@@ -28,7 +29,9 @@ var labelMapScanTimezone = time.UTC
 // CheckLabelMapScan returns the error the native driver raises when the
 // result column name, of ClickHouse type chType, is scanned into the
 // `map[string]string` destination this package binds a label map to, or nil
-// when that scan is supported. The error names chType.
+// when that scan is supported. The error is the driver's own, wrapped as its
+// row scan wraps it, so it reads `clickhouse [ScanRow]: (<name>) converting
+// <chType> to *map[string]string is unsupported…`.
 func CheckLabelMapScan(name, chType string) error {
 	col, err := column.Type(chType).Column(name, &column.ServerContext{Timezone: labelMapScanTimezone})
 	if err != nil {
@@ -41,7 +44,7 @@ func CheckLabelMapScan(name, chType string) error {
 	}
 	var dest map[string]string
 	if err := col.ScanRow(&dest, 0); err != nil {
-		return fmt.Errorf("chclient: scan: (%s) %w", name, err)
+		return fmt.Errorf("chclient: scan: %w", &clickhouse.OpError{Err: err, ColumnName: name})
 	}
 	return nil
 }
