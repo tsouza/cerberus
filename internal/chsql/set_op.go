@@ -98,7 +98,7 @@ const (
 // SELECT, so the UNION token sits between two pre-rendered QueryBuilder
 // Frags rather than abusing a clause slot.
 func (e *emitter) emitSetOperation(s *chplan.SetOperation) error {
-	traceIDColumn, spanIDColumn, ok := setOperationIdentity(s)
+	traceIDColumn, spanIDColumn, ok := e.setOperationIdentity(s)
 	if !ok {
 		return fmt.Errorf("%w: SetOperation child identity roles unset or unnamed", ErrUnsupported)
 	}
@@ -112,7 +112,7 @@ func (e *emitter) emitSetOperation(s *chplan.SetOperation) error {
 	// both arms, and would advance the shared CTE counter that any
 	// structural closure inside them draws from.
 	if s.Op == chplan.SetIntersect {
-		if fused, ok := fusableIntersect(s, traceIDColumn, spanIDColumn); ok {
+		if fused, ok := e.fusableIntersect(s, traceIDColumn, spanIDColumn); ok {
 			return e.emitFusedIntersect(fused, traceIDColumn, spanIDColumn)
 		}
 	}
@@ -140,11 +140,11 @@ func (e *emitter) emitSetOperation(s *chplan.SetOperation) error {
 	return fmt.Errorf("%w: set op %q", ErrUnsupported, s.Op)
 }
 
-func setOperationIdentity(s *chplan.SetOperation) (string, string, bool) {
+func (e *emitter) setOperationIdentity(s *chplan.SetOperation) (string, string, bool) {
 	if s == nil || s.Left == nil || s.Right == nil || s.TraceIDColumn == "" || s.SpanIDColumn == "" {
 		return "", "", false
 	}
-	leftRow, rightRow := s.Left.RowType(), s.Right.RowType()
+	leftRow, rightRow := e.rowType(s.Left), e.rowType(s.Right)
 	leftTrace, leftSpan, leftOK := setOperationChildIdentity(leftRow)
 	_, _, rightOK := setOperationChildIdentity(rightRow)
 	if !leftOK || !rightOK || len(leftRow.Columns) != len(rightRow.Columns) {
@@ -157,6 +157,27 @@ func setOperationIdentity(s *chplan.SetOperation) (string, string, bool) {
 		}
 	}
 	return leftTrace, leftSpan, true
+}
+
+// rowType is n.RowType(), remembered for each set operation it reads. A set
+// operation's rows are its left arm's, so the row type of a chain of them is
+// read off the chain's first arm; each operation of the chain asks for the
+// row type of the chain beneath it, so reading it off the plan each time
+// cost time quadratic in the chain's length.
+func (e *emitter) rowType(n chplan.Node) chplan.Schema {
+	s, ok := n.(*chplan.SetOperation)
+	if !ok || s.Left == nil {
+		return n.RowType()
+	}
+	if row, ok := e.setOperationRows[s]; ok {
+		return row
+	}
+	row := e.rowType(s.Left)
+	if e.setOperationRows == nil {
+		e.setOperationRows = map[*chplan.SetOperation]chplan.Schema{}
+	}
+	e.setOperationRows[s] = row
+	return row
 }
 
 func setOperationChildIdentity(row chplan.Schema) (string, string, bool) {
@@ -258,7 +279,7 @@ func intersectQuery(traceIDColumn, spanIDColumn string, leftFrag, rightFrag Frag
 		LimitBy(Col(traceIDColumn), Col(spanIDColumn))
 }
 
-// fusedIntersect is what [fusableIntersect] hands [emitter.emitFusedIntersect]:
+// fusedIntersect is what [emitter.fusableIntersect] hands [emitter.emitFusedIntersect]:
 // the one Scan every arm reads, the arms' predicates in left-to-right
 // order, and the column list the arms project (nil when every arm is a
 // bare Filter/Scan chain and the fused SELECT lists the Scan's own
@@ -320,10 +341,10 @@ type fusedIntersect struct {
 // reports — the Left arm's — and a `||` aligning its other arm to that
 // width composes. Arms that project different lists fall back to
 // [intersectQuery], whose per-arm subqueries carry each arm's own list.
-func fusableIntersect(s *chplan.SetOperation, traceIDColumn, spanIDColumn string) (fusedIntersect, bool) {
+func (e *emitter) fusableIntersect(s *chplan.SetOperation, traceIDColumn, spanIDColumn string) (fusedIntersect, bool) {
 	var fused fusedIntersect
 	first := true
-	if !collectIntersectArms(s, traceIDColumn, spanIDColumn, &fused, &first) {
+	if !e.collectIntersectArms(s, traceIDColumn, spanIDColumn, &fused, &first) {
 		return fusedIntersect{}, false
 	}
 	return fused, true
@@ -335,19 +356,19 @@ func fusableIntersect(s *chplan.SetOperation, traceIDColumn, spanIDColumn string
 // has been collected yet (a nil projection is a legitimate shared value,
 // so the Scan pointer cannot double as the "seen an arm" flag). Reports
 // false the moment any arm disqualifies.
-func collectIntersectArms(n chplan.Node, traceIDColumn, spanIDColumn string, fused *fusedIntersect, first *bool) bool {
+func (e *emitter) collectIntersectArms(n chplan.Node, traceIDColumn, spanIDColumn string, fused *fusedIntersect, first *bool) bool {
 	if inner, ok := n.(*chplan.SetOperation); ok {
 		// Only an `&&` on the SAME identity key flattens. A nested `||`
 		// is a different operator, and a nested `&&` keyed on a different
 		// (TraceId, SpanId) pair is a spanset granularity change the gate
 		// must not paper over.
-		innerTraceIDColumn, innerSpanIDColumn, ok := setOperationIdentity(inner)
+		innerTraceIDColumn, innerSpanIDColumn, ok := e.setOperationIdentity(inner)
 		if inner.Op != chplan.SetIntersect || !ok ||
 			innerTraceIDColumn != traceIDColumn || innerSpanIDColumn != spanIDColumn {
 			return false
 		}
-		return collectIntersectArms(inner.Left, traceIDColumn, spanIDColumn, fused, first) &&
-			collectIntersectArms(inner.Right, traceIDColumn, spanIDColumn, fused, first)
+		return e.collectIntersectArms(inner.Left, traceIDColumn, spanIDColumn, fused, first) &&
+			e.collectIntersectArms(inner.Right, traceIDColumn, spanIDColumn, fused, first)
 	}
 	pred, armScan, projection, ok := filterChainOverScan(n)
 	if !ok || !gateSafePredicate(pred) {

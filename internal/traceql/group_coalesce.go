@@ -216,30 +216,30 @@ func lowerSpansetStage(prev pipelineStage, el traceql.PipelineElement, filters [
 // expressions the grammar admits after a `|`; ok is false for any other
 // stage.
 func spansetExpressionFilters(el traceql.PipelineElement) (filters []*traceql.SpansetFilter, ok bool) {
-	switch v := el.(type) {
-	case *traceql.SpansetFilter:
-		return []*traceql.SpansetFilter{v}, true
-	case traceql.SpansetOperation:
-		return spansetOperationFilters(v.LHS, v.RHS)
-	case *traceql.SpansetOperation:
-		return spansetOperationFilters(v.LHS, v.RHS)
-	}
-	return nil, false
-}
-
-// spansetOperationFilters returns the spanset filters of a spanset
-// operation's operands; ok is false when an operand is a parenthesised
-// pipeline, which the grammar admits only in a pipeline's first stage.
-func spansetOperationFilters(operands ...traceql.SpansetExpression) ([]*traceql.SpansetFilter, bool) {
-	var filters []*traceql.SpansetFilter
-	for _, operand := range operands {
-		fs, ok := spansetExpressionFilters(operand)
-		if !ok {
-			return nil, false
-		}
-		filters = append(filters, fs...)
+	if !appendSpansetFilters(&filters, el) {
+		return nil, false
 	}
 	return filters, true
+}
+
+// appendSpansetFilters appends the spanset filters of el to filters, in
+// order, and reports whether el is a spanset filter or a spanset operation
+// over spanset filters. An operand of a spanset operation that is a
+// parenthesised pipeline, which the grammar admits only in a pipeline's
+// first stage, is not. The filters of a chain of operations collect into
+// one slice: each operation returning its own copied the filters beneath it
+// once per operation, time quadratic in the chain.
+func appendSpansetFilters(filters *[]*traceql.SpansetFilter, el traceql.PipelineElement) bool {
+	switch v := el.(type) {
+	case *traceql.SpansetFilter:
+		*filters = append(*filters, v)
+		return true
+	case traceql.SpansetOperation:
+		return appendSpansetFilters(filters, v.LHS) && appendSpansetFilters(filters, v.RHS)
+	case *traceql.SpansetOperation:
+		return appendSpansetFilters(filters, v.LHS) && appendSpansetFilters(filters, v.RHS)
+	}
+	return false
 }
 
 // fieldExprAny reports whether match holds for e or for any field expression
