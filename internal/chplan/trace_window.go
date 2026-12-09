@@ -298,23 +298,47 @@ func (w *TraceWindow) rowsInside(ev *TraceOverlap) bool {
 // it, which a read over the trace window also reads, does not. A row inside
 // the search window belongs to an overlapping trace, so it needs no lookup,
 // and the overlap test reads the extents of the raisers' traces alone: none,
-// when no row outside the window raises.
+// when no row outside the window raises. The raisers read cond with its own
+// raises disarmed, so reading them raises nothing.
+//
+// A throwIf inside a lambda — a long arithmetic expression computed in
+// regions, each a lambda over the values it reads — tests the lambda's
+// parameters, which neither a raisers read nor a membership test can read
+// outside it: it raises for a row inside the search window alone.
 func raiseForEvaluated(f *Filter, ev TraceOverlap) {
 	inWindow := ev.InWindow()
 	if inWindow == nil {
 		return
 	}
 	readWindow := nanoWindow(ev.TraceStartNano, ev.TraceEndNano, ev.TimestampColumn)
+	inLambda := map[*FuncCall]bool{}
 	InspectExpr(f.Predicate, func(e Expr) bool {
-		call, ok := e.(*FuncCall)
-		if !ok || call.Fn != FnThrowIf || len(call.Args) == 0 {
+		if l, ok := e.(*Lambda); ok {
+			InspectExpr(l.Body, func(x Expr) bool {
+				if call, ok := throwIfCall(x); ok {
+					inLambda[call] = true
+				}
+				return true
+			})
+		}
+		return true
+	})
+	InspectExpr(f.Predicate, func(e Expr) bool {
+		call, ok := throwIfCall(e)
+		if !ok {
 			return true
 		}
 		cond := call.Args[0]
+		if inLambda[call] {
+			call.Args[0] = &Binary{Op: OpAnd, Left: cond, Right: CloneExpr(inWindow)}
+			return false
+		}
+		raises := CloneExpr(cond)
+		disarmRaises(raises)
 		raisers := &Filter{
 			Input: CloneNode(f.Input),
 			Predicate: conjoinScanPred(
-				conjoinScanPred(CloneExpr(cond), &FuncCall{Fn: FnNot, Args: []Expr{CloneExpr(inWindow)}}),
+				conjoinScanPred(raises, &FuncCall{Fn: FnNot, Args: []Expr{CloneExpr(inWindow)}}),
 				CloneExpr(readWindow),
 			),
 		}
@@ -324,6 +348,24 @@ func raiseForEvaluated(f *Filter, ev TraceOverlap) {
 			Right: ev.Of(raisers, ev.TraceIDColumn),
 		}}
 		return false
+	})
+}
+
+// throwIfCall returns e as a throwIf call with a condition.
+func throwIfCall(e Expr) (*FuncCall, bool) {
+	call, ok := e.(*FuncCall)
+	return call, ok && call.Fn == FnThrowIf && len(call.Args) > 0
+}
+
+// disarmRaises sets the condition of every throwIf e carries to false, in
+// place: each still answers the 0 it answers when it does not raise.
+func disarmRaises(e Expr) {
+	InspectExpr(e, func(x Expr) bool {
+		if call, ok := throwIfCall(x); ok {
+			call.Args[0] = &LitBool{V: false}
+			return false
+		}
+		return true
 	})
 }
 

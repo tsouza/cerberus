@@ -651,7 +651,9 @@ fails the search when a span of a trace that overlaps `[start, end]` raises it:
 a span the search reads for its matches inside the window or for what they are
 evaluated against, a span of a trace it returns, and, while places remain
 under (2), a span of any overlapping trace. A span of a trace that does not
-overlap `[start, end]` fails nothing.
+overlap `[start, end]` fails nothing. An error raised inside a long arithmetic
+expression, which the head computes in regions of lambdas, fails the search
+only when a span inside `[start, end]` raises it (#4727).
 
 With `CERBERUS_TEMPO_STRUCTURAL_TWO_PHASE=false`, a recursive structural
 relation at the top of the query, alone or under a `select(...)`, chooses its
