@@ -177,12 +177,18 @@ type readWindow struct {
 // window, or, for a query, the span holding every sample the lowering of
 // v reads, which the domain fit recorded from the read Prometheus bounds
 // the selector with ([domainFit.selectorReadSpan]). It returns nil when the
-// lowering has no such span — an evaluation with no instant, or a
-// selector read in a shifted frame or region — and the selector's regex
+// lowering has no such span — an evaluation with no instant, a selector
+// read in a shifted frame or region, or one whose read Prometheus bounds
+// with wrapped sums — and the selector's regex
 // `__name__` matchers are then tested row by row.
 func nameResolutionWindow(v *parser.VectorSelector, ctx lowerCtx) *readWindow {
 	if ctx.metadataFullRange {
 		return &readWindow{start: ctx.start, end: ctx.end}
+	}
+	if ctx.shiftMillis != 0 {
+		// A shifted region reads storage at instants other than the ones
+		// the fit spanned.
+		return nil
 	}
 	lo, hi, ok := ctx.domain.selectorReadSpan(v)
 	if !ok {

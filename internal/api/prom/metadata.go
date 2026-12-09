@@ -868,12 +868,12 @@ func (h *Handler) fetchLabelValues(ctx context.Context, name string, start, end 
 // Two table groups feed the catalog with different name shapes:
 //
 //   - Gauge + sum tables store one wire-visible series per row; their
-//     MetricNames surface as-is (Prom-grammar-normalised through
-//     [normalizeMetricValues] so dotted OTel names like
-//     `k8s.node.cpu.usage` advertise as `k8s_node_cpu_usage` — the
-//     selector lowering's MetricName candidate fan-out in
-//     [internal/promql] resolves the underscored alias back to the
-//     dotted storage rows).
+//     MetricNames surface under their wire spelling
+//     ([normalizeMetricValues], [format.WireMetricName]), so dotted OTel
+//     names like `k8s.node.cpu.usage` advertise as `k8s_node_cpu_usage` —
+//     the selector lowering's MetricName candidate fan-out in
+//     [internal/promql] resolves the underscored alias back to the dotted
+//     storage rows — and a name no candidate reaches advertises as stored.
 //
 //   - The classic-histogram table stores ONE row per histogram sample
 //     under the BARE base name, but the PromQL surface exposes that
@@ -905,10 +905,10 @@ func (h *Handler) fetchMetricNameValues(ctx context.Context, start, end time.Tim
 		if err != nil {
 			return nil, classifyMetadataError(err)
 		}
-		// Metric-name values pass through Prom's metric-name grammar
-		// (`[a-zA-Z_:][a-zA-Z0-9_:]*`); OTel may store dotted forms
-		// (`http.server.duration`) that the PromQL selector position
-		// can't reference directly.
+		// Metric-name values take their wire spelling
+		// ([format.WireMetricName]): OTel may store dotted forms
+		// (`http.server.duration`) that advertise in the Prometheus
+		// grammar.
 		values = normalizeMetricValues(bare)
 	}
 	if histogramTable != "" {
@@ -917,7 +917,7 @@ func (h *Handler) fetchMetricNameValues(ctx context.Context, start, end time.Tim
 			return nil, err
 		}
 		for _, base := range bases {
-			values = append(values, promql.HistogramSyntheticNames(base, h.Schema)...)
+			values = append(values, wireSyntheticNames(base, h.Schema)...)
 		}
 	}
 	// Cross-group dedupe: a sum-table counter that already carries a
@@ -939,7 +939,7 @@ func (h *Handler) fetchMetricNameValues(ctx context.Context, start, end time.Tim
 }
 
 // histogramBaseNames enumerates the classic-histogram BASE names carrying data
-// in [start,end], normalised to Prom metric-name grammar. It is the one place
+// in [start,end], as stored. It is the one place
 // the "which histogram families exist" question is answered: the `__name__`
 // catalog expands these into the synthetic companion names it advertises, and
 // the metadata matcher fan-out resolves unpinned `__name__` matchers against
@@ -984,7 +984,21 @@ func (h *Handler) histogramBaseNames(ctx context.Context, start, end time.Time, 
 	if err != nil {
 		return nil, classifyMetadataError(err)
 	}
-	return normalizeMetricValues(names), nil
+	return names, nil
+}
+
+// wireSyntheticNames returns the wire spellings ([format.WireMetricName]) of
+// the synthetic series names the selector lowering serves off the
+// classic-histogram row stored under base ([promql.HistogramSyntheticNames]).
+// Each is the spelling of the whole synthetic name, the one a response
+// carries for the row's companion series: a companion suffix adds a
+// separator, which can take a stored base past the candidates' cap.
+func wireSyntheticNames(base string, s schema.Metrics) []string {
+	names := promql.HistogramSyntheticNames(base, s)
+	for i, n := range names {
+		names[i] = format.WireMetricName(n)
+	}
+	return names
 }
 
 // windowEndsAtOrAfterNow reports whether a finite metadata window's upper
@@ -1418,7 +1432,7 @@ func (h *Handler) expandMetadataMatchers(
 	}
 	histogramBases := make(map[string]struct{}, len(bases))
 	for _, base := range bases {
-		histogramBases[base] = struct{}{}
+		histogramBases[format.WireMetricName(base)] = struct{}{}
 	}
 	variants := expandSeriesMatchers(h.parser, matchers, h.Schema, histogramBases)
 

@@ -2840,7 +2840,9 @@ func metricNamePredicateOn(m *labels.Matcher, s schema.Metrics, nameExpr func() 
 			},
 			Right: &chplan.LitString{V: m.Value},
 		}
-		grammar := grammarWireSpelling(&chplan.ColumnRef{Name: s.MetricNameColumn})
+		// The spelling of the whole name the arm's rows carry: a synthetic
+		// companion name is spelled by itself, not by its stored base.
+		grammar := grammarWireSpelling(nameExpr())
 		if m.Type == labels.MatchNotRegexp {
 			wire := &chplan.Binary{Op: chplan.OpOr, Left: &chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{grammar}}, Right: normalized}
 			return &chplan.Binary{Op: chplan.OpAnd, Left: single, Right: wire}
@@ -2900,8 +2902,9 @@ const (
 )
 
 // grammarWireSpelling returns the predicate that holds exactly for a
-// stored metric name, read by name, that the wire spells in the Prometheus
-// grammar ([format.WireMetricName]): a name of the grammar, or one the
+// metric name, read by name — a stored name, or the synthetic
+// companion name a classic-histogram arm carries — that the wire spells in
+// the Prometheus grammar ([format.WireMetricName]): a name of the grammar, or one the
 // equality candidates of its grammar spelling hold — every character
 // outside the grammar a `.` or `/` separator after a first character of
 // the grammar, a grammar spelling not starting with `__`, and the

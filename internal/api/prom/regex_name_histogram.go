@@ -8,7 +8,6 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	promparser "github.com/prometheus/prometheus/promql/parser"
 
-	"github.com/tsouza/cerberus/internal/promql"
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
@@ -81,9 +80,10 @@ func unpinnedMetricNameMatchers(parser promparser.Parser, matcher string) (nameM
 
 // histogramSyntheticVariants returns one equality-pinned matcher variant per
 // synthetic classic-histogram series name that satisfies EVERY `__name__`
-// matcher of the selector. `bases` are the Prom-grammar base names present in
-// the request window; each is expanded through the selector lowering's own
-// routing so a variant can only name a series the query path can serve.
+// matcher of the selector, read by its wire spelling ([wireSyntheticNames]).
+// `bases` are the stored base names present in the request window; each is
+// expanded through the selector lowering's own routing so a variant can only
+// name a series the query path can serve.
 //
 // The variant drops the original `__name__` matchers — they have already been
 // evaluated in full against the synthetic name, and keeping them would re-apply
@@ -93,7 +93,7 @@ func unpinnedMetricNameMatchers(parser promparser.Parser, matcher string) (nameM
 func histogramSyntheticVariants(nameMatchers, other []*labels.Matcher, bases []string, s schema.Metrics) []string {
 	var out []string
 	for _, base := range bases {
-		for _, name := range promql.HistogramSyntheticNames(base, s) {
+		for _, name := range wireSyntheticNames(base, s) {
 			if !matchesAll(nameMatchers, name) {
 				continue
 			}

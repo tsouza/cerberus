@@ -618,8 +618,7 @@ func (f *domainFit) spanRead(vs *parser.VectorSelector, at domainEnv, reach, mar
 	if !at.known || at.wrapped {
 		return
 	}
-	lo := moveMillis(at.lo.Add(-reach).Add(-margin), -at.frameMillis)
-	hi := moveMillis(at.hi.Add(margin), -at.frameMillis)
+	lo, hi := at.lo.Add(-reach).Add(-margin), at.hi.Add(margin)
 	if f.readSpans == nil {
 		f.readSpans = map[posrange.PositionRange][2]time.Time{}
 	}
@@ -635,15 +634,12 @@ func (f *domainFit) spanRead(vs *parser.VectorSelector, at domainEnv, reach, mar
 }
 
 // selectorReadSpan returns the span of stored instants holding every
-// sample the lowering of vs reads ([domainFit.spanRead]). It reports false
-// when the fit recorded none, or when the lowering reads vs at instants
-// other than the ones it was fitted at: in a shifted frame, in a region a
-// shift moves, or through a read Prometheus bounds with wrapped sums.
+// sample the lowering of vs reads ([domainFit.spanRead]), the instants of
+// the fit's own frame. It reports false when the fit recorded none, when
+// the fit's frame is shifted from the stored one, or when Prometheus bounds
+// the read with wrapped sums.
 func (f *domainFit) selectorReadSpan(vs *parser.VectorSelector) (lo, hi time.Time, ok bool) {
 	if f == nil || f.frameShift != 0 {
-		return time.Time{}, time.Time{}, false
-	}
-	if _, shifted := f.shifts[vs]; shifted {
 		return time.Time{}, time.Time{}, false
 	}
 	if _, bounded := f.readBounds[vs.PosRange]; bounded {

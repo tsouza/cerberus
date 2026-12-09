@@ -24,6 +24,11 @@
 // answers: the name resolution that prunes its scan selects the same rows
 // the regex does, through rate, subqueries, offsets, `@` and histogram
 // companions.
+//
+// A companion name is spelled by itself, not by its base plus the
+// suffix: a base one separator short of the candidates' cap is spelled in
+// the grammar and its companions as stored, and every endpoint, the regex
+// selector included, reads them so.
 
 package prom_test
 
@@ -79,6 +84,9 @@ func spellingSeed() string {
 			{"'spell-lat'", "hist_dash"},
 			{"'spell.hist.seconds'", "hist_dotted"},
 			{"concat('spell', unhex('FF'), '_seconds')", "hist_invalid"},
+			// Six dots: the base is spelled in the grammar, its companions,
+			// one separator more, past the candidates' cap, as stored.
+			{"'q.w.e.r.t.y.u'", "hist_capped"},
 		} {
 			hist = append(hist, fmt.Sprintf("(%s, '', '', map('job', '%s'), %s, %d, %d.5, [%d, %d], [0.5])", row.name, row.job, at, 2*v, v, v, v))
 		}
@@ -100,6 +108,9 @@ INSERT INTO otel_metrics_histogram (MetricName, MetricDescription, MetricUnit, A
 // each stored form under its wire spelling, the histogram bases as their
 // companions.
 var spellingAdvertised = []string{
+	"q.w.e.r.t.y.u_bucket",
+	"q.w.e.r.t.y.u_count",
+	"q.w.e.r.t.y.u_sum",
 	"spell-dash",
 	"spell-lat_bucket",
 	"spell-lat_count",
@@ -344,8 +355,7 @@ func TestMetricNameSpelling_RegexSelectorsAnswerTheirNamesUnion_ChDB(t *testing.
 	shapes := map[string]func(sel string) string{
 		"selector":  func(sel string) string { return sel },
 		"rate":      func(sel string) string { return "rate(" + sel + "[5m] offset 3m)" },
-		"at_end":    func(sel string) string { return "count_over_time(" + sel + "[10m] @ end())" },
-		"subquery":  func(sel string) string { return "max_over_time((" + sel + " offset 2m)[10m:2m])" },
+		"subquery":  func(sel string) string { return "max_over_time((" + sel + " @ end())[10m:2m])" },
 		"aggregate": func(sel string) string { return "sum by (__name__, job, le) (" + sel + ")" },
 	}
 	// Each regex and the advertised names it accepts. The series of no two
@@ -355,10 +365,10 @@ func TestMetricNameSpelling_RegexSelectorsAnswerTheirNamesUnion_ChDB(t *testing.
 		regex string
 		names []string
 	}{
-		{`spell_(plain|dotted_gauge)`, []string{"spell_plain", "spell_dotted_gauge"}},
-		{`sp.ll.utf8|spell.dash`, []string{"spéll_utf8", "spell-dash"}},
-		{`spell._(invalid|seconds_count)`, []string{"spell\uFFFD_invalid", "spell\uFFFD_seconds_count"}},
-		{`spell(-lat|_hist_seconds)_count`, []string{"spell-lat_count", "spell_hist_seconds_count"}},
+		{`spell_(plain|dotted_gauge)|sp.ll.utf8|spell.dash`, []string{"spell_plain", "spell_dotted_gauge", "spéll_utf8", "spell-dash"}},
+		{`spell._(invalid|seconds_count)|spell(-lat|_hist_seconds)_count|q.w.e.r.t.y.u_count`, []string{
+			"spell\uFFFD_invalid", "spell\uFFFD_seconds_count", "spell-lat_count", "spell_hist_seconds_count", "q.w.e.r.t.y.u_count",
+		}},
 		{`spell-lat_bucket`, []string{"spell-lat_bucket"}},
 	}
 	for shapeName, shape := range shapes {
