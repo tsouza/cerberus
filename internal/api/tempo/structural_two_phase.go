@@ -265,12 +265,18 @@ func (h *Handler) runComplemented(ctx context.Context, query string, plan chplan
 	if err != nil {
 		return SearchRun{}, err
 	}
-	// A stage regrouping every matching span (by(), coalesce()) chooses
-	// the traces its spans choose: rank them over those span rows.
-	rank, complement := regroupedSpanRows(plan, h.Schema), regroupedSpanRows(chplan.CloneNode(drained), h.Schema)
-	phaseA := chosenTracesPlan(rank, complement, rankOf(rank, h.Schema), limit, traceql_lower.SearchOverlap(ctx, h.Schema))
-	res, err := h.runTwoPhase(ctx, phaseA, plan, drained, meta)
+	res, err := h.runTwoPhase(ctx, searchChoice(ctx, plan, chplan.CloneNode(drained), h.Schema, limit), plan, drained, meta)
 	return SearchRun{Result: res}, err
+}
+
+// searchChoice is the choice of the limit traces a windowed search answers
+// with (chosenTracesPlan): plan is the search lowered for its ranking,
+// drained its drain lowering. A stage regrouping every matching span (by(),
+// coalesce()) chooses the traces its spans choose, so the traces are ranked
+// over those span rows (regroupedSpanRows).
+func searchChoice(ctx context.Context, plan, drained chplan.Node, s schema.Traces, limit int) *chplan.ChosenTraces {
+	rank, complement := regroupedSpanRows(plan, s), regroupedSpanRows(drained, s)
+	return chosenTracesPlan(rank, complement, rankOf(rank, s), limit, traceql_lower.SearchOverlap(ctx, s))
 }
 
 // regroupedSpanRows is the span rows plan regroups when it ends in by() or
@@ -303,7 +309,7 @@ func (h *Handler) complementShort(ctx context.Context, query string, plan chplan
 	if err != nil {
 		return SearchRun{}, err
 	}
-	rest := chosenTracesPlan(plan, chplan.CloneNode(drained), rankOf(plan, h.Schema), limit, traceql_lower.SearchOverlap(ctx, h.Schema)).Rest(first)
+	rest := searchChoice(ctx, plan, chplan.CloneNode(drained), h.Schema, limit).Rest(first)
 	if rest == nil {
 		return run, nil
 	}
@@ -405,7 +411,7 @@ func ChosenTracesSource(ctx context.Context, plan, drained chplan.Node, s schema
 	}
 	chosen := &chplan.InSubquery{
 		Left:     &chplan.ColumnRef{Name: s.TraceIDColumn},
-		Subquery: chosenTracesPlan(chplan.CloneNode(plan), chplan.CloneNode(drained), rankOf(plan, s), limit, traceql_lower.SearchOverlap(ctx, s)),
+		Subquery: searchChoice(ctx, chplan.CloneNode(plan), chplan.CloneNode(drained), s, limit),
 	}
 	return chplan.PushLeafPredicate(drained, chosen), true
 }

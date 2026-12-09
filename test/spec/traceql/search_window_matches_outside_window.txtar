@@ -1,0 +1,59 @@
+# A windowed search returns every trace whose extent overlaps the request
+# window, [10:00:00, 10:30:00], and evaluates the query over all of the
+# trace's spans: reference Tempo fetches a trace whose earliest span start is
+# at or before the window's end and whose latest span end is at or after its
+# start (vparquet4 createTraceIterator), then runs the pipeline over every
+# span of it (engine.go, ExecuteSearch's second pass).
+#
+#   trace  root-op                    work
+#   ...c01 09:50:00, lasting 30m      09:55:00   every span starts before the
+#                                                window; the root ends in it
+#   ...c02 09:58:00                   10:05:00
+#   ...c03 09:40:00                   09:41:00   wholly before the window
+#   ...c04 10:40:00                   10:41:00   wholly after it
+#   ...c05 10:25:00                   10:35:00
+#   ...c06 09:59:00                   10:40:00   spans on both sides, none in it
+#
+# `root-op` matches c01, c02, c05 and c06: every matching span of c01, c02
+# and c06 lies outside the window.
+-- search_limit --
+20
+-- search_window --
+1767261600 1767263400
+-- query.traceql --
+{ name = "root-op" }
+-- seed --
+CREATE TABLE otel_traces (
+    TraceId String,
+    SpanId String,
+    ParentSpanId String,
+    SpanName String DEFAULT '',
+    Duration UInt64 DEFAULT 0,
+    Timestamp DateTime64(9),
+    ResourceAttributes Map(String, String) DEFAULT map(),
+    SpanAttributes Map(String, String) DEFAULT map(),
+    ServiceName String DEFAULT '',
+    StatusCode String DEFAULT '',
+    StatusMessage String DEFAULT '',
+    SpanKind String DEFAULT '',
+    ScopeName String DEFAULT '',
+    ScopeVersion String DEFAULT '',
+    Links Nested(TraceId String, SpanId String, TraceState String, Attributes Map(LowCardinality(String), String))
+) ENGINE = MergeTree ORDER BY (Timestamp, SpanId);
+INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, Duration, SpanName) VALUES
+    ('b0000000000000000000000000000c01', '0000000000010001', '', toDateTime64('2026-01-01 09:50:00', 9), 1800000000000, 'root-op'),
+    ('b0000000000000000000000000000c01', '0000000000010002', '0000000000010001', toDateTime64('2026-01-01 09:55:00', 9), 1000000000, 'work'),
+    ('b0000000000000000000000000000c02', '0000000000020001', '', toDateTime64('2026-01-01 09:58:00', 9), 1000000000, 'root-op'),
+    ('b0000000000000000000000000000c02', '0000000000020002', '0000000000020001', toDateTime64('2026-01-01 10:05:00', 9), 1000000000, 'work'),
+    ('b0000000000000000000000000000c03', '0000000000030001', '', toDateTime64('2026-01-01 09:40:00', 9), 1000000000, 'root-op'),
+    ('b0000000000000000000000000000c03', '0000000000030002', '0000000000030001', toDateTime64('2026-01-01 09:41:00', 9), 1000000000, 'work'),
+    ('b0000000000000000000000000000c04', '0000000000040001', '', toDateTime64('2026-01-01 10:40:00', 9), 1000000000, 'root-op'),
+    ('b0000000000000000000000000000c04', '0000000000040002', '0000000000040001', toDateTime64('2026-01-01 10:41:00', 9), 1000000000, 'work'),
+    ('b0000000000000000000000000000c05', '0000000000050001', '', toDateTime64('2026-01-01 10:25:00', 9), 1000000000, 'root-op'),
+    ('b0000000000000000000000000000c05', '0000000000050002', '0000000000050001', toDateTime64('2026-01-01 10:35:00', 9), 1000000000, 'work'),
+    ('b0000000000000000000000000000c06', '0000000000060001', '', toDateTime64('2026-01-01 09:59:00', 9), 1000000000, 'root-op'),
+    ('b0000000000000000000000000000c06', '0000000000060002', '0000000000060001', toDateTime64('2026-01-01 10:40:00', 9), 1000000000, 'work');
+-- parity --
+oracle: tempo
+endpoint: /api/search
+scope: full

@@ -1,0 +1,44 @@
+# A spanset aggregate is evaluated over the whole of each trace a windowed
+# search evaluates, the spans outside the request window [10:00:00,
+# 10:30:00] included: reference Tempo runs the pipeline over every span of a
+# trace that overlaps the window (engine.go, ExecuteSearch's second pass).
+#
+#   ...d01 root 09:50:00, child-a 10:05:00, child-b 10:06:00   three spans
+#   ...d02 root 10:10:00, child-a 10:11:00                     two spans
+#
+# `count() > 2` keeps d01, counting its root before the window, with all
+# three of its spans; d02 counts two.
+-- search_limit --
+20
+-- search_window --
+1767261600 1767263400
+-- query.traceql --
+{ } | count() > 2
+-- seed --
+CREATE TABLE otel_traces (
+    TraceId String,
+    SpanId String,
+    ParentSpanId String,
+    SpanName String DEFAULT '',
+    Duration UInt64 DEFAULT 0,
+    Timestamp DateTime64(9),
+    ResourceAttributes Map(String, String) DEFAULT map(),
+    SpanAttributes Map(String, String) DEFAULT map(),
+    ServiceName String DEFAULT '',
+    StatusCode String DEFAULT '',
+    StatusMessage String DEFAULT '',
+    SpanKind String DEFAULT '',
+    ScopeName String DEFAULT '',
+    ScopeVersion String DEFAULT '',
+    Links Nested(TraceId String, SpanId String, TraceState String, Attributes Map(LowCardinality(String), String))
+) ENGINE = MergeTree ORDER BY (Timestamp, SpanId);
+INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, Duration, SpanName) VALUES
+    ('b0000000000000000000000000000d01', '0000000000010001', '', toDateTime64('2026-01-01 09:50:00', 9), 1000000000, 'root'),
+    ('b0000000000000000000000000000d01', '0000000000010002', '0000000000010001', toDateTime64('2026-01-01 10:05:00', 9), 1000000000, 'child-a'),
+    ('b0000000000000000000000000000d01', '0000000000010003', '0000000000010001', toDateTime64('2026-01-01 10:06:00', 9), 1000000000, 'child-b'),
+    ('b0000000000000000000000000000d02', '0000000000020001', '', toDateTime64('2026-01-01 10:10:00', 9), 1000000000, 'root'),
+    ('b0000000000000000000000000000d02', '0000000000020002', '0000000000020001', toDateTime64('2026-01-01 10:11:00', 9), 1000000000, 'child-a');
+-- parity --
+oracle: tempo
+endpoint: /api/search
+scope: full
