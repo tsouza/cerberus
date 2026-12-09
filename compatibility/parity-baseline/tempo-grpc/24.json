@@ -2,7 +2,5 @@
   "schema_version": 1,
   "head": "tempo-grpc",
   "bucket": "24",
-  "cases": [
-    "search | spansets_union_over_select_operand"
-  ]
+  "cases": []
 }

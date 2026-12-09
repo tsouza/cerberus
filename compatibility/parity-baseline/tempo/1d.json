@@ -4,7 +4,6 @@
   "bucket": "1d",
   "cases": [
     "search | fetch_or_not_static_beside_spanset_and",
-    "search | fetch_static_left_event_ge",
     "tags_v2 | tags_v2_scope_all_rejected"
   ]
 }

@@ -4,7 +4,6 @@
   "bucket": "2c",
   "cases": [
     "search | count_spans_per_trace_status_error_root_identity",
-    "search | rootless_trace_plain_search",
-    "search | typed_link_le"
+    "search | rootless_trace_plain_search"
   ]
 }

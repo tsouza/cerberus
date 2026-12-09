@@ -4,7 +4,6 @@
   "bucket": "26",
   "cases": [
     "search | ancestor_op_consumer_under_payments",
-    "search | negated_kind_not_client",
-    "search | typed_event_lt_four_digits"
+    "search | negated_kind_not_client"
   ]
 }

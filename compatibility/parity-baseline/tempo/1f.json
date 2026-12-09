@@ -4,7 +4,6 @@
   "bucket": "1f",
   "cases": [
     "search | kind_not_nil",
-    "search | typed_event_ne",
     "tag_values_v2 | tag_values_v2_incomplete_query_keeps_valid_conjunct"
   ]
 }
