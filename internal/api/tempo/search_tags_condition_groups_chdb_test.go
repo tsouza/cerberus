@@ -336,3 +336,76 @@ func conditionGroupTagNames(t *testing.T, srv *httptest.Server, scope, q string)
 	sort.Strings(names)
 	return strings.Join(names, " ")
 }
+
+// windowInsideTraceWindow is the request window 11:02-11:03 of
+// TestTagDiscoveryWindowInsideATrace, which holds no span start of
+// windowInsideTraceSeed or windowBetweenTracesSeed.
+const windowInsideTraceWindow = "start=1777633320&end=1777633380"
+
+// windowInsideTraceSeed is one trace of two spans, `…001` with child.index
+// "0" at 11:00 and `…002` with child.index "1" at 11:10: the trace spans
+// 11:00-11:10.
+const windowInsideTraceSeed = `INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, SpanName, SpanKind, Duration, Timestamp, StatusCode, SpanAttributes, ResourceAttributes) VALUES
+    ('f0000000000000000000000000000001', '0000000000000001', '',                 'root',  'Server', 1000, toDateTime64('2026-05-01 11:00:00', 9), 'Unset', map('child.index', '0'), map('service.name', 'checkout')),
+    ('f0000000000000000000000000000001', '0000000000000002', '0000000000000001', 'child', 'Client', 1000, toDateTime64('2026-05-01 11:10:00', 9), 'Unset', map('child.index', '1'), map('service.name', 'checkout'));`
+
+// windowBetweenTracesSeed is the same two spans as two single-span traces.
+const windowBetweenTracesSeed = `INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, SpanName, SpanKind, Duration, Timestamp, StatusCode, SpanAttributes, ResourceAttributes) VALUES
+    ('f0000000000000000000000000000001', '0000000000000001', '', 'root', 'Server', 1000, toDateTime64('2026-05-01 11:00:00', 9), 'Unset', map('child.index', '0'), map('service.name', 'checkout')),
+    ('f0000000000000000000000000000002', '0000000000000002', '', 'root', 'Server', 1000, toDateTime64('2026-05-01 11:10:00', 9), 'Unset', map('child.index', '1'), map('service.name', 'checkout'));`
+
+// TestTagDiscoveryWindowInsideATrace pins how a tag-values literal, and an
+// unscoped tag's lookup past the condition-group cap, answer over a window
+// that holds no span start (#4682). Reference Tempo answers both in
+// Engine.ExecuteTagValues, once per block whose time range overlaps the
+// window. Cerberus asks whether a trace overlaps the window, the question a
+// search asks before it evaluates a trace: a window inside one trace's extent
+// answers as Tempo answers it from the block holding that trace — the
+// literal, and the cap's 500 — while a window between two traces holds none,
+// whatever block Tempo cut them into.
+func TestTagDiscoveryWindowInsideATrace(t *testing.T) {
+	branches := make([]string, traceql.MaxConditionGroups/2+1)
+	for i := range branches {
+		branches[i] = fmt.Sprintf(`span.a = "%d"`, i)
+	}
+	pastCap := "{ " + strings.Join(branches, " || ") + " }"
+	for _, tc := range []struct {
+		name, seed, tag, q string
+		status             int
+		want               string
+	}{
+		{"inside a trace", windowInsideTraceSeed, "span.child.index", `{ span.child.index = "7" }`, http.StatusOK, "7"},
+		{"inside a trace", windowInsideTraceSeed, ".child.index", pastCap, http.StatusInternalServerError, traceql.TooManyConditionGroupsError().Error()},
+		{"between traces", windowBetweenTracesSeed, "span.child.index", `{ span.child.index = "7" }`, http.StatusOK, ""},
+		{"between traces", windowBetweenTracesSeed, ".child.index", pastCap, http.StatusOK, ""},
+	} {
+		t.Run(tc.name+"/"+tc.tag, func(t *testing.T) {
+			srv := newMaterializedServer(t, false, tc.seed)
+			resp, err := http.Get(srv.URL + "/api/v2/search/tag/" + url.PathEscape(tc.tag) + "/values?q=" + url.QueryEscape(tc.q) + "&" + windowInsideTraceWindow)
+			if err != nil {
+				t.Fatalf("GET: %v", err)
+			}
+			body := readBody(t, resp)
+			if resp.StatusCode != tc.status {
+				t.Fatalf("status=%d body=%s; want %d", resp.StatusCode, body, tc.status)
+			}
+			if tc.status != http.StatusOK {
+				if !strings.Contains(body, tc.want) {
+					t.Errorf("body %s; want it to carry %q", body, tc.want)
+				}
+				return
+			}
+			var sr tempo.SearchTagValuesResponseV2
+			if err := json.Unmarshal([]byte(body), &sr); err != nil {
+				t.Fatalf("decode: %v\nbody: %s", err, body)
+			}
+			values := make([]string, 0, len(sr.TagValues))
+			for _, v := range sr.TagValues {
+				values = append(values, v.Value)
+			}
+			if got := strings.Join(values, " "); got != tc.want {
+				t.Errorf("values %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

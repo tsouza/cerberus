@@ -215,3 +215,88 @@ func TestTagDiscoveryConditionGroups_GRPC(t *testing.T) {
 		}
 	})
 }
+
+// windowInsideTraceDDL is conditionGroupsSeed's table.
+const windowInsideTraceDDL = `CREATE TABLE otel_traces (
+    Timestamp DateTime64(9),
+    TraceId String,
+    SpanId String,
+    ParentSpanId String,
+    SpanName String,
+    SpanKind LowCardinality(String),
+    ServiceName LowCardinality(String),
+    ResourceAttributes Map(String, String),
+    SpanAttributes Map(String, String),
+    Duration Int64,
+    StatusCode LowCardinality(String),
+    StatusMessage String,
+    ScopeName String,
+    ScopeVersion String
+) ENGINE = MergeTree ORDER BY (Timestamp, TraceId);
+`
+
+// TestTagDiscoveryWindowInsideATrace_GRPC is the gRPC counterpart of
+// api/tempo's TestTagDiscoveryWindowInsideATrace (#4682): over the window
+// 11:02-11:03, which holds no span start, a literal and an unscoped tag's
+// lookup past the condition-group cap answer as reference Tempo answers them
+// from the block holding a trace the window overlaps — the literal, and
+// codes.Internal with the cap's message — and a window between two traces
+// holds none.
+func TestTagDiscoveryWindowInsideATrace_GRPC(t *testing.T) {
+	//nolint:gosec // the fixture window is bounded well under 2^32 seconds.
+	start, end := uint32(time.Date(2026, 5, 1, 11, 2, 0, 0, time.UTC).Unix()), uint32(time.Date(2026, 5, 1, 11, 3, 0, 0, time.UTC).Unix())
+	const insideTrace = `INSERT INTO otel_traces VALUES
+    (toDateTime64('2026-05-01 11:00:00', 9), 'f0000000000000000000000000000001', '0000000000000001', '',                 'root',  'Server', 'checkout', map('service.name', 'checkout'), map('child.index', '0'), 1000, 'Unset', '', '', ''),
+    (toDateTime64('2026-05-01 11:10:00', 9), 'f0000000000000000000000000000001', '0000000000000002', '0000000000000001', 'child', 'Client', 'checkout', map('service.name', 'checkout'), map('child.index', '1'), 1000, 'Unset', '', '', '');`
+	const betweenTraces = `INSERT INTO otel_traces VALUES
+    (toDateTime64('2026-05-01 11:00:00', 9), 'f0000000000000000000000000000001', '0000000000000001', '', 'root', 'Server', 'checkout', map('service.name', 'checkout'), map('child.index', '0'), 1000, 'Unset', '', '', ''),
+    (toDateTime64('2026-05-01 11:10:00', 9), 'f0000000000000000000000000000002', '0000000000000002', '', 'root', 'Server', 'checkout', map('service.name', 'checkout'), map('child.index', '1'), 1000, 'Unset', '', '', '');`
+	branches := make([]string, traceql.MaxConditionGroups/2+1)
+	for i := range branches {
+		branches[i] = fmt.Sprintf(`span.a = "%d"`, i)
+	}
+	pastCap := "{ " + strings.Join(branches, " || ") + " }"
+	for _, tc := range []struct {
+		name, seed, tag, q string
+		code               codes.Code
+		want               string
+	}{
+		{"inside a trace", insideTrace, "span.child.index", `{ span.child.index = "7" }`, codes.OK, "7"},
+		{"inside a trace", insideTrace, ".child.index", pastCap, codes.Internal, traceql.TooManyConditionGroupsError().Error()},
+		{"between traces", betweenTraces, "span.child.index", `{ span.child.index = "7" }`, codes.OK, ""},
+		{"between traces", betweenTraces, ".child.index", pastCap, codes.OK, ""},
+	} {
+		t.Run(tc.name+"/"+tc.tag, func(t *testing.T) {
+			c := chclienttest.NewChDB(t)
+			c.Seed(t, windowInsideTraceDDL+tc.seed)
+			client, cleanup := dialChDBSearchServer(t, c)
+			t.Cleanup(cleanup)
+			stream, err := client.SearchTagValuesV2(context.Background(), &tempopb.SearchTagValuesRequest{TagName: tc.tag, Query: tc.q, Start: start, End: end})
+			var values []string
+			for err == nil {
+				var f *tempopb.SearchTagValuesV2Response
+				if f, err = stream.Recv(); err == nil {
+					for _, v := range f.TagValues {
+						values = append(values, v.Value)
+					}
+				}
+			}
+			if errors.Is(err, io.EOF) {
+				err = nil
+			}
+			if got := status.Code(err); got != tc.code {
+				t.Fatalf("code %v (err %v), want %v", got, err, tc.code)
+			}
+			if tc.code != codes.OK {
+				if !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("err %v; want it to carry %q", err, tc.want)
+				}
+				return
+			}
+			sort.Strings(values)
+			if got := strings.Join(values, " "); got != tc.want {
+				t.Errorf("values %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

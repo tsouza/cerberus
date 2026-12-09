@@ -607,30 +607,29 @@ const windowEdgeSeed = `INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, 
     ('e0000000000000000000000000000001', '7000000000000002', '7000000000000001', 'child-a', 'Client', 1000, toDateTime64('2026-05-01 12:00:00', 9), 'Unset', map('num', '2'), map('service.name', 'gateway')),
     ('e0000000000000000000000000000001', '7000000000000003', '7000000000000001', 'child-b', 'Client', 1000, toDateTime64('2026-05-01 12:00:01', 9), 'Unset', map('num', '4'), map('service.name', 'gateway'));`
 
-// TestSearchAggregateEndingReadsTheWindow_ChDB pins that the spansets of a
-// search ending in a spanset aggregate read the span rows the search's own
-// aggregate reads, over windowEdgeSeed and the window 11:30-13:00. A spanset
-// aggregate at the top of a query aggregates the matched spans inside the
-// window alone (docs/operations.md), so the trace passes on its two children
-// and its spanset holds them with the aggregate's value over them, never
-// the root the per-trace window would also read.
+// TestSearchAggregateEndingReadsTheWindow_ChDB pins that a search ending in a
+// spanset aggregate evaluates it over the whole trace, over windowEdgeSeed and
+// the window 11:30-13:00: the trace overlaps the window, so reference Tempo
+// evaluates the pipeline over all of its spans (pkg/traceql/engine.go's second
+// pass over each trace vparquet4's createTraceIterator fetches), the root
+// before the window included. Every spanset aggregate of the pipeline reads
+// those same spans, whether it ends the query or a later stage reads it
+// (#4610), and the spansets hold every span the aggregate counted.
 func TestSearchAggregateEndingReadsTheWindow_ChDB(t *testing.T) {
 	const (
 		start = "1777635000" // 2026-05-01T11:30:00Z
 		end   = "1777640400" // 2026-05-01T13:00:00Z
 	)
 	cases := []struct{ query, want string }{
-		{`{ } | count() > 0`, "001: [count()=i:2] 002{} 003{} m=2"},
-		{`{ } | count() = 2`, "001: [count()=i:2] 002{} 003{} m=2"},
-		{`{ } | count() > 2`, ""},
-		{`{ } | avg(span.num) > 0`, "001: [avg(span.num)=d:3] 002{num=s:2} 003{num=s:4} m=2"},
-		{`{ } | max(span.num) < 5`, "001: [max(span.num)=i:4] 002{num=s:2} 003{num=s:4} m=2"},
-		{`{ } | by(name) | count() > 0`, "001: [by(name)=s:child-a,count()=i:1] 002(child-a){} m=1 | [by(name)=s:child-b,count()=i:1] 003(child-b){} m=1"},
-		{`{ } | by(resource.service.name) | count() = 2`, "001: [by(resource.service.name)=s:gateway,count()=i:2] 002{service.name=s:gateway} 003{service.name=s:gateway} m=2"},
-		// An aggregate a later stage reads still counts the widened window
-		// (#4610): the first count() sees the root, the last one the
-		// window's two children.
-		{`{ } | count() > 0 | count() > 1`, "001: [count()=i:3,count()=i:2] 002{} 003{} m=2"},
+		{`{ } | count() > 0`, "001: [count()=i:3] 001{} 002{} 003{} m=3"},
+		{`{ } | count() = 2`, ""},
+		{`{ } | count() > 2`, "001: [count()=i:3] 001{} 002{} 003{} m=3"},
+		{`{ } | avg(span.num) > 0`, "001: [avg(span.num)=d:5] 001{num=s:9} 002{num=s:2} 003{num=s:4} m=3"},
+		{`{ } | max(span.num) < 5`, ""},
+		{`{ } | by(name) | count() > 0`, "001: [by(name)=s:child-a,count()=i:1] 002(child-a){} m=1 | [by(name)=s:child-b,count()=i:1] 003(child-b){} m=1 | [by(name)=s:root,count()=i:1] 001(root){} m=1"},
+		{`{ } | by(resource.service.name) | count() = 2`, ""},
+		// Both count()s read the whole trace (#4610).
+		{`{ } | count() > 0 | count() > 1`, "001: [count()=i:3,count()=i:3] 001{} 002{} 003{} m=3"},
 	}
 	for _, materialized := range []bool{false, true} {
 		srv := newMaterializedServer(t, materialized, windowEdgeSeed)
