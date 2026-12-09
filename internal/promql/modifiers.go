@@ -88,6 +88,9 @@ type lowerCtx struct {
 	// by [LowerMetadataRange]; every query-evaluation path leaves it
 	// false and keeps the instant/range LWR semantics.
 	metadataFullRange bool
+	// absentTables are metric tables known not to exist
+	// ([WithAbsentTables]); no name resolution reads one.
+	absentTables []string
 	// catalog narrows a metadataFullRange lowering to a SINGLE-COLUMN
 	// catalog answer — the distinct values of one known label, or the label
 	// names each matched row carries. It is nil for /series (which needs the

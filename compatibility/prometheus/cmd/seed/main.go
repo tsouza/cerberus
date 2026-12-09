@@ -977,9 +977,9 @@ var fixtureInserts = []namedStmt{
 	// compat_meta_plain, compat.meta.dotted and compat_méta_utf8: one gauge
 	// series per stored metric-name form a regex `__name__` matcher reads —
 	// Prometheus grammar, OTel-dotted and non-ASCII — under their own job, so
-	// no corpus query selects them. The metadata-parity driver
-	// (cmd/metadata-parity) compares the metadata endpoints' answers to
-	// `match[]` selectors over them.
+	// only the corpus queries naming them select them. The metadata-parity
+	// driver (cmd/metadata-parity) compares the metadata endpoints' answers
+	// to `match[]` selectors over them.
 	{
 		name: "compat_meta_plain",
 		sql: `INSERT INTO otel_metrics_gauge

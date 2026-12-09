@@ -90,7 +90,7 @@ func TestHistogramQuantileMatcherPredicate_PinnedNameStaysBareColumn(t *testing.
 			if err != nil {
 				t.Fatalf("NewMatcher: %v", err)
 			}
-			pred, leMatchers := histogramQuantileMatcherPredicate([]*labels.Matcher{m}, s)
+			pred, leMatchers := histogramQuantileMatcherPredicate([]*labels.Matcher{m}, s, nil)
 			if len(leMatchers) != 0 {
 				t.Fatalf("leMatchers = %v, want none — this matcher targets __name__, not le", leMatchers)
 			}

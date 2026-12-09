@@ -106,18 +106,31 @@ func stripBucketSuffix(matchers []*labels.Matcher) []*labels.Matcher {
 // arm, and WireArmWireNamePinned's ResolveName call reproduces the strict
 // bare-name rejection below — DecisionUnsatisfiable short-circuits exactly
 // like the pre-migration inline check did.
-func histogramQuantileMatcherPredicate(matchers []*labels.Matcher, s schema.Metrics) (chplan.Expr, []*labels.Matcher) {
+//
+// The unpinned regex matchers are resolved to the stored names they accept
+// first, over window ([resolvedNameMatchers]), so the MetricName primary
+// key prunes the scan by them.
+func histogramQuantileMatcherPredicate(matchers []*labels.Matcher, s schema.Metrics, window *readWindow) (chplan.Expr, []*labels.Matcher) {
 	bucketWireName := func() chplan.Expr { return syntheticMetricNameExpr(s, bucketSuffix) }
 	stripped := stripBucketSuffix(matchers)
 	w := wireArms(matchers)
-	var out chplan.Expr
+	var unpinned []*labels.Matcher
+	for i, m := range matchers {
+		if w.Arms[i] == WireArmWireNameUnpinned {
+			unpinned = append(unpinned, m)
+		}
+	}
+	unpinned, membership := resolvedNameMatchers(unpinned, []string{s.HistogramTable}, bucketWireName, s, window)
+	out := membership
 	var leMatchers []*labels.Matcher
 	for i, m := range matchers {
 		switch w.Arms[i] {
 		case WireArmWireBound:
 			leMatchers = append(leMatchers, m)
 		case WireArmWireNameUnpinned:
-			out = andExpr(out, metricNamePredicateOn(m, s, bucketWireName))
+			if slices.Contains(unpinned, m) {
+				out = andExpr(out, metricNamePredicateOn(m, s, bucketWireName))
+			}
 		case WireArmWireNamePinned:
 			if decision, _ := w.ResolveName(i, bucketSuffix); decision == DecisionUnsatisfiable {
 				// Strict bare-name rejection (#1483, MAINTAINER DECISION 1):
@@ -475,7 +488,7 @@ func lowerHistogramQuantileClassicBare(
 	// `__name__` matcher so a Grafana query of
 	// `rate(<X>_bucket[5m])` filters against `MetricName='<X>'`.
 	scan := &chplan.Scan{Roles: metricScanRoles(s, s.HistogramTable), Table: s.HistogramTable}
-	pred, leMatchers := histogramQuantileMatcherPredicate(vs.LabelMatchers, s)
+	pred, leMatchers := histogramQuantileMatcherPredicate(vs.LabelMatchers, s, nameResolutionWindow(vs, ctx))
 	pred, err := andInstantWindow(pred, vs, s.TimestampColumn, ctx)
 	if err != nil {
 		return nil, err
@@ -1316,7 +1329,7 @@ func lowerHistogramQuantileAgg(shape histogramAggShape, phi phiArg, s schema.Met
 	// the rate's [range] adds the time-bound window. `_bucket` suffix
 	// strip mirrors the bare-selector path — see stripBucketSuffix.
 	scan := &chplan.Scan{Roles: metricScanRoles(s, s.HistogramTable), Table: s.HistogramTable}
-	pred, leMatchers := histogramQuantileMatcherPredicate(vs.LabelMatchers, s)
+	pred, leMatchers := histogramQuantileMatcherPredicate(vs.LabelMatchers, s, nameResolutionWindow(vs, ctx))
 
 	anchor, err := anchorFromSelector(vs, ctx)
 	if err != nil {

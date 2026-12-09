@@ -31,19 +31,22 @@ func HistogramSyntheticNames(base string, s schema.Metrics) []string {
 	if base == "" || s.HistogramTable == "" {
 		return nil
 	}
-	companionSuffixes := s.HistogramCompanionSuffixes()
-	candidates := make([]string, 0, 1+len(companionSuffixes))
-	candidates = append(candidates, base+bucketSuffix)
-	for _, suf := range companionSuffixes {
-		candidates = append(candidates, base+suf)
-	}
-	out := make([]string, 0, len(candidates))
-	for _, name := range candidates {
-		if resolvesToHistogramRow(name, base, s) {
+	suffixes := histogramSyntheticSuffixes(s)
+	out := make([]string, 0, len(suffixes))
+	for _, suffix := range suffixes {
+		if name := base + suffix; resolvesToHistogramRow(name, base, s) {
 			out = append(out, name)
 		}
 	}
 	return out
+}
+
+// histogramSyntheticSuffixes returns, in stable order, the suffixes a
+// synthetic classic-histogram series name may append to its base: the
+// bucket suffix, then the schema's companion suffixes.
+func histogramSyntheticSuffixes(s schema.Metrics) []string {
+	companionSuffixes := s.HistogramCompanionSuffixes()
+	return append([]string{bucketSuffix}, companionSuffixes...)
 }
 
 // resolvesToHistogramRow asks the selector lowering's two classic-histogram

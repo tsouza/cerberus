@@ -21,6 +21,7 @@
     "stdvar_over_time(demo_memory_usage_bytes[5m] offset 1m)",
     "sum(rate(demo_shifting_latency_exp_hist[1m]))",
     "time() >= bool 1",
-    "timestamp(-demo_memory_usage_bytes)"
+    "timestamp(-demo_memory_usage_bytes)",
+    "{__name__=\"compat_méta_utf8\"}"
   ]
 }

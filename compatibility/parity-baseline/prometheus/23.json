@@ -11,6 +11,7 @@
     "changes(demo_gauge_with_nan_run[5m])",
     "clamp(demo_memory_usage_bytes, 1000000000000, 0)",
     "count_over_time(demo_memory_usage_bytes[5m] offset 1m)",
+    "count_over_time({__name__=~\"compat_m.ta_utf8|compat_meta_plain\"}[5m])",
     "day_of_week(avg_over_time({__name__=~\"demo_disk_usage_bytes|demo_disk_total_bytes\"}[1m]))",
     "demo_memory_usage_bytes - time()",
     "demo_memory_usage_bytes < on(instance, job, type) demo_memory_usage_bytes",

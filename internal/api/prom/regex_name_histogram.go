@@ -1,13 +1,13 @@
 package prom
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	promparser "github.com/prometheus/prometheus/promql/parser"
 
-	"github.com/tsouza/cerberus/internal/promql"
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
@@ -80,9 +80,10 @@ func unpinnedMetricNameMatchers(parser promparser.Parser, matcher string) (nameM
 
 // histogramSyntheticVariants returns one equality-pinned matcher variant per
 // synthetic classic-histogram series name that satisfies EVERY `__name__`
-// matcher of the selector. `bases` are the Prom-grammar base names present in
-// the request window; each is expanded through the selector lowering's own
-// routing so a variant can only name a series the query path can serve.
+// matcher of the selector, read by its wire spelling ([wireSyntheticNames]).
+// `bases` are the stored base names present in the request window; each is
+// expanded through the selector lowering's own routing so a variant can only
+// name a series the query path can serve.
 //
 // The variant drops the original `__name__` matchers — they have already been
 // evaluated in full against the synthetic name, and keeping them would re-apply
@@ -92,7 +93,7 @@ func unpinnedMetricNameMatchers(parser promparser.Parser, matcher string) (nameM
 func histogramSyntheticVariants(nameMatchers, other []*labels.Matcher, bases []string, s schema.Metrics) []string {
 	var out []string
 	for _, base := range bases {
-		for _, name := range promql.HistogramSyntheticNames(base, s) {
+		for _, name := range wireSyntheticNames(base, s) {
 			if !matchesAll(nameMatchers, name) {
 				continue
 			}
@@ -119,14 +120,26 @@ func matchesAll(ms []*labels.Matcher, value string) bool {
 // pinnedNameMatcherString renders `{__name__="<name>", <other matchers…>}` from
 // parsed matchers rather than by rewriting the caller's matcher text: the
 // original `__name__` value is an arbitrary regex whose bytes must not leak
-// into the emitted selector, and labels.Matcher.String() already quotes and
-// escapes each matcher back into PromQL grammar.
+// into the emitted selector ([selectorString]).
 func pinnedNameMatcherString(name string, other []*labels.Matcher) string {
 	pinned := &labels.Matcher{Type: labels.MatchEqual, Name: model.MetricNameLabel, Value: name}
-	parts := make([]string, 0, 1+len(other))
-	parts = append(parts, pinned.String())
-	for _, m := range other {
-		parts = append(parts, m.String())
+	return selectorString(append([]*labels.Matcher{pinned}, other...))
+}
+
+// selectorString renders matchers as a selector the PromQL parser reads
+// back to the same matchers. Each value is quoted with its non-ASCII
+// characters escaped: labels.Matcher.String() writes them as they are,
+// and the parser rejects a U+FFFD written that way — the character the
+// wire spells an invalid UTF-8 byte of a stored metric name with
+// (format.WireMetricName).
+func selectorString(matchers []*labels.Matcher) string {
+	parts := make([]string, 0, len(matchers))
+	for _, m := range matchers {
+		name := m.Name
+		if !model.LegacyValidation.IsValidLabelName(name) {
+			name = strconv.QuoteToASCII(name)
+		}
+		parts = append(parts, name+m.Type.String()+strconv.QuoteToASCII(m.Value))
 	}
 	return "{" + strings.Join(parts, ",") + "}"
 }
