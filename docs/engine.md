@@ -606,6 +606,39 @@ overrides cover the five metrics table names, the logs and spans table names,
 the traces timestamp-lookup toggle, and the Prometheus resource-label list.
 They do not provide a SigNoz preset or arbitrary column-name mapping.
 
+#### TraceQL search attribute types
+
+The exporter's attribute maps store every span, resource, event and link
+attribute value as text, with no OTel type. TraceQL `/api/search` and the gRPC
+Search stream return each loaded span field with a typed OTLP value,
+`stringValue`, `intValue`, `doubleValue` or `boolValue`. The type comes from what
+the query fixes about the value, in this order:
+
+1. A value read through a vParquet4 dedicated column, such as
+   `span.http.status_code`, has the column's type.
+2. A value that a condition comparing the attribute with an int, float or
+   boolean literal loads, and that satisfies that condition, has the literal's
+   type. `{ event.code >= 500 }` returns `code` as an `intValue`, and
+   `{ link.sampled = true }` returns `sampled` as a `boolValue`. When a value
+   satisfies conditions with literals of several types, a boolean wins over an
+   int, and an int over a float.
+3. A value of an attribute the query reads as a number is an `intValue` when its
+   text is an integer, and a `doubleValue` when its text is another number. The
+   query reads an attribute as a number when the attribute is an operand of
+   arithmetic or of a unary minus, the operand of a `max()`, `min()`, `sum()`
+   or `avg()` spanset aggregate, or an operand of an ordering comparison or a
+   comparison with arithmetic whose other side reads the span.
+4. Any other value is a `stringValue` of the stored text. This covers a field
+   that `select()`, a bare `by()` key or `!= nil` reads, an equality between
+   two fields, and a comparison with a string literal.
+
+Reference Tempo returns the type its block stored, so the two answers differ
+where a value of rule 4 was ingested as a number or a boolean (#4717).
+
+A field read with no predicate through a dedicated column, such as
+`select(span.http.method)`, is the string `nil` on a span that lacks it, as
+Tempo answers.
+
 ## Adding a new query head
 
 To add a fourth query head, three pieces are needed:

@@ -491,7 +491,40 @@ func nestedScopeMapText(scope traceql.AttributeScope, fields []pooledFieldAt, s 
 		all,
 		emptyTextMap(),
 	}}
-	return labelledTexts(fields, folded), true, nil
+	kinds, err := nestedEntryKinds(fields)
+	if err != nil {
+		return nil, false, err
+	}
+	return labelledTexts(fields, folded, kinds), true, nil
+}
+
+// nestedEntryKinds is the kind of an entry of the event or link attribute
+// map nestedScopeMapText builds for fields (entryKinds): a value a pass's
+// pool loads takes the kind of the literal of a pool condition it satisfies,
+// and a field the query reads as a number takes its text's number kind. nil
+// when every entry is a string.
+func nestedEntryKinds(fields []pooledFieldAt) (chplan.Expr, error) {
+	var kinds entryKinds
+	pred := func(conds []traceql.FetchCondition) (chplan.Expr, error) {
+		var holds chplan.Expr
+		for _, c := range conds {
+			cmp, err := elementComparison(c.Op, &chplan.BareIdent{Name: poolValueParam}, c.Operand, true)
+			if err != nil {
+				return nil, err
+			}
+			holds = disjoin(holds, cmp)
+		}
+		return holds, nil
+	}
+	for pass := range fetchPasses {
+		if read, pool := passFields(fields, pass); len(read) > 0 {
+			if err := kinds.addLiterals(namesOf(read), pool, pred); err != nil {
+				return nil, err
+			}
+		}
+	}
+	kinds.addNumbers(numericNames(fields))
+	return kinds.expr(), nil
 }
 
 // nestedFieldText is the text decorateSpans projects for a, an event or link

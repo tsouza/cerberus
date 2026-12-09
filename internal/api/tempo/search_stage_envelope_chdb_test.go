@@ -27,8 +27,9 @@
 //     answers as HTTP 500 with the error's text.
 //
 // The OTel-ClickHouse attribute map stores every attribute value as text, so
-// a span attribute renders as a string where the reference ingests an int or
-// a bool (#4605), and a spanset lists its spans in start-time order, where
+// a span attribute the query does not type (docs/engine.md, "TraceQL search
+// attribute types") renders as a string where the reference ingests an int or
+// a bool (#4717), and a spanset lists its spans in start-time order, where
 // the reference's order is its fetch's (#4609); every other part of each expectation
 // is the reference's answer over the same spans.
 package tempo_test

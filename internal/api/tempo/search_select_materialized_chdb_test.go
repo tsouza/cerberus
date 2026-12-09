@@ -153,7 +153,9 @@ func TestSearch_SelectMaterializedAttribute_ChDB(t *testing.T) {
 		want map[string]string
 	}{
 		{"span.rpc.method", "rpc.method", map[string]string{matRootSpan: "Root", matChildASpan: "ChildA", matChildBSpan: "ChildB"}},
-		{"span.http.status_code", "http.status_code", map[string]string{matRootSpan: "200", matChildASpan: "503", matChildBSpan: "404"}},
+		// vParquet4 keeps http.status_code in a dedicated int column, so the
+		// value is an int (#4605).
+		{"span.http.status_code", "http.status_code", map[string]string{matRootSpan: "int:200", matChildASpan: "int:503", matChildBSpan: "int:404"}},
 		{"resource.k8s.namespace.name", "k8s.namespace.name", map[string]string{matRootSpan: "ns-root", matChildASpan: "ns-a", matChildBSpan: "ns-b"}},
 	}
 	children := []string{matChildASpan, matChildBSpan}

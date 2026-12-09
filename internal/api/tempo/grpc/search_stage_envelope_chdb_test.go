@@ -8,7 +8,8 @@
 // aggregate attributes, the spansets of a search whose last stage collapses
 // its spans, spans carrying every field the fetch layer loaded for them, and
 // errSpansetOperationMultiple as codes.Internal with Tempo's text. A span
-// attribute renders as a string where the reference ingests an int (#4605).
+// attribute the query does not type renders as a string where the reference
+// ingests an int (#4717).
 package grpc_test
 
 import (

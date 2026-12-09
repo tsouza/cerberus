@@ -170,8 +170,65 @@ type fetchConditions struct {
 	secondPass []FetchCondition
 	all        bool
 	selectAll  bool
+	// numeric holds the attributes the spanset pipeline reads as numbers
+	// (NumericReads).
+	numeric []Attribute
 	// spanRefs memoises referencesSpan per binary operation.
 	spanRefs map[*BinaryOperation]bool
+}
+
+// NumericReads returns the attributes r's spanset pipeline reads as numbers:
+// an operand of arithmetic or of a unary minus, the operand of a max(),
+// min(), sum() or avg() spanset aggregate, and an operand of an ordering
+// comparison (<, <=, >, >=) or of a comparison with arithmetic, whose other
+// side is not a literal. A literal operand types the comparison itself
+// (FetchCondition.Operand). An attribute repeats once per read.
+func (r *RootExpr) NumericReads() []Attribute {
+	if r == nil {
+		return nil
+	}
+	c := fetchConditions{all: true}
+	c.pipeline(r.Pipeline)
+	return c.numeric
+}
+
+// readNumeric records the attribute operands among operands as numeric
+// reads.
+func (c *fetchConditions) readNumeric(operands ...FieldExpression) {
+	for _, o := range operands {
+		if a, ok := o.(Attribute); ok {
+			c.numeric = append(c.numeric, a)
+		}
+	}
+}
+
+// isArithmetic reports whether op is an arithmetic operator.
+func (op Operator) isArithmetic() bool {
+	switch op {
+	case OpAdd, OpSub, OpMult, OpDiv, OpMod, OpPower:
+		return true
+	}
+	return false
+}
+
+// isOrdering reports whether op is an ordering comparison.
+func (op Operator) isOrdering() bool {
+	switch op {
+	case OpGreater, OpGreaterEqual, OpLess, OpLessEqual:
+		return true
+	}
+	return false
+}
+
+// isArithmeticOperation reports whether e is an arithmetic operation.
+func isArithmeticOperation(e FieldExpression) bool {
+	switch v := e.(type) {
+	case *BinaryOperation:
+		return v != nil && v.Op.isArithmetic()
+	case UnaryOperation:
+		return v.Op == OpSub
+	}
+	return false
 }
 
 // referencesSpan is ReferencesSpan, remembering the answer for each binary
@@ -267,6 +324,7 @@ func (c *fetchConditions) pipeline(p Pipeline) {
 func (c *fetchConditions) toSecondPass(elem any) {
 	stage := fetchConditions{}
 	stage.element(elem)
+	c.numeric = append(c.numeric, stage.numeric...)
 	for _, fc := range append(stage.conds, stage.secondPass...) {
 		if !c.readsUnfiltered(fc.Attribute) {
 			c.secondPass = append(c.secondPass, fc)
@@ -450,6 +508,9 @@ func (c *fetchConditions) scalar(se ScalarExpression) {
 	case Aggregate:
 		c.all = false
 		if s.e != nil {
+			if s.op != AggregateCount {
+				c.readNumeric(s.e)
+			}
 			c.field(s.e)
 		}
 	case ScalarOperation:
@@ -485,6 +546,12 @@ func (c *fetchConditions) field(fe FieldExpression) {
 // takes the Static arms (attributeVsStatic).
 func (c *fetchConditions) binary(o *BinaryOperation) {
 	lhsStatic, rhsStatic := !c.referencesSpan(o.LHS), !c.referencesSpan(o.RHS)
+	switch {
+	case o.Op.isArithmetic():
+		c.readNumeric(o.LHS, o.RHS)
+	case !lhsStatic && !rhsStatic && (o.Op.isOrdering() || isArithmeticOperation(o.LHS) || isArithmeticOperation(o.RHS)):
+		c.readNumeric(o.LHS, o.RHS)
+	}
 	switch {
 	case isAttribute(o.LHS) && rhsStatic:
 		c.attributeVsStatic(o.LHS.(Attribute), o.Op, o.RHS)
@@ -553,6 +620,9 @@ func (c *fetchConditions) unary(o UnaryOperation) {
 	if a, ok := o.Expression.(Attribute); ok && (o.Op == OpExists || o.Op == OpNotExists) {
 		c.add(a, o.Op, Static{})
 		return
+	}
+	if o.Op == OpSub {
+		c.readNumeric(o.Expression)
 	}
 	c.field(o.Expression)
 }

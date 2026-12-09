@@ -47,21 +47,29 @@ const (
 // column and no other lookup's column.
 const spansetAttrColumnPrefix = "_cerb_spanset_attr_"
 
+// attributeLabelSeparator separates the parts of an AttributeLabel.
+const attributeLabelSeparator = ":"
+
 // AttributeLabel is the label of the ordinal-th span or spanset attribute,
 // named name and typed by kind.
 func AttributeLabel(ordinal int, kind GroupValueKind, name string) string {
-	return strconv.Itoa(ordinal) + ":" + string(kind) + ":" + name
+	return attributeLabelHead(ordinal) + string(kind) + attributeLabelSeparator + name
+}
+
+// attributeLabelHead is the part of an AttributeLabel before its kind.
+func attributeLabelHead(ordinal int) string {
+	return strconv.Itoa(ordinal) + attributeLabelSeparator
 }
 
 // ParseAttributeLabel splits an AttributeLabel into its parts; ok is false
 // when label is not one.
 func ParseAttributeLabel(label string) (ordinal int, kind GroupValueKind, name string, ok bool) {
-	pos, rest, found := strings.Cut(label, ":")
+	pos, rest, found := strings.Cut(label, attributeLabelSeparator)
 	if !found {
 		return 0, 0, "", false
 	}
 	ordinal, err := strconv.Atoi(pos)
-	if err != nil || len(rest) < len("k:") || rest[1] != ':' {
+	if err != nil || len(rest) < len("k"+attributeLabelSeparator) || rest[1:2] != attributeLabelSeparator {
 		return 0, 0, "", false
 	}
 	return ordinal, GroupValueKind(rest[0]), rest[2:], true
@@ -343,6 +351,9 @@ type spanAttribute struct {
 	// pools holds, per fetch pass, the pooled conditions that load the
 	// field's value in that pass (poolsOf).
 	pools [fetchPasses][]traceql.FetchCondition
+	// numeric is true when the query reads the field as a number
+	// (RootExpr.NumericReads), which types its value (entryKinds.addNumbers).
+	numeric bool
 }
 
 // spanAttributesOf returns the fields reference Tempo returns on the spans of
@@ -395,8 +406,10 @@ func spanAttributesOf(expr *traceql.RootExpr) []spanAttribute {
 		}
 	}
 	pools := map[scopePass][]traceql.FetchCondition{}
+	numeric := expr.NumericReads()
 	for i := range out {
 		out[i].pools = poolsOf(out[i], conds, pools)
+		out[i].numeric = readsAsNumber(out[i].attr, numeric)
 	}
 	return out
 }
@@ -569,9 +582,14 @@ func spanAttributeText(ordinal int, a spanAttribute, row chplan.Schema, s schema
 	if when != nil {
 		text = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{when, text, &chplan.LitString{V: ""}}}
 	}
-	if scope, ok := pooledScope(a.attr); ok && loadsNil(a) {
-		if absent := nilLoaded(a.attr, scope, s); absent != nil && carriesColumnsOf(row, absent) {
-			text = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{absent, &chplan.LitString{V: AttributeValuePresent + nilValueText}, text}}
+	if scope, ok := pooledScope(a.attr); ok {
+		if columnKind, dedicated := dedicatedColumnKind(a.attr.Name, scope); dedicated {
+			kind = columnKind
+		}
+		if loadsNil(a, scope) {
+			if absent := nilLoaded(a.attr, scope, s); absent != nil && carriesColumnsOf(row, absent) {
+				text = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{absent, &chplan.LitString{V: AttributeValuePresent + nilValueText}, text}}
+			}
 		}
 	}
 	if a.attr.Intrinsic == traceql.IntrinsicName {

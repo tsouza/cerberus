@@ -145,7 +145,7 @@ func pooledScope(a traceql.Attribute) (traceql.AttributeScope, bool) {
 // pooledField reports the scope whose pooled iterator loads a's value: the
 // scope of a, an attribute (pooledScope) no dedicated column holds. A number
 // dedicated column holds the attribute only where the stored value is a
-// number, and the OTel-ClickHouse attribute maps keep no type (#4605): an
+// number, and the OTel-ClickHouse attribute maps keep no type: an
 // attribute of such a column that one of its own conditions compares with a
 // literal of another type is read as the text the pooled iterator finds, so
 // it is pooled too. A string column holds every text the attribute carries.
@@ -214,10 +214,16 @@ func poolUnfiltered(pool []traceql.FetchCondition) bool {
 	})
 }
 
-// loadsNil reports whether one of a's own conditions is `= nil`, which loads
-// the string "nil" for a span or element without the field.
-func loadsNil(a spanAttribute) bool {
-	return slices.ContainsFunc(a.conds, func(c traceql.FetchCondition) bool { return c.Op == traceql.OpNotExists })
+// loadsNil reports whether one of a's own conditions loads the string "nil"
+// for a span or element without the field, a's scope: an `= nil`, or a read
+// with no predicate of the dedicated column that holds a. vParquet4 reads
+// such a column with no predicate on every span, and its span, resource and
+// instrumentation collectors record a null cell as the string "nil"
+// (block_traceql.go).
+func loadsNil(a spanAttribute, scope traceql.AttributeScope) bool {
+	return slices.ContainsFunc(a.conds, func(c traceql.FetchCondition) bool {
+		return c.Op == traceql.OpNotExists || (c.Op == traceql.OpNone && dedicatedCondition(c, scope))
+	})
 }
 
 // scopeAttributeMap is the attribute map column of scope on a span row, ""
@@ -336,19 +342,32 @@ func pooledFieldsOf(attrs []spanAttribute) map[traceql.AttributeScope][]pooledFi
 }
 
 // labelledTexts maps each entry of loaded, a map from an attribute name of
-// fields to its value, to the field's alias and the value's valueText:
+// fields to its value, to the field's alias and the value's valueText. kind,
+// an expression over the entry (entryKinds), types the alias; every entry is
+// a string when it is nil:
 //
 //	mapApply((k, v) -> (transform(k, [<names>], [<aliases>], ''), concat('=', v)), loaded)
-func labelledTexts(fields []pooledFieldAt, loaded chplan.Expr) chplan.Expr {
+//	mapApply((k, v) -> (concat(transform(k, [<names>], [<alias heads>], ''), <kind>, ':', k), concat('=', v)), loaded)
+func labelledTexts(fields []pooledFieldAt, loaded, kind chplan.Expr) chplan.Expr {
 	aliases := make([]string, 0, len(fields))
 	for _, f := range fields {
-		aliases = append(aliases, SpanAttributeAliasPrefix+AttributeLabel(f.ordinal, GroupValueString, f.attr.attr.Name))
+		if kind == nil {
+			aliases = append(aliases, SpanAttributeAliasPrefix+AttributeLabel(f.ordinal, GroupValueString, f.attr.attr.Name))
+			continue
+		}
+		aliases = append(aliases, SpanAttributeAliasPrefix+attributeLabelHead(f.ordinal))
+	}
+	alias := chplan.Expr(&chplan.FuncCall{Fn: chplan.FnTransform, Args: []chplan.Expr{
+		&chplan.BareIdent{Name: poolKeyParam}, stringArray(namesOf(fields)), stringArray(aliases), &chplan.LitString{V: ""},
+	}})
+	if kind != nil {
+		alias = &chplan.FuncCall{Fn: chplan.FnConcat, Args: []chplan.Expr{
+			alias, kind, &chplan.LitString{V: attributeLabelSeparator}, &chplan.BareIdent{Name: poolKeyParam},
+		}}
 	}
 	return &chplan.FuncCall{Fn: chplan.FnMapApply, Args: []chplan.Expr{
 		&chplan.Lambda{Params: []string{poolKeyParam, poolValueParam}, Body: &chplan.FuncCall{Fn: chplan.FnTuple, Args: []chplan.Expr{
-			&chplan.FuncCall{Fn: chplan.FnTransform, Args: []chplan.Expr{
-				&chplan.BareIdent{Name: poolKeyParam}, stringArray(namesOf(fields)), stringArray(aliases), &chplan.LitString{V: ""},
-			}},
+			alias,
 			&chplan.FuncCall{Fn: chplan.FnConcat, Args: []chplan.Expr{
 				&chplan.LitString{V: AttributeValuePresent}, notNullValue(),
 			}},
@@ -560,7 +579,51 @@ func scopeAttributeMapText(scope traceql.AttributeScope, fields []pooledFieldAt,
 	if len(parts) == 0 {
 		return nil, false, nil
 	}
-	return labelledTexts(present, mapsConcat(parts)), true, nil
+	kinds, err := scopeEntryKinds(scope, present, s)
+	if err != nil {
+		return nil, false, err
+	}
+	return labelledTexts(present, mapsConcat(parts), kinds), true, nil
+}
+
+// scopeEntryKinds is the kind of an entry of the attribute map of scope that
+// scopeAttributeMapText builds for fields (entryKinds): a value its own
+// dedicated condition loads, through the number column that holds it, is of
+// the column's type; a value a pass's pool loads takes the kind of the
+// literal of a pool condition it satisfies; a field the query reads as a
+// number takes its text's number kind. nil when every entry is a string.
+func scopeEntryKinds(scope traceql.AttributeScope, fields []pooledFieldAt, s schema.Traces) (chplan.Expr, error) {
+	var kinds entryKinds
+	pred := func(conds []traceql.FetchCondition) (chplan.Expr, error) {
+		p, _, err := poolPredicate(conds, s)
+		return p, err
+	}
+	for _, f := range fields {
+		columnKind, dedicated := dedicatedColumnKind(f.attr.attr.Name, scope)
+		if !dedicated || columnKind == GroupValueString {
+			continue
+		}
+		own := slices.DeleteFunc(slices.Clone(f.attr.conds), func(c traceql.FetchCondition) bool {
+			return c.Op == traceql.OpNotExists || !dedicatedCondition(c, scope)
+		})
+		if len(own) == 0 {
+			continue
+		}
+		holds, err := pred(own)
+		if err != nil {
+			return nil, err
+		}
+		kinds.add(conjoin(keyIn([]string{f.attr.attr.Name}), holds), columnKind)
+	}
+	for pass := range fetchPasses {
+		if read, pool := passFields(fields, pass); len(read) > 0 {
+			if err := kinds.addLiterals(namesOf(read), pool, pred); err != nil {
+				return nil, err
+			}
+		}
+	}
+	kinds.addNumbers(numericNames(fields))
+	return kinds.expr(), nil
 }
 
 // scopeNilEntries maps the name of each field of fields an `= nil` condition
@@ -584,7 +647,7 @@ func scopeNilEntries(scope traceql.AttributeScope, fields []pooledFieldAt, s sch
 	pooled := &chplan.FuncCall{Fn: chplan.FnMap}
 	dedicated := &chplan.FuncCall{Fn: chplan.FnMap}
 	for _, f := range fields {
-		if !loadsNil(f.attr) {
+		if !loadsNil(f.attr, scope) {
 			continue
 		}
 		into := pooled
