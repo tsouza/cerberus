@@ -59,14 +59,20 @@ func (e *emitter) chosenTracesQuery(n *chplan.ChosenTraces) (*QueryBuilder, erro
 	if n.Complement == nil {
 		return first, nil
 	}
-	// Every leaf of the complement reads nothing when Rank fills every
-	// place: a join's right side and a recursive closure are evaluated
-	// whatever condition discards their rows afterwards.
-	gated := chplan.PushLeafPredicate(chplan.CloneNode(n.Complement), &chplan.Binary{
-		Op:    chplan.OpLt,
-		Left:  &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{&chplan.ColumnRef{Name: chosenFirstAlias}}},
-		Right: &chplan.LitInt{V: n.TraceLimit},
-	})
+	// Every leaf of a complement with no recursive scan reads nothing when
+	// Rank fills every place: a join's right side is evaluated whatever
+	// condition discards its rows afterwards. A recursive closure or
+	// numbering walk would test the scalar in every step instead, which
+	// costs far more than the condition saves, so its complement is gated
+	// by the condition alone.
+	gated := n.Complement
+	if !readsRecursively(n.Complement) {
+		gated = chplan.PushLeafPredicate(chplan.CloneNode(n.Complement), &chplan.Binary{
+			Op:    chplan.OpLt,
+			Left:  &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{&chplan.ColumnRef{Name: chosenFirstAlias}}},
+			Right: &chplan.LitInt{V: n.TraceLimit},
+		})
+	}
 	complement, err := e.subqueryFrag(gated)
 	if err != nil {
 		return nil, err
@@ -88,4 +94,19 @@ func (e *emitter) chosenTracesQuery(n *chplan.ChosenTraces) (*QueryBuilder, erro
 	return NewQuery().
 		WithScalar(chosenFirstAlias, NewQuery().Select(Call("groupArray", Col(traceID))).From(first.Frag())).
 		SelectAs(Call("arrayJoin", chosen), traceID), nil
+}
+
+// readsRecursively reports whether n, or a subquery behind one of its
+// expressions, reads the spans table through a recursive closure or a
+// nested-set numbering walk.
+func readsRecursively(n chplan.Node) bool {
+	found := false
+	chplan.WalkDeep(n, func(x chplan.Node) bool {
+		switch x.(type) {
+		case *chplan.StructuralJoin, *chplan.NestedSetAnnotate:
+			found = true
+		}
+		return !found
+	})
+	return found
 }
