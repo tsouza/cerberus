@@ -171,13 +171,18 @@ type SearchRun struct {
 //     query over the request window. drainIfOutside then asks whether any
 //     chosen trace has a span inside the drain window but outside the request
 //     window. Only then does it re-read the chosen traces drained
-//     (drainChosen) and answer from that read instead.
+//     (runChosen over drainedPlan) and answer from that read instead.
+//     While the window leaves places free, the overlapping traces whose
+//     matches all lie outside it fill them (complementShort).
 //   - A recursive structural relation (the split's target) reads its phase B
 //     drained: its phase B is a read of its own whichever window it reads, so
 //     reading the drain window in it costs no extra statement.
+//   - A search ending in a spanset aggregate reads each trace whole in its
+//     own statement, and complements it as a direct relation does.
 //   - Any other draining shape (a spanset operation, a pipeline, a
-//     nested-set annotation) ranks its top-N traces over the request window
-//     in phase A (newestTracesPlan) and reads them drained in phase B.
+//     nested-set annotation, a by() or coalesce() over one) chooses its
+//     traces in phase A (searchChoice, complemented by the overlapping
+//     traces outside the window) and reads them drained in phase B.
 //
 // The plain shape drains inside its own plan (chplan.SearchTraceLimit's Rank),
 // as does the structure tab's bounded nested-set numbering (its
@@ -336,11 +341,6 @@ func (h *Handler) drainedPlan(ctx context.Context, query string) (chplan.Node, e
 	return plan, err
 }
 
-// distinctTraces counts the traces samples hold rows of.
-func distinctTraces(samples []chclient.Sample) int {
-	return len(toTraceSummaries(samples, DefaultSpansPerSpanSet))
-}
-
 // drainsChosenTraces reports whether a lowered search plan reads its chosen
 // traces' matching spans in a phase B of its own: a spanset operation (`&&`,
 // `||`), a structural relation of any kind, a nested-set annotation or a
@@ -402,7 +402,8 @@ func drainsChosenTraces(n chplan.Node) bool {
 // SearchResult runs two: plan is the search lowered over the request window,
 // drained the same search lowered under traceql_lower.WithSearchDrain. When
 // the search drains, that is drained restricted to the limit traces
-// newestTracesPlan chooses over plan — the traces phase A chooses — and ok
+// searchChoice chooses over plan and drained — the traces phase A chooses —
+// and ok
 // is true; otherwise SearchResult answers with plan itself, which is
 // returned. The spec lanes answer a windowed search fixture with it.
 func ChosenTracesSource(ctx context.Context, plan, drained chplan.Node, s schema.Traces, limit int) (source chplan.Node, ok bool) {
@@ -436,7 +437,7 @@ func isStructuralSearch(plan chplan.Node) bool {
 // window (traceql.SearchDrainOutside). When none does, every chosen trace's
 // drained answer is its request-window answer, and res answers the search.
 // When one does, or the question cannot be answered, the chosen traces are
-// read drained (drainChosen) and that read answers the search in place of
+// read drained (runChosen over drainedPlan) and that read answers the search in place of
 // res.
 //
 // The question rides the summary lookup (resolveTraceRootsWithin), which the
@@ -659,9 +660,9 @@ func traceIDsIn(traceIDColumn string, ids []string) chplan.Expr {
 // chooseTraces runs phaseA, returning the trace ids it chooses in rank
 // order. A complemented choice (chplan.ChosenTraces with a Complement) runs
 // as two statements: its Rank's choice, then, only when that leaves places
-// free, the choice of the rest (ChosenTraces.Rest). In one statement
-// ClickHouse would still evaluate the complement's recursive closures and
-// joins whose rows a constant-false condition discards.
+// free, the choice of the rest (ChosenTraces.Rest). Sent only then, the
+// complement needs no gate, and a phase-A plan's recursive closures are read
+// only when they answer something.
 func (h *Handler) chooseTraces(ctx context.Context, phaseA chplan.Node) ([]string, error) {
 	chosen, ok := phaseA.(*chplan.ChosenTraces)
 	if !ok || chosen.Complement == nil {

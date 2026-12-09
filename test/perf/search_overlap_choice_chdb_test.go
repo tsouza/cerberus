@@ -19,8 +19,9 @@
 //
 //   - over a one-hour window, where the window fills the limit, a
 //     single-statement choice reads, measured by ClickHouse's own read
-//     limit, exactly what it reads with its complement's condition forced
-//     false, and less than with it forced true; a two-statement choice sends
+//     limit, exactly what it reads with the complement's WHERE condition
+//     forced false, and less than with it forced true (its leaves keep their
+//     own gate, rendered as a bound argument); a two-statement choice sends
 //     no statement reading trace extents;
 //   - over a 30-second window, which a few traces' roots start in and the
 //     traces started in the three minutes before it span, each search
@@ -96,8 +97,10 @@ SETTINGS max_partitions_per_insert_block = 0`,
 		overlapChoiceSpanDuration.Nanoseconds(), overlapChoiceTraces*overlapChoiceSpansPerTrace)
 }
 
-// complementGate matches the condition a single-statement choice gates its
-// complement on: the ranking's traces fewer than the limit.
+// complementGate matches the WHERE condition a single-statement choice gates
+// its complement on, the ranking's traces fewer than the limit, written with
+// the limit inline; the same condition in the complement's leaves carries the
+// limit as a bound argument and is left as it is.
 var complementGate = regexp.MustCompile("length\\(`?_cerberus_chosen_first`?\\) < " + strconv.Itoa(overlapChoiceSearchLimit))
 
 // maxRowsRead bounds rowsRead's search: far above anything a statement over
@@ -188,7 +191,7 @@ func TestSearchOverlapChoice_ChDB(t *testing.T) {
 					read, readClosed, readOpen := rowsRead(t, c, st), rowsRead(t, c, closed), rowsRead(t, c, open)
 					t.Logf("statement %d reads %d rows; %d with its complement closed, %d open", i, read, readClosed, readOpen)
 					if read != readClosed {
-						t.Errorf("statement %d reads %d rows, %d with its complement's condition false: the complement reads while the window fills the limit\nSQL: %s", i, read, readClosed, st.sql)
+						t.Errorf("statement %d reads %d rows, %d with its complement's WHERE condition false: the complement reads while the window fills the limit\nSQL: %s", i, read, readClosed, st.sql)
 					}
 					if readOpen <= read {
 						t.Errorf("statement %d reads %d rows with its complement open, no more than the %d it reads: the measure cannot see the complement\nSQL: %s", i, readOpen, read, st.sql)

@@ -1473,7 +1473,7 @@ func regroupRowsPerTrace(plan chplan.Node, s schema.Traces) (*chplan.Aggregate, 
 	return &chplan.Aggregate{
 		Input:          stage.Input,
 		GroupBy:        []chplan.Expr{&chplan.ColumnRef{Name: s.TraceIDColumn}},
-		GroupByAliases: []string{"TraceId"},
+		GroupByAliases: []string{aggregateTraceIDCol},
 		AggFuncs:       funcs,
 	}, true
 }

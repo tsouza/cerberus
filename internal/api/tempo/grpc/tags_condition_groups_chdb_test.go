@@ -26,7 +26,15 @@ import (
 // root `GET /checkout` with children carrying child.index "0" and "1".
 // Trace `…a2` (service payments) is a root `GET /payments` with a child
 // carrying child.index "2".
-const conditionGroupsSeed = `CREATE TABLE otel_traces (
+const conditionGroupsSeed = conditionGroupsDDL + `INSERT INTO otel_traces VALUES
+    (toDateTime64('2026-05-01 11:00:00.000000001', 9), 'a0000000000000000000000000000aa1', '0000000000000001', '',                 'GET /checkout', 'Server',   'checkout', map('service.name', 'checkout'), map(),                    3000000, 'Unset', '', '', ''),
+    (toDateTime64('2026-05-01 11:00:00.000000002', 9), 'a0000000000000000000000000000aa1', '0000000000000002', '0000000000000001', 'charge',        'Client',   'checkout', map('service.name', 'checkout'), map('child.index', '0'), 1000,    'Unset', '', '', ''),
+    (toDateTime64('2026-05-01 11:00:00.000000003', 9), 'a0000000000000000000000000000aa1', '0000000000000003', '0000000000000001', 'render',        'Internal', 'checkout', map('service.name', 'checkout'), map('child.index', '1'), 1000,    'Unset', '', '', ''),
+    (toDateTime64('2026-05-01 11:00:01.000000001', 9), 'a0000000000000000000000000000aa2', '0000000000000004', '',                 'GET /payments', 'Server',   'payments', map('service.name', 'payments'), map(),                    3000000, 'Unset', '', '', ''),
+    (toDateTime64('2026-05-01 11:00:01.000000002', 9), 'a0000000000000000000000000000aa2', '0000000000000005', '0000000000000004', 'settle',        'Client',   'payments', map('service.name', 'payments'), map('child.index', '2'), 1000,    'Unset', '', '', '');`
+
+// conditionGroupsDDL is the spans table the tag-discovery tests seed.
+const conditionGroupsDDL = `CREATE TABLE otel_traces (
     Timestamp DateTime64(9),
     TraceId String,
     SpanId String,
@@ -42,12 +50,7 @@ const conditionGroupsSeed = `CREATE TABLE otel_traces (
     ScopeName String,
     ScopeVersion String
 ) ENGINE = MergeTree ORDER BY (Timestamp, TraceId);
-INSERT INTO otel_traces VALUES
-    (toDateTime64('2026-05-01 11:00:00.000000001', 9), 'a0000000000000000000000000000aa1', '0000000000000001', '',                 'GET /checkout', 'Server',   'checkout', map('service.name', 'checkout'), map(),                    3000000, 'Unset', '', '', ''),
-    (toDateTime64('2026-05-01 11:00:00.000000002', 9), 'a0000000000000000000000000000aa1', '0000000000000002', '0000000000000001', 'charge',        'Client',   'checkout', map('service.name', 'checkout'), map('child.index', '0'), 1000,    'Unset', '', '', ''),
-    (toDateTime64('2026-05-01 11:00:00.000000003', 9), 'a0000000000000000000000000000aa1', '0000000000000003', '0000000000000001', 'render',        'Internal', 'checkout', map('service.name', 'checkout'), map('child.index', '1'), 1000,    'Unset', '', '', ''),
-    (toDateTime64('2026-05-01 11:00:01.000000001', 9), 'a0000000000000000000000000000aa2', '0000000000000004', '',                 'GET /payments', 'Server',   'payments', map('service.name', 'payments'), map(),                    3000000, 'Unset', '', '', ''),
-    (toDateTime64('2026-05-01 11:00:01.000000002', 9), 'a0000000000000000000000000000aa2', '0000000000000005', '0000000000000004', 'settle',        'Client',   'payments', map('service.name', 'payments'), map('child.index', '2'), 1000,    'Unset', '', '', '');`
+`
 
 // TestTagDiscoveryConditionGroups_GRPC pins the values and span-scope names
 // the V2 tag RPCs stream for a `q`: reference Tempo's answer, narrowed by
@@ -216,25 +219,6 @@ func TestTagDiscoveryConditionGroups_GRPC(t *testing.T) {
 	})
 }
 
-// windowInsideTraceDDL is conditionGroupsSeed's table.
-const windowInsideTraceDDL = `CREATE TABLE otel_traces (
-    Timestamp DateTime64(9),
-    TraceId String,
-    SpanId String,
-    ParentSpanId String,
-    SpanName String,
-    SpanKind LowCardinality(String),
-    ServiceName LowCardinality(String),
-    ResourceAttributes Map(String, String),
-    SpanAttributes Map(String, String),
-    Duration Int64,
-    StatusCode LowCardinality(String),
-    StatusMessage String,
-    ScopeName String,
-    ScopeVersion String
-) ENGINE = MergeTree ORDER BY (Timestamp, TraceId);
-`
-
 // TestTagDiscoveryWindowInsideATrace_GRPC is the gRPC counterpart of
 // api/tempo's TestTagDiscoveryWindowInsideATrace (#4682): over the window
 // 11:02-11:03, which holds no span start, a literal and an unscoped tag's
@@ -268,7 +252,7 @@ func TestTagDiscoveryWindowInsideATrace_GRPC(t *testing.T) {
 	} {
 		t.Run(tc.name+"/"+tc.tag, func(t *testing.T) {
 			c := chclienttest.NewChDB(t)
-			c.Seed(t, windowInsideTraceDDL+tc.seed)
+			c.Seed(t, conditionGroupsDDL+tc.seed)
 			client, cleanup := dialChDBSearchServer(t, c)
 			t.Cleanup(cleanup)
 			stream, err := client.SearchTagValuesV2(context.Background(), &tempopb.SearchTagValuesRequest{TagName: tc.tag, Query: tc.q, Start: start, End: end})

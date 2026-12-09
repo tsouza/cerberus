@@ -678,18 +678,22 @@ A `throwIf` raise in a read wider than the request window — a partner side, a
 per-trace subquery, or answer rows read over the widened window — fires only
 for a row of a trace that overlaps the window: its condition is extended to
 the rows inside the window or of a trace the overlap test keeps, the test
-reading the extents of the traces whose rows outside the window raise, so it
-reads nothing when none does. A partner side widened past the window reads
+reading the extents of the traces whose rows outside the window raise: none
+when no row does, though finding those rows reads the raising operand again
+over the widened window. A raise in a spanset aggregate's argument is scoped
+the same way. A partner side widened past the window reads
 traces the search does not evaluate, and raising for every row would fail a
 search on them.
 
 Tag discovery's literals and condition-group cap answer when reference
 Tempo has a block to search, one whose time range overlaps the window.
 Cerberus stores no blocks, and asks whether a trace overlaps the window, the
-same question: Tempo cuts blocks from whole traces, so a window inside a
-trace's extent lies inside its block's range. A window between two traces of
-one block is the residual difference; which blocks a window overlaps depends
-on how Tempo cut them, which no span records.
+nearest question its spans answer: a block's range spans the traces it holds,
+so a window inside the extent of a trace one block holds whole lies inside
+that block's range. A window between two traces of one block, and one inside
+a trace split across blocks, are the residual difference; which blocks a
+window overlaps depends on how Tempo cut and compacted them, which no span
+records.
 
 The plain shape drains inside its own plan: `SearchTraceLimit` ranks over its
 `Rank` child and returns the rows of its `Input`, the same row source lowered

@@ -103,7 +103,7 @@ func LowerSearch(ctx context.Context, expr *traceql.RootExpr, s schema.Traces) (
 		// window alone (aggregateTracesInWindow), each of which overlaps it.
 		wholeTrace = wholeTrace && limit > 0
 		var inWindow chplan.Node
-		if wholeTrace && rowsStart.Equal(start) && rowsEnd.Equal(end) {
+		if _, _, widened := drainWindow(start, end, s); wholeTrace && widened && rowsStart.Equal(start) && rowsEnd.Equal(end) {
 			inWindow = stampTraceWindow(chplan.CloneNode(plan), limit, start, end, s, evaluated)
 		}
 		if wholeTrace {

@@ -612,7 +612,7 @@ const windowEdgeSeed = `INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, 
     ('e0000000000000000000000000000001', '7000000000000002', '7000000000000001', 'child-a', 'Client', 1000, toDateTime64('2026-05-01 12:00:00', 9), 'Unset', map('num', '2'), map('service.name', 'gateway')),
     ('e0000000000000000000000000000001', '7000000000000003', '7000000000000001', 'child-b', 'Client', 1000, toDateTime64('2026-05-01 12:00:01', 9), 'Unset', map('num', '4'), map('service.name', 'gateway'));`
 
-// TestSearchAggregateEndingReadsTheWindow_ChDB pins that a search ending in a
+// TestSearchAggregateEndingReadsTheWholeTrace_ChDB pins that a search ending in a
 // spanset aggregate evaluates it over the whole trace, over windowEdgeSeed and
 // the window 11:30-13:00: the trace overlaps the window, so reference Tempo
 // evaluates the pipeline over all of its spans (pkg/traceql/engine.go's second
@@ -620,7 +620,7 @@ const windowEdgeSeed = `INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, 
 // before the window included. Every spanset aggregate of the pipeline reads
 // those same spans, whether it ends the query or a later stage reads it
 // (#4610), and the spansets hold every span the aggregate counted.
-func TestSearchAggregateEndingReadsTheWindow_ChDB(t *testing.T) {
+func TestSearchAggregateEndingReadsTheWholeTrace_ChDB(t *testing.T) {
 	const (
 		start = "1777635000" // 2026-05-01T11:30:00Z
 		end   = "1777640400" // 2026-05-01T13:00:00Z

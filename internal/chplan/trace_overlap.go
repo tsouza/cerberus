@@ -169,7 +169,9 @@ func (n *ChosenTraces) Rest(first []string) *ChosenTraces {
 	if n.Complement == nil || free <= 0 {
 		return nil
 	}
-	pred := Expr(n.Overlap.Of(CloneNode(n.Complement), n.TraceIDColumn))
+	overlapping := n.Overlap.Of(CloneNode(n.Complement), n.TraceIDColumn)
+	overlapping.Left = &ColumnRef{Name: n.TraceIDColumn}
+	pred := Expr(overlapping)
 	if len(first) > 0 {
 		chosen := make([]Expr, len(first))
 		for i, id := range first {
@@ -193,10 +195,4 @@ func (n *ChosenTraces) Ranked() *ChosenTraces {
 	out := *n
 	out.Complement = nil
 	return &out
-}
-
-// Membership is `TraceIDColumn IN (<n>)`, the test a row of a chosen trace
-// passes.
-func (n *ChosenTraces) Membership() *InSubquery {
-	return &InSubquery{Left: &ColumnRef{Name: n.TraceIDColumn}, Subquery: n}
 }

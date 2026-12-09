@@ -287,28 +287,33 @@ func prewhereScan(input chplan.Node, strategies SchemaStrategies) (sb *QueryBuil
 	return sb, true, nil
 }
 
-// sameRankDrivers checks that a SearchTraceLimit's Rank, when set, names its
-// trace-id and timestamp drivers as Input does: the ranking subquery selects
-// and orders by Input's driver names.
+// sameRankDrivers checks that a SearchTraceLimit's Rank and Complement, when
+// set, name their trace-id and timestamp drivers as Input does: the ranking
+// subqueries select and order by Input's driver names.
 func sameRankDrivers(owner string, n *chplan.SearchTraceLimit, traceID, timestamp string) error {
-	if n.Rank == nil {
-		return nil
-	}
-	rankSchema, err := closedChildSchema(owner, n.Rank)
-	if err != nil {
-		return err
-	}
-	rankTraceID, err := roleColumnName(owner, rankSchema, chplan.RoleTraceID)
-	if err != nil {
-		return err
-	}
-	rankTimestamp, err := roleColumnName(owner, rankSchema, chplan.RoleTimestamp)
-	if err != nil {
-		return err
-	}
-	if rankTraceID != traceID || rankTimestamp != timestamp {
-		return fmt.Errorf("%w: %s Rank drivers (%s, %s) differ from Input's (%s, %s)",
-			ErrUnsupported, owner, rankTraceID, rankTimestamp, traceID, timestamp)
+	for _, ranked := range []struct {
+		name string
+		node chplan.Node
+	}{{"Rank", n.Rank}, {"Complement", n.Complement}} {
+		if ranked.node == nil {
+			continue
+		}
+		schema, err := closedChildSchema(owner, ranked.node)
+		if err != nil {
+			return err
+		}
+		rankTraceID, err := roleColumnName(owner, schema, chplan.RoleTraceID)
+		if err != nil {
+			return err
+		}
+		rankTimestamp, err := roleColumnName(owner, schema, chplan.RoleTimestamp)
+		if err != nil {
+			return err
+		}
+		if rankTraceID != traceID || rankTimestamp != timestamp {
+			return fmt.Errorf("%w: %s %s drivers (%s, %s) differ from Input's (%s, %s)",
+				ErrUnsupported, owner, ranked.name, rankTraceID, rankTimestamp, traceID, timestamp)
+		}
 	}
 	return nil
 }

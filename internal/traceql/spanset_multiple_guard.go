@@ -116,11 +116,10 @@ func isSpansetGuard(predicate chplan.Expr) bool {
 // raiseOnMultipleSpansets returns the predicate `throwIf(TraceId IN
 // <traces>, SpansetOperationMultipleMessage) = 0` over the rows it filters,
 // where <traces> are the traces whose counted spans hold more than one
-// distinct combination of keys: more than one spanset. The rows that raise
-// are the operands' own rows inside the statement window — a partner
-// operand reads the widened window, and its raise fires only for its rows
-// inside the statement window (chplan.WindowTraceEvaluation) — so only a
-// trace the search evaluates can fail; the count reads the whole trace (its
+// distinct combination of keys: more than one spanset. A row read over the
+// widened window raises only for a trace that overlaps the statement window
+// (chplan.WindowTraceEvaluation), so only a trace the search evaluates can
+// fail; the count reads the whole trace (its
 // cohort subquery takes the per-trace window), as Tempo's joinSpansets counts
 // the spansets of each trace it evaluates.
 //

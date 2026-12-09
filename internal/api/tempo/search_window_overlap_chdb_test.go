@@ -113,11 +113,16 @@ func TestSearchReportsEvaluationErrorsOfEvaluatedTraces_ChDB(t *testing.T) {
 		// z is the answer side, which matches no span inside the window.
 		{"overlapping", evaluationErrorSeed, `{ 1 / span.n > 0 }`, divisionByZero},
 		{"overlapping", evaluationErrorSeed, `{ name = "w" } && { 1 / span.n > 0 }`, divisionByZero},
+		// z's span.n is an aggregate's argument.
+		{"overlapping", evaluationErrorSeed, `{ } | avg(1 / span.n) > 0`, divisionByZero},
+		{"overlapping", evaluationErrorSeed, `{ } | max(1 / span.n) > 0`, divisionByZero},
 		// The trace overlaps no part of the window: Tempo never evaluates
 		// it.
 		{"outside", evaluationErrorOutsideSeed, `{ 1 / span.n > 0 } > { name = "w" }`, ""},
 		{"outside", evaluationErrorOutsideSeed, `{ 1 / span.n > 0 }`, ""},
 		{"outside", evaluationErrorOutsideSeed, `{ name = "w" } && { 1 / span.n > 0 }`, ""},
+		{"outside", evaluationErrorOutsideSeed, `{ } | avg(1 / span.n) > 0`, ""},
+		{"outside", evaluationErrorOutsideSeed, `{ } | max(1 / span.n) > 0`, ""},
 	}
 	for _, materialized := range []bool{false, true} {
 		for _, tc := range cases {

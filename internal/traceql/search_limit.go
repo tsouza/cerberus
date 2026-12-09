@@ -463,11 +463,13 @@ func searchTraceLimitOver(plan chplan.Node, alsoRead []chplan.Expr, limit int64,
 // Timestamp, ties broken by TraceId ascending. SearchTraceLimit ranks the
 // row source's traces by the same key and keeps the same traces, so the
 // aggregate reads only their spans and each kept trace's envelope covers the
-// same rows as before. The drained source reads the request window alone, so
-// the aggregate's extent and span count do too; the spans of the kept
-// traces' spansets are read apart, over the widened window (the spanSets
-// LowerSearch returns, lowered under WithSearchDrain by the search
-// handler). It is also the ranked one,
+// same rows as before. With a window to widen, the traces are ranked over the
+// request window (Rank), complemented over the widened one (Complement), and
+// the drained source reads them over the widened window, so the aggregate's
+// extent and span count cover every matching span of the trace; the spans of
+// the kept traces' spansets are read apart, over the widened window too (the
+// spanSets LowerSearch returns, lowered under WithSearchDrain by the search
+// handler). Without one, the drained source is also the ranked one,
 // except under a by() whose key reads a trace-scoped value: the spans then
 // carry their trace's value through a TraceLookupFilter with no predicate,
 // which keeps every span, so the traces are ranked over the spans without the
