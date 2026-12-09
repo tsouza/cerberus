@@ -80,9 +80,10 @@ test('parseForkReplaces reads a revision tag under its flavor', () => {
 
 test('planBumps keeps a revision pin release-tracked and moves it to the next release', () => {
   const text = ROOT.replace('v0.315.0-cerberus-parser', 'v0.315.0-cerberus-parser.1');
-  const tags = new Map([['prometheus', ['v0.315.0-cerberus-parser', 'v0.315.0-cerberus-parser.1', 'v0.316.0-cerberus-parser']]]);
+  // The forks-monitor keeps the last tag's .N on the release tag it mints.
+  const tags = new Map([['prometheus', ['v0.315.0-cerberus-parser', 'v0.315.0-cerberus-parser.1', 'v0.316.0-cerberus-parser.1']]]);
   const [bump] = planBumps([{ path: 'go.mod', text }], tags);
-  assert.deepEqual([bump.from, bump.to, bump.releaseTracked], ['v0.315.0-cerberus-parser.1', 'v0.316.0-cerberus-parser', true]);
+  assert.deepEqual([bump.from, bump.to, bump.releaseTracked], ['v0.315.0-cerberus-parser.1', 'v0.316.0-cerberus-parser.1', true]);
   assert.deepEqual(planBumps([{ path: 'go.mod', text }], new Map([['prometheus', ['v0.315.0-cerberus-parser', 'v0.315.0-cerberus-parser.1']]])), []);
 });
 

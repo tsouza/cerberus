@@ -9,8 +9,9 @@ import (
 )
 
 // deepNestingIssueLevels is the depth #4670's acceptance names: a query
-// nested a million parentheses deep, about two megabytes of form body, which
-// the default CERBERUS_HTTP_MAX_BODY_BYTES admits.
+// nested a million parentheses deep, about two megabytes of form body with its
+// parentheses unescaped, which the default CERBERUS_HTTP_MAX_BODY_BYTES
+// admits.
 const deepNestingIssueLevels = 1_000_000
 
 // TestQuery_DeepParenNesting_ChDB drives a query nested a million parentheses
@@ -25,7 +26,9 @@ func TestQuery_DeepParenNesting_ChDB(t *testing.T) {
 INSERT INTO otel_metrics_gauge VALUES
     ('up', map('job', 'api'), toDateTime64('%[1]s', 9), 1.0),
     ('up', map('job', 'db'),  toDateTime64('%[1]s', 9), 0.0);`, ts))
+	capBody(t, srv)
 	capStack(t)
-	requireDeepNestingAnswersAsShallow(t, srv, "up", deepNestingIssueLevels, at)
-	requireDeepNestingAnswersAsShallow(t, srv, "sum by (job) (up)", deepNestingIssueLevels, at)
+	for _, inner := range []string{"up", "sum by (job) (up)"} {
+		requireDeepNestingAnswersAsShallow(t, srv, queryEndpoints(at), inner, deepNestingIssueLevels, nil)
+	}
 }

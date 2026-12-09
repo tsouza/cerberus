@@ -34,7 +34,7 @@ A fork gives cerberus a place it controls between an upstream and its own
   `ParenExpr.Type` and `UnaryExpr.Type` call `Type` on the wrapped expression
   and `checkAST` recurses once per level, calling `Type` at each, so a query
   nested N parentheses deep cost O(N²) time and O(N) goroutine stack to
-  parse. 100,000 levels took over a minute, and the few megabytes of
+  parse. The parser alone took 50 s for 100,000 levels, and the few megabytes of
   parentheses an HTTP form body admits overflowed the stack. The patch
   changes no answer or error, only how the chain is walked, so the parser
   still accepts and rejects exactly what the release does. The `.N` revision
