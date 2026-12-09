@@ -39,7 +39,9 @@ INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, Duration, Spa
     ('b0000000000000000000000000000d02', '0000000000020001', '', toDateTime64('2026-01-01 10:10:00', 9), 1000000000, 'root'),
     ('b0000000000000000000000000000d02', '0000000000020002', '0000000000020001', toDateTime64('2026-01-01 10:11:00', 9), 1000000000, 'child-a');
 -- expected_rows --
-[]
+[
+  ["root", {"__cerberus_parentSpanID": "", "__cerberus_traceDurationNs": "961000000000", "__cerberus_traceID": "b0000000000000000000000000000d01"}, "2026-01-01T09:50:00Z", 3]
+]
 -- parity --
 oracle: tempo
 endpoint: /api/search
