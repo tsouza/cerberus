@@ -20,6 +20,14 @@
 // ClickHouse in the same process so that machine speed cancels, and
 // ClickHouse must analyse the integer chain within maxChainAnalysisSeconds.
 //
+// PRONG 3 pins #4716's tall integer chains: the tallest integer `/`, `%` and
+// `^` chains the default size cap admits must lower and emit into a statement
+// of at most tallIntegerChainStatementBytes, where lowering each operation
+// rendered past the statement-size bound; and the shortest chain computed in
+// folds (lowerIntegerChain) must take at most foldedChainWallRatioBound times
+// the wall of the longest one lowerIntegerTree computes, over
+// foldedChainRows spans.
+//
 // Build-tagged chdb; rides `just perf-chdb`.
 package perf
 
@@ -75,8 +83,8 @@ var chainOperatorCounts = []int{1, 2, 3, 4, 8, 16, 30, 120}
 var distinctChainOperatorCounts = []int{1, 2, 3, 4, 8, 16, 30}
 
 // moduloChainOperatorCounts are the lengths PRONG 2 runs a chain with `%`
-// at. A float `%` is the emitter's modulo emulation, which costs each span a
-// fold of its own, so these stop shorter.
+// at. A float `%` is Go's math.Mod, which costs each span several integer
+// operations of its own, so these stop shorter.
 var moduloChainOperatorCounts = []int{2, 4, 8, 16}
 
 // inlineChainOperators is the longest integer chain lowered with its
@@ -117,7 +125,7 @@ const arithmeticChainDDL = `CREATE OR REPLACE TABLE otel_traces (
     ResourceAttributes Map(String, String)
 ) ENGINE = MergeTree ORDER BY (TraceId, SpanId)`
 
-func arithmeticChainInsert() string {
+func arithmeticChainInsert(rows int) string {
 	return fmt.Sprintf(`INSERT INTO otel_traces (Timestamp, TraceId, SpanId, SpanAttributes, ResourceAttributes)
 SELECT toDateTime64('2026-05-01 00:00:00', 9) + INTERVAL number MICROSECOND,
        leftPad(lower(hex(intDiv(number, 8))), 32, '0'),
@@ -126,7 +134,7 @@ SELECT toDateTime64('2026-05-01 00:00:00', 9) + INTERVAL number MICROSECOND,
            'b', toString(number %% 7 + 1), 'c', toString(number %% 5 + 1), 'd', toString(number %% 3 + 1),
            'e', toString(number %% 11 + 1), 'f', toString(number %% 13 + 1), 'g', toString(number %% 17 + 1)),
        map('service.name', 'svc')
-FROM numbers(%d)`, arithmeticChainFloatEvery, arithmeticChainDistinctValues, arithmeticChainRows)
+FROM numbers(%d)`, arithmeticChainFloatEvery, arithmeticChainDistinctValues, rows)
 }
 
 // lowerSearchSQL parses, lowers, optimises and emits query as /api/search
@@ -240,7 +248,7 @@ func TestArithmeticChainExecutionCost(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open chdb session: %v", err)
 	}
-	for _, stmt := range []string{arithmeticChainDDL, arithmeticChainInsert()} {
+	for _, stmt := range []string{arithmeticChainDDL, arithmeticChainInsert(arithmeticChainRows)} {
 		if _, err := sessionQuery(sess, stmt); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
@@ -335,4 +343,80 @@ func bestOfSessionWall(t *testing.T, sess *chdb.Session, query string) chainCost
 		}
 	}
 	return cost
+}
+
+// tallIntegerChainStatementBytes is the most a tall integer chain's search
+// statement may take: a fold writes a repeated operation once, so each of
+// the tallest chains measured about 4 KiB; lowering each operation rendered
+// at least 515 KiB for the tallest `%` chain.
+const tallIntegerChainStatementBytes = 16 << 10
+
+// tallIntegerChainUnits are the repeated operations of the tallest integer
+// chains PRONG 3 lowers.
+var tallIntegerChainUnits = []string{" / 1", " % 7", " ^ 1"}
+
+// The chains PRONG 3 times: of treeChainOperations operations, the most
+// lowerIntegerTree computes (internal/traceql's
+// maxRegionedArithmeticOperations), and of one more, the shortest
+// lowerIntegerChain folds, over foldedChainRows spans, as many as the tree
+// computes in about a second. A `^` chain that long is past ClickHouse's
+// max_ast_depth in the tree, so only `/` and `%` are timed.
+const (
+	treeChainOperations = 4096
+	foldedChainRows     = 20_000
+)
+
+var foldedChainUnits = []string{" / 1", " % 7"}
+
+// foldedChainWallRatioBound is the most the shortest folded chain's wall may
+// be over the longest tree's: no slower, with headroom for runner noise. The
+// fold measured 0.3x the tree in chDB 26.5.
+const foldedChainWallRatioBound = 1.5
+
+func TestTallIntegerChainCost(t *testing.T) {
+	for _, unit := range tallIntegerChainUnits {
+		const head, tail = "{ .a", " > 0 }"
+		query := head + strings.Repeat(unit, (schema.DefaultMaxQueryExpressionSizeBytes-len(head)-len(tail))/len(unit)) + tail
+		sqlText, args, err := lowerSearchSQL(query)
+		if err != nil {
+			t.Errorf("%q chain (%d bytes): %v", unit, len(query), err)
+			continue
+		}
+		statement := profile.InlineArgs(sqlText, args)
+		t.Logf("%q chain (%d bytes): %d-byte statement", unit, len(query), len(statement))
+		if len(statement) > tallIntegerChainStatementBytes {
+			t.Errorf("%q chain (%d bytes): %d-byte statement, past %d", unit, len(query), len(statement), tallIntegerChainStatementBytes)
+		}
+	}
+
+	sess, err := chdb.NewSession("")
+	if err != nil {
+		t.Fatalf("open chdb session: %v", err)
+	}
+	for _, stmt := range []string{arithmeticChainDDL, arithmeticChainInsert(foldedChainRows)} {
+		if _, err := sessionQuery(sess, stmt); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	t.Cleanup(func() { _, _ = sessionQuery(sess, "DROP TABLE IF EXISTS otel_traces") })
+	chain := func(unit string, n int) string { return "{ .a" + strings.Repeat(unit, n) + " > 1 }" }
+	for _, unit := range foldedChainUnits {
+		treeSQL, _, _ := lowerSearchSQL(chain(unit, treeChainOperations))
+		foldedSQL, _, _ := lowerSearchSQL(chain(unit, treeChainOperations+1))
+		if len(foldedSQL) >= len(treeSQL) {
+			t.Fatalf("%q: the %d-operation chain renders %d bytes, the %d-operation one %d: the longer one is not folded",
+				unit, treeChainOperations+1, len(foldedSQL), treeChainOperations, len(treeSQL))
+		}
+		tree := bestOfSessionWall(t, sess, chain(unit, treeChainOperations))
+		folded := bestOfSessionWall(t, sess, chain(unit, treeChainOperations+1))
+		ratio := folded.wall / tree.wall
+		t.Logf("%q: %d operations %.1fms, %d %.1fms: %.2fx", unit, treeChainOperations, tree.wall*1000,
+			treeChainOperations+1, folded.wall*1000, ratio)
+		if folded.rows != tree.rows {
+			t.Errorf("%q: the folded chain reads %q, the tree %q", unit, folded.rows, tree.rows)
+		}
+		if ratio > foldedChainWallRatioBound {
+			t.Errorf("%q: the folded chain took %.2fx the tree's wall, past %.1fx", unit, ratio, foldedChainWallRatioBound)
+		}
+	}
 }

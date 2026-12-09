@@ -17,12 +17,13 @@ import (
 	tempo "github.com/tsouza/cerberus/internal/traceql/ast"
 )
 
-// arithmeticChainSeed is four spans whose `a` is 1, -1, 2 and 0.5.
+// arithmeticChainSeed is four spans whose `a` is 1, -1, 2 and 0.5, and
+// whose `c` is 2, 1.5, -1 and 2.
 const arithmeticChainSeed = `INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, SpanAttributes) VALUES
-	('t1', 'one', '', toDateTime64('2024-01-01 00:00:00', 9), map('a', '1')),
-	('t1', 'minus_one', 'one', toDateTime64('2024-01-01 00:00:00', 9), map('a', '-1')),
-	('t1', 'two', 'one', toDateTime64('2024-01-01 00:00:00', 9), map('a', '2')),
-	('t1', 'half', 'one', toDateTime64('2024-01-01 00:00:00', 9), map('a', '0.5'))`
+	('t1', 'one', '', toDateTime64('2024-01-01 00:00:00', 9), map('a', '1', 'c', '2')),
+	('t1', 'minus_one', 'one', toDateTime64('2024-01-01 00:00:00', 9), map('a', '-1', 'c', '1.5')),
+	('t1', 'two', 'one', toDateTime64('2024-01-01 00:00:00', 9), map('a', '2', 'c', '-1')),
+	('t1', 'half', 'one', toDateTime64('2024-01-01 00:00:00', 9), map('a', '0.5', 'c', '2'))`
 
 // TestLongArithmeticChainAnswersTempo_ChDB pins #4701: an arithmetic chain
 // of more operations than ClickHouse's parser takes nested is answered, with
@@ -81,6 +82,17 @@ func TestLongIntegerChainAnswersTempo_ChDB(t *testing.T) {
 		{"wrapping products", "{ .a" + strings.Repeat(" * 2", 64) + ones("/", tallest) + " = 0 }", []string{"minus_one", "one", "two"}},
 		// A unary minus over the chain is one step of it.
 		{"negation", "{ -(.a / 2" + ones("/", tallest) + ") / 1 = 0 }", []string{"minus_one", "one"}},
+		// Alternating operations: a / 2 * 2 is 0 for a = ±1, 2 for 2, and
+		// 0.5 for half, where 1.0 / 2 * 2 would be 1.
+		{"alternating", "{ .a" + strings.Repeat(" / 2 * 2", tallest/2) + " = 0 }", []string{"minus_one", "one"}},
+		// Over two attributes each operation is an integer one where both
+		// its operands are integers: a / c is 1 / 2 = 0 for one, -1 / 1.5
+		// for minus_one, 2 / -1 = -2 for two, and 0.5 / 2 for half.
+		{"two attributes", "{ .a / .c" + ones("/", tallest) + " = 0 }", []string{"one"}},
+		{"two attributes, negative", "{ .a / .c" + ones("/", tallest) + " < 0 }", []string{"minus_one", "two"}},
+		// c / 4 is an integer, 0, wherever c is, before a float a divides
+		// it: 0 / 0.5 is 0 for half, where 2.0 / 4 / 0.5 would be 1.
+		{"integer before a float", "{ .c / 4" + ones("/", tallest) + " / .a = 0 }", []string{"half", "one", "two"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.check(t, db) })
 	}

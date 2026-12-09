@@ -75,7 +75,7 @@ const maxRegionedArithmeticOperations = 4096
 
 // maxNestedModuloOperations is the most float `%` of a chain
 // lowerFloatArithmeticChain leaves to the nested lowering. The emitter
-// writes `%` as a modulo emulation of about 400 AST elements, so a chain of
+// writes `%` as an expression of about 300 AST elements, so a chain of
 // them nested reaches ClickHouse's max_ast_elements (50,000 by default) long
 // before its depth; past this many, the chain's `%` are folded
 // (arithmeticFold).

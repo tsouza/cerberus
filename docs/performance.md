@@ -117,7 +117,13 @@ the plan before any rule runs.
   operations other than `&&` alone takes this form too. A float arithmetic
   chain longer than
   4,096 operations is computed in `arrayFold`s over its operands; a shorter one
-  keeps its nested operations.
+  keeps its nested operations. An integer arithmetic chain longer than 4,096
+  operations over attributes and integer literals is one `arrayFold` carrying
+  its integer and float values, and a fold writes each run of a repeated
+  operand once.
+- **Float modulo.** A float `%` is Go's `math.Mod`, computed as the integer
+  remainder of its operands' significands in a `UInt128`, with further
+  `UInt256` steps only where the quotient passes 2^75.
 
 ### Optimizer (`internal/optimizer`)
 
