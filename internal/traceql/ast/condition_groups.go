@@ -155,11 +155,10 @@ func flattenConditions(e FieldExpression, parent Operator) []conditionOperation 
 }
 
 // orBranches appends to branches, in order, the branches of the OR b and of
-// the ORs directly under it, which the reference flattens into the one OR
-// operation of the outermost. The caller deduplicates them once: dropping
-// each branch that repeats an earlier one leaves the same branches whether
-// the ORs beneath were deduplicated first or not, and once builds each
-// branch's key once, however long the chain of ORs.
+// every OR in the chain of ORs beneath it, which the reference gathers into
+// the one OR operation of the outermost (flattenExprToOperations). The
+// caller deduplicates them once, as the reference does, so each branch's
+// key is built once however long the chain.
 func orBranches(b *BinaryOperation, branches [][]FetchCondition) [][]FetchCondition {
 	for _, side := range []FieldExpression{b.LHS, b.RHS} {
 		if or, ok := side.(*BinaryOperation); ok && or.Op == OpOr {

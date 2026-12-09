@@ -11,8 +11,7 @@ import (
 )
 
 // deepParenthesesDepth and deepParenthesesOperations shape
-// deepParenthesesTagQuery: 900,000 bytes, within Go's 1 MiB request-header
-// limit.
+// deepParenthesesTagQuery: 900,000 bytes, about 340,000 tokens.
 const deepParenthesesDepth, deepParenthesesOperations = 9_998, 80_000
 
 // deepParenthesesTagQuery is a tag-discovery query whose strict parse fails on
@@ -31,9 +30,10 @@ const maxDeepParenthesesCleanTime = 5 * time.Second
 
 // TestDeepParenthesesTagQueryCleansInLinearTime pins that the lenient
 // cleanup of a tag-discovery query is linear in its tokens however deep its
-// parentheses nest: the emptied parentheses go, and the query narrows
-// nothing, as reference Tempo's lenient extraction
-// (pkg/traceql/lenient_extract.go) answers.
+// parentheses nest. The emptied parentheses go, so the query parses
+// leniently to a spanset operation, by which reference Tempo's lenient
+// extraction (pkg/traceql/lenient_extract.go) narrows nothing: no condition
+// groups and no error.
 func TestDeepParenthesesTagQueryCleansInLinearTime(t *testing.T) {
 	t.Parallel()
 	q := deepParenthesesTagQuery()
@@ -59,6 +59,13 @@ func TestDeepParenthesesTagQueryCleansInLinearTime(t *testing.T) {
 	}
 	if !ok || !slices.Equal(kinds(cleaned), kinds(emptied)) {
 		t.Errorf("cleanLenient left %v, %d tokens; want the %d of the query with its parentheses gone", ok, len(cleaned), len(emptied))
+	}
+	root, err := ParseLenient(q)
+	if err != nil {
+		t.Fatalf("ParseLenient: %v", err)
+	}
+	if _, isOperation := root.Pipeline.Elements[0].(SpansetOperation); !isOperation {
+		t.Errorf("ParseLenient opens with %T; want a spanset operation", root.Pipeline.Elements[0])
 	}
 	if groups, err := ExtractConditionGroups(q); groups != nil || err != nil {
 		t.Errorf("ExtractConditionGroups = %s, %v; want no groups and no error", renderGroups(groups), err)
@@ -222,7 +229,9 @@ func TestCleanDanglingConnectorsMatchesWholePasses(t *testing.T) {
 		}
 	}
 	const randomCleanSequences, longestRandomCleanSequence = 5_000, 64
-	rng := rand.New(rand.NewPCG(4679, 4681))
+	// cleanSeed fixes the random sequences, so a failure reproduces.
+	const cleanSeed = 4679
+	rng := rand.New(rand.NewPCG(cleanSeed, cleanSeed))
 	for range randomCleanSequences {
 		digits := make([]int, 1+rng.IntN(longestRandomCleanSequence))
 		for i := range digits {
@@ -233,9 +242,10 @@ func TestCleanDanglingConnectorsMatchesWholePasses(t *testing.T) {
 	}
 }
 
-// flattenConditionsByLevels is the walk flattenConditions makes, as the
-// reference's flattenExprToOperations makes it when every OR deduplicates
-// its own branches, the ORs beneath it included.
+// flattenConditionsByLevels is the walk flattenConditions makes, computed
+// with every OR deduplicating its own branches, the ORs beneath it included.
+// The reference deduplicates only at the outermost OR of a chain; keeping
+// each branch's first occurrence gives the same branches either way.
 func flattenConditionsByLevels(e FieldExpression, parent Operator) []conditionOperation {
 	b, ok := e.(*BinaryOperation)
 	if !ok || (b.Op != OpAnd && b.Op != OpOr) {
@@ -274,7 +284,9 @@ func flattenConditionsByLevels(e FieldExpression, parent Operator) []conditionOp
 // repeat.
 func randomConditionExpr(rng *rand.Rand, depth int) string {
 	const distinctOperands = 3
-	if depth == 0 || rng.IntN(3) == 0 {
+	// One operand in leafOdds is a comparison before the depth runs out.
+	const leafOdds = 3
+	if depth == 0 || rng.IntN(leafOdds) == 0 {
 		return "." + string(rune('a'+rng.IntN(2))) + " = " + strconv.Itoa(rng.IntN(distinctOperands))
 	}
 	op := " && "
@@ -298,7 +310,9 @@ func TestFlattenConditionsMatchesDedupByLevel(t *testing.T) {
 		corpus = append(corpus, tc.query)
 	}
 	const randomFilters, randomFilterDepth = 1_000, 5
-	rng := rand.New(rand.NewPCG(4681, 4679))
+	// flattenSeed fixes the random filters, so a failure reproduces.
+	const flattenSeed = 4681
+	rng := rand.New(rand.NewPCG(flattenSeed, flattenSeed))
 	for range randomFilters {
 		corpus = append(corpus, "{ "+randomConditionExpr(rng, randomFilterDepth)+" }")
 	}
