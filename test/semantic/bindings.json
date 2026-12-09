@@ -344,6 +344,78 @@
       "status": "active"
     },
     {
+      "id": "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-STRUCTURAL-PARENT-BEFORE-SPAN-SPEC",
+      "contract": "TRACEQL-STATEMENT-WINDOW-PER-TRACE-LOOKBACK",
+      "verifier": "VERIFIER-SPEC-FIXTURE-ROUNDTRIP",
+      "evidence_class": "execution",
+      "independence_group": "metrics-window-spec-fixture",
+      "test_ref": "test/spec/traceql/metrics_window_structural_parent_before_input_span.txtar",
+      "status": "active"
+    },
+    {
+      "id": "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-NESTED-SET-ROOT-BEFORE-SPAN-SPEC",
+      "contract": "TRACEQL-STATEMENT-WINDOW-PER-TRACE-LOOKBACK",
+      "verifier": "VERIFIER-SPEC-FIXTURE-ROUNDTRIP",
+      "evidence_class": "execution",
+      "independence_group": "metrics-window-spec-fixture",
+      "test_ref": "test/spec/traceql/metrics_window_nested_set_root_before_input_span.txtar",
+      "status": "active"
+    },
+    {
+      "id": "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-STRUCTURAL-ANCESTOR-SPEC",
+      "contract": "TRACEQL-STATEMENT-WINDOW-PER-TRACE-LOOKBACK",
+      "verifier": "VERIFIER-SPEC-FIXTURE-ROUNDTRIP",
+      "evidence_class": "execution",
+      "independence_group": "search-window-spec-fixture",
+      "test_ref": "test/spec/traceql/search_window_structural_ancestor_before_window.txtar",
+      "status": "active"
+    },
+    {
+      "id": "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-STRUCTURAL-PARENT-SPEC",
+      "contract": "TRACEQL-STATEMENT-WINDOW-PER-TRACE-LOOKBACK",
+      "verifier": "VERIFIER-SPEC-FIXTURE-ROUNDTRIP",
+      "evidence_class": "execution",
+      "independence_group": "search-window-spec-fixture",
+      "test_ref": "test/spec/traceql/search_window_structural_parent_before_window.txtar",
+      "status": "active"
+    },
+    {
+      "id": "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-STRUCTURAL-NEGATED-SPEC",
+      "contract": "TRACEQL-STATEMENT-WINDOW-PER-TRACE-LOOKBACK",
+      "verifier": "VERIFIER-SPEC-FIXTURE-ROUNDTRIP",
+      "evidence_class": "execution",
+      "independence_group": "search-window-spec-fixture",
+      "test_ref": "test/spec/traceql/search_window_structural_negated_ancestor_before_window.txtar",
+      "status": "active"
+    },
+    {
+      "id": "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-STRUCTURAL-NEGATED-ROOT-SPEC",
+      "contract": "TRACEQL-STATEMENT-WINDOW-PER-TRACE-LOOKBACK",
+      "verifier": "VERIFIER-SPEC-FIXTURE-ROUNDTRIP",
+      "evidence_class": "execution",
+      "independence_group": "search-window-spec-fixture",
+      "test_ref": "test/spec/traceql/search_window_structural_negated_any_ancestor_before_window.txtar",
+      "status": "active"
+    },
+    {
+      "id": "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-NESTED-SET-SPEC",
+      "contract": "TRACEQL-STATEMENT-WINDOW-PER-TRACE-LOOKBACK",
+      "verifier": "VERIFIER-SPEC-FIXTURE-ROUNDTRIP",
+      "evidence_class": "execution",
+      "independence_group": "search-window-spec-fixture",
+      "test_ref": "test/spec/traceql/search_window_nested_set_select_span_after_window.txtar",
+      "status": "active"
+    },
+    {
+      "id": "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-STRUCTURE-TAB-SPEC",
+      "contract": "TRACEQL-STATEMENT-WINDOW-PER-TRACE-LOOKBACK",
+      "verifier": "VERIFIER-SPEC-FIXTURE-ROUNDTRIP",
+      "evidence_class": "execution",
+      "independence_group": "search-window-spec-fixture",
+      "test_ref": "test/spec/traceql/search_window_structure_tab_span_after_window.txtar",
+      "status": "active"
+    },
+    {
       "id": "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-TRACE-LONGER-THAN-LOOKBACK-SPEC",
       "contract": "TRACEQL-STATEMENT-WINDOW-PER-TRACE-LOOKBACK",
       "verifier": "VERIFIER-SPEC-FIXTURE-ROUNDTRIP",
@@ -416,6 +488,15 @@
       "status": "active"
     },
     {
+      "id": "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-PARTNERS-HANDLER",
+      "contract": "TRACEQL-STATEMENT-WINDOW-PER-TRACE-LOOKBACK",
+      "verifier": "VERIFIER-CHDB-HANDLER-ROUNDTRIP",
+      "evidence_class": "execution",
+      "independence_group": "search-window-drain-handler-chdb",
+      "test_ref": "internal/api/tempo/search_window_partners_chdb_test.go:TestSearch_WindowPartners_ChDB",
+      "status": "active"
+    },
+    {
       "id": "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
       "contract": "TRACEQL-STATEMENT-WINDOW-PER-TRACE-LOOKBACK",
       "verifier": "VERIFIER-GO-UNIT-TEST",
@@ -484,7 +565,7 @@
       "verifier": "VERIFIER-GO-UNIT-TEST",
       "evidence_class": "execution",
       "independence_group": "statement-window-emit-shape",
-      "test_ref": "internal/traceql/per_trace_window_search_test.go:TestSearchCohortStructuralClosureReadsWidenedWindow",
+      "test_ref": "internal/traceql/per_trace_window_search_test.go:TestSearchStructuralClosuresReadTraceWindow",
       "status": "active"
     },
     {

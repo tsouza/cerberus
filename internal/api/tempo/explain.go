@@ -97,10 +97,6 @@ func (l *explainLang) parseMetrics(ctx context.Context, expr *traceql.RootExpr) 
 	}
 	start, end := traceql_lower.SearchWindow(ctx)
 	start, end = alignMetricsWindow(start, end, l.step)
-	// Thread the aligned window so the universal recursive-arm stamp bounds a
-	// metrics-over-structural source (`{ } >> { } | rate()`) the RangeWindow wrap
-	// cannot reach below.
-	ctx = traceql_lower.WithSearchWindow(ctx, start, end)
 	plan, err := traceql_lower.Lower(ctx, expr, l.schema)
 	if err != nil {
 		return nil, engine.Meta{}, fmt.Errorf("%w: %w", errLowerStage, err)

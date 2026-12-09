@@ -117,10 +117,12 @@ func isSpansetGuard(predicate chplan.Expr) bool {
 // <traces>, SpansetOperationMultipleMessage) = 0` over the rows it filters,
 // where <traces> are the traces whose counted spans hold more than one
 // distinct combination of keys: more than one spanset. The rows that raise
-// are the operands' own rows, inside the request window, so only a trace the
-// search evaluates can fail; the count reads the whole trace (its cohort
-// subquery takes the per-trace window), as Tempo's joinSpansets counts the
-// spansets of each trace it evaluates.
+// are the operands' own rows inside the statement window — a partner
+// operand reads the widened window, and its raise fires only for its rows
+// inside the statement window (chplan.WindowTraceEvaluation) — so only a
+// trace the search evaluates can fail; the count reads the whole trace (its
+// cohort subquery takes the per-trace window), as Tempo's joinSpansets counts
+// the spansets of each trace it evaluates.
 //
 // Each key is counted as the pair (isNotNull(key), assumeNotNull(key)), never
 // NULL: ClickHouse's uniqExact skips a row whose argument is NULL, and its
@@ -130,7 +132,8 @@ func isSpansetGuard(predicate chplan.Expr) bool {
 func raiseOnMultipleSpansets(counted chplan.Node, keys []chplan.Expr, s schema.Traces) chplan.Expr {
 	counts := make([]chplan.Expr, 0, len(keys)*2)
 	for _, key := range keys {
-		counts = append(counts,
+		counts = append(
+			counts,
 			&chplan.FuncCall{Fn: chplan.FnIsNotNull, Args: []chplan.Expr{chplan.CloneExpr(key)}},
 			&chplan.FuncCall{Fn: chplan.FnAssumeNotNull, Args: []chplan.Expr{chplan.CloneExpr(key)}},
 		)

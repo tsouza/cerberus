@@ -28,18 +28,12 @@ import (
 // recursive scan is caught at the chokepoint regardless.
 
 // lowerMetricsRangeWindow lowers a TraceQL metrics query (rate / count_over_time)
+// as the metrics handlers do — with no request window on the lowering ctx —
 // and wraps it in the chplan.RangeWindow that /api/metrics/query_range builds
-// (mirroring api/tempo/grpc_exports.go). searchWindowed controls whether the
-// request window is threaded onto the lowering ctx via WithSearchWindow — i.e.
-// whether lowering arms the emitter-synthetic recursive arm's window (its
-// TimestampColumn), which the emit chokepoint then sets to the RangeWindow's
-// input span.
-//
-// With searchWindowed=false the RangeWindow grid still carries the request window
-// (rendered as toDateTime64), but the recursive arm has no TimestampColumn, so
-// its inner otel_traces scan is windowless — exactly the metrics-path F1 hole (a
-// future edit dropping the WithSearchWindow line in the handler).
-func lowerMetricsRangeWindow(t *testing.T, q string, searchWindowed bool) chplan.Node {
+// (mirroring api/tempo/grpc_exports.go). The emit chokepoint derives every
+// recursive scan's window from that RangeWindow
+// (chplan.BoundMetricsPerTraceSubqueries).
+func lowerMetricsRangeWindow(t *testing.T, q string) chplan.Node {
 	t.Helper()
 	s := schema.DefaultOTelTraces()
 	expr, err := ast.Parse(q)
@@ -47,12 +41,7 @@ func lowerMetricsRangeWindow(t *testing.T, q string, searchWindowed bool) chplan
 		t.Fatalf("parse %q: %v", q, err)
 	}
 	start, end := scanWindowEmitBounds()
-	ctx := context.Background()
-	if searchWindowed {
-		ctx = tql.WithSearchTraceLimit(ctx, scanWindowEmitLimit)
-		ctx = tql.WithSearchWindow(ctx, start, end)
-	}
-	plan, err := tql.Lower(ctx, expr, s)
+	plan, err := tql.Lower(context.Background(), expr, s)
 	if err != nil {
 		t.Fatalf("lower %q: %v", q, err)
 	}
@@ -66,28 +55,32 @@ func lowerMetricsRangeWindow(t *testing.T, q string, searchWindowed bool) chplan
 	}
 }
 
-// TestEmitUniversalGuard_StructuralMetricsConstructionProof is the metrics-path
-// proof. `{ } >> { } | rate()` lowers to a structural-closure WITH RECURSIVE
-// under a rate range window. Without WithSearchWindow the recursive STEP arm is
-// windowless while the range-window grid renders its bound as toDateTime64 (never
-// fromUnixTimestamp64Nano) — the precise shape the pre-fix matcher missed. Emit
-// without WithSpansTable, so only the universal backstop can fire.
-func TestEmitUniversalGuard_StructuralMetricsConstructionProof(t *testing.T) {
+// TestEmitUniversalGuard_StructuralConstructionProof is the structural
+// closure's proof. `{ .service.name = "a" } >> { .http.status_code = 500 }`
+// lowers to a structural-closure WITH RECURSIVE; lowered with a window, its
+// leaf scans carry the window and the statement is armed. Zeroing the
+// closure's own window alone simulates a lowering that stamped every node but
+// this one. Emit without WithSpansTable: only the universal backstop can catch
+// the now-windowless recursive arms.
+//
+// The metrics path has no such hole to simulate: `{ } >> { } | rate()`
+// lowered with no request window, as the metrics handlers lower it, emits
+// cleanly, its recursive arms windowed from the RangeWindow at emit.
+func TestEmitUniversalGuard_StructuralConstructionProof(t *testing.T) {
 	t.Parallel()
-	const q = `{ } >> { } | rate()`
+	start, end := scanWindowEmitBounds()
 
-	// F1-hole shape: windowless inner recursive scan, window only on the grid.
-	plan := lowerMetricsRangeWindow(t, q, false)
+	plan := lowerWindowedSearch(t, `{ .service.name = "a" } >> { .http.status_code = 500 }`, start, end)
+	if _, _, err := chsql.Emit(context.Background(), plan); err != nil {
+		t.Fatalf("windowed structural plan must emit cleanly, got %v", err)
+	}
+	zeroStructuralWindows(plan)
 	if _, _, err := chsql.Emit(context.Background(), plan); !errors.Is(err, chsql.ErrUnboundedSpansScan) {
-		t.Fatalf("windowless structural-metrics recursive scan must be rejected by the universal backstop, got %v", err)
+		t.Fatalf("windowless structural recursive arm must be rejected by the universal backstop, got %v", err)
 	}
 
-	// Threading the request window (the production path) bounds the recursive
-	// arm: the same shape now emits cleanly — proving the guard does not false
-	// reject the windowed query.
-	ok := lowerMetricsRangeWindow(t, q, true)
-	if _, _, err := chsql.Emit(context.Background(), ok); err != nil {
-		t.Fatalf("windowed structural-metrics plan must emit cleanly, got %v", err)
+	if _, _, err := chsql.Emit(context.Background(), lowerMetricsRangeWindow(t, `{ } >> { } | rate()`)); err != nil {
+		t.Fatalf("structural metrics windowed at emit must emit cleanly, got %v", err)
 	}
 }
 
@@ -125,11 +118,11 @@ func TestEmitUniversalGuard_NegativesPass(t *testing.T) {
 	t.Parallel()
 
 	// Simple `{ } | rate()` — matrix-family pass-through scan, no recursive arm.
-	if _, _, err := chsql.Emit(context.Background(), lowerMetricsRangeWindow(t, `{ } | rate()`, false)); err != nil {
+	if _, _, err := chsql.Emit(context.Background(), lowerMetricsRangeWindow(t, `{ } | rate()`)); err != nil {
 		t.Fatalf("simple windowed matrix metrics must emit cleanly, got %v", err)
 	}
-	// Windowed structural recursive arm (window threaded onto the inner scan).
-	if _, _, err := chsql.Emit(context.Background(), lowerMetricsRangeWindow(t, `{ } >> { } | rate()`, true)); err != nil {
+	// Structural recursive arm, windowed from the RangeWindow at emit.
+	if _, _, err := chsql.Emit(context.Background(), lowerMetricsRangeWindow(t, `{ } >> { } | rate()`)); err != nil {
 		t.Fatalf("windowed structural metrics must emit cleanly, got %v", err)
 	}
 }

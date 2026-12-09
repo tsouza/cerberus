@@ -154,8 +154,8 @@ func (e *emitter) emitNestedSetAnnotate(n *chplan.NestedSetAnnotate) error {
 	if n.TraceLimit > 0 {
 		// Fail closed: the bounded structure-tab path always carries a request
 		// window (the search handler clamps to DefaultSearchLookback), so on the
-		// production search path a zero window here means the walk's anchor /
-		// step scans would read full retention behind the inert TraceId-IN.
+		// production search path a zero ranking window here means the top-N
+		// scope scan would read full retention.
 		if err := requireSpansScanWindow(e.ctxSpansTable, n.SpansTable, n.TimestampColumn, n.WindowStartNano, n.WindowEndNano); err != nil {
 			return err
 		}
@@ -167,6 +167,12 @@ func (e *emitter) emitNestedSetAnnotate(n *chplan.NestedSetAnnotate) error {
 		}
 	}
 
+	// Fail closed: on the production search path a numbering whose walk
+	// opted into windowing (TimestampColumn set) but reaches emit with a zero
+	// trace window would read full retention behind the inert TraceId-IN.
+	if err := requireSpansScanWindow(e.ctxSpansTable, n.SpansTable, n.TimestampColumn, n.ScanStartNano, n.ScanEndNano); err != nil {
+		return err
+	}
 	numbering, err := e.buildNestedSetNumbering(n, scope)
 	if err != nil {
 		return err
@@ -235,8 +241,9 @@ func (e *emitter) buildNestedSetNumbering(n *chplan.NestedSetAnnotate, scope Fra
 
 	// Anchor: the root spans (parentlessFrag) of every trace the
 	// input touches. The trace-id IN scope keeps the walk off
-	// unrelated traces; the walk itself is NOT time-bounded (Tempo
-	// numbers whole traces at ingest, search window notwithstanding).
+	// unrelated traces; the walk itself reads the trace window, not the
+	// statement window (Tempo numbers whole traces at ingest, search
+	// window notwithstanding).
 	// `_depth` seeds at 0 and increments one per child level; the
 	// recursive step bounds it (`c._depth < <cap>`) so a span-id cycle
 	// degrades to a partial numbering instead of erroring with CH code
@@ -270,19 +277,17 @@ func (e *emitter) buildNestedSetNumbering(n *chplan.NestedSetAnnotate, scope Fra
 		return nil, err
 	}
 
-	// Direct request-window conjuncts on both the anchor and step `t` scans so
-	// ClickHouse partition-prunes them — the `TraceId IN (scope)` membership
-	// alone never prunes the toDate(Timestamp) partitions, so without these the
-	// walk reads full retention to satisfy the IN. Omitted (no-op) when the node
-	// was not window-stamped (Window* / TimestampColumn unset on the spec and
-	// unbounded paths), keeping that output byte-identical. On a metrics path
-	// the window is the RangeWindow's input span
-	// (chplan.BoundMetricsPerTraceSubqueries).
-	// On the windowed search path the numbering walk traverses only [start,end]
-	// spans: a trace whose intermediate spans straddle the window edge degrades
-	// to a partial numbering, the same residual approximation boundedRootScopeFrag
-	// already accepts (the kept top-N traces sit inside the window).
-	winLo, winHi := spansScanWindowFrags(n.TimestampColumn, n.WindowStartNano, n.WindowEndNano)
+	// Direct trace-window conjuncts on both the anchor and step `t` scans
+	// (NestedSetAnnotate.ScanStartNano: the statement window widened by the
+	// maximum trace duration, chplan.WindowTraceEvaluation), so the walk
+	// numbers a trace overlapping the statement window whole, from a root
+	// that may precede it, and ClickHouse partition-prunes both scans — the
+	// `TraceId IN (scope)` membership alone never prunes the
+	// toDate(Timestamp) partitions, so without these the walk reads full
+	// retention to satisfy the IN. Omitted (no-op) when the node was not
+	// window-stamped (Scan* / TimestampColumn unset on the spec and unbounded
+	// paths), keeping that output byte-identical.
+	winLo, winHi := spansScanWindowFrags(n.TimestampColumn, n.ScanStartNano, n.ScanEndNano)
 
 	anchorConds := appendNonNilFrags(
 		[]Frag{

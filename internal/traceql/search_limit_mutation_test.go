@@ -118,29 +118,33 @@ func TestSearchTraceLimit_MinimumPositiveRoundTrips(t *testing.T) {
 	}
 }
 
-// TestStampRecursiveScanWindow_EndOnlyStillStamps pins the
-// search_limit.go:`startNano == 0 && endNano == 0` guard in
-// stampRecursiveScanWindow. An end-only window (start zero, end set) has exactly one
-// operand true, so the AND is false and the walk proceeds to stamp the window
-// onto the StructuralJoin. The INVERT_LOGICAL mutant `||` would be true and
+// TestStampTraceWindow_EndOnlyStillStamps pins the
+// search_limit.go:stampTraceWindow:`start.IsZero() && end.IsZero()` guard.
+// An end-only window (start zero, end set) has exactly one
+// operand true, so the AND is false and the walk proceeds to stamp the trace
+// window, the request end widened by the maximum trace duration, onto the
+// StructuralJoin. The INVERT_LOGICAL mutant `||` would be true and
 // short-circuit the stamp, leaving the recursive step scan windowless (full-
 // retention scan — the GAP-3 OOM).
-func TestStampRecursiveScanWindow_EndOnlyStillStamps(t *testing.T) {
+func TestStampTraceWindow_EndOnlyStillStamps(t *testing.T) {
 	t.Parallel()
 	s := schema.DefaultOTelTraces()
 	end := time.Unix(1782573192, 0).UTC()
 	sj := &chplan.StructuralJoin{Left: &chplan.Scan{}, Right: &chplan.Scan{}}
 
-	got := stampRecursiveScanWindow(sj, time.Time{}, end, s).(*chplan.StructuralJoin)
-	if got.WindowEndNano != end.UnixNano() {
-		t.Errorf("WindowEndNano = %d; want %d (end-only window must still be stamped)", got.WindowEndNano, end.UnixNano())
+	got := stampTraceWindow(sj, scanWindowLowerLimit, time.Time{}, end, s).(*chplan.StructuralJoin)
+	if want := end.Add(s.MaxTraceDuration).UnixNano(); got.WindowEndNano != want {
+		t.Errorf("WindowEndNano = %d; want %d (end-only window must still be stamped)", got.WindowEndNano, want)
+	}
+	if got.WindowStartNano != 0 {
+		t.Errorf("WindowStartNano = %d; want 0 (an unset start stays unset)", got.WindowStartNano)
 	}
 	if got.TimestampColumn != s.TimestampColumn {
 		t.Errorf("TimestampColumn = %q; want %q (stamp must arm the step-scan window)", got.TimestampColumn, s.TimestampColumn)
 	}
 	// A fully-zero window is a genuine no-op: nothing stamped.
 	unstamped := &chplan.StructuralJoin{Left: &chplan.Scan{}, Right: &chplan.Scan{}}
-	if out := stampRecursiveScanWindow(unstamped, time.Time{}, time.Time{}, s).(*chplan.StructuralJoin); out.WindowEndNano != 0 || out.TimestampColumn != "" {
+	if out := stampTraceWindow(unstamped, scanWindowLowerLimit, time.Time{}, time.Time{}, s).(*chplan.StructuralJoin); out.WindowEndNano != 0 || out.TimestampColumn != "" {
 		t.Errorf("zero window stamped WindowEndNano=%d TimestampColumn=%q; want unchanged", out.WindowEndNano, out.TimestampColumn)
 	}
 }

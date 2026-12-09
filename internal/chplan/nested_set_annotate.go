@@ -49,10 +49,10 @@ type NestedSetAnnotate struct {
 	Input Node
 
 	// SpansTable is the span table the numbering walk reads — the same
-	// table Input ultimately scans. The walk deliberately ignores the
-	// query's time window: reference Tempo numbers the WHOLE trace at
-	// ingest, so spans outside the search window still occupy
-	// positions.
+	// table Input ultimately scans. Reference Tempo numbers the WHOLE trace
+	// at ingest, so spans outside the statement window still occupy
+	// positions: the walk reads the trace window (ScanStartNano), not the
+	// statement window.
 	SpansTable string
 
 	TraceIDColumn      string
@@ -89,11 +89,21 @@ type NestedSetAnnotate struct {
 	// the newest-N roots IN the window, not the newest-N ever. They must match
 	// the sibling BoundedTraceScope.Window* (the leaf gate) exactly, because
 	// boundedRootScopeFrag emits both and a divergence strands kept rows at the
-	// 0/0/0 LEFT-JOIN default. Note this windows the SELECTION of which traces
-	// to number, NOT the numbering walk itself, which still reads whole traces
-	// (Tempo numbers at ingest regardless of the search window).
+	// 0/0/0 LEFT-JOIN default. They window the SELECTION of which traces to
+	// number, NOT the numbering walk itself, which reads ScanStartNano.
 	WindowStartNano int64
 	WindowEndNano   int64
+	// ScanStartNano / ScanEndNano (unix nanoseconds, both inclusive,
+	// 0 = unset) bound the numbering walk's anchor and step scans of
+	// SpansTable to the statement's trace window: the statement window
+	// widened by the maximum trace duration on both sides (TraceWindow). A
+	// trace no longer than that duration which overlaps the statement window
+	// is numbered whole, from a root that may precede the window, and
+	// ClickHouse partition-prunes the walk, which the `TraceId IN (scope)`
+	// membership never does. Set by WindowTraceEvaluation; 0 leaves the walk
+	// unbounded (the spec/property harnesses).
+	ScanStartNano int64
+	ScanEndNano   int64
 
 	// ScopeBindingAlias, when non-empty, names the single-evaluation
 	// ClickHouse scalar binding that already holds this walk's TraceLimit
@@ -126,6 +136,8 @@ func (n *NestedSetAnnotate) Equal(other Node) bool {
 		n.TraceLimit != o.TraceLimit ||
 		n.WindowStartNano != o.WindowStartNano ||
 		n.WindowEndNano != o.WindowEndNano ||
+		n.ScanStartNano != o.ScanStartNano ||
+		n.ScanEndNano != o.ScanEndNano ||
 		n.ScopeBindingAlias != o.ScopeBindingAlias {
 		return false
 	}

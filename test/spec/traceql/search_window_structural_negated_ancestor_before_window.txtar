@@ -1,0 +1,159 @@
+# A windowed negated structural search sees an ancestor that starts before
+# the window: `{ name = "pay" } !>> { name = "commit" }`.
+#
+# The request window is [11:00:35, 12:00:00]; the relation reads its partner
+# spans, root walk and closure over it widened by the maximum trace duration
+# (1h), [10:00:35, 13:00:00], as reference Tempo evaluates the relation over
+# every span of each trace that overlaps the window.
+#
+#   trace d1  overlaps the window through a5 alone
+#     a1 root   'checkout' 10:59:00   before the window
+#     a2 ⤷ a1   'pay'      10:59:30   before the window
+#     a3 ⤷ a2   'query'    10:59:50   before the window
+#     a5 ⤷ a3   'commit'   11:00:40
+#   trace d4  inside the window
+#     e1 root   'checkout' 11:00:50
+#     e2 ⤷ e1   'commit'   11:00:55
+#   trace d5  inside the window
+#     f1 root   'commit'   11:01:00
+#
+# Matches e2 and f1, which have no `pay` ancestor; a5's ancestor a2 lies
+# before the window. Read over the request window alone, a5 would have no
+# ancestor and would match too.
+-- search_limit --
+20
+-- search_window --
+1777633235 1777636800
+-- query.traceql --
+{ name = "pay" } !>> { name = "commit" }
+-- seed --
+CREATE TABLE otel_traces (
+    TraceId String,
+    SpanId String,
+    ParentSpanId String,
+    SpanName String DEFAULT '',
+    Duration UInt64 DEFAULT 0,
+    Timestamp DateTime64(9),
+    ResourceAttributes Map(String, String) DEFAULT map(),
+    SpanAttributes Map(String, String) DEFAULT map(),
+    ServiceName String DEFAULT '',
+    StatusCode String DEFAULT '',
+    StatusMessage String DEFAULT '',
+    SpanKind String DEFAULT '',
+    ScopeName String DEFAULT '',
+    ScopeVersion String DEFAULT '',
+    Links Nested(TraceId String, SpanId String, TraceState String, Attributes Map(LowCardinality(String), String))
+) ENGINE = MergeTree ORDER BY (Timestamp, SpanId);
+INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, Duration, SpanName) VALUES
+    ('d1000000000000000000000000000001', '00000000000000a1', '',                 toDateTime64('2026-05-01 10:59:00', 9), 1000000000, 'checkout'),
+    ('d1000000000000000000000000000001', '00000000000000a2', '00000000000000a1', toDateTime64('2026-05-01 10:59:30', 9), 1000000000, 'pay'),
+    ('d1000000000000000000000000000001', '00000000000000a3', '00000000000000a2', toDateTime64('2026-05-01 10:59:50', 9), 1000000000, 'query'),
+    ('d1000000000000000000000000000001', '00000000000000a5', '00000000000000a3', toDateTime64('2026-05-01 11:00:40', 9), 1000000000, 'commit'),
+    ('d4000000000000000000000000000004', '00000000000000e1', '',                 toDateTime64('2026-05-01 11:00:50', 9), 1000000000, 'checkout'),
+    ('d4000000000000000000000000000004', '00000000000000e2', '00000000000000e1', toDateTime64('2026-05-01 11:00:55', 9), 1000000000, 'commit'),
+    ('d5000000000000000000000000000005', '00000000000000f1', '',                 toDateTime64('2026-05-01 11:01:00', 9), 1000000000, 'commit');
+-- expected_rows --
+[
+  ["commit", {"__cerberus_name": "=commit", "__cerberus_parentSpanID": "", "__cerberus_spanID": "00000000000000f1", "__cerberus_traceID": "d5000000000000000000000000000005"}, "2026-05-01T11:01:00Z", 1000000000],
+  ["commit", {"__cerberus_name": "=commit", "__cerberus_parentSpanID": "00000000000000e1", "__cerberus_spanID": "00000000000000e2", "__cerberus_traceID": "d4000000000000000000000000000004"}, "2026-05-01T11:00:55Z", 1000000000]
+]
+-- parity --
+oracle: tempo
+endpoint: /api/search
+scope: full
+-- args --
+[0] string = "pay"
+[1] string = "commit"
+[2] string = "="
+[3] string = ""
+[4] string = ""
+[5] string = "commit"
+[6] int64 = 1777633235000000000
+[7] int64 = 1777636800000000000
+[8] string = "pay"
+[9] int64 = 1777629635000000000
+[10] int64 = 1777640400000000000
+[11] string = "pay"
+[12] int64 = 1777629635000000000
+[13] int64 = 1777640400000000000
+-- args_optimized --
+[0] string = "__cerberus_traceID"
+[1] string = "__cerberus_parentSpanID"
+[2] string = "__cerberus_spanID"
+[3] string = "__cerberus_name"
+[4] string = "pay"
+[5] string = "commit"
+[6] string = "="
+[7] string = ""
+[8] string = ""
+[9] string = "commit"
+[10] int64 = 1777629635000000000
+[11] int64 = 1777640400000000000
+[12] string = "pay"
+[13] string = "commit"
+[14] string = "="
+[15] string = ""
+[16] string = ""
+[17] string = "commit"
+[18] int64 = 1777633235000000000
+[19] int64 = 1777636800000000000
+[20] string = "pay"
+[21] int64 = 1777629635000000000
+[22] int64 = 1777640400000000000
+[23] string = "pay"
+[24] int64 = 1777629635000000000
+[25] int64 = 1777640400000000000
+[26] string = "pay"
+[27] int64 = 1777629635000000000
+[28] int64 = 1777640400000000000
+[29] string = "pay"
+[30] string = "commit"
+[31] string = "="
+[32] string = ""
+[33] string = ""
+[34] string = "commit"
+[35] int64 = 1777633235000000000
+[36] int64 = 1777636800000000000
+[37] string = "pay"
+[38] int64 = 1777629635000000000
+[39] int64 = 1777640400000000000
+[40] string = "pay"
+[41] int64 = 1777629635000000000
+[42] int64 = 1777640400000000000
+[43] string = "pay"
+[44] int64 = 1777629635000000000
+[45] int64 = 1777640400000000000
+[46] string = "pay"
+[47] string = "commit"
+[48] string = "="
+[49] string = ""
+[50] string = ""
+[51] string = "commit"
+[52] int64 = 1777633235000000000
+[53] int64 = 1777636800000000000
+[54] string = "pay"
+[55] int64 = 1777629635000000000
+[56] int64 = 1777640400000000000
+[57] string = "pay"
+[58] int64 = 1777629635000000000
+[59] int64 = 1777640400000000000
+-- chplan --
+Project [TraceId, SpanId, Timestamp, FnIf(((SpanName = "pay") OR (SpanName = "commit")), FnIfNull(FnConcat("=", FnToString(SpanName)), ""), "") AS __cerberus_name]
+  StructuralJoin op=!>>
+    Filter predicate=((SpanName = "pay") AND ((Timestamp >= FnFromUnixNanos(1777629635000000000)) AND (Timestamp <= FnFromUnixNanos(1777640400000000000))))
+      Scan(otel_traces)
+    Filter predicate=((SpanName = "commit") AND ((Timestamp >= FnFromUnixNanos(1777633235000000000)) AND (Timestamp <= FnFromUnixNanos(1777636800000000000))))
+      Scan(otel_traces)
+-- settings --
+enable_analyzer=1
+enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
+log_comment=cerb:project;join
+max_bytes_before_external_group_by=536870912
+max_bytes_before_external_join=536870912
+max_bytes_before_external_sort=536870912
+min_table_rows_to_use_projection_index=0
+use_query_condition_cache=1
+-- sql --
+SELECT `TraceId`, `SpanId`, `Timestamp`, if(((`SpanName` = ?) OR (`SpanName` = ?)), ifNull(concat(?, toString(`SpanName`)), ?), ?) AS `__cerberus_name` FROM (SELECT R.`TraceId` AS `TraceId`, R.`SpanId` AS `SpanId`, R.`ParentSpanId` AS `ParentSpanId`, R.`SpanName` AS `SpanName`, R.`Duration` AS `Duration`, R.`Timestamp` AS `Timestamp`, R.`ResourceAttributes` AS `ResourceAttributes`, R.`SpanAttributes` AS `SpanAttributes`, R.`StatusCode` AS `StatusCode`, R.`StatusMessage` AS `StatusMessage`, R.`SpanKind` AS `SpanKind`, R.`ScopeName` AS `ScopeName`, R.`ScopeVersion` AS `ScopeVersion` FROM (SELECT * FROM `otel_traces` PREWHERE (`SpanName` = ?) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?))) AS R LEFT ANTI JOIN (WITH RECURSIVE _struct_closure_2 AS (SELECT DISTINCT `TraceId`, `SpanId`, `ParentSpanId`, 0 AS _depth FROM (SELECT * FROM (SELECT * FROM `otel_traces` PREWHERE (`SpanName` = ?) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?))) AS _rooted_l WHERE (`TraceId`, `SpanId`) GLOBAL IN (WITH RECURSIVE _struct_rooted_1 AS (SELECT DISTINCT `TraceId`, `SpanId`, `ParentSpanId`, 0 AS _depth FROM `otel_traces` WHERE `ParentSpanId` IN ('', '0000000000000000') AND `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM `otel_traces` PREWHERE (`SpanName` = ?) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)))) AND `Timestamp` >= fromUnixTimestamp64Nano(1777629635000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1777640400000000000) UNION ALL SELECT DISTINCT t.`TraceId`, t.`SpanId`, t.`ParentSpanId`, c._depth + 1 FROM `otel_traces` AS t INNER JOIN _struct_rooted_1 AS c ON t.`TraceId` = c.`TraceId` AND t.`ParentSpanId` = c.`SpanId` WHERE c._depth < 128 AND `Timestamp` >= fromUnixTimestamp64Nano(1777629635000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1777640400000000000)) SELECT DISTINCT `TraceId`, `SpanId` FROM _struct_rooted_1)) AS _seed WHERE `Timestamp` >= fromUnixTimestamp64Nano(1777629635000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1777640400000000000) UNION ALL SELECT DISTINCT t.`TraceId`, t.`SpanId`, t.`ParentSpanId`, c._depth + 1 FROM `otel_traces` AS t INNER JOIN _struct_closure_2 AS c ON t.`TraceId` = c.`TraceId` AND t.`ParentSpanId` = c.`SpanId` WHERE c._depth < 128 AND `Timestamp` >= fromUnixTimestamp64Nano(1777629635000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1777640400000000000)) SELECT DISTINCT `TraceId`, `SpanId` FROM _struct_closure_2 WHERE _depth > 0) AS L ON L.`TraceId` = R.`TraceId` AND L.`SpanId` = R.`SpanId`)
+-- sql_optimized --
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if(((`SpanName` = ?) OR (`SpanName` = ?)), ifNull(concat(?, toString(`SpanName`)), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT R.`TraceId` AS `TraceId`, R.`SpanId` AS `SpanId`, R.`ParentSpanId` AS `ParentSpanId`, R.`SpanName` AS `SpanName`, R.`Duration` AS `Duration`, R.`Timestamp` AS `Timestamp`, R.`ResourceAttributes` AS `ResourceAttributes`, R.`SpanAttributes` AS `SpanAttributes`, R.`StatusCode` AS `StatusCode`, R.`StatusMessage` AS `StatusMessage`, R.`SpanKind` AS `SpanKind`, R.`ScopeName` AS `ScopeName`, R.`ScopeVersion` AS `ScopeVersion` FROM (SELECT * FROM `otel_traces` PREWHERE (`SpanName` = ?) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)) AND `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, min(`Timestamp`) AS `rankTs` FROM (SELECT `TraceId`, `SpanId`, `Timestamp`, if(((`SpanName` = ?) OR (`SpanName` = ?)), ifNull(concat(?, toString(`SpanName`)), ?), ?) AS `__cerberus_name` FROM (SELECT R.`TraceId` AS `TraceId`, R.`SpanId` AS `SpanId`, R.`ParentSpanId` AS `ParentSpanId`, R.`SpanName` AS `SpanName`, R.`Duration` AS `Duration`, R.`Timestamp` AS `Timestamp`, R.`ResourceAttributes` AS `ResourceAttributes`, R.`SpanAttributes` AS `SpanAttributes`, R.`StatusCode` AS `StatusCode`, R.`StatusMessage` AS `StatusMessage`, R.`SpanKind` AS `SpanKind`, R.`ScopeName` AS `ScopeName`, R.`ScopeVersion` AS `ScopeVersion` FROM (SELECT * FROM `otel_traces` PREWHERE (`SpanName` = ?) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?))) AS R LEFT ANTI JOIN (WITH RECURSIVE _struct_closure_2 AS (SELECT DISTINCT `TraceId`, `SpanId`, `ParentSpanId`, 0 AS _depth FROM (SELECT * FROM (SELECT * FROM `otel_traces` PREWHERE (`SpanName` = ?) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?))) AS _rooted_l WHERE (`TraceId`, `SpanId`) GLOBAL IN (WITH RECURSIVE _struct_rooted_1 AS (SELECT DISTINCT `TraceId`, `SpanId`, `ParentSpanId`, 0 AS _depth FROM `otel_traces` WHERE `ParentSpanId` IN ('', '0000000000000000') AND `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM `otel_traces` PREWHERE (`SpanName` = ?) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)))) AND `Timestamp` >= fromUnixTimestamp64Nano(1777629635000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1777640400000000000) UNION ALL SELECT DISTINCT t.`TraceId`, t.`SpanId`, t.`ParentSpanId`, c._depth + 1 FROM `otel_traces` AS t INNER JOIN _struct_rooted_1 AS c ON t.`TraceId` = c.`TraceId` AND t.`ParentSpanId` = c.`SpanId` WHERE c._depth < 128 AND `Timestamp` >= fromUnixTimestamp64Nano(1777629635000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1777640400000000000)) SELECT DISTINCT `TraceId`, `SpanId` FROM _struct_rooted_1)) AS _seed WHERE `Timestamp` >= fromUnixTimestamp64Nano(1777629635000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1777640400000000000) UNION ALL SELECT DISTINCT t.`TraceId`, t.`SpanId`, t.`ParentSpanId`, c._depth + 1 FROM `otel_traces` AS t INNER JOIN _struct_closure_2 AS c ON t.`TraceId` = c.`TraceId` AND t.`ParentSpanId` = c.`SpanId` WHERE c._depth < 128 AND `Timestamp` >= fromUnixTimestamp64Nano(1777629635000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1777640400000000000)) SELECT DISTINCT `TraceId`, `SpanId` FROM _struct_closure_2 WHERE _depth > 0) AS L ON L.`TraceId` = R.`TraceId` AND L.`SpanId` = R.`SpanId`)) GROUP BY `TraceId`) ORDER BY `rankTs` DESC, `TraceId`) LIMIT 20))) AS R LEFT ANTI JOIN (WITH RECURSIVE _struct_closure_4 AS (SELECT DISTINCT `TraceId`, `SpanId`, `ParentSpanId`, 0 AS _depth FROM (SELECT * FROM (SELECT * FROM `otel_traces` PREWHERE (`SpanName` = ?) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)) AND `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, min(`Timestamp`) AS `rankTs` FROM (SELECT `TraceId`, `SpanId`, `Timestamp`, if(((`SpanName` = ?) OR (`SpanName` = ?)), ifNull(concat(?, toString(`SpanName`)), ?), ?) AS `__cerberus_name` FROM (SELECT R.`TraceId` AS `TraceId`, R.`SpanId` AS `SpanId`, R.`ParentSpanId` AS `ParentSpanId`, R.`SpanName` AS `SpanName`, R.`Duration` AS `Duration`, R.`Timestamp` AS `Timestamp`, R.`ResourceAttributes` AS `ResourceAttributes`, R.`SpanAttributes` AS `SpanAttributes`, R.`StatusCode` AS `StatusCode`, R.`StatusMessage` AS `StatusMessage`, R.`SpanKind` AS `SpanKind`, R.`ScopeName` AS `ScopeName`, R.`ScopeVersion` AS `ScopeVersion` FROM (SELECT * FROM `otel_traces` PREWHERE (`SpanName` = ?) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?))) AS R LEFT ANTI JOIN (WITH RECURSIVE _struct_closure_2 AS (SELECT DISTINCT `TraceId`, `SpanId`, `ParentSpanId`, 0 AS _depth FROM (SELECT * FROM (SELECT * FROM `otel_traces` PREWHERE (`SpanName` = ?) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?))) AS _rooted_l WHERE (`TraceId`, `SpanId`) GLOBAL IN (WITH RECURSIVE _struct_rooted_1 AS (SELECT DISTINCT `TraceId`, `SpanId`, `ParentSpanId`, 0 AS _depth FROM `otel_traces` WHERE `ParentSpanId` IN ('', '0000000000000000') AND `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM `otel_traces` PREWHERE (`SpanName` = ?) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)))) AND `Timestamp` >= fromUnixTimestamp64Nano(1777629635000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1777640400000000000) UNION ALL SELECT DISTINCT t.`TraceId`, t.`SpanId`, t.`ParentSpanId`, c._depth + 1 FROM `otel_traces` AS t INNER JOIN _struct_rooted_1 AS c ON t.`TraceId` = c.`TraceId` AND t.`ParentSpanId` = c.`SpanId` WHERE c._depth < 128 AND `Timestamp` >= fromUnixTimestamp64Nano(1777629635000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1777640400000000000)) SELECT DISTINCT `TraceId`, `SpanId` FROM _struct_rooted_1)) AS _seed WHERE `Timestamp` >= fromUnixTimestamp64Nano(1777629635000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1777640400000000000) UNION ALL SELECT DISTINCT t.`TraceId`, t.`SpanId`, t.`ParentSpanId`, c._depth + 1 FROM `otel_traces` AS t INNER JOIN _struct_closure_2 AS c ON t.`TraceId` = c.`TraceId` AND t.`ParentSpanId` = c.`SpanId` WHERE c._depth < 128 AND `Timestamp` >= fromUnixTimestamp64Nano(1777629635000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1777640400000000000)) SELECT DISTINCT `TraceId`, `SpanId` FROM _struct_closure_2 WHERE _depth > 0) AS L ON L.`TraceId` = R.`TraceId` AND L.`SpanId` = R.`SpanId`)) GROUP BY `TraceId`) ORDER BY `rankTs` DESC, `TraceId`) LIMIT 20))) AS _rooted_l WHERE (`TraceId`, `SpanId`) GLOBAL IN (WITH RECURSIVE _struct_rooted_3 AS (SELECT DISTINCT `TraceId`, `SpanId`, `ParentSpanId`, 0 AS _depth FROM `otel_traces` WHERE `ParentSpanId` IN ('', '0000000000000000') AND `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM `otel_traces` PREWHERE (`SpanName` = ?) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)) AND `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM (SELECT * FROM (SELECT `TraceId` AS `TraceId`, min(`Timestamp`) AS `rankTs` FROM (SELECT `TraceId`, `SpanId`, `Timestamp`, if(((`SpanName` = ?) OR (`SpanName` = ?)), ifNull(concat(?, toString(`SpanName`)), ?), ?) AS `__cerberus_name` FROM (SELECT R.`TraceId` AS `TraceId`, R.`SpanId` AS `SpanId`, R.`ParentSpanId` AS `ParentSpanId`, R.`SpanName` AS `SpanName`, R.`Duration` AS `Duration`, R.`Timestamp` AS `Timestamp`, R.`ResourceAttributes` AS `ResourceAttributes`, R.`SpanAttributes` AS `SpanAttributes`, R.`StatusCode` AS `StatusCode`, R.`StatusMessage` AS `StatusMessage`, R.`SpanKind` AS `SpanKind`, R.`ScopeName` AS `ScopeName`, R.`ScopeVersion` AS `ScopeVersion` FROM (SELECT * FROM `otel_traces` PREWHERE (`SpanName` = ?) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?))) AS R LEFT ANTI JOIN (WITH RECURSIVE _struct_closure_2 AS (SELECT DISTINCT `TraceId`, `SpanId`, `ParentSpanId`, 0 AS _depth FROM (SELECT * FROM (SELECT * FROM `otel_traces` PREWHERE (`SpanName` = ?) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?))) AS _rooted_l WHERE (`TraceId`, `SpanId`) GLOBAL IN (WITH RECURSIVE _struct_rooted_1 AS (SELECT DISTINCT `TraceId`, `SpanId`, `ParentSpanId`, 0 AS _depth FROM `otel_traces` WHERE `ParentSpanId` IN ('', '0000000000000000') AND `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT * FROM `otel_traces` PREWHERE (`SpanName` = ?) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)))) AND `Timestamp` >= fromUnixTimestamp64Nano(1777629635000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1777640400000000000) UNION ALL SELECT DISTINCT t.`TraceId`, t.`SpanId`, t.`ParentSpanId`, c._depth + 1 FROM `otel_traces` AS t INNER JOIN _struct_rooted_1 AS c ON t.`TraceId` = c.`TraceId` AND t.`ParentSpanId` = c.`SpanId` WHERE c._depth < 128 AND `Timestamp` >= fromUnixTimestamp64Nano(1777629635000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1777640400000000000)) SELECT DISTINCT `TraceId`, `SpanId` FROM _struct_rooted_1)) AS _seed WHERE `Timestamp` >= fromUnixTimestamp64Nano(1777629635000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1777640400000000000) UNION ALL SELECT DISTINCT t.`TraceId`, t.`SpanId`, t.`ParentSpanId`, c._depth + 1 FROM `otel_traces` AS t INNER JOIN _struct_closure_2 AS c ON t.`TraceId` = c.`TraceId` AND t.`ParentSpanId` = c.`SpanId` WHERE c._depth < 128 AND `Timestamp` >= fromUnixTimestamp64Nano(1777629635000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1777640400000000000)) SELECT DISTINCT `TraceId`, `SpanId` FROM _struct_closure_2 WHERE _depth > 0) AS L ON L.`TraceId` = R.`TraceId` AND L.`SpanId` = R.`SpanId`)) GROUP BY `TraceId`) ORDER BY `rankTs` DESC, `TraceId`) LIMIT 20)))) AND `Timestamp` >= fromUnixTimestamp64Nano(1777629635000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1777640400000000000) UNION ALL SELECT DISTINCT t.`TraceId`, t.`SpanId`, t.`ParentSpanId`, c._depth + 1 FROM `otel_traces` AS t INNER JOIN _struct_rooted_3 AS c ON t.`TraceId` = c.`TraceId` AND t.`ParentSpanId` = c.`SpanId` WHERE c._depth < 128 AND `Timestamp` >= fromUnixTimestamp64Nano(1777629635000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1777640400000000000)) SELECT DISTINCT `TraceId`, `SpanId` FROM _struct_rooted_3)) AS _seed WHERE `Timestamp` >= fromUnixTimestamp64Nano(1777629635000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1777640400000000000) UNION ALL SELECT DISTINCT t.`TraceId`, t.`SpanId`, t.`ParentSpanId`, c._depth + 1 FROM `otel_traces` AS t INNER JOIN _struct_closure_4 AS c ON t.`TraceId` = c.`TraceId` AND t.`ParentSpanId` = c.`SpanId` WHERE c._depth < 128 AND `Timestamp` >= fromUnixTimestamp64Nano(1777629635000000000) AND `Timestamp` <= fromUnixTimestamp64Nano(1777640400000000000)) SELECT DISTINCT `TraceId`, `SpanId` FROM _struct_closure_4 WHERE _depth > 0) AS L ON L.`TraceId` = R.`TraceId` AND L.`SpanId` = R.`SpanId`)

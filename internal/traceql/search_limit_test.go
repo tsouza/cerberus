@@ -13,7 +13,7 @@ import (
 
 // countWindowBounds walks the plan and counts Filter predicates that carry a
 // time-window bound (a fromUnixTimestamp64Nano call — what chplan.TimestampBound emits). Used
-// to assert stampSearchWindow folds the window onto the right leaves and never
+// to assert stampTraceWindow folds the window onto the right leaves and never
 // double-folds.
 func countWindowBounds(n chplan.Node) int {
 	if n == nil {
@@ -67,24 +67,16 @@ func TestSearchWindow_CompoundLeavesWindowed(t *testing.T) {
 	}
 }
 
-// TestSearchWindow_MetricsGuard — stampSearchWindow is gated on limit > 0 (the
-// search-not-metrics discriminator). A query lowered WITHOUT a search limit (the
-// metrics / test path) must get NO window fold, even when a window is in ctx,
-// so the metrics pipeline's own RangeWindow time bound is the sole authority.
+// TestSearchWindow_MetricsGuard — the search window stamps are gated on a
+// span plan (the search-not-metrics discriminator). A metrics pipeline lowered
+// with a window AND a search limit in ctx — a metrics query misrouted through
+// /api/search — must get NO window fold, so the metrics pipeline's own
+// RangeWindow time bound is the sole authority.
 func TestSearchWindow_MetricsGuard(t *testing.T) {
 	t.Parallel()
-	expr, err := tempoql.Parse(`{ resource.service.name = "a" } && { span.http.status_code = 500 }`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Window in ctx but NO search limit ⇒ stampSearchWindow must no-op.
-	ctx := WithSearchWindow(context.Background(), winStart, winEnd)
-	plan, err := Lower(ctx, expr, schema.DefaultOTelTraces())
-	if err != nil {
-		t.Fatal(err)
-	}
+	plan := lowerSearchWindowed(t, `{ resource.service.name = "a" } && { span.http.status_code = 500 } | count_over_time()`, 20, winStart, winEnd)
 	if got := countWindowBounds(plan); got != 0 {
-		t.Fatalf("no-limit (metrics-path) window bounds = %d, want 0 (stampSearchWindow must gate on limit>0)", got)
+		t.Fatalf("metrics-path window bounds = %d, want 0 (the search stamps must skip a metrics plan)", got)
 	}
 }
 
@@ -92,7 +84,7 @@ func TestSearchWindow_MetricsGuard(t *testing.T) {
 // stampSearchTraceLimit, which folds the window into its single Filter(Scan)
 // predicate (2 bounds at the PLAN level; the SearchTraceLimit node re-emits it
 // into the inner ranking subquery only at SQL-emit time, not in the plan).
-// stampSearchWindow runs after it and must NOT descend SearchTraceLimit, so the
+// stampTraceWindow runs after it and must NOT descend SearchTraceLimit, so the
 // plan count stays 2 — not 4 (a double-fold would conjoin a second window onto
 // the same leaf and regress the #1109/#1110 plain-search goldens).
 func TestSearchWindow_PlainNotDoubleFolded(t *testing.T) {

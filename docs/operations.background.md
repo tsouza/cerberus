@@ -662,12 +662,65 @@ chosen traces in batches whose lists fit the same literal budget the structural
 split uses. Every trace's spans depend on that trace's rows alone, so the
 batches' rows together are the single statement's.
 
-A negated structural relation keeps the request window's answer because it is
-not monotone in the window: reading more of a chosen trace can add the partner
-span that removes a match, so a trace chosen over the window could come back
-with fewer spans than it matched there, or with none. A top-level spanset
-aggregate keeps it because its count would then cover spans the ranking never
-saw.
+A negated structural relation drains like the positive ones because its
+partner side is read over the widened window in the ranking as in the drain:
+the partner span that would remove a match outside the window is already read
+when the traces are chosen, so widening the read of the returned side only adds
+matching spans. Before the partner side read the widened window, a negated
+relation was not monotone in the window — reading more of a chosen trace could
+add the partner span that removes a match — and it kept the request window's
+answer. A nested-set annotation drains for the same reason: its numbering walk
+reads the widened window in both phases, so a span numbered in the ranking
+keeps its numbers in the drain. A search ending in `by()` or `coalesce()` drains its spansets too: the
+stages keep every matching span and only regroup it, so the traces chosen
+over the window keep their spansets there and gain those of their spans
+outside it. A top-level spanset aggregate keeps the request window's answer
+because its count would then cover spans the ranking never saw.
+
+## Why a structural relation and the nested-set numbering read the widened window
+
+Reference Tempo evaluates a structural relation and numbers a trace over all
+of the trace's spans: metrics time-check only the spans the metric counts,
+letting a relation's partner occur any time
+(`pkg/traceql/engine_metrics.go:1099-1112` of `tempo@v0.0.5-cerberus-accessors`),
+and search runs its pipeline over every span of each fetched trace. Reading a
+relation's partner spans, its root walk, its closure and the numbering walk
+over the statement window alone missed an ancestor or a root that starts
+before the window, so a positive relation lost matches, a negated one gained
+them, and a metric dropped a span whose parent preceded its window. Reading
+them over the window widened by the maximum trace duration evaluates every
+trace no longer than that duration whole, and stays bounded.
+
+Only the reads a trace is evaluated against are widened. The spans a search
+answers with keep the request window, so it still chooses its traces from
+their matching spans inside it. A metric counts the spans whose start lies in
+its window, which the RangeWindow already enforces around the metric's input,
+so every read inside that input — both operands of a spanset operation as well
+as a relation's partner side — reads the widened window: narrowing an operand
+of `&&` to the window would drop a span whose partner precedes it. A union relation (`&>>`) returns
+the spans of both sides, and each side is the other's partner, so it reads both
+sides widened and keeps the spans of its output inside the window: rendering
+each side twice, once per role, would double the relation's statement for the
+same rows. A `throwIf` raise on a partner side fires only for its rows inside
+the window, because a partner side widened past the window reads traces the
+search does not evaluate, and every trace it evaluates has an answer-side row
+inside the window that carries the same raise.
+
+The Drilldown structure tab's numbering is bounded by a `BoundedTraceScope`
+gate that keeps the newest roots inside the window, and every trace in its
+result carries its root, so the gate chooses the same traces whichever window
+its rows read. It therefore reads its rows over the widened window inside its
+one statement instead of draining in a second phase, which would run the whole
+union and both closures twice.
+
+Measured on ClickHouse 26.8 over 8M spans in seven day-partitions with a
+one-hour window and limit 20, the widened reads cost a search up to 1.9 times
+the rows read and up to 2.8 times the peak memory of v1.25.0 (the structure tab
+4.2 times the rows, within 2 MiB of its memory). A metrics statement over a
+structural relation, the numbering or a spanset operation reads less: its
+partner side or its operands used to read full retention, which no partition
+bound reached, and now read the widened window — 34.4M to 5.2M rows for
+`{ } > { } | rate()` and 98.5M to 7.1M for `{ nestedSetLeft > 0 } | rate()`.
 
 ## Why the TraceId lookup projection covers logs as well as traces
 

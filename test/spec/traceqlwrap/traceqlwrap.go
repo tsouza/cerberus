@@ -89,6 +89,12 @@ func ReconstructSearchWrap(c *spec.Case) (sqlStr string, args []any, ok bool, er
 // capture. ok/err follow the exact same contract as
 // ReconstructSearchWrap; see that function's doc comment for the
 // two "leave the fixture's original plan untouched" cases.
+//
+// A windowed search /api/search answers in two statements — its traces
+// chosen over the request window, then read drained over the widened window
+// (tempo.SearchResult) — is reconstructed as the one statement that reads the
+// same rows (tempo.ChosenTracesSource), so a fixture's expected rows are the
+// search's answer.
 func ReconstructSearchWrapPlan(c *spec.Case) (plan chplan.Node, ok bool, err error) {
 	query, hasQuery := c.Section("query.traceql")
 	if !hasQuery {
@@ -105,10 +111,11 @@ func ReconstructSearchWrapPlan(c *spec.Case) (plan chplan.Node, ok bool, err err
 	}
 
 	ctx := context.Background()
-	if n, hasLimit, err := c.SearchLimit(); err != nil {
+	limit, hasLimit, err := c.SearchLimit()
+	if err != nil {
 		return nil, false, err
 	} else if hasLimit {
-		ctx = traceqllower.WithSearchTraceLimit(ctx, n)
+		ctx = traceqllower.WithSearchTraceLimit(ctx, limit)
 	}
 	if start, end, hasWindow, err := c.SearchWindow(); err != nil {
 		return nil, false, err
@@ -116,10 +123,21 @@ func ReconstructSearchWrapPlan(c *spec.Case) (plan chplan.Node, ok bool, err err
 		ctx = traceqllower.WithSearchWindow(ctx, start, end)
 	}
 
-	lang := tempo.NewExplainLang(schema.DefaultOTelTraces(), explainStep)
+	s := schema.DefaultOTelTraces()
+	lang := tempo.NewExplainLang(s, explainStep)
 	rawPlan, meta, err := lang.Parse(ctx, query)
 	if err != nil {
 		return nil, false, fmt.Errorf("traceql lower (wrap reconstruction): %w", err)
+	}
+	// A windowed search whose chosen traces /api/search reads drained, in a
+	// statement of its own, is answered here by one statement over the same
+	// rows (tempo.ChosenTracesSource), so its expected rows are the search's.
+	if hasLimit {
+		drained, _, err := lang.Parse(traceqllower.WithSearchDrain(ctx), query)
+		if err != nil {
+			return nil, false, fmt.Errorf("traceql lower (drain reconstruction): %w", err)
+		}
+		rawPlan, _ = tempo.ChosenTracesSource(ctx, rawPlan, drained, s, limit)
 	}
 	wrapped, err := lang.ProjectSamples(rawPlan, meta)
 	return wrapped, true, err

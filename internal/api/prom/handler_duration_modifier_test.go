@@ -32,9 +32,6 @@ import (
 func TestQuery_DurationExpressionAndRangeModifierStatuses(t *testing.T) {
 	t.Parallel()
 
-	srv := newServer(&stubQuerier{})
-	t.Cleanup(srv.Close)
-
 	type want struct {
 		status    int
 		errorType string
@@ -68,6 +65,10 @@ func TestQuery_DurationExpressionAndRangeModifierStatuses(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.path+" "+tc.query, func(t *testing.T) {
 			t.Parallel()
+			// Each parallel case owns its server: stubQuerier records the
+			// last statement unsynchronised, so a shared one races.
+			srv := newServer(&stubQuerier{})
+			t.Cleanup(srv.Close)
 			params := url.Values{"query": {tc.query}}
 			if tc.path == "/api/v1/query_range" {
 				params.Set("start", "1700000000")

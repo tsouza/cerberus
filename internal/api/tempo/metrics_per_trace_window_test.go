@@ -199,18 +199,75 @@ func TestMetricsPerTraceSubqueriesWindowed(t *testing.T) {
 		{"lookup_and_membership", `{ rootName = name && traceDuration > 1s && resource.service.name != nil } | rate()`, boundSites{perTrace: 2, rows: 1}},
 		{"quantile", `{ rootName = name && resource.service.name != nil } | quantile_over_time(duration, .9)`, lookupSites},
 		{"grouped", `{ rootName = name } | rate() by (resource.service.name)`, lookupSites.times(inputRendersGrouped)},
-		// A per-trace shape on one operand of a structural join, beside an
-		// operand that carries none.
-		{"structural_membership_left", `{ rootName = "x" } >> { kind = server } | rate()`, membershipSites.times(structuralLeftRenders)},
-		{"structural_lookup_left", `{ rootName = name } ~ { kind = server } | rate()`, lookupSites.times(structuralLeftRenders)},
-		{"structural_duration_left", `{ traceDuration > 1s } > { kind = server } | count_over_time()`, membershipSites.times(structuralLeftRenders)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			plan := lowerMetricsWithWindow(t, tc.query, perTraceWindowStart, perTraceWindowEnd)
+			plan := lowerMetrics(t, tc.query)
 			sql, args := emitSpans(t, wrapMetricsMatrix(t, plan, perTraceWindowStart, perTraceWindowEnd))
 			assertWindowedSites(t, sql, args, tc.sites, noOwnBinds)
+		})
+	}
+}
+
+// TestMetricsStructuralPartnerReadsTraceWindow pins the bound on the matrix
+// statement of a metrics pipeline over a structural relation whose partner
+// operand (Left) carries a per-trace shape, beside an answer operand that
+// carries none. The relation evaluates each trace whole
+// (chplan.WindowTraceEvaluation): the partner's span rows and its per-trace
+// subquery, and the answer operand, all read the RangeWindow's input span
+// widened by the maximum trace duration, in each of their renders; the
+// RangeWindow emitter alone keeps the spans the metric counts inside the
+// input span. The widened window is inclusive, so its exclusive lower
+// instant binds as the nanosecond after it, and no bound takes the exclusive
+// form.
+func TestMetricsStructuralPartnerReadsTraceWindow(t *testing.T) {
+	t.Parallel()
+	const (
+		answerRender          = 1 // the relation's answer operand
+		answerAndCandidateSet = 2 // and the candidate prefilter's copy of it (`>>` over two selective filters)
+	)
+	cases := []struct {
+		name    string
+		query   string
+		partner boundSites // the partner's per-trace subqueries and span rows, per render
+		answer  int        // renders of the answer operand
+	}{
+		{"structural_membership_left", `{ rootName = "x" } >> { kind = server } | rate()`, membershipSites, answerAndCandidateSet},
+		{"structural_lookup_left", `{ rootName = name } ~ { kind = server } | rate()`, lookupSites, answerRender},
+		{"structural_duration_left", `{ traceDuration > 1s } > { kind = server } | count_over_time()`, membershipSites, answerRender},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sql, args := emitSpans(t, wrapMetricsMatrix(t, lowerMetrics(t, tc.query), perTraceWindowStart, perTraceWindowEnd))
+			if got := strings.Count(sql, windowedBoundPair); got != 0 {
+				t.Fatalf("exclusive bound %q rendered %d times, want 0\n--- sql ---\n%s", windowedBoundPair, got, sql)
+			}
+			const afterExclusiveBound = 1 // nanosecond
+			rowsLo, rowsHi := inputSpanNanos(0)
+			traceLo, traceHi := inputSpanNanos(perTraceLookback())
+			counts := map[int64]int{}
+			for _, a := range args {
+				if v, ok := a.(int64); ok {
+					counts[v]++
+				}
+			}
+			wantTrace := (tc.partner.perTrace+tc.partner.rows)*structuralLeftRenders + tc.answer
+			for _, want := range []struct {
+				name    string
+				instant int64
+				count   int
+			}{
+				{"trace window lower", traceLo + afterExclusiveBound, wantTrace},
+				{"trace window upper", traceHi, wantTrace},
+				{"input span lower", rowsLo + afterExclusiveBound, 0},
+				{"input span upper", rowsHi, 0},
+			} {
+				if got := counts[want.instant]; got != want.count {
+					t.Errorf("%s instant bound %d times, want %d\n--- sql ---\n%s", want.name, got, want.count, sql)
+				}
+			}
 		})
 	}
 }
@@ -219,7 +276,7 @@ func TestMetricsPerTraceSubqueriesWindowed(t *testing.T) {
 // histogram_over_time matrix statement.
 func TestMetricsPerTraceSubqueriesWindowedHistogram(t *testing.T) {
 	t.Parallel()
-	plan := lowerMetricsWithWindow(t, `{ rootName = name && resource.service.name != nil } | histogram_over_time(duration)`, perTraceWindowStart, perTraceWindowEnd)
+	plan := lowerMetrics(t, `{ rootName = name && resource.service.name != nil } | histogram_over_time(duration)`)
 	hist, ok := unwrapMetricsRoot[*chplan.MetricsHistogramOverTime](plan)
 	if !ok {
 		t.Fatalf("plan is not a histogram: %T", plan)
@@ -233,7 +290,7 @@ func TestMetricsPerTraceSubqueriesWindowedHistogram(t *testing.T) {
 // subquery in the selection, which sits beside Inner.
 func TestMetricsPerTraceSubqueriesWindowedCompare(t *testing.T) {
 	t.Parallel()
-	plan := lowerMetricsWithWindow(t, `{ rootName = name } | compare({ traceDuration > 1s })`, perTraceWindowStart, perTraceWindowEnd)
+	plan := lowerMetrics(t, `{ rootName = name } | compare({ traceDuration > 1s })`)
 	cmp, ok := unwrapMetricsRoot[*chplan.MetricsCompare](plan)
 	if !ok {
 		t.Fatalf("plan is not a compare: %T", plan)
@@ -255,7 +312,7 @@ func TestMetricsPerTraceSubqueriesWindowedCompare(t *testing.T) {
 // exemplar statement, which renders the metrics input outside chsql.Emit.
 func TestMetricsPerTraceSubqueriesWindowedExemplars(t *testing.T) {
 	t.Parallel()
-	plan := lowerMetricsWithWindow(t, `{ rootName = name && resource.service.name != nil } | rate()`, perTraceWindowStart, perTraceWindowEnd)
+	plan := lowerMetrics(t, `{ rootName = name && resource.service.name != nil } | rate()`)
 	m, ok := unwrapMetricsRoot[*chplan.MetricsAggregate](plan)
 	if !ok {
 		t.Fatalf("plan is not a metrics aggregate: %T", plan)
@@ -275,7 +332,7 @@ func TestMetricsPerTraceSubqueriesWindowedExemplars(t *testing.T) {
 // RangeWindow emitter alone bounds.
 func TestMetricsPerTraceWindowLeavesPlainMetricsUnchanged(t *testing.T) {
 	t.Parallel()
-	plan := lowerMetricsWithWindow(t, `{ span.foo = "x" } | rate()`, perTraceWindowStart, perTraceWindowEnd)
+	plan := lowerMetrics(t, `{ span.foo = "x" } | rate()`)
 	rw := perTraceRangeWindow(plan)
 	if got := chplan.BoundMetricsPerTraceSubqueries(rw); got != chplan.Node(rw) {
 		t.Fatalf("BoundMetricsPerTraceSubqueries rewrote a plan with no per-trace subquery: %T", got)

@@ -385,7 +385,7 @@ func RequireSpansScansBounded(spansTable string, root Node) error {
 			// the inner scan — drop the underLimit context when crossing it.
 			// The scan-level window / trace-id bound, if any, lives in the
 			// Aggregate's input and re-accumulates below (e.g. boundNewestTraces'
-			// `| count() > N` leaf is bounded by its own stampSearchWindow,
+			// `| count() > N` leaf is bounded by its own stampTraceWindow,
 			// not the outer top-N Limit).
 			//
 			// A Filter above the Aggregate reads its output, not the scan's

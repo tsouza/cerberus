@@ -146,7 +146,7 @@ func TestSpansetAggregateOperandIsSpanGranular(t *testing.T) {
 // sides — reaches the cohort subquery's leaf scan, and the unwidened request
 // window does not. The cohort hangs off an Expr slot (chplan.InSubquery),
 // which chplan.RewriteChildren cannot see, so without the explicit descent in
-// chplan.PushLeafWindow the aggregation would scan full retention behind an
+// chplan.WindowTraceEvaluation the aggregation would scan full retention behind an
 // inert membership test.
 func TestSpansetAggregateOperandCohortIsWindowed(t *testing.T) {
 	t.Parallel()
@@ -173,7 +173,7 @@ func TestSpansetAggregateOperandCohortIsWindowed(t *testing.T) {
 }
 
 // countWindowBounds counts the `<tsCol> >= start` / `<tsCol> <= end`
-// comparisons stampSearchWindow folds into a subtree's leaves.
+// comparisons stampTraceWindow folds into a subtree's leaves.
 func countWindowBounds(n chplan.Node, tsCol string, start, end time.Time) int {
 	found := 0
 	chplan.Walk(n, func(node chplan.Node) bool {

@@ -88,13 +88,7 @@ func stampNestedSetTraceLimit(plan chplan.Node, limit int64, start, end time.Tim
 	// nanos go onto BOTH the numbering scope (NestedSetAnnotate.Window*) and the
 	// leaf gate (BoundedTraceScope.Window*) so boundedRootScopeFrag emits a
 	// byte-identical subquery for each — a mismatch would strand kept rows.
-	var startNano, endNano int64
-	if !start.IsZero() {
-		startNano = start.UnixNano()
-	}
-	if !end.IsZero() {
-		endNano = end.UnixNano()
-	}
+	startNano, endNano := unixNanoOrZero(start), unixNanoOrZero(end)
 	switch v := plan.(type) {
 	case *chplan.NestedSetAnnotate:
 		if inputGuaranteesRootInResult(v.Input, s.ParentSpanIDColumn) {
@@ -143,94 +137,69 @@ func stampNestedSetTraceLimit(plan chplan.Node, limit int64, start, end time.Tim
 	}
 }
 
-// stampRecursiveScanWindow folds the request window onto the EMITTER-SYNTHETIC
-// recursive spans scans — the nested-set numbering CTE (NestedSetAnnotate's
-// anchor/step arms) and the structural-closure step arm (StructuralJoin) —
-// which scan the physical spans table directly and so are NOT chplan children
-// reachable by stampSearchWindow's leaf-predicate push. Setting Window* (and,
-// for StructuralJoin, TimestampColumn) on the node arms the emitter's direct
-// `Timestamp >= … AND Timestamp <= …` partition-prune predicate (and its
-// fail-closed guard): `TraceId IN (<seed>)` membership never prunes the
-// toDate(Timestamp) partitions, so without this the walk reads full retention
-// behind an inert IN.
-//
-// This runs on ANY plan that carries a request window — search OR metrics. The
-// leaf-stamp passes (stampSearchWindow etc.) are gated search-only because a
-// metrics query's chplan-leaf scans take their time bound from the
-// /api/metrics/query_range handler's RangeWindow wrap. But that wrap cannot
-// reach BELOW a WITH RECURSIVE, so a metrics pipeline over a structural /
-// nested-set source (`{ } >> { } | rate()`, `{ nestedSetLeft > 0 } | rate()`)
-// would emit a windowless recursive arm unless this stamp arms it too. On the
-// metrics path the emitter replaces the stamped [start,end] with the span the
-// RangeWindow reads (chplan.BoundMetricsPerTraceSubqueries), keeping the TimestampColumn
-// this stamp set. The bound needs only a non-zero [start,end] + tsCol, NOT the
-// /api/search response trace limit — conflating the two would skip the
-// metrics path, which carries no limit.
-//
-// Unlike stampNestedSetTraceLimit's structure-tab RANKING bound, the request
-// window is safe to apply to EVERY span search shape — select(nestedSet*),
-// group(by(nestedSet*)), aggregate-over-nestedSet, and the structural
-// >> / << / &>> closures all legitimately scan only [start, end]. The walk
-// descends every node type (Aggregate, Project, Limit, set-ops, joins) so a
-// NestedSetAnnotate or StructuralJoin nested under any of them is reached. For
-// the structure-tab shape stampNestedSetTraceLimit already set the same nanos
-// on the NestedSetAnnotate; re-setting them here is idempotent.
-//
-// A zero window leaves the plan unchanged (no node opts into windowing), so
-// non-windowed callers (spec/property harnesses, /traces/{id}) stay
-// byte-identical.
-func stampRecursiveScanWindow(plan chplan.Node, start, end time.Time, s schema.Traces) chplan.Node {
-	if plan == nil {
-		return plan
-	}
-	var startNano, endNano int64
-	if !start.IsZero() {
-		startNano = start.UnixNano()
-	}
-	if !end.IsZero() {
-		endNano = end.UnixNano()
-	}
-	if startNano == 0 && endNano == 0 {
-		return plan
-	}
-	return chplan.StampRecursiveScanWindow(plan, startNano, endNano, s.TimestampColumn, s.MaxTraceDuration)
+// numberingBoundToResponse reports whether plan holds a nested-set numbering
+// stampNestedSetTraceLimit bounded to the traces the search response keeps
+// (the Grafana Traces Drilldown structure tab). Its BoundedTraceScope gate
+// keeps the newest roots inside the request window, and every trace in its
+// result carries its root (inputGuaranteesRootInResult), so the traces it
+// returns are the gate's whichever window its span rows read: it reads them
+// over the drain window, each chosen trace's matching spans outside the
+// request window included.
+func numberingBoundToResponse(plan chplan.Node) bool {
+	bounded := false
+	chplan.Walk(plan, func(n chplan.Node) bool {
+		if ns, ok := n.(*chplan.NestedSetAnnotate); ok && ns.TraceLimit > 0 {
+			bounded = true
+		}
+		return !bounded
+	})
+	return bounded
 }
 
-// stampSearchWindow folds the /api/search request window into every leaf
-// Filter/Scan of a compound search row source (`&&` / `||`, structural
-// >>/<</&>>, select(nestedSet*)) so it scans only [start, end] instead of full
-// retention, and the widened per-trace window (perTraceWindow) into every
-// per-trace subquery the row source carries. The plain-search shape is ALREADY
-// windowed by stampSearchTraceLimit (which wraps it in a SearchTraceLimit
-// node), and this pass runs AFTER it and does not descend SearchTraceLimit,
-// so plain search stays byte-identical (no double-fold).
+// stampTraceWindow applies a windowed span search's TraceWindow
+// (searchTraceWindow) to plan: its span rows read [start, end], and
+// everything a trace is evaluated against — every per-trace subquery, the
+// partner side of every structural relation, every recursive root walk,
+// closure and nested-set numbering walk — reads [start, end] widened by the
+// maximum trace duration on each set side (chplan.WindowTraceEvaluation).
+// A trace no longer than that duration which overlaps the window is thereby
+// evaluated whole, as reference Tempo evaluates every trace it fetches, while
+// the spans the search answers with stay inside the window. The
+// plain-search shape is windowed by stampSearchTraceLimit (a
+// chplan.SearchTraceLimit), and only its recursive scans are stamped here.
 //
-// Gated on limit > 0 — the exact "this is /api/search, not a metrics pipeline"
-// discriminator (only the HTTP + gRPC search handlers set WithSearchTraceLimit;
-// the metrics handlers lower with a bare ctx). A metrics plan therefore never
-// reaches this pass, and even if it did the recursion's default case skips the
-// Aggregate/RangeWindow families. A zero/absent window yields a nil predicate
-// and the plan is returned unchanged (the search handlers clamp a windowless
-// request to DefaultSearchLookback, so on the search path the window is always
-// present).
-//
-// The window predicate reaches only chplan leaf scans. The structural closures'
-// recursive `t`-scan and the nested-set numbering CTE are emitter-synthetic
-// (not chplan children), so this leaf pass cannot reach them — the sibling
-// stampRecursiveScanWindow pass stamps the request window onto those synthetic
-// scans directly (a Timestamp partition-prune predicate on the physical
-// `otel_traces` scan inside the recursive arm), which the inert `TraceId IN`
-// seed membership can never deliver. Without it the closure / numbering CTE
-// re-scans full retention (the GAP-3 OOM).
-func stampSearchWindow(plan chplan.Node, limit int64, start, end time.Time, s schema.Traces) chplan.Node {
-	if limit <= 0 || plan == nil {
+// Gated on limit > 0: only the HTTP and gRPC search handlers set a trace
+// limit, and each threads its request window with it. A lowering with no
+// limit (tag discovery's narrowing filter, the spec/property harnesses,
+// /traces/{id}) and a zero window leave plan unchanged.
+func stampTraceWindow(plan chplan.Node, limit int64, start, end time.Time, s schema.Traces) chplan.Node {
+	if limit <= 0 || plan == nil || (start.IsZero() && end.IsZero()) {
 		return plan
 	}
-	window := andWindow(nil, start, end, s.TimestampColumn)
-	if window == nil {
-		return plan
+	return chplan.WindowTraceEvaluation(plan, searchTraceWindow(start, end, s))
+}
+
+// searchTraceWindow is the chplan.TraceWindow of a search over [start, end]:
+// rows [start, end], trace [start - L, end + L] with L s.MaxTraceDuration
+// (perTraceWindow's bounds). A zero side stays unset.
+func searchTraceWindow(start, end time.Time, s schema.Traces) chplan.TraceWindow {
+	traceStart, traceEnd := widenWindow(start, end, s.MaxTraceDuration)
+	return chplan.TraceWindow{
+		RowsStartNano:   unixNanoOrZero(start),
+		RowsEndNano:     unixNanoOrZero(end),
+		TraceStartNano:  unixNanoOrZero(traceStart),
+		TraceEndNano:    unixNanoOrZero(traceEnd),
+		TimestampColumn: s.TimestampColumn,
 	}
-	return chplan.PushLeafWindow(plan, window, perTraceWindow(start, end, s))
+}
+
+// unixNanoOrZero is t's unix nanoseconds, or 0 for the zero time (an unset
+// window side).
+func unixNanoOrZero(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixNano()
 }
 
 // inputGuaranteesRootInResult reports whether every trace n emits is
@@ -444,7 +413,10 @@ func searchTraceLimitOver(plan chplan.Node, alsoRead []chplan.Expr, limit int64,
 // row source's traces by the same key and keeps the same traces, so the
 // aggregate reads only their spans and each kept trace's envelope covers the
 // same rows as before. The drained source reads the request window alone, so
-// the aggregate's extent and span count do too. It is also the ranked one,
+// the aggregate's extent and span count do too; the spans of the kept
+// traces' spansets are read apart, over the widened window (the spanSets
+// LowerSearch returns, lowered under WithSearchDrain by the search
+// handler). It is also the ranked one,
 // except under a by() whose key reads a trace-scoped value: the spans then
 // carry their trace's value through a TraceLookupFilter with no predicate,
 // which keeps every span, so the traces are ranked over the spans without the
@@ -595,9 +567,9 @@ func boundSearchRowSource(plan chplan.Node, alsoRead []chplan.Expr, rowsStart, r
 	}
 	input, _ := boundPlainSearchSource(lookup.Input, append(slices.Clip(alsoRead), lookup.Predicate), rowsStart, rowsEnd, perTrace, s)
 	// The per-trace lookups and any membership subquery in the joined
-	// predicate scan the spans table too; stampSearchWindow does not enter the
-	// SearchTraceLimit built over this source, so they take the per-trace
-	// window now, as the plain shape's cohort does.
+	// predicate scan the spans table too; stampTraceWindow does not window
+	// the leaves of the SearchTraceLimit built over this source, so they take
+	// the per-trace window now, as the plain shape's cohort does.
 	bounded := *lookup
 	bounded.Input = input
 	if perTrace != nil {
@@ -628,9 +600,10 @@ func boundPlainSearchSource(
 	// A trace-scoped intrinsic (traceDuration / rootName / rootServiceName)
 	// carries its per-trace aggregate in an InSubquery inside this
 	// predicate — a Node behind an Expr slot, invisible to every
-	// RewriteChildren-based walk. stampSearchWindow's cohort descent cannot
-	// reach it either: that pass does not enter a SearchTraceLimit, which is
-	// exactly what stampSearchTraceLimit is about to build. Left unstamped,
+	// RewriteChildren-based walk. stampTraceWindow's cohort descent does not
+	// window it either: that pass stamps only the recursive scans inside a
+	// SearchTraceLimit, which is exactly what stampSearchTraceLimit is about
+	// to build. Left unstamped,
 	// the aggregate GROUPs BY TraceId over full retention behind a
 	// membership test that looks bounded — the traces-drilldown
 	// unbounded-scan class.

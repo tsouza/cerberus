@@ -90,6 +90,26 @@ func spansetPipeline(expr *traceql.RootExpr) *traceql.RootExpr {
 	return &traceql.RootExpr{Pipeline: expr.Pipeline, Hints: expr.Hints}
 }
 
+// drainedSpanSets returns the span rows a windowed search reads the spansets
+// of its chosen traces from, given spanSets, the ones LowerSearch lowered
+// over the request window. A search ending in by() or coalesce() keeps every
+// span it matches and only regroups it, so its spanset rows are monotone in
+// the window (drainsChosenTraces): they are lowered again under
+// traceql_lower.WithSearchDrain, so each chosen trace returns the spansets of
+// every matching span over the window widened by the maximum trace duration,
+// as reference Tempo returns them for a trace that overlaps the window. The
+// traces stay the ones the search's own rows choose over the request window.
+// spanSets is returned unchanged when the search does not drain, or when its
+// spanset rows are those of a spanset aggregate, whose value a wider read
+// would change.
+func (l *traceqlLang) drainedSpanSets(ctx context.Context, expr *traceql.RootExpr, spanSets chplan.Node) (chplan.Node, error) {
+	if spanSets == nil || !traceql_lower.SearchDrains(ctx, l.schema) || !drainsChosenTraces(spanSets) {
+		return spanSets, nil
+	}
+	_, drained, err := traceql_lower.LowerSearch(traceql_lower.WithSearchDrain(ctx), spansetPipeline(expr), l.schema)
+	return drained, err
+}
+
 func (l *traceqlLang) Parse(ctx context.Context, query string) (chplan.Node, engine.Meta, error) {
 	// Parse pipeline-stage stopwatch — mirrors the inlined handler so
 	// cerberus.queries.parse_duration_ms keeps its per-head label.
@@ -104,6 +124,9 @@ func (l *traceqlLang) Parse(ctx context.Context, query string) (chplan.Node, eng
 	// cerbtrace.SpanLower span internally.
 	lowerT := telemetry.ObserveStage(telemetry.StageLower, l.Name())
 	plan, spanSets, err := traceql_lower.LowerSearch(ctx, spansetPipeline(expr), l.schema)
+	if err == nil {
+		spanSets, err = l.drainedSpanSets(ctx, expr, spanSets)
+	}
 	lowerT.Done(ctx)
 	if err != nil {
 		return nil, engine.Meta{}, fmt.Errorf("%w: %w", errLowerStage, err)

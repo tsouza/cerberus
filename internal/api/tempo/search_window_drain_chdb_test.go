@@ -83,9 +83,8 @@ type drainCase struct {
 }
 
 // drainCases covers each shape that drains — plain, a pipeline select, both
-// spanset operations, the recursive and direct structural relations and a
-// union relation — and the negated relation, which keeps the request window's
-// answer.
+// spanset operations, the recursive and direct structural relations, a union
+// relation and a negated relation.
 var drainCases = []drainCase{
 	{`{ resource.service.name = "backend" }`, []string{"a2"}, []string{"a2", "a4"}},
 	{`{ resource.service.name = "db" } | select(span.x)`, []string{"a3"}, []string{"a3", "a5"}},
@@ -94,7 +93,7 @@ var drainCases = []drainCase{
 	{`{ name = "checkout" } >> { resource.service.name = "db" }`, []string{"a3"}, []string{"a3", "a5"}},
 	{`{ name = "checkout" } > { resource.service.name = "backend" }`, []string{"a2"}, []string{"a2", "a4"}},
 	{`{ name = "pay" } &>> { }`, []string{"a2", "a3"}, []string{"a2", "a3", "a5"}},
-	{`{ name = "absent" } !>> { resource.service.name = "db" }`, []string{"a3"}, []string{"a3"}},
+	{`{ name = "absent" } !>> { resource.service.name = "db" }`, []string{"a3"}, []string{"a3", "a5"}},
 }
 
 // d1SpanIDs returns the trimmed span ids of trace d1 in a search response

@@ -4,11 +4,11 @@
 //
 // /api/metrics/query_range wraps the metric in a RangeWindow whose first
 // anchor, start, reads (start - step, start], so the statement reads
-// (start - step, end]. Every spans read of the statement reads that span: the
-// metric's own span rows, both arms of a structural closure, and the
-// nested-set numbering. A per-trace lookup (rootName) or a membership
-// subquery (traceDuration) reads it widened by the maximum trace duration on
-// both sides, and no further. The test drives the real handler, so the
+// (start - step, end]: the metric's own span rows read that span. Everything
+// a trace is evaluated against reads it widened by the maximum trace duration
+// on both sides, and no further: a per-trace lookup (rootName), a membership
+// subquery (traceDuration), a structural relation's partner side, root walk
+// and closure, and the nested-set numbering. The test drives the real handler, so the
 // RangeWindow it checks is the one execMetricsRange builds, not a test-built
 // copy, and asserts the decoded samples.
 package tempo_test
@@ -45,29 +45,33 @@ const (
 //	  b1 root 'r' 10:00:50
 //	  b2 ⤷ b1 'c' 10:01:30
 //	trace 03  root on the statement's exclusive lower bound
-//	  c1 root 'r' 10:00:00   not a span row; read by the per-trace subqueries
+//	  c1 root 'r' 10:00:00   not a span row; read by the per-trace reads
 //	  c2 ⤷ c1 'c' 10:00:10
 //	trace 04  root before the statement's span, inside the per-trace lookback
-//	  d1 root 'k' 09:30:00   read by the per-trace subqueries only
+//	  d1 root 'k' 09:30:00   read by the per-trace reads only
 //	  d2 ⤷ d1 'k' 10:00:40
 //	trace 05  root before the per-trace lookback
-//	  e1 root 'z' 08:00:00   read by no subquery
+//	  e1 root 'z' 08:00:00   read by no read
 //	  e2 ⤷ e1 'z' 10:00:45
 //	trace 06  child after end, inside the per-trace lookback
 //	  f1 root 'u' 10:01:40
-//	  f2 ⤷ f1 'u' 10:30:00   read by the per-trace subqueries only
+//	  f2 ⤷ f1 'u' 10:30:00   read by the per-trace reads only
 //	trace 07  child after the per-trace lookback
 //	  71 root 'v' 10:01:50
-//	  72 ⤷ 71 'v' 13:00:00   read by no subquery
+//	  72 ⤷ 71 'v' 13:00:00   read by no read
 //	trace 08  a grandchild reached through a parent outside the statement's span
 //	  81 root 'r' 10:00:05
-//	  82 ⤷ 81 'c' 09:59:30   read by the per-trace subqueries only
+//	  82 ⤷ 81 'c' 09:59:30   read by the per-trace reads only
 //	  83 ⤷ 82 'c' 10:00:15
 //
 // The span rows are a1, a2, b1, c2, d2, e2, 81 and 83 in the first bucket,
 // (10:00:00, 10:01:00], and b2, f1 and 71 in the second, (10:01:00, 10:02:00].
 // Measured over the per-trace window, traces 05 and 07 last 0.1s and every
-// other trace lasts more than 1s.
+// other trace lasts more than 1s. Trace 05 lasts longer than the maximum
+// trace duration, so its root lies past the lookback: reference Tempo,
+// reading the whole stored trace, would also number e2 and count it as a
+// child, where cerberus reads no span of a trace further than that duration
+// outside the statement's span.
 const statementWindowSeed = `INSERT INTO otel_traces VALUES
     ('f0000000000000000000000000000001', '00000000000000a1', '',                 'r', 'Server',   100000000, toDateTime64('2026-05-12 10:00:20', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
     ('f0000000000000000000000000000001', '00000000000000a2', '00000000000000a1', 'c', 'Internal', 100000000, toDateTime64('2026-05-12 10:00:30', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
@@ -105,21 +109,37 @@ var statementWindowCases = []statementWindowCase{
 	},
 	{
 		query: `{ } > { } | count_over_time()`,
-		want:  []float64{1, 1},
-		why: "a2 and b2, whose parents lie in (start - step, start); read over [start, end] the closure " +
-			"counts neither (0, 0), and a closure that read 10:00:00 or the lookback would count c2, d2 or 83",
+		want:  []float64{4, 1},
+		why: "a2, c2, d2 and 83, then b2, whose parents c1 (on 10:00:00), d1 and 82 lie before the statement's " +
+			"span inside the lookback; read over the statement's span alone the relation counts a2 and b2 (1, 1), " +
+			"and e2's parent lies past the lookback",
 	},
 	{
 		query: `{ } >> { } | count_over_time()`,
-		want:  []float64{1, 1},
-		why: "a2 and b2, whose ancestors lie in (start - step, start); read over [start, end] the closure " +
-			"counts neither (0, 0), and a closure whose step arm read the lookback would reach 83 through 82",
+		want:  []float64{4, 1},
+		why: "a2, c2, d2 and 83, then b2, 83 reached through 82 before the statement's span; read over the " +
+			"statement's span alone the closure counts a2 and b2 (1, 1), and e2's ancestor lies past the lookback",
 	},
 	{
 		query: `{ nestedSetLeft > 0 } | count_over_time()`,
-		want:  []float64{4, 3},
-		why: "a1, a2, b1 and 81, then b2, f1 and 71, numbered from roots in the statement's span; numbered over " +
-			"[start, end] only f1 and 71 are, and a numbering that read 10:00:00 or the lookback would number c2, d2 or 83",
+		want:  []float64{7, 3},
+		why: "a1, a2, b1, c2, d2, 81 and 83, then b2, f1 and 71, numbered from roots inside the lookback; numbered " +
+			"over the statement's span alone c2, d2 and 83 are not (4, 3), and e2's root lies past the lookback",
+	},
+	{
+		// The structural arm matches nothing, so the answer is the spanset
+		// operation's: c2's partner c1 lies on 10:00:00, outside the
+		// statement's span, and Tempo evaluates `&&` over the whole trace.
+		query: `({ name = "c" } && { name = "r" }) || ({ name = "zzz" } > { name = "zzz" }) | count_over_time()`,
+		want:  []float64{6, 1},
+		why: "the `c` and `r` spans of every trace holding both: a1, a2, b1, c2, 81 and 83, then b2; read over " +
+			"the statement's span alone, c2 loses its `r` partner c1 (5, 1)",
+	},
+	{
+		query: `{ } > ({ name = "c" } && { name = "r" }) | count_over_time()`,
+		want:  []float64{3, 1},
+		why: "a2, c2 and 83, then b2: the `c` spans with a parent, of every trace holding both names; read over " +
+			"the statement's span alone c2 loses its `r` partner c1",
 	},
 	{
 		// The filter reads intrinsics only, so Tempo's metrics engine counts

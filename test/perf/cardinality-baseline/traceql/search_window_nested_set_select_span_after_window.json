@@ -1,0 +1,11 @@
+{
+  "fixture": "traceql/search_window_nested_set_select_span_after_window",
+  "fan_factor": null,
+  "scan_rows": 2,
+  "peak_intermediate": 2,
+  "has_cross_join": false,
+  "has_array_join": true,
+  "has_recursive_cte": true,
+  "max_recursion_depth": 2,
+  "uncountable_levels": 1
+}

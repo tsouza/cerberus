@@ -8,21 +8,24 @@ import (
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
-// Phase-4 lowering coverage for the spans-scan WINDOW invariant
-// (stampRecursiveScanWindow + stampNestedSetTraceLimit). The /api/search
-// request window must reach the EMITTER-SYNTHETIC recursive spans scans — the
-// nested-set numbering CTE (NestedSetAnnotate) and the structural-closure step
-// arm (StructuralJoin) — which scan the physical spans table directly and so
-// are NOT chplan leaves the leaf-predicate push can reach. Without the window
+// Lowering coverage for the spans-scan WINDOW invariant (stampTraceWindow +
+// stampNestedSetTraceLimit). A windowed search's trace window — the request
+// window widened by the maximum trace duration — must reach the
+// EMITTER-SYNTHETIC recursive spans scans — the nested-set numbering CTE
+// (NestedSetAnnotate) and the structural root walk and closure
+// (StructuralJoin) — which scan the physical spans table directly and so
+// are NOT chplan leaves a leaf-predicate push can reach. Without the window
 // on these nodes the emitter renders `TraceId IN (<seed>)` membership that
 // prunes NO toDate(Timestamp) partitions, and the recursive walk reads full
-// retention (the traces-drilldown OOM).
+// retention (the traces-drilldown OOM); with the request window alone, a
+// trace's root or ancestor that precedes the window is never walked.
 //
-// The tests assert: (1) a windowed search stamps Window* (and, for
-// StructuralJoin, TimestampColumn) on every recursive node; (2) the metrics /
-// non-search path (no limit) leaves them unstamped so that output stays
-// byte-identical; (3) compare() is metrics-routed, so lowering does NOT stamp
-// its root-lookup (the emit path windows it) — verified by lower-output
+// The tests assert: (1) a windowed search stamps the trace window (and, for
+// StructuralJoin, TimestampColumn) on every recursive node, and the
+// structure tab's ranking window on its numbering; (2) the non-search path
+// (no window) leaves them unstamped so that output stays byte-identical;
+// (3) compare() is metrics-routed, so lowering does NOT stamp its
+// root-lookup (the emit path windows it) — verified by lower-output
 // invariance to the window.
 
 const (
@@ -54,13 +57,17 @@ func collectScanWindowNodes(plan chplan.Node) (nsa []*chplan.NestedSetAnnotate, 
 	return nsa, sj
 }
 
-// TestLowerStampsRequestWindowOnRecursiveScans is the positive case: every
+// TestLowerStampsTraceWindowOnRecursiveScans is the positive case: every
 // recursive spans-scan node a windowed search produces carries the exact
-// request window (and TimestampColumn for the structural join).
-func TestLowerStampsRequestWindowOnRecursiveScans(t *testing.T) {
+// trace window (and TimestampColumn for the structural join), and a
+// nested-set numbering bounded to the response's traces ranks them over the
+// request window.
+func TestLowerStampsTraceWindowOnRecursiveScans(t *testing.T) {
 	t.Parallel()
 	s := schema.DefaultOTelTraces()
 	start, end := scanWindowLowerBounds()
+	traceStart := start.Add(-s.MaxTraceDuration).UnixNano()
+	traceEnd := end.Add(s.MaxTraceDuration).UnixNano()
 
 	cases := []struct {
 		name    string
@@ -120,9 +127,17 @@ func TestLowerStampsRequestWindowOnRecursiveScans(t *testing.T) {
 				t.Fatalf("got %d StructuralJoin nodes, want >= %d — query shape changed, assertion vacuous", len(sj), tc.wantSJ)
 			}
 			for i, n := range nsa {
-				if n.WindowStartNano != scanWindowLowerStartNano || n.WindowEndNano != scanWindowLowerEndNano {
-					t.Errorf("NestedSetAnnotate[%d] window = [%d,%d]; want [%d,%d] — the numbering CTE would read full retention behind the inert TraceId-IN",
-						i, n.WindowStartNano, n.WindowEndNano, scanWindowLowerStartNano, scanWindowLowerEndNano)
+				if n.ScanStartNano != traceStart || n.ScanEndNano != traceEnd {
+					t.Errorf("NestedSetAnnotate[%d] walk window = [%d,%d]; want [%d,%d] — the numbering CTE would read full retention behind the inert TraceId-IN, or miss a root before the window",
+						i, n.ScanStartNano, n.ScanEndNano, traceStart, traceEnd)
+				}
+				wantRankStart, wantRankEnd := int64(0), int64(0)
+				if n.TraceLimit > 0 {
+					wantRankStart, wantRankEnd = scanWindowLowerStartNano, scanWindowLowerEndNano
+				}
+				if n.WindowStartNano != wantRankStart || n.WindowEndNano != wantRankEnd {
+					t.Errorf("NestedSetAnnotate[%d] ranking window = [%d,%d]; want [%d,%d]",
+						i, n.WindowStartNano, n.WindowEndNano, wantRankStart, wantRankEnd)
 				}
 				if n.TimestampColumn != s.TimestampColumn {
 					t.Errorf("NestedSetAnnotate[%d] TimestampColumn = %q; want %q", i, n.TimestampColumn, s.TimestampColumn)
@@ -133,22 +148,21 @@ func TestLowerStampsRequestWindowOnRecursiveScans(t *testing.T) {
 					t.Errorf("StructuralJoin[%d] TimestampColumn = %q; want %q — the recursive step scan would not partition-prune",
 						i, j.TimestampColumn, s.TimestampColumn)
 				}
-				if j.WindowStartNano != scanWindowLowerStartNano || j.WindowEndNano != scanWindowLowerEndNano {
+				if j.WindowStartNano != traceStart || j.WindowEndNano != traceEnd {
 					t.Errorf("StructuralJoin[%d] window = [%d,%d]; want [%d,%d]",
-						i, j.WindowStartNano, j.WindowEndNano, scanWindowLowerStartNano, scanWindowLowerEndNano)
+						i, j.WindowStartNano, j.WindowEndNano, traceStart, traceEnd)
 				}
 			}
 		})
 	}
 }
 
-// TestLowerLeavesRecursiveScansUnwindowedWithoutLimit pins the no-op edge: the
-// metrics / spec / property paths (no /api/search limit on the context) must
-// leave the recursive nodes unstamped, so their emitted SQL stays
-// byte-identical to the pre-window output. A regression that unconditionally
-// stamped the window would churn every non-search golden and silently change
-// metrics-path numbering.
-func TestLowerLeavesRecursiveScansUnwindowedWithoutLimit(t *testing.T) {
+// TestLowerLeavesRecursiveScansUnwindowedWithoutWindow pins the no-op edge:
+// the spec / property paths (no request window on the context) must leave
+// the recursive nodes unstamped, so their emitted SQL stays byte-identical to
+// the pre-window output. A regression that unconditionally stamped a window
+// would churn every non-windowed golden.
+func TestLowerLeavesRecursiveScansUnwindowedWithoutWindow(t *testing.T) {
 	t.Parallel()
 
 	queries := []string{
@@ -160,15 +174,40 @@ func TestLowerLeavesRecursiveScansUnwindowedWithoutLimit(t *testing.T) {
 		plan := lowerSearchWindowed(t, q, 0, time.Time{}, time.Time{})
 		nsa, sj := collectScanWindowNodes(plan)
 		for i, n := range nsa {
-			if n.WindowStartNano != 0 || n.WindowEndNano != 0 {
-				t.Errorf("no-limit %q: NestedSetAnnotate[%d] window = [%d,%d]; want [0,0]", q, i, n.WindowStartNano, n.WindowEndNano)
+			if n.WindowStartNano != 0 || n.WindowEndNano != 0 || n.ScanStartNano != 0 || n.ScanEndNano != 0 {
+				t.Errorf("windowless %q: NestedSetAnnotate[%d] windows = [%d,%d] / walk [%d,%d]; want all 0",
+					q, i, n.WindowStartNano, n.WindowEndNano, n.ScanStartNano, n.ScanEndNano)
 			}
 		}
 		for i, j := range sj {
-			if j.WindowStartNano != 0 || j.WindowEndNano != 0 || j.TimestampColumn != "" {
-				t.Errorf("no-limit %q: StructuralJoin[%d] window = [%d,%d] tsCol=%q; want [0,0] tsCol=\"\"",
-					q, i, j.WindowStartNano, j.WindowEndNano, j.TimestampColumn)
+			if j.WindowStartNano != 0 || j.WindowEndNano != 0 || j.RowsStartNano != 0 || j.RowsEndNano != 0 || j.TimestampColumn != "" {
+				t.Errorf("windowless %q: StructuralJoin[%d] window = [%d,%d] rows [%d,%d] tsCol=%q; want all unset",
+					q, i, j.WindowStartNano, j.WindowEndNano, j.RowsStartNano, j.RowsEndNano, j.TimestampColumn)
 			}
+		}
+	}
+}
+
+// TestLowerMetricsNotWindowStampedAtLowering pins that a metrics pipeline over
+// a structural relation or a nested-set numbering takes none of the search
+// stamps at lowering, request window or not: its windows come from the
+// RangeWindow the metrics handlers wrap it in, at emit time
+// (chplan.BoundMetricsPerTraceSubqueries).
+func TestLowerMetricsNotWindowStampedAtLowering(t *testing.T) {
+	t.Parallel()
+	start, end := scanWindowLowerBounds()
+	for _, q := range []string{
+		`{ } >> { } | count_over_time()`,
+		`{ } &>> { } | rate()`,
+		`{ nestedSetLeft > 0 } | count_over_time()`,
+	} {
+		windowed := lowerSearchWindowed(t, q, scanWindowLowerLimit, start, end)
+		bare := lowerSearchWindowed(t, q, 0, time.Time{}, time.Time{})
+		if !windowed.Equal(bare) {
+			t.Errorf("%q: metrics lowering differs with vs without a request window", q)
+		}
+		if nsa, sj := collectScanWindowNodes(windowed); len(nsa)+len(sj) == 0 {
+			t.Errorf("%q: lowered plan carries no recursive scan — the invariance is vacuous", q)
 		}
 	}
 }
