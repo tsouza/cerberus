@@ -204,7 +204,7 @@ func dataShapes() []dataShape {
 		{"exact name", []string{`{__name__="compat_meta_plain"}`}},
 		{"exact non-ASCII name", []string{`{__name__="compat_méta_utf8"}`}},
 		{"regex reading a non-ASCII name", []string{`{__name__=~"compat_m.ta_utf8"}`}},
-		{"several match[]", []string{`{__name__="compat_meta_plain"}`, `{__name__=~"compat_m.ta_.*"}`}},
+		{"several match[]", []string{`{__name__="compat_meta_plain"}`, `{__name__=~"compat_m.ta_u.*"}`}},
 	}
 	out := make([]dataShape, 0, 2*len(selectors)+len(nameSelectors))
 	for _, sel := range selectors {
