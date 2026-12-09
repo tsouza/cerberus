@@ -63,7 +63,7 @@ func (h *Handler) resolvableMetricTables() []string {
 func runKnowingAbsentTables[T any](ctx context.Context, h *Handler, run func(context.Context) (T, error)) (T, error) {
 	known := h.absentTables(time.Now())
 	out, err := run(promql.WithAbsentTables(ctx, known))
-	if err == nil || !(chclient.IsUnknownTable(err) || chclient.IsMergeOfNoTable(err)) {
+	if err == nil || (!chclient.IsUnknownTable(err) && !chclient.IsMergeOfNoTable(err)) {
 		return out, err
 	}
 	absent, probeErr := h.lookUpAbsentTables(ctx)
