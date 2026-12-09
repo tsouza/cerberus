@@ -53,6 +53,8 @@ INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, Duration, Spa
     ('b0000000000000000000000000000c05', '0000000000050002', '0000000000050001', toDateTime64('2026-01-01 10:35:00', 9), 1000000000, 'work'),
     ('b0000000000000000000000000000c06', '0000000000060001', '', toDateTime64('2026-01-01 09:59:00', 9), 1000000000, 'root-op'),
     ('b0000000000000000000000000000c06', '0000000000060002', '0000000000060001', toDateTime64('2026-01-01 10:40:00', 9), 1000000000, 'work');
+-- expected_rows --
+[]
 -- parity --
 oracle: tempo
 endpoint: /api/search
