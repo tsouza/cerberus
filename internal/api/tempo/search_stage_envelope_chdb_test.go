@@ -572,9 +572,9 @@ const guardWindowSeed = `INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId,
 // trace the search evaluates through either operand, and only such a trace,
 // over guardWindowSeed and the window 10:00-10:30. In `…a01` only the Client
 // operand has spans inside the window, yet its Server operand splits into two
-// spansets over the whole trace, so Tempo fails; `…a02`, outside the window,
-// splits the inner operand of a nested operation, which Tempo never
-// evaluates.
+// spansets over the whole trace, so Tempo fails, whichever operand the
+// relation returns; `…a02`, outside the window, splits the inner operand of a
+// nested operation, which Tempo never evaluates.
 func TestSpansetGuardRaisesForEvaluatedTraces_ChDB(t *testing.T) {
 	const (
 		start = "1777629600" // 2026-05-01T10:00:00Z
@@ -586,6 +586,10 @@ func TestSpansetGuardRaisesForEvaluatedTraces_ChDB(t *testing.T) {
 		{`({ kind = consumer } | by(kind)) >> (({ kind = internal } | by(name)) > ({ kind = consumer }))`, ""},
 		{`(({ kind = internal } | by(name)) > ({ kind = consumer })) || ({ kind = consumer })`, "a03: [] 002(c){kind=s:consumer} m=1"},
 		{`(({ kind = server } | by(name)) > ({ kind = client })) && ({ name = "c" })`, spansetOperationMultiple},
+		// The relation returns its Server operand, both of whose spans lie
+		// before the window; the trace overlaps it, so Tempo evaluates it
+		// and fails (#4310).
+		{`({ kind = client } | select(name)) << ({ kind = server } | by(name))`, spansetOperationMultiple},
 	}
 	for _, materialized := range []bool{false, true} {
 		srv := newMaterializedServer(t, materialized, guardWindowSeed)
