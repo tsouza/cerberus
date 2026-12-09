@@ -230,12 +230,24 @@ func (h *Handler) searchResult(ctx context.Context, query string, limit int) (Se
 		if err != nil {
 			return SearchRun{}, err
 		}
-		if distinctTraces(res.Samples) < limit {
-			// Places are left: the overlapping traces whose matches all
-			// lie outside the window take them, read in two phases.
-			return h.runComplemented(ctx, query, plan, meta, limit)
+		run, err := h.drainIfOutside(ctx, query, res, limit)
+		if err != nil {
+			return SearchRun{}, err
 		}
-		return h.drainIfOutside(ctx, query, res, limit)
+		return h.complementShort(ctx, query, plan, run, limit)
+	}
+	if drain && spansetAggregateRoot(plan) != nil {
+		if _, regroups := regroupRowsPerTrace(plan, h.Schema); !regroups {
+			// A search ending in a spanset aggregate reads each trace's
+			// value over the whole trace and keeps the traces whose
+			// aggregated spans reach into the window (traceql.LowerSearch):
+			// its own rows are already the chosen traces' answer.
+			res, err := h.Engine.QueryPlan(ctx, h.lang, plan, meta)
+			if err != nil {
+				return SearchRun{}, err
+			}
+			return h.complementShort(ctx, query, plan, SearchRun{Result: res}, limit)
+		}
 	}
 	if drain {
 		return h.runComplemented(ctx, query, plan, meta, limit)
@@ -253,9 +265,61 @@ func (h *Handler) runComplemented(ctx context.Context, query string, plan chplan
 	if err != nil {
 		return SearchRun{}, err
 	}
-	phaseA := chosenTracesPlan(plan, chplan.CloneNode(drained), rankOf(plan, h.Schema), limit, traceql_lower.SearchOverlap(ctx, h.Schema))
+	// A stage regrouping every matching span (by(), coalesce()) chooses
+	// the traces its spans choose: rank them over those span rows.
+	rank, complement := regroupedSpanRows(plan, h.Schema), regroupedSpanRows(chplan.CloneNode(drained), h.Schema)
+	phaseA := chosenTracesPlan(rank, complement, rankOf(rank, h.Schema), limit, traceql_lower.SearchOverlap(ctx, h.Schema))
 	res, err := h.runTwoPhase(ctx, phaseA, plan, drained, meta)
 	return SearchRun{Result: res}, err
+}
+
+// regroupedSpanRows is the span rows plan regroups when it ends in by() or
+// coalesce() stages over them (regroupRowsPerTrace's stage: one row per
+// trace and key, or per span), plan itself otherwise. Each such stage keeps
+// every span it reads, so a trace has rows in plan exactly when it has span
+// rows below the stages.
+func regroupedSpanRows(plan chplan.Node, s schema.Traces) chplan.Node {
+	for {
+		perTrace, ok := regroupRowsPerTrace(plan, s)
+		if !ok {
+			return plan
+		}
+		plan = perTrace.Input
+	}
+}
+
+// complementShort fills the places run, a windowed search's answer over the
+// traces it chose with a matching span (or aggregated spans) inside the
+// request window, leaves free: the newest overlapping traces whose matches
+// all lie outside the window (chplan.ChosenTraces.Rest over plan and its
+// drain lowering), read drained and appended to run. run is returned as it
+// is when it fills every place or no other trace qualifies.
+func (h *Handler) complementShort(ctx context.Context, query string, plan chplan.Node, run SearchRun, limit int) (SearchRun, error) {
+	first := summaryTraceIDs(toTraceSummaries(run.Samples, DefaultSpansPerSpanSet))
+	if len(first) >= limit {
+		return run, nil
+	}
+	drained, err := h.drainedPlan(ctx, query)
+	if err != nil {
+		return SearchRun{}, err
+	}
+	rest := chosenTracesPlan(plan, chplan.CloneNode(drained), rankOf(plan, h.Schema), limit, traceql_lower.SearchOverlap(ctx, h.Schema)).Rest(first)
+	if rest == nil {
+		return run, nil
+	}
+	ids, err := h.queryTraceIDs(ctx, rest, "search complement")
+	if err != nil || len(ids) == 0 {
+		return run, err
+	}
+	more, err := h.runChosen(ctx, drained, ids, run.Meta)
+	if err != nil {
+		return SearchRun{}, err
+	}
+	run.Samples = append(run.Samples, more.Samples...)
+	run.CHMillis += more.CHMillis
+	// The summary lookup read for the first traces covers none of these.
+	run.roots, run.rootsLooked = nil, false
+	return run, nil
 }
 
 // drainedPlan is query lowered under traceql.WithSearchDrain: the read of the
@@ -712,7 +776,7 @@ func narrowedStructuralTarget(drained chplan.Node, s schema.Traces) chplan.Node 
 // trace duration, and overlap, the request window's question, the places
 // rank leaves are filled by the newest overlapping traces whose rows all lie
 // outside the request window (chplan.ChosenTraces).
-func chosenTracesPlan(rank, complement chplan.Node, by rankColumns, limit int, overlap *chplan.TraceOverlap) chplan.Node {
+func chosenTracesPlan(rank, complement chplan.Node, by rankColumns, limit int, overlap *chplan.TraceOverlap) *chplan.ChosenTraces {
 	chosen := &chplan.ChosenTraces{
 		Rank:            rank,
 		TraceLimit:      int64(limit),
