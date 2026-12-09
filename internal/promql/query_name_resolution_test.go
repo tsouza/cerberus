@@ -2,6 +2,9 @@ package promql
 
 import (
 	"context"
+	"errors"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,7 +19,9 @@ import (
 func resolutionWindows(t *testing.T, plan chplan.Node, s schema.Metrics) [][2]string {
 	t.Helper()
 	var out [][2]string
-	chplan.Walk(plan, func(n chplan.Node) bool {
+	// WalkDeep: a scalar() argument's plan is a subquery held by an
+	// expression.
+	chplan.WalkDeep(plan, func(n chplan.Node) bool {
 		f, ok := n.(*chplan.Filter)
 		if !ok {
 			return true
@@ -64,8 +69,10 @@ func boundLiteral(t *testing.T, e chplan.Expr, op chplan.BinaryOp) string {
 // names ClickHouse resolves first, over a window holding exactly the
 // samples Prometheus reads for that selector (getTimeRangesForSelector),
 // widened by one step of the selector's evaluation, through rate, offsets,
-// `@`, subqueries and the classic-histogram arms; and that a lowering with
-// no evaluation instant keeps the row-level regex.
+// `@`, subqueries, the classic-histogram arms, scalar(), absent() and
+// info()'s second argument, which info reads at the instants of the call;
+// and that a lowering with no evaluation instant keeps the row-level
+// regex.
 func TestQueryLowering_ResolvesRegexNamesOverTheSelectorRead(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 7, 13, 0, 0, 0, time.UTC)
@@ -88,11 +95,16 @@ func TestQueryLowering_ResolvesRegexNamesOverTheSelectorRead(t *testing.T) {
 		{"histogram arms", `{__name__=~"fleeting_latency_seconds_.*", le="0.5"}`, true, end.Add(-instantLookback), end},
 		{"histogram_quantile", `histogram_quantile(0.9, sum by (le) (rate({__name__=~"fleeting_latency_seconds_bucket"}[5m])))`, false, start.Add(-5*time.Minute - step), end.Add(step)},
 		{"histogram_quantile instant", `histogram_quantile(0.9, {__name__=~"fleeting_latency_.*"})`, true, end.Add(-instantLookback), end},
+		{"scalar", `scalar(sum({__name__=~"fleeting.*"}))`, false, start.Add(-instantLookback - step), end.Add(step)},
+		{"scalar instant", `scalar(sum({__name__=~"fleeting.*"}))`, true, end.Add(-instantLookback), end},
+		{"info", `info(fleeting_provisioner_instances, {__name__=~"fleeting_.*_info"})`, false, start.Add(-instantLookback - step), end.Add(step)},
+		{"info instant", `info(fleeting_provisioner_instances, {__name__!~"build_info"})`, true, end.Add(-instantLookback), end},
+		{"absent", `absent({__name__=~"fleeting.*"})`, false, start.Add(-instantLookback - step), end.Add(step)},
 	}
 	s := schema.DefaultOTelMetrics()
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			expr, err := parser.NewParser(parser.Options{}).ParseExpr(c.query)
+			expr, err := parser.NewParser(parser.Options{EnableExperimentalFunctions: true}).ParseExpr(c.query)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -115,7 +127,7 @@ func TestQueryLowering_ResolvesRegexNamesOverTheSelectorRead(t *testing.T) {
 					t.Errorf("resolution window %v, want %v", w, want)
 				}
 			}
-			chplan.Walk(plan, func(n chplan.Node) bool {
+			chplan.WalkDeep(plan, func(n chplan.Node) bool {
 				if f, ok := n.(*chplan.Filter); ok && testsRegex(f.Predicate) && !onlyLabelRegex(f.Predicate, s) {
 					t.Errorf("a Filter still tests the metric name by regex row by row: %#v", f.Predicate)
 				}
@@ -141,46 +153,116 @@ func TestQueryLowering_ResolvesRegexNamesOverTheSelectorRead(t *testing.T) {
 	})
 }
 
-// TestQueryLowering_ResolvesNoNameOverAnAbsentTable pins that a lowering
-// told a metric table does not exist ([WithAbsentTables]) builds no name
-// resolution reading it, and keeps every resolution over tables that
-// exist: the sum table's absence drops the gauge-and-sum arm's resolution
-// alone, not the classic-histogram arms'.
-func TestQueryLowering_ResolvesNoNameOverAnAbsentTable(t *testing.T) {
+// TestQueryLowering_ReadsNoAbsentTable pins that a lowering told a metric
+// table does not exist ([WithAbsentTables]) reads none of it, by scan or by
+// name resolution, and reads every table that exists as it does without
+// the knowledge: a regex selector's gauge-and-sum arm reads the gauge
+// alone, and resolves names over it, when the sum table is absent; its
+// classic-histogram arms go when the histogram table is absent; a pinned
+// companion reads its other tables. A selector whose every table is
+// absent still reads them in a query, and is [ErrReadsNoTable] to a
+// metadata lowering.
+func TestQueryLowering_ReadsNoAbsentTable(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 7, 13, 0, 0, 0, time.UTC)
 	end := start.Add(time.Hour)
 	s := schema.DefaultOTelMetrics()
-	expr, err := parser.NewParser(parser.Options{}).ParseExpr(`{__name__=~"fleeting.*"}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resolved := func(ctx context.Context) map[string]bool {
+	// read returns the tables the lowering of query scans and the ones its
+	// name resolutions read.
+	read := func(t *testing.T, ctx context.Context, query string) (scanned, resolved map[string]bool) {
+		t.Helper()
+		expr, err := parser.NewParser(parser.Options{}).ParseExpr(query)
+		if err != nil {
+			t.Fatal(err)
+		}
 		plan, err := LowerAtRange(ctx, expr, s, start, end, time.Minute)
 		if err != nil {
 			t.Fatal(err)
 		}
-		tables := map[string]bool{}
+		scanned, resolved = map[string]bool{}, map[string]bool{}
+		for _, f := range scanFilters(plan) {
+			for _, table := range f.tables {
+				scanned[table] = true
+			}
+		}
 		chplan.Walk(plan, func(n chplan.Node) bool {
 			if f, ok := n.(*chplan.Filter); ok {
 				if in := nameMembership(f.Predicate, s); in != nil {
 					for _, table := range resolutionTables(t, in.Subquery, s) {
-						tables[table] = true
+						resolved[table] = true
 					}
 				}
 			}
 			return true
 		})
-		return tables
+		return scanned, resolved
 	}
-	if all := resolved(context.Background()); !all[s.SumTable] || !all[s.HistogramTable] {
-		t.Fatalf("with every table present the resolutions read %v, want the sum and histogram tables among them", all)
+	cases := []struct {
+		name, query string
+		absent      []string
+		// scanned and resolved are the tables the lowering reads, by scan
+		// and by name resolution.
+		scanned, resolved []string
+	}{
+		{
+			name: "regex selector, every table present", query: `{__name__=~"fleeting.*"}`,
+			scanned:  []string{s.GaugeTable, s.SumTable, s.HistogramTable, s.ExpHistogramTable},
+			resolved: []string{s.GaugeTable, s.SumTable, s.HistogramTable, s.ExpHistogramTable},
+		},
+		{
+			name: "regex selector, sum table absent", query: `{__name__=~"fleeting.*"}`, absent: []string{s.SumTable},
+			scanned:  []string{s.GaugeTable, s.HistogramTable, s.ExpHistogramTable},
+			resolved: []string{s.GaugeTable, s.HistogramTable, s.ExpHistogramTable},
+		},
+		{
+			name: "regex selector, histogram table absent", query: `{__name__=~"fleeting.*"}`, absent: []string{s.HistogramTable},
+			scanned:  []string{s.GaugeTable, s.SumTable, s.ExpHistogramTable},
+			resolved: []string{s.GaugeTable, s.SumTable, s.ExpHistogramTable},
+		},
+		{
+			name: "regex selector, exponential histogram table absent", query: `rate({__name__=~"fleeting.*"}[5m])`, absent: []string{s.ExpHistogramTable},
+			scanned:  []string{s.GaugeTable, s.SumTable, s.HistogramTable},
+			resolved: []string{s.GaugeTable, s.SumTable, s.HistogramTable},
+		},
+		{
+			name: "companion, gauge table absent", query: `fleeting_latency_seconds_count`, absent: []string{s.GaugeTable},
+			scanned: []string{s.SumTable, s.HistogramTable},
+		},
+		{
+			name: "unsuffixed name, gauge table absent", query: `fleeting_provisioner_instances`, absent: []string{s.GaugeTable},
+			scanned: []string{s.SumTable},
+		},
+		{
+			name: "every table of the selector absent", query: `fleeting_provisioner_instances_total`, absent: []string{s.SumTable},
+			scanned: []string{s.SumTable},
+		},
 	}
-	got := resolved(WithAbsentTables(context.Background(), []string{s.SumTable}))
-	if got[s.SumTable] || got[s.GaugeTable] {
-		t.Errorf("with the sum table absent a resolution reads %v: the gauge-and-sum scan's resolution must not be built", got)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			scanned, resolved := read(t, WithAbsentTables(context.Background(), c.absent), c.query)
+			for _, want := range []struct {
+				what string
+				got  map[string]bool
+				want []string
+			}{{"scans", scanned, c.scanned}, {"name resolutions read", resolved, c.resolved}} {
+				got := slices.Sorted(maps.Keys(want.got))
+				if !slices.Equal(got, slices.Sorted(slices.Values(want.want))) {
+					t.Errorf("%s %v, want %v", want.what, got, slices.Sorted(slices.Values(want.want)))
+				}
+			}
+		})
 	}
-	if !got[s.HistogramTable] {
-		t.Errorf("with the sum table absent the resolutions read %v, want the histogram arms' still built", got)
-	}
+
+	t.Run("metadata lowering of a selector reading only absent tables", func(t *testing.T) {
+		expr, err := parser.NewParser(parser.Options{}).ParseExpr(`fleeting_provisioner_instances_total`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := WithAbsentTables(context.Background(), []string{s.SumTable})
+		for endpoint, lower := range metadataLowerings {
+			if _, err := lower(ctx, expr, s, start, end); !errors.Is(err, ErrReadsNoTable) {
+				t.Errorf("%s: err = %v, want ErrReadsNoTable", endpoint, err)
+			}
+		}
+	})
 }

@@ -26,6 +26,10 @@ const targetInfoMetric = "target_info"
 // `effectiveInfoNameMatchers`.
 const infoNameFallbackPattern = ".+_info"
 
+// infoArgsWithSelector is the arity of an info() call that names its info
+// metric by a second-argument selector.
+const infoArgsWithSelector = 2
+
 // infoIdentityLabels are the labels the info-enrichment join keys on. The
 // reference engine hard-codes `{instance, job}` (promql/info.go's
 // `identifyingLabels`); the SQL join matches base ↔ info series on these.
@@ -150,6 +154,7 @@ func lowerInfo(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.Node, err
 		return nil, err
 	}
 	nameMatchers = effectiveInfoNameMatchers(nameMatchers)
+	ctx = ctx.withInfoArg(c)
 
 	// When the base vector pins its own metric name, ignore-set membership
 	// is decidable here and the split collapses to one of its two arms —
@@ -176,7 +181,7 @@ func lowerInfo(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.Node, err
 // once and feed them to [lowerInfoNonStaticBase] twice — once per base
 // partition — without re-deriving them.
 func infoSecondArgMatchers(c *parser.Call) (nameMatchers, dataMatchers []*labels.Matcher, err error) {
-	if len(c.Args) != 2 {
+	if len(c.Args) != infoArgsWithSelector {
 		return nil, nil, nil
 	}
 	sel, ok := c.Args[1].(*parser.VectorSelector)
@@ -457,6 +462,9 @@ func lowerInfoMetric(nameMatchers, dataMatchers []*labels.Matcher, s schema.Metr
 		// parser's own convention for `{__name__=~"…"}` selectors.
 		Name:          metricNameFromMatchers(matchers),
 		LabelMatchers: matchers,
+		// The info() call's own selector position, under which the
+		// instant-domain fit recorded the instants this read spans.
+		PosRange: ctx.infoArg,
 	}
 	node, err := lowerVectorSelector(sel, s, ctx.withInfoMetricSelector())
 	if err != nil {

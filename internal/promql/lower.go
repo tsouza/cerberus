@@ -255,6 +255,7 @@ func LowerMetadataRange(ctx context.Context, expr parser.Expr, s schema.Metrics,
 		start:             start,
 		end:               end,
 		metadataFullRange: true,
+		absentTables:      absentTablesFrom(ctx),
 		lowerers:          RangeLowerers{}.withDefaults(),
 		resourceBounds:    DefaultResourceBounds().withDefaults(),
 	})
@@ -1276,6 +1277,10 @@ func lowerVectorSelector(v *parser.VectorSelector, s schema.Metrics, ctx lowerCt
 		)
 	}
 
+	tables, err = ctx.scanTables(tables)
+	if err != nil {
+		return nil, err
+	}
 	scan := scanFromTables(tables, s)
 
 	matchers, membership := resolvedNameMatchers(matchers, tables, storedMetricName(s), s, nameResolutionWindow(v, ctx))
@@ -1523,15 +1528,23 @@ func lowerCompanionUnion(
 	bareName, suffixedName, sourceColumn string,
 ) (chplan.Node, error) {
 	staleMode := ctx.staleMarkerMode(s)
-	inputs := []chplan.Node{
-		buildHistogramCompanionArm(s, matchers, bareName, suffixedName, sourceColumn, ctx.catalog, staleMode),
+	literalTables := literalCompanionValueTables(s)
+	read, err := ctx.scanTables(append([]string{s.HistogramTable}, literalTables...))
+	if err != nil {
+		return nil, err
+	}
+	var inputs []chplan.Node
+	if slices.Contains(read, s.HistogramTable) {
+		inputs = append(inputs, buildHistogramCompanionArm(s, matchers, bareName, suffixedName, sourceColumn, ctx.catalog, staleMode))
 	}
 	// One literal-suffixed-name arm per distinct value table the name may live
 	// in: the Sum table (hostmetrics cumulative sums) and the Gauge table
 	// (standalone `<x>_sum`/`<x>_count` gauges — the yace CloudWatch-suffix
 	// case). Empty arms are cost-free under the per-arm MetricName filter.
-	for _, t := range literalCompanionValueTables(s) {
-		inputs = append(inputs, buildLiteralNameCompanionArm(s, matchers, suffixedName, t, ctx.catalog, staleMode))
+	for _, t := range literalTables {
+		if slices.Contains(read, t) {
+			inputs = append(inputs, buildLiteralNameCompanionArm(s, matchers, suffixedName, t, ctx.catalog, staleMode))
+		}
 	}
 	selectorInput := chplan.Node(&chplan.UnionAll{Inputs: inputs})
 	anchor, err := selectorAnchor(v, ctx)

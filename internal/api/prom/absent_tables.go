@@ -11,8 +11,8 @@ import (
 
 // absentTablesRecheckInterval is how long the handler lowers with the
 // metric tables it last found absent ([Handler.absentTables]) before it
-// assumes them present again. A table created meanwhile only goes without
-// the name resolution's pruning until then; it is still read.
+// assumes them present again. A table created meanwhile goes unread until
+// then.
 const absentTablesRecheckInterval = time.Minute
 
 // absentTablesSnapshot is what the last existence lookup found: the metric
@@ -34,9 +34,9 @@ func (h *Handler) absentTables(now time.Time) []string {
 	return snap.tables
 }
 
-// resolvableMetricTables returns every metric table a regex `__name__`
-// name resolution can read: the metadata surface's tables
-// ([Handler.metricTables]) and the exponential histogram table.
+// resolvableMetricTables returns every metric table a PromQL lowering
+// reads by name: the metadata surface's tables ([Handler.metricTables])
+// and the exponential histogram table.
 func (h *Handler) resolvableMetricTables() []string {
 	tables := h.metricTables()
 	if t := h.Schema.ExpHistogramTable; t != "" && !slices.Contains(tables, t) {
@@ -46,21 +46,24 @@ func (h *Handler) resolvableMetricTables() []string {
 }
 
 // runKnowingAbsentTables runs run under ctx carrying the metric tables
-// known absent ([Handler.absentTables]), so its lowerings build no name
-// resolution over one of them.
+// known absent ([Handler.absentTables]), so its lowerings read none of
+// them ([promql.WithAbsentTables]): a query or a metadata match[] answers
+// from the metric tables that exist.
 //
 // A table can go missing while it is believed present: ClickHouse then
-// rejects run with UNKNOWN_TABLE. On that rejection, and only then,
+// rejects run with UNKNOWN_TABLE, or, for a merge() scan whose every table
+// is absent, with CANNOT_EXTRACT_TABLE_STRUCTURE. On that rejection, and
+// only then,
 // runKnowingAbsentTables looks up which metric tables exist
 // ([Handler.existingTables], one system.tables lookup reading no data),
 // and when the lookup finds a table absent that run was not told of, it
 // records the finding and runs run once more under it. Otherwise the
-// rejection stands: the query reads the absent table outside any name
-// resolution, as it does without one.
+// rejection stands: run reads the absent table even knowing it absent, as
+// a query selector reading no other table does.
 func runKnowingAbsentTables[T any](ctx context.Context, h *Handler, run func(context.Context) (T, error)) (T, error) {
 	known := h.absentTables(time.Now())
 	out, err := run(promql.WithAbsentTables(ctx, known))
-	if err == nil || !chclient.IsUnknownTable(err) {
+	if err == nil || !(chclient.IsUnknownTable(err) || chclient.IsMergeOfNoTable(err)) {
 		return out, err
 	}
 	candidates := h.resolvableMetricTables()

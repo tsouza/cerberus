@@ -7,6 +7,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/prometheus/common/model"
+	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql/parser"
 	"github.com/prometheus/prometheus/promql/parser/posrange"
 
@@ -635,6 +637,26 @@ func (f *domainFit) spanRead(vs *parser.VectorSelector, at domainEnv, reach, mar
 	f.readSpans[vs.PosRange] = [2]time.Time{lo, hi}
 }
 
+// spanInfoRead records the stored instants an info() call evaluated at
+// the instants of env reads its info metric at, arg being its
+// second-argument selector: the selector's own `@` and offset aside, the
+// instants of the call with the lookback of an instant selector, by the
+// selector's effective `__name__` matchers ([lowerInfoMetric]).
+func (f *domainFit) spanInfoRead(arg parser.Expr, env domainEnv) {
+	vs, ok := arg.(*parser.VectorSelector)
+	if !ok {
+		return
+	}
+	var names []*labels.Matcher
+	for _, m := range vs.LabelMatchers {
+		if m.Name == model.MetricNameLabel {
+			names = append(names, m)
+		}
+	}
+	read := &parser.VectorSelector{LabelMatchers: effectiveInfoNameMatchers(names), PosRange: vs.PosRange}
+	f.spanRead(read, env, instantLookback, env.step)
+}
+
 // selectorReadSpan returns the span of stored instants holding every
 // sample the lowering of vs reads ([domainFit.spanRead]), the instants of
 // the fit's own frame. It reports false when the fit recorded none, when
@@ -1096,6 +1118,7 @@ func (f *domainFit) fitCall(n *parser.Call, env domainEnv) (parser.Expr, fitResu
 			r   fitResult
 		)
 		if labelSelectorArg(n, i) {
+			f.spanInfoRead(a, env)
 			continue
 		}
 		if selectorArgPosition(n) {

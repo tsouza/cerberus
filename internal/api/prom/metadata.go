@@ -755,7 +755,9 @@ func (h *Handler) handleSeries(w http.ResponseWriter, r *http.Request) {
 		h.respondError(r.Context(), w, err)
 		return
 	}
-	sets, err := h.fetchSeries(ctx, variants, startT, endT)
+	sets, err := runKnowingAbsentTables(ctx, h, func(ctx context.Context) ([]map[string]string, error) {
+		return h.fetchSeries(ctx, variants, startT, endT)
+	})
 	if err != nil {
 		h.respondError(r.Context(), w, err)
 		return
@@ -1091,7 +1093,9 @@ func (h *Handler) fetchLabelNamesMatched(
 	if err != nil {
 		return nil, err
 	}
-	keys, err := h.labelKeysForMatchers(ctx, variants, start, end)
+	keys, err := runKnowingAbsentTables(ctx, h, func(ctx context.Context) ([]string, error) {
+		return h.labelKeysForMatchers(ctx, variants, start, end)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1124,7 +1128,9 @@ func (h *Handler) fetchLabelValuesMatched(
 	if err != nil {
 		return nil, err
 	}
-	vals, err := h.labelValuesForMatchers(ctx, name, variants, start, end)
+	vals, err := runKnowingAbsentTables(ctx, h, func(ctx context.Context) ([]string, error) {
+		return h.labelValuesForMatchers(ctx, name, variants, start, end)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1164,6 +1170,11 @@ func (h *Handler) matcherArms(
 	arms := make([]chsql.Frag, 0, len(matchers))
 	for _, m := range matchers {
 		innerSQL, args, physicalScans, err := h.catalogMatcherSQL(ctx, m, start, end, lowerCatalog)
+		if errors.Is(err, promql.ErrReadsNoTable) {
+			// The variant reads only metric tables that do not exist: it
+			// matches no series.
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1306,6 +1317,9 @@ func (h *Handler) catalogMatcherSQL(
 		lower = promql.LowerMetadataRange
 	}
 	plan, err := lower(ctx, expr, h.Schema, start, end)
+	if errors.Is(err, promql.ErrReadsNoTable) {
+		return "", nil, 0, err
+	}
 	if err != nil {
 		return "", nil, 0, &apiError{Kind: ErrBadData, Err: err, Status: http.StatusBadRequest}
 	}
@@ -1545,6 +1559,11 @@ func (h *Handler) fetchSeriesChunk(ctx context.Context, matchers []string, start
 	// MAP.
 	if len(matchers) == 1 {
 		sql, args, physicalScans, err := h.seriesMatcherSQL(ctx, matchers[0], start, end)
+		if errors.Is(err, promql.ErrReadsNoTable) {
+			// The selector reads only metric tables that do not exist: it
+			// matches no series.
+			return nil, nil
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1559,6 +1578,9 @@ func (h *Handler) fetchSeriesChunk(ctx context.Context, matchers []string, start
 	arms := make([]chsql.Frag, 0, len(matchers))
 	for _, m := range matchers {
 		s, a, n, err := h.seriesMatcherSQL(ctx, m, start, end)
+		if errors.Is(err, promql.ErrReadsNoTable) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1613,6 +1635,9 @@ func (h *Handler) seriesMatcherSQL(ctx context.Context, matcher string, start, e
 		return "", nil, 0, &apiError{Kind: ErrBadData, Err: err, Status: http.StatusBadRequest}
 	}
 	plan, err := promql.LowerMetadataRange(ctx, expr, h.Schema, start, end)
+	if errors.Is(err, promql.ErrReadsNoTable) {
+		return "", nil, 0, err
+	}
 	if err != nil {
 		return "", nil, 0, &apiError{Kind: ErrBadData, Err: err, Status: http.StatusBadRequest}
 	}
