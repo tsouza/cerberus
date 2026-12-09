@@ -743,8 +743,8 @@ github.com/tsouza/opentelemetry-collector-contrib/pkg/core/xidutils v0.0.5-cerbe
 github.com/tsouza/opentelemetry-collector-contrib/pkg/core/xidutils v0.0.5-cerberus-ddl/go.mod h1:viNGzcX7n/EJxNTKj2pz/lm0spgOqS+815Faqlrqv5o=
 github.com/tsouza/opentelemetry-collector-contrib/pkg/translator/jaeger v0.0.5-cerberus-ddl h1:O/8Rhm90Rf+cJX1vQFKcYoU+FKDmrXn6YuyGqEr80Hc=
 github.com/tsouza/opentelemetry-collector-contrib/pkg/translator/jaeger v0.0.5-cerberus-ddl/go.mod h1:wq3WJNB1o1wDQ865INojSSD5xa5kpIyagVnKDesKlEI=
-github.com/tsouza/prometheus v0.316.0-cerberus-parser h1:1bewA+aY3JpWMGaH1auagZxQ6I7/PhdE9nwE78AyC5I=
-github.com/tsouza/prometheus v0.316.0-cerberus-parser/go.mod h1:nd2m0IehYLgxV4yAmoQDsvV45I9Xerh+uTUeCioEMis=
+github.com/tsouza/prometheus v0.316.0-cerberus-parser.1 h1:Wx4btCgbbOtid3q/HwXqidA3vscS6kbI0BuEk0vNL1E=
+github.com/tsouza/prometheus v0.316.0-cerberus-parser.1/go.mod h1:nd2m0IehYLgxV4yAmoQDsvV45I9Xerh+uTUeCioEMis=
 github.com/tsouza/tempo v0.0.5-cerberus-accessors h1:d+9KHXJxgE0u1kBSLikEnip1WIRN5L8KUrSVQX94Yto=
 github.com/tsouza/tempo v0.0.5-cerberus-accessors/go.mod h1:tV3Pl9la00Ti1stc4RMsIa41zkx1i3mtxKKy13vXwt4=
 github.com/ttacon/chalk v0.0.0-20160626202418-22c06c80ed31/go.mod h1:onvgF043R+lC5RZ8IT9rBXDaEDnpnw/Cl+HFiw+v/7Q=

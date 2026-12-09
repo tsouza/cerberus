@@ -17,11 +17,11 @@ Three upstream deps route through `github.com/tsouza/*` forks. Each is wired by 
 
 | Fork                                                                                                  | Branch               | Patches                                                                                                                                                | Kept current by                  | Tag                                             |
 | ----------------------------------------------------------------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------- | ----------------------------------------------- |
-| [`tsouza/prometheus`](https://github.com/tsouza/prometheus)                                           | `cerberus-parser`    | none (one commit adds the fork's `cerberus-branch-check` workflow)                                                                                     | forks-monitor, `track: release`  | `v0.(300+MINOR).PATCH-cerberus-parser`          |
+| [`tsouza/prometheus`](https://github.com/tsouza/prometheus)                                           | `cerberus-parser`    | linear-time, constant-stack typing and checking of ParenExpr / UnaryExpr chains in `promql/parser`, and the `cerberus-branch-check` workflow           | forks-monitor, `track: release`  | `v0.(300+MINOR).PATCH-cerberus-parser[.N]`      |
 | [`tsouza/opentelemetry-collector-contrib`](https://github.com/tsouza/opentelemetry-collector-contrib) | `cerberus-ddl`       | the `sqltemplates` hoist, the MetricName-first metrics sort key, the `LowCardinality(String)` metrics `MetricName` and the metrics timestamp precision | forks-monitor, `track: main`     | `v0.0.N-cerberus-ddl`, plus per-submodule tags  |
 | [`tsouza/tempo`](https://github.com/tsouza/tempo)                                                     | `cerberus-accessors` | exported accessors for test-only oracles                                                                                                               | by hand                          | `v0.0.N-cerberus-accessors`                     |
 
-- **`tsouza/prometheus`** sits on an upstream **release** commit, never on upstream `main`: the `v3.16.0` release, commit `e2e28adeee2c5883d000fc82aca6008cfbf7e96d`, the revision the `prom/prometheus:v3.16.0` reference image reports. Its tag is that release's Go-library version, `v0.316.0-cerberus-parser` for `v3.16.0`. Cerberus's parser, the spec lane's in-process oracle (`test/spec/parityoracle/promql`, which runs the same module's `promql.Engine`) and the compat reference server are one Prometheus release.
+- **`tsouza/prometheus`** sits on an upstream **release** commit, never on upstream `main`: the `v3.16.0` release, commit `e2e28adeee2c5883d000fc82aca6008cfbf7e96d`, the revision the `prom/prometheus:v3.16.0` reference image reports. Its tag is that release's Go-library version, `v0.316.0-cerberus-parser` for `v3.16.0`, plus a `.N` revision once the branch carries patches on top of the release: `v0.316.0-cerberus-parser.1` is the release commit plus the patch below. A revision orders after the bare tag and before the next release's. The forks-monitor rebases the branch, patches included, onto each new release and keeps the `.N` of the fork's last tag on the tag it mints (`v0.317.0-cerberus-parser.1` for `v3.17.0`). A new patch on the same release is tagged by hand with the next revision. The one patch makes the parser type and check a chain of parentheses and unary operators in a loop: `ParenExpr.Type`, `UnaryExpr.Type`, `StepInvariantExpr.Type`, `UnaryExpr.PositionRange` and `checkAST` walk the chain instead of recursing once per level, raising the same errors in the same order. Cerberus's parser, the spec lane's in-process oracle (`test/spec/parityoracle/promql`, which runs the same module's `promql.Engine`) and the compat reference server are one Prometheus release.
 - **`tsouza/opentelemetry-collector-contrib`** exposes the OTel-CH exporter's DDL templates (`sqltemplates`) as a Go API. `internal/schema/ddl/` renders `CREATE TABLE` from upstream's own templates; there is no hand-maintained DDL. The rendered DDL matches the stock exporter's except on the five metrics tables (`metrics_{gauge,sum,histogram,exp_histogram,summary}_table.sql`). The fork parameterises their timestamp columns' type and the sort key's time element: `sqltemplates.MetricsCreateTables(sqltemplates.MetricsTimestampNanos)` renders `DateTime64(9)`, `MetricsTimestampSeconds` renders `DateTime`, and the exported `Metrics*CreateTable` variables are the seconds rendering. Both renderings lead the sort key with `MetricName`:
 
   ```text
@@ -78,7 +78,7 @@ gh workflow run daily.yml -R tsouza/cerberus-forks-monitor
 
 Dependabot does not rewrite `replace` targets. `.github/workflows/fork-tag-drift.yml` does, daily at 11:23 UTC (an hour after the forks-monitor) and on dispatch, through `.github/scripts/fork-tag-drift.mjs`:
 
-1. It reads every `replace … => github.com/tsouza/<fork>[/<subdir>] vX.Y.Z-cerberus-<flavor>` line in every tracked `go.mod`.
+1. It reads every `replace … => github.com/tsouza/<fork>[/<subdir>] vX.Y.Z-cerberus-<flavor>[.N]` line in every tracked `go.mod`.
 2. It lists each fork's tags and takes the newest `-cerberus-<flavor>` version tagged for every replaced submodule path, so the collector-contrib submodules always move together.
 3. When that version is newer than a pinned one:
    - a **replace-only fork** (collector-contrib, tempo) gets one pull request from `deps/fork-tag/<fork>`, labelled `dependencies`, that rewrites the replace lines in every `go.mod` and re-tidies each module. A branch that already pins the version is left untouched, so an open bump pull request is not re-pushed and a closed one is not reopened;
@@ -115,7 +115,7 @@ The Prometheus library reports `v0.(300+MINOR).PATCH` for release `v3.MINOR.PATC
 
 Further assertions:
 
-- **prometheus** — the `replace` points at `github.com/tsouza/prometheus` on a `-cerberus-parser` tag whose version core equals the `require`. Every other compose file that runs the reference Prometheus (the migration tier-1 and tier-2 stacks, the histogram bench) names the compatibility image byte-for-byte, and `test/oracle/go.mod` requires and replaces the parser exactly as the root module does.
+- **prometheus** — the `replace` points at `github.com/tsouza/prometheus` on a `-cerberus-parser` tag, with or without a `.N` revision, whose version core equals the `require`. Every other compose file that runs the reference Prometheus (the migration tier-1 and tier-2 stacks, the histogram bench) names the compatibility image byte-for-byte, and `test/oracle/go.mod` requires and replaces the parser exactly as the root module does.
 - **tempo** — `compatibility/tempo/UPSTREAM_VERSION`'s `upstream_commit` matches the go.mod pseudo-version commit, and the `replace` points at `github.com/tsouza/tempo` on a `-cerberus-accessors` tag.
 
 If the gate fails, **bump whichever side is wrong** (the reference image to match the require, or the `require` to match the image). Do not relax the assertion.
@@ -124,7 +124,7 @@ If the gate fails, **bump whichever side is wrong** (the reference image to matc
 
 One pull request:
 
-1. Make sure `tsouza/prometheus` carries the release. The monitor mints `v0.(300+MINOR).PATCH-cerberus-parser` on the release commit on its first run after the release is published, and [fork-tag drift](#fork-tag-drift) then opens an issue for the move; otherwise [rebase the fork by hand](#manually-rebase-a-fork).
+1. Make sure `tsouza/prometheus` carries the release. The monitor mints `v0.(300+MINOR).PATCH-cerberus-parser`, with the `.N` revision of the fork's last tag, on the rebased branch on its first run after the release is published, and [fork-tag drift](#fork-tag-drift) then opens an issue for the move; otherwise [rebase the fork by hand](#manually-rebase-a-fork).
 2. Bump the `require` and the `replace` in the root `go.mod` and in `test/oracle/go.mod`.
 3. Bump every `prom/prometheus` image pin: `compatibility/prometheus/docker-compose.yml`, the restatements the gate lists, and the GHCR mirror inventory in `.github/scripts/lib/mirror.mjs` (pinned by `test/regression/mirror_inventory_test.go`).
 
@@ -153,8 +153,9 @@ git rebase upstream/main
 # resolve conflicts, then test the subtree
 go test ./<subtree>/...
 git push --force-with-lease origin cerberus-<branch>
-# prometheus: tag with the release's library version
-git tag v0.<300+MINOR>.<PATCH>-cerberus-parser
+# prometheus: tag with the release's library version, keeping the last tag's .N
+# revision when the branch carries patches (bump N for a new patch on the same release)
+git tag v0.<300+MINOR>.<PATCH>-cerberus-parser[.N]
 # collector-contrib and tempo: bump the patch of the last cerberus-* tag
 LAST=$(git describe --tags --abbrev=0 --match 'v*-cerberus-*')
 NEXT=$(awk -F. '{patch=$3; gsub(/-.*/,"",patch); printf "%s.%s.%d-cerberus-...", $1, $2, patch+1}' <<<"$LAST")

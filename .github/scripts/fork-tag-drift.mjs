@@ -1,8 +1,10 @@
 // fork-tag-drift — move go.mod's tsouza/* fork `replace` targets onto the
 // newest `-cerberus-*` tag each fork carries.
 //
-// Every `replace <module> => github.com/tsouza/<fork>[/<subdir>] vX.Y.Z-cerberus-<flavor>`
-// line in every tracked go.mod is read. For each fork, the tags are listed with
+// Every `replace <module> => github.com/tsouza/<fork>[/<subdir>] vX.Y.Z-cerberus-<flavor>[.N]`
+// line in every tracked go.mod is read. The optional `.N` is a revision: a
+// fork commit cut on the same base as `vX.Y.Z-cerberus-<flavor>`, which orders
+// after it and before the next version core. For each fork, the tags are listed with
 // `git ls-remote --tags`, and the target is the newest version that exists for
 // every submodule path the go.mod files replace (collector-contrib carries one
 // tag per submodule, and all of them move together). When the target is newer
@@ -52,19 +54,21 @@ const COMMIT_IDENTITY = ['-c', 'user.name=github-actions[bot]', '-c', 'user.emai
 
 // A fork replace line, inside or outside a `replace (...)` block.
 const REPLACE_RE = new RegExp(
-  String.raw`^\s*(?:replace\s+)?(\S+)\s+=>\s+github\.com/${FORK_OWNER}/([^/\s]+)(?:/(\S+))?\s+(v\d+\.\d+\.\d+-cerberus-[a-z0-9-]+)\s*$`,
+  String.raw`^\s*(?:replace\s+)?(\S+)\s+=>\s+github\.com/${FORK_OWNER}/([^/\s]+)(?:/(\S+))?\s+(v\d+\.\d+\.\d+-cerberus-[a-z0-9-]+(?:\.\d+)?)\s*$`,
   'gm',
 );
-const VERSION_RE = /^v(\d+)\.(\d+)\.(\d+)-cerberus-([a-z0-9-]+)$/;
+const VERSION_RE = /^v(\d+)\.(\d+)\.(\d+)-cerberus-([a-z0-9-]+?)(?:\.(\d+))?$/;
 
-// parseVersion splits `vX.Y.Z-cerberus-<flavor>`; null for anything else.
+// parseVersion splits `vX.Y.Z-cerberus-<flavor>[.N]`; null for anything else.
+// A tag with no `.N` is revision 0.
 export function parseVersion(v) {
   const m = VERSION_RE.exec(v);
   if (!m) return null;
-  return { core: [Number(m[1]), Number(m[2]), Number(m[3])], flavor: m[4] };
+  return { core: [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[5] ?? 0)], flavor: m[4] };
 }
 
-// compareVersions orders two fork tags of one flavor by their numeric core.
+// compareVersions orders two fork tags of one flavor by their numeric core,
+// then by revision.
 // Lexical order is wrong here: `v0.0.10` sorts before `v0.0.9`, and the
 // prometheus fork carries both `v0.0.41-cerberus-parser` and the newer
 // `v0.315.0-cerberus-parser`.
@@ -126,7 +130,7 @@ export function planBumps(files, tagsByFork) {
       const entry = byFork.get(r.fork) ?? { fork: r.fork, flavor: r.flavor, replaces: [], releaseTracked: false };
       entry.replaces.push(r);
       const req = requireVersion(text, r.module);
-      if (req && `${req}-cerberus-${r.flavor}` === r.version) entry.releaseTracked = true;
+      if (req && `v${parseVersion(r.version).core.slice(0, 3).join('.')}` === req) entry.releaseTracked = true;
       byFork.set(r.fork, entry);
     }
   }

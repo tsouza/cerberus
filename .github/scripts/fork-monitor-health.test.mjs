@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { MONITOR_STALENESS_DAYS, assessMonitor, parserTagFor } from './fork-monitor-health.mjs';
+import { MONITOR_STALENESS_DAYS, assessMonitor, parserTagFor, tagsRelease } from './fork-monitor-health.mjs';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NOW = new Date('2026-12-08T12:00:00Z');
@@ -22,6 +22,19 @@ test('parserTagFor maps a release to its library-version fork tag', () => {
   assert.equal(parserTagFor('v3.15.1'), 'v0.315.1-cerberus-parser');
   assert.equal(parserTagFor('v4.0.2'), 'v0.400.2-cerberus-parser');
   assert.equal(parserTagFor('v3.16.0-rc.0'), null);
+});
+
+test('tagsRelease accepts the release tag with or without a .N revision, and nothing else', () => {
+  const want = 'v0.316.0-cerberus-parser';
+  assert.equal(tagsRelease([want], want), true);
+  assert.equal(tagsRelease(['v0.316.0-cerberus-parser.1'], want), true);
+  assert.equal(tagsRelease(['v0.316.0-cerberus-parser.12'], want), true);
+  assert.equal(tagsRelease(['v0.316.0-cerberus-parser.x', 'v0.316.0-cerberus-parsers', 'v0.316.1-cerberus-parser'], want), false);
+  assert.equal(tagsRelease(['v0.315.0-cerberus-parser.1'], want), false);
+});
+
+test('a release tagged with the .N revision the monitor carries is not reported', () => {
+  assert.deepEqual(assessMonitor({ ...ALIVE, forkTags: ['v0.316.0-cerberus-parser.1', 'v0.317.0-cerberus-parser.1'], release: { tag: 'v3.17.0', publishedAt: daysAgo(30) } }), []);
 });
 
 test('a live chain has no problems', () => {

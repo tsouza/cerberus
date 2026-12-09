@@ -14,7 +14,10 @@
 //      has none;
 //   3. the newest upstream Prometheus release was published more than
 //      MONITOR_STALENESS_DAYS ago and tsouza/prometheus carries no
-//      `v0.(100*MAJOR+MINOR).PATCH-cerberus-parser` tag for it.
+//      `v0.(100*MAJOR+MINOR).PATCH-cerberus-parser[.N]` tag for it. The
+//      monitor carries the `.N` revision of the fork's last tag onto each
+//      release tag it mints, so a fork that carries a patch is tagged
+//      `-cerberus-parser.N` on every release.
 //
 // ENV CONTRACT
 //   GH_TOKEN   token `gh` reads the monitor's workflow and runs with. The
@@ -57,6 +60,12 @@ export function parserTagFor(release) {
   return `v0.${major * LIBRARY_MAJOR_STRIDE + minor}.${patch}-cerberus-parser`;
 }
 
+// tagsRelease reports whether forkTags holds want, the tag parserTagFor names
+// for a release, either as it is or with a `.N` revision suffix.
+export function tagsRelease(forkTags, want) {
+  return forkTags.some((t) => t === want || (t.startsWith(`${want}.`) && /^\d+$/.test(t.slice(want.length + 1))));
+}
+
 // assessMonitor returns one problem string per way the chain is stopped; an
 // empty list means it is alive. `lastSuccessAt` is null when the monitor has
 // no successful run at all. Times are Date objects.
@@ -78,7 +87,7 @@ export function assessMonitor({ workflowState, lastSuccessAt, release, forkTags,
   const want = parserTagFor(release.tag);
   if (want === null) {
     problems.push(`${UPSTREAM_REPO}'s latest release \`${release.tag}\` is not a vMAJOR.MINOR.PATCH tag.`);
-  } else if (now - release.publishedAt > bound && !forkTags.includes(want)) {
+  } else if (now - release.publishedAt > bound && !tagsRelease(forkTags, want)) {
     problems.push(
       `${UPSTREAM_REPO} ${release.tag} was published ${release.publishedAt.toISOString()}, more than ${MONITOR_STALENESS_DAYS} days ago, and ${PARSER_FORK} has no \`${want}\` tag.`,
     );
