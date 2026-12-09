@@ -2,6 +2,8 @@ package promql
 
 import (
 	"context"
+	"math"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"testing"
@@ -125,32 +127,40 @@ func TestLower_DeepParenChain(t *testing.T) {
 
 // linearGrowthGate bounds how much a pass's wall time may grow when its
 // input grows [linearGrowthFactor]-fold. Linear work grows about as much as
-// the input; work quadratic in the depth grows by the factor's square, 16x.
+// the input, 4x; work quadratic in the depth grows by the factor's square,
+// 16x. The gate is their geometric midpoint.
 const (
 	linearGrowthFactor = 4
 	linearGrowthGate   = 8
 )
 
 // linearGrowthRounds is how many times each size is timed; the fastest round
-// counts, which discards scheduler and garbage-collector noise.
-const linearGrowthRounds = 3
+// counts, which discards scheduler noise.
+const linearGrowthRounds = 5
 
 // requireLinearGrowth fails when run's fastest wall time at
 // small*[linearGrowthFactor] levels exceeds [linearGrowthGate] times its
 // fastest at small levels.
 func requireLinearGrowth(t *testing.T, small int, run func(levels int)) {
 	t.Helper()
-	fastest := func(levels int) time.Duration {
-		best := time.Duration(1<<63 - 1)
-		for range linearGrowthRounds {
-			start := time.Now()
-			run(levels)
-			best = min(best, time.Since(start))
-		}
-		return best
+	timed := func(levels int) time.Duration {
+		// Start on a collected heap, so a collection the previous run left
+		// due is not billed to this one.
+		runtime.GC()
+		start := time.Now()
+		run(levels)
+		return time.Since(start)
 	}
-	base, grown := fastest(small), fastest(small*linearGrowthFactor)
-	if ratio := float64(grown) / float64(base); ratio > linearGrowthGate {
+	// The two sizes alternate, so a burst of load on the host lands on both
+	// rather than on one size's rounds.
+	base, grown := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+	for range linearGrowthRounds {
+		base = min(base, timed(small))
+		grown = min(grown, timed(small*linearGrowthFactor))
+	}
+	ratio := float64(grown) / float64(base)
+	t.Logf("%dx more levels took %.1fx longer (%s at %d, %s at %d)", linearGrowthFactor, ratio, base, small, grown, small*linearGrowthFactor)
+	if ratio > linearGrowthGate {
 		t.Fatalf("%dx more levels took %.1fx longer (%s at %d, %s at %d), past the %dx a linear pass stays within",
 			linearGrowthFactor, ratio, base, small, grown, small*linearGrowthFactor, linearGrowthGate)
 	}
