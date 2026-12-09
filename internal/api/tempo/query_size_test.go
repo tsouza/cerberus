@@ -121,20 +121,20 @@ func TestQueryExpressionSizeCapFollowsSchema(t *testing.T) {
 }
 
 // TestDeepestQueryUnderCapAnswersParseError drives the longest run of `(`
-// the default cap admits, 128 KiB, through every surface. The cap admits
-// it, the parser's nesting-depth bound refuses it, and each surface answers
-// 400 with that parse error, the status reference Tempo answers for the
-// same unparseable query.
+// the default cap admits, 128 KiB, through every surface. Each answers 400
+// with the parse error at the end of the input, as reference Tempo's parser
+// does: no query the default cap admits reaches the parser's nesting-depth
+// bound.
 func TestDeepestQueryUnderCapAnswersParseError(t *testing.T) {
 	t.Parallel()
-	const depthError = "syntax error: expression deeper than 10000 levels"
+	const endOfInputError = "parse error at line 1, col 131073: syntax error: unexpected $end"
 	parens := strings.Repeat("(", schema.DefaultMaxQueryExpressionSizeBytes)
 	for _, ep := range parseSurfaces(t) {
 		t.Run(ep.name, func(t *testing.T) {
 			t.Parallel()
 			status, msg := ep.invoke(t, newPipelineHandler(), parens)
-			if status != http.StatusBadRequest || !strings.Contains(msg, depthError) {
-				t.Errorf("got %d %.200q; want %d carrying %q", status, msg, http.StatusBadRequest, depthError)
+			if status != http.StatusBadRequest || !strings.Contains(msg, endOfInputError) {
+				t.Errorf("got %d %.200q; want %d carrying %q", status, msg, http.StatusBadRequest, endOfInputError)
 			}
 		})
 	}

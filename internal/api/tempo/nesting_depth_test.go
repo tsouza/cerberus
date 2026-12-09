@@ -5,11 +5,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/tsouza/cerberus/internal/api/tempo"
 	"github.com/tsouza/cerberus/internal/schema"
+	traceql "github.com/tsouza/cerberus/internal/traceql/ast"
 )
 
 // This file sends 4 MiB of `(` to every route whose input reaches the
@@ -23,11 +25,11 @@ import (
 const deepInputBytes = 4 << 20
 
 // nestingDepthSyntaxError is the parse error a query past the parser's
-// nesting-depth bound (10,000 levels) answers.
-const nestingDepthSyntaxError = "syntax error: expression deeper than 10000 levels"
+// nesting-depth bound answers.
+var nestingDepthSyntaxError = "syntax error: expression deeper than " + strconv.Itoa(traceql.MaxNestingDepth) + " levels"
 
 // deepParens is deepInputBytes of `(`, nested past the parser's depth bound
-// at every byte after its first ten thousand.
+// at every byte after its first traceql.MaxNestingDepth.
 var deepParens = strings.Repeat("(", deepInputBytes)
 
 // serveDirect runs one GET through the handler's routes and returns the
@@ -61,22 +63,26 @@ func TestDeepQueryPastRaisedSizeCapAnswersParseError(t *testing.T) {
 	}
 }
 
-// tallChainQuery nests 200 parenthesised spanset expressions, each the
-// first operand of a chain of 100 `&&`: 80 KB, well within the size cap,
-// that recurses about 200 deep and builds a tree about 20,000 tall.
+// tallChainQuery nests parenthesised spanset expressions, each the first
+// operand of a chain of 10,000 `&&`: about 550 KB that recurses 14 deep and
+// builds a tree taller than the parser's depth bound.
 func tallChainQuery() string {
-	const levels, chain = 200, 100
+	const chain = 10_000
+	const levels = traceql.MaxNestingDepth/chain + 1
 	return "{}|" + strings.Repeat("(", levels) + "{}" + strings.Repeat(strings.Repeat("&&{}", chain)+")", levels)
 }
 
-// TestTallQueryAnswersParseError sends /api/search a query whose height
-// comes from chains rather than nesting. The bound measures the tree the
-// parser builds, so the query answers the bound's parse error with 400.
-// Grown past the 4 MiB the gRPC transport admits, the same shape builds a
-// tree about 900,000 tall, which no pass over it would survive.
+// TestTallQueryAnswersParseError raises the size cap to 4 MiB and sends
+// /api/search a query whose height comes from chains rather than nesting.
+// The bound measures the tree the parser builds, so the query answers the
+// bound's parse error with 400. Grown to the 4 MiB the gRPC transport
+// admits, the same shape builds a tree about 1,000,000 tall, which no pass
+// over it would survive.
 func TestTallQueryAnswersParseError(t *testing.T) {
 	t.Parallel()
-	rec := serveDirect(&stubQuerier{}, schema.DefaultOTelTraces(), "/api/search?"+url.Values{"q": {tallChainQuery()}}.Encode())
+	s := schema.DefaultOTelTraces()
+	s.MaxQueryExpressionSizeBytes = deepInputBytes
+	rec := serveDirect(&stubQuerier{}, s, "/api/search?"+url.Values{"q": {tallChainQuery()}}.Encode())
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), nestingDepthSyntaxError) {
 		t.Errorf("got %d %.300s; want %d carrying %q", rec.Code, rec.Body.String(), http.StatusBadRequest, nestingDepthSyntaxError)
 	}
