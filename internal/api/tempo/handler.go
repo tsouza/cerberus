@@ -527,6 +527,10 @@ const (
 	traceEndNsCol   = "TraceEndNs"
 )
 
+// aggregateTraceIDCol names the trace id column of a spanset-aggregate
+// search's per-trace rows.
+const aggregateTraceIDCol = "TraceId"
+
 // tsScanBound renders `<tsCol> <op> fromUnixTimestamp64Nano(<t.UnixNano()>)` —
 // a nanosecond Timestamp predicate that sits directly on the spans Scan so
 // ClickHouse partition-prunes toDate(Timestamp). Mirrors traceql.tsBound; kept
@@ -1542,7 +1546,7 @@ func boundNewestTraces(plan chplan.Node, limit int64) chplan.Node {
 			// path. Both are Aggregate output columns.
 			Keys: []chplan.OrderKey{
 				{Expr: &chplan.ColumnRef{Name: traceStartNsCol}, Desc: true},
-				{Expr: &chplan.ColumnRef{Name: "TraceId"}, Desc: false},
+				{Expr: &chplan.ColumnRef{Name: aggregateTraceIDCol}, Desc: false},
 			},
 		},
 	}

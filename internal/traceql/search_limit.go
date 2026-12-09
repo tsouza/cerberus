@@ -903,48 +903,26 @@ func drainLowering(ctx context.Context, start, end time.Time, s schema.Traces) (
 	return drainStart, drainEnd, s
 }
 
-// hasSearchTraceLimit reports whether plan holds a chplan.SearchTraceLimit:
-// a plain search, or a stage over one, bounded to the response's traces in
-// its own plan.
-func hasSearchTraceLimit(plan chplan.Node) bool {
-	found := false
-	chplan.Walk(plan, func(n chplan.Node) bool {
-		if _, ok := n.(*chplan.SearchTraceLimit); ok {
-			found = true
-		}
-		return !found
-	})
-	return found
-}
-
-// chooseCollapsedTraces restricts plan, a search whose last stage collapses
-// its spans into one row per trace or per group (a spanset aggregate, by(),
-// coalesce()) read over the request window widened by the maximum trace
-// duration, to the limit traces it answers with (chplan.ChosenTraces): a
-// trace whose rows' spans reach into the request window — its earliest span
-// start (TraceStartNs) at or before the window's end, its latest span end
-// (TraceEndNs) at or after its start — overlaps it, and the newest of those
-// are chosen first, by their earliest span (TimeUnix); the overlapping
-// traces whose collapsed spans all lie outside the window fill the places
-// left. A nil evaluated (no request window) leaves plan unchanged.
-func chooseCollapsedTraces(plan chplan.Node, limit int64, evaluated *chplan.TraceOverlap) chplan.Node {
+// reachesWindow keeps the rows of plan, a search ending in a spanset
+// aggregate read over the request window widened by the maximum trace
+// duration, whose aggregated spans reach into the request window: their
+// earliest span start (TraceStartNs) at or before the window's end, their
+// latest span end (TraceEndNs) at or after its start. Each such trace
+// overlaps the window, so the rows are the ranking a windowed search chooses
+// its traces from first, the drained plan (the same search lowered under
+// WithSearchDrain) complementing them with the overlapping traces whose
+// aggregated spans all lie outside the window. A nil evaluated (no request
+// window) leaves plan unchanged.
+func reachesWindow(plan chplan.Node, evaluated *chplan.TraceOverlap) chplan.Node {
 	if evaluated == nil {
 		return plan
 	}
-	var reachesWindow chplan.Expr
+	var reaches chplan.Expr
 	if evaluated.WindowEndNano != 0 {
-		reachesWindow = &chplan.Binary{Op: chplan.OpLe, Left: &chplan.ColumnRef{Name: aggTraceStartNsAlias}, Right: &chplan.LitInt{V: evaluated.WindowEndNano}}
+		reaches = &chplan.Binary{Op: chplan.OpLe, Left: &chplan.ColumnRef{Name: aggTraceStartNsAlias}, Right: &chplan.LitInt{V: evaluated.WindowEndNano}}
 	}
 	if evaluated.WindowStartNano != 0 {
-		reachesWindow = conjoin(reachesWindow, &chplan.Binary{Op: chplan.OpGe, Left: &chplan.ColumnRef{Name: aggTraceEndNsAlias}, Right: &chplan.LitInt{V: evaluated.WindowStartNano}})
+		reaches = conjoin(reaches, &chplan.Binary{Op: chplan.OpGe, Left: &chplan.ColumnRef{Name: aggTraceEndNsAlias}, Right: &chplan.LitInt{V: evaluated.WindowStartNano}})
 	}
-	chosen := &chplan.ChosenTraces{
-		Rank:            &chplan.Filter{Input: chplan.CloneNode(plan), Predicate: reachesWindow},
-		Complement:      chplan.CloneNode(plan),
-		TraceLimit:      limit,
-		Overlap:         *evaluated,
-		TraceIDColumn:   aggTraceIDAlias,
-		TimestampColumn: aggTimeUnixAlias,
-	}
-	return &chplan.Filter{Input: plan, Predicate: chosen.Membership()}
+	return &chplan.Filter{Input: plan, Predicate: reaches}
 }

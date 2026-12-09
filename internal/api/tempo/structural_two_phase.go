@@ -221,7 +221,7 @@ func (h *Handler) searchResult(ctx context.Context, query string, limit int) (Se
 		if err != nil {
 			return SearchRun{}, err
 		}
-		phaseA := chosenTracesPlan(narrowStructural(sj, h.Schema), narrowedStructuralTarget(drained, h.Schema), h.Schema, limit, traceql_lower.SearchOverlap(ctx, h.Schema))
+		phaseA := chosenTracesPlan(narrowStructural(sj, h.Schema), narrowedStructuralTarget(drained, h.Schema), spanRowsRank(h.Schema), limit, traceql_lower.SearchOverlap(ctx, h.Schema))
 		res, err := h.runTwoPhase(ctx, phaseA, plan, drained, meta)
 		return SearchRun{Result: res}, err
 	}
@@ -253,7 +253,7 @@ func (h *Handler) runComplemented(ctx context.Context, query string, plan chplan
 	if err != nil {
 		return SearchRun{}, err
 	}
-	phaseA := chosenTracesPlan(plan, chplan.CloneNode(drained), h.Schema, limit, traceql_lower.SearchOverlap(ctx, h.Schema))
+	phaseA := chosenTracesPlan(plan, chplan.CloneNode(drained), rankOf(plan, h.Schema), limit, traceql_lower.SearchOverlap(ctx, h.Schema))
 	res, err := h.runTwoPhase(ctx, phaseA, plan, drained, meta)
 	return SearchRun{Result: res}, err
 }
@@ -317,6 +317,12 @@ func drainsChosenTraces(n chplan.Node) bool {
 		}
 	case *chplan.StructuralJoin:
 		return drainsChosenTraces(v.Left) && drainsChosenTraces(v.Right)
+	case *chplan.Aggregate:
+		// A stage collapsing a trace's spans into one row per trace or per
+		// group: by() and coalesce() regroup every matching span, and a
+		// spanset aggregate reads the whole trace (traceql.LowerSearch), so
+		// reading more of a chosen trace's spans keeps its rows.
+		return drainsChosenTraces(v.Input)
 	}
 	return false
 }
@@ -335,7 +341,7 @@ func ChosenTracesSource(ctx context.Context, plan, drained chplan.Node, s schema
 	}
 	chosen := &chplan.InSubquery{
 		Left:     &chplan.ColumnRef{Name: s.TraceIDColumn},
-		Subquery: chosenTracesPlan(chplan.CloneNode(plan), chplan.CloneNode(drained), s, limit, traceql_lower.SearchOverlap(ctx, s)),
+		Subquery: chosenTracesPlan(chplan.CloneNode(plan), chplan.CloneNode(drained), rankOf(plan, s), limit, traceql_lower.SearchOverlap(ctx, s)),
 	}
 	return chplan.PushLeafPredicate(drained, chosen), true
 }
@@ -419,7 +425,7 @@ func anyExtendsOutside(chosen []string, roots map[string]rootMetadata) bool {
 func (h *Handler) runTwoPhase(
 	ctx context.Context, phaseA, plan, drained chplan.Node, meta engine.Meta,
 ) (engine.Result, error) {
-	topN, err := h.runPhaseA(ctx, phaseA)
+	topN, err := h.chooseTraces(ctx, phaseA)
 	if err != nil {
 		return engine.Result{}, err
 	}
@@ -580,6 +586,32 @@ func traceIDsIn(traceIDColumn string, ids []string) chplan.Expr {
 	return &chplan.InList{Left: &chplan.ColumnRef{Name: traceIDColumn}, List: list}
 }
 
+// chooseTraces runs phaseA, returning the trace ids it chooses in rank
+// order. A complemented choice (chplan.ChosenTraces with a Complement) runs
+// as two statements: its Rank's choice, then, only when that leaves places
+// free, the choice of the rest (ChosenTraces.Rest). In one statement
+// ClickHouse would still evaluate the complement's recursive closures and
+// joins whose rows a constant-false condition discards.
+func (h *Handler) chooseTraces(ctx context.Context, phaseA chplan.Node) ([]string, error) {
+	chosen, ok := phaseA.(*chplan.ChosenTraces)
+	if !ok || chosen.Complement == nil {
+		return h.runPhaseA(ctx, phaseA)
+	}
+	first, err := h.runPhaseA(ctx, chosen.Ranked())
+	if err != nil {
+		return nil, err
+	}
+	rest := chosen.Rest(first)
+	if rest == nil {
+		return first, nil
+	}
+	more, err := h.queryTraceIDs(ctx, rest, "search phase A complement")
+	if err != nil {
+		return nil, err
+	}
+	return append(first, more...), nil
+}
+
 // runPhaseA emits and runs a narrow ranking plan, returning the top-N on-disk
 // TraceIds newest-first (min(Timestamp) DESC, TraceId ASC). It
 // emits directly through chsql.Emit + Client.QueryStrings (bypassing
@@ -637,7 +669,7 @@ func (h *Handler) queryTraceIDs(ctx context.Context, plan chplan.Node, stage str
 // structural join: chosenTracesPlan over its narrowStructural clone, with no
 // complement.
 func buildStructuralPhaseAPlan(sj *chplan.StructuralJoin, s schema.Traces, limit int) chplan.Node {
-	return chosenTracesPlan(narrowStructural(sj, s), nil, s, limit, nil)
+	return chosenTracesPlan(narrowStructural(sj, s), nil, spanRowsRank(s), limit, nil)
 }
 
 // narrowStructural is a clone of the lowered structural join sj with the
@@ -672,20 +704,20 @@ func narrowedStructuralTarget(drained chplan.Node, s schema.Traces) chplan.Node 
 }
 
 // chosenTracesPlan builds the phase-A plan choosing the limit traces a
-// search answers with, over rank, its span rows read over the request
-// window: the newest of rank's traces, ranked by their earliest row
-// (min(Timestamp) DESC, TraceId ASC — the per-trace start toTraceSummaries
-// computes, and the order sortSummariesStartDesc + TruncateSummaries keep).
-// With complement, the same search's span rows over the window widened by
-// the maximum trace duration, and overlap, the request window's question,
-// the places rank leaves are filled by the newest overlapping traces whose
-// matching spans all lie outside the request window (chplan.ChosenTraces).
-func chosenTracesPlan(rank, complement chplan.Node, s schema.Traces, limit int, overlap *chplan.TraceOverlap) chplan.Node {
+// search answers with, over rank, its rows read over the request window: the
+// newest of rank's traces, ranked by their earliest row's timestamp column
+// (min DESC, TraceId ASC — the per-trace start toTraceSummaries computes,
+// and the order sortSummariesStartDesc + TruncateSummaries keep). With
+// complement, the same search's rows over the window widened by the maximum
+// trace duration, and overlap, the request window's question, the places
+// rank leaves are filled by the newest overlapping traces whose rows all lie
+// outside the request window (chplan.ChosenTraces).
+func chosenTracesPlan(rank, complement chplan.Node, by rankColumns, limit int, overlap *chplan.TraceOverlap) chplan.Node {
 	chosen := &chplan.ChosenTraces{
 		Rank:            rank,
 		TraceLimit:      int64(limit),
-		TraceIDColumn:   s.TraceIDColumn,
-		TimestampColumn: s.TimestampColumn,
+		TraceIDColumn:   by.traceID,
+		TimestampColumn: by.timestamp,
 	}
 	if complement != nil && overlap != nil {
 		chosen.Complement = complement
@@ -750,4 +782,25 @@ func eachStructuralJoin(n chplan.Node, fn func(*chplan.StructuralJoin)) {
 	for _, c := range n.Children() {
 		eachStructuralJoin(c, fn)
 	}
+}
+
+// rankColumns are the columns of a search plan's rows holding a row's trace
+// id and the instant its trace is ranked by.
+type rankColumns struct{ traceID, timestamp string }
+
+// spanRowsRank is the rankColumns of span rows: the trace id and the span's
+// own start.
+func spanRowsRank(s schema.Traces) rankColumns {
+	return rankColumns{traceID: s.TraceIDColumn, timestamp: s.TimestampColumn}
+}
+
+// rankOf is the rankColumns of plan's rows: a stage collapsing its spans
+// (spansetAggregateRoot) carries each row's trace in TraceId and its
+// earliest span start in TraceStartNs, the columns boundNewestTraces ranks
+// it by; a span row is ranked as spanRowsRank.
+func rankOf(plan chplan.Node, s schema.Traces) rankColumns {
+	if spansetAggregateRoot(plan) != nil {
+		return rankColumns{traceID: aggregateTraceIDCol, timestamp: traceStartNsCol}
+	}
+	return spanRowsRank(s)
 }

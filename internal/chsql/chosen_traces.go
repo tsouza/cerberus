@@ -59,11 +59,19 @@ func (e *emitter) chosenTracesQuery(n *chplan.ChosenTraces) (*QueryBuilder, erro
 	if n.Complement == nil {
 		return first, nil
 	}
-	complement, err := e.subqueryFrag(n.Complement)
+	// Every leaf of the complement reads nothing when Rank fills every
+	// place: a join's right side and a recursive closure are evaluated
+	// whatever condition discards their rows afterwards.
+	gated := chplan.PushLeafPredicate(chplan.CloneNode(n.Complement), &chplan.Binary{
+		Op:    chplan.OpLt,
+		Left:  &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{&chplan.ColumnRef{Name: chosenFirstAlias}}},
+		Right: &chplan.LitInt{V: n.TraceLimit},
+	})
+	complement, err := e.subqueryFrag(gated)
 	if err != nil {
 		return nil, err
 	}
-	overlapping, err := e.subqueryFrag(n.Overlap.Of(n.Complement, traceID).Subquery)
+	overlapping, err := e.subqueryFrag(n.Overlap.Of(gated, traceID).Subquery)
 	if err != nil {
 		return nil, err
 	}

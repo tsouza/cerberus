@@ -159,6 +159,42 @@ func (n *ChosenTraces) RowType() Schema {
 	return Schema{Columns: []Column{{Name: n.TraceIDColumn, Role: RoleTraceID}}}
 }
 
+// Rest is the choice of the places n's Rank leaves free, once Rank chose
+// first, the trace ids it chose: the newest TraceLimit - len(first) traces of
+// Complement outside first that overlap W, a ChosenTraces with no
+// Complement of its own. n's choice is first followed by Rest's. Nil when n
+// has no Complement or first fills every place.
+func (n *ChosenTraces) Rest(first []string) *ChosenTraces {
+	free := n.TraceLimit - int64(len(first))
+	if n.Complement == nil || free <= 0 {
+		return nil
+	}
+	pred := Expr(n.Overlap.Of(CloneNode(n.Complement), n.TraceIDColumn))
+	if len(first) > 0 {
+		chosen := make([]Expr, len(first))
+		for i, id := range first {
+			chosen[i] = &LitString{V: id}
+		}
+		pred = &Binary{Op: OpAnd, Left: &FuncCall{Fn: FnNot, Args: []Expr{
+			&InList{Left: &ColumnRef{Name: n.TraceIDColumn}, List: chosen},
+		}}, Right: pred}
+	}
+	return &ChosenTraces{
+		Rank:            &Filter{Input: CloneNode(n.Complement), Predicate: pred},
+		TraceLimit:      free,
+		Overlap:         n.Overlap,
+		TraceIDColumn:   n.TraceIDColumn,
+		TimestampColumn: n.TimestampColumn,
+	}
+}
+
+// Ranked is n without its Complement: the newest TraceLimit traces of Rank.
+func (n *ChosenTraces) Ranked() *ChosenTraces {
+	out := *n
+	out.Complement = nil
+	return &out
+}
+
 // Membership is `TraceIDColumn IN (<n>)`, the test a row of a chosen trace
 // passes.
 func (n *ChosenTraces) Membership() *InSubquery {
