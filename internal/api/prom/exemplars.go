@@ -98,7 +98,7 @@ func (h *Handler) handleQueryExemplars(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, ErrBadData, errors.New("missing query parameter"))
 		return
 	}
-	expr, err := h.parseExpr(r.Context(), q)
+	expr, err := h.parseEvalExpr(r.Context(), q)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, ErrBadData, err)
 		return

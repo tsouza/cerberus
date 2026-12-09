@@ -66,7 +66,8 @@ services:
   prometheus:
     # The release the go.mod `replace` of github.com/prometheus/prometheus
     # is cut from: the tsouza/prometheus fork tag v0.316.0-cerberus-parser
-    # sits on this image's release commit, so cerberus's parser, the spec
+    # sits on this image's release commit (the .1 revision go.mod pins adds
+    # one parser patch on top of it), so cerberus's parser, the spec
     # lane's in-process engine and this server are one Prometheus
     # (TestForkVersionSkew pins the three together). The release must be
     # later than v3.0.1, whose `round(...)` keeps `__name__` on its output

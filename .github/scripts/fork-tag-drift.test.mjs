@@ -66,6 +66,26 @@ test('compareVersions orders by numeric core, not lexically', () => {
   assert.throws(() => compareVersions('v1.2.3', 'v1.2.3-cerberus-x'), /not a fork tag/);
 });
 
+test('compareVersions orders a revision after its base and before the next core', () => {
+  assert.ok(compareVersions('v0.316.0-cerberus-parser.1', 'v0.316.0-cerberus-parser') > 0);
+  assert.ok(compareVersions('v0.316.0-cerberus-parser.10', 'v0.316.0-cerberus-parser.9') > 0);
+  assert.ok(compareVersions('v0.317.0-cerberus-parser', 'v0.316.0-cerberus-parser.1') > 0);
+});
+
+test('parseForkReplaces reads a revision tag under its flavor', () => {
+  const text = ROOT.replace('v0.315.0-cerberus-parser', 'v0.315.0-cerberus-parser.1');
+  const [prom] = parseForkReplaces(text);
+  assert.deepEqual([prom.version, prom.flavor], ['v0.315.0-cerberus-parser.1', 'parser']);
+});
+
+test('planBumps keeps a revision pin release-tracked and moves it to the next release', () => {
+  const text = ROOT.replace('v0.315.0-cerberus-parser', 'v0.315.0-cerberus-parser.1');
+  const tags = new Map([['prometheus', ['v0.315.0-cerberus-parser', 'v0.315.0-cerberus-parser.1', 'v0.316.0-cerberus-parser']]]);
+  const [bump] = planBumps([{ path: 'go.mod', text }], tags);
+  assert.deepEqual([bump.from, bump.to, bump.releaseTracked], ['v0.315.0-cerberus-parser.1', 'v0.316.0-cerberus-parser', true]);
+  assert.deepEqual(planBumps([{ path: 'go.mod', text }], new Map([['prometheus', ['v0.315.0-cerberus-parser', 'v0.315.0-cerberus-parser.1']]])), []);
+});
+
 test('parseTagRefs strips refs/tags/ and folds peeled ^{} entries', () => {
   assert.deepEqual(parseTagRefs(lsRemote(['v0.0.1-cerberus-ddl', 'a/b/v0.0.1-cerberus-ddl'])), [
     'v0.0.1-cerberus-ddl',
