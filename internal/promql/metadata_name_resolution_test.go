@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql/parser"
 
 	"github.com/tsouza/cerberus/internal/api/format"
@@ -235,4 +236,56 @@ func onlyLabelRegex(e chplan.Expr, s schema.Metrics) bool {
 		return ok
 	})
 	return ok
+}
+
+// TestHistogramBaseNameFilter pins the rows the histogram base
+// classification reads: a bare name's own equality candidates, the stored
+// names a regex accepts under some companion suffix resolved from the
+// histogram table over the window, every row when a selector carries no
+// positive regex, and nothing to read with no histogram table.
+func TestHistogramBaseNameFilter(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 7, 13, 53, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	s := schema.DefaultOTelMetrics()
+	regex := labels.MustNewMatcher(labels.MatchRegexp, "__name__", "fleeting_latency.*")
+	negated := labels.MustNewMatcher(labels.MatchNotRegexp, "__name__", "fleeting.*")
+
+	filter := HistogramBaseNameFilter([]string{"fleeting_latency_seconds"}, [][]*labels.Matcher{{regex, negated}}, s, start, end)
+	or, ok := filter.(*chplan.Binary)
+	if !ok || or.Op != chplan.OpOr {
+		t.Fatalf("filter = %#v, want the bare name's term OR the regex's", filter)
+	}
+	list, ok := or.Left.(*chplan.InList)
+	if !ok || len(list.List) != len(format.PromLabelToOTelCandidates("fleeting_latency_seconds")) {
+		t.Errorf("bare name term = %#v, want its equality candidates", or.Left)
+	}
+	in, ok := or.Right.(*chplan.InSubquery)
+	if !ok {
+		t.Fatalf("regex term = %#v, want a name resolution", or.Right)
+	}
+	if got := resolutionTables(t, in.Subquery, s); !slices.Equal(got, []string{s.HistogramTable}) {
+		t.Errorf("regex term resolves names from %v, want the histogram table", got)
+	}
+	read := map[string]bool{}
+	chplan.InspectExpr(in.Subquery.(*chplan.Aggregate).Having, func(x chplan.Expr) bool {
+		if lit, ok := x.(*chplan.InlineString); ok {
+			read[lit.V] = true
+		}
+		return true
+	})
+	for _, suffix := range histogramSyntheticSuffixes(s) {
+		if !read[suffix] {
+			t.Errorf("regex term never reads the %q companion spelling", suffix)
+		}
+	}
+
+	if got := HistogramBaseNameFilter(nil, [][]*labels.Matcher{{negated}}, s, start, end); got != nil {
+		t.Errorf("a selector with no positive regex filters the rows: %#v", got)
+	}
+	noHistogram := s
+	noHistogram.HistogramTable = ""
+	if got := HistogramBaseNameFilter([]string{"x"}, nil, noHistogram, start, end); got != nil {
+		t.Errorf("no histogram table, filter %#v", got)
+	}
 }

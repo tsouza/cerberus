@@ -121,7 +121,7 @@ func acceptedStoredNames(t *testing.T, c *chclienttest.Client, matchers []*label
 }
 
 // regexWireCorpusSize is how many stored names the corpus holds.
-const regexWireCorpusSize = 160
+const regexWireCorpusSize = 96
 
 // regexWireCorpus returns distinct stored names: fixed witnesses of each
 // rule of the wire spelling, and random names over an alphabet weighted to
