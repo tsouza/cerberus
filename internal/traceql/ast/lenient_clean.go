@@ -112,7 +112,7 @@ func cleanDanglingConnectors(toks []token, view []int, remove []bool) {
 		if remove[i] {
 			continue
 		}
-		prev[j] = last
+		prev[j], next[j] = last, n
 		if last >= 0 {
 			next[last] = j
 		}
@@ -120,9 +120,6 @@ func cleanDanglingConnectors(toks []token, view []int, remove []bool) {
 		if cleanable(toks[i].kind) {
 			pass = append(pass, j)
 		}
-	}
-	if last >= 0 {
-		next[last] = n
 	}
 	kind := func(j int) tokenKind {
 		if j < 0 || j >= n {
@@ -142,7 +139,8 @@ func cleanDanglingConnectors(toks []token, view []int, remove []bool) {
 	for len(pass) > 0 {
 		var again []int
 		// at is the position this pass visited last; after a mark, it is
-		// the position to visit next, and visitNext is set.
+		// the position to visit next, and visitNext is set. A position the
+		// pass holds twice, or one it has passed, is skipped.
 		at, visitNext := -1, false
 		for k := 0; ; {
 			if !visitNext {
@@ -156,35 +154,32 @@ func cleanDanglingConnectors(toks []token, view []int, remove []bool) {
 			}
 			visitNext = false
 			j := at
-			if remove[view[j]] {
-				continue
-			}
 			before, after := prev[j], next[j]
+			marked := false
 			switch kind(j) {
 			case tokAnd, tokOr:
-				if before < 0 || after >= n ||
-					isOpeningOrConnector(kind(before)) || isClosingOrConnector(kind(after)) {
+				marked = before < 0 || after >= n ||
+					isOpeningOrConnector(kind(before)) || isClosingOrConnector(kind(after))
+				if marked {
 					unlink(j)
-				} else {
-					continue
 				}
 			case tokOpenParen:
 				// Every token between the pair is marked exactly when the
 				// first unmarked token after the opening one closes it: an
 				// unmarked inner parenthesis would itself be unmarked content.
-				if kind(after) != tokCloseParen {
-					continue
+				if marked = kind(after) == tokCloseParen; marked {
+					after = next[after]
+					unlink(next[j])
+					unlink(j)
 				}
-				after = next[after]
-				unlink(next[j])
-				unlink(j)
-			default:
+			}
+			if !marked {
 				continue
 			}
-			if cleanable(kind(before)) && (len(again) == 0 || again[len(again)-1] != before) {
+			if cleanable(kind(before)) {
 				again = append(again, before)
 			}
-			if after < n {
+			if cleanable(kind(after)) {
 				at, visitNext = after, true
 			}
 		}
