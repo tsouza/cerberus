@@ -15,7 +15,10 @@
           "lowerBinaryOperation",
           "lowerIntegerOperand",
           "lowerMetricsFilter",
-          "lowerScalarFilter"
+          "lowerOperation",
+          "lowerScalarFilter",
+          "spineOf",
+          "step"
         ],
         "cited": [
           "elementComparison",

@@ -95,11 +95,15 @@ func lowerFollowingStage(prev pipelineStage, el traceql.PipelineElement, fetchDe
 			return pipelineStage{}, err
 		}
 		keys := append(slices.Clip(prev.groupKeys), key)
+		attr, err := groupAttr(g, key, materializedCarriedBy(spans.RowType(), s))
+		if err != nil {
+			return pipelineStage{}, err
+		}
 		return pipelineStage{
 			node:         groupAggregate(spans, spansetGroupKey(keys), s),
 			spans:        spans,
 			groupKeys:    keys,
-			spansetAttrs: append(slices.Clip(prev.spansetAttrs), groupAttr(g, key)),
+			spansetAttrs: append(slices.Clip(prev.spansetAttrs), attr),
 			selected:     prev.selected,
 		}, nil
 	}
