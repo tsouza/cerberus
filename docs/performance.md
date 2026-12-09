@@ -108,6 +108,16 @@ the plan before any rule runs.
   nested-set traversals lower to `WITH RECURSIVE` carrying an explicit
   `_depth` column and a hard cap, so a cyclic trace terminates instead of
   running away.
+- **Tall chains.** A chain of spanset operations (`>>`, `~`, `||`, …) over
+  spanset filters whose relational SQL would pass the emitted-statement bound
+  is computed in one statement instead: each trace's spans read once into
+  arrays, one flag per distinct filter, and the chain's steps one `arrayFold`
+  over an array literal of its runs of one step, where a run whose spans
+  settle within 256 steps skips the rest of it. A chain of more than 8
+  operations other than `&&` alone takes this form too. A float arithmetic
+  chain longer than
+  4,096 operations is computed in `arrayFold`s over its operands; a shorter one
+  keeps its nested operations.
 
 ### Optimizer (`internal/optimizer`)
 

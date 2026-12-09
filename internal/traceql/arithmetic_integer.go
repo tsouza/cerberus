@@ -559,7 +559,7 @@ func (t *integerTree) operationValue(x *intValue, b *traceql.BinaryOperation, op
 	}
 	x.value = &chplan.Binary{Op: op, Left: lv, Right: rv}
 	if op == chplan.OpMod {
-		x.value = moduloFold(lv, []foldStep{{op: op, operand: rv}}, false, t.value, t.names)
+		x.value = arithmeticFold(lv, []foldStep{{op: op, operand: rv}}, foldShape{value: t.value}, t.names)
 	}
 	switch {
 	case !t.growth[b]:
