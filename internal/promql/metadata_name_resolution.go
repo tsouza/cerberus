@@ -1,6 +1,7 @@
 package promql
 
 import (
+	"slices"
 	"time"
 
 	"github.com/prometheus/common/model"
@@ -52,7 +53,7 @@ func resolvedNameMatchers(
 	}
 	var regex []*labels.Matcher
 	for _, m := range matchers {
-		if m.Name == model.MetricNameLabel && (m.Type == labels.MatchRegexp || m.Type == labels.MatchNotRegexp) {
+		if isRegexNameMatcher(m) {
 			regex = append(regex, m)
 		} else {
 			rest = append(rest, m)
@@ -176,12 +177,18 @@ type readWindow struct {
 // scans of selector v must cover: the metadata request's own [start, end]
 // window, or, for a query, the span holding every sample the lowering of
 // v reads, which the domain fit recorded from the read Prometheus bounds
-// the selector with ([domainFit.selectorReadSpan]). It returns nil when the
+// the selector with ([domainFit.selectorReadSpan]). It returns nil when v
+// holds no regex `__name__` matcher, and when the
 // lowering has no such span — an evaluation with no instant, a selector
 // read in a shifted frame or region, or one whose read Prometheus bounds
 // with wrapped sums — and the selector's regex
 // `__name__` matchers are then tested row by row.
 func nameResolutionWindow(v *parser.VectorSelector, ctx lowerCtx) *readWindow {
+	if !slices.ContainsFunc(v.LabelMatchers, isRegexNameMatcher) {
+		// Nothing to resolve: the selector's matchers test no metric name
+		// by regex.
+		return nil
+	}
 	if ctx.metadataFullRange {
 		return &readWindow{start: ctx.start, end: ctx.end}
 	}
@@ -195,6 +202,12 @@ func nameResolutionWindow(v *parser.VectorSelector, ctx lowerCtx) *readWindow {
 		return nil
 	}
 	return &readWindow{start: lo, end: hi}
+}
+
+// isRegexNameMatcher reports whether m is a regex `__name__` matcher
+// (`=~` or `!~`), the matchers a name resolution stands in for.
+func isRegexNameMatcher(m *labels.Matcher) bool {
+	return m.Name == model.MetricNameLabel && (m.Type == labels.MatchRegexp || m.Type == labels.MatchNotRegexp)
 }
 
 // storedMetricName is the wireName of an arm whose rows carry their stored
