@@ -343,9 +343,10 @@ func readingOf(e chplan.Expr) subjectReading {
 	chplan.InspectExpr(e, func(x chplan.Expr) bool {
 		switch v := x.(type) {
 		case *chplan.FuncCall:
-			_, nested = regexFns[v.Fn]
+			_, regex := regexFns[v.Fn]
+			nested = nested || regex
 		case *chplan.Binary:
-			nested = v.Op == chplan.OpMatch || v.Op == chplan.OpNotMatch
+			nested = nested || v.Op == chplan.OpMatch || v.Op == chplan.OpNotMatch
 		case *chplan.LabelReplace, *chplan.LineContent:
 			nested = true
 		}

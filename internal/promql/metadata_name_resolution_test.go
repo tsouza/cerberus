@@ -8,6 +8,7 @@ import (
 
 	"github.com/prometheus/prometheus/promql/parser"
 
+	"github.com/tsouza/cerberus/internal/api/format"
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/schema"
 )
@@ -215,7 +216,7 @@ func TestMetadataLowering_ExactNameKeepsCandidateList(t *testing.T) {
 				}
 				found := false
 				chplan.InspectExpr(f.pred, func(x chplan.Expr) bool {
-					if in, ok := x.(*chplan.InList); ok && len(in.List) == len(MetricNameCandidates("fleeting_provisioner_instances")) {
+					if in, ok := x.(*chplan.InList); ok && len(in.List) == len(format.PromLabelToOTelCandidates("fleeting_provisioner_instances")) {
 						found = true
 					}
 					return !found

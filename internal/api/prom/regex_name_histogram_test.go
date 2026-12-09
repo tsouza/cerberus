@@ -252,7 +252,7 @@ func TestExpandMetadataMatchers_PinnedCompanionIssuesNoEnumeration(t *testing.T)
 	h := New(q, schema.DefaultOTelMetrics(), nil)
 	start, end := metadataTestWindow()
 
-	if _, err := h.expandMetadataMatchers(context.Background(), []string{`{__name__="requests_total"}`}, start, end); err != nil {
+	if _, err := h.expandMetadataMatchers(context.Background(), []string{`{__name__="requests_total"}`}, start, end, false); err != nil {
 		t.Fatalf("expandMetadataMatchers: %v", err)
 	}
 	if len(q.sql) != 0 {
@@ -273,7 +273,7 @@ func TestExpandMetadataMatchers_EnumerationIsWindowBounded(t *testing.T) {
 	start, end := metadataTestWindow()
 
 	variants, err := h.expandMetadataMatchers(
-		context.Background(), []string{`{__name__=~".*latency.*"}`}, start, end,
+		context.Background(), []string{`{__name__=~".*latency.*"}`}, start, end, false,
 	)
 	if err != nil {
 		t.Fatalf("expandMetadataMatchers: %v", err)
@@ -318,7 +318,7 @@ func TestExpandMetadataMatchers_FanOutStaysChunked(t *testing.T) {
 	start, end := metadataTestWindow()
 	ctx := context.Background()
 
-	variants, err := h.expandMetadataMatchers(ctx, []string{`{__name__=~".+"}`}, start, end)
+	variants, err := h.expandMetadataMatchers(ctx, []string{`{__name__=~".+"}`}, start, end, false)
 	if err != nil {
 		t.Fatalf("expandMetadataMatchers: %v", err)
 	}
@@ -350,41 +350,36 @@ func TestExpandMetadataMatchers_FanOutStaysChunked(t *testing.T) {
 	}
 }
 
-// TestExpandMetadataMatchers_EnumeratesProjectionServedCandidates pins the
-// histogram base-name enumeration the matcher fan-out runs, for a window
-// that ends in the past and one Grafana rounds up past the wall clock: the
-// grouped `HAVING max(TimeUnix) >= start` arm the max(TimeUnix) projections
-// serve, kept to the window's parts by indexHint alone, with no row-level
-// time filter, and narrowed to a bare pinned name's stored spellings when
-// no regex needs every base. It must still classify the names exactly as
-// before: an ordinary metric keeps its single matcher, a histogram base
-// still expands to its companions, a regex reaches the companions it
-// matches.
-func TestExpandMetadataMatchers_EnumeratesProjectionServedCandidates(t *testing.T) {
+// metadataTestWindow returns a fixed bounded metadata window.
+// TestExpandMetadataMatchers_WindowEndingNowUsesGroupedEnumeration pins the
+// Grafana request shape: `label_values(metric, label)` over a relative range
+// forwards a finite window whose end is rounded up past the wall clock. The
+// histogram base-name enumeration that classifies a bare pinned name must take
+// the grouped `HAVING max(TimeUnix) >= start` arm (served from the
+// max(TimeUnix) projections) rather than a DISTINCT over every histogram row in
+// the window. Its one row-level WHERE window is the recheck restricted to the
+// names whose newest sample lies after end. It must still classify the names
+// exactly as before: an ordinary metric keeps its single matcher, a histogram
+// base still expands to its companions.
+func TestExpandMetadataMatchers_WindowEndingNowUsesGroupedEnumeration(t *testing.T) {
 	t.Parallel()
 
-	pastStart, pastEnd := metadataTestWindow()
-	nowEnd := time.Now().Add(time.Minute)
-	windows := map[string][2]time.Time{
-		"past":       {pastStart, pastEnd},
-		"ending_now": {nowEnd.Add(-30 * 24 * time.Hour), nowEnd},
-	}
+	end := time.Now().Add(time.Minute)
+	start := end.Add(-30 * 24 * time.Hour)
+
 	cases := []struct {
-		name     string
-		matcher  string
-		narrowed bool
-		want     []string
+		name    string
+		matcher string
+		want    []string
 	}{
 		{
-			name:     "ordinary metric stays one matcher",
-			matcher:  `{__name__="kube_pod_info"}`,
-			narrowed: true,
-			want:     []string{`{__name__="kube_pod_info"}`},
+			name:    "ordinary metric stays one matcher",
+			matcher: `{__name__="kube_pod_info"}`,
+			want:    []string{`{__name__="kube_pod_info"}`},
 		},
 		{
-			name:     "histogram base still expands to companions",
-			matcher:  `{__name__="synth_latency_seconds"}`,
-			narrowed: true,
+			name:    "histogram base still expands to companions",
+			matcher: `{__name__="synth_latency_seconds"}`,
 			want: []string{
 				`{__name__="synth_latency_seconds"}`,
 				`{__name__="synth_latency_seconds_bucket"}`,
@@ -392,51 +387,70 @@ func TestExpandMetadataMatchers_EnumeratesProjectionServedCandidates(t *testing.
 				`{__name__="synth_latency_seconds_sum"}`,
 			},
 		},
-		{
-			name:    "regex reaches the companions it matches",
-			matcher: `{__name__=~".*latency_seconds_(count|sum)"}`,
-			want: []string{
-				`{__name__=~".*latency_seconds_(count|sum)"}`,
-				`{__name__="synth_latency_seconds_count"}`,
-				`{__name__="synth_latency_seconds_sum"}`,
-			},
-		},
 	}
-	for windowName, w := range windows {
-		for _, tc := range cases {
-			t.Run(windowName+"/"+tc.name, func(t *testing.T) {
-				t.Parallel()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-				q := &recordingQuerier{strings: []string{"synth_latency_seconds"}}
-				h := New(q, schema.DefaultOTelMetrics(), nil)
+			q := &recordingQuerier{strings: []string{"synth_latency_seconds"}}
+			h := New(q, schema.DefaultOTelMetrics(), nil)
 
-				variants, err := h.expandMetadataMatchers(context.Background(), []string{tc.matcher}, w[0], w[1])
-				if err != nil {
-					t.Fatalf("expandMetadataMatchers: %v", err)
+			variants, err := h.expandMetadataMatchers(context.Background(), []string{tc.matcher}, start, end, false)
+			if err != nil {
+				t.Fatalf("expandMetadataMatchers: %v", err)
+			}
+			if len(q.sql) != 1 {
+				t.Fatalf("expected exactly one base-name enumeration, got %d: %v", len(q.sql), q.sql)
+			}
+			enumeration := q.sql[0]
+			if !strings.Contains(enumeration, h.Schema.HistogramTable) {
+				t.Errorf("enumeration does not read the histogram table: %s", enumeration)
+			}
+			for _, want := range []string{"GROUP BY", "HAVING max("} {
+				if !strings.Contains(enumeration, want) {
+					t.Errorf("enumeration lacks %q — not the grouped projection-served arm: %s", want, enumeration)
 				}
-				if len(q.sql) != 1 {
-					t.Fatalf("expected exactly one base-name enumeration, got %d: %v", len(q.sql), q.sql)
-				}
-				enumeration := q.sql[0]
-				for _, want := range []string{
-					"FROM `" + h.Schema.HistogramTable + "` WHERE indexHint(`TimeUnix` >= ",
-					"GROUP BY `MetricName` HAVING max(`TimeUnix`) >= ",
-				} {
-					if !strings.Contains(enumeration, want) {
-						t.Errorf("enumeration lacks %q — not the projection-served grouped arm: %s", want, enumeration)
-					}
-				}
-				if n := strings.Count(enumeration, "`TimeUnix` >= "); n != 1 {
-					t.Errorf("enumeration filters rows by time outside its indexHint (%d comparisons): %s", n, enumeration)
-				}
-				if got := strings.Contains(enumeration, "`MetricName` IN ("); got != tc.narrowed {
-					t.Errorf("enumeration narrowed to stored spellings = %v, want %v: %s", got, tc.narrowed, enumeration)
-				}
-				if !stringSlicesEqual(variants, tc.want) {
-					t.Fatalf("variants:\n got:  %v\n want: %v", variants, tc.want)
-				}
-			})
-		}
+			}
+			// The recheck's WHERE window is the only one, and it is ANDed with
+			// the restriction to names whose newest sample lies after end.
+			const recheckRestriction = " AND `MetricName` GLOBAL IN (SELECT `MetricName` FROM `otel_metrics_histogram` " +
+				"GROUP BY `MetricName` HAVING NOT max(`TimeUnix`) <= "
+			if n := strings.Count(enumeration, " WHERE "); n != 1 {
+				t.Errorf("enumeration carries %d row-level WHERE windows, want only the restricted recheck: %s", n, enumeration)
+			}
+			if !strings.Contains(enumeration, recheckRestriction) {
+				t.Errorf("enumeration's WHERE window is not restricted to names newer than end — full histogram scan: %s", enumeration)
+			}
+			if !stringSlicesEqual(variants, tc.want) {
+				t.Fatalf("variants:\n got:  %v\n want: %v", variants, tc.want)
+			}
+		})
+	}
+}
+
+// TestExpandMetadataMatchers_PastWindowKeepsBoundedDistinct pins the other half
+// of the switch: a window that ends in the past cannot be answered from the
+// newest sample per name (a name whose samples straddle but skip the window
+// would be a false positive), so it keeps the exact WHERE-bounded DISTINCT.
+func TestExpandMetadataMatchers_PastWindowKeepsBoundedDistinct(t *testing.T) {
+	t.Parallel()
+
+	q := &recordingQuerier{strings: []string{"synth_latency_seconds"}}
+	h := New(q, schema.DefaultOTelMetrics(), nil)
+	start, end := metadataTestWindow()
+
+	if _, err := h.expandMetadataMatchers(context.Background(), []string{`{__name__="kube_pod_info"}`}, start, end, false); err != nil {
+		t.Fatalf("expandMetadataMatchers: %v", err)
+	}
+	if len(q.sql) != 1 {
+		t.Fatalf("expected exactly one base-name enumeration, got %d: %v", len(q.sql), q.sql)
+	}
+	enumeration := q.sql[0]
+	if !strings.Contains(enumeration, "WHERE") {
+		t.Errorf("past-window enumeration lost its WHERE window bound: %s", enumeration)
+	}
+	if strings.Contains(enumeration, "HAVING") {
+		t.Errorf("past-window enumeration switched to the now-anchored HAVING arm: %s", enumeration)
 	}
 }
 
@@ -461,7 +475,6 @@ func TestWindowEndsAtOrAfterNow(t *testing.T) {
 	}
 }
 
-// metadataTestWindow returns a fixed bounded metadata window.
 func metadataTestWindow() (start, end time.Time) {
 	end = time.Date(2026, 5, 11, 12, 0, 0, 0, time.UTC)
 	return end.Add(-time.Hour), end

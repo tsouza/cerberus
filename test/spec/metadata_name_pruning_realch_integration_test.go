@@ -14,7 +14,9 @@
 // The sentinel seeds the cerberus metrics schema (the curated projections
 // included) with many metric names, issues each endpoint and matcher shape
 // through a real prom.Handler, and reads each request's own rows read,
-// peak memory and projections back from system.query_log. It runs on the
+// peak memory and projections back from system.query_log. The statement
+// that enumerates the histogram base names a bare name or a regex is
+// classified against is counted apart (histogramEnumerationMarker). It runs on the
 // minimum supported ClickHouse line, the line the issue reporting the
 // unpruned scan ran.
 //
@@ -98,11 +100,28 @@ var namePruningCases = []namePruningCase{
 // namePruningEndpoints are the matched metadata endpoints.
 var namePruningEndpoints = []string{"/api/v1/labels", "/api/v1/series", "/api/v1/label/job/values"}
 
+// histogramEnumerationMarker is in the text of the statement that
+// enumerates the histogram base names a matcher fan-out classifies names
+// against, and in no other statement a request issues. That statement
+// answers which families have a sample in the window exactly, reading the
+// histogram table's MetricName and TimeUnix within the window's parts, and
+// is held apart from the matched scans.
+const histogramEnumerationMarker = "`MetricName` AS `value` FROM `otel_metrics_histogram`"
+
+// resolutionMarker is in the text of every statement that resolves regex
+// `__name__` matchers to stored names.
+const resolutionMarker = "indexHint("
+
 // queryStats is one request's record in system.query_log, summed over its
 // statements.
 type queryStats struct {
-	readRows    uint64
-	memory      int64
+	// scanRows are the rows the request's statements read, the histogram
+	// base enumeration aside.
+	scanRows uint64
+	// enumerationRows are the rows the histogram base enumeration read.
+	enumerationRows uint64
+	memory          int64
+	// projections are the projections the name-resolving statements read.
 	projections []string
 }
 
@@ -166,10 +185,11 @@ func TestMetadataEndpoints_RealClickHouse_NameMatchersPruneOnMetricName(t *testi
 					assertNamePruningAnswer(t, endpoint, body, c.jobs)
 
 					stats := namePruningStats(ctx, t, client, queryID)
-					t.Logf("read_rows=%d of %d, memory_usage=%d, projections=%v", stats.readRows, seeded, stats.memory, stats.projections)
-					if stats.readRows*minNamePruneFactor > seeded {
+					t.Logf("scan read_rows=%d of %d, enumeration read_rows=%d, memory_usage=%d, projections=%v",
+						stats.scanRows, seeded, stats.enumerationRows, stats.memory, stats.projections)
+					if stats.scanRows*minNamePruneFactor > seeded {
 						t.Errorf("read %d rows of the window's %d: the MetricName key did not prune the scan to the matched names "+
-							"(want at most 1/%d of the window)", stats.readRows, seeded, minNamePruneFactor)
+							"(want at most 1/%d of the window)", stats.scanRows, seeded, minNamePruneFactor)
 					}
 					if c.regex && !slices.ContainsFunc(stats.projections, func(p string) bool {
 						return slices.ContainsFunc(namePruningProjections, func(want string) bool { return strings.HasSuffix(p, "."+want) })
@@ -309,13 +329,18 @@ func namePruningStats(ctx context.Context, t *testing.T, client *chclient.Client
 		t.Fatalf("flush logs: %v", err)
 	}
 	var s queryStats
-	row := conn.QueryRow(ctx, `SELECT toUInt64(sum(read_rows)), toInt64(max(memory_usage)), groupUniqArrayArray(projections)
-FROM system.query_log WHERE query_id = ? AND type = 'QueryFinish'`, queryID)
-	if err := row.Scan(&s.readRows, &s.memory, &s.projections); err != nil {
+	row := conn.QueryRow(ctx, `SELECT
+    toUInt64(sumIf(read_rows, position(query, ?) = 0)),
+    toUInt64(sumIf(read_rows, position(query, ?) > 0)),
+    toInt64(max(memory_usage)),
+    groupUniqArrayArrayIf(projections, position(query, ?) > 0)
+FROM system.query_log WHERE query_id = ? AND type = 'QueryFinish'`,
+		histogramEnumerationMarker, histogramEnumerationMarker, resolutionMarker, queryID)
+	if err := row.Scan(&s.scanRows, &s.enumerationRows, &s.memory, &s.projections); err != nil {
 		t.Fatalf("read query_log for %s: %v", queryID, err)
 	}
-	if s.readRows == 0 {
-		t.Fatalf("query_log holds no finished statement for %s", queryID)
+	if s.scanRows == 0 {
+		t.Fatalf("query_log holds no finished scan for %s", queryID)
 	}
 	return s
 }

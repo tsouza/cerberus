@@ -2837,7 +2837,7 @@ func metricNamePredicateOn(m *labels.Matcher, s schema.Metrics, nameExpr func() 
 	if !format.PromLabelNeedsDottedFallback(m.Value) {
 		return single
 	}
-	candidates := MetricNameCandidates(m.Value)
+	candidates := format.PromLabelToOTelCandidates(m.Value)
 	// Render the candidate set as a single flat, parameterised
 	// `MetricName IN (?, …)` (NOT IN for the `!=` matcher) rather than a
 	// left-associative OR/AND chain of equality Binary nodes. The flat IN
@@ -2863,17 +2863,6 @@ func metricNamePredicateOn(m *labels.Matcher, s schema.Metrics, nameExpr func() 
 		List:    list,
 		Negated: m.Type == labels.MatchNotEqual,
 	}
-}
-
-// MetricNameCandidates returns the stored MetricName spellings a pinned
-// `__name__="<name>"` matcher reads ([metricNamePredicateOn]): name itself
-// and, when it carries a rewritable underscore, every OTel-dotted
-// re-expansion [format.PromLabelToOTelCandidates] lists.
-func MetricNameCandidates(name string) []string {
-	if !format.PromLabelNeedsDottedFallback(name) {
-		return []string{name}
-	}
-	return format.PromLabelToOTelCandidates(name)
 }
 
 // attributeLookup returns the chplan.Expr that resolves a Prom matcher

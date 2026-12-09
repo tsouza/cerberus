@@ -232,6 +232,7 @@ func TestRegexMatcher_SubjectReadings(t *testing.T) {
 		{"column", name, subjectPlain, "if(isValidUTF8(`MetricName`), match(`MetricName`, ", 2, false},
 		{"normalised", normalised, subjectValid, "match(if(isValidUTF8(`MetricName`), replaceRegexpAll(`MetricName`, ", 2, false},
 		{"replaced-once", replacedOnce, subjectNested, "((isValidUTF8(if(isValidUTF8(`MetricName`), replaceRegexpOne(", 0, true},
+		{"replaced-once-then-a-sibling", &chplan.FuncCall{Fn: chplan.FnConcat, Args: []chplan.Expr{replacedOnce, &chplan.FuncCall{Fn: chplan.FnLower, Args: []chplan.Expr{name}}}}, subjectNested, "((isValidUTF8(concat(if(isValidUTF8(`MetricName`), replaceRegexpOne(", 0, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
