@@ -196,7 +196,10 @@ jobs:
       # exercised against a real server. This step drives a real
       # loki.Handler + prom.Handler through one real case per endpoint
       # against a real ClickHouse. See
-      # test/spec/metadata_endpoints_realch_integration_test.go.
+      # test/spec/metadata_endpoints_realch_integration_test.go. The same
+      # recipe runs the Prometheus endpoints' `__name__`-matcher pruning
+      # sentinel on the minimum supported ClickHouse line: see
+      # test/spec/metadata_name_pruning_realch_integration_test.go.
       - name: Run metadata-endpoints real-CH differential (real ClickHouse)
         if: matrix.shard == 'spec'
         run: just metadata-endpoints-integration

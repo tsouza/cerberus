@@ -890,7 +890,7 @@ func (b *Builder) exprNestedArrayExists(n *chplan.NestedArrayExists) error {
 	}
 	switch n.Op {
 	case chplan.OpMatch, chplan.OpNotMatch:
-		b.regexMatcher(n.Op, elem, n.Value)
+		b.regexMatcher(n.Op, elem, subjectPlain, n.Value)
 		if b.err != nil {
 			return b.err
 		}
@@ -974,7 +974,7 @@ func anchoredRegexPattern(v chplan.Expr) chplan.Expr {
 // `<subject> IN (…)`, or `=` for a one-element set, negated for
 // OpNotMatch — which ClickHouse can answer from the primary key or a
 // skip index where match() is evaluated row by row.
-func (b *Builder) regexMatcher(op chplan.BinaryOp, subject Frag, pattern chplan.Expr) {
+func (b *Builder) regexMatcher(op chplan.BinaryOp, subject Frag, reading subjectReading, pattern chplan.Expr) {
 	anchored := anchoredRegexPattern(pattern)
 	if lit, ok := anchored.(*chplan.LitString); ok {
 		if set, ok := anchoredRegexLiteralSet(lit.V); ok {
@@ -982,19 +982,20 @@ func (b *Builder) regexMatcher(op chplan.BinaryOp, subject Frag, pattern chplan.
 			return
 		}
 	}
-	anchoredRegexMatch(op, subject, anchored)(b)
+	anchoredRegexMatch(op, subject, reading, anchored)(b)
 }
 
 // anchoredRegexMatch renders `match(<subject>, <anchored>)`, negated for
 // OpNotMatch, through [goRegexMatch], so a subject that is not valid
 // UTF-8 is matched as the reference engines' Go regexp matches it. A
-// pattern known only at query time is always guarded.
-func anchoredRegexMatch(op chplan.BinaryOp, subject Frag, anchored chplan.Expr) Frag {
+// pattern known only at query time is always guarded. reading is
+// [readingOf] the subject.
+func anchoredRegexMatch(op chplan.BinaryOp, subject Frag, reading subjectReading, anchored chplan.Expr) Frag {
 	readsInvalid := true
 	if lit, ok := anchored.(*chplan.LitString); ok {
 		readsInvalid = regexReadsInvalidUTF8(lit.V)
 	}
-	m := goRegexMatch(subject, func(fb *Builder) { _ = fb.Expr(anchored) }, readsInvalid)
+	m := goRegexMatch(subject, func(fb *Builder) { _ = fb.Expr(anchored) }, readsInvalid, reading)
 	if op == chplan.OpNotMatch {
 		m = Not(m)
 	}
@@ -1004,7 +1005,7 @@ func anchoredRegexMatch(op chplan.BinaryOp, subject Frag, anchored chplan.Expr) 
 func (b *Builder) exprBinary(bx *chplan.Binary) error {
 	switch bx.Op {
 	case chplan.OpMatch, chplan.OpNotMatch:
-		b.regexMatcher(bx.Op, func(fb *Builder) { _ = fb.Expr(bx.Left) }, bx.Right)
+		b.regexMatcher(bx.Op, func(fb *Builder) { _ = fb.Expr(bx.Left) }, readingOf(bx.Left), bx.Right)
 		return b.err
 	case chplan.OpPow:
 		b.sb.WriteString("pow(")
@@ -1222,7 +1223,7 @@ func (b *Builder) exprFuncCall(f *chplan.FuncCall) error {
 		return render(b, f.Args)
 	}
 	if spec, ok := regexFns[f.Fn]; ok {
-		if frag, ok := goRegexCall(name, spec, f.Args); ok {
+		if frag, ok := goRegexCall(name, spec, f); ok {
 			frag(b)
 			return b.err
 		}
@@ -1567,7 +1568,7 @@ func (b *Builder) exprLabelReplace(l *chplan.LabelReplace) error {
 		"mapFilter",
 		Lambda2("k", "v", Neq(BareIdent("v"), InlineLit(""))),
 		If(
-			goRegexMatch(src, Lit(pats.anchored), readsInvalid),
+			goRegexMatch(src, Lit(pats.anchored), readsInvalid, readingOf(l.Map)),
 			Call("mapUpdate", m, Call("map", Lit(l.Dst), If(
 				Call("empty", src),
 				Lit(l.EmptyReplacement),
@@ -2062,7 +2063,7 @@ func textIndexPrefilterArgs(l *chplan.LineContent) []string {
 func (b *Builder) exprLineContent(l *chplan.LineContent) error {
 	renderMatch := func() error {
 		pattern := lineFilterRegex(l.Pattern)
-		m := goRegexMatch(func(fb *Builder) { _ = fb.Expr(l.Source) }, Lit(pattern), regexReadsInvalidUTF8(pattern))
+		m := goRegexMatch(func(fb *Builder) { _ = fb.Expr(l.Source) }, Lit(pattern), regexReadsInvalidUTF8(pattern), readingOf(l.Source))
 		if l.Negated {
 			m = Not(m)
 		}

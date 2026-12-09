@@ -137,6 +137,7 @@ var fnResolutions = map[chplan.Fn]fnResolution{
 	chplan.FnLeast:      {Name: "least"},
 	chplan.FnIf:         {Name: "if"},
 	chplan.FnIfNull:     {Name: "ifNull"},
+	chplan.FnIndexHint:  {Name: "indexHint"},
 	chplan.FnIsInfinite: {Name: "isInfinite"},
 	chplan.FnIsNaN:      {Name: "isNaN"},
 	chplan.FnIsNotNull:  {Name: "isNotNull"},

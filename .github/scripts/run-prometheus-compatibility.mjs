@@ -451,13 +451,19 @@ async function main() {
   });
 
   // Metadata match[] parity pass: the differential sibling of
-  // internal/api/prom/metadata_test.go's matchSelectorRejectedShapes table.
-  // See compatibility/prometheus/cmd/metadata-parity/main.go's package doc.
+  // internal/api/prom/metadata_test.go's matchSelectorRejectedShapes table,
+  // plus the answers to `__name__` matchers over the seeded window. See
+  // compatibility/prometheus/cmd/metadata-parity/main.go's package doc.
   log('==> running metadata-parity driver');
   exitOnSpawnFailure(
     spawnSync(
       'go',
-      ['run', './compatibility/prometheus/cmd/metadata-parity', '-ref', 'http://localhost:29090', '-cerberus', 'http://localhost:29091', '-report', `${ROOT_DIR}/metadata-parity.json`],
+      [
+        'run', './compatibility/prometheus/cmd/metadata-parity',
+        '-ref', 'http://localhost:29090', '-cerberus', 'http://localhost:29091',
+        '-end', END_TIME, '-range', RANGE,
+        '-report', `${ROOT_DIR}/metadata-parity.json`,
+      ],
       { stdio: 'inherit' },
     ),
     'metadata-parity driver',

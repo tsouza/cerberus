@@ -31,6 +31,15 @@
 // of this gap is a small, deliberately-chosen, uncontroversial case set
 // that should fail the build the moment it regresses.
 //
+// The driver also compares ANSWERS, not only statuses, for `__name__`
+// matchers over the seeded window: the seeder writes one series per
+// stored metric-name form a regex `__name__` matcher reads (Prometheus
+// grammar, OTel-dotted, non-ASCII), and every dataShapes request must
+// return the same label names, or label values, from both backends. A
+// stored name holding invalid UTF-8 has no reference answer — Prometheus
+// accepts no such name — and is held to Go's regexp by the chDB round-trips
+// and test/regexjit instead.
+//
 // query_exemplars (also named in #1729's title) is deliberately NOT
 // covered here: its parse boundary is a structurally different
 // contract (a `query=` parameter parsed with the general ParseExpr
@@ -57,6 +66,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -141,6 +152,63 @@ func matchShapes() []matchShape {
 	}
 }
 
+// dataShape is one match[] request whose answer, not only its status,
+// both backends must agree on: the same label names, or the same label
+// values, over the seeded fixture's window.
+type dataShape struct {
+	desc     string
+	path     string
+	matchers []string
+}
+
+// metaNamesJob and metaNamesFormLabel are the job and per-series label the
+// seeder writes on its compat_meta_* families (compatibility/prometheus/
+// cmd/seed): one gauge series per stored-name form the regex `__name__`
+// matcher reads — Prometheus grammar (compat_meta_plain), OTel-dotted
+// (compat.meta.dotted) and non-ASCII (compat_méta_utf8).
+const (
+	metaNamesJob       = "metadata_names"
+	metaNamesFormLabel = "form"
+)
+
+// dataShapes are the `__name__` matcher shapes whose answers both backends
+// must agree on, each on /api/v1/labels and on
+// /api/v1/label/<metaNamesFormLabel>/values: an exact name, regexes reading
+// each stored-name form as written, a regex beside a label matcher, a
+// negated regex, and several match[] at once. A regex reading a name only
+// through cerberus's metric-name-grammar normalisation has no reference
+// answer, and none is asked for here.
+func dataShapes() []dataShape {
+	selectors := []struct {
+		desc     string
+		matchers []string
+	}{
+		{"exact name", []string{`{__name__="compat_meta_plain"}`}},
+		{"regex over every form", []string{`{__name__=~"compat.m.?.?ta.*"}`}},
+		{"regex reading a dotted name", []string{`{__name__=~"compat\\.meta\\..*"}`}},
+		{"regex reading a non-ASCII name", []string{`{__name__=~"compat_m.ta_utf8"}`}},
+		{"regex beside a label matcher", []string{`{__name__=~"compat.*", ` + metaNamesFormLabel + `!="plain"}`}},
+		{"negated regex", []string{`{__name__!~"compat_meta_plain", job="` + metaNamesJob + `"}`}},
+		{"several match[]", []string{`{__name__="compat_meta_plain"}`, `{__name__=~"compat.meta.dotted"}`}},
+	}
+	out := make([]dataShape, 0, 2*len(selectors))
+	for _, sel := range selectors {
+		out = append(
+			out,
+			dataShape{desc: "labels: " + sel.desc, path: "/api/v1/labels", matchers: sel.matchers},
+			dataShape{desc: "label values: " + sel.desc, path: "/api/v1/label/" + metaNamesFormLabel + "/values", matchers: sel.matchers},
+		)
+	}
+	return out
+}
+
+// The verdicts a CaseResult carries; see CaseResult.Verdict.
+const (
+	verdictParity    = "parity"
+	verdictMismatch  = "mismatch"
+	verdictHardError = "hard_error"
+)
+
 // CaseResult is one (endpoint, shape) pair's outcome on both backends.
 type CaseResult struct {
 	Endpoint string `json:"endpoint"`
@@ -151,9 +219,9 @@ type CaseResult struct {
 	CerberusStatus int `json:"cerberusStatus"`
 	Expect         int `json:"expect"`
 
-	// Verdict: "parity" (both backends answered `expect`), "mismatch"
+	// Verdict: verdictParity (both backends answered `expect`), verdictMismatch
 	// (at least one backend diverged from `expect` — a real bug, never
-	// an allow-list entry), or "hard_error" (transport failure or a 5xx
+	// an allow-list entry), or verdictHardError (transport failure or a 5xx
 	// on either side — infrastructure, not a parity verdict).
 	Verdict string `json:"verdict"`
 	Detail  string `json:"detail,omitempty"`
@@ -182,11 +250,18 @@ func run() error {
 		cerbURL = flag.String("cerberus", "", "cerberus base URL")
 		report  = flag.String("report", "", "JSON report output path")
 		timeout = flag.Duration("timeout", 30*time.Second, "per-request HTTP timeout")
+		end     = flag.String("end", "", "end of the seeded fixture's window, RFC 3339")
+		window  = flag.Int("range", 0, "length of the seeded fixture's window, in seconds")
 	)
 	flag.Parse()
-	if *refURL == "" || *cerbURL == "" || *report == "" {
-		return fmt.Errorf("-ref, -cerberus and -report are all required")
+	if *refURL == "" || *cerbURL == "" || *report == "" || *end == "" || *window <= 0 {
+		return fmt.Errorf("-ref, -cerberus, -report, -end and -range are all required")
 	}
+	endTime, err := time.Parse(time.RFC3339, *end)
+	if err != nil {
+		return fmt.Errorf("-end: %w", err)
+	}
+	startTime := endTime.Add(-time.Duration(*window) * time.Second)
 
 	client := &http.Client{Timeout: *timeout}
 	var rep Report
@@ -195,15 +270,28 @@ func run() error {
 			res := runCase(client, *refURL, *cerbURL, ep, sh)
 			rep.Total++
 			switch res.Verdict {
-			case "parity":
+			case verdictParity:
 				rep.Parity++
-			case "mismatch":
+			case verdictMismatch:
 				rep.Mismatch++
 			default:
 				rep.HardError++
 			}
 			rep.Cases = append(rep.Cases, res)
 		}
+	}
+	for _, ds := range dataShapes() {
+		res := runDataCase(client, *refURL, *cerbURL, ds, startTime, endTime)
+		rep.Total++
+		switch res.Verdict {
+		case verdictParity:
+			rep.Parity++
+		case verdictMismatch:
+			rep.Mismatch++
+		default:
+			rep.HardError++
+		}
+		rep.Cases = append(rep.Cases, res)
 	}
 
 	if err := writeReport(*report, rep); err != nil {
@@ -213,7 +301,7 @@ func run() error {
 		"==> metadata-parity: total=%d parity=%d mismatch=%d hard_error=%d -> %s\n",
 		rep.Total, rep.Parity, rep.Mismatch, rep.HardError, *report)
 	for _, c := range rep.Cases {
-		if c.Verdict != "parity" {
+		if c.Verdict != verdictParity {
 			fmt.Fprintf(os.Stderr, "    [%s] %s match[]=%q (want %d): ref=%d cerberus=%d %s\n",
 				c.Verdict, c.Endpoint, c.Match, c.Expect, c.RefStatus, c.CerberusStatus, c.Detail)
 		}
@@ -226,8 +314,9 @@ func run() error {
 	// not a parity verdict.
 	if rep.Fatal() {
 		return fmt.Errorf(
-			"metadata-parity: %d mismatch(es) — see %s for detail; a mismatch is a real match[]-grammar "+
-				"parity bug to fix at internal/api/prom/handler.go's parseMatchSelector, never an allow-list entry",
+			"metadata-parity: %d mismatch(es) — see %s for detail; a mismatch is a real parity bug in the "+
+				"match[] grammar (internal/api/prom/handler.go's parseMatchSelector) or in the answer a match[] "+
+				"selects (internal/api/prom/metadata.go), never an allow-list entry",
 			rep.Mismatch, *report,
 		)
 	}
@@ -248,28 +337,91 @@ func runCase(client *http.Client, refURL, cerbURL string, ep metadataEndpoint, s
 
 	switch {
 	case refErr != nil:
-		res.Verdict = "hard_error"
+		res.Verdict = verdictHardError
 		res.Detail = "reference fetch: " + refErr.Error()
 	case cerbErr != nil:
-		res.Verdict = "hard_error"
+		res.Verdict = verdictHardError
 		res.Detail = "cerberus fetch: " + cerbErr.Error()
 	case refStatus/100 == 5 || cerbStatus/100 == 5:
-		res.Verdict = "hard_error"
+		res.Verdict = verdictHardError
 		res.Detail = fmt.Sprintf("5xx: ref=%q cerberus=%q", snippet(refBody), snippet(cerbBody))
 	case refStatus == sh.expect && cerbStatus == sh.expect:
-		res.Verdict = "parity"
+		res.Verdict = verdictParity
 	case refStatus != sh.expect && cerbStatus != sh.expect:
-		res.Verdict = "mismatch"
+		res.Verdict = verdictMismatch
 		res.Detail = fmt.Sprintf("both diverged from expected %d (ref body=%q; cerberus body=%q)",
 			sh.expect, snippet(refBody), snippet(cerbBody))
 	case refStatus != sh.expect:
-		res.Verdict = "mismatch"
+		res.Verdict = verdictMismatch
 		res.Detail = fmt.Sprintf("reference diverged from expected %d (body=%q)", sh.expect, snippet(refBody))
 	default:
-		res.Verdict = "mismatch"
+		res.Verdict = verdictMismatch
 		res.Detail = fmt.Sprintf("cerberus diverged from expected %d (body=%q)", sh.expect, snippet(cerbBody))
 	}
 	return res
+}
+
+// runDataCase fires one dataShape at both backends over [start, end] and
+// requires a 200 from each carrying the same `data` set.
+func runDataCase(client *http.Client, refURL, cerbURL string, ds dataShape, start, end time.Time) CaseResult {
+	res := CaseResult{Endpoint: ds.path, Shape: ds.desc, Match: strings.Join(ds.matchers, " "), Expect: http.StatusOK}
+
+	params := url.Values{}
+	params.Set("start", strconv.FormatInt(start.Unix(), 10))
+	params.Set("end", strconv.FormatInt(end.Unix(), 10))
+	for _, m := range ds.matchers {
+		params.Add("match[]", m)
+	}
+	refStatus, refBody, refErr := fetch(client, refURL, ds.path, params)
+	cerbStatus, cerbBody, cerbErr := fetch(client, cerbURL, ds.path, params)
+	res.RefStatus, res.CerberusStatus = refStatus, cerbStatus
+
+	switch {
+	case refErr != nil:
+		res.Verdict = verdictHardError
+		res.Detail = "reference fetch: " + refErr.Error()
+		return res
+	case cerbErr != nil:
+		res.Verdict = verdictHardError
+		res.Detail = "cerberus fetch: " + cerbErr.Error()
+		return res
+	case refStatus/100 == 5 || cerbStatus/100 == 5:
+		res.Verdict = verdictHardError
+		res.Detail = fmt.Sprintf("5xx: ref=%q cerberus=%q", snippet(refBody), snippet(cerbBody))
+		return res
+	case refStatus != http.StatusOK || cerbStatus != http.StatusOK:
+		res.Verdict = verdictMismatch
+		res.Detail = fmt.Sprintf("want 200 from both (ref body=%q; cerberus body=%q)", snippet(refBody), snippet(cerbBody))
+		return res
+	}
+	refData, refDecodeErr := sortedData(refBody)
+	cerbData, cerbDecodeErr := sortedData(cerbBody)
+	switch {
+	case refDecodeErr != nil || cerbDecodeErr != nil:
+		res.Verdict = verdictMismatch
+		res.Detail = fmt.Sprintf("undecodable data: ref=%v cerberus=%v", refDecodeErr, cerbDecodeErr)
+	case len(refData) == 0:
+		res.Verdict = verdictMismatch
+		res.Detail = "the reference selected nothing: the seeded compat_meta_* families are missing, so the case compares nothing"
+	case !slices.Equal(refData, cerbData):
+		res.Verdict = verdictMismatch
+		res.Detail = fmt.Sprintf("ref=%q cerberus=%q", refData, cerbData)
+	default:
+		res.Verdict = verdictParity
+	}
+	return res
+}
+
+// sortedData decodes a Prometheus API body's string-array `data`, sorted.
+func sortedData(body []byte) ([]string, error) {
+	var env struct {
+		Data []string `json:"data"`
+	}
+	if err := json.Unmarshal(body, &env); err != nil {
+		return nil, err
+	}
+	slices.Sort(env.Data)
+	return env.Data, nil
 }
 
 func fetch(client *http.Client, base, path string, params url.Values) (int, []byte, error) {
