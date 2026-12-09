@@ -7,6 +7,7 @@
     "search | kind_eq_server",
     "search | scoped_span_duration_gt",
     "search | search_summary_root_matched",
+    "search | typed_link_bool_eq",
     "tags_v2 | tags_v2_span",
     "tags_v2 | tags_v2_trace"
   ]
