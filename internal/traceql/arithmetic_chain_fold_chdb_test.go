@@ -74,6 +74,13 @@ func TestLongIntegerChainAnswersTempo_ChDB(t *testing.T) {
 		period.WriteString(" % " + strconv.Itoa(1000+i))
 	}
 	moduloPeriod := period.String()
+	// distinctLiterals is ` * k / k` for k from 1000 on, as many as the
+	// default size cap admits.
+	var literals strings.Builder
+	for k := 1000; literals.Len()+len(" * 10000 / 10000") < schema.DefaultMaxQueryExpressionSizeBytes-len("{ .a = 0.5 }"); k++ {
+		literals.WriteString(" * " + strconv.Itoa(k) + " / " + strconv.Itoa(k))
+	}
+	distinctLiterals := literals.String()
 	for _, tc := range []arithmeticChainCase{
 		// a / 1 ×n is a: a > 0.
 		{"divisions", "{ .a" + ones("/", tallest) + " > 0 }", []string{"half", "one", "two"}},
@@ -113,6 +120,15 @@ func TestLongIntegerChainAnswersTempo_ChDB(t *testing.T) {
 		// dividing 1000, and 0.5 for half.
 		{"flipped divisions", "{ " + strings.Repeat("1000 / (", tallest) + ".a" + strings.Repeat(")", tallest) + " = 2 }", []string{"two"}},
 		{"flipped float divisions", "{ " + strings.Repeat("1000 / (", tallest) + ".a" + strings.Repeat(")", tallest) + " = 0.5 }", []string{"half"}},
+		// a × 2^63 is math.MinInt64 for a = ±1, whose quotient by -1 Go
+		// wraps to math.MinInt64 and whose remainder is 0; 0.5 × 2^63 is a
+		// float.
+		{"minimal integer by -1", "{ (.a" + strings.Repeat(" * 2", 63) + strings.Repeat(" + 0", tallest) + ") / -1 < 0 }", []string{"half", "minus_one", "one"}},
+		{"minimal integer modulo -1", "{ (.a" + strings.Repeat(" * 2", 63) + strings.Repeat(" + 0", tallest) + ") % -1 = 0 }", []string{"half", "minus_one", "one", "two"}},
+		// A chain of distinct literals as long as the size cap admits:
+		// a * k / k is a.
+		{"distinct literals", "{ .a" + distinctLiterals + " = 2 }", []string{"two"}},
+		{"distinct literals, float", "{ .a" + distinctLiterals + " = 0.5 }", []string{"half"}},
 		// Over two attributes each operation is an integer one where both
 		// its operands are integers: a / c is 1 / 2 = 0 for one, -1 / 1.5
 		// for minus_one, 2 / -1 = -2 for two, and 0.5 / 2 for half.

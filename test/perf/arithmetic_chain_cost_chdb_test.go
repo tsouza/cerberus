@@ -361,8 +361,8 @@ var tallIntegerChainUnits = []string{" / 1", " % 7", " ^ 1"}
 // maxRegionedArithmeticOperations, or maxPowerTreeOperations with a `^`),
 // and one unit more, which lowerIntegerChain folds, over foldedChainRows
 // spans, as many as the tree computes in about a second. The `% 1000 % 1001
-// …` unit repeats a period of foldedChainPeriod operations, the longest a
-// fold nests in place.
+// …` unit repeats a period of foldedChainPeriod operations, the longest the
+// integer value's fold nests in place.
 var foldedChainShapes = []struct {
 	unit                           string
 	unitOperations, treeOperations int
