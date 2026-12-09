@@ -1094,83 +1094,69 @@ func (b *Builder) exprInList(v *chplan.InList) error {
 	return nil
 }
 
+// The widths emitGoModulo computes a remainder in. A finite float64 is an
+// integer significand below 2^float64SignificandBits times a power of two;
+// moduloNarrowShift is the most a significand shifts left within a UInt128,
+// and moduloWideShift the most it shifts within a UInt256.
+const (
+	float64FractionBits    = 52
+	float64SignificandBits = float64FractionBits + 1
+	moduloNarrowShift      = 128 - float64SignificandBits
+	moduloWideShift        = 256 - float64SignificandBits
+)
+
+// goModuloSQL is the expression emitGoModulo writes between the operands:
+// Go's math.Mod over the lambda parameters __mx (the dividend) and __my (the
+// divisor). Over |x| = mx·2^ex and |y| = my·2^ey, the integer significands
+// and exponents of their bits (a subnormal's exponent is the least normal
+// one), math.Mod(x, y) is sign(x)·((mx·2^(ex-ey)) mod my)·2^ey: Go's
+// subtractions are each exact, so its remainder is the exact one. The
+// significand shifts by ex-ey in a UInt128 where that is at most
+// moduloNarrowShift, and in further steps of at most moduloWideShift in a
+// UInt256, an arrayFold over as many steps as the shift needs, none for most
+// pairs. 2^ey is |y|/my, a power of two the division computes exactly.
+var goModuloSQL = func() string {
+	fraction, narrow, wide := strconv.Itoa(float64FractionBits), strconv.Itoa(moduloNarrowShift), strconv.Itoa(moduloWideShift)
+	bits := func(v string) string { return "reinterpretAsUInt64(abs(" + v + "))" }
+	exponent := func(v string) string { return "greatest(bitShiftRight(" + bits(v) + ", " + fraction + "), 1)" }
+	significand := func(v string) string {
+		return "(" + bits(v) + " - bitShiftLeft(" + exponent(v) + " - 1, " + fraction + "))"
+	}
+	shift := "(" + exponent("__mx") + " - " + exponent("__my") + ")"
+	my := significand("__my")
+	narrowed := "toUInt64(bitShiftLeft(toUInt128(" + significand("__mx") + "), toUInt8(least(" + shift + ", " + narrow + "))) % " + my + ")"
+	remainder := "arrayFold((__macc, __mi) -> toUInt64(bitShiftLeft(toUInt256(__macc), toUInt8(least(" +
+		shift + " - " + narrow + " - " + wide + " * __mi, " + wide + "))) % " + my + "), " +
+		"range(intDiv(greatest(" + shift + ", " + narrow + ") - " + narrow + " + " + wide + " - 1, " + wide + ")), " +
+		narrowed + ")"
+	return "multiIf(NOT isFinite(__mx) OR isNaN(__my) OR __my = 0, nan, " +
+		"abs(__mx) < abs(__my), __mx, " +
+		"if(__mx < 0, CAST(-1 AS Float64), CAST(1 AS Float64)) * toFloat64(" + remainder + ") * (abs(__my) / toFloat64(" + my + ")))"
+}()
+
 // emitGoModulo emits a ClickHouse expression that computes
-// `math.Mod(left, right)` bit-exact to Go's `math.Mod` (the function
-// Prometheus uses to evaluate `%`). The naive CH path (`left % right`,
-// equivalently `left - right*trunc(left/right)`) loses precision at
-// the subtraction step relative to Go, which uses Plauger's iterative
-// algorithm (Frexp/Ldexp + repeated subtraction) to preserve the
-// mantissa. The visible compat-lane symptom is Bucket 2 of #400 — the
-// `metric % -7.333…` cases where CH returns exactly 0 while Prom
-// returns the float64 residual (~7.33 in magnitude).
+// `math.Mod(left, right)` bit-exact to Go's `math.Mod`, the `%` of
+// Prometheus, Loki and Tempo over floats: the exact remainder, with the
+// dividend's sign, NaN where the dividend is infinite or either operand NaN
+// or the divisor 0, and the dividend itself where the divisor is infinite.
+// ClickHouse's own `%` over floats is `x - y*trunc(x/y)`, which rounds:
+// `66 % (-22/3)` is exactly 0 there and 7.33… in Go.
 //
-// Algorithm (matches src/math/mod.go::mod):
+// The operands are bound once each, as the parameters of a lambda over
+// one-element arrays, so each is written once and positional `?`
+// placeholders stay aligned. goModuloSQL computes the remainder over them in
+// integers.
 //
-//   - Special cases:
-//     `y == 0` → NaN
-//     `x is ±Inf or NaN` → NaN
-//     `y is NaN` → NaN
-//     `y is ±Inf` → x
-//   - Otherwise: let y' = |y|, r = |x|. While r >= y', subtract
-//     y' * 2^(rexp - yexp + sign_correction) from r. Result is
-//     sign(x) * r.
-//
-// CH-side encoding: the lambda body uses a triply-nested arrayMap to
-// bind each operand exactly once (no re-emission of `left` / `right`
-// Frags, so positional `?` placeholders stay aligned). The Plauger
-// iteration is unrolled via `arrayFold` over a 64-element index array
-// — enough headroom for any finite Float64 ratio (worst case is
-// ~log2(MaxFloat64) = 1024, but the loop short-circuits via the
-// `acc >= y_abs` guard once r < y'; in practice 30-50 iterations
-// suffice for any pair the seed corpus produces). Each iteration
-// computes `rexp - yexp` (with the sign-correction for the case
-// `y * 2^(rexp-yexp) > r`) and subtracts `y_abs * 2^(...)`.
-//
-// Bit-exact correspondence against Go's `math.Mod` was verified
-// across the audit's failing pair plus 50 random (x, y) pairs in
-// `[-2^30, 2^30]` (probe in internal/chsql/builder_test.go).
-//
-// Cost: ~64 float ops + ~64 comparisons + array materialisation per
-// row, all per-chunk-vectorised by CH. For typical compat queries
-// (modulo is rare in PromQL workloads — Bucket 2 of #400 covers the
-// only two compliance fixtures that use it) the overhead is
-// negligible relative to the rest of the query plan.
+// An operand may be Nullable: the TraceQL numeric-attribute coercion emits
+// toFloat64OrNull(...), NULL on a span without the attribute, and
+// CAST(NULL AS Float64) aborts the query (CH error 349). ifNull(<operand>,
+// nan) reads NULL as NaN, whose remainder is NaN, which no comparison
+// matches.
 func (b *Builder) emitGoModulo(left, right chplan.Expr) error {
-	// Outer arrayMap binds (x_var, y_var) from singleton arrays so each
-	// operand emits exactly once. Inner nested arrayMaps then bind
-	// y_abs_var and y_exp_var so abs(y) and frexp(|y|).exp are not
-	// recomputed per fold iteration.
-	b.sb.WriteString("arrayMap((__mx, __my) -> " +
-		"arrayMap(__myabs -> " +
-		"arrayMap(__myexp -> " +
-		"if(isNaN(__mx) OR isNaN(__my) OR isInfinite(__mx) OR __myabs = 0, " +
-		"CAST(0 AS Float64) / 0, " + // NaN
-		"if(isInfinite(__myabs), " +
-		"__mx, " +
-		"if(__mx < 0, CAST(-1 AS Float64), CAST(1 AS Float64)) * arrayFold(" +
-		"(__macc, __mi) -> " +
-		"if(__macc >= __myabs, " +
-		"__macc - exp2(" +
-		"if(__myabs * exp2(if(__macc = 0, CAST(0 AS Float64), floor(log2(__macc))) + 1 - __myexp) > __macc, -1, 0) " +
-		"+ if(__macc = 0, CAST(0 AS Float64), floor(log2(__macc))) + 1 - __myexp" +
-		") * __myabs, " +
-		"__macc), " +
-		"CAST(range(64) AS Array(UInt8)), " +
-		"CAST(abs(__mx) AS Float64))" +
-		")), " +
-		"[if(__myabs = 0, CAST(0 AS Float64), floor(log2(__myabs)) + 1)])[1], " +
-		"[abs(__my)])[1], " +
-		"[CAST(ifNull(")
+	b.sb.WriteString("arrayMap((__mx, __my) -> " + goModuloSQL + ", [CAST(ifNull(")
 	if err := b.Expr(left); err != nil {
 		return err
 	}
-	// ifNull(<operand>, nan): the operands may be Nullable — the TraceQL
-	// numeric-attribute coercion emits toFloat64OrNull(...) so rows
-	// without the attribute produce NULL — and CAST(NULL AS Float64)
-	// aborts the query (CH error 349). Folding NULL to NaN keeps the
-	// modulo emulation's existing contract: NaN operands yield NaN, and
-	// IEEE comparisons against NaN are false, so the row simply doesn't
-	// match.
 	b.sb.WriteString(", nan) AS Float64)], [CAST(ifNull(")
 	if err := b.Expr(right); err != nil {
 		return err
