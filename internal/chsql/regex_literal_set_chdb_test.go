@@ -177,7 +177,7 @@ func TestRegexLiteralSet_AnswersAsAnchoredMatch_ChDB(t *testing.T) {
 				if rewritten && strings.Contains(emitted, "match(") {
 					t.Fatalf("pattern %q: rewritten form still calls match(): %s", c.pattern, emitted)
 				}
-				control, controlArgs := Render(anchoredRegexMatch(op, func(fb *Builder) { _ = fb.Expr(subject) }, anchored))
+				control, controlArgs := Render(anchoredRegexMatch(op, func(fb *Builder) { _ = fb.Expr(subject) }, subjectPlain, anchored))
 				cols = append(cols, emitted, control)
 				args = append(append(args, emittedArgs...), controlArgs...)
 			}

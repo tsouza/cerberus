@@ -17,9 +17,10 @@ var tempoForkReplace = regexp.MustCompile(
 
 // prometheusForkReplace matches the go.mod directive that routes
 // prometheus/prometheus through the parser fork and captures the fork
-// tag's version core, which names the release the tag is cut on.
+// tag's version core, which names the release the tag is cut on. A `.N`
+// revision suffix names a fork commit on top of that same release.
 var prometheusForkReplace = regexp.MustCompile(
-	`(?m)^replace\s+github\.com/prometheus/prometheus\s+=>\s+github\.com/tsouza/prometheus\s+(v\d+\.\d+\.\d+)-cerberus-parser\s*$`,
+	`(?m)^replace\s+github\.com/prometheus/prometheus\s+=>\s+github\.com/tsouza/prometheus\s+(v\d+\.\d+\.\d+)-cerberus-parser(?:\.\d+)?\s*$`,
 )
 
 // TestForkVersionSkew (#832) pins the correspondence between the upstream version

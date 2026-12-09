@@ -47,21 +47,29 @@ const (
 // column and no other lookup's column.
 const spansetAttrColumnPrefix = "_cerb_spanset_attr_"
 
+// attributeLabelSeparator separates the parts of an AttributeLabel.
+const attributeLabelSeparator = ":"
+
 // AttributeLabel is the label of the ordinal-th span or spanset attribute,
 // named name and typed by kind.
 func AttributeLabel(ordinal int, kind GroupValueKind, name string) string {
-	return strconv.Itoa(ordinal) + ":" + string(kind) + ":" + name
+	return attributeLabelHead(ordinal) + string(kind) + attributeLabelSeparator + name
+}
+
+// attributeLabelHead is the part of an AttributeLabel before its kind.
+func attributeLabelHead(ordinal int) string {
+	return strconv.Itoa(ordinal) + attributeLabelSeparator
 }
 
 // ParseAttributeLabel splits an AttributeLabel into its parts; ok is false
 // when label is not one.
 func ParseAttributeLabel(label string) (ordinal int, kind GroupValueKind, name string, ok bool) {
-	pos, rest, found := strings.Cut(label, ":")
+	pos, rest, found := strings.Cut(label, attributeLabelSeparator)
 	if !found {
 		return 0, 0, "", false
 	}
 	ordinal, err := strconv.Atoi(pos)
-	if err != nil || len(rest) < len("k:") || rest[1] != ':' {
+	if err != nil || len(rest) < len("k"+attributeLabelSeparator) || rest[1:2] != attributeLabelSeparator {
 		return 0, 0, "", false
 	}
 	return ordinal, GroupValueKind(rest[0]), rest[2:], true
@@ -100,10 +108,111 @@ type spansetAttr struct {
 }
 
 // groupAttr is the spanset attribute a `by(g)` stage adds, whose group key
-// key lowers to: named `by(<expr>)`, typed as Tempo types the key's value.
-func groupAttr(g traceql.GroupOperation, key chplan.Expr) spansetAttr {
+// key lowers to: named `by(<expr>)`, typed as Tempo types the key's value. A
+// key that lowers to a boolean constant is a boolean whatever its
+// expression: arithmetic over an attribute with no carrier is Tempo's
+// StaticFalse (lowerAbsentFieldBinary).
+//
+// An integer kind is the type of an expression over integers: Tempo
+// computes arithmetic over an attribute on its integer path only on a span
+// whose attribute holds an integer, and on its float path, a double even
+// when it is a whole number, on any other (integerKeyText).
+func groupAttr(g traceql.GroupOperation, key chplan.Expr, s schema.Traces) (spansetAttr, error) {
 	kind := groupValueKind(g.Expression)
-	return spansetAttr{name: g.String(), kind: kind, text: valueText(chplan.CloneExpr(key), kind)}
+	if _, constant := key.(*chplan.LitBool); constant {
+		kind = GroupValueBool
+	}
+	value := chplan.CloneExpr(key)
+	if kind == GroupValueInt {
+		integers, err := integerReads(g.Expression, s)
+		if err != nil {
+			return spansetAttr{}, err
+		}
+		if integers != nil {
+			value = integerKeyText(value, integers)
+		}
+	}
+	return spansetAttr{name: g.String(), kind: kind, text: valueText(value, kind)}, nil
+}
+
+// integerKeyText is the text of the value of a by() key of integer kind,
+// which is an integer on a span where integers holds and a double otherwise.
+// A double's text that would read as an integer, a whole number, is written
+// with a fractional part, so that groupValue reads it as the double Tempo
+// returns (Static.AsAnyValue).
+func integerKeyText(value, integers chplan.Expr) chplan.Expr {
+	scope := newArithmeticScope(&arithmeticNames{})
+	v, integer := scope.bind("", value), scope.bind("", integers)
+	text := func() chplan.Expr {
+		return &chplan.FuncCall{Fn: chplan.FnToString, Args: []chplan.Expr{chplan.CloneExpr(v)}}
+	}
+	// A whole double written in digits alone; ClickHouse writes one of 1e21
+	// or more with an exponent, which already reads as a double.
+	whole := conjoinAll([]chplan.Expr{
+		&chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{
+			&chplan.FuncCall{Fn: chplan.FnIsInfinite, Args: []chplan.Expr{chplan.CloneExpr(v)}},
+		}},
+		&chplan.Binary{Op: chplan.OpEq, Left: chplan.CloneExpr(v), Right: &chplan.FuncCall{Fn: chplan.FnTrunc, Args: []chplan.Expr{chplan.CloneExpr(v)}}},
+		&chplan.Binary{Op: chplan.OpEq, Left: &chplan.FuncCall{Fn: chplan.FnCountSubstrings, Args: []chplan.Expr{text(), &chplan.LitString{V: doubleExponentMark}}}, Right: &chplan.LitInt{V: 0}},
+	})
+	double := &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
+		whole,
+		&chplan.FuncCall{Fn: chplan.FnConcat, Args: []chplan.Expr{text(), &chplan.LitString{V: wholeDoubleFraction}}},
+		text(),
+	}}
+	return scope.close(&chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{integer, text(), double}})
+}
+
+// doubleExponentMark marks the exponent of a double's text.
+const doubleExponentMark = "e"
+
+// wholeDoubleFraction is the fractional part integerKeyText writes after a
+// whole double.
+const wholeDoubleFraction = ".0"
+
+// integerReads is the predicate under which the arithmetic expression e
+// computes on Tempo's integer path: every attribute it reads holds an
+// integer. It is nil when e reads no attribute, and so is always an integer
+// over integers, or reads one whose value is not a number read
+// (numericAttributeValue).
+func integerReads(e traceql.FieldExpression, s schema.Traces) (chplan.Expr, error) {
+	var preds []chplan.Expr
+	seen := map[fieldKey]bool{}
+	var err error
+	ok := true
+	var walk func(traceql.FieldExpression)
+	walk = func(e traceql.FieldExpression) {
+		if b, isBinary := e.(*traceql.BinaryOperation); isBinary && isArithmeticTraceQLOp(b.Op) {
+			walk(b.LHS)
+			walk(b.RHS)
+			return
+		}
+		if u, isUnary := asUnaryOperation(e); isUnary && u.Op == traceql.OpSub {
+			walk(u.Expression)
+			return
+		}
+		a, isAttr := fieldExprAttribute(e)
+		if !isAttr || a.Intrinsic != traceql.IntrinsicNone || seen[fieldKeyOf(a)] || err != nil {
+			return
+		}
+		seen[fieldKeyOf(a)] = true
+		read, lerr := lowerAttributeValue(a, s)
+		if lerr != nil {
+			err = lerr
+			return
+		}
+		integer, numeric := numericAttributeValue(read, chplan.FnToInt64OrNull)
+		if !numeric {
+			ok = false
+			return
+		}
+		preds = append(preds, &chplan.FuncCall{Fn: chplan.FnIsNotNull, Args: []chplan.Expr{integer}})
+	}
+	walk(e)
+	if err != nil || !ok || len(preds) == 0 {
+		return nil, err
+	}
+	return conjoinAll(preds), nil
 }
 
 // aggregateAttr is the spanset attribute the spanset aggregate a, lowered to
@@ -242,6 +351,9 @@ type spanAttribute struct {
 	// pools holds, per fetch pass, the pooled conditions that load the
 	// field's value in that pass (poolsOf).
 	pools [fetchPasses][]traceql.FetchCondition
+	// numeric is true when the query reads the field as a number
+	// (RootExpr.NumericReads), which types its value (entryKinds.addNumbers).
+	numeric bool
 }
 
 // spanAttributesOf returns the fields reference Tempo returns on the spans of
@@ -251,7 +363,8 @@ type spanAttribute struct {
 // span when the value satisfies one of the field's conditions or one of them
 // has no predicate, any other attribute's value when it satisfies one of its
 // scope's pooled conditions of a pass the field is read in (poolsOf), and the
-// string "nil" for an `= nil` condition (nilLoaded). asTraceSearchMetadata
+// string "nil" for an `= nil` condition or a read with no predicate of a
+// dedicated column (loadsNil). asTraceSearchMetadata
 // (pkg/traceql/engine.go) returns every loaded value but the trace-level
 // intrinsics, the span and trace ids and the duration. returnedOnSpans says
 // which fields that leaves.
@@ -266,14 +379,16 @@ func spanAttributesOf(expr *traceql.RootExpr) []spanAttribute {
 	var out []spanAttribute
 	conds := expr.FetchConditions()
 	sameElement := sameElementConditions(expr, conds)
+	index := map[fieldKey]int{}
 	add := func(c traceql.FetchCondition) {
-		i := slices.IndexFunc(out, func(a spanAttribute) bool { return a.attr.SameField(c.Attribute) })
-		if i < 0 {
+		i, ok := index[fieldKeyOf(c.Attribute)]
+		if !ok {
 			out = append(out, spanAttribute{attr: c.Attribute})
 			if scope, ok := nestedScopeOf(c.Attribute); ok {
 				out[len(out)-1].sameElement = sameElement[scope]
 			}
 			i = len(out) - 1
+			index[fieldKeyOf(c.Attribute)] = i
 		}
 		out[i].conds = append(out[i].conds, c)
 	}
@@ -291,8 +406,11 @@ func spanAttributesOf(expr *traceql.RootExpr) []spanAttribute {
 			add(scoped)
 		}
 	}
+	pools := map[scopePass][]traceql.FetchCondition{}
+	numeric := expr.NumericReads()
 	for i := range out {
-		out[i].pools = poolsOf(out[i], conds)
+		out[i].pools = poolsOf(out[i], conds, pools)
+		out[i].numeric = readsAsNumber(out[i].attr, numeric)
 	}
 	return out
 }
@@ -338,7 +456,8 @@ func returnedOnSpans(a traceql.Attribute) bool {
 // An intrinsic's or a dedicated column's text is the field's value when the
 // span carries it and the value satisfies one of the conditions that load
 // it (returnedWhen), or one of them reads it with no predicate; "nil" when
-// one of its conditions is `= nil` and the span lacks it (nilLoaded);
+// one of its conditions loads it (loadsNil) and the span lacks it
+// (nilLoaded);
 // otherwise "", which the envelope leaves out. An event or link intrinsic's
 // text is nestedFieldText's. The rows carry the spanset aggregates'
 // per-trace lookups the spanset attributes read, the nested-set numbering
@@ -465,9 +584,14 @@ func spanAttributeText(ordinal int, a spanAttribute, row chplan.Schema, s schema
 	if when != nil {
 		text = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{when, text, &chplan.LitString{V: ""}}}
 	}
-	if scope, ok := pooledScope(a.attr); ok && loadsNil(a) {
-		if absent := nilLoaded(a.attr, scope, s); absent != nil && carriesColumnsOf(row, absent) {
-			text = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{absent, &chplan.LitString{V: AttributeValuePresent + nilValueText}, text}}
+	if scope, ok := pooledScope(a.attr); ok {
+		if columnKind, dedicated := dedicatedColumnKind(a.attr.Name, scope); dedicated {
+			kind = columnKind
+		}
+		if loadsNil(a, scope) {
+			if absent := nilLoaded(a.attr, scope, s); absent != nil && carriesColumnsOf(row, absent) {
+				text = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{absent, &chplan.LitString{V: AttributeValuePresent + nilValueText}, text}}
+			}
 		}
 	}
 	if a.attr.Intrinsic == traceql.IntrinsicName {

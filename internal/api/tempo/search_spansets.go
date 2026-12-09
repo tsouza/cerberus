@@ -37,7 +37,10 @@ func (h *Handler) SearchSummaries(ctx context.Context, run SearchRun, limit, sps
 	metrics, inspectedSpans := SearchMetricsFor(summaries, res.Samples)
 	summaries = TruncateSummaries(summaries, limit)
 	if err := h.resolveSearchSpanSets(ctx, res.Meta, summaries, spss); err != nil {
-		return nil, SearchMetrics{}, 0, err
+		// The spansets' read evaluates the query's expressions over the
+		// spans again, so it raises the guards the search raises
+		// (tempoSearchError).
+		return nil, SearchMetrics{}, 0, tempoSearchError(err)
 	}
 	if err := h.resolveSummaryTraces(ctx, run, summaries); err != nil {
 		h.Logger.Warn("cerberus tempo search summary lookup failed", "err", err, "traces", len(summaries))

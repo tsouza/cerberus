@@ -529,6 +529,10 @@ func balancedParen(s string) (string, bool) {
 	return "", false
 }
 
+// InlineArgs is inlineArgs, for a perf test that runs an emitted statement
+// through chDB's session API.
+func InlineArgs(query string, args []any) string { return inlineArgs(query, args) }
+
 // inlineArgs substitutes the positional `?` placeholders in query with
 // the literal forms of args, left to right. chDB's session API has no
 // placeholder binding, so the profiler inlines bound args textually. The

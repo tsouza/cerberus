@@ -12,7 +12,7 @@
           "if !o.Op.acceptsUnaryOperand(t)"
         ],
         "callers": [
-          "validateFieldExpr"
+          "validateFieldExprType"
         ]
       }
     }

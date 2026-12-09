@@ -160,6 +160,10 @@ var fixtureSources = []fixtureSource{
 	// delta-temporality concept, so it needs the equivalent CUMULATIVE
 	// running sum instead — see fixtureSource.accumulateToCumulative.
 	{metricName: "demo_delta_requests_total", table: "otel_metrics_sum", accumulateToCumulative: true},
+	// The metadata-parity driver's stored-name forms (see fixtureInserts).
+	{metricName: "compat_meta_plain", table: otelMetricsGaugeTable},
+	{metricName: "compat.meta.dotted", table: otelMetricsGaugeTable},
+	{metricName: "compat_méta_utf8", table: otelMetricsGaugeTable},
 }
 
 // histogramFixtureSource mirrors a classic-histogram fixture. `base` is

@@ -1267,7 +1267,8 @@ func lowerVectorSelector(v *parser.VectorSelector, s schema.Metrics, ctx lowerCt
 
 	scan := scanFromTables(tables, s)
 
-	pred := buildPredicate(matchers, s)
+	matchers, membership := resolvedNameMatchers(matchers, tables, storedMetricName(s), s, ctx)
+	pred := andExpr(membership, buildPredicate(matchers, s))
 	// Build the input subtree the LWR / range-vector pipeline consumes.
 	// For the classic-histogram companion path we project the source
 	// column (Count / Sum) as `Value` so downstream nodes still see the
@@ -2769,6 +2770,9 @@ func rawLabelValueExpr(s schema.Metrics, promLabel string) chplan.Expr {
 //   - `__name__!~"<re>"` → `NOT match(MetricName, re) AND NOT
 //     match(<normalised>, re)`: the raw and normalised spellings are
 //     one logical series set, so the negation must reject both.
+//
+// A metadata lowering evaluates the regex shapes once per stored name
+// rather than once per row: see [resolvedNameMatchers].
 //
 // Values with no rewritable underscore (`up`, `gen`) — and values that
 // produce a single candidate — keep the legacy single-comparison

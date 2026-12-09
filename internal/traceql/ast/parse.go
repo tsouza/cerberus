@@ -42,13 +42,19 @@ func Parse(s string) (expr *RootExpr, err error) {
 // are closed. The cleaned query is parsed, a spanset filter that is a bare
 // attribute alone becomes `true` (removeBareAttributes), and the result is
 // validated and rewritten as Parse rewrites it. When the cleaned query does
-// not parse either, the original error is returned.
+// not parse either, the original error is returned, as it is, uncleaned, for
+// a query past the nesting-depth bound (MaxNestingDepth).
 func ParseLenient(s string) (*RootExpr, error) {
 	root, originalErr := parseTree(s)
 	if originalErr == nil {
 		if originalErr = root.validate(); originalErr == nil {
 			return root, nil
 		}
+	}
+	if tooDeep(originalErr) {
+		// A query past the nesting-depth bound is not cleaned: cleaning
+		// reads the whole input into tokens, which the bound spares.
+		return nil, originalErr
 	}
 	toks, lexErr := tokenize(s)
 	if lexErr != nil {
@@ -68,6 +74,12 @@ func ParseLenient(s string) (*RootExpr, error) {
 		return nil, originalErr
 	}
 	return expr, nil
+}
+
+// tooDeep reports whether err is the nesting-depth bound's syntax error.
+func tooDeep(err error) bool {
+	pe := (*ParseError)(nil)
+	return errors.As(err, &pe) && pe.msg == nestingDepthMessage()
 }
 
 // removeBareAttributes replaces each spanset filter of p, at any depth, whose
@@ -120,29 +132,43 @@ func validateAndRewrite(root *RootExpr) (*RootExpr, error) {
 // wrapper is never a real span filter, so the reference's boolean-result rule
 // (a genuine `{ duration }` query is rejected; `ParseIdentifier("duration")`
 // must not be) does not apply to it.
+//
+// The parser reads the tokens only as far as it parses, and reports a
+// lexical error when it reaches it. A query that goes too deep is refused
+// at the token where it does, and the rest of it is never read. Otherwise
+// the rest is read without being kept: the token source's nesting-depth
+// error is the answer if it reports it anywhere before a lexical error, as
+// it would be had the whole input been read first.
 func parseTree(s string) (expr *RootExpr, err error) {
-	// A lexical error is the last token of the stream, which the parser
-	// reports when it reaches it. The nesting-depth bound is the one error
-	// the tokenizer reports itself, before reading the rest of the input.
-	toks, lexErr := tokenize(s)
-	if pe := (*ParseError)(nil); errors.As(lexErr, &pe) {
-		return nil, pe
+	src := newTokenSource(s)
+	expr, err = parse(&parser{src: src, maxToks: len(s) + 1})
+	if tooDeep(err) {
+		return nil, err
 	}
-	return parseTokens(toks)
+	if stop := src.drain(); stop != nil {
+		return nil, stop
+	}
+	return expr, err
 }
 
-func parseTokens(toks []token) (expr *RootExpr, err error) {
-	p := &parser{toks: toks}
+// parseTokens parses a query from its whole token slice.
+func parseTokens(toks []token) (*RootExpr, error) {
+	return parse(&parser{toks: toks, maxToks: len(toks)})
+}
+
+func parse(p *parser) (expr *RootExpr, err error) {
 	c := &cursor{p: p}
 
 	defer func() {
 		if r := recover(); r != nil {
-			if pe, ok := r.(parseErr); ok {
-				expr = nil
-				err = newParseError(pe.msg, pe.line, pe.col)
-				return
+			pe, ok := r.(*parseErr)
+			if !ok {
+				panic(r)
 			}
-			panic(r)
+			expr, err = nil, newParseError(pe.msg, pe.line, pe.col)
+		}
+		if p.srcErr != nil {
+			expr, err = nil, p.srcErr
 		}
 	}()
 

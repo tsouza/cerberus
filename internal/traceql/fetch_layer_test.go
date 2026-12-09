@@ -2,6 +2,8 @@ package traceql
 
 import (
 	"context"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -198,3 +200,62 @@ func TestTagValuesFilterLowersUnfetched(t *testing.T) {
 		}
 	}
 }
+
+// distinctAttributeSum is #4697's query, `{ .x0 + .x1 + … > 0 }`: a sum of
+// reads of n+1 distinct attributes, unscoped or of scope, compared with 0.
+func distinctAttributeSum(scope string, n int) string {
+	var b strings.Builder
+	b.WriteString("{ " + scope + ".x0")
+	for i := 1; i <= n; i++ {
+		b.WriteString(" + " + scope + ".x" + strconv.Itoa(i))
+	}
+	b.WriteString(" > 0 }")
+	return b.String()
+}
+
+// TestFetchConditionCollectionIsLinear pins #4697: collecting a query's fetch
+// conditions, and restricting its filters and its span attributes to them,
+// costs allocations linear in the number of distinct attributes it reads.
+// Comparing each condition, by its rendered text, with every condition
+// before it, and each filter operand, rendered again, with every part of
+// every restriction group, made it quadratic.
+//
+// The sums are #4697's, of unscoped attributes, which clear AllConditions
+// and restrict to one group, and its spelling with span attributes, which
+// keep it and restrict to a group per attribute. Each pair is a sum and one
+// about twice as long. The parser, as Tempo's, reads a sum this long with
+// some of its operands missing, so the pairs are lengths it reads with
+// about twice the conditions.
+func TestFetchConditionCollectionIsLinear(t *testing.T) {
+	for _, pair := range []struct {
+		scope         string
+		short, double int
+	}{
+		{"", 4800, 9000},
+		{"span", 1200, 2400},
+	} {
+		cost := func(n int) (allocs float64, conditions int) {
+			expr, err := tempo.Parse(distinctAttributeSum(pair.scope, n))
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			return testing.AllocsPerRun(1, func() {
+				if _, _, err := LowerSearch(context.Background(), expr, schema.DefaultOTelTraces()); err != nil {
+					t.Fatalf("LowerSearch: %v", err)
+				}
+			}), len(expr.FetchRequest().Conditions)
+		}
+		short, shortConds := cost(pair.short)
+		double, doubleConds := cost(pair.double)
+		perCondition := (double / float64(doubleConds)) / (short / float64(shortConds))
+		if perCondition > fetchConditionGrowthCeiling {
+			t.Errorf("%q: lowering allocates %.0f times over %d conditions and %.0f over %d: %.2fx per condition, past %.1fx",
+				pair.scope, short, shortConds, double, doubleConds, perCondition, fetchConditionGrowthCeiling)
+		}
+	}
+}
+
+// fetchConditionGrowthCeiling is the most the allocations per condition may
+// grow when the conditions double, with room for the allocator's rounding: a
+// cost linear in them stays flat per condition, and a quadratic one doubles.
+const fetchConditionGrowthCeiling = 1.5

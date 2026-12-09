@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/thirdparty/tempopb"
 )
 
@@ -88,5 +89,66 @@ func TestDeepTagNameAnswersOverGRPC(t *testing.T) {
 	}
 	if len(frames) != 1 || len(frames[0].GetTagValues()) != 1 || frames[0].GetTagValues()[0] != "GET" {
 		t.Errorf("frames: got %v; want one frame answering the lookup's value GET", frames)
+	}
+}
+
+// capFillingNestings returns, for a query tail (empty for Search, a metrics
+// pipeline for the metrics RPCs), the queries that fill the default size cap
+// with nesting, each with a shallow query reference Tempo answers the same:
+// parentheses build no node, and `true || true` is `true`.
+func capFillingNestings(tail string) map[string][2]string {
+	maxBytes := schema.DefaultMaxQueryExpressionSizeBytes
+	parens := (maxBytes - len("{ }") - len(tail)) / 2
+	const orHead, orUnit, orEnd = "{ true", " || true", " }"
+	chain := orHead + strings.Repeat(orUnit, (maxBytes-len(orHead)-len(orEnd)-len(tail))/len(orUnit)) + orEnd + tail
+	return map[string][2]string{
+		"run of parentheses": {strings.Repeat("(", parens) + "{ }" + strings.Repeat(")", parens) + tail, "{ }" + tail},
+		"or chain":           {chain, "{ true }" + tail},
+	}
+}
+
+// TestCapNestingAnsweredOverGRPC sends the Search and metrics RPCs the
+// queries that fill the default size cap with nesting. Each stream answers
+// what the query's shallow equivalent answers, down to the SQL: no query the
+// default cap admits reaches the parser's nesting-depth bound.
+func TestCapNestingAnsweredOverGRPC(t *testing.T) {
+	t.Parallel()
+	for _, rpc := range parsingRPCs {
+		tail := " | rate()"
+		if rpc.name == "Search" {
+			tail = ""
+		}
+		for name, queries := range capFillingNestings(tail) {
+			t.Run(rpc.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				deep, shallow := queries[0], queries[1]
+				if len(deep) > schema.DefaultMaxQueryExpressionSizeBytes {
+					t.Fatalf("%d bytes, past the default size cap", len(deep))
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				t.Cleanup(cancel)
+				answer := func(query string) (any, []string) {
+					q := &metricsFakeQuerier{}
+					client, cleanup := newMetricsTestServer(t, q)
+					t.Cleanup(cleanup)
+					frames, err := rpc.call(ctx, t, client, query)
+					if err != nil {
+						t.Fatalf("%.40q…: got %v; want the query answered", query, err)
+					}
+					return frames, q.lastSQLs
+				}
+				gotFrames, gotSQLs := answer(deep)
+				wantFrames, wantSQLs := answer(shallow)
+				if len(wantSQLs) == 0 {
+					t.Fatalf("shallow %q asked ClickHouse nothing", shallow)
+				}
+				if !reflect.DeepEqual(gotFrames, wantFrames) {
+					t.Errorf("frames differ from %q's:\n got: %v\nwant: %v", shallow, gotFrames, wantFrames)
+				}
+				if strings.Join(gotSQLs, "\n") != strings.Join(wantSQLs, "\n") {
+					t.Errorf("asked ClickHouse something other than %q does", shallow)
+				}
+			})
+		}
 	}
 }

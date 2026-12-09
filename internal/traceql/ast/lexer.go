@@ -3,6 +3,7 @@ package ast
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"text/scanner"
@@ -290,16 +291,33 @@ func (k tokenKind) String() string {
 	return fmt.Sprintf("token(%d)", int(k))
 }
 
-// token is one lexical unit. The value carriers are mutually exclusive: only
-// the one relevant to kind is populated.
+// token is one lexical unit. Its value is str for a string literal, an
+// identifier or raw text, and num for a number: an integer literal as is, a
+// duration literal's nanoseconds, and a float literal's IEEE 754 bits. A
+// parse holds a token per token of the query read so far, so the token is
+// kept small: the three numbers share one field, and positions are 32-bit.
 type token struct {
 	kind tokenKind
-	str  string        // string literal, identifier, or raw text
-	i    int           // integer literal
-	f    float64       // float literal
-	d    time.Duration // duration literal
-	line int
-	col  int
+	str  string
+	num  int64
+	line int32
+	col  int32
+}
+
+// integer returns an integer literal's value.
+func (t token) integer() int { return int(t.num) }
+
+// float returns a float literal's value.
+func (t token) float() float64 {
+	return math.Float64frombits(uint64(t.num)) //nolint:gosec // G115: num holds the float's bits; the conversion reinterprets them.
+}
+
+// duration returns a duration literal's value.
+func (t token) duration() time.Duration { return time.Duration(t.num) }
+
+// floatToken builds a float literal's token.
+func floatToken(f float64) token {
+	return token{kind: tokFloat, num: int64(math.Float64bits(f))} //nolint:gosec // G115: num holds the float's bits; the conversion reinterprets them.
 }
 
 const escapeRunes = `\"`
@@ -314,6 +332,7 @@ const longestScopePrefix = 9
 // identifier rather than re-tokenised.
 type lexer struct {
 	scanner scanner.Scanner
+	src     *sourceReader
 	errs    []token
 
 	parsingAttribute bool
@@ -321,50 +340,92 @@ type lexer struct {
 }
 
 func newLexer(input string) *lexer {
-	l := &lexer{}
-	l.scanner.Init(strings.NewReader(input))
+	l := &lexer{src: &sourceReader{input: input}}
+	l.scanner.Init(l.src)
 	l.scanner.Error = func(_ *scanner.Scanner, msg string) {
 		l.errf("%s", msg)
 	}
 	return l
 }
 
-// tokenize drains the input into a flat token slice. The slice ends with a
-// single tokEOF, or, when the input holds a lexical error, with a tokError
-// token in place of the token the error arose in, carrying the error's
-// message in str and its position. The error is returned too, for a caller
-// that needs a clean token stream; the parser instead reports a tokError
-// only when it reaches it, so a syntax error earlier in the input is the one
-// reported, as it is by a parser that lexes on demand.
+// tokenSource reads the input one token at a time, for a parser that reads
+// tokens only as far as it parses (parser.at). Its tokens end with a single
+// tokEOF, or, when the input holds a lexical error, with a tokError token
+// in place of the token the error arose in, carrying the error's message in
+// str and its position; the parser reports a tokError only when it reaches
+// it, so a syntax error earlier in the input is the one reported, as it is
+// by a parser that lexes on demand.
+type tokenSource struct {
+	lexer *lexer
+	// open counts the parentheses not yet closed. More than
+	// MaxNestingDepth open at once is refused at the one past it, before
+	// the rest of the input is read (MaxNestingDepth).
+	open int
+	done bool
+}
+
+func newTokenSource(input string) *tokenSource {
+	return &tokenSource{lexer: newLexer(input)}
+}
+
+// next returns the next token. The error is the nesting-depth error at the
+// parenthesis past MaxNestingDepth, the one error the source reports
+// itself. Past the last token, next returns tokEOF.
+func (s *tokenSource) next() (token, error) {
+	if s.done {
+		return token{kind: tokEOF}, nil
+	}
+	l := s.lexer
+	t := l.next()
+	if len(l.errs) > 0 {
+		s.done = true
+		return l.errs[0], nil
+	}
+	switch t.kind {
+	case tokOpenParen:
+		if s.open++; s.open > MaxNestingDepth {
+			s.done = true
+			return token{}, newParseError(nestingDepthMessage(), int(t.line), int(t.col))
+		}
+	case tokCloseParen:
+		// A `)` with nothing open is a syntax error the parser reports;
+		// counting it would let a run of them buy room for more `(`.
+		s.open = max(s.open-1, 0)
+	case tokEOF:
+		s.done = true
+	}
+	return t, nil
+}
+
+// drain reads the rest of the input without keeping it, and returns the
+// nesting-depth error if next reports it on the way.
+func (s *tokenSource) drain() error {
+	for !s.done {
+		if _, err := s.next(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// tokenize reads the whole input into a token slice, which ends as a
+// tokenSource's tokens do. The error is the nesting-depth error, or the
+// lexical error the last token stands for, for a caller that needs a clean
+// token stream.
 func tokenize(input string) ([]token, error) {
-	l := newLexer(input)
+	src := newTokenSource(input)
 	var toks []token
-	// open counts the parentheses not yet closed. Every parenthesis either
-	// opens an expression level or is a call's whose arguments hold no
-	// parenthesis (`count(`, `select(`, `rate(`, `with (`), so a run past
-	// maxNestingDepth is past the parser's depth bound, give or take the
-	// one such call that may close it. It is reported here, before the rest
-	// of the input is read into tokens.
-	open := 0
 	for {
-		t := l.next()
-		if len(l.errs) > 0 {
-			first := l.errs[0]
-			return append(toks, first), errors.New(first.str)
+		t, err := src.next()
+		if err != nil {
+			return nil, err
 		}
+		toks = appendDoubling(toks, t, len(input)+1)
 		switch t.kind {
-		case tokOpenParen:
-			if open++; open > maxNestingDepth {
-				return nil, newParseError(nestingDepthMessage(), t.line, t.col)
-			}
-		case tokCloseParen:
-			// A `)` with nothing open is a syntax error the parser reports;
-			// counting it would let a run of them buy room for more `(`.
-			open = max(open-1, 0)
-		}
-		toks = append(toks, t)
-		if t.kind == tokEOF {
+		case tokEOF:
 			return toks, nil
+		case tokError:
+			return toks, errors.New(t.str)
 		}
 	}
 }
@@ -375,8 +436,18 @@ func tokenize(input string) ([]token, error) {
 // invalidates the line and keeps the column). A token that ends with such a
 // rune — a multi-rune operator, a scope prefix, a duration, an attribute
 // name — therefore reports its line as zero.
-func (l *lexer) pos() (int, int) {
-	return l.scanner.Line, l.scanner.Column
+func (l *lexer) pos() (line, col int32) {
+	return toInt32(l.scanner.Line), toInt32(l.scanner.Column)
+}
+
+// toInt32 narrows a position, a count or a height the parser keeps, each of
+// which the query's length bounds. A query long enough to overflow one is
+// gigabytes past what any transport admits, so reaching it is a defect.
+func toInt32(v int) int32 {
+	if v < math.MinInt32 || v > math.MaxInt32 {
+		panic(fmt.Sprintf("traceql parser: %d does not fit the parser's 32-bit positions", v))
+	}
+	return int32(v)
 }
 
 // errf records a lexical error at the scanner's position and returns the
@@ -434,24 +505,24 @@ func (l *lexer) scan() token {
 	case scanner.Int:
 		text := l.scanner.TokenText()
 		if d, ok := l.tryScanDuration(text); ok {
-			return token{kind: tokDuration, d: d}
+			return token{kind: tokDuration, num: int64(d)}
 		}
 		n, err := strconv.Atoi(text)
 		if err != nil {
 			return l.errf("%s", err.Error())
 		}
-		return token{kind: tokInteger, i: n}
+		return token{kind: tokInteger, num: int64(n)}
 
 	case scanner.Float:
 		text := l.scanner.TokenText()
 		if d, ok := l.tryScanDuration(text); ok {
-			return token{kind: tokDuration, d: d}
+			return token{kind: tokDuration, num: int64(d)}
 		}
 		f, err := strconv.ParseFloat(text, 64)
 		if err != nil {
 			return l.errf("%s", err.Error())
 		}
-		return token{kind: tokFloat, f: f}
+		return floatToken(f)
 	}
 
 	// Greedily extend the current text with following runes as long as the
@@ -538,12 +609,32 @@ func (l *lexer) parseQuotedAttribute() (string, error) {
 // prefix — `span.` or `resource.` — that may follow `parent.`. It returns the
 // scope token and consumes it only when the lookahead succeeds.
 func (l *lexer) tryScopeAttribute() (tokenKind, bool) {
-	probe := l.scanner // value copy; advancing this does not move the real scanner
+	p := l.probe()
+	prefix := scopePrefix(&p)
+	if p.fellBack {
+		p = l.probeCopy()
+		prefix = scopePrefix(&p)
+		l.endProbeCopy()
+	}
+
+	k := keywordTokens[prefix]
+	if (k == tokSpanDot || k == tokResourceDot) && l.currentScope == tokParentDot {
+		for i := 0; i < len(prefix); i++ {
+			l.scanner.Next()
+		}
+		return k, true
+	}
+	return 0, false
+}
+
+// scopePrefix reads from p the run of attribute runes up to and including
+// the first '.', or what of it precedes a rune that cannot continue it.
+func scopePrefix(p *runeProbe) string {
 	var sb strings.Builder
-	for probe.Peek() != scanner.EOF {
-		r := probe.Peek()
+	for p.Peek() != scanner.EOF {
+		r := p.Peek()
 		if r == '.' {
-			sb.WriteRune(probe.Next())
+			sb.WriteRune(p.Next())
 			break
 		}
 		if !allowedInBareAttribute(r) {
@@ -552,23 +643,15 @@ func (l *lexer) tryScopeAttribute() (tokenKind, bool) {
 		// `>=` here would be indistinguishable from `>`: the '.' arm above
 		// fires first, so sb holds at most len(prefix)-1 bytes while a
 		// dot-terminated prefix is being scanned, and the only two prefixes
-		// this function acts on are 5 and 9 bytes long. Both forms build
+		// tryScopeAttribute acts on are 5 and 9 bytes long. Both forms build
 		// them, and every longer run ends on a string no keyword matches.
 		// See lexer_mutation_test.go's NOT KILLABLE footer.
 		if sb.Len() > longestScopePrefix {
 			break
 		}
-		sb.WriteRune(probe.Next())
+		sb.WriteRune(p.Next())
 	}
-
-	k := keywordTokens[sb.String()]
-	if (k == tokSpanDot || k == tokResourceDot) && l.currentScope == tokParentDot {
-		for i := 0; i < sb.Len(); i++ {
-			l.scanner.Next()
-		}
-		return k, true
-	}
-	return 0, false
+	return sb.String()
 }
 
 // tryScanDuration extends an already-scanned number into a duration
@@ -592,10 +675,22 @@ func (l *lexer) tryScanDuration(number string) (time.Duration, bool) {
 // peekDurationSuffix returns, without consuming them, the runes from the
 // cursor up to the first one a duration literal cannot hold.
 func (l *lexer) peekDurationSuffix() []rune {
-	probe := l.scanner // a value copy: reading it leaves l.scanner in place
+	p := l.probe()
+	suffix := durationSuffix(&p)
+	if p.fellBack {
+		p = l.probeCopy()
+		suffix = durationSuffix(&p)
+		l.endProbeCopy()
+	}
+	return suffix
+}
+
+// durationSuffix reads from p the runes up to the first one a duration
+// literal cannot hold.
+func durationSuffix(p *runeProbe) []rune {
 	var suffix []rune
-	for continuesDuration(probe.Peek()) {
-		suffix = append(suffix, probe.Next())
+	for continuesDuration(p.Peek()) {
+		suffix = append(suffix, p.Next())
 	}
 	return suffix
 }

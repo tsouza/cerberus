@@ -206,3 +206,71 @@ func TestAttributeSameField(t *testing.T) {
 		}
 	}
 }
+
+// TestReferencesSpanRemembersOnlyOperationsOverOperations pins
+// fetchConditions.referencesSpan's memo: an operation whose operands are
+// both leaves is answered by ReferencesSpan without allocating the memo,
+// and an operation over another operation is remembered, so that the walk
+// over a chain reads each operation once.
+func TestReferencesSpanRemembersOnlyOperationsOverOperations(t *testing.T) {
+	leaf := &BinaryOperation{Op: OpAdd, LHS: NewAttribute("a"), RHS: NewStaticInt(1)}
+	var c fetchConditions
+	if !c.referencesSpan(leaf) {
+		t.Fatalf("referencesSpan(%s) = false, want true", leaf)
+	}
+	if c.spanRefs != nil {
+		t.Errorf("referencesSpan(%s) allocated the memo for an operation over two leaves", leaf)
+	}
+	for _, chain := range []*BinaryOperation{
+		{Op: OpAdd, LHS: leaf, RHS: NewStaticInt(2)},
+		{Op: OpAdd, LHS: NewStaticInt(2), RHS: leaf},
+	} {
+		c := fetchConditions{}
+		if !c.referencesSpan(chain) {
+			t.Fatalf("referencesSpan(%s) = false, want true", chain)
+		}
+		if refs, ok := c.spanRefs[chain]; !ok || !refs {
+			t.Errorf("referencesSpan(%s) remembered %t, %t; want true, true", chain, refs, ok)
+		}
+	}
+}
+
+// TestNumericReads pins which attribute reads type a returned value as a
+// number: arithmetic, a unary minus, a spanset aggregate's operand other than
+// count()'s, and an ordering comparison or a comparison with arithmetic
+// whose other side reads the span. A comparison with a literal, an equality
+// between two fields and a plain read are not numeric reads.
+func TestNumericReads(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		query string
+		want  []string
+	}{
+		{`{ span.a + 1 > 2 }`, []string{"span.a"}},
+		{`{ -span.a < 0 }`, []string{"span.a"}},
+		{`{ (span.a * span.b) != nil }`, []string{"span.a", "span.b"}},
+		{`{ event.code > span.probe }`, []string{"event.code", "span.probe"}},
+		{`{ span.a = span.b + 1 }`, []string{"span.a", "span.b"}},
+		{`{ } | max(span.ratio) > 0`, []string{"span.ratio"}},
+		{`{ } | by(span.a + 1)`, []string{"span.a"}},
+		{`{ } | select(span.a) | avg(span.b) > 1`, []string{"span.b"}},
+		{`{ span.a > 1 }`, nil},
+		{`{ span.a > name }`, nil},
+		{`{ rootServiceName <= span.a }`, nil},
+		{`{ span.a = span.b }`, nil},
+		{`{ } | count() > 1`, nil},
+		{`{ } | select(span.a)`, nil},
+	} {
+		expr, err := Parse(tc.query)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", tc.query, err)
+		}
+		var got []string
+		for _, a := range expr.NumericReads() {
+			got = append(got, a.String())
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%q: NumericReads = %q, want %q", tc.query, got, tc.want)
+		}
+	}
+}

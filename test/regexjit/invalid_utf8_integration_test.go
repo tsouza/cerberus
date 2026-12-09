@@ -103,6 +103,8 @@ var byteFnCases = []byteFnCase{
 	{fn: chplan.FnRegexReplaceFirst, pattern: `([^a-z])`, repl: `<$1>`},
 	{fn: chplan.FnRegexReplaceFirst, pattern: `-([^-]*)`, repl: `+$1`},
 	{fn: chplan.FnRegexReplaceAll, pattern: `[^a-z]`, repl: `_`},
+	{fn: chplan.FnRegexReplaceAll, pattern: `[^a-zA-Z0-9_:]`, repl: `_`},
+	{fn: chplan.FnRegexReplaceAll, pattern: `[^a-z]+`, repl: `-`},
 	{fn: chplan.FnRegexReplaceAll, pattern: `([^\n])`, repl: `[$1]`},
 	{fn: chplan.FnRegexReplaceAll, pattern: `\x{FFFD}`, repl: `?`},
 	{fn: chplan.FnRegexExtractAll, pattern: `[\x{FFFD}\x{10FF81}]|\p{Co}`},
@@ -212,6 +214,51 @@ func checkByteShapes(ctx context.Context, t *testing.T, conn driver.Conn) {
 	}
 	checkByteLabelReplace(ctx, t, conn)
 	checkByteFns(ctx, t, conn)
+	checkByteNestedMatchers(ctx, t, conn)
+}
+
+// byteNestedSubjects are regex calls a matcher tests the result of, as
+// PromQL's regex `__name__` matcher tests the stored name normalised to
+// the metric-name grammar: one whose result never holds invalid UTF-8,
+// which the matcher then reads unguarded, and one whose result may, which
+// the matcher guards around a subject that carries a guard of its own.
+var byteNestedSubjects = []byteFnCase{
+	{fn: chplan.FnRegexReplaceAll, pattern: `[^a-zA-Z0-9_:]`, repl: `_`},
+	{fn: chplan.FnRegexReplaceFirst, pattern: `-(.)`, repl: `+$1`},
+}
+
+// checkByteNestedMatchers runs every byteMatcherPatterns matcher, and its
+// negation, over each byteNestedSubjects call, held to Go's regexp matching
+// what Go's regexp computes for the call.
+func checkByteNestedMatchers(ctx context.Context, t *testing.T, conn driver.Conn) {
+	replaceFlag := "(?-s)"
+	if replaceDotMatchesNewline(ctx, t, conn) {
+		replaceFlag = "(?s)"
+	}
+	for _, c := range byteNestedSubjects {
+		re := regexp.MustCompile(replaceFlag + c.pattern)
+		for _, p := range byteMatcherPatterns {
+			for _, op := range []chplan.BinaryOp{chplan.OpMatch, chplan.OpNotMatch} {
+				mt := labels.MatchRegexp
+				if op == chplan.OpNotMatch {
+					mt = labels.MatchNotRegexp
+				}
+				m, err := labels.NewMatcher(mt, probeLabel, p)
+				if err != nil {
+					t.Fatalf("reference matcher %q: %v", p, err)
+				}
+				t.Run(fmt.Sprintf("nested/%s/%s/%s%s", c.fn, c.pattern, op, p), func(t *testing.T) {
+					subject := &chplan.FuncCall{Fn: c.fn, Args: []chplan.Expr{
+						&chplan.ColumnRef{Name: probeLabel},
+						&chplan.LitString{V: c.pattern},
+						&chplan.LitString{V: chReplacement(c.repl)},
+					}}
+					got := queryBools(ctx, t, conn, &chplan.Binary{Op: op, Left: subject, Right: &chplan.LitString{V: p}})
+					assertPerValue(t, got, func(s string) any { return m.Matches(goRegexFn(re, c.fn, c.repl, s).(string)) })
+				})
+			}
+		}
+	}
 }
 
 // checkLineFilters runs p as a line filter and a negated one, held to

@@ -31,3 +31,7 @@ func isEnvelopeProjection(p *chplan.Project) bool {
 	}
 	return false
 }
+
+// MaxInlineArithmeticOperators is maxInlineArithmeticOperators, the longest
+// integer arithmetic lowered with its operands repeated at each operation.
+const MaxInlineArithmeticOperators = maxInlineArithmeticOperators

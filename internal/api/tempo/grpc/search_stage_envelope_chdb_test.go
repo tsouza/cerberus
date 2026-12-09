@@ -8,7 +8,8 @@
 // aggregate attributes, the spansets of a search whose last stage collapses
 // its spans, spans carrying every field the fetch layer loaded for them, and
 // errSpansetOperationMultiple as codes.Internal with Tempo's text. A span
-// attribute renders as a string where the reference ingests an int (#4605).
+// attribute the query does not type renders as a string where the reference
+// ingests an int (#4717).
 package grpc_test
 
 import (
@@ -198,13 +199,13 @@ func TestSearchStagesAfterSelectAndBy_GRPC(t *testing.T) {
 		{
 			"4386", `{ } | by(span.num > 1) | select(name)`,
 			"001: [by(span.num > 1)=b:false] 002(child-a){} m=1 | " +
-				"[by(span.num > 1)=b:true] 001(root){num=s:5} 003(child-b){num=s:7} m=2",
+				"[by(span.num > 1)=b:true] 001(root){num=i:5} 003(child-b){num=i:7} m=2",
 		},
 		{
 			"4386", `{ } | by(span.num + 1) | select(name)`,
 			"001: [by(span.num + 1)=b:false] 002(child-a){} m=1 | " +
-				"[by(span.num + 1)=i:6] 001(root){num=s:5} m=1 | " +
-				"[by(span.num + 1)=i:8] 003(child-b){num=s:7} m=1",
+				"[by(span.num + 1)=i:6] 001(root){num=i:5} m=1 | " +
+				"[by(span.num + 1)=i:8] 003(child-b){num=i:7} m=1",
 		},
 		{
 			"4386", `{ } | by(!(span.rpc.method = "Root")) | select(name)`,
@@ -228,7 +229,7 @@ func TestSearchStagesAfterSelectAndBy_GRPC(t *testing.T) {
 		{
 			"4386", `{ } | by(span.num % 2) | select(name)`,
 			"001: [by(span.num % 2)=b:false] 002(child-a){} m=1 | " +
-				"[by(span.num % 2)=i:1] 001(root){num=s:5} 003(child-b){num=s:7} m=2",
+				"[by(span.num % 2)=i:1] 001(root){num=i:5} 003(child-b){num=i:7} m=2",
 		},
 		{"4377", `({ } | by(span.num > 1)) >> ({ })`, multiple},
 		{"4377", `({ kind = client } | by(span.num + 1)) >> ({ })`, multiple},
@@ -295,16 +296,16 @@ func TestSearchEnvelopeAggregates_GRPC(t *testing.T) {
 	for _, tc := range []struct {
 		issue, query, want string
 	}{
-		{"4407", `{ } | coalesce() | max(span.trace.index) > 1`, "001: [max(span.trace.index)=i:2] 001{trace.index=s:2} 002{trace.index=s:2} 003{trace.index=s:2} m=3"},
-		{"4407", `{ } | max(span.trace.index) > 0 | max(span.trace.index) > 0`, "001: [max(span.trace.index)=i:2,max(span.trace.index)=i:2] 001{trace.index=s:2} 002{trace.index=s:2} 003{trace.index=s:2} m=3"},
-		{"4407", `{ } >> { } | max(span.child.index) > 0 | max(span.child.index) > 0`, "001: [max(span.child.index)=i:3,max(span.child.index)=i:3] 002{child.index=s:2} 003{child.index=s:3} m=2"},
-		{"4407", `{ } | count() > 0 | max(span.trace.index) > 0`, "001: [count()=i:3,max(span.trace.index)=i:2] 001{trace.index=s:2} 002{trace.index=s:2} 003{trace.index=s:2} m=3"},
+		{"4407", `{ } | coalesce() | max(span.trace.index) > 1`, "001: [max(span.trace.index)=i:2] 001{trace.index=i:2} 002{trace.index=i:2} 003{trace.index=i:2} m=3"},
+		{"4407", `{ } | max(span.trace.index) > 0 | max(span.trace.index) > 0`, "001: [max(span.trace.index)=i:2,max(span.trace.index)=i:2] 001{trace.index=i:2} 002{trace.index=i:2} 003{trace.index=i:2} m=3"},
+		{"4407", `{ } >> { } | max(span.child.index) > 0 | max(span.child.index) > 0`, "001: [max(span.child.index)=i:3,max(span.child.index)=i:3] 002{child.index=i:2} 003{child.index=i:3} m=2"},
+		{"4407", `{ } | count() > 0 | max(span.trace.index) > 0`, "001: [count()=i:3,max(span.trace.index)=i:2] 001{trace.index=i:2} 002{trace.index=i:2} 003{trace.index=i:2} m=3"},
 		{"4316", `{ } | by(name) | count() > 0`, "001: [by(name)=s:child-a,count()=i:1] 002(child-a){} m=1 | " +
 			"[by(name)=s:child-b,count()=i:1] 003(child-b){} m=1 | " +
 			"[by(name)=s:root,count()=i:1] 001(root){} m=1\n" +
 			"002: [by(name)=s:solo,count()=i:1] 004(solo){} m=1"},
 		{"4573", `{ } | count() > 0 | by(span.custom_tag) | count() > 1`, "001: [count()=i:3,by(span.custom_tag)=s:checkout,count()=i:2] 001{custom_tag=s:checkout} 002{custom_tag=s:checkout} m=2"},
-		{"4573", `{ } | avg(span.child.index) > 0`, "001: [avg(span.child.index)=d:1.6666666666666667] 001{child.index=s:0} 002{child.index=s:2} 003{child.index=s:3} m=3"},
+		{"4573", `{ } | avg(span.child.index) > 0`, "001: [avg(span.child.index)=d:1.6666666666666667] 001{child.index=i:0} 002{child.index=i:2} 003{child.index=i:3} m=3"},
 		{"4573", `{ } | by(span.custom_tag) | avg(duration) > 0`, "001: [by(span.custom_tag)=s:cart,avg(duration)=s:1µs] 003{custom_tag=s:cart} m=1 | " +
 			"[by(span.custom_tag)=s:checkout,avg(duration)=s:2µs] 001{custom_tag=s:checkout} 002{custom_tag=s:checkout} m=2\n" +
 			"002: [by(span.custom_tag)=s:cart,avg(duration)=s:2µs] 004{custom_tag=s:cart} m=1"},
