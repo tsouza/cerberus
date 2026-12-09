@@ -180,12 +180,14 @@ func TestQueryLowering_ReadsNoAbsentTable(t *testing.T) {
 			t.Fatal(err)
 		}
 		scanned, resolved = map[string]bool{}, map[string]bool{}
-		for _, f := range scanFilters(plan) {
-			for _, table := range f.tables {
-				scanned[table] = true
-			}
-		}
 		chplan.Walk(plan, func(n chplan.Node) bool {
+			if scan, ok := n.(*chplan.Scan); ok {
+				for _, table := range append([]string{scan.Table}, scan.UnionTables...) {
+					if table != "" {
+						scanned[table] = true
+					}
+				}
+			}
 			if f, ok := n.(*chplan.Filter); ok {
 				if in := nameMembership(f.Predicate, s); in != nil {
 					for _, table := range resolutionTables(t, in.Subquery, s) {
