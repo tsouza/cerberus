@@ -1893,16 +1893,18 @@ instants of the call. `indexHint` keeps the name read to the window's parts
 without filtering a row, so the projection still serves it; a part without
 the projection is read for `MetricName` within those parts.
 
-A query or a `match[]` reads nothing from a metric table it knows is
-absent, neither rows nor names, and answers from the metric tables that
-exist; a `match[]` selector whose every table is absent matches no series.
-Cerberus learns which metric tables are absent when ClickHouse first
-rejects a request with `UNKNOWN_TABLE`, or rejects a `merge()` over the
-gauge and sum tables because neither exists: it looks the tables up in
-`system.tables`, runs the request once more, and holds the finding for a
-minute, after which the next request that reads the table repeats the
-rejection and the lookup. A query selector whose every table is absent
-still reads them, and the query answers the rejection. In a window that
+A selector that reads a metric table cerberus knows is absent beside one
+that exists reads only the tables that exist, rows and names alike, so a
+query or a `match[]` answers from the metric tables that exist. A
+`match[]` selector whose every table is absent matches no series; a query
+selector whose every table is absent still reads them, and the query
+answers ClickHouse's rejection (#4747). Cerberus learns which metric tables
+are absent when ClickHouse first rejects a request with `UNKNOWN_TABLE`, or
+rejects a `merge()` over the gauge and sum tables because neither exists:
+it looks the tables up in `system.tables`, runs the request once more, and
+holds the finding for a minute. A table created within that minute is not
+read until the minute ends; after it, the next request that reads a table
+still absent repeats the rejection and the lookup. In a window that
 ends in the past, the classic-histogram base names the `match[]` fan-out
 classifies a bare name or a regex against are read only for the names those
 matchers ask about. The

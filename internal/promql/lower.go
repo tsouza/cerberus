@@ -1283,7 +1283,14 @@ func lowerVectorSelector(v *parser.VectorSelector, s schema.Metrics, ctx lowerCt
 	}
 	scan := scanFromTables(tables, s)
 
-	matchers, membership := resolvedNameMatchers(matchers, tables, storedMetricName(s), s, nameResolutionWindow(v, ctx))
+	// A regex `__name__` matcher tests the name the rows carry on the wire:
+	// the stored name, or a companion's own name over rows stored under its
+	// base.
+	wireName := storedMetricName(s)
+	if route.storedSuffix != "" {
+		wireName = syntheticMetricName(s, route.storedSuffix)
+	}
+	matchers, membership := resolvedNameMatchers(matchers, tables, wireName, s, nameResolutionWindow(v, ctx))
 	pred := andExpr(membership, buildCompanionPredicate(matchers, route.storedSuffix, s))
 	// Build the input subtree the LWR / range-vector pipeline consumes.
 	// For the classic-histogram companion path we project the source
@@ -2581,16 +2588,21 @@ func buildPredicate(matchers []*labels.Matcher, s schema.Metrics) chplan.Expr {
 // buildCompanionPredicate is [buildPredicate] over the rows a classic or
 // exponential histogram stores under the base name of the companion series
 // suffix names (`_bucket`, `_count`, `_sum`), for matchers whose pinned
-// `__name__` was rewritten to that base ([rewriteMetricName],
-// [splitBucketMatchers], [stripBucketSuffix]): the `__name__` (in)equality
-// selects the stored bases [companionBasePredicate] gives. An empty suffix
-// is [buildPredicate] itself.
+// `__name__` equality was rewritten to that base ([rewriteMetricName],
+// [splitBucketMatchers]): that equality selects the stored bases
+// [companionBasePredicate] gives, and every other `__name__` matcher tests
+// the companion's own name, the base and the suffix, as the name the
+// series carries on the wire. An empty suffix is [buildPredicate] itself.
 func buildCompanionPredicate(matchers []*labels.Matcher, suffix string, s schema.Metrics) chplan.Expr {
 	var out chplan.Expr
 	for _, m := range matchers {
 		cond := matcherToExpr(m, s)
-		if suffix != "" && m.Name == model.MetricNameLabel {
+		switch {
+		case suffix == "" || m.Name != model.MetricNameLabel:
+		case m.Type == labels.MatchEqual:
 			cond = companionBasePredicate(m, suffix, s)
+		default:
+			cond = metricNamePredicateOn(m, s, syntheticMetricName(s, suffix))
 		}
 		if out == nil {
 			out = cond
@@ -2601,11 +2613,14 @@ func buildCompanionPredicate(matchers []*labels.Matcher, suffix string, s schema
 	return out
 }
 
-// BuildMatcherPredicate is the exported wrapper around [buildPredicate]
-// for callers outside the promql package (notably the
-// /api/v1/query_exemplars handler in internal/api/prom) that need to
-// turn a VectorSelector's matcher list into the same chplan.Expr the
-// PromQL `/query` and `/query_range` lowering paths produce.
+// BuildCompanionMatcherPredicate is the exported wrapper around
+// [buildCompanionPredicate] for callers outside the promql package — the
+// /api/v1/query_exemplars handler in internal/api/prom — that need to turn
+// a VectorSelector's matcher list into the same chplan.Expr the PromQL
+// `/query` and `/query_range` lowering paths produce. suffix is the
+// companion suffix whose stored base the matchers' pinned name was
+// rewritten to ([RewriteMetricName]), empty for rows keyed by the queried
+// name.
 //
 // The two paths must share the matcher → predicate translation so the
 // exemplars endpoint applies the same Attributes-map lookup, the same
@@ -2619,15 +2634,6 @@ func buildCompanionPredicate(matchers []*labels.Matcher, suffix string, s schema
 // Returns nil for an empty matcher list — callers fold a nil
 // predicate into "no WHERE clause" rather than emitting a `WHERE true`
 // equivalent.
-func BuildMatcherPredicate(matchers []*labels.Matcher, s schema.Metrics) chplan.Expr {
-	return buildPredicate(matchers, s)
-}
-
-// BuildCompanionMatcherPredicate is the exported wrapper around
-// [buildCompanionPredicate], for the `/api/v1/query_exemplars` handler's
-// arm that reads a companion selector's rows stored under its base name
-// ([RewriteMetricName]): the arm selects the stored bases the sample
-// lowering selects for that companion.
 func BuildCompanionMatcherPredicate(matchers []*labels.Matcher, suffix string, s schema.Metrics) chplan.Expr {
 	return buildCompanionPredicate(matchers, suffix, s)
 }
@@ -2770,9 +2776,11 @@ func rawLabelValueExpr(s schema.Metrics, promLabel string) chplan.Expr {
 
 // metricNamePredicate resolves a `__name__` matcher against the
 // dedicated MetricName column. Equality and negated-equality matchers
-// whose value carries at least one rewritable underscore fan out
-// across every OTel-dotted candidate from
-// [format.PromLabelToOTelCandidates], because the `__name__` catalog
+// whose value is a Prometheus-grammar name carrying at least one
+// rewritable underscore fan out across every OTel-dotted candidate from
+// [format.PromLabelToOTelCandidates] ([format.MetricNameEqualityCandidates]:
+// any other value selects itself alone, as no other stored name is
+// advertised under it), because the `__name__` catalog
 // surface (`/api/v1/label/__name__/values`) Prom-normalises stored
 // dotted MetricNames (`k8s.node.cpu.usage` → `k8s_node_cpu_usage`)
 // through [format.WireMetricName] — so the matcher side must accept the

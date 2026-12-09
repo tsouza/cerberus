@@ -87,15 +87,16 @@ func nameResolutionTableDDL(table, columns, engineTail string) string {
 	return "CREATE TABLE " + table + " (" + common + ", " + columns + ") ENGINE = MergeTree() " + engineTail + ";\n"
 }
 
-// unknownTableCounter counts the statements ClickHouse rejects with
-// UNKNOWN_TABLE.
+// unknownTableCounter counts the statements ClickHouse rejects for naming a
+// metric table that does not exist: UNKNOWN_TABLE, or a merge() over no
+// existing table.
 type unknownTableCounter struct {
 	*chclienttest.Client
 	rejected atomic.Int64
 }
 
 func (c *unknownTableCounter) count(err error) error {
-	if chclient.IsUnknownTable(err) {
+	if chclient.IsUnknownTable(err) || chclient.IsMergeOfNoTable(err) {
 		c.rejected.Add(1)
 	}
 	return err

@@ -27,9 +27,17 @@ import (
 )
 
 // absentMetadataStart bounds the seeded samples: one per minute over
-// [absentMetadataStart+20m, absentMetadataStart+45m]. Every request reads
-// [absentMetadataStart, absentMetadataStart+1h].
+// [absentMetadataStart+20m, absentMetadataStart+45m]. Every metadata
+// request reads [absentMetadataStart, absentMetadataStart+1h], and every
+// instant query evaluates at absentMetadataStart+45m.
 var absentMetadataStart = time.Date(2026, 12, 7, 13, 0, 0, 0, time.UTC)
+
+// absentMetadataSamples is how many one-minute samples each series holds.
+const absentMetadataSamples = 26
+
+// absentMetadataEval is where the instant queries evaluate: the last
+// sample's instant.
+const absentMetadataEval = 45 * time.Minute
 
 // absentMetadataKind is one metric table kind of a deployment: the series
 // its table holds, as `<__name__>/<job>`, and the label names they carry.
@@ -88,7 +96,7 @@ func absentMetadataSeed(s schema.Metrics, present []string) string {
 		}
 	}
 	var gauge, sum, hist, exp []string
-	for i := range 26 {
+	for i := range absentMetadataSamples {
 		at := fmt.Sprintf("toDateTime64('%s', 9)", absentMetadataStart.Add(20*time.Minute+time.Duration(i)*time.Minute).Format("2006-01-02 15:04:05.000"))
 		v := 10 * (i + 1)
 		gauge = append(gauge, fmt.Sprintf("('nrm_g', '', '', map('job', 'g'), %s, %d)", at, v))
@@ -128,19 +136,22 @@ type absentMetadataCase struct {
 	// selects reports whether the matchers select series, with the
 	// classic histogram table present or not.
 	selects func(series string, histogram bool) bool
+	// queried is true when a query over the one matcher answers the same
+	// series.
+	queried bool
 }
 
 var absentMetadataCases = []absentMetadataCase{
-	{"regex", []string{`{__name__=~"nrm_.*"}`}, func(string, bool) bool { return true }},
-	{"regex beside a label", []string{`{__name__!~"nrm_g", job=~".+"}`}, func(s string, _ bool) bool { return !strings.HasPrefix(s, "nrm_g/") }},
+	{"regex", []string{`{__name__=~"nrm_.*"}`}, func(string, bool) bool { return true }, true},
+	{"regex beside a label", []string{`{__name__!~"nrm_g", job=~".+"}`}, func(s string, _ bool) bool { return !strings.HasPrefix(s, "nrm_g/") }, true},
 	// A bare name expands to its classic histogram companions when a
 	// classic histogram stores a series under it, and names no series
 	// otherwise.
-	{"bare histogram base", []string{`nrm_h`}, func(s string, histogram bool) bool { return histogram && strings.HasPrefix(s, "nrm_h_") }},
-	{"histogram companion", []string{`nrm_h_count`}, func(s string, _ bool) bool { return strings.HasPrefix(s, "nrm_h_count/") }},
+	{"bare histogram base", []string{`nrm_h`}, func(s string, histogram bool) bool { return histogram && strings.HasPrefix(s, "nrm_h_") }, false},
+	{"histogram companion", []string{`nrm_h_count`}, func(s string, _ bool) bool { return strings.HasPrefix(s, "nrm_h_count/") }, true},
 	{"several", []string{`nrm_c_total`, `{__name__=~"nrm_e.*"}`}, func(s string, _ bool) bool {
 		return strings.HasPrefix(s, "nrm_c_total/") || strings.HasPrefix(s, "nrm_e")
-	}},
+	}, false},
 }
 
 func TestMetadataMatch_AbsentMetricTable_ChDB(t *testing.T) {
@@ -231,13 +242,35 @@ func TestMetadataMatch_AbsentMetricTable_ChDB(t *testing.T) {
 					if got := absentMetadataSeries(t, srv.URL, mc.matchers); !equalStringSlice(got, series) {
 						t.Errorf("/series %v = %q, want %q", mc.matchers, got, series)
 					}
-					if got := decodeStringData(t, absentMetadataGet(t, srv.URL, "/api/v1/labels", mc.matchers)); !equalStringSlice(got, labels) {
-						t.Errorf("/labels %v = %q, want %q", mc.matchers, got, labels)
+					// A match[] selecting no series answers `__name__` alone
+					// on /labels, where Prometheus answers no label (#4236).
+					if len(series) > 0 {
+						if got := decodeStringData(t, absentMetadataGet(t, srv.URL, "/api/v1/labels", mc.matchers)); !equalStringSlice(got, labels) {
+							t.Errorf("/labels %v = %q, want %q", mc.matchers, got, labels)
+						}
 					}
 					if got := decodeStringData(t, absentMetadataGet(t, srv.URL, "/api/v1/label/job/values", mc.matchers)); !equalStringSlice(got, jobs) {
 						t.Errorf("/label/job/values %v = %q, want %q", mc.matchers, got, jobs)
 					}
+					if mc.queried {
+						seen := map[string]bool{}
+						for _, v := range decodeVectorQuery(t, srv.URL, mc.matchers[0], absentMetadataStart.Add(absentMetadataEval).Unix()) {
+							seen[v.Metric["__name__"]+"/"+v.Metric["job"]] = true
+						}
+						if got := slices.Sorted(maps.Keys(seen)); !equalStringSlice(got, series) {
+							t.Errorf("query %s = %q, want %q", mc.matchers[0], got, series)
+						}
+					}
 				})
+			}
+			// The first request that reads an absent table learns which
+			// tables are absent; every later one reads none of them.
+			want := int64(1)
+			if len(d.present) == len(every) {
+				want = 0
+			}
+			if got := c.rejected.Load(); got != want {
+				t.Errorf("rejections naming an absent table = %d, want %d", got, want)
 			}
 		})
 	}

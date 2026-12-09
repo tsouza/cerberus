@@ -17,12 +17,13 @@ var ErrReadsNoTable = errors.New("promql: the selector reads only metric tables 
 type absentTablesKey struct{}
 
 // WithAbsentTables returns ctx carrying tables, metric tables known not to
-// exist. A lowering under ctx reads none of them: a selector reading
-// several tables reads the others ([lowerCtx.scanTables]), and no name
-// resolution reads one ([nameResolution]), as an absent table holds no
-// series. Without it, a scan over several tables reads them through
-// `merge()`, which skips an absent table, while every other read names its
-// table and fails the query with UNKNOWN_TABLE.
+// exist. A selector lowered under ctx that reads one of them beside a
+// table that exists reads only the tables that exist, by scan and by name
+// resolution ([lowerCtx.scanTables]), as an absent table holds no series.
+// Without it, a scan over the gauge and sum tables reads them through
+// `merge()`, which skips an absent table and fails only when both are,
+// while every other read names its table and fails the request with
+// UNKNOWN_TABLE.
 func WithAbsentTables(ctx context.Context, tables []string) context.Context {
 	if len(tables) == 0 {
 		return ctx
@@ -40,9 +41,9 @@ func absentTablesFrom(ctx context.Context) []string {
 // reads: every one of them that is configured and not known absent. When
 // none is left, the selector matches no series: a metadata lowering
 // answers [ErrReadsNoTable], and the metadata endpoint drops the selector,
-// while a query lowering reads tables as configured — a query has no plan
-// standing for a selector that reads no table — and ClickHouse rejects it
-// as it does without the knowledge.
+// while a query lowering reads tables as configured, and ClickHouse
+// rejects the query as it does without the knowledge; #4747 tracks
+// answering such a query selector with an empty vector instead.
 func (c lowerCtx) scanTables(tables []string) ([]string, error) {
 	unread := func(t string) bool { return t == "" || slices.Contains(c.absentTables, t) }
 	if !slices.ContainsFunc(tables, unread) {

@@ -34,9 +34,9 @@ func (h *Handler) absentTables(now time.Time) []string {
 	return snap.tables
 }
 
-// resolvableMetricTables returns every metric table a PromQL lowering
-// reads by name: the metadata surface's tables ([Handler.metricTables])
-// and the exponential histogram table.
+// resolvableMetricTables returns the metric tables whose absence the
+// handler learns ([Handler.lookUpAbsentTables]): the metadata surface's
+// tables ([Handler.metricTables]) and the exponential histogram table.
 func (h *Handler) resolvableMetricTables() []string {
 	tables := h.metricTables()
 	if t := h.Schema.ExpHistogramTable; t != "" && !slices.Contains(tables, t) {
@@ -66,20 +66,33 @@ func runKnowingAbsentTables[T any](ctx context.Context, h *Handler, run func(con
 	if err == nil || !(chclient.IsUnknownTable(err) || chclient.IsMergeOfNoTable(err)) {
 		return out, err
 	}
-	candidates := h.resolvableMetricTables()
-	existing, probeErr := h.existingTables(ctx, candidates)
+	absent, probeErr := h.lookUpAbsentTables(ctx)
 	if probeErr != nil {
 		return out, err
 	}
-	var absent []string
-	for _, t := range candidates {
-		if !slices.Contains(existing, t) {
-			absent = append(absent, t)
-		}
-	}
-	h.knownAbsentTables.Store(&absentTablesSnapshot{tables: absent, learned: time.Now()})
 	if !slices.ContainsFunc(absent, func(t string) bool { return !slices.Contains(known, t) }) {
 		return out, err
 	}
 	return run(promql.WithAbsentTables(ctx, absent))
+}
+
+// lookUpAbsentTables looks up which of the metric tables a lowering reads
+// by name ([Handler.resolvableMetricTables]) exist ([Handler.existingTables],
+// one system.tables lookup reading no data), records the ones that do not
+// as the metric tables known absent ([Handler.absentTables]), and returns
+// them.
+func (h *Handler) lookUpAbsentTables(ctx context.Context) ([]string, error) {
+	candidates := h.resolvableMetricTables()
+	existing, err := h.existingTables(ctx, candidates)
+	if err != nil {
+		return nil, err
+	}
+	absent := withoutTables(candidates, existing)
+	h.knownAbsentTables.Store(&absentTablesSnapshot{tables: absent, learned: time.Now()})
+	return absent, nil
+}
+
+// withoutTables returns tables less the ones in drop.
+func withoutTables(tables, drop []string) []string {
+	return slices.DeleteFunc(slices.Clone(tables), func(t string) bool { return slices.Contains(drop, t) })
 }

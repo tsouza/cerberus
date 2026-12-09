@@ -7,8 +7,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/prometheus/common/model"
-	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql/parser"
 	"github.com/prometheus/prometheus/promql/parser/posrange"
 
@@ -637,23 +635,20 @@ func (f *domainFit) spanRead(vs *parser.VectorSelector, at domainEnv, reach, mar
 	f.readSpans[vs.PosRange] = [2]time.Time{lo, hi}
 }
 
-// spanInfoRead records the stored instants an info() call evaluated at
-// the instants of env reads its info metric at, arg being its
+// spanInfoRead records the stored instants the info() call n, evaluated at
+// the instants of env, reads its info metric at, under the position of its
 // second-argument selector: the selector's own `@` and offset aside, the
 // instants of the call with the lookback of an instant selector, by the
 // selector's effective `__name__` matchers ([lowerInfoMetric]).
-func (f *domainFit) spanInfoRead(arg parser.Expr, env domainEnv) {
-	vs, ok := arg.(*parser.VectorSelector)
-	if !ok {
+func (f *domainFit) spanInfoRead(n *parser.Call, env domainEnv) {
+	names, _, err := infoSecondArgMatchers(n)
+	if err != nil {
 		return
 	}
-	var names []*labels.Matcher
-	for _, m := range vs.LabelMatchers {
-		if m.Name == model.MetricNameLabel {
-			names = append(names, m)
-		}
+	read := &parser.VectorSelector{
+		LabelMatchers: effectiveInfoNameMatchers(names),
+		PosRange:      n.Args[infoSelectorArg].PositionRange(),
 	}
-	read := &parser.VectorSelector{LabelMatchers: effectiveInfoNameMatchers(names), PosRange: vs.PosRange}
 	f.spanRead(read, env, instantLookback, env.step)
 }
 
@@ -1047,7 +1042,7 @@ func selectorArgPosition(n *parser.Call) bool {
 // matchers (lowerInfoMetric), and the reference ignores its `@` and
 // offset, so it needs no instant.
 func labelSelectorArg(n *parser.Call, i int) bool {
-	return n.Func.Name == "info" && i == 1
+	return n.Func.Name == "info" && i == infoSelectorArg
 }
 
 // absentSelector returns the selector absent or absent_over_time reads
@@ -1118,7 +1113,7 @@ func (f *domainFit) fitCall(n *parser.Call, env domainEnv) (parser.Expr, fitResu
 			r   fitResult
 		)
 		if labelSelectorArg(n, i) {
-			f.spanInfoRead(a, env)
+			f.spanInfoRead(n, env)
 			continue
 		}
 		if selectorArgPosition(n) {

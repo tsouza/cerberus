@@ -414,8 +414,8 @@ func (c lowerCtx) withInfoMetricSelector() lowerCtx {
 func (c lowerCtx) withInfoArg(call *parser.Call) lowerCtx {
 	out := c
 	out.infoArg = posrange.PositionRange{}
-	if len(call.Args) == infoArgsWithSelector {
-		out.infoArg = call.Args[1].PositionRange()
+	if len(call.Args) > infoSelectorArg {
+		out.infoArg = call.Args[infoSelectorArg].PositionRange()
 	}
 	return out
 }

@@ -91,8 +91,8 @@ const promGrammarName = "http_server_request_body_size"
 // name (internal/promql.buildLiteralNameCompanionArm) therefore cannot reach a
 // stored `<dotted base>_count`, while the retired layer reached it by dotting
 // the base FIRST and appending the suffix to each candidate. The histogram arms
-// are unaffected — they strip the suffix before expanding, so they expand the
-// base and stay under the cap.
+// read the stored bases whose companion the equality's own candidates hold, so
+// they do not reach it either.
 //
 // As with the interleaved spelling, the PromQL query path never reached these
 // either, so the surfaces now agree. The family below pins BOTH halves: the

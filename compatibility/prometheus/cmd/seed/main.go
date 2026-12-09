@@ -1033,8 +1033,8 @@ var fixtureInserts = []namedStmt{
 	// name re-expand, so its companions hold one more, and a gauge whose
 	// name holds a `-` beside a `.`. Both backends spell every one of their
 	// series as stored, and no `__name__` equality on a Prometheus-grammar
-	// spelling of them selects one. Their own job keeps them out of every
-	// corpus query that does not name them.
+	// spelling of them selects one. They carry their own job, so only the
+	// corpus queries naming them select them.
 	{
 		name: "capped.hist.a.b.c.d.e",
 		sql: `INSERT INTO otel_metrics_histogram

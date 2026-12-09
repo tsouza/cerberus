@@ -26,9 +26,9 @@ const targetInfoMetric = "target_info"
 // `effectiveInfoNameMatchers`.
 const infoNameFallbackPattern = ".+_info"
 
-// infoArgsWithSelector is the arity of an info() call that names its info
-// metric by a second-argument selector.
-const infoArgsWithSelector = 2
+// infoSelectorArg is the position of the label selector among an info()
+// call's arguments, when the call has one: the second.
+const infoSelectorArg = 1
 
 // infoIdentityLabels are the labels the info-enrichment join keys on. The
 // reference engine hard-codes `{instance, job}` (promql/info.go's
@@ -181,10 +181,10 @@ func lowerInfo(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.Node, err
 // once and feed them to [lowerInfoNonStaticBase] twice — once per base
 // partition — without re-deriving them.
 func infoSecondArgMatchers(c *parser.Call) (nameMatchers, dataMatchers []*labels.Matcher, err error) {
-	if len(c.Args) != infoArgsWithSelector {
+	if len(c.Args) <= infoSelectorArg {
 		return nil, nil, nil
 	}
-	sel, ok := c.Args[1].(*parser.VectorSelector)
+	sel, ok := c.Args[infoSelectorArg].(*parser.VectorSelector)
 	if !ok {
 		return nil, nil, fmt.Errorf("promql: info(...) second argument must be a label selector, got %T", c.Args[1])
 	}

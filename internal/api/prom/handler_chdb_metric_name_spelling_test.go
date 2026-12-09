@@ -438,7 +438,9 @@ func instantAnswersEqual(a, b map[string]any) bool {
 // their whole name, so a companion of a base one separator short of the
 // candidates' cap is advertised as stored, and an equality on the grammar
 // spelling of that companion, its bucket ladder or its quantile names no
-// series.
+// series. Every other `__name__` matcher beside a companion's equality
+// tests the companion's name, as Prometheus tests the one name a series
+// carries.
 func TestMetricNameSpelling_EqualitySelectsOnlyWhatTheWireNames_ChDB(t *testing.T) {
 	srv, _ := newChDBServer(t, spellingSeed())
 
@@ -462,6 +464,14 @@ func TestMetricNameSpelling_EqualitySelectsOnlyWhatTheWireNames_ChDB(t *testing.
 		{`{__name__="spell-dash.dotted"}`, []string{"spell-dash.dotted/dash_dotted"}},
 		{`{__name__="spell_hist_seconds_count"}`, []string{"spell_hist_seconds_count/hist_dotted"}},
 		{`{__name__="spell_dotted_gauge"}`, []string{"spell_dotted_gauge/dotted"}},
+		// Every other `__name__` matcher beside a companion's equality tests
+		// the companion's own name, not its stored base.
+		{`{__name__="q.w.e.r.t.y.u_count", __name__!="q.w.e.r.t.y.u"}`, []string{"q.w.e.r.t.y.u_count/hist_capped"}},
+		{`{__name__="q.w.e.r.t.y.u_count", __name__!="q.w.e.r.t.y.u_count"}`, nil},
+		{`{__name__="spell_hist_seconds_sum", __name__=~"spell_hist_seconds_sum"}`, []string{"spell_hist_seconds_sum/hist_dotted"}},
+		{`{__name__="spell_hist_seconds_bucket", __name__!="spell_hist_seconds"}`, []string{"spell_hist_seconds_bucket/hist_dotted"}},
+		{`{__name__="spell_hist_seconds_bucket", __name__!~".*_bucket"}`, nil},
+		{`{__name__="spell-lat_count", __name__=~".*_count"}`, []string{"spell-lat_count/hist_dash"}},
 	}
 	for _, c := range cases {
 		t.Run(c.query, func(t *testing.T) {
@@ -470,6 +480,8 @@ func TestMetricNameSpelling_EqualitySelectsOnlyWhatTheWireNames_ChDB(t *testing.
 				got = append(got, s.Metric["__name__"]+"/"+s.Metric["job"])
 			}
 			sort.Strings(got)
+			// A bucket selector answers a series per `le`.
+			got = slices.Compact(got)
 			if !slices.Equal(got, c.series) {
 				t.Errorf("instant query %s answers %q, want %q", c.query, got, c.series)
 			}

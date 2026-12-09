@@ -108,8 +108,8 @@ type Handler struct {
 	liveLowerers atomic.Pointer[promql.RangeLowerers]
 
 	// knownAbsentTables is what the last metric-table existence lookup
-	// found ([runKnowingAbsentTables]); nil until a query first meets
-	// UNKNOWN_TABLE.
+	// found ([Handler.lookUpAbsentTables]); nil until a request first
+	// meets a rejection naming an absent metric table.
 	knownAbsentTables atomic.Pointer[absentTablesSnapshot]
 
 	// ResourceBounds carries the operator-tunable histogram resource

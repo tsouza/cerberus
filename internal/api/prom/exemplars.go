@@ -71,8 +71,8 @@ type Exemplar struct {
 //     exemplars are a histogram concept and clients should not see an
 //     error for a legitimately exemplar-free metric type.
 //  4. Build each arm's matcher predicate via the same
-//     [promql.BuildMatcherPredicate] helper PromQL `handleQuery` /
-//     `handleQueryRange` use.
+//     [promql.BuildCompanionMatcherPredicate] helper the PromQL
+//     `handleQuery` / `handleQueryRange` lowering uses.
 //  5. Call [chsql.EmitQueryExemplarsUnion] to render the SQL + args —
 //     one arm per (selector, candidate table), unioned into one statement.
 //  6. Run the SQL via Querier.QueryExemplars; decode each row positionally
