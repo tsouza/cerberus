@@ -125,67 +125,88 @@ func TestLower_DeepParenChain(t *testing.T) {
 	}
 }
 
-// linearGrowthGate bounds how much a pass's wall time may grow when its
-// input grows [linearGrowthFactor]-fold. Linear work grows about as much as
-// the input, 4x; work quadratic in the depth grows by the factor's square,
-// 16x. The gate is their geometric midpoint.
+// The linear-cost tests time a pass at two depths, the larger
+// [linearGrowthFactor] times the smaller, and compare its cost per level. Each
+// sample runs the pass over [linearGrowthSampleLevels] levels in total, as many
+// runs as that takes at either depth, so a linear pass costs about the same per
+// sample at both, and a pass quadratic in the depth costs linearGrowthFactor
+// times as much at the larger.
 const (
 	linearGrowthFactor = 4
-	linearGrowthGate   = 8
+	// linearGrowthGate is the geometric midpoint of the linear ratio, 1, and
+	// the quadratic one, [linearGrowthFactor].
+	linearGrowthGate = 2
+	// linearGrowthRounds is how many samples each depth takes; the fastest
+	// counts, which discards scheduler noise.
+	linearGrowthRounds = 5
 )
 
-// linearGrowthRounds is how many times each size is timed; the fastest round
-// counts, which discards scheduler noise.
-const linearGrowthRounds = 5
-
-// requireLinearGrowth fails when run's fastest wall time at
-// small*[linearGrowthFactor] levels exceeds [linearGrowthGate] times its
-// fastest at small levels.
-func requireLinearGrowth(t *testing.T, small int, run func(levels int)) {
+// requireLinearGrowth fails when run's cost per level at
+// small*[linearGrowthFactor] levels exceeds [linearGrowthGate] times its cost
+// at small levels. prepare builds a run's input outside the timed region.
+func requireLinearGrowth[In any](t *testing.T, small, sampleLevels int, prepare func(levels int) In, run func(In)) {
 	t.Helper()
-	timed := func(levels int) time.Duration {
-		// Start on a collected heap, so a collection the previous run left
-		// due is not billed to this one.
+	sample := func(levels int) time.Duration {
+		in := prepare(levels)
+		// Start on a collected heap, so a collection the previous sample
+		// left due is not billed to this one.
 		runtime.GC()
 		start := time.Now()
-		run(levels)
+		for range sampleLevels / levels {
+			run(in)
+		}
 		return time.Since(start)
 	}
-	// The two sizes alternate, so a burst of load on the host lands on both
-	// rather than on one size's rounds.
+	// The two depths alternate, so a burst of load on the host lands on both
+	// rather than on one depth's samples.
 	base, grown := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
 	for range linearGrowthRounds {
-		base = min(base, timed(small))
-		grown = min(grown, timed(small*linearGrowthFactor))
+		base = min(base, sample(small))
+		grown = min(grown, sample(small*linearGrowthFactor))
 	}
 	ratio := float64(grown) / float64(base)
-	t.Logf("%dx more levels took %.1fx longer (%s at %d, %s at %d)", linearGrowthFactor, ratio, base, small, grown, small*linearGrowthFactor)
+	t.Logf("%d levels at a time cost %.2fx per level what %d did (%s against %s for %d levels)",
+		small*linearGrowthFactor, ratio, small, grown, base, sampleLevels)
 	if ratio > linearGrowthGate {
-		t.Fatalf("%dx more levels took %.1fx longer (%s at %d, %s at %d), past the %dx a linear pass stays within",
-			linearGrowthFactor, ratio, base, small, grown, small*linearGrowthFactor, linearGrowthGate)
+		t.Fatalf("%d levels at a time cost %.2fx per level what %d did (%s against %s for %d levels), past the %dx a linear pass stays within",
+			small*linearGrowthFactor, ratio, small, grown, base, sampleLevels, linearGrowthGate)
 	}
 }
 
-// linearGrowthSmall is the smaller depth the linear-cost tests time; four
-// times it is still well inside a unit test's budget under the race detector.
-const linearGrowthSmall = 1 << 14
+// The parser is timed at shallower depths than the lowering: it is the slower
+// per level of the two, and both stay well inside a unit test's budget under
+// the race detector.
+const (
+	parseGrowthSmall        = 1 << 12
+	parseGrowthSampleLevels = 1 << 16
+	lowerGrowthSmall        = 1 << 14
+	lowerGrowthSampleLevels = 1 << 20
+)
 
+// The linear-cost tests run with the stack capped, so a per-level recursion
+// fails them outright rather than only costing time.
 func TestParse_DeepParenChainCostIsLinear(t *testing.T) {
+	capStack(t)
 	p := promparse.New()
-	requireLinearGrowth(t, linearGrowthSmall, func(levels int) {
-		if _, err := p.ParseExpr(parens(levels, "up")); err != nil {
-			t.Fatal(err)
-		}
-	})
+	requireLinearGrowth(t, parseGrowthSmall, parseGrowthSampleLevels,
+		func(levels int) string { return parens(levels, "up") },
+		func(q string) {
+			if _, err := p.ParseExpr(q); err != nil {
+				t.Fatal(err)
+			}
+		})
 }
 
 func TestLower_DeepParenChainCostIsLinear(t *testing.T) {
+	capStack(t)
 	s := schema.DefaultOTelMetrics()
 	ts := time.Unix(1700000000, 0).UTC()
 	inner := mustParse(t, "rate(up[5m])")
-	requireLinearGrowth(t, linearGrowthSmall*linearGrowthFactor*linearGrowthFactor, func(levels int) {
-		if _, err := LowerAtRangeOpts(context.Background(), nestParens(inner, levels), s, ts, ts, 0, LowerOpts{}); err != nil {
-			t.Fatal(err)
-		}
-	})
+	requireLinearGrowth(t, lowerGrowthSmall, lowerGrowthSampleLevels,
+		func(levels int) parser.Expr { return nestParens(inner, levels) },
+		func(e parser.Expr) {
+			if _, err := LowerAtRangeOpts(context.Background(), e, s, ts, ts, 0, LowerOpts{}); err != nil {
+				t.Fatal(err)
+			}
+		})
 }
