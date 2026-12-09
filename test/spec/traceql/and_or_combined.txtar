@@ -1,7 +1,7 @@
 -- query.traceql --
 { resource.service.name = "frontend" && (duration > 100ms || span.http.status_code >= 500) }
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:service.name`, if((toFloat64OrNull(`SpanAttributes`[?]) >= ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:1:s:http.status_code` FROM (SELECT * FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?) AND ((`Duration` > ?) OR (toFloat64OrNull(`SpanAttributes`[?]) >= ?)))
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((`ResourceAttributes`[?] = ?), ifNull(concat(?, toString(`ResourceAttributes`[?])), ?), ?) AS `__cerberus_attr:0:s:service.name`, if((toFloat64OrNull(`SpanAttributes`[?]) >= ?), ifNull(concat(?, toString(`SpanAttributes`[?])), ?), ?) AS `__cerberus_attr:1:i:http.status_code` FROM (SELECT * FROM `otel_traces` WHERE (`ResourceAttributes`[?] = ?) AND ((`Duration` > ?) OR (toFloat64OrNull(`SpanAttributes`[?]) >= ?)))
 -- args --
 [0] string = "service.name"
 [1] string = "frontend"
@@ -34,11 +34,11 @@ INSERT INTO otel_traces (Duration, TraceId, SpanId) VALUES
     (150000000, 'a0000000000000000000000000000001', '0000000000000003');
 -- expected_rows --
 [
-  ["", {"__cerberus_attr:0:s:service.name": "=frontend", "__cerberus_attr:1:s:http.status_code": "", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000003", "__cerberus_traceID": "a0000000000000000000000000000001", "service.name": "frontend"}, "1970-01-01T00:00:00Z", 150000000],
-  ["", {"__cerberus_attr:0:s:service.name": "=frontend", "__cerberus_attr:1:s:http.status_code": "=500", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001", "service.name": "frontend"}, "1970-01-01T00:00:00Z", 50000000]
+  ["", {"__cerberus_attr:0:s:service.name": "=frontend", "__cerberus_attr:1:i:http.status_code": "", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000003", "__cerberus_traceID": "a0000000000000000000000000000001", "service.name": "frontend"}, "1970-01-01T00:00:00Z", 150000000],
+  ["", {"__cerberus_attr:0:s:service.name": "=frontend", "__cerberus_attr:1:i:http.status_code": "=500", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001", "service.name": "frontend"}, "1970-01-01T00:00:00Z", 50000000]
 ]
 -- chplan --
-Project [TraceId, SpanId, Timestamp, FnIf((ResourceAttributes["service.name"] = "frontend"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["service.name"])), ""), "") AS __cerberus_attr:0:s:service.name, FnIf((FnToFloat64OrNull(SpanAttributes["http.status_code"]) >= 500), FnIfNull(FnConcat("=", FnToString(SpanAttributes["http.status_code"])), ""), "") AS __cerberus_attr:1:s:http.status_code]
+Project [TraceId, SpanId, Timestamp, FnIf((ResourceAttributes["service.name"] = "frontend"), FnIfNull(FnConcat("=", FnToString(ResourceAttributes["service.name"])), ""), "") AS __cerberus_attr:0:s:service.name, FnIf((FnToFloat64OrNull(SpanAttributes["http.status_code"]) >= 500), FnIfNull(FnConcat("=", FnToString(SpanAttributes["http.status_code"])), ""), "") AS __cerberus_attr:1:i:http.status_code]
   Filter predicate=((ResourceAttributes["service.name"] = "frontend") AND ((Duration > 100000000) OR (FnToFloat64OrNull(SpanAttributes["http.status_code"]) >= 500)))
     Scan(otel_traces)
 -- parity --
@@ -56,7 +56,7 @@ scope: full
 [7] string = "service.name"
 [8] string = ""
 [9] string = ""
-[10] string = "__cerberus_attr:1:s:http.status_code"
+[10] string = "__cerberus_attr:1:i:http.status_code"
 [11] string = "http.status_code"
 [12] int64 = 500
 [13] string = "="
