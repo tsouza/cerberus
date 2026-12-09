@@ -283,7 +283,7 @@ func (e *emitter) emitBound(scope *chplan.BoundedTraceScope, n chplan.Node) erro
 func boundedRootScopeIDsQuery(s *chplan.BoundedTraceScope) *QueryBuilder {
 	return NewQuery().
 		Select(Call("groupArray", Col(s.TraceIDColumn))).
-		From(boundedRootScopeFrag(s.SpansTable, s.TraceIDColumn, s.ParentSpanIDColumn, s.TimestampColumn, s.TraceLimit, s.WindowStartNano, s.WindowEndNano))
+		From(boundedRootScopeFrag(s))
 }
 
 type emitter struct {

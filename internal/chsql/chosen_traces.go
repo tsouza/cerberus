@@ -44,7 +44,7 @@ func (e *emitter) emitChosenTraces(n *chplan.ChosenTraces) error {
 // reads: the complement costs nothing unless the window leaves places free.
 func (e *emitter) chosenTracesQuery(n *chplan.ChosenTraces) (*QueryBuilder, error) {
 	const owner = "ChosenTraces"
-	traceID, timestamp := n.Overlap.TraceIDColumn, n.TimestampColumn
+	traceID, timestamp := n.TraceIDColumn, n.TimestampColumn
 	if traceID == "" || timestamp == "" {
 		return nil, fmt.Errorf("%w: %s without a trace id or timestamp column", ErrUnsupported, owner)
 	}
@@ -63,7 +63,7 @@ func (e *emitter) chosenTracesQuery(n *chplan.ChosenTraces) (*QueryBuilder, erro
 	if err != nil {
 		return nil, err
 	}
-	overlapping, err := e.subqueryFrag(n.Overlap.Of(n.Complement).Subquery)
+	overlapping, err := e.subqueryFrag(n.Overlap.Of(n.Complement, traceID).Subquery)
 	if err != nil {
 		return nil, err
 	}

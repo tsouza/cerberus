@@ -154,7 +154,7 @@ func allNodeKinds() []chplan.Node {
 				SpansTable: "otel_traces", TraceIDColumn: "TraceId", TimestampColumn: "Timestamp", DurationColumn: "Duration",
 				WindowStartNano: 2, WindowEndNano: 3, TraceStartNano: 1, TraceEndNano: 4,
 			},
-			TimestampColumn: "Timestamp",
+			TraceIDColumn: "TraceId", TimestampColumn: "Timestamp",
 		},
 	}
 }

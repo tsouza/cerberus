@@ -37,9 +37,9 @@ const (
 )
 
 // Of is the membership test `TraceId IN (...)` of the traces of candidates
-// whose extent overlaps W: candidates is a row source carrying
-// TraceIDColumn, and only its traces' extents are read, from the spans table
-// over W+.
+// whose extent overlaps W: candidates is a row source carrying its trace ids
+// in candidateTraceID, and only its traces' extents are read, from the spans
+// table over W+.
 //
 //	TraceId IN (SELECT TraceId FROM <spans>
 //	            WHERE <W+> AND TraceId IN (SELECT TraceId FROM <candidates>)
@@ -48,7 +48,7 @@ const (
 //
 // A trace with a span starting inside W always overlaps it; the question
 // matters for a trace none of whose spans starts there.
-func (o TraceOverlap) Of(candidates Node) *InSubquery {
+func (o TraceOverlap) Of(candidates Node, candidateTraceID string) *InSubquery {
 	traceID := func() Expr { return &ColumnRef{Name: o.TraceIDColumn} }
 	spanStart := func() Expr {
 		return &FuncCall{Fn: FnToUnixNanos, Args: []Expr{&ColumnRef{Name: o.TimestampColumn}}}
@@ -71,7 +71,7 @@ func (o TraceOverlap) Of(candidates Node) *InSubquery {
 			nanoWindow(o.TraceStartNano, o.TraceEndNano, o.TimestampColumn),
 			&InSubquery{Left: traceID(), Subquery: &Project{
 				Input:       candidates,
-				Projections: []Projection{{Expr: traceID()}},
+				Projections: []Projection{{Expr: &ColumnRef{Name: candidateTraceID}}},
 			}},
 		),
 	}
@@ -126,9 +126,10 @@ type ChosenTraces struct {
 	Complement Node
 	TraceLimit int64
 	Overlap    TraceOverlap
-	// TimestampColumn is the column of Rank's and Complement's rows a trace
-	// is ranked by. The trace id column is Overlap.TraceIDColumn.
-	TimestampColumn string
+	// TraceIDColumn and TimestampColumn are the columns of Rank's and
+	// Complement's rows holding a row's trace id and the instant a trace is
+	// ranked by.
+	TraceIDColumn, TimestampColumn string
 }
 
 func (*ChosenTraces) planNode() {}
@@ -143,7 +144,8 @@ func (n *ChosenTraces) Children() []Node {
 
 func (n *ChosenTraces) Equal(other Node) bool {
 	o, ok := other.(*ChosenTraces)
-	if !ok || n.TraceLimit != o.TraceLimit || n.Overlap != o.Overlap || n.TimestampColumn != o.TimestampColumn {
+	if !ok || n.TraceLimit != o.TraceLimit || n.Overlap != o.Overlap ||
+		n.TraceIDColumn != o.TraceIDColumn || n.TimestampColumn != o.TimestampColumn {
 		return false
 	}
 	if (n.Complement == nil) != (o.Complement == nil) || (n.Complement != nil && !n.Complement.Equal(o.Complement)) {
@@ -154,11 +156,11 @@ func (n *ChosenTraces) Equal(other Node) bool {
 
 // RowType is the one trace id column.
 func (n *ChosenTraces) RowType() Schema {
-	return Schema{Columns: []Column{{Name: n.Overlap.TraceIDColumn, Role: RoleTraceID}}}
+	return Schema{Columns: []Column{{Name: n.TraceIDColumn, Role: RoleTraceID}}}
 }
 
 // Membership is `TraceIDColumn IN (<n>)`, the test a row of a chosen trace
 // passes.
 func (n *ChosenTraces) Membership() *InSubquery {
-	return &InSubquery{Left: &ColumnRef{Name: n.Overlap.TraceIDColumn}, Subquery: n}
+	return &InSubquery{Left: &ColumnRef{Name: n.TraceIDColumn}, Subquery: n}
 }

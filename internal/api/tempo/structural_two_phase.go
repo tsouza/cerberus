@@ -12,12 +12,6 @@ import (
 	traceql_lower "github.com/tsouza/cerberus/internal/traceql"
 )
 
-// phaseARankTsAlias names the per-trace ranking key phase A computes —
-// min(Timestamp) over the matched R rows, the same quantity toTraceSummaries
-// uses as a trace's startTimeUnixNano. It is only ever referenced by the
-// ORDER BY of the phase-A plan and never surfaces on the wire.
-const phaseARankTsAlias = "rankTs"
-
 // externalTraceIDTableName is the fixed name restrictStructural stamps onto
 // chplan.StructuralJoin.TraceIDExternalTable and runTwoPhase passes
 // to chclient.WithExternalTraceIDs (issue #2783). A single fixed name is safe
@@ -219,7 +213,16 @@ func (h *Handler) searchResult(ctx context.Context, query string, limit int) (Se
 			res, err := h.Engine.QueryPlan(ctx, h.lang, plan, meta)
 			return SearchRun{Result: res}, err
 		}
-		res, err := h.runTwoPhase(ctx, query, buildStructuralPhaseAPlan(sj, h.Schema, limit), plan, meta, drain)
+		if !drain {
+			res, err := h.runTwoPhase(ctx, buildStructuralPhaseAPlan(sj, h.Schema, limit), plan, nil, meta)
+			return SearchRun{Result: res}, err
+		}
+		drained, err := h.drainedPlan(ctx, query)
+		if err != nil {
+			return SearchRun{}, err
+		}
+		phaseA := chosenTracesPlan(narrowStructural(sj, h.Schema), narrowedStructuralTarget(drained, h.Schema), h.Schema, limit, traceql_lower.SearchOverlap(ctx, h.Schema))
+		res, err := h.runTwoPhase(ctx, phaseA, plan, drained, meta)
 		return SearchRun{Result: res}, err
 	}
 	if drain && isStructuralSearch(plan) {
@@ -227,14 +230,45 @@ func (h *Handler) searchResult(ctx context.Context, query string, limit int) (Se
 		if err != nil {
 			return SearchRun{}, err
 		}
+		if distinctTraces(res.Samples) < limit {
+			// Places are left: the overlapping traces whose matches all
+			// lie outside the window take them, read in two phases.
+			return h.runComplemented(ctx, query, plan, meta, limit)
+		}
 		return h.drainIfOutside(ctx, query, res, limit)
 	}
 	if drain {
-		res, err := h.runTwoPhase(ctx, query, newestTracesPlan(plan, h.Schema, limit), plan, meta, true)
-		return SearchRun{Result: res}, err
+		return h.runComplemented(ctx, query, plan, meta, limit)
 	}
 	res, err := h.Engine.QueryPlan(ctx, h.lang, plan, meta)
 	return SearchRun{Result: res}, err
+}
+
+// runComplemented runs a draining search in two phases: phase A chooses the
+// limit traces chosenTracesPlan chooses — the newest with a matching span
+// inside the request window, complemented by the newest overlapping traces
+// whose matching spans all lie outside it — and phase B reads them drained.
+func (h *Handler) runComplemented(ctx context.Context, query string, plan chplan.Node, meta engine.Meta, limit int) (SearchRun, error) {
+	drained, err := h.drainedPlan(ctx, query)
+	if err != nil {
+		return SearchRun{}, err
+	}
+	phaseA := chosenTracesPlan(plan, chplan.CloneNode(drained), h.Schema, limit, traceql_lower.SearchOverlap(ctx, h.Schema))
+	res, err := h.runTwoPhase(ctx, phaseA, plan, drained, meta)
+	return SearchRun{Result: res}, err
+}
+
+// drainedPlan is query lowered under traceql.WithSearchDrain: the read of the
+// chosen traces' matching spans over the request window widened by the
+// maximum trace duration.
+func (h *Handler) drainedPlan(ctx context.Context, query string) (chplan.Node, error) {
+	plan, _, err := h.lang.Parse(traceql_lower.WithSearchDrain(ctx), query)
+	return plan, err
+}
+
+// distinctTraces counts the traces samples hold rows of.
+func distinctTraces(samples []chclient.Sample) int {
+	return len(toTraceSummaries(samples, DefaultSpansPerSpanSet))
 }
 
 // drainsChosenTraces reports whether a lowered search plan reads its chosen
@@ -301,7 +335,7 @@ func ChosenTracesSource(ctx context.Context, plan, drained chplan.Node, s schema
 	}
 	chosen := &chplan.InSubquery{
 		Left:     &chplan.ColumnRef{Name: s.TraceIDColumn},
-		Subquery: newestTracesPlan(chplan.CloneNode(plan), s, limit),
+		Subquery: chosenTracesPlan(chplan.CloneNode(plan), chplan.CloneNode(drained), s, limit, traceql_lower.SearchOverlap(ctx, s)),
 	}
 	return chplan.PushLeafPredicate(drained, chosen), true
 }
@@ -352,11 +386,14 @@ func (h *Handler) drainIfOutside(ctx context.Context, query string, res engine.R
 	if !extends {
 		return run, nil
 	}
-	drained, err := h.drainChosen(ctx, query, chosen, res.Meta)
+	drained, err := h.drainedPlan(ctx, query)
 	if err != nil {
 		return SearchRun{}, err
 	}
-	run.Result = drained
+	run.Result, err = h.runChosen(ctx, drained, chosen, res.Meta)
+	if err != nil {
+		return SearchRun{}, err
+	}
 	return run, nil
 }
 
@@ -374,13 +411,13 @@ func anyExtendsOutside(chosen []string, roots map[string]rootMetadata) bool {
 
 // runTwoPhase executes a search in two phases and returns the engine.Result
 // the response is shaped from: phase A runs the ranking plan phaseA
-// (buildStructuralPhaseAPlan, newestTracesPlan) — traces by min(Timestamp)
-// DESC, TraceId ASC LIMIT N over the request window, the ranking the single
-// query applies — and phase B reads those traces. Without drain phase B is
-// plan restricted to them (runPhaseB), the structural split's wide fetch,
-// reading the same rows the single query would; with drain it is drainChosen.
+// (buildStructuralPhaseAPlan, chosenTracesPlan) — traces by min(Timestamp)
+// DESC, TraceId ASC LIMIT N, the ranking the single query applies — and phase
+// B reads those traces. Without drained phase B is plan restricted to them
+// (runPhaseB), the structural split's wide fetch, reading the same rows the
+// single query would; with it, drained restricted to them (runChosen).
 func (h *Handler) runTwoPhase(
-	ctx context.Context, query string, phaseA, plan chplan.Node, meta engine.Meta, drain bool,
+	ctx context.Context, phaseA, plan, drained chplan.Node, meta engine.Meta,
 ) (engine.Result, error) {
 	topN, err := h.runPhaseA(ctx, phaseA)
 	if err != nil {
@@ -392,34 +429,26 @@ func (h *Handler) runTwoPhase(
 		// single query would produce (zero matched rows -> zero summaries).
 		return engine.Result{Meta: meta}, nil
 	}
-	if !drain {
+	if drained == nil {
 		// Phase B: restrict a clone of the lowered plan to the top-N traces,
 		// then run the normal wide pipeline (wrap-projection + optimizer +
 		// emit + execute) so res.Samples arrive in the exact shape
 		// toTraceSummaries already consumes.
 		return h.runPhaseB(ctx, plan, topN, meta, false)
 	}
-	return h.drainChosen(ctx, query, topN, meta)
-}
-
-// drainChosen reads the chosen traces ids drained: the query re-lowered under
-// traceql.WithSearchDrain, which reads the window widened by the maximum trace
-// duration, restricted to those traces (runPhaseB), so each chosen trace
-// returns its matching spans outside the request window too. Every physical
-// spans scan is confined to the chosen traces, so idx_trace_id granule-prunes
-// the fetch to just the response traces — spliced as literals, or, on the
-// structural closure scans, pushed as a native-protocol external table above
-// useExternalTraceIDTable's threshold when h.ExternalTraceIDPush is set (issue
-// #2783). toTraceSummaries over the rows computes the summaries;
-// TruncateSummaries is then a no-op safety net (≤ N traces already). A drained
-// summary starts at its trace's earliest matching span in the widened window,
-// so the response orders the same N traces by that start.
-func (h *Handler) drainChosen(ctx context.Context, query string, ids []string, meta engine.Meta) (engine.Result, error) {
-	plan, _, err := h.lang.Parse(traceql_lower.WithSearchDrain(ctx), query)
-	if err != nil {
-		return engine.Result{}, err
-	}
-	return h.runChosen(ctx, plan, ids, meta)
+	// Phase B of a drain reads the chosen traces over the window widened by
+	// the maximum trace duration, so each returns its matching spans outside
+	// the request window too. Every physical spans scan is confined to the
+	// chosen traces, so idx_trace_id granule-prunes the fetch to just the
+	// response traces — spliced as literals, or, on the structural closure
+	// scans, pushed as a native-protocol external table above
+	// useExternalTraceIDTable's threshold when h.ExternalTraceIDPush is set
+	// (issue #2783). toTraceSummaries over the rows computes the summaries;
+	// TruncateSummaries is then a no-op safety net (≤ N traces already). A
+	// drained summary starts at its trace's earliest matching span in the
+	// widened window, so the response orders the same N traces by that
+	// start.
+	return h.runChosen(ctx, drained, topN, meta)
 }
 
 // runChosen runs plan restricted to the traces ids, as runPhaseB does for a
@@ -605,14 +634,18 @@ func (h *Handler) queryTraceIDs(ctx context.Context, plan chplan.Node, stage str
 }
 
 // buildStructuralPhaseAPlan builds the narrow ranking plan over a lowered
-// structural join: newestTracesPlan over
-// StructuralJoin(narrow: ExtraProjectionColumns=[Timestamp]).
-//
-// The narrow join is a clone of the lowered join with the wide attribute
-// columns dropped from the projection — the closure, R match, window, depth
-// cap, and candidate prefilter are all preserved, so the set of matched R rows
-// is IDENTICAL to the wide query's; only the projected columns differ.
+// structural join: chosenTracesPlan over its narrowStructural clone, with no
+// complement.
 func buildStructuralPhaseAPlan(sj *chplan.StructuralJoin, s schema.Traces, limit int) chplan.Node {
+	return chosenTracesPlan(narrowStructural(sj, s), nil, s, limit, nil)
+}
+
+// narrowStructural is a clone of the lowered structural join sj with the
+// wide attribute columns dropped from the projection — the closure, R match,
+// window, depth cap, and candidate prefilter are all preserved, so the set of
+// matched R rows is IDENTICAL to the wide query's; only the projected columns
+// differ.
+func narrowStructural(sj *chplan.StructuralJoin, s schema.Traces) *chplan.StructuralJoin {
 	narrow := chplan.CloneNode(sj).(*chplan.StructuralJoin)
 	// Project only the ranking column. The three join keys are always emitted
 	// by structuralProjectionFrags; ExtraProjectionColumns adds Timestamp so
@@ -623,47 +656,42 @@ func buildStructuralPhaseAPlan(sj *chplan.StructuralJoin, s schema.Traces, limit
 	eachStructuralJoin(narrow, func(j *chplan.StructuralJoin) {
 		j.ExtraProjectionColumns = []string{s.TimestampColumn}
 	})
-
-	return newestTracesPlan(narrow, s, limit)
+	return narrow
 }
 
-// newestTracesPlan builds the ranking plan selecting the limit newest traces
-// of a span row source:
-//
-//	Project[TraceId]
-//	  Limit(N)
-//	    OrderBy(rankTs DESC, TraceId ASC)
-//	      Aggregate(GroupBy=[TraceId], min(Timestamp) AS rankTs)
-//	        input
-//
-// Grouping by TraceId and taking min(Timestamp) reproduces exactly the
-// per-trace startNS toTraceSummaries computes over input's rows, and the
-// ORDER BY + LIMIT reproduce exactly the top-N sortSummariesStartDesc +
-// TruncateSummaries would keep of them — so the ids are byte-for-byte the
-// traces the single query over input would have returned.
-func newestTracesPlan(input chplan.Node, s schema.Traces, limit int) chplan.Node {
-	agg := &chplan.Aggregate{
-		Input:          input,
-		GroupBy:        []chplan.Expr{&chplan.ColumnRef{Name: s.TraceIDColumn}},
-		GroupByAliases: []string{s.TraceIDColumn},
-		AggFuncs: []chplan.AggFunc{{
-			Fn:    chplan.FnMin,
-			Args:  []chplan.Expr{&chplan.ColumnRef{Name: s.TimestampColumn}},
-			Alias: phaseARankTsAlias,
-		}},
+// narrowedStructuralTarget is narrowStructural of drained's split target
+// (structuralTwoPhaseTarget), the drain lowering of a recursive structural
+// search: the same relation over the widened window. Nil when drained has no
+// such target.
+func narrowedStructuralTarget(drained chplan.Node, s schema.Traces) chplan.Node {
+	sj, ok := structuralTwoPhaseTarget(drained)
+	if !ok {
+		return nil
 	}
-	ordered := &chplan.OrderBy{
-		Input: agg,
-		Keys: []chplan.OrderKey{
-			{Expr: &chplan.ColumnRef{Name: phaseARankTsAlias}, Desc: true},
-			{Expr: &chplan.ColumnRef{Name: s.TraceIDColumn}, Desc: false},
-		},
+	return narrowStructural(sj, s)
+}
+
+// chosenTracesPlan builds the phase-A plan choosing the limit traces a
+// search answers with, over rank, its span rows read over the request
+// window: the newest of rank's traces, ranked by their earliest row
+// (min(Timestamp) DESC, TraceId ASC — the per-trace start toTraceSummaries
+// computes, and the order sortSummariesStartDesc + TruncateSummaries keep).
+// With complement, the same search's span rows over the window widened by
+// the maximum trace duration, and overlap, the request window's question,
+// the places rank leaves are filled by the newest overlapping traces whose
+// matching spans all lie outside the request window (chplan.ChosenTraces).
+func chosenTracesPlan(rank, complement chplan.Node, s schema.Traces, limit int, overlap *chplan.TraceOverlap) chplan.Node {
+	chosen := &chplan.ChosenTraces{
+		Rank:            rank,
+		TraceLimit:      int64(limit),
+		TraceIDColumn:   s.TraceIDColumn,
+		TimestampColumn: s.TimestampColumn,
 	}
-	limited := &chplan.Limit{Input: ordered, Count: int64(limit)}
-	return &chplan.Project{
-		Input:       limited,
-		Projections: []chplan.Projection{{Expr: &chplan.ColumnRef{Name: s.TraceIDColumn}}},
+	if complement != nil && overlap != nil {
+		chosen.Complement = complement
+		chosen.Overlap = *overlap
 	}
+	return chosen
 }
 
 // restrictStructural clones the lowered plan and stamps the phase-A top-N

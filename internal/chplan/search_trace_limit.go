@@ -77,13 +77,12 @@ func (n *SearchTraceLimit) Children() []Node {
 // traceID and timestamp are the drivers' physical names, which the emitter
 // reads off Input's row schema.
 func (n *SearchTraceLimit) Choice(traceID, timestamp string) *ChosenTraces {
-	overlap := n.Overlap
-	overlap.TraceIDColumn = traceID
 	return &ChosenTraces{
 		Rank:            n.RankSource(),
 		Complement:      n.Complement,
 		TraceLimit:      n.TraceLimit,
-		Overlap:         overlap,
+		Overlap:         n.Overlap,
+		TraceIDColumn:   traceID,
 		TimestampColumn: timestamp,
 	}
 }

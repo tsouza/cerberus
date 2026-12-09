@@ -712,7 +712,7 @@ func (b *Builder) exprBoundedTraceScope(s *chplan.BoundedTraceScope) error {
 	}
 	InSubquery(
 		Col(s.TraceIDColumn),
-		boundedRootScopeFrag(s.SpansTable, s.TraceIDColumn, s.ParentSpanIDColumn, s.TimestampColumn, s.TraceLimit, s.WindowStartNano, s.WindowEndNano),
+		boundedRootScopeFrag(s),
 	)(b)
 	return nil
 }

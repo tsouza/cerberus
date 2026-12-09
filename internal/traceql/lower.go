@@ -67,6 +67,9 @@ func LowerSearch(ctx context.Context, expr *traceql.RootExpr, s schema.Traces) (
 	// none of these stamps reaches a metrics plan's leaves.
 	if expr.MetricsPipeline == nil && expr.MetricsSecondStage == nil {
 		start, end := searchWindowFromCtx(ctx)
+		// The traces the search evaluates are those that overlap the
+		// request window, whichever window a read takes.
+		evaluated := searchOverlap(start, end, s)
 		// A drain lowering (WithSearchDrain) reads the window widened by the
 		// maximum trace duration, and its per-trace subqueries read no further.
 		rowsStart, rowsEnd, rowsSchema := drainLowering(ctx, start, end, s)
@@ -93,16 +96,29 @@ func LowerSearch(ctx context.Context, expr *traceql.RootExpr, s schema.Traces) (
 		// way, below the stage's aggregate, so it groups only the spans of the
 		// traces the response keeps (see search_limit.go).
 		plan = stampEnvelopeAggregateTraceLimit(plan, limit, rowsStart, rowsEnd, rowsSchema)
+		// A search whose last stage collapses its spans into one row per
+		// trace or per group, not bounded above, answers with values of the
+		// whole trace (a spanset aggregate's, a group's spans): it reads its
+		// rows over the window widened by the maximum trace duration, and
+		// chooses the traces that overlap the request window
+		// (chooseCollapsedTraces).
+		collapsed := limit > 0 && spanSets != nil && !hasSearchTraceLimit(plan)
+		if collapsed {
+			rowsStart, rowsEnd, rowsSchema = drainLowering(WithSearchDrain(ctx), start, end, s)
+		}
 		// Every other read takes the search's TraceWindow: the span rows the
 		// search answers with read the request window, and everything a
 		// trace is evaluated against — per-trace subqueries, structural
 		// partner sides, the recursive root walks, closures and nested-set
 		// numbering walks — reads it widened by the maximum trace duration.
 		// The plain-search SearchTraceLimit built above keeps its windows.
-		plan = stampTraceWindow(plan, limit, rowsStart, rowsEnd, rowsSchema)
+		plan = stampTraceWindow(plan, limit, rowsStart, rowsEnd, rowsSchema, evaluated)
 		// The spanset rows read the window plan reads; the handlers restrict
 		// them to the traces plan answers.
-		spanSets = stampTraceWindow(spanSets, limit, rowsStart, rowsEnd, rowsSchema)
+		spanSets = stampTraceWindow(spanSets, limit, rowsStart, rowsEnd, rowsSchema, evaluated)
+		if collapsed {
+			plan = chooseCollapsedTraces(plan, limit, evaluated)
+		}
 	}
 	span.SetAttributes(cerbtrace.AttrPlanNodeCount.Int(cerbtrace.CountNodes(plan)))
 	return plan, spanSets, nil
