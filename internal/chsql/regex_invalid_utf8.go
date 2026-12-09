@@ -317,18 +317,111 @@ func restoreInvalidBytesNested(sub, fffd Frag) Frag {
 	)
 }
 
+// subjectReading is what a regex test knows, when the SQL is emitted, about
+// the invalid UTF-8 its subject can hold; see [readingOf].
+type subjectReading uint8
+
+const (
+	// subjectPlain may hold invalid UTF-8 and evaluates no regex of its own.
+	subjectPlain subjectReading = iota
+	// subjectNested may hold invalid UTF-8 and evaluates a regex of its own,
+	// which may carry an invalid-UTF-8 guard of its own.
+	subjectNested
+	// subjectValid never holds invalid UTF-8.
+	subjectValid
+)
+
+// readingOf classifies the subject e of a regex test: subjectValid when
+// [replacesEveryInvalidByte] holds for it, subjectNested when rendering it
+// evaluates a regex anywhere inside it (a regex function, a match or
+// non-match, a label_replace or a line filter), subjectPlain otherwise.
+func readingOf(e chplan.Expr) subjectReading {
+	if f, ok := e.(*chplan.FuncCall); ok && replacesEveryInvalidByte(f) {
+		return subjectValid
+	}
+	nested := false
+	chplan.InspectExpr(e, func(x chplan.Expr) bool {
+		switch v := x.(type) {
+		case *chplan.FuncCall:
+			_, nested = regexFns[v.Fn]
+		case *chplan.Binary:
+			nested = v.Op == chplan.OpMatch || v.Op == chplan.OpNotMatch
+		case *chplan.LabelReplace, *chplan.LineContent:
+			nested = true
+		}
+		return !nested
+	})
+	if nested {
+		return subjectNested
+	}
+	return subjectPlain
+}
+
 // goRegexMatch renders `match(subject, pattern)` as Go's regexp answers
 // it. readsInvalid is [regexReadsInvalidUTF8] of the pattern, true when
-// the pattern is not known when the SQL is emitted.
-func goRegexMatch(subject, pattern Frag, readsInvalid bool) Frag {
-	if !readsInvalid {
-		return Call("match", subject, pattern)
+// the pattern is not known when the SQL is emitted; reading is
+// [readingOf] the subject.
+//
+// A pattern that reads no invalid byte, or a subject that holds none, is
+// matched as written. Any other test takes one of two forms, which answer
+// alike, NULL included:
+//
+//   - `if(isValidUTF8(s), match(s, p), match(<s read as Go reads it>, p))`
+//     for a subjectPlain subject;
+//   - `(isValidUTF8(s) AND match(s, p)) OR (NOT isValidUTF8(s) AND
+//     match(<s read as Go reads it>, p))` for a subjectNested one.
+//
+// ClickHouse evaluates a branch of `if` only for the rows that take it,
+// except for what both branches share: s and everything inside it run
+// for every row, the fallback of a guard inside s included. `and` and
+// `or` skip an operand for the rows that do not need it whatever it
+// shares, so the second form keeps each fallback to the rows that need
+// it.
+func goRegexMatch(subject, pattern Frag, readsInvalid bool, reading subjectReading) Frag {
+	plain := Call("match", subject, pattern)
+	if !readsInvalid || reading == subjectValid {
+		return plain
 	}
-	return If(
-		isValidUTF8(subject),
-		Call("match", subject, pattern),
-		Call("match", replacementRunes(subject), pattern),
-	)
+	valid := isValidUTF8(subject)
+	invalid := Call("match", replacementRunes(subject), pattern)
+	if reading == subjectNested {
+		// And, Or and Not add no parentheses; these keep the form one
+		// operand wherever it is rendered, a negation or a conjunction
+		// included.
+		return Paren(Or(Paren(And(valid, plain)), Paren(And(Not(valid), invalid))))
+	}
+	return If(valid, plain, invalid)
+}
+
+// replacesEveryInvalidByte reports whether f is a replaceRegexpAll whose
+// result holds no invalid UTF-8 whatever its subject, and whose result
+// ClickHouse computes as Go's regexp does from the U+FFFD form of an
+// invalid subject alone ([replacementRunes]): the pattern is a character
+// class holding U+FFFD, or a run of one, so every byte Go reads as U+FFFD
+// lies inside a match in both readings, and the replacement is valid UTF-8
+// that copies no text from the match (it holds no backslash, which starts
+// ClickHouse's `\0`..`\9` references).
+func replacesEveryInvalidByte(f *chplan.FuncCall) bool {
+	const replaceAllArgs = 3
+	if f.Fn != chplan.FnRegexReplaceAll || len(f.Args) != replaceAllArgs {
+		return false
+	}
+	pattern, ok := f.Args[1].(*chplan.LitString)
+	if !ok {
+		return false
+	}
+	replacement, ok := f.Args[2].(*chplan.LitString)
+	if !ok || strings.ContainsRune(replacement.V, '\\') || !utf8.ValidString(replacement.V) {
+		return false
+	}
+	re, err := syntax.Parse(pattern.V, goRegexpFlags)
+	if err != nil {
+		return false
+	}
+	if re.Op == syntax.OpPlus {
+		re = re.Sub[0]
+	}
+	return re.Op == syntax.OpCharClass && classContains(re.Rune, utf8.RuneError)
 }
 
 // substituteFor picks the block a text-returning function spells an
@@ -663,7 +756,8 @@ var regexFns = map[chplan.Fn]regexFn{
 // the call needs no such treatment and renders as written: its pattern
 // cannot read an invalid byte ([regexReadsInvalidUTF8]), or, for a
 // function returning subject text, the pattern is not a literal.
-func goRegexCall(name string, spec regexFn, args []chplan.Expr) (Frag, bool) {
+func goRegexCall(name string, spec regexFn, f *chplan.FuncCall) (Frag, bool) {
+	args := f.Args
 	if len(args) < 2 {
 		return nil, false
 	}
@@ -677,9 +771,9 @@ func goRegexCall(name string, spec regexFn, args []chplan.Expr) (Frag, bool) {
 		if literal && !regexReadsInvalidUTF8(lit.V) {
 			return nil, false
 		}
-		return goRegexMatch(subject, frags[1], true), true
+		return goRegexMatch(subject, frags[1], true, readingOf(args[0])), true
 	}
-	if !literal || !regexReadsInvalidUTF8(lit.V) {
+	if !literal || !regexReadsInvalidUTF8(lit.V) || readingOf(args[0]) == subjectValid {
 		return nil, false
 	}
 	call := func(s Frag, pattern string) Frag {
@@ -687,7 +781,7 @@ func goRegexCall(name string, spec regexFn, args []chplan.Expr) (Frag, bool) {
 	}
 	fffd := call(replacementRunes(subject), lit.V)
 	invalid := fffd
-	if !spec.allMatches || !nullable(lit.V) {
+	if (!spec.allMatches || !nullable(lit.V)) && !replacesEveryInvalidByte(f) {
 		if k, sub, ok := substituteFor([]string{lit.V}, spec.eitherDot); ok {
 			invalid = restoreByResult(spec.result, call(substituteRunes(subject, k), sub[0]), fffd)
 		}

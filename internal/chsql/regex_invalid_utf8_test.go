@@ -194,13 +194,101 @@ func runeSpans(s string, spans [][]int) [][]int {
 
 func TestGoRegexMatch_GuardsOnlyPatternsThatReadInvalidBytes(t *testing.T) {
 	t.Parallel()
-	plain, _ := Render(goRegexMatch(Col("v"), InlineLit("^(?:api)$"), false))
+	plain, _ := Render(goRegexMatch(Col("v"), InlineLit("^(?:api)$"), false, subjectPlain))
 	if plain != "match(`v`, '^(?:api)$')" {
 		t.Errorf("unguarded match rendered %q", plain)
 	}
-	guarded, _ := Render(goRegexMatch(Col("v"), InlineLit("^(?:.*)$"), true))
+	guarded, _ := Render(goRegexMatch(Col("v"), InlineLit("^(?:.*)$"), true, subjectPlain))
 	if want := guardedMatchSQL("`v`", "'^(?:.*)$'"); guarded != want {
 		t.Errorf("guarded match rendered\n%s\nwant\n%s", guarded, want)
+	}
+}
+
+// TestRegexMatcher_SubjectReadings pins the three forms a regex matcher
+// takes by what its subject can hold ([readingOf]): the `if` guard over a
+// subject that evaluates no regex, no guard over a replaceRegexpAll whose
+// result holds no invalid UTF-8 (PromQL's regex `__name__` matcher over the
+// stored name normalised to the metric-name grammar), and the `and`/`or`
+// guard over a subject that carries a guard of its own, which keeps that
+// guard's fallback to the rows that need it.
+func TestRegexMatcher_SubjectReadings(t *testing.T) {
+	t.Parallel()
+	name := &chplan.ColumnRef{Name: "MetricName"}
+	normalised := &chplan.FuncCall{Fn: chplan.FnRegexReplaceAll, Args: []chplan.Expr{
+		name, &chplan.LitString{V: "[^a-zA-Z0-9_:]"}, &chplan.LitString{V: "_"},
+	}}
+	replacedOnce := &chplan.FuncCall{Fn: chplan.FnRegexReplaceFirst, Args: []chplan.Expr{
+		name, &chplan.LitString{V: "-(.)"}, &chplan.LitString{V: `+\1`},
+	}}
+	pattern := &chplan.LitString{V: ".*api.*"}
+	cases := []struct {
+		name     string
+		subject  chplan.Expr
+		reading  subjectReading
+		prefix   string
+		guards   int
+		restores bool
+	}{
+		{"column", name, subjectPlain, "if(isValidUTF8(`MetricName`), match(`MetricName`, ", 2, false},
+		{"normalised", normalised, subjectValid, "match(if(isValidUTF8(`MetricName`), replaceRegexpAll(`MetricName`, ", 2, false},
+		{"replaced-once", replacedOnce, subjectNested, "((isValidUTF8(if(isValidUTF8(`MetricName`), replaceRegexpOne(", 0, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := readingOf(c.subject); got != c.reading {
+				t.Fatalf("readingOf = %d; want %d", got, c.reading)
+			}
+			sql, _ := renderExpr(t, &chplan.Binary{Op: chplan.OpMatch, Left: c.subject, Right: pattern})
+			if !strings.HasPrefix(sql, c.prefix) {
+				t.Errorf("rendered\n%s\nwant prefix\n%s", sql, c.prefix)
+			}
+			if c.guards > 0 {
+				if got := strings.Count(sql, "isValidUTF8("); got != c.guards {
+					t.Errorf("%d isValidUTF8 tests; want %d:\n%s", got, c.guards, sql)
+				}
+			}
+			if strings.Contains(sql, "if(isValidUTF8(if(isValidUTF8(") {
+				t.Errorf("an if guard shares a guarded subject between its branches:\n%s", sql)
+			}
+			if got := strings.Contains(sql, "utf8_sub"); got != c.restores {
+				t.Errorf("restores invalid bytes = %v; want %v:\n%s", got, c.restores, sql)
+			}
+		})
+	}
+}
+
+// TestReplacesEveryInvalidByte pins which replaceRegexpAll calls leave no
+// invalid UTF-8 in their result: a class holding U+FFFD, or a run of one,
+// replaced by a literal that copies nothing from the match.
+func TestReplacesEveryInvalidByte(t *testing.T) {
+	t.Parallel()
+	v := &chplan.ColumnRef{Name: "v"}
+	call := func(fn chplan.Fn, pattern string, repl chplan.Expr) *chplan.FuncCall {
+		return &chplan.FuncCall{Fn: fn, Args: []chplan.Expr{v, &chplan.LitString{V: pattern}, repl}}
+	}
+	lit := func(s string) chplan.Expr { return &chplan.LitString{V: s} }
+	cases := []struct {
+		name string
+		call *chplan.FuncCall
+		want bool
+	}{
+		{"metric-name-grammar", call(chplan.FnRegexReplaceAll, "[^a-zA-Z0-9_:]", lit("_")), true},
+		{"class-run", call(chplan.FnRegexReplaceAll, "[^a-z]+", lit("-")), true},
+		{"class-without-fffd", call(chplan.FnRegexReplaceAll, "[a-z]", lit("_")), false},
+		{"dot", call(chplan.FnRegexReplaceAll, ".", lit("_")), false},
+		{"literal", call(chplan.FnRegexReplaceAll, "-", lit("_")), false},
+		{"optional-class", call(chplan.FnRegexReplaceAll, "[^a-z]?", lit("_")), false},
+		{"backreference", call(chplan.FnRegexReplaceAll, "[^a-z]", lit(`<\0>`)), false},
+		{"invalid-replacement", call(chplan.FnRegexReplaceAll, "[^a-z]", lit("\xff")), false},
+		{"dynamic-replacement", call(chplan.FnRegexReplaceAll, "[^a-z]", &chplan.ColumnRef{Name: "r"}), false},
+		{"first-match-only", call(chplan.FnRegexReplaceFirst, "[^a-z]", lit("_")), false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := replacesEveryInvalidByte(c.call); got != c.want {
+				t.Errorf("replacesEveryInvalidByte = %v; want %v", got, c.want)
+			}
+		})
 	}
 }
 
@@ -233,6 +321,7 @@ func TestRegexShapes_GuardInvalidUTF8(t *testing.T) {
 		// so there is no invalid-UTF8 guard behavior left to assert for it.
 		{"fn-groups", &chplan.FuncCall{Fn: chplan.FnRegexExtractAllGroupsHorizontal, Args: []chplan.Expr{v, &chplan.LitString{V: "(.)(.)"}}}, true, true},
 		{"fn-replaceOne", &chplan.FuncCall{Fn: chplan.FnRegexReplaceFirst, Args: []chplan.Expr{v, &chplan.LitString{V: "[^a]"}, &chplan.LitString{V: "_"}}}, true, true},
+		{"fn-replaceAll-every-invalid-byte", &chplan.FuncCall{Fn: chplan.FnRegexReplaceAll, Args: []chplan.Expr{v, &chplan.LitString{V: "[^a-z]"}, &chplan.LitString{V: "_"}}}, true, false},
 		{"fn-replaceAll-plain", &chplan.FuncCall{Fn: chplan.FnRegexReplaceAll, Args: []chplan.Expr{v, &chplan.LitString{V: "^[+-]"}, &chplan.LitString{V: ""}}}, false, false},
 		{"fn-replaceAll-dot-version-dependent", &chplan.FuncCall{Fn: chplan.FnRegexReplaceAll, Args: []chplan.Expr{v, &chplan.LitString{V: `\x{FFFD}.`}, &chplan.LitString{V: "_"}}}, true, true},
 		{"label_replace-plain", labelReplaceOf("([a-z]*)"), false, false},

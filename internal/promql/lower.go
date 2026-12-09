@@ -1267,7 +1267,8 @@ func lowerVectorSelector(v *parser.VectorSelector, s schema.Metrics, ctx lowerCt
 
 	scan := scanFromTables(tables, s)
 
-	pred := buildPredicate(matchers, s)
+	matchers, membership := resolvedNameMatchers(matchers, tables, storedMetricName(s), s, ctx)
+	pred := andExpr(membership, buildPredicate(matchers, s))
 	// Build the input subtree the LWR / range-vector pipeline consumes.
 	// For the classic-histogram companion path we project the source
 	// column (Count / Sum) as `Value` so downstream nodes still see the
@@ -2770,6 +2771,9 @@ func rawLabelValueExpr(s schema.Metrics, promLabel string) chplan.Expr {
 //     match(<normalised>, re)`: the raw and normalised spellings are
 //     one logical series set, so the negation must reject both.
 //
+// A metadata lowering evaluates the regex shapes once per stored name
+// rather than once per row: see [resolvedNameMatchers].
+//
 // Values with no rewritable underscore (`up`, `gen`) — and values that
 // produce a single candidate — keep the legacy single-comparison
 // emit, byte-stable with the pre-fan-out fixtures. The InList is
@@ -2833,7 +2837,7 @@ func metricNamePredicateOn(m *labels.Matcher, s schema.Metrics, nameExpr func() 
 	if !format.PromLabelNeedsDottedFallback(m.Value) {
 		return single
 	}
-	candidates := format.PromLabelToOTelCandidates(m.Value)
+	candidates := MetricNameCandidates(m.Value)
 	// Render the candidate set as a single flat, parameterised
 	// `MetricName IN (?, …)` (NOT IN for the `!=` matcher) rather than a
 	// left-associative OR/AND chain of equality Binary nodes. The flat IN
@@ -2859,6 +2863,17 @@ func metricNamePredicateOn(m *labels.Matcher, s schema.Metrics, nameExpr func() 
 		List:    list,
 		Negated: m.Type == labels.MatchNotEqual,
 	}
+}
+
+// MetricNameCandidates returns the stored MetricName spellings a pinned
+// `__name__="<name>"` matcher reads ([metricNamePredicateOn]): name itself
+// and, when it carries a rewritable underscore, every OTel-dotted
+// re-expansion [format.PromLabelToOTelCandidates] lists.
+func MetricNameCandidates(name string) []string {
+	if !format.PromLabelNeedsDottedFallback(name) {
+		return []string{name}
+	}
+	return format.PromLabelToOTelCandidates(name)
 }
 
 // attributeLookup returns the chplan.Expr that resolves a Prom matcher

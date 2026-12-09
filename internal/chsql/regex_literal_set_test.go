@@ -75,7 +75,7 @@ func TestRegexMatcher_LiteralSetRendersMembership(t *testing.T) {
 			wantSQL, want := tc.wantSQL, tc.wantArg
 			if wantSQL == "" {
 				anchored := anchoredRegexPattern(&chplan.LitString{V: tc.pattern})
-				wantSQL, want = Render(anchoredRegexMatch(tc.op, func(fb *Builder) { _ = fb.Expr(job) }, anchored))
+				wantSQL, want = Render(anchoredRegexMatch(tc.op, func(fb *Builder) { _ = fb.Expr(job) }, subjectPlain, anchored))
 			}
 			if got := b.String(); got != wantSQL {
 				t.Errorf("SQL = %q, want %q", got, wantSQL)

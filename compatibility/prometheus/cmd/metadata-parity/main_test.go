@@ -174,3 +174,41 @@ func TestReport_Fatal(t *testing.T) {
 		})
 	}
 }
+
+// dataServer starts a test server answering every request with a
+// Prometheus success envelope carrying data.
+func dataServer(t *testing.T, data string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"success","data":` + data + `}`))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// TestRunDataCase_ComparesAnswers pins the data-parity verdicts: the same
+// set in any order is parity, a different set or an empty reference answer
+// is a mismatch.
+func TestRunDataCase_ComparesAnswers(t *testing.T) {
+	client := &http.Client{Timeout: 5 * time.Second}
+	ds := dataShapes()[0]
+	end := time.Date(2026, 5, 11, 1, 0, 0, 0, time.UTC)
+	start := end.Add(-time.Hour)
+	cases := []struct {
+		name     string
+		ref, cer string
+		want     string
+	}{
+		{"same set, any order", `["job","__name__","form"]`, `["__name__","form","job"]`, "parity"},
+		{"different set", `["__name__","form","job"]`, `["__name__","job"]`, "mismatch"},
+		{"empty reference", `[]`, `[]`, "mismatch"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			res := runDataCase(client, dataServer(t, c.ref).URL, dataServer(t, c.cer).URL, ds, start, end)
+			if res.Verdict != c.want {
+				t.Errorf("verdict = %q (%s); want %q", res.Verdict, res.Detail, c.want)
+			}
+		})
+	}
+}

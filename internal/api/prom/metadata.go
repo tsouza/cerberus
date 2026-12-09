@@ -341,7 +341,7 @@ func (h *Handler) handleLabels(w http.ResponseWriter, r *http.Request) {
 	if len(matchers) == 0 {
 		names, err = h.fetchLabelNames(ctx, startT, endT, nowAnchored)
 	} else {
-		names, err = h.fetchLabelNamesMatched(ctx, matchers, startT, endT, nowAnchored)
+		names, err = h.fetchLabelNamesMatched(ctx, matchers, startT, endT)
 	}
 	if err != nil {
 		h.respondError(r.Context(), w, err)
@@ -415,7 +415,7 @@ func (h *Handler) handleLabelValues(w http.ResponseWriter, r *http.Request) {
 	if len(matchers) == 0 {
 		values, err = h.fetchLabelValues(ctx, name, startT, endT, nowAnchored)
 	} else {
-		values, err = h.fetchLabelValuesMatched(ctx, name, matchers, startT, endT, nowAnchored)
+		values, err = h.fetchLabelValuesMatched(ctx, name, matchers, startT, endT)
 	}
 	if err != nil {
 		h.respondError(r.Context(), w, err)
@@ -719,11 +719,6 @@ func (h *Handler) handleSeries(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, ErrBadData, err)
 		return
 	}
-	// nowAnchored mirrors handleLabels / handleLabelValues: with no explicit
-	// upper bound the effective window ends "now", so any name enumeration the
-	// matcher fan-out needs can answer from the max(TimeUnix) aggregating
-	// projection instead of a WHERE-bounded scan.
-	nowAnchored := endT.IsZero()
 	startT, endT = h.boundMetadataWindow(startT, endT)
 
 	// Matcher fan-out — `expandBareHistogramMatcher` (classic-histogram
@@ -744,7 +739,7 @@ func (h *Handler) handleSeries(w http.ResponseWriter, r *http.Request) {
 	// bounded queries (still ≪ N); see fetchSeries.
 	ctx, cancel := h.metadataContext(r)
 	defer cancel()
-	variants, err := h.expandMetadataMatchers(ctx, matchers, startT, endT, nowAnchored)
+	variants, err := h.expandMetadataMatchers(ctx, matchers, startT, endT)
 	if err != nil {
 		h.respondError(r.Context(), w, err)
 		return
@@ -965,19 +960,72 @@ func (h *Handler) fetchMetricNameValues(ctx context.Context, start, end time.Tim
 // live name has a sample after end and the recheck would cover them all.
 // Both shapes return exactly the names with a sample in [start, end].
 func (h *Handler) histogramBaseNames(ctx context.Context, start, end time.Time, nowAnchored bool) ([]string, error) {
+	upToEnd := !nowAnchored && windowEndsAtOrAfterNow(end)
+	return h.enumerateHistogramBases(ctx, func(tables []string) (string, []any, int) {
+		if upToEnd {
+			return h.metricNamesUpToEndSQL(ctx, tables, start, end)
+		}
+		sql, physicalScans := h.metricNamesSQL(ctx, tables, start, end, nowAnchored)
+		return sql, nil, physicalScans
+	})
+}
+
+// histogramBaseCandidates enumerates, normalised to Prom metric-name grammar,
+// the classic-histogram BASE names whose newest sample is at or after start:
+// every name with a sample in [start, end], and possibly names whose samples
+// all lie after end. The matcher fan-out ([Handler.expandMetadataMatchers])
+// reads these and no exact set: every companion variant it derives from a base
+// applies the request window itself, so a base with no sample in the window
+// adds variants that read no row and change no answer.
+//
+// The read is the grouped `HAVING max(TimeUnix) >= start` arm the max(TimeUnix)
+// aggregating projections serve, one row per name and part, whatever the
+// window. indexHint keeps it to the parts the window can reach without
+// filtering a row, so the projection still serves it, and a part without the
+// projection is read within the window's parts. A non-nil stored narrows the
+// read to those stored MetricName spellings, which the primary key prunes to.
+func (h *Handler) histogramBaseCandidates(ctx context.Context, start, end time.Time, stored []string) ([]string, error) {
+	metricCol := h.Schema.MetricNameColumn
+	return h.enumerateHistogramBases(ctx, func(tables []string) (string, []any, int) {
+		parts := make([]chsql.Frag, 0, len(tables))
+		for _, t := range tables {
+			arm := chsql.NewQuery().
+				Select(chsql.As(chsql.Col(metricCol), "value")).
+				From(chsql.PhysicalTable(t))
+			if window := h.metadataWindowPred(ctx, start, end); window != nil {
+				arm = arm.Where(chsql.Call(string(chplan.FnIndexHint), window))
+			}
+			if stored != nil {
+				names := make([]chsql.Frag, len(stored))
+				for i, n := range stored {
+					names[i] = chsql.Lit(n)
+				}
+				arm = arm.Where(chsql.In(chsql.Col(metricCol), names...))
+			}
+			arm = arm.GroupBy(chsql.Col(metricCol))
+			if since := h.metadataSincePred(ctx, start); since != nil {
+				arm = arm.Having(since)
+			}
+			parts = append(parts, arm.Frag())
+		}
+		return chsql.NewQuery().
+			Select(chsql.As(distinctIdent("value"), "")).
+			From(chsql.Paren(chsql.UnionAll(parts...))).
+			OrderBy(chsql.Col("value"), false).
+			BuildCounted()
+	})
+}
+
+// enumerateHistogramBases runs build's statement over the histogram table and
+// returns the names it reads normalised to Prom metric-name grammar, nil when
+// no distinct histogram table is configured.
+func (h *Handler) enumerateHistogramBases(ctx context.Context, build func(tables []string) (string, []any, int)) ([]string, error) {
 	_, histogramTable := h.catalogNameTables()
 	if histogramTable == "" {
 		return nil, nil
 	}
-	upToEnd := !nowAnchored && windowEndsAtOrAfterNow(end)
 	names, err := timeCH(ctx, func() ([]string, error) {
-		return h.queryStringsDegradingUnknownTable(ctx, []string{histogramTable}, func(tables []string) (string, []any, int) {
-			if upToEnd {
-				return h.metricNamesUpToEndSQL(ctx, tables, start, end)
-			}
-			sql, physicalScans := h.metricNamesSQL(ctx, tables, start, end, nowAnchored)
-			return sql, nil, physicalScans
-		})
+		return h.queryStringsDegradingUnknownTable(ctx, []string{histogramTable}, build)
 	})
 	if err != nil {
 		return nil, classifyMetadataError(err)
@@ -1039,7 +1087,7 @@ func (h *Handler) catalogNameTables() (bareTables []string, histogramTable strin
 // Non-histogram inputs short-circuit through the no-op (single-element)
 // return of the expander.
 func (h *Handler) fetchLabelNamesMatched(
-	ctx context.Context, matchers []string, start, end time.Time, nowAnchored bool,
+	ctx context.Context, matchers []string, start, end time.Time,
 ) ([]string, error) {
 	// Fan-in batching (task #71): the variant fan-out across all matchers
 	// collapses into ONE combined query (chunked under CH's max_query_size
@@ -1049,7 +1097,7 @@ func (h *Handler) fetchLabelNamesMatched(
 	// (⌈N/K⌉ for a pathologically broad probe), same distinct key set the
 	// per-arm loop collected. start/end bound the closed metadata window
 	// each variant scans (zero = whole table).
-	variants, err := h.expandMetadataMatchers(ctx, matchers, start, end, nowAnchored)
+	variants, err := h.expandMetadataMatchers(ctx, matchers, start, end)
 	if err != nil {
 		return nil, err
 	}
@@ -1074,7 +1122,7 @@ func (h *Handler) fetchLabelNamesMatched(
 // histogram metric) also visits the three classic-histogram companion
 // variants. See expandBareHistogramMatcher for the rationale.
 func (h *Handler) fetchLabelValuesMatched(
-	ctx context.Context, name string, matchers []string, start, end time.Time, nowAnchored bool,
+	ctx context.Context, name string, matchers []string, start, end time.Time,
 ) ([]string, error) {
 	// Fan-in batching (task #71): the variant fan-out across all matchers
 	// collapses into ONE combined query (chunked under CH's max_query_size
@@ -1082,7 +1130,7 @@ func (h *Handler) fetchLabelValuesMatched(
 	// of the shared scan; the per-name value projection (the `__name__` /
 	// single-candidate / multi-candidate shapes) runs once over that union
 	// — N round-trips → 1 (⌈N/K⌉ for a pathologically broad probe).
-	variants, err := h.expandMetadataMatchers(ctx, matchers, start, end, nowAnchored)
+	variants, err := h.expandMetadataMatchers(ctx, matchers, start, end)
 	if err != nil {
 		return nil, err
 	}
@@ -1365,34 +1413,40 @@ func expandSeriesMatchers(
 // because the histogram-derived names it speaks about exist only as synthetic
 // companions of a stored base name (see regex_name_histogram.go).
 //
-// The base names present in the window are enumerated once whenever resolution
+// The base names the window can reach are enumerated once whenever resolution
 // needs them — for an unpinned selector, or for a bare equality-pinned name that
-// might be a classic-histogram base. This is the same enumeration the `__name__`
-// catalog answers from, so both surfaces agree on which families exist. A bare
-// pinned name expands to its synthetic companions only when that set contains
-// the base; ordinary gauges and counters keep one matcher variant instead of
-// paying for the histogram bucket/count/sum arms. Already-suffixed equality
-// matchers need no enumeration because their table routing is explicit.
+// might be a classic-histogram base ([Handler.histogramBaseCandidates]: every
+// base with a sample in the window, and possibly bases with samples after it
+// alone, whose companion variants read no row). A bare pinned name expands to
+// its synthetic companions only when that set contains the base; ordinary
+// gauges and counters keep one matcher variant instead of paying for the
+// histogram bucket/count/sum arms. Already-suffixed equality matchers need no
+// enumeration because their table routing is explicit.
 //
 // Only the caller's own matchers are classified, never the expanded variants:
 // the two expansions above fire exclusively on equality-pinned names, so a
 // derived variant is pinned by construction and re-examining it would buy an
 // extra parse per variant for a decision that cannot change.
 //
-// start/end/nowAnchored are the request's bounded metadata window; the
-// enumeration is scanned under exactly the bound the rest of the endpoint uses.
+// start/end are the request's bounded metadata window.
 func (h *Handler) expandMetadataMatchers(
-	ctx context.Context, matchers []string, start, end time.Time, nowAnchored bool,
+	ctx context.Context, matchers []string, start, end time.Time,
 ) ([]string, error) {
 	type unpinned struct {
 		nameMatchers []*labels.Matcher
 		other        []*labels.Matcher
 	}
 	var needResolution []unpinned
-	needsHistogramBases := false
+	// bareBaseSpellings are the stored spellings of every bare pinned name:
+	// the only histogram rows a companion variant of one can read
+	// ([promql.MetricNameCandidates] is the selector lowering's own
+	// resolution of a pinned name), so when no unpinned selector needs every
+	// base, the enumeration reads only those names. A base found only under
+	// another spelling would add companion variants that read no row.
+	var bareBaseSpellings []string
 	for _, matcher := range matchers {
-		if _, ok := bareHistogramBaseName(h.parser, matcher); ok {
-			needsHistogramBases = true
+		if base, ok := bareHistogramBaseName(h.parser, matcher); ok {
+			bareBaseSpellings = append(bareBaseSpellings, promql.MetricNameCandidates(base)...)
 		}
 		nameMatchers, other, ok := unpinnedMetricNameMatchers(h.parser, matcher)
 		if !ok {
@@ -1402,9 +1456,13 @@ func (h *Handler) expandMetadataMatchers(
 	}
 
 	var bases []string
-	if needsHistogramBases || len(needResolution) > 0 {
+	if len(bareBaseSpellings) > 0 || len(needResolution) > 0 {
+		stored := bareBaseSpellings
+		if len(needResolution) > 0 || storedNamesBytes(stored) > maxRenderedQueryBytes {
+			stored = nil
+		}
 		var err error
-		bases, err = h.histogramBaseNames(ctx, start, end, nowAnchored)
+		bases, err = h.histogramBaseCandidates(ctx, start, end, stored)
 		if err != nil {
 			return nil, err
 		}
@@ -1436,6 +1494,17 @@ func (h *Handler) expandMetadataMatchers(
 		}
 	}
 	return variants, nil
+}
+
+// storedNamesBytes is the size the names take as bound literals of one
+// statement. A list larger than maxRenderedQueryBytes is not bound into one:
+// the enumeration reads every name instead.
+func storedNamesBytes(names []string) int {
+	total := 0
+	for _, n := range names {
+		total += argLiteralBytes(n)
+	}
+	return total
 }
 
 // fetchSeries lowers every matcher variant to a Sample-projecting

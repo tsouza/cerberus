@@ -974,6 +974,60 @@ var fixtureInserts = []namedStmt{
             ) AS i
         )`,
 	},
+	// compat_meta_plain, compat.meta.dotted and compat_méta_utf8: one gauge
+	// series per stored metric-name form a regex `__name__` matcher reads —
+	// Prometheus grammar, OTel-dotted and non-ASCII — under their own job, so
+	// no corpus query selects them. The metadata-parity driver
+	// (cmd/metadata-parity) compares the metadata endpoints' answers to
+	// `match[]` selectors over them.
+	{
+		name: "compat_meta_plain",
+		sql: `INSERT INTO otel_metrics_gauge
+            (ResourceAttributes, MetricName, MetricDescription, MetricUnit,
+             Attributes, StartTimeUnix, TimeUnix, Value)
+        SELECT
+            map(),
+            'compat_meta_plain',
+            '',
+            '',
+            map('job', 'metadata_names', 'form', 'plain'),
+            toDateTime64({anchor:String}, 9),
+            toDateTime64({anchor:String}, 9) + INTERVAL step * {step_seconds:UInt64} SECOND,
+            1.0
+        FROM (SELECT number AS step FROM numbers({steps:UInt64})) AS s`,
+	},
+	{
+		name: "compat.meta.dotted",
+		sql: `INSERT INTO otel_metrics_gauge
+            (ResourceAttributes, MetricName, MetricDescription, MetricUnit,
+             Attributes, StartTimeUnix, TimeUnix, Value)
+        SELECT
+            map(),
+            'compat.meta.dotted',
+            '',
+            '',
+            map('job', 'metadata_names', 'form', 'dotted'),
+            toDateTime64({anchor:String}, 9),
+            toDateTime64({anchor:String}, 9) + INTERVAL step * {step_seconds:UInt64} SECOND,
+            1.0
+        FROM (SELECT number AS step FROM numbers({steps:UInt64})) AS s`,
+	},
+	{
+		name: "compat_méta_utf8",
+		sql: `INSERT INTO otel_metrics_gauge
+            (ResourceAttributes, MetricName, MetricDescription, MetricUnit,
+             Attributes, StartTimeUnix, TimeUnix, Value)
+        SELECT
+            map(),
+            'compat_méta_utf8',
+            '',
+            '',
+            map('job', 'metadata_names', 'form', 'utf8'),
+            toDateTime64({anchor:String}, 9),
+            toDateTime64({anchor:String}, 9) + INTERVAL step * {step_seconds:UInt64} SECOND,
+            1.0
+        FROM (SELECT number AS step FROM numbers({steps:UInt64})) AS s`,
+	},
 	// demo_gauge_with_nan_run: 1 instance, gauge carrying a 2-sample
 	// NaN-NaN run in the middle of the window. `changes()`'s Prom-parity
 	// carve-out (#1489) only fires on a NaN-adjacent-to-NaN pair — a lone
