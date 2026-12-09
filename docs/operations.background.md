@@ -660,11 +660,15 @@ root scope, and the spec lanes — the complement is computed in the same
 statement as the ranking, behind a condition on the ranking's scalar
 (`length(_cerberus_chosen_first) < limit`). ClickHouse substitutes the scalar
 before it plans the rest, so a false condition folds the complement's read
-away. That alone left the right side of a join and a recursive closure
-evaluated, so the condition is also pushed into every leaf of the
-complement, which then reads nothing. The handler's two-phase shapes run the
-complement as a statement of their own, only when the ranking leaves places
-free, which needs no such gate.
+away. That alone left the right side of a join evaluated (0.67M rather than
+0.82M rows for `{ rootName = "GET /api/7" }` over 8M spans on ClickHouse 26.8),
+so the condition is also pushed into every leaf of a complement with no
+recursive closure, which then reads nothing. Inside a recursive closure the
+leaf condition is tested at every step, and made a structure-tab spec fixture
+twenty times slower, so a complement holding one is gated by the outer
+condition alone. The handler's two-phase shapes run the complement as a
+statement of their own, only when the ranking leaves places free, which needs
+no such gate.
 
 A spanset aggregate answers with its value over the whole trace, so a search
 ending in one reads its rows over the widened window for the traces with an
