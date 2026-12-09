@@ -2757,8 +2757,8 @@ func rawLabelValueExpr(s schema.Metrics, promLabel string) chplan.Expr {
 //     `max_query_size` (code 62) on the metrics-explorer broad probe,
 //     while the IN tuple renders the column once + N `?` placeholders.
 //   - `__name__=~"<re>"`  → `match(MetricName, re) OR
-//     (<grammar> AND match(replaceRegexpAll(MetricName,
-//     '[^a-zA-Z0-9_:]', '_'), re))`. The regex cannot be re-expanded
+//     (match(replaceRegexpAll(MetricName, '[^a-zA-Z0-9_:]', '_'), re)
+//     AND <grammar>)`. The regex cannot be re-expanded
 //     across the candidate powerset (that would change its meaning), so
 //     instead the COLUMN side is normalised: the second arm mirrors
 //     `format.OTelToPromMetric` in SQL so an underscored pattern
@@ -2770,8 +2770,8 @@ func rawLabelValueExpr(s schema.Metrics, promLabel string) chplan.Expr {
 //     grammar, so the regex reads each series under its stored name and
 //     under the name every endpoint returns it by, and under no spelling
 //     no endpoint returns.
-//   - `__name__!~"<re>"` → `NOT match(MetricName, re) AND (NOT <grammar>
-//     OR NOT match(<normalised>, re))`: the stored and wire spellings are
+//   - `__name__!~"<re>"` → `NOT match(MetricName, re) AND (NOT
+//     match(<normalised>, re) OR NOT <grammar>)`: the stored and wire spellings are
 //     one logical series set, so the negation must reject both.
 //
 // The wire spells a stored name in the Prometheus grammar exactly when
@@ -2843,11 +2843,15 @@ func metricNamePredicateOn(m *labels.Matcher, s schema.Metrics, nameExpr func() 
 		// The spelling of the whole name the arm's rows carry: a synthetic
 		// companion name is spelled by itself, not by its stored base.
 		grammar := grammarWireSpelling(nameExpr())
+		// The normalised match comes first: ClickHouse evaluates the second
+		// operand of AND / OR only on the rows the first leaves undecided,
+		// so the spelling check runs only for a name whose normalised
+		// spelling the regex matches.
 		if m.Type == labels.MatchNotRegexp {
-			wire := &chplan.Binary{Op: chplan.OpOr, Left: &chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{grammar}}, Right: normalized}
+			wire := &chplan.Binary{Op: chplan.OpOr, Left: normalized, Right: &chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{grammar}}}
 			return &chplan.Binary{Op: chplan.OpAnd, Left: single, Right: wire}
 		}
-		wire := &chplan.Binary{Op: chplan.OpAnd, Left: grammar, Right: normalized}
+		wire := &chplan.Binary{Op: chplan.OpAnd, Left: normalized, Right: grammar}
 		return &chplan.Binary{Op: chplan.OpOr, Left: single, Right: wire}
 	}
 	if m.Type != labels.MatchEqual && m.Type != labels.MatchNotEqual {
@@ -2890,15 +2894,18 @@ func metricNamePredicateOn(m *labels.Matcher, s schema.Metrics, nameExpr func() 
 // first character of the grammar; one whose Prometheus-grammar spelling
 // starts with `__`; and the separator sequences the candidate enumeration
 // reaches, below its cap (the dot powerset, the dot / slash / underscore
-// zones) and past it (the uniform expansions). promNonSeparatorPattern is
-// the character a separator sequence drops.
+// zones) and past it (the uniform expansions). promGrammarCharPattern is a
+// character of the grammar other than `_`: dropping every one from a name
+// of grammar characters and separators leaves its separators. No pattern
+// can match an invalid UTF-8 byte, in either reading, so none needs the
+// emitter's invalid-UTF-8 guard.
 const (
 	promMetricNamePattern        = `[a-zA-Z_:][a-zA-Z0-9_:]*`
 	promSeparatedNamePattern     = `[a-zA-Z_:][a-zA-Z0-9_:./]*`
-	promDoubleUnderscorePattern  = `_[_./].*`
+	promDoubleUnderscorePattern  = `_[_./][a-zA-Z0-9_:./]*`
 	promCappedSeparatorsPattern  = `[_.]*|\.*/*_*`
 	promUniformSeparatorsPattern = `\.*|/*`
-	promNonSeparatorPattern      = `[^_./]`
+	promGrammarCharPattern       = `[a-zA-Z0-9:]`
 )
 
 // grammarWireSpelling returns the predicate that holds exactly for a
@@ -2917,11 +2924,13 @@ func grammarWireSpelling(name chplan.Expr) chplan.Expr {
 	match := func(subject chplan.Expr, pattern string) chplan.Expr {
 		return &chplan.Binary{Op: chplan.OpMatch, Left: subject, Right: &chplan.LitString{V: pattern}}
 	}
-	// The separators after the first character, in order.
+	// The separators after the first character, in order, for a name the
+	// separated-name pattern accepts; the conjunction below reads them only
+	// for such a name.
 	separators := func() chplan.Expr {
 		return &chplan.FuncCall{Fn: chplan.FnRegexReplaceAll, Args: []chplan.Expr{
 			&chplan.FuncCall{Fn: chplan.FnSubstring, Args: []chplan.Expr{chplan.CloneExpr(name), &chplan.LitInt{V: 2}}},
-			&chplan.LitString{V: promNonSeparatorPattern},
+			&chplan.LitString{V: promGrammarCharPattern},
 			&chplan.LitString{V: ""},
 		}}
 	}
