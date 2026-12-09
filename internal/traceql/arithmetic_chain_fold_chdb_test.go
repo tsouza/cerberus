@@ -66,6 +66,14 @@ func TestLongIntegerChainAnswersTempo_ChDB(t *testing.T) {
 	// … > 0 }`, holds about 32,760 operations.
 	const tallest = 32000
 	ones := func(op string, n int) string { return strings.Repeat(" "+op+" 1", n) }
+	// moduloPeriod is longPeriod operations `% 1000`, `% 1001`, …; powerPairs
+	// is the number of `^ 2 % 5` pairs of the alternating chain, 2500 = 1 mod 3.
+	const longPeriod, powerPairs = 100, 2500
+	var period strings.Builder
+	for i := range longPeriod {
+		period.WriteString(" % " + strconv.Itoa(1000+i))
+	}
+	moduloPeriod := period.String()
 	for _, tc := range []arithmeticChainCase{
 		// a / 1 ×n is a: a > 0.
 		{"divisions", "{ .a" + ones("/", tallest) + " > 0 }", []string{"half", "one", "two"}},
@@ -85,6 +93,26 @@ func TestLongIntegerChainAnswersTempo_ChDB(t *testing.T) {
 		// Alternating operations: a / 2 * 2 is 0 for a = ±1, 2 for 2, and
 		// 0.5 for half, where 1.0 / 2 * 2 would be 1.
 		{"alternating", "{ .a" + strings.Repeat(" / 2 * 2", tallest/2) + " = 0 }", []string{"minus_one", "one"}},
+		// A period longer than an unrolled fold takes: a % 1000 % 1001 … is
+		// a for every a here.
+		{"long period", "{ .a" + strings.Repeat(moduloPeriod, tallest/longPeriod) + " >= 0 }", []string{"half", "one", "two"}},
+		// x ^ 2 is int(math.Pow(2, x)) over an integer x, math.Pow(x, 2)
+		// over a float: 1 cycles through 2, 4, 1 under `^ 2 % 5`, and -1
+		// through 0 (2^-1 truncates), 1, 2, 4; 0.5 squares down to 0.
+		{"alternating powers", "{ " + strings.Repeat("((", powerPairs) + ".a" + strings.Repeat(" ^ 2) % 5)", powerPairs) + " = 2 }", []string{"one"}},
+		{"alternating powers, four", "{ " + strings.Repeat("((", powerPairs) + ".a" + strings.Repeat(" ^ 2) % 5)", powerPairs) + " = 4 }", []string{"minus_one", "two"}},
+		{"alternating powers, float", "{ " + strings.Repeat("((", powerPairs) + ".a" + strings.Repeat(" ^ 2) % 5)", powerPairs) + " = 0 }", []string{"half"}},
+		// 70 ^ 2 is int(math.Pow(2, 70)), past the int64 range: math.MinInt64
+		// on amd64. Adding -1 wraps to math.MaxInt64; any other a keeps it
+		// negative.
+		{"power past int64", "{ (70 ^ 2 + .a" + strings.Repeat(" + 0", tallest) + ") / 1 > 0 }", []string{"minus_one"}},
+		// A `^` chain the nested lowering nests past ClickHouse's
+		// max_ast_depth: a ^ 1 ^ … is 1 for an integer a.
+		{"power chain", "{ .a" + ones("^", 3500) + " = 1 }", []string{"minus_one", "one", "two"}},
+		// 1000 / (1000 / (… / a)), an even number of divisions, is a for a
+		// dividing 1000, and 0.5 for half.
+		{"flipped divisions", "{ " + strings.Repeat("1000 / (", tallest) + ".a" + strings.Repeat(")", tallest) + " = 2 }", []string{"two"}},
+		{"flipped float divisions", "{ " + strings.Repeat("1000 / (", tallest) + ".a" + strings.Repeat(")", tallest) + " = 0.5 }", []string{"half"}},
 		// Over two attributes each operation is an integer one where both
 		// its operands are integers: a / c is 1 / 2 = 0 for one, -1 / 1.5
 		// for minus_one, 2 / -1 = -2 for two, and 0.5 / 2 for half.

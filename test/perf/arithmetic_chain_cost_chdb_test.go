@@ -355,22 +355,42 @@ const tallIntegerChainStatementBytes = 16 << 10
 // chains PRONG 3 lowers.
 var tallIntegerChainUnits = []string{" / 1", " % 7", " ^ 1"}
 
-// The chains PRONG 3 times: of treeChainOperations operations, the most
+// foldedChainShapes are the chains PRONG 3 times, each a unit of
+// operations repeated: at treeOperations operations, the most
 // lowerIntegerTree computes (internal/traceql's
-// maxRegionedArithmeticOperations), and of one more, the shortest
-// lowerIntegerChain folds, over foldedChainRows spans, as many as the tree
-// computes in about a second. A `^` chain that long is past ClickHouse's
-// max_ast_depth in the tree, so only `/` and `%` are timed.
+// maxRegionedArithmeticOperations, or maxPowerTreeOperations with a `^`),
+// and one unit more, which lowerIntegerChain folds, over foldedChainRows
+// spans, as many as the tree computes in about a second. The `% 1000 % 1001
+// …` unit repeats a period of foldedChainPeriod operations, the longest a
+// fold nests in place.
+var foldedChainShapes = []struct {
+	unit                           string
+	unitOperations, treeOperations int
+}{
+	{" / 1", 1, 4096},
+	{" % 7", 1, 4096},
+	{" ^ 1", 1, 2048},
+	{periodicModuloUnit(), foldedChainPeriod, 4096},
+}
+
 const (
-	treeChainOperations = 4096
-	foldedChainRows     = 20_000
+	foldedChainRows   = 20_000
+	foldedChainPeriod = 16
 )
 
-var foldedChainUnits = []string{" / 1", " % 7"}
+// periodicModuloUnit is `% 1000 % 1001 …`, foldedChainPeriod operations.
+func periodicModuloUnit() string {
+	var b strings.Builder
+	for i := range foldedChainPeriod {
+		fmt.Fprintf(&b, " %% %d", 1000+i)
+	}
+	return b.String()
+}
 
 // foldedChainWallRatioBound is the most the shortest folded chain's wall may
 // be over the longest tree's: no slower, with headroom for runner noise. The
-// fold measured 0.3x the tree in chDB 26.5.
+// fold measured 0.12x the tree for `/`, 0.45x for `%` and 0.4x for `^` in
+// chDB 26.5.
 const foldedChainWallRatioBound = 1.5
 
 func TestTallIntegerChainCost(t *testing.T) {
@@ -400,23 +420,30 @@ func TestTallIntegerChainCost(t *testing.T) {
 	}
 	t.Cleanup(func() { _, _ = sessionQuery(sess, "DROP TABLE IF EXISTS otel_traces") })
 	chain := func(unit string, n int) string { return "{ .a" + strings.Repeat(unit, n) + " > 1 }" }
-	for _, unit := range foldedChainUnits {
-		treeSQL, _, _ := lowerSearchSQL(chain(unit, treeChainOperations))
-		foldedSQL, _, _ := lowerSearchSQL(chain(unit, treeChainOperations+1))
-		if len(foldedSQL) >= len(treeSQL) {
-			t.Fatalf("%q: the %d-operation chain renders %d bytes, the %d-operation one %d: the longer one is not folded",
-				unit, treeChainOperations+1, len(foldedSQL), treeChainOperations, len(treeSQL))
+	for _, shape := range foldedChainShapes {
+		units := shape.treeOperations / shape.unitOperations
+		treeQuery, foldedQuery := chain(shape.unit, units), chain(shape.unit, units+1)
+		treeSQL, _, err := lowerSearchSQL(treeQuery)
+		if err != nil {
+			t.Fatalf("%.20q, %d operations: %v", shape.unit, shape.treeOperations, err)
 		}
-		tree := bestOfSessionWall(t, sess, chain(unit, treeChainOperations))
-		folded := bestOfSessionWall(t, sess, chain(unit, treeChainOperations+1))
+		foldedSQL, _, err := lowerSearchSQL(foldedQuery)
+		if err != nil {
+			t.Fatalf("%.20q, %d operations: %v", shape.unit, shape.treeOperations+shape.unitOperations, err)
+		}
+		if len(foldedSQL) >= len(treeSQL) {
+			t.Fatalf("%.20q: %d operations render %d bytes, %d render %d: the longer chain is not folded",
+				shape.unit, shape.treeOperations+shape.unitOperations, len(foldedSQL), shape.treeOperations, len(treeSQL))
+		}
+		tree, folded := bestOfSessionWall(t, sess, treeQuery), bestOfSessionWall(t, sess, foldedQuery)
 		ratio := folded.wall / tree.wall
-		t.Logf("%q: %d operations %.1fms, %d %.1fms: %.2fx", unit, treeChainOperations, tree.wall*1000,
-			treeChainOperations+1, folded.wall*1000, ratio)
+		t.Logf("%.20q: %d operations %.1fms, %d %.1fms: %.2fx", shape.unit, shape.treeOperations, tree.wall*1000,
+			shape.treeOperations+shape.unitOperations, folded.wall*1000, ratio)
 		if folded.rows != tree.rows {
-			t.Errorf("%q: the folded chain reads %q, the tree %q", unit, folded.rows, tree.rows)
+			t.Errorf("%.20q: the folded chain reads %q, the tree %q", shape.unit, folded.rows, tree.rows)
 		}
 		if ratio > foldedChainWallRatioBound {
-			t.Errorf("%q: the folded chain took %.2fx the tree's wall, past %.1fx", unit, ratio, foldedChainWallRatioBound)
+			t.Errorf("%.20q: the folded chain took %.2fx the tree's wall, past %.1fx", shape.unit, ratio, foldedChainWallRatioBound)
 		}
 	}
 }

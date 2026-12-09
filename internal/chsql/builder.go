@@ -1124,9 +1124,12 @@ var goModuloSQL = func() string {
 	}
 	shift := "(" + exponent("__mx") + " - " + exponent("__my") + ")"
 	my := significand("__my")
-	narrowed := "toUInt64(bitShiftLeft(toUInt128(" + significand("__mx") + "), toUInt8(least(" + shift + ", " + narrow + "))) % " + my + ")"
+	// A divisor of 0 takes the NaN branch; the remainder divides by at least
+	// 1 so that it raises nothing where ClickHouse evaluates every branch.
+	divisor := "greatest(" + my + ", 1)"
+	narrowed := "toUInt64(bitShiftLeft(toUInt128(" + significand("__mx") + "), toUInt8(least(" + shift + ", " + narrow + "))) % " + divisor + ")"
 	remainder := "arrayFold((__macc, __mi) -> toUInt64(bitShiftLeft(toUInt256(__macc), toUInt8(least(" +
-		shift + " - " + narrow + " - " + wide + " * __mi, " + wide + "))) % " + my + "), " +
+		shift + " - " + narrow + " - " + wide + " * __mi, " + wide + "))) % " + divisor + "), " +
 		"range(intDiv(greatest(" + shift + ", " + narrow + ") - " + narrow + " + " + wide + " - 1, " + wide + ")), " +
 		narrowed + ")"
 	return "multiIf(NOT isFinite(__mx) OR isNaN(__my) OR __my = 0, nan, " +

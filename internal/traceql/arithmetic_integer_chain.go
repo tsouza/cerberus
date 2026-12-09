@@ -4,6 +4,7 @@
 package traceql
 
 import (
+	"math"
 	"slices"
 
 	traceql "github.com/tsouza/cerberus/internal/traceql/ast"
@@ -12,18 +13,31 @@ import (
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
-// An unrolled fold (unrolledFold) computes as many operations in one step of
-// ClickHouse's arrayFold as its lambda holds within foldBodyElements AST
-// elements and foldBodyDepth AST levels, and at most maxFoldUnroll. A step of
-// arrayFold costs about 25 ns a row whatever its lambda computes, about
-// twenty integer divisions, and the arrays it folds over are materialised
-// for each row. Each operation nests in the one before it, and ClickHouse
-// refuses a statement deeper than max_ast_depth (1000 by default).
+// A run of a chain that repeats a period of at most maxChainPeriod
+// operations is an unrolled fold (chainFold): each step of ClickHouse's
+// arrayFold computes as many periods as its lambda holds within
+// foldBodyElements AST elements and foldBodyDepth AST levels. A step of
+// arrayFold costs a row about as much as twenty integer divisions, whatever
+// its lambda computes, and the arrays it folds over are materialised for
+// each row; each operation nests in the one before it, and ClickHouse
+// refuses a statement deeper than max_ast_depth (1000 by default). A chain
+// split into more than maxChainSegments runs is one fold over its operands
+// instead, as each run's fold nests in the next one's.
 const (
 	foldBodyElements = 512
 	foldBodyDepth    = 256
-	maxFoldUnroll    = 128
+	maxChainPeriod   = 16
+	maxChainSegments = 8
 )
+
+// maxPowerTreeOperations is the longest integer chain holding a `^` that
+// lowerIntegerTree lowers; a longer one is lowerIntegerChain's. The tree
+// nests a chain of `^`, which groups to the right, past ClickHouse's
+// max_ast_depth from about 3,500 operations. Measured on chDB 26.5 over
+// 20,000 spans, the chain lowering computed `.a ^ 1 ^ …` of 2,049
+// operations in 0.4x the tree's wall, and 2,200 operations alternating `^ 2`
+// and `% 5` in 0.11x.
+const maxPowerTreeOperations = 2048
 
 // The AST a function call or an operator costs ClickHouse's parser: an
 // element, and two levels (the function and its argument list) above its
@@ -36,14 +50,19 @@ const (
 	moduloASTDepth    = 10
 )
 
-// The types of a chain fold's value so far, an integer operation's and a
-// float one's, which an integer `^`'s truncated float (integerOperation) is
-// too; and int64Type, which such a `^` converts to where an Int64 holds it.
+// The types of a chain fold's value so far: an integer operation's and a
+// float one's; and int64Type, which an integer `^`'s truncated float
+// converts to.
 const (
 	nullableInt64Type   = "Nullable(Int64)"
 	nullableFloat64Type = "Nullable(Float64)"
 	int64Type           = "Int64"
 )
+
+// goIntOverflow is Go's conversion of a float64 that no int holds, NaN or
+// an infinity included, to int on amd64, the platform reference Tempo runs
+// on: intPow's int(math.Pow(…)) for a power past the int64 range.
+const goIntOverflow = math.MinInt64
 
 // integerChainStep is one operation of an integer chain: the value so far
 // combined with an operand, `acc op operand`, or `operand op acc` when
@@ -68,22 +87,34 @@ type chainOperand struct {
 	attribute      string
 }
 
+// chainReads is which of its operands' values a chain fold reads.
+type chainReads int
+
+const (
+	readsInteger chainReads = iota
+	readsValue
+	readsBoth
+)
+
 // lowerIntegerChain lowers an integer arithmetic expression that is one
-// chain (arithmeticSpine) of more than maxRegionedArithmeticOperations
-// operations over attributes, intrinsic columns and integer literals, in
-// arrayFolds over its operands, in one lambda that reads each attribute once
-// (arithmeticScope).
+// chain (arithmeticSpine) of operations over attributes, intrinsic columns
+// and integer literals, longer than lowerIntegerTree lowers
+// (maxRegionedArithmeticOperations, or maxPowerTreeOperations for a chain
+// holding a `^`), in arrayFolds over its operands (chainFold), in one lambda
+// that reads each attribute once (arithmeticScope). An operation over two
+// integers computes as BinaryOperation.execute does: Go's int64 arithmetic,
+// Tempo's error for a `/` or `%` by zero, and for `x ^ y` int(math.Pow(y,
+// x)) (integerPower); any other computes in float64.
 //
 // A chain over one attribute, read any number of times, is computed as
 // lowerIntegerTree computes it: the operations before the attribute's first
 // read are over integers alone, computed in integers; from there on every
 // operation is over the attribute, so where its text is an integer the
 // chain's value is the rest of the chain computed in integers, and anywhere
-// else the rest computed in floats from the integer value so far. Each is a
-// fold over the operands (integerChainFolds, chainFold), and ClickHouse
-// computes only the one the span takes. A chain over more attributes is one
-// fold whose value so far is the integer value and the float value
-// (tupleChain).
+// else the rest computed in floats from the integer value so far. ClickHouse
+// computes only the one of the two the span takes. A chain over more
+// attributes computes, at each operation, the pair of its integer value and
+// its float value (tupleChain).
 //
 // ok is false for an expression that is not one such chain, whose operands
 // lowerIntegerTree lowers.
@@ -92,7 +123,8 @@ func lowerIntegerChain(b *traceql.BinaryOperation, s schema.Traces, value bool) 
 	if err != nil {
 		return nil, true, err
 	}
-	if len(spine.steps) <= maxRegionedArithmeticOperations {
+	powers := slices.ContainsFunc(spine.steps, func(st spineStep) bool { return st.op == chplan.OpPow })
+	if len(spine.steps) <= maxRegionedArithmeticOperations && (!powers || len(spine.steps) <= maxPowerTreeOperations) {
 		return nil, false, nil
 	}
 	c := &integerChain{s: s, value: value, scope: newArithmeticScope(&arithmeticNames{})}
@@ -129,25 +161,21 @@ func lowerIntegerChain(b *traceql.BinaryOperation, s schema.Traces, value bool) 
 		read = 0
 	}
 	if read < 0 {
-		integer, _ := c.integerChainFolds(first.integer, false, steps, nil)
-		return c.scope.close(integer), true, nil
+		return c.scope.close(c.integerValue(first.integer, steps, nil)), true, nil
 	}
 	// The operations before the attribute read only literals and columns;
 	// both branches read their value, bound once.
-	prefix, prefixPower := c.integerChainFolds(first.integer, false, steps[:read], nil)
+	prefix := c.integerValue(first.integer, steps[:read], nil)
 	if read > 0 {
 		prefix = c.scope.bind("", prefix)
 	}
 	isInt := &chplan.FuncCall{Fn: chplan.FnIsNotNull, Args: []chplan.Expr{chplan.CloneExpr(c.attributeInteger)}}
-	integer, power := c.integerChainFolds(prefix, prefixPower, steps[read:], []chplan.Expr{isInt})
-	if !power {
-		integer = &chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{integer}}
-	}
+	integer := &chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{c.integerValue(prefix, steps[read:], []chplan.Expr{isInt})}}
 	start := first.value
 	if first.attribute == "" {
 		start = &chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{chplan.CloneExpr(prefix)}}
 	}
-	float := c.chainFold(start, steps[read:], nullableFloat64Type, func(code chainCode, acc chplan.Expr, x chainOperand) chplan.Expr {
+	float := c.chainFold(start, steps[read:], nullableFloat64Type, readsValue, func(code chainCode, acc chplan.Expr, x chainOperand) chplan.Expr {
 		l, r := acc, x.value
 		if code.flipped {
 			l, r = r, l
@@ -223,68 +251,59 @@ func (c *integerChain) operand(e traceql.FieldExpression) (x chainOperand, ok bo
 	return x, true, nil
 }
 
-// integerChainFolds is the integer value of steps over the integer value
-// acc, which is the truncated float of a `^` when power: folds over runs of
-// operations of one kind, the integer `^` computing in Float64 and the
-// others in Int64. A `/` or `%` by 0 fails the query with Tempo's error
-// where isInt holds. power reports whether the value is a `^`'s.
-func (c *integerChain) integerChainFolds(acc chplan.Expr, power bool, steps []integerChainStep, isInt []chplan.Expr) (chplan.Expr, bool) {
-	for i := 0; i < len(steps); {
-		runPower := steps[i].op == chplan.OpPow
-		end := i
-		for end < len(steps) && (steps[end].op == chplan.OpPow) == runPower {
-			end++
+// integerValue is the integer value of steps over the integer value acc,
+// every operand an integer: a chainFold in Int64. A `/` or `%` by 0 fails
+// the query with Tempo's error where isInt holds; over divisors that are
+// all non-zero literals it raises nothing.
+func (c *integerChain) integerValue(acc chplan.Expr, steps []integerChainStep, isInt []chplan.Expr) chplan.Expr {
+	raises := slices.ContainsFunc(steps, func(st integerChainStep) bool {
+		lit, ok := st.operand.integer.(*chplan.LitInt)
+		return st.flipped || !ok || lit.V == 0
+	})
+	return c.chainFold(acc, steps, nullableInt64Type, readsInteger, func(code chainCode, acc chplan.Expr, x chainOperand) chplan.Expr {
+		l, r := acc, x.integer
+		if code.flipped {
+			l, r = r, l
 		}
-		typ := nullableInt64Type
 		switch {
-		case runPower && !power:
-			typ, acc = nullableFloat64Type, &chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{acc}}
-		case runPower:
-			typ = nullableFloat64Type
-		case power:
-			// Tempo's int(math.Pow(…)) where an Int64 holds it.
-			acc = &chplan.FuncCall{Fn: chplan.FnAccurateCastOrNull, Args: []chplan.Expr{acc, &chplan.InlineString{V: int64Type}}}
+		case code.op == chplan.OpPow:
+			// Both operands are integers here.
+			return &chplan.FuncCall{Fn: chplan.FnIfNull, Args: []chplan.Expr{integerPower(l, r), goIntOverflowValue()}}
+		case !raises && code.op == chplan.OpDiv:
+			return &chplan.FuncCall{Fn: chplan.FnIntDiv, Args: []chplan.Expr{l, r}}
+		case !raises && code.op == chplan.OpMod:
+			return &chplan.FuncCall{Fn: chplan.FnModulo, Args: []chplan.Expr{l, r}}
 		}
-		// Over divisors that are all non-zero literals, a `/` or `%` raises
-		// nothing.
-		raises := slices.ContainsFunc(steps[i:end], func(st integerChainStep) bool {
-			lit, ok := st.operand.integer.(*chplan.LitInt)
-			return st.flipped || !ok || lit.V == 0
-		})
-		acc = c.chainFold(acc, steps[i:end], typ, func(code chainCode, acc chplan.Expr, x chainOperand) chplan.Expr {
-			l, r := acc, x.integer
-			if code.flipped {
-				l, r = r, l
-			}
-			if !raises {
-				switch code.op {
-				case chplan.OpDiv:
-					return &chplan.FuncCall{Fn: chplan.FnIntDiv, Args: []chplan.Expr{l, r}}
-				case chplan.OpMod:
-					return &chplan.FuncCall{Fn: chplan.FnModulo, Args: []chplan.Expr{l, r}}
-				}
-			}
-			return integerOperation(code.op, l, r, isInt)
-		})
-		power, i = runPower, end
-	}
-	return acc, power
+		return integerOperation(code.op, l, r, isInt)
+	})
+}
+
+// integerPower is `l ^ r` over two integers as an Int64: intPow(r, l),
+// integerOperation's truncated float, NULL where no Int64 holds it or an
+// operand is NULL.
+func integerPower(l, r chplan.Expr) chplan.Expr {
+	return &chplan.FuncCall{Fn: chplan.FnAccurateCastOrNull, Args: []chplan.Expr{
+		integerOperation(chplan.OpPow, l, r, nil), &chplan.InlineString{V: int64Type},
+	}}
+}
+
+// goIntOverflowValue is goIntOverflow as an Int64.
+func goIntOverflowValue() chplan.Expr {
+	return &chplan.FuncCall{Fn: chplan.FnToInt64, Args: []chplan.Expr{&chplan.LitInt{V: goIntOverflow}}}
 }
 
 // tupleChain is the float value of a chain over more than one attribute,
 // from first: a chainFold whose value so far is a Tuple(Nullable(Int64),
 // Nullable(Float64)) (integerFoldType) of the integer value, NULL where an
 // operand under it is not an integer, and the float value, as an
-// integerFold's. An operation over two integers computes as integerOperation
-// does, raising Tempo's error for a `/` or `%` by zero; any other computes
-// as the float lowering does over the float values. An integer `^` over two
-// integers is the truncated float integerOperation computes, whose integer
-// value is NULL where an Int64 cannot hold it.
+// integerFold's. An operation over two integers computes as integerValue
+// computes it, raising Tempo's error for a `/` or `%` by zero; any other
+// computes as the float lowering does over the float values.
 func (c *integerChain) tupleChain(first chainOperand, steps []integerChainStep) chplan.Expr {
 	tuple := func(integer, value chplan.Expr) chplan.Expr {
 		return &chplan.FuncCall{Fn: chplan.FnTuple, Args: []chplan.Expr{integer, value}}
 	}
-	fold := c.chainFold(tuple(first.integer, first.value), steps, integerFoldType, func(code chainCode, acc chplan.Expr, x chainOperand) chplan.Expr {
+	fold := c.chainFold(tuple(first.integer, first.value), steps, integerFoldType, readsBoth, func(code chainCode, acc chplan.Expr, x chainOperand) chplan.Expr {
 		element := func(i int) chplan.Expr {
 			return &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{chplan.CloneExpr(acc), &chplan.LitInt{V: int64(i)}}}
 		}
@@ -292,57 +311,66 @@ func (c *integerChain) tupleChain(first chainOperand, steps []integerChainStep) 
 		if code.flipped {
 			li, ri, lv, rv = ri, li, rv, lv
 		}
-		dividend := &chplan.FuncCall{Fn: chplan.FnIsNotNull, Args: []chplan.Expr{chplan.CloneExpr(li)}}
-		integer := integerOperation(code.op, li, ri, []chplan.Expr{dividend})
-		float := floatStep(code.op, lv, rv, c.value)
-		isInteger := &chplan.FuncCall{Fn: chplan.FnIsNotNull, Args: []chplan.Expr{chplan.CloneExpr(integer)}}
+		isInteger := func(e chplan.Expr) chplan.Expr {
+			return &chplan.FuncCall{Fn: chplan.FnIsNotNull, Args: []chplan.Expr{chplan.CloneExpr(e)}}
+		}
+		var integer chplan.Expr
 		if code.op == chplan.OpPow {
-			return tuple(
-				&chplan.FuncCall{Fn: chplan.FnAccurateCastOrNull, Args: []chplan.Expr{integer, &chplan.InlineString{V: int64Type}}},
-				&chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{isInteger, chplan.CloneExpr(integer), float}},
-			)
+			integer = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
+				&chplan.Binary{Op: chplan.OpAnd, Left: isInteger(li), Right: isInteger(ri)},
+				&chplan.FuncCall{Fn: chplan.FnIfNull, Args: []chplan.Expr{integerPower(li, ri), goIntOverflowValue()}},
+				&chplan.LitNull{},
+			}}
+		} else {
+			integer = integerOperation(code.op, li, ri, []chplan.Expr{isInteger(li)})
 		}
 		return tuple(integer, &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
-			isInteger, &chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{chplan.CloneExpr(integer)}}, float,
+			isInteger(integer), &chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{chplan.CloneExpr(integer)}}, floatStep(code.op, lv, rv, c.value),
 		}})
 	})
 	return &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{fold, &chplan.LitInt{V: foldValueElement}}}
 }
 
 // chainFold is the value acc takes under steps, of type typ, each step
-// computed by step over the value so far and the step's operand.
+// computed by step over the value so far and the values reads of the step's
+// operand.
 //
-// A run of steps that repeats one period of at most maxFoldUnroll steps
+// A run of steps that repeats one period of at most maxChainPeriod steps
 // (chainSegments), such as one operation by one operand, is an arrayFold
 // over an array of one byte for each group of its steps: each step of the
 // fold computes a whole number of periods, nested in its lambda with each
 // operand written in place, as many as foldBodyElements AST elements and
 // foldBodyDepth AST levels hold, and a fold of one step computes the steps
-// past its last whole group. A step that reads the value so far more than once reads it
-// bound, as the parameter of a lambda over a one-element array, so that the
-// nesting writes it once. Any other run is one arrayFold over the steps'
-// operands and their distinct codes, whose lambda computes step for each
-// code, written compactly (compactArray).
-func (c *integerChain) chainFold(acc chplan.Expr, steps []integerChainStep, typ string, step func(code chainCode, acc chplan.Expr, x chainOperand) chplan.Expr) chplan.Expr {
+// past its last whole group. A step that reads the value so far more than
+// once reads it bound, as the parameter of a lambda over a one-element
+// array, so that the nesting writes it once. Any other run, a period whose
+// steps alone pass those bounds, and a chain of more than maxChainSegments
+// runs are each one arrayFold over the steps' operands and distinct codes,
+// whose lambda computes step for each code (codedFold).
+func (c *integerChain) chainFold(acc chplan.Expr, steps []integerChainStep, typ string, reads chainReads, step func(code chainCode, acc chplan.Expr, x chainOperand) chplan.Expr) chplan.Expr {
 	if len(steps) == 0 {
 		return acc
 	}
 	typed := func(e chplan.Expr) chplan.Expr {
 		return &chplan.FuncCall{Fn: chplan.FnCast, Args: []chplan.Expr{e, &chplan.LitString{V: typ}}}
 	}
+	segs := chainSegments(steps)
+	if len(segs) > maxChainSegments {
+		return c.codedFold(acc, steps, typed, reads, step)
+	}
 	bound := c.boundStep(step)
-	for _, seg := range chainSegments(steps) {
+	for _, seg := range segs {
 		run := steps[seg.start:seg.end]
-		if seg.period == 0 {
-			acc = c.codedFold(acc, run, typed, step)
-			continue
-		}
 		elements, levels := 0, 0
 		for _, st := range run[:seg.period] {
 			e, l := stepAST(bound(st.chainCode, &chplan.BareIdent{Name: c.scope.names.name()}, st.operand))
 			elements, levels = elements+e, levels+l
 		}
-		unroll := seg.period * max(1, min(foldBodyElements/elements, foldBodyDepth/levels, maxFoldUnroll/seg.period))
+		if seg.period == 0 || elements > foldBodyElements || levels > foldBodyDepth {
+			acc = c.codedFold(acc, run, typed, reads, step)
+			continue
+		}
+		unroll := seg.period * min(foldBodyElements/elements, foldBodyDepth/levels)
 		groups := len(run) / unroll
 		if groups > 0 {
 			acc = c.unrolledFold(acc, run[:unroll], groups, typed, bound)
@@ -360,9 +388,8 @@ func (c *integerChain) chainFold(acc chplan.Expr, steps []integerChainStep, typ 
 func (c *integerChain) boundStep(step func(code chainCode, acc chplan.Expr, x chainOperand) chplan.Expr) func(code chainCode, acc chplan.Expr, x chainOperand) chplan.Expr {
 	return func(code chainCode, acc chplan.Expr, x chainOperand) chplan.Expr {
 		param := &chplan.BareIdent{Name: c.scope.names.name()}
-		body := step(code, param, x)
 		reads := 0
-		chplan.InspectExpr(body, func(n chplan.Expr) bool {
+		chplan.InspectExpr(step(code, param, x), func(n chplan.Expr) bool {
 			if id, ok := n.(*chplan.BareIdent); ok && id.Name == param.Name {
 				reads++
 			}
@@ -392,10 +419,10 @@ func (c *integerChain) unrolledFold(acc chplan.Expr, steps []integerChainStep, g
 	return &chplan.FuncCall{Fn: chplan.FnArrayFold, Args: []chplan.Expr{lambda, counter, typed(acc)}}
 }
 
-// codedFold is one arrayFold over steps' codes and operands: its lambda
-// computes step for each of their distinct codes, chosen by the code's
-// index, and reads each operand's integer and float values.
-func (c *integerChain) codedFold(acc chplan.Expr, steps []integerChainStep, typed func(chplan.Expr) chplan.Expr, step func(code chainCode, acc chplan.Expr, x chainOperand) chplan.Expr) chplan.Expr {
+// codedFold is one arrayFold over steps' codes and the values reads of
+// their operands: its lambda computes step for each of their distinct codes,
+// chosen by the code's index.
+func (c *integerChain) codedFold(acc chplan.Expr, steps []integerChainStep, typed func(chplan.Expr) chplan.Expr, reads chainReads, step func(code chainCode, acc chplan.Expr, x chainOperand) chplan.Expr) chplan.Expr {
 	names := c.scope.names
 	var codes []chainCode
 	indexes := make([]chplan.Expr, len(steps))
@@ -409,8 +436,20 @@ func (c *integerChain) codedFold(acc chplan.Expr, steps []integerChainStep, type
 		}
 		indexes[i], integers[i], values[i] = &chplan.LitInt{V: int64(index)}, st.operand.integer, st.operand.value
 	}
-	accParam, codeParam, intParam, valueParam := names.name(), names.name(), names.name(), names.name()
-	x := chainOperand{integer: &chplan.BareIdent{Name: intParam}, value: &chplan.BareIdent{Name: valueParam}}
+	accParam, codeParam := names.name(), names.name()
+	params, arrays := []string{accParam}, []chplan.Expr(nil)
+	if len(codes) > 1 {
+		params, arrays = append(params, codeParam), append(arrays, compactArray(indexes))
+	}
+	var x chainOperand
+	if reads != readsValue {
+		x.integer = &chplan.BareIdent{Name: names.name()}
+		params, arrays = append(params, x.integer.(*chplan.BareIdent).Name), append(arrays, compactArray(integers))
+	}
+	if reads != readsInteger {
+		x.value = &chplan.BareIdent{Name: names.name()}
+		params, arrays = append(params, x.value.(*chplan.BareIdent).Name), append(arrays, compactArray(values))
+	}
 	body := step(codes[len(codes)-1], &chplan.BareIdent{Name: accParam}, x)
 	for code := len(codes) - 2; code >= 0; code-- {
 		body = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
@@ -419,11 +458,6 @@ func (c *integerChain) codedFold(acc chplan.Expr, steps []integerChainStep, type
 			body,
 		}}
 	}
-	params, arrays := []string{accParam}, []chplan.Expr(nil)
-	if len(codes) > 1 {
-		params, arrays = append(params, codeParam), append(arrays, compactArray(indexes))
-	}
-	params, arrays = append(params, intParam, valueParam), append(arrays, compactArray(integers), compactArray(values))
 	args := append([]chplan.Expr{&chplan.Lambda{Params: params, Body: typed(body)}}, arrays...)
 	return &chplan.FuncCall{Fn: chplan.FnArrayFold, Args: append(args, typed(acc))}
 }
@@ -433,42 +467,35 @@ func (c *integerChain) codedFold(acc chplan.Expr, steps []integerChainStep, type
 type chainSegment struct{ start, end, period int }
 
 // chainSegments splits steps into runs that each repeat one period of at
-// most maxFoldUnroll steps, the longest that one starting there does and at
-// least two periods and compactArrayRun steps long, and runs that repeat
-// none between them.
+// most maxChainPeriod steps, at least two periods and compactArrayRun steps
+// long and the longest such run starting there, and runs that repeat none
+// between them.
 func chainSegments(steps []integerChainStep) []chainSegment {
 	same := func(i, j int) bool {
 		a, b := steps[i], steps[j]
 		return a.chainCode == b.chainCode && a.operand.integer.Equal(b.operand.integer) && a.operand.value.Equal(b.operand.value)
 	}
 	var segs []chainSegment
-	loose := func(end int) {
-		if n := len(segs); n > 0 && segs[n-1].period == 0 {
-			segs[n-1].end = end
-			return
-		}
-		start := 0
-		if n := len(segs); n > 0 {
-			start = segs[n-1].end
-		}
-		segs = append(segs, chainSegment{start: start, end: end})
-	}
 	for i := 0; i < len(steps); {
 		best := chainSegment{start: i, end: i}
-		for period := 1; period <= maxFoldUnroll && i+period <= len(steps); period++ {
+		for period := 1; period <= maxChainPeriod && i+period <= len(steps); period++ {
 			end := i + period
 			for end < len(steps) && same(end, end-period) {
 				end++
 			}
-			if end-i > best.end-best.start {
+			if n := end - i; n >= 2*period && n >= compactArrayRun && n > best.end-best.start {
 				best = chainSegment{start: i, end: end, period: period}
 			}
 			if best.end == len(steps) {
 				break
 			}
 		}
-		if n := best.end - best.start; n < 2*best.period || n < compactArrayRun {
-			loose(i + 1)
+		if best.period == 0 {
+			if n := len(segs); n > 0 && segs[n-1].period == 0 {
+				segs[n-1].end = i + 1
+			} else {
+				segs = append(segs, chainSegment{start: i, end: i + 1})
+			}
 			i++
 			continue
 		}
