@@ -74,6 +74,9 @@ func spellingSeed() string {
 			{"'spell.dotted.gauge'", "dotted"},
 			{"'spéll_utf8'", "utf8"},
 			{"'spell-dash'", "dash"},
+			// A `-` and a `.`: spelled as stored, never by a candidate of
+			// `spell-dash_dotted`.
+			{"'spell-dash.dotted'", "dash_dotted"},
 			{"concat('spell', unhex('FF'), '_invalid')", "invalid"},
 		} {
 			gauge = append(gauge, fmt.Sprintf("(%s, '', '', map('job', '%s'), %s, %d)", row.name, row.job, at, v))
@@ -112,6 +115,7 @@ var spellingAdvertised = []string{
 	"q.w.e.r.t.y.u_count",
 	"q.w.e.r.t.y.u_sum",
 	"spell-dash",
+	"spell-dash.dotted",
 	"spell-lat_bucket",
 	"spell-lat_count",
 	"spell-lat_sum",
@@ -423,4 +427,59 @@ func instantAnswersEqual(a, b map[string]any) bool {
 		}
 	}
 	return true
+}
+
+// TestMetricNameSpelling_EqualitySelectsOnlyWhatTheWireNames_ChDB pins that
+// a `__name__` equality selects only the series the wire names by its
+// value, as in Prometheus, where an equality and a regex on the same
+// literal select the same series: an equality on a spelling no series is
+// advertised under selects nothing, even where that spelling's candidates
+// hold a stored name. A classic histogram's companions are spelled by
+// their whole name, so a companion of a base one separator short of the
+// candidates' cap is advertised as stored, and an equality on the grammar
+// spelling of that companion, its bucket ladder or its quantile names no
+// series.
+func TestMetricNameSpelling_EqualitySelectsOnlyWhatTheWireNames_ChDB(t *testing.T) {
+	srv, _ := newChDBServer(t, spellingSeed())
+
+	cases := []struct {
+		query string
+		// series is `<__name__>/<job>` per series answered, sorted; a
+		// function answers its series without a name.
+		series []string
+	}{
+		{`{__name__="q_w_e_r_t_y_u_count"}`, nil},
+		{`{__name__="q_w_e_r_t_y_u_sum"}`, nil},
+		{`{__name__="q_w_e_r_t_y_u_bucket"}`, nil},
+		{`{__name__=~"q_w_e_r_t_y_u_count"}`, nil},
+		{`histogram_quantile(0.9, {__name__="q_w_e_r_t_y_u_bucket"})`, nil},
+		{`histogram_quantile(0.9, rate(q_w_e_r_t_y_u_bucket[5m]))`, nil},
+		{`rate(q_w_e_r_t_y_u_count[5m])`, nil},
+		{`{__name__="spell-dash_dotted"}`, nil},
+		{`{__name__="q.w.e.r.t.y.u_count"}`, []string{"q.w.e.r.t.y.u_count/hist_capped"}},
+		{`histogram_quantile(0.9, {__name__="q.w.e.r.t.y.u_bucket"})`, []string{"/hist_capped"}},
+		{`rate({__name__="q.w.e.r.t.y.u_count"}[5m])`, []string{"/hist_capped"}},
+		{`{__name__="spell-dash.dotted"}`, []string{"spell-dash.dotted/dash_dotted"}},
+		{`{__name__="spell_hist_seconds_count"}`, []string{"spell_hist_seconds_count/hist_dotted"}},
+		{`{__name__="spell_dotted_gauge"}`, []string{"spell_dotted_gauge/dotted"}},
+	}
+	for _, c := range cases {
+		t.Run(c.query, func(t *testing.T) {
+			var got []string
+			for _, s := range decodeVectorQuery(t, srv.URL, c.query, spellingEval.Unix()) {
+				got = append(got, s.Metric["__name__"]+"/"+s.Metric["job"])
+			}
+			sort.Strings(got)
+			if !slices.Equal(got, c.series) {
+				t.Errorf("instant query %s answers %q, want %q", c.query, got, c.series)
+			}
+			if !strings.HasPrefix(c.query, "{") {
+				// A function's argument is no match[] selector.
+				return
+			}
+			if got := spellingNameJobs(t, spellingGet(t, srv.URL, "/api/v1/series", c.query)); !equalStringSlice(got, c.series) {
+				t.Errorf("/series %s = %q, want %q", c.query, got, c.series)
+			}
+		})
+	}
 }
