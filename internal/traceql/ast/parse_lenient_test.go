@@ -11,39 +11,7 @@ import "testing"
 func TestParseLenientCleansAsTempo(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		query, want string
-		// strictParses marks a query the strict parse accepts; the lenient
-		// parse returns it as written, with none of Parse's rewrites.
-		strictParses bool
-	}{
-		{query: `{ resource.cluster = }`, want: `{ true }`},
-		{query: `{ span.http.method = "GET" && resource.cluster = }`, want: "{ (span.http.method = `GET`) && resource.cluster }"},
-		{query: `{ span.partial = || resource.cluster = }`, want: `{ span.partial || resource.cluster }`},
-		{query: `{ .a = && .b = && .c = 1 }`, want: `{ (.a && .b) && (.c = 1) }`},
-		{query: `{ .a > && .b < }`, want: `{ .a && .b }`},
-		{query: `{ !.foo = }`, want: `{ !.foo }`},
-		{query: `{ parent.span.foo = }`, want: `{ true }`},
-		{query: `{ event:name = }`, want: `{ true }`},
-		{query: `{ (.a = ) && .b = 1 }`, want: `{ .a && (.b = 1) }`},
-		{query: `{ ((.a = ) && .b = 1) || .c = 2 }`, want: `{ (.a && (.b = 1)) || (.c = 2) }`},
-		{query: `{ 200 = .status_code && .method = }`, want: `{ (200 = .status_code) && .method }`},
-		{query: `{ span."foo bar" = "baz" && resource."service name" = }`, want: "{ (span.\"foo bar\" = `baz`) && resource.\"service name\" }"},
-		// A connector with nothing on one side, and parentheses left empty.
-		{query: `{ resource.service.name = "checkout" && }`, want: "{ resource.service.name = `checkout` }"},
-		{query: `{ ( .a = "x" || ) }`, want: "{ .a = `x` }"},
-		{query: `{ && }`, want: `{ true }`},
-		// Unclosed braces are closed.
-		{query: `{ .a = 1 && .b =`, want: `{ (.a = 1) && .b }`},
-		{query: `{ 2 = .b `, want: `{ 2 = .b }`},
-		{query: `{resource.service_name = "foo" && span.http.target=`, want: "{ (resource.service_name = `foo`) && span.http.target }"},
-		// Spanset operations and the pipeline.
-		{query: `{ span.a = } && { span.b = "x" }`, want: "({ true }) && ({ span.b = `x` })"},
-		{query: `{ .a = } >> { .b = } >> { .c = "foo" }`, want: "(({ true }) >> ({ true })) >> ({ .c = `foo` })"},
-		{query: `{ .foo = "bar" && .baz = } | rate() by (.qux)`, want: "{ (.foo = `bar`) && .baz } | rate() by(.qux)"},
-		{query: `{ .foo = } | count() > 5`, want: `{ true } | (count()) > 5`},
-		{query: `{ span.a = "x" || span.a = "y" }`, want: "{ (span.a = `x`) || (span.a = `y`) }", strictParses: true},
-	} {
+	for _, tc := range parseLenientCases {
 		if _, err := Parse(tc.query); (err == nil) != tc.strictParses {
 			t.Fatalf("strict Parse(%q) error = %v, want an error: %v", tc.query, err, !tc.strictParses)
 		}
@@ -55,6 +23,42 @@ func TestParseLenientCleansAsTempo(t *testing.T) {
 			t.Errorf("ParseLenient(%q) = %s, want %s", tc.query, got, tc.want)
 		}
 	}
+}
+
+// parseLenientCases are the queries TestParseLenientCleansAsTempo parses
+// leniently, each with the expression it parses to.
+var parseLenientCases = []struct {
+	query, want string
+	// strictParses marks a query the strict parse accepts; the lenient
+	// parse returns it as written, with none of Parse's rewrites.
+	strictParses bool
+}{
+	{query: `{ resource.cluster = }`, want: `{ true }`},
+	{query: `{ span.http.method = "GET" && resource.cluster = }`, want: "{ (span.http.method = `GET`) && resource.cluster }"},
+	{query: `{ span.partial = || resource.cluster = }`, want: `{ span.partial || resource.cluster }`},
+	{query: `{ .a = && .b = && .c = 1 }`, want: `{ (.a && .b) && (.c = 1) }`},
+	{query: `{ .a > && .b < }`, want: `{ .a && .b }`},
+	{query: `{ !.foo = }`, want: `{ !.foo }`},
+	{query: `{ parent.span.foo = }`, want: `{ true }`},
+	{query: `{ event:name = }`, want: `{ true }`},
+	{query: `{ (.a = ) && .b = 1 }`, want: `{ .a && (.b = 1) }`},
+	{query: `{ ((.a = ) && .b = 1) || .c = 2 }`, want: `{ (.a && (.b = 1)) || (.c = 2) }`},
+	{query: `{ 200 = .status_code && .method = }`, want: `{ (200 = .status_code) && .method }`},
+	{query: `{ span."foo bar" = "baz" && resource."service name" = }`, want: "{ (span.\"foo bar\" = `baz`) && resource.\"service name\" }"},
+	// A connector with nothing on one side, and parentheses left empty.
+	{query: `{ resource.service.name = "checkout" && }`, want: "{ resource.service.name = `checkout` }"},
+	{query: `{ ( .a = "x" || ) }`, want: "{ .a = `x` }"},
+	{query: `{ && }`, want: `{ true }`},
+	// Unclosed braces are closed.
+	{query: `{ .a = 1 && .b =`, want: `{ (.a = 1) && .b }`},
+	{query: `{ 2 = .b `, want: `{ 2 = .b }`},
+	{query: `{resource.service_name = "foo" && span.http.target=`, want: "{ (resource.service_name = `foo`) && span.http.target }"},
+	// Spanset operations and the pipeline.
+	{query: `{ span.a = } && { span.b = "x" }`, want: "({ true }) && ({ span.b = `x` })"},
+	{query: `{ .a = } >> { .b = } >> { .c = "foo" }`, want: "(({ true }) >> ({ true })) >> ({ .c = `foo` })"},
+	{query: `{ .foo = "bar" && .baz = } | rate() by (.qux)`, want: "{ (.foo = `bar`) && .baz } | rate() by(.qux)"},
+	{query: `{ .foo = } | count() > 5`, want: `{ true } | (count()) > 5`},
+	{query: `{ span.a = "x" || span.a = "y" }`, want: "{ (span.a = `x`) || (span.a = `y`) }", strictParses: true},
 }
 
 // TestParseLenientKeepsUnrecoveredErrors pins the queries the cleanup does not
