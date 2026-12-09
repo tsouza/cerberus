@@ -5,6 +5,8 @@ package chclienttest
 import (
 	"context"
 	"fmt"
+	"strings"
+	"sync"
 
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/testsql"
@@ -64,38 +66,84 @@ const (
 // every non-empty answer would be refused for. The caller closes its result
 // rows first, so the DESCRIBE reuses the session's connection.
 func (c *Client) checkLabelMaps(ctx context.Context, query string, args []any, positions ...int) error {
+	cols, err := c.describeResult(ctx, query, args)
+	if err != nil {
+		return err
+	}
+	for _, pos := range positions {
+		if pos >= len(cols) {
+			return fmt.Errorf("chclienttest: label map column %d is past the result's %d columns", pos, len(cols))
+		}
+		if err := chclient.CheckLabelMapScan(cols[pos].name, cols[pos].chType); err != nil {
+			return fmt.Errorf("chclienttest: %w", err)
+		}
+	}
+	return nil
+}
+
+// describedColumn is one result column DESCRIBE reports.
+type describedColumn struct {
+	name, chType string
+}
+
+// describedResults caches describeResult's answer across the test binary,
+// keyed by describeKey. A chDB-backed suite issues the same handler SQL over
+// the same seed many times, and a DESCRIBE costs as much driver round trip
+// as the query it describes. Only a Client whose tables all came through
+// Seed is cached: its seed text then fixes every table the query reads.
+var describedResults sync.Map
+
+// describeKey identifies what a result's column types depend on: the seed
+// that created the tables, the SQL with its per-query settings, and the Go
+// type of each positional argument (a literal's ClickHouse type follows from
+// it). Argument values are left out, so the many windows a suite queries one
+// shape over share an entry.
+func (c *Client) describeKey(ctx context.Context, query string, args []any) string {
+	var b strings.Builder
+	b.WriteString(c.seedDDL)
+	b.WriteByte(0)
+	b.WriteString(withQuerySettings(ctx, query))
+	for _, a := range args {
+		b.WriteByte(0)
+		fmt.Fprintf(&b, "%T", a)
+	}
+	return b.String()
+}
+
+// describeResult returns the name and ClickHouse type of each column query
+// projects, in projection order.
+func (c *Client) describeResult(ctx context.Context, query string, args []any) ([]describedColumn, error) {
+	key := c.describeKey(ctx, query, args)
+	cacheable := c.seedDDL != ""
+	if cached, ok := describedResults.Load(key); ok && cacheable {
+		return cached.([]describedColumn), nil
+	}
 	rows, err := c.queryContext(ctx, testsql.DescribeResult(query), args...)
 	if err != nil {
-		return fmt.Errorf("chclienttest: describe result columns: %w", err)
+		return nil, fmt.Errorf("chclienttest: describe result columns: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	cols, err := rows.Columns()
+	names, err := rows.Columns()
 	if err != nil {
-		return fmt.Errorf("chclienttest: describe result columns: %w", err)
+		return nil, fmt.Errorf("chclienttest: describe result columns: %w", err)
 	}
-	var names, types []string
+	var out []describedColumn
 	for rows.Next() {
-		cells := make([]string, len(cols))
+		cells := make([]string, len(names))
 		dest := make([]any, len(cells))
 		for i := range cells {
 			dest[i] = &cells[i]
 		}
 		if err := rows.Scan(dest...); err != nil {
-			return fmt.Errorf("chclienttest: describe scan: %w", err)
+			return nil, fmt.Errorf("chclienttest: describe scan: %w", err)
 		}
-		names = append(names, cells[describeColumnName])
-		types = append(types, cells[describeColumnType])
+		out = append(out, describedColumn{name: cells[describeColumnName], chType: cells[describeColumnType]})
 	}
 	if err := testsql.TolerantRowsErr(rows.Err()); err != nil {
-		return fmt.Errorf("chclienttest: describe rows.Err: %w", err)
+		return nil, fmt.Errorf("chclienttest: describe rows.Err: %w", err)
 	}
-	for _, pos := range positions {
-		if pos >= len(types) {
-			return fmt.Errorf("chclienttest: label map column %d is past the result's %d columns", pos, len(types))
-		}
-		if err := chclient.CheckLabelMapScan(names[pos], types[pos]); err != nil {
-			return fmt.Errorf("chclienttest: %w", err)
-		}
+	if cacheable {
+		describedResults.Store(key, out)
 	}
-	return nil
+	return out, nil
 }
