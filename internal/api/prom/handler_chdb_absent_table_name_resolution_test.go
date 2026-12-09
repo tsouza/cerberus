@@ -58,14 +58,33 @@ func absentGaugeSeed() string {
 		hist = append(hist, fmt.Sprintf("('nr_absent_h', '', '', map('job', 'h'), %s, %d, %d, [%d, %d], [0.5])", at, 2*v, v, v, v))
 		exp = append(exp, fmt.Sprintf("('nr_absent_e', '', '', map('job', 'e'), %s, %d, %d, 0, 0, 0, [%d], 0, [])", at, v, v, v))
 	}
-	const common = `MetricName String, MetricDescription String, MetricUnit String, Attributes Map(String, String), ResourceAttributes Map(String, String), ServiceName String, TimeUnix DateTime64(9)`
 	return "DROP TABLE IF EXISTS " + absentGaugeTable + ";\n" +
-		"CREATE TABLE " + absentGaugeSum + " (" + common + ", Value Float64, IsMonotonic Bool) ENGINE = MergeTree() ORDER BY (MetricName, TimeUnix);\n" +
-		"CREATE TABLE " + absentGaugeHistogram + " (" + common + ", Count UInt64, Sum Float64, BucketCounts Array(UInt64), ExplicitBounds Array(Float64)) ENGINE = MergeTree() ORDER BY (MetricName, TimeUnix);\n" +
-		"CREATE TABLE " + absentGaugeExp + " (" + common + ", Count UInt64, Sum Float64, Scale Int32, ZeroCount UInt64, PositiveOffset Int32, PositiveBucketCounts Array(UInt64), NegativeOffset Int32, NegativeBucketCounts Array(UInt64)) ENGINE = MergeTree() ORDER BY (MetricName, TimeUnix);\n" +
+		nameResolutionTableDDL(absentGaugeSum, sumTableColumns, nameResolutionKeyByName) +
+		nameResolutionTableDDL(absentGaugeHistogram, histogramTableColumns, nameResolutionKeyByName) +
+		nameResolutionTableDDL(absentGaugeExp, expHistogramTableColumns, nameResolutionKeyByName) +
 		"INSERT INTO " + absentGaugeSum + " (MetricName, MetricDescription, MetricUnit, Attributes, TimeUnix, Value, IsMonotonic) VALUES " + strings.Join(sum, ", ") + ";\n" +
 		"INSERT INTO " + absentGaugeHistogram + " (MetricName, MetricDescription, MetricUnit, Attributes, TimeUnix, Count, Sum, BucketCounts, ExplicitBounds) VALUES " + strings.Join(hist, ", ") + ";\n" +
 		"INSERT INTO " + absentGaugeExp + " (MetricName, MetricDescription, MetricUnit, Attributes, TimeUnix, Count, Sum, Scale, ZeroCount, PositiveOffset, PositiveBucketCounts, NegativeOffset, NegativeBucketCounts) VALUES " + strings.Join(exp, ", ") + ";\n"
+}
+
+// The columns past the common ones of each metric table kind the name
+// resolution tests create.
+const (
+	gaugeTableColumns        = `Value Float64`
+	sumTableColumns          = `Value Float64, IsMonotonic Bool`
+	histogramTableColumns    = `Count UInt64, Sum Float64, BucketCounts Array(UInt64), ExplicitBounds Array(Float64)`
+	expHistogramTableColumns = `Count UInt64, Sum Float64, Scale Int32, ZeroCount UInt64, PositiveOffset Int32, PositiveBucketCounts Array(UInt64), NegativeOffset Int32, NegativeBucketCounts Array(UInt64)`
+)
+
+// nameResolutionKeyByName is the sorting key of a metric table as the DDL
+// creates it.
+const nameResolutionKeyByName = `ORDER BY (MetricName, TimeUnix)`
+
+// nameResolutionTableDDL creates table with the columns every metric table
+// carries, then columns, sorted and set up by engineTail.
+func nameResolutionTableDDL(table, columns, engineTail string) string {
+	const common = `MetricName String, MetricDescription String, MetricUnit String, Attributes Map(String, String), ResourceAttributes Map(String, String), ServiceName String, TimeUnix DateTime64(9)`
+	return "CREATE TABLE " + table + " (" + common + ", " + columns + ") ENGINE = MergeTree() " + engineTail + ";\n"
 }
 
 // unknownTableCounter counts the statements ClickHouse rejects with

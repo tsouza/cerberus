@@ -35,10 +35,10 @@ func (h *Handler) absentTables(now time.Time) []string {
 }
 
 // resolvableMetricTables returns every metric table a regex `__name__`
-// name resolution can read: the gauge, sum, classic and exponential
-// histogram tables the selector scans read.
+// name resolution can read: the metadata surface's tables
+// ([Handler.metricTables]) and the exponential histogram table.
 func (h *Handler) resolvableMetricTables() []string {
-	tables := h.Schema.ConfiguredMetricTables()
+	tables := h.metricTables()
 	if t := h.Schema.ExpHistogramTable; t != "" && !slices.Contains(tables, t) {
 		tables = append(tables, t)
 	}

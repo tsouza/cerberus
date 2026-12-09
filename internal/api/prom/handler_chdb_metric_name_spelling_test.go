@@ -256,6 +256,15 @@ func TestMetricNameSpelling_HistogramBaseClassification_ChDB(t *testing.T) {
 			series:   []string{"spell_hist_seconds_bucket/hist_dotted", "spell_hist_seconds_count/hist_dotted", "spell_hist_seconds_sum/hist_dotted"},
 		},
 		{
+			name:     "a base its companions spell as stored fans out under that spelling",
+			matchers: []string{`{__name__="q.w.e.r.t.y.u"}`},
+			series:   []string{"q.w.e.r.t.y.u_bucket/hist_capped", "q.w.e.r.t.y.u_count/hist_capped", "q.w.e.r.t.y.u_sum/hist_capped"},
+		},
+		{
+			name:     "the grammar spelling of a base its companions spell as stored names no base",
+			matchers: []string{`{__name__="q_w_e_r_t_y_u"}`},
+		},
+		{
 			name:     "a base with no sample inside the window is no base",
 			matchers: []string{`{__name__="straddle_seconds"}`},
 		},

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/tsouza/cerberus/internal/api/attrmap"
@@ -482,6 +483,11 @@ func (h *Handler) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	grouped := make(map[string][]MetricMetaEntry, len(rows))
 	for _, row := range rows {
 		name := format.WireMetricName(row.Name)
+		if row.Type == string(model.MetricTypeHistogram) {
+			// A classic histogram's family is named the way its companion
+			// series are.
+			name = wireHistogramBase(row.Name, h.Schema)
+		}
 		grouped[name] = append(grouped[name], MetricMetaEntry{
 			Type: row.Type,
 			Help: row.Description,
@@ -1001,6 +1007,22 @@ func wireSyntheticNames(base string, s schema.Metrics) []string {
 	return names
 }
 
+// wireHistogramBase returns the spelling of the family whose classic
+// histogram is stored under base: the wire spelling of its companion
+// series ([wireSyntheticNames]) less the companion suffix. A companion
+// suffix adds a separator, which can take a stored base past the
+// candidates' cap, so a base is spelled the way its companions are, which
+// is not always [format.WireMetricName] of the base alone
+// (`q.w.e.r.t.y.u`, whose companions are spelled as stored). Every suffix
+// adds the same one separator, so the first companion decides.
+func wireHistogramBase(base string, s schema.Metrics) string {
+	for _, name := range promql.HistogramSyntheticNames(base, s) {
+		suffix := strings.TrimPrefix(name, base)
+		return strings.TrimSuffix(format.WireMetricName(name), suffix)
+	}
+	return format.WireMetricName(base)
+}
+
 // windowEndsAtOrAfterNow reports whether a finite metadata window's upper
 // bound is at or after the current wall clock. A sample can still lie after
 // such an end — its producer sets its timestamp — but only one stamped ahead
@@ -1179,41 +1201,21 @@ func (h *Handler) labelKeysForMatchers(ctx context.Context, matchers []string, s
 	}
 	var all []string
 	for _, chunk := range chunkMatcherVariants(matchers) {
-		keys, err := runKnowingAbsentTables(ctx, h, func(ctx context.Context) ([]string, error) {
-			return h.catalogChunk(ctx, chunk, start, end, promql.LowerMetadataLabelNames, combine)
-		})
+		arms, err := h.matcherArms(ctx, chunk, start, end, promql.LowerMetadataLabelNames)
 		if err != nil {
 			return nil, err
 		}
-		all = append(all, keys...)
+		for _, q := range buildBoundedChunkSQL(arms, combine) {
+			keys, err := timeCH(ctx, func() ([]string, error) {
+				return h.Client.QueryStrings(chclient.WithDataShardFanoutMultiplier(ctx, q.physicalScans), q.sql, q.args...)
+			})
+			if err != nil {
+				return nil, err
+			}
+			all = append(all, keys...)
+		}
 	}
 	return all, nil
-}
-
-// catalogChunk lowers one arm-cap chunk of match[] variants with
-// lowerCatalog, combines the arms, and runs the combined queries (more
-// than one when the rendered-size guard splits), returning every string
-// they answer.
-func (h *Handler) catalogChunk(
-	ctx context.Context, chunk []string, start, end time.Time,
-	lowerCatalog func(context.Context, promparser.Expr, schema.Metrics, time.Time, time.Time) (chplan.Node, error),
-	combine func([]chsql.Frag) (string, []any, int),
-) ([]string, error) {
-	arms, err := h.matcherArms(ctx, chunk, start, end, lowerCatalog)
-	if err != nil {
-		return nil, err
-	}
-	var out []string
-	for _, q := range buildBoundedChunkSQL(arms, combine) {
-		vals, err := timeCH(ctx, func() ([]string, error) {
-			return h.Client.QueryStrings(chclient.WithDataShardFanoutMultiplier(ctx, q.physicalScans), q.sql, q.args...)
-		})
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, vals...)
-	}
-	return out, nil
 }
 
 // labelValuesForMatchers lowers each match[] selector variant to a plan
@@ -1250,13 +1252,19 @@ func (h *Handler) labelValuesForMatchers(ctx context.Context, name string, match
 	}
 	var all []string
 	for _, chunk := range chunkMatcherVariants(matchers) {
-		vals, err := runKnowingAbsentTables(ctx, h, func(ctx context.Context) ([]string, error) {
-			return h.catalogChunk(ctx, chunk, start, end, lowerCatalog, combine)
-		})
+		arms, err := h.matcherArms(ctx, chunk, start, end, lowerCatalog)
 		if err != nil {
 			return nil, err
 		}
-		all = append(all, vals...)
+		for _, q := range buildBoundedChunkSQL(arms, combine) {
+			vals, err := timeCH(ctx, func() ([]string, error) {
+				return h.Client.QueryStrings(chclient.WithDataShardFanoutMultiplier(ctx, q.physicalScans), q.sql, q.args...)
+			})
+			if err != nil {
+				return nil, err
+			}
+			all = append(all, vals...)
+		}
 	}
 	return all, nil
 }
@@ -1446,7 +1454,7 @@ func (h *Handler) expandMetadataMatchers(
 	}
 	histogramBases := make(map[string]struct{}, len(bases))
 	for _, base := range bases {
-		histogramBases[format.WireMetricName(base)] = struct{}{}
+		histogramBases[wireHistogramBase(base, h.Schema)] = struct{}{}
 	}
 	variants := expandSeriesMatchers(h.parser, matchers, h.Schema, histogramBases)
 
@@ -1505,9 +1513,7 @@ func (h *Handler) fetchSeries(ctx context.Context, matchers []string, start, end
 	// per series, not K samples per series, and the `seen` map already dedups
 	// by canonical key. So normalise directly, per row.
 	for _, chunk := range chunkMatcherVariants(matchers) {
-		samples, err := runKnowingAbsentTables(ctx, h, func(ctx context.Context) ([]chclient.Sample, error) {
-			return h.fetchSeriesChunk(ctx, chunk, start, end)
-		})
+		samples, err := h.fetchSeriesChunk(ctx, chunk, start, end)
 		if err != nil {
 			return nil, err
 		}

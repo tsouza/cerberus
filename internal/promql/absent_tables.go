@@ -9,7 +9,7 @@ import (
 type absentTablesKey struct{}
 
 // WithAbsentTables returns ctx carrying tables, metric tables known not to
-// exist. A lowering under ctx builds no name resolution that reads one of
+// exist. A query lowering under ctx builds no name resolution that reads one of
 // them ([nameResolution]): a scan over several tables reads them through
 // `merge()`, which skips an absent table, where a resolution reads each by
 // name and would fail the query with UNKNOWN_TABLE. The selector's regex

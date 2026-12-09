@@ -1890,7 +1890,15 @@ selector — the evaluation range, reached back by the selector's lookback or
 range, its offsets and its subqueries, or its `@` instant — widened by one
 evaluation step. `indexHint` keeps the name read to the window's parts
 without filtering a row, so the projection still serves it; a part without
-the projection is read for `MetricName` within those parts. In a window that
+the projection is read for `MetricName` within those parts. A query reads
+no name from a metric table it knows is absent: a scan over the gauge and
+sum tables reads them through `merge()`, which skips an absent table, so on
+a deployment missing one of them the query keeps the row-level regex
+instead. Cerberus learns which metric tables are absent when ClickHouse
+first rejects a query with `UNKNOWN_TABLE`: it looks the tables up in
+`system.tables`, runs the query once more, and holds the finding for a
+minute, after which the next query that reads the table repeats the
+rejection and the lookup. In a window that
 ends in the past, the classic-histogram base names the `match[]` fan-out
 classifies a bare name or a regex against are read only for the names those
 matchers ask about. The
@@ -3846,7 +3854,11 @@ with a digit, or mixing separators the candidate set does not enumerate
 (`a/b.c`) is therefore advertised, returned and selected as stored
 (`{"métrica_total"}`, `{__name__="foo-lat"}`). A stored name holding invalid
 UTF-8 is spelled with a U+FFFD for each invalid byte, and a `__name__`
-equality on that spelling (`{__name__="m\ufffdx"}`) selects it.
+equality on that spelling (`{__name__="m\ufffdx"}`) selects it. A classic
+histogram's companion series are spelled each by its whole name
+(`<base>_bucket`, `_count`, `_sum`), and its family — a bare base in
+`match[]`, a key of `/api/v1/metadata` — is spelled as its companions are,
+less the suffix.
 
 ### Shutdown
 

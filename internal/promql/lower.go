@@ -254,7 +254,6 @@ func LowerMetadataRange(ctx context.Context, expr parser.Expr, s schema.Metrics,
 		start:             start,
 		end:               end,
 		metadataFullRange: true,
-		absentTables:      absentTablesFrom(ctx),
 		lowerers:          RangeLowerers{}.withDefaults(),
 		resourceBounds:    DefaultResourceBounds().withDefaults(),
 	})
@@ -2730,7 +2729,7 @@ func rawLabelValueExpr(s schema.Metrics, promLabel string) chplan.Expr {
 // [format.PromLabelToOTelCandidates], because the `__name__` catalog
 // surface (`/api/v1/label/__name__/values`) Prom-normalises stored
 // dotted MetricNames (`k8s.node.cpu.usage` → `k8s_node_cpu_usage`)
-// through `OTelToPromMetric` — so the matcher side must accept the
+// through [format.WireMetricName] — so the matcher side must accept the
 // underscored alias for rows whose stored name is still dotted, or
 // every catalog-advertised kubeletstats / k8scluster / semconv-dotted
 // metric returns an empty result the moment Grafana (or
@@ -2845,10 +2844,10 @@ func metricNamePredicateOn(m *labels.Matcher, s schema.Metrics, nameExpr func() 
 		// The spelling of the whole name the arm's rows carry: a synthetic
 		// companion name is spelled by itself, not by its stored base.
 		grammar := grammarWireSpelling(nameExpr())
-		// The normalised match comes first: ClickHouse evaluates the second
-		// operand of AND / OR only on the rows the first leaves undecided,
-		// so the spelling check runs only for a name whose normalised
-		// spelling the regex matches.
+		// The normalised match comes first, so under ClickHouse's
+		// short-circuit evaluation of AND / OR the spelling check may be
+		// skipped for a name whose normalised spelling the regex does not
+		// match. Either order gives the same answer.
 		if m.Type == labels.MatchNotRegexp {
 			wire := &chplan.Binary{Op: chplan.OpOr, Left: normalized, Right: &chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{grammar}}}
 			return &chplan.Binary{Op: chplan.OpAnd, Left: single, Right: wire}
@@ -2908,6 +2907,9 @@ const (
 	promCappedSeparatorsPattern  = `[_.]*|\.*/*_*`
 	promUniformSeparatorsPattern = `\.*|/*`
 	promGrammarCharPattern       = `[a-zA-Z0-9:]`
+	// afterFirstCharOffset is the 1-based offset of a name's second
+	// character, where substring starts the separators after the first.
+	afterFirstCharOffset = 2
 )
 
 // grammarWireSpelling returns the predicate that holds exactly for a
@@ -2931,7 +2933,7 @@ func grammarWireSpelling(name chplan.Expr) chplan.Expr {
 	// for such a name.
 	separators := func() chplan.Expr {
 		return &chplan.FuncCall{Fn: chplan.FnRegexReplaceAll, Args: []chplan.Expr{
-			&chplan.FuncCall{Fn: chplan.FnSubstring, Args: []chplan.Expr{chplan.CloneExpr(name), &chplan.LitInt{V: 2}}},
+			&chplan.FuncCall{Fn: chplan.FnSubstring, Args: []chplan.Expr{chplan.CloneExpr(name), &chplan.LitInt{V: afterFirstCharOffset}}},
 			&chplan.LitString{V: promGrammarCharPattern},
 			&chplan.LitString{V: ""},
 		}}
