@@ -43,19 +43,29 @@ func CollapseParenChains(e parser.Expr) parser.Expr {
 // hasParenChain reports whether a ParenExpr anywhere in e directly wraps
 // another, walking e with its own stack.
 func hasParenChain(e parser.Expr) bool {
-	slots := []*parser.Expr{&e}
-	for len(slots) > 0 {
-		n := *slots[len(slots)-1]
-		slots = slots[:len(slots)-1]
+	// The common query is a few nodes deep; walking it in these stack-held
+	// buffers keeps the check allocation-free for every query it fits.
+	var stackBuf [chainScanBuffer]parser.Expr
+	var slotBuf [chainScanBuffer]*parser.Expr
+	stack := append(stackBuf[:0], e)
+	for len(stack) > 0 {
+		n := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
 		if p, ok := n.(*parser.ParenExpr); ok {
 			if _, nested := p.Expr.(*parser.ParenExpr); nested {
 				return true
 			}
 		}
-		slots = appendChildSlots(slots, n)
+		for _, slot := range appendChildSlots(slotBuf[:0], n) {
+			stack = append(stack, *slot)
+		}
 	}
 	return false
 }
+
+// chainScanBuffer sizes [hasParenChain]'s stack-held buffers: the pending
+// nodes of a typical query, and the arguments of a typical call.
+const chainScanBuffer = 16
 
 // appendChildSlots appends to dst the fields of n that hold its child
 // expressions. A selector or literal has none.
