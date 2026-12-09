@@ -138,7 +138,10 @@ func (e *emitter) emitSearchTraceLimit(n *chplan.SearchTraceLimit) error {
 	if err := sameRankDrivers(owner, n, traceID, timestamp); err != nil {
 		return err
 	}
-	innerSub, err := e.subqueryFrag(n.RankSource())
+	if n.Complement != nil && n.Rank == nil {
+		return fmt.Errorf("%w: %s with a Complement and no Rank", ErrUnsupported, owner)
+	}
+	traces, err := e.chosenTracesQuery(n.Choice(traceID, timestamp))
 	if err != nil {
 		return err
 	}
@@ -148,12 +151,16 @@ func (e *emitter) emitSearchTraceLimit(n *chplan.SearchTraceLimit) error {
 		return err
 	}
 	if ok && n.Rank == nil && e.strategies.SearchDrainTraceBounds {
+		innerSub, err := e.subqueryFrag(n.Input)
+		if err != nil {
+			return err
+		}
 		return e.emitSelect(traceBoundsDrain(drain, n.TraceLimit, innerSub, traceID, timestamp))
 	}
 	if ok && e.strategies.SearchDrainScalarTraces {
-		return e.emitSelect(scalarTracesDrain(drain, n.TraceLimit, innerSub, traceID, timestamp))
+		return e.emitSelect(scalarTracesDrain(drain, traces, traceID))
 	}
-	chosen := InSubquery(Col(traceID), topNTraces(innerSub, n.TraceLimit, traceID, timestamp).Frag())
+	chosen := InSubquery(Col(traceID), traces.Frag())
 	if ok {
 		return e.emitSelect(drain.Prewhere(chosen))
 	}
@@ -203,13 +210,13 @@ const (
 
 // scalarTracesDrain renders the drain of a SearchTraceLimit whose input is
 // the Filter(Scan) statement drain (prewhereScan) under
-// SchemaStrategies.SearchDrainScalarTraces: drain with the limit traces
-// rank chooses bound once as the scalar searchTracesAlias and tested with
-// scalarTraceMembership in its PREWHERE.
-func scalarTracesDrain(drain *QueryBuilder, limit int64, rank Frag, traceID, timestamp string) *QueryBuilder {
+// SchemaStrategies.SearchDrainScalarTraces: drain with the traces the
+// statement traces selects (chosenTracesQuery) bound once as the scalar
+// searchTracesAlias and tested with scalarTraceMembership in its PREWHERE.
+func scalarTracesDrain(drain, traces *QueryBuilder, traceID string) *QueryBuilder {
 	chosen := NewQuery().
 		Select(Call("groupArray", Col(traceID))).
-		From(topNTraces(rank, limit, traceID, timestamp).Frag())
+		From(traces.Frag())
 	return drain.
 		WithScalar(searchTracesAlias, chosen).
 		Prewhere(scalarTraceMembership(BareIdent(searchTracesAlias), traceID)...)

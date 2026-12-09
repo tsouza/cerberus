@@ -65,6 +65,16 @@ func CloneNode(n Node) Node {
 		if v.Rank != nil {
 			c.Rank = CloneNode(v.Rank)
 		}
+		if v.Complement != nil {
+			c.Complement = CloneNode(v.Complement)
+		}
+		return &c
+	case *ChosenTraces:
+		c := *v
+		c.Rank = CloneNode(v.Rank)
+		if v.Complement != nil {
+			c.Complement = CloneNode(v.Complement)
+		}
 		return &c
 	case *Project:
 		c := *v

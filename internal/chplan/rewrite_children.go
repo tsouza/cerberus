@@ -175,13 +175,32 @@ func rewriteUnaryNode(n Node, fn func(Node) (Node, bool)) (out Node, changed, ha
 			return &cp
 		})
 	case *SearchTraceLimit:
-		// Input, then Rank when set, rewritten in Children() order.
+		// Input, then Rank and Complement when set, rewritten in Children()
+		// order.
 		newChildren, ch := rewriteEach(fn, v.Children())
 		if ch {
 			cp := *v
 			cp.Input = newChildren[0]
+			next := 1
 			if v.Rank != nil {
-				cp.Rank = newChildren[1]
+				cp.Rank = newChildren[next]
+				next++
+			}
+			if v.Complement != nil {
+				cp.Complement = newChildren[next]
+			}
+			out, changed = &cp, true
+		} else {
+			out, changed = v, false
+		}
+	case *ChosenTraces:
+		// Rank, then Complement when set, rewritten in Children() order.
+		newChildren, ch := rewriteEach(fn, v.Children())
+		if ch {
+			cp := *v
+			cp.Rank = newChildren[0]
+			if v.Complement != nil {
+				cp.Complement = newChildren[1]
 			}
 			out, changed = &cp, true
 		} else {

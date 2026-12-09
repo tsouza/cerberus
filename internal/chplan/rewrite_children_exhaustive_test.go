@@ -122,7 +122,11 @@ func allNodeCases() []nodeExhaustivenessCase {
 		// --- SearchTraceLimit: Input (+ optional Rank). Plant the sentinel
 		//     in BOTH so the recursion assertion exercises the two-child
 		//     path. ---
-		{"SearchTraceLimit", &SearchTraceLimit{Input: sentinelChild(), Rank: sentinelChild(), TraceLimit: 20}, false},
+		{"SearchTraceLimit", &SearchTraceLimit{Input: sentinelChild(), Rank: sentinelChild(), Complement: sentinelChild(), TraceLimit: 20}, false},
+
+		// --- ChosenTraces: Rank (+ optional Complement). Plant the
+		//     sentinel in both. ---
+		{"ChosenTraces", &ChosenTraces{Rank: sentinelChild(), Complement: sentinelChild(), TraceLimit: 20}, false},
 
 		// --- InfoJoin: Input (base) + Info (info-metric scan). Plant the
 		//     sentinel in both so the recursion assertion exercises the

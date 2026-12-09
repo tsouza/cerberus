@@ -581,6 +581,8 @@ func (e *emitter) emitNode(n chplan.Node) error {
 		return e.emitTraceLookupFilter(v)
 	case *chplan.SearchTraceLimit:
 		return e.emitSearchTraceLimit(v)
+	case *chplan.ChosenTraces:
+		return e.emitChosenTraces(v)
 	case *chplan.CrossJoin:
 		return e.emitCrossJoin(v)
 	case *chplan.SetOperation:

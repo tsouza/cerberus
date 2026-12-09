@@ -591,10 +591,26 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 			break
 		}
 		// Input (the drain) first, then Rank (the row source the traces are
-		// ranked over), in Children() order.
-		fmt.Fprintf(b, "%sSearchTraceLimit traceLimit=%d rank=second-child\n", indent, v.TraceLimit)
+		// ranked over) and Complement, in Children() order.
+		if v.Complement == nil {
+			fmt.Fprintf(b, "%sSearchTraceLimit traceLimit=%d rank=second-child\n", indent, v.TraceLimit)
+			printChild(b, visited, v.Input, depth+1)
+			printChild(b, visited, v.Rank, depth+1)
+			break
+		}
+		fmt.Fprintf(b, "%sSearchTraceLimit traceLimit=%d rank=second-child complement=third-child %s\n", indent, v.TraceLimit, overlapLabel(v.Overlap))
 		printChild(b, visited, v.Input, depth+1)
 		printChild(b, visited, v.Rank, depth+1)
+		printChild(b, visited, v.Complement, depth+1)
+	case *chplan.ChosenTraces:
+		if v.Complement == nil {
+			fmt.Fprintf(b, "%sChosenTraces traceLimit=%d\n", indent, v.TraceLimit)
+			printChild(b, visited, v.Rank, depth+1)
+			break
+		}
+		fmt.Fprintf(b, "%sChosenTraces traceLimit=%d complement=second-child %s\n", indent, v.TraceLimit, overlapLabel(v.Overlap))
+		printChild(b, visited, v.Rank, depth+1)
+		printChild(b, visited, v.Complement, depth+1)
 	case *chplan.MetricsAggregate:
 		gb := make([]string, len(v.GroupBy))
 		for i, e := range v.GroupBy {
@@ -1402,4 +1418,10 @@ func printLabelReplaceSegments(segments []chplan.LabelReplaceSegment) string {
 		parts = append(parts, strings.Join(indices, "|"))
 	}
 	return ", segments=[" + strings.Join(parts, ", ") + "]"
+}
+
+// overlapLabel renders a TraceOverlap's windows: the statement window a
+// trace overlaps and the trace window its extent is read over.
+func overlapLabel(o chplan.TraceOverlap) string {
+	return fmt.Sprintf("overlap=[%d,%d] trace=[%d,%d]", o.WindowStartNano, o.WindowEndNano, o.TraceStartNano, o.TraceEndNano)
 }
