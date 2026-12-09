@@ -1,20 +1,29 @@
 -- query.traceql --
 { span.cache.hit = true }
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), mapFilter((k, v) -> (isNotNull(v) AND (has(array(?), k) AND arrayExists(m -> (m[?] = ?), array(map(?, assumeNotNull(v)))))), map(?, toString(`SpanAttributes`[?])))) AS `__cerberus_attrs:span` FROM (SELECT * FROM `otel_traces` WHERE (`SpanAttributes`[?] = ?))
+SELECT `TraceId`, `SpanId`, `Timestamp`, mapApply((k, v) -> tuple(concat(transform(k, array(?), array(?), ?), multiIf(((has(array(?), k) AND arrayExists(m -> (m[?] = ?), array(map(?, assumeNotNull(v))))) AND has(array(?, ?), assumeNotNull(v))), ?, ?), ?, k), concat(?, assumeNotNull(v))), mapFilter((k, v) -> (isNotNull(v) AND (has(array(?), k) AND arrayExists(m -> (m[?] = ?), array(map(?, assumeNotNull(v)))))), map(?, toString(`SpanAttributes`[?])))) AS `__cerberus_attrs:span` FROM (SELECT * FROM `otel_traces` WHERE (`SpanAttributes`[?] = ?))
 -- args --
 [0] string = "cache.hit"
-[1] string = "__cerberus_attr:0:s:cache.hit"
+[1] string = "__cerberus_attr:0:"
 [2] string = ""
-[3] string = "="
-[4] string = "cache.hit"
-[5] string = "value"
-[6] string = "true"
-[7] string = "value"
-[8] string = "cache.hit"
-[9] string = "cache.hit"
-[10] string = "cache.hit"
-[11] string = "true"
+[3] string = "cache.hit"
+[4] string = "value"
+[5] string = "true"
+[6] string = "value"
+[7] string = "true"
+[8] string = "false"
+[9] string = "b"
+[10] string = "s"
+[11] string = ":"
+[12] string = "="
+[13] string = "cache.hit"
+[14] string = "value"
+[15] string = "true"
+[16] string = "value"
+[17] string = "cache.hit"
+[18] string = "cache.hit"
+[19] string = "cache.hit"
+[20] string = "true"
 -- seed --
 CREATE TABLE otel_traces (
     TraceId String,
@@ -28,11 +37,11 @@ INSERT INTO otel_traces (TraceId, SpanId, _hit) VALUES
     ('a0000000000000000000000000000002', '0000000000000010', true);
 -- expected_rows --
 [
-  ["", {"__cerberus_attr:0:s:cache.hit": "=true", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0],
-  ["", {"__cerberus_attr:0:s:cache.hit": "=true", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000010", "__cerberus_traceID": "a0000000000000000000000000000002"}, "1970-01-01T00:00:00Z", 0]
+  ["", {"__cerberus_attr:0:b:cache.hit": "=true", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000001", "__cerberus_traceID": "a0000000000000000000000000000001"}, "1970-01-01T00:00:00Z", 0],
+  ["", {"__cerberus_attr:0:b:cache.hit": "=true", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000000010", "__cerberus_traceID": "a0000000000000000000000000000002"}, "1970-01-01T00:00:00Z", 0]
 ]
 -- chplan --
-Project [TraceId, SpanId, Timestamp, FnMapApply((k, v) -> FnTuple(FnTransform(k, FnArray("cache.hit"), FnArray("__cerberus_attr:0:s:cache.hit"), ""), FnConcat("=", FnAssumeNotNull(v))), FnMapFilter((k, v) -> (FnIsNotNull(v) AND (FnArrayHas(FnArray("cache.hit"), k) AND FnArrayExists(m -> (m["value"] = "true"), FnArray(FnMap("value", FnAssumeNotNull(v)))))), FnMap("cache.hit", FnToString(SpanAttributes["cache.hit"])))) AS __cerberus_attrs:span]
+Project [TraceId, SpanId, Timestamp, FnMapApply((k, v) -> FnTuple(FnConcat(FnTransform(k, FnArray("cache.hit"), FnArray("__cerberus_attr:0:"), ""), FnMultiIf(((FnArrayHas(FnArray("cache.hit"), k) AND FnArrayExists(m -> (m["value"] = "true"), FnArray(FnMap("value", FnAssumeNotNull(v))))) AND FnArrayHas(FnArray("true", "false"), FnAssumeNotNull(v))), "b", "s"), ":", k), FnConcat("=", FnAssumeNotNull(v))), FnMapFilter((k, v) -> (FnIsNotNull(v) AND (FnArrayHas(FnArray("cache.hit"), k) AND FnArrayExists(m -> (m["value"] = "true"), FnArray(FnMap("value", FnAssumeNotNull(v)))))), FnMap("cache.hit", FnToString(SpanAttributes["cache.hit"])))) AS __cerberus_attrs:span]
   Filter predicate=(SpanAttributes["cache.hit"] = "true")
     Scan(otel_traces)
 -- parity --
@@ -44,17 +53,26 @@ scope: full
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
 [3] string = "cache.hit"
-[4] string = "__cerberus_attr:0:s:cache.hit"
+[4] string = "__cerberus_attr:0:"
 [5] string = ""
-[6] string = "="
-[7] string = "cache.hit"
-[8] string = "value"
-[9] string = "true"
-[10] string = "value"
-[11] string = "cache.hit"
-[12] string = "cache.hit"
-[13] string = "cache.hit"
-[14] string = "true"
+[6] string = "cache.hit"
+[7] string = "value"
+[8] string = "true"
+[9] string = "value"
+[10] string = "true"
+[11] string = "false"
+[12] string = "b"
+[13] string = "s"
+[14] string = ":"
+[15] string = "="
+[16] string = "cache.hit"
+[17] string = "value"
+[18] string = "true"
+[19] string = "value"
+[20] string = "cache.hit"
+[21] string = "cache.hit"
+[22] string = "cache.hit"
+[23] string = "true"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -63,4 +81,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`), mapApply((k, v) -> tuple(transform(k, array(?), array(?), ?), concat(?, assumeNotNull(v))), mapFilter((k, v) -> (isNotNull(v) AND (has(array(?), k) AND arrayExists(m -> (m[?] = ?), array(map(?, assumeNotNull(v)))))), map(?, toString(`SpanAttributes`[?]))))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`SpanAttributes`[?] = ?))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`), mapApply((k, v) -> tuple(concat(transform(k, array(?), array(?), ?), multiIf(((has(array(?), k) AND arrayExists(m -> (m[?] = ?), array(map(?, assumeNotNull(v))))) AND has(array(?, ?), assumeNotNull(v))), ?, ?), ?, k), concat(?, assumeNotNull(v))), mapFilter((k, v) -> (isNotNull(v) AND (has(array(?), k) AND arrayExists(m -> (m[?] = ?), array(map(?, assumeNotNull(v)))))), map(?, toString(`SpanAttributes`[?]))))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` WHERE (`SpanAttributes`[?] = ?))

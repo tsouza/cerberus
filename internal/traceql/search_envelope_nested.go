@@ -400,13 +400,9 @@ func (r *nestedReader) sameElementPredicate(conds []traceql.FetchCondition) (chp
 func (r *nestedReader) poolLoaded(names []string, pool []traceql.FetchCondition) (chplan.Expr, error) {
 	var pred chplan.Expr = &chplan.LitBool{V: true}
 	if !poolUnfiltered(pool) {
-		pred = nil
-		for _, c := range pool {
-			cmp, err := elementComparison(c.Op, &chplan.BareIdent{Name: poolValueParam}, c.Operand, true)
-			if err != nil {
-				return nil, err
-			}
-			pred = disjoin(pred, cmp)
+		var err error
+		if pred, err = elementPoolPredicate(pool); err != nil {
+			return nil, err
 		}
 	}
 	return &chplan.FuncCall{Fn: chplan.FnMapFilter, Args: []chplan.Expr{
@@ -491,7 +487,40 @@ func nestedScopeMapText(scope traceql.AttributeScope, fields []pooledFieldAt, s 
 		all,
 		emptyTextMap(),
 	}}
-	return labelledTexts(fields, folded), true, nil
+	kinds, err := nestedEntryKinds(fields)
+	if err != nil {
+		return nil, false, err
+	}
+	return labelledTexts(fields, folded, kinds), true, nil
+}
+
+// elementPoolPredicate is the predicate an element's attribute value
+// poolValueParam, as an attribute map holds it, satisfies when it satisfies
+// one of conds (elementComparison).
+func elementPoolPredicate(conds []traceql.FetchCondition) (chplan.Expr, error) {
+	var holds chplan.Expr
+	for _, c := range conds {
+		cmp, err := elementComparison(c.Op, &chplan.BareIdent{Name: poolValueParam}, c.Operand, true)
+		if err != nil {
+			return nil, err
+		}
+		holds = disjoin(holds, cmp)
+	}
+	return holds, nil
+}
+
+// nestedEntryKinds is the kind of an entry of the event or link attribute
+// map nestedScopeMapText builds for fields (entryKinds): a value a pass's
+// pool loads takes the kind of the literal of a pool condition it satisfies,
+// and a field the query reads as a number takes its text's number kind. nil
+// when every entry is a string.
+func nestedEntryKinds(fields []pooledFieldAt) (chplan.Expr, error) {
+	var kinds entryKinds
+	if err := kinds.addLiterals(passLoads(fields), elementPoolPredicate); err != nil {
+		return nil, err
+	}
+	kinds.addNumbers(numericNames(fields))
+	return kinds.expr(), nil
 }
 
 // nestedFieldText is the text decorateSpans projects for a, an event or link

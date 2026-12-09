@@ -27,8 +27,9 @@
 //     answers as HTTP 500 with the error's text.
 //
 // The OTel-ClickHouse attribute map stores every attribute value as text, so
-// a span attribute renders as a string where the reference ingests an int or
-// a bool (#4605), and a spanset lists its spans in start-time order, where
+// a span attribute the query does not type (docs/engine.md, "TraceQL search
+// attribute types") renders as a string where the reference ingests an int or
+// a bool (#4717), and a spanset lists its spans in start-time order, where
 // the reference's order is its fetch's (#4609); every other part of each expectation
 // is the reference's answer over the same spans.
 package tempo_test
@@ -346,23 +347,23 @@ func TestSearchStagesAfterGrouping_ChDB(t *testing.T) {
 		{`{ } | coalesce() | by(name)`, "001: [by(name)=s:child-a] 002(child-a){} m=1 | [by(name)=s:child-b] 003(child-b){} m=1 | " +
 			"[by(name)=s:root] 001(root){} m=1\n002: [by(name)=s:solo] 004(solo){} m=1"},
 		{`{ } | by(span.child.index > 1) | count() > 0`, "001: [by(span.child.index > 1)=b:false,count()=i:1] 001{} m=1 | " +
-			"[by(span.child.index > 1)=b:true,count()=i:2] 002{child.index=s:2} 003{child.index=s:3} m=2\n" +
+			"[by(span.child.index > 1)=b:true,count()=i:2] 002{child.index=i:2} 003{child.index=i:3} m=2\n" +
 			"002: [by(span.child.index > 1)=b:false,count()=i:1] 004{} m=1"},
-		{`{ } | by(span.child.index > 1) | count() > 1`, "001: [by(span.child.index > 1)=b:true,count()=i:2] 002{child.index=s:2} 003{child.index=s:3} m=2"},
-		{`{ } >> { } | by(span.child.index > 1) | count() > 0`, "001: [by(span.child.index > 1)=b:true,count()=i:2] 002{child.index=s:2} 003{child.index=s:3} m=2"},
-		{`{ } | by(resource.service.name) | max(span.trace.index) > 1`, "001: [by(resource.service.name)=s:gateway,max(span.trace.index)=i:2] 001{service.name=s:gateway,trace.index=s:2} 002{service.name=s:gateway,trace.index=s:2} 003{service.name=s:gateway,trace.index=s:2} m=3"},
-		{`{ } | coalesce() | max(span.trace.index) > 1`, "001: [max(span.trace.index)=i:2] 001{trace.index=s:2} 002{trace.index=s:2} 003{trace.index=s:2} m=3"},
-		{`{ } | max(span.trace.index) > 0 | max(span.trace.index) > 0`, "001: [max(span.trace.index)=i:2,max(span.trace.index)=i:2] 001{trace.index=s:2} 002{trace.index=s:2} 003{trace.index=s:2} m=3"},
-		{`{ } >> { } | max(span.child.index) > 0 | max(span.child.index) > 0`, "001: [max(span.child.index)=i:3,max(span.child.index)=i:3] 002{child.index=s:2} 003{child.index=s:3} m=2"},
-		{`{ } | count() > 0 | max(span.trace.index) > 0`, "001: [count()=i:3,max(span.trace.index)=i:2] 001{trace.index=s:2} 002{trace.index=s:2} 003{trace.index=s:2} m=3"},
+		{`{ } | by(span.child.index > 1) | count() > 1`, "001: [by(span.child.index > 1)=b:true,count()=i:2] 002{child.index=i:2} 003{child.index=i:3} m=2"},
+		{`{ } >> { } | by(span.child.index > 1) | count() > 0`, "001: [by(span.child.index > 1)=b:true,count()=i:2] 002{child.index=i:2} 003{child.index=i:3} m=2"},
+		{`{ } | by(resource.service.name) | max(span.trace.index) > 1`, "001: [by(resource.service.name)=s:gateway,max(span.trace.index)=i:2] 001{service.name=s:gateway,trace.index=i:2} 002{service.name=s:gateway,trace.index=i:2} 003{service.name=s:gateway,trace.index=i:2} m=3"},
+		{`{ } | coalesce() | max(span.trace.index) > 1`, "001: [max(span.trace.index)=i:2] 001{trace.index=i:2} 002{trace.index=i:2} 003{trace.index=i:2} m=3"},
+		{`{ } | max(span.trace.index) > 0 | max(span.trace.index) > 0`, "001: [max(span.trace.index)=i:2,max(span.trace.index)=i:2] 001{trace.index=i:2} 002{trace.index=i:2} 003{trace.index=i:2} m=3"},
+		{`{ } >> { } | max(span.child.index) > 0 | max(span.child.index) > 0`, "001: [max(span.child.index)=i:3,max(span.child.index)=i:3] 002{child.index=i:2} 003{child.index=i:3} m=2"},
+		{`{ } | count() > 0 | max(span.trace.index) > 0`, "001: [count()=i:3,max(span.trace.index)=i:2] 001{trace.index=i:2} 002{trace.index=i:2} 003{trace.index=i:2} m=3"},
 		{`{ } | count() > 0 | by(span.custom_tag) | count() > 1`, "001: [count()=i:3,by(span.custom_tag)=s:checkout,count()=i:2] 001{custom_tag=s:checkout} 002{custom_tag=s:checkout} m=2"},
 		// avg() of a number is a float, of a duration a duration; sum()
 		// keeps its operand's type.
-		{`{ } | avg(span.child.index) > 0`, "001: [avg(span.child.index)=d:1.6666666666666667] 001{child.index=s:0} 002{child.index=s:2} 003{child.index=s:3} m=3"},
+		{`{ } | avg(span.child.index) > 0`, "001: [avg(span.child.index)=d:1.6666666666666667] 001{child.index=i:0} 002{child.index=i:2} 003{child.index=i:3} m=3"},
 		{`{ } | by(span.custom_tag) | avg(duration) > 0`, "001: [by(span.custom_tag)=s:cart,avg(duration)=s:1µs] 003{custom_tag=s:cart} m=1 | " +
 			"[by(span.custom_tag)=s:checkout,avg(duration)=s:2µs] 001{custom_tag=s:checkout} 002{custom_tag=s:checkout} m=2\n" +
 			"002: [by(span.custom_tag)=s:cart,avg(duration)=s:2µs] 004{custom_tag=s:cart} m=1"},
-		{`{ } | sum(span.child.index) > 0`, "001: [sum(span.child.index)=i:5] 001{child.index=s:0} 002{child.index=s:2} 003{child.index=s:3} m=3"},
+		{`{ } | sum(span.child.index) > 0`, "001: [sum(span.child.index)=i:5] 001{child.index=i:0} 002{child.index=i:2} 003{child.index=i:3} m=3"},
 		{`{ } | by(span.custom_tag) | count() > 1 | select(name)`, "001: [by(span.custom_tag)=s:checkout,count()=i:2] 001(root){custom_tag=s:checkout} 002(child-a){custom_tag=s:checkout} m=2"},
 		{
 			`{ } | by(name) | select(rootName)`,
@@ -403,16 +404,16 @@ func TestSearchByValueKeys_ChDB(t *testing.T) {
 		{
 			`{ } | by(span.num > 1) | select(name)`,
 			"005: [by(span.num > 1)=b:false] 002(child-a){} m=1 | " +
-				"[by(span.num > 1)=b:true] 001(root){num=s:5} 003(child-b){num=s:7} m=2",
+				"[by(span.num > 1)=b:true] 001(root){num=i:5} 003(child-b){num=i:7} m=2",
 		},
 		{
 			`{ } | by(span.num > 6) | select(name)`,
 			"005: [by(span.num > 6)=b:false] 001(root){} 002(child-a){} m=2 | " +
-				"[by(span.num > 6)=b:true] 003(child-b){num=s:7} m=1",
+				"[by(span.num > 6)=b:true] 003(child-b){num=i:7} m=1",
 		},
 		{
 			`{ } | by(!(span.num > 6)) | select(name)`,
-			"005: [by(!(span.num > 6))=b:false] 003(child-b){num=s:7} m=1 | " +
+			"005: [by(!(span.num > 6))=b:false] 003(child-b){num=i:7} m=1 | " +
 				"[by(!(span.num > 6))=b:true] 001(root){} 002(child-a){} m=2",
 		},
 		{
@@ -423,14 +424,14 @@ func TestSearchByValueKeys_ChDB(t *testing.T) {
 		{
 			`{ } | by(span.num + 1) | select(name)`,
 			"005: [by(span.num + 1)=b:false] 002(child-a){} m=1 | " +
-				"[by(span.num + 1)=i:6] 001(root){num=s:5} m=1 | " +
-				"[by(span.num + 1)=i:8] 003(child-b){num=s:7} m=1",
+				"[by(span.num + 1)=i:6] 001(root){num=i:5} m=1 | " +
+				"[by(span.num + 1)=i:8] 003(child-b){num=i:7} m=1",
 		},
 		{
 			`{ } | by(span.num * 1.5) | select(name)`,
 			"005: [by(span.num * 1.5)=b:false] 002(child-a){} m=1 | " +
-				"[by(span.num * 1.5)=d:10.5] 003(child-b){num=s:7} m=1 | " +
-				"[by(span.num * 1.5)=d:7.5] 001(root){num=s:5} m=1",
+				"[by(span.num * 1.5)=d:10.5] 003(child-b){num=i:7} m=1 | " +
+				"[by(span.num * 1.5)=d:7.5] 001(root){num=i:5} m=1",
 		},
 		// Arithmetic is an integer when both operands are and a float
 		// otherwise, durations included; a unary minus keeps its operand's
@@ -438,18 +439,18 @@ func TestSearchByValueKeys_ChDB(t *testing.T) {
 		{
 			`{ } | by(span.num + span.num) | select(name)`,
 			"005: [by(span.num + span.num)=b:false] 002(child-a){} m=1 | " +
-				"[by(span.num + span.num)=i:10] 001(root){num=s:5} m=1 | " +
-				"[by(span.num + span.num)=i:14] 003(child-b){num=s:7} m=1",
+				"[by(span.num + span.num)=i:10] 001(root){num=i:5} m=1 | " +
+				"[by(span.num + span.num)=i:14] 003(child-b){num=i:7} m=1",
 		},
 		{
 			`{ span.num != nil } | by(-span.num) | select(name)`,
-			"005: [by(-span.num)=i:-5] 001(root){num=s:5} m=1 | " +
-				"[by(-span.num)=i:-7] 003(child-b){num=s:7} m=1",
+			"005: [by(-span.num)=i:-5] 001(root){num=i:5} m=1 | " +
+				"[by(-span.num)=i:-7] 003(child-b){num=i:7} m=1",
 		},
 		{
 			`{ } | by(span.num % 2) | select(name)`,
 			"005: [by(span.num % 2)=b:false] 002(child-a){} m=1 | " +
-				"[by(span.num % 2)=i:1] 001(root){num=s:5} 003(child-b){num=s:7} m=2",
+				"[by(span.num % 2)=i:1] 001(root){num=i:5} 003(child-b){num=i:7} m=2",
 		},
 		{
 			`{ } | by(duration * 2) | select(name)`,
@@ -470,7 +471,7 @@ func TestSearchByValueKeys_ChDB(t *testing.T) {
 		{
 			`{ } | by(span.num = 5 || span.num = 7) | select(name)`,
 			"005: [by(span.num IN [5, 7])=b:false] 002(child-a){} m=1 | " +
-				"[by(span.num IN [5, 7])=b:true] 001(root){num=s:5} 003(child-b){num=s:7} m=2",
+				"[by(span.num IN [5, 7])=b:true] 001(root){num=i:5} 003(child-b){num=i:7} m=2",
 		},
 		// A key computing over a nested-set intrinsic reads the numbering.
 		{
@@ -628,7 +629,7 @@ func TestSearchAggregateEndingReadsTheWindow_ChDB(t *testing.T) {
 		{`{ } | count() > 0`, "001: [count()=i:3] 001{} 002{} 003{} m=3"},
 		{`{ } | count() = 2`, ""},
 		{`{ } | count() > 2`, "001: [count()=i:3] 001{} 002{} 003{} m=3"},
-		{`{ } | avg(span.num) > 0`, "001: [avg(span.num)=d:5] 001{num=s:9} 002{num=s:2} 003{num=s:4} m=3"},
+		{`{ } | avg(span.num) > 0`, "001: [avg(span.num)=d:5] 001{num=i:9} 002{num=i:2} 003{num=i:4} m=3"},
 		{`{ } | max(span.num) < 5`, ""},
 		{`{ } | by(name) | count() > 0`, "001: [by(name)=s:child-a,count()=i:1] 002(child-a){} m=1 | [by(name)=s:child-b,count()=i:1] 003(child-b){} m=1 | [by(name)=s:root,count()=i:1] 001(root){} m=1"},
 		{`{ } | by(resource.service.name) | count() = 2`, ""},
