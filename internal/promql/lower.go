@@ -187,6 +187,7 @@ func LowerAtRangeOpts(ctx context.Context, expr parser.Expr, s schema.Metrics, s
 		resourceBounds:         opts.ResourceBounds.withDefaults(),
 		tagGroups:              opts.TagGroups,
 		throwDuplicateSeriesIf: opts.ThrowDuplicateSeriesIf,
+		absentTables:           absentTablesFrom(ctx),
 	}
 	expr, err := preprocessQuery(expr, start, end, step)
 	if err != nil {
@@ -253,6 +254,7 @@ func LowerMetadataRange(ctx context.Context, expr parser.Expr, s schema.Metrics,
 		start:             start,
 		end:               end,
 		metadataFullRange: true,
+		absentTables:      absentTablesFrom(ctx),
 		lowerers:          RangeLowerers{}.withDefaults(),
 		resourceBounds:    DefaultResourceBounds().withDefaults(),
 	})

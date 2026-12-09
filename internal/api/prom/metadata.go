@@ -1179,21 +1179,41 @@ func (h *Handler) labelKeysForMatchers(ctx context.Context, matchers []string, s
 	}
 	var all []string
 	for _, chunk := range chunkMatcherVariants(matchers) {
-		arms, err := h.matcherArms(ctx, chunk, start, end, promql.LowerMetadataLabelNames)
+		keys, err := runKnowingAbsentTables(ctx, h, func(ctx context.Context) ([]string, error) {
+			return h.catalogChunk(ctx, chunk, start, end, promql.LowerMetadataLabelNames, combine)
+		})
 		if err != nil {
 			return nil, err
 		}
-		for _, q := range buildBoundedChunkSQL(arms, combine) {
-			keys, err := timeCH(ctx, func() ([]string, error) {
-				return h.Client.QueryStrings(chclient.WithDataShardFanoutMultiplier(ctx, q.physicalScans), q.sql, q.args...)
-			})
-			if err != nil {
-				return nil, err
-			}
-			all = append(all, keys...)
-		}
+		all = append(all, keys...)
 	}
 	return all, nil
+}
+
+// catalogChunk lowers one arm-cap chunk of match[] variants with
+// lowerCatalog, combines the arms, and runs the combined queries (more
+// than one when the rendered-size guard splits), returning every string
+// they answer.
+func (h *Handler) catalogChunk(
+	ctx context.Context, chunk []string, start, end time.Time,
+	lowerCatalog func(context.Context, promparser.Expr, schema.Metrics, time.Time, time.Time) (chplan.Node, error),
+	combine func([]chsql.Frag) (string, []any, int),
+) ([]string, error) {
+	arms, err := h.matcherArms(ctx, chunk, start, end, lowerCatalog)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, q := range buildBoundedChunkSQL(arms, combine) {
+		vals, err := timeCH(ctx, func() ([]string, error) {
+			return h.Client.QueryStrings(chclient.WithDataShardFanoutMultiplier(ctx, q.physicalScans), q.sql, q.args...)
+		})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, vals...)
+	}
+	return out, nil
 }
 
 // labelValuesForMatchers lowers each match[] selector variant to a plan
@@ -1230,19 +1250,13 @@ func (h *Handler) labelValuesForMatchers(ctx context.Context, name string, match
 	}
 	var all []string
 	for _, chunk := range chunkMatcherVariants(matchers) {
-		arms, err := h.matcherArms(ctx, chunk, start, end, lowerCatalog)
+		vals, err := runKnowingAbsentTables(ctx, h, func(ctx context.Context) ([]string, error) {
+			return h.catalogChunk(ctx, chunk, start, end, lowerCatalog, combine)
+		})
 		if err != nil {
 			return nil, err
 		}
-		for _, q := range buildBoundedChunkSQL(arms, combine) {
-			vals, err := timeCH(ctx, func() ([]string, error) {
-				return h.Client.QueryStrings(chclient.WithDataShardFanoutMultiplier(ctx, q.physicalScans), q.sql, q.args...)
-			})
-			if err != nil {
-				return nil, err
-			}
-			all = append(all, vals...)
-		}
+		all = append(all, vals...)
 	}
 	return all, nil
 }
@@ -1491,7 +1505,9 @@ func (h *Handler) fetchSeries(ctx context.Context, matchers []string, start, end
 	// per series, not K samples per series, and the `seen` map already dedups
 	// by canonical key. So normalise directly, per row.
 	for _, chunk := range chunkMatcherVariants(matchers) {
-		samples, err := h.fetchSeriesChunk(ctx, chunk, start, end)
+		samples, err := runKnowingAbsentTables(ctx, h, func(ctx context.Context) ([]chclient.Sample, error) {
+			return h.fetchSeriesChunk(ctx, chunk, start, end)
+		})
 		if err != nil {
 			return nil, err
 		}

@@ -107,6 +107,11 @@ type Handler struct {
 	// read happens concurrently on every query_range request.
 	liveLowerers atomic.Pointer[promql.RangeLowerers]
 
+	// knownAbsentTables is what the last metric-table existence lookup
+	// found ([runKnowingAbsentTables]); nil until a query first meets
+	// UNKNOWN_TABLE.
+	knownAbsentTables atomic.Pointer[absentTablesSnapshot]
+
 	// ResourceBounds carries the operator-tunable histogram resource
 	// ceilings (cerberus issue #2667:
 	// CERBERUS_PROMQL_HISTOGRAM_MERGE_MAX_COST_UNITS and its siblings in
@@ -1003,7 +1008,9 @@ func (h *Handler) executeRangeStreaming(
 	// same wall-clock; this counter is the handler-side header
 	// surface, separate from the OTel span.
 	chStart := time.Now()
-	res, err := h.Engine.QueryCursor(h.withSampleDrainBudget(ctx), l, query)
+	res, err := runKnowingAbsentTables(ctx, h, func(ctx context.Context) (engine.CursorResult, error) {
+		return h.Engine.QueryCursor(h.withSampleDrainBudget(ctx), l, query)
+	})
 	if c := ctxCounter(ctx); c != nil {
 		c.add(time.Since(chStart))
 	}
@@ -1049,7 +1056,9 @@ func (h *Handler) executeInstant(ctx context.Context, query string, start, end t
 		ThrowDuplicateSeriesIf: h.ThrowDuplicateSeriesIf,
 		Strategies:             h.metricsStrategies(ctx),
 	}
-	res, err := h.Engine.Query(h.withSampleDrainBudget(ctx), l, query)
+	res, err := runKnowingAbsentTables(ctx, h, func(ctx context.Context) (engine.Result, error) {
+		return h.Engine.Query(h.withSampleDrainBudget(ctx), l, query)
+	})
 	if err != nil {
 		return nil, nil, classifyEngineError(err)
 	}

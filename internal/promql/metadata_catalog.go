@@ -106,6 +106,7 @@ func lowerMetadataCatalog(
 		start:             start,
 		end:               end,
 		metadataFullRange: true,
+		absentTables:      absentTablesFrom(ctx),
 		catalog:           cat,
 		lowerers:          RangeLowerers{}.withDefaults(),
 		resourceBounds:    DefaultResourceBounds().withDefaults(),

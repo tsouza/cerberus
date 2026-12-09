@@ -140,3 +140,47 @@ func TestQueryLowering_ResolvesRegexNamesOverTheSelectorRead(t *testing.T) {
 		}
 	})
 }
+
+// TestQueryLowering_ResolvesNoNameOverAnAbsentTable pins that a lowering
+// told a metric table does not exist ([WithAbsentTables]) builds no name
+// resolution reading it, and keeps every resolution over tables that
+// exist: the sum table's absence drops the gauge-and-sum arm's resolution
+// alone, not the classic-histogram arms'.
+func TestQueryLowering_ResolvesNoNameOverAnAbsentTable(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 7, 13, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	s := schema.DefaultOTelMetrics()
+	expr, err := parser.NewParser(parser.Options{}).ParseExpr(`{__name__=~"fleeting.*"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved := func(ctx context.Context) map[string]bool {
+		plan, err := LowerAtRange(ctx, expr, s, start, end, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tables := map[string]bool{}
+		chplan.Walk(plan, func(n chplan.Node) bool {
+			if f, ok := n.(*chplan.Filter); ok {
+				if in := nameMembership(f.Predicate, s); in != nil {
+					for _, table := range resolutionTables(t, in.Subquery, s) {
+						tables[table] = true
+					}
+				}
+			}
+			return true
+		})
+		return tables
+	}
+	if all := resolved(context.Background()); !all[s.SumTable] || !all[s.HistogramTable] {
+		t.Fatalf("with every table present the resolutions read %v, want the sum and histogram tables among them", all)
+	}
+	got := resolved(WithAbsentTables(context.Background(), []string{s.SumTable}))
+	if got[s.SumTable] || got[s.GaugeTable] {
+		t.Errorf("with the sum table absent a resolution reads %v: the gauge-and-sum scan's resolution must not be built", got)
+	}
+	if !got[s.HistogramTable] {
+		t.Errorf("with the sum table absent the resolutions read %v, want the histogram arms' still built", got)
+	}
+}
