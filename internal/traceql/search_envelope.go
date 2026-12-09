@@ -47,21 +47,29 @@ const (
 // column and no other lookup's column.
 const spansetAttrColumnPrefix = "_cerb_spanset_attr_"
 
+// attributeLabelSeparator separates the parts of an AttributeLabel.
+const attributeLabelSeparator = ":"
+
 // AttributeLabel is the label of the ordinal-th span or spanset attribute,
 // named name and typed by kind.
 func AttributeLabel(ordinal int, kind GroupValueKind, name string) string {
-	return strconv.Itoa(ordinal) + ":" + string(kind) + ":" + name
+	return attributeLabelHead(ordinal) + string(kind) + attributeLabelSeparator + name
+}
+
+// attributeLabelHead is the part of an AttributeLabel before its kind.
+func attributeLabelHead(ordinal int) string {
+	return strconv.Itoa(ordinal) + attributeLabelSeparator
 }
 
 // ParseAttributeLabel splits an AttributeLabel into its parts; ok is false
 // when label is not one.
 func ParseAttributeLabel(label string) (ordinal int, kind GroupValueKind, name string, ok bool) {
-	pos, rest, found := strings.Cut(label, ":")
+	pos, rest, found := strings.Cut(label, attributeLabelSeparator)
 	if !found {
 		return 0, 0, "", false
 	}
 	ordinal, err := strconv.Atoi(pos)
-	if err != nil || len(rest) < len("k:") || rest[1] != ':' {
+	if err != nil || len(rest) < len("k"+attributeLabelSeparator) || rest[1:2] != attributeLabelSeparator {
 		return 0, 0, "", false
 	}
 	return ordinal, GroupValueKind(rest[0]), rest[2:], true
@@ -343,6 +351,9 @@ type spanAttribute struct {
 	// pools holds, per fetch pass, the pooled conditions that load the
 	// field's value in that pass (poolsOf).
 	pools [fetchPasses][]traceql.FetchCondition
+	// numeric is true when the query reads the field as a number
+	// (RootExpr.NumericReads), which types its value (entryKinds.addNumbers).
+	numeric bool
 }
 
 // spanAttributesOf returns the fields reference Tempo returns on the spans of
@@ -352,7 +363,8 @@ type spanAttribute struct {
 // span when the value satisfies one of the field's conditions or one of them
 // has no predicate, any other attribute's value when it satisfies one of its
 // scope's pooled conditions of a pass the field is read in (poolsOf), and the
-// string "nil" for an `= nil` condition (nilLoaded). asTraceSearchMetadata
+// string "nil" for an `= nil` condition or a read with no predicate of a
+// dedicated column (loadsNil). asTraceSearchMetadata
 // (pkg/traceql/engine.go) returns every loaded value but the trace-level
 // intrinsics, the span and trace ids and the duration. returnedOnSpans says
 // which fields that leaves.
@@ -395,8 +407,10 @@ func spanAttributesOf(expr *traceql.RootExpr) []spanAttribute {
 		}
 	}
 	pools := map[scopePass][]traceql.FetchCondition{}
+	numeric := expr.NumericReads()
 	for i := range out {
 		out[i].pools = poolsOf(out[i], conds, pools)
+		out[i].numeric = readsAsNumber(out[i].attr, numeric)
 	}
 	return out
 }
@@ -442,7 +456,8 @@ func returnedOnSpans(a traceql.Attribute) bool {
 // An intrinsic's or a dedicated column's text is the field's value when the
 // span carries it and the value satisfies one of the conditions that load
 // it (returnedWhen), or one of them reads it with no predicate; "nil" when
-// one of its conditions is `= nil` and the span lacks it (nilLoaded);
+// one of its conditions loads it (loadsNil) and the span lacks it
+// (nilLoaded);
 // otherwise "", which the envelope leaves out. An event or link intrinsic's
 // text is nestedFieldText's. The rows carry the spanset aggregates'
 // per-trace lookups the spanset attributes read, the nested-set numbering
@@ -569,9 +584,14 @@ func spanAttributeText(ordinal int, a spanAttribute, row chplan.Schema, s schema
 	if when != nil {
 		text = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{when, text, &chplan.LitString{V: ""}}}
 	}
-	if scope, ok := pooledScope(a.attr); ok && loadsNil(a) {
-		if absent := nilLoaded(a.attr, scope, s); absent != nil && carriesColumnsOf(row, absent) {
-			text = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{absent, &chplan.LitString{V: AttributeValuePresent + nilValueText}, text}}
+	if scope, ok := pooledScope(a.attr); ok {
+		if columnKind, dedicated := dedicatedColumnKind(a.attr.Name, scope); dedicated {
+			kind = columnKind
+		}
+		if loadsNil(a, scope) {
+			if absent := nilLoaded(a.attr, scope, s); absent != nil && carriesColumnsOf(row, absent) {
+				text = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{absent, &chplan.LitString{V: AttributeValuePresent + nilValueText}, text}}
+			}
 		}
 	}
 	if a.attr.Intrinsic == traceql.IntrinsicName {
