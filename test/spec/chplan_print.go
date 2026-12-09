@@ -1219,6 +1219,7 @@ var fnGoNames = map[chplan.Fn]string{
 	chplan.FnTimeSeriesTagsToGroup:            "FnTimeSeriesTagsToGroup",
 	chplan.FnTimeSeriesGroupToTags:            "FnTimeSeriesGroupToTags",
 	chplan.FnTimeSeriesThrowDuplicateSeriesIf: "FnTimeSeriesThrowDuplicateSeriesIf",
+	chplan.FnAccurateCastOrNull:               "FnAccurateCastOrNull",
 	chplan.FnAssumeNotNull:                    "FnAssumeNotNull",
 	chplan.FnCast:                             "FnCast",
 	chplan.FnParseDateTime64BestEffort:        "FnParseDateTime64BestEffort",
