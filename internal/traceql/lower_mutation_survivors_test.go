@@ -271,7 +271,10 @@ func TestAlignUnionArms_SameShapePairsPassThrough(t *testing.T) {
 		{"wide pair", wide(), wide()},
 		{"narrow pair", narrow(), narrow()},
 	} {
-		gotL, gotR := alignUnionArms(tc.left, tc.right, s)
+		arm := func(n chplan.Node) unionArm {
+			return unionArm{narrow: isNarrowSpanArm(n, s), open: n.RowType().Open}
+		}
+		gotL, gotR, _, _ := alignUnionArms(tc.left, tc.right, arm(tc.left), arm(tc.right), s)
 		if gotL != tc.left || gotR != tc.right {
 			t.Errorf("%s: alignUnionArms reshaped a same-shape pair: got %T, %T", tc.name, gotL, gotR)
 		}

@@ -113,3 +113,58 @@ func TestCapNestingIsAnswered(t *testing.T) {
 		}
 	}
 }
+
+// capChain is a query that fills the default size cap with a chain of one
+// operator, a chain the parser's nesting-depth bound admits.
+type capChain struct {
+	name, query string
+}
+
+// capChains builds, for a query tail (empty for search, a metrics pipeline
+// for metrics), the tallest chain of each spanset operator and the tallest
+// arithmetic chain the default size cap admits.
+func capChains(t *testing.T, tail string) []capChain {
+	t.Helper()
+	var out []capChain
+	for _, op := range []string{">>", "<<", ">", "<", "~", "!>>", "&>>", "||", "&&"} {
+		out = append(out, capChain{name: op + " chain", query: capFilling(t, "{ }", op+"{ }", tail)})
+	}
+	return append(out, capChain{name: "arithmetic chain", query: capFilling(t, "{ .a", " + 1", " = 1 }"+tail)})
+}
+
+// TestCapChainsAreAnswered drives, through every surface that parses a
+// client's TraceQL, the tallest chains the default size cap admits. Each is
+// answered, in statements within ClickHouse's max_query_size, where the
+// statements of a chain of a few dozen structural operators, a few hundred
+// `||` or tens of thousands of arithmetic operations outgrew it.
+func TestCapChainsAreAnswered(t *testing.T) {
+	t.Parallel()
+	for _, ep := range parseSurfaces(t) {
+		tail := " | rate()"
+		if strings.HasPrefix(ep.name, "explain") || strings.Contains(ep.name, "Search") || strings.Contains(ep.name, "search") {
+			tail = ""
+		}
+		for _, c := range capChains(t, tail) {
+			t.Run(ep.name+"/"+c.name, func(t *testing.T) {
+				t.Parallel()
+				if len(c.query) > schema.DefaultMaxQueryExpressionSizeBytes {
+					t.Fatalf("%d bytes, past the default size cap", len(c.query))
+				}
+				q := &sqlRecordingQuerier{}
+				status, msg := ep.invoke(t, New(q, schema.DefaultOTelTraces(), "v1.0.0-test", nil), c.query)
+				if status != http.StatusOK {
+					t.Fatalf("got %d %.300q; want it answered", status, msg)
+				}
+				for _, sql := range q.sqls {
+					if len(sql) > maxQuerySize {
+						t.Errorf("asked ClickHouse a statement of %d bytes, past its max_query_size of %d", len(sql), maxQuerySize)
+					}
+				}
+			})
+		}
+	}
+}
+
+// maxQuerySize is ClickHouse's default max_query_size, the longest
+// statement it parses.
+const maxQuerySize = 256 << 10

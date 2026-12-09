@@ -29,20 +29,22 @@ import (
 // in the array arguments, and a region's body reads its parameters, the
 // literals and the folds over them, so regions nest through their array
 // arguments and never inside a body. A run of `%` is one arrayFold over its
-// operands (moduloFold, integerFold), whose lambda the emitter's modulo
+// operands (arithmeticFold, integerFold), whose lambda the emitter's modulo
 // emulation nests in, so the emulation is written once per run.
 //
 // A float chain (lowerFloatArithmeticChain, floatArithmetic) is computed in
 // regions of maxNestedArithmeticLevels operations. A chain nests one region
 // in the next through its array arguments, a few levels of ClickHouse's
-// max_parser_depth and max_ast_depth each, and ClickHouse parses a chain of
-// several thousand operations: past that, the parser's backtracking over the
-// parenthesised operations of each region reaches max_parser_backtracks
-// (1,000,000 by default) and ClickHouse refuses the statement. A tree that
-// branches, both operands of an operation being arithmetic, nests the
-// operand's own chain in an array argument as well. An integer expression
-// (lowerIntegerTree) opens a region where a value would otherwise be
-// written a second time once too often (integerTree).
+// max_parser_depth and max_ast_depth each, and ClickHouse's parser
+// backtracks over the parenthesised operations of each region, so past
+// maxRegionedArithmeticOperations operations a chain is one region over the
+// operands it reads instead, and each run of its operations in one direction
+// is one arrayFold over the array of its operands (arithmeticFold), which
+// ClickHouse parses in time linear in the chain. A tree that branches, both
+// operands of an operation being arithmetic, nests the operand's own chain
+// in an array argument as well. An integer expression (lowerIntegerTree)
+// opens a region where a value would otherwise be written a second time once
+// too often (integerTree).
 
 // maxInlineArithmeticOperators is the most operators an integer arithmetic
 // expression (lowerIntegerArithmetic) lowers with each operand's integer
@@ -59,12 +61,24 @@ const maxInlineArithmeticOperators = 3
 // about six.
 const maxNestedArithmeticLevels = 128
 
+// maxRegionedArithmeticOperations is the longest chain lowerSpine computes
+// in regions of nested operations; a longer one is computed in folds.
+// ClickHouse's parser backtracks over the parentheses of a region's nested
+// operations about 70 times per operation: measured on chDB 26.5, a filter
+// statement over one regioned chain reaches max_parser_backtracks
+// (1,000,000 by default) between 13,000 and 15,000 operations, and the
+// /api/search statement between 7,000 and 9,000. A fold parses in time
+// linear in the chain but computes each operation per row about ten times
+// slower than a region's nested operations, so the regions keep every chain
+// that parses with room to spare.
+const maxRegionedArithmeticOperations = 4096
+
 // maxNestedModuloOperations is the most float `%` of a chain
 // lowerFloatArithmeticChain leaves to the nested lowering. The emitter
 // writes `%` as a modulo emulation of about 400 AST elements, so a chain of
 // them nested reaches ClickHouse's max_ast_elements (50,000 by default) long
 // before its depth; past this many, the chain's `%` are folded
-// (moduloFold).
+// (arithmeticFold).
 const maxNestedModuloOperations = 16
 
 // arithmeticParamPrefix prefixes the lambda parameters an arithmeticScope
@@ -330,9 +344,8 @@ func (f *floatArithmetic) kind(b *traceql.BinaryOperation) GroupValueKind {
 // lowerFloatArithmeticChain lowers an arithmetic operation that heads a
 // chain of more than maxNestedArithmeticLevels operations lowerBinaryOperation
 // computes as float operations (floatArithmetic.step), or of more than
-// maxNestedModuloOperations such `%`, in regions of maxNestedArithmeticLevels
-// operations. handled is false for any other operation, which the nested
-// lowering keeps.
+// maxNestedModuloOperations such `%` (lowerSpine). handled is false for any
+// other operation, which the nested lowering keeps.
 func lowerFloatArithmeticChain(b *traceql.BinaryOperation, s schema.Traces, value bool) (chplan.Expr, bool, error) {
 	if !isArithmeticTraceQLOp(b.Op) {
 		return nil, false, nil
@@ -405,11 +418,16 @@ func operandKey(e traceql.FieldExpression) string {
 }
 
 // lowerSpine lowers a chain: nested ClickHouse operations when it holds at
-// most maxNestedArithmeticLevels steps, otherwise regions of that many
-// levels, each a lambda over the region before it and the operands it reads.
-// A run of `%` is one level, one fold (moduloFold).
+// most maxNestedArithmeticLevels steps; otherwise regions of that many
+// levels, each a lambda over the region before it and the operands it reads;
+// and past maxRegionedArithmeticOperations steps, one lambda over the
+// operands it reads (arithmeticScope), each attribute read once, in which
+// each run of operations in one direction is one fold over its operands
+// (arithmeticFold). In nested operations and regions, the run from a `%` to
+// the last `%` its direction reaches is one level, one fold.
 func (f *floatArithmetic) lowerSpine(spine arithmeticSpine) (chplan.Expr, error) {
 	nested := len(spine.steps) <= maxNestedArithmeticLevels
+	folded := len(spine.steps) > maxRegionedArithmeticOperations
 	var scope *arithmeticScope
 	if !nested {
 		scope = newArithmeticScope(f.names)
@@ -424,42 +442,29 @@ func (f *floatArithmetic) lowerSpine(spine arithmeticSpine) (chplan.Expr, error)
 		}
 		return scope.bind(operandKey(e), x), nil
 	}
+	// A chain of integer literals alone computes in integers, as nested
+	// ClickHouse operations over them do; any other operand makes the
+	// operations float ones.
+	integer := folded && !f.pure && integerLiteralSpine(spine)
 	acc, err := operand(spine.first)
 	if err != nil {
 		return nil, err
 	}
 	levels := 0
 	for i := 0; i < len(spine.steps); levels++ {
-		if !nested && levels == maxNestedArithmeticLevels {
+		if !nested && !folded && levels == maxNestedArithmeticLevels {
 			closed := scope.close(acc)
 			scope = newArithmeticScope(f.names)
 			acc = scope.bind("", closed)
 			levels = 0
 		}
 		st := spine.steps[i]
-		switch st.op {
-		case "":
+		if st.op == "" {
 			acc = negated(acc, st.negations)
 			i++
-		case chplan.OpMod:
-			// The run from this `%` to the last `%` its direction reaches
-			// is one fold, which writes the modulo emulation once.
-			end := i
-			for k := i; k < len(spine.steps) && spine.steps[k].op != "" && spine.steps[k].flipped == st.flipped; k++ {
-				if spine.steps[k].op == chplan.OpMod {
-					end = k
-				}
-			}
-			var run []foldStep
-			for ; i <= end; i++ {
-				x, err := operand(spine.steps[i].operand)
-				if err != nil {
-					return nil, err
-				}
-				run = append(run, foldStep{op: spine.steps[i].op, operand: x})
-			}
-			acc = moduloFold(acc, run, st.flipped, f.value, f.names)
-		default:
+			continue
+		}
+		if !folded && st.op != chplan.OpMod {
 			x, err := operand(st.operand)
 			if err != nil {
 				return nil, err
@@ -470,7 +475,23 @@ func (f *floatArithmetic) lowerSpine(spine arithmeticSpine) (chplan.Expr, error)
 				acc = &chplan.Binary{Op: st.op, Left: acc, Right: x}
 			}
 			i++
+			continue
 		}
+		end := i
+		for k := i; k < len(spine.steps) && spine.steps[k].op != "" && spine.steps[k].flipped == st.flipped; k++ {
+			if folded || spine.steps[k].op == chplan.OpMod {
+				end = k
+			}
+		}
+		var run []foldStep
+		for ; i <= end; i++ {
+			x, err := operand(spine.steps[i].operand)
+			if err != nil {
+				return nil, err
+			}
+			run = append(run, foldStep{op: spine.steps[i].op, operand: x})
+		}
+		acc = arithmeticFold(acc, run, foldShape{flipped: st.flipped, value: f.value, integer: integer, compact: folded}, f.names)
 	}
 	if nested {
 		return acc, nil
@@ -478,14 +499,41 @@ func (f *floatArithmetic) lowerSpine(spine arithmeticSpine) (chplan.Expr, error)
 	return scope.close(acc), nil
 }
 
-// foldStep is one operation of a moduloFold: the value so far, acc, becomes
-// `acc op operand`, or `operand op acc` when the fold is flipped.
+// integerLiteralSpine reports whether every operand of spine is an integer
+// literal.
+func integerLiteralSpine(spine arithmeticSpine) bool {
+	integerLiteral := func(e traceql.FieldExpression) bool {
+		st, ok := fieldExprStatic(e)
+		return ok && st.Type == traceql.TypeInt
+	}
+	if !integerLiteral(spine.first) {
+		return false
+	}
+	for _, st := range spine.steps {
+		if st.op != "" && !integerLiteral(st.operand) {
+			return false
+		}
+	}
+	return true
+}
+
+// foldStep is one operation of an arithmeticFold: the value so far, acc,
+// becomes `acc op operand`, or `operand op acc` when the fold is flipped.
 type foldStep struct {
 	op      chplan.BinaryOp
 	operand chplan.Expr
 }
 
-// moduloFold is the value acc takes under a run of steps: one arrayFold
+// foldShape is how an arithmeticFold computes: flipped puts the value so
+// far on the right of each operation; value marks a value position; integer
+// computes in Int64, for operands that are all integers, rather than in
+// Nullable(Float64); and compact writes one operand repeated once
+// (operandArray).
+type foldShape struct {
+	flipped, value, integer, compact bool
+}
+
+// arithmeticFold is the value acc takes under a run of steps: one arrayFold
 // whose lambda writes each operator once, the modulo emulation the emitter
 // writes for `%` among them, whatever the run's length. A run of more than
 // one operator folds over each step's operator too, as its index in the
@@ -494,7 +542,7 @@ type foldStep struct {
 // In a value position an operation over a NULL operand (an absent attribute)
 // is NULL, Tempo's false: the emulation reads a NULL operand as NaN, so `%`
 // there is NULL where an operand is (nullOperandModulo).
-func moduloFold(acc chplan.Expr, steps []foldStep, flipped, value bool, names *arithmeticNames) chplan.Expr {
+func arithmeticFold(acc chplan.Expr, steps []foldStep, shape foldShape, names *arithmeticNames) chplan.Expr {
 	accParam, opParam, xParam := names.name(), names.name(), names.name()
 	ops := make([]chplan.BinaryOp, len(steps))
 	operands := make([]chplan.Expr, len(steps))
@@ -503,22 +551,48 @@ func moduloFold(acc chplan.Expr, steps []foldStep, flipped, value bool, names *a
 	}
 	body, codes := foldOperators(ops, opParam, func(op chplan.BinaryOp) chplan.Expr {
 		l, r := chplan.Expr(&chplan.BareIdent{Name: accParam}), chplan.Expr(&chplan.BareIdent{Name: xParam})
-		if flipped {
+		if shape.flipped {
 			l, r = r, l
 		}
-		return floatStep(op, l, r, value)
+		if shape.integer {
+			return &chplan.Binary{Op: op, Left: l, Right: r}
+		}
+		return floatStep(op, l, r, shape.value)
 	})
+	typed := nullableFloat
+	if shape.integer {
+		typed = int64Value
+	}
 	params, arrays := []string{accParam}, []chplan.Expr(nil)
 	if codes != nil {
 		params, arrays = append(params, opParam), append(arrays, codes)
 	}
-	params, arrays = append(params, xParam), append(arrays, &chplan.FuncCall{Fn: chplan.FnArray, Args: operands})
-	args := append([]chplan.Expr{&chplan.Lambda{Params: params, Body: nullableFloat(body)}}, arrays...)
-	return &chplan.FuncCall{Fn: chplan.FnArrayFold, Args: append(args, nullableFloat(acc))}
+	operandsArray := chplan.Expr(&chplan.FuncCall{Fn: chplan.FnArray, Args: operands})
+	if shape.compact {
+		operandsArray = operandArray(operands)
+	}
+	params, arrays = append(params, xParam), append(arrays, operandsArray)
+	args := append([]chplan.Expr{&chplan.Lambda{Params: params, Body: typed(body)}}, arrays...)
+	return &chplan.FuncCall{Fn: chplan.FnArrayFold, Args: append(args, typed(acc))}
+}
+
+// operandArray is the array of a fold's operands: one operand repeated is
+// written once, `arrayWithConstant(<n>, <operand>)`, so a chain repeating
+// one operand writes it once however long the chain.
+func operandArray(operands []chplan.Expr) chplan.Expr {
+	for _, x := range operands[1:] {
+		if !x.Equal(operands[0]) {
+			return &chplan.FuncCall{Fn: chplan.FnArray, Args: operands}
+		}
+	}
+	if len(operands) == 1 {
+		return &chplan.FuncCall{Fn: chplan.FnArray, Args: operands}
+	}
+	return &chplan.FuncCall{Fn: chplan.FnArrayWithConstant, Args: []chplan.Expr{&chplan.LitInt{V: int64(len(operands))}, operands[0]}}
 }
 
 // floatStep is the float operation op over l and r, NULL in a value
-// position where an operand of `%` is (moduloFold).
+// position where an operand of `%` is (arithmeticFold).
 func floatStep(op chplan.BinaryOp, l, r chplan.Expr, value bool) chplan.Expr {
 	e := chplan.Expr(&chplan.Binary{Op: op, Left: l, Right: r})
 	if value {
@@ -555,12 +629,18 @@ func foldOperators(ops []chplan.BinaryOp, opParam string, step func(chplan.Binar
 	return body, &chplan.FuncCall{Fn: chplan.FnArray, Args: indexes}
 }
 
-// nullableFloat is e as a Nullable(Float64), the type of a moduloFold's
-// value so far.
+// nullableFloat is e as a Nullable(Float64), the type of a float
+// arithmeticFold's value so far.
 func nullableFloat(e chplan.Expr) chplan.Expr {
 	return &chplan.FuncCall{Fn: chplan.FnToNullable, Args: []chplan.Expr{
 		&chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{e}},
 	}}
+}
+
+// int64Value is e as an Int64, the type of an integer arithmeticFold's value
+// so far.
+func int64Value(e chplan.Expr) chplan.Expr {
+	return &chplan.FuncCall{Fn: chplan.FnToInt64, Args: []chplan.Expr{e}}
 }
 
 // floatChainOperand reports whether e is an operand lowerBinaryOperation
