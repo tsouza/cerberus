@@ -19,7 +19,11 @@
 // list before issuing the query, mirroring the rewriter that ships
 // with the spec runner (test/spec/runner_chdb.go). Callers don't see
 // the rewrite — the Querier returns the same shapes the production
-// chclient.Client returns.
+// chclient.Client returns. Because the JSON round trip would accept any
+// value type, a method whose result returned a row then checks each
+// label-map column's ClickHouse type against chclient.CheckLabelMapScan,
+// so a type the native driver cannot scan into map[string]string fails
+// here as it fails in production.
 //
 // Lifetime: NewChDB binds the session to the test via t.Cleanup so
 // each test gets an isolated chDB session and the temp directory the

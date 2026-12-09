@@ -39,7 +39,7 @@ func TestTraceSummaryFromProto_ZeroTimestampOmittedInJSON(t *testing.T) {
 	// must vanish from the marshalled body exactly as the HTTP/protojson
 	// side omits it, so the differ sees the same absent field on both
 	// transports.
-	summary := traceSummaryFromProto(&tempopb.TraceSearchMetadata{
+	summary := mustTraceSummaryFromProto(t, &tempopb.TraceSearchMetadata{
 		TraceID:           "abc",
 		StartTimeUnixNano: 0,
 	})
@@ -51,7 +51,7 @@ func TestTraceSummaryFromProto_ZeroTimestampOmittedInJSON(t *testing.T) {
 		t.Fatalf("zero startTimeUnixNano leaked into JSON: %s", body)
 	}
 
-	summary = traceSummaryFromProto(&tempopb.TraceSearchMetadata{
+	summary = mustTraceSummaryFromProto(t, &tempopb.TraceSearchMetadata{
 		TraceID:           "abc",
 		StartTimeUnixNano: 1_700_000_000_000_000_000,
 	})
@@ -66,7 +66,7 @@ func TestTraceSummaryFromProto_ZeroTimestampOmittedInJSON(t *testing.T) {
 
 func TestTraceSummaryFromProto_Fields(t *testing.T) {
 	t.Parallel()
-	got := traceSummaryFromProto(&tempopb.TraceSearchMetadata{
+	got := mustTraceSummaryFromProto(t, &tempopb.TraceSearchMetadata{
 		TraceID:           "aabb",
 		RootServiceName:   "checkout",
 		RootTraceName:     "GET /api/checkout",
@@ -103,13 +103,13 @@ func TestTraceSummaryFromProto_Fields(t *testing.T) {
 
 func TestTraceSummaryFromProto_NilAndAbsentSpanSet(t *testing.T) {
 	t.Parallel()
-	if got := traceSummaryFromProto(nil); got.TraceID != "" || got.SpanSet != nil || got.SpanSets != nil {
+	if got := mustTraceSummaryFromProto(t, nil); got.TraceID != "" || got.SpanSet != nil || got.SpanSets != nil {
 		t.Fatalf("traceSummaryFromProto(nil) = %+v, want the zero TraceSummary", got)
 	}
 	// An absent SpanSet must stay a nil pointer (JSON-omitted), not a
 	// pointer to a zero SpanSetJSON, which would render `"spanSet":{}`
 	// and diff against the HTTP side's omission.
-	got := traceSummaryFromProto(&tempopb.TraceSearchMetadata{TraceID: "x"})
+	got := mustTraceSummaryFromProto(t, &tempopb.TraceSearchMetadata{TraceID: "x"})
 	if got.SpanSet != nil {
 		t.Fatalf("absent SpanSet materialised as %+v, want nil", got.SpanSet)
 	}
@@ -124,10 +124,10 @@ func TestTraceSummaryFromProto_NilAndAbsentSpanSet(t *testing.T) {
 
 func TestSpanSetFromProto_NilSetAndNilSpanSkipped(t *testing.T) {
 	t.Parallel()
-	if got := spanSetFromProto(nil); got.Matched != 0 || got.Spans != nil {
+	if got := mustSpanSetFromProto(t, nil); got.Matched != 0 || got.Spans != nil {
 		t.Fatalf("spanSetFromProto(nil) = %+v, want the zero SpanSetJSON", got)
 	}
-	got := spanSetFromProto(&tempopb.SpanSet{
+	got := mustSpanSetFromProto(t, &tempopb.SpanSet{
 		Matched: 7,
 		Spans: []*tempopb.Span{
 			nil,
@@ -270,4 +270,25 @@ func TestMarshalDiffBody(t *testing.T) {
 	if !strings.Contains(err.Error(), "marshal accumulated grpc response") {
 		t.Fatalf("error not wrapped with the shared prefix: %v", err)
 	}
+}
+
+// mustTraceSummaryFromProto converts m, failing the test on a conversion
+// error.
+func mustTraceSummaryFromProto(t *testing.T, m *tempopb.TraceSearchMetadata) TraceSummary {
+	t.Helper()
+	got, err := traceSummaryFromProto(m)
+	if err != nil {
+		t.Fatalf("traceSummaryFromProto: %v", err)
+	}
+	return got
+}
+
+// mustSpanSetFromProto converts s, failing the test on a conversion error.
+func mustSpanSetFromProto(t *testing.T, s *tempopb.SpanSet) SpanSetJSON {
+	t.Helper()
+	got, err := spanSetFromProto(s)
+	if err != nil {
+		t.Fatalf("spanSetFromProto: %v", err)
+	}
+	return got
 }

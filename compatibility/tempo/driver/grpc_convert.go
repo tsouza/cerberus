@@ -32,12 +32,18 @@
 //   - label AnyValue variants collapse to the differ's flat string form
 //     (metricsLabelsToKeyValues's inverse), matching MetricsLabel's
 //     UnmarshalJSON tolerance for the same variants on the HTTP side.
+//   - span and spanset attributes keep their typed AnyValue: each value is
+//     rendered by the gogo jsonpb marshaler reference Tempo's HTTP API
+//     writes its search response with (modules/frontend/combiner), so the
+//     gRPC body carries the same AttributeJSON values the HTTP body does.
 package main
 
 import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+
+	"github.com/gogo/protobuf/jsonpb"
 
 	"github.com/tsouza/cerberus/internal/thirdparty/tempopb"
 	v1 "github.com/tsouza/cerberus/internal/thirdparty/tempopb/common/v1"
@@ -71,9 +77,9 @@ func formatUint64OrEmpty(v uint64) string {
 // traceSummaryFromProto converts one streamed tempopb.TraceSearchMetadata
 // into the differ's TraceSummary shape (differ.go). Field-for-field
 // mirror of the HTTP /api/search JSON envelope.
-func traceSummaryFromProto(t *tempopb.TraceSearchMetadata) TraceSummary {
+func traceSummaryFromProto(t *tempopb.TraceSearchMetadata) (TraceSummary, error) {
 	if t == nil {
-		return TraceSummary{}
+		return TraceSummary{}, nil
 	}
 	out := TraceSummary{
 		TraceID:           t.TraceID,
@@ -83,34 +89,73 @@ func traceSummaryFromProto(t *tempopb.TraceSearchMetadata) TraceSummary {
 		DurationMs:        int(t.DurationMs),
 	}
 	if t.SpanSet != nil {
-		ss := spanSetFromProto(t.SpanSet)
+		ss, err := spanSetFromProto(t.SpanSet)
+		if err != nil {
+			return TraceSummary{}, err
+		}
 		out.SpanSet = &ss
 	}
 	for _, s := range t.SpanSets {
-		out.SpanSets = append(out.SpanSets, spanSetFromProto(s))
+		ss, err := spanSetFromProto(s)
+		if err != nil {
+			return TraceSummary{}, err
+		}
+		out.SpanSets = append(out.SpanSets, ss)
 	}
-	return out
+	return out, nil
 }
 
 // spanSetFromProto converts one tempopb.SpanSet into the differ's
 // SpanSetJSON shape.
-func spanSetFromProto(s *tempopb.SpanSet) SpanSetJSON {
+func spanSetFromProto(s *tempopb.SpanSet) (SpanSetJSON, error) {
 	if s == nil {
-		return SpanSetJSON{}
+		return SpanSetJSON{}, nil
 	}
-	out := SpanSetJSON{Matched: int(s.Matched)}
+	attrs, err := attributesFromProto(s.Attributes)
+	if err != nil {
+		return SpanSetJSON{}, fmt.Errorf("spanset attributes: %w", err)
+	}
+	out := SpanSetJSON{Matched: int(s.Matched), Attributes: attrs}
 	for _, sp := range s.Spans {
 		if sp == nil {
 			continue
+		}
+		spanAttrs, err := attributesFromProto(sp.Attributes)
+		if err != nil {
+			return SpanSetJSON{}, fmt.Errorf("span %s attributes: %w", sp.SpanID, err)
 		}
 		out.Spans = append(out.Spans, SpanJSON{
 			SpanID:            sp.SpanID,
 			Name:              sp.Name,
 			StartTimeUnixNano: formatUint64OrEmpty(sp.StartTimeUnixNano),
 			DurationNanos:     formatUint64OrEmpty(sp.DurationNanos),
+			Attributes:        spanAttrs,
 		})
 	}
-	return out
+	return out, nil
+}
+
+// attributesFromProto renders tempopb KeyValues as the differ's
+// AttributeJSON, each value in the proto3 JSON form reference Tempo's
+// HTTP search response carries. A nil entry is skipped, as proto3 JSON
+// cannot carry one.
+func attributesFromProto(kvs []*v1.KeyValue) ([]AttributeJSON, error) {
+	var out []AttributeJSON
+	for _, kv := range kvs {
+		if kv == nil {
+			continue
+		}
+		var value json.RawMessage
+		if kv.Value != nil {
+			text, err := new(jsonpb.Marshaler).MarshalToString(kv.Value)
+			if err != nil {
+				return nil, fmt.Errorf("attribute %q: %w", kv.Key, err)
+			}
+			value = json.RawMessage(text)
+		}
+		out = append(out, AttributeJSON{Key: kv.Key, Value: value})
+	}
+	return out, nil
 }
 
 // tagsV2ScopeFromProto converts one tempopb.SearchTagsV2Scope into the
