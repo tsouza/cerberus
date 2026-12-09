@@ -20,21 +20,8 @@ import "slices"
 // The end-of-attribute markers the lexer emits are not tokens of the
 // reference's lexer, so the rules look through them.
 func cleanLenient(toks []token) ([]token, bool) {
-	view := make([]int, 0, len(toks))
-	for i, t := range toks {
-		if t.kind != tokEndAttribute && t.kind != tokEOF {
-			view = append(view, i)
-		}
-	}
-	pipe := len(view)
-	for j, i := range view {
-		if toks[i].kind == tokPipe {
-			pipe = j
-			break
-		}
-	}
 	remove := make([]bool, len(toks))
-	head := view[:pipe]
+	head := lenientHead(toks)
 	markIncompleteMatchers(toks, head, remove)
 	cleanDanglingConnectors(toks, head, remove)
 
@@ -61,6 +48,23 @@ func cleanLenient(toks []token) ([]token, bool) {
 	return append(out, token{kind: tokEOF}), true
 }
 
+// lenientHead returns the indices in toks of the tokens the cleanup reads:
+// those before the first pipe, leaving out the end-of-attribute markers and
+// the end of the input.
+func lenientHead(toks []token) []int {
+	view := make([]int, 0, len(toks))
+	for i, t := range toks {
+		switch t.kind {
+		case tokPipe:
+			return view
+		case tokEndAttribute, tokEOF:
+			continue
+		}
+		view = append(view, i)
+	}
+	return view
+}
+
 // markIncompleteMatchers marks for removal the comparison operator of each
 // attribute in view (indices into toks) that is followed by an operator but
 // not by a value. A scoped attribute is tested at its scope prefix and again
@@ -81,49 +85,120 @@ func markIncompleteMatchers(toks []token, view []int, remove []bool) {
 	}
 }
 
-// cleanDanglingConnectors marks for removal, until nothing more changes, each
-// `&&` / `||` in view with no operand on one side and each pair of
-// parentheses with nothing unmarked between them.
+// cleanDanglingConnectors marks for removal each `&&` / `||` in view with no
+// operand on one side and each pair of parentheses with nothing unmarked
+// between them, as passes over view from left to right do, each mark taking
+// effect at once, until a pass marks nothing (the reference's
+// cleanDanglingConnectorsAndParens). Which of two adjacent connectors goes
+// depends on that order, so the order is kept; only the cost changes.
+//
+// A token's rule reads only its nearest unmarked neighbours, so a pass
+// changes nothing at a token whose neighbours are those it last kept it
+// with. The kept tokens are linked to their neighbours, and a pass visits
+// only the tokens whose neighbours changed: when a mark unlinks tokens, the
+// unmarked token after them is visited next in the same pass, as the scan
+// reaches it, and the one before them, which the scan has passed, in the
+// next. Every token is visited once plus once per neighbour it loses, so
+// the work is linear in the tokens, however deep the parentheses nest.
 func cleanDanglingConnectors(toks []token, view []int, remove []bool) {
-	for changed := true; changed; {
-		changed = false
-		for j, i := range view {
-			if remove[i] {
+	n := len(view)
+	// prev[j] and next[j] are the positions in view of the unmarked tokens
+	// either side of the unmarked one at j; -1 and n stand for none.
+	prev, next := make([]int, n), make([]int, n)
+	var pass []int
+	last := -1
+	for j, i := range view {
+		if remove[i] {
+			continue
+		}
+		prev[j] = last
+		if last >= 0 {
+			next[last] = j
+		}
+		last = j
+		pass = append(pass, j)
+	}
+	if last >= 0 {
+		next[last] = n
+	}
+	kind := func(j int) tokenKind {
+		if j < 0 || j >= n {
+			return tokEOF
+		}
+		return toks[view[j]].kind
+	}
+	unlink := func(j int) {
+		remove[view[j]] = true
+		if prev[j] >= 0 {
+			next[prev[j]] = next[j]
+		}
+		if next[j] < n {
+			prev[next[j]] = prev[j]
+		}
+	}
+	for len(pass) > 0 {
+		var again []int
+		// at is the last position this pass visited, and then the next one
+		// it visits when a mark sets it.
+		at, visitNext := -1, false
+		for k := 0; ; {
+			if !visitNext {
+				for k < len(pass) && pass[k] <= at {
+					k++
+				}
+				if k == len(pass) {
+					break
+				}
+				at = pass[k]
+			}
+			visitNext = false
+			j := at
+			if remove[view[j]] {
 				continue
 			}
-			switch toks[i].kind {
+			before, after := prev[j], next[j]
+			switch kind(j) {
 			case tokAnd, tokOr:
-				_, prev, hasPrev := nearestKept(toks, view, remove, j, -1)
-				_, next, hasNext := nearestKept(toks, view, remove, j, 1)
-				if !hasPrev || !hasNext ||
-					prev == tokOpenBrace || prev == tokOpenParen || prev == tokAnd || prev == tokOr ||
-					next == tokCloseBrace || next == tokCloseParen || next == tokAnd || next == tokOr {
-					remove[i] = true
-					changed = true
+				if before < 0 || after >= n ||
+					isOpeningOrConnector(kind(before)) || isClosingOrConnector(kind(after)) {
+					unlink(j)
+				} else {
+					continue
 				}
 			case tokOpenParen:
 				// Every token between the pair is marked exactly when the
 				// first unmarked token after the opening one closes it: an
 				// unmarked inner parenthesis would itself be unmarked content.
-				if k, next, ok := nearestKept(toks, view, remove, j, 1); ok && next == tokCloseParen {
-					remove[i], remove[view[k]] = true, true
-					changed = true
+				if kind(after) != tokCloseParen {
+					continue
 				}
+				after = next[after]
+				unlink(next[j])
+				unlink(j)
+			default:
+				continue
+			}
+			if before >= 0 && (len(again) == 0 || again[len(again)-1] != before) {
+				again = append(again, before)
+			}
+			if after < n {
+				at, visitNext = after, true
 			}
 		}
+		pass = again
 	}
 }
 
-// nearestKept returns the position in view, and the kind, of the nearest
-// unmarked token from position j in direction dir; ok is false when there is
-// none.
-func nearestKept(toks []token, view []int, remove []bool, j, dir int) (pos int, kind tokenKind, ok bool) {
-	for k := j + dir; k >= 0 && k < len(view); k += dir {
-		if !remove[view[k]] {
-			return k, toks[view[k]].kind, true
-		}
-	}
-	return 0, tokEOF, false
+// isOpeningOrConnector reports whether kind, before a connector, leaves it
+// no operand on its left.
+func isOpeningOrConnector(kind tokenKind) bool {
+	return kind == tokOpenBrace || kind == tokOpenParen || kind == tokAnd || kind == tokOr
+}
+
+// isClosingOrConnector reports whether kind, after a connector, leaves it no
+// operand on its right.
+func isClosingOrConnector(kind tokenKind) bool {
+	return kind == tokCloseBrace || kind == tokCloseParen || kind == tokAnd || kind == tokOr
 }
 
 // startsAttributeToken reports whether kind begins an attribute reference: a

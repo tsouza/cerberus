@@ -12,43 +12,7 @@ import (
 func TestCleanLenient(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct{ query, want string }{
-		// The operator of a matcher with no value goes; a complete matcher
-		// stays.
-		{`{ .a = }`, `{ .a }`},
-		{`{ .a = 1 }`, `{ .a = 1 }`},
-		{`{ span.a = && .b = 1 }`, `{ span.a && .b = 1 }`},
-		{`{ resource.a = }`, `{ resource.a }`},
-		{`{ parent.span.a = && .b = 1 }`, `{ parent.span.a && .b = 1 }`},
-		{`{ parent.resource.a = }`, `{ parent.resource.a }`},
-		{`{ parent.a = }`, `{ parent.a }`},
-		{`{ name = }`, `{ name }`},
-		{`{ 1 = .a }`, `{ 1 = .a }`},
-		// A connector with no operand on one side goes: at either end, next to
-		// a brace or a parenthesis, or next to another connector.
-		{`&& { .a = 1 }`, `{ .a = 1 }`},
-		{`{ .a = 1 } &&`, `{ .a = 1 }`},
-		{`{ && .a = 1 }`, `{ .a = 1 }`},
-		{`{ .a = 1 && }`, `{ .a = 1 }`},
-		{`{ ( && .a = 1 ) }`, `{ ( .a = 1 ) }`},
-		{`{ ( .a = 1 || ) }`, `{ ( .a = 1 ) }`},
-		{`{ .a = 1 && && .b = 1 }`, `{ .a = 1 && .b = 1 }`},
-		{`{ .a = 1 || && .b = 1 }`, `{ .a = 1 && .b = 1 }`},
-		{`{ .a = 1 } && { .b = 1 }`, `{ .a = 1 } && { .b = 1 }`},
-		{`1 && 2`, `1 && 2`},
-		// Parentheses whose contents all went, nested or not, go too.
-		{`{ ( && ) && .a = 1 }`, `{ .a = 1 }`},
-		{`{ ( ( || ) ) || .a = 1 }`, `{ .a = 1 }`},
-		{`{ ( .a = ) }`, `{ ( .a ) }`},
-		{`{ ( .a = 1 ) && ( || ) }`, `{ ( .a = 1 ) }`},
-		{`{ ( .a = 1 && }`, `{ ( .a = 1 }`},
-		// Unclosed braces are closed.
-		{`{ .a = 1`, `{ .a = 1 }`},
-		{`{ .a = 1 } && { .b =`, `{ .a = 1 } && { .b }`},
-		// Only the tokens before the first pipe are cleaned.
-		{`{ .a = } | { .b = } | count() > 1`, `{ .a } | { .b = } | count ( ) > 1`},
-		{`{ .a = 1 && } | count() > 1`, `{ .a = 1 } | count ( ) > 1`},
-	} {
+	for _, tc := range cleanLenientCases {
 		toks, err := tokenize(tc.query)
 		if err != nil {
 			t.Fatalf("tokenize(%q): %v", tc.query, err)
@@ -61,6 +25,46 @@ func TestCleanLenient(t *testing.T) {
 			t.Errorf("cleanLenient(%q) = %s, want %s", tc.query, got, tc.want)
 		}
 	}
+}
+
+// cleanLenientCases are the queries TestCleanLenient cleans, each with the
+// token stream it cleans to.
+var cleanLenientCases = []struct{ query, want string }{
+	// The operator of a matcher with no value goes; a complete matcher
+	// stays.
+	{`{ .a = }`, `{ .a }`},
+	{`{ .a = 1 }`, `{ .a = 1 }`},
+	{`{ span.a = && .b = 1 }`, `{ span.a && .b = 1 }`},
+	{`{ resource.a = }`, `{ resource.a }`},
+	{`{ parent.span.a = && .b = 1 }`, `{ parent.span.a && .b = 1 }`},
+	{`{ parent.resource.a = }`, `{ parent.resource.a }`},
+	{`{ parent.a = }`, `{ parent.a }`},
+	{`{ name = }`, `{ name }`},
+	{`{ 1 = .a }`, `{ 1 = .a }`},
+	// A connector with no operand on one side goes: at either end, next to
+	// a brace or a parenthesis, or next to another connector.
+	{`&& { .a = 1 }`, `{ .a = 1 }`},
+	{`{ .a = 1 } &&`, `{ .a = 1 }`},
+	{`{ && .a = 1 }`, `{ .a = 1 }`},
+	{`{ .a = 1 && }`, `{ .a = 1 }`},
+	{`{ ( && .a = 1 ) }`, `{ ( .a = 1 ) }`},
+	{`{ ( .a = 1 || ) }`, `{ ( .a = 1 ) }`},
+	{`{ .a = 1 && && .b = 1 }`, `{ .a = 1 && .b = 1 }`},
+	{`{ .a = 1 || && .b = 1 }`, `{ .a = 1 && .b = 1 }`},
+	{`{ .a = 1 } && { .b = 1 }`, `{ .a = 1 } && { .b = 1 }`},
+	{`1 && 2`, `1 && 2`},
+	// Parentheses whose contents all went, nested or not, go too.
+	{`{ ( && ) && .a = 1 }`, `{ .a = 1 }`},
+	{`{ ( ( || ) ) || .a = 1 }`, `{ .a = 1 }`},
+	{`{ ( .a = ) }`, `{ ( .a ) }`},
+	{`{ ( .a = 1 ) && ( || ) }`, `{ ( .a = 1 ) }`},
+	{`{ ( .a = 1 && }`, `{ ( .a = 1 }`},
+	// Unclosed braces are closed.
+	{`{ .a = 1`, `{ .a = 1 }`},
+	{`{ .a = 1 } && { .b =`, `{ .a = 1 } && { .b }`},
+	// Only the tokens before the first pipe are cleaned.
+	{`{ .a = } | { .b = } | count() > 1`, `{ .a } | { .b = } | count ( ) > 1`},
+	{`{ .a = 1 && } | count() > 1`, `{ .a = 1 } | count ( ) > 1`},
 }
 
 // TestCleanLenientLeavesNothing pins that a query whose every token goes

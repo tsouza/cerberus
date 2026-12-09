@@ -138,38 +138,52 @@ func flattenConditions(e FieldExpression, parent Operator) []conditionOperation 
 		c.field(e)
 		return []conditionOperation{{branches: [][]FetchCondition{c.conds}}}
 	}
+	if b.Op == OpOr {
+		return []conditionOperation{{or: true, branches: uniqueBranches(orBranches(b, nil))}}
+	}
 	lhs, rhs := flattenConditions(b.LHS, b.Op), flattenConditions(b.RHS, b.Op)
-	switch {
-	case parent == OpOr && b.Op == OpAnd:
-		var joined []FetchCondition
-		for _, op := range append(lhs, rhs...) {
-			for _, conds := range op.branches {
-				joined = append(joined, conds...)
-			}
-		}
-		return []conditionOperation{{branches: [][]FetchCondition{joined}}}
-	case b.Op == OpAnd:
+	if parent != OpOr {
 		return append(lhs, rhs...)
 	}
-	or := conditionOperation{or: true}
+	var joined []FetchCondition
 	for _, op := range append(lhs, rhs...) {
-		or.branches = append(or.branches, op.branches...)
+		for _, conds := range op.branches {
+			joined = append(joined, conds...)
+		}
 	}
-	or.branches = uniqueBranches(or.branches)
-	return []conditionOperation{or}
+	return []conditionOperation{{branches: [][]FetchCondition{joined}}}
+}
+
+// orBranches appends to branches, in order, the branches of the OR b and of
+// the ORs directly under it, which the reference flattens into the one OR
+// operation of the outermost. The caller deduplicates them once: dropping
+// each branch that repeats an earlier one leaves the same branches whether
+// the ORs beneath were deduplicated first or not, and once builds each
+// branch's key once, however long the chain of ORs.
+func orBranches(b *BinaryOperation, branches [][]FetchCondition) [][]FetchCondition {
+	for _, side := range []FieldExpression{b.LHS, b.RHS} {
+		if or, ok := side.(*BinaryOperation); ok && or.Op == OpOr {
+			branches = orBranches(or, branches)
+			continue
+		}
+		for _, op := range flattenConditions(side, OpOr) {
+			branches = append(branches, op.branches...)
+		}
+	}
+	return branches
 }
 
 // uniqueBranches drops each branch that repeats an earlier one condition for
 // condition (deduplicateConditionBranches).
 func uniqueBranches(branches [][]FetchCondition) [][]FetchCondition {
-	var seen []string
+	seen := make(map[string]struct{}, len(branches))
 	out := branches[:0]
 	for _, branch := range branches {
 		key := conditionsKey(branch)
-		if slices.Contains(seen, key) {
+		if _, ok := seen[key]; ok {
 			continue
 		}
-		seen = append(seen, key)
+		seen[key] = struct{}{}
 		out = append(out, branch)
 	}
 	return out
