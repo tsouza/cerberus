@@ -903,26 +903,42 @@ func drainLowering(ctx context.Context, start, end time.Time, s schema.Traces) (
 	return drainStart, drainEnd, s
 }
 
-// reachesWindow keeps the rows of plan, a search ending in a spanset
-// aggregate read over the request window widened by the maximum trace
-// duration, whose aggregated spans reach into the request window: their
-// earliest span start (TraceStartNs) at or before the window's end, their
-// latest span end (TraceEndNs) at or after its start. Each such trace
-// overlaps the window, so the rows are the ranking a windowed search chooses
-// its traces from first, the drained plan (the same search lowered under
-// WithSearchDrain) complementing them with the overlapping traces whose
-// aggregated spans all lie outside the window. A nil evaluated (no request
-// window) leaves plan unchanged.
-func reachesWindow(plan chplan.Node, evaluated *chplan.TraceOverlap) chplan.Node {
-	if evaluated == nil {
-		return plan
+// aggregateTracesInWindow restricts, in place, the spanset aggregate ending
+// plan, a search lowered over the request window widened by the maximum
+// trace duration, to the traces with a row of its input inside the request
+// window: inWindow is the same search lowered over the request window. Each
+// such trace overlaps the window, and is aggregated over its spans across the
+// widened window; the drained plan (the same search lowered under
+// WithSearchDrain) aggregates every trace, from which the overlapping traces
+// whose aggregated spans all lie outside the window complement them. Reading
+// the trace set from the request window first keeps the aggregate's groups to
+// those traces instead of every trace of the widened window.
+func aggregateTracesInWindow(plan, inWindow chplan.Node, s schema.Traces) {
+	agg, ranked := endingAggregate(plan), endingAggregate(inWindow)
+	if agg == nil || ranked == nil {
+		return
 	}
-	var reaches chplan.Expr
-	if evaluated.WindowEndNano != 0 {
-		reaches = &chplan.Binary{Op: chplan.OpLe, Left: &chplan.ColumnRef{Name: aggTraceStartNsAlias}, Right: &chplan.LitInt{V: evaluated.WindowEndNano}}
+	agg.Input = &chplan.Filter{Input: agg.Input, Predicate: &chplan.InSubquery{
+		Left: &chplan.ColumnRef{Name: s.TraceIDColumn},
+		Subquery: &chplan.Project{
+			Input:       ranked.Input,
+			Projections: []chplan.Projection{{Expr: &chplan.ColumnRef{Name: s.TraceIDColumn}}},
+		},
+	}}
+}
+
+// endingAggregate is the aggregate a search ending in a spanset aggregate
+// returns its rows from, under the scalar filters over it; nil for any other
+// plan.
+func endingAggregate(plan chplan.Node) *chplan.Aggregate {
+	for {
+		switch v := plan.(type) {
+		case *chplan.Aggregate:
+			return v
+		case *chplan.Filter:
+			plan = v.Input
+		default:
+			return nil
+		}
 	}
-	if evaluated.WindowStartNano != 0 {
-		reaches = conjoin(reaches, &chplan.Binary{Op: chplan.OpGe, Left: &chplan.ColumnRef{Name: aggTraceEndNsAlias}, Right: &chplan.LitInt{V: evaluated.WindowStartNano}})
-	}
-	return &chplan.Filter{Input: plan, Predicate: reaches}
 }

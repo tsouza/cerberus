@@ -640,7 +640,7 @@ query window included:
    by their earliest matching span.
 
 A search ending in a spanset aggregate (`{ … } | count() > 1`) ranks a trace
-under (1) when the spans its aggregate reads reach into `[start, end]`. Every
+under (1) when its aggregate reads a span inside `[start, end]`. Every
 spanset aggregate of a search — the one ending it, and one a later stage
 reads, such as the first `count()` of `{ } | count() > 0 | count() > 1` — reads
 the spans of the whole trace inside `[start - L, end + L]`, so two aggregates

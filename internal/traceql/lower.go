@@ -99,10 +99,13 @@ func LowerSearch(ctx context.Context, expr *traceql.RootExpr, s schema.Traces) (
 		// A search ending in a spanset aggregate answers with its value over
 		// the whole trace: it reads its rows over the window widened by the
 		// maximum trace duration. Lowered for its ranking (not WithSearchDrain),
-		// it keeps the traces whose aggregated spans reach into the request
-		// window (reachesWindow), each of which overlaps it.
+		// it aggregates the traces with an aggregated span inside the request
+		// window alone (aggregateTracesInWindow), each of which overlaps it.
 		wholeTrace = wholeTrace && limit > 0
-		ranking := rowsStart.Equal(start) && rowsEnd.Equal(end)
+		var inWindow chplan.Node
+		if wholeTrace && rowsStart.Equal(start) && rowsEnd.Equal(end) {
+			inWindow = stampTraceWindow(chplan.CloneNode(plan), limit, start, end, s, evaluated)
+		}
 		if wholeTrace {
 			rowsStart, rowsEnd, rowsSchema = drainLowering(WithSearchDrain(ctx), start, end, s)
 		}
@@ -116,8 +119,8 @@ func LowerSearch(ctx context.Context, expr *traceql.RootExpr, s schema.Traces) (
 		// The spanset rows read the window plan reads; the handlers restrict
 		// them to the traces plan answers.
 		spanSets = stampTraceWindow(spanSets, limit, rowsStart, rowsEnd, rowsSchema, evaluated)
-		if wholeTrace && ranking {
-			plan = reachesWindow(plan, evaluated)
+		if inWindow != nil {
+			aggregateTracesInWindow(plan, inWindow, s)
 		}
 	}
 	span.SetAttributes(cerbtrace.AttrPlanNodeCount.Int(cerbtrace.CountNodes(plan)))

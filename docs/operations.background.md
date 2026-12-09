@@ -667,8 +667,9 @@ complement as a statement of their own, only when the ranking leaves places
 free, which needs no such gate.
 
 A spanset aggregate answers with its value over the whole trace, so a search
-ending in one reads its rows over the widened window, and ranks first the
-traces whose aggregated spans reach into the request window; a stage a later
+ending in one reads its rows over the widened window for the traces with an
+aggregated span inside the request window, ranked first, its groups those
+traces' rather than every trace of the widened window; a stage a later
 stage reads already read the whole trace through its per-trace cohort, and the
 two now agree. That aggregate read is the fix's own cost: a trace's count
 cannot be known without reading the trace.
