@@ -49,7 +49,7 @@ const doubleValueField = "doubleValue"
 func compareSpanAttributes(key, spanID string, a, b SpanJSON, aLabel, bLabel string, opts DiffOptions) []DiffReason {
 	aByName := attributesByName(a.Attributes)
 	bByName := attributesByName(b.Attributes)
-	names := make([]string, 0, len(aByName)+len(bByName))
+	var names []string
 	for name := range aByName {
 		names = append(names, name)
 	}
@@ -101,7 +101,7 @@ func compareSpanSetsByIdentity(key string, a, b TraceSummary, aLabel, bLabel str
 	compareMembership := len(aSets) > 1 || len(bSets) > 1
 	aByID := spanSetsByIdentity(aSets)
 	bByID := spanSetsByIdentity(bSets)
-	ids := make([]string, 0, len(aByID)+len(bByID))
+	var ids []string
 	for id := range aByID {
 		ids = append(ids, id)
 	}
