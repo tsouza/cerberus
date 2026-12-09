@@ -73,6 +73,22 @@ Two complications drive the diff strategy:
 Numeric fields (durationMs, startTimeUnixNano) compare under a 1e-9
 relative epsilon.
 
+A search case with `-- spss --` also compares each trace's spanSets, over
+HTTP and gRPC alike:
+
+- the matched totals, and the spanID sets when neither backend hit the
+  spss cap;
+- each span both backends kept: name, start, duration, and its
+  attributes keyed by name, each name's typed values as a multiset;
+- each spanset's attributes by name, order and typed value, with a trace's
+  spansets aligned by their `by(...)` attributes, as Tempo's combiner
+  identifies them. When a trace has several spansets, each aligned pair
+  also compares its own matched total and spanID set.
+
+An attribute value compares as its proto3 JSON `AnyValue` object, so the
+value's type is part of the answer. Only a `doubleValue` on both sides
+uses the numeric epsilon.
+
 ## Corpus categories
 
 The TXTAR corpus is the single source of truth for which Tempo HTTP

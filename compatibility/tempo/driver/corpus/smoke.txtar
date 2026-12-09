@@ -476,8 +476,7 @@ search
 -- name --
 spansets_union_over_select_operand
 # A spanset operation over a select() operand answers with the spans of
-# both operands. The differ compares the spans, not their attributes; the
-# handler chDB tests pin the attributes.
+# both operands.
 -- query --
 ({ kind = server } | select(span.http.method)) || ({ span.child.index = "0" })
 -- endpoint --
@@ -626,13 +625,8 @@ spansets_select_nested_set
 # not change WHICH spans match, so the differ pins the exact spanID
 # sets + per-span name/start/duration against reference (PR #747 only
 # covered nested-set FILTER root-ness; the select() position used to
-# 422). The selected attribute VALUES ride
-# spanSets[].spans[].attributes, which the comparator deliberately
-# does not diff (presentation projection; sibling ORDER inside Tempo's
-# numbering is ingest-order and unobservable in OTel-CH) — value
-# semantics are pinned by the test/spec/traceql/select_nested_set*
-# fixtures and the chdb handler test against Tempo's
-# assignNestedSetModelBoundsAndServiceStats algorithm.
+# 422), and the selected nested-set values on
+# spanSets[].spans[].attributes.
 -- query --
 { resource.service.name = "checkout" } | select(nestedSetParent, nestedSetLeft, nestedSetRight)
 -- endpoint --
