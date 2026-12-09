@@ -5,13 +5,14 @@
 // selectors.
 //
 // Every name `/api/v1/label/__name__/values` advertises must select the
-// series it was derived from through a `__name__` equality, a regex
-// accepting that name alone, an instant query and a range query, and every
-// series must carry that name as its `__name__` — as in Prometheus, where
-// a metric name is one label value. The stored forms: a Prometheus-grammar
-// name, OTel-dotted names (gauge and classic histogram), a name holding a
-// non-ASCII character, a name holding a `-`, and a name holding an invalid
-// UTF-8 byte.
+// series it was derived from through a `__name__` equality and a regex
+// accepting that name alone, on /api/v1/series, on
+// /api/v1/label/__name__/values and in an instant query, and every series
+// must carry that name as its `__name__` — as in Prometheus, where a metric
+// name is one label value. The stored forms: a Prometheus-grammar name,
+// OTel-dotted names (gauge and classic histogram), a name holding a
+// non-ASCII character, names holding a `-` (gauge and classic histogram),
+// and names holding an invalid UTF-8 byte (gauge and classic histogram).
 //
 // The histogram base classification behind a bare name's companion
 // fan-out holds a base whose stored spelling no equality candidate of its
@@ -45,8 +46,13 @@ var (
 	spellingStart = time.Date(2026, 12, 7, 13, 0, 0, 0, time.UTC)
 	spellingEnd   = spellingStart.Add(time.Hour)
 	// spellingEval is the instant the instant queries evaluate at: inside
-	// the window, after every in-window sample.
-	spellingEval = spellingStart.Add(50 * time.Minute)
+	// the window, within the lookback of the last sample.
+	spellingEval = spellingStart.Add(47 * time.Minute)
+	// spellingRangeStart / spellingRangeEnd / spellingRangeStep lay the
+	// range queries' grid over the samples and past their end.
+	spellingRangeStart = spellingStart.Add(15 * time.Minute)
+	spellingRangeEnd   = spellingEval
+	spellingRangeStep  = 2 * time.Minute
 )
 
 // spellingSeed seeds the stored forms, each series at one-minute steps
@@ -70,10 +76,11 @@ func spellingSeed() string {
 		sum = append(sum, fmt.Sprintf("('spell_lat_count', '', '', map('job', 'decoy'), %s, %d)", at, v))
 		sum = append(sum, fmt.Sprintf("('straddle_seconds_count', '', '', map('job', 'straddle_sum'), %s, %d)", at, v))
 		for _, row := range []struct{ name, job string }{
-			{"spell-lat", "hist_dash"},
-			{"spell.hist.seconds", "hist_dotted"},
+			{"'spell-lat'", "hist_dash"},
+			{"'spell.hist.seconds'", "hist_dotted"},
+			{"concat('spell', unhex('FF'), '_seconds')", "hist_invalid"},
 		} {
-			hist = append(hist, fmt.Sprintf("('%s', '', '', map('job', '%s'), %s, %d, %d.5, [%d, %d], [0.5])", row.name, row.job, at, 2*v, v, v, v))
+			hist = append(hist, fmt.Sprintf("(%s, '', '', map('job', '%s'), %s, %d, %d.5, [%d, %d], [0.5])", row.name, row.job, at, 2*v, v, v, v))
 		}
 	}
 	for _, at := range []time.Time{spellingStart.Add(-30 * time.Minute), spellingEnd.Add(30 * time.Minute)} {
@@ -104,6 +111,9 @@ var spellingAdvertised = []string{
 	"spell_lat_count",
 	"spell_plain",
 	"spell\uFFFD_invalid",
+	"spell\uFFFD_seconds_bucket",
+	"spell\uFFFD_seconds_count",
+	"spell\uFFFD_seconds_sum",
 	"spéll_utf8",
 	"straddle_seconds_count",
 }
@@ -221,6 +231,11 @@ func TestMetricNameSpelling_HistogramBaseClassification_ChDB(t *testing.T) {
 			series:   []string{"spell-lat_bucket/hist_dash", "spell-lat_count/hist_dash", "spell-lat_sum/hist_dash"},
 		},
 		{
+			name:     "a base holding an invalid byte fans out under its U+FFFD spelling",
+			matchers: []string{`{__name__="spell\ufffd_seconds"}`},
+			series:   []string{"spell\uFFFD_seconds_bucket/hist_invalid", "spell\uFFFD_seconds_count/hist_invalid", "spell\uFFFD_seconds_sum/hist_invalid"},
+		},
+		{
 			name:     "its grammar spelling names no base, so no companion is read",
 			matchers: []string{`{__name__="spell_lat"}`},
 		},
@@ -236,12 +251,12 @@ func TestMetricNameSpelling_HistogramBaseClassification_ChDB(t *testing.T) {
 		{
 			name:     "a regex reads the companions of the bases it accepts",
 			matchers: []string{`{__name__=~"s(pell|traddle).*_count"}`},
-			series:   []string{"spell-lat_count/hist_dash", "spell_hist_seconds_count/hist_dotted", "spell_lat_count/decoy", "straddle_seconds_count/straddle_sum"},
+			series:   []string{"spell-lat_count/hist_dash", "spell_hist_seconds_count/hist_dotted", "spell_lat_count/decoy", "spell\uFFFD_seconds_count/hist_invalid", "straddle_seconds_count/straddle_sum"},
 		},
 		{
 			name:     "a regex beside a negated regex",
 			matchers: []string{`{__name__=~"spell.*_(sum|count)", __name__!~"spell_.*"}`},
-			series:   []string{"spell-lat_count/hist_dash", "spell-lat_sum/hist_dash"},
+			series:   []string{"spell-lat_count/hist_dash", "spell-lat_sum/hist_dash", "spell\uFFFD_seconds_count/hist_invalid", "spell\uFFFD_seconds_sum/hist_invalid"},
 		},
 		{
 			name:     "several match[]",
@@ -262,15 +277,15 @@ func TestMetricNameSpelling_HistogramBaseClassification_ChDB(t *testing.T) {
 // set and holding each step's value.
 type spellingRange map[string][][2]any
 
-// spellingQueryRange issues a range query over the window at one-minute
-// steps and decodes its matrix.
+// spellingQueryRange issues a range query over the spellingRange grid and
+// decodes its matrix.
 func spellingQueryRange(t *testing.T, srvURL, query string) spellingRange {
 	t.Helper()
 	q := url.Values{
 		"query": {query},
-		"start": {fmt.Sprint(spellingStart.Unix())},
-		"end":   {fmt.Sprint(spellingEnd.Unix())},
-		"step":  {"60"},
+		"start": {fmt.Sprint(spellingRangeStart.Unix())},
+		"end":   {fmt.Sprint(spellingRangeEnd.Unix())},
+		"step":  {fmt.Sprint(spellingRangeStep.Seconds())},
 	}
 	resp, err := http.Get(srvURL + "/api/v1/query_range?" + q.Encode())
 	if err != nil {
@@ -327,14 +342,11 @@ func TestMetricNameSpelling_RegexSelectorsAnswerTheirNamesUnion_ChDB(t *testing.
 
 	// shape wraps a selector into the query under test.
 	shapes := map[string]func(sel string) string{
-		"selector":          func(sel string) string { return sel },
-		"rate":              func(sel string) string { return "rate(" + sel + "[5m])" },
-		"offset":            func(sel string) string { return "rate(" + sel + "[5m] offset 3m)" },
-		"at_end":            func(sel string) string { return "last_over_time(" + sel + "[10m] @ end())" },
-		"subquery":          func(sel string) string { return "max_over_time(rate(" + sel + "[5m])[10m:1m])" },
-		"aggregate":         func(sel string) string { return "sum by (__name__, job, le) (" + sel + ")" },
-		"count_over_time":   func(sel string) string { return "count_over_time(" + sel + "[10m])" },
-		"nested_offset_sub": func(sel string) string { return "min_over_time((" + sel + " offset 2m)[7m:30s] offset 1m)" },
+		"selector":  func(sel string) string { return sel },
+		"rate":      func(sel string) string { return "rate(" + sel + "[5m] offset 3m)" },
+		"at_end":    func(sel string) string { return "count_over_time(" + sel + "[10m] @ end())" },
+		"subquery":  func(sel string) string { return "max_over_time((" + sel + " offset 2m)[10m:2m])" },
+		"aggregate": func(sel string) string { return "sum by (__name__, job, le) (" + sel + ")" },
 	}
 	// Each regex and the advertised names it accepts. The series of no two
 	// names share a label set once a function drops the name, so the union
@@ -345,7 +357,7 @@ func TestMetricNameSpelling_RegexSelectorsAnswerTheirNamesUnion_ChDB(t *testing.
 	}{
 		{`spell_(plain|dotted_gauge)`, []string{"spell_plain", "spell_dotted_gauge"}},
 		{`sp.ll.utf8|spell.dash`, []string{"spéll_utf8", "spell-dash"}},
-		{`spell._invalid`, []string{"spell\uFFFD_invalid"}},
+		{`spell._(invalid|seconds_count)`, []string{"spell\uFFFD_invalid", "spell\uFFFD_seconds_count"}},
 		{`spell(-lat|_hist_seconds)_count`, []string{"spell-lat_count", "spell_hist_seconds_count"}},
 		{`spell-lat_bucket`, []string{"spell-lat_bucket"}},
 	}

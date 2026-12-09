@@ -2757,18 +2757,21 @@ func rawLabelValueExpr(s schema.Metrics, promLabel string) chplan.Expr {
 //     `max_query_size` (code 62) on the metrics-explorer broad probe,
 //     while the IN tuple renders the column once + N `?` placeholders.
 //   - `__name__=~"<re>"`  → `match(MetricName, re) OR
-//     match(replaceRegexpAll(MetricName, '[^a-zA-Z0-9_:]', '_'), re)`.
-//     The regex cannot be re-expanded across the candidate powerset
-//     (that would change its meaning), so instead the COLUMN side is
-//     normalised: the second arm mirrors `format.OTelToPromMetric` in
-//     SQL so an underscored pattern (`.*container_cpu_usage.*`, the
-//     exact shape Grafana's Metrics Drilldown breakdown tab sends for
-//     every catalog-advertised name) matches rows whose stored name is
-//     still dotted (`container.cpu.usage`). The leading-digit `_`
-//     prefix `OTelToPromMetric` applies is not mirrored — OTel metric
-//     names never start with a digit.
-//   - `__name__!~"<re>"` → `NOT match(MetricName, re) AND NOT
-//     match(<normalised>, re)`: the raw and normalised spellings are
+//     (<grammar> AND match(replaceRegexpAll(MetricName,
+//     '[^a-zA-Z0-9_:]', '_'), re))`. The regex cannot be re-expanded
+//     across the candidate powerset (that would change its meaning), so
+//     instead the COLUMN side is normalised: the second arm mirrors
+//     `format.OTelToPromMetric` in SQL so an underscored pattern
+//     (`.*container_cpu_usage.*`, the exact shape Grafana's Metrics
+//     Drilldown breakdown tab sends for every catalog-advertised name)
+//     matches rows whose stored name is still dotted
+//     (`container.cpu.usage`). <grammar> ([grammarWireSpelling]) holds
+//     exactly for the stored names the wire spells in the Prometheus
+//     grammar, so the regex reads each series under its stored name and
+//     under the name every endpoint returns it by, and under no spelling
+//     no endpoint returns.
+//   - `__name__!~"<re>"` → `NOT match(MetricName, re) AND (NOT <grammar>
+//     OR NOT match(<normalised>, re))`: the stored and wire spellings are
 //     one logical series set, so the negation must reject both.
 //
 // The wire spells a stored name in the Prometheus grammar exactly when
@@ -2837,11 +2840,13 @@ func metricNamePredicateOn(m *labels.Matcher, s schema.Metrics, nameExpr func() 
 			},
 			Right: &chplan.LitString{V: m.Value},
 		}
-		fold := chplan.OpOr
+		grammar := grammarWireSpelling(&chplan.ColumnRef{Name: s.MetricNameColumn})
 		if m.Type == labels.MatchNotRegexp {
-			fold = chplan.OpAnd
+			wire := &chplan.Binary{Op: chplan.OpOr, Left: &chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{grammar}}, Right: normalized}
+			return &chplan.Binary{Op: chplan.OpAnd, Left: single, Right: wire}
 		}
-		return &chplan.Binary{Op: fold, Left: single, Right: normalized}
+		wire := &chplan.Binary{Op: chplan.OpAnd, Left: grammar, Right: normalized}
+		return &chplan.Binary{Op: chplan.OpOr, Left: single, Right: wire}
 	}
 	if m.Type != labels.MatchEqual && m.Type != labels.MatchNotEqual {
 		return single
@@ -2875,6 +2880,68 @@ func metricNamePredicateOn(m *labels.Matcher, s schema.Metrics, nameExpr func() 
 		List:    list,
 		Negated: m.Type == labels.MatchNotEqual,
 	}
+}
+
+// Patterns of [grammarWireSpelling], each matched against a whole string
+// as every regex match is: a name of Prometheus's metric-name grammar; one
+// whose only characters outside it are the `.` and `/` separators, after a
+// first character of the grammar; one whose Prometheus-grammar spelling
+// starts with `__`; and the separator sequences the candidate enumeration
+// reaches, below its cap (the dot powerset, the dot / slash / underscore
+// zones) and past it (the uniform expansions). promNonSeparatorPattern is
+// the character a separator sequence drops.
+const (
+	promMetricNamePattern        = `[a-zA-Z_:][a-zA-Z0-9_:]*`
+	promSeparatedNamePattern     = `[a-zA-Z_:][a-zA-Z0-9_:./]*`
+	promDoubleUnderscorePattern  = `_[_./].*`
+	promCappedSeparatorsPattern  = `[_.]*|\.*/*_*`
+	promUniformSeparatorsPattern = `\.*|/*`
+	promNonSeparatorPattern      = `[^_./]`
+)
+
+// grammarWireSpelling returns the predicate that holds exactly for a
+// stored metric name, read by name, that the wire spells in the Prometheus
+// grammar ([format.WireMetricName]): a name of the grammar, or one the
+// equality candidates of its grammar spelling hold — every character
+// outside the grammar a `.` or `/` separator after a first character of
+// the grammar, a grammar spelling not starting with `__`, and the
+// separators after the first character in a sequence the candidate
+// enumeration reaches. It is the SQL mirror of format's
+// isPromLabelCandidate over OTelToPromMetric, and
+// TestGrammarWireSpelling_ChDB_MatchesWireMetricName holds the two to the
+// same answers.
+func grammarWireSpelling(name chplan.Expr) chplan.Expr {
+	match := func(subject chplan.Expr, pattern string) chplan.Expr {
+		return &chplan.Binary{Op: chplan.OpMatch, Left: subject, Right: &chplan.LitString{V: pattern}}
+	}
+	// The separators after the first character, in order.
+	separators := func() chplan.Expr {
+		return &chplan.FuncCall{Fn: chplan.FnRegexReplaceAll, Args: []chplan.Expr{
+			&chplan.FuncCall{Fn: chplan.FnSubstring, Args: []chplan.Expr{chplan.CloneExpr(name), &chplan.LitInt{V: 2}}},
+			&chplan.LitString{V: promNonSeparatorPattern},
+			&chplan.LitString{V: ""},
+		}}
+	}
+	underCap := &chplan.Binary{
+		Op: chplan.OpAnd,
+		Left: &chplan.Binary{
+			Op:    chplan.OpLe,
+			Left:  &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{separators()}},
+			Right: &chplan.LitInt{V: format.MaxRewritableUnderscores},
+		},
+		Right: match(separators(), promCappedSeparatorsPattern),
+	}
+	reached := &chplan.Binary{Op: chplan.OpOr, Left: underCap, Right: match(separators(), promUniformSeparatorsPattern)}
+	separated := &chplan.Binary{
+		Op: chplan.OpAnd,
+		Left: &chplan.Binary{
+			Op:    chplan.OpAnd,
+			Left:  match(chplan.CloneExpr(name), promSeparatedNamePattern),
+			Right: &chplan.FuncCall{Fn: chplan.FnNot, Args: []chplan.Expr{match(chplan.CloneExpr(name), promDoubleUnderscorePattern)}},
+		},
+		Right: reached,
+	}
+	return &chplan.Binary{Op: chplan.OpOr, Left: match(name, promMetricNamePattern), Right: separated}
 }
 
 // attributeLookup returns the chplan.Expr that resolves a Prom matcher

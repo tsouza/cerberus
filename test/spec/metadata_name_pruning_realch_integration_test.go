@@ -163,6 +163,8 @@ type queryStats struct {
 	// enumerationRows are the rows the histogram base enumeration read.
 	enumerationRows uint64
 	memory          int64
+	// durationMS is the summed wall time of the request's statements.
+	durationMS uint64
 	// projections are the projections the name-resolving statements read.
 	projections []string
 }
@@ -231,8 +233,8 @@ func TestMetadataEndpoints_RealClickHouse_NameMatchersPruneOnMetricName(t *testi
 					assertNamePruningAnswer(t, endpoint, body, c.jobs)
 
 					stats := namePruningStats(ctx, t, client, queryID)
-					t.Logf("scan read_rows=%d of %d, enumeration read_rows=%d, memory_usage=%d, projections=%v",
-						stats.scanRows, seeded, stats.enumerationRows, stats.memory, stats.projections)
+					t.Logf("scan read_rows=%d of %d, enumeration read_rows=%d, memory_usage=%d, duration_ms=%d, projections=%v",
+						stats.scanRows, seeded, stats.enumerationRows, stats.memory, stats.durationMS, stats.projections)
 					if stats.scanRows*minNamePruneFactor > seeded {
 						t.Errorf("read %d rows of the window's %d: the MetricName key did not prune the scan to the matched names "+
 							"(want at most 1/%d of the window)", stats.scanRows, seeded, minNamePruneFactor)
@@ -261,7 +263,8 @@ func TestMetadataEndpoints_RealClickHouse_NameMatchersPruneOnMetricName(t *testi
 			assertNamePruningQueryAnswer(t, body, c.jobs)
 
 			stats := namePruningStats(ctx, t, client, queryID)
-			t.Logf("read_rows=%d of %d, memory_usage=%d, projections=%v", stats.scanRows, seeded, stats.memory, stats.projections)
+			t.Logf("read_rows=%d of %d, memory_usage=%d, duration_ms=%d, projections=%v",
+				stats.scanRows, seeded, stats.memory, stats.durationMS, stats.projections)
 			if !c.regex {
 				return
 			}
@@ -470,10 +473,11 @@ func namePruningStats(ctx context.Context, t *testing.T, client *chclient.Client
     toUInt64(sumIf(read_rows, position(query, ?) = 0)),
     toUInt64(sumIf(read_rows, position(query, ?) > 0)),
     toInt64(max(memory_usage)),
+    toUInt64(sum(query_duration_ms)),
     groupUniqArrayArrayIf(projections, position(query, ?) > 0)
 FROM system.query_log WHERE query_id = ? AND type = 'QueryFinish'`,
 		histogramEnumerationMarker, histogramEnumerationMarker, resolutionMarker, queryID)
-	if err := row.Scan(&s.scanRows, &s.enumerationRows, &s.memory, &s.projections); err != nil {
+	if err := row.Scan(&s.scanRows, &s.enumerationRows, &s.memory, &s.durationMS, &s.projections); err != nil {
 		t.Fatalf("read query_log for %s: %v", queryID, err)
 	}
 	if s.scanRows == 0 {

@@ -1,6 +1,7 @@
 package prom
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/prometheus/common/model"
@@ -119,14 +120,26 @@ func matchesAll(ms []*labels.Matcher, value string) bool {
 // pinnedNameMatcherString renders `{__name__="<name>", <other matchers…>}` from
 // parsed matchers rather than by rewriting the caller's matcher text: the
 // original `__name__` value is an arbitrary regex whose bytes must not leak
-// into the emitted selector, and labels.Matcher.String() already quotes and
-// escapes each matcher back into PromQL grammar.
+// into the emitted selector ([selectorString]).
 func pinnedNameMatcherString(name string, other []*labels.Matcher) string {
 	pinned := &labels.Matcher{Type: labels.MatchEqual, Name: model.MetricNameLabel, Value: name}
-	parts := make([]string, 0, 1+len(other))
-	parts = append(parts, pinned.String())
-	for _, m := range other {
-		parts = append(parts, m.String())
+	return selectorString(append([]*labels.Matcher{pinned}, other...))
+}
+
+// selectorString renders matchers as a selector the PromQL parser reads
+// back to the same matchers. Each value is quoted with its non-ASCII
+// characters escaped: labels.Matcher.String() writes them as they are,
+// and the parser rejects a U+FFFD written that way — the character the
+// wire spells an invalid UTF-8 byte of a stored metric name with
+// (format.WireMetricName).
+func selectorString(matchers []*labels.Matcher) string {
+	parts := make([]string, 0, len(matchers))
+	for _, m := range matchers {
+		name := m.Name
+		if !model.LegacyValidation.IsValidLabelName(name) {
+			name = strconv.QuoteToASCII(name)
+		}
+		parts = append(parts, name+m.Type.String()+strconv.QuoteToASCII(m.Value))
 	}
 	return "{" + strings.Join(parts, ",") + "}"
 }

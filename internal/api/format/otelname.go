@@ -36,10 +36,10 @@ import (
 // the cache.
 var promLabelCandidateCache sync.Map // map[string][]string
 
-// maxRewritableUnderscores is the most rewritable underscores
+// MaxRewritableUnderscores is the most rewritable underscores
 // [PromLabelToOTelCandidates] enumerates every dot subset and separator
 // zone of; past it, only the uniform expansions are candidates.
-const maxRewritableUnderscores = 6
+const MaxRewritableUnderscores = 6
 
 // PromLabelToOTelCandidates returns the list of OTel-attribute-key
 // candidates a Prom matcher name `s` could resolve to inside CH-stored
@@ -66,7 +66,7 @@ const maxRewritableUnderscores = 6
 // `cerberus_query_total`. The function enumerates every subset of the
 // `_` positions as `.`; for `k` rewritable underscores it emits `2^k`
 // candidates (deduped against `s` itself). To keep query SQL bounded
-// the enumeration caps at `maxRewritableUnderscores = 6`
+// the enumeration caps at `MaxRewritableUnderscores = 6`
 // (`2^6 = 64` candidates). Beyond the cap the function falls back to
 // the uniform endpoints (`s` verbatim, all-dots, all-slashes). Real-world
 // OTel keys carry 1-4 dots; the cap only kicks in for pathological
@@ -160,7 +160,7 @@ func computePromLabelCandidates(s string) []string {
 		out = append(out, v)
 	}
 
-	if len(positions) > maxRewritableUnderscores {
+	if len(positions) > MaxRewritableUnderscores {
 		// Fallback: emit `s` + the two uniform expansions (all-dots,
 		// all-slashes). The dot powerset and zone enumeration are dropped
 		// here to keep the emitter footprint small for pathologically long
@@ -520,7 +520,9 @@ func WireMetricName(s string) string {
 // with some of p's rewritable underscores written as `.` or `/`, in a
 // pattern the enumeration reaches — any mix of `_` and `.` (the dot
 // powerset), or `.`, then `/`, then `_` runs in that order (the separator
-// zones), and past maxRewritableUnderscores the uniform patterns only.
+// zones), and past MaxRewritableUnderscores the uniform patterns only.
+// internal/promql's grammarWireSpelling is its SQL mirror over a stored
+// name.
 func isPromLabelCandidate(p, s string) bool {
 	if p == s {
 		return true
@@ -562,7 +564,7 @@ func isPromLabelCandidate(p, s string) bool {
 			return false
 		}
 	}
-	if rewritable > maxRewritableUnderscores {
+	if rewritable > MaxRewritableUnderscores {
 		return dots == rewritable || slashes == rewritable || underscores == rewritable
 	}
 	return slashes == 0 || zoned

@@ -4,10 +4,10 @@
 // every stored-name form the regex `__name__` matcher reads: a stored name
 // matching as written, an OTel-dotted name matching through the
 // metric-name-grammar normalisation, a name holding a non-ASCII character
-// (matched as written and through the normalisation, which reads it as one
-// character), a name holding an invalid UTF-8 byte (read as U+FFFD, as Go's
-// regexp reads it), sum-stored and classic-histogram names, and a negated
-// regex beside a label matcher.
+// (matched as written, and not through a normalisation the wire does not
+// spell it by), a name holding an invalid UTF-8 byte (read as U+FFFD, as
+// Go's regexp reads it), sum-stored and classic-histogram names, and a
+// negated regex beside a label matcher.
 //
 // Each answer is the one reference Prometheus gives a selector over these
 // names, with each stored name's spelling as the selector's regex reads it
@@ -131,10 +131,8 @@ func TestMetadataEndpoints_RegexNameForms_ChDB(t *testing.T) {
 			labels:   []string{"__name__", "job"},
 		},
 		{
-			name:     "regex matches a non-ASCII name through the normalisation",
+			name:     "regex reads a non-ASCII name under no spelling the wire does not give it",
 			matchers: []string{`{__name__=~"m_trica___o_fleeting"}`},
-			series:   []string{"métrica.ção_fleeting/utf8"},
-			labels:   []string{"__name__", "job"},
 		},
 		{
 			name:     "regex reads an invalid byte as one character",
@@ -143,10 +141,8 @@ func TestMetadataEndpoints_RegexNameForms_ChDB(t *testing.T) {
 			labels:   []string{"__name__", "job"},
 		},
 		{
-			name:     "regex matches an invalid byte through the normalisation",
+			name:     "regex reads a name holding an invalid byte under no spelling the wire does not give it",
 			matchers: []string{`{__name__=~"bad_fleeting_seconds"}`},
-			series:   []string{"bad\uFFFDfleeting_seconds/invalid"},
-			labels:   []string{"__name__", "job"},
 		},
 		{
 			name:     "regex naming histogram companions",
