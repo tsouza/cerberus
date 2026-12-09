@@ -1878,6 +1878,19 @@ ClickHouse upgrade is caught by the EXPLAIN + `read_rows` guard in
 must stay orders below the unprojected baseline), so a silent fall-back to
 full scans fails CI rather than degrading prod.
 
+The `match[]`-driven endpoints (`/api/v1/series`, `/api/v1/labels`,
+`/api/v1/label/<name>/values`) read the same projections for a regex
+`__name__` matcher: each scan is filtered by
+`MetricName IN (SELECT MetricName FROM <table> WHERE indexHint(<window>)
+GROUP BY MetricName HAVING <the matcher>)`, so ClickHouse evaluates the
+regex once per stored name and the primary key prunes the scan to the
+matched names' rows. `indexHint` keeps the name read to the window's parts
+without filtering a row, so the projection still serves it; a part without
+the projection is read for `MetricName` within those parts. The
+`test/spec/metadata_name_pruning_realch_integration_test.go` sentinel holds
+these requests to a tenth of the window's rows on the minimum supported
+ClickHouse line.
+
 `ADD PROJECTION IF NOT EXISTS` is metadata-only and idempotent, so the
 auto-create hook (re)applies the whole registry safely on every boot,
 covering both freshly-created and pre-existing tables. **New parts written

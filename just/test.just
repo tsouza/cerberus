@@ -809,11 +809,15 @@ route-b-differential-integration:
 # ClickHouse (testcontainers-go), asserting the decoded response of one
 # real case per endpoint. Requires Docker; gated behind the `integration`
 # build tag. See test/spec/metadata_endpoints_realch_integration_test.go
-# and strict-scan.yml.
+# and strict-scan.yml. The same run holds the Prometheus endpoints'
+# `__name__` matchers to reading only the matched names' rows, on the
+# minimum supported ClickHouse line: see
+# test/spec/metadata_name_pruning_realch_integration_test.go.
 
 # Run the metadata / label-values endpoint differential on real ClickHouse. Needs Docker.
 metadata-endpoints-integration:
     @just _pull-retry {{CH_TEST_IMAGE}}
+    @just _pull-retry {{CH_MIN_SUPPORTED_IMAGE}}
     go test -timeout 15m -tags=integration -count=1 -run TestMetadataEndpoints_RealClickHouse ./test/spec/...
 
 # Run the histogram real-exporter-schema differential (#1642): provisions the

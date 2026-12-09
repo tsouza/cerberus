@@ -1208,6 +1208,7 @@ var fnGoNames = map[chplan.Fn]string{
 	chplan.FnLeast:                            "FnLeast",
 	chplan.FnIf:                               "FnIf",
 	chplan.FnIfNull:                           "FnIfNull",
+	chplan.FnIndexHint:                        "FnIndexHint",
 	chplan.FnIsInfinite:                       "FnIsInfinite",
 	chplan.FnIsNaN:                            "FnIsNaN",
 	chplan.FnBitAnd:                           "FnBitAnd",

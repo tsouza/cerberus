@@ -62,16 +62,24 @@ func regexHistogramNamePredicate(names []*labels.Matcher, s schema.Metrics) chpl
 	return buildPredicate(names, s)
 }
 
-func regexHistogramScanTable(table string, s schema.Metrics, matchers []*labels.Matcher, mode staleMarkerMode) chplan.Node {
+// regexHistogramScanTable scans table for the rows matchers accept and, when
+// non-nil, membership admits (see [resolvedNameMatchers]).
+func regexHistogramScanTable(table string, s schema.Metrics, matchers []*labels.Matcher, membership chplan.Expr, mode staleMarkerMode) chplan.Node {
 	scan := &chplan.Scan{Roles: metricScanRoles(s, table), Table: table}
-	if pred := withStaleMarkerDrop(buildPredicate(matchers, s), mode, s); pred != nil {
+	if pred := andExpr(membership, withStaleMarkerDrop(buildPredicate(matchers, s), mode, s)); pred != nil {
 		return &chplan.Filter{Input: scan, Predicate: pred}
 	}
 	return scan
 }
 
-func regexHistogramScan(s schema.Metrics, matchers []*labels.Matcher, mode staleMarkerMode) chplan.Node {
-	return regexHistogramScanTable(s.HistogramTable, s, matchers, mode)
+func regexHistogramScan(s schema.Metrics, matchers []*labels.Matcher, membership chplan.Expr, mode staleMarkerMode) chplan.Node {
+	return regexHistogramScanTable(s.HistogramTable, s, matchers, membership, mode)
+}
+
+// syntheticMetricName is the wireName ([resolvedNameMatchers]) of an arm
+// whose rows carry the companion spelling `<stored name><suffix>`.
+func syntheticMetricName(s schema.Metrics, suffix string) func() chplan.Expr {
+	return func() chplan.Expr { return syntheticMetricNameExpr(s, suffix) }
 }
 
 // buildRegexHistogramCompanionArmTable builds one companion arm (a `Count`
@@ -82,9 +90,11 @@ func regexHistogramScan(s schema.Metrics, matchers []*labels.Matcher, mode stale
 // both physical layouts store Count/Sum as columns on a single row under
 // the same synthetic-name convention, so only the source table differs.
 func buildRegexHistogramCompanionArmTable(
-	table string, s schema.Metrics, cat *metadataCatalog, names, scanMatchers []*labels.Matcher, suffix, sourceColumn string, mode staleMarkerMode,
+	table string, s schema.Metrics, ctx lowerCtx, names, scanMatchers []*labels.Matcher, suffix, sourceColumn string, mode staleMarkerMode,
 ) chplan.Node {
-	input := regexHistogramScanTable(table, s, scanMatchers, mode)
+	cat := ctx.catalog
+	names, membership := resolvedNameMatchers(names, []string{table}, syntheticMetricName(s, suffix), s, ctx)
+	input := regexHistogramScanTable(table, s, scanMatchers, membership, mode)
 	project := &chplan.Project{
 		Roles: metricRoles(s),
 		Input: input,
@@ -112,9 +122,9 @@ func buildRegexHistogramCompanionArmTable(
 // (table = s.HistogramTable) — the thin wrapper the pre-#1549r1 call sites
 // use; see buildRegexHistogramCompanionArmTable for the shared body.
 func buildRegexHistogramCompanionArm(
-	s schema.Metrics, cat *metadataCatalog, names, scanMatchers []*labels.Matcher, suffix, sourceColumn string, mode staleMarkerMode,
+	s schema.Metrics, ctx lowerCtx, names, scanMatchers []*labels.Matcher, suffix, sourceColumn string, mode staleMarkerMode,
 ) chplan.Node {
-	return buildRegexHistogramCompanionArmTable(s.HistogramTable, s, cat, names, scanMatchers, suffix, sourceColumn, mode)
+	return buildRegexHistogramCompanionArmTable(s.HistogramTable, s, ctx, names, scanMatchers, suffix, sourceColumn, mode)
 }
 
 // buildRegexExpHistogramCompanionArm builds an exp-histogram companion arm
@@ -144,17 +154,18 @@ func buildRegexHistogramCompanionArm(
 // visible either, and gets no arm in buildRegexMetricArm/
 // buildRegexHistogramCompanionArm).
 func buildRegexExpHistogramCompanionArm(
-	s schema.Metrics, cat *metadataCatalog, names, scanMatchers []*labels.Matcher, suffix, sourceColumn string, mode staleMarkerMode,
+	s schema.Metrics, ctx lowerCtx, names, scanMatchers []*labels.Matcher, suffix, sourceColumn string, mode staleMarkerMode,
 ) chplan.Node {
-	return buildRegexHistogramCompanionArmTable(s.ExpHistogramTable, s, cat, names, scanMatchers, suffix, sourceColumn, mode)
+	return buildRegexHistogramCompanionArmTable(s.ExpHistogramTable, s, ctx, names, scanMatchers, suffix, sourceColumn, mode)
 }
 
 func buildRegexHistogramBucketArm(
-	s schema.Metrics, cat *metadataCatalog, names, scanMatchers, leMatchers []*labels.Matcher, mode staleMarkerMode,
+	s schema.Metrics, ctx lowerCtx, names, scanMatchers, leMatchers []*labels.Matcher, mode staleMarkerMode,
 	layout staleLayoutWindow,
 ) chplan.Node {
-	input := regexHistogramScan(s, scanMatchers, mode)
-	input = wrapHistogramBucketFanout(input, "", leMatchers, s, cat, mode, layout)
+	names, membership := resolvedNameMatchers(names, []string{s.HistogramTable}, syntheticMetricName(s, bucketSuffix), s, ctx)
+	input := regexHistogramScan(s, scanMatchers, membership, mode)
+	input = wrapHistogramBucketFanout(input, "", leMatchers, s, ctx.catalog, mode, layout)
 	if pred := regexHistogramNamePredicate(names, s); pred != nil {
 		input = &chplan.Filter{Input: input, Predicate: pred}
 	}
@@ -203,10 +214,13 @@ func buildRegexExpHistogramBareArm(s schema.Metrics, cat *metadataCatalog, match
 	return &chplan.Project{Roles: metricRoles(s), Input: input, Projections: projections}
 }
 
-func buildRegexMetricArm(s schema.Metrics, cat *metadataCatalog, matchers []*labels.Matcher, mode staleMarkerMode) chplan.Node {
-	scan := scanFromTables(s.TablesForUnknownName(), s)
+func buildRegexMetricArm(s schema.Metrics, ctx lowerCtx, matchers []*labels.Matcher, mode staleMarkerMode) chplan.Node {
+	cat := ctx.catalog
+	tables := s.TablesForUnknownName()
+	scan := scanFromTables(tables, s)
 	var input chplan.Node = scan
-	if pred := withStaleMarkerDrop(buildPredicate(matchers, s), mode, s); pred != nil {
+	matchers, membership := resolvedNameMatchers(matchers, tables, storedMetricName(s), s, ctx)
+	if pred := andExpr(membership, withStaleMarkerDrop(buildPredicate(matchers, s), mode, s)); pred != nil {
 		input = &chplan.Filter{Input: scan, Predicate: pred}
 	}
 	projections := []chplan.Projection{
@@ -227,20 +241,20 @@ func buildRegexMetricArm(s schema.Metrics, cat *metadataCatalog, matchers []*lab
 func lowerRegexHistogramSelector(v *parser.VectorSelector, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	names, scanMatchers, leMatchers := splitRegexHistogramMatchers(v.LabelMatchers)
 	staleMode := ctx.staleMarkerMode(s)
-	inputs := []chplan.Node{buildRegexMetricArm(s, ctx.catalog, v.LabelMatchers, staleMode)}
+	inputs := []chplan.Node{buildRegexMetricArm(s, ctx, v.LabelMatchers, staleMode)}
 
 	for _, suffix := range s.HistogramCompanionSuffixes() {
 		_, sourceColumn, ok := s.HistogramCompanionColumn("base" + suffix)
 		if !ok {
 			continue
 		}
-		inputs = append(inputs, buildRegexHistogramCompanionArm(s, ctx.catalog, names, scanMatchers, suffix, sourceColumn, staleMode))
+		inputs = append(inputs, buildRegexHistogramCompanionArm(s, ctx, names, scanMatchers, suffix, sourceColumn, staleMode))
 	}
 	layout, err := staleLayoutWindowFor(v, ctx)
 	if err != nil {
 		return nil, err
 	}
-	inputs = append(inputs, buildRegexHistogramBucketArm(s, ctx.catalog, names, scanMatchers, leMatchers, staleMode, layout))
+	inputs = append(inputs, buildRegexHistogramBucketArm(s, ctx, names, scanMatchers, leMatchers, staleMode, layout))
 
 	// Exp-histogram companion arms (#1549 residue 1): same `_count`/`_sum`
 	// suffix set as the classic arms above, read from ExpHistogramTable
@@ -252,7 +266,7 @@ func lowerRegexHistogramSelector(v *parser.VectorSelector, s schema.Metrics, ctx
 			if !ok {
 				continue
 			}
-			inputs = append(inputs, buildRegexExpHistogramCompanionArm(s, ctx.catalog, names, scanMatchers, suffix, sourceColumn, staleMode))
+			inputs = append(inputs, buildRegexExpHistogramCompanionArm(s, ctx, names, scanMatchers, suffix, sourceColumn, staleMode))
 		}
 
 		// info()'s second-argument selector (ctx.infoMetricSelector —

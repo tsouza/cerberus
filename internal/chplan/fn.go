@@ -344,6 +344,10 @@ const (
 	// ifNull(x, default) — x, or default when x is NULL.
 	FnIfNull Fn = "ifNull"
 
+	// indexHint(cond) — always true. ClickHouse reads cond only to choose the
+	// partitions, parts and granules to read, so rows cond rejects stay.
+	FnIndexHint Fn = "indexHint"
+
 	// isInfinite(x) — true if the Float64 x is +Inf or -Inf.
 	FnIsInfinite Fn = "isInfinite"
 
