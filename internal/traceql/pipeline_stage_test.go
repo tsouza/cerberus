@@ -121,11 +121,14 @@ func TestSearchDecoratesTheReturnedSpans(t *testing.T) {
 		}
 	}
 
-	// by() keys ride along, each the key its by() stage groups on.
+	// by() keys ride along, each the key its by() stage groups on. The int
+	// literal of `span.x > 1` types the span map's entries per entry, so the
+	// map carries each field's alias head and builds the kind
+	// (entryKinds).
 	const grouped = `{ } | by(name) | by(span.x > 1) | by(kind) | select(span.rpc.method)`
 	project := lowerProject(t, grouped, s)
 	want := append(identity, SpanNameAlias, attr(2, GroupValueEnum, "kind"),
-		SpanAttributeMapAliasPrefix+"span", attr(1, GroupValueString, "x"), attr(3, GroupValueString, "rpc.method"),
+		SpanAttributeMapAliasPrefix+"span", SpanAttributeAliasPrefix+attributeLabelHead(1), SpanAttributeAliasPrefix+attributeLabelHead(3),
 		spanset(0, GroupValueString, "by(name)"), spanset(1, GroupValueBool, "by(span.x > 1)"), spanset(2, GroupValueEnum, "by(kind)"))
 	if got := projectionAliases(project); !slices.Equal(got, want) {
 		t.Fatalf("%q projects %q, want %q", grouped, got, want)
