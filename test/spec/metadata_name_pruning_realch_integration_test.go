@@ -190,7 +190,9 @@ func TestMetadataEndpoints_RealClickHouse_NameMatchersPruneOnMetricName(t *testi
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(ctx) })
+	// The test's own ctx is cancelled before cleanup runs, and a cancelled
+	// context fails Terminate, which would leave the container running.
+	t.Cleanup(func() { _ = container.Terminate(context.Background()) })
 	host, err := container.Host(ctx)
 	if err != nil {
 		t.Fatalf("host: %v", err)
