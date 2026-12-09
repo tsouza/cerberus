@@ -1,0 +1,11 @@
+{
+  "fixture": "traceql/tall_chain_union_sibling",
+  "fan_factor": 1,
+  "scan_rows": 123,
+  "peak_intermediate": 123,
+  "has_cross_join": false,
+  "has_array_join": true,
+  "has_recursive_cte": false,
+  "max_recursion_depth": 0,
+  "uncountable_levels": 0
+}
