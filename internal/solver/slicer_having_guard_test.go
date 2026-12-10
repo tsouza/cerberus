@@ -7,6 +7,7 @@ import (
 
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/chsql"
+	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // TestSlice_PreservesAggregateHavingGuard pins that a plan-carried abort
@@ -34,7 +35,14 @@ func TestSlice_PreservesAggregateHavingGuard(t *testing.T) {
 	// lowering plants the duplicate-labelset abort.
 	const query = `rate({__name__=~"cpu_temp|gpu_temp"}[5m])`
 
-	plan := guardOptimizedPlan(t, ctx, query)
+	// No exponential histogram table: the regex selector reads its float
+	// series alone, the sliceable float relation whose guard the slicer
+	// must keep. Over a schema with one, the selector also reads its
+	// native histograms through a mixed relation the slicer does not
+	// slice.
+	s := schema.DefaultOTelMetrics()
+	s.ExpHistogramTable = ""
+	plan := guardOptimizedPlanOver(t, ctx, query, s)
 
 	// Route A must carry the guard first. Without this the shard assertions
 	// below could pass on a plan that never had a guard to lose.

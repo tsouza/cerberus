@@ -38,12 +38,18 @@ var (
 // optimizer — the exact route-A pipeline the slicer then decomposes.
 func guardOptimizedPlan(t *testing.T, ctx context.Context, query string) chplan.Node {
 	t.Helper()
+	return guardOptimizedPlanOver(t, ctx, query, schema.DefaultOTelMetrics())
+}
+
+// guardOptimizedPlanOver is [guardOptimizedPlan] over the metric schema s.
+func guardOptimizedPlanOver(t *testing.T, ctx context.Context, query string, s schema.Metrics) chplan.Node {
+	t.Helper()
 	p := parser.NewParser(parser.Options{})
 	expr, err := p.ParseExpr(query)
 	if err != nil {
 		t.Fatalf("parse %q: %v", query, err)
 	}
-	plan, err := promql.LowerAtRange(ctx, expr, schema.DefaultOTelMetrics(),
+	plan, err := promql.LowerAtRange(ctx, expr, s,
 		guardGridStart, guardGridEnd, guardGridStep)
 	if err != nil {
 		t.Fatalf("lower %q: %v", query, err)
