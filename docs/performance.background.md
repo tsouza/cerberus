@@ -598,6 +598,27 @@ every class, by up to 7.8 times. The chDB substrate every chdb-tagged lane runs
 on is an unwired harness, whose zero-valued settings rules keep the stamp, so
 those lanes keep running native-histogram plans under the older analyzer.
 
+### The chDB measurement at 500 series
+
+The stamp's cost model was set by a measurement on chDB's embedded ClickHouse
+26.x engine, the substrate every chdb-tagged lane runs on, at 500 distinct
+series under a one-label `GROUP BY`: the `cerb:project;agg=1;rbf` plan shape,
+`histogram_quantile` over `rate()` of a native histogram in a range query over
+an hour at a 15-second step. Three alternating rounds measured 12.2–14.5 s
+under the new analyzer against 2.3–2.6 s with it disabled, about five times, in
+the same direction as the 24.8 measurement. Peak memory moved the same way:
+bisecting `max_memory_usage`, both settings complete at 512 MiB and exceed
+256 MiB, but at that failure the new analyzer had reached 317 MiB against
+286 MiB for the old one. `EXPLAIN PLAN` showed why: the new analyzer emits more
+`arrayMap` nodes on this shape (391 against 357), so its common-subexpression
+elimination does not collapse the merge and window fold's repeated array walks;
+the emitter's own bindings (promql's `hqLet`) do. A single-series spot check on
+26.5 (0.57 s under the new analyzer against 1.2 s under the old) was taken at a
+cardinality where the analyzer's per-call-site planning cost dominated its
+per-row work, so it is no evidence about this shape; the figures that move the
+line are several-hundred-series measurements. The perf-smoke native-histogram
+sentinel runs at this scale (`test/perf/smoke/sentinels.go`).
+
 ### Earlier measurement
 
 An earlier measurement, with the production lowerer wiring and settings rules

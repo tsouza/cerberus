@@ -52,19 +52,20 @@ const (
 )
 
 // sentinelWindow / sentinelStep size every sentinel's query_range grid: 1h at
-// 15s step (241 anchors), matching the exact scale
-// applyNativeHistogramAnalyzerFix's doc comment cites as the validation
-// methodology (500 series under a one-label GROUP BY at this grid measured
-// 12.2-14.5s with the analyzer vs 2.3-2.6s without it).
+// 15s step (241 anchors), matching the exact scale of the measurement behind
+// applyNativeHistogramAnalyzerFix (docs/performance.background.md, "The chDB
+// measurement at 500 series": 500 series under a one-label GROUP BY at this
+// grid measured 12.2-14.5s with the analyzer vs 2.3-2.6s without it).
 const (
 	sentinelWindow = time.Hour
 	sentinelStep   = 15 * time.Second
 )
 
 // NativeHistogramSeriesCount is Sentinel 1's series cardinality. Fixed
-// (not calibrated) at the exact count applyNativeHistogramAnalyzerFix's own
-// doc comment names as the methodology that measured the #2355/#2358
-// regression: "500 distinct series under a one-label GROUP BY".
+// (not calibrated) at the exact count of the measurement behind
+// applyNativeHistogramAnalyzerFix (docs/performance.background.md, "The chDB
+// measurement at 500 series"): "500 distinct series under a one-label GROUP
+// BY".
 const NativeHistogramSeriesCount = 500
 
 // SortedSlabOverTimeSeriesCount / sortedSlabOverTimeAnchorCount reproduce

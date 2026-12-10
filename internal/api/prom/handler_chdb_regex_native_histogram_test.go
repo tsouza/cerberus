@@ -391,11 +391,12 @@ func TestQuery_RegexName_NativeHistogramSharingAFloatName_ChDB(t *testing.T) {
 // reads samples only through its offset or `@`.
 var regexNativeLateEval = regexNativeStart.Add(3 * time.Hour)
 
-// TestQuery_RegexName_NativeHistogramReadThroughOffsetOrAt_ChDB pins a regex
-// `__name__` selector whose native histograms lie only in the instants its
-// offset or `@` modifier reads: an evaluation long past the samples finds
-// them there, as the pinned name does. A probe of the wrong instants would
-// find none and run the query over the float series alone.
+// TestQuery_RegexName_NativeHistogramReadThroughOffsetOrAt_ChDB pins an
+// unpinned selector — a regex `__name__` matcher, or none — whose native
+// histograms lie only in the instants its offset or `@` modifier reads: an
+// evaluation long past the samples finds them there, as the pinned names
+// do. A probe of the wrong instants would find none and run the query over
+// the float series alone.
 func TestQuery_RegexName_NativeHistogramReadThroughOffsetOrAt_ChDB(t *testing.T) {
 	srv := newRegexNativeServer(t)
 	at := regexNativeStart.Add(40 * time.Minute).Unix()
@@ -403,23 +404,34 @@ func TestQuery_RegexName_NativeHistogramReadThroughOffsetOrAt_ChDB(t *testing.T)
 		{name: "instant", eval: regexNativeLateEval},
 		{name: "range", start: regexNativeLateEval.Add(-10 * time.Minute), eval: regexNativeLateEval, step: 2 * time.Minute},
 	}
-	shapes := []string{
-		"%s offset 140m",
-		"rate(%s[5m] offset 140m)",
-		fmt.Sprintf("%%s @ %d", at),
-		fmt.Sprintf("rate(%%s[5m] @ %d)", at),
-		"histogram_count(rate(%s[5m] offset 140m))",
+	cases := []struct {
+		shape, selector string
+		names           []string
+	}{
+		{"%s offset 140m", `{__name__=~"fq_depth.*"}`, []string{"fq_depth_exp_hist"}},
+		{"rate(%s[5m] offset 140m)", `{__name__=~"fq_depth.*"}`, []string{"fq_depth_exp_hist"}},
+		{fmt.Sprintf("%%s @ %d", at), `{__name__=~"fq_depth.*"}`, []string{"fq_depth_exp_hist"}},
+		{fmt.Sprintf("rate(%%s[5m] @ %d)", at), `{__name__=~"fq_depth.*"}`, []string{"fq_depth_exp_hist"}},
+		{"histogram_count(rate(%s[5m] offset 140m))", `{__name__=~"fq_depth.*"}`, []string{"fq_depth_exp_hist"}},
+		// No `__name__` matcher: the probe reads the rows of the label set.
+		{"%s offset 140m", `{job="e"}`, []string{"fq_depth_exp_hist", "fq_share"}},
+		{fmt.Sprintf("%%s @ %d", at), `{job="e"}`, []string{"fq_depth_exp_hist", "fq_share"}},
+		{"rate(%s[5m] offset 140m)", `{job=~"b|g"}`, []string{"dup_exp_hist", "fq_queue"}},
 	}
-	for _, shape := range shapes {
+	for _, c := range cases {
 		for _, r := range late {
-			t.Run(shape+"/"+r.name, func(t *testing.T) {
-				want := regexNativeResult(t, srv.URL, fmt.Sprintf(shape, "fq_depth_exp_hist"), r)
-				if len(want) == 0 {
-					t.Fatalf("the pinned name answers no series: the case proves nothing")
+			t.Run(fmt.Sprintf(c.shape, c.selector)+"/"+r.name, func(t *testing.T) {
+				var want []string
+				for _, name := range c.names {
+					want = append(want, regexNativeResult(t, srv.URL, fmt.Sprintf(c.shape, name), r)...)
 				}
-				query := fmt.Sprintf(shape, `{__name__=~"fq_depth.*"}`)
+				sort.Strings(want)
+				if len(want) == 0 {
+					t.Fatalf("the pinned names answer no series: the case proves nothing")
+				}
+				query := fmt.Sprintf(c.shape, c.selector)
 				if got := regexNativeResult(t, srv.URL, query, r); !reflect.DeepEqual(got, want) {
-					t.Errorf("%s answers\n  %v\nwant the pinned name's answer\n  %v", query, got, want)
+					t.Errorf("%s answers\n  %v\nwant the pinned names' answers\n  %v", query, got, want)
 				}
 			})
 		}
