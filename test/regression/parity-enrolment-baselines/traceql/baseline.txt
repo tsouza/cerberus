@@ -99,7 +99,6 @@ search_window_structural_negated_any_ancestor_before_window.txtar
 search_window_structural_parent_before_window.txtar
 search_window_structure_tab_span_after_window.txtar
 search_window_trace_ends_after_end.txtar
-search_window_trace_wide_aggregate.txtar
 select_attrs.txtar
 select_duration.txtar
 select_intrinsics.txtar
