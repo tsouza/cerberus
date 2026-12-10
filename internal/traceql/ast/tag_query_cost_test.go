@@ -371,11 +371,11 @@ const alternatingDepth, alternatingGrowth = 1_000, 4
 const alternatingGrowthCeiling = 8
 
 // maxAlternatingWalkTime bounds how long walking the deeper nesting into its
-// condition operations takes: tens of milliseconds, under the race detector
-// on a loaded host included. Joining every level's conditions into a new
-// slice, and building a key over it, took 3.6 s at this depth and 14.5 s at
-// twice it.
-const maxAlternatingWalkTime = 2 * time.Second
+// condition operations takes: tens of milliseconds, a few hundred under the
+// race detector on a loaded host. Joining every level's conditions into a
+// new slice, and building a key over it, took 2.4 s at this depth and 14.5 s
+// at twice it.
+const maxAlternatingWalkTime = time.Second
 
 // TestAlternatingNestingWalksInLinearTime pins #4730's third bound: walking
 // a filter whose ORs and ANDs alternate into its condition operations holds
