@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tsouza/cerberus/internal/api/format"
 	"github.com/tsouza/cerberus/internal/api/prom"
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/schema"
@@ -405,6 +406,50 @@ func TestMetadata_FilterByName(t *testing.T) {
 	}
 }
 
+// TestMetadata_FilterKeepsTheRequestedKeyOnly pins that a filtered request
+// answers only the rows its family key names: the filter reads every
+// stored name an equality on the metric selects, the metric itself
+// included, and a stored name keyed by another spelling answers nothing.
+func TestMetadata_FilterKeepsTheRequestedKeyOnly(t *testing.T) {
+	t.Parallel()
+
+	q := &stubQuerier{}
+	q.metaRowsFn = func(call metaCall) []chclient.MetricMetaRow {
+		if !strings.Contains(call.sql, "otel_metrics_gauge") {
+			return nil
+		}
+		return []chclient.MetricMetaRow{{Name: "spell.dotted.gauge", Description: "dotted", Type: call.kind}}
+	}
+	srv := newServer(q)
+	t.Cleanup(srv.Close)
+
+	cases := []struct {
+		metric string
+		want   map[string][]prom.MetricMetaEntry
+	}{
+		{"spell_dotted_gauge", map[string][]prom.MetricMetaEntry{"spell_dotted_gauge": {{Type: "gauge", Help: "dotted"}}}},
+		{"spell.dotted.gauge", map[string][]prom.MetricMetaEntry{}},
+	}
+	for _, c := range cases {
+		resp, err := http.Get(srv.URL + "/api/v1/metadata?" + url.Values{"metric": {c.metric}}.Encode())
+		if err != nil {
+			t.Fatalf("GET: %v", err)
+		}
+		var parsed metadataResponse
+		if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		_ = resp.Body.Close()
+		var got map[string][]prom.MetricMetaEntry
+		if err := json.Unmarshal(parsed.Data, &got); err != nil {
+			t.Fatalf("decode data: %v", err)
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("metric=%s answers %+v, want %+v", c.metric, got, c.want)
+		}
+	}
+}
+
 // TestMetadata_NonMonotonicSumIsGauge pins the OTel→Prometheus type
 // mapping for the sum table: monotonic Sums report as "counter",
 // non-monotonic Sums (OTel UpDownCounters — e.g. the in-flight-query
@@ -509,8 +554,10 @@ func TestMetadata_NonMonotonicSumIsGauge(t *testing.T) {
 
 // TestMetadata_MonotonicFilterCombinesWithMetricName asserts the
 // `?metric=` filter ANDs with the per-arm IsMonotonic predicate rather
-// than replacing it — both clauses must land in the sum-table SQL and
-// the metric name stays the (only) bound arg.
+// than replacing it — both clauses must land in the sum-table SQL — and
+// that the filter reads the stored names a `__name__` equality on the
+// metric selects, the OTel-dotted spelling included, as its only bound
+// args.
 func TestMetadata_MonotonicFilterCombinesWithMetricName(t *testing.T) {
 	t.Parallel()
 
@@ -527,6 +574,14 @@ func TestMetadata_MonotonicFilterCombinesWithMetricName(t *testing.T) {
 		t.Fatalf("status=%d body=%s", resp.StatusCode, readBody(t, resp))
 	}
 
+	candidates := format.MetricNameEqualityCandidates("cerberus_query_inflight")
+	if !slices.Contains(candidates, "cerberus.query.inflight") {
+		t.Fatalf("equality candidates %q hold no OTel-dotted spelling", candidates)
+	}
+	want := make([]any, len(candidates))
+	for i, c := range candidates {
+		want[i] = c
+	}
 	checked := 0
 	for _, call := range q.metaCalls {
 		if !strings.Contains(call.sql, "otel_metrics_sum") {
@@ -536,11 +591,11 @@ func TestMetadata_MonotonicFilterCombinesWithMetricName(t *testing.T) {
 		if !strings.Contains(call.sql, "IsMonotonic") {
 			t.Errorf("sum arm missing IsMonotonic predicate: %q", call.sql)
 		}
-		if !strings.Contains(call.sql, "`MetricName` = ?") {
+		if !strings.Contains(call.sql, "`MetricName` IN (") {
 			t.Errorf("sum arm missing metric-name filter: %q", call.sql)
 		}
-		if len(call.args) != 1 || call.args[0] != "cerberus_query_inflight" {
-			t.Errorf("sum arm args = %v, want [cerberus_query_inflight]", call.args)
+		if !reflect.DeepEqual(call.args, want) {
+			t.Errorf("sum arm args = %q, want %q", call.args, want)
 		}
 	}
 	if checked != 2 {

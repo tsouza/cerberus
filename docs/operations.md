@@ -3874,6 +3874,11 @@ classic histogram's companion selects the bases whose companion is spelled
 so: `{__name__="q_w_e_r_t_y_u_count"}` does not select the companion of
 `q.w.e.r.t.y.u`, which is advertised as `q.w.e.r.t.y.u_count`.
 
+`/api/v1/metadata?metric=<name>` answers the entry the unfiltered
+`/api/v1/metadata` holds under the key `<name>`, and nothing for a name it
+holds no entry under: `metric=http.server.duration` answers nothing for the
+family stored as `http.server.duration` and keyed `http_server_duration`.
+
 ### Shutdown
 
 On `SIGINT` or `SIGTERM`, cerberus:

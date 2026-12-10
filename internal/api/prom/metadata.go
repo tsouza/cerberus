@@ -453,8 +453,10 @@ type MetricMetaEntry struct {
 // OTel→Prometheus compatibility spec a non-monotonic Sum (UpDownCounter)
 // maps to Prom type "gauge", not "counter".
 //
-// The `metric` query parameter restricts the result to a single metric;
-// `limit` caps the number of metrics returned (per Prom convention).
+// The `metric` query parameter names a key of the unfiltered answer
+// ([metadataFamilyKey]) and restricts the result to the entry under that
+// key, empty when there is none; `limit` caps the number of metrics
+// returned (per Prom convention).
 func (h *Handler) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	metricName := r.URL.Query().Get("metric")
 	limitStr := r.URL.Query().Get("limit")
@@ -476,17 +478,14 @@ func (h *Handler) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Group by metric name; each metric gets a slice of entries. Names
-	// take their wire spelling (`format.WireMetricName`) so OTel-dotted
-	// metric names (`http.server.duration`) surface as the underscored form
-	// `/api/v1/label/__name__/values` advertises.
+	// Group by family key; each family gets a slice of entries. A filtered
+	// request reads every stored name its key can stand for, so only the
+	// rows keyed by the requested name answer it.
 	grouped := make(map[string][]MetricMetaEntry, len(rows))
 	for _, row := range rows {
-		name := format.WireMetricName(row.Name)
-		if row.Type == string(model.MetricTypeHistogram) {
-			// A classic histogram's family is named the way its companion
-			// series are.
-			name = wireHistogramBase(row.Name, h.Schema)
+		name := metadataFamilyKey(row, h.Schema)
+		if metricName != "" && name != metricName {
+			continue
 		}
 		grouped[name] = append(grouped[name], MetricMetaEntry{
 			Type: row.Type,
@@ -508,6 +507,19 @@ func (h *Handler) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		Status: "success",
 		Data:   grouped,
 	})
+}
+
+// metadataFamilyKey returns the key /api/v1/metadata answers the family of
+// row under: the wire spelling of its stored name ([format.WireMetricName]),
+// so OTel-dotted metric names (`http.server.duration`) surface as the
+// underscored form `/api/v1/label/__name__/values` advertises, and for a
+// classic histogram the spelling of its companion series less the suffix
+// ([wireHistogramBase]).
+func metadataFamilyKey(row chclient.MetricMetaRow, s schema.Metrics) string {
+	if row.Type == string(model.MetricTypeHistogram) {
+		return wireHistogramBase(row.Name, s)
+	}
+	return format.WireMetricName(row.Name)
 }
 
 // metricMetaSpec is one (table, reported type) arm of the metadata
@@ -561,47 +573,6 @@ func (h *Handler) fetchMetricMeta(ctx context.Context, metricName string, start,
 	return out, nil
 }
 
-// metricMetaSQL builds the per-table metadata SQL. The result columns are
-// (MetricName, MetricDescription, MetricUnit). When metricName is empty
-// we list all distinct metrics; otherwise we filter to the named one.
-// A non-nil monotonic adds a `IsMonotonic` / `NOT IsMonotonic` predicate
-// (combined via AND with the metric-name filter when both are present).
-//
-// The window is applied in one of two shapes, picked by nowAnchored (mirroring
-// metricNamesSQL):
-//
-//   - nowAnchored (the /api/v1/metadata listing, which takes no time params, so
-//     its window always ends "now"): the bound is an aggregate-only
-//     `HAVING max(TimeUnix) >= <start>`. The window has no upper bound, so the
-//     metric-NAME set this returns is exact — a name passes iff it has a
-//     sample at or after start, future-dated ones included. The description/unit pick
-//     is the honest caveat: unlike the WHERE-bounded form, this `GROUP BY
-//     MetricName` carries no time filter (the HAVING gates which names pass, not
-//     which rows the aggregate sees), so any(MetricDescription) / any(MetricUnit)
-//     draw from the metric's ALL-TIME rows rather than just the window's. For a
-//     metric whose description/unit is constant (the overwhelmingly common case)
-//     the pick is identical either way; for one whose metadata varied over time
-//     the arbitrary pick can differ from the windowed form's. This is not new
-//     nondeterminism — any() was already an arbitrary pick on main — only its
-//     row pool widened from the window to all-time (arguably more correct for
-//     metric-level metadata). The payoff: the pure `GROUP BY MetricName` +
-//     aggregate HAVING routes to the proj_metric_metadata aggregating
-//     projection — turning the whole-table group into a tiny projection read.
-//     The sum table's monotonic filter uses the same aggregate-only shape —
-//     `HAVING any(IsMonotonic) [= | != ...]` rather than a raw WHERE — so it
-//     ALSO routes to the projection (see below); proj_metric_metadata carries
-//     any(IsMonotonic) for exactly that reason. A raw WHERE metric-name
-//     filter still keeps that one arm off the projection (there is no
-//     per-name projection key to serve an exact-match lookup from), so only
-//     the metricName == "" shape routes — but that is the hot, unfiltered
-//     Grafana listing call this optimization targets. (Before the
-//     any(IsMonotonic) widening, a raw WHERE IsMonotonic here silently fell
-//     back to a full scan of the fact table — confirmed on a live deployment
-//     via EXPLAIN: 262130/262130 granules vs 128/128 once routed.)
-//   - !nowAnchored (a user-supplied finite [start,end]): the closed
-//     WHERE-bounded window is kept (a historical window cannot be answered
-//     exactly from per-name max alone), and partition pruning bounds the scan.
-//
 // monotonicPred builds the IsMonotonic filter Frag for metricMetaSQL's
 // counter/gauge split, and whether it belongs in HAVING or WHERE.
 //
@@ -632,6 +603,56 @@ func monotonicPred(col string, monotonic, nowAnchored bool) (pred chsql.Frag, us
 	return pred, nowAnchored
 }
 
+// metricMetaSQL builds the per-table metadata SQL. The result columns are
+// (MetricName, MetricDescription, MetricUnit), ordered by MetricName. When
+// metricName is empty we list all distinct metrics; otherwise we filter to
+// the stored names a `__name__` equality on metricName selects
+// ([promql.MetricNameEqualityFilter]). Those hold every stored name of the
+// family keyed metricName ([metadataFamilyKey]). An equality selects every
+// stored name the wire spells as its value ([format.WireMetricName]). A
+// classic-histogram base is keyed by the spelling of its companions less
+// the suffix, and the equality candidates of a companion that end in the
+// suffix are, less it, equality candidates of the key, so the equality
+// selects the base too. The filter can also hold stored names keyed by
+// another spelling — metricName itself, or a base whose companions the
+// wire spells as stored — whose rows handleMetadata drops. A non-nil
+// monotonic adds a `IsMonotonic` / `NOT IsMonotonic` predicate (combined
+// via AND with the metric-name filter when both are present).
+//
+// The window is applied in one of two shapes, picked by nowAnchored (mirroring
+// metricNamesSQL):
+//
+//   - nowAnchored (the /api/v1/metadata listing, which takes no time params, so
+//     its window always ends "now"): the bound is an aggregate-only
+//     `HAVING max(TimeUnix) >= <start>`. The window has no upper bound, so the
+//     metric-NAME set this returns is exact — a name passes iff it has a
+//     sample at or after start, future-dated ones included. The description/unit pick
+//     is the honest caveat: unlike the WHERE-bounded form, this `GROUP BY
+//     MetricName` carries no time filter (the HAVING gates which names pass, not
+//     which rows the aggregate sees), so any(MetricDescription) / any(MetricUnit)
+//     draw from the metric's ALL-TIME rows rather than just the window's. For a
+//     metric whose description/unit is constant (the overwhelmingly common case)
+//     the pick is identical either way; for one whose metadata varied over time
+//     the arbitrary pick can differ from the windowed form's. This is not new
+//     nondeterminism — any() was already an arbitrary pick on main — only its
+//     row pool widened from the window to all-time (arguably more correct for
+//     metric-level metadata). The payoff: the pure `GROUP BY MetricName` +
+//     aggregate HAVING routes to the proj_metric_metadata aggregating
+//     projection — turning the whole-table group into a tiny projection read.
+//     The sum table's monotonic filter uses the same aggregate-only shape —
+//     `HAVING any(IsMonotonic) [= | != ...]` rather than a raw WHERE — so it
+//     ALSO routes to the projection (see monotonicPred); proj_metric_metadata carries
+//     any(IsMonotonic) for exactly that reason. A raw WHERE metric-name
+//     filter still keeps that one arm off the projection (there is no
+//     per-name projection key to serve an exact-match lookup from), so only
+//     the metricName == "" shape routes — but that is the hot, unfiltered
+//     Grafana listing call this optimization targets. (Before the
+//     any(IsMonotonic) widening, a raw WHERE IsMonotonic here silently fell
+//     back to a full scan of the fact table — confirmed on a live deployment
+//     via EXPLAIN: 262130/262130 granules vs 128/128 once routed.)
+//   - !nowAnchored (a user-supplied finite [start,end]): the closed
+//     WHERE-bounded window is kept (a historical window cannot be answered
+//     exactly from per-name max alone), and partition pruning bounds the scan.
 func (h *Handler) metricMetaSQL(ctx context.Context, table, metricName string, monotonic *bool, start, end time.Time, nowAnchored bool) (string, []any, int) {
 	nameCol := h.Schema.MetricNameColumn
 	descCol := h.Schema.MetricDescriptionColumn
@@ -663,11 +684,17 @@ func (h *Handler) metricMetaSQL(ctx context.Context, table, metricName string, m
 		}
 	}
 
-	if metricName == "" {
-		sb.OrderBy(chsql.Col(nameCol), false)
-		return sb.BuildCounted()
+	if metricName != "" {
+		// A now-anchored window has no upper bound, so the name resolution
+		// behind a name holding U+FFFD reads none either.
+		resolutionEnd := end
+		if nowAnchored {
+			resolutionEnd = time.Time{}
+		}
+		filter := promql.MetricNameEqualityFilter(metricName, []string{table}, h.Schema, start, resolutionEnd)
+		sb.Where(chsql.UnderSchemaStrategies(h.metricsStrategies(ctx), func(b *chsql.Builder) { _ = b.Expr(filter) }))
 	}
-	sb.Where(chsql.Eq(chsql.Col(nameCol), chsql.Lit(metricName)))
+	sb.OrderBy(chsql.Col(nameCol), false)
 	return sb.BuildCounted()
 }
 
