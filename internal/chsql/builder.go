@@ -61,6 +61,11 @@ type Builder struct {
 	// behaviour exactly.
 	env *emitter
 
+	// chainKeys hashes the operands of the long logical chains this Builder
+	// renders (logical_chain.go), each node once however many nested chains
+	// hold it; nil until the first long chain.
+	chainKeys *exprKeys
+
 	// err is the first error Expr encountered while rendering into this
 	// Builder, first-error-wins. It exists because Frag has no error
 	// return (`func(b *Builder)`), so an expression embedded via a
@@ -1003,6 +1008,9 @@ func anchoredRegexMatch(op chplan.BinaryOp, subject Frag, reading subjectReading
 }
 
 func (b *Builder) exprBinary(bx *chplan.Binary) error {
+	if operands, long := longLogicalChain(bx); long {
+		return b.exprLogicalChain(bx.Op, operands)
+	}
 	switch bx.Op {
 	case chplan.OpMatch, chplan.OpNotMatch:
 		b.regexMatcher(bx.Op, func(fb *Builder) { _ = fb.Expr(bx.Left) }, readingOf(bx.Left), bx.Right)

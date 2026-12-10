@@ -1,8 +1,9 @@
 package ast
 
 import (
+	"errors"
 	"math/rand/v2"
-	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,19 +38,13 @@ const maxDeepParenthesesCleanTime = 5 * time.Second
 func TestDeepParenthesesTagQueryCleansInLinearTime(t *testing.T) {
 	t.Parallel()
 	q := deepParenthesesTagQuery()
-	toks, err := tokenize(q)
-	if err != nil {
-		t.Fatalf("tokenize: %v", err)
-	}
+	toks := lenientTokens(q)
 	start := time.Now()
-	cleaned, ok := cleanLenient(toks)
+	cleaned, open, ok := cleanLenient(toks)
 	if elapsed := time.Since(start); elapsed > maxDeepParenthesesCleanTime {
 		t.Fatalf("cleanLenient took %v; want at most %v", elapsed, maxDeepParenthesesCleanTime)
 	}
-	emptied, err := tokenize("{ }" + strings.Repeat("&& { true }", deepParenthesesOperations))
-	if err != nil {
-		t.Fatalf("tokenize: %v", err)
-	}
+	emptied, _, _ := cleanLenient(lenientTokens("{ }" + strings.Repeat("&& { true }", deepParenthesesOperations)))
 	kinds := func(toks []token) []tokenKind {
 		out := make([]tokenKind, len(toks))
 		for i, tk := range toks {
@@ -57,8 +52,8 @@ func TestDeepParenthesesTagQueryCleansInLinearTime(t *testing.T) {
 		}
 		return out
 	}
-	if !ok || !slices.Equal(kinds(cleaned), kinds(emptied)) {
-		t.Errorf("cleanLenient left %v, %d tokens; want the %d of the query with its parentheses gone", ok, len(cleaned), len(emptied))
+	if !ok || open != 0 || !slices.Equal(kinds(cleaned), kinds(emptied)) {
+		t.Errorf("cleanLenient left %v, %d tokens, %d braces open; want the %d of the query with its parentheses gone", ok, len(cleaned), open, len(emptied))
 	}
 	root, err := ParseLenient(q)
 	if err != nil {
@@ -67,7 +62,7 @@ func TestDeepParenthesesTagQueryCleansInLinearTime(t *testing.T) {
 	if _, isOperation := root.Pipeline.Elements[0].(SpansetOperation); !isOperation {
 		t.Errorf("ParseLenient opens with %T; want a spanset operation", root.Pipeline.Elements[0])
 	}
-	if groups, err := ExtractConditionGroups(q); groups != nil || err != nil {
+	if groups, err := ExtractConditionGroups(q); groups.Len() != 0 || err != nil {
 		t.Errorf("ExtractConditionGroups = %s, %v; want no groups and no error", renderGroups(groups), err)
 	}
 }
@@ -105,15 +100,15 @@ func TestManyBranchesTagQueryRefusedInLinearTime(t *testing.T) {
 		t.Fatalf("no leading spanset filter")
 	}
 	start := time.Now()
-	ops := flattenConditions(head.Expression, OpNone)
+	ops := newConditionWalk().operations(head.Expression, nil)
 	if elapsed := time.Since(start); elapsed > maxManyBranchesFlattenTime {
-		t.Fatalf("flattenConditions took %v; want at most %v", elapsed, maxManyBranchesFlattenTime)
+		t.Fatalf("walking the filter took %v; want at most %v", elapsed, maxManyBranchesFlattenTime)
 	}
 	if len(ops) != 1 || len(ops[0].branches) != manyBranches {
-		t.Errorf("flattenConditions = %d operations; want one OR of %d branches", len(ops), manyBranches)
+		t.Errorf("walking the filter gave %d operations; want one OR of %d branches", len(ops), manyBranches)
 	}
 	const want = "maximum condition groups reached (limit: 100). Reduce the number of OR conditions in the query"
-	if groups, err := ExtractConditionGroups(q); groups != nil || err == nil || err.Error() != want {
+	if groups, err := ExtractConditionGroups(q); groups.Len() != 0 || err == nil || err.Error() != want {
 		t.Errorf("ExtractConditionGroups = %s, %v; want no groups and %q", renderGroups(groups), err, want)
 	}
 }
@@ -242,43 +237,6 @@ func TestCleanDanglingConnectorsMatchesWholePasses(t *testing.T) {
 	}
 }
 
-// flattenConditionsByLevels is the walk flattenConditions makes, computed
-// with every OR deduplicating its own branches, the ORs beneath it included.
-// The reference deduplicates only at the outermost OR of a chain; keeping
-// each branch's first occurrence gives the same branches either way.
-func flattenConditionsByLevels(e FieldExpression, parent Operator) []conditionOperation {
-	b, ok := e.(*BinaryOperation)
-	if !ok || (b.Op != OpAnd && b.Op != OpOr) {
-		c := fetchConditions{}
-		c.field(e)
-		return []conditionOperation{{branches: [][]FetchCondition{c.conds}}}
-	}
-	lhs, rhs := flattenConditionsByLevels(b.LHS, b.Op), flattenConditionsByLevels(b.RHS, b.Op)
-	switch {
-	case parent == OpOr && b.Op == OpAnd:
-		var joined []FetchCondition
-		for _, op := range append(lhs, rhs...) {
-			for _, conds := range op.branches {
-				joined = append(joined, conds...)
-			}
-		}
-		return []conditionOperation{{branches: [][]FetchCondition{joined}}}
-	case b.Op == OpAnd:
-		return append(lhs, rhs...)
-	}
-	or := conditionOperation{or: true}
-	var seen []string
-	for _, op := range append(lhs, rhs...) {
-		for _, branch := range op.branches {
-			if key := conditionsKey(branch); !slices.Contains(seen, key) {
-				seen = append(seen, key)
-				or.branches = append(or.branches, branch)
-			}
-		}
-	}
-	return []conditionOperation{or}
-}
-
 // randomConditionExpr returns a random filter expression of ANDs and ORs,
 // parenthesised or not, over comparisons drawn from a few, so that branches
 // repeat.
@@ -300,33 +258,155 @@ func randomConditionExpr(rng *rand.Rand, depth int) string {
 	return expr
 }
 
-// TestFlattenConditionsMatchesDedupByLevel pins that the condition operations
-// of a filter are those deduplicating every OR level gives, on the
-// condition-group corpus and on random filters.
-func TestFlattenConditionsMatchesDedupByLevel(t *testing.T) {
-	t.Parallel()
-	var corpus []string
-	for _, tc := range conditionGroupCases {
-		corpus = append(corpus, tc.query)
+// allocatedBytes is how many bytes f allocates on the heap. The process's
+// allocations are counted, so a test that reads it does not run in
+// parallel.
+func allocatedBytes(f func()) uint64 {
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// groupCostConditions is how many conditions groupCostQuery ANDs beside its
+// OR, as many as #4730 measured, each spelled with no attribute or number,
+// which the lexer can read past a 1 KiB chunk boundary, so the filter parses
+// whole.
+const groupCostConditions = 10_000
+
+// groupCostQuery is `{ (name = "a0" || … ) && kind = client && … }`: an OR of
+// branches distinct branches beside groupCostConditions ANDed conditions.
+func groupCostQuery(branches int) string {
+	parts := make([]string, branches)
+	for i := range parts {
+		parts[i] = `name = "a` + strconv.Itoa(i) + `"`
 	}
-	const randomFilters, randomFilterDepth = 1_000, 5
-	// flattenSeed fixes the random filters, so a failure reproduces.
-	const flattenSeed = 4681
-	rng := rand.New(rand.NewPCG(flattenSeed, flattenSeed))
-	for range randomFilters {
-		corpus = append(corpus, "{ "+randomConditionExpr(rng, randomFilterDepth)+" }")
+	return "{ (" + strings.Join(parts, " || ") + ")" + strings.Repeat(" && kind = client", groupCostConditions) + " }"
+}
+
+// maxGroupBytesPerQueryByte bounds the heap a tag-discovery query's
+// condition groups allocate, parse included, per byte of the query: about
+// 190 when each condition is held once, and about 5,800 when each of the
+// 100 groups holds a copy of every AND condition (949 MiB for the issue's
+// 101,104-byte query).
+const maxGroupBytesPerQueryByte = 1_024
+
+// TestConditionGroupsPastTheCapAreDecidedWithoutGroups pins #4730's first
+// bound: a query whose OR branches expand past MaxConditionGroups is refused
+// with the cap's error from per-branch flags, its groups never built, in
+// memory linear in the query. Not parallel: it reads the process's
+// allocations.
+func TestConditionGroupsPastTheCapAreDecidedWithoutGroups(t *testing.T) {
+	q := groupCostQuery(MaxConditionGroups + 1)
+	var err error
+	allocated := allocatedBytes(func() { _, err = ExtractConditionGroups(q) })
+	if !errors.Is(err, ErrTooManyConditionGroups) {
+		t.Fatalf("err %v, want the cap's", err)
 	}
-	for i, q := range corpus {
-		head := leadingSpansetFilter(q)
+	if limit := uint64(maxGroupBytesPerQueryByte * len(q)); allocated > limit {
+		t.Errorf("allocated %d bytes for a %d-byte query; want at most %d", allocated, len(q), limit)
+	}
+}
+
+// TestConditionGroupsAtTheCapHoldAndConditionsOnce pins #4730's second
+// bound: the MaxConditionGroups groups of a query at the cap hold each AND
+// condition once, in a part every group holds, and each OR branch once, in
+// memory linear in the query; every group still reads as the AND conditions
+// and its branch. Not parallel: it reads the process's allocations.
+func TestConditionGroupsAtTheCapHoldAndConditionsOnce(t *testing.T) {
+	q := groupCostQuery(MaxConditionGroups)
+	var groups ConditionGroups
+	var err error
+	allocated := allocatedBytes(func() { groups, err = ExtractConditionGroups(q) })
+	if err != nil || groups.Len() != MaxConditionGroups {
+		t.Fatalf("%d groups, err %v; want %d groups", groups.Len(), err, MaxConditionGroups)
+	}
+	if limit := uint64(maxGroupBytesPerQueryByte * len(q)); allocated > limit {
+		t.Errorf("allocated %d bytes for a %d-byte query; want at most %d", allocated, len(q), limit)
+	}
+	held := 0
+	for _, part := range groups.Parts() {
+		for _, branch := range part.Branches {
+			held += len(branch)
+		}
+	}
+	if want := MaxConditionGroups + groupCostConditions; held != want {
+		t.Errorf("the parts hold %d conditions; want each of the %d once", held, want)
+	}
+	for _, i := range []int{0, MaxConditionGroups - 1} {
+		g := groups.Group(i)
+		if len(g) != 1+groupCostConditions || g[0].Operand.EncodeToString(false) != "a"+strconv.Itoa(i) {
+			t.Errorf("group %d holds %d conditions opening with %s; want its branch and the %d AND conditions",
+				i, len(g), g[0].Operand.EncodeToString(false), groupCostConditions)
+		}
+	}
+}
+
+// alternatingNestingQuery is `{ name = "n0" || (name = "n1" && (name = "n2"
+// || (… name = "end"))) }`, ORs and ANDs alternating depth levels deep.
+func alternatingNestingQuery(depth int) string {
+	var sb strings.Builder
+	sb.WriteString("{ ")
+	for i := range depth {
+		op := " || ("
+		if i%2 == 1 {
+			op = " && ("
+		}
+		sb.WriteString(`name = "n` + strconv.Itoa(i) + `"` + op)
+	}
+	sb.WriteString(`name = "end"` + strings.Repeat(")", depth) + " }")
+	return sb.String()
+}
+
+// alternatingDepth is the alternating nesting whose walk is compared with
+// the walk of one alternatingGrowth times deeper.
+const alternatingDepth, alternatingGrowth = 1_000, 4
+
+// alternatingGrowthCeiling is the most the heap the walk allocates may
+// grow when the nesting grows alternatingGrowth-fold: fourfold for a linear
+// walk, with room for the slices' doubling, a quadratic one growing
+// sixteenfold.
+const alternatingGrowthCeiling = 8
+
+// maxAlternatingWalkTime bounds how long walking the deeper nesting into its
+// condition operations takes: tens of milliseconds, a few hundred under the
+// race detector on a loaded host. Joining every level's conditions into a
+// new slice, and building a key over it, took 2.4 s at this depth and 14.5 s
+// at twice it.
+const maxAlternatingWalkTime = time.Second
+
+// TestAlternatingNestingWalksInLinearTime pins #4730's third bound: walking
+// a filter whose ORs and ANDs alternate into its condition operations holds
+// each condition once and keys each branch in constant time, so its cost is
+// linear in the filter, where each level copied, and keyed, every condition
+// beneath it. Not parallel: it reads the process's allocations.
+func TestAlternatingNestingWalksInLinearTime(t *testing.T) {
+	walk := func(depth int) (uint64, time.Duration) {
+		head := leadingSpansetFilter(alternatingNestingQuery(depth))
 		if head == nil {
-			if i >= len(conditionGroupCases) {
-				t.Fatalf("%s: no leading spanset filter", q)
-			}
-			continue
+			t.Fatalf("depth %d: no leading spanset filter", depth)
 		}
-		got := flattenConditions(head.Expression, OpNone)
-		if want := flattenConditionsByLevels(head.Expression, OpNone); !reflect.DeepEqual(got, want) {
-			t.Errorf("%s: operations %v; deduplicating every level gives %v", q, got, want)
+		var ops []conditionOperation
+		var elapsed time.Duration
+		allocated := allocatedBytes(func() {
+			start := time.Now()
+			ops = newConditionWalk().operations(head.Expression, nil)
+			elapsed = time.Since(start)
+		})
+		if len(ops) != 1 || !ops[0].or || len(ops[0].branches) != 2 {
+			t.Fatalf("depth %d: %d operations; want the outermost OR of two branches", depth, len(ops))
 		}
+		return allocated, elapsed
+	}
+	shallow, _ := walk(alternatingDepth)
+	deep, elapsed := walk(alternatingGrowth * alternatingDepth)
+	if growth := float64(deep) / float64(shallow); growth > alternatingGrowthCeiling {
+		t.Errorf("the walk allocated %d bytes at depth %d and %d at depth %d, %.1f times as much; want at most %d times",
+			shallow, alternatingDepth, deep, alternatingGrowth*alternatingDepth, growth, alternatingGrowthCeiling)
+	}
+	if elapsed > maxAlternatingWalkTime {
+		t.Errorf("the walk took %v at depth %d; want at most %v", elapsed, alternatingGrowth*alternatingDepth, maxAlternatingWalkTime)
 	}
 }

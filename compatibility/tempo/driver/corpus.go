@@ -125,6 +125,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -664,12 +665,12 @@ func validateTagAssertions(cur CorpusCase) error {
 // layer answers with the unfiltered set.
 func narrowingQuery(q string) bool {
 	groups, err := traceql.ExtractConditionGroups(q)
-	if err != nil || len(groups) == 0 {
+	if err != nil || groups.Len() == 0 {
 		return false
 	}
-	for _, g := range groups {
-		for _, c := range g {
-			if c.Attribute.Unscoped() {
+	for _, part := range groups.Parts() {
+		for _, branch := range part.Branches {
+			if slices.ContainsFunc(branch, func(c traceql.FetchCondition) bool { return c.Attribute.Unscoped() }) {
 				return false
 			}
 		}

@@ -180,6 +180,19 @@ The typed emitter is CH-native, not ANSI-ish:
   rather than by the row — a parenthesised sub-pipeline ending in a spanset
   aggregate — keep the CTE shape, because no per-row predicate reproduces a
   per-trace aggregate.
+- **Logical chains** — a chain of more than 32 `AND` (or `OR`) operands,
+  such as a TraceQL filter of hundreds of `&&` comparisons, renders as one
+  `and(…)` (or `or(…)`) call, so its SQL nests no deeper however long the
+  chain is, within ClickHouse's `max_parser_depth`; a shorter one keeps its
+  nested `(a AND b) AND c` form. A `WHERE` or `PREWHERE` list of more than 32
+  conjuncts stays a flat `a AND b AND …`. Either way each distinct operand is
+  written once, where the chain first reads it, so a comparison the chain
+  repeats costs the statement once; an operand holding a node other than the
+  attribute, column, literal, function and comparison nodes a filter lowers
+  to is written as it is.
+- **Condition groups written once** — a tag-discovery `q` whose OR branches
+  expand into condition groups narrows by its AND conditions written once,
+  beside the disjunction of each group's own conditions.
 - **Streaming `clickhouse-go/v2` cursor** — bounded RSS, no full row buffer on
   the hot path.
 
