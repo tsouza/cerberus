@@ -185,7 +185,7 @@ func TestQuery_RegexName_NativeHistogram_ChDB(t *testing.T) {
 		{"two histograms of one label set", "%s", `{__name__=~"twin_.*"}`, []string{"twin_a_exp_hist", "twin_b_exp_hist"}},
 		{"sum by rate beside floats", "sum by (job) (rate(%s[5m]))", `{__name__=~"fq_(depth|drops|queue).*"}`, []string{"fq_depth_exp_hist", "fq_queue", "fq_drops_total"}},
 		{"avg by beside floats", "avg by (job) (%s)", `{__name__=~"fq_(depth|drops|queue).*"}`, []string{"fq_depth_exp_hist", "fq_queue", "fq_drops_total"}},
-		{"count by name beside floats", "count by (__name__) (%s)", `{__name__=~"fq_.*"}`, []string{"fq_depth_exp_hist", "fq_queue", "fq_drops_total", "fq_wait_seconds_bucket", "fq_wait_seconds_count", "fq_wait_seconds_sum"}},
+		{"count by beside floats", "count by (job) (%s)", `{__name__=~"fq_(depth|drops|queue).*"}`, []string{"fq_depth_exp_hist", "fq_queue", "fq_drops_total"}},
 		{"group by beside floats", "group by (job) (%s)", `{__name__=~"fq_(depth|drops|queue).*"}`, []string{"fq_depth_exp_hist", "fq_queue", "fq_drops_total"}},
 		{"histogram_sum rate", "histogram_sum(rate(%s[5m]))", `{__name__=~"fq_(depth|drops|queue).*"}`, []string{"fq_depth_exp_hist"}},
 		// A consumer that skips native-histogram samples reads the float

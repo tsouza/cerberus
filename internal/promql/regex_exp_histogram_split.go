@@ -50,7 +50,8 @@ import (
 // Every other unpinned selector reads its float series alone. For the
 // consumers that skip native-histogram samples — the float-only functions,
 // `min`, `max`, `topk` and their siblings, the float-only range functions —
-// that is Prometheus's answer. absent() / absent_over_time() and info()'s
+// that is Prometheus's answer; for the others it leaves the native
+// histograms out, which #4764 tracks. absent() / absent_over_time() and info()'s
 // second argument read a presence arm over the exponential histogram table
 // of their own, and a native-histogram function's direct selector argument
 // scans that table itself.
