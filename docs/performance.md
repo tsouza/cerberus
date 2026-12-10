@@ -114,7 +114,14 @@ the plan before any rule runs.
   arrays, one flag per distinct filter, and the chain's steps one `arrayFold`
   over an array literal of its runs of one step, where a run whose spans
   settle within 256 steps skips the rest of it. A chain of more than 8
-  operations other than `&&` alone takes this form too. A float arithmetic
+  operations other than `&&` alone takes this form too. Over more than 16
+  distinct operands, each operand's filter is written once, as one element
+  of an array of marks each span carries, in a `WITH` relation the chain's
+  reads share: conjuncts several filters share are written once for all of
+  them, and those the trace window the fold reads already holds not at all.
+  While the statement keeps within the bound, the operands' rows also hold
+  the disjunction of the filters, which ClickHouse prunes them by. A float
+  arithmetic
   chain longer than
   4,096 operations is computed in `arrayFold`s over its operands; a shorter one
   keeps its nested operations. An integer `/`, `%` or `^` chain over attributes and
