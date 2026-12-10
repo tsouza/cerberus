@@ -13,13 +13,16 @@ import (
 // The rules under test, named once so the tables below read as a
 // specification rather than as calls into the implementation.
 var (
-	operandsComparable    = StaticType.comparableWith
-	unaryOperandAccepted  = Operator.acceptsUnaryOperand
-	bareAttributeRune     = allowedInBareAttribute
-	everyStaticType       = staticTypesThrough(TypeKind)
-	everyOperator         = operatorsThrough(OpRegexMatchNone)
-	numericStaticTypes    = []StaticType{TypeInt, TypeFloat, TypeDuration}
-	wildcardOperandTypes  = []StaticType{TypeNil, TypeAttribute}
+	operandsComparable   = StaticType.comparableWith
+	unaryOperandAccepted = Operator.acceptsUnaryOperand
+	bareAttributeRune    = allowedInBareAttribute
+	everyStaticType      = staticTypesThrough(TypeKind)
+	everyOperator        = operatorsThrough(OpRegexMatchNone)
+	numericStaticTypes   = []StaticType{TypeInt, TypeFloat, TypeDuration}
+	wildcardOperandTypes = []StaticType{TypeNil, TypeAttribute}
+	arrayElementOf       = map[StaticType]StaticType{
+		TypeIntArray: TypeInt, TypeFloatArray: TypeFloat, TypeStringArray: TypeString, TypeBooleanArray: TypeBoolean,
+	}
 	existenceOperators    = []Operator{OpExists, OpNotExists}
 	structuralPunctuation = "{}()=~!<>&|^,"
 	attributeWhitespace   = " \t\n\v\f\r\u0085         　"
@@ -49,16 +52,29 @@ func containsType(set []StaticType, t StaticType) bool {
 // TestOperandsComparable_EveryPair pins which two statically-known operand
 // types may meet under a binary operator, over every pair of types: nil
 // and the query-time-typed attribute meet anything, the numeric family
-// (int, float, duration) is inter-comparable, and otherwise only a type
-// meets itself.
+// (int, float, duration) is inter-comparable, a type meets itself, and an
+// array meets what its elements meet, as the reference's isMatchingOperand
+// has it.
 func TestOperandsComparable_EveryPair(t *testing.T) {
 	t.Parallel()
 
+	var meets func(a, b StaticType) bool
+	meets = func(a, b StaticType) bool {
+		if containsType(wildcardOperandTypes, a) || containsType(wildcardOperandTypes, b) ||
+			a == b || (containsType(numericStaticTypes, a) && containsType(numericStaticTypes, b)) {
+			return true
+		}
+		if element, ok := arrayElementOf[a]; ok {
+			return meets(element, b)
+		}
+		if element, ok := arrayElementOf[b]; ok {
+			return meets(a, element)
+		}
+		return false
+	}
 	for _, a := range everyStaticType {
 		for _, b := range everyStaticType {
-			want := containsType(wildcardOperandTypes, a) || containsType(wildcardOperandTypes, b) ||
-				a == b || (containsType(numericStaticTypes, a) && containsType(numericStaticTypes, b))
-			if got := operandsComparable(a, b); got != want {
+			if got, want := operandsComparable(a, b), meets(a, b); got != want {
 				t.Errorf("operands %v and %v comparable = %v, want %v", a, b, got, want)
 			}
 		}

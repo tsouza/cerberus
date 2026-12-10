@@ -161,8 +161,8 @@ func TestNestingDepthBoundSurvivesHugeInput(t *testing.T) {
 			if _, err := ParseIdentifier(in.identifier); err == nil || !strings.Contains(err.Error(), nestingDepthError) {
 				t.Errorf("ParseIdentifier: got %v; want %q", err, nestingDepthError)
 			}
-			if groups, err := ExtractConditionGroups(in.query); groups != nil || err != nil {
-				t.Errorf("ExtractConditionGroups: got %v, %v; want no groups and no error, as for any query that does not parse", groups, err)
+			if groups, err := ExtractConditionGroups(in.query); groups.Len() != 0 || err != nil {
+				t.Errorf("ExtractConditionGroups: got %s, %v; want no groups and no error, as for any query that does not parse", renderGroups(groups), err)
 			}
 		})
 	}

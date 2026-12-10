@@ -408,25 +408,28 @@ func (s *tokenSource) drain() error {
 	return nil
 }
 
-// tokenize reads the whole input into a token slice, which ends as a
-// tokenSource's tokens do. The error is the nesting-depth error, or the
-// lexical error the last token stands for, for a caller that needs a clean
-// token stream.
-func tokenize(input string) ([]token, error) {
-	src := newTokenSource(input)
+// lenientTokens reads input into the tokens reference Tempo's lenient
+// parser cleans (pkg/traceql/lenient_parser.go, tokenize): the lexer's
+// tokens up to, and not including, the first lexical error or the end of
+// the input, with no end-of-attribute marker. An error the scanner itself
+// reports (an invalid encoding, an unterminated comment) is not one: the
+// token the scanner returns stands, as it does for the reference, whose
+// lenient lexer ignores the scanner's errors. The lexer reads input in the
+// chunks the strict parse reads it in, with the same lookahead, so a token
+// that ends at a chunk boundary loses the same input here.
+func lenientTokens(input string) []token {
+	l := newLexer(input)
+	l.scanner.Error = func(*scanner.Scanner, string) {}
 	var toks []token
 	for {
-		t, err := src.next()
-		if err != nil {
-			return nil, err
-		}
-		toks = appendDoubling(toks, t, len(input)+1)
+		t := l.next()
 		switch t.kind {
-		case tokEOF:
-			return toks, nil
-		case tokError:
-			return toks, errors.New(t.str)
+		case tokEOF, tokError:
+			return toks
+		case tokEndAttribute:
+			continue
 		}
+		toks = appendDoubling(toks, t, len(input))
 	}
 }
 
