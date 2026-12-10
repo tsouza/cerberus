@@ -49,8 +49,9 @@ func absentTablesFrom(ctx context.Context) []string {
 // A query lowering never lowers such a selector: the instant-domain fit
 // replaces the expression it sits in with the empty vector first
 // ([lowerCtx.withTablelessSelectors]), so the tables come back as
-// configured only for a selector the fit leaves in place, such as
-// info()'s info-metric selector.
+// configured only for a selector the fit leaves in place: info()'s
+// info-metric selector, which ClickHouse then rejects; #4769 tracks
+// answering it as no info series.
 func (c lowerCtx) scanTables(tables []string) ([]string, error) {
 	if !slices.ContainsFunc(tables, c.unreadTable) {
 		return tables, nil
