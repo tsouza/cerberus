@@ -510,8 +510,8 @@ func TestBoundedTraceScope_ComplementChoosesOverlappingRoots(t *testing.T) {
 	if got := strings.Count(sql, roots); got != 2 {
 		t.Fatalf("%d windowed root-row reads, want 2:\n%s", got, sql)
 	}
-	if got := strings.Count(sql, "FROM _cerberus_complement"); got != 2 {
-		t.Fatalf("%d readings of the declared complement, want 2:\n%s", got, sql)
+	if got := strings.Count(sql, "FROM _cerberus_candidate_ids"); got != 2 {
+		t.Fatalf("%d readings of the candidate ids, want 2:\n%s", got, sql)
 	}
 	wantArgs := []string{
 		fmt.Sprint(windowStart), fmt.Sprint(windowEnd), "", "0000000000000000",

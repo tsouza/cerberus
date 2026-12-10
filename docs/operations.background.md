@@ -679,15 +679,15 @@ against 208 KB for the ranking and drain alone and the 262,144-byte limit.
 Sent apart, a plain search whose window fills the limit sends the same
 statement as a search with no complement.
 
-Wherever the complement is chosen, its statement declares it once, as a
-relation beside the scalar it reads (`_cerberus_complement`), which the
-complement and its overlap test both read: the overlap test needs the
-complement's traces, and reading the complement twice by its text put a
-tall `~` chain at the cap past the statement-size bound (324 KB). A
-declaration on the outermost statement, where the shared-subplan pass puts
-the bodies it hoists, could not see the scalar of a choice nested inside it,
-and it would hoist only bodies past its size floor, nesting a tall query one
-level deeper than a short one.
+Wherever the complement is chosen, its statement reads it once, into a
+scalar of its ranked traces (`_cerberus_candidates`), whose ids the overlap
+test and the final choice both read. Reading the complement for its rows and
+again as the overlap test's candidates wrote it twice, which put a tall `~`
+chain's complement statement at the size cap past the statement-size bound
+(324 KB), and a relation ClickHouse inlines at each reference evaluates it
+twice, which doubled that statement's cost. A declaration on the outermost
+statement, where the shared-subplan pass puts the bodies it hoists, could not
+see the ranking's scalar a choice nested inside it reads.
 
 A spanset aggregate answers with its value over the whole trace, so a search
 ending in one reads its rows over the widened window for the traces with an

@@ -246,10 +246,10 @@ func TestEmitChosenTraces_RejectsIncompleteNodes(t *testing.T) {
 
 // TestEmitSearchTraceLimit_LargeComplementRendersInOnePass pins that a
 // complement past the shared-subplan floor (minSharedSubplanHoistBytes) is
-// declared once on the choice's own statement, beside the scalar it reads,
-// and read twice by reference: the statement renders in one pass, never
-// hoisted to the outermost statement and wrapped, and nests as deep however
-// long the complement.
+// written, and read, once: into the scalar of its ranked traces, whose
+// unrolled ids the overlap test and the final choice both read. The
+// statement renders in one pass, never hoisted to the outermost statement
+// and wrapped.
 func TestEmitSearchTraceLimit_LargeComplementRendersInOnePass(t *testing.T) {
 	t.Parallel()
 	const names = 1_000
@@ -280,12 +280,16 @@ func TestEmitSearchTraceLimit_LargeComplementRendersInOnePass(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Emit: %v", err)
 	}
-	gate := "(length(`" + chosenFirstAlias + "`) < ?)"
-	if got := strings.Count(sql, gate); got != 1 {
-		t.Fatalf("%d gated complements, want it declared once (SQL bytes %d)", got, len(sql))
+	// The search's filter is written three times: the drain's, the rank's
+	// and the complement's.
+	if got := strings.Count(sql, "`SpanName` = ?"); got != 3*names {
+		t.Fatalf("%d of the filter's comparisons, want %d: the complement written once (SQL bytes %d)", got, 3*names, len(sql))
 	}
-	if got := strings.Count(sql, "FROM "+complementAlias); got != 2 {
-		t.Fatalf("%d readings of the declared complement, want 2", got)
+	if got := strings.Count(sql, "AS "+candidatesAlias); got != 1 {
+		t.Fatalf("%d candidate scalars, want 1", got)
+	}
+	if got := strings.Count(sql, "FROM "+candidateIDsAlias); got != 2 {
+		t.Fatalf("%d readings of the candidate ids, want 2", got)
 	}
 	// Three renderings of a source (the drain, the rank and the gated
 	// complement), each past the floor.
@@ -300,8 +304,8 @@ func TestEmitSearchTraceLimit_LargeComplementRendersInOnePass(t *testing.T) {
 // TestEmitChosenTraces_RestChoosesTheFreePlaces pins the choice of the places
 // a ranking left free (chplan.ChosenTraces.Rest): with Chosen ids and no Rank,
 // the statement binds the ids as the scalar the complement's condition reads,
-// declares the complement once, and selects the complement's overlapping
-// traces outside the ids, as many as the ids leave free, without the ids.
+// reads the complement once, and selects the complement's overlapping traces
+// outside the ids, as many as the ids leave free, without the ids.
 func TestEmitChosenTraces_RestChoosesTheFreePlaces(t *testing.T) {
 	t.Parallel()
 	choice := &chplan.ChosenTraces{
@@ -323,7 +327,7 @@ func TestEmitChosenTraces_RestChoosesTheFreePlaces(t *testing.T) {
 	for _, want := range []string{
 		"AS " + chosenFirstAlias,
 		"CAST([?, ?], ?)",
-		complementAlias + " AS (",
+		candidateIDsAlias + " AS (",
 		"NOT has(" + chosenFirstAlias + ", `TraceId`)",
 		"arrayJoin(arraySlice(",
 		"7 - length(" + chosenFirstAlias + ")",
@@ -335,8 +339,8 @@ func TestEmitChosenTraces_RestChoosesTheFreePlaces(t *testing.T) {
 	if strings.Contains(sql, "arrayConcat") {
 		t.Errorf("Rest selects the chosen ids again: %s", sql)
 	}
-	if got := strings.Count(sql, "FROM "+complementAlias); got != 2 {
-		t.Errorf("%d readings of the declared complement, want 2: %s", got, sql)
+	if got := strings.Count(sql, "FROM "+candidateIDsAlias); got != 2 {
+		t.Errorf("%d readings of the candidate ids, want 2: %s", got, sql)
 	}
 	if slices.Contains(args, "rank") || !slices.Contains(args, "complement") || !slices.Contains(args, "a") || !slices.Contains(args, "b") {
 		t.Errorf("args = %v, want the complement's predicate and the chosen ids, no ranking", args)

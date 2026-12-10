@@ -49,8 +49,9 @@ const (
 //	            HAVING min(start) <= <W end> AND max(start + duration) >= <W start>)
 //
 // A trace with a span starting inside W always overlaps it; the question
-// matters for a trace none of whose spans starts there.
-func (o TraceOverlap) Of(candidates Node, candidateTraceID string) *InSubquery {
+// matters for a trace none of whose spans starts there. Each of alsoRead is
+// conjoined into the spans read's condition.
+func (o TraceOverlap) Of(candidates Node, candidateTraceID string, alsoRead ...Expr) *InSubquery {
 	traceID := func() Expr { return &ColumnRef{Name: o.TraceIDColumn} }
 	spanStart := func() Expr {
 		return &FuncCall{Fn: FnToUnixNanos, Args: []Expr{&ColumnRef{Name: o.TimestampColumn}}}
@@ -76,6 +77,9 @@ func (o TraceOverlap) Of(candidates Node, candidateTraceID string) *InSubquery {
 				Projections: []Projection{{Expr: &ColumnRef{Name: candidateTraceID}}},
 			}},
 		),
+	}
+	for _, e := range alsoRead {
+		read.Predicate = conjoinScanPred(read.Predicate, e)
 	}
 	var having Expr
 	if o.WindowEndNano != 0 {

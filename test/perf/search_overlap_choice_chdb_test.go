@@ -18,10 +18,9 @@
 //
 //   - over a one-hour window, where the window fills the limit, a
 //     single-statement choice reads, measured by ClickHouse's own read
-//     limit, exactly what it reads with the complement's WHERE condition
-//     forced false, and less than with it forced true (its leaves keep their
-//     own gate, rendered as a bound argument); a two-statement choice sends
-//     no statement reading trace extents;
+//     limit, exactly what it reads with every condition its complement is
+//     gated on forced false, and less than with them forced true; a
+//     two-statement choice sends no statement reading trace extents;
 //   - over a 30-second window, which a few traces' roots start in and the
 //     traces started in the three minutes before it span, each search
 //     returns every trace that overlaps it, as reference Tempo does — most
@@ -98,17 +97,22 @@ SETTINGS max_partitions_per_insert_block = 0`,
 
 // complementGate matches the WHERE condition a single-statement choice gates
 // its complement on, the ranking's traces fewer than the limit, written with
-// the limit inline; the same condition in the complement's leaves carries the
-// limit as a bound argument and is left as it is.
+// the limit inline; the same condition in the complement's leaves and its
+// overlap test's read carries the limit as a bound argument.
 var complementGate = regexp.MustCompile("length\\(`?_cerberus_chosen_first`?\\) < " + strconv.Itoa(overlapChoiceSearchLimit))
 
-// complementGateClosed and complementGateOpen replace complementGate with a
-// condition on the same scalar that is false, and true, whatever traces the
-// ranking chose: ClickHouse evaluates the ranking's scalar for each as it
-// does for the gate, so the reads differ only by what the complement reads.
-const (
-	complementGateClosed = "length(_cerberus_chosen_first) < 0"
-	complementGateOpen   = "length(_cerberus_chosen_first) >= 0"
+// chosenLength matches every reading of the ranking's count of chosen
+// traces, which each of the complement's gates compares with the limit.
+var chosenLength = regexp.MustCompile("length\\(`?_cerberus_chosen_first`?\\)")
+
+// complementClosed and complementOpen replace every chosenLength with a
+// count at the limit, and with none, so that each gate is false, and true,
+// whatever traces the ranking chose. The ranking's scalar is still evaluated
+// for its other readings, so the reads differ only by what the complement
+// reads.
+var (
+	complementClosed = strconv.Itoa(overlapChoiceSearchLimit)
+	complementOpen   = "0"
 )
 
 // overlapChoiceStructureQuery is the Traces Drilldown structure tab's
@@ -200,12 +204,12 @@ func TestSearchOverlapChoice_ChDB(t *testing.T) {
 					}
 					gated++
 					closed, open := st, st
-					closed.sql = complementGate.ReplaceAllString(st.sql, complementGateClosed)
-					open.sql = complementGate.ReplaceAllString(st.sql, complementGateOpen)
+					closed.sql = chosenLength.ReplaceAllString(st.sql, complementClosed)
+					open.sql = chosenLength.ReplaceAllString(st.sql, complementOpen)
 					read, readClosed, readOpen := rowsRead(t, c, st), rowsRead(t, c, closed), rowsRead(t, c, open)
 					t.Logf("statement %d reads %d rows; %d with its complement closed, %d open", i, read, readClosed, readOpen)
 					if read != readClosed {
-						t.Errorf("statement %d reads %d rows, %d with its complement's WHERE condition false: the complement reads while the window fills the limit\nSQL: %s", i, read, readClosed, st.sql)
+						t.Errorf("statement %d reads %d rows, %d with its complement's conditions false: the complement reads while the window fills the limit\nSQL: %s", i, read, readClosed, st.sql)
 					}
 					if readOpen <= read {
 						t.Errorf("statement %d reads %d rows with its complement open, no more than the %d it reads: the measure cannot see the complement\nSQL: %s", i, readOpen, read, st.sql)
