@@ -139,7 +139,7 @@ func histogramQuantileMatcherPredicate(matchers []*labels.Matcher, s schema.Metr
 				// storage row.
 				return &chplan.LitBool{V: false}, nil
 			}
-			out = andExpr(out, matcherToExpr(stripped[i], s))
+			out = andExpr(out, companionBasePredicate(stripped[i], bucketSuffix, s))
 		default: // WireArmStorage
 			out = andExpr(out, matcherToExpr(stripped[i], s))
 		}

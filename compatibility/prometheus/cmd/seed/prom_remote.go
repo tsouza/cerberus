@@ -164,6 +164,7 @@ var fixtureSources = []fixtureSource{
 	{metricName: "compat_meta_plain", table: otelMetricsGaugeTable},
 	{metricName: "compat.meta.dotted", table: otelMetricsGaugeTable},
 	{metricName: "compat_méta_utf8", table: otelMetricsGaugeTable},
+	{metricName: "spell-dash.dotted", table: otelMetricsGaugeTable},
 }
 
 // histogramFixtureSource mirrors a classic-histogram fixture. `base` is
@@ -179,6 +180,7 @@ type histogramFixtureSource struct {
 var histogramFixtureSources = []histogramFixtureSource{
 	{"demo_api_request_duration_seconds", "otel_metrics_histogram"},
 	{"demo_resource_latency_seconds", "otel_metrics_histogram"},
+	{"capped.hist.a.b.c.d.e", "otel_metrics_histogram"},
 }
 
 // expHistogramFixtureSource mirrors an exponential (native) histogram

@@ -62,6 +62,43 @@ func TestWireMetricName_SelectedBackByEquality(t *testing.T) {
 	}
 }
 
+// TestMetricNameEqualityCandidates_SelectWhatTheWireNames holds the
+// equality candidates of a name to their definition over random names: the
+// candidates of the enumeration that are the name itself or that the wire
+// spells as the name, and so never a stored name advertised under another
+// spelling.
+func TestMetricNameEqualityCandidates_SelectWhatTheWireNames(t *testing.T) {
+	rng := rand.New(rand.NewPCG(4733, 1))
+	for range 20000 {
+		v := randomStoredName(rng)
+		if rng.IntN(2) == 0 {
+			v = format.OTelToPromMetric(v)
+		}
+		var want []string
+		for _, c := range format.PromLabelToOTelCandidates(v) {
+			if c == v || format.WireMetricName(c) == v {
+				want = append(want, c)
+			}
+		}
+		if got := format.MetricNameEqualityCandidates(v); !slices.Equal(got, want) {
+			t.Fatalf("MetricNameEqualityCandidates(%q) = %q, want %q", v, got, want)
+		}
+	}
+	for _, c := range []struct {
+		v    string
+		want []string
+	}{
+		{"http_server_duration", format.PromLabelToOTelCandidates("http_server_duration")},
+		{"foo-bar_baz", []string{"foo-bar_baz"}},
+		{"métrica_total", []string{"métrica_total"}},
+		{"http.server.duration", []string{"http.server.duration"}},
+	} {
+		if got := format.MetricNameEqualityCandidates(c.v); !slices.Equal(got, c.want) {
+			t.Errorf("MetricNameEqualityCandidates(%q) = %q, want %q", c.v, got, c.want)
+		}
+	}
+}
+
 // TestIsPromLabelCandidate_MatchesEnumeration holds the structural
 // membership test to the candidate enumeration over random names, below
 // and past the enumeration cap.

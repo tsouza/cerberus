@@ -77,3 +77,37 @@ func TestIsUnknownTable_StringFallback(t *testing.T) {
 		t.Error("IsUnknownTable(UNKNOWN_DATABASE message) = true; want false (must not collide with 'does not exist')")
 	}
 }
+
+// TestIsMergeOfNoTable pins the merge() rejection over tables none of
+// which exists: the typed code 636 exception carrying merge()'s message,
+// wrapped or not, and the same message reaching a caller as text; and no
+// other code-636 rejection, UNKNOWN_TABLE, or unrelated error.
+func TestIsMergeOfNoTable(t *testing.T) {
+	t.Parallel()
+
+	merge := &clickhouse.Exception{
+		Code:    636,
+		Name:    "CANNOT_EXTRACT_TABLE_STRUCTURE",
+		Message: "There are no tables satisfying regexp: ^(otel_metrics_gauge|otel_metrics_sum)$",
+	}
+	for name, err := range map[string]error{
+		"typed":   merge,
+		"wrapped": fmt.Errorf("chclient: query: %w", merge),
+		"text":    errors.New("chclienttest: query: Code: 636. DB::Exception: There are no tables satisfied provided regexp, you must specify table structure manually. (CANNOT_EXTRACT_TABLE_STRUCTURE)"),
+	} {
+		if !IsMergeOfNoTable(err) {
+			t.Errorf("IsMergeOfNoTable(%s) = false; want true", name)
+		}
+	}
+	for name, err := range map[string]error{
+		"nil":              nil,
+		"other 636":        &clickhouse.Exception{Code: 636, Name: "CANNOT_EXTRACT_TABLE_STRUCTURE", Message: "The table structure cannot be extracted from a JSON format file"},
+		"unknown table":    chUnknownTableException(),
+		"unrelated plain":  errors.New("read: connection reset by peer"),
+		"memory exhausted": &clickhouse.Exception{Code: 241, Name: "MEMORY_LIMIT_EXCEEDED", Message: "Memory limit exceeded"},
+	} {
+		if IsMergeOfNoTable(err) {
+			t.Errorf("IsMergeOfNoTable(%s) = true; want false", name)
+		}
+	}
+}
