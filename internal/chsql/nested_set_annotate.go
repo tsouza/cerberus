@@ -500,24 +500,49 @@ func (e *emitter) buildNestedSetNumbering(n *chplan.NestedSetAnnotate, scope Fra
 //   - anything else (Filter over Scan is the leaf shape) — exact:
 //     `(SELECT <tid> FROM <node>)`, same as the input re-render the
 //     scope replaces, but on plans where it is just a pruned scan.
+//
+// A chain of spanset operations too tall to render relationally, which the
+// fold renders (spansetChain.folds), takes instead the traces of rows that
+// hold every span of its operands (spansetChain.scopeRows), read once
+// rather than once per operand: every output row is one of those spans.
 func (e *emitter) traceScopeFrag(n chplan.Node, traceIDCol string) (Frag, error) {
+	return e.traceScope(n, traceIDCol, true)
+}
+
+// traceScope is traceScopeFrag, which reads a folded chain's operands' spans
+// in place of the union of their scopes when chains is set.
+func (e *emitter) traceScope(n chplan.Node, traceIDCol string, chains bool) (Frag, error) {
+	var left, right chplan.Node
 	switch t := n.(type) {
 	case *chplan.SetOperation:
-		return e.unionTraceScopeFrag(t.Left, t.Right, traceIDCol)
+		left, right = t.Left, t.Right
 	case *chplan.StructuralJoin:
-		return e.unionTraceScopeFrag(t.Left, t.Right, traceIDCol)
+		left, right = t.Left, t.Right
 	case *chplan.Limit:
-		return e.traceScopeFrag(t.Input, traceIDCol)
+		return e.traceScope(t.Input, traceIDCol, chains)
 	case *chplan.Project:
 		if projectsBareColumn(t, traceIDCol) {
-			return e.traceScopeFrag(t.Input, traceIDCol)
+			return e.traceScope(t.Input, traceIDCol, chains)
 		}
 	}
+	if left != nil {
+		if chains {
+			if chain, ok := e.spansetChainOf(n); ok && chain.folds(e.literals != nil) {
+				return e.leafTraceScopeFrag(chain.scopeRows(), traceIDCol)
+			}
+		}
+		return e.unionTraceScopeFrag(left, right, traceIDCol)
+	}
+	return e.leafTraceScopeFrag(n, traceIDCol)
+}
+
+// leafTraceScopeFrag renders `(SELECT <traceIDCol> FROM <n>)`, the
+// leaf-scope exact form.
+func (e *emitter) leafTraceScopeFrag(n chplan.Node, traceIDCol string) (Frag, error) {
 	sub, err := e.subqueryFrag(n)
 	if err != nil {
 		return nil, err
 	}
-	// `(SELECT <traceIDCol> FROM <sub>)` — the leaf-scope exact form.
 	return NewQuery().Select(Col(traceIDCol)).From(sub).Frag(), nil
 }
 
@@ -591,11 +616,11 @@ func boundedRootScopeFrag(spansTable, traceIDCol, parentCol, tsCol string, limit
 // unionTraceScopeFrag renders `(<scope(left)> UNION ALL <scope(right)>)`
 // — the union of the two arms' trace-id scopes.
 func (e *emitter) unionTraceScopeFrag(left, right chplan.Node, traceIDCol string) (Frag, error) {
-	l, err := e.traceScopeFrag(left, traceIDCol)
+	l, err := e.traceScope(left, traceIDCol, false)
 	if err != nil {
 		return nil, err
 	}
-	r, err := e.traceScopeFrag(right, traceIDCol)
+	r, err := e.traceScope(right, traceIDCol, false)
 	if err != nil {
 		return nil, err
 	}

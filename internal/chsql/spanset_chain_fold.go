@@ -92,6 +92,15 @@ type spansetChainStep struct {
 type spansetChain struct {
 	top  chplan.Node
 	scan *chplan.Scan
+	// annotate is the nested-set numbering the operands read the Scan's
+	// spans through, nil for operands over the Scan itself; beneath holds,
+	// for each distinct operand, the conjuncts of its filters beneath the
+	// numbering, which its predicate holds too. base is what the operands'
+	// predicates are read on: the Scan, or the numbering of the spans every
+	// operand reads (numberedBase).
+	annotate *chplan.NestedSetAnnotate
+	beneath  [][]chplan.Expr
+	base     chplan.Node
 	// operands are the distinct predicates of the chain's operands, nil for
 	// an operand that is the whole Scan; first is the index of the chain's
 	// first operand among them.
@@ -137,7 +146,7 @@ func (e *emitter) emitSpansetOperation(n chplan.Node, relational func() error) e
 		return relational()
 	}
 	fold := func() error { return e.emitSpansetChainFold(chain) }
-	if chain.operations() > maxRelationalSpansetChain && !chain.intersectsOnly() {
+	if chain.folds(e.literals != nil) {
 		return fold()
 	}
 	return e.renderWithinBound(func() error {
@@ -150,13 +159,11 @@ func (e *emitter) emitSpansetOperation(n chplan.Node, relational func() error) e
 // renderWithinBound renders with first, unless what first renders is past
 // the emitted-statement bound once its arguments are written in, as the
 // client writes them, or fails so beneath it; then it discards what first
-// wrote, and the sub-statements it recorded for the shared-subplan hoisting,
+// wrote, the sub-statements it recorded for the shared-subplan hoisting and
+// the lists of literals it named for the compact form (literal_tables.go),
 // and renders with fallback.
 func (e *emitter) renderWithinBound(first, fallback func() error) error {
-	var restore func()
-	if e.shared != nil {
-		restore = e.shared.checkpoint()
-	}
+	restore := e.checkpoint()
 	written, args, scans := e.b.String(), len(e.args), e.physicalScans
 	err := first()
 	if err == nil && inlinedLength(e.b.Len()-len(written), e.args[args:]) <= e.emittedSQLByteBound() {
@@ -168,16 +175,36 @@ func (e *emitter) renderWithinBound(first, fallback func() error) error {
 	e.b.Reset()
 	e.b.WriteString(written)
 	e.args, e.physicalScans = e.args[:args], scans
-	if restore != nil {
-		restore()
-	}
+	restore()
 	return fallback()
+}
+
+// checkpoint returns a function that puts back the sub-statements recorded
+// for the shared-subplan hoisting and the lists of literals named for the
+// compact form (literal_tables.go) as they are now.
+func (e *emitter) checkpoint() func() {
+	var shared, literals func()
+	if e.shared != nil {
+		shared = e.shared.checkpoint()
+	}
+	if e.literals != nil {
+		literals = e.literals.checkpoint()
+	}
+	return func() {
+		if shared != nil {
+			shared()
+		}
+		if literals != nil {
+			literals()
+		}
+	}
 }
 
 // inlinedLength is the length of a statement of n bytes once each of its
 // args is written in place of its `?`, as clickhouse-go writes it: a string
-// quoted, with each quote and backslash escaped; a number as Go formats it;
-// any other value in at most inlinedValueBytes.
+// quoted, with each quote and backslash escaped; an integer as Go formats
+// it; a float as Go formats it in a cast to Float64; a bool as 1 or 0; any
+// other value in at most inlinedValueBytes.
 func inlinedLength(n int, args []any) int64 {
 	const inlinedValueBytes = 40
 	total := int64(n)
@@ -190,13 +217,25 @@ func inlinedLength(n int, args []any) int64 {
 		case int:
 			total += int64(len(strconv.Itoa(v)))
 		case float64:
-			total += int64(len(strconv.FormatFloat(v, 'g', -1, 64)))
+			total += int64(len("cast(, 'Float64')") + len(strconv.FormatFloat(v, 'g', -1, 64)))
+		case bool:
+			total += int64(len("1"))
 		default:
 			total += inlinedValueBytes
 		}
 		total -= int64(len("?"))
 	}
 	return total
+}
+
+// folds reports whether the fold renders the chain whatever its relational
+// rendering's size: a chain of more than maxRelationalSpansetChain
+// operations, unless every one is `&&` and the statement renders in full
+// (compact unset). A chain of `&&` alone renders relationally as one scan
+// (emitter.fusableIntersect), whose window gate writes each operand's filter
+// whole, which the compact form (literal_tables.go) does not shorten.
+func (c *spansetChain) folds(compact bool) bool {
+	return c.operations() > maxRelationalSpansetChain && (compact || !c.intersectsOnly())
 }
 
 // intersectsOnly reports whether every operation of the chain is `&&`,
@@ -307,6 +346,9 @@ func readSpansetChain(spine []chplan.Node, base chplan.Node) (*spansetChain, int
 		}
 	}
 	c.structural = c.relation != nil
+	if !c.numberedBase() {
+		return nil, len(spine) - 1
+	}
 	return c, -1
 }
 
@@ -351,17 +393,22 @@ func (c *spansetChain) admitRelation(j *chplan.StructuralJoin) bool {
 }
 
 // operand returns the index of n's predicate among the chain's distinct
-// operands, adding it, when n is a spanset filter over the chain's Scan
-// whose predicate is a row predicate (gateSafePredicate) that raises no
-// error.
+// operands, adding it, when n is a spanset filter over the chain's Scan, or
+// over the chain's nested-set numbering of it (numberedOperandOf), whose
+// predicate is a row predicate (gateSafePredicate) that raises no error.
 func (c *spansetChain) operand(n chplan.Node) (int, bool) {
 	pred, scan, _, ok := filterChainOverScan(n)
+	var annotate *chplan.NestedSetAnnotate
+	var beneath []chplan.Expr
+	if !ok {
+		pred, beneath, scan, annotate, ok = numberedOperandOf(n)
+	}
 	if !ok || !gateSafePredicate(pred) || raisesError(pred) {
 		return 0, false
 	}
 	if c.scan == nil {
-		c.scan = scan
-	} else if !c.scan.Equal(scan) {
+		c.scan, c.annotate = scan, annotate
+	} else if !c.scan.Equal(scan) || !sameNumbering(c.annotate, annotate) {
 		return 0, false
 	}
 	for i, o := range c.operands {
@@ -370,7 +417,96 @@ func (c *spansetChain) operand(n chplan.Node) (int, bool) {
 		}
 	}
 	c.operands = append(c.operands, pred)
+	c.beneath = append(c.beneath, beneath)
 	return len(c.operands) - 1, true
+}
+
+// numberedOperandOf reads n as filters, and pure column projections, over
+// a nested-set numbering of filters over a Scan: pred is the conjunction of
+// every filter's predicate, those beneath the numbering first, and beneath
+// the conjuncts of those beneath it.
+func numberedOperandOf(n chplan.Node) (pred chplan.Expr, beneath []chplan.Expr, scan *chplan.Scan, annotate *chplan.NestedSetAnnotate, ok bool) {
+	var above []chplan.Expr
+	for annotate == nil {
+		switch v := n.(type) {
+		case *chplan.Filter:
+			above = appendNonNilExprs(above, v.Predicate)
+			n = v.Input
+		case *chplan.Project:
+			if !isPureColumnProjection(v.Projections) {
+				return nil, nil, nil, nil, false
+			}
+			n = v.Input
+		case *chplan.NestedSetAnnotate:
+			annotate = v
+		default:
+			return nil, nil, nil, nil, false
+		}
+	}
+	for n = annotate.Input; scan == nil; {
+		switch v := n.(type) {
+		case *chplan.Filter:
+			beneath = append(beneath, flattenAnd(v.Predicate)...)
+			n = v.Input
+		case *chplan.Scan:
+			scan = v
+		default:
+			return nil, nil, nil, nil, false
+		}
+	}
+	slices.Reverse(above)
+	return conjoinExprs(append(slices.Clone(beneath), above...)), beneath, scan, annotate, true
+}
+
+// sameNumbering reports whether a and b number the spans alike: both nil,
+// or numberings that differ in their input alone.
+func sameNumbering(a, b *chplan.NestedSetAnnotate) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	x, y := *a, *b
+	y.Input = x.Input
+	return x.Equal(&y)
+}
+
+// numberedBase sets the base the chain's operands' predicates are read on,
+// and reports whether it can: the Scan for operands over it, and for
+// operands over a nested-set numbering, the numbering of the Scan's spans
+// that hold the conjuncts beneath every operand's numbering and, for a
+// chain with a structural relation, lie in the relation's trace window,
+// which every operand's spans do.
+//
+// A span's position is its trace's alone, the same in every numbering
+// whose input holds a span of the trace, so an operand's spans are the
+// base's spans its predicate admits, the conjuncts beneath its numbering
+// included. A chain of set operations has no trace window to read: its
+// operands must hold the same conjuncts beneath their numbering.
+func (c *spansetChain) numberedBase() bool {
+	c.base = c.scan
+	if c.annotate == nil {
+		return true
+	}
+	common := slices.Clone(c.beneath[0])
+	for _, b := range c.beneath[1:] {
+		common = slices.DeleteFunc(common, func(x chplan.Expr) bool { return !slices.ContainsFunc(b, x.Equal) })
+	}
+	input := common
+	if c.structural {
+		for _, w := range c.traceWindowBounds() {
+			if !slices.ContainsFunc(input, w.Equal) {
+				input = append(input, w)
+			}
+		}
+	} else if slices.ContainsFunc(c.beneath, func(b []chplan.Expr) bool { return len(b) != len(common) }) {
+		return false
+	}
+	if len(input) == 0 {
+		return false
+	}
+	base := *c.annotate
+	base.Input = &chplan.Filter{Input: c.scan, Predicate: conjoinExprs(input)}
+	c.base = &base
+	return true
 }
 
 // raisesError reports whether pred calls throwIf: the fold reads every
@@ -499,11 +635,12 @@ const maxWrittenFoldOperands = 16
 // filters that lets ClickHouse prune what it reads while the statement keeps
 // within the bound, and without it past the bound.
 func (e *emitter) emitSpansetChainFold(c *spansetChain) error {
+	unpruned := func() error { return e.emitSpansetChainFoldFrom(c, e.sharedFoldInputs(false)) }
 	shared := func() error {
-		return e.renderWithinBound(
-			func() error { return e.emitSpansetChainFoldFrom(c, e.sharedFoldInputs(true)) },
-			func() error { return e.emitSpansetChainFoldFrom(c, e.sharedFoldInputs(false)) },
-		)
+		if e.literals != nil && e.literals.unprunedFolds {
+			return unpruned()
+		}
+		return e.renderWithinBound(func() error { return e.emitSpansetChainFoldFrom(c, e.sharedFoldInputs(true)) }, unpruned)
 	}
 	if len(c.operands) > maxWrittenFoldOperands {
 		return shared()
@@ -606,7 +743,7 @@ func (c *spansetChain) operandRows() chplan.Node {
 	var preds []chplan.Expr
 	for _, p := range c.operands {
 		if p == nil {
-			return c.scan
+			return c.base
 		}
 		preds = append(preds, p)
 	}
@@ -614,7 +751,31 @@ func (c *spansetChain) operandRows() chplan.Node {
 	for _, p := range preds[1:] {
 		pred = &chplan.Binary{Op: chplan.OpOr, Left: pred, Right: p}
 	}
-	return &chplan.Filter{Input: c.scan, Predicate: pred}
+	return &chplan.Filter{Input: c.base, Predicate: pred}
+}
+
+// scopeRows is rows of the chain's base that hold a superset of the traces
+// its answer holds, and that ClickHouse reads once: those within the
+// relations' trace window that one of the operands' own conjuncts admits
+// and, when every operand reads one, one of their gates (operandMarks). Each
+// operand's rows hold its own conjuncts and its gate, so the union of its
+// rows is among them.
+func (c *spansetChain) scopeRows() chplan.Node {
+	var window []chplan.Expr
+	if c.structural {
+		window = c.traceWindowBounds()
+	}
+	m := c.operandMarks(window)
+	conjuncts := slices.Clone(window)
+	conjuncts = appendNonNilExprs(conjuncts, disjoinArms(m.own))
+	if !slices.Contains(m.gateOf, 0) {
+		gates := make([]chplan.Expr, len(m.gates))
+		for i, g := range m.gates {
+			gates[i] = conjoinExprs(g)
+		}
+		conjuncts = append(conjuncts, disjoinArms(gates))
+	}
+	return c.scanWithin(conjoinExprs(conjuncts))
 }
 
 // writtenFoldInputs reads the chain's operands with each operand's
@@ -634,7 +795,7 @@ func (e *emitter) writtenFoldInputs(c *spansetChain) (foldInputs, error) {
 		if err != nil {
 			return foldInputs{}, err
 		}
-		if from, err = e.fromSpansScan(c.scan.Table, traceIDSetBound(traceIn)); err != nil {
+		if from, err = e.spansFrom(c, traceIn); err != nil {
 			return foldInputs{}, err
 		}
 		conds = append([]Frag{traceIn}, window...)
@@ -677,13 +838,6 @@ func (e *emitter) sharedFoldInputs(prune bool) func(*spansetChain) (foldInputs, 
 			implied = c.traceWindowBounds()
 		}
 		m := c.operandMarks(implied)
-		own := make([]Frag, len(m.own))
-		for i, p := range m.own {
-			own[i] = InlineLit(1)
-			if p != nil {
-				own[i] = exprFrag(p)
-			}
-		}
 		var pruning Frag
 		if prune {
 			pruning = m.pruning(c.structural)
@@ -726,7 +880,7 @@ func (e *emitter) sharedFoldInputs(prune bool) func(*spansetChain) (foldInputs, 
 			// keeps every span of a trace, the fold's, keeps the traces the
 			// operands' rows hold; the others read the operands' rows, as
 			// writtenFoldInputs' do.
-			from, err = e.fromSpansScan(c.scan.Table, traceIDSetBound(traceIn))
+			from, err = e.spansFrom(c, traceIn)
 			nodes = c.foldNodesQuery(relation, []Frag{traceIn}, spanMarks)
 		} else {
 			// A chain of set operations reads the operands' rows alone: the
@@ -740,7 +894,7 @@ func (e *emitter) sharedFoldInputs(prune bool) func(*spansetChain) (foldInputs, 
 		if err != nil {
 			return foldInputs{}, err
 		}
-		body, err := e.markedRows(c, m, own, from, window)
+		body, err := e.markedRows(c, m, from, window)
 		if err != nil {
 			return foldInputs{}, err
 		}
@@ -759,14 +913,14 @@ func (e *emitter) sharedFoldInputs(prune bool) func(*spansetChain) (foldInputs, 
 }
 
 // markedRows renders the rows of from within window with their marks: each
-// operand's own conjuncts, own, gated by the gate its operand reads, 1 or 0
-// whatever the predicate's type, NULL reading as 0, as the if of a flag
+// operand's own conjuncts (ownMarks), gated by the gate its operand reads, 1
+// or 0 whatever the predicate's type, NULL reading as 0, as the if of a flag
 // column reads it. A gate is computed once for a row, in a column beneath
 // the marks (gateColumn): a lambda computes what it reads of its row once
 // for each element. The declaration counts no physical scan: each reading
 // of it carries the rendering's.
-func (e *emitter) markedRows(c *spansetChain, m operandMarks, own []Frag, from Frag, window []Frag) (PreRenderedSQL, error) {
-	params, arrays := []string{"_sf_m"}, []Frag{Array(own...)}
+func (e *emitter) markedRows(c *spansetChain, m operandMarks, from Frag, window []Frag) (PreRenderedSQL, error) {
+	params, arrays := []string{"_sf_m"}, []Frag{e.ownMarks(m.own)}
 	mark := Frag(BareIdent("_sf_m"))
 	var gate Frag
 	switch {
@@ -948,12 +1102,23 @@ func (c *spansetChain) traceIn(rows Frag) Frag {
 	return InSubquery(Col(c.traceIDColumn), NewQuery().Select(Col(c.traceIDColumn)).From(rows).Frag())
 }
 
-// scanWithin is the chain's Scan filtered by pred, the Scan itself for nil.
+// scanWithin is the chain's base filtered by pred, the base itself for nil.
 func (c *spansetChain) scanWithin(pred chplan.Expr) chplan.Node {
 	if pred == nil {
-		return c.scan
+		return c.base
 	}
-	return &chplan.Filter{Input: c.scan, Predicate: pred}
+	return &chplan.Filter{Input: c.base, Predicate: pred}
+}
+
+// spansFrom is what the relation of a chain with a structural relation
+// reads the trace window's spans from: the spans table, under the bound
+// that it reads only the traces traceIn holds, or the numbering of the
+// spans its operands read through.
+func (e *emitter) spansFrom(c *spansetChain, traceIn Frag) (Frag, error) {
+	if c.annotate != nil {
+		return e.subqueryFrag(c.base)
+	}
+	return e.fromSpansScan(c.scan.Table, traceIDSetBound(traceIn))
 }
 
 // traceWindowBounds are the conjuncts of the trace window a chain's

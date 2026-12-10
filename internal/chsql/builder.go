@@ -886,13 +886,7 @@ func (b *Builder) exprNestedArrayExists(n *chplan.NestedArrayExists) error {
 		return nil
 	}
 	b.sb.WriteString("arrayExists(x -> ")
-	elem := BareIdent("x")
-	if n.Key != "" {
-		elem = Subscript(elem, Lit(n.Key))
-	}
-	if n.Numeric {
-		elem = Call(string(chplan.FnToFloat64OrNull), elem)
-	}
+	elem := nestedElementValue(n, BareIdent("x"))
 	switch n.Op {
 	case chplan.OpMatch, chplan.OpNotMatch:
 		b.regexMatcher(n.Op, elem, subjectPlain, n.Value)
@@ -912,6 +906,19 @@ func (b *Builder) exprNestedArrayExists(n *chplan.NestedArrayExists) error {
 	b.QualIdent(n.Column, n.SubField)
 	b.sb.WriteByte(')')
 	return nil
+}
+
+// nestedElementValue renders the value a value comparison of n reads off
+// elem, an element of n's nested sub-field: the element's entry for n.Key
+// (the element itself for none), as a number when n.Numeric.
+func nestedElementValue(n *chplan.NestedArrayExists, elem Frag) Frag {
+	if n.Key != "" {
+		elem = Subscript(elem, Lit(n.Key))
+	}
+	if n.Numeric {
+		elem = Call(string(chplan.FnToFloat64OrNull), elem)
+	}
+	return elem
 }
 
 // anchoredRegexPattern wraps a chplan.OpMatch / chplan.OpNotMatch
@@ -3776,6 +3783,16 @@ func (s *QueryBuilder) With(name string, body Frag) *QueryBuilder {
 // body panics at render time.
 func (s *QueryBuilder) WithScalar(name string, body *QueryBuilder) *QueryBuilder {
 	s.ctes = append(s.ctes, cteClause{Name: name, Body: Subquery(body), Scalar: true})
+	return s
+}
+
+// WithValue registers a `WITH <value> AS <name>` alias in front of the
+// SELECT: the name binds the value of value, a constant expression such as
+// an array literal, which ClickHouse folds once. Declared on the outermost
+// statement, the alias reads the value from any subquery nested inside it,
+// so a value the statement reads in several places is written once.
+func (s *QueryBuilder) WithValue(name string, value Frag) *QueryBuilder {
+	s.ctes = append(s.ctes, cteClause{Name: name, Body: value, Scalar: true})
 	return s
 }
 

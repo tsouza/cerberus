@@ -120,7 +120,10 @@ the plan before any rule runs.
   reads share: conjuncts several filters share are written once for all of
   them, and those the trace window the fold reads already holds not at all.
   While the statement keeps within the bound, the operands' rows also hold
-  the disjunction of the filters, which ClickHouse prunes them by. A float
+  the disjunction of the filters, which ClickHouse prunes them by. Filters
+  over a nested-set position read it through one numbering of the spans of
+  the trace window the fold reads, and a numbering above the chain reads the
+  traces of one scan of those spans. A float
   arithmetic
   chain longer than
   4,096 operations is computed in `arrayFold`s over its operands; a shorter one
@@ -197,6 +200,19 @@ The typed emitter is CH-native, not ANSI-ish:
   repeats costs the statement once; an operand holding a node other than the
   attribute, column, literal, function and comparison nodes a filter lowers
   to is written as it is.
+- **Statements past the bound** — a statement whose SQL, its arguments
+  written in, is past the emitted-statement bound renders again in a compact
+  form, kept when it is within the bound; a statement within the bound keeps
+  its full form. In a logical chain or a conjunct list of more than 32
+  operands, the comparisons of one value with one operator and literals of
+  one kind become one `arrayAll` (for `AND`) or `arrayExists` (for `OR`) over
+  their literals, the value bound once per row; an event or link
+  comparison's elements are read once into an array of values. A tall
+  chain's fold writes a run of operands of one such comparison as one
+  `arrayMap` over their literals. Each list of literals is a `WITH` alias of
+  the statement, written once however many places read it. When the compact
+  form is past the bound too, its folds leave out the disjunction of their
+  operands' filters.
 - **Condition groups written once** — a tag-discovery `q` whose OR branches
   expand into condition groups narrows by its AND conditions written once,
   beside the disjunction of each group's own conditions.
