@@ -1,7 +1,7 @@
 {
   "fixture": "promql/histogram_bucket_le_regex_name",
-  "fan_factor": 0.3333333333333333,
-  "scan_rows": 6,
+  "fan_factor": 1,
+  "scan_rows": 2,
   "peak_intermediate": 2,
   "has_cross_join": false,
   "has_array_join": true,

@@ -33,6 +33,9 @@ CREATE TABLE otel_metrics_gauge (
 INSERT INTO otel_metrics_gauge (MetricName,Attributes,TimeUnix,Value) VALUES
  ('collision_gauge',map('series','float'),toDateTime64('2025-12-31 23:59:59',9),42.),
  ('collision_other_gauge',map('series','float'),toDateTime64('2025-12-31 23:59:58',9),7.);
+CREATE TABLE otel_metrics_sum (
+ MetricName String, Attributes Map(String,String), ResourceAttributes Map(String,String) DEFAULT map(), ServiceName LowCardinality(String) DEFAULT '', TimeUnix DateTime64(9), Value Float64, AggregationTemporality Int32 DEFAULT 2, IsMonotonic Bool DEFAULT true
+) ENGINE=MergeTree ORDER BY (MetricName,Attributes,TimeUnix);
 `
 
 func TestTimestampNestedMixedDuplicateLabelsetParity_ChDB(t *testing.T) {
