@@ -275,7 +275,7 @@ func lowerHistogramQuantileClassicBareRange(
 	// fire `rate(<X>_bucket[r])`; the OTel-CH histogram row carries
 	// the bare `<X>` MetricName, so the strip is what makes the
 	// filter find rows.
-	pred, leMatchers := histogramQuantileMatcherPredicate(vs.LabelMatchers, s)
+	pred, leMatchers := histogramQuantileMatcherPredicate(vs.LabelMatchers, s, nameResolutionWindow(vs, ctx))
 
 	groupBy := []chplan.Expr{histogramIdentityExpr(s)}
 	groupByAliases := []string{s.AttributesColumn}
@@ -304,7 +304,7 @@ func lowerHistogramQuantileClassicAggRange(
 	scan := &chplan.Scan{Roles: metricScanRoles(s, s.HistogramTable), Table: s.HistogramTable}
 	// `_bucket` suffix strip — see stripBucketSuffix in
 	// histogram_quantile.go.
-	pred, leMatchers := histogramQuantileMatcherPredicate(vs.LabelMatchers, s)
+	pred, leMatchers := histogramQuantileMatcherPredicate(vs.LabelMatchers, s, nameResolutionWindow(vs, ctx))
 	// A range selection: both window strategies read this predicate.
 	pred = withHistogramRangeStaleDrop(pred, s)
 

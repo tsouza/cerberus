@@ -137,6 +137,10 @@ type domainFit struct {
 	// selectorScans the scans it settled for each selector, by position.
 	boundScans    map[*chplan.Scan]bool
 	selectorScans map[posrange.PositionRange][]*chplan.Scan
+	// readSpans maps each selector, by its position in the query text, to
+	// a span of stored instants holding every sample its lowering reads
+	// ([domainFit.spanRead]).
+	readSpans map[posrange.PositionRange][2]time.Time
 }
 
 // isolation returns the evaluator state of the inner expression of sub
@@ -535,6 +539,7 @@ func (f *domainFit) fitExpr(e parser.Expr, env domainEnv) (parser.Expr, fitResul
 		}
 		f.boundRead(n, 0, env)
 		at, _ := pinnedEnv(n.Timestamp, n.StartOrEnd, n.OriginalOffset, env)
+		f.spanRead(n, at, instantLookback, env.step)
 		return n, fitWindow(at, instantLookback, pinned(n.Timestamp, n.StartOrEnd))
 	case *parser.MatrixSelector:
 		vs, ok := n.VectorSelector.(*parser.VectorSelector)
@@ -543,6 +548,7 @@ func (f *domainFit) fitExpr(e parser.Expr, env domainEnv) (parser.Expr, fitResul
 		}
 		f.boundRead(vs, n.Range, env)
 		at, _ := pinnedEnv(vs.Timestamp, vs.StartOrEnd, vs.OriginalOffset, env)
+		f.spanRead(vs, at, n.Range, env.step)
 		return n, fitWindow(at, n.Range, pinned(vs.Timestamp, vs.StartOrEnd))
 	case *parser.SubqueryExpr:
 		return f.fitSubquery(n, env)
@@ -599,6 +605,50 @@ func (f *domainFit) boundRead(vs *parser.VectorSelector, rng time.Duration, env 
 	// timestamps the scans bound.
 	hint := promSelectorHint(env.ev, vs, rng)
 	f.readBounds[vs.PosRange] = chplan.MillisSpan{From: hint[0] - env.frameMillis, To: hint[1] - env.frameMillis}
+}
+
+// spanRead records the stored instants selector vs reads when it is
+// evaluated at the instants of at with a sample window reaching back by
+// reach: the left-open window (at.lo - reach, at.hi], widened on either
+// side by margin, the step of the enclosing evaluation, past which the
+// lowering never reaches. A selector the fit meets more than once — a
+// cut and the selector it replaces — keeps the span covering every
+// reading.
+func (f *domainFit) spanRead(vs *parser.VectorSelector, at domainEnv, reach, margin time.Duration) {
+	if !at.known || at.wrapped || !slices.ContainsFunc(vs.LabelMatchers, isRegexNameMatcher) {
+		// Only a regex `__name__` matcher's resolution reads the span
+		// ([nameResolutionWindow]).
+		return
+	}
+	lo, hi := at.lo.Add(-reach).Add(-margin), at.hi.Add(margin)
+	if f.readSpans == nil {
+		f.readSpans = map[posrange.PositionRange][2]time.Time{}
+	}
+	if seen, ok := f.readSpans[vs.PosRange]; ok {
+		if seen[0].Before(lo) {
+			lo = seen[0]
+		}
+		if seen[1].After(hi) {
+			hi = seen[1]
+		}
+	}
+	f.readSpans[vs.PosRange] = [2]time.Time{lo, hi}
+}
+
+// selectorReadSpan returns the span of stored instants holding every
+// sample the lowering of vs reads ([domainFit.spanRead]), the instants of
+// the fit's own frame. It reports false when the fit recorded none, when
+// the fit's frame is shifted from the stored one, or when Prometheus bounds
+// the read with wrapped sums.
+func (f *domainFit) selectorReadSpan(vs *parser.VectorSelector) (lo, hi time.Time, ok bool) {
+	if f == nil || f.frameShift != 0 {
+		return time.Time{}, time.Time{}, false
+	}
+	if _, bounded := f.readBounds[vs.PosRange]; bounded {
+		return time.Time{}, time.Time{}, false
+	}
+	span, ok := f.readSpans[vs.PosRange]
+	return span[0], span[1], ok
 }
 
 // boundReads bounds every scan of plan, the lowering of expr, that the

@@ -1,7 +1,7 @@
 {
   "fixture": "promql/histogram_dropping_aggregation_mixed_range",
-  "fan_factor": 2.5,
-  "scan_rows": 4,
+  "fan_factor": 5,
+  "scan_rows": 2,
   "peak_intermediate": 10,
   "has_cross_join": false,
   "has_array_join": true,

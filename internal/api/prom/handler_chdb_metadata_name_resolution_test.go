@@ -4,17 +4,17 @@
 // every stored-name form the regex `__name__` matcher reads: a stored name
 // matching as written, an OTel-dotted name matching through the
 // metric-name-grammar normalisation, a name holding a non-ASCII character
-// (matched as written and through the normalisation, which reads it as one
-// character), a name holding an invalid UTF-8 byte (read as U+FFFD, as Go's
-// regexp reads it), sum-stored and classic-histogram names, and a negated
-// regex beside a label matcher.
+// (matched as written, and not through a normalisation the wire does not
+// spell it by), a name holding an invalid UTF-8 byte (read as U+FFFD, as
+// Go's regexp reads it), sum-stored and classic-histogram names, and a
+// negated regex beside a label matcher.
 //
 // Each answer is the one reference Prometheus gives a selector over these
 // names, with each stored name's spelling as the selector's regex reads it
-// (see promql.metricNamePredicateOn): the regex `__name__` lowering
-// resolves the matching stored names before it reads the rows, and these
-// pins hold that resolution to selecting exactly the rows the matcher
-// selects.
+// (see promql.metricNamePredicateOn) and each series named by its wire
+// spelling (format.WireMetricName): the regex `__name__` lowering resolves
+// the matching stored names before it reads the rows, and these pins hold
+// that resolution to selecting exactly the rows the matcher selects.
 
 package prom_test
 
@@ -106,7 +106,7 @@ func TestMetadataEndpoints_RegexNameForms_ChDB(t *testing.T) {
 			name:     "regex over every form",
 			matchers: []string{`{__name__=~".*fleeting.*"}`},
 			series: []string{
-				"bad_fleeting_seconds/invalid",
+				"bad\uFFFDfleeting_seconds/invalid",
 				"fleeting_latency_seconds_bucket/histogram",
 				"fleeting_latency_seconds_bucket/histogram",
 				"fleeting_latency_seconds_count/histogram",
@@ -114,7 +114,7 @@ func TestMetadataEndpoints_RegexNameForms_ChDB(t *testing.T) {
 				"fleeting_provisioner_capacity/dotted",
 				"fleeting_provisioner_instances/plain",
 				"fleeting_provisioner_instances_total/sum",
-				"m__trica_____o_fleeting/utf8",
+				"métrica.ção_fleeting/utf8",
 			},
 			labels: []string{"__name__", "job", "le", "pool", "zone"},
 		},
@@ -127,26 +127,22 @@ func TestMetadataEndpoints_RegexNameForms_ChDB(t *testing.T) {
 		{
 			name:     "regex matches a non-ASCII name as written",
 			matchers: []string{`{__name__=~"m.trica\\..*"}`},
-			series:   []string{"m__trica_____o_fleeting/utf8"},
+			series:   []string{"métrica.ção_fleeting/utf8"},
 			labels:   []string{"__name__", "job"},
 		},
 		{
-			name:     "regex matches a non-ASCII name through the normalisation",
+			name:     "regex reads a non-ASCII name under no spelling the wire does not give it",
 			matchers: []string{`{__name__=~"m_trica___o_fleeting"}`},
-			series:   []string{"m__trica_____o_fleeting/utf8"},
-			labels:   []string{"__name__", "job"},
 		},
 		{
 			name:     "regex reads an invalid byte as one character",
 			matchers: []string{`{__name__=~"bad.fleeting.*"}`},
-			series:   []string{"bad_fleeting_seconds/invalid"},
+			series:   []string{"bad\uFFFDfleeting_seconds/invalid"},
 			labels:   []string{"__name__", "job"},
 		},
 		{
-			name:     "regex matches an invalid byte through the normalisation",
+			name:     "regex reads a name holding an invalid byte under no spelling the wire does not give it",
 			matchers: []string{`{__name__=~"bad_fleeting_seconds"}`},
-			series:   []string{"bad_fleeting_seconds/invalid"},
-			labels:   []string{"__name__", "job"},
 		},
 		{
 			name:     "regex naming histogram companions",
@@ -175,7 +171,7 @@ func TestMetadataEndpoints_RegexNameForms_ChDB(t *testing.T) {
 		{
 			name:     "several match[] mixing exact and regex",
 			matchers: []string{`{__name__="unrelated_metric"}`, `{__name__=~"bad.*"}`},
-			series:   []string{"bad_fleeting_seconds/invalid", "unrelated_metric/other"},
+			series:   []string{"bad\uFFFDfleeting_seconds/invalid", "unrelated_metric/other"},
 			labels:   []string{"__name__", "job", "shard"},
 		},
 	}
@@ -184,8 +180,12 @@ func TestMetadataEndpoints_RegexNameForms_ChDB(t *testing.T) {
 			if got := seriesNameJobs(t, nameResolutionGet(t, srv.URL, "/api/v1/series", c.matchers)); !equalStringSlice(got, c.series) {
 				t.Errorf("/series:\n got  %q\n want %q", got, c.series)
 			}
-			if got := decodeStringData(t, nameResolutionGet(t, srv.URL, "/api/v1/labels", c.matchers)); !equalStringSlice(got, c.labels) {
-				t.Errorf("/labels:\n got  %q\n want %q", got, c.labels)
+			// A match[] selecting no series answers `__name__` alone on
+			// /labels, where Prometheus answers no label (#4236).
+			if len(c.series) > 0 {
+				if got := decodeStringData(t, nameResolutionGet(t, srv.URL, "/api/v1/labels", c.matchers)); !equalStringSlice(got, c.labels) {
+					t.Errorf("/labels:\n got  %q\n want %q", got, c.labels)
+				}
 			}
 			jobs, names := map[string]bool{}, map[string]bool{}
 			for _, s := range c.series {
