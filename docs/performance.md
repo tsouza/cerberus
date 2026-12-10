@@ -114,7 +114,11 @@ the plan before any rule runs.
   arrays, one flag per distinct filter, and the chain's steps one `arrayFold`
   over an array literal of its runs of one step, where a run whose spans
   settle within 256 steps skips the rest of it. A chain of more than 8
-  operations other than `&&` alone takes this form too. A float arithmetic
+  operations other than `&&` alone takes this form too. Over more than four
+  distinct operands, each operand's filter is written once, as one element
+  of an array of marks each span carries, in a `WITH` relation the chain's
+  reads share; the conjuncts the filters share, such as the search window,
+  are written once for all of them. A float arithmetic
   chain longer than
   4,096 operations is computed in `arrayFold`s over its operands; a shorter one
   keeps its nested operations. An integer `/`, `%` or `^` chain over attributes and

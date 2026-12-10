@@ -2,10 +2,12 @@ package chsql
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 )
@@ -134,37 +136,42 @@ func (e *emitter) emitSpansetOperation(n chplan.Node, relational func() error) e
 	if !ok {
 		return relational()
 	}
+	fold := func() error { return e.emitSpansetChainFold(chain) }
 	if chain.operations() > maxRelationalSpansetChain && !chain.intersectsOnly() {
-		return e.emitSpansetChainFold(chain)
+		return fold()
 	}
+	return e.renderWithinBound(func() error {
+		e.renderingSpansetChain = true
+		defer func() { e.renderingSpansetChain = false }()
+		return relational()
+	}, fold)
+}
+
+// renderWithinBound renders with first, unless what first renders is past
+// the emitted-statement bound once its arguments are written in, as the
+// client writes them, or fails so beneath it; then it discards what first
+// wrote, and the sub-statements it recorded for the shared-subplan hoisting,
+// and renders with fallback.
+func (e *emitter) renderWithinBound(first, fallback func() error) error {
 	var restore func()
 	if e.shared != nil {
 		restore = e.shared.checkpoint()
 	}
 	written, args, scans := e.b.String(), len(e.args), e.physicalScans
-	e.renderingSpansetChain = true
-	err := relational()
-	e.renderingSpansetChain = false
-	// The head's own statement is past the bound when the relational
-	// rendering wrote more than the bound admits once its arguments are
-	// written in, as the client writes them, and a relation beneath it is
-	// when the rendering failed so.
+	err := first()
 	if err == nil && inlinedLength(e.b.Len()-len(written), e.args[args:]) <= e.emittedSQLByteBound() {
 		return nil
 	}
 	if err != nil && !errors.Is(err, ErrEmittedSQLTooLarge) {
 		return err
 	}
-	// Discard what the relational rendering wrote, and the sub-statements
-	// it recorded for the shared-subplan hoisting, which the fold never
-	// reads.
 	e.b.Reset()
 	e.b.WriteString(written)
 	e.args, e.physicalScans = e.args[:args], scans
 	if restore != nil {
 		restore()
 	}
-	return e.emitSpansetChainFold(chain)
+	return fallback()
 }
 
 // inlinedLength is the length of a statement of n bytes once each of its
@@ -412,6 +419,12 @@ const (
 	foldDepth   = "_sf_depth"
 	foldRooted  = "_sf_rooted"
 	foldKept    = "_sf_kept"
+	// The WITH relation sharedFoldInputs declares, suffixed by the
+	// emitter's CTE counter, the array of marks a row of it carries, and
+	// the marks of a span.
+	foldRelation  = "_sf_rows_"
+	foldMarks     = "_sf_marks"
+	foldSpanMarks = "_sf_span_marks"
 )
 
 // The positions of the parent, the span and the flags in a node tuple, and
@@ -464,23 +477,68 @@ func keepCols(names ...string) []Frag {
 	return out
 }
 
-// emitSpansetChainFold renders the chain's answer through the fold.
+// maxWrittenFoldOperands is the most distinct operands a fold reads from
+// the inputs that write each operand's filter where they read it
+// (writtenFoldInputs); a fold over more reads them from the inputs that
+// write each distinct filter once (sharedFoldInputs). ClickHouse analyses a
+// fold's statement in about the time it takes to run it, and the written
+// inputs cost it more for each distinct operand: measured on chDB 26.5 over
+// /api/search chains of 60 `>>` operations, over four distinct operands the
+// written inputs took 364 ms and the shared 378, over five 470 and 434, over
+// seven 499 and 454, over eleven 648 and 462, and over 100 distinct
+// operands 3.0 s and 0.86 s; past about 170 the written inputs' disjunction
+// nests past ClickHouse's max_parser_depth, which refuses the statement.
+const maxWrittenFoldOperands = 4
+
+// emitSpansetChainFold renders the chain's answer through the fold, from
+// the inputs that write each operand's filter where they read it
+// (writtenFoldInputs) for a chain of at most maxWrittenFoldOperands distinct
+// operands whose statement that keeps within the emitted-statement bound,
+// and from the inputs that write each distinct filter once
+// (sharedFoldInputs) otherwise.
 func (e *emitter) emitSpansetChainFold(c *spansetChain) error {
-	rows, err := e.subqueryFrag(c.operandRows())
+	shared := func() error { return e.emitSpansetChainFoldFrom(c, e.sharedFoldInputs) }
+	if len(c.operands) > maxWrittenFoldOperands {
+		return shared()
+	}
+	return e.renderWithinBound(func() error { return e.emitSpansetChainFoldFrom(c, e.writtenFoldInputs) }, shared)
+}
+
+// foldInputs is what the fold's statement reads of the chain's operands.
+type foldInputs struct {
+	// rows is the rows of the chain's operands: the Scan's rows any
+	// operand's predicate admits.
+	rows Frag
+	// nodes is one row per span the fold reads (foldNodesQuery), and marks
+	// the array of that span's flags, read in a row of nodes: one per
+	// distinct operand, then the statement-window flag.
+	nodes *QueryBuilder
+	marks Frag
+	// with declares on the statement what rows and nodes read, nil for
+	// nothing.
+	with func(*QueryBuilder) *QueryBuilder
+}
+
+// emitSpansetChainFoldFrom renders the chain's answer through the fold over
+// the inputs inputs gives.
+func (e *emitter) emitSpansetChainFoldFrom(c *spansetChain, inputs func(*spansetChain) (foldInputs, error)) error {
+	in, err := inputs(c)
 	if err != nil {
 		return err
 	}
-	nodes, err := e.foldNodes(c, rows)
-	if err != nil {
-		return err
+	emit := func(sb *QueryBuilder) error {
+		if in.with != nil {
+			sb = in.with(sb)
+		}
+		return e.emitSelect(sb)
 	}
-	kept := foldSelect(c.foldSpans(nodes), Col(foldTrace), As(Call("arrayJoin", Call("arrayFilter",
+	kept := foldSelect(c.foldSpans(in.nodes, in.marks), Col(foldTrace), As(Call("arrayJoin", Call("arrayFilter",
 		foldLambda(BareIdent("_sf_k"), "_sf_s", "_sf_k"), Col(foldSpans), Col(foldKept))), foldSpan))
 	switch top := c.top.(type) {
 	case *chplan.StructuralJoin:
 		if top.Op.IsUnion() {
 			lo, hi := spansScanWindowFrags(top.TimestampColumn, top.RowsStartNano, top.RowsEndNano)
-			return e.emitFoldedRows(c, rows, kept, structuralProjectionFrags(top, "R"), lo, hi)
+			return emit(c.foldedRows(in.rows, kept, structuralProjectionFrags(top, "R"), lo, hi))
 		}
 		answer, err := e.subqueryFrag(top.Right)
 		if err != nil {
@@ -493,28 +551,27 @@ func (e *emitter) emitSpansetChainFold(c *spansetChain) error {
 		if f, ok := traceIDRestrictionFrag(top, qualColFrag("R", c.traceIDColumn)); ok {
 			sb = sb.Where(f)
 		}
-		return e.emitSelect(sb)
+		return emit(sb)
 	default:
 		var cols []Frag
 		for _, col := range e.rowType(c.top).Columns {
 			cols = append(cols, aliasedSideCol("R", col.Name, col.Name))
 		}
-		return e.emitFoldedRows(c, rows, kept, cols, nil, nil)
+		return emit(c.foldedRows(in.rows, kept, cols, nil, nil))
 	}
 }
 
-// emitFoldedRows renders one row of the chain's operands for each span the
-// fold keeps, projected through cols over the rows aliased R, and within
-// the window lo..hi when they are not nil.
-func (e *emitter) emitFoldedRows(c *spansetChain, rows Frag, kept *QueryBuilder, cols []Frag, lo, hi Frag) error {
+// foldedRows renders one row of the chain's operands for each span the fold
+// keeps, projected through cols over the rows aliased R, and within the
+// window lo..hi when they are not nil.
+func (c *spansetChain) foldedRows(rows Frag, kept *QueryBuilder, cols []Frag, lo, hi Frag) *QueryBuilder {
 	conds := []Frag{InSubquery(Tuple(qualColFrag("R", c.traceIDColumn), qualColFrag("R", c.spanIDColumn)), kept.Frag())}
-	sb := NewQuery().
+	return NewQuery().
 		Select(cols...).
 		From(aliasedFrag(rows, "R")).
 		Where(appendNonNilFrags(conds, lo, hi)...).
 		Limit(unionDedupLimitPerIdentity).
 		LimitBy(Col(c.traceIDColumn), Col(c.spanIDColumn))
-	return e.emitSelect(sb)
 }
 
 // operations is how many operations the chain applies.
@@ -553,76 +610,359 @@ func (c *spansetChain) operandRows() chplan.Node {
 	return &chplan.Filter{Input: c.scan, Predicate: pred}
 }
 
-// foldNodes renders one row per span of each trace the operands match: its
-// trace, its SpanId, its parent's SpanId, and one flag per distinct operand.
-// A chain with a structural relation reads every span of those traces in the
-// relation's trace window, since the relations walk spans no operand
-// matches; a chain of set operations reads the operands' rows alone.
-func (e *emitter) foldNodes(c *spansetChain, rows Frag) (*QueryBuilder, error) {
-	cols := []Frag{As(Col(c.traceIDColumn), foldTrace), As(Col(c.spanIDColumn), foldSpan)}
+// writtenFoldInputs reads the chain's operands with each operand's
+// predicate written where it is read: the operands' rows as a filter of the
+// Scan by their disjunction, and each span's flags as one column per
+// distinct operand.
+func (e *emitter) writtenFoldInputs(c *spansetChain) (foldInputs, error) {
+	rows, err := e.subqueryFrag(c.operandRows())
+	if err != nil {
+		return foldInputs{}, err
+	}
 	var from Frag
 	var conds []Frag
 	if c.structural {
-		j := c.relation
-		cols = append(cols, As(Call("min", Col(j.ParentSpanIDColumn)), foldParent))
-		table := c.scan.Table
-		e.spansTable = table
-		if err := requireSpansScanWindow(e.ctxSpansTable, table, j.TimestampColumn, j.WindowStartNano, j.WindowEndNano); err != nil {
-			return nil, err
-		}
 		traceIn := InSubquery(Col(c.traceIDColumn), NewQuery().Select(Col(c.traceIDColumn)).From(rows).Frag())
-		scan, err := e.fromSpansScan(table, traceIDSetBound(traceIn))
+		window, err := e.foldTraceWindow(c)
 		if err != nil {
-			return nil, err
+			return foldInputs{}, err
 		}
-		from = scan
-		conds = []Frag{traceIn}
-		lo, hi := spansScanWindowFrags(j.TimestampColumn, j.WindowStartNano, j.WindowEndNano)
-		conds = appendNonNilFrags(conds, lo, hi)
-		if f, ok := traceIDRestrictionFrag(j, Col(c.traceIDColumn)); ok {
-			conds = append(conds, f)
+		if from, err = e.fromSpansScan(c.scan.Table, traceIDSetBound(traceIn)); err != nil {
+			return foldInputs{}, err
 		}
+		conds = append([]Frag{traceIn}, window...)
 	} else {
 		from = rows
-		cols = append(cols, As(InlineLit(""), foldParent))
 	}
+	var flags, marks []Frag
 	for i, p := range c.operands {
 		flag := Call("toUInt8", InlineLit(1))
 		if p != nil {
-			flag = Call("if", func(b *Builder) { _ = b.Expr(p) }, InlineLit(1), InlineLit(0))
+			flag = Call("if", exprFrag(p), InlineLit(1), InlineLit(0))
 		}
-		cols = append(cols, As(Call("max", flag), foldFlag+strconv.Itoa(i)))
+		flags = append(flags, As(Call("max", flag), foldFlag+strconv.Itoa(i)))
+		marks = append(marks, Col(foldFlag+strconv.Itoa(i)))
 	}
 	if c.rows != nil {
-		// The flag after the operands' marks a span in the statement window,
+		marks = append(marks, Col(c.rowsFlag()))
+	}
+	return foldInputs{rows: rows, nodes: c.foldNodesQuery(from, conds, flags), marks: Array(marks...)}, nil
+}
+
+// sharedFoldInputs reads the chain's operands with each distinct operand's
+// predicate written once. A row of the spans carries an array of marks, one
+// per distinct operand (operandMarks), which the operands' rows, the
+// trace-id bound and the fold's spans all read: the rows with their marks
+// are a WITH relation the statement declares, which ClickHouse inlines at
+// each reading, so each reads what writtenFoldInputs' inputs read.
+func (e *emitter) sharedFoldInputs(c *spansetChain) (foldInputs, error) {
+	var window []Frag
+	var implied []chplan.Expr
+	if c.structural {
+		var err error
+		if window, err = e.foldTraceWindow(c); err != nil {
+			return foldInputs{}, err
+		}
+		implied = c.traceWindowBounds()
+	}
+	m := c.operandMarks(implied)
+	own := make([]Frag, len(m.own))
+	for i, p := range m.own {
+		own[i] = InlineLit(1)
+		if p != nil {
+			own[i] = exprFrag(p)
+		}
+	}
+	params, arrays := []string{"_sf_m"}, []Frag{Array(own...)}
+	// The gate a mark reads: none, the one gate every operand's mark reads,
+	// or the gate an array of selectors names for each.
+	var gate Frag
+	switch {
+	case len(m.gates) == 0:
+	case m.uniform():
+		gate = conjunctionFrag(m.gates[0])
+	default:
+		gates := []Frag{InlineLit(1)}
+		for _, g := range m.gates {
+			gates = append(gates, conjunctionFrag(g))
+		}
+		selectors := make([]Frag, len(m.gateOf))
+		for i, k := range m.gateOf {
+			selectors[i] = InlineLit(k + 1)
+		}
+		params, arrays = append(params, "_sf_g"), append(arrays, Array(selectors...))
+		gate = Subscript(Array(gates...), BareIdent("_sf_g"))
+	}
+	// The rows any operand admits hold one of the gates when every operand
+	// reads one: ClickHouse reads that disjunction to prune what it scans.
+	var bound chplan.Expr
+	if !slices.Contains(m.gateOf, 0) {
+		for _, g := range m.gates {
+			bound = disjoin(bound, conjoinExprs(g))
+		}
+	}
+	name := foldRelation + strconv.Itoa(e.nextCTESeq())
+	// Each reading of the relation executes its body, as an inlined copy
+	// would: it carries the body's physical scans, and the declaration none.
+	bodyScans := 0
+	relation := func(b *Builder) { countPhysicalScans(bodyScans, BareIdent(name))(b) }
+	marked := Call("has", Col(foldMarks), InlineLit(1))
+	spanMarks := []Frag{As(Call("maxForEach", Col(foldMarks)), foldSpanMarks)}
+	var boundFrag Frag
+	if bound != nil {
+		boundFrag = exprFrag(bound)
+	}
+	var from Frag
+	var rows, nodes *QueryBuilder
+	var err error
+	if c.structural {
+		rows = NewQuery().Select(StarExcept(Star(), foldMarks)).From(relation).Where(appendNonNilFrags(nil, boundFrag, marked)...)
+		traceIn := InSubquery(Col(c.traceIDColumn), NewQuery().Select(Col(c.traceIDColumn)).From(rows.Frag()).Frag())
+		// The relation reads the trace window's spans; the reading that
+		// keeps every span of a trace, the fold's, keeps the traces the
+		// operands' rows hold, and the others keep the operands' rows, as
+		// writtenFoldInputs' do.
+		from, err = e.fromSpansScan(c.scan.Table, traceIDSetBound(traceIn))
+		nodes = c.foldNodesQuery(relation, []Frag{traceIn}, spanMarks)
+	} else {
+		// A chain of set operations reads the operands' rows alone: the
+		// Scan's rows within the gates' disjunction.
+		from, err = e.subqueryFrag(c.scanWithin(bound))
+		rows = NewQuery().Select(StarExcept(Star(), foldMarks)).From(relation).Where(marked)
+		nodes = c.foldNodesQuery(relation, []Frag{marked}, spanMarks)
+	}
+	if err != nil {
+		return foldInputs{}, err
+	}
+	// Where every operand reads the one gate, a chain of set operations
+	// reads only rows within it, and every mark holds it.
+	if !c.structural && m.uniform() {
+		gate = nil
+	}
+	mark := Frag(BareIdent("_sf_m"))
+	if gate != nil {
+		mark = And(mark, gate)
+	}
+	// A mark is 1 or 0 whatever its predicate's type, NULL reading as 0, as
+	// the if of a flag column reads it.
+	body := NewQuery().
+		Select(Star(), As(Call("arrayMap", append([]Frag{foldLambda(If(mark, InlineLit(1), InlineLit(0)), params...)}, arrays...)...), foldMarks)).
+		From(from).
+		Where(window...)
+	body.WithSchemaStrategies(e.strategies)
+	body.env = e
+	sql, args, err := body.subquerySQL()
+	if err != nil {
+		return foldInputs{}, err
+	}
+	bodyScans = body.physicalScans()
+	declared := PreRenderedSQL{SQL: sql, Args: args}
+	marks := Col(foldSpanMarks)
+	if c.rows != nil {
+		marks = Call("arrayPushBack", marks, Col(c.rowsFlag()))
+	}
+	return foldInputs{
+		rows:  rows.Frag(),
+		nodes: nodes,
+		marks: marks,
+		with:  func(sb *QueryBuilder) *QueryBuilder { return sb.With(name, Subquery(declared)) },
+	}, nil
+}
+
+// operandMarks is how sharedFoldInputs writes the distinct operands'
+// predicates: each operand's own conjuncts, nil for none, and its gate, the
+// conjuncts it shares with another operand, such as a search window. Each
+// distinct gate is written once: gateOf names each operand's, from 1, 0 for
+// none. The conjuncts implied, which every row the marks are read on holds,
+// are dropped.
+type operandMarks struct {
+	own    []chplan.Expr
+	gates  [][]chplan.Expr
+	gateOf []int
+}
+
+// operandMarks splits the distinct operands' predicates into their own
+// conjuncts and their gates, dropping the conjuncts implied.
+func (c *spansetChain) operandMarks(implied []chplan.Expr) operandMarks {
+	var classes conjunctClasses
+	held := make([][]*conjunctClass, len(c.operands))
+	for i, p := range c.operands {
+		if p == nil {
+			continue
+		}
+		for _, x := range flattenAnd(p) {
+			if slices.ContainsFunc(implied, x.Equal) {
+				continue
+			}
+			if cl := classes.of(x); !slices.Contains(held[i], cl) {
+				held[i] = append(held[i], cl)
+				cl.holders++
+			}
+		}
+	}
+	m := operandMarks{own: make([]chplan.Expr, len(c.operands)), gateOf: make([]int, len(c.operands))}
+	gateIndex := map[string]int{}
+	for i, cls := range held {
+		var own, shared []chplan.Expr
+		var ids []int
+		for _, cl := range cls {
+			if cl.holders > 1 {
+				shared, ids = append(shared, cl.expr), append(ids, cl.id)
+			} else {
+				own = append(own, cl.expr)
+			}
+		}
+		m.own[i] = conjoinExprs(own)
+		if len(shared) == 0 {
+			continue
+		}
+		key := fmt.Sprint(ids)
+		if _, ok := gateIndex[key]; !ok {
+			m.gates = append(m.gates, shared)
+			gateIndex[key] = len(m.gates)
+		}
+		m.gateOf[i] = gateIndex[key]
+	}
+	return m
+}
+
+// conjunctClass is the conjuncts Equal to expr, numbered id, and how many
+// operands hold one.
+type conjunctClass struct {
+	expr        chplan.Expr
+	id, holders int
+}
+
+// conjunctClasses finds a conjunct's class among those of its rendering,
+// which Equal conjuncts share, so that finding it costs one rendering and
+// the Equal tests of the few conjuncts that render alike.
+type conjunctClasses struct {
+	byRendering map[string][]*conjunctClass
+	n           int
+}
+
+// of returns x's class, adding it.
+func (cs *conjunctClasses) of(x chplan.Expr) *conjunctClass {
+	key := fmt.Sprint(Render(exprFrag(x)))
+	for _, cl := range cs.byRendering[key] {
+		if cl.expr.Equal(x) {
+			return cl
+		}
+	}
+	if cs.byRendering == nil {
+		cs.byRendering = map[string][]*conjunctClass{}
+	}
+	cs.n++
+	cl := &conjunctClass{expr: x, id: cs.n}
+	cs.byRendering[key] = append(cs.byRendering[key], cl)
+	return cl
+}
+
+// uniform reports whether every operand reads the one gate.
+func (m operandMarks) uniform() bool {
+	return len(m.gates) == 1 && !slices.ContainsFunc(m.gateOf, func(k int) bool { return k != 1 })
+}
+
+// scanWithin is the chain's Scan filtered by pred, the Scan itself for nil.
+func (c *spansetChain) scanWithin(pred chplan.Expr) chplan.Node {
+	if pred == nil {
+		return c.scan
+	}
+	return &chplan.Filter{Input: c.scan, Predicate: pred}
+}
+
+// disjoin is a OR b, b when a is nil.
+func disjoin(a, b chplan.Expr) chplan.Expr {
+	if a == nil {
+		return b
+	}
+	return &chplan.Binary{Op: chplan.OpOr, Left: a, Right: b}
+}
+
+// traceWindowBounds are the conjuncts of the trace window a chain's
+// structural relations read, as an operand's predicate writes them.
+func (c *spansetChain) traceWindowBounds() []chplan.Expr {
+	j := c.relation
+	if j.TimestampColumn == "" {
+		return nil
+	}
+	var out []chplan.Expr
+	if j.WindowStartNano != 0 {
+		out = append(out, chplan.TimestampBound(chplan.OpGe, time.Unix(0, j.WindowStartNano), j.TimestampColumn))
+	}
+	if j.WindowEndNano != 0 {
+		out = append(out, chplan.TimestampBound(chplan.OpLe, time.Unix(0, j.WindowEndNano), j.TimestampColumn))
+	}
+	return out
+}
+
+// foldTraceWindow bounds a chain with a structural relation to the spans
+// of the relation's trace window, and to its phase-B trace ids, as the
+// conjuncts of the scan of the trace window's spans.
+func (e *emitter) foldTraceWindow(c *spansetChain) ([]Frag, error) {
+	j := c.relation
+	e.spansTable = c.scan.Table
+	if err := requireSpansScanWindow(e.ctxSpansTable, c.scan.Table, j.TimestampColumn, j.WindowStartNano, j.WindowEndNano); err != nil {
+		return nil, err
+	}
+	lo, hi := spansScanWindowFrags(j.TimestampColumn, j.WindowStartNano, j.WindowEndNano)
+	conds := appendNonNilFrags(nil, lo, hi)
+	if f, ok := traceIDRestrictionFrag(j, Col(c.traceIDColumn)); ok {
+		conds = append(conds, f)
+	}
+	return conds, nil
+}
+
+// rowsFlag is the column of a span's statement-window flag.
+func (c *spansetChain) rowsFlag() string {
+	return foldFlag + strconv.Itoa(len(c.operands))
+}
+
+// foldNodesQuery renders one row per span of from's rows where conds hold:
+// its trace, its SpanId, its parent's SpanId, the flags, and its
+// statement-window flag when a relation keeps its spans in it. A chain with
+// a structural relation reads every span of the traces the operands match in
+// the relation's trace window, since the relations walk spans no operand
+// matches; a chain of set operations reads the operands' rows alone.
+func (c *spansetChain) foldNodesQuery(from Frag, conds, flags []Frag) *QueryBuilder {
+	cols := []Frag{As(Col(c.traceIDColumn), foldTrace), As(Col(c.spanIDColumn), foldSpan)}
+	if c.structural {
+		cols = append(cols, As(Call("min", Col(c.relation.ParentSpanIDColumn)), foldParent))
+	} else {
+		cols = append(cols, As(InlineLit(""), foldParent))
+	}
+	cols = append(cols, flags...)
+	if c.rows != nil {
+		// The statement-window flag marks a span in the statement window,
 		// every span when the relations name no timestamp column.
 		flag := Call("toUInt8", InlineLit(1))
 		lo, hi := spansScanWindowFrags(c.relation.TimestampColumn, c.rows[0], c.rows[1])
 		if window := appendNonNilFrags(nil, lo, hi); len(window) > 0 {
 			flag = Call("if", And(window...), InlineLit(1), InlineLit(0))
 		}
-		cols = append(cols, As(Call("max", flag), foldFlag+strconv.Itoa(len(c.operands))))
+		cols = append(cols, As(Call("max", flag), c.rowsFlag()))
 	}
 	return NewQuery().
 		Select(cols...).
 		From(from).
 		Where(conds...).
-		GroupBy(Col(c.traceIDColumn), Col(c.spanIDColumn)), nil
+		GroupBy(Col(c.traceIDColumn), Col(c.spanIDColumn))
+}
+
+// exprFrag renders x.
+func exprFrag(x chplan.Expr) Frag {
+	return func(b *Builder) { _ = b.Expr(x) }
 }
 
 // foldSpans renders, per trace, the spans' SpanIds and the spans the fold
-// keeps, from nodes. Each layer reads the columns the one beneath it
-// computes: ClickHouse writes an alias out where it is read, so a lambda
-// reading an alias of its own SELECT would analyse the alias's whole
-// expression again at every read.
-func (c *spansetChain) foldSpans(nodes *QueryBuilder) *QueryBuilder {
-	flagCols := make([]Frag, c.flagCount())
-	for i := range flagCols {
-		flagCols[i] = Col(foldFlag + strconv.Itoa(i))
-	}
+// keeps, from nodes, whose rows carry each span's flags as marks. Each layer
+// reads the columns the one beneath it computes: ClickHouse writes an alias
+// out where it is read, so a lambda reading an alias of its own SELECT would
+// analyse the alias's whole expression again at every read.
+func (c *spansetChain) foldSpans(nodes *QueryBuilder, marks Frag) *QueryBuilder {
 	x := BareIdent("_sf_x")
 	byTrace := NewQuery().
-		Select(Col(foldTrace), As(Call("arraySort", Call("groupArray", Tuple(Col(foldParent), Col(foldSpan), Array(flagCols...)))), foldNodes)).
+		Select(Col(foldTrace), As(Call("arraySort", Call("groupArray", Tuple(Col(foldParent), Col(foldSpan), marks))), foldNodes)).
 		From(nodes.Frag()).
 		GroupBy(Col(foldTrace))
 	flagIndex := BareIdent("_sf_j")
