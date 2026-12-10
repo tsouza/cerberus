@@ -1028,6 +1028,49 @@ var fixtureInserts = []namedStmt{
             1.0
         FROM (SELECT number AS step FROM numbers({steps:UInt64})) AS s`,
 	},
+	// capped.hist.a.b.c.d.e and spell-dash.dotted: a classic histogram whose
+	// base holds as many separators as the equality candidates of a metric
+	// name re-expand, so its companions hold one more, and a gauge whose
+	// name holds a `-` beside a `.`. Both backends spell every one of their
+	// series as stored, and no `__name__` equality on a Prometheus-grammar
+	// spelling of them selects one. They carry their own job, so only the
+	// corpus queries naming them select them.
+	{
+		name: "capped.hist.a.b.c.d.e",
+		sql: `INSERT INTO otel_metrics_histogram
+            (ResourceAttributes, MetricName, MetricDescription, MetricUnit,
+             Attributes, StartTimeUnix, TimeUnix, Count, Sum, BucketCounts,
+             ExplicitBounds)
+        SELECT
+            map(),
+            'capped.hist.a.b.c.d.e',
+            '',
+            '',
+            map('job', 'spelling'),
+            toDateTime64({anchor:String}, 9),
+            toDateTime64({anchor:String}, 9) + INTERVAL step * {step_seconds:UInt64} SECOND,
+            toUInt64(3 * (step + 1)),
+            toFloat64(3 * (step + 1)),
+            arrayMap(x -> toUInt64(step + 1), range(3)),
+            [0.1, 0.5]
+        FROM (SELECT number AS step FROM numbers({steps:UInt64})) AS s`,
+	},
+	{
+		name: "spell-dash.dotted",
+		sql: `INSERT INTO otel_metrics_gauge
+            (ResourceAttributes, MetricName, MetricDescription, MetricUnit,
+             Attributes, StartTimeUnix, TimeUnix, Value)
+        SELECT
+            map(),
+            'spell-dash.dotted',
+            '',
+            '',
+            map('job', 'spelling'),
+            toDateTime64({anchor:String}, 9),
+            toDateTime64({anchor:String}, 9) + INTERVAL step * {step_seconds:UInt64} SECOND,
+            1.0
+        FROM (SELECT number AS step FROM numbers({steps:UInt64})) AS s`,
+	},
 	// demo_gauge_with_nan_run: 1 instance, gauge carrying a 2-sample
 	// NaN-NaN run in the middle of the window. `changes()`'s Prom-parity
 	// carve-out (#1489) only fires on a NaN-adjacent-to-NaN pair — a lone

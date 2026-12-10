@@ -31,6 +31,9 @@ All notable changes to cerberus will be documented in this file. The format roug
     ```
 
   - After upgrading, the affected names are exactly the names `/api/v1/label/__name__/values` returns that do not match `^[a-zA-Z_:][a-zA-Z0-9_:]*$`.
+- **A `__name__` equality selects only the series returned under its value (#4733).**
+  - An equality on a spelling no series is returned under now selects nothing, as a regex on the same spelling already did. `{__name__="foo-bar_baz"}` no longer selects a metric stored as `foo-bar.baz`, which is returned as `foo-bar.baz`. `{__name__="q_w_e_r_t_y_u_count"}`, `_bucket` and `_sum` no longer select the companions of a classic histogram stored as `q.w.e.r.t.y.u`, which are returned as `q.w.e.r.t.y.u_count`, `_bucket` and `_sum`.
+  - Select such a series by the name the endpoints return for it: `{__name__="foo-bar.baz"}`, `{__name__="q.w.e.r.t.y.u_count"}`.
 
 ## [v1.25.0] — 2026-11-22
 

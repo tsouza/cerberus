@@ -44,6 +44,19 @@
   - query: '{__name__="compat_méta_utf8"}'
   - query: '{__name__=~"compat_m.ta_utf8|compat_meta_plain"}'
   - query: 'count_over_time({__name__=~"compat_m.ta_utf8|compat_meta_plain"}[5m])'
+  # A `__name__` equality selects only the series named its value: the
+  # companions of a classic histogram whose base holds as many separators as
+  # a metric name's equality candidates re-expand are spelled as stored on
+  # both backends, so the Prometheus-grammar spelling of a companion names
+  # no series, nor does the grammar spelling of a name holding a `-`
+  # (capped.hist.a.b.c.d.e and spell-dash.dotted, cmd/seed).
+  - query: '{__name__="capped.hist.a.b.c.d.e_count"}'
+  - query: '{__name__="capped_hist_a_b_c_d_e_count"}'
+  - query: '{__name__="capped_hist_a_b_c_d_e_bucket"}'
+  - query: 'histogram_quantile(0.9, rate({__name__="capped.hist.a.b.c.d.e_bucket"}[5m]))'
+  - query: 'histogram_quantile(0.9, rate({__name__="capped_hist_a_b_c_d_e_bucket"}[5m]))'
+  - query: '{__name__="spell-dash.dotted"}'
+  - query: '{__name__="spell-dash_dotted"}'
   - query: "nonexistent_metric_name"
   - query: 'demo_memory_usage_bytes offset {{.offset}}'
     variant_args: ['offset']

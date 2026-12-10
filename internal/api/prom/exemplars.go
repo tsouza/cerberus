@@ -71,8 +71,8 @@ type Exemplar struct {
 //     exemplars are a histogram concept and clients should not see an
 //     error for a legitimately exemplar-free metric type.
 //  4. Build each arm's matcher predicate via the same
-//     [promql.BuildMatcherPredicate] helper PromQL `handleQuery` /
-//     `handleQueryRange` use.
+//     [promql.BuildCompanionMatcherPredicate] helper the PromQL
+//     `handleQuery` / `handleQueryRange` lowering uses.
 //  5. Call [chsql.EmitQueryExemplarsUnion] to render the SQL + args —
 //     one arm per (selector, candidate table), unioned into one statement.
 //  6. Run the SQL via Querier.QueryExemplars; decode each row positionally
@@ -281,11 +281,12 @@ func exemplarArms(matchers []*labels.Matcher, metricName string, s schema.Metric
 	sources := s.ExemplarSources(metricName)
 	arms := make([]chsql.ExemplarArm, 0, len(sources))
 	for _, src := range sources {
-		armMatchers := matchers
+		armMatchers, storedSuffix := matchers, ""
 		if src.MetricName != "" && src.MetricName != metricName {
 			armMatchers = promql.RewriteMetricName(matchers, src.MetricName)
+			storedSuffix = strings.TrimPrefix(metricName, src.MetricName)
 		}
-		predicate, err := buildExemplarsPredicate(armMatchers, s)
+		predicate, err := buildExemplarsPredicate(armMatchers, storedSuffix, s)
 		if err != nil {
 			return nil, err
 		}
@@ -297,8 +298,10 @@ func exemplarArms(matchers []*labels.Matcher, metricName string, s schema.Metric
 // buildExemplarsPredicate AND-folds the matcher list into a single
 // [chsql.Frag] suitable for the [chsql.EmitQueryExemplars] predicate
 // slot. Delegates the per-matcher → predicate translation to the
-// existing PromQL [promql.BuildMatcherPredicate] helper, then adapts
-// the [chplan.Expr] tree to a Frag via [chsql.Builder.Expr].
+// existing PromQL [promql.BuildCompanionMatcherPredicate] helper —
+// storedSuffix is the companion suffix whose stored base the matchers'
+// pinned name was rewritten to, empty for rows keyed by the queried name
+// — then adapts the [chplan.Expr] tree to a Frag via [chsql.Builder.Expr].
 //
 // The single point of conversion keeps cerberus on one matcher → SQL
 // path across PromQL's `/query`, `/query_range`, and this endpoint —
@@ -306,8 +309,8 @@ func exemplarArms(matchers []*labels.Matcher, metricName string, s schema.Metric
 // `service.name="X"` to the dedicated [schema.Metrics.ServiceNameColumn]
 // instead of the Attributes map) lives in the lowering helper, not
 // duplicated here.
-func buildExemplarsPredicate(matchers []*labels.Matcher, s schema.Metrics) (chsql.Frag, error) {
-	pred := promql.BuildMatcherPredicate(matchers, s)
+func buildExemplarsPredicate(matchers []*labels.Matcher, storedSuffix string, s schema.Metrics) (chsql.Frag, error) {
+	pred := promql.BuildCompanionMatcherPredicate(matchers, storedSuffix, s)
 	if pred == nil {
 		return nil, nil
 	}

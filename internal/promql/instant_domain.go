@@ -635,6 +635,23 @@ func (f *domainFit) spanRead(vs *parser.VectorSelector, at domainEnv, reach, mar
 	f.readSpans[vs.PosRange] = [2]time.Time{lo, hi}
 }
 
+// spanInfoRead records the stored instants the info() call n, evaluated at
+// the instants of env, reads its info metric at, under the position of its
+// second-argument selector: the selector's own `@` and offset aside, the
+// instants of the call with the lookback of an instant selector, by the
+// selector's effective `__name__` matchers ([lowerInfoMetric]).
+func (f *domainFit) spanInfoRead(n *parser.Call, env domainEnv) {
+	names, _, err := infoSecondArgMatchers(n)
+	if err != nil {
+		return
+	}
+	read := &parser.VectorSelector{
+		LabelMatchers: effectiveInfoNameMatchers(names),
+		PosRange:      n.Args[infoSelectorArg].PositionRange(),
+	}
+	f.spanRead(read, env, instantLookback, env.step)
+}
+
 // selectorReadSpan returns the span of stored instants holding every
 // sample the lowering of vs reads ([domainFit.spanRead]), the instants of
 // the fit's own frame. It reports false when the fit recorded none, when
@@ -1025,7 +1042,7 @@ func selectorArgPosition(n *parser.Call) bool {
 // matchers (lowerInfoMetric), and the reference ignores its `@` and
 // offset, so it needs no instant.
 func labelSelectorArg(n *parser.Call, i int) bool {
-	return n.Func.Name == "info" && i == 1
+	return n.Func.Name == "info" && i == infoSelectorArg
 }
 
 // absentSelector returns the selector absent or absent_over_time reads
@@ -1096,6 +1113,7 @@ func (f *domainFit) fitCall(n *parser.Call, env domainEnv) (parser.Expr, fitResu
 			r   fitResult
 		)
 		if labelSelectorArg(n, i) {
+			f.spanInfoRead(n, env)
 			continue
 		}
 		if selectorArgPosition(n) {
