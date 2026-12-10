@@ -1,8 +1,8 @@
 {
   "fixture": "promql/regex_name_matcher_scans_exp_histogram_table",
-  "fan_factor": 1.2,
+  "fan_factor": 1,
   "scan_rows": 5,
-  "peak_intermediate": 6,
+  "peak_intermediate": 5,
   "has_cross_join": false,
   "has_array_join": true,
   "has_recursive_cte": false,
