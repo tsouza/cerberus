@@ -55,24 +55,27 @@ func capChainFilling(head, unit, tail string) string {
 	return head + strings.Repeat(unit, capFillingTerms(head, unit, tail)) + tail
 }
 
-// capChainSeed is two traces in the request window: a rooted one, a root
-// over two children over a grandchild, and one whose spans hang off a parent
-// that is not stored. Each span's `a` makes one span of the rooted trace
-// match the arithmetic cap chain on search and another on metrics.
+// capChainSeed is three traces in the request window: a rooted one, a root
+// over two children over a grandchild; one whose spans hang off a parent
+// that is not stored; and a lone root whose `a` is a float, 2.5, which the
+// integer arithmetic chains compute in float64. Each other span's `a` is an
+// integer, which makes one span of the rooted trace match the arithmetic cap
+// chain on search and another on metrics.
 func capChainSeed() string {
 	searchMatch := 1 - capFillingTerms(capChainArithmeticHead, capChainArithmeticUnit, capChainArithmeticTail)
 	metricsMatch := 1 - capFillingTerms(capChainArithmeticHead, capChainArithmeticUnit, capChainArithmeticTail+" | rate()")
-	row := func(trace, span, parent string, offset time.Duration, a int) string {
-		return fmt.Sprintf("('%s', '%s', '%s', 'op', 'Server', 1000000, toDateTime64('%s', 9), 'Unset', '', '', '', map('a', '%d'), map('service.name', 'svc'), 'svc')",
+	row := func(trace, span, parent string, offset time.Duration, a string) string {
+		return fmt.Sprintf("('%s', '%s', '%s', 'op', 'Server', 1000000, toDateTime64('%s', 9), 'Unset', '', '', '', map('a', '%s'), map('service.name', 'svc'), 'svc')",
 			trace, span, parent, capChainStart.Add(offset).Format("2006-01-02 15:04:05.000"), a)
 	}
 	return "INSERT INTO otel_traces VALUES " + strings.Join([]string{
-		row("e0000000000000000000000000000001", "5000000000000011", "", 30*time.Second, 0),
-		row("e0000000000000000000000000000001", "5000000000000012", "5000000000000011", 31*time.Second, searchMatch),
-		row("e0000000000000000000000000000001", "5000000000000013", "5000000000000011", 32*time.Second, metricsMatch),
-		row("e0000000000000000000000000000001", "5000000000000014", "5000000000000012", 33*time.Second, 2),
-		row("e0000000000000000000000000000002", "5000000000000021", "5000000000000099", 40*time.Second, 3),
-		row("e0000000000000000000000000000002", "5000000000000022", "5000000000000021", 41*time.Second, 4),
+		row("e0000000000000000000000000000001", "5000000000000011", "", 30*time.Second, "0"),
+		row("e0000000000000000000000000000001", "5000000000000012", "5000000000000011", 31*time.Second, strconv.Itoa(searchMatch)),
+		row("e0000000000000000000000000000001", "5000000000000013", "5000000000000011", 32*time.Second, strconv.Itoa(metricsMatch)),
+		row("e0000000000000000000000000000001", "5000000000000014", "5000000000000012", 33*time.Second, "2"),
+		row("e0000000000000000000000000000002", "5000000000000021", "5000000000000099", 40*time.Second, "3"),
+		row("e0000000000000000000000000000002", "5000000000000022", "5000000000000021", 41*time.Second, "4"),
+		row("e0000000000000000000000000000003", "5000000000000031", "", 50*time.Second, "2.5"),
 	}, ", ")
 }
 
@@ -96,12 +99,28 @@ func capChainsWithShallow(tail string) map[string][2]string {
 		capChainFilling(capChainArithmeticHead, capChainArithmeticUnit, capChainArithmeticTail+tail),
 		"{ .a = " + strconv.Itoa(1-terms) + " }" + tail,
 	}
+	// The integer chains of #4716, each a repeated integer operation over
+	// `.a`, answered as one operation of it: `.a / 1 / 1 …` is `.a / 1`;
+	// `.a % 7 % 7 …` is `.a % 7`; and `.a ^ 1 ^ 1 …`, which `^` groups to
+	// the right, is `.a ^ 1`, 1 for an integer `a` (int(math.Pow(1, a))) and
+	// 2.5 for the float.
+	for name, chain := range map[string][2]string{
+		"integer division chain": {" / 1", "{ .a / 1 > 0 }"},
+		"integer modulo chain":   {" % 7", "{ .a % 7 > 0 }"},
+		"integer power chain":    {" ^ 1", "{ .a ^ 1 > 0 }"},
+	} {
+		out[name] = [2]string{capChainFilling(capChainArithmeticHead, chain[0], capChainIntegerTail+tail), chain[1] + tail}
+	}
 	return out
 }
 
-// TestCapChainsAnswerTempo_ChDB pins #4684 and #4689: the tallest chains
-// of each spanset operator and the tallest arithmetic chain the default
-// size cap admits answer, on HTTP and gRPC search and metrics, exactly what
+// capChainIntegerTail closes the integer arithmetic cap chains.
+const capChainIntegerTail = " > 0 }"
+
+// TestCapChainsAnswerTempo_ChDB pins #4684, #4689 and #4716: the tallest
+// chains of each spanset operator, the tallest arithmetic chain and the
+// tallest integer `/`, `%` and `^` chains the default size cap admits
+// answer, on HTTP and gRPC search and metrics, exactly what
 // a short query reference Tempo answers the same on the seed answers.
 func TestCapChainsAnswerTempo_ChDB(t *testing.T) {
 	c := chclienttest.NewChDB(t)

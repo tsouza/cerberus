@@ -1,37 +1,29 @@
 //go:build chdb
 
-// chDB-backed pin for the PromQL `%` operator emit. PromQL's binary
-// modulo follows Go's `math.Mod` (IEEE 754 remainder via Plauger
-// iteration), not the naive `x - y*trunc(x/y)` formula. ClickHouse's
-// `%` operator and `modulo(...)` / `moduloLegacy(...)` all implement
-// the truncation form — at scale `>=2^30` the rounding error in
-// `y*trunc(x/y)` cancels visibly against `x`, producing exactly 0
-// where Go's iterative algorithm preserves a small residual. Two
-// compat queries hit this:
+// chDB-backed pin for the `%` emit. PromQL's, LogQL's and TraceQL's float
+// modulo is Go's `math.Mod`, the exact remainder, not ClickHouse's
+// `x - y*trunc(x/y)`, which rounds: at a magnitude of 2^30 the rounding
+// in `y*trunc(x/y)` cancels against `x` and answers exactly 0 where Go
+// keeps a residual, and past 2^53 it answers whatever the rounding leaves.
 //
-//	demo_memory_usage_bytes % 1.2345
-//	demo_memory_usage_bytes % (1 * 2 + 4 / 6 - 10)        // == -22/3 = -7.333...
-//
-// This test pins the chsql emit by:
-//
-//  1. Building a `chplan.Binary{OpMod, L, R}` over float literals.
-//  2. Emitting it through chsql.Builder, capturing the parameterised
-//     SQL and the args slice.
-//  3. Executing the resulting `SELECT <expr>` against an ephemeral
-//     chDB session.
-//  4. Asserting bit-exact equality against Go's `math.Mod(L, R)`.
-//
-// The pin covers the audit's failing pair plus a corpus of random
-// (x, y) inputs sampled across a wide dynamic range, exercising the
-// special cases (NaN, ±Inf, zero) the algorithm has to short-circuit.
+// The test emits `x % y` over two columns through chsql.Builder, runs it
+// in chDB over a corpus of float64 pairs, and compares each result's bits
+// with Go's `math.Mod`: random bit patterns, which reach every exponent;
+// pairs whose quotient sits at each power of two up to the widest finite
+// one; multiples of the divisor and their neighbours, where a rounded
+// quotient is off by one; subnormals; and the special values on either
+// side.
 //
 // Gated by `//go:build chdb` so the default `check` lane (CGO off,
 // no libchdb.so) skips it; the dedicated `chdb` workflow runs it.
 package chsql_test
 
 import (
+	"database/sql"
 	"math"
 	"math/rand"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -39,108 +31,159 @@ import (
 	"github.com/tsouza/cerberus/internal/chsqltest"
 )
 
-// TestEmitGoModulo_BitExactVsGo runs ~100 (x, y) pairs through the
-// chsql modulo emit and compares each result against `math.Mod(x, y)`
-// at the bit level. Mismatches in the special-case lanes (NaN/Inf/0)
-// are treated as test failures except where both sides are NaN
-// (different NaN payloads still mean "math says NaN").
-//
-// The corpus mixes:
-//
-//   - The two audit-failure pairs (demo_memory_usage_bytes %
-//     {1.2345, -22/3}) at a synthetic 2.15e9 magnitude.
-//   - Cancellation-prone cases (`22*N % (-22/3)`) where the naive CH
-//     formula gives exactly 0 — these are the "Bucket 2 sub-pattern
-//     B" cases the audit called out.
-//   - Special-value matrix (0, ±Inf, NaN on either side).
-//   - Random (x, y) sampled with mantissa + exponent variation.
+// moduloPair is one (x, y) of the corpus.
+type moduloPair struct{ x, y float64 }
+
+// moduloSpecials are the values crossed with each other: signed zeros,
+// infinities, NaN, the extremes of the normal and subnormal ranges, and
+// values at and around the powers of two the emit's integer widths turn on.
+var moduloSpecials = []float64{
+	0, math.Copysign(0, -1), 1, -1, math.Inf(1), math.Inf(-1), math.NaN(),
+	math.MaxFloat64, -math.MaxFloat64, math.SmallestNonzeroFloat64, -math.SmallestNonzeroFloat64,
+	0x1p-1022, 0x1p-1022 - 0x1p-1074, -0x1p-1022,
+	3, 7, 0.1, 1e300, 1e-300, 2.5, -22.0 / 3.0, 1.2345,
+	0x1p53, 0x1p53 + 2, 0x1p63, 0x1p64, 0x1p75, 0x1p76, 0x1p278, 0x1p279,
+	math.Nextafter(1, 2), math.Nextafter(1, 0),
+}
+
+// moduloAuditPairs are #400's failing pairs: a dividend at
+// demo_memory_usage_bytes's scale, and multiples of 22 over -22/3, where
+// `x - y*trunc(x/y)` cancels to exactly 0.
+var moduloAuditPairs = []moduloPair{
+	{2.15e9, 1.2345},
+	{2.15e9, -22.0 / 3.0},
+	{66, -22.0 / 3.0},
+	{726, -22.0 / 3.0},
+	{7326, -22.0 / 3.0},
+	{73326, -22.0 / 3.0},
+	{733326, -22.0 / 3.0},
+	{7333326, -22.0 / 3.0},
+	{2147483648.0, 1.2345},
+	{2147483648.0, -22.0 / 3.0},
+	{1073741824.0, 1.2345},
+	{1073741824.0, -22.0 / 3.0},
+	{math.Pi, math.E},
+	{-math.Pi, math.E},
+	{math.Pi, -math.E},
+	{-math.Pi, -math.E},
+}
+
+// The corpus's random draws, from a fixed seed: moduloRandomRounds rounds of
+// a few pairs of each kind. A quotient-targeted pair draws its divisor's
+// binary exponent from moduloDivisorSpan exponents around 0 and its
+// quotient's from moduloQuotientSpan, a little past the widest finite
+// exponent difference (2098); a multiple of the divisor is by an integer
+// below 2^moduloMaxMultiplierBits.
+const (
+	moduloRandomRounds       = 40_000
+	moduloCorpusSeed         = 0x4700
+	moduloDivisorSpan        = 400
+	moduloQuotientSpan       = 2200
+	moduloMaxMultiplierBits  = 62
+	float64FractionMask      = 1<<52 - 1
+	float64SignBit           = 1 << 63
+	moduloInsertBatchedPairs = 20_000
+)
+
+// moduloCorpus is every pair the test runs.
+func moduloCorpus() []moduloPair {
+	pairs := append([]moduloPair(nil), moduloAuditPairs...)
+	for _, x := range moduloSpecials {
+		for _, y := range moduloSpecials {
+			pairs = append(pairs, moduloPair{x, y})
+		}
+	}
+	r := rand.New(rand.NewSource(moduloCorpusSeed))
+	signed := func(v float64) float64 {
+		if r.Intn(2) == 0 {
+			return -v
+		}
+		return v
+	}
+	for range moduloRandomRounds {
+		// Any bit patterns: every exponent, NaN and the infinities among them.
+		pairs = append(pairs, moduloPair{math.Float64frombits(r.Uint64()), math.Float64frombits(r.Uint64())})
+		// A quotient of any binary magnitude, over a divisor of any.
+		y := signed(math.Ldexp(r.Float64()+1, r.Intn(moduloDivisorSpan)-moduloDivisorSpan/2))
+		x := signed(math.Ldexp(math.Abs(y)*(r.Float64()+1), r.Intn(moduloQuotientSpan)-moduloQuotientSpan/2))
+		pairs = append(pairs, moduloPair{x, y})
+		// A multiple of the divisor and its neighbours.
+		m := float64(r.Int63n(1<<uint(r.Intn(moduloMaxMultiplierBits)+1))) * y
+		pairs = append(pairs, moduloPair{m, y}, moduloPair{math.Nextafter(m, math.Inf(1)), y}, moduloPair{math.Nextafter(m, math.Inf(-1)), y})
+		// Subnormals over subnormals, and normals over subnormals.
+		pairs = append(pairs,
+			moduloPair{signed(math.Float64frombits(r.Uint64() & float64FractionMask)), signed(math.Float64frombits(r.Uint64() & float64FractionMask))},
+			moduloPair{math.Float64frombits(r.Uint64() &^ float64SignBit), signed(math.Float64frombits(r.Uint64() & float64FractionMask))})
+	}
+	return pairs
+}
+
+// seedModuloPairs loads pairs into table `pairs`: each operand's bits, read
+// back as the Float64 columns x and y.
+func seedModuloPairs(t *testing.T, db *sql.DB, pairs []moduloPair) {
+	t.Helper()
+	if _, err := db.Exec(`CREATE TABLE pairs (i UInt32, xb UInt64, yb UInt64,
+		x Float64 ALIAS reinterpretAsFloat64(xb), y Float64 ALIAS reinterpretAsFloat64(yb)) ENGINE = Memory`); err != nil {
+		t.Fatal(err)
+	}
+	for start := 0; start < len(pairs); start += moduloInsertBatchedPairs {
+		var b strings.Builder
+		b.WriteString("INSERT INTO pairs (i, xb, yb) VALUES ")
+		for i := start; i < min(start+moduloInsertBatchedPairs, len(pairs)); i++ {
+			if i > start {
+				b.WriteString(", ")
+			}
+			b.WriteString("(" + strconv.Itoa(i) + ", " + strconv.FormatUint(math.Float64bits(pairs[i].x), 10) + ", " +
+				strconv.FormatUint(math.Float64bits(pairs[i].y), 10) + ")")
+		}
+		if _, err := db.Exec(b.String()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestEmitGoModulo_BitExactVsGo runs the corpus through the `%` emit and
+// compares each result with `math.Mod(x, y)` bit for bit; two NaNs agree
+// whatever their payloads.
 func TestEmitGoModulo_BitExactVsGo(t *testing.T) {
 	db := chsqltest.OpenIsolatedChDB(t)
+	pairs := moduloCorpus()
+	seedModuloPairs(t, db, pairs)
 
-	type pair struct{ x, y float64 }
-	cases := []pair{
-		// Audit's exact failure pair (#400 Bucket 2). The dividend
-		// proxies demo_memory_usage_bytes at its compat-fixture scale.
-		{2.15e9, 1.2345},
-		{2.15e9, -22.0 / 3.0},
-
-		// Cancellation-to-0 fixtures from the audit: any multiple of 22
-		// against y = -22/3 trips the naive `x - y*trunc(x/y)` to
-		// exactly 0; Plauger preserves the float64 residual.
-		{66, -22.0 / 3.0},
-		{726, -22.0 / 3.0},
-		{7326, -22.0 / 3.0},
-		{73326, -22.0 / 3.0},
-		{733326, -22.0 / 3.0},
-		{7333326, -22.0 / 3.0},
-
-		// Power-of-2 dividends from the audit's other affected query.
-		{2147483648.0, 1.2345},
-		{2147483648.0, -22.0 / 3.0},
-		{1073741824.0, 1.2345},
-		{1073741824.0, -22.0 / 3.0},
-
-		// Special-value matrix.
-		{0, 1.0},
-		{0, -1.0},
-		{1.0, 0},                 // NaN per math.Mod
-		{math.Inf(+1), 1.0},      // NaN per math.Mod
-		{math.Inf(-1), 1.0},      // NaN per math.Mod
-		{1.0, math.Inf(+1)},      // = x
-		{1.0, math.Inf(-1)},      // = x
-		{math.NaN(), 1.0},        // NaN
-		{1.0, math.NaN()},        // NaN
-		{math.NaN(), math.NaN()}, // NaN
-
-		// Small / common shapes.
-		{1.5, 1.0},
-		{-1.5, 1.0},
-		{1.5, -1.0},
-		{-1.5, -1.0},
-		{math.Pi, math.E},
-		{-math.Pi, math.E},
-		{math.Pi, -math.E},
+	bld := chsql.NewBuilder()
+	if err := bld.Expr(&chplan.Binary{Op: chplan.OpMod, Left: &chplan.ColumnRef{Name: "x"}, Right: &chplan.ColumnRef{Name: "y"}}); err != nil {
+		t.Fatal(err)
 	}
-
-	// Random pairs across a wide dynamic range. Seeded so the corpus
-	// is deterministic per CI run.
-	r := rand.New(rand.NewSource(0xC0FFEE))
-	for range 60 {
-		x := (r.Float64() - 0.5) * math.Pow(2, float64(r.Intn(60)-30))
-		y := (r.Float64() - 0.5) * math.Pow(2, float64(r.Intn(60)-30))
-		cases = append(cases, pair{x, y})
+	expr, args, _ := bld.Build()
+	rows, err := db.Query("SELECT i, reinterpretAsUInt64("+expr+") FROM pairs ORDER BY i", args...)
+	if err != nil {
+		t.Fatalf("%v\nSQL: %s", err, expr)
 	}
-
-	exprL := &chplan.LitFloat{V: 0}
-	exprR := &chplan.LitFloat{V: 0}
-	bin := &chplan.Binary{Op: chplan.OpMod, Left: exprL, Right: exprR}
-
-	var mismatches int
-	for _, tc := range cases {
-		exprL.V = tc.x
-		exprR.V = tc.y
-		bld := chsql.NewBuilder()
-		if err := bld.Expr(bin); err != nil {
-			t.Errorf("emit (x=%v, y=%v): %v", tc.x, tc.y, err)
+	defer func() { _ = rows.Close() }()
+	seen, mismatches := 0, 0
+	for rows.Next() {
+		var i uint32
+		var bits uint64
+		if err := rows.Scan(&i, &bits); err != nil {
+			t.Fatal(err)
+		}
+		seen++
+		p := pairs[i]
+		got, want := math.Float64frombits(bits), math.Mod(p.x, p.y)
+		if math.IsNaN(got) && math.IsNaN(want) || bits == math.Float64bits(want) {
 			continue
 		}
-		sqlStr, args, _ := bld.Build()
-		query := "SELECT " + sqlStr
-		var v float64
-		if err := db.QueryRow(query, args...).Scan(&v); err != nil {
-			t.Errorf("query (x=%v, y=%v): %v\nSQL: %s", tc.x, tc.y, err, query)
-			continue
+		if mismatches++; mismatches <= 20 {
+			t.Errorf("math.Mod(%v, %v): chDB %v (bits %#016x), Go %v (bits %#016x)", p.x, p.y, got, bits, want, math.Float64bits(want))
 		}
-		want := math.Mod(tc.x, tc.y)
-		bothNaN := math.IsNaN(v) && math.IsNaN(want)
-		bitEq := math.Float64bits(v) == math.Float64bits(want)
-		if !bothNaN && !bitEq {
-			mismatches++
-			t.Errorf("x=%v y=%v: chDB=%.20e (bits 0x%016x), math.Mod=%.20e (bits 0x%016x), diff=%g",
-				tc.x, tc.y, v, math.Float64bits(v), want, math.Float64bits(want), v-want)
-		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if seen != len(pairs) {
+		t.Fatalf("chDB answered %d pairs of %d", seen, len(pairs))
 	}
 	if mismatches > 0 {
-		t.Logf("Plauger emit drift on %d/%d cases — see failures above", mismatches, len(cases))
+		t.Errorf("%d of %d pairs differ from math.Mod", mismatches, len(pairs))
 	}
 }

@@ -153,6 +153,7 @@ var fnResolutions = map[chplan.Fn]fnResolution{
 	chplan.FnTimeSeriesThrowDuplicateSeriesIf: {Name: "timeSeriesThrowDuplicateSeriesIf"},
 
 	// Type-cast and numeric-conversion functions.
+	chplan.FnAccurateCastOrNull:        {Name: "accurateCastOrNull"},
 	chplan.FnAssumeNotNull:             {Name: "assumeNotNull"},
 	chplan.FnCast:                      {Name: "CAST"},
 	chplan.FnParseDateTime64BestEffort: {Name: "parseDateTime64BestEffort"},
