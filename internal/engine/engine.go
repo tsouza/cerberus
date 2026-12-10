@@ -1615,8 +1615,8 @@ func (e *Engine) runGuards(ctx context.Context, lang Lang, meta Meta) error {
 // produced. It goes through the same optimize → resource-bound →
 // execContext → emit → execute pipeline the main statement does: the plan
 // is lowered with the caller's own lowerers, so it can need the settings
-// execContext attaches, and it is a real ClickHouse dispatch. what names it
-// in the wrapped errors.
+// execContext attaches, and it is a real ClickHouse dispatch. The wrapped
+// errors name the statement by what.
 func (e *Engine) runSidePlan(ctx context.Context, lang Lang, what string, plan chplan.Node) ([]chclient.Sample, error) {
 	plan = e.Optimizer.Run(ctx, plan)
 	if err := requireSubquerySampleBudget(plan, e.MaxQuerySamples); err != nil {
