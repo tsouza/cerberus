@@ -190,12 +190,15 @@ func TestExprKeysReadEveryField(t *testing.T) {
 // TestLogicalChainCostIsLinear compares a shape's cost with its cost at a
 // chainCostGrowth-th of it; chainCostRun is the operands of each level of
 // the nested shape, a long chain each.
-const chainCostHeight, chainCostGrowth, chainCostRun = 32_000, 4, maxNestedLogicalOperands + 1
+const chainCostHeight, chainCostGrowth, chainCostRun = 32_000, 8, maxNestedLogicalOperands + 1
 
 // chainCostCeiling is the most the cost may grow when the shape grows
-// chainCostGrowth-fold: fourfold for a linear cost, with room for the timer;
-// a quadratic one grows sixteenfold.
-const chainCostCeiling = 8
+// chainCostGrowth-fold. A linear cost grows eightfold and a quadratic one
+// sixty-fourfold. The room between eightfold and the ceiling is for what the
+// process's CPU time counts besides the rendering: the garbage collector's
+// background workers and, in the chdb build, the embedded ClickHouse's own
+// threads, which made a linear cost read 8.4-fold at a fourfold growth.
+const chainCostCeiling = 32
 
 // chainCostRuns is how many times each cost is measured; the least is kept.
 const chainCostRuns = 5
