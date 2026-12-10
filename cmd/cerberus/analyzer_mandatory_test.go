@@ -159,3 +159,41 @@ func reprobeUntilAnalyzerMandatory(t *testing.T, cfg config.Config, boot chOptRe
 	<-done
 	return live.get()
 }
+
+// Builds either side of the native-histogram analyzer: one measured faster
+// under the analyzer, and a newer one measured faster under the legacy
+// analyzer — which is why the fleet decision cannot read the oldest node.
+var (
+	analyzerFasterBuild = chopt.Version{Major: 26, Minor: 3, Patch: 17, Build: 56}
+	legacyFasterBuild   = chopt.Version{Major: 26, Minor: 5, Patch: 1, Build: 882}
+)
+
+// TestNativeHistogramAnalyzerFasterOnFleet pins that the analyzer counts as
+// faster for the fleet only when every reachable node runs a build on which
+// it is: one slower node clears it even when it is not the oldest, a complete
+// pass of faster nodes sets it, and a pass that missed a node keeps the
+// decision in force.
+func TestNativeHistogramAnalyzerFasterOnFleet(t *testing.T) {
+	t.Parallel()
+	if !chopt.NativeHistogramAnalyzerFaster(analyzerFasterBuild) || chopt.NativeHistogramAnalyzerFaster(legacyFasterBuild) {
+		t.Fatalf("premise: the analyzer is faster on %s and not on %s", analyzerFasterBuild, legacyFasterBuild)
+	}
+	for _, tc := range []struct {
+		name    string
+		fv      chclient.FleetVersions
+		current bool
+		want    bool
+	}{
+		{"every node faster", chclient.FleetVersions{Versions: []chopt.Version{analyzerFasterBuild, analyzerFasterBuild}, Complete: true}, false, true},
+		{"a newer node slower", chclient.FleetVersions{Versions: []chopt.Version{analyzerFasterBuild, legacyFasterBuild}, Complete: true}, true, false},
+		{"slower node seen, others unreachable", chclient.FleetVersions{Versions: []chopt.Version{legacyFasterBuild}}, true, false},
+		{"faster nodes seen, one unreachable, set in force", chclient.FleetVersions{Versions: []chopt.Version{analyzerFasterBuild}}, true, true},
+		{"faster nodes seen, one unreachable, unset in force", chclient.FleetVersions{Versions: []chopt.Version{analyzerFasterBuild}}, false, false},
+		{"nothing reachable, unset in force", chclient.FleetVersions{}, false, false},
+		{"nothing reachable, set in force", chclient.FleetVersions{}, true, true},
+	} {
+		if got := nativeHistogramAnalyzerFasterOnFleet(tc.fv, tc.current); got != tc.want {
+			t.Errorf("%s: nativeHistogramAnalyzerFasterOnFleet = %v; want %v", tc.name, got, tc.want)
+		}
+	}
+}

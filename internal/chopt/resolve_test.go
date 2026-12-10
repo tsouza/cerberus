@@ -1749,11 +1749,12 @@ func TestEnabledSet_WithAnalyzerMandatory(t *testing.T) {
 	}
 }
 
-// TestNativeHistogramAnalyzerFaster pins the 26.2 / 26.3 boundary: every 26.3
-// build and every later line runs native-histogram plans faster under the
-// analyzer, and nothing older does. The line sits below
-// AnalyzerMandatorySince, so 26.3 to 26.8 are builds that still accept
-// enable_analyzer=0 but no longer gain from it.
+// TestNativeHistogramAnalyzerFaster pins the builds on which the analyzer
+// runs native-histogram plans faster: every 26.8 build and every later line,
+// and below 26.8 the builds of a line from the first one measured faster —
+// never an earlier build of that line, nor a line with none measured, nor a
+// vendor build. The line sits below AnalyzerMandatorySince, so 26.8 is a
+// build that still accepts enable_analyzer=0 but no longer gains from it.
 func TestNativeHistogramAnalyzerFaster(t *testing.T) {
 	for _, tc := range []struct {
 		server Version
@@ -1762,10 +1763,17 @@ func TestNativeHistogramAnalyzerFaster(t *testing.T) {
 		{Version{Major: 24, Minor: 8}, false},
 		{Version{Major: 25, Minor: 12, Patch: 11, Build: 4}, false},
 		{Version{Major: 26, Minor: 2, Patch: 19, Build: 43}, false},
-		{Version{Major: 26, Minor: 3}, true},
+		{Version{Major: 26, Minor: 3, Patch: 12, Build: 3}, false},
 		{Version{Major: 26, Minor: 3, Patch: 17, Build: 56}, true},
+		{Version{Major: 26, Minor: 3, Patch: 72, Build: 6}, true},
+		{Version{Major: 26, Minor: 4, Patch: 3, Build: 37}, false},
+		{Version{Major: 26, Minor: 4, Patch: 5, Build: 143}, true},
+		{Version{Major: 26, Minor: 5, Patch: 1, Build: 882}, false},
+		{Version{Major: 26, Minor: 5, Patch: 7, Build: 64}, true},
 		{Version{Major: 26, Minor: 6, Patch: 8, Build: 7}, true},
-		{Version{Major: 26, Minor: 7, Patch: 13, Build: 12}, true},
+		{Version{Major: 26, Minor: 7, Patch: 38, Build: 18}, true},
+		{Version{Major: 26, Minor: 5, Patch: 7, Build: 64, Vendor: true}, false},
+		{Version{Major: 26, Minor: 8}, true},
 		{Version{Major: 26, Minor: 8, Patch: 36, Build: 3}, true},
 		{Version{Major: 26, Minor: 9}, true},
 		{Version{Major: 27, Minor: 1}, true},
@@ -1774,8 +1782,8 @@ func TestNativeHistogramAnalyzerFaster(t *testing.T) {
 			t.Errorf("NativeHistogramAnalyzerFaster(%s) = %v; want %v", tc.server, got, tc.want)
 		}
 	}
-	if AnalyzerMandatory(Version{Major: 26, Minor: 3, Patch: 17, Build: 56}) {
-		t.Error("26.3 reports the analyzer mandatory; the two facts must stay distinct")
+	if AnalyzerMandatory(Version{Major: 26, Minor: 8, Patch: 36, Build: 3}) {
+		t.Error("26.8 reports the analyzer mandatory; the two facts must stay distinct")
 	}
 }
 
@@ -1790,8 +1798,8 @@ func TestResolve_NativeHistogramAnalyzerFasterIgnoresSelection(t *testing.T) {
 		version Version
 		want    bool
 	}{
-		{Version{Major: 26, Minor: 2, Patch: 19, Build: 43}, false},
-		{Version{Major: 26, Minor: 3, Patch: 17, Build: 56}, true},
+		{Version{Major: 26, Minor: 5, Patch: 1, Build: 882}, false},
+		{Version{Major: 26, Minor: 5, Patch: 7, Build: 64}, true},
 	} {
 		for _, cfg := range []Config{
 			{Optimizations: SelectionAuto},
@@ -1807,16 +1815,16 @@ func TestResolve_NativeHistogramAnalyzerFasterIgnoresSelection(t *testing.T) {
 			}
 		}
 	}
-	older, _, err := Resolve(Config{Optimizations: "off"}, Version{Major: 26, Minor: 2})
+	older, _, err := Resolve(Config{Optimizations: "off"}, Version{Major: 26, Minor: 7})
 	if err != nil {
 		t.Fatal(err)
 	}
-	newer, _, err := Resolve(Config{Optimizations: "off"}, Version{Major: 26, Minor: 3})
+	newer, _, err := Resolve(Config{Optimizations: "off"}, Version{Major: 26, Minor: 8})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(older.IDs(), newer.IDs()) {
-		t.Fatalf("premise: \"off\" resolves different ids on 26.2 and 26.3: %v, %v", older.IDs(), newer.IDs())
+		t.Fatalf("premise: \"off\" resolves different ids on 26.7 and 26.8: %v, %v", older.IDs(), newer.IDs())
 	}
 	if older.Equal(newer) {
 		t.Error("Equal reports sets that disagree on NativeHistogramAnalyzerFaster as equal")

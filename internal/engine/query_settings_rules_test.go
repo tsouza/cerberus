@@ -496,8 +496,9 @@ func TestApplySortedSlabOverTimeMemoryBound_NestedStampsMaxBlockSize(t *testing.
 	}
 }
 
-// legacyAnalyzerRules is the rule set a fleet with a node below ClickHouse
-// 26.3 and none on 26.9 or newer resolves, so the fix stamps. It is the zero
+// legacyAnalyzerRules is the rule set a fleet with a node on a build where the
+// legacy analyzer is faster, and none on 26.9 or newer, resolves, so the fix
+// stamps. It is the zero
 // value, which is also what an engine whose settings were never wired runs
 // under.
 var legacyAnalyzerRules = SettingsRules{}
@@ -506,16 +507,15 @@ var legacyAnalyzerRules = SettingsRules{}
 // 26.9 or newer resolves: the fix stamps nothing.
 var mandatoryAnalyzerRules = SettingsRules{AnalyzerMandatory: true}
 
-// fasterAnalyzerRules is the rule set a fleet whose every node runs
-// ClickHouse 26.3 to 26.8 resolves: the server would accept
-// enable_analyzer=0, but the analyzer is faster there, so the fix stamps
-// nothing.
+// fasterAnalyzerRules is the rule set a fleet whose every node runs a build
+// on which the analyzer is faster resolves: the server would accept
+// enable_analyzer=0, but the fix stamps nothing.
 var fasterAnalyzerRules = SettingsRules{NativeHistogramAnalyzerFaster: true}
 
 // TestApplyNativeHistogramAnalyzerFix_AnalyzerFasterStampsNothing — on a
-// fleet whose every node runs ClickHouse 26.3 or newer, the fix stamps
-// nothing on any hazard shape, and the analyzer-gated co-stamps are no
-// longer suppressed, exactly as under AnalyzerMandatory.
+// fleet whose every node runs a build on which the analyzer is faster, the
+// fix stamps nothing on any hazard shape, and the analyzer-gated co-stamps
+// are no longer suppressed, exactly as under AnalyzerMandatory.
 func TestApplyNativeHistogramAnalyzerFix_AnalyzerFasterStampsNothing(t *testing.T) {
 	plans := map[string]chplan.Node{
 		"quantile":        &chplan.HistogramQuantileNative{Input: aggOverScan("otel_metrics_exponential_histogram", "Attributes")},
