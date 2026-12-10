@@ -555,20 +555,21 @@ than the older one: about 8.4 s against 1.4 s on 24.8.14 for
 `histogram_quantile(0.9, sum(rate(demo_shifting_latency_exp_hist[1m])))`.
 Whether that still holds depends on the server build, not on the release line:
 26.5.1.882 and 26.5.7.64 run the same statements in opposite directions. The
-stamp is therefore withheld only where it was measured to be slower: on every
-26.8 build, and below 26.8 from the first build of each line that was measured
-faster without it (`chopt.NativeHistogramAnalyzerFaster`). It is kept
-everywhere else. It is
-conservative by construction: an unmeasured build between an early build that
-keeps the stamp and the first measured faster one keeps it too, and a later
-build of a listed line is taken to stay faster, which 26.3.72.6 confirms for
-its line. Measuring the builds in between (26.3.12.3 to 26.3.17.4, 26.4.3.37,
-26.4.4.38, 26.5.2.39 to 26.5.6.64, 26.6.1.1193, 26.7.13.12) could only widen the
-list.
+stamp is therefore withheld on the 26.8 line, where 26.8.48.11 and the earlier
+measurement below found the analyzer faster, and below 26.8 from the first
+build of each line measured faster without it
+(`chopt.NativeHistogramAnalyzerFaster`); it is kept everywhere else. Two
+assumptions carry the measurements past the builds measured: a later upstream
+build of a listed line, and every 26.8 build, are taken to stay faster, which
+26.3.72.6 confirms for its line; and an unmeasured earlier build of a listed
+line keeps the stamp, so measuring those builds could only lengthen the list.
+A vendor build below 26.8 keeps the stamp, because its patch and build numbers
+are not upstream's.
 
 ### Method
 
-The SQL was captured from the production lowering of 14 PromQL shapes, each at
+The SQL was captured through the Prometheus handler (`prom.New`, without the
+chopt wiring the production checks below add) for 14 PromQL shapes, each at
 a range of an hour with a one-minute step and at an instant, 28 requests, over
 300 native series per histogram name and 200 to 300 float series per name, with
 100 filler names of 20 series in each of the gauge, sum and exponential
@@ -576,7 +577,7 @@ histogram tables. It was replayed byte for byte with `enable_analyzer` 0
 (stamped) and 1 (unstamped), every other captured setting identical,
 alternating the arm order every round, one warm-up and five measured rounds per
 arm (three for the later checks below), one server at a time, capped at 3 CPUs
-and 8 GiB, on a host whose one-minute load average ranged from about 2 to 38
+and 8 GiB, on a host whose one-minute load average ranged from 1.3 to 38
 during the runs. A request's duration is the sum of `query_duration_ms` over
 its statements, its peak memory the largest `memory_usage` among them. The
 shapes fall in three classes:
@@ -645,8 +646,9 @@ On 26.5.1.882, an early build of the 26.5 line, the stamp is faster on 14 of the
 16 pinned and mixed requests, by 1.6 to 26.2 times, and leans slower only on
 M3, an `or` with no rate or quantile. chDB's embedded 26.5.1.1 engine behaves
 the same way: the stamp is faster on 22 of 28 requests, by up to 22.8 times (P2
-instant, 1974 against 44935 ms), and slower on M3 and on the bare and counted
-regex selectors. Per-query peak memory is not available on chDB, which keeps no
+instant, 1974 against 44935 ms), and faster unstamped on the M3 instant, the
+R1 range and R4 (range and instant), leaning unstamped on the M3 range and
+within noise on the R1 instant. Per-query peak memory is not available on chDB, which keeps no
 `system.query_log`. The chDB substrate every chdb-tagged lane runs on is an
 unwired harness, whose zero-valued settings rules keep the stamp, so those
 lanes keep running native-histogram plans under the older analyzer.
@@ -668,11 +670,11 @@ three measured rounds per arm.
 | 26.7.38.18 | 5948 / 3525  | 1729 / 1023 |
 
   Every listed build runs P5 faster or leaning faster unstamped, except the
-  instant on 26.5.7.64, within noise. On 26.4.5.143 the three-round run leaned
-  stamped at the instant, with wide ranges (1402–3617 against 1361–2348 ms); a
-  five-round re-run at a load of 1.5 measured 1359 against 1182 ms there,
-  leaning unstamped, and 5178 against 3779 ms over the range, faster
-  unstamped.
+  instant on 26.5.7.64, within noise, and the instant on 26.4.5.143 in the
+  three-round run above, which leaned stamped with wide ranges (1402–3617
+  against 1361–2348 ms). A five-round re-run on 26.4.5.143 at a load of 1.5
+  measured 1359 against 1182 ms at the instant, leaning unstamped, and 5178
+  against 3779 ms over the range, faster unstamped.
 
 - **Production wiring.** P1 (range and instant), P4 (instant), M2 (range and
   instant), R2 (range) and P5 were captured through the handler with the
@@ -686,9 +688,10 @@ three measured rounds per arm.
   that way (P5); on 26.5.7.64, 4 are faster unstamped, 1 leans that way and 2
   are within noise (P1 range, 8133 / 7697 ms, and P5 range, 9010 / 8554 ms).
   Wired M2 range does not run stamped at all: its grid read fails under the
-  legacy analyzer with code 179, `Duplicate alias in ARRAY JOIN: anchor_ts`,
-  on these builds, and through the handler on 26.5.1.882, which keeps the
-  stamp, as on origin/main, which stamps every build below 26.8 (#4776).
+  legacy analyzer with code 179, `Duplicate alias in ARRAY JOIN: anchor_ts`, on
+  these builds. Through the handler, the M1, M2 and M4 range requests answer
+  502 with that error on 26.5.1.882, which keeps the stamp, and on origin/main
+  on 26.5.7.64, since main stamps every build below 26.8 (#4776).
 - **The split as the head of the change emits it**: a probe statement before
   the main statement, the bare and counted split as a disjoint `UNION ALL`, and
   R6, whose probe reads no row, as the unsplit plan. On every listed build all
@@ -705,7 +708,7 @@ three measured rounds per arm.
 | 26.7.38.18 | 2654 / 1034 | 15653 / 4747 | 3514 / 955          | 3540 / 613           |
 
   On 26.5.1.882, which keeps the stamp, the same SQL runs the rate-family
-  splits (R2, R3, R5) 2.0 to 10.1 times faster stamped and the bare and counted
+  splits (R2, R3, R5) 2.0 to 10.0 times faster stamped and the bare and counted
   splits (R1, R4) 1.2 to 1.8 times faster unstamped, so on that build those two
   pay for the stamp the others gain from. R6, whose plan holds no native
   histogram, is never stamped.
@@ -740,8 +743,9 @@ An earlier measurement, with the production lowerer wiring and settings rules
 at 100 series and one round per arm for most shapes, kept the stamp below 26.8:
 on 26.6 it measured the plural quantile over `rate()` faster stamped. The
 replays above, at 300 series with alternating rounds, measure the single
-quantiles faster unstamped on 26.6.8.7, by 1.3 to 1.8 times (P1 and P2, range
-and instant), and the plural P5 leaning unstamped there (11854 against 9729 ms
+quantiles faster or leaning faster unstamped on 26.6.8.7, by 1.3 to 1.8 times
+(P1 and P2, range and instant; the P2 range ranges overlap), and the plural P5
+leaning unstamped there (11854 against 9729 ms
 over the range, 3084 against 2121 ms at the instant); they are the
 measurements the build list rests on. The earlier figures:
 
