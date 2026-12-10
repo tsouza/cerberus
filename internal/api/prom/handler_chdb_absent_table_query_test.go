@@ -55,6 +55,7 @@ func TestQuery_AbsentMetricTable_AnswersAsNoSeries_ChDB(t *testing.T) {
 		{"classic histogram absent, rate", absentMetadataSchema, []string{kindGauge, kindSum, kindExp}, `rate(nrm_h_bucket[5m])`, `rate(nrm_g[5m])`},
 		{"exponential histogram absent, companion", absentMetadataSchema, []string{kindGauge, kindSum, kindHistogram}, `nrm_e_exp_hist_count`, `nrm_g`},
 		{"exponential histogram absent", absentMetadataSchema, []string{kindGauge, kindSum, kindHistogram}, `nrm_e_exp_hist`, `nrm_g`},
+		{"exponential histogram absent, native-histogram function", absentMetadataSchema, []string{kindGauge, kindSum, kindHistogram}, `histogram_count({__name__=~"nrm_.*"})`, `nrm_g`},
 		{"sum unset", sumUnset, []string{kindGauge, kindHistogram, kindExp}, `nrm_c_total`, `nrm_g`},
 	}
 	for i, d := range deployments {

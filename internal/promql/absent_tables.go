@@ -96,6 +96,7 @@ func (c lowerCtx) withTablelessSelectors(expr parser.Expr, s schema.Metrics) low
 // ctx.
 func tablelessSelectorsOf(expr parser.Expr, s schema.Metrics, ctx lowerCtx) tablelessSelectors {
 	presence := map[*parser.VectorSelector]bool{}
+	native := map[*parser.VectorSelector]bool{}
 	var tableless tablelessSelectors
 	parser.Inspect(expr, func(node parser.Node, _ []parser.Node) error {
 		switch n := node.(type) {
@@ -103,8 +104,16 @@ func tablelessSelectorsOf(expr parser.Expr, s schema.Metrics, ctx lowerCtx) tabl
 			if vs, _, ok := absentSelector(n); ok {
 				presence[vs] = true
 			}
+			if vs, ok := histogramValueFnSelector(n); ok {
+				native[vs] = true
+			}
 		case *parser.VectorSelector:
 			tables := selectorTables(n, s, ctx, presence[n])
+			if native[n] {
+				// A native-histogram function scans its direct selector's
+				// exponential histograms alone.
+				tables = []string{s.ExpHistogramTable}
+			}
 			if len(tables) > 0 && !slices.ContainsFunc(tables, func(t string) bool { return !ctx.unreadTable(t) }) {
 				if tableless == nil {
 					tableless = tablelessSelectors{}
@@ -115,6 +124,16 @@ func tablelessSelectorsOf(expr parser.Expr, s schema.Metrics, ctx lowerCtx) tabl
 		return nil
 	})
 	return tableless
+}
+
+// histogramValueFnSelector returns the selector a native-histogram function
+// call c takes directly as its histogram argument ([lowerHistogramValueFn]).
+func histogramValueFnSelector(c *parser.Call) (*parser.VectorSelector, bool) {
+	if !isHistogramValueFn(c.Func.Name) || len(c.Args) == 0 {
+		return nil, false
+	}
+	vs, ok := unwrapParens(c.Args[len(c.Args)-1]).(*parser.VectorSelector)
+	return vs, ok
 }
 
 // selectorTables returns the metric tables the lowering of vs reads, nil
