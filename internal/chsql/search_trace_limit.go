@@ -135,11 +135,14 @@ func (e *emitter) emitSearchTraceLimit(n *chplan.SearchTraceLimit) error {
 		return fmt.Errorf("%w: SearchTraceLimit with non-positive TraceLimit=%d", ErrUnsupported, n.TraceLimit)
 	}
 
-	if err := sameRankDrivers(owner, n, traceID, timestamp); err != nil {
-		return err
-	}
 	if n.Complement != nil && n.Rank == nil {
 		return fmt.Errorf("%w: %s with a Complement and no Rank", ErrUnsupported, owner)
+	}
+	if err := sameRankDrivers(owner, "Rank", n.Rank, traceID, timestamp); err != nil {
+		return err
+	}
+	if err := sameRankDrivers(owner, "Complement", n.Complement, traceID, timestamp); err != nil {
+		return err
 	}
 	traces, err := e.chosenTracesQuery(n.Choice(traceID, timestamp))
 	if err != nil {
@@ -287,33 +290,29 @@ func prewhereScan(input chplan.Node, strategies SchemaStrategies) (sb *QueryBuil
 	return sb, true, nil
 }
 
-// sameRankDrivers checks that a SearchTraceLimit's Rank and Complement, when
-// set, name their trace-id and timestamp drivers as Input does: the ranking
-// subqueries select and order by Input's driver names.
-func sameRankDrivers(owner string, n *chplan.SearchTraceLimit, traceID, timestamp string) error {
-	for _, ranked := range []struct {
-		name string
-		node chplan.Node
-	}{{"Rank", n.Rank}, {"Complement", n.Complement}} {
-		if ranked.node == nil {
-			continue
-		}
-		schema, err := closedChildSchema(owner, ranked.node)
-		if err != nil {
-			return err
-		}
-		rankTraceID, err := roleColumnName(owner, schema, chplan.RoleTraceID)
-		if err != nil {
-			return err
-		}
-		rankTimestamp, err := roleColumnName(owner, schema, chplan.RoleTimestamp)
-		if err != nil {
-			return err
-		}
-		if rankTraceID != traceID || rankTimestamp != timestamp {
-			return fmt.Errorf("%w: %s %s drivers (%s, %s) differ from Input's (%s, %s)",
-				ErrUnsupported, owner, ranked.name, rankTraceID, rankTimestamp, traceID, timestamp)
-		}
+// sameRankDrivers checks that ranked, a SearchTraceLimit's Rank or
+// Complement (named name), when set, names its trace-id and timestamp drivers
+// as Input does: the ranking subqueries select and order by Input's driver
+// names.
+func sameRankDrivers(owner, name string, ranked chplan.Node, traceID, timestamp string) error {
+	if ranked == nil {
+		return nil
+	}
+	schema, err := closedChildSchema(owner, ranked)
+	if err != nil {
+		return err
+	}
+	rankTraceID, err := roleColumnName(owner, schema, chplan.RoleTraceID)
+	if err != nil {
+		return err
+	}
+	rankTimestamp, err := roleColumnName(owner, schema, chplan.RoleTimestamp)
+	if err != nil {
+		return err
+	}
+	if rankTraceID != traceID || rankTimestamp != timestamp {
+		return fmt.Errorf("%w: %s %s drivers (%s, %s) differ from Input's (%s, %s)",
+			ErrUnsupported, owner, name, rankTraceID, rankTimestamp, traceID, timestamp)
 	}
 	return nil
 }

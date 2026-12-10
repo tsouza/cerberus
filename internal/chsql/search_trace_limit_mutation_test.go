@@ -3,6 +3,7 @@ package chsql
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -112,6 +113,130 @@ func TestEmitSearchTraceLimit_RankDriverMismatch(t *testing.T) {
 				return
 			}
 			if !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("Emit err = %v, want ErrUnsupported (SQL: %s)", err, sql)
+			}
+		})
+	}
+}
+
+// searchTraceLimitOverlap is the overlap question of a search over the
+// window [1000, 2000] widened to the trace window [500, 2500].
+var searchTraceLimitOverlap = chplan.TraceOverlap{
+	SpansTable:      "otel_traces",
+	TraceIDColumn:   "TraceId",
+	TimestampColumn: "Timestamp",
+	DurationColumn:  "Duration",
+	WindowStartNano: 1000,
+	WindowEndNano:   2000,
+	TraceStartNano:  500,
+	TraceEndNano:    2500,
+}
+
+// TestEmitSearchTraceLimit_ComplementRendersTheChoice pins that a
+// SearchTraceLimit with a Rank and a Complement drains the traces its choice
+// selects: Rank's newest traces bound once as a scalar, the Complement's
+// read only while that scalar leaves places free, after Rank's.
+func TestEmitSearchTraceLimit_ComplementRendersTheChoice(t *testing.T) {
+	t.Parallel()
+	n := &chplan.SearchTraceLimit{
+		Input:      searchTraceLimitRowSource("TraceId", "Timestamp", "drain"),
+		Rank:       searchTraceLimitRowSource("TraceId", "Timestamp", "rank"),
+		Complement: searchTraceLimitRowSource("TraceId", "Timestamp", "complement"),
+		TraceLimit: 7,
+		Overlap:    searchTraceLimitOverlap,
+	}
+	sql, args, err := Emit(context.Background(), n)
+	if err != nil {
+		t.Fatalf("Emit: %v", err)
+	}
+	for _, want := range []string{
+		"AS " + chosenFirstAlias,
+		"length(" + chosenFirstAlias + ") < 7",
+		"NOT has(" + chosenFirstAlias + ", `TraceId`)",
+	} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("SQL missing %q: %s", want, sql)
+		}
+	}
+	if !slices.Contains(args, "rank") || !slices.Contains(args, "complement") {
+		t.Fatalf("args = %v, want the rank and complement predicates both bound (SQL: %s)", args, sql)
+	}
+}
+
+// TestEmitSearchTraceLimit_ComplementWithoutRank pins that a Complement is
+// rejected without the Rank it complements.
+func TestEmitSearchTraceLimit_ComplementWithoutRank(t *testing.T) {
+	t.Parallel()
+	n := &chplan.SearchTraceLimit{
+		Input:      searchTraceLimitRowSource("TraceId", "Timestamp", "drain"),
+		Complement: searchTraceLimitRowSource("TraceId", "Timestamp", "complement"),
+		TraceLimit: 7,
+		Overlap:    searchTraceLimitOverlap,
+	}
+	if sql, _, err := Emit(context.Background(), n); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("Emit err = %v, want ErrUnsupported (SQL: %s)", err, sql)
+	}
+}
+
+// TestEmitSearchTraceLimit_ComplementDriverMismatch pins that a Complement
+// whose trace-id or timestamp driver is named differently from Input's is
+// rejected, as a Rank's is.
+func TestEmitSearchTraceLimit_ComplementDriverMismatch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name               string
+		traceID, timestamp string
+	}{
+		{name: "trace id differs", traceID: "Tid", timestamp: "Timestamp"},
+		{name: "timestamp differs", traceID: "TraceId", timestamp: "Ts"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			n := &chplan.SearchTraceLimit{
+				Input:      searchTraceLimitRowSource("TraceId", "Timestamp", "drain"),
+				Rank:       searchTraceLimitRowSource("TraceId", "Timestamp", "rank"),
+				Complement: searchTraceLimitRowSource(tc.traceID, tc.timestamp, "complement"),
+				TraceLimit: 7,
+				Overlap:    searchTraceLimitOverlap,
+			}
+			sql, _, err := Emit(context.Background(), n)
+			if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "Complement drivers") {
+				t.Fatalf("Emit err = %v, want ErrUnsupported naming the Complement drivers (SQL: %s)", err, sql)
+			}
+		})
+	}
+}
+
+// TestEmitChosenTraces_RejectsIncompleteNodes pins that a ChosenTraces
+// missing its trace-id or timestamp column, or with no positive TraceLimit,
+// is rejected rather than rendered as a choice of no column or of no trace.
+func TestEmitChosenTraces_RejectsIncompleteNodes(t *testing.T) {
+	t.Parallel()
+	valid := func() *chplan.ChosenTraces {
+		return &chplan.ChosenTraces{
+			Rank:            searchTraceLimitRowSource("TraceId", "Timestamp", "rank"),
+			TraceLimit:      7,
+			TraceIDColumn:   "TraceId",
+			TimestampColumn: "Timestamp",
+		}
+	}
+	if sql, _, err := Emit(context.Background(), valid()); err != nil {
+		t.Fatalf("Emit valid ChosenTraces: %v (SQL: %s)", err, sql)
+	}
+	for _, tc := range []struct {
+		name   string
+		damage func(*chplan.ChosenTraces)
+	}{
+		{"no trace id column", func(n *chplan.ChosenTraces) { n.TraceIDColumn = "" }},
+		{"no timestamp column", func(n *chplan.ChosenTraces) { n.TimestampColumn = "" }},
+		{"zero trace limit", func(n *chplan.ChosenTraces) { n.TraceLimit = 0 }},
+		{"negative trace limit", func(n *chplan.ChosenTraces) { n.TraceLimit = -1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			n := valid()
+			tc.damage(n)
+			if sql, _, err := Emit(context.Background(), n); !errors.Is(err, ErrUnsupported) {
 				t.Fatalf("Emit err = %v, want ErrUnsupported (SQL: %s)", err, sql)
 			}
 		})

@@ -57,6 +57,7 @@ import (
 var chplanNodePrototypes = []chplan.Node{
 	(*chplan.AbsentOverTime)(nil),
 	(*chplan.Aggregate)(nil),
+	(*chplan.ChosenTraces)(nil),
 	(*chplan.CrossJoin)(nil),
 	(*chplan.Filter)(nil),
 	(*chplan.HistogramFloatVectorJoin)(nil),

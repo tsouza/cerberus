@@ -2,6 +2,7 @@ package chsql_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -458,5 +459,67 @@ func TestNestedSetAnnotate_TraceLimit_ZeroUnbounded(t *testing.T) {
 	}
 	if strings.Contains(sql, "ORDER BY min(`Timestamp`)") {
 		t.Errorf("TraceLimit=0 must not inject the newest-N ordering:\n%s", sql)
+	}
+}
+
+// TestBoundedTraceScope_ComplementChoosesOverlappingRoots pins the choice a
+// scope with a trace window wider than its request window renders: the
+// newest TraceLimit roots starting in the request window first, then, while
+// places remain, the newest roots starting in the trace window whose traces
+// overlap the request window. Each side reads root spans bounded on both
+// ends by its own window.
+func TestBoundedTraceScope_ComplementChoosesOverlappingRoots(t *testing.T) {
+	t.Parallel()
+	const (
+		windowStart int64 = 1767225600000000000
+		windowEnd   int64 = 1767225602000000000
+		traceStart  int64 = 1767222000000000000
+		traceEnd    int64 = 1767229202000000000
+	)
+	gated := &chplan.Filter{
+		Input: &chplan.Scan{Table: "otel_traces"},
+		Predicate: &chplan.BoundedTraceScope{
+			SpansTable:         "otel_traces",
+			TraceIDColumn:      "TraceId",
+			ParentSpanIDColumn: "ParentSpanId",
+			TimestampColumn:    "Timestamp",
+			DurationColumn:     "Duration",
+			TraceLimit:         200,
+			WindowStartNano:    windowStart,
+			WindowEndNano:      windowEnd,
+			TraceStartNano:     traceStart,
+			TraceEndNano:       traceEnd,
+		},
+	}
+	sql, args, err := chsql.Emit(context.Background(), gated)
+	if err != nil {
+		t.Fatalf("Emit: %v", err)
+	}
+	for _, want := range []string{
+		"AS _cerberus_chosen_first",
+		"length(_cerberus_chosen_first) < 200",
+		"has(_cerberus_trace_scope, `TraceId`)",
+	} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("SQL missing %q:\n%s", want, sql)
+		}
+	}
+	// Root rows bounded on both ends: the Rank's, the Complement's, and the
+	// Complement's again inside its overlap test.
+	const roots = "WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)) AND (`ParentSpanId` IN (?, ?))"
+	if got := strings.Count(sql, roots); got != 3 {
+		t.Fatalf("%d windowed root-row reads, want 3:\n%s", got, sql)
+	}
+	wantArgs := []string{
+		fmt.Sprint(windowStart), fmt.Sprint(windowEnd), "", "0000000000000000",
+		fmt.Sprint(traceStart), fmt.Sprint(traceEnd), "", "0000000000000000",
+	}
+	if len(args) < len(wantArgs) {
+		t.Fatalf("args = %v, want a prefix %v", args, wantArgs)
+	}
+	for i, want := range wantArgs {
+		if got := fmt.Sprint(args[i]); got != want {
+			t.Fatalf("args = %v, want the Rank's request window then the Complement's trace window, prefix %v", args, wantArgs)
+		}
 	}
 }

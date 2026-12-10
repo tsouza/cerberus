@@ -130,8 +130,9 @@ func LowerSearch(ctx context.Context, expr *traceql.RootExpr, s schema.Traces) (
 // lowerRoot is the body of Lower minus the span bookkeeping; split so
 // the public entry point keeps tracing concerns separate.
 //
-// wholeTrace reports a search whose last stage is a spanset aggregate: its
-// rows carry each trace's value of the aggregate.
+// wholeTrace reports a pipeline whose last stage is a spanset aggregate: a
+// search's rows then carry each trace's value of the aggregate. LowerSearch
+// reads it for a search alone.
 func lowerRoot(expr *traceql.RootExpr, s schema.Traces, fetched bool) (plan, spanSets chplan.Node, wholeTrace bool, err error) {
 	if expr == nil {
 		return nil, nil, false, fmt.Errorf("traceql: nil RootExpr")
@@ -209,7 +210,7 @@ func lowerRoot(expr *traceql.RootExpr, s schema.Traces, fetched bool) (plan, spa
 			return nil, nil, false, err
 		}
 	}
-	return plan, spanSets, mp == nil && !stage.returnsSpanRows() && stage.aggregates, nil
+	return plan, spanSets, !stage.returnsSpanRows() && stage.aggregates, nil
 }
 
 // lowerPipeline folds a TraceQL Pipeline into a chplan tree: the first
