@@ -99,7 +99,7 @@ func TestLogicalChainKeepsOperandOrder(t *testing.T) {
 	// A right-deep chain whose operands, read left to right, cycle through
 	// the literals 1, 2, 0.
 	const cycle = 3
-	var chain chplan.Expr = comparison(0)
+	chain := comparison(0)
 	for i := 2 * maxNestedLogicalOperands; i > 0; i-- {
 		chain = &chplan.Binary{Op: chplan.OpOr, Left: comparison(int64(i % cycle)), Right: chain}
 	}

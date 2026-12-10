@@ -1,10 +1,11 @@
 package ast
 
 import (
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math/bits"
-	"math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
@@ -290,8 +291,17 @@ const sequenceHashModulus = 1<<sequenceHashBits - 1
 const productWordBits = 64
 
 // sequenceHashBase is the base of the hash, a residue drawn once per process
-// so that no query can be written to make two of its branches hash alike.
-var sequenceHashBase = 2 + rand.Uint64N(sequenceHashModulus-2)
+// from the system's secure source, so that no query can be written to make
+// two of its branches hash alike.
+var sequenceHashBase = func() uint64 {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return smallestSequenceHashBase + binary.LittleEndian.Uint64(b[:])%(sequenceHashModulus-smallestSequenceHashBase)
+}()
+
+// smallestSequenceHashBase is the least base drawn: 0 and 1 would hash a
+// sequence by its last number or by the sum of its numbers.
+const smallestSequenceHashBase = 2
 
 // mulSequenceHash is a times b modulo sequenceHashModulus, for a and b below
 // it.
