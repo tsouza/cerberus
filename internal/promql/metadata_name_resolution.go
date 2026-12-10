@@ -43,9 +43,10 @@ import (
 // there, as window covers every instant the scan reads.
 //
 // When window is nil — the lowering cannot bound the instants the scan
-// reads ([nameResolutionWindow]) —, when matchers hold no regex `__name__`
-// matcher, or when one of tables is known not to exist (window.absent),
-// matchers come back unchanged with a nil predicate.
+// reads ([nameResolutionWindow]) — or when matchers hold no regex
+// `__name__` matcher, matchers come back unchanged with a nil predicate.
+// tables are the tables the scan reads, never one known not to exist
+// ([lowerCtx.scanTables]), so the resolution reads none either.
 func resolvedNameMatchers(
 	matchers []*labels.Matcher, tables []string, wireName func() chplan.Expr, s schema.Metrics, window *readWindow,
 ) (rest []*labels.Matcher, membership chplan.Expr) {
@@ -60,7 +61,7 @@ func resolvedNameMatchers(
 			rest = append(rest, m)
 		}
 	}
-	if len(regex) == 0 || readsAbsentTable(tables, window.absent) {
+	if len(regex) == 0 {
 		return matchers, nil
 	}
 	return rest, nameResolution(tables, func() chplan.Expr {
@@ -169,12 +170,9 @@ func HistogramBaseNameFilter(bases []string, unpinned [][]*labels.Matcher, s sch
 }
 
 // readWindow is a span of stored instants, each bound inclusive; a zero
-// bound leaves that side open. absent are the metric tables known not to
-// exist ([WithAbsentTables]): a resolution over the window reads none of
-// them.
+// bound leaves that side open.
 type readWindow struct {
 	start, end time.Time
-	absent     []string
 }
 
 // nameResolutionWindow returns the instants a name resolution for the
@@ -194,7 +192,7 @@ func nameResolutionWindow(v *parser.VectorSelector, ctx lowerCtx) *readWindow {
 		return nil
 	}
 	if ctx.metadataFullRange {
-		return &readWindow{start: ctx.start, end: ctx.end, absent: ctx.absentTables}
+		return &readWindow{start: ctx.start, end: ctx.end}
 	}
 	if ctx.shiftMillis != 0 {
 		// A shifted region reads storage at instants other than the ones
@@ -205,7 +203,7 @@ func nameResolutionWindow(v *parser.VectorSelector, ctx lowerCtx) *readWindow {
 	if !ok {
 		return nil
 	}
-	return &readWindow{start: lo, end: hi, absent: ctx.absentTables}
+	return &readWindow{start: lo, end: hi}
 }
 
 // isRegexNameMatcher reports whether m is a regex `__name__` matcher

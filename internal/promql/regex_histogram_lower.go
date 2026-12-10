@@ -1,6 +1,8 @@
 package promql
 
 import (
+	"slices"
+
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql/parser"
 
@@ -190,10 +192,12 @@ func buildRegexHistogramBucketArm(
 // path is: this exemption only holds for a consumer that never reads a
 // real Value, and sourceColumn mirrors expHistogramSelectorRouting's
 // choice of s.CountColumn as the placeholder.
-func buildRegexExpHistogramBareArm(s schema.Metrics, cat *metadataCatalog, matchers []*labels.Matcher, sourceColumn string, mode staleMarkerMode) chplan.Node {
+func buildRegexExpHistogramBareArm(s schema.Metrics, ctx lowerCtx, window *readWindow, matchers []*labels.Matcher, sourceColumn string, mode staleMarkerMode) chplan.Node {
+	cat := ctx.catalog
 	scan := &chplan.Scan{Roles: metricScanRoles(s, s.ExpHistogramTable), Table: s.ExpHistogramTable}
 	var input chplan.Node = scan
-	if pred := withStaleMarkerDrop(buildPredicate(matchers, s), mode, s); pred != nil {
+	matchers, membership := resolvedNameMatchers(matchers, []string{s.ExpHistogramTable}, storedMetricName(s), s, window)
+	if pred := andExpr(membership, withStaleMarkerDrop(buildPredicate(matchers, s), mode, s)); pred != nil {
 		input = &chplan.Filter{Input: scan, Predicate: pred}
 	}
 	projections := []chplan.Projection{
@@ -214,9 +218,11 @@ func buildRegexExpHistogramBareArm(s schema.Metrics, cat *metadataCatalog, match
 	return &chplan.Project{Roles: metricRoles(s), Input: input, Projections: projections}
 }
 
-func buildRegexMetricArm(s schema.Metrics, ctx lowerCtx, window *readWindow, matchers []*labels.Matcher, mode staleMarkerMode) chplan.Node {
+// buildRegexMetricArm builds the arm reading the plain-Sample tables, the
+// gauge and sum tables of [schema.Metrics.TablesForUnknownName] the
+// selector reads.
+func buildRegexMetricArm(s schema.Metrics, ctx lowerCtx, window *readWindow, tables []string, matchers []*labels.Matcher, mode staleMarkerMode) chplan.Node {
 	cat := ctx.catalog
-	tables := s.TablesForUnknownName()
 	scan := scanFromTables(tables, s)
 	var input chplan.Node = scan
 	matchers, membership := resolvedNameMatchers(matchers, tables, storedMetricName(s), s, window)
@@ -242,26 +248,38 @@ func lowerRegexHistogramSelector(v *parser.VectorSelector, s schema.Metrics, ctx
 	names, scanMatchers, leMatchers := splitRegexHistogramMatchers(v.LabelMatchers)
 	staleMode := ctx.staleMarkerMode(s)
 	window := nameResolutionWindow(v, ctx)
-	inputs := []chplan.Node{buildRegexMetricArm(s, ctx, window, v.LabelMatchers, staleMode)}
-
-	for _, suffix := range s.HistogramCompanionSuffixes() {
-		_, sourceColumn, ok := s.HistogramCompanionColumn("base" + suffix)
-		if !ok {
-			continue
-		}
-		inputs = append(inputs, buildRegexHistogramCompanionArm(s, ctx, window, names, scanMatchers, suffix, sourceColumn, staleMode))
+	// Every table the arms below read; an arm over a table known not to
+	// exist is left out.
+	metricTables := s.TablesForUnknownName()
+	read, err := ctx.scanTables(append(slices.Clone(metricTables), s.HistogramTable, s.ExpHistogramTable))
+	if err != nil {
+		return nil, err
 	}
+	var inputs []chplan.Node
+	if tables := slices.DeleteFunc(metricTables, func(t string) bool { return !slices.Contains(read, t) }); len(tables) > 0 {
+		inputs = append(inputs, buildRegexMetricArm(s, ctx, window, tables, v.LabelMatchers, staleMode))
+	}
+
 	layout, err := staleLayoutWindowFor(v, ctx)
 	if err != nil {
 		return nil, err
 	}
-	inputs = append(inputs, buildRegexHistogramBucketArm(s, ctx, window, names, scanMatchers, leMatchers, staleMode, layout))
+	if slices.Contains(read, s.HistogramTable) {
+		for _, suffix := range s.HistogramCompanionSuffixes() {
+			_, sourceColumn, ok := s.HistogramCompanionColumn("base" + suffix)
+			if !ok {
+				continue
+			}
+			inputs = append(inputs, buildRegexHistogramCompanionArm(s, ctx, window, names, scanMatchers, suffix, sourceColumn, staleMode))
+		}
+		inputs = append(inputs, buildRegexHistogramBucketArm(s, ctx, window, names, scanMatchers, leMatchers, staleMode, layout))
+	}
 
 	// Exp-histogram companion arms (#1549 residue 1): same `_count`/`_sum`
 	// suffix set as the classic arms above, read from ExpHistogramTable
 	// instead — see buildRegexExpHistogramCompanionArm. No bucket arm: an
 	// exp-histogram row has no ExplicitBounds ladder to fan.
-	if s.ExpHistogramTable != "" {
+	if s.ExpHistogramTable != "" && slices.Contains(read, s.ExpHistogramTable) {
 		for _, suffix := range s.HistogramCompanionSuffixes() {
 			_, sourceColumn, ok := s.HistogramCompanionColumn("base" + suffix)
 			if !ok {
@@ -283,7 +301,7 @@ func lowerRegexHistogramSelector(v *parser.VectorSelector, s schema.Metrics, ctx
 		// info()'s join nor absent()'s row-count check ever reads one for
 		// real.
 		if ctx.infoMetricSelector || ctx.absencePresenceSelector {
-			inputs = append(inputs, buildRegexExpHistogramBareArm(s, ctx.catalog, v.LabelMatchers, s.CountColumn, staleMode))
+			inputs = append(inputs, buildRegexExpHistogramBareArm(s, ctx, window, v.LabelMatchers, s.CountColumn, staleMode))
 		}
 	}
 

@@ -1915,17 +1915,23 @@ prunes the scan to the matched names' rows. The window is the request's own
 for a metadata endpoint; for a query it is the span Prometheus reads for the
 selector — the evaluation range, reached back by the selector's lookback or
 range, its offsets and its subqueries, or its `@` instant — widened by one
-evaluation step. `indexHint` keeps the name read to the window's parts
+evaluation step; `info()` reads its second-argument selector at the
+instants of the call. `indexHint` keeps the name read to the window's parts
 without filtering a row, so the projection still serves it; a part without
-the projection is read for `MetricName` within those parts. A query reads
-no name from a metric table it knows is absent: a scan over the gauge and
-sum tables reads them through `merge()`, which skips an absent table, so on
-a deployment missing one of them the query keeps the row-level regex
-instead. Cerberus learns which metric tables are absent when ClickHouse
-first rejects a query with `UNKNOWN_TABLE`: it looks the tables up in
-`system.tables`, runs the query once more, and holds the finding for a
-minute, after which the next query that reads the table repeats the
-rejection and the lookup. In a window that
+the projection is read for `MetricName` within those parts.
+
+A selector that reads a metric table cerberus knows is absent beside one
+that exists reads only the tables that exist, rows and names alike, so a
+query or a `match[]` answers from the metric tables that exist. A
+`match[]` selector whose every table is absent matches no series; a query
+selector whose every table is absent still reads them, and the query
+answers ClickHouse's rejection (#4747). Cerberus learns which metric tables
+are absent when ClickHouse first rejects a request with `UNKNOWN_TABLE`, or
+rejects a `merge()` over the gauge and sum tables because neither exists:
+it looks the tables up in `system.tables`, runs the request once more, and
+holds the finding for a minute. A table created within that minute is not
+read until the minute ends; after it, the next request that reads a table
+still absent repeats the rejection and the lookup. In a window that
 ends in the past, the classic-histogram base names the `match[]` fan-out
 classifies a bare name or a regex against are read only for the names those
 matchers ask about. The
@@ -3886,6 +3892,14 @@ histogram's companion series are spelled each by its whole name
 (`<base>_bucket`, `_count`, `_sum`), and its family — a bare base in
 `match[]`, a key of `/api/v1/metadata` — is spelled as its companions are,
 less the suffix.
+
+A `__name__` equality selects the series advertised under its value and the
+series stored under it, and no other: the whole candidate set of an
+underscored name, and the name alone for any other value
+(`{__name__="foo-bar_baz"}` does not select `foo-bar.baz`). An equality on a
+classic histogram's companion selects the bases whose companion is spelled
+so: `{__name__="q_w_e_r_t_y_u_count"}` does not select the companion of
+`q.w.e.r.t.y.u`, which is advertised as `q.w.e.r.t.y.u_count`.
 
 ### Shutdown
 

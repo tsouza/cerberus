@@ -515,6 +515,22 @@ func WireMetricName(s string) string {
 	return s
 }
 
+// MetricNameEqualityCandidates returns the stored metric names a
+// `__name__` equality on v selects: the equality candidates of v
+// ([PromLabelToOTelCandidates]) that are v itself or that the wire spells
+// v ([WireMetricName]), so an equality selects exactly the series named v
+// on the wire and the series stored as v. For a Prometheus-grammar v that
+// is every candidate, as the wire spells each of them v. For any other v
+// it is v alone: every other candidate holds the character no candidate
+// re-expands too, so the wire spells it as stored, not v
+// (`foo-bar.baz` is advertised as itself, never as `foo-bar_baz`).
+func MetricNameEqualityCandidates(v string) []string {
+	if !isPromMetricName(v) {
+		return []string{v}
+	}
+	return PromLabelToOTelCandidates(v)
+}
+
 // isPromLabelCandidate reports whether s is one of
 // PromLabelToOTelCandidates(p), without enumerating the candidates: s is p
 // with some of p's rewritable underscores written as `.` or `/`, in a

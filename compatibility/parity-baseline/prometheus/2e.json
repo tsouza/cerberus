@@ -16,6 +16,7 @@
     "stddev_over_time(demo_memory_usage_bytes[5m] offset -1m)",
     "stddev_over_time(demo_memory_usage_bytes[5m])",
     "time() == bool time()",
-    "topk(0, demo_memory_usage_bytes)"
+    "topk(0, demo_memory_usage_bytes)",
+    "{__name__=\"spell-dash_dotted\"}"
   ]
 }

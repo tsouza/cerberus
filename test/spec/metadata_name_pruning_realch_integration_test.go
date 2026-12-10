@@ -20,9 +20,9 @@
 // classified against is counted apart (histogramEnumerationMarker), and
 // held to a tenth of the window's histogram rows for a window ending in
 // the past. query_range over regex `__name__` selectors — alone, under
-// rate, a subquery and histogram_quantile, and over the histogram arms —
-// must read only the rows of the matched names too, through a name
-// resolution that reads an aggregating projection. It runs on the minimum
+// rate, a subquery, histogram_quantile, scalar(), absent() and info(), and
+// over the histogram arms — must read only the rows of the matched names
+// too, through a name resolution that reads an aggregating projection. It runs on the minimum
 // supported ClickHouse line, the line the issue reporting the unpruned scan
 // ran.
 //
@@ -126,15 +126,19 @@ type namePruningQueryCase struct {
 
 // namePruningQueryCases are the query_range shapes: regex `__name__`
 // selectors alone, under rate, a subquery, the classic-histogram companion
-// and bucket arms and histogram_quantile; and, for the record, an exact
-// name and a selector with no `__name__` matcher, whose reads the name
-// resolution leaves as they are.
+// and bucket arms, histogram_quantile, scalar(), absent() and as info()'s
+// second argument; and, for the record, an exact name and a selector with
+// no `__name__` matcher, whose reads the name resolution leaves as they
+// are.
 var namePruningQueryCases = []namePruningQueryCase{
 	{name: "regex", query: `{__name__=~".*fleeting_provisioner_instances.*"}`, regex: true, jobs: []string{namePruningTargetJob, "target_sum"}},
 	{name: "rate_literal_set", query: `rate({__name__=~"fleeting_provisioner_instances_total|fleeting_provisioner_capacity"}[5m])`, regex: true, jobs: []string{"target_dotted", "target_sum"}},
 	{name: "subquery", query: `max_over_time(rate({__name__=~"fleeting_provisioner_instances_t.*"}[5m])[10m:1m])`, regex: true, jobs: []string{"target_sum"}},
 	{name: "histogram_companions", query: `{__name__=~"fleeting_latency_seconds_(count|sum)"}`, regex: true, jobs: []string{"target_histogram"}},
 	{name: "histogram_quantile", query: `histogram_quantile(0.9, sum by (job, le) (rate({__name__=~"fleeting_latency_seconds_bucket"}[5m])))`, regex: true, jobs: []string{"target_histogram"}},
+	{name: "scalar", query: `scalar(sum({__name__=~"fleeting_provisioner_instances_t.*"}))`, regex: true, jobs: []string{""}},
+	{name: "info", query: `info(fleeting_provisioner_instances, {__name__=~"fleeting_.*_info"})`, regex: true, jobs: []string{namePruningTargetJob}},
+	{name: "absent", query: `absent({__name__=~"fleeting_provisioner_absent.*"})`, regex: true, jobs: []string{""}},
 	{name: "exact", query: `fleeting_provisioner_instances`, jobs: []string{namePruningTargetJob}},
 	{name: "no_name", query: `{job="target_dotted"}`, jobs: []string{"target_dotted"}},
 }
@@ -186,7 +190,9 @@ func TestMetadataEndpoints_RealClickHouse_NameMatchersPruneOnMetricName(t *testi
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(ctx) })
+	// The test's own ctx is cancelled before cleanup runs, and a cancelled
+	// context fails Terminate, which would leave the container running.
+	t.Cleanup(func() { _ = container.Terminate(context.Background()) })
 	host, err := container.Host(ctx)
 	if err != nil {
 		t.Fatalf("host: %v", err)

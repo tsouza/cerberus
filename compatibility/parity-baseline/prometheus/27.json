@@ -16,6 +16,7 @@
     "max_over_time(histogram_sum(demo_latency_exp_hist)[5m:1m])",
     "month(avg_over_time({__name__=~\"demo_disk_usage_bytes|demo_disk_total_bytes\"}[1s]))",
     "predict_linear(demo_disk_usage_bytes[5m], 600)",
-    "rate(demo_cpu_usage_seconds_total[5m])"
+    "rate(demo_cpu_usage_seconds_total[5m])",
+    "{__name__=\"capped_hist_a_b_c_d_e_count\"}"
   ]
 }

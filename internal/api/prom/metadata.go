@@ -755,7 +755,9 @@ func (h *Handler) handleSeries(w http.ResponseWriter, r *http.Request) {
 		h.respondError(r.Context(), w, err)
 		return
 	}
-	sets, err := h.fetchSeries(ctx, variants, startT, endT)
+	sets, err := runKnowingAbsentTables(ctx, h, func(ctx context.Context) ([]map[string]string, error) {
+		return h.fetchSeries(ctx, variants, startT, endT)
+	})
 	if err != nil {
 		h.respondError(r.Context(), w, err)
 		return
@@ -1091,7 +1093,9 @@ func (h *Handler) fetchLabelNamesMatched(
 	if err != nil {
 		return nil, err
 	}
-	keys, err := h.labelKeysForMatchers(ctx, variants, start, end)
+	keys, err := runKnowingAbsentTables(ctx, h, func(ctx context.Context) ([]string, error) {
+		return h.labelKeysForMatchers(ctx, variants, start, end)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1124,7 +1128,9 @@ func (h *Handler) fetchLabelValuesMatched(
 	if err != nil {
 		return nil, err
 	}
-	vals, err := h.labelValuesForMatchers(ctx, name, variants, start, end)
+	vals, err := runKnowingAbsentTables(ctx, h, func(ctx context.Context) ([]string, error) {
+		return h.labelValuesForMatchers(ctx, name, variants, start, end)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1164,6 +1170,11 @@ func (h *Handler) matcherArms(
 	arms := make([]chsql.Frag, 0, len(matchers))
 	for _, m := range matchers {
 		innerSQL, args, physicalScans, err := h.catalogMatcherSQL(ctx, m, start, end, lowerCatalog)
+		if errors.Is(err, promql.ErrReadsNoTable) {
+			// The variant reads only metric tables that do not exist: it
+			// matches no series.
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1306,6 +1317,9 @@ func (h *Handler) catalogMatcherSQL(
 		lower = promql.LowerMetadataRange
 	}
 	plan, err := lower(ctx, expr, h.Schema, start, end)
+	if errors.Is(err, promql.ErrReadsNoTable) {
+		return "", nil, 0, err
+	}
 	if err != nil {
 		return "", nil, 0, &apiError{Kind: ErrBadData, Err: err, Status: http.StatusBadRequest}
 	}
@@ -1332,8 +1346,8 @@ func (h *Handler) catalogMatcherSQL(
 // the full [format.PromLabelToOTelCandidates] set of one `__name__`
 // equality as a single flat `MetricName IN (?,…)` — one column reference
 // plus N placeholders, on every arm this function emits, including the
-// histogram companions (whose suffix the lowering strips before expanding
-// the base). Re-expanding the same candidate set into the matcher STRING
+// histogram companions (whose arm reads the stored bases of the companion
+// names that equality selects). Re-expanding the same candidate set into the matcher STRING
 // as well multiplied the arm count by the candidate count (a 4-underscore
 // histogram name: 104 arms instead of 4) while adding no reachable stored
 // name, and every one of those arms is a full Sample-projecting SELECT
@@ -1358,9 +1372,11 @@ func (h *Handler) catalogMatcherSQL(
 //     is one underscore over and degenerates to `{self, all-dots,
 //     all-slashes}`, so the literal-name companion arm no longer reaches a
 //     stored `<dotted base>_count`. The retired layer reached it by dotting
-//     the base before appending the suffix. (The histogram arms are
-//     unaffected either way: they strip the companion suffix before
-//     expanding, so they expand the base and stay under the cap.)
+//     the base before appending the suffix. The histogram arms do not
+//     reach it either: they read the stored bases whose companion the
+//     equality's own candidates hold ([format.MetricNameEqualityCandidates]),
+//     so a stored `<dotted base>_count` past the cap is a name no
+//     equality on `<base>_count` selects, on any arm.
 //
 // Neither family was ever reachable from the PromQL query path, which has
 // only ever had this single layer — so the string-level layer made /series
@@ -1545,6 +1561,11 @@ func (h *Handler) fetchSeriesChunk(ctx context.Context, matchers []string, start
 	// MAP.
 	if len(matchers) == 1 {
 		sql, args, physicalScans, err := h.seriesMatcherSQL(ctx, matchers[0], start, end)
+		if errors.Is(err, promql.ErrReadsNoTable) {
+			// The selector reads only metric tables that do not exist: it
+			// matches no series.
+			return nil, nil
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1559,6 +1580,9 @@ func (h *Handler) fetchSeriesChunk(ctx context.Context, matchers []string, start
 	arms := make([]chsql.Frag, 0, len(matchers))
 	for _, m := range matchers {
 		s, a, n, err := h.seriesMatcherSQL(ctx, m, start, end)
+		if errors.Is(err, promql.ErrReadsNoTable) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1613,6 +1637,9 @@ func (h *Handler) seriesMatcherSQL(ctx context.Context, matcher string, start, e
 		return "", nil, 0, &apiError{Kind: ErrBadData, Err: err, Status: http.StatusBadRequest}
 	}
 	plan, err := promql.LowerMetadataRange(ctx, expr, h.Schema, start, end)
+	if errors.Is(err, promql.ErrReadsNoTable) {
+		return "", nil, 0, err
+	}
 	if err != nil {
 		return "", nil, 0, &apiError{Kind: ErrBadData, Err: err, Status: http.StatusBadRequest}
 	}
@@ -2047,17 +2074,19 @@ func (h *Handler) metricTables() []string {
 // h.Client.QueryStrings, where tables is the FULL candidate set a metadata
 // UNION would normally read from (e.g. h.metricTables()) — every physical
 // table this surface unions across, whether or not this deployment
-// actually populates all of them. On success it returns the result
-// unchanged: the common case (every candidate exists) pays exactly the one
-// round trip the surface always has.
+// actually populates all of them — less the metric tables known absent
+// ([Handler.absentTables]). On success it returns the result unchanged:
+// the common case (every candidate exists) pays exactly the one round trip
+// the surface always has.
 //
 // On ClickHouse's UNKNOWN_TABLE rejection (code 60 — a table this
 // deployment never provisioned, most often because it does not ingest
-// that signal, or one dropped externally after boot; see #1949) it
-// re-derives which candidates currently exist via [Handler.existingTables]
-// (one extra system.tables lookup, paid ONLY on this failure path) and
-// retries buildSQL against the narrowed set, so the surviving tables still
-// answer the request instead of the whole UNION failing.
+// that signal, or one dropped externally after boot; see #1949) it looks
+// up which metric tables exist ([Handler.lookUpAbsentTables], one extra
+// system.tables lookup, paid ONLY on this failure path, whose finding the
+// next requests read for a minute) and retries buildSQL against the
+// narrowed set, so the surviving tables still answer the request instead
+// of the whole UNION failing.
 //
 // An UNKNOWN_TABLE outcome NEVER escapes this function as an error, by
 // design (belt-and-suspenders, #1949): narrowing to zero tables, the
@@ -2078,6 +2107,7 @@ func (h *Handler) queryStringsDegradingUnknownTable(
 	tables []string,
 	buildSQL func([]string) (string, []any, int),
 ) ([]string, error) {
+	tables = withoutTables(tables, h.absentTables(time.Now()))
 	if len(tables) == 0 {
 		return nil, nil
 	}
@@ -2089,7 +2119,8 @@ func (h *Handler) queryStringsDegradingUnknownTable(
 	if !chclient.IsUnknownTable(err) {
 		return nil, err
 	}
-	existing, probeErr := h.existingTables(ctx, tables)
+	absent, probeErr := h.lookUpAbsentTables(ctx)
+	existing := withoutTables(tables, absent)
 	if probeErr != nil || len(existing) == 0 || len(existing) == len(tables) {
 		// A probe failure, nothing left to narrow to, or nothing narrowed
 		// away (a race with the recheck) — in every case the surface has
@@ -2112,10 +2143,10 @@ func (h *Handler) queryStringsDegradingUnknownTable(
 // ClickHouse, via one system.tables lookup keyed by name and the
 // connection's own default database (currentDatabase() — the same
 // database context every metadata query already reads bare table names
-// against). It is called only as the recovery step after an UNKNOWN_TABLE
-// rejection (see queryStringsDegradingUnknownTable), never on the metadata
-// happy path, so a fully-provisioned deployment never pays this extra
-// round trip.
+// against). It is called only as the recovery step after a rejection
+// naming an absent table ([Handler.lookUpAbsentTables]), never on the happy
+// path, so a fully-provisioned deployment never pays this extra round
+// trip.
 func (h *Handler) existingTables(ctx context.Context, candidates []string) ([]string, error) {
 	lits := make([]chsql.Frag, 0, len(candidates))
 	for _, t := range candidates {
