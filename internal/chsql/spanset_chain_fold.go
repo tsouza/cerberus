@@ -487,9 +487,7 @@ func keepCols(names ...string) []Frag {
 // over 108,000 spans, the fold of a `>>` chain over 4 distinct operands took
 // 100 ms written and 128 ms shared (best of five), over 15 operands 172 and
 // 158, over 21 268 and 213, over 51 527 and 442, and over 100 1,553 and
-// 1,284; chDB 26.5 measured the same order within its noise. Past about 170
-// distinct operands ClickHouse refuses the written inputs' statement, whose
-// disjunction nests past max_parser_depth.
+// 1,284; chDB 26.5 measured the same order within its noise.
 const maxWrittenFoldOperands = 16
 
 // emitSpansetChainFold renders the chain's answer through the fold, from

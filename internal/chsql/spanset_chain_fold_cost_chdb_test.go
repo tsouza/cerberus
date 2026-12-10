@@ -84,12 +84,11 @@ func foldNameChain(operations, repeating int) string {
 }
 
 // foldCostChains are the chains TestSpansetChainFoldSharedMarksCost_ChDB
-// compares the two fold inputs over, both under the about 170 distinct
-// operands up to which ClickHouse parses the fold over written filters'
-// statement: one past MaxWrittenFoldOperands distinct operands (the last
-// operand reads the search window, a distinct operand of its own), and 100
-// distinct operands. foldCostTallOperations is a chain past that, whose fold
-// over shared marks must answer.
+// compares the two fold inputs over: one past MaxWrittenFoldOperands
+// distinct operands (the last operand reads the search window, a distinct
+// operand of its own), and 100 distinct operands. foldCostTallOperations is
+// a taller chain, whose search statement must answer and whose fold the
+// operands' disjunction must prune.
 var foldCostChains = map[string]string{
 	"boundary": foldNameChain(2*chsql.MaxWrittenFoldOperands+1, chsql.MaxWrittenFoldOperands),
 	"100":      foldNameChain(99, 0),
@@ -123,10 +122,9 @@ const (
 // TestSpansetChainFoldSharedMarksCost_ChDB pins #4721's perf obligation: the
 // fold over shared marks, as /api/search renders it, reads the rows the fold
 // over written filters reads, in no more wall time and peak memory, for each
-// of foldCostChains; and past the written filters' parse depth, the search
-// statement of a chain of distinct `duration` filters answers, and the fold
-// of a chain of distinct name filters prunes by the operands' disjunction
-// what it reads.
+// of foldCostChains; and at foldCostTallOperations, the search statement of
+// a chain of distinct `duration` filters answers, and the fold of a chain of
+// distinct name filters prunes by the operands' disjunction what it reads.
 func TestSpansetChainFoldSharedMarksCost_ChDB(t *testing.T) {
 	sess, err := chdb.NewSession("")
 	if err != nil {

@@ -57,12 +57,11 @@ const (
 	distinctChainS1 = "6000000000000022"
 )
 
-// distinctChainHeight is the height of the chains
-// TestDistinctCapChainsAnswerTempo_ChDB answers for every operator: past the
-// tallest chain of distinct filters whose statement ClickHouse parses on
-// origin/main, 171 operands, where the disjunction of the operands' filters
-// nests past max_parser_depth.
-const distinctChainHeight = 200
+// distinctOperandChainHeight is the height of the chains
+// TestDistinctCapChainsAnswerTempo_ChDB answers for every operator but the
+// one that fills the cap: well past maxWrittenFoldOperands distinct
+// operands, so the fold reads them from shared marks.
+const distinctOperandChainHeight = 200
 
 // distinctChain is the chain of op whose operands are the distinct filters
 // `{ duration > 0 }`, `{ duration > 1 }`, and so on: operands of them, or,
@@ -124,7 +123,7 @@ func distinctChainAnswers() map[string]distinctChainAnswer {
 
 // TestDistinctCapChainsAnswerTempo_ChDB pins #4721: the tallest `~` chain of
 // distinct spanset filters the default size cap admits, and a chain of each
-// other spanset operator over distinctChainHeight of them, answer, on HTTP
+// other spanset operator over distinctOperandChainHeight of them, answer, on HTTP
 // and gRPC search, the spans reference Tempo answers, and exactly what a
 // short query reference Tempo answers the same answers. A `>>` chain answers
 // no span once it is taller than the seed's trees are deep, as Tempo's
@@ -206,14 +205,14 @@ func TestDistinctCapChainsAnswerTempo_ChDB(t *testing.T) {
 	}
 	// A `~` chain, which answers spans at every height, fills the cap;
 	// chDB analyses a statement over thousands of distinct filters for
-	// about a minute, so the other operators run at distinctChainHeight.
+	// about a minute, so the other operators run at distinctOperandChainHeight.
 	heights := map[string]int{"~": 0}
 	for _, s := range surfaces {
 		for op, want := range distinctChainAnswers() {
 			t.Run(s.name+"/"+op, func(t *testing.T) {
 				height, ok := heights[op]
 				if !ok {
-					height = distinctChainHeight
+					height = distinctOperandChainHeight
 				}
 				deep, operands := distinctChain(op, height)
 				shallowAnswer, _ := s.answer(t, want.shallow)
