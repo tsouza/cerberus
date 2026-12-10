@@ -407,6 +407,10 @@ const (
 	FnTimeSeriesThrowDuplicateSeriesIf Fn = "timeSeriesThrowDuplicateSeriesIf"
 
 	// Type-cast and numeric-conversion functions.
+	// accurateCastOrNull(x, 'T') — x converted to the type T, NULL where T
+	// cannot hold x: a float outside T's range, infinite or NaN.
+	FnAccurateCastOrNull Fn = "accurateCastOrNull"
+
 	// assumeNotNull(x) — x's Nullable wrapper dropped without a runtime check; a
 	// NULL operand renders as the underlying type's default, not an error.
 	FnAssumeNotNull Fn = "assumeNotNull"

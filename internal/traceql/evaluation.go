@@ -232,6 +232,9 @@ func lowerIntegerArithmetic(b *traceql.BinaryOperation, op chplan.BinaryOp, s sc
 		return nil, false, nil
 	}
 	if arithmeticOperatorsExceed(b, maxInlineArithmeticOperators) {
+		if expr, ok, err := lowerIntegerChain(b, s, value); err != nil || ok {
+			return expr, true, err
+		}
 		expr, ok, err := lowerIntegerTree(b, s, value)
 		if err != nil || !ok {
 			return nil, err != nil, err
