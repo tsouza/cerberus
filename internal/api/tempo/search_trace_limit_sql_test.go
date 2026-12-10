@@ -6,7 +6,8 @@ package tempo_test
 // emitted top-N subquery never shows up in a txtar golden — these tests
 // drive the real handler (which threads `limit` + window into lowering)
 // and assert against the SQL the engine handed the querier
-// (stubQuerier.lastSQL).
+// (stubQuerier.querySQL, or the first trace-id statement for a two-phase
+// search).
 
 import (
 	"net/http"
@@ -25,7 +26,7 @@ import (
 func TestSearch_NegatedTwoPhase_SQLShape(t *testing.T) {
 	t.Parallel()
 	q := url.QueryEscape(`{ resource.service.name = "root-svc" } !>> { resource.service.name = "leaf-svc" }`)
-	sql := searchSQL(t, "/api/search?q="+q+"&limit=3")
+	sql := phaseASQL(t, "/api/search?q="+q+"&limit=3")
 
 	for _, want := range []string{
 		"LEFT ANTI JOIN",
@@ -46,7 +47,7 @@ func TestSearch_NegatedTwoPhase_SQLShape(t *testing.T) {
 func TestSearch_UnionTwoPhase_SQLShape(t *testing.T) {
 	t.Parallel()
 	q := url.QueryEscape(`{ resource.service.name = "root-svc" } &>> { resource.service.name = "leaf-svc" }`)
-	sql := searchSQL(t, "/api/search?q="+q+"&limit=3")
+	sql := phaseASQL(t, "/api/search?q="+q+"&limit=3")
 
 	for _, want := range []string{
 		"UNION",
@@ -68,7 +69,7 @@ func TestSearch_UnionTwoPhase_SQLShape(t *testing.T) {
 func TestSearch_WrappedSelectTwoPhase_SQLShape(t *testing.T) {
 	t.Parallel()
 	q := url.QueryEscape(`{ resource.service.name = "root-svc" } >> { resource.service.name = "leaf-svc" } | select(resource.service.name)`)
-	sql := searchSQL(t, "/api/search?q="+q+"&limit=3")
+	sql := phaseASQL(t, "/api/search?q="+q+"&limit=3")
 
 	// The structural phase-A ranks per trace by min(Timestamp) aliased to rankTs
 	// (buildStructuralPhaseAPlan), then ORDER BY that alias — so assert the
@@ -87,11 +88,11 @@ func TestSearch_WrappedSelectTwoPhase_SQLShape(t *testing.T) {
 	}
 }
 
-// searchSQL drives one /api/search request through the full handler
-// pipeline and returns the SQL the engine emitted (captured by the stub
-// querier). An empty sample set is fine — we assert on SQL shape, not
-// rows.
-func searchSQL(t *testing.T, query string) string {
+// searchStub drives one /api/search request through the full handler
+// pipeline over a stub querier answering no rows and no trace ids, and
+// returns the stub, which captured every statement. An empty sample set is
+// fine — we assert on SQL shape, not rows.
+func searchStub(t *testing.T, query string) *stubQuerier {
 	t.Helper()
 	q := &stubQuerier{samples: []chclient.Sample{}}
 	srv := newServer(q, "v-test")
@@ -101,10 +102,31 @@ func searchSQL(t *testing.T, query string) string {
 		t.Fatalf("GET: %v", err)
 	}
 	resp.Body.Close()
-	if q.lastSQL == "" {
-		t.Fatalf("no SQL captured for %q", query)
+	return q
+}
+
+// searchSQL is the search statement searchStub's request sent through the
+// engine: the plain shape's own statement, not the statement choosing the
+// overlapping traces outside the window that follows it when it answers
+// fewer traces than the limit.
+func searchSQL(t *testing.T, query string) string {
+	t.Helper()
+	q := searchStub(t, query)
+	if q.querySQL == "" {
+		t.Fatalf("no search statement captured for %q", query)
 	}
-	return q.lastSQL
+	return q.querySQL
+}
+
+// phaseASQL is the first trace-id statement searchStub's request sent: a
+// two-phase search's phase-A ranking.
+func phaseASQL(t *testing.T, query string) string {
+	t.Helper()
+	q := searchStub(t, query)
+	if len(q.stringsCalls) == 0 {
+		t.Fatalf("no trace-id statement captured for %q", query)
+	}
+	return q.stringsCalls[0].sql
 }
 
 // TestSearch_TraceLimitPushdown_SQLShape pins that a plain `{}` search
@@ -240,7 +262,7 @@ func TestSearch_ExplicitWindow_HonoredVerbatim(t *testing.T) {
 		t.Fatalf("GET: %v", err)
 	}
 	resp.Body.Close()
-	sql := q.lastSQL
+	sql := q.querySQL
 	const ge = "`Timestamp` >= fromUnixTimestamp64Nano(?)"
 	const le = "`Timestamp` <= fromUnixTimestamp64Nano(?)"
 	if got, scans := strings.Count(sql, ge), strings.Count(sql, spansScanFrom); got != scans || scans < minWindowedScans {
@@ -255,7 +277,7 @@ func TestSearch_ExplicitWindow_HonoredVerbatim(t *testing.T) {
 	const startNanos = int64(1000) * 1_000_000_000
 	const endNanos = int64(2000) * 1_000_000_000
 	var sawStart, sawEnd bool
-	for _, a := range q.lastArgs {
+	for _, a := range q.queryArgs {
 		if v, ok := a.(int64); ok {
 			if v == startNanos {
 				sawStart = true
@@ -266,7 +288,7 @@ func TestSearch_ExplicitWindow_HonoredVerbatim(t *testing.T) {
 		}
 	}
 	if !sawStart || !sawEnd {
-		t.Errorf("explicit window args not honored verbatim: sawStart=%v sawEnd=%v args=%v", sawStart, sawEnd, q.lastArgs)
+		t.Errorf("explicit window args not honored verbatim: sawStart=%v sawEnd=%v args=%v", sawStart, sawEnd, q.queryArgs)
 	}
 }
 

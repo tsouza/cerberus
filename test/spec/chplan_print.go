@@ -603,14 +603,18 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 		printChild(b, visited, v.Rank, depth+1)
 		printChild(b, visited, v.Complement, depth+1)
 	case *chplan.ChosenTraces:
-		if v.Complement == nil {
+		switch {
+		case v.Complement == nil:
 			fmt.Fprintf(b, "%sChosenTraces traceLimit=%d\n", indent, v.TraceLimit)
 			printChild(b, visited, v.Rank, depth+1)
-			break
+		case v.Rank == nil:
+			fmt.Fprintf(b, "%sChosenTraces traceLimit=%d chosen=%d complement=child %s\n", indent, v.TraceLimit, len(v.Chosen), overlapLabel(v.Overlap))
+			printChild(b, visited, v.Complement, depth+1)
+		default:
+			fmt.Fprintf(b, "%sChosenTraces traceLimit=%d complement=second-child %s\n", indent, v.TraceLimit, overlapLabel(v.Overlap))
+			printChild(b, visited, v.Rank, depth+1)
+			printChild(b, visited, v.Complement, depth+1)
 		}
-		fmt.Fprintf(b, "%sChosenTraces traceLimit=%d complement=second-child %s\n", indent, v.TraceLimit, overlapLabel(v.Overlap))
-		printChild(b, visited, v.Rank, depth+1)
-		printChild(b, visited, v.Complement, depth+1)
 	case *chplan.MetricsAggregate:
 		gb := make([]string, len(v.GroupBy))
 		for i, e := range v.GroupBy {

@@ -256,3 +256,21 @@ func TestRewriteChildren_NoChangeReturnsOriginal(t *testing.T) {
 		})
 	}
 }
+
+// TestRewriteChildren_RanklessChosenTraces pins the rewrite of a ChosenTraces
+// with no Rank (ChosenTraces.Rest): its Complement, its only child, is
+// rewritten, and its chosen ids are kept.
+func TestRewriteChildren_RanklessChosenTraces(t *testing.T) {
+	t.Parallel()
+	choice := &ChosenTraces{Rank: sentinelChild(), Complement: sentinelChild(), TraceLimit: 20}
+	rest := choice.Rest([]string{"a"})
+	out, changed := RewriteChildren(rest, func(Node) (Node, bool) { return rewrittenChild(), true })
+	got, ok := out.(*ChosenTraces)
+	if !ok || !changed {
+		t.Fatalf("RewriteChildren(Rest) = %T, changed %v; want a changed *ChosenTraces", out, changed)
+	}
+	complement, ok := got.Complement.(*Scan)
+	if got.Rank != nil || !ok || complement.Table != rewrittenChild().Table || len(got.Chosen) != 1 || got.Chosen[0] != "a" {
+		t.Fatalf("rewritten Rest = %+v; want no Rank, the rewritten Complement and the chosen id a", got)
+	}
+}

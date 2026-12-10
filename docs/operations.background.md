@@ -676,8 +676,8 @@ and the complement's overlap test each repeated the search's filter, so a
 query at the expression-size cap rendered past ClickHouse's `max_query_size`:
 a 128 KiB chain of `||` comparisons rendered 347 KB with its arguments bound,
 against 208 KB for the ranking and drain alone and the 262,144-byte limit.
-Sent apart, a window that fills the limit sends exactly the statement it sent
-before the complement existed.
+Sent apart, a plain search whose window fills the limit sends the same
+statement as a search with no complement.
 
 Wherever the complement is chosen, its statement declares it once, as a
 relation beside the scalar it reads (`_cerberus_complement`), which the

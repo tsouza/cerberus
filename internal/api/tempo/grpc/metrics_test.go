@@ -40,8 +40,9 @@ const (
 // drive. It returns a fixed []chclient.Sample (`samples`) from Query,
 // plus an optional `err` that maps to the engine's "execute" stage —
 // the gRPC handler then maps to codes.Internal or codes.Unavailable
-// depending on the error value. QueryStrings is unused by the metrics
-// RPCs (a search's complement alone asks it, traceExtentAlias); QueryCursor is unused too (the metrics path doesn't use the
+// depending on the error value. QueryStrings answers no trace ids to a
+// search's complement (traceExtentAlias) and fails any other caller: the
+// metrics RPCs never call it. QueryCursor is unused too (the metrics path doesn't use the
 // streaming cursor — it's an eager-drain pivot).
 type metricsFakeQuerier struct {
 	mu       sync.Mutex

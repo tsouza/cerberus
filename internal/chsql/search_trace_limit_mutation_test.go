@@ -245,10 +245,11 @@ func TestEmitChosenTraces_RejectsIncompleteNodes(t *testing.T) {
 }
 
 // TestEmitSearchTraceLimit_LargeComplementRendersInOnePass pins that a
-// complement whose gated reading renders past the shared-subplan floor
-// (minSharedSubplanHoistBytes) is declared once on the choice's own
-// statement, beside the scalar it reads, and read twice by reference, in one
-// pass: no second pass re-renders the statement and wraps it.
+// complement past the shared-subplan floor (minSharedSubplanHoistBytes) is
+// declared once on the choice's own statement, beside the scalar it reads,
+// and read twice by reference: the statement renders in one pass, never
+// hoisted to the outermost statement and wrapped, and nests as deep however
+// long the complement.
 func TestEmitSearchTraceLimit_LargeComplementRendersInOnePass(t *testing.T) {
 	t.Parallel()
 	const names = 1_000

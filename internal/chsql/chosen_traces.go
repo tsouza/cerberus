@@ -110,17 +110,15 @@ func (e *emitter) chosenTracesQuery(n *chplan.ChosenTraces) (*QueryBuilder, erro
 		})
 	}
 	// The complement is declared on this statement, beside the scalar it
-	// reads, and its two readings below render as references to it. Its
-	// rendering is outside the shared-subplan pass (emit_shared_subplan.go):
-	// a declaration on the outermost statement could not see that scalar.
-	declared := e.sub()
-	declared.shared = nil
-	sql, args, scans, err := declared.renderNode(gated)
+	// reads, and its two readings below render as references to it: a
+	// declaration on the outermost statement, where the shared-subplan pass
+	// (emit_shared_subplan.go) puts the bodies it hoists, could not see that
+	// scalar.
+	sql, args, scans, err := e.renderNode(gated)
 	if err != nil {
 		return nil, err
 	}
 	refs := e.sub()
-	refs.shared = nil
 	refs.localRefs = map[chplan.Node]sharedSubplanRef{gated: {name: complementAlias, physicalScans: scans}}
 	complement, err := refs.subqueryFrag(gated)
 	if err != nil {
