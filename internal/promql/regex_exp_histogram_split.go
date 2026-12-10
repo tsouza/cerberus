@@ -37,7 +37,9 @@ import (
 //
 //   - a bare unpinned selector `v` becomes `(v or v′)`, v′ its
 //     native-histogram half, the union of every series of both halves
-//     ([chplan.VectorSetOp.MixedDisjoint]);
+//     ([chplan.VectorSetOp.MixedDisjoint]). A name and label set both
+//     halves hold, which Prometheus holds as one series, answers as two;
+//     #4773 tracks it;
 //   - `rate`, `increase`, `delta`, `irate` or `idelta` over an unpinned
 //     range selector, `f(v[r])`, becomes `(f(v[r]) or f(v′[r]))`. Each
 //     drops `__name__`, so a float series and a native histogram that share

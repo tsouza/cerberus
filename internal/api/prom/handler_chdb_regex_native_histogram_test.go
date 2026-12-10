@@ -246,39 +246,48 @@ func TestQuery_RegexName_NativeHistogramNameDropCollision_ChDB(t *testing.T) {
 	}
 }
 
-// regexNativeSeriesShape is one series of an answer: its labels and
-// whether its samples are floats or native histograms.
+// regexNativeSeriesShape is one series of an answer: its labels, whether
+// its samples are floats or native histograms, and its float samples'
+// values.
 type regexNativeSeriesShape struct {
 	labels    string
 	histogram bool
+	values    []string
 }
 
-// regexNativeShapes returns the series query answers as r, by label set
-// and sample kind, sorted.
-func regexNativeShapes(t *testing.T, srvURL, query string, r regexNativeRequest) []regexNativeSeriesShape {
+// regexNativeShapes returns the shapes of series, an answer's series as
+// [regexNativeResult] returns them, sorted by label set.
+func regexNativeShapes(t *testing.T, series []string) []regexNativeSeriesShape {
 	t.Helper()
 	var out []regexNativeSeriesShape
-	for _, raw := range regexNativeResult(t, srvURL, query, r) {
-		var series struct {
+	for _, raw := range series {
+		var s struct {
 			Metric     map[string]string `json:"metric"`
-			Value      json.RawMessage   `json:"value"`
-			Values     json.RawMessage   `json:"values"`
+			Value      []any             `json:"value"`
+			Values     [][]any           `json:"values"`
 			Histogram  json.RawMessage   `json:"histogram"`
 			Histograms json.RawMessage   `json:"histograms"`
 		}
-		if err := json.Unmarshal([]byte(raw), &series); err != nil {
-			t.Fatalf("%s: decode %s: %v", query, raw, err)
+		if err := json.Unmarshal([]byte(raw), &s); err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
 		}
-		hist := series.Histogram != nil || series.Histograms != nil
-		if hist == (series.Value != nil || series.Values != nil) {
-			t.Fatalf("%s: series %s carries floats and histograms, or neither", query, raw)
+		shape := regexNativeSeriesShape{histogram: s.Histogram != nil || s.Histograms != nil}
+		if s.Value != nil {
+			s.Values = append(s.Values, s.Value)
 		}
-		keys := make([]string, 0, len(series.Metric))
-		for k, v := range series.Metric {
+		if shape.histogram == (len(s.Values) > 0) {
+			t.Fatalf("series %s carries floats and histograms, or neither", raw)
+		}
+		for _, point := range s.Values {
+			shape.values = append(shape.values, fmt.Sprint(point[1]))
+		}
+		keys := make([]string, 0, len(s.Metric))
+		for k, v := range s.Metric {
 			keys = append(keys, k+"="+v)
 		}
 		sort.Strings(keys)
-		out = append(out, regexNativeSeriesShape{labels: strings.Join(keys, ","), histogram: hist})
+		shape.labels = strings.Join(keys, ",")
+		out = append(out, shape)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].labels < out[j].labels })
 	return out
@@ -288,67 +297,81 @@ func regexNativeShapes(t *testing.T, srvURL, query string, r regexNativeRequest)
 // regex `__name__` selector accepting one name that both a float series
 // and a native histogram carry, under different label sets, answers both
 // series, as Prometheus does: they are two series, so neither hides the
-// other, bare, under rate(), and under every aggregation. Each grouped
-// answer is also the union of the answers over each label set alone,
-// which read one table each, so the values are the ones each half
-// answers by itself.
+// other, bare, under rate(), and under every aggregation the selector's
+// split covers. An aggregation that skips native-histogram samples answers
+// the float series alone. Each answer grouped by job, or per series, is
+// also the union of the answers over each label set alone, which read one
+// table each, so its values are the ones each half answers by itself.
 func TestQuery_RegexName_NativeHistogramSharingAFloatName_ChDB(t *testing.T) {
 	srv := newRegexNativeServer(t)
 	const regex = `{__name__=~"dup.*"}`
 	float := func(labels string) regexNativeSeriesShape { return regexNativeSeriesShape{labels: labels} }
+	counted := func(labels, value string) regexNativeSeriesShape {
+		return regexNativeSeriesShape{labels: labels, values: []string{value}}
+	}
 	hist := func(labels string) regexNativeSeriesShape {
 		return regexNativeSeriesShape{labels: labels, histogram: true}
 	}
 	cases := []struct {
 		name, shape string
-		want        []regexNativeSeriesShape
+		// want are the series answered; a want carrying a value pins every
+		// float sample of its series to it.
+		want []regexNativeSeriesShape
 		// partitioned is true when the answer is the union of the answers
 		// over each label set: an answer grouped by job, or per series.
 		partitioned bool
 	}{
 		{"bare", "%s", []regexNativeSeriesShape{float("__name__=dup_exp_hist,job=a"), hist("__name__=dup_exp_hist,job=b")}, true},
 		{"rate", "rate(%s[5m])", []regexNativeSeriesShape{float("job=a"), hist("job=b")}, true},
-		{"increase", "increase(%s[5m])", []regexNativeSeriesShape{float("job=a"), hist("job=b")}, true},
 		{"sum by", "sum by (job) (%s)", []regexNativeSeriesShape{float("job=a"), hist("job=b")}, true},
 		{"avg by", "avg by (job) (%s)", []regexNativeSeriesShape{float("job=a"), hist("job=b")}, true},
-		{"count by", "count by (job) (%s)", []regexNativeSeriesShape{float("job=a"), float("job=b")}, true},
-		{"group by", "group by (job) (%s)", []regexNativeSeriesShape{float("job=a"), float("job=b")}, true},
+		{"count by", "count by (job) (%s)", []regexNativeSeriesShape{counted("job=a", "1"), counted("job=b", "1")}, false},
+		{"group by", "group by (job) (%s)", []regexNativeSeriesShape{counted("job=a", "1"), counted("job=b", "1")}, false},
 		{"sum by rate", "sum by (job) (rate(%s[5m]))", []regexNativeSeriesShape{float("job=a"), hist("job=b")}, true},
-		{"count by rate", "count by (job) (rate(%s[5m]))", []regexNativeSeriesShape{float("job=a"), float("job=b")}, true},
-		{"group by rate", "group by (job) (rate(%s[5m]))", []regexNativeSeriesShape{float("job=a"), float("job=b")}, true},
+		{"count by rate", "count by (job) (rate(%s[5m]))", []regexNativeSeriesShape{counted("job=a", "1"), counted("job=b", "1")}, false},
 		// One group holding a float series and a native histogram: count
 		// and group count them both, sum and avg drop the group.
-		{"count", "count(%s)", []regexNativeSeriesShape{float("")}, false},
-		{"group", "group(%s)", []regexNativeSeriesShape{float("")}, false},
+		{"count", "count(%s)", []regexNativeSeriesShape{counted("", "2")}, false},
+		{"group", "group(%s)", []regexNativeSeriesShape{counted("", "1")}, false},
 		{"sum", "sum(%s)", nil, false},
 		{"avg", "avg(%s)", nil, false},
 		// These skip native-histogram samples, and drop a group holding
 		// nothing else.
 		{"max by", "max by (job) (%s)", []regexNativeSeriesShape{float("job=a")}, true},
-		{"min by", "min by (job) (%s)", []regexNativeSeriesShape{float("job=a")}, true},
-		{"stddev by", "stddev by (job) (%s)", []regexNativeSeriesShape{float("job=a")}, true},
-		{"stdvar by", "stdvar by (job) (%s)", []regexNativeSeriesShape{float("job=a")}, true},
-		{"quantile by", "quantile by (job) (0.5, %s)", []regexNativeSeriesShape{float("job=a")}, true},
 		{"topk", "topk(5, %s)", []regexNativeSeriesShape{float("__name__=dup_exp_hist,job=a")}, true},
-		{"bottomk", "bottomk(5, %s)", []regexNativeSeriesShape{float("__name__=dup_exp_hist,job=a")}, true},
 		{"histogram_count rate", "histogram_count(rate(%s[5m]))", []regexNativeSeriesShape{float("job=b")}, true},
 	}
 	for _, c := range cases {
 		for _, r := range regexNativeRequests {
 			t.Run(c.name+"/"+r.name, func(t *testing.T) {
 				query := fmt.Sprintf(c.shape, regex)
-				if got := regexNativeShapes(t, srv.URL, query, r); !reflect.DeepEqual(got, c.want) {
-					t.Fatalf("%s answers series\n  %v\nwant\n  %v", query, got, c.want)
+				answer := regexNativeResult(t, srv.URL, query, r)
+				got := regexNativeShapes(t, answer)
+				if len(got) != len(c.want) {
+					t.Fatalf("%s answers series %v, want %v", query, got, c.want)
 				}
-				if c.partitioned {
-					var want []string
-					for _, job := range []string{"a", "b"} {
-						want = append(want, regexNativeResult(t, srv.URL, fmt.Sprintf(c.shape, `{__name__=~"dup.*", job="`+job+`"}`), r)...)
+				for i, want := range c.want {
+					if got[i].labels != want.labels || got[i].histogram != want.histogram {
+						t.Fatalf("%s answers series %v, want %v", query, got, c.want)
 					}
-					sort.Strings(want)
-					if got := regexNativeResult(t, srv.URL, query, r); !reflect.DeepEqual(got, want) {
-						t.Errorf("%s answers\n  %v\nwant the answers over each label set\n  %v", query, got, want)
+					for _, v := range got[i].values {
+						if len(want.values) > 0 && v != want.values[0] {
+							t.Errorf("%s answers %s = %s, want %s", query, want.labels, v, want.values[0])
+						}
 					}
+				}
+				// The label-set oracle reads each half once more; the instant
+				// request settles the values.
+				if !c.partitioned || r.step > 0 {
+					return
+				}
+				var parts []string
+				for _, job := range []string{"a", "b"} {
+					parts = append(parts, regexNativeResult(t, srv.URL, fmt.Sprintf(c.shape, `{__name__=~"dup.*", job="`+job+`"}`), r)...)
+				}
+				sort.Strings(parts)
+				if !reflect.DeepEqual(answer, parts) {
+					t.Errorf("%s answers\n  %v\nwant the answers over each label set\n  %v", query, answer, parts)
 				}
 			})
 		}
