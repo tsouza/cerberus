@@ -10,14 +10,17 @@
 package tempo_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tsouza/cerberus/internal/api/tempo"
 	"github.com/tsouza/cerberus/internal/chclienttest"
@@ -335,4 +338,73 @@ func conditionGroupTagNames(t *testing.T, srv *httptest.Server, scope, q string)
 	}
 	sort.Strings(names)
 	return strings.Join(names, " ")
+}
+
+// longLenientTagQueries are #4735's three queries, past the lexer's first
+// 1 KiB chunk, and scoped forms of the first two, which narrow when they
+// parse. Reference Tempo's lenient parse recovers none of the first two,
+// and the third with a branch whose matcher lost its value at a chunk
+// boundary (pinned against the reference in test/agpl_oracle), so the tag
+// routes narrow by none of them.
+func longLenientTagQueries() map[string]string {
+	branches := func(attr string, n int) string {
+		parts := make([]string, n)
+		for i := range parts {
+			parts[i] = attr + " = " + strconv.Itoa(i)
+		}
+		return "{ " + strings.Join(parts, " || ") + " }"
+	}
+	return map[string]string{
+		"85 && before an integer":        "{ " + strings.Repeat(`.a = "x" && `, 85) + ".a = 1 }",
+		"1,819 || branches":              branches(".a", 1_819),
+		"2,001 || branches":              branches(".a", 2_001),
+		"85 scoped && before an integer": "{ " + strings.Repeat(`span.a = "xxxxxxxxx" && `, 85) + "span.a = 1 }",
+		"1,400 scoped || branches":       branches("span.a", 1_400),
+	}
+}
+
+// TestTagDiscoveryLongLenientQueries_ChDB pins #4735 on the tag routes:
+// each of longLenientTagQueries narrows neither V2 tag route, over HTTP or
+// gRPC, as reference Tempo narrows neither: the values and span-scope
+// names are the whole window's.
+func TestTagDiscoveryLongLenientQueries_ChDB(t *testing.T) {
+	c := chclienttest.NewChDB(t)
+	c.Seed(t, materializedSelectDDL)
+	c.Seed(t, conditionGroupsSeed)
+	h := tempo.New(c, linklessTraces(), "v-test", nil)
+	mux := http.NewServeMux()
+	h.Mount(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	start, end := time.Unix(1777593600, 0).UTC(), time.Unix(1777680000, 0).UTC()
+	const wantValues, wantNames = "0 1 2", "child.index"
+	for name, q := range longLenientTagQueries() {
+		t.Run(name, func(t *testing.T) {
+			if got := conditionGroupTagValues(t, srv, "span.child.index", q); got != wantValues {
+				t.Errorf("http values %q, want %q", got, wantValues)
+			}
+			if got := conditionGroupSpanTagNames(t, srv, q); got != wantNames {
+				t.Errorf("http names %q, want %q", got, wantNames)
+			}
+			r, err := h.ResolveTagName("span.child.index")
+			if err != nil {
+				t.Fatal(err)
+			}
+			values, _, err := h.FetchTagValues(context.Background(), r, tempo.TagValuesRouteV2, q, start, end)
+			if got := strings.Join(values, " "); err != nil || got != wantValues {
+				t.Errorf("grpc values %q, %v; want %q", got, err, wantValues)
+			}
+			scopes, err := h.CollectAttributeTagScopes(context.Background(), "span", tempo.TagsRouteV2, q, start, end)
+			var names []string
+			for _, s := range scopes {
+				if s.Name == "span" {
+					names = append(names, s.Tags...)
+				}
+			}
+			sort.Strings(names)
+			if got := strings.Join(names, " "); err != nil || got != wantNames {
+				t.Errorf("grpc names %q, %v; want %q", got, err, wantNames)
+			}
+		})
+	}
 }

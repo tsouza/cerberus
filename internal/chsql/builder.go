@@ -1003,6 +1003,9 @@ func anchoredRegexMatch(op chplan.BinaryOp, subject Frag, reading subjectReading
 }
 
 func (b *Builder) exprBinary(bx *chplan.Binary) error {
+	if operands, long := longLogicalChain(bx); long {
+		return b.exprLogicalChain(bx.Op, operands)
+	}
 	switch bx.Op {
 	case chplan.OpMatch, chplan.OpNotMatch:
 		b.regexMatcher(bx.Op, func(fb *Builder) { _ = fb.Expr(bx.Left) }, readingOf(bx.Left), bx.Right)

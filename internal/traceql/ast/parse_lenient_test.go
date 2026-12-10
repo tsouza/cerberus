@@ -1,6 +1,11 @@
 package ast
 
-import "testing"
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"testing"
+)
 
 // TestParseLenientCleansAsTempo pins the lenient parse on reference Tempo's
 // own cases (pkg/traceql/lenient_parser_test.go): the operator of a matcher
@@ -86,3 +91,54 @@ func TestParseLenientKeepsUnrecoveredErrors(t *testing.T) {
 // Pipeline built from a slice seeded with a parsed first stage — non-empty in
 // both cases, and inductively so for nested parenthesised pipelines. The
 // guard is a post-condition check on that internal contract.
+
+// longLenientQuery is a query past the lexer's first 1 KiB chunk whose
+// lenient parse reference Tempo's ParseLenient answers, and its answer: the
+// error, or "" when it parses.
+type longLenientQuery struct {
+	name, query, err string
+}
+
+// longLenientQueries are #4735's three queries and scoped forms of the first
+// two, which the tag routes narrow by when they parse. Each holds a token
+// whose lookahead reads past a chunk boundary, losing input, in the query
+// and in the text the lenient parse writes back: the first two fail there
+// as they fail the strict parse, and the third, whose text spaces its
+// tokens elsewhere, parses. The errors are reference Tempo's
+// (lenient_parser.go, pinned in test/agpl_oracle's lenient differential).
+func longLenientQueries() []longLenientQuery {
+	branches := func(attr string, n int) string {
+		parts := make([]string, n)
+		for i := range parts {
+			parts[i] = attr + " = " + strconv.Itoa(i)
+		}
+		return "{ " + strings.Join(parts, " || ") + " }"
+	}
+	return []longLenientQuery{
+		{"85 && before an integer", "{ " + strings.Repeat(`.a = "x" && `, 85) + ".a = 1 }", "parse error at line 1, col 1025: syntax error: unexpected $end"},
+		{"1,819 || branches", branches(".a", 1_819), "parse error at line 1, col 22529: syntax error: unexpected $end"},
+		{"2,001 || branches", branches(".a", 2_001), ""},
+		{"85 scoped && before an integer", "{ " + strings.Repeat(`span.a = "xxxxxxxxx" && `, 85) + "span.a = 1 }", "parse error at line 1, col 2049: syntax error: unexpected $end"},
+		{"1,400 scoped || branches", branches("span.a", 1_400), "parse error at line 1, col 22529: syntax error: unexpected $end"},
+	}
+}
+
+// TestParseLenientRecoversAsTempoPastOneChunk pins #4735: past the lexer's
+// first 1 KiB chunk, the lenient parse recovers exactly the queries
+// reference Tempo's recovers, because it parses the text it writes back, as
+// Tempo does, where its chunk boundaries fall, and returns the original
+// error for the others. None of the queries narrows tag discovery: those
+// that fail yield no condition group, and the one that parses holds a
+// branch, its matcher's value lost at a chunk boundary, with no predicate.
+func TestParseLenientRecoversAsTempoPastOneChunk(t *testing.T) {
+	t.Parallel()
+	for _, tc := range longLenientQueries() {
+		_, err := ParseLenient(tc.query)
+		if got := fmt.Sprint(err); (tc.err == "" && err != nil) || (tc.err != "" && got != tc.err) {
+			t.Errorf("%s: ParseLenient error %v; want %q", tc.name, err, tc.err)
+		}
+		if groups, err := ExtractConditionGroups(tc.query); groups.Len() != 0 || err != nil {
+			t.Errorf("%s: ExtractConditionGroups = %s, %v; want no groups and no error", tc.name, renderGroups(groups), err)
+		}
+	}
+}

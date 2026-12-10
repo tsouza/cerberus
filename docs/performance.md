@@ -118,6 +118,14 @@ the plan before any rule runs.
   chain longer than
   4,096 operations is computed in `arrayFold`s over its operands; a shorter one
   keeps its nested operations.
+- **Logical chains.** A chain of more than 32 `AND` (or `OR`) operands, such
+  as a TraceQL filter of hundreds of `&&` comparisons, renders as one
+  `and(…)` (or `or(…)`) call over its distinct operands, so its SQL nests no
+  deeper however long the chain is, within ClickHouse's `max_parser_depth`,
+  and a comparison the chain repeats is written once. A shorter chain keeps
+  its nested `(a AND b) AND c` form. A tag-discovery `q` whose OR branches
+  expand into condition groups is narrowed by its AND conditions written
+  once beside the disjunction of each group's own conditions.
 
 ### Optimizer (`internal/optimizer`)
 
