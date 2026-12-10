@@ -251,7 +251,9 @@ func (c *Client) prepareQuery(query string) string {
 // that order, or the Loki log-stream shape (Line, Attributes,
 // TimeUnix[, Metadata]), which carries no Value column; the Attributes
 // column is rewritten to toJSONString(…) before the round-trip and
-// JSON-decoded back to a map[string]string on the Go side.
+// JSON-decoded back to a map[string]string on the Go side, and its
+// ClickHouse type is held to the native label-map scan contract (see
+// checkLabelMaps).
 func (c *Client) Query(ctx context.Context, query string, args ...any) ([]chclient.Sample, error) {
 	if c.err != nil {
 		return nil, c.err
@@ -385,6 +387,10 @@ func (c *Client) Query(ctx context.Context, query string, args ...any) ([]chclie
 	if err := testsql.TolerantRowsErr(rows.Err()); err != nil {
 		return nil, fmt.Errorf("chclienttest: rows.Err: %w", err)
 	}
+	_ = rows.Close()
+	if err := c.checkLabelMaps(ctx, query, args, sampleLabelsColumn); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -517,6 +523,12 @@ func (c *Client) QueryDetectedFieldRows(ctx context.Context, query string, args 
 	if err := testsql.TolerantRowsErr(rows.Err()); err != nil {
 		return nil, fmt.Errorf("chclienttest: rows.Err: %w", err)
 	}
+	_ = rows.Close()
+	if err := c.checkLabelMaps(ctx, query, args,
+		detectedFieldAttributesColumn, detectedFieldResourceColumn,
+		detectedFieldLogfmtColumn, detectedFieldJSONColumn); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -602,6 +614,10 @@ func (c *Client) QueryExemplars(ctx context.Context, query string, args ...any) 
 	if err := testsql.TolerantRowsErr(rows.Err()); err != nil {
 		return nil, fmt.Errorf("chclienttest: rows.Err: %w", err)
 	}
+	_ = rows.Close()
+	if err := c.checkLabelMaps(ctx, query, args, exemplarAttributesColumn, exemplarExemplarAttributesColumn); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -633,6 +649,10 @@ func (c *Client) QueryLabelSets(ctx context.Context, query string, args ...any) 
 	}
 	if err := testsql.TolerantRowsErr(rows.Err()); err != nil {
 		return nil, fmt.Errorf("chclienttest: rows.Err: %w", err)
+	}
+	_ = rows.Close()
+	if err := c.checkLabelMaps(ctx, query, args, labelSetColumn); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -750,6 +770,10 @@ func (c *Client) QueryIndexVolume(ctx context.Context, query string, args ...any
 	}
 	if err := testsql.TolerantRowsErr(rows.Err()); err != nil {
 		return nil, fmt.Errorf("chclienttest: rows.Err: %w", err)
+	}
+	_ = rows.Close()
+	if err := c.checkLabelMaps(ctx, query, args, indexVolumeLabelsColumn); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
