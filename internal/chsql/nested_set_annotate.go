@@ -529,19 +529,29 @@ func (e *emitter) traceScope(n chplan.Node, traceIDCol string, chains bool) (Fra
 		}
 	}
 	if left != nil {
-		union := func() (Frag, error) { return e.unionTraceScopeFrag(left, right, traceIDCol) }
-		if chains {
-			if chain, ok := e.spansetChainOf(n); ok && chain.folds(e.literals != nil) {
-				rows := func() (Frag, error) { return e.leafTraceScopeFrag(chain.scopeRows(), traceIDCol) }
-				if chain.annotate != nil {
-					return rows()
-				}
-				return e.fragWithinBound(union, rows)
-			}
-		}
-		return union()
+		return e.relationTraceScope(n, left, right, traceIDCol, chains)
 	}
 	return e.leafTraceScopeFrag(n, traceIDCol)
+}
+
+// relationTraceScope is traceScope of n, a set operation or a structural
+// relation over left and right: the union of their scopes, or, with chains
+// set, the scope of a folded chain's operands' spans where traceScopeFrag
+// takes it.
+func (e *emitter) relationTraceScope(n, left, right chplan.Node, traceIDCol string, chains bool) (Frag, error) {
+	union := func() (Frag, error) { return e.unionTraceScopeFrag(left, right, traceIDCol) }
+	if !chains {
+		return union()
+	}
+	chain, ok := e.spansetChainOf(n)
+	if !ok || !chain.folds(e.literals != nil) {
+		return union()
+	}
+	rows := func() (Frag, error) { return e.leafTraceScopeFrag(chain.scopeRows(), traceIDCol) }
+	if chain.annotate != nil {
+		return rows()
+	}
+	return e.fragWithinBound(union, rows)
 }
 
 // leafTraceScopeFrag renders `(SELECT <traceIDCol> FROM <n>)`, the
