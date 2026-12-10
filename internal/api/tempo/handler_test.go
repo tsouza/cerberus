@@ -949,36 +949,36 @@ func TestSearch_SQLProjectsParentSpanId(t *testing.T) {
 	// classify each row's root status. Substring search keeps the
 	// pin robust against unrelated SQL whitespace / arg-positional
 	// shifts.
-	if !strings.Contains(q.lastSQL, "ParentSpanId") {
-		t.Errorf("emitted SQL must project ParentSpanId; got %s", q.lastSQL)
+	if !strings.Contains(q.querySQL, "ParentSpanId") {
+		t.Errorf("emitted SQL must project ParentSpanId; got %s", q.querySQL)
 	}
 	// The reserved key string is parameterised — find it in the args.
 	var sawParentSpanIDKey bool
-	for _, a := range q.lastArgs {
+	for _, a := range q.queryArgs {
 		if s, ok := a.(string); ok && s == "__cerberus_parentSpanID" {
 			sawParentSpanIDKey = true
 			break
 		}
 	}
 	if !sawParentSpanIDKey {
-		t.Errorf("emitted SQL args must include reserved __cerberus_parentSpanID slot; got args=%v", q.lastArgs)
+		t.Errorf("emitted SQL args must include reserved __cerberus_parentSpanID slot; got args=%v", q.queryArgs)
 	}
 	// The reserved __cerberus_spanID slot must ride the same map —
 	// toTraceSummaries builds the per-trace SpanSets from it, and
 	// Grafana's tableType='spans' transform (the Traces Drilldown
 	// trace list) renders zero rows for summaries without spanSets.
-	if !strings.Contains(q.lastSQL, "SpanId") {
-		t.Errorf("emitted SQL must project SpanId; got %s", q.lastSQL)
+	if !strings.Contains(q.querySQL, "SpanId") {
+		t.Errorf("emitted SQL must project SpanId; got %s", q.querySQL)
 	}
 	var sawSpanIDKey bool
-	for _, a := range q.lastArgs {
+	for _, a := range q.queryArgs {
 		if s, ok := a.(string); ok && s == "__cerberus_spanID" {
 			sawSpanIDKey = true
 			break
 		}
 	}
 	if !sawSpanIDKey {
-		t.Errorf("emitted SQL args must include reserved __cerberus_spanID slot; got args=%v", q.lastArgs)
+		t.Errorf("emitted SQL args must include reserved __cerberus_spanID slot; got args=%v", q.queryArgs)
 	}
 }
 

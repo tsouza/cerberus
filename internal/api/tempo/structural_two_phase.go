@@ -184,10 +184,14 @@ type SearchRun struct {
 //     traces in phase A (searchChoice, complemented by the overlapping
 //     traces outside the window) and reads them drained in phase B.
 //
-// The plain shape drains inside its own plan (chplan.SearchTraceLimit's Rank),
-// as does the structure tab's bounded nested-set numbering (its
-// BoundedTraceScope gate chooses the traces), and stays on the single-query
-// path, as does every other shape.
+// The plain shape, and a by() or coalesce() stage over it, drain inside their
+// own plan (chplan.SearchTraceLimit's Rank) and run as one query choosing the
+// traces with a matching span inside the request window; while those leave
+// places free, the overlapping traces whose matches all lie outside it fill
+// them in statements of their own (runTraceLimitComplemented). The structure
+// tab's bounded nested-set numbering (its BoundedTraceScope gate chooses the
+// traces, complement included) stays on the single-query path, as does every
+// other shape.
 //
 // The structural split is default-on, switchable off
 // (CERBERUS_TEMPO_STRUCTURAL_TWO_PHASE=false); switched off, the split's
@@ -257,8 +261,66 @@ func (h *Handler) searchResult(ctx context.Context, query string, limit int) (Se
 	if drain {
 		return h.runComplemented(ctx, query, plan, meta, limit)
 	}
+	if complementedTraceLimit(plan) != nil {
+		return h.runTraceLimitComplemented(ctx, plan, meta, limit)
+	}
 	res, err := h.Engine.QueryPlan(ctx, h.lang, plan, meta)
 	return SearchRun{Result: res}, err
+}
+
+// complementedTraceLimit is the chplan.SearchTraceLimit bounding plan's rows
+// whose choice is complemented by the overlapping traces outside the request
+// window (the plain shape, and a by() or coalesce() stage over it), nil when
+// plan has none.
+func complementedTraceLimit(plan chplan.Node) *chplan.SearchTraceLimit {
+	var found *chplan.SearchTraceLimit
+	chplan.Walk(plan, func(n chplan.Node) bool {
+		if stl, ok := n.(*chplan.SearchTraceLimit); ok && stl.Complement != nil {
+			found = stl
+		}
+		return found == nil
+	})
+	return found
+}
+
+// runTraceLimitComplemented runs a search whose rows a complemented
+// chplan.SearchTraceLimit bounds as complementShort completes a single
+// statement: first without its complement — the statement choosing the
+// newest traces with a matching span inside the request window, all a window
+// that fills the limit needs — then, only while those leave places free, the
+// complement's choice (chplan.ChosenTraces.Rest) and the read of the traces it
+// adds (plan with the SearchTraceLimit replaced by its drain, withoutTraceLimit).
+// Sent apart, neither statement repeats the search's filter more often than
+// a search with no complement does, however long the query.
+func (h *Handler) runTraceLimitComplemented(ctx context.Context, plan chplan.Node, meta engine.Meta, limit int) (SearchRun, error) {
+	ranked := chplan.CloneNode(plan)
+	stl := complementedTraceLimit(ranked)
+	choice := stl.Choice(h.Schema.TraceIDColumn, h.Schema.TimestampColumn)
+	stl.Complement, stl.Overlap = nil, chplan.TraceOverlap{}
+	res, err := h.Engine.QueryPlan(ctx, h.lang, ranked, meta)
+	if err != nil {
+		return SearchRun{}, err
+	}
+	run := SearchRun{Result: res}
+	first := summaryTraceIDs(toTraceSummaries(run.Samples, DefaultSpansPerSpanSet))
+	if len(first) >= limit {
+		return run, nil
+	}
+	return h.appendRest(ctx, run, choice.Rest(first), withoutTraceLimit(chplan.CloneNode(plan)))
+}
+
+// withoutTraceLimit is plan with its SearchTraceLimit replaced by the drain
+// it bounds (its Input): the read of whichever traces a caller restricts it
+// to.
+func withoutTraceLimit(plan chplan.Node) chplan.Node {
+	if stl, ok := plan.(*chplan.SearchTraceLimit); ok {
+		return stl.Input
+	}
+	out, _ := chplan.RewriteChildren(plan, func(child chplan.Node) (chplan.Node, bool) {
+		rewritten := withoutTraceLimit(child)
+		return rewritten, rewritten != child
+	})
+	return out
 }
 
 // runComplemented runs a draining search in two phases: phase A chooses the
@@ -314,7 +376,12 @@ func (h *Handler) complementShort(ctx context.Context, query string, plan chplan
 	if err != nil {
 		return SearchRun{}, err
 	}
-	rest := searchChoice(ctx, plan, chplan.CloneNode(drained), h.Schema, limit).Rest(first)
+	return h.appendRest(ctx, run, searchChoice(ctx, plan, chplan.CloneNode(drained), h.Schema, limit).Rest(first), drained)
+}
+
+// appendRest appends to run the rows drained reads for the traces rest
+// chooses, run as it is when rest is nil or chooses none.
+func (h *Handler) appendRest(ctx context.Context, run SearchRun, rest *chplan.ChosenTraces, drained chplan.Node) (SearchRun, error) {
 	if rest == nil {
 		return run, nil
 	}

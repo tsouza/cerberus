@@ -8,11 +8,10 @@
 // window W first. Only while fewer than `limit` of them match does it read
 // the same search over W widened by CERBERUS_TEMPO_MAX_TRACE_DURATION (W+)
 // and the extents of those traces, to fill the places with the overlapping
-// traces whose matches lie outside W. A single-statement choice (the plain
-// shape's SearchTraceLimit, the structure tab's root scope) gates every leaf
-// of that complement on the ranking leaving places free, so ClickHouse reads
-// none of it otherwise; a two-statement choice sends the complement's
-// statement only then.
+// traces whose matches lie outside W. A single-statement choice (the
+// structure tab's root scope) gates every leaf of that complement on the
+// ranking leaving places free, so ClickHouse reads none of it otherwise; any
+// other search sends the complement's statement only then.
 //
 // This guard seeds a spans table partitioned by the hour with traces whose
 // four spans lie a minute apart and drives the real handler:
@@ -103,6 +102,20 @@ SETTINGS max_partitions_per_insert_block = 0`,
 // limit as a bound argument and is left as it is.
 var complementGate = regexp.MustCompile("length\\(`?_cerberus_chosen_first`?\\) < " + strconv.Itoa(overlapChoiceSearchLimit))
 
+// complementGateClosed and complementGateOpen replace complementGate with a
+// condition on the same scalar that is false, and true, whatever traces the
+// ranking chose: ClickHouse evaluates the ranking's scalar for each as it
+// does for the gate, so the reads differ only by what the complement reads.
+const (
+	complementGateClosed = "length(_cerberus_chosen_first) < 0"
+	complementGateOpen   = "length(_cerberus_chosen_first) >= 0"
+)
+
+// overlapChoiceStructureQuery is the Traces Drilldown structure tab's
+// search, whose nested-set numbering chooses its traces by their roots in
+// one statement.
+const overlapChoiceStructureQuery = `({ nestedSetParent < 0 } &>> { kind = server }) || ({ nestedSetParent < 0 }) | select(nestedSetParent, nestedSetLeft, nestedSetRight)`
+
 // maxRowsRead bounds rowsRead's search: far above anything a statement over
 // the corpus reads.
 const maxRowsRead int64 = 1 << 30
@@ -159,8 +172,9 @@ func TestSearchOverlapChoice_ChDB(t *testing.T) {
 			// as a statement of its own.
 			singleStatement bool
 		}{
-			{`{ name = "op-0" }`, true},
-			{`{ name = "op-3" } | by(name)`, true},
+			{overlapChoiceStructureQuery, true},
+			{`{ name = "op-0" }`, false},
+			{`{ name = "op-3" } | by(name)`, false},
 			{`{ name = "op-0" } >> { name = "op-3" }`, false},
 			{`{ name = "op-0" } && { name = "op-1" }`, false},
 			{`{ } | count() > 3`, false},
@@ -186,8 +200,8 @@ func TestSearchOverlapChoice_ChDB(t *testing.T) {
 					}
 					gated++
 					closed, open := st, st
-					closed.sql = complementGate.ReplaceAllString(st.sql, "0")
-					open.sql = complementGate.ReplaceAllString(st.sql, "1")
+					closed.sql = complementGate.ReplaceAllString(st.sql, complementGateClosed)
+					open.sql = complementGate.ReplaceAllString(st.sql, complementGateOpen)
 					read, readClosed, readOpen := rowsRead(t, c, st), rowsRead(t, c, closed), rowsRead(t, c, open)
 					t.Logf("statement %d reads %d rows; %d with its complement closed, %d open", i, read, readClosed, readOpen)
 					if read != readClosed {
@@ -217,6 +231,7 @@ func TestSearchOverlapChoice_ChDB(t *testing.T) {
 			`{ name = "op-1" } && { name = "op-2" }`,
 			`{ } | count() > 3`,
 			`{ name = "op-3" } | by(name)`,
+			overlapChoiceStructureQuery,
 		} {
 			t.Run(query, func(t *testing.T) {
 				ids, _ := search(t, query, start, end)
@@ -235,6 +250,9 @@ func rowsReadWithin(t *testing.T, c *chclienttest.Client, st recordedStatement, 
 	t.Helper()
 	ctx := chclient.WithQuerySetting(context.Background(), "max_rows_to_read", bound)
 	ctx = chclient.WithQuerySetting(ctx, "read_overflow_mode", "throw")
+	// One reading thread: the limit is checked block by block, and blocks
+	// read in parallel reach it in an order that varies between runs.
+	ctx = chclient.WithQuerySetting(ctx, "max_threads", 1)
 	_, err := c.QueryStrings(ctx, "SELECT toString(count()) FROM ("+st.sql+")", st.args...)
 	return err
 }

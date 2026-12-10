@@ -655,9 +655,9 @@ all start before the window but one of which ends inside it would be missed,
 and a `TraceId IN (...)` read of it spans every partition of the lookup table
 for more than a few hundred ids (#4668).
 
-In one statement — the plain shape's `SearchTraceLimit`, the structure tab's
-root scope, and the spec lanes — the complement is computed in the same
-statement as the ranking, behind a condition on the ranking's scalar
+In one statement — the structure tab's root scope and the spec lanes — the
+complement is computed in the same statement as the ranking, behind a
+condition on the ranking's scalar
 (`length(_cerberus_chosen_first) < limit`). ClickHouse substitutes the scalar
 before it plans the rest, so a false condition folds the complement's read
 away. That alone left the right side of a join evaluated (0.67M rather than
@@ -669,6 +669,16 @@ twenty times slower, so a complement holding one is gated by the outer
 condition alone. The handler's two-phase shapes run the complement as a
 statement of their own, only when the ranking leaves places free, which needs
 no such gate.
+
+The plain shape, and a by() or coalesce() stage over it, run their complement
+as a statement of its own too. In one statement the ranking, the complement
+and the complement's overlap test each repeat the search's filter, so a query
+at the expression-size cap rendered past ClickHouse's `max_query_size`: a
+128 KiB chain of `||` comparisons rendered 347 KB with its arguments bound,
+against 208 KB for the ranking and drain alone and the 262,144-byte limit.
+Sent apart, no statement repeats the filter more often than a search with no
+complement does, and a window that fills the limit sends exactly the
+statement it sent before the complement existed.
 
 A spanset aggregate answers with its value over the whole trace, so a search
 ending in one reads its rows over the widened window for the traces with an

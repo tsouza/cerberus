@@ -105,7 +105,10 @@ func TestSearch_SpanNamePopulatedWhenQueryNamesIntrinsic(t *testing.T) {
 			srv := newServer(q, "v-test")
 			t.Cleanup(srv.Close)
 
-			resp, err := http.Get(srv.URL + "/api/search?q=" + url.QueryEscape(tc.query))
+			// One trace fills limit=1, so the search sends no statement
+			// for the overlapping traces outside the window, whose ids this
+			// stub would answer with the same trace again.
+			resp, err := http.Get(srv.URL + "/api/search?limit=1&q=" + url.QueryEscape(tc.query))
 			if err != nil {
 				t.Fatalf("GET: %v", err)
 			}
