@@ -52,7 +52,7 @@ func TestQuery_AbsentMetricTable_AnswersAsNoSeries_ChDB(t *testing.T) {
 		{"gauge and sum absent", absentMetadataSchema, []string{kindHistogram, kindExp}, `nrm_g`, `nrm_h_count`},
 		{"sum absent", absentMetadataSchema, []string{kindGauge, kindHistogram, kindExp}, `nrm_c_total`, `nrm_g`},
 		{"classic histogram absent", absentMetadataSchema, []string{kindGauge, kindSum, kindExp}, `nrm_h_bucket`, `nrm_g`},
-		{"classic histogram absent, rate", absentMetadataSchema, []string{kindGauge, kindSum, kindExp}, `rate(nrm_h_bucket[5m])`, `rate(nrm_c_total[5m])`},
+		{"classic histogram absent, rate", absentMetadataSchema, []string{kindGauge, kindSum, kindExp}, `rate(nrm_h_bucket[5m])`, `rate(nrm_g[5m])`},
 		{"exponential histogram absent, companion", absentMetadataSchema, []string{kindGauge, kindSum, kindHistogram}, `nrm_e_exp_hist_count`, `nrm_g`},
 		{"exponential histogram absent", absentMetadataSchema, []string{kindGauge, kindSum, kindHistogram}, `nrm_e_exp_hist`, `nrm_g`},
 		{"sum unset", sumUnset, []string{kindGauge, kindHistogram, kindExp}, `nrm_c_total`, `nrm_g`},
