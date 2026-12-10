@@ -121,9 +121,11 @@ the plan before any rule runs.
   them, and those the trace window the fold reads already holds not at all.
   While the statement keeps within the bound, the operands' rows also hold
   the disjunction of the filters, which ClickHouse prunes them by. Filters
-  over a nested-set position read it through one numbering of the spans of
-  the trace window the fold reads, and a numbering above the chain reads the
-  traces of one scan of those spans. A float
+  over a nested-set position read it through one numbering: of every span of
+  the trace window the fold reads for a chain with a structural relation, of
+  the spans the filters' shared stages admit for a chain of set operations.
+  A numbering above such a chain reads the traces of one scan of the
+  operands' spans. A float
   arithmetic
   chain longer than
   4,096 operations is computed in `arrayFold`s over its operands; a shorter one
@@ -207,7 +209,10 @@ The typed emitter is CH-native, not ANSI-ish:
   operands, the comparisons of one value with one operator and literals of
   one kind become one `arrayAll` (for `AND`) or `arrayExists` (for `OR`) over
   their literals, the value bound once per row; an event or link
-  comparison's elements are read once into an array of values. A tall
+  comparison's elements are read once into an array of values; a regex
+  test with a literal pattern compares as its literal, and any other
+  matches each pattern of the list. A long `IN` list of literals of one kind
+  tests membership in that list. A tall
   chain's fold writes a run of operands of one such comparison as one
   `arrayMap` over their literals. Each list of literals is a `WITH` alias of
   the statement, written once however many places read it. When the compact

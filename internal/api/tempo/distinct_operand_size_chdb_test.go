@@ -133,9 +133,12 @@ const (
 // conditionGroupsSeed `name > "aN"` holds, for every N, of `charge`,
 // `render` and `settle`, whose first byte follows `a`, and of no root,
 // whose `G` precedes it, as `name > "b"` does; `name < "aN"` holds of the
-// two roots alone, as `name < "a"` does. A span's name is returned where it
-// satisfies one of the query's name conditions, which every span answered
-// does.
+// two roots alone, as `name < "a"` does. Its regexes match the whole name
+// (pkg/regexp): no name is `aN`, so `name !~ "aN"` holds of every span, as
+// `name !~ "a"` does, and no name ends in `e` and a digit, so
+// `name =~ ".*eN|ch.*"` holds of `charge` alone, as `name =~ "ch.*"` does. A
+// span's name is returned where it satisfies one of the query's name
+// conditions, which every span answered does.
 func TestDistinctComparisonFiltersAnswerTempo_ChDB(t *testing.T) {
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, materializedSelectDDL)
@@ -151,10 +154,12 @@ func TestDistinctComparisonFiltersAnswerTempo_ChDB(t *testing.T) {
 	}{
 		{"&&", `name > "aN"`, `{ name > "b" }`, []string{chargeSpan, renderSpan, settleSpan}},
 		{"||", `name < "aN"`, `{ name < "a" }`, []string{checkoutRoot, paymentsRoot}},
+		{"&&", `name !~ "aN"`, `{ name !~ "a" }`, []string{checkoutRoot, chargeSpan, renderSpan, paymentsRoot, settleSpan}},
+		{"||", `name =~ ".*eN|ch.*"`, `{ name =~ "ch.*" }`, []string{chargeSpan}},
 	}
 	for _, s := range searchSurfaces(h, srv, logicalChainStart, logicalChainEnd) {
 		for _, f := range filters {
-			t.Run(s.name+"/"+f.op, func(t *testing.T) {
+			t.Run(s.name+"/"+f.format, func(t *testing.T) {
 				q, comparisons := distinctComparisonFilter(f.op, f.format)
 				answer, spans := s.answer(t, q)
 				if !slices.Equal(spans, f.spans) {
@@ -326,4 +331,62 @@ func TestDistinctNestedSetFilterChainAnswersTempo_ChDB(t *testing.T) {
 
 func TestDistinctEventFilterChainAnswersTempo_ChDB(t *testing.T) {
 	testDistinctFilterChain(t, distinctFilterClass{"{ event.e = N }", distinctFilterFirst, distinctFilterLast})
+}
+
+// nestedSetPathSpans is the length of nestedSetPathSeed's path, and
+// nestedSetPathSkipped the position of its span the chain's filters rule
+// out.
+const (
+	nestedSetPathSpans   = 14
+	nestedSetPathSkipped = 5
+)
+
+// nestedSetPathSeed is one trace in the cap-chain request window: a path of
+// nestedSetPathSpans spans q0 → q1 → …, span qi carrying `n` = i.
+func nestedSetPathSeed() string {
+	rows := make([]string, nestedSetPathSpans)
+	for i := range rows {
+		parent := ""
+		if i > 0 {
+			parent = fmt.Sprintf("8%015d", i-1)
+		}
+		rows[i] = fmt.Sprintf("(toDateTime64('%s', 9), 'e0000000000000000000000000000003', '8%015d', '%s', 'op', 'Server', 'svc', map(), map('n', '%d'), 1000000, 'Unset', '', '', '', [], [], [], [], [], [], [])",
+			capChainStart.Add(time.Duration(30+i)*time.Second).Format("2006-01-02 15:04:05.000"), i, parent, i)
+	}
+	return "INSERT INTO otel_traces VALUES " + strings.Join(rows, ", ")
+}
+
+// TestNestedSetChainWalksWholeTrees_ChDB pins that a chain of nested-set
+// filters folded over one numbering reads every span of the trees it walks,
+// those its filters rule out beneath their numbering included: in
+// `({ span.n != 5 } | { nestedSetLeft = 1 }) >> ({ span.n != 5 } |
+// { nestedSetLeft > 0 })` and eight more `>>` of the second operand, each
+// relation keeps the spans of the right side with an ancestor among the
+// left side's, through q5 or not, as reference Tempo's DescendantOf reads
+// the nested-set positions of the whole trace. The root q0 starts it, each
+// relation drops the shallowest span left, and nine leave q10 to q13, on
+// HTTP and gRPC search.
+func TestNestedSetChainWalksWholeTrees_ChDB(t *testing.T) {
+	ch := chclienttest.NewChDB(t)
+	ch.Seed(t, eventLinkDDL)
+	ch.Seed(t, nestedSetPathSeed())
+	h := tempo.New(ch, schema.DefaultOTelTraces(), "v-test", nil)
+	mux := http.NewServeMux()
+	h.Mount(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	const relations = 9
+	skip := "{ span.n != " + strconv.Itoa(nestedSetPathSkipped) + " }"
+	q := "(" + skip + " | { nestedSetLeft = 1 })" + strings.Repeat(" >> ("+skip+" | { nestedSetLeft > 0 })", relations)
+	var want []string
+	for i := relations + 1; i < nestedSetPathSpans; i++ {
+		want = append(want, fmt.Sprintf("8%015d", i))
+	}
+	for _, s := range searchSurfaces(h, srv, capChainStart, capChainEnd) {
+		t.Run(s.name, func(t *testing.T) {
+			if _, spans := s.answer(t, q); !slices.Equal(spans, want) {
+				t.Errorf("answered spans %v; want %v", spans, want)
+			}
+		})
+	}
 }

@@ -107,7 +107,7 @@ func literalTableAlias(i int) string {
 
 // declare declares each list on q, as an array literal of its literals
 // each rendered as the comparison it came from renders it, but for a list of
-// floats: their shortest decimal texts in an array cast to Array(Float64)
+// floats: their decimal texts (InlineLit) in an array cast to Array(Float64)
 // once, which types each a Float64 as a comparison's `toFloat64(?)` does,
 // where a bound float costs the cast clickhouse-go writes around it.
 func (t *literalTables) declare(q *QueryBuilder) {
@@ -186,6 +186,9 @@ var literalComparisonOps = map[chplan.BinaryOp]bool{
 func literalComparisonOf(x chplan.Expr) (literalComparison, bool) {
 	switch v := x.(type) {
 	case *chplan.Binary:
+		if c, ok := regexComparisonOf(v); ok {
+			return c, true
+		}
 		if literalComparisonOps[v.Op] && listedLiteral(v.Right) && !listedLiteral(v.Left) {
 			return literalComparison{value: v.Left, op: v.Op, lit: v.Right}, true
 		}
@@ -195,6 +198,26 @@ func literalComparisonOf(x chplan.Expr) (literalComparison, bool) {
 		}
 	}
 	return literalComparison{}, false
+}
+
+// regexComparisonOf reads a regex test of a value with a string pattern as
+// the comparison the Builder renders it as (Builder.regexMatcher): a pattern
+// whose anchored form matches one literal alone as `=` (`!=` for `!~`) with
+// that literal, any other as a match (or non-match) of its anchored form.
+func regexComparisonOf(v *chplan.Binary) (literalComparison, bool) {
+	pattern, ok := v.Right.(*chplan.LitString)
+	if (v.Op != chplan.OpMatch && v.Op != chplan.OpNotMatch) || !ok || listedLiteral(v.Left) {
+		return literalComparison{}, false
+	}
+	anchored := anchoredRegexPattern(pattern).(*chplan.LitString)
+	if set, ok := anchoredRegexLiteralSet(anchored.V); ok && len(set) == 1 {
+		op := chplan.OpEq
+		if v.Op == chplan.OpNotMatch {
+			op = chplan.OpNe
+		}
+		return literalComparison{value: v.Left, op: op, lit: &chplan.LitString{V: set[0]}}, true
+	}
+	return literalComparison{value: v.Left, op: v.Op, lit: anchored}, true
 }
 
 // listedLiteral reports whether x is a literal a list of literals holds: a
@@ -307,11 +330,30 @@ func (c literalComparison) boundValue() Frag {
 // holds renders the comparison of c's template of the bound value
 // (literalValueParam) with a literal (literalParam).
 func (c literalComparison) holds() Frag {
+	if c.op == chplan.OpMatch || c.op == chplan.OpNotMatch {
+		return c.matches(true)
+	}
 	if c.nested == nil {
 		return exprFrag(&chplan.Binary{Op: c.op, Left: &chplan.BareIdent{Name: literalValueParam}, Right: &chplan.BareIdent{Name: literalParam}})
 	}
 	elem := exprFrag(&chplan.Binary{Op: c.op, Left: &chplan.BareIdent{Name: literalElementParam}, Right: &chplan.BareIdent{Name: literalParam}})
 	return Call("arrayExists", Lambda1(literalElementParam, elem), BareIdent(literalValueParam))
+}
+
+// matches renders the match of the bound value with an anchored pattern of
+// the list (literalParam), negated for OpNotMatch, guarded as goRegexMatch
+// guards a subject that may hold invalid UTF-8 when readsInvalid: a pattern
+// that reads no invalid byte matches the same either way.
+func (c literalComparison) matches(readsInvalid bool) Frag {
+	reading := subjectPlain
+	if readingOf(c.value) == subjectValid {
+		reading = subjectValid
+	}
+	m := goRegexMatch(BareIdent(literalValueParam), BareIdent(literalParam), readsInvalid, reading)
+	if c.op == chplan.OpNotMatch {
+		m = Not(m)
+	}
+	return m
 }
 
 // literalGroup is the positions, among the expressions literalGroupsOf
@@ -356,6 +398,19 @@ func literalGroupsOf(exprs []chplan.Expr, keys *exprKeys, runs bool) []literalGr
 		groups = append(groups, literalGroup{at: []int{i}, comps: []literalComparison{c}})
 	}
 	return groups
+}
+
+// holds renders the comparison of g's template of the bound value with a
+// literal: for a regex template, guarded against invalid UTF-8 when one of
+// g's patterns reads an invalid byte.
+func (g literalGroup) holds() Frag {
+	c := g.comps[0]
+	if c.op != chplan.OpMatch && c.op != chplan.OpNotMatch {
+		return c.holds()
+	}
+	return c.matches(slices.ContainsFunc(g.comps, func(o literalComparison) bool {
+		return regexReadsInvalidUTF8(o.lit.(*chplan.LitString).V)
+	}))
 }
 
 // literals is the list of g's literals.
@@ -417,7 +472,7 @@ func (b *Builder) chainParts(op chplan.BinaryOp, operands []chplan.Expr) []Frag 
 			continue
 		}
 		c := g.comps[0]
-		pred := Call(fn, Lambda1(literalParam, c.holds()), BareIdent(t.alias(g.literals())))
+		pred := Call(fn, Lambda1(literalParam, g.holds()), BareIdent(t.alias(g.literals())))
 		if c.nested == nil {
 			pred = If(Call("isNull", BareIdent(literalValueParam)), InlineLit(nil), pred)
 		}
@@ -462,7 +517,7 @@ func (e *emitter) ownMarks(own []chplan.Expr) Frag {
 		flush()
 		c := g.comps[0]
 		parts = append(parts, foldBind(literalValueParam, c.boundValue(),
-			Call("arrayMap", Lambda1(literalParam, c.holds()), BareIdent(e.literals.alias(g.literals())))))
+			Call("arrayMap", Lambda1(literalParam, g.holds()), BareIdent(e.literals.alias(g.literals())))))
 	}
 	flush()
 	if len(parts) == 1 {

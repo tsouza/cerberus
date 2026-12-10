@@ -31,12 +31,14 @@ var nestedSetChainOperands = map[string]int{">>": 10, "||": 20}
 // window, read once for each of its relation's readings, and the numbering
 // above the chain scopes its walk by one scan of them. Measured on
 // ClickHouse 26.8 over foldCostSeed, the `>>` chain of ten read 979,307 rows
-// in 4.7 s against the single filter's 120,620 in 0.45 s; written
-// relationally, a numbering per operand, it read 14,166,340 rows in 44.3 s.
-// chDB 26.5 measured the same order.
+// (8.1 times the single filter's 120,620) in 4.7 s (10 times its 0.45 s);
+// written relationally, a numbering per operand, it read 14,166,340 rows
+// (117 times) in 44.3 s (98 times). chDB 26.5 on a loaded host measured
+// 7.9 and 20.5 times. Each bound lies between the two forms, well clear of
+// both.
 const (
-	maxNestedSetChainRowsRatio = 12
-	maxNestedSetChainWallRatio = 30
+	maxNestedSetChainRowsRatio = 30
+	maxNestedSetChainWallRatio = 45
 )
 
 // TestNestedSetChainCost_ChDB pins #4759's perf obligation for chains of

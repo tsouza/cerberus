@@ -626,6 +626,18 @@ literal.
 A nested-set position is the trace's alone: every numbering whose input holds
 a span of the trace numbers it the same. So a chain of nested-set filters,
 which wrote a whole numbering per operand and outgrew the bound at a dozen
-operands, folds over one numbering of the spans of the trace window the fold
-reads, and a numbering above the chain scopes its walk by one scan of the
-operands' spans rather than a union of one per operand.
+operands, folds over one numbering. A structural relation walks every span of
+a trace's tree, so that numbering holds every span of the trace window, in the
+traces the filters' shared stages admit; a stage that rules out spans of a
+trace, such as `{ span.n != 5 } | { nestedSetLeft > 0 }`, would otherwise cut
+the walk at the span it rules out. A numbering above the chain scopes its walk
+by one scan of the operands' spans rather than a union of one per operand: the
+tallest such `>>` chain written relationally read 14,166,340 rows in 44.3 s on
+ClickHouse 26.8 over the fold-cost seed, and folded reads 979,307 in 4.7 s. A
+folded chain of other filters keeps its union, whose reads it does not change
+in kind.
+
+A long `IN` list's literals sit in a list of the statement for the same reason
+as a comparison's, and a list of floats is their decimal texts cast to
+`Array(Float64)` once: clickhouse-go writes each bound float in a cast of its
+own, about 20 bytes, which at the cap is most of a float comparison's cost.

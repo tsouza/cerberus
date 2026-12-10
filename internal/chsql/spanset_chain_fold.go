@@ -105,6 +105,7 @@ type spansetChain struct {
 	// an operand that is the whole Scan; first is the index of the chain's
 	// first operand among them.
 	operands []chplan.Expr
+	distinct distinctOperands
 	first    int
 	steps    []spansetChainStep
 	// relation is one of the chain's structural relations, which all carry
@@ -202,7 +203,7 @@ func (e *emitter) checkpoint() func() {
 
 // inlinedLength is the length of a statement of n bytes once each of its
 // args is written in place of its `?`, as clickhouse-go writes it: a string
-// quoted, with each quote and backslash escaped; an integer as Go formats
+// quoted, with each quote, backslash and NUL escaped; an integer as Go formats
 // it; a float as Go formats it in a cast to Float64; a bool as 1 or 0; any
 // other value in at most inlinedValueBytes.
 func inlinedLength(n int, args []any) int64 {
@@ -211,7 +212,7 @@ func inlinedLength(n int, args []any) int64 {
 	for _, a := range args {
 		switch v := a.(type) {
 		case string:
-			total += int64(len(v) + strings.Count(v, "'") + strings.Count(v, `\`) + len("''"))
+			total += int64(len(v) + strings.Count(v, "'") + strings.Count(v, `\`) + strings.Count(v, "\x00") + len("''"))
 		case int64:
 			total += int64(len(strconv.FormatInt(v, 10)))
 		case int:
@@ -411,14 +412,64 @@ func (c *spansetChain) operand(n chplan.Node) (int, bool) {
 	} else if !c.scan.Equal(scan) || !sameNumbering(c.annotate, annotate) {
 		return 0, false
 	}
-	for i, o := range c.operands {
-		if (o == nil && pred == nil) || (o != nil && pred != nil && o.Equal(pred)) {
-			return i, true
-		}
+	if i, ok := c.distinct.find(c.operands, pred); ok {
+		return i, true
 	}
 	c.operands = append(c.operands, pred)
 	c.beneath = append(c.beneath, beneath)
+	c.distinct.add(pred, len(c.operands)-1)
 	return len(c.operands) - 1, true
+}
+
+// distinctOperands finds an operand's index among a chain's distinct
+// operands by the hash of its predicate (exprKeys), comparing it with Equal
+// only to those of the same hash, so reading a chain of thousands of
+// distinct operands is linear in them. A predicate the hash does not read
+// whole is compared with every such predicate, and a nil one with the nil
+// one.
+type distinctOperands struct {
+	keys    *exprKeys
+	byHash  map[uint64][]int
+	inexact []int
+	whole   int
+}
+
+// find returns the index of pred among operands.
+func (d *distinctOperands) find(operands []chplan.Expr, pred chplan.Expr) (int, bool) {
+	if pred == nil {
+		return d.whole - 1, d.whole > 0
+	}
+	candidates := d.inexact
+	if key := d.key(pred); key.exact {
+		candidates = d.byHash[key.hash]
+	}
+	for _, i := range candidates {
+		if operands[i].Equal(pred) {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+// add records pred as the operand at index i.
+func (d *distinctOperands) add(pred chplan.Expr, i int) {
+	if pred == nil {
+		d.whole = i + 1
+		return
+	}
+	if key := d.key(pred); key.exact {
+		d.byHash[key.hash] = append(d.byHash[key.hash], i)
+	} else {
+		d.inexact = append(d.inexact, i)
+	}
+}
+
+// key is pred's hash, the hashing set up on first use.
+func (d *distinctOperands) key(pred chplan.Expr) exprKey {
+	if d.keys == nil {
+		d.keys, d.byHash = newExprKeys(), map[uint64][]int{}
+	}
+	return d.keys.of(pred)
 }
 
 // numberedOperandOf reads n as filters, and pure column projections, over
@@ -446,7 +497,9 @@ func numberedOperandOf(n chplan.Node) (pred chplan.Expr, beneath []chplan.Expr, 
 	for n = annotate.Input; scan == nil; {
 		switch v := n.(type) {
 		case *chplan.Filter:
-			beneath = append(beneath, flattenAnd(v.Predicate)...)
+			if v.Predicate != nil {
+				beneath = append(beneath, flattenAnd(v.Predicate)...)
+			}
 			n = v.Input
 		case *chplan.Scan:
 			scan = v
@@ -456,6 +509,24 @@ func numberedOperandOf(n chplan.Node) (pred chplan.Expr, beneath []chplan.Expr, 
 	}
 	slices.Reverse(above)
 	return conjoinExprs(append(slices.Clone(beneath), above...)), beneath, scan, annotate, true
+}
+
+// readsOnlyColumn reports whether x reads the column named col and no
+// other, and no nested plan: a conjunct that holds of every row of a trace
+// or of none, for the trace id column.
+func readsOnlyColumn(x chplan.Expr, col string) bool {
+	reads, only := false, true
+	chplan.InspectExprNodes(x, func(e chplan.Expr) bool {
+		if ref, ok := e.(*chplan.ColumnRef); ok {
+			if ref.Name == col && ref.Qualifier == "" {
+				reads = true
+			} else {
+				only = false
+			}
+		}
+		return only
+	}, func(chplan.Node) { only = false })
+	return reads && only
 }
 
 // sameNumbering reports whether a and b number the spans alike: both nil,
@@ -471,16 +542,19 @@ func sameNumbering(a, b *chplan.NestedSetAnnotate) bool {
 
 // numberedBase sets the base the chain's operands' predicates are read on,
 // and reports whether it can: the Scan for operands over it, and for
-// operands over a nested-set numbering, the numbering of the Scan's spans
-// that hold the conjuncts beneath every operand's numbering and, for a
-// chain with a structural relation, lie in the relation's trace window,
-// which every operand's spans do.
+// operands over a nested-set numbering, a numbering of the Scan's spans.
 //
 // A span's position is its trace's alone, the same in every numbering
 // whose input holds a span of the trace, so an operand's spans are the
 // base's spans its predicate admits, the conjuncts beneath its numbering
-// included. A chain of set operations has no trace window to read: its
-// operands must hold the same conjuncts beneath their numbering.
+// included. For a chain with a structural relation, which walks every span
+// of a trace's tree, the base holds every span of the relation's trace
+// window, which holds every operand's spans, in the traces the conjuncts
+// beneath every operand's numbering that read the trace id alone admit; a
+// conjunct that reads a span's other columns keeps the spans it rules out
+// out of no tree. A chain of set operations reads its operands' rows alone:
+// its operands must hold the same conjuncts beneath their numbering, and
+// the base holds the spans they admit.
 func (c *spansetChain) numberedBase() bool {
 	c.base = c.scan
 	if c.annotate == nil {
@@ -492,6 +566,7 @@ func (c *spansetChain) numberedBase() bool {
 	}
 	input := common
 	if c.structural {
+		input = slices.DeleteFunc(slices.Clone(common), func(x chplan.Expr) bool { return !readsOnlyColumn(x, c.traceIDColumn) })
 		for _, w := range c.traceWindowBounds() {
 			if !slices.ContainsFunc(input, w.Equal) {
 				input = append(input, w)
