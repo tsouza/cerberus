@@ -151,7 +151,7 @@ func lowerHistogramValueFn(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chpl
 	// both the window and the per-anchor newest-sample selection, so this
 	// arm hands it one row per stored exp-histogram sample instead.
 	if ctx.inRangeVector {
-		return lowerHistogramValueFnPerSample(vs, value, s), nil
+		return lowerHistogramValueFnPerSample(vs, value, s, ctx), nil
 	}
 
 	// Range mode: fan the per-series newest-sample selection across the
@@ -190,7 +190,7 @@ func lowerHistogramValueFnInstant(
 	// instant eval anchor. Without the aggregation the bare scan emits
 	// every historical sample per series.
 	scan := &chplan.Scan{Roles: metricScanRoles(s, s.ExpHistogramTable), Table: s.ExpHistogramTable}
-	pred := buildPredicate(vs.LabelMatchers, s)
+	pred := expHistogramSelectorPredicate(vs, s, ctx)
 	pred, err := andInstantWindow(pred, vs, s.TimestampColumn, ctx)
 	if err != nil {
 		return nil, err
@@ -239,9 +239,10 @@ func lowerHistogramValueFnPerSample(
 	vs *parser.VectorSelector,
 	value chplan.Expr,
 	s schema.Metrics,
+	ctx lowerCtx,
 ) chplan.Node {
 	var input chplan.Node = &chplan.Scan{Roles: metricScanRoles(s, s.ExpHistogramTable), Table: s.ExpHistogramTable}
-	if pred := buildPredicate(vs.LabelMatchers, s); pred != nil {
+	if pred := expHistogramSelectorPredicate(vs, s, ctx); pred != nil {
 		input = &chplan.Filter{Input: input, Predicate: pred}
 	}
 	// Each inner step is an instant selection, so a stale-marker row is
@@ -401,7 +402,7 @@ func lowerHistogramValueFnRange(
 	ctx lowerCtx,
 ) chplan.Node {
 	scan := &chplan.Scan{Roles: metricScanRoles(s, s.ExpHistogramTable), Table: s.ExpHistogramTable}
-	pred := buildPredicate(vs.LabelMatchers, s)
+	pred := expHistogramSelectorPredicate(vs, s, ctx)
 	anchorRef := &chplan.ColumnRef{Name: stepGridAnchorColumn}
 
 	agg := buildLatestHistogramBucketFanout(

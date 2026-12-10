@@ -100,6 +100,10 @@ func TestQueryLowering_ResolvesRegexNamesOverTheSelectorRead(t *testing.T) {
 		{"info", `info(fleeting_provisioner_instances, {__name__=~"fleeting_.*_info"})`, false, start.Add(-instantLookback - step), end.Add(step)},
 		{"info instant", `info(fleeting_provisioner_instances, {__name__!~"build_info"})`, true, end.Add(-instantLookback), end},
 		{"absent", `absent({__name__=~"fleeting.*"})`, false, start.Add(-instantLookback - step), end.Add(step)},
+		{"histogram_count rate", `histogram_count(rate({__name__=~"fleeting.*"}[5m]))`, false, start.Add(-5*time.Minute - step), end.Add(step)},
+		{"histogram_count rate instant", `histogram_count(rate({__name__=~"fleeting.*"}[5m]))`, true, end.Add(-5 * time.Minute), end},
+		{"histogram_count", `histogram_count({__name__=~"fleeting.*"})`, false, start.Add(-instantLookback - step), end.Add(step)},
+		{"histogram_count instant", `histogram_count({__name__=~"fleeting.*"})`, true, end.Add(-instantLookback), end},
 	}
 	s := schema.DefaultOTelMetrics()
 	for _, c := range cases {

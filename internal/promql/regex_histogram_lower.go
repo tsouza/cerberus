@@ -275,34 +275,27 @@ func lowerRegexHistogramSelector(v *parser.VectorSelector, s schema.Metrics, ctx
 		inputs = append(inputs, buildRegexHistogramBucketArm(s, ctx, window, names, scanMatchers, leMatchers, staleMode, layout))
 	}
 
-	// Exp-histogram companion arms (#1549 residue 1): same `_count`/`_sum`
-	// suffix set as the classic arms above, read from ExpHistogramTable
-	// instead — see buildRegexExpHistogramCompanionArm. No bucket arm: an
-	// exp-histogram row has no ExplicitBounds ladder to fan.
-	if s.ExpHistogramTable != "" && slices.Contains(read, s.ExpHistogramTable) {
-		for _, suffix := range s.HistogramCompanionSuffixes() {
-			_, sourceColumn, ok := s.HistogramCompanionColumn("base" + suffix)
-			if !ok {
-				continue
+	// The exponential histogram table holds native histograms, whose
+	// samples carry no float value: an unpinned selector evaluated as a
+	// value reads them through its split native-histogram half
+	// ([splitRegexExpHistogramSelectors]), never here. A consumer that
+	// reads no value reads them here, under the histogram's own name, as
+	// Prometheus enumerates a native histogram: metadata enumeration
+	// through a bare arm, and info()'s second-argument selector and
+	// absent()/absent_over_time()'s presence-only selector through the
+	// bare arm and the `_count`/`_sum` companion arms.
+	presenceOnly := ctx.infoMetricSelector || ctx.absencePresenceSelector
+	if s.ExpHistogramTable != "" && slices.Contains(read, s.ExpHistogramTable) && (ctx.metadataFullRange || presenceOnly) {
+		if presenceOnly {
+			for _, suffix := range s.HistogramCompanionSuffixes() {
+				_, sourceColumn, ok := s.HistogramCompanionColumn("base" + suffix)
+				if !ok {
+					continue
+				}
+				inputs = append(inputs, buildRegexExpHistogramCompanionArm(s, ctx, window, names, scanMatchers, suffix, sourceColumn, staleMode))
 			}
-			inputs = append(inputs, buildRegexExpHistogramCompanionArm(s, ctx, window, names, scanMatchers, suffix, sourceColumn, staleMode))
 		}
-
-		// info()'s second-argument selector (ctx.infoMetricSelector —
-		// cerberus issue #2584, the regex/negated-matcher sibling of #2574)
-		// and absent()/absent_over_time()'s presence-only selector
-		// (ctx.absencePresenceSelector — cerberus issue #2443's own
-		// regex/negated-matcher sibling) both get an arm here too: a bare
-		// exp-histogram row itself, matched by its own unsuffixed name,
-		// would otherwise contribute zero rows to the union — see
-		// buildRegexExpHistogramBareArm. Every OTHER consumer of an
-		// unpinned selector still gets none: that row shape has no scalar
-		// Value column, and both exemptions exist only because neither
-		// info()'s join nor absent()'s row-count check ever reads one for
-		// real.
-		if ctx.infoMetricSelector || ctx.absencePresenceSelector {
-			inputs = append(inputs, buildRegexExpHistogramBareArm(s, ctx, window, v.LabelMatchers, s.CountColumn, staleMode))
-		}
+		inputs = append(inputs, buildRegexExpHistogramBareArm(s, ctx, window, v.LabelMatchers, s.CountColumn, staleMode))
 	}
 
 	selectorInput := chplan.Node(&chplan.UnionAll{Inputs: inputs})

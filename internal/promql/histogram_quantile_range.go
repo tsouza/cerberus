@@ -162,11 +162,17 @@ func fanoutWindowBoundsExpr(anchorRef chplan.Expr, win histogramWindow) (start, 
 // wrap one logical series stored under two Map key orders collapses as
 // two groups — each keeping only its own subset's newest sample.
 func latestSampleAgg(input chplan.Node, aggs []chplan.AggFunc, s schema.Metrics) chplan.Node {
+	return latestSampleAggBy(input, []chplan.Expr{histogramIdentityExpr(s)}, []string{s.AttributesColumn}, aggs, s)
+}
+
+// latestSampleAggBy is [latestSampleAgg] partitioned by keys, published
+// under aliases.
+func latestSampleAggBy(input chplan.Node, keys []chplan.Expr, aliases []string, aggs []chplan.AggFunc, s schema.Metrics) chplan.Node {
 	return &chplan.Aggregate{
 		Roles:              metricRoles(s),
 		Input:              input,
-		GroupBy:            []chplan.Expr{histogramIdentityExpr(s)},
-		GroupByAliases:     []string{s.AttributesColumn},
+		GroupBy:            keys,
+		GroupByAliases:     aliases,
 		AggFuncs:           aggs,
 		Having:             staleLatestHaving(s),
 		DropEmptyOnNoGroup: true,

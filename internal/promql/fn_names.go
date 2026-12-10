@@ -12,6 +12,14 @@ const (
 	fnQuantileOverTime = "quantile_over_time"
 	// fnIntegral is the PromQL and plan IR name of integral.
 	fnIntegral = "integral"
+	// fnHistogramQuantile is the PromQL name of histogram_quantile.
+	fnHistogramQuantile = "histogram_quantile"
+	// fnInfo is the PromQL name of info.
+	fnInfo = "info"
+	// fnAbsent and fnAbsentOverTime are the PromQL names of absent and
+	// absent_over_time.
+	fnAbsent         = "absent"
+	fnAbsentOverTime = "absent_over_time"
 )
 
 // integralWithStrategyArity is the argument count of

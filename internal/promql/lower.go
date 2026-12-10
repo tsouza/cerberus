@@ -54,18 +54,11 @@ func Lower(ctx context.Context, expr parser.Expr, s schema.Metrics) (chplan.Node
 		span.RecordError(err)
 		return nil, err
 	}
-	expr, domain, err := fitInstantDomain(expr, lctx)
+	plan, err := lowerFitted(expr, s, lctx)
 	if err != nil {
 		span.RecordError(err)
 		return nil, err
 	}
-	lctx = lctx.withDomain(domain)
-	plan, err := lowerRoot(expr, s, lctx)
-	if err != nil {
-		span.RecordError(err)
-		return nil, err
-	}
-	plan = stampDistinctSampleRows(plan)
 	span.SetAttributes(cerbtrace.AttrPlanNodeCount.Int(cerbtrace.CountNodes(plan)))
 	return plan, nil
 }
@@ -211,6 +204,16 @@ func LowerAtRangeOpts(ctx context.Context, expr parser.Expr, s schema.Metrics, s
 // of one instant that the fit rejects is fitted and lowered again at
 // [oneInstantStep] ([lowerCtx.oneInstant]).
 func lowerFitted(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
+	split, parts := splitRegexExpHistogramSelectors(expr, s, ctx)
+	if parts == nil {
+		return lowerFittedOnce(expr, s, ctx)
+	}
+	return lowerSplitOrUnsplit(split, expr, parts, s, ctx)
+}
+
+// lowerFittedOnce is [lowerFitted] over expr as it stands.
+func lowerFittedOnce(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
+	ctx = ctx.withTablelessSelectors(expr, s)
 	fitted, domain, err := fitInstantDomain(expr, ctx)
 	if one, ok := ctx.oneInstant(); err != nil && ok {
 		if f, d, oerr := fitInstantDomain(expr, one); oerr == nil {
@@ -1210,6 +1213,12 @@ func resolveSelectorRouting(metricName string, s schema.Metrics, ctx lowerCtx, d
 // recursing — the RangeWindow node owns the in-window aggregation
 // itself.
 func lowerVectorSelector(v *parser.VectorSelector, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
+	if ctx.isExpHistogramPart(v) {
+		// The native-histogram half of a split selector reached a consumer
+		// no native-histogram lowering recognised; [lowerRootSplitting]
+		// lowers the query unsplit instead.
+		return nil, errExpHistogramPartUnconsumed
+	}
 	metricName := metricNameFromMatchers(v.LabelMatchers)
 	if hasUnpinnedMetricNameMatcher(v.LabelMatchers) && s.HistogramTable != "" {
 		return lowerRegexHistogramSelector(v, s, ctx)

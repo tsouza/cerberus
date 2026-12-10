@@ -72,7 +72,7 @@ func bareExpHistogramSelector(expr parser.Expr, s schema.Metrics, ctx lowerCtx) 
 	if !ok {
 		return nil, false
 	}
-	if !s.IsExpHistogramMetric(metricNameFromMatchers(vs.LabelMatchers)) {
+	if !isExpHistogramSelector(vs, s, ctx) {
 		return nil, false
 	}
 	return vs, true
@@ -135,7 +135,7 @@ func bareExpHistogramNameExpr(s schema.Metrics) chplan.Expr {
 // aggregate list — see [nativeExpHistBareAggs].
 func expHistogramBareLatest(vs *parser.VectorSelector, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	scan := &chplan.Scan{Roles: metricScanRoles(s, s.ExpHistogramTable), Table: s.ExpHistogramTable}
-	pred := buildPredicate(vs.LabelMatchers, s)
+	pred := expHistogramSelectorPredicate(vs, s, ctx)
 	pred, err := andInstantWindow(pred, vs, s.TimestampColumn, ctx)
 	if err != nil {
 		return nil, err
@@ -144,7 +144,35 @@ func expHistogramBareLatest(vs *parser.VectorSelector, s schema.Metrics, ctx low
 	if pred != nil {
 		input = &chplan.Filter{Input: scan, Predicate: pred}
 	}
-	return latestSampleAgg(input, nativeExpHistBareAggs(s), s), nil
+	keys, aliases, aggs := expHistogramBareSeries(vs, s, ctx)
+	return latestSampleAggBy(input, keys, aliases, aggs, s), nil
+}
+
+// expHistogramBareSeries returns what a bare native-histogram selector's
+// newest-sample collapse partitions by, under which aliases, and the
+// aggregates it publishes. A selector pinned to one name partitions by
+// label set and reads the name as the newest row's ([nativeExpHistBareAggs]);
+// the native-histogram half of a split unpinned selector selects every
+// name its matchers accept, so it partitions by the stored name too, and
+// two histograms of one label set stay two series.
+func expHistogramBareSeries(vs *parser.VectorSelector, s schema.Metrics, ctx lowerCtx) ([]chplan.Expr, []string, []chplan.AggFunc) {
+	if !ctx.isExpHistogramPart(vs) {
+		return []chplan.Expr{histogramIdentityExpr(s)}, []string{s.AttributesColumn}, nativeExpHistBareAggs(s)
+	}
+	return []chplan.Expr{histogramIdentityExpr(s), &chplan.ColumnRef{Name: s.MetricNameColumn}},
+		[]string{s.AttributesColumn, s.MetricNameColumn},
+		nativeExpHistValuedLatestAggs(s)
+}
+
+// expHistogramSelectorPredicate is the predicate vs's matchers put on an
+// exponential histogram table scan: its regex `__name__` matchers resolved
+// to the stored names they accept first ([resolvedNameMatchers]), so the
+// MetricName primary key prunes the scan, and every other matcher as is.
+func expHistogramSelectorPredicate(vs *parser.VectorSelector, s schema.Metrics, ctx lowerCtx) chplan.Expr {
+	matchers, membership := resolvedNameMatchers(
+		vs.LabelMatchers, []string{s.ExpHistogramTable}, storedMetricName(s), s, nameResolutionWindow(vs, ctx),
+	)
+	return andExpr(membership, buildPredicate(matchers, s))
 }
 
 // lowerExpHistogramBareRange is the query_range shape: the same
@@ -155,11 +183,10 @@ func expHistogramBareLatest(vs *parser.VectorSelector, s schema.Metrics, ctx low
 // so each step reports at its own grid time.
 func lowerExpHistogramBareRange(vs *parser.VectorSelector, s schema.Metrics, ctx lowerCtx) chplan.Node {
 	scan := &chplan.Scan{Roles: metricScanRoles(s, s.ExpHistogramTable), Table: s.ExpHistogramTable}
-	pred := buildPredicate(vs.LabelMatchers, s)
+	pred := expHistogramSelectorPredicate(vs, s, ctx)
+	keys, aliases, aggs := expHistogramBareSeries(vs, s, ctx)
 	fanout := buildLatestHistogramBucketFanout(
-		scan, pred, nil, windowFor(vs, instantLookback),
-		[]chplan.Expr{histogramIdentityExpr(s)}, []string{s.AttributesColumn},
-		nativeExpHistBareAggs(s), s, ctx,
+		scan, pred, nil, windowFor(vs, instantLookback), keys, aliases, aggs, s, ctx,
 	)
 	return nativeHistogramProjection(fanout, bareExpHistogramNameExpr(s), &chplan.ColumnRef{Name: stepGridAnchorColumn}, s)
 }

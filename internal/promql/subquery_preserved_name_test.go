@@ -17,7 +17,12 @@ func TestLower_SubqueryTimestampDeclarationKeepsNameGrouping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// No exponential histogram table: the regex selector reads its float
+	// series alone, through the float subquery windows this test pins,
+	// rather than beside a native-histogram half through the mixed
+	// subquery lowering.
 	s := schema.DefaultOTelMetrics()
+	s.ExpHistogramTable = ""
 	end := time.Date(2026, 1, 1, 0, 5, 0, 0, time.UTC)
 	plan, err := LowerAtRange(context.Background(), expr, s, end.Add(-5*time.Minute), end, time.Minute)
 	if err != nil {

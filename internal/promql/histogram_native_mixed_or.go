@@ -216,10 +216,14 @@ func lowerMixedExpHistogramSetOp(b *parser.BinaryExpr, s schema.Metrics, ctx low
 		StepAligned:          ctx.step > 0,
 		Mixed:                true,
 		MixedHistogramOnLeft: histOnLeft,
-		MetricNameColumn:     s.MetricNameColumn,
-		AttributesColumn:     s.AttributesColumn,
-		TimestampColumn:      s.TimestampColumn,
-		ValueColumn:          s.ValueColumn,
+		// A split range function's float and histogram halves meeting on
+		// one label set are two series Prometheus refuses to answer
+		// ([splitRegexExpHistogramSelectors]).
+		MixedAbortOnCollision: ctx.abortsOnCollision(b),
+		MetricNameColumn:      s.MetricNameColumn,
+		AttributesColumn:      s.AttributesColumn,
+		TimestampColumn:       s.TimestampColumn,
+		ValueColumn:           s.ValueColumn,
 	}, nil
 }
 

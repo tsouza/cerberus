@@ -86,6 +86,9 @@ type domainFit struct {
 	// milliseconds, and a selector pinned inside such a region to zero
 	// ([domainFit.shiftRegion]).
 	shifts map[parser.Node]int64
+	// tableless are the selectors that read no table
+	// ([lowerCtx.withTablelessSelectors]): each reads no sample.
+	tableless tablelessSelectors
 	// emptyReads holds the selectors that read no sample but stay in the
 	// query because absent or absent_over_time reads their matchers.
 	emptyReads map[*parser.VectorSelector]bool
@@ -205,6 +208,13 @@ func (f *domainFit) absenceWindow(vs *parser.VectorSelector) time.Duration {
 	return instantLookback
 }
 
+// readsNoTable reports whether vs reads no table
+// ([lowerCtx.withTablelessSelectors]).
+func (f *domainFit) readsNoTable(vs *parser.VectorSelector) bool {
+	_, ok := f.tableless[vs.PosRange]
+	return ok
+}
+
 // readsNothing reports whether vs is a selector the fit found to read no
 // sample.
 func (f *domainFit) readsNothing(vs *parser.VectorSelector) bool {
@@ -287,7 +297,7 @@ func fitDomain(expr parser.Expr, ctx lowerCtx, frameShift int64, isolating bool)
 		}
 		env.hasEv = true
 	}
-	f := &domainFit{frameShift: frameShift, isolating: isolating}
+	f := &domainFit{frameShift: frameShift, isolating: isolating, tableless: ctx.tableless}
 	out, res := f.fitReplacing(expr, env)
 	if res.rejected() && res.empty && out.Type() == parser.ValueTypeMatrix {
 		out, res = emptyRangeVector(), fitResult{empty: true}
@@ -534,6 +544,9 @@ func (f *domainFit) fitReplacing(e parser.Expr, env domainEnv) (parser.Expr, fit
 func (f *domainFit) fitExpr(e parser.Expr, env domainEnv) (parser.Expr, fitResult) {
 	switch n := e.(type) {
 	case *parser.VectorSelector:
+		if f.readsNoTable(n) {
+			return n, fitResult{empty: true, err: ErrReadsNoTable}
+		}
 		if cut, ok := cutSelector(n, env); ok && !f.keepSelectors && f.cutsStorage() {
 			return f.fitExpr(cut, env)
 		}
@@ -545,6 +558,9 @@ func (f *domainFit) fitExpr(e parser.Expr, env domainEnv) (parser.Expr, fitResul
 		vs, ok := n.VectorSelector.(*parser.VectorSelector)
 		if !ok {
 			return n, fitResult{}
+		}
+		if f.readsNoTable(vs) {
+			return n, fitResult{empty: true, err: ErrReadsNoTable}
 		}
 		f.boundRead(vs, n.Range, env)
 		at, _ := pinnedEnv(vs.Timestamp, vs.StartOrEnd, vs.OriginalOffset, env)
