@@ -70,19 +70,28 @@ func (e *emitter) chosenTracesQuery(n *chplan.ChosenTraces) (*QueryBuilder, erro
 	// numbering walk would test the scalar in every step instead, which
 	// costs far more than the condition saves, so its complement is gated
 	// by the condition alone.
-	gated := n.Complement
+	gated, r := n.Complement, e
 	if !readsRecursively(n.Complement) {
 		gated = chplan.PushLeafPredicate(chplan.CloneNode(n.Complement), &chplan.Binary{
 			Op:    chplan.OpLt,
 			Left:  &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{&chplan.ColumnRef{Name: chosenFirstAlias}}},
 			Right: &chplan.LitInt{V: n.TraceLimit},
 		})
+		// The gated complement is this rendering's own clone, read twice
+		// below. No other rendering of the plan shares its identity, so the
+		// shared-subplan pass (emit_shared_subplan.go) could never declare
+		// it once, and a declaration on the outermost statement could not
+		// see the scalar it reads. It is rendered outside that pass's
+		// bookkeeping, which would otherwise count its two readings as a
+		// repeat and re-render the statement for nothing.
+		r = e.sub()
+		r.shared = nil
 	}
-	complement, err := e.subqueryFrag(gated)
+	complement, err := r.subqueryFrag(gated)
 	if err != nil {
 		return nil, err
 	}
-	overlapping, err := e.subqueryFrag(n.Overlap.Of(gated, traceID).Subquery)
+	overlapping, err := r.subqueryFrag(n.Overlap.Of(gated, traceID).Subquery)
 	if err != nil {
 		return nil, err
 	}

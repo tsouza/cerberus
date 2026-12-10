@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -240,5 +241,55 @@ func TestEmitChosenTraces_RejectsIncompleteNodes(t *testing.T) {
 				t.Fatalf("Emit err = %v, want ErrUnsupported (SQL: %s)", err, sql)
 			}
 		})
+	}
+}
+
+// TestEmitSearchTraceLimit_LargeComplementRendersInOnePass pins that a
+// complement whose gated reading renders past the shared-subplan floor
+// (minSharedSubplanHoistBytes) is still rendered inline at both of its
+// readings, in one pass: the gated complement is a clone no other rendering
+// shares, so no second pass could declare it once, and none wraps the
+// statement for nothing.
+func TestEmitSearchTraceLimit_LargeComplementRendersInOnePass(t *testing.T) {
+	t.Parallel()
+	const names = 1_000
+	source := func(window string) chplan.Node {
+		var pred chplan.Expr = &chplan.Binary{Op: chplan.OpEq, Left: &chplan.ColumnRef{Name: "ServiceName"}, Right: &chplan.LitString{V: window}}
+		for i := range names {
+			pred = &chplan.Binary{Op: chplan.OpOr, Left: pred, Right: &chplan.Binary{
+				Op: chplan.OpEq, Left: &chplan.ColumnRef{Name: "SpanName"}, Right: &chplan.LitString{V: "op" + strconv.Itoa(i)},
+			}}
+		}
+		return &chplan.Filter{
+			Input: &chplan.Scan{
+				Table:   "otel_traces",
+				Columns: []string{"TraceId", "Timestamp", "SpanName", "ServiceName"},
+				Roles:   []chplan.Column{{Name: "TraceId", Role: chplan.RoleTraceID}, {Name: "Timestamp", Role: chplan.RoleTimestamp}},
+			},
+			Predicate: pred,
+		}
+	}
+	n := &chplan.SearchTraceLimit{
+		Input:      source("drain"),
+		Rank:       source("rank"),
+		Complement: source("complement"),
+		TraceLimit: 7,
+		Overlap:    searchTraceLimitOverlap,
+	}
+	sql, _, err := Emit(context.Background(), n)
+	if err != nil {
+		t.Fatalf("Emit: %v", err)
+	}
+	gate := "(length(`" + chosenFirstAlias + "`) < ?)"
+	if got := strings.Count(sql, gate); got != 2 {
+		t.Fatalf("%d gated complement readings, want 2 (SQL bytes %d)", got, len(sql))
+	}
+	// Four readings of a source (the drain, the rank and the gated
+	// complement twice), each past the floor.
+	if len(sql) < 4*minSharedSubplanHoistBytes {
+		t.Fatalf("statement of %d bytes: the complement does not reach the hoisting floor", len(sql))
+	}
+	if strings.HasPrefix(sql, "SELECT * FROM (") || strings.Contains(sql, sharedSubplanCTEPrefix) {
+		t.Fatalf("statement was re-rendered by the shared-subplan pass: %.200s", sql)
 	}
 }
