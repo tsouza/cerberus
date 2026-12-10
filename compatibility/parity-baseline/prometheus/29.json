@@ -7,6 +7,7 @@
     "avg_over_time(demo_memory_usage_bytes[5m] offset 5m)",
     "avg_over_time({__name__=~\"demo_disk_usage_bytes|demo_disk_total_bytes\"}[15s]) * 2",
     "ceil(-demo_memory_usage_bytes)",
+    "count by (instance) ({__name__=~\"demo_(latency_exp|memory_usage).*\"})",
     "count_over_time(demo_memory_usage_bytes[5m] offset 10m)",
     "days_in_month()",
     "demo_memory_usage_bytes % ignoring(job) demo_memory_usage_bytes",
