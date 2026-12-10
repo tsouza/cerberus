@@ -152,12 +152,15 @@ func chainHead(plan chplan.Node) chplan.Node {
 
 // TestSpansetChainFoldMatchesRelational_ChDB pins that the fold answers
 // every chain with the spans, and the rows per span, its relational
-// rendering answers: every operator, alone and mixed, over operands that
-// match every span, some spans or none of a trace, on the search window,
-// over rooted, unrooted, all-zero-rooted, two-rooted and duplicated spans
-// and a span outside the trace window. The relational rendering is the one
-// the spec corpus checks against reference Tempo; the fold renders a chain
-// only where the relational rendering is past the statement bound.
+// rendering answers, over either of its inputs: every operator, alone and
+// mixed, over operands that match every span, some spans or none of a
+// trace, on the search window, over rooted, unrooted, all-zero-rooted,
+// two-rooted and duplicated spans and a span outside the trace window. The
+// relational rendering is the one the spec corpus checks against reference
+// Tempo; the fold renders a chain only where the relational rendering is
+// past the statement bound, over the shared marks past a few distinct
+// operands, and over them without the operands' disjunction past the bound
+// again.
 func TestSpansetChainFoldMatchesRelational_ChDB(t *testing.T) {
 	db := chsqltest.OpenIsolatedChDB(t)
 	if _, err := db.Exec(anchorWindowSpansDDL); err != nil {
@@ -188,13 +191,18 @@ func TestSpansetChainFoldMatchesRelational_ChDB(t *testing.T) {
 			if err != nil {
 				t.Fatalf("emit: %v", err)
 			}
-			folded, fargs, err := chsql.FoldSpansetChain(emitCtx, head)
-			if err != nil {
-				t.Fatalf("fold: %v", err)
-			}
-			want, got := spanRows(t, db, relational, rargs), spanRows(t, db, folded, fargs)
-			if !maps.Equal(got, want) {
-				t.Errorf("fold answered %v; the relational rendering answers %v", sorted(got), sorted(want))
+			want := spanRows(t, db, relational, rargs)
+			for name, fold := range map[string]func(context.Context, chplan.Node) (string, []any, error){
+				"fold over written filters": chsql.FoldSpansetChainWritten, "fold over shared marks": chsql.FoldSpansetChainShared,
+				"fold over shared marks, unpruned": chsql.FoldSpansetChainSharedUnpruned,
+			} {
+				folded, fargs, err := fold(emitCtx, head)
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				if got := spanRows(t, db, folded, fargs); !maps.Equal(got, want) {
+					t.Errorf("%s answered %v; the relational rendering answers %v", name, sorted(got), sorted(want))
+				}
 			}
 			if len(want) > 0 {
 				answered++
