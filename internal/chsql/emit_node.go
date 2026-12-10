@@ -625,13 +625,15 @@ func filterScanQuery(f *chplan.Filter, scan *chplan.Scan, strategies SchemaStrat
 // Each expr renders via Builder.Expr, which already wraps a Binary in
 // parens; so a list of N exprs renders as `e1 AND e2 AND …` (no extra
 // outer parens, mirroring the legacy emitter's Binary{OpAnd} output
-// shape).
+// shape). A long list in a statement's compact form joins the parts a long
+// AND chain does (Builder.chainParts).
 func conjunctionFrag(exprs []chplan.Expr) Frag {
-	parts := make([]Frag, len(exprs))
-	for i, x := range exprs {
-		parts[i] = func(b *Builder) { _ = b.Expr(x) }
+	if len(exprs) == 0 {
+		panic("chsql: conjunctionFrag requires at least one conjunct")
 	}
-	return And(parts...)
+	return func(b *Builder) {
+		And(b.chainParts(chplan.OpAnd, exprs)...)(b)
+	}
 }
 
 func (e *emitter) emitProject(p *chplan.Project) error {

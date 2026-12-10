@@ -84,18 +84,17 @@ func appendChainOperands(out []chplan.Expr, e chplan.Expr, op chplan.BinaryOp) [
 
 // exprLogicalChain renders a long chain of op over operands as one call
 // over the distinct operands, or as the one operand when they all are the
-// same.
+// same. In a statement's compact form, the comparisons of one template are
+// one operand (Builder.chainParts).
 func (b *Builder) exprLogicalChain(op chplan.BinaryOp, operands []chplan.Expr) error {
-	if b.chainKeys == nil {
-		b.chainKeys = newExprKeys()
-	}
-	distinct := distinctExprs(operands, b.chainKeys)
+	distinct := distinctExprs(operands, b.exprKeys())
 	if len(distinct) == 1 {
 		return b.Expr(distinct[0])
 	}
-	args := make([]Frag, len(distinct))
-	for i, x := range distinct {
-		args[i] = func(b *Builder) { _ = b.Expr(x) }
+	args := b.chainParts(op, distinct)
+	if len(args) == 1 {
+		args[0](b)
+		return b.err
 	}
 	Call(logicalFunctions[op], args...)(b)
 	return b.err

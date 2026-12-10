@@ -136,6 +136,58 @@ func EmitCounted(ctx context.Context, n chplan.Node) (sql string, args []any, ph
 		span.RecordError(err)
 		return "", nil, 0, err
 	}
+	// A statement past the emitted-statement bound renders again in the
+	// compact form, then in its form with unpruned folds, and the first
+	// within the bound is kept.
+	e, err := emitStatement(ctx, n, fullForm)
+	for form := compactForm; form <= compactUnprunedForm && (errors.Is(err, ErrEmittedSQLTooLarge) || (err == nil && e.pastBound())); form++ {
+		if compact, cerr := emitStatement(ctx, n, form); cerr == nil && !compact.pastBound() {
+			e, err = compact, nil
+		}
+	}
+	if err != nil {
+		span.RecordError(err)
+		return "", nil, 0, err
+	}
+	sql = e.b.String()
+	if err := GuardEmittedSQL(ctx, sql); err != nil {
+		span.RecordError(err)
+		return "", nil, 0, err
+	}
+	// Reject a statement ClickHouse would refuse to parse (issue #2733,
+	// emit_size_bound.go) with a cerberus error that names the composition,
+	// rather than handing the driver a statement past max_query_size and
+	// letting a code 62 "failed at position 262145" reach the user. The
+	// per-sub-statement check in renderNode has usually fired first for a
+	// deeply-composed plan; this is the site that catches a statement whose
+	// size is in the assembly rather than in any one of its parts.
+	if err := e.requireEmittedSQLBounded(e.rootPlan, sql); err != nil {
+		span.RecordError(err)
+		return "", nil, 0, err
+	}
+	// chaosSleepWrap is a no-op in every build except the chaos e2e
+	// lane's `chaos_sleep`-tagged image, where it splices a server-side
+	// ClickHouse sleep when the request ctx carries one (see
+	// chaos_sleep.go / chaos_sleep_stub.go). Production links the stub,
+	// so this is the identity transform.
+	sql, args = chaosSleepWrap(ctx, sql, e.args)
+	span.SetAttributes(cerbtrace.AttrSQLLength.Int(len(sql)))
+	return sql, args, e.physicalScans, nil
+}
+
+// statementForm is the form emitStatement renders a statement in: in full,
+// in the compact form (literal_tables.go), or in the compact form whose
+// folds leave out the disjunction of their operands' filters.
+type statementForm int
+
+const (
+	fullForm statementForm = iota
+	compactForm
+	compactUnprunedForm
+)
+
+// emitStatement renders the statement for n in form.
+func emitStatement(ctx context.Context, n chplan.Node, form statementForm) (*emitter, error) {
 	// Establish the IR-level scan time bound on any instant windowed-array
 	// leaf Scan that lacks one. In production the optimizer's
 	// NormalizeScanTimeBound analyzer rule has already done this (so this is
@@ -161,8 +213,7 @@ func EmitCounted(ctx context.Context, n chplan.Node) (sql string, args []any, ph
 	// reach ClickHouse without partition pruning or a finite trace-id set.
 	spansTable := spansTableFromCtx(ctx)
 	if err := chplan.RequireSpansScansBounded(spansTable, n); err != nil {
-		span.RecordError(err)
-		return "", nil, 0, err
+		return nil, err
 	}
 	// Establish the Map key-order invariant on every series-identity key at the
 	// same chokepoint. Each head's lowering already establishes it, so this is
@@ -184,56 +235,36 @@ func EmitCounted(ctx context.Context, n chplan.Node) (sql string, args []any, ph
 	if schemaStrategiesFromCtx(ctx).CanonicalMapTypeCast {
 		mapCastFree = mapTypeCastFree(n)
 	}
-	e := newEmitter(ctx)
-	e.rootPlan = n
-	e.mapCastFree = mapCastFree
-	e.shared = newSharedSubplans(nil)
-	if err := e.emitBound(scope, n); err != nil {
-		span.RecordError(err)
-		return "", nil, 0, err
-	}
-	if repeated := e.shared.repeated; len(repeated) > 0 {
-		e = newEmitter(ctx)
+	var repeated map[sharedSubplanKey]bool
+	for {
+		e := newEmitter(ctx)
 		e.rootPlan = n
 		e.mapCastFree = mapCastFree
 		e.shared = newSharedSubplans(repeated)
-		if err := e.emitBound(scope, n); err != nil {
-			span.RecordError(err)
-			return "", nil, 0, err
+		if form != fullForm {
+			e.literals = newLiteralTables(form == compactUnprunedForm)
 		}
+		if err := e.emitBound(scope, n); err != nil || repeated != nil || len(e.shared.repeated) == 0 {
+			return e, err
+		}
+		repeated = e.shared.repeated
 	}
-	sql = e.b.String()
-	if err := GuardEmittedSQL(ctx, sql); err != nil {
-		span.RecordError(err)
-		return "", nil, 0, err
-	}
-	// Reject a statement ClickHouse would refuse to parse (issue #2733,
-	// emit_size_bound.go) with a cerberus error that names the composition,
-	// rather than handing the driver a statement past max_query_size and
-	// letting a code 62 "failed at position 262145" reach the user. The
-	// per-sub-statement check in renderNode has usually fired first for a
-	// deeply-composed plan; this is the site that catches a statement whose
-	// size is in the assembly rather than in any one of its parts.
-	if err := e.requireEmittedSQLBounded(n, sql); err != nil {
-		span.RecordError(err)
-		return "", nil, 0, err
-	}
-	// chaosSleepWrap is a no-op in every build except the chaos e2e
-	// lane's `chaos_sleep`-tagged image, where it splices a server-side
-	// ClickHouse sleep when the request ctx carries one (see
-	// chaos_sleep.go / chaos_sleep_stub.go). Production links the stub,
-	// so this is the identity transform.
-	sql, args = chaosSleepWrap(ctx, sql, e.args)
-	span.SetAttributes(cerbtrace.AttrSQLLength.Int(len(sql)))
-	return sql, args, e.physicalScans, nil
 }
 
-// emitBound renders the plan, hoisting the shared top-N trace-id binding
-// onto the outermost statement when there is one.
+// pastBound reports whether the statement e rendered is past its
+// emitted-statement bound once its arguments are written in, as the client
+// writes them.
+func (e *emitter) pastBound() bool {
+	return inlinedLength(e.b.Len(), e.args) > e.emittedSQLByteBound()
+}
+
+// emitBound renders the plan, hoisting the shared top-N trace-id binding,
+// the hoisted shared subplans and the compact form's lists of literals
+// (literal_tables.go) onto the outermost statement when there are any.
 //
-// With no binding (scope nil) this is exactly emitNode — the whole
-// non-TraceQL corpus keeps a byte-identical emission. With one, the plan
-// renders as a subquery under a wrapper that carries the binding:
+// With none of them this is exactly emitNode — the whole non-TraceQL
+// corpus keeps a byte-identical emission. With the binding, the plan
+// renders as a subquery under a wrapper that carries it:
 //
 //	WITH (SELECT groupArray(`TraceId`) FROM (<top-N newest root traces>)) AS _cerberus_trace_scope
 //	SELECT * FROM (<plan>)
@@ -252,7 +283,7 @@ func EmitCounted(ctx context.Context, n chplan.Node) (sql string, args []any, ph
 // inside the subquery where it already was.
 func (e *emitter) emitBound(scope *chplan.BoundedTraceScope, n chplan.Node) error {
 	hoisting := e.shared != nil && e.shared.hoist != nil
-	if scope == nil && !hoisting {
+	if scope == nil && !hoisting && e.literals == nil {
 		return e.emitNode(n)
 	}
 	planFrag, err := e.subqueryFrag(n)
@@ -260,6 +291,12 @@ func (e *emitter) emitBound(scope *chplan.BoundedTraceScope, n chplan.Node) erro
 		return err
 	}
 	q := NewQuery()
+	// The compact form's lists of literals, which the plan's rendering
+	// above has just named, are declared first: a hoisted body may read
+	// them too.
+	if e.literals != nil {
+		e.literals.declare(q)
+	}
 	if scope != nil {
 		q.WithScalar(chplan.BoundedTraceScopeAlias, boundedRootScopeIDsQuery(scope))
 	}
@@ -464,10 +501,16 @@ type emitter struct {
 	// every emitter built outside EmitCounted — renders every node inline.
 	shared *sharedSubplans
 
-	// localRefs maps a plan node a statement declares itself (a complemented
-	// ChosenTraces' Complement) to the reference renderNode renders in its
-	// place.
+	// localRefs maps a stand-in plan node a statement declares the relation
+	// of itself (a complemented ChosenTraces' candidate ids) to the reference
+	// renderNode renders in its place.
 	localRefs map[chplan.Node]sharedSubplanRef
+
+	// literals, set by EmitCounted for a statement past the
+	// emitted-statement bound and carried by pointer to every sub-emitter,
+	// holds the lists of literals the statement's compact form reads
+	// (literal_tables.go); nil renders the full form.
+	literals *literalTables
 }
 
 // newEmitter seeds an emitter from the emit context: the spans table under
@@ -553,6 +596,7 @@ func (e *emitter) sub() *emitter {
 		cteSeq:             e.cteSeq,
 		shared:             e.shared,
 		localRefs:          e.localRefs,
+		literals:           e.literals,
 	}
 }
 
