@@ -376,10 +376,7 @@ func expHistogramSplitProbe(expr parser.Expr, s schema.Metrics, ctx lowerCtx) ch
 				{Expr: &chplan.ColumnRef{Name: s.MetricNameColumn}, Alias: s.MetricNameColumn},
 				{Expr: &chplan.ColumnRef{Name: s.AttributesColumn}, Alias: s.AttributesColumn},
 				{Expr: &chplan.ColumnRef{Name: s.TimestampColumn}, Alias: s.TimestampColumn},
-				{
-					Expr:  &chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{&chplan.ColumnRef{Name: s.CountColumn}}},
-					Alias: s.ValueColumn,
-				},
+				{Expr: &chplan.LitFloat{V: histogramSampleValuePlaceholder}, Alias: s.ValueColumn},
 			},
 		},
 	}
