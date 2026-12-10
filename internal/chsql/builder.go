@@ -61,6 +61,11 @@ type Builder struct {
 	// behaviour exactly.
 	env *emitter
 
+	// chainKeys hashes the operands of the long logical chains this Builder
+	// renders (logical_chain.go), each node once however many nested chains
+	// hold it; nil until the first long chain.
+	chainKeys *exprKeys
+
 	// err is the first error Expr encountered while rendering into this
 	// Builder, first-error-wins. It exists because Frag has no error
 	// return (`func(b *Builder)`), so an expression embedded via a

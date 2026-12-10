@@ -574,7 +574,7 @@ func filterScanQuery(f *chplan.Filter, scan *chplan.Scan, strategies SchemaStrat
 	// A long conjunction keeps each distinct conjunct once, as a long chain
 	// rendered whole does (logical_chain.go).
 	if len(conjuncts) > maxNestedLogicalOperands {
-		conjuncts = distinctExprs(conjuncts)
+		conjuncts = distinctExprs(conjuncts, newExprKeys())
 	}
 	conjuncts = orderedConjuncts(conjuncts, shape)
 

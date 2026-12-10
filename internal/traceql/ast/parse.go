@@ -126,10 +126,12 @@ func validateAndRewrite(root *RootExpr) (*RootExpr, error) {
 	// the comparison the client actually wrote rather than a folded form
 	// of it.
 	//
-	// The order is also what lets the rule stay complete without an array
-	// case: a chain can only fold into a mismatched array comparison if
-	// one of its scalar comparisons was already mismatched, and that
-	// comparison is rejected here, before any fold runs.
+	// The order also means this validation never meets an array: a chain
+	// can only fold into a mismatched array comparison if one of its
+	// scalar comparisons was already mismatched, and that comparison is
+	// rejected here, before any fold runs. (The lenient parse's tree is
+	// validated rewritten, as the reference validates it, which is where
+	// comparableWith's array rule applies.)
 	if verr := root.validate(); verr != nil {
 		return nil, verr
 	}

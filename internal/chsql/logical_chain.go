@@ -1,10 +1,10 @@
 package chsql
 
 import (
-	"fmt"
+	"encoding/binary"
 	"hash/maphash"
 	"math"
-	"strconv"
+	"slices"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 )
@@ -28,7 +28,10 @@ import (
 // operands, as one that fills a query's size cap with the same comparison
 // does, then costs the statement its distinct operands rather than its
 // height, which keeps it within ClickHouse's max_query_size and
-// max_ast_elements.
+// max_ast_elements. Operands are told apart by a hash of their nodes and
+// compared with Equal only where the hashes agree (distinctExprs); an
+// operand holding a node the hash does not read whole is kept as it is,
+// never compared, so the cost stays linear in the chain.
 
 // maxNestedLogicalOperands is the most operands a chain of one logical
 // operator renders nested, as `((a AND b) AND c)`; a longer chain renders
@@ -83,7 +86,10 @@ func appendChainOperands(out []chplan.Expr, e chplan.Expr, op chplan.BinaryOp) [
 // over the distinct operands, or as the one operand when they all are the
 // same.
 func (b *Builder) exprLogicalChain(op chplan.BinaryOp, operands []chplan.Expr) error {
-	distinct := distinctExprs(operands)
+	if b.chainKeys == nil {
+		b.chainKeys = newExprKeys()
+	}
+	distinct := distinctExprs(operands, b.chainKeys)
 	if len(distinct) == 1 {
 		return b.Expr(distinct[0])
 	}
@@ -96,63 +102,168 @@ func (b *Builder) exprLogicalChain(op chplan.BinaryOp, operands []chplan.Expr) e
 }
 
 // distinctExprs returns exprs without each one Equal to an earlier one, in
-// order. Each expression is hashed once (exprHash) and compared with
-// Equal only to the earlier ones that hash alike, so the cost is linear in
-// the expressions.
-func distinctExprs(exprs []chplan.Expr) []chplan.Expr {
-	seed := maphash.MakeSeed()
+// order. An expression whose key is exact is compared with Equal only to
+// the earlier ones of the same hash; any other is kept and never compared.
+// keys hashes each node once however many chains read it, so the cost is
+// linear in the expressions' nodes.
+func distinctExprs(exprs []chplan.Expr, keys *exprKeys) []chplan.Expr {
 	byHash := make(map[uint64][]chplan.Expr, len(exprs))
 	out := make([]chplan.Expr, 0, len(exprs))
 	for _, x := range exprs {
-		h := exprHash(seed, x)
-		seen := false
-		for _, y := range byHash[h] {
-			if y.Equal(x) {
-				seen = true
-				break
-			}
-		}
-		if !seen {
-			byHash[h] = append(byHash[h], x)
+		key := keys.of(x)
+		if !key.exact {
 			out = append(out, x)
+			continue
 		}
+		if slices.ContainsFunc(byHash[key.hash], x.Equal) {
+			continue
+		}
+		byHash[key.hash] = append(byHash[key.hash], x)
+		out = append(out, x)
 	}
 	return out
 }
 
-// exprHash hashes the shape of e: the type of every sub-expression
-// chplan.InspectExpr reaches, in order, with the name, operator or value
-// the common ones carry. Two Equal expressions hash alike; two that differ
-// only where the hash does not look are told apart by Equal.
-func exprHash(seed maphash.Seed, e chplan.Expr) uint64 {
+// exprKey is an expression's hash, and whether the hash reads every node of
+// it whole (exact): every field of each, the nodes beneath included.
+type exprKey struct {
+	hash  uint64
+	exact bool
+}
+
+// exprKeys hashes expressions node by node, from their nodes' own fields
+// and the hashes of the nodes beneath, remembering each node's key, so a
+// node the operands of several nested chains hold is hashed once.
+type exprKeys struct {
+	seed  maphash.Seed
+	known map[chplan.Expr]exprKey
+}
+
+func newExprKeys() *exprKeys {
+	return &exprKeys{seed: maphash.MakeSeed(), known: map[chplan.Expr]exprKey{}}
+}
+
+// of returns e's key.
+func (k *exprKeys) of(e chplan.Expr) exprKey {
+	if e == nil {
+		return exprKey{exact: true}
+	}
+	if key, ok := k.known[e]; ok {
+		return key
+	}
 	var h maphash.Hash
-	h.SetSeed(seed)
-	chplan.InspectExpr(e, func(x chplan.Expr) bool {
-		_, _ = fmt.Fprintf(&h, "%T\x00", x)
-		switch v := x.(type) {
-		case *chplan.ColumnRef:
-			_, _ = h.WriteString(v.Qualifier + "\x00" + v.Name)
-		case *chplan.LitString:
-			_, _ = h.WriteString(v.V)
-		case *chplan.InlineString:
-			_, _ = h.WriteString(v.V)
-		case *chplan.LitInt:
-			_, _ = h.WriteString(strconv.FormatInt(v.V, 10))
-		case *chplan.LitFloat:
-			_, _ = h.WriteString(strconv.FormatUint(math.Float64bits(v.V), 16))
-		case *chplan.LitBool:
-			_, _ = h.WriteString(strconv.FormatBool(v.V))
-		case *chplan.BareIdent:
-			_, _ = h.WriteString(v.Name)
-		case *chplan.Binary:
-			_, _ = h.WriteString(string(v.Op))
-		case *chplan.FuncCall:
-			_, _ = h.WriteString(string(v.Fn))
-		case *chplan.FieldAccess:
-			_, _ = h.WriteString(v.Path + "\x00" + v.MaterializedColumn)
+	h.SetSeed(k.seed)
+	exact := k.write(&h, e)
+	key := exprKey{hash: h.Sum64(), exact: exact}
+	k.known[e] = key
+	return key
+}
+
+// write writes e's node to h, its kind, its own fields and the keys of the
+// nodes beneath, and reports whether that reads it whole. It reads the
+// nodes a comparison lowers to; any other node is not read, and an
+// expression holding one is not exact. So is a negative zero, which Equal
+// takes for zero and the Builder writes as its own.
+func (k *exprKeys) write(h *maphash.Hash, e chplan.Expr) bool {
+	field := func(s string) {
+		writeKeyWord(h, uint64(len(s)))
+		_, _ = h.WriteString(s)
+	}
+	sub := func(x chplan.Expr) bool {
+		key := k.of(x)
+		writeKeyWord(h, key.hash)
+		return key.exact
+	}
+	bit := func(b bool) {
+		if b {
+			_ = h.WriteByte(1)
+		} else {
+			_ = h.WriteByte(0)
 		}
-		_ = h.WriteByte(0)
-		return true
-	})
-	return h.Sum64()
+	}
+	switch v := e.(type) {
+	case *chplan.ColumnRef:
+		field("column")
+		field(v.Name)
+		field(v.Qualifier)
+	case *chplan.LitString:
+		field("string")
+		field(v.V)
+	case *chplan.InlineString:
+		field("inline string")
+		field(v.V)
+	case *chplan.LitInt:
+		field("int")
+		writeKeyWord(h, uint64(v.V)) //nolint:gosec // G115: the hash reads the integer's bits.
+	case *chplan.LitFloat:
+		if v.V == 0 && math.Signbit(v.V) {
+			return false
+		}
+		field("float")
+		writeKeyWord(h, math.Float64bits(v.V))
+	case *chplan.LitBool:
+		field("bool")
+		bit(v.V)
+	case *chplan.LitNull:
+		field("null")
+	case *chplan.BareIdent:
+		field("ident")
+		field(v.Name)
+	case *chplan.Binary:
+		field("binary")
+		field(string(v.Op))
+		return sub(v.Left) && sub(v.Right)
+	case *chplan.FuncCall:
+		field("call")
+		field(string(v.Fn))
+		return k.subs(h, v.Args)
+	case *chplan.InList:
+		field("in")
+		bit(v.Negated)
+		return sub(v.Left) && k.subs(h, v.List)
+	case *chplan.MapAccess:
+		field("map access")
+		return sub(v.Map) && sub(v.Key)
+	case *chplan.Subscript:
+		field("subscript")
+		return sub(v.Container) && sub(v.Key)
+	case *chplan.FieldAccess:
+		field("field access")
+		field(v.Path)
+		field(v.MaterializedColumn)
+		bit(v.MaterializedColumnNumeric)
+		return sub(v.Source)
+	case *chplan.NestedArrayExists:
+		field("nested exists")
+		field(v.Column)
+		field(v.SubField)
+		field(v.Key)
+		field(string(v.Op))
+		writeKeyWord(h, uint64(v.Presence)) //nolint:gosec // G115: the hash reads the enum's bits.
+		bit(v.Numeric)
+		return sub(v.Value)
+	default:
+		return false
+	}
+	return true
+}
+
+// subs writes the keys of xs to h, after their count, and reports whether
+// each is exact.
+func (k *exprKeys) subs(h *maphash.Hash, xs []chplan.Expr) bool {
+	writeKeyWord(h, uint64(len(xs)))
+	exact := true
+	for _, x := range xs {
+		key := k.of(x)
+		writeKeyWord(h, key.hash)
+		exact = exact && key.exact
+	}
+	return exact
+}
+
+// writeKeyWord writes w to h, little end first.
+func writeKeyWord(h *maphash.Hash, w uint64) {
+	var b [8]byte
+	binary.LittleEndian.PutUint64(b[:], w)
+	_, _ = h.Write(b[:])
 }

@@ -155,9 +155,8 @@ type conditionOperation struct {
 // linear in the filter however its ANDs and ORs nest.
 type conditionWalk struct {
 	conds []FetchCondition
-	// ids numbers each condition by its key (conditionKey), so that two
-	// conditions share a number exactly when the reference's deduplication
-	// takes them for the same condition.
+	// ids numbers each condition by its key (conditionKey): two conditions
+	// share a number exactly when their keys are equal.
 	ids   []uint64
 	byKey map[string]uint64
 	// prefixes[i] is the hash of ids[:i] (sequenceHashBase), and powers[n]
@@ -268,16 +267,27 @@ func (w *conditionWalk) same(a, b conditionRange) bool {
 	return slices.Equal(w.ids[a.start:a.end], w.ids[b.start:b.end])
 }
 
-// conditionKey is what the reference's deduplication tells a condition
-// apart by: its attribute, its operator and its operand.
+// conditionKey is what OR branches are told apart by, condition by
+// condition: the attribute as it prints, the operator and the operand, as
+// the reference's deduplication keys them. An intrinsic prints in the
+// spelling the query wrote it in, where the reference prints it one way
+// whatever the spelling (#4755).
 func conditionKey(c FetchCondition) string {
 	return c.Attribute.String() + "\x00" + c.Op.String() + "\x00" + strconv.Quote(c.Operand.String())
 }
 
-// sequenceHashModulus is the prime 2^61-1 the hash of a sequence of
-// condition numbers is taken modulo: the sum of the numbers, each times the
-// base to the count of numbers after it.
-const sequenceHashModulus = 1<<61 - 1
+// sequenceHashBits is the exponent of the Mersenne prime 2^61-1
+// (sequenceHashModulus) the hash of a sequence of condition numbers is taken
+// modulo: the sum of the numbers, each times the base to the count of
+// numbers after it.
+const sequenceHashBits = 61
+
+// sequenceHashModulus is 2^sequenceHashBits-1.
+const sequenceHashModulus = 1<<sequenceHashBits - 1
+
+// productWordBits is the width of the two words bits.Mul64 returns a
+// product in.
+const productWordBits = 64
 
 // sequenceHashBase is the base of the hash, a residue drawn once per process
 // so that no query can be written to make two of its branches hash alike.
@@ -287,14 +297,16 @@ var sequenceHashBase = 2 + rand.Uint64N(sequenceHashModulus-2)
 // it.
 func mulSequenceHash(a, b uint64) uint64 {
 	hi, lo := bits.Mul64(a, b)
-	// a·b is hi·2^64 + lo, and 2^61 is 1 modulo 2^61-1: the bits from the
-	// 61st up add to the bits below them.
-	return reduceSequenceHash(hi<<3 | lo>>61 + lo&sequenceHashModulus)
+	// a·b is hi·2^64 + lo, and 2^sequenceHashBits is 1 modulo
+	// sequenceHashModulus: the bits from the sequenceHashBits-th up add to
+	// the bits below them.
+	return reduceSequenceHash(hi<<(productWordBits-sequenceHashBits) | lo>>sequenceHashBits + lo&sequenceHashModulus)
 }
 
-// reduceSequenceHash is v modulo sequenceHashModulus, for v below 2^63.
+// reduceSequenceHash is v modulo sequenceHashModulus, for v below
+// 2^(sequenceHashBits+2).
 func reduceSequenceHash(v uint64) uint64 {
-	v = v&sequenceHashModulus + v>>61
+	v = v&sequenceHashModulus + v>>sequenceHashBits
 	if v >= sequenceHashModulus {
 		v -= sequenceHashModulus
 	}

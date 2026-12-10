@@ -78,20 +78,6 @@ func TestParseLenientKeepsUnrecoveredErrors(t *testing.T) {
 	}
 }
 
-// NOT KILLABLE — documented, not defended by a test.
-//
-// parse.go:`root == nil || len(root.Pipeline.Elements) == 0`
-// (INVERT_LOGICAL, `||` -> `&&`). Both operands are always false
-// together, so neither form ever enters the branch. parseTokens returns a nil
-// root only alongside a non-nil error, which loneAttribute has already
-// returned on; on the success path parseRoot returns the result of
-// newRootExpr, newRootExprWithMetrics or newRootExprWithMetricsTwoStage,
-// each of which is non-nil and sets Pipeline through asPipeline. asPipeline
-// either wraps a bare element in a one-element Pipeline or passes through a
-// Pipeline built from a slice seeded with a parsed first stage — non-empty in
-// both cases, and inductively so for nested parenthesised pipelines. The
-// guard is a post-condition check on that internal contract.
-
 // longLenientQuery is a query past the lexer's first 1 KiB chunk whose
 // lenient parse reference Tempo's ParseLenient answers, and its answer: the
 // error, or "" when it parses.
@@ -142,3 +128,17 @@ func TestParseLenientRecoversAsTempoPastOneChunk(t *testing.T) {
 		}
 	}
 }
+
+// NOT KILLABLE — documented, not defended by a test.
+//
+// parse.go:`root == nil || len(root.Pipeline.Elements) == 0`
+// (INVERT_LOGICAL, `||` -> `&&`). Both operands are always false
+// together, so neither form ever enters the branch. parseTree returns a nil
+// root only alongside a non-nil error, which loneAttribute has already
+// returned on; on the success path parseRoot returns the result of
+// newRootExpr, newRootExprWithMetrics or newRootExprWithMetricsTwoStage,
+// each of which is non-nil and sets Pipeline through asPipeline. asPipeline
+// either wraps a bare element in a one-element Pipeline or passes through a
+// Pipeline built from a slice seeded with a parsed first stage — non-empty in
+// both cases, and inductively so for nested parenthesised pipelines. The
+// guard is a post-condition check on that internal contract.

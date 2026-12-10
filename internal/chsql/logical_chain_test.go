@@ -1,9 +1,15 @@
 package chsql
 
 import (
+	"math"
+	"reflect"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 )
@@ -104,4 +110,169 @@ func TestLogicalChainKeepsOperandOrder(t *testing.T) {
 	if firsts := []any{int64(1), int64(2), int64(0)}; !slices.Equal(args, firsts) {
 		t.Errorf("literals %v, want %v", args, firsts)
 	}
+}
+
+// hashedExprs are a value of every node kind exprKeys reads whole, each
+// field set, so that a field the hash leaves out shows up as two values
+// that differ in it and hash alike.
+func hashedExprs() []chplan.Expr {
+	x := &chplan.ColumnRef{Name: "x"}
+	one := &chplan.LitInt{V: 1}
+	return []chplan.Expr{
+		&chplan.ColumnRef{Name: "x", Qualifier: "q"},
+		&chplan.LitString{V: "s"},
+		&chplan.InlineString{V: "s"},
+		one,
+		&chplan.LitFloat{V: 1.5},
+		&chplan.LitBool{V: true},
+		&chplan.LitNull{},
+		&chplan.BareIdent{Name: "b"},
+		&chplan.Binary{Op: chplan.OpEq, Left: x, Right: one},
+		&chplan.FuncCall{Fn: chplan.FnToString, Args: []chplan.Expr{x}},
+		&chplan.InList{Left: x, List: []chplan.Expr{one}, Negated: true},
+		&chplan.MapAccess{Map: x, Key: one},
+		&chplan.Subscript{Container: x, Key: one},
+		&chplan.FieldAccess{Source: x, Path: "p", MaterializedColumn: "m", MaterializedColumnNumeric: true},
+		&chplan.NestedArrayExists{Column: "c", SubField: "f", Key: "k", Op: chplan.OpEq, Value: one, Presence: 1, Numeric: true},
+	}
+}
+
+// variantOf returns a copy of e that differs from it in its field i alone.
+func variantOf(t *testing.T, e chplan.Expr, i int) chplan.Expr {
+	t.Helper()
+	v := reflect.New(reflect.TypeOf(e).Elem())
+	v.Elem().Set(reflect.ValueOf(e).Elem())
+	f := v.Elem().Field(i)
+	switch {
+	case f.Type() == reflect.TypeFor[chplan.Expr]():
+		f.Set(reflect.ValueOf(chplan.Expr(&chplan.LitInt{V: 2})))
+	case f.Type() == reflect.TypeFor[[]chplan.Expr]():
+		f.Set(reflect.ValueOf([]chplan.Expr{&chplan.LitInt{V: 2}}))
+	case f.Kind() == reflect.String:
+		f.SetString(f.String() + "2")
+	case f.Kind() == reflect.Bool:
+		f.SetBool(!f.Bool())
+	case f.CanInt():
+		f.SetInt(f.Int() + 1)
+	case f.CanFloat():
+		f.SetFloat(f.Float() + 1)
+	default:
+		t.Fatalf("%T field %s: no variant for %v", e, v.Elem().Type().Field(i).Name, f.Type())
+	}
+	return v.Interface().(chplan.Expr)
+}
+
+// TestExprKeysReadEveryField pins that the hash distinctExprs buckets
+// operands by reads every field of each node kind it reads whole: two
+// values that differ in any one field hash apart, so only true duplicates
+// are compared.
+func TestExprKeysReadEveryField(t *testing.T) {
+	t.Parallel()
+	keys := newExprKeys()
+	for _, e := range hashedExprs() {
+		base := keys.of(e)
+		if !base.exact {
+			t.Errorf("%T is not read whole", e)
+			continue
+		}
+		for i := range reflect.TypeOf(e).Elem().NumField() {
+			if variant := keys.of(variantOf(t, e, i)); variant.hash == base.hash {
+				t.Errorf("%T differing in %s hashes alike", e, reflect.TypeOf(e).Elem().Field(i).Name)
+			}
+		}
+	}
+	if keys.of(&chplan.LitFloat{V: math.Copysign(0, -1)}).exact {
+		t.Error("a negative zero, which Equal takes for zero, is read whole")
+	}
+}
+
+// chainCostHeight is the size, in operands or levels, at which
+// TestLogicalChainCostIsLinear compares a shape's cost with its cost at a
+// chainCostGrowth-th of it; chainCostRun is the operands of each level of
+// the nested shape, a long chain each.
+const chainCostHeight, chainCostGrowth, chainCostRun = 32_000, 4, maxNestedLogicalOperands + 1
+
+// chainCostCeiling is the most the cost may grow when the shape grows
+// chainCostGrowth-fold: fourfold for a linear cost, with room for the timer;
+// a quadratic one grows sixteenfold.
+const chainCostCeiling = 8
+
+// chainCostRuns is how many times each cost is measured; the least is kept.
+const chainCostRuns = 5
+
+// processCPU is the CPU time the process has spent, which a loaded host
+// does not inflate as it inflates the wall clock.
+func processCPU(t *testing.T) time.Duration {
+	t.Helper()
+	var u syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &u); err != nil {
+		t.Fatalf("getrusage: %v", err)
+	}
+	return time.Duration(u.Utime.Nano() + u.Stime.Nano())
+}
+
+// TestLogicalChainCostIsLinear pins that rendering a long chain costs CPU
+// time linear in its operands: a chain of distinct operands of a kind the
+// hash reads whole (event attribute comparisons), one of a kind it does not
+// (line filters), which are kept without comparing them, and chains nested
+// level within level, whose nodes are hashed once however many chains hold
+// them. Not parallel: the CPU time is the process's.
+func TestLogicalChainCostIsLinear(t *testing.T) {
+	shapes := map[string]func(n int) chplan.Expr{
+		"event comparisons": func(n int) chplan.Expr {
+			return chainOf(chplan.OpAnd, n, func(i int) chplan.Expr {
+				return &chplan.NestedArrayExists{Column: "Events", SubField: "Attributes", Key: "k" + strconv.Itoa(i), Op: chplan.OpEq, Value: &chplan.LitString{V: "v"}}
+			})
+		},
+		"line filters": func(n int) chplan.Expr {
+			return chainOf(chplan.OpAnd, n, func(i int) chplan.Expr {
+				return &chplan.LineContent{Source: &chplan.ColumnRef{Name: "Body"}, Pattern: "p" + strconv.Itoa(i)}
+			})
+		},
+		"nested chains": func(n int) chplan.Expr {
+			var inner chplan.Expr = &chplan.LitBool{V: true}
+			for level := range n / chainCostRun {
+				op := chplan.OpAnd
+				if level%2 == 1 {
+					op = chplan.OpOr
+				}
+				inner = chainOf(op, chainCostRun, func(i int) chplan.Expr {
+					if i == 0 {
+						return inner
+					}
+					return &chplan.Binary{Op: chplan.OpEq, Left: &chplan.ColumnRef{Name: "x"}, Right: &chplan.LitInt{V: int64(level*chainCostRun + i)}}
+				})
+			}
+			return inner
+		},
+	}
+	for name, shape := range shapes {
+		cost := func(n int) time.Duration {
+			e := shape(n)
+			best := time.Duration(math.MaxInt64)
+			for range chainCostRuns {
+				runtime.GC()
+				start := processCPU(t)
+				if err := NewBuilder().Expr(e); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				best = min(best, processCPU(t)-start)
+			}
+			return best
+		}
+		small, large := cost(chainCostHeight/chainCostGrowth), cost(chainCostHeight)
+		if large > chainCostCeiling*max(small, time.Millisecond) {
+			t.Errorf("%s: rendering took %v at %d and %v at %d; want at most %d times as long",
+				name, small, chainCostHeight/chainCostGrowth, large, chainCostHeight, chainCostCeiling)
+		}
+	}
+}
+
+// chainOf is the left-deep chain of op over n operands, the i-th operand(i).
+func chainOf(op chplan.BinaryOp, n int, operand func(int) chplan.Expr) chplan.Expr {
+	chain := operand(0)
+	for i := 1; i < n; i++ {
+		chain = &chplan.Binary{Op: op, Left: chain, Right: operand(i)}
+	}
+	return chain
 }

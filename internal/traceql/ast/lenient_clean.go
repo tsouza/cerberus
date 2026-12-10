@@ -159,14 +159,10 @@ func markIncompleteMatchers(toks []token, view []int, remove []bool) {
 // for an attribute with no prefix (an identifier or an intrinsic). It is n
 // when the prefix ends the tokens.
 func attributeName(kind func(int) tokenKind, j, n int) int {
-	switch kind(j) {
-	case tokParentDot:
-		if j+1 < n && (kind(j+1) == tokSpanDot || kind(j+1) == tokResourceDot) {
-			return j + 2
-		}
-		return j + 1
-	case tokDot, tokSpanDot, tokResourceDot, tokEventDot, tokLinkDot, tokInstrDot,
-		tokEventColon, tokLinkColon, tokTraceColon, tokSpanColon, tokInstrColon:
+	switch {
+	case kind(j) == tokParentDot && j+1 < n && (kind(j+1) == tokSpanDot || kind(j+1) == tokResourceDot):
+		return j + 2
+	case opensAttribute(kind(j)):
 		return j + 1
 	}
 	return j
