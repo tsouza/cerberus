@@ -117,7 +117,16 @@ the plan before any rule runs.
   operations other than `&&` alone takes this form too. A float arithmetic
   chain longer than
   4,096 operations is computed in `arrayFold`s over its operands; a shorter one
-  keeps its nested operations.
+  keeps its nested operations. An integer `/`, `%` or `^` chain over attributes and
+  integer literals longer than 4,096 operations (2,048 with a `^`) is
+  computed in `arrayFold`s: over one attribute, its integer value and its
+  float value each in folds of their own, of which ClickHouse computes the
+  one a span takes; over more, a fold carrying both. A run that repeats a
+  short period of operations nests a group of periods in each fold step,
+  with its operands written in place, over an array of one byte per group.
+- **Float modulo.** A float `%` is Go's `math.Mod`, computed as the integer
+  remainder of its operands' significands in a `UInt128`, with further
+  `UInt256` steps only where the quotient passes 2^75.
 
 ### Optimizer (`internal/optimizer`)
 

@@ -75,7 +75,8 @@ const maxRegionedArithmeticOperations = 4096
 
 // maxNestedModuloOperations is the most float `%` of a chain
 // lowerFloatArithmeticChain leaves to the nested lowering. The emitter
-// writes `%` as a modulo emulation of about 400 AST elements, so a chain of
+// writes `%` as an expression of about moduloASTElements AST elements, so a
+// chain of
 // them nested reaches ClickHouse's max_ast_elements (50,000 by default) long
 // before its depth; past this many, the chain's `%` are folded
 // (arithmeticFold).
@@ -527,8 +528,8 @@ type foldStep struct {
 // foldShape is how an arithmeticFold computes: flipped puts the value so
 // far on the right of each operation; value marks a value position; integer
 // computes in Int64, for operands that are all integers, rather than in
-// Nullable(Float64); and compact writes one operand repeated once
-// (operandArray).
+// Nullable(Float64); and compact writes each run of one operand repeated
+// once (compactArray).
 type foldShape struct {
 	flipped, value, integer, compact bool
 }
@@ -569,26 +570,87 @@ func arithmeticFold(acc chplan.Expr, steps []foldStep, shape foldShape, names *a
 	}
 	operandsArray := chplan.Expr(&chplan.FuncCall{Fn: chplan.FnArray, Args: operands})
 	if shape.compact {
-		operandsArray = operandArray(operands)
+		operandsArray = compactArray(operands)
 	}
 	params, arrays = append(params, xParam), append(arrays, operandsArray)
 	args := append([]chplan.Expr{&chplan.Lambda{Params: params, Body: typed(body)}}, arrays...)
 	return &chplan.FuncCall{Fn: chplan.FnArrayFold, Args: append(args, typed(acc))}
 }
 
-// operandArray is the array of a fold's operands: one operand repeated is
-// written once, `arrayWithConstant(<n>, <operand>)`, so a chain repeating
-// one operand writes it once however long the chain.
-func operandArray(operands []chplan.Expr) chplan.Expr {
-	for _, x := range operands[1:] {
-		if !x.Equal(operands[0]) {
-			return &chplan.FuncCall{Fn: chplan.FnArray, Args: operands}
+// compactArrayRun is the shortest run of one repeated element compactArray
+// writes once: the arrayWithConstant and the arrayConcat around it take
+// about as many bytes as this many elements written out.
+const compactArrayRun = 8
+
+// compactArrayPeriod is the longest period of elements compactArray writes
+// once.
+const compactArrayPeriod = 256
+
+// compactArray is the array of elems, written compactly. Elements that
+// repeat one period of between two and compactArrayPeriod elements are the
+// period written once, repeated (arrayFlatten of arrayWithConstant), and
+// followed by the elements past its last whole repetition; otherwise each
+// run of at least compactArrayRun equal elements is written once,
+// `arrayWithConstant(<n>, <element>)`, and concatenated (arrayConcat) with
+// the elements between the runs. So a fold over a repeated operand, or a
+// repeated sequence of operands, writes it once however long the chain.
+func compactArray(elems []chplan.Expr) chplan.Expr {
+	array := func(elems []chplan.Expr) chplan.Expr { return &chplan.FuncCall{Fn: chplan.FnArray, Args: elems} }
+	if period := arrayPeriod(elems); period > 0 {
+		reps := len(elems) / period
+		repeated := chplan.Expr(&chplan.FuncCall{Fn: chplan.FnArrayFlatten, Args: []chplan.Expr{
+			&chplan.FuncCall{Fn: chplan.FnArrayWithConstant, Args: []chplan.Expr{&chplan.LitInt{V: int64(reps)}, array(elems[:period])}},
+		}})
+		if rest := elems[reps*period:]; len(rest) > 0 {
+			return &chplan.FuncCall{Fn: chplan.FnArrayConcat, Args: []chplan.Expr{repeated, array(rest)}}
+		}
+		return repeated
+	}
+	var parts, loose []chplan.Expr
+	flush := func() {
+		if len(loose) > 0 {
+			parts = append(parts, array(loose))
+			loose = nil
 		}
 	}
-	if len(operands) == 1 {
-		return &chplan.FuncCall{Fn: chplan.FnArray, Args: operands}
+	for i := 0; i < len(elems); {
+		j := i + 1
+		for j < len(elems) && elems[j].Equal(elems[i]) {
+			j++
+		}
+		if j-i < compactArrayRun {
+			loose = append(loose, elems[i:j]...)
+		} else {
+			flush()
+			parts = append(parts, &chplan.FuncCall{Fn: chplan.FnArrayWithConstant, Args: []chplan.Expr{&chplan.LitInt{V: int64(j - i)}, elems[i]}})
+		}
+		i = j
 	}
-	return &chplan.FuncCall{Fn: chplan.FnArrayWithConstant, Args: []chplan.Expr{&chplan.LitInt{V: int64(len(operands))}, operands[0]}}
+	flush()
+	if len(parts) == 1 {
+		return parts[0]
+	}
+	return &chplan.FuncCall{Fn: chplan.FnArrayConcat, Args: parts}
+}
+
+// arrayPeriod is the shortest period, of two to compactArrayPeriod
+// elements, that elems repeat at least compactArrayRun times (the last
+// repetition possibly cut short), or 0 when they repeat none.
+func arrayPeriod(elems []chplan.Expr) int {
+	if len(elems) == 0 || !slices.ContainsFunc(elems, func(e chplan.Expr) bool { return !e.Equal(elems[0]) }) {
+		// One element repeated is a run.
+		return 0
+	}
+	for period := 2; period <= compactArrayPeriod && compactArrayRun*period <= len(elems); period++ {
+		repeats := true
+		for i := period; i < len(elems) && repeats; i++ {
+			repeats = elems[i].Equal(elems[i-period])
+		}
+		if repeats {
+			return period
+		}
+	}
+	return 0
 }
 
 // floatStep is the float operation op over l and r, NULL in a value

@@ -16,7 +16,8 @@
           "lower",
           "lowerFieldExprAt",
           "lowerIntegerOperand",
-          "lowerScalarExpr"
+          "lowerScalarExpr",
+          "operand"
         ]
       }
     },
@@ -35,7 +36,8 @@
           "lower",
           "lowerFieldExprAt",
           "lowerIntegerOperand",
-          "lowerScalarExpr"
+          "lowerScalarExpr",
+          "operand"
         ],
         "cited": [
           "elementComparison",
@@ -59,7 +61,8 @@
           "lower",
           "lowerFieldExprAt",
           "lowerIntegerOperand",
-          "lowerScalarExpr"
+          "lowerScalarExpr",
+          "operand"
         ]
       }
     }
