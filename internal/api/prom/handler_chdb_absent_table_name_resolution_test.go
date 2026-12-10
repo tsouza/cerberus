@@ -56,15 +56,15 @@ func absentGaugeSeed() string {
 		v := 10 * (i + 1)
 		sum = append(sum, fmt.Sprintf("('nr_absent_c_total', '', '', map('job', 'c'), %s, %d, true)", at, v))
 		hist = append(hist, fmt.Sprintf("('nr_absent_h', '', '', map('job', 'h'), %s, %d, %d, [%d, %d], [0.5])", at, 2*v, v, v, v))
-		exp = append(exp, fmt.Sprintf("('nr_absent_e', '', '', map('job', 'e'), %s, %d, %d, 0, 0, 0, [%d], 0, [])", at, v, v, v))
+		exp = append(exp, fmt.Sprintf("('nr_absent_e', '', '', map('job', 'e'), %s, %d, %d, 0, 0, 0, [%d], 0, [], 2)", at, v, v, v))
 	}
 	return "DROP TABLE IF EXISTS " + absentGaugeTable + ";\n" +
 		nameResolutionTableDDL(absentGaugeSum, sumTableColumns, nameResolutionKeyByName) +
 		nameResolutionTableDDL(absentGaugeHistogram, histogramTableColumns, nameResolutionKeyByName) +
-		nameResolutionTableDDL(absentGaugeExp, expHistogramTableColumns, nameResolutionKeyByName) +
+		nameResolutionTableDDL(absentGaugeExp, expHistogramTableColumns+`, AggregationTemporality Int32`, nameResolutionKeyByName) +
 		"INSERT INTO " + absentGaugeSum + " (MetricName, MetricDescription, MetricUnit, Attributes, TimeUnix, Value, IsMonotonic) VALUES " + strings.Join(sum, ", ") + ";\n" +
 		"INSERT INTO " + absentGaugeHistogram + " (MetricName, MetricDescription, MetricUnit, Attributes, TimeUnix, Count, Sum, BucketCounts, ExplicitBounds) VALUES " + strings.Join(hist, ", ") + ";\n" +
-		"INSERT INTO " + absentGaugeExp + " (MetricName, MetricDescription, MetricUnit, Attributes, TimeUnix, Count, Sum, Scale, ZeroCount, PositiveOffset, PositiveBucketCounts, NegativeOffset, NegativeBucketCounts) VALUES " + strings.Join(exp, ", ") + ";\n"
+		"INSERT INTO " + absentGaugeExp + " (MetricName, MetricDescription, MetricUnit, Attributes, TimeUnix, Count, Sum, Scale, ZeroCount, PositiveOffset, PositiveBucketCounts, NegativeOffset, NegativeBucketCounts, AggregationTemporality) VALUES " + strings.Join(exp, ", ") + ";\n"
 }
 
 // The columns past the common ones of each metric table kind the name
@@ -131,8 +131,7 @@ func TestQuery_RegexName_AbsentGaugeTable_ChDB(t *testing.T) {
 	rangeEnd := absentGaugeStart.Add(45 * time.Minute)
 	every := []string{
 		"nr_absent_c_total/c",
-		"nr_absent_e_count/e",
-		"nr_absent_e_sum/e",
+		"nr_absent_e/e",
 		"nr_absent_h_bucket/h",
 		"nr_absent_h_bucket/h",
 		"nr_absent_h_count/h",

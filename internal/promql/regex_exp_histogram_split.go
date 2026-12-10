@@ -22,36 +22,41 @@ import (
 // pinned name. Cerberus stores those histograms in the exponential
 // histogram table and the float series in the gauge, sum and classic
 // histogram tables, so such a selector is the union of two relations over
-// disjoint tables: its float series and its native histograms. The
-// float half is the ordinary unpinned selector lowering
+// disjoint tables: its float series and its native histograms. The float
+// half is the ordinary unpinned selector lowering
 // ([lowerRegexHistogramSelector]), which reads no exponential histogram row
-// as a value. The histogram half is the same selector read by the
-// native-histogram lowerings a pinned `<name>_exp_hist` selector takes.
+// as a value. The histogram half is a copy of the selector the
+// native-histogram lowerings read as they read a pinned `<name>_exp_hist`
+// selector ([lowerCtx.isExpHistogramPart]).
 //
 // [splitRegexExpHistogramSelectors] spells that union in the query itself,
-// where the mixed float/histogram `or` lowerings already compose:
+// for the query roots it covers ([expHistogramSplitter.root]):
 //
-//   - an unpinned selector in an instant-vector position becomes
-//     `(v or v′)`, where v′ is a copy of v the lowering reads as a native
-//     histogram selector ([lowerCtx.isExpHistogramPart]);
-//   - `rate`, `increase`, `delta`, `irate` and `idelta` over an unpinned
-//     range selector become `(f(v[r]) or f(v′[r]))`. Each drops `__name__`,
-//     so a float series and a native histogram that share their other
-//     labels are two series on one label set, which Prometheus refuses to
-//     answer; that `or` aborts on such a collision
-//     ([expHistogramParts.rangeFnOrs]) rather than keeping one side.
+//   - a bare unpinned selector `v` becomes `(v or v′)`, v′ its
+//     native-histogram half, through the mixed float/histogram `or`;
+//   - `rate`, `increase`, `delta`, `irate` or `idelta` over an unpinned
+//     range selector, `f(v[r])`, becomes `(f(v[r]) or f(v′[r]))`. Each
+//     drops `__name__`, so a float series and a native histogram that share
+//     their other labels are two series on one label set, which Prometheus
+//     refuses to answer: that `or` aborts on such a collision
+//     ([lowerCtx.abortsOnCollision]) rather than keeping one side;
+//   - `sum`, `avg`, `count` or `group` over either of those splits its
+//     operand the same way, through the mixed aggregations;
+//   - a native-histogram function (histogram_count() and its siblings)
+//     over one of those range functions reads its native-histogram half
+//     alone, `histogram_count(f(v′[r]))`, as the function skips float
+//     samples.
 //
-// A range selector under any other function keeps its float series alone,
-// and so do the selectors whose consumer reads an exponential histogram on
-// its own terms: info()'s second argument and absent() / absent_over_time()
-// (a presence arm over the exponential histogram table), a native-histogram
-// function's direct selector argument (which scans that table itself), and
-// histogram_quantile()'s arguments (which pick the classic or native
-// lowering from the selector).
+// Every other unpinned selector reads its float series alone. For the
+// consumers that skip native-histogram samples — the float-only functions,
+// `min`, `max`, `topk` and their siblings, the float-only range functions —
+// that is Prometheus's answer. absent() / absent_over_time() and info()'s
+// second argument read a presence arm over the exponential histogram table
+// of their own, and a native-histogram function's direct selector argument
+// scans that table itself.
 //
-// A query whose split form a mixed lowering cannot carry — a composition no
-// mixed recognizer accepts — is lowered unsplit ([lowerRootSplitting]): its
-// unpinned selectors then read their float series alone.
+// A split query no lowering carries is lowered unsplit
+// ([lowerSplitOrUnsplit]).
 
 // expHistogramSplitRangeFns are the range functions whose argument's native
 // histograms the split reads, through [rangeFnOverExpHistogram].
@@ -122,8 +127,8 @@ func splitRegexExpHistogramSelectors(expr parser.Expr, s schema.Metrics, ctx low
 	if ctx.expHistogramParts != nil || !expHistogramLoweringAvailable(s, ctx) || slices.Contains(ctx.absentTables, s.ExpHistogramTable) {
 		return expr, nil
 	}
-	sp := &expHistogramSplitter{}
-	out := sp.split(expr)
+	var sp expHistogramSplitter
+	out := sp.root(expr)
 	if sp.parts == nil {
 		return expr, nil
 	}
@@ -138,111 +143,75 @@ type expHistogramSplitter struct {
 	parts *expHistogramParts
 }
 
-// split rewrites e, an expression whose own value is the position's: a
-// selector reached here is an instant vector.
-func (sp *expHistogramSplitter) split(e parser.Expr) parser.Expr {
-	switch n := e.(type) {
-	case *parser.VectorSelector:
-		if !hasUnpinnedMetricNameMatcher(n.LabelMatchers) {
-			return n
-		}
-		return sp.union(n, sp.part(n))
-	case *parser.SubqueryExpr:
-		if inner := sp.split(n.Expr); inner != n.Expr {
-			cp := *n
-			cp.Expr = inner
-			return &cp
-		}
-	case *parser.Call:
-		return sp.call(n)
+// root rewrites the query root e when it is one of the shapes
+// [splitRegexExpHistogramSelectors] covers, and returns it unchanged
+// otherwise.
+func (sp *expHistogramSplitter) root(e parser.Expr) parser.Expr {
+	switch n := unwrapParens(e).(type) {
 	case *parser.AggregateExpr:
-		inner, param := sp.split(n.Expr), n.Param
-		if param != nil {
-			param = sp.split(param)
+		switch n.Op {
+		case parser.SUM, parser.AVG, parser.COUNT, parser.GROUP:
+			if inner := sp.operand(n.Expr); inner != n.Expr {
+				cp := *n
+				cp.Expr = inner
+				return &cp
+			}
 		}
-		if inner != n.Expr || param != n.Param {
-			cp := *n
-			cp.Expr, cp.Param = inner, param
-			return &cp
+		return e
+	case *parser.Call:
+		if isHistogramValueFn(n.Func.Name) && len(n.Args) > 0 {
+			last := len(n.Args) - 1
+			if call, vs, ok := splitRangeFnCall(n.Args[last]); ok {
+				args := slices.Clone(n.Args)
+				args[last] = sp.rangeFnHalf(call, vs)
+				cp := *n
+				cp.Args = args
+				return &cp
+			}
+			return e
 		}
-	case *parser.BinaryExpr:
-		if lhs, rhs := sp.split(n.LHS), sp.split(n.RHS); lhs != n.LHS || rhs != n.RHS {
-			cp := *n
-			cp.LHS, cp.RHS = lhs, rhs
-			return &cp
-		}
-	case *parser.ParenExpr:
-		if inner := sp.split(n.Expr); inner != n.Expr {
-			cp := *n
-			cp.Expr = inner
-			return &cp
-		}
-	case *parser.UnaryExpr:
-		if inner := sp.split(n.Expr); inner != n.Expr {
-			cp := *n
-			cp.Expr = inner
-			return &cp
-		}
-	case *parser.StepInvariantExpr:
-		if inner := sp.split(n.Expr); inner != n.Expr {
-			cp := *n
-			cp.Expr = inner
-			return &cp
-		}
+	}
+	return sp.operand(e)
+}
+
+// operand rewrites e when it is an unpinned selector or a split range
+// function over one, and returns it unchanged otherwise.
+func (sp *expHistogramSplitter) operand(e parser.Expr) parser.Expr {
+	if vs, ok := unwrapParens(e).(*parser.VectorSelector); ok && hasUnpinnedMetricNameMatcher(vs.LabelMatchers) {
+		return sp.union(vs, sp.part(vs))
+	}
+	if call, vs, ok := splitRangeFnCall(e); ok {
+		return sp.union(call, sp.rangeFnHalf(call, vs))
 	}
 	return e
 }
 
-// call rewrites a function call: a split range function over an unpinned
-// range selector, or the arguments the split covers.
-func (sp *expHistogramSplitter) call(c *parser.Call) parser.Expr {
-	name := c.Func.Name
-	switch {
-	case name == fnAbsent || name == fnAbsentOverTime || name == fnHistogramQuantile:
-		return c
-	case slices.Contains(expHistogramSplitRangeFns, name) && len(c.Args) == 1:
-		if ms, ok := c.Args[0].(*parser.MatrixSelector); ok {
-			if vs, ok := ms.VectorSelector.(*parser.VectorSelector); ok && hasUnpinnedMetricNameMatcher(vs.LabelMatchers) {
-				part := *ms
-				part.VectorSelector = sp.part(vs)
-				hist := *c
-				hist.Args = parser.Expressions{&part}
-				return sp.union(c, &hist)
-			}
-		}
-		return c
+// splitRangeFnCall returns e as a split range function over an unpinned
+// range selector, and that selector.
+func splitRangeFnCall(e parser.Expr) (*parser.Call, *parser.VectorSelector, bool) {
+	call, ok := unwrapParens(e).(*parser.Call)
+	if !ok || !slices.Contains(expHistogramSplitRangeFns, call.Func.Name) || len(call.Args) != 1 {
+		return nil, nil, false
 	}
-	args := slices.Clone(c.Args)
-	changed := false
-	for i, arg := range args {
-		if !sp.splitsArg(c, i) {
-			continue
-		}
-		if out := sp.split(arg); out != arg {
-			args[i], changed = out, true
-		}
+	ms, ok := call.Args[0].(*parser.MatrixSelector)
+	if !ok {
+		return nil, nil, false
 	}
-	if !changed {
-		return c
+	vs, ok := ms.VectorSelector.(*parser.VectorSelector)
+	if !ok || !hasUnpinnedMetricNameMatcher(vs.LabelMatchers) {
+		return nil, nil, false
 	}
-	cp := *c
-	cp.Args = args
-	return &cp
+	return call, vs, true
 }
 
-// splitsArg reports whether the split covers argument i of c: every
-// argument but info()'s info-metric selector and a native-histogram
-// function's direct selector argument.
-func (sp *expHistogramSplitter) splitsArg(c *parser.Call, i int) bool {
-	name := c.Func.Name
-	if name == fnInfo {
-		return i != infoSelectorArg
-	}
-	if isHistogramValueFn(name) {
-		_, direct := unwrapParens(c.Args[i]).(*parser.VectorSelector)
-		return !direct
-	}
-	return true
+// rangeFnHalf returns call over the native-histogram half of vs, its range
+// selector's own.
+func (sp *expHistogramSplitter) rangeFnHalf(call *parser.Call, vs *parser.VectorSelector) *parser.Call {
+	ms := *call.Args[0].(*parser.MatrixSelector)
+	ms.VectorSelector = sp.part(vs)
+	hist := *call
+	hist.Args = parser.Expressions{&ms}
+	return &hist
 }
 
 // part returns the native-histogram half of vs: a copy of it, at its own

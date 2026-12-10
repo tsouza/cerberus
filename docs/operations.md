@@ -1792,7 +1792,7 @@ policy itself not yet applied via `CERBERUS_SCHEMA_STORAGE_POLICY`).
 ### Metadata-enumeration projections (curated registry)
 
 Auto-create installs a small **curated registry** of aggregating projections
-on the gauge / sum / histogram fact tables. The registry lives in
+on the gauge / sum / classic histogram / exponential histogram fact tables. The registry lives in
 `internal/schema/ddl` as a `(projectionName, body)` slice; each entry is
 emitted as an idempotent `ADD PROJECTION IF NOT EXISTS` against every catalog
 table at boot. Two projections ship:
@@ -1825,10 +1825,10 @@ busy backend — all route onto it:
 `proj_series` also covers per-name access: `__name__` routes onto it via
 re-aggregation with byte-identical results, so no dedicated per-name projection
 is needed. The projection omits any
-`Value` aggregate — the histogram catalog table has no top-level `Value`
+`Value` aggregate — the histogram catalog tables have no top-level `Value`
 column (it lives only inside the `Exemplars` Nested block) and none of the
 routed shapes read a value, so a uniform `(MetricName, Attributes,
-max(TimeUnix))` body stays valid across all three catalog tables. Note the
+max(TimeUnix))` body stays valid across all four catalog tables. Note the
 **Attributes** map is wide, so `proj_series` is the larger of the two
 projections (measured storage overhead ~0.4 % of the catalog table at
 realistic per-series row counts); `proj_metric_metadata` is tiny.
@@ -1880,7 +1880,9 @@ full scans fails CI rather than degrading prod.
 
 The `match[]`-driven endpoints (`/api/v1/series`, `/api/v1/labels`,
 `/api/v1/label/<name>/values`), `/api/v1/query` and `/api/v1/query_range`
-read the same projections for a regex `__name__` matcher: each scan is
+read the same projections for a regex `__name__` matcher, the exponential
+histogram scans of a selector's native histograms and of the
+native-histogram functions over it included: each scan is
 filtered by `MetricName IN (SELECT MetricName FROM <table> WHERE
 indexHint(<window>) GROUP BY MetricName HAVING <the matcher>)`, so
 ClickHouse evaluates the regex once per stored name and the primary key
@@ -1895,10 +1897,11 @@ the projection is read for `MetricName` within those parts.
 
 A selector that reads a metric table cerberus knows is absent beside one
 that exists reads only the tables that exist, rows and names alike, so a
-query or a `match[]` answers from the metric tables that exist. A
-`match[]` selector whose every table is absent matches no series; a query
-selector whose every table is absent still reads them, and the query
-answers ClickHouse's rejection (#4747). Cerberus learns which metric tables
+query or a `match[]` answers from the metric tables that exist. A selector
+whose every table is absent, or configured as none, matches no series: a
+`match[]` drops it, and a query answers it as a selector over no series,
+an empty vector ClickHouse evaluates, so `x or y` answers `y`, `absent(x)`
+answers 1 and `sum(x)` answers nothing. Cerberus learns which metric tables
 are absent when ClickHouse first rejects a request with `UNKNOWN_TABLE`, or
 rejects a `merge()` over the gauge and sum tables because neither exists:
 it looks the tables up in `system.tables`, runs the request once more, and
@@ -1909,9 +1912,10 @@ ends in the past, the classic-histogram base names the `match[]` fan-out
 classifies a bare name or a regex against are read only for the names those
 matchers ask about. The
 `test/spec/metadata_name_pruning_realch_integration_test.go` sentinel holds
-these requests, the base-name read and `query_range` over regex `__name__`
-selectors to a tenth of the window's rows on the minimum supported
-ClickHouse line.
+these requests, the base-name read, `query_range` over regex `__name__`
+selectors — over the exponential histogram table too — and
+`histogram_count()` over one to a tenth of the window's rows on the minimum
+supported ClickHouse line.
 
 `ADD PROJECTION IF NOT EXISTS` is metadata-only and idempotent, so the
 auto-create hook (re)applies the whole registry safely on every boot,
@@ -1930,13 +1934,15 @@ table** (a background mutation, non-blocking for reads):
 
 ```sql
 -- proj_series
-ALTER TABLE <db>.otel_metrics_gauge      MATERIALIZE PROJECTION proj_series;
-ALTER TABLE <db>.otel_metrics_sum        MATERIALIZE PROJECTION proj_series;
-ALTER TABLE <db>.otel_metrics_histogram  MATERIALIZE PROJECTION proj_series;
+ALTER TABLE <db>.otel_metrics_gauge                  MATERIALIZE PROJECTION proj_series;
+ALTER TABLE <db>.otel_metrics_sum                    MATERIALIZE PROJECTION proj_series;
+ALTER TABLE <db>.otel_metrics_histogram              MATERIALIZE PROJECTION proj_series;
+ALTER TABLE <db>.otel_metrics_exponential_histogram  MATERIALIZE PROJECTION proj_series;
 -- proj_metric_metadata
-ALTER TABLE <db>.otel_metrics_gauge      MATERIALIZE PROJECTION proj_metric_metadata;
-ALTER TABLE <db>.otel_metrics_sum        MATERIALIZE PROJECTION proj_metric_metadata;
-ALTER TABLE <db>.otel_metrics_histogram  MATERIALIZE PROJECTION proj_metric_metadata;
+ALTER TABLE <db>.otel_metrics_gauge                  MATERIALIZE PROJECTION proj_metric_metadata;
+ALTER TABLE <db>.otel_metrics_sum                    MATERIALIZE PROJECTION proj_metric_metadata;
+ALTER TABLE <db>.otel_metrics_histogram              MATERIALIZE PROJECTION proj_metric_metadata;
+ALTER TABLE <db>.otel_metrics_exponential_histogram  MATERIALIZE PROJECTION proj_metric_metadata;
 ```
 
 `MATERIALIZE` is intentionally **not** issued by the auto-create hook — it

@@ -20,11 +20,12 @@
 // classified against is counted apart (histogramEnumerationMarker), and
 // held to a tenth of the window's histogram rows for a window ending in
 // the past. query_range over regex `__name__` selectors — alone, under
-// rate, a subquery, histogram_quantile, scalar(), absent() and info(), and
-// over the histogram arms — must read only the rows of the matched names
-// too, through a name resolution that reads an aggregating projection. It runs on the minimum
-// supported ClickHouse line, the line the issue reporting the unpruned scan
-// ran.
+// rate, a subquery, histogram_quantile, scalar(), absent() and info(), over
+// the classic histogram arms, and over native histograms, under
+// histogram_count() too — must read only the rows of the matched names
+// too, through a name resolution that reads an aggregating projection, the
+// exponential histogram table's included. It runs on the minimum supported
+// ClickHouse line, the line the issue reporting the unpruned scan ran.
 //
 // Run locally with:
 //
@@ -99,7 +100,7 @@ type namePruningCase struct {
 
 var namePruningCases = []namePruningCase{
 	{name: "exact", matchers: []string{`{__name__="fleeting_provisioner_instances"}`}, jobs: []string{namePruningTargetJob}},
-	{name: "regex", matchers: []string{`{__name__=~".*fleeting_provisioner_instances.*"}`}, regex: true, jobs: []string{namePruningTargetJob, "target_sum"}},
+	{name: "regex", matchers: []string{`{__name__=~".*fleeting_provisioner_instances.*"}`}, regex: true, jobs: []string{namePruningTargetJob, "target_exp", "target_sum"}},
 	{name: "regex_dotted", matchers: []string{`{__name__=~"fleeting_provisioner_capacity"}`}, regex: true, jobs: []string{"target_dotted"}},
 	{name: "regex_literal_set", matchers: []string{`{__name__=~"fleeting_provisioner_instances|fleeting_provisioner_capacity"}`}, regex: true, jobs: []string{namePruningTargetJob, "target_dotted"}},
 	{name: "regex_with_label", matchers: []string{`{__name__=~"fleeting.*", job="target_sum"}`}, regex: true, jobs: []string{"target_sum"}},
@@ -127,11 +128,15 @@ type namePruningQueryCase struct {
 // namePruningQueryCases are the query_range shapes: regex `__name__`
 // selectors alone, under rate, a subquery, the classic-histogram companion
 // and bucket arms, histogram_quantile, scalar(), absent() and as info()'s
-// second argument; and, for the record, an exact name and a selector with
-// no `__name__` matcher, whose reads the name resolution leaves as they
-// are.
+// second argument, and over native histograms, bare, under
+// histogram_count() and under histogram_count(rate()); and, for the record,
+// an exact name and a selector with no `__name__` matcher, whose reads the
+// name resolution leaves as they are.
 var namePruningQueryCases = []namePruningQueryCase{
-	{name: "regex", query: `{__name__=~".*fleeting_provisioner_instances.*"}`, regex: true, jobs: []string{namePruningTargetJob, "target_sum"}},
+	{name: "regex", query: `{__name__=~".*fleeting_provisioner_instances.*"}`, regex: true, jobs: []string{namePruningTargetJob, "target_exp", "target_sum"}},
+	{name: "native_histogram", query: `{__name__=~"fleeting_provisioner_instances_e.*"}`, regex: true, jobs: []string{"target_exp"}},
+	{name: "histogram_count", query: `histogram_count({__name__=~"fleeting_provisioner_instances.*"})`, regex: true, jobs: []string{"target_exp"}},
+	{name: "histogram_count_rate", query: `histogram_count(rate({__name__=~"fleeting_provisioner_instances.*"}[5m]))`, regex: true, jobs: []string{"target_exp"}},
 	{name: "rate_literal_set", query: `rate({__name__=~"fleeting_provisioner_instances_total|fleeting_provisioner_capacity"}[5m])`, regex: true, jobs: []string{"target_dotted", "target_sum"}},
 	{name: "subquery", query: `max_over_time(rate({__name__=~"fleeting_provisioner_instances_t.*"}[5m])[10m:1m])`, regex: true, jobs: []string{"target_sum"}},
 	{name: "histogram_companions", query: `{__name__=~"fleeting_latency_seconds_(count|sum)"}`, regex: true, jobs: []string{"target_histogram"}},
@@ -348,9 +353,10 @@ func readNamePruningProjection(projections []string) bool {
 	})
 }
 
-// seedNamePruning writes the filler families into the gauge, sum and
-// histogram tables and the target families beside them, spreading each
-// name's rows over [from, to], and returns the number of rows written.
+// seedNamePruning writes the filler families into the gauge, sum, classic
+// histogram and exponential histogram tables and the target families
+// beside them, spreading each name's rows over [from, to], and returns the
+// number of rows written.
 func seedNamePruning(ctx context.Context, t *testing.T, client *chclient.Client, from, to time.Time) uint64 {
 	t.Helper()
 	span := to.Sub(from).Milliseconds()
@@ -375,23 +381,27 @@ FROM numbers(%d)`, table, extraCols, name, job, ts("number"), extraVals, namePru
 		sumVals  = ", 1, 2, true"
 		histCols = ", Count, Sum, BucketCounts, ExplicitBounds, AggregationTemporality"
 		histVals = ", 3, 1.5, [1, 2], [0.5], 2"
+		expCols  = ", Count, Sum, Scale, ZeroCount, PositiveOffset, PositiveBucketCounts, NegativeOffset, NegativeBucketCounts, AggregationTemporality"
+		expVals  = ", 3, 1.5, 0, 0, 0, [1, 2], 0, [], 2"
 	)
 	statements := []string{
 		filler("otel_metrics_gauge", "filler_gauge_", ", Value", ", 1"),
 		filler("otel_metrics_sum", "filler_sum_", sumCols, sumVals),
 		filler("otel_metrics_histogram", "filler_histogram_", histCols, histVals),
+		filler("otel_metrics_exponential_histogram", "filler_exp_", expCols, expVals),
 		target("otel_metrics_gauge", "fleeting_provisioner_instances", namePruningTargetJob, ", Value", ", 1"),
 		target("otel_metrics_gauge", "fleeting.provisioner.capacity", "target_dotted", ", Value", ", 1"),
 		target("otel_metrics_sum", "fleeting_provisioner_instances_total", "target_sum", sumCols, sumVals),
 		target("otel_metrics_histogram", "fleeting_latency_seconds", "target_histogram", histCols, histVals),
+		target("otel_metrics_exponential_histogram", "fleeting_provisioner_instances_exp_hist", "target_exp", expCols, expVals),
 	}
 	for _, s := range statements {
 		if err := client.Exec(ctx, s); err != nil {
 			t.Fatalf("seed: %v\n%s", err, s)
 		}
 	}
-	const families = 3
-	const targets = 4
+	const families = 4
+	const targets = 5
 	return uint64(families*namePruningNames*namePruningRowsPerName + targets*namePruningRowsPerName)
 }
 

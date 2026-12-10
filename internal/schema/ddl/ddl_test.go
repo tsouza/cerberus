@@ -12,7 +12,8 @@ import (
 // TestRenderSignal_Metrics checks all five metrics templates render with
 // the right table names + engine + database substituted in, followed by the
 // curated registry's idempotent ADD PROJECTION ALTERs — proj_series +
-// proj_metric_metadata on each of the gauge/sum/histogram catalog tables —
+// proj_metric_metadata on each of the gauge/sum/histogram/exponential
+// histogram catalog tables —
 // and the AggregationTemporality skip-index ALTERs on the sum/histogram
 // tables (see renderAddTemporalityIndex, issue #2458).
 func TestRenderSignal_Metrics(t *testing.T) {
@@ -22,11 +23,12 @@ func TestRenderSignal_Metrics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("renderSignal(Metrics): %v", err)
 	}
-	// 5 CREATE TABLE + (3 catalog tables × 2 curated projections) ADD
+	// 5 CREATE TABLE + (4 catalog tables × 2 curated projections) ADD
 	// PROJECTION + (2 temporality-bearing tables) ADD INDEX.
 	const wantCreates = 5
 	const wantTemporalityIndex = 2
-	wantProj := 3 * len(metricCatalogProjections)
+	const wantCatalogTables = 4
+	wantProj := wantCatalogTables * len(metricCatalogProjections)
 	if got, want := len(stmts), wantCreates+wantProj+wantTemporalityIndex; got != want {
 		t.Fatalf("metrics: got %d statements, want %d", got, want)
 	}
@@ -55,10 +57,10 @@ func TestRenderSignal_Metrics(t *testing.T) {
 		}
 	}
 	// The projection ALTERs follow the CREATEs, grouped per catalog table in
-	// gauge/sum/histogram order, each table carrying every registry entry in
-	// registry order. CREATE precedes ALTER so the ALTER never races a missing
-	// table.
-	catalogTables := []string{"otel_metrics_gauge", "otel_metrics_sum", "otel_metrics_histogram"}
+	// gauge/sum/histogram/exponential-histogram order, each table carrying
+	// every registry entry in registry order. CREATE precedes ALTER so the
+	// ALTER never races a missing table.
+	catalogTables := []string{"otel_metrics_gauge", "otel_metrics_sum", "otel_metrics_histogram", "otel_metrics_exponential_histogram"}
 	proj := stmts[wantCreates:]
 	idx := 0
 	for _, table := range catalogTables {
@@ -114,6 +116,11 @@ func TestRenderSignal_Metrics(t *testing.T) {
 	histAll := strings.Join(proj[histIdx:histIdx+len(metricCatalogProjections)], "\n")
 	if strings.Contains(histAll, "IsMonotonic") {
 		t.Errorf("otel_metrics_histogram projections must not reference IsMonotonic (no such column):\n%s", histAll)
+	}
+	expIdx := histIdx + len(metricCatalogProjections)
+	expAll := strings.Join(proj[expIdx:expIdx+len(metricCatalogProjections)], "\n")
+	if strings.Contains(expAll, "IsMonotonic") {
+		t.Errorf("otel_metrics_exponential_histogram projections must not reference IsMonotonic (no such column):\n%s", expAll)
 	}
 
 	// The temporality skip-index ALTERs trail the projection ALTERs, one per

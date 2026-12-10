@@ -246,10 +246,10 @@ WHERE TraceId LIKE 'a00000000000000000000000000000%'
 // (CERBERUS_AUTO_CREATE_SCHEMA defaults true under `clickhouse.bundled`,
 // see deploy/helm/cerberus/values.yaml's `autoCreate.schema`), which adds
 // the curated proj_series/proj_metric_metadata aggregating projections to
-// otel_metrics_gauge/_sum/_histogram (internal/schema/ddl's
-// metricCatalogProjections) — the exact three tables issue #1527's
-// follow-up regression broke on push-to-main's bwc-minio/chaos/
-// dashboard-shard jobs (run 30919284059): a lightweight DELETE unconditionally
+// otel_metrics_gauge/_sum/_histogram/_exponential_histogram
+// (internal/schema/ddl's metricCatalogProjections) — the first three are
+// the tables issue #1527's follow-up regression broke on push-to-main's
+// bwc-minio/chaos/dashboard-shard jobs (run 30919284059): a lightweight DELETE unconditionally
 // throws code 344 the moment its target table has any projection.
 //
 // The obvious-looking alternative — keep `DELETE FROM` and pin the

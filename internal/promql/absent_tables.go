@@ -84,9 +84,16 @@ type tablelessSelectors map[posrange.PositionRange]struct{}
 // expr. A deployment whose every metric table is configured and none known
 // absent has none, and c comes back as it is.
 func (c lowerCtx) withTablelessSelectors(expr parser.Expr, s schema.Metrics) lowerCtx {
-	if !slices.ContainsFunc([]string{s.GaugeTable, s.SumTable, s.HistogramTable, s.ExpHistogramTable}, c.unreadTable) {
+	if !c.unreadTable(s.GaugeTable) && !c.unreadTable(s.SumTable) && !c.unreadTable(s.HistogramTable) && !c.unreadTable(s.ExpHistogramTable) {
 		return c
 	}
+	c.tableless = tablelessSelectorsOf(expr, s, c)
+	return c
+}
+
+// tablelessSelectorsOf returns the [tablelessSelectors] of expr lowered at
+// ctx.
+func tablelessSelectorsOf(expr parser.Expr, s schema.Metrics, ctx lowerCtx) tablelessSelectors {
 	presence := map[*parser.VectorSelector]bool{}
 	var tableless tablelessSelectors
 	parser.Inspect(expr, func(node parser.Node, _ []parser.Node) error {
@@ -96,8 +103,8 @@ func (c lowerCtx) withTablelessSelectors(expr parser.Expr, s schema.Metrics) low
 				presence[vs] = true
 			}
 		case *parser.VectorSelector:
-			tables := selectorTables(n, s, c, presence[n])
-			if len(tables) > 0 && !slices.ContainsFunc(tables, func(t string) bool { return !c.unreadTable(t) }) {
+			tables := selectorTables(n, s, ctx, presence[n])
+			if len(tables) > 0 && !slices.ContainsFunc(tables, func(t string) bool { return !ctx.unreadTable(t) }) {
 				if tableless == nil {
 					tableless = tablelessSelectors{}
 				}
@@ -106,8 +113,7 @@ func (c lowerCtx) withTablelessSelectors(expr parser.Expr, s schema.Metrics) low
 		}
 		return nil
 	})
-	c.tableless = tableless
-	return c
+	return tableless
 }
 
 // selectorTables returns the metric tables the lowering of vs reads, nil

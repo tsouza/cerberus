@@ -147,7 +147,7 @@ func TestParseRenderedSchemaReadsEveryAddProjection(t *testing.T) {
 
 	metrics := schema.DefaultOTelMetrics()
 	want := []string{}
-	for _, table := range []string{metrics.GaugeTable, metrics.SumTable, metrics.HistogramTable} {
+	for _, table := range []string{metrics.GaugeTable, metrics.SumTable, metrics.HistogramTable, metrics.ExpHistogramTable} {
 		want = append(want, table+"/proj_series", table+"/proj_metric_metadata")
 	}
 	sort.Strings(want)

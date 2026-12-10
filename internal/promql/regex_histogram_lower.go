@@ -130,31 +130,18 @@ func buildRegexHistogramCompanionArm(
 }
 
 // buildRegexExpHistogramCompanionArm builds an exp-histogram companion arm
-// (table = s.ExpHistogramTable) — the residue-1 fix for #1549. Consumes the
-// SAME suffix/column policy expHistogramSelectorRouting (lower.go) applies
-// to the pinned path — `_count`/`_sum` only, via
-// s.HistogramCompanionColumn — rather than re-deriving it: both physical
-// layouts (classic and exp-histogram) store Count/Sum as columns on a
-// single row, keyed by the bare metric name, so the only thing that
-// differs between the two arms is the source table. Unlike the classic
-// path there is no bucket-fanout arm here: an exp-histogram row carries no
-// ExplicitBounds ladder (Scale/PositiveBucketCounts/NegativeBucketCounts
-// instead), so `<base>_exp_hist_bucket` is not a wire-reachable series and
-// gets no arm — matching the pinned path, which never builds one either.
+// (table = s.ExpHistogramTable): the `_count`/`_sum` suffix/column policy
+// expHistogramSelectorRouting (lower.go) applies to a pinned companion
+// selector, via s.HistogramCompanionColumn. Both physical layouts store
+// Count/Sum as columns on a single row, keyed by the stored metric name, so
+// only the source table differs from the classic arm. No bucket arm: an
+// exp-histogram row carries no ExplicitBounds ladder to fan.
 //
-// A bare exp-histogram selector (`<base>_exp_hist`, no companion suffix)
-// also gets no arm here, for the same reason the pinned path (lower.go's
-// expHistogramSelectorRouting) rejects it outside histogram_quantile() /
-// histogram_count() / histogram_sum(): that row shape has no scalar Value
-// column. Unlike the pinned path this is not a hard error — a regex
-// `__name__` matcher fans across every metric it matches, most of which
-// are ordinary Gauge/Sum/classic-histogram series the query is perfectly
-// well-formed for, so rejecting the whole selector because ONE possible
-// match is a bare exp-histogram name would be wrong; that portion of the
-// union simply contributes zero rows, the same way a regex matching a
-// bare CLASSIC-histogram name already does (that name isn't Prom-wire
-// visible either, and gets no arm in buildRegexMetricArm/
-// buildRegexHistogramCompanionArm).
+// Only a presence-only consumer of an unpinned selector — info()'s second
+// argument and absent() / absent_over_time() — reads these arms
+// ([lowerRegexHistogramSelector]); a value consumer reads the native
+// histogram itself through the selector's native-histogram half
+// ([splitRegexExpHistogramSelectors]).
 func buildRegexExpHistogramCompanionArm(
 	s schema.Metrics, ctx lowerCtx, window *readWindow, names, scanMatchers []*labels.Matcher, suffix, sourceColumn string, mode staleMarkerMode,
 ) chplan.Node {
@@ -174,24 +161,18 @@ func buildRegexHistogramBucketArm(
 	return input
 }
 
-// buildRegexExpHistogramBareArm builds an info()-second-argument-only arm
-// that reads the BARE exp-histogram row's identity Attributes with a
-// placeholder Value — the regex/negated-matcher counterpart of
-// expHistogramSelectorRouting's ctx.infoMetricSelector case (lower.go,
-// cerberus issue #2574). The companion arms above
-// (buildRegexExpHistogramCompanionArm) only ever synthesize a
-// `<base>_count`/`<base>_sum` suffixed name, so a `__name__` matcher that
-// is a regex or negation (routed here rather than through
-// expHistogramSelectorRouting — see hasUnpinnedMetricNameMatcher) and
-// matches an exp-histogram metric's own BARE name never gets an arm to
-// join through, even though info()'s join only ever reads the info
-// side's LABELS (chplan.InfoJoin never reads its Value for real — see
-// lowerInfoMetric's doc comment). Cerberus issue #2584.
-//
-// Gated on ctx.infoMetricSelector for the identical reason the pinned
-// path is: this exemption only holds for a consumer that never reads a
-// real Value, and sourceColumn mirrors expHistogramSelectorRouting's
-// choice of s.CountColumn as the placeholder.
+// buildRegexExpHistogramBareArm builds the arm reading the exp-histogram
+// rows under their own stored name with a placeholder Value — the series a
+// native histogram is in Prometheus, for the consumers of an unpinned
+// selector that read no value: metadata enumeration, info()'s
+// second-argument selector (ctx.infoMetricSelector — cerberus issue #2584,
+// the regex/negated-matcher sibling of expHistogramSelectorRouting's
+// pinned case, #2574) and absent()/absent_over_time()'s presence-only
+// selector (ctx.absencePresenceSelector). None of them reads the Value:
+// chplan.InfoJoin reads only the info side's labels (see lowerInfoMetric's
+// doc comment), absent() only counts rows, and metadata enumerates labels.
+// sourceColumn mirrors expHistogramSelectorRouting's choice of
+// s.CountColumn as the placeholder.
 func buildRegexExpHistogramBareArm(s schema.Metrics, ctx lowerCtx, window *readWindow, matchers []*labels.Matcher, sourceColumn string, mode staleMarkerMode) chplan.Node {
 	cat := ctx.catalog
 	scan := &chplan.Scan{Roles: metricScanRoles(s, s.ExpHistogramTable), Table: s.ExpHistogramTable}

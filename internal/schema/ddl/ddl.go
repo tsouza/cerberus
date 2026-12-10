@@ -1322,9 +1322,8 @@ func planSignal(cfg Config, s Signal) (signalPlan, error) {
 		// Each CREATE is immediately followed by the curated registry's
 		// idempotent ADD PROJECTION ALTERs on the same table — CREATE precedes
 		// ALTER in the slice and applySignal executes sequentially, so an ALTER
-		// never races a missing table. Only the catalog tables the metadata
-		// enumeration reads (gauge/sum/histogram, see metricTables() in
-		// internal/api/prom/metadata.go) carry the projections.
+		// never races a missing table. The catalog tables
+		// (metricCatalogTables) carry the projections.
 		for _, table := range metricCatalogTables(cfg) {
 			// Only the sum table carries isMonotonicColumn (see its doc
 			// comment) — metadataProjection's body widens for it alone.
@@ -1525,10 +1524,10 @@ const (
 	metadataProjection = "proj_metric_metadata"
 	// The OTel-CH metric-table columns the projections aggregate over; fixed
 	// by the upstream exporter schema, not configurable in this package. The
-	// histogram table has no top-level Value column (Value lives only inside
+	// histogram tables have no top-level Value column (Value lives only inside
 	// the Exemplars Nested block), so the series projection deliberately omits
 	// any Value aggregate — none of the routed enumeration shapes read it, and
-	// a uniform body keeps one registry entry valid across gauge/sum/histogram.
+	// a uniform body keeps one registry entry valid across every catalog table.
 	metricNameColumn        = "MetricName"
 	metricTimeColumn        = "TimeUnix"
 	metricAttributesColumn  = "Attributes"
@@ -1568,10 +1567,10 @@ type metricProjection struct {
 
 // metricCatalogProjections is the curated registry of aggregating projections
 // installed (idempotently, ADD PROJECTION IF NOT EXISTS) on each of the
-// gauge/sum/histogram catalog tables at boot. Adding a projection here adds it
-// to every catalog table; the read-side emitters in internal/api/prom decide
-// which enumeration shapes route onto which projection (ClickHouse picks the
-// projection at plan time). Backfilling existing parts is a separate
+// gauge/sum/histogram/exponential-histogram catalog tables at boot. Adding a
+// projection here adds it to every catalog table; the read-side emitters in
+// internal/api/prom and internal/promql decide which shapes route onto which
+// projection (ClickHouse picks the projection at plan time). Backfilling existing parts is a separate
 // MATERIALIZE PROJECTION runbook (see docs/operations.md), kept out of the hot
 // DDL path so boot stays metadata-only.
 var metricCatalogProjections = []metricProjection{
@@ -1614,8 +1613,17 @@ var metricCatalogProjections = []metricProjection{
 }
 
 // metricCatalogTables returns the metrics tables that carry the
-// metricCatalogProjections: gauge, sum and histogram.
+// metricCatalogProjections: gauge, sum, classic histogram and exponential
+// histogram — every table a PromQL `__name__` selector reads, whose regex
+// name resolution groups by MetricName.
 func metricCatalogTables(cfg Config) []string {
+	return append(metricMergeTables(cfg), cfg.Tables.MetricsExpHistogram)
+}
+
+// metricMergeTables returns the metrics tables the read path unions through
+// merge() (schema.Metrics.ConfiguredMetricTables): gauge, sum and
+// histogram.
+func metricMergeTables(cfg Config) []string {
 	return []string{cfg.Tables.MetricsGauge, cfg.Tables.MetricsSum, cfg.Tables.MetricsHistogram}
 }
 
