@@ -501,11 +501,13 @@ func (e *emitter) buildNestedSetNumbering(n *chplan.NestedSetAnnotate, scope Fra
 //     `(SELECT <tid> FROM <node>)`, same as the input re-render the
 //     scope replaces, but on plans where it is just a pruned scan.
 //
-// A chain of spanset operations over nested-set filters too tall to render
-// relationally, which the fold renders (spansetChain.folds), takes instead
-// the traces of rows that hold every span of its operands
-// (spansetChain.scopeRows), read once rather than a numbering per operand:
-// every output row is one of those spans.
+// A chain of spanset operations too tall to render relationally, which the
+// fold renders (spansetChain.folds), takes instead the traces of rows that
+// hold every span of its operands (spansetChain.scopeRows), read once rather
+// than once per operand, when its operands are nested-set filters, each of
+// which would write a numbering of its own, or when the union of their
+// scopes is past the emitted-statement bound: every output row is one of
+// those spans.
 func (e *emitter) traceScopeFrag(n chplan.Node, traceIDCol string) (Frag, error) {
 	return e.traceScope(n, traceIDCol, true)
 }
@@ -527,12 +529,17 @@ func (e *emitter) traceScope(n chplan.Node, traceIDCol string, chains bool) (Fra
 		}
 	}
 	if left != nil {
+		union := func() (Frag, error) { return e.unionTraceScopeFrag(left, right, traceIDCol) }
 		if chains {
-			if chain, ok := e.spansetChainOf(n); ok && chain.annotate != nil && chain.folds(e.literals != nil) {
-				return e.leafTraceScopeFrag(chain.scopeRows(), traceIDCol)
+			if chain, ok := e.spansetChainOf(n); ok && chain.folds(e.literals != nil) {
+				rows := func() (Frag, error) { return e.leafTraceScopeFrag(chain.scopeRows(), traceIDCol) }
+				if chain.annotate != nil {
+					return rows()
+				}
+				return e.fragWithinBound(union, rows)
 			}
 		}
-		return e.unionTraceScopeFrag(left, right, traceIDCol)
+		return union()
 	}
 	return e.leafTraceScopeFrag(n, traceIDCol)
 }

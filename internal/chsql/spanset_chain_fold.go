@@ -180,6 +180,24 @@ func (e *emitter) renderWithinBound(first, fallback func() error) error {
 	return fallback()
 }
 
+// fragWithinBound is renderWithinBound for a Frag the caller splices: the
+// Frag first builds, unless it renders past the emitted-statement bound
+// once its arguments are written in, or fails so; then the one fallback
+// builds.
+func (e *emitter) fragWithinBound(first, fallback func() (Frag, error)) (Frag, error) {
+	restore := e.checkpoint()
+	f, err := first()
+	if err == nil {
+		if sql, args := Render(f); inlinedLength(len(sql), args) <= e.emittedSQLByteBound() {
+			return f, nil
+		}
+	} else if !errors.Is(err, ErrEmittedSQLTooLarge) {
+		return nil, err
+	}
+	restore()
+	return fallback()
+}
+
 // checkpoint returns a function that puts back the sub-statements recorded
 // for the shared-subplan hoisting and the lists of literals named for the
 // compact form (literal_tables.go) as they are now.
