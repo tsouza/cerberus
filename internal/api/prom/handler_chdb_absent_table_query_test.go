@@ -136,10 +136,16 @@ func TestQuery_RegexSelectorOverAbsentExpHistogramTable_ChDB(t *testing.T) {
 	s := absentMetadataSchema("absqexp_")
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, absentMetadataSeed(s, []string{kindGauge, kindSum, kindHistogram}))
-	cases := []struct{ shape, regex string }{
-		{"%s", `{__name__=~"nrm_(g|c_total)"}`},
-		{"rate(%s[5m])", `{__name__=~"nrm_(g|c_total)"}`},
-		{"sum by (job) (%s)", `{__name__=~"nrm_(g|c_total)"}`},
+	cases := []struct {
+		shape, regex string
+		names        []string
+	}{
+		{"%s", `{__name__=~"nrm_(g|c_total)"}`, []string{"nrm_g", "nrm_c_total"}},
+		// The seed's sum table carries no temporality, which rate() over a
+		// sum reads, so rate() selects the gauge alone.
+		{"rate(%s[5m])", `{__name__=~"nrm_g"}`, []string{"nrm_g"}},
+		{"sum by (job) (%s)", `{__name__=~"nrm_(g|c_total)"}`, []string{"nrm_g", "nrm_c_total"}},
+		{"count by (job) (%s)", `{__name__=~"nrm_(g|c_total)"}`, []string{"nrm_g", "nrm_c_total"}},
 	}
 	for _, r := range absentQueryRequests {
 		for _, c2 := range cases {
@@ -150,7 +156,7 @@ func TestQuery_RegexSelectorOverAbsentExpHistogramTable_ChDB(t *testing.T) {
 				srv := httptest.NewServer(mux)
 				defer srv.Close()
 				var want []string
-				for _, name := range []string{"nrm_g", "nrm_c_total"} {
+				for _, name := range c2.names {
 					want = append(want, regexNativeResult(t, srv.URL, fmt.Sprintf(c2.shape, name), r)...)
 				}
 				sort.Strings(want)
