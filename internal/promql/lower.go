@@ -127,6 +127,14 @@ type LowerOpts struct {
 	// it nil and no guard plan is built.
 	Guards *[]ScalarGuard
 
+	// Narrowing is the sink for the cheaper lowering a query split into
+	// the float series and the native histograms of its unpinned
+	// selectors answers through when its probe reads no row — see
+	// [Narrowing]. Like Guards it is wired by the query path, which can run
+	// the probe as a statement of its own; every other caller leaves it nil
+	// and gets the split plan alone.
+	Narrowing *Narrowing
+
 	// ResourceBounds carries the operator-tunable cost ceilings for the
 	// cross-series histogram-merge resource-bound guards (cerberus issue
 	// #2667) — see [ResourceBounds]'s own doc. The zero value is resolved
@@ -178,6 +186,7 @@ func LowerAtRangeOpts(ctx context.Context, expr parser.Expr, s schema.Metrics, s
 		step:                   step,
 		lowerers:               opts.Lowerers.withDefaults(),
 		guards:                 opts.Guards,
+		narrowing:              opts.Narrowing,
 		resourceBounds:         opts.ResourceBounds.withDefaults(),
 		tagGroups:              opts.TagGroups,
 		throwDuplicateSeriesIf: opts.ThrowDuplicateSeriesIf,
@@ -224,9 +233,13 @@ func lowerFittedOnce(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.N
 		return nil, err
 	}
 	expr = fitted
-	plan, err := lowerRoot(expr, s, ctx.withDomain(domain))
+	ctx = ctx.withDomain(domain)
+	plan, err := lowerRoot(expr, s, ctx)
 	if err != nil {
 		return nil, err
+	}
+	if ctx.expHistogramParts != nil && ctx.narrowing != nil {
+		ctx.expHistogramParts.probe = expHistogramSplitProbe(expr, s, ctx)
 	}
 	return stampDistinctSampleRows(plan), nil
 }

@@ -445,6 +445,9 @@ func lowerRangeInParts(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan
 	err := forEachRun(ctx.start, ctx.end, ctx.step, func(from, to time.Time) error {
 		part := ctx
 		part.run = true
+		// A run is one of several statements' worth of the request; the
+		// request runs them as one, so no run offers a narrowing of its own.
+		part.narrowing = nil
 		part.start, part.end = from, to
 		plan, err := lowerFitted(expr, s, part)
 		if err != nil {

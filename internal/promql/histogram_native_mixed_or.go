@@ -208,18 +208,22 @@ func lowerMixedExpHistogramSetOp(b *parser.BinaryExpr, s schema.Metrics, ctx low
 		left, right = histNode, floatNode
 	}
 
+	// The `or` joining a split unpinned selector's two halves
+	// ([splitRegexExpHistogramSelectors]) keeps every series of both:
+	// bare, they are disjoint series; under a range function, which drops
+	// `__name__`, a float series and a native histogram meeting on one
+	// label set are two series Prometheus refuses to answer.
+	underRangeFn, split := ctx.splitUnion(b)
 	return &chplan.VectorSetOp{
-		Left:                 left,
-		Right:                right,
-		Op:                   chplan.VectorSetOr,
-		Match:                mixedExpHistogramMatch(b),
-		StepAligned:          ctx.step > 0,
-		Mixed:                true,
-		MixedHistogramOnLeft: histOnLeft,
-		// A split range function's float and histogram halves meeting on
-		// one label set are two series Prometheus refuses to answer
-		// ([splitRegexExpHistogramSelectors]).
-		MixedAbortOnCollision: ctx.abortsOnCollision(b),
+		Left:                  left,
+		Right:                 right,
+		Op:                    chplan.VectorSetOr,
+		Match:                 mixedExpHistogramMatch(b),
+		StepAligned:           ctx.step > 0,
+		Mixed:                 true,
+		MixedHistogramOnLeft:  histOnLeft,
+		MixedDisjoint:         split && !underRangeFn,
+		MixedAbortOnCollision: split && underRangeFn,
 		MetricNameColumn:      s.MetricNameColumn,
 		AttributesColumn:      s.AttributesColumn,
 		TimestampColumn:       s.TimestampColumn,

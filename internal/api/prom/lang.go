@@ -161,11 +161,17 @@ func (l *lang) Parse(ctx context.Context, query string) (chplan.Node, engine.Met
 	// on its own. This is the query path — it can run the extra statement
 	// each guard needs — so it asks for them; the plan-only callers of
 	// promql.Lower leave the sink nil.
+	//
+	// It can run a probe statement first too, so it asks for the cheaper
+	// plan of a query split into the float series and the native
+	// histograms of its unpinned selectors.
 	var guards []promql.ScalarGuard
+	var narrowing promql.Narrowing
 	plan, err := promql.LowerAtRangeOpts(ctx, expr, l.Schema, l.Start, l.End, l.Step,
 		promql.LowerOpts{
 			Lowerers:               l.Lowerers,
 			Guards:                 &guards,
+			Narrowing:              &narrowing,
 			ResourceBounds:         l.ResourceBounds,
 			TagGroups:              l.TagGroups,
 			ThrowDuplicateSeriesIf: l.ThrowDuplicateSeriesIf,
@@ -175,6 +181,14 @@ func (l *lang) Parse(ctx context.Context, query string) (chplan.Node, engine.Met
 		return nil, engine.Meta{}, &parseStageError{stage: "lower", err: err}
 	}
 	meta := engine.Meta{IsMetric: true, Guards: engineGuards(guards)}
+	if narrowing.Probe != nil {
+		meta.Narrowing = &engine.Narrowing{
+			Name:   narrowingNativeHistograms,
+			Probe:  narrowing.Probe,
+			Plan:   narrowing.Plan,
+			Guards: engineGuards(narrowing.Guards),
+		}
+	}
 	// Step is non-zero only on the /api/v1/query_range path (see the lang
 	// doc), which is the only PromQL caller that reaches engine.QueryCursor —
 	// executeInstant always goes through the eager engine.Query, which never
@@ -185,6 +199,11 @@ func (l *lang) Parse(ctx context.Context, query string) (chplan.Node, engine.Met
 	}
 	return plan, meta, nil
 }
+
+// narrowingNativeHistograms names the [engine.Narrowing] of a query whose
+// unpinned selectors read their native histograms beside their float
+// series ([promql.Narrowing]).
+const narrowingNativeHistograms = "unpinned selector native histograms"
 
 // engineGuards adapts the lowering's scalar guards to the engine's
 // language-agnostic shape. The two types are deliberately separate: the

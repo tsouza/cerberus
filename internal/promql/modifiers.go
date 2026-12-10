@@ -100,6 +100,10 @@ type lowerCtx struct {
 	// selectors built ([splitRegexExpHistogramSelectors]); nil when the
 	// query was not split.
 	expHistogramParts *expHistogramParts
+	// narrowing is the sink a split query's lowering records its
+	// [Narrowing] on ([lowerSplitOrUnsplit]); nil when the caller did not
+	// ask for one — see [LowerOpts.Narrowing].
+	narrowing *Narrowing
 	// catalog narrows a metadataFullRange lowering to a SINGLE-COLUMN
 	// catalog answer — the distinct values of one known label, or the label
 	// names each matched row carries. It is nil for /series (which needs the

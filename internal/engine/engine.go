@@ -1488,6 +1488,12 @@ type Meta struct {
 	// first violation. Nil for every language and query shape with
 	// nothing to check, which is the overwhelming majority.
 	Guards []Guard
+	// Narrowing is a cheaper plan that answers the query exactly when its
+	// probe reads no row — see [Narrowing]. The engine runs the probe
+	// BEFORE the guards and the main statement and, when it reads no row,
+	// runs the narrowing's plan and guards in place of the main ones. Nil
+	// for every query with no such plan.
+	Narrowing *Narrowing
 	// Extra is an adapter-specific bag so per-language knobs can ride
 	// through Meta without bloating the type. Engine doesn't read it.
 	Extra map[string]any
@@ -1524,6 +1530,28 @@ type Guard struct {
 	// Check applies the domain to the values Plan produced and returns
 	// the reference-shaped error for a violation, or nil to proceed.
 	Check func(values []float64) error
+}
+
+// Narrowing is a plan that answers a query exactly when Probe reads no
+// row, and costs less than the plan the adapter lowered for it.
+//
+// PromQL's unpinned `__name__` selectors are the motivating case: the
+// lowering reads such a selector's native histograms beside its float
+// series, and ClickHouse plans that native-histogram half whether or not
+// the exponential histogram table holds a name the selector accepts. The
+// question is the data's, so ClickHouse answers it for every request:
+// Probe reads at most one native histogram the selector accepts, and when
+// there is none the query runs over its float series alone.
+type Narrowing struct {
+	// Name identifies the narrowing in errors and traces.
+	Name string
+	// Probe reads the rows whose presence keeps the main plan, as
+	// canonical Samples; the engine needs only whether it reads one.
+	Probe chplan.Node
+	// Plan answers the query when Probe reads no row.
+	Plan chplan.Node
+	// Guards are Plan's guards, run in place of the main plan's.
+	Guards []Guard
 }
 
 // GuardError reports a [Guard] whose Check rejected the values its plan
@@ -1564,19 +1592,9 @@ func (e *GuardError) Unwrap() error { return e.Err }
 // step reference would.
 func (e *Engine) runGuards(ctx context.Context, lang Lang, meta Meta) error {
 	for _, g := range meta.Guards {
-		plan := e.Optimizer.Run(ctx, g.Plan)
-		if err := requireSubquerySampleBudget(plan, e.MaxQuerySamples); err != nil {
+		samples, err := e.runSidePlan(ctx, lang, "guard "+g.Name, g.Plan)
+		if err != nil {
 			return err
-		}
-		guardCtx, _ := e.execContext(ctx, plan, lang.Name(), nil)
-		sql, args, physicalScans, err := emitForHead(guardCtx, lang, plan, e.DeltaPrefixLookback, e.DeltaPrefixReadEnabled, e.routeAResourceBounds(), e.RangeBucketGridNativeMaxRows, e.RangeBucketGridNativeMaxDensityUnits)
-		if err != nil {
-			return fmt.Errorf("engine: emit: guard %s: %w", g.Name, err)
-		}
-		guardCtx = chclient.WithDataShardFanoutMultiplier(guardCtx, physicalScans)
-		samples, err := e.Client.Query(chclient.WithProgressFor(guardCtx, lang.Name()), sql, args...)
-		if err != nil {
-			return fmt.Errorf("engine: execute: guard %s: %w", g.Name, err)
 		}
 		sort.SliceStable(samples, func(i, j int) bool {
 			return samples[i].Timestamp.Before(samples[j].Timestamp)
@@ -1590,6 +1608,50 @@ func (e *Engine) runGuards(ctx context.Context, lang Lang, meta Meta) error {
 		}
 	}
 	return nil
+}
+
+// runSidePlan runs plan, a statement the request needs before its main
+// one (a [Guard]'s or a [Narrowing]'s probe), and returns the samples it
+// produced. It goes through the same optimize → resource-bound →
+// execContext → emit → execute pipeline the main statement does: the plan
+// is lowered with the caller's own lowerers, so it can need the settings
+// execContext attaches, and it is a real ClickHouse dispatch. what names it
+// in the wrapped errors.
+func (e *Engine) runSidePlan(ctx context.Context, lang Lang, what string, plan chplan.Node) ([]chclient.Sample, error) {
+	plan = e.Optimizer.Run(ctx, plan)
+	if err := requireSubquerySampleBudget(plan, e.MaxQuerySamples); err != nil {
+		return nil, err
+	}
+	sideCtx, _ := e.execContext(ctx, plan, lang.Name(), nil)
+	sql, args, physicalScans, err := emitForHead(sideCtx, lang, plan, e.DeltaPrefixLookback, e.DeltaPrefixReadEnabled, e.routeAResourceBounds(), e.RangeBucketGridNativeMaxRows, e.RangeBucketGridNativeMaxDensityUnits)
+	if err != nil {
+		return nil, fmt.Errorf("engine: emit: %s: %w", what, err)
+	}
+	sideCtx = chclient.WithDataShardFanoutMultiplier(sideCtx, physicalScans)
+	samples, err := e.Client.Query(chclient.WithProgressFor(sideCtx, lang.Name()), sql, args...)
+	if err != nil {
+		return nil, fmt.Errorf("engine: execute: %s: %w", what, err)
+	}
+	return samples, nil
+}
+
+// narrow returns the plan and meta the request runs: meta's [Narrowing]
+// plan and guards when its probe reads no row, plan and meta otherwise.
+func (e *Engine) narrow(ctx context.Context, lang Lang, plan chplan.Node, meta Meta) (chplan.Node, Meta, error) {
+	n := meta.Narrowing
+	if n == nil {
+		return plan, meta, nil
+	}
+	rows, err := e.runSidePlan(ctx, lang, "narrowing "+n.Name, n.Probe)
+	if err != nil {
+		return nil, meta, err
+	}
+	meta.Narrowing = nil
+	if len(rows) > 0 {
+		return plan, meta, nil
+	}
+	meta.Guards = n.Guards
+	return n.Plan, meta, nil
 }
 
 // Result is what Engine.Query / Engine.QueryPlan return on success.
@@ -1745,6 +1807,13 @@ func (e *Engine) QueryPlan(ctx context.Context, lang Lang, plan chplan.Node, met
 	// gets the same gauge bump.
 	defer telemetry.ObserveQueryInflight(ctx, lang.Name())()
 
+	// The cheaper plan, when the data lets it answer: before the guards,
+	// which belong to whichever plan runs.
+	plan, meta, err := e.narrow(ctx, lang, plan, meta)
+	if err != nil {
+		return Result{}, err
+	}
+
 	// Scalar-parameter value domains, before anything else touches the
 	// main statement: a guard violation rejects the whole query, so
 	// running the query first and discarding it would be wasted work and
@@ -1756,7 +1825,7 @@ func (e *Engine) QueryPlan(ctx context.Context, lang Lang, plan chplan.Node, met
 	// Wrap-projection. The adapter owns the per-language switch
 	// (canonical vs. derived vs. structural-join shape); the engine
 	// applies it unconditionally.
-	plan, err := lang.ProjectSamples(plan, meta)
+	plan, err = lang.ProjectSamples(plan, meta)
 	if err != nil {
 		return Result{}, fmt.Errorf("engine: project samples: %w", err)
 	}
@@ -2413,13 +2482,18 @@ func (e *Engine) QueryPlanCursor(ctx context.Context, lang Lang, plan chplan.Nod
 	// "in engine" anymore and shouldn't double-count.
 	defer telemetry.ObserveQueryInflight(ctx, lang.Name())()
 
-	// Scalar-parameter value domains — symmetrical with QueryPlan, so the
-	// streaming path rejects exactly what the eager path rejects.
+	// The narrowing and the scalar-parameter value domains — symmetrical
+	// with QueryPlan, so the streaming path runs and rejects exactly what
+	// the eager path does.
+	plan, meta, err := e.narrow(ctx, lang, plan, meta)
+	if err != nil {
+		return CursorResult{}, err
+	}
 	if err := e.runGuards(ctx, lang, meta); err != nil {
 		return CursorResult{}, err
 	}
 
-	plan, err := lang.ProjectSamples(plan, meta)
+	plan, err = lang.ProjectSamples(plan, meta)
 	if err != nil {
 		return CursorResult{}, fmt.Errorf("engine: project samples: %w", err)
 	}

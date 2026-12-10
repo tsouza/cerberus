@@ -123,6 +123,11 @@ type namePruningQueryCase struct {
 	regex bool
 	// jobs are the `job` values of the answer's series.
 	jobs []string
+	// floatsOnly is true when the query's regex `__name__` selector accepts
+	// float series alone, no name the exponential histogram table holds:
+	// the statement reading the float tables must not read that table
+	// beside them ([expHistogramBesideFloatStatements]).
+	floatsOnly bool
 }
 
 // namePruningQueryCases are the query_range shapes: regex `__name__`
@@ -137,9 +142,10 @@ var namePruningQueryCases = []namePruningQueryCase{
 	{name: "native_histogram", query: `{__name__=~"fleeting_provisioner_instances_e.*"}`, regex: true, jobs: []string{"target_exp"}},
 	{name: "histogram_count", query: `histogram_count({__name__=~"fleeting_provisioner_instances.*"})`, regex: true, jobs: []string{"target_exp"}},
 	{name: "histogram_count_rate", query: `histogram_count(rate({__name__=~"fleeting_provisioner_instances.*"}[5m]))`, regex: true, jobs: []string{"target_exp"}},
-	{name: "rate_literal_set", query: `rate({__name__=~"fleeting_provisioner_instances_total|fleeting_provisioner_capacity"}[5m])`, regex: true, jobs: []string{"target_dotted", "target_sum"}},
+	{name: "rate_literal_set", query: `rate({__name__=~"fleeting_provisioner_instances_total|fleeting_provisioner_capacity"}[5m])`, regex: true, jobs: []string{"target_dotted", "target_sum"}, floatsOnly: true},
+	{name: "sum_rate_literal_set", query: `sum by (job) (rate({__name__=~"fleeting_provisioner_instances_total|fleeting_provisioner_capacity"}[5m]))`, regex: true, jobs: []string{"target_dotted", "target_sum"}, floatsOnly: true},
 	{name: "subquery", query: `max_over_time(rate({__name__=~"fleeting_provisioner_instances_t.*"}[5m])[10m:1m])`, regex: true, jobs: []string{"target_sum"}},
-	{name: "histogram_companions", query: `{__name__=~"fleeting_latency_seconds_(count|sum)"}`, regex: true, jobs: []string{"target_histogram"}},
+	{name: "histogram_companions", query: `{__name__=~"fleeting_latency_seconds_(count|sum)"}`, regex: true, jobs: []string{"target_histogram"}, floatsOnly: true},
 	{name: "histogram_quantile", query: `histogram_quantile(0.9, sum by (job, le) (rate({__name__=~"fleeting_latency_seconds_bucket"}[5m])))`, regex: true, jobs: []string{"target_histogram"}},
 	{name: "scalar", query: `scalar(sum({__name__=~"fleeting_provisioner_instances_t.*"}))`, regex: true, jobs: []string{""}},
 	{name: "info", query: `info(fleeting_provisioner_instances, {__name__=~"fleeting_.*_info"})`, regex: true, jobs: []string{namePruningTargetJob}},
@@ -286,8 +292,35 @@ func TestMetadataEndpoints_RealClickHouse_NameMatchersPruneOnMetricName(t *testi
 			if !readNamePruningProjection(stats.projections) {
 				t.Errorf("the regex `__name__` resolution read no aggregating projection: %v", stats.projections)
 			}
+			if c.floatsOnly {
+				if n := expHistogramBesideFloatStatements(ctx, t, client, queryID); n > 0 {
+					t.Errorf("%d statements read the exponential histogram table beside the float tables, for a regex "+
+						"accepting none of its names: ClickHouse plans the native-histogram half the probe ruled out", n)
+				}
+			}
 		})
 	}
+}
+
+// namePruningExpHistogramTable is the exponential histogram table as
+// system.query_log names it.
+const namePruningExpHistogramTable = "default.otel_metrics_exponential_histogram"
+
+// expHistogramBesideFloatStatements counts the statements queryID stamped
+// that read the exponential histogram table and another metric table. A
+// regex `__name__` selector reads the native histograms it accepts in a
+// half of its own, planned in the statement reading its float series; the
+// probe that rules that half out reads the exponential histogram table
+// alone.
+func expHistogramBesideFloatStatements(ctx context.Context, t *testing.T, client *chclient.Client, queryID string) uint64 {
+	t.Helper()
+	var n uint64
+	row := client.Conn().QueryRow(ctx, `SELECT toUInt64(countIf(has(tables, ?) AND length(arrayFilter(x -> x LIKE '%otel_metrics_%', tables)) > 1))
+FROM system.query_log WHERE query_id = ? AND type = 'QueryFinish'`, namePruningExpHistogramTable, queryID)
+	if err := row.Scan(&n); err != nil {
+		t.Fatalf("read query_log tables for %s: %v", queryID, err)
+	}
+	return n
 }
 
 // namePruningQueryRange issues one query_range through mux over [start,

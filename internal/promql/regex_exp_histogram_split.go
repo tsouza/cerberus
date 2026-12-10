@@ -4,7 +4,6 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/promql/parser"
 	"github.com/prometheus/prometheus/promql/parser/posrange"
 
@@ -23,36 +22,43 @@ import (
 // pinned name. Cerberus stores those histograms in the exponential
 // histogram table and the float series in the gauge, sum and classic
 // histogram tables, so such a selector is the union of two relations over
-// disjoint tables: its float series and its native histograms. The float
-// half is the ordinary unpinned selector lowering
+// disjoint tables: its float series and its native histograms. A float
+// series and a native histogram are two series even when they share their
+// name. The float half is the ordinary unpinned selector lowering
 // ([lowerRegexHistogramSelector]), which reads no exponential histogram row
 // as a value. The histogram half is a copy of the selector the
 // native-histogram lowerings read as they read a pinned `<name>_exp_hist`
 // selector ([lowerCtx.isExpHistogramPart]).
 //
 // [splitRegexExpHistogramSelectors] spells that union in the query itself,
-// for the query roots it covers ([expHistogramSplitter.root]):
+// for the query roots it covers ([expHistogramSplitter.root]), as the mixed
+// float/histogram `or` of the two halves, which the lowering reads by what
+// it joins rather than by its vector matching ([lowerCtx.splitUnion]):
 //
-//   - a bare unpinned selector `v` becomes `(v or on(__name__) v′)`, v′ its
-//     native-histogram half, through the mixed float/histogram `or`;
+//   - a bare unpinned selector `v` becomes `(v or v′)`, v′ its
+//     native-histogram half, the union of every series of both halves
+//     ([chplan.VectorSetOp.MixedDisjoint]);
 //   - `rate`, `increase`, `delta`, `irate` or `idelta` over an unpinned
 //     range selector, `f(v[r])`, becomes `(f(v[r]) or f(v′[r]))`. Each
 //     drops `__name__`, so a float series and a native histogram that share
 //     their other labels are two series on one label set, which Prometheus
 //     refuses to answer: that `or` aborts on such a collision
-//     ([lowerCtx.abortsOnCollision]) rather than keeping one side;
+//     ([chplan.VectorSetOp.MixedAbortOnCollision]) rather than keeping
+//     one side;
 //   - `sum`, `avg`, `count` or `group` over either of those splits its
-//     operand the same way, through the mixed aggregations, which reduce
-//     both halves whole: they read disjoint tables, so neither shadows the
-//     other;
+//     operand the same way. `sum` and `avg` reduce both halves whole
+//     through the mixed aggregation ([shadowResolveMixedExpHistogramOperands]);
+//     `count` and `group` aggregate the union itself, so over a split range
+//     function they refuse a collision as the `or` does;
 //   - a native-histogram function (histogram_count() and its siblings)
 //     over one of those range functions reads its native-histogram half
 //     alone, `histogram_count(f(v′[r]))`, as the function skips float
 //     samples.
 //
-// Under those two consumers a float series and a native histogram that
-// collide once the range function drops `__name__` are not refused, as
-// Prometheus refuses them; #4767 tracks it.
+// `sum` and `avg` over a split range function, and a native-histogram
+// function over one, do not refuse a float series and a native histogram
+// that collide once the range function drops `__name__`, as Prometheus
+// refuses them; #4767 tracks it.
 //
 // Every other unpinned selector reads its float series alone. For the
 // consumers that skip native-histogram samples — the float-only functions,
@@ -63,8 +69,16 @@ import (
 // of their own, and a native-histogram function's direct selector argument
 // scans that table itself.
 //
-// A split query no lowering carries is lowered unsplit
-// ([lowerSplitOrUnsplit]).
+// A split query whose native-histogram half reached a consumer no
+// native-histogram lowering recognises is lowered unsplit
+// ([lowerSplitOrUnsplit]); every other lowering error is the query's.
+//
+// ClickHouse plans the native-histogram half whether or not the
+// exponential histogram table holds a name the selector accepts. The query
+// path therefore asks ClickHouse first ([Narrowing]): a probe reads at most
+// one native histogram the split selectors accept, over the instants they
+// read, and when it finds none the query runs unsplit, over its float
+// series alone.
 
 // expHistogramSplitRangeFns are the range functions whose argument's native
 // histograms the split reads, through [rangeFnOverExpHistogram].
@@ -81,6 +95,28 @@ var errExpHistogramPartUnconsumed = errors.New("promql: a native-histogram selec
 // fit or the lowering makes of it is still one.
 type expHistogramParts struct {
 	selectors map[posrange.PositionRange]struct{}
+	// probe is the [Narrowing.Probe] of the split query, built while it is
+	// lowered ([expHistogramSplitProbe]); nil when the caller asked for no
+	// narrowing, or a half's read cannot be bounded.
+	probe chplan.Node
+}
+
+// Narrowing is a cheaper lowering of a query that answers it exactly when
+// its probe reads no row: the query lowered unsplit, for a query the
+// lowering split into the float series and the native histograms of its
+// unpinned selectors ([splitRegexExpHistogramSelectors]). The query path
+// runs Probe in ClickHouse for every request, and runs Plan in place of the
+// split plan when Probe answers no row.
+type Narrowing struct {
+	// Probe reads at most one row of the exponential histogram table, as a
+	// canonical Sample: a native histogram the native-histogram half of
+	// some split selector reads.
+	Probe chplan.Node
+	// Plan is the query lowered unsplit, every unpinned selector read as
+	// its float series alone.
+	Plan chplan.Node
+	// Guards are the scalar guards Plan's lowering recorded.
+	Guards []ScalarGuard
 }
 
 // expHistogramPartPosition is the position the native-histogram half of the
@@ -104,8 +140,9 @@ func (c lowerCtx) isExpHistogramPart(vs *parser.VectorSelector) bool {
 // splitUnion reports whether b is the `or` [splitRegexExpHistogramSelectors]
 // built to join an unpinned selector's two halves, and whether it joins
 // them under a range function. The halves read disjoint tables, so no
-// series of one shadows a series of the other: a mixed aggregation over
-// the `or` reduces both whole ([shadowResolveMixedExpHistogramOperands]).
+// series of one shadows a series of the other: the union keeps every
+// series of both, and a mixed aggregation over it reduces both whole
+// ([shadowResolveMixedExpHistogramOperands]).
 func (c lowerCtx) splitUnion(b *parser.BinaryExpr) (underRangeFn, ok bool) {
 	if b.Op != parser.LOR {
 		return false, false
@@ -117,14 +154,6 @@ func (c lowerCtx) splitUnion(b *parser.BinaryExpr) (underRangeFn, ok bool) {
 		return true, c.isExpHistogramPart(vs)
 	}
 	return false, false
-}
-
-// abortsOnCollision reports whether b is a split range function's `or`,
-// whose two halves meeting on one label set are two series Prometheus
-// refuses to answer once the function drops `__name__`.
-func (c lowerCtx) abortsOnCollision(b *parser.BinaryExpr) bool {
-	underRangeFn, ok := c.splitUnion(b)
-	return ok && underRangeFn
 }
 
 // isExpHistogramSelector reports whether the native-histogram lowerings read
@@ -195,12 +224,10 @@ func (sp *expHistogramSplitter) root(e parser.Expr) parser.Expr {
 // function over one, and returns it unchanged otherwise.
 func (sp *expHistogramSplitter) operand(e parser.Expr) parser.Expr {
 	if vs, ok := unwrapParens(e).(*parser.VectorSelector); ok && hasUnpinnedMetricNameMatcher(vs.LabelMatchers) {
-		return sp.union(vs, sp.part(vs), &parser.VectorMatching{
-			Card: parser.CardManyToMany, On: true, MatchingLabels: []string{model.MetricNameLabel},
-		})
+		return sp.union(vs, sp.part(vs))
 	}
 	if call, vs, ok := splitRangeFnCall(e); ok {
-		return sp.union(call, sp.rangeFnHalf(call, vs), &parser.VectorMatching{Card: parser.CardManyToMany})
+		return sp.union(call, sp.rangeFnHalf(call, vs))
 	}
 	return e
 }
@@ -253,29 +280,31 @@ func (sp *expHistogramSplitter) part(vs *parser.VectorSelector) *parser.VectorSe
 	return &cp
 }
 
-// union returns `(floats or <matching> hists)`. Prometheus matches `or`
-// on every label but `__name__`, so over a selector's two halves, whose
-// series carry the names of disjoint tables, `or on(__name__)` keeps every
-// series of both: a float series and a native histogram that share their
-// other labels are two series. Under a range function `__name__` is
-// dropped and the plain `or` matches on the label set, where a collision
-// aborts ([lowerCtx.abortsOnCollision]).
-func (*expHistogramSplitter) union(floats, hists parser.Expr, matching *parser.VectorMatching) parser.Expr {
+// union returns `(floats or hists)`, the `or` [lowerCtx.splitUnion]
+// recognises. Its lowering keeps every series of both halves, or refuses
+// a collision of the two under a range function, whatever its vector
+// matching says.
+func (*expHistogramSplitter) union(floats, hists parser.Expr) parser.Expr {
 	return &parser.ParenExpr{
 		Expr: &parser.BinaryExpr{
 			Op:             parser.LOR,
 			LHS:            floats,
 			RHS:            hists,
-			VectorMatching: matching,
+			VectorMatching: &parser.VectorMatching{Card: parser.CardManyToMany},
 		},
 		PosRange: floats.PositionRange(),
 	}
 }
 
 // lowerSplitOrUnsplit lowers split, the split form of expr
-// ([splitRegexExpHistogramSelectors]) whose halves parts records, and, when
-// a mixed lowering cannot carry it, expr unsplit, with the scalar guards the
-// attempt recorded dropped.
+// ([splitRegexExpHistogramSelectors]) whose halves parts records. When a
+// native-histogram half reached a consumer no native-histogram lowering
+// recognises ([errExpHistogramPartUnconsumed]), it lowers expr unsplit
+// instead, with the scalar guards the attempt recorded dropped; any other
+// error is returned. When the caller asked for a [Narrowing] and the split
+// lowering built its probe, it records the probe beside expr lowered
+// unsplit. A query that does not lower unsplit offers none, and always
+// runs split.
 func lowerSplitOrUnsplit(split, expr parser.Expr, parts *expHistogramParts, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	guards := 0
 	if ctx.guards != nil {
@@ -284,11 +313,72 @@ func lowerSplitOrUnsplit(split, expr parser.Expr, parts *expHistogramParts, s sc
 	splitCtx := ctx
 	splitCtx.expHistogramParts = parts
 	plan, err := lowerFittedOnce(split, s, splitCtx)
-	if err == nil {
-		return plan, nil
+	if errors.Is(err, errExpHistogramPartUnconsumed) {
+		if ctx.guards != nil {
+			*ctx.guards = (*ctx.guards)[:guards]
+		}
+		return lowerFittedOnce(expr, s, ctx)
 	}
-	if ctx.guards != nil {
-		*ctx.guards = (*ctx.guards)[:guards]
+	if err != nil {
+		return nil, err
 	}
-	return lowerFittedOnce(expr, s, ctx)
+	if ctx.narrowing != nil && parts.probe != nil {
+		unsplitCtx := ctx
+		var unsplitGuards []ScalarGuard
+		if ctx.guards != nil {
+			unsplitCtx.guards = &unsplitGuards
+		}
+		if unsplit, uerr := lowerFittedOnce(expr, s, unsplitCtx); uerr == nil {
+			*ctx.narrowing = Narrowing{Probe: parts.probe, Plan: unsplit, Guards: unsplitGuards}
+		}
+	}
+	return plan, nil
+}
+
+// expHistogramSplitProbe returns the [Narrowing.Probe] of expr, a fitted
+// split query lowered at ctx: at most one row of the exponential histogram
+// table that the native-histogram half of some split selector reads, over
+// the instants that half reads. Each half's predicate is the one its scans
+// carry ([expHistogramSelectorPredicate]), so the probe finds a row
+// exactly when some half reads one. It returns nil when a half carries no
+// regex `__name__` matcher, or its read cannot be bounded
+// ([nameResolutionWindow]): its probe would test every row of the window,
+// or of the table, by its labels.
+func expHistogramSplitProbe(expr parser.Expr, s schema.Metrics, ctx lowerCtx) chplan.Node {
+	var accepted chplan.Expr
+	bounded := true
+	parser.Inspect(expr, func(node parser.Node, _ []parser.Node) error {
+		vs, ok := node.(*parser.VectorSelector)
+		if !ok || !ctx.isExpHistogramPart(vs) {
+			return nil
+		}
+		window := nameResolutionWindow(vs, ctx)
+		if window == nil {
+			bounded = false
+			return nil
+		}
+		half := metadataWindowPredicate(expHistogramSelectorPredicate(vs, s, ctx), window.start, window.end, s)
+		accepted = foldPredicate(accepted, chplan.OpOr, half)
+		return nil
+	})
+	if !bounded || accepted == nil {
+		return nil
+	}
+	scan := &chplan.Scan{Roles: metricScanRoles(s, s.ExpHistogramTable), Table: s.ExpHistogramTable}
+	return &chplan.Limit{
+		Count: 1,
+		Input: &chplan.Project{
+			Roles: metricRoles(s),
+			Input: &chplan.Filter{Input: scan, Predicate: accepted},
+			Projections: []chplan.Projection{
+				{Expr: &chplan.ColumnRef{Name: s.MetricNameColumn}, Alias: s.MetricNameColumn},
+				{Expr: &chplan.ColumnRef{Name: s.AttributesColumn}, Alias: s.AttributesColumn},
+				{Expr: &chplan.ColumnRef{Name: s.TimestampColumn}, Alias: s.TimestampColumn},
+				{
+					Expr:  &chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{&chplan.ColumnRef{Name: s.CountColumn}}},
+					Alias: s.ValueColumn,
+				},
+			},
+		},
+	}
 }
