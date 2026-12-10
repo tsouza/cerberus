@@ -634,8 +634,10 @@ the walk at the span it rules out. A numbering above the chain scopes its walk
 by one scan of the operands' spans rather than a union of one per operand: the
 tallest such `>>` chain written relationally read 14,166,340 rows in 44.3 s on
 ClickHouse 26.8 over the fold-cost seed, and folded reads 979,307 in 4.7 s. A
-folded chain of other filters keeps its union, whose reads it does not change
-in kind.
+folded chain of other filters keeps its union while it fits the bound: one scan
+of all the operands' spans reads more rows than the union when the operands
+prune well apart, as a `||` chain of ten span-name filters measured at 2.8%
+more rows. Past the bound only the scan fits.
 
 A long `IN` list's literals sit in a list of the statement for the same reason
 as a comparison's, and a list of floats is their decimal texts cast to

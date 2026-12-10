@@ -125,7 +125,8 @@ the plan before any rule runs.
   the trace window the fold reads for a chain with a structural relation, of
   the spans the filters' shared stages admit for a chain of set operations.
   A numbering above such a chain reads the traces of one scan of the
-  operands' spans. A float
+  operands' spans, as one above a folded chain of other filters does once
+  the union of its operands' scans is past the bound. A float
   arithmetic
   chain longer than
   4,096 operations is computed in `arrayFold`s over its operands; a shorter one
