@@ -194,17 +194,36 @@ func buildRegexMetricArm(s schema.Metrics, ctx lowerCtx, window *readWindow, tab
 	return &chplan.Project{Roles: metricRoles(s), Input: input, Projections: projections}
 }
 
+// unpinnedSelectorTables returns the metric tables the lowering of an
+// unpinned selector reads ([lowerRegexHistogramSelector]): the gauge and sum
+// tables and the classic histogram table, and, for a consumer that reads no
+// value (readsExpHistograms), the exponential histogram table. The
+// exponential histogram table holds native histograms, whose samples carry
+// no float value: an unpinned selector evaluated as a value reads them
+// through its split native-histogram half
+// ([splitRegexExpHistogramSelectors]) instead. The consumers that read no
+// value are metadata enumeration, info()'s second-argument selector and
+// absent()/absent_over_time()'s presence-only selector.
+func unpinnedSelectorTables(s schema.Metrics, readsExpHistograms bool) []string {
+	tables := append(s.TablesForUnknownName(), s.HistogramTable)
+	if readsExpHistograms && s.ExpHistogramTable != "" {
+		tables = append(tables, s.ExpHistogramTable)
+	}
+	return tables
+}
+
 func lowerRegexHistogramSelector(v *parser.VectorSelector, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	names, scanMatchers, leMatchers := splitRegexHistogramMatchers(v.LabelMatchers)
 	staleMode := ctx.staleMarkerMode(s)
 	window := nameResolutionWindow(v, ctx)
 	// Every table the arms below read; an arm over a table known not to
 	// exist is left out.
-	metricTables := s.TablesForUnknownName()
-	read, err := ctx.scanTables(append(slices.Clone(metricTables), s.HistogramTable, s.ExpHistogramTable))
+	readsExpHistograms := ctx.metadataFullRange || ctx.infoMetricSelector || ctx.absencePresenceSelector
+	read, err := ctx.scanTables(unpinnedSelectorTables(s, readsExpHistograms))
 	if err != nil {
 		return nil, err
 	}
+	metricTables := s.TablesForUnknownName()
 	var inputs []chplan.Node
 	if tables := slices.DeleteFunc(metricTables, func(t string) bool { return !slices.Contains(read, t) }); len(tables) > 0 {
 		inputs = append(inputs, buildRegexMetricArm(s, ctx, window, tables, v.LabelMatchers, staleMode))
@@ -225,16 +244,10 @@ func lowerRegexHistogramSelector(v *parser.VectorSelector, s schema.Metrics, ctx
 		inputs = append(inputs, buildRegexHistogramBucketArm(s, ctx, window, names, scanMatchers, leMatchers, staleMode, layout))
 	}
 
-	// The exponential histogram table holds native histograms, whose
-	// samples carry no float value: an unpinned selector evaluated as a
-	// value reads them through its split native-histogram half
-	// ([splitRegexExpHistogramSelectors]), never here. A consumer that
-	// reads no value — metadata enumeration, info()'s second-argument
-	// selector, absent()/absent_over_time()'s presence-only selector — reads
-	// them here, under the histogram's own name, the one series Prometheus
-	// holds for a native histogram.
-	presenceOnly := ctx.infoMetricSelector || ctx.absencePresenceSelector
-	if s.ExpHistogramTable != "" && slices.Contains(read, s.ExpHistogramTable) && (ctx.metadataFullRange || presenceOnly) {
+	// A consumer that reads no value reads the exponential histograms here
+	// ([unpinnedSelectorTables]), under the histogram's own name, the one
+	// series Prometheus holds for a native histogram.
+	if readsExpHistograms && slices.Contains(read, s.ExpHistogramTable) {
 		inputs = append(inputs, buildRegexExpHistogramBareArm(s, ctx, window, v.LabelMatchers, s.CountColumn, staleMode))
 	}
 

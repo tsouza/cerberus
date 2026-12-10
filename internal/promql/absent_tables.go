@@ -118,20 +118,16 @@ func tablelessSelectorsOf(expr parser.Expr, s schema.Metrics, ctx lowerCtx) tabl
 }
 
 // selectorTables returns the metric tables the lowering of vs reads, nil
-// when it cannot tell. A presence-only consumer — absent() and
-// absent_over_time() — of an unpinned selector also reads the exponential
-// histogram table; every other consumer reads it through the selector's
-// native-histogram half ([splitRegexExpHistogramSelectors]).
+// when it cannot tell, through the lowering's own routing: an unpinned
+// selector's [unpinnedSelectorTables], whose presence-only consumers —
+// absent() and absent_over_time() — read the exponential histogram table
+// too; a pinned selector's [resolveSelectorRouting].
 func selectorTables(vs *parser.VectorSelector, s schema.Metrics, ctx lowerCtx, presence bool) []string {
 	if ctx.isExpHistogramPart(vs) {
 		return []string{s.ExpHistogramTable}
 	}
 	if hasUnpinnedMetricNameMatcher(vs.LabelMatchers) && s.HistogramTable != "" {
-		tables := append(s.TablesForUnknownName(), s.HistogramTable)
-		if presence {
-			tables = append(tables, s.ExpHistogramTable)
-		}
-		return tables
+		return unpinnedSelectorTables(s, presence)
 	}
 	name := metricNameFromMatchers(vs.LabelMatchers)
 	if s.IsExpHistogramMetric(name) {
