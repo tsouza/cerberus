@@ -54,3 +54,31 @@ func matchesUnknownTablePhrase(err error) bool {
 	}
 	return strings.Contains(msg, "table") && strings.Contains(msg, "doesn't exist")
 }
+
+// chCodeCannotExtractTableStructure is ClickHouse's
+// CANNOT_EXTRACT_TABLE_STRUCTURE server error code (ErrorCodes.cpp: 636),
+// which the merge() table function raises as "There are no tables
+// satisfying regexp" when no table its pattern names exists.
+const chCodeCannotExtractTableStructure = 636
+
+// mergeOfNoTablePhrase opens the message merge() raises with
+// CANNOT_EXTRACT_TABLE_STRUCTURE when no table its pattern names exists,
+// "There are no tables satisfying regexp" or, on other ClickHouse
+// releases, "There are no tables satisfied provided regexp".
+const mergeOfNoTablePhrase = "there are no tables satisf"
+
+// IsMergeOfNoTable reports whether err is ClickHouse's rejection of a
+// merge() table function none of whose tables exists anywhere in its
+// chain: the merge() counterpart of [IsUnknownTable], raised where a scan
+// reads several tables through merge() and every one of them is absent.
+// Detection is typed first, then by the message, as IsUnknownTable's is.
+func IsMergeOfNoTable(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ex *clickhouse.Exception
+	if errors.As(err, &ex) && ex.Code == chCodeCannotExtractTableStructure {
+		return strings.Contains(strings.ToLower(ex.Message), mergeOfNoTablePhrase)
+	}
+	return strings.Contains(strings.ToLower(err.Error()), mergeOfNoTablePhrase)
+}

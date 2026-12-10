@@ -15,6 +15,7 @@ import (
 	promparser "github.com/prometheus/prometheus/promql/parser"
 
 	"github.com/tsouza/cerberus/compatibility/prometheus/querycorpus"
+	"github.com/tsouza/cerberus/internal/api/format"
 	"github.com/tsouza/cerberus/internal/promql"
 	"github.com/tsouza/cerberus/internal/schema"
 )
@@ -202,6 +203,7 @@ func TestCompatCorpusReferencesOnlySeededMetrics(t *testing.T) {
 	sawAbsentReference := false
 	sawBareHistogramReference := false
 	sawExpHistogramReference := false
+	sawRespelledReference := false
 	var missing []string
 	for _, name := range sortedSetKeys(referenced) {
 		if strings.HasPrefix(name, absentMetricPrefix) {
@@ -210,6 +212,10 @@ func TestCompatCorpusReferencesOnlySeededMetrics(t *testing.T) {
 		}
 		if bareHistogramNames[name] {
 			sawBareHistogramReference = true
+			continue
+		}
+		if !servable[name] && respellsSeededFamily(name, servable, bareHistogramNames, m) {
+			sawRespelledReference = true
 			continue
 		}
 		if expHistogramNames[name] {
@@ -227,6 +233,10 @@ func TestCompatCorpusReferencesOnlySeededMetrics(t *testing.T) {
 		t.Error("no corpus query references a seeded classic-histogram family's bare " +
 			"(non-suffixed) name; the #1483 bare-name exemption arm of this gate is dead " +
 			"and should be removed")
+	}
+	if !sawRespelledReference {
+		t.Error("no corpus query references a respelling of a seeded family; the " +
+			"respelling exemption arm of this gate is dead and should be removed")
 	}
 	if !sawExpHistogramReference {
 		t.Error("no corpus query references a seeded exponential-histogram family; the " +
@@ -585,4 +595,31 @@ func collectSelectorNames(expr promparser.Expr, into map[string]bool) {
 		}
 		return nil
 	})
+}
+
+// respellsSeededFamily reports whether name, which names no seeded family,
+// is a spelling whose `__name__` equality candidates reach one: the
+// candidates of name hold a servable name, or name is a classic-histogram
+// companion whose base's candidates hold a seeded histogram base. A corpus
+// query on such a spelling pins that it selects nothing, as Prometheus
+// names no series by it: that is a claim about the candidate expansion,
+// not an empty answer compared against an empty answer.
+func respellsSeededFamily(name string, servable, histogramBases map[string]bool, m schema.Metrics) bool {
+	for _, c := range format.PromLabelToOTelCandidates(name) {
+		if c != name && servable[c] {
+			return true
+		}
+	}
+	for _, suffix := range append(m.HistogramCompanionSuffixes(), "_bucket") {
+		base, ok := strings.CutSuffix(name, suffix)
+		if !ok {
+			continue
+		}
+		for _, c := range format.PromLabelToOTelCandidates(base) {
+			if c != base && histogramBases[c] {
+				return true
+			}
+		}
+	}
+	return false
 }

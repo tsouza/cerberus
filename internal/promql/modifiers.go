@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/prometheus/prometheus/promql/parser"
+	"github.com/prometheus/prometheus/promql/parser/posrange"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/qlcommon"
@@ -89,7 +90,8 @@ type lowerCtx struct {
 	// false and keeps the instant/range LWR semantics.
 	metadataFullRange bool
 	// absentTables are metric tables known not to exist
-	// ([WithAbsentTables]); no name resolution reads one.
+	// ([WithAbsentTables]); the lowering reads none of them
+	// ([lowerCtx.scanTables]).
 	absentTables []string
 	// catalog narrows a metadataFullRange lowering to a SINGLE-COLUMN
 	// catalog answer — the distinct values of one known label, or the label
@@ -201,6 +203,12 @@ type lowerCtx struct {
 	// reach the join. Every other lowering path leaves this false and
 	// keeps the hard rejection (cerberus issue #2574).
 	infoMetricSelector bool
+	// infoArg is the position in the query text of the second-argument
+	// selector of the info() call being lowered, the key the instant-domain
+	// fit records that call's info-metric read span under
+	// ([domainFit.spanInfoRead]); lowerInfoMetric's synthetic selector
+	// carries it.
+	infoArg posrange.PositionRange
 
 	// absencePresenceSelector marks a lowering of absent()'s or
 	// absent_over_time()'s inner selector for an UNPINNED (regex,
@@ -398,6 +406,17 @@ func (c lowerCtx) withAttributesPreMerged() lowerCtx {
 func (c lowerCtx) withInfoMetricSelector() lowerCtx {
 	out := c
 	out.infoMetricSelector = true
+	return out
+}
+
+// withInfoArg returns a copy of c whose infoArg is the position of the
+// second-argument selector of the info() call call, when it has one.
+func (c lowerCtx) withInfoArg(call *parser.Call) lowerCtx {
+	out := c
+	out.infoArg = posrange.PositionRange{}
+	if len(call.Args) > infoSelectorArg {
+		out.infoArg = call.Args[infoSelectorArg].PositionRange()
+	}
 	return out
 }
 

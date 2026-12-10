@@ -13,6 +13,7 @@
     "demo_memory_usage_bytes > (1 * 2 + 4 / 6 - 10)",
     "demo_memory_usage_bytes{instance=~\"host\"}",
     "demo_num_cpus * Inf",
+    "histogram_quantile(0.9, rate({__name__=\"capped_hist_a_b_c_d_e_bucket\"}[5m]))",
     "increase(demo_cpu_usage_seconds_total[1m] offset 1m)",
     "increase(demo_delta_requests_total[1m])",
     "irate(demo_shifting_latency_exp_hist[5m:1m])",

@@ -66,6 +66,7 @@ func lowerInfoOverMixedPlan(c *parser.Call, mixed chplan.Node, s schema.Metrics,
 		return nil, err
 	}
 	nameMatchers = effectiveInfoNameMatchers(nameMatchers)
+	ctx = ctx.withInfoArg(c)
 
 	histResult, err := lowerInfoNonStaticBase(histPart, true, nameMatchers, dataMatchers, s, ctx)
 	if err != nil {
