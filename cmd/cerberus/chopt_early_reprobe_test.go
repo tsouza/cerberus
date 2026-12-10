@@ -66,7 +66,7 @@ func stampedSettings(cfg config.Config, set chopt.EnabledSet, plan chplan.Node) 
 // The burst must cause exactly one probe, long before the steady interval,
 // and that probe must re-resolve against 26.6: enable_adaptive_aggregator
 // leaves the plan, while the enable_analyzer=0 stamp stays withheld, because
-// NativeHistogramAnalyzerFaster holds from 26.3 and so still holds for the
+// NativeHistogramAnalyzerFaster holds on 26.6.8.7 and so still holds for the
 // fleet.
 func TestReprobeCHOptimizations_RollbackRejectionBurstProbesOnce(t *testing.T) {
 	t.Parallel()

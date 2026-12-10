@@ -466,13 +466,14 @@ func applySharedQuerySettings(ctx context.Context, f planShapeFacts, memCap int6
 	// for the wide attribute Map columns can't blow the budget even after the
 	// aggregation spills.
 	ctx = applyCompareMemoryBound(ctx, f, memCap)
-	// Native-histogram-only, while some reachable node runs a build below
-	// ClickHouse 26.8 (from which these plans run faster under the analyzer)
-	// and none runs 26.9 or newer (where the analyzer is mandatory): disable
-	// ClickHouse's newer query analyzer, whose cost on the merge/window-fold
-	// machinery's deeply nested lambda/arrayMap expressions is wildly
-	// superlinear on the floor-pinned CH 24.8 relative to the older analyzer
-	// (cerberus issue #2355). rules.applyFacts below reads the same fact so its
+	// Native-histogram-only, while some reachable node runs a build on which
+	// these plans do not run faster under the analyzer
+	// (chopt.NativeHistogramAnalyzerFaster: every build from 26.8, and below
+	// 26.8 the builds chopt lists per line) and none runs 26.9 or newer (where
+	// the analyzer is mandatory): disable ClickHouse's newer query analyzer,
+	// whose cost on the merge/window-fold machinery's deeply nested
+	// lambda/arrayMap expressions is superlinear on those builds relative to
+	// the older analyzer (cerberus issue #2355). rules.applyFacts below reads the same fact so its
 	// analyzer-gated rules never co-stamp enable_analyzer=1 over this fix's 0 —
 	// see that method's own doc.
 	ctx = applyNativeHistogramAnalyzerFix(ctx, f, rules)

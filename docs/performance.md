@@ -581,14 +581,30 @@ the physical memory cap. Query duration is recorded but is not a latency gate.
 
 ## Query nesting depth
 
-While a reachable node runs ClickHouse below 26.3, the minimum supported line,
-native-histogram plans run under ClickHouse's older query analyzer
+Native-histogram plans run under ClickHouse's older query analyzer
 (`enable_analyzer=0`, stamped by the engine's native-histogram analyzer rule,
-whatever `chOptimizations` selects). These plans run under the new analyzer
-like every other plan once every reachable node runs 26.3 or newer, where the
-new analyzer is faster on them, or as soon as any reachable node runs 26.9 or
-newer, where it is mandatory. An engine whose settings rules are not wired, the
-chDB test substrate among them, keeps the stamp.
+whatever `chOptimizations` selects) unless the new analyzer is faster on them
+on every reachable node, or any reachable node runs 26.9 or newer, where the
+new analyzer is mandatory. The new analyzer counts as faster on these builds
+(`chopt.NativeHistogramAnalyzerFaster`):
+
+| Release line   | Builds that run native-histogram plans under the new analyzer |
+| -------------- | ------------------------------------------------------------- |
+| 26.3           | 26.3.17.56 and later                                          |
+| 26.4           | 26.4.5.143 and later                                          |
+| 26.5           | 26.5.7.64 and later                                           |
+| 26.6           | 26.6.8.7 and later                                            |
+| 26.7           | 26.7.38.18 and later                                          |
+| 26.8 and later | every build                                                   |
+
+An earlier build of those lines, any build of another line below 26.8, and a
+vendor build below 26.8 keep the stamp, so one node on such a build keeps it
+for the whole fleet. The decision is taken from the fleet probe: a probe pass
+that reaches every node on a faster build withholds the stamp, one reached
+node on a slower build restores it, and a pass that misses a node leaves the
+decision in force; from boot until the first pass that reads every node, the
+plans keep the stamp. An engine whose settings rules are not wired, the chDB
+test substrate among them, keeps the stamp.
 The older analyzer re-walks a derived query's whole subtree for every derived-query
 level above it, so a request's planning time grows with its nesting depth times
 the size of the expressions beneath each level. Emitters keep nesting shallow:

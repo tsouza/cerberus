@@ -2700,9 +2700,9 @@ func AnalyzerMandatory(server Version) bool {
 }
 
 // NativeHistogramAnalyzerFasterSince is the first ClickHouse release line
-// every build of which runs native-histogram plans faster under the query
-// analyzer than under the legacy one, so the enable_analyzer=0 stamp the
-// engine puts on those plans no longer pays off there. It sits below
+// from which every build is taken to run native-histogram plans faster under
+// the query analyzer than under the legacy one, so the enable_analyzer=0
+// stamp the engine puts on those plans no longer pays off there. It sits below
 // AnalyzerMandatorySince: 26.8 still accepts enable_analyzer=0, it only runs
 // slower under it. Below it, nativeHistogramAnalyzerFasterFrom names the
 // builds measured faster too. The measurements are in
@@ -2711,9 +2711,10 @@ func AnalyzerMandatory(server Version) bool {
 var NativeHistogramAnalyzerFasterSince = Version{Major: 26, Minor: 8}
 
 // nativeHistogramAnalyzerFasterFrom holds, for a release line below
-// NativeHistogramAnalyzerFasterSince, the first build measured to run every
-// measured native-histogram shape faster under the analyzer; the line's
-// later builds are taken to keep that. An earlier build of a listed line,
+// NativeHistogramAnalyzerFasterSince, the first build measured faster under
+// the analyzer, on which no measured native-histogram shape runs faster under
+// the legacy one beyond run-to-run noise; the line's later builds are taken
+// to keep that. An earlier build of a listed line,
 // and every build of a line not listed, keeps the stamp: early builds of
 // one line run the same plans many times faster under the legacy analyzer.
 var nativeHistogramAnalyzerFasterFrom = []Version{

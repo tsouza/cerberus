@@ -531,10 +531,9 @@ jobs:
     # ClickHouse 26.3 as cerberus's minimum supported version, but every
     # other lane (this workflow's three heads, chDB) runs 26.5+ — so every
     # version-gated branch above 26.3 (internal/chopt's registry: join_spill
-    # >= 26.4, histogram_adaptive_aggregator_off >= 26.8, the native-histogram
-    # analyzer stamp that stops at 26.8) is PICKED BY DEFAULT on every other
-    # substrate, and the SQL 26.3 resolves to would otherwise never execute
-    # against a real 26.3 server. This job runs the SAME prometheus
+    # >= 26.4, histogram_adaptive_aggregator_off >= 26.8) is PICKED BY DEFAULT
+    # on every other substrate, and the SQL 26.3 resolves to would otherwise
+    # never execute against a real 26.3 server. This job runs the SAME prometheus
     # differential harness + corpus as compatibility/prometheus, but with
     # CH_IMAGE=clickhouse/clickhouse-server:26.3 (docker-compose.yml
     # interpolates it), so the auto-picker probes a genuine 26.3 server,
