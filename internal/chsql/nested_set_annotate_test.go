@@ -504,11 +504,14 @@ func TestBoundedTraceScope_ComplementChoosesOverlappingRoots(t *testing.T) {
 			t.Errorf("SQL missing %q:\n%s", want, sql)
 		}
 	}
-	// Root rows bounded on both ends: the Rank's, the Complement's, and the
-	// Complement's again inside its overlap test.
+	// Root rows bounded on both ends: the Rank's, and the Complement's,
+	// declared once and read by the complement and by its overlap test.
 	const roots = "WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)) AND (`ParentSpanId` IN (?, ?))"
-	if got := strings.Count(sql, roots); got != 3 {
-		t.Fatalf("%d windowed root-row reads, want 3:\n%s", got, sql)
+	if got := strings.Count(sql, roots); got != 2 {
+		t.Fatalf("%d windowed root-row reads, want 2:\n%s", got, sql)
+	}
+	if got := strings.Count(sql, "FROM _cerberus_complement"); got != 2 {
+		t.Fatalf("%d readings of the declared complement, want 2:\n%s", got, sql)
 	}
 	wantArgs := []string{
 		fmt.Sprint(windowStart), fmt.Sprint(windowEnd), "", "0000000000000000",

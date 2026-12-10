@@ -672,13 +672,22 @@ no such gate.
 
 The plain shape, and a by() or coalesce() stage over it, run their complement
 as a statement of its own too. In one statement the ranking, the complement
-and the complement's overlap test each repeat the search's filter, so a query
-at the expression-size cap rendered past ClickHouse's `max_query_size`: a
-128 KiB chain of `||` comparisons rendered 347 KB with its arguments bound,
+and the complement's overlap test each repeated the search's filter, so a
+query at the expression-size cap rendered past ClickHouse's `max_query_size`:
+a 128 KiB chain of `||` comparisons rendered 347 KB with its arguments bound,
 against 208 KB for the ranking and drain alone and the 262,144-byte limit.
-Sent apart, no statement repeats the filter more often than a search with no
-complement does, and a window that fills the limit sends exactly the
-statement it sent before the complement existed.
+Sent apart, a window that fills the limit sends exactly the statement it sent
+before the complement existed.
+
+Wherever the complement is chosen, its statement declares it once, as a
+relation beside the scalar it reads (`_cerberus_complement`), which the
+complement and its overlap test both read: the overlap test needs the
+complement's traces, and reading the complement twice by its text put a
+tall `~` chain at the cap past the statement-size bound (324 KB). A
+declaration on the outermost statement, where the shared-subplan pass puts
+the bodies it hoists, could not see the scalar of a choice nested inside it,
+and it would hoist only bodies past its size floor, nesting a tall query one
+level deeper than a short one.
 
 A spanset aggregate answers with its value over the whole trace, so a search
 ending in one reads its rows over the widened window for the traces with an

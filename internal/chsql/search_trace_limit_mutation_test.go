@@ -246,10 +246,9 @@ func TestEmitChosenTraces_RejectsIncompleteNodes(t *testing.T) {
 
 // TestEmitSearchTraceLimit_LargeComplementRendersInOnePass pins that a
 // complement whose gated reading renders past the shared-subplan floor
-// (minSharedSubplanHoistBytes) is still rendered inline at both of its
-// readings, in one pass: the gated complement is a clone no other rendering
-// shares, so no second pass could declare it once, and none wraps the
-// statement for nothing.
+// (minSharedSubplanHoistBytes) is declared once on the choice's own
+// statement, beside the scalar it reads, and read twice by reference, in one
+// pass: no second pass re-renders the statement and wraps it.
 func TestEmitSearchTraceLimit_LargeComplementRendersInOnePass(t *testing.T) {
 	t.Parallel()
 	const names = 1_000
@@ -281,15 +280,75 @@ func TestEmitSearchTraceLimit_LargeComplementRendersInOnePass(t *testing.T) {
 		t.Fatalf("Emit: %v", err)
 	}
 	gate := "(length(`" + chosenFirstAlias + "`) < ?)"
-	if got := strings.Count(sql, gate); got != 2 {
-		t.Fatalf("%d gated complement readings, want 2 (SQL bytes %d)", got, len(sql))
+	if got := strings.Count(sql, gate); got != 1 {
+		t.Fatalf("%d gated complements, want it declared once (SQL bytes %d)", got, len(sql))
 	}
-	// Four readings of a source (the drain, the rank and the gated
-	// complement twice), each past the floor.
-	if len(sql) < 4*minSharedSubplanHoistBytes {
+	if got := strings.Count(sql, "FROM "+complementAlias); got != 2 {
+		t.Fatalf("%d readings of the declared complement, want 2", got)
+	}
+	// Three renderings of a source (the drain, the rank and the gated
+	// complement), each past the floor.
+	if len(sql) < 3*minSharedSubplanHoistBytes {
 		t.Fatalf("statement of %d bytes: the complement does not reach the hoisting floor", len(sql))
 	}
 	if strings.HasPrefix(sql, "SELECT * FROM (") || strings.Contains(sql, sharedSubplanCTEPrefix) {
 		t.Fatalf("statement was re-rendered by the shared-subplan pass: %.200s", sql)
+	}
+}
+
+// TestEmitChosenTraces_RestChoosesTheFreePlaces pins the choice of the places
+// a ranking left free (chplan.ChosenTraces.Rest): with Chosen ids and no Rank,
+// the statement binds the ids as the scalar the complement's condition reads,
+// declares the complement once, and selects the complement's overlapping
+// traces outside the ids, as many as the ids leave free, without the ids.
+func TestEmitChosenTraces_RestChoosesTheFreePlaces(t *testing.T) {
+	t.Parallel()
+	choice := &chplan.ChosenTraces{
+		Rank:            searchTraceLimitRowSource("TraceId", "Timestamp", "rank"),
+		Complement:      searchTraceLimitRowSource("TraceId", "Timestamp", "complement"),
+		TraceLimit:      7,
+		Overlap:         searchTraceLimitOverlap,
+		TraceIDColumn:   "TraceId",
+		TimestampColumn: "Timestamp",
+	}
+	if rest := choice.Rest([]string{"a", "b", "c", "d", "e", "f", "g"}); rest != nil {
+		t.Fatalf("Rest of a choice whose ranking filled every place = %+v, want nil", rest)
+	}
+	rest := choice.Rest([]string{"a", "b"})
+	sql, args, err := Emit(context.Background(), rest)
+	if err != nil {
+		t.Fatalf("Emit: %v", err)
+	}
+	for _, want := range []string{
+		"AS " + chosenFirstAlias,
+		"CAST([?, ?], ?)",
+		complementAlias + " AS (",
+		"NOT has(" + chosenFirstAlias + ", `TraceId`)",
+		"arrayJoin(arraySlice(",
+		"7 - length(" + chosenFirstAlias + ")",
+	} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("SQL missing %q: %s", want, sql)
+		}
+	}
+	if strings.Contains(sql, "arrayConcat") {
+		t.Errorf("Rest selects the chosen ids again: %s", sql)
+	}
+	if got := strings.Count(sql, "FROM "+complementAlias); got != 2 {
+		t.Errorf("%d readings of the declared complement, want 2: %s", got, sql)
+	}
+	if slices.Contains(args, "rank") || !slices.Contains(args, "complement") || !slices.Contains(args, "a") || !slices.Contains(args, "b") {
+		t.Errorf("args = %v, want the complement's predicate and the chosen ids, no ranking", args)
+	}
+	for _, tc := range []struct {
+		name string
+		node *chplan.ChosenTraces
+	}{
+		{"rank and chosen ids", &chplan.ChosenTraces{Rank: choice.Rank, Complement: choice.Complement, Chosen: []string{"a"}, TraceLimit: 7, TraceIDColumn: "TraceId", TimestampColumn: "Timestamp"}},
+		{"neither rank nor complement", &chplan.ChosenTraces{Chosen: []string{"a"}, TraceLimit: 7, TraceIDColumn: "TraceId", TimestampColumn: "Timestamp"}},
+	} {
+		if sql, _, err := Emit(context.Background(), tc.node); !errors.Is(err, ErrUnsupported) {
+			t.Errorf("%s: Emit err = %v, want ErrUnsupported (SQL: %s)", tc.name, err, sql)
+		}
 	}
 }

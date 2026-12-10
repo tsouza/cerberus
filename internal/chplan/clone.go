@@ -69,6 +69,7 @@ func CloneNode(n Node) Node {
 		c := *v
 		c.Rank = CloneNode(v.Rank)
 		c.Complement = CloneNode(v.Complement)
+		c.Chosen = slices.Clone(v.Chosen)
 		return &c
 	case *Project:
 		c := *v

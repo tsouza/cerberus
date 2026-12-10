@@ -463,6 +463,11 @@ type emitter struct {
 	// every sub-emitter, since their text lands in the same statement. nil —
 	// every emitter built outside EmitCounted — renders every node inline.
 	shared *sharedSubplans
+
+	// localRefs maps a plan node a statement declares itself (a complemented
+	// ChosenTraces' Complement) to the reference renderNode renders in its
+	// place.
+	localRefs map[chplan.Node]sharedSubplanRef
 }
 
 // newEmitter seeds an emitter from the emit context: the spans table under
@@ -547,6 +552,7 @@ func (e *emitter) sub() *emitter {
 		mapCastFree:        e.mapCastFree,
 		cteSeq:             e.cteSeq,
 		shared:             e.shared,
+		localRefs:          e.localRefs,
 	}
 }
 

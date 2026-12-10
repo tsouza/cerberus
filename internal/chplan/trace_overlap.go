@@ -1,5 +1,7 @@
 package chplan
 
+import "slices"
+
 // TraceOverlap is the question a windowed TraceQL search asks of a trace to
 // decide whether it evaluates it: does the trace's extent overlap the
 // statement window? Reference Tempo fetches every trace whose start is at or
@@ -121,9 +123,14 @@ func (o TraceOverlap) InWindow() Expr {
 // Complement trace too, so the choice is the newest of the overlapping
 // traces that have an answer, those with an answer inside W first. The
 // complement is computed only when Rank leaves places free.
+//
+// With no Rank, Chosen holds the trace ids already chosen, and the choice is
+// the places they leave free: the newest overlapping Complement traces
+// outside Chosen, up to TraceLimit - len(Chosen) of them (Rest).
 type ChosenTraces struct {
 	Rank       Node
 	Complement Node
+	Chosen     []string
 	TraceLimit int64
 	Overlap    TraceOverlap
 	// TraceIDColumn and TimestampColumn are the columns of Rank's and
@@ -134,24 +141,33 @@ type ChosenTraces struct {
 
 func (*ChosenTraces) planNode() {}
 
-// Children returns Rank, followed by Complement when it is set.
+// Children returns Rank and Complement, each when it is set, in that order.
 func (n *ChosenTraces) Children() []Node {
-	if n.Complement == nil {
-		return []Node{n.Rank}
+	var out []Node
+	for _, c := range []Node{n.Rank, n.Complement} {
+		if c != nil {
+			out = append(out, c)
+		}
 	}
-	return []Node{n.Rank, n.Complement}
+	return out
 }
 
 func (n *ChosenTraces) Equal(other Node) bool {
 	o, ok := other.(*ChosenTraces)
 	if !ok || n.TraceLimit != o.TraceLimit || n.Overlap != o.Overlap ||
-		n.TraceIDColumn != o.TraceIDColumn || n.TimestampColumn != o.TimestampColumn {
+		n.TraceIDColumn != o.TraceIDColumn || n.TimestampColumn != o.TimestampColumn ||
+		!slices.Equal(n.Chosen, o.Chosen) {
 		return false
 	}
-	if (n.Complement == nil) != (o.Complement == nil) || (n.Complement != nil && !n.Complement.Equal(o.Complement)) {
-		return false
+	return equalOptional(n.Rank, o.Rank) && equalOptional(n.Complement, o.Complement)
+}
+
+// equalOptional reports whether a and b are both unset or Equal.
+func equalOptional(a, b Node) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
 	}
-	return n.Rank.Equal(o.Rank)
+	return a.Equal(b)
 }
 
 // RowType is the one trace id column.
@@ -161,29 +177,17 @@ func (n *ChosenTraces) RowType() Schema {
 
 // Rest is the choice of the places n's Rank leaves free, once Rank chose
 // first, the trace ids it chose: the newest TraceLimit - len(first) traces of
-// Complement outside first that overlap W, a ChosenTraces with no
-// Complement of its own. n's choice is first followed by Rest's. Nil when n
-// has no Complement or first fills every place.
+// Complement outside first that overlap W, a ChosenTraces with Chosen first
+// and no Rank. n's choice is first followed by Rest's. Nil when n has no
+// Complement or first fills every place.
 func (n *ChosenTraces) Rest(first []string) *ChosenTraces {
-	free := n.TraceLimit - int64(len(first))
-	if n.Complement == nil || free <= 0 {
+	if n.Complement == nil || int64(len(first)) >= n.TraceLimit {
 		return nil
 	}
-	overlapping := n.Overlap.Of(CloneNode(n.Complement), n.TraceIDColumn)
-	overlapping.Left = &ColumnRef{Name: n.TraceIDColumn}
-	pred := Expr(overlapping)
-	if len(first) > 0 {
-		chosen := make([]Expr, len(first))
-		for i, id := range first {
-			chosen[i] = &LitString{V: id}
-		}
-		pred = &Binary{Op: OpAnd, Left: &FuncCall{Fn: FnNot, Args: []Expr{
-			&InList{Left: &ColumnRef{Name: n.TraceIDColumn}, List: chosen},
-		}}, Right: pred}
-	}
 	return &ChosenTraces{
-		Rank:            &Filter{Input: CloneNode(n.Complement), Predicate: pred},
-		TraceLimit:      free,
+		Complement:      CloneNode(n.Complement),
+		Chosen:          slices.Clone(first),
+		TraceLimit:      n.TraceLimit,
 		Overlap:         n.Overlap,
 		TraceIDColumn:   n.TraceIDColumn,
 		TimestampColumn: n.TimestampColumn,

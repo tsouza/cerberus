@@ -170,17 +170,21 @@ func rewriteSearchTraceLimit(v *SearchTraceLimit, fn func(Node) (Node, bool)) (N
 	return &cp, true, true
 }
 
-// rewriteChosenTraces rewrites Rank, then Complement when set, in Children()
-// order.
+// rewriteChosenTraces rewrites Rank and Complement, each when set, in
+// Children() order.
 func rewriteChosenTraces(v *ChosenTraces, fn func(Node) (Node, bool)) (Node, bool, bool) {
 	newChildren, changed := rewriteEach(fn, v.Children())
 	if !changed {
 		return v, false, true
 	}
 	cp := *v
-	cp.Rank = newChildren[0]
+	next := 0
+	if v.Rank != nil {
+		cp.Rank = newChildren[next]
+		next++
+	}
 	if v.Complement != nil {
-		cp.Complement = newChildren[1]
+		cp.Complement = newChildren[next]
 	}
 	return &cp, true, true
 }
