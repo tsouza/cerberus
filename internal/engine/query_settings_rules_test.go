@@ -663,6 +663,32 @@ func TestApplyNativeHistogramAnalyzerFix_NestedStampsDisabled(t *testing.T) {
 	}
 }
 
+// TestApplyNativeHistogramAnalyzerFix_MixedRelationStampsNothing — a mixed
+// float/histogram relation (the `or` of a float operand and a
+// histogram-valued one, which a regex `__name__` selector over float series
+// and native histograms lowers to) carries a HistogramProjection on its
+// histogram arm, yet runs slower under the legacy analyzer, so the fix never
+// rides it; the same projection alone still gets the stamp.
+func TestApplyNativeHistogramAnalyzerFix_MixedRelationStampsNothing(t *testing.T) {
+	hist := &chplan.HistogramProjection{Input: aggOverScan("otel_metrics_exponential_histogram", "Attributes")}
+	plan := &chplan.VectorSetOp{
+		Left:  aggOverScan("otel_metrics_gauge", "Attributes"),
+		Right: hist,
+		Op:    chplan.VectorSetOr,
+		Mixed: true,
+	}
+
+	ctx := applyNativeHistogramAnalyzerFix(context.Background(), shapeOf(plan), legacyAnalyzerRules)
+	if got := settingValue(ctx, settingEnableAnalyzer); got != nil {
+		t.Errorf("mixed relation: enable_analyzer = %v; want absent", got)
+	}
+
+	ctx = applyNativeHistogramAnalyzerFix(context.Background(), shapeOf(hist), legacyAnalyzerRules)
+	if got, want := settingValue(ctx, settingEnableAnalyzer), 0; got != want {
+		t.Errorf("histogram arm alone: enable_analyzer = %v; want %v", got, want)
+	}
+}
+
 // TestApplyNativeHistogramAnalyzerFix_NonHistogramStampsNothing — an ordinary
 // {} | rate() plan over a counter never reaches the native-histogram
 // machinery, so the fix never rides it.

@@ -921,13 +921,13 @@ func (h *Handler) fetchLabelValues(ctx context.Context, name string, start, end 
 //     bare family name. So each histogram-table base name expands to
 //     exactly the three companion names and the bare name is dropped.
 //
-// The exponential-histogram + summary tables stay out of the catalog
-// deliberately: the bare-selector query surface doesn't read either
-// table (exp-histograms are reachable only through the
-// `histogram_quantile` + [schema.Metrics.ExpHistogramSuffix] routing;
-// the summary table has no lowering at all), and advertising names the
+// The exponential-histogram and summary tables stay out of the catalog.
+// The summary table has no lowering at all, and advertising names the
 // query surface can't serve is exactly the bug this function's split
-// shape exists to prevent.
+// shape exists to prevent. The query surface does serve an exponential
+// histogram under its own name — a pinned selector and a regex `__name__`
+// selector both read it — so leaving those names out of the catalog is a
+// gap, which #4766 tracks.
 func (h *Handler) fetchMetricNameValues(ctx context.Context, start, end time.Time, nowAnchored bool) ([]string, error) {
 	bareTables, histogramTable := h.catalogNameTables()
 	var values []string

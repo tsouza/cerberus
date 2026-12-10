@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/promql/parser"
 	"github.com/prometheus/prometheus/promql/parser/posrange"
 
@@ -32,7 +33,7 @@ import (
 // [splitRegexExpHistogramSelectors] spells that union in the query itself,
 // for the query roots it covers ([expHistogramSplitter.root]):
 //
-//   - a bare unpinned selector `v` becomes `(v or v′)`, v′ its
+//   - a bare unpinned selector `v` becomes `(v or on(__name__) v′)`, v′ its
 //     native-histogram half, through the mixed float/histogram `or`;
 //   - `rate`, `increase`, `delta`, `irate` or `idelta` over an unpinned
 //     range selector, `f(v[r])`, becomes `(f(v[r]) or f(v′[r]))`. Each
@@ -41,11 +42,17 @@ import (
 //     refuses to answer: that `or` aborts on such a collision
 //     ([lowerCtx.abortsOnCollision]) rather than keeping one side;
 //   - `sum`, `avg`, `count` or `group` over either of those splits its
-//     operand the same way, through the mixed aggregations;
+//     operand the same way, through the mixed aggregations, which reduce
+//     both halves whole: they read disjoint tables, so neither shadows the
+//     other;
 //   - a native-histogram function (histogram_count() and its siblings)
 //     over one of those range functions reads its native-histogram half
 //     alone, `histogram_count(f(v′[r]))`, as the function skips float
 //     samples.
+//
+// Under those two consumers a float series and a native histogram that
+// collide once the range function drops `__name__` are not refused, as
+// Prometheus refuses them; #4767 tracks it.
 //
 // Every other unpinned selector reads its float series alone. For the
 // consumers that skip native-histogram samples — the float-only functions,
@@ -94,22 +101,30 @@ func (c lowerCtx) isExpHistogramPart(vs *parser.VectorSelector) bool {
 	return ok
 }
 
-// abortsOnCollision reports whether b is a split range function's `or` —
-// a split range function over a selector's float series, or over its
-// native-histogram half — whose two halves meeting on one label set are
-// two series Prometheus refuses to answer once the function drops
-// `__name__`.
+// splitUnion reports whether b is the `or` [splitRegexExpHistogramSelectors]
+// built to join an unpinned selector's two halves, and whether it joins
+// them under a range function. The halves read disjoint tables, so no
+// series of one shadows a series of the other: a mixed aggregation over
+// the `or` reduces both whole ([shadowResolveMixedExpHistogramOperands]).
+func (c lowerCtx) splitUnion(b *parser.BinaryExpr) (underRangeFn, ok bool) {
+	if b.Op != parser.LOR {
+		return false, false
+	}
+	if vs, isSelector := unwrapParens(b.RHS).(*parser.VectorSelector); isSelector {
+		return false, c.isExpHistogramPart(vs)
+	}
+	if _, vs, isRangeFn := splitRangeFnShape(b.RHS); isRangeFn {
+		return true, c.isExpHistogramPart(vs)
+	}
+	return false, false
+}
+
+// abortsOnCollision reports whether b is a split range function's `or`,
+// whose two halves meeting on one label set are two series Prometheus
+// refuses to answer once the function drops `__name__`.
 func (c lowerCtx) abortsOnCollision(b *parser.BinaryExpr) bool {
-	call, ok := unwrapParens(b.RHS).(*parser.Call)
-	if !ok || !slices.Contains(expHistogramSplitRangeFns, call.Func.Name) || len(call.Args) != 1 {
-		return false
-	}
-	ms, ok := call.Args[0].(*parser.MatrixSelector)
-	if !ok {
-		return false
-	}
-	vs, ok := ms.VectorSelector.(*parser.VectorSelector)
-	return ok && c.isExpHistogramPart(vs)
+	underRangeFn, ok := c.splitUnion(b)
+	return ok && underRangeFn
 }
 
 // isExpHistogramSelector reports whether the native-histogram lowerings read
@@ -125,7 +140,8 @@ func isExpHistogramSelector(vs *parser.VectorSelector, s schema.Metrics, ctx low
 // selector in a position the split covers, no exponential histogram table,
 // one known not to exist, or a query split already.
 func splitRegexExpHistogramSelectors(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (parser.Expr, *expHistogramParts) {
-	if ctx.expHistogramParts != nil || !expHistogramLoweringAvailable(s, ctx) || slices.Contains(ctx.absentTables, s.ExpHistogramTable) {
+	if ctx.expHistogramParts != nil || ctx.isolatedEval != nil || !expHistogramLoweringAvailable(s, ctx) ||
+		slices.Contains(ctx.absentTables, s.ExpHistogramTable) {
 		return expr, nil
 	}
 	var sp expHistogramSplitter
@@ -179,10 +195,12 @@ func (sp *expHistogramSplitter) root(e parser.Expr) parser.Expr {
 // function over one, and returns it unchanged otherwise.
 func (sp *expHistogramSplitter) operand(e parser.Expr) parser.Expr {
 	if vs, ok := unwrapParens(e).(*parser.VectorSelector); ok && hasUnpinnedMetricNameMatcher(vs.LabelMatchers) {
-		return sp.union(vs, sp.part(vs))
+		return sp.union(vs, sp.part(vs), &parser.VectorMatching{
+			Card: parser.CardManyToMany, On: true, MatchingLabels: []string{model.MetricNameLabel},
+		})
 	}
 	if call, vs, ok := splitRangeFnCall(e); ok {
-		return sp.union(call, sp.rangeFnHalf(call, vs))
+		return sp.union(call, sp.rangeFnHalf(call, vs), &parser.VectorMatching{Card: parser.CardManyToMany})
 	}
 	return e
 }
@@ -190,6 +208,16 @@ func (sp *expHistogramSplitter) operand(e parser.Expr) parser.Expr {
 // splitRangeFnCall returns e as a split range function over an unpinned
 // range selector, and that selector.
 func splitRangeFnCall(e parser.Expr) (*parser.Call, *parser.VectorSelector, bool) {
+	call, vs, ok := splitRangeFnShape(e)
+	if !ok || !hasUnpinnedMetricNameMatcher(vs.LabelMatchers) {
+		return nil, nil, false
+	}
+	return call, vs, true
+}
+
+// splitRangeFnShape returns e as one of [expHistogramSplitRangeFns] over a
+// range selector, and that range selector's own vector selector.
+func splitRangeFnShape(e parser.Expr) (*parser.Call, *parser.VectorSelector, bool) {
 	call, ok := unwrapParens(e).(*parser.Call)
 	if !ok || !slices.Contains(expHistogramSplitRangeFns, call.Func.Name) || len(call.Args) != 1 {
 		return nil, nil, false
@@ -199,10 +227,7 @@ func splitRangeFnCall(e parser.Expr) (*parser.Call, *parser.VectorSelector, bool
 		return nil, nil, false
 	}
 	vs, ok := ms.VectorSelector.(*parser.VectorSelector)
-	if !ok || !hasUnpinnedMetricNameMatcher(vs.LabelMatchers) {
-		return nil, nil, false
-	}
-	return call, vs, true
+	return call, vs, ok
 }
 
 // rangeFnHalf returns call over the native-histogram half of vs, its range
@@ -228,14 +253,20 @@ func (sp *expHistogramSplitter) part(vs *parser.VectorSelector) *parser.VectorSe
 	return &cp
 }
 
-// union returns `(floats or hists)`.
-func (*expHistogramSplitter) union(floats, hists parser.Expr) parser.Expr {
+// union returns `(floats or <matching> hists)`. Prometheus matches `or`
+// on every label but `__name__`, so over a selector's two halves, whose
+// series carry the names of disjoint tables, `or on(__name__)` keeps every
+// series of both: a float series and a native histogram that share their
+// other labels are two series. Under a range function `__name__` is
+// dropped and the plain `or` matches on the label set, where a collision
+// aborts ([lowerCtx.abortsOnCollision]).
+func (*expHistogramSplitter) union(floats, hists parser.Expr, matching *parser.VectorMatching) parser.Expr {
 	return &parser.ParenExpr{
 		Expr: &parser.BinaryExpr{
 			Op:             parser.LOR,
 			LHS:            floats,
 			RHS:            hists,
-			VectorMatching: &parser.VectorMatching{Card: parser.CardManyToMany},
+			VectorMatching: matching,
 		},
 		PosRange: floats.PositionRange(),
 	}

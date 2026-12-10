@@ -768,6 +768,21 @@ func applySortedSlabOverTimeMemoryBound(ctx context.Context, f planShapeFacts) c
 // same OSCPUVirtualTimeMicroseconds profile event). Neither reduces the
 // ANALYZER's real per-call-site work; disabling the analyzer itself does.
 //
+// A plan holding a mixed float/histogram relation (a chplan.VectorSetOp with
+// Mixed set — the `or` of a float operand and a histogram-valued one, and
+// the split regex `__name__` selector that reads its float series and its
+// native histograms through one) is not stamped. Its float arm is
+// ordinary selector work, which the legacy analyzer plans slower, and the
+// regex selector's arms carry the wire-spelling name resolution, whose
+// expressions it plans slower still. Measured on ClickHouse 26.3.17.56 over
+// the real-ClickHouse name-pruning sentinel's seed (600 filler names per
+// metric table, 500 rows each), query_range with a one-minute step over an
+// hour, enable_analyzer=0 against the default analyzer:
+// `{__name__=~".*fleeting_provisioner_instances.*"}` 6.4s vs 1.3s,
+// `rate()` over a two-name regex 14.2s vs 2.5s, `count by (job)` over the
+// regex 7.3s vs 1.4s, and the float half alone, with no native node, 3.1s vs
+// 1.2s.
+//
 // The hazard is read off planShapeFacts.nativeHistogramAnalyzerHazard, which
 // the single plan inspection (inspectPlanShape) sets for either of two
 // shapes. Two separate full-tree walks for the two shapes, run on every

@@ -1215,7 +1215,7 @@ func resolveSelectorRouting(metricName string, s schema.Metrics, ctx lowerCtx, d
 func lowerVectorSelector(v *parser.VectorSelector, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	if ctx.isExpHistogramPart(v) {
 		// The native-histogram half of a split selector reached a consumer
-		// no native-histogram lowering recognised; [lowerRootSplitting]
+		// no native-histogram lowering recognised; [lowerSplitOrUnsplit]
 		// lowers the query unsplit instead.
 		return nil, errExpHistogramPartUnconsumed
 	}

@@ -56,10 +56,10 @@ const (
 // See [infoSecondArgHistogramMatchers].
 //
 // Cerberus also answers a native histogram's `_count` and `_sum` as float
-// series, which Prometheus does not hold: a selector pinning such a name
-// exactly reads them (exactNames), and so does info()'s second argument.
-// They are loaded only then, so every other selector — a regex `__name__`
-// one among them — meets the native histogram alone, as in Prometheus.
+// series, which Prometheus does not hold, to a selector pinning such a name
+// exactly (exactNames). They are loaded only then, so every other selector
+// — a regex `__name__` one among them — meets the native histogram alone,
+// as in Prometheus.
 //
 // A fixture that never created the table is not an error: most of the
 // corpus seeds only the tables its own query needs. A failing query over a
@@ -187,11 +187,10 @@ func readSeededNativeHistograms(
 		}
 
 		// Cerberus exposes these documented float companions to a selector
-		// pinning their name and to info()'s second argument. Only a
-		// physical source column earns a companion: a query cannot read a
-		// column a fixture did not seed.
+		// pinning their name. Only a physical source column earns a
+		// companion: a query cannot read a column a fixture did not seed.
 		companions := func(suffix string) bool {
-			return isInfoSecondArg || exactNames[normalizeMetricName(name+suffix)]
+			return exactNames[normalizeMetricName(name+suffix)]
 		}
 		if countDeclared && companions(countSuffix) {
 			if err := appendPoint(byKey, nameRestorer, lbls, name+countSuffix, nil, tsMillis, count); err != nil {

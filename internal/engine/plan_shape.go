@@ -44,8 +44,12 @@ type planShapeFacts struct {
 	// nativeHistogramAnalyzerHazard: a HistogramQuantileNative,
 	// HistogramQuantilesNative or HistogramProjection node, or a RangeBucketFanout whose RowType carries
 	// the exponential-only HistogramFieldScale column — see
-	// applyNativeHistogramAnalyzerFix for the two shapes and why both.
+	// applyNativeHistogramAnalyzerFix for the two shapes and why both —
+	// in a plan that holds no mixed float/histogram relation.
 	nativeHistogramAnalyzerHazard bool
+	// mixedRelation: a VectorSetOp whose rows mix float and histogram
+	// samples (chplan.VectorSetOp.Mixed).
+	mixedRelation bool
 	// sortedSlabOverTime: a RangeWindow with SortedSlabOverTime set.
 	sortedSlabOverTime bool
 	// expHistogramWindowGrouping: BOTH an exponential-histogram node AND a
@@ -145,6 +149,9 @@ func inspectPlanShape(plan chplan.Node, traceIDColumn string) planShapeFacts {
 	f := planShapeFacts{plan: plan}
 	f.visit(plan, true, traceIDColumn)
 	f.expHistogramWindowGrouping = f.expHistogramNode && f.windowedFanout
+	if f.mixedRelation {
+		f.nativeHistogramAnalyzerHazard = false
+	}
 	return f
 }
 
@@ -225,6 +232,10 @@ func (f *planShapeFacts) recordNode(n chplan.Node, spine bool) {
 	case *chplan.HistogramQuantileNative, *chplan.HistogramQuantilesNative, *chplan.HistogramProjection:
 		f.nativeHistogramAnalyzerHazard = true
 		f.expHistogramNode = true
+	case *chplan.VectorSetOp:
+		if v.Mixed {
+			f.mixedRelation = true
+		}
 	case *chplan.RangeBucketFanout:
 		f.windowedFanout = true
 		if _, ok := v.RowType().FindHistogramField(chplan.HistogramFieldScale); ok {

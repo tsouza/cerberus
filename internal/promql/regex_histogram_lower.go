@@ -84,17 +84,14 @@ func syntheticMetricName(s schema.Metrics, suffix string) func() chplan.Expr {
 	return func() chplan.Expr { return syntheticMetricNameExpr(s, suffix) }
 }
 
-// buildRegexHistogramCompanionArmTable builds one companion arm (a `Count`
-// or `Sum` column projected as the synthesized `<base><suffix>` wire name)
-// scanning `table`. Shared by the classic-histogram companion arms
-// (table = s.HistogramTable) and the exp-histogram companion arms
-// (table = s.ExpHistogramTable, see buildRegexExpHistogramCompanionArm) —
-// both physical layouts store Count/Sum as columns on a single row under
-// the same synthetic-name convention, so only the source table differs.
-func buildRegexHistogramCompanionArmTable(
-	table string, s schema.Metrics, ctx lowerCtx, window *readWindow, names, scanMatchers []*labels.Matcher, suffix, sourceColumn string, mode staleMarkerMode,
+// buildRegexHistogramCompanionArm builds one classic-histogram companion
+// arm: the `Count` or `Sum` column of the histogram table's row projected
+// under the synthesized `<base><suffix>` wire name.
+func buildRegexHistogramCompanionArm(
+	s schema.Metrics, ctx lowerCtx, window *readWindow, names, scanMatchers []*labels.Matcher, suffix, sourceColumn string, mode staleMarkerMode,
 ) chplan.Node {
 	cat := ctx.catalog
+	table := s.HistogramTable
 	names, membership := resolvedNameMatchers(names, []string{table}, syntheticMetricName(s, suffix), s, window)
 	input := regexHistogramScanTable(table, s, scanMatchers, membership, mode)
 	project := &chplan.Project{
@@ -118,34 +115,6 @@ func buildRegexHistogramCompanionArmTable(
 		return &chplan.Filter{Input: project, Predicate: pred}
 	}
 	return project
-}
-
-// buildRegexHistogramCompanionArm builds a classic-histogram companion arm
-// (table = s.HistogramTable) — the thin wrapper the pre-#1549r1 call sites
-// use; see buildRegexHistogramCompanionArmTable for the shared body.
-func buildRegexHistogramCompanionArm(
-	s schema.Metrics, ctx lowerCtx, window *readWindow, names, scanMatchers []*labels.Matcher, suffix, sourceColumn string, mode staleMarkerMode,
-) chplan.Node {
-	return buildRegexHistogramCompanionArmTable(s.HistogramTable, s, ctx, window, names, scanMatchers, suffix, sourceColumn, mode)
-}
-
-// buildRegexExpHistogramCompanionArm builds an exp-histogram companion arm
-// (table = s.ExpHistogramTable): the `_count`/`_sum` suffix/column policy
-// expHistogramSelectorRouting (lower.go) applies to a pinned companion
-// selector, via s.HistogramCompanionColumn. Both physical layouts store
-// Count/Sum as columns on a single row, keyed by the stored metric name, so
-// only the source table differs from the classic arm. No bucket arm: an
-// exp-histogram row carries no ExplicitBounds ladder to fan.
-//
-// Only a presence-only consumer of an unpinned selector — info()'s second
-// argument and absent() / absent_over_time() — reads these arms
-// ([lowerRegexHistogramSelector]); a value consumer reads the native
-// histogram itself through the selector's native-histogram half
-// ([splitRegexExpHistogramSelectors]).
-func buildRegexExpHistogramCompanionArm(
-	s schema.Metrics, ctx lowerCtx, window *readWindow, names, scanMatchers []*labels.Matcher, suffix, sourceColumn string, mode staleMarkerMode,
-) chplan.Node {
-	return buildRegexHistogramCompanionArmTable(s.ExpHistogramTable, s, ctx, window, names, scanMatchers, suffix, sourceColumn, mode)
 }
 
 func buildRegexHistogramBucketArm(
@@ -260,22 +229,12 @@ func lowerRegexHistogramSelector(v *parser.VectorSelector, s schema.Metrics, ctx
 	// samples carry no float value: an unpinned selector evaluated as a
 	// value reads them through its split native-histogram half
 	// ([splitRegexExpHistogramSelectors]), never here. A consumer that
-	// reads no value reads them here, under the histogram's own name, as
-	// Prometheus enumerates a native histogram: metadata enumeration
-	// through a bare arm, and info()'s second-argument selector and
-	// absent()/absent_over_time()'s presence-only selector through the
-	// bare arm and the `_count`/`_sum` companion arms.
+	// reads no value — metadata enumeration, info()'s second-argument
+	// selector, absent()/absent_over_time()'s presence-only selector — reads
+	// them here, under the histogram's own name, the one series Prometheus
+	// holds for a native histogram.
 	presenceOnly := ctx.infoMetricSelector || ctx.absencePresenceSelector
 	if s.ExpHistogramTable != "" && slices.Contains(read, s.ExpHistogramTable) && (ctx.metadataFullRange || presenceOnly) {
-		if presenceOnly {
-			for _, suffix := range s.HistogramCompanionSuffixes() {
-				_, sourceColumn, ok := s.HistogramCompanionColumn("base" + suffix)
-				if !ok {
-					continue
-				}
-				inputs = append(inputs, buildRegexExpHistogramCompanionArm(s, ctx, window, names, scanMatchers, suffix, sourceColumn, staleMode))
-			}
-		}
 		inputs = append(inputs, buildRegexExpHistogramBareArm(s, ctx, window, v.LabelMatchers, s.CountColumn, staleMode))
 	}
 

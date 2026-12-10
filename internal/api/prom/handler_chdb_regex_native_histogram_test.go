@@ -52,8 +52,8 @@ const (
 
 // regexNativeSeed seeds a gauge fq_queue, a counter fq_drops_total, a
 // classic histogram fq_wait_seconds, the native histogram
-// fq_depth_exp_hist, and two native histograms of one label set,
-// twin_a_exp_hist and twin_b_exp_hist.
+// fq_depth_exp_hist and a gauge fq_share of its label set, and two native
+// histograms of one label set, twin_a_exp_hist and twin_b_exp_hist.
 func regexNativeSeed() string {
 	var gauge, sum, hist, exp []string
 	for i := range regexNativeSamples {
@@ -61,6 +61,8 @@ func regexNativeSeed() string {
 			regexNativeStart.Add(20*time.Minute+time.Duration(i)*time.Minute).Format("2006-01-02 15:04:05.000"))
 		v := 10 * (i + 1)
 		gauge = append(gauge, fmt.Sprintf("('fq_queue', '', '', map('job', 'g'), %s, %d)", at, v%7))
+		// fq_share shares fq_depth_exp_hist's label set.
+		gauge = append(gauge, fmt.Sprintf("('fq_share', '', '', map('job', 'e'), %s, %d)", at, v))
 		sum = append(sum, fmt.Sprintf("('fq_drops_total', '', '', map('job', 'd'), %s, %d, true, 2)", at, v))
 		hist = append(hist, fmt.Sprintf("('fq_wait_seconds', '', '', map('job', 'h'), %s, %d, %d, [%d, %d], [0.5])", at, 2*v, v, v, v))
 		for _, row := range []struct{ name, job string }{
@@ -179,10 +181,11 @@ func TestQuery_RegexName_NativeHistogram_ChDB(t *testing.T) {
 		{"bare", "%s", `{__name__=~"fq_depth.*"}`, []string{"fq_depth_exp_hist"}},
 		{"rate", "rate(%s[5m])", `{__name__=~"fq_depth.*"}`, []string{"fq_depth_exp_hist"}},
 		{"histogram_count rate", "histogram_count(rate(%s[5m]))", `{__name__=~"fq_depth.*"}`, []string{"fq_depth_exp_hist"}},
-		{"bare beside floats", "%s", `{__name__=~"fq_.*"}`, []string{"fq_depth_exp_hist", "fq_queue", "fq_drops_total", "fq_wait_seconds_bucket", "fq_wait_seconds_count", "fq_wait_seconds_sum"}},
+		{"bare beside floats", "%s", `{__name__=~"fq_.*"}`, []string{"fq_depth_exp_hist", "fq_queue", "fq_drops_total", "fq_share", "fq_wait_seconds_bucket", "fq_wait_seconds_count", "fq_wait_seconds_sum"}},
 		{"rate beside floats", "rate(%s[5m])", `{__name__=~"fq_(depth|drops|queue).*"}`, []string{"fq_depth_exp_hist", "fq_queue", "fq_drops_total"}},
 		{"histogram_count rate beside floats", "histogram_count(rate(%s[5m]))", `{__name__=~"fq_(depth|drops|queue).*"}`, []string{"fq_depth_exp_hist"}},
 		{"two histograms of one label set", "%s", `{__name__=~"twin_.*"}`, []string{"twin_a_exp_hist", "twin_b_exp_hist"}},
+		{"histogram beside a float of its label set", "%s", `{__name__=~"fq_(depth|share).*"}`, []string{"fq_depth_exp_hist", "fq_share"}},
 		{"sum by rate beside floats", "sum by (job) (rate(%s[5m]))", `{__name__=~"fq_(depth|drops|queue).*"}`, []string{"fq_depth_exp_hist", "fq_queue", "fq_drops_total"}},
 		{"avg by beside floats", "avg by (job) (%s)", `{__name__=~"fq_(depth|drops|queue).*"}`, []string{"fq_depth_exp_hist", "fq_queue", "fq_drops_total"}},
 		{"count by beside floats", "count by (job) (%s)", `{__name__=~"fq_(depth|drops|queue).*"}`, []string{"fq_depth_exp_hist", "fq_queue", "fq_drops_total"}},
@@ -214,16 +217,25 @@ func TestQuery_RegexName_NativeHistogram_ChDB(t *testing.T) {
 }
 
 // TestQuery_RegexName_NativeHistogramNameDropCollision_ChDB pins that rate()
-// over a regex `__name__` selector refuses two native histograms whose
-// label sets differ only by name, as Prometheus refuses a vector holding
-// two series of one label set once rate() drops `__name__`.
+// over a regex `__name__` selector refuses two native histograms, or a
+// native histogram and a float series, whose label sets differ only by
+// name, as Prometheus refuses a vector holding two series of one label set
+// once rate() drops `__name__`, and drops a sum() group mixing the two.
 func TestQuery_RegexName_NativeHistogramNameDropCollision_ChDB(t *testing.T) {
 	srv := newRegexNativeServer(t)
 	for _, r := range regexNativeRequests {
 		t.Run(r.name, func(t *testing.T) {
-			status, body := regexNativeGet(t, srv.URL, `rate({__name__=~"twin_.*"}[5m])`, r)
-			if status != http.StatusUnprocessableEntity || !strings.Contains(body, "vector cannot contain metrics with the same labelset") {
-				t.Errorf("status=%d body=%s, want 422 naming the duplicate label set", status, body)
+			for _, query := range []string{`rate({__name__=~"twin_.*"}[5m])`, `rate({__name__=~"fq_(depth|share).*"}[5m])`} {
+				status, body := regexNativeGet(t, srv.URL, query, r)
+				if status != http.StatusUnprocessableEntity || !strings.Contains(body, "vector cannot contain metrics with the same labelset") {
+					t.Errorf("%s: status=%d body=%s, want 422 naming the duplicate label set", query, status, body)
+				}
+			}
+			// A sum() group holding a float series and a native histogram is
+			// dropped, as Prometheus drops a group whose members mix the two.
+			query := `sum by (job) ({__name__=~"fq_(depth|share).*"})`
+			if got := regexNativeResult(t, srv.URL, query, r); len(got) != 0 {
+				t.Errorf("%s answers %v, want no series", query, got)
 			}
 		})
 	}
