@@ -254,14 +254,18 @@ WHERE TraceId LIKE 'a00000000000000000000000000000%'
 //
 // The obvious-looking alternative — keep `DELETE FROM` and pin the
 // `lightweight_mutation_projection_mode` setting to `rebuild` on the query —
-// does NOT work on either ClickHouse version cerberus actually runs
-// (25.8, the `clickhouse.bundled` default in deploy/helm/cerberus/values.yaml,
-// and 26.6, docker-compose.yml's pin): that setting was made a no-op
-// ("Obsolete setting, does nothing", confirmed live against both versions'
-// system.settings) once ClickHouse hard-disabled lightweight deletes against
-// projected tables outright. `ALTER TABLE ... DELETE` was verified live
-// against both versions instead: it deletes cleanly whether or not the
-// table carries a projection, and re-running the same statement against a
+// does NOT work: the query-level setting is obsolete ("Obsolete setting,
+// does nothing" in system.settings on 25.8 and 26.6, and a DELETE carrying
+// it still answers code 344 on 26.3 and 26.8). The setting of that name
+// lives on the table instead (a MergeTree setting from 24.10), and cerberus
+// leaves it at its default, `throw`: under `drop` a lightweight delete
+// strips the projections from every part it touches, and under `rebuild` a
+// delete that removes a part's every row leaves a projection-less part; on
+// 26.3 and 26.8 either part then refuses to merge with neighbours that keep
+// their projections ("Parts have different projection sets"). `ALTER TABLE
+// ... DELETE` was verified live instead: it deletes cleanly whether or not
+// the table carries a projection, rewriting each affected part's
+// projections with it, and re-running the same statement against a
 // projection-free table (the docker-compose shape) is unaffected — so this
 // is not a k3d-only special case, it is the version of DELETE that works
 // everywhere.

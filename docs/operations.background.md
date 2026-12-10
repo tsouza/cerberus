@@ -538,6 +538,33 @@ following this epic's own manual-migration runbook
 (`docs/helm-clickhouse.md`) — is the operator's own choice and orthogonal to
 what Step 10 checks.
 
+## Why the catalog tables are deleted from with `ALTER TABLE ... DELETE`
+
+The MergeTree setting `lightweight_mutation_projection_mode` (from 24.10;
+24.8 has it only per query) lets a lightweight `DELETE FROM` run on a table
+with projections, under either of two modes, and each leaves parts that no
+longer merge. Measured on 26.3.17.56 and 26.8.48.11:
+
+- `drop` removes the projections from every part a lightweight delete
+  touches. Such a part does not merge with parts that keep the projections
+  ("Parts have different projection sets", code 388), and `MATERIALIZE
+  PROJECTION` reports the mutation done without restoring them while the
+  mode is `drop`. On 24.8 the per-query `drop` drops the projections from
+  the table definition itself.
+- `rebuild` recomputes the projections of each touched part in full.
+  Deleting 1,000 rows of a 2-million-row exponential histogram part on one
+  CPU of 26.8 took 5.5 s and 511 MiB, against 9.1 s for `ALTER TABLE ...
+  DELETE` of the same rows and 43 ms for a lightweight delete on the part
+  without projections. A delete that removes every row of a part leaves a
+  one-row part without projections, which does not merge with its
+  neighbours either.
+
+`ALTER TABLE ... DELETE` works on every version and keeps every part's
+projections, so the catalog tables keep the default `throw`, and the
+operations guide points operators at the mutation. No cerberus code path
+deletes from a metrics table: retention and the downsample tier are TTL
+clauses.
+
 ## Why the AggregationTemporality skip index exists
 
 **Why it exists (issue #2458).** A range-mode `rate()`/`increase()` window

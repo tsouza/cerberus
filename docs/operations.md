@@ -1895,6 +1895,15 @@ instants of the call. `indexHint` keeps the name read to the window's parts
 without filtering a row, so the projection still serves it; a part without
 the projection is read for `MetricName` within those parts.
 
+A query whose regex `__name__` selector reads its native histograms beside
+its float series first runs a probe statement: at most one row of the
+exponential histogram table that the selector accepts, filtered by the same
+name resolution over the same window. When the probe reads no row, the
+query runs as one statement over the float series alone, reading no
+exponential histogram row; otherwise it runs with its native-histogram
+half. Each such request therefore logs two statements in
+`system.query_log`.
+
 A selector that reads a metric table cerberus knows is absent beside one
 that exists reads only the tables that exist, rows and names alike, so a
 query or a `match[]` answers from the metric tables that exist. A selector
@@ -1924,7 +1933,10 @@ after the ALTER carry the projections automatically; existing parts are not
 back-filled by `ADD PROJECTION` alone.** Until existing parts roll over
 (under the metrics TTL) or are back-filled, ClickHouse transparently serves
 those parts from the base table — results stay correct, the prune ratio
-ramps in as projected parts replace un-projected ones.
+ramps in as projected parts replace un-projected ones. ClickHouse does not
+merge a part without the projections with one that carries them, so the
+partition current at the upgrade keeps its older parts apart from its newer
+ones until it rolls over or is back-filled.
 
 #### One-time `MATERIALIZE PROJECTION` back-fill runbook
 
@@ -1963,6 +1975,23 @@ read + the projection-part write against your bucket's throughput and request
 costs — on a wide-`Attributes` table the read side dominates. Materialize one
 projection at a time and watch `system.mutations` before starting the next so
 a maintenance window isn't saturated by both at once.
+
+#### Deleting rows from the catalog tables
+
+Delete rows from the gauge, sum, classic histogram and exponential histogram
+tables with `ALTER TABLE ... DELETE`:
+
+```sql
+ALTER TABLE <db>.otel_metrics_exponential_histogram DELETE WHERE MetricName = '<name>';
+```
+
+A lightweight `DELETE FROM` on these tables fails with code 344
+(`SUPPORT_IS_DISABLED`), because they carry projections; on 24.8 it fails
+with code 48 (`NOT_IMPLEMENTED`). `ALTER TABLE ... DELETE` is a background
+mutation that rewrites each part holding a matching row, its projections
+included. Track it in `system.mutations`, or add `SETTINGS mutations_sync = 1`
+to wait for it. Leave the table setting `lightweight_mutation_projection_mode`
+at its default, `throw`.
 
 ### AggregationTemporality skip index
 
