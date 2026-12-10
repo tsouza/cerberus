@@ -1738,7 +1738,10 @@ type DryRun struct {
 // DryRunSQL runs the read-side of the pipeline — parse, project, optimize,
 // emit — and returns the ClickHouse SQL WITHOUT executing it. It reuses the
 // exact stages QueryPlan runs before Execute, so the SQL is byte-identical to
-// what Query would send to ClickHouse. The optimizer pass, the subquery
+// the main statement Query would send to ClickHouse. It runs no statement, so
+// it shows neither a [Guard]'s statement nor a [Narrowing]'s probe, and it
+// shows the main plan even where Query, its probe reading no row, would run
+// the narrowing's plan instead. The optimizer pass, the subquery
 // sample-budget gate, and the emit-time chokepoints all fire here just as they
 // do on a live run, so an unbounded query returns their error rather than a
 // misleadingly-clean preview.

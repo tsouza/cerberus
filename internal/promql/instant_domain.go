@@ -631,9 +631,11 @@ func (f *domainFit) boundRead(vs *parser.VectorSelector, rng time.Duration, env 
 // cut and the selector it replaces — keeps the span covering every
 // reading.
 func (f *domainFit) spanRead(vs *parser.VectorSelector, at domainEnv, reach, margin time.Duration) {
-	if !at.known || at.wrapped || !slices.ContainsFunc(vs.LabelMatchers, isRegexNameMatcher) {
-		// Only a regex `__name__` matcher's resolution reads the span
-		// ([nameResolutionWindow]).
+	if !at.known || at.wrapped ||
+		!slices.ContainsFunc(vs.LabelMatchers, isRegexNameMatcher) && !hasUnpinnedMetricNameMatcher(vs.LabelMatchers) {
+		// Two reads use the span: a regex `__name__` matcher's resolution
+		// ([nameResolutionWindow]) and the probe of an unpinned selector's
+		// native-histogram half ([expHistogramSplitProbe]).
 		return
 	}
 	lo, hi := at.lo.Add(-reach).Add(-margin), at.hi.Add(margin)

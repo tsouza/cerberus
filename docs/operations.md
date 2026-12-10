@@ -1895,14 +1895,17 @@ instants of the call. `indexHint` keeps the name read to the window's parts
 without filtering a row, so the projection still serves it; a part without
 the projection is read for `MetricName` within those parts.
 
-A query whose regex `__name__` selector reads its native histograms beside
-its float series first runs a probe statement: at most one row of the
-exponential histogram table that the selector accepts, filtered by the same
-name resolution over the same window. When the probe reads no row, the
-query runs as one statement over the float series alone, reading no
-exponential histogram row; otherwise it runs with its native-histogram
-half. Each such request therefore logs two statements in
-`system.query_log`.
+A query whose unpinned selector (a regex or negated `__name__` matcher, or
+none) reads its native histograms beside its float series first runs a probe
+statement: at most one row of the exponential histogram table that the
+selector accepts, filtered as the selector's own exponential histogram scan
+is, over the instants it reads. When the probe reads no row, the query runs
+over the float series alone, reading no exponential histogram row; otherwise
+it runs with its native-histogram half. Each such request therefore logs one
+statement more in `system.query_log`. A selector read in a shifted frame, or
+whose read Prometheus bounds with wrapped sums, and a range query long enough
+that the lowering evaluates it in several runs, run with the native-histogram
+half and no probe.
 
 A selector that reads a metric table cerberus knows is absent beside one
 that exists reads only the tables that exist, rows and names alike, so a

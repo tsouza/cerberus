@@ -76,11 +76,14 @@ import (
 // ([lowerSplitOrUnsplit]); every other lowering error is the query's.
 //
 // ClickHouse plans the native-histogram half whether or not the
-// exponential histogram table holds a name the selector accepts. The query
+// exponential histogram table holds a row the selector accepts. The query
 // path therefore asks ClickHouse first ([Narrowing]): a probe reads at most
 // one native histogram the split selectors accept, over the instants they
 // read, and when it finds none the query runs unsplit, over its float
-// series alone.
+// series alone. A half the instant-domain fit records no span of instants
+// for gets no probe ([expHistogramSplitProbe]), and neither does a range
+// lowered as several runs ([lowerRangeInParts]); such a query always runs
+// split.
 
 // expHistogramSplitRangeFns are the range functions whose argument's native
 // histograms the split reads, through [rangeFnOverExpHistogram].
@@ -283,9 +286,10 @@ func (sp *expHistogramSplitter) part(vs *parser.VectorSelector) *parser.VectorSe
 }
 
 // union returns `(floats or hists)`, the `or` [lowerCtx.splitUnion]
-// recognises. Its lowering keeps every series of both halves, or refuses
-// a collision of the two under a range function, whatever its vector
-// matching says.
+// recognises. Lowered as a vector ([lowerMixedExpHistogramSetOp]) it keeps
+// every series of both halves, or refuses a collision of the two under a
+// range function, whatever its vector matching says; `sum` and `avg`
+// reduce its halves apart instead ([shadowResolveMixedExpHistogramOperands]).
 func (*expHistogramSplitter) union(floats, hists parser.Expr) parser.Expr {
 	return &parser.ParenExpr{
 		Expr: &parser.BinaryExpr{
@@ -342,24 +346,25 @@ func lowerSplitOrUnsplit(split, expr parser.Expr, parts *expHistogramParts, s sc
 // table that the native-histogram half of some split selector reads, over
 // the instants that half reads. Each half's predicate is the one its scans
 // carry ([expHistogramSelectorPredicate]), so the probe finds a row
-// exactly when some half reads one. It returns nil when a half carries no
-// regex `__name__` matcher, or its read cannot be bounded
-// ([nameResolutionWindow]): its probe would test every row of the window,
-// or of the table, by its labels.
+// exactly when some half reads one; a half with no regex `__name__`
+// matcher reads the window's rows by their labels, as its own scans do. It
+// returns nil when the fit recorded no span of instants for a half
+// ([domainFit.selectorReadSpan]): a half read in a shifted frame, or whose
+// read Prometheus bounds with wrapped sums. Such a query always runs split.
 func expHistogramSplitProbe(expr parser.Expr, s schema.Metrics, ctx lowerCtx) chplan.Node {
 	var accepted chplan.Expr
-	bounded := true
+	bounded := ctx.shiftMillis == 0
 	parser.Inspect(expr, func(node parser.Node, _ []parser.Node) error {
 		vs, ok := node.(*parser.VectorSelector)
 		if !ok || !ctx.isExpHistogramPart(vs) {
 			return nil
 		}
-		window := nameResolutionWindow(vs, ctx)
-		if window == nil {
+		lo, hi, ok := ctx.domain.selectorReadSpan(vs)
+		if !ok {
 			bounded = false
 			return nil
 		}
-		half := metadataWindowPredicate(expHistogramSelectorPredicate(vs, s, ctx), window.start, window.end, s)
+		half := metadataWindowPredicate(expHistogramSelectorPredicate(vs, s, ctx), lo, hi, s)
 		accepted = foldPredicate(accepted, chplan.OpOr, half)
 		return nil
 	})

@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -122,5 +123,49 @@ func assertAbsentAnswersOne(t *testing.T, srvURL, query string, r regexNativeReq
 	}
 	if strings.Contains(got[0], "histogram") {
 		t.Errorf("%s answers a histogram: %s", query, got[0])
+	}
+}
+
+// TestQuery_RegexSelectorOverAbsentExpHistogramTable_ChDB pins a regex
+// `__name__` selector whose native-histogram half reads an exponential
+// histogram table that does not exist, before the handler knows it is
+// absent: the probe of that half meets ClickHouse's UNKNOWN_TABLE, the
+// handler learns the table is absent and runs the request again, and the
+// selector answers its float series, as the pinned names do.
+func TestQuery_RegexSelectorOverAbsentExpHistogramTable_ChDB(t *testing.T) {
+	s := absentMetadataSchema("absqexp_")
+	c := chclienttest.NewChDB(t)
+	c.Seed(t, absentMetadataSeed(s, []string{kindGauge, kindSum, kindHistogram}))
+	cases := []struct{ shape, regex string }{
+		{"%s", `{__name__=~"nrm_(g|c_total)"}`},
+		{"rate(%s[5m])", `{__name__=~"nrm_(g|c_total)"}`},
+		{"sum by (job) (%s)", `{__name__=~"nrm_(g|c_total)"}`},
+	}
+	for _, r := range absentQueryRequests {
+		for _, c2 := range cases {
+			t.Run(r.name+"/"+fmt.Sprintf(c2.shape, "regex"), func(t *testing.T) {
+				// A fresh handler knows of no absent table yet.
+				mux := http.NewServeMux()
+				prom.New(c, s, nil).Mount(mux)
+				srv := httptest.NewServer(mux)
+				defer srv.Close()
+				var want []string
+				for _, name := range []string{"nrm_g", "nrm_c_total"} {
+					want = append(want, regexNativeResult(t, srv.URL, fmt.Sprintf(c2.shape, name), r)...)
+				}
+				sort.Strings(want)
+				if len(want) == 0 {
+					t.Fatalf("the pinned names answer no series: the case proves nothing")
+				}
+				fresh := http.NewServeMux()
+				prom.New(c, s, nil).Mount(fresh)
+				freshSrv := httptest.NewServer(fresh)
+				defer freshSrv.Close()
+				query := fmt.Sprintf(c2.shape, c2.regex)
+				if got := regexNativeResult(t, freshSrv.URL, query, r); !reflect.DeepEqual(got, want) {
+					t.Errorf("%s answers\n  %v\nwant the pinned names' answers\n  %v", query, got, want)
+				}
+			})
+		}
 	}
 }

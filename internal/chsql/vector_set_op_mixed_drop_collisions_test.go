@@ -331,3 +331,55 @@ func TestValidateVectorSetOpCols_AbortOnCollisionRejections(t *testing.T) {
 		})
 	}
 }
+
+// TestEmitMixedVectorSetOp_DisjointKeepsEveryRow pins
+// [chplan.VectorSetOp.MixedDisjoint]: the union of both arms' rows, with
+// no side marker and no partition over a match key to shadow, drop or
+// refuse a row by.
+func TestEmitMixedVectorSetOp_DisjointKeepsEveryRow(t *testing.T) {
+	t.Parallel()
+
+	plan := mixedDropCollisionsPlan(false)
+	plan.MixedDisjoint = true
+	sql, _, err := Emit(context.Background(), plan)
+	if err != nil {
+		t.Fatalf("Emit = %v", err)
+	}
+	if !strings.Contains(sql, " UNION ALL ") {
+		t.Errorf("SQL holds no UNION ALL of the arms:\n%s", sql)
+	}
+	for _, absent := range []string{setOpSideCol, setOpHasLeftCol, setOpHasRightCol, " OVER ", "throwIf"} {
+		if strings.Contains(sql, absent) {
+			t.Errorf("SQL holds %q; a disjoint union filters no row:\n%s", absent, sql)
+		}
+	}
+}
+
+// TestValidateVectorSetOpCols_DisjointNeedsMixedOrAlone pins that
+// [chplan.VectorSetOp.MixedDisjoint] is refused where it cannot mean what
+// it says — outside a Mixed `or`, or beside a flag that decides what a
+// shared match key means — rather than silently ignored.
+func TestValidateVectorSetOpCols_DisjointNeedsMixedOrAlone(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		mutate func(*chplan.VectorSetOp)
+	}{
+		{name: "mixed unless", mutate: func(s *chplan.VectorSetOp) { s.Op = chplan.VectorSetUnless }},
+		{name: "non-mixed or", mutate: func(s *chplan.VectorSetOp) { s.Mixed = false }},
+		{name: "beside drop collisions", mutate: func(s *chplan.VectorSetOp) { s.MixedDropCollisions = true }},
+		{name: "beside abort on collision", mutate: func(s *chplan.VectorSetOp) { s.MixedAbortOnCollision = true }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			plan := mixedDropCollisionsPlan(false)
+			plan.MixedDisjoint = true
+			tc.mutate(plan)
+			if _, _, err := Emit(context.Background(), plan); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "MixedDisjoint") {
+				t.Fatalf("Emit = %v, want ErrUnsupported naming MixedDisjoint", err)
+			}
+		})
+	}
+}

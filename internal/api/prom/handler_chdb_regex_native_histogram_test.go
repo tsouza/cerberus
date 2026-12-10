@@ -225,12 +225,20 @@ func TestQuery_RegexName_NativeHistogram_ChDB(t *testing.T) {
 // over a regex `__name__` selector refuses two native histograms, or a
 // native histogram and a float series, whose label sets differ only by
 // name, as Prometheus refuses a vector holding two series of one label set
-// once rate() drops `__name__`, and drops a sum() group mixing the two.
+// once rate() drops `__name__`; that histogram_count() over such a selector,
+// or over rate() of one, refuses two native histograms the same way; and
+// that a sum() group mixing the two is dropped.
 func TestQuery_RegexName_NativeHistogramNameDropCollision_ChDB(t *testing.T) {
 	srv := newRegexNativeServer(t)
 	for _, r := range regexNativeRequests {
 		t.Run(r.name, func(t *testing.T) {
-			for _, query := range []string{`rate({__name__=~"twin_.*"}[5m])`, `rate({__name__=~"fq_(depth|share).*"}[5m])`} {
+			for _, query := range []string{
+				`rate({__name__=~"twin_.*"}[5m])`,
+				`rate({__name__=~"fq_(depth|share).*"}[5m])`,
+				// A native-histogram function drops `__name__` too.
+				`histogram_count({__name__=~"twin_.*"})`,
+				`histogram_count(rate({__name__=~"twin_.*"}[5m]))`,
+			} {
 				status, body := regexNativeGet(t, srv.URL, query, r)
 				if status != http.StatusUnprocessableEntity || !strings.Contains(body, "vector cannot contain metrics with the same labelset") {
 					t.Errorf("%s: status=%d body=%s, want 422 naming the duplicate label set", query, status, body)
@@ -372,6 +380,46 @@ func TestQuery_RegexName_NativeHistogramSharingAFloatName_ChDB(t *testing.T) {
 				sort.Strings(parts)
 				if !reflect.DeepEqual(answer, parts) {
 					t.Errorf("%s answers\n  %v\nwant the answers over each label set\n  %v", query, answer, parts)
+				}
+			})
+		}
+	}
+}
+
+// regexNativeLateEval is an evaluation instant past every seeded sample by
+// more than any lookback or range the cases below read, so a selector there
+// reads samples only through its offset or `@`.
+var regexNativeLateEval = regexNativeStart.Add(3 * time.Hour)
+
+// TestQuery_RegexName_NativeHistogramReadThroughOffsetOrAt_ChDB pins a regex
+// `__name__` selector whose native histograms lie only in the instants its
+// offset or `@` modifier reads: an evaluation long past the samples finds
+// them there, as the pinned name does. A probe of the wrong instants would
+// find none and run the query over the float series alone.
+func TestQuery_RegexName_NativeHistogramReadThroughOffsetOrAt_ChDB(t *testing.T) {
+	srv := newRegexNativeServer(t)
+	at := regexNativeStart.Add(40 * time.Minute).Unix()
+	late := []regexNativeRequest{
+		{name: "instant", eval: regexNativeLateEval},
+		{name: "range", start: regexNativeLateEval.Add(-10 * time.Minute), eval: regexNativeLateEval, step: 2 * time.Minute},
+	}
+	shapes := []string{
+		"%s offset 140m",
+		"rate(%s[5m] offset 140m)",
+		fmt.Sprintf("%%s @ %d", at),
+		fmt.Sprintf("rate(%%s[5m] @ %d)", at),
+		"histogram_count(rate(%s[5m] offset 140m))",
+	}
+	for _, shape := range shapes {
+		for _, r := range late {
+			t.Run(shape+"/"+r.name, func(t *testing.T) {
+				want := regexNativeResult(t, srv.URL, fmt.Sprintf(shape, "fq_depth_exp_hist"), r)
+				if len(want) == 0 {
+					t.Fatalf("the pinned name answers no series: the case proves nothing")
+				}
+				query := fmt.Sprintf(shape, `{__name__=~"fq_depth.*"}`)
+				if got := regexNativeResult(t, srv.URL, query, r); !reflect.DeepEqual(got, want) {
+					t.Errorf("%s answers\n  %v\nwant the pinned name's answer\n  %v", query, got, want)
 				}
 			})
 		}

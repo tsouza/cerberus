@@ -85,10 +85,10 @@ func TestLowerSplitOrUnsplit_FallsBackOnlyForAnUnconsumedHalf(t *testing.T) {
 
 // TestLowerAtRangeOpts_NarrowsASplitQuery pins the [Narrowing] a query
 // split into the float series and the native histograms of an unpinned
-// selector offers: a probe of at most one row of the exponential histogram
+// selector offers, whether it carries a regex `__name__` matcher, a negated
+// one or none: a probe of at most one row of the exponential histogram
 // table, and the query lowered unsplit, which reads no exponential
-// histogram table. A selector with no regex `__name__` matcher offers none:
-// its probe would test the window's every row by its labels.
+// histogram table.
 func TestLowerAtRangeOpts_NarrowsASplitQuery(t *testing.T) {
 	s := schema.DefaultOTelMetrics()
 	for _, step := range []time.Duration{0, time.Minute} {
@@ -102,6 +102,9 @@ func TestLowerAtRangeOpts_NarrowsASplitQuery(t *testing.T) {
 			`sum by (job) (rate({__name__=~"req_.*"}[5m]))`,
 			`count({__name__=~"req_.*"})`,
 			`histogram_count(rate({__name__=~"req_.*"}[5m]))`,
+			`{job="req"}`,
+			`rate({job="req"}[5m])`,
+			`sum by (job) ({__name__!="up", job="req"})`,
 		} {
 			var narrowing Narrowing
 			plan, err := LowerAtRangeOpts(context.Background(), parseSplitTestExpr(t, q), s, start, splitTestEnd, step, LowerOpts{Narrowing: &narrowing})
@@ -119,14 +122,6 @@ func TestLowerAtRangeOpts_NarrowsASplitQuery(t *testing.T) {
 				t.Errorf("%s (step %s): narrowed plan %v, want one reading no %s", q, step, narrowing.Plan, s.ExpHistogramTable)
 			}
 		}
-	}
-
-	var narrowing Narrowing
-	if _, err := LowerAtRangeOpts(context.Background(), parseSplitTestExpr(t, `{job="req"}`), s, splitTestEnd, splitTestEnd, 0, LowerOpts{Narrowing: &narrowing}); err != nil {
-		t.Fatalf(`{job="req"}: %v`, err)
-	}
-	if narrowing.Probe != nil || narrowing.Plan != nil {
-		t.Errorf(`{job="req"} offers narrowing %+v, want none`, narrowing)
 	}
 }
 

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/tsouza/cerberus/internal/chclient"
@@ -98,4 +99,47 @@ func TestNarrow_RunsTheNarrowingPlanOnlyWhenItsProbeReadsNoRow(t *testing.T) {
 			t.Errorf("narrow = (%v, %v, %v) after %d statements, want the main plan and no statement", plan, got, err, q.statements)
 		}
 	})
+}
+
+// sqlRecordingQuerier answers the first statement with probeRows samples
+// and every later one with none, recording each statement's SQL.
+type sqlRecordingQuerier struct {
+	probeRows int
+	sql       []string
+}
+
+func (q *sqlRecordingQuerier) Query(_ context.Context, sql string, _ ...any) ([]chclient.Sample, error) {
+	q.sql = append(q.sql, sql)
+	if len(q.sql) == 1 {
+		return make([]chclient.Sample, q.probeRows), nil
+	}
+	return nil, nil
+}
+
+// TestQueryPlan_RunsTheNarrowedPlanWhenItsProbeReadsNoRow pins that the
+// eager query path narrows: it runs the probe first, then the narrowing's
+// plan when the probe reads no row and the main plan when it reads one.
+func TestQueryPlan_RunsTheNarrowedPlanWhenItsProbeReadsNoRow(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		name      string
+		probeRows int
+		want      string
+	}{
+		{"the probe reads a row", 1, "main_table"},
+		{"the probe reads no row", 0, "narrowed_table"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			q := &sqlRecordingQuerier{probeRows: c.probeRows}
+			e := &Engine{Optimizer: optimizer.Default(), Client: q}
+			meta := Meta{Narrowing: &Narrowing{Name: "test", Probe: narrowingScan("probe_table"), Plan: narrowingScan("narrowed_table")}}
+			if _, err := e.QueryPlan(context.Background(), &tsGridStubLang{}, narrowingScan("main_table"), meta); err != nil {
+				t.Fatalf("QueryPlan: %v", err)
+			}
+			if len(q.sql) != 2 || !strings.Contains(q.sql[0], "probe_table") || !strings.Contains(q.sql[1], c.want) {
+				t.Errorf("statements = %q, want the probe, then the statement reading %s", q.sql, c.want)
+			}
+		})
+	}
 }
