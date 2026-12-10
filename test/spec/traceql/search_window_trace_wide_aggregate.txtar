@@ -42,10 +42,9 @@ INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, Duration, Spa
 [
   ["root", {"__cerberus_parentSpanID": "", "__cerberus_traceDurationNs": "961000000000", "__cerberus_traceID": "b0000000000000000000000000000d01"}, "2026-01-01T09:50:00Z", 3]
 ]
--- parity --
-oracle: tempo
-endpoint: /api/search
-scope: full
+-- parity_exempt --
+reason: no-comparable-oracle
+detail: `{ } | count() > 2` reduces the spanset to one per-trace row carrying __cerberus_traceID and no __cerberus_spanID, so the answer is an aggregate rather than the span set runTempoParity compares
 -- args --
 [0] int64 = 1
 [1] bool = true
