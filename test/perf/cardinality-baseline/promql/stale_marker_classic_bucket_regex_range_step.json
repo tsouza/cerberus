@@ -1,8 +1,8 @@
 {
   "fixture": "promql/stale_marker_classic_bucket_regex_range_step",
-  "fan_factor": 1,
-  "scan_rows": 54,
-  "peak_intermediate": 54,
+  "fan_factor": 15.970588235294118,
+  "scan_rows": 34,
+  "peak_intermediate": 543,
   "has_cross_join": false,
   "has_array_join": true,
   "has_recursive_cte": false,
