@@ -46,17 +46,27 @@ func TestSpansetChainFoldTakesOverPastMaxRelational(t *testing.T) {
 
 // TestIntersectChainFoldsPastStatementBound pins that a chain of `&&` alone
 // renders as one scan however tall while that scan fits the statement
-// bound, and through the fold past it: the scan writes each operand's filter
-// twice, so a chain of thousands of `&&` over two filters outgrows the bound
-// well within the default size cap.
+// bound, and through the fold past it: the scan writes each distinct
+// operand's filter twice, and the fold once, so a chain of a few hundred
+// `&&` over long distinct filters outgrows the bound within the default size
+// cap while its fold does not.
 func TestIntersectChainFoldsPastStatementBound(t *testing.T) {
 	t.Parallel()
-	const fits, outgrows = 100, 4000
+	// longFilterLiteral is the length of the literal each operand's filter
+	// compares the span name with, which makes each operand's filter long
+	// enough that the scan outgrows the bound at outgrows operands and the
+	// fold does not.
+	const longFilterLiteral = 200
+	const fits, outgrows = 100, 550
+	literal := strings.Repeat("x", longFilterLiteral)
 	for height, folded := range map[int]bool{fits: false, outgrows: true} {
 		var b strings.Builder
-		b.WriteString("{ duration > 1 }")
+		b.WriteString(`{ name = "` + literal + `" }`)
 		for i := range height {
-			b.WriteString(" && { duration > " + strconv.Itoa(1+(i+1)%2) + " }")
+			b.WriteString(` && { name = "` + literal + strconv.Itoa(i) + `" }`)
+		}
+		if b.Len() > schema.DefaultMaxQueryExpressionSizeBytes {
+			t.Fatalf("height %d: %d bytes, past the default size cap", height, b.Len())
 		}
 		expr, err := ast.Parse(b.String())
 		if err != nil {

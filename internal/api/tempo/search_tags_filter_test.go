@@ -11,6 +11,7 @@ import (
 
 	"github.com/tsouza/cerberus/internal/api/tempo"
 	"github.com/tsouza/cerberus/internal/schema"
+	traceql "github.com/tsouza/cerberus/internal/traceql/ast"
 )
 
 // This file pins the optional `?q=<TraceQL>` narrowing filter on the
@@ -373,4 +374,30 @@ func argsBindInt(args []any, want int64) bool {
 		}
 	}
 	return false
+}
+
+// TestSearchTagsQuery_HoldsAndConditionsOnce pins #4730 through to the SQL:
+// the narrowing of a `q` whose OR branches expand to many condition groups
+// writes the conditions every group holds, its AND conditions, once, beside
+// the disjunction of each group's own, where it wrote them once per group.
+func TestSearchTagsQuery_HoldsAndConditionsOnce(t *testing.T) {
+	t.Parallel()
+	branches := make([]string, 0, traceql.MaxConditionGroups)
+	for i := range traceql.MaxConditionGroups {
+		branches = append(branches, `name = "a`+strconv.Itoa(i)+`"`)
+	}
+	q := `{ (` + strings.Join(branches, " || ") + `) && resource.service.name = "checkout" }`
+	status, body, _, args := tagsLookup(t, q, true, tagsRouteV2Path, nil)
+	if status != http.StatusOK {
+		t.Fatalf("status=%d body=%s", status, body)
+	}
+	held := 0
+	for _, a := range args {
+		if a == "checkout" {
+			held++
+		}
+	}
+	if held != 1 {
+		t.Errorf("the lookup binds the AND condition's literal %d times; want once beside the %d branches: %v", held, traceql.MaxConditionGroups, args)
+	}
 }

@@ -1,12 +1,30 @@
 package ast
 
-import "slices"
+import (
+	"strconv"
+	"strings"
+)
+
+// lenientQuery returns the query reference Tempo's lenient parser parses in
+// place of s, which does not parse (pkg/traceql/lenient_parser.go,
+// removeIncompleteMatchers): the tokens of s (lenientTokens), cleaned
+// (cleanLenient) and written back as text (spellLenient). It reports false
+// when no token is left. The text is parsed afresh, so the lexer's chunk
+// boundaries fall where they fall in it, as they do for the reference.
+func lenientQuery(s string) (string, bool) {
+	kept, open, ok := cleanLenient(lenientTokens(s))
+	if !ok {
+		return "", false
+	}
+	return spellLenient(kept, open), true
+}
 
 // cleanLenient cleans the tokens of a query that does not parse the way
-// reference Tempo's lenient parser does (pkg/traceql/lenient_parser.go,
-// removeIncompleteMatchers), and reports false when nothing is left to parse.
-// Only the tokens before the first pipe are cleaned; the pipeline after it is
-// kept as written.
+// reference Tempo's lenient parser does (removeIncompleteMatchers), and
+// returns the tokens it keeps, with no end-of-attribute marker or end of
+// input, and how many braces are left open; it reports false when no token
+// is kept. Only the tokens before the first pipe are cleaned; the pipeline
+// after it is kept as written.
 //
 //   - The comparison operator of a matcher whose attribute is followed by an
 //     operator but not a value is removed, leaving the attribute bare
@@ -15,37 +33,79 @@ import "slices"
 //     parenthesis, another connector, or the start or end of the cleaned part —
 //     is removed, and so is a pair of parentheses whose contents were all
 //     removed, until nothing more changes (cleanDanglingConnectors).
-//   - Every brace still open at the end of the query is closed.
 //
 // The end-of-attribute markers the lexer emits are not tokens of the
 // reference's lexer, so the rules look through them.
-func cleanLenient(toks []token) ([]token, bool) {
+func cleanLenient(toks []token) (kept []token, open int, ok bool) {
 	remove := make([]bool, len(toks))
 	head := lenientHead(toks)
 	markIncompleteMatchers(toks, head, remove)
 	cleanDanglingConnectors(toks, head, remove)
 
-	out := make([]token, 0, len(toks))
-	depth := 0
+	kept = make([]token, 0, len(toks))
 	for i, t := range toks {
-		if remove[i] || t.kind == tokEOF {
+		if remove[i] || t.kind == tokEOF || t.kind == tokEndAttribute {
 			continue
 		}
-		out = append(out, t)
+		kept = append(kept, t)
 		switch t.kind {
 		case tokOpenBrace:
-			depth++
+			open++
 		case tokCloseBrace:
-			depth--
+			open--
 		}
 	}
-	if !slices.ContainsFunc(out, func(t token) bool { return t.kind != tokEndAttribute }) {
-		return nil, false
+	return kept, max(open, 0), len(kept) > 0
+}
+
+// spellLenient writes the tokens kept back as query text, as the reference
+// writes the cleaned query (rebuildQuery): a space between two tokens unless
+// the first opens an attribute (a scope, `.`, `span.`, `event:`, …), each
+// token as the reference spells it (lenientSpelling), and ` }` for each
+// brace left open.
+func spellLenient(kept []token, open int) string {
+	var sb strings.Builder
+	for i, t := range kept {
+		if i > 0 && !opensAttribute(kept[i-1].kind) {
+			sb.WriteByte(' ')
+		}
+		sb.WriteString(lenientSpelling(t))
 	}
-	for ; depth > 0; depth-- {
-		out = append(out, token{kind: tokCloseBrace, str: "}"})
+	sb.WriteString(strings.Repeat(" }", open))
+	return sb.String()
+}
+
+// opensAttribute reports whether a token of kind is written with no space
+// before the token after it: a scope or `.` that the attribute name follows.
+func opensAttribute(kind tokenKind) bool {
+	switch kind {
+	case tokEventColon, tokLinkColon, tokTraceColon, tokSpanColon, tokInstrColon:
+		return true
 	}
-	return append(out, token{kind: tokEOF}), true
+	return startsAttribute(kind)
+}
+
+// lenientSpelling is t as the reference spells a token it writes back
+// (tokenRepr): a literal by its value, a string and an identifier that
+// holds a rune no bare attribute may hold quoted, and any other token by its
+// fixed spelling (tokenSpelling, one per kind).
+func lenientSpelling(t token) string {
+	switch t.kind {
+	case tokString:
+		return strconv.Quote(t.str)
+	case tokIdentifier:
+		if containsNonAttributeRune(t.str) {
+			return strconv.Quote(t.str)
+		}
+		return t.str
+	case tokInteger:
+		return strconv.Itoa(t.integer())
+	case tokFloat:
+		return strconv.FormatFloat(t.float(), 'g', -1, 64)
+	case tokDuration:
+		return t.duration().String()
+	}
+	return tokenSpelling[t.kind]
 }
 
 // lenientHead returns the indices in toks of the tokens the cleanup reads:
@@ -67,22 +127,45 @@ func lenientHead(toks []token) []int {
 
 // markIncompleteMatchers marks for removal the comparison operator of each
 // attribute in view (indices into toks) that is followed by an operator but
-// not by a value. A scoped attribute is tested at its scope prefix and again
-// at its name, which is an attribute start of its own, so an operator after
-// the name is found whatever the prefix.
+// not by a value. An attribute is read from its first token: past a scope
+// prefix (`.`, `span.`, `parent.` and the `span.` or `resource.` after it,
+// `event:`, …) to the token after it, whatever that token is, as the
+// reference reads it (skipAttribute); an operator and a value after that
+// token make a complete matcher, an operator alone an incomplete one, and
+// otherwise the attribute's next token is read as one of its own.
 func markIncompleteMatchers(toks []token, view []int, remove []bool) {
 	kind := func(j int) tokenKind { return toks[view[j]].kind }
 	for j := 0; j < len(view); {
-		switch {
-		case !startsAttributeToken(kind(j)) || j+1 >= len(view) || !isComparisonToken(kind(j+1)):
+		if !startsAttributeToken(kind(j)) {
 			j++
-		case j+2 < len(view) && isValueToken(kind(j+2)):
-			j += 3
+			continue
+		}
+		name := attributeName(kind, j, len(view))
+		switch {
+		case name+2 < len(view) && isComparisonToken(kind(name+1)) && isValueToken(kind(name+2)):
+			j = name + 3
+		case name+1 < len(view) && isComparisonToken(kind(name+1)):
+			remove[view[name+1]] = true
+			j = name + 2
 		default:
-			remove[view[j+1]] = true
-			j += 2
+			j++
 		}
 	}
+}
+
+// attributeName is the position, among n tokens, of the token an attribute
+// starting at position j names it by: the one past its scope prefix, `parent.`
+// taking the `span.` or `resource.` after it into the prefix, or j itself
+// for an attribute with no prefix (an identifier or an intrinsic). It is n
+// when the prefix ends the tokens.
+func attributeName(kind func(int) tokenKind, j, n int) int {
+	switch {
+	case kind(j) == tokParentDot && j+1 < n && (kind(j+1) == tokSpanDot || kind(j+1) == tokResourceDot):
+		return j + 2
+	case opensAttribute(kind(j)):
+		return j + 1
+	}
+	return j
 }
 
 // cleanDanglingConnectors marks for removal each `&&` / `||` in view with no
