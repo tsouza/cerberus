@@ -65,8 +65,9 @@ func stampedSettings(cfg config.Config, set chopt.EnabledSet, plan chplan.Node) 
 //
 // The burst must cause exactly one probe, long before the steady interval,
 // and that probe must re-resolve against 26.6: enable_adaptive_aggregator
-// leaves the plan and the enable_analyzer=0 stamp comes back, because
-// NativeHistogramAnalyzerFaster no longer holds for the fleet.
+// leaves the plan, while the enable_analyzer=0 stamp stays withheld, because
+// NativeHistogramAnalyzerFaster holds from 26.3 and so still holds for the
+// fleet.
 func TestReprobeCHOptimizations_RollbackRejectionBurstProbesOnce(t *testing.T) {
 	t.Parallel()
 
@@ -133,16 +134,16 @@ func TestReprobeCHOptimizations_RollbackRejectionBurstProbesOnce(t *testing.T) {
 	}
 
 	after := live.get().Set
-	if after.Has(chopt.FeatureHistogramAdaptiveAggregatorOff) || after.NativeHistogramAnalyzerFaster() {
-		t.Errorf("re-resolved set on a fleet holding %s: %s in=%v, NativeHistogramAnalyzerFaster=%v; want both off",
+	if after.Has(chopt.FeatureHistogramAdaptiveAggregatorOff) || !after.NativeHistogramAnalyzerFaster() {
+		t.Errorf("re-resolved set on a fleet holding %s: %s in=%v, NativeHistogramAnalyzerFaster=%v; want the feature out and the analyzer faster",
 			rollbackToBuild, chopt.FeatureHistogramAdaptiveAggregatorOff, after.Has(chopt.FeatureHistogramAdaptiveAggregatorOff), after.NativeHistogramAnalyzerFaster())
 	}
 	stamped := stampedSettings(cfg, after, plan)
 	if _, ok := stamped[chopt.SettingEnableAdaptiveAggregator]; ok {
 		t.Errorf("after the early re-probe the plan still carries %s: %v", chopt.SettingEnableAdaptiveAggregator, stamped)
 	}
-	if got, ok := stamped["enable_analyzer"]; !ok || got != 0 {
-		t.Errorf("after the early re-probe enable_analyzer = %v (present %v); want the 0 stamp back for the 26.6 node", got, ok)
+	if got, ok := stamped["enable_analyzer"]; ok {
+		t.Errorf("after the early re-probe enable_analyzer = %v; want it withheld on a 26.6 node", got)
 	}
 
 	cancel()
