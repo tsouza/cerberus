@@ -417,3 +417,127 @@ func TestTagDiscoveryLongLenientQueries_ChDB(t *testing.T) {
 		})
 	}
 }
+
+// intrinsicSpellingGroupBranches is the count of OR branches beside the
+// two spellings of one intrinsic in intrinsicSpellingTagQueries: their
+// groups reach the condition-group cap's half plus one, past the cap when
+// each spelling is a branch of its own.
+const intrinsicSpellingGroupBranches = traceql.MaxConditionGroups/2 + 1
+
+// intrinsicSpellingTagQuery is a tag-discovery query whose OR branches
+// spell one intrinsic two ways, the query spelling it one way, which
+// reference Tempo reads as the same condition groups, and the
+// span.child.index values and span-scope names both answer on
+// conditionGroupsSeed.
+type intrinsicSpellingTagQuery struct {
+	twoWays, oneWay, values, names string
+}
+
+// intrinsicSpellingTagQueries are #4755's query, whose groups narrow
+// nothing, as a group holding an unscoped attribute's condition narrows
+// nothing in reference Tempo, and the same shape over the requested tag:
+// each group answers the literal it compares span.child.index with, and
+// the one whose literal the `charge` span carries, child.index "0", names
+// child.index.
+func intrinsicSpellingTagQueries() map[string]intrinsicSpellingTagQuery {
+	or := func(format string) string {
+		parts := make([]string, intrinsicSpellingGroupBranches)
+		for i := range parts {
+			parts[i] = strings.ReplaceAll(format, "N", strconv.Itoa(i))
+		}
+		return "(" + strings.Join(parts, " || ") + ")"
+	}
+	literals := make([]string, intrinsicSpellingGroupBranches)
+	for i := range literals {
+		literals[i] = strconv.Itoa(i)
+	}
+	sort.Strings(literals)
+	everyLiteral := strings.Join(literals, " ")
+	return map[string]intrinsicSpellingTagQuery{
+		"name, unscoped branches": {
+			`{ (name = "x" || span:name = "x") && ` + or(".b = N") + ` }`,
+			`{ name = "x" && ` + or(".b = N") + ` }`,
+			"0 1 2", "child.index",
+		},
+		"name, span branches": {
+			`{ (name = "charge" || span:name = "charge") && ` + or(`span.child.index = "N"`) + ` }`,
+			`{ name = "charge" && ` + or(`span.child.index = "N"`) + ` }`,
+			everyLiteral, "child.index",
+		},
+		"status, span branches": {
+			`{ (status = unset || span:status = unset) && ` + or(`span.child.index = "N"`) + ` }`,
+			`{ status = unset && ` + or(`span.child.index = "N"`) + ` }`,
+			everyLiteral, "child.index",
+		},
+		"rootName, span branches": {
+			`{ (trace:rootName = "GET /checkout" || rootName = "GET /checkout") && ` + or(`span.child.index = "N"`) + ` }`,
+			`{ rootName = "GET /checkout" && ` + or(`span.child.index = "N"`) + ` }`,
+			everyLiteral, "child.index",
+		},
+	}
+}
+
+// TestTagDiscoveryIntrinsicSpellings_ChDB pins #4755: OR branches that
+// differ only in how an intrinsic is spelled are one branch, as in reference
+// Tempo, so each of intrinsicSpellingTagQueries answers both V2 tag routes,
+// over HTTP and gRPC, with its 51 groups, exactly as the query spelling the
+// intrinsic one way does, where it expanded to 102 groups and was refused
+// with the condition-group cap's error.
+func TestTagDiscoveryIntrinsicSpellings_ChDB(t *testing.T) {
+	c := chclienttest.NewChDB(t)
+	c.Seed(t, materializedSelectDDL)
+	c.Seed(t, conditionGroupsSeed)
+	h := tempo.New(c, linklessTraces(), "v-test", nil)
+	mux := http.NewServeMux()
+	h.Mount(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	start, end := time.Unix(1777593600, 0).UTC(), time.Unix(1777680000, 0).UTC()
+	answers := func(t *testing.T, q string) (httpValues, httpNames, grpcValues, grpcNames string) {
+		t.Helper()
+		groups, err := traceql.ExtractConditionGroups(q)
+		if err != nil || groups.Len() != intrinsicSpellingGroupBranches {
+			t.Fatalf("%d condition groups, %v; want %d", groups.Len(), err, intrinsicSpellingGroupBranches)
+		}
+		r, err := h.ResolveTagName("span.child.index")
+		if err != nil {
+			t.Fatal(err)
+		}
+		values, _, err := h.FetchTagValues(context.Background(), r, tempo.TagValuesRouteV2, q, start, end)
+		if err != nil {
+			t.Fatalf("grpc values: %v", err)
+		}
+		sort.Strings(values)
+		scopes, err := h.CollectAttributeTagScopes(context.Background(), "span", tempo.TagsRouteV2, q, start, end)
+		if err != nil {
+			t.Fatalf("grpc names: %v", err)
+		}
+		var names []string
+		for _, s := range scopes {
+			if s.Name == "span" {
+				names = append(names, s.Tags...)
+			}
+		}
+		sort.Strings(names)
+		return conditionGroupTagValues(t, srv, "span.child.index", q), conditionGroupSpanTagNames(t, srv, q),
+			strings.Join(values, " "), strings.Join(names, " ")
+	}
+	for name, tc := range intrinsicSpellingTagQueries() {
+		t.Run(name, func(t *testing.T) {
+			hv, hn, gv, gn := answers(t, tc.twoWays)
+			wv, wn, _, _ := answers(t, tc.oneWay)
+			for _, got := range []struct{ surface, got, want string }{
+				{"http values", hv, tc.values},
+				{"http names", hn, tc.names},
+				{"grpc values", gv, tc.values},
+				{"grpc names", gn, tc.names},
+				{"one way's http values", wv, tc.values},
+				{"one way's http names", wn, tc.names},
+			} {
+				if got.got != got.want {
+					t.Errorf("%s %q, want %q", got.surface, got.got, got.want)
+				}
+			}
+		})
+	}
+}

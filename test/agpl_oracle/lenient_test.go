@@ -122,6 +122,43 @@ func lenientLongCorpus() []string {
 	}
 }
 
+// intrinsicSpellings are the intrinsics a query can spell two ways, bare
+// and scoped, each with a comparison of its type.
+var intrinsicSpellings = [][3]string{
+	{"name", "span:name", `= "x"`},
+	{"status", "span:status", `= error`},
+	{"kind", "span:kind", `= server`},
+	{"statusMessage", "span:statusMessage", `= "x"`},
+	{"duration", "span:duration", `> 1s`},
+	{"rootName", "trace:rootName", `= "x"`},
+	{"rootServiceName", "trace:rootService", `= "x"`},
+	{"traceDuration", "trace:duration", `> 1s`},
+}
+
+// intrinsicSpellingCorpus is #4755's queries: OR branches that spell one
+// intrinsic two ways, alone, beside a branch of their own, and multiplying
+// the branches of an OR beside them up to and past the condition-group
+// cap.
+func intrinsicSpellingCorpus() []string {
+	bs := make([]string, ast.MaxConditionGroups/2+1)
+	for i := range bs {
+		bs[i] = ".b = " + strconv.Itoa(i)
+	}
+	var corpus []string
+	for _, s := range intrinsicSpellings {
+		bare, scoped := s[0]+" "+s[2], s[1]+" "+s[2]
+		corpus = append(
+			corpus,
+			"{ "+bare+" || "+scoped+" }",
+			"{ "+scoped+" || "+bare+" }",
+			"{ "+bare+" || span.a = 1 || "+scoped+" }",
+			"{ ("+bare+" || "+scoped+") && ("+strings.Join(bs, " || ")+") }",
+			"{ ("+bare+" || "+scoped+" || span.a = 1) && ("+strings.Join(bs, " || ")+") }",
+		)
+	}
+	return corpus
+}
+
 // tempoGroups renders reference Tempo's condition groups for q and its
 // error, each condition as its attribute, operator and operands, an
 // existence test spelled as cerberus spells it.
@@ -213,11 +250,12 @@ func TestParseLenient_AB(t *testing.T) {
 }
 
 // TestConditionGroups_AB pins the condition groups the tag routes narrow by
-// to reference Tempo's over the chunk-boundary corpus and the long queries:
-// the groups of the query the lenient parse recovers, or none when it does
-// not, the cap's error past MaxConditionGroups.
+// to reference Tempo's over the chunk-boundary corpus, the long queries and
+// OR branches spelling one intrinsic two ways (#4755): the groups of the
+// query the lenient parse recovers, or none when it does not, the cap's
+// error past MaxConditionGroups.
 func TestConditionGroups_AB(t *testing.T) {
-	corpus := append(lenientChunkCorpus(lenientTails), lenientLongCorpus()...)
+	corpus := append(append(lenientChunkCorpus(lenientTails), lenientLongCorpus()...), intrinsicSpellingCorpus()...)
 	var divergences []string
 	narrowed := 0
 	for _, q := range corpus {
