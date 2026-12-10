@@ -436,7 +436,7 @@ criterion):
    and window fold in derived tables, `FROM (SELECT …)`, over one read of the
    `Distributed` table, so the outer `TimeUnix` predicate is pushed down
    through those levels into each shard's query, with `enable_analyzer=0`
-   forced by `applyNativeHistogramAnalyzerFix` below 26.8): `histogram_quantile(0.9,
+   forced by `applyNativeHistogramAnalyzerFix` below 26.3): `histogram_quantile(0.9,
    sum(rate(demo_exp_hist[5m])))` and the plain
    `histogram_quantile(0.9, demo_exp_hist)` selector form, both against a
    `dataShards.count: 2+` cluster with series distributed across shards by

@@ -581,12 +581,14 @@ the physical memory cap. Query duration is recorded but is not a latency gate.
 
 ## Query nesting depth
 
-While a reachable node runs ClickHouse below 26.8, native-histogram plans run
-under ClickHouse's older query analyzer (`enable_analyzer=0`, stamped by the
-engine's native-histogram analyzer rule, whatever `chOptimizations` selects).
-These plans run under the new analyzer like every other plan once every
-reachable node runs 26.8 or newer, where the new analyzer is faster on them, or
-as soon as any reachable node runs 26.9 or newer, where it is mandatory.
+While a reachable node runs ClickHouse below 26.3, the minimum supported line,
+native-histogram plans run under ClickHouse's older query analyzer
+(`enable_analyzer=0`, stamped by the engine's native-histogram analyzer rule,
+whatever `chOptimizations` selects). These plans run under the new analyzer
+like every other plan once every reachable node runs 26.3 or newer, where the
+new analyzer is faster on them, or as soon as any reachable node runs 26.9 or
+newer, where it is mandatory. An engine whose settings rules are not wired, the
+chDB test substrate among them, keeps the stamp.
 The older analyzer re-walks a derived query's whole subtree for every derived-query
 level above it, so a request's planning time grows with its nesting depth times
 the size of the expressions beneath each level. Emitters keep nesting shallow:

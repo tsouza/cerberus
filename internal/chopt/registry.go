@@ -2702,11 +2702,12 @@ func AnalyzerMandatory(server Version) bool {
 // NativeHistogramAnalyzerFasterSince is the first ClickHouse release line on
 // which the query analyzer runs native-histogram plans faster than the legacy
 // one, so the enable_analyzer=0 stamp the engine puts on those plans no longer
-// pays off. It sits below AnalyzerMandatorySince: 26.8 still accepts
-// enable_analyzer=0, it only runs slower under it. The measurement behind the
-// line is in docs/performance.background.md, "Why the native-histogram
-// legacy-analyzer stamp stops at 26.8".
-var NativeHistogramAnalyzerFasterSince = Version{Major: 26, Minor: 8}
+// pays off: 26.3, the minimum supported line. It sits below
+// AnalyzerMandatorySince: 26.3 to 26.8 still accept enable_analyzer=0, they
+// only run slower under it. The measurement behind the line is in
+// docs/performance.background.md, "Why the native-histogram legacy-analyzer
+// stamp stops at 26.3".
+var NativeHistogramAnalyzerFasterSince = Version{Major: 26, Minor: 3}
 
 // NativeHistogramAnalyzerFaster reports whether server runs native-histogram
 // plans faster under the query analyzer than under the legacy one. Like

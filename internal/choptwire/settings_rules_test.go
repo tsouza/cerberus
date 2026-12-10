@@ -75,9 +75,8 @@ func TestSettingsRules_ClassicBucketLayoutTwoLevelFollowsTheResolvedSet(t *testi
 
 // TestSettingsRules_NativeHistogramAnalyzerStampFollowsTheResolvedSet pins
 // the release lines on which a native-histogram plan carries enable_analyzer=0:
-// below 26.8 the stamp still pays off and is applied; from 26.8 the analyzer
-// is faster on every measured shape, so it is withheld; from 26.9 the server
-// refuses it. Every selection resolves it alike, because the stamp follows the
+// below 26.3 the stamp is applied; from 26.3 the analyzer is faster on every
+// measured shape, so it is withheld; from 26.9 the server refuses it. Every selection resolves it alike, because the stamp follows the
 // build, not the operator's choice. The plan runs through the same settings
 // composition the dispatch uses (engine.ProbeQuerySettings).
 func TestSettingsRules_NativeHistogramAnalyzerStampFollowsTheResolvedSet(t *testing.T) {
@@ -87,8 +86,11 @@ func TestSettingsRules_NativeHistogramAnalyzerStampFollowsTheResolvedSet(t *test
 		stamped bool
 	}{
 		{chopt.Version{Major: 24, Minor: 8}, true},
-		{chopt.Version{Major: 26, Minor: 6, Patch: 8, Build: 7}, true},
-		{chopt.Version{Major: 26, Minor: 7, Patch: 13, Build: 12}, true},
+		{chopt.Version{Major: 25, Minor: 12, Patch: 11, Build: 4}, true},
+		{chopt.Version{Major: 26, Minor: 2, Patch: 19, Build: 43}, true},
+		{chopt.Version{Major: 26, Minor: 3, Patch: 17, Build: 56}, false},
+		{chopt.Version{Major: 26, Minor: 6, Patch: 8, Build: 7}, false},
+		{chopt.Version{Major: 26, Minor: 7, Patch: 13, Build: 12}, false},
 		{chopt.Version{Major: 26, Minor: 8}, false},
 		{chopt.Version{Major: 26, Minor: 8, Patch: 36, Build: 3}, false},
 		{chopt.Version{Major: 26, Minor: 9, Patch: 25, Build: 15}, false},

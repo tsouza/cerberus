@@ -45,6 +45,10 @@ All notable changes to cerberus will be documented in this file. The format roug
 - **A query over metric tables that do not exist answers as no series (#4747).** A selector whose every table is absent, or configured as none, answers an empty vector, where it answered 502 or 500: `x or y` answers `y`, `absent(x)` answers 1.
 - **`/api/v1/metadata?metric=<name>` answers the family keyed `<name>` (#4749).** It answers exactly the entry the unfiltered answer holds under `<name>`, so an OTel-dotted metric is found by its returned name (`http_server_duration`), and its stored spelling (`http.server.duration`) finds nothing.
 
+### Performance
+
+- **Native-histogram plans run under the query analyzer from ClickHouse 26.3.** The engine stamped `enable_analyzer=0` on a plan reaching the native-histogram machinery while a reachable node ran below 26.8. On 26.3 through 26.8, every measured native-histogram shape runs 1.2 to 15.6 times faster under the analyzer, with peak memory lower or within 1 MiB: `histogram_quantile` over `rate()`, an `or` between a float and a native-histogram operand, and a regex `__name__` selector reading native histograms. The stamp now applies only while a reachable node runs below 26.3, the minimum supported line. `docs/performance.background.md` holds the measurements.
+
 ## [v1.25.0] — 2026-11-22
 
 ### Upgrade notes

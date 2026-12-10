@@ -497,7 +497,7 @@ func TestApplySortedSlabOverTimeMemoryBound_NestedStampsMaxBlockSize(t *testing.
 }
 
 // legacyAnalyzerRules is the rule set a fleet with a node below ClickHouse
-// 26.8 and none on 26.9 or newer resolves, so the fix stamps. It is the zero
+// 26.3 and none on 26.9 or newer resolves, so the fix stamps. It is the zero
 // value, which is also what an engine whose settings were never wired runs
 // under.
 var legacyAnalyzerRules = SettingsRules{}
@@ -507,12 +507,13 @@ var legacyAnalyzerRules = SettingsRules{}
 var mandatoryAnalyzerRules = SettingsRules{AnalyzerMandatory: true}
 
 // fasterAnalyzerRules is the rule set a fleet whose every node runs
-// ClickHouse 26.8 resolves: the server would accept enable_analyzer=0, but
-// the analyzer is faster there, so the fix stamps nothing.
+// ClickHouse 26.3 to 26.8 resolves: the server would accept
+// enable_analyzer=0, but the analyzer is faster there, so the fix stamps
+// nothing.
 var fasterAnalyzerRules = SettingsRules{NativeHistogramAnalyzerFaster: true}
 
 // TestApplyNativeHistogramAnalyzerFix_AnalyzerFasterStampsNothing — on a
-// fleet whose every node runs ClickHouse 26.8 or newer, the fix stamps
+// fleet whose every node runs ClickHouse 26.3 or newer, the fix stamps
 // nothing on any hazard shape, and the analyzer-gated co-stamps are no
 // longer suppressed, exactly as under AnalyzerMandatory.
 func TestApplyNativeHistogramAnalyzerFix_AnalyzerFasterStampsNothing(t *testing.T) {

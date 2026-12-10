@@ -30,7 +30,7 @@ import (
 // Distributed probe runs on: a line below
 // chopt.NativeHistogramAnalyzerFasterSince, so the engine stamps
 // enable_analyzer=0 on a native-histogram plan there.
-const legacyAnalyzerDistributedImage = "clickhouse/clickhouse-server:26.6.1.1193-alpine"
+const legacyAnalyzerDistributedImage = "clickhouse/clickhouse-server:25.12.11.4-alpine"
 
 // The two-shard topology: one server, two local databases standing in for
 // the two shards' data. Each replica names its shard's database as its
@@ -102,7 +102,7 @@ const configFileMode = 0o644
 // TestNativeHistogram_LegacyAnalyzerOverDistributed runs the native-histogram
 // quantile (histogram_quantile over sum(rate())) through the production
 // Prometheus handler against Distributed tables over two shards, on a build
-// below 26.8, where the engine runs that plan under the legacy analyzer. The
+// below 26.3, where the engine runs that plan under the legacy analyzer. The
 // statement nests the merge and window fold in derived tables (FROM (SELECT
 // …)) over a single read of the Distributed table, so the outer TimeUnix
 // predicate is pushed down through those levels into each shard's query

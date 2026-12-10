@@ -547,19 +547,65 @@ With the analyzer hazard blind to the plural node on 25.9 (the self-check's
 the plural statement took 93.3 s against 1.48 s for the peer, 63x. The 4x bound
 still sits between the two by a wide margin under `EXPLAIN PIPELINE`.
 
-## Why the native-histogram legacy-analyzer stamp stops at 26.8
+## Why the native-histogram legacy-analyzer stamp stops at 26.3
 
 The engine stamps `enable_analyzer=0` on native-histogram plans because the new
 analyzer once planned their nested lambda and array expressions far more slowly
-than the older one. On 26.8 that is no longer true, so the stamp is withheld once
-every reachable node runs 26.8 or newer
+than the older one: about 8.4 s against 1.4 s on 24.8.14 for
+`histogram_quantile(0.9, sum(rate(demo_shifting_latency_exp_hist[1m])))`. From
+26.3, the minimum supported line, that is no longer true on any measured line,
+so the stamp is withheld once every reachable node runs 26.3 or newer
 (`chopt.NativeHistogramAnalyzerFasterSince`).
 
-Measured on 26.6.8.7 and 26.8.36.3 with the production lowerer wiring and
-settings rules. On 26.8 the adaptive-aggregator stamp
-(`histogram_adaptive_aggregator_off`) was applied where it fires. Median wall ms
-and median peak MiB over 9 warm runs; where two figures are given, they are two
-rounds:
+The SQL was captured from the production lowering of 18 shapes, each at a
+range of an hour with a one-minute step and at an instant, over 300 native
+series per histogram name and 200 to 300 float series per name. It was then
+replayed byte for byte with `enable_analyzer` 0 (stamped) and 1 (unstamped),
+alternating, one warm-up and five measured rounds per arm, one server at a
+time, capped at 3 CPUs and 8 GiB. The shapes fall in three classes: pinned
+native histograms (`histogram_quantile(0.9, sum(rate(lat_exp_hist[1m])))`,
+`histogram_quantile(0.9, sum by (job) (rate(…[5m])))`,
+`histogram_count(rate(…[5m]))`, `sum by (job) (rate(…[5m]))`), a user-written
+float/histogram `or` (`histogram_quantile(0.5, (rate(fq_depth_exp_hist[5m]) or
+rate(fq_drops_total[5m])))`, `sum by (job) (increase(…) or increase(…))`,
+`fq_depth_exp_hist or fq_queue`, `count by (job) (rate(…) or rate(…))`), and the
+split regex `__name__` selectors (bare, `rate`, `sum by (job) (rate)`,
+`count by (job)`, `histogram_count(rate)`, and `rate` over a regex no native
+histogram matches). The table gives the geometric mean of unstamped over
+stamped median duration per class (below 1: the analyzer is faster), and the
+range medians of four shapes, stamped against unstamped:
+
+| Server     | pinned | mixed `or` | regex split | P1 quantile, ms | M2 `sum(increase or increase)`, ms | R2 regex `rate`, ms | R6 regex `rate`, no native, ms |
+| ---------- | ------ | ---------- | ----------- | --------------- | ---------------------------------- | ------------------- | ------------------------------ |
+| 26.3.17.56 | 0.45   | 0.29       | 0.24        | 6265 / 3358     | 23484 / 5313                       | 11486 / 3737        | 8639 / 1201                    |
+| 26.3.72.6  | 0.42   | 0.29       | 0.23        | 3144 / 1631     | 17933 / 4634                       | 9041 / 2361         | 7204 / 1064                    |
+| 26.4.5.143 | 0.47   | 0.31       | 0.27        | 4818 / 3024     | 48785 / 13364                      | 13745 / 4918        | 8804 / 1813                    |
+| 26.5.7.64  | 0.48   | 0.29       | 0.26        | 5554 / 3502     | 21109 / 5542                       | 11443 / 4124        | 8305 / 1323                    |
+| 26.6.8.7   | 0.47   | 0.32       | 0.26        | 8673 / 5504     | 31057 / 7736                       | 14826 / 4874        | 14874 / 2279                   |
+| 26.7.38.18 | 0.47   | 0.31       | 0.27        | 6185 / 3457     | 41393 / 8032                       | 16322 / 5582        | 14129 / 1972                   |
+| 26.8.48.11 | 0.40   | 0.27       | 0.24        | 4619 / 2210     | 23418 / 4792                       | 10959 / 3613        | 8305 / 1136                    |
+| chDB 26.5  | 7.35   | 2.49       | 1.99        | 7424 / 55969    | 28153 / 41379                      | 12052 / 24484       | 7743 / 17086                   |
+
+On every server line the analyzer is faster on every shape of every class, by
+a factor of 1.2 to 15.6. Peak memory is within 1 MiB or lower under it: the
+largest difference is on the instant `sum by (job) (increase(…) or
+increase(…))`, 119 MiB stamped against 37 MiB unstamped on 26.3.17.56. A fleet with a node below 26.3 keeps the stamp: the
+24.8 measurement is the only one below the minimum supported line, and a newer
+node only runs slower under the stamp, never refuses it.
+
+chDB's embedded 26.5.1.1 engine is the exception: there the stamp is faster on
+every class, by up to 7.8 times. The chDB substrate every chdb-tagged lane runs
+on is an unwired harness, whose zero-valued settings rules keep the stamp, so
+those lanes keep running native-histogram plans under the older analyzer.
+
+### Earlier measurement
+
+An earlier measurement, with the production lowerer wiring and settings rules
+at 100 series and one round per arm for most shapes, kept the stamp below 26.8:
+on 26.6 it measured the plural quantile over `rate()` faster stamped. The
+replay above, at 300 series with five alternating rounds, measures the same
+quantile shapes faster unstamped on 26.6, by 1.3 to 1.8 times, and is the
+measurement the line rests on. The earlier figures:
 
 | Shape                                     | Server | Stamped (legacy analyzer)     | Unstamped (analyzer)          |
 | ----------------------------------------- | ------ | ----------------------------- | ----------------------------- |
@@ -569,15 +615,3 @@ rounds:
 | classic + native derived sentinel         | 26.8   | 3286 ms, 668 MiB              | 3022 ms, 667 MiB              |
 | plural native quantile over `rate()`      | 26.6   | 4888 ms, 197 MiB              | 6811 ms, 249 MiB              |
 | classic + native derived sentinel         | 26.6   | 2967 ms, 585 MiB              | 2100 ms, 598 MiB              |
-
-On 26.8 the analyzer is faster on every shape. Memory has no consistent winner.
-The stamp's best case is 14 MiB lower on one round of the plural quantile. Its
-worst case is 61 MiB higher on the exponential `rate()` window. An earlier
-26.8.10.6 run agrees: 2895 ms stamped against 1218 ms under the analyzer at 100
-series.
-
-On 26.6 the result is mixed. The stamp costs about 40% on the derived sentinel.
-On the plural quantile over `rate()`, the shape the stamp exists for, it still
-saves about 28% wall time and 21% peak memory. The stamp therefore stays below
-26.8. A fleet with a node below 26.8 keeps it, because there it still pays off,
-and a 26.8 node only runs slower under it, never refuses it.

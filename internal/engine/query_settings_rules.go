@@ -351,14 +351,14 @@ type SettingsRules struct {
 	// chopt.EnabledSet.AnalyzerMandatory, which no optimization selection
 	// decides: "off" and an explicit list carry it like "auto". The zero value
 	// keeps the stamp, so an engine whose settings were never wired (a bare
-	// prom.New harness) runs these plans under the older analyzer, as every
-	// server below 26.8 does.
+	// prom.New harness, the chDB substrate among them) runs these plans under
+	// the older analyzer, as every server below 26.3 does.
 	AnalyzerMandatory bool
 
 	// NativeHistogramAnalyzerFaster, when true, also withholds that stamp:
-	// every reachable node runs ClickHouse 26.8 or newer, which still accepts
-	// enable_analyzer=0 but runs every measured native-histogram shape faster
-	// under the analyzer. Driven by the resolved set's
+	// every reachable node runs ClickHouse 26.3 or newer, which still accepts
+	// enable_analyzer=0 up to 26.8 but runs every measured native-histogram
+	// shape faster under the analyzer. Driven by the resolved set's
 	// chopt.EnabledSet.NativeHistogramAnalyzerFaster, which is resolved
 	// against the oldest reachable node, so a fleet that still has an older
 	// node keeps the stamp. Like AnalyzerMandatory it is a fleet fact, not an
@@ -481,7 +481,7 @@ func (r SettingsRules) now() time.Time {
 // legacyAnalyzerStamped is what keeps enable_analyzer single-valued on the
 // settings map. applyNativeHistogramAnalyzerFix stamps enable_analyzer=0 on a
 // plan carrying the hazard while the fleet still gains from it (a node below
-// 26.8), and the condition-cache and lazy-materialisation rules each co-stamp
+// 26.3), and the condition-cache and lazy-materialisation rules each co-stamp
 // enable_analyzer=1 — chclient.WithQuerySetting is last-write-wins on a key, and these rules run
 // after the fix, so before the hazard was read here the co-stamp silently
 // overwrote the fix on every native-histogram query that carried a Filter
@@ -705,49 +705,31 @@ func applySortedSlabOverTimeMemoryBound(ctx context.Context, f planShapeFacts) c
 // flag on every ClickHouse version below 26.9.
 //
 // The stamp is applied only while some reachable node runs a build below
-// ClickHouse 26.8. Two fleet facts withhold it, and either one is enough:
+// ClickHouse 26.3, the minimum supported line. Two fleet facts withhold it,
+// and either one is enough:
 //
 //   - rules.AnalyzerMandatory: from 26.9 the analyzer is mandatory. The server
 //     rejects enable_analyzer=0 with code 452 (SETTING_CONSTRAINT_VIOLATION),
 //     and 26.10 accepts it again but ignores it. This holds once ANY reachable
 //     node runs such a build (chopt.AnalyzerMandatory), because a query can
 //     land on that node however old the others are.
-//   - rules.NativeHistogramAnalyzerFaster: from 26.8 every measured shape runs
-//     faster under the analyzer, with no consistent memory saving from the
-//     stamp (chopt.NativeHistogramAnalyzerFasterSince). This holds only once EVERY
-//     reachable node runs 26.8 or newer: the fact is resolved against the
-//     oldest node, like the optimization ids. A mixed fleet keeps the stamp,
-//     because it still pays off on the older node and on a 26.8 node it is
-//     slower, never refused.
+//   - rules.NativeHistogramAnalyzerFaster: from 26.3 every measured shape runs
+//     faster under the analyzer (chopt.NativeHistogramAnalyzerFasterSince).
+//     This holds only once EVERY reachable node runs 26.3 or newer: the fact
+//     is resolved against the oldest node, like the optimization ids. A
+//     mixed fleet keeps the stamp, because it still applies on the older
+//     node and on a newer one it is slower, never refused.
 //
-// Measured on 26.6 and 26.8 with the production lowerer wiring and settings
-// rules: on 26.8 every measured shape runs faster under the analyzer, and the
-// stamp lowers peak memory by at most 14 MiB on one round of one shape while
-// raising it by up to 61 MiB on another; on 26.6 the stamp still cuts the
-// plural quantile over rate() by about 28% wall and 21% peak. The figures are in docs/performance.background.md, "Why the
-// native-histogram legacy-analyzer stamp stops at 26.8".
-//
-// Below 26.8 the stamp is not gated per version, and the measurements that
-// follow are why. A single-series spot check on CH 26.5 (0.57s new analyzer
-// vs 1.2s old) suggested the trade inverts on newer servers, but at production
-// cardinality it does not. On chDB's embedded ClickHouse 26.x engine (the
-// substrate every chdb-tagged lane runs on) with 500 distinct series under a
-// one-label GROUP BY (the `cerb:project;agg=1;rbf` plan shape —
-// histogram_quantile over rate() of a native histogram in a range query),
-// three alternating rounds measured 12.2-14.5s with the new analyzer against
-// 2.3-2.6s with it disabled: ~5x, in the SAME direction as the 24.8 floor.
-// Peak memory moves the same way — bisecting max_memory_usage, both settings
-// complete at 512 MiB and exceed 256 MiB, but at that failure the new analyzer
-// had already reached 317 MiB against 286 MiB for the old, so it costs ~11%
-// more, not less. EXPLAIN PLAN says why: the new analyzer emits MORE arrayMap
-// nodes on this shape (391 vs 357), so its common-subexpression elimination is
-// not collapsing the merge/window-fold's repeated array walks — the emitter's
-// own bindings (promql's hqLet) are what do that. The single-series figure
-// was taken at a cardinality where the analyzer's per-call-site planning cost
-// still dominated its per-row execution cost, so a single-series timing is
-// not evidence about this shape; the figures that move the bound are
-// several-hundred-series or production-wiring measurements like the ones
-// above.
+// Measured on 26.3, 26.4, 26.5, 26.6, 26.7 and 26.8 servers, with
+// byte-identical SQL captured from the production lowering at several
+// hundred native series and replayed with enable_analyzer 0 and 1: pinned
+// native-histogram shapes, a user-written float/histogram `or` and the split
+// regex `__name__` selectors all run faster under the analyzer on every one
+// of those lines. chDB's embedded 26.5 engine, the substrate every
+// chdb-tagged lane runs on, is the exception — the stamp is faster there on
+// every class of shape — and a chDB harness runs unwired, so it keeps the
+// stamp. The figures are in docs/performance.background.md, "Why the
+// native-histogram legacy-analyzer stamp stops at 26.3".
 //
 // It is an execution-PLANNER choice, not a result rewrite — RESULT-EQUIVALENT
 // like every other rule in this file — so it has no CERBERUS_* opt-in and no
