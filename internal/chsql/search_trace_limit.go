@@ -126,15 +126,6 @@ func (e *emitter) emitSearchTraceLimit(n *chplan.SearchTraceLimit) error {
 	if err != nil {
 		return err
 	}
-	if n.TraceLimit <= 0 {
-		// The lowering gates node construction on `limit > 0`
-		// (internal/traceql/search_limit.go::stampSearchTraceLimit), so the
-		// only path here is a programmer error in a lowering or rewrite.
-		// Reject it: emitting the input unchanged would silently drop the
-		// top-N restriction and drain every matching trace in the window.
-		return fmt.Errorf("%w: SearchTraceLimit with non-positive TraceLimit=%d", ErrUnsupported, n.TraceLimit)
-	}
-
 	if n.Complement != nil && n.Rank == nil {
 		return fmt.Errorf("%w: %s with a Complement and no Rank", ErrUnsupported, owner)
 	}

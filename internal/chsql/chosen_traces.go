@@ -49,6 +49,11 @@ func (e *emitter) chosenTracesQuery(n *chplan.ChosenTraces) (*QueryBuilder, erro
 		return nil, fmt.Errorf("%w: %s without a trace id or timestamp column", ErrUnsupported, owner)
 	}
 	if n.TraceLimit <= 0 {
+		// The lowering builds a choice only under a positive limit
+		// (internal/traceql/search_limit.go::stampSearchTraceLimit), so the
+		// only path here is a programmer error in a lowering or rewrite.
+		// Reject it: a SearchTraceLimit emitted without its choice would
+		// drain every matching trace in the window.
 		return nil, fmt.Errorf("%w: %s with non-positive TraceLimit=%d", ErrUnsupported, owner, n.TraceLimit)
 	}
 	rank, err := e.subqueryFrag(n.Rank)
