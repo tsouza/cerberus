@@ -40,6 +40,8 @@ import (
 //     row and not once per comparison. An event or link comparison's
 //     template reads its elements' values once into an array, which an
 //     arrayExists compares each literal with;
+//   - a membership test of more than maxNestedLogicalOperands literals of
+//     one kind, `x IN (…)`, tests membership in their list;
 //   - the fold's marks (spanset_chain_fold.go) write a run of operands whose
 //     own conjuncts are comparisons of one template as one arrayMap over
 //     their literals;
@@ -103,15 +105,28 @@ func literalTableAlias(i int) string {
 	return literalTablePrefix + strconv.Itoa(i+1)
 }
 
-// declare declares each list on q, as an array literal of its literals each
-// rendered as the comparison it came from renders it.
+// declare declares each list on q, as an array literal of its literals
+// each rendered as the comparison it came from renders it, but for a list of
+// floats: their shortest decimal texts in an array cast to Array(Float64)
+// once, which types each a Float64 as a comparison's `toFloat64(?)` does,
+// where a bound float costs the cast clickhouse-go writes around it.
 func (t *literalTables) declare(q *QueryBuilder) {
 	for i, lits := range t.lists {
 		elems := make([]Frag, len(lits))
+		floats := true
 		for j, l := range lits {
 			elems[j] = exprFrag(l)
+			if f, ok := l.(*chplan.LitFloat); ok {
+				elems[j] = InlineLit(f.V)
+			} else {
+				floats = false
+			}
 		}
-		q.WithValue(literalTableAlias(i), Array(elems...))
+		list := Array(elems...)
+		if floats {
+			list = Cast(list, "Array(Float64)")
+		}
+		q.WithValue(literalTableAlias(i), list)
 	}
 }
 
@@ -182,13 +197,55 @@ func literalComparisonOf(x chplan.Expr) (literalComparison, bool) {
 	return literalComparison{}, false
 }
 
-// listedLiteral reports whether x is a literal a list of literals holds.
+// listedLiteral reports whether x is a literal a list of literals holds: a
+// string, an integer, or a float that is finite and not a negative zero,
+// which the Builder writes in SQL syntax of its own.
 func listedLiteral(x chplan.Expr) bool {
-	switch x.(type) {
-	case *chplan.LitString, *chplan.LitInt, *chplan.LitFloat:
+	switch v := x.(type) {
+	case *chplan.LitString, *chplan.LitInt:
 		return true
+	case *chplan.LitFloat:
+		return listedFloat(v.V)
 	}
 	return false
+}
+
+// listedFloat reports whether a list of literals holds the float v.
+func listedFloat(v float64) bool {
+	return !math.IsInf(v, 0) && !math.IsNaN(v) && !(v == 0 && math.Signbit(v))
+}
+
+// sameLiteralKind reports whether a and b are literals of one kind.
+func sameLiteralKind(a, b chplan.Expr) bool {
+	switch a.(type) {
+	case *chplan.LitString:
+		_, ok := b.(*chplan.LitString)
+		return ok
+	case *chplan.LitInt:
+		_, ok := b.(*chplan.LitInt)
+		return ok
+	case *chplan.LitFloat:
+		_, ok := b.(*chplan.LitFloat)
+		return ok
+	}
+	return false
+}
+
+// listedInList returns, in the compact form, the alias of the list of v's
+// elements, for a membership test of more than maxNestedLogicalOperands
+// literals of one kind; `x IN <alias>` tests membership in the aliased
+// array as `x IN (<elements>)` does.
+func (b *Builder) listedInList(v *chplan.InList) (string, bool) {
+	t := b.literalTables()
+	if t == nil || len(v.List) <= maxNestedLogicalOperands {
+		return "", false
+	}
+	for _, e := range v.List {
+		if !listedLiteral(e) || !sameLiteralKind(v.List[0], e) {
+			return "", false
+		}
+	}
+	return t.alias(v.List), true
 }
 
 // templateHash hashes what c's template is: its kind, its operator, its
@@ -226,22 +283,8 @@ func (c literalComparison) templateHash(keys *exprKeys) (hash uint64, exact bool
 // sameTemplate reports whether c and o differ only in their literal, of one
 // kind.
 func (c literalComparison) sameTemplate(o literalComparison) bool {
-	if c.op != o.op || (c.nested == nil) != (o.nested == nil) {
+	if c.op != o.op || (c.nested == nil) != (o.nested == nil) || !sameLiteralKind(c.lit, o.lit) {
 		return false
-	}
-	switch c.lit.(type) {
-	case *chplan.LitString:
-		if _, ok := o.lit.(*chplan.LitString); !ok {
-			return false
-		}
-	case *chplan.LitInt:
-		if _, ok := o.lit.(*chplan.LitInt); !ok {
-			return false
-		}
-	case *chplan.LitFloat:
-		if _, ok := o.lit.(*chplan.LitFloat); !ok {
-			return false
-		}
 	}
 	if c.nested != nil {
 		n, m := c.nested, o.nested

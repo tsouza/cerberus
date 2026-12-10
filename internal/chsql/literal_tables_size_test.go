@@ -51,15 +51,16 @@ func (c distinctOperandClass) query(operands int) (string, int) {
 	return b.String() + c.tail, n
 }
 
-// The most SQL the compact form (literal_tables.go) writes for each distinct
-// operand of a query of distinctOperandClasses, once its arguments are
-// written in. A distinct operand writes its literal and a comma in each list
-// of literals the statement declares, which is one for a filter, whose
-// comparisons the matched-name column and both reads of the spans write
-// over the same list, and at most two for a chain, whose fold's marks read
-// one list and the matched-value columns another; and a chain's run of the
-// fold, about 8 bytes. Measured over 1,000 to 2,000 distinct operands:
-// 9 bytes for each `name > "a1234"` comparison, and 16 to 20 for each chain
+// The most SQL the compact form (literal_tables.go) whose folds leave out
+// their operands' disjunction writes for each distinct operand of a query of
+// distinctOperandClasses, once its arguments are written in. A distinct
+// operand writes its literal and a comma in each list of literals the
+// statement declares, which is one for a filter, whose comparisons the
+// matched-name column and both reads of the spans write over the same list,
+// and at most two for a chain, whose fold's marks read one list and the
+// matched-value columns another; and a chain's run of the fold, about 8
+// bytes. Measured over 1,000 to 2,000 distinct operands:
+// 9 bytes for each `name > "a1234"` comparison, and 13 to 23 for each chain
 // operand, whatever its value's own SQL (an unscoped attribute's is about
 // 100 bytes).
 const (
@@ -75,7 +76,8 @@ var compactGrowthOperands = [2]int{1_000, 2_000}
 // distinctOperandClasses as tall as the default size cap admits, lowered as
 // /api/search lowers it over the search window and the spans table,
 // renders a statement within the emitted-statement bound once its
-// arguments are written in; and its compact form grows by at most
+// arguments are written in; and its compact form whose folds leave out
+// their operands' disjunction grows by at most
 // maxCompactSQLBytesPerDistinctComparison for each distinct comparison of a
 // filter, and maxCompactSQLBytesPerDistinctOperand for each distinct
 // operand of a chain.

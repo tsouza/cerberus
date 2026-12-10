@@ -1092,6 +1092,16 @@ func (b *Builder) exprInList(v *chplan.InList) error {
 	if err := b.Expr(v.Left); err != nil {
 		return err
 	}
+	if alias, ok := b.listedInList(v); ok {
+		if v.Negated {
+			b.sb.WriteString(" NOT IN ")
+		} else {
+			b.sb.WriteString(" IN ")
+		}
+		b.sb.WriteString(alias)
+		b.sb.WriteByte(')')
+		return nil
+	}
 	if v.Negated {
 		b.sb.WriteString(" NOT IN (")
 	} else {
