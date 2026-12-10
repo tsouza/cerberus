@@ -19,6 +19,7 @@
     "month()",
     "quantile_over_time(0.90, demo_memory_usage_bytes[5m])",
     "quantile_over_time(0.99, demo_memory_usage_bytes[1m])",
-    "topk((scalar(vector(4)) + 2) / 2, demo_memory_usage_bytes)"
+    "topk((scalar(vector(4)) + 2) / 2, demo_memory_usage_bytes)",
+    "{__name__=~\"demo_latency_exp.*\"}"
   ]
 }
