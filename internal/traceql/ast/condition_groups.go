@@ -270,11 +270,14 @@ func (w *conditionWalk) same(a, b conditionRange) bool {
 
 // conditionKey is what OR branches are told apart by, condition by
 // condition: the attribute as it prints, the operator and the operand, as
-// the reference's deduplication keys them. An intrinsic prints in the
-// spelling the query wrote it in, where the reference prints it one way
-// whatever the spelling (#4755).
+// the reference's deduplication keys them. The reference prints an
+// intrinsic one way whatever scope spelled it (its parser reads
+// `span:name` as the intrinsic `name`), so the attribute prints with its
+// spelling dropped.
 func conditionKey(c FetchCondition) string {
-	return c.Attribute.String() + "\x00" + c.Op.String() + "\x00" + strconv.Quote(c.Operand.String())
+	a := c.Attribute
+	a.Spelling = IntrinsicNone
+	return a.String() + "\x00" + c.Op.String() + "\x00" + strconv.Quote(c.Operand.String())
 }
 
 // sequenceHashBits is the exponent of the Mersenne prime 2^61-1
