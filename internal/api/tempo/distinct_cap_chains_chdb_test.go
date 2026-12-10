@@ -122,11 +122,13 @@ func distinctChainAnswers() map[string]distinctChainAnswer {
 	}
 }
 
-// TestDistinctCapChainsAnswerTempo_ChDB pins #4721: a chain of each spanset
-// operator over distinctChainHeight distinct spanset filters, and the
-// tallest `>>` chain of them the default size cap admits, answer, on HTTP
+// TestDistinctCapChainsAnswerTempo_ChDB pins #4721: the tallest `~` chain of
+// distinct spanset filters the default size cap admits, and a chain of each
+// other spanset operator over distinctChainHeight of them, answer, on HTTP
 // and gRPC search, the spans reference Tempo answers, and exactly what a
-// short query reference Tempo answers the same answers.
+// short query reference Tempo answers the same answers. A `>>` chain answers
+// no span once it is taller than the seed's trees are deep, as Tempo's
+// does; the others answer spans at every height.
 func TestDistinctCapChainsAnswerTempo_ChDB(t *testing.T) {
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, regroupDDL)
@@ -202,10 +204,10 @@ func TestDistinctCapChainsAnswerTempo_ChDB(t *testing.T) {
 			return string(b), spans
 		}},
 	}
-	// The issue's chain fills the cap; ClickHouse analyses a statement over
-	// thousands of distinct filters for about a minute in chDB, so the other
-	// operators run at distinctChainHeight.
-	heights := map[string]int{">>": 0}
+	// A `~` chain, which answers spans at every height, fills the cap;
+	// chDB analyses a statement over thousands of distinct filters for
+	// about a minute, so the other operators run at distinctChainHeight.
+	heights := map[string]int{"~": 0}
 	for _, s := range surfaces {
 		for op, want := range distinctChainAnswers() {
 			t.Run(s.name+"/"+op, func(t *testing.T) {

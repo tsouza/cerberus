@@ -420,11 +420,12 @@ const (
 	foldRooted  = "_sf_rooted"
 	foldKept    = "_sf_kept"
 	// The WITH relation sharedFoldInputs declares, suffixed by the
-	// emitter's CTE counter, the array of marks a row of it carries, and
-	// the marks of a span.
+	// emitter's CTE counter, the array of marks a row of it carries, the
+	// marks of a span, and the gate a row's marks read.
 	foldRelation  = "_sf_rows_"
 	foldMarks     = "_sf_marks"
 	foldSpanMarks = "_sf_span_marks"
+	foldGate      = "_sf_gate"
 )
 
 // The positions of the parent, the span and the flags in a node tuple, and
@@ -480,24 +481,32 @@ func keepCols(names ...string) []Frag {
 // maxWrittenFoldOperands is the most distinct operands a fold reads from
 // the inputs that write each operand's filter where they read it
 // (writtenFoldInputs); a fold over more reads them from the inputs that
-// write each distinct filter once (sharedFoldInputs). ClickHouse analyses a
-// fold's statement in about the time it takes to run it, and the written
-// inputs cost it more for each distinct operand: measured on chDB 26.5 over
-// /api/search chains of 60 `>>` operations, over four distinct operands the
-// written inputs took 364 ms and the shared 378, over five 470 and 434, over
-// seven 499 and 454, over eleven 648 and 462, and over 100 distinct
-// operands 3.0 s and 0.86 s; past about 170 the written inputs' disjunction
-// nests past ClickHouse's max_parser_depth, which refuses the statement.
-const maxWrittenFoldOperands = 4
+// write each distinct filter once (sharedFoldInputs). Both read the same
+// rows; the written inputs cost ClickHouse more for each distinct operand,
+// and the shared ones a little more for any. Measured on ClickHouse 26.8
+// over 108,000 spans, the fold of a `>>` chain over 4 distinct operands took
+// 100 ms written and 128 ms shared (best of five), over 15 operands 172 and
+// 158, over 21 268 and 213, over 51 527 and 442, and over 100 1,553 and
+// 1,284; chDB 26.5 measured the same order within its noise. Past about 170
+// distinct operands ClickHouse refuses the written inputs' statement, whose
+// disjunction nests past max_parser_depth.
+const maxWrittenFoldOperands = 16
 
 // emitSpansetChainFold renders the chain's answer through the fold, from
 // the inputs that write each operand's filter where they read it
 // (writtenFoldInputs) for a chain of at most maxWrittenFoldOperands distinct
 // operands whose statement that keeps within the emitted-statement bound,
 // and from the inputs that write each distinct filter once
-// (sharedFoldInputs) otherwise.
+// (sharedFoldInputs) otherwise: with the disjunction of the operands' own
+// filters that lets ClickHouse prune what it reads while the statement keeps
+// within the bound, and without it past the bound.
 func (e *emitter) emitSpansetChainFold(c *spansetChain) error {
-	shared := func() error { return e.emitSpansetChainFoldFrom(c, e.sharedFoldInputs) }
+	shared := func() error {
+		return e.renderWithinBound(
+			func() error { return e.emitSpansetChainFoldFrom(c, e.sharedFoldInputs(true)) },
+			func() error { return e.emitSpansetChainFoldFrom(c, e.sharedFoldInputs(false)) },
+		)
+	}
 	if len(c.operands) > maxWrittenFoldOperands {
 		return shared()
 	}
@@ -506,8 +515,8 @@ func (e *emitter) emitSpansetChainFold(c *spansetChain) error {
 
 // foldInputs is what the fold's statement reads of the chain's operands.
 type foldInputs struct {
-	// rows is the rows of the chain's operands: the Scan's rows any
-	// operand's predicate admits.
+	// rows is the rows of the chain's operands: those of the spans the fold
+	// reads that an operand's predicate admits.
 	rows Frag
 	// nodes is one row per span the fold reads (foldNodesQuery), and marks
 	// the array of that span's flags, read in a row of nodes: one per
@@ -622,7 +631,7 @@ func (e *emitter) writtenFoldInputs(c *spansetChain) (foldInputs, error) {
 	var from Frag
 	var conds []Frag
 	if c.structural {
-		traceIn := InSubquery(Col(c.traceIDColumn), NewQuery().Select(Col(c.traceIDColumn)).From(rows).Frag())
+		traceIn := c.traceIn(rows)
 		window, err := e.foldTraceWindow(c)
 		if err != nil {
 			return foldInputs{}, err
@@ -654,33 +663,119 @@ func (e *emitter) writtenFoldInputs(c *spansetChain) (foldInputs, error) {
 // per distinct operand (operandMarks), which the operands' rows, the
 // trace-id bound and the fold's spans all read: the rows with their marks
 // are a WITH relation the statement declares, which ClickHouse inlines at
-// each reading, so each reads what writtenFoldInputs' inputs read.
-func (e *emitter) sharedFoldInputs(c *spansetChain) (foldInputs, error) {
-	var window []Frag
-	var implied []chplan.Expr
-	if c.structural {
+// each reading. With prune, the operands' rows also hold the disjunction of
+// the operands' predicates (operandMarks.pruning), a second writing of each,
+// which ClickHouse reads to prune what it scans as it reads
+// writtenFoldInputs'; without it, those reads prune by the gates alone.
+func (e *emitter) sharedFoldInputs(prune bool) func(*spansetChain) (foldInputs, error) {
+	return func(c *spansetChain) (foldInputs, error) {
+		var window []Frag
+		var implied []chplan.Expr
+		if c.structural {
+			var err error
+			if window, err = e.foldTraceWindow(c); err != nil {
+				return foldInputs{}, err
+			}
+			implied = c.traceWindowBounds()
+		}
+		m := c.operandMarks(implied)
+		own := make([]Frag, len(m.own))
+		for i, p := range m.own {
+			own[i] = InlineLit(1)
+			if p != nil {
+				own[i] = exprFrag(p)
+			}
+		}
+		var pruning Frag
+		if prune {
+			pruning = m.pruning(c.structural)
+		}
+		// The rows any operand admits hold one of the gates when every
+		// operand reads one: ClickHouse reads that disjunction to prune what
+		// it scans.
+		var bound chplan.Expr
+		if !slices.Contains(m.gateOf, 0) {
+			gates := make([]chplan.Expr, len(m.gates))
+			for i, g := range m.gates {
+				gates[i] = conjoinExprs(g)
+			}
+			bound = disjoinArms(gates)
+		}
+		name := foldRelation + strconv.Itoa(e.nextCTESeq())
+		// Each reading of the relation executes its body, as an inlined copy
+		// would: it carries the body's physical scans, and the declaration
+		// none.
+		bodyScans := 0
+		relation := func(b *Builder) { countPhysicalScans(bodyScans, BareIdent(name))(b) }
+		marked := Call("has", Col(foldMarks), InlineLit(1))
+		spanMarks := []Frag{As(Call("maxForEach", Col(foldMarks)), foldSpanMarks)}
+		// The operands' rows are the relation's own columns.
+		synthetic := []string{foldMarks}
+		if m.gateColumn(c.structural) {
+			synthetic = append(synthetic, foldGate)
+		}
+		var from Frag
+		var rows, nodes *QueryBuilder
 		var err error
-		if window, err = e.foldTraceWindow(c); err != nil {
+		if c.structural {
+			var boundFrag Frag
+			if bound != nil {
+				boundFrag = exprFrag(bound)
+			}
+			rows = NewQuery().Select(StarExcept(Star(), synthetic...)).From(relation).Where(appendNonNilFrags(nil, boundFrag, pruning, marked)...)
+			traceIn := c.traceIn(rows.Frag())
+			// The relation reads the trace window's spans. The reading that
+			// keeps every span of a trace, the fold's, keeps the traces the
+			// operands' rows hold; the others read the operands' rows, as
+			// writtenFoldInputs' do.
+			from, err = e.fromSpansScan(c.scan.Table, traceIDSetBound(traceIn))
+			nodes = c.foldNodesQuery(relation, []Frag{traceIn}, spanMarks)
+		} else {
+			// A chain of set operations reads the operands' rows alone: the
+			// Scan's rows within the gates' disjunction and, with prune, the
+			// disjunction of the operands' own conjuncts.
+			from, err = e.subqueryFrag(c.scanWithin(bound))
+			window = appendNonNilFrags(nil, pruning)
+			rows = NewQuery().Select(StarExcept(Star(), synthetic...)).From(relation).Where(marked)
+			nodes = c.foldNodesQuery(relation, []Frag{marked}, spanMarks)
+		}
+		if err != nil {
 			return foldInputs{}, err
 		}
-		implied = c.traceWindowBounds()
-	}
-	m := c.operandMarks(implied)
-	own := make([]Frag, len(m.own))
-	for i, p := range m.own {
-		own[i] = InlineLit(1)
-		if p != nil {
-			own[i] = exprFrag(p)
+		body, err := e.markedRows(c, m, own, from, window)
+		if err != nil {
+			return foldInputs{}, err
 		}
+		bodyScans = body.PhysicalScans
+		marks := Col(foldSpanMarks)
+		if c.rows != nil {
+			marks = Call("arrayPushBack", marks, Col(c.rowsFlag()))
+		}
+		return foldInputs{
+			rows:  rows.Frag(),
+			nodes: nodes,
+			marks: marks,
+			with:  func(sb *QueryBuilder) *QueryBuilder { return sb.With(name, Subquery(body)) },
+		}, nil
 	}
+}
+
+// markedRows renders the rows of from within window with their marks: each
+// operand's own conjuncts, own, gated by the gate its operand reads, 1 or 0
+// whatever the predicate's type, NULL reading as 0, as the if of a flag
+// column reads it. A gate is computed once for a row, in a column beneath
+// the marks (gateColumn): a lambda computes what it reads of its row once
+// for each element. The declaration counts no physical scan: each reading
+// of it carries the rendering's.
+func (e *emitter) markedRows(c *spansetChain, m operandMarks, own []Frag, from Frag, window []Frag) (PreRenderedSQL, error) {
 	params, arrays := []string{"_sf_m"}, []Frag{Array(own...)}
-	// The gate a mark reads: none, the one gate every operand's mark reads,
-	// or the gate an array of selectors names for each.
+	mark := Frag(BareIdent("_sf_m"))
 	var gate Frag
 	switch {
-	case len(m.gates) == 0:
+	case !m.gateColumn(c.structural):
 	case m.uniform():
 		gate = conjunctionFrag(m.gates[0])
+		mark = And(mark, Col(foldGate))
 	default:
 		gates := []Frag{InlineLit(1)}
 		for _, g := range m.gates {
@@ -690,83 +785,20 @@ func (e *emitter) sharedFoldInputs(c *spansetChain) (foldInputs, error) {
 		for i, k := range m.gateOf {
 			selectors[i] = InlineLit(k + 1)
 		}
+		gate = Array(gates...)
 		params, arrays = append(params, "_sf_g"), append(arrays, Array(selectors...))
-		gate = Subscript(Array(gates...), BareIdent("_sf_g"))
+		mark = And(mark, Subscript(Col(foldGate), BareIdent("_sf_g")))
 	}
-	// The rows any operand admits hold one of the gates when every operand
-	// reads one: ClickHouse reads that disjunction to prune what it scans.
-	var bound chplan.Expr
-	if !slices.Contains(m.gateOf, 0) {
-		for _, g := range m.gates {
-			bound = disjoin(bound, conjoinExprs(g))
-		}
-	}
-	name := foldRelation + strconv.Itoa(e.nextCTESeq())
-	// Each reading of the relation executes its body, as an inlined copy
-	// would: it carries the body's physical scans, and the declaration none.
-	bodyScans := 0
-	relation := func(b *Builder) { countPhysicalScans(bodyScans, BareIdent(name))(b) }
-	marked := Call("has", Col(foldMarks), InlineLit(1))
-	spanMarks := []Frag{As(Call("maxForEach", Col(foldMarks)), foldSpanMarks)}
-	var boundFrag Frag
-	if bound != nil {
-		boundFrag = exprFrag(bound)
-	}
-	var from Frag
-	var rows, nodes *QueryBuilder
-	var err error
-	if c.structural {
-		rows = NewQuery().Select(StarExcept(Star(), foldMarks)).From(relation).Where(appendNonNilFrags(nil, boundFrag, marked)...)
-		traceIn := InSubquery(Col(c.traceIDColumn), NewQuery().Select(Col(c.traceIDColumn)).From(rows.Frag()).Frag())
-		// The relation reads the trace window's spans; the reading that
-		// keeps every span of a trace, the fold's, keeps the traces the
-		// operands' rows hold, and the others keep the operands' rows, as
-		// writtenFoldInputs' do.
-		from, err = e.fromSpansScan(c.scan.Table, traceIDSetBound(traceIn))
-		nodes = c.foldNodesQuery(relation, []Frag{traceIn}, spanMarks)
+	body := NewQuery().Select(Star(), As(Call("arrayMap", append([]Frag{foldLambda(If(mark, InlineLit(1), InlineLit(0)), params...)}, arrays...)...), foldMarks))
+	if gate == nil {
+		body = body.From(from).Where(window...)
 	} else {
-		// A chain of set operations reads the operands' rows alone: the
-		// Scan's rows within the gates' disjunction.
-		from, err = e.subqueryFrag(c.scanWithin(bound))
-		rows = NewQuery().Select(StarExcept(Star(), foldMarks)).From(relation).Where(marked)
-		nodes = c.foldNodesQuery(relation, []Frag{marked}, spanMarks)
+		body = body.From(NewQuery().Select(Star(), As(gate, foldGate)).From(from).Where(window...).Frag())
 	}
-	if err != nil {
-		return foldInputs{}, err
-	}
-	// Where every operand reads the one gate, a chain of set operations
-	// reads only rows within it, and every mark holds it.
-	if !c.structural && m.uniform() {
-		gate = nil
-	}
-	mark := Frag(BareIdent("_sf_m"))
-	if gate != nil {
-		mark = And(mark, gate)
-	}
-	// A mark is 1 or 0 whatever its predicate's type, NULL reading as 0, as
-	// the if of a flag column reads it.
-	body := NewQuery().
-		Select(Star(), As(Call("arrayMap", append([]Frag{foldLambda(If(mark, InlineLit(1), InlineLit(0)), params...)}, arrays...)...), foldMarks)).
-		From(from).
-		Where(window...)
 	body.WithSchemaStrategies(e.strategies)
 	body.env = e
 	sql, args, err := body.subquerySQL()
-	if err != nil {
-		return foldInputs{}, err
-	}
-	bodyScans = body.physicalScans()
-	declared := PreRenderedSQL{SQL: sql, Args: args}
-	marks := Col(foldSpanMarks)
-	if c.rows != nil {
-		marks = Call("arrayPushBack", marks, Col(c.rowsFlag()))
-	}
-	return foldInputs{
-		rows:  rows.Frag(),
-		nodes: nodes,
-		marks: marks,
-		with:  func(sb *QueryBuilder) *QueryBuilder { return sb.With(name, Subquery(declared)) },
-	}, nil
+	return PreRenderedSQL{SQL: sql, Args: args, PhysicalScans: body.physicalScans()}, err
 }
 
 // operandMarks is how sharedFoldInputs writes the distinct operands'
@@ -816,6 +848,7 @@ func (c *spansetChain) operandMarks(implied []chplan.Expr) operandMarks {
 		if len(shared) == 0 {
 			continue
 		}
+		slices.Sort(ids)
 		key := fmt.Sprint(ids)
 		if _, ok := gateIndex[key]; !ok {
 			m.gates = append(m.gates, shared)
@@ -858,9 +891,63 @@ func (cs *conjunctClasses) of(x chplan.Expr) *conjunctClass {
 	return cl
 }
 
+// pruning is the disjunction of the operands' predicates, less the
+// conjuncts every row of the marked rows holds: an operand's own conjuncts
+// and its gate, which a chain of set operations whose every operand reads
+// the one gate holds in its rows already. ClickHouse reads it to prune what
+// it scans, as it reads writtenFoldInputs' disjunction of the predicates.
+// It is nil when an operand admits every row.
+func (m operandMarks) pruning(structural bool) Frag {
+	terms := make([]Frag, len(m.own))
+	for i, own := range m.own {
+		parts := appendNonNilExprs(nil, own)
+		if k := m.gateOf[i]; k > 0 && m.gateColumn(structural) {
+			parts = append(parts, m.gates[k-1]...)
+		}
+		if len(parts) == 0 {
+			return nil
+		}
+		terms[i] = conjunctionFrag(parts)
+	}
+	return disjunctionCall(terms)
+}
+
+// gateColumn reports whether the marked rows carry a gate column: when an
+// operand reads a gate, unless every operand of a chain of set operations
+// reads the one gate, which its rows hold already.
+func (m operandMarks) gateColumn(structural bool) bool {
+	return len(m.gates) > 0 && (structural || !m.uniform())
+}
+
 // uniform reports whether every operand reads the one gate.
 func (m operandMarks) uniform() bool {
 	return len(m.gates) == 1 && !slices.ContainsFunc(m.gateOf, func(k int) bool { return k != 1 })
+}
+
+// appendNonNilExprs appends the non-nil exprs to out.
+func appendNonNilExprs(out []chplan.Expr, exprs ...chplan.Expr) []chplan.Expr {
+	for _, x := range exprs {
+		if x != nil {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// disjunctionCall renders the disjunction of parts as one `or(…)` call,
+// which ClickHouse parses no deeper for each part, where a chain of `OR`
+// nests one parser level for each: a disjunction of a few hundred parts
+// passes max_parser_depth.
+func disjunctionCall(parts []Frag) Frag {
+	if len(parts) == 1 {
+		return parts[0]
+	}
+	return Call("or", parts...)
+}
+
+// traceIn is the membership of a span's trace in the traces of rows.
+func (c *spansetChain) traceIn(rows Frag) Frag {
+	return InSubquery(Col(c.traceIDColumn), NewQuery().Select(Col(c.traceIDColumn)).From(rows).Frag())
 }
 
 // scanWithin is the chain's Scan filtered by pred, the Scan itself for nil.
@@ -869,14 +956,6 @@ func (c *spansetChain) scanWithin(pred chplan.Expr) chplan.Node {
 		return c.scan
 	}
 	return &chplan.Filter{Input: c.scan, Predicate: pred}
-}
-
-// disjoin is a OR b, b when a is nil.
-func disjoin(a, b chplan.Expr) chplan.Expr {
-	if a == nil {
-		return b
-	}
-	return &chplan.Binary{Op: chplan.OpOr, Left: a, Right: b}
 }
 
 // traceWindowBounds are the conjuncts of the trace window a chain's

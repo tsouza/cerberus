@@ -12,21 +12,31 @@ import (
 	"github.com/tsouza/cerberus/internal/traceql/ast"
 )
 
-// maxFoldSQLBytesPerDistinctOperand is the most SQL a tall chain's statement
-// may grow by for each distinct spanset filter it adds, once its arguments
-// are written in. A distinct operand writes its own conjuncts once,
-// `(`Duration` > 1234), `, 21 bytes, and its step's packed run, `250890, `, 8
-// bytes: 28 to 30 bytes measured for each operator below, against about 300
-// when each filter was written with its window in its flag column, in the
-// operands' rows and in their trace-id bound (#4721). At this many bytes
-// the tallest such chain the default size cap admits, about 5,700 operands,
-// renders well within the emitted-statement bound.
-const maxFoldSQLBytesPerDistinctOperand = 32
+// The most SQL a tall chain's statement may hold for each distinct
+// `{ duration > k }` filter it reads, once its arguments are written in.
+//
+// A distinct operand writes its own conjuncts once in its mark,
+// `(`Duration` > 1234), `, 21 bytes, and its step's packed run, `250890, `,
+// 8 bytes: the tallest such chain the default size cap admits measured 28 to
+// 30 bytes for each, against about 300 when each filter was written with
+// its window in its flag column, in the operands' rows and in their
+// trace-id bound (#4721). maxFoldSQLBytesPerDistinctOperand leaves it well
+// within the emitted-statement bound.
+//
+// A statement within the bound writes each operand's filter once more in
+// the disjunction ClickHouse prunes the operands' rows by, for each reading
+// of those rows: once for a relation that answers with its right side's
+// rows, twice for a union relation, which answers with the rows of both. It
+// measured 49 to 51 bytes for each distinct operand, and 72 for `&>>`.
+const (
+	maxFoldSQLBytesPerDistinctOperand       = 32
+	maxPrunedFoldSQLBytesPerDistinctOperand = 80
+)
 
 // distinctFoldOperandCounts are the chain heights
-// TestSpansetChainFoldSQLGrowsByDistinctOperand measures the statement at,
-// each against the first.
-var distinctFoldOperandCounts = []int{1000, 2000, 4000}
+// TestSpansetChainFoldSQLGrowsByDistinctOperand measures the statement's
+// growth between.
+var distinctFoldOperandCounts = [2]int{1000, 2000}
 
 // distinctFoldChain is the chain of op whose operands are the distinct
 // filters `{ duration > 0 }` to `{ duration > operands-1 }`; repeating
@@ -46,10 +56,11 @@ func distinctFoldChain(op string, operands, repeating int) string {
 
 // TestSpansetChainFoldSQLGrowsByDistinctOperand pins #4721: a tall chain of
 // distinct spanset filters lowered as /api/search lowers it, over the search
-// window and the spans table, renders a statement that grows by at most
-// maxFoldSQLBytesPerDistinctOperand for each distinct operand, through the
-// fold over shared marks; the tallest such chain the default size cap admits
-// renders within the emitted-statement bound; and a tall chain repeating no
+// window and the spans table, renders through the fold over shared marks a
+// statement that grows by at most maxPrunedFoldSQLBytesPerDistinctOperand
+// for each distinct operand within the emitted-statement bound; the tallest
+// such chain the default size cap admits renders within the bound in at most
+// maxFoldSQLBytesPerDistinctOperand for each; and a tall chain repeating no
 // more than MaxWrittenFoldOperands filters keeps the fold over the filters
 // written where they are read.
 func TestSpansetChainFoldSQLGrowsByDistinctOperand(t *testing.T) {
@@ -58,9 +69,8 @@ func TestSpansetChainFoldSQLGrowsByDistinctOperand(t *testing.T) {
 	s := schema.DefaultOTelTraces()
 	emitCtx := chsql.WithSpansTable(context.Background(), s.SpansTable)
 	// statement emits q's search statement and returns its length once its
-	// arguments are written in, whether the fold rendered it, and whether
-	// the fold read shared marks.
-	statement := func(t *testing.T, q string) (size int64, folded, shared bool) {
+	// arguments are written in, and whether the fold read shared marks.
+	statement := func(t *testing.T, q string) (int64, bool) {
 		t.Helper()
 		expr, err := ast.Parse(q)
 		if err != nil {
@@ -75,45 +85,47 @@ func TestSpansetChainFoldSQLGrowsByDistinctOperand(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%d bytes of query: %.300v", len(q), err)
 		}
-		return chsql.InlinedLength(sql, args), strings.Contains(sql, "`_sf_kept`"), strings.Contains(sql, "`_sf_marks`")
+		if !strings.Contains(sql, "`_sf_kept`") {
+			t.Fatalf("%d bytes of query: not rendered by the fold", len(q))
+		}
+		return chsql.InlinedLength(sql, args), strings.Contains(sql, "`_sf_marks`")
 	}
 	for _, op := range []string{">>", "~", "!>>", "&>>"} {
 		t.Run(op, func(t *testing.T) {
 			t.Parallel()
-			tall := distinctFoldOperandCounts[0]
 			// One filter fewer than MaxWrittenFoldOperands: the last operand
 			// of a chain of structural relations reads the search window
 			// where the others read the trace window, a distinct operand of
 			// its own.
 			repeating := chsql.MaxWrittenFoldOperands - 1
-			if _, folded, shared := statement(t, distinctFoldChain(op, tall, repeating)); folded && shared {
+			if _, shared := statement(t, distinctFoldChain(op, distinctFoldOperandCounts[0], repeating)); shared {
 				t.Errorf("a chain repeating %d filters read shared marks; want them written where they are read", repeating)
 			}
-			base := int64(0)
-			for _, n := range distinctFoldOperandCounts {
-				size, folded, shared := statement(t, distinctFoldChain(op, n, 0))
-				if !folded || !shared {
-					t.Errorf("%d distinct operands: rendered by the fold %t, over shared marks %t; want both", n, folded, shared)
+			var sizes [2]int64
+			for i, n := range distinctFoldOperandCounts {
+				size, shared := statement(t, distinctFoldChain(op, n, 0))
+				if !shared {
+					t.Errorf("%d distinct operands: the fold did not read shared marks", n)
 				}
-				if n == tall {
-					base = size
-					continue
-				}
-				perOperand := float64(size-base) / float64(n-tall)
-				t.Logf("%d operands: %d bytes, %.1f bytes per operand past %d", n, size, perOperand, tall)
-				if perOperand > maxFoldSQLBytesPerDistinctOperand {
-					t.Errorf("%d operands: %.1f bytes per distinct operand past %d, past %d", n, perOperand, tall, maxFoldSQLBytesPerDistinctOperand)
-				}
+				sizes[i] = size
+			}
+			perOperand := float64(sizes[1]-sizes[0]) / float64(distinctFoldOperandCounts[1]-distinctFoldOperandCounts[0])
+			t.Logf("%d to %d operands: %d to %d bytes, %.1f bytes per operand", distinctFoldOperandCounts[0], distinctFoldOperandCounts[1], sizes[0], sizes[1], perOperand)
+			if perOperand > maxPrunedFoldSQLBytesPerDistinctOperand {
+				t.Errorf("%.1f bytes per distinct operand, past %d", perOperand, maxPrunedFoldSQLBytesPerDistinctOperand)
 			}
 			q, operands := distinctFoldChain(op, 1, 0), 1
 			for next := " " + op + " { duration > 1 }"; len(q)+len(next) <= schema.DefaultMaxQueryExpressionSizeBytes; next = " " + op + " { duration > " + strconv.Itoa(operands) + " }" {
 				q += next
 				operands++
 			}
-			size, _, _ := statement(t, q)
+			size, _ := statement(t, q)
 			t.Logf("the size cap's tallest chain: %d operands, %d bytes of query, %d of statement", operands, len(q), size)
 			if size > chsql.MaxEmittedSQLBytes {
 				t.Errorf("the size cap's tallest chain, %d operands, renders %d bytes, past the %d-byte bound", operands, size, chsql.MaxEmittedSQLBytes)
+			}
+			if perOperand := float64(size) / float64(operands); perOperand > maxFoldSQLBytesPerDistinctOperand {
+				t.Errorf("the size cap's tallest chain, %d operands, renders %.1f bytes for each, past %d", operands, perOperand, maxFoldSQLBytesPerDistinctOperand)
 			}
 		})
 	}

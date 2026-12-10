@@ -158,8 +158,9 @@ func chainHead(plan chplan.Node) chplan.Node {
 // two-rooted and duplicated spans and a span outside the trace window. The
 // relational rendering is the one the spec corpus checks against reference
 // Tempo; the fold renders a chain only where the relational rendering is
-// past the statement bound, and over the shared marks past a few distinct
-// operands.
+// past the statement bound, over the shared marks past a few distinct
+// operands, and over them without the operands' disjunction past the bound
+// again.
 func TestSpansetChainFoldMatchesRelational_ChDB(t *testing.T) {
 	db := chsqltest.OpenIsolatedChDB(t)
 	if _, err := db.Exec(anchorWindowSpansDDL); err != nil {
@@ -193,6 +194,7 @@ func TestSpansetChainFoldMatchesRelational_ChDB(t *testing.T) {
 			want := spanRows(t, db, relational, rargs)
 			for name, fold := range map[string]func(context.Context, chplan.Node) (string, []any, error){
 				"fold over written filters": chsql.FoldSpansetChainWritten, "fold over shared marks": chsql.FoldSpansetChainShared,
+				"fold over shared marks, unpruned": chsql.FoldSpansetChainSharedUnpruned,
 			} {
 				folded, fargs, err := fold(emitCtx, head)
 				if err != nil {

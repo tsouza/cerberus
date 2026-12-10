@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,22 +21,40 @@ import (
 	"github.com/tsouza/cerberus/test/perf/profile"
 )
 
+// foldCostDDL is the spans table as the OTel exporter shapes it: sorted by
+// service, span name and time, with its TraceId bloom filter and Duration
+// minmax index, over granules of foldCostGranule rows, so a read that keeps
+// the operands' filters prunes the granules they rule out and one that does
+// not reads them all.
+var foldCostDDL = fmt.Sprintf("CREATE TABLE otel_traces (TraceId String, SpanId String, ParentSpanId String, "+
+	"SpanName LowCardinality(String), SpanKind LowCardinality(String), Duration UInt64, Timestamp DateTime64(9), "+
+	"StatusCode LowCardinality(String), StatusMessage String, ScopeName String, ScopeVersion String, "+
+	"SpanAttributes Map(LowCardinality(String), String), ResourceAttributes Map(LowCardinality(String), String), "+
+	"ServiceName LowCardinality(String), "+
+	"INDEX idx_trace_id TraceId TYPE bloom_filter(0.001) GRANULARITY 1, INDEX idx_duration Duration TYPE minmax GRANULARITY 1"+
+	") ENGINE = MergeTree PARTITION BY toDate(Timestamp) ORDER BY (ServiceName, SpanName, toDateTime(Timestamp)) "+
+	"SETTINGS index_granularity = %d", foldCostGranule)
+
+// foldCostGranule is the rows of a granule of foldCostDDL: small enough that
+// the seed's few thousand spans make granules a filter on the span name can
+// rule out.
+const foldCostGranule = 64
+
 // foldCostSeed is foldCostTraces traces of ten spans, one every
 // foldCostTraceEvery from foldCostLead before the search window
 // (scanWindowEmitBounds) on: each a root over three children over two
-// grandchildren each, with durations spread over 1 to foldCostDurations
-// nanoseconds, so each `duration > k` filter of a chain matches spans of
-// its own.
+// grandchildren each, each span named one of foldCostNames names, so each
+// `name = "opK"` filter of a chain matches spans of its own.
 func foldCostSeed() string {
 	start, _ := scanWindowEmitBounds()
 	return fmt.Sprintf("INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, SpanName, SpanKind, Duration, Timestamp, "+
-		"StatusCode, StatusMessage, ScopeName, ScopeVersion, SpanAttributes, ResourceAttributes) "+
+		"StatusCode, StatusMessage, ScopeName, ScopeVersion, SpanAttributes, ResourceAttributes, ServiceName) "+
 		"SELECT leftPad(lower(hex(intDiv(number, 10))), 32, '0'), leftPad(lower(hex(number)), 16, '0'), "+
 		"multiIf(number %% 10 = 0, '', number %% 10 <= 3, leftPad(lower(hex(number - number %% 10)), 16, '0'), "+
-		"leftPad(lower(hex(number - 3)), 16, '0')), 'op', 'Server', cityHash64(number) %% %d + 1, "+
+		"leftPad(lower(hex(number - 3)), 16, '0')), concat('op', toString(cityHash64(number) %% %d)), 'Server', 1000, "+
 		"fromUnixTimestamp64Nano(toInt64(%d + intDiv(number, 10) * %d + number %% 10)), "+
-		"'Unset', '', '', '', map(), map('service.name', 'svc') FROM numbers(%d)",
-		foldCostDurations, start.Add(-foldCostLead).UnixNano(), foldCostTraceEvery.Nanoseconds(), foldCostTraces*10)
+		"'Unset', '', '', '', map(), map('service.name', 'svc'), 'svc' FROM numbers(%d)",
+		foldCostNames, start.Add(-foldCostLead).UnixNano(), foldCostTraceEvery.Nanoseconds(), foldCostTraces*10)
 }
 
 // The traces foldCostSeed holds: about 90 in the search window and 450 in
@@ -45,23 +64,46 @@ const (
 	foldCostTraces     = 1080
 	foldCostTraceEvery = 20 * time.Second
 	foldCostLead       = 3 * time.Hour
-	foldCostDurations  = 2000
+	foldCostNames      = 1000
 )
 
-// foldCostHeight is the chain height TestSpansetChainFoldSharedMarksCost_ChDB
-// compares the two fold inputs at, within the about 170 distinct operands up
-// to which ClickHouse parses the fold over written filters' statement; and
-// foldCostTallHeight one past it, whose fold over shared marks must answer.
-const (
-	foldCostHeight     = 100
-	foldCostTallHeight = 200
-)
+// foldNameChain is the chain of `>>` over the filters `{ name = "op0" }` to
+// `{ name = "op<operands-1>" }`, distinct, or repeating every repeating
+// operands when that is not 0.
+func foldNameChain(operations, repeating int) string {
+	var b strings.Builder
+	b.WriteString(`{ name = "op0" }`)
+	for i := 1; i <= operations; i++ {
+		k := i
+		if repeating > 0 {
+			k %= repeating
+		}
+		b.WriteString(` >> { name = "op` + strconv.Itoa(k) + `" }`)
+	}
+	return b.String()
+}
+
+// foldCostChains are the chains TestSpansetChainFoldSharedMarksCost_ChDB
+// compares the two fold inputs over, both under the about 170 distinct
+// operands up to which ClickHouse parses the fold over written filters'
+// statement: one past MaxWrittenFoldOperands distinct operands (the last
+// operand reads the search window, a distinct operand of its own), and 100
+// distinct operands. foldCostTallOperations is a chain past that, whose fold
+// over shared marks must answer.
+var foldCostChains = map[string]string{
+	"boundary": foldNameChain(2*chsql.MaxWrittenFoldOperands+1, chsql.MaxWrittenFoldOperands),
+	"100":      foldNameChain(99, 0),
+}
+
+const foldCostTallOperations = 199
 
 // The most the fold over shared marks may cost over the fold over written
-// filters of the same chain. Measured on chDB 26.5 over foldCostSeed at
-// foldCostHeight, the shared marks took 1.19 s to the written filters' 3.30
-// s and peaked at 176 MiB to their 192, reading the same 21,600 rows; each
-// bound leaves room for runner noise.
+// filters of the same chain at 100 distinct operands: measured on chDB 26.5
+// over foldCostSeed, 1.57 to 1.88 s against 4.52 to 4.76 s, reading the same
+// 17,840 rows, and on ClickHouse 26.8 1,284 ms against 1,553. At the
+// boundary the two cost about the same, which chDB's own timing noise
+// outweighs, so only the rows and memory are compared there. Each bound
+// leaves room for runner noise.
 const (
 	foldCostWallRatioBound   = 1.25
 	foldCostMemoryRatioBound = 1.15
@@ -79,18 +121,19 @@ const (
 )
 
 // TestSpansetChainFoldSharedMarksCost_ChDB pins #4721's perf obligation: the
-// fold over shared marks reads the rows the fold over written filters reads,
-// in no more wall time and peak memory, for a chain of distinct filters both
-// render (foldCostHeight), and the search statement of a chain past the
-// written filters' parse depth (foldCostTallHeight) answers, reading the rows
-// the shorter chain's reads.
+// fold over shared marks, as /api/search renders it, reads the rows the fold
+// over written filters reads, in no more wall time and peak memory, for each
+// of foldCostChains; and past the written filters' parse depth, the search
+// statement of a chain of distinct `duration` filters answers, and the fold
+// of a chain of distinct name filters prunes by the operands' disjunction
+// what it reads.
 func TestSpansetChainFoldSharedMarksCost_ChDB(t *testing.T) {
 	sess, err := chdb.NewSession("")
 	if err != nil {
 		t.Fatalf("open chdb session: %v", err)
 	}
 	t.Cleanup(func() { _, _ = foldQuery(sess, "DROP TABLE IF EXISTS otel_traces") })
-	for _, stmt := range []string{"DROP TABLE IF EXISTS otel_traces", anchorWindowSpansDDL, foldCostSeed()} {
+	for _, stmt := range []string{"DROP TABLE IF EXISTS otel_traces", foldCostDDL, foldCostSeed()} {
 		if _, err := foldQuery(sess, stmt); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
@@ -98,9 +141,9 @@ func TestSpansetChainFoldSharedMarksCost_ChDB(t *testing.T) {
 	start, end := scanWindowEmitBounds()
 	s := schema.DefaultOTelTraces()
 	emitCtx := chsql.WithSpansTable(context.Background(), s.SpansTable)
-	plan := func(t *testing.T, operands int) chplan.Node {
+	plan := func(t *testing.T, q string) chplan.Node {
 		t.Helper()
-		expr, err := ast.Parse(distinctFoldChain(">>", operands, 0))
+		expr, err := ast.Parse(q)
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
@@ -121,33 +164,38 @@ func TestSpansetChainFoldSharedMarksCost_ChDB(t *testing.T) {
 		}
 		return "SELECT count() FROM (" + profile.InlineArgs(sql, args) + ")"
 	}
-	t.Run(strconv.Itoa(foldCostHeight), func(t *testing.T) {
-		head := chainHead(plan(t, foldCostHeight))
-		written := counted(t, func() (string, []any, error) { return chsql.FoldSpansetChainWritten(emitCtx, head) })
-		shared := counted(t, func() (string, []any, error) { return chsql.FoldSpansetChainShared(emitCtx, head) })
-		wwall, wrows := foldBestRun(t, sess, written)
-		swall, srows := foldBestRun(t, sess, shared)
-		wpeak := foldPeakMemory(t, sess, written)
-		t.Logf("written: %d rows, %.3fs, %d MiB; shared: %d rows, %.3fs", wrows, wwall, wpeak>>20, srows, swall)
-		if srows != wrows {
-			t.Errorf("the shared marks read %d rows, the written filters %d", srows, wrows)
+	for name, chain := range foldCostChains {
+		t.Run(name, func(t *testing.T) {
+			head := chainHead(plan(t, chain))
+			written := counted(t, func() (string, []any, error) { return chsql.FoldSpansetChainWritten(emitCtx, head) })
+			shared := counted(t, func() (string, []any, error) { return chsql.FoldSpansetChainShared(emitCtx, head) })
+			wwall, wrows := foldBestRun(t, sess, written)
+			swall, srows := foldBestRun(t, sess, shared)
+			wpeak := foldPeakMemory(t, sess, written)
+			t.Logf("written: %d rows, %.3fs, %d MiB; shared: %d rows, %.3fs", wrows, wwall, wpeak>>20, srows, swall)
+			if srows != wrows {
+				t.Errorf("the shared marks read %d rows, the written filters %d", srows, wrows)
+			}
+			if ratio := swall / wwall; name != "boundary" && ratio > foldCostWallRatioBound {
+				t.Errorf("the shared marks took %.2fx the written filters' wall, past %.2fx", ratio, foldCostWallRatioBound)
+			}
+			bound := int64(foldCostMemoryRatioBound * float64(wpeak))
+			if _, err := foldQuery(sess, shared+foldMemorySettings(bound)); err != nil {
+				t.Errorf("the shared marks do not run within %.2fx the written filters' peak memory, %d bytes: %.300v", foldCostMemoryRatioBound, bound, err)
+			}
+		})
+	}
+	t.Run(strconv.Itoa(foldCostTallOperations), func(t *testing.T) {
+		search := plan(t, distinctFoldChain(">>", foldCostTallOperations+1, 0))
+		if _, err := foldQuery(sess, counted(t, func() (string, []any, error) { return chsql.Emit(emitCtx, search) })); err != nil {
+			t.Fatalf("the search statement: %.300v", err)
 		}
-		if ratio := swall / wwall; ratio > foldCostWallRatioBound {
-			t.Errorf("the shared marks took %.2fx the written filters' wall, past %.2fx", ratio, foldCostWallRatioBound)
-		}
-		bound := int64(foldCostMemoryRatioBound * float64(wpeak))
-		if _, err := foldQuery(sess, shared+foldMemorySettings(bound)); err != nil {
-			t.Errorf("the shared marks do not run within %.2fx the written filters' peak memory, %d bytes: %.300v", foldCostMemoryRatioBound, bound, err)
-		}
-	})
-	t.Run(strconv.Itoa(foldCostTallHeight), func(t *testing.T) {
-		search := func(operands int) string {
-			return counted(t, func() (string, []any, error) { return chsql.Emit(emitCtx, plan(t, operands)) })
-		}
-		_, short := foldBestRun(t, sess, search(foldCostHeight))
-		_, tall := foldBestRun(t, sess, search(foldCostTallHeight))
-		if tall != short {
-			t.Errorf("%d distinct operands read %d rows, %d read %d", foldCostTallHeight, tall, foldCostHeight, short)
+		head := chainHead(plan(t, foldNameChain(foldCostTallOperations, 0)))
+		_, pruned := foldBestRun(t, sess, counted(t, func() (string, []any, error) { return chsql.FoldSpansetChainShared(emitCtx, head) }))
+		_, unpruned := foldBestRun(t, sess, counted(t, func() (string, []any, error) { return chsql.FoldSpansetChainSharedUnpruned(emitCtx, head) }))
+		t.Logf("the fold read %d rows, %d without the operands' disjunction", pruned, unpruned)
+		if pruned >= unpruned {
+			t.Errorf("the fold read %d rows, and %d without the operands' disjunction; want fewer", pruned, unpruned)
 		}
 	})
 }

@@ -19,10 +19,19 @@ func FoldSpansetChainWritten(ctx context.Context, n chplan.Node) (string, []any,
 }
 
 // FoldSpansetChainShared is FoldSpansetChainWritten from the inputs that
-// write each distinct operand's filter once.
+// write each distinct operand's filter once, with the disjunction of their
+// own filters that prunes what ClickHouse reads.
 func FoldSpansetChainShared(ctx context.Context, n chplan.Node) (string, []any, error) {
 	return foldSpansetChain(ctx, n, func(e *emitter, c *spansetChain) error {
-		return e.emitSpansetChainFoldFrom(c, e.sharedFoldInputs)
+		return e.emitSpansetChainFoldFrom(c, e.sharedFoldInputs(true))
+	})
+}
+
+// FoldSpansetChainSharedUnpruned is FoldSpansetChainShared without that
+// disjunction, as a chain past the statement bound renders.
+func FoldSpansetChainSharedUnpruned(ctx context.Context, n chplan.Node) (string, []any, error) {
+	return foldSpansetChain(ctx, n, func(e *emitter, c *spansetChain) error {
+		return e.emitSpansetChainFoldFrom(c, e.sharedFoldInputs(false))
 	})
 }
 
