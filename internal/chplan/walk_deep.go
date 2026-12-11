@@ -31,7 +31,7 @@ package chplan
 // cannot fall behind the IR.
 func nodeExprs(n Node, visit func(Expr)) {
 	switch v := n.(type) {
-	case *Scan, *OneRow, *StepGrid, *NestedSetAnnotate, *SearchTraceLimit,
+	case *Scan, *OneRow, *StepGrid, *NestedSetAnnotate, *SearchTraceLimit, *ChosenTraces,
 		*Limit, *AbsentOverTime, *RangeLWR, *RangeWindowStaleResample,
 		*MetricsSecondStage, *InfoJoin, *UnionAll, *NaryVectorSetOp,
 		*CrossJoin, *StructuralJoin, *VectorJoin, *VectorSetOp, *SetOperation:

@@ -1,0 +1,130 @@
+# A windowed search returns every trace whose extent overlaps the request
+# window, [10:00:00, 10:30:00], and evaluates the query over all of the
+# trace's spans: reference Tempo fetches a trace whose earliest span start is
+# at or before the window's end and whose latest span end is at or after its
+# start (vparquet4 createTraceIterator), then runs the pipeline over every
+# span of it (engine.go, ExecuteSearch's second pass).
+#
+#   trace  root-op                    work
+#   ...c01 09:50:00, lasting 30m      09:55:00   every span starts before the
+#                                                window; the root ends in it
+#   ...c02 09:58:00                   10:05:00
+#   ...c03 09:40:00                   09:41:00   wholly before the window
+#   ...c04 10:40:00                   10:41:00   wholly after it
+#   ...c05 10:25:00                   10:35:00
+#   ...c06 09:59:00                   10:40:00   spans on both sides, none in it
+#
+# `root-op` matches c01, c02, c05 and c06: every matching span of c01, c02
+# and c06 lies outside the window.
+-- search_limit --
+20
+-- search_window --
+1767261600 1767263400
+-- query.traceql --
+{ name = "root-op" }
+-- seed --
+CREATE TABLE otel_traces (
+    TraceId String,
+    SpanId String,
+    ParentSpanId String,
+    SpanName String DEFAULT '',
+    Duration UInt64 DEFAULT 0,
+    Timestamp DateTime64(9),
+    ResourceAttributes Map(String, String) DEFAULT map(),
+    SpanAttributes Map(String, String) DEFAULT map(),
+    ServiceName String DEFAULT '',
+    StatusCode String DEFAULT '',
+    StatusMessage String DEFAULT '',
+    SpanKind String DEFAULT '',
+    ScopeName String DEFAULT '',
+    ScopeVersion String DEFAULT '',
+    Links Nested(TraceId String, SpanId String, TraceState String, Attributes Map(LowCardinality(String), String))
+) ENGINE = MergeTree ORDER BY (Timestamp, SpanId);
+INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, Timestamp, Duration, SpanName) VALUES
+    ('b0000000000000000000000000000c01', '0000000000010001', '', toDateTime64('2026-01-01 09:50:00', 9), 1800000000000, 'root-op'),
+    ('b0000000000000000000000000000c01', '0000000000010002', '0000000000010001', toDateTime64('2026-01-01 09:55:00', 9), 1000000000, 'work'),
+    ('b0000000000000000000000000000c02', '0000000000020001', '', toDateTime64('2026-01-01 09:58:00', 9), 1000000000, 'root-op'),
+    ('b0000000000000000000000000000c02', '0000000000020002', '0000000000020001', toDateTime64('2026-01-01 10:05:00', 9), 1000000000, 'work'),
+    ('b0000000000000000000000000000c03', '0000000000030001', '', toDateTime64('2026-01-01 09:40:00', 9), 1000000000, 'root-op'),
+    ('b0000000000000000000000000000c03', '0000000000030002', '0000000000030001', toDateTime64('2026-01-01 09:41:00', 9), 1000000000, 'work'),
+    ('b0000000000000000000000000000c04', '0000000000040001', '', toDateTime64('2026-01-01 10:40:00', 9), 1000000000, 'root-op'),
+    ('b0000000000000000000000000000c04', '0000000000040002', '0000000000040001', toDateTime64('2026-01-01 10:41:00', 9), 1000000000, 'work'),
+    ('b0000000000000000000000000000c05', '0000000000050001', '', toDateTime64('2026-01-01 10:25:00', 9), 1000000000, 'root-op'),
+    ('b0000000000000000000000000000c05', '0000000000050002', '0000000000050001', toDateTime64('2026-01-01 10:35:00', 9), 1000000000, 'work'),
+    ('b0000000000000000000000000000c06', '0000000000060001', '', toDateTime64('2026-01-01 09:59:00', 9), 1000000000, 'root-op'),
+    ('b0000000000000000000000000000c06', '0000000000060002', '0000000000060001', toDateTime64('2026-01-01 10:40:00', 9), 1000000000, 'work');
+-- expected_rows --
+[
+  ["root-op", {"__cerberus_name": "=root-op", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000010001", "__cerberus_traceID": "b0000000000000000000000000000c01"}, "2026-01-01T09:50:00Z", 1800000000000],
+  ["root-op", {"__cerberus_name": "=root-op", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000020001", "__cerberus_traceID": "b0000000000000000000000000000c02"}, "2026-01-01T09:58:00Z", 1000000000],
+  ["root-op", {"__cerberus_name": "=root-op", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000050001", "__cerberus_traceID": "b0000000000000000000000000000c05"}, "2026-01-01T10:25:00Z", 1000000000],
+  ["root-op", {"__cerberus_name": "=root-op", "__cerberus_parentSpanID": "", "__cerberus_spanID": "0000000000060001", "__cerberus_traceID": "b0000000000000000000000000000c06"}, "2026-01-01T09:59:00Z", 1000000000]
+]
+-- parity --
+oracle: tempo
+endpoint: /api/search
+scope: full
+-- args --
+[0] string = "root-op"
+[1] string = "="
+[2] string = ""
+[3] string = ""
+[4] string = "root-op"
+[5] string = "root-op"
+[6] int64 = 1767261600000000000
+[7] int64 = 1767263400000000000
+[8] string = "root-op"
+[9] int64 = 1767258000000000000
+[10] int64 = 1767267000000000000
+[11] int64 = 20
+[12] int64 = 1767258000000000000
+[13] int64 = 1767267000000000000
+[14] int64 = 20
+[15] int64 = 1767263400000000000
+[16] int64 = 1767261600000000000
+[17] int64 = 1767258000000000000
+[18] int64 = 1767267000000000000
+-- args_optimized --
+[0] string = "__cerberus_traceID"
+[1] string = "__cerberus_parentSpanID"
+[2] string = "__cerberus_spanID"
+[3] string = "__cerberus_name"
+[4] string = "root-op"
+[5] string = "="
+[6] string = ""
+[7] string = ""
+[8] string = "root-op"
+[9] string = "root-op"
+[10] int64 = 1767261600000000000
+[11] int64 = 1767263400000000000
+[12] string = "root-op"
+[13] int64 = 1767258000000000000
+[14] int64 = 1767267000000000000
+[15] int64 = 20
+[16] int64 = 1767258000000000000
+[17] int64 = 1767267000000000000
+[18] int64 = 20
+[19] int64 = 1767263400000000000
+[20] int64 = 1767261600000000000
+[21] int64 = 1767258000000000000
+[22] int64 = 1767267000000000000
+-- chplan --
+Project [TraceId, SpanId, Timestamp, FnIf((SpanName = "root-op"), FnIfNull(FnConcat("=", FnToString(SpanName)), ""), "") AS __cerberus_name]
+  SearchTraceLimit traceLimit=20 rank=second-child complement=third-child overlap=[1767261600000000000,1767263400000000000] trace=[1767258000000000000,1767267000000000000]
+    Filter predicate=(((SpanName = "root-op") AND (Timestamp >= FnFromUnixNanos(1767258000000000000))) AND (Timestamp <= FnFromUnixNanos(1767267000000000000)))
+      Scan(otel_traces, columns=[Duration, ParentSpanId, ResourceAttributes, SpanId, SpanName, Timestamp, TraceId])
+    Filter predicate=(((SpanName = "root-op") AND (Timestamp >= FnFromUnixNanos(1767261600000000000))) AND (Timestamp <= FnFromUnixNanos(1767263400000000000)))
+      Scan(otel_traces, columns=[Duration, ParentSpanId, ResourceAttributes, SpanId, SpanName, Timestamp, TraceId])
+    Filter predicate=(((SpanName = "root-op") AND (Timestamp >= FnFromUnixNanos(1767258000000000000))) AND (Timestamp <= FnFromUnixNanos(1767267000000000000)))
+      Scan(otel_traces, columns=[Duration, ParentSpanId, ResourceAttributes, SpanId, SpanName, Timestamp, TraceId])
+-- settings --
+enable_analyzer=1
+enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
+log_comment=cerb:project
+max_bytes_before_external_group_by=536870912
+max_bytes_before_external_sort=536870912
+use_query_condition_cache=1
+-- sql --
+SELECT `TraceId`, `SpanId`, `Timestamp`, if((`SpanName` = ?), ifNull(concat(?, toString(`SpanName`)), ?), ?) AS `__cerberus_name` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` PREWHERE (`SpanName` = ?) AND `TraceId` GLOBAL IN (WITH (SELECT groupArray(`TraceId`) FROM (SELECT `TraceId` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` PREWHERE (`SpanName` = ?) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?))) GROUP BY `TraceId` ORDER BY min(`Timestamp`) DESC, `TraceId` LIMIT 20)) AS _cerberus_chosen_first, (SELECT groupArray(`TraceId`) FROM (SELECT `TraceId` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` PREWHERE (`SpanName` = ?) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)) AND (length(`_cerberus_chosen_first`) < ?)) WHERE length(_cerberus_chosen_first) < 20 AND NOT has(_cerberus_chosen_first, `TraceId`) GROUP BY `TraceId` ORDER BY min(`Timestamp`) DESC, `TraceId`)) AS _cerberus_candidates, _cerberus_candidate_ids AS (SELECT arrayJoin(_cerberus_candidates) AS `TraceId`) SELECT arrayJoin(arrayConcat(_cerberus_chosen_first, arraySlice((SELECT groupArray(`TraceId`) FROM _cerberus_candidate_ids WHERE `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT `TraceId` AS `TraceId`, min(toUnixTimestamp64Nano(`Timestamp`)) AS `_cerb_trace_start_ns`, max((toUnixTimestamp64Nano(`Timestamp`) + toInt64(`Duration`))) AS `_cerb_trace_end_ns` FROM (SELECT `TraceId`, `Timestamp`, `Duration` FROM `otel_traces` WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)) AND `TraceId` IN (SELECT `TraceId` FROM (SELECT * FROM _cerberus_candidate_ids)) AND (length(`_cerberus_chosen_first`) < ?)) GROUP BY `TraceId` HAVING ((`_cerb_trace_start_ns` <= ?) AND (`_cerb_trace_end_ns` >= ?))))), 1, 20 - length(_cerberus_chosen_first)))) AS `TraceId`) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)))
+-- sql_optimized --
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if((`SpanName` = ?), ifNull(concat(?, toString(`SpanName`)), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` PREWHERE (`SpanName` = ?) AND `TraceId` GLOBAL IN (WITH (SELECT groupArray(`TraceId`) FROM (SELECT `TraceId` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` PREWHERE (`SpanName` = ?) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?))) GROUP BY `TraceId` ORDER BY min(`Timestamp`) DESC, `TraceId` LIMIT 20)) AS _cerberus_chosen_first, (SELECT groupArray(`TraceId`) FROM (SELECT `TraceId` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` PREWHERE (`SpanName` = ?) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)) AND (length(`_cerberus_chosen_first`) < ?)) WHERE length(_cerberus_chosen_first) < 20 AND NOT has(_cerberus_chosen_first, `TraceId`) GROUP BY `TraceId` ORDER BY min(`Timestamp`) DESC, `TraceId`)) AS _cerberus_candidates, _cerberus_candidate_ids AS (SELECT arrayJoin(_cerberus_candidates) AS `TraceId`) SELECT arrayJoin(arrayConcat(_cerberus_chosen_first, arraySlice((SELECT groupArray(`TraceId`) FROM _cerberus_candidate_ids WHERE `TraceId` GLOBAL IN (SELECT `TraceId` FROM (SELECT `TraceId` AS `TraceId`, min(toUnixTimestamp64Nano(`Timestamp`)) AS `_cerb_trace_start_ns`, max((toUnixTimestamp64Nano(`Timestamp`) + toInt64(`Duration`))) AS `_cerb_trace_end_ns` FROM (SELECT `TraceId`, `Timestamp`, `Duration` FROM `otel_traces` WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)) AND `TraceId` IN (SELECT `TraceId` FROM (SELECT * FROM _cerberus_candidate_ids)) AND (length(`_cerberus_chosen_first`) < ?)) GROUP BY `TraceId` HAVING ((`_cerb_trace_start_ns` <= ?) AND (`_cerb_trace_end_ns` >= ?))))), 1, 20 - length(_cerberus_chosen_first)))) AS `TraceId`) WHERE (`Timestamp` >= fromUnixTimestamp64Nano(?)) AND (`Timestamp` <= fromUnixTimestamp64Nano(?)))

@@ -6,29 +6,26 @@ import (
 	"testing"
 )
 
-// TestCleanLenient pins the token stream the lenient cleanup produces, case
-// by case for each of its rules, independently of whether the cleaned query
-// then parses.
+// TestCleanLenient pins the query the lenient cleanup writes back, case by
+// case for each of its rules, independently of whether it then parses: the
+// tokens kept, one space between two of them and none after one that opens
+// an attribute, as reference Tempo writes them (rebuildQuery).
 func TestCleanLenient(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range cleanLenientCases {
-		toks, err := tokenize(tc.query)
-		if err != nil {
-			t.Fatalf("tokenize(%q): %v", tc.query, err)
-		}
-		cleaned, ok := cleanLenient(toks)
+		got, ok := lenientQuery(tc.query)
 		if !ok {
-			t.Fatalf("cleanLenient(%q) left nothing", tc.query)
+			t.Fatalf("lenientQuery(%q) left nothing", tc.query)
 		}
-		if got := renderTokens(cleaned); got != tc.want {
-			t.Errorf("cleanLenient(%q) = %s, want %s", tc.query, got, tc.want)
+		if got != tc.want {
+			t.Errorf("lenientQuery(%q) = %s, want %s", tc.query, got, tc.want)
 		}
 	}
 }
 
 // cleanLenientCases are the queries TestCleanLenient cleans, each with the
-// token stream it cleans to.
+// query it writes back.
 var cleanLenientCases = []struct{ query, want string }{
 	// The operator of a matcher with no value goes; a complete matcher
 	// stays.
@@ -72,12 +69,8 @@ var cleanLenientCases = []struct{ query, want string }{
 func TestCleanLenientLeavesNothing(t *testing.T) {
 	t.Parallel()
 	for _, q := range []string{`&&`, `|| &&`} {
-		toks, err := tokenize(q)
-		if err != nil {
-			t.Fatalf("tokenize(%q): %v", q, err)
-		}
-		if cleaned, ok := cleanLenient(toks); ok {
-			t.Errorf("cleanLenient(%q) = %s, want nothing left", q, renderTokens(cleaned))
+		if cleaned, ok := lenientQuery(q); ok {
+			t.Errorf("lenientQuery(%q) = %s, want nothing left", q, cleaned)
 		}
 	}
 }

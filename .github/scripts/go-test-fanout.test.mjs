@@ -16,7 +16,7 @@ import { FANOUT, judge, parseInvocation, planCommands, readTestEvents, tagArgs }
 const SCRIPT = fileURLToPath(new URL('./go-test-fanout.mjs', import.meta.url));
 
 const PROM = 'github.com/tsouza/cerberus/internal/api/prom';
-const OTHER = 'github.com/tsouza/cerberus/internal/chsql';
+const OTHER = 'github.com/tsouza/cerberus/internal/solver';
 const FLAGS = ['-timeout', '10m', '-tags', 'chdb', '-count=1'];
 
 function inventoryOf(pkg, names) {

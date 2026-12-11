@@ -53,9 +53,20 @@ import { assertExecuted, parseTestInventory, partitionTests, selectorTests, test
  * to 1172s; the name-hash partition splits that 291/354/331/197s four ways,
  * where three ways put 727s on one process (a few fold-family tests of
  * 80-213s each share a partition).
+ *
+ * internal/api/tempo: the whole package took 464s on ubuntu-latest; its
+ * tests of TraceQL chains of thousands of distinct filters, which chDB folds
+ * for one to four minutes each, add about ten minutes more. Four ways put
+ * the two longest, the name and nested-set filter chains, on processes of
+ * their own.
+ *
+ * internal/chsql: the whole package took 542s on ubuntu-latest, and the
+ * nested-set chain cost sentinel adds about two minutes.
  */
 export const FANOUT = {
   'github.com/tsouza/cerberus/internal/api/prom': 4,
+  'github.com/tsouza/cerberus/internal/api/tempo': 4,
+  'github.com/tsouza/cerberus/internal/chsql': 2,
 };
 
 /**

@@ -100,6 +100,8 @@ func TestIsSliceInvariant_UnregisteredKinds(t *testing.T) {
 	// default-denied — neither is a simple sliced row stream.
 	// TraceLookupFilter is default-denied: it is a TraceQL span-search filter
 	// whose lookups aggregate whole traces, not a sliced row stream.
+	// ChosenTraces is default-denied: it ranks whole traces to a capped set of
+	// trace ids, not a sliced row stream.
 	// HistogramProjection is default-denied too: like
 	// HistogramQuantileNative, it aggregates bucket columns per
 	// group from its input rather than passing a sliced row stream through

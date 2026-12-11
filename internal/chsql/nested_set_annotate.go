@@ -3,8 +3,10 @@ package chsql
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/tsouza/cerberus/internal/chplan"
+	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // nestedSetPathElemHalf is the zero-padded decimal width of each half of
@@ -159,7 +161,7 @@ func (e *emitter) emitNestedSetAnnotate(n *chplan.NestedSetAnnotate) error {
 		if err := requireSpansScanWindow(e.ctxSpansTable, n.SpansTable, n.TimestampColumn, n.WindowStartNano, n.WindowEndNano); err != nil {
 			return err
 		}
-		scope = boundedRootScopeFrag(n.SpansTable, n.TraceIDColumn, n.ParentSpanIDColumn, n.TimestampColumn, n.TraceLimit, n.WindowStartNano, n.WindowEndNano)
+		scope = boundedRootScopeFrag(n.RootScope())
 	} else {
 		scope, err = e.traceScopeFrag(n.Input, inputTraceID)
 		if err != nil {
@@ -500,24 +502,67 @@ func (e *emitter) buildNestedSetNumbering(n *chplan.NestedSetAnnotate, scope Fra
 //   - anything else (Filter over Scan is the leaf shape) — exact:
 //     `(SELECT <tid> FROM <node>)`, same as the input re-render the
 //     scope replaces, but on plans where it is just a pruned scan.
+//
+// A chain of spanset operations too tall to render relationally, which the
+// fold renders (spansetChain.folds), takes instead the traces of rows that
+// hold every span of its operands (spansetChain.scopeRows), read once rather
+// than once per operand, when its operands are nested-set filters, each of
+// which would write a numbering of its own, or when the union of their
+// scopes is past the emitted-statement bound: every output row is one of
+// those spans.
 func (e *emitter) traceScopeFrag(n chplan.Node, traceIDCol string) (Frag, error) {
+	return e.traceScope(n, traceIDCol, true)
+}
+
+// traceScope is traceScopeFrag, which reads a folded chain's operands' spans
+// in place of the union of their scopes when chains is set.
+func (e *emitter) traceScope(n chplan.Node, traceIDCol string, chains bool) (Frag, error) {
+	var left, right chplan.Node
 	switch t := n.(type) {
 	case *chplan.SetOperation:
-		return e.unionTraceScopeFrag(t.Left, t.Right, traceIDCol)
+		left, right = t.Left, t.Right
 	case *chplan.StructuralJoin:
-		return e.unionTraceScopeFrag(t.Left, t.Right, traceIDCol)
+		left, right = t.Left, t.Right
 	case *chplan.Limit:
-		return e.traceScopeFrag(t.Input, traceIDCol)
+		return e.traceScope(t.Input, traceIDCol, chains)
 	case *chplan.Project:
 		if projectsBareColumn(t, traceIDCol) {
-			return e.traceScopeFrag(t.Input, traceIDCol)
+			return e.traceScope(t.Input, traceIDCol, chains)
 		}
 	}
+	if left != nil {
+		return e.relationTraceScope(n, left, right, traceIDCol, chains)
+	}
+	return e.leafTraceScopeFrag(n, traceIDCol)
+}
+
+// relationTraceScope is traceScope of n, a set operation or a structural
+// relation over left and right: the union of their scopes, or, with chains
+// set, the scope of a folded chain's operands' spans where traceScopeFrag
+// takes it.
+func (e *emitter) relationTraceScope(n, left, right chplan.Node, traceIDCol string, chains bool) (Frag, error) {
+	union := func() (Frag, error) { return e.unionTraceScopeFrag(left, right, traceIDCol) }
+	if !chains {
+		return union()
+	}
+	chain, ok := e.spansetChainOf(n)
+	if !ok || !chain.folds(e.literals != nil) {
+		return union()
+	}
+	rows := func() (Frag, error) { return e.leafTraceScopeFrag(chain.scopeRows(), traceIDCol) }
+	if chain.annotate != nil {
+		return rows()
+	}
+	return e.fragWithinBound(union, rows)
+}
+
+// leafTraceScopeFrag renders `(SELECT <traceIDCol> FROM <n>)`, the
+// leaf-scope exact form.
+func (e *emitter) leafTraceScopeFrag(n chplan.Node, traceIDCol string) (Frag, error) {
 	sub, err := e.subqueryFrag(n)
 	if err != nil {
 		return nil, err
 	}
-	// `(SELECT <traceIDCol> FROM <sub>)` — the leaf-scope exact form.
 	return NewQuery().Select(Col(traceIDCol)).From(sub).Frag(), nil
 }
 
@@ -569,7 +614,71 @@ func (e *emitter) traceScopeFrag(n chplan.Node, traceIDCol string) (Frag, error)
 // conjuncts mirror tsBound on the traceql side (`Timestamp >=/<=
 // fromUnixTimestamp64Nano(nano)`), and because both call sites pass the SAME
 // nanos the numbering scope and leaf gate stay byte-identical.
-func boundedRootScopeFrag(spansTable, traceIDCol, parentCol, tsCol string, limit, startNano, endNano int64) Frag {
+//
+// When s carries a trace window wider than the request window
+// (BoundedTraceScope.Overlap), fewer than limit roots in the request window
+// are complemented by the newest roots in the trace window whose trace
+// overlaps the request window: the choice chplan.ChosenTraces renders, over
+// root rows (boundedRootRows). Every site renders the same choice from the
+// same scope, as above.
+func boundedRootScopeFrag(s *chplan.BoundedTraceScope) Frag {
+	overlap, complemented := s.Overlap()
+	if !complemented {
+		return newestRootsFrag(s.SpansTable, s.TraceIDColumn, s.ParentSpanIDColumn, s.TimestampColumn, s.TraceLimit, s.WindowStartNano, s.WindowEndNano)
+	}
+	chosen := &chplan.ChosenTraces{
+		Rank:            boundedRootRows(s, s.WindowStartNano, s.WindowEndNano),
+		Complement:      boundedRootRows(s, s.TraceStartNano, s.TraceEndNano),
+		TraceLimit:      s.TraceLimit,
+		Overlap:         overlap,
+		TraceIDColumn:   s.TraceIDColumn,
+		TimestampColumn: s.TimestampColumn,
+	}
+	return func(b *Builder) {
+		q, err := b.subEmitter().chosenTracesQuery(chosen)
+		if err != nil {
+			if b.err == nil {
+				b.err = err
+			}
+			return
+		}
+		q.Frag()(b)
+	}
+}
+
+// boundedRootRows is the root spans of s's spans table — the spans whose
+// parent id is one of the parentless ids — starting between startNano and
+// endNano, a zero side unbounded.
+func boundedRootRows(s *chplan.BoundedTraceScope, startNano, endNano int64) chplan.Node {
+	ids := schema.ParentlessSpanIDs()
+	parentless := make([]chplan.Expr, len(ids))
+	for i, id := range ids {
+		parentless[i] = &chplan.LitString{V: id}
+	}
+	pred := chplan.Expr(&chplan.InList{Left: &chplan.ColumnRef{Name: s.ParentSpanIDColumn}, List: parentless})
+	if startNano != 0 {
+		pred = &chplan.Binary{Op: chplan.OpAnd, Left: pred, Right: chplan.TimestampBound(chplan.OpGe, time.Unix(0, startNano), s.TimestampColumn)}
+	}
+	if endNano != 0 {
+		pred = &chplan.Binary{Op: chplan.OpAnd, Left: pred, Right: chplan.TimestampBound(chplan.OpLe, time.Unix(0, endNano), s.TimestampColumn)}
+	}
+	return &chplan.Filter{
+		Input: &chplan.Scan{
+			Table:   s.SpansTable,
+			Columns: []string{s.TraceIDColumn, s.ParentSpanIDColumn, s.TimestampColumn},
+			Roles: []chplan.Column{
+				{Name: s.TraceIDColumn, Role: chplan.RoleTraceID},
+				{Name: s.ParentSpanIDColumn, Role: chplan.RoleParentSpanID},
+				{Name: s.TimestampColumn, Role: chplan.RoleTimestamp},
+			},
+		},
+		Predicate: pred,
+	}
+}
+
+// newestRootsFrag is the top-N newest roots between startNano and endNano:
+// boundedRootScopeFrag with no complement.
+func newestRootsFrag(spansTable, traceIDCol, parentCol, tsCol string, limit, startNano, endNano int64) Frag {
 	where := []Frag{parentlessFrag(Col(parentCol))}
 	if startNano != 0 {
 		where = append(where, Gte(Col(tsCol), Call("fromUnixTimestamp64Nano", InlineLit(startNano))))
@@ -591,11 +700,11 @@ func boundedRootScopeFrag(spansTable, traceIDCol, parentCol, tsCol string, limit
 // unionTraceScopeFrag renders `(<scope(left)> UNION ALL <scope(right)>)`
 // — the union of the two arms' trace-id scopes.
 func (e *emitter) unionTraceScopeFrag(left, right chplan.Node, traceIDCol string) (Frag, error) {
-	l, err := e.traceScopeFrag(left, traceIDCol)
+	l, err := e.traceScope(left, traceIDCol, false)
 	if err != nil {
 		return nil, err
 	}
-	r, err := e.traceScopeFrag(right, traceIDCol)
+	r, err := e.traceScope(right, traceIDCol, false)
 	if err != nil {
 		return nil, err
 	}

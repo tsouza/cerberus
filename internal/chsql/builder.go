@@ -61,6 +61,11 @@ type Builder struct {
 	// behaviour exactly.
 	env *emitter
 
+	// chainKeys hashes the operands of the long logical chains this Builder
+	// renders (logical_chain.go), each node once however many nested chains
+	// hold it; nil until the first long chain.
+	chainKeys *exprKeys
+
 	// err is the first error Expr encountered while rendering into this
 	// Builder, first-error-wins. It exists because Frag has no error
 	// return (`func(b *Builder)`), so an expression embedded via a
@@ -712,7 +717,7 @@ func (b *Builder) exprBoundedTraceScope(s *chplan.BoundedTraceScope) error {
 	}
 	InSubquery(
 		Col(s.TraceIDColumn),
-		boundedRootScopeFrag(s.SpansTable, s.TraceIDColumn, s.ParentSpanIDColumn, s.TimestampColumn, s.TraceLimit, s.WindowStartNano, s.WindowEndNano),
+		boundedRootScopeFrag(s),
 	)(b)
 	return nil
 }
@@ -881,13 +886,7 @@ func (b *Builder) exprNestedArrayExists(n *chplan.NestedArrayExists) error {
 		return nil
 	}
 	b.sb.WriteString("arrayExists(x -> ")
-	elem := BareIdent("x")
-	if n.Key != "" {
-		elem = Subscript(elem, Lit(n.Key))
-	}
-	if n.Numeric {
-		elem = Call(string(chplan.FnToFloat64OrNull), elem)
-	}
+	elem := nestedElementValue(n, BareIdent("x"))
 	switch n.Op {
 	case chplan.OpMatch, chplan.OpNotMatch:
 		b.regexMatcher(n.Op, elem, subjectPlain, n.Value)
@@ -907,6 +906,19 @@ func (b *Builder) exprNestedArrayExists(n *chplan.NestedArrayExists) error {
 	b.QualIdent(n.Column, n.SubField)
 	b.sb.WriteByte(')')
 	return nil
+}
+
+// nestedElementValue renders the value a value comparison of n reads off
+// elem, an element of n's nested sub-field: the element's entry for n.Key
+// (the element itself for none), as a number when n.Numeric.
+func nestedElementValue(n *chplan.NestedArrayExists, elem Frag) Frag {
+	if n.Key != "" {
+		elem = Subscript(elem, Lit(n.Key))
+	}
+	if n.Numeric {
+		elem = Call(string(chplan.FnToFloat64OrNull), elem)
+	}
+	return elem
 }
 
 // anchoredRegexPattern wraps a chplan.OpMatch / chplan.OpNotMatch
@@ -1003,6 +1015,9 @@ func anchoredRegexMatch(op chplan.BinaryOp, subject Frag, reading subjectReading
 }
 
 func (b *Builder) exprBinary(bx *chplan.Binary) error {
+	if operands, long := longLogicalChain(bx); long {
+		return b.exprLogicalChain(bx.Op, operands)
+	}
 	switch bx.Op {
 	case chplan.OpMatch, chplan.OpNotMatch:
 		b.regexMatcher(bx.Op, func(fb *Builder) { _ = fb.Expr(bx.Left) }, readingOf(bx.Left), bx.Right)
@@ -1076,6 +1091,16 @@ func (b *Builder) exprInList(v *chplan.InList) error {
 	b.sb.WriteByte('(')
 	if err := b.Expr(v.Left); err != nil {
 		return err
+	}
+	if alias, ok := b.listedInList(v); ok {
+		if v.Negated {
+			b.sb.WriteString(" NOT IN ")
+		} else {
+			b.sb.WriteString(" IN ")
+		}
+		b.sb.WriteString(alias)
+		b.sb.WriteByte(')')
+		return nil
 	}
 	if v.Negated {
 		b.sb.WriteString(" NOT IN (")
@@ -3768,6 +3793,16 @@ func (s *QueryBuilder) With(name string, body Frag) *QueryBuilder {
 // body panics at render time.
 func (s *QueryBuilder) WithScalar(name string, body *QueryBuilder) *QueryBuilder {
 	s.ctes = append(s.ctes, cteClause{Name: name, Body: Subquery(body), Scalar: true})
+	return s
+}
+
+// WithValue registers a `WITH <value> AS <name>` alias in front of the
+// SELECT: the name binds the value of value, a constant expression such as
+// an array literal, which ClickHouse folds once. Declared on the outermost
+// statement, the alias reads the value from any subquery nested inside it,
+// so a value the statement reads in several places is written once.
+func (s *QueryBuilder) WithValue(name string, value Frag) *QueryBuilder {
+	s.ctes = append(s.ctes, cteClause{Name: name, Body: value, Scalar: true})
 	return s
 }
 

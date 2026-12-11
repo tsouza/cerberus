@@ -34,46 +34,40 @@ func Parse(s string) (expr *RootExpr, err error) {
 }
 
 // ParseLenient parses autocomplete-shaped TraceQL as reference Tempo's
-// ParseLenient (pkg/traceql/lenient_parser.go) does. A query that parses and
-// validates is returned as written, with none of Parse's rewrites
-// (ParseNoOptimizations). Otherwise the query is cleaned (cleanLenient): the
-// comparison operator of each matcher with no value is removed, connectors
-// and parentheses left with nothing to join are removed, and unclosed braces
-// are closed. The cleaned query is parsed, a spanset filter that is a bare
-// attribute alone becomes `true` (removeBareAttributes), and the result is
-// validated and rewritten as Parse rewrites it. When the cleaned query does
-// not parse either, the original error is returned, as it is, uncleaned, for
-// a query past the nesting-depth bound (MaxNestingDepth).
+// ParseLenient (pkg/traceql/lenient_parser.go) does. A query that parses is
+// returned as written, with none of Parse's rewrites and unvalidated
+// (ParseNoOptimizations). Otherwise the query is cleaned and written back as
+// text (lenientQuery): the comparison operator of each matcher with no value
+// is removed, connectors and parentheses left with nothing to join are
+// removed, and unclosed braces are closed. That text is parsed and
+// rewritten as Parse rewrites it, unvalidated, and a spanset filter that is
+// a bare attribute alone becomes `true` (removeBareAttributes). When the
+// text does not parse either, the original error is returned, as it is,
+// uncleaned, for a query past the nesting-depth bound (MaxNestingDepth).
+//
+// The caller validates the tree, as the reference's callers do
+// (ExtractConditionGroups).
 func ParseLenient(s string) (*RootExpr, error) {
 	root, originalErr := parseTree(s)
 	if originalErr == nil {
-		if originalErr = root.validate(); originalErr == nil {
-			return root, nil
-		}
+		return root, nil
 	}
 	if tooDeep(originalErr) {
 		// A query past the nesting-depth bound is not cleaned: cleaning
 		// reads the whole input into tokens, which the bound spares.
 		return nil, originalErr
 	}
-	toks, lexErr := tokenize(s)
-	if lexErr != nil {
-		return nil, originalErr
-	}
-	cleaned, ok := cleanLenient(toks)
+	cleaned, ok := lenientQuery(s)
 	if !ok {
 		return nil, originalErr
 	}
-	root, err := parseTokens(cleaned)
+	root, err := parseTree(cleaned)
 	if err != nil {
 		return nil, originalErr
 	}
+	applyRewrites(root)
 	removeBareAttributes(root.Pipeline)
-	expr, err := validateAndRewrite(root)
-	if err != nil {
-		return nil, originalErr
-	}
-	return expr, nil
+	return root, nil
 }
 
 // tooDeep reports whether err is the nesting-depth bound's syntax error.
@@ -82,26 +76,43 @@ func tooDeep(err error) bool {
 	return errors.As(err, &pe) && pe.msg == nestingDepthMessage()
 }
 
-// removeBareAttributes replaces each spanset filter of p, at any depth, whose
-// whole expression is a bare attribute, the leftover of an incomplete
-// matcher, with `true`.
+// removeBareAttributes replaces each spanset filter whose whole expression
+// is a bare attribute, the leftover of an incomplete matcher, with `true`,
+// where the reference replaces it (removeBareAttributes): a filter that is
+// an element of p, or an operand at any depth of a spanset operation that
+// is, including the filters of the pipelines among those operands. A
+// pipeline that is itself an element of p is left as it is.
 func removeBareAttributes(p Pipeline) {
 	for _, el := range p.Elements {
-		removeBareAttributesIn(el)
+		switch e := el.(type) {
+		case *SpansetFilter:
+			removeBareAttribute(e)
+		case SpansetOperation:
+			removeBareAttributesIn(e.LHS)
+			removeBareAttributesIn(e.RHS)
+		}
 	}
 }
 
-func removeBareAttributesIn(el any) {
-	switch e := el.(type) {
+// removeBareAttributesIn replaces the bare-attribute filters of an operand
+// of a spanset operation, at any depth.
+func removeBareAttributesIn(e SpansetExpression) {
+	switch e := e.(type) {
 	case *SpansetFilter:
-		if _, ok := e.Expression.(Attribute); ok {
-			e.Expression = NewStaticBool(true)
-		}
+		removeBareAttribute(e)
 	case SpansetOperation:
 		removeBareAttributesIn(e.LHS)
 		removeBareAttributesIn(e.RHS)
 	case Pipeline:
 		removeBareAttributes(e)
+	}
+}
+
+// removeBareAttribute replaces f's expression with `true` when it is a bare
+// attribute.
+func removeBareAttribute(f *SpansetFilter) {
+	if _, ok := f.Expression.(Attribute); ok {
+		f.Expression = NewStaticBool(true)
 	}
 }
 
@@ -115,10 +126,12 @@ func validateAndRewrite(root *RootExpr) (*RootExpr, error) {
 	// the comparison the client actually wrote rather than a folded form
 	// of it.
 	//
-	// The order is also what lets the rule stay complete without an array
-	// case: a chain can only fold into a mismatched array comparison if
-	// one of its scalar comparisons was already mismatched, and that
-	// comparison is rejected here, before any fold runs.
+	// The order also means this validation never meets an array: a chain
+	// can only fold into a mismatched array comparison if one of its
+	// scalar comparisons was already mismatched, and that comparison is
+	// rejected here, before any fold runs. (The lenient parse's tree is
+	// validated rewritten, as the reference validates it, which is where
+	// comparableWith's array rule applies.)
 	if verr := root.validate(); verr != nil {
 		return nil, verr
 	}
@@ -149,11 +162,6 @@ func parseTree(s string) (expr *RootExpr, err error) {
 		return nil, stop
 	}
 	return expr, err
-}
-
-// parseTokens parses a query from its whole token slice.
-func parseTokens(toks []token) (*RootExpr, error) {
-	return parse(&parser{toks: toks, maxToks: len(toks)})
 }
 
 func parse(p *parser) (expr *RootExpr, err error) {

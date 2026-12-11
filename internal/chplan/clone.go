@@ -62,9 +62,14 @@ func CloneNode(n Node) Node {
 	case *SearchTraceLimit:
 		c := *v
 		c.Input = CloneNode(v.Input)
-		if v.Rank != nil {
-			c.Rank = CloneNode(v.Rank)
-		}
+		c.Rank = CloneNode(v.Rank)
+		c.Complement = CloneNode(v.Complement)
+		return &c
+	case *ChosenTraces:
+		c := *v
+		c.Rank = CloneNode(v.Rank)
+		c.Complement = CloneNode(v.Complement)
+		c.Chosen = slices.Clone(v.Chosen)
 		return &c
 	case *Project:
 		c := *v

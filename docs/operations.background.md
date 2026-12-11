@@ -648,25 +648,102 @@ in memory before it is flushed, not how long a trace may be, and the WAL's
 `ingestion_time_range_slack` (2m) bounds clock skew on ingest. Each would clip
 ordinary request traces that Tempo answers whole.
 
-## Why a windowed search chooses its traces in the window and drains them from the widened window
+## Why a windowed search chooses its traces in the window and complements them by overlap
 
 Reference `/api/search` returns, for each trace whose stored time range
 overlaps the request window, every span of that trace that matches, wherever
-in the trace the span lies. Reproducing that exactly means choosing the top
-`limit` traces from every trace that overlaps the window: reading the window
-widened by the maximum trace duration on both sides, building the per-trace
-overlap set, and ranking over it. Measured on 10M spans with a last-hour
-window and limit 20 on ClickHouse 26.8, that made every windowed search 3.5 to
-15 times slower than reading the window alone (594 ms to 3,094 ms for
+in the trace the span lies (`tempodb/encoding/vparquet4/block_traceql.go`
+`createTraceIterator` keeps a trace whose start is at or before the window's
+end and whose end is at or after its start; `pkg/traceql/engine.go`
+`ExecuteSearch` runs the pipeline over every span of it). Reproducing that by
+reading the window widened by the maximum trace duration on both sides,
+building the per-trace overlap set and ranking over it made every windowed
+search 3.5 to 15 times slower than reading the window alone on 10M spans with
+a last-hour window and limit 20 on ClickHouse 26.8 (594 ms to 3,094 ms for
 `{ span.http.status_code = 500 }`, 69 ms to 1,013 ms for a rare route and span
 name), with up to about 3.5 times the peak memory.
 
-The two-step form keeps the ranking on the request window and widens only the
-read that returns the chosen traces' spans, restricted to their trace ids. It
-costs about what reading the window alone costs, and it answers every trace
-that has a matching span inside the window exactly as Tempo answers it, when
-the trace is no longer than the maximum trace duration. A trace whose
-matching spans all lie outside the window is the residual difference.
+The ranking therefore stays on the request window: a trace with a matching
+span there overlaps the window by construction, and reading the window alone
+costs what v1.25.0 cost. The overlap set is needed only for the traces whose
+matches all lie outside the window, and only while the window leaves places
+free, so it is built then and only for those traces' ids: the newest of the
+search's traces over the widened window, outside the ones already chosen,
+whose extent overlaps the window. When reference Tempo has more matching
+traces than `limit`, which ones it returns depends on the order its querier
+and frontend jobs reach blocks in, so taking the traces with a match inside
+the window first is as faithful a choice as any, and the one that costs
+nothing in the common case.
+
+A trace's extent is read from its spans over the widened window, the
+earliest start and the latest start plus duration, not from `trace_id_ts`:
+that table's `End` is the trace's latest span start, so a trace whose spans
+all start before the window but one of which ends inside it would be missed,
+and a `TraceId IN (...)` read of it spans every partition of the lookup table
+for more than a few hundred ids (#4668).
+
+In one statement — the structure tab's root scope and the spec lanes — the
+complement is computed in the same statement as the ranking, behind a
+condition on the ranking's scalar
+(`length(_cerberus_chosen_first) < limit`). ClickHouse substitutes the scalar
+before it plans the rest, so a false condition folds the complement's read
+away. That alone left the right side of a join evaluated (0.67M rather than
+0.82M rows for `{ rootName = "GET /api/7" }` over 8M spans on ClickHouse 26.8),
+so the condition is also pushed into every leaf of a complement with no
+recursive closure, which then reads nothing. Inside a recursive closure the
+leaf condition is tested at every step, and made a structure-tab spec fixture
+twenty times slower, so a complement holding one is gated by the outer
+condition alone. The handler's two-phase shapes run the complement as a
+statement of their own, only when the ranking leaves places free, which needs
+no such gate.
+
+The plain shape, and a by() or coalesce() stage over it, run their complement
+as a statement of its own too. In one statement the ranking, the complement
+and the complement's overlap test each repeated the search's filter, so a
+query at the expression-size cap rendered past ClickHouse's `max_query_size`:
+a 128 KiB chain of `||` comparisons rendered 347 KB with its arguments bound,
+against 208 KB for the ranking and drain alone and the 262,144-byte limit.
+Sent apart, a plain search whose window fills the limit sends the same
+statement as a search with no complement.
+
+Wherever the complement is chosen, its statement reads it once, into a
+scalar of its ranked traces (`_cerberus_candidates`), whose ids the overlap
+test and the final choice both read. Reading the complement for its rows and
+again as the overlap test's candidates wrote it twice, which put a tall `~`
+chain's complement statement at the size cap past the statement-size bound
+(324 KB), and a relation ClickHouse inlines at each reference evaluates it
+twice, which doubled that statement's cost. A declaration on the outermost
+statement, where the shared-subplan pass puts the bodies it hoists, could not
+see the ranking's scalar a choice nested inside it reads.
+
+A spanset aggregate answers with its value over the whole trace, so a search
+ending in one reads its rows over the widened window for the traces with an
+aggregated span inside the request window, ranked first, its groups those
+traces' rather than every trace of the widened window; a stage a later
+stage reads already read the whole trace through its per-trace cohort, and the
+two now agree. That aggregate read is the fix's own cost: a trace's count
+cannot be known without reading the trace.
+
+A `throwIf` raise in a read wider than the request window — a partner side, a
+per-trace subquery, or answer rows read over the widened window — fires only
+for a row of a trace that overlaps the window: its condition is extended to
+the rows inside the window or of a trace the overlap test keeps, the test
+reading the extents of the traces whose rows outside the window raise: none
+when no row does, though finding those rows reads the raising operand again
+over the widened window. A raise in a spanset aggregate's argument is scoped
+the same way. A partner side widened past the window reads
+traces the search does not evaluate, and raising for every row would fail a
+search on them.
+
+Tag discovery's literals and condition-group cap answer when reference
+Tempo has a block to search, one whose time range overlaps the window.
+Cerberus stores no blocks, and asks whether a trace overlaps the window, the
+nearest question its spans answer: a block's range spans the traces it holds,
+so a window inside the extent of a trace one block holds whole lies inside
+that block's range. A window between two traces of one block, and one inside
+a trace split across blocks, are the residual difference; which blocks a
+window overlaps depends on how Tempo cut and compacted them, which no span
+records.
 
 The plain shape drains inside its own plan: `SearchTraceLimit` ranks over its
 `Rank` child and returns the rows of its `Input`, the same row source lowered
@@ -701,8 +778,8 @@ reads the widened window in both phases, so a span numbered in the ranking
 keeps its numbers in the drain. A search ending in `by()` or `coalesce()` drains its spansets too: the
 stages keep every matching span and only regroup it, so the traces chosen
 over the window keep their spansets there and gain those of their spans
-outside it. A top-level spanset aggregate keeps the request window's answer
-because its count would then cover spans the ranking never saw.
+outside it. A top-level spanset aggregate reads the whole trace in its own
+statement, so the traces it ranks keep their rows in the drain.
 
 ## Why a structural relation and the nested-set numbering read the widened window
 
@@ -728,13 +805,12 @@ of `&&` to the window would drop a span whose partner precedes it. A union relat
 the spans of both sides, and each side is the other's partner, so it reads both
 sides widened and keeps the spans of its output inside the window: rendering
 each side twice, once per role, would double the relation's statement for the
-same rows. A `throwIf` raise on a partner side fires only for its rows inside
-the window, because a partner side widened past the window reads traces the
-search does not evaluate, and every trace it evaluates has an answer-side row
-inside the window that carries the same raise.
+same rows. A `throwIf` raise on a partner side fires only for the rows of the
+traces the search evaluates (see the section above).
 
 The Drilldown structure tab's numbering is bounded by a `BoundedTraceScope`
-gate that keeps the newest roots inside the window, and every trace in its
+gate that keeps the newest roots inside the window, complemented by the
+overlapping traces whose roots lie outside it, and every trace in its
 result carries its root, so the gate chooses the same traces whichever window
 its rows read. It therefore reads its rows over the widened window inside its
 one statement instead of draining in a second phase, which would run the whole

@@ -149,8 +149,8 @@ func TestParseRejectsFlippedTypeMismatch(t *testing.T) {
 	}
 }
 
-// TestParseRejectsChainBeforeItFolds pins the ordering that lets the rule
-// stay complete without an array case: `{ name = 1 || name = 2 }` would
+// TestParseRejectsChainBeforeItFolds pins the ordering by which Parse's
+// rule never meets an array: `{ name = 1 || name = 2 }` would
 // fold to a single `name in [1, 2]`, but the rule runs first and rejects
 // the scalar comparison the client actually wrote — the same sentence the
 // reference produces, which validates through ParseNoOptimizations for

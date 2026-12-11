@@ -45,6 +45,7 @@ var resourceBoundClassification = map[string]struct {
 	"Limit":            {boundStructural, "explicit LIMIT N"},
 	"TopK":             {boundStructural, "LIMIT N over the ordered input"},
 	"SearchTraceLimit": {boundStructural, "axis 2: top-N traces (the structural row-source bound)"},
+	"ChosenTraces":     {boundStructural, "axis 2: at most TraceLimit trace ids — the newest TraceLimit of Rank, then LIMIT TraceLimit minus those of the overlapping Complement; its inputs are the search's answer rows over the window-bounded W and W+ scans"},
 	"OrderBy":          {boundRuntimeNet, "axis 4: sort buffer; spill + max_memory_usage"},
 
 	// Subquery / windowed grids — axis 5, the anchor budget.

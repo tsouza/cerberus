@@ -212,13 +212,7 @@ func TestSearchLimit_StampsDrilldownShape(t *testing.T) {
 	if len(gates) != 3 {
 		t.Fatalf("got %d BoundedTraceScope leaf gates, want 3 (one per row-source leaf scan)", len(gates))
 	}
-	want := &chplan.BoundedTraceScope{
-		SpansTable:         ns.SpansTable,
-		TraceIDColumn:      ns.TraceIDColumn,
-		ParentSpanIDColumn: ns.ParentSpanIDColumn,
-		TimestampColumn:    ns.TimestampColumn,
-		TraceLimit:         ns.TraceLimit,
-	}
+	want := ns.RootScope()
 	for i, g := range gates {
 		if !g.Equal(want) {
 			t.Errorf("gate[%d] = %+v, want %+v (must match the annotate node so numbering==row-source set)", i, g, want)
@@ -331,14 +325,15 @@ func TestSearchWindow_MetricsNotFolded(t *testing.T) {
 	}
 }
 
-// TestSearchWindow_GroupByAggregateWindowed — a by(...) grouping aggregate is
-// windowed like a scalar filter's aggregate (same chplan.Aggregate node, same
-// recurse).
+// TestSearchWindow_GroupByAggregateWindowed — a by(...) grouping aggregate
+// over a plain-search source reads a SearchTraceLimit whose three sources are
+// each windowed: the drain and the complement over the widened window, the
+// rank over the request window, a pair of bounds each.
 func TestSearchWindow_GroupByAggregateWindowed(t *testing.T) {
 	t.Parallel()
 	plan := lowerSearchWindowed(t, `{ resource.service.name = "a" } | by(name)`, 200, winStart, winEnd)
-	if got := countWindowBounds(plan); got != 2 {
-		t.Fatalf("group-by aggregate window bounds = %d, want 2", got)
+	if got := countWindowBounds(plan); got != 6 {
+		t.Fatalf("group-by aggregate window bounds = %d, want 6", got)
 	}
 }
 

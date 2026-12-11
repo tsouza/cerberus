@@ -191,18 +191,33 @@ func newValidationError(format string, args ...any) *ValidationError {
 //     existence idiom.
 //   - The numeric family (int / float / duration) is inter-comparable;
 //     every other type meets only itself.
-//
-// The array types need no case of their own. The grammar has no array
-// literal — the only producer is the OR-to-IN fold in rewrite.go, which
-// runs AFTER this rule (see Parse) and only ever merges literals of one
-// family. A chain that would fold into a mismatched array comparison
-// therefore always contains a mismatched SCALAR comparison, and is
-// rejected on that one first.
+//   - An array meets what its elements meet. The grammar has no array
+//     literal: the only producer is the array fold in rewrite.go, which
+//     Parse applies after this rule, so it reaches only the lenient parse,
+//     whose tree is validated rewritten, as the reference validates it
+//     (ExtractConditionGroups). The fold merges literals of one family, so
+//     a chain that folds into a mismatched array comparison holds a
+//     mismatched scalar comparison as well.
 func (t StaticType) comparableWith(other StaticType) bool {
-	if t.meetsAnyOperand() || other.meetsAnyOperand() {
+	if t.meetsAnyOperand() || other.meetsAnyOperand() || t.comparisonFamily() == other.comparisonFamily() {
 		return true
 	}
-	return t.comparisonFamily() == other.comparisonFamily()
+	return t.comparableWithElementsOf(other) || other.comparableWithElementsOf(t)
+}
+
+// comparableWithElementsOf reports whether t is comparable with the
+// elements of the array type array.
+func (t StaticType) comparableWithElementsOf(array StaticType) bool {
+	element, ok := arrayElementTypes[array]
+	return ok && t.comparableWith(element)
+}
+
+// arrayElementTypes is the type of the elements of each array type.
+var arrayElementTypes = map[StaticType]StaticType{
+	TypeIntArray:     TypeInt,
+	TypeFloatArray:   TypeFloat,
+	TypeStringArray:  TypeString,
+	TypeBooleanArray: TypeBoolean,
 }
 
 // meetsAnyOperand reports whether t is one of the two types that compare

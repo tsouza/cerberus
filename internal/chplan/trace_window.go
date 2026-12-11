@@ -21,10 +21,18 @@ func TimestampBound(op BinaryOp, t time.Time, tsCol string) Expr {
 //
 // Each window is a pair of unix-nanosecond instants, both inclusive, over
 // TimestampColumn; 0 leaves that side unbounded.
+//
+// Evaluated, set on a windowed search, is the question that decides which
+// traces the statement evaluates: those whose extent overlaps the search
+// window (TraceOverlap). A throwIf raise in a read wider than that window
+// fires only for a row of such a trace (raiseForEvaluated). Nil, on a metrics
+// statement, keeps a raise in a per-trace read to the rows inside Rows
+// (raiseInRows).
 type TraceWindow struct {
 	RowsStartNano, RowsEndNano   int64
 	TraceStartNano, TraceEndNano int64
 	TimestampColumn              string
+	Evaluated                    *TraceOverlap
 }
 
 // WindowTraceEvaluation applies w to the TraceQL span row source n and
@@ -52,10 +60,16 @@ type TraceWindow struct {
 //     walk (NestedSetAnnotate.ScanStartNano).
 //
 // Inside a per-trace subquery or a partner side every leaf takes the Trace
-// window, and a throwIf raise in a Filter there fires only for a row that
-// also lies in the Rows window (raiseInRows). A SearchTraceLimit already
-// carries its windows, folded onto its plain-search leaves by the search
-// lowering, so only its recursive spans scans are stamped.
+// window. A throwIf raise in a Filter of a read wider than the statement
+// window fires only for a row of a trace the statement evaluates: with
+// w.Evaluated set, a trace that overlaps the search window
+// (raiseForEvaluated), in a per-trace read, a partner side, or answer rows
+// read over a wider window than the search window; without it, a row in a
+// per-trace read that also lies in the Rows window (raiseInRows). A
+// SearchTraceLimit already carries its windows, folded onto its plain-search
+// leaves by the search lowering, so only its recursive spans scans are
+// stamped, and the raises of its drain and complement, read over the trace
+// window, are scoped.
 func WindowTraceEvaluation(n Node, w TraceWindow) Node {
 	t := &traceWindower{
 		rows:   nanoWindow(w.RowsStartNano, w.RowsEndNano, w.TimestampColumn),
@@ -102,6 +116,10 @@ const (
 	// readScansOnly: a SearchTraceLimit's subtree, whose leaves already
 	// carry their windows. Only its recursive spans scans are stamped.
 	readScansOnly
+	// readScansOnlyWide: readScansOnly over a SearchTraceLimit's drain or
+	// complement, whose leaves read the trace window: their raises are
+	// scoped too.
+	readScansOnlyWide
 )
 
 // traceWindower is the walk WindowTraceEvaluation and PushLeafPredicate
@@ -121,7 +139,7 @@ func (t *traceWindower) walk(n Node, read traceRead) Node {
 	case nil:
 		return nil
 	case *Scan:
-		if read == readScansOnly || leaf == nil {
+		if scansOnly(read) || leaf == nil {
 			return v
 		}
 		return &Filter{Input: v, Predicate: leaf}
@@ -131,16 +149,14 @@ func (t *traceWindower) walk(n Node, read traceRead) Node {
 		// RewriteChildren cannot see (in_subquery.go); left alone it scans
 		// full retention behind an inert membership test.
 		t.cohorts(v.Predicate, read)
-		if read == readTrace && t.window != nil {
-			raiseInRows(v.Predicate, t.rows)
-		}
 		if _, ok := v.Input.(*Scan); ok {
-			if read != readScansOnly {
+			if !scansOnly(read) {
 				v.Predicate = conjoinScanPred(v.Predicate, leaf)
 			}
-			return v
+		} else {
+			v.Input = t.walk(v.Input, read)
 		}
-		v.Input = t.walk(v.Input, read)
+		t.scopeRaises([]Expr{v.Predicate}, v.Input, read)
 		return v
 	case *TraceLookupFilter:
 		t.cohorts(v.Predicate, read)
@@ -159,10 +175,15 @@ func (t *traceWindower) walk(n Node, read traceRead) Node {
 		if t.window == nil {
 			return v
 		}
-		out, _ := RewriteChildren(v, func(c Node) (Node, bool) {
-			return t.walk(c, readScansOnly), true
-		})
-		return out
+		out := *v
+		out.Input = t.walk(v.Input, t.drainRead(v))
+		if v.Rank != nil {
+			out.Rank = t.walk(v.Rank, readScansOnly)
+		}
+		if v.Complement != nil {
+			out.Complement = t.walk(v.Complement, readScansOnlyWide)
+		}
+		return &out
 	case *StructuralJoin:
 		partner := t.perTrace(read)
 		if t.window != nil {
@@ -188,6 +209,23 @@ func (t *traceWindower) walk(n Node, read traceRead) Node {
 		}
 		v.Input = t.walk(v.Input, read)
 		return v
+	case *Aggregate:
+		out, _ := RewriteChildren(v, func(c Node) (Node, bool) {
+			return t.walk(c, read), true
+		})
+		agg := out.(*Aggregate)
+		if t.window != nil && t.window.Evaluated != nil {
+			// A spanset aggregate's argument raises too (`avg(1 / span.n)`).
+			exprs := make([]Expr, 0, len(agg.AggFuncs)+1)
+			for _, af := range agg.AggFuncs {
+				exprs = append(exprs, af.Args...)
+			}
+			if agg.Having != nil {
+				exprs = append(exprs, agg.Having)
+			}
+			t.scopeRaises(exprs, agg.Input, read)
+		}
+		return agg
 	default:
 		// Every other node recurses into all its children through the
 		// exhaustively tested generic rewrite, so no node type — an
@@ -200,15 +238,164 @@ func (t *traceWindower) walk(n Node, read traceRead) Node {
 	}
 }
 
+// drainRead is the read a SearchTraceLimit's Input takes: one read over a
+// wider window than the search window — a drain beside its Rank, or the
+// input of a drain lowering — has its raises scoped; one read inside it not.
+func (t *traceWindower) drainRead(v *SearchTraceLimit) traceRead {
+	ev := t.window.Evaluated
+	if v.Rank != nil || (ev != nil && !t.window.rowsInside(ev)) {
+		return readScansOnlyWide
+	}
+	return readScansOnly
+}
+
+// scansOnly reports whether read stamps a SearchTraceLimit's subtree, whose
+// leaves already carry their windows.
+func scansOnly(read traceRead) bool {
+	return read == readScansOnly || read == readScansOnlyWide
+}
+
+// scopeRaises scopes the throwIf raises of exprs — a Filter's predicate, an
+// Aggregate's arguments — evaluated over the rows of input, read as read, to the traces
+// the statement evaluates. With a search's Evaluated question, every read
+// wider than the search window is scoped (raiseForEvaluated): a per-trace
+// read, a partner side, and answer rows read over a wider window. Answer rows
+// read inside the search window belong to traces that overlap it, so their
+// raises stand. Without one, a per-trace read raises for its rows inside the
+// Rows window (raiseInRows).
+func (t *traceWindower) scopeRaises(exprs []Expr, input Node, read traceRead) {
+	if t.window == nil {
+		return
+	}
+	ev := t.window.Evaluated
+	if ev == nil {
+		if read == readTrace {
+			for _, e := range exprs {
+				raiseInRows(e, t.rows)
+			}
+		}
+		return
+	}
+	switch read {
+	case readScansOnly:
+		return
+	case readAnswer:
+		if t.window.rowsInside(ev) {
+			return
+		}
+	}
+	for _, e := range exprs {
+		raiseForEvaluated(e, input, *ev)
+	}
+}
+
+// rowsInside reports whether w's Rows window lies inside ev's window: answer
+// rows read there belong to traces that overlap it.
+func (w *TraceWindow) rowsInside(ev *TraceOverlap) bool {
+	inside := func(rowsBound, windowBound int64, after bool) bool {
+		if windowBound == 0 {
+			return true
+		}
+		if rowsBound == 0 {
+			return false
+		}
+		if after {
+			return rowsBound >= windowBound
+		}
+		return rowsBound <= windowBound
+	}
+	return inside(w.RowsStartNano, ev.WindowStartNano, true) && inside(w.RowsEndNano, ev.WindowEndNano, false)
+}
+
+// raiseForEvaluated rewrites, in place, the condition cond of every throwIf
+// predicate, evaluated over the rows of input, carries to
+//
+//	cond AND (<Timestamp inside the search window> OR TraceId IN <ev.Of(raisers)>)
+//
+// where raisers are input's rows over the trace window, outside the search
+// window, for which cond holds. A row of a trace the search evaluates then
+// raises as reference Tempo raises, evaluating every span of each trace that
+// overlaps the window (engine.go's second pass over each trace
+// createTraceIterator fetches), and a row of a trace that does not overlap
+// it, which a read over the trace window also reads, does not. A row inside
+// the search window belongs to an overlapping trace, so it needs no lookup,
+// and the overlap test reads the extents of the raisers' traces alone: none,
+// when no row outside the window raises, though the raisers' own read scans
+// input over the trace window each time. The raisers read cond with its own
+// raises disarmed, so reading them raises nothing.
+//
+// A throwIf inside a lambda — a long arithmetic expression computed in
+// regions, each a lambda over the values it reads — tests the lambda's
+// parameters, which neither a raisers read nor a membership test can read
+// outside it: it raises for a row inside the search window alone.
+func raiseForEvaluated(predicate Expr, input Node, ev TraceOverlap) {
+	inWindow := ev.InWindow()
+	if inWindow == nil {
+		return
+	}
+	readWindow := nanoWindow(ev.TraceStartNano, ev.TraceEndNano, ev.TimestampColumn)
+	inLambda := map[*FuncCall]bool{}
+	InspectExpr(predicate, func(e Expr) bool {
+		if l, ok := e.(*Lambda); ok {
+			InspectExpr(l.Body, func(x Expr) bool {
+				if call, ok := throwIfCall(x); ok {
+					inLambda[call] = true
+				}
+				return true
+			})
+		}
+		return true
+	})
+	InspectExpr(predicate, func(e Expr) bool {
+		call, ok := throwIfCall(e)
+		if !ok {
+			return true
+		}
+		cond := call.Args[0]
+		if inLambda[call] {
+			call.Args[0] = &Binary{Op: OpAnd, Left: cond, Right: CloneExpr(inWindow)}
+			return false
+		}
+		raises := CloneExpr(cond)
+		disarmRaises(raises)
+		raisers := &Filter{
+			Input: CloneNode(input),
+			Predicate: conjoinScanPred(
+				conjoinScanPred(raises, &FuncCall{Fn: FnNot, Args: []Expr{CloneExpr(inWindow)}}),
+				CloneExpr(readWindow),
+			),
+		}
+		call.Args[0] = &Binary{Op: OpAnd, Left: cond, Right: &Binary{
+			Op:    OpOr,
+			Left:  CloneExpr(inWindow),
+			Right: ev.Of(raisers, ev.TraceIDColumn),
+		}}
+		return false
+	})
+}
+
+// throwIfCall returns e as a throwIf call with a condition.
+func throwIfCall(e Expr) (*FuncCall, bool) {
+	call, ok := e.(*FuncCall)
+	return call, ok && call.Fn == FnThrowIf && len(call.Args) > 0
+}
+
+// disarmRaises sets the condition of every throwIf e carries to false, in
+// place: each still answers the 0 it answers when it does not raise.
+func disarmRaises(e Expr) {
+	InspectExpr(e, func(x Expr) bool {
+		if call, ok := throwIfCall(x); ok {
+			call.Args[0] = &LitBool{V: false}
+			return false
+		}
+		return true
+	})
+}
+
 // raiseInRows conjoins rows into the condition of every throwIf predicate
 // carries, in place: a row read over the trace window raises only when it
-// also lies in the statement window. A partner side read over the trace
-// window also reads traces the statement does not evaluate (no span of
-// whose answer side lies in the statement window), and a raise must not fail
-// the statement for them. The spanset guard loses nothing by it: every trace
-// the statement evaluates has an answer-side row in the statement window,
-// which carries the same raise. An evaluation error that only a partner span
-// outside the statement window raises goes unreported (#4686).
+// also lies in the statement window. A metrics statement scopes the raises
+// of a per-trace read so: the rows it counts are those in its window.
 func raiseInRows(predicate, rows Expr) {
 	if rows == nil {
 		return
@@ -226,8 +413,8 @@ func raiseInRows(predicate, rows Expr) {
 // read as read takes: the trace window, unless the walk stamps recursive
 // scans only.
 func (t *traceWindower) perTrace(read traceRead) traceRead {
-	if read == readScansOnly {
-		return readScansOnly
+	if scansOnly(read) {
+		return readScansOnlyWide
 	}
 	return readTrace
 }

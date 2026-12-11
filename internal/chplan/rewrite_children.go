@@ -150,6 +150,45 @@ func rewriteHistogramQuantilesNative(v *HistogramQuantilesNative, fn func(Node) 
 	return &cp, true, true
 }
 
+// rewriteSearchTraceLimit rewrites Input, then Rank and Complement when set,
+// in Children() order.
+func rewriteSearchTraceLimit(v *SearchTraceLimit, fn func(Node) (Node, bool)) (Node, bool, bool) {
+	newChildren, changed := rewriteEach(fn, v.Children())
+	if !changed {
+		return v, false, true
+	}
+	cp := *v
+	cp.Input = newChildren[0]
+	next := 1
+	if v.Rank != nil {
+		cp.Rank = newChildren[next]
+		next++
+	}
+	if v.Complement != nil {
+		cp.Complement = newChildren[next]
+	}
+	return &cp, true, true
+}
+
+// rewriteChosenTraces rewrites Rank and Complement, each when set, in
+// Children() order.
+func rewriteChosenTraces(v *ChosenTraces, fn func(Node) (Node, bool)) (Node, bool, bool) {
+	newChildren, changed := rewriteEach(fn, v.Children())
+	if !changed {
+		return v, false, true
+	}
+	cp := *v
+	next := 0
+	if v.Rank != nil {
+		cp.Rank = newChildren[next]
+		next++
+	}
+	if v.Complement != nil {
+		cp.Complement = newChildren[next]
+	}
+	return &cp, true, true
+}
+
 // rewriteUnaryNode handles every node with exactly one Node-typed child.
 // Most carry it as `Input`; the Metrics* aggregation nodes carry it as
 // `Inner`. Each rebuilds via the shared clone-on-change rewriteSingleInput
@@ -174,19 +213,6 @@ func rewriteUnaryNode(n Node, fn func(Node) (Node, bool)) (out Node, changed, ha
 			cp.Input = in
 			return &cp
 		})
-	case *SearchTraceLimit:
-		// Input, then Rank when set, rewritten in Children() order.
-		newChildren, ch := rewriteEach(fn, v.Children())
-		if ch {
-			cp := *v
-			cp.Input = newChildren[0]
-			if v.Rank != nil {
-				cp.Rank = newChildren[1]
-			}
-			out, changed = &cp, true
-		} else {
-			out, changed = v, false
-		}
 	case *Aggregate:
 		out, changed = rewriteSingleInput(v, v.Input, fn, func(in Node) Node {
 			cp := *v
@@ -364,14 +390,20 @@ func rewriteBinaryNode(n Node, fn func(Node) (Node, bool)) (out Node, changed, h
 
 // rewriteIrregularNode handles the nodes whose child shape doesn't fit the
 // unary / binary helpers: TopK (Input + optional KExpr), UnionAll
-// (N inputs), RangeWindow (Input + optional DeltaPrefixAggregateInput), and
-// MetricsCompare (Inner + optional RootLookup).
+// (N inputs), RangeWindow (Input + optional DeltaPrefixAggregateInput),
+// MetricsCompare (Inner + optional RootLookup), SearchTraceLimit (Input +
+// optional Rank and Complement), and ChosenTraces (Rank + optional
+// Complement).
 func rewriteIrregularNode(n Node, fn func(Node) (Node, bool)) (out Node, changed, handled bool) {
 	switch v := n.(type) {
 	case *HistogramQuantiles:
 		return rewriteHistogramQuantiles(v, fn)
 	case *HistogramQuantilesNative:
 		return rewriteHistogramQuantilesNative(v, fn)
+	case *SearchTraceLimit:
+		return rewriteSearchTraceLimit(v, fn)
+	case *ChosenTraces:
+		return rewriteChosenTraces(v, fn)
 	case *TopK:
 		newInput, newKExpr, ch := rewriteOptionalPair(fn, v.Input, v.KExpr)
 		if !ch {

@@ -10,14 +10,17 @@
 package tempo_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tsouza/cerberus/internal/api/tempo"
 	"github.com/tsouza/cerberus/internal/chclienttest"
@@ -335,4 +338,279 @@ func conditionGroupTagNames(t *testing.T, srv *httptest.Server, scope, q string)
 	}
 	sort.Strings(names)
 	return strings.Join(names, " ")
+}
+
+// windowInsideTraceWindow is the request window 11:02-11:03 of
+// TestTagDiscoveryWindowInsideATrace, which holds no span start of
+// windowInsideTraceSeed or windowBetweenTracesSeed.
+const windowInsideTraceWindow = "start=1777633320&end=1777633380"
+
+// windowInsideTraceSeed is one trace of two spans, `…001` with child.index
+// "0" at 11:00 and `…002` with child.index "1" at 11:10: the trace spans
+// 11:00-11:10.
+const windowInsideTraceSeed = `INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, SpanName, SpanKind, Duration, Timestamp, StatusCode, SpanAttributes, ResourceAttributes) VALUES
+    ('f0000000000000000000000000000001', '0000000000000001', '',                 'root',  'Server', 1000, toDateTime64('2026-05-01 11:00:00', 9), 'Unset', map('child.index', '0'), map('service.name', 'checkout')),
+    ('f0000000000000000000000000000001', '0000000000000002', '0000000000000001', 'child', 'Client', 1000, toDateTime64('2026-05-01 11:10:00', 9), 'Unset', map('child.index', '1'), map('service.name', 'checkout'));`
+
+// windowBetweenTracesSeed is the same two spans as two single-span traces.
+const windowBetweenTracesSeed = `INSERT INTO otel_traces (TraceId, SpanId, ParentSpanId, SpanName, SpanKind, Duration, Timestamp, StatusCode, SpanAttributes, ResourceAttributes) VALUES
+    ('f0000000000000000000000000000001', '0000000000000001', '', 'root', 'Server', 1000, toDateTime64('2026-05-01 11:00:00', 9), 'Unset', map('child.index', '0'), map('service.name', 'checkout')),
+    ('f0000000000000000000000000000002', '0000000000000002', '', 'root', 'Server', 1000, toDateTime64('2026-05-01 11:10:00', 9), 'Unset', map('child.index', '1'), map('service.name', 'checkout'));`
+
+// TestTagDiscoveryWindowInsideATrace pins how a tag-values literal, and an
+// unscoped tag's lookup past the condition-group cap, answer over a window
+// that holds no span start (#4682). Reference Tempo answers both in
+// Engine.ExecuteTagValues, once per block whose time range overlaps the
+// window. Cerberus asks whether a trace overlaps the window, the question a
+// search asks before it evaluates a trace: a window inside one trace's extent
+// answers as Tempo answers it from the block holding that trace — the
+// literal, and the cap's 500 — while a window between two traces holds none,
+// whatever block Tempo cut them into.
+func TestTagDiscoveryWindowInsideATrace(t *testing.T) {
+	branches := make([]string, traceql.MaxConditionGroups/2+1)
+	for i := range branches {
+		branches[i] = fmt.Sprintf(`span.a = "%d"`, i)
+	}
+	pastCap := "{ " + strings.Join(branches, " || ") + " }"
+	for _, tc := range []struct {
+		name, seed, tag, q string
+		status             int
+		want               string
+	}{
+		{"inside a trace", windowInsideTraceSeed, "span.child.index", `{ span.child.index = "7" }`, http.StatusOK, "7"},
+		{"inside a trace", windowInsideTraceSeed, ".child.index", pastCap, http.StatusInternalServerError, traceql.TooManyConditionGroupsError().Error()},
+		{"between traces", windowBetweenTracesSeed, "span.child.index", `{ span.child.index = "7" }`, http.StatusOK, ""},
+		{"between traces", windowBetweenTracesSeed, ".child.index", pastCap, http.StatusOK, ""},
+	} {
+		t.Run(tc.name+"/"+tc.tag, func(t *testing.T) {
+			srv := newMaterializedServer(t, false, tc.seed)
+			resp, err := http.Get(srv.URL + "/api/v2/search/tag/" + url.PathEscape(tc.tag) + "/values?q=" + url.QueryEscape(tc.q) + "&" + windowInsideTraceWindow)
+			if err != nil {
+				t.Fatalf("GET: %v", err)
+			}
+			body := readBody(t, resp)
+			if resp.StatusCode != tc.status {
+				t.Fatalf("status=%d body=%s; want %d", resp.StatusCode, body, tc.status)
+			}
+			if tc.status != http.StatusOK {
+				if !strings.Contains(body, tc.want) {
+					t.Errorf("body %s; want it to carry %q", body, tc.want)
+				}
+				return
+			}
+			var sr tempo.SearchTagValuesResponseV2
+			if err := json.Unmarshal([]byte(body), &sr); err != nil {
+				t.Fatalf("decode: %v\nbody: %s", err, body)
+			}
+			values := make([]string, 0, len(sr.TagValues))
+			for _, v := range sr.TagValues {
+				values = append(values, v.Value)
+			}
+			if got := strings.Join(values, " "); got != tc.want {
+				t.Errorf("values %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// longLenientTagQuery is a tag-discovery query past the lexer's first 1 KiB
+// chunk and the span.child.index values and span-scope names the tag routes
+// answer for it on conditionGroupsSeed.
+type longLenientTagQuery struct {
+	query, values, names string
+}
+
+// longLenientTagQueries are #4735's three queries and scoped forms of the
+// first two, which narrow when they parse: reference Tempo's lenient parse
+// recovers none of the first two, and the third with a branch whose matcher
+// lost its value at a chunk boundary (pinned against the reference in
+// test/agpl_oracle), so the tag routes narrow by none of them. Two queries
+// that end in an incomplete matcher, written with one space between tokens
+// and with three, are recovered and narrow by the span name they repeat.
+func longLenientTagQueries() map[string]longLenientTagQuery {
+	branches := func(attr string, n int) string {
+		parts := make([]string, n)
+		for i := range parts {
+			parts[i] = attr + " = " + strconv.Itoa(i)
+		}
+		return "{ " + strings.Join(parts, " || ") + " }"
+	}
+	const allValues, allNames = "0 1 2", "child.index"
+	return map[string]longLenientTagQuery{
+		"85 && before an integer":        {"{ " + strings.Repeat(`.a = "x" && `, 85) + ".a = 1 }", allValues, allNames},
+		"1,819 || branches":              {branches(".a", 1_819), allValues, allNames},
+		"2,001 || branches":              {branches(".a", 2_001), allValues, allNames},
+		"85 scoped && before an integer": {"{ " + strings.Repeat(`span.a = "xxxxxxxxx" && `, 85) + "span.a = 1 }", allValues, allNames},
+		"1,400 scoped || branches":       {branches("span.a", 1_400), allValues, allNames},
+		"recovered, one space":           {"{ " + strings.Repeat(`name = "charge" && `, 60) + "span.child.index = }", "0", allNames},
+		"recovered, three spaces":        {"{   " + strings.Repeat(`name   =   "charge"   &&   `, 40) + "span.child.index = }", "0", allNames},
+	}
+}
+
+// TestTagDiscoveryLongLenientQueries_ChDB pins #4735 on the tag routes: each
+// of longLenientTagQueries narrows both V2 tag routes, over HTTP and gRPC,
+// as reference Tempo narrows them.
+func TestTagDiscoveryLongLenientQueries_ChDB(t *testing.T) {
+	c := chclienttest.NewChDB(t)
+	c.Seed(t, materializedSelectDDL)
+	c.Seed(t, conditionGroupsSeed)
+	h := tempo.New(c, linklessTraces(), "v-test", nil)
+	mux := http.NewServeMux()
+	h.Mount(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	start, end := time.Unix(1777593600, 0).UTC(), time.Unix(1777680000, 0).UTC()
+	for name, tc := range longLenientTagQueries() {
+		t.Run(name, func(t *testing.T) {
+			if got := conditionGroupTagValues(t, srv, "span.child.index", tc.query); got != tc.values {
+				t.Errorf("http values %q, want %q", got, tc.values)
+			}
+			if got := conditionGroupSpanTagNames(t, srv, tc.query); got != tc.names {
+				t.Errorf("http names %q, want %q", got, tc.names)
+			}
+			r, err := h.ResolveTagName("span.child.index")
+			if err != nil {
+				t.Fatal(err)
+			}
+			values, _, err := h.FetchTagValues(context.Background(), r, tempo.TagValuesRouteV2, tc.query, start, end)
+			if got := strings.Join(values, " "); err != nil || got != tc.values {
+				t.Errorf("grpc values %q, %v; want %q", got, err, tc.values)
+			}
+			scopes, err := h.CollectAttributeTagScopes(context.Background(), "span", tempo.TagsRouteV2, tc.query, start, end)
+			var names []string
+			for _, s := range scopes {
+				if s.Name == "span" {
+					names = append(names, s.Tags...)
+				}
+			}
+			sort.Strings(names)
+			if got := strings.Join(names, " "); err != nil || got != tc.names {
+				t.Errorf("grpc names %q, %v; want %q", got, err, tc.names)
+			}
+		})
+	}
+}
+
+// intrinsicSpellingGroupBranches is the count of OR branches beside the
+// two spellings of one intrinsic in intrinsicSpellingTagQueries: their
+// groups reach the condition-group cap's half plus one, past the cap when
+// each spelling is a branch of its own.
+const intrinsicSpellingGroupBranches = traceql.MaxConditionGroups/2 + 1
+
+// intrinsicSpellingTagQuery is a tag-discovery query whose OR branches
+// spell one intrinsic two ways, the query spelling it one way, which
+// reference Tempo reads as the same condition groups, and the
+// span.child.index values and span-scope names both answer on
+// conditionGroupsSeed.
+type intrinsicSpellingTagQuery struct {
+	twoWays, oneWay, values, names string
+}
+
+// intrinsicSpellingTagQueries are #4755's query, whose groups narrow
+// nothing, as a group holding an unscoped attribute's condition narrows
+// nothing in reference Tempo, and the same shape over the requested tag:
+// each group answers the literal it compares span.child.index with, and
+// the one whose literal the `charge` span carries, child.index "0", names
+// child.index.
+func intrinsicSpellingTagQueries() map[string]intrinsicSpellingTagQuery {
+	or := func(format string) string {
+		parts := make([]string, intrinsicSpellingGroupBranches)
+		for i := range parts {
+			parts[i] = strings.ReplaceAll(format, "N", strconv.Itoa(i))
+		}
+		return "(" + strings.Join(parts, " || ") + ")"
+	}
+	literals := make([]string, intrinsicSpellingGroupBranches)
+	for i := range literals {
+		literals[i] = strconv.Itoa(i)
+	}
+	sort.Strings(literals)
+	everyLiteral := strings.Join(literals, " ")
+	return map[string]intrinsicSpellingTagQuery{
+		"name, unscoped branches": {
+			`{ (name = "x" || span:name = "x") && ` + or(".b = N") + ` }`,
+			`{ name = "x" && ` + or(".b = N") + ` }`,
+			"0 1 2", "child.index",
+		},
+		"name, span branches": {
+			`{ (name = "charge" || span:name = "charge") && ` + or(`span.child.index = "N"`) + ` }`,
+			`{ name = "charge" && ` + or(`span.child.index = "N"`) + ` }`,
+			everyLiteral, "child.index",
+		},
+		"status, span branches": {
+			`{ (status = unset || span:status = unset) && ` + or(`span.child.index = "N"`) + ` }`,
+			`{ status = unset && ` + or(`span.child.index = "N"`) + ` }`,
+			everyLiteral, "child.index",
+		},
+		"rootName, span branches": {
+			`{ (trace:rootName = "GET /checkout" || rootName = "GET /checkout") && ` + or(`span.child.index = "N"`) + ` }`,
+			`{ rootName = "GET /checkout" && ` + or(`span.child.index = "N"`) + ` }`,
+			everyLiteral, "child.index",
+		},
+	}
+}
+
+// TestTagDiscoveryIntrinsicSpellings_ChDB pins #4755: OR branches that
+// differ only in how an intrinsic is spelled are one branch, as in reference
+// Tempo, so each of intrinsicSpellingTagQueries answers both V2 tag routes,
+// over HTTP and gRPC, with its 51 groups, exactly as the query spelling the
+// intrinsic one way does, where it expanded to 102 groups and was refused
+// with the condition-group cap's error.
+func TestTagDiscoveryIntrinsicSpellings_ChDB(t *testing.T) {
+	c := chclienttest.NewChDB(t)
+	c.Seed(t, materializedSelectDDL)
+	c.Seed(t, conditionGroupsSeed)
+	h := tempo.New(c, linklessTraces(), "v-test", nil)
+	mux := http.NewServeMux()
+	h.Mount(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	start, end := time.Unix(1777593600, 0).UTC(), time.Unix(1777680000, 0).UTC()
+	answers := func(t *testing.T, q string) (httpValues, httpNames, grpcValues, grpcNames string) {
+		t.Helper()
+		groups, err := traceql.ExtractConditionGroups(q)
+		if err != nil || groups.Len() != intrinsicSpellingGroupBranches {
+			t.Fatalf("%d condition groups, %v; want %d", groups.Len(), err, intrinsicSpellingGroupBranches)
+		}
+		r, err := h.ResolveTagName("span.child.index")
+		if err != nil {
+			t.Fatal(err)
+		}
+		values, _, err := h.FetchTagValues(context.Background(), r, tempo.TagValuesRouteV2, q, start, end)
+		if err != nil {
+			t.Fatalf("grpc values: %v", err)
+		}
+		sort.Strings(values)
+		scopes, err := h.CollectAttributeTagScopes(context.Background(), "span", tempo.TagsRouteV2, q, start, end)
+		if err != nil {
+			t.Fatalf("grpc names: %v", err)
+		}
+		var names []string
+		for _, s := range scopes {
+			if s.Name == "span" {
+				names = append(names, s.Tags...)
+			}
+		}
+		sort.Strings(names)
+		return conditionGroupTagValues(t, srv, "span.child.index", q), conditionGroupSpanTagNames(t, srv, q),
+			strings.Join(values, " "), strings.Join(names, " ")
+	}
+	for name, tc := range intrinsicSpellingTagQueries() {
+		t.Run(name, func(t *testing.T) {
+			hv, hn, gv, gn := answers(t, tc.twoWays)
+			wv, wn, _, _ := answers(t, tc.oneWay)
+			for _, got := range []struct{ surface, got, want string }{
+				{"http values", hv, tc.values},
+				{"http names", hn, tc.names},
+				{"grpc values", gv, tc.values},
+				{"grpc names", gn, tc.names},
+				{"one way's http values", wv, tc.values},
+				{"one way's http names", wn, tc.names},
+			} {
+				if got.got != got.want {
+					t.Errorf("%s %q, want %q", got.surface, got.got, got.want)
+				}
+			}
+		})
+	}
 }

@@ -598,10 +598,10 @@ own. `CERBERUS_TEMPO_MAX_TRACE_DURATION` (default `1h`) is the longest trace it
 assumes, and everything a trace is evaluated against reads the trace's spans
 inside the query window widened by that duration on both sides:
 
-| Endpoint                                         | Window the traces are chosen from | Window the returned spans come from | Window each per-trace lookup reads |
-| ------------------------------------------------ | --------------------------------- | ----------------------------------- | ---------------------------------- |
-| `/api/search`                                    | `[start, end]`                    | `[start - L, end + L]`              | `[start - L, end + L]`             |
-| `/api/metrics/query_range`, `/api/metrics/query` | —                                 | `(start - step, end]`               | `(start - step - L, end + L]`      |
+| Endpoint                                         | Traces evaluated                                                   | Window the returned spans come from | Window each per-trace lookup reads |
+| ------------------------------------------------ | ------------------------------------------------------------------ | ----------------------------------- | ---------------------------------- |
+| `/api/search`                                    | those overlapping `[start, end]`, read over `[start - L, end + L]` | `[start - L, end + L]`              | `[start - L, end + L]`             |
+| `/api/metrics/query_range`, `/api/metrics/query` | —                                                                  | `(start - step, end]`               | `(start - step - L, end + L]`      |
 
 `L` is the configured duration. The per-trace lookups are `rootName`,
 `rootServiceName` and `traceDuration`, in every form a query uses them — a
@@ -622,19 +622,46 @@ spanset operation (`({ … } | count() > 1) && { … }`), the non-root selection
   `||`), every read of the metric's input: the metric still counts only the
   spans inside its own window.
 
-A windowed search chooses its top `limit` traces from their matching spans
-inside `[start, end]`, then returns every matching span of each chosen trace
-inside `[start - L, end + L]`, the spans outside the query window included.
-A trace whose matching spans all lie outside `[start, end]` is not chosen.
-Spanset filters, spanset operations (`&&`, `||`), structural relations of
-every kind, a select of a nested-set intrinsic, and a `select(...)`, `by(...)`
-or `coalesce()` over any of them return the widened spans. Every other search
-returns the matching spans inside `[start, end]` alone:
+A windowed search evaluates the traces that overlap `[start, end]`: a trace
+whose earliest span start is at or before `end` and whose latest span end
+(start plus duration) is at or after `start`, its spans read over
+`[start - L, end + L]`. A trace overlaps the window through any span, matching
+or not, so one whose spans all start before `start` overlaps it when one of
+them ends inside it, and one with spans on both sides of the window overlaps
+it with none inside.
 
-- a spanset aggregate at the end of the query (`{ … } | count() > 1`), which
-  aggregates the matched span rows;
-- with `CERBERUS_TEMPO_STRUCTURAL_TWO_PHASE=false`, a recursive structural
-  relation at the top of the query, alone or under a `select(...)`.
+The search returns `limit` of the overlapping traces that match, and every
+matching span of each inside `[start - L, end + L]`, the spans outside the
+query window included:
+
+1. the traces with a matching span inside `[start, end]`, newest first by
+   their earliest matching span;
+2. while places remain, the other overlapping traces that match, newest first
+   by their earliest matching span.
+
+A search ending in a spanset aggregate (`{ … } | count() > 1`) ranks a trace
+under (1) when its aggregate reads a span inside `[start, end]`. Every
+spanset aggregate of a search — the one ending it, and one a later stage
+reads, such as the first `count()` of `{ } | count() > 0 | count() > 1` — reads
+the spans of the whole trace inside `[start - L, end + L]`, so two aggregates
+over the same spanset read the same span rows.
+
+An evaluation error — a division or modulo by zero, a `!` over a non-boolean —
+fails the search when a span of a trace that overlaps `[start, end]` raises it:
+a span the search reads for its matches inside the window or for what they are
+evaluated against, a span of a trace it returns, and, while places remain
+under (2), a span of any overlapping trace. A span of a trace that does not
+overlap `[start, end]` fails nothing. An error raised inside a long arithmetic
+expression, which the head computes in regions of lambdas, fails the search
+only when a span inside `[start, end]` raises it (#4727).
+
+With `CERBERUS_TEMPO_STRUCTURAL_TWO_PHASE=false`, a recursive structural
+relation at the top of the query, alone or under a `select(...)`, chooses its
+traces from, and returns, its matching spans inside `[start, end]` alone.
+
+A tag-values request whose `q` names a literal, or whose unscoped tag
+expands past the condition-group cap, answers the literal, or the cap's
+error, when a trace overlaps its window, by the rule above.
 
 A metrics query counts the spans inside its own window.
 

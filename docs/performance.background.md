@@ -757,3 +757,65 @@ measurements the build list rests on. The earlier figures:
 | classic + native derived sentinel         | 26.8   | 3286 ms, 668 MiB              | 3022 ms, 667 MiB              |
 | plural native quantile over `rate()`      | 26.6   | 4888 ms, 197 MiB              | 6811 ms, 249 MiB              |
 | classic + native derived sentinel         | 26.6   | 2967 ms, 585 MiB              | 2100 ms, 598 MiB              |
+
+## Why only a statement past the bound has a compact form
+
+A TraceQL query of thousands of distinct comparisons, such as a filter
+`{ name > "a0" && name > "a1" && … }` or a chain
+`{ .a = 0 } >> { .a = 1 } >> …`, fits the 128 KiB query size cap at about 18
+to 23 bytes of query for each comparison. Its search statement wrote each
+comparison at every place it read it: in the `PREWHERE` of the span read, in
+the `PREWHERE` of the trace-limit subquery and in the column of each field
+whose matched value the response carries. An unscoped attribute's lookup alone
+is about 100 bytes of SQL, and an attribute's matched-value column writes its
+conditions twice for each scope. A filter of about 3,500 `name > "aN"`
+comparisons outgrew ClickHouse's 256 KiB `max_query_size` and a chain of a few
+thousand unscoped-attribute filters about four times over, so such queries
+answered 500 or 502 where reference Tempo answers.
+
+The compact form writes each comparison's literal once, in a list the
+statement declares as a `WITH` alias, and reads it with a lambda: per
+comparison it costs about the literal and a comma. Measured at the size cap's
+tallest query of each class, a `name > "aN"` filter renders in about 66 KB, 9
+bytes per comparison, where the full form needed about 80; in the compact form
+`>>` chains of unscoped-attribute, resource-attribute, name, nested-set and
+event filters grow by 18 to 23 bytes per operand, where the full form needed
+about 125, 55, 49 and 76 for all but the nested-set filters, and a whole
+numbering, about 20 KB, for each nested-set one.
+
+A lambda predicate is opaque to ClickHouse's key and skip-index analysis, so the
+compact form gives up the granule pruning the full form's comparisons get from
+the sorting key (the span name) and from the `Duration` minmax index. That is
+the reason it renders only a statement whose full form ClickHouse would refuse
+to parse: every statement ClickHouse could run keeps its full form and reads
+what it read. The fold's disjunction of its operands' filters is the one
+part of the compact form still written in full, because it is what prunes the
+fold's reads, and it is left out only when the statement is past the bound with
+it.
+
+Binding the compared value once per row, rather than writing it in the lambda,
+matters for cost, not size: ClickHouse evaluates a lambda body for each
+element of the array it maps, with the columns the body reads replicated for
+each element, so an attribute's map would be copied and looked up once per
+literal.
+
+A nested-set position is the trace's alone: every numbering whose input holds
+a span of the trace numbers it the same. So a chain of nested-set filters,
+which wrote a whole numbering per operand and outgrew the bound at a dozen
+operands, folds over one numbering. A structural relation walks every span of
+a trace's tree, so that numbering holds every span of the trace window, in the
+traces the filters' shared stages admit; a stage that rules out spans of a
+trace, such as `{ span.n != 5 } | { nestedSetLeft > 0 }`, would otherwise cut
+the walk at the span it rules out. A numbering above the chain scopes its walk
+by one scan of the operands' spans rather than a union of one per operand: the
+tallest such `>>` chain written relationally read 14,166,340 rows in 44.3 s on
+ClickHouse 26.8 over the fold-cost seed, and folded reads 979,307 in 4.7 s. A
+folded chain of other filters keeps its union while it fits the bound: one scan
+of all the operands' spans reads more rows than the union when the operands
+prune well apart, as a `||` chain of ten span-name filters measured at 2.8%
+more rows. Past the bound only the scan fits.
+
+A long `IN` list's literals sit in a list of the statement for the same reason
+as a comparison's, and a list of floats is their decimal texts cast to
+`Array(Float64)` once: clickhouse-go writes each bound float in a cast of its
+own, about 20 bytes, which at the cap is most of a float comparison's cost.

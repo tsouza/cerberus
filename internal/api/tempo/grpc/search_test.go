@@ -464,9 +464,9 @@ func waitForBool(b *atomic.Bool, deadline time.Duration) bool {
 // runs over every row server-side — the same defect the HTTP path had.
 //
 // The stub captures the SQL the engine handed the cursor; we assert the
-// windowed bound appears on BOTH scans (the inner ranking subquery and
-// the outer drain) — count==2 each, the same shape the HTTP SQL test
-// pins.
+// windowed bound appears on every scan (the inner ranking subquery, the
+// outer drain, and the choice's complement and its overlap test), the same
+// shape the HTTP SQL test pins.
 func TestSearch_WindowlessDefaultsLookback_SQLShape(t *testing.T) {
 	t.Parallel()
 	q := &stubCursorQuerier{rows: nil}
@@ -486,14 +486,14 @@ func TestSearch_WindowlessDefaultsLookback_SQLShape(t *testing.T) {
 	if q.lastSQL == "" {
 		t.Fatalf("no SQL captured")
 	}
-	// The default lookback folds a lower Timestamp bound into BOTH the
-	// inner ranking subquery and the outer drain — proving the inner
+	// The default lookback folds a lower Timestamp bound into every scan, the
+	// inner ranking subquery and the outer drain among them — proving the inner
 	// GROUP BY TraceId is windowed, not whole-table. The bound rides as a
 	// `fromUnixTimestamp64Nano(?)` placeholder (the value is in lastArgs).
 	const wantBound = "`Timestamp` >= fromUnixTimestamp64Nano(?)"
-	if got := strings.Count(q.lastSQL, wantBound); got != 2 {
-		t.Errorf("windowless gRPC search: want %q on both scans (count 2), got %d:\n%s",
-			wantBound, got, q.lastSQL)
+	if got, scans := strings.Count(q.lastSQL, wantBound), strings.Count(q.lastSQL, spansScanFrom); got != scans || scans < minWindowedScans {
+		t.Errorf("windowless gRPC search: want %q on every scan, got %d of %d scans:\n%s",
+			wantBound, got, scans, q.lastSQL)
 	}
 	// And the GROUP BY TraceId aggregation must still be present (the
 	// trace-limit pushdown), now over the windowed input.
@@ -534,16 +534,16 @@ func TestSearch_ExplicitWindow_Honored(t *testing.T) {
 	if q.lastSQL == "" {
 		t.Fatalf("no SQL captured")
 	}
-	// The bound folds on both scans as a placeholder; the explicit nanos
+	// The bound folds on every scan as a placeholder; the explicit nanos
 	// (seconds * 1e9) must be the bound args, proving the supplied window
 	// — not a now()-relative lookback — reached the query.
 	const ge = "`Timestamp` >= fromUnixTimestamp64Nano(?)"
 	const le = "`Timestamp` <= fromUnixTimestamp64Nano(?)"
-	if got := strings.Count(q.lastSQL, ge); got != 2 {
-		t.Errorf("explicit window must fold on both scans (2x %q), got %d:\n%s", ge, got, q.lastSQL)
+	if got, scans := strings.Count(q.lastSQL, ge), strings.Count(q.lastSQL, spansScanFrom); got != scans || scans < minWindowedScans {
+		t.Errorf("explicit window must fold on every scan (%q), got %d of %d scans:\n%s", ge, got, scans, q.lastSQL)
 	}
-	if got := strings.Count(q.lastSQL, le); got != 2 {
-		t.Errorf("explicit window must fold on both scans (2x %q), got %d:\n%s", le, got, q.lastSQL)
+	if got, scans := strings.Count(q.lastSQL, le), strings.Count(q.lastSQL, spansScanFrom); got != scans || scans < minWindowedScans {
+		t.Errorf("explicit window must fold on every scan (%q), got %d of %d scans:\n%s", le, got, scans, q.lastSQL)
 	}
 	startNanos := int64(startSec) * 1_000_000_000
 	endNanos := int64(endSec) * 1_000_000_000
@@ -738,3 +738,11 @@ func TestSearch_StructuralRoutesTwoPhase(t *testing.T) {
 		t.Errorf("gRPC structural two-phase returned %d traces, want 2 (phase B did not hydrate+shape end-to-end)", traces)
 	}
 }
+
+// spansScanFrom is the FROM clause of a read of the spans table.
+const spansScanFrom = "FROM `otel_traces`"
+
+// minWindowedScans is the fewest reads of the spans table a plain search
+// makes: its ranking and its drain. Its choice's complement and that
+// complement's overlap test read it too.
+const minWindowedScans = 2

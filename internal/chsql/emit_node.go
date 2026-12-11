@@ -30,6 +30,10 @@ import (
 // text is spliced into, once per splice — so a sub-statement embedded twice
 // is counted twice, matching what ClickHouse executes.
 func (e *emitter) renderNode(n chplan.Node) (sql string, args []any, physicalScans int, err error) {
+	if ref, ok := e.localRefs[n]; ok {
+		sql, args, err = sharedSubplanRefSQL(ref.name)
+		return sql, args, ref.physicalScans, err
+	}
 	if sql, args, physicalScans, handled, err := e.renderShared(n); handled {
 		return sql, args, physicalScans, err
 	}
@@ -571,6 +575,11 @@ func filterScanQuery(f *chplan.Filter, scan *chplan.Scan, strategies SchemaStrat
 	}
 	shape := tableShapeFor(shapeKey, strategies)
 	conjuncts := flattenAnd(f.Predicate)
+	// A long conjunction keeps each distinct conjunct once, as a long chain
+	// rendered whole does (logical_chain.go).
+	if len(conjuncts) > maxNestedLogicalOperands {
+		conjuncts = distinctExprs(conjuncts, newExprKeys())
+	}
 	conjuncts = orderedConjuncts(conjuncts, shape)
 
 	var prewhereExprs, whereExprs []chplan.Expr
@@ -616,13 +625,15 @@ func filterScanQuery(f *chplan.Filter, scan *chplan.Scan, strategies SchemaStrat
 // Each expr renders via Builder.Expr, which already wraps a Binary in
 // parens; so a list of N exprs renders as `e1 AND e2 AND …` (no extra
 // outer parens, mirroring the legacy emitter's Binary{OpAnd} output
-// shape).
+// shape). A long list in a statement's compact form joins the parts a long
+// AND chain does (Builder.chainParts).
 func conjunctionFrag(exprs []chplan.Expr) Frag {
-	parts := make([]Frag, len(exprs))
-	for i, x := range exprs {
-		parts[i] = func(b *Builder) { _ = b.Expr(x) }
+	if len(exprs) == 0 {
+		panic("chsql: conjunctionFrag requires at least one conjunct")
 	}
-	return And(parts...)
+	return func(b *Builder) {
+		And(b.chainParts(chplan.OpAnd, exprs)...)(b)
+	}
 }
 
 func (e *emitter) emitProject(p *chplan.Project) error {

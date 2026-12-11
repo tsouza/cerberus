@@ -13,12 +13,12 @@ import (
 )
 
 // TestDrainsChosenTraces pins which lowered search shapes drain their chosen
-// traces in a phase B of their own: the monotone spanset operations,
-// pipeline selects over them, structural relations of every kind and the
-// nested-set annotation do; the plain shape and the structure tab's
-// nested-set annotation bounded to the response's traces (each drained
-// inside its own plan, selected or not) and a top-level spanset aggregate do
-// not.
+// traces: the monotone spanset operations, pipeline selects over them,
+// structural relations of every kind, the nested-set annotation, a
+// regrouping stage over any of them and a top-level spanset aggregate, which
+// reads the whole trace, do; the plain shape, a regrouping stage over it,
+// and the structure tab's nested-set annotation bounded to the response's
+// traces (each drained inside its own plan, selected or not) do not.
 func TestDrainsChosenTraces(t *testing.T) {
 	t.Parallel()
 	s := schema.DefaultOTelTraces()
@@ -49,7 +49,9 @@ func TestDrainsChosenTraces(t *testing.T) {
 		{`({ name = "a" } !>> { name = "b" }) || { name = "c" }`, true},
 		{`{ } | select(nestedSetParent)`, true},
 		{`({ nestedSetParent < 0 } &>> { kind = server }) || { nestedSetParent < 0 } | select(nestedSetParent)`, false},
-		{`{ name = "a" } | count() > 1`, false},
+		{`{ name = "a" } | count() > 1`, true},
+		{`{ name = "a" } >> { name = "b" } | by(name)`, true},
+		{`{ name = "a" } | by(name)`, false},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			t.Parallel()

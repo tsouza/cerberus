@@ -27,6 +27,15 @@ package chplan
 // emits both the numbering scope and this leaf gate and they must stay
 // byte-identical (a mismatch strands kept rows at the 0/0/0 LEFT-JOIN default).
 //
+// TraceStartNano / TraceEndNano (when they widen the window, with
+// DurationColumn set) are the trace window: the request window widened by the
+// maximum trace duration on both sides. When fewer than TraceLimit roots lie
+// in the window, the newest roots in the trace window whose trace overlaps
+// the request window fill the places left (chplan.ChosenTraces), as reference
+// Tempo returns every trace that overlaps the window. They too must match the
+// sibling NestedSetAnnotate's (ScopeTraceStartNano, ScopeTraceEndNano,
+// DurationColumn).
+//
 // It is a PURE LEAF: it carries no embedded Node (only the column names + the
 // limit + window needed to re-derive the self-contained subquery at emit time),
 // so InspectExpr has nothing to recurse into and the optimizer's predicate
@@ -41,6 +50,9 @@ type BoundedTraceScope struct {
 	TraceLimit         int64
 	WindowStartNano    int64
 	WindowEndNano      int64
+	TraceStartNano     int64
+	TraceEndNano       int64
+	DurationColumn     string
 
 	// BindingAlias, when non-empty, names a single-evaluation ClickHouse
 	// scalar binding that already holds the top-N trace-id array, so this
@@ -67,6 +79,9 @@ func (b *BoundedTraceScope) Equal(other Expr) bool {
 		b.TraceLimit == o.TraceLimit &&
 		b.WindowStartNano == o.WindowStartNano &&
 		b.WindowEndNano == o.WindowEndNano &&
+		b.TraceStartNano == o.TraceStartNano &&
+		b.TraceEndNano == o.TraceEndNano &&
+		b.DurationColumn == o.DurationColumn &&
 		b.BindingAlias == o.BindingAlias
 }
 
@@ -82,5 +97,29 @@ func (b *BoundedTraceScope) SameScope(o *BoundedTraceScope) bool {
 		b.TimestampColumn == o.TimestampColumn &&
 		b.TraceLimit == o.TraceLimit &&
 		b.WindowStartNano == o.WindowStartNano &&
-		b.WindowEndNano == o.WindowEndNano
+		b.WindowEndNano == o.WindowEndNano &&
+		b.TraceStartNano == o.TraceStartNano &&
+		b.TraceEndNano == o.TraceEndNano &&
+		b.DurationColumn == o.DurationColumn
+}
+
+// Overlap is the question the scope's complement asks of a trace whose root
+// lies in the trace window but outside the request window: does it overlap
+// the request window? ok is false when the scope carries no trace window
+// wider than the request window, and so has no complement.
+func (b *BoundedTraceScope) Overlap() (o TraceOverlap, ok bool) {
+	if b.DurationColumn == "" ||
+		(b.TraceStartNano == b.WindowStartNano && b.TraceEndNano == b.WindowEndNano) {
+		return TraceOverlap{}, false
+	}
+	return TraceOverlap{
+		SpansTable:      b.SpansTable,
+		TraceIDColumn:   b.TraceIDColumn,
+		TimestampColumn: b.TimestampColumn,
+		DurationColumn:  b.DurationColumn,
+		WindowStartNano: b.WindowStartNano,
+		WindowEndNano:   b.WindowEndNano,
+		TraceStartNano:  b.TraceStartNano,
+		TraceEndNano:    b.TraceEndNano,
+	}, true
 }

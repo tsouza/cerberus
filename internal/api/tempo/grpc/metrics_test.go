@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -39,8 +40,9 @@ const (
 // drive. It returns a fixed []chclient.Sample (`samples`) from Query,
 // plus an optional `err` that maps to the engine's "execute" stage —
 // the gRPC handler then maps to codes.Internal or codes.Unavailable
-// depending on the error value. QueryStrings is unused by the metrics
-// RPCs; QueryCursor is unused too (the metrics path doesn't use the
+// depending on the error value. QueryStrings answers no trace ids to a
+// search's complement (traceExtentAlias) and fails any other caller: the
+// metrics RPCs never call it. QueryCursor is unused too (the metrics path doesn't use the
 // streaming cursor — it's an eager-drain pivot).
 type metricsFakeQuerier struct {
 	mu       sync.Mutex
@@ -71,9 +73,17 @@ func (m *metricsFakeQuerier) Query(ctx context.Context, sql string, _ ...any) ([
 	return rows, nil
 }
 
-func (m *metricsFakeQuerier) QueryStrings(_ context.Context, _ string, _ ...any) ([]string, error) {
+func (m *metricsFakeQuerier) QueryStrings(_ context.Context, sql string, _ ...any) ([]string, error) {
+	if strings.Contains(sql, traceExtentAlias) {
+		return nil, nil
+	}
 	return nil, errors.New("metricsFakeQuerier.QueryStrings unused in metrics RPC tests")
 }
+
+// traceExtentAlias is a fragment only a statement reading trace extents
+// carries: a search's complement, which asks QueryStrings for the overlapping
+// traces outside the request window, and is answered none.
+const traceExtentAlias = "_cerb_trace_end_ns"
 
 // newMetricsTestServer wires up the bufconn-based gRPC plumbing the
 // metrics RPCs need: a fake querier → cerberus tempo.Handler → gRPC

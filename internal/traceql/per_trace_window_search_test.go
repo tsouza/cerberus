@@ -262,3 +262,49 @@ func TestSearchStructuralClosuresReadTraceWindow(t *testing.T) {
 		}
 	}
 }
+
+// TestSearchWholeTraceAggregateWindowsUnderALimit pins when a search ending
+// in a spanset aggregate reads its traces whole. Under a trace limit, as
+// every search handler lowers it, the aggregated span rows read the request
+// window widened by the maximum trace duration, restricted to the traces
+// with an aggregated span in the request window. With a request window and
+// no limit — the spec and property harnesses — the search is lowered as with
+// no window at all: neither window nor restriction is applied.
+func TestSearchWholeTraceAggregateWindowsUnderALimit(t *testing.T) {
+	t.Parallel()
+	const q = `{ span.region = "us" } | count() > 1`
+	s := schema.DefaultOTelTraces()
+	lookback := s.MaxTraceDuration
+	if lookback <= 0 {
+		t.Fatalf("default maximum trace duration %s: the two windows cannot be told apart", lookback)
+	}
+
+	limited := lowerSearchWindowed(t, q, 20, winStart, winEnd)
+	var leaves []leafWindow
+	collectLeafWindows(limited, false, s.TimestampColumn, &leaves)
+	want := []leafWindow{
+		{instants: []int64{winStart.UnixNano(), winEnd.UnixNano()}, perTrace: true},
+		{instants: []int64{winStart.Add(-lookback).UnixNano(), winEnd.Add(lookback).UnixNano()}},
+	}
+	if !slices.EqualFunc(leaves, want, func(a, b leafWindow) bool {
+		return slices.Equal(a.instants, b.instants) && a.perTrace == b.perTrace && a.drain == b.drain
+	}) {
+		t.Fatalf("limited search leaves %+v, want %+v: the traces with a row in the request window, aggregated over the trace window", leaves, want)
+	}
+
+	lower := func(ctx context.Context) chplan.Node {
+		expr, err := tempoql.Parse(q)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		plan, err := Lower(ctx, expr, s)
+		if err != nil {
+			t.Fatalf("lower: %v", err)
+		}
+		return plan
+	}
+	windowed := lower(WithSearchWindow(context.Background(), winStart, winEnd))
+	if unwindowed := lower(context.Background()); !windowed.Equal(unwindowed) {
+		t.Fatalf("a search with a window and no limit lowered to %#v, want the unwindowed plan %#v", windowed, unwindowed)
+	}
+}

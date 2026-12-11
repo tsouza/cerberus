@@ -114,7 +114,20 @@ the plan before any rule runs.
   arrays, one flag per distinct filter, and the chain's steps one `arrayFold`
   over an array literal of its runs of one step, where a run whose spans
   settle within 256 steps skips the rest of it. A chain of more than 8
-  operations other than `&&` alone takes this form too. A float arithmetic
+  operations other than `&&` alone takes this form too. Over more than 16
+  distinct operands, each operand's filter is written once, as one element
+  of an array of marks each span carries, in a `WITH` relation the chain's
+  reads share: conjuncts several filters share are written once for all of
+  them, and those the trace window the fold reads already holds not at all.
+  While the statement keeps within the bound, the operands' rows also hold
+  the disjunction of the filters, which ClickHouse prunes them by. Filters
+  over a nested-set position read it through one numbering: of every span of
+  the trace window the fold reads for a chain with a structural relation, of
+  the spans the filters' shared stages admit for a chain of set operations.
+  A numbering above such a chain reads the traces of one scan of the
+  operands' spans, as one above a folded chain of other filters does once
+  the union of its operands' scans is past the bound. A float
+  arithmetic
   chain longer than
   4,096 operations is computed in `arrayFold`s over its operands; a shorter one
   keeps its nested operations. An integer `/`, `%` or `^` chain over attributes and
@@ -180,6 +193,35 @@ The typed emitter is CH-native, not ANSI-ish:
   rather than by the row — a parenthesised sub-pipeline ending in a spanset
   aggregate — keep the CTE shape, because no per-row predicate reproduces a
   per-trace aggregate.
+- **Logical chains** — a chain of more than 32 `AND` (or `OR`) operands,
+  such as a TraceQL filter of hundreds of `&&` comparisons, renders as one
+  `and(…)` (or `or(…)`) call, so its SQL nests no deeper however long the
+  chain is, within ClickHouse's `max_parser_depth`; a shorter one keeps its
+  nested `(a AND b) AND c` form. A `WHERE` or `PREWHERE` list of more than 32
+  conjuncts stays a flat `a AND b AND …`. Either way each distinct operand is
+  written once, where the chain first reads it, so a comparison the chain
+  repeats costs the statement once; an operand holding a node other than the
+  attribute, column, literal, function and comparison nodes a filter lowers
+  to is written as it is.
+- **Statements past the bound** — a statement whose SQL, its arguments
+  written in, is past the emitted-statement bound renders again in a compact
+  form, kept when it is within the bound; a statement within the bound keeps
+  its full form. In a logical chain or a conjunct list of more than 32
+  operands, the comparisons of one value with one operator and literals of
+  one kind become one `arrayAll` (for `AND`) or `arrayExists` (for `OR`) over
+  their literals, the value bound once per row; an event or link
+  comparison's elements are read once into an array of values; a regex
+  test with a literal pattern compares as its literal, and any other
+  matches each pattern of the list. A long `IN` list of literals of one kind
+  tests membership in that list. A tall
+  chain's fold writes a run of operands of one such comparison as one
+  `arrayMap` over their literals. Each list of literals is a `WITH` alias of
+  the statement, written once however many places read it. When the compact
+  form is past the bound too, its folds leave out the disjunction of their
+  operands' filters.
+- **Condition groups written once** — a tag-discovery `q` whose OR branches
+  expand into condition groups narrows by its AND conditions written once,
+  beside the disjunction of each group's own conditions.
 - **Streaming `clickhouse-go/v2` cursor** — bounded RSS, no full row buffer on
   the hot path.
 

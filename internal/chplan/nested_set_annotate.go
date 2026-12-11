@@ -93,6 +93,14 @@ type NestedSetAnnotate struct {
 	// number, NOT the numbering walk itself, which reads ScanStartNano.
 	WindowStartNano int64
 	WindowEndNano   int64
+	// ScopeTraceStartNano / ScopeTraceEndNano / DurationColumn are the trace
+	// window the TraceLimit top-N root ranking complements its roots from,
+	// set alongside it: they match the sibling BoundedTraceScope's
+	// TraceStartNano / TraceEndNano / DurationColumn exactly, for the reason
+	// Window* do (RootScope).
+	ScopeTraceStartNano int64
+	ScopeTraceEndNano   int64
+	DurationColumn      string
 	// ScanStartNano / ScanEndNano (unix nanoseconds, both inclusive,
 	// 0 = unset) bound the numbering walk's anchor and step scans of
 	// SpansTable to the statement's trace window: the statement window
@@ -138,8 +146,30 @@ func (n *NestedSetAnnotate) Equal(other Node) bool {
 		n.WindowEndNano != o.WindowEndNano ||
 		n.ScanStartNano != o.ScanStartNano ||
 		n.ScanEndNano != o.ScanEndNano ||
+		n.ScopeTraceStartNano != o.ScopeTraceStartNano ||
+		n.ScopeTraceEndNano != o.ScopeTraceEndNano ||
+		n.DurationColumn != o.DurationColumn ||
 		n.ScopeBindingAlias != o.ScopeBindingAlias {
 		return false
 	}
 	return n.Input.Equal(o.Input)
+}
+
+// RootScope is the trace scope a TraceLimit-bounded numbering walk derives
+// for itself — the same top-N selection a [BoundedTraceScope] gate carrying
+// these parameters derives, which is the identity that lets the two render
+// one trace set and share one binding.
+func (n *NestedSetAnnotate) RootScope() *BoundedTraceScope {
+	return &BoundedTraceScope{
+		SpansTable:         n.SpansTable,
+		TraceIDColumn:      n.TraceIDColumn,
+		ParentSpanIDColumn: n.ParentSpanIDColumn,
+		TimestampColumn:    n.TimestampColumn,
+		TraceLimit:         n.TraceLimit,
+		WindowStartNano:    n.WindowStartNano,
+		WindowEndNano:      n.WindowEndNano,
+		TraceStartNano:     n.ScopeTraceStartNano,
+		TraceEndNano:       n.ScopeTraceEndNano,
+		DurationColumn:     n.DurationColumn,
+	}
 }

@@ -16,7 +16,7 @@
           "if _, compare := r.MetricsPipeline.(*MetricsCompare); compare \u0026\u0026 r.MetricsSecondStage != nil"
         ],
         "callers": [
-          "ParseLenient",
+          "leadingSpansetFilter",
           "validateAndRewrite"
         ]
       }

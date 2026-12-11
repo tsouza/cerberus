@@ -89,12 +89,21 @@ func stampNestedSetTraceLimit(plan chplan.Node, limit int64, start, end time.Tim
 	// leaf gate (BoundedTraceScope.Window*) so boundedRootScopeFrag emits a
 	// byte-identical subquery for each — a mismatch would strand kept rows.
 	startNano, endNano := unixNanoOrZero(start), unixNanoOrZero(end)
+	// The trace window complements the newest roots in the request window
+	// with the newest roots before or after it whose trace overlaps it
+	// (chplan.BoundedTraceScope.Overlap), the same on the numbering scope
+	// and the gate.
+	traceStart, traceEnd := widenWindow(start, end, s.MaxTraceDuration)
+	traceStartNano, traceEndNano := unixNanoOrZero(traceStart), unixNanoOrZero(traceEnd)
 	switch v := plan.(type) {
 	case *chplan.NestedSetAnnotate:
 		if inputGuaranteesRootInResult(v.Input, s.ParentSpanIDColumn) {
 			v.TraceLimit = limit
 			v.WindowStartNano = startNano
 			v.WindowEndNano = endNano
+			v.ScopeTraceStartNano = traceStartNano
+			v.ScopeTraceEndNano = traceEndNano
+			v.DurationColumn = s.DurationColumn
 			// Bound the row source too, not just the numbering. The numbering
 			// walk is bounded by TraceLimit (boundedRootScopeFrag), but the
 			// structural-union row source (v.Input) is otherwise computed over
@@ -115,6 +124,9 @@ func stampNestedSetTraceLimit(plan chplan.Node, limit int64, start, end time.Tim
 				TraceLimit:         limit,
 				WindowStartNano:    startNano,
 				WindowEndNano:      endNano,
+				TraceStartNano:     traceStartNano,
+				TraceEndNano:       traceEndNano,
+				DurationColumn:     s.DurationColumn,
 			}
 			v.Input = chplan.PushLeafPredicate(v.Input, gate)
 		}
@@ -168,15 +180,21 @@ func numberingBoundToResponse(plan chplan.Node) bool {
 // plain-search shape is windowed by stampSearchTraceLimit (a
 // chplan.SearchTraceLimit), and only its recursive scans are stamped here.
 //
+// evaluated is the question that decides which traces the search
+// evaluates (searchOverlap of its request window): a throwIf raise in a read
+// wider than the request window fires only for a row of such a trace.
+//
 // Gated on limit > 0: only the HTTP and gRPC search handlers set a trace
 // limit, and each threads its request window with it. A lowering with no
 // limit (tag discovery's narrowing filter, the spec/property harnesses,
 // /traces/{id}) and a zero window leave plan unchanged.
-func stampTraceWindow(plan chplan.Node, limit int64, start, end time.Time, s schema.Traces) chplan.Node {
+func stampTraceWindow(plan chplan.Node, limit int64, start, end time.Time, s schema.Traces, evaluated *chplan.TraceOverlap) chplan.Node {
 	if limit <= 0 || plan == nil || (start.IsZero() && end.IsZero()) {
 		return plan
 	}
-	return chplan.WindowTraceEvaluation(plan, searchTraceWindow(start, end, s))
+	w := searchTraceWindow(start, end, s)
+	w.Evaluated = evaluated
+	return chplan.WindowTraceEvaluation(plan, w)
 }
 
 // searchTraceWindow is the chplan.TraceWindow of a search over [start, end]:
@@ -190,6 +208,37 @@ func searchTraceWindow(start, end time.Time, s schema.Traces) chplan.TraceWindow
 		TraceStartNano:  unixNanoOrZero(traceStart),
 		TraceEndNano:    unixNanoOrZero(traceEnd),
 		TimestampColumn: s.TimestampColumn,
+	}
+}
+
+// SearchOverlap is searchOverlap of the request window ctx carries
+// (WithSearchWindow): the question that decides which traces a search
+// lowered under ctx evaluates. Nil when ctx carries no window.
+func SearchOverlap(ctx context.Context, s schema.Traces) *chplan.TraceOverlap {
+	start, end := searchWindowFromCtx(ctx)
+	return searchOverlap(start, end, s)
+}
+
+// searchOverlap is the question a search over the request window [start,
+// end] asks of each trace to decide whether it evaluates it, as reference
+// Tempo does (chplan.TraceOverlap): does the trace's extent overlap [start,
+// end]? The extent is read over the window widened by s.MaxTraceDuration on
+// both sides. Nil when the request carries no window: every trace is then
+// evaluated.
+func searchOverlap(start, end time.Time, s schema.Traces) *chplan.TraceOverlap {
+	if start.IsZero() && end.IsZero() {
+		return nil
+	}
+	traceStart, traceEnd := widenWindow(start, end, s.MaxTraceDuration)
+	return &chplan.TraceOverlap{
+		SpansTable:      s.SpansTable,
+		TraceIDColumn:   s.TraceIDColumn,
+		TimestampColumn: s.TimestampColumn,
+		DurationColumn:  s.DurationColumn,
+		WindowStartNano: unixNanoOrZero(start),
+		WindowEndNano:   unixNanoOrZero(end),
+		TraceStartNano:  unixNanoOrZero(traceStart),
+		TraceEndNano:    unixNanoOrZero(traceEnd),
 	}
 }
 
@@ -383,19 +432,21 @@ func stampSearchTraceLimit(plan chplan.Node, limit int64, start, end time.Time, 
 // the plain-search row source plan with, the drained source also carrying
 // every column the expressions alsoRead read.
 func searchTraceLimitOver(plan chplan.Node, alsoRead []chplan.Expr, limit int64, start, end time.Time, s schema.Traces) chplan.Node {
-	// The drain is built from a clone before the rank source is folded into
-	// plan in place: boundSearchRowSource windows the per-trace subqueries it
-	// reaches where they stand.
-	var drain chplan.Node
-	if drainStart, drainEnd, widened := drainWindow(start, end, s); widened {
-		source := dropTraceScopedConjuncts(chplan.CloneNode(plan), s.TraceIDColumn)
-		drain = boundSearchRowSource(source, alsoRead, drainStart, drainEnd, start, end, s)
-	}
-	if drain == nil {
+	// The drain and the complement are built from clones before the rank
+	// source is folded into plan in place: boundSearchRowSource windows the
+	// per-trace subqueries it reaches where they stand.
+	drainStart, drainEnd, widened := drainWindow(start, end, s)
+	if !widened {
 		return &chplan.SearchTraceLimit{Input: boundSearchRowSource(plan, alsoRead, start, end, start, end, s), TraceLimit: limit}
 	}
+	source := dropTraceScopedConjuncts(chplan.CloneNode(plan), s.TraceIDColumn)
+	drain := boundSearchRowSource(source, alsoRead, drainStart, drainEnd, start, end, s)
+	complement := boundSearchRowSource(chplan.CloneNode(plan), nil, drainStart, drainEnd, start, end, s)
 	rank := boundSearchRowSource(plan, nil, start, end, start, end, s)
-	return &chplan.SearchTraceLimit{Input: drain, Rank: rank, TraceLimit: limit}
+	return &chplan.SearchTraceLimit{
+		Input: drain, Rank: rank, Complement: complement, TraceLimit: limit,
+		Overlap: *searchOverlap(start, end, s),
+	}
 }
 
 // stampEnvelopeAggregateTraceLimit bounds a search that ends in a stage that
@@ -412,11 +463,13 @@ func searchTraceLimitOver(plan chplan.Node, alsoRead []chplan.Expr, limit int64,
 // Timestamp, ties broken by TraceId ascending. SearchTraceLimit ranks the
 // row source's traces by the same key and keeps the same traces, so the
 // aggregate reads only their spans and each kept trace's envelope covers the
-// same rows as before. The drained source reads the request window alone, so
-// the aggregate's extent and span count do too; the spans of the kept
-// traces' spansets are read apart, over the widened window (the spanSets
-// LowerSearch returns, lowered under WithSearchDrain by the search
-// handler). It is also the ranked one,
+// same rows as before. With a window to widen, the traces are ranked over the
+// request window (Rank), complemented over the widened one (Complement), and
+// the drained source reads them over the widened window, so the aggregate's
+// extent and span count cover every matching span of the trace; the spans of
+// the kept traces' spansets are read apart, over the widened window too (the
+// spanSets LowerSearch returns, lowered under WithSearchDrain by the search
+// handler). Without one, the drained source is also the ranked one,
 // except under a by() whose key reads a trace-scoped value: the spans then
 // carry their trace's value through a TraceLookupFilter with no predicate,
 // which keeps every span, so the traces are ranked over the spans without the
@@ -441,13 +494,28 @@ func stampEnvelopeAggregateTraceLimit(plan chplan.Node, limit int64, start, end 
 	var reads []chplan.Expr
 	chplan.InspectNodeExprs(agg, func(e chplan.Expr) { reads = append(reads, e) })
 	limited := &chplan.SearchTraceLimit{TraceLimit: limit}
+	rankSource := agg.Input
 	if lookup, ok := agg.Input.(*chplan.TraceLookupFilter); ok && lookup.Predicate == nil {
 		// A lookup with no predicate only hands each span its trace's values
 		// (a by() key on a trace-scoped intrinsic) and keeps every span, so
 		// the traces rank the same over its Input, without the lookups.
-		limited.Rank = boundSearchRowSource(chplan.CloneNode(lookup.Input), nil, start, end, start, end, s)
+		rankSource = lookup.Input
+		limited.Rank = boundSearchRowSource(chplan.CloneNode(rankSource), nil, start, end, start, end, s)
 	}
-	limited.Input = boundSearchRowSource(agg.Input, reads, start, end, start, end, s)
+	rowsStart, rowsEnd := start, end
+	drainStart, drainEnd, widened := drainWindow(start, end, s)
+	if widened {
+		// The stage regroups every matching span of each chosen trace, so
+		// it reads them over the widened window, the traces chosen as the
+		// plain shape chooses them: ranked inside the request window,
+		// complemented by the overlapping traces whose matching spans all
+		// lie outside it.
+		limited.Rank = boundSearchRowSource(chplan.CloneNode(rankSource), nil, start, end, start, end, s)
+		limited.Complement = boundSearchRowSource(chplan.CloneNode(rankSource), nil, drainStart, drainEnd, start, end, s)
+		limited.Overlap = *searchOverlap(start, end, s)
+		rowsStart, rowsEnd = drainStart, drainEnd
+	}
+	limited.Input = boundSearchRowSource(agg.Input, reads, rowsStart, rowsEnd, start, end, s)
 	bounded := *agg
 	bounded.Input = limited
 	return &bounded
@@ -835,4 +903,44 @@ func drainLowering(ctx context.Context, start, end time.Time, s schema.Traces) (
 	}
 	s.MaxTraceDuration = 0
 	return drainStart, drainEnd, s
+}
+
+// aggregateTracesInWindow restricts, in place, the spanset aggregate ending
+// plan, a search lowered over the request window widened by the maximum
+// trace duration, to the traces with a row of its input inside the request
+// window: inWindow is the same search lowered over the request window. Each
+// such trace overlaps the window, and is aggregated over its spans across the
+// widened window; the drained plan (the same search lowered under
+// WithSearchDrain) aggregates every trace, from which the overlapping traces
+// whose aggregated spans all lie outside the window complement them. Reading
+// the trace set from the request window first keeps the aggregate's groups to
+// those traces instead of every trace of the widened window.
+func aggregateTracesInWindow(plan, inWindow chplan.Node, s schema.Traces) {
+	agg, ranked := endingAggregate(plan), endingAggregate(inWindow)
+	if agg == nil || ranked == nil {
+		return
+	}
+	agg.Input = &chplan.Filter{Input: agg.Input, Predicate: &chplan.InSubquery{
+		Left: &chplan.ColumnRef{Name: s.TraceIDColumn},
+		Subquery: &chplan.Project{
+			Input:       ranked.Input,
+			Projections: []chplan.Projection{{Expr: &chplan.ColumnRef{Name: s.TraceIDColumn}}},
+		},
+	}}
+}
+
+// endingAggregate is the aggregate a search ending in a spanset aggregate
+// returns its rows from, under the scalar filters over it; nil for any other
+// plan.
+func endingAggregate(plan chplan.Node) *chplan.Aggregate {
+	for {
+		switch v := plan.(type) {
+		case *chplan.Aggregate:
+			return v
+		case *chplan.Filter:
+			plan = v.Input
+		default:
+			return nil
+		}
+	}
 }

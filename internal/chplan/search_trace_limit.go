@@ -30,6 +30,13 @@ package chplan
 // too. Rank carries the same closed schema and driver columns as Input. A nil
 // Rank ranks over Input itself.
 //
+// Complement, set only beside a Rank, is the matching spans over the widened
+// window again, with every predicate the ranking applies: when fewer than
+// TraceLimit traces have a matching span inside the request window, the
+// newest traces of Complement that overlap the request window (Overlap) take
+// the remaining places, and Input returns their matching spans too. The
+// choice is ChosenTraces' (Choice).
+//
 // L1 (fat-trace): the node bounds the trace COUNT, not the spans-per-trace.
 // A single trace with millions of matched spans still drains every matched
 // span into the handler's per-trace SpanSet. This per-trace span fan-out is
@@ -47,16 +54,37 @@ type SearchTraceLimit struct {
 	Input      Node
 	Rank       Node
 	TraceLimit int64
+	Complement Node
+	Overlap    TraceOverlap
 }
 
 func (*SearchTraceLimit) planNode() {}
 
-// Children returns Input, followed by Rank when it is set.
+// Children returns Input, followed by Rank and Complement when they are set.
 func (n *SearchTraceLimit) Children() []Node {
-	if n.Rank == nil {
-		return []Node{n.Input}
+	out := []Node{n.Input}
+	if n.Rank != nil {
+		out = append(out, n.Rank)
 	}
-	return []Node{n.Input, n.Rank}
+	if n.Complement != nil {
+		out = append(out, n.Complement)
+	}
+	return out
+}
+
+// Choice is the ChosenTraces the node restricts Input to: the TraceLimit
+// newest traces of RankSource, complemented from Complement when it is set.
+// traceID and timestamp are the drivers' physical names, which the emitter
+// reads off Input's row schema.
+func (n *SearchTraceLimit) Choice(traceID, timestamp string) *ChosenTraces {
+	return &ChosenTraces{
+		Rank:            n.RankSource(),
+		Complement:      n.Complement,
+		TraceLimit:      n.TraceLimit,
+		Overlap:         n.Overlap,
+		TraceIDColumn:   traceID,
+		TimestampColumn: timestamp,
+	}
 }
 
 // RankSource is the row source the traces are ranked over: Rank when set,
@@ -76,6 +104,9 @@ func (n *SearchTraceLimit) Equal(other Node) bool {
 	if (n.Rank == nil) != (o.Rank == nil) || (n.Rank != nil && !n.Rank.Equal(o.Rank)) {
 		return false
 	}
-	return n.TraceLimit == o.TraceLimit &&
+	if (n.Complement == nil) != (o.Complement == nil) || (n.Complement != nil && !n.Complement.Equal(o.Complement)) {
+		return false
+	}
+	return n.TraceLimit == o.TraceLimit && n.Overlap == o.Overlap &&
 		n.Input.Equal(o.Input)
 }
