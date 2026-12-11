@@ -542,10 +542,12 @@ func TestAllocs_HandleQuery_Small(t *testing.T) {
 	// is roughly what a dozen extra full-tree walks cost — so this
 	// catches a gross regression (a response materialised twice, a
 	// per-predicate walk pattern creeping back), not a single added
-	// walk. The goal is regression detection, not optimisation. Under
-	// -race the detector's own allocations are allowed for
-	// (raceAllocAllowance).
-	const ceiling = 850.0 + raceAllocAllowance
+	// walk. The goal is regression detection, not optimisation. The unit
+	// lane runs this under -race, whose instrumentation allocates in
+	// net/http's per-request goroutine handoffs: the same tree measures
+	// 832-833 without the detector and 846-852 with it, so the ceiling sits
+	// over the race measurement.
+	const ceiling = 880.0
 	if got > ceiling {
 		t.Errorf("HandleQuery_Small avg allocs = %.1f; want <= %.1f", got, ceiling)
 	}
