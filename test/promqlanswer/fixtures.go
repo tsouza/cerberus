@@ -1,6 +1,4 @@
-//go:build chdb || integration
-
-package prom_test
+package promqlanswer
 
 import (
 	"fmt"
@@ -16,11 +14,11 @@ import (
 	oracle "github.com/tsouza/cerberus/test/spec/parityoracle/promql"
 )
 
-// fixtureSeries is one seeded series: its metric, its labels, whether it
+// Series is one seeded series: its metric, its labels, whether it
 // lives in the sum table (a counter) rather than the gauge table, and its
-// samples — one per minute from fixtureStart, or at the offsets from
-// fixtureStart `at` lists.
-type fixtureSeries struct {
+// samples — one per minute from Start, or at the offsets from
+// Start `at` lists.
+type Series struct {
 	metric  string
 	labels  map[string]string
 	counter bool
@@ -29,26 +27,26 @@ type fixtureSeries struct {
 }
 
 // sampleTime is the timestamp of s's i-th sample.
-func (s fixtureSeries) sampleTime(i int) time.Time {
+func (s Series) sampleTime(i int) time.Time {
 	if s.at != nil {
-		return fixtureStart.Add(s.at[i])
+		return Start.Add(s.at[i])
 	}
-	return fixtureStart.Add(time.Duration(i) * fixtureSampleStep)
+	return Start.Add(time.Duration(i) * SampleStep)
 }
 
-// fixtureStart is the first sample's timestamp.
-var fixtureStart = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+// Start is the first sample's timestamp.
+var Start = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// fixtureSampleStep is the spacing of a series' samples.
-const fixtureSampleStep = time.Minute
+// SampleStep is the spacing of a series' samples.
+const SampleStep = time.Minute
 
-// fixtureMinutes is how many samples every NaN-fixture series carries:
+// rampMinutes is how many samples every NaN-fixture series carries:
 // minutes 0 through 10.
-const fixtureMinutes = 11
+const rampMinutes = 11
 
 // rampWithNaN returns value(i) at each minute i, with NaN at minute nanAt.
 func rampWithNaN(value func(i int) float64, nanAt int) []float64 {
-	out := make([]float64, fixtureMinutes)
+	out := make([]float64, rampMinutes)
 	for i := range out {
 		out[i] = value(i)
 	}
@@ -70,11 +68,11 @@ const (
 	rampTop        = 10
 )
 
-// nanExtremeSeries are the series the NaN pins read. Each ramp carries one
+// NaNExtremeSeries are the series the NaN pins read. Each ramp carries one
 // NaN, at the first or the last position of the window ending at 00:05;
 // nan_all is NaN throughout; the nan_inst and nan_total sets hold one series
 // of NaNs beside numbers, ordered first by its labels.
-var nanExtremeSeries = []fixtureSeries{
+var NaNExtremeSeries = []Series{
 	{"nan_up", map[string]string{"case": "first"}, false, rampWithNaN(func(i int) float64 { return float64(i) }, nanFirstMinute), nil},
 	{"nan_up", map[string]string{"case": "last"}, false, rampWithNaN(func(i int) float64 { return float64(i) }, nanLastMinute), nil},
 	{"nan_down", map[string]string{"case": "first"}, false, rampWithNaN(func(i int) float64 { return float64(rampTop - i) }, nanFirstMinute), nil},
@@ -92,9 +90,9 @@ var nanExtremeSeries = []fixtureSeries{
 	}},
 }
 
-// nanExtremeQueries are the queries whose answer a NaN sample must not decide
+// NaNExtremeQueries are the queries whose answer a NaN sample must not decide
 // once any number is beside it: every max / min reduction PromQL has.
-var nanExtremeQueries = []string{
+var NaNExtremeQueries = []string{
 	`max_over_time(nan_up[5m])`,
 	`min_over_time(nan_up[5m])`,
 	`max_over_time(nan_down[5m])`,
@@ -117,18 +115,18 @@ var nanExtremeQueries = []string{
 	`predict_linear(subsec[5m], 600)`,
 }
 
-// nanExtremeEval is the instant the instant pins evaluate at, and the start
-// of the range the range pins evaluate over, to nanExtremeRangeEnd.
+// NaNExtremeEval is the instant the instant pins evaluate at, and the start
+// of the range the range pins evaluate over, to NaNExtremeRangeEnd.
 var (
-	nanExtremeEval     = fixtureStart.Add(5 * time.Minute)
-	nanExtremeRangeEnd = fixtureStart.Add(10 * time.Minute)
+	NaNExtremeEval     = Start.Add(5 * time.Minute)
+	NaNExtremeRangeEnd = Start.Add(10 * time.Minute)
 )
 
-// sortOrderSeries are the gauge series the sort-order pins read, one sample
-// each at fixtureStart: values out of order, two pairs of equal values, one
+// SortOrderSeries are the gauge series the sort-order pins read, one sample
+// each at Start: values out of order, two pairs of equal values, one
 // NaN, and per-`case` totals that order differently from the series they
 // sum.
-var sortOrderSeries = []fixtureSeries{
+var SortOrderSeries = []Series{
 	{"edgewf", map[string]string{"case": "a", "shard": "1"}, false, []float64{88}, nil},
 	{"edgewf", map[string]string{"case": "a", "shard": "2"}, false, []float64{0}, nil},
 	{"edgewf", map[string]string{"case": "b", "shard": "1"}, false, []float64{0}, nil},
@@ -141,8 +139,8 @@ var sortOrderSeries = []fixtureSeries{
 	{"edgewf", map[string]string{"case": "e", "shard": "2"}, false, []float64{10}, nil},
 }
 
-// sortOrderQueries are the instant queries whose result order is the answer.
-var sortOrderQueries = []string{
+// SortOrderQueries are the instant queries whose result order is the answer.
+var SortOrderQueries = []string{
 	`sort(edgewf)`,
 	`sort_desc(edgewf)`,
 	`sort(sum by (case) (edgewf))`,
@@ -150,21 +148,21 @@ var sortOrderQueries = []string{
 	`sort(edgewf * 2)`,
 }
 
-// sortOrderEval is the instant every sort pin evaluates at, inside the
+// SortOrderEval is the instant every sort pin evaluates at, inside the
 // lookback of the samples.
-var sortOrderEval = fixtureStart.Add(30 * time.Second)
+var SortOrderEval = Start.Add(30 * time.Second)
 
-// sortOrderRuns is how many times each sort query is asked: the order must be
+// SortOrderRuns is how many times each sort query is asked: the order must be
 // the same answer on every run, not on one lucky run.
-const sortOrderRuns = 5
+const SortOrderRuns = 5
 
 // cumulativeTemporality is OTel's AggregationTemporality value for a
 // cumulative sum.
 const cumulativeTemporality = 2
 
-// fixtureInserts renders the INSERTs seeding series into the OTel-CH gauge
+// Inserts renders the INSERTs seeding series into the OTel-CH gauge
 // and sum tables, naming only the columns every fixture schema carries.
-func fixtureInserts(series []fixtureSeries) []string {
+func Inserts(series []Series) []string {
 	var gauge, sum []string
 	for _, s := range series {
 		keys := slices.Sorted(maps.Keys(s.labels))
@@ -176,7 +174,7 @@ func fixtureInserts(series []fixtureSeries) []string {
 			row := fmt.Sprintf("('%s', map(%s), toDateTime64('%s', 9), %s",
 				s.metric, strings.Join(pairs, ", "),
 				s.sampleTime(i).Format("2006-01-02 15:04:05.000"),
-				fixtureFloat(v))
+				sampleLiteral(v))
 			if s.counter {
 				sum = append(sum, row+fmt.Sprintf(", %d, true)", cumulativeTemporality))
 			} else {
@@ -194,15 +192,15 @@ func fixtureInserts(series []fixtureSeries) []string {
 	return out
 }
 
-func fixtureFloat(v float64) string {
+func sampleLiteral(v float64) string {
 	if math.IsNaN(v) {
 		return "nan"
 	}
 	return strconv.FormatFloat(v, 'g', -1, 64)
 }
 
-// fixtureOracleSeries renders series for the reference engine.
-func fixtureOracleSeries(series []fixtureSeries) []oracle.Series {
+// OracleSeries renders series for the reference engine.
+func OracleSeries(series []Series) []oracle.Series {
 	out := make([]oracle.Series, 0, len(series))
 	for _, s := range series {
 		labels := map[string]string{"__name__": s.metric}
@@ -216,43 +214,43 @@ func fixtureOracleSeries(series []fixtureSeries) []oracle.Series {
 	return out
 }
 
-// fixtureChDBTables is the chDB schema the fixtures seed into: the columns
+// chDBTables is the chDB schema the fixtures seed into: the columns
 // the default OTel-CH metrics schema reads.
-const fixtureChDBTables = `
+const chDBTables = `
 CREATE TABLE otel_metrics_gauge (MetricName String, Attributes Map(String,String), ResourceAttributes Map(String,String) DEFAULT map(), ServiceName String DEFAULT '', TimeUnix DateTime64(9), Value Float64, Flags UInt32 DEFAULT 0) ENGINE=MergeTree ORDER BY (MetricName,Attributes,TimeUnix);
 CREATE TABLE otel_metrics_sum (MetricName String, Attributes Map(String,String), ResourceAttributes Map(String,String) DEFAULT map(), ServiceName String DEFAULT '', TimeUnix DateTime64(9), Value Float64, Flags UInt32 DEFAULT 0, AggregationTemporality Int32 DEFAULT 2, IsMonotonic Bool DEFAULT true) ENGINE=MergeTree ORDER BY (MetricName,Attributes,TimeUnix);
 `
 
-// fixtureChDBSeed is fixtureChDBTables plus the INSERTs for series.
-func fixtureChDBSeed(series []fixtureSeries) string {
-	return fixtureChDBTables + strings.Join(fixtureInserts(series), ";\n") + ";\n"
+// ChDBSeed is chDBTables plus the INSERTs for series.
+func ChDBSeed(series []Series) string {
+	return chDBTables + strings.Join(Inserts(series), ";\n") + ";\n"
 }
 
-// assertNaNExtremesMatchPrometheus asks server every NaN-extreme query, as
-// an instant query at nanExtremeEval and as a range query to
-// nanExtremeRangeEnd, and requires the Prometheus engine's answer.
-func assertNaNExtremesMatchPrometheus(t *testing.T, server *httptest.Server) {
+// AssertNaNExtremesMatchPrometheus asks server every NaN-extreme query, as
+// an instant query at NaNExtremeEval and as a range query to
+// NaNExtremeRangeEnd, and requires the Prometheus engine's answer.
+func AssertNaNExtremesMatchPrometheus(t *testing.T, server *httptest.Server) {
 	t.Helper()
-	reference := fixtureOracleSeries(nanExtremeSeries)
-	for _, query := range nanExtremeQueries {
+	reference := OracleSeries(NaNExtremeSeries)
+	for _, query := range NaNExtremeQueries {
 		for _, r := range []struct {
 			end  time.Time
 			step time.Duration
-		}{{nanExtremeEval, 0}, {nanExtremeRangeEnd, fixtureSampleStep}} {
+		}{{NaNExtremeEval, 0}, {NaNExtremeRangeEnd, SampleStep}} {
 			t.Run(fmt.Sprintf("%s/step=%s", query, r.step), func(t *testing.T) {
-				want := referenceAnswer(t, reference, query, nanExtremeEval, r.end, r.step)
+				want := ReferenceAnswer(t, reference, query, NaNExtremeEval, r.end, r.step)
 				if len(want) == 0 {
 					t.Fatalf("%s: the reference engine answers no sample — the fixture must exercise the query", query)
 				}
-				assertSameAnswer(t, query, handlerAnswer(t, server, query, nanExtremeEval, r.end, r.step), want, false)
+				AssertSameAnswer(t, query, HandlerAnswer(t, server, query, NaNExtremeEval, r.end, r.step), want, false)
 			})
 		}
 	}
 }
 
-// oneInstantSeries are the series the one-instant range pins read: two jobs
+// OneInstantSeries are the series the one-instant range pins read: two jobs
 // of two le-labelled counters each, and two gauges, sampled every minute.
-var oneInstantSeries = []fixtureSeries{
+var OneInstantSeries = []Series{
 	{"xb_total", map[string]string{"job": "a", "le": "1"}, true, []float64{0, 0, 10, 10, 30, 30}, nil},
 	{"xb_total", map[string]string{"job": "a", "le": "+Inf"}, true, []float64{0, 0, 20, 20, 50, 50}, nil},
 	{"xb_total", map[string]string{"job": "b", "le": "1"}, true, []float64{0, 0, 1, 1, 2, 2}, nil},
@@ -261,10 +259,10 @@ var oneInstantSeries = []fixtureSeries{
 	{"xg", map[string]string{"job": "b"}, false, []float64{100, 97, 91, 82, 70, 55}, nil},
 }
 
-// oneInstantQueries are query_range expressions a range of one instant
+// OneInstantQueries are query_range expressions a range of one instant
 // answers: shaping aggregations over range functions, and the operators
 // over them that read the per-step timestamp of a range evaluation.
-var oneInstantQueries = []string{
+var OneInstantQueries = []string{
 	`rate(xb_total[5m])`,
 	`topk(1, rate(xb_total[5m]))`,
 	`bottomk(1, rate(xb_total[5m]))`,
@@ -286,25 +284,25 @@ var oneInstantQueries = []string{
 	`sum(predict_linear(xg[5m], 60))`,
 }
 
-// oneInstantAt is the one instant of the range pins, and oneInstantStep
+// OneInstantAt is the one instant of the range pins, and OneInstantStep
 // their step.
-var oneInstantAt = fixtureStart.Add(5 * time.Minute)
+var OneInstantAt = Start.Add(5 * time.Minute)
 
-const oneInstantStep = time.Minute
+const OneInstantStep = time.Minute
 
-// assertOneInstantRangesMatchPrometheus asks server every one-instant query
+// AssertOneInstantRangesMatchPrometheus asks server every one-instant query
 // as a query_range whose start is its end, and requires the one-step matrix
 // the Prometheus engine answers.
-func assertOneInstantRangesMatchPrometheus(t *testing.T, server *httptest.Server) {
+func AssertOneInstantRangesMatchPrometheus(t *testing.T, server *httptest.Server) {
 	t.Helper()
-	reference := fixtureOracleSeries(oneInstantSeries)
-	for _, query := range oneInstantQueries {
+	reference := OracleSeries(OneInstantSeries)
+	for _, query := range OneInstantQueries {
 		t.Run(query, func(t *testing.T) {
-			want := referenceAnswer(t, reference, query, oneInstantAt, oneInstantAt, oneInstantStep)
+			want := ReferenceAnswer(t, reference, query, OneInstantAt, OneInstantAt, OneInstantStep)
 			if len(want) == 0 {
 				t.Fatalf("%s: the reference engine answers no sample — the fixture must exercise the query", query)
 			}
-			assertSameAnswer(t, query, handlerAnswer(t, server, query, oneInstantAt, oneInstantAt, oneInstantStep), want, false)
+			AssertSameAnswer(t, query, HandlerAnswer(t, server, query, OneInstantAt, OneInstantAt, OneInstantStep), want, false)
 		})
 	}
 }

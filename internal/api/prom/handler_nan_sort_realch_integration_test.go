@@ -29,6 +29,7 @@ import (
 	"github.com/tsouza/cerberus/internal/chopttest"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
+	"github.com/tsouza/cerberus/test/promqlanswer"
 )
 
 // nanSortCHImages are the pinned servers: the supported floor, whose max and
@@ -50,25 +51,25 @@ func TestNaNExtremesAndSortOrder_RealCH(t *testing.T) {
 			if err := ddl.ApplyWithConfig(ctx, client.Conn(), ddl.Config{Database: "otel"}, []ddl.Signal{ddl.Metrics}); err != nil {
 				t.Fatalf("apply metrics DDL: %v", err)
 			}
-			for _, stmt := range append(fixtureInserts(nanExtremeSeries), fixtureInserts(sortOrderSeries)...) {
+			for _, stmt := range append(promqlanswer.Inserts(promqlanswer.NaNExtremeSeries), promqlanswer.Inserts(promqlanswer.SortOrderSeries)...) {
 				if err := client.Exec(ctx, stmt); err != nil {
 					t.Fatalf("seed: %v\n%s", err, stmt)
 				}
 			}
 			h := prom.New(client, schema.DefaultOTelMetrics(), nil)
 			h.Lowerers, _ = chopttest.WireAllNativeLowerers(ctx, t, client)
-			server := oracleAnswerServer(t, h)
+			server := promqlanswer.Serve(t, h.Mount)
 
 			t.Run("NaN extremes", func(t *testing.T) {
-				assertNaNExtremesMatchPrometheus(t, server)
+				promqlanswer.AssertNaNExtremesMatchPrometheus(t, server)
 			})
 			t.Run("sort order", func(t *testing.T) {
-				reference := fixtureOracleSeries(sortOrderSeries)
-				for _, query := range sortOrderQueries {
+				reference := promqlanswer.OracleSeries(promqlanswer.SortOrderSeries)
+				for _, query := range promqlanswer.SortOrderQueries {
 					t.Run(query, func(t *testing.T) {
-						want := referenceAnswer(t, reference, query, sortOrderEval, sortOrderEval, 0)
-						for range sortOrderRuns {
-							assertSameAnswer(t, query, handlerAnswer(t, server, query, sortOrderEval, sortOrderEval, 0), want, true)
+						want := promqlanswer.ReferenceAnswer(t, reference, query, promqlanswer.SortOrderEval, promqlanswer.SortOrderEval, 0)
+						for range promqlanswer.SortOrderRuns {
+							promqlanswer.AssertSameAnswer(t, query, promqlanswer.HandlerAnswer(t, server, query, promqlanswer.SortOrderEval, promqlanswer.SortOrderEval, 0), want, true)
 						}
 					})
 				}

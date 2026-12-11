@@ -1,11 +1,13 @@
-//go:build chdb || integration
-
-package prom_test
+// Package promqlanswer compares the Prometheus HTTP answers cerberus gives
+// with the Prometheus engine's answer over the same samples, and holds the
+// series and queries the PromQL handler pins read.
+package promqlanswer
 
 import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,37 +19,36 @@ import (
 
 	"github.com/prometheus/prometheus/model/labels"
 
-	"github.com/tsouza/cerberus/internal/api/prom"
 	oracle "github.com/tsouza/cerberus/test/spec/parityoracle/promql"
 )
 
-// oracleAnswerServer mounts h on a test server.
-func oracleAnswerServer(t *testing.T, h *prom.Handler) *httptest.Server {
+// Serve starts a test server whose mux mount populates.
+func Serve(t *testing.T, mount func(*http.ServeMux)) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
-	h.Mount(mux)
+	mount(mux)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	return server
 }
 
-// oracleAnswerSample is one sample of an answer: a series, a timestamp and a
+// Sample is one sample of an answer: a series, a timestamp and a
 // value, comparable across the handler's wire answer and the reference
 // engine's.
-type oracleAnswerSample struct {
+type Sample struct {
 	labels  map[string]string
 	tMillis int64
 	value   float64
 }
 
-func (s oracleAnswerSample) String() string {
+func (s Sample) String() string {
 	return fmt.Sprintf("%s @%d = %s", labels.FromMap(s.labels).String(), s.tMillis, strconv.FormatFloat(s.value, 'g', -1, 64))
 }
 
-// handlerAnswer asks the handler for query — /api/v1/query at end when step
+// HandlerAnswer asks the handler for query — /api/v1/query at end when step
 // is zero, /api/v1/query_range over [start, end] otherwise — and returns its
 // samples in the order the response lists them.
-func handlerAnswer(t *testing.T, server *httptest.Server, query string, start, end time.Time, step time.Duration) []oracleAnswerSample {
+func HandlerAnswer(t *testing.T, server *httptest.Server, query string, start, end time.Time, step time.Duration) []Sample {
 	t.Helper()
 	params := url.Values{"query": {query}}
 	endpoint := "/api/v1/query"
@@ -63,7 +64,12 @@ func handlerAnswer(t *testing.T, server *httptest.Server, query string, start, e
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := readBody(t, resp)
+	raw, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(raw)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("%s: status %d: %s", query, resp.StatusCode, body)
 	}
@@ -80,14 +86,14 @@ func handlerAnswer(t *testing.T, server *httptest.Server, query string, start, e
 	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
 		t.Fatal(err)
 	}
-	var out []oracleAnswerSample
+	var out []Sample
 	for _, series := range parsed.Data.Result {
 		points := series.Values
 		if step == 0 {
 			points = [][]any{series.Value}
 		}
 		for _, point := range points {
-			out = append(out, oracleAnswerPoint(t, query, series.Metric, point))
+			out = append(out, answerPoint(t, query, series.Metric, point))
 		}
 	}
 	return out
@@ -97,7 +103,7 @@ func handlerAnswer(t *testing.T, server *httptest.Server, query string, start, e
 // milliseconds.
 const millisPerSecondF = 1000.0
 
-func oracleAnswerPoint(t *testing.T, query string, metric map[string]string, point []any) oracleAnswerSample {
+func answerPoint(t *testing.T, query string, metric map[string]string, point []any) Sample {
 	t.Helper()
 	const pointArity = 2
 	if len(point) != pointArity {
@@ -115,28 +121,28 @@ func oracleAnswerPoint(t *testing.T, query string, metric map[string]string, poi
 	if err != nil {
 		t.Fatal(err)
 	}
-	return oracleAnswerSample{labels: metric, tMillis: int64(stamp*millisPerSecondF + 0.5), value: v}
+	return Sample{labels: metric, tMillis: int64(stamp*millisPerSecondF + 0.5), value: v}
 }
 
-// referenceAnswer evaluates query over series on the Prometheus engine, in
+// ReferenceAnswer evaluates query over series on the Prometheus engine, in
 // the engine's own order.
-func referenceAnswer(t *testing.T, series []oracle.Series, query string, start, end time.Time, step time.Duration) []oracleAnswerSample {
+func ReferenceAnswer(t *testing.T, series []oracle.Series, query string, start, end time.Time, step time.Duration) []Sample {
 	t.Helper()
 	results, err := oracle.EvaluateInEngineOrder(t, series, oracle.Query{Expr: query, Start: start, End: end, Step: step})
 	if err != nil {
 		t.Fatalf("%s: reference engine: %v", query, err)
 	}
-	out := make([]oracleAnswerSample, 0, len(results))
+	out := make([]Sample, 0, len(results))
 	for _, r := range results {
-		out = append(out, oracleAnswerSample{labels: r.Labels, tMillis: r.TMillis, value: r.Value})
+		out = append(out, Sample{labels: r.Labels, tMillis: r.TMillis, value: r.Value})
 	}
 	return out
 }
 
-// assertSameAnswer fails unless got and want hold the same samples, each
+// AssertSameAnswer fails unless got and want hold the same samples, each
 // value equal within the parity oracle's comparison. inOrder additionally
 // requires the same order, for an answer whose order is part of it.
-func assertSameAnswer(t *testing.T, query string, got, want []oracleAnswerSample, inOrder bool) {
+func AssertSameAnswer(t *testing.T, query string, got, want []Sample, inOrder bool) {
 	t.Helper()
 	if !inOrder {
 		got, want = sortedAnswer(got), sortedAnswer(want)
@@ -147,13 +153,13 @@ func assertSameAnswer(t *testing.T, query string, got, want []oracleAnswerSample
 			got[i].tMillis == want[i].tMillis && oracle.EqualValues(got[i].value, want[i].value)
 	}
 	if !same {
-		t.Fatalf("%s answered\n%s\nPrometheus answers\n%s", query, renderAnswer(got), renderAnswer(want))
+		t.Fatalf("%s answered\n%s\nPrometheus answers\n%s", query, Render(got), Render(want))
 	}
 }
 
-func sortedAnswer(a []oracleAnswerSample) []oracleAnswerSample {
+func sortedAnswer(a []Sample) []Sample {
 	out := slices.Clone(a)
-	slices.SortFunc(out, func(x, y oracleAnswerSample) int {
+	slices.SortFunc(out, func(x, y Sample) int {
 		if c := labels.Compare(labels.FromMap(x.labels), labels.FromMap(y.labels)); c != 0 {
 			return c
 		}
@@ -162,7 +168,7 @@ func sortedAnswer(a []oracleAnswerSample) []oracleAnswerSample {
 	return out
 }
 
-func renderAnswer(a []oracleAnswerSample) string {
+func Render(a []Sample) string {
 	lines := make([]string, 0, len(a))
 	for _, s := range a {
 		lines = append(lines, "  "+s.String())

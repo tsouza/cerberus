@@ -8,6 +8,7 @@ import (
 	"github.com/tsouza/cerberus/internal/api/prom"
 	"github.com/tsouza/cerberus/internal/chclienttest"
 	"github.com/tsouza/cerberus/internal/schema"
+	"github.com/tsouza/cerberus/test/promqlanswer"
 )
 
 // TestInstantSortOrder_MatchesPrometheus_ChDB asks each instant sort query
@@ -16,16 +17,16 @@ import (
 // descending for sort_desc(), NaN last in both, equal values in label order.
 func TestInstantSortOrder_MatchesPrometheus_ChDB(t *testing.T) {
 	client := chclienttest.NewChDB(t)
-	client.Seed(t, fixtureChDBSeed(sortOrderSeries))
-	server := oracleAnswerServer(t, prom.New(client, schema.DefaultOTelMetrics(), nil))
-	for _, query := range sortOrderQueries {
+	client.Seed(t, promqlanswer.ChDBSeed(promqlanswer.SortOrderSeries))
+	server := promqlanswer.Serve(t, prom.New(client, schema.DefaultOTelMetrics(), nil).Mount)
+	for _, query := range promqlanswer.SortOrderQueries {
 		t.Run(query, func(t *testing.T) {
-			want := referenceAnswer(t, fixtureOracleSeries(sortOrderSeries), query, sortOrderEval, sortOrderEval, 0)
+			want := promqlanswer.ReferenceAnswer(t, promqlanswer.OracleSeries(promqlanswer.SortOrderSeries), query, promqlanswer.SortOrderEval, promqlanswer.SortOrderEval, 0)
 			if len(want) < 2 {
 				t.Fatalf("%s: the reference engine answers %d samples — an order needs at least two", query, len(want))
 			}
-			for range sortOrderRuns {
-				assertSameAnswer(t, query, handlerAnswer(t, server, query, sortOrderEval, sortOrderEval, 0), want, true)
+			for range promqlanswer.SortOrderRuns {
+				promqlanswer.AssertSameAnswer(t, query, promqlanswer.HandlerAnswer(t, server, query, promqlanswer.SortOrderEval, promqlanswer.SortOrderEval, 0), want, true)
 			}
 		})
 	}
@@ -36,7 +37,7 @@ func TestInstantSortOrder_MatchesPrometheus_ChDB(t *testing.T) {
 // range, and requires the Prometheus engine's answer.
 func TestNaNExtremes_MatchPrometheus_ChDB(t *testing.T) {
 	client := chclienttest.NewChDB(t)
-	client.Seed(t, fixtureChDBSeed(nanExtremeSeries))
-	server := oracleAnswerServer(t, prom.New(client, schema.DefaultOTelMetrics(), nil))
-	assertNaNExtremesMatchPrometheus(t, server)
+	client.Seed(t, promqlanswer.ChDBSeed(promqlanswer.NaNExtremeSeries))
+	server := promqlanswer.Serve(t, prom.New(client, schema.DefaultOTelMetrics(), nil).Mount)
+	promqlanswer.AssertNaNExtremesMatchPrometheus(t, server)
 }

@@ -26,6 +26,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -72,16 +73,14 @@ var subSecondSamples = []subSecondSample{
 }
 
 func subSecondSeed() string {
-	seed := chsqltest.MetricsSeedDDL("otel_metrics_gauge") +
-		"\nINSERT INTO otel_metrics_gauge (MetricName, Attributes, TimeUnix, Value) VALUES\n"
+	rows := make([]string, len(subSecondSamples))
 	for i, s := range subSecondSamples {
-		if i > 0 {
-			seed += ",\n"
-		}
-		seed += fmt.Sprintf("    ('%s', map('host', 'a'), toDateTime64('%s', 9), %g)",
+		rows[i] = fmt.Sprintf("    ('%s', map('host', 'a'), toDateTime64('%s', 9), %g)",
 			subSecondMetric, subSecondStart.Add(s.at).Format("2006-01-02 15:04:05.000"), s.value)
 	}
-	return seed + ";\n"
+	return chsqltest.MetricsSeedDDL("otel_metrics_gauge") +
+		"\nINSERT INTO otel_metrics_gauge (MetricName, Attributes, TimeUnix, Value) VALUES\n" +
+		strings.Join(rows, ",\n") + ";\n"
 }
 
 func subSecondOracleSeries() []oracle.Series {

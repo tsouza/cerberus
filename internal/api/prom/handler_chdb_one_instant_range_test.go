@@ -10,6 +10,7 @@ import (
 	"github.com/tsouza/cerberus/internal/chclienttest"
 	"github.com/tsouza/cerberus/internal/promql"
 	"github.com/tsouza/cerberus/internal/schema"
+	"github.com/tsouza/cerberus/test/promqlanswer"
 )
 
 // TestOneInstantRange_MatchesPrometheus_ChDB asks query_range requests whose
@@ -33,10 +34,10 @@ func TestOneInstantRange_MatchesPrometheus_ChDB(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := chclienttest.NewChDB(t)
-			client.Seed(t, fixtureChDBSeed(oneInstantSeries))
+			client.Seed(t, promqlanswer.ChDBSeed(promqlanswer.OneInstantSeries))
 			h := prom.New(client, schema.DefaultOTelMetrics(), nil)
 			h.Lowerers = tc.lowerers
-			assertOneInstantRangesMatchPrometheus(t, oracleAnswerServer(t, h))
+			promqlanswer.AssertOneInstantRangesMatchPrometheus(t, promqlanswer.Serve(t, h.Mount))
 		})
 	}
 }
@@ -51,24 +52,24 @@ const fractionalStartOffset = 500 * time.Millisecond
 // the fan-out and every step answers at its own instant.
 func TestFractionalStartRange_NativeMatchesPrometheus_ChDB(t *testing.T) {
 	client := chclienttest.NewChDB(t)
-	client.Seed(t, fixtureChDBSeed(oneInstantSeries))
+	client.Seed(t, promqlanswer.ChDBSeed(promqlanswer.OneInstantSeries))
 	h := prom.New(client, schema.DefaultOTelMetrics(), nil)
 	h.Lowerers = promql.RangeLowerers{
 		Deriv:         promql.NativeDerivLowerer{Fallback: promql.FanoutDerivLowerer{}},
 		PredictLinear: promql.NativePredictLinearLowerer{Fallback: promql.FanoutPredictLinearLowerer{}},
 		LastOverTime:  promql.NativeLastOverTimeLowerer{Fallback: promql.FanoutLastOverTimeLowerer{}},
 	}
-	server := oracleAnswerServer(t, h)
-	start := oneInstantAt.Add(-time.Minute + fractionalStartOffset)
-	end := oneInstantAt.Add(fractionalStartOffset)
-	reference := fixtureOracleSeries(oneInstantSeries)
+	server := promqlanswer.Serve(t, h.Mount)
+	start := promqlanswer.OneInstantAt.Add(-time.Minute + fractionalStartOffset)
+	end := promqlanswer.OneInstantAt.Add(fractionalStartOffset)
+	reference := promqlanswer.OracleSeries(promqlanswer.OneInstantSeries)
 	for _, query := range []string{`deriv(xg[5m])`, `predict_linear(xg[5m], 60)`, `last_over_time(xg[5m])`} {
 		t.Run(query, func(t *testing.T) {
-			want := referenceAnswer(t, reference, query, start, end, oneInstantStep/2)
+			want := promqlanswer.ReferenceAnswer(t, reference, query, start, end, promqlanswer.OneInstantStep/2)
 			if len(want) == 0 {
 				t.Fatalf("%s: the reference engine answers no sample", query)
 			}
-			assertSameAnswer(t, query, handlerAnswer(t, server, query, start, end, oneInstantStep/2), want, false)
+			promqlanswer.AssertSameAnswer(t, query, promqlanswer.HandlerAnswer(t, server, query, start, end, promqlanswer.OneInstantStep/2), want, false)
 		})
 	}
 }
