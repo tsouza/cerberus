@@ -1,0 +1,25 @@
+-- query.promql --
+max_over_time(m[5m:1m] offset 1d)
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query_range
+scope: full
+-- range_step --
+1m
+-- seed --
+CREATE TABLE otel_metrics_gauge (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    Value Float64
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+INSERT INTO otel_metrics_gauge VALUES
+    ('m', map('job', 'api'), toDateTime64('2025-12-30 23:53:00', 9), 1.0),
+    ('m', map('job', 'api'), toDateTime64('2025-12-30 23:56:00', 9), 4.0),
+    ('m', map('job', 'api'), toDateTime64('2025-12-30 23:58:00', 9), 3.0),
+    ('m', map('job', 'api'), toDateTime64('2025-12-31 00:00:00', 9), 2.0),
+    ('m', map('job', 'api'), toDateTime64('2025-12-31 12:00:00', 9), 50.0),
+    ('m', map('job', 'api'), toDateTime64('2025-12-31 23:57:00', 9), 100.0),
+    ('m', map('job', 'api'), toDateTime64('2026-01-01 00:00:00', 9), 200.0);
+-- expected_rows --
+[]

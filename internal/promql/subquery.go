@@ -2129,13 +2129,38 @@ func threadOuterRangeFnScalars(
 
 // widenSubquerySpineReadBy widens the spine n to everything a reducer
 // anchored over [start, end] reads through windows of the given range
-// moved back by offset ([chplan.OffsetSpan]): the spine's own RangeWindow
-// carries the subquery's offset as the reducer does, so the span covers
-// the reducer's windows with the offset applied once and twice.
+// moved back by offset: the reducer reads the spine rows anchored in
+// (t - offset - rng, t - offset] for every anchor t.
+//
+// A spine RangeWindow is laid exactly over that span, in the frame its
+// anchors are published in ([subquerySpineReadSpan]), so a far offset
+// moves the grid back rather than stretching it across the whole offset. Any other
+// spine node keeps [chplan.OffsetSpan]'s cover of the span.
 func widenSubquerySpineReadBy(n chplan.Node, start, end time.Time, offset, rng time.Duration) {
-	inStart, inEnd := chplan.OffsetSpan(start, end, offset, rng)
-	widenSubquerySpine(n, inStart, inEnd)
+	widenSubquerySpineTo(n, func(node chplan.Node) (time.Time, time.Time) {
+		if rw, ok := node.(*chplan.RangeWindow); ok {
+			return subquerySpineReadSpan(rw, start, end, offset, rng)
+		}
+		return chplan.OffsetSpan(start, end, offset, rng)
+	})
 }
+
+// subquerySpineReadSpan is the [Start, End] grid rw must span so the
+// anchors it publishes cover (start - offset - rng, end - offset].
+//
+// Every subquery lowering publishes its per-row anchor under `anchor_ts`,
+// which is what the reducer reads, and a window's `anchor_ts` is its
+// offset-shifted grid point, End - rw.Offset - i·step (chsql's
+// gridAnchorFrag). The grid therefore moves back by the reducer's offset
+// less the shift rw's own anchors already carry.
+func subquerySpineReadSpan(rw *chplan.RangeWindow, start, end time.Time, offset, rng time.Duration) (time.Time, time.Time) {
+	shift := offset - rw.Offset
+	return start.Add(-rng).Add(-shift), end.Add(-shift)
+}
+
+// spineSpan names the [start, end] span a spine windowing node is
+// re-anchored to.
+type spineSpan func(chplan.Node) (time.Time, time.Time)
 
 // widenSubquerySpine threads the range-mode evaluation window down a
 // lowered subquery plan's spine: every matrix RangeWindow / RangeBucketFanout
@@ -2155,11 +2180,19 @@ func widenSubquerySpineReadBy(n chplan.Node, start, end time.Time, offset, rng t
 // shapes (e.g. the scalar-argument subplans) whose evaluation is
 // per-statement by contract.
 func widenSubquerySpine(n chplan.Node, start, end time.Time) {
+	widenSubquerySpineTo(n, func(chplan.Node) (time.Time, time.Time) { return start, end })
+}
+
+// widenSubquerySpineTo is [widenSubquerySpine] with each spine windowing
+// node's span chosen by span; the inputs below those nodes widen per
+// their own InputWindow.
+func widenSubquerySpineTo(n chplan.Node, span spineSpan) {
 	switch v := n.(type) {
 	case *chplan.RangeWindow:
 		if v.Step <= 0 {
 			return
 		}
+		start, end := span(v)
 		v.Start = start.UTC()
 		v.End = end.UTC()
 		// A span longer than a time.Duration saturates here;
@@ -2209,6 +2242,7 @@ func widenSubquerySpine(n chplan.Node, start, end time.Time) {
 		if v.Step <= 0 || v.OuterRange <= 0 {
 			return
 		}
+		start, end := span(v)
 		v.Start = start.UTC()
 		v.End = end.UTC()
 		v.OuterRange = end.Sub(start)
@@ -2216,7 +2250,7 @@ func widenSubquerySpine(n chplan.Node, start, end time.Time) {
 		inStart, inEnd := v.InputWindow(start, end)
 		widenSubquerySpine(v.Input, inStart, inEnd)
 	case *chplan.HistogramProjection:
-		widenSubquerySpine(v.Input, start, end)
+		widenSubquerySpineTo(v.Input, span)
 	case *chplan.VectorSetOp:
 		// combineMixedAggregateBranches (post the MixedDropCollisions
 		// refactor) always emits exactly one flat VectorSetOp, so this arm
@@ -2228,19 +2262,19 @@ func widenSubquerySpine(n chplan.Node, start, end time.Time) {
 		// one more via combineMixedAggregateBranches — three distinct nodes,
 		// not shared references. Visiting both arms unconditionally is what
 		// reaches every windowed leaf in either the flat or the nested case.
-		widenSubquerySpine(v.Left, start, end)
-		widenSubquerySpine(v.Right, start, end)
+		widenSubquerySpineTo(v.Left, span)
+		widenSubquerySpineTo(v.Right, span)
 	case *chplan.Project:
 		if v.SubqueryGrid {
 			return
 		}
-		widenSubquerySpine(v.Input, start, end)
+		widenSubquerySpineTo(v.Input, span)
 	case *chplan.Aggregate:
-		widenSubquerySpine(v.Input, start, end)
+		widenSubquerySpineTo(v.Input, span)
 	case *chplan.TopK:
-		widenSubquerySpine(v.Input, start, end)
+		widenSubquerySpineTo(v.Input, span)
 	case *chplan.Filter:
-		widenSubquerySpine(v.Input, start, end)
+		widenSubquerySpineTo(v.Input, span)
 	}
 }
 
