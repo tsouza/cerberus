@@ -445,7 +445,7 @@ func TestHistogramAggGroupBy_CapHintMutantKilled(t *testing.T) {
 
 // TestLowerCountValuesOverPlan_CapHintMutantsKilled kills the two
 // ARITHMETIC_BASE mutants gremlins reports on
-// lower.go:`(len(a.Grouping)+1)*2`.
+// lower.go:`(len(p.byLabels)+1)*2`.
 //
 // Escape surface: the slice is the `map(...)` FuncCall's exported `Args`,
 // inside the [chplan.MapWithoutEmptyValues] the returned [chplan.Project]
@@ -462,7 +462,7 @@ func TestLowerCountValuesOverPlan_CapHintMutantsKilled(t *testing.T) {
 	agg := mustAggregateExpr(t, query, groups)
 
 	capmutant.AssertKilled(t, capmutant.Hint{
-		Construct: "lower.go:`(len(a.Grouping)+1)*2`",
+		Construct: "lower.go:`(len(p.byLabels)+1)*2`",
 		Positions: []capmutant.Position{
 			{Name: "the inner `+1`", Op: "+"},
 			{Name: "the `*2`", Op: "*"},

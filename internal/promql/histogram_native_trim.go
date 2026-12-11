@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/prometheus/prometheus/model/labels"
+	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/promql/parser"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -127,7 +127,7 @@ func trimJoinKeepsName(match chplan.VectorMatch, card chplan.VectorCard) bool {
 	if card != chplan.CardOneToOne {
 		return true
 	}
-	named := slices.Contains(match.Labels, labels.MetricName)
+	named := slices.Contains(match.Labels, model.MetricNameLabel)
 	if match.On {
 		return named
 	}
