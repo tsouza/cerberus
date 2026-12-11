@@ -26,9 +26,9 @@ the portable SQL path. The capabilities:
   whole-second horizon `t` as the aggregate's 5th parametric arg; a computed or
   fractional `t` stays on the fan-out. Both aggregates read the samples on a
   millisecond axis (`toDateTime64(ts, 3)`), so window membership and the
-  regression x-axis are Prometheus's own at sub-second sample offsets; the grid
-  start, step, range and offset are whole seconds, and a query whose are not
-  stays on the fan-out. `timeSeriesDerivToGrid` reports its slope per
+  regression x-axis are Prometheus's own at sub-second sample offsets. The grid
+  start, step, range and offset must be whole seconds; any other query stays
+  on the fan-out. `timeSeriesDerivToGrid` reports its slope per
   millisecond on this axis before ClickHouse 26.8 and per second from 26.8; the
   emitted statement normalises it to per second with a constant one-second
   probe through the same aggregate, so every server answers the per-second
