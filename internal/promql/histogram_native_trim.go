@@ -94,7 +94,7 @@ func lowerExpHistogramTrimBinop(histSide, floatSide parser.Expr, b *parser.Binar
 		}
 		return trimHistogramProjection(hp, upper, point, &chplan.ColumnRef{Name: s.MetricNameColumn}, s), nil
 	}
-	match, card, include, ok := histFloatVectorJoinMatching(b.VectorMatching, true)
+	matching, ok := histFloatVectorJoinMatching(b.VectorMatching, true)
 	if !ok {
 		return nil, fmt.Errorf("promql: unsupported vector-matching cardinality for %s", b.Op.String())
 	}
@@ -105,26 +105,15 @@ func lowerExpHistogramTrimBinop(histSide, floatSide parser.Expr, b *parser.Binar
 	if err := requireFloatVectorBinopOperand(floatNode); err != nil {
 		return nil, err
 	}
-	return trimJoined(hp, floatNode, upper, match, card, include, s, ctx), nil
+	return trimJoined(hp, floatNode, upper, matching, s, ctx), nil
 }
 
 // trimJoined trims each histogram row of hist by the value of its matched
 // float sample in floats.
-func trimJoined(hist, floats chplan.Node, upper bool, match chplan.VectorMatch, card chplan.VectorCard, include []string, s schema.Metrics, ctx lowerCtx) chplan.Node {
-	join := &chplan.HistogramFloatVectorJoin{
-		Left:             hist,
-		Right:            floats,
-		Match:            match,
-		Card:             card,
-		Include:          include,
-		StepAligned:      ctx.step > 0,
-		MetricNameColumn: s.MetricNameColumn,
-		AttributesColumn: s.AttributesColumn,
-		TimestampColumn:  s.TimestampColumn,
-		ValueColumn:      s.ValueColumn,
-	}
+func trimJoined(hist, floats chplan.Node, upper bool, matching histFloatJoinMatching, s schema.Metrics, ctx lowerCtx) chplan.Node {
+	join := matching.join(hist, floats, s, ctx)
 	name := chplan.Expr(&chplan.ColumnRef{Name: s.MetricNameColumn})
-	if !trimJoinKeepsName(match, card) {
+	if !trimJoinKeepsName(matching.match, matching.card) {
 		name = &chplan.LitString{V: ""}
 	}
 	return trimHistogramProjection(join, upper, &chplan.ColumnRef{Name: s.ValueColumn}, name, s)
@@ -210,11 +199,11 @@ func trimHistogramRows(lhs, rhs chplan.Node, point chplan.Expr, b *parser.Binary
 	if err != nil {
 		return nil, err
 	}
-	match, card, include, ok := histFloatVectorJoinMatching(b.VectorMatching, true)
+	matching, ok := histFloatVectorJoinMatching(b.VectorMatching, true)
 	if !ok {
 		return nil, fmt.Errorf("promql: unsupported vector-matching cardinality for %s", b.Op.String())
 	}
-	return trimJoined(histograms, floats, upper, match, card, include, s, ctx), nil
+	return trimJoined(histograms, floats, upper, matching, s, ctx), nil
 }
 
 // trimSampleRows narrows node to the rows of one sample kind when it is a

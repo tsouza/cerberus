@@ -154,8 +154,8 @@ func lowerExpHistogramValuedShape(expr parser.Expr, s schema.Metrics, ctx lowerC
 	// histogram-histogram binop operand, a set-op operand) lower it the
 	// same way [isExpHistogramValuedShape]'s own sibling widening lets
 	// them recognise it.
-	if histSide, floatSide, op, match, card, include, ok := expHistogramFloatVectorScalingBinop(expr, s, ctx); ok {
-		plan, err := lowerExpHistogramFloatVectorScalingBinop(histSide, floatSide, op, match, card, include, s, ctx)
+	if histSide, floatSide, op, matching, ok := expHistogramFloatVectorScalingBinop(expr, s, ctx); ok {
+		plan, err := lowerExpHistogramFloatVectorScalingBinop(histSide, floatSide, op, matching, s, ctx)
 		return plan, true, err
 	}
 	if lhs, rhs, sub, vm, ok := expHistogramHistogramBinop(expr, s, ctx); ok {

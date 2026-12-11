@@ -209,6 +209,11 @@ func TestVectorMatchingParity_ChDB(t *testing.T) {
 		`hdup_exp_hist * on(job) dup_a`,
 		`ha_exp_hist * on(job) dup_b`,
 		`hdup_exp_hist * on(job) group_left nosuch`,
+		`dup_b * on(job) ha_exp_hist`,
+		`dup_a * on(job) hdup_exp_hist`,
+		// count_values: a value label spelled __name__ is removed again
+		// by the without-list's reserved labels.
+		`count_values without(i) ("__name__", dup_b)`,
 		// #4219.
 		`inc_a * on(job) group_left(extra) inc_b`,
 		`inc_b * on(job) group_right(extra) inc_a`,

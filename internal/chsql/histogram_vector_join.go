@@ -57,8 +57,10 @@ func (e *emitter) emitHistogramVectorJoin(j *chplan.HistogramVectorJoin) error {
 	sb := NewQuery().
 		Select(selects...).
 		From(aliasedFrag(leftFrag, "L")).
-		Join(InnerJoin, aliasedFrag(rightFrag, "R"), guardedMatchPredicateFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, leftGuard)).
-		Where(duplicateSeriesGuardFrag())
+		Join(InnerJoin, aliasedFrag(rightFrag, "R"), guardedMatchPredicateFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, leftGuard))
+	if leftGuard != guardNone {
+		sb.Where(duplicateSeriesGuardFrag())
+	}
 	return e.emitSelect(sb)
 }
 

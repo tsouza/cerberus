@@ -319,8 +319,8 @@ func expHistogramRecognizers() []expHistogramRecognizer {
 			return tup(v0, v1, ok)
 		}},
 		{"expHistogramFloatVectorScalingBinop", func(e parser.Expr, s schema.Metrics, c lowerCtx) string {
-			v0, v1, v2, v3, v4, v5, ok := expHistogramFloatVectorScalingBinop(e, s, c)
-			return tup(v0, v1, v2, v3, v4, v5, ok)
+			v0, v1, v2, v3, ok := expHistogramFloatVectorScalingBinop(e, s, c)
+			return tup(v0, v1, v2, v3, ok)
 		}},
 		{"droppingAggregationOverExpHistogram", func(e parser.Expr, s schema.Metrics, c lowerCtx) string {
 			v0, v1, ok := droppingAggregationOverExpHistogram(e, s, c)

@@ -122,8 +122,9 @@ func (e *emitter) validateVectorJoinCols(j *chplan.VectorJoin) error {
 type sideRole int
 
 const (
-	// roleMany keeps per-series granularity: argMax over
-	// (MetricName, Attributes). Used for the "many" side of
+	// roleMany keeps per-series granularity: one row per canonical
+	// label set (series that differ only in MetricName share a row —
+	// see #4793). Used for the "many" side of
 	// group_left/right, and for both sides of one-to-one when the
 	// matching key is the full Attributes map (uniqueness is then
 	// guaranteed by construction).
@@ -429,8 +430,8 @@ func joinAlias(col string) string {
 // joinMetricNameFrag projects the per-side `_join_MetricName` slot. A
 // side whose metric name the join's output reads (readName, see
 // [vectorJoinSideNeedsName]) carries `any(MetricName)` — the side's group
-// holds one series once the uniqueness guard admits it, so any() is that
-// series' name. Every other side, and an operand of derived shape
+// holds one canonical label set, so any() is that series' name (series
+// that differ only in MetricName are not told apart yet, #4793). Every other side, and an operand of derived shape
 // ([chplan.IsDerivedShape]: instant rate/irate/increase/delta, an
 // aggregation), projects a constant empty string: the join key and label
 // matching derive solely from Attributes (PromQL vector matching excludes
@@ -1123,13 +1124,8 @@ func aliasedFrag(inner Frag, bareAlias string) Frag {
 	}
 }
 
-// vectorMatchPredicateFrag returns a Frag for the join's ON clause.
-//
-//   - default (Labels empty, On false) → L.Attributes = R.Attributes
-//   - on(l1, l2)                       → AND of L.Attributes[k] = R.Attributes[k]
-//   - ignoring(l1, l2)                 → mapFilter-stripped equality
-//   - on() with no labels              -> 1 = 1 (per-side aggregation
-//     already collapses to one row via the throwIf guard).
+// vectorMatchPredicateFrag returns a Frag for an unguarded join's ON
+// clause — the label match (matchKeyPredicateFrag) alone.
 //
 // When stepAligned is true the rendered predicate additionally ANDs in
 // `L.<tsCol> = R.<tsCol>` so each anchor joins its own per-anchor
@@ -1148,21 +1144,22 @@ func vectorMatchPredicateFrag(m chplan.VectorMatch, attrsCol, tsCol string, step
 }
 
 // matchKeyPredicateFrag renders just the label-matching half of the
-// join's ON clause — extracted so the step-alignment AND can be
-// composed on top without copying the per-shape branches.
+// join's ON clause — extracted so the step-alignment AND and the guard's
+// disjunct can be composed on top without copying the per-shape branches.
+//
+//   - default (Labels empty, On false) → L.Attributes = R.Attributes
+//   - on(l1, l2)                       → AND of L.Attributes[k] = R.Attributes[k]
+//   - ignoring(l1, l2)                 → mapFilter-stripped equality
+//
+// `on()` with no labels matches every pair and has no label equality to
+// render; it is always a guarded join, and guardedMatchPredicateFrag pairs
+// its rows through the guard columns instead.
 func matchKeyPredicateFrag(m chplan.VectorMatch, attrsCol string) Frag {
 	if len(m.Labels) == 0 && !m.On {
 		return Eq(
 			canonicalMatchKeyFrag(qualColFrag("L", attrsCol)),
 			canonicalMatchKeyFrag(qualColFrag("R", attrsCol)),
 		)
-	}
-	if m.On && len(m.Labels) == 0 {
-		// on() with no labels - every row on the left pairs with
-		// every row on the right. The per-side aggregation already
-		// collapses each side to one row via the throwIf-guard, so
-		// the join condition is just a constant TRUE.
-		return Eq(InlineLit(1), InlineLit(1))
 	}
 	if m.On {
 		// `L.<attrs>[?] = R.<attrs>[?]` per on(...) label, AND-joined.

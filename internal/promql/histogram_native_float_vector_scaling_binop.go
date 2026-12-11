@@ -81,10 +81,10 @@ import (
 // literal-scalar scaling recognizer precedes its own dropping sibling
 // so a scalable shape keeps its value rather than being dropped by a
 // broader, later-checked recognizer.
-func expHistogramFloatVectorScalingBinop(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (histSide, floatSide parser.Expr, op chplan.BinaryOp, match chplan.VectorMatch, card chplan.VectorCard, include []string, ok bool) {
+func expHistogramFloatVectorScalingBinop(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (histSide, floatSide parser.Expr, op chplan.BinaryOp, matching histFloatJoinMatching, ok bool) {
 	b, isBin := unwrapBinaryExpr(expr)
 	if !isBin || (b.Op != parser.MUL && b.Op != parser.DIV) {
-		return nil, nil, "", chplan.VectorMatch{}, chplan.CardOneToOne, nil, false
+		return nil, nil, "", histFloatJoinMatching{}, false
 	}
 	// A compile-time scalar literal on either side is
 	// [expHistogramScalarBinop]'s own shape — excluding it here keeps
@@ -92,19 +92,19 @@ func expHistogramFloatVectorScalingBinop(expr parser.Expr, s schema.Metrics, ctx
 	// operator pair, mirroring [expHistogramDroppingVectorBinop]'s
 	// identical exclusion.
 	if _, isScalar := tryScalarLiteral(b.LHS); isScalar {
-		return nil, nil, "", chplan.VectorMatch{}, chplan.CardOneToOne, nil, false
+		return nil, nil, "", histFloatJoinMatching{}, false
 	}
 	if _, isScalar := tryScalarLiteral(b.RHS); isScalar {
-		return nil, nil, "", chplan.VectorMatch{}, chplan.CardOneToOne, nil, false
+		return nil, nil, "", histFloatJoinMatching{}, false
 	}
 	chOp, err := promBinaryOp(b.Op)
 	if err != nil {
-		return nil, nil, "", chplan.VectorMatch{}, chplan.CardOneToOne, nil, false
+		return nil, nil, "", histFloatJoinMatching{}, false
 	}
 	// A mixed float/histogram relation on the other side is not a float
 	// vector — see [expHistogramDroppingVectorBinop]'s identical decline.
 	if isMixedRelationShape(b.LHS, s, ctx) || isMixedRelationShape(b.RHS, s, ctx) {
-		return nil, nil, "", chplan.VectorMatch{}, chplan.CardOneToOne, nil, false
+		return nil, nil, "", histFloatJoinMatching{}, false
 	}
 	lhsHist := isExpHistogramValuedShape(b.LHS, s, ctx)
 	rhsHist := isExpHistogramValuedShape(b.RHS, s, ctx)
@@ -124,13 +124,42 @@ func expHistogramFloatVectorScalingBinop(expr parser.Expr, s schema.Metrics, ctx
 		// the literal case.
 		hist, float = b.LHS, b.RHS
 	default:
-		return nil, nil, "", chplan.VectorMatch{}, chplan.CardOneToOne, nil, false
+		return nil, nil, "", histFloatJoinMatching{}, false
 	}
-	match, card, include, matched := histFloatVectorJoinMatching(b.VectorMatching, hist == b.LHS)
+	matching, matched := histFloatVectorJoinMatching(b.VectorMatching, hist == b.LHS)
 	if !matched {
-		return nil, nil, "", chplan.VectorMatch{}, chplan.CardOneToOne, nil, false
+		return nil, nil, "", histFloatJoinMatching{}, false
 	}
-	return hist, float, chOp, match, card, include, true
+	return hist, float, chOp, matching, true
+}
+
+// histFloatJoinMatching is a histogram-vs-float binop's vector matching
+// in [chplan.HistogramFloatVectorJoin]'s terms.
+type histFloatJoinMatching struct {
+	match   chplan.VectorMatch
+	card    chplan.VectorCard
+	include []string
+	// histRHS reports that the histogram operand is the syntactic right
+	// operand ([chplan.HistogramFloatVectorJoin.LeftIsRHS]).
+	histRHS bool
+}
+
+// join builds the [chplan.HistogramFloatVectorJoin] of hist against
+// floats under m.
+func (m histFloatJoinMatching) join(hist, floats chplan.Node, s schema.Metrics, ctx lowerCtx) *chplan.HistogramFloatVectorJoin {
+	return &chplan.HistogramFloatVectorJoin{
+		Left:             hist,
+		Right:            floats,
+		Match:            m.match,
+		Card:             m.card,
+		Include:          m.include,
+		StepAligned:      ctx.step > 0,
+		LeftIsRHS:        m.histRHS,
+		MetricNameColumn: s.MetricNameColumn,
+		AttributesColumn: s.AttributesColumn,
+		TimestampColumn:  s.TimestampColumn,
+		ValueColumn:      s.ValueColumn,
+	}
 }
 
 // histFloatVectorJoinMatching maps a histogram-vs-float binop's vector
@@ -139,7 +168,7 @@ func expHistogramFloatVectorScalingBinop(expr parser.Expr, s schema.Metrics, ctx
 // Shared by every recognizer that joins a histogram operand against a
 // float VECTOR operand ([expHistogramFloatVectorScalingBinop],
 // [expHistogramTrimBinop]).
-func histFloatVectorJoinMatching(vm *parser.VectorMatching, histLHS bool) (chplan.VectorMatch, chplan.VectorCard, []string, bool) {
+func histFloatVectorJoinMatching(vm *parser.VectorMatching, histLHS bool) (histFloatJoinMatching, bool) {
 	promCard := parser.CardOneToOne
 	if vm != nil {
 		promCard = vm.Card
@@ -152,7 +181,7 @@ func histFloatVectorJoinMatching(vm *parser.VectorMatching, histLHS bool) (chpla
 			m.Labels = append([]string(nil), vm.MatchingLabels...)
 			m.On = vm.On
 		}
-		return m, chplan.CardOneToOne, nil, true
+		return histFloatJoinMatching{match: m, card: chplan.CardOneToOne, histRHS: !histLHS}, true
 	case parser.CardManyToOne:
 		// group_left() keeps the syntactic LHS "many". When the
 		// histogram operand IS that LHS, the histogram stays "many" —
@@ -166,7 +195,7 @@ func histFloatVectorJoinMatching(vm *parser.VectorMatching, histLHS bool) (chpla
 		if histLHS {
 			chCard = chplan.CardManyToOne
 		}
-		return m, chCard, inc, true
+		return histFloatJoinMatching{match: m, card: chCard, include: inc, histRHS: !histLHS}, true
 	case parser.CardOneToMany:
 		// group_right() keeps the syntactic RHS "many". When the
 		// histogram operand is that RHS, the histogram stays "many" —
@@ -180,20 +209,20 @@ func histFloatVectorJoinMatching(vm *parser.VectorMatching, histLHS bool) (chpla
 		if histLHS {
 			chCard = chplan.CardOneToMany
 		}
-		return m, chCard, inc, true
+		return histFloatJoinMatching{match: m, card: chCard, include: inc, histRHS: !histLHS}, true
 	default:
-		return chplan.VectorMatch{}, chplan.CardOneToOne, nil, false
+		return histFloatJoinMatching{}, false
 	}
 }
 
 // lowerExpHistogramFloatVectorScalingBinop lowers the shape
 // [expHistogramFloatVectorScalingBinop] recognised: joins histSide's own
 // HistogramProjection against floatSide's ordinary lowering via
-// [chplan.HistogramFloatVectorJoin] keyed on match/card/include, then
+// [chplan.HistogramFloatVectorJoin] keyed on matching, then
 // applies the SAME per-bucket scale-fold [scaleHistogramProjection]
 // applies for a literal scalar, reading the scale factor off the join's
 // own ValueColumn instead of a constant.
-func lowerExpHistogramFloatVectorScalingBinop(histSide, floatSide parser.Expr, op chplan.BinaryOp, match chplan.VectorMatch, card chplan.VectorCard, include []string, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
+func lowerExpHistogramFloatVectorScalingBinop(histSide, floatSide parser.Expr, op chplan.BinaryOp, matching histFloatJoinMatching, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	hp, err := lowerExpHistogramValuedOperand(histSide, s, ctx)
 	if err != nil {
 		return nil, err
@@ -205,17 +234,6 @@ func lowerExpHistogramFloatVectorScalingBinop(histSide, floatSide parser.Expr, o
 	if err := requireFloatVectorBinopOperand(floatNode); err != nil {
 		return nil, err
 	}
-	join := &chplan.HistogramFloatVectorJoin{
-		Left:             hp,
-		Right:            floatNode,
-		Match:            match,
-		Card:             card,
-		Include:          include,
-		StepAligned:      ctx.step > 0,
-		MetricNameColumn: s.MetricNameColumn,
-		AttributesColumn: s.AttributesColumn,
-		TimestampColumn:  s.TimestampColumn,
-		ValueColumn:      s.ValueColumn,
-	}
+	join := matching.join(hp, floatNode, s, ctx)
 	return scaleHistogramProjection(join, op, &chplan.ColumnRef{Name: s.ValueColumn}, s), nil
 }

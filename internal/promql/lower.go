@@ -534,8 +534,8 @@ func lowerHistogramNativeRoot(expr parser.Expr, s schema.Metrics, ctx lowerCtx) 
 		plan, err := lowerExpHistogramDroppingHistogramBinop(lhs, rhs, s, ctx)
 		return plan, true, err
 	}
-	if histSide, floatSide, op, match, card, include, ok := expHistogramFloatVectorScalingBinop(expr, s, ctx); ok {
-		plan, err := lowerExpHistogramFloatVectorScalingBinop(histSide, floatSide, op, match, card, include, s, ctx)
+	if histSide, floatSide, op, matching, ok := expHistogramFloatVectorScalingBinop(expr, s, ctx); ok {
+		plan, err := lowerExpHistogramFloatVectorScalingBinop(histSide, floatSide, op, matching, s, ctx)
 		return plan, true, err
 	}
 	if histSide, floatSide, ok := expHistogramDroppingVectorBinop(expr, s, ctx); ok {
@@ -6027,7 +6027,9 @@ type countValuesPartition struct {
 func countValuesPartitionOf(a *parser.AggregateExpr, label string, s schema.Metrics) countValuesPartition {
 	p := countValuesPartition{without: a.Without}
 	if a.Without {
-		p.labelRemoved = slices.Contains(a.Grouping, label)
+		// Prometheus's without-list always holds the reserved metadata
+		// labels too, so a value label spelled `__name__` is removed again.
+		p.labelRemoved = slices.Contains(a.Grouping, label) || slices.Contains(countValuesReservedLabels, label)
 		removed := append([]string(nil), a.Grouping...)
 		if !p.labelRemoved {
 			removed = append(removed, label)
@@ -6053,6 +6055,10 @@ func countValuesPartitionOf(a *parser.AggregateExpr, label string, s schema.Metr
 	}
 	return p
 }
+
+// countValuesReservedLabels are the labels Prometheus adds to every
+// without-list (promql/engine.go's AggregateExpr evaluation).
+var countValuesReservedLabels = []string{model.MetricNameLabel, model.MetricTypeLabel, model.MetricUnitLabel}
 
 // countValuesWithoutKeyAlias names the without-partition map key.
 const countValuesWithoutKeyAlias = "gkey_0"

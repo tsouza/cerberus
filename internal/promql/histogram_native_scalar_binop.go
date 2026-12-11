@@ -243,7 +243,7 @@ func isExpHistogramValuedShape(expr parser.Expr, s schema.Metrics, ctx lowerCtx)
 	// hard-returns false the instant its LHS is histogram-valued,
 	// regardless of what the RHS is, which would shadow this shape (a
 	// non-literal, non-scalar RHS) before it is ever reached.
-	if _, _, _, _, _, _, ok := expHistogramFloatVectorScalingBinop(expr, s, ctx); ok {
+	if _, _, _, _, ok := expHistogramFloatVectorScalingBinop(expr, s, ctx); ok {
 		return true
 	}
 	// `<exp-hist shape> (</|>/) <float>` — the trim operators keep the

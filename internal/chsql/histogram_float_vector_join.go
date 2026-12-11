@@ -56,6 +56,11 @@ func (e *emitter) emitHistogramFloatVectorJoin(j *chplan.HistogramFloatVectorJoi
 	}
 	leftRole, rightRole := histogramFloatVectorJoinRoles(j)
 	leftGuard, rightGuard := joinGuardRoles(leftRole, rightRole, j.Card)
+	if j.Card == chplan.CardOneToOne && j.LeftIsRHS && leftGuard != guardNone {
+		// One-to-one's "one" side is the syntactic right operand, which
+		// Left is when the histogram was written second.
+		leftGuard, rightGuard = guardOne, guardOther
+	}
 
 	leftFrag, err := e.histogramFloatVectorJoinHistSideFrag(j, leftRole, leftGuard)
 	if err != nil {
