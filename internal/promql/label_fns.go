@@ -56,6 +56,9 @@ func labelReplaceAttributesBuilder(c *parser.Call) (func(chplan.Expr) chplan.Exp
 	if err != nil {
 		return nil, err
 	}
+	if err := checkLabelReplaceArgs(dst, regex); err != nil {
+		return nil, err
+	}
 
 	chRepl, err := qlcommon.ReplacementToCH(replacement, regex)
 	if err != nil {
@@ -149,6 +152,9 @@ func labelJoinAttributesBuilder(c *parser.Call) (func(chplan.Expr) chplan.Expr, 
 		}
 		srcs = append(srcs, src)
 	}
+	if err := checkLabelJoinArgs(dst, srcs); err != nil {
+		return nil, err
+	}
 
 	return func(input chplan.Expr) chplan.Expr {
 		return &chplan.LabelJoin{
@@ -162,15 +168,18 @@ func labelJoinAttributesBuilder(c *parser.Call) (func(chplan.Expr) chplan.Expr, 
 
 // stringArg extracts a static string literal from a Call argument,
 // returning a clear error pointing at the call and parameter when the
-// argument isn't a parser.StringLiteral. PromQL's parser only accepts
-// static strings for these positions, so this guards against an
-// upstream parser shape change without panicking.
+// argument isn't one. PromQL's parser only accepts string-typed
+// expressions for these positions, and a string-typed expression is a
+// string literal, possibly parenthesised: reference evaluation unwraps
+// the parentheses around every call argument before it reads the string
+// (prometheus/promql/engine.go, preprocessExprHelper), so a parenthesised
+// literal is accepted here exactly as a bare one is ([tryStringLiteral]).
 func stringArg(e parser.Expr, fnName, paramName string) (string, error) {
-	sl, ok := e.(*parser.StringLiteral)
+	v, ok := tryStringLiteral(e)
 	if !ok {
 		return "", fmt.Errorf("promql: %s(%s) requires a string literal, got %T", fnName, paramName, e)
 	}
-	return sl.Val, nil
+	return v, nil
 }
 
 // projectAttributesOverInner preserves the wrapper's name and live mixed

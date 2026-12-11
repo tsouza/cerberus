@@ -546,6 +546,28 @@ naming it. Remove them from the deployment's configuration.
 The calibration and its measurements are recorded with the constant in
 `internal/promql/classic_bucket_window_bound.go`.
 
+### ClickHouse read limits
+
+Cerberus stamps no read limit, but the ClickHouse user it connects as can
+carry one in its settings profile: `max_rows_to_read` /
+`max_rows_to_read_leaf` (and the row limits of the same family, such as
+`max_rows_to_group_by` with `group_by_overflow_mode = 'throw'`) refuse a
+query with code 158 `TOO_MANY_ROWS`, and `max_bytes_to_read` /
+`max_bytes_to_read_leaf` with code 307 `TOO_MANY_BYTES`. Every head answers
+such a refusal as a query that asked for more than the deployment allows,
+never as a backend fault:
+
+| Head       | Status                         | Body                                                                                                      |
+| ---------- | ------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| Prometheus | 422                            | errorType `execution`, `query processing would read too much data: ClickHouse refused the query: <limit>` |
+| Loki       | 422                            | errorType `execution`, the same text                                                                      |
+| Tempo      | 422 (gRPC `ResourceExhausted`) | `message` naming `<limit>`                                                                                |
+
+`<limit>` is ClickHouse's own sentence naming the limit and its value, for
+example `Limit for rows (controlled by 'max_rows_to_read' setting) exceeded,
+max rows: 600.00 thousand, current rows: 1.00 million`. The refusal is
+breaker-neutral and is labelled `cerberus_error_reason="resource_exhausted"`.
+
 ### Prometheus resource-attribute labels
 
 The Prometheus head projects each metric row's OTel `ResourceAttributes` map as

@@ -14,16 +14,32 @@ import (
 //
 // It exists as a named wrapper, rather than a bare fmt.Errorf call,
 // so the rejection-parity scanner (isErrorConstructor in
-// test/rejection-parity/catalogue.go) can recognise these five call
-// sites by name and admit them into the catalogue despite the missing
-// prefix its normal filter requires. That recognition is scoped to
-// calls written exactly this way — the five domain-violation sites in
-// this file are the only ones in the package that should ever call it;
-// see the doc comment on this file for why their wording cannot be
-// cerberus's own.
+// test/rejection-parity/catalogue.go) can recognise its call sites by
+// name and admit them into the catalogue despite the missing prefix its
+// normal filter requires. That recognition is scoped to calls written
+// exactly this way, and only a site restating one of reference's own
+// evaluation errors may call it: the scalar-parameter domains in this
+// file, the range-modifier rule (range_modifiers.go) and the label-name
+// and regex rules (label_validation.go).
+//
+// The error is a [*ReferenceError], so the HTTP head answers it with the
+// reference's own status and text rather than the lowering-stage wrapping
+// every other lowering error carries.
 func verbatimErrorf(format string, args ...any) error {
-	return fmt.Errorf(format, args...)
+	return &ReferenceError{msg: fmt.Sprintf(format, args...)}
 }
+
+// ReferenceError is a lowering rejection whose message is reference
+// Prometheus's own evaluation-error text, byte for byte. Reference raises
+// each of these from its evaluator, so its API answers them as 422
+// errorType=execution with exactly this text; the Prometheus head
+// recognises the type (errors.As) and answers the same, without the
+// pipeline-stage prefix its other lowering errors carry.
+type ReferenceError struct {
+	msg string
+}
+
+func (e *ReferenceError) Error() string { return e.msg }
 
 // Reference Prometheus rejects a handful of scalar *parameter* values at
 // evaluation time rather than at parse time: a topk K that is NaN or too

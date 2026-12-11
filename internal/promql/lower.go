@@ -5820,12 +5820,9 @@ func wrapQuantilePhiGuard(wrapped chplan.Node, a *parser.AggregateExpr, s schema
 // count_values binding takes precedence — matching Prometheus's
 // `count_values` semantics where the synthetic label overwrites.
 func lowerCountValues(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
-	label, ok := tryStringLiteral(a.Param)
-	if !ok {
-		return nil, fmt.Errorf("promql: count_values requires a string-literal label name as the first arg")
-	}
-	if label == "" {
-		return nil, fmt.Errorf("promql: count_values requires a non-empty label name")
+	label, err := countValuesLabel(a)
+	if err != nil {
+		return nil, err
 	}
 
 	// count_values over an expression whose result has already crossed the

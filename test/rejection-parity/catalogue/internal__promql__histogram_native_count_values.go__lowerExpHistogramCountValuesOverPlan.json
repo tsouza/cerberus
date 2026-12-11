@@ -8,8 +8,7 @@
       "rationale": "lowerCountValues and lowerHistogramNativeRoot call this helper only after countValuesOverExpHistogramValue admits the operand and lowerExpHistogramValuedShape successfully lowers that same operand. Every matched histogram lowerer publishes SampleKindHistogram, so this guard can fire only if an internal lowering postcondition is broken.",
       "evidence": {
         "guard": [
-          "past returning if !ok",
-          "past returning if label == \"\"",
+          "past returning if err != nil",
           "if kind := input.RowType().SampleKind(); kind != chplan.SampleKindHistogram"
         ],
         "callers": [
@@ -20,46 +19,6 @@
           "countValuesOverExpHistogramValue",
           "lowerCountValues",
           "lowerExpHistogramValuedShape",
-          "lowerHistogramNativeRoot"
-        ]
-      }
-    },
-    {
-      "head": "promql",
-      "site": "internal/promql/histogram_native_count_values.go:lowerExpHistogramCountValuesOverPlan#49c20b7b",
-      "message": "promql: count_values requires a string-literal label name as the first arg",
-      "class": "internal",
-      "rationale": "the PromQL typechecker admits only a string literal as count_values' parameter; this holds identically regardless of which caller reaches this lowerer — lowerRoot / lowerHistogramNativeSubqueryInner via lowerHistogramNativeRoot, or lowerAggregate's COUNT_VALUES dispatch via lowerCountValues (cerberus issue #2568) — since the typechecker runs during parsing, before any lowering entry point is reached.",
-      "evidence": {
-        "guard": [
-          "if !ok"
-        ],
-        "callers": [
-          "lowerCountValues",
-          "lowerHistogramNativeRoot"
-        ],
-        "cited": [
-          "lowerAggregate",
-          "lowerCountValues",
-          "lowerHistogramNativeRoot",
-          "lowerHistogramNativeSubqueryInner",
-          "lowerRoot"
-        ]
-      }
-    },
-    {
-      "head": "promql",
-      "site": "internal/promql/histogram_native_count_values.go:lowerExpHistogramCountValuesOverPlan#fc5b1a1a",
-      "message": "promql: count_values requires a non-empty label name",
-      "class": "rejection",
-      "trigger_query": "count_values(\"\", demo_latency_exp_hist)",
-      "evidence": {
-        "guard": [
-          "past returning if !ok",
-          "if label == \"\""
-        ],
-        "callers": [
-          "lowerCountValues",
           "lowerHistogramNativeRoot"
         ]
       }

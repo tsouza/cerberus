@@ -1,0 +1,16 @@
+-- query.promql --
+label_join(temperature, ("id"), ("-"), ("instance"), ("job"))
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query
+scope: full
+-- seed --
+CREATE TABLE otel_metrics_gauge (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    Value Float64
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+INSERT INTO otel_metrics_gauge VALUES
+    ('temperature', map('host', 'a', 'instance', 'i1', 'job', 'api'), toDateTime64('2026-01-01 00:00:00', 9), 22.5),
+    ('temperature', map('host', 'b', 'instance', 'i2', 'job', 'web'), toDateTime64('2026-01-01 00:00:00', 9), 19.0);

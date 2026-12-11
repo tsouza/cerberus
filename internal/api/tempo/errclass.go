@@ -74,8 +74,9 @@ const (
 	ErrClassLower
 	// ErrClassResourceExhausted is a per-query budget doing its job: the
 	// row-count sample budget (CERBERUS_QUERY_MAX_SAMPLES), the
-	// wide-projection byte budget, or ClickHouse's own memory-limit abort
-	// (code 241). The query asked for too much; the server is healthy.
+	// wide-projection byte budget, ClickHouse's own memory-limit abort
+	// (code 241) or one of its read limits (codes 158 and 307). The query
+	// asked for too much; the server is healthy.
 	ErrClassResourceExhausted
 	// ErrClassUnavailable is transient downstream saturation the client
 	// should back off from: the chclient circuit breaker is OPEN, a
@@ -178,7 +179,8 @@ func ClassifyErr(err error) ErrClass {
 		return ErrClassUpstream
 	case errors.Is(err, chclient.ErrTooManySamples),
 		errors.Is(err, chclient.ErrDrainBytesExceeded),
-		errors.Is(err, chclient.ErrMemoryLimitExceeded):
+		errors.Is(err, chclient.ErrMemoryLimitExceeded),
+		isReadLimitRefusal(err):
 		return ErrClassResourceExhausted
 	case errors.Is(err, errParseStage),
 		errors.Is(err, errNotMetricsPipeline),
@@ -194,6 +196,14 @@ func ClassifyErr(err error) ErrClass {
 		return ErrClassUpstream
 	}
 	return ErrClassInternal
+}
+
+// isReadLimitRefusal reports whether err is a ClickHouse read-limit
+// refusal (codes 158 and 307), as the refusal list every head shares
+// classifies it (httperr.ClassifyRefusal).
+func isReadLimitRefusal(err error) bool {
+	r, ok := httperr.ClassifyRefusal(err)
+	return ok && r.Kind == httperr.RefusalReadLimit
 }
 
 // isReferenceInternalError reports whether err is one reference Tempo
