@@ -215,7 +215,7 @@ func engineGuards(guards []promql.ScalarGuard) []engine.Guard {
 	}
 	out := make([]engine.Guard, len(guards))
 	for i, g := range guards {
-		out[i] = engine.Guard{Name: g.Name, Plan: g.Plan, Check: g.Check}
+		out[i] = engine.Guard{Name: g.Name, Plan: g.Plan, Check: g.Check, Confirm: g.Confirm}
 	}
 	return out
 }

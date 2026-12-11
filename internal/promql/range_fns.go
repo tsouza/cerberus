@@ -204,16 +204,17 @@ func advancePredictLinearHorizon(rw *chplan.RangeWindow, by chplan.Expr) {
 //
 // Factor domain: reference Prometheus's funcDoubleExponentialSmoothing
 // requires 0 < sf < 1 and 0 < tf < 1, and errors the QUERY when a factor
-// falls outside. Both the literal and the computed spelling run that rule
-// — see [holtWintersFactors] — so
+// falls outside while it evaluates a series. Both the literal and the
+// computed spelling run that rule — see [holtWintersFactors] — so
 // `double_exponential_smoothing(v[5m], scalar(x), 0.3)` with an
 // out-of-domain x fails the query exactly as the literal `1.5` does,
-// rather than answering with NaN.
+// rather than answering with NaN, and neither fails a query whose range
+// argument matches nothing.
 func lowerHoltWinters(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	if len(c.Args) != 3 {
 		return nil, fmt.Errorf("promql: holt_winters expects 3 arguments, got %d", len(c.Args))
 	}
-	sf, tf, sfExpr, tfExpr, err := holtWintersFactors(c.Args[1], c.Args[2], s, ctx)
+	sf, tf, sfExpr, tfExpr, err := holtWintersFactors(c.Args[0], c.Args[1], c.Args[2], s, ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -282,17 +283,29 @@ func lowerHoltWinters(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.No
 // the expression binding: [chplan.RangeWindow.ScalarExprs] is positional
 // and the emitter reads index 0 as sf and index 1 as tf.
 //
-// The factor domain is [holtWintersFactorDomain] on BOTH paths: a
-// literal factor is a one-value series checked here, and a computed
-// factor's per-step series is checked by a [ScalarGuard] the executor
-// runs before the main statement. Reference Prometheus errors the whole
-// query for an out-of-domain factor whichever way it was written, so
-// neither path may accept what the other rejects.
+// The factor domain is [holtWintersFactorDomain] on BOTH paths, and on
+// both it applies where reference applies it: funcDoubleExponentialSmoothing
+// checks the factors only when it evaluates a series, which it does at a
+// step whose window holds at least one sample of that series. A query
+// whose range argument matches nothing therefore answers empty whatever
+// its factors, and an out-of-domain factor fails the query as soon as one
+// series is evaluated. Each factor that may be out of domain registers a
+// [ScalarGuard] the executor runs before the main statement:
+//
+//   - an out-of-domain literal's guard projects the factor at the
+//     evaluated steps only ([holtWintersEvaluatedFactor]), so it rejects
+//     exactly when a series is evaluated;
+//   - a computed factor's guard projects the factor at every step, the
+//     cheap check every in-domain query passes, and confirms a rejection
+//     against the evaluated steps before failing the query.
+//
+// A lowering without a guard sink cannot defer the check to execution,
+// so it rejects an out-of-domain literal on the spot.
 //
 // Shared by [lowerHoltWinters] (matrix-selector argument) and
 // threadOuterRangeFnScalars (subquery argument) so the two argument
-// forms cannot drift apart.
-func holtWintersFactors(sfArg, tfArg parser.Expr, s schema.Metrics, ctx lowerCtx) (sf, tf float64, sfExpr, tfExpr chplan.Expr, err error) {
+// forms cannot drift apart; rangeArg is the call's range-vector argument.
+func holtWintersFactors(rangeArg, sfArg, tfArg parser.Expr, s schema.Metrics, ctx lowerCtx) (sf, tf float64, sfExpr, tfExpr chplan.Expr, err error) {
 	sf, okSf := tryScalarLiteral(sfArg)
 	tf, okTf := tryScalarLiteral(tfArg)
 	for _, f := range []struct {
@@ -304,14 +317,22 @@ func holtWintersFactors(sfArg, tfArg parser.Expr, s schema.Metrics, ctx lowerCtx
 		{holtWintersSmoothingFactor, sfArg, sf, okSf},
 		{holtWintersTrendFactor, tfArg, tf, okTf},
 	} {
+		name := "double_exponential_smoothing " + f.kind.symbol
+		check := func(values []float64) error { return holtWintersFactorDomain(f.kind, values) }
 		if f.ok {
-			if err := holtWintersFactorDomain(f.kind, []float64{f.lit}); err != nil {
+			derr := holtWintersFactorDomain(f.kind, []float64{f.lit})
+			if derr == nil {
+				continue
+			}
+			if ctx.guards == nil {
+				return 0, 0, nil, nil, derr
+			}
+			if err := registerScalarGuard(ctx, name, holtWintersEvaluatedFactor(f.arg, rangeArg), s, check); err != nil {
 				return 0, 0, nil, nil, err
 			}
 			continue
 		}
-		if err := registerScalarGuard(ctx, "double_exponential_smoothing "+f.kind.symbol, f.arg, s,
-			func(values []float64) error { return holtWintersFactorDomain(f.kind, values) }); err != nil {
+		if err := registerConfirmedScalarGuard(ctx, name, f.arg, holtWintersEvaluatedFactor(f.arg, rangeArg), s, check); err != nil {
 			return 0, 0, nil, nil, err
 		}
 	}
@@ -339,6 +360,32 @@ func holtWintersFactors(sfArg, tfArg parser.Expr, s schema.Metrics, ctx lowerCtx
 		return 0, 0, nil, nil, err
 	}
 	return 0, 0, sfExpr, tfExpr, nil
+}
+
+// holtWintersEvaluatedFactor returns the scalar expression whose value at
+// a step is factor where reference evaluates double_exponential_smoothing
+// over rangeArg at that step, and NaN elsewhere:
+//
+//	scalar(vector(factor) and on() count(count_over_time(rangeArg)))
+//
+// Reference's engine evaluates a range function for a series at a step
+// only when the series has a sample in that step's window, and
+// count_over_time answers a series at exactly those steps, so the count
+// has a row at a step exactly when at least one series is evaluated.
+// [holtWintersFactorDomain] passes NaN, as reference's comparisons do,
+// so a step nothing is evaluated at never fails the domain.
+func holtWintersEvaluatedFactor(factor, rangeArg parser.Expr) parser.Expr {
+	evaluated := &parser.AggregateExpr{
+		Op:   parser.COUNT,
+		Expr: &parser.Call{Func: parser.Functions[countOverTimeWindowFn], Args: parser.Expressions{rangeArg}},
+	}
+	masked := &parser.BinaryExpr{
+		Op:             parser.LAND,
+		LHS:            &parser.Call{Func: parser.Functions["vector"], Args: parser.Expressions{factor}},
+		RHS:            evaluated,
+		VectorMatching: &parser.VectorMatching{Card: parser.CardManyToMany, On: true},
+	}
+	return &parser.Call{Func: parser.Functions["scalar"], Args: parser.Expressions{masked}}
 }
 
 // bindHoltWintersFactors writes the factor pair [holtWintersFactors]

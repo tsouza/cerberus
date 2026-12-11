@@ -848,7 +848,7 @@ func TestHoltWintersFactors_MixedLiteralComputedTakesComputedPath(t *testing.T) 
 	call := mustParseHoltWintersCall(t, `double_exponential_smoothing(up[5m], 0.5, time())`)
 	s := schema.DefaultOTelMetrics()
 
-	sf, tf, sfExpr, tfExpr, err := holtWintersFactors(call.Args[1], call.Args[2], s, lowerCtx{})
+	sf, tf, sfExpr, tfExpr, err := holtWintersFactors(call.Args[0], call.Args[1], call.Args[2], s, lowerCtx{})
 	if err != nil {
 		t.Fatalf("holtWintersFactors: %v", err)
 	}

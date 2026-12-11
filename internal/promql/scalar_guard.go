@@ -41,6 +41,10 @@ type ScalarGuard struct {
 	// Check applies the parameter's domain to the values Plan produced,
 	// in ascending timestamp order.
 	Check func(values []float64) error
+	// Confirm, when set, projects the parameter's values at only the
+	// steps reference applies the domain to; the executor judges it only
+	// once Check has rejected Plan's values (engine.Guard.Confirm).
+	Confirm chplan.Node
 }
 
 // registerScalarGuard lowers a computed scalar parameter as its own
@@ -61,6 +65,27 @@ func registerScalarGuard(ctx lowerCtx, name string, e parser.Expr, s schema.Metr
 		return err
 	}
 	*ctx.guards = append(*ctx.guards, ScalarGuard{Name: name, Plan: plan, Check: check})
+	return nil
+}
+
+// registerConfirmedScalarGuard is [registerScalarGuard] for a parameter
+// whose domain reference applies at only some steps: e is the parameter,
+// checked at every step, and confirm is the parameter at only the steps
+// the domain applies to, which the executor checks once e's values are
+// rejected ([ScalarGuard.Confirm]).
+func registerConfirmedScalarGuard(ctx lowerCtx, name string, e, confirm parser.Expr, s schema.Metrics, check func([]float64) error) error {
+	if ctx.guards == nil {
+		return nil
+	}
+	plan, err := scalarGuardPlan(e, s, ctx)
+	if err != nil {
+		return err
+	}
+	confirmPlan, err := scalarGuardPlan(confirm, s, ctx)
+	if err != nil {
+		return err
+	}
+	*ctx.guards = append(*ctx.guards, ScalarGuard{Name: name, Plan: plan, Check: check, Confirm: confirmPlan})
 	return nil
 }
 

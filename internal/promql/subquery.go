@@ -2076,7 +2076,7 @@ func threadOuterRangeFnScalars(
 		if len(outer.Args) != 3 {
 			return nil, false, fmt.Errorf("promql: holt_winters expects 3 arguments, got %d", len(outer.Args))
 		}
-		sf, tf, sfExpr, tfExpr, ferr := holtWintersFactors(outer.Args[1], outer.Args[2], s, ctx)
+		sf, tf, sfExpr, tfExpr, ferr := holtWintersFactors(outer.Args[0], outer.Args[1], outer.Args[2], s, ctx)
 		if ferr != nil {
 			return nil, false, ferr
 		}
@@ -3126,12 +3126,9 @@ func lowerSubqueryOverCountValues(
 	s schema.Metrics,
 	ctx lowerCtx,
 ) (chplan.Node, error) {
-	label, ok := tryStringLiteral(agg.Param)
-	if !ok {
-		return nil, fmt.Errorf("promql: count_values requires a string-literal label name as the first arg")
-	}
-	if label == "" {
-		return nil, fmt.Errorf("promql: count_values requires a non-empty label name")
+	label, err := countValuesLabel(agg)
+	if err != nil {
+		return nil, err
 	}
 
 	matrix, err := lowerSubqueryInnerMatrix(sub, agg.Expr, step, s, ctx)
