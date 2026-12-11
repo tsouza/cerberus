@@ -74,6 +74,7 @@ import (
 	"github.com/tsouza/cerberus/internal/optcorpus"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // tsGridInstantCHImage is pinned above the ts_grid_instant 26.5 floor — see
@@ -247,10 +248,10 @@ func startNightlyCH(ctx context.Context, t *testing.T, image string) (*tcclickho
 		tcclickhouse.WithPassword("cerberus"),
 		tcclickhouse.WithDatabase(perfNightlyDB),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(ctx) })
 
 	host, err := container.Host(ctx)
 	if err != nil {

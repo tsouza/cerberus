@@ -11,6 +11,7 @@ import (
 
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/chopt"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // TestProbeTSGridCapability_HealthyServerIsAvailable is the regression test for
@@ -39,12 +40,10 @@ func TestProbeTSGridCapability_HealthyServerIsAvailable(t *testing.T) {
 		tcclickhouse.WithUsername("cerberus"),
 		tcclickhouse.WithPassword("cerberus"),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = container.Terminate(ctx)
-	})
 
 	host, err := container.Host(ctx)
 	if err != nil {
