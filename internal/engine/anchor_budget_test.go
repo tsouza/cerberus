@@ -74,10 +74,10 @@ func TestRangeWindowNumAnchors(t *testing.T) {
 	}
 }
 
-// TestSubqueryAnchorLoad_NestedProduct pins GAP-C: nested subquery grids
-// multiply (each outer anchor re-evaluates the inner grid), siblings don't, and
-// the product saturates rather than overflowing.
-func TestSubqueryAnchorLoad_NestedProduct(t *testing.T) {
+// TestSubqueryAnchorLoad_StackedGrids pins how stacked grids count: an outer
+// level holds its anchors times the inner grid points one of its windows
+// covers, siblings do not combine, and the load is the heaviest level.
+func TestSubqueryAnchorLoad_StackedGrids(t *testing.T) {
 	t.Parallel()
 	scan := &chplan.Scan{Table: "otel_metrics_sum"}
 	// 1h/1m + 1 = 61 anchors per grid.
@@ -85,21 +85,32 @@ func TestSubqueryAnchorLoad_NestedProduct(t *testing.T) {
 		return &chplan.RangeWindow{Func: "rate", Range: time.Minute, OuterRange: time.Hour, Step: time.Minute, Input: in}
 	}
 	single := grid(scan)
-	nested := &chplan.RangeWindow{Func: "max_over_time", Range: time.Hour, OuterRange: time.Hour, Step: time.Minute, Input: grid(scan)}
+	// A 1h window over a 1m grid covers 61 points at each of its 61 anchors.
+	wide := &chplan.RangeWindow{Func: "max_over_time", Range: time.Hour, OuterRange: time.Hour, Step: time.Minute, Input: grid(scan)}
 
 	if got := subqueryAnchorLoad(single); got != 61 {
 		t.Fatalf("single: got %d, want 61", got)
 	}
-	// Nested multiplies: 61 * 61 = 3721 — the max-only count would have seen 61.
-	if got := subqueryAnchorLoad(nested); got != 61*61 {
-		t.Fatalf("nested product: got %d, want %d", got, 61*61)
+	if got := subqueryAnchorLoad(wide); got != 61*61 {
+		t.Fatalf("wide window over a grid: got %d, want %d", got, 61*61)
 	}
-	// Siblings (two arms of a join) do NOT multiply — only the deepest chain.
+	// A 5m window over the same grid covers 6 points: 61 anchors x 6, not the
+	// 61 x 61 a product of the two grids' anchor counts claims.
+	narrow := &chplan.RangeWindow{Func: "max_over_time", Range: 5 * time.Minute, OuterRange: time.Hour, Step: time.Minute, Input: grid(scan)}
+	if got := subqueryAnchorLoad(narrow); got != 61*6 {
+		t.Fatalf("narrow window over a grid: got %d, want %d", got, 61*6)
+	}
+	// An instant window over the grid evaluates one anchor.
+	instant := &chplan.RangeWindow{Func: "max_over_time", Range: 5 * time.Minute, Input: grid(scan)}
+	if got := subqueryAnchorLoad(instant); got != 61 {
+		t.Fatalf("instant window over a grid: got %d, want 61 (the grid itself outweighs one 6-point window)", got)
+	}
+	// Siblings (two arms of a join) do NOT combine — only the heaviest level.
 	siblings := &chplan.CrossJoin{Left: grid(scan), Right: grid(scan)}
 	if got := subqueryAnchorLoad(siblings); got != 61 {
 		t.Fatalf("siblings: got %d, want 61 (max, not product)", got)
 	}
-	// The product propagates THROUGH a wrapper (Project) between the two grids —
+	// The window reads THROUGH a wrapper (Project) between the two grids —
 	// the real lowered shape, where the outer reducer sits over a Project over
 	// the inner subquery matrix.
 	throughWrapper := &chplan.RangeWindow{
@@ -107,14 +118,20 @@ func TestSubqueryAnchorLoad_NestedProduct(t *testing.T) {
 		Input: &chplan.Project{Input: grid(scan)},
 	}
 	if got := subqueryAnchorLoad(throughWrapper); got != 61*61 {
-		t.Fatalf("product through wrapper: got %d, want %d", got, 61*61)
+		t.Fatalf("window through wrapper: got %d, want %d", got, 61*61)
 	}
-	// The budget rejects the nested product but passes either level alone.
-	if err := requireSubquerySampleBudget(nested, 1000); !errors.Is(err, chclient.ErrTooManySamples) {
-		t.Fatalf("nested over budget 1000: want reject, got %v", err)
+	// A window never covers more points than the grid beneath it holds.
+	short := &chplan.RangeWindow{Func: "rate", Range: time.Minute, OuterRange: 10 * time.Minute, Step: time.Minute, Input: scan}
+	overShort := &chplan.RangeWindow{Func: "max_over_time", Range: time.Hour, OuterRange: time.Hour, Step: time.Minute, Input: short}
+	if got := subqueryAnchorLoad(overShort); got != 61*11 {
+		t.Fatalf("window over a short grid: got %d, want %d", got, 61*11)
 	}
-	if err := requireSubquerySampleBudget(single, 1000); err != nil {
-		t.Fatalf("single under budget 1000: want pass, got %v", err)
+	// The budget rejects the wide level but passes the narrow one.
+	if err := requireSubquerySampleBudget(wide, 1000); !errors.Is(err, chclient.ErrTooManySamples) {
+		t.Fatalf("wide over budget 1000: want reject, got %v", err)
+	}
+	if err := requireSubquerySampleBudget(narrow, 1000); err != nil {
+		t.Fatalf("narrow under budget 1000: want pass, got %v", err)
 	}
 }
 
