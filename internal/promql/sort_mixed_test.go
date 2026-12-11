@@ -80,7 +80,9 @@ func TestSortNestedMixedNarrowsBeforeOrdering(t *testing.T) {
 							if got := chplan.RowShapeOf(filter.Input); got != chplan.MixedRowShape {
 								t.Fatalf("filter input=%s, want the complete mixed operand", got)
 							}
-							if len(order.Keys) != 1 || order.Keys[0].Desc != (fn == "sort_desc") {
+							// The value key, then the ascending label-set tie
+							// break (labelSetOrderKey).
+							if len(order.Keys) != 2 || order.Keys[0].Desc != (fn == "sort_desc") || order.Keys[1].Desc {
 								t.Fatalf("sort keys changed: %#v", order.Keys)
 							}
 							column, ok := order.Keys[0].Expr.(*chplan.ColumnRef)

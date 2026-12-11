@@ -7,32 +7,57 @@ upstream" rather than "what does it use" — nothing here is needed to read the
 capability list, the version floors, or the feature gates;
 `native-clickhouse.md` is self-sufficient for that.
 
+## Why the regression path reads milliseconds
+
+`timeSeriesDerivToGrid` and `timeSeriesPredictLinearToGrid` take one timestamp
+argument, which is both the least-squares x-axis and the key the aggregate
+decides window membership on. The path used to feed them a whole-second axis
+(`toDateTime(ts)`): it kept native bit-identical to the fan-out on
+whole-second-aligned samples, but floored a sub-second sample both into the
+wrong window when it straddled an edge and to the wrong instant in the fit.
+Prometheus's samples are millisecond-resolution, so a millisecond axis makes
+both membership and the fit Prometheus's own; the grid edges stay whole
+seconds, which every eligible query's are.
+
+The decided direction was to keep the native path auto-enabled and route to
+the fan-out whenever a query's step and range can place a sub-second sample on
+a window boundary. With a whole-second axis that holds for every query over a
+`DateTime64` column, whatever its data, so the routing would have moved every
+default-schema `deriv` and `predict_linear` onto the fan-out — the slowdown the
+direction rules out. On the millisecond axis the native kernel represents
+every edge an eligible query has, so no eligible query needs the route; the
+whole-second eligibility of start, step, range and offset is the routing rule
+that remains.
+
+Measured on 26.3.72.6 and 26.8.48.11 against whole-second-aligned samples, the
+millisecond axis moves a cell by at most one unit in the last place against the
+whole-second axis, for both functions — inside the parity oracle's relative
+bound, and the reason the dual-emit tests compare within it rather than
+bit-for-bit.
+
+`predict_linear`'s forecast on the millisecond axis is the fitted value at the
+anchor plus the slope per second times the horizon on every supported server
+(26.3 through 26.8 measured; an earlier measurement of catastrophic
+cancellation on a nanosecond axis no longer reproduces on them).
+`timeSeriesDerivToGrid`'s slope is per timestamp unit (per millisecond here;
+per nanosecond on the raw column) on 26.3.72.6, 26.4.5.143, 26.5.7.64, 26.6.8.7
+and 26.7.38.18, and per second on 26.8.48.11. The emitted
+statement normalises it with a scalar subquery that fits the line through
+(0 s, 0) and (1 s, 1) on the same aggregate, rather than with a version flag
+resolved at boot: the subquery runs on the server that finalises the
+aggregate, so a fleet that mixes the two conventions during an upgrade still
+gets one factor per executing server, and the factor is exactly 1 or 1000 after
+rounding, so a 26.8 server's slope passes through unchanged.
+
 ## Why the native regression path keeps the experimental label despite auto-select
 
 The auto-picker selects `ts_grid_deriv` and `ts_grid_predict_linear` on any
 server `>= 25.9`, yet the registry keeps them at experimental maturity. The
-sub-second window-membership gap characterised in `native-clickhouse.md` has
-a different outlook per function, and that is what fixes the label:
-
-- `deriv`: feeding the raw `DateTime64(9)` axis and scaling the slope by 1e9
-  is actually **more** correct (raw-ts membership + fractional-second x =
-  Prometheus's deriv) and is numerically sound at production ns magnitude —
-  the least-squares slope is a centered difference, not an absolute-magnitude
-  sum, so it does not overrun float64's exact range. It is kept on the
-  whole-second axis only to stay bit-identical to the fan-out on
-  whole-second-aligned samples; moving it to raw-ns would improve correctness
-  at the cost of that guard.
-- `predict_linear`: raw-ns is genuinely broken — its result is an *absolute*
-  forecast (`intercept + slope*(anchor + offset)`) evaluated at ~10¹⁸ ns,
-  where catastrophic cancellation destroys all precision, and no scale trick
-  recovers it. It cannot be made sub-second-correct via the native aggregate.
-
-Because `allow_experimental_time_series_aggregate_functions` gates the whole
-family, that inherent `predict_linear` limitation is what keeps the native
-regression path at experimental maturity even though it is auto-selected: the
-one function that cannot be made sub-second-correct sets the maturity of the
-family it shares a flag with, while the whole-second-aligned parity proven on
-the chDB substrate is what earns the auto-select.
+label mirrors ClickHouse's own: `allow_experimental_time_series_aggregate_functions`
+gates the whole family, and ClickHouse changed `timeSeriesDerivToGrid`'s slope
+unit between 26.7 and 26.8 without renaming it — the kind of change an
+experimental aggregate is allowed to make. The parity proven on the chDB
+substrate and against the Prometheus engine is what earns the auto-select.
 
 ## Upstream positioning
 

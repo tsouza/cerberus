@@ -37,8 +37,9 @@ import (
 // materialized path does (extrapolatedValueExpr / extrapThresholdClampExpr /
 // secondsBetweenFrag in range_window.go), passing inline slice-derived operands
 // instead of mid-layer aliases — one source of truth, no clone to drift.
-// `arrayReduce('max',…)` invokes the identical CH aggregate the materialized
-// `max(Value)` does, so NaN/empty semantics match by construction.
+// `arrayMax(…)` / `arrayMin(…)` skip a NaN unless every element is NaN, on
+// every supported server, exactly as the materialized NaN-skipping
+// aggregate does (nanSkippingExtremeFrag), so NaN semantics match.
 
 // fusedExtrapolationMinSamples is the window size an extrapolating inner
 // (rate/increase/delta) needs before it produces a value: Prometheus's
@@ -78,9 +79,9 @@ type fusedReduce func(perAnchorVals Frag) Frag
 func fusedOuterReducer(fn string) (fusedReduce, bool) {
 	switch fn {
 	case "max_over_time":
-		return func(vals Frag) Frag { return Call("arrayReduce", InlineLit("max"), vals) }, true
+		return func(vals Frag) Frag { return Call("arrayMax", vals) }, true
 	case "min_over_time":
-		return func(vals Frag) Frag { return Call("arrayReduce", InlineLit("min"), vals) }, true
+		return func(vals Frag) Frag { return Call("arrayMin", vals) }, true
 	case "count_over_time":
 		// Counts the qualifying-anchor rows the materialized direct path
 		// would `toFloat64(count())` over. arrayReduce('count', vals) counts

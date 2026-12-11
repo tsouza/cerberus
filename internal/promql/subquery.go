@@ -3291,9 +3291,9 @@ func buildSubqueryAggFunc(a *parser.AggregateExpr, valCol string, s schema.Metri
 	case parser.AVG:
 		return chplan.AggFunc{Fn: chplan.FnAvg, Args: []chplan.Expr{valueArg}, Alias: valCol}, nil
 	case parser.MIN:
-		return chplan.AggFunc{Fn: chplan.FnMin, Args: []chplan.Expr{valueArg}, Alias: valCol}, nil
+		return chplan.AggFunc{Fn: chplan.FnMinSkipNaN, Args: []chplan.Expr{valueArg}, Alias: valCol}, nil
 	case parser.MAX:
-		return chplan.AggFunc{Fn: chplan.FnMax, Args: []chplan.Expr{valueArg}, Alias: valCol}, nil
+		return chplan.AggFunc{Fn: chplan.FnMaxSkipNaN, Args: []chplan.Expr{valueArg}, Alias: valCol}, nil
 	case parser.STDDEV:
 		// Population stddev (divides by N) — matches Prometheus's
 		// stddev aggregator; mirrors lower.go's plainAggCH.

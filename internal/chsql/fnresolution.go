@@ -232,16 +232,20 @@ var fnResolutions = map[chplan.Fn]fnResolution{
 	chplan.FnGroupUniqArrayArray: {Name: "groupUniqArrayArray"},
 	chplan.FnMax:                 {Name: "max"},
 	chplan.FnMin:                 {Name: "min"},
-	chplan.FnQuantile:            {Name: "quantileExactInclusive"},
-	chplan.FnQuantiles:           {Name: "quantilesExactInclusive"},
-	chplan.FnStddevPop:           {Name: "stddevPop"},
-	chplan.FnSum:                 {Name: "sum"},
-	chplan.FnSumForEach:          {Name: "sumForEach"},
-	chplan.FnSumMap:              {Name: "sumMap"},
-	chplan.FnUniqCombined64:      {Name: "uniqCombined64"},
-	chplan.FnUniqExact:           {Name: "uniqExact"},
-	chplan.FnUniqUpTo:            {Name: "uniqUpTo"},
-	chplan.FnVarPop:              {Name: "varPop"},
+	// The NaN-skipping pair resolves to the aggregate it restricts; an
+	// AggFunc renders it as nanSkippingExtremeFrag (aggFuncFrag).
+	chplan.FnMaxSkipNaN:     {Name: "max"},
+	chplan.FnMinSkipNaN:     {Name: "min"},
+	chplan.FnQuantile:       {Name: "quantileExactInclusive"},
+	chplan.FnQuantiles:      {Name: "quantilesExactInclusive"},
+	chplan.FnStddevPop:      {Name: "stddevPop"},
+	chplan.FnSum:            {Name: "sum"},
+	chplan.FnSumForEach:     {Name: "sumForEach"},
+	chplan.FnSumMap:         {Name: "sumMap"},
+	chplan.FnUniqCombined64: {Name: "uniqCombined64"},
+	chplan.FnUniqExact:      {Name: "uniqExact"},
+	chplan.FnUniqUpTo:       {Name: "uniqUpTo"},
+	chplan.FnVarPop:         {Name: "varPop"},
 }
 
 // resolveFn resolves a sealed plan symbol to this emitter's ClickHouse
@@ -264,7 +268,8 @@ func resolveFn(fn chplan.Fn) (resolvedName string, render fnRender, err error) {
 // Completeness against chplan's declared AggCombinator set is enforced
 // the same way fnResolutions is, by fnresolution_completeness_test.go.
 var combinatorSuffixes = map[chplan.AggCombinator]string{
-	chplan.CombIf: "If",
+	chplan.CombIf:     "If",
+	chplan.CombOrNull: "OrNull",
 }
 
 // resolveAggFuncName resolves af's rendered ClickHouse aggregate-function

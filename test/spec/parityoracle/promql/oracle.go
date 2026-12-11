@@ -276,6 +276,21 @@ func (q Query) IsRange() bool { return q.Step > 0 }
 // acceptance — see its own doc.
 func Evaluate(tb testing.TB, series []Series, q Query) ([]Result, error) {
 	tb.Helper()
+	out, err := EvaluateInEngineOrder(tb, series, q)
+	if err != nil {
+		return nil, err
+	}
+	sortResults(out)
+	return out, nil
+}
+
+// EvaluateInEngineOrder is [Evaluate] without the deterministic sort: the
+// samples come back in the order the reference engine returned them. An
+// instant query's vector keeps the order its evaluation produced, which is
+// the answer itself for sort(), sort_desc() and sort_by_label(); a caller
+// that compares order uses this, every other caller uses [Evaluate].
+func EvaluateInEngineOrder(tb testing.TB, series []Series, q Query) ([]Result, error) {
+	tb.Helper()
 
 	storage := teststorage.New(tb)
 	tb.Cleanup(func() { _ = storage.Close() })
@@ -389,8 +404,8 @@ func appendSeries(storage *teststorage.TestStorage, series []Series) error {
 }
 
 // flatten converts Prometheus's result value into the transport-free
-// Result shape, sorted by (labels, timestamp) so comparison never depends
-// on the engine's internal ordering.
+// Result shape, in the engine's own order; [Evaluate] sorts it by (labels,
+// timestamp) so comparison never depends on that order.
 //
 // A histogram-valued sample is carried in Result.Histogram rather than
 // coerced into the float field. That distinction is load-bearing on the
@@ -431,8 +446,6 @@ func flatten(v parser.Value) ([]Result, error) {
 	default:
 		return nil, fmt.Errorf("reference engine returned unsupported value type %T", v)
 	}
-
-	sortResults(out)
 	return out, nil
 }
 

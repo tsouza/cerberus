@@ -81,9 +81,21 @@ func TestIsolatedSubquery_RunsSplitTheGrid(t *testing.T) {
 	if len(runs) != 2 {
 		t.Fatalf("got %d runs of one instant, want 2", len(runs))
 	}
+	// A run of one instant is lowered as the instant query at that instant
+	// (lowerCtx.atRangeInstant): its window reads one anchor, on no grid.
 	for i, run := range runs {
-		if got := runWindow(t, run); !got[0].Equal(got[1]) {
-			t.Fatalf("run %d evaluates %v, want one instant", i, got)
+		var rw *chplan.RangeWindow
+		chplan.WalkDeep(run, func(n chplan.Node) bool {
+			if w, ok := n.(*chplan.RangeWindow); ok && rw == nil {
+				rw = w
+			}
+			return rw == nil
+		})
+		if rw == nil {
+			t.Fatalf("run %d evaluates no window", i)
+		}
+		if rw.Step != 0 || rw.OuterRange != 0 || rw.End.IsZero() {
+			t.Fatalf("run %d evaluates %s..%s by %s, want the window of one instant", i, rw.Start, rw.End, rw.Step)
 		}
 	}
 }

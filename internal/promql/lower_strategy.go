@@ -1087,7 +1087,8 @@ type NativeStalenessLowerer struct {
 // fans out at nanosecond precision (toIntervalNanosecond), so it answers a
 // sub-second shape correctly instead of merely avoiding the crash.
 func (n NativeStalenessLowerer) LowerStaleness(in stalenessLowerInput) chplan.Node {
-	if in.sampleTimestamp || !wholeSeconds(in.step) || !wholeSeconds(in.lookback) || !wholeSeconds(in.offset) {
+	if in.sampleTimestamp || !wholeSeconds(in.step) || !wholeSeconds(in.lookback) || !wholeSeconds(in.offset) ||
+		!wholeSecondInstant(in.start) {
 		return n.Fallback.LowerStaleness(in)
 	}
 	return &chplan.RangeWindowStaleResample{
