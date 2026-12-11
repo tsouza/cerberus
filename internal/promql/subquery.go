@@ -2772,7 +2772,7 @@ func lowerSubqueryOverAggregate(
 	// `Value`); the Aggregate's output column reuses the same alias so
 	// the outer RangeWindow can reference it transparently via its
 	// `ValueColumn = s.ValueColumn`.
-	aggFunc, err := buildSubqueryAggFunc(agg, s.ValueColumn, s, ctx)
+	aggFunc, err := buildSubqueryAggFunc(agg, s.ValueColumn)
 	if err != nil {
 		return nil, err
 	}
@@ -2795,6 +2795,17 @@ func lowerSubqueryOverAggregate(
 	// hitting CH's NO_COMMON_TYPE error on count's UInt64 result.
 	groupKeyAliases := groupAliases[:len(groupAliases)-1]
 	attrsExpr := buildAttributesFromAggregate(agg, groupKeyAliases)
+	var value chplan.Expr = &chplan.FuncCall{
+		Fn:   chplan.FnToFloat64,
+		Args: []chplan.Expr{&chplan.ColumnRef{Name: s.ValueColumn}},
+	}
+	if agg.Op == parser.QUANTILE && quantilePhiComputed(agg) {
+		// A computed phi: Value is the group's values
+		// (buildSubqueryAggFunc), which wrapSubqueryQuantilePhiGuard
+		// quantiles once this Project has published the step timestamp
+		// the phi reads.
+		value = &chplan.ColumnRef{Name: s.ValueColumn}
+	}
 	wrapped := chplan.Node(&chplan.Project{
 		Roles: metricRoles(s),
 		Input: innerAgg,
@@ -2807,13 +2818,7 @@ func lowerSubqueryOverAggregate(
 			// without this slot the response layer had no TimeUnix to
 			// read and stamped every point with wall-clock now64(9).
 			{Expr: &chplan.ColumnRef{Name: anchorAlias}, Alias: s.TimestampColumn},
-			{
-				Expr: &chplan.FuncCall{
-					Fn:   chplan.FnToFloat64,
-					Args: []chplan.Expr{&chplan.ColumnRef{Name: s.ValueColumn}},
-				},
-				Alias: s.ValueColumn,
-			},
+			{Expr: value, Alias: s.ValueColumn},
 		},
 	})
 	// `quantile(phi, V)` with phi outside [0, 1] is well-defined in
@@ -2827,7 +2832,7 @@ func lowerSubqueryOverAggregate(
 	// matching 3-column wrap rather than the instant-mode 4-column
 	// (MetricName, Attributes, TimeUnix, Value) shape.
 	if agg.Op == parser.QUANTILE {
-		return wrapSubqueryQuantilePhiGuard(wrapped, agg, anchorAlias, s, ctx)
+		return wrapSubqueryQuantilePhiGuard(wrapped, sub, agg, step, anchorAlias, s, ctx)
 	}
 	return wrapped, nil
 }
@@ -2836,12 +2841,15 @@ func lowerSubqueryOverAggregate(
 // rules to the subquery aggregate's matrix output — the 3-column
 // (Attributes, anchor_ts, Value) sibling of lower.go's
 // wrapQuantilePhiGuard. A literal out-of-range phi folds to the ±Inf
-// / NaN constant at lowering time; a computed phi resolves the same
-// rules at runtime over the sanitised-parameter sentinel quantile
-// buildSubqueryAggFunc emitted.
+// constant at lowering time. A computed phi is evaluated on the
+// subquery's own step grid, where each row's timestamp is its subquery
+// step, and the quantile is applied to the group's values at that level
+// ([perStepQuantileValueExpr]).
 func wrapSubqueryQuantilePhiGuard(
 	wrapped chplan.Node,
+	sub *parser.SubqueryExpr,
 	agg *parser.AggregateExpr,
+	step time.Duration,
 	anchorAlias string,
 	s schema.Metrics,
 	ctx lowerCtx,
@@ -2858,21 +2866,27 @@ func wrapSubqueryQuantilePhiGuard(
 			},
 		}
 	}
-	if phi, ok := tryScalarLiteral(agg.Param); ok {
-		if infValue, outOfRange := outOfRangePhiInf(phi); outOfRange {
-			return matrixValueWrap(&chplan.LitFloat{V: infValue}), nil
+	if quantilePhiComputed(agg) {
+		gridCtx, state, err := subqueryGridCtx(sub, step, ctx)
+		if err != nil {
+			return nil, err
 		}
-		return wrapped, nil
+		if state == subqueryGridUnavailable {
+			// No query time to derive the grid from (a timeless Lower):
+			// the phi binds on the caller's context.
+			gridCtx = ctx
+		}
+		phiE, err := lowerScalarArg(agg.Param, s, gridCtx)
+		if err != nil {
+			return nil, err
+		}
+		return matrixValueWrap(perStepQuantileValueExpr(&chplan.ColumnRef{Name: s.ValueColumn}, phiE)), nil
 	}
-	// Pinned for the same reason as [wrapQuantilePhiGuard]: the aggregate
-	// this guards reads phi as a ClickHouse aggregate parameter, which
-	// must be constant, so the guard has to read the same pinned value or
-	// the two halves can disagree at a step.
-	phiE, err := lowerScalarArg(agg.Param, s, ctx.withPinnedScalars())
-	if err != nil {
-		return nil, err
+	phi, _ := tryScalarLiteral(agg.Param)
+	if infValue, outOfRange := outOfRangePhiInf(phi); outOfRange {
+		return matrixValueWrap(&chplan.LitFloat{V: infValue}), nil
 	}
-	return matrixValueWrap(outOfRangePhiGuardExpr(phiE, &chplan.ColumnRef{Name: s.ValueColumn})), nil
+	return wrapped, nil
 }
 
 // subqueryAggregateGroupBy returns the (GroupBy, aliases) pair for the
@@ -3276,9 +3290,8 @@ func lowerSubqueryInnerMatrix(
 // column) and the output alias (so a wrapping RangeWindow can
 // reference the aggregate output via its ValueColumn). Callers pass
 // `s.ValueColumn` (the schema-canonical `Value`) so the inner / outer
-// references stay consistent end-to-end. s + ctx feed the computed-phi
-// quantile arm (lowerScalarArg needs the schema and eval anchor).
-func buildSubqueryAggFunc(a *parser.AggregateExpr, valCol string, s schema.Metrics, ctx lowerCtx) (chplan.AggFunc, error) {
+// references stay consistent end-to-end.
+func buildSubqueryAggFunc(a *parser.AggregateExpr, valCol string) (chplan.AggFunc, error) {
 	valueArg := &chplan.ColumnRef{Name: valCol}
 	switch a.Op {
 	case parser.SUM:
@@ -3329,24 +3342,12 @@ func buildSubqueryAggFunc(a *parser.AggregateExpr, valCol string, s schema.Metri
 				Alias:  valCol,
 			}, nil
 		}
-		// Computed phi (`quantile(scalar(x), v)[r:s]`): bind a sanitised
-		// scalar-subquery parameter; the caller post-wraps the output
-		// Value through outOfRangePhiGuardExpr so out-of-domain /
-		// NaN phi resolves to ±Inf / NaN per Prom's quantile() helper.
-		// Mirrors lower.go's buildAggFunc computed-phi arm.
-		// ClickHouse requires a parameterised aggregate's parameter to be a
-		// CONSTANT expression, so the phi in `quantile(<phi>)(Value)` cannot
-		// reference a per-row anchor and binds once per statement here.
-		phiE, err := lowerScalarArg(a.Param, s, ctx.withPinnedScalars())
-		if err != nil {
-			return chplan.AggFunc{}, err
-		}
-		return chplan.AggFunc{
-			Fn:     chplan.FnQuantile,
-			Params: []chplan.Expr{sanitizedPhiParamExpr(phiE)},
-			Args:   []chplan.Expr{valueArg},
-			Alias:  valCol,
-		}, nil
+		// Computed phi (`quantile(scalar(x), v)[r:s]`). A subquery evaluates its inner aggregate at every subquery step,
+		// and ClickHouse's parameterised `quantile(<phi>)(Value)` takes only
+		// a statement-wide constant level, so the group collects its values
+		// and wrapSubqueryQuantilePhiGuard applies the quantile at each
+		// step's level ([perStepQuantileAggFunc]).
+		return perStepQuantileAggFunc(valueArg, valCol), nil
 	}
 	return chplan.AggFunc{}, fmt.Errorf("promql: subquery over %s aggregation is not supported", a.Op.String())
 }

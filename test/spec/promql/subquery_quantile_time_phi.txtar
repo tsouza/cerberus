@@ -1,0 +1,21 @@
+-- query.promql --
+max_over_time(quantile(time() % 300 / 300, demo_value)[5m:1m])
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query
+scope: full
+-- seed --
+CREATE TABLE otel_metrics_gauge (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    Value Float64
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+-- Inside the subquery the level time() % 300 / 300 is evaluated at each
+-- subquery step, not at the instant the outer query is evaluated at:
+-- across the window's steps it runs through 0.2, 0.4, 0.6, 0.8 and 0, so
+-- the steps quantile the series at different levels and max_over_time
+-- picks the highest of them.
+INSERT INTO otel_metrics_gauge SELECT 'demo_value', map('instance', toString(i.number)), toDateTime64('2025-12-31 23:54:00', 9) + toIntervalSecond(t.number * 30), toFloat64((i.number + 1) * 10 + t.number) FROM numbers(4) AS i CROSS JOIN numbers(13) AS t;
+-- expected_rows --
+[]

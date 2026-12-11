@@ -1,0 +1,25 @@
+-- query.promql --
+quantile(time() % 300 / 300 + 0.25, demo_value)
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query
+scope: full
+-- seed --
+CREATE TABLE otel_metrics_gauge (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    Value Float64
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+-- A computed level that is constant in an instant query but that
+-- ClickHouse cannot fold to a constant (`%` lowers to an exact,
+-- lambda-built remainder), so it cannot be the quantile aggregate's
+-- parameter. At the evaluation instant time() % 300 is 1, so the level
+-- is 1/300 + 0.25 and the rank falls between two of the four values.
+INSERT INTO otel_metrics_gauge VALUES
+    ('demo_value', map('instance', 'a'), toDateTime64('2026-01-01 00:00:00', 9), 10.0),
+    ('demo_value', map('instance', 'b'), toDateTime64('2026-01-01 00:00:00', 9), 20.0),
+    ('demo_value', map('instance', 'c'), toDateTime64('2026-01-01 00:00:00', 9), 30.0),
+    ('demo_value', map('instance', 'd'), toDateTime64('2026-01-01 00:00:00', 9), 40.0);
+-- expected_rows --
+[]

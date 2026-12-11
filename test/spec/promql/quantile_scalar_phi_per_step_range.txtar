@@ -1,0 +1,28 @@
+-- query.promql --
+quantile(scalar(demo_level), demo_value)
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query_range
+scope: full
+-- range_step --
+1m
+-- seed --
+CREATE TABLE otel_metrics_gauge (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    Value Float64
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+-- The level scalar(demo_level) changes at every step (0.1, 0.3, 0.5, 0.7,
+-- 0.9, 0.2): reference quantiles each step at that step's level, not at
+-- one level for the whole range.
+INSERT INTO otel_metrics_gauge VALUES
+    ('demo_level', map(), toDateTime64('2026-01-01 00:00:00', 9), 0.1),
+    ('demo_level', map(), toDateTime64('2026-01-01 00:01:00', 9), 0.3),
+    ('demo_level', map(), toDateTime64('2026-01-01 00:02:00', 9), 0.5),
+    ('demo_level', map(), toDateTime64('2026-01-01 00:03:00', 9), 0.7),
+    ('demo_level', map(), toDateTime64('2026-01-01 00:04:00', 9), 0.9),
+    ('demo_level', map(), toDateTime64('2026-01-01 00:05:00', 9), 0.2);
+INSERT INTO otel_metrics_gauge SELECT 'demo_value', map('instance', toString(i.number)), toDateTime64('2025-12-31 23:59:00', 9) + toIntervalSecond(t.number * 30), toFloat64((i.number + 1) * 10 + t.number) FROM numbers(4) AS i CROSS JOIN numbers(13) AS t;
+-- expected_rows --
+[]

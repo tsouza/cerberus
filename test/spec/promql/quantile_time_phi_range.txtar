@@ -1,0 +1,22 @@
+-- query.promql --
+quantile(time() % 300 / 300, demo_value)
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query_range
+scope: full
+-- range_step --
+1m
+-- seed --
+CREATE TABLE otel_metrics_gauge (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    Value Float64
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+-- The quantile level time() % 300 / 300 is 0, 0.2, 0.4, 0.6 and 0.8 over
+-- the first five steps and 0 again at the sixth: reference evaluates it
+-- at every step, so each step quantiles the four series at its own level,
+-- interpolating between neighbours where the rank is fractional.
+INSERT INTO otel_metrics_gauge SELECT 'demo_value', map('instance', toString(i.number)), toDateTime64('2025-12-31 23:59:00', 9) + toIntervalSecond(t.number * 30), toFloat64((i.number + 1) * 10 + t.number) FROM numbers(4) AS i CROSS JOIN numbers(13) AS t;
+-- expected_rows --
+[]
