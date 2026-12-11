@@ -563,11 +563,10 @@ func argAndMaxAs(valCol, byCol, alias string) Frag {
 //
 // Each roleOne side therefore counts the distinct series of its group
 // (joinSeriesCountAlias) instead of failing on its own. The guarded join
-// matches every other-side row at a step with a sentinel copy of each
-// duplicated one-side group at that step, and rejects any joined row
-// whose side counts exceed one (duplicateSeriesGuardFrag): a duplicate
-// fails the query exactly when the other operand has a row to pair it
-// with.
+// also pairs every other-side row at a step with each duplicated one-side
+// group at that step, matched or not, and rejects any joined row whose
+// side counts exceed one (duplicateSeriesGuardFrag): a duplicate fails the
+// query exactly when the other operand has a row to pair it with.
 type joinGuardRole int
 
 const (
@@ -575,12 +574,11 @@ const (
 	// one-to-one matching is unique on the full label set by
 	// construction, so the join carries no guard columns at all.
 	guardNone joinGuardRole = iota
-	// guardOne marks the "one" side: it publishes a sentinel copy of
-	// every duplicated group (joinSentinelAlias = 1).
+	// guardOne marks the "one" side: each row flags whether its group is
+	// duplicated (joinDuplicateAlias).
 	guardOne
 	// guardOther marks the side opposite guardOne: every row carries the
-	// marks (joinMarkAlias, joinSentinelMarkAlias) the ON clause pairs
-	// with the one side's own rows and with its same-step sentinels.
+	// mark (joinMarkAlias) the ON clause pairs with a duplicated group.
 	guardOther
 )
 
@@ -589,29 +587,21 @@ const (
 	// row's group: uniqExact over the canonical label set for roleOne,
 	// the literal 1 for roleMany, which keeps one row per series.
 	joinSeriesCountAlias = "_join_n"
-	// joinSentinelAlias is the "one" side's sentinel flag: 0 on every
-	// group's own row, 1 on the extra copy a duplicated group publishes.
-	joinSentinelAlias = "_join_g"
-	// joinMarkAlias is the other side's own-row mark, the constant 0
-	// every row carries; the ON clause pairs it with the one side's own
-	// rows.
+	// joinDuplicateAlias is the "one" side's duplicate flag: 1 when the
+	// row's group holds more than one series, 0 otherwise.
+	joinDuplicateAlias = "_join_dup"
+	// joinOneAlias is the "one" side's constant 1, the equality `on()`
+	// (an empty label match) pairs every row through.
+	joinOneAlias = "_join_one"
+	// joinMarkAlias is the other side's constant 1; the ON clause pairs
+	// it with the one side's duplicate flag, and with joinOneAlias under
+	// `on()`.
 	joinMarkAlias = "_join_mark"
-	// joinSentinelMarkAlias is the other side's sentinel mark, the
-	// constant 1 every row carries; the ON clause pairs it with the one
-	// side's sentinel copies. It is a column of its own rather than
-	// `_join_mark + 1` because ClickHouse casts a key column to one type
-	// across every disjunct of an OR join, and the sum's wider type
-	// would no longer match the flag's.
-	joinSentinelMarkAlias = "_join_sentinel_mark"
 )
 
-// joinSentinelFlags are the joinSentinelAlias values a group's rows carry:
-// its own row, then — only for a duplicated group — the sentinel copy.
-var (
-	joinSentinelOwnRow      = InlineLit(int64(0))
-	joinSentinelCopy        = InlineLit(int64(1))
-	joinSingleSeriesLiteral = InlineLit(int64(1))
-)
+// joinSingleSeries is a roleMany side's series count and the duplicate
+// threshold: a group holding more than one series is a duplicate.
+var joinSingleSeries = InlineLit(int64(1))
 
 // joinGuardRoles assigns the guard roles from the per-side aggregation
 // roles: no roleOne side means no guard; group_right's "one" side is the
@@ -635,29 +625,26 @@ func joinSeriesCountFrag(attrsCol string) Frag {
 }
 
 // joinGuardColumnsFrags returns the guard columns a side's outer
-// projection publishes: the series count and, for the "one" side, the
-// sentinel flag — `arrayJoin` emits a duplicated group's row twice, once
-// per flag — or, for the other side, the mark.
+// projection publishes: the series count, then the "one" side's duplicate
+// flag and constant, or the other side's mark.
 func joinGuardColumnsFrags(role sideRole, guard joinGuardRole) []Frag {
 	if guard == guardNone {
 		return nil
 	}
 	count := Col(joinSeriesCountAlias)
 	if role == roleMany {
-		count = joinSingleSeriesLiteral
+		count = joinSingleSeries
 	}
 	cols := []Frag{As(count, joinSeriesCountAlias)}
 	switch guard {
 	case guardOne:
-		flags := Call(
-			"if",
-			Gt(Col(joinSeriesCountAlias), joinSingleSeriesLiteral),
-			Array(joinSentinelOwnRow, joinSentinelCopy),
-			Array(joinSentinelOwnRow),
+		cols = append(
+			cols,
+			As(Gt(Col(joinSeriesCountAlias), joinSingleSeries), joinDuplicateAlias),
+			As(joinSingleSeries, joinOneAlias),
 		)
-		cols = append(cols, As(Call("arrayJoin", flags), joinSentinelAlias))
 	case guardOther:
-		cols = append(cols, As(joinSentinelOwnRow, joinMarkAlias), As(joinSentinelCopy, joinSentinelMarkAlias))
+		cols = append(cols, As(joinSingleSeries, joinMarkAlias))
 	}
 	return cols
 }
@@ -666,16 +653,16 @@ func joinGuardColumnsFrags(role sideRole, guard joinGuardRole) []Frag {
 // (leftGuard == guardNone) it is vectorMatchPredicateFrag unchanged. A
 // guarded join ORs two disjuncts:
 //
-//	(<match> [AND L.ts = R.ts] AND <other>._join_mark = <one>._join_g)
-//	OR (<other>._join_sentinel_mark = <one>._join_g [AND L.ts = R.ts])
+//	(<match> [AND L.ts = R.ts])
+//	OR (<other>._join_mark = <one>._join_dup [AND L.ts = R.ts])
 //
-// The first pairs matching rows, the "one" side's own rows only (flag 0
-// equals the own-row mark). The second pairs every other-side row with
-// each sentinel copy (flag 1) at the same step, so a duplicated group reaches
-// the guard whenever the other operand is non-empty there. ClickHouse
-// requires an equality between the two tables in every disjunct, which
-// the mark/flag comparison supplies even for `on()`, whose label match is
-// empty.
+// The first pairs matching rows. The second pairs every other-side row
+// with each duplicated one-side group at the same step, so a duplicated
+// group reaches the guard whenever the other operand is non-empty there; a
+// group holding one series (flag 0) never satisfies it. ClickHouse
+// requires an equality between the two tables in every disjunct, so
+// `on()`, whose label match is empty, matches through
+// `<other>._join_mark = <one>._join_one` instead.
 func guardedMatchPredicateFrag(m chplan.VectorMatch, attrsCol, tsCol string, stepAligned bool, leftGuard joinGuardRole) Frag {
 	if leftGuard == guardNone {
 		return vectorMatchPredicateFrag(m, attrsCol, tsCol, stepAligned)
@@ -684,20 +671,18 @@ func guardedMatchPredicateFrag(m chplan.VectorMatch, attrsCol, tsCol string, ste
 	if leftGuard == guardOne {
 		one, other = "L", "R"
 	}
-	flag := qualColFrag(one, joinSentinelAlias)
 	mark := qualColFrag(other, joinMarkAlias)
-	var matched []Frag
+	matched := []Frag{Eq(mark, qualColFrag(one, joinOneAlias))}
 	if len(m.Labels) > 0 || !m.On {
-		matched = append(matched, matchKeyPredicateFrag(m, attrsCol))
+		matched = []Frag{matchKeyPredicateFrag(m, attrsCol)}
 	}
-	matched = append(matched, Eq(mark, flag))
-	sentinel := []Frag{Eq(qualColFrag(other, joinSentinelMarkAlias), flag)}
+	duplicated := []Frag{Eq(mark, qualColFrag(one, joinDuplicateAlias))}
 	if stepAligned {
 		sameStep := Eq(qualColFrag("L", tsCol), qualColFrag("R", tsCol))
 		matched = append(matched, sameStep)
-		sentinel = append(sentinel, sameStep)
+		duplicated = append(duplicated, sameStep)
 	}
-	return Or(Paren(And(matched...)), Paren(And(sentinel...)))
+	return Or(Paren(And(matched...)), Paren(And(duplicated...)))
 }
 
 // duplicateSeriesGuardFrag returns the guarded join's WHERE conjunct:
@@ -705,8 +690,8 @@ func guardedMatchPredicateFrag(m chplan.VectorMatch, attrsCol, tsCol string, ste
 //	throwIf(greatest(L._join_n, R._join_n) > 1, '<ManyToManyMatchMessage>') = 0
 //
 // A joined row whose side counts exceed one is a duplicated group with a
-// row to pair it with — a matching pair, or a sentinel copy paired with
-// any other-side row at its step — so the query fails exactly where
+// row to pair it with — a matching pair, or a duplicated one-side group
+// paired with any other-side row at its step — so the query fails exactly where
 // Prometheus's does (see joinGuardRole). The conjunct reads BOTH sides on
 // purpose: ClickHouse pushes a WHERE conjunct that reads one side only
 // below the JOIN, where it would see every duplicated group whether or not
@@ -720,7 +705,7 @@ func duplicateSeriesGuardFrag() Frag {
 	return Eq(
 		Call(
 			"throwIf",
-			Gt(Call("greatest", qualColFrag("L", joinSeriesCountAlias), qualColFrag("R", joinSeriesCountAlias)), joinSingleSeriesLiteral),
+			Gt(Call("greatest", qualColFrag("L", joinSeriesCountAlias), qualColFrag("R", joinSeriesCountAlias)), joinSingleSeries),
 			InlineLit(chplan.ManyToManyMatchMessage),
 		),
 		InlineLit(int64(0)),
