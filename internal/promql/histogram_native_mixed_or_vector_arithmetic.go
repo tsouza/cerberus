@@ -254,11 +254,11 @@ func mixedVVOneSide(card chplan.VectorCard) string {
 // label set per Prometheus's `resultMetric` Keep/Del rule.
 //
 // CardManyToOne/CardOneToMany (group_left()/group_right()): the "many"
-// side's own full Attributes, optionally overlaid with the "one" side's
-// Include labels via `mapConcat` (CH's later-argument-wins map merge).
-// The CardOneToOne Keep/Del reduction does NOT apply here — Prometheus
-// skips it for a non-one-to-one cardinality, keeping the many side's full
-// labels (then overlaying Include). Bare group_left/right (no Include
+// side's own full Attributes with each Include label taken from the "one"
+// side ([includeOverlayAttributesExpr]). The CardOneToOne Keep/Del
+// reduction does NOT apply here — Prometheus skips it for a
+// non-one-to-one cardinality, keeping the many side's full labels (then
+// applying Include). Bare group_left/right (no Include
 // labels) leaves the "many" side's Attributes unchanged.
 func mixedVVOutputAttributesExpr(m chplan.VectorMatch, card chplan.VectorCard, include []string, attrsCol string) chplan.Expr {
 	if card != chplan.CardOneToOne {
@@ -266,22 +266,7 @@ func mixedVVOutputAttributesExpr(m chplan.VectorMatch, card chplan.VectorCard, i
 		if len(include) == 0 {
 			return many
 		}
-		one := mixedJoinFieldRef(mixedVVOneSide(card), attrsCol)
-		list := make([]chplan.Expr, len(include))
-		for i, lbl := range include {
-			list[i] = &chplan.LitString{V: lbl}
-		}
-		overlay := &chplan.FuncCall{
-			Fn: chplan.FnMapFilter,
-			Args: []chplan.Expr{
-				&chplan.Lambda{
-					Params: []string{"k", "v"},
-					Body:   &chplan.InList{Left: &chplan.BareIdent{Name: "k"}, List: list},
-				},
-				one,
-			},
-		}
-		return &chplan.FuncCall{Fn: chplan.FnMapMerge, Args: []chplan.Expr{many, overlay}}
+		return includeOverlayAttributesExpr(many, mixedJoinFieldRef(mixedVVOneSide(card), attrsCol), include)
 	}
 
 	attrs := mixedJoinFieldRef(mixedVVJoinSideL, attrsCol)

@@ -987,3 +987,43 @@ func scaleMixedPlanUnderPolicy(inner chplan.Node, op chplan.BinaryOp, scale chpl
 	}
 	return scaleMixedPlan(inner, op, scale, scalarOnLeft, s)
 }
+
+// includeOverlayAttributesExpr returns a group_left(<labels>) /
+// group_right(<labels>) output label map: the "many" side's map with
+// every include label taken from the "one" side, or deleted where the one
+// side lacks it (Prometheus's `resultMetric` sets an include label only
+// when the one side's value is non-empty and deletes it otherwise).
+//
+//	mapConcat(
+//	    mapFilter((k, v) -> k NOT IN (<include>), <many>),
+//	    mapFilter((k, v) -> (k IN (<include>)) AND (v != ''), <one>))
+//
+// ClickHouse's mapConcat keeps duplicate keys instead of letting the
+// later one win, so the include keys are stripped from <many> before the
+// concat; the result then carries one value per key for grouping, joins
+// and the wire alike. chsql's includeOverlayAttributesFrag renders the
+// same map for the plain and histogram-float vector joins.
+func includeOverlayAttributesExpr(many, one chplan.Expr, include []string) chplan.Expr {
+	list := make([]chplan.Expr, len(include))
+	for i, lbl := range include {
+		list[i] = &chplan.LitString{V: lbl}
+	}
+	key := &chplan.BareIdent{Name: "k"}
+	base := &chplan.FuncCall{Fn: chplan.FnMapFilter, Args: []chplan.Expr{
+		&chplan.Lambda{Params: []string{"k", "v"}, Body: &chplan.InList{Left: key, List: list, Negated: true}},
+		many,
+	}}
+	overlay := &chplan.FuncCall{Fn: chplan.FnMapFilter, Args: []chplan.Expr{
+		&chplan.Lambda{Params: []string{"k", "v"}, Body: &chplan.Binary{
+			Op:   chplan.OpAnd,
+			Left: &chplan.InList{Left: key, List: list},
+			Right: &chplan.Binary{
+				Op:    chplan.OpNe,
+				Left:  &chplan.BareIdent{Name: "v"},
+				Right: &chplan.LitString{V: ""},
+			},
+		}},
+		one,
+	}}
+	return &chplan.FuncCall{Fn: chplan.FnMapMerge, Args: []chplan.Expr{base, overlay}}
+}

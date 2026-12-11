@@ -54,8 +54,9 @@ func (e *emitter) emitHistogramFloatVectorJoin(j *chplan.HistogramFloatVectorJoi
 		return err
 	}
 	leftRole, rightRole := histogramFloatVectorJoinRoles(j)
+	leftGuard, rightGuard := joinGuardRoles(leftRole, rightRole, j.Card)
 
-	leftFrag, err := e.histogramFloatVectorJoinHistSideFrag(j, leftRole)
+	leftFrag, err := e.histogramFloatVectorJoinHistSideFrag(j, leftRole, leftGuard)
 	if err != nil {
 		return err
 	}
@@ -64,7 +65,7 @@ func (e *emitter) emitHistogramFloatVectorJoin(j *chplan.HistogramFloatVectorJoi
 		// carries no ArgAndMaxFusion field (cerberus issue #2764 scoped the
 		// fusion to chplan.VectorJoin only), so this side stays on the
 		// pre-fusion shape.
-		j.Match, j.MetricNameColumn, j.AttributesColumn, j.TimestampColumn, j.ValueColumn, j.StepAligned, false, j.Right, rightRole,
+		j.Match, j.MetricNameColumn, j.AttributesColumn, j.TimestampColumn, j.ValueColumn, j.StepAligned, false, false, j.Right, rightRole, rightGuard,
 	)
 	if err != nil {
 		return err
@@ -84,7 +85,10 @@ func (e *emitter) emitHistogramFloatVectorJoin(j *chplan.HistogramFloatVectorJoi
 	sb := NewQuery().
 		Select(selects...).
 		From(aliasedFrag(leftFrag, "L")).
-		Join(InnerJoin, aliasedFrag(rightFrag, "R"), vectorMatchPredicateFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned))
+		Join(InnerJoin, aliasedFrag(rightFrag, "R"), guardedMatchPredicateFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, leftGuard))
+	if leftGuard != guardNone {
+		sb.Where(duplicateSeriesGuardFrag())
+	}
 	return e.emitSelect(sb)
 }
 
@@ -146,11 +150,10 @@ func histogramFloatVectorJoinRoles(j *chplan.HistogramFloatVectorJoin) (sideRole
 //     identical bare `L.Attributes` the pre-#2342 code always emitted —
 //     byte-stable for every existing default-matching fixture.
 //   - CardManyToOne / CardOneToMany: the "many" side's full Attributes
-//     (Left under CardManyToOne, Right under CardOneToMany), optionally
-//     overlaid with the "one" side's Include labels via `mapConcat` —
-//     CH's later-argument-wins map merge, mirroring
-//     [outputAttributesFrag]'s identical group_left/right overlay for
-//     plain VectorJoin. Bare group_left/right (no Include labels) leaves
+//     (Left under CardManyToOne, Right under CardOneToMany), with each
+//     Include label taken from the "one" side or deleted where it lacks
+//     it ([includeOverlayAttributesFrag], the identical group_left/right
+//     overlay [outputAttributesFrag] applies for plain VectorJoin). Bare group_left/right (no Include labels) leaves
 //     the "many" side's Attributes unchanged: Prometheus's CardOneToOne
 //     Keep/Del reduction does not apply to a many-to-one cardinality.
 func histogramFloatVectorJoinOutputAttributesFrag(j *chplan.HistogramFloatVectorJoin) Frag {
@@ -202,9 +205,8 @@ func histogramFloatVectorJoinHistCols(j *chplan.HistogramFloatVectorJoin) []stri
 // one row per (series, anchor) by construction, which for default
 // matching already IS the matching key. roleOne (an on()/ignoring()
 // reduced key under CardOneToOne) collapses to one row per Match-reduced
-// key via `any()` per field, guarded by the same
-// `throwIf(uniqExact(...) > 1, ...)` ambiguity check plain VectorJoin's
-// roleOne uses.
-func (e *emitter) histogramFloatVectorJoinHistSideFrag(j *chplan.HistogramFloatVectorJoin, role sideRole) (Frag, error) {
-	return e.histogramFieldsJoinSideFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, histogramFloatVectorJoinHistCols(j), j.Left, role)
+// key via `any()` per field, under the same duplicate-series guard
+// ([joinGuardRole]) plain VectorJoin's roleOne carries.
+func (e *emitter) histogramFloatVectorJoinHistSideFrag(j *chplan.HistogramFloatVectorJoin, role sideRole, guard joinGuardRole) (Frag, error) {
+	return e.histogramFieldsJoinSideFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, histogramFloatVectorJoinHistCols(j), j.Left, role, guard)
 }

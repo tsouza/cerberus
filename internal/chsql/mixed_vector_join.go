@@ -25,8 +25,8 @@ import (
 // (roleMany — the per-series uniqueness is already guaranteed by
 // construction, since each side is itself an already-reduced Mixed
 // VectorSetOp); CardOneToOne with an on()/ignoring() subset match
-// collapses both sides to one row per matching key with the runtime
-// `throwIf(uniqExact(...) > 1, ...)` ambiguity guard (roleOne).
+// collapses both sides to one row per matching key under the
+// duplicate-series guard ([joinGuardRole]) (roleOne).
 //
 // Deliberately "dumb" about the per-combination fold: every field of both
 // sides is exposed under `_mvj_L_<field>` / `_mvj_R_<field>` aliases, and
@@ -41,13 +41,14 @@ func (e *emitter) emitMixedVectorJoin(j *chplan.MixedVectorJoin) error {
 		return err
 	}
 	leftRole, rightRole := mixedVectorJoinRoles(j)
+	leftGuard, rightGuard := joinGuardRoles(leftRole, rightRole, j.Card)
 	cols := mixedVectorJoinFieldCols(j)
 
-	leftFrag, err := e.histogramFieldsJoinSideFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, cols, j.Left, leftRole)
+	leftFrag, err := e.histogramFieldsJoinSideFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, cols, j.Left, leftRole, leftGuard)
 	if err != nil {
 		return err
 	}
-	rightFrag, err := e.histogramFieldsJoinSideFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, cols, j.Right, rightRole)
+	rightFrag, err := e.histogramFieldsJoinSideFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, cols, j.Right, rightRole, rightGuard)
 	if err != nil {
 		return err
 	}
@@ -64,7 +65,10 @@ func (e *emitter) emitMixedVectorJoin(j *chplan.MixedVectorJoin) error {
 	sb := NewQuery().
 		Select(selects...).
 		From(aliasedFrag(leftFrag, "L")).
-		Join(InnerJoin, aliasedFrag(rightFrag, "R"), vectorMatchPredicateFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned))
+		Join(InnerJoin, aliasedFrag(rightFrag, "R"), guardedMatchPredicateFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, leftGuard))
+	if leftGuard != guardNone {
+		sb.Where(duplicateSeriesGuardFrag())
+	}
 	return e.emitSelect(sb)
 }
 

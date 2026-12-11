@@ -1,0 +1,314 @@
+//go:build chdb
+
+package prom_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tsouza/cerberus/internal/api/prom"
+	"github.com/tsouza/cerberus/internal/chclienttest"
+	"github.com/tsouza/cerberus/internal/schema"
+	oracle "github.com/tsouza/cerberus/test/spec/parityoracle/promql"
+)
+
+// vmSeedStart is the first sample instant of every vector-matching series.
+var vmSeedStart = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// vmScrapeInterval is the spacing of every seeded series.
+const vmScrapeInterval = 30 * time.Second
+
+// vmSeedSeries is one seeded float series: its labels (with __name__),
+// its value, and the inclusive window its scrapes cover, as offsets from
+// vmSeedStart.
+type vmSeedSeries struct {
+	labels     map[string]string
+	value      float64
+	first, end time.Duration
+}
+
+// vmSeriesSet is the shared seed of the vector-matching parity cases.
+//
+//   - dup_b holds two series in the on(job) group {job="x"}; dup_a is a
+//     single series in {job="y"}; dup_c is a single series in {job="x"}.
+//     No series is named `nosuch`.
+//   - inc_a holds two series in {job="x"} carrying an `extra` label;
+//     inc_b is the single series of that group, without `extra`.
+//   - stale_l stops scraping at 00:05 and goes stale at 00:10; late_r's
+//     second series in {job="x"} starts at 00:11, so the duplicate exists
+//     only at steps where stale_l is empty.
+func vmSeriesSet() []vmSeedSeries {
+	const (
+		firstWindow = 5 * time.Minute
+		lateStart   = 11 * time.Minute
+		lateEnd     = 20 * time.Minute
+	)
+	return []vmSeedSeries{
+		{map[string]string{"__name__": "dup_b", "job": "x", "i": "1"}, 1, 0, firstWindow},
+		{map[string]string{"__name__": "dup_b", "job": "x", "i": "2"}, 2, 0, firstWindow},
+		{map[string]string{"__name__": "dup_a", "job": "y"}, 5, 0, firstWindow},
+		{map[string]string{"__name__": "dup_c", "job": "x"}, 10, 0, firstWindow},
+		{map[string]string{"__name__": "inc_a", "job": "x", "extra": "e1", "inst": "1"}, 5, 0, firstWindow},
+		{map[string]string{"__name__": "inc_a", "job": "x", "extra": "e2", "inst": "2"}, 6, 0, firstWindow},
+		{map[string]string{"__name__": "inc_b", "job": "x"}, 2, 0, firstWindow},
+		{map[string]string{"__name__": "stale_l", "job": "x"}, 3, 0, firstWindow},
+		{map[string]string{"__name__": "late_r", "job": "x", "i": "1"}, 7, 0, lateEnd},
+		{map[string]string{"__name__": "late_r", "job": "x", "i": "2"}, 8, lateStart, lateEnd},
+	}
+}
+
+// vmSeed renders the series set as the oracle's input and as the chDB
+// seed, so both backends read one source of truth.
+func vmSeed(t *testing.T) (string, []oracle.Series) {
+	t.Helper()
+	var rows []string
+	var series []oracle.Series
+	for _, s := range vmSeriesSet() {
+		attrs := make([]string, 0, len(s.labels))
+		keys := make([]string, 0, len(s.labels))
+		for k := range s.labels {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			if k == "__name__" {
+				continue
+			}
+			attrs = append(attrs, fmt.Sprintf("'%s', '%s'", k, s.labels[k]))
+		}
+		os := oracle.Series{Labels: s.labels}
+		for at := s.first; at <= s.end; at += vmScrapeInterval {
+			stamp := vmSeedStart.Add(at)
+			os.Points = append(os.Points, oracle.Point{TMillis: stamp.UnixMilli(), Value: s.value})
+			rows = append(rows, fmt.Sprintf("('%s', map(%s), toDateTime64('%s', 9), %s)",
+				s.labels["__name__"], strings.Join(attrs, ", "), stamp.Format("2006-01-02 15:04:05"),
+				strconv.FormatFloat(s.value, 'f', -1, 64)))
+		}
+		series = append(series, os)
+	}
+	seed := `CREATE TABLE otel_metrics_gauge (
+ MetricName String, Attributes Map(String,String),
+ ResourceAttributes Map(String,String) DEFAULT map(), ServiceName String DEFAULT '',
+ TimeUnix DateTime64(9), Value Float64
+) ENGINE=MergeTree ORDER BY (MetricName,Attributes,TimeUnix);
+INSERT INTO otel_metrics_gauge (MetricName,Attributes,TimeUnix,Value) VALUES
+` + strings.Join(rows, ",\n") + ";"
+	return seed, series
+}
+
+// vmQuery is one evaluation: an instant query at start when step is zero,
+// a range query otherwise.
+type vmQuery struct {
+	expr       string
+	start, end time.Time
+	step       time.Duration
+}
+
+// TestVectorMatchingParity_ChDB pins vector-vector binary operations
+// against the Prometheus reference engine through the HTTP handler: the
+// duplicate-series check (#4218), group_left/group_right include labels
+// (#4219) and comparison metric-name retention (#4220). Every case answers
+// what the reference answers, or fails with 422 exactly when the
+// reference fails.
+func TestVectorMatchingParity_ChDB(t *testing.T) {
+	seed, series := vmSeed(t)
+	client := chclienttest.NewChDB(t)
+	client.Seed(t, seed)
+	handler := prom.New(client, schema.DefaultOTelMetrics(), nil)
+	mux := http.NewServeMux()
+	handler.Mount(mux)
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	const (
+		firstWindowEnd = 5 * time.Minute
+		lateWindowEnd  = 20 * time.Minute
+	)
+	instant := func(expr string) vmQuery {
+		at := vmSeedStart.Add(firstWindowEnd)
+		return vmQuery{expr: expr, start: at, end: at}
+	}
+	ranged := func(expr string) vmQuery {
+		return vmQuery{expr: expr, start: vmSeedStart, end: vmSeedStart.Add(firstWindowEnd), step: time.Minute}
+	}
+	lateRanged := func(expr string) vmQuery {
+		return vmQuery{expr: expr, start: vmSeedStart, end: vmSeedStart.Add(lateWindowEnd), step: time.Minute}
+	}
+
+	exprs := []string{
+		// #4218: one-to-one.
+		`nosuch + on(job) dup_b`,
+		`dup_b + on(job) dup_a`,
+		`dup_a + on(job) dup_b`,
+		`dup_b + on(job) nosuch`,
+		`dup_b + on(job) dup_c`,
+		`dup_c + on(job) dup_b`,
+		// #4218: group_left.
+		`nosuch + on(job) group_left dup_b`,
+		`dup_a + on(job) group_left dup_b`,
+		`dup_b + on(job) group_left dup_a`,
+		`dup_b + on(job) group_left nosuch`,
+		`dup_b + on(job) group_left dup_c`,
+		// #4218: group_right.
+		`dup_b + on(job) group_right nosuch`,
+		`dup_b + on(job) group_right dup_a`,
+		`dup_a + on(job) group_right dup_b`,
+		`nosuch + on(job) group_right dup_b`,
+		`dup_c + on(job) group_right dup_b`,
+		// #4218: a comparison that would drop the duplicated pair still
+		// raises first; on() and ignoring() matching.
+		`dup_a < on(job) dup_b`,
+		`dup_c < on(job) group_left dup_b`,
+		`dup_b > on(job) group_right dup_c`,
+		`dup_a + on() dup_c`,
+		`dup_b + on() dup_a`,
+		`dup_a + on() dup_b`,
+		`nosuch + on() dup_b`,
+		`dup_b + ignoring(i) dup_c`,
+		`dup_a + ignoring(i) dup_b`,
+		`dup_b + ignoring(i) dup_a`,
+		// #4219.
+		`inc_a * on(job) group_left(extra) inc_b`,
+		`inc_b * on(job) group_right(extra) inc_a`,
+		// #4220.
+		`inc_a > inc_a - 1`,
+		`inc_a > on(job) group_left inc_b`,
+		`inc_b < on(job) group_right inc_a`,
+		`inc_a > on(job, extra, inst) (inc_a - 1)`,
+		`inc_a > ignoring(extra) (inc_a - 1)`,
+		`inc_a == bool inc_a`,
+		`inc_a + inc_a`,
+	}
+	var queries []vmQuery
+	for _, expr := range exprs {
+		queries = append(queries, instant(expr), ranged(expr))
+	}
+	queries = append(
+		queries,
+		lateRanged(`stale_l + on(job) late_r`),
+		lateRanged(`stale_l + on(job) group_left late_r`),
+		lateRanged(`late_r + on(job) group_right stale_l`),
+		lateRanged(`late_r + on(job) stale_l`),
+	)
+	for _, q := range queries {
+		name := q.expr + "/instant"
+		if q.step > 0 {
+			name = fmt.Sprintf("%s/range_%s", q.expr, q.end.Sub(q.start))
+		}
+		t.Run(name, func(t *testing.T) {
+			// The chDB substrate's query condition cache keeps a join
+			// runtime filter's verdict under the left read's predicate
+			// (#4788), so one case could empty a later case that shares
+			// an operand. Each case starts from an empty cache.
+			client.Seed(t, "SYSTEM DROP QUERY CONDITION CACHE")
+			assertVectorMatchingParity(t, server.URL, series, q)
+		})
+	}
+}
+
+func assertVectorMatchingParity(t *testing.T, baseURL string, series []oracle.Series, q vmQuery) {
+	t.Helper()
+	reference, refErr := oracle.Evaluate(t, series, oracle.Query{Expr: q.expr, Start: q.start, End: q.end, Step: q.step})
+
+	params := url.Values{"query": {q.expr}}
+	endpoint := "/api/v1/query"
+	if q.step == 0 {
+		params.Set("time", q.start.Format(time.RFC3339))
+	} else {
+		endpoint = "/api/v1/query_range"
+		params.Set("start", q.start.Format(time.RFC3339))
+		params.Set("end", q.end.Format(time.RFC3339))
+		params.Set("step", q.step.String())
+	}
+	response, err := http.Get(baseURL + endpoint + "?" + params.Encode()) //nolint:noctx // test-local server
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := readBody(t, response)
+
+	if refErr != nil {
+		if response.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("%s: reference failed (%v) but cerberus answered status=%d body=%s", q.expr, refErr, response.StatusCode, body)
+		}
+		return
+	}
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("%s: reference answered %d samples but cerberus status=%d body=%s", q.expr, len(reference), response.StatusCode, body)
+	}
+	want := []string{}
+	for _, sample := range reference {
+		want = append(want, vmRecord(t, sample.Labels, sample.TMillis, strconv.FormatFloat(sample.Value, 'f', -1, 64)))
+	}
+	slices.Sort(want)
+	got := vmWireRecords(t, body, q.step > 0)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s:\n cerberus  %v\n reference %v", q.expr, got, want)
+	}
+}
+
+func vmRecord(t *testing.T, labels map[string]string, stamp int64, value string) string {
+	t.Helper()
+	encoded, err := json.Marshal(labels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf("%s@%d=%s", encoded, stamp, value)
+}
+
+func vmWireRecords(t *testing.T, body string, matrix bool) []string {
+	t.Helper()
+	var parsed struct {
+		Status string `json:"status"`
+		Data   struct {
+			ResultType string `json:"resultType"`
+			Result     []struct {
+				Metric map[string]string   `json:"metric"`
+				Value  []json.RawMessage   `json:"value"`
+				Values [][]json.RawMessage `json:"values"`
+			} `json:"result"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	wantType := "vector"
+	if matrix {
+		wantType = "matrix"
+	}
+	if parsed.Status != "success" || parsed.Data.ResultType != wantType {
+		t.Fatalf("invalid response: %s", body)
+	}
+	got := []string{}
+	for _, s := range parsed.Data.Result {
+		points := s.Values
+		if !matrix {
+			points = [][]json.RawMessage{s.Value}
+		}
+		for _, point := range points {
+			if len(point) != 2 {
+				t.Fatalf("invalid wire point %v in %s", point, body)
+			}
+			var stamp float64
+			if err := json.Unmarshal(point[0], &stamp); err != nil {
+				t.Fatal(err)
+			}
+			var value string
+			if err := json.Unmarshal(point[1], &value); err != nil {
+				t.Fatal(err)
+			}
+			const millisPerSecond = 1000
+			got = append(got, vmRecord(t, s.Metric, int64(stamp*millisPerSecond+0.5), value))
+		}
+	}
+	slices.Sort(got)
+	return got
+}
