@@ -47,6 +47,16 @@ type ScalarGuard struct {
 	Confirm chplan.Node
 }
 
+// plans returns every statement g runs: Plan, then Confirm when set. A
+// pass that rewrites or seals guard plans walks these, so the two cannot
+// read different frames.
+func (g ScalarGuard) plans() []chplan.Node {
+	if g.Confirm == nil {
+		return []chplan.Node{g.Plan}
+	}
+	return []chplan.Node{g.Plan, g.Confirm}
+}
+
 // registerScalarGuard lowers a computed scalar parameter as its own
 // standalone query and records it, with its domain, on the lowering's
 // guard sink.
@@ -107,12 +117,16 @@ func registerConfirmedScalarGuard(ctx lowerCtx, name string, e, confirm parser.E
 //   - per-step binding is re-enabled, because the position that pinned it
 //     is a constraint of the MAIN statement's embedding site and this is a
 //     different statement; and
-//   - the guard sink is cleared, so lowering the parameter cannot register
-//     further guards of its own and check the same value twice.
+//   - the guard sink is replaced by one that is discarded. A domain nested
+//     inside the parameter (an out-of-domain literal factor of a
+//     double_exponential_smoothing the parameter evaluates) still defers
+//     to execution rather than refusing at lowering, as it would with no
+//     sink; and nothing is checked twice, because the main statement's own
+//     lowering of the same parameter registers those nested guards once.
 func scalarGuardPlan(e parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	guardCtx := ctx.withStepGridAnchor()
 	guardCtx.pinScalarsOnce = false
-	guardCtx.guards = nil
+	guardCtx.guards = new([]ScalarGuard)
 	value, err := lowerScalarArg(e, s, guardCtx)
 	if err != nil {
 		return nil, err

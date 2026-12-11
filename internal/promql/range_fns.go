@@ -308,6 +308,27 @@ func lowerHoltWinters(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.No
 func holtWintersFactors(rangeArg, sfArg, tfArg parser.Expr, s schema.Metrics, ctx lowerCtx) (sf, tf float64, sfExpr, tfExpr chplan.Expr, err error) {
 	sf, okSf := tryScalarLiteral(sfArg)
 	tf, okTf := tryScalarLiteral(tfArg)
+	if !okSf || !okTf {
+		// At least one factor is computed: lower BOTH into the expression
+		// slots so the positional ScalarExprs pair stays complete. A
+		// literal alongside a computed sibling lowers through the same
+		// scalar-argument path, which folds it straight back to a literal.
+		// A chplan.RangeWindow scalar argument is evaluated inside the
+		// windowed-array emitter, whose scope carries the window's own
+		// arrays rather than a per-row evaluation anchor, so the value
+		// binds once per statement here.
+		//
+		// Lowered before the factor guards below are registered: reference
+		// evaluates each factor expression before the function body checks
+		// either factor, so a guard nested inside a factor (registered by
+		// this lowering) runs first.
+		if sfExpr, err = lowerScalarArg(sfArg, s, ctx.withPinnedScalars()); err != nil {
+			return 0, 0, nil, nil, err
+		}
+		if tfExpr, err = lowerScalarArg(tfArg, s, ctx.withPinnedScalars()); err != nil {
+			return 0, 0, nil, nil, err
+		}
+	}
 	for _, f := range []struct {
 		kind holtWintersFactorKind
 		arg  parser.Expr
@@ -338,26 +359,6 @@ func holtWintersFactors(rangeArg, sfArg, tfArg parser.Expr, s schema.Metrics, ct
 	}
 	if okSf && okTf {
 		return sf, tf, nil, nil, nil
-	}
-	// At least one factor is computed: lower BOTH into the expression
-	// slots so the positional ScalarExprs pair stays complete. A literal
-	// alongside a computed sibling lowers through the same
-	// scalar-argument path, which folds it straight back to a literal.
-	// A chplan.RangeWindow scalar argument is evaluated inside the
-	// windowed-array emitter, whose scope carries the window's own arrays
-	// rather than a per-row evaluation anchor, so the value binds once per
-	// statement here.
-	sfExpr, err = lowerScalarArg(sfArg, s, ctx.withPinnedScalars())
-	if err != nil {
-		return 0, 0, nil, nil, err
-	}
-	// A chplan.RangeWindow scalar argument is evaluated inside the
-	// windowed-array emitter, whose scope carries the window's own arrays
-	// rather than a per-row evaluation anchor, so the value binds once per
-	// statement here.
-	tfExpr, err = lowerScalarArg(tfArg, s, ctx.withPinnedScalars())
-	if err != nil {
-		return 0, 0, nil, nil, err
 	}
 	return 0, 0, sfExpr, tfExpr, nil
 }

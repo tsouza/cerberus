@@ -194,6 +194,16 @@ func TestDoubleExponentialSmoothingFactorDomain_ChDB(t *testing.T) {
 			wantError: "invalid smoothing factor. Expected: 0 < sf < 1, got: 7.000000",
 		},
 		{
+			name:   "literal factor nested in a computed factor, nothing matches",
+			query:  `double_exponential_smoothing(foo[5m], scalar(double_exponential_smoothing(nomatch[5m], 0.9, 1)), 0.5)`,
+			sameAs: `double_exponential_smoothing(foo[5m], scalar(nomatch), 0.5)`,
+		},
+		{
+			name:      "literal factor nested in a computed factor, series evaluated",
+			query:     `double_exponential_smoothing(foo[5m], scalar(double_exponential_smoothing(foo[5m], 0.9, 1)), 0.5)`,
+			wantError: trend,
+		},
+		{
 			name: "in-domain factors", query: `double_exponential_smoothing(foo[5m], 0.5, 0.5)`,
 			sameAs: `double_exponential_smoothing(foo[5m], 0.5, (0.5))`,
 		},
