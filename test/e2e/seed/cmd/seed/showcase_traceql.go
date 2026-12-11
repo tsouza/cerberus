@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 )
 
@@ -141,15 +140,20 @@ WHERE TraceId LIKE 'b00000000000000000000000000000%'`
 // the re-anchored INSERT has landed. Without any delete every 30 s
 // tick stacked another full copy of each span; structural-join
 // closures then multiplied the duplicates per recursion level, and
-// trace-detail views showed N copies of every span. Lightweight
-// DELETE keeps the tick cheap (mask-based, no part rewrite).
+// trace-detail views showed N copies of every span.
+//
+// It is an `ALTER TABLE ... DELETE`, never a lightweight `DELETE FROM`:
+// ClickHouse refuses a lightweight delete on a table that carries a
+// projection (code 344), and otel_traces carries proj_trace_id whenever
+// the trace_id_projection feature is on. stale.go's doc comment on its own
+// DELETEs has the full analysis. It runs through deleteStaleRows, the same
+// path as every stale.go family, with the same mutations_sync handling.
 //
 // Ordering + predicate are both load-bearing (compose-smoke flake on
-// PR #769): lightweight DELETEs are asynchronous mutations, so the
-// original DELETE-then-INSERT left a visible window where the whole
-// showcase range was empty — any TraceQL query landing inside it saw
-// zero spans, and failOnFlakyTests turned the retry-pass into a CI
-// failure. The fix inverts the order (INSERT first, so the range is
+// PR #769): the original lightweight DELETE-then-INSERT left a visible
+// window where the whole showcase range was empty — any TraceQL query
+// landing inside it saw zero spans, and failOnFlakyTests turned the
+// retry-pass into a CI failure. The fix inverts the order (INSERT first, so the range is
 // never empty) and anchors the cutoff on the DATA rather than the
 // clock: rows strictly older than `max(showcase Timestamp) - 20 s`
 // are stale by construction.
@@ -190,7 +194,7 @@ WHERE TraceId LIKE 'b00000000000000000000000000000%'`
 // table to target — substituted at call time via
 // mutationTableSQL/resolveMutationTarget rather than baked in as a
 // literal. Under the datashard lane (issue #3105) otel_traces is a
-// Distributed wrapper that rejects DELETE FROM outright ("Table engine
+// Distributed wrapper that rejects every mutation outright ("Table engine
 // Distributed doesn't support mutations", code 48); the resolved name
 // redirects to the underlying "_local" table instead. One occurrence of
 // "@@MUTATION_ON_CLUSTER@@" follows it — empty outside the datashard lane,
@@ -206,7 +210,7 @@ WHERE TraceId LIKE 'b00000000000000000000000000000%'`
 // LIKE 'b00...%' wildcard below byte-identical to what it was before this
 // const learned to target a resolved table name (no fmt.Sprintf
 // %%-escaping).
-const deleteStaleShowcaseTracesSQLTemplate = `DELETE FROM @@MUTATION_TABLE@@@@MUTATION_ON_CLUSTER@@
+const deleteStaleShowcaseTracesSQLTemplate = `ALTER TABLE @@MUTATION_TABLE@@@@MUTATION_ON_CLUSTER@@ DELETE
 WHERE TraceId LIKE 'b00000000000000000000000000000%'
   AND Timestamp < {cutoff:DateTime64(9)}`
 
@@ -220,16 +224,9 @@ func insertShowcaseTraces(ctx context.Context, conn driver.Conn) error {
 	if err := conn.Exec(ctx, insertShowcaseTracesSQL); err != nil {
 		return fmt.Errorf("showcase traces: %w", err)
 	}
-	target, err := resolveMutationTarget(ctx, conn, tracesTable)
-	if err != nil {
-		return fmt.Errorf("showcase traces stale delete: %w", err)
-	}
-	cutoff, err := resolveStaleCutoff(ctx, conn, selectStaleShowcaseTracesCutoffSQLTemplate, tracesTable)
-	if err != nil {
-		return fmt.Errorf("showcase traces stale delete: %w", err)
-	}
-	sql := mutationTableSQL(deleteStaleShowcaseTracesSQLTemplate, target.table, target.onCluster)
-	if err := conn.Exec(ctx, sql, clickhouse.Named("cutoff", cutoff)); err != nil {
+	// The 20 s margin is a literal in selectStaleShowcaseTracesCutoffSQLTemplate,
+	// so the step-A SELECT binds no parameter of its own.
+	if err := deleteStaleRows(ctx, conn, tracesTable, selectStaleShowcaseTracesCutoffSQLTemplate, deleteStaleShowcaseTracesSQLTemplate); err != nil {
 		return fmt.Errorf("showcase traces stale delete: %w", err)
 	}
 	return nil

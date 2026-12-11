@@ -278,9 +278,8 @@ const showcaseTraceSeedSource = "../e2e/seed/cmd/seed/showcase_traceql.go"
 
 // TestShowcaseTraceReseedInsertsBeforeDelete pins the fix for the
 // compose-smoke flake on PR #769: the showcase-trace rolling re-seed
-// used to DELETE the whole b0... range and only then re-INSERT it.
-// ClickHouse lightweight DELETEs are asynchronous mutations, so every
-// 30 s tick opened a visible window in which the showcase range was
+// used to DELETE the whole b0... range and only then re-INSERT it, so
+// every 30 s tick opened a visible window in which the showcase range was
 // empty — `{ name="GET /api/checkout" } | rate() by (name) > 0.0001`
 // returned 0 series right after its own baseline listed the name, and
 // failOnFlakyTests turned the retry-pass into a CI failure.
@@ -311,7 +310,7 @@ func TestShowcaseTraceReseedInsertsBeforeDelete(t *testing.T) {
 	case deleteIdx < 0:
 		t.Fatalf("%s: insertShowcaseTraces does not exec deleteStaleShowcaseTracesSQL — without the stale-row delete every tick stacks another copy of each span (#762)", showcaseTraceSeedSource)
 	case deleteIdx < insertIdx:
-		t.Errorf("%s: insertShowcaseTraces runs the DELETE before the INSERT — lightweight DELETEs are async mutations, so delete-first opens an empty-range window every re-seed tick (compose-smoke flake on PR #769); INSERT must come first", showcaseTraceSeedSource)
+		t.Errorf("%s: insertShowcaseTraces runs the DELETE before the INSERT — delete-first opens an empty-range window every re-seed tick (compose-smoke flake on PR #769); INSERT must come first", showcaseTraceSeedSource)
 	}
 }
 

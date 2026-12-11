@@ -335,21 +335,30 @@ func mutationsSyncSetting(onCluster bool) int {
 }
 
 // deleteStaleFamily runs one fixture family's two-step literal-cutoff
-// stale-row DELETE (issue #3124): step A calls resolveStaleCutoff
-// (sharded_mutation.go) with selectTemplate against publicTable, binding
-// margin as selectTemplate's {margin:UInt64} parameter, to resolve the
-// cutoff to a literal time.Time; step B execs deleteTemplate — with that
-// time.Time bound as {cutoff:DateTime64(9)} — against the resolved
-// mutation target (resolveMutationTarget), wrapped in staleDeleteContext
-// so the DELETE stays synchronous on every node it was broadcast to. Under the datashard lane (issue #3105)
-// publicTable's resolved mutation target is the underlying "_local" table,
-// since the Distributed public name itself rejects every mutation.
+// stale-row DELETE (deleteStaleRows), binding margin as selectTemplate's
+// {margin:UInt64} parameter.
 func deleteStaleFamily(ctx context.Context, conn driver.Conn, publicTable, selectTemplate, deleteTemplate string, margin time.Duration) error {
+	return deleteStaleRows(ctx, conn, publicTable, selectTemplate, deleteTemplate, clickhouse.Named("margin", marginSeconds(margin)))
+}
+
+// deleteStaleRows runs a two-step literal-cutoff stale-row DELETE (issue
+// #3124): step A calls resolveStaleCutoff (sharded_mutation.go) with
+// selectTemplate against publicTable, binding selectArgs, to resolve the
+// cutoff to a literal time.Time; step B execs deleteTemplate — an `ALTER
+// TABLE ... DELETE`, with that time.Time bound as {cutoff:DateTime64(9)} —
+// against the resolved mutation target (resolveMutationTarget), wrapped in
+// staleDeleteContext so the DELETE stays synchronous on every node it was
+// broadcast to. Under the datashard lane (issue #3105) publicTable's
+// resolved mutation target is the underlying "_local" table, since the
+// Distributed public name itself rejects every mutation. Every stale-row
+// DELETE in this package, stale.go's families and showcase_traceql.go's
+// showcase traces alike, runs through here.
+func deleteStaleRows(ctx context.Context, conn driver.Conn, publicTable, selectTemplate, deleteTemplate string, selectArgs ...any) error {
 	target, err := resolveMutationTarget(ctx, conn, publicTable)
 	if err != nil {
 		return err
 	}
-	cutoff, err := resolveStaleCutoff(ctx, conn, selectTemplate, publicTable, clickhouse.Named("margin", marginSeconds(margin)))
+	cutoff, err := resolveStaleCutoff(ctx, conn, selectTemplate, publicTable, selectArgs...)
 	if err != nil {
 		return err
 	}
