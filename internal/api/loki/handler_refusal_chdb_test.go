@@ -20,10 +20,12 @@ import (
 
 // TestQueryRange_VectorJoinUniquenessGuard_ChDB pins the Loki head's
 // classification of the vector join's uniqueness guard on a real chDB
-// round trip. `vector(5) * on() count_over_time({job="api"}[5m])` matches
-// on no labels, so the two `job="api"` streams share one matching key on
-// the side that must carry one series per key: the emitted guard raises
-// code 395, and the head answers HTTP 500 — the status reference Loki's
+// round trip. `sum(count_over_time({job="api"}[5m])) * on()
+// count_over_time({job="api"}[5m])` matches on no labels, so the two
+// `job="api"` streams share one matching key on the right, the side that
+// must carry one series per key, at every step the left side is present:
+// the emitted guard raises code 395, and the head answers HTTP 500 — the
+// status reference Loki's
 // evaluator gives a vector-vector operation whose matching labels are not
 // unique on one side — naming the guard as the Prometheus head names it,
 // never the 502 internal of an unclassified ClickHouse error.
@@ -52,7 +54,7 @@ INSERT INTO otel_logs (Timestamp, Body, LogAttributes, ResourceAttributes) VALUE
 	t.Cleanup(srv.Close)
 
 	resp, err := http.Get(fmt.Sprintf("%s/loki/api/v1/query_range?query=%s&start=%d&end=%d&step=60",
-		srv.URL, url.QueryEscape(`vector(5) * on() count_over_time({job="api"}[5m])`),
+		srv.URL, url.QueryEscape(`sum(count_over_time({job="api"}[5m])) * on() count_over_time({job="api"}[5m])`),
 		base.UnixNano(), base.Add(10*time.Minute).UnixNano()))
 	if err != nil {
 		t.Fatalf("GET: %v", err)
