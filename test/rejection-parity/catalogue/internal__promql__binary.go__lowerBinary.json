@@ -5,18 +5,23 @@
       "site": "internal/promql/binary.go:lowerBinary#47ece6fd",
       "message": "promql: scalar-only binary expression not folded (op %s) — internal invariant violation",
       "class": "internal",
-      "rationale": "internal invariant (the message says so): scalar-only binaries are constant-folded before this branch",
+      "rationale": "internal invariant (the message says so): scalar-only binaries are constant-folded before this branch The trim operators are routed to lowerTrimBinary ahead of this branch; TryFoldScalar folds no trim operator, and lowerTrimBinary answers two scalar operands with reference's own evaluation error, so a trim expression never reaches it either.",
       "evidence": {
         "guard": [
           "past returning if v, ok := TryFoldScalar(b); ok",
           "past returning if plan, matched, err := lowerExpHistogramDroppingShape(b, s, ctx); matched",
           "past returning if b.Op.IsSetOperator()",
+          "past returning if isTrimOp(b.Op)",
           "past returning if err != nil",
           "case lhsIsScalar \u0026\u0026 rhsIsScalar of switch"
         ],
         "callers": [
           "lower",
           "lowerSubqueryOverBinary"
+        ],
+        "cited": [
+          "TryFoldScalar",
+          "lowerTrimBinary"
         ]
       }
     }

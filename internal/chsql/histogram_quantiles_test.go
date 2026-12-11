@@ -122,17 +122,17 @@ func TestEmitHistogramQuantiles_OneRowPerLevelWithLabelledAttributes(t *testing.
 	t.Parallel()
 
 	levels := []chplan.HistogramQuantileLevel{{Phi: 0.25, Label: "0.25"}, {Phi: 0.75, Label: "0.75"}}
-	const staged = "SELECT mapConcat(`Attributes`, map('quantile', `_cerb_hq_level`.1)) AS `Attributes`, " +
+	const staged = "SELECT mapConcat(mapFilter((k, v) -> k != 'quantile', `Attributes`), map('quantile', `_cerb_hq_level`.1)) AS `Attributes`, " +
 		"`MetricName` AS `Metric`, `TimeUnix`, `_cerb_hq_level`.2 AS `Value` " +
 		"FROM (SELECT *, arrayJoin(arrayZip(['0.25', '0.75'], `_cerb_hq_levels`)) AS `_cerb_hq_level` FROM ("
-	const inline = "SELECT mapConcat(`_cerb_histogram_input`.1, map('quantile', `_cerb_hq_level`.1)) AS `Attributes`, " +
+	const inline = "SELECT mapConcat(mapFilter((k, v) -> k != 'quantile', `_cerb_histogram_input`.1), map('quantile', `_cerb_hq_level`.1)) AS `Attributes`, " +
 		"`_cerb_histogram_input`.2 AS `Metric`, `_cerb_histogram_input`.3 AS `TimeUnix`, `_cerb_hq_level`.2 AS `Value` " +
 		"FROM (SELECT arrayJoin([(`Attributes`, `MetricName`, `TimeUnix`, "
 	computedKey := nativeQuantilesPlan(levels...)
 	computedKey.Histogram.GroupBy = append([]chplan.Expr{
 		&chplan.FuncCall{Fn: chplan.FnMapSort, Args: []chplan.Expr{&chplan.ColumnRef{Name: "Attributes"}}},
 	}, computedKey.Histogram.GroupBy[1:]...)
-	const computedStaged = "SELECT mapConcat(mapSort(`Attributes`), map('quantile', `_cerb_hq_level`.1)) AS `Attributes`, " +
+	const computedStaged = "SELECT mapConcat(mapFilter((k, v) -> k != 'quantile', mapSort(`Attributes`)), map('quantile', `_cerb_hq_level`.1)) AS `Attributes`, " +
 		"`MetricName` AS `Metric`, `TimeUnix`, `_cerb_hq_level`.2 AS `Value` " +
 		"FROM (SELECT *, arrayJoin(arrayZip(['0.25', '0.75'], `_cerb_hq_levels`)) AS `_cerb_hq_level` FROM ("
 	for name, tc := range map[string]struct {

@@ -116,7 +116,8 @@ func expHistogramScalarOpDropsSample(op parser.ItemType, histogramOnLeft bool) b
 		parser.EQLC, parser.NEQ, parser.GTR, parser.LSS, parser.GTE, parser.LTE,
 		parser.ATAN2:
 		return true
-	case parser.DIV:
+	case parser.DIV, parser.TRIM_UPPER, parser.TRIM_LOWER:
+		// A histogram divides or trims only as the left operand.
 		return !histogramOnLeft
 	default:
 		return false
@@ -242,7 +243,14 @@ func isExpHistogramValuedShape(expr parser.Expr, s schema.Metrics, ctx lowerCtx)
 	// hard-returns false the instant its LHS is histogram-valued,
 	// regardless of what the RHS is, which would shadow this shape (a
 	// non-literal, non-scalar RHS) before it is ever reached.
-	if _, _, _, _, _, _, ok := expHistogramFloatVectorScalingBinop(expr, s, ctx); ok {
+	if _, _, _, _, ok := expHistogramFloatVectorScalingBinop(expr, s, ctx); ok {
+		return true
+	}
+	// `<exp-hist shape> (</|>/) <float>` — the trim operators keep the
+	// histogram (histogram_native_trim.go). Checked before the
+	// literal-scalar block below for the same shadowing reason as the
+	// vector-scaling case above.
+	if _, _, _, ok := expHistogramTrimBinop(expr, s, ctx); ok {
 		return true
 	}
 	if b, ok := unwrapBinaryExpr(expr); ok {

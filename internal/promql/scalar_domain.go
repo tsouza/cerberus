@@ -22,24 +22,12 @@ import (
 // file, the range-modifier rule (range_modifiers.go) and the label-name
 // and regex rules (label_validation.go).
 //
-// The error is a [*ReferenceError], so the HTTP head answers it with the
+// The error is an [*EvaluationError], so the HTTP head answers it with the
 // reference's own status and text rather than the lowering-stage wrapping
 // every other lowering error carries.
 func verbatimErrorf(format string, args ...any) error {
-	return &ReferenceError{msg: fmt.Sprintf(format, args...)}
+	return &EvaluationError{err: fmt.Errorf(format, args...)}
 }
-
-// ReferenceError is a lowering rejection whose message is reference
-// Prometheus's own evaluation-error text, byte for byte. Reference raises
-// each of these from its evaluator, so its API answers them as 422
-// errorType=execution with exactly this text; the Prometheus head
-// recognises the type (errors.As) and answers the same, without the
-// pipeline-stage prefix its other lowering errors carry.
-type ReferenceError struct {
-	msg string
-}
-
-func (e *ReferenceError) Error() string { return e.msg }
 
 // Reference Prometheus rejects a handful of scalar *parameter* values at
 // evaluation time rather than at parse time: a topk K that is NaN or too

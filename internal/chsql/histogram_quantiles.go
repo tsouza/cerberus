@@ -128,12 +128,16 @@ func hqLevelLabels(levels []chplan.HistogramQuantileLevel) Frag {
 
 // levelKey is the output value of the group key published as alias, on a row
 // whose expanded level is hqLevelColumn: the key itself, except that the key
-// published as the attributes column also carries labelName=Level.Label.
+// published as the attributes column also carries labelName=Level.Label. A
+// stored labelName key is stripped before the append: Prometheus sets the
+// quantile label, and mapConcat keeps duplicate keys rather than letting the
+// later one win.
 func (g hqLevelGrouping) levelKey(key Frag, alias string) Frag {
 	if alias != g.attributesColumn {
 		return key
 	}
-	return ParsedMapType(Call("mapConcat", key, Call("map", InlineLit(g.labelName), TupleIndex(Col(hqLevelColumn), 1))))
+	stored := Call("mapFilter", Lambda2("k", "v", Neq(BareIdent("k"), InlineLit(g.labelName))), key)
+	return ParsedMapType(Call("mapConcat", stored, Call("map", InlineLit(g.labelName), TupleIndex(Col(hqLevelColumn), 1))))
 }
 
 func sharedPrometheusQuantilesAggregate(h *chplan.HistogramQuantile, levels []chplan.HistogramQuantileLevel, helpers hqClassicHelperColumns) Frag {

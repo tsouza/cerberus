@@ -1,0 +1,32 @@
+{
+  "entries": [
+    {
+      "head": "promql",
+      "site": "internal/promql/histogram_native_trim.go:trimHistogramRows#b640f925",
+      "message": "promql: unsupported vector-matching cardinality for %s",
+      "class": "internal",
+      "rationale": "internal invariant: histFloatVectorJoinMatching rejects only parser.CardManyToMany, which the PromQL parser sets solely for the set operators and/or/unless. Both callers handle only a trim operator — lowerExpHistogramTrimBinop after expHistogramTrimBinop admitted TRIM_UPPER or TRIM_LOWER, trimHistogramRows from lowerTrimBinary, which lowerBinary reaches only for isTrimOp — so the vector matching is always one-to-one, group_left or group_right.",
+      "evidence": {
+        "guard": [
+          "past returning if rhs == nil",
+          "past returning if err != nil",
+          "past returning if liveSampleKind(rhs) == chplan.SampleKindHistogram",
+          "past returning if err != nil",
+          "if !ok"
+        ],
+        "callers": [
+          "lowerTrimBinary"
+        ],
+        "cited": [
+          "expHistogramTrimBinop",
+          "histFloatVectorJoinMatching",
+          "isTrimOp",
+          "lowerBinary",
+          "lowerExpHistogramTrimBinop",
+          "lowerTrimBinary",
+          "trimHistogramRows"
+        ]
+      }
+    }
+  ]
+}

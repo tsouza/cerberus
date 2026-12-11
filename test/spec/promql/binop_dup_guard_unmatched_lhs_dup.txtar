@@ -1,0 +1,174 @@
+# One-to-one left-side duplicates are rejected only when their
+# group matches; {job="x"} matches nothing on the right.
+
+-- query.promql --
+dup_b + on(job) dup_a
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query
+scope: full
+-- seed --
+CREATE TABLE otel_metrics_gauge (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    Value Float64
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+INSERT INTO otel_metrics_gauge VALUES
+    ('dup_b', map('i', '1', 'job', 'x'), toDateTime64('2026-01-01 00:00:00', 9), 1.0),
+    ('dup_b', map('i', '1', 'job', 'x'), toDateTime64('2026-01-01 00:00:30', 9), 1.0),
+    ('dup_b', map('i', '1', 'job', 'x'), toDateTime64('2026-01-01 00:01:00', 9), 1.0),
+    ('dup_b', map('i', '1', 'job', 'x'), toDateTime64('2026-01-01 00:01:30', 9), 1.0),
+    ('dup_b', map('i', '1', 'job', 'x'), toDateTime64('2026-01-01 00:02:00', 9), 1.0),
+    ('dup_b', map('i', '1', 'job', 'x'), toDateTime64('2026-01-01 00:02:30', 9), 1.0),
+    ('dup_b', map('i', '1', 'job', 'x'), toDateTime64('2026-01-01 00:03:00', 9), 1.0),
+    ('dup_b', map('i', '1', 'job', 'x'), toDateTime64('2026-01-01 00:03:30', 9), 1.0),
+    ('dup_b', map('i', '1', 'job', 'x'), toDateTime64('2026-01-01 00:04:00', 9), 1.0),
+    ('dup_b', map('i', '1', 'job', 'x'), toDateTime64('2026-01-01 00:04:30', 9), 1.0),
+    ('dup_b', map('i', '1', 'job', 'x'), toDateTime64('2026-01-01 00:05:00', 9), 1.0),
+    ('dup_b', map('i', '2', 'job', 'x'), toDateTime64('2026-01-01 00:00:00', 9), 2.0),
+    ('dup_b', map('i', '2', 'job', 'x'), toDateTime64('2026-01-01 00:00:30', 9), 2.0),
+    ('dup_b', map('i', '2', 'job', 'x'), toDateTime64('2026-01-01 00:01:00', 9), 2.0),
+    ('dup_b', map('i', '2', 'job', 'x'), toDateTime64('2026-01-01 00:01:30', 9), 2.0),
+    ('dup_b', map('i', '2', 'job', 'x'), toDateTime64('2026-01-01 00:02:00', 9), 2.0),
+    ('dup_b', map('i', '2', 'job', 'x'), toDateTime64('2026-01-01 00:02:30', 9), 2.0),
+    ('dup_b', map('i', '2', 'job', 'x'), toDateTime64('2026-01-01 00:03:00', 9), 2.0),
+    ('dup_b', map('i', '2', 'job', 'x'), toDateTime64('2026-01-01 00:03:30', 9), 2.0),
+    ('dup_b', map('i', '2', 'job', 'x'), toDateTime64('2026-01-01 00:04:00', 9), 2.0),
+    ('dup_b', map('i', '2', 'job', 'x'), toDateTime64('2026-01-01 00:04:30', 9), 2.0),
+    ('dup_b', map('i', '2', 'job', 'x'), toDateTime64('2026-01-01 00:05:00', 9), 2.0),
+    ('dup_a', map('job', 'y'), toDateTime64('2026-01-01 00:00:00', 9), 5.0),
+    ('dup_a', map('job', 'y'), toDateTime64('2026-01-01 00:00:30', 9), 5.0),
+    ('dup_a', map('job', 'y'), toDateTime64('2026-01-01 00:01:00', 9), 5.0),
+    ('dup_a', map('job', 'y'), toDateTime64('2026-01-01 00:01:30', 9), 5.0),
+    ('dup_a', map('job', 'y'), toDateTime64('2026-01-01 00:02:00', 9), 5.0),
+    ('dup_a', map('job', 'y'), toDateTime64('2026-01-01 00:02:30', 9), 5.0),
+    ('dup_a', map('job', 'y'), toDateTime64('2026-01-01 00:03:00', 9), 5.0),
+    ('dup_a', map('job', 'y'), toDateTime64('2026-01-01 00:03:30', 9), 5.0),
+    ('dup_a', map('job', 'y'), toDateTime64('2026-01-01 00:04:00', 9), 5.0),
+    ('dup_a', map('job', 'y'), toDateTime64('2026-01-01 00:04:30', 9), 5.0),
+    ('dup_a', map('job', 'y'), toDateTime64('2026-01-01 00:05:00', 9), 5.0);
+-- expected_rows --
+[]
+-- args --
+[0] string = ""
+[1] string = "job"
+[2] string = ""
+[3] string = "service_name"
+[4] string = "service.name"
+[5] string = "service_name"
+[6] string = "service.name"
+[7] string = "service_name"
+[8] string = ""
+[9] string = "service_name"
+[10] int64 = 1
+[11] int64 = 0
+[12] int64 = 9218868437227405314
+[13] string = "dup_b"
+[14] string = "dup.b"
+[15] string = "dup/b"
+[16] string = "2026-01-01 00:00:01.000000000Z"
+[17] int64 = 9
+[18] string = "2026-01-01 00:00:01.000000000Z"
+[19] int64 = 9
+[20] int64 = 300000000000
+[21] int64 = 9218868437227405314
+[22] string = "job"
+[23] string = ""
+[24] string = "service_name"
+[25] string = "service.name"
+[26] string = "service_name"
+[27] string = "service.name"
+[28] string = "service_name"
+[29] string = ""
+[30] string = "service_name"
+[31] int64 = 1
+[32] int64 = 0
+[33] int64 = 9218868437227405314
+[34] string = "dup_a"
+[35] string = "dup.a"
+[36] string = "dup/a"
+[37] string = "2026-01-01 00:00:01.000000000Z"
+[38] int64 = 9
+[39] string = "2026-01-01 00:00:01.000000000Z"
+[40] int64 = 9
+[41] int64 = 300000000000
+[42] int64 = 9218868437227405314
+[43] string = "job"
+[44] string = "job"
+[45] string = "job"
+-- args_optimized --
+[0] string = ""
+[1] string = "job"
+[2] string = ""
+[3] string = "service_name"
+[4] string = "service.name"
+[5] string = "service_name"
+[6] string = "service.name"
+[7] string = "service_name"
+[8] string = ""
+[9] string = "service_name"
+[10] int64 = 1
+[11] int64 = 0
+[12] int64 = 9218868437227405314
+[13] string = "dup_b"
+[14] string = "dup.b"
+[15] string = "dup/b"
+[16] string = "2026-01-01 00:00:01.000000000Z"
+[17] int64 = 9
+[18] string = "2026-01-01 00:00:01.000000000Z"
+[19] int64 = 9
+[20] int64 = 300000000000
+[21] int64 = 9218868437227405314
+[22] string = "job"
+[23] string = ""
+[24] string = "service_name"
+[25] string = "service.name"
+[26] string = "service_name"
+[27] string = "service.name"
+[28] string = "service_name"
+[29] string = ""
+[30] string = "service_name"
+[31] int64 = 1
+[32] int64 = 0
+[33] int64 = 9218868437227405314
+[34] string = "dup_a"
+[35] string = "dup.a"
+[36] string = "dup/a"
+[37] string = "2026-01-01 00:00:01.000000000Z"
+[38] int64 = 9
+[39] string = "2026-01-01 00:00:01.000000000Z"
+[40] int64 = 9
+[41] int64 = 300000000000
+[42] int64 = 9218868437227405314
+[43] string = "job"
+[44] string = "job"
+[45] string = "job"
+-- chplan --
+VectorJoin op=+ match=on(job) card=one-to-one
+  Filter predicate=(FnReinterpretAsUInt64(Value) != 9218868437227405314)
+    Project [MetricName AS MetricName, Attributes AS Attributes, lwr_ts AS TimeUnix, lwr_value AS Value]
+      Aggregate groupBy=[MetricName AS MetricName, Attributes AS Attributes] funcs=[FnMax(TimeUnix) AS lwr_ts, FnArgMax(Value, TimeUnix) AS lwr_value]
+        Filter predicate=((TimeUnix <= FnParseDateTime64BestEffort("2026-01-01 00:00:01.000000000Z", 9)) AND (TimeUnix > (FnParseDateTime64BestEffort("2026-01-01 00:00:01.000000000Z", 9) - FnToIntervalNanosecond(300000000000))))
+          Project [MetricName AS MetricName, FnMapSort(FnMapMerge(FnMapFilter((k, v) -> (k NOT IN ("service_name")), FnMapUpdate(FnMapFromArrays(FnArrayMap(k -> FnRegexReplaceAll(k, "[^a-zA-Z0-9_]", "_"), FnMapKeys(FnMapFilter((k, v) -> (k NOT IN ("service.name", "service_name")), ResourceAttributes))), FnMapValues(FnMapFilter((k, v) -> (k NOT IN ("service.name", "service_name")), ResourceAttributes))), FnMapFromArrays(FnArrayMap(k -> FnRegexReplaceAll(k, "[^a-zA-Z0-9_]", "_"), FnMapKeys(Attributes)), FnMapValues(Attributes)))), FnMapFilter((k, v) -> (v != ""), FnMap("service_name", FnToString(ServiceName))))) AS Attributes, TimeUnix AS TimeUnix, FnIf((FnBitAnd(Flags, 1) != 0), FnReinterpretAsFloat64(9218868437227405314), Value) AS Value]
+            Filter predicate=(MetricName IN ("dup_b", "dup.b", "dup/b"))
+              Scan(merge(otel_metrics_gauge|otel_metrics_sum))
+  Filter predicate=(FnReinterpretAsUInt64(Value) != 9218868437227405314)
+    Project [MetricName AS MetricName, Attributes AS Attributes, lwr_ts AS TimeUnix, lwr_value AS Value]
+      Aggregate groupBy=[MetricName AS MetricName, Attributes AS Attributes] funcs=[FnMax(TimeUnix) AS lwr_ts, FnArgMax(Value, TimeUnix) AS lwr_value]
+        Filter predicate=((TimeUnix <= FnParseDateTime64BestEffort("2026-01-01 00:00:01.000000000Z", 9)) AND (TimeUnix > (FnParseDateTime64BestEffort("2026-01-01 00:00:01.000000000Z", 9) - FnToIntervalNanosecond(300000000000))))
+          Project [MetricName AS MetricName, FnMapSort(FnMapMerge(FnMapFilter((k, v) -> (k NOT IN ("service_name")), FnMapUpdate(FnMapFromArrays(FnArrayMap(k -> FnRegexReplaceAll(k, "[^a-zA-Z0-9_]", "_"), FnMapKeys(FnMapFilter((k, v) -> (k NOT IN ("service.name", "service_name")), ResourceAttributes))), FnMapValues(FnMapFilter((k, v) -> (k NOT IN ("service.name", "service_name")), ResourceAttributes))), FnMapFromArrays(FnArrayMap(k -> FnRegexReplaceAll(k, "[^a-zA-Z0-9_]", "_"), FnMapKeys(Attributes)), FnMapValues(Attributes)))), FnMapFilter((k, v) -> (v != ""), FnMap("service_name", FnToString(ServiceName))))) AS Attributes, TimeUnix AS TimeUnix, FnIf((FnBitAnd(Flags, 1) != 0), FnReinterpretAsFloat64(9218868437227405314), Value) AS Value]
+            Filter predicate=(MetricName IN ("dup_a", "dup.a", "dup/a"))
+              Scan(merge(otel_metrics_gauge|otel_metrics_sum))
+-- settings --
+enable_analyzer=1
+enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
+log_comment=cerb:node;agg=2;join;union
+max_bytes_before_external_group_by=536870912
+max_bytes_before_external_join=536870912
+max_bytes_before_external_sort=536870912
+use_query_condition_cache=1
+-- sql --
+SELECT ? AS `MetricName`, mapFilter((k, v) -> k IN (?), L.`Attributes`) AS `Attributes`, L.`TimeUnix` AS `TimeUnix`, (L.`Value` + R.`Value`) AS `Value` FROM (SELECT `_join_MetricName` AS `MetricName`, `_join_Attributes` AS `Attributes`, `_join_TimeUnix` AS `TimeUnix`, `_join_Value` AS `Value`, `_join_n` AS `_join_n`, 1 AS `_join_mark` FROM (SELECT ? AS `_join_MetricName`, argMax(mapSort(`Attributes`), `TimeUnix`) AS `_join_Attributes`, max(`TimeUnix`) AS `_join_TimeUnix`, argMax(`Value`, `TimeUnix`) AS `_join_Value`, uniqExact(mapSort(`Attributes`)) AS `_join_n` FROM (SELECT * FROM (SELECT `MetricName` AS `MetricName`, `Attributes` AS `Attributes`, `lwr_ts` AS `TimeUnix`, `lwr_value` AS `Value` FROM (SELECT `MetricName` AS `MetricName`, `Attributes` AS `Attributes`, max(`TimeUnix`) AS `lwr_ts`, argMax(`Value`, `TimeUnix`) AS `lwr_value` FROM (SELECT * FROM (SELECT `MetricName` AS `MetricName`, mapSort(mapConcat(mapFilter((k, v) -> (k NOT IN (?)), mapUpdate(mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapValues(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(`Attributes`)), mapValues(`Attributes`)))), mapFilter((k, v) -> (v != ?), map(?, toString(`ServiceName`))))) AS `Attributes`, `TimeUnix` AS `TimeUnix`, if((bitAnd(`Flags`, ?) != ?), reinterpretAsFloat64(?), `Value`) AS `Value` FROM (SELECT * FROM merge(currentDatabase(), '^(otel_metrics_gauge|otel_metrics_sum)$') WHERE (`MetricName` IN (?, ?, ?)))) WHERE ((`TimeUnix` <= parseDateTime64BestEffort(?, ?)) AND (`TimeUnix` > (parseDateTime64BestEffort(?, ?) - toIntervalNanosecond(?))))) GROUP BY `MetricName`, `Attributes`)) WHERE (reinterpretAsUInt64(`Value`) != ?)) GROUP BY mapSort(mapFilter((k, v) -> k IN (?), `Attributes`)))) AS L INNER JOIN (SELECT `_join_MetricName` AS `MetricName`, `_join_Attributes` AS `Attributes`, `_join_TimeUnix` AS `TimeUnix`, `_join_Value` AS `Value`, `_join_n` AS `_join_n`, `_join_n` > 1 AS `_join_dup`, 1 AS `_join_one` FROM (SELECT ? AS `_join_MetricName`, argMax(mapSort(`Attributes`), `TimeUnix`) AS `_join_Attributes`, max(`TimeUnix`) AS `_join_TimeUnix`, argMax(`Value`, `TimeUnix`) AS `_join_Value`, uniqExact(mapSort(`Attributes`)) AS `_join_n` FROM (SELECT * FROM (SELECT `MetricName` AS `MetricName`, `Attributes` AS `Attributes`, `lwr_ts` AS `TimeUnix`, `lwr_value` AS `Value` FROM (SELECT `MetricName` AS `MetricName`, `Attributes` AS `Attributes`, max(`TimeUnix`) AS `lwr_ts`, argMax(`Value`, `TimeUnix`) AS `lwr_value` FROM (SELECT * FROM (SELECT `MetricName` AS `MetricName`, mapSort(mapConcat(mapFilter((k, v) -> (k NOT IN (?)), mapUpdate(mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapValues(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(`Attributes`)), mapValues(`Attributes`)))), mapFilter((k, v) -> (v != ?), map(?, toString(`ServiceName`))))) AS `Attributes`, `TimeUnix` AS `TimeUnix`, if((bitAnd(`Flags`, ?) != ?), reinterpretAsFloat64(?), `Value`) AS `Value` FROM (SELECT * FROM merge(currentDatabase(), '^(otel_metrics_gauge|otel_metrics_sum)$') WHERE (`MetricName` IN (?, ?, ?)))) WHERE ((`TimeUnix` <= parseDateTime64BestEffort(?, ?)) AND (`TimeUnix` > (parseDateTime64BestEffort(?, ?) - toIntervalNanosecond(?))))) GROUP BY `MetricName`, `Attributes`)) WHERE (reinterpretAsUInt64(`Value`) != ?)) GROUP BY mapSort(mapFilter((k, v) -> k IN (?), `Attributes`)))) AS R ON (L.`Attributes`[?] = R.`Attributes`[?]) OR (L.`_join_mark` = R.`_join_dup`) WHERE throwIf(greatest(L.`_join_n`, R.`_join_n`) > 1, 'many-to-many matching not allowed: matching labels must be unique on one side') = 0
+-- sql_optimized --
+SELECT ? AS `MetricName`, mapFilter((k, v) -> k IN (?), L.`Attributes`) AS `Attributes`, L.`TimeUnix` AS `TimeUnix`, (L.`Value` + R.`Value`) AS `Value` FROM (SELECT `_join_MetricName` AS `MetricName`, `_join_Attributes` AS `Attributes`, `_join_TimeUnix` AS `TimeUnix`, `_join_Value` AS `Value`, `_join_n` AS `_join_n`, 1 AS `_join_mark` FROM (SELECT ? AS `_join_MetricName`, argMax(mapSort(`Attributes`), `TimeUnix`) AS `_join_Attributes`, max(`TimeUnix`) AS `_join_TimeUnix`, argMax(`Value`, `TimeUnix`) AS `_join_Value`, uniqExact(mapSort(`Attributes`)) AS `_join_n` FROM (SELECT * FROM (SELECT `MetricName` AS `MetricName`, `Attributes` AS `Attributes`, `lwr_ts` AS `TimeUnix`, `lwr_value` AS `Value` FROM (SELECT `MetricName` AS `MetricName`, `Attributes` AS `Attributes`, max(`TimeUnix`) AS `lwr_ts`, argMax(`Value`, `TimeUnix`) AS `lwr_value` FROM (SELECT * FROM (SELECT `MetricName` AS `MetricName`, mapSort(mapConcat(mapFilter((k, v) -> (k NOT IN (?)), mapUpdate(mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapValues(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(`Attributes`)), mapValues(`Attributes`)))), mapFilter((k, v) -> (v != ?), map(?, toString(`ServiceName`))))) AS `Attributes`, `TimeUnix` AS `TimeUnix`, if((bitAnd(`Flags`, ?) != ?), reinterpretAsFloat64(?), `Value`) AS `Value` FROM (SELECT `Attributes`, `Flags`, `MetricName`, `ResourceAttributes`, `ServiceName`, `TimeUnix`, `Value` FROM merge(currentDatabase(), '^(otel_metrics_gauge|otel_metrics_sum)$') WHERE (`MetricName` IN (?, ?, ?)))) WHERE ((`TimeUnix` <= parseDateTime64BestEffort(?, ?)) AND (`TimeUnix` > (parseDateTime64BestEffort(?, ?) - toIntervalNanosecond(?))))) GROUP BY `MetricName`, `Attributes`)) WHERE (reinterpretAsUInt64(`Value`) != ?)) GROUP BY mapSort(mapFilter((k, v) -> k IN (?), `Attributes`)))) AS L INNER JOIN (SELECT `_join_MetricName` AS `MetricName`, `_join_Attributes` AS `Attributes`, `_join_TimeUnix` AS `TimeUnix`, `_join_Value` AS `Value`, `_join_n` AS `_join_n`, `_join_n` > 1 AS `_join_dup`, 1 AS `_join_one` FROM (SELECT ? AS `_join_MetricName`, argMax(mapSort(`Attributes`), `TimeUnix`) AS `_join_Attributes`, max(`TimeUnix`) AS `_join_TimeUnix`, argMax(`Value`, `TimeUnix`) AS `_join_Value`, uniqExact(mapSort(`Attributes`)) AS `_join_n` FROM (SELECT * FROM (SELECT `MetricName` AS `MetricName`, `Attributes` AS `Attributes`, `lwr_ts` AS `TimeUnix`, `lwr_value` AS `Value` FROM (SELECT `MetricName` AS `MetricName`, `Attributes` AS `Attributes`, max(`TimeUnix`) AS `lwr_ts`, argMax(`Value`, `TimeUnix`) AS `lwr_value` FROM (SELECT * FROM (SELECT `MetricName` AS `MetricName`, mapSort(mapConcat(mapFilter((k, v) -> (k NOT IN (?)), mapUpdate(mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapValues(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(`Attributes`)), mapValues(`Attributes`)))), mapFilter((k, v) -> (v != ?), map(?, toString(`ServiceName`))))) AS `Attributes`, `TimeUnix` AS `TimeUnix`, if((bitAnd(`Flags`, ?) != ?), reinterpretAsFloat64(?), `Value`) AS `Value` FROM (SELECT `Attributes`, `Flags`, `MetricName`, `ResourceAttributes`, `ServiceName`, `TimeUnix`, `Value` FROM merge(currentDatabase(), '^(otel_metrics_gauge|otel_metrics_sum)$') WHERE (`MetricName` IN (?, ?, ?)))) WHERE ((`TimeUnix` <= parseDateTime64BestEffort(?, ?)) AND (`TimeUnix` > (parseDateTime64BestEffort(?, ?) - toIntervalNanosecond(?))))) GROUP BY `MetricName`, `Attributes`)) WHERE (reinterpretAsUInt64(`Value`) != ?)) GROUP BY mapSort(mapFilter((k, v) -> k IN (?), `Attributes`)))) AS R ON (L.`Attributes`[?] = R.`Attributes`[?]) OR (L.`_join_mark` = R.`_join_dup`) WHERE throwIf(greatest(L.`_join_n`, R.`_join_n`) > 1, 'many-to-many matching not allowed: matching labels must be unique on one side') = 0

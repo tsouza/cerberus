@@ -74,6 +74,10 @@ func isMixedRelationBinary(b *parser.BinaryExpr, s schema.Metrics, ctx lowerCtx)
 		return isMixedRelationShape(b.LHS, s, ctx)
 	case parser.LOR:
 		return isMixedRelationShape(b.LHS, s, ctx) || isMixedRelationShape(b.RHS, s, ctx)
+	case parser.TRIM_UPPER, parser.TRIM_LOWER:
+		// A scalar trim keeps a mixed left operand's histogram rows in the
+		// mixed contract; every other trim pairing drops its samples.
+		return isMixedRelationShape(b.LHS, s, ctx) && isScalarTypedOperand(b.RHS)
 	}
 	op, err := promBinaryOp(b.Op)
 	if err != nil {

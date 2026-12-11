@@ -361,9 +361,9 @@ func TestProjectCarriesMetricName_ContinuesPastNonMatchingProjections(t *testing
 }
 
 // TestLowerSubqueryOverCountValues_MapArgsCapacityIsTight kills the
-// ARITHMETIC_BASE mutant on lowerSubqueryOverCountValues's `by(...)`
-// capacity hint,
-// subquery.go:`mapArgs := make([]chplan.Expr, 0, (len(agg.Grouping)+1)*2)`.
+// ARITHMETIC_BASE mutant on the `by(...)` capacity hint
+// lowerSubqueryOverCountValues reaches through countValuesPartition,
+// lower.go:`mapArgs := make([]chplan.Expr, 0, (len(p.byLabels)+1)*2)`.
 //
 // With 2 grouping labels, the original pre-allocates exactly enough room
 // for all 6 appends (2 labels * 2 + the synthetic value-as-label pair),
@@ -405,7 +405,7 @@ func TestLowerSubqueryOverCountValues_MapArgsCapacityIsTight(t *testing.T) {
 	}
 	if got := cap(fc.Args); got != wantArgs {
 		t.Fatalf("cap(Args) = %d, want %d (mutant `*`->`/` at "+
-			"subquery.go:`mapArgs := make([]chplan.Expr, 0, (len(agg.Grouping)+1)*2)` would yield a "+
+			"lower.go:`mapArgs := make([]chplan.Expr, 0, (len(p.byLabels)+1)*2)` would yield a "+
 			"different cap via append's reallocation growth path)", got, wantArgs)
 	}
 }

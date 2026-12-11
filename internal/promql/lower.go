@@ -534,8 +534,8 @@ func lowerHistogramNativeRoot(expr parser.Expr, s schema.Metrics, ctx lowerCtx) 
 		plan, err := lowerExpHistogramDroppingHistogramBinop(lhs, rhs, s, ctx)
 		return plan, true, err
 	}
-	if histSide, floatSide, op, match, card, include, ok := expHistogramFloatVectorScalingBinop(expr, s, ctx); ok {
-		plan, err := lowerExpHistogramFloatVectorScalingBinop(histSide, floatSide, op, match, card, include, s, ctx)
+	if histSide, floatSide, op, matching, ok := expHistogramFloatVectorScalingBinop(expr, s, ctx); ok {
+		plan, err := lowerExpHistogramFloatVectorScalingBinop(histSide, floatSide, op, matching, s, ctx)
 		return plan, true, err
 	}
 	if histSide, floatSide, ok := expHistogramDroppingVectorBinop(expr, s, ctx); ok {
@@ -761,6 +761,16 @@ func lowerMixedExpHistogramFamily(expr parser.Expr, s schema.Metrics, ctx lowerC
 	// histogram_native_mixed_or_arithmetic.go has the composition's own
 	// doc comment for why only the DROP-family ops (not MUL / histogram-
 	// left DIV, and not comparisons) are recognised here.
+	// A trim operator (`</`, `>/`) with a scalar point wrapping that same
+	// mixed shape: the histogram rows are trimmed and the float rows
+	// dropped (histogram_native_trim.go). Checked ahead of the drop-family
+	// recognizers for the same reason as the scale family above.
+	if b, upper, point, ok := trimOverMixedExpHistogramSetOp(expr, s, ctx); ok {
+		plan, err := lowerWithBespokeMixedOperandPolicy(mixedTrimFamily, mixedRootAdmission, func() (chplan.Node, error) {
+			return lowerTrimOverMixedExpHistogramSetOp(b, upper, point, s, ctx)
+		})
+		return plan, true, err
+	}
 	if b, op, scalar, scalarOnLeft, ok := arithmeticOverMixedExpHistogramSetOp(expr, s, ctx); ok {
 		plan, err := lowerArithmeticOverMixedExpHistogramSetOp(b, op, scalar, scalarOnLeft, s, ctx)
 		return plan, true, err
@@ -5810,21 +5820,24 @@ func wrapQuantilePhiGuard(wrapped chplan.Node, a *parser.AggregateExpr, s schema
 //	       now64(9) AS TimeUnix,
 //	       count() AS Value
 //	FROM (<inner>)
-//	GROUP BY mapFilter((k, v) -> NOT (k IN ('g1', 'g2')), Attributes) AS gkey_0,
+//	GROUP BY mapFilter((k, v) -> NOT (k IN ('g1', 'g2', '<label>')), Attributes) AS gkey_0,
 //	         <fmtValue> AS cv_val
 //
 // SQL shape (with `without()` — degenerate empty without-set):
 //
-//	GROUP BY Attributes AS gkey_0, <fmtValue> AS cv_val
+//	GROUP BY mapFilter((k, v) -> NOT (k IN ('<label>')), Attributes) AS gkey_0,
+//	         <fmtValue> AS cv_val
 //
 // The without variant follows the same template as `sum without (...)`
 // (see aggregateGroupBy / wrapAggregateForSample): the partition key is
-// the Attributes map with the removed labels stripped via mapFilter, and
-// the output Attributes is that partition map with the synthetic
-// `<label>=cv_val` binding overlaid via `mapConcat`. `mapConcat` is
-// later-key-wins, so when `<label>` collides with a preserved label the
-// count_values binding takes precedence — matching Prometheus's
-// `count_values` semantics where the synthetic label overwrites.
+// the Attributes map with the removed labels — and `<label>` itself —
+// stripped via mapFilter, and the output Attributes is that partition map
+// with the synthetic `<label>=cv_val` binding appended via `mapConcat`.
+// Prometheus sets the synthetic label on each sample before grouping, so
+// a stored label of the same name never partitions; stripping it from the
+// partition map also keeps mapConcat, which keeps duplicate keys rather
+// than letting the later one win, from producing a map with two values
+// for `<label>`.
 func lowerCountValues(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	label, err := countValuesLabel(a)
 	if err != nil {
@@ -5912,49 +5925,10 @@ func lowerCountValuesOverPlan(
 		countAlias    = "cv_count"
 	)
 
-	// Build the group-key list and the per-key Attributes-map fragment
-	// for the wrapping Project. The two variants differ in how they
-	// partition the input rows:
-	//
-	//   - by(l1, l2, ...) — one Attributes[lbl] MapAccess per named
-	//     label; the wrap reconstructs the partition map by string-
-	//     literal pairs (`map('l1', gkey_0, ...)`) wrapped in
-	//     MapWithoutEmptyValues to drop unset-label slots.
-	//
-	//   - without(l1, l2, ...) — one MapWithoutKeys spanning the full
-	//     Attributes map; the wrap references the single gkey_0 column
-	//     directly and overlays the synthetic `<label>` binding via
-	//     mapConcat.
-	//
-	//   - without() — degenerate "remove nothing" — equivalent to
-	//     grouping by the full Attributes map; the wrap uses the same
-	//     mapConcat overlay path.
-	var (
-		groupBy []chplan.Expr
-		aliases []string
-	)
-	switch {
-	case a.Without && len(a.Grouping) == 0:
-		// `without ()` — partition by the full Attributes map.
-		groupBy = []chplan.Expr{&chplan.ColumnRef{Name: s.AttributesColumn}}
-		aliases = []string{"gkey_0"}
-	case a.Without:
-		groupBy = []chplan.Expr{&chplan.MapWithoutKeys{
-			Map:  &chplan.ColumnRef{Name: s.AttributesColumn},
-			Keys: append([]string(nil), a.Grouping...),
-		}}
-		aliases = []string{"gkey_0"}
-	default:
-		groupBy = make([]chplan.Expr, 0, len(a.Grouping))
-		aliases = make([]string, 0, len(a.Grouping))
-		for i, lbl := range a.Grouping {
-			// Mirror the matcher-side dotted-fallback so
-			// `count_values(...) by (cerberus_ql)` partitions over
-			// both the underscored and dotted CH key forms.
-			groupBy = append(groupBy, attributeLookup(s.AttributesColumn, lbl))
-			aliases = append(aliases, fmt.Sprintf("gkey_%d", i))
-		}
-	}
+	// The partition and the output label map follow Prometheus's
+	// set-label-then-group order — see countValuesPartition.
+	part := countValuesPartitionOf(a, label, s)
+	groupBy, aliases := part.groupBy, part.aliases
 
 	// Range mode (ctx.step > 0): PromQL's count_values partitions
 	// **per evaluation step**, not across the whole range. The inner
@@ -5974,9 +5948,12 @@ func lowerCountValuesOverPlan(
 	}
 
 	// Append the value-as-label group key; the wrapping Project
-	// references it by alias to bind the synthetic `<label>` column.
-	groupBy = append(groupBy, valueKey)
-	aliases = append(aliases, valueKeyAlias)
+	// references it by alias to bind the synthetic `<label>` column. A
+	// `<label>` the without-list removes again never partitions.
+	if !part.labelRemoved {
+		groupBy = append(groupBy, valueKey)
+		aliases = append(aliases, valueKeyAlias)
+	}
 
 	agg := &chplan.Aggregate{
 		Roles:          metricRoles(s),
@@ -5998,49 +5975,7 @@ func lowerCountValuesOverPlan(
 		DropEmptyOnNoGroup: false,
 	}
 
-	// Build the Attributes map for the wrapping Project.
-	var attrs chplan.Expr
-	switch {
-	case a.Without:
-		// `without(...)` / `without()` — partition map already lives
-		// in `gkey_0`. Overlay the synthetic `<label>=cv_val` binding
-		// via mapConcat (later-arg-wins, matching Prom's "synthetic
-		// label overwrites collisions" semantics).
-		attrs = &chplan.FuncCall{
-			Fn: chplan.FnMapMerge,
-			Args: []chplan.Expr{
-				&chplan.ColumnRef{Name: "gkey_0"},
-				&chplan.FuncCall{
-					Fn: chplan.FnMap,
-					Args: []chplan.Expr{
-						&chplan.LitString{V: label},
-						&chplan.ColumnRef{Name: valueKeyAlias},
-					},
-				},
-			},
-		}
-	default:
-		// `by(g)` / no grouping — reconstruct the partition map by
-		// string-literal pairs and wrap with MapWithoutEmptyValues so
-		// series whose grouped-by label was absent in the OTel-CH
-		// Attributes Map don't surface as `{g=""}` on the wire.
-		mapArgs := make([]chplan.Expr, 0, (len(a.Grouping)+1)*2)
-		for i, lbl := range a.Grouping {
-			mapArgs = append(
-				mapArgs,
-				&chplan.LitString{V: lbl},
-				&chplan.ColumnRef{Name: aliases[i]},
-			)
-		}
-		mapArgs = append(
-			mapArgs,
-			&chplan.LitString{V: label},
-			&chplan.ColumnRef{Name: valueKeyAlias},
-		)
-		attrs = &chplan.MapWithoutEmptyValues{
-			Map: &chplan.FuncCall{Fn: chplan.FnMap, Args: mapArgs},
-		}
-	}
+	attrs := part.attributes(label, valueKeyAlias)
 
 	// Instant mode stamps the single evaluation timestamp; range mode
 	// forwards the per-step anchor captured in the group key above.
@@ -6059,6 +5994,111 @@ func lowerCountValuesOverPlan(
 			{Expr: &chplan.ColumnRef{Name: countAlias}, Alias: s.ValueColumn},
 		},
 	}
+}
+
+// countValuesPartition is count_values' partition: the GROUP BY keys
+// (before the value key and any anchor), their aliases, and what the
+// output label map is rebuilt from.
+//
+// Prometheus's aggregationCountValues sets `<label>=<value>` on each
+// sample BEFORE it computes the grouping key, so the synthetic label
+// replaces a stored label of the same name in the partition, not only on
+// the output:
+//
+//   - by(l1, l2, ...) — one Attributes[lbl] MapAccess per named label
+//     other than `<label>` (whose grouping value IS the sample value);
+//     the output map is rebuilt by string-literal pairs
+//     (`map('l1', gkey_0, ..., '<label>', cv_val)`) wrapped in
+//     MapWithoutEmptyValues to drop unset-label slots.
+//   - without(l1, l2, ...) — one MapWithoutKeys spanning the full
+//     Attributes map with `<label>` removed as well; the output appends
+//     the synthetic `<label>` binding to that partition map, which no
+//     longer carries the key. When `<label>` is itself in the
+//     without-list the value is set and then removed again
+//     (labelRemoved): the partition is the without-map alone, the value
+//     never partitions, and the output carries no `<label>`.
+//   - without() — degenerate "remove nothing" — the full Attributes map
+//     minus `<label>`, with the same append.
+type countValuesPartition struct {
+	groupBy      []chplan.Expr
+	aliases      []string
+	byLabels     []string
+	without      bool
+	labelRemoved bool
+}
+
+func countValuesPartitionOf(a *parser.AggregateExpr, label string, s schema.Metrics) countValuesPartition {
+	p := countValuesPartition{without: a.Without}
+	if a.Without {
+		// Prometheus's without-list always holds the reserved metadata
+		// labels too, so a value label spelled `__name__` is removed again.
+		p.labelRemoved = slices.Contains(a.Grouping, label) || slices.Contains(countValuesReservedLabels, label)
+		removed := append([]string(nil), a.Grouping...)
+		if !p.labelRemoved {
+			removed = append(removed, label)
+		}
+		p.groupBy = []chplan.Expr{&chplan.MapWithoutKeys{
+			Map:  &chplan.ColumnRef{Name: s.AttributesColumn},
+			Keys: removed,
+		}}
+		p.aliases = []string{countValuesWithoutKeyAlias}
+		return p
+	}
+	for _, lbl := range a.Grouping {
+		if lbl != label {
+			p.byLabels = append(p.byLabels, lbl)
+		}
+	}
+	for i, lbl := range p.byLabels {
+		// Mirror the matcher-side dotted-fallback so
+		// `count_values(...) by (cerberus_ql)` partitions over
+		// both the underscored and dotted CH key forms.
+		p.groupBy = append(p.groupBy, attributeLookup(s.AttributesColumn, lbl))
+		p.aliases = append(p.aliases, fmt.Sprintf("gkey_%d", i))
+	}
+	return p
+}
+
+// countValuesReservedLabels are the labels Prometheus adds to every
+// without-list (promql/engine.go's AggregateExpr evaluation).
+var countValuesReservedLabels = []string{model.MetricNameLabel, model.MetricTypeLabel, model.MetricUnitLabel}
+
+// countValuesWithoutKeyAlias names the without-partition map key.
+const countValuesWithoutKeyAlias = "gkey_0"
+
+// attributes rebuilds the output label map from the partition keys and
+// the value key aliased valueKeyAlias.
+func (p countValuesPartition) attributes(label, valueKeyAlias string) chplan.Expr {
+	partition := &chplan.ColumnRef{Name: countValuesWithoutKeyAlias}
+	switch {
+	case p.labelRemoved:
+		return partition
+	case p.without:
+		// The partition map no longer carries `<label>`, so appending
+		// the synthetic binding leaves one value per key (mapConcat keeps
+		// duplicate keys rather than letting the later one win).
+		return &chplan.FuncCall{
+			Fn: chplan.FnMapMerge,
+			Args: []chplan.Expr{
+				partition,
+				&chplan.FuncCall{
+					Fn: chplan.FnMap,
+					Args: []chplan.Expr{
+						&chplan.LitString{V: label},
+						&chplan.ColumnRef{Name: valueKeyAlias},
+					},
+				},
+			},
+		}
+	}
+	// `by(g)` / no grouping — series whose grouped-by label was absent in
+	// the OTel-CH Attributes Map don't surface as `{g=""}` on the wire.
+	mapArgs := make([]chplan.Expr, 0, (len(p.byLabels)+1)*2)
+	for i, lbl := range p.byLabels {
+		mapArgs = append(mapArgs, &chplan.LitString{V: lbl}, &chplan.ColumnRef{Name: p.aliases[i]})
+	}
+	mapArgs = append(mapArgs, &chplan.LitString{V: label}, &chplan.ColumnRef{Name: valueKeyAlias})
+	return &chplan.MapWithoutEmptyValues{Map: &chplan.FuncCall{Fn: chplan.FnMap, Args: mapArgs}}
 }
 
 // tryStringLiteral returns the value of a *parser.StringLiteral, peeling
@@ -6361,8 +6401,8 @@ func limitRatioPredicate(
 // encoding of the series label set, divided by float64(math.MaxUint64).
 //
 // The label set is reconstructed from the Attributes map with the
-// `__name__` label restored from `nameExpr` (later-key-wins via
-// mapConcat so `nameExpr` is authoritative). Keys are sorted ascending
+// `__name__` label restored from `nameExpr` (any stored `__name__` key is
+// stripped first, so `nameExpr` is authoritative). Keys are sorted ascending
 // to match Prometheus's sorted-labels invariant, then each (name, value)
 // pair is emitted as lenPrefix(name)+name+lenPrefix(value)+value and the
 // whole run concatenated before hashing.
@@ -6384,12 +6424,13 @@ func ratioOffsetExpr(s schema.Metrics, nameExpr chplan.Expr) chplan.Expr {
 
 	attrs := chplan.Expr(&chplan.ColumnRef{Name: s.AttributesColumn})
 
-	// full = mapConcat(Attributes, map('__name__', <nameExpr>))
+	// full = mapConcat(mapFilter((k, v) -> k != '__name__', Attributes),
+	//                  map('__name__', <nameExpr>))
 	//
-	// The `__name__` label is restored from `nameExpr` and overlaid onto
-	// the Attributes map. mapConcat is later-key-wins, so `nameExpr` is
-	// authoritative if Attributes somehow already carried a `__name__`
-	// key (it never does in the OTel-CH schema).
+	// The `__name__` label is restored from `nameExpr` and appended to the
+	// Attributes map. mapConcat keeps duplicate keys rather than letting
+	// the later one win, so a `__name__` key already stored in Attributes
+	// is stripped first and `nameExpr` is the only value the hash encodes.
 	//
 	// The overlay is unconditional *within this branch*: whether a name
 	// exists at all is a plan-time question the caller has already
@@ -6405,7 +6446,7 @@ func ratioOffsetExpr(s schema.Metrics, nameExpr chplan.Expr) chplan.Expr {
 		full = &chplan.FuncCall{
 			Fn: chplan.FnMapMerge,
 			Args: []chplan.Expr{
-				attrs,
+				&chplan.MapWithoutKeys{Map: attrs, Keys: []string{model.MetricNameLabel}},
 				&chplan.FuncCall{
 					Fn: chplan.FnMap,
 					// `__name__` MUST be an inline literal, not a `?`-bound
