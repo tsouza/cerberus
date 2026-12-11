@@ -13,6 +13,9 @@
   - query: 'compat.meta.dotted{form="dotted"} * 2'
   - query: 'compat_méta_utf8 * 1'
   - query: 'sum by (form.kind) (compat.meta.dotted)'
+  # A dotted label name works in a matcher and a matching list.
+  - query: 'count(demo_num_cpus{instance.name=""})'
+  - query: 'sum(demo_num_cpus) + on (team.name) count(demo_num_cpus)'
   - query: "sum(up) # it's a comment\n+ sum(compat.meta.dotted)"
   # A quote inside a `#` comment leaves the string literals after it alone.
   - query: "# don't count health checks\ndemo_memory_usage_bytes{instance=~'nothing|demo.promlabs.com:10000'}"

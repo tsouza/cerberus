@@ -188,7 +188,7 @@ shown, or `rejected` for a 400 parse error.
 | `foo + on (a:b) bar`                                  | `foo + on ("a:b") bar`                                | rejected                                              | rejected                                              |
 | `1 > bool.5`                                          | `1 > bool 0.5`                                        | `1 > bool 0.5`                                        | `1 > bool.5`                                          |
 | `foo offset.5`                                        | `foo offset 500ms`                                    | `foo offset 500ms`                                    | rejected                                              |
-| `time() atan2.5`                                      | `time() atan2 0.5`                                    | `time() atan2 0.5`                                    | rejected                                              |
+| `time() atan2.5`                                      | 200                                                   | `time() atan2 0.5`                                    | rejected                                              |
 | `sum by ("bool.5") (foo)`                             | `sum by ("bool.5") (foo)`                             | `sum by ("bool.5") (foo)`                             | `sum by (bool.5) (foo)`                               |
 
 A query both configurations reject can carry a different message, because
@@ -216,6 +216,17 @@ reference's answer is not cerberus's.
 | Query                                                        | Prometheus default | Cerberus | Prometheus with `promql-unquoted-utf8-names` |
 | ------------------------------------------------------------ | ------------------ | -------- | -------------------------------------------- |
 | `sum(compat.meta.dotted)`                                    | 400 (differs)      | 200      | 200                                          |
+| `count_over_time(compat.meta.dotted[5m])`                    | 400 (differs)      | 200      | 200                                          |
+| `compat.meta.dotted{form="dotted"} * 2`                      | 400 (differs)      | 200      | 200                                          |
+| `compat_méta_utf8 * 1`                                       | 400 (differs)      | 200      | 200                                          |
+| `sum by (form.kind) (compat.meta.dotted)`                    | 400 (differs)      | 200      | 200                                          |
+| `count(demo_num_cpus{instance.name=""})`                     | 400 (differs)      | 200      | 200                                          |
+| `sum(demo_num_cpus) + on (team.name) count(demo_num_cpus)`   | 400 (differs)      | 200      | 200                                          |
+| `sum(up) # it's a comment\n+ sum(compat.meta.dotted)`        | 400 (differs)      | 200      | 200                                          |
+| `sum by (a:b) (demo_memory_usage_bytes)`                     | 200 (differs)      | 400      | 400                                          |
+| `demo_num_cpus > bool.5`                                     | 200                | 200      | 200 (differs)                                |
+| `demo_num_cpus offset.5`                                     | 200                | 200      | 400 (differs)                                |
+| `time() atan2.5`                                             | 200                | 200      | 400 (differs)                                |
 
 ## Per-symbol tables
 

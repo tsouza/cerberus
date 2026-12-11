@@ -5,13 +5,38 @@
       "query": "sum(compat.meta.dotted)",
       "answers": {
         "cerberus": {
-          "status": 0
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {},
+                "value": [
+                  1778461200,
+                  "1"
+                ]
+              }
+            ]
+          }
         },
         "stock": {
-          "status": 1
+          "status": 400,
+          "error": "invalid parameter \"query\": 1:11: parse error: unexpected character: '.'"
         },
         "unquoted_names": {
-          "status": 1
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {},
+                "value": [
+                  1778461200,
+                  "1"
+                ]
+              }
+            ]
+          }
         }
       }
     },
@@ -19,13 +44,44 @@
       "query": "count_over_time(compat.meta.dotted[5m])",
       "answers": {
         "cerberus": {
-          "status": 0
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {
+                  "form": "dotted",
+                  "job": "metadata_names"
+                },
+                "value": [
+                  1778461200,
+                  "19"
+                ]
+              }
+            ]
+          }
         },
         "stock": {
-          "status": 1
+          "status": 400,
+          "error": "invalid parameter \"query\": 1:23: parse error: unexpected character: '.'"
         },
         "unquoted_names": {
-          "status": 1
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {
+                  "form": "dotted",
+                  "job": "metadata_names"
+                },
+                "value": [
+                  1778461200,
+                  "19"
+                ]
+              }
+            ]
+          }
         }
       }
     },
@@ -33,13 +89,44 @@
       "query": "compat.meta.dotted{form=\"dotted\"} * 2",
       "answers": {
         "cerberus": {
-          "status": 0
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {
+                  "form": "dotted",
+                  "job": "metadata_names"
+                },
+                "value": [
+                  1778461200,
+                  "2"
+                ]
+              }
+            ]
+          }
         },
         "stock": {
-          "status": 1
+          "status": 400,
+          "error": "invalid parameter \"query\": 1:7: parse error: unexpected character: '.'"
         },
         "unquoted_names": {
-          "status": 1
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {
+                  "form": "dotted",
+                  "job": "metadata_names"
+                },
+                "value": [
+                  1778461200,
+                  "2"
+                ]
+              }
+            ]
+          }
         }
       }
     },
@@ -47,13 +134,44 @@
       "query": "compat_méta_utf8 * 1",
       "answers": {
         "cerberus": {
-          "status": 0
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {
+                  "form": "utf8",
+                  "job": "metadata_names"
+                },
+                "value": [
+                  1778461200,
+                  "1"
+                ]
+              }
+            ]
+          }
         },
         "stock": {
-          "status": 1
+          "status": 400,
+          "error": "invalid parameter \"query\": 1:9: parse error: unexpected character: 'é'"
         },
         "unquoted_names": {
-          "status": 1
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {
+                  "form": "utf8",
+                  "job": "metadata_names"
+                },
+                "value": [
+                  1778461200,
+                  "1"
+                ]
+              }
+            ]
+          }
         }
       }
     },
@@ -61,13 +179,116 @@
       "query": "sum by (form.kind) (compat.meta.dotted)",
       "answers": {
         "cerberus": {
-          "status": 0
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {},
+                "value": [
+                  1778461200,
+                  "1"
+                ]
+              }
+            ]
+          }
         },
         "stock": {
-          "status": 1
+          "status": 400,
+          "error": "invalid parameter \"query\": 1:13: parse error: unexpected character: '.'"
         },
         "unquoted_names": {
-          "status": 1
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {},
+                "value": [
+                  1778461200,
+                  "1"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "query": "count(demo_num_cpus{instance.name=\"\"})",
+      "answers": {
+        "cerberus": {
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {},
+                "value": [
+                  1778461200,
+                  "3"
+                ]
+              }
+            ]
+          }
+        },
+        "stock": {
+          "status": 400,
+          "error": "invalid parameter \"query\": 1:29: parse error: unexpected character inside braces: '.'"
+        },
+        "unquoted_names": {
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {},
+                "value": [
+                  1778461200,
+                  "3"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "query": "sum(demo_num_cpus) + on (team.name) count(demo_num_cpus)",
+      "answers": {
+        "cerberus": {
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {},
+                "value": [
+                  1778461200,
+                  "15"
+                ]
+              }
+            ]
+          }
+        },
+        "stock": {
+          "status": 400,
+          "error": "invalid parameter \"query\": 1:30: parse error: unexpected character: '.'"
+        },
+        "unquoted_names": {
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {},
+                "value": [
+                  1778461200,
+                  "15"
+                ]
+              }
+            ]
+          }
         }
       }
     },
@@ -75,13 +296,38 @@
       "query": "sum(up) # it's a comment\n+ sum(compat.meta.dotted)",
       "answers": {
         "cerberus": {
-          "status": 0
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {},
+                "value": [
+                  1778461200,
+                  "4"
+                ]
+              }
+            ]
+          }
         },
         "stock": {
-          "status": 1
+          "status": 400,
+          "error": "invalid parameter \"query\": 2:13: parse error: unexpected character: '.'"
         },
         "unquoted_names": {
-          "status": 1
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {},
+                "value": [
+                  1778461200,
+                  "4"
+                ]
+              }
+            ]
+          }
         }
       }
     },
@@ -89,27 +335,115 @@
       "query": "sum by (a:b) (demo_memory_usage_bytes)",
       "answers": {
         "cerberus": {
-          "status": 0
+          "status": 400,
+          "error": "1:9: parse error: invalid label name for grouping: \"a:b\""
         },
         "stock": {
-          "status": 1
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {},
+                "value": [
+                  1778461200,
+                  "25910740608"
+                ]
+              }
+            ]
+          }
         },
         "unquoted_names": {
-          "status": 1
+          "status": 400,
+          "error": "invalid parameter \"query\": 1:9: parse error: invalid label name for grouping: \"a:b\""
         }
       }
     },
     {
-      "query": "demo_num_cpus > bool.5",
+      "query": "demo_num_cpus \u003e bool.5",
       "answers": {
         "cerberus": {
-          "status": 0
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {
+                  "instance": "demo.promlabs.com:10001",
+                  "job": "demo"
+                },
+                "value": [
+                  1778461200,
+                  "1"
+                ]
+              },
+              {
+                "metric": {
+                  "instance": "demo.promlabs.com:10000",
+                  "job": "demo"
+                },
+                "value": [
+                  1778461200,
+                  "1"
+                ]
+              },
+              {
+                "metric": {
+                  "instance": "demo.promlabs.com:10002",
+                  "job": "demo"
+                },
+                "value": [
+                  1778461200,
+                  "1"
+                ]
+              }
+            ]
+          }
         },
         "stock": {
-          "status": 1
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {
+                  "instance": "demo.promlabs.com:10000",
+                  "job": "demo"
+                },
+                "value": [
+                  1778461200,
+                  "1"
+                ]
+              },
+              {
+                "metric": {
+                  "instance": "demo.promlabs.com:10001",
+                  "job": "demo"
+                },
+                "value": [
+                  1778461200,
+                  "1"
+                ]
+              },
+              {
+                "metric": {
+                  "instance": "demo.promlabs.com:10002",
+                  "job": "demo"
+                },
+                "value": [
+                  1778461200,
+                  "1"
+                ]
+              }
+            ]
+          }
         },
         "unquoted_names": {
-          "status": 1
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": []
+          }
         }
       }
     },
@@ -117,13 +451,90 @@
       "query": "demo_num_cpus offset.5",
       "answers": {
         "cerberus": {
-          "status": 0
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {
+                  "__name__": "demo_num_cpus",
+                  "instance": "demo.promlabs.com:10001",
+                  "job": "demo"
+                },
+                "value": [
+                  1778461200,
+                  "4"
+                ]
+              },
+              {
+                "metric": {
+                  "__name__": "demo_num_cpus",
+                  "instance": "demo.promlabs.com:10000",
+                  "job": "demo"
+                },
+                "value": [
+                  1778461200,
+                  "4"
+                ]
+              },
+              {
+                "metric": {
+                  "__name__": "demo_num_cpus",
+                  "instance": "demo.promlabs.com:10002",
+                  "job": "demo"
+                },
+                "value": [
+                  1778461200,
+                  "4"
+                ]
+              }
+            ]
+          }
         },
         "stock": {
-          "status": 1
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {
+                  "__name__": "demo_num_cpus",
+                  "instance": "demo.promlabs.com:10000",
+                  "job": "demo"
+                },
+                "value": [
+                  1778461200,
+                  "4"
+                ]
+              },
+              {
+                "metric": {
+                  "__name__": "demo_num_cpus",
+                  "instance": "demo.promlabs.com:10001",
+                  "job": "demo"
+                },
+                "value": [
+                  1778461200,
+                  "4"
+                ]
+              },
+              {
+                "metric": {
+                  "__name__": "demo_num_cpus",
+                  "instance": "demo.promlabs.com:10002",
+                  "job": "demo"
+                },
+                "value": [
+                  1778461200,
+                  "4"
+                ]
+              }
+            ]
+          }
         },
         "unquoted_names": {
-          "status": 1
+          "status": 400,
+          "error": "invalid parameter \"query\": 1:15: parse error: unexpected identifier \"offset.5\""
         }
       }
     },
@@ -131,13 +542,28 @@
       "query": "time() atan2.5",
       "answers": {
         "cerberus": {
-          "status": 0
+          "status": 200,
+          "data": {
+            "resultType": "scalar",
+            "result": [
+              1778461200,
+              "1.5707963265137548"
+            ]
+          }
         },
         "stock": {
-          "status": 1
+          "status": 200,
+          "data": {
+            "resultType": "scalar",
+            "result": [
+              1778461200,
+              "1.5707963265137546"
+            ]
+          }
         },
         "unquoted_names": {
-          "status": 1
+          "status": 400,
+          "error": "invalid parameter \"query\": 1:8: parse error: unexpected identifier \"atan2.5\""
         }
       }
     }

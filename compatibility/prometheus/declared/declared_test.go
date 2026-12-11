@@ -164,8 +164,9 @@ func TestExcluded(t *testing.T) {
 		{Query: "stock only", Answers: map[string]Answer{Cerberus: a, Stock: b, UnquotedNames: a}},
 		{Query: "unquoted only", Answers: map[string]Answer{Cerberus: a, Stock: a, UnquotedNames: b}},
 		{Query: "both", Answers: map[string]Answer{Cerberus: a, Stock: b, UnquotedNames: b}},
+		{Query: "unquoted rejects in other words", Answers: map[string]Answer{Cerberus: {Status: 400, Error: "y"}, Stock: a, UnquotedNames: {Status: 400, Error: "other text"}}},
 	}}
-	for reference, want := range map[string][]string{Stock: {"stock only", "both"}, UnquotedNames: {"unquoted only", "both"}} {
+	for reference, want := range map[string][]string{Stock: {"stock only", "both", "unquoted rejects in other words"}, UnquotedNames: {"unquoted only", "both"}} {
 		got, err := f.Excluded(reference)
 		if err != nil {
 			t.Fatal(err)
@@ -181,5 +182,39 @@ func TestExcluded(t *testing.T) {
 	}
 	if _, err := f.Excluded("other"); err == nil {
 		t.Error("Excluded accepted an unknown reference")
+	}
+}
+
+// TestAnswerEqual pins how two answers compare: as the corpus run compares
+// them, series order aside and sample values within the tester's tolerance.
+func TestAnswerEqual(t *testing.T) {
+	t.Parallel()
+
+	vec := func(s string) Answer {
+		return Answer{Status: 200, Data: []byte(`{"resultType":"vector","result":` + s + `}`)}
+	}
+	a1 := `{"metric":{"i":"a"},"value":[10,"1"]}`
+	b4 := `{"metric":{"i":"b"},"value":[10,"4"]}`
+	for _, tc := range []struct {
+		name string
+		a, b Answer
+		want bool
+	}{
+		{"series order", vec("[" + a1 + "," + b4 + "]"), vec("[" + b4 + "," + a1 + "]"), true},
+		{"value within tolerance", vec(`[{"metric":{},"value":[10,"1.5707963265137548"]}]`), vec(`[{"metric":{},"value":[10,"1.5707963265137546"]}]`), true},
+		{"value outside tolerance", vec(`[{"metric":{},"value":[10,"1.0"]}]`), vec(`[{"metric":{},"value":[10,"1.001"]}]`), false},
+		{"timestamp", vec(`[{"metric":{},"value":[10,"1"]}]`), vec(`[{"metric":{},"value":[11,"1"]}]`), false},
+		{"labels", vec("[" + a1 + "]"), vec(`[{"metric":{"i":"c"},"value":[10,"1"]}]`), false},
+		{"missing series", vec("[" + a1 + "," + b4 + "]"), vec("[" + a1 + "]"), false},
+		{"status", vec("[]"), Answer{Status: 400, Error: "x"}, false},
+		{"error text", Answer{Status: 400, Error: "x"}, Answer{Status: 400, Error: "y"}, false},
+		{"NaN", vec(`[{"metric":{},"value":[10,"NaN"]}]`), vec(`[{"metric":{},"value":[10,"NaN"]}]`), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.a.Equal(tc.b); got != tc.want {
+				t.Fatalf("Equal = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
