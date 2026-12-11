@@ -1,0 +1,11 @@
+{
+  "fixture": "promql/binop_group_left_include_absent_range",
+  "fan_factor": 3.1818181818181817,
+  "scan_rows": 22,
+  "peak_intermediate": 70,
+  "has_cross_join": false,
+  "has_array_join": true,
+  "has_recursive_cte": false,
+  "max_recursion_depth": 0,
+  "uncountable_levels": 0
+}

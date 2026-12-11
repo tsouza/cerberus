@@ -27,19 +27,26 @@ import (
 //   - Default (full-Attributes) matching skips the runtime guard —
 //     uniqueness is guaranteed by construction.
 //
-// manyToManyGuardSQL is the emitted uniqueness guard, verbatim. Two details of
-// its shape are load-bearing and both are asserted by matching the whole
-// clause rather than a loose `throwIf` substring:
+// manyToManyGuardSQL is the emitted duplicate-series guard, verbatim. Three
+// details of its shape are load-bearing and all are asserted by matching the
+// whole clause rather than a loose `throwIf` substring:
 //
-//   - It rides in HAVING, not in the per-side SELECT list. ClickHouse's
-//     analyzer prunes a subquery SELECT-list expression nothing outside the
-//     subquery reads, throwIf's side effect included, so a guard planted there
-//     never fires (#1734). A HAVING predicate decides which groups survive, so
-//     nothing can prune it; `throwIf` returns 0 on success, hence `= 0`.
+//   - It rides in the join's WHERE, not in a SELECT list. ClickHouse's
+//     analyzer prunes a SELECT-list expression nothing reads, throwIf's side
+//     effect included, so a guard planted there never fires (#1734); a WHERE
+//     conjunct decides which rows survive, so nothing can prune it. `throwIf`
+//     returns 0 on success, hence `= 0`.
+//   - It reads both sides' series counts, so ClickHouse cannot push it below
+//     the JOIN onto one side, where it would fire whether or not the other
+//     operand has a row to pair a duplicate with.
 //   - The message is inlined rather than bound as `?`, because ClickHouse
 //     requires throwIf's message to be a compile-time constant.
-var manyToManyGuardSQL = "HAVING throwIf(uniqExact(mapSort(`Attributes`)) > 1, '" +
+var manyToManyGuardSQL = "WHERE throwIf(greatest(L.`_join_n`, R.`_join_n`) > 1, '" +
 	chplan.ManyToManyMatchMessage + "') = 0"
+
+// seriesCountSQL is the per-side aggregate a "one" side counts its match
+// group's distinct series with.
+const seriesCountSQL = "uniqExact(mapSort(`Attributes`)) AS `_join_n`"
 
 func TestLower_VectorMatch_Cardinality(t *testing.T) {
 	t.Parallel()
@@ -110,9 +117,11 @@ func TestLower_VectorMatch_Cardinality(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Emit: %v", err)
 		}
-		// Include labels surface as a mapConcat overlay onto the
-		// left side's Attributes.
-		if !strings.Contains(sql, "mapConcat(L.`Attributes`, mapFilter((k, v) -> k IN (?, ?), R.`Attributes`))") {
+		// Include labels are taken from the right side: stripped from
+		// the left side's Attributes, then the right side's non-empty
+		// values appended.
+		if !strings.Contains(sql, "mapConcat(mapFilter((k, v) -> NOT (k IN (?, ?)), L.`Attributes`), "+
+			"mapFilter((k, v) -> (k IN (?, ?)) AND (v != ?), R.`Attributes`))") {
 			t.Errorf("expected mapConcat overlay in SQL; got:\n%s", sql)
 		}
 		// Bound args carry both include labels.
@@ -212,16 +221,15 @@ func TestLower_VectorMatch_Cardinality(t *testing.T) {
 		if !strings.Contains(sql, "GROUP BY mapSort(`Attributes`))) AS L") {
 			t.Errorf("expected left side per-series aggregation; got:\n%s", sql)
 		}
-		// The "one" (right) side aggregates by the matching key with
-		// a uniqueness guard.
+		// The join carries the duplicate-series guard.
 		if !strings.Contains(sql, manyToManyGuardSQL) {
-			t.Errorf("expected right-side cardinality guard %q; got:\n%s", manyToManyGuardSQL, sql)
+			t.Errorf("expected the duplicate-series guard %q; got:\n%s", manyToManyGuardSQL, sql)
 		}
-		// Only the "one" side carries it: `group_left` declares the left
-		// side may legitimately be many, so guarding it would reject the
-		// very shape the modifier exists to express.
-		if n := strings.Count(sql, manyToManyGuardSQL); n != 1 {
-			t.Errorf("cardinality guard appears %d times, want exactly 1 (the \"one\" side); got:\n%s", n, sql)
+		// Only the "one" (right) side counts its series: `group_left`
+		// declares the left side may legitimately be many, so counting
+		// it would reject the very shape the modifier exists to express.
+		if n := strings.Count(sql, seriesCountSQL); n != 1 {
+			t.Errorf("series count appears %d times, want exactly 1 (the \"one\" side); got:\n%s", n, sql)
 		}
 	})
 

@@ -61,8 +61,8 @@ import "slices"
 // emitter's Card vocabulary describes Left/Right roles, not PromQL's
 // original operand order.
 //
-// CardOneToOne needs no such Left/Right role bit, even though
-// Prometheus's own resultMetric reduces the SYNTACTIC LHS operand's
+// CardOneToOne needs no Left/Right role bit for the output labels, even
+// though Prometheus's own resultMetric reduces the SYNTACTIC LHS operand's
 // labels (Keep for on(), Del for ignoring()) while Left here is always
 // the histogram operand: the join's own ON-clause equality (see
 // internal/chsql's matchKeyPredicateFrag) already forces L's and R's
@@ -97,6 +97,14 @@ type HistogramFloatVectorJoin struct {
 	// anchor only joins its own per-anchor pair.
 	StepAligned bool
 
+	// LeftIsRHS reports that Left (the histogram operand) was written as
+	// the binop's right operand. Under CardOneToOne the right operand is
+	// the side Prometheus's VectorBinop checks for duplicate series
+	// whenever the other operand is non-empty, so the emitter's
+	// duplicate-series guard needs the operand order even though the
+	// output labels do not (see the type doc).
+	LeftIsRHS bool
+
 	MetricNameColumn string
 	AttributesColumn string
 	TimestampColumn  string
@@ -112,7 +120,7 @@ func (j *HistogramFloatVectorJoin) Equal(other Node) bool {
 	if !ok {
 		return false
 	}
-	if !j.Match.Equal(o.Match) || j.StepAligned != o.StepAligned {
+	if !j.Match.Equal(o.Match) || j.StepAligned != o.StepAligned || j.LeftIsRHS != o.LeftIsRHS {
 		return false
 	}
 	if j.Card != o.Card || !slices.Equal(j.Include, o.Include) {

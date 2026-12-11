@@ -42,6 +42,7 @@ const (
 	mixedLabelFamily            mixedWrapperFamily = "label-rewrite"
 	mixedMathFamily             mixedWrapperFamily = "math-round-clamp"
 	mixedScaleFamily            mixedWrapperFamily = "scalar-scale"
+	mixedTrimFamily             mixedWrapperFamily = "scalar-trim"
 	mixedArithmeticFamily       mixedWrapperFamily = "scalar-arithmetic"
 	mixedComparisonFamily       mixedWrapperFamily = "scalar-comparison"
 	mixedVectorArithmeticFamily mixedWrapperFamily = "vector-arithmetic"
@@ -130,6 +131,7 @@ var mixedOperandPolicies = map[mixedWrapperKey]mixedOperandPolicy{
 	{mixedLabelFamily, mixedRootAdmission}:             mixedPreserve,
 	{mixedMathFamily, mixedRootAdmission}:              mixedFloatOnly,
 	{mixedScaleFamily, mixedRootAdmission}:             mixedBespoke,
+	{mixedTrimFamily, mixedRootAdmission}:              mixedBespoke,
 	{mixedArithmeticFamily, mixedRootAdmission}:        mixedFloatOnly,
 	{mixedComparisonFamily, mixedRootAdmission}:        mixedFloatOnly,
 	{mixedVectorArithmeticFamily, mixedRootAdmission}:  mixedBespoke,
@@ -152,6 +154,7 @@ var mixedOperandPolicies = map[mixedWrapperKey]mixedOperandPolicy{
 	{mixedTimestampFamily, mixedPlanAdmission}:         mixedBespoke,
 	{mixedUnaryFamily, mixedPlanAdmission}:             mixedBespoke,
 	{mixedScaleFamily, mixedPlanAdmission}:             mixedBespoke,
+	{mixedTrimFamily, mixedPlanAdmission}:              mixedBespoke,
 	{mixedVectorArithmeticFamily, mixedPlanAdmission}:  mixedBespoke,
 	{mixedVectorComparisonFamily, mixedPlanAdmission}:  mixedBespoke,
 	{mixedArithmeticFamily, mixedPlanAdmission}:        mixedFloatOnly,

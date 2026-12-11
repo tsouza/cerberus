@@ -1,11 +1,13 @@
 -- args --
 [0] string = ""
 [1] string = "job"
-[2] string = ""
+[2] string = "job"
 [3] string = ""
+[4] string = ""
+[5] string = ""
 -- chplan --
 VectorJoin op=+ match=default card=many-to-one include=[job] stepAligned
   Scan(otel_metrics_gauge)
   Scan(otel_metrics_sum)
 -- sql --
-SELECT ? AS `MetricName`, mapConcat(L.`Attributes`, mapFilter((k, v) -> k IN (?), R.`Attributes`)) AS `Attributes`, L.`TimeUnix` AS `TimeUnix`, (L.`Value` + R.`Value`) AS `Value` FROM (SELECT `_join_MetricName` AS `MetricName`, `_join_Attributes` AS `Attributes`, `_join_TimeUnix` AS `TimeUnix`, `_join_Value` AS `Value` FROM (SELECT ? AS `_join_MetricName`, mapSort(`Attributes`) AS `_join_Attributes`, `TimeUnix` AS `_join_TimeUnix`, argMax(`Value`, `TimeUnix`) AS `_join_Value` FROM (SELECT * FROM `otel_metrics_gauge`) GROUP BY mapSort(`Attributes`), `TimeUnix`)) AS L INNER JOIN (SELECT `_join_MetricName` AS `MetricName`, `_join_Attributes` AS `Attributes`, `_join_TimeUnix` AS `TimeUnix`, `_join_Value` AS `Value` FROM (SELECT ? AS `_join_MetricName`, argMax(mapSort(`Attributes`), `TimeUnix`) AS `_join_Attributes`, `TimeUnix` AS `_join_TimeUnix`, argMax(`Value`, `TimeUnix`) AS `_join_Value` FROM (SELECT * FROM `otel_metrics_sum`) GROUP BY mapSort(`Attributes`), `TimeUnix` HAVING throwIf(uniqExact(mapSort(`Attributes`)) > 1, 'many-to-many matching not allowed: matching labels must be unique on one side') = 0)) AS R ON mapSort(L.`Attributes`) = mapSort(R.`Attributes`) AND L.`TimeUnix` = R.`TimeUnix`
+SELECT ? AS `MetricName`, mapConcat(mapFilter((k, v) -> NOT (k IN (?)), L.`Attributes`), mapFilter((k, v) -> (k IN (?)) AND (v != ?), R.`Attributes`)) AS `Attributes`, L.`TimeUnix` AS `TimeUnix`, (L.`Value` + R.`Value`) AS `Value` FROM (SELECT `_join_MetricName` AS `MetricName`, `_join_Attributes` AS `Attributes`, `_join_TimeUnix` AS `TimeUnix`, `_join_Value` AS `Value`, 1 AS `_join_n`, 1 AS `_join_mark` FROM (SELECT ? AS `_join_MetricName`, mapSort(`Attributes`) AS `_join_Attributes`, `TimeUnix` AS `_join_TimeUnix`, argMax(`Value`, `TimeUnix`) AS `_join_Value` FROM (SELECT * FROM `otel_metrics_gauge`) GROUP BY mapSort(`Attributes`), `TimeUnix`)) AS L INNER JOIN (SELECT `_join_MetricName` AS `MetricName`, `_join_Attributes` AS `Attributes`, `_join_TimeUnix` AS `TimeUnix`, `_join_Value` AS `Value`, `_join_n` AS `_join_n`, `_join_n` > 1 AS `_join_dup`, 1 AS `_join_one` FROM (SELECT ? AS `_join_MetricName`, argMax(mapSort(`Attributes`), `TimeUnix`) AS `_join_Attributes`, `TimeUnix` AS `_join_TimeUnix`, argMax(`Value`, `TimeUnix`) AS `_join_Value`, uniqExact(mapSort(`Attributes`)) AS `_join_n` FROM (SELECT * FROM `otel_metrics_sum`) GROUP BY mapSort(`Attributes`), `TimeUnix`)) AS R ON (mapSort(L.`Attributes`) = mapSort(R.`Attributes`) AND L.`TimeUnix` = R.`TimeUnix`) OR (L.`_join_mark` = R.`_join_dup` AND L.`TimeUnix` = R.`TimeUnix`) WHERE throwIf(greatest(L.`_join_n`, R.`_join_n`) > 1, 'many-to-many matching not allowed: matching labels must be unique on one side') = 0

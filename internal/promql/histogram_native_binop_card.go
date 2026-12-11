@@ -84,24 +84,7 @@ func histogramCardOutputAttributesExpr(card chplan.VectorCard, include []string,
 	if len(include) == 0 {
 		return many
 	}
-	one := histJoinFieldRef(histogramCardOneSide(card), attrsCol)
-	list := make([]chplan.Expr, len(include))
-	for i, lbl := range include {
-		list[i] = &chplan.LitString{V: lbl}
-	}
-	overlay := &chplan.FuncCall{
-		Fn: chplan.FnMapFilter,
-		Args: []chplan.Expr{
-			&chplan.Lambda{
-				Params: []string{"k", "v"},
-				Body:   &chplan.InList{Left: &chplan.BareIdent{Name: "k"}, List: list},
-			},
-			one,
-		},
-	}
-	// mapConcat(<base>, <overlay>) — CH's later-argument-wins map merge,
-	// same as outputAttributesFrag's own mapConcat(manySide, overlay).
-	return &chplan.FuncCall{Fn: chplan.FnMapMerge, Args: []chplan.Expr{many, overlay}}
+	return includeOverlayAttributesExpr(many, histJoinFieldRef(histogramCardOneSide(card), attrsCol), include)
 }
 
 // histogramCardFromVectorMatching translates vm's PromQL cardinality

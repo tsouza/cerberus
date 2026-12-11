@@ -190,8 +190,11 @@ const (
 	// producing a new map of the lambda's (key, value) results.
 	FnMapApply Fn = "mapApply"
 
-	// mapConcat(m1, m2, ...) — maps merged left to right; a key present in more
-	// than one operand keeps the rightmost value.
+	// mapConcat(m1, m2, ...) — the operands' entries concatenated left to
+	// right. A key present in more than one operand is NOT collapsed: the
+	// result holds every copy, a subscript read returns the FIRST one, and
+	// the map compares and groups by all of them. An overlay that must
+	// replace a key strips it from the earlier operands first.
 	FnMapMerge Fn = "mapConcat"
 
 	// mapContains(m, k) — true if k is a key of m.

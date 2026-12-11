@@ -39,6 +39,7 @@ var mixedPolicyDispatchInventory = []struct {
 	{`label_join(` + mixedPolicyDirect + `, "dst", "-", "job")`, mixedLabelFamily, mixedRootAdmission},
 	{`abs(` + mixedPolicyDirect + `)`, mixedMathFamily, mixedRootAdmission},
 	{mixedPolicyDirect + ` * 2`, mixedScaleFamily, mixedRootAdmission},
+	{mixedPolicyDirect + ` </ 2`, mixedTrimFamily, mixedRootAdmission},
 	{mixedPolicyDirect + ` + 1`, mixedArithmeticFamily, mixedRootAdmission},
 	{mixedPolicyDirect + ` > 1`, mixedComparisonFamily, mixedRootAdmission},
 	{mixedPolicyDirect + ` + up`, mixedVectorArithmeticFamily, mixedRootAdmission},
@@ -69,6 +70,7 @@ var mixedPolicyDispatchInventory = []struct {
 	{`2 * ` + mixedPolicyNested, mixedScaleFamily, mixedPlanAdmission},
 	{mixedPolicyNested + ` / 2`, mixedScaleFamily, mixedPlanAdmission},
 	{mixedPolicyNested + ` * scalar(vector(2))`, mixedScaleFamily, mixedPlanAdmission},
+	{mixedPolicyNested + ` >/ 2`, mixedTrimFamily, mixedPlanAdmission},
 	{mixedPolicyNested + ` + 1`, mixedArithmeticFamily, mixedPlanAdmission},
 	{mixedPolicyNested + ` > 1`, mixedComparisonFamily, mixedPlanAdmission},
 	{mixedPolicyNested + ` + up`, mixedVectorArithmeticFamily, mixedPlanAdmission},
@@ -261,7 +263,7 @@ func TestMixedOperandPolicyAdmissionInventory(t *testing.T) {
 		mixedRootAdmission: {
 			mixedLeafFamily, mixedSumAvgFamily, mixedCountGroupFamily,
 			mixedFloatAggregateFamily, mixedTopKFamily, mixedCountValuesFamily,
-			mixedLabelFamily, mixedMathFamily, mixedScaleFamily, mixedArithmeticFamily,
+			mixedLabelFamily, mixedMathFamily, mixedScaleFamily, mixedTrimFamily, mixedArithmeticFamily,
 			mixedComparisonFamily, mixedVectorArithmeticFamily, mixedVectorComparisonFamily,
 			mixedSubqueryFamily,
 		},
@@ -274,7 +276,7 @@ func TestMixedOperandPolicyAdmissionInventory(t *testing.T) {
 		},
 		mixedPlanAdmission: {
 			mixedMathFamily, mixedDateFamily, mixedTimestampFamily, mixedUnaryFamily,
-			mixedScaleFamily, mixedArithmeticFamily, mixedComparisonFamily,
+			mixedScaleFamily, mixedTrimFamily, mixedArithmeticFamily, mixedComparisonFamily,
 			mixedVectorArithmeticFamily, mixedVectorComparisonFamily,
 			mixedLabelFamily, mixedScalarFamily, mixedSubqueryFamily,
 			mixedSortFamily, mixedSortByLabelFamily, mixedInfoFamily,

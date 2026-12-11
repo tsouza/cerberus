@@ -40,9 +40,9 @@ package chplan
 //   - VectorJoin / HistogramVectorJoin / HistogramFloatVectorJoin /
 //     MixedVectorJoin — PromQL vector matching: one-to-one, the
 //     group_left()/group_right() many-to-one shape, and the mixed-family
-//     join. VectorJoin's own ManyToManyMatchMessage throwIf guard exists
-//     precisely because a many-to-many match here can build an unbounded
-//     hash table.
+//     join. The joins' ManyToManyMatchMessage duplicate-series guard
+//     rejects a many-to-many match, which could otherwise build an
+//     unbounded hash table.
 //   - InfoJoin — PromQL's info() label-enrichment join.
 //   - StructuralJoin — TraceQL's structural (descendant/child/sibling) joins.
 //   - CrossJoin — the unconditional Cartesian product.

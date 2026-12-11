@@ -3145,16 +3145,15 @@ func lowerSubqueryOverCountValues(
 		anchorAlias   = "anchor_ts"
 	)
 
-	// Partition-key list (matches lower.go's lowerCountValues by/without
-	// branches), followed by the synthetic value-as-label key and the
-	// per-anchor key so the count reducer fires once per (partition,
-	// distinct value, anchor).
-	groupBy, aliases, err := subqueryAggregateGroupBy(agg, s)
-	if err != nil {
-		return nil, err
+	// Partition-key list (lower.go's countValuesPartition), followed by
+	// the synthetic value-as-label key and the per-anchor key so the
+	// count reducer fires once per (partition, distinct value, anchor).
+	part := countValuesPartitionOf(agg, label, s)
+	groupBy, aliases := part.groupBy, part.aliases
+	if !part.labelRemoved {
+		groupBy = append(groupBy, promFixedFloatStringExpr(&chplan.ColumnRef{Name: s.ValueColumn}))
+		aliases = append(aliases, valueKeyAlias)
 	}
-	groupBy = append(groupBy, promFixedFloatStringExpr(&chplan.ColumnRef{Name: s.ValueColumn}))
-	aliases = append(aliases, valueKeyAlias)
 	groupBy = append(groupBy, &chplan.ColumnRef{Name: anchorAlias})
 	aliases = append(aliases, anchorAlias)
 
@@ -3176,46 +3175,9 @@ func lowerSubqueryOverCountValues(
 		DropEmptyOnNoGroup: false,
 	}
 
-	// Build the Attributes expression for the wrapping Project.
-	// Mirrors lower.go's lowerCountValues: `without(...)` overlays the
-	// synthetic binding onto the partition map via mapConcat;
-	// `by(...)` / no grouping rebuilds the partition map by string-
-	// literal pairs and wraps with MapWithoutEmptyValues to drop
-	// unset-label slots.
-	var attrs chplan.Expr
-	switch {
-	case agg.Without:
-		attrs = &chplan.FuncCall{
-			Fn: chplan.FnMapMerge,
-			Args: []chplan.Expr{
-				&chplan.ColumnRef{Name: "gkey_0"},
-				&chplan.FuncCall{
-					Fn: chplan.FnMap,
-					Args: []chplan.Expr{
-						&chplan.LitString{V: label},
-						&chplan.ColumnRef{Name: valueKeyAlias},
-					},
-				},
-			},
-		}
-	default:
-		mapArgs := make([]chplan.Expr, 0, (len(agg.Grouping)+1)*2)
-		for i, lbl := range agg.Grouping {
-			mapArgs = append(
-				mapArgs,
-				&chplan.LitString{V: lbl},
-				&chplan.ColumnRef{Name: aliases[i]},
-			)
-		}
-		mapArgs = append(
-			mapArgs,
-			&chplan.LitString{V: label},
-			&chplan.ColumnRef{Name: valueKeyAlias},
-		)
-		attrs = &chplan.MapWithoutEmptyValues{
-			Map: &chplan.FuncCall{Fn: chplan.FnMap, Args: mapArgs},
-		}
-	}
+	// The output label map follows lower.go's lowerCountValuesOverPlan —
+	// see countValuesPartition.
+	attrs := part.attributes(label, valueKeyAlias)
 
 	return &chplan.Project{
 		Roles: metricRoles(s),

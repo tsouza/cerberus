@@ -171,8 +171,10 @@ var promAggregators = []string{
 }
 
 // promBinaryOps is the binary-operator set. Each probe applies the op
-// between two real vectors (or, for atan2, the trig binary op). All are
-// reference-accepted (no experimental binary ops in v3.x).
+// between two real vectors (or, for atan2, the trig binary op); the
+// native-histogram trim operators take a histogram vector and a scalar
+// trim point. All are reference-accepted (no experimental binary ops in
+// v3.x).
 var promBinaryOps = []struct {
 	sym   string
 	probe string
@@ -193,6 +195,8 @@ var promBinaryOps = []struct {
 	{"or", promGauge + " or " + promGauge},
 	{"unless", promGauge + " unless " + promGauge},
 	{"atan2", promGauge + " atan2 " + promGauge},
+	{"trim_upper", promExpHist + " </ 0.5"},
+	{"trim_lower", promExpHist + " >/ 0.5"},
 }
 
 // promModifiers is the @ / offset modifier set. Both are core PromQL

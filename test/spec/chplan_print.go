@@ -884,6 +884,9 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 		if v.StepAligned {
 			b.WriteString(" stepAligned")
 		}
+		if v.LeftIsRHS {
+			b.WriteString(" leftIsRHS")
+		}
 		b.WriteString("\n")
 		printChild(b, visited, v.Left, depth+1)
 		printChild(b, visited, v.Right, depth+1)

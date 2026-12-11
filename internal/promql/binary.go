@@ -56,6 +56,14 @@ func lowerBinary(b *parser.BinaryExpr, s schema.Metrics, ctx lowerCtx) (chplan.N
 		return lowerVectorSetOp(b, s, ctx)
 	}
 
+	// The native-histogram trim operators have no float arithmetic: a
+	// histogram operand is trimmed by the histogram-valued recognizers
+	// before this function is reached, so here they only drop samples or
+	// refuse two scalars.
+	if isTrimOp(b.Op) {
+		return lowerTrimBinary(b, s, ctx)
+	}
+
 	op, err := promBinaryOp(b.Op)
 	if err != nil {
 		return nil, err
@@ -821,6 +829,11 @@ func promBinaryOp(op parser.ItemType) (chplan.BinaryOp, error) {
 		return chplan.OpGt, nil
 	case parser.GTE:
 		return chplan.OpGe, nil
+	case parser.TRIM_UPPER, parser.TRIM_LOWER:
+		// The trim operators have no chplan op: they trim a histogram
+		// or drop the sample, which lowerTrimBinary and the
+		// histogram-valued recognizers answer before op mapping.
+		return "", fmt.Errorf("promql: trim operator %s should route through lowerTrimBinary", op.String())
 	}
 	if op.IsSetOperator() {
 		// Set ops are dispatched via [lowerVectorSetOp] before this
@@ -986,4 +999,44 @@ func scaleMixedPlanUnderPolicy(inner chplan.Node, op chplan.BinaryOp, scale chpl
 		return nil, err
 	}
 	return scaleMixedPlan(inner, op, scale, scalarOnLeft, s)
+}
+
+// includeOverlayAttributesExpr returns a group_left(<labels>) /
+// group_right(<labels>) output label map: the "many" side's map with
+// every include label taken from the "one" side, or deleted where the one
+// side lacks it (Prometheus's `resultMetric` sets an include label only
+// when the one side's value is non-empty and deletes it otherwise).
+//
+//	mapConcat(
+//	    mapFilter((k, v) -> k NOT IN (<include>), <many>),
+//	    mapFilter((k, v) -> (k IN (<include>)) AND (v != ''), <one>))
+//
+// ClickHouse's mapConcat keeps duplicate keys instead of letting the
+// later one win, so the include keys are stripped from <many> before the
+// concat; the result then carries one value per key for grouping, joins
+// and the wire alike. chsql's includeOverlayAttributesFrag renders the
+// same map for the plain and histogram-float vector joins.
+func includeOverlayAttributesExpr(many, one chplan.Expr, include []string) chplan.Expr {
+	list := make([]chplan.Expr, len(include))
+	for i, lbl := range include {
+		list[i] = &chplan.LitString{V: lbl}
+	}
+	key := &chplan.BareIdent{Name: "k"}
+	base := &chplan.FuncCall{Fn: chplan.FnMapFilter, Args: []chplan.Expr{
+		&chplan.Lambda{Params: []string{"k", "v"}, Body: &chplan.InList{Left: key, List: list, Negated: true}},
+		many,
+	}}
+	overlay := &chplan.FuncCall{Fn: chplan.FnMapFilter, Args: []chplan.Expr{
+		&chplan.Lambda{Params: []string{"k", "v"}, Body: &chplan.Binary{
+			Op:   chplan.OpAnd,
+			Left: &chplan.InList{Left: key, List: list},
+			Right: &chplan.Binary{
+				Op:    chplan.OpNe,
+				Left:  &chplan.BareIdent{Name: "v"},
+				Right: &chplan.LitString{V: ""},
+			},
+		}},
+		one,
+	}}
+	return &chplan.FuncCall{Fn: chplan.FnMapMerge, Args: []chplan.Expr{base, overlay}}
 }
