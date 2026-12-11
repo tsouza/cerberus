@@ -214,9 +214,16 @@ func foldQuery(sess *chdb.Session, stmt string) (string, error) {
 // time, in seconds, and the rows it read, as ClickHouse reports them.
 func foldBestRun(t *testing.T, sess *chdb.Session, query string) (float64, uint64) {
 	t.Helper()
+	return foldBestRunUnder(t, sess, query+" SETTINGS use_query_condition_cache = 0", foldCostRuns)
+}
+
+// foldBestRunUnder is foldBestRun of query, its settings written in, over
+// runs runs.
+func foldBestRunUnder(t *testing.T, sess *chdb.Session, query string, runs int) (float64, uint64) {
+	t.Helper()
 	best, rows := 0.0, uint64(0)
-	for range foldCostRuns {
-		out, err := foldQuery(sess, query+" SETTINGS use_query_condition_cache = 0")
+	for range runs {
+		out, err := foldQuery(sess, query)
 		if err != nil {
 			t.Fatalf("run: %.300v", err)
 		}
@@ -264,4 +271,93 @@ func foldPeakMemory(t *testing.T, sess *chdb.Session, query string) int64 {
 		}
 	}
 	return hi
+}
+
+// The chains TestSpansetChainFoldDistinctOperandsCost_ChDB compares: `>>`
+// chains of distinct `duration` filters, the short one folding over each
+// span's flags and the tall one over the runs' flags
+// (maxCapturedFoldOperands).
+const (
+	foldDistinctShortOperands = 50
+	foldDistinctTallOperands  = 1000
+)
+
+// The most the tall chain's wall and peak memory per distinct operand may
+// come to over the short chain's. Measured over foldCostSeed on ClickHouse
+// 26.8, the chain of 50 folded in 0.48 s and 8.9 MiB and the chain of 1,000
+// in 8.0 s and 165 MiB, 0.83 times the wall and 0.93 times the memory per
+// operand; on chDB 26.5, on a loaded host, the chain of 1,000 took 0.32
+// times the chain of 50's wall per operand. Copying every operand's flags
+// at each step, the chain of 50 took 0.45 s and 44 MiB on ClickHouse 26.8,
+// the chain of 400 5.75 s and 1.63 GiB, 1.6 times the wall and 4.6 times the
+// memory per operand, and the chain of 1,000 did not run within 6 GiB; on
+// chDB it did not run within twice the chain of 50's memory per operand.
+// Each bound lies well clear of both.
+const (
+	foldDistinctWallRatioBound   = 3
+	foldDistinctMemoryRatioBound = 2
+)
+
+// TestSpansetChainFoldDistinctOperandsCost_ChDB pins #4760: the fold of a
+// chain of distinct spanset filters, as /api/search renders it, takes wall
+// time and peak memory linear in its distinct operands, within
+// foldDistinctWallRatioBound and foldDistinctMemoryRatioBound times the
+// short chain's per operand. Copying every operand's flags at each step of
+// the fold, and each span's flags for each operand to lay them out operand
+// by operand, made both quadratic.
+func TestSpansetChainFoldDistinctOperandsCost_ChDB(t *testing.T) {
+	sess, err := chdb.NewSession("")
+	if err != nil {
+		t.Fatalf("open chdb session: %v", err)
+	}
+	t.Cleanup(func() { _, _ = foldQuery(sess, "DROP TABLE IF EXISTS otel_traces") })
+	for _, stmt := range []string{"DROP TABLE IF EXISTS otel_traces", foldCostDDL, foldCostSeed()} {
+		if _, err := foldQuery(sess, stmt); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	start, end := scanWindowEmitBounds()
+	s := schema.DefaultOTelTraces()
+	emitCtx := chsql.WithSpansTable(context.Background(), s.SpansTable)
+	search := func(operands int) string {
+		expr, err := ast.Parse(distinctFoldChain(">>", operands, 0))
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		ctx := tql.WithSearchWindow(tql.WithSearchTraceLimit(context.Background(), scanWindowEmitLimit), start, end)
+		plan, err := tql.Lower(ctx, expr, s)
+		if err != nil {
+			t.Fatalf("lower: %v", err)
+		}
+		sql, args, err := chsql.Emit(emitCtx, plan)
+		if err != nil {
+			t.Fatalf("emit: %.300v", err)
+		}
+		if !strings.Contains(sql, "_sf_kept") {
+			t.Fatalf("the chain of %d distinct filters did not render through the fold", operands)
+		}
+		return "SELECT count() FROM (" + profile.InlineArgs(sql, args) + ")"
+	}
+	short, tall := search(foldDistinctShortOperands), search(foldDistinctTallOperands)
+	height := float64(foldDistinctTallOperands) / foldDistinctShortOperands
+	shortWall, shortRows := foldBestRun(t, sess, short)
+	shortPeak := foldPeakMemory(t, sess, short)
+	// The tall chain runs once, within its memory bound: a run past it fails
+	// with ClickHouse's memory limit error. One run of it suffices for its
+	// wall, which a fold linear in its operands keeps far below its bound;
+	// the short chain's, which the ratio divides by, is the least of
+	// foldCostRuns.
+	bound := int64(foldDistinctMemoryRatioBound * height * float64(shortPeak))
+	t.Logf("the chain of %d runs under %d bytes, %d times the chain of %d's %d MiB per operand",
+		foldDistinctTallOperands, bound, foldDistinctMemoryRatioBound, foldDistinctShortOperands, shortPeak>>20)
+	tallWall, tallRows := foldBestRunUnder(t, sess, tall+foldMemorySettings(bound), 1)
+	t.Logf("a chain of %d: %d rows, %.3fs, %d MiB; a chain of %d: %d rows, %.3fs",
+		foldDistinctShortOperands, shortRows, shortWall, shortPeak>>20, foldDistinctTallOperands, tallRows, tallWall)
+	if tallRows != shortRows {
+		t.Errorf("the chain of %d read %d rows, the chain of %d %d", foldDistinctTallOperands, tallRows, foldDistinctShortOperands, shortRows)
+	}
+	if ratio := tallWall / shortWall / height; ratio > foldDistinctWallRatioBound {
+		t.Errorf("the chain of %d took %.3fs, %.2fx the chain of %d's %.3fs per operand, past %dx",
+			foldDistinctTallOperands, tallWall, ratio, foldDistinctShortOperands, shortWall, foldDistinctWallRatioBound)
+	}
 }

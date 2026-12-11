@@ -15,13 +15,17 @@ import (
 // The most SQL a tall chain's statement may hold for each distinct
 // `{ duration > k }` filter it reads, once its arguments are written in.
 //
-// A distinct operand writes its own conjuncts once in its mark,
-// `(`Duration` > 1234), `, 21 bytes, and its step's packed run, `250890, `,
-// 8 bytes: the tallest such chain the default size cap admits measured 28 to
-// 30 bytes for each, against about 300 when each filter was written with
-// its window in its flag column, in the operands' rows and in their
-// trace-id bound (#4721). maxFoldSQLBytesPerDistinctOperand leaves it well
-// within the emitted-statement bound.
+// Past the emitted-statement bound, the marks leave the operands'
+// disjunction out and write a run of operands of one comparison template as
+// one array expression over their literals (#4775), so a distinct operand
+// writes its literal, `1234, `, 6 bytes, and its step's packed run,
+// `250890, `, 8 bytes: the tallest such chain the default size cap admits
+// measured 14.3 to 15.3 bytes for each, against 28 to 30 when each mark
+// wrote its own comparison, `(`Duration` > 1234), `, and about 300 when
+// each filter was written with its window in its flag column, in the
+// operands' rows and in their trace-id bound (#4721).
+// maxFoldSQLBytesPerDistinctOperand leaves it well within the
+// emitted-statement bound, and below a comparison written per operand.
 //
 // A statement within the bound writes each operand's filter once more in
 // the disjunction ClickHouse prunes the operands' rows by, for each reading
@@ -29,7 +33,7 @@ import (
 // rows, twice for a union relation, which answers with the rows of both. It
 // measured 49 to 51 bytes for each distinct operand, and 72 for `&>>`.
 const (
-	maxFoldSQLBytesPerDistinctOperand       = 32
+	maxFoldSQLBytesPerDistinctOperand       = 20
 	maxPrunedFoldSQLBytesPerDistinctOperand = 80
 )
 
@@ -54,13 +58,15 @@ func distinctFoldChain(op string, operands, repeating int) string {
 	return b.String()
 }
 
-// TestSpansetChainFoldSQLGrowsByDistinctOperand pins #4721: a tall chain of
-// distinct spanset filters lowered as /api/search lowers it, over the search
-// window and the spans table, renders through the fold over shared marks a
-// statement that grows by at most maxPrunedFoldSQLBytesPerDistinctOperand
-// for each distinct operand within the emitted-statement bound; the tallest
-// such chain the default size cap admits renders within the bound in at most
-// maxFoldSQLBytesPerDistinctOperand for each; and a tall chain repeating no
+// TestSpansetChainFoldSQLGrowsByDistinctOperand pins #4721 and #4775: a
+// tall chain of distinct spanset filters lowered as /api/search lowers it,
+// over the search window and the spans table, renders through the fold over
+// shared marks a statement that grows by at most
+// maxPrunedFoldSQLBytesPerDistinctOperand for each distinct operand within
+// the emitted-statement bound; the tallest such chain the default size cap
+// admits renders within the bound in at most
+// maxFoldSQLBytesPerDistinctOperand for each, its marks one array
+// expression over the operands' literals; and a tall chain repeating no
 // more than MaxWrittenFoldOperands filters keeps the fold over the filters
 // written where they are read.
 func TestSpansetChainFoldSQLGrowsByDistinctOperand(t *testing.T) {

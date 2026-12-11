@@ -44,7 +44,8 @@ import (
 //     one kind, `x IN (…)`, tests membership in their list;
 //   - the fold's marks (spanset_chain_fold.go) write a run of operands whose
 //     own conjuncts are comparisons of one template as one arrayMap over
-//     their literals;
+//     their literals, as a fold that leaves out the disjunction of its
+//     operands' filters writes them in either form;
 //   - each distinct list of literals is a WITH alias of the statement,
 //     written once however many places read it (emitBound).
 //
@@ -105,29 +106,34 @@ func literalTableAlias(i int) string {
 	return literalTablePrefix + strconv.Itoa(i+1)
 }
 
-// declare declares each list on q, as an array literal of its literals
+// declare declares each list on q, as its array literal (literalList).
+func (t *literalTables) declare(q *QueryBuilder) {
+	for i, lits := range t.lists {
+		q.WithValue(literalTableAlias(i), literalList(lits))
+	}
+}
+
+// literalList renders the list lits as an array literal of its literals,
 // each rendered as the comparison it came from renders it, but for a list of
 // floats: their decimal texts (InlineLit) in an array cast to Array(Float64)
 // once, which types each a Float64 as a comparison's `toFloat64(?)` does,
 // where a bound float costs the cast clickhouse-go writes around it.
-func (t *literalTables) declare(q *QueryBuilder) {
-	for i, lits := range t.lists {
-		elems := make([]Frag, len(lits))
-		floats := true
-		for j, l := range lits {
-			elems[j] = exprFrag(l)
-			if f, ok := l.(*chplan.LitFloat); ok {
-				elems[j] = InlineLit(f.V)
-			} else {
-				floats = false
-			}
+func literalList(lits []chplan.Expr) Frag {
+	elems := make([]Frag, len(lits))
+	floats := true
+	for j, l := range lits {
+		elems[j] = exprFrag(l)
+		if f, ok := l.(*chplan.LitFloat); ok {
+			elems[j] = InlineLit(f.V)
+		} else {
+			floats = false
 		}
-		list := Array(elems...)
-		if floats {
-			list = Cast(list, "Array(Float64)")
-		}
-		q.WithValue(literalTableAlias(i), list)
 	}
+	list := Array(elems...)
+	if floats {
+		list = Cast(list, "Array(Float64)")
+	}
+	return list
 }
 
 // checkpoint returns a function that puts t back as it is now.
@@ -482,18 +488,20 @@ func (b *Builder) chainParts(op chplan.BinaryOp, operands []chplan.Expr) []Frag 
 }
 
 // ownMarks renders the array of the fold's operands' own conjuncts, own,
-// 1 for an operand without one: in the compact form, each run of operands
-// whose own conjuncts are comparisons of one template as one arrayMap over
-// its literals, and the array as the concatenation of the runs and of the
-// arrays of the operands between them.
-func (e *emitter) ownMarks(own []chplan.Expr) Frag {
+// 1 for an operand without one: in the compact form, or with listed, each
+// run of operands whose own conjuncts are comparisons of one template as one
+// arrayMap over its literals, and the array as the concatenation of the runs
+// and of the arrays of the operands between them. The literals are their
+// list's WITH alias in the compact form, and the list itself (literalList)
+// otherwise, which the marks, declared once, write once.
+func (e *emitter) ownMarks(own []chplan.Expr, listed bool) Frag {
 	mark := func(p chplan.Expr) Frag {
 		if p == nil {
 			return InlineLit(1)
 		}
 		return exprFrag(p)
 	}
-	if e.literals == nil {
+	if e.literals == nil && !listed {
 		marks := make([]Frag, len(own))
 		for i, p := range own {
 			marks[i] = mark(p)
@@ -516,8 +524,11 @@ func (e *emitter) ownMarks(own []chplan.Expr) Frag {
 		}
 		flush()
 		c := g.comps[0]
-		parts = append(parts, foldBind(literalValueParam, c.boundValue(),
-			Call("arrayMap", Lambda1(literalParam, g.holds()), BareIdent(e.literals.alias(g.literals())))))
+		list := literalList(g.literals())
+		if e.literals != nil {
+			list = BareIdent(e.literals.alias(g.literals()))
+		}
+		parts = append(parts, foldBind(literalValueParam, c.boundValue(), Call("arrayMap", Lambda1(literalParam, g.holds()), list)))
 	}
 	flush()
 	if len(parts) == 1 {
