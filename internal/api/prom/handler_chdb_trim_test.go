@@ -463,3 +463,44 @@ func trimPointsFromWire(t *testing.T, body string, matrix bool) []trimPoint {
 	}
 	return out
 }
+
+// TestTrimLiteralPointBucketCountsAreExact_ChDB pins the interpolated
+// bucket counts of a literal trim point bit for bit against the
+// reference, over the scale-0 series whose bucket bounds are exact powers
+// of two. Reference prints every bucket count in full, so a count one ULP
+// away from it is a wire difference; the literal point's log2 is folded
+// with the same math.Log2 reference calls. A row-varying point and a
+// positive scale are outside this pin (#4804).
+func TestTrimLiteralPointBucketCountsAreExact_ChDB(t *testing.T) {
+	srv := newTrimServer(t)
+	for _, query := range []string{
+		`trim_exp_hist{series="h"} </ 3`,
+		`trim_exp_hist{series="h"} >/ 3`,
+		`trim_exp_hist{series="h"} </ -3`,
+		`trim_exp_hist{series="h"} >/ 2.5`,
+	} {
+		t.Run(query, func(t *testing.T) {
+			reference, err := oracle.Evaluate(t, trimOracleSeries(), trimOracleQuery(query, 0))
+			if err != nil {
+				t.Fatalf("reference: %v", err)
+			}
+			status, body := trimGet(t, srv, query, 0)
+			if status != http.StatusOK {
+				t.Fatalf("status=%d body=%s", status, body)
+			}
+			got := trimPointsFromWire(t, body, false)
+			if len(got) != 1 || len(reference) != 1 {
+				t.Fatalf("wire=%v reference=%v", got, reference)
+			}
+			want := trimPointFromReference(reference[0])
+			if len(got[0].buckets) != len(want.buckets) {
+				t.Fatalf("buckets: wire=%v reference=%v", got[0].buckets, want.buckets)
+			}
+			for i := range want.buckets {
+				if got[0].buckets[i] != want.buckets[i] {
+					t.Fatalf("bucket %d: wire=%v reference=%v (bit-for-bit)", i, got[0].buckets[i], want.buckets[i])
+				}
+			}
+		})
+	}
+}

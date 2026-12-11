@@ -2,6 +2,7 @@ package promql
 
 import (
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/prometheus/common/model"
@@ -335,6 +336,27 @@ func trimHistogramProjection(hp chplan.Node, upper bool, point, nameExpr chplan.
 // point expression that may carry a whole scalar subquery.
 const trimPointAlias = "_trim_point"
 
+// trimPoint is the trim point the fold reads: its value, and the log2 of
+// its absolute value the exponential interpolation compares against.
+type trimPoint struct {
+	value, log2 chplan.Expr
+}
+
+// trimPointLog2 returns the log2 of a literal trim point's absolute value,
+// folded at lowering time with Go's math.Log2 — the function reference
+// itself calls. ClickHouse's log2 can land one ULP away from it, and an
+// interpolated bucket count carries that ULP onto the wire, where
+// reference prints every bucket count in full. A point that varies by row
+// (a computed scalar or a float vector) returns nil and is left to
+// ClickHouse's log2 (#4804).
+func trimPointLog2(point chplan.Expr) chplan.Expr {
+	lit, ok := point.(*chplan.LitFloat)
+	if !ok {
+		return nil
+	}
+	return hvLit(math.Log2(math.Abs(lit.V)))
+}
+
 // trimStages builds the trim fold over input in three projections: the
 // carried columns published under their canonical names together with
 // the trim point, the trimmed fields computed under their own aliases
@@ -348,7 +370,7 @@ func trimStages(input chplan.Node, carried []chplan.Projection, upper bool, poin
 		Input:       input,
 		Projections: append(slices.Clone(carried), chplan.Projection{Expr: point, Alias: trimPointAlias}),
 	}
-	computed, renamed := trimHistogramFields(upper, &chplan.ColumnRef{Name: trimPointAlias}, h)
+	computed, renamed := trimHistogramFields(upper, trimPoint{value: &chplan.ColumnRef{Name: trimPointAlias}, log2: trimPointLog2(point)}, h)
 	trimmed := map[string]bool{}
 	for _, r := range renamed {
 		trimmed[r.Alias] = true
@@ -392,9 +414,10 @@ func trimForwarded(cols ...string) []chplan.Projection {
 // ClickHouse resolves a name in a SELECT list to that list's own alias
 // before the input column, so computing them under their final names in
 // one SELECT would let one field read another's trimmed value.
-func trimHistogramFields(upper bool, point chplan.Expr, h schema.Metrics) (computed, renamed []chplan.Projection) {
-	pos := trimLadder(h.PositiveBucketCountsColumn, h.PositiveOffsetColumn, true, upper, point, h)
-	neg := trimLadder(h.NegativeBucketCountsColumn, h.NegativeOffsetColumn, false, upper, point, h)
+func trimHistogramFields(upper bool, tp trimPoint, h schema.Metrics) (computed, renamed []chplan.Projection) {
+	point := tp.value
+	pos := trimLadder(h.PositiveBucketCountsColumn, h.PositiveOffsetColumn, true, upper, tp, h)
+	neg := trimLadder(h.NegativeBucketCountsColumn, h.NegativeOffsetColumn, false, upper, tp, h)
 	zeroKeep, zeroTerm := trimZeroBucket(upper, point, h)
 
 	trimmed := hvOr(
@@ -452,7 +475,8 @@ const (
 // getBound reports for the same bucket — mirrored onto the negative axis
 // for the negative ladder. A bucket with no observations contributes
 // nothing, as reference skips it.
-func trimLadder(countsCol, offsetCol string, positive, upper bool, point chplan.Expr, h schema.Metrics) trimmedLadder {
+func trimLadder(countsCol, offsetCol string, positive, upper bool, tp trimPoint, h schema.Metrics) trimmedLadder {
+	point := tp.value
 	width := hvPow(hvLit(exponentialBucketRadix), hvSub(hvLit(0), hvFloat(hvCol(h.ScaleColumn))))
 	index := hvAdd(hvFloat(hvCol(offsetCol)), hvSub(hvFloat(hvBare(trimParamIndex)), hvLit(1)))
 	absLower := hvPow(hvLit(exponentialBucketRadix), hvMul(index, width))
@@ -470,7 +494,7 @@ func trimLadder(countsCol, offsetCol string, positive, upper bool, point chplan.
 		return hvSub(hvLit(0), geoMean)
 	}
 	empty := hvBin(chplan.OpEq, hvBare(trimParamCount), hvInt(0))
-	below := hvMul(count, trimFractionBelow(point, lower, upperBound))
+	below := hvMul(count, trimFractionBelow(tp, lower, upperBound))
 
 	var keep, mid chplan.Expr
 	if upper {
@@ -494,15 +518,18 @@ func trimLadder(countsCol, offsetCol string, positive, upper bool, point chplan.
 }
 
 // trimFractionBelow is reference's Bucket.FractionBelow with exponential
-// interpolation: the share of the bucket [lower, upper] at or below v,
-// computed linearly over log2 of the absolute bounds, mirrored for a
-// negative bucket.
-func trimFractionBelow(v, lower, upper chplan.Expr) chplan.Expr {
+// interpolation: the share of the bucket [lower, upper] at or below the
+// point, computed linearly over log2 of the absolute bounds, mirrored for
+// a negative bucket. tp.log2, when set, stands in for log2(|point|).
+func trimFractionBelow(tp trimPoint, lower, upper chplan.Expr) chplan.Expr {
 	log2Abs := func(e chplan.Expr) chplan.Expr { return hvCall(chplan.FnLog2, hvCall(chplan.FnAbs, e)) }
-	logLower, logUpper, logV := log2Abs(lower), log2Abs(upper), log2Abs(v)
+	logLower, logUpper, logV := log2Abs(lower), log2Abs(upper), tp.log2
+	if logV == nil {
+		logV = log2Abs(tp.value)
+	}
 	positive := hvDiv(hvSub(logV, logLower), hvSub(logUpper, logLower))
 	negative := hvSub(hvLit(1), hvDiv(hvSub(logV, logUpper), hvSub(logLower, logUpper)))
-	return hvCall(chplan.FnIf, hvBin(chplan.OpGt, v, hvLit(0)), positive, negative)
+	return hvCall(chplan.FnIf, hvBin(chplan.OpGt, tp.value, hvLit(0)), positive, negative)
 }
 
 // trimLadderChanged reports whether the trim changed any bucket of a
