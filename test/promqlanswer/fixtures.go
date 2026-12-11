@@ -217,8 +217,15 @@ func OracleSeries(series []Series) []oracle.Series {
 // chDBTables is the chDB schema the fixtures seed into: the columns
 // the default OTel-CH metrics schema reads.
 const chDBTables = `
-CREATE TABLE otel_metrics_gauge (MetricName String, Attributes Map(String,String), ResourceAttributes Map(String,String) DEFAULT map(), ServiceName String DEFAULT '', TimeUnix DateTime64(9), Value Float64, Flags UInt32 DEFAULT 0) ENGINE=MergeTree ORDER BY (MetricName,Attributes,TimeUnix);
-CREATE TABLE otel_metrics_sum (MetricName String, Attributes Map(String,String), ResourceAttributes Map(String,String) DEFAULT map(), ServiceName String DEFAULT '', TimeUnix DateTime64(9), Value Float64, Flags UInt32 DEFAULT 0, AggregationTemporality Int32 DEFAULT 2, IsMonotonic Bool DEFAULT true) ENGINE=MergeTree ORDER BY (MetricName,Attributes,TimeUnix);
+CREATE TABLE otel_metrics_gauge (
+    MetricName String, Attributes Map(String,String), ResourceAttributes Map(String,String) DEFAULT map(),
+    ServiceName String DEFAULT '', TimeUnix DateTime64(9), Value Float64, Flags UInt32 DEFAULT 0
+) ENGINE=MergeTree ORDER BY (MetricName,Attributes,TimeUnix);
+CREATE TABLE otel_metrics_sum (
+    MetricName String, Attributes Map(String,String), ResourceAttributes Map(String,String) DEFAULT map(),
+    ServiceName String DEFAULT '', TimeUnix DateTime64(9), Value Float64, Flags UInt32 DEFAULT 0,
+    AggregationTemporality Int32 DEFAULT 2, IsMonotonic Bool DEFAULT true
+) ENGINE=MergeTree ORDER BY (MetricName,Attributes,TimeUnix);
 `
 
 // ChDBSeed is chDBTables plus the INSERTs for series.

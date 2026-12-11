@@ -2112,27 +2112,29 @@ func toVector(samples []chclient.Sample, ts time.Time) []VectorSample {
 		ts        time.Time
 		value     float64
 		histogram *chclient.HistogramValue
+		// position is the series' place in the vector: the order of its
+		// first sample.
+		position int
 	}
 
 	bySeries := map[string]latest{}
-	order := make([]string, 0)
 	memo := newLabelMemo(len(samples))
 	for _, s := range samples {
 		labels := memo.normalize(s)
 		key := format.CanonicalKey(labels)
 		cur, ok := bySeries[key]
-		if !ok {
-			order = append(order, key)
+		position := len(bySeries)
+		if ok {
+			position = cur.position
 		}
 		if !ok || s.Timestamp.After(cur.ts) {
-			bySeries[key] = latest{labels: labels, ts: s.Timestamp, value: s.Value, histogram: s.Histogram}
+			bySeries[key] = latest{labels: labels, ts: s.Timestamp, value: s.Value, histogram: s.Histogram, position: position}
 		}
 	}
 
-	out := make([]VectorSample, 0, len(bySeries))
+	out := make([]VectorSample, len(bySeries))
 	stamp := float64(ts.UnixMilli()) / 1e3
-	for _, key := range order {
-		l := bySeries[key]
+	for _, l := range bySeries {
 		vs := VectorSample{Metric: l.labels}
 		if l.histogram != nil {
 			hs := histogramSample(ts, l.histogram)
@@ -2140,7 +2142,7 @@ func toVector(samples []chclient.Sample, ts time.Time) []VectorSample {
 		} else {
 			vs.Value = &Sample{stamp, strconv.FormatFloat(l.value, 'f', -1, 64)}
 		}
-		out = append(out, vs)
+		out[l.position] = vs
 	}
 	return out
 }
