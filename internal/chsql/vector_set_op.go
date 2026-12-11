@@ -603,6 +603,14 @@ func vectorSetOpCanonicalArmFrag(s *chplan.VectorSetOp, arm chplan.Node, armFrag
 // same derived/matrix-shape resolution the symmetric Histogram /
 // float-only paths already use, instead of re-deriving it.
 func vectorSetOpCanonicalQuartetFrags(s *chplan.VectorSetOp, arm chplan.Node) ([]Frag, error) {
+	return canonicalSampleQuartetFrags(vectorSetOpSampleColumns(s), arm)
+}
+
+// canonicalSampleQuartetFrags is [vectorSetOpCanonicalQuartetFrags] for any
+// consumer that needs node's rows in the canonical (MetricName, Attributes,
+// TimeUnix, Value) shape under the names cols gives: a VectorSetOp arm, or
+// the base side of an [chplan.InfoJoin] whose base is a derived shape.
+func canonicalSampleQuartetFrags(s chplan.SampleColumns, arm chplan.Node) ([]Frag, error) {
 	row := arm.RowType()
 	attributes, err := vectorSetOpRequiredRole(row, chplan.RoleAttributes)
 	if err != nil {
@@ -619,9 +627,9 @@ func vectorSetOpCanonicalQuartetFrags(s *chplan.VectorSetOp, arm chplan.Node) ([
 		return nil, err
 	}
 	if !hasMetricName {
-		metricNameFrag = As(Lit(""), s.MetricNameColumn)
+		metricNameFrag = As(Lit(""), s.MetricName)
 	} else {
-		metricNameFrag = vectorSetOpAliasedColumn(metricName.Name, s.MetricNameColumn)
+		metricNameFrag = vectorSetOpAliasedColumn(metricName.Name, s.MetricName)
 	}
 
 	var timeFrag Frag
@@ -634,20 +642,20 @@ func vectorSetOpCanonicalQuartetFrags(s *chplan.VectorSetOp, arm chplan.Node) ([
 		return nil, err
 	}
 	if hasTimestamp {
-		timeFrag = vectorSetOpAliasedColumn(timestamp.Name, s.TimestampColumn)
+		timeFrag = vectorSetOpAliasedColumn(timestamp.Name, s.Timestamp)
 	} else if hasAnchor {
-		timeFrag = vectorSetOpAliasedColumn(anchor.Name, s.TimestampColumn)
-	} else if armTsCol, matrix := vectorSetOpArmTimestampCol(arm, s); matrix {
-		timeFrag = vectorSetOpAliasedColumn(armTsCol, s.TimestampColumn)
+		timeFrag = vectorSetOpAliasedColumn(anchor.Name, s.Timestamp)
+	} else if armTsCol, matrix := armTimestampCol(arm, s); matrix {
+		timeFrag = vectorSetOpAliasedColumn(armTsCol, s.Timestamp)
 	} else {
-		timeFrag = As(vectorSetOpSynthesizedAnchorFrag(), s.TimestampColumn)
+		timeFrag = As(vectorSetOpSynthesizedAnchorFrag(), s.Timestamp)
 	}
 
 	return []Frag{
 		metricNameFrag,
-		vectorSetOpAliasedColumn(attributes.Name, s.AttributesColumn),
+		vectorSetOpAliasedColumn(attributes.Name, s.Attributes),
 		timeFrag,
-		vectorSetOpAliasedColumn(value.Name, s.ValueColumn),
+		vectorSetOpAliasedColumn(value.Name, s.Value),
 	}, nil
 }
 
@@ -803,6 +811,12 @@ func vectorSetOpSynthesizedAnchorFrag() Frag {
 // classified as canonical (not derived) by
 // chplan.IsDerivedShape, so this helper isn't reached for them.
 func vectorSetOpArmTimestampCol(n chplan.Node, s *chplan.VectorSetOp) (string, bool) {
+	return armTimestampCol(n, vectorSetOpSampleColumns(s))
+}
+
+// armTimestampCol is [vectorSetOpArmTimestampCol] over the canonical column
+// names cols, the form [canonicalSampleQuartetFrags] takes.
+func armTimestampCol(n chplan.Node, s chplan.SampleColumns) (string, bool) {
 	switch v := n.(type) {
 	case *chplan.RangeWindow:
 		if v.OuterRange > 0 {
@@ -811,12 +825,12 @@ func vectorSetOpArmTimestampCol(n chplan.Node, s *chplan.VectorSetOp) (string, b
 	case *chplan.RangeWindowGridNative:
 		return v.TimestampColumn, true
 	case *chplan.Project:
-		if chplan.ProjectExposesCanonical(v, vectorSetOpSampleColumns(s)) {
-			return s.TimestampColumn, true
+		if chplan.ProjectExposesCanonical(v, s) {
+			return s.Timestamp, true
 		}
-		return vectorSetOpArmTimestampCol(v.Input, s)
+		return armTimestampCol(v.Input, s)
 	case *chplan.Filter:
-		return vectorSetOpArmTimestampCol(v.Input, s)
+		return armTimestampCol(v.Input, s)
 	case *chplan.StepGrid:
 		// The `@`-pinned broadcast shape's grid side. It publishes exactly
 		// one column, [chplan.RangeWindowAnchorColumn], and the broadcast
@@ -832,10 +846,10 @@ func vectorSetOpArmTimestampCol(n chplan.Node, s *chplan.VectorSetOp) (string, b
 		// arm with NO matrix answer takes the synthesised-instant-anchor
 		// branch in vectorSetOpCanonicalQuartetFrags, which collapses every
 		// broadcast step onto one timestamp.
-		if col, ok := vectorSetOpArmTimestampCol(v.Left, s); ok {
+		if col, ok := armTimestampCol(v.Left, s); ok {
 			return col, ok
 		}
-		return vectorSetOpArmTimestampCol(v.Right, s)
+		return armTimestampCol(v.Right, s)
 	}
 	return "", false
 }

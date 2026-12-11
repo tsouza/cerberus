@@ -1,0 +1,30 @@
+-- query.promql --
+info(rate(http_requests_total[2m]))
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query_range
+scope: full
+-- range_step --
+1m
+-- seed --
+CREATE TABLE otel_metrics_sum (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    Value Float64
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+CREATE TABLE otel_metrics_gauge (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    Value Float64
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+-- rate() drops the metric name, so the info() base publishes no name of
+-- its own: the job="api" series is enriched with target_info's data
+-- label, the job="db" series, which no info series matches, passes
+-- through unchanged.
+INSERT INTO otel_metrics_sum SELECT 'http_requests_total', map('job', 'api'), toDateTime64('2025-12-31 23:56:00', 9) + toIntervalSecond(number * 15), toFloat64(number * 3) FROM numbers(40);
+INSERT INTO otel_metrics_sum SELECT 'http_requests_total', map('job', 'db'), toDateTime64('2025-12-31 23:56:00', 9) + toIntervalSecond(number * 15), toFloat64(number * 5) FROM numbers(40);
+INSERT INTO otel_metrics_gauge SELECT 'target_info', map('job', 'api', 'region', 'eu'), toDateTime64('2025-12-31 23:56:00', 9) + toIntervalSecond(number * 15), 1.0 FROM numbers(40);
+-- expected_rows --
+[]
