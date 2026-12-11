@@ -406,14 +406,10 @@ func TestReadSeededNativeHistogramCompanions(t *testing.T) {
 	firstMillis := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
 	secondMillis := time.Date(2026, time.January, 1, 0, 1, 0, 0, time.UTC).UnixMilli()
 
-	for _, tc := range []struct {
-		name string
-		seed string
-		want map[string][]oracle.Point
-	}{
-		{
-			name: "declared columns group companion points by normalized name",
-			seed: `CREATE TABLE otel_metrics_exponential_histogram (
+	// pinned is the exact-name set of a selector naming both companions;
+	// cerberus answers a companion only to a selector pinning its name.
+	pinned := map[string]bool{"latency_exp_count": true, "latency_exp_sum": true}
+	const fullSeed = `CREATE TABLE otel_metrics_exponential_histogram (
     MetricName String,
     Attributes Map(String, String),
     TimeUnix DateTime64(9),
@@ -428,7 +424,18 @@ func TestReadSeededNativeHistogramCompanions(t *testing.T) {
 ) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
 INSERT INTO otel_metrics_exponential_histogram VALUES
 				('latency.exp', map('service', 'api'), toDateTime64('` + firstTimestamp + `', 9), 7, 21.0, 0, 0, 0, [7], 0, []),
-				('latency.exp', map('service', 'api'), toDateTime64('` + secondTimestamp + `', 9), 9, 34.0, 0, 0, 0, [9], 0, []);`,
+				('latency.exp', map('service', 'api'), toDateTime64('` + secondTimestamp + `', 9), 9, 34.0, 0, 0, 0, [9], 0, []);`
+
+	for _, tc := range []struct {
+		name  string
+		seed  string
+		exact map[string]bool
+		want  map[string][]oracle.Point
+	}{
+		{
+			name:  "declared columns group companion points by normalized name",
+			seed:  fullSeed,
+			exact: pinned,
 			want: map[string][]oracle.Point{
 				"__name__=latency_exp_count,service=api": {
 					{TMillis: firstMillis, Value: 7}, {TMillis: secondMillis, Value: 9},
@@ -454,6 +461,7 @@ INSERT INTO otel_metrics_exponential_histogram VALUES
 ) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
 INSERT INTO otel_metrics_exponential_histogram VALUES
     ('latency.exp', map('service', 'api'), toDateTime64('` + firstTimestamp + `', 9), 7, 0, 0, 0, [7], 0, []);`,
+			exact: pinned,
 			want: map[string][]oracle.Point{
 				"__name__=latency_exp_count,service=api": {{TMillis: firstMillis, Value: 7}},
 			},
@@ -474,6 +482,7 @@ INSERT INTO otel_metrics_exponential_histogram VALUES
 ) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
 INSERT INTO otel_metrics_exponential_histogram VALUES
     ('latency.exp', map('service', 'api'), toDateTime64('` + firstTimestamp + `', 9), 21.0, 0, 0, 0, [7], 0, []);`,
+			exact: pinned,
 			want: map[string][]oracle.Point{
 				"__name__=latency_exp_sum,service=api": {{TMillis: firstMillis, Value: 21}},
 			},
@@ -493,6 +502,28 @@ INSERT INTO otel_metrics_exponential_histogram VALUES
 ) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
 INSERT INTO otel_metrics_exponential_histogram VALUES
     ('latency.exp', map('service', 'api'), toDateTime64('` + firstTimestamp + `', 9), 0, 0, 0, [7], 0, []);`,
+			exact: pinned,
+			want:  map[string][]oracle.Point{},
+		},
+		{
+			name:  "a selector pinning only the count reads only the count companion",
+			seed:  fullSeed,
+			exact: map[string]bool{"latency_exp_count": true},
+			want: map[string][]oracle.Point{
+				"__name__=latency_exp_count,service=api": {
+					{TMillis: firstMillis, Value: 7}, {TMillis: secondMillis, Value: 9},
+				},
+			},
+		},
+		{
+			name:  "a selector pinning no companion name reads the native histogram alone",
+			seed:  fullSeed,
+			exact: map[string]bool{"latency_exp": true},
+			want:  map[string][]oracle.Point{},
+		},
+		{
+			name: "no exact names reads the native histogram alone",
+			seed: fullSeed,
 			want: map[string][]oracle.Point{},
 		},
 	} {
@@ -506,7 +537,7 @@ INSERT INTO otel_metrics_exponential_histogram VALUES
 			byKey := map[string]*oracle.Series{}
 			nameRestorer := newMetricNameRestorer()
 			if err := readSeededNativeHistograms(
-				db, &RoundTripSections{Seed: tc.seed}, nil, byKey, &nameRestorer, nil, nil, map[string]bool{},
+				db, &RoundTripSections{Seed: tc.seed}, nil, byKey, &nameRestorer, tc.exact, nil, map[string]bool{},
 			); err != nil {
 				t.Fatalf("readSeededNativeHistograms: %v", err)
 			}
