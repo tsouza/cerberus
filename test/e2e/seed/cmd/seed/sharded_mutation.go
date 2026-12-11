@@ -35,7 +35,7 @@ import (
 const mutationTablePlaceholder = "@@MUTATION_TABLE@@"
 
 // mutationOnClusterPlaceholder marks the optional " ON CLUSTER '{cluster}'"
-// clause on a step-B ALTER TABLE/DELETE FROM template — substituted by
+// clause on a step-B ALTER TABLE ... DELETE template — substituted by
 // resolveMutationTarget's onCluster return value via mutationTableSQL. Empty
 // on every lane except the datashard one; see this file's package doc
 // comment for why ON CLUSTER is what the local-table redirect alone does not

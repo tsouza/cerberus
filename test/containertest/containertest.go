@@ -29,6 +29,8 @@ package containertest
 import (
 	"context"
 	"reflect"
+	"regexp"
+	"slices"
 	"testing"
 	"time"
 
@@ -56,18 +58,24 @@ func Cleanup(t testing.TB, c Terminator, opts ...testcontainers.TerminateOption)
 }
 
 // Terminate removes c now, on a fresh context bounded by TerminateTimeout, and
-// reports a failed removal with t.Errorf. A container that no longer exists is
-// not a failure. c may be nil, or a nil pointer.
-func Terminate(t testing.TB, c Terminator, opts ...testcontainers.TerminateOption) {
+// reports a failed removal with t.Errorf. It returns whether c is gone. A
+// container that no longer exists, or whose removal is already in progress, is
+// not a failure. c may be nil, or a nil pointer. The fresh context also
+// replaces any testcontainers.StopContext among opts, so no option can hand the
+// stop a context the test has cancelled.
+func Terminate(t testing.TB, c Terminator, opts ...testcontainers.TerminateOption) bool {
 	t.Helper()
 	if isNil(c) {
-		return
+		return true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), TerminateTimeout)
 	defer cancel()
+	opts = append(slices.Clip(opts), testcontainers.StopContext(ctx))
 	if err := c.Terminate(ctx, opts...); err != nil && !alreadyGone(err) {
 		t.Errorf("terminate container: %v", err)
+		return false
 	}
+	return true
 }
 
 // isNil reports whether c holds no container: a nil interface, or a nil
@@ -80,19 +88,47 @@ func isNil(c Terminator) bool {
 	return v.Kind() == reflect.Pointer && v.IsNil()
 }
 
-// alreadyGone reports whether every error in err says that what it removes
-// no longer exists. Terminate joins the errors of its separate steps, so a
-// joined error is gone only when each of its parts is: a not-found removal
-// alongside a real failure is still a failure.
+// removalInProgress is the message the Docker daemon answers a removal of a
+// container another removal is already deleting with.
+var removalInProgress = regexp.MustCompile(`removal of container .* is already in progress`)
+
+// alreadyGone reports whether every error in err says that the thing it
+// removes no longer exists or is already being removed. Terminate joins and
+// wraps the errors of its separate steps, so the tree is walked node by node
+// and every branch has to end in one of those two: a not-found removal joined
+// with a real failure, at any depth, is still a failure. errors.Is cannot
+// decide this, because it answers for the first match anywhere in the tree.
 func alreadyGone(err error) bool {
-	//nolint:errorlint // the parts of this one joined error, not a match anywhere in its chain
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		for _, part := range joined.Unwrap() {
+	switch {
+	case isKind[interface{ NotFound() }](err, errdefs.ErrNotFound):
+		return true
+	case isKind[interface{ Conflict() }](err, errdefs.ErrConflict):
+		return removalInProgress.MatchString(err.Error())
+	}
+	//nolint:errorlint // classifies each node of the tree itself, not a match anywhere in its chain
+	switch e := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, part := range e.Unwrap() {
 			if !alreadyGone(part) {
 				return false
 			}
 		}
 		return true
+	case interface{ Unwrap() error }:
+		inner := e.Unwrap()
+		return inner != nil && alreadyGone(inner)
 	}
-	return errdefs.IsNotFound(err)
+	return false
+}
+
+// isKind reports whether err itself, not anything it wraps, is of the
+// errdefs class sentinel names: it carries the class's marker method T, as
+// errdefs' own values and the Docker client's not-found errors do, or its Is
+// method matches sentinel, as the Docker client's HTTP status errors do.
+func isKind[T any](err, sentinel error) bool {
+	if _, ok := err.(T); ok { //nolint:errorlint // this node only; see alreadyGone
+		return true
+	}
+	x, ok := err.(interface{ Is(error) bool }) //nolint:errorlint // this node only; see alreadyGone
+	return ok && x.Is(sentinel)
 }

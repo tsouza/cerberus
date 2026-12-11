@@ -20,6 +20,10 @@ type recordingTB struct {
 	errs     []string
 }
 
+// fakeStopTimeout is a stop timeout distinct from testcontainers' default, so
+// a test can tell that the option passed through.
+const fakeStopTimeout = 3 * time.Second
+
 func (r *recordingTB) Helper() {}
 
 func (r *recordingTB) Cleanup(f func()) { r.cleanups = append(r.cleanups, f) }
@@ -36,14 +40,16 @@ func (r *recordingTB) finish() {
 	}
 }
 
-// fakeContainer records the context each Terminate call received, as it
+// fakeContainer resolves its options the way testcontainers' own containers
+// do, records the contexts the removal and the stop would run on, as they
 // stood at the moment of the call, and answers with err.
 type fakeContainer struct {
-	err      error
-	calls    int
-	ctxErr   error
-	deadline time.Duration
-	opts     int
+	err         error
+	calls       int
+	ctxErr      error
+	stopCtxErr  error
+	deadline    time.Duration
+	stopTimeout time.Duration
 }
 
 func (f *fakeContainer) Terminate(ctx context.Context, opts ...testcontainers.TerminateOption) error {
@@ -52,13 +58,30 @@ func (f *fakeContainer) Terminate(ctx context.Context, opts ...testcontainers.Te
 	if d, ok := ctx.Deadline(); ok {
 		f.deadline = time.Until(d)
 	}
-	f.opts = len(opts)
+	resolved := testcontainers.NewTerminateOptions(ctx, opts...)
+	f.stopCtxErr = resolved.Context().Err()
+	if st := resolved.StopTimeout(); st != nil {
+		f.stopTimeout = *st
+	}
 	return f.err
 }
 
+// httpStatusError is the shape of the Docker client's error for an HTTP status:
+// its class is answered by an Is method, not a marker method, and it wraps
+// the daemon's plain message.
+type httpStatusError struct {
+	msg   error
+	class error
+}
+
+func (e httpStatusError) Error() string        { return e.msg.Error() }
+func (e httpStatusError) Unwrap() error        { return e.msg }
+func (e httpStatusError) Is(target error) bool { return errors.Is(e.class, target) }
+
 // TestCleanupOutlivesTheTestsCancelledContext is the leak the package exists
 // to prevent: a test cancels its own context with a deferred cancel before
-// t.Cleanup runs, and the removal must still get a live context.
+// t.Cleanup runs, and the removal must still get a live context — the stop
+// too, even when the test passed its own context as a StopContext option.
 func TestCleanupOutlivesTheTestsCancelledContext(t *testing.T) {
 	tb := &recordingTB{}
 	c := &fakeContainer{}
@@ -67,7 +90,7 @@ func TestCleanupOutlivesTheTestsCancelledContext(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		testCtx = ctx
-		Cleanup(tb, c, testcontainers.StopTimeout(time.Second))
+		Cleanup(tb, c, testcontainers.StopTimeout(fakeStopTimeout), testcontainers.StopContext(ctx))
 	}()
 	if testCtx.Err() == nil {
 		t.Fatal("the test's own context is still live at cleanup, so this test cannot tell a fresh context from it")
@@ -83,8 +106,11 @@ func TestCleanupOutlivesTheTestsCancelledContext(t *testing.T) {
 	if c.deadline <= 0 || c.deadline > TerminateTimeout {
 		t.Errorf("Terminate's context has %v left, want a deadline within (0, %v]", c.deadline, TerminateTimeout)
 	}
-	if c.opts != 1 {
-		t.Errorf("Terminate got %d options, want the 1 passed to Cleanup", c.opts)
+	if c.stopCtxErr != nil {
+		t.Errorf("the stop ran on a dead context: %v", c.stopCtxErr)
+	}
+	if c.stopTimeout != fakeStopTimeout {
+		t.Errorf("stop timeout = %v, want the %v passed to Cleanup", c.stopTimeout, fakeStopTimeout)
 	}
 	if len(tb.errs) != 0 {
 		t.Errorf("a successful removal reported %q", tb.errs)
@@ -104,37 +130,45 @@ func TestCleanupRunsOnlyWhenTheTestFinishes(t *testing.T) {
 	}
 }
 
-func TestTerminateReportsAFailedRemoval(t *testing.T) {
-	tb := &recordingTB{}
-	c := &fakeContainer{err: errors.New("daemon refused")}
-	Terminate(tb, c)
-	if len(tb.errs) != 1 {
-		t.Fatalf("reported %q, want one failure", tb.errs)
-	}
-}
-
 func TestTerminateAcceptsAContainerThatIsAlreadyGone(t *testing.T) {
 	gone := fmt.Errorf("remove: %w", errdefs.ErrNotFound)
+	daemonGone := httpStatusError{msg: errors.New("No such container: 0123"), class: errdefs.ErrNotFound}
+	inProgress := httpStatusError{
+		msg:   errors.New("removal of container 0123 is already in progress"),
+		class: errdefs.ErrConflict,
+	}
 	for name, err := range map[string]error{
-		"not found":        gone,
-		"joined not found": errors.Join(gone, fmt.Errorf("volume: %w", errdefs.ErrNotFound)),
+		"not found":              gone,
+		"daemon 404":             fmt.Errorf("remove: %w", daemonGone),
+		"removal in progress":    inProgress,
+		"joined not found":       errors.Join(gone, fmt.Errorf("volume: %w", daemonGone)),
+		"wrapped join, all gone": fmt.Errorf("stop: %w", errors.Join(gone, inProgress)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			tb := &recordingTB{}
-			Terminate(tb, &fakeContainer{err: err})
-			if len(tb.errs) != 0 {
+			if !Terminate(tb, &fakeContainer{err: err}) || len(tb.errs) != 0 {
 				t.Errorf("an already-removed container reported %q", tb.errs)
 			}
 		})
 	}
 }
 
-func TestTerminateReportsARealFailureJoinedWithNotFound(t *testing.T) {
-	tb := &recordingTB{}
-	err := errors.Join(fmt.Errorf("remove: %w", errdefs.ErrNotFound), errors.New("hook failed"))
-	Terminate(tb, &fakeContainer{err: err})
-	if len(tb.errs) != 1 {
-		t.Fatalf("reported %q, want the joined real failure", tb.errs)
+func TestTerminateReportsARealFailure(t *testing.T) {
+	gone := fmt.Errorf("remove: %w", errdefs.ErrNotFound)
+	real := errors.New("hook failed")
+	for name, err := range map[string]error{
+		"plain":                       errors.New("daemon refused"),
+		"joined with not found":       errors.Join(gone, real),
+		"wrapped join with not found": fmt.Errorf("stop: %w", errors.Join(gone, real)),
+		"another conflict":            httpStatusError{msg: errors.New("container is paused"), class: errdefs.ErrConflict},
+		"wrapper with no inner error": fmt.Errorf("stop: %w", nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			tb := &recordingTB{}
+			if Terminate(tb, &fakeContainer{err: err}) || len(tb.errs) != 1 {
+				t.Errorf("reported %q, want the one real failure", tb.errs)
+			}
+		})
 	}
 }
 

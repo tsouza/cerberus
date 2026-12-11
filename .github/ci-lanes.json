@@ -2338,7 +2338,6 @@
         "go.sum",
         "internal/config/**",
         "internal/schema/**",
-        "test/containertest/**",
         "test/e2e/seed/**"
       ],
       "substrate": "real-clickhouse",

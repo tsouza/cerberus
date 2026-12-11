@@ -247,7 +247,9 @@ WHERE TraceId LIKE 'a00000000000000000000000000000%'
 // see deploy/helm/cerberus/values.yaml's `autoCreate.schema`), which adds
 // the curated proj_series/proj_metric_metadata aggregating projections to
 // otel_metrics_gauge/_sum/_histogram/_exponential_histogram
-// (internal/schema/ddl's metricCatalogProjections) — the first three are
+// (internal/schema/ddl's metricCatalogProjections), and proj_trace_id to
+// otel_traces/otel_logs when the trace_id_projection feature is on
+// (TraceIDProjectionEnabled) — the first three metrics tables are
 // the tables issue #1527's follow-up regression broke on push-to-main's
 // bwc-minio/chaos/dashboard-shard jobs (run 30919284059): a lightweight DELETE unconditionally
 // throws code 344 the moment its target table has any projection.
@@ -308,8 +310,8 @@ const mutationsSyncEveryReplica = 2
 // alone otherwise (the single-node monolith shape, where they are the same
 // thing and the stronger setting would only add a needless wait).
 //
-// Applied uniformly to every DELETE in this file — not just the three
-// tables known to carry projections in the bundled/k3d schema today — so
+// Applied uniformly to every stale-row DELETE (deleteStaleRows) — not just
+// the tables known to carry projections in the bundled/k3d schema today — so
 // this whole class of statement stays synchronous regardless of which table
 // a future fixture family adds a DELETE for.
 func staleDeleteContext(ctx context.Context, onCluster bool) context.Context {

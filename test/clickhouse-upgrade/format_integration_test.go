@@ -459,7 +459,9 @@ func restartTextIndexNode(ctx context.Context, t *testing.T, nw *testcontainers.
 	if err := n.container.Stop(ctx, &timeout); err != nil {
 		t.Fatalf("%s: stop: %v", n.label, err)
 	}
-	containertest.Terminate(t, n.container)
+	if !containertest.Terminate(t, n.container) {
+		t.FailNow()
+	}
 	return startTextIndexNode(ctx, t, nw, image, alias, volume, configXML)
 }
 

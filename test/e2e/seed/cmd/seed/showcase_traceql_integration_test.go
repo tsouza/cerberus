@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -31,14 +32,18 @@ const (
 	// showcaseStaleAge backdates the planted stale showcase rows far past
 	// the 20 s margin the showcase cutoff keeps behind the freshest row.
 	showcaseStaleAge = 10 * time.Minute
-	// showcaseKeptAge is inside that margin: the freshest showcase row the
-	// seeder inserts sits 22 s behind the server clock, so the cutoff falls
-	// 42 s behind it and a row 25 s old stays.
+	// showcaseKeptAge is newer than the cutoff: the freshest showcase row the
+	// seeder inserts sits 22 s behind the server clock and the cutoff a 20 s
+	// margin behind that, 42 s behind the clock, so a row 25 s old stays.
 	showcaseKeptAge = 25 * time.Second
 
 	plantedStaleSpanPrefix = "5ta1e"
 	plantedKeptSpanID      = "4e9700000000c0de"
 	plantedForeignSpanID   = "f0e1600000000000"
+
+	// lightweightDeleteOnProjectionCode is ClickHouse's SUPPORT_IS_DISABLED,
+	// its answer to a lightweight DELETE on a table that carries a projection.
+	lightweightDeleteOnProjectionCode = 344
 )
 
 // TestShowcaseTraceStaleDeleteOnProjectedTraces runs the seeder's showcase
@@ -81,6 +86,14 @@ SELECT now64(9) - toIntervalMillisecond({age_ms:UInt64}), {trace:String}, {span:
 	plant("b0000000000000000000000000000002", plantedStaleSpanPrefix+"00000000002", showcaseStaleAge)
 	plant(showcaseTrace, plantedKeptSpanID, showcaseKeptAge)
 	plant("a0000000000000000000000000000001", plantedForeignSpanID, showcaseStaleAge)
+
+	// The control: this server refuses the lightweight DELETE the seeder used
+	// to send, so the re-seed below is what makes the difference.
+	err := conn.Exec(ctx, `DELETE FROM otel_traces WHERE TraceId LIKE 'b00000000000000000000000000000%'`)
+	var ex *clickhouse.Exception
+	if !errors.As(err, &ex) || ex.Code != lightweightDeleteOnProjectionCode {
+		t.Fatalf("lightweight DELETE on the projected %s answered %v, want code %d", tracesTable, err, lightweightDeleteOnProjectionCode)
+	}
 
 	if err := insertShowcaseTraces(ctx, conn); err != nil {
 		t.Fatalf("showcase re-seed on a projected otel_traces: %v", err)

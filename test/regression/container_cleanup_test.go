@@ -14,7 +14,9 @@ import (
 
 // Every container a test starts through testcontainers-go is removed by
 // test/containertest: the start call is followed at once by
-// containertest.Cleanup, and nothing calls a container's Terminate directly.
+// containertest.Cleanup, and nothing calls a method named Terminate directly
+// — in any file, whatever it imports, since a container can reach a file that
+// imports no testcontainers package through a helper in another file.
 //
 // A direct `t.Cleanup(func() { _ = container.Terminate(ctx) })` removes the
 // container on the test's own context, which the test's deferred cancel has
@@ -38,7 +40,9 @@ const (
 var containerStartFuncs = map[string]bool{"Run": true, "GenericContainer": true}
 
 // containerBypassFuncs are the root package's own removal helpers. Both remove
-// on an unbounded context.Background, so a removal that hangs hangs the test.
+// on an unbounded context.Background, so a removal that hangs fails only when
+// the whole test binary times out, not as a failure of the test that owns the
+// container.
 var containerBypassFuncs = map[string]bool{"CleanupContainer": true, "TerminateContainer": true}
 
 // containerImports holds the names a file imports testcontainers-go and
@@ -83,9 +87,6 @@ func importsOf(file *ast.File) containerImports {
 func scanContainerCleanup(fset *token.FileSet, file *ast.File) (violations []string, starts int) {
 	ci := importsOf(file)
 	tcNames, rootName, helperName := ci.tc, ci.root, ci.helper
-	if len(tcNames) == 0 {
-		return nil, 0
-	}
 
 	var out []string
 	report := func(n ast.Node, format string, args ...any) {
@@ -259,8 +260,26 @@ import (
 	cases := []struct {
 		name string
 		body string
+		file string // a whole file, in place of header+body
 		want []string
 	}{
+		{
+			name: "removal in a file that imports no testcontainers package",
+			file: `package p
+
+import (
+	"context"
+	"testing"
+)
+
+func TestX(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := newRig(t)
+	t.Cleanup(func() { _ = r.ctr.Terminate(ctx) })
+}`,
+			want: []string{"direct Terminate call"},
+		},
 		{
 			name: "reaper disabled, removal on the test's cancelled context",
 			body: `func TestX(t *testing.T) {
@@ -331,7 +350,11 @@ import (
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			fset := token.NewFileSet()
-			file, err := parser.ParseFile(fset, "fixture.go", header+tc.body, parser.SkipObjectResolution)
+			src := header + tc.body
+			if tc.file != "" {
+				src = tc.file
+			}
+			file, err := parser.ParseFile(fset, "fixture.go", src, parser.SkipObjectResolution)
 			if err != nil {
 				t.Fatalf("parse fixture: %v", err)
 			}
