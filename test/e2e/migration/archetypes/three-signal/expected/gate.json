@@ -45,7 +45,7 @@
         "3 skipped inputs make the orphan classification unsound (a dropped consumer may reference a series marked orphan)",
         "  skipped dashboard:test/e2e/migration/archetypes/three-signal/dashboards/checkout-signals.json/Error log rate/A: unparseable consumer expr: 1:55: parse error: unexpected character: '|'",
         "  skipped dashboard:test/e2e/migration/archetypes/three-signal/dashboards/checkout-signals.json/Left on the old search backend/A: unsupported datasource type \"elasticsearch\" (not prometheus/loki/tempo)",
-        "  skipped dashboard:test/e2e/migration/archetypes/three-signal/dashboards/checkout-signals.json/Slow checkout spans/A: unparseable consumer expr: 1:11: parse error: unexpected character inside braces: '.'"
+        "  skipped dashboard:test/e2e/migration/archetypes/three-signal/dashboards/checkout-signals.json/Slow checkout spans/A: unparseable consumer expr: 1:38: parse error: unexpected character inside braces: '\u0026'"
       ]
     }
   ],
