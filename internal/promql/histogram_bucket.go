@@ -232,11 +232,14 @@ func wrapHistogramBucketFanout(
 	// inner projection produced, and that projection already binds
 	// Attributes canonically, so every row of one logical series gets the
 	// same key order. Sorting again would cost a sort per row and change
-	// nothing.
+	// nothing. A stored `le` attribute is stripped first: the bucket bound
+	// is the only `le` a bucket series carries (Prometheus's OTLP
+	// translator writes the bound over it), and mapConcat keeps duplicate
+	// keys rather than letting the later one win.
 	mergedAttrs := &chplan.FuncCall{
 		Fn: chplan.FnMapMerge,
 		Args: []chplan.Expr{
-			&chplan.ColumnRef{Name: s.AttributesColumn},
+			&chplan.MapWithoutKeys{Map: &chplan.ColumnRef{Name: s.AttributesColumn}, Keys: []string{bucketBoundLabel}},
 			&chplan.FuncCall{
 				Fn: chplan.FnMap,
 				Args: []chplan.Expr{

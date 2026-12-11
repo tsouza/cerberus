@@ -32,9 +32,10 @@ import (
 // [applyVectorMatchToHistogramOperand] restores that guarantee ahead of
 // the merge/compare stage: it re-groups one operand by the on()/ignoring()
 // reduced key, mirroring chsql's VectorJoin `roleOne` per-side aggregation
-// (internal/chsql/vector_join.go) — including its runtime
-// `throwIf(uniqExact(<original Attributes>) > 1, ...)` ambiguity guard,
-// which surfaces reference's own "many-to-many matching not allowed"
+// (internal/chsql/vector_join.go) — with a per-side runtime
+// `throwIf(uniqExact(<original Attributes>) > 1, ...)` ambiguity guard
+// (stricter than the joins' guard, #4795), which surfaces reference's own
+// "many-to-many matching not allowed"
 // error (ManyToManyMatchMessage) at ClickHouse query-execution time
 // rather than silently dropping (or arbitrarily picking) an ambiguous
 // group. Once every operand has been through this prepare step, its
@@ -172,9 +173,9 @@ func applyVectorMatchToHistogramOperand(hp chplan.Node, vm *parser.VectorMatchin
 
 // histogramMatchAmbiguityGuardExpr renders the runtime uniqueness guard
 // `throwIf(uniqExact(mapSort(<attrsCol>)) > 1, ManyToManyMatchMessage) =
-// 0` — the same ManyToManyMatchMessage chsql's VectorJoin plants via
-// matchCheckGuardFrag (internal/chsql/vector_join.go) for its own
-// on()/ignoring() roleOne side, so a histogram binop's ambiguous match
+// 0` — the same ManyToManyMatchMessage chsql's vector joins raise through
+// their duplicate-series guard (internal/chsql/vector_join.go's
+// duplicateSeriesGuardFrag), so a histogram binop's ambiguous match
 // surfaces through the identical HTTP classification
 // (chsql.IsManyToManyMatchError, wired in api/prom/handler.go) reference
 // Prometheus's own "many-to-many matching not allowed" error gets.
@@ -188,8 +189,8 @@ func applyVectorMatchToHistogramOperand(hp chplan.Node, vm *parser.VectorMatchin
 // It must be a HAVING predicate, not a SELECT-list column — ClickHouse's
 // analyzer prunes a subquery SELECT-list expression nothing outside the
 // subquery reads, throwIf side effect included, which is why
-// duplicateLabelsetGuardExpr and matchCheckGuardFrag both make the same
-// choice. `throwIf` returns 0 on success, so `= 0` is the gate.
+// duplicateLabelsetGuardExpr makes the same choice. Unlike the vector
+// joins' guard it fires whether or not the other operand matches (#4795). `throwIf` returns 0 on success, so `= 0` is the gate.
 func histogramMatchAmbiguityGuardExpr(attrsCol string) chplan.Expr {
 	return &chplan.Binary{
 		Op: chplan.OpEq,
