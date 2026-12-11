@@ -401,8 +401,9 @@ one:
   heads.
 
 Both surfaces run the reference engine's semantics-affecting options
-identically: the real server enables only `promql-experimental-functions`
-(`compatibility/prometheus/docker-compose.yml`), leaving
+identically: the real server enables `promql-experimental-functions` and
+`promql-unquoted-utf8-names` (`compatibility/prometheus/docker-compose.yml`),
+leaving
 `promql-delayed-name-removal` at Prometheus's documented default of
 **off**, and the spec oracle builds its `promql.Engine` explicitly with
 `EnableDelayedNameRemoval` set to match. The real server is the
@@ -412,16 +413,23 @@ guard: it reads the compose file's `--enable-feature` line and the
 oracle's `EnableDelayedNameRemoval` constant and fails if they disagree,
 so a change to either side surfaces as a CI failure naming both sites.
 
-One residual difference is intentional: the oracle's parser options
-(`promqltest.TestParserOpts`) accept a broader grammar — binop fill
-modifiers and unquoted Unicode letters and dots in names — than the compat
-server, which enables only experimental functions. That is a PARSE
-acceptance difference, not an ANSWER difference (an upstream parse
-rejection on a cerberus-only extension is a fact about the fixture, not a
-parity failure), so it is not held to the same rule. See
-[`compatibility.background.md`](compatibility.background.md#why-the-spec-oracle-runs-delayed-name-removal-off)
-for the shape on which the two settings diverge and why the server's
-default won.
+Two residual differences are intentional:
+
+- The oracle's parser options (`promqltest.TestParserOpts`) accept binop
+  fill modifiers, which neither the compat server nor cerberus enables.
+  That is a PARSE acceptance difference, not an ANSWER difference (an
+  upstream parse rejection on a cerberus-only extension is a fact about the
+  fixture, not a parity failure), so it is not held to the same rule. See
+  [`compatibility.background.md`](compatibility.background.md#why-the-spec-oracle-runs-delayed-name-removal-off)
+  for the shape on which the engine settings diverge and why the server's
+  default won.
+- The oracle and the compat server read a keyword followed by a dot and a
+  digit (`bool.5`, `offset.5`) as a metric name, where cerberus reads the
+  keyword and a number, as a server without `promql-unquoted-utf8-names`
+  does ([`coverage.md`](coverage.md#promql-unquoted-names-cerberus-extension)).
+  That form changes the answer, so the tests that pin it
+  (`internal/api/prom/unquoted_names_test.go`) grade cerberus against a
+  server without the flag.
 
 ## Upstream-skip baseline (LogQL)
 
@@ -546,7 +554,8 @@ real bug rather than a silent wrong-rejection:
    by `test/regression/compat_rejection_parity_reference_test.go`:
 
    - the reference Prometheus runs with
-     `--enable-feature=promql-experimental-functions`, matching cerberus's
+     `--enable-feature=promql-experimental-functions` (and
+     `--enable-feature=promql-unquoted-utf8-names`), matching cerberus's
      own parser config, so a "both 4xx" verdict can never record agreement
      about a feature flag instead of about the guard under test;
    - the driver is given `-eval-time` inside the seeded fixture window, so

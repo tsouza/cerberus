@@ -135,9 +135,8 @@ func equalNameMatcher(ms []*labels.Matcher) string {
 func companionMatcherString(parser promparser.Parser, matcher, base, companion string) string {
 	trimmed := strings.TrimSpace(matcher)
 	// `__name__="<base>"` inside a `{…}` matcher group — rewrite the
-	// quoted value in place. This is the shape normalizeDottedSelectors
-	// produces and the shape Grafana's Metrics Explorer sometimes sends
-	// explicitly.
+	// quoted value in place. Grafana's Metrics Explorer sometimes sends
+	// this shape explicitly.
 	needle := `__name__="` + base + `"`
 	if strings.Contains(trimmed, needle) {
 		return strings.Replace(trimmed, needle, `__name__="`+companion+`"`, 1)
