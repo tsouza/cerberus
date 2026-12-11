@@ -53,6 +53,24 @@ func TestRunFailsClosed(t *testing.T) {
 		},
 		{name: "invalid flag", args: []string{"-no-such-flag"}, code: 2, want: "flag provided but not defined"},
 		{name: "declared without reference", args: []string{"-output", filepath.Join(t.TempDir(), "out"), "-declared", "x.json"}, code: 2, want: "-declared and -reference go together"},
+		{
+			name: "unknown reference",
+			args: []string{"-source", filepath.Join("..", "..", "query-corpus"), "-output", filepath.Join(t.TempDir(), "out"), "-declared", filepath.Join("..", "..", "declared-differences.json"), "-reference", "other"},
+			code: 1,
+			want: "unknown reference other",
+		},
+		{
+			name: "missing declared file",
+			args: []string{"-source", filepath.Join("..", "..", "query-corpus"), "-output", filepath.Join(t.TempDir(), "out"), "-declared", filepath.Join(t.TempDir(), "missing.json"), "-reference", "stock"},
+			code: 1,
+			want: "read declared differences",
+		},
+		{
+			name: "declared query outside the corpus",
+			args: []string{"-source", filepath.Join("..", "..", "query-corpus"), "-output", filepath.Join(t.TempDir(), "out"), "-declared", declaredOutsideCorpus(t), "-reference", "stock"},
+			code: 1,
+			want: "which is not a corpus query",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -119,4 +137,17 @@ func TestRunLeavesOutDeclaredDifferences(t *testing.T) {
 			}
 		})
 	}
+}
+
+// declaredOutsideCorpus writes a declared-differences file whose one query
+// is not in the repository corpus.
+func declaredOutsideCorpus(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "declared.json")
+	body := `{"differences":[{"query":"not_a_corpus_query","answers":{` +
+		`"cerberus":{"status":200,"data":[]},"stock":{"status":400,"error":"x"},"unquoted_names":{"status":200,"data":[]}}}]}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
