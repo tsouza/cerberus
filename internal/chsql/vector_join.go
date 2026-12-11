@@ -644,10 +644,10 @@ const (
 
 const (
 	// joinSeriesCountAlias is a side's count of distinct series in its
-	// row's group: uniqExact over the series identity for roleOne, the
-	// series sharing the row's match group and result label set for a
-	// "many" side under manyCollision, the literal 1 for every other
-	// roleMany side, which keeps one row per series.
+	// row's group, up to two: over its match key for a "one" side, over
+	// its result label set for a "many" side under manyCollision, and the
+	// literal 1 for every other roleMany side, which keeps one row per
+	// series.
 	joinSeriesCountAlias = "_join_n"
 	// joinDuplicateAlias is the "one" side's duplicate flag: 1 when the
 	// row's group holds more than one series, 0 otherwise.

@@ -281,6 +281,7 @@ func TestVectorMatchingParity_ChDB(t *testing.T) {
 		`dup_c > on(__name__, job) dup_c`,
 		`{__name__=~"dup_c|inc_b"} + on(__name__) {__name__=~"dup_c|inc_b"}`,
 		`{__name__=~"dup_c|inc_b"} > on(__name__) {__name__=~"dup_c|inc_b"}`,
+		`{__name__=~"dup_a|dup_c"} - on(__name__, job) {__name__=~"dup_a|dup_c"}`,
 		`{__name__=~"dup_c|inc_b"} + on(__name__, job) {__name__=~"dup_c|inc_b"}`,
 		`{__name__=~"dup_c|inc_b"} > on(__name__) group_left dup_c`,
 		`sp_m > on(__name__) sp_m`,
