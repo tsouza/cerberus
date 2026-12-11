@@ -161,6 +161,7 @@ func TestTrimOperatorsMatchReference_ChDB(t *testing.T) {
 		`trim_exp_hist </ trim_float`,
 		`trim_exp_hist >/ on(series) trim_float`,
 		`trim_exp_hist </ on(series) group_left trim_float`,
+		`trim_exp_hist >/ on(series) group_right trim_float`,
 		// A mixed float/histogram operand: histogram rows trimmed, float
 		// rows dropped.
 		`(trim_exp_hist or trim_other) </ 3`,

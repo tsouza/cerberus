@@ -34,7 +34,14 @@ type vmSeedSeries struct {
 	labels     map[string]string
 	value      float64
 	first, end time.Duration
+	// histogram makes the series a native histogram, seeded with
+	// vmHistogram instead of value.
+	histogram bool
 }
+
+// vmHistogram is every native-histogram series' sample: two
+// observations in the scale-0 bucket (1, 2].
+var vmHistogram = oracle.Histogram{Count: 2, Sum: 3, PositiveBuckets: []float64{2}}
 
 // vmSeriesSet is the shared seed of the vector-matching parity cases.
 //
@@ -53,16 +60,21 @@ func vmSeriesSet() []vmSeedSeries {
 		lateEnd     = 20 * time.Minute
 	)
 	return []vmSeedSeries{
-		{map[string]string{"__name__": "dup_b", "job": "x", "i": "1"}, 1, 0, firstWindow},
-		{map[string]string{"__name__": "dup_b", "job": "x", "i": "2"}, 2, 0, firstWindow},
-		{map[string]string{"__name__": "dup_a", "job": "y"}, 5, 0, firstWindow},
-		{map[string]string{"__name__": "dup_c", "job": "x"}, 10, 0, firstWindow},
-		{map[string]string{"__name__": "inc_a", "job": "x", "extra": "e1", "inst": "1"}, 5, 0, firstWindow},
-		{map[string]string{"__name__": "inc_a", "job": "x", "extra": "e2", "inst": "2"}, 6, 0, firstWindow},
-		{map[string]string{"__name__": "inc_b", "job": "x"}, 2, 0, firstWindow},
-		{map[string]string{"__name__": "stale_l", "job": "x"}, 3, 0, firstWindow},
-		{map[string]string{"__name__": "late_r", "job": "x", "i": "1"}, 7, 0, lateEnd},
-		{map[string]string{"__name__": "late_r", "job": "x", "i": "2"}, 8, lateStart, lateEnd},
+		{map[string]string{"__name__": "dup_b", "job": "x", "i": "1"}, 1, 0, firstWindow, false},
+		{map[string]string{"__name__": "dup_b", "job": "x", "i": "2"}, 2, 0, firstWindow, false},
+		{map[string]string{"__name__": "dup_a", "job": "y"}, 5, 0, firstWindow, false},
+		{map[string]string{"__name__": "dup_c", "job": "x"}, 10, 0, firstWindow, false},
+		{map[string]string{"__name__": "inc_a", "job": "x", "extra": "e1", "inst": "1"}, 5, 0, firstWindow, false},
+		{map[string]string{"__name__": "inc_a", "job": "x", "extra": "e2", "inst": "2"}, 6, 0, firstWindow, false},
+		{map[string]string{"__name__": "inc_b", "job": "x"}, 2, 0, firstWindow, false},
+		{map[string]string{"__name__": "stale_l", "job": "x"}, 3, 0, firstWindow, false},
+		{map[string]string{"__name__": "late_r", "job": "x", "i": "1"}, 7, 0, lateEnd, false},
+		{map[string]string{"__name__": "late_r", "job": "x", "i": "2"}, 8, lateStart, lateEnd, false},
+		// Native histograms: hdup_exp_hist duplicates the on(job) group
+		// {job="x"}, ha_exp_hist is alone in {job="y"}.
+		{map[string]string{"__name__": "hdup_exp_hist", "job": "x", "i": "1"}, 0, 0, firstWindow, true},
+		{map[string]string{"__name__": "hdup_exp_hist", "job": "x", "i": "2"}, 0, 0, firstWindow, true},
+		{map[string]string{"__name__": "ha_exp_hist", "job": "y"}, 0, 0, firstWindow, true},
 	}
 }
 
@@ -70,7 +82,7 @@ func vmSeriesSet() []vmSeedSeries {
 // seed, so both backends read one source of truth.
 func vmSeed(t *testing.T) (string, []oracle.Series) {
 	t.Helper()
-	var rows []string
+	var rows, histRows []string
 	var series []oracle.Series
 	for _, s := range vmSeriesSet() {
 		attrs := make([]string, 0, len(s.labels))
@@ -88,6 +100,14 @@ func vmSeed(t *testing.T) (string, []oracle.Series) {
 		os := oracle.Series{Labels: s.labels}
 		for at := s.first; at <= s.end; at += vmScrapeInterval {
 			stamp := vmSeedStart.Add(at)
+			if s.histogram {
+				h := vmHistogram
+				os.Points = append(os.Points, oracle.Point{TMillis: stamp.UnixMilli(), Histogram: &h})
+				histRows = append(histRows, fmt.Sprintf("('%s', map(%s), toDateTime64('%s', 9), %g, %g, %d, 0, %d, [%g], 0, [])",
+					s.labels["__name__"], strings.Join(attrs, ", "), stamp.Format("2006-01-02 15:04:05"),
+					h.Count, h.Sum, h.Scale, h.PositiveOffset, h.PositiveBuckets[0]))
+				continue
+			}
 			os.Points = append(os.Points, oracle.Point{TMillis: stamp.UnixMilli(), Value: s.value})
 			rows = append(rows, fmt.Sprintf("('%s', map(%s), toDateTime64('%s', 9), %s)",
 				s.labels["__name__"], strings.Join(attrs, ", "), stamp.Format("2006-01-02 15:04:05"),
@@ -100,8 +120,16 @@ func vmSeed(t *testing.T) (string, []oracle.Series) {
  ResourceAttributes Map(String,String) DEFAULT map(), ServiceName String DEFAULT '',
  TimeUnix DateTime64(9), Value Float64
 ) ENGINE=MergeTree ORDER BY (MetricName,Attributes,TimeUnix);
+CREATE TABLE otel_metrics_exponential_histogram (
+ MetricName String, Attributes Map(String,String),
+ ResourceAttributes Map(String,String) DEFAULT map(), ServiceName String DEFAULT '',
+ TimeUnix DateTime64(9), Count UInt64, Sum Float64, Scale Int32, ZeroCount UInt64,
+ PositiveOffset Int32, PositiveBucketCounts Array(UInt64), NegativeOffset Int32, NegativeBucketCounts Array(UInt64)
+) ENGINE=MergeTree ORDER BY (MetricName,Attributes,TimeUnix);
 INSERT INTO otel_metrics_gauge (MetricName,Attributes,TimeUnix,Value) VALUES
-` + strings.Join(rows, ",\n") + ";"
+` + strings.Join(rows, ",\n") + `;
+INSERT INTO otel_metrics_exponential_histogram (MetricName,Attributes,TimeUnix,Count,Sum,Scale,ZeroCount,PositiveOffset,PositiveBucketCounts,NegativeOffset,NegativeBucketCounts) VALUES
+` + strings.Join(histRows, ",\n") + ";"
 	return seed, series
 }
 
@@ -176,6 +204,11 @@ func TestVectorMatchingParity_ChDB(t *testing.T) {
 		`dup_b + ignoring(i) dup_c`,
 		`dup_a + ignoring(i) dup_b`,
 		`dup_b + ignoring(i) dup_a`,
+		// #4218 through the histogram-float join (every case answers
+		// empty or fails).
+		`hdup_exp_hist * on(job) dup_a`,
+		`ha_exp_hist * on(job) dup_b`,
+		`hdup_exp_hist * on(job) group_left nosuch`,
 		// #4219.
 		`inc_a * on(job) group_left(extra) inc_b`,
 		`inc_b * on(job) group_right(extra) inc_a`,
@@ -191,6 +224,16 @@ func TestVectorMatchingParity_ChDB(t *testing.T) {
 	var queries []vmQuery
 	for _, expr := range exprs {
 		queries = append(queries, instant(expr), ranged(expr))
+	}
+	// #4218 through the native-histogram group_x join, instant only: a
+	// range query over that join fails on its own (#4794).
+	for _, expr := range []string{
+		`hdup_exp_hist + on(job) group_left ha_exp_hist`,
+		`ha_exp_hist + on(job) group_left hdup_exp_hist`,
+		`hdup_exp_hist{i="9"} + on(job) group_left hdup_exp_hist`,
+		`hdup_exp_hist + on(job) group_right hdup_exp_hist{i="9"}`,
+	} {
+		queries = append(queries, instant(expr))
 	}
 	queries = append(
 		queries,

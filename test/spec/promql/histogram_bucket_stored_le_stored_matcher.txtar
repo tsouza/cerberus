@@ -1,0 +1,23 @@
+# An le matcher on the stored attribute value selects nothing: the bucket
+# bound is the only le a bucket series carries.
+
+-- query.promql --
+dupe_le_bucket{le="stored"}
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query
+scope: full
+-- seed --
+CREATE TABLE otel_metrics_histogram (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    Count UInt64,
+    Sum Float64,
+    BucketCounts Array(UInt64),
+    ExplicitBounds Array(Float64)
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+INSERT INTO otel_metrics_histogram VALUES
+    ('dupe_le', map('job', 'x', 'le', 'stored'), toDateTime64('2026-01-01 00:00:00', 9), 6, 7.0, [1, 2, 3], [1.0, 2.0]);
+-- expected_rows --
+[]

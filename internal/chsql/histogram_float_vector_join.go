@@ -2,6 +2,7 @@ package chsql
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 )
@@ -65,7 +66,7 @@ func (e *emitter) emitHistogramFloatVectorJoin(j *chplan.HistogramFloatVectorJoi
 		// carries no ArgAndMaxFusion field (cerberus issue #2764 scoped the
 		// fusion to chplan.VectorJoin only), so this side stays on the
 		// pre-fusion shape.
-		j.Match, j.MetricNameColumn, j.AttributesColumn, j.TimestampColumn, j.ValueColumn, j.StepAligned, false, false, j.Right, rightRole, rightGuard,
+		j.Match, j.MetricNameColumn, j.AttributesColumn, j.TimestampColumn, j.ValueColumn, j.StepAligned, false, histogramFloatVectorJoinNameSide(j) == "R", j.Right, rightRole, rightGuard,
 	)
 	if err != nil {
 		return err
@@ -76,6 +77,10 @@ func (e *emitter) emitHistogramFloatVectorJoin(j *chplan.HistogramFloatVectorJoi
 	for _, col := range cols {
 		if col == j.AttributesColumn {
 			selects = append(selects, As(histogramFloatVectorJoinOutputAttributesFrag(j), col))
+			continue
+		}
+		if col == j.MetricNameColumn {
+			selects = append(selects, As(qualColFrag(histogramFloatVectorJoinNameSide(j), col), col))
 			continue
 		}
 		selects = append(selects, As(qualColFrag("L", col), col))
@@ -176,6 +181,23 @@ func histogramFloatVectorJoinOutputAttributesFrag(j *chplan.HistogramFloatVector
 		oneSide = "L"
 	}
 	return includeOverlayAttributesFrag(manySide, oneSide, attrs, j.Include)
+}
+
+// histogramFloatVectorJoinNameSide is the side whose metric name the
+// join's MetricName column carries, per Prometheus's `resultMetric`: the
+// "many" side's (Right under CardOneToMany, whose labels seed the output),
+// unless `__name__` is a group_x include label, which takes it from the
+// "one" side. Whether the operator then drops the name is the caller's
+// decision (a scaling `*` / `/` drops it; a trim keeps it).
+func histogramFloatVectorJoinNameSide(j *chplan.HistogramFloatVectorJoin) string {
+	many := "L"
+	if j.Card == chplan.CardOneToMany {
+		many = "R"
+	}
+	if j.Card != chplan.CardOneToOne && slices.Contains(j.Include, metricNameLabel) {
+		return vectorJoinOneSide(many)
+	}
+	return many
 }
 
 // histogramFloatVectorJoinHistCols lists every field the join's Left

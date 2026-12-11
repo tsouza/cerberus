@@ -579,7 +579,8 @@ const (
 	// every duplicated group (joinSentinelAlias = 1).
 	guardOne
 	// guardOther marks the side opposite guardOne: every row carries the
-	// mark (joinMarkAlias) that pairs it with a same-step sentinel.
+	// marks (joinMarkAlias, joinSentinelMarkAlias) the ON clause pairs
+	// with the one side's own rows and with its same-step sentinels.
 	guardOther
 )
 
@@ -591,9 +592,17 @@ const (
 	// joinSentinelAlias is the "one" side's sentinel flag: 0 on every
 	// group's own row, 1 on the extra copy a duplicated group publishes.
 	joinSentinelAlias = "_join_g"
-	// joinMarkAlias is the other side's mark, the constant 0 every row
-	// carries; the ON clause pairs it with a sentinel's flag minus one.
+	// joinMarkAlias is the other side's own-row mark, the constant 0
+	// every row carries; the ON clause pairs it with the one side's own
+	// rows.
 	joinMarkAlias = "_join_mark"
+	// joinSentinelMarkAlias is the other side's sentinel mark, the
+	// constant 1 every row carries; the ON clause pairs it with the one
+	// side's sentinel copies. It is a column of its own rather than
+	// `_join_mark + 1` because ClickHouse casts a key column to one type
+	// across every disjunct of an OR join, and the sum's wider type
+	// would no longer match the flag's.
+	joinSentinelMarkAlias = "_join_sentinel_mark"
 )
 
 // joinSentinelFlags are the joinSentinelAlias values a group's rows carry:
@@ -648,7 +657,7 @@ func joinGuardColumnsFrags(role sideRole, guard joinGuardRole) []Frag {
 		)
 		cols = append(cols, As(Call("arrayJoin", flags), joinSentinelAlias))
 	case guardOther:
-		cols = append(cols, As(joinSentinelOwnRow, joinMarkAlias))
+		cols = append(cols, As(joinSentinelOwnRow, joinMarkAlias), As(joinSentinelCopy, joinSentinelMarkAlias))
 	}
 	return cols
 }
@@ -657,12 +666,12 @@ func joinGuardColumnsFrags(role sideRole, guard joinGuardRole) []Frag {
 // (leftGuard == guardNone) it is vectorMatchPredicateFrag unchanged. A
 // guarded join ORs two disjuncts:
 //
-//	(<match> [AND L.ts = R.ts] AND <other>.mark = <one>.flag)
-//	OR (<other>.mark + 1 = <one>.flag [AND L.ts = R.ts])
+//	(<match> [AND L.ts = R.ts] AND <other>._join_mark = <one>._join_g)
+//	OR (<other>._join_sentinel_mark = <one>._join_g [AND L.ts = R.ts])
 //
 // The first pairs matching rows, the "one" side's own rows only (flag 0
-// equals the mark). The second pairs every other-side row with each
-// sentinel copy (flag 1) at the same step, so a duplicated group reaches
+// equals the own-row mark). The second pairs every other-side row with
+// each sentinel copy (flag 1) at the same step, so a duplicated group reaches
 // the guard whenever the other operand is non-empty there. ClickHouse
 // requires an equality between the two tables in every disjunct, which
 // the mark/flag comparison supplies even for `on()`, whose label match is
@@ -682,7 +691,7 @@ func guardedMatchPredicateFrag(m chplan.VectorMatch, attrsCol, tsCol string, ste
 		matched = append(matched, matchKeyPredicateFrag(m, attrsCol))
 	}
 	matched = append(matched, Eq(mark, flag))
-	sentinel := []Frag{Eq(Add(mark, joinSentinelCopy), flag)}
+	sentinel := []Frag{Eq(qualColFrag(other, joinSentinelMarkAlias), flag)}
 	if stepAligned {
 		sameStep := Eq(qualColFrag("L", tsCol), qualColFrag("R", tsCol))
 		matched = append(matched, sameStep)

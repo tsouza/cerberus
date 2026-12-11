@@ -1,0 +1,41 @@
+# Count_values by(<label>) groups by the sample value, not the
+# stored label of the same name.
+
+-- query.promql --
+count_values by(job) ("job", cvtest)
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query
+scope: full
+-- seed --
+CREATE TABLE otel_metrics_gauge (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    Value Float64
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+INSERT INTO otel_metrics_gauge VALUES
+    ('cvtest', map('instance', 'i1', 'job', 'a'), toDateTime64('2026-01-01 00:00:00', 9), 1.0),
+    ('cvtest', map('instance', 'i1', 'job', 'a'), toDateTime64('2026-01-01 00:00:30', 9), 1.0),
+    ('cvtest', map('instance', 'i1', 'job', 'a'), toDateTime64('2026-01-01 00:01:00', 9), 1.0),
+    ('cvtest', map('instance', 'i1', 'job', 'a'), toDateTime64('2026-01-01 00:01:30', 9), 1.0),
+    ('cvtest', map('instance', 'i1', 'job', 'a'), toDateTime64('2026-01-01 00:02:00', 9), 1.0),
+    ('cvtest', map('instance', 'i1', 'job', 'a'), toDateTime64('2026-01-01 00:02:30', 9), 1.0),
+    ('cvtest', map('instance', 'i1', 'job', 'a'), toDateTime64('2026-01-01 00:03:00', 9), 1.0),
+    ('cvtest', map('instance', 'i1', 'job', 'a'), toDateTime64('2026-01-01 00:03:30', 9), 1.0),
+    ('cvtest', map('instance', 'i1', 'job', 'a'), toDateTime64('2026-01-01 00:04:00', 9), 1.0),
+    ('cvtest', map('instance', 'i1', 'job', 'a'), toDateTime64('2026-01-01 00:04:30', 9), 1.0),
+    ('cvtest', map('instance', 'i1', 'job', 'a'), toDateTime64('2026-01-01 00:05:00', 9), 1.0),
+    ('cvtest', map('instance', 'i2', 'job', 'b'), toDateTime64('2026-01-01 00:00:00', 9), 1.0),
+    ('cvtest', map('instance', 'i2', 'job', 'b'), toDateTime64('2026-01-01 00:00:30', 9), 1.0),
+    ('cvtest', map('instance', 'i2', 'job', 'b'), toDateTime64('2026-01-01 00:01:00', 9), 1.0),
+    ('cvtest', map('instance', 'i2', 'job', 'b'), toDateTime64('2026-01-01 00:01:30', 9), 1.0),
+    ('cvtest', map('instance', 'i2', 'job', 'b'), toDateTime64('2026-01-01 00:02:00', 9), 1.0),
+    ('cvtest', map('instance', 'i2', 'job', 'b'), toDateTime64('2026-01-01 00:02:30', 9), 1.0),
+    ('cvtest', map('instance', 'i2', 'job', 'b'), toDateTime64('2026-01-01 00:03:00', 9), 1.0),
+    ('cvtest', map('instance', 'i2', 'job', 'b'), toDateTime64('2026-01-01 00:03:30', 9), 1.0),
+    ('cvtest', map('instance', 'i2', 'job', 'b'), toDateTime64('2026-01-01 00:04:00', 9), 1.0),
+    ('cvtest', map('instance', 'i2', 'job', 'b'), toDateTime64('2026-01-01 00:04:30', 9), 1.0),
+    ('cvtest', map('instance', 'i2', 'job', 'b'), toDateTime64('2026-01-01 00:05:00', 9), 1.0);
+-- expected_rows --
+[]
