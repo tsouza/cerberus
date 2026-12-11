@@ -1593,10 +1593,9 @@ func (e *GuardError) Unwrap() error { return e.Err }
 // A guard plan that could not be emitted or executed is an internal
 // failure, not a domain violation, and keeps its own error shape.
 //
-// The values are handed to Check in the order ClickHouse returned them,
-// sorted by timestamp so a domain whose message names the FIRST
-// offending step (double_exponential_smoothing's does) names the same
-// step reference would.
+// The values are handed to Check sorted by timestamp, so a domain whose
+// message names the first offending step (double_exponential_smoothing's
+// does) names the earliest offending step of the guarded quantity.
 //
 // A guard carrying a Confirm plan is judged on Confirm's values once
 // Plan's are rejected; see [Guard.Confirm].

@@ -17,10 +17,12 @@ import (
 // into a Project that rewrites the Attributes Map(String, String) via a
 // chplan.LabelReplace expression. PromQL's parser already validates the
 // arg shape (5 args; arg 0 is an instant-vector; args 1..4 are
-// StringLiterals), but the parser's static check lives behind
-// `parser.Check` which `parser.ParseExpr` does not run on lone Calls in
-// every code path — so we re-assert the StringLiteral shape here with
-// clear errors instead of panicking on a bad cast.
+// string-typed, a string literal possibly in parentheses), but the
+// parser's static check lives behind `parser.Check` which
+// `parser.ParseExpr` does not run on lone Calls in every code path — so
+// [stringArg] re-asserts the shape here with clear errors instead of
+// panicking on a bad cast, and [checkLabelReplaceArgs] applies
+// reference's argument checks.
 func lowerLabelReplace(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	return lowerLabelCall(c, s, func() (chplan.Node, error) { return lower(c.Args[0], s, ctx) })
 }

@@ -45,7 +45,9 @@ type caseResult struct {
 	RefErrorType      string `json:"refErrorType"`
 	CerberusStatus    int    `json:"cerberusStatus"`
 	CerberusErrorType string `json:"cerberusErrorType"`
-	Pass              bool   `json:"pass"`
+	// Detail names a request that got no Prometheus envelope back.
+	Detail string `json:"detail,omitempty"`
+	Pass   bool   `json:"pass"`
 }
 
 func run(args []string) error {
@@ -77,18 +79,18 @@ func run(args []string) error {
 			continue
 		}
 		r := caseResult{Query: c.Query, ExpectStatus: c.ExpectStatus, ExpectErrorType: c.ExpectErrorType}
-		if r.RefStatus, r.RefErrorType, err = query(client, *ref, c.Query, evalTime); err != nil {
-			return fmt.Errorf("reference %q: %w", c.Query, err)
+		var refErr, cerbErr error
+		r.RefStatus, r.RefErrorType, refErr = query(client, *ref, c.Query, evalTime)
+		r.CerberusStatus, r.CerberusErrorType, cerbErr = query(client, *cerberus, c.Query, evalTime)
+		if err := errors.Join(prefixErr("reference", refErr), prefixErr("cerberus", cerbErr)); err != nil {
+			r.Detail = err.Error()
 		}
-		if r.CerberusStatus, r.CerberusErrorType, err = query(client, *cerberus, c.Query, evalTime); err != nil {
-			return fmt.Errorf("cerberus %q: %w", c.Query, err)
-		}
-		r.Pass = r.RefStatus == c.ExpectStatus && r.RefErrorType == c.ExpectErrorType &&
+		r.Pass = r.Detail == "" && r.RefStatus == c.ExpectStatus && r.RefErrorType == c.ExpectErrorType &&
 			r.CerberusStatus == c.ExpectStatus && r.CerberusErrorType == c.ExpectErrorType
 		if !r.Pass {
 			failed++
-			fmt.Fprintf(os.Stderr, "    [mismatch] %s: want %d %s; reference %d %s; cerberus %d %s\n",
-				c.Query, c.ExpectStatus, c.ExpectErrorType, r.RefStatus, r.RefErrorType, r.CerberusStatus, r.CerberusErrorType)
+			fmt.Fprintf(os.Stderr, "    [mismatch] %s: want %d %s; reference %d %s; cerberus %d %s %s\n",
+				c.Query, c.ExpectStatus, c.ExpectErrorType, r.RefStatus, r.RefErrorType, r.CerberusStatus, r.CerberusErrorType, r.Detail)
 		}
 		results = append(results, r)
 	}
@@ -131,4 +133,12 @@ func query(client *http.Client, base, q string, t time.Time) (int, string, error
 		return 0, "", fmt.Errorf("status %d, body is not a Prometheus envelope: %w", resp.StatusCode, err)
 	}
 	return resp.StatusCode, envelope.ErrorType, nil
+}
+
+// prefixErr names which backend a request error came from; nil stays nil.
+func prefixErr(backend string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s: %w", backend, err)
 }

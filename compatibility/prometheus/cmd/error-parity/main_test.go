@@ -59,6 +59,7 @@ func TestRun(t *testing.T) {
 		{"both answer the pinned 422 execution", backend(t, http.StatusUnprocessableEntity, "execution"), ""},
 		{"cerberus 502 internal", backend(t, http.StatusBadGateway, "internal"), "answered other than the corpus pins"},
 		{"cerberus 422 with another errorType", backend(t, http.StatusUnprocessableEntity, "bad_data"), "answered other than the corpus pins"},
+		{"cerberus unreachable", "http://127.0.0.1:1", "answered other than the corpus pins"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
