@@ -549,7 +549,7 @@ The calibration and its measurements are recorded with the constant in
 ### ClickHouse read limits
 
 Cerberus stamps no read limit, but the ClickHouse user it connects as can
-carry one in its settings profile: `max_rows_to_read` /
+carry one among its profile settings: `max_rows_to_read` /
 `max_rows_to_read_leaf` (and the row limits of the same family, such as
 `max_rows_to_group_by` with `group_by_overflow_mode = 'throw'`) refuse a
 query with code 158 `TOO_MANY_ROWS`, and `max_bytes_to_read` /

@@ -67,11 +67,11 @@ func TestLowerOuterRangeFnOverSubquery_PinnedRangeModeWidensByOffsetPlusRange(t 
 		t.Fatal("no inner RangeWindow found under the outer reducer's Input")
 	}
 	wantStart := pinnedTS.Add(-offset).Add(-subRange)
-	if !inner.Start.Equal(wantStart) {
-		t.Errorf("inner.Start = %s, want %s (pinnedTS - offset - subRange) — "+
+	if got := innerReadStart(inner); !got.Equal(wantStart) {
+		t.Errorf("inner read start = %s, want %s (pinnedTS - offset - subRange) — "+
 			"mutants on subquery.go:`case rangeMode && pinned:`'s widenSubquerySpine call "+
 			"would yield %s (pinnedTS + offset - subRange)",
-			inner.Start, wantStart, pinnedTS.Add(offset).Add(-subRange))
+			got, wantStart, pinnedTS.Add(offset).Add(-subRange))
 	}
 }
 
@@ -108,10 +108,10 @@ func TestLowerAbsentOverTimeOverSubquery_RangeModeWidensByOffsetPlusRange(t *tes
 		t.Fatal("no RangeWindow found under AbsentOverTime.Input")
 	}
 	wantStart := start.Add(-offset).Add(-subRange)
-	if !inner.Start.Equal(wantStart) {
-		t.Errorf("inner.Start = %s, want %s (ctx.start - offset - subRange) — "+
+	if got := innerReadStart(inner); !got.Equal(wantStart) {
+		t.Errorf("inner read start = %s, want %s (ctx.start - offset - subRange) — "+
 			"mutants on subquery.go:`widenSubquerySpineReadBy(a.Input, ctx.start, ctx.end, a.Offset, sub.Range)` would yield %s (ctx.start + offset - subRange)",
-			inner.Start, wantStart, start.Add(offset).Add(-subRange))
+			got, wantStart, start.Add(offset).Add(-subRange))
 	}
 }
 
@@ -147,10 +147,10 @@ func TestLowerAbsentOverTimeOverSubquery_InstantModeWidensByOffsetPlusRange(t *t
 		t.Fatal("no RangeWindow found under AbsentOverTime.Input")
 	}
 	wantStart := evalTS.Add(-offset).Add(-subRange)
-	if !inner.Start.Equal(wantStart) {
-		t.Errorf("inner.Start = %s, want %s (a.End - offset - subRange) — "+
+	if got := innerReadStart(inner); !got.Equal(wantStart) {
+		t.Errorf("inner read start = %s, want %s (a.End - offset - subRange) — "+
 			"mutants on subquery.go:`widenSubquerySpineReadBy(a.Input, a.End, a.End, a.Offset, sub.Range)` would yield %s (a.End + offset - subRange)",
-			inner.Start, wantStart, evalTS.Add(offset).Add(-subRange))
+			got, wantStart, evalTS.Add(offset).Add(-subRange))
 	}
 }
 
