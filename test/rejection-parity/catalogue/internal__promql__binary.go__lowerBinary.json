@@ -9,6 +9,7 @@
       "evidence": {
         "guard": [
           "past returning if v, ok := TryFoldScalar(b); ok",
+          "past returning if plan, matched, err := lowerExpHistogramDroppingShape(b, s, ctx); matched",
           "past returning if b.Op.IsSetOperator()",
           "past returning if err != nil",
           "case lhsIsScalar \u0026\u0026 rhsIsScalar of switch"

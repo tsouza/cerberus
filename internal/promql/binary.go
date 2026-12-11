@@ -46,6 +46,16 @@ func lowerBinary(b *parser.BinaryExpr, s schema.Metrics, ctx lowerCtx) (chplan.N
 		return syntheticScalarVector(&chplan.LitFloat{V: v}, nil, s, ctx), nil
 	}
 
+	// A binary operator reference Prometheus answers by dropping every
+	// sample — an incompatible histogram/float or histogram/histogram
+	// operand pair — is answered empty wherever it sits, not only at the
+	// query root [lowerRoot] sweeps. Nested, it reaches this generic
+	// lowering through the operand of an enclosing operator or function,
+	// whose histogram operand the float lowering below cannot read.
+	if plan, matched, err := lowerExpHistogramDroppingShape(b, s, ctx); matched {
+		return plan, err
+	}
+
 	// Vector set operators (`and` / `or` / `unless`) take a separate
 	// path: their result rows come from one side verbatim (and / unless)
 	// or are a union of both sides (or) — there's no per-pair value
