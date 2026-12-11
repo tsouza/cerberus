@@ -199,6 +199,24 @@ configuration names `"a"`. `internal/promql/promparse`'s
 all three configurations and fails when this section and the parser
 disagree.
 
+#### Declared differences in the compatibility lane
+
+The PromQL compatibility lane runs its corpus against two reference
+servers: Prometheus with its default flags, and Prometheus with
+`promql-unquoted-utf8-names`. Every corpus query cerberus answers
+differently from one of them is a declared difference, listed below and in
+`compatibility/prometheus/declared-differences.json` with the concrete
+answer of each server. That server's corpus run leaves the query out, and
+the lane asks it of cerberus and of both references on every run and fails
+when any answer is not the recorded one. Any other difference from either
+reference fails the lane. A cell is the HTTP status of an instant
+`/api/v1/query` at the lane's end time, marked `(differs)` where the
+reference's answer is not cerberus's.
+
+| Query                                                        | Prometheus default | Cerberus | Prometheus with `promql-unquoted-utf8-names` |
+| ------------------------------------------------------------ | ------------------ | -------- | -------------------------------------------- |
+| `sum(compat.meta.dotted)`                                    | 400 (differs)      | 200      | 200                                          |
+
 ## Per-symbol tables
 
 The tables below are generated from the inventory, as is the summary table

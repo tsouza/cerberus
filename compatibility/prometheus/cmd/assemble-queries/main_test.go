@@ -4,8 +4,14 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/tsouza/cerberus/compatibility/prometheus/declared"
+	"github.com/tsouza/cerberus/compatibility/prometheus/querycorpus"
 )
 
 func TestRunAssemblesRepositoryCorpus(t *testing.T) {
@@ -46,6 +52,7 @@ func TestRunFailsClosed(t *testing.T) {
 			want: "assemble PromQL compatibility corpus",
 		},
 		{name: "invalid flag", args: []string{"-no-such-flag"}, code: 2, want: "flag provided but not defined"},
+		{name: "declared without reference", args: []string{"-output", filepath.Join(t.TempDir(), "out"), "-declared", "x.json"}, code: 2, want: "-declared and -reference go together"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -56,6 +63,59 @@ func TestRunFailsClosed(t *testing.T) {
 			}
 			if !strings.Contains(stderr.String(), tt.want) {
 				t.Fatalf("run() stderr = %q, want substring %q", stderr.String(), tt.want)
+			}
+		})
+	}
+}
+
+// TestRunLeavesOutDeclaredDifferences assembles the repository corpus for
+// each reference and requires it to hold every corpus case except the
+// queries declared different from that reference.
+func TestRunLeavesOutDeclaredDifferences(t *testing.T) {
+	t.Parallel()
+
+	declaredPath := filepath.Join("..", "..", "declared-differences.json")
+	f, err := declared.Load(declaredPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, all, err := querycorpus.Load(filepath.Join("..", "..", "query-corpus"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, reference := range declared.References {
+		t.Run(reference, func(t *testing.T) {
+			t.Parallel()
+			output := filepath.Join(t.TempDir(), "queries.yml")
+			var stderr bytes.Buffer
+			if code := run([]string{"-source", filepath.Join("..", "..", "query-corpus"), "-output", output, "-declared", declaredPath, "-reference", reference}, &stderr); code != 0 {
+				t.Fatalf("run() code = %d, stderr = %q", code, stderr.String())
+			}
+			raw, err := os.ReadFile(output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				TestCases []querycorpus.Case `yaml:"test_cases"`
+			}
+			if err := yaml.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+			excluded, err := f.Excluded(reference)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(excluded) == 0 {
+				t.Fatalf("no query is declared different from %s; the run would leave nothing out", reference)
+			}
+			var want []querycorpus.Case
+			for _, c := range all {
+				if !excluded[c.Query] {
+					want = append(want, c)
+				}
+			}
+			if !reflect.DeepEqual(got.TestCases, want) {
+				t.Fatalf("assembled %d cases, want the %d corpus cases not declared different from %s", len(got.TestCases), len(want), reference)
 			}
 		})
 	}

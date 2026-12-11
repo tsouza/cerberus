@@ -3,12 +3,15 @@
 # Pointed at by `.github/scripts/run-prometheus-compatibility.mjs`; consumed by the upstream
 # `promql-compliance-tester` binary at compatibility/prometheus/upstream/promql/cmd/.
 #
-# Reference target  = stock Prometheus on the docker-compose stack
+# Reference target  = stock Prometheus (default flags) on the docker-compose stack
 # Test target       = cerberus on the docker-compose stack
 #
 # Both ingest the same deterministic OTel fixture. Every difference in
 # results is a real bug to fix at the source (cerberus code, seed, or
-# upstream Prom). No expected-failures allow-list.
+# upstream Prom), except a query declared in declared-differences.json,
+# which the harness leaves out of this run and pins to both servers'
+# answers instead. test-cerberus-unquoted-names.yml is the same wiring
+# against the reference with promql-unquoted-utf8-names.
 
 reference_target_config:
   query_url: 'http://localhost:29090'

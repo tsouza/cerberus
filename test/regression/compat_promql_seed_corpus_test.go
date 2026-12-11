@@ -17,6 +17,7 @@ import (
 	"github.com/tsouza/cerberus/compatibility/prometheus/querycorpus"
 	"github.com/tsouza/cerberus/internal/api/format"
 	"github.com/tsouza/cerberus/internal/promql"
+	"github.com/tsouza/cerberus/internal/promql/promparse"
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
@@ -526,7 +527,9 @@ func parseCorpusMetricNames(t *testing.T) (referenced, usedVariants map[string]b
 		t.Fatalf("%s decoded to zero test cases", compatCorpusDir)
 	}
 
-	parser := promparser.NewParser(promparser.Options{EnableExperimentalFunctions: true})
+	// Cerberus's own parser: the corpus is what cerberus is asked, bare
+	// dotted names included.
+	parser := promparse.New()
 	referenced = map[string]bool{}
 	usedVariants = map[string]bool{}
 	parsed := 0

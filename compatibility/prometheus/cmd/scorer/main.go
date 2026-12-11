@@ -115,11 +115,15 @@ func run() error {
 		scorePath  = flag.String("score", "", "shields.io endpoint-badge score JSON output (required)")
 		casesPath  = flag.String("cases", "", "per-case parity sidecar JSON output (required)")
 		label      = flag.String("label", "PromQL compat", "badge label text")
+		head       = flag.String("head", defaultHeadName, "parity head the cases are recorded under: "+defaultHeadName+" (the reference with default flags) or "+unquotedNamesHeadName)
 	)
 	flag.Parse()
 
 	if *reportPath == "" || *scorePath == "" || *casesPath == "" {
 		return errors.New("all of -report, -score and -cases are required")
+	}
+	if *head != defaultHeadName && *head != unquotedNamesHeadName {
+		return fmt.Errorf("-head %q: want %s or %s", *head, defaultHeadName, unquotedNamesHeadName)
 	}
 
 	data, err := os.ReadFile(*reportPath) //nolint:gosec // CLI-supplied trusted path
@@ -137,7 +141,7 @@ func run() error {
 	if err := score.Write(*scorePath, s); err != nil {
 		return fmt.Errorf("write score: %w", err)
 	}
-	if err := score.WriteCases(*casesPath, headName, caseSet(env.Results)); err != nil {
+	if err := score.WriteCases(*casesPath, *head, caseSet(env.Results)); err != nil {
 		return fmt.Errorf("write cases: %w", err)
 	}
 
@@ -148,10 +152,16 @@ func run() error {
 	return nil
 }
 
-// headName is the harness identifier the ratchet keys its baseline
-// entry on; it must match compatibility/parity-baseline/'s reconstructed
-// heads.<name> and the workflow's HEAD env var.
-const headName = "prometheus"
+// defaultHeadName and unquotedNamesHeadName are the harness identifiers the
+// ratchet keys its baseline entries on, one per reference server: the
+// corpus run against Prometheus with its default flags, and the one against
+// Prometheus with promql-unquoted-utf8-names. Each must match
+// compatibility/parity-baseline/'s reconstructed heads.<name> and the
+// workflow's HEAD env var.
+const (
+	defaultHeadName       = "prometheus"
+	unquotedNamesHeadName = "prometheus-unquoted-names"
+)
 
 // caseSet reduces the report rows to (identity, agreed) pairs. Every
 // row becomes a case — including the ones that diverged, because the

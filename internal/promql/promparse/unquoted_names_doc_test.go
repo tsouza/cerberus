@@ -121,10 +121,9 @@ func TestUnquotedNamesExtensionDocumented(t *testing.T) {
 	}
 }
 
-// markdownSection returns the text from heading to the next heading of the
-// same or a higher level, and whether heading occurs as a line.
+// markdownSection returns the text from heading to the next heading, and
+// whether heading occurs as a line.
 func markdownSection(doc, heading string) (string, bool) {
-	level := strings.Index(heading, " ")
 	lines := strings.Split(doc, "\n")
 	for i, line := range lines {
 		if line != heading {
@@ -132,7 +131,7 @@ func markdownSection(doc, heading string) (string, bool) {
 		}
 		end := len(lines)
 		for j := i + 1; j < len(lines); j++ {
-			if h := strings.Index(lines[j], "# "); h >= 0 && h < level && strings.Trim(lines[j][:h+1], "#") == "" {
+			if strings.HasPrefix(lines[j], "#") {
 				end = j
 				break
 			}

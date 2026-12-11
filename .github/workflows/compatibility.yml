@@ -320,6 +320,16 @@ jobs:
           REPORT: compatibility/prometheus/report.json
           SCORE: compatibility/prometheus/compat-score.json
 
+      - name: Summarise the unquoted-names report and append its score to step summary
+        # The same corpus against the second reference, Prometheus with
+        # promql-unquoted-utf8-names (run-prometheus-compatibility.mjs).
+        if: always()
+        run: node .github/scripts/compat-step-summary.mjs
+        env:
+          HEAD: prometheus-unquoted-names
+          REPORT: compatibility/prometheus/report-unquoted-names.json
+          SCORE: compatibility/prometheus/compat-score-unquoted-names.json
+
       - name: Parity-regression ratchet
         # GATE: this is what makes compatibility/prometheus a real
         # source-of-truth check rather than an informational badge. PR
@@ -342,6 +352,16 @@ jobs:
           SCORE: compatibility/prometheus/compat-score.json
           CASES: compatibility/prometheus/compat-cases.json
 
+      - name: Parity-regression ratchet (unquoted-names reference)
+        # The same gate over the run against Prometheus with
+        # promql-unquoted-utf8-names, on its own baseline head.
+        if: steps.compat.outcome == 'success'
+        run: node .github/scripts/compat-ratchet.mjs
+        env:
+          HEAD: prometheus-unquoted-names
+          SCORE: compatibility/prometheus/compat-score-unquoted-names.json
+          CASES: compatibility/prometheus/compat-cases-unquoted-names.json
+
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v7
@@ -359,6 +379,9 @@ jobs:
             compatibility/prometheus/report.json
             compatibility/prometheus/compat-score.json
             compatibility/prometheus/compat-cases.json
+            compatibility/prometheus/report-unquoted-names.json
+            compatibility/prometheus/compat-score-unquoted-names.json
+            compatibility/prometheus/compat-cases-unquoted-names.json
           if-no-files-found: warn
           retention-days: 30
 
@@ -372,6 +395,14 @@ jobs:
         env:
           HEAD: prometheus
           SRC: compatibility/prometheus/compat-score.json
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node .github/scripts/compat-publish-score.mjs
+
+      - name: Publish the unquoted-names score to compat-scores branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          HEAD: prometheus-unquoted-names
+          SRC: compatibility/prometheus/compat-score-unquoted-names.json
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node .github/scripts/compat-publish-score.mjs
 
@@ -483,6 +514,16 @@ jobs:
           TITLE: compatibility/prometheus-forced-route (CERBERUS_EVAL_ROUTE=sharded)
           LABEL: prometheus (route B)
 
+      - name: Summarise the unquoted-names report and append its score to step summary
+        if: always()
+        run: node .github/scripts/compat-step-summary.mjs
+        env:
+          HEAD: prometheus-unquoted-names
+          SCORE: compatibility/prometheus/compat-score-unquoted-names.json
+          REPORT: compatibility/prometheus/report-unquoted-names.json
+          TITLE: compatibility/prometheus-forced-route, unquoted-names reference (CERBERUS_EVAL_ROUTE=sharded)
+          LABEL: prometheus-unquoted-names (route B)
+
       - name: Parity-regression ratchet (vs the same quickstart-lane baseline)
         # Gates on case IDENTITY against compatibility/parity-baseline/'s
         # `prometheus` roster — the same corpus, forced down route B.
@@ -498,6 +539,14 @@ jobs:
           SCORE: compatibility/prometheus/compat-score.json
           CASES: compatibility/prometheus/compat-cases.json
 
+      - name: Parity-regression ratchet (unquoted-names reference)
+        if: steps.compat.outcome == 'success'
+        run: node .github/scripts/compat-ratchet.mjs
+        env:
+          HEAD: prometheus-unquoted-names
+          SCORE: compatibility/prometheus/compat-score-unquoted-names.json
+          CASES: compatibility/prometheus/compat-cases-unquoted-names.json
+
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v7
@@ -506,6 +555,8 @@ jobs:
           path: |
             compatibility/prometheus/report.json
             compatibility/prometheus/compat-score.json
+            compatibility/prometheus/report-unquoted-names.json
+            compatibility/prometheus/compat-score-unquoted-names.json
           if-no-files-found: warn
           retention-days: 30
 
@@ -651,6 +702,16 @@ jobs:
           TITLE: compatibility/prometheus-floor (ClickHouse 26.3)
           LABEL: prometheus (floor)
 
+      - name: Summarise the unquoted-names report and append its score to step summary
+        if: always()
+        run: node .github/scripts/compat-step-summary.mjs
+        env:
+          HEAD: prometheus-unquoted-names
+          SCORE: compatibility/prometheus/compat-score-unquoted-names.json
+          REPORT: compatibility/prometheus/report-unquoted-names.json
+          TITLE: compatibility/prometheus-floor, unquoted-names reference (ClickHouse 26.3)
+          LABEL: prometheus-unquoted-names (floor)
+
       - name: Parity-regression ratchet (vs the same quickstart-lane baseline)
         # Gates on case IDENTITY against compatibility/parity-baseline/'s
         # `prometheus` roster — the same file/head compatibility/prometheus
@@ -664,6 +725,14 @@ jobs:
           SCORE: compatibility/prometheus/compat-score.json
           CASES: compatibility/prometheus/compat-cases.json
 
+      - name: Parity-regression ratchet (unquoted-names reference)
+        if: steps.compat.outcome == 'success'
+        run: node .github/scripts/compat-ratchet.mjs
+        env:
+          HEAD: prometheus-unquoted-names
+          SCORE: compatibility/prometheus/compat-score-unquoted-names.json
+          CASES: compatibility/prometheus/compat-cases-unquoted-names.json
+
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v7
@@ -673,6 +742,9 @@ jobs:
             compatibility/prometheus/report.json
             compatibility/prometheus/compat-score.json
             compatibility/prometheus/compat-cases.json
+            compatibility/prometheus/report-unquoted-names.json
+            compatibility/prometheus/compat-score-unquoted-names.json
+            compatibility/prometheus/compat-cases-unquoted-names.json
           if-no-files-found: warn
           retention-days: 30
 

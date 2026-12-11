@@ -40,11 +40,11 @@ below).
 > *any* numeric parity diff (`FAIL_ON_DIFF=1`) under the same release-gate
 > posture. See [CI integration](#ci-integration).
 
-| Harness | Location                    | Reference backend                  | Corpus source                                                                                |
-| ------- | --------------------------- | ---------------------------------- | -------------------------------------------------------------------------------------------- |
-| PromQL  | `compatibility/prometheus/` | Reference Prometheus on `:29090`   | [`prometheus/compliance`](https://github.com/prometheus/compliance) submodule under upstream |
-| LogQL   | `compatibility/loki/`       | Reference Loki on `:23100`         | `grafana/loki` `v3.7.1` `pkg/logql/bench` from the module cache plus `cerberus-queries/`     |
-| TraceQL | `compatibility/tempo/`      | Reference Tempo on `:23200`        | Cerberus-owned TXTAR corpus under `compatibility/tempo/driver/corpus/`                       |
+| Harness | Location                    | Reference backend                                                                            | Corpus source                                                                                |
+| ------- | --------------------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| PromQL  | `compatibility/prometheus/` | Reference Prometheus on `:29090` (default flags) and `:29092` (`promql-unquoted-utf8-names`) | [`prometheus/compliance`](https://github.com/prometheus/compliance) submodule under upstream |
+| LogQL   | `compatibility/loki/`       | Reference Loki on `:23100`                                                                   | `grafana/loki` `v3.7.1` `pkg/logql/bench` from the module cache plus `cerberus-queries/`     |
+| TraceQL | `compatibility/tempo/`      | Reference Tempo on `:23200`                                                                  | Cerberus-owned TXTAR corpus under `compatibility/tempo/driver/corpus/`                       |
 
 Scores are published to the orphan
 [`compat-scores`](https://github.com/tsouza/cerberus/tree/compat-scores)
@@ -60,11 +60,30 @@ branch as shields.io badge JSON; the README shows them live. On
   PromLabs / CNCF Prometheus Conformance Program tool, vendored as the
   `prometheus/compliance` submodule under
   `compatibility/prometheus/upstream/`. Not a cerberus-authored diff.
-- **Reference**: a real `prom/prometheus` container seeded with the
+- **References**: two real `prom/prometheus` containers seeded with the
   *same* fixture as cerberus's ClickHouse (the seeder reads the CH rows
-  back and mirrors them into Prometheus over remote-write — see
-  `compatibility/prometheus/cmd/seed/prom_remote.go` — so both backends answer from byte-identical
-  data).
+  back and mirrors them into each Prometheus over remote-write — see
+  `compatibility/prometheus/cmd/seed/prom_remote.go` — so every backend
+  answers from byte-identical data). The `prometheus` service on `:29090`
+  runs Prometheus's default flags (plus
+  `promql-experimental-functions`); the `prometheus-unquoted-names`
+  service on `:29092` adds `promql-unquoted-utf8-names`, the parser mode
+  cerberus runs ([`coverage.md`](coverage.md#promql-unquoted-names-cerberus-extension)).
+  The tester runs the corpus against each (`test-cerberus.yml`,
+  `test-cerberus-unquoted-names.yml`), into its own report, badge and
+  parity head: `prometheus` and `prometheus-unquoted-names`.
+- **Declared differences**: a corpus query cerberus answers differently
+  from one reference on purpose is declared in
+  `compatibility/prometheus/declared-differences.json` with the concrete
+  answer of cerberus and of both references to an instant query at the
+  lane's end time, and listed in
+  [`coverage.md`](coverage.md#declared-differences-in-the-compatibility-lane).
+  The corpus run of that reference leaves it out
+  (`cmd/assemble-queries -declared`), and `cmd/declared-differences` asks
+  every declared query of all three servers on every run and fails when
+  any answer is not the recorded one, so a declared difference is
+  re-proven in both directions and a new, undeclared one fails the run
+  like any other diff.
 - **Corpus**: vendored
   [`prometheus/compliance/promql/promql-test-queries.yml`](https://github.com/prometheus/compliance),
   template-expanded to concrete cases, plus a small cerberus-owned tail for
@@ -645,7 +664,8 @@ Four verdicts, all fatal:
 The rosters live in
 [`compatibility/parity-baseline/`](../compatibility/parity-baseline/manifest.json).
 The shared loader reconstructs `heads.<name>.{passed,total,cases}`, one
-entry per head (`prometheus`, `loki`, `tempo`, `tempo-grpc`). Their sizes
+entry per head (`prometheus`, `prometheus-unquoted-names`, `loki`, `tempo`,
+`tempo-grpc`). Their sizes
 are stated there and nowhere else: the selected head's deterministic
 buckets are synced from its `compat-cases.json`, and `doc-counts.mjs`
 fails the build if a second copy of one of those counts comes back into

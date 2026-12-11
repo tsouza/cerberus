@@ -2,7 +2,11 @@
 #
 # Services:
 #   clickhouse    OTel-schema CH instance (auth: cerberus/cerberus, db: otel)
-#   prometheus    reference Prom, listens on :29090 (matches test-cerberus.yml)
+#   prometheus    reference Prom with default flags, listens on :29090
+#                 (matches test-cerberus.yml)
+#   prometheus-unquoted-names
+#                 reference Prom with promql-unquoted-utf8-names, listens on
+#                 :29092 (matches test-cerberus-unquoted-names.yml)
 #   cerberus      cerberus under test, listens on :29091 (matches
 #                 test-cerberus.yml)
 #
@@ -89,15 +93,36 @@ services:
       # test/regression/compat_rejection_parity_reference_test.go pins
       # the flag.
       - --enable-feature=promql-experimental-functions
-      # Cerberus parses unquoted Unicode letters and dots in names
-      # (internal/promql/promparse.Options, EnableUnquotedUTF8Names), so
-      # the reference does too. internal/promql/promparse's
-      # TestUnquotedNamesExtensionDocumented pins the flag.
-      - --enable-feature=promql-unquoted-utf8-names
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:
       - "29090:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  prometheus-unquoted-names:
+    # The second reference: the `prometheus` server above with
+    # promql-unquoted-utf8-names on, the parser mode cerberus runs
+    # (internal/promql/promparse.Options, EnableUnquotedUTF8Names). The
+    # harness runs the corpus against both servers; a query cerberus answers
+    # differently from one of them is a declared difference
+    # (declared-differences.json). internal/promql/promparse's
+    # TestUnquotedNamesExtensionDocumented pins the flag.
+    image: prom/prometheus:v3.16.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-remote-write-receiver
+      - --web.listen-address=:9090
+      - --enable-feature=promql-experimental-functions
+      - --enable-feature=promql-unquoted-utf8-names
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "29092:9090"
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/ready"]
       interval: 2s
