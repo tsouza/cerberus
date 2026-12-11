@@ -1,0 +1,36 @@
+-- query.promql --
+latency_exp_hist + on(service) group_left(region) baseline_exp_hist
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query_range
+scope: full
+-- range_step --
+1m
+-- seed --
+CREATE TABLE otel_metrics_exponential_histogram (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    Count UInt64,
+    Sum Float64,
+    Scale Int32,
+    ZeroCount UInt64,
+    PositiveOffset Int32,
+    PositiveBucketCounts Array(UInt64),
+    NegativeOffset Int32,
+    NegativeBucketCounts Array(UInt64)
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+-- The range-mode sibling of exp_histogram_binop_add_group_left.txtar:
+-- every step merges the "one" side's histogram onto each "many" series,
+-- and each merged sample keeps its step's timestamp. The "many" side
+-- changes between steps so a step that read another step's sample would
+-- show.
+INSERT INTO otel_metrics_exponential_histogram VALUES
+    ('latency_exp_hist',  map('service', 'api', 'pod', 'pod-1'), toDateTime64('2026-01-01 00:00:00', 9), 10, 1.0, 0, 0, 0, [1, 2],   0, []),
+    ('latency_exp_hist',  map('service', 'api', 'pod', 'pod-1'), toDateTime64('2026-01-01 00:02:00', 9), 12, 1.5, 0, 0, 0, [2, 3],   0, []),
+    ('latency_exp_hist',  map('service', 'api', 'pod', 'pod-2'), toDateTime64('2026-01-01 00:00:00', 9), 20, 2.0, 0, 0, 0, [3, 4],   0, []),
+    ('latency_exp_hist',  map('service', 'api', 'pod', 'pod-2'), toDateTime64('2026-01-01 00:03:00', 9), 26, 3.0, 0, 0, 0, [5, 6],   0, []),
+    ('baseline_exp_hist', map('service', 'api', 'region', 'us'), toDateTime64('2026-01-01 00:00:00', 9), 5,  0.5, 0, 0, 0, [10, 20], 0, []),
+    ('baseline_exp_hist', map('service', 'api', 'region', 'us'), toDateTime64('2026-01-01 00:04:00', 9), 7,  0.7, 0, 0, 0, [11, 21], 0, []);
+-- expected_rows --
+[]
