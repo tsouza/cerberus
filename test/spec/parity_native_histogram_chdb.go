@@ -55,6 +55,12 @@ const (
 // real Prometheus's own info() rejects a histogram-valued sample outright.
 // See [infoSecondArgHistogramMatchers].
 //
+// Cerberus also answers a native histogram's `_count` and `_sum` as float
+// series, which Prometheus does not hold, to a selector pinning such a name
+// exactly (exactNames). They are loaded only then, so every other selector
+// — a regex `__name__` one among them — meets the native histogram alone,
+// as in Prometheus.
+//
 // A fixture that never created the table is not an error: most of the
 // corpus seeds only the tables its own query needs. A failing query over a
 // table the fixture did create is (see [querySeededTable]).
@@ -166,7 +172,7 @@ func readSeededNativeHistograms(
 			}
 			s.Points = append(s.Points, oracle.Point{TMillis: tsMillis, Value: count})
 			markDeltaSeries(deltaSeries, key, temporality)
-		case exactNames == nil || exactNames[normalizeMetricName(name)]:
+		default:
 			if err := nameRestorer.record(lbls, name); err != nil {
 				return err
 			}
@@ -180,16 +186,19 @@ func readSeededNativeHistograms(
 			markDeltaSeries(deltaSeries, key, temporality)
 		}
 
-		// Cerberus exposes these documented float companions in addition to
-		// the native-histogram series. Only a physical source column earns a
+		// Cerberus exposes these documented float companions to a selector
+		// pinning their name. Only a physical source column earns a
 		// companion: a query cannot read a column a fixture did not seed.
-		if countDeclared {
+		companions := func(suffix string) bool {
+			return exactNames[normalizeMetricName(name+suffix)]
+		}
+		if countDeclared && companions(countSuffix) {
 			if err := appendPoint(byKey, nameRestorer, lbls, name+countSuffix, nil, tsMillis, count); err != nil {
 				return err
 			}
 			markDeltaSeries(deltaSeries, seriesKey(lbls, name+countSuffix, nil), temporality)
 		}
-		if sumDeclared {
+		if sumDeclared && companions(sumSuffix) {
 			if err := appendPoint(byKey, nameRestorer, lbls, name+sumSuffix, nil, tsMillis, sum); err != nil {
 				return err
 			}

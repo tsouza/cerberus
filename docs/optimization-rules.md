@@ -63,8 +63,7 @@ cannot merge. One lane is a deliberate, tracked exception to "every
 compatibility image tracks `quickstart_clickhouse`":
 `compatibility/prometheus-floor` (#1500) runs the same PromQL corpus against
 `min_clickhouse` instead, so the below-quickstart branches (no `join_spill`,
-no `histogram_adaptive_aggregator_off`, the native-histogram analyzer stamp)
-actually execute somewhere
+no `histogram_adaptive_aggregator_off`) actually execute somewhere
 in CI rather than being silently unreachable on every substrate. The
 version-sync gate's check (f) binds that lane's `CH_IMAGE` to `min_clickhouse`
 the same way its check (c) binds every other compatibility image to

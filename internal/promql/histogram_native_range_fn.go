@@ -2,6 +2,7 @@ package promql
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/prometheus/prometheus/promql/parser"
@@ -175,7 +176,7 @@ func rangeFnOverExpHistogram(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (
 		return histogramAggShape{}, false
 	}
 	shape := histogramAggShape{selector: vs, windowRange: ms.Range, matrix: ms, windowFn: call.Func.Name}
-	if !s.IsExpHistogramMetric(metricNameFromMatchers(shape.selector.LabelMatchers)) {
+	if !isExpHistogramSelector(shape.selector, s, ctx) {
 		return histogramAggShape{}, false
 	}
 	return shape, true
@@ -469,7 +470,7 @@ func expHistogramRangeFnWindowed(shape histogramAggShape, s schema.Metrics, ctx 
 	vs := shape.selector
 	shape = shape.withWindowBeyond(ctx)
 	scan := &chplan.Scan{Roles: metricScanRoles(s, s.ExpHistogramTable), Table: s.ExpHistogramTable}
-	pred := buildPredicate(vs.LabelMatchers, s)
+	pred := expHistogramSelectorPredicate(vs, s, ctx)
 
 	anchor, err := anchorFromSelector(vs, ctx)
 	if err != nil {
@@ -501,7 +502,7 @@ func expHistogramRangeFnWindowed(shape histogramAggShape, s schema.Metrics, ctx 
 // why this path does not repeat the instant stage's minSamplesFilter.
 func lowerExpHistogramRangeFnRange(shape histogramAggShape, s schema.Metrics, ctx lowerCtx) chplan.Node {
 	scan := &chplan.Scan{Roles: metricScanRoles(s, s.ExpHistogramTable), Table: s.ExpHistogramTable}
-	pred := buildPredicate(shape.selector.LabelMatchers, s)
+	pred := expHistogramSelectorPredicate(shape.selector, s, ctx)
 	win := aggWindowFor(shape)
 
 	anchorRef := &chplan.ColumnRef{Name: stepGridAnchorColumn}
@@ -510,11 +511,23 @@ func lowerExpHistogramRangeFnRange(shape histogramAggShape, s schema.Metrics, ct
 	winIn = winIn.withLowerers(ctx.lowerers)
 
 	aggs := expHistogramValuedWindowAggs(s, shape.windowFn)
+	// The native-histogram half of a split unpinned selector may select
+	// several names; the reduction keyed on the label set alone refuses a
+	// window fed by more than one, as Prometheus refuses the two series
+	// the dropped `__name__` lands on one label set.
+	guardNameDrop := ctx.isExpHistogramPart(shape.selector)
+	fanoutAggs := aggs
+	if guardNameDrop {
+		fanoutAggs = append(slices.Clone(aggs), subqueryNameCollisionAgg(s))
+	}
 	grouped := buildRangeHistogramBucketFanout(
 		scan, pred, nil, win,
 		[]chplan.Expr{histogramIdentityExpr(s)}, []string{s.AttributesColumn},
-		aggs, s, ctx,
+		fanoutAggs, s, ctx,
 	)
+	if guardNameDrop {
+		grouped = subqueryNameCollisionFilter(grouped, s, ctx)
+	}
 	selected := selectExpHistogramWindowSamples(
 		guardExpHistogramWindowReduction(grouped, ctx), aggs,
 		[]string{stepGridAnchorColumn, s.AttributesColumn},
@@ -540,7 +553,10 @@ func lowerExpHistogramRangeFnRange(shape histogramAggShape, s schema.Metrics, ct
 // fields the quantile path already collects, and Count / Sum folded into
 // the reshaped row.
 func expHistogramValuedWindowStage(input chplan.Node, shape histogramAggShape, rangeStart, rangeEnd chplan.Expr, s schema.Metrics, ctx lowerCtx) chplan.Node {
-	return expHistogramValuedWindowStageBy(input, shape, rangeStart, rangeEnd, s, histogramIdentityExpr(s), false, ctx)
+	// The native-histogram half of a split unpinned selector may select
+	// several names, which the label-set key would merge.
+	guardNameDrop := ctx.isExpHistogramPart(shape.selector)
+	return expHistogramValuedWindowStageBy(input, shape, rangeStart, rangeEnd, s, histogramIdentityExpr(s), guardNameDrop, ctx)
 }
 
 // expHistogramValuedWindowStageBy reduces one window per series through the

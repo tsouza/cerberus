@@ -2699,21 +2699,50 @@ func AnalyzerMandatory(server Version) bool {
 	return server.AtLeast(AnalyzerMandatorySince)
 }
 
-// NativeHistogramAnalyzerFasterSince is the first ClickHouse release line on
-// which the query analyzer runs native-histogram plans faster than the legacy
-// one, so the enable_analyzer=0 stamp the engine puts on those plans no longer
-// pays off. It sits below AnalyzerMandatorySince: 26.8 still accepts
-// enable_analyzer=0, it only runs slower under it. The measurement behind the
-// line is in docs/performance.background.md, "Why the native-histogram
-// legacy-analyzer stamp stops at 26.8".
+// NativeHistogramAnalyzerFasterSince is the first ClickHouse release line
+// from which every build is taken to run native-histogram plans faster under
+// the query analyzer than under the legacy one, so the enable_analyzer=0
+// stamp the engine puts on those plans no longer pays off there. It sits below
+// AnalyzerMandatorySince: 26.8 still accepts enable_analyzer=0, it only runs
+// slower under it. Below it, nativeHistogramAnalyzerFasterFrom names the
+// builds measured faster too. The measurements are in
+// docs/performance.background.md, "Why the native-histogram legacy-analyzer
+// stamp follows the server build".
 var NativeHistogramAnalyzerFasterSince = Version{Major: 26, Minor: 8}
+
+// nativeHistogramAnalyzerFasterFrom holds, for a release line below
+// NativeHistogramAnalyzerFasterSince, the first build measured faster under
+// the analyzer, on which no measured native-histogram shape runs faster under
+// the legacy one beyond run-to-run noise; the line's later builds are taken
+// to keep that. An earlier build of a listed line,
+// and every build of a line not listed, keeps the stamp: early builds of
+// one line run the same plans many times faster under the legacy analyzer.
+var nativeHistogramAnalyzerFasterFrom = []Version{
+	{Major: 26, Minor: 3, Patch: 17, Build: 56},
+	{Major: 26, Minor: 4, Patch: 5, Build: 143},
+	{Major: 26, Minor: 5, Patch: 7, Build: 64},
+	{Major: 26, Minor: 6, Patch: 8, Build: 7},
+	{Major: 26, Minor: 7, Patch: 38, Build: 18},
+}
 
 // NativeHistogramAnalyzerFaster reports whether server runs native-histogram
 // plans faster under the query analyzer than under the legacy one. Like
 // AnalyzerMandatory it is a property of the build, independent of any
-// selection.
+// selection. A Vendor build's patch and build numbers are not upstream's, so
+// below NativeHistogramAnalyzerFasterSince it keeps the stamp.
 func NativeHistogramAnalyzerFaster(server Version) bool {
-	return server.AtLeast(NativeHistogramAnalyzerFasterSince)
+	if server.AtLeast(NativeHistogramAnalyzerFasterSince) {
+		return true
+	}
+	if server.Vendor {
+		return false
+	}
+	for _, from := range nativeHistogramAnalyzerFasterFrom {
+		if server.line() == from.line() && server.AtLeast(from) {
+			return true
+		}
+	}
+	return false
 }
 
 // conditionCacheUnsafeBuilds are the ClickHouse builds on which the query

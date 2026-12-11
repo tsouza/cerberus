@@ -368,8 +368,10 @@ back to 26.6 rejects those until a probe reaches it:
   sent; re-probing the fleet early`. Once the probe reaches the 26.6 replica,
   cerberus resolves against 26.6 — `clickhouse optimizations re-resolved` with
   `server_version` 26.6 — and stops sending the 26.8-only names. The
-  native-histogram `enable_analyzer=0` stamp, which 26.8 does without, returns
-  in the same step.
+  native-histogram `enable_analyzer=0` stamp, which 26.8 does without, stays
+  withheld when the rolled-back replica runs 26.6.8.7 or a later 26.6 build,
+  where the analyzer is faster on those plans too, and returns in the same
+  step on an earlier 26.6 build.
 
 The window lasts one probe, about 10 seconds, and every affected query in it is
 answered through the retry. A replica the probe cannot reach individually — not

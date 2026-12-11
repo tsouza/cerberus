@@ -3,6 +3,7 @@ package promql
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/prometheus/prometheus/promql/parser"
 
@@ -151,7 +152,7 @@ func lowerHistogramValueFn(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chpl
 	// both the window and the per-anchor newest-sample selection, so this
 	// arm hands it one row per stored exp-histogram sample instead.
 	if ctx.inRangeVector {
-		return lowerHistogramValueFnPerSample(vs, value, s), nil
+		return lowerHistogramValueFnPerSample(vs, value, s, ctx), nil
 	}
 
 	// Range mode: fan the per-series newest-sample selection across the
@@ -190,7 +191,7 @@ func lowerHistogramValueFnInstant(
 	// instant eval anchor. Without the aggregation the bare scan emits
 	// every historical sample per series.
 	scan := &chplan.Scan{Roles: metricScanRoles(s, s.ExpHistogramTable), Table: s.ExpHistogramTable}
-	pred := buildPredicate(vs.LabelMatchers, s)
+	pred := expHistogramSelectorPredicate(vs, s, ctx)
 	pred, err := andInstantWindow(pred, vs, s.TimestampColumn, ctx)
 	if err != nil {
 		return nil, err
@@ -203,7 +204,11 @@ func lowerHistogramValueFnInstant(
 	// Identical collapse to the quantile paths' — share it rather than
 	// re-deriving the group key, so the canonicalisation it applies can
 	// never be true on one path and forgotten on the other.
-	agg := latestSampleAgg(input, histogramValueLatestAggs(s), s)
+	aggs, guardNameDrop := histogramValueFnAggs(vs, s)
+	agg := latestSampleAgg(input, aggs, s)
+	if guardNameDrop {
+		agg = subqueryNameCollisionFilter(agg, s, ctx)
+	}
 
 	return &chplan.Project{
 		Roles: metricRoles(s),
@@ -239,9 +244,10 @@ func lowerHistogramValueFnPerSample(
 	vs *parser.VectorSelector,
 	value chplan.Expr,
 	s schema.Metrics,
+	ctx lowerCtx,
 ) chplan.Node {
 	var input chplan.Node = &chplan.Scan{Roles: metricScanRoles(s, s.ExpHistogramTable), Table: s.ExpHistogramTable}
-	if pred := buildPredicate(vs.LabelMatchers, s); pred != nil {
+	if pred := expHistogramSelectorPredicate(vs, s, ctx); pred != nil {
 		input = &chplan.Filter{Input: input, Predicate: pred}
 	}
 	// Each inner step is an instant selection, so a stale-marker row is
@@ -401,15 +407,19 @@ func lowerHistogramValueFnRange(
 	ctx lowerCtx,
 ) chplan.Node {
 	scan := &chplan.Scan{Roles: metricScanRoles(s, s.ExpHistogramTable), Table: s.ExpHistogramTable}
-	pred := buildPredicate(vs.LabelMatchers, s)
+	pred := expHistogramSelectorPredicate(vs, s, ctx)
 	anchorRef := &chplan.ColumnRef{Name: stepGridAnchorColumn}
 
+	aggs, guardNameDrop := histogramValueFnAggs(vs, s)
 	agg := buildLatestHistogramBucketFanout(
 		scan, pred, nil, windowFor(vs, instantLookback),
 		[]chplan.Expr{histogramIdentityExpr(s)},
 		[]string{s.AttributesColumn},
-		histogramValueLatestAggs(s), s, ctx,
+		aggs, s, ctx,
 	)
+	if guardNameDrop {
+		agg = subqueryNameCollisionFilter(agg, s, ctx)
+	}
 
 	return &chplan.Project{
 		Roles: metricRoles(s),
@@ -421,6 +431,21 @@ func lowerHistogramValueFnRange(
 			{Expr: value, Alias: s.ValueColumn},
 		},
 	}
+}
+
+// histogramValueFnAggs returns the newest-sample aggregates a
+// native-histogram function's collapse of selector vs publishes, and
+// whether they count its names. A selector with no pinned name may select
+// several native histograms; the collapse keyed on the label set alone
+// would merge two of them that differ only by name into one sample, where
+// Prometheus refuses the two series the function's dropped `__name__`
+// lands on one label set ([subqueryNameCollisionFilter]).
+func histogramValueFnAggs(vs *parser.VectorSelector, s schema.Metrics) ([]chplan.AggFunc, bool) {
+	aggs := histogramValueLatestAggs(s)
+	if !hasUnpinnedMetricNameMatcher(vs.LabelMatchers) {
+		return aggs, false
+	}
+	return append(slices.Clone(aggs), subqueryNameCollisionAgg(s)), true
 }
 
 // histogramValueExpr builds the per-row Value expression for one of

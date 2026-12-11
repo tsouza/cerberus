@@ -137,7 +137,7 @@ type metricNameOutcome struct {
 // each name once.
 func metricUnionTables(cfg Config) []string {
 	var tables []string
-	for _, table := range metricCatalogTables(cfg) {
+	for _, table := range metricMergeTables(cfg) {
 		if !slices.Contains(tables, table) {
 			tables = append(tables, table)
 		}

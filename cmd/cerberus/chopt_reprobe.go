@@ -390,6 +390,7 @@ func reprobeCHOptimizations(
 			refreshConditionCacheOverride(logger, consumers.client, fleet, conditionCacheOff)
 		}
 		analyzerMandatory := analyzerMandatoryOnFleet(fleet, inForce.Set.AnalyzerMandatory())
+		analyzerFaster := nativeHistogramAnalyzerFasterOnFleet(fleet, inForce.Set.NativeHistogramAnalyzerFaster())
 		inWhereOrder := prewhereInWhereOrderOnFleet(fleet, inForce.Set.PrewhereInWhereOrder())
 		shapeDefects := shapeDefectsOnFleet(fleet, gates)
 		next, ok := resolveCHOptimizationsOnce(logger, cfg, rawQueryWorkload, fleet, &inForce)
@@ -405,7 +406,7 @@ func reprobeCHOptimizations(
 			next.FleetBuilds = fleet.Versions
 		}
 		next.Set = next.Set.WithAnalyzerMandatory(analyzerMandatory).WithShapeDefects(shapeDefects).
-			WithPrewhereInWhereOrder(inWhereOrder)
+			WithPrewhereInWhereOrder(inWhereOrder).WithNativeHistogramAnalyzerFaster(analyzerFaster)
 		next.UnsupportedNodes = inForce.UnsupportedNodes
 		if unsupportedRead {
 			next.UnsupportedNodes = unsupportedNodes

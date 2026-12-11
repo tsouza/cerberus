@@ -1532,6 +1532,10 @@ func resolveCHOptimizations(ctx context.Context, logger *slog.Logger, client *ch
 	// mandatory-analyzer build refuses enable_analyzer=0, so the analyzer
 	// decision reads the whole pass (analyzerMandatoryOnFleet).
 	set = set.WithAnalyzerMandatory(analyzerMandatoryOnFleet(fleet, set.AnalyzerMandatory()))
+	// The analyzer is faster on native-histogram plans only for some builds of
+	// a line, so that decision reads the whole pass too
+	// (nativeHistogramAnalyzerFasterOnFleet); nothing is in force yet.
+	set = set.WithNativeHistogramAnalyzerFaster(nativeHistogramAnalyzerFasterOnFleet(fleet, false))
 	// Ordering a filter for a server that keeps WHERE order holds only when
 	// every node is known to keep it (prewhereInWhereOrderOnFleet); nothing
 	// is in force yet.

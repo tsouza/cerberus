@@ -93,6 +93,17 @@ type lowerCtx struct {
 	// ([WithAbsentTables]); the lowering reads none of them
 	// ([lowerCtx.scanTables]).
 	absentTables []string
+	// tableless are the selectors of the query that read no table
+	// ([lowerCtx.withTablelessSelectors]); nil when there is none.
+	tableless tablelessSelectors
+	// expHistogramParts are the nodes the split of the query's unpinned
+	// selectors built ([splitRegexExpHistogramSelectors]); nil when the
+	// query was not split.
+	expHistogramParts *expHistogramParts
+	// narrowing is the sink a split query's lowering records its
+	// [Narrowing] on ([lowerSplitOrUnsplit]); nil when the caller did not
+	// ask for one — see [LowerOpts.Narrowing].
+	narrowing *Narrowing
 	// catalog narrows a metadataFullRange lowering to a SINGLE-COLUMN
 	// catalog answer — the distinct values of one known label, or the label
 	// names each matched row carries. It is nil for /series (which needs the

@@ -46,8 +46,8 @@ import (
 // `enable_analyzer=0` stamp, so on the datashard lane this covers that
 // pushdown under the new analyzer. The legacy-analyzer combination #29332
 // named — the forced `enable_analyzer=0` with the same pushdown over
-// Distributed, which fleets below 26.8 still run — is covered by
-// test/chserver's TestNativeHistogram_LegacyAnalyzerOverDistributed on 26.6,
+// Distributed, which fleets below 26.3 still run — is covered by
+// test/chserver's TestNativeHistogram_LegacyAnalyzerOverDistributed on 25.12,
 // which also requires the answer to match the unsharded table's.
 // showcase_latency_exp_hist is the deterministic exponential-histogram
 // fixture every e2e seed (standard, bwc, datashard) inserts.

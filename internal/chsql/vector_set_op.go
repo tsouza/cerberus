@@ -293,6 +293,10 @@ func (e *emitter) emitVectorSetOp(s *chplan.VectorSetOp) error {
 // whole point of expressing reference Prometheus's drop-the-disagreeing-
 // group rule here rather than as a `(L unless R) or (R unless L)` tree:
 // the tree names each arm twice, this reads each arm once.
+//
+// [chplan.VectorSetOp.MixedDisjoint] keeps every row of both arms, so it
+// is the UNION ALL of the two canonicalised arms alone, with no side
+// marker and no partition.
 func (e *emitter) emitMixedVectorSetOp(s *chplan.VectorSetOp) error {
 	leftFrag, err := e.subqueryFrag(s.Left)
 	if err != nil {
@@ -310,6 +314,11 @@ func (e *emitter) emitMixedVectorSetOp(s *chplan.VectorSetOp) error {
 	rightArm, err := mixedVectorSetOpArmFrag(s, s.Right, rightFrag)
 	if err != nil {
 		return err
+	}
+	if s.MixedDisjoint {
+		return e.emitSelect(NewQuery().
+			Select(mixedVectorSetOpOutputCols(s)...).
+			From(Paren(UnionAll(leftArm, rightArm))))
 	}
 
 	sideArmL := mixedVectorSetOpSideArmFrag(s, leftArm, 0)
@@ -903,6 +912,11 @@ func (e *emitter) validateVectorSetOpCols(s *chplan.VectorSetOp) error {
 		// drop the colliding key, or refuse the query. Emitting one of
 		// them silently would make the plan's own intent unreadable.
 		return fmt.Errorf("%w: VectorSetOp.MixedDropCollisions and .MixedAbortOnCollision are mutually exclusive", ErrUnsupported)
+	case s.MixedDisjoint && (!s.Mixed || s.Op != chplan.VectorSetOr):
+		return fmt.Errorf("%w: VectorSetOp.MixedDisjoint needs .Mixed with an `or` op", ErrUnsupported)
+	case s.MixedDisjoint && (s.MixedDropCollisions || s.MixedAbortOnCollision):
+		// A disjoint union has no shared match key to drop or refuse.
+		return fmt.Errorf("%w: VectorSetOp.MixedDisjoint excludes .MixedDropCollisions and .MixedAbortOnCollision", ErrUnsupported)
 	}
 	return validateVectorSetOpSampleKinds(s)
 }

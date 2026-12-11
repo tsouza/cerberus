@@ -21,16 +21,27 @@ import (
 	"github.com/tsouza/cerberus/test/perf/smoke"
 )
 
+// analyzerBuild is one build the native-histogram analyzer probe runs on,
+// and whether these plans run faster under the analyzer there, stated
+// independently of the chopt.NativeHistogramAnalyzerFaster the probe checks.
+type analyzerBuild struct {
+	image  string
+	faster bool
+}
+
 // analyzerBuilds are the builds the native-histogram analyzer probe runs on:
-// a 26.6 build, on which the legacy analyzer still pays off and the stamp is
-// applied; a 26.8 build, which still lets a query disable
-// the analyzer but runs these plans faster with it, so the stamp is withheld;
-// and a 26.9 build, on which the analyzer is mandatory and enable_analyzer=0
-// is rejected with SETTING_CONSTRAINT_VIOLATION (code 452).
-var analyzerBuilds = []string{
-	"clickhouse/clickhouse-server:26.6.1.1193-alpine",
-	"clickhouse/clickhouse-server:26.8.10.6-alpine",
-	"clickhouse/clickhouse-server:26.9.25.15-alpine",
+// a 25.12 build, below the minimum supported line, and 26.5.1.882, an early
+// build of its line, on which the legacy analyzer is faster and the stamp is
+// applied; 26.3.17.56 and a 26.8 build, which still let a query disable the
+// analyzer but run these plans faster with it, so the stamp is withheld; and
+// a 26.9 build, on which the analyzer is mandatory and enable_analyzer=0 is
+// rejected with SETTING_CONSTRAINT_VIOLATION (code 452).
+var analyzerBuilds = []analyzerBuild{
+	{"clickhouse/clickhouse-server:25.12.11.4-alpine", false},
+	{"clickhouse/clickhouse-server:26.3.17.56-alpine", true},
+	{"clickhouse/clickhouse-server:26.5.1.882-alpine", false},
+	{"clickhouse/clickhouse-server:26.8.10.6-alpine", true},
+	{"clickhouse/clickhouse-server:26.9.25.15-alpine", true},
 }
 
 // Native-histogram probe shape: analyzerSeries series of analyzerMetric,
@@ -48,11 +59,6 @@ const (
 // disabled, stated here independently of the chopt.AnalyzerMandatorySince the
 // probe checks.
 var analyzerMandatorySince = chopt.Version{Major: 26, Minor: 9}
-
-// analyzerFasterSince is the first release line on which native-histogram
-// plans run faster under the analyzer, stated here independently of the
-// chopt.NativeHistogramAnalyzerFasterSince the probe checks.
-var analyzerFasterSince = chopt.Version{Major: 26, Minor: 8}
 
 // analyzerSelections are the optimization selections the probe resolves
 // under: the default, and "off", which enables no feature and must still stamp
@@ -93,15 +99,16 @@ var analyzerShapes = []analyzerShape{
 // each analyzerSelections entry resolves on the build, and requires on every
 // build that each query answers with data. It also checks the version policy
 // chopt records, under every selection alike: the resolved set reports the
-// analyzer mandatory exactly from 26.9 and faster exactly from 26.8; below
-// 26.8, system.query_log shows the query ran with the analyzer disabled, and
-// from it the query must not carry enable_analyzer=0, which 26.8 runs slower
-// and 26.9 refuses.
+// analyzer mandatory exactly from 26.9 and faster exactly on the builds
+// analyzerBuilds marks; on a build where it is not, system.query_log shows
+// the query ran with the analyzer disabled, and on one where it is, the query
+// must not carry enable_analyzer=0, which such a build runs slower and 26.9
+// refuses.
 func TestNativeHistogram_AnalyzerPostureAcrossBuilds(t *testing.T) {
-	for _, image := range analyzerBuilds {
-		t.Run(image, func(t *testing.T) {
+	for _, build := range analyzerBuilds {
+		t.Run(build.image, func(t *testing.T) {
 			ctx := context.Background()
-			s := startServer(ctx, t, image)
+			s := startServer(ctx, t, build.image)
 			if err := ddl.Apply(ctx, s.admin.Conn(), []ddl.Signal{ddl.Metrics}); err != nil {
 				t.Fatalf("%s: apply DDL: %v", s.image, err)
 			}
@@ -117,10 +124,10 @@ func TestNativeHistogram_AnalyzerPostureAcrossBuilds(t *testing.T) {
 					if mandatory := s.version.AtLeast(analyzerMandatorySince); set.AnalyzerMandatory() != mandatory {
 						t.Fatalf("selection %q resolves AnalyzerMandatory = %v on %s; want it exactly from 26.9", selection, set.AnalyzerMandatory(), s.version)
 					}
-					if faster := s.version.AtLeast(analyzerFasterSince); set.NativeHistogramAnalyzerFaster() != faster {
-						t.Fatalf("selection %q resolves NativeHistogramAnalyzerFaster = %v on %s; want it exactly from 26.8", selection, set.NativeHistogramAnalyzerFaster(), s.version)
+					if set.NativeHistogramAnalyzerFaster() != build.faster {
+						t.Fatalf("selection %q resolves NativeHistogramAnalyzerFaster = %v on %s; want %v", selection, set.NativeHistogramAnalyzerFaster(), s.version, build.faster)
 					}
-					legacy := !s.version.AtLeast(analyzerFasterSince)
+					legacy := !build.faster
 					rules := choptwire.SettingsRules(set, schema.DefaultOTelMetrics(), schema.DefaultOTelTraces(), schema.DefaultOTelLogs())
 					handler := prom.New(client, schema.DefaultOTelMetrics(), nil)
 					handler.Engine.SetSettings(rules)
@@ -170,6 +177,6 @@ func assertAnalyzerNotDisabled(ctx context.Context, t *testing.T, s *server, qid
 		t.Fatalf("query_id %s: no QueryFinish row in system.query_log; the probe did not reach the server", qid)
 	}
 	if disabled != 0 {
-		t.Errorf("query_id %s on %s: %d query(ies) ran with the analyzer disabled; want none from 26.8", qid, s.version, disabled)
+		t.Errorf("query_id %s on %s: %d query(ies) ran with the analyzer disabled; want none where the analyzer is faster", qid, s.version, disabled)
 	}
 }

@@ -246,22 +246,26 @@ WHERE TraceId LIKE 'a00000000000000000000000000000%'
 // (CERBERUS_AUTO_CREATE_SCHEMA defaults true under `clickhouse.bundled`,
 // see deploy/helm/cerberus/values.yaml's `autoCreate.schema`), which adds
 // the curated proj_series/proj_metric_metadata aggregating projections to
-// otel_metrics_gauge/_sum/_histogram (internal/schema/ddl's
-// metricCatalogProjections) — the exact three tables issue #1527's
-// follow-up regression broke on push-to-main's bwc-minio/chaos/
-// dashboard-shard jobs (run 30919284059): a lightweight DELETE unconditionally
+// otel_metrics_gauge/_sum/_histogram/_exponential_histogram
+// (internal/schema/ddl's metricCatalogProjections) — the first three are
+// the tables issue #1527's follow-up regression broke on push-to-main's
+// bwc-minio/chaos/dashboard-shard jobs (run 30919284059): a lightweight DELETE unconditionally
 // throws code 344 the moment its target table has any projection.
 //
 // The obvious-looking alternative — keep `DELETE FROM` and pin the
 // `lightweight_mutation_projection_mode` setting to `rebuild` on the query —
-// does NOT work on either ClickHouse version cerberus actually runs
-// (25.8, the `clickhouse.bundled` default in deploy/helm/cerberus/values.yaml,
-// and 26.6, docker-compose.yml's pin): that setting was made a no-op
-// ("Obsolete setting, does nothing", confirmed live against both versions'
-// system.settings) once ClickHouse hard-disabled lightweight deletes against
-// projected tables outright. `ALTER TABLE ... DELETE` was verified live
-// against both versions instead: it deletes cleanly whether or not the
-// table carries a projection, and re-running the same statement against a
+// does NOT work: the query-level setting is obsolete ("Obsolete setting,
+// does nothing" in system.settings on 25.8 and 26.6, and a DELETE carrying
+// it still answers code 344 on 26.3 and 26.8). The setting of that name
+// lives on the table instead (a MergeTree setting from 24.10), and cerberus
+// leaves it at its default, `throw`: under `drop` a lightweight delete
+// strips the projections from every part it touches, and under `rebuild` a
+// delete that removes a part's every row leaves a projection-less part; on
+// 26.3 and 26.8 either part then refuses to merge with neighbours that keep
+// their projections ("Parts have different projection sets"). `ALTER TABLE
+// ... DELETE` was verified live instead: it deletes cleanly whether or not
+// the table carries a projection, rewriting each affected part's
+// projections with it, and re-running the same statement against a
 // projection-free table (the docker-compose shape) is unaffected — so this
 // is not a k3d-only special case, it is the version of DELETE that works
 // everywhere.

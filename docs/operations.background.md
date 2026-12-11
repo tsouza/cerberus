@@ -436,8 +436,8 @@ criterion):
    and window fold in derived tables, `FROM (SELECT …)`, over one read of the
    `Distributed` table, so the outer `TimeUnix` predicate is pushed down
    through those levels into each shard's query, with `enable_analyzer=0`
-   forced by `applyNativeHistogramAnalyzerFix` below 26.8): `histogram_quantile(0.9,
-   sum(rate(demo_exp_hist[5m])))` and the plain
+   forced by `applyNativeHistogramAnalyzerFix` on a build that keeps the
+   stamp): `histogram_quantile(0.9, sum(rate(demo_exp_hist[5m])))` and the plain
    `histogram_quantile(0.9, demo_exp_hist)` selector form, both against a
    `dataShards.count: 2+` cluster with series distributed across shards by
    the sharding key. (Expected: identical quantile to the same query against
@@ -447,9 +447,9 @@ criterion):
    analyzer.) The `datashard` e2e lane runs ClickHouse 26.8, where the stamp
    is withheld, so it executes this shape under the new analyzer. The
    legacy-analyzer form runs in `test/chserver`'s
-   `TestNativeHistogram_LegacyAnalyzerOverDistributed` on 26.6 over a two-shard
-   `Distributed` table, together with `histogram_count` over the same merged
-   `rate()`; it requires `enable_analyzer=0` in `system.query_log`, a fan-out
+   `TestNativeHistogram_LegacyAnalyzerOverDistributed` on 25.12.11.4 over a
+   two-shard `Distributed` table, together with `histogram_count` over the
+   same merged `rate()`; it requires `enable_analyzer=0` in `system.query_log`, a fan-out
    to both shards, and the unsharded table's answer.
 2. **`scalar(<vector>)` PromQL queries in general**
    (`internal/promql`'s lowering into `chplan.ScalarSubquery`, e.g.
@@ -537,6 +537,33 @@ happens to run — single-shard today, or a `dataShards.count > 1` deployment
 following this epic's own manual-migration runbook
 (`docs/helm-clickhouse.md`) — is the operator's own choice and orthogonal to
 what Step 10 checks.
+
+## Why the catalog tables are deleted from with `ALTER TABLE ... DELETE`
+
+The MergeTree setting `lightweight_mutation_projection_mode` (from 24.10;
+24.8 has it only per query) lets a lightweight `DELETE FROM` run on a table
+with projections, under either of two modes, and each leaves parts that no
+longer merge. Measured on 26.3.17.56 and 26.8.48.11:
+
+- `drop` removes the projections from every part a lightweight delete
+  touches. Such a part does not merge with parts that keep the projections
+  ("Parts have different projection sets", code 388), and `MATERIALIZE
+  PROJECTION` reports the mutation done without restoring them while the
+  mode is `drop`. On 24.8 the per-query `drop` drops the projections from
+  the table definition itself.
+- `rebuild` recomputes the projections of each touched part in full.
+  Deleting 1,000 rows of a 2-million-row exponential histogram part on one
+  CPU of 26.8 took 5.5 s and 511 MiB, against 9.1 s for `ALTER TABLE ...
+  DELETE` of the same rows and 43 ms for a lightweight delete on the part
+  without projections. A delete that removes every row of a part leaves a
+  one-row part without projections, which does not merge with its
+  neighbours either.
+
+`ALTER TABLE ... DELETE` works on every version and keeps every part's
+projections, so the catalog tables keep the default `throw`, and the
+operations guide points operators at the mutation. No cerberus code path
+deletes from a metrics table: retention and the downsample tier are TTL
+clauses.
 
 ## Why the AggregationTemporality skip index exists
 

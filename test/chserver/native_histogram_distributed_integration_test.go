@@ -27,10 +27,10 @@ import (
 )
 
 // legacyAnalyzerDistributedImage is the build the legacy-analyzer
-// Distributed probe runs on: a line below
-// chopt.NativeHistogramAnalyzerFasterSince, so the engine stamps
-// enable_analyzer=0 on a native-histogram plan there.
-const legacyAnalyzerDistributedImage = "clickhouse/clickhouse-server:26.6.1.1193-alpine"
+// Distributed probe runs on: one on which chopt.NativeHistogramAnalyzerFaster
+// does not hold, so the engine stamps enable_analyzer=0 on a native-histogram
+// plan there.
+const legacyAnalyzerDistributedImage = "clickhouse/clickhouse-server:25.12.11.4-alpine"
 
 // The two-shard topology: one server, two local databases standing in for
 // the two shards' data. Each replica names its shard's database as its
@@ -102,7 +102,7 @@ const configFileMode = 0o644
 // TestNativeHistogram_LegacyAnalyzerOverDistributed runs the native-histogram
 // quantile (histogram_quantile over sum(rate())) through the production
 // Prometheus handler against Distributed tables over two shards, on a build
-// below 26.8, where the engine runs that plan under the legacy analyzer. The
+// on which the engine runs that plan under the legacy analyzer. The
 // statement nests the merge and window fold in derived tables (FROM (SELECT
 // …)) over a single read of the Distributed table, so the outer TimeUnix
 // predicate is pushed down through those levels into each shard's query
@@ -113,9 +113,9 @@ const configFileMode = 0o644
 func TestNativeHistogram_LegacyAnalyzerOverDistributed(t *testing.T) {
 	ctx := context.Background()
 	s := startServer(ctx, t, legacyAnalyzerDistributedImage, twoLocalShardsConfig())
-	if s.version.AtLeast(chopt.NativeHistogramAnalyzerFasterSince) {
-		t.Fatalf("premise: %s runs %s, not below %s; the probe needs a build that takes the legacy analyzer stamp",
-			s.image, s.version, chopt.NativeHistogramAnalyzerFasterSince)
+	if chopt.NativeHistogramAnalyzerFaster(s.version) {
+		t.Fatalf("premise: %s runs %s, on which the analyzer is faster; the probe needs a build that takes the legacy analyzer stamp",
+			s.image, s.version)
 	}
 
 	// The unsharded reference: every series in the default database.

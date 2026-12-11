@@ -200,6 +200,22 @@ type VectorSetOp struct {
 	// both violations rather than silently ignoring them.
 	MixedAbortOnCollision bool
 
+	// MixedDisjoint narrows a Mixed VectorSetOr to the union of its arms'
+	// rows, every row of each kept: no row of one arm shadows a row of
+	// the other, whatever their match keys, so the emitter needs no
+	// partition over them. It is the shape for the two halves of one
+	// selector read from disjoint tables — the float series and the
+	// native histograms of an unpinned `__name__` selector
+	// (internal/promql's regex_exp_histogram_split.go) — where a float
+	// series and a native histogram are two series even when they share
+	// a name and differ only in their other labels.
+	//
+	// Meaningful only alongside Mixed with Op == VectorSetOr, and
+	// mutually exclusive with MixedDropCollisions and
+	// MixedAbortOnCollision, which both decide what a shared match key
+	// means; the emitter rejects each violation.
+	MixedDisjoint bool
+
 	MetricNameColumn string
 	AttributesColumn string
 	TimestampColumn  string
@@ -221,7 +237,8 @@ func (s *VectorSetOp) Equal(other Node) bool {
 	if s.Mixed != o.Mixed || s.MixedHistogramOnLeft != o.MixedHistogramOnLeft {
 		return false
 	}
-	if s.MixedDropCollisions != o.MixedDropCollisions || s.MixedAbortOnCollision != o.MixedAbortOnCollision {
+	if s.MixedDropCollisions != o.MixedDropCollisions || s.MixedAbortOnCollision != o.MixedAbortOnCollision ||
+		s.MixedDisjoint != o.MixedDisjoint {
 		return false
 	}
 	if s.MetricNameColumn != o.MetricNameColumn ||

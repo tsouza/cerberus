@@ -165,6 +165,20 @@
   - query: 'irate(demo_shifting_latency_exp_hist[5m])'
   - query: 'idelta(demo_shifting_latency_exp_hist[1m])'
   - query: 'idelta(demo_shifting_latency_exp_hist[5m])'
+  # A regex `__name__` selector selects a native histogram by its own
+  # name, as the pinned name does, so the regex, rate() over it and
+  # histogram_count(rate()) over it answer what they answer over
+  # demo_latency_exp_hist. The regex accepts no float series.
+  - query: '{__name__=~"demo_latency_exp.*"}'
+  - query: 'rate({__name__=~"demo_latency_exp.*"}[5m])'
+  - query: 'histogram_count(rate({__name__=~"demo_latency_exp.*"}[5m]))'
+  # A regex accepting float series and a native histogram answers both:
+  # the float series of the gauge and the counter beside the histogram,
+  # under their own names bare and on their own label sets under rate(),
+  # and count() counts every one of them.
+  - query: '{__name__=~"demo_(latency_exp|memory_usage).*"}'
+  - query: 'rate({__name__=~"demo_(latency_exp|cpu_usage).*"}[5m])'
+  - query: 'count by (instance) ({__name__=~"demo_(latency_exp|memory_usage).*"})'
   # sum_over_time() / avg_over_time() add native histograms along TIME,
   # reconciling every sample to the window's coarsest schema before the
   # component-wise fold. The 5m shifting fixture crosses scales 0 and -1;

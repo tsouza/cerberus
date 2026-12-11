@@ -1049,9 +1049,9 @@ func addHistogramBuckets(leftOffset int32, left []float64, rightOffset int32, ri
 }
 
 // exactMetricNameSelectors returns the Prometheus-normalized names selected
-// through an exact __name__ matcher. Cerberus exposes a native histogram as a
-// histogram value only on that direct path; regex-only selectors expose its
-// documented float companions instead.
+// through an exact __name__ matcher. Cerberus exposes a native histogram's
+// documented `_count` and `_sum` float companions only to a selector pinning
+// the companion's name; every other selector reads the native histogram.
 func exactMetricNameSelectors(expr string) map[string]bool {
 	p := promparse.New()
 	e, err := p.ParseExpr(expr)

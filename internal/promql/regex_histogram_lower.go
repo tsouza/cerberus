@@ -84,17 +84,14 @@ func syntheticMetricName(s schema.Metrics, suffix string) func() chplan.Expr {
 	return func() chplan.Expr { return syntheticMetricNameExpr(s, suffix) }
 }
 
-// buildRegexHistogramCompanionArmTable builds one companion arm (a `Count`
-// or `Sum` column projected as the synthesized `<base><suffix>` wire name)
-// scanning `table`. Shared by the classic-histogram companion arms
-// (table = s.HistogramTable) and the exp-histogram companion arms
-// (table = s.ExpHistogramTable, see buildRegexExpHistogramCompanionArm) —
-// both physical layouts store Count/Sum as columns on a single row under
-// the same synthetic-name convention, so only the source table differs.
-func buildRegexHistogramCompanionArmTable(
-	table string, s schema.Metrics, ctx lowerCtx, window *readWindow, names, scanMatchers []*labels.Matcher, suffix, sourceColumn string, mode staleMarkerMode,
+// buildRegexHistogramCompanionArm builds one classic-histogram companion
+// arm: the `Count` or `Sum` column of the histogram table's row projected
+// under the synthesized `<base><suffix>` wire name.
+func buildRegexHistogramCompanionArm(
+	s schema.Metrics, ctx lowerCtx, window *readWindow, names, scanMatchers []*labels.Matcher, suffix, sourceColumn string, mode staleMarkerMode,
 ) chplan.Node {
 	cat := ctx.catalog
+	table := s.HistogramTable
 	names, membership := resolvedNameMatchers(names, []string{table}, syntheticMetricName(s, suffix), s, window)
 	input := regexHistogramScanTable(table, s, scanMatchers, membership, mode)
 	project := &chplan.Project{
@@ -120,47 +117,6 @@ func buildRegexHistogramCompanionArmTable(
 	return project
 }
 
-// buildRegexHistogramCompanionArm builds a classic-histogram companion arm
-// (table = s.HistogramTable) — the thin wrapper the pre-#1549r1 call sites
-// use; see buildRegexHistogramCompanionArmTable for the shared body.
-func buildRegexHistogramCompanionArm(
-	s schema.Metrics, ctx lowerCtx, window *readWindow, names, scanMatchers []*labels.Matcher, suffix, sourceColumn string, mode staleMarkerMode,
-) chplan.Node {
-	return buildRegexHistogramCompanionArmTable(s.HistogramTable, s, ctx, window, names, scanMatchers, suffix, sourceColumn, mode)
-}
-
-// buildRegexExpHistogramCompanionArm builds an exp-histogram companion arm
-// (table = s.ExpHistogramTable) — the residue-1 fix for #1549. Consumes the
-// SAME suffix/column policy expHistogramSelectorRouting (lower.go) applies
-// to the pinned path — `_count`/`_sum` only, via
-// s.HistogramCompanionColumn — rather than re-deriving it: both physical
-// layouts (classic and exp-histogram) store Count/Sum as columns on a
-// single row, keyed by the bare metric name, so the only thing that
-// differs between the two arms is the source table. Unlike the classic
-// path there is no bucket-fanout arm here: an exp-histogram row carries no
-// ExplicitBounds ladder (Scale/PositiveBucketCounts/NegativeBucketCounts
-// instead), so `<base>_exp_hist_bucket` is not a wire-reachable series and
-// gets no arm — matching the pinned path, which never builds one either.
-//
-// A bare exp-histogram selector (`<base>_exp_hist`, no companion suffix)
-// also gets no arm here, for the same reason the pinned path (lower.go's
-// expHistogramSelectorRouting) rejects it outside histogram_quantile() /
-// histogram_count() / histogram_sum(): that row shape has no scalar Value
-// column. Unlike the pinned path this is not a hard error — a regex
-// `__name__` matcher fans across every metric it matches, most of which
-// are ordinary Gauge/Sum/classic-histogram series the query is perfectly
-// well-formed for, so rejecting the whole selector because ONE possible
-// match is a bare exp-histogram name would be wrong; that portion of the
-// union simply contributes zero rows, the same way a regex matching a
-// bare CLASSIC-histogram name already does (that name isn't Prom-wire
-// visible either, and gets no arm in buildRegexMetricArm/
-// buildRegexHistogramCompanionArm).
-func buildRegexExpHistogramCompanionArm(
-	s schema.Metrics, ctx lowerCtx, window *readWindow, names, scanMatchers []*labels.Matcher, suffix, sourceColumn string, mode staleMarkerMode,
-) chplan.Node {
-	return buildRegexHistogramCompanionArmTable(s.ExpHistogramTable, s, ctx, window, names, scanMatchers, suffix, sourceColumn, mode)
-}
-
 func buildRegexHistogramBucketArm(
 	s schema.Metrics, ctx lowerCtx, window *readWindow, names, scanMatchers, leMatchers []*labels.Matcher, mode staleMarkerMode,
 	layout staleLayoutWindow,
@@ -174,24 +130,18 @@ func buildRegexHistogramBucketArm(
 	return input
 }
 
-// buildRegexExpHistogramBareArm builds an info()-second-argument-only arm
-// that reads the BARE exp-histogram row's identity Attributes with a
-// placeholder Value — the regex/negated-matcher counterpart of
-// expHistogramSelectorRouting's ctx.infoMetricSelector case (lower.go,
-// cerberus issue #2574). The companion arms above
-// (buildRegexExpHistogramCompanionArm) only ever synthesize a
-// `<base>_count`/`<base>_sum` suffixed name, so a `__name__` matcher that
-// is a regex or negation (routed here rather than through
-// expHistogramSelectorRouting — see hasUnpinnedMetricNameMatcher) and
-// matches an exp-histogram metric's own BARE name never gets an arm to
-// join through, even though info()'s join only ever reads the info
-// side's LABELS (chplan.InfoJoin never reads its Value for real — see
-// lowerInfoMetric's doc comment). Cerberus issue #2584.
-//
-// Gated on ctx.infoMetricSelector for the identical reason the pinned
-// path is: this exemption only holds for a consumer that never reads a
-// real Value, and sourceColumn mirrors expHistogramSelectorRouting's
-// choice of s.CountColumn as the placeholder.
+// buildRegexExpHistogramBareArm builds the arm reading the exp-histogram
+// rows under their own stored name with a placeholder Value — the series a
+// native histogram is in Prometheus, for the consumers of an unpinned
+// selector that read no value: metadata enumeration, info()'s
+// second-argument selector (ctx.infoMetricSelector — cerberus issue #2584,
+// the regex/negated-matcher sibling of expHistogramSelectorRouting's
+// pinned case, #2574) and absent()/absent_over_time()'s presence-only
+// selector (ctx.absencePresenceSelector). None of them reads the Value:
+// chplan.InfoJoin reads only the info side's labels (see lowerInfoMetric's
+// doc comment), absent() only counts rows, and metadata enumerates labels.
+// sourceColumn mirrors expHistogramSelectorRouting's choice of
+// s.CountColumn as the placeholder.
 func buildRegexExpHistogramBareArm(s schema.Metrics, ctx lowerCtx, window *readWindow, matchers []*labels.Matcher, sourceColumn string, mode staleMarkerMode) chplan.Node {
 	cat := ctx.catalog
 	scan := &chplan.Scan{Roles: metricScanRoles(s, s.ExpHistogramTable), Table: s.ExpHistogramTable}
@@ -244,17 +194,36 @@ func buildRegexMetricArm(s schema.Metrics, ctx lowerCtx, window *readWindow, tab
 	return &chplan.Project{Roles: metricRoles(s), Input: input, Projections: projections}
 }
 
+// unpinnedSelectorTables returns the metric tables the lowering of an
+// unpinned selector reads ([lowerRegexHistogramSelector]): the gauge and sum
+// tables and the classic histogram table, and, for a consumer that reads no
+// value (readsExpHistograms), the exponential histogram table. The
+// exponential histogram table holds native histograms, whose samples carry
+// no float value: an unpinned selector evaluated as a value reads them
+// through its split native-histogram half
+// ([splitRegexExpHistogramSelectors]) instead. The consumers that read no
+// value are metadata enumeration, info()'s second-argument selector and
+// absent()/absent_over_time()'s presence-only selector.
+func unpinnedSelectorTables(s schema.Metrics, readsExpHistograms bool) []string {
+	tables := append(s.TablesForUnknownName(), s.HistogramTable)
+	if readsExpHistograms && s.ExpHistogramTable != "" {
+		tables = append(tables, s.ExpHistogramTable)
+	}
+	return tables
+}
+
 func lowerRegexHistogramSelector(v *parser.VectorSelector, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	names, scanMatchers, leMatchers := splitRegexHistogramMatchers(v.LabelMatchers)
 	staleMode := ctx.staleMarkerMode(s)
 	window := nameResolutionWindow(v, ctx)
 	// Every table the arms below read; an arm over a table known not to
 	// exist is left out.
-	metricTables := s.TablesForUnknownName()
-	read, err := ctx.scanTables(append(slices.Clone(metricTables), s.HistogramTable, s.ExpHistogramTable))
+	readsExpHistograms := ctx.metadataFullRange || ctx.infoMetricSelector || ctx.absencePresenceSelector
+	read, err := ctx.scanTables(unpinnedSelectorTables(s, readsExpHistograms))
 	if err != nil {
 		return nil, err
 	}
+	metricTables := s.TablesForUnknownName()
 	var inputs []chplan.Node
 	if tables := slices.DeleteFunc(metricTables, func(t string) bool { return !slices.Contains(read, t) }); len(tables) > 0 {
 		inputs = append(inputs, buildRegexMetricArm(s, ctx, window, tables, v.LabelMatchers, staleMode))
@@ -275,34 +244,11 @@ func lowerRegexHistogramSelector(v *parser.VectorSelector, s schema.Metrics, ctx
 		inputs = append(inputs, buildRegexHistogramBucketArm(s, ctx, window, names, scanMatchers, leMatchers, staleMode, layout))
 	}
 
-	// Exp-histogram companion arms (#1549 residue 1): same `_count`/`_sum`
-	// suffix set as the classic arms above, read from ExpHistogramTable
-	// instead — see buildRegexExpHistogramCompanionArm. No bucket arm: an
-	// exp-histogram row has no ExplicitBounds ladder to fan.
-	if s.ExpHistogramTable != "" && slices.Contains(read, s.ExpHistogramTable) {
-		for _, suffix := range s.HistogramCompanionSuffixes() {
-			_, sourceColumn, ok := s.HistogramCompanionColumn("base" + suffix)
-			if !ok {
-				continue
-			}
-			inputs = append(inputs, buildRegexExpHistogramCompanionArm(s, ctx, window, names, scanMatchers, suffix, sourceColumn, staleMode))
-		}
-
-		// info()'s second-argument selector (ctx.infoMetricSelector —
-		// cerberus issue #2584, the regex/negated-matcher sibling of #2574)
-		// and absent()/absent_over_time()'s presence-only selector
-		// (ctx.absencePresenceSelector — cerberus issue #2443's own
-		// regex/negated-matcher sibling) both get an arm here too: a bare
-		// exp-histogram row itself, matched by its own unsuffixed name,
-		// would otherwise contribute zero rows to the union — see
-		// buildRegexExpHistogramBareArm. Every OTHER consumer of an
-		// unpinned selector still gets none: that row shape has no scalar
-		// Value column, and both exemptions exist only because neither
-		// info()'s join nor absent()'s row-count check ever reads one for
-		// real.
-		if ctx.infoMetricSelector || ctx.absencePresenceSelector {
-			inputs = append(inputs, buildRegexExpHistogramBareArm(s, ctx, window, v.LabelMatchers, s.CountColumn, staleMode))
-		}
+	// A consumer that reads no value reads the exponential histograms here
+	// ([unpinnedSelectorTables]), under the histogram's own name, the one
+	// series Prometheus holds for a native histogram.
+	if readsExpHistograms && slices.Contains(read, s.ExpHistogramTable) {
+		inputs = append(inputs, buildRegexExpHistogramBareArm(s, ctx, window, v.LabelMatchers, s.CountColumn, staleMode))
 	}
 
 	selectorInput := chplan.Node(&chplan.UnionAll{Inputs: inputs})

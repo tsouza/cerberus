@@ -1629,8 +1629,9 @@ the nodes that answered, traded for a possible defect on one that did not.
 The analyzer decision is not started the same way. A node whose analyzer is
 mandatory refuses `enable_analyzer=0` with an error, never a wrong answer, and
 that refusal requests the early re-probe. Withholding the stamp on every
-reached node instead would give up the native-histogram speed-up it buys
-below 26.8 (`docs/performance.background.md`) on the nodes that answered.
+reached node instead would give up the native-histogram speed-up it buys on
+the builds that keep it (`docs/performance.background.md`) on the nodes that
+answered.
 
 A probe that reaches only part of the fleet re-runs every 10 seconds rather
 than every 5 minutes because the posture it leaves is one the process wants to

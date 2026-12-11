@@ -136,12 +136,7 @@ func HistogramBaseNameFilter(bases []string, unpinned [][]*labels.Matcher, s sch
 	window := readWindow{start: start, end: end}
 	var filter chplan.Expr
 	for _, base := range bases {
-		eq := &labels.Matcher{Type: labels.MatchEqual, Name: model.MetricNameLabel, Value: base}
-		pred := metricNamePredicate(eq, s)
-		if re, ok := replacementCharNameRegex(eq); ok {
-			pred = nameResolution(tables, func() chplan.Expr { return metricNamePredicate(re, s) }, s, window)
-		}
-		filter = foldPredicate(filter, chplan.OpOr, pred)
+		filter = foldPredicate(filter, chplan.OpOr, MetricNameEqualityFilter(base, tables, s, start, end))
 	}
 	suffixes := histogramSyntheticSuffixes(s)
 	for _, names := range unpinned {
@@ -167,6 +162,22 @@ func HistogramBaseNameFilter(bases []string, unpinned [][]*labels.Matcher, s sch
 		}, s, window))
 	}
 	return filter
+}
+
+// MetricNameEqualityFilter returns the predicate a `__name__` equality on
+// name tests the stored MetricName of a row of tables by
+// ([metricNamePredicate]), which holds for name itself and for every
+// stored name the wire spells name ([format.WireMetricName]). An equality
+// on a name holding U+FFFD reads as the regex accepting that name alone
+// ([matchReplacementCharNames]), resolved first over the stored names of
+// tables in the parts the window [start, end] reaches ([nameResolution]);
+// a zero bound leaves that side of the window open.
+func MetricNameEqualityFilter(name string, tables []string, s schema.Metrics, start, end time.Time) chplan.Expr {
+	eq := &labels.Matcher{Type: labels.MatchEqual, Name: model.MetricNameLabel, Value: name}
+	if re, ok := replacementCharNameRegex(eq); ok {
+		return nameResolution(tables, func() chplan.Expr { return metricNamePredicate(re, s) }, s, readWindow{start: start, end: end})
+	}
+	return metricNamePredicate(eq, s)
 }
 
 // readWindow is a span of stored instants, each bound inclusive; a zero

@@ -226,25 +226,17 @@ func TestLabels_RegexNameMatcher_Histogram_ChDB(t *testing.T) {
 
 // TestSeries_RegexNameMatcher_ExpHistogramSynthetic_ChDB is the
 // exp-histogram twin of the core pin above: an exponential histogram is
-// likewise stored as ONE row under a bare base name, so a regex `__name__`
-// matcher must resolve it to its synthetic companion series.
-//
-// The expected set is `_count` / `_sum` and nothing else. There is no
-// `_bucket`: an exp-histogram row carries no ExplicitBounds ladder to fan out
-// (Scale / PositiveBucketCounts instead), so no per-boundary series exists.
-// The BARE name must not appear either — it is not Prom-wire visible, and the
-// unknown-name scan (TablesForUnknownName) covers only the gauge and sum
-// tables, so nothing should surface it.
+// stored as ONE row under its name, which is a native histogram's one
+// series in Prometheus, so a regex `__name__` matcher resolves it to that
+// series under its own name — no `_count` / `_sum` companion, which a
+// native histogram does not have, and no `_bucket`.
 func TestSeries_RegexNameMatcher_ExpHistogramSynthetic_ChDB(t *testing.T) {
 	ts, start, end := syntheticNameWindow()
 	srv, _ := newChDBServer(t, syntheticNameSeed(t, ts))
 
 	got := seriesNames(t, metadataGet(t, srv.URL, "/api/v1/series",
 		`{__name__=~".*synth_expo_seconds.*"}`, start, end))
-	want := []string{
-		"synth_expo_seconds_count",
-		"synth_expo_seconds_sum",
-	}
+	want := []string{"synth_expo_seconds"}
 	if !equalStringSlice(got, want) {
 		t.Fatalf("regex __name__ over an exp-histogram family: got %v, want %v", got, want)
 	}
@@ -253,17 +245,14 @@ func TestSeries_RegexNameMatcher_ExpHistogramSynthetic_ChDB(t *testing.T) {
 // TestLabelValues_MetricName_RegexNameMatcher_ExpHistogram_ChDB pins the same
 // resolution on the /api/v1/label/__name__/values surface — the list Grafana's
 // metric picker renders. A name the series surface serves must be advertised
-// here, and the bare base name must not be.
+// here.
 func TestLabelValues_MetricName_RegexNameMatcher_ExpHistogram_ChDB(t *testing.T) {
 	ts, start, end := syntheticNameWindow()
 	srv, _ := newChDBServer(t, syntheticNameSeed(t, ts))
 
 	got := decodeStringData(t, metadataGet(t, srv.URL, "/api/v1/label/__name__/values",
 		`{__name__=~".*synth_expo.*"}`, start, end))
-	want := []string{
-		"synth_expo_seconds_count",
-		"synth_expo_seconds_sum",
-	}
+	want := []string{"synth_expo_seconds"}
 	if !equalStringSlice(got, want) {
 		t.Fatalf("regex __name__ values over an exp-histogram: got %v, want %v", got, want)
 	}
@@ -273,7 +262,7 @@ func TestLabelValues_MetricName_RegexNameMatcher_ExpHistogram_ChDB(t *testing.T)
 // same non-equality class, so the histogram family must surface whenever the
 // pattern does not exclude it. The selector excludes only the counter, so
 // BOTH histogram layouts answer — the classic family with its bucket fan-out,
-// the exponential one with its two companions.
+// the exponential one under its own name.
 func TestSeries_NegatedRegexNameMatcher_ChDB(t *testing.T) {
 	ts, start, end := syntheticNameWindow()
 	srv, _ := newChDBServer(t, syntheticNameSeed(t, ts))
@@ -281,8 +270,7 @@ func TestSeries_NegatedRegexNameMatcher_ChDB(t *testing.T) {
 	got := seriesNames(t, metadataGet(t, srv.URL, "/api/v1/series",
 		`{__name__!~".*requests.*",route="/a"}`, start, end))
 	want := []string{
-		"synth_expo_seconds_count",
-		"synth_expo_seconds_sum",
+		"synth_expo_seconds",
 		"synth_latency_seconds_bucket",
 		"synth_latency_seconds_bucket",
 		"synth_latency_seconds_bucket",

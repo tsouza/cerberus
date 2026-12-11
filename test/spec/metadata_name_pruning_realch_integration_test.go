@@ -20,11 +20,12 @@
 // classified against is counted apart (histogramEnumerationMarker), and
 // held to a tenth of the window's histogram rows for a window ending in
 // the past. query_range over regex `__name__` selectors — alone, under
-// rate, a subquery, histogram_quantile, scalar(), absent() and info(), and
-// over the histogram arms — must read only the rows of the matched names
-// too, through a name resolution that reads an aggregating projection. It runs on the minimum
-// supported ClickHouse line, the line the issue reporting the unpruned scan
-// ran.
+// rate, a subquery, histogram_quantile, scalar(), absent() and info(), over
+// the classic histogram arms, and over native histograms, under
+// histogram_count() too — must read only the rows of the matched names
+// too, through a name resolution that reads an aggregating projection, the
+// exponential histogram table's included. It runs on the minimum supported
+// ClickHouse line, the line the issue reporting the unpruned scan ran.
 //
 // Run locally with:
 //
@@ -99,7 +100,7 @@ type namePruningCase struct {
 
 var namePruningCases = []namePruningCase{
 	{name: "exact", matchers: []string{`{__name__="fleeting_provisioner_instances"}`}, jobs: []string{namePruningTargetJob}},
-	{name: "regex", matchers: []string{`{__name__=~".*fleeting_provisioner_instances.*"}`}, regex: true, jobs: []string{namePruningTargetJob, "target_sum"}},
+	{name: "regex", matchers: []string{`{__name__=~".*fleeting_provisioner_instances.*"}`}, regex: true, jobs: []string{namePruningTargetJob, "target_exp", "target_sum"}},
 	{name: "regex_dotted", matchers: []string{`{__name__=~"fleeting_provisioner_capacity"}`}, regex: true, jobs: []string{"target_dotted"}},
 	{name: "regex_literal_set", matchers: []string{`{__name__=~"fleeting_provisioner_instances|fleeting_provisioner_capacity"}`}, regex: true, jobs: []string{namePruningTargetJob, "target_dotted"}},
 	{name: "regex_with_label", matchers: []string{`{__name__=~"fleeting.*", job="target_sum"}`}, regex: true, jobs: []string{"target_sum"}},
@@ -122,19 +123,29 @@ type namePruningQueryCase struct {
 	regex bool
 	// jobs are the `job` values of the answer's series.
 	jobs []string
+	// floatsOnly is true when the query's regex `__name__` selector accepts
+	// float series alone, no name the exponential histogram table holds:
+	// the statement reading the float tables must not read that table
+	// beside them ([expHistogramBesideFloatStatements]).
+	floatsOnly bool
 }
 
 // namePruningQueryCases are the query_range shapes: regex `__name__`
 // selectors alone, under rate, a subquery, the classic-histogram companion
 // and bucket arms, histogram_quantile, scalar(), absent() and as info()'s
-// second argument; and, for the record, an exact name and a selector with
-// no `__name__` matcher, whose reads the name resolution leaves as they
-// are.
+// second argument, and over native histograms, bare, under
+// histogram_count() and under histogram_count(rate()); and, for the record,
+// an exact name and a selector with no `__name__` matcher, whose reads the
+// name resolution leaves as they are.
 var namePruningQueryCases = []namePruningQueryCase{
-	{name: "regex", query: `{__name__=~".*fleeting_provisioner_instances.*"}`, regex: true, jobs: []string{namePruningTargetJob, "target_sum"}},
-	{name: "rate_literal_set", query: `rate({__name__=~"fleeting_provisioner_instances_total|fleeting_provisioner_capacity"}[5m])`, regex: true, jobs: []string{"target_dotted", "target_sum"}},
+	{name: "regex", query: `{__name__=~".*fleeting_provisioner_instances.*"}`, regex: true, jobs: []string{namePruningTargetJob, "target_exp", "target_sum"}},
+	{name: "native_histogram", query: `{__name__=~"fleeting_provisioner_instances_e.*"}`, regex: true, jobs: []string{"target_exp"}},
+	{name: "histogram_count", query: `histogram_count({__name__=~"fleeting_provisioner_instances.*"})`, regex: true, jobs: []string{"target_exp"}},
+	{name: "histogram_count_rate", query: `histogram_count(rate({__name__=~"fleeting_provisioner_instances.*"}[5m]))`, regex: true, jobs: []string{"target_exp"}},
+	{name: "rate_literal_set", query: `rate({__name__=~"fleeting_provisioner_instances_total|fleeting_provisioner_capacity"}[5m])`, regex: true, jobs: []string{"target_dotted", "target_sum"}, floatsOnly: true},
+	{name: "sum_rate_literal_set", query: `sum by (job) (rate({__name__=~"fleeting_provisioner_instances_total|fleeting_provisioner_capacity"}[5m]))`, regex: true, jobs: []string{"target_dotted", "target_sum"}, floatsOnly: true},
 	{name: "subquery", query: `max_over_time(rate({__name__=~"fleeting_provisioner_instances_t.*"}[5m])[10m:1m])`, regex: true, jobs: []string{"target_sum"}},
-	{name: "histogram_companions", query: `{__name__=~"fleeting_latency_seconds_(count|sum)"}`, regex: true, jobs: []string{"target_histogram"}},
+	{name: "histogram_companions", query: `{__name__=~"fleeting_latency_seconds_(count|sum)"}`, regex: true, jobs: []string{"target_histogram"}, floatsOnly: true},
 	{name: "histogram_quantile", query: `histogram_quantile(0.9, sum by (job, le) (rate({__name__=~"fleeting_latency_seconds_bucket"}[5m])))`, regex: true, jobs: []string{"target_histogram"}},
 	{name: "scalar", query: `scalar(sum({__name__=~"fleeting_provisioner_instances_t.*"}))`, regex: true, jobs: []string{""}},
 	{name: "info", query: `info(fleeting_provisioner_instances, {__name__=~"fleeting_.*_info"})`, regex: true, jobs: []string{namePruningTargetJob}},
@@ -281,8 +292,35 @@ func TestMetadataEndpoints_RealClickHouse_NameMatchersPruneOnMetricName(t *testi
 			if !readNamePruningProjection(stats.projections) {
 				t.Errorf("the regex `__name__` resolution read no aggregating projection: %v", stats.projections)
 			}
+			if c.floatsOnly {
+				if n := expHistogramBesideFloatStatements(ctx, t, client, queryID); n > 0 {
+					t.Errorf("%d statements read the exponential histogram table beside the float tables, for a regex "+
+						"accepting none of its names: ClickHouse plans the native-histogram half the probe ruled out", n)
+				}
+			}
 		})
 	}
+}
+
+// namePruningExpHistogramTable is the exponential histogram table as
+// system.query_log names it.
+const namePruningExpHistogramTable = "default.otel_metrics_exponential_histogram"
+
+// expHistogramBesideFloatStatements counts the statements queryID stamped
+// that read the exponential histogram table and another metric table. A
+// regex `__name__` selector reads the native histograms it accepts in a
+// half of its own, planned in the statement reading its float series; the
+// probe that rules that half out reads the exponential histogram table
+// alone.
+func expHistogramBesideFloatStatements(ctx context.Context, t *testing.T, client *chclient.Client, queryID string) uint64 {
+	t.Helper()
+	var n uint64
+	row := client.Conn().QueryRow(ctx, `SELECT toUInt64(countIf(has(tables, ?) AND length(arrayFilter(x -> x LIKE '%otel_metrics_%', tables)) > 1))
+FROM system.query_log WHERE query_id = ? AND type = 'QueryFinish'`, namePruningExpHistogramTable, queryID)
+	if err := row.Scan(&n); err != nil {
+		t.Fatalf("read query_log tables for %s: %v", queryID, err)
+	}
+	return n
 }
 
 // namePruningQueryRange issues one query_range through mux over [start,
@@ -348,9 +386,10 @@ func readNamePruningProjection(projections []string) bool {
 	})
 }
 
-// seedNamePruning writes the filler families into the gauge, sum and
-// histogram tables and the target families beside them, spreading each
-// name's rows over [from, to], and returns the number of rows written.
+// seedNamePruning writes the filler families into the gauge, sum, classic
+// histogram and exponential histogram tables and the target families
+// beside them, spreading each name's rows over [from, to], and returns the
+// number of rows written.
 func seedNamePruning(ctx context.Context, t *testing.T, client *chclient.Client, from, to time.Time) uint64 {
 	t.Helper()
 	span := to.Sub(from).Milliseconds()
@@ -375,23 +414,27 @@ FROM numbers(%d)`, table, extraCols, name, job, ts("number"), extraVals, namePru
 		sumVals  = ", 1, 2, true"
 		histCols = ", Count, Sum, BucketCounts, ExplicitBounds, AggregationTemporality"
 		histVals = ", 3, 1.5, [1, 2], [0.5], 2"
+		expCols  = ", Count, Sum, Scale, ZeroCount, PositiveOffset, PositiveBucketCounts, NegativeOffset, NegativeBucketCounts, AggregationTemporality"
+		expVals  = ", 3, 1.5, 0, 0, 0, [1, 2], 0, [], 2"
 	)
 	statements := []string{
 		filler("otel_metrics_gauge", "filler_gauge_", ", Value", ", 1"),
 		filler("otel_metrics_sum", "filler_sum_", sumCols, sumVals),
 		filler("otel_metrics_histogram", "filler_histogram_", histCols, histVals),
+		filler("otel_metrics_exponential_histogram", "filler_exp_", expCols, expVals),
 		target("otel_metrics_gauge", "fleeting_provisioner_instances", namePruningTargetJob, ", Value", ", 1"),
 		target("otel_metrics_gauge", "fleeting.provisioner.capacity", "target_dotted", ", Value", ", 1"),
 		target("otel_metrics_sum", "fleeting_provisioner_instances_total", "target_sum", sumCols, sumVals),
 		target("otel_metrics_histogram", "fleeting_latency_seconds", "target_histogram", histCols, histVals),
+		target("otel_metrics_exponential_histogram", "fleeting_provisioner_instances_exp_hist", "target_exp", expCols, expVals),
 	}
 	for _, s := range statements {
 		if err := client.Exec(ctx, s); err != nil {
 			t.Fatalf("seed: %v\n%s", err, s)
 		}
 	}
-	const families = 3
-	const targets = 4
+	const families = 4
+	const targets = 5
 	return uint64(families*namePruningNames*namePruningRowsPerName + targets*namePruningRowsPerName)
 }
 

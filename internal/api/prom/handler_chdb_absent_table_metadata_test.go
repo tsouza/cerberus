@@ -60,7 +60,7 @@ var absentMetadataKinds = map[string]absentMetadataKind{
 	kindGauge:     {series: []string{"nrm_g/g"}, labels: []string{"__name__", "job"}},
 	kindSum:       {series: []string{"nrm_c_total/c", "nrm_h_count/decoy"}, labels: []string{"__name__", "job"}},
 	kindHistogram: {series: []string{"nrm_h_bucket/h", "nrm_h_count/h", "nrm_h_sum/h"}, labels: []string{"__name__", "job", "le"}},
-	kindExp:       {series: []string{"nrm_e_exp_hist_count/e", "nrm_e_exp_hist_sum/e"}, labels: []string{"__name__", "job"}},
+	kindExp:       {series: []string{"nrm_e_exp_hist/e"}, labels: []string{"__name__", "job"}},
 }
 
 // absentMetadataDeployment is one deployment: the tables its schema

@@ -138,12 +138,13 @@ func (s EnabledSet) AnalyzerMandatory() bool {
 }
 
 // NativeHistogramAnalyzerFaster reports whether the set was resolved against
-// a build on which the package-level NativeHistogramAnalyzerFaster holds. The
-// set is resolved against the oldest reachable node, so it holds only when
-// every node runs such a build: a fleet that still has an older node keeps the
-// enable_analyzer=0 stamp, which pays off there and is only slower, never
-// refused, on the newer nodes. Every selection resolves it the same way, and
-// the zero value is false, so a set that was never resolved keeps the stamp.
+// a build on which the package-level NativeHistogramAnalyzerFaster holds, or
+// was told so by WithNativeHistogramAnalyzerFaster. A caller that reads the
+// whole fleet sets it only when every reachable node runs such a build: a
+// fleet with a node that is not keeps the enable_analyzer=0 stamp, which pays
+// off there and is only slower, never refused, on the other nodes. Every
+// selection resolves it the same way, and the zero value is false, so a set
+// that was never resolved keeps the stamp.
 func (s EnabledSet) NativeHistogramAnalyzerFaster() bool {
 	return s.nativeHistogramAnalyzerFaster
 }
@@ -162,6 +163,16 @@ func (s EnabledSet) PrewhereInWhereOrder() bool {
 // inOrder.
 func (s EnabledSet) WithPrewhereInWhereOrder(inOrder bool) EnabledSet {
 	s.prewhereInWhereOrder = inOrder
+	return s
+}
+
+// WithNativeHistogramAnalyzerFaster returns s with
+// NativeHistogramAnalyzerFaster replaced by faster, for a caller that knows
+// more builds than the one s was resolved against: the analyzer is faster for
+// the fleet only when it is faster on every reachable build, and a build
+// measured faster can be older than one that is not.
+func (s EnabledSet) WithNativeHistogramAnalyzerFaster(faster bool) EnabledSet {
+	s.nativeHistogramAnalyzerFaster = faster
 	return s
 }
 

@@ -218,6 +218,10 @@ ALTER TABLE default.otel_metrics_histogram ADD PROJECTION IF NOT EXISTS proj_ser
 
 ALTER TABLE default.otel_metrics_histogram ADD PROJECTION IF NOT EXISTS proj_metric_metadata (SELECT `MetricName`, any(`MetricDescription`), any(`MetricUnit`), max(`TimeUnix`) GROUP BY `MetricName`);
 
+ALTER TABLE default.otel_metrics_exponential_histogram ADD PROJECTION IF NOT EXISTS proj_series (SELECT `MetricName`, `Attributes`, max(`TimeUnix`) GROUP BY `MetricName`, `Attributes`);
+
+ALTER TABLE default.otel_metrics_exponential_histogram ADD PROJECTION IF NOT EXISTS proj_metric_metadata (SELECT `MetricName`, any(`MetricDescription`), any(`MetricUnit`), max(`TimeUnix`) GROUP BY `MetricName`);
+
 ALTER TABLE default.otel_metrics_sum ADD INDEX IF NOT EXISTS idx_agg_temporality `AggregationTemporality` TYPE minmax GRANULARITY 1;
 
 ALTER TABLE default.otel_metrics_histogram ADD INDEX IF NOT EXISTS idx_agg_temporality `AggregationTemporality` TYPE minmax GRANULARITY 1;
