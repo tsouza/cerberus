@@ -1,0 +1,23 @@
+-- query.promql --
+histogram_quantile(4.9e-324, http_server_request_duration_bucket)
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query
+scope: full
+-- seed --
+CREATE TABLE otel_metrics_histogram (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    Count UInt64,
+    Sum Float64,
+    BucketCounts Array(UInt64),
+    ExplicitBounds Array(Float64)
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+-- 4.9e-324 is the smallest subnormal double: its positional text is past
+-- the longest number ClickHouse's parser accepts, so the level has to be
+-- written in exponent form to reach ClickHouse at all.
+INSERT INTO otel_metrics_histogram VALUES
+    ('http_server_request_duration', map('service', 'api'), toDateTime64('2026-01-01 00:00:00', 9), 10, 5.0, [3, 4, 3], [0.1, 0.5]);
+-- expected_rows --
+[]
