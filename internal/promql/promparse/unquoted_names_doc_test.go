@@ -3,10 +3,12 @@ package promparse
 import (
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/prometheus/prometheus/promql/parser"
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -20,6 +22,11 @@ const (
 	// unquotedNamesFlag is the reference server's feature flag for the
 	// parser's EnableUnquotedUTF8Names.
 	unquotedNamesFlag = "--enable-feature=promql-unquoted-utf8-names"
+
+	// unquotedNamesService and stockService are the compatibility lane's two
+	// reference servers: with the flag, and with Prometheus's default flags.
+	unquotedNamesService = "prometheus-unquoted-names"
+	stockService         = "prometheus"
 
 	// rejectedCell is the table cell for a query a configuration rejects.
 	rejectedCell = "rejected"
@@ -62,10 +69,25 @@ func TestUnquotedNamesExtensionDocumented(t *testing.T) {
 			"The extension and its documentation must change together.",
 			extension, coverageDoc, unquotedNamesHeading, documented)
 	}
-	if flagged := strings.Contains(string(compose), unquotedNamesFlag); flagged != extension {
-		t.Fatalf("cerberus's parser reads a bare dotted metric name: %v; %s runs the reference with %s: %v. "+
-			"The reference must parse names the way cerberus does.",
-			extension, compatCompose, unquotedNamesFlag, flagged)
+	var model struct {
+		Services map[string]struct {
+			Command []string `yaml:"command"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(compose, &model); err != nil {
+		t.Fatal(err)
+	}
+	// The lane's unquoted-names reference runs with the flag exactly when
+	// cerberus parses unquoted names, and its stock reference never does.
+	for service, want := range map[string]bool{unquotedNamesService: extension, stockService: false} {
+		svc, ok := model.Services[service]
+		if !ok {
+			t.Fatalf("%s has no %s service", compatCompose, service)
+		}
+		if flagged := slices.Contains(svc.Command, unquotedNamesFlag); flagged != want {
+			t.Fatalf("cerberus's parser reads a bare dotted metric name: %v; %s runs its %s service with %s: %v, want %v.",
+				extension, compatCompose, service, unquotedNamesFlag, flagged, want)
+		}
 	}
 	if !documented {
 		return

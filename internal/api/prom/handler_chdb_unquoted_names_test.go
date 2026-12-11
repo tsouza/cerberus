@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,16 +53,17 @@ var unquotedNamesSamples = []struct {
 // against the engine's answer to the query text itself.
 func TestQuery_UnquotedNames_ChDB(t *testing.T) {
 	at := unquotedNamesEvalTime
-	seed := gaugeDDL + "\nINSERT INTO otel_metrics_gauge VALUES"
+	var seed strings.Builder
+	seed.WriteString(gaugeDDL + "\nINSERT INTO otel_metrics_gauge VALUES")
 	series := map[string]*oracle.Series{}
 	var order []string
 	for i, s := range unquotedNamesSamples {
 		if i > 0 {
-			seed += ","
+			seed.WriteString(",")
 		}
 		ts := at.Add(-s.age)
-		seed += fmt.Sprintf("\n    ('%s', map('%s', '%s'), toDateTime64('%s', 9), %g)",
-			s.name, s.label, s.value, ts.Format("2006-01-02 15:04:05.000"), s.v)
+		seed.WriteString(fmt.Sprintf("\n    ('%s', map('%s', '%s'), toDateTime64('%s', 9), %g)",
+			s.name, s.label, s.value, ts.Format("2006-01-02 15:04:05.000"), s.v))
 		key := s.name + "/" + s.label + "/" + s.value
 		if series[key] == nil {
 			series[key] = &oracle.Series{Labels: map[string]string{"__name__": s.name, s.label: s.value}}
@@ -69,12 +71,12 @@ func TestQuery_UnquotedNames_ChDB(t *testing.T) {
 		}
 		series[key].Points = append(series[key].Points, oracle.Point{TMillis: ts.UnixMilli(), Value: s.v})
 	}
-	seed += ";"
+	seed.WriteString(";")
 	seeded := make([]oracle.Series, 0, len(order))
 	for _, key := range order {
 		seeded = append(seeded, *series[key])
 	}
-	srv, _ := newChDBServer(t, seed)
+	srv, _ := newChDBServer(t, seed.String())
 
 	defaultParser := promparser.NewParser(promparser.Options{EnableExperimentalFunctions: true})
 	for _, tc := range []struct{ query, reading string }{

@@ -2,6 +2,53 @@
   "_comment": "Declared differences of the PromQL compatibility lane: each query cerberus intentionally answers differently from one of its two reference servers, Prometheus with default flags (stock) and Prometheus with promql-unquoted-utf8-names (unquoted_names). Each entry records the answer of cerberus and of both references to an instant /api/v1/query at the lane's end time. The corpus run of a reference leaves out the queries whose cerberus answer differs from that reference's, and cmd/declared-differences fails when any server's answer is not the recorded one. Every entry is listed in docs/coverage.md. Answers change only with a reviewed edit, made with `go run ./compatibility/prometheus/cmd/declared-differences -record`.",
   "differences": [
     {
+      "query": "compat.meta.dotted",
+      "answers": {
+        "cerberus": {
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {
+                  "__name__": "compat_meta_dotted",
+                  "form": "dotted",
+                  "job": "metadata_names"
+                },
+                "value": [
+                  1778461200,
+                  "1"
+                ]
+              }
+            ]
+          }
+        },
+        "stock": {
+          "status": 400,
+          "error": "invalid parameter \"query\": 1:7: parse error: unexpected character: '.'"
+        },
+        "unquoted_names": {
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {
+                  "__name__": "compat.meta.dotted",
+                  "form": "dotted",
+                  "job": "metadata_names"
+                },
+                "value": [
+                  1778461200,
+                  "1"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
       "query": "sum(compat.meta.dotted)",
       "answers": {
         "cerberus": {
@@ -360,7 +407,7 @@
       }
     },
     {
-      "query": "demo_num_cpus \u003e bool.5",
+      "query": "demo_num_cpus > bool.5",
       "answers": {
         "cerberus": {
           "status": 200,
@@ -564,6 +611,26 @@
         "unquoted_names": {
           "status": 400,
           "error": "invalid parameter \"query\": 1:8: parse error: unexpected identifier \"atan2.5\""
+        }
+      }
+    },
+    {
+      "query": "sum.5",
+      "answers": {
+        "cerberus": {
+          "status": 400,
+          "error": "1:4: parse error: unexpected number \".5\""
+        },
+        "stock": {
+          "status": 400,
+          "error": "invalid parameter \"query\": 1:4: parse error: unexpected number \".5\""
+        },
+        "unquoted_names": {
+          "status": 200,
+          "data": {
+            "resultType": "vector",
+            "result": []
+          }
         }
       }
     }

@@ -145,7 +145,8 @@ vector, for instant and range queries, as Prometheus does without its
 
 Cerberus parses PromQL with upstream's unquoted-names option on, the
 parser setting behind Prometheus's `promql-unquoted-utf8-names` feature
-flag, and the compatibility reference server runs with that flag. A name
+flag, and the compatibility lane runs one of its two reference servers with
+that flag (the other with Prometheus's default flags). A name
 may hold Unicode letters and non-leading dots without quotes:
 
 - a bare dotted metric name in selector position, such as
@@ -166,7 +167,15 @@ followed by a dot and a digit is the keyword and then a number, as it is
 without the option. `1 > bool.5` compares with `0.5`, `foo offset.5`
 offsets by 500ms and `time() atan2.5` is `atan2` with `0.5`; Prometheus
 with `promql-unquoted-utf8-names` reads `bool.5`, `offset.5` and `atan2.5`
-as metric names. This holds for every keyword of the PromQL lexer.
+as metric names. This holds for every keyword of the PromQL lexer, so a
+name such as `sum.5` or `fill.5`, which that flag reads as a metric name,
+is rejected, as Prometheus's default configuration rejects it.
+
+Cerberus answers a series under the Prometheus spelling of its stored
+metric name, a dot written as an underscore
+([`operations.md`](operations.md)): `compat.meta.dotted` answers with
+`__name__="compat_meta_dotted"`, where Prometheus with
+`promql-unquoted-utf8-names` answers with the name as stored.
 
 Every way the extension changes an answer from Prometheus's default
 configuration is one of the rows below. The `/format_query` answer is
@@ -188,7 +197,8 @@ shown, or `rejected` for a 400 parse error.
 | `foo + on (a:b) bar`                                  | `foo + on ("a:b") bar`                                | rejected                                              | rejected                                              |
 | `1 > bool.5`                                          | `1 > bool 0.5`                                        | `1 > bool 0.5`                                        | `1 > bool.5`                                          |
 | `foo offset.5`                                        | `foo offset 500ms`                                    | `foo offset 500ms`                                    | rejected                                              |
-| `time() atan2.5`                                      | 200                                                   | `time() atan2 0.5`                                    | rejected                                              |
+| `time() atan2.5`                                      | `time() atan2 0.5`                                    | `time() atan2 0.5`                                    | rejected                                              |
+| `sum.5`                                               | rejected                                              | rejected                                              | `sum.5`                                               |
 | `sum by ("bool.5") (foo)`                             | `sum by ("bool.5") (foo)`                             | `sum by ("bool.5") (foo)`                             | `sum by (bool.5) (foo)`                               |
 
 A query both configurations reject can carry a different message, because
@@ -215,6 +225,7 @@ reference's answer is not cerberus's.
 
 | Query                                                        | Prometheus default | Cerberus | Prometheus with `promql-unquoted-utf8-names` |
 | ------------------------------------------------------------ | ------------------ | -------- | -------------------------------------------- |
+| `compat.meta.dotted`                                         | 400 (differs)      | 200      | 200 (differs)                                |
 | `sum(compat.meta.dotted)`                                    | 400 (differs)      | 200      | 200                                          |
 | `count_over_time(compat.meta.dotted[5m])`                    | 400 (differs)      | 200      | 200                                          |
 | `compat.meta.dotted{form="dotted"} * 2`                      | 400 (differs)      | 200      | 200                                          |
@@ -227,6 +238,7 @@ reference's answer is not cerberus's.
 | `demo_num_cpus > bool.5`                                     | 200                | 200      | 200 (differs)                                |
 | `demo_num_cpus offset.5`                                     | 200                | 200      | 400 (differs)                                |
 | `time() atan2.5`                                             | 200                | 200      | 400 (differs)                                |
+| `sum.5`                                                      | 400                | 400      | 200 (differs)                                |
 
 ## Per-symbol tables
 

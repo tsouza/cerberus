@@ -7,7 +7,10 @@
   # declared-differences driver pins every server's answer to it.
   #
   # A bare dotted or Unicode metric name selects the series stored under it
-  # (compat.meta.dotted and compat_méta_utf8, cmd/seed).
+  # (compat.meta.dotted and compat_méta_utf8, cmd/seed). Cerberus answers a
+  # dotted stored name under its Prometheus spelling (compat_meta_dotted),
+  # so the bare selector is a declared difference from both references.
+  - query: 'compat.meta.dotted'
   - query: 'sum(compat.meta.dotted)'
   - query: 'count_over_time(compat.meta.dotted[5m])'
   - query: 'compat.meta.dotted{form="dotted"} * 2'
@@ -27,3 +30,5 @@
   - query: 'demo_num_cpus > bool.5'
   - query: 'demo_num_cpus offset.5'
   - query: 'time() atan2.5'
+  - query: 'sum.5'
+    should_fail: true

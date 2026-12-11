@@ -32,7 +32,8 @@ func New() parser.Parser {
 // without it would reject queries the engine can answer.
 //
 // EnableUnquotedUTF8Names is ON, as `promql-unquoted-utf8-names` is on the
-// reference server the compatibility lanes grade against: a name may hold
+// compatibility lane's unquoted-names reference server (its other
+// reference runs Prometheus's default flags): a name may hold
 // Unicode letters and non-leading dots without quotes, so
 // `http.server.duration` is the metric `{__name__="http.server.duration"}`,
 // and `foo{service.name="api"}` and `sum by (service.name) (foo)` name the

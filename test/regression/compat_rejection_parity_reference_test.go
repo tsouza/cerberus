@@ -19,7 +19,7 @@ import (
 // the same conditions. Three conditions have to hold, and each one failed
 // silently at some point (#1770):
 //
-//   - The reference must run with the SAME PromQL surface cerberus parses
+//   - The reference must run with the SAME function surface cerberus parses
 //     with. cerberus parses with EnableExperimentalFunctions; a reference
 //     without --enable-feature=promql-experimental-functions rejects every
 //     experimental symbol at the function-existence stage, so "both 4xx"
