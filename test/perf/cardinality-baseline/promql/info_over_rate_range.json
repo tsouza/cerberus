@@ -1,0 +1,11 @@
+{
+  "fixture": "promql/info_over_rate_range",
+  "fan_factor": 1.2,
+  "scan_rows": 80,
+  "peak_intermediate": 96,
+  "has_cross_join": false,
+  "has_array_join": true,
+  "has_recursive_cte": false,
+  "max_recursion_depth": 0,
+  "uncountable_levels": 0
+}

@@ -3,7 +3,7 @@
   "lowering": "native",
   "routed": false,
   "k": 0,
-  "reason": "below-threshold",
+  "reason": "grid-mismatch",
   "n_anchors": 241,
   "fanout": 12,
   "cumulative_d": "5m0s",
