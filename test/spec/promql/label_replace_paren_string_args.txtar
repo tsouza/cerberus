@@ -14,6 +14,8 @@ CREATE TABLE otel_metrics_gauge (
 INSERT INTO otel_metrics_gauge VALUES
     ('temperature', map('host', 'a', 'instance', 'i1', 'job', 'api'), toDateTime64('2026-01-01 00:00:00', 9), 22.5),
     ('temperature', map('host', 'b', 'instance', 'i2', 'job', 'web'), toDateTime64('2026-01-01 00:00:00', 9), 19.0);
+-- expected_rows --
+[]
 -- args --
 [0] string = "host"
 [1] string = "host"
