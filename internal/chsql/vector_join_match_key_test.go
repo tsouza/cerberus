@@ -80,8 +80,8 @@ func TestMatchKeyFrags_CanonicaliseMapKeys(t *testing.T) {
 	t.Run("join_ignoring_on_predicate", func(t *testing.T) {
 		t.Parallel()
 		sql := emitJoin(t, matchKeyJoin(chplan.VectorMatch{Labels: []string{"env"}}))
-		wantOn := "ON mapSort(mapFilter((k, v) -> NOT (k IN (?)), L.`Attributes`)) = " +
-			"mapSort(mapFilter((k, v) -> NOT (k IN (?)), R.`Attributes`))"
+		wantOn := "ON (mapSort(mapFilter((k, v) -> NOT (k IN (?)), L.`Attributes`)) = " +
+			"mapSort(mapFilter((k, v) -> NOT (k IN (?)), R.`Attributes`)))"
 		if !strings.Contains(sql, wantOn) {
 			t.Errorf("ignoring() join ON: missing %q; sql=%s", wantOn, sql)
 		}
@@ -139,7 +139,7 @@ func TestMatchKeyFrags_CanonicaliseMapKeys(t *testing.T) {
 	t.Run("join_on_labels_predicate_is_per_label_subscript", func(t *testing.T) {
 		t.Parallel()
 		sql := emitJoin(t, matchKeyJoin(chplan.VectorMatch{Labels: []string{"job", "dc"}, On: true}))
-		wantOn := "ON L.`Attributes`[?] = R.`Attributes`[?] AND L.`Attributes`[?] = R.`Attributes`[?]"
+		wantOn := "ON (L.`Attributes`[?] = R.`Attributes`[?] AND L.`Attributes`[?] = R.`Attributes`[?])"
 		if !strings.Contains(sql, wantOn) {
 			t.Errorf("on(labels) join ON: missing per-label subscript equality %q; sql=%s", wantOn, sql)
 		}
@@ -151,11 +151,14 @@ func TestMatchKeyFrags_CanonicaliseMapKeys(t *testing.T) {
 		}
 	})
 
-	t.Run("join_on_no_labels_predicate_is_constant_true", func(t *testing.T) {
+	t.Run("join_on_no_labels_predicate_pairs_through_guard_columns", func(t *testing.T) {
 		t.Parallel()
 		sql := emitJoin(t, matchKeyJoin(chplan.VectorMatch{On: true}))
-		if !strings.Contains(sql, "ON 1 = 1") {
-			t.Errorf("on() join ON: expected the constant-TRUE predicate; sql=%s", sql)
+		// on() matches every pair; the guarded join pairs them through
+		// the guard columns, since every OR disjunct needs an equality
+		// between the two tables.
+		if !strings.Contains(sql, "ON (L.`_join_mark` = R.`_join_one`) OR (L.`_join_mark` = R.`_join_dup`)") {
+			t.Errorf("on() join ON: expected the guard-column pairing; sql=%s", sql)
 		}
 		onClause := sql[strings.LastIndex(sql, ") AS R ON "):]
 		if strings.Contains(onClause, canonical) {

@@ -88,7 +88,7 @@ func TestLower_HistogramBucket_RoutesToHistogramTable(t *testing.T) {
 			for _, want := range []string{
 				"arrayZip(arrayMap(le_idx -> ",
 				"arrayEnumerate(`BucketCounts`)",
-				"mapConcat(`Attributes`, map(",
+				"mapConcat(mapFilter((k, v) -> NOT (k IN (?)), `Attributes`), map(",
 				"arrayCumSum(`BucketCounts`)",
 				"if((le_idx > length(`ExplicitBounds`))",
 			} {

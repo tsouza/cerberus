@@ -58,10 +58,10 @@ figure here can only ever be what the ledger tallies.
 
 | Head      | Symbols probed | Supported (incl. experimental) | Intentionally rejected (parity) | Wrong-rejected symbols |
 | --------- | -------------- | ------------------------------ | ------------------------------- | ---------------------- |
-| PromQL    | 125            | 125                            | 0                               | 0                      |
+| PromQL    | 127            | 127                            | 0                               | 0                      |
 | LogQL     | 62             | 62                             | 0                               | 0                      |
 | TraceQL   | 45             | 45                             | 0                               | 0                      |
-| **Total** | **232**        | **232**                        | **0**                           | **0**                  |
+| **Total** | **234**        | **234**                        | **0**                           | **0**                  |
 
 <!-- END AUTOGEN: coverage-glance -->
 
@@ -254,7 +254,7 @@ The `Probe` column is the exact query the ledger evaluates for that symbol.
 
 <!-- BEGIN AUTOGEN: coverage-tables (.github/scripts/gen-coverage.mjs) -->
 
-### PromQL (125 symbols)
+### PromQL (127 symbols)
 
 #### Aggregations
 
@@ -373,24 +373,26 @@ The `Probe` column is the exact query the ledger evaluates for that symbol.
 
 #### Binary operators
 
-| Symbol   | Probe          | Status    |
-| -------- | -------------- | --------- |
-| `add`    | `up + up`      | Supported |
-| `and`    | `up and up`    | Supported |
-| `atan2`  | `up atan2 up`  | Supported |
-| `div`    | `up / up`      | Supported |
-| `eql`    | `up == up`     | Supported |
-| `gte`    | `up >= up`     | Supported |
-| `gtr`    | `up > up`      | Supported |
-| `lss`    | `up < up`      | Supported |
-| `lte`    | `up <= up`     | Supported |
-| `mod`    | `up % up`      | Supported |
-| `mul`    | `up * up`      | Supported |
-| `neq`    | `up != up`     | Supported |
-| `or`     | `up or up`     | Supported |
-| `pow`    | `up ^ up`      | Supported |
-| `sub`    | `up - up`      | Supported |
-| `unless` | `up unless up` | Supported |
+| Symbol       | Probe                              | Status    |
+| ------------ | ---------------------------------- | --------- |
+| `add`        | `up + up`                          | Supported |
+| `and`        | `up and up`                        | Supported |
+| `atan2`      | `up atan2 up`                      | Supported |
+| `div`        | `up / up`                          | Supported |
+| `eql`        | `up == up`                         | Supported |
+| `gte`        | `up >= up`                         | Supported |
+| `gtr`        | `up > up`                          | Supported |
+| `lss`        | `up < up`                          | Supported |
+| `lte`        | `up <= up`                         | Supported |
+| `mod`        | `up % up`                          | Supported |
+| `mul`        | `up * up`                          | Supported |
+| `neq`        | `up != up`                         | Supported |
+| `or`         | `up or up`                         | Supported |
+| `pow`        | `up ^ up`                          | Supported |
+| `sub`        | `up - up`                          | Supported |
+| `trim_lower` | `showcase_latency_exp_hist >/ 0.5` | Supported |
+| `trim_upper` | `showcase_latency_exp_hist </ 0.5` | Supported |
+| `unless`     | `up unless up`                     | Supported |
 
 #### Modifiers
 

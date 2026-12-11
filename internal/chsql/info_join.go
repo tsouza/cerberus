@@ -254,10 +254,13 @@ func infoJoinPredicateFrag(j *chplan.InfoJoin) Frag {
 // infoOutputAttributesFrag renders `mapConcat(<info extras>, L.Attributes)`.
 // The info-extras map is the info side's Attributes with the identity
 // labels + `__name__` stripped (default case) or narrowed to exactly the
-// DataLabels names (the second-arg label-matcher case). `mapConcat` is
-// later-key-wins, so listing L.Attributes second keeps the base side's
-// value on any conflicting key — matching the reference engine's rule of
-// skipping info labels already present on the base.
+// DataLabels names (the second-arg label-matcher case). infoExtrasFrag
+// already drops every key the base side carries, so the two operands share
+// no key and the concat holds one value per label — matching the
+// reference engine's rule of skipping info labels already present on the
+// base. ClickHouse's mapConcat keeps duplicate keys rather than letting
+// either side win, which is why that exclusion, not the argument order,
+// decides the value.
 //
 // Under MergeInfoMetrics the extras map is first folded across the base
 // sample's join rows (one per matched info metric) so the union of every
@@ -306,8 +309,8 @@ func infoMergedExtrasFrag(j *chplan.InfoJoin) Frag {
 //   - A label the BASE series already carries is skipped. Upstream skips
 //     it before recording it, which is why a base-carried label never
 //     takes part in the conflict test either. Dropping it here also makes
-//     the base win structurally rather than by mapConcat's later-key-wins
-//     ordering.
+//     the base win structurally: mapConcat keeps duplicate keys, so no
+//     argument order could make it win.
 //   - An empty-valued label is skipped: an empty label value is how a
 //     ClickHouse Map spells "absent", and upstream's conflict test
 //     likewise treats an empty accumulated value as nothing recorded.

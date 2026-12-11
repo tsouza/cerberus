@@ -640,12 +640,15 @@ func lowerHistogramQuantiles(c *parser.Call, s schema.Metrics, ctx lowerCtx) (ch
 		}
 		// No canonicalisation here: the kernel below already binds
 		// Attributes canonically and mapConcat appends to that, so every
-		// row of one logical series gets the same key order.
+		// row of one logical series gets the same key order. A stored
+		// label named labelName is stripped first: Prometheus SETS the
+		// quantile label, and mapConcat keeps duplicate keys rather than
+		// letting the later one win.
 		arm, err := projectAttributesOverInner(kernel, s, mixedHistogramValueFamily, func(refs sampleRoleRefs) chplan.Expr {
 			return &chplan.FuncCall{
 				Fn: chplan.FnMapMerge,
 				Args: []chplan.Expr{
-					refs.Attributes,
+					&chplan.MapWithoutKeys{Map: refs.Attributes, Keys: []string{labelName}},
 					&chplan.FuncCall{
 						Fn: chplan.FnMap,
 						Args: []chplan.Expr{

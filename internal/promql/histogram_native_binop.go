@@ -229,7 +229,8 @@ func expHistogramDroppingHistogramBinop(expr parser.Expr, s schema.Metrics, ctx 
 func expHistogramHistogramBinopDrops(op parser.ItemType) bool {
 	switch op {
 	case parser.MUL, parser.DIV, parser.POW, parser.MOD,
-		parser.GTR, parser.LSS, parser.GTE, parser.LTE, parser.ATAN2:
+		parser.GTR, parser.LSS, parser.GTE, parser.LTE, parser.ATAN2,
+		parser.TRIM_UPPER, parser.TRIM_LOWER:
 		return true
 	default:
 		return false

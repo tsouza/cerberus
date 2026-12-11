@@ -19,6 +19,10 @@
   # the case discriminates the in-bucket exponential interpolation rather
   # than only the whole-bucket sums a boundary-aligned pair would reach.
   - query: 'histogram_fraction(3, 12, demo_latency_exp_hist)'
+  # Trim upper (`</`): the buckets above the trim point removed, the one
+  # holding it interpolated on the log scale, Count and Sum recomputed. A
+  # point strictly inside a populated bucket, as for histogram_fraction.
+  - query: 'demo_latency_exp_hist </ 3'
   # Quantile interpolation across the distribution: phi = 0 (the lower edge
   # of the lowest populated bucket, taken without interpolating — 1 for the
   # offset-0 instance and 2 for the offset-1 one, so the two disagree and a

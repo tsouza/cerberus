@@ -14,9 +14,9 @@ import (
 // `or` (drop those whose signature already has a LHS row). Neither name
 // takes user input; both match CH's bare-identifier grammar.
 const (
-	setOpSideCol         = "_setop_side"
-	setOpHasLeftCol      = "_setop_has_left"
-	setOpMetricNameLabel = "__name__"
+	setOpSideCol    = "_setop_side"
+	setOpHasLeftCol = "_setop_has_left"
+	metricNameLabel = "__name__"
 	// setOpHasRightCol is `_setop_has_left`'s mirror —
 	// `max(_setop_side = 1) OVER (PARTITION BY <sig>)` — projected only
 	// by a [chplan.VectorSetOp.MixedDropCollisions] union, whose survival

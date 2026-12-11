@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "head": "promql",
+      "site": "internal/promql/histogram_native_trim.go:trimMixedPlan#e75aa070",
+      "message": "promql: mixed trim operand has %s sample schema",
+      "class": "internal",
+      "rationale": "internal invariant: both callers hand trimMixedPlan a live mixed relation — lowerTrimOverMixedExpHistogramSetOp the node lowerMixedExpHistogramSetOp builds for a recognised mixed `or`, trimMixedPlanUnderPolicy a node trimHistogramRows passes only when mixedRowsNeedPreparation reports it mixed — so another sample kind signals producer drift, not a query shape.",
+      "evidence": {
+        "guard": [
+          "if kind := liveSampleKind(inner); kind != chplan.SampleKindMixed"
+        ],
+        "callers": [
+          "lowerTrimOverMixedExpHistogramSetOp",
+          "trimMixedPlanUnderPolicy"
+        ],
+        "cited": [
+          "lowerMixedExpHistogramSetOp",
+          "lowerTrimOverMixedExpHistogramSetOp",
+          "mixedRowsNeedPreparation",
+          "trimHistogramRows",
+          "trimMixedPlan",
+          "trimMixedPlanUnderPolicy"
+        ]
+      }
+    }
+  ]
+}

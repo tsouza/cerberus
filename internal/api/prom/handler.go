@@ -1577,6 +1577,12 @@ func classifyEngineError(err error) error {
 	if errors.As(err, &de) {
 		return &apiError{Kind: ErrBadData, Err: err, Status: http.StatusBadRequest}
 	}
+	// A lowering rejection that reproduces one of reference's own
+	// evaluation errors answers with reference's message alone.
+	var ee *promql.EvaluationError
+	if errors.As(err, &ee) {
+		return &apiError{Kind: ErrExecution, Err: errors.New(ee.Error()), Status: http.StatusUnprocessableEntity}
+	}
 	var ps *parseStageError
 	if errors.As(err, &ps) {
 		switch ps.stage {

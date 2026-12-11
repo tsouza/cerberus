@@ -5,7 +5,7 @@
       "site": "internal/promql/histogram_native_mixed_or.go:lowerMixedExpHistogramSetOp#6cdf660e",
       "message": "promql: 'bool' modifier is only allowed on comparison binary ops",
       "class": "internal",
-      "rationale": "Internal invariant: if b.ReturnBool; callers: lowerArithmeticOverMixedExpHistogramSetOp, lowerComparisonOverMixedExpHistogramSetOpExpr, lowerComparisonVectorPlainOverMixedExpHistogramSetOp, lowerComparisonVectorVectorOverMixedExpHistogramSetOp, lowerCountOrGroupOverMixedExpHistogramSetOp, lowerInfoOverMixedExpHistogramSetOp, lowerLabelCallOverMixedExpHistogramSetOp, lowerLimitKInput, lowerMathCallOverMixedExpHistogramSetOp, lowerMixedExpHistogramFamily, lowerMulOrDivScaleOverMixedExpHistogramSetOpExpr, lowerSortByLabelArg, lowerTimestampOverMixedExpHistogramSetOp, lowerUnary, lowerVectorPlainArithmeticOverMixedExpHistogramSetOp, lowerVectorSetOpOperand, lowerVectorVectorArithmeticOverMixedExpHistogramSetOp, splitMixedExpHistogramSetOpByType",
+      "rationale": "Internal invariant: if b.ReturnBool; callers: lowerArithmeticOverMixedExpHistogramSetOp, lowerComparisonOverMixedExpHistogramSetOpExpr, lowerComparisonVectorPlainOverMixedExpHistogramSetOp, lowerComparisonVectorVectorOverMixedExpHistogramSetOp, lowerCountOrGroupOverMixedExpHistogramSetOp, lowerInfoOverMixedExpHistogramSetOp, lowerLabelCallOverMixedExpHistogramSetOp, lowerLimitKInput, lowerMathCallOverMixedExpHistogramSetOp, lowerMixedExpHistogramFamily, lowerMulOrDivScaleOverMixedExpHistogramSetOpExpr, lowerSortByLabelArg, lowerTimestampOverMixedExpHistogramSetOp, lowerUnary, lowerVectorPlainArithmeticOverMixedExpHistogramSetOp, lowerVectorSetOpOperand, lowerVectorVectorArithmeticOverMixedExpHistogramSetOp, splitMixedExpHistogramSetOpByType lowerTrimOverMixedExpHistogramSetOp is a new caller: it passes the set operator trimOverMixedExpHistogramSetOp obtained from mixedExpHistogramSetOp, the same recogniser every other caller uses.",
       "evidence": {
         "guard": [
           "if b.ReturnBool"
@@ -24,6 +24,7 @@
           "lowerMulOrDivScaleOverMixedExpHistogramSetOpExpr",
           "lowerSortByLabelArg",
           "lowerTimestampOverMixedExpHistogramSetOp",
+          "lowerTrimOverMixedExpHistogramSetOp",
           "lowerUnary",
           "lowerVectorPlainArithmeticOverMixedExpHistogramSetOp",
           "lowerVectorSetOpOperand",
@@ -44,11 +45,14 @@
           "lowerMulOrDivScaleOverMixedExpHistogramSetOpExpr",
           "lowerSortByLabelArg",
           "lowerTimestampOverMixedExpHistogramSetOp",
+          "lowerTrimOverMixedExpHistogramSetOp",
           "lowerUnary",
           "lowerVectorPlainArithmeticOverMixedExpHistogramSetOp",
           "lowerVectorSetOpOperand",
           "lowerVectorVectorArithmeticOverMixedExpHistogramSetOp",
-          "splitMixedExpHistogramSetOpByType"
+          "mixedExpHistogramSetOp",
+          "splitMixedExpHistogramSetOpByType",
+          "trimOverMixedExpHistogramSetOp"
         ]
       }
     }
