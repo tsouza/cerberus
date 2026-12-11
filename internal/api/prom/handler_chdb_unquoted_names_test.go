@@ -62,8 +62,8 @@ func TestQuery_UnquotedNames_ChDB(t *testing.T) {
 			seed.WriteString(",")
 		}
 		ts := at.Add(-s.age)
-		seed.WriteString(fmt.Sprintf("\n    ('%s', map('%s', '%s'), toDateTime64('%s', 9), %g)",
-			s.name, s.label, s.value, ts.Format("2006-01-02 15:04:05.000"), s.v))
+		fmt.Fprintf(&seed, "\n    ('%s', map('%s', '%s'), toDateTime64('%s', 9), %g)",
+			s.name, s.label, s.value, ts.Format("2006-01-02 15:04:05.000"), s.v)
 		key := s.name + "/" + s.label + "/" + s.value
 		if series[key] == nil {
 			series[key] = &oracle.Series{Labels: map[string]string{"__name__": s.name, s.label: s.value}}
