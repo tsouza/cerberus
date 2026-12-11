@@ -33,10 +33,22 @@ func nodeExprs(n Node, visit func(Expr)) {
 	switch v := n.(type) {
 	case *Scan, *OneRow, *StepGrid, *NestedSetAnnotate, *SearchTraceLimit, *ChosenTraces,
 		*Limit, *AbsentOverTime, *RangeLWR, *RangeWindowStaleResample,
-		*MetricsSecondStage, *InfoJoin, *UnionAll, *NaryVectorSetOp,
-		*CrossJoin, *StructuralJoin, *VectorJoin, *VectorSetOp, *SetOperation:
+		*MetricsSecondStage, *InfoJoin, *UnionAll,
+		*CrossJoin, *StructuralJoin, *SetOperation:
 		// Nodes with no Expr-typed field. Their plan subtrees are entirely
 		// reachable through Children().
+	case *VectorJoin:
+		visitExpr(v.Match.Names.Wire, visit)
+	case *HistogramVectorJoin:
+		visitExpr(v.Match.Names.Wire, visit)
+	case *HistogramFloatVectorJoin:
+		visitExpr(v.Match.Names.Wire, visit)
+	case *MixedVectorJoin:
+		visitExpr(v.Match.Names.Wire, visit)
+	case *VectorSetOp:
+		visitExpr(v.Match.Names.Wire, visit)
+	case *NaryVectorSetOp:
+		visitExpr(v.Match.Names.Wire, visit)
 	case *Filter:
 		visitExpr(v.Predicate, visit)
 	case *TraceLookupFilter:

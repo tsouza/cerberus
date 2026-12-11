@@ -28,8 +28,8 @@ import (
 // [chplan.Node] (checked via [chplan.RowShapeOf], mirroring
 // [lowerExpHistogramSetOpOperand]'s existing looser contract) — this test
 // pins that every downstream consumer that assumption threads through
-// (mergeTwoHistogramProjections, compareTwoHistogramProjections,
-// applyVectorMatchToHistogramOperand, the two "drop family" lowerings,
+// (mergeTwoHistogramProjections, compareTwoHistogramProjections, the
+// histogram join of a non-default match, the two "drop family" lowerings,
 // and the float-vector scaling join) now composes with a set-op operand
 // on EITHER side, not just a bare selector / sum() / range-function
 // operand.

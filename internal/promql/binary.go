@@ -226,7 +226,7 @@ func lowerVectorVector(b *parser.BinaryExpr, s schema.Metrics, op chplan.BinaryO
 		}
 	}
 
-	match := chplan.VectorMatch{}
+	match := chplan.VectorMatch{Names: vectorMatchNames(b.LHS, b.RHS, b.VectorMatching, s)}
 	if b.VectorMatching != nil {
 		match.Labels = append([]string(nil), b.VectorMatching.MatchingLabels...)
 		match.On = b.VectorMatching.On
@@ -256,7 +256,7 @@ func lowerVectorVector(b *parser.BinaryExpr, s schema.Metrics, op chplan.BinaryO
 	// the byte-stable shape (StepAligned=false default).
 	stepAligned := ctx.step > 0
 
-	return &chplan.VectorJoin{
+	return guardJoinOutputCollision(&chplan.VectorJoin{
 		Left:             left,
 		Right:            right,
 		Op:               op,
@@ -270,7 +270,7 @@ func lowerVectorVector(b *parser.BinaryExpr, s schema.Metrics, op chplan.BinaryO
 		AttributesColumn: s.AttributesColumn,
 		TimestampColumn:  s.TimestampColumn,
 		ValueColumn:      s.ValueColumn,
-	}, nil
+	}, s, ctx), nil
 }
 
 // lowerMixedJoinLeg lowers one operand of a vector-vector binop. Beside a

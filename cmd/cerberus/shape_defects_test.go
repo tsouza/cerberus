@@ -13,8 +13,9 @@ import (
 )
 
 // Builds on either side of the shape-defect ranges: below the condition
-// cache, a 26.3 LTS build carrying ClickHouse#119168 and #120286, a 25.11
-// build carrying all three, and a build outside every range.
+// cache, a 26.3 LTS build carrying ClickHouse#119168, #120286 and the join
+// runtime-filter defect, a 25.11 build carrying ClickHouse#119168, #120286
+// and the 25.11 projection read, and a build outside every range.
 var (
 	beforeShapeDefectsBuild = chopt.Version{Major: 25, Minor: 2, Patch: 2, Build: 1}
 	lts263Build             = chopt.Version{Major: 26, Minor: 3, Patch: 17, Build: 56}
@@ -23,9 +24,19 @@ var (
 )
 
 var (
-	lts263Defects   = []string{chopt.ShapeDefectConversionConditionCache, chopt.ShapeDefectNegatedConjunctionProjection}
+	lts263Defects = []string{
+		chopt.ShapeDefectConversionConditionCache,
+		chopt.ShapeDefectJoinRuntimeFilterConditionCache,
+		chopt.ShapeDefectNegatedConjunctionProjection,
+	}
 	line2511Defects = []string{
 		chopt.ShapeDefectConversionConditionCache,
+		chopt.ShapeDefectNegatedConjunctionProjection,
+		chopt.ShapeDefectTraceIDProjectionRead,
+	}
+	lts263And2511Defects = []string{
+		chopt.ShapeDefectConversionConditionCache,
+		chopt.ShapeDefectJoinRuntimeFilterConditionCache,
 		chopt.ShapeDefectNegatedConjunctionProjection,
 		chopt.ShapeDefectTraceIDProjectionRead,
 	}
@@ -47,7 +58,7 @@ func TestShapeDefectsOnFleet_ConservativeAcrossTheFleet(t *testing.T) {
 		want    []string
 	}{
 		{"single affected node", chclient.FleetVersions{Versions: []chopt.Version{lts263Build}, Complete: true}, none, lts263Defects},
-		{"union across a mixed fleet", chclient.FleetVersions{Versions: []chopt.Version{lts263Build, line2511Build}, Complete: true}, none, line2511Defects},
+		{"union across a mixed fleet", chclient.FleetVersions{Versions: []chopt.Version{lts263Build, line2511Build}, Complete: true}, none, lts263And2511Defects},
 		{"one affected node beside a clean one", chclient.FleetVersions{Versions: []chopt.Version{shapeCleanBuild, lts263Build}, Complete: true}, none, lts263Defects},
 		{"affected node seen, others unreachable", chclient.FleetVersions{Versions: []chopt.Version{lts263Build}}, none, lts263Defects},
 		{"every node clean", chclient.FleetVersions{Versions: []chopt.Version{shapeCleanBuild, beforeShapeDefectsBuild}, Complete: true}, in263, nil},
@@ -147,7 +158,7 @@ func TestReprobe_ShapeDefectsWhenResolveFails(t *testing.T) {
 	}
 	boot := resolutionAt(t, shapeCleanBuild, chopt.FeatureJoinSpill)
 	fleet := chclient.FleetVersions{Versions: []chopt.Version{belowJoinSpill, line2511Build}, Complete: true}
-	got := reprobeUntilShapeDefects(t, cfg, boot, fleet, line2511Defects)
+	got := reprobeUntilShapeDefects(t, cfg, boot, fleet, lts263And2511Defects)
 	if got.ResolvedVersion != shapeCleanBuild || !got.Set.Has(chopt.FeatureJoinSpill) {
 		t.Fatalf("premise: the refused re-resolve should have kept the set in force; got %+v", got)
 	}

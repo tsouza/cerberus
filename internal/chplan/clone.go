@@ -225,6 +225,7 @@ func cloneCompositeNode(n Node) Node {
 		c.Left = CloneNode(v.Left)
 		c.Right = CloneNode(v.Right)
 		c.Match.Labels = cloneStrings(v.Match.Labels)
+		c.Match.Names.Wire = cloneExpr(v.Match.Names.Wire)
 		c.Include = cloneStrings(v.Include)
 		return &c
 	case *HistogramVectorJoin:
@@ -232,6 +233,7 @@ func cloneCompositeNode(n Node) Node {
 		c.Left = CloneNode(v.Left)
 		c.Right = CloneNode(v.Right)
 		c.Match.Labels = cloneStrings(v.Match.Labels)
+		c.Match.Names.Wire = cloneExpr(v.Match.Names.Wire)
 		c.Include = cloneStrings(v.Include)
 		return &c
 	case *HistogramFloatVectorJoin:
@@ -239,6 +241,7 @@ func cloneCompositeNode(n Node) Node {
 		c.Left = CloneNode(v.Left)
 		c.Right = CloneNode(v.Right)
 		c.Match.Labels = cloneStrings(v.Match.Labels)
+		c.Match.Names.Wire = cloneExpr(v.Match.Names.Wire)
 		c.Include = cloneStrings(v.Include)
 		return &c
 	case *MixedVectorJoin:
@@ -246,6 +249,7 @@ func cloneCompositeNode(n Node) Node {
 		c.Left = CloneNode(v.Left)
 		c.Right = CloneNode(v.Right)
 		c.Match.Labels = cloneStrings(v.Match.Labels)
+		c.Match.Names.Wire = cloneExpr(v.Match.Names.Wire)
 		c.Include = cloneStrings(v.Include)
 		return &c
 	case *VectorSetOp:
@@ -253,6 +257,7 @@ func cloneCompositeNode(n Node) Node {
 		c.Left = CloneNode(v.Left)
 		c.Right = CloneNode(v.Right)
 		c.Match.Labels = cloneStrings(v.Match.Labels)
+		c.Match.Names.Wire = cloneExpr(v.Match.Names.Wire)
 		return &c
 	case *InfoJoin:
 		return cloneInfoJoin(v)
@@ -305,6 +310,7 @@ func cloneNaryVectorSetOp(v *NaryVectorSetOp) Node {
 		c.Arms[i] = CloneNode(arm)
 	}
 	c.Match.Labels = cloneStrings(v.Match.Labels)
+	c.Match.Names.Wire = cloneExpr(v.Match.Names.Wire)
 	return &c
 }
 

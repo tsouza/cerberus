@@ -369,8 +369,9 @@ type SettingsRules struct {
 	// stamp.
 	NativeHistogramAnalyzerFaster bool
 
-	// ConversionConditionCacheDefect, NegatedConjunctionProjectionDefect and
-	// TraceIDProjectionReadDefect carry the resolved set's shape defects
+	// ConversionConditionCacheDefect, JoinRuntimeFilterConditionCacheDefect,
+	// NegatedConjunctionProjectionDefect and TraceIDProjectionReadDefect
+	// carry the resolved set's shape defects
 	// (chopt.EnabledSet.HasShapeDefect): a reachable node runs a build on
 	// which the named defect returns wrong rows for one recognisable query
 	// shape. applyShapeDefects switches the defective mechanism off on THAT
@@ -383,6 +384,12 @@ type SettingsRules struct {
 	//     Filter parses a String to a float, instead of the 1 ConditionCache
 	//     stamps. The 0 is stamped even with ConditionCache off, because the
 	//     server's own default turns the cache on from 25.9.
+	//   - JoinRuntimeFilterConditionCacheDefect
+	//     (chopt.ShapeDefectJoinRuntimeFilterConditionCache, the 26.1 through
+	//     26.6 lines): use_query_condition_cache=0 on a plan with an INNER
+	//     JOIN over a merge() read, so the join neither reads nor writes a
+	//     cached verdict; a later read of the same predicate, join or not,
+	//     then finds no verdict a runtime filter wrote.
 	//   - NegatedConjunctionProjectionDefect (chopt.ShapeDefectNegatedConjunctionProjection,
 	//     ClickHouse#120286): optimize_use_projection_filtering=0 on a
 	//     TraceId-keyed plan whose Filter negates a conjunction reading another
@@ -394,9 +401,10 @@ type SettingsRules struct {
 	// The projection stamp is independent of TraceIDBitmapFilter: the server
 	// reaches the projection index on its own once a table clears
 	// min_table_rows_to_use_projection_index's default.
-	ConversionConditionCacheDefect     bool
-	NegatedConjunctionProjectionDefect bool
-	TraceIDProjectionReadDefect        bool
+	ConversionConditionCacheDefect        bool
+	JoinRuntimeFilterConditionCacheDefect bool
+	NegatedConjunctionProjectionDefect    bool
+	TraceIDProjectionReadDefect           bool
 
 	// Metrics / Traces / Logs are the schema instances whose SortingKeyPrefix
 	// the aggregation-in-order eligibility check reads to map a scanned table
@@ -459,6 +467,9 @@ func (r SettingsRules) enabledOpts() []string {
 	if r.ConversionConditionCacheDefect {
 		opts = append(opts, "shape_defect.conversion_condition_cache")
 	}
+	if r.JoinRuntimeFilterConditionCacheDefect {
+		opts = append(opts, "shape_defect.join_runtime_filter_condition_cache")
+	}
 	if r.NegatedConjunctionProjectionDefect {
 		opts = append(opts, "shape_defect.negated_conjunction_projection")
 	}
@@ -504,8 +515,8 @@ func (r SettingsRules) applyFacts(ctx context.Context, f planShapeFacts) context
 		ctx = chclient.WithQuerySetting(ctx, settingOptimizeAggregationInOrder, 1)
 	}
 	defects := r.shapeDefectFactsOf(f)
-	conversionUnsafe := r.conversionConditionCacheUnsafe(defects)
-	if r.ConditionCache && !analyzerHazard && !conversionUnsafe && predicateStableForConditionCache(f) {
+	cacheUnsafe := r.conditionCacheUnsafe(defects)
+	if r.ConditionCache && !analyzerHazard && !cacheUnsafe && predicateStableForConditionCache(f) {
 		ctx = chclient.WithQuerySetting(ctx, settingUseQueryConditionCache, 1)
 		// The condition cache is gated behind the analyzer; co-stamp
 		// enable_analyzer=1 so the cache is honored even if an operator
@@ -516,7 +527,7 @@ func (r SettingsRules) applyFacts(ctx context.Context, f planShapeFacts) context
 	if r.TraceIDBitmapFilter && r.eligibleForTraceIDBitmapFilter(f) {
 		ctx = chclient.WithQuerySetting(ctx, settingMinTableRowsToUseProjectionIndex, traceIDBitmapFilterMinTableRows)
 	}
-	ctx = r.applyShapeDefects(ctx, f, defects, conversionUnsafe)
+	ctx = r.applyShapeDefects(ctx, f, defects, cacheUnsafe)
 	if r.LogCommentShape {
 		if id := planShapeID(f.plan); id != "" {
 			ctx = chclient.WithQuerySetting(ctx, settingLogComment, id)

@@ -21,6 +21,15 @@ func TestKnownShapeDefect_Boundaries(t *testing.T) {
 		{ShapeDefectConversionConditionCache, Version{Major: 26, Minor: 9, Patch: 1, Build: 1629}, false},
 		{ShapeDefectConversionConditionCache, Version{Major: 26, Minor: 10, Patch: 2, Build: 103}, false},
 
+		{ShapeDefectJoinRuntimeFilterConditionCache, Version{Major: 25, Minor: 12, Patch: 11, Build: 4}, false},
+		{ShapeDefectJoinRuntimeFilterConditionCache, Version{Major: 26, Minor: 1, Patch: 12, Build: 23}, true},
+		{ShapeDefectJoinRuntimeFilterConditionCache, Version{Major: 26, Minor: 2, Patch: 1, Build: 1139}, true},
+		{ShapeDefectJoinRuntimeFilterConditionCache, Version{Major: 26, Minor: 3, Patch: 77, Build: 6}, true},
+		{ShapeDefectJoinRuntimeFilterConditionCache, Version{Major: 26, Minor: 5, Patch: 1, Build: 1}, true},
+		{ShapeDefectJoinRuntimeFilterConditionCache, Version{Major: 26, Minor: 6, Patch: 8, Build: 7}, true},
+		{ShapeDefectJoinRuntimeFilterConditionCache, Version{Major: 26, Minor: 7, Patch: 1, Build: 1315}, false},
+		{ShapeDefectJoinRuntimeFilterConditionCache, Version{Major: 26, Minor: 8, Patch: 48, Build: 11}, false},
+
 		{ShapeDefectNegatedConjunctionProjection, Version{Major: 25, Minor: 10, Patch: 7, Build: 6}, false},
 		{ShapeDefectNegatedConjunctionProjection, Version{Major: 25, Minor: 11, Patch: 1, Build: 558}, true},
 		{ShapeDefectNegatedConjunctionProjection, Version{Major: 26, Minor: 3, Patch: 17, Build: 56}, true},

@@ -7,9 +7,10 @@ import (
 )
 
 // emitHistogramVectorJoin renders group_left()/group_right() (many-to-one)
-// matching between two histogram-valued operands as a real INNER JOIN —
-// see chplan.HistogramVectorJoin's doc for why the one-to-one path's
-// UnionAll+Aggregate `count() = 2` shape cannot express this broadcast.
+// and one-to-one on()/ignoring() matching between two histogram-valued
+// operands as a real INNER JOIN — see chplan.HistogramVectorJoin's doc for
+// why the default one-to-one path's UnionAll+Aggregate `count() = 2` shape
+// cannot express either.
 //
 // Mirrors emitVectorJoin's per-side role split (vector_join.go): the
 // "many" role keeps per-series granularity — unlike VectorJoin's
@@ -32,14 +33,15 @@ func (e *emitter) emitHistogramVectorJoin(j *chplan.HistogramVectorJoin) error {
 	if err := e.validateHistogramVectorJoinCols(j); err != nil {
 		return err
 	}
-	leftRole, rightRole := histogramVectorJoinRoles(j)
+	collision := newManyCollision(j.Card, j.Include, false, false)
+	leftRole, rightRole := collisionRoles(j.Card, collision)(histogramVectorJoinRoles(j))
 	leftGuard, rightGuard := joinGuardRoles(leftRole, rightRole, j.Card)
 
-	leftFrag, err := e.histogramVectorJoinSideFrag(j, j.Left, leftRole, leftGuard)
+	leftFrag, err := e.histogramVectorJoinSideFrag(j, j.Left, "L", leftRole, leftGuard, sideCollision(j.Card, "L", collision))
 	if err != nil {
 		return err
 	}
-	rightFrag, err := e.histogramVectorJoinSideFrag(j, j.Right, rightRole, rightGuard)
+	rightFrag, err := e.histogramVectorJoinSideFrag(j, j.Right, "R", rightRole, rightGuard, sideCollision(j.Card, "R", collision))
 	if err != nil {
 		return err
 	}
@@ -57,9 +59,9 @@ func (e *emitter) emitHistogramVectorJoin(j *chplan.HistogramVectorJoin) error {
 	sb := NewQuery().
 		Select(selects...).
 		From(aliasedFrag(leftFrag, "L")).
-		Join(InnerJoin, aliasedFrag(rightFrag, "R"), guardedMatchPredicateFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, leftGuard))
+		Join(InnerJoin, aliasedFrag(rightFrag, "R"), guardedMatchPredicateFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, leftGuard, rightGuard))
 	if leftGuard != guardNone {
-		sb.Where(duplicateSeriesGuardFrag())
+		sb.Where(duplicateSeriesGuardFrag(leftGuard, rightGuard, j.Card))
 	}
 	return e.emitSelect(sb)
 }
@@ -72,22 +74,25 @@ func (e *emitter) validateHistogramVectorJoinCols(j *chplan.HistogramVectorJoin)
 		return fmt.Errorf("%w: HistogramVectorJoin.MetricNameColumn unset", ErrUnsupported)
 	case j.TimestampColumn == "":
 		return fmt.Errorf("%w: HistogramVectorJoin.TimestampColumn unset", ErrUnsupported)
-	case j.Card != chplan.CardManyToOne && j.Card != chplan.CardOneToMany:
-		return fmt.Errorf("%w: HistogramVectorJoin.Card must be CardManyToOne or CardOneToMany", ErrUnsupported)
+	case j.Card == chplan.CardOneToOne && len(j.Match.Labels) == 0 && !j.Match.On:
+		return fmt.Errorf("%w: HistogramVectorJoin one-to-one matching needs on() or ignoring()", ErrUnsupported)
 	}
 	return nil
 }
 
 // histogramVectorJoinRoles resolves the per-side aggregation roles —
 // CardManyToOne (`group_left`) → Left is many, Right is one.
-// CardOneToMany (`group_right`) → Right is many, Left is one. Validated by
-// validateHistogramVectorJoinCols to be one of exactly these two before
-// this is called.
+// CardOneToMany (`group_right`) → Right is many, Left is one.
+// CardOneToOne, which validateHistogramVectorJoinCols admits only with an
+// on()/ignoring() match, collapses both sides to their match keys.
 func histogramVectorJoinRoles(j *chplan.HistogramVectorJoin) (sideRole, sideRole) {
-	if j.Card == chplan.CardManyToOne {
+	switch j.Card {
+	case chplan.CardManyToOne:
 		return roleMany, roleOne
+	case chplan.CardOneToMany:
+		return roleOne, roleMany
 	}
-	return roleOne, roleMany
+	return roleOne, roleOne
 }
 
 // histogramVectorJoinFieldCols lists every field the join carries through
@@ -121,8 +126,8 @@ func histogramVectorJoinAlias(side, col string) string {
 // [emitter.histogramFloatVectorJoinHistSideFrag], internal/chsql/
 // histogram_float_vector_join.go's own histogram-side arm) binding j's
 // own Match/AttributesColumn/TimestampColumn/StepAligned and field list.
-func (e *emitter) histogramVectorJoinSideFrag(j *chplan.HistogramVectorJoin, n chplan.Node, role sideRole, guard joinGuardRole) (Frag, error) {
-	return e.histogramFieldsJoinSideFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, histogramVectorJoinFieldCols(j), n, role, guard)
+func (e *emitter) histogramVectorJoinSideFrag(j *chplan.HistogramVectorJoin, n chplan.Node, side string, role sideRole, guard joinGuardRole, collision *manyCollision) (Frag, error) {
+	return e.histogramFieldsJoinSideFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, histogramVectorJoinFieldCols(j), n, role, guard, sideNames(j.Match, side, chplan.SampleColumns{MetricName: j.MetricNameColumn, Attributes: j.AttributesColumn, Timestamp: j.TimestampColumn}, n), collision)
 }
 
 // histogramFieldsJoinSideFrag renders one "histogram-valued" side of a
@@ -148,7 +153,11 @@ func (e *emitter) histogramVectorJoinSideFrag(j *chplan.HistogramVectorJoin, n c
 // identical collapse-and-guard logic for its own on()/ignoring() and
 // group_left()/group_right() widening, mirroring how [joinSideFrag] was
 // itself generalised from vectorJoinSideFrag for #2339.
-func (e *emitter) histogramFieldsJoinSideFrag(match chplan.VectorMatch, attrsCol, tsCol string, stepAligned bool, cols []string, n chplan.Node, role sideRole, guard joinGuardRole) (Frag, error) {
+//
+// names is how the side reads its metric names ([sideNames]) and collision
+// the "many" side's result-label-set check ([manyCollision]), nil for every
+// other side.
+func (e *emitter) histogramFieldsJoinSideFrag(match chplan.VectorMatch, attrsCol, tsCol string, stepAligned bool, cols []string, n chplan.Node, role sideRole, guard joinGuardRole, names joinSideNames, collision *manyCollision) (Frag, error) {
 	sub, err := e.subqueryFrag(n)
 	if err != nil {
 		return nil, err
@@ -156,29 +165,46 @@ func (e *emitter) histogramFieldsJoinSideFrag(match chplan.VectorMatch, attrsCol
 	inner := NewQuery().From(sub)
 
 	if role == roleMany {
-		projs := make([]Frag, 0, len(cols))
+		projs := make([]Frag, 0, len(cols)+1)
 		for _, col := range cols {
 			projs = append(projs, As(Col(col), joinAlias(col)))
 		}
+		if matchesOnName(match) {
+			projs = append(projs, As(names.wire, joinWireAlias))
+		}
 		inner.Select(projs...)
 	} else {
-		groupFrags := []Frag{matchKeyGroupExprFrag(match, attrsCol)}
+		groupFrags := oneGroupFrags(match, attrsCol, names, collision)
 		if stepAligned {
 			groupFrags = append(groupFrags, Col(tsCol))
 		}
-		projs := make([]Frag, 0, len(cols)+1)
+		projs := make([]Frag, 0, len(cols)+2)
 		for _, col := range cols {
+			if col == attrsCol && collision != nil {
+				projs = append(projs, As(collision.attrsFrag(attrsCol, names), joinAlias(col)))
+				continue
+			}
 			projs = append(projs, As(Call("any", Col(col)), joinAlias(col)))
 		}
-		projs = append(projs, joinSeriesCountFrag(attrsCol))
+		if collision != nil {
+			projs = append(projs, As(collision.countFrag(attrsCol, names), joinSeriesCountAlias))
+		} else {
+			projs = append(projs, joinSeriesCountFrag(attrsCol, names))
+		}
+		if matchesOnName(match) {
+			projs = append(projs, As(names.wire, joinWireAlias))
+		}
 		inner.Select(projs...).GroupBy(groupFrags...)
 	}
 
-	outerProjs := make([]Frag, 0, len(cols))
+	outerProjs := make([]Frag, 0, len(cols)+1)
 	for _, col := range cols {
 		outerProjs = append(outerProjs, As(Col(joinAlias(col)), col))
 	}
-	outerProjs = append(outerProjs, joinGuardColumnsFrags(role, guard)...)
+	if matchesOnName(match) {
+		outerProjs = append(outerProjs, Col(joinWireAlias))
+	}
+	outerProjs = append(outerProjs, joinGuardColumnsFrags(guard, joinSideCountFrag(role))...)
 	outer := NewQuery().Select(outerProjs...).From(inner.Frag())
 	return outer.Frag(), nil
 }

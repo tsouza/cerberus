@@ -436,12 +436,13 @@ func SettingsRules(set chopt.EnabledSet, metrics schema.Metrics, traces schema.T
 		NativeHistogramAnalyzerFaster:  set.NativeHistogramAnalyzerFaster(),
 		// The fleet's shape defects gate one query shape each, whatever
 		// the selection resolved (engine.SettingsRules.applyShapeDefects).
-		ConversionConditionCacheDefect:     set.HasShapeDefect(chopt.ShapeDefectConversionConditionCache),
-		NegatedConjunctionProjectionDefect: set.HasShapeDefect(chopt.ShapeDefectNegatedConjunctionProjection),
-		TraceIDProjectionReadDefect:        set.HasShapeDefect(chopt.ShapeDefectTraceIDProjectionRead),
-		Metrics:                            metrics,
-		Traces:                             traces,
-		Logs:                               logs,
+		ConversionConditionCacheDefect:        set.HasShapeDefect(chopt.ShapeDefectConversionConditionCache),
+		JoinRuntimeFilterConditionCacheDefect: set.HasShapeDefect(chopt.ShapeDefectJoinRuntimeFilterConditionCache),
+		NegatedConjunctionProjectionDefect:    set.HasShapeDefect(chopt.ShapeDefectNegatedConjunctionProjection),
+		TraceIDProjectionReadDefect:           set.HasShapeDefect(chopt.ShapeDefectTraceIDProjectionRead),
+		Metrics:                               metrics,
+		Traces:                                traces,
+		Logs:                                  logs,
 	}
 }
 

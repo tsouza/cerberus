@@ -20,6 +20,11 @@ type shapeDefectFacts struct {
 	// reading a column other than the trace-id column
 	// (negatesMixedConjunction).
 	negatedMixedConjunction bool
+	// innerJoinOverMergeRead: an INNER JOIN of the plan has a side that
+	// reads through merge() (innerJoinOverMergeRead), the read whose granule
+	// verdict a join runtime filter writes into the condition cache on the
+	// builds chopt.ShapeDefectJoinRuntimeFilterConditionCache holds.
+	innerJoinOverMergeRead bool
 }
 
 // granuleFilterPredicate returns the WHERE predicate n carries, if any: a
@@ -39,11 +44,15 @@ func granuleFilterPredicate(n chplan.Node) (chplan.Expr, bool) {
 	return nil, false
 }
 
-// inspectShapeDefectFacts walks every granule-filter predicate of plan,
-// embedded subquery plans included, for the shape-defect facts.
+// inspectShapeDefectFacts walks every node of plan, embedded subquery plans
+// included, for the shape-defect facts: its granule-filter predicates and its
+// INNER JOINs.
 func inspectShapeDefectFacts(plan chplan.Node, traceIDColumn string) shapeDefectFacts {
 	var d shapeDefectFacts
 	chplan.WalkDeep(plan, func(n chplan.Node) bool {
+		if !d.innerJoinOverMergeRead && innerJoinOverMergeRead(n) {
+			d.innerJoinOverMergeRead = true
+		}
 		pred, ok := granuleFilterPredicate(n)
 		if !ok {
 			return true
@@ -59,10 +68,40 @@ func inspectShapeDefectFacts(plan chplan.Node, traceIDColumn string) shapeDefect
 	return d
 }
 
+// innerJoinOverMergeRead reports whether n renders an INNER JOIN with a side
+// that reads through merge() (a chplan.Scan with UnionTables): a vector-vector
+// binary operation, or an info() join that drops unmatched series. Either
+// side counts, since ClickHouse may swap the two to build the smaller one.
+// The other joins cerberus emits over metrics — a counter window's prefix
+// join, a set operator — are LEFT or CROSS joins, which run no join runtime
+// filter, and the trace joins read plain tables.
+func innerJoinOverMergeRead(n chplan.Node) bool {
+	switch v := n.(type) {
+	case *chplan.VectorJoin, *chplan.HistogramFloatVectorJoin, *chplan.HistogramVectorJoin, *chplan.MixedVectorJoin:
+	case *chplan.InfoJoin:
+		if !v.DropUnmatched {
+			return false
+		}
+	default:
+		return false
+	}
+	mergeRead := false
+	for _, side := range n.Children() {
+		chplan.WalkDeep(side, func(m chplan.Node) bool {
+			if scan, ok := m.(*chplan.Scan); ok && len(scan.UnionTables) > 0 {
+				mergeRead = true
+			}
+			return !mergeRead
+		})
+	}
+	return mergeRead
+}
+
 // anyShapeDefect reports whether any shape defect is in force, so a fleet
 // without one never pays for the walk.
 func (r SettingsRules) anyShapeDefect() bool {
-	return r.ConversionConditionCacheDefect || r.NegatedConjunctionProjectionDefect || r.TraceIDProjectionReadDefect
+	return r.ConversionConditionCacheDefect || r.JoinRuntimeFilterConditionCacheDefect ||
+		r.NegatedConjunctionProjectionDefect || r.TraceIDProjectionReadDefect
 }
 
 // shapeDefectFactsOf returns the shape-defect facts of f's plan, or none when
@@ -74,12 +113,15 @@ func (r SettingsRules) shapeDefectFactsOf(f planShapeFacts) shapeDefectFacts {
 	return inspectShapeDefectFacts(f.plan, r.Traces.TraceIDColumn)
 }
 
-// conversionConditionCacheUnsafe reports whether the condition cache would
-// share a wrong granule verdict for the plan d was read from: the fleet
+// conditionCacheUnsafe reports whether the condition cache would share or
+// write a wrong granule verdict for the plan d was read from: the fleet
 // carries ClickHouse#119168 and a Filter of the plan parses a String to a
-// float.
-func (r SettingsRules) conversionConditionCacheUnsafe(d shapeDefectFacts) bool {
-	return r.ConversionConditionCacheDefect && d.filterStringToFloat
+// float, or the fleet carries the join runtime-filter defect and an INNER
+// JOIN of the plan reads through merge().
+func (r SettingsRules) conditionCacheUnsafe(d shapeDefectFacts) bool {
+	conversion := r.ConversionConditionCacheDefect && d.filterStringToFloat
+	joinRuntimeFilter := r.JoinRuntimeFilterConditionCacheDefect && d.innerJoinOverMergeRead
+	return conversion || joinRuntimeFilter
 }
 
 // projectionFilteringUnsafe reports whether the projection index would drop
@@ -97,16 +139,16 @@ func (r SettingsRules) projectionFilteringUnsafe(f planShapeFacts, d shapeDefect
 
 // applyShapeDefects switches the defective mechanism off on a query of a
 // shape a fleet shape defect returns wrong rows for — see the
-// ConversionConditionCacheDefect field group. conversionUnsafe is
-// conversionConditionCacheUnsafe(d), computed once by the caller, which also
+// ConversionConditionCacheDefect field group. cacheUnsafe is
+// conditionCacheUnsafe(d), computed once by the caller, which also
 // withholds the condition-cache rule's 1 on the same plan.
 //
 // The setting is stamped whatever the oldest node: a node too old to accept
 // it predates the defect, rejects the query with UNKNOWN_SETTING (which
 // chclient reports as a GateSettingUnsupportedError naming the upgrade), and
 // never answers it wrong.
-func (r SettingsRules) applyShapeDefects(ctx context.Context, f planShapeFacts, d shapeDefectFacts, conversionUnsafe bool) context.Context {
-	if conversionUnsafe {
+func (r SettingsRules) applyShapeDefects(ctx context.Context, f planShapeFacts, d shapeDefectFacts, cacheUnsafe bool) context.Context {
+	if cacheUnsafe {
 		ctx = chclient.WithQuerySetting(ctx, settingUseQueryConditionCache, 0)
 	}
 	if r.projectionFilteringUnsafe(f, d) {

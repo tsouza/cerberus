@@ -40,15 +40,18 @@ func (e *emitter) emitMixedVectorJoin(j *chplan.MixedVectorJoin) error {
 	if err := e.validateMixedVectorJoinCols(j); err != nil {
 		return err
 	}
-	leftRole, rightRole := mixedVectorJoinRoles(j)
+	collision := newManyCollision(j.Card, j.Include, false, false)
+	leftRole, rightRole := collisionRoles(j.Card, collision)(mixedVectorJoinRoles(j))
 	leftGuard, rightGuard := joinGuardRoles(leftRole, rightRole, j.Card)
 	cols := mixedVectorJoinFieldCols(j)
 
-	leftFrag, err := e.histogramFieldsJoinSideFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, cols, j.Left, leftRole, leftGuard)
+	leftFrag, err := e.histogramFieldsJoinSideFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, cols, j.Left, leftRole, leftGuard,
+		sideNames(j.Match, "L", mixedVectorJoinSampleColumns(j), j.Left), sideCollision(j.Card, "L", collision))
 	if err != nil {
 		return err
 	}
-	rightFrag, err := e.histogramFieldsJoinSideFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, cols, j.Right, rightRole, rightGuard)
+	rightFrag, err := e.histogramFieldsJoinSideFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, cols, j.Right, rightRole, rightGuard,
+		sideNames(j.Match, "R", mixedVectorJoinSampleColumns(j), j.Right), sideCollision(j.Card, "R", collision))
 	if err != nil {
 		return err
 	}
@@ -65,11 +68,16 @@ func (e *emitter) emitMixedVectorJoin(j *chplan.MixedVectorJoin) error {
 	sb := NewQuery().
 		Select(selects...).
 		From(aliasedFrag(leftFrag, "L")).
-		Join(InnerJoin, aliasedFrag(rightFrag, "R"), guardedMatchPredicateFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, leftGuard))
+		Join(InnerJoin, aliasedFrag(rightFrag, "R"), guardedMatchPredicateFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, leftGuard, rightGuard))
 	if leftGuard != guardNone {
-		sb.Where(duplicateSeriesGuardFrag())
+		sb.Where(duplicateSeriesGuardFrag(leftGuard, rightGuard, j.Card))
 	}
 	return e.emitSelect(sb)
+}
+
+// mixedVectorJoinSampleColumns is j's canonical Sample column set.
+func mixedVectorJoinSampleColumns(j *chplan.MixedVectorJoin) chplan.SampleColumns {
+	return chplan.SampleColumns{MetricName: j.MetricNameColumn, Attributes: j.AttributesColumn, Timestamp: j.TimestampColumn, Value: j.ValueColumn}
 }
 
 func (e *emitter) validateMixedVectorJoinCols(j *chplan.MixedVectorJoin) error {
@@ -95,10 +103,11 @@ func (e *emitter) validateMixedVectorJoinCols(j *chplan.MixedVectorJoin) error {
 //   - CardOneToMany (`group_right`)  → Right is many, Left is one.
 //   - CardOneToOne with subset match → both sides are "one" (uniqueness
 //     enforced at runtime).
-//   - CardOneToOne with full-Attributes match → both sides are "many";
+//   - CardOneToOne with full-Attributes match → each side is "many";
 //     the per-series aggregation already guarantees one row per matching
 //     key, since each side is already an at-most-one-row-per-series
-//     Mixed VectorSetOp.
+//     Mixed VectorSetOp, unless the side's series can differ in their
+//     metric name alone ([defaultMatchRole]).
 func mixedVectorJoinRoles(j *chplan.MixedVectorJoin) (sideRole, sideRole) {
 	switch j.Card {
 	case chplan.CardManyToOne:
@@ -107,7 +116,7 @@ func mixedVectorJoinRoles(j *chplan.MixedVectorJoin) (sideRole, sideRole) {
 		return roleOne, roleMany
 	}
 	if len(j.Match.Labels) == 0 && !j.Match.On {
-		return roleMany, roleMany
+		return defaultMatchRole(j.Match.Names.LeftVaries), defaultMatchRole(j.Match.Names.RightVaries)
 	}
 	return roleOne, roleOne
 }
