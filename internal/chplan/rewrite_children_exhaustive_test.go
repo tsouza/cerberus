@@ -122,7 +122,11 @@ func allNodeCases() []nodeExhaustivenessCase {
 		// --- SearchTraceLimit: Input (+ optional Rank). Plant the sentinel
 		//     in BOTH so the recursion assertion exercises the two-child
 		//     path. ---
-		{"SearchTraceLimit", &SearchTraceLimit{Input: sentinelChild(), Rank: sentinelChild(), TraceLimit: 20}, false},
+		{"SearchTraceLimit", &SearchTraceLimit{Input: sentinelChild(), Rank: sentinelChild(), Complement: sentinelChild(), TraceLimit: 20}, false},
+
+		// --- ChosenTraces: Rank (+ optional Complement). Plant the
+		//     sentinel in both. ---
+		{"ChosenTraces", &ChosenTraces{Rank: sentinelChild(), Complement: sentinelChild(), TraceLimit: 20}, false},
 
 		// --- InfoJoin: Input (base) + Info (info-metric scan). Plant the
 		//     sentinel in both so the recursion assertion exercises the
@@ -250,5 +254,23 @@ func TestRewriteChildren_NoChangeReturnsOriginal(t *testing.T) {
 				t.Errorf("%s: no-op fn must return the original node pointer", c.name)
 			}
 		})
+	}
+}
+
+// TestRewriteChildren_RanklessChosenTraces pins the rewrite of a ChosenTraces
+// with no Rank (ChosenTraces.Rest): its Complement, its only child, is
+// rewritten, and its chosen ids are kept.
+func TestRewriteChildren_RanklessChosenTraces(t *testing.T) {
+	t.Parallel()
+	choice := &ChosenTraces{Rank: sentinelChild(), Complement: sentinelChild(), TraceLimit: 20}
+	rest := choice.Rest([]string{"a"})
+	out, changed := RewriteChildren(rest, func(Node) (Node, bool) { return rewrittenChild(), true })
+	got, ok := out.(*ChosenTraces)
+	if !ok || !changed {
+		t.Fatalf("RewriteChildren(Rest) = %T, changed %v; want a changed *ChosenTraces", out, changed)
+	}
+	complement, ok := got.Complement.(*Scan)
+	if got.Rank != nil || !ok || complement.Table != rewrittenChild().Table || len(got.Chosen) != 1 || got.Chosen[0] != "a" {
+		t.Fatalf("rewritten Rest = %+v; want no Rank, the rewritten Complement and the chosen id a", got)
 	}
 }

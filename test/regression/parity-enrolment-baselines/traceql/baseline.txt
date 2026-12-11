@@ -89,6 +89,7 @@ search_leading_select.txtar
 search_trace_limit_bare_table_map_column.txtar
 search_trace_limit_exceeds_match_count.txtar
 search_traceid.txtar
+search_window_matches_outside_window.txtar
 search_window_nested_set_select_span_after_window.txtar
 search_window_root_before_start.txtar
 search_window_root_outside_window.txtar

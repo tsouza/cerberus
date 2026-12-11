@@ -11,14 +11,17 @@ import (
 
 // TestGroupSearchGroupsOnlyTheLimitedTraces pins the statement a search
 // ending in a bare by() over a plain-search source lowers to. The by()
-// aggregate groups the spans of the `limit` newest traces only: its input is
-// a SearchTraceLimit with that limit over the request window alone, as the
-// coalesce aggregate's is. A key on a trace-scoped value joins it onto the
-// spans through a predicate-free TraceLookupFilter, which keeps every span,
-// so the traces are ranked over its plain input (Rank) and only the drain
-// computes the lookups. The drained source's Scan carries every column the
-// aggregate reads, its group key among them, including the materialized
-// column a key lowered over the open span row reads in its map cell's place.
+// aggregate groups the spans of the `limit` chosen traces only: its input is
+// a SearchTraceLimit with that limit, as the coalesce aggregate's is, whose
+// drained source reads the request window widened by the maximum trace
+// duration, the traces ranked over the request window (Rank) and complemented
+// over the widened one (Complement), the plain shape's choice. A key on a
+// trace-scoped value joins it onto the spans through a predicate-free
+// TraceLookupFilter, which keeps every span, so the traces are ranked and
+// complemented over its plain input, and only the drain computes the
+// lookups. The drained source's Scan carries every column the aggregate
+// reads, its group key among them, including the materialized column a key
+// lowered over the open span row reads in its map cell's place.
 func TestGroupSearchGroupsOnlyTheLimitedTraces(t *testing.T) {
 	t.Parallel()
 	mapOnly := schema.DefaultOTelTraces()
@@ -26,7 +29,10 @@ func TestGroupSearchGroupsOnlyTheLimitedTraces(t *testing.T) {
 	materialized.MaterializedSpanAttributeColumns = schema.DefaultMaterializedSpanAttributeColumns()
 	materialized.MaterializedResourceAttributeColumns = schema.DefaultMaterializedResourceAttributeColumns()
 	ctx := WithSearchWindow(WithSearchTraceLimit(context.Background(), 20), winStart, winEnd)
-	window := []int64{winStart.UnixNano(), winEnd.UnixNano()}
+	window := searchWindows{
+		request: []int64{winStart.UnixNano(), winEnd.UnixNano()},
+		widened: []int64{winStart.Add(-schema.DefaultMaxTraceDuration).UnixNano(), winEnd.Add(schema.DefaultMaxTraceDuration).UnixNano()},
+	}
 	for _, query := range []string{
 		`{ } | by(kind)`,
 		`{ } | by(name)`,
@@ -56,9 +62,13 @@ func TestGroupSearchGroupsOnlyTheLimitedTraces(t *testing.T) {
 	}
 }
 
+// searchWindows are the request window and the request window widened by
+// the maximum trace duration, as a leaf's bounds read them.
+type searchWindows struct{ request, widened []int64 }
+
 // assertGroupSearchLimited lowers query under s and checks the by()
 // aggregate drains a SearchTraceLimit whose source carries what it reads.
-func assertGroupSearchLimited(t *testing.T, ctx context.Context, query string, s schema.Traces, window []int64) {
+func assertGroupSearchLimited(t *testing.T, ctx context.Context, query string, s schema.Traces, window searchWindows) {
 	t.Helper()
 	agg, ok := lowerWithSchema(t, ctx, query, s).(*chplan.Aggregate)
 	if !ok || !isGroupAggregate(agg, s) {
@@ -68,36 +78,7 @@ func assertGroupSearchLimited(t *testing.T, ctx context.Context, query string, s
 	if !ok {
 		t.Fatalf("by() aggregate reads %T, want a SearchTraceLimit", agg.Input)
 	}
-	if limited.TraceLimit != 20 {
-		t.Fatalf("SearchTraceLimit.TraceLimit = %d, want 20", limited.TraceLimit)
-	}
-	lookup, annotates := limited.Input.(*chplan.TraceLookupFilter)
-	annotates = annotates && lookup.Predicate == nil
-	if annotates != (limited.Rank != nil) {
-		t.Fatalf("drained source %T (predicate-free lookup: %v), Rank set: %v; want a Rank exactly under a predicate-free lookup",
-			limited.Input, annotates, limited.Rank != nil)
-	}
-	if limited.Rank != nil && !isPlainSearchShape(limited.Rank) {
-		t.Fatalf("Rank is %T, want the lookup's plain-search input", limited.Rank)
-	}
-	var leaves []leafWindow
-	collectLeafWindows(limited.Input, false, s.TimestampColumn, &leaves)
-	if limited.Rank != nil {
-		collectLeafWindows(limited.Rank, false, s.TimestampColumn, &leaves)
-	}
-	rows := 0
-	for i, leaf := range leaves {
-		if leaf.perTrace {
-			continue
-		}
-		rows++
-		if !slices.Equal(leaf.instants, window) {
-			t.Errorf("span-row leaf %d reads %v, want the request window %v", i, leaf.instants, window)
-		}
-	}
-	if rows == 0 {
-		t.Fatal("no span-row leaf under the SearchTraceLimit")
-	}
+	assertComplementedLimit(t, limited, s, window)
 	scanColumns := map[string]bool{}
 	chplan.Walk(limited.Input, func(n chplan.Node) bool {
 		if scan, ok := n.(*chplan.Scan); ok {
@@ -126,6 +107,54 @@ func assertGroupSearchLimited(t *testing.T, ctx context.Context, query string, s
 			return true
 		})
 	})
+}
+
+// assertComplementedLimit checks limited, the SearchTraceLimit below a
+// regrouping stage over a plain-search source, chooses its traces the plain
+// shape's way: limit 20, its drain reading the widened window, its Rank the
+// request window and its Complement the widened window, both over a
+// plain-search source without a predicate-free lookup.
+func assertComplementedLimit(t *testing.T, limited *chplan.SearchTraceLimit, s schema.Traces, window searchWindows) {
+	t.Helper()
+	if limited.TraceLimit != 20 {
+		t.Fatalf("SearchTraceLimit.TraceLimit = %d, want 20", limited.TraceLimit)
+	}
+	if limited.Rank == nil || limited.Complement == nil {
+		t.Fatalf("Rank set: %v, Complement set: %v; want both", limited.Rank != nil, limited.Complement != nil)
+	}
+	for _, source := range []chplan.Node{limited.Rank, limited.Complement} {
+		if !isPlainSearchShape(source) {
+			t.Fatalf("ranked source is %T, want a plain-search source", source)
+		}
+		if lookup, ok := source.(*chplan.TraceLookupFilter); ok && lookup.Predicate == nil {
+			t.Fatalf("ranked source joins a predicate-free lookup; want its plain input")
+		}
+	}
+	for _, read := range []struct {
+		name   string
+		source chplan.Node
+		want   []int64
+	}{
+		{"drain", limited.Input, window.widened},
+		{"rank", limited.Rank, window.request},
+		{"complement", limited.Complement, window.widened},
+	} {
+		var leaves []leafWindow
+		collectLeafWindows(read.source, false, s.TimestampColumn, &leaves)
+		rows := 0
+		for i, leaf := range leaves {
+			if leaf.perTrace {
+				continue
+			}
+			rows++
+			if !slices.Equal(leaf.instants, read.want) {
+				t.Errorf("%s span-row leaf %d reads %v, want %v", read.name, i, leaf.instants, read.want)
+			}
+		}
+		if rows == 0 {
+			t.Fatalf("no span-row leaf under the SearchTraceLimit's %s", read.name)
+		}
+	}
 }
 
 // TestGroupSearchLimitLeavesOtherShapesUnbounded pins the shapes the by()

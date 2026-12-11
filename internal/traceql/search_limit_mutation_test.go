@@ -132,7 +132,7 @@ func TestStampTraceWindow_EndOnlyStillStamps(t *testing.T) {
 	end := time.Unix(1782573192, 0).UTC()
 	sj := &chplan.StructuralJoin{Left: &chplan.Scan{}, Right: &chplan.Scan{}}
 
-	got := stampTraceWindow(sj, scanWindowLowerLimit, time.Time{}, end, s).(*chplan.StructuralJoin)
+	got := stampTraceWindow(sj, scanWindowLowerLimit, time.Time{}, end, s, searchOverlap(time.Time{}, end, s)).(*chplan.StructuralJoin)
 	if want := end.Add(s.MaxTraceDuration).UnixNano(); got.WindowEndNano != want {
 		t.Errorf("WindowEndNano = %d; want %d (end-only window must still be stamped)", got.WindowEndNano, want)
 	}
@@ -144,7 +144,7 @@ func TestStampTraceWindow_EndOnlyStillStamps(t *testing.T) {
 	}
 	// A fully-zero window is a genuine no-op: nothing stamped.
 	unstamped := &chplan.StructuralJoin{Left: &chplan.Scan{}, Right: &chplan.Scan{}}
-	if out := stampTraceWindow(unstamped, scanWindowLowerLimit, time.Time{}, time.Time{}, s).(*chplan.StructuralJoin); out.WindowEndNano != 0 || out.TimestampColumn != "" {
+	if out := stampTraceWindow(unstamped, scanWindowLowerLimit, time.Time{}, time.Time{}, s, nil).(*chplan.StructuralJoin); out.WindowEndNano != 0 || out.TimestampColumn != "" {
 		t.Errorf("zero window stamped WindowEndNano=%d TimestampColumn=%q; want unchanged", out.WindowEndNano, out.TimestampColumn)
 	}
 }

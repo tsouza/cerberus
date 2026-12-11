@@ -53,6 +53,11 @@ type stubQuerier struct {
 	// keeps what the search's own rows offered.
 	lookupSQL  string
 	lookupArgs []any
+	// querySQL / queryArgs record the last Query statement other than the
+	// summary lookup: lastSQL / lastArgs also record QueryStrings
+	// statements, such as a windowed search's complement choice.
+	querySQL  string
+	queryArgs []any
 }
 
 // summaryLookupMarker is a fragment only the search summary lookup's SQL
@@ -65,6 +70,7 @@ func (s *stubQuerier) Query(ctx context.Context, sql string, args ...any) ([]chc
 		s.lookupSQL, s.lookupArgs = sql, args
 	} else {
 		s.lastSQL, s.lastArgs = sql, args
+		s.querySQL, s.queryArgs = sql, args
 	}
 	s.queriedSQLs = append(s.queriedSQLs, sql)
 	if chclient.DrainByteBudgetFromContext(ctx) != nil {
@@ -943,36 +949,36 @@ func TestSearch_SQLProjectsParentSpanId(t *testing.T) {
 	// classify each row's root status. Substring search keeps the
 	// pin robust against unrelated SQL whitespace / arg-positional
 	// shifts.
-	if !strings.Contains(q.lastSQL, "ParentSpanId") {
-		t.Errorf("emitted SQL must project ParentSpanId; got %s", q.lastSQL)
+	if !strings.Contains(q.querySQL, "ParentSpanId") {
+		t.Errorf("emitted SQL must project ParentSpanId; got %s", q.querySQL)
 	}
 	// The reserved key string is parameterised — find it in the args.
 	var sawParentSpanIDKey bool
-	for _, a := range q.lastArgs {
+	for _, a := range q.queryArgs {
 		if s, ok := a.(string); ok && s == "__cerberus_parentSpanID" {
 			sawParentSpanIDKey = true
 			break
 		}
 	}
 	if !sawParentSpanIDKey {
-		t.Errorf("emitted SQL args must include reserved __cerberus_parentSpanID slot; got args=%v", q.lastArgs)
+		t.Errorf("emitted SQL args must include reserved __cerberus_parentSpanID slot; got args=%v", q.queryArgs)
 	}
 	// The reserved __cerberus_spanID slot must ride the same map —
 	// toTraceSummaries builds the per-trace SpanSets from it, and
 	// Grafana's tableType='spans' transform (the Traces Drilldown
 	// trace list) renders zero rows for summaries without spanSets.
-	if !strings.Contains(q.lastSQL, "SpanId") {
-		t.Errorf("emitted SQL must project SpanId; got %s", q.lastSQL)
+	if !strings.Contains(q.querySQL, "SpanId") {
+		t.Errorf("emitted SQL must project SpanId; got %s", q.querySQL)
 	}
 	var sawSpanIDKey bool
-	for _, a := range q.lastArgs {
+	for _, a := range q.queryArgs {
 		if s, ok := a.(string); ok && s == "__cerberus_spanID" {
 			sawSpanIDKey = true
 			break
 		}
 	}
 	if !sawSpanIDKey {
-		t.Errorf("emitted SQL args must include reserved __cerberus_spanID slot; got args=%v", q.lastArgs)
+		t.Errorf("emitted SQL args must include reserved __cerberus_spanID slot; got args=%v", q.queryArgs)
 	}
 }
 
@@ -1433,23 +1439,23 @@ func TestSearch_SpansetAggregate_SQLProjectsTraceDurationNs(t *testing.T) {
 		t.Fatalf("status=%d body=%s", resp.StatusCode, readBody(t, resp))
 	}
 	// Inner aggregate must surface the two new aliases.
-	if !strings.Contains(q.lastSQL, "TraceStartNs") {
-		t.Errorf("emitted SQL must project TraceStartNs aggregate; got %s", q.lastSQL)
+	if !strings.Contains(q.querySQL, "TraceStartNs") {
+		t.Errorf("emitted SQL must project TraceStartNs aggregate; got %s", q.querySQL)
 	}
-	if !strings.Contains(q.lastSQL, "TraceEndNs") {
-		t.Errorf("emitted SQL must project TraceEndNs aggregate; got %s", q.lastSQL)
+	if !strings.Contains(q.querySQL, "TraceEndNs") {
+		t.Errorf("emitted SQL must project TraceEndNs aggregate; got %s", q.querySQL)
 	}
 	// Outer wrap must thread the derived duration through the
 	// reserved-key slot.
 	var sawDurationKey bool
-	for _, a := range q.lastArgs {
+	for _, a := range q.queryArgs {
 		if s, ok := a.(string); ok && s == "__cerberus_traceDurationNs" {
 			sawDurationKey = true
 			break
 		}
 	}
 	if !sawDurationKey {
-		t.Errorf("emitted SQL args must include reserved __cerberus_traceDurationNs slot; got args=%v", q.lastArgs)
+		t.Errorf("emitted SQL args must include reserved __cerberus_traceDurationNs slot; got args=%v", q.queryArgs)
 	}
 }
 
@@ -1605,15 +1611,15 @@ func TestSearch_SpansetAggregate_ResultLimitPushedToSQL(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status=%d body=%s", resp.StatusCode, readBody(t, resp))
 	}
-	if !strings.Contains(q.lastSQL, "TraceStartNs` DESC") {
-		t.Errorf("aggregate search SQL must ORDER BY TraceStartNs DESC; got %s", q.lastSQL)
+	if !strings.Contains(q.querySQL, "TraceStartNs` DESC") {
+		t.Errorf("aggregate search SQL must ORDER BY TraceStartNs DESC; got %s", q.querySQL)
 	}
 	// Secondary TraceId key — the deterministic tie-break matching the Go-side
 	// sortSummariesStartDesc (start DESC, then TraceId ASC).
-	if !strings.Contains(q.lastSQL, "DESC, `TraceId`") {
-		t.Errorf("aggregate search SQL must tie-break on TraceId; got %s", q.lastSQL)
+	if !strings.Contains(q.querySQL, "DESC, `TraceId`") {
+		t.Errorf("aggregate search SQL must tie-break on TraceId; got %s", q.querySQL)
 	}
-	if !strings.Contains(q.lastSQL, "LIMIT 7") {
-		t.Errorf("aggregate search SQL must push the request LIMIT 7 server-side; got %s", q.lastSQL)
+	if !strings.Contains(q.querySQL, "LIMIT 7") {
+		t.Errorf("aggregate search SQL must push the request LIMIT 7 server-side; got %s", q.querySQL)
 	}
 }

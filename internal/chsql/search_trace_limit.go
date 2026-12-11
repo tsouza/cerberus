@@ -126,19 +126,16 @@ func (e *emitter) emitSearchTraceLimit(n *chplan.SearchTraceLimit) error {
 	if err != nil {
 		return err
 	}
-	if n.TraceLimit <= 0 {
-		// The lowering gates node construction on `limit > 0`
-		// (internal/traceql/search_limit.go::stampSearchTraceLimit), so the
-		// only path here is a programmer error in a lowering or rewrite.
-		// Reject it: emitting the input unchanged would silently drop the
-		// top-N restriction and drain every matching trace in the window.
-		return fmt.Errorf("%w: SearchTraceLimit with non-positive TraceLimit=%d", ErrUnsupported, n.TraceLimit)
+	if n.Complement != nil && n.Rank == nil {
+		return fmt.Errorf("%w: %s with a Complement and no Rank", ErrUnsupported, owner)
 	}
-
-	if err := sameRankDrivers(owner, n, traceID, timestamp); err != nil {
+	if err := sameRankDrivers(owner, "Rank", n.Rank, traceID, timestamp); err != nil {
 		return err
 	}
-	innerSub, err := e.subqueryFrag(n.RankSource())
+	if err := sameRankDrivers(owner, "Complement", n.Complement, traceID, timestamp); err != nil {
+		return err
+	}
+	traces, err := e.chosenTracesQuery(n.Choice(traceID, timestamp))
 	if err != nil {
 		return err
 	}
@@ -148,12 +145,16 @@ func (e *emitter) emitSearchTraceLimit(n *chplan.SearchTraceLimit) error {
 		return err
 	}
 	if ok && n.Rank == nil && e.strategies.SearchDrainTraceBounds {
+		innerSub, err := e.subqueryFrag(n.Input)
+		if err != nil {
+			return err
+		}
 		return e.emitSelect(traceBoundsDrain(drain, n.TraceLimit, innerSub, traceID, timestamp))
 	}
 	if ok && e.strategies.SearchDrainScalarTraces {
-		return e.emitSelect(scalarTracesDrain(drain, n.TraceLimit, innerSub, traceID, timestamp))
+		return e.emitSelect(scalarTracesDrain(drain, traces, traceID))
 	}
-	chosen := InSubquery(Col(traceID), topNTraces(innerSub, n.TraceLimit, traceID, timestamp).Frag())
+	chosen := InSubquery(Col(traceID), traces.Frag())
 	if ok {
 		return e.emitSelect(drain.Prewhere(chosen))
 	}
@@ -203,13 +204,13 @@ const (
 
 // scalarTracesDrain renders the drain of a SearchTraceLimit whose input is
 // the Filter(Scan) statement drain (prewhereScan) under
-// SchemaStrategies.SearchDrainScalarTraces: drain with the limit traces
-// rank chooses bound once as the scalar searchTracesAlias and tested with
-// scalarTraceMembership in its PREWHERE.
-func scalarTracesDrain(drain *QueryBuilder, limit int64, rank Frag, traceID, timestamp string) *QueryBuilder {
+// SchemaStrategies.SearchDrainScalarTraces: drain with the traces the
+// statement traces selects (chosenTracesQuery) bound once as the scalar
+// searchTracesAlias and tested with scalarTraceMembership in its PREWHERE.
+func scalarTracesDrain(drain, traces *QueryBuilder, traceID string) *QueryBuilder {
 	chosen := NewQuery().
 		Select(Call("groupArray", Col(traceID))).
-		From(topNTraces(rank, limit, traceID, timestamp).Frag())
+		From(traces.Frag())
 	return drain.
 		WithScalar(searchTracesAlias, chosen).
 		Prewhere(scalarTraceMembership(BareIdent(searchTracesAlias), traceID)...)
@@ -280,28 +281,29 @@ func prewhereScan(input chplan.Node, strategies SchemaStrategies) (sb *QueryBuil
 	return sb, true, nil
 }
 
-// sameRankDrivers checks that a SearchTraceLimit's Rank, when set, names its
-// trace-id and timestamp drivers as Input does: the ranking subquery selects
-// and orders by Input's driver names.
-func sameRankDrivers(owner string, n *chplan.SearchTraceLimit, traceID, timestamp string) error {
-	if n.Rank == nil {
+// sameRankDrivers checks that ranked, a SearchTraceLimit's Rank or
+// Complement (named name), when set, names its trace-id and timestamp drivers
+// as Input does: the ranking subqueries select and order by Input's driver
+// names.
+func sameRankDrivers(owner, name string, ranked chplan.Node, traceID, timestamp string) error {
+	if ranked == nil {
 		return nil
 	}
-	rankSchema, err := closedChildSchema(owner, n.Rank)
+	schema, err := closedChildSchema(owner, ranked)
 	if err != nil {
 		return err
 	}
-	rankTraceID, err := roleColumnName(owner, rankSchema, chplan.RoleTraceID)
+	rankTraceID, err := roleColumnName(owner, schema, chplan.RoleTraceID)
 	if err != nil {
 		return err
 	}
-	rankTimestamp, err := roleColumnName(owner, rankSchema, chplan.RoleTimestamp)
+	rankTimestamp, err := roleColumnName(owner, schema, chplan.RoleTimestamp)
 	if err != nil {
 		return err
 	}
 	if rankTraceID != traceID || rankTimestamp != timestamp {
-		return fmt.Errorf("%w: %s Rank drivers (%s, %s) differ from Input's (%s, %s)",
-			ErrUnsupported, owner, rankTraceID, rankTimestamp, traceID, timestamp)
+		return fmt.Errorf("%w: %s %s drivers (%s, %s) differ from Input's (%s, %s)",
+			ErrUnsupported, owner, name, rankTraceID, rankTimestamp, traceID, timestamp)
 	}
 	return nil
 }

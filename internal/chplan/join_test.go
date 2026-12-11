@@ -277,6 +277,7 @@ var nonJoinKinds = map[string]string{
 	"OrderBy":                        "sort over its one Input",
 	"TopK":                           "sort + cap over its one Input",
 	"SearchTraceLimit":               "trace-count cap over its one Input",
+	"ChosenTraces":                   "trace-id ranking subqueries, no JOIN",
 	"AbsentOverTime":                 "presence check over its one Input",
 	"HistogramQuantile":              "quantile arithmetic over its one Input",
 	"HistogramQuantileNative":        "quantile arithmetic over its one Input",

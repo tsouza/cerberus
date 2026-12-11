@@ -133,8 +133,8 @@ type tagNarrowing struct {
 	// tag for equality.
 	literals []string
 	// skipLookup is set when every condition group is such a group, so the
-	// values are the literals alone, or when the window holds no spans, so
-	// the values are none.
+	// values are the literals alone, or when the window overlaps no trace,
+	// so the values are none.
 	skipLookup bool
 }
 
@@ -161,7 +161,7 @@ type tagNarrowing struct {
 // leaves the filter; the lookup runs only for the other groups. Reference
 // Tempo answers those literals, and fails the unscoped tag's lookup past
 // the cap, only from a block the request searches, so over a window that
-// holds no spans the narrowing answers nothing (windowHoldsSpans).
+// overlaps no trace the narrowing answers nothing (windowHoldsSpans).
 func (h *Handler) tagNarrowingOf(ctx context.Context, route TagsRoute, raw string, tag *traceql.Attribute, start, end time.Time) (tagNarrowing, error) {
 	raw = route.narrowingQuery(raw)
 	if raw == "" {
@@ -192,8 +192,8 @@ func (h *Handler) tagNarrowingOf(ctx context.Context, route TagsRoute, raw strin
 	pastCap := tag != nil && tag.Unscoped() && len(looked)*unscopedTagScopes > traceql.MaxConditionGroups
 	// Reference Tempo answers the literals, and fails a lookup past the cap,
 	// in Engine.ExecuteTagValues, which runs once per block the request
-	// searches: over a window that holds no spans it does neither, and the
-	// answer is empty. Where a lookup runs for other groups, the values it
+	// searches: over a window that overlaps no trace it does neither, and
+	// the answer is empty. Where a lookup runs for other groups, the values it
 	// reads settle that instead (withLiterals).
 	if pastCap || (len(n.literals) > 0 && len(looked) == 0) {
 		holds, err := h.windowHoldsSpans(ctx, start, end)
@@ -239,13 +239,29 @@ func (h *Handler) tagNarrowingOf(ctx context.Context, route TagsRoute, raw strin
 	return n, err
 }
 
-// windowHoldsSpans reports whether any span starts in the window a
-// tag-values lookup reads, bounded as the lookup bounds it: from start and
-// to end, a zero bound leaving that side open. It stands for whether
-// reference Tempo has a block to search: Tempo searches each block whose
-// time range overlaps the window, and only its live store when either bound
-// is zero (the frontend's tag sharder), so a window inside a block's range
-// that holds none of its spans' starts reads as empty here (#4682).
+// windowHoldsSpans reports whether the window a tag-values lookup reads, from
+// start and to end (a zero bound leaving that side open), holds a trace: one
+// whose extent overlaps it. It stands for whether reference Tempo has a block
+// to search, which answers the literals and fails a lookup past the
+// condition-group cap: Tempo runs Engine.ExecuteTagValues once per block
+// whose time range overlaps the window (modules/livestore/instance_search.go
+// includeBlock, and the frontend's block jobs), and only its live store when
+// either bound is zero (the frontend's tag sharder). Cerberus stores spans,
+// not blocks, so it asks the question a search asks of a trace before it
+// evaluates it (chplan.TraceOverlap): a block's time range spans the traces
+// it holds, so a window that overlaps a trace held whole by one block lies
+// inside that block's range. A window that falls between two traces of one
+// block, and overlaps neither, is searched by Tempo and holds no trace here,
+// and a window that overlaps a trace split across blocks may miss each of
+// their ranges; which blocks a window overlaps depends on how Tempo cut and
+// compacted them, which no span records.
+//
+// A span starting in the window settles it (the first probe). Otherwise a
+// trace overlaps the window only through a span starting before it — its
+// earliest span starts at or before the window's end and none starts inside
+// it — so the second probe reads the extents of the traces with a span
+// starting before the window, over the window widened by the maximum trace
+// duration (traceql.SearchOverlap).
 func (h *Handler) windowHoldsSpans(ctx context.Context, start, end time.Time) (bool, error) {
 	sb := chsql.NewQuery().
 		Select(chsql.Call("toString", chsql.Col(h.Schema.TimestampColumn))).
@@ -260,16 +276,27 @@ func (h *Handler) windowHoldsSpans(ctx context.Context, start, end time.Time) (b
 	}
 	sqlStr, args, physicalScans := sb.BuildCounted()
 	rows, err := h.Client.QueryStrings(chclient.WithDataShardFanoutMultiplier(ctx, physicalScans), sqlStr, args...)
-	if err != nil {
-		return false, err
+	if err != nil || len(rows) > 0 || start.IsZero() {
+		return len(rows) > 0, err
 	}
-	return len(rows) > 0, nil
+	overlap := traceql_lower.SearchOverlap(traceql_lower.WithSearchWindow(ctx, start, end), h.Schema)
+	before := &chplan.Filter{
+		Input: traceql_lower.SpanScan(h.Schema),
+		Predicate: &chplan.Binary{
+			Op:    chplan.OpAnd,
+			Left:  chplan.TimestampBound(chplan.OpGe, time.Unix(0, overlap.TraceStartNano), h.Schema.TimestampColumn),
+			Right: chplan.TimestampBound(chplan.OpLt, start, h.Schema.TimestampColumn),
+		},
+	}
+	probe := &chplan.Limit{Input: overlap.Of(before, h.Schema.TraceIDColumn).Subquery, Count: 1}
+	ids, err := h.queryTraceIDs(ctx, probe, "tag values window probe")
+	return len(ids) > 0, err
 }
 
 // withLiterals adds the narrowing's literals to the values a lookup read.
 // Reference Tempo answers a literal only from a block the request searches.
 // windowed reports whether looked was read from the request window, so that
-// a value in it proves the window holds spans; the tag catalog's values are
+// a value in it proves a trace overlaps the window; the tag catalog's values are
 // read from all of the data and prove nothing about the window. Otherwise
 // windowHoldsSpans decides. tagNarrowingOf has already decided for a
 // narrowing that skips the lookup.

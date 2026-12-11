@@ -2,7 +2,6 @@ package traceql
 
 import (
 	"context"
-	"slices"
 	"testing"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -11,18 +10,22 @@ import (
 
 // TestCoalesceSearchGroupsOnlyTheLimitedTraces pins the statement a search
 // ending in coalesce() over a plain-search source lowers to. The coalesce
-// aggregate groups the spans of the `limit` newest traces only: its input is a
+// aggregate groups the spans of the `limit` chosen traces only: its input is a
 // SearchTraceLimit with that limit. Grouping every span in the window by span
 // identity is what made `{ } | coalesce()` cost several times `{ }`. The
-// limited source is the one ranked (no separate Rank), and its span rows read
-// the request window alone, so each trace's extent and span count cover the
-// same rows as the unlimited aggregate's. A by() before coalesce() keeps every
-// span, so coalesce() over it reads the same plain-search source.
+// traces are chosen as the plain shape chooses them and their span rows read
+// over the widened window (assertComplementedLimit), so each trace's extent
+// and span count cover every matching span of the trace. A by() before
+// coalesce() keeps every span, so coalesce() over it reads the same
+// plain-search source.
 func TestCoalesceSearchGroupsOnlyTheLimitedTraces(t *testing.T) {
 	t.Parallel()
 	s := schema.DefaultOTelTraces()
 	ctx := WithSearchWindow(WithSearchTraceLimit(context.Background(), 20), winStart, winEnd)
-	window := []int64{winStart.UnixNano(), winEnd.UnixNano()}
+	window := searchWindows{
+		request: []int64{winStart.UnixNano(), winEnd.UnixNano()},
+		widened: []int64{winStart.Add(-schema.DefaultMaxTraceDuration).UnixNano(), winEnd.Add(schema.DefaultMaxTraceDuration).UnixNano()},
+	}
 	for _, query := range []string{
 		`{ } | coalesce()`,
 		`{ name = "b" } | coalesce()`,
@@ -41,24 +44,7 @@ func TestCoalesceSearchGroupsOnlyTheLimitedTraces(t *testing.T) {
 			if !ok {
 				t.Fatalf("coalesce aggregate reads %T, want a SearchTraceLimit", agg.Input)
 			}
-			if limited.TraceLimit != 20 || limited.Rank != nil {
-				t.Fatalf("SearchTraceLimit{TraceLimit: %d, Rank set: %v}, want {20, false}", limited.TraceLimit, limited.Rank != nil)
-			}
-			var leaves []leafWindow
-			collectLeafWindows(limited, false, s.TimestampColumn, &leaves)
-			rows := 0
-			for i, leaf := range leaves {
-				if leaf.perTrace {
-					continue
-				}
-				rows++
-				if !slices.Equal(leaf.instants, window) {
-					t.Errorf("span-row leaf %d reads %v, want the request window %v", i, leaf.instants, window)
-				}
-			}
-			if rows == 0 {
-				t.Fatal("no span-row leaf under the SearchTraceLimit")
-			}
+			assertComplementedLimit(t, limited, s, window)
 		})
 	}
 }

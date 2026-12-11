@@ -148,6 +148,14 @@ func allNodeKinds() []chplan.Node {
 			Step: time.Minute, Lookback: 5 * time.Minute, Offset: time.Minute,
 		},
 		&chplan.SearchTraceLimit{Input: leaf, Rank: &chplan.Filter{Input: &chplan.Scan{Table: "rank"}, Predicate: expr}, TraceLimit: 20},
+		&chplan.ChosenTraces{
+			Rank: leaf, Complement: &chplan.Filter{Input: &chplan.Scan{Table: "complement"}, Predicate: expr}, TraceLimit: 20,
+			Overlap: chplan.TraceOverlap{
+				SpansTable: "otel_traces", TraceIDColumn: "TraceId", TimestampColumn: "Timestamp", DurationColumn: "Duration",
+				WindowStartNano: 2, WindowEndNano: 3, TraceStartNano: 1, TraceEndNano: 4,
+			},
+			TraceIDColumn: "TraceId", TimestampColumn: "Timestamp",
+		},
 	}
 }
 
@@ -394,5 +402,33 @@ func TestCloneNode_SearchTraceLimitRankNotAliased(t *testing.T) {
 	clone.Rank.(*chplan.Filter).Predicate = &chplan.LitBool{V: true}
 	if !orig.Rank.(*chplan.Filter).Predicate.Equal(pred) {
 		t.Fatal("rewriting the clone's Rank changed the original's")
+	}
+}
+
+// TestCloneNode_ComplementNotAliased pins that cloning a SearchTraceLimit or
+// a ChosenTraces deep-copies its Complement: rewriting the clone's
+// Complement in place leaves the original's untouched.
+func TestCloneNode_ComplementNotAliased(t *testing.T) {
+	t.Parallel()
+	pred := &chplan.Binary{Op: chplan.OpEq, Left: &chplan.ColumnRef{Name: "SpanName"}, Right: &chplan.LitString{V: "a"}}
+	filter := func() chplan.Node { return &chplan.Filter{Input: &chplan.Scan{Table: "otel_traces"}, Predicate: pred} }
+	for _, orig := range []chplan.Node{
+		&chplan.SearchTraceLimit{Input: filter(), Rank: filter(), Complement: filter(), TraceLimit: 20},
+		&chplan.ChosenTraces{Rank: filter(), Complement: filter(), TraceLimit: 20},
+	} {
+		clone := chplan.CloneNode(orig)
+		complement := func(n chplan.Node) chplan.Node {
+			if l, ok := n.(*chplan.SearchTraceLimit); ok {
+				return l.Complement
+			}
+			return n.(*chplan.ChosenTraces).Complement
+		}
+		if complement(clone) == complement(orig) {
+			t.Fatalf("%T: CloneNode shares the Complement pointer", orig)
+		}
+		complement(clone).(*chplan.Filter).Predicate = &chplan.LitBool{V: true}
+		if !complement(orig).(*chplan.Filter).Predicate.Equal(pred) {
+			t.Fatalf("%T: rewriting the clone's Complement changed the original's", orig)
+		}
 	}
 }

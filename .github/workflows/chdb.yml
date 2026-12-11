@@ -263,7 +263,7 @@ jobs:
     # `just test-chdb` is CPU-bound and libchdb runs one query at a time per
     # process, so its wall-clock tracks the CPU the runner actually delivers
     # (#3674): a runner whose CPU is a contended ceiling rather than a fixed
-    # allocation runs the suite past go test's 10-minute alarm while it is
+    # allocation runs the suite past go test's alarm while it is
     # still making progress (every timeout dump shows the running test at
     # 0-1s old, not a blocked goroutine). The runner's vCPUs are sized to
     # the suite's real parallelism: go-test-fanout.mjs runs internal/api/prom
@@ -273,12 +273,12 @@ jobs:
     # concurrent test binaries, so about eight libchdb sessions are busy at
     # once. Eight dedicated vCPUs give each its own core; more would sit idle.
     runs-on: ubicloud-standard-8
-    # The suite's own `-timeout 10m` and the 3m abort-reporting margin
-    # (test/regression/go_test_timeout_budget_test.go), plus the work ahead
-    # of it: two capped checkout steps run to their 3m caps
-    # (test/regression/git_fetch_stall_test.go), then toolchain, libchdb
+    # The suite's own `-timeout 15m` (just/test.just's test-chdb) and the 3m
+    # abort-reporting margin (test/regression/go_test_timeout_budget_test.go),
+    # plus the work ahead of it: two capped checkout steps run to their 3m
+    # caps (test/regression/git_fetch_stall_test.go), then toolchain, libchdb
     # install and the chdb-tagged compile, which take under 2m.
-    timeout-minutes: 21
+    timeout-minutes: 26
     steps:
       - name: gate on the changes job
         if: needs.changes.result != 'success'

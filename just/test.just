@@ -351,11 +351,17 @@ spec-chdb:
 # FANOUT table names (./internal/api/prom) across
 # concurrent processes: libchdb runs one query at a time per process, so a
 # package's chDB suite is serial inside its own binary and its whole
-# wall-clock counts against the one -timeout (#3674).
+# wall-clock counts against the one -timeout (#3674). That -timeout is 15m:
+# internal/api/tempo's suite, about 460s on the probe runner, grew past 600s
+# once a windowed search sends the choice of its overlapping traces outside
+# the window as a statement of its own, which doubles each of its tall-chain
+# cap searches (one `~` chain at the size cap: 110s alone, 216s with that
+# statement, on chDB), and a single test of them cannot be split across
+# processes.
 
 # Run the chdb-tagged handler, emitter, optimizer, solver and corpus lanes. Needs libchdb.so.
 test-chdb:
-    node .github/scripts/go-test-fanout.mjs go test -timeout 10m -tags chdb -count=1 ./internal/chclienttest/... ./internal/api/... ./internal/chsql/... ./internal/optcorpus/... ./internal/optimizer/... ./internal/routerrules/... ./internal/schema/ddl/... ./internal/solver/... ./test/consumer-corpus/...
+    node .github/scripts/go-test-fanout.mjs go test -timeout 15m -tags chdb -count=1 ./internal/chclienttest/... ./internal/api/... ./internal/chsql/... ./internal/optcorpus/... ./internal/optimizer/... ./internal/routerrules/... ./internal/schema/ddl/... ./internal/solver/... ./test/consumer-corpus/...
 
 # Run the chDB-tagged property tests (rapid + from-scratch oracle) for all three
 # query heads. The synthetic composite tag activates the LogQL live runner.

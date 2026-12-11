@@ -30,6 +30,10 @@ import (
 // text is spliced into, once per splice — so a sub-statement embedded twice
 // is counted twice, matching what ClickHouse executes.
 func (e *emitter) renderNode(n chplan.Node) (sql string, args []any, physicalScans int, err error) {
+	if ref, ok := e.localRefs[n]; ok {
+		sql, args, err = sharedSubplanRefSQL(ref.name)
+		return sql, args, ref.physicalScans, err
+	}
 	if sql, args, physicalScans, handled, err := e.renderShared(n); handled {
 		return sql, args, physicalScans, err
 	}

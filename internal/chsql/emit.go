@@ -320,7 +320,7 @@ func (e *emitter) emitBound(scope *chplan.BoundedTraceScope, n chplan.Node) erro
 func boundedRootScopeIDsQuery(s *chplan.BoundedTraceScope) *QueryBuilder {
 	return NewQuery().
 		Select(Call("groupArray", Col(s.TraceIDColumn))).
-		From(boundedRootScopeFrag(s.SpansTable, s.TraceIDColumn, s.ParentSpanIDColumn, s.TimestampColumn, s.TraceLimit, s.WindowStartNano, s.WindowEndNano))
+		From(boundedRootScopeFrag(s))
 }
 
 type emitter struct {
@@ -501,6 +501,11 @@ type emitter struct {
 	// every emitter built outside EmitCounted — renders every node inline.
 	shared *sharedSubplans
 
+	// localRefs maps a stand-in plan node a statement declares the relation
+	// of itself (a complemented ChosenTraces' candidate ids) to the reference
+	// renderNode renders in its place.
+	localRefs map[chplan.Node]sharedSubplanRef
+
 	// literals, set by EmitCounted for a statement past the
 	// emitted-statement bound and carried by pointer to every sub-emitter,
 	// holds the lists of literals the statement's compact form reads
@@ -590,6 +595,7 @@ func (e *emitter) sub() *emitter {
 		mapCastFree:        e.mapCastFree,
 		cteSeq:             e.cteSeq,
 		shared:             e.shared,
+		localRefs:          e.localRefs,
 		literals:           e.literals,
 	}
 }
@@ -637,6 +643,8 @@ func (e *emitter) emitNode(n chplan.Node) error {
 		return e.emitTraceLookupFilter(v)
 	case *chplan.SearchTraceLimit:
 		return e.emitSearchTraceLimit(v)
+	case *chplan.ChosenTraces:
+		return e.emitChosenTraces(v)
 	case *chplan.CrossJoin:
 		return e.emitCrossJoin(v)
 	case *chplan.SetOperation:

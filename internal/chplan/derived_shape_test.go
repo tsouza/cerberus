@@ -95,6 +95,7 @@ var derivedShapeVerdicts = map[string]bool{
 	"RangeWindowStaleResample": false,
 	"Scan":                     false,
 	"SearchTraceLimit":         false,
+	"ChosenTraces":             false,
 	"SetOperation":             false,
 	"StructuralJoin":           false,
 	"TopK":                     false,

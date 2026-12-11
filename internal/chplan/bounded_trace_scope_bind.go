@@ -96,19 +96,10 @@ func candidateScope(gates []*BoundedTraceScope, walks []*NestedSetAnnotate) *Bou
 }
 
 // numberingWalkScope is the trace scope a TraceLimit-bounded
-// [NestedSetAnnotate] derives for its own numbering walk — the same top-N
-// selection a [BoundedTraceScope] gate carrying these parameters derives, which
-// is the identity that lets the two share one binding.
+// [NestedSetAnnotate] derives for its own numbering walk
+// (NestedSetAnnotate.RootScope).
 func numberingWalkScope(nsa *NestedSetAnnotate) *BoundedTraceScope {
-	return &BoundedTraceScope{
-		SpansTable:         nsa.SpansTable,
-		TraceIDColumn:      nsa.TraceIDColumn,
-		ParentSpanIDColumn: nsa.ParentSpanIDColumn,
-		TimestampColumn:    nsa.TimestampColumn,
-		TraceLimit:         nsa.TraceLimit,
-		WindowStartNano:    nsa.WindowStartNano,
-		WindowEndNano:      nsa.WindowEndNano,
-	}
+	return nsa.RootScope()
 }
 
 // collectBoundedNumberingWalks returns every TraceLimit-bounded
