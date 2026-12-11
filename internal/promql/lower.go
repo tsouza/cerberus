@@ -761,6 +761,16 @@ func lowerMixedExpHistogramFamily(expr parser.Expr, s schema.Metrics, ctx lowerC
 	// histogram_native_mixed_or_arithmetic.go has the composition's own
 	// doc comment for why only the DROP-family ops (not MUL / histogram-
 	// left DIV, and not comparisons) are recognised here.
+	// A trim operator (`</`, `>/`) with a scalar point wrapping that same
+	// mixed shape: the histogram rows are trimmed and the float rows
+	// dropped (histogram_native_trim.go). Checked ahead of the drop-family
+	// recognizers for the same reason as the scale family above.
+	if b, upper, point, ok := trimOverMixedExpHistogramSetOp(expr, s, ctx); ok {
+		plan, err := lowerWithBespokeMixedOperandPolicy(mixedTrimFamily, mixedRootAdmission, func() (chplan.Node, error) {
+			return lowerTrimOverMixedExpHistogramSetOp(b, upper, point, s, ctx)
+		})
+		return plan, true, err
+	}
 	if b, op, scalar, scalarOnLeft, ok := arithmeticOverMixedExpHistogramSetOp(expr, s, ctx); ok {
 		plan, err := lowerArithmeticOverMixedExpHistogramSetOp(b, op, scalar, scalarOnLeft, s, ctx)
 		return plan, true, err

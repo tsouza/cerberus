@@ -56,6 +56,14 @@ func lowerBinary(b *parser.BinaryExpr, s schema.Metrics, ctx lowerCtx) (chplan.N
 		return lowerVectorSetOp(b, s, ctx)
 	}
 
+	// The native-histogram trim operators have no float arithmetic: a
+	// histogram operand is trimmed by the histogram-valued recognizers
+	// before this function is reached, so here they only drop samples or
+	// refuse two scalars.
+	if isTrimOp(b.Op) {
+		return lowerTrimBinary(b, s, ctx)
+	}
+
 	op, err := promBinaryOp(b.Op)
 	if err != nil {
 		return nil, err
@@ -821,6 +829,11 @@ func promBinaryOp(op parser.ItemType) (chplan.BinaryOp, error) {
 		return chplan.OpGt, nil
 	case parser.GTE:
 		return chplan.OpGe, nil
+	case parser.TRIM_UPPER, parser.TRIM_LOWER:
+		// The trim operators have no chplan op: they trim a histogram
+		// or drop the sample, which lowerTrimBinary and the
+		// histogram-valued recognizers answer before op mapping.
+		return "", fmt.Errorf("promql: trim operator %s should route through lowerTrimBinary", op.String())
 	}
 	if op.IsSetOperator() {
 		// Set ops are dispatched via [lowerVectorSetOp] before this

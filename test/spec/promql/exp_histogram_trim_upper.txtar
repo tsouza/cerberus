@@ -1,0 +1,28 @@
+-- query.promql --
+trim_exp_hist </ 3
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query
+scope: full
+-- seed --
+CREATE TABLE otel_metrics_exponential_histogram (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    Count UInt64,
+    Sum Float64,
+    Scale Int32,
+    ZeroCount UInt64,
+    PositiveOffset Int32,
+    PositiveBucketCounts Array(UInt64),
+    NegativeOffset Int32,
+    NegativeBucketCounts Array(UInt64)
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+-- Scale 0: positive buckets (1,2], (2,4], (4,8]; negative buckets
+-- [-4,-2), [-8,-4); four observations in the zero bucket. The trim
+-- point sits strictly inside a populated bucket, so the answer pins the
+-- log-scale interpolation and the recomputed Count and Sum.
+INSERT INTO otel_metrics_exponential_histogram VALUES
+    ('trim_exp_hist', map('service', 'api'), toDateTime64('2026-01-01 00:00:00', 9), 13, 7.5, 0, 4, 0, [1, 2, 3], 1, [2, 1]);
+-- expected_rows --
+[]

@@ -55,7 +55,7 @@ import (
 // wrapper family).
 func arithmeticOverMixedExpHistogramSetOp(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (setOp *parser.BinaryExpr, op chplan.BinaryOp, scalar float64, scalarOnLeft, ok bool) {
 	b, isBin := unwrapBinaryExpr(expr)
-	if !isBin || b.Op.IsSetOperator() || b.Op.IsComparisonOperator() {
+	if !isBin || b.Op.IsSetOperator() || b.Op.IsComparisonOperator() || isTrimOp(b.Op) {
 		return nil, "", 0, false, false
 	}
 	chOp, err := promBinaryOp(b.Op)

@@ -73,6 +73,9 @@ func lowerScalarArg(e parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Expr,
 		}
 		return inner, nil
 	case *parser.BinaryExpr:
+		if isTrimOp(v.Op) {
+			return nil, trimScalarOperandsError(v.Op)
+		}
 		left, err := lowerScalarArg(v.LHS, s, ctx)
 		if err != nil {
 			return nil, err

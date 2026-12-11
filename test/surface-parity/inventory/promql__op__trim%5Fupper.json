@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "head": "promql",
+      "symbol": "op:trim_upper",
+      "kind": "binary-op",
+      "probe": "showcase_latency_exp_hist \u003c/ 0.5",
+      "cerberus": "accept",
+      "reference": "accept",
+      "class": "parity-accept"
+    }
+  ]
+}

@@ -119,6 +119,13 @@ func lowerExpHistogramValuedShape(expr parser.Expr, s schema.Metrics, ctx lowerC
 		plan, err := lowerExpHistogramScalarBinop(histSide, op, scale, s, ctx, false)
 		return plan, true, err
 	}
+	// `<exp-hist shape> (</|>/) <float>` — the native-histogram trim
+	// operators, histogram-valued whether the float is a scalar or a float
+	// vector (histogram_native_trim.go).
+	if histSide, floatSide, b, ok := expHistogramTrimBinop(expr, s, ctx); ok {
+		plan, err := lowerExpHistogramTrimBinop(histSide, floatSide, b, s, ctx)
+		return plan, true, err
+	}
 	// limitk(K, <exp-hist shape>) / limit_ratio(R, <exp-hist shape>)
 	// (cerberus issue #2575) — see [limitKOrRatioOverExpHistogram]'s doc
 	// for why this dispatch is needed even though [lowerLimitKInput]

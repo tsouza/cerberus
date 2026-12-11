@@ -126,9 +126,20 @@ func expHistogramFloatVectorScalingBinop(expr parser.Expr, s schema.Metrics, ctx
 	default:
 		return nil, nil, "", chplan.VectorMatch{}, chplan.CardOneToOne, nil, false
 	}
-	histLHS := hist == b.LHS
+	match, card, include, matched := histFloatVectorJoinMatching(b.VectorMatching, hist == b.LHS)
+	if !matched {
+		return nil, nil, "", chplan.VectorMatch{}, chplan.CardOneToOne, nil, false
+	}
+	return hist, float, chOp, match, card, include, true
+}
 
-	vm := b.VectorMatching
+// histFloatVectorJoinMatching maps a histogram-vs-float binop's vector
+// matching onto [chplan.HistogramFloatVectorJoin]'s match, card and
+// include, given whether the histogram operand is the syntactic LHS.
+// Shared by every recognizer that joins a histogram operand against a
+// float VECTOR operand ([expHistogramFloatVectorScalingBinop],
+// [expHistogramTrimBinop]).
+func histFloatVectorJoinMatching(vm *parser.VectorMatching, histLHS bool) (chplan.VectorMatch, chplan.VectorCard, []string, bool) {
 	promCard := parser.CardOneToOne
 	if vm != nil {
 		promCard = vm.Card
@@ -141,7 +152,7 @@ func expHistogramFloatVectorScalingBinop(expr parser.Expr, s schema.Metrics, ctx
 			m.Labels = append([]string(nil), vm.MatchingLabels...)
 			m.On = vm.On
 		}
-		return hist, float, chOp, m, chplan.CardOneToOne, nil, true
+		return m, chplan.CardOneToOne, nil, true
 	case parser.CardManyToOne:
 		// group_left() keeps the syntactic LHS "many". When the
 		// histogram operand IS that LHS, the histogram stays "many" —
@@ -155,7 +166,7 @@ func expHistogramFloatVectorScalingBinop(expr parser.Expr, s schema.Metrics, ctx
 		if histLHS {
 			chCard = chplan.CardManyToOne
 		}
-		return hist, float, chOp, m, chCard, inc, true
+		return m, chCard, inc, true
 	case parser.CardOneToMany:
 		// group_right() keeps the syntactic RHS "many". When the
 		// histogram operand is that RHS, the histogram stays "many" —
@@ -169,9 +180,9 @@ func expHistogramFloatVectorScalingBinop(expr parser.Expr, s schema.Metrics, ctx
 		if histLHS {
 			chCard = chplan.CardOneToMany
 		}
-		return hist, float, chOp, m, chCard, inc, true
+		return m, chCard, inc, true
 	default:
-		return nil, nil, "", chplan.VectorMatch{}, chplan.CardOneToOne, nil, false
+		return chplan.VectorMatch{}, chplan.CardOneToOne, nil, false
 	}
 }
 

@@ -5,7 +5,7 @@
       "site": "internal/promql/histogram_native_binop.go:lowerExpHistogramValuedOperand#2fa7ca70",
       "message": "promql: internal invariant violated: exp-histogram binop operand matched no known histogram-valued shape for %v",
       "class": "internal",
-      "rationale": "All callers establish a histogram-valued shape before invoking this paired operand lowerer; a miss indicates recognizer/producer drift, not a parseable wire query.",
+      "rationale": "All callers establish a histogram-valued shape before invoking this paired operand lowerer; a miss indicates recognizer/producer drift, not a parseable wire query. lowerExpHistogramTrimBinop is a new caller: expHistogramTrimBinop admits it only after isExpHistogramValuedShape holds for the histogram side it passes.",
       "evidence": {
         "guard": [
           "past returning if err != nil",
@@ -17,7 +17,13 @@
           "lowerExpHistogramFloatVectorScalingBinop",
           "lowerExpHistogramHistogramBinop",
           "lowerExpHistogramHistogramCompareBinop",
-          "lowerExpHistogramHistogramCompareBoolBinop"
+          "lowerExpHistogramHistogramCompareBoolBinop",
+          "lowerExpHistogramTrimBinop"
+        ],
+        "cited": [
+          "expHistogramTrimBinop",
+          "isExpHistogramValuedShape",
+          "lowerExpHistogramTrimBinop"
         ]
       }
     },
@@ -26,7 +32,7 @@
       "site": "internal/promql/histogram_native_binop.go:lowerExpHistogramValuedOperand#805fcb61",
       "message": "promql: internal invariant violated: exp-histogram binop operand lowering published %s sample kind (%T), want histogram",
       "class": "internal",
-      "rationale": "The paired recognizers require a histogram-valued operand and the lowerer is reached only after that proof; another sample kind signals an internal contract mismatch.",
+      "rationale": "The paired recognizers require a histogram-valued operand and the lowerer is reached only after that proof; another sample kind signals an internal contract mismatch. lowerExpHistogramTrimBinop is a new caller, reached only after expHistogramTrimBinop's histogram-valued proof of the operand it passes.",
       "evidence": {
         "guard": [
           "past returning if err != nil",
@@ -39,7 +45,12 @@
           "lowerExpHistogramFloatVectorScalingBinop",
           "lowerExpHistogramHistogramBinop",
           "lowerExpHistogramHistogramCompareBinop",
-          "lowerExpHistogramHistogramCompareBoolBinop"
+          "lowerExpHistogramHistogramCompareBoolBinop",
+          "lowerExpHistogramTrimBinop"
+        ],
+        "cited": [
+          "expHistogramTrimBinop",
+          "lowerExpHistogramTrimBinop"
         ]
       }
     }
