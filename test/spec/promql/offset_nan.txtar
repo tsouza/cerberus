@@ -1,0 +1,22 @@
+-- query.promql --
+demo_value offset nan
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query
+scope: full
+-- seed --
+CREATE TABLE otel_metrics_gauge (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    Value Float64
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+-- The parser turns `offset nan` into the offset math.MinInt64
+-- nanoseconds, which reference subtracts in milliseconds and so reads
+-- 292 years after the evaluation instant: no stored sample is there,
+-- and the answer is empty although the series has a sample at the
+-- evaluation instant itself.
+INSERT INTO otel_metrics_gauge VALUES
+    ('demo_value', map('instance', 'a'), toDateTime64('2026-01-01 00:00:00', 9), 1.0);
+-- expected_rows --
+[]
