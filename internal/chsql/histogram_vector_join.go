@@ -127,7 +127,8 @@ func histogramVectorJoinAlias(side, col string) string {
 // histogram_float_vector_join.go's own histogram-side arm) binding j's
 // own Match/AttributesColumn/TimestampColumn/StepAligned and field list.
 func (e *emitter) histogramVectorJoinSideFrag(j *chplan.HistogramVectorJoin, n chplan.Node, side string, role sideRole, guard joinGuardRole, collision *manyCollision) (Frag, error) {
-	return e.histogramFieldsJoinSideFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, histogramVectorJoinFieldCols(j), n, role, guard, sideNames(j.Match, side, chplan.SampleColumns{MetricName: j.MetricNameColumn, Attributes: j.AttributesColumn, Timestamp: j.TimestampColumn}, n), collision)
+	cols := chplan.SampleColumns{MetricName: j.MetricNameColumn, Attributes: j.AttributesColumn, Timestamp: j.TimestampColumn}
+	return e.histogramFieldsJoinSideFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, histogramVectorJoinFieldCols(j), n, role, guard, sideNames(j.Match, side, cols, n), collision)
 }
 
 // histogramFieldsJoinSideFrag renders one "histogram-valued" side of a
@@ -165,12 +166,9 @@ func (e *emitter) histogramFieldsJoinSideFrag(match chplan.VectorMatch, attrsCol
 	inner := NewQuery().From(sub)
 
 	if role == roleMany {
-		projs := make([]Frag, 0, len(cols)+1)
+		projs := make([]Frag, 0, len(cols))
 		for _, col := range cols {
 			projs = append(projs, As(Col(col), joinAlias(col)))
-		}
-		if matchesOnName(match) {
-			projs = append(projs, As(names.wire, joinWireAlias))
 		}
 		inner.Select(projs...)
 	} else {
@@ -178,23 +176,21 @@ func (e *emitter) histogramFieldsJoinSideFrag(match chplan.VectorMatch, attrsCol
 		if stepAligned {
 			groupFrags = append(groupFrags, Col(tsCol))
 		}
-		projs := make([]Frag, 0, len(cols)+2)
+		projs := make([]Frag, 0, len(cols)+1)
 		for _, col := range cols {
-			if col == attrsCol && collision != nil {
-				projs = append(projs, As(collision.attrsFrag(attrsCol, names), joinAlias(col)))
-				continue
+			pick := Call("any", Col(col))
+			if col == attrsCol {
+				pick = oneAttrsFrag(attrsCol, names, collision, pick)
 			}
-			projs = append(projs, As(Call("any", Col(col)), joinAlias(col)))
+			projs = append(projs, As(pick, joinAlias(col)))
 		}
-		if collision != nil {
-			projs = append(projs, As(collision.countFrag(attrsCol, names), joinSeriesCountAlias))
-		} else {
-			projs = append(projs, joinSeriesCountFrag(attrsCol, names))
-		}
-		if matchesOnName(match) {
-			projs = append(projs, As(names.wire, joinWireAlias))
-		}
-		inner.Select(projs...).GroupBy(groupFrags...)
+		inner.Select(append(projs, oneCountFrag(attrsCol, names, collision))...).GroupBy(groupFrags...)
+	}
+	if matchesOnName(match) {
+		// A row's own wire name: a GROUP BY key of a roleOne side, whose
+		// match key holds it, and a plain column of the roleMany
+		// passthrough.
+		inner.Select(As(names.wire, joinWireAlias))
 	}
 
 	outerProjs := make([]Frag, 0, len(cols)+1)

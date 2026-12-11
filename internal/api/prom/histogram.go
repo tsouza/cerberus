@@ -1,6 +1,7 @@
 package prom
 
 import (
+	"slices"
 	"strconv"
 	"time"
 
@@ -64,21 +65,24 @@ func histogramFromValue(hv *chclient.HistogramValue) *Histogram {
 	}
 	bound := func(k int32) float64 { return promql.ExponentialBucketBound(k, hv.Scale) }
 
-	var buckets []HistogramBucket
-	nlen := len(hv.NegativeBucketCounts)
-	for i := nlen - 1; i >= 0; i-- {
-		count := hv.NegativeBucketCounts[i]
-		if count == 0 {
-			continue
+	// The negative ladder is collected outward from zero, index by index,
+	// and appended largest magnitude first, so the output ascends by value.
+	var negative []HistogramBucket
+	idx := hv.NegativeOffset
+	for _, count := range hv.NegativeBucketCounts {
+		if count != 0 {
+			negative = append(negative, HistogramBucket{
+				Boundaries: boundariesLowerInclusiveUpperExclusive,
+				Lower:      formatWireFloat(-bound(idx + 1)),
+				Upper:      formatWireFloat(-bound(idx)),
+				Count:      formatWireFloat(count),
+			})
 		}
-		idx := hv.NegativeOffset + int32(i)
-		buckets = append(buckets, HistogramBucket{
-			Boundaries: boundariesLowerInclusiveUpperExclusive,
-			Lower:      formatWireFloat(-bound(idx + 1)),
-			Upper:      formatWireFloat(-bound(idx)),
-			Count:      formatWireFloat(count),
-		})
+		idx++
 	}
+	slices.Reverse(negative)
+	buckets := negative
+	nlen := len(hv.NegativeBucketCounts)
 	if hv.ZeroCount != 0 {
 		lower, upper := -hv.ZeroThreshold, hv.ZeroThreshold
 		if nlen == 0 && len(hv.PositiveBucketCounts) > 0 {
@@ -94,17 +98,17 @@ func histogramFromValue(hv *chclient.HistogramValue) *Histogram {
 			Count:      formatWireFloat(hv.ZeroCount),
 		})
 	}
-	for i, count := range hv.PositiveBucketCounts {
-		if count == 0 {
-			continue
+	idx = hv.PositiveOffset
+	for _, count := range hv.PositiveBucketCounts {
+		if count != 0 {
+			buckets = append(buckets, HistogramBucket{
+				Boundaries: boundariesLowerExclusiveUpperInclusive,
+				Lower:      formatWireFloat(bound(idx)),
+				Upper:      formatWireFloat(bound(idx + 1)),
+				Count:      formatWireFloat(count),
+			})
 		}
-		idx := hv.PositiveOffset + int32(i)
-		buckets = append(buckets, HistogramBucket{
-			Boundaries: boundariesLowerExclusiveUpperInclusive,
-			Lower:      formatWireFloat(bound(idx)),
-			Upper:      formatWireFloat(bound(idx + 1)),
-			Count:      formatWireFloat(count),
-		})
+		idx++
 	}
 
 	return &Histogram{

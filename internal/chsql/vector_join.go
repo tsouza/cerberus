@@ -313,10 +313,7 @@ func (e *emitter) joinSideFrag(match chplan.VectorMatch, metricNameCol, attrsCol
 		// two rows.
 		armKey := canonicalMatchKeyFrag(Col(j.AttributesColumn))
 		armAttrs := As(armKey, joinAlias(j.AttributesColumn))
-		armKeys := []Frag{armKey}
-		if names.varies {
-			armKeys = append(armKeys, names.wire)
-		}
+		armKeys := manyArmKeys(armKey, names)
 		switch {
 		case j.StepAligned:
 			inner.Select(
@@ -346,9 +343,6 @@ func (e *emitter) joinSideFrag(match chplan.VectorMatch, metricNameCol, attrsCol
 				argMaxAs(j.ValueColumn, j.TimestampColumn, joinAlias(j.ValueColumn)),
 			).GroupBy(armKeys...)
 		}
-		if matchesOnName(match) {
-			inner.Select(manyWireFrag(names))
-		}
 	} else {
 		// "one" side — aggregate by matching key, counting the distinct
 		// series the key collapses for the duplicate-series guard. A
@@ -366,19 +360,11 @@ func (e *emitter) joinSideFrag(match chplan.VectorMatch, metricNameCol, attrsCol
 		if j.StepAligned {
 			groupFrags = append(groupFrags, Col(j.TimestampColumn))
 		}
-		seriesCount := joinSeriesCountFrag(j.AttributesColumn, names)
+		seriesCount := oneCountFrag(j.AttributesColumn, names, collision)
 		// argMax picks the representative label set of a match group by
-		// its latest sample; a group under manyCollision holds one series
-		// wherever it survives the guard, whose labels the collision check
-		// reads more cheaply (manyCollision.attrsFrag).
+		// its latest sample (oneAttrsFrag).
 		groupAttrs := func(pick Frag) Frag {
-			if collision != nil {
-				return As(collision.attrsFrag(j.AttributesColumn, names), joinAlias(j.AttributesColumn))
-			}
-			return As(pick, joinAlias(j.AttributesColumn))
-		}
-		if collision != nil {
-			seriesCount = As(collision.countFrag(j.AttributesColumn, names), joinSeriesCountAlias)
+			return As(oneAttrsFrag(j.AttributesColumn, names, collision, pick), joinAlias(j.AttributesColumn))
 		}
 		switch {
 		case j.StepAligned:
@@ -427,9 +413,9 @@ func (e *emitter) joinSideFrag(match chplan.VectorMatch, metricNameCol, attrsCol
 				seriesCount,
 			).GroupBy(groupFrags...)
 		}
-		if matchesOnName(j.Match) {
-			inner.Select(As(names.wire, joinWireAlias))
-		}
+	}
+	if matchesOnName(match) {
+		inner.Select(sideWireColumn(role, names))
 	}
 
 	// Outer Project: rename `_join_*` back to canonical column names
@@ -916,14 +902,45 @@ func matchKeyGroupFrags(m chplan.VectorMatch, attrsCol string, wire Frag) []Frag
 	return []Frag{wire, matchKeyGroupExprFrag(chplan.VectorMatch{Labels: rest, On: true}, attrsCol)}
 }
 
-// manyWireFrag is a roleMany side's inner wire-name column for an
-// `on(__name__)` match: its GROUP BY key where the names vary, any() of it
-// otherwise.
-func manyWireFrag(names joinSideNames) Frag {
-	if names.varies {
+// sideWireColumn is an aggregating side's inner wire-name column for an
+// `on(__name__)` match: a GROUP BY key of a roleOne side (its match key
+// holds the name) and of a roleMany side whose names vary, any() of it on
+// any other roleMany side.
+func sideWireColumn(role sideRole, names joinSideNames) Frag {
+	if role == roleOne || names.varies {
 		return As(names.wire, joinWireAlias)
 	}
 	return As(Call("any", names.wire), joinWireAlias)
+}
+
+// manyArmKeys are a roleMany side's per-series GROUP BY keys: its
+// canonical label set armKey, and its wire name where its series can
+// differ in their name alone.
+func manyArmKeys(armKey Frag, names joinSideNames) []Frag {
+	if names.varies {
+		return []Frag{armKey, names.wire}
+	}
+	return []Frag{armKey}
+}
+
+// oneCountFrag is a roleOne side's series count column: the manyCollision
+// count for a "many" side under the check, joinSeriesCountFrag otherwise.
+func oneCountFrag(attrsCol string, names joinSideNames, collision *manyCollision) Frag {
+	if collision != nil {
+		return As(collision.countFrag(attrsCol, names), joinSeriesCountAlias)
+	}
+	return joinSeriesCountFrag(attrsCol, names)
+}
+
+// oneAttrsFrag is a roleOne side's representative label set: pick for a
+// match group, or, for a group under manyCollision — which holds one
+// series wherever it survives the guard — the label set the collision
+// check reads more cheaply (manyCollision.attrsFrag).
+func oneAttrsFrag(attrsCol string, names joinSideNames, collision *manyCollision, pick Frag) Frag {
+	if collision != nil {
+		return collision.attrsFrag(attrsCol, names)
+	}
+	return pick
 }
 
 // manyCollision is a group_x "many" side's check that two of its series in
