@@ -537,13 +537,17 @@ func TestAllocs_HandleQuery_Small(t *testing.T) {
 	// Measured 808 with the seam's plan predicates folded into one
 	// inspection (internal/engine/plan_shape.go); it was 826 with a
 	// closure-carrying walk per predicate and 851 with two more such
-	// walks (the regression commit 27c3476d9 reverted). The ceiling
-	// leaves ~5% over the measured value for net/http variance, which
-	// is roughly what a dozen extra full-tree walks cost — so this
-	// catches a gross regression (a response materialised twice, a
-	// per-predicate walk pattern creeping back), not a single added
-	// walk. The goal is regression detection, not optimisation.
-	const ceiling = 850.0
+	// walks (the regression commit 27c3476d9 reverted). Under the race
+	// detector the `check` lane runs this with, v1.25.0 measures 847 and
+	// origin/main at #4798 848 to 851 run to run (829 and 832 without the
+	// detector), so a ceiling of 850 held no headroom at all and failed
+	// on noise. The ceiling leaves ~5% over the race-detector measurement
+	// for net/http variance, which is roughly what a dozen extra
+	// full-tree walks cost — so this catches a gross regression (a
+	// response materialised twice, a per-predicate walk pattern creeping
+	// back), not a single added walk. The goal is regression detection,
+	// not optimisation.
+	const ceiling = 890.0
 	if got > ceiling {
 		t.Errorf("HandleQuery_Small avg allocs = %.1f; want <= %.1f", got, ceiling)
 	}
