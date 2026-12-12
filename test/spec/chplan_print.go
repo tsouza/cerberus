@@ -1139,7 +1139,8 @@ func combinatorDisplayName(c chplan.AggCombinator) string {
 // TestCombinatorGoNames_CoversEveryDeclaredAggCombinator the same way
 // fnGoNames is ratcheted against fn.go's const block.
 var combinatorGoNames = map[chplan.AggCombinator]string{
-	chplan.CombIf: "If",
+	chplan.CombIf:     "If",
+	chplan.CombOrNull: "OrNull",
 }
 
 // fnGoNames maps every chplan.Fn constant (internal/chplan/fn.go) to its
@@ -1315,6 +1316,8 @@ var fnGoNames = map[chplan.Fn]string{
 	chplan.FnGroupUniqArrayArray:              "FnGroupUniqArrayArray",
 	chplan.FnMax:                              "FnMax",
 	chplan.FnMin:                              "FnMin",
+	chplan.FnMinSkipNaN:                       "FnMinSkipNaN",
+	chplan.FnMaxSkipNaN:                       "FnMaxSkipNaN",
 	chplan.FnQuantile:                         "FnQuantile",
 	chplan.FnQuantiles:                        "FnQuantiles",
 	chplan.FnStddevPop:                        "FnStddevPop",

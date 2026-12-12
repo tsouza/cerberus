@@ -16,11 +16,10 @@ import (
 //
 // nativeGridTsAxisFrag decides what that axis is per function, and the choice
 // is NOT cosmetic. The regression pair (deriv, predict_linear) is handed a
-// whole-second `toDateTime(<ts>)` axis so the emitted values stay BIT-IDENTICAL
-// to the fan-out lowering on whole-second-aligned samples, where the fan-out's
-// fractional-seconds x-axis holds whole numbers; the rest of the family reads the raw
-// DateTime64 column. See nativeGridTsAxisFrag's own doc for the numerical
-// argument behind each half.
+// millisecond `toDateTime64(<ts>, 3)` axis, on which both the window
+// membership and the least-squares x-axis are Prometheus's own; the rest of
+// the family reads the raw DateTime64 column. See nativeGridTsAxisFrag's own
+// doc for the numerical argument behind each half.
 //
 // Inverting the `||` in
 //
@@ -41,11 +40,11 @@ import (
 // range_window_grid_native_scan_bound_test.go pairs its registry loop with
 // TestNativeTSGrid_ScanBound_Resample for the node type that loop cannot reach.
 
-// nativeWholeSecondTsAxis records, per registered native function, whether its
-// timestamp axis is the whole-second `toDateTime(<ts>)` form (true) or the raw
-// timestamp column (false). Only the least-squares regression pair takes the
-// whole-second axis; see the file header.
-var nativeWholeSecondTsAxis = map[string]bool{
+// nativeMillisecondTsAxis records, per registered native function, whether its
+// timestamp axis is the millisecond `toDateTime64(<ts>, 3)` form (true) or the
+// raw timestamp column (false). Only the least-squares regression pair takes
+// the millisecond axis; see the file header.
+var nativeMillisecondTsAxis = map[string]bool{
 	"rate":           false,
 	"increase":       false,
 	"changes":        false,
@@ -57,14 +56,14 @@ var nativeWholeSecondTsAxis = map[string]bool{
 	"idelta":         false,
 }
 
-// nativeTsAxisRaw / nativeTsAxisWholeSecond are the two renderings of the axis
+// nativeTsAxisRaw / nativeTsAxisMillisecond are the two renderings of the axis
 // argument as it appears at the head of the aggregate's argument group. Under
 // strings.HasPrefix over the argument group they are mutually exclusive in both
 // directions, so asserting the expected one is enough — no negative half is
 // needed to tell them apart.
 const (
 	nativeTsAxisRaw         = "`" + nativeScanBoundTSCol + "`"
-	nativeTsAxisWholeSecond = "toDateTime(`" + nativeScanBoundTSCol + "`)"
+	nativeTsAxisMillisecond = "toDateTime64(`" + nativeScanBoundTSCol + "`, 3)"
 )
 
 // nativeGridArgGroup returns the text INSIDE the argument (second) paren group
@@ -73,27 +72,36 @@ const (
 // `toDateTime(<ts>)` in the args), so each is found by matching parens rather
 // than by searching for the next `)`.
 //
-// It reads the FIRST such call. Every caller below emits exactly one native
-// node — the range cases are guarded by requireNativeNodeCount(t, plan, 1) and
-// the instant case builds a single node by hand — which matters because `rate`
-// and `increase` share the aggregate name `timeSeriesRateToGrid`, so a plan
-// carrying two native nodes would silently be asserted on its first one only.
-// The `fn+"("` match also keeps the `…ToGridState(` / `…ToGridMerge(`
+// It reads the FIRST such call over the sample timestamp column, skipping
+// deriv's unit probe (nativeDerivSlopeUnitFrag), whose call reads constant
+// samples. Every caller below emits exactly one native node — the range cases
+// are guarded by requireNativeNodeCount(t, plan, 1) and the instant case
+// builds a single node by hand — which matters because `rate` and `increase`
+// share the aggregate name `timeSeriesRateToGrid`, so a plan carrying two
+// native nodes would silently be asserted on its first one only. The
+// `fn+"("` match also keeps the `…ToGridState(` / `…ToGridMerge(`
 // combinators from being mistaken for the aggregate itself.
 func nativeGridArgGroup(sql, fn string) (string, bool) {
-	open := strings.Index(sql, fn+"(")
-	if open < 0 {
-		return "", false
+	for from := 0; ; {
+		at := strings.Index(sql[from:], fn+"(")
+		if at < 0 {
+			return "", false
+		}
+		open := from + at
+		paramsEnd, ok := matchParen(sql, open+len(fn))
+		if !ok || paramsEnd+1 >= len(sql) || sql[paramsEnd+1] != '(' {
+			return "", false
+		}
+		argsEnd, ok := matchParen(sql, paramsEnd+1)
+		if !ok {
+			return "", false
+		}
+		args := sql[paramsEnd+2 : argsEnd]
+		if strings.Contains(args, "`"+nativeScanBoundTSCol+"`") {
+			return args, true
+		}
+		from = argsEnd
 	}
-	paramsEnd, ok := matchParen(sql, open+len(fn))
-	if !ok || paramsEnd+1 >= len(sql) || sql[paramsEnd+1] != '(' {
-		return "", false
-	}
-	argsEnd, ok := matchParen(sql, paramsEnd+1)
-	if !ok {
-		return "", false
-	}
-	return sql[paramsEnd+2 : argsEnd], true
 }
 
 // matchParen returns the index of the `)` closing the `(` at position open, or
@@ -116,7 +124,7 @@ func matchParen(s string, open int) (int, bool) {
 
 // assertNativeTsAxis fails unless the aggregate's argument group leads with the
 // axis form recorded for fn.
-func assertNativeTsAxis(t *testing.T, fn, aggFn, sql string, wholeSecond bool) {
+func assertNativeTsAxis(t *testing.T, fn, aggFn, sql string, millisecond bool) {
 	t.Helper()
 
 	args, ok := nativeGridArgGroup(sql, aggFn)
@@ -125,8 +133,8 @@ func assertNativeTsAxis(t *testing.T, fn, aggFn, sql string, wholeSecond bool) {
 			fn, aggFn, sql)
 	}
 	want := nativeTsAxisRaw
-	if wholeSecond {
-		want = nativeTsAxisWholeSecond
+	if millisecond {
+		want = nativeTsAxisMillisecond
 	}
 	if !strings.HasPrefix(args, want+",") {
 		t.Errorf("%s: %s's timestamp axis is not %s — the emitted grid would be computed on the wrong x-axis\nargument group: %s",
@@ -146,9 +154,9 @@ func TestNativeTSGrid_TsAxis_EveryRegisteredFunc(t *testing.T) {
 	}
 
 	for fn, agg := range nativeTSGridFn {
-		wholeSecond, recorded := nativeWholeSecondTsAxis[fn]
+		millisecond, recorded := nativeMillisecondTsAxis[fn]
 		if !recorded {
-			t.Errorf("nativeTSGridFn registers %q but nativeWholeSecondTsAxis records no timestamp-axis "+
+			t.Errorf("nativeTSGridFn registers %q but nativeMillisecondTsAxis records no timestamp-axis "+
 				"choice for it — record one, or the new native aggregate ships with no axis coverage", fn)
 			continue
 		}
@@ -166,7 +174,7 @@ func TestNativeTSGrid_TsAxis_EveryRegisteredFunc(t *testing.T) {
 			if err != nil {
 				t.Fatalf("emit %q: %v", tc.query, err)
 			}
-			assertNativeTsAxis(t, fn, agg.Fn, sql, wholeSecond)
+			assertNativeTsAxis(t, fn, agg.Fn, sql, millisecond)
 		})
 	}
 }
@@ -214,9 +222,9 @@ func TestNativeTSGrid_TsAxis_InstantEmitter(t *testing.T) {
 		if nativeTsAxisInstantOutOfScope[fn] {
 			continue
 		}
-		wholeSecond, recorded := nativeWholeSecondTsAxis[fn]
+		millisecond, recorded := nativeMillisecondTsAxis[fn]
 		if !recorded {
-			t.Errorf("nativeTSGridFn registers %q but nativeWholeSecondTsAxis records no timestamp-axis choice for it", fn)
+			t.Errorf("nativeTSGridFn registers %q but nativeMillisecondTsAxis records no timestamp-axis choice for it", fn)
 			continue
 		}
 		t.Run(fn, func(t *testing.T) {
@@ -238,7 +246,7 @@ func TestNativeTSGrid_TsAxis_InstantEmitter(t *testing.T) {
 			if err != nil {
 				t.Fatalf("emit instant %q: %v", fn, err)
 			}
-			assertNativeTsAxis(t, fn, agg.Fn, sql, wholeSecond)
+			assertNativeTsAxis(t, fn, agg.Fn, sql, millisecond)
 		})
 	}
 }

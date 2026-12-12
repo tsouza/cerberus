@@ -16,28 +16,28 @@
 // deriv shape FOR WHOLE-SECOND-ALIGNED SAMPLES (see the scope note below). We
 // compare the DECODED float64 (never a string render) at full precision.
 //
-// Bit-identical, not tolerant. The fan-out computes the slope through
-// windowPairsSLRFrag, whose x-axis is the fractional seconds from the anchor —
-// whole numbers on this whole-second-aligned seed. The native emit feeds
-// timeSeriesDerivToGrid a whole-second axis (toDateTime(ts)); on the raw DateTime64(9) column the native
-// slope would come out per-NANOSECOND (1e9x too small). Fed the matching
-// whole-second axis the two independent implementations agree to the last bit on
-// this fixture, so the assertion is BIT-IDENTICAL (no ULP tolerance) — the same
-// strictness the changes/resets count parity tests use. A regression (e.g. the
-// axis-unit bug this test was written to catch) diverges by billions of ULP, far
-// outside the bit-identical bound.
+// Equal within the parity oracle's comparison, not bit-identical. The fan-out
+// computes the slope through windowPairsSLRFrag, whose x-axis is the
+// fractional seconds from the anchor. The native emit hands
+// timeSeriesDerivToGrid whole seconds for a series sampled on whole seconds
+// and milliseconds otherwise (nativeDerivGridFrag), so the two independent
+// implementations fit the line in different floating-point orders; the
+// assertion is the parity oracle's EqualValues, whose relative bound is twelve
+// orders of magnitude below the per-nanosecond and per-millisecond unit errors
+// (1e9x, 1e3x) this test was written to catch.
 //
-// Scope: whole-second-aligned only. The seed timestamps are whole minutes, so
-// toDateTime(ts) == ts and the native and fan-out window MEMBERSHIP coincide.
-// On sub-second-offset samples they need not: toDateTime(ts) drives both the
-// regression axis AND the aggregate's window bucketing, so a boundary sample
-// buckets by its floored second here while the fan-out keeps raw-ts membership
-// (see nativeGridTsAxisFrag's LIMITATION note). This test therefore proves
-// bit-identity for whole-second-aligned data; the sub-second membership gap it
-// deliberately does not exercise is characterised and pinned separately by
-// TestNativeTSGridDeriv_SubSecondMembershipPin
-// (range_window_regression_subsecond_chdb_test.go), and keeps the native
-// regression path experimental/default-off.
+// Small values only. At values near 1e6 and beyond, the fan-out's
+// simpleLinearRegression drifts from Prometheus's slope past that bound
+// (cerberus issue #4820), so a large-magnitude series here would compare the
+// native slope against a reference that is itself off. The native slope's
+// agreement with Prometheus at 1e6 and 1e9 is pinned against the Prometheus
+// engine directly by TestLargeMagnitudeRegression_NativeMatchesPrometheus_ChDB
+// (internal/api/prom).
+//
+// Scope: whole-second-aligned samples. The sub-second boundary case is pinned
+// against the Prometheus engine by
+// TestNativeTSGridRegression_SubSecondBoundaryAgreesWithFanoutAndPrometheus
+// (range_window_regression_subsecond_chdb_test.go).
 //
 // Substrate: exercised on CI. timeSeriesDerivToGrid shipped in CH 25.8
 // (PR #84328) and is floor-pinned to 25.9 in internal/chopt (a uniform
@@ -67,6 +67,7 @@ import (
 	"github.com/tsouza/cerberus/internal/promql"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/testsql"
+	oracle "github.com/tsouza/cerberus/test/spec/parityoracle/promql"
 )
 
 // derivSeed mirrors the production OTel-CH default schema (ResourceAttributes
@@ -145,16 +146,14 @@ func TestNativeTSGridDeriv_DualEmitParity(t *testing.T) {
 			t.Errorf("cell %+v present in fan-out but absent in native", cell)
 			continue
 		}
-		// deriv slope: on whole-second samples the native whole-second axis
-		// matches the fan-out's regression exactly, so native and fan-out agree to
-		// the last bit — assert BIT-IDENTICAL. The axis-unit bug this test guards
-		// diverges by ~1e9x (billions of ULP), nowhere near the bit-identical bound.
-		if math.Float64bits(nv) != math.Float64bits(fv) {
-			t.Errorf("cell %+v: native=%.20g fanout=%.20g NOT bit-identical — "+
+		// deriv slope: the axis-unit bug this test guards diverges by 1e3x or
+		// 1e9x, nowhere near the oracle's relative bound.
+		if !oracle.EqualValues(nv, fv) {
+			t.Errorf("cell %+v: native=%.20g fanout=%.20g disagree — "+
 				"the native deriv slope diverged from the fan-out (unit/axis regression?)", cell, nv, fv)
 		}
 	}
-	t.Logf("deriv dual-emit parity: %d/%d cells bit-identical. "+
+	t.Logf("deriv dual-emit parity: %d/%d cells agree. "+
 		"native == fan-out == Prometheus on the deriv shape (whole-second-aligned samples).", len(fanout), len(fanout))
 }
 

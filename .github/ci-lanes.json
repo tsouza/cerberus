@@ -501,6 +501,7 @@
         "chclient-integration",
         "histogram-realexporter-integration",
         "metadata-endpoints-integration",
+        "nan-extremes-sort-integration",
         "native-histogram-dashboard-floor-integration",
         "native-histogram-dashboard-integration",
         "native-lowerers-prom-integration",

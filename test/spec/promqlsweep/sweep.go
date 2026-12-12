@@ -132,7 +132,9 @@ func lowerEmitRangeStep(t *testing.T, ctx context.Context, expr parser.Expr, T t
 	if err != nil {
 		t.Fatalf("emit range-step @%s: %v", T.Format(time.RFC3339), err)
 	}
-	return sql, args
+	// A range of one instant also reports its instant as each row's
+	// timestamp; the sweep compares the series and their values alone.
+	return "SELECT `Attributes`, `Value` FROM (" + sql + ")", args
 }
 
 // sweepServerNow is the deterministic stand-in for ClickHouse's

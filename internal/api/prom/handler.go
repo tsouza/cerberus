@@ -2136,12 +2136,20 @@ func sampleColumns(s schema.Metrics) chplan.SampleColumns {
 // toVector groups samples by label set, picks the latest value per series,
 // and emits a Prom-shaped vector result. ts is the eval timestamp the
 // caller asked for; we stamp every sample with it (Prometheus convention).
+//
+// Series are emitted in the order their first sample arrived. Prometheus
+// returns an instant vector in the order its evaluation produced it, which
+// sort(), sort_desc() and sort_by_label() define, and their lowerings order
+// the statement's rows the same way.
 func toVector(samples []chclient.Sample, ts time.Time) []VectorSample {
 	type latest struct {
 		labels    map[string]string
 		ts        time.Time
 		value     float64
 		histogram *chclient.HistogramValue
+		// position is the series' place in the vector: the order of its
+		// first sample.
+		position int
 	}
 
 	bySeries := map[string]latest{}
@@ -2150,12 +2158,16 @@ func toVector(samples []chclient.Sample, ts time.Time) []VectorSample {
 		labels := memo.normalize(s)
 		key := format.CanonicalKey(labels)
 		cur, ok := bySeries[key]
+		position := len(bySeries)
+		if ok {
+			position = cur.position
+		}
 		if !ok || s.Timestamp.After(cur.ts) {
-			bySeries[key] = latest{labels: labels, ts: s.Timestamp, value: s.Value, histogram: s.Histogram}
+			bySeries[key] = latest{labels: labels, ts: s.Timestamp, value: s.Value, histogram: s.Histogram, position: position}
 		}
 	}
 
-	out := make([]VectorSample, 0, len(bySeries))
+	out := make([]VectorSample, len(bySeries))
 	stamp := float64(ts.UnixMilli()) / 1e3
 	for _, l := range bySeries {
 		vs := VectorSample{Metric: l.labels}
@@ -2165,7 +2177,7 @@ func toVector(samples []chclient.Sample, ts time.Time) []VectorSample {
 		} else {
 			vs.Value = &Sample{stamp, strconv.FormatFloat(l.value, 'f', -1, 64)}
 		}
-		out = append(out, vs)
+		out[l.position] = vs
 	}
 	return out
 }

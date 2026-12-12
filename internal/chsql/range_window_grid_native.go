@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 )
@@ -60,6 +61,9 @@ type nativeTSGridAgg struct {
 	Fn      string
 	StateFn string
 	MergeFn string
+	// IfFn is the aggregate's -If form, for the one member
+	// (nativeDerivGridFrag) that feeds a second grid only some rows.
+	IfFn string
 }
 
 // nativeTSGridFn maps a PromQL range function to its ClickHouse-native
@@ -244,7 +248,7 @@ var nativeTSGridFn = map[string]nativeTSGridAgg{
 	"increase":       {Fn: "timeSeriesRateToGrid"},
 	"changes":        {Fn: "timeSeriesChangesToGrid"},
 	"resets":         {Fn: "timeSeriesResetsToGrid"},
-	"deriv":          {Fn: "timeSeriesDerivToGrid"},
+	"deriv":          {Fn: "timeSeriesDerivToGrid", IfFn: "timeSeriesDerivToGridIf"},
 	"predict_linear": {Fn: "timeSeriesPredictLinearToGrid"},
 	// delta rides its own dedicated aggregate — unlike increase, there IS a
 	// dedicated timeSeriesDeltaToGrid upstream. A chDB differential sweep
@@ -313,74 +317,141 @@ var nativeTSGridFn = map[string]nativeTSGridAgg{
 // argument to the timeSeries*ToGrid family, selecting the unit the aggregate
 // must see per function.
 //
-// The regression pair (deriv / predict_linear) needs a WHOLE-SECOND axis;
-// everything else keeps the schema's native DateTime64(9) column.
+// The regression pair (deriv / predict_linear) reads the samples at
+// millisecond resolution; everything else keeps the schema's native column.
 //
-//   - deriv -> timeSeriesDerivToGrid returns the least-squares slope in
-//     value-per-(timestamp tick). Fed the raw DateTime64(9) column the tick is a
-//     NANOSECOND, so the slope comes out 1e9x too small vs Prometheus's
-//     per-second deriv (empirically 1.8e-10 where the fan-out yields 0.18).
-//     Truncating the axis to whole seconds via toDateTime makes the tick a
-//     second, so the slope is per-second — byte-identical to the fan-out.
-//   - predict_linear -> the same whole-second axis makes it byte-match the
-//     fan-out too. The fan-out computes BOTH regression functions through
-//     windowPairsSLRFrag, whose x-axis is the fractional seconds from the
-//     anchor to each sample. For whole-second-aligned samples and anchors
-//     those are whole numbers, so the whole-second axis here feeds the
-//     aggregate the same x values and native == fan-out == Prometheus; on the
-//     raw axis predict_linear only diverged by float-order noise, but the
-//     whole-second axis makes it exact.
-//   - rate is window-normalised (its result is an increase divided by the
-//     window seconds param, not a raw per-tick slope) and changes/resets are
-//     integer counts, so all three are timestamp-tick-invariant and keep the
-//     native DateTime64(9) column untouched — no golden churn, no change to
-//     their sub-second sample-membership behaviour.
+// The one timestamp argument is both the least-squares x-axis and the key the
+// aggregate decides window membership on. At millisecond resolution both are
+// Prometheus's own: a sample at a sub-second offset belongs to the windows its
+// timestamp falls in, and enters the fit at its own instant, so the window
+// that straddles it answers what Prometheus answers. The grid bounds stay
+// whole seconds (nativeGridTimeBoundFrag), which every window edge of an
+// eligible window is (nativeTSGridMatrixNode admits whole-second start, step,
+// range and offset only).
 //
-// LIMITATION (regression path only) — the sub-second membership gap. The
-// returned axis is the aggregate's ts argument, and the aggregate accepts only a
-// DateTime/DateTime64 timestamp (it rejects Float64/Decimal), so that ONE
-// argument drives BOTH the least-squares x-axis AND the window-membership
-// bucketing. There is therefore no way to keep a whole-second x-axis while
-// bucketing membership on the raw timestamp: whole-second (toDateTime) floors
-// both, and any sub-second type (DateTime64) makes both sub-second. Truncating to
-// whole seconds quantises membership — a sub-second sample straddling a
-// grid-window boundary buckets by its floored second here, whereas the fan-out
-// (and Prometheus) decide membership on the raw timestamp — so such a boundary
-// sample can land in a different window between the two paths. The gap is pinned
-// by TestNativeTSGrid{Deriv,PredictLinear}_SubSecondMembershipPin.
-//
-// Why whole-second is nonetheless the chosen axis, and why the family stays
-// experimental (CERBERUS_EXPERIMENTAL_TS_GRID_RANGE, default-off):
-//
-//   - deriv: feeding the raw DateTime64(9) axis and scaling the slope by 1e9
-//     (per-nanosecond -> per-second) actually yields the MORE correct answer —
-//     raw-ts membership + fractional-second x, i.e. exactly Prometheus's deriv —
-//     and it is numerically sound at production ns magnitude (~1.77e18), because
-//     the least-squares slope is a centered difference, not an absolute-magnitude
-//     sum, so it does NOT overrun float64's exact range (empirically raw-ns * 1e9
-//     equals the closed-form slope to full precision; see the sub-second pin).
-//     The whole-second axis is kept only because it stays BIT-IDENTICAL to the
-//     fan-out on whole-second-aligned samples, where the fan-out's x values are
-//     whole numbers — the raw-ns form diverges from that fan-out by ~2 ULP (the
-//     1e9 multiply rounds). Switching deriv to raw-ns would thus improve correctness but
-//     require relaxing the bit-identical guard, and would not promote the family
-//     on its own (see predict_linear).
-//   - predict_linear: raw-ns is genuinely BROKEN, not merely a guard mismatch.
-//     Its result is an ABSOLUTE forecast (intercept + slope*(anchor + offset)),
-//     evaluated at ~1.77e18 ns, where catastrophic cancellation destroys all
-//     precision (empirically ~6.6e11 for a true value in the hundreds). There is
-//     no scale trick to recover it, so predict_linear cannot be made
-//     sub-second-correct via the native aggregate at all. Because the flag gates
-//     the whole regression family, this inherent predict_linear limitation is
-//     what keeps the family default-off.
-//
-// The dual-emit parity tests prove bit-identity on whole-second-aligned seeds
-// only; the sub-second pins characterise the divergence beyond that.
+// predict_linear's forecast is the fitted value at the anchor plus the slope
+// per second times the horizon on every supported server. deriv reads this
+// axis through nativeDerivGridFrag, which also handles the servers that
+// report its slope per timestamp unit.
 func nativeGridTsAxisFrag(fn, tsColumn string) Frag {
 	if fn == "deriv" || fn == "predict_linear" {
-		return Call("toDateTime", Col(tsColumn))
+		return ToDateTime64Millis(Col(tsColumn))
 	}
 	return timestampDateTime64(Col(tsColumn))
+}
+
+// nativeGridArrayFrag renders the per-series grid aggregate of a native
+// node: the registered aggregate over (nativeGridTsAxisFrag, value), and for
+// deriv the per-second grid nativeDerivGridFrag assembles.
+func nativeGridArrayFrag(fn, aggFn string, gridParams []Frag, tsColumn, valueColumn string) Frag {
+	if fn == "deriv" {
+		return nativeDerivGridFrag(gridParams, tsColumn, valueColumn)
+	}
+	return Parametric(aggFn, gridParams, nativeGridTsAxisFrag(fn, tsColumn), Col(valueColumn))
+}
+
+// millisPerSecond is the number of milliseconds in a second.
+const millisPerSecond = 1000
+
+// nativeDerivGridFrag renders deriv's grid as slopes per second.
+//
+// timeSeriesDerivToGrid reports its slope per timestamp unit before
+// ClickHouse 26.8 and per second from 26.8 on (nativeDerivSlopeUnitFrag reads
+// which). On a per-second server the millisecond axis (nativeGridTsAxisFrag)
+// is the whole answer: each sample enters the windows and the fit at its own
+// millisecond.
+//
+// On a per-millisecond server the fit on that axis runs over x values a
+// thousand times Prometheus's, a different floating-point computation, and at
+// large sample values the slope's cancellation carries the difference far
+// past the parity oracle's bound. There a series whose samples all sit on
+// whole seconds reads the whole-second axis (toDateTime), on which the
+// aggregate's fit is Prometheus's own computation, and only a series with a
+// sample inside a second reads the millisecond axis, which places that sample
+// in the windows Prometheus places it in:
+//
+//	if(<per millisecond> AND NOT max(toUnixTimestamp64Milli(ts) % 1000 != 0),
+//	   timeSeriesDerivToGridIf(<grid>)(toDateTime(ts), value, <per millisecond>),
+//	   arrayMap(s -> s * <unit factor>, timeSeriesDerivToGrid(<grid>)(toDateTime64(ts, 3), value)))
+//
+// The -If form feeds the whole-second aggregate no row on a per-second server,
+// so there every series is aggregated once.
+func nativeDerivGridFrag(gridParams []Frag, tsColumn, valueColumn string) Frag {
+	derivFn := nativeTSGridFn["deriv"].Fn
+	perMillisecond := func() Frag { return Gt(nativeDerivSlopeUnitFrag(), InlineLit(float64(1))) }
+	subSecond := Call("max", Neq(Mod(ToUnixMillis(Col(tsColumn)), InlineLit(int64(millisPerSecond))), InlineLit(int64(0))))
+	millis := Call("arrayMap",
+		Lambda1("s", Mul(BareIdent("s"), nativeDerivSlopeUnitFrag())),
+		Parametric(derivFn, gridParams, nativeGridTsAxisFrag("deriv", tsColumn), Col(valueColumn)))
+	seconds := Parametric(nativeTSGridFn["deriv"].IfFn, gridParams,
+		Call("toDateTime", Col(tsColumn)), Col(valueColumn), perMillisecond())
+	return Call("if", And(perMillisecond(), Not(subSecond)), seconds, millis)
+}
+
+// nativeDerivProbeWindowSeconds is the window of the unit probe's one grid
+// point: wide enough to hold both of its samples, one second apart.
+const nativeDerivProbeWindowSeconds = 2
+
+// nativeDerivSlopeUnits are the factors nativeDerivSlopeUnitFrag accepts:
+// a slope reported per second, and one reported per millisecond.
+var nativeDerivSlopeUnits = []int64{1, millisPerSecond}
+
+// nativeDerivSlopeUnitError is the error a statement fails with when the
+// server's timeSeriesDerivToGrid reports a slope in neither known unit.
+const nativeDerivSlopeUnitError = "cerberus: timeSeriesDerivToGrid reports its slope in an unknown unit; " +
+	"the native deriv lowering cannot scale it to per second"
+
+// nativeDerivSlopeUnitFrag renders the factor that turns timeSeriesDerivToGrid's
+// slope on the millisecond axis into a slope per second, as the server that
+// runs the statement computes it: a scalar subquery fitting the line through
+// (0 s, 0) and (1 s, 1), whose slope is one per second. The aggregate answers 1
+// where it reports per second and 0.001 where it reports per millisecond, so the
+// rounded reciprocal is exactly 1 or exactly 1000. Any other answer — a server
+// that reports in a third unit, or answers 0 or NaN — fails the statement
+// through throwIf rather than scaling every slope by a wrong factor. Asking the
+// executing server rather than the version a fleet probe resolved keeps the
+// factor right on every node of a fleet that mixes the two conventions.
+//
+//	(SELECT f + throwIf(f NOT IN (1, 1000), '<error>')
+//	 FROM (SELECT round(1 / arrayElement(timeSeriesDerivToGrid(toDateTime(1, 'UTC'),
+//	         toDateTime(1, 'UTC'), 1, 2)(tupleElement(p, 1), tupleElement(p, 2)), 1)) AS f
+//	       FROM (SELECT arrayJoin([(toDateTime64(0, 3), 0), (toDateTime64(1, 3), 1)]) AS p)))
+func nativeDerivSlopeUnitFrag() Frag {
+	const (
+		probeAt   = int64(1)
+		probeStep = int64(1)
+	)
+	point := func(sec int64) Frag {
+		return Tuple(ToDateTime64Millis(InlineLit(sec)), Call("toFloat64", InlineLit(sec)))
+	}
+	sample := NewQuery().Select(As(Call("arrayJoin", Call("array", point(probeAt-probeStep), point(probeAt))), "p"))
+	bound := nativeGridTimeBoundFrag(time.Unix(probeAt, 0), 0)
+	slope := Call("arrayElement",
+		Parametric(nativeTSGridFn["deriv"].Fn,
+			[]Frag{bound, bound, InlineLit(probeStep), InlineLit(int64(nativeDerivProbeWindowSeconds))},
+			Call("tupleElement", BareIdent("p"), InlineLit(int64(1))),
+			Call("tupleElement", BareIdent("p"), InlineLit(int64(2)))),
+		InlineLit(int64(1)))
+	factor := NewQuery().From(sample.Frag()).Select(As(Call("round", Div(InlineLit(float64(1)), slope)), nativeDerivSlopeUnitAlias))
+	return checkedNativeDerivSlopeUnitFrag(factor.Frag())
+}
+
+// nativeDerivSlopeUnitAlias names the probe's one column, the rounded factor.
+const nativeDerivSlopeUnitAlias = "f"
+
+// checkedNativeDerivSlopeUnitFrag renders a scalar subquery answering the
+// factor that source's nativeDerivSlopeUnitAlias column holds when it is one of
+// nativeDerivSlopeUnits, and failing the statement with
+// nativeDerivSlopeUnitError otherwise (NaN and the infinities included: none is
+// IN the list).
+func checkedNativeDerivSlopeUnitFrag(source Frag) Frag {
+	units := make([]Frag, len(nativeDerivSlopeUnits))
+	for i, u := range nativeDerivSlopeUnits {
+		units[i] = InlineLit(float64(u))
+	}
+	factor := BareIdent(nativeDerivSlopeUnitAlias)
+	checked := Add(factor, Call("throwIf", NotIn(factor, units...), InlineLit(nativeDerivSlopeUnitError)))
+	return Subquery(NewQuery().From(source).Select(checked))
 }
 
 // emitRangeWindowGridNative renders a chplan.RangeWindowGridNative — the
@@ -605,7 +676,6 @@ func (e *emitter) nativeGridArrayLevel(r *chplan.RangeWindowGridNative) (arrayLe
 	if r.Func == "predict_linear" {
 		gridParams = append(gridParams, InlineLit(int64(r.Scalars[0])))
 	}
-	tsAxis := nativeGridTsAxisFrag(r.Func, inputColumns.timestamp)
 	// timeSeriesRange(start, end, step_s) — the parallel anchor-timestamp
 	// axis. Its i-th element is the anchor of gridAgg's i-th value, so the
 	// ARRAY JOIN below pairs them 1:1. It MUST render the UNSHIFTED query grid
@@ -629,7 +699,7 @@ func (e *emitter) nativeGridArrayLevel(r *chplan.RangeWindowGridNative) (arrayLe
 		// Inner SELECT — one row per series carrying the (grid, grid_ts) pair.
 		inner := NewQuery().From(innerSub)
 		inner.Select(groupFrags...)
-		inner.Select(As(Parametric(agg.Fn, gridParams, tsAxis, Col(inputColumns.value)), nativeGridArrayAlias))
+		inner.Select(As(nativeGridArrayFrag(r.Func, agg.Fn, gridParams, inputColumns.timestamp, inputColumns.value), nativeGridArrayAlias))
 		inner.Select(As(gridTS, nativeGridTSAlias))
 		// Prune the inner scan to the offset-shifted half-open grid span
 		// `(Start - Offset - Range, End - Offset]` BEFORE the per-series GROUP
@@ -650,7 +720,7 @@ func (e *emitter) nativeGridArrayLevel(r *chplan.RangeWindowGridNative) (arrayLe
 	// same one, on the same level, so the hoist changes no granule pruning.
 	state := NewQuery().From(innerSub)
 	state.Select(groupFrags...)
-	state.Select(As(Parametric(agg.StateFn, gridParams, tsAxis, Col(inputColumns.value)), nativeGridStateAlias))
+	state.Select(As(Parametric(agg.StateFn, gridParams, nativeGridTsAxisFrag(r.Func, inputColumns.timestamp), Col(inputColumns.value)), nativeGridStateAlias))
 	maybePushRangeScanTimeBound(state, inputColumns.timestamp, r.Start, r.End, offsetNS, r.Range.Nanoseconds())
 	state.GroupBy(groupFrags...)
 
@@ -717,10 +787,10 @@ func nativeGridValueExpr(r *chplan.RangeWindowGridNative) Frag {
 // arm would not have to duplicate this rule.
 func nativeGridValueExprFor(fn string, rangeSeconds float64) Frag {
 	v := Call("toFloat64", Call("assumeNotNull", Col(nativeGridValAlias)))
-	if fn != "increase" {
-		return v
+	if fn == "increase" {
+		return Mul(v, InlineLit(rangeSeconds))
 	}
-	return Mul(v, InlineLit(rangeSeconds))
+	return v
 }
 
 // requireRecollapseEmittable rejects every deferred-shaping node the emitter

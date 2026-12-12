@@ -378,26 +378,6 @@ func (c lowerCtx) guardPlans() []chplan.Node {
 	return plans
 }
 
-// oneInstantStep is the step a range of one instant is lowered at when
-// its own step is too long to fit ([lowerCtx.oneInstant]): one second, a
-// whole number of seconds as the grid-native shapes need, and a margin
-// every frame holds.
-const oneInstantStep = time.Second
-
-// oneInstant returns c with its step replaced by [oneInstantStep] when c is
-// a range of one instant with a longer step, and reports whether it is.
-// Prometheus evaluates such a range at its one instant alone, whatever the
-// step, while the lowering reaches a step past every window it reads and
-// the fit widens them by the step to match ([domainEnv.step]): a step of
-// centuries can leave no frame those margins fit in.
-func (c lowerCtx) oneInstant() (lowerCtx, bool) {
-	if !c.rangeMode() || !c.start.Equal(c.end) || c.step <= oneInstantStep {
-		return c, false
-	}
-	c.step = oneInstantStep
-	return c, true
-}
-
 // maxRangeSpan is the longest span of request steps one lowering covers:
 // half of what a time.Duration holds, so that the Int64 nanoseconds
 // between any two instants of the span, widened by its windows, fit.
@@ -446,7 +426,6 @@ func lowerRangeInParts(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan
 	var arms []chplan.Node
 	err := forEachRun(ctx.start, ctx.end, ctx.step, func(from, to time.Time) error {
 		part := ctx
-		part.run = true
 		// A run is one of several statements' worth of the request; the
 		// request runs them as one, so no run offers a narrowing of its own.
 		part.narrowing = nil
@@ -486,39 +465,59 @@ func (c lowerCtx) bucketRowsAnswer(rw *chplan.RangeWindow) bool {
 	return rw.StartBeyond == 0 && rw.EndBeyond == 0 && !c.framed()
 }
 
-// stampRunInstant returns plan, the lowering of a run of one instant,
-// with that instant as its timestamp and grid anchor. A range of one
-// instant lowers to the shape of an instant query, which reports no
-// timestamp, while the other runs of the range, and the subquery a run
-// answers, list their rows' instants ([subqueryAnchorShape]). The instant
-// is the run's, in the frame it is lowered in, which [unshiftRoot] then
-// moves back as it moves every root's timestamps. Any other plan is
-// returned as it is.
-func stampRunInstant(plan chplan.Node, s schema.Metrics, ctx lowerCtx) chplan.Node {
-	if !ctx.run || !ctx.start.Equal(ctx.end) {
-		return plan
-	}
-	rows := plan.RowType()
-	if rows.Open {
-		return plan
-	}
-	if _, ok := rows.ByName(s.TimestampColumn); ok {
+// stampRangeInstant returns plan, the lowering of a range evaluation of
+// one instant ([lowerCtx.atRangeInstant]), with that instant as every
+// row's timestamp and grid anchor. The instant-query shape it was lowered
+// in reports no timestamp, or a sample's own, while a range evaluation
+// reports each step at its instant, as the other runs of a split range
+// and the subquery a run answers list theirs ([subqueryAnchorShape]). The
+// instant is the evaluation's, in the frame it is lowered in, which
+// [unshiftRoot] then moves back as it moves every root's timestamps. Any
+// other plan is returned as it is.
+func stampRangeInstant(plan chplan.Node, s schema.Metrics, ctx lowerCtx) chplan.Node {
+	if !ctx.rangeInstant {
 		return plan
 	}
 	instant := chplan.TimeLiteral(ctx.end)
+	stamped := map[string]chplan.Column{
+		chplan.RangeWindowAnchorColumn: {Name: chplan.RangeWindowAnchorColumn, Role: chplan.RoleAnchor},
+		s.TimestampColumn:              {Name: s.TimestampColumn, Role: chplan.RoleTimestamp},
+	}
+	rows := plan.RowType()
+	if rows.Open {
+		// An open row type lists no columns to restate, so only the
+		// stamped columns it is known to carry are replaced in place.
+		var replacements []chplan.Projection
+		var roles []chplan.Column
+		for _, name := range []string{s.TimestampColumn, chplan.RangeWindowAnchorColumn} {
+			if c, ok := rows.ByName(name); ok {
+				roles = append(roles, c)
+				replacements = append(replacements, chplan.Projection{Expr: instant, Alias: name})
+			}
+		}
+		if len(replacements) == 0 {
+			return plan
+		}
+		return &chplan.Project{Roles: roles, Input: plan, Replacements: replacements}
+	}
 	var (
 		columns     []chplan.Column
 		projections []chplan.Projection
 	)
 	for _, c := range rows.Columns {
+		expr := chplan.Expr(&chplan.ColumnRef{Name: c.Name})
+		if _, ok := stamped[c.Name]; ok {
+			expr = instant
+			delete(stamped, c.Name)
+		}
 		columns = append(columns, c)
-		projections = append(projections, chplan.Projection{Expr: &chplan.ColumnRef{Name: c.Name}, Alias: c.Name})
+		projections = append(projections, chplan.Projection{Expr: expr, Alias: c.Name})
 	}
-	if _, ok := rows.ByName(chplan.RangeWindowAnchorColumn); !ok {
-		columns = append(columns, chplan.Column{Name: chplan.RangeWindowAnchorColumn, Role: chplan.RoleAnchor})
-		projections = append(projections, chplan.Projection{Expr: instant, Alias: chplan.RangeWindowAnchorColumn})
+	for _, name := range []string{chplan.RangeWindowAnchorColumn, s.TimestampColumn} {
+		if c, ok := stamped[name]; ok {
+			columns = append(columns, c)
+			projections = append(projections, chplan.Projection{Expr: instant, Alias: name})
+		}
 	}
-	columns = append(columns, chplan.Column{Name: s.TimestampColumn, Role: chplan.RoleTimestamp})
-	projections = append(projections, chplan.Projection{Expr: instant, Alias: s.TimestampColumn})
 	return &chplan.Project{Roles: columns, Input: plan, Projections: projections}
 }

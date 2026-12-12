@@ -24,13 +24,17 @@ const naturalSortKeyPadWidth = 20
 // the inner expression is always instant-shaped here.
 //
 // PromQL semantics (prometheus/promql/functions.go::funcSort /
-// funcSortDesc): a stable sort on the sample value alone — labels are
-// preserved, only row order changes. We lower to an OrderBy on the
-// Value column over the inner vector. NaN ordering follows CH's default
-// (NaN sorts last in ASC, first in DESC); Prom places NaN last in both
-// directions, but the wire renderer keys series by label set rather
-// than positional order, so the residual NaN-ordering difference is not
-// observable through cerberus's vector/matrix response shapes.
+// funcSortDesc): a sort on the sample value alone, NaN last in both
+// directions — labels are preserved, only row order changes, and an
+// instant query returns the vector in that order. We lower to an OrderBy
+// on the Value column over the inner vector; ClickHouse orders a NaN
+// after every number in both directions too. Samples of equal value are
+// then ordered by their label sets, ascending in both directions
+// ([labelSetOrderKey]), so every run returns the same vector. Prometheus
+// leaves the order of equal values undefined: it is the order its storage
+// yields the series in, and past 12 samples Go's unstable sort.Sort
+// permutes it. The label-set order is a deterministic choice within that,
+// not a reproduction of Prometheus's tie order.
 //
 // `sort`/`sort_desc` preserve `__name__` — they don't derive a new
 // sample, they reorder existing ones — so no MetricName rewrite applies
@@ -80,8 +84,49 @@ func lowerSort(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.Node, err
 		Input: inner,
 		Keys: []chplan.OrderKey{
 			{Expr: &chplan.ColumnRef{Name: s.ValueColumn}, Desc: desc},
+			{Expr: labelSetOrderKey(inner, s)},
 		},
 	}, nil
+}
+
+// labelSetOrderKey renders the label set of input's rows as the array of
+// its (name, value) pairs sorted by name, the metric name among them under
+// `__name__` when the row carries a non-empty one. Arrays of tuples order
+// element by element and a tuple orders by name and then value, so the key
+// orders label sets the way Prometheus's labels.Compare does.
+//
+// The attribute names are the answered ones: an attribute stored as `x.y`
+// answers as the label `x_y`, which sorts after `x_a` where `x.y` sorts
+// before it. The metric name keys as stored. With
+// the resource-attribute arm active the projection every selector reads has
+// already rewritten the names (mergeResourceAttributesExpr); without it the
+// rows carry them as stored and the key rewrites them the same way.
+func labelSetOrderKey(input chplan.Node, s schema.Metrics) chplan.Expr {
+	attrs := chplan.Expr(&chplan.ColumnRef{Name: s.AttributesColumn})
+	if !resourceAttributesActive(s) {
+		attrs = sanitizeMapKeysExpr(attrs)
+	}
+	pairs := chplan.Expr(&chplan.FuncCall{Fn: chplan.FnArrayZip, Args: []chplan.Expr{
+		&chplan.FuncCall{Fn: chplan.FnMapKeys, Args: []chplan.Expr{attrs}},
+		&chplan.FuncCall{Fn: chplan.FnMapValues, Args: []chplan.Expr{attrs}},
+	}})
+	if rows := input.RowType(); !rows.Open {
+		if _, ok := rows.ByName(s.MetricNameColumn); ok {
+			name := &chplan.ColumnRef{Name: s.MetricNameColumn}
+			named := &chplan.FuncCall{Fn: chplan.FnArrayConcat, Args: []chplan.Expr{
+				&chplan.FuncCall{Fn: chplan.FnArray, Args: []chplan.Expr{
+					&chplan.FuncCall{Fn: chplan.FnTuple, Args: []chplan.Expr{&chplan.LitString{V: model.MetricNameLabel}, name}},
+				}},
+				pairs,
+			}}
+			pairs = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
+				&chplan.Binary{Op: chplan.OpNe, Left: name, Right: &chplan.LitString{V: ""}},
+				named,
+				pairs,
+			}}
+		}
+	}
+	return &chplan.FuncCall{Fn: chplan.FnArraySort, Args: []chplan.Expr{pairs}}
 }
 
 func lowerSortFloatOperand(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {

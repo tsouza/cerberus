@@ -42,7 +42,7 @@ func lowerIsolatedSubquery(sub *parser.SubqueryExpr, ev promEval, step time.Dura
 		run := grid
 		run.start, run.end = from, to
 		run.request, run.domain, run.shiftMillis, run.guards = nil, nil, 0, nil
-		run.isolatedEval, run.rootFrame, run.run = &ev, ctx.shiftMillis, true
+		run.isolatedEval, run.rootFrame = &ev, ctx.shiftMillis
 		// A run records its guards on a sink of its own, whose plans are
 		// sealed before they join the request's.
 		var guards []ScalarGuard
