@@ -394,3 +394,67 @@ func TestPrepareLeavesItsInputUnchanged(t *testing.T) {
 		t.Fatalf("Prepare wrote into its input: range %v, offset %v", ms.Range, ms.VectorSelector.(*promparser.VectorSelector).OriginalOffset)
 	}
 }
+
+// TestPrepareReachesEveryNodeType pins that Prepare's walk and its fold
+// descend through every node type an expression nests in: a duration
+// expression under each one is refused when Prometheus refuses it and
+// folded when it evaluates.
+func TestPrepareReachesEveryNodeType(t *testing.T) {
+	t.Parallel()
+	wrappers := []struct {
+		name string
+		wrap func(inner string) promparser.Expr
+	}{
+		{"aggregation parameter", func(in string) promparser.Expr { return parsed(`topk(scalar(sum(` + in + `)), m)`)(t) }},
+		{"aggregation", func(in string) promparser.Expr { return parsed(`sum by (a) (` + in + `)`)(t) }},
+		{"binary operation", func(in string) promparser.Expr { return parsed(`m * on (a) group_left ` + in)(t) }},
+		{"parentheses", func(in string) promparser.Expr { return parsed(`(` + in + `)`)(t) }},
+		{"unary minus", func(in string) promparser.Expr { return parsed(`-` + in)(t) }},
+		{"string argument", func(in string) promparser.Expr { return parsed(`label_replace(` + in + `, "a", "b", "c", "d")`)(t) }},
+		{"step-invariant node", func(in string) promparser.Expr {
+			return &promparser.StepInvariantExpr{Expr: parsed(in)(t)}
+		}},
+	}
+	for _, w := range wrappers {
+		t.Run(w.name, func(t *testing.T) {
+			t.Parallel()
+			var de *DurationError
+			if _, err := Prepare(w.wrap(`rate(m[1m-1m])`), Request{}); !errors.As(err, &de) {
+				t.Fatalf("Prepare under %s = %v, want the *DurationError of the zero range", w.name, err)
+			}
+			got, err := Prepare(w.wrap(`rate(m[1m+1m])`), Request{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if printed, want := dropDurationExprs(got).String(), w.wrap(`rate(m[2m])`).String(); printed != want {
+				t.Fatalf("Prepare under %s reads as %q, want %q", w.name, printed, want)
+			}
+		})
+	}
+}
+
+// TestPrepareModifierRefusals pins each refusal of the `anchored` and
+// `smoothed` modifiers, and the two placements Prepare admits: `anchored`
+// on an instant selector, which Prometheus ignores, and a subquery with no
+// duration expression, which the fold leaves as it is.
+func TestPrepareModifierRefusals(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ query, want string }{
+		{`max_over_time(m[5m] anchored)`, "anchored modifier can only be used with: changes, delta, increase, rate, resets - not with max_over_time"},
+		{`changes(m[5m] smoothed)`, "smoothed modifier can only be used with: delta, increase, rate - not with changes"},
+		{`rate(m[5m] anchored)`, "promql: cerberus cannot answer rate() over a range selector carrying the anchored modifier"},
+		{`increase(m[5m] smoothed)`, "promql: cerberus cannot answer increase() over a range selector carrying the smoothed modifier"},
+		{`m[5m] smoothed`, "promql: cerberus cannot answer the smoothed modifier on a range selector outside a function call"},
+		{`m smoothed`, "promql: cerberus cannot answer the smoothed modifier on an instant selector"},
+		{`m anchored`, ""},
+		{`max_over_time(m[5m:1m])`, ""},
+	} {
+		_, err := Prepare(parsed(tc.query)(t), Request{})
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("Prepare(%q) = %v, want it admitted", tc.query, err)
+		case tc.want != "" && (err == nil || !strings.HasPrefix(err.Error(), tc.want)):
+			t.Errorf("Prepare(%q) = %v, want %q", tc.query, err, tc.want)
+		}
+	}
+}
