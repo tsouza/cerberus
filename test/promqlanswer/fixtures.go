@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"math/rand/v2"
 	"net/http/httptest"
 	"slices"
 	"strconv"
@@ -342,36 +341,22 @@ func AssertOneInstantRangesMatchPrometheus(t *testing.T, server *httptest.Server
 	}
 }
 
-// largeMagnitudeSeed seeds the large-magnitude series' sample values.
-const largeMagnitudeSeed = 4347
-
-// largeMagnitudeSpread is the width of the band each large-magnitude
-// series' values scatter in above its base.
-const largeMagnitudeSpread = 1000
-
-// largeMagnitudeSamples is how many whole-minute samples each
-// large-magnitude series carries: minutes 0 through 10.
-const largeMagnitudeSamples = rampMinutes
-
-// largeMagnitudeBases are the bases the large-magnitude gauges scatter
-// above: where a least-squares slope loses most of its digits to
-// cancellation, so two computations that round differently disagree.
-var largeMagnitudeBases = []float64{1e6, 1e9}
-
-// LargeMagnitudeSeries are gauges with values scattered in a band above a
-// large base, one sample a minute.
-var LargeMagnitudeSeries = func() []Series {
-	rng := rand.New(rand.NewPCG(largeMagnitudeSeed, largeMagnitudeSeed))
-	out := make([]Series, 0, len(largeMagnitudeBases))
-	for _, base := range largeMagnitudeBases {
-		values := make([]float64, largeMagnitudeSamples)
-		for i := range values {
-			values[i] = base + rng.Float64()*largeMagnitudeSpread
-		}
-		out = append(out, Series{"big_gauge", map[string]string{"base": strconv.FormatFloat(base, 'g', -1, 64)}, false, values, nil})
-	}
-	return out
-}()
+// LargeMagnitudeSeries are gauges scattered in a 1000-wide band above 1e6 and
+// above 1e9, one sample a minute for minutes 0 through 10: where a
+// least-squares slope loses most of its digits to cancellation, so two
+// computations that round differently disagree.
+var LargeMagnitudeSeries = []Series{
+	{"big_gauge", map[string]string{"base": "1e+06"}, false, []float64{
+		1000049.1904016049, 1000956.9483069034, 1000709.9152908812, 1000867.3165285295,
+		1000577.947880737, 1000540.6020027682, 1000606.0052561346, 1000123.3854511516,
+		1000338.4850827189, 1000720.3229379829, 1000713.4703534197,
+	}, nil},
+	{"big_gauge", map[string]string{"base": "1e+09"}, false, []float64{
+		1000000225.5652463, 1000000186.835222, 1000000416.4924768, 1000000195.8317159,
+		1000000436.2505567, 1000000048.7818716, 1000000730.3087183, 1000000119.6930522,
+		1000000145.0067714, 1000000885.9252682, 1000000307.9453214,
+	}, nil},
+}
 
 // LargeMagnitudeCase is one query over the large-magnitude gauges, asked as
 // an instant query at NaNExtremeEval (Step 0) or as a range query from
