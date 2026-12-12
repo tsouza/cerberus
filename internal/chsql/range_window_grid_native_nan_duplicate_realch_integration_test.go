@@ -88,6 +88,7 @@ import (
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/promql"
 	"github.com/tsouza/cerberus/internal/schema"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // nanDupContract is the duplicate-timestamp rule a server build delivers.
@@ -304,10 +305,10 @@ func nanDupConnect(ctx context.Context, t *testing.T, image string) *sql.DB {
 		tcclickhouse.WithPassword("cerberus"),
 		tcclickhouse.WithDatabase("otel"),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse %s: %v", image, err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(context.Background()) })
 
 	host, err := container.Host(ctx)
 	if err != nil {

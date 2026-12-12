@@ -10,6 +10,7 @@ import (
 	tcclickhouse "github.com/testcontainers/testcontainers-go/modules/clickhouse"
 
 	"github.com/tsouza/cerberus/internal/chclient"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // TestQueryFilesystemCacheState_DefaultServerHasNoCacheConfigured runs
@@ -35,12 +36,10 @@ func TestQueryFilesystemCacheState_DefaultServerHasNoCacheConfigured(t *testing.
 		tcclickhouse.WithUsername("cerberus"),
 		tcclickhouse.WithPassword("cerberus"),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = container.Terminate(ctx)
-	})
 
 	host, err := container.Host(ctx)
 	if err != nil {

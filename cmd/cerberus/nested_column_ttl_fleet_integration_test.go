@@ -17,6 +17,7 @@ import (
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/chopt"
 	"github.com/tsouza/cerberus/internal/config"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // replicaReadServerConfig is a single-node server with an embedded Keeper and
@@ -70,10 +71,10 @@ func TestNestedColumnTTLFleet_ReadsReplicatedDatabaseReplicas(t *testing.T) {
 		// The test creates a least-privilege user.
 		testcontainers.WithEnv(map[string]string{"CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT": "1"}),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(context.Background()) })
 	host, err := container.Host(ctx)
 	if err != nil {
 		t.Fatalf("host: %v", err)

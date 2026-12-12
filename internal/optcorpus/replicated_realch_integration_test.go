@@ -45,6 +45,7 @@ import (
 	tcclickhouse "github.com/testcontainers/testcontainers-go/modules/clickhouse"
 
 	"github.com/tsouza/cerberus/internal/chsql"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 const (
@@ -260,10 +261,10 @@ func startReplicatedCH(ctx context.Context, t *testing.T) (driver.Conn, string) 
 		tcclickhouse.WithPassword(replicatedCorpusPassword),
 		tcclickhouse.WithConfigFile(cfgPath),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(context.Background()) })
 
 	host, err := container.Host(ctx)
 	if err != nil {

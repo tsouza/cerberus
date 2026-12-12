@@ -247,7 +247,9 @@ WHERE TraceId LIKE 'a00000000000000000000000000000%'
 // see deploy/helm/cerberus/values.yaml's `autoCreate.schema`), which adds
 // the curated proj_series/proj_metric_metadata aggregating projections to
 // otel_metrics_gauge/_sum/_histogram/_exponential_histogram
-// (internal/schema/ddl's metricCatalogProjections) — the first three are
+// (internal/schema/ddl's metricCatalogProjections), and proj_trace_id to
+// otel_traces/otel_logs when the trace_id_projection feature is on
+// (TraceIDProjectionEnabled) — the first three metrics tables are
 // the tables issue #1527's follow-up regression broke on push-to-main's
 // bwc-minio/chaos/dashboard-shard jobs (run 30919284059): a lightweight DELETE unconditionally
 // throws code 344 the moment its target table has any projection.
@@ -308,8 +310,8 @@ const mutationsSyncEveryReplica = 2
 // alone otherwise (the single-node monolith shape, where they are the same
 // thing and the stronger setting would only add a needless wait).
 //
-// Applied uniformly to every DELETE in this file — not just the three
-// tables known to carry projections in the bundled/k3d schema today — so
+// Applied uniformly to every stale-row DELETE (deleteStaleRows) — not just
+// the tables known to carry projections in the bundled/k3d schema today — so
 // this whole class of statement stays synchronous regardless of which table
 // a future fixture family adds a DELETE for.
 func staleDeleteContext(ctx context.Context, onCluster bool) context.Context {
@@ -335,21 +337,30 @@ func mutationsSyncSetting(onCluster bool) int {
 }
 
 // deleteStaleFamily runs one fixture family's two-step literal-cutoff
-// stale-row DELETE (issue #3124): step A calls resolveStaleCutoff
-// (sharded_mutation.go) with selectTemplate against publicTable, binding
-// margin as selectTemplate's {margin:UInt64} parameter, to resolve the
-// cutoff to a literal time.Time; step B execs deleteTemplate — with that
-// time.Time bound as {cutoff:DateTime64(9)} — against the resolved
-// mutation target (resolveMutationTarget), wrapped in staleDeleteContext
-// so the DELETE stays synchronous on every node it was broadcast to. Under the datashard lane (issue #3105)
-// publicTable's resolved mutation target is the underlying "_local" table,
-// since the Distributed public name itself rejects every mutation.
+// stale-row DELETE (deleteStaleRows), binding margin as selectTemplate's
+// {margin:UInt64} parameter.
 func deleteStaleFamily(ctx context.Context, conn driver.Conn, publicTable, selectTemplate, deleteTemplate string, margin time.Duration) error {
+	return deleteStaleRows(ctx, conn, publicTable, selectTemplate, deleteTemplate, clickhouse.Named("margin", marginSeconds(margin)))
+}
+
+// deleteStaleRows runs a two-step literal-cutoff stale-row DELETE (issue
+// #3124): step A calls resolveStaleCutoff (sharded_mutation.go) with
+// selectTemplate against publicTable, binding selectArgs, to resolve the
+// cutoff to a literal time.Time; step B execs deleteTemplate — an `ALTER
+// TABLE ... DELETE`, with that time.Time bound as {cutoff:DateTime64(9)} —
+// against the resolved mutation target (resolveMutationTarget), wrapped in
+// staleDeleteContext so the DELETE stays synchronous on every node it was
+// broadcast to. Under the datashard lane (issue #3105) publicTable's
+// resolved mutation target is the underlying "_local" table, since the
+// Distributed public name itself rejects every mutation. Every stale-row
+// DELETE in this package, stale.go's families and showcase_traceql.go's
+// showcase traces alike, runs through here.
+func deleteStaleRows(ctx context.Context, conn driver.Conn, publicTable, selectTemplate, deleteTemplate string, selectArgs ...any) error {
 	target, err := resolveMutationTarget(ctx, conn, publicTable)
 	if err != nil {
 		return err
 	}
-	cutoff, err := resolveStaleCutoff(ctx, conn, selectTemplate, publicTable, clickhouse.Named("margin", marginSeconds(margin)))
+	cutoff, err := resolveStaleCutoff(ctx, conn, selectTemplate, publicTable, selectArgs...)
 	if err != nil {
 		return err
 	}

@@ -83,6 +83,7 @@ import (
 	"github.com/tsouza/cerberus/internal/chsql"
 	"github.com/tsouza/cerberus/internal/promql"
 	"github.com/tsouza/cerberus/internal/schema"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // The pinned builds, each standing for the state-format byte it writes —
@@ -564,10 +565,10 @@ func startTSStateCluster(ctx context.Context, t *testing.T, images [2]string, ex
 			network.WithNetwork([]string{alias}, nw),
 		}, extra...)
 		container, err := tcclickhouse.Run(ctx, images[i], opts...)
+		containertest.Cleanup(t, container)
 		if err != nil {
 			t.Fatalf("start %s (%s): %v", alias, images[i], err)
 		}
-		t.Cleanup(func() { _ = container.Terminate(context.Background()) })
 		host, err := container.Host(ctx)
 		if err != nil {
 			t.Fatalf("host %s: %v", alias, err)

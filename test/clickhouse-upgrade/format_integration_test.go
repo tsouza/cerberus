@@ -34,6 +34,7 @@ import (
 	"github.com/tsouza/cerberus/internal/chsql"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // The on-disk format contract for ClickHouse upgrades (docs/helm-clickhouse.md
@@ -301,9 +302,7 @@ func TestUpgradeFormat_PinStopsOlderServers(t *testing.T) {
 					HostFilePath: path, ContainerFilePath: "/etc/clickhouse-server/config.d/pin.xml", FileMode: 0o644,
 				}),
 				testcontainers.WithWaitStrategy(wait.ForExit().WithExitTimeout(textIndexStartTimeout)))
-			if c != nil {
-				t.Cleanup(func() { _ = c.Terminate(context.Background()) })
-			}
+			containertest.Cleanup(t, c)
 			if err != nil {
 				t.Fatalf("%s with the chart's format pin did not exit: %v", image, err)
 			}
@@ -416,10 +415,10 @@ func startTextIndexNode(ctx context.Context, t *testing.T, nw *testcontainers.Do
 		}))
 	}
 	c, err := tcclickhouse.Run(startCtx, image, opts...)
+	containertest.Cleanup(t, c)
 	if err != nil {
 		t.Fatalf("%s: start: %v", label, err)
 	}
-	t.Cleanup(func() { _ = c.Terminate(context.Background()) })
 
 	host, err := c.Host(startCtx)
 	if err != nil {
@@ -460,8 +459,8 @@ func restartTextIndexNode(ctx context.Context, t *testing.T, nw *testcontainers.
 	if err := n.container.Stop(ctx, &timeout); err != nil {
 		t.Fatalf("%s: stop: %v", n.label, err)
 	}
-	if err := n.container.Terminate(ctx); err != nil {
-		t.Fatalf("%s: remove: %v", n.label, err)
+	if !containertest.Terminate(t, n.container) {
+		t.FailNow()
 	}
 	return startTextIndexNode(ctx, t, nw, image, alias, volume, configXML)
 }

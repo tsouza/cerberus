@@ -1,10 +1,11 @@
 name: schema-integration
 
-# Schema-provisioning integration lane: runs internal/schema/ddl's
-# `integration`-tagged tests against a REAL ClickHouse (spun up via
-# testcontainers-go), exercising the DDL cerberus's AUTO_CREATE_SCHEMA hook
-# emits end to end — CREATE DATABASE + every signal's CREATE TABLE actually
-# executed and accepted by the server, not just string-asserted.
+# Schema-provisioning integration lane: runs the `integration`-tagged tests of
+# internal/schema/ddl, cmd/cerberus and the e2e seeder (test/e2e/seed/cmd/seed)
+# against a REAL ClickHouse (spun up via testcontainers-go), exercising the DDL
+# cerberus's AUTO_CREATE_SCHEMA hook emits end to end — CREATE DATABASE + every
+# signal's CREATE TABLE actually executed and accepted by the server, not just
+# string-asserted — and the seeder's stale-row DELETEs against that schema.
 #
 # Why this lane exists: the required PR gates (`check` / `lint` / `forbid-skip`)
 # and the chDB lanes assert on RENDERED SQL strings or run against the embedded

@@ -82,6 +82,7 @@ import (
 	"github.com/tsouza/cerberus/internal/engine"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/solver"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // routeBCHImage matches the other real-CH integration lanes (strict-scan,
@@ -233,10 +234,10 @@ func TestRouteB_MatchesRouteA_RealClickHouse(t *testing.T) {
 		tcclickhouse.WithPassword("cerberus"),
 		tcclickhouse.WithDatabase("otel"),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(ctx) })
 
 	host, err := container.Host(ctx)
 	if err != nil {

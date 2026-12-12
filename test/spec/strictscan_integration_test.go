@@ -98,6 +98,7 @@ import (
 	tcclickhouse "github.com/testcontainers/testcontainers-go/modules/clickhouse"
 
 	"github.com/tsouza/cerberus/internal/chclient"
+	"github.com/tsouza/cerberus/test/containertest"
 	"github.com/tsouza/cerberus/test/spec"
 	"github.com/tsouza/cerberus/test/spec/traceqlwrap"
 )
@@ -426,10 +427,10 @@ func newStrictScanClient(ctx context.Context, t *testing.T) *chclient.Client {
 		tcclickhouse.WithPassword("cerberus"),
 		tcclickhouse.WithDatabase(strictScanDB),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(ctx) })
 
 	host, err := container.Host(ctx)
 	if err != nil {

@@ -27,7 +27,9 @@ CH_NESTED_TTL_PRE_FIX_IMAGE := "clickhouse/clickhouse-server:26.8.47.5-alpine"
 # build without system.all_query_log, and the perf-smoke corpus's
 # classic_bucket_layout_two_level tier (test/perf/smoke's
 # perfSmokeClassicBucketLayoutCHImage), inside
-# chopt.FeatureClassicBucketLayoutTwoLevel's 26.3 to 26.8 auto range. It is one
+# chopt.FeatureClassicBucketLayoutTwoLevel's 26.3 to 26.8 auto range, and the
+# e2e seeder's stale-row DELETE against otel_traces with the trace-ID projection
+# (`schema-ddl-test`). It is one
 # of CH_SERVER_SAFETY_IMAGES and CH_QUERY_LOG_IMAGES below.
 CH_MIN_SUPPORTED_IMAGE := "clickhouse/clickhouse-server:26.3.17.56-alpine"
 

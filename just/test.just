@@ -280,15 +280,17 @@ test-agpl-oracle:
     go test -timeout 12m -race -tags agpl_oracle -count=1 -run '^Test(LogQL|TraceQL)ReferenceVerdictsAreCurrent$' ./test/surface-parity/...
     go test -timeout 12m -race -tags agpl_oracle -count=1 -run '^TestPipelineErrorMessageMatchesUpstream$' ./internal/api/loki/...
 
-# Run the schema DDL and command auto-create integration tests against real
-# ClickHouse containers (spun up via testcontainers-go). `-p=1` keeps the two
-# packages from competing for the same Docker substrate. Requires Docker and is
-# gated behind `integration`, so regular `just test` stays container-free.
+# Run the schema DDL, command auto-create and e2e-seeder integration tests
+# against real ClickHouse containers (spun up via testcontainers-go). The seeder
+# package runs its stale-row DELETEs against the schema cerberus auto-creates.
+# `-p=1` keeps the packages from competing for the same Docker substrate.
+# Requires Docker and is gated behind `integration`, so regular `just test`
+# stays container-free.
 
-# Run the schema DDL and auto-create integration tests on real ClickHouse. Needs Docker.
+# Run the schema DDL, auto-create and seeder integration tests on real ClickHouse. Needs Docker.
 schema-ddl-test:
-    @just _pull-retry {{CH_TEST_IMAGE}} {{CH_TEST_IMAGE_PRIOR}} {{CH_SCHEMA_TEXT_INDEX_IMAGE}} {{CH_NESTED_TTL_PRE_FIX_IMAGE}}
-    go test -timeout 20m -p=1 -race -tags=integration ./internal/schema/ddl/... ./cmd/cerberus/...
+    @just _pull-retry {{CH_TEST_IMAGE}} {{CH_TEST_IMAGE_PRIOR}} {{CH_SCHEMA_TEXT_INDEX_IMAGE}} {{CH_NESTED_TTL_PRE_FIX_IMAGE}} {{CH_MIN_SUPPORTED_IMAGE}}
+    go test -timeout 20m -p=1 -race -tags=integration ./internal/schema/ddl/... ./cmd/cerberus/... ./test/e2e/seed/cmd/seed/...
 
 # Run the ClickHouse upgrade-compatibility integration tests against real
 # ClickHouse containers: the on-disk format across a mixed 26.6/26.8 rollout

@@ -15,6 +15,7 @@ import (
 	tcclickhouse "github.com/testcontainers/testcontainers-go/modules/clickhouse"
 
 	"github.com/tsouza/cerberus/internal/schema/ddl"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // replicatedServerConfig is a single-node ClickHouse config that turns on an
@@ -127,12 +128,10 @@ func startClickHouseReplicatedImage(t *testing.T, image string) driver.Conn {
 		tcclickhouse.WithPassword("cerberus"),
 		tcclickhouse.WithConfigFile(cfgPath),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = container.Terminate(context.Background())
-	})
 
 	host, err := container.Host(ctx)
 	if err != nil {
