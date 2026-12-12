@@ -175,7 +175,8 @@ const (
 // must agree on, each on /api/v1/labels and on
 // /api/v1/label/<metaNamesFormLabel>/values: an exact name, regexes reading
 // each stored-name form as written, a regex beside a label matcher, a
-// negated regex, and several match[] at once. A regex reading a name only
+// negated regex, several match[] at once, and a name no series carries,
+// which both answer with no label at all. A regex reading a name only
 // through cerberus's metric-name-grammar normalisation has no reference
 // answer, and none is asked for here.
 //
@@ -196,6 +197,7 @@ func dataShapes() []dataShape {
 		{"regex beside a label matcher", []string{`{__name__=~"compat.*", ` + metaNamesFormLabel + `!="plain"}`}},
 		{"negated regex", []string{`{__name__!~"compat_meta_plain", job="` + metaNamesJob + `"}`}},
 		{"several match[]", []string{`{__name__="compat_meta_plain"}`, `{__name__=~"compat.meta.dotted"}`}},
+		{"a name with no series", []string{`nonexistent_metadata_metric`}},
 	}
 	nameSelectors := []struct {
 		desc     string
