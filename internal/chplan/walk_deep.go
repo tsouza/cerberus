@@ -32,11 +32,13 @@ package chplan
 func nodeExprs(n Node, visit func(Expr)) {
 	switch v := n.(type) {
 	case *Scan, *OneRow, *StepGrid, *NestedSetAnnotate, *SearchTraceLimit, *ChosenTraces,
-		*Limit, *AbsentOverTime, *RangeLWR, *RangeWindowStaleResample,
+		*Limit, *AbsentOverTime, *RangeLWR,
 		*MetricsSecondStage, *InfoJoin, *UnionAll,
 		*CrossJoin, *StructuralJoin, *SetOperation:
 		// Nodes with no Expr-typed field. Their plan subtrees are entirely
 		// reachable through Children().
+	case *RangeWindowStaleResample:
+		visitExpr(v.MergeName, visit)
 	case *VectorJoin:
 		visitExpr(v.Match.Names.Wire, visit)
 	case *HistogramVectorJoin:

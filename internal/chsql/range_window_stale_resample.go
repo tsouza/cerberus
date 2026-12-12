@@ -13,6 +13,15 @@ import (
 // functions gate as timeSeriesRateToGrid).
 const nativeResampleFn = "timeSeriesResampleToGridWithStaleness"
 
+// nativeResampleStateFn and nativeResampleMergeFn are [nativeResampleFn]'s
+// partial-state combinator pair, which a merging
+// [chplan.RangeWindowStaleResample] builds and merges per series name
+// ([mergedStaleResampleFrag]).
+const (
+	nativeResampleStateFn = "timeSeriesResampleToGridWithStalenessState"
+	nativeResampleMergeFn = "timeSeriesResampleToGridWithStalenessMerge"
+)
+
 // emitRangeWindowStaleResample renders a chplan.RangeWindowStaleResample — the
 // experimental ClickHouse-native lowering of a range-mode bare instant-vector
 // selector (the staleness / instant-vector-selection shape). It produces
@@ -90,9 +99,10 @@ func (e *emitter) emitRangeWindowStaleResample(r *chplan.RangeWindowStaleResampl
 	// — the compiled C++ aggregate returning the per-grid-point latest in-window
 	// value as Array(Nullable(Float64)). Two paren groups (params then args),
 	// rendered by Parametric.
+	resampleParams := []Frag{startFrag, endFrag, InlineLit(stepSeconds), InlineLit(stalenessSeconds)}
 	gridAgg := Parametric(
 		nativeResampleFn,
-		[]Frag{startFrag, endFrag, InlineLit(stepSeconds), InlineLit(stalenessSeconds)},
+		resampleParams,
 		timestampDateTime64(Col(columns.Timestamp)),
 		Col(columns.Value),
 	)
@@ -118,11 +128,17 @@ func (e *emitter) emitRangeWindowStaleResample(r *chplan.RangeWindowStaleResampl
 	}
 
 	// Inner SELECT — one row per series carrying the (grid, grid_ts) pair.
+	// A merging node aggregates each stored series' resample STATE here and
+	// merges the states of one series name below (mergedStaleResampleFrag).
 	inner := NewQuery().From(innerSub)
 	inner.Select(Col(columns.MetricName))
 	inner.Select(Col(columns.Attributes))
-	inner.Select(As(gridAgg, nativeGridArrayAlias))
-	inner.Select(As(gridTS, nativeGridTSAlias))
+	if r.MergeName == nil {
+		inner.Select(As(gridAgg, nativeGridArrayAlias))
+		inner.Select(As(gridTS, nativeGridTSAlias))
+	} else {
+		inner.Select(As(Parametric(nativeResampleStateFn, resampleParams, timestampDateTime64(Col(columns.Timestamp)), Col(columns.Value)), nativeGridStateAlias))
+	}
 	// Prune the inner scan to the offset-shifted half-open grid span
 	// `(Start - Offset - Lookback, End - Offset]` BEFORE the per-series
 	// GROUP BY so ClickHouse skips granules outside the eval window — the
@@ -131,11 +147,15 @@ func (e *emitter) emitRangeWindowStaleResample(r *chplan.RangeWindowStaleResampl
 	// kept for a single uniform contract with the fan-out shapes).
 	maybePushRangeScanTimeBound(inner, columns.Timestamp, r.Start, r.End, offsetNS, r.Lookback.Nanoseconds())
 	inner.GroupBy(Col(columns.MetricName), Col(columns.Attributes))
+	grids := inner.Frag()
+	if r.MergeName != nil {
+		grids = mergedStaleResampleFrag(r.MergeName, columns, grids, resampleParams, gridTS)
+	}
 
 	// Outer SELECT — explode the parallel arrays in lockstep, drop NULL cells,
 	// cast to a non-nullable Float64, and surface anchor_ts under the schema
 	// timestamp column name (the canonical 4-column Sample contract).
-	outer := NewQuery().From(inner.Frag())
+	outer := NewQuery().From(grids)
 	outer.Select(Col(columns.MetricName))
 	outer.Select(Col(columns.Attributes))
 	outer.Select(As(nativeAnchorTimestampFrag(), columns.Timestamp))
@@ -148,3 +168,31 @@ func (e *emitter) emitRangeWindowStaleResample(r *chplan.RangeWindowStaleResampl
 
 	return e.emitSelect(outer)
 }
+
+// mergedStaleResampleFrag merges states, one resample state per stored
+// series ([nativeGridStateAlias]), into one grid per series name — mergeName
+// over the stored name — and label set: the grid of the union of their
+// samples, beside the anchor axis gridTS. It runs over one row per stored
+// series, never per sample.
+func mergedStaleResampleFrag(mergeName chplan.Expr, columns chplan.StaleResampleColumns, states Frag, params []Frag, gridTS Frag) Frag {
+	name := func(b *Builder) { _ = b.Expr(mergeName) }
+	// The merged name rides under its own alias and is renamed one level
+	// up: aliased as the stored-name column in the SELECT that groups by
+	// it, the alias would shadow the column the GROUP BY key reads.
+	merged := NewQuery().From(states)
+	merged.Select(As(name, nativeMergedNameAlias))
+	merged.Select(Col(columns.Attributes))
+	merged.Select(As(Parametric(nativeResampleMergeFn, params, Col(nativeGridStateAlias)), nativeGridArrayAlias))
+	merged.Select(As(gridTS, nativeGridTSAlias))
+	merged.GroupBy(name, Col(columns.Attributes))
+	renamed := NewQuery().From(merged.Frag())
+	renamed.Select(As(Col(nativeMergedNameAlias), columns.MetricName))
+	renamed.Select(Col(columns.Attributes))
+	renamed.Select(Col(nativeGridArrayAlias))
+	renamed.Select(Col(nativeGridTSAlias))
+	return renamed.Frag()
+}
+
+// nativeMergedNameAlias is the series name a merging resample groups its
+// stored names' states by ([mergedStaleResampleFrag]).
+const nativeMergedNameAlias = "merged_name"

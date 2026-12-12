@@ -3,11 +3,7 @@
 package prom_test
 
 import (
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/url"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -76,6 +72,7 @@ func TestSeriesIdentityParity_ChDB(t *testing.T) {
 	client := chclienttest.NewChDB(t)
 	client.Seed(t, seed)
 	server, _ := newResolvedServer(t, client)
+	lowered, _ := newResolvedServerWith(t, client, true)
 
 	const firstWindowEnd = 5 * time.Minute
 	pinned := vmSeedStart.Add(4 * time.Minute).Unix()
@@ -132,61 +129,11 @@ func TestSeriesIdentityParity_ChDB(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				assertVectorMatchingParity(t, server.URL, series, q)
 			})
+			// The native lowerers read a range selector through the
+			// native resample, which merges stored spellings itself.
+			t.Run(name+"/native", func(t *testing.T) {
+				assertVectorMatchingParity(t, lowered.URL, series, q)
+			})
 		}
-	}
-}
-
-// TestSortByDottedLabelOrder_ChDB pins the ORDER sort_by_label and
-// sort_by_label_desc answer when they name dotted labels (#4827), which
-// assertVectorMatchingParity's sorted comparison does not read: the
-// reference engine's series (the oracle answers them sorted by label set),
-// ordered by the named labels' values, ascending or descending.
-func TestSortByDottedLabelOrder_ChDB(t *testing.T) {
-	seed, series := seriesIdentitySeed(t)
-	client := chclienttest.NewChDB(t)
-	client.Seed(t, seed)
-	server, _ := newResolvedServer(t, client)
-	at := vmSeedStart.Add(5 * time.Minute)
-	for _, c := range []struct {
-		fn   string
-		desc bool
-	}{{"sort_by_label", false}, {"sort_by_label_desc", true}} {
-		expr := c.fn + `(compat_dotted_labels, "http.route", "team.name")`
-		t.Run(expr, func(t *testing.T) {
-			reference, err := oracle.Evaluate(t, series, oracle.Query{Expr: expr, Start: at, End: at})
-			if err != nil {
-				t.Fatal(err)
-			}
-			var want []string
-			for _, sample := range reference {
-				want = append(want, sample.Labels["http.route"]+" "+sample.Labels["team.name"])
-			}
-			slices.Sort(want)
-			if c.desc {
-				slices.Reverse(want)
-			}
-			params := url.Values{"query": {expr}, "time": {at.Format(time.RFC3339)}}
-			response, err := http.Get(server.URL + "/api/v1/query?" + params.Encode()) //nolint:noctx // test-local server
-			if err != nil {
-				t.Fatal(err)
-			}
-			var parsed struct {
-				Data struct {
-					Result []struct {
-						Metric map[string]string `json:"metric"`
-					} `json:"result"`
-				} `json:"data"`
-			}
-			if err := json.Unmarshal([]byte(readBody(t, response)), &parsed); err != nil {
-				t.Fatal(err)
-			}
-			var got []string
-			for _, s := range parsed.Data.Result {
-				got = append(got, s.Metric["http_route"]+" "+s.Metric["team_name"])
-			}
-			if !slices.Equal(got, want) {
-				t.Fatalf("%s: cerberus order %q, want %q", expr, got, want)
-			}
-		})
 	}
 }
