@@ -15,10 +15,22 @@
   - query: 'count_over_time(compat.meta.dotted[5m])'
   - query: 'compat.meta.dotted{form="dotted"} * 2'
   - query: 'compat_méta_utf8 * 1'
-  - query: 'sum by (form.kind) (compat.meta.dotted)'
-  # A dotted label name works in a matcher and a matching list.
-  - query: 'count(demo_num_cpus{instance.name=""})'
-  - query: 'sum(demo_num_cpus) + on (team.name) count(demo_num_cpus)'
+  # A dotted label name names the stored label in a matcher, a grouping
+  # list, a matching list and a label function's arguments: the
+  # compat_dotted_labels series (cmd/seed) hold service.name, team.name and
+  # http.route. Cerberus answers a dotted label name under its Prometheus
+  # spelling (http_route), so a case whose answer keeps such a label is a
+  # declared difference from both references.
+  - query: 'compat_dotted_labels{http.route="/users"}'
+  - query: 'count(compat_dotted_labels{http.route="/users"})'
+  - query: 'count(compat_dotted_labels{service.name="svc-api"})'
+  - query: 'sum by (http.route) (compat_dotted_labels)'
+  - query: 'sum by ("http.route") (compat_dotted_labels)'
+  - query: 'sum by (service.name) (compat_dotted_labels)'
+  - query: 'count without (service.name, http.route) (compat_dotted_labels)'
+  - query: 'sum by (team.name) (compat_dotted_labels) / on (team.name) count by (team.name) (compat_dotted_labels)'
+  - query: 'compat_dotted_labels * on (team.name, http.route) group_left () compat_dotted_labels'
+  - query: 'count by (route) (label_replace(compat_dotted_labels, "route", "$1", "http.route", "(.*)"))'
   - query: "sum(up) # it's a comment\n+ sum(compat.meta.dotted)"
   # A quote inside a `#` comment leaves the string literals after it alone.
   - query: "# don't count health checks\ndemo_memory_usage_bytes{instance=~'nothing|demo.promlabs.com:10000'}"

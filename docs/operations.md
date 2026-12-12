@@ -589,11 +589,18 @@ selector, `sum`/`avg by(...)`/`without(...)` aggregations, the matcher `WHERE`,
 Keys are sanitized dot→underscore on the wire for Prometheus legality
 (`k8s.namespace.name` → `k8s_namespace_name`); a matcher like
 `{k8s_namespace_name="prod"}` reverses the sanitized name through the
-dot↔underscore candidate chain to filter the stored dotted key. On a key
-collision the per-datapoint `Attributes` value **wins** over the
-`ResourceAttributes` value (the Prometheus convention that a datapoint label
-overrides a resource label); the dedicated `service.name` → `ServiceName`-column
-handling is preserved.
+dot↔underscore candidate chain to filter the stored dotted key. A label name a
+query writes outside a matcher — in a `by`, `without`, `on`, `ignoring`,
+`group_left` or `group_right` list, as `count_values`' label, or as a label
+argument of `label_replace`, `label_join`, `sort_by_label` or
+`sort_by_label_desc` — names the label under its sanitized spelling, so
+`sum by (k8s.namespace.name)` groups as `sum by (k8s_namespace_name)` does and
+answers the label as `k8s_namespace_name`. On a key collision the
+per-datapoint `Attributes` value **wins** over the `ResourceAttributes` value
+(the Prometheus convention that a datapoint label overrides a resource label).
+The dedicated `ServiceName` column answers `service_name` wherever it holds a
+value; a row whose column is empty answers the `service.name` (or
+`service_name`) its attributes hold.
 
 **Cardinality.** Promote-all is **unbounded by design**: high-churn resource
 keys (`k8s.pod.name`, `k8s.pod.uid`, `host.id`) become labels and multiply
