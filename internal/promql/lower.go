@@ -1411,10 +1411,7 @@ func lowerVectorSelector(v *parser.VectorSelector, s schema.Metrics, ctx lowerCt
 		valueExpr = staleMarkerValueExpr(valueExpr, staleMode, s)
 	}
 	nameExpr := selectorMetricNameExpr(metricName, route, ctx, s)
-	spellings := spellingsOne
-	if metricName == "" {
-		spellings = spellingsVary
-	}
+	spellings := selectorSpellingsOf(metricName)
 	if pred != nil && !isIdentitySelectorProjection(nameExpr, selectorAttributesExpr(attrCtx, s), valueExpr, s) {
 		selectorInput = &chplan.Filter{Input: selectorInput, Predicate: pred}
 		pred = nil

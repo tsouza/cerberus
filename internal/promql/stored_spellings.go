@@ -29,6 +29,15 @@ const (
 	spellingsVary
 )
 
+// selectorSpellingsOf is the spellings of a selector whose `__name__`
+// equality selects metricName, empty for an unpinned selector.
+func selectorSpellingsOf(metricName string) selectorSpellings {
+	if metricName == "" {
+		return spellingsVary
+	}
+	return spellingsOne
+}
+
 // spellingMergeAliases are the internal aliases of [mergeStoredSpellings]'s
 // aggregate, apart from every column it reads so no alias shadows one.
 const (
