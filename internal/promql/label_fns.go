@@ -17,10 +17,12 @@ import (
 // into a Project that rewrites the Attributes Map(String, String) via a
 // chplan.LabelReplace expression. PromQL's parser already validates the
 // arg shape (5 args; arg 0 is an instant-vector; args 1..4 are
-// StringLiterals), but the parser's static check lives behind
-// `parser.Check` which `parser.ParseExpr` does not run on lone Calls in
-// every code path — so we re-assert the StringLiteral shape here with
-// clear errors instead of panicking on a bad cast.
+// string-typed, a string literal possibly in parentheses), but the
+// parser's static check lives behind `parser.Check` which
+// `parser.ParseExpr` does not run on lone Calls in every code path — so
+// [stringArg] re-asserts the shape here with clear errors instead of
+// panicking on a bad cast, and [checkLabelReplaceArgs] applies
+// reference's argument checks.
 func lowerLabelReplace(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	return lowerLabelCall(c, s, func() (chplan.Node, error) { return lower(c.Args[0], s, ctx) })
 }
@@ -54,6 +56,9 @@ func labelReplaceAttributesBuilder(c *parser.Call) (func(chplan.Expr) chplan.Exp
 	}
 	regex, err := stringArg(c.Args[4], "label_replace", "regex")
 	if err != nil {
+		return nil, err
+	}
+	if err := checkLabelReplaceArgs(dst, regex); err != nil {
 		return nil, err
 	}
 
@@ -149,6 +154,9 @@ func labelJoinAttributesBuilder(c *parser.Call) (func(chplan.Expr) chplan.Expr, 
 		}
 		srcs = append(srcs, src)
 	}
+	if err := checkLabelJoinArgs(dst, srcs); err != nil {
+		return nil, err
+	}
 
 	return func(input chplan.Expr) chplan.Expr {
 		return &chplan.LabelJoin{
@@ -162,15 +170,18 @@ func labelJoinAttributesBuilder(c *parser.Call) (func(chplan.Expr) chplan.Expr, 
 
 // stringArg extracts a static string literal from a Call argument,
 // returning a clear error pointing at the call and parameter when the
-// argument isn't a parser.StringLiteral. PromQL's parser only accepts
-// static strings for these positions, so this guards against an
-// upstream parser shape change without panicking.
+// argument isn't one. PromQL's parser only accepts string-typed
+// expressions for these positions, and a string-typed expression is a
+// string literal, possibly parenthesised: reference evaluation unwraps
+// the parentheses around every call argument before it reads the string
+// (prometheus/promql/engine.go, preprocessExprHelper), so a parenthesised
+// literal is accepted here exactly as a bare one is ([tryStringLiteral]).
 func stringArg(e parser.Expr, fnName, paramName string) (string, error) {
-	sl, ok := e.(*parser.StringLiteral)
+	v, ok := tryStringLiteral(e)
 	if !ok {
 		return "", fmt.Errorf("promql: %s(%s) requires a string literal, got %T", fnName, paramName, e)
 	}
-	return sl.Val, nil
+	return v, nil
 }
 
 // projectAttributesOverInner preserves the wrapper's name and live mixed

@@ -95,6 +95,13 @@ branch as shields.io badge JSON; the README shows them live. On
   histograms, whose data upstream's float-only demo fixture never carries.
   The case count is reconstructed as `heads.prometheus.total` from
   [`compatibility/parity-baseline/`](../compatibility/parity-baseline/manifest.json).
+- **Error answers**: the upstream tester checks only that a `should_fail`
+  case fails. A cerberus-owned case that also carries `expect_status` and
+  `expect_error_type` pins the reference's exact answer, and
+  `compatibility/prometheus/cmd/error-parity` requires both backends to give
+  it, failing the harness on a mismatch (report:
+  `compatibility/prometheus/error-parity.json`). The assembled document
+  handed to the upstream tester carries neither key.
 - **Native-histogram merge width**: a merge of exponential histograms —
   `sum()` / `avg()` across series, `histogram_quantile()` over an
   aggregate, `histogram + histogram` — whose natural bucket range at the

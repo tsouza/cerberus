@@ -1,0 +1,35 @@
+{
+  "entries": [
+    {
+      "head": "promql",
+      "site": "internal/promql/label_validation.go:checkLabelReplaceArgs#c222acdd",
+      "message": "invalid destination label name in label_replace(): %s",
+      "class": "rejection",
+      "trigger_query": "label_replace(demo_num_cpus, \"\", \"$1\", \"instance\", \"(.*)\")",
+      "evidence": {
+        "guard": [
+          "past returning if !qlcommon.LabelReplaceRegexCompiles(regex)",
+          "if !model.UTF8Validation.IsValidLabelName(dst)"
+        ],
+        "callers": [
+          "labelReplaceAttributesBuilder"
+        ]
+      }
+    },
+    {
+      "head": "promql",
+      "site": "internal/promql/label_validation.go:checkLabelReplaceArgs#f2f79b1d",
+      "message": "invalid regular expression in label_replace(): %s",
+      "class": "rejection",
+      "trigger_query": "label_replace(demo_num_cpus, \"job\", \"value-$1\", \"src\", \"(.*\")",
+      "evidence": {
+        "guard": [
+          "if !qlcommon.LabelReplaceRegexCompiles(regex)"
+        ],
+        "callers": [
+          "labelReplaceAttributesBuilder"
+        ]
+      }
+    }
+  ]
+}

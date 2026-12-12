@@ -104,7 +104,7 @@ func TestLower_Aggregate_Errors(t *testing.T) {
 		{
 			name:    "count_values rejects empty label",
 			query:   `count_values("", up)`,
-			wantErr: "non-empty label name",
+			wantErr: `invalid label name ""`,
 		},
 	}
 	for _, tc := range cases {

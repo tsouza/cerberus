@@ -45,9 +45,12 @@
   - query: 'label_replace(demo_num_cpus, "job", "value-$1", "instance", "non-matching-regex")'
     # label_replace drops labels that are set to empty values.
   - query: 'label_replace(demo_num_cpus, "job", "", "dst", ".*")'
-    # label_replace fails when the regex is invalid.
+    # label_replace fails when the regex is invalid, as an evaluation error
+    # (422, errorType execution), before reading any series.
   - query: 'label_replace(demo_num_cpus, "job", "value-$1", "src", "(.*")'
     should_fail: true
+    expect_status: 422
+    expect_error_type: execution
     # The reference Prometheus accepts UTF-8 label names by default
     # (https://prometheus.io/docs/prometheus/latest/feature_flags/#utf-8-label-name-support),
     # so a destination label such as `~invalid`, or an empty source label, is

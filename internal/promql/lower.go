@@ -5766,32 +5766,38 @@ func lowerAggregate(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx) (ch
 
 // wrapQuantilePhiGuard applies PromQL's quantile phi-domain rules to
 // the aggregate's output Value. A literal out-of-range phi folds to
-// the ±Inf / NaN constant at lowering time (outOfRangePhiInf); a
-// computed phi resolves the same rules at runtime — buildAggFunc bound
-// a sanitised phi parameter (sentinel 0.5 when out of domain), and the
-// guard projects NaN / -Inf / +Inf over the sentinel quantile per
-// Prom's quantile() helper. The phi expression is re-lowered here —
-// CH caches scalar subqueries, so the repeated reference costs one
-// evaluation per statement.
+// the ±Inf / NaN constant at lowering time (outOfRangePhiInf). A
+// computed phi buildAggFunc bound as the aggregate's sanitised
+// parameter (sentinel 0.5 when out of domain) is re-lowered here, with
+// the same binding, and the guard projects NaN / -Inf / +Inf over the
+// sentinel quantile per Prom's quantile() helper. Any other computed
+// phi's aggregate collected each group's values, and the quantile,
+// domain rules included, is applied to them at the phi each row's step
+// evaluates to ([perStepQuantileValueExpr]); the rows carry their step's
+// timestamp, which a per-step phi reads.
 func wrapQuantilePhiGuard(wrapped chplan.Node, a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
-	if phi, ok := tryScalarLiteral(a.Param); ok {
+	if !quantilePhiComputed(a) {
+		phi, _ := tryScalarLiteral(a.Param)
 		if infValue, outOfRange := outOfRangePhiInf(phi); outOfRange {
 			return projectValueOverInner(wrapped, s, derivedSampleProjectionLayout(wrapped), func(sampleRoleRefs) chplan.Expr { return &chplan.LitFloat{V: infValue} }), nil
 		}
 		return wrapped, nil
 	}
-	// Pinned, because the aggregate this guards reads phi through
-	// [sanitizedPhiParamExpr], which is pinned by ClickHouse's
-	// constant-parameter rule. The two halves must read the SAME phi: a
-	// per-step guard beside a statement-wide aggregate would let an
-	// in-range step pass the 0.5 sentinel the aggregate computed with
-	// straight through as if it were the real quantile.
-	phiE, err := lowerScalarArg(a.Param, s, ctx.withPinnedScalars())
+	phiE, constant, err := quantileConstantPhi(a, s, ctx)
+	if err != nil {
+		return nil, err
+	}
+	if constant {
+		return projectValueOverInner(wrapped, s, derivedSampleProjectionLayout(wrapped), func(refs sampleRoleRefs) chplan.Expr {
+			return outOfRangePhiGuardExpr(phiE, refs.Value)
+		}), nil
+	}
+	phiE, err = lowerScalarArg(a.Param, s, ctx)
 	if err != nil {
 		return nil, err
 	}
 	return projectValueOverInner(wrapped, s, derivedSampleProjectionLayout(wrapped), func(refs sampleRoleRefs) chplan.Expr {
-		return outOfRangePhiGuardExpr(phiE, refs.Value)
+		return perStepQuantileValueExpr(refs.Value, phiE)
 	}), nil
 }
 
@@ -5846,12 +5852,9 @@ func wrapQuantilePhiGuard(wrapped chplan.Node, a *parser.AggregateExpr, s schema
 // than letting the later one win, from producing a map with two values
 // for `<label>`.
 func lowerCountValues(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
-	label, ok := tryStringLiteral(a.Param)
-	if !ok {
-		return nil, fmt.Errorf("promql: count_values requires a string-literal label name as the first arg")
-	}
-	if label == "" {
-		return nil, fmt.Errorf("promql: count_values requires a non-empty label name")
+	label, err := countValuesLabel(a)
+	if err != nil {
+		return nil, err
 	}
 
 	// count_values over an expression whose result has already crossed the
@@ -7256,22 +7259,22 @@ func buildAggFunc(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx) (chpl
 				Alias:  s.ValueColumn,
 			}, nil
 		}
-		// Computed phi (`quantile(scalar(x), v)`): bind phi as a
-		// scalar-subquery parameter. CH accepts a scalar subquery in
-		// the aggregate-parameter position (it folds to a constant
-		// during query analysis), but errors at runtime on a phi
-		// outside [0, 1] — sanitizedPhiParamExpr clamps the parameter
-		// to a 0.5 sentinel for the out-of-domain cases and
-		// lowerAggregate post-wraps the output Value through
-		// outOfRangePhiGuardExpr (NaN phi → NaN, phi<0 → -Inf,
-		// phi>1 → +Inf) so the sentinel quantile is never observed —
-		// the same split as the literal path, resolved at runtime.
-		// ClickHouse requires a parameterised aggregate's parameter to be a
-		// CONSTANT expression, so the phi in `quantile(<phi>)(Value)` cannot
-		// reference a per-row anchor and binds once per statement here.
-		phiE, err := lowerScalarArg(a.Param, s, ctx.withPinnedScalars())
+		// Computed phi (`quantile(scalar(x), v)`, `quantile(time(), v)`).
+		// In a single-step lowering it binds once as a scalar-subquery
+		// parameter ([quantileConstantPhi]): CH accepts a scalar subquery in the
+		// aggregate-parameter position, but errors at runtime on a phi
+		// outside [0, 1], so sanitizedPhiParamExpr clamps it to a 0.5
+		// sentinel and wrapQuantilePhiGuard maps the out-of-domain cases
+		// to NaN / -Inf / +Inf (outOfRangePhiGuardExpr) — the literal
+		// path's split, resolved at runtime. Otherwise the group collects
+		// its values and wrapQuantilePhiGuard applies the quantile at each
+		// step's level ([perStepQuantileAggFunc]).
+		phiE, constant, err := quantileConstantPhi(a, s, ctx)
 		if err != nil {
 			return chplan.AggFunc{}, err
+		}
+		if !constant {
+			return perStepQuantileAggFunc(valueArg, s.ValueColumn), nil
 		}
 		return chplan.AggFunc{
 			Fn:     chplan.FnQuantile,

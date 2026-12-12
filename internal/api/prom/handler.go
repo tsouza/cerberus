@@ -1321,6 +1321,14 @@ func classifyDrainError(err error) error {
 	return &apiError{Kind: ErrInternal, Err: err, Status: http.StatusBadGateway}
 }
 
+// isRefusal reports whether err is the refusal of kind the shared refusal
+// classifier (httperr.ClassifyRefusal) recognises, the list the Loki and
+// Tempo heads read too.
+func isRefusal(err error, kind httperr.RefusalKind) bool {
+	r, ok := httperr.ClassifyRefusal(err)
+	return ok && r.Kind == kind
+}
+
 // throwIfMessageMatches reports whether err carries msg as a throwIf guard's
 // message. chclient.GuardExceptionMessage verifies the exception code and extracts
 // its message on both typed production dials and the untyped chDB path.
@@ -1433,7 +1441,7 @@ func classifyThrowIfGuardError(err error) *apiError {
 	// Upstream raises it while building its match groups, refusing to pick a
 	// winner, so it is a 422 errorType=execution here too with upstream's
 	// verbatim wording.
-	case throwIfMessageMatches(err, chplan.ManyToManyMatchMessage):
+	case isRefusal(err, httperr.RefusalManyToManyMatch):
 		return &apiError{
 			Kind:   ErrExecution,
 			Err:    errors.New(chplan.ManyToManyMatchMessage),
@@ -1717,6 +1725,18 @@ func classifySentinelError(err error) *apiError {
 	var memLimit *chclient.MemoryLimitError
 	if errors.As(err, &memLimit) {
 		return memoryLimitAPIError(memLimit)
+	}
+	// ClickHouse read-limit refusal (codes 158 and 307, an operator-set
+	// max_rows_to_read / max_bytes_to_read): the same class as the memory
+	// limit above, classified by the refusal list every head shares and
+	// worded the same on every head.
+	if r, ok := httperr.ClassifyRefusal(err); ok && r.Kind == httperr.RefusalReadLimit {
+		return &apiError{
+			Kind:   ErrExecution,
+			Err:    errors.New(httperr.ReadLimitMessage(r)),
+			Status: http.StatusUnprocessableEntity,
+			Reason: telemetry.ReasonResourceExhausted,
+		}
 	}
 	// Wall-clock timeout (open path): the data-plane query hit its
 	// max_execution_time cap (TIMEOUT_EXCEEDED → *QueryTimeoutError) or

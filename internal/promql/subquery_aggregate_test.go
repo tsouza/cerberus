@@ -45,7 +45,7 @@ func TestLowerSubquery_Aggregate_Errors(t *testing.T) {
 		{
 			name:    "count_values requires non-empty label",
 			query:   `max_over_time(count_values("", up)[5m:1m])`,
-			wantErr: "non-empty label name",
+			wantErr: `invalid label name ""`,
 		},
 	}
 	for _, tc := range cases {

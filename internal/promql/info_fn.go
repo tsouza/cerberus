@@ -233,6 +233,19 @@ func lowerInfoNonStaticBase(
 		return lowerInfoJoin(base, true, nameMatchers, dataMatchers, s, ctx)
 	}
 
+	// A derived base — a name-dropping range function such as rate(), or an
+	// aggregation — publishes no MetricName column: every series it yields
+	// carries the empty name ([chplan.IsDerivedShape]), so ignore-set
+	// membership is decidable here exactly as for a pinned selector name,
+	// and the query-time split below, which reads the column, does not
+	// apply.
+	if chplan.IsDerivedShape(base, canonicalSampleColumns(s)) {
+		if matchesEveryNameMatcher(nameMatchers, "") {
+			return base, nil
+		}
+		return lowerInfoJoin(base, false, nameMatchers, dataMatchers, s, ctx)
+	}
+
 	// Undecidable statically (the base selects several metric names, or is
 	// an expression rather than a selector) — split at query time.
 	join, err := lowerInfoJoin(

@@ -427,7 +427,7 @@ func pinnedEnv(ts *int64, startOrEnd parser.ItemType, offset time.Duration, env 
 			if instant, wrapped := promPinnedInstant(env.ev, pin, offset); wrapped {
 				at := time.UnixMilli(instant).UTC()
 				env.known, env.lo, env.hi = true, at, at
-				env.wrapped, env.pin = true, time.UnixMilli(pin).UTC().Add(-offset)
+				env.wrapped, env.pin = true, offsetInstant(time.UnixMilli(pin).UTC(), offset)
 				return env, promAtOffset(env.ev, pin, offset)
 			}
 		}
@@ -443,13 +443,27 @@ func pinnedEnv(ts *int64, startOrEnd parser.ItemType, offset time.Duration, env 
 		env.known = !env.end.IsZero()
 		env.lo, env.hi = env.end, env.end
 	}
-	env.lo = env.lo.Add(-offset)
-	env.hi = env.hi.Add(-offset)
+	env.lo = offsetInstant(env.lo, offset)
+	env.hi = offsetInstant(env.hi, offset)
 	if pinned(ts, startOrEnd) {
 		env.wrapped = false
 		return env, promPinOffset(ts, startOrEnd, offset, env)
 	}
 	return env, offset
+}
+
+// offsetInstant returns the instant a node evaluated at t with the given
+// offset reads at, t minus offset. The offset math.MinInt64 nanoseconds,
+// which the parser produces for `offset nan` and for a number of seconds
+// past the duration range, has no negation in time.Duration: negating it
+// leaves it unchanged and would move the instant back by 292 years where
+// Prometheus, subtracting milliseconds, moves it forward. Its negation is
+// therefore added as math.MaxInt64 nanoseconds plus one.
+func offsetInstant(t time.Time, offset time.Duration) time.Time {
+	if offset == math.MinInt64 {
+		return t.Add(math.MaxInt64).Add(time.Nanosecond)
+	}
+	return t.Add(-offset)
 }
 
 // promPinOffset is the offset Prometheus evaluates a pinned node with when

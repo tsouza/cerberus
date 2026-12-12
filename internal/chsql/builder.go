@@ -2326,7 +2326,7 @@ func InlineLit(v any) Frag {
 			if writeInlineNonFinite(b, x) {
 				break
 			}
-			b.sb.WriteString(strconv.FormatFloat(x, 'f', -1, 64))
+			b.sb.WriteString(floatLiteralText(x))
 		case string:
 			b.sb.WriteByte('\'')
 			for i := 0; i < len(x); i++ {
@@ -2341,6 +2341,26 @@ func InlineLit(v any) Frag {
 			panic(fmt.Sprintf("chsql: InlineLit unsupported type %T", v))
 		}
 	}
+}
+
+// chMaxNumberLiteralLength is the longest numeric literal ClickHouse's SQL
+// parser accepts: ParserNumber's MAX_LENGTH_OF_NUMBER
+// (src/Parsers/ExpressionElementParsers.cpp), which refuses a longer token
+// with a syntax error. Positional-notation text for a double needs up to
+// 2+323+17 characters (a subnormal), so it can run past the limit.
+const chMaxNumberLiteralLength = 319
+
+// floatLiteralText renders a finite float64 as ClickHouse numeric-literal
+// text that parses back to the same double. Positional notation (no
+// exponent, trailing zeros stripped) is the default; a value whose
+// positional text exceeds chMaxNumberLiteralLength — a subnormal such as
+// 4.9e-324 — is written in the shortest exponent form instead, which
+// ClickHouse parses to the identical double.
+func floatLiteralText(x float64) string {
+	if s := strconv.FormatFloat(x, 'f', -1, 64); len(s) <= chMaxNumberLiteralLength {
+		return s
+	}
+	return strconv.FormatFloat(x, 'e', -1, 64)
 }
 
 // Render materialises a standalone Frag into (sql, args) by rendering it

@@ -91,6 +91,7 @@ test/e2e/playwright/playwright-report/
 /compatibility/prometheus/compat-cases-unquoted-names.json
 /compatibility/prometheus/rejection-parity.json
 /compatibility/prometheus/metadata-parity.json
+/compatibility/prometheus/error-parity.json
 /compatibility/prometheus/upstream/promql/cmd/promql-compliance-tester/promql-compliance-tester
 
 # Tier-1 migration substrate: the seeder's manifest is a per-run artifact

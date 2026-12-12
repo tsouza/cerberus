@@ -1,0 +1,30 @@
+{
+  "entries": [
+    {
+      "head": "promql",
+      "site": "internal/promql/label_validation.go:countValuesLabel#49c20b7b",
+      "message": "promql: count_values requires a string-literal label name as the first arg",
+      "class": "internal",
+      "rationale": "the parser's typechecker admits only a string-typed expression as count_values' parameter, and a string-typed expression is a string literal, possibly parenthesised, which tryStringLiteral unwraps; every count_values lowering (lowerCountValues, lowerCountValuesOverMixedExpHistogramSetOp, lowerExpHistogramCountValuesOverPlan, lowerSubqueryOverCountValues) reads its label through countValuesLabel after parsing has run",
+      "evidence": {
+        "guard": [
+          "if !ok"
+        ],
+        "callers": [
+          "lowerCountValues",
+          "lowerCountValuesOverMixedExpHistogramSetOp",
+          "lowerExpHistogramCountValuesOverPlan",
+          "lowerSubqueryOverCountValues"
+        ],
+        "cited": [
+          "countValuesLabel",
+          "lowerCountValues",
+          "lowerCountValuesOverMixedExpHistogramSetOp",
+          "lowerExpHistogramCountValuesOverPlan",
+          "lowerSubqueryOverCountValues",
+          "tryStringLiteral"
+        ]
+      }
+    }
+  ]
+}

@@ -1531,6 +1531,12 @@ type Guard struct {
 	// Check applies the domain to the values Plan produced and returns
 	// the reference-shaped error for a violation, or nil to proceed.
 	Check func(values []float64) error
+	// Confirm, when set, projects the guarded quantity's values at only
+	// the steps the domain applies to. Plan is then a cheaper superset:
+	// when Check rejects Plan's values, the engine runs Confirm and fails
+	// the request only if Check rejects Confirm's values too. A query
+	// whose Plan values are in domain never pays for Confirm.
+	Confirm chplan.Node
 }
 
 // Narrowing is a plan that answers a query exactly when Probe reads no
@@ -1587,26 +1593,45 @@ func (e *GuardError) Unwrap() error { return e.Err }
 // A guard plan that could not be emitted or executed is an internal
 // failure, not a domain violation, and keeps its own error shape.
 //
-// The values are handed to Check in the order ClickHouse returned them,
-// sorted by timestamp so a domain whose message names the FIRST
-// offending step (double_exponential_smoothing's does) names the same
-// step reference would.
+// The values are handed to Check sorted by timestamp, so a domain whose
+// message names the first offending step (double_exponential_smoothing's
+// does) names the earliest offending step of the guarded quantity.
+//
+// A guard carrying a Confirm plan is judged on Confirm's values once
+// Plan's are rejected; see [Guard.Confirm].
 func (e *Engine) runGuards(ctx context.Context, lang Lang, meta Meta) error {
 	for _, g := range meta.Guards {
-		samples, err := e.runSidePlan(ctx, lang, "guard "+g.Name, g.Plan)
+		err := e.runGuardPlan(ctx, lang, g, g.Plan)
+		if err != nil && g.Confirm != nil {
+			var ge *GuardError
+			if errors.As(err, &ge) {
+				err = e.runGuardPlan(ctx, lang, g, g.Confirm)
+			}
+		}
 		if err != nil {
 			return err
 		}
-		sort.SliceStable(samples, func(i, j int) bool {
-			return samples[i].Timestamp.Before(samples[j].Timestamp)
-		})
-		values := make([]float64, len(samples))
-		for i, s := range samples {
-			values[i] = s.Value
-		}
-		if err := g.Check(values); err != nil {
-			return &GuardError{Guard: g.Name, Err: err}
-		}
+	}
+	return nil
+}
+
+// runGuardPlan runs one of g's plans and applies g's Check to the values
+// it produced, in timestamp order. A rejection is a [GuardError]; a plan
+// that could not run keeps its own error.
+func (e *Engine) runGuardPlan(ctx context.Context, lang Lang, g Guard, plan chplan.Node) error {
+	samples, err := e.runSidePlan(ctx, lang, "guard "+g.Name, plan)
+	if err != nil {
+		return err
+	}
+	sort.SliceStable(samples, func(i, j int) bool {
+		return samples[i].Timestamp.Before(samples[j].Timestamp)
+	})
+	values := make([]float64, len(samples))
+	for i, s := range samples {
+		values[i] = s.Value
+	}
+	if err := g.Check(values); err != nil {
+		return &GuardError{Guard: g.Name, Err: err}
 	}
 	return nil
 }

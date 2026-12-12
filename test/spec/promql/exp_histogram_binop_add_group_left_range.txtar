@@ -1,0 +1,364 @@
+-- query.promql --
+latency_exp_hist + on(service) group_left(region) baseline_exp_hist
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query_range
+scope: full
+-- range_step --
+1m
+-- seed --
+CREATE TABLE otel_metrics_exponential_histogram (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    Count UInt64,
+    Sum Float64,
+    Scale Int32,
+    ZeroCount UInt64,
+    PositiveOffset Int32,
+    PositiveBucketCounts Array(UInt64),
+    NegativeOffset Int32,
+    NegativeBucketCounts Array(UInt64)
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+-- The range-mode sibling of exp_histogram_binop_add_group_left.txtar:
+-- every step merges the "one" side's histogram onto each "many" series,
+-- and each merged sample keeps its step's timestamp. The "many" side
+-- changes between steps so a step that read another step's sample would
+-- show.
+INSERT INTO otel_metrics_exponential_histogram VALUES
+    ('latency_exp_hist',  map('service', 'api', 'pod', 'pod-1'), toDateTime64('2026-01-01 00:00:00', 9), 10, 1.0, 0, 0, 0, [1, 2],   0, []),
+    ('latency_exp_hist',  map('service', 'api', 'pod', 'pod-1'), toDateTime64('2026-01-01 00:02:00', 9), 12, 1.5, 0, 0, 0, [2, 3],   0, []),
+    ('latency_exp_hist',  map('service', 'api', 'pod', 'pod-2'), toDateTime64('2026-01-01 00:00:00', 9), 20, 2.0, 0, 0, 0, [3, 4],   0, []),
+    ('latency_exp_hist',  map('service', 'api', 'pod', 'pod-2'), toDateTime64('2026-01-01 00:03:00', 9), 26, 3.0, 0, 0, 0, [5, 6],   0, []),
+    ('baseline_exp_hist', map('service', 'api', 'region', 'us'), toDateTime64('2026-01-01 00:00:00', 9), 5,  0.5, 0, 0, 0, [10, 20], 0, []),
+    ('baseline_exp_hist', map('service', 'api', 'region', 'us'), toDateTime64('2026-01-01 00:04:00', 9), 7,  0.7, 0, 0, 0, [11, 21], 0, []);
+-- expected_rows --
+[
+  ["", {"pod": "pod-1", "region": "us", "service": "api"}, "2026-01-01T00:00:00Z", 0, 15, 1.5, 0, 0, 0, 0, [11,22], 0, []],
+  ["", {"pod": "pod-1", "region": "us", "service": "api"}, "2026-01-01T00:01:00Z", 0, 15, 1.5, 0, 0, 0, 0, [11,22], 0, []],
+  ["", {"pod": "pod-1", "region": "us", "service": "api"}, "2026-01-01T00:02:00Z", 0, 17, 2, 0, 0, 0, 0, [12,23], 0, []],
+  ["", {"pod": "pod-1", "region": "us", "service": "api"}, "2026-01-01T00:03:00Z", 0, 17, 2, 0, 0, 0, 0, [12,23], 0, []],
+  ["", {"pod": "pod-1", "region": "us", "service": "api"}, "2026-01-01T00:04:00Z", 0, 19, 2.2, 0, 0, 0, 0, [13,24], 0, []],
+  ["", {"pod": "pod-1", "region": "us", "service": "api"}, "2026-01-01T00:05:00Z", 0, 19, 2.2, 0, 0, 0, 0, [13,24], 0, []],
+  ["", {"pod": "pod-2", "region": "us", "service": "api"}, "2026-01-01T00:00:00Z", 0, 25, 2.5, 0, 0, 0, 0, [13,24], 0, []],
+  ["", {"pod": "pod-2", "region": "us", "service": "api"}, "2026-01-01T00:01:00Z", 0, 25, 2.5, 0, 0, 0, 0, [13,24], 0, []],
+  ["", {"pod": "pod-2", "region": "us", "service": "api"}, "2026-01-01T00:02:00Z", 0, 25, 2.5, 0, 0, 0, 0, [13,24], 0, []],
+  ["", {"pod": "pod-2", "region": "us", "service": "api"}, "2026-01-01T00:03:00Z", 0, 31, 3.5, 0, 0, 0, 0, [15,26], 0, []],
+  ["", {"pod": "pod-2", "region": "us", "service": "api"}, "2026-01-01T00:04:00Z", 0, 33, 3.7, 0, 0, 0, 0, [16,27], 0, []],
+  ["", {"pod": "pod-2", "region": "us", "service": "api"}, "2026-01-01T00:05:00Z", 0, 33, 3.7, 0, 0, 0, 0, [16,27], 0, []]
+]
+-- args --
+[0] string = ""
+[1] float64 = 0
+[2] int64 = 0
+[3] int64 = 1
+[4] int64 = 1
+[5] int64 = 1
+[6] int64 = 1
+[7] int64 = 0
+[8] int64 = 1
+[9] int64 = 1
+[10] int64 = 1
+[11] int64 = 1
+[12] int64 = 1
+[13] int64 = 1
+[14] int64 = 0
+[15] int64 = 1
+[16] int64 = 0
+[17] int64 = 0
+[18] int64 = 1
+[19] int64 = -2147483649
+[20] int64 = 1
+[21] int64 = 0
+[22] int64 = 1
+[23] int64 = 1
+[24] int64 = 1
+[25] int64 = 1
+[26] int64 = 0
+[27] int64 = 1
+[28] int64 = 1
+[29] int64 = 1
+[30] int64 = 1
+[31] int64 = 1
+[32] int64 = 1
+[33] int64 = 0
+[34] int64 = 1
+[35] int64 = 0
+[36] int64 = 0
+[37] int64 = 1
+[38] int64 = -2147483649
+[39] int64 = 1
+[40] int64 = 0
+[41] int64 = 1
+[42] int64 = 0
+[43] int64 = 1
+[44] int64 = 0
+[45] int64 = 0
+[46] int64 = 1
+[47] int64 = -2147483649
+[48] int64 = 1
+[49] int64 = 0
+[50] int64 = 1
+[51] int64 = 0
+[52] int64 = 0
+[53] int64 = 1
+[54] int64 = -2147483649
+[55] int64 = 1
+[56] float64 = 160
+[57] string = "region"
+[58] string = "region"
+[59] string = ""
+[60] string = "region"
+[61] string = "region"
+[62] string = "region"
+[63] string = "region"
+[64] string = "region"
+[65] string = "region"
+[66] float64 = 0
+[67] string = "service_name"
+[68] string = "service.name"
+[69] string = "service_name"
+[70] string = "service.name"
+[71] string = "service_name"
+[72] string = ""
+[73] string = "service_name"
+[74] string = "latency_exp_hist"
+[75] string = "latency.exp.hist"
+[76] string = "latency.exp/hist"
+[77] string = "latency.exp_hist"
+[78] string = "latency/exp/hist"
+[79] string = "latency/exp_hist"
+[80] string = "latency_exp.hist"
+[81] string = "latency_exp_hist"
+[82] string = "latency.exp.hist"
+[83] string = "latency.exp/hist"
+[84] string = "latency.exp_hist"
+[85] string = "latency/exp/hist"
+[86] string = "latency/exp_hist"
+[87] string = "latency_exp.hist"
+[88] int64 = 1
+[89] int64 = 0
+[90] string = "region"
+[91] string = "region"
+[92] float64 = 0
+[93] string = "service_name"
+[94] string = "service.name"
+[95] string = "service_name"
+[96] string = "service.name"
+[97] string = "service_name"
+[98] string = ""
+[99] string = "service_name"
+[100] string = "baseline_exp_hist"
+[101] string = "baseline.exp.hist"
+[102] string = "baseline.exp/hist"
+[103] string = "baseline.exp_hist"
+[104] string = "baseline/exp/hist"
+[105] string = "baseline/exp_hist"
+[106] string = "baseline_exp.hist"
+[107] string = "baseline_exp_hist"
+[108] string = "baseline.exp.hist"
+[109] string = "baseline.exp/hist"
+[110] string = "baseline.exp_hist"
+[111] string = "baseline/exp/hist"
+[112] string = "baseline/exp_hist"
+[113] string = "baseline_exp.hist"
+[114] int64 = 1
+[115] int64 = 0
+[116] string = "service"
+[117] string = "service"
+[118] string = "service"
+[119] int64 = 2
+[120] int64 = 4096
+[121] int64 = 2
+[122] int64 = 0
+[123] int64 = 1
+[124] int64 = 0
+[125] int64 = 0
+[126] int64 = 1
+[127] int64 = -2147483649
+[128] int64 = 1
+[129] int64 = 100000
+[130] int64 = 1
+[131] int64 = 0
+[132] int64 = 1
+[133] int64 = 0
+[134] int64 = 0
+[135] int64 = 1
+[136] int64 = -2147483649
+[137] int64 = 1
+[138] int64 = 100000
+[139] int64 = 1
+[140] int64 = 60000000
+[141] int64 = 0
+-- args_optimized --
+[0] string = ""
+[1] float64 = 0
+[2] int64 = 0
+[3] int64 = 1
+[4] int64 = 1
+[5] int64 = 1
+[6] int64 = 1
+[7] int64 = 0
+[8] int64 = 1
+[9] int64 = 1
+[10] int64 = 1
+[11] int64 = 1
+[12] int64 = 1
+[13] int64 = 1
+[14] int64 = 0
+[15] int64 = 1
+[16] int64 = 0
+[17] int64 = 0
+[18] int64 = 1
+[19] int64 = -2147483649
+[20] int64 = 1
+[21] int64 = 0
+[22] int64 = 1
+[23] int64 = 1
+[24] int64 = 1
+[25] int64 = 1
+[26] int64 = 0
+[27] int64 = 1
+[28] int64 = 1
+[29] int64 = 1
+[30] int64 = 1
+[31] int64 = 1
+[32] int64 = 1
+[33] int64 = 0
+[34] int64 = 1
+[35] int64 = 0
+[36] int64 = 0
+[37] int64 = 1
+[38] int64 = -2147483649
+[39] int64 = 1
+[40] int64 = 0
+[41] int64 = 1
+[42] int64 = 0
+[43] int64 = 1
+[44] int64 = 0
+[45] int64 = 0
+[46] int64 = 1
+[47] int64 = -2147483649
+[48] int64 = 1
+[49] int64 = 0
+[50] int64 = 1
+[51] int64 = 0
+[52] int64 = 0
+[53] int64 = 1
+[54] int64 = -2147483649
+[55] int64 = 1
+[56] float64 = 160
+[57] string = "region"
+[58] string = "region"
+[59] string = ""
+[60] string = "region"
+[61] string = "region"
+[62] string = "region"
+[63] string = "region"
+[64] string = "region"
+[65] string = "region"
+[66] float64 = 0
+[67] string = "service_name"
+[68] string = "service.name"
+[69] string = "service_name"
+[70] string = "service.name"
+[71] string = "service_name"
+[72] string = ""
+[73] string = "service_name"
+[74] string = "latency_exp_hist"
+[75] string = "latency.exp.hist"
+[76] string = "latency.exp/hist"
+[77] string = "latency.exp_hist"
+[78] string = "latency/exp/hist"
+[79] string = "latency/exp_hist"
+[80] string = "latency_exp.hist"
+[81] string = "latency_exp_hist"
+[82] string = "latency.exp.hist"
+[83] string = "latency.exp/hist"
+[84] string = "latency.exp_hist"
+[85] string = "latency/exp/hist"
+[86] string = "latency/exp_hist"
+[87] string = "latency_exp.hist"
+[88] int64 = 1
+[89] int64 = 0
+[90] string = "region"
+[91] string = "region"
+[92] float64 = 0
+[93] string = "service_name"
+[94] string = "service.name"
+[95] string = "service_name"
+[96] string = "service.name"
+[97] string = "service_name"
+[98] string = ""
+[99] string = "service_name"
+[100] string = "baseline_exp_hist"
+[101] string = "baseline.exp.hist"
+[102] string = "baseline.exp/hist"
+[103] string = "baseline.exp_hist"
+[104] string = "baseline/exp/hist"
+[105] string = "baseline/exp_hist"
+[106] string = "baseline_exp.hist"
+[107] string = "baseline_exp_hist"
+[108] string = "baseline.exp.hist"
+[109] string = "baseline.exp/hist"
+[110] string = "baseline.exp_hist"
+[111] string = "baseline/exp/hist"
+[112] string = "baseline/exp_hist"
+[113] string = "baseline_exp.hist"
+[114] int64 = 1
+[115] int64 = 0
+[116] string = "service"
+[117] string = "service"
+[118] string = "service"
+[119] int64 = 2
+[120] int64 = 0
+[121] int64 = 1
+[122] int64 = 0
+[123] int64 = 0
+[124] int64 = 1
+[125] int64 = -2147483649
+[126] int64 = 1
+[127] int64 = 100000
+[128] int64 = 1
+[129] int64 = 0
+[130] int64 = 1
+[131] int64 = 0
+[132] int64 = 0
+[133] int64 = 1
+[134] int64 = -2147483649
+[135] int64 = 1
+[136] int64 = 100000
+[137] int64 = 1
+[138] int64 = 60000000
+[139] int64 = 0
+-- chplan --
+HistogramProjection project=["" AS MetricName, Attributes AS Attributes, TimeUnix AS TimeUnix, 0 AS Value]
+  Project [Attributes AS Attributes, FnArraySum(_hq_merge_counts) AS HistogramCount, FnArraySum(_hq_merge_sums) AS HistogramSum, _hq_merged_scale AS HistogramScale, FnArraySum(_hq_merge_zero_counts) AS HistogramZeroCount, HistogramZeroThreshold AS HistogramZeroThreshold, FnArrayMin(FnArrayFilter((st, am) -> (FnLength(am) > 0), FnArrayMap((sm, om) -> FnBitShiftRight(om, (sm - _hq_merged_scale)), _hq_scales, _hq_pos_offsets), _hq_pos_buckets)) AS HistogramPositiveOffset, FnArrayMap((mst, mnd) -> FnArrayMap(t -> FnArraySum(FnArrayMap((s, off, arr) -> FnArraySum(FnArraySlice(arr, FnLeast(FnGreatest(((FnGreatest(off, ((mst + t) * FnBitShiftLeft(FnToInt64(1), (s - _hq_merged_scale)))) - off) + 1), 1), (FnLength(arr) + 1)), FnGreatest(0, ((FnLeast(((off + FnLength(arr)) - 1), ((((mst + t) + 1) * FnBitShiftLeft(FnToInt64(1), (s - _hq_merged_scale))) - 1)) - FnGreatest(off, ((mst + t) * FnBitShiftLeft(FnToInt64(1), (s - _hq_merged_scale))))) + 1)))), _hq_scales, _hq_pos_offsets, _hq_pos_buckets)), FnRange(FnToUInt64(FnGreatest(0, ((mnd - mst) + 1))))), FnArray(FnArrayMin(FnArrayFilter((st, am) -> (FnLength(am) > 0), FnArrayMap((sm, om) -> FnBitShiftRight(om, (sm - _hq_merged_scale)), _hq_scales, _hq_pos_offsets), _hq_pos_buckets))), FnArray(FnArrayMax(FnArrayMap((sm, om, am) -> FnIf((FnLength(am) > 0), FnBitShiftRight((om + (FnLength(am) - 1)), (sm - _hq_merged_scale)), -2147483649), _hq_scales, _hq_pos_offsets, _hq_pos_buckets))))[1] AS HistogramPositiveBucketCounts, FnArrayMin(FnArrayFilter((st, am) -> (FnLength(am) > 0), FnArrayMap((sm, om) -> FnBitShiftRight(om, (sm - _hq_merged_scale)), _hq_scales, _hq_neg_offsets), _hq_neg_buckets)) AS HistogramNegativeOffset, FnArrayMap((mst, mnd) -> FnArrayMap(t -> FnArraySum(FnArrayMap((s, off, arr) -> FnArraySum(FnArraySlice(arr, FnLeast(FnGreatest(((FnGreatest(off, ((mst + t) * FnBitShiftLeft(FnToInt64(1), (s - _hq_merged_scale)))) - off) + 1), 1), (FnLength(arr) + 1)), FnGreatest(0, ((FnLeast(((off + FnLength(arr)) - 1), ((((mst + t) + 1) * FnBitShiftLeft(FnToInt64(1), (s - _hq_merged_scale))) - 1)) - FnGreatest(off, ((mst + t) * FnBitShiftLeft(FnToInt64(1), (s - _hq_merged_scale))))) + 1)))), _hq_scales, _hq_neg_offsets, _hq_neg_buckets)), FnRange(FnToUInt64(FnGreatest(0, ((mnd - mst) + 1))))), FnArray(FnArrayMin(FnArrayFilter((st, am) -> (FnLength(am) > 0), FnArrayMap((sm, om) -> FnBitShiftRight(om, (sm - _hq_merged_scale)), _hq_scales, _hq_neg_offsets), _hq_neg_buckets))), FnArray(FnArrayMax(FnArrayMap((sm, om, am) -> FnIf((FnLength(am) > 0), FnBitShiftRight((om + (FnLength(am) - 1)), (sm - _hq_merged_scale)), -2147483649), _hq_scales, _hq_neg_offsets, _hq_neg_buckets))))[1] AS HistogramNegativeBucketCounts, TimeUnix AS TimeUnix]
+    Filter predicate=(FnThrowIf(((2 > 4096) OR ((2 * (FnArrayMap(mcw -> (mcw * mcw), FnArray(FnLeast(FnArrayMap((mst, mnd) -> FnGreatest(0, ((mnd - mst) + 1)), FnArray(FnArrayMin(FnArrayFilter((st, am) -> (FnLength(am) > 0), FnArrayMap((sm, om) -> FnBitShiftRight(om, (sm - _hq_merged_scale)), _hq_scales, _hq_pos_offsets), _hq_pos_buckets))), FnArray(FnArrayMax(FnArrayMap((sm, om, am) -> FnIf((FnLength(am) > 0), FnBitShiftRight((om + (FnLength(am) - 1)), (sm - _hq_merged_scale)), -2147483649), _hq_scales, _hq_pos_offsets, _hq_pos_buckets))))[1], 100000)))[1] + FnArrayMap(mcw -> (mcw * mcw), FnArray(FnLeast(FnArrayMap((mst, mnd) -> FnGreatest(0, ((mnd - mst) + 1)), FnArray(FnArrayMin(FnArrayFilter((st, am) -> (FnLength(am) > 0), FnArrayMap((sm, om) -> FnBitShiftRight(om, (sm - _hq_merged_scale)), _hq_scales, _hq_neg_offsets), _hq_neg_buckets))), FnArray(FnArrayMax(FnArrayMap((sm, om, am) -> FnIf((FnLength(am) > 0), FnBitShiftRight((om + (FnLength(am) - 1)), (sm - _hq_merged_scale)), -2147483649), _hq_scales, _hq_neg_offsets, _hq_neg_buckets))))[1], 100000)))[1])) > 60000000)), "native histogram merge exceeds the series-per-group or merged-bucket-width resource bound") = 0)
+      Project * REPLACE [(_hq_merged_scale - FnGreatest(0, FnToInt64(FnCeil(FnLog2((FnToFloat64(FnGreatest(1, FnGreatest(FnArrayMap((mst, mnd) -> FnGreatest(0, ((mnd - mst) + 1)), FnArray(FnArrayMin(FnArrayFilter((st, am) -> (FnLength(am) > 0), FnArrayMap((sm, om) -> FnBitShiftRight(om, (sm - _hq_merged_scale)), _hq_scales, _hq_pos_offsets), _hq_pos_buckets))), FnArray(FnArrayMax(FnArrayMap((sm, om, am) -> FnIf((FnLength(am) > 0), FnBitShiftRight((om + (FnLength(am) - 1)), (sm - _hq_merged_scale)), -2147483649), _hq_scales, _hq_pos_offsets, _hq_pos_buckets))))[1], FnArrayMap((mst, mnd) -> FnGreatest(0, ((mnd - mst) + 1)), FnArray(FnArrayMin(FnArrayFilter((st, am) -> (FnLength(am) > 0), FnArrayMap((sm, om) -> FnBitShiftRight(om, (sm - _hq_merged_scale)), _hq_scales, _hq_neg_offsets), _hq_neg_buckets))), FnArray(FnArrayMax(FnArrayMap((sm, om, am) -> FnIf((FnLength(am) > 0), FnBitShiftRight((om + (FnLength(am) - 1)), (sm - _hq_merged_scale)), -2147483649), _hq_scales, _hq_neg_offsets, _hq_neg_buckets))))[1]))) / 160)))))) AS _hq_merged_scale]
+        Project [FnMapMerge(FnMapFilter((k, v) -> (k NOT IN ("region")), _hq_L_Attributes), FnMapFilter((k, v) -> ((k IN ("region")) AND (v != "")), _hq_R_Attributes)) AS Attributes, FnArray(_hq_L_HistogramCount, _hq_R_HistogramCount) AS _hq_merge_counts, FnArray(_hq_L_HistogramSum, _hq_R_HistogramSum) AS _hq_merge_sums, FnLeast(_hq_L_HistogramScale, _hq_R_HistogramScale) AS _hq_merged_scale, FnArray(_hq_L_HistogramZeroCount, _hq_R_HistogramZeroCount) AS _hq_merge_zero_counts, FnGreatest(_hq_L_HistogramZeroThreshold, _hq_R_HistogramZeroThreshold) AS HistogramZeroThreshold, FnArray(_hq_L_HistogramScale, _hq_R_HistogramScale) AS _hq_scales, FnArray(_hq_L_HistogramPositiveOffset, _hq_R_HistogramPositiveOffset) AS _hq_pos_offsets, FnArray(_hq_L_HistogramPositiveBucketCounts, _hq_R_HistogramPositiveBucketCounts) AS _hq_pos_buckets, FnArray(_hq_L_HistogramNegativeOffset, _hq_R_HistogramNegativeOffset) AS _hq_neg_offsets, FnArray(_hq_L_HistogramNegativeBucketCounts, _hq_R_HistogramNegativeBucketCounts) AS _hq_neg_buckets, _hq_L_TimeUnix AS TimeUnix]
+          HistogramVectorJoin match=on(service) card=many-to-one include=[region] stepAligned
+            HistogramProjection project=[MetricName AS MetricName, Attributes AS Attributes, anchor_ts AS TimeUnix, 0 AS Value]
+              Filter predicate=FnNot((FnBitAnd(stale_latest_flags, 1) != 0))
+                RangeBucketFanout step=1m0s lookback=5m0s groupBy=[FnMapSort(FnMapMerge(FnMapFilter((k, v) -> (k NOT IN ("service_name")), FnMapUpdate(FnMapFromArrays(FnArrayMap(k -> FnRegexReplaceAll(k, "[^a-zA-Z0-9_]", "_"), FnMapKeys(FnMapFilter((k, v) -> (k NOT IN ("service.name", "service_name")), ResourceAttributes))), FnMapValues(FnMapFilter((k, v) -> (k NOT IN ("service.name", "service_name")), ResourceAttributes))), FnMapFromArrays(FnArrayMap(k -> FnRegexReplaceAll(k, "[^a-zA-Z0-9_]", "_"), FnMapKeys(Attributes)), FnMapValues(Attributes)))), FnMapFilter((k, v) -> (v != ""), FnMap("service_name", FnToString(ServiceName))))) AS Attributes] funcs=[FnArgMax(MetricName, TimeUnix) AS MetricName, FnArgMax(Count, TimeUnix) AS Count, FnArgMax(Sum, TimeUnix) AS Sum, FnArgMax(Scale, TimeUnix) AS Scale, FnArgMax(ZeroCount, TimeUnix) AS ZeroCount, FnArgMax(PositiveOffset, TimeUnix) AS PositiveOffset, FnArgMax(PositiveBucketCounts, TimeUnix) AS PositiveBucketCounts, FnArgMax(NegativeOffset, TimeUnix) AS NegativeOffset, FnArgMax(NegativeBucketCounts, TimeUnix) AS NegativeBucketCounts, FnArgMax(Flags, TimeUnix) AS stale_latest_flags] start=2026-01-01T00:00:00Z end=2026-01-01T00:05:00Z
+                  Project [TimeUnix AS TimeUnix, ResourceAttributes AS ResourceAttributes, FnMapSort(Attributes) AS Attributes, ServiceName AS ServiceName, MetricName AS MetricName, Count AS Count, Sum AS Sum, Scale AS Scale, ZeroCount AS ZeroCount, PositiveOffset AS PositiveOffset, PositiveBucketCounts AS PositiveBucketCounts, NegativeOffset AS NegativeOffset, NegativeBucketCounts AS NegativeBucketCounts, Flags AS Flags]
+                    Filter predicate=(MetricName IN ("latency_exp_hist", "latency.exp.hist", "latency.exp/hist", "latency.exp_hist", "latency/exp/hist", "latency/exp_hist", "latency_exp.hist"))
+                      Scan(otel_metrics_exponential_histogram)
+            HistogramProjection project=[MetricName AS MetricName, Attributes AS Attributes, anchor_ts AS TimeUnix, 0 AS Value]
+              Filter predicate=FnNot((FnBitAnd(stale_latest_flags, 1) != 0))
+                RangeBucketFanout step=1m0s lookback=5m0s groupBy=[FnMapSort(FnMapMerge(FnMapFilter((k, v) -> (k NOT IN ("service_name")), FnMapUpdate(FnMapFromArrays(FnArrayMap(k -> FnRegexReplaceAll(k, "[^a-zA-Z0-9_]", "_"), FnMapKeys(FnMapFilter((k, v) -> (k NOT IN ("service.name", "service_name")), ResourceAttributes))), FnMapValues(FnMapFilter((k, v) -> (k NOT IN ("service.name", "service_name")), ResourceAttributes))), FnMapFromArrays(FnArrayMap(k -> FnRegexReplaceAll(k, "[^a-zA-Z0-9_]", "_"), FnMapKeys(Attributes)), FnMapValues(Attributes)))), FnMapFilter((k, v) -> (v != ""), FnMap("service_name", FnToString(ServiceName))))) AS Attributes] funcs=[FnArgMax(MetricName, TimeUnix) AS MetricName, FnArgMax(Count, TimeUnix) AS Count, FnArgMax(Sum, TimeUnix) AS Sum, FnArgMax(Scale, TimeUnix) AS Scale, FnArgMax(ZeroCount, TimeUnix) AS ZeroCount, FnArgMax(PositiveOffset, TimeUnix) AS PositiveOffset, FnArgMax(PositiveBucketCounts, TimeUnix) AS PositiveBucketCounts, FnArgMax(NegativeOffset, TimeUnix) AS NegativeOffset, FnArgMax(NegativeBucketCounts, TimeUnix) AS NegativeBucketCounts, FnArgMax(Flags, TimeUnix) AS stale_latest_flags] start=2026-01-01T00:00:00Z end=2026-01-01T00:05:00Z
+                  Project [TimeUnix AS TimeUnix, ResourceAttributes AS ResourceAttributes, FnMapSort(Attributes) AS Attributes, ServiceName AS ServiceName, MetricName AS MetricName, Count AS Count, Sum AS Sum, Scale AS Scale, ZeroCount AS ZeroCount, PositiveOffset AS PositiveOffset, PositiveBucketCounts AS PositiveBucketCounts, NegativeOffset AS NegativeOffset, NegativeBucketCounts AS NegativeBucketCounts, Flags AS Flags]
+                    Filter predicate=(MetricName IN ("baseline_exp_hist", "baseline.exp.hist", "baseline.exp/hist", "baseline.exp_hist", "baseline/exp/hist", "baseline/exp_hist", "baseline_exp.hist"))
+                      Scan(otel_metrics_exponential_histogram)
+-- settings --
+enable_analyzer=0
+enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
+group_by_two_level_threshold_bytes=1
+log_comment=cerb:node;rbf;join
+max_bytes_before_external_group_by=536870912
+max_bytes_before_external_join=536870912
+max_bytes_before_external_sort=536870912
+-- sql --
+SELECT ? AS `MetricName`, `Attributes` AS `Attributes`, `TimeUnix` AS `TimeUnix`, toFloat64(?) AS `Value`, toFloat64(`HistogramCount`) AS `HistogramCount`, toFloat64(`HistogramSum`) AS `HistogramSum`, toInt32(`HistogramScale`) AS `HistogramScale`, toFloat64(`HistogramZeroThreshold`) AS `HistogramZeroThreshold`, toFloat64(`HistogramZeroCount`) AS `HistogramZeroCount`, toInt32(`HistogramPositiveOffset`) AS `HistogramPositiveOffset`, arrayMap(x -> toFloat64(x), `HistogramPositiveBucketCounts`) AS `HistogramPositiveBucketCounts`, toInt32(`HistogramNegativeOffset`) AS `HistogramNegativeOffset`, arrayMap(x -> toFloat64(x), `HistogramNegativeBucketCounts`) AS `HistogramNegativeBucketCounts` FROM (SELECT `_cerb_histogram_input`.1 AS `Attributes`, `_cerb_histogram_input`.2 AS `HistogramCount`, `_cerb_histogram_input`.3 AS `HistogramSum`, `_cerb_histogram_input`.4 AS `HistogramScale`, `_cerb_histogram_input`.5 AS `HistogramZeroCount`, `_cerb_histogram_input`.6 AS `HistogramZeroThreshold`, `_cerb_histogram_input`.7 AS `HistogramPositiveOffset`, `_cerb_histogram_input`.8 AS `HistogramPositiveBucketCounts`, `_cerb_histogram_input`.9 AS `HistogramNegativeOffset`, `_cerb_histogram_input`.10 AS `HistogramNegativeBucketCounts`, `_cerb_histogram_input`.11 AS `TimeUnix` FROM (SELECT arrayJoin([(`Attributes`, `HistogramCount`, `HistogramSum`, `HistogramScale`, `HistogramZeroCount`, `HistogramZeroThreshold`, `HistogramPositiveOffset`, `HistogramPositiveBucketCounts`, `HistogramNegativeOffset`, `HistogramNegativeBucketCounts`, `TimeUnix`)]) AS `_cerb_histogram_input` FROM (SELECT `Attributes` AS `Attributes`, arraySum(`_hq_merge_counts`) AS `HistogramCount`, arraySum(`_hq_merge_sums`) AS `HistogramSum`, `_hq_merged_scale` AS `HistogramScale`, arraySum(`_hq_merge_zero_counts`) AS `HistogramZeroCount`, `HistogramZeroThreshold` AS `HistogramZeroThreshold`, arrayMin(arrayFilter((st, am) -> (length(am) > ?), arrayMap((sm, om) -> bitShiftRight(om, (sm - `_hq_merged_scale`)), `_hq_scales`, `_hq_pos_offsets`), `_hq_pos_buckets`)) AS `HistogramPositiveOffset`, arrayMap((mst, mnd) -> arrayMap(t -> arraySum(arrayMap((s, off, arr) -> arraySum(arraySlice(arr, least(greatest(((greatest(off, ((mst + t) * bitShiftLeft(toInt64(?), (s - `_hq_merged_scale`)))) - off) + ?), ?), (length(arr) + ?)), greatest(?, ((least(((off + length(arr)) - ?), ((((mst + t) + ?) * bitShiftLeft(toInt64(?), (s - `_hq_merged_scale`))) - ?)) - greatest(off, ((mst + t) * bitShiftLeft(toInt64(?), (s - `_hq_merged_scale`))))) + ?)))), `_hq_scales`, `_hq_pos_offsets`, `_hq_pos_buckets`)), range(toUInt64(greatest(?, ((mnd - mst) + ?))))), array(arrayMin(arrayFilter((st, am) -> (length(am) > ?), arrayMap((sm, om) -> bitShiftRight(om, (sm - `_hq_merged_scale`)), `_hq_scales`, `_hq_pos_offsets`), `_hq_pos_buckets`))), array(arrayMax(arrayMap((sm, om, am) -> if((length(am) > ?), bitShiftRight((om + (length(am) - ?)), (sm - `_hq_merged_scale`)), ?), `_hq_scales`, `_hq_pos_offsets`, `_hq_pos_buckets`))))[?] AS `HistogramPositiveBucketCounts`, arrayMin(arrayFilter((st, am) -> (length(am) > ?), arrayMap((sm, om) -> bitShiftRight(om, (sm - `_hq_merged_scale`)), `_hq_scales`, `_hq_neg_offsets`), `_hq_neg_buckets`)) AS `HistogramNegativeOffset`, arrayMap((mst, mnd) -> arrayMap(t -> arraySum(arrayMap((s, off, arr) -> arraySum(arraySlice(arr, least(greatest(((greatest(off, ((mst + t) * bitShiftLeft(toInt64(?), (s - `_hq_merged_scale`)))) - off) + ?), ?), (length(arr) + ?)), greatest(?, ((least(((off + length(arr)) - ?), ((((mst + t) + ?) * bitShiftLeft(toInt64(?), (s - `_hq_merged_scale`))) - ?)) - greatest(off, ((mst + t) * bitShiftLeft(toInt64(?), (s - `_hq_merged_scale`))))) + ?)))), `_hq_scales`, `_hq_neg_offsets`, `_hq_neg_buckets`)), range(toUInt64(greatest(?, ((mnd - mst) + ?))))), array(arrayMin(arrayFilter((st, am) -> (length(am) > ?), arrayMap((sm, om) -> bitShiftRight(om, (sm - `_hq_merged_scale`)), `_hq_scales`, `_hq_neg_offsets`), `_hq_neg_buckets`))), array(arrayMax(arrayMap((sm, om, am) -> if((length(am) > ?), bitShiftRight((om + (length(am) - ?)), (sm - `_hq_merged_scale`)), ?), `_hq_scales`, `_hq_neg_offsets`, `_hq_neg_buckets`))))[?] AS `HistogramNegativeBucketCounts`, `TimeUnix` AS `TimeUnix` FROM (SELECT * FROM (SELECT * REPLACE ((`_hq_merged_scale` - greatest(?, toInt64(ceil(log2((toFloat64(greatest(?, greatest(arrayMap((mst, mnd) -> greatest(?, ((mnd - mst) + ?)), array(arrayMin(arrayFilter((st, am) -> (length(am) > ?), arrayMap((sm, om) -> bitShiftRight(om, (sm - `_hq_merged_scale`)), `_hq_scales`, `_hq_pos_offsets`), `_hq_pos_buckets`))), array(arrayMax(arrayMap((sm, om, am) -> if((length(am) > ?), bitShiftRight((om + (length(am) - ?)), (sm - `_hq_merged_scale`)), ?), `_hq_scales`, `_hq_pos_offsets`, `_hq_pos_buckets`))))[?], arrayMap((mst, mnd) -> greatest(?, ((mnd - mst) + ?)), array(arrayMin(arrayFilter((st, am) -> (length(am) > ?), arrayMap((sm, om) -> bitShiftRight(om, (sm - `_hq_merged_scale`)), `_hq_scales`, `_hq_neg_offsets`), `_hq_neg_buckets`))), array(arrayMax(arrayMap((sm, om, am) -> if((length(am) > ?), bitShiftRight((om + (length(am) - ?)), (sm - `_hq_merged_scale`)), ?), `_hq_scales`, `_hq_neg_offsets`, `_hq_neg_buckets`))))[?]))) / toFloat64(?))))))) AS `_hq_merged_scale`) FROM (SELECT mapConcat(mapFilter((k, v) -> (k NOT IN (?)), `_hq_L_Attributes`), mapFilter((k, v) -> ((k IN (?)) AND (v != ?)), `_hq_R_Attributes`)) AS `Attributes`, array(`_hq_L_HistogramCount`, `_hq_R_HistogramCount`) AS `_hq_merge_counts`, array(`_hq_L_HistogramSum`, `_hq_R_HistogramSum`) AS `_hq_merge_sums`, least(`_hq_L_HistogramScale`, `_hq_R_HistogramScale`) AS `_hq_merged_scale`, array(`_hq_L_HistogramZeroCount`, `_hq_R_HistogramZeroCount`) AS `_hq_merge_zero_counts`, greatest(`_hq_L_HistogramZeroThreshold`, `_hq_R_HistogramZeroThreshold`) AS `HistogramZeroThreshold`, array(`_hq_L_HistogramScale`, `_hq_R_HistogramScale`) AS `_hq_scales`, array(`_hq_L_HistogramPositiveOffset`, `_hq_R_HistogramPositiveOffset`) AS `_hq_pos_offsets`, array(`_hq_L_HistogramPositiveBucketCounts`, `_hq_R_HistogramPositiveBucketCounts`) AS `_hq_pos_buckets`, array(`_hq_L_HistogramNegativeOffset`, `_hq_R_HistogramNegativeOffset`) AS `_hq_neg_offsets`, array(`_hq_L_HistogramNegativeBucketCounts`, `_hq_R_HistogramNegativeBucketCounts`) AS `_hq_neg_buckets`, `_hq_L_TimeUnix` AS `TimeUnix` FROM (SELECT L.`MetricName` AS `_hq_L_MetricName`, R.`MetricName` AS `_hq_R_MetricName`, L.`Attributes` AS `_hq_L_Attributes`, R.`Attributes` AS `_hq_R_Attributes`, L.`TimeUnix` AS `_hq_L_TimeUnix`, R.`TimeUnix` AS `_hq_R_TimeUnix`, L.`HistogramScale` AS `_hq_L_HistogramScale`, R.`HistogramScale` AS `_hq_R_HistogramScale`, L.`HistogramCount` AS `_hq_L_HistogramCount`, R.`HistogramCount` AS `_hq_R_HistogramCount`, L.`HistogramSum` AS `_hq_L_HistogramSum`, R.`HistogramSum` AS `_hq_R_HistogramSum`, L.`HistogramZeroCount` AS `_hq_L_HistogramZeroCount`, R.`HistogramZeroCount` AS `_hq_R_HistogramZeroCount`, L.`HistogramZeroThreshold` AS `_hq_L_HistogramZeroThreshold`, R.`HistogramZeroThreshold` AS `_hq_R_HistogramZeroThreshold`, L.`HistogramPositiveOffset` AS `_hq_L_HistogramPositiveOffset`, R.`HistogramPositiveOffset` AS `_hq_R_HistogramPositiveOffset`, L.`HistogramPositiveBucketCounts` AS `_hq_L_HistogramPositiveBucketCounts`, R.`HistogramPositiveBucketCounts` AS `_hq_R_HistogramPositiveBucketCounts`, L.`HistogramNegativeOffset` AS `_hq_L_HistogramNegativeOffset`, R.`HistogramNegativeOffset` AS `_hq_R_HistogramNegativeOffset`, L.`HistogramNegativeBucketCounts` AS `_hq_L_HistogramNegativeBucketCounts`, R.`HistogramNegativeBucketCounts` AS `_hq_R_HistogramNegativeBucketCounts` FROM (SELECT `_join_MetricName` AS `MetricName`, `_join_Attributes` AS `Attributes`, `_join_TimeUnix` AS `TimeUnix`, `_join_HistogramScale` AS `HistogramScale`, `_join_HistogramCount` AS `HistogramCount`, `_join_HistogramSum` AS `HistogramSum`, `_join_HistogramZeroCount` AS `HistogramZeroCount`, `_join_HistogramZeroThreshold` AS `HistogramZeroThreshold`, `_join_HistogramPositiveOffset` AS `HistogramPositiveOffset`, `_join_HistogramPositiveBucketCounts` AS `HistogramPositiveBucketCounts`, `_join_HistogramNegativeOffset` AS `HistogramNegativeOffset`, `_join_HistogramNegativeBucketCounts` AS `HistogramNegativeBucketCounts`, `_join_n` AS `_join_n`, 1 AS `_join_mark` FROM (SELECT any(`MetricName`) AS `_join_MetricName`, if(countIf(mapContains(`Attributes`, ?)) > 0, anyIf(mapSort(`Attributes`), mapContains(`Attributes`, ?)), if(mapContains(`Attributes`, ?), mapSort(mapFilter((k, v) -> NOT (k IN (?)), `Attributes`)), mapSort(`Attributes`))) AS `_join_Attributes`, any(`TimeUnix`) AS `_join_TimeUnix`, any(`HistogramScale`) AS `_join_HistogramScale`, any(`HistogramCount`) AS `_join_HistogramCount`, any(`HistogramSum`) AS `_join_HistogramSum`, any(`HistogramZeroCount`) AS `_join_HistogramZeroCount`, any(`HistogramZeroThreshold`) AS `_join_HistogramZeroThreshold`, any(`HistogramPositiveOffset`) AS `_join_HistogramPositiveOffset`, any(`HistogramPositiveBucketCounts`) AS `_join_HistogramPositiveBucketCounts`, any(`HistogramNegativeOffset`) AS `_join_HistogramNegativeOffset`, any(`HistogramNegativeBucketCounts`) AS `_join_HistogramNegativeBucketCounts`, (uniqUpToIf(1)(mapSort(`Attributes`), mapContains(`Attributes`, ?)) + toUInt64(countIf(NOT mapContains(`Attributes`, ?)) > 0)) AS `_join_n` FROM (SELECT `MetricName` AS `MetricName`, `Attributes` AS `Attributes`, `anchor_ts` AS `TimeUnix`, toFloat64(?) AS `Value`, toFloat64(`Count`) AS `HistogramCount`, toFloat64(`Sum`) AS `HistogramSum`, toInt32(`Scale`) AS `HistogramScale`, toFloat64(0.) AS `HistogramZeroThreshold`, toFloat64(`ZeroCount`) AS `HistogramZeroCount`, toInt32(`PositiveOffset`) AS `HistogramPositiveOffset`, arrayMap(x -> toFloat64(x), `PositiveBucketCounts`) AS `HistogramPositiveBucketCounts`, toInt32(`NegativeOffset`) AS `HistogramNegativeOffset`, arrayMap(x -> toFloat64(x), `NegativeBucketCounts`) AS `HistogramNegativeBucketCounts` FROM (SELECT `_cerb_histogram_input`.1 AS `anchor_ts`, `_cerb_histogram_input`.2 AS `Attributes`, `_cerb_histogram_input`.3 AS `MetricName`, `_cerb_histogram_input`.4 AS `Count`, `_cerb_histogram_input`.5 AS `Sum`, `_cerb_histogram_input`.6 AS `Scale`, `_cerb_histogram_input`.7 AS `ZeroCount`, `_cerb_histogram_input`.8 AS `PositiveOffset`, `_cerb_histogram_input`.9 AS `PositiveBucketCounts`, `_cerb_histogram_input`.10 AS `NegativeOffset`, `_cerb_histogram_input`.11 AS `NegativeBucketCounts`, `_cerb_histogram_input`.12 AS `stale_latest_flags` FROM (SELECT arrayJoin([(`anchor_ts`, `Attributes`, `MetricName`, `Count`, `Sum`, `Scale`, `ZeroCount`, `PositiveOffset`, `PositiveBucketCounts`, `NegativeOffset`, `NegativeBucketCounts`, `stale_latest_flags`)]) AS `_cerb_histogram_input` FROM (SELECT * FROM (SELECT anchor_ts AS `anchor_ts`, `_rbf_key_1` AS `Attributes`, argMax(`MetricName`, `TimeUnix`) AS `MetricName`, argMax(`Count`, `TimeUnix`) AS `Count`, argMax(`Sum`, `TimeUnix`) AS `Sum`, argMax(`Scale`, `TimeUnix`) AS `Scale`, argMax(`ZeroCount`, `TimeUnix`) AS `ZeroCount`, argMax(`PositiveOffset`, `TimeUnix`) AS `PositiveOffset`, argMax(`PositiveBucketCounts`, `TimeUnix`) AS `PositiveBucketCounts`, argMax(`NegativeOffset`, `TimeUnix`) AS `NegativeOffset`, argMax(`NegativeBucketCounts`, `TimeUnix`) AS `NegativeBucketCounts`, argMax(`Flags`, `TimeUnix`) AS `stale_latest_flags` FROM (SELECT * FROM (SELECT * FROM (SELECT *, arrayJoin(arrayMap(i -> parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9) - toIntervalNanosecond(i * 60000000000), range(greatest(0, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) < 0) + 1), least(6, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) < 0) + 1)))) AS anchor_ts, mapSort(mapConcat(mapFilter((k, v) -> (k NOT IN (?)), mapUpdate(mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapValues(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(`Attributes`)), mapValues(`Attributes`)))), mapFilter((k, v) -> (v != ?), map(?, toString(`ServiceName`))))) AS _rbf_key_1 FROM (SELECT `TimeUnix` AS `TimeUnix`, `ResourceAttributes` AS `ResourceAttributes`, mapSort(`Attributes`) AS `Attributes`, `ServiceName` AS `ServiceName`, `MetricName` AS `MetricName`, `Count` AS `Count`, `Sum` AS `Sum`, `Scale` AS `Scale`, `ZeroCount` AS `ZeroCount`, `PositiveOffset` AS `PositiveOffset`, `PositiveBucketCounts` AS `PositiveBucketCounts`, `NegativeOffset` AS `NegativeOffset`, `NegativeBucketCounts` AS `NegativeBucketCounts`, `Flags` AS `Flags` FROM (SELECT * FROM `otel_metrics_exponential_histogram` WHERE (`MetricName` IN (?, ?, ?, ?, ?, ?, ?)))) WHERE `TimeUnix` > parseDateTime64BestEffort('2026-01-01 00:00:00.000000000Z', 9) - toIntervalNanosecond(300000000000) AND `TimeUnix` <= parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) LIMIT 4000001) WHERE throwIf((SELECT count() AS `n` FROM (SELECT `TimeUnix` FROM (SELECT *, arrayJoin(arrayMap(i -> parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9) - toIntervalNanosecond(i * 60000000000), range(greatest(0, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) < 0) + 1), least(6, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) < 0) + 1)))) AS anchor_ts FROM (SELECT `TimeUnix` AS `TimeUnix`, `ResourceAttributes` AS `ResourceAttributes`, mapSort(`Attributes`) AS `Attributes`, `ServiceName` AS `ServiceName`, `MetricName` AS `MetricName`, `Count` AS `Count`, `Sum` AS `Sum`, `Scale` AS `Scale`, `ZeroCount` AS `ZeroCount`, `PositiveOffset` AS `PositiveOffset`, `PositiveBucketCounts` AS `PositiveBucketCounts`, `NegativeOffset` AS `NegativeOffset`, `NegativeBucketCounts` AS `NegativeBucketCounts`, `Flags` AS `Flags` FROM (SELECT * FROM `otel_metrics_exponential_histogram` WHERE (`MetricName` IN (?, ?, ?, ?, ?, ?, ?)))) WHERE `TimeUnix` > parseDateTime64BestEffort('2026-01-01 00:00:00.000000000Z', 9) - toIntervalNanosecond(300000000000) AND `TimeUnix` <= parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) LIMIT 4000001)) > 4000000, 'histogram/LWR sample fanout exceeds the series-times-anchors resource bound') = 0) GROUP BY anchor_ts, `_rbf_key_1`) WHERE not((bitAnd(`stale_latest_flags`, ?) != ?)))))) GROUP BY if(mapContains(`Attributes`, ?), mapSort(mapFilter((k, v) -> NOT (k IN (?)), `Attributes`)), mapSort(`Attributes`)), `TimeUnix`)) AS L INNER JOIN (SELECT `_join_MetricName` AS `MetricName`, `_join_Attributes` AS `Attributes`, `_join_TimeUnix` AS `TimeUnix`, `_join_HistogramScale` AS `HistogramScale`, `_join_HistogramCount` AS `HistogramCount`, `_join_HistogramSum` AS `HistogramSum`, `_join_HistogramZeroCount` AS `HistogramZeroCount`, `_join_HistogramZeroThreshold` AS `HistogramZeroThreshold`, `_join_HistogramPositiveOffset` AS `HistogramPositiveOffset`, `_join_HistogramPositiveBucketCounts` AS `HistogramPositiveBucketCounts`, `_join_HistogramNegativeOffset` AS `HistogramNegativeOffset`, `_join_HistogramNegativeBucketCounts` AS `HistogramNegativeBucketCounts`, `_join_n` AS `_join_n`, `_join_n` > 1 AS `_join_dup`, 1 AS `_join_one` FROM (SELECT any(`MetricName`) AS `_join_MetricName`, any(`Attributes`) AS `_join_Attributes`, any(`TimeUnix`) AS `_join_TimeUnix`, any(`HistogramScale`) AS `_join_HistogramScale`, any(`HistogramCount`) AS `_join_HistogramCount`, any(`HistogramSum`) AS `_join_HistogramSum`, any(`HistogramZeroCount`) AS `_join_HistogramZeroCount`, any(`HistogramZeroThreshold`) AS `_join_HistogramZeroThreshold`, any(`HistogramPositiveOffset`) AS `_join_HistogramPositiveOffset`, any(`HistogramPositiveBucketCounts`) AS `_join_HistogramPositiveBucketCounts`, any(`HistogramNegativeOffset`) AS `_join_HistogramNegativeOffset`, any(`HistogramNegativeBucketCounts`) AS `_join_HistogramNegativeBucketCounts`, uniqUpTo(1)(mapSort(`Attributes`)) AS `_join_n` FROM (SELECT `MetricName` AS `MetricName`, `Attributes` AS `Attributes`, `anchor_ts` AS `TimeUnix`, toFloat64(?) AS `Value`, toFloat64(`Count`) AS `HistogramCount`, toFloat64(`Sum`) AS `HistogramSum`, toInt32(`Scale`) AS `HistogramScale`, toFloat64(0.) AS `HistogramZeroThreshold`, toFloat64(`ZeroCount`) AS `HistogramZeroCount`, toInt32(`PositiveOffset`) AS `HistogramPositiveOffset`, arrayMap(x -> toFloat64(x), `PositiveBucketCounts`) AS `HistogramPositiveBucketCounts`, toInt32(`NegativeOffset`) AS `HistogramNegativeOffset`, arrayMap(x -> toFloat64(x), `NegativeBucketCounts`) AS `HistogramNegativeBucketCounts` FROM (SELECT `_cerb_histogram_input`.1 AS `anchor_ts`, `_cerb_histogram_input`.2 AS `Attributes`, `_cerb_histogram_input`.3 AS `MetricName`, `_cerb_histogram_input`.4 AS `Count`, `_cerb_histogram_input`.5 AS `Sum`, `_cerb_histogram_input`.6 AS `Scale`, `_cerb_histogram_input`.7 AS `ZeroCount`, `_cerb_histogram_input`.8 AS `PositiveOffset`, `_cerb_histogram_input`.9 AS `PositiveBucketCounts`, `_cerb_histogram_input`.10 AS `NegativeOffset`, `_cerb_histogram_input`.11 AS `NegativeBucketCounts`, `_cerb_histogram_input`.12 AS `stale_latest_flags` FROM (SELECT arrayJoin([(`anchor_ts`, `Attributes`, `MetricName`, `Count`, `Sum`, `Scale`, `ZeroCount`, `PositiveOffset`, `PositiveBucketCounts`, `NegativeOffset`, `NegativeBucketCounts`, `stale_latest_flags`)]) AS `_cerb_histogram_input` FROM (SELECT * FROM (SELECT anchor_ts AS `anchor_ts`, `_rbf_key_1` AS `Attributes`, argMax(`MetricName`, `TimeUnix`) AS `MetricName`, argMax(`Count`, `TimeUnix`) AS `Count`, argMax(`Sum`, `TimeUnix`) AS `Sum`, argMax(`Scale`, `TimeUnix`) AS `Scale`, argMax(`ZeroCount`, `TimeUnix`) AS `ZeroCount`, argMax(`PositiveOffset`, `TimeUnix`) AS `PositiveOffset`, argMax(`PositiveBucketCounts`, `TimeUnix`) AS `PositiveBucketCounts`, argMax(`NegativeOffset`, `TimeUnix`) AS `NegativeOffset`, argMax(`NegativeBucketCounts`, `TimeUnix`) AS `NegativeBucketCounts`, argMax(`Flags`, `TimeUnix`) AS `stale_latest_flags` FROM (SELECT * FROM (SELECT * FROM (SELECT *, arrayJoin(arrayMap(i -> parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9) - toIntervalNanosecond(i * 60000000000), range(greatest(0, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) < 0) + 1), least(6, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) < 0) + 1)))) AS anchor_ts, mapSort(mapConcat(mapFilter((k, v) -> (k NOT IN (?)), mapUpdate(mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapValues(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(`Attributes`)), mapValues(`Attributes`)))), mapFilter((k, v) -> (v != ?), map(?, toString(`ServiceName`))))) AS _rbf_key_1 FROM (SELECT `TimeUnix` AS `TimeUnix`, `ResourceAttributes` AS `ResourceAttributes`, mapSort(`Attributes`) AS `Attributes`, `ServiceName` AS `ServiceName`, `MetricName` AS `MetricName`, `Count` AS `Count`, `Sum` AS `Sum`, `Scale` AS `Scale`, `ZeroCount` AS `ZeroCount`, `PositiveOffset` AS `PositiveOffset`, `PositiveBucketCounts` AS `PositiveBucketCounts`, `NegativeOffset` AS `NegativeOffset`, `NegativeBucketCounts` AS `NegativeBucketCounts`, `Flags` AS `Flags` FROM (SELECT * FROM `otel_metrics_exponential_histogram` WHERE (`MetricName` IN (?, ?, ?, ?, ?, ?, ?)))) WHERE `TimeUnix` > parseDateTime64BestEffort('2026-01-01 00:00:00.000000000Z', 9) - toIntervalNanosecond(300000000000) AND `TimeUnix` <= parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) LIMIT 4000001) WHERE throwIf((SELECT count() AS `n` FROM (SELECT `TimeUnix` FROM (SELECT *, arrayJoin(arrayMap(i -> parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9) - toIntervalNanosecond(i * 60000000000), range(greatest(0, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) < 0) + 1), least(6, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) < 0) + 1)))) AS anchor_ts FROM (SELECT `TimeUnix` AS `TimeUnix`, `ResourceAttributes` AS `ResourceAttributes`, mapSort(`Attributes`) AS `Attributes`, `ServiceName` AS `ServiceName`, `MetricName` AS `MetricName`, `Count` AS `Count`, `Sum` AS `Sum`, `Scale` AS `Scale`, `ZeroCount` AS `ZeroCount`, `PositiveOffset` AS `PositiveOffset`, `PositiveBucketCounts` AS `PositiveBucketCounts`, `NegativeOffset` AS `NegativeOffset`, `NegativeBucketCounts` AS `NegativeBucketCounts`, `Flags` AS `Flags` FROM (SELECT * FROM `otel_metrics_exponential_histogram` WHERE (`MetricName` IN (?, ?, ?, ?, ?, ?, ?)))) WHERE `TimeUnix` > parseDateTime64BestEffort('2026-01-01 00:00:00.000000000Z', 9) - toIntervalNanosecond(300000000000) AND `TimeUnix` <= parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) LIMIT 4000001)) > 4000000, 'histogram/LWR sample fanout exceeds the series-times-anchors resource bound') = 0) GROUP BY anchor_ts, `_rbf_key_1`) WHERE not((bitAnd(`stale_latest_flags`, ?) != ?)))))) GROUP BY mapSort(mapFilter((k, v) -> k IN (?), `Attributes`)), `TimeUnix`)) AS R ON (L.`Attributes`[?] = R.`Attributes`[?] AND L.`TimeUnix` = R.`TimeUnix`) OR (L.`_join_mark` = R.`_join_dup` AND L.`TimeUnix` = R.`TimeUnix`) WHERE throwIf(greatest(R.`_join_n`, least(R.`_join_n`, L.`_join_n`)) > 1, 'many-to-many matching not allowed: matching labels must be unique on one side') = 0 AND throwIf(greatest(L.`_join_n`, least(L.`_join_n`, R.`_join_n`)) > 1, 'multiple matches for labels: grouping labels must ensure unique matches') = 0))) WHERE (throwIf(((? > ?) OR ((? * (arrayMap(mcw -> (mcw * mcw), array(least(arrayMap((mst, mnd) -> greatest(?, ((mnd - mst) + ?)), array(arrayMin(arrayFilter((st, am) -> (length(am) > ?), arrayMap((sm, om) -> bitShiftRight(om, (sm - `_hq_merged_scale`)), `_hq_scales`, `_hq_pos_offsets`), `_hq_pos_buckets`))), array(arrayMax(arrayMap((sm, om, am) -> if((length(am) > ?), bitShiftRight((om + (length(am) - ?)), (sm - `_hq_merged_scale`)), ?), `_hq_scales`, `_hq_pos_offsets`, `_hq_pos_buckets`))))[?], ?)))[?] + arrayMap(mcw -> (mcw * mcw), array(least(arrayMap((mst, mnd) -> greatest(?, ((mnd - mst) + ?)), array(arrayMin(arrayFilter((st, am) -> (length(am) > ?), arrayMap((sm, om) -> bitShiftRight(om, (sm - `_hq_merged_scale`)), `_hq_scales`, `_hq_neg_offsets`), `_hq_neg_buckets`))), array(arrayMax(arrayMap((sm, om, am) -> if((length(am) > ?), bitShiftRight((om + (length(am) - ?)), (sm - `_hq_merged_scale`)), ?), `_hq_scales`, `_hq_neg_offsets`, `_hq_neg_buckets`))))[?], ?)))[?])) > ?)), 'native histogram merge exceeds the series-per-group or merged-bucket-width resource bound') = ?)))))
+-- sql_optimized --
+SELECT ? AS `MetricName`, `Attributes` AS `Attributes`, `TimeUnix` AS `TimeUnix`, toFloat64(?) AS `Value`, toFloat64(`HistogramCount`) AS `HistogramCount`, toFloat64(`HistogramSum`) AS `HistogramSum`, toInt32(`HistogramScale`) AS `HistogramScale`, toFloat64(`HistogramZeroThreshold`) AS `HistogramZeroThreshold`, toFloat64(`HistogramZeroCount`) AS `HistogramZeroCount`, toInt32(`HistogramPositiveOffset`) AS `HistogramPositiveOffset`, arrayMap(x -> toFloat64(x), `HistogramPositiveBucketCounts`) AS `HistogramPositiveBucketCounts`, toInt32(`HistogramNegativeOffset`) AS `HistogramNegativeOffset`, arrayMap(x -> toFloat64(x), `HistogramNegativeBucketCounts`) AS `HistogramNegativeBucketCounts` FROM (SELECT `_cerb_histogram_input`.1 AS `Attributes`, `_cerb_histogram_input`.2 AS `HistogramCount`, `_cerb_histogram_input`.3 AS `HistogramSum`, `_cerb_histogram_input`.4 AS `HistogramScale`, `_cerb_histogram_input`.5 AS `HistogramZeroCount`, `_cerb_histogram_input`.6 AS `HistogramZeroThreshold`, `_cerb_histogram_input`.7 AS `HistogramPositiveOffset`, `_cerb_histogram_input`.8 AS `HistogramPositiveBucketCounts`, `_cerb_histogram_input`.9 AS `HistogramNegativeOffset`, `_cerb_histogram_input`.10 AS `HistogramNegativeBucketCounts`, `_cerb_histogram_input`.11 AS `TimeUnix` FROM (SELECT arrayJoin([(`Attributes`, `HistogramCount`, `HistogramSum`, `HistogramScale`, `HistogramZeroCount`, `HistogramZeroThreshold`, `HistogramPositiveOffset`, `HistogramPositiveBucketCounts`, `HistogramNegativeOffset`, `HistogramNegativeBucketCounts`, `TimeUnix`)]) AS `_cerb_histogram_input` FROM (SELECT `Attributes` AS `Attributes`, arraySum(`_hq_merge_counts`) AS `HistogramCount`, arraySum(`_hq_merge_sums`) AS `HistogramSum`, `_hq_merged_scale` AS `HistogramScale`, arraySum(`_hq_merge_zero_counts`) AS `HistogramZeroCount`, `HistogramZeroThreshold` AS `HistogramZeroThreshold`, arrayMin(arrayFilter((st, am) -> (length(am) > ?), arrayMap((sm, om) -> bitShiftRight(om, (sm - `_hq_merged_scale`)), `_hq_scales`, `_hq_pos_offsets`), `_hq_pos_buckets`)) AS `HistogramPositiveOffset`, arrayMap((mst, mnd) -> arrayMap(t -> arraySum(arrayMap((s, off, arr) -> arraySum(arraySlice(arr, least(greatest(((greatest(off, ((mst + t) * bitShiftLeft(toInt64(?), (s - `_hq_merged_scale`)))) - off) + ?), ?), (length(arr) + ?)), greatest(?, ((least(((off + length(arr)) - ?), ((((mst + t) + ?) * bitShiftLeft(toInt64(?), (s - `_hq_merged_scale`))) - ?)) - greatest(off, ((mst + t) * bitShiftLeft(toInt64(?), (s - `_hq_merged_scale`))))) + ?)))), `_hq_scales`, `_hq_pos_offsets`, `_hq_pos_buckets`)), range(toUInt64(greatest(?, ((mnd - mst) + ?))))), array(arrayMin(arrayFilter((st, am) -> (length(am) > ?), arrayMap((sm, om) -> bitShiftRight(om, (sm - `_hq_merged_scale`)), `_hq_scales`, `_hq_pos_offsets`), `_hq_pos_buckets`))), array(arrayMax(arrayMap((sm, om, am) -> if((length(am) > ?), bitShiftRight((om + (length(am) - ?)), (sm - `_hq_merged_scale`)), ?), `_hq_scales`, `_hq_pos_offsets`, `_hq_pos_buckets`))))[?] AS `HistogramPositiveBucketCounts`, arrayMin(arrayFilter((st, am) -> (length(am) > ?), arrayMap((sm, om) -> bitShiftRight(om, (sm - `_hq_merged_scale`)), `_hq_scales`, `_hq_neg_offsets`), `_hq_neg_buckets`)) AS `HistogramNegativeOffset`, arrayMap((mst, mnd) -> arrayMap(t -> arraySum(arrayMap((s, off, arr) -> arraySum(arraySlice(arr, least(greatest(((greatest(off, ((mst + t) * bitShiftLeft(toInt64(?), (s - `_hq_merged_scale`)))) - off) + ?), ?), (length(arr) + ?)), greatest(?, ((least(((off + length(arr)) - ?), ((((mst + t) + ?) * bitShiftLeft(toInt64(?), (s - `_hq_merged_scale`))) - ?)) - greatest(off, ((mst + t) * bitShiftLeft(toInt64(?), (s - `_hq_merged_scale`))))) + ?)))), `_hq_scales`, `_hq_neg_offsets`, `_hq_neg_buckets`)), range(toUInt64(greatest(?, ((mnd - mst) + ?))))), array(arrayMin(arrayFilter((st, am) -> (length(am) > ?), arrayMap((sm, om) -> bitShiftRight(om, (sm - `_hq_merged_scale`)), `_hq_scales`, `_hq_neg_offsets`), `_hq_neg_buckets`))), array(arrayMax(arrayMap((sm, om, am) -> if((length(am) > ?), bitShiftRight((om + (length(am) - ?)), (sm - `_hq_merged_scale`)), ?), `_hq_scales`, `_hq_neg_offsets`, `_hq_neg_buckets`))))[?] AS `HistogramNegativeBucketCounts`, `TimeUnix` AS `TimeUnix` FROM (SELECT * FROM (SELECT * REPLACE ((`_hq_merged_scale` - greatest(?, toInt64(ceil(log2((toFloat64(greatest(?, greatest(arrayMap((mst, mnd) -> greatest(?, ((mnd - mst) + ?)), array(arrayMin(arrayFilter((st, am) -> (length(am) > ?), arrayMap((sm, om) -> bitShiftRight(om, (sm - `_hq_merged_scale`)), `_hq_scales`, `_hq_pos_offsets`), `_hq_pos_buckets`))), array(arrayMax(arrayMap((sm, om, am) -> if((length(am) > ?), bitShiftRight((om + (length(am) - ?)), (sm - `_hq_merged_scale`)), ?), `_hq_scales`, `_hq_pos_offsets`, `_hq_pos_buckets`))))[?], arrayMap((mst, mnd) -> greatest(?, ((mnd - mst) + ?)), array(arrayMin(arrayFilter((st, am) -> (length(am) > ?), arrayMap((sm, om) -> bitShiftRight(om, (sm - `_hq_merged_scale`)), `_hq_scales`, `_hq_neg_offsets`), `_hq_neg_buckets`))), array(arrayMax(arrayMap((sm, om, am) -> if((length(am) > ?), bitShiftRight((om + (length(am) - ?)), (sm - `_hq_merged_scale`)), ?), `_hq_scales`, `_hq_neg_offsets`, `_hq_neg_buckets`))))[?]))) / toFloat64(?))))))) AS `_hq_merged_scale`) FROM (SELECT mapConcat(mapFilter((k, v) -> (k NOT IN (?)), `_hq_L_Attributes`), mapFilter((k, v) -> ((k IN (?)) AND (v != ?)), `_hq_R_Attributes`)) AS `Attributes`, array(`_hq_L_HistogramCount`, `_hq_R_HistogramCount`) AS `_hq_merge_counts`, array(`_hq_L_HistogramSum`, `_hq_R_HistogramSum`) AS `_hq_merge_sums`, least(`_hq_L_HistogramScale`, `_hq_R_HistogramScale`) AS `_hq_merged_scale`, array(`_hq_L_HistogramZeroCount`, `_hq_R_HistogramZeroCount`) AS `_hq_merge_zero_counts`, greatest(`_hq_L_HistogramZeroThreshold`, `_hq_R_HistogramZeroThreshold`) AS `HistogramZeroThreshold`, array(`_hq_L_HistogramScale`, `_hq_R_HistogramScale`) AS `_hq_scales`, array(`_hq_L_HistogramPositiveOffset`, `_hq_R_HistogramPositiveOffset`) AS `_hq_pos_offsets`, array(`_hq_L_HistogramPositiveBucketCounts`, `_hq_R_HistogramPositiveBucketCounts`) AS `_hq_pos_buckets`, array(`_hq_L_HistogramNegativeOffset`, `_hq_R_HistogramNegativeOffset`) AS `_hq_neg_offsets`, array(`_hq_L_HistogramNegativeBucketCounts`, `_hq_R_HistogramNegativeBucketCounts`) AS `_hq_neg_buckets`, `_hq_L_TimeUnix` AS `TimeUnix` FROM (SELECT L.`MetricName` AS `_hq_L_MetricName`, R.`MetricName` AS `_hq_R_MetricName`, L.`Attributes` AS `_hq_L_Attributes`, R.`Attributes` AS `_hq_R_Attributes`, L.`TimeUnix` AS `_hq_L_TimeUnix`, R.`TimeUnix` AS `_hq_R_TimeUnix`, L.`HistogramScale` AS `_hq_L_HistogramScale`, R.`HistogramScale` AS `_hq_R_HistogramScale`, L.`HistogramCount` AS `_hq_L_HistogramCount`, R.`HistogramCount` AS `_hq_R_HistogramCount`, L.`HistogramSum` AS `_hq_L_HistogramSum`, R.`HistogramSum` AS `_hq_R_HistogramSum`, L.`HistogramZeroCount` AS `_hq_L_HistogramZeroCount`, R.`HistogramZeroCount` AS `_hq_R_HistogramZeroCount`, L.`HistogramZeroThreshold` AS `_hq_L_HistogramZeroThreshold`, R.`HistogramZeroThreshold` AS `_hq_R_HistogramZeroThreshold`, L.`HistogramPositiveOffset` AS `_hq_L_HistogramPositiveOffset`, R.`HistogramPositiveOffset` AS `_hq_R_HistogramPositiveOffset`, L.`HistogramPositiveBucketCounts` AS `_hq_L_HistogramPositiveBucketCounts`, R.`HistogramPositiveBucketCounts` AS `_hq_R_HistogramPositiveBucketCounts`, L.`HistogramNegativeOffset` AS `_hq_L_HistogramNegativeOffset`, R.`HistogramNegativeOffset` AS `_hq_R_HistogramNegativeOffset`, L.`HistogramNegativeBucketCounts` AS `_hq_L_HistogramNegativeBucketCounts`, R.`HistogramNegativeBucketCounts` AS `_hq_R_HistogramNegativeBucketCounts` FROM (SELECT `_join_MetricName` AS `MetricName`, `_join_Attributes` AS `Attributes`, `_join_TimeUnix` AS `TimeUnix`, `_join_HistogramScale` AS `HistogramScale`, `_join_HistogramCount` AS `HistogramCount`, `_join_HistogramSum` AS `HistogramSum`, `_join_HistogramZeroCount` AS `HistogramZeroCount`, `_join_HistogramZeroThreshold` AS `HistogramZeroThreshold`, `_join_HistogramPositiveOffset` AS `HistogramPositiveOffset`, `_join_HistogramPositiveBucketCounts` AS `HistogramPositiveBucketCounts`, `_join_HistogramNegativeOffset` AS `HistogramNegativeOffset`, `_join_HistogramNegativeBucketCounts` AS `HistogramNegativeBucketCounts`, `_join_n` AS `_join_n`, 1 AS `_join_mark` FROM (SELECT any(`MetricName`) AS `_join_MetricName`, if(countIf(mapContains(`Attributes`, ?)) > 0, anyIf(mapSort(`Attributes`), mapContains(`Attributes`, ?)), if(mapContains(`Attributes`, ?), mapSort(mapFilter((k, v) -> NOT (k IN (?)), `Attributes`)), mapSort(`Attributes`))) AS `_join_Attributes`, any(`TimeUnix`) AS `_join_TimeUnix`, any(`HistogramScale`) AS `_join_HistogramScale`, any(`HistogramCount`) AS `_join_HistogramCount`, any(`HistogramSum`) AS `_join_HistogramSum`, any(`HistogramZeroCount`) AS `_join_HistogramZeroCount`, any(`HistogramZeroThreshold`) AS `_join_HistogramZeroThreshold`, any(`HistogramPositiveOffset`) AS `_join_HistogramPositiveOffset`, any(`HistogramPositiveBucketCounts`) AS `_join_HistogramPositiveBucketCounts`, any(`HistogramNegativeOffset`) AS `_join_HistogramNegativeOffset`, any(`HistogramNegativeBucketCounts`) AS `_join_HistogramNegativeBucketCounts`, (uniqUpToIf(1)(mapSort(`Attributes`), mapContains(`Attributes`, ?)) + toUInt64(countIf(NOT mapContains(`Attributes`, ?)) > 0)) AS `_join_n` FROM (SELECT `MetricName` AS `MetricName`, `Attributes` AS `Attributes`, `anchor_ts` AS `TimeUnix`, toFloat64(?) AS `Value`, toFloat64(`Count`) AS `HistogramCount`, toFloat64(`Sum`) AS `HistogramSum`, toInt32(`Scale`) AS `HistogramScale`, toFloat64(0.) AS `HistogramZeroThreshold`, toFloat64(`ZeroCount`) AS `HistogramZeroCount`, toInt32(`PositiveOffset`) AS `HistogramPositiveOffset`, arrayMap(x -> toFloat64(x), `PositiveBucketCounts`) AS `HistogramPositiveBucketCounts`, toInt32(`NegativeOffset`) AS `HistogramNegativeOffset`, arrayMap(x -> toFloat64(x), `NegativeBucketCounts`) AS `HistogramNegativeBucketCounts` FROM (SELECT `_cerb_histogram_input`.1 AS `anchor_ts`, `_cerb_histogram_input`.2 AS `Attributes`, `_cerb_histogram_input`.3 AS `MetricName`, `_cerb_histogram_input`.4 AS `Count`, `_cerb_histogram_input`.5 AS `Sum`, `_cerb_histogram_input`.6 AS `Scale`, `_cerb_histogram_input`.7 AS `ZeroCount`, `_cerb_histogram_input`.8 AS `PositiveOffset`, `_cerb_histogram_input`.9 AS `PositiveBucketCounts`, `_cerb_histogram_input`.10 AS `NegativeOffset`, `_cerb_histogram_input`.11 AS `NegativeBucketCounts`, `_cerb_histogram_input`.12 AS `stale_latest_flags` FROM (SELECT arrayJoin([(`anchor_ts`, `Attributes`, `MetricName`, `Count`, `Sum`, `Scale`, `ZeroCount`, `PositiveOffset`, `PositiveBucketCounts`, `NegativeOffset`, `NegativeBucketCounts`, `stale_latest_flags`)]) AS `_cerb_histogram_input` FROM (SELECT * FROM (SELECT anchor_ts AS `anchor_ts`, `_rbf_key_1` AS `Attributes`, argMax(`MetricName`, `TimeUnix`) AS `MetricName`, argMax(`Count`, `TimeUnix`) AS `Count`, argMax(`Sum`, `TimeUnix`) AS `Sum`, argMax(`Scale`, `TimeUnix`) AS `Scale`, argMax(`ZeroCount`, `TimeUnix`) AS `ZeroCount`, argMax(`PositiveOffset`, `TimeUnix`) AS `PositiveOffset`, argMax(`PositiveBucketCounts`, `TimeUnix`) AS `PositiveBucketCounts`, argMax(`NegativeOffset`, `TimeUnix`) AS `NegativeOffset`, argMax(`NegativeBucketCounts`, `TimeUnix`) AS `NegativeBucketCounts`, argMax(`Flags`, `TimeUnix`) AS `stale_latest_flags` FROM (SELECT * FROM (SELECT * FROM (SELECT *, arrayJoin(arrayMap(i -> parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9) - toIntervalNanosecond(i * 60000000000), range(greatest(0, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) < 0) + 1), least(6, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) < 0) + 1)))) AS anchor_ts, mapSort(mapConcat(mapFilter((k, v) -> (k NOT IN (?)), mapUpdate(mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapValues(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(`Attributes`)), mapValues(`Attributes`)))), mapFilter((k, v) -> (v != ?), map(?, toString(`ServiceName`))))) AS _rbf_key_1 FROM (SELECT `TimeUnix` AS `TimeUnix`, `ResourceAttributes` AS `ResourceAttributes`, mapSort(`Attributes`) AS `Attributes`, `ServiceName` AS `ServiceName`, `MetricName` AS `MetricName`, `Count` AS `Count`, `Sum` AS `Sum`, `Scale` AS `Scale`, `ZeroCount` AS `ZeroCount`, `PositiveOffset` AS `PositiveOffset`, `PositiveBucketCounts` AS `PositiveBucketCounts`, `NegativeOffset` AS `NegativeOffset`, `NegativeBucketCounts` AS `NegativeBucketCounts`, `Flags` AS `Flags` FROM (SELECT `Attributes`, `Count`, `Flags`, `MetricName`, `NegativeBucketCounts`, `NegativeOffset`, `PositiveBucketCounts`, `PositiveOffset`, `ResourceAttributes`, `Scale`, `ServiceName`, `Sum`, `TimeUnix`, `ZeroCount` FROM `otel_metrics_exponential_histogram` WHERE (`MetricName` IN (?, ?, ?, ?, ?, ?, ?)))) WHERE `TimeUnix` > parseDateTime64BestEffort('2026-01-01 00:00:00.000000000Z', 9) - toIntervalNanosecond(300000000000) AND `TimeUnix` <= parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) LIMIT 4000001) WHERE throwIf((SELECT count() AS `n` FROM (SELECT `TimeUnix` FROM (SELECT *, arrayJoin(arrayMap(i -> parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9) - toIntervalNanosecond(i * 60000000000), range(greatest(0, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) < 0) + 1), least(6, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) < 0) + 1)))) AS anchor_ts FROM (SELECT `TimeUnix` AS `TimeUnix`, `ResourceAttributes` AS `ResourceAttributes`, mapSort(`Attributes`) AS `Attributes`, `ServiceName` AS `ServiceName`, `MetricName` AS `MetricName`, `Count` AS `Count`, `Sum` AS `Sum`, `Scale` AS `Scale`, `ZeroCount` AS `ZeroCount`, `PositiveOffset` AS `PositiveOffset`, `PositiveBucketCounts` AS `PositiveBucketCounts`, `NegativeOffset` AS `NegativeOffset`, `NegativeBucketCounts` AS `NegativeBucketCounts`, `Flags` AS `Flags` FROM (SELECT `Attributes`, `Count`, `Flags`, `MetricName`, `NegativeBucketCounts`, `NegativeOffset`, `PositiveBucketCounts`, `PositiveOffset`, `ResourceAttributes`, `Scale`, `ServiceName`, `Sum`, `TimeUnix`, `ZeroCount` FROM `otel_metrics_exponential_histogram` WHERE (`MetricName` IN (?, ?, ?, ?, ?, ?, ?)))) WHERE `TimeUnix` > parseDateTime64BestEffort('2026-01-01 00:00:00.000000000Z', 9) - toIntervalNanosecond(300000000000) AND `TimeUnix` <= parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) LIMIT 4000001)) > 4000000, 'histogram/LWR sample fanout exceeds the series-times-anchors resource bound') = 0) GROUP BY anchor_ts, `_rbf_key_1`) WHERE not((bitAnd(`stale_latest_flags`, ?) != ?)))))) GROUP BY if(mapContains(`Attributes`, ?), mapSort(mapFilter((k, v) -> NOT (k IN (?)), `Attributes`)), mapSort(`Attributes`)), `TimeUnix`)) AS L INNER JOIN (SELECT `_join_MetricName` AS `MetricName`, `_join_Attributes` AS `Attributes`, `_join_TimeUnix` AS `TimeUnix`, `_join_HistogramScale` AS `HistogramScale`, `_join_HistogramCount` AS `HistogramCount`, `_join_HistogramSum` AS `HistogramSum`, `_join_HistogramZeroCount` AS `HistogramZeroCount`, `_join_HistogramZeroThreshold` AS `HistogramZeroThreshold`, `_join_HistogramPositiveOffset` AS `HistogramPositiveOffset`, `_join_HistogramPositiveBucketCounts` AS `HistogramPositiveBucketCounts`, `_join_HistogramNegativeOffset` AS `HistogramNegativeOffset`, `_join_HistogramNegativeBucketCounts` AS `HistogramNegativeBucketCounts`, `_join_n` AS `_join_n`, `_join_n` > 1 AS `_join_dup`, 1 AS `_join_one` FROM (SELECT any(`MetricName`) AS `_join_MetricName`, any(`Attributes`) AS `_join_Attributes`, any(`TimeUnix`) AS `_join_TimeUnix`, any(`HistogramScale`) AS `_join_HistogramScale`, any(`HistogramCount`) AS `_join_HistogramCount`, any(`HistogramSum`) AS `_join_HistogramSum`, any(`HistogramZeroCount`) AS `_join_HistogramZeroCount`, any(`HistogramZeroThreshold`) AS `_join_HistogramZeroThreshold`, any(`HistogramPositiveOffset`) AS `_join_HistogramPositiveOffset`, any(`HistogramPositiveBucketCounts`) AS `_join_HistogramPositiveBucketCounts`, any(`HistogramNegativeOffset`) AS `_join_HistogramNegativeOffset`, any(`HistogramNegativeBucketCounts`) AS `_join_HistogramNegativeBucketCounts`, uniqUpTo(1)(mapSort(`Attributes`)) AS `_join_n` FROM (SELECT `MetricName` AS `MetricName`, `Attributes` AS `Attributes`, `anchor_ts` AS `TimeUnix`, toFloat64(?) AS `Value`, toFloat64(`Count`) AS `HistogramCount`, toFloat64(`Sum`) AS `HistogramSum`, toInt32(`Scale`) AS `HistogramScale`, toFloat64(0.) AS `HistogramZeroThreshold`, toFloat64(`ZeroCount`) AS `HistogramZeroCount`, toInt32(`PositiveOffset`) AS `HistogramPositiveOffset`, arrayMap(x -> toFloat64(x), `PositiveBucketCounts`) AS `HistogramPositiveBucketCounts`, toInt32(`NegativeOffset`) AS `HistogramNegativeOffset`, arrayMap(x -> toFloat64(x), `NegativeBucketCounts`) AS `HistogramNegativeBucketCounts` FROM (SELECT `_cerb_histogram_input`.1 AS `anchor_ts`, `_cerb_histogram_input`.2 AS `Attributes`, `_cerb_histogram_input`.3 AS `MetricName`, `_cerb_histogram_input`.4 AS `Count`, `_cerb_histogram_input`.5 AS `Sum`, `_cerb_histogram_input`.6 AS `Scale`, `_cerb_histogram_input`.7 AS `ZeroCount`, `_cerb_histogram_input`.8 AS `PositiveOffset`, `_cerb_histogram_input`.9 AS `PositiveBucketCounts`, `_cerb_histogram_input`.10 AS `NegativeOffset`, `_cerb_histogram_input`.11 AS `NegativeBucketCounts`, `_cerb_histogram_input`.12 AS `stale_latest_flags` FROM (SELECT arrayJoin([(`anchor_ts`, `Attributes`, `MetricName`, `Count`, `Sum`, `Scale`, `ZeroCount`, `PositiveOffset`, `PositiveBucketCounts`, `NegativeOffset`, `NegativeBucketCounts`, `stale_latest_flags`)]) AS `_cerb_histogram_input` FROM (SELECT * FROM (SELECT anchor_ts AS `anchor_ts`, `_rbf_key_1` AS `Attributes`, argMax(`MetricName`, `TimeUnix`) AS `MetricName`, argMax(`Count`, `TimeUnix`) AS `Count`, argMax(`Sum`, `TimeUnix`) AS `Sum`, argMax(`Scale`, `TimeUnix`) AS `Scale`, argMax(`ZeroCount`, `TimeUnix`) AS `ZeroCount`, argMax(`PositiveOffset`, `TimeUnix`) AS `PositiveOffset`, argMax(`PositiveBucketCounts`, `TimeUnix`) AS `PositiveBucketCounts`, argMax(`NegativeOffset`, `TimeUnix`) AS `NegativeOffset`, argMax(`NegativeBucketCounts`, `TimeUnix`) AS `NegativeBucketCounts`, argMax(`Flags`, `TimeUnix`) AS `stale_latest_flags` FROM (SELECT * FROM (SELECT * FROM (SELECT *, arrayJoin(arrayMap(i -> parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9) - toIntervalNanosecond(i * 60000000000), range(greatest(0, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) < 0) + 1), least(6, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) < 0) + 1)))) AS anchor_ts, mapSort(mapConcat(mapFilter((k, v) -> (k NOT IN (?)), mapUpdate(mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapValues(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(`Attributes`)), mapValues(`Attributes`)))), mapFilter((k, v) -> (v != ?), map(?, toString(`ServiceName`))))) AS _rbf_key_1 FROM (SELECT `TimeUnix` AS `TimeUnix`, `ResourceAttributes` AS `ResourceAttributes`, mapSort(`Attributes`) AS `Attributes`, `ServiceName` AS `ServiceName`, `MetricName` AS `MetricName`, `Count` AS `Count`, `Sum` AS `Sum`, `Scale` AS `Scale`, `ZeroCount` AS `ZeroCount`, `PositiveOffset` AS `PositiveOffset`, `PositiveBucketCounts` AS `PositiveBucketCounts`, `NegativeOffset` AS `NegativeOffset`, `NegativeBucketCounts` AS `NegativeBucketCounts`, `Flags` AS `Flags` FROM (SELECT `Attributes`, `Count`, `Flags`, `MetricName`, `NegativeBucketCounts`, `NegativeOffset`, `PositiveBucketCounts`, `PositiveOffset`, `ResourceAttributes`, `Scale`, `ServiceName`, `Sum`, `TimeUnix`, `ZeroCount` FROM `otel_metrics_exponential_histogram` WHERE (`MetricName` IN (?, ?, ?, ?, ?, ?, ?)))) WHERE `TimeUnix` > parseDateTime64BestEffort('2026-01-01 00:00:00.000000000Z', 9) - toIntervalNanosecond(300000000000) AND `TimeUnix` <= parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) LIMIT 4000001) WHERE throwIf((SELECT count() AS `n` FROM (SELECT `TimeUnix` FROM (SELECT *, arrayJoin(arrayMap(i -> parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9) - toIntervalNanosecond(i * 60000000000), range(greatest(0, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) < 0) + 1), least(6, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) < 0) + 1)))) AS anchor_ts FROM (SELECT `TimeUnix` AS `TimeUnix`, `ResourceAttributes` AS `ResourceAttributes`, mapSort(`Attributes`) AS `Attributes`, `ServiceName` AS `ServiceName`, `MetricName` AS `MetricName`, `Count` AS `Count`, `Sum` AS `Sum`, `Scale` AS `Scale`, `ZeroCount` AS `ZeroCount`, `PositiveOffset` AS `PositiveOffset`, `PositiveBucketCounts` AS `PositiveBucketCounts`, `NegativeOffset` AS `NegativeOffset`, `NegativeBucketCounts` AS `NegativeBucketCounts`, `Flags` AS `Flags` FROM (SELECT `Attributes`, `Count`, `Flags`, `MetricName`, `NegativeBucketCounts`, `NegativeOffset`, `PositiveBucketCounts`, `PositiveOffset`, `ResourceAttributes`, `Scale`, `ServiceName`, `Sum`, `TimeUnix`, `ZeroCount` FROM `otel_metrics_exponential_histogram` WHERE (`MetricName` IN (?, ?, ?, ?, ?, ?, ?)))) WHERE `TimeUnix` > parseDateTime64BestEffort('2026-01-01 00:00:00.000000000Z', 9) - toIntervalNanosecond(300000000000) AND `TimeUnix` <= parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) LIMIT 4000001)) > 4000000, 'histogram/LWR sample fanout exceeds the series-times-anchors resource bound') = 0) GROUP BY anchor_ts, `_rbf_key_1`) WHERE not((bitAnd(`stale_latest_flags`, ?) != ?)))))) GROUP BY mapSort(mapFilter((k, v) -> k IN (?), `Attributes`)), `TimeUnix`)) AS R ON (L.`Attributes`[?] = R.`Attributes`[?] AND L.`TimeUnix` = R.`TimeUnix`) OR (L.`_join_mark` = R.`_join_dup` AND L.`TimeUnix` = R.`TimeUnix`) WHERE throwIf(greatest(R.`_join_n`, least(R.`_join_n`, L.`_join_n`)) > 1, 'many-to-many matching not allowed: matching labels must be unique on one side') = 0 AND throwIf(greatest(L.`_join_n`, least(L.`_join_n`, R.`_join_n`)) > 1, 'multiple matches for labels: grouping labels must ensure unique matches') = 0))) WHERE (throwIf(((? * (arrayMap(mcw -> (mcw * mcw), array(least(arrayMap((mst, mnd) -> greatest(?, ((mnd - mst) + ?)), array(arrayMin(arrayFilter((st, am) -> (length(am) > ?), arrayMap((sm, om) -> bitShiftRight(om, (sm - `_hq_merged_scale`)), `_hq_scales`, `_hq_pos_offsets`), `_hq_pos_buckets`))), array(arrayMax(arrayMap((sm, om, am) -> if((length(am) > ?), bitShiftRight((om + (length(am) - ?)), (sm - `_hq_merged_scale`)), ?), `_hq_scales`, `_hq_pos_offsets`, `_hq_pos_buckets`))))[?], ?)))[?] + arrayMap(mcw -> (mcw * mcw), array(least(arrayMap((mst, mnd) -> greatest(?, ((mnd - mst) + ?)), array(arrayMin(arrayFilter((st, am) -> (length(am) > ?), arrayMap((sm, om) -> bitShiftRight(om, (sm - `_hq_merged_scale`)), `_hq_scales`, `_hq_neg_offsets`), `_hq_neg_buckets`))), array(arrayMax(arrayMap((sm, om, am) -> if((length(am) > ?), bitShiftRight((om + (length(am) - ?)), (sm - `_hq_merged_scale`)), ?), `_hq_scales`, `_hq_neg_offsets`, `_hq_neg_buckets`))))[?], ?)))[?])) > ?), 'native histogram merge exceeds the series-per-group or merged-bucket-width resource bound') = ?)))))

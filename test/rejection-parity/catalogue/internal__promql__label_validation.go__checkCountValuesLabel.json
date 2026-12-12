@@ -1,0 +1,19 @@
+{
+  "entries": [
+    {
+      "head": "promql",
+      "site": "internal/promql/label_validation.go:checkCountValuesLabel#6e7607e7",
+      "message": "invalid label name %s",
+      "class": "rejection",
+      "trigger_query": "count_values(\"\", demo_num_cpus)",
+      "evidence": {
+        "guard": [
+          "if !model.UTF8Validation.IsValidLabelName(label)"
+        ],
+        "callers": [
+          "countValuesLabel"
+        ]
+      }
+    }
+  ]
+}

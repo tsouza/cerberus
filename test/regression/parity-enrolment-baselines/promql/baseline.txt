@@ -207,6 +207,7 @@ exp_histogram_bare_selector_range.txtar
 exp_histogram_binop_add.txtar
 exp_histogram_binop_add_downscale_fold.txtar
 exp_histogram_binop_add_group_left.txtar
+exp_histogram_binop_add_group_left_range.txtar
 exp_histogram_binop_add_group_right.txtar
 exp_histogram_binop_add_on_matching.txtar
 exp_histogram_binop_add_range.txtar
@@ -246,6 +247,10 @@ exp_histogram_irate.txtar
 exp_histogram_merge_summap.txtar
 exp_histogram_merge_summap_multigroup.txtar
 exp_histogram_merge_summap_range_multigroup.txtar
+exp_histogram_nested_drop_operand_of_aggregated_binop.txtar
+exp_histogram_nested_drop_operand_of_or.txtar
+exp_histogram_nested_drop_operand_of_or_range.txtar
+exp_histogram_nested_drop_operand_of_vector_binop.txtar
 exp_histogram_rate.txtar
 exp_histogram_rate_range.txtar
 exp_histogram_reset_mask_per_target.txtar
@@ -447,6 +452,7 @@ histogram_quantile_non_bucket_vector_empty.txtar
 histogram_quantile_over_sum_over_time_bucket.txtar
 histogram_quantile_quantile_by_le.txtar
 histogram_quantile_scalar_phi.txtar
+histogram_quantile_smallest_subnormal_phi.txtar
 histogram_quantile_sum_by_le.txtar
 histogram_quantile_sum_by_le_layout_change_midwindow.txtar
 histogram_quantile_sum_by_le_mixed_layouts.txtar
@@ -486,6 +492,7 @@ info_ignores_base_info_series_multi_metric.txtar
 info_mixed_or_arg.txtar
 info_mixed_or_mirror.txtar
 info_over_exp_histogram_base.txtar
+info_over_rate_range.txtar
 info_regex_name_matcher_unions_info_metrics.txtar
 info_second_arg_exp_histogram.txtar
 info_second_arg_exp_histogram_regex.txtar
@@ -508,6 +515,7 @@ irate_delta_temporality_range.txtar
 irate_over_subquery.txtar
 irate_subscrape_drops.txtar
 irate_two_samples.txtar
+label_join_paren_string_args.txtar
 label_join_two_labels.txtar
 label_join_with_separator.txtar
 label_replace_anchor_split.txtar
@@ -524,6 +532,7 @@ label_replace_over_exp_histogram_set_op.txtar
 label_replace_over_native_rate_range_step.txtar
 label_replace_over_rate_range_step.txtar
 label_replace_over_sum_by_range_step.txtar
+label_replace_paren_string_args.txtar
 label_replace_probed_shared_capture_name.txtar
 label_replace_regex_capture.txtar
 label_replace_shared_capture_name.txtar
@@ -613,7 +622,6 @@ native_changes_vector_agg_range_step.txtar
 native_delta_range_step.txtar
 native_delta_vector_agg_range_step.txtar
 native_deriv_range_step.txtar
-native_deriv_subsecond_window_edges.txtar
 native_group_array_delta_range_step.txtar
 native_group_array_if_rate_delta_temporality_range.txtar
 native_idelta_range_step.txtar
@@ -624,7 +632,6 @@ native_irate_temporality_union.txtar
 native_last_over_time_range_step.txtar
 native_predict_linear_negative_horizon_fanout.txtar
 native_predict_linear_range_step.txtar
-native_predict_linear_subsecond_window_edges.txtar
 native_rate_avg_vector_agg_temporality_union.txtar
 native_rate_count_vector_agg_temporality_union.txtar
 native_rate_instant_temporality_union.txtar
@@ -651,6 +658,7 @@ negative_offset.txtar
 no_name_matcher_reaches_histogram_tables.txtar
 not_regex_label.txtar
 not_regex_name_matcher_excludes_dotted.txtar
+offset_nan.txtar
 offset_negative.txtar
 paren_range_vector_absent_over_time.txtar
 paren_range_vector_double.txtar
@@ -686,14 +694,15 @@ quantile_q_above_one.txtar
 quantile_q_negative.txtar
 quantile_scalar_phi.txtar
 quantile_scalar_phi_nan.txtar
+quantile_scalar_phi_per_step_range.txtar
+quantile_time_mod_phi_instant.txtar
+quantile_time_phi_out_of_range_range.txtar
+quantile_time_phi_range.txtar
 query_context_range_range_mode.txtar
 query_context_step_instant_zero.txtar
 query_context_step_range_mode.txtar
 rad_large_no_overflow.txtar
 rad_metric.txtar
-range_one_instant_count_values_rate.txtar
-range_one_instant_histogram_quantile_topk.txtar
-range_one_instant_topk_rate.txtar
 range_window_func_over_scalar_div.txtar
 rate_delta_temporality.txtar
 rate_delta_temporality_cumulative_control.txtar
@@ -850,6 +859,9 @@ subquery_context_window_grid_unaligned_pin_range.txtar
 subquery_count_over_time_increase_range_offset.txtar
 subquery_count_over_time_rate.txtar
 subquery_double_exponential_smoothing_computed_factors.txtar
+subquery_far_offset_grid.txtar
+subquery_far_offset_grid_range.txtar
+subquery_far_offset_reducing_spine_range.txtar
 subquery_first_over_time_name.txtar
 subquery_histogram_count.txtar
 subquery_holt_winters_rate.txtar
@@ -902,6 +914,7 @@ subquery_present_over_time.txtar
 subquery_quantile_over_time_out_of_range_phi.txtar
 subquery_quantile_over_time_rate.txtar
 subquery_quantile_scalar_phi.txtar
+subquery_quantile_time_phi.txtar
 subquery_sort_inner.txtar
 subquery_stddev.txtar
 subquery_sum_over_time_rate.txtar

@@ -5,7 +5,7 @@
       "site": "internal/promql/scalar_args.go:lowerScalarArg#29d3d126",
       "message": "promql: %s() is not a supported scalar argument",
       "class": "internal",
-      "rationale": "Internal invariant: past returning if v, ok := TryFoldScalar(e); ok; case *parser.Call of switch v := e.(type); past exhaustive switch v.Func.Name over [case \"scalar\"; case \"time\"; case fnMinOf, fnMaxOf]; callers: buildAggFunc, buildSubqueryAggFunc, buildTopKComputed, histogramFractionBound, holtWintersFactors, limitRatioPredicate, lowerClampOverInput, lowerExpHistogramTrimBinop, lowerHistogramQuantile, lowerHistogramQuantiles, lowerPredictLinear, lowerQuantileOverTime, lowerQuantileParamArg, lowerRoundToNearestBound, lowerScalarArg, lowerScalarMinMax, lowerScalarTopLevel, lowerSubqueryOverTopK, lowerTrimBinary, lowerTrimOverMixedExpHistogramSetOp, lowerVector, scalarGuardPlan, scalarOperandExpr, threadOuterRangeFnScalars, tryLowerHistogramQuantileNativeBucketRates, wrapQuantilePhiGuard, wrapSubqueryQuantilePhiGuard. lowerExpHistogramTrimBinop, lowerTrimBinary and lowerTrimOverMixedExpHistogramSetOp pass only an operand isScalarTypedOperand accepts — a literal tree or a parser scalar-typed expression — the same surface scalarOperandExpr passes.",
+      "rationale": "Internal invariant: past returning if v, ok := TryFoldScalar(e); ok; case *parser.Call of switch v := e.(type); past exhaustive switch v.Func.Name over [case \"scalar\"; case \"time\"; case fnMinOf, fnMaxOf]; callers: buildTopKComputed, histogramFractionBound, holtWintersFactors, limitRatioPredicate, lowerClampOverInput, lowerExpHistogramTrimBinop, lowerHistogramQuantile, lowerHistogramQuantiles, lowerPredictLinear, lowerQuantileOverTime, lowerQuantileParamArg, lowerRoundToNearestBound, lowerScalarArg, lowerScalarMinMax, lowerScalarTopLevel, lowerSubqueryOverTopK, lowerTrimBinary, lowerTrimOverMixedExpHistogramSetOp, lowerVector, quantileConstantPhi, scalarGuardPlan, scalarOperandExpr, threadOuterRangeFnScalars, tryLowerHistogramQuantileNativeBucketRates, wrapQuantilePhiGuard, wrapSubqueryQuantilePhiGuard",
       "evidence": {
         "guard": [
           "past returning if v, ok := TryFoldScalar(e); ok",
@@ -13,8 +13,6 @@
           "past exhaustive switch v.Func.Name over [case \"scalar\"; case \"time\"; case fnMinOf, fnMaxOf]"
         ],
         "callers": [
-          "buildAggFunc",
-          "buildSubqueryAggFunc",
           "buildTopKComputed",
           "histogramFractionBound",
           "holtWintersFactors",
@@ -34,6 +32,7 @@
           "lowerTrimBinary",
           "lowerTrimOverMixedExpHistogramSetOp",
           "lowerVector",
+          "quantileConstantPhi",
           "scalarGuardPlan",
           "scalarOperandExpr",
           "threadOuterRangeFnScalars",
@@ -43,12 +42,9 @@
         ],
         "cited": [
           "TryFoldScalar",
-          "buildAggFunc",
-          "buildSubqueryAggFunc",
           "buildTopKComputed",
           "histogramFractionBound",
           "holtWintersFactors",
-          "isScalarTypedOperand",
           "limitRatioPredicate",
           "lowerClampOverInput",
           "lowerExpHistogramTrimBinop",
@@ -65,6 +61,7 @@
           "lowerTrimBinary",
           "lowerTrimOverMixedExpHistogramSetOp",
           "lowerVector",
+          "quantileConstantPhi",
           "scalarGuardPlan",
           "scalarOperandExpr",
           "threadOuterRangeFnScalars",
@@ -79,15 +76,13 @@
       "site": "internal/promql/scalar_args.go:lowerScalarArg#7acf48a0",
       "message": "promql: unsupported scalar argument %T",
       "class": "internal",
-      "rationale": "Internal invariant: past returning if v, ok := TryFoldScalar(e); ok; past exhaustive switch v := e.(type) over [case *parser.ParenExpr; case *parser.UnaryExpr; case *parser.BinaryExpr; case *parser.Call]; callers: buildAggFunc, buildSubqueryAggFunc, buildTopKComputed, histogramFractionBound, holtWintersFactors, limitRatioPredicate, lowerClampOverInput, lowerExpHistogramTrimBinop, lowerHistogramQuantile, lowerHistogramQuantiles, lowerPredictLinear, lowerQuantileOverTime, lowerQuantileParamArg, lowerRoundToNearestBound, lowerScalarArg, lowerScalarMinMax, lowerScalarTopLevel, lowerSubqueryOverTopK, lowerTrimBinary, lowerTrimOverMixedExpHistogramSetOp, lowerVector, scalarGuardPlan, scalarOperandExpr, threadOuterRangeFnScalars, tryLowerHistogramQuantileNativeBucketRates, wrapQuantilePhiGuard, wrapSubqueryQuantilePhiGuard. lowerExpHistogramTrimBinop, lowerTrimBinary and lowerTrimOverMixedExpHistogramSetOp pass only an operand isScalarTypedOperand accepts — a literal tree or a parser scalar-typed expression — the same surface scalarOperandExpr passes.",
+      "rationale": "Internal invariant: past returning if v, ok := TryFoldScalar(e); ok; past exhaustive switch v := e.(type) over [case *parser.ParenExpr; case *parser.UnaryExpr; case *parser.BinaryExpr; case *parser.Call]; callers: buildTopKComputed, histogramFractionBound, holtWintersFactors, limitRatioPredicate, lowerClampOverInput, lowerExpHistogramTrimBinop, lowerHistogramQuantile, lowerHistogramQuantiles, lowerPredictLinear, lowerQuantileOverTime, lowerQuantileParamArg, lowerRoundToNearestBound, lowerScalarArg, lowerScalarMinMax, lowerScalarTopLevel, lowerSubqueryOverTopK, lowerTrimBinary, lowerTrimOverMixedExpHistogramSetOp, lowerVector, quantileConstantPhi, scalarGuardPlan, scalarOperandExpr, threadOuterRangeFnScalars, tryLowerHistogramQuantileNativeBucketRates, wrapQuantilePhiGuard, wrapSubqueryQuantilePhiGuard",
       "evidence": {
         "guard": [
           "past returning if v, ok := TryFoldScalar(e); ok",
           "past exhaustive switch v := e.(type) over [case *parser.ParenExpr; case *parser.UnaryExpr; case *parser.BinaryExpr; case *parser.Call]"
         ],
         "callers": [
-          "buildAggFunc",
-          "buildSubqueryAggFunc",
           "buildTopKComputed",
           "histogramFractionBound",
           "holtWintersFactors",
@@ -107,6 +102,7 @@
           "lowerTrimBinary",
           "lowerTrimOverMixedExpHistogramSetOp",
           "lowerVector",
+          "quantileConstantPhi",
           "scalarGuardPlan",
           "scalarOperandExpr",
           "threadOuterRangeFnScalars",
@@ -116,12 +112,9 @@
         ],
         "cited": [
           "TryFoldScalar",
-          "buildAggFunc",
-          "buildSubqueryAggFunc",
           "buildTopKComputed",
           "histogramFractionBound",
           "holtWintersFactors",
-          "isScalarTypedOperand",
           "limitRatioPredicate",
           "lowerClampOverInput",
           "lowerExpHistogramTrimBinop",
@@ -138,6 +131,7 @@
           "lowerTrimBinary",
           "lowerTrimOverMixedExpHistogramSetOp",
           "lowerVector",
+          "quantileConstantPhi",
           "scalarGuardPlan",
           "scalarOperandExpr",
           "threadOuterRangeFnScalars",
@@ -152,7 +146,7 @@
       "site": "internal/promql/scalar_args.go:lowerScalarArg#a14c0271",
       "message": "promql: scalar() expects 1 argument, got %d",
       "class": "internal",
-      "rationale": "Internal invariant: past returning if v, ok := TryFoldScalar(e); ok; case *parser.Call of switch v := e.(type); case \"scalar\" of switch v.Func.Name; if len(v.Args) != 1; callers: buildAggFunc, buildSubqueryAggFunc, buildTopKComputed, histogramFractionBound, holtWintersFactors, limitRatioPredicate, lowerClampOverInput, lowerExpHistogramTrimBinop, lowerHistogramQuantile, lowerHistogramQuantiles, lowerPredictLinear, lowerQuantileOverTime, lowerQuantileParamArg, lowerRoundToNearestBound, lowerScalarArg, lowerScalarMinMax, lowerScalarTopLevel, lowerSubqueryOverTopK, lowerTrimBinary, lowerTrimOverMixedExpHistogramSetOp, lowerVector, scalarGuardPlan, scalarOperandExpr, threadOuterRangeFnScalars, tryLowerHistogramQuantileNativeBucketRates, wrapQuantilePhiGuard, wrapSubqueryQuantilePhiGuard. lowerExpHistogramTrimBinop, lowerTrimBinary and lowerTrimOverMixedExpHistogramSetOp pass only an operand isScalarTypedOperand accepts — a literal tree or a parser scalar-typed expression — the same surface scalarOperandExpr passes.",
+      "rationale": "Internal invariant: past returning if v, ok := TryFoldScalar(e); ok; case *parser.Call of switch v := e.(type); case \"scalar\" of switch v.Func.Name; if len(v.Args) != 1; callers: buildTopKComputed, histogramFractionBound, holtWintersFactors, limitRatioPredicate, lowerClampOverInput, lowerExpHistogramTrimBinop, lowerHistogramQuantile, lowerHistogramQuantiles, lowerPredictLinear, lowerQuantileOverTime, lowerQuantileParamArg, lowerRoundToNearestBound, lowerScalarArg, lowerScalarMinMax, lowerScalarTopLevel, lowerSubqueryOverTopK, lowerTrimBinary, lowerTrimOverMixedExpHistogramSetOp, lowerVector, quantileConstantPhi, scalarGuardPlan, scalarOperandExpr, threadOuterRangeFnScalars, tryLowerHistogramQuantileNativeBucketRates, wrapQuantilePhiGuard, wrapSubqueryQuantilePhiGuard",
       "evidence": {
         "guard": [
           "past returning if v, ok := TryFoldScalar(e); ok",
@@ -161,8 +155,6 @@
           "if len(v.Args) != 1"
         ],
         "callers": [
-          "buildAggFunc",
-          "buildSubqueryAggFunc",
           "buildTopKComputed",
           "histogramFractionBound",
           "holtWintersFactors",
@@ -182,6 +174,7 @@
           "lowerTrimBinary",
           "lowerTrimOverMixedExpHistogramSetOp",
           "lowerVector",
+          "quantileConstantPhi",
           "scalarGuardPlan",
           "scalarOperandExpr",
           "threadOuterRangeFnScalars",
@@ -191,12 +184,9 @@
         ],
         "cited": [
           "TryFoldScalar",
-          "buildAggFunc",
-          "buildSubqueryAggFunc",
           "buildTopKComputed",
           "histogramFractionBound",
           "holtWintersFactors",
-          "isScalarTypedOperand",
           "limitRatioPredicate",
           "lowerClampOverInput",
           "lowerExpHistogramTrimBinop",
@@ -213,6 +203,7 @@
           "lowerTrimBinary",
           "lowerTrimOverMixedExpHistogramSetOp",
           "lowerVector",
+          "quantileConstantPhi",
           "scalarGuardPlan",
           "scalarOperandExpr",
           "threadOuterRangeFnScalars",

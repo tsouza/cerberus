@@ -56,7 +56,9 @@ func lowerIsolatedSubquery(sub *parser.SubqueryExpr, ev promEval, step time.Dura
 		arm := subqueryAnchorShape(plan, s)
 		ctx.domain.seal(arm)
 		for _, g := range guards {
-			ctx.domain.seal(g.Plan)
+			for _, gp := range g.plans() {
+				ctx.domain.seal(gp)
+			}
 			*ctx.guards = append(*ctx.guards, g)
 		}
 		arms = append(arms, arm)
