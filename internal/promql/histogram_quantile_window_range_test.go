@@ -129,8 +129,9 @@ func histogramQuantileShapeCorpus() []string {
 // non-positive windowRange.
 //
 // The two assignments the matcher makes are
-// histogram_quantile.go:`windowRange: instantLookback` (the #1692
-// no-range-wrapper arm; instantLookback is qlcommon.InstantLookback, 5m) and
+// histogram_quantile.go:`windowRange: lookback` (the #1692
+// no-range-wrapper arm; the query's staleness window, which this sweep
+// passes as instantLookback, qlcommon.InstantLookback, 5m) and
 // histogram_quantile.go:`windowRange: ms.Range` (the rate / increase /
 // sum_over_time arm), and this test fails the moment either stops being
 // strictly positive.

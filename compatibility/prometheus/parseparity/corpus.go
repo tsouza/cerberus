@@ -165,10 +165,13 @@ func selector(pick func([]string) string, r *rand.Rand) string {
 	return name + "{" + strings.Join(parts, ", ") + "}"
 }
 
-// spliceComments inserts, at up to two token boundaries (a space), a
-// comment and the line break that ends it.
+// maxSplicedComments bounds how many comments spliceComments inserts.
+const maxSplicedComments = 2
+
+// spliceComments inserts, at up to maxSplicedComments token boundaries (a
+// space), a comment and the line break that ends it.
 func spliceComments(q string, pick func([]string) string, r *rand.Rand) string {
-	for range r.IntN(3) {
+	for range r.IntN(maxSplicedComments + 1) {
 		spaces := []int{}
 		for i, c := range q {
 			if c == ' ' {

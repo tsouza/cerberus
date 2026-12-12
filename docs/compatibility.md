@@ -102,6 +102,18 @@ branch as shields.io badge JSON; the README shows them live. On
   it, failing the harness on a mismatch (report:
   `compatibility/prometheus/error-parity.json`). The assembled document
   handed to the upstream tester carries neither key.
+- **Parse-boundary answers**: `compatibility/prometheus/cmd/parse-parity`
+  sends a generated corpus (`compatibility/prometheus/parseparity`: queries
+  mixing comments, quotes of every kind, strings and unterminated literals)
+  to cerberus and to the `prometheus-unquoted-names` reference on
+  `/api/v1/query`, `/query_range`, `/parse_query` and `/format_query`, and
+  requires both to give the same verdict, status, `errorType`, error text
+  and formatted query, failing the harness on a mismatch (report:
+  `compatibility/prometheus/parse-parity.json`). A difference the two
+  servers' parser options predict passes; every such option difference is
+  recorded (§ "Parser options"). `test/regression`'s
+  `TestPromQLParseResponsesMatchThePinnedParser` makes the same comparison
+  in process, against the pinned parser and engine, on every pull request.
 - **Native-histogram merge width**: a merge of exponential histograms —
   `sum()` / `avg()` across series, `histogram_quantile()` over an
   aggregate, `histogram + histogram` — whose natural bucket range at the
