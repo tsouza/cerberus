@@ -311,15 +311,16 @@ func TestWidenSubquerySpineSkipsInstantWindows(t *testing.T) {
 }
 
 // TestSubqueryOverAbsentGridCoversEveryOuterAnchor pins where
-// `absent(<v>)[5m:1m]` starts fanning its per-anchor absence indicator.
-// In range mode the grid has to reach back a full subquery range before
-// the QUERY start, or the leading outer anchors have no inner anchors to
-// reduce and the series silently begins late; instant eval has no query
-// start and reaches back from the eval timestamp instead. An `@` pin
-// overrides both: the subquery evaluates its own [pin-Range, pin] window
-// regardless of the surrounding query's mode (#2071 — lowerSubqueryOverAbsent
-// used to ignore the pin entirely and always fall back to the query's own
-// window).
+// `absent(<v>)[5m:1m]` starts fanning its per-anchor absence indicator:
+// the multiples of the subquery's 1m step inside its left-open window, as
+// reference Prometheus evaluates a subquery. In range mode the window has
+// to reach back a full subquery range before the QUERY start, or the
+// leading outer anchors have no inner anchors to reduce and the series
+// silently begins late; instant eval has no query start and reaches back
+// from the eval timestamp instead. An `@` pin overrides both: the subquery
+// evaluates its own (pin-Range, pin] window regardless of the surrounding
+// query's mode (#2071 — lowerSubqueryOverAbsent used to ignore the pin
+// entirely and always fall back to the query's own window).
 func TestSubqueryOverAbsentGridCoversEveryOuterAnchor(t *testing.T) {
 	t.Parallel()
 
@@ -339,25 +340,28 @@ func TestSubqueryOverAbsentGridCoversEveryOuterAnchor(t *testing.T) {
 		wantEnd   time.Time
 	}{
 		{
+			// The window (00:05:07, 01:04:41] holds the minutes 00:06
+			// through 01:04.
 			name:      "range mode reaches back from the query start",
 			ctx:       lowerCtx{start: gridTestQueryStart, end: gridTestQueryEnd, step: gridTestQueryStep},
-			wantStart: gridTestQueryStart.Add(-subRange),
-			wantEnd:   gridTestQueryEnd,
+			wantStart: time.Date(2026, time.January, 1, 0, 6, 0, 0, time.UTC),
+			wantEnd:   time.Date(2026, time.January, 1, 1, 4, 0, 0, time.UTC),
 		},
 		{
+			// The window (00:59:41, 01:04:41] holds 01:00 through 01:04.
 			name:      "instant eval reaches back from the eval timestamp",
 			ctx:       lowerCtx{end: gridTestQueryEnd},
-			wantStart: gridTestQueryEnd.Add(-subRange),
-			wantEnd:   gridTestQueryEnd,
+			wantStart: time.Date(2026, time.January, 1, 1, 0, 0, 0, time.UTC),
+			wantEnd:   time.Date(2026, time.January, 1, 1, 4, 0, 0, time.UTC),
 		},
 		{
 			// A `@` pin overrides the range-mode window entirely: the
-			// subquery evaluates its own [pin-Range, pin], not the outer
-			// query's [start, end].
+			// subquery evaluates its own (pin-Range, pin], 23:56 through
+			// 00:00, not the outer query's [start, end].
 			name:      "@ pin wins over the range-mode window",
 			pinAt:     &pinMillis,
 			ctx:       lowerCtx{start: gridTestQueryStart, end: gridTestQueryEnd, step: gridTestQueryStep},
-			wantStart: pin.Add(-subRange),
+			wantStart: pin.Add(-subRange).Add(time.Minute),
 			wantEnd:   pin,
 		},
 	}

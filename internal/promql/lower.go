@@ -538,11 +538,11 @@ func lowerHistogramNativeRoot(expr parser.Expr, s schema.Metrics, ctx lowerCtx) 
 		return plan, true, err
 	}
 	if histSide, ok := expHistogramDroppingScalarBinop(expr, s, ctx); ok {
-		plan, err := lowerExpHistogramScalarBinop(histSide, "", nil, s, ctx, true)
+		plan, err := lowerExpHistogramScalarBinop(histSide, "", nil, s, ctx, droppingBinop(expr))
 		return plan, true, err
 	}
-	if lhs, rhs, ok := expHistogramDroppingHistogramBinop(expr, s, ctx); ok {
-		plan, err := lowerExpHistogramDroppingHistogramBinop(lhs, rhs, s, ctx)
+	if _, _, ok := expHistogramDroppingHistogramBinop(expr, s, ctx); ok {
+		plan, err := lowerExpHistogramDroppingHistogramBinop(droppingBinop(expr), s, ctx)
 		return plan, true, err
 	}
 	if histSide, floatSide, op, matching, ok := expHistogramFloatVectorScalingBinop(expr, s, ctx); ok {
@@ -550,7 +550,7 @@ func lowerHistogramNativeRoot(expr parser.Expr, s schema.Metrics, ctx lowerCtx) 
 		return plan, true, err
 	}
 	if histSide, floatSide, ok := expHistogramDroppingVectorBinop(expr, s, ctx); ok {
-		plan, err := lowerExpHistogramDroppingVectorBinop(histSide, floatSide, s, ctx)
+		plan, err := lowerExpHistogramDroppingVectorBinop(droppingBinop(expr), histSide, floatSide, s, ctx)
 		return plan, true, err
 	}
 	// A wrapper around a NESTED drop-family shape (cerberus issue #2528):
@@ -776,9 +776,9 @@ func lowerMixedExpHistogramFamily(expr parser.Expr, s schema.Metrics, ctx lowerC
 	// mixed shape: the histogram rows are trimmed and the float rows
 	// dropped (histogram_native_trim.go). Checked ahead of the drop-family
 	// recognizers for the same reason as the scale family above.
-	if b, upper, point, ok := trimOverMixedExpHistogramSetOp(expr, s, ctx); ok {
+	if setOp, trim, ok := trimOverMixedExpHistogramSetOp(expr, s, ctx); ok {
 		plan, err := lowerWithBespokeMixedOperandPolicy(mixedTrimFamily, mixedRootAdmission, func() (chplan.Node, error) {
-			return lowerTrimOverMixedExpHistogramSetOp(b, upper, point, s, ctx)
+			return lowerTrimOverMixedExpHistogramSetOp(setOp, trim, s, ctx)
 		})
 		return plan, true, err
 	}

@@ -159,3 +159,44 @@ func TestIssueAnnotationRequests_ChDB(t *testing.T) {
 		})
 	}
 }
+
+// TestTrimInfosMatchReference_ChDB pins the incompatible-sample-types info
+// reference Prometheus attaches when a trim operator drops a pair of
+// samples — float/float, float/histogram and histogram/histogram, against
+// a scalar or matched across two vectors, at the root and nested — with
+// its text and position, and its absence where no dropped pair is met: a
+// histogram trimmed by a float, an operand with no sample in the window,
+// two vectors whose samples do not match.
+func TestTrimInfosMatchReference_ChDB(t *testing.T) {
+	for _, tc := range []struct {
+		query  string
+		raised bool
+	}{
+		{`trim_float </ 3`, true},
+		{`3 </ trim_float`, true},
+		{`vector(1) </ 1`, true},
+		{`trim_float >/ trim_float`, true},
+		{`trim_float </ on(series) trim_float`, true},
+		{`trim_exp_hist </ trim_exp_hist`, true},
+		{`3 >/ trim_exp_hist`, true},
+		{`trim_float >/ trim_exp_hist`, true},
+		{`(trim_exp_hist or trim_other) </ 3`, true},
+		{`trim_other </ (trim_exp_hist or trim_other)`, true},
+		{`sum(trim_exp_hist </ trim_exp_hist)`, true},
+		{`count(trim_float </ 3) or vector(0)`, true},
+		{`(trim_float </ 3) or (trim_float </ 4)`, true},
+		{`trim_float </ trim_point`, false},
+		{`(trim_exp_hist or trim_other) </ trim_float`, false},
+		{`trim_exp_hist </ 3`, false},
+		{`trim_exp_hist </ trim_float`, false},
+		{`trim_float @ 100 </ 3`, false},
+		{`nosuch </ 3`, false},
+		{`trim_float </ nosuch`, false},
+	} {
+		for _, step := range []time.Duration{0, trimRangeStep} {
+			t.Run(fmt.Sprintf("%s/step=%s", tc.query, step), func(t *testing.T) {
+				assertAnnotationParity(t, tc.query, step, tc.raised)
+			})
+		}
+	}
+}

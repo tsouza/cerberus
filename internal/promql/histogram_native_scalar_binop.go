@@ -288,9 +288,10 @@ func isExpHistogramValuedShape(expr parser.Expr, s schema.Metrics, ctx lowerCtx)
 // lowerExpHistogramScalarBinop lowers the shape either scalar-binop
 // recognizer accepted. It defers entirely to the histogram side's own
 // shipped lowering — unmodified, so a query without the scalar wrapper
-// still lowers byte-for-byte the same way. drop selects reference's
-// keep=false incompatible-types result; otherwise the capping
-// histogram-shaped node is rewritten to scale it.
+// still lowers byte-for-byte the same way. A non-nil dropped, the binary
+// expression histSide is an operand of, selects reference's keep=false
+// incompatible-types result ([droppedHistogramBinop]); otherwise the
+// capping histogram-shaped node is rewritten to scale it.
 //
 // The histogram side is asserted by validated schema kind
 // ([chplan.Schema.SampleKind] == [chplan.SampleKindHistogram]), not by literal Go
@@ -314,7 +315,7 @@ func isExpHistogramValuedShape(expr parser.Expr, s schema.Metrics, ctx lowerCtx)
 // histogram-shaped node here — mirroring
 // [lowerExpHistogramSetOpOperand]'s identical widening in
 // histogram_native_set_op.go — is correct, not merely permissive.
-func lowerExpHistogramScalarBinop(histSide parser.Expr, op chplan.BinaryOp, scale chplan.Expr, s schema.Metrics, ctx lowerCtx, drop bool) (chplan.Node, error) {
+func lowerExpHistogramScalarBinop(histSide parser.Expr, op chplan.BinaryOp, scale chplan.Expr, s schema.Metrics, ctx lowerCtx, dropped *parser.BinaryExpr) (chplan.Node, error) {
 	node, matched, err := lowerExpHistogramValuedShape(histSide, s, ctx)
 	if !matched {
 		return nil, fmt.Errorf("promql: internal invariant violated: exp-histogram scalar-binop matched no known histogram-valued shape for %v", histSide)
@@ -328,11 +329,12 @@ func lowerExpHistogramScalarBinop(histSide parser.Expr, op chplan.BinaryOp, scal
 			kind, node,
 		)
 	}
-	if drop {
-		// Reference returns keep=false plus an incompatible-types info
-		// annotation. Cerberus has no info-annotation wire channel, but
-		// matches the accepted empty result.
-		return &chplan.Filter{Input: node, Predicate: &chplan.LitBool{V: false}}, nil
+	if dropped != nil {
+		lhs, rhs := node, chplan.Node(nil)
+		if dropped.RHS == histSide {
+			lhs, rhs = nil, node
+		}
+		return droppedHistogramBinop(ctx, dropped, lhs, rhs, node, s), nil
 	}
 	return scaleHistogramProjection(node, op, scale, s), nil
 }

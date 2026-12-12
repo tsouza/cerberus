@@ -99,7 +99,7 @@ func expHistogramDroppingVectorBinop(expr parser.Expr, s schema.Metrics, ctx low
 // float side — rather than being silently swallowed by the drop; its
 // plan is otherwise discarded, since every row is filtered out
 // regardless of what the float side would have produced.
-func lowerExpHistogramDroppingVectorBinop(histSide, floatSide parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
+func lowerExpHistogramDroppingVectorBinop(b *parser.BinaryExpr, histSide, floatSide parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	hp, err := lowerExpHistogramValuedOperand(histSide, s, ctx)
 	if err != nil {
 		return nil, err
@@ -111,13 +111,11 @@ func lowerExpHistogramDroppingVectorBinop(histSide, floatSide parser.Expr, s sch
 	if err := requireFloatVectorBinopOperand(floatNode); err != nil {
 		return nil, err
 	}
-	// Reference returns keep=false plus an incompatible-types info
-	// annotation. Cerberus has no info-annotation wire channel, but
-	// matches the accepted empty result — the same Filter{Predicate:
-	// LitBool{false}} shape [lowerExpHistogramScalarBinop] and
-	// [lowerExpHistogramDroppingHistogramBinop] use for their own drop
-	// paths.
-	return &chplan.Filter{Input: hp, Predicate: &chplan.LitBool{V: false}}, nil
+	lhs, rhs := hp, floatNode
+	if b.RHS == histSide {
+		lhs, rhs = floatNode, hp
+	}
+	return droppedHistogramBinop(ctx, b, lhs, rhs, hp, s), nil
 }
 
 // requireFloatVectorBinopOperand is the lowering-time backstop behind
