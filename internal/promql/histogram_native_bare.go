@@ -186,7 +186,7 @@ func lowerExpHistogramBareRange(vs *parser.VectorSelector, s schema.Metrics, ctx
 	pred := expHistogramSelectorPredicate(vs, s, ctx)
 	keys, aliases, aggs := expHistogramBareSeries(vs, s, ctx)
 	fanout := buildLatestHistogramBucketFanout(
-		scan, pred, nil, windowFor(vs, instantLookback), keys, aliases, aggs, s, ctx,
+		scan, pred, nil, windowFor(vs, ctx.lookback()), keys, aliases, aggs, s, ctx,
 	)
 	return nativeHistogramProjection(fanout, bareExpHistogramNameExpr(s), &chplan.ColumnRef{Name: stepGridAnchorColumn}, s)
 }

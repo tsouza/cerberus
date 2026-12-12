@@ -225,25 +225,20 @@ type renderedQuery struct {
 // r.ParseForm must already have run. Both bounds are optional; an absent
 // one returns zero-time, which promql.LowerMetadataRange treats as "no
 // bound on that side" (whole-table scan, matching reference Prometheus's
-// min/max-retention default). A malformed value is a bad_data error. The
+// min/max-retention default). A malformed value is the 400 bad_data
+// upstream's parseTimeParam answers, in the parameter's envelope. The
 // returned [start,end] is the closed window a metadata enumeration scans —
 // it must NOT be collapsed to an instant staleness window at `end`, which
 // silently drops any series/label/value whose only sample sits earlier in
 // the window.
 func parseMetadataWindow(r *http.Request) (start, end time.Time, err error) {
-	if raw := r.Form.Get("start"); raw != "" {
-		t, perr := format.ParseTimeProm(raw, time.Time{})
-		if perr != nil {
-			return time.Time{}, time.Time{}, fmt.Errorf("invalid 'start' parameter: %w", perr)
-		}
-		start = t
+	start, err = parseTimeParam(r, "start", time.Time{})
+	if err != nil {
+		return time.Time{}, time.Time{}, invalidParamError(err, "start")
 	}
-	if raw := r.Form.Get("end"); raw != "" {
-		t, perr := format.ParseTimeProm(raw, time.Time{})
-		if perr != nil {
-			return time.Time{}, time.Time{}, fmt.Errorf("invalid 'end' parameter: %w", perr)
-		}
-		end = t
+	end, err = parseTimeParam(r, "end", time.Time{})
+	if err != nil {
+		return time.Time{}, time.Time{}, invalidParamError(err, "end")
 	}
 	return start, end, nil
 }
@@ -326,7 +321,7 @@ func (h *Handler) handleLabels(w http.ResponseWriter, r *http.Request) {
 
 	startT, endT, err := parseMetadataWindow(r)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, ErrBadData, err)
+		h.respondError(r.Context(), w, err)
 		return
 	}
 	// nowAnchored mirrors handleLabelValues: with no explicit upper bound the
@@ -398,7 +393,7 @@ func (h *Handler) handleLabelValues(w http.ResponseWriter, r *http.Request) {
 	// through as zero-time (no bound on that side — whole-table scan).
 	startT, endT, err := parseMetadataWindow(r)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, ErrBadData, err)
+		h.respondError(r.Context(), w, err)
 		return
 	}
 	// nowAnchored is true when the request supplies no explicit upper bound,
@@ -736,8 +731,7 @@ func (h *Handler) handleSeries(w http.ResponseWriter, r *http.Request) {
 	}
 	matchers := append([]string(nil), r.Form["match[]"]...)
 	if len(matchers) == 0 {
-		writeError(w, http.StatusBadRequest, ErrBadData,
-			errors.New("at least one 'match[]' selector is required"))
+		writeError(w, http.StatusBadRequest, ErrBadData, errors.New("no match[] parameter provided"))
 		return
 	}
 
@@ -749,7 +743,7 @@ func (h *Handler) handleSeries(w http.ResponseWriter, r *http.Request) {
 	// delta-temporality ingestion), so the env dropdown flapped empty.
 	startT, endT, err := parseMetadataWindow(r)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, ErrBadData, err)
+		h.respondError(r.Context(), w, err)
 		return
 	}
 	// nowAnchored mirrors handleLabels / handleLabelValues: with no explicit
@@ -758,6 +752,15 @@ func (h *Handler) handleSeries(w http.ResponseWriter, r *http.Request) {
 	// projection instead of a WHERE-bounded scan.
 	nowAnchored := endT.IsZero()
 	startT, endT = h.boundMetadataWindow(startT, endT)
+
+	// Upstream's series parses every selector before it reads anything, and
+	// answers a bad one in the `match[]` parameter's envelope.
+	for _, m := range matchers {
+		if _, err := h.parseMatchSelector(r.Context(), m); err != nil {
+			h.respondError(r.Context(), w, invalidParamError(err, "match[]"))
+			return
+		}
+	}
 
 	// Matcher fan-out — `expandBareHistogramMatcher` (classic-histogram
 	// companion variants). The dotted-storage candidates a Prom-grammar
@@ -1091,8 +1094,11 @@ func (h *Handler) catalogNameTables() (bareTables []string, histogramTable strin
 }
 
 // fetchLabelNamesMatched returns the distinct label names of series
-// matching any of the given match[] selectors. The synthetic `__name__`
-// is always included if at least one selector matches anything. Names
+// matching any of the given match[] selectors: the names the matched rows
+// carry, `__name__` among them whenever any row matched, and no names at
+// all when none did. The statement that reads the names decides both
+// (promql.LowerMetadataLabelNames projects `__name__` from every matched
+// row), so whether anything matched costs no round trip of its own. Names
 // pass through Prom-grammar normalisation before dedupe; see
 // `format.NormalizeLabelNames` for the collision policy.
 //
@@ -1126,8 +1132,7 @@ func (h *Handler) fetchLabelNamesMatched(
 	if err != nil {
 		return nil, err
 	}
-	collected := append([]string{model.MetricNameLabel}, keys...)
-	out := format.NormalizeLabelNames(collected)
+	out := format.NormalizeLabelNames(keys)
 	sort.Strings(out)
 	return out, nil
 }

@@ -264,6 +264,11 @@ type Query struct {
 
 	// Step is zero for an instant query, and the range step otherwise.
 	Step time.Duration
+
+	// LookbackDelta is the request's `lookback_delta`, the staleness window
+	// the query's instant selections read. Zero (or negative) keeps the
+	// engine's default window, as the reference API does.
+	LookbackDelta time.Duration
 }
 
 // IsRange reports whether this is a range query.
@@ -318,10 +323,11 @@ func Evaluate(tb testing.TB, series []Series, q Query) ([]Result, error) {
 
 	var query promql.Query
 	var err error
+	opts := promql.NewPrometheusQueryOpts(false, q.LookbackDelta, nil)
 	if q.IsRange() {
-		query, err = engine.NewRangeQuery(ctx, storage, nil, q.Expr, q.Start, q.End, q.Step)
+		query, err = engine.NewRangeQuery(ctx, storage, opts, q.Expr, q.Start, q.End, q.Step)
 	} else {
-		query, err = engine.NewInstantQuery(ctx, storage, nil, q.Expr, q.Start)
+		query, err = engine.NewInstantQuery(ctx, storage, opts, q.Expr, q.Start)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("reference engine rejected the query: %w", err)

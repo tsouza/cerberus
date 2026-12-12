@@ -77,6 +77,9 @@ type lowerCtx struct {
 	// kept for byte-stable SQL on the existing fixtures.
 	step          time.Duration
 	inRangeVector bool
+	// lookbackDelta is the request's `lookback_delta`; read it through
+	// [lowerCtx.lookback], which applies the default.
+	lookbackDelta time.Duration
 	// metadataFullRange marks a lowering driven by a Prometheus metadata
 	// endpoint (/series, /labels, /label/<name>/values). Metadata
 	// enumerates which series/labels/values have ANY sample in the
@@ -456,8 +459,21 @@ func (c lowerCtx) rangeMode() bool {
 
 // instantLookback aliases the single shared owner of the Prometheus
 // staleness window, [qlcommon.InstantLookback]. See its doc comment
-// for the full rationale and the list of consumers (#1470).
+// for the full rationale and the list of consumers (#1470). It is the
+// window a query reads when its request names no `lookback_delta`
+// ([lowerCtx.lookback]).
 const instantLookback = qlcommon.InstantLookback
+
+// lookback is the staleness window every instant selection of the query
+// reads: the request's `lookback_delta` (LowerOpts.LookbackDelta) when it
+// is positive, [instantLookback] otherwise — reference Prometheus's
+// newQuery falls back to its engine-wide default the same way.
+func (c lowerCtx) lookback() time.Duration {
+	if c.lookbackDelta > 0 {
+		return c.lookbackDelta
+	}
+	return instantLookback
+}
 
 func anchorFromSelector(vs *parser.VectorSelector, ctx lowerCtx) (evalAnchor, error) {
 	a := evalAnchor{Offset: vs.OriginalOffset}
@@ -644,7 +660,7 @@ func andInstantWindow(pred chplan.Expr, vs *parser.VectorSelector, col string, c
 		return nil, err
 	}
 	pred = andExpr(pred, timeBoundExpr(col, anchor))
-	return andExpr(pred, stalenessLowerBoundExpr(col, anchor, instantLookback)), nil
+	return andExpr(pred, stalenessLowerBoundExpr(col, anchor, ctx.lookback())), nil
 }
 
 // anchorBaseExpr returns the SQL expression for an `evalAnchor`'s

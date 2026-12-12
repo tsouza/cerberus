@@ -755,8 +755,8 @@ func vectorServices(body []byte) ([]string, error) {
 func tenantQuery(ctx context.Context, baseURL, query string, at time.Time) (int, []byte, error) {
 	// RFC3339 rather than a Unix stamp: the `time` parameter takes Unix
 	// SECONDS (optionally fractional) or RFC3339, and a millisecond count with
-	// an `ms` suffix is neither — cerberus rejected it with
-	// `bad_data: time parameter must be Unix seconds/milliseconds or RFC3339`,
+	// an `ms` suffix is neither — cerberus rejects it with 400 bad_data
+	// `invalid parameter "time": invalid time value for 'time': …`,
 	// correctly. RFC3339Nano keeps the instant exact without raising the
 	// question of how many fractional digits the seconds form should carry.
 	target := strings.TrimRight(baseURL, "/") + "/api/v1/query?" + url.Values{

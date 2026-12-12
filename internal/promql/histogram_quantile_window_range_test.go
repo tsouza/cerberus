@@ -149,7 +149,7 @@ func TestMatchHistogramAggIdiomAlwaysYieldsPositiveWindowRange(t *testing.T) {
 		if !ok || len(call.Args) != 2 {
 			t.Fatalf("ParseExpr(%q) is not a two-argument Call: %T", q, expr)
 		}
-		shape, ok := matchHistogramAggIdiom(call.Args[1], s)
+		shape, ok := matchHistogramAggIdiom(call.Args[1], s, instantLookback)
 		if !ok {
 			continue
 		}
@@ -259,7 +259,7 @@ func TestPreprocessReadsMatrixRangeFromItsExpression(t *testing.T) {
 				continue
 			}
 			s := schema.DefaultOTelMetrics()
-			shape, ok := matchHistogramAggIdiom(call.Args[1], s)
+			shape, ok := matchHistogramAggIdiom(call.Args[1], s, instantLookback)
 			if !ok || shape.windowRange != window {
 				t.Fatalf("%s %q: matchHistogramAggIdiom = %v, windowRange %v; want a match with the window %v", name, q, ok, shape.windowRange, window)
 			}

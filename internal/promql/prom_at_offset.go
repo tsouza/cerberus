@@ -103,9 +103,10 @@ func (s promReadSums) wraps() bool {
 // promSelectorHint returns the storage read, in milliseconds, Prometheus
 // bounds the unpinned selector vs with when ev evaluates it
 // (getTimeRangesForSelector): [start, end], each bound inclusive, read
-// with rng, zero for an instant selector. The subquery sums wrap as
+// with rng, or with lookback, the query's staleness window, for an instant
+// selector (rng zero). The subquery sums wrap as
 // Prometheus's do.
-func promSelectorHint(ev promEval, vs *parser.VectorSelector, rng time.Duration) [2]int64 {
+func promSelectorHint(ev promEval, vs *parser.VectorSelector, rng, lookback time.Duration) [2]int64 {
 	start, end := ev.req[0], ev.req[1]
 	if ev.sums.pinned {
 		start, end = ev.sums.pinMillis, ev.sums.pinMillis
@@ -118,7 +119,7 @@ func promSelectorHint(ev promEval, vs *parser.VectorSelector, rng time.Duration)
 	// here: promparse.Prepare refuses every query whose read they would
 	// widen.
 	if rng == 0 {
-		rng = instantLookback
+		rng = lookback
 	}
 	start -= promDurationMilliseconds(rng) - 1
 	own := promDurationMilliseconds(vs.OriginalOffset)

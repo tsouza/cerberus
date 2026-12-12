@@ -170,6 +170,12 @@ type LowerOpts struct {
 	// chopt.FeatureTSThrowDuplicateSeriesIf's own doc for why the two gates
 	// are deliberately separate.
 	ThrowDuplicateSeriesIf bool
+
+	// LookbackDelta is the request's `lookback_delta`: the staleness window
+	// every instant selection of the query reads, inside subqueries too, as
+	// reference Prometheus's engine reads its per-query lookback. Zero or
+	// negative selects the default window ([instantLookback]).
+	LookbackDelta time.Duration
 }
 
 // LowerAtRangeOpts is the options-carrying variant of [LowerAtRange].
@@ -190,6 +196,7 @@ func LowerAtRangeOpts(ctx context.Context, expr parser.Expr, s schema.Metrics, s
 		resourceBounds:         opts.ResourceBounds.withDefaults(),
 		tagGroups:              opts.TagGroups,
 		throwDuplicateSeriesIf: opts.ThrowDuplicateSeriesIf,
+		lookbackDelta:          opts.LookbackDelta,
 		absentTables:           absentTablesFrom(ctx),
 	}
 	expr, err := preprocessQuery(expr, start, end, step)
@@ -1467,7 +1474,7 @@ func lowerVectorSelector(v *parser.VectorSelector, s schema.Metrics, ctx lowerCt
 	// `Timestamp <= anchor` upper bound and the staleness lower
 	// bound, so we DON'T pre-add the modifier's timeBoundExpr here —
 	// that would duplicate the upper-bound predicate.
-	return wrapInstantLatestPerSeries(selectorInput, pred, anchor, s), nil
+	return wrapInstantLatestPerSeries(selectorInput, pred, anchor, ctx.lookback(), s), nil
 }
 
 // wrapHistogramCompanionProject wraps a histogram-table Scan in a
@@ -1623,7 +1630,7 @@ func lowerCompanionUnion(
 		}
 		return wrapMetadataFullRange(selectorInput, nil, ctx.start, ctx.end, s), nil
 	}
-	return wrapInstantLatestPerSeries(selectorInput, nil, anchor, s), nil
+	return wrapInstantLatestPerSeries(selectorInput, nil, anchor, ctx.lookback(), s), nil
 }
 
 // buildHistogramCompanionArm assembles the histogram-table arm of the
@@ -2176,9 +2183,9 @@ func scanFromTables(tables []string, s schema.Metrics) *chplan.Scan {
 // The outer Project re-aliases back to the canonical names so the
 // surrounding plan tree continues to see the same `MetricName /
 // Attributes / TimeUnix / Value` shape.
-func wrapInstantLatestPerSeries(scan chplan.Node, pred chplan.Expr, anchor evalAnchor, s schema.Metrics) chplan.Node {
+func wrapInstantLatestPerSeries(scan chplan.Node, pred chplan.Expr, anchor evalAnchor, lookback time.Duration, s schema.Metrics) chplan.Node {
 	lwr := timeBoundExpr(s.TimestampColumn, anchor)
-	staleness := stalenessLowerBoundExpr(s.TimestampColumn, anchor, instantLookback)
+	staleness := stalenessLowerBoundExpr(s.TimestampColumn, anchor, lookback)
 	combined := pred
 	for _, p := range []chplan.Expr{lwr, staleness} {
 		if combined == nil {
@@ -2378,7 +2385,7 @@ func wrapRangeLatestPerSeries(scan chplan.Node, pred chplan.Expr, anchor evalAnc
 		start:       ctx.start.UTC(),
 		end:         ctx.end.UTC(),
 		step:        ctx.step,
-		lookback:    instantLookback,
+		lookback:    ctx.lookback(),
 		offset:      anchor.Offset,
 		stepAligned: ctx.stepAligned,
 		// Intrinsic query SHAPE, not feature state: only the range-mode
@@ -2440,7 +2447,7 @@ func wrapRangeAbsoluteAtBroadcast(scan chplan.Node, pred chplan.Expr, anchor eva
 	// here lets `metric @ 1700000000 offset 5m` slide the LWR window
 	// back by 5m and still produce a stable per-series result.
 	lwr := timeBoundExpr(s.TimestampColumn, anchor)
-	staleness := stalenessLowerBoundExpr(s.TimestampColumn, anchor, instantLookback)
+	staleness := stalenessLowerBoundExpr(s.TimestampColumn, anchor, ctx.lookback())
 	combined := pred
 	for _, p := range []chplan.Expr{lwr, staleness} {
 		if combined == nil {

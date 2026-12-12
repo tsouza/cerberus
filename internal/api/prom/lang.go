@@ -48,6 +48,11 @@ type lang struct {
 	End    time.Time
 	Step   time.Duration
 
+	// LookbackDelta is the request's `lookback_delta`: the staleness window
+	// an instant selector reads. Zero or negative selects the default
+	// window (promql.LowerOpts.LookbackDelta).
+	LookbackDelta time.Duration
+
 	// Lowerers is the BOOT-WIRED polymorphic dispatch table for the
 	// ClickHouse-native timeSeries*ToGrid family (rate / staleness). Threaded
 	// from Handler.Lowerers (built once at boot in cmd/cerberus from the
@@ -169,6 +174,7 @@ func (l *lang) Parse(ctx context.Context, query string) (chplan.Node, engine.Met
 			ResourceBounds:         l.ResourceBounds,
 			TagGroups:              l.TagGroups,
 			ThrowDuplicateSeriesIf: l.ThrowDuplicateSeriesIf,
+			LookbackDelta:          l.LookbackDelta,
 		})
 	lowerT.Done(ctx)
 	if err != nil {

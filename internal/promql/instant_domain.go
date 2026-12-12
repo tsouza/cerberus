@@ -82,6 +82,9 @@ type domainEnv struct {
 // domainFit is what fitting a query decides for the lowering beyond the
 // rewritten expression.
 type domainFit struct {
+	// lookbackDelta is the request's `lookback_delta`
+	// ([domainFit.lookback]).
+	lookbackDelta time.Duration
 	// shifts maps every node of a shifted region to the region's shift in
 	// milliseconds, and a selector pinned inside such a region to zero
 	// ([domainFit.shiftRegion]).
@@ -198,14 +201,21 @@ func (f *domainFit) cutsAbsence(vs *parser.VectorSelector) bool {
 }
 
 // absenceWindow returns the window absent(vs) asks for a sample in: the
-// cut lookback when the fit cut it, the instant lookback otherwise.
-func (f *domainFit) absenceWindow(vs *parser.VectorSelector) time.Duration {
+// cut lookback when the fit cut it, lookback, the query's staleness
+// window, otherwise.
+func (f *domainFit) absenceWindow(vs *parser.VectorSelector, lookback time.Duration) time.Duration {
 	if f != nil {
 		if w, ok := f.absenceWindows[vs]; ok {
 			return w
 		}
 	}
-	return instantLookback
+	return lookback
+}
+
+// lookback is the query's staleness window, read as
+// [lowerCtx.lookback] reads it.
+func (f *domainFit) lookback() time.Duration {
+	return lowerCtx{lookbackDelta: f.lookbackDelta}.lookback()
 }
 
 // readsNoTable reports whether vs reads no table
@@ -297,7 +307,7 @@ func fitDomain(expr parser.Expr, ctx lowerCtx, frameShift int64, isolating bool)
 		}
 		env.hasEv = true
 	}
-	f := &domainFit{frameShift: frameShift, isolating: isolating, tableless: ctx.tableless}
+	f := &domainFit{frameShift: frameShift, isolating: isolating, tableless: ctx.tableless, lookbackDelta: ctx.lookbackDelta}
 	out, res := f.fitReplacing(expr, env)
 	if res.rejected() && res.empty && out.Type() == parser.ValueTypeMatrix {
 		out, res = emptyRangeVector(), fitResult{empty: true}
@@ -561,13 +571,13 @@ func (f *domainFit) fitExpr(e parser.Expr, env domainEnv) (parser.Expr, fitResul
 		if f.readsNoTable(n) {
 			return n, fitResult{empty: true, err: ErrReadsNoTable}
 		}
-		if cut, ok := cutSelector(n, env); ok && !f.keepSelectors && f.cutsStorage() {
+		if cut, ok := cutSelector(n, env, f.lookback()); ok && !f.keepSelectors && f.cutsStorage() {
 			return f.fitExpr(cut, env)
 		}
 		f.boundRead(n, 0, env)
 		at, _ := pinnedEnv(n.Timestamp, n.StartOrEnd, n.OriginalOffset, env)
-		f.spanRead(n, at, instantLookback, env.step)
-		return n, fitWindow(at, instantLookback, pinned(n.Timestamp, n.StartOrEnd))
+		f.spanRead(n, at, f.lookback(), env.step)
+		return n, fitWindow(at, f.lookback(), pinned(n.Timestamp, n.StartOrEnd))
 	case *parser.MatrixSelector:
 		vs, ok := n.VectorSelector.(*parser.VectorSelector)
 		if !ok {
@@ -633,7 +643,7 @@ func (f *domainFit) boundRead(vs *parser.VectorSelector, rng time.Duration, env 
 	}
 	// The read is Prometheus's, in its own frame, the frame of the stored
 	// timestamps the scans bound.
-	hint := promSelectorHint(env.ev, vs, rng)
+	hint := promSelectorHint(env.ev, vs, rng, f.lookback())
 	f.readBounds[vs.PosRange] = chplan.MillisSpan{From: hint[0] - env.frameMillis, To: hint[1] - env.frameMillis}
 }
 
@@ -681,7 +691,7 @@ func (f *domainFit) spanInfoRead(n *parser.Call, env domainEnv) {
 		LabelMatchers: effectiveInfoNameMatchers(names),
 		PosRange:      n.Args[infoSelectorArg].PositionRange(),
 	}
-	f.spanRead(read, env, instantLookback, env.step)
+	f.spanRead(read, env, f.lookback(), env.step)
 }
 
 // selectorReadSpan returns the span of stored instants holding every
@@ -1109,7 +1119,7 @@ func (f *domainFit) fitCall(n *parser.Call, env domainEnv) (parser.Expr, fitResu
 		// pinned at the cut's end, with its absence window cut to the cut
 		// lookback ([domainFit.absenceWindow]). absent_over_time over the
 		// cut window is not: it reads a stale marker as a sample.
-		if cut, _, ok := cutMatrix(&parser.MatrixSelector{VectorSelector: vs, Range: instantLookback}, env); ok {
+		if cut, _, ok := cutMatrix(&parser.MatrixSelector{VectorSelector: vs, Range: f.lookback()}, env); ok {
 			pinnedVs, _ := cut.VectorSelector.(*parser.VectorSelector)
 			if f.absenceWindows == nil {
 				f.absenceWindows = map[*parser.VectorSelector]time.Duration{}

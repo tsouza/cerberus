@@ -349,25 +349,22 @@ func (h *Handler) handleBuildInfo(w http.ResponseWriter, _ *http.Request) {
 }
 
 // handleFormatQuery implements `/api/v1/format_query`. Takes a `query`
-// param, parses it, and returns the pretty-printed string. Grafana's
-// query editor uses this to format on save.
+// param, parses it, and returns the pretty-printed string upstream's
+// formatQuery returns, `expr.Pretty(0)` (rendered by prettyExpr): one line
+// while the expression fits the pretty-printer's line width, split and
+// indented past it. Grafana's query editor uses this to format on save.
 func (h *Handler) handleFormatQuery(w http.ResponseWriter, r *http.Request) {
 	// r.FormValue merges URL query params with POST form-encoded body
 	// (auto-calling ParseForm). Matches the consistent surface used by
 	// handleQuery / handleQueryRange.
-	q := r.FormValue("query")
-	if q == "" {
-		writeError(w, http.StatusBadRequest, ErrBadData, errors.New("missing query parameter"))
-		return
-	}
-	expr, err := h.parseExpr(r.Context(), q)
+	expr, err := h.parseExpr(r.Context(), r.FormValue("query"))
 	if err != nil {
-		writeError(w, http.StatusBadRequest, ErrBadData, err)
+		h.respondError(r.Context(), w, invalidParamError(err, "query"))
 		return
 	}
 	writeJSON(w, http.StatusOK, Response{
 		Status: "success",
-		Data:   expr.String(),
+		Data:   prettyExpr(expr),
 	})
 }
 
@@ -380,14 +377,9 @@ func (h *Handler) handleParseQuery(w http.ResponseWriter, r *http.Request) {
 	// r.FormValue merges URL query params with POST form-encoded body
 	// (auto-calling ParseForm). Matches the consistent surface used by
 	// handleQuery / handleQueryRange.
-	q := r.FormValue("query")
-	if q == "" {
-		writeError(w, http.StatusBadRequest, ErrBadData, errors.New("missing query parameter"))
-		return
-	}
-	expr, err := h.parseExpr(r.Context(), q)
+	expr, err := h.parseExpr(r.Context(), r.FormValue("query"))
 	if err != nil {
-		writeError(w, http.StatusBadRequest, ErrBadData, err)
+		h.respondError(r.Context(), w, invalidParamError(err, "query"))
 		return
 	}
 	writeJSON(w, http.StatusOK, Response{
@@ -396,19 +388,23 @@ func (h *Handler) handleParseQuery(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleQuery implements `/api/v1/query`. Its parameters are read in
+// upstream web/api/v1 query's order — limit, time, timeout, lookback_delta,
+// then the query text — so a request with several bad parameters is refused
+// for the one the reference names.
 func (h *Handler) handleQuery(w http.ResponseWriter, r *http.Request) {
 	// r.FormValue merges URL query params with POST form-encoded body
 	// (auto-calling ParseForm). Upstream Prometheus accepts `query=...`
 	// in either; Grafana + the prometheus/client_golang library POST
 	// with application/x-www-form-urlencoded for instant queries.
-	q := r.FormValue("query")
-	if q == "" {
-		writeError(w, http.StatusBadRequest, ErrBadData, errors.New("missing query parameter"))
+	limit, err := parseLimitParam(r.FormValue("limit"))
+	if err != nil {
+		h.respondError(r.Context(), w, invalidParamError(err, "limit"))
 		return
 	}
-	ts, err := format.ParseTimeProm(r.FormValue("time"), time.Now())
+	ts, err := parseTimeParam(r, "time", time.Now())
 	if err != nil {
-		writeError(w, http.StatusBadRequest, ErrBadData, err)
+		h.respondError(r.Context(), w, invalidParamError(err, "time"))
 		return
 	}
 
@@ -417,7 +413,13 @@ func (h *Handler) handleQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer cancel()
+	lookback, err := parseLookbackDelta(r)
+	if err != nil {
+		h.respondError(r.Context(), w, badDataError(err))
+		return
+	}
 	ctx = h.applyChaosSleep(ctx, r)
+	q := r.FormValue("query")
 
 	// Classify the expression once up front: scalar folds and string
 	// literals are answered in Go (no ClickHouse round-trip), and a
@@ -426,7 +428,7 @@ func (h *Handler) handleQuery(w http.ResponseWriter, r *http.Request) {
 	// four result types on /api/v1/query.
 	expr, err := h.parseEvalExpr(ctx, q)
 	if err != nil {
-		h.respondError(r.Context(), w, &apiError{Kind: ErrBadData, Err: err, Status: http.StatusBadRequest})
+		h.respondError(r.Context(), w, invalidParamError(err, "query"))
 		return
 	}
 
@@ -452,7 +454,7 @@ func (h *Handler) handleQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	samples, hdr, err := h.executeInstant(ctx, q, ts, ts)
+	samples, hdr, err := h.executeInstant(ctx, q, ts, ts, lookback)
 	if err != nil {
 		h.respondError(r.Context(), w, err)
 		return
@@ -467,7 +469,7 @@ func (h *Handler) handleQuery(w http.ResponseWriter, r *http.Request) {
 		// membership.
 		writeJSON(w, http.StatusOK, Response{
 			Status: "success",
-			Data:   &QueryData{ResultType: "matrix", Result: matrixFromSamples(samples)},
+			Data:   &QueryData{ResultType: "matrix", Result: truncateSeries(matrixFromSamples(samples), limit)},
 		})
 		return
 	case promparser.ValueTypeScalar:
@@ -500,12 +502,22 @@ func (h *Handler) handleQuery(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	default:
-		result := toVector(samples, ts)
+		result := truncateSeries(toVector(samples, ts), limit)
 		writeJSON(w, http.StatusOK, Response{
 			Status: "success",
 			Data:   &QueryData{ResultType: "vector", Result: result},
 		})
 	}
+}
+
+// truncateSeries is upstream web/api/v1's truncateResults for a vector or a
+// matrix: at most limit series, the first limit in the order the result
+// already has; a limit of 0 keeps every series.
+func truncateSeries[S any](series []S, limit int) []S {
+	if limit > 0 && len(series) > limit {
+		return series[:limit]
+	}
+	return series
 }
 
 // tryStringLiteralExpr unwraps a (possibly parenthesised) top-level
@@ -589,34 +601,45 @@ func appendMatrixPoint(ms *MatrixSample, r chclient.Sample) {
 // identical behaviour.
 const maxResolutionPoints = format.MaxResolutionPoints
 
+// handleQueryRange implements `/api/v1/query_range`. Its parameters are
+// read in upstream web/api/v1 queryRange's order — limit, start, end, the
+// end-before-start check, step, the resolution cap, timeout,
+// lookback_delta, then the query text and its type — so a request with
+// several bad parameters is refused for the one the reference names.
 func (h *Handler) handleQueryRange(w http.ResponseWriter, r *http.Request) {
 	// r.FormValue merges URL query params with POST form-encoded body
 	// (auto-calling ParseForm). Upstream Prometheus accepts these in
 	// either form, and the prometheus/client_golang library defaults
 	// to POST application/x-www-form-urlencoded for range queries
 	// (see DoGetFallback in client_golang/api/prometheus/v1/api.go).
-	q := r.FormValue("query")
-	if q == "" {
-		writeError(w, http.StatusBadRequest, ErrBadData, errors.New("missing query parameter"))
+	limit, err := parseLimitParam(r.FormValue("limit"))
+	if err != nil {
+		h.respondError(r.Context(), w, invalidParamError(err, "limit"))
 		return
 	}
-	start, err := format.ParseTimeProm(r.FormValue("start"), time.Time{})
-	if err != nil || start.IsZero() {
-		writeError(w, http.StatusBadRequest, ErrBadData, errors.New("missing or invalid 'start' parameter"))
+	start, err := parseRequiredTime(r.FormValue("start"))
+	if err != nil {
+		h.respondError(r.Context(), w, invalidParamError(err, "start"))
 		return
 	}
-	end, err := format.ParseTimeProm(r.FormValue("end"), time.Time{})
-	if err != nil || end.IsZero() {
-		writeError(w, http.StatusBadRequest, ErrBadData, errors.New("missing or invalid 'end' parameter"))
-		return
-	}
-	step, err := format.ParseDuration(r.FormValue("step"))
-	if err != nil || step <= 0 {
-		writeError(w, http.StatusBadRequest, ErrBadData, errors.New("missing or invalid 'step' parameter"))
+	end, err := parseRequiredTime(r.FormValue("end"))
+	if err != nil {
+		h.respondError(r.Context(), w, invalidParamError(err, "end"))
 		return
 	}
 	if end.Before(start) {
-		writeError(w, http.StatusBadRequest, ErrBadData, errors.New("'end' must be after 'start'"))
+		h.respondError(r.Context(), w, invalidParamError(errors.New("end timestamp must not be before start time"), "end"))
+		return
+	}
+	step, err := format.ParseDuration(r.FormValue("step"))
+	if err != nil {
+		h.respondError(r.Context(), w, invalidParamError(err, "step"))
+		return
+	}
+	if step <= 0 {
+		h.respondError(r.Context(), w, invalidParamError(
+			errors.New("zero or negative query resolution step widths are not accepted. Try a positive integer"), "step",
+		))
 		return
 	}
 	// For safety, limit the number of returned points per timeseries.
@@ -640,25 +663,33 @@ func (h *Handler) handleQueryRange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer cancel()
+	lookback, err := parseLookbackDelta(r)
+	if err != nil {
+		h.respondError(r.Context(), w, badDataError(err))
+		return
+	}
 	ctx = h.applyChaosSleep(ctx, r)
+	q := r.FormValue("query")
 
 	// Parse up front: the expression type gate below and the scalar
 	// fold both need the AST. Mirrors upstream Prometheus's
 	// web/api/v1.queryRange ordering (parse → type check → engine).
 	expr, err := h.parseEvalExpr(ctx, q)
 	if err != nil {
-		h.respondError(r.Context(), w, &apiError{Kind: ErrBadData, Err: err, Status: http.StatusBadRequest})
+		h.respondError(r.Context(), w, invalidParamError(err, "query"))
 		return
 	}
 
 	// Range queries accept only Scalar / instant Vector expressions —
-	// matrix- and string-typed expressions are rejected with the
-	// upstream error shape (web/api/v1's invalidExprError). Without
-	// this gate a top-level `up[5m]` would lower fine (the instant
-	// matrix path) and silently return rows upstream refuses.
+	// matrix- and string-typed expressions are rejected as the reference
+	// engine's NewRangeQuery rejects them, a query-construction error the
+	// API wraps in the `query` parameter envelope. Without this gate a
+	// top-level `up[5m]` would lower fine (the instant matrix path) and
+	// silently return rows upstream refuses.
 	if t := expr.Type(); t != promparser.ValueTypeVector && t != promparser.ValueTypeScalar {
-		writeError(w, http.StatusBadRequest, ErrBadData,
-			fmt.Errorf("invalid expression type %q for range query, must be Scalar or instant Vector", promparser.DocumentedType(t)))
+		h.respondError(r.Context(), w, invalidParamError(
+			fmt.Errorf("invalid expression type %q for range query, must be Scalar or instant Vector", promparser.DocumentedType(t)), "query",
+		))
 		return
 	}
 
@@ -668,7 +699,7 @@ func (h *Handler) handleQueryRange(w http.ResponseWriter, r *http.Request) {
 	if value, ok := promql.TryFoldScalar(expr); ok {
 		writeJSON(w, http.StatusOK, Response{
 			Status: "success",
-			Data:   &QueryData{ResultType: "matrix", Result: scalarMatrix(value, start, end, step)},
+			Data:   &QueryData{ResultType: "matrix", Result: truncateSeries(scalarMatrix(value, start, end, step), limit)},
 		})
 		return
 	}
@@ -683,7 +714,7 @@ func (h *Handler) handleQueryRange(w http.ResponseWriter, r *http.Request) {
 	queryCtx, queryCancel := context.WithCancel(ctx)
 	defer queryCancel()
 
-	result, err := h.executeRangeStreaming(queryCtx, q, start, end, step)
+	result, err := h.executeRangeStreaming(queryCtx, q, start, end, step, lookback)
 	if err != nil {
 		h.respondError(r.Context(), w, err)
 		return
@@ -710,7 +741,7 @@ func (h *Handler) handleQueryRange(w http.ResponseWriter, r *http.Request) {
 		if result.ObserveDrainOutcome != nil {
 			result.ObserveDrainOutcome(nil)
 		}
-		h.respondRangeMatrix(w, result.Headers, result.Cursor, matrixResult)
+		h.respondRangeMatrix(w, result.Headers, result.Cursor, truncateSeries(matrixResult, limit))
 		return
 	}
 
@@ -730,7 +761,7 @@ func (h *Handler) handleQueryRange(w http.ResponseWriter, r *http.Request) {
 		retryCtx, retryCancel := context.WithCancel(ctx)
 		defer retryCancel()
 		if retryResult, retried := result.Retry(retryCtx, drainErr); retried {
-			h.respondRangeRetry(w, retryCtx, retryResult, retryCancel, start, end, step)
+			h.respondRangeRetry(w, retryCtx, retryResult, retryCancel, start, end, step, limit)
 			return
 		}
 	}
@@ -782,6 +813,7 @@ func (h *Handler) respondRangeRetry(
 	cancel context.CancelFunc,
 	start, end time.Time,
 	step time.Duration,
+	limit int,
 ) {
 	closeRetry := sync.OnceFunc(func() {
 		if cerr := chclient.CloseCursor(queryCtx, retryResult.Cursor, cancel); cerr != nil {
@@ -796,7 +828,7 @@ func (h *Handler) respondRangeRetry(
 		if retryResult.ObserveDrainOutcome != nil {
 			retryResult.ObserveDrainOutcome(nil)
 		}
-		h.respondRangeMatrix(w, retryResult.Headers, retryResult.Cursor, retryMatrix)
+		h.respondRangeMatrix(w, retryResult.Headers, retryResult.Cursor, truncateSeries(retryMatrix, limit))
 		return
 	}
 	if retryResult.ObserveDrainOutcome != nil {
@@ -987,6 +1019,7 @@ func (h *Handler) executeRangeStreaming(
 	query string,
 	start, end time.Time,
 	step time.Duration,
+	lookback time.Duration,
 ) (engine.CursorResult, error) {
 	l := &lang{
 		Parser:                 h.parser,
@@ -994,6 +1027,7 @@ func (h *Handler) executeRangeStreaming(
 		Start:                  start,
 		End:                    end,
 		Step:                   step,
+		LookbackDelta:          lookback,
 		Lowerers:               h.lowerers(),
 		ResourceBounds:         h.ResourceBounds,
 		TagGroups:              h.TagGroups,
@@ -1042,12 +1076,13 @@ func (h *Handler) executeRangeStreaming(
 // instant-exclusive — the range-vector name-drop guard reaches it from
 // query_range as well, so both this literal and executeRangeStreaming's own
 // carry it.
-func (h *Handler) executeInstant(ctx context.Context, query string, start, end time.Time) ([]chclient.Sample, map[string]string, error) {
+func (h *Handler) executeInstant(ctx context.Context, query string, start, end time.Time, lookback time.Duration) ([]chclient.Sample, map[string]string, error) {
 	l := &lang{
 		Parser:                 h.parser,
 		Schema:                 h.Schema,
 		Start:                  start,
 		End:                    end,
+		LookbackDelta:          lookback,
 		Lowerers:               h.lowerers(),
 		ResourceBounds:         h.ResourceBounds,
 		TagGroups:              h.TagGroups,
@@ -1581,11 +1616,11 @@ func classifyThrowIfGuardError(err error) *apiError {
 
 // classifyEngineError maps engine.Query / engine.QueryCursor errors to
 // the per-stage apiError shape the Prom handler exposes via
-// respondError. The engine wraps each stage's error with an
-// "engine: <stage>:" prefix (parse / emit / execute); the Lang
-// adapter further tags parse-vs-lower failures via parseStageError so
-// the wire-level errorType / HTTP status mirror the pre-port
-// classification.
+// respondError. The engine wraps each stage's error in an
+// engine.StageError (parse / emit / execute …); the Lang adapter further
+// tags parse-vs-lower failures via parseStageError, so a parse failure
+// answers 400 bad_data, a lowering refusal 422 execution, an unclassified
+// execute failure 502 and anything else 500.
 func classifyEngineError(err error) error {
 	if err == nil {
 		return nil
@@ -1595,12 +1630,13 @@ func classifyEngineError(err error) error {
 	}
 	// A duration expression the engine refuses (`x[2m-2m]`, `x[5m:step()]`
 	// in an instant query) is refused by reference Prometheus while it
-	// builds the query, before evaluation: 400 errorType=bad_data, though
-	// cerberus only meets it once the lowering has the request's step and
-	// range.
+	// builds the query, before evaluation: a query-construction error its
+	// API answers 400 errorType=bad_data in the `query` parameter's
+	// envelope, though cerberus only meets it once the lowering has the
+	// request's step and range.
 	var de *promparse.DurationError
 	if errors.As(err, &de) {
-		return &apiError{Kind: ErrBadData, Err: err, Status: http.StatusBadRequest}
+		return invalidParamError(de, "query")
 	}
 	// A lowering rejection that reproduces one of reference's own
 	// evaluation errors answers with reference's message alone.
@@ -1642,11 +1678,8 @@ func classifyEngineError(err error) error {
 	if errors.Is(err, chsql.ErrEmittedSQLTooLarge) {
 		return &apiError{Kind: ErrExecution, Err: err, Status: http.StatusUnprocessableEntity}
 	}
-	msg := err.Error()
-	switch {
-	case errContainsStage(msg, "emit"):
-		return &apiError{Kind: ErrInternal, Err: err, Status: http.StatusInternalServerError}
-	case errContainsStage(msg, "execute"):
+	var se *engine.StageError
+	if errors.As(err, &se) && se.Stage == engine.StageExecute {
 		return &apiError{Kind: ErrInternal, Err: err, Status: http.StatusBadGateway}
 	}
 	return &apiError{Kind: ErrInternal, Err: err, Status: http.StatusInternalServerError}
@@ -1659,9 +1692,9 @@ func classifyEngineError(err error) error {
 // (classifySentinelError): a Grafana label-browser cancel on /api/v1/labels
 // is a 503 errorType=canceled here as it is on /query, the way reference
 // Prometheus routes both through one returnAPIError — never a 502 that reads
-// as a backend fault. A metadata query never carries an `engine: execute:`
-// marker, so an UNCLASSIFIED failure is the upstream transport fault that
-// marker would have named: 502.
+// as a backend fault. A metadata query never carries the engine's execute
+// stage (engine.StageExecute), so an UNCLASSIFIED failure is the upstream
+// transport fault that stage would have named: 502.
 func classifyMetadataError(err error) error {
 	if ae := classifySentinelError(err); ae != nil {
 		return ae
@@ -1696,7 +1729,7 @@ func classifySentinelError(err error) *apiError {
 	}
 	// Sample-budget exceedance (instant path: engine.Query drains the
 	// cursor inside chclient.Client.Query, so the sentinel arrives
-	// wrapped as `engine: execute: ...`). Prometheus parity: 422
+	// wrapped in the engine's execute stage). Prometheus parity: 422
 	// errorType=execution with the upstream wire message.
 	if errors.Is(err, chclient.ErrTooManySamples) {
 		return tooManySamplesAPIError()
@@ -1771,15 +1804,6 @@ func classifySentinelError(err error) *apiError {
 		return queryCanceledAPIError()
 	}
 	return nil
-}
-
-// errContainsStage reports whether msg starts with `engine: <stage>:`.
-// Kept narrow (prefix match against the engine's wrapping format) so a
-// downstream error message that happens to contain "execute" doesn't
-// get mis-classified.
-func errContainsStage(msg, stage string) bool {
-	prefix := "engine: " + stage + ":"
-	return len(msg) >= len(prefix) && msg[:len(prefix)] == prefix
 }
 
 // wrapWithSampleProjection adds a Project on top of plan that emits
@@ -2417,10 +2441,46 @@ func panicEnvelope(w http.ResponseWriter, _ *http.Request) {
 // writeError emits the Prom JSON envelope `{status, errorType, error}`.
 // The envelope shape is wire-format invariant — Grafana parses it
 // directly — so it stays per-handler rather than living in httperr.
+//
+// The `error` text never carries the engine's `engine: <stage>: ` envelope
+// (engine.StageError): reference Prometheus answers an error in its own
+// words, and the stage is an internal classification the status and
+// errorType already state.
 func writeError(w http.ResponseWriter, status int, kind string, err error) {
 	httperr.WriteJSON(w, status, Response{
 		Status:    "error",
 		ErrorType: kind,
-		Error:     chclient.SafeMessage(err),
+		Error:     withoutEngineStages(chclient.SafeMessage(err), err),
 	})
+}
+
+// withoutEngineStages removes from msg, err's rendered text, the
+// `engine: <stage>: ` envelope of every engine.StageError in err's chain.
+func withoutEngineStages(msg string, err error) string {
+	for _, se := range engineStageErrors(err) {
+		envelope := strings.TrimSuffix(se.Error(), se.Err.Error())
+		msg = strings.Replace(msg, envelope, "", 1)
+	}
+	return msg
+}
+
+// engineStageErrors returns every engine.StageError in err's chain,
+// outermost first, following both single and multi-error Unwrap.
+func engineStageErrors(err error) []*engine.StageError {
+	var out []*engine.StageError
+	for queue := []error{err}; len(queue) > 0; queue = queue[1:] {
+		e := queue[0]
+		if se, ok := e.(*engine.StageError); ok {
+			out = append(out, se)
+		}
+		switch u := e.(type) {
+		case interface{ Unwrap() error }:
+			if inner := u.Unwrap(); inner != nil {
+				queue = append(queue, inner)
+			}
+		case interface{ Unwrap() []error }:
+			queue = append(queue, u.Unwrap()...)
+		}
+	}
+	return out
 }

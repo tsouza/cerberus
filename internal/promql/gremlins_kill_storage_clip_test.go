@@ -15,7 +15,7 @@ import (
 // lookback lies wholly in the stored range is not cut.
 func TestCutSelector_InDomainLookbackIsKept(t *testing.T) {
 	vs := mustParseExperimental(t, `m`).(*parser.VectorSelector)
-	if cut, ok := cutSelector(vs, fitEnvAt(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))); ok {
+	if cut, ok := cutSelector(vs, fitEnvAt(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)), instantLookback); ok {
 		t.Fatalf("cutSelector cut an in-domain lookback to %s", cut)
 	}
 }

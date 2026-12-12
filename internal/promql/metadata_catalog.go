@@ -163,7 +163,13 @@ func catalogProjectionExpr(s schema.Metrics, cat *metadataCatalog) chplan.Expr {
 
 // catalogLabelNamesExpr fans a row's label names out to one row each:
 //
-//	arrayJoin(arrayConcat(mapKeys(Attributes), mapKeys(<resource source map>)))
+//	arrayJoin(arrayConcat(['__name__'], mapKeys(Attributes), mapKeys(<resource source map>)))
+//
+// Every matched row is a series that carries a metric name, so every
+// matched row names `__name__`, and a selector that matches no row names
+// nothing — ClickHouse decides both in the one statement that reads the
+// keys, as reference Prometheus asks its querier for the names of the
+// matched series.
 //
 // The resource side reuses [resourceSourceMap] so the allowlist filter
 // and the dedicated-column exclusion (service.name → ServiceName) that
@@ -171,19 +177,14 @@ func catalogProjectionExpr(s schema.Metrics, cat *metadataCatalog) chplan.Expr {
 // key present in both maps is emitted twice and folded by the caller's
 // dedupe.
 func catalogLabelNamesExpr(s schema.Metrics) chplan.Expr {
-	keys := chplan.Expr(&chplan.FuncCall{
-		Fn:   chplan.FnMapKeys,
-		Args: []chplan.Expr{&chplan.ColumnRef{Name: s.AttributesColumn}},
-	})
-	if resourceAttributesActive(s) {
-		keys = &chplan.FuncCall{
-			Fn: chplan.FnArrayConcat,
-			Args: []chplan.Expr{
-				keys,
-				&chplan.FuncCall{Fn: chplan.FnMapKeys, Args: []chplan.Expr{resourceSourceMap(s)}},
-			},
-		}
+	sources := []chplan.Expr{
+		&chplan.FuncCall{Fn: chplan.FnArray, Args: []chplan.Expr{&chplan.LitString{V: model.MetricNameLabel}}},
+		&chplan.FuncCall{Fn: chplan.FnMapKeys, Args: []chplan.Expr{&chplan.ColumnRef{Name: s.AttributesColumn}}},
 	}
+	if resourceAttributesActive(s) {
+		sources = append(sources, &chplan.FuncCall{Fn: chplan.FnMapKeys, Args: []chplan.Expr{resourceSourceMap(s)}})
+	}
+	keys := &chplan.FuncCall{Fn: chplan.FnArrayConcat, Args: sources}
 	return &chplan.FuncCall{Fn: chplan.FnArrayJoin, Args: []chplan.Expr{keys}}
 }
 

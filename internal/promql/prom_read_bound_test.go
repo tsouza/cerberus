@@ -85,7 +85,7 @@ func TestPromSelectorHint(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ev := promReadEval([2]int64{start, end}, nested(tc.pin)...)
-			if got := promSelectorHint(ev, tc.vs, tc.rng); got != tc.want {
+			if got := promSelectorHint(ev, tc.vs, tc.rng, instantLookback); got != tc.want {
 				t.Fatalf("promSelectorHint = %v, want %v", got, tc.want)
 			}
 		})
