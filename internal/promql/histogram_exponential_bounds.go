@@ -230,22 +230,43 @@ const (
 	frexpFractionBits    = (float64ExponentBias - 1) << float64MantissaBits
 	frexpExponentOffset  = float64ExponentBias - 1
 	frexpSubnormalFactor = 1 << float64MantissaBits
+	// float64Radix is the base of binary64's exponent: multiplying by it
+	// moves a value one exponent up, exactly.
+	float64Radix = 2
 )
 
-// exactPow2Expr is 2^e for the Int64 exponent e, exact: the binary64 whose
-// exponent field is e over a zero mantissa, for every normal power of two.
-// Outside that range it falls back to pow, whose 2^e there is +Inf, a
-// subnormal or 0.
+// exactPow2Expr is 2^e for the Int64 exponent e: exact for every e from
+// float64MinNormalExp to float64MaxNormalExp, the binary64 whose exponent
+// field is e over a zero mantissa. Outside that range it falls back to
+// pow, whose 2^e is +Inf above it, and below it the subnormal power of two
+// down to 2^-1074 and 0 under that, each the correctly rounded 2^e.
 func exactPow2Expr(e func() chplan.Expr) chplan.Expr {
 	normal := hvAnd(hvBin(chplan.OpGe, e(), hvInt(float64MinNormalExp)), hvBin(chplan.OpLe, e(), hvInt(float64MaxNormalExp)))
 	bits := hvCall(chplan.FnBitShiftLeft, hvCall(chplan.FnToUInt64, hvAdd(e(), hvInt(float64ExponentBias))), hvInt(float64MantissaBits))
 	return hvCall(chplan.FnIf, normal, hvCall(chplan.FnReinterpretAsFloat64, bits), hvPow(hvLit(exponentialBucketRadix), hvFloat(e())))
 }
 
+// exactLdexpExpr is Go's math.Ldexp(frac, e) for frac in [0.5, 1) and the
+// Int64 exponent e, bit for bit: frac * 2^e rounded once. Below
+// float64MaxNormalExp+1 it is frac times [exactPow2Expr]'s 2^e, exact while
+// the product is normal and rounded once where it is subnormal. At
+// float64MaxNormalExp+1, where 2^e itself overflows but frac * 2^e does
+// not, it is 2·frac, exact, times 2^(e-1); above it, +Inf, as Ldexp's
+// overflow is.
+func exactLdexpExpr(frac, e func() chplan.Expr) chplan.Expr {
+	pastNormal := hvBin(chplan.OpGt, e(), hvInt(float64MaxNormalExp))
+	doubled := hvMul(hvMul(frac(), hvLit(float64Radix)), exactPow2Expr(func() chplan.Expr { return hvSub(e(), hvInt(1)) }))
+	return hvCall(chplan.FnIf, pastNormal, doubled, hvMul(frac(), exactPow2Expr(e)))
+}
+
 // exponentialBoundExpr renders ExponentialBucketBound over the Int64 index
 // idx and the scale column scale, reading the fractions from table, a
 // column holding exponentialBoundsTableExpr. idx and scale mint a fresh
 // expression per call.
+//
+// It equals ExponentialBucketBound bit for bit at every index of every
+// schema up to maxExponentialSchema, the topmost buckets included; a finer
+// schema reads base^index in both.
 //
 // ClickHouse evaluates every branch over every row, so each branch's shift
 // amounts are clamped into the range that branch reads: a coarse schema's
@@ -273,7 +294,7 @@ func exponentialBoundExpr(idx, scale func() chplan.Expr, table chplan.Expr) chpl
 	fine := hvCall(chplan.FnIf,
 		hvAnd(hvBin(chplan.OpEq, frac(), hvLit(lowestBoundFraction)), hvBin(chplan.OpEq, fineExp(), hvInt(overflowBoundExponent+1))),
 		hvLit(math.MaxFloat64),
-		hvMul(frac(), exactPow2Expr(fineExp)))
+		exactLdexpExpr(frac, fineExp))
 	finer := hvPow(hvPow(hvLit(exponentialBucketRadix), hvPow(hvLit(exponentialBucketRadix), hvSub(hvLit(0), hvFloat(scale())))), hvFloat(idx()))
 	return hvCall(chplan.FnMultiIf,
 		hvBin(chplan.OpLt, schema(), hvInt(0)), coarse,

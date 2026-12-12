@@ -578,7 +578,7 @@ func appendMatrixPoint(ms *MatrixSample, r chclient.Sample) {
 		return
 	}
 	stamp := float64(r.Timestamp.UnixMilli()) / 1e3
-	ms.Values = append(ms.Values, Sample{stamp, strconv.FormatFloat(r.Value, 'f', -1, 64)})
+	ms.Values = append(ms.Values, Sample{stamp, formatWireFloat(r.Value)})
 }
 
 // maxResolutionPoints caps the returned points per timeseries on a range
@@ -951,7 +951,7 @@ func requireNonEmptyMatcher(matchers []*labels.Matcher) error {
 // pair Prometheus uses for both scalar and matrix sample wire shapes,
 // matching the format toVector + the matrix pivot already use.
 func scalarPoint(ts time.Time, v float64) Sample {
-	return Sample{float64(ts.UnixMilli()) / 1e3, strconv.FormatFloat(v, 'f', -1, 64)}
+	return Sample{float64(ts.UnixMilli()) / 1e3, formatWireFloat(v)}
 }
 
 // scalarMatrix builds the matrix shape for a scalar evaluated over a
@@ -2163,7 +2163,7 @@ func toVector(samples []chclient.Sample, ts time.Time) []VectorSample {
 			hs := histogramSample(ts, l.histogram)
 			vs.Histogram = &hs
 		} else {
-			vs.Value = &Sample{stamp, strconv.FormatFloat(l.value, 'f', -1, 64)}
+			vs.Value = &Sample{stamp, formatWireFloat(l.value)}
 		}
 		out = append(out, vs)
 	}

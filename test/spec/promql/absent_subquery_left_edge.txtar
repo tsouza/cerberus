@@ -1,0 +1,23 @@
+# A top-level subquery over `absent()` answers the points of the
+# subquery's own grid: the multiples of its step after the window's start,
+# which the window excludes, up to its end. Evaluated at 00:00:01, the
+# window (23:55:01, 00:00:01] holds the five minutes 23:56 through 00:00,
+# not six points from the window's own start.
+-- query.promql --
+absent(foo)[5m:1m]
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query
+scope: full
+-- seed --
+CREATE TABLE otel_metrics_gauge (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    Value Float64
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+-- Only an unrelated metric is present, so foo is absent at every point.
+INSERT INTO otel_metrics_gauge VALUES
+    ('temperature', map('host', 'a'), toDateTime64('2026-01-01 00:00:00', 9), 42.0);
+-- expected_rows --
+[]

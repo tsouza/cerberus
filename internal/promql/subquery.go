@@ -2460,10 +2460,10 @@ const subqueryStalenessLookback = instantLookback
 // exists where data is MISSING — so the Identity wrap can't model it.
 //
 // Bare-selector arguments ride the AbsentOverTime machinery on the
-// SUBQUERY's anchor grid: one row per anchor across
-// [end − sub.Range, end] spaced by step (widened to
-// [start − sub.Range, end] in range mode so every outer anchor's
-// lookback finds inner anchors) whose `(anchor − 5m, anchor]`
+// SUBQUERY's anchor grid ([subqueryGridCtx]): one row per multiple of the
+// step in (end − sub.Range, end] (widened to (start − sub.Range, end] in
+// range mode so every outer anchor's lookback finds inner anchors) whose
+// `(anchor − 5m, anchor]`
 // staleness window holds zero matching samples. That is exactly
 // reference Prometheus's evaluation — `absent(v)` at each subquery
 // step is an instant eval with the default 5m lookback — including
@@ -2494,43 +2494,18 @@ func lowerSubqueryOverAbsent(
 	s schema.Metrics,
 	ctx lowerCtx,
 ) (chplan.Node, error) {
-	if ctx.end.IsZero() {
-		return nil, fmt.Errorf("promql: subquery over absent() requires query eval-time context (use LowerAt)")
-	}
-	anchor, err := subqueryAnchor(sub, ctx)
-	if err != nil {
-		return nil, err
-	}
-	// An `@`-pinned subquery (`@ <ts>` / `@ start()` / `@ end()`) evaluates
-	// its OWN window once, at the pin, overriding range mode wherever the
-	// two disagree — mirrors subqueryGridCtx's precedence for every other
-	// subquery inner shape. Absent no `@` pin: range mode fans one absence
-	// indicator per outer anchor, so the grid reaches back a full subquery
-	// range before the QUERY start — the leading anchors otherwise have no
-	// inner anchors to reduce. Instant eval has no query start and reaches
-	// back from the eval timestamp. (ctx.end is non-zero here by the guard
-	// above, so the unpinned range check is exactly ctx.rangeMode().)
-	var gridStart, gridEnd time.Time
-	switch {
-	case subqueryPinned(sub):
-		gridEnd = anchor.End()
-		gridStart = anchor.End().Add(-sub.Range)
-	case ctx.rangeMode():
-		gridEnd = ctx.end
-		gridStart = ctx.start.Add(-sub.Range)
-	default:
-		gridEnd = ctx.end
-		gridStart = ctx.end.Add(-sub.Range)
-	}
-
-	// The SUBQUERY's own `offset` shifts WHICH instants it evaluates, so
-	// the whole anchor grid moves back with it — and the emitted anchor
-	// timestamps move too, because a subquery's samples ARE its evaluation
-	// instants. This mirrors subqueryGridCtx, which shifts the grid the
-	// same way for every other subquery inner.
+	// The anchors are the subquery's own evaluation instants, the grid
+	// [subqueryGridCtx] derives for every subquery inner: the multiples of
+	// the step after the window's start, which the window excludes, up to
+	// its end, both moved back by the subquery's `offset`. An `@`-pinned
+	// subquery evaluates its own window once, at the pin; range mode
+	// reaches back a full subquery range before the query start, so the
+	// leading outer anchors have inner anchors to reduce. The anchor
+	// timestamps move with the offset too, because a subquery's samples
+	// ARE its evaluation instants.
 	//
-	// It deliberately does NOT ride chplan.AbsentOverTime.Offset, even
-	// though the node has that field. That field carries the opposite
+	// The offset deliberately does NOT ride chplan.AbsentOverTime.Offset,
+	// even though the node has that field. That field carries the opposite
 	// output contract: its emitter shifts the internal grid but adds the
 	// offset back on the OUTPUT timestamp (chsql's absentGridAnchorFrag),
 	// so `absent_over_time(v[5m] offset 10m)` reports at the request's own
@@ -2539,8 +2514,24 @@ func lowerSubqueryOverAbsent(
 	// selects inner anchors BY their timestamps and already applies the
 	// same offset to its own window — using both applies the shift twice
 	// and the two anchor ranges come out disjoint (empty result).
-	gridStart = gridStart.Add(-anchor.Offset)
-	gridEnd = gridEnd.Add(-anchor.Offset)
+	errNoEvalTime := fmt.Errorf("promql: subquery over absent() requires query eval-time context (use LowerAt)")
+	if ctx.end.IsZero() {
+		return nil, errNoEvalTime
+	}
+	gridCtx, state, err := subqueryGridCtx(sub, step, ctx)
+	if err != nil {
+		return nil, err
+	}
+	if state == subqueryGridUnavailable {
+		return nil, errNoEvalTime
+	}
+	gridStart, gridEnd := gridCtx.start, gridCtx.end
+	finish := func(plan chplan.Node) chplan.Node {
+		if state == subqueryGridEmpty {
+			return emptySubqueryGrid(plan)
+		}
+		return plan
+	}
 
 	matrixShape := func(inner chplan.Node) chplan.Node {
 		return &chplan.Project{
@@ -2569,7 +2560,7 @@ func lowerSubqueryOverAbsent(
 			if err != nil {
 				return nil, err
 			}
-			return matrixShape(&chplan.AbsentOverTime{
+			return finish(matrixShape(&chplan.AbsentOverTime{
 				Input:            inner,
 				SynthLabels:      synthLabelsFromMatchers(vs.LabelMatchers),
 				Range:            subqueryStalenessLookback,
@@ -2580,15 +2571,15 @@ func lowerSubqueryOverAbsent(
 				ValueColumn:      s.ValueColumn,
 				MetricNameColumn: s.MetricNameColumn,
 				AttributesColumn: s.AttributesColumn,
-			}), nil
+			})), nil
 		}
 	}
 
-	inner, err := lowerAbsent(call, s, ctx.onGrid(gridStart.UTC(), gridEnd.UTC(), step))
+	inner, err := lowerAbsent(call, s, ctx.onGrid(gridStart, gridEnd, step))
 	if err != nil {
 		return nil, err
 	}
-	return matrixShape(inner), nil
+	return finish(matrixShape(inner)), nil
 }
 
 // lowerAbsentOverTimeOverSubquery — `absent_over_time(<inner>[<range>:<step>])`.

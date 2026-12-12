@@ -1,6 +1,7 @@
 package promql
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 
@@ -253,3 +254,18 @@ func equalBuckets(aOffset int32, a []float64, bOffset int32, b []float64) bool {
 	}
 	return true
 }
+
+// Wire is h as the reference HTTP API writes a histogram sample's value:
+// util/jsonutil.MarshalHistogram's {count, sum, buckets} object, every
+// bound and count from the reference's own bucket iterator.
+func (h *Histogram) Wire() (json.RawMessage, error) {
+	fh, err := h.toFloatHistogram()
+	if err != nil {
+		return nil, err
+	}
+	return wireHistogram(fh), nil
+}
+
+// WireFloat is f as the reference HTTP API writes a sample value:
+// util/jsonutil.MarshalFloat's quoted string.
+func WireFloat(f float64) json.RawMessage { return wireFloat(f) }
