@@ -127,6 +127,13 @@ type LowerOpts struct {
 	// it nil and no guard plan is built.
 	Guards *[]ScalarGuard
 
+	// Annotations is the sink for the warnings and infos reference
+	// Prometheus attaches to the query's answer — see [Annotation]. A
+	// caller that can return them and run their probes (the query
+	// handlers, through the engine) passes a non-nil pointer; every other
+	// caller leaves it nil and no annotation or probe is built.
+	Annotations *[]Annotation
+
 	// Narrowing is the sink for the cheaper lowering a query split into
 	// the float series and the native histograms of its unpinned
 	// selectors answers through when its probe reads no row — see
@@ -186,6 +193,7 @@ func LowerAtRangeOpts(ctx context.Context, expr parser.Expr, s schema.Metrics, s
 		step:                   step,
 		lowerers:               opts.Lowerers.withDefaults(),
 		guards:                 opts.Guards,
+		annotations:            opts.Annotations,
 		narrowing:              opts.Narrowing,
 		resourceBounds:         opts.ResourceBounds.withDefaults(),
 		tagGroups:              opts.TagGroups,
@@ -196,6 +204,9 @@ func LowerAtRangeOpts(ctx context.Context, expr parser.Expr, s schema.Metrics, s
 	if err != nil {
 		span.RecordError(err)
 		return nil, err
+	}
+	for _, a := range staticAnnotations(expr, start, end, step) {
+		lctx.recordAnnotation(a)
 	}
 	plan, split, err := lowerRangeInParts(expr, s, lctx)
 	if !split {
