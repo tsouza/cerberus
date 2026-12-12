@@ -281,14 +281,6 @@ func mergeTwoHistogramProjectionsCard(hpL, hpR chplan.Node, vm *parser.VectorMat
 	guarded := chplan.Node(&chplan.Filter{Input: refined, Predicate: histogramBinopBucketWidthBudgetGuardExpr(ctx.resourceBounds.HistogramMergeMaxCostUnits)})
 
 	projs := []chplan.Projection{{Expr: &chplan.ColumnRef{Name: histSchema.AttributesColumn}, Alias: histSchema.AttributesColumn}}
-	if stepAligned {
-		// The step anchor stage1 projected rides through to the output
-		// projection below, which reads it as each row's timestamp.
-		projs = append(projs, chplan.Projection{
-			Expr:  &chplan.ColumnRef{Name: histSchema.TimestampColumn},
-			Alias: histSchema.TimestampColumn,
-		})
-	}
 	projs = append(projs, histogramBinopMergeProjections(histSchema)...)
 	tsExpr := chplan.Expr(chplan.NowNano())
 	if stepAligned {
