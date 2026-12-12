@@ -1,0 +1,47 @@
+-- query.promql --
+count_over_time(dur_gauge[5m] offset +(300))
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query
+scope: full
+-- seed --
+CREATE TABLE otel_metrics_gauge (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    Value Float64
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+INSERT INTO otel_metrics_gauge VALUES
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2025-12-31 23:50:00', 9), 0.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2025-12-31 23:50:30', 9), 2.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2025-12-31 23:51:00', 9), 6.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2025-12-31 23:51:30', 9), 12.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2025-12-31 23:52:00', 9), 20.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2025-12-31 23:52:30', 9), 13.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2025-12-31 23:53:00', 9), 8.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2025-12-31 23:53:30', 9), 22.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2025-12-31 23:54:00', 9), 21.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2025-12-31 23:54:30', 9), 22.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2025-12-31 23:55:00', 9), 25.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2025-12-31 23:55:30', 9), 13.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2025-12-31 23:56:00', 9), 20.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2025-12-31 23:56:30', 9), 29.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2025-12-31 23:57:00', 9), 23.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2025-12-31 23:57:30', 9), 19.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2025-12-31 23:58:00', 9), 17.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2025-12-31 23:58:30', 9), 17.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2025-12-31 23:59:00', 9), 19.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2025-12-31 23:59:30', 9), 23.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2026-01-01 00:00:00', 9), 29.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2026-01-01 00:00:30', 9), 37.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2026-01-01 00:01:00', 9), 30.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2026-01-01 00:01:30', 9), 25.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2026-01-01 00:02:00', 9), 39.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2026-01-01 00:02:30', 9), 38.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2026-01-01 00:03:00', 9), 39.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2026-01-01 00:03:30', 9), 42.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2026-01-01 00:04:00', 9), 30.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2026-01-01 00:04:30', 9), 37.0),
+    ('dur_gauge', map('instance', 'a'), toDateTime64('2026-01-01 00:05:00', 9), 46.0);
+-- expected_rows --
+[]

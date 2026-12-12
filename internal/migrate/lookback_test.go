@@ -196,3 +196,49 @@ func TestMaxLookback_DurationExpressions(t *testing.T) {
 		t.Errorf("Unparseable = %+v, want the refused range only", lb.Unparseable)
 	}
 }
+
+// TestMaxLookback_SignedOffsetsAndAdmission pins the retention walk on the
+// tree promparse.Prepare admits: a signed parenthesised offset reaches back
+// by its value, never by the zero the grammar leaves in OriginalOffset, and
+// a query carrying a modifier no consumer reads is listed as unparseable
+// with the reason, never read as reaching back by its range alone.
+func TestMaxLookback_SignedOffsetsAndAdmission(t *testing.T) {
+	t.Parallel()
+	c := Corpus{Queries: []CorpusQuery{
+		{Lang: LangPromQL, Source: "plus", Expr: `http_requests_total offset +(7d)`},
+		{Lang: LangPromQL, Source: "minus-minus", Expr: `http_requests_total offset -(-7d)`},
+		{Lang: LangPromQL, Source: "literal", Expr: `http_requests_total offset 7d`},
+		{Lang: LangPromQL, Source: "range-plus", Expr: `sum(rate(http_requests_total[5m] offset +(30d)))`},
+		{Lang: LangPromQL, Source: "instant-anchored", Expr: `http_requests_total anchored`},
+		{Lang: LangPromQL, Source: "anchored", Expr: `rate(http_requests_total[5m] anchored)`},
+		{Lang: LangPromQL, Source: "smoothed", Expr: `increase(http_requests_total[1h] smoothed)`},
+	}}
+	lb := MaxLookback(c)
+	got := map[string]time.Duration{}
+	for _, q := range lb.ByQuery {
+		got[q.Source] = time.Duration(q.Reach)
+	}
+	week := 7 * 24 * time.Hour
+	want := map[string]time.Duration{
+		"plus": week, "minus-minus": week, "literal": week,
+		"range-plus": 30*24*time.Hour + 5*time.Minute, "instant-anchored": 0,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("ByQuery = %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("reach of %s = %v, want %v", k, got[k], v)
+		}
+	}
+	var refused []string
+	for _, e := range lb.Unparseable {
+		refused = append(refused, e.Source)
+		if !strings.Contains(e.Reason, "PromQL cerberus cannot answer") {
+			t.Errorf("Unparseable %s reason = %q, want the cerberus refusal", e.Source, e.Reason)
+		}
+	}
+	if !slices.Equal(refused, []string{"anchored", "smoothed"}) {
+		t.Errorf("Unparseable = %v, want [anchored smoothed]", refused)
+	}
+}

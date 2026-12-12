@@ -1,0 +1,25 @@
+-- query.promql --
+histogram_quantile(0.9, sum(rate(subms_latency_exp_hist[1ms/2])))
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query
+scope: full
+-- seed --
+CREATE TABLE otel_metrics_exponential_histogram (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    Scale Int32,
+    ZeroCount UInt64,
+    PositiveOffset Int32,
+    PositiveBucketCounts Array(UInt64),
+    NegativeOffset Int32,
+    NegativeBucketCounts Array(UInt64),
+    Count UInt64,
+    Sum Float64
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+INSERT INTO otel_metrics_exponential_histogram VALUES
+    ('subms_latency_exp_hist', map('job', 'api'), toDateTime64('2026-01-01 00:00:00', 9), 0, 0, 0, [1, 2, 3], 0, [], 6, 6),
+    ('subms_latency_exp_hist', map('job', 'api'), toDateTime64('2026-01-01 00:00:01', 9), 0, 0, 0, [2, 4, 6], 0, [], 12, 12);
+-- expected_rows --
+[]

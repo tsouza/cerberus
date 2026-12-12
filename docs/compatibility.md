@@ -436,23 +436,35 @@ guard: it reads the compose file's `--enable-feature` line and the
 oracle's `EnableDelayedNameRemoval` constant and fails if they disagree,
 so a change to either side surfaces as a CI failure naming both sites.
 
-Two residual differences are intentional:
+### Parser options
 
-- The oracle's parser options (`promqltest.TestParserOpts`) accept binop
-  fill modifiers, which neither compat reference nor cerberus enables.
-  That is a PARSE acceptance difference, not an ANSWER difference (an
-  upstream parse rejection on a cerberus-only extension is a fact about the
-  fixture, not a parity failure), so it is not held to the same rule. See
-  [`compatibility.background.md`](compatibility.background.md#why-the-spec-oracle-runs-delayed-name-removal-off)
-  for the shape on which the engine settings diverge and why the server's
-  default won.
-- The oracle and the compat lane's unquoted-names reference read a keyword
-  followed by a dot and a digit (`bool.5`, `offset.5`) as a metric name,
-  where cerberus reads the keyword and a number, as the reference with
-  default flags does ([`coverage.md`](coverage.md#promql-unquoted-names-cerberus-extension)).
-  That form changes the answer, so the tests that pin it
-  (`internal/api/prom/unquoted_names_test.go`) grade cerberus against a
-  server without the flag.
+One PromQL parser runs under three option sets: cerberus's
+(`internal/promql/promparse.Options`), each reference server's (its
+`--enable-feature` flags in `compatibility/prometheus/docker-compose.yml`),
+and the spec oracle's (`parityoraclepromql.ParserOptions`).
+`test/regression/promql_parser_options_parity_test.go` reads all three —
+each server's options through the pinned Prometheus server's own
+flag-to-option table — and fails on any difference not recorded below.
+
+The spec oracle parses with cerberus's options: it has no recorded
+difference. Duration expressions and the `anchored` / `smoothed`
+modifiers are no parser option at the pinned release; every server and
+cerberus parse them.
+
+The recorded differences between cerberus and a reference server:
+
+| Option                               | Server                       | Cerberus | Server's value | What it changes                                                                                                                                                             | Issue |
+| ------------------------------------ | ---------------------------- | -------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| `EnableUnquotedUTF8Names`            | `prometheus` (default flags) | on       | off            | A metric or label name may hold Unicode letters and non-leading dots unquoted; the default server rejects them.                                                             | #4270 |
+| `UnquotedUTF8NamesKeywordThenNumber` | `prometheus` (default flags) | on       | off            | Nothing: the option has no effect without unquoted names, and the default server reads `bool.5` as the keyword and a number too. No server flag sets it.                    | #4227 |
+| `UnquotedUTF8NamesKeywordThenNumber` | `prometheus-unquoted-names`  | on       | off            | A keyword followed by a dot and a digit (`bool.5`, `offset.5`, `atan2.5`) reads as the keyword and a number, where that server reads a metric name. No server flag sets it. | #4227 |
+
+Each corpus query a recorded difference changes is a declared difference
+of the compatibility lane
+([`coverage.md`](coverage.md#promql-unquoted-names-cerberus-extension)),
+and the tests that pin the keyword reading
+(`internal/api/prom/unquoted_names_test.go`) grade cerberus against a
+server without the flag.
 
 ## Upstream-skip baseline (LogQL)
 
@@ -505,8 +517,12 @@ real bug rather than a silent wrong-rejection:
 
 1. **Catalogue** — `test/rejection-parity/catalogue/` is the
    machine-readable inventory of every prefixed error-construction
-   site in the three lowerings and of every TraceQL static-validation
-   rejection (`internal/traceql/ast`, answered `400` as Tempo does),
+   site in the three lowerings, of every refusal in the PromQL
+   admission the lowering runs first (`internal/promql/promparse`'s
+   `Prepare`: a duration expression Prometheus refuses, answered `400`
+   as Prometheus does, or a modifier cerberus cannot answer), and of
+   every TraceQL static-validation rejection (`internal/traceql/ast`,
+   answered `400` as Tempo does),
    derived by a go/ast scan
    (`test/rejection-parity`). Every site is classified into one of
    three classes: `rejection` (reachable from a parseable query, and the

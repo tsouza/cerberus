@@ -9,6 +9,8 @@ import (
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql/parser"
+
+	"github.com/tsouza/cerberus/internal/promql/promparse"
 )
 
 // matchReplacementCharNames returns expr with every `__name__` equality
@@ -24,7 +26,7 @@ import (
 // scan by them. For every other value the two matchers select the same
 // series.
 func matchReplacementCharNames(expr parser.Expr) parser.Expr {
-	return mapExpr(expr, func(node parser.Expr) parser.Expr {
+	return promparse.MapExpr(expr, func(node parser.Expr) parser.Expr {
 		vs, ok := node.(*parser.VectorSelector)
 		if !ok {
 			return node

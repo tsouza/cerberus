@@ -2,7 +2,7 @@
   "entries": [
     {
       "head": "promql",
-      "site": "internal/promql/range_modifiers.go:instantModifierError#3b4aa597",
+      "site": "internal/promql/promparse/admit.go:instantModifierError#3b4aa597",
       "message": "promql: cerberus cannot answer the smoothed modifier on an instant selector (%s): Prometheus interpolates each sample at the evaluation time, and the lowering has no arm for that",
       "class": "divergence",
       "trigger_query": "demo_memory_usage_bytes smoothed",

@@ -2,7 +2,9 @@
 // the machine-readable inventory of every error-construction site in
 // the three lowerings (internal/promql, internal/logql,
 // internal/traceql) that can surface as an HTTP 422 "query is valid
-// <QL> but cerberus rejects it" response, and of every static-validation
+// <QL> but cerberus rejects it" response, of every refusal in the
+// PromQL admission every lowering entry point runs first
+// (internal/promql/promparse), and of every static-validation
 // rejection in internal/traceql/ast, which rejects a grammatical query
 // at parse with an HTTP 400, as reference Tempo's own validation does.
 //

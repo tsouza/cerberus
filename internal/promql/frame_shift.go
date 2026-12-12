@@ -8,6 +8,7 @@ import (
 	"github.com/prometheus/prometheus/promql/parser"
 
 	"github.com/tsouza/cerberus/internal/chplan"
+	"github.com/tsouza/cerberus/internal/promql/promparse"
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
@@ -168,9 +169,9 @@ type pin struct {
 // mapPins returns e with the `@` pin of every selector and subquery
 // replaced by what fn maps it to; fn returns a pin unchanged to keep it.
 // A node whose subtree keeps every pin is returned as it is, and e itself
-// is never modified ([mapExpr]).
+// is never modified ([promparse.MapExpr]).
 func mapPins(e parser.Expr, fn func(pin) pin) parser.Expr {
-	return mapExpr(e, func(node parser.Expr) parser.Expr {
+	return promparse.MapExpr(e, func(node parser.Expr) parser.Expr {
 		switch n := node.(type) {
 		case *parser.VectorSelector:
 			p := fn(pin{ts: n.Timestamp, startOrEnd: n.StartOrEnd})

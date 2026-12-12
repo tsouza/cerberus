@@ -48,11 +48,11 @@ func EvalDuration(e parser.Expr, step, queryRange time.Duration, allowNegative b
 	pos := e.PositionRange()
 	switch {
 	case math.IsNaN(seconds) || math.IsInf(seconds, 0):
-		return 0, &DurationError{err: fmt.Errorf("%d:%d: duration is NaN or infinite", pos.Start, pos.End)}
+		return 0, &DurationError{err: verbatimErrorf("%d:%d: duration is NaN or infinite", pos.Start, pos.End)}
 	case seconds <= 0 && !allowNegative:
-		return 0, &DurationError{err: fmt.Errorf("%d:%d: duration must be greater than 0", pos.Start, pos.End)}
+		return 0, &DurationError{err: verbatimErrorf("%d:%d: duration must be greater than 0", pos.Start, pos.End)}
 	case seconds > maxDurationSeconds || seconds < -maxDurationSeconds:
-		return 0, &DurationError{err: fmt.Errorf("%d:%d: duration is out of range", pos.Start, pos.End)}
+		return 0, &DurationError{err: verbatimErrorf("%d:%d: duration is out of range", pos.Start, pos.End)}
 	}
 	return time.Duration(seconds*float64(time.Second/time.Millisecond)) * time.Millisecond, nil
 }
@@ -104,12 +104,12 @@ func evalDurationSeconds(e parser.Expr, step, queryRange time.Duration) (float64
 			return lhs * rhs, nil
 		case parser.DIV:
 			if rhs == 0 {
-				return 0, fmt.Errorf("%d:%d: division by zero", pos.Start, pos.End)
+				return 0, verbatimErrorf("%d:%d: division by zero", pos.Start, pos.End)
 			}
 			return lhs / rhs, nil
 		case parser.MOD:
 			if rhs == 0 {
-				return 0, fmt.Errorf("%d:%d: modulo by zero", pos.Start, pos.End)
+				return 0, verbatimErrorf("%d:%d: modulo by zero", pos.Start, pos.End)
 			}
 			return math.Mod(lhs, rhs), nil
 		case parser.POW:

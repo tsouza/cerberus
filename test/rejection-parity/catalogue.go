@@ -17,18 +17,21 @@ import (
 )
 
 // heads maps each scanned package directory (relative to the repo
-// root) to its head identifier: the three lowering packages, plus
-// [validationPackage]. The head identifier doubles as the required
+// root) to its head identifier: the three lowering packages, the PromQL
+// admission every lowering entry point runs first
+// (internal/promql/promparse's Prepare, which refuses a query before the
+// lowering reads it), plus [validationPackage]. The head identifier doubles as the required
 // error-message prefix ("promql: ..."), which every lowering error site
 // carries by convention — except a site built through
 // [verbatimErrorConstructor], whose message is a reference backend's own
 // wording and is exempt; see isErrorConstructor. validationPackage's
 // sites are all in the reference's wording and carry no prefix.
 var heads = map[string]string{
-	"internal/promql":      "promql",
-	"internal/logql":       "logql",
-	"internal/traceql":     "traceql",
-	"internal/traceql/ast": "traceql",
+	"internal/promql":           "promql",
+	"internal/promql/promparse": "promql",
+	"internal/logql":            "logql",
+	"internal/traceql":          "traceql",
+	"internal/traceql/ast":      "traceql",
 }
 
 // validationPackage is the scanned package whose sites reject at parse,

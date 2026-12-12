@@ -48,9 +48,8 @@ var unquotedNamesSamples = []struct {
 // cerberus reads it as the keyword and a number, as Prometheus's default
 // parser does, so the row first checks that the default parser prints the
 // query as the reading, then grades cerberus against the engine's answer to
-// the reading. The oracle's own parser runs with upstream's unquoted-names
-// option, which reads `bool.5` as a metric name. Every other row is graded
-// against the engine's answer to the query text itself.
+// the reading. Every other row is graded against the engine's answer to the
+// query text itself.
 func TestQuery_UnquotedNames_ChDB(t *testing.T) {
 	at := unquotedNamesEvalTime
 	var seed strings.Builder

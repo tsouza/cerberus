@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -41,19 +42,19 @@ const LookbackVersion = 1
 // operator's query, and adding it here would make the retention figure move
 // when an unrelated flag changes.
 //
-// A range or offset spelled as a duration expression (`[1m+1m]`,
-// `offset (1h*2)`) reaches back by the value it evaluates to; the walk runs
-// only after [anchorReason] has set aside every query whose durations name
-// the request's `step()` or `range()`, and after [checkDurations] has
-// refused every expression Prometheus refuses.
+// reachOf reads the tree [promparse.Prepare] returns, in which every range
+// and offset spelled as a duration expression (`[1m+1m]`,
+// `offset (1h*2)`, `offset +(7d)`) already holds the value it evaluates
+// to; [anchorReason] has set aside every query whose durations name the
+// request's `step()` or `range()`.
 func reachOf(node promparser.Node) time.Duration {
 	switch n := node.(type) {
 	case *promparser.VectorSelector:
-		return durationOf(n.OriginalOffset, n.OriginalOffsetExpr)
+		return n.OriginalOffset
 	case *promparser.MatrixSelector:
-		return durationOf(n.Range, n.RangeExpr) + reachOf(n.VectorSelector)
+		return n.Range + reachOf(n.VectorSelector)
 	case *promparser.SubqueryExpr:
-		return durationOf(n.Range, n.RangeExpr) + durationOf(n.OriginalOffset, n.OriginalOffsetExpr) + reachOf(n.Expr)
+		return n.Range + n.OriginalOffset + reachOf(n.Expr)
 	default:
 		var max time.Duration
 		for i, child := range promparser.Children(node) {
@@ -64,50 +65,6 @@ func reachOf(node promparser.Node) time.Duration {
 		}
 		return max
 	}
-}
-
-// durationOf returns a range or offset: literal when expr is nil, else
-// expr's value. expr names neither `step()` nor `range()` and evaluates
-// ([checkDurations]), so the request's step and range it is evaluated with
-// are never read.
-func durationOf(literal time.Duration, expr *promparser.DurationExpr) time.Duration {
-	if expr == nil {
-		return literal
-	}
-	d, _ := promparse.EvalDuration(expr, 0, 0, true)
-	return d
-}
-
-// checkDurations returns the error Prometheus refuses a query with for the
-// first of its duration expressions it cannot evaluate (a range or step that
-// is not positive, a division by zero), or nil. An expression naming the
-// request's `step()` or `range()` is valid or not only per request, so it is
-// not checked.
-func checkDurations(node promparser.Node) error {
-	var err error
-	promparser.Inspect(node, func(n promparser.Node, _ []promparser.Node) error {
-		for _, op := range promparse.Durations(n) {
-			if op.Expr != nil && err == nil && !requestDurationExpr(op.Expr) {
-				_, err = promparse.EvalDuration(op.Expr, 0, 0, op.AllowNegative)
-			}
-		}
-		return err
-	})
-	return err
-}
-
-// requestDurationExpr reports whether e names the request's `step()` or
-// `range()`.
-func requestDurationExpr(e *promparser.DurationExpr) bool {
-	if e == nil {
-		return false
-	}
-	if e.Op == promparser.STEP || e.Op == promparser.RANGE {
-		return true
-	}
-	lhs, _ := e.LHS.(*promparser.DurationExpr)
-	rhs, _ := e.RHS.(*promparser.DurationExpr)
-	return requestDurationExpr(lhs) || requestDurationExpr(rhs)
 }
 
 // QueryLookback is one PromQL corpus query's reach, carried with the provenance
@@ -133,8 +90,10 @@ type QueryLookback struct {
 //     A query whose range or offset names the request's `step()` or `range()`
 //     is listed here too: its reach depends on the request.
 //   - NonPromQL   — LogQL / TraceQL entries; this walk is the PromQL AST's.
-//   - Unparseable — entries the PromQL parser rejected, and those whose
-//     duration expressions Prometheus refuses.
+//   - Unparseable — entries the PromQL parser rejected, those whose
+//     duration expressions Prometheus refuses, and those carrying a
+//     construct cerberus cannot answer ([promparse.Prepare]), such as an
+//     `anchored` or `smoothed` range: the walk reads no field for it.
 //
 // len(ByQuery) + len(Anchored) + len(NonPromQL) + len(Unparseable) always equals
 // the number of corpus queries.
@@ -179,14 +138,12 @@ func MaxLookback(c Corpus) Lookback {
 			lb.Anchored = append(lb.Anchored, SkippedEntry{Source: q.Source, Reason: why})
 			continue
 		}
-		if err := checkDurations(ast); err != nil {
-			lb.Unparseable = append(lb.Unparseable, SkippedEntry{
-				Source: q.Source,
-				Reason: fmt.Sprintf("PromQL Prometheus refuses: %v", err),
-			})
+		admitted, err := promparse.Prepare(ast, promparse.Request{Offline: true})
+		if err != nil {
+			lb.Unparseable = append(lb.Unparseable, SkippedEntry{Source: q.Source, Reason: refusalReason(err)})
 			continue
 		}
-		reach := reachOf(ast)
+		reach := reachOf(admitted)
 		if reach > longest {
 			longest = reach
 		}
@@ -239,7 +196,7 @@ func anchorReason(node promparser.Node) string {
 			return nil
 		}
 		switch {
-		case slices.ContainsFunc(reach, requestDurationExpr):
+		case slices.ContainsFunc(reach, promparse.NamesRequest):
 			reason = fmt.Sprintf(
 				"a range or offset names the request's step() or range() (%s); its reach is not a lookback", text,
 			)
@@ -293,4 +250,15 @@ func (l Lookback) Marshal() ([]byte, error) {
 		return nil, fmt.Errorf("migrate: marshal lookback: %w", err)
 	}
 	return append(data, '\n'), nil
+}
+
+// refusalReason is the Unparseable reason of a query [promparse.Prepare]
+// refuses: a duration expression Prometheus itself refuses, or a construct
+// cerberus cannot answer.
+func refusalReason(err error) string {
+	var de *promparse.DurationError
+	if errors.As(err, &de) {
+		return fmt.Sprintf("PromQL Prometheus refuses: %v", err)
+	}
+	return fmt.Sprintf("PromQL cerberus cannot answer: %v", err)
 }
