@@ -518,7 +518,7 @@ func scanFunc(sc *astScope, fn *ast.FuncDecl, relPath, head, prefix string) ([]S
 // verbatimErrorConstructor is the identifier of the package-local
 // wrapper a lowering package calls to construct an error whose message
 // reproduces a reference backend's own wording byte for byte — see
-// promql.verbatimErrorf, the one definition today. Matched by name only,
+// promql.verbatimErrorf and promparse.verbatimErrorf. Matched by name only,
 // the same way fmt.Errorf and errors.New are matched below: the scanner
 // does not type-check or resolve imports, so any lowering package that
 // declares a same-named function opts its calls into the catalogue on

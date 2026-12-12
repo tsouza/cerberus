@@ -21,8 +21,8 @@
 //     `errors.New("<head>: ...")` construction site in the three
 //     lowering packages via go/ast — the mechanical universe of
 //     rejection candidates — plus every site built through a
-//     package-local `verbatimErrorf` wrapper (promql.verbatimErrorf is
-//     the one definition today), the deliberate, opt-in exception for a
+//     package-local `verbatimErrorf` wrapper (promql.verbatimErrorf and
+//     promparse.verbatimErrorf), the deliberate, opt-in exception for a
 //     message that reproduces a reference backend's own wording and so
 //     carries no head prefix to scan for. See isErrorConstructor. In
 //     internal/traceql/ast it enumerates every ValidationError the

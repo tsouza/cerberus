@@ -24,11 +24,11 @@ type Request struct {
 	Offline     bool
 }
 
-// Prepare returns expr as every consumer of a parsed PromQL query reads it,
-// or the error that refuses it. It is the one admission every reader of the
-// tree runs before it reads a field: internal/promql's lowering runs it
-// first in every entry point, and internal/migrate's retention walk runs it
-// with an [Request.Offline] request.
+// Prepare returns expr as every consumer that answers or measures a parsed
+// PromQL query reads it, or the error that refuses it. It is the one
+// admission those consumers run before they read a field: internal/promql's
+// lowering runs it first in every entry point, and internal/migrate's
+// retention walk runs it with an [Request.Offline] request.
 //
 // Every field of upstream's syntax tree is in one of four sets, and Prepare
 // walks every node with a case per node type the grammar builds:
