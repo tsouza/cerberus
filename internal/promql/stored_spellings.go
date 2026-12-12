@@ -64,10 +64,21 @@ func seriesNameExpr(metricName string, ctx lowerCtx, s schema.Metrics) chplan.Ex
 // wireNameExpr is the wire spelling of the stored metric name name
 // ([wireMetricNameExpr]), computed over it as a LowCardinality column, so
 // its regular expressions run over each block's dictionary of distinct
-// names.
+// names. The spelling reads the name many times; it is applied to a
+// one-element array of it through a lambda, so the query reads the name
+// once, which keeps ClickHouse from resolving it anew through every
+// enclosing subquery for each read while it plans the query.
 func wireNameExpr(name chplan.Expr) chplan.Expr {
-	return wireMetricNameExpr(&chplan.FuncCall{Fn: chplan.FnToLowCardinality, Args: []chplan.Expr{name}})
+	stored := &chplan.FuncCall{Fn: chplan.FnToLowCardinality, Args: []chplan.Expr{name}}
+	spelled := &chplan.FuncCall{Fn: chplan.FnArrayMap, Args: []chplan.Expr{
+		&chplan.Lambda{Params: []string{wireNameParam}, Body: wireMetricNameExpr(&chplan.BareIdent{Name: wireNameParam})},
+		&chplan.FuncCall{Fn: chplan.FnArray, Args: []chplan.Expr{stored}},
+	}}
+	return &chplan.FuncCall{Fn: chplan.FnArrayElement, Args: []chplan.Expr{spelled, &chplan.LitInt{V: 1}}}
 }
+
+// wireNameParam is [wireNameExpr]'s lambda parameter, the stored name.
+const wireNameParam = "stored_name"
 
 // spellingMergeAliases are the internal aliases of [mergeStoredSpellings]'s
 // aggregate, apart from every column it reads so no alias shadows one.
