@@ -17,18 +17,21 @@ import (
 )
 
 // heads maps each scanned package directory (relative to the repo
-// root) to its head identifier: the three lowering packages, plus
-// [validationPackage]. The head identifier doubles as the required
+// root) to its head identifier: the three lowering packages, the PromQL
+// admission every lowering entry point runs first
+// (internal/promql/promparse's Prepare, which refuses a query before the
+// lowering reads it), plus [validationPackage]. The head identifier doubles as the required
 // error-message prefix ("promql: ..."), which every lowering error site
 // carries by convention — except a site built through
 // [verbatimErrorConstructor], whose message is a reference backend's own
 // wording and is exempt; see isErrorConstructor. validationPackage's
 // sites are all in the reference's wording and carry no prefix.
 var heads = map[string]string{
-	"internal/promql":      "promql",
-	"internal/logql":       "logql",
-	"internal/traceql":     "traceql",
-	"internal/traceql/ast": "traceql",
+	"internal/promql":           "promql",
+	"internal/promql/promparse": "promql",
+	"internal/logql":            "logql",
+	"internal/traceql":          "traceql",
+	"internal/traceql/ast":      "traceql",
 }
 
 // validationPackage is the scanned package whose sites reject at parse,
@@ -515,7 +518,7 @@ func scanFunc(sc *astScope, fn *ast.FuncDecl, relPath, head, prefix string) ([]S
 // verbatimErrorConstructor is the identifier of the package-local
 // wrapper a lowering package calls to construct an error whose message
 // reproduces a reference backend's own wording byte for byte — see
-// promql.verbatimErrorf, the one definition today. Matched by name only,
+// promql.verbatimErrorf and promparse.verbatimErrorf. Matched by name only,
 // the same way fmt.Errorf and errors.New are matched below: the scanner
 // does not type-check or resolve imports, so any lowering package that
 // declares a same-named function opts its calls into the catalogue on

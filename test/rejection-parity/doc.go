@@ -2,7 +2,9 @@
 // the machine-readable inventory of every error-construction site in
 // the three lowerings (internal/promql, internal/logql,
 // internal/traceql) that can surface as an HTTP 422 "query is valid
-// <QL> but cerberus rejects it" response, and of every static-validation
+// <QL> but cerberus rejects it" response, of every refusal in the
+// PromQL admission every lowering entry point runs first
+// (internal/promql/promparse), and of every static-validation
 // rejection in internal/traceql/ast, which rejects a grammatical query
 // at parse with an HTTP 400, as reference Tempo's own validation does.
 //
@@ -19,8 +21,8 @@
 //     `errors.New("<head>: ...")` construction site in the three
 //     lowering packages via go/ast — the mechanical universe of
 //     rejection candidates — plus every site built through a
-//     package-local `verbatimErrorf` wrapper (promql.verbatimErrorf is
-//     the one definition today), the deliberate, opt-in exception for a
+//     package-local `verbatimErrorf` wrapper (promql.verbatimErrorf and
+//     promparse.verbatimErrorf), the deliberate, opt-in exception for a
 //     message that reproduces a reference backend's own wording and so
 //     carries no head prefix to scan for. See isErrorConstructor. In
 //     internal/traceql/ast it enumerates every ValidationError the

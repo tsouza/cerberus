@@ -40,10 +40,10 @@ package regression
 // system under test cannot disagree with it about the thing they share. That
 // rule and this one point the same file in opposite directions unless this
 // gate names it explicitly: the oracle MUST construct its own upstream parser
-// independently of promparse.New, matching promqltest.TestParserOpts (a
-// broader, deliberately more permissive grammar than promparse.New's — see
-// oracle.go's own Evaluate doc for why that asymmetry is safe) rather than
-// cerberus's production configuration. It cannot be a _test.go file either:
+// independently of promparse.New, from its own spelling of the same options
+// (parityoraclepromql.ParserOptions, which
+// TestPromQLParserOptionsMatchTheReferences holds equal to promparse.Options)
+// rather than by calling cerberus's production configuration. It cannot be a _test.go file either:
 // Evaluate is called from other packages' _test.go files, and an external
 // test file cannot import another package's _test.go declarations.
 
@@ -71,7 +71,7 @@ const promparseImplFile = "internal/promql/promparse/promparse.go"
 // constructor, and for the opposite reason: it is the reference oracle,
 // architecturally forbidden from consuming promparse.New (see the package
 // doc above). Its independent parser.Options are documented at that file's
-// own EnableDelayedNameRemoval declaration.
+// own ParserOptions declaration.
 const oracleParserFile = "test/spec/parityoracle/promql/oracle.go"
 
 // promparseSelector is the call every consumer makes instead.

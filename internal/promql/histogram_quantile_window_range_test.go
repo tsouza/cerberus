@@ -171,7 +171,9 @@ func TestMatchHistogramAggIdiomAlwaysYieldsPositiveWindowRange(t *testing.T) {
 
 // TestPreprocessReadsMatrixRangeFromItsExpression pins the other half of the
 // invariant: `ms.Range`, the matcher's second windowRange source, is never
-// read as the zero the grammar leaves for a duration expression.
+// read as the zero the grammar leaves for a duration expression, and a
+// computed range that is not positive never reaches the window-bound
+// helpers.
 //
 // The grammar rejects a non-positive literal range outright. A duration
 // EXPRESSION (`[1m+1m]`, `[2m-2m]`, `[step()]`) parses, with MatrixSelector.Range
@@ -182,9 +184,12 @@ func TestMatchHistogramAggIdiomAlwaysYieldsPositiveWindowRange(t *testing.T) {
 // accepts every expression below.
 //
 // An expression under a millisecond (`[1ms/2]`) passes the engine's
-// positivity check and truncates to a zero range, as Prometheus reads it too;
-// the spec fixture histogram_quantile_classic_submillisecond_range_expr pins
-// that such a window answers what Prometheus answers.
+// positivity check and truncates to a zero range, as Prometheus reads it too.
+// lowerHistogramQuantile answers that window with the empty vector before
+// the aggregated lowerings bind it; the spec fixtures
+// histogram_quantile_classic_submillisecond_range_expr and
+// histogram_quantile_native_submillisecond_range_expr pin that such a window
+// answers what Prometheus answers.
 func TestPreprocessReadsMatrixRangeFromItsExpression(t *testing.T) {
 	t.Parallel()
 
@@ -218,6 +223,10 @@ func TestPreprocessReadsMatrixRangeFromItsExpression(t *testing.T) {
 		"histogram_quantile(0.9, sum by(le)(rate(http_req_duration_seconds_bucket[1m+1m])))",
 		"histogram_quantile(0.9, sum by(le)(rate(http_req_duration_seconds_bucket[2m-2m])))",
 		"histogram_quantile(0.9, sum by(le)(rate(http_req_duration_seconds_bucket[step()])))",
+		"rate(http_req_duration_seconds_bucket[1ms/2])",
+		"histogram_quantile(0.9, sum by(le)(rate(http_req_duration_seconds_bucket[1ms/2])))",
+		"histogram_quantile(0.9, sum(rate(http_req_duration_exp_hist[1ms/2])))",
+		"histogram_quantile(0.9, sum by(le)(increase(http_req_duration_seconds_bucket[1ms/2])))",
 	} {
 		expr, err := windowRangeProbeParser.ParseExpr(q)
 		if err != nil {
@@ -232,22 +241,38 @@ func TestPreprocessReadsMatrixRangeFromItsExpression(t *testing.T) {
 				}
 				continue
 			}
+			var window time.Duration
 			parser.Inspect(pre, func(node parser.Node, _ []parser.Node) error {
 				ms, ok := node.(*parser.MatrixSelector)
 				if !ok || ms.RangeExpr == nil {
 					return nil
 				}
 				want, _ := promparse.EvalDuration(ms.RangeExpr, req.step, req.end.Sub(req.start), false)
-				if ms.Range != want || want <= 0 {
+				if ms.Range != want {
 					t.Fatalf("%s %q: a MatrixSelector reaches the lowering with Range %v, want its expression's %v", name, q, ms.Range, want)
 				}
+				window = ms.Range
 				return nil
 			})
-			if call, ok := pre.(*parser.Call); ok && call.Func.Name == "histogram_quantile" {
-				shape, ok := matchHistogramAggIdiom(call.Args[1], schema.DefaultOTelMetrics())
-				if !ok || shape.windowRange <= 0 {
-					t.Fatalf("%s %q: matchHistogramAggIdiom = %v, windowRange %v; want a match with a positive window", name, q, ok, shape.windowRange)
-				}
+			call, ok := pre.(*parser.Call)
+			if !ok || call.Func.Name != "histogram_quantile" {
+				continue
+			}
+			s := schema.DefaultOTelMetrics()
+			shape, ok := matchHistogramAggIdiom(call.Args[1], s)
+			if !ok || shape.windowRange != window {
+				t.Fatalf("%s %q: matchHistogramAggIdiom = %v, windowRange %v; want a match with the window %v", name, q, ok, shape.windowRange, window)
+			}
+			if window > 0 {
+				continue
+			}
+			plan, err := lowerHistogramQuantile(call, s, lowerCtx{
+				start: req.start, end: req.end, step: req.step,
+				lowerers:       RangeLowerers{}.withDefaults(),
+				resourceBounds: DefaultResourceBounds().withDefaults(),
+			})
+			if err != nil || !planProvablyEmpty(plan) {
+				t.Fatalf("%s %q: the window %v lowers to %T, %v; want the empty vector, without reaching the window-bound helpers", name, q, window, plan, err)
 			}
 		}
 	}

@@ -2,7 +2,7 @@
   "entries": [
     {
       "head": "promql",
-      "site": "internal/promql/range_modifiers.go:rangeModifierError#6a8fd2dc",
+      "site": "internal/promql/promparse/admit.go:rangeModifierError#6a8fd2dc",
       "message": "promql: cerberus cannot answer the %s modifier on a range selector outside a function call (%s)",
       "class": "divergence",
       "trigger_query": "demo_memory_usage_bytes[5m] anchored",
@@ -20,7 +20,7 @@
     },
     {
       "head": "promql",
-      "site": "internal/promql/range_modifiers.go:rangeModifierError#b6254442",
+      "site": "internal/promql/promparse/admit.go:rangeModifierError#b6254442",
       "message": "promql: cerberus cannot answer %s() over a range selector carrying the %s modifier (%s): the lowering reads the range the way it reads an unmodified one",
       "class": "divergence",
       "trigger_query": "rate(demo_cpu_usage_seconds_total[5m] anchored)",

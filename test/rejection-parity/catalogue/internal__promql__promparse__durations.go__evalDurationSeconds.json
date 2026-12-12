@@ -1,0 +1,40 @@
+{
+  "entries": [
+    {
+      "head": "promql",
+      "site": "internal/promql/promparse/durations.go:evalDurationSeconds#6ca332b5",
+      "message": "%d:%d: division by zero",
+      "class": "rejection",
+      "trigger_query": "demo_memory_usage_bytes offset (1m / (1m - 1m))",
+      "evidence": {
+        "guard": [
+          "case *parser.DurationExpr of switch n := e.(type)",
+          "case parser.DIV of switch n.Op",
+          "if rhs == 0"
+        ],
+        "callers": [
+          "EvalDuration",
+          "evalDurationSeconds"
+        ]
+      }
+    },
+    {
+      "head": "promql",
+      "site": "internal/promql/promparse/durations.go:evalDurationSeconds#8cb80945",
+      "message": "%d:%d: modulo by zero",
+      "class": "rejection",
+      "trigger_query": "demo_memory_usage_bytes offset (2m % (1m - 1m))",
+      "evidence": {
+        "guard": [
+          "case *parser.DurationExpr of switch n := e.(type)",
+          "case parser.MOD of switch n.Op",
+          "if rhs == 0"
+        ],
+        "callers": [
+          "EvalDuration",
+          "evalDurationSeconds"
+        ]
+      }
+    }
+  ]
+}
