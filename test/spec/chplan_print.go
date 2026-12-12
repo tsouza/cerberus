@@ -451,6 +451,9 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 		if !v.Start.IsZero() || !v.End.IsZero() {
 			fmt.Fprintf(b, " start=%s end=%s", v.Start.UTC().Format("2006-01-02T15:04:05Z"), v.End.UTC().Format("2006-01-02T15:04:05Z"))
 		}
+		if v.MergeName != nil {
+			fmt.Fprintf(b, " mergeName=%s", printExpr(v.MergeName))
+		}
 		b.WriteString("\n")
 		printChild(b, visited, v.Input, depth+1)
 	case *chplan.RangeBucketFanout:
@@ -872,6 +875,9 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 		if v.StepAligned {
 			b.WriteString(" stepAligned")
 		}
+		if v.DropsName {
+			b.WriteString(" dropsName")
+		}
 		b.WriteString("\n")
 		printChild(b, visited, v.Left, depth+1)
 		printChild(b, visited, v.Right, depth+1)
@@ -886,6 +892,9 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 		}
 		if v.LeftIsRHS {
 			b.WriteString(" leftIsRHS")
+		}
+		if v.DropsName {
+			b.WriteString(" dropsName")
 		}
 		b.WriteString("\n")
 		printChild(b, visited, v.Left, depth+1)
@@ -1227,6 +1236,7 @@ var fnGoNames = map[chplan.Fn]string{
 	chplan.FnSubstring:                        "FnSubstring",
 	chplan.FnToJSONString:                     "FnToJSONString",
 	chplan.FnToString:                         "FnToString",
+	chplan.FnToLowCardinality:                 "FnToLowCardinality",
 	chplan.FnXxHash64:                         "FnXxHash64",
 	chplan.FnGreatest:                         "FnGreatest",
 	chplan.FnLeast:                            "FnLeast",
