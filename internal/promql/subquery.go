@@ -2076,7 +2076,7 @@ func threadOuterRangeFnScalars(
 		if len(outer.Args) != 3 {
 			return nil, false, fmt.Errorf("promql: holt_winters expects 3 arguments, got %d", len(outer.Args))
 		}
-		sf, tf, sfExpr, tfExpr, ferr := holtWintersFactors(outer.Args[1], outer.Args[2], s, ctx)
+		sf, tf, sfExpr, tfExpr, ferr := holtWintersFactors(outer.Args[0], outer.Args[1], outer.Args[2], s, ctx)
 		if ferr != nil {
 			return nil, false, ferr
 		}
@@ -2129,13 +2129,38 @@ func threadOuterRangeFnScalars(
 
 // widenSubquerySpineReadBy widens the spine n to everything a reducer
 // anchored over [start, end] reads through windows of the given range
-// moved back by offset ([chplan.OffsetSpan]): the spine's own RangeWindow
-// carries the subquery's offset as the reducer does, so the span covers
-// the reducer's windows with the offset applied once and twice.
+// moved back by offset: the reducer reads the spine rows anchored in
+// (t - offset - rng, t - offset] for every anchor t.
+//
+// A spine RangeWindow is laid exactly over that span, in the frame its
+// anchors are published in ([subquerySpineReadSpan]), so a far offset
+// moves the grid back rather than stretching it across the whole offset. Any other
+// spine node keeps [chplan.OffsetSpan]'s cover of the span.
 func widenSubquerySpineReadBy(n chplan.Node, start, end time.Time, offset, rng time.Duration) {
-	inStart, inEnd := chplan.OffsetSpan(start, end, offset, rng)
-	widenSubquerySpine(n, inStart, inEnd)
+	widenSubquerySpineTo(n, func(node chplan.Node) (time.Time, time.Time) {
+		if rw, ok := node.(*chplan.RangeWindow); ok {
+			return subquerySpineReadSpan(rw, start, end, offset, rng)
+		}
+		return chplan.OffsetSpan(start, end, offset, rng)
+	})
 }
+
+// subquerySpineReadSpan is the [Start, End] grid rw must span so the
+// anchors it publishes cover (start - offset - rng, end - offset].
+//
+// Every subquery lowering publishes its per-row anchor under `anchor_ts`,
+// which is what the reducer reads, and a window's `anchor_ts` is its
+// offset-shifted grid point, End - rw.Offset - i·step (chsql's
+// gridAnchorFrag). The grid therefore moves back by the reducer's offset
+// less the shift rw's own anchors already carry.
+func subquerySpineReadSpan(rw *chplan.RangeWindow, start, end time.Time, offset, rng time.Duration) (time.Time, time.Time) {
+	shift := offset - rw.Offset
+	return start.Add(-rng).Add(-shift), end.Add(-shift)
+}
+
+// spineSpan names the [start, end] span a spine windowing node is
+// re-anchored to.
+type spineSpan func(chplan.Node) (time.Time, time.Time)
 
 // widenSubquerySpine threads the range-mode evaluation window down a
 // lowered subquery plan's spine: every matrix RangeWindow / RangeBucketFanout
@@ -2155,11 +2180,19 @@ func widenSubquerySpineReadBy(n chplan.Node, start, end time.Time, offset, rng t
 // shapes (e.g. the scalar-argument subplans) whose evaluation is
 // per-statement by contract.
 func widenSubquerySpine(n chplan.Node, start, end time.Time) {
+	widenSubquerySpineTo(n, func(chplan.Node) (time.Time, time.Time) { return start, end })
+}
+
+// widenSubquerySpineTo is [widenSubquerySpine] with each spine windowing
+// node's span chosen by span; the inputs below those nodes widen per
+// their own InputWindow.
+func widenSubquerySpineTo(n chplan.Node, span spineSpan) {
 	switch v := n.(type) {
 	case *chplan.RangeWindow:
 		if v.Step <= 0 {
 			return
 		}
+		start, end := span(v)
 		v.Start = start.UTC()
 		v.End = end.UTC()
 		// A span longer than a time.Duration saturates here;
@@ -2209,6 +2242,7 @@ func widenSubquerySpine(n chplan.Node, start, end time.Time) {
 		if v.Step <= 0 || v.OuterRange <= 0 {
 			return
 		}
+		start, end := span(v)
 		v.Start = start.UTC()
 		v.End = end.UTC()
 		v.OuterRange = end.Sub(start)
@@ -2216,7 +2250,7 @@ func widenSubquerySpine(n chplan.Node, start, end time.Time) {
 		inStart, inEnd := v.InputWindow(start, end)
 		widenSubquerySpine(v.Input, inStart, inEnd)
 	case *chplan.HistogramProjection:
-		widenSubquerySpine(v.Input, start, end)
+		widenSubquerySpineTo(v.Input, span)
 	case *chplan.VectorSetOp:
 		// combineMixedAggregateBranches (post the MixedDropCollisions
 		// refactor) always emits exactly one flat VectorSetOp, so this arm
@@ -2228,19 +2262,19 @@ func widenSubquerySpine(n chplan.Node, start, end time.Time) {
 		// one more via combineMixedAggregateBranches — three distinct nodes,
 		// not shared references. Visiting both arms unconditionally is what
 		// reaches every windowed leaf in either the flat or the nested case.
-		widenSubquerySpine(v.Left, start, end)
-		widenSubquerySpine(v.Right, start, end)
+		widenSubquerySpineTo(v.Left, span)
+		widenSubquerySpineTo(v.Right, span)
 	case *chplan.Project:
 		if v.SubqueryGrid {
 			return
 		}
-		widenSubquerySpine(v.Input, start, end)
+		widenSubquerySpineTo(v.Input, span)
 	case *chplan.Aggregate:
-		widenSubquerySpine(v.Input, start, end)
+		widenSubquerySpineTo(v.Input, span)
 	case *chplan.TopK:
-		widenSubquerySpine(v.Input, start, end)
+		widenSubquerySpineTo(v.Input, span)
 	case *chplan.Filter:
-		widenSubquerySpine(v.Input, start, end)
+		widenSubquerySpineTo(v.Input, span)
 	}
 }
 
@@ -2772,7 +2806,7 @@ func lowerSubqueryOverAggregate(
 	// `Value`); the Aggregate's output column reuses the same alias so
 	// the outer RangeWindow can reference it transparently via its
 	// `ValueColumn = s.ValueColumn`.
-	aggFunc, err := buildSubqueryAggFunc(agg, s.ValueColumn, s, ctx)
+	aggFunc, err := buildSubqueryAggFunc(agg, s.ValueColumn)
 	if err != nil {
 		return nil, err
 	}
@@ -2795,6 +2829,17 @@ func lowerSubqueryOverAggregate(
 	// hitting CH's NO_COMMON_TYPE error on count's UInt64 result.
 	groupKeyAliases := groupAliases[:len(groupAliases)-1]
 	attrsExpr := buildAttributesFromAggregate(agg, groupKeyAliases)
+	var value chplan.Expr = &chplan.FuncCall{
+		Fn:   chplan.FnToFloat64,
+		Args: []chplan.Expr{&chplan.ColumnRef{Name: s.ValueColumn}},
+	}
+	if agg.Op == parser.QUANTILE && quantilePhiComputed(agg) {
+		// A computed phi: Value is the group's values
+		// (buildSubqueryAggFunc), which wrapSubqueryQuantilePhiGuard
+		// quantiles once this Project has published the step timestamp
+		// the phi reads.
+		value = &chplan.ColumnRef{Name: s.ValueColumn}
+	}
 	wrapped := chplan.Node(&chplan.Project{
 		Roles: metricRoles(s),
 		Input: innerAgg,
@@ -2807,13 +2852,7 @@ func lowerSubqueryOverAggregate(
 			// without this slot the response layer had no TimeUnix to
 			// read and stamped every point with wall-clock now64(9).
 			{Expr: &chplan.ColumnRef{Name: anchorAlias}, Alias: s.TimestampColumn},
-			{
-				Expr: &chplan.FuncCall{
-					Fn:   chplan.FnToFloat64,
-					Args: []chplan.Expr{&chplan.ColumnRef{Name: s.ValueColumn}},
-				},
-				Alias: s.ValueColumn,
-			},
+			{Expr: value, Alias: s.ValueColumn},
 		},
 	})
 	// `quantile(phi, V)` with phi outside [0, 1] is well-defined in
@@ -2827,7 +2866,7 @@ func lowerSubqueryOverAggregate(
 	// matching 3-column wrap rather than the instant-mode 4-column
 	// (MetricName, Attributes, TimeUnix, Value) shape.
 	if agg.Op == parser.QUANTILE {
-		return wrapSubqueryQuantilePhiGuard(wrapped, agg, anchorAlias, s, ctx)
+		return wrapSubqueryQuantilePhiGuard(wrapped, sub, agg, step, anchorAlias, s, ctx)
 	}
 	return wrapped, nil
 }
@@ -2836,12 +2875,15 @@ func lowerSubqueryOverAggregate(
 // rules to the subquery aggregate's matrix output — the 3-column
 // (Attributes, anchor_ts, Value) sibling of lower.go's
 // wrapQuantilePhiGuard. A literal out-of-range phi folds to the ±Inf
-// / NaN constant at lowering time; a computed phi resolves the same
-// rules at runtime over the sanitised-parameter sentinel quantile
-// buildSubqueryAggFunc emitted.
+// constant at lowering time. A computed phi is evaluated on the
+// subquery's own step grid, where each row's timestamp is its subquery
+// step, and the quantile is applied to the group's values at that level
+// ([perStepQuantileValueExpr]).
 func wrapSubqueryQuantilePhiGuard(
 	wrapped chplan.Node,
+	sub *parser.SubqueryExpr,
 	agg *parser.AggregateExpr,
+	step time.Duration,
 	anchorAlias string,
 	s schema.Metrics,
 	ctx lowerCtx,
@@ -2858,21 +2900,27 @@ func wrapSubqueryQuantilePhiGuard(
 			},
 		}
 	}
-	if phi, ok := tryScalarLiteral(agg.Param); ok {
-		if infValue, outOfRange := outOfRangePhiInf(phi); outOfRange {
-			return matrixValueWrap(&chplan.LitFloat{V: infValue}), nil
+	if quantilePhiComputed(agg) {
+		gridCtx, state, err := subqueryGridCtx(sub, step, ctx)
+		if err != nil {
+			return nil, err
 		}
-		return wrapped, nil
+		if state == subqueryGridUnavailable {
+			// No query time to derive the grid from (a timeless Lower):
+			// the phi binds on the caller's context.
+			gridCtx = ctx
+		}
+		phiE, err := lowerScalarArg(agg.Param, s, gridCtx)
+		if err != nil {
+			return nil, err
+		}
+		return matrixValueWrap(perStepQuantileValueExpr(&chplan.ColumnRef{Name: s.ValueColumn}, phiE)), nil
 	}
-	// Pinned for the same reason as [wrapQuantilePhiGuard]: the aggregate
-	// this guards reads phi as a ClickHouse aggregate parameter, which
-	// must be constant, so the guard has to read the same pinned value or
-	// the two halves can disagree at a step.
-	phiE, err := lowerScalarArg(agg.Param, s, ctx.withPinnedScalars())
-	if err != nil {
-		return nil, err
+	phi, _ := tryScalarLiteral(agg.Param)
+	if infValue, outOfRange := outOfRangePhiInf(phi); outOfRange {
+		return matrixValueWrap(&chplan.LitFloat{V: infValue}), nil
 	}
-	return matrixValueWrap(outOfRangePhiGuardExpr(phiE, &chplan.ColumnRef{Name: s.ValueColumn})), nil
+	return wrapped, nil
 }
 
 // subqueryAggregateGroupBy returns the (GroupBy, aliases) pair for the
@@ -3126,12 +3174,9 @@ func lowerSubqueryOverCountValues(
 	s schema.Metrics,
 	ctx lowerCtx,
 ) (chplan.Node, error) {
-	label, ok := tryStringLiteral(agg.Param)
-	if !ok {
-		return nil, fmt.Errorf("promql: count_values requires a string-literal label name as the first arg")
-	}
-	if label == "" {
-		return nil, fmt.Errorf("promql: count_values requires a non-empty label name")
+	label, err := countValuesLabel(agg)
+	if err != nil {
+		return nil, err
 	}
 
 	matrix, err := lowerSubqueryInnerMatrix(sub, agg.Expr, step, s, ctx)
@@ -3241,9 +3286,8 @@ func lowerSubqueryInnerMatrix(
 // column) and the output alias (so a wrapping RangeWindow can
 // reference the aggregate output via its ValueColumn). Callers pass
 // `s.ValueColumn` (the schema-canonical `Value`) so the inner / outer
-// references stay consistent end-to-end. s + ctx feed the computed-phi
-// quantile arm (lowerScalarArg needs the schema and eval anchor).
-func buildSubqueryAggFunc(a *parser.AggregateExpr, valCol string, s schema.Metrics, ctx lowerCtx) (chplan.AggFunc, error) {
+// references stay consistent end-to-end.
+func buildSubqueryAggFunc(a *parser.AggregateExpr, valCol string) (chplan.AggFunc, error) {
 	valueArg := &chplan.ColumnRef{Name: valCol}
 	switch a.Op {
 	case parser.SUM:
@@ -3294,24 +3338,12 @@ func buildSubqueryAggFunc(a *parser.AggregateExpr, valCol string, s schema.Metri
 				Alias:  valCol,
 			}, nil
 		}
-		// Computed phi (`quantile(scalar(x), v)[r:s]`): bind a sanitised
-		// scalar-subquery parameter; the caller post-wraps the output
-		// Value through outOfRangePhiGuardExpr so out-of-domain /
-		// NaN phi resolves to ±Inf / NaN per Prom's quantile() helper.
-		// Mirrors lower.go's buildAggFunc computed-phi arm.
-		// ClickHouse requires a parameterised aggregate's parameter to be a
-		// CONSTANT expression, so the phi in `quantile(<phi>)(Value)` cannot
-		// reference a per-row anchor and binds once per statement here.
-		phiE, err := lowerScalarArg(a.Param, s, ctx.withPinnedScalars())
-		if err != nil {
-			return chplan.AggFunc{}, err
-		}
-		return chplan.AggFunc{
-			Fn:     chplan.FnQuantile,
-			Params: []chplan.Expr{sanitizedPhiParamExpr(phiE)},
-			Args:   []chplan.Expr{valueArg},
-			Alias:  valCol,
-		}, nil
+		// Computed phi (`quantile(scalar(x), v)[r:s]`). A subquery evaluates its inner aggregate at every subquery step,
+		// and ClickHouse's parameterised `quantile(<phi>)(Value)` takes only
+		// a statement-wide constant level, so the group collects its values
+		// and wrapSubqueryQuantilePhiGuard applies the quantile at each
+		// step's level ([perStepQuantileAggFunc]).
+		return perStepQuantileAggFunc(valueArg, valCol), nil
 	}
 	return chplan.AggFunc{}, fmt.Errorf("promql: subquery over %s aggregation is not supported", a.Op.String())
 }

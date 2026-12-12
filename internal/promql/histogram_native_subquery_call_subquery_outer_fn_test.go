@@ -92,6 +92,10 @@ type outerFn2Grid struct {
 	kind       string
 	start, end time.Time
 	outerRange time.Duration
+	// offset is the shift the node's published anchors carry: a
+	// RangeWindow publishes `anchor_ts` at its grid point less its own
+	// Offset, a RangeBucketFanout at its grid point.
+	offset time.Duration
 }
 
 func outerFn2NestedGrids(plan chplan.Node) []outerFn2Grid {
@@ -100,11 +104,11 @@ func outerFn2NestedGrids(plan chplan.Node) []outerFn2Grid {
 		switch v := n.(type) {
 		case *chplan.RangeBucketFanout:
 			if v.OuterRange > 0 {
-				out = append(out, outerFn2Grid{"RangeBucketFanout", v.Start, v.End, v.OuterRange})
+				out = append(out, outerFn2Grid{"RangeBucketFanout", v.Start, v.End, v.OuterRange, 0})
 			}
 		case *chplan.RangeWindow:
 			if v.OuterRange > 0 && v.Range == outerFn2TestInnerRange {
-				out = append(out, outerFn2Grid{"RangeWindow", v.Start, v.End, v.OuterRange})
+				out = append(out, outerFn2Grid{"RangeWindow", v.Start, v.End, v.OuterRange, v.Offset})
 			}
 		}
 		return true
@@ -138,6 +142,9 @@ func TestWidenNestedCallSubqueryInner_GridModes(t *testing.T) {
 		wantStart  time.Time
 		wantEnd    time.Time
 		wantOuterR time.Duration
+		// readShift is the reducer's own offset: the anchors it reads end
+		// that far before wantEnd.
+		readShift time.Duration
 	}{
 		{
 			name:      "instant",
@@ -150,7 +157,7 @@ func TestWidenNestedCallSubqueryInner_GridModes(t *testing.T) {
 			// Each anchor's window is (t - Offset - Range, t - Offset], so
 			// the grid reaches Offset further back than the bare case.
 			wantStart: at.Add(-offset - outerFn2TestOuterRange), wantEnd: at,
-			wantOuterR: offset + outerFn2TestOuterRange,
+			wantOuterR: offset + outerFn2TestOuterRange, readShift: offset,
 		},
 		{
 			name: "query_range fan-out", rangeMode: true,
@@ -194,13 +201,13 @@ func TestWidenNestedCallSubqueryInner_GridModes(t *testing.T) {
 			name: "query_range fan-out with offset", rangeMode: true,
 			suffix:    " offset 30s",
 			wantStart: rangeStart.Add(-offset - outerFn2TestOuterRange), wantEnd: rangeEnd,
-			wantOuterR: rangeEnd.Sub(rangeStart.Add(-offset - outerFn2TestOuterRange)),
+			wantOuterR: rangeEnd.Sub(rangeStart.Add(-offset - outerFn2TestOuterRange)), readShift: offset,
 		},
 		{
 			name: "query_range pinned broadcast with offset", rangeMode: true,
 			suffix:    " @ " + strconv.FormatInt(pin.Unix(), 10) + " offset 30s",
 			wantStart: pin.Add(-offset - outerFn2TestOuterRange), wantEnd: pin,
-			wantOuterR: offset + outerFn2TestOuterRange,
+			wantOuterR: offset + outerFn2TestOuterRange, readShift: offset,
 		},
 	}
 
@@ -222,8 +229,19 @@ func TestWidenNestedCallSubqueryInner_GridModes(t *testing.T) {
 			if len(grids) == 0 {
 				t.Fatalf("no OuterRange-mode grid node found — the MID relation was not built by the doubly-nested composition at all")
 			}
+			// The reducer reads the anchors in [wantStart, wantEnd - offset]
+			// (its own offset moves each window back). A RangeWindow's grid
+			// publishes exactly those anchors; a RangeBucketFanout's grid
+			// starts at wantStart and reaches the unshifted end.
+			readEnd := tc.wantEnd.Add(-tc.readShift)
 			for _, g := range grids {
-				if !g.start.Equal(tc.wantStart) || !g.end.Equal(tc.wantEnd) || g.outerRange != tc.wantOuterR {
+				pubStart, pubEnd := g.start.Add(-g.offset), g.end.Add(-g.offset)
+				switch {
+				case g.outerRange != g.end.Sub(g.start):
+					t.Errorf("%s grid = [%s, %s] carries outerRange=%s, not its width", g.kind, g.start, g.end, g.outerRange)
+				case g.kind == "RangeWindow" && (!pubStart.Equal(tc.wantStart) || !pubEnd.Equal(readEnd)):
+					t.Errorf("%s grid publishes anchors [%s, %s], want [%s, %s]", g.kind, pubStart, pubEnd, tc.wantStart, readEnd)
+				case g.kind != "RangeWindow" && (!g.start.Equal(tc.wantStart) || !g.end.Equal(tc.wantEnd) || g.outerRange != tc.wantOuterR):
 					t.Errorf("%s grid = [%s, %s] outerRange=%s, want [%s, %s] outerRange=%s",
 						g.kind, g.start, g.end, g.outerRange, tc.wantStart, tc.wantEnd, tc.wantOuterR)
 				}

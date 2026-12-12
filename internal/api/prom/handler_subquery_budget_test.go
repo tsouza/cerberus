@@ -4,7 +4,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/tsouza/cerberus/internal/api/prom"
 	"github.com/tsouza/cerberus/internal/chclient"
@@ -134,4 +136,120 @@ func TestQuery_HistogramSubqueryWithinBudget_NotGated(t *testing.T) {
 	if q.lastSQL == "" {
 		t.Fatal("within-budget histogram subquery never reached execution; the anchor gate over-rejected")
 	}
+}
+
+// shippedQueryMaxSamples is CERBERUS_QUERY_MAX_SAMPLES's shipped default,
+// the budget a deployment that never sets it runs with.
+const shippedQueryMaxSamples = 5_000_000
+
+// stackedSubqueryQuery is a nested subquery whose two grids are laid once
+// across the whole query range: over a 1 h query_range at step 60 s the
+// rate level holds 61 windows of at most 6 points (50s / 10s + 1) of the
+// sum_over_time grid, and the sum_over_time level holds 365 windows
+// ((3600s + 50s) / 10s + 1) of at most 4 points (30s / 10s + 1) of the
+// selector grid — 1,460 rows per series at its heaviest level.
+const stackedSubqueryQuery = "rate(sum_over_time(metric1_total[30s:10s])[50s:10s])"
+
+// stackedSubqueryLoad is stackedSubqueryQuery's heaviest per-series level
+// over stackedSubqueryRange, derived in stackedSubqueryQuery's doc.
+const stackedSubqueryLoad = 365 * 4
+
+// stackedSubqueryRange is the query_range span stackedSubqueryLoad is
+// derived for, at stackedSubqueryStep.
+const (
+	stackedSubqueryRange = time.Hour
+	stackedSubqueryStep  = time.Minute
+)
+
+// getRange issues a query_range over [end - span, end] at step against srv.
+func getRange(t *testing.T, srv *httptest.Server, query string, span, step time.Duration) *http.Response {
+	t.Helper()
+	end := time.Date(2026, 5, 11, 12, 0, 0, 0, time.UTC)
+	v := url.Values{}
+	v.Set("query", query)
+	v.Set("start", strconv.FormatInt(end.Add(-span).Unix(), 10))
+	v.Set("end", strconv.FormatInt(end.Unix(), 10))
+	v.Set("step", strconv.FormatFloat(step.Seconds(), 'f', -1, 64))
+	resp, err := http.Get(srv.URL + "/api/v1/query_range?" + v.Encode())
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	return resp
+}
+
+// requireExecuted fails unless the request reached ClickHouse instead of
+// being refused by the anchor budget.
+func requireExecuted(t *testing.T, q *stubQuerier, resp *http.Response) {
+	t.Helper()
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusUnprocessableEntity {
+		t.Fatalf("query refused with 422; the anchor budget over-counted its intermediate")
+	}
+	if q.lastSQL == "" {
+		t.Fatal("query never reached execution; the anchor budget over-counted its intermediate")
+	}
+}
+
+// TestQueryRange_StackedSubqueryUnderShippedBudget — a nested subquery over
+// a 1 h query_range holds 1,460 rows per series at its heaviest level, far
+// under the shipped budget, and is answered. The budget used to multiply the
+// stacked grids' whole anchor counts (61 x 365 x 368 = 8,193,520), refusing
+// it at 3,600 s while answering it at 3,000 s.
+func TestQueryRange_StackedSubqueryUnderShippedBudget(t *testing.T) {
+	t.Parallel()
+	q := &stubQuerier{}
+	srv := newServerWithAnchorBudget(q, shippedQueryMaxSamples)
+	t.Cleanup(srv.Close)
+	requireExecuted(t, q, getRange(t, srv, stackedSubqueryQuery, stackedSubqueryRange, stackedSubqueryStep))
+}
+
+// TestQueryRange_StackedSubqueryBudgetBoundary pins where the refusal fires
+// for the nested subquery: exactly when the budget is below the rows its
+// heaviest level holds per series.
+func TestQueryRange_StackedSubqueryBudgetBoundary(t *testing.T) {
+	t.Parallel()
+	t.Run("at the load", func(t *testing.T) {
+		t.Parallel()
+		q := &stubQuerier{}
+		srv := newServerWithAnchorBudget(q, stackedSubqueryLoad)
+		t.Cleanup(srv.Close)
+		requireExecuted(t, q, getRange(t, srv, stackedSubqueryQuery, stackedSubqueryRange, stackedSubqueryStep))
+	})
+	t.Run("one below the load", func(t *testing.T) {
+		t.Parallel()
+		q := &stubQuerier{}
+		srv := newServerWithAnchorBudget(q, stackedSubqueryLoad-1)
+		t.Cleanup(srv.Close)
+		assertBudget422(t, getRange(t, srv, stackedSubqueryQuery, stackedSubqueryRange, stackedSubqueryStep))
+		if q.lastSQL != "" {
+			t.Fatalf("anchor gate must reject before emitting SQL; querier saw SQL: %q", q.lastSQL)
+		}
+	})
+}
+
+// TestQuery_FarOffsetSubqueryUnderShippedBudget — a subquery's offset moves
+// its grid back; it does not stretch the grid across the offset. The
+// subquery grid used to span from the earliest window it feeds to the
+// unshifted evaluation end, a year of 1 m anchors for `offset 1y` and ten
+// years (5,256,006 anchors, over the shipped budget) for `offset 10y`.
+func TestQuery_FarOffsetSubqueryUnderShippedBudget(t *testing.T) {
+	t.Parallel()
+	t.Run("query_range offset 1y", func(t *testing.T) {
+		t.Parallel()
+		q := &stubQuerier{}
+		srv := newServerWithAnchorBudget(q, shippedQueryMaxSamples)
+		t.Cleanup(srv.Close)
+		requireExecuted(t, q, getRange(t, srv, "max_over_time(foo[5m:1m] offset 1y)", time.Hour, time.Minute))
+	})
+	t.Run("instant offset 10y", func(t *testing.T) {
+		t.Parallel()
+		q := &stubQuerier{}
+		srv := newServerWithAnchorBudget(q, shippedQueryMaxSamples)
+		t.Cleanup(srv.Close)
+		resp, err := http.Get(srv.URL + "/api/v1/query?" + url.Values{"query": {"max_over_time(foo[5m:1m] offset 10y)"}}.Encode())
+		if err != nil {
+			t.Fatalf("GET: %v", err)
+		}
+		requireExecuted(t, q, resp)
+	})
 }

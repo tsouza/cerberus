@@ -116,6 +116,30 @@ func TestLoadFailsClosed(t *testing.T) {
 			want: "unexpected directory",
 		},
 		{
+			name:      "error expectation on a case that should succeed",
+			manifest:  []string{"000-scalars.yml"},
+			fragments: map[string]string{"000-scalars.yml": "  - query: '1'\n    expect_status: 422\n    expect_error_type: execution\n"},
+			want:      "require should_fail",
+		},
+		{
+			name:      "error expectation naming a 5xx",
+			manifest:  []string{"000-scalars.yml"},
+			fragments: map[string]string{"000-scalars.yml": "  - query: '1'\n    should_fail: true\n    expect_status: 502\n    expect_error_type: internal\n"},
+			want:      "not a 4xx status",
+		},
+		{
+			name:      "error expectation without an error type",
+			manifest:  []string{"000-scalars.yml"},
+			fragments: map[string]string{"000-scalars.yml": "  - query: '1'\n    should_fail: true\n    expect_status: 422\n"},
+			want:      "requires expect_error_type",
+		},
+		{
+			name:      "error expectation over variants",
+			manifest:  []string{"000-scalars.yml"},
+			fragments: map[string]string{"000-scalars.yml": "  - query: '{{.x}}'\n    variant_args: ['x']\n    should_fail: true\n    expect_status: 422\n    expect_error_type: execution\n"},
+			want:      "does not combine with variant_args",
+		},
+		{
 			name:      "hollow corpus",
 			manifest:  []string{"000-scalars.yml"},
 			fragments: map[string]string{"000-scalars.yml": "  # no cases\n"},
@@ -134,6 +158,32 @@ func TestLoadFailsClosed(t *testing.T) {
 				t.Fatalf("Load() error = %v, want substring %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// TestLoadStripsErrorExpectationsForUpstream: the cases keep a case's
+// error expectation, and the document assembled for the upstream tester,
+// which accepts no unknown key, carries none of it.
+func TestLoadStripsErrorExpectationsForUpstream(t *testing.T) {
+	t.Parallel()
+
+	dir := newCorpus(t, []string{"000-scalars.yml"}, map[string]string{
+		"000-scalars.yml": "  - query: 'label_replace(x, \"d\", \"$1\", \"s\", \"(\")'\n    should_fail: true\n    expect_status: 422\n    expect_error_type: execution\n  - query: '1'\n",
+	})
+	upstream, cases, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cases[0]; !got.ShouldFail || got.ExpectStatus != 422 || got.ExpectErrorType != "execution" {
+		t.Fatalf("case = %+v; want the error expectation kept", got)
+	}
+	for _, key := range cerberusOnlyKeys {
+		if strings.Contains(string(upstream), key) {
+			t.Fatalf("upstream document carries %q:\n%s", key, upstream)
+		}
+	}
+	if !strings.Contains(string(upstream), "should_fail: true") || !strings.Contains(string(upstream), "query: '1'") {
+		t.Fatalf("upstream document lost upstream content:\n%s", upstream)
 	}
 }
 

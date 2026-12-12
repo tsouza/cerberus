@@ -64,6 +64,11 @@ func TestTelemetryReason(t *testing.T) {
 			telemetry.ReasonResourceExhausted,
 		},
 		{
+			"a ClickHouse read-limit refusal is a capacity refusal",
+			fmt.Errorf("engine: execute: chclient: rows.Err: %w", &chclient.ReadLimitError{Limit: "Limit for rows (controlled by 'max_rows_to_read' setting) exceeded"}),
+			telemetry.ReasonResourceExhausted,
+		},
+		{
 			"an open circuit breaker keeps the status-derived reason",
 			chclient.ErrCircuitOpen,
 			"",

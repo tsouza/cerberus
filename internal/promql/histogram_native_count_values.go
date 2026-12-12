@@ -31,12 +31,9 @@ func countValuesOverExpHistogramValue(expr parser.Expr, s schema.Metrics, ctx lo
 }
 
 func lowerExpHistogramCountValuesOverPlan(agg *parser.AggregateExpr, input chplan.Node, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
-	label, ok := tryStringLiteral(agg.Param)
-	if !ok {
-		return nil, fmt.Errorf("promql: count_values requires a string-literal label name as the first arg")
-	}
-	if label == "" {
-		return nil, fmt.Errorf("promql: count_values requires a non-empty label name")
+	label, err := countValuesLabel(agg)
+	if err != nil {
+		return nil, err
 	}
 	if kind := input.RowType().SampleKind(); kind != chplan.SampleKindHistogram {
 		return nil, fmt.Errorf("promql: internal invariant violated: count_values native-histogram input is %T with %s sample kind", input, kind)

@@ -1,0 +1,145 @@
+-- query.promql --
+quantile(time() % 300 / 300, demo_value)
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query_range
+scope: full
+-- range_step --
+1m
+-- seed --
+CREATE TABLE otel_metrics_gauge (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    Value Float64
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+-- The quantile level time() % 300 / 300 is 0, 0.2, 0.4, 0.6 and 0.8 over
+-- the first five steps and 0 again at the sixth: reference evaluates it
+-- at every step, so each step quantiles the four series at its own level,
+-- interpolating between neighbours where the rank is fractional.
+INSERT INTO otel_metrics_gauge SELECT 'demo_value', map('instance', toString(i.number)), toDateTime64('2025-12-31 23:59:00', 9) + toIntervalSecond(t.number * 30), toFloat64((i.number + 1) * 10 + t.number) FROM numbers(4) AS i CROSS JOIN numbers(13) AS t;
+-- expected_rows --
+[
+  ["", {}, "2026-01-01T00:00:00Z", 12],
+  ["", {}, "2026-01-01T00:01:00Z", 20],
+  ["", {}, "2026-01-01T00:02:00Z", 28.000000000000004],
+  ["", {}, "2026-01-01T00:03:00Z", 36],
+  ["", {}, "2026-01-01T00:04:00Z", 44],
+  ["", {}, "2026-01-01T00:05:00Z", 22]
+]
+-- args --
+[0] string = ""
+[1] float64 = 0
+[2] float64 = 1
+[3] float64 = 0
+[4] int64 = 1
+[5] int64 = 1
+[6] int64 = 1
+[7] int64 = 1
+[8] int64 = 1
+[9] int64 = 1
+[10] int64 = 1
+[11] int64 = 1
+[12] int64 = 0
+[13] int64 = 1
+[14] float64 = 1000
+[15] float64 = 300
+[16] float64 = 300
+[17] int64 = 1
+[18] string = ""
+[19] string = "Map(String,String)"
+[20] string = "service_name"
+[21] string = "service.name"
+[22] string = "service_name"
+[23] string = "service.name"
+[24] string = "service_name"
+[25] string = ""
+[26] string = "service_name"
+[27] int64 = 1
+[28] int64 = 0
+[29] int64 = 9218868437227405314
+[30] string = "demo_value"
+[31] string = "demo.value"
+[32] string = "demo/value"
+[33] string = "service_name"
+[34] string = "service.name"
+[35] string = "service_name"
+[36] string = "service.name"
+[37] string = "service_name"
+[38] string = ""
+[39] string = "service_name"
+[40] int64 = 1
+[41] int64 = 0
+[42] int64 = 9218868437227405314
+[43] string = "demo_value"
+[44] string = "demo.value"
+[45] string = "demo/value"
+[46] int64 = 9218868437227405314
+-- args_optimized --
+[0] string = ""
+[1] float64 = 0
+[2] float64 = 1
+[3] float64 = 0
+[4] int64 = 1
+[5] int64 = 1
+[6] int64 = 1
+[7] int64 = 1
+[8] int64 = 1
+[9] int64 = 1
+[10] int64 = 1
+[11] int64 = 1
+[12] int64 = 0
+[13] int64 = 1
+[14] float64 = 1000
+[15] float64 = 300
+[16] float64 = 300
+[17] int64 = 1
+[18] string = ""
+[19] string = "Map(String,String)"
+[20] string = "service_name"
+[21] string = "service.name"
+[22] string = "service_name"
+[23] string = "service.name"
+[24] string = "service_name"
+[25] string = ""
+[26] string = "service_name"
+[27] int64 = 1
+[28] int64 = 0
+[29] int64 = 9218868437227405314
+[30] string = "demo_value"
+[31] string = "demo.value"
+[32] string = "demo/value"
+[33] string = "service_name"
+[34] string = "service.name"
+[35] string = "service_name"
+[36] string = "service.name"
+[37] string = "service_name"
+[38] string = ""
+[39] string = "service_name"
+[40] int64 = 1
+[41] int64 = 0
+[42] int64 = 9218868437227405314
+[43] string = "demo_value"
+[44] string = "demo.value"
+[45] string = "demo/value"
+[46] int64 = 9218868437227405314
+-- chplan --
+Project ["" AS MetricName, Attributes, TimeUnix, FnArrayMap(qphi -> FnMultiIf(FnIsNaN(qphi), NaN, (qphi < 0), -Inf, (qphi > 1), +Inf, FnArrayMap(qsorted -> FnArrayMap(qrank -> FnIf(((qrank - FnFloor(qrank)) = 0), qsorted[(FnToUInt64(FnFloor(qrank)) + 1)], ((qsorted[(FnToUInt64(FnFloor(qrank)) + 1)] * (1 - (qrank - FnFloor(qrank)))) + (qsorted[(FnToUInt64(FnLeast((FnToFloat64(FnLength(qsorted)) - 1), (FnFloor(qrank) + 1))) + 1)] * (qrank - FnFloor(qrank))))), FnArray((qphi * (FnToFloat64(FnLength(qsorted)) - 1))))[1], FnArray(FnArrayConcat(FnArrayFilter(qs -> FnIsNaN(qs), Value), FnArraySort(FnArrayFilter(qs -> (FnIsNaN(qs) = 0), Value)))))[1]), FnArray((((FnToFloat64(FnToUnixMillis(TimeUnix)) / 1000) % 300) / 300)))[1] AS Value]
+  Project ["" AS MetricName, FnCast(FnMap(), "Map(String,String)") AS Attributes, bucket_ts AS TimeUnix, Value AS Value]
+    Aggregate groupBy=[TimeUnix AS bucket_ts] funcs=[FnGroupArray(Value) AS Value] dropEmptyOnNoGroup
+      Filter predicate=(FnReinterpretAsUInt64(Value) != 9218868437227405314)
+        RangeLWR step=1m0s lookback=5m0s ts=TimeUnix value=Value start=2026-01-01T00:00:00Z end=2026-01-01T00:05:00Z
+          Project [MetricName AS MetricName, FnMapSort(FnMapMerge(FnMapFilter((k, v) -> (k NOT IN ("service_name")), FnMapUpdate(FnMapFromArrays(FnArrayMap(k -> FnRegexReplaceAll(k, "[^a-zA-Z0-9_]", "_"), FnMapKeys(FnMapFilter((k, v) -> (k NOT IN ("service.name", "service_name")), ResourceAttributes))), FnMapValues(FnMapFilter((k, v) -> (k NOT IN ("service.name", "service_name")), ResourceAttributes))), FnMapFromArrays(FnArrayMap(k -> FnRegexReplaceAll(k, "[^a-zA-Z0-9_]", "_"), FnMapKeys(Attributes)), FnMapValues(Attributes)))), FnMapFilter((k, v) -> (v != ""), FnMap("service_name", FnToString(ServiceName))))) AS Attributes, TimeUnix AS TimeUnix, FnIf((FnBitAnd(Flags, 1) != 0), FnReinterpretAsFloat64(9218868437227405314), Value) AS Value]
+            Filter predicate=(MetricName IN ("demo_value", "demo.value", "demo/value"))
+              Scan(merge(otel_metrics_gauge|otel_metrics_sum))
+-- settings --
+enable_analyzer=1
+enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
+log_comment=cerb:project;agg=1;lwr;union
+max_bytes_before_external_group_by=536870912
+max_bytes_before_external_sort=536870912
+use_query_condition_cache=1
+-- sql --
+SELECT ? AS `MetricName`, `Attributes`, `TimeUnix`, arrayMap(qphi -> multiIf(isNaN(qphi), (0.0/0), (qphi < toFloat64(?)), (-1.0/0), (qphi > toFloat64(?)), (1.0/0), arrayMap(qsorted -> arrayMap(qrank -> if(((qrank - floor(qrank)) = toFloat64(?)), qsorted[(toUInt64(floor(qrank)) + ?)], ((qsorted[(toUInt64(floor(qrank)) + ?)] * (? - (qrank - floor(qrank)))) + (qsorted[(toUInt64(least((toFloat64(length(qsorted)) - ?), (floor(qrank) + ?))) + ?)] * (qrank - floor(qrank))))), array((qphi * (toFloat64(length(qsorted)) - ?))))[?], array(arrayConcat(arrayFilter(qs -> isNaN(qs), `Value`), arraySort(arrayFilter(qs -> (isNaN(qs) = ?), `Value`)))))[?]), array((arrayMap((__mx, __my) -> multiIf(NOT isFinite(__mx) OR isNaN(__my) OR __my = 0, nan, abs(__mx) < abs(__my), __mx, if(__mx < 0, CAST(-1 AS Float64), CAST(1 AS Float64)) * toFloat64(arrayFold((__macc, __mi) -> toUInt64(bitShiftLeft(toUInt256(__macc), toUInt8(least((greatest(bitShiftRight(reinterpretAsUInt64(abs(__mx)), 52), 1) - greatest(bitShiftRight(reinterpretAsUInt64(abs(__my)), 52), 1)) - 75 - 203 * __mi, 203))) % greatest((reinterpretAsUInt64(abs(__my)) - bitShiftLeft(greatest(bitShiftRight(reinterpretAsUInt64(abs(__my)), 52), 1) - 1, 52)), 1)), range(intDiv(greatest((greatest(bitShiftRight(reinterpretAsUInt64(abs(__mx)), 52), 1) - greatest(bitShiftRight(reinterpretAsUInt64(abs(__my)), 52), 1)), 75) - 75 + 203 - 1, 203)), toUInt64(bitShiftLeft(toUInt128((reinterpretAsUInt64(abs(__mx)) - bitShiftLeft(greatest(bitShiftRight(reinterpretAsUInt64(abs(__mx)), 52), 1) - 1, 52))), toUInt8(least((greatest(bitShiftRight(reinterpretAsUInt64(abs(__mx)), 52), 1) - greatest(bitShiftRight(reinterpretAsUInt64(abs(__my)), 52), 1)), 75))) % greatest((reinterpretAsUInt64(abs(__my)) - bitShiftLeft(greatest(bitShiftRight(reinterpretAsUInt64(abs(__my)), 52), 1) - 1, 52)), 1)))) * (abs(__my) / toFloat64((reinterpretAsUInt64(abs(__my)) - bitShiftLeft(greatest(bitShiftRight(reinterpretAsUInt64(abs(__my)), 52), 1) - 1, 52))))), [CAST(ifNull((toFloat64(toUnixTimestamp64Milli(`TimeUnix`)) / toFloat64(?)), nan) AS Float64)], [CAST(ifNull(toFloat64(?), nan) AS Float64)])[1] / toFloat64(?))))[?] AS `Value` FROM (SELECT ? AS `MetricName`, CAST(map(), ?) AS `Attributes`, `bucket_ts` AS `TimeUnix`, `Value` AS `Value` FROM (SELECT `TimeUnix` AS `bucket_ts`, groupArray(`Value`) AS `Value` FROM (SELECT * FROM (SELECT `MetricName` AS `MetricName`, `Attributes` AS `Attributes`, anchor_ts AS `TimeUnix`, lwr_value AS `Value` FROM (SELECT `MetricName`, `Attributes`, `anchor_ts`, argMax(`Value`, `TimeUnix`) AS lwr_value FROM (SELECT * FROM (SELECT * FROM (SELECT `MetricName`, `Attributes`, `TimeUnix`, `Value`, arrayJoin(arrayMap(i -> parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9) - toIntervalNanosecond(i * 60000000000), range(greatest(0, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) < 0) + 1), least(6, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) < 0) + 1)))) AS anchor_ts FROM (SELECT `MetricName` AS `MetricName`, mapSort(mapConcat(mapFilter((k, v) -> (k NOT IN (?)), mapUpdate(mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapValues(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(`Attributes`)), mapValues(`Attributes`)))), mapFilter((k, v) -> (v != ?), map(?, toString(`ServiceName`))))) AS `Attributes`, `TimeUnix` AS `TimeUnix`, if((bitAnd(`Flags`, ?) != ?), reinterpretAsFloat64(?), `Value`) AS `Value` FROM (SELECT * FROM merge(currentDatabase(), '^(otel_metrics_gauge|otel_metrics_sum)$') WHERE (`MetricName` IN (?, ?, ?)))) WHERE `TimeUnix` > parseDateTime64BestEffort('2026-01-01 00:00:00.000000000Z', 9) - toIntervalNanosecond(300000000000) AND `TimeUnix` <= parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) LIMIT 40000001) WHERE throwIf((SELECT count() AS `n` FROM (SELECT `TimeUnix` FROM (SELECT `MetricName`, `Attributes`, `TimeUnix`, `Value`, arrayJoin(arrayMap(i -> parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9) - toIntervalNanosecond(i * 60000000000), range(greatest(0, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) < 0) + 1), least(6, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) < 0) + 1)))) AS anchor_ts FROM (SELECT `MetricName` AS `MetricName`, mapSort(mapConcat(mapFilter((k, v) -> (k NOT IN (?)), mapUpdate(mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapValues(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(`Attributes`)), mapValues(`Attributes`)))), mapFilter((k, v) -> (v != ?), map(?, toString(`ServiceName`))))) AS `Attributes`, `TimeUnix` AS `TimeUnix`, if((bitAnd(`Flags`, ?) != ?), reinterpretAsFloat64(?), `Value`) AS `Value` FROM (SELECT * FROM merge(currentDatabase(), '^(otel_metrics_gauge|otel_metrics_sum)$') WHERE (`MetricName` IN (?, ?, ?)))) WHERE `TimeUnix` > parseDateTime64BestEffort('2026-01-01 00:00:00.000000000Z', 9) - toIntervalNanosecond(300000000000) AND `TimeUnix` <= parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) LIMIT 40000001)) > 40000000, 'range LWR sample fanout exceeds the series-times-anchors resource bound') = 0) GROUP BY `MetricName`, `Attributes`, `anchor_ts`)) WHERE (reinterpretAsUInt64(`Value`) != ?)) GROUP BY `bucket_ts`))
+-- sql_optimized --
+SELECT ? AS `MetricName`, `Attributes`, `TimeUnix`, arrayMap(qphi -> multiIf(isNaN(qphi), (0.0/0), (qphi < toFloat64(?)), (-1.0/0), (qphi > toFloat64(?)), (1.0/0), arrayMap(qsorted -> arrayMap(qrank -> if(((qrank - floor(qrank)) = toFloat64(?)), qsorted[(toUInt64(floor(qrank)) + ?)], ((qsorted[(toUInt64(floor(qrank)) + ?)] * (? - (qrank - floor(qrank)))) + (qsorted[(toUInt64(least((toFloat64(length(qsorted)) - ?), (floor(qrank) + ?))) + ?)] * (qrank - floor(qrank))))), array((qphi * (toFloat64(length(qsorted)) - ?))))[?], array(arrayConcat(arrayFilter(qs -> isNaN(qs), `Value`), arraySort(arrayFilter(qs -> (isNaN(qs) = ?), `Value`)))))[?]), array((arrayMap((__mx, __my) -> multiIf(NOT isFinite(__mx) OR isNaN(__my) OR __my = 0, nan, abs(__mx) < abs(__my), __mx, if(__mx < 0, CAST(-1 AS Float64), CAST(1 AS Float64)) * toFloat64(arrayFold((__macc, __mi) -> toUInt64(bitShiftLeft(toUInt256(__macc), toUInt8(least((greatest(bitShiftRight(reinterpretAsUInt64(abs(__mx)), 52), 1) - greatest(bitShiftRight(reinterpretAsUInt64(abs(__my)), 52), 1)) - 75 - 203 * __mi, 203))) % greatest((reinterpretAsUInt64(abs(__my)) - bitShiftLeft(greatest(bitShiftRight(reinterpretAsUInt64(abs(__my)), 52), 1) - 1, 52)), 1)), range(intDiv(greatest((greatest(bitShiftRight(reinterpretAsUInt64(abs(__mx)), 52), 1) - greatest(bitShiftRight(reinterpretAsUInt64(abs(__my)), 52), 1)), 75) - 75 + 203 - 1, 203)), toUInt64(bitShiftLeft(toUInt128((reinterpretAsUInt64(abs(__mx)) - bitShiftLeft(greatest(bitShiftRight(reinterpretAsUInt64(abs(__mx)), 52), 1) - 1, 52))), toUInt8(least((greatest(bitShiftRight(reinterpretAsUInt64(abs(__mx)), 52), 1) - greatest(bitShiftRight(reinterpretAsUInt64(abs(__my)), 52), 1)), 75))) % greatest((reinterpretAsUInt64(abs(__my)) - bitShiftLeft(greatest(bitShiftRight(reinterpretAsUInt64(abs(__my)), 52), 1) - 1, 52)), 1)))) * (abs(__my) / toFloat64((reinterpretAsUInt64(abs(__my)) - bitShiftLeft(greatest(bitShiftRight(reinterpretAsUInt64(abs(__my)), 52), 1) - 1, 52))))), [CAST(ifNull((toFloat64(toUnixTimestamp64Milli(`TimeUnix`)) / toFloat64(?)), nan) AS Float64)], [CAST(ifNull(toFloat64(?), nan) AS Float64)])[1] / toFloat64(?))))[?] AS `Value` FROM (SELECT ? AS `MetricName`, CAST(map(), ?) AS `Attributes`, `bucket_ts` AS `TimeUnix`, `Value` AS `Value` FROM (SELECT `TimeUnix` AS `bucket_ts`, groupArray(`Value`) AS `Value` FROM (SELECT * FROM (SELECT `MetricName` AS `MetricName`, `Attributes` AS `Attributes`, anchor_ts AS `TimeUnix`, lwr_value AS `Value` FROM (SELECT `MetricName`, `Attributes`, `anchor_ts`, argMax(`Value`, `TimeUnix`) AS lwr_value FROM (SELECT * FROM (SELECT * FROM (SELECT `MetricName`, `Attributes`, `TimeUnix`, `Value`, arrayJoin(arrayMap(i -> parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9) - toIntervalNanosecond(i * 60000000000), range(greatest(0, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) < 0) + 1), least(6, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) < 0) + 1)))) AS anchor_ts FROM (SELECT `MetricName` AS `MetricName`, mapSort(mapConcat(mapFilter((k, v) -> (k NOT IN (?)), mapUpdate(mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapValues(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(`Attributes`)), mapValues(`Attributes`)))), mapFilter((k, v) -> (v != ?), map(?, toString(`ServiceName`))))) AS `Attributes`, `TimeUnix` AS `TimeUnix`, if((bitAnd(`Flags`, ?) != ?), reinterpretAsFloat64(?), `Value`) AS `Value` FROM (SELECT `Attributes`, `Flags`, `MetricName`, `ResourceAttributes`, `ServiceName`, `TimeUnix`, `Value` FROM merge(currentDatabase(), '^(otel_metrics_gauge|otel_metrics_sum)$') WHERE (`MetricName` IN (?, ?, ?)))) WHERE `TimeUnix` > parseDateTime64BestEffort('2026-01-01 00:00:00.000000000Z', 9) - toIntervalNanosecond(300000000000) AND `TimeUnix` <= parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) LIMIT 40000001) WHERE throwIf((SELECT count() AS `n` FROM (SELECT `TimeUnix` FROM (SELECT `MetricName`, `Attributes`, `TimeUnix`, `Value`, arrayJoin(arrayMap(i -> parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9) - toIntervalNanosecond(i * 60000000000), range(greatest(0, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) < 0) + 1), least(6, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) < 0) + 1)))) AS anchor_ts FROM (SELECT `MetricName` AS `MetricName`, mapSort(mapConcat(mapFilter((k, v) -> (k NOT IN (?)), mapUpdate(mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapValues(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(`Attributes`)), mapValues(`Attributes`)))), mapFilter((k, v) -> (v != ?), map(?, toString(`ServiceName`))))) AS `Attributes`, `TimeUnix` AS `TimeUnix`, if((bitAnd(`Flags`, ?) != ?), reinterpretAsFloat64(?), `Value`) AS `Value` FROM (SELECT `Attributes`, `Flags`, `MetricName`, `ResourceAttributes`, `ServiceName`, `TimeUnix`, `Value` FROM merge(currentDatabase(), '^(otel_metrics_gauge|otel_metrics_sum)$') WHERE (`MetricName` IN (?, ?, ?)))) WHERE `TimeUnix` > parseDateTime64BestEffort('2026-01-01 00:00:00.000000000Z', 9) - toIntervalNanosecond(300000000000) AND `TimeUnix` <= parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) LIMIT 40000001)) > 40000000, 'range LWR sample fanout exceeds the series-times-anchors resource bound') = 0) GROUP BY `MetricName`, `Attributes`, `anchor_ts`)) WHERE (reinterpretAsUInt64(`Value`) != ?)) GROUP BY `bucket_ts`))

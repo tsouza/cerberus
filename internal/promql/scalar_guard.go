@@ -41,6 +41,20 @@ type ScalarGuard struct {
 	// Check applies the parameter's domain to the values Plan produced,
 	// in ascending timestamp order.
 	Check func(values []float64) error
+	// Confirm, when set, projects the parameter's values at only the
+	// steps reference applies the domain to; the executor judges it only
+	// once Check has rejected Plan's values (engine.Guard.Confirm).
+	Confirm chplan.Node
+}
+
+// plans returns every statement g runs: Plan, then Confirm when set. A
+// pass that rewrites or seals guard plans walks these, so the two cannot
+// read different frames.
+func (g ScalarGuard) plans() []chplan.Node {
+	if g.Confirm == nil {
+		return []chplan.Node{g.Plan}
+	}
+	return []chplan.Node{g.Plan, g.Confirm}
 }
 
 // registerScalarGuard lowers a computed scalar parameter as its own
@@ -64,6 +78,27 @@ func registerScalarGuard(ctx lowerCtx, name string, e parser.Expr, s schema.Metr
 	return nil
 }
 
+// registerConfirmedScalarGuard is [registerScalarGuard] for a parameter
+// whose domain reference applies at only some steps: e is the parameter,
+// checked at every step, and confirm is the parameter at only the steps
+// the domain applies to, which the executor checks once e's values are
+// rejected ([ScalarGuard.Confirm]).
+func registerConfirmedScalarGuard(ctx lowerCtx, name string, e, confirm parser.Expr, s schema.Metrics, check func([]float64) error) error {
+	if ctx.guards == nil {
+		return nil
+	}
+	plan, err := scalarGuardPlan(e, s, ctx)
+	if err != nil {
+		return err
+	}
+	confirmPlan, err := scalarGuardPlan(confirm, s, ctx)
+	if err != nil {
+		return err
+	}
+	*ctx.guards = append(*ctx.guards, ScalarGuard{Name: name, Plan: plan, Check: check, Confirm: confirmPlan})
+	return nil
+}
+
 // scalarGuardPlan lowers a scalar-typed parameter expression as the
 // standalone query reference Prometheus evaluates before it reaches the
 // aggregation: one value per evaluation step in range mode, one value in
@@ -82,12 +117,16 @@ func registerScalarGuard(ctx lowerCtx, name string, e parser.Expr, s schema.Metr
 //   - per-step binding is re-enabled, because the position that pinned it
 //     is a constraint of the MAIN statement's embedding site and this is a
 //     different statement; and
-//   - the guard sink is cleared, so lowering the parameter cannot register
-//     further guards of its own and check the same value twice.
+//   - the guard sink is replaced by one that is discarded. A domain nested
+//     inside the parameter (an out-of-domain literal factor of a
+//     double_exponential_smoothing the parameter evaluates) still defers
+//     to execution rather than refusing at lowering, as it would with no
+//     sink; and nothing is checked twice, because the main statement's own
+//     lowering of the same parameter registers those nested guards once.
 func scalarGuardPlan(e parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	guardCtx := ctx.withStepGridAnchor()
 	guardCtx.pinScalarsOnce = false
-	guardCtx.guards = nil
+	guardCtx.guards = new([]ScalarGuard)
 	value, err := lowerScalarArg(e, s, guardCtx)
 	if err != nil {
 		return nil, err

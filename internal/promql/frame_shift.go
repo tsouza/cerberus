@@ -365,14 +365,16 @@ func unshiftRoot(plan chplan.Node, root parser.Expr, s schema.Metrics, ctx lower
 	return &chplan.Project{Roles: rows.Columns, Input: plan, Projections: projections}
 }
 
-// guardPlans returns the plans of the scalar guards the lowering recorded.
+// guardPlans returns the plans of the scalar guards the lowering recorded:
+// each guard's Plan and, when it has one, its Confirm plan, which reads the
+// same frame.
 func (c lowerCtx) guardPlans() []chplan.Node {
 	if c.guards == nil {
 		return nil
 	}
 	plans := make([]chplan.Node, 0, len(*c.guards))
 	for _, g := range *c.guards {
-		plans = append(plans, g.Plan)
+		plans = append(plans, g.plans()...)
 	}
 	return plans
 }

@@ -1,0 +1,11 @@
+{
+  "fixture": "promql/exp_histogram_binop_add_group_left_range",
+  "fan_factor": 4.25,
+  "scan_rows": 4,
+  "peak_intermediate": 17,
+  "has_cross_join": false,
+  "has_array_join": true,
+  "has_recursive_cte": false,
+  "max_recursion_depth": 0,
+  "uncountable_levels": 0
+}

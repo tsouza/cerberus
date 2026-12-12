@@ -199,7 +199,7 @@ func TestLower_ExpHistogram_DroppingShapeAggregationValidatesParamsFirst(t *test
 	}{
 		{name: "topk NaN K", query: `topk(NaN, latency_exp_hist + 1)`, wantErr: "Parameter value is NaN"},
 		{name: "limitk NaN K", query: `limitk(NaN, latency_exp_hist + 1)`, wantErr: "Parameter value is NaN"},
-		{name: "count_values empty label", query: `count_values("", latency_exp_hist + 1)`, wantErr: "count_values"},
+		{name: "count_values empty label", query: `count_values("", latency_exp_hist + 1)`, wantErr: `invalid label name ""`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
