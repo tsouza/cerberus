@@ -1,0 +1,63 @@
+{
+  "entries": [
+    {
+      "head": "promql",
+      "site": "internal/promql/promparse/admit.go:walk#67604f40",
+      "message": "promql: cerberus cannot answer a binary operation carrying a fill modifier (%s)",
+      "class": "internal",
+      "rationale": "promparse.Options leaves EnableBinopFillModifiers off, as the compatibility lane's reference servers leave promql-binop-fill-modifiers off, so the grammar refuses the fill modifiers (\"binop fill modifiers are experimental and not enabled\") and never sets VectorMatching.FillValues on a tree parsed from text. TestPrepareRefusesEveryRefusedField sets the fill values on a parsed tree to pin the refusal.",
+      "evidence": {
+        "guard": [
+          "past returning if a.duration != nil",
+          "case *parser.BinaryExpr of switch n := node.(type)",
+          "if m := n.VectorMatching; m != nil \u0026\u0026 (m.FillValues.LHS != nil || m.FillValues.RHS != nil)"
+        ],
+        "callers": [
+          "Prepare",
+          "walk"
+        ],
+        "cited": [
+          "Options"
+        ]
+      }
+    },
+    {
+      "head": "promql",
+      "site": "internal/promql/promparse/admit.go:walk#a29d9c9a",
+      "message": "promql: cerberus cannot answer a %T node (%s)",
+      "class": "internal",
+      "rationale": "Prepare's walk has a case for every node type the pinned parser's ast.go declares; TestPrepareCensusCoversEverySyntaxTreeField reads those types off the pinned parser's source and fails on one the walk does not name, so this default is met only by a node type a parser upgrade adds, which that test fails on first.",
+      "evidence": {
+        "guard": [
+          "past returning if a.duration != nil",
+          "default of switch n := node.(type) over [case *parser.VectorSelector; case *parser.MatrixSelector; case *parser.SubqueryExpr; case *parser.AggregateExpr; case *parser.BinaryExpr; case *parser.Call; case *parser.ParenExpr; case *parser.UnaryExpr; case *parser.StepInvariantExpr; case *parser.NumberLiteral, *parser.StringLiteral; default]"
+        ],
+        "callers": [
+          "Prepare",
+          "walk"
+        ],
+        "cited": [
+          "Prepare"
+        ]
+      }
+    },
+    {
+      "head": "promql",
+      "site": "internal/promql/promparse/admit.go:walk#be2f614b",
+      "message": "promql: cerberus cannot answer a subquery carrying an evaluation offset only Prometheus's engine sets (%s)",
+      "class": "internal",
+      "rationale": "The parser leaves SubqueryExpr.Offset at zero: Prometheus's engine sets it from OriginalOffset and the @ modifier while it evaluates a query, and no cerberus code sets it on a parsed tree. TestPrepareRefusesEveryRefusedField sets it on a parsed tree to pin the refusal.",
+      "evidence": {
+        "guard": [
+          "past returning if a.duration != nil",
+          "case *parser.SubqueryExpr of switch n := node.(type)",
+          "if n.Offset != 0"
+        ],
+        "callers": [
+          "Prepare",
+          "walk"
+        ]
+      }
+    }
+  ]
+}
