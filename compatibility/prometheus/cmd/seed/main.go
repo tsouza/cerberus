@@ -1081,19 +1081,19 @@ var fixtureInserts = []namedStmt{
             1.0
         FROM (SELECT number AS step FROM numbers({steps:UInt64})) AS s`,
 	},
-	// compat_dotted_labels: three gauge series whose data-point attributes
+	// dotted_labels_gauge: three gauge series whose data-point attributes
 	// hold dotted label names — service.name (the ServiceName column left
 	// empty), team.name and http.route — under their own job, so only the
 	// corpus queries naming them select them. Both references store the
 	// names as written; cerberus answers each under its Prometheus spelling.
 	{
-		name: "compat_dotted_labels",
+		name: "dotted_labels_gauge",
 		sql: `INSERT INTO otel_metrics_gauge
             (ResourceAttributes, MetricName, MetricDescription, MetricUnit,
              Attributes, StartTimeUnix, TimeUnix, Value)
         SELECT
             map(),
-            'compat_dotted_labels',
+            'dotted_labels_gauge',
             '',
             '',
             map('job', 'dotted_labels', 'service.name', concat('svc-', team), 'team.name', team, 'http.route', route),

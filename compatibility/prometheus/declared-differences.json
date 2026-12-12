@@ -223,7 +223,7 @@
       }
     },
     {
-      "query": "compat_dotted_labels{http.route=\"/users\"}",
+      "query": "dotted_labels_gauge{http.route=\"/users\"}",
       "answers": {
         "cerberus": {
           "status": 200,
@@ -232,7 +232,7 @@
             "result": [
               {
                 "metric": {
-                  "__name__": "compat_dotted_labels",
+                  "__name__": "dotted_labels_gauge",
                   "http_route": "/users",
                   "job": "dotted_labels",
                   "service_name": "svc-web",
@@ -245,7 +245,7 @@
               },
               {
                 "metric": {
-                  "__name__": "compat_dotted_labels",
+                  "__name__": "dotted_labels_gauge",
                   "http_route": "/users",
                   "job": "dotted_labels",
                   "service_name": "svc-api",
@@ -270,7 +270,7 @@
             "result": [
               {
                 "metric": {
-                  "__name__": "compat_dotted_labels",
+                  "__name__": "dotted_labels_gauge",
                   "http.route": "/users",
                   "job": "dotted_labels",
                   "service.name": "svc-api",
@@ -283,7 +283,7 @@
               },
               {
                 "metric": {
-                  "__name__": "compat_dotted_labels",
+                  "__name__": "dotted_labels_gauge",
                   "http.route": "/users",
                   "job": "dotted_labels",
                   "service.name": "svc-web",
@@ -300,7 +300,7 @@
       }
     },
     {
-      "query": "count(compat_dotted_labels{http.route=\"/users\"})",
+      "query": "count(dotted_labels_gauge{http.route=\"/users\"})",
       "answers": {
         "cerberus": {
           "status": 200,
@@ -339,7 +339,7 @@
       }
     },
     {
-      "query": "count(compat_dotted_labels{service.name=\"svc-api\"})",
+      "query": "count(dotted_labels_gauge{service.name=\"svc-api\"})",
       "answers": {
         "cerberus": {
           "status": 200,
@@ -378,7 +378,7 @@
       }
     },
     {
-      "query": "sum by (http.route) (compat_dotted_labels)",
+      "query": "sum by (http.route) (dotted_labels_gauge)",
       "answers": {
         "cerberus": {
           "status": 200,
@@ -439,7 +439,7 @@
       }
     },
     {
-      "query": "sum by (\"http.route\") (compat_dotted_labels)",
+      "query": "sum by (\"http.route\") (dotted_labels_gauge)",
       "answers": {
         "cerberus": {
           "status": 200,
@@ -522,7 +522,7 @@
       }
     },
     {
-      "query": "sum by (service.name) (compat_dotted_labels)",
+      "query": "sum by (service.name) (dotted_labels_gauge)",
       "answers": {
         "cerberus": {
           "status": 200,
@@ -583,7 +583,7 @@
       }
     },
     {
-      "query": "count without (service.name, http.route) (compat_dotted_labels)",
+      "query": "count without (service.name, http.route) (dotted_labels_gauge)",
       "answers": {
         "cerberus": {
           "status": 200,
@@ -648,7 +648,7 @@
       }
     },
     {
-      "query": "sum by (team.name) (compat_dotted_labels) / on (team.name) count by (team.name) (compat_dotted_labels)",
+      "query": "sum by (team.name) (dotted_labels_gauge) / on (team.name) count by (team.name) (dotted_labels_gauge)",
       "answers": {
         "cerberus": {
           "status": 200,
@@ -709,7 +709,7 @@
       }
     },
     {
-      "query": "compat_dotted_labels * on (team.name, http.route) group_left () compat_dotted_labels",
+      "query": "dotted_labels_gauge * on (team.name, http.route) group_left () dotted_labels_gauge",
       "answers": {
         "cerberus": {
           "status": 200,

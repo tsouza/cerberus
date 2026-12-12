@@ -166,7 +166,7 @@ var fixtureSources = []fixtureSource{
 	{metricName: "compat_méta_utf8", table: otelMetricsGaugeTable},
 	{metricName: "spell-dash.dotted", table: otelMetricsGaugeTable},
 	// The dotted-label-name fixture (see fixtureInserts).
-	{metricName: "compat_dotted_labels", table: otelMetricsGaugeTable},
+	{metricName: "dotted_labels_gauge", table: otelMetricsGaugeTable},
 }
 
 // histogramFixtureSource mirrors a classic-histogram fixture. `base` is

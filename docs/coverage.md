@@ -177,7 +177,7 @@ metric name, a dot written as an underscore
 ([`operations.md`](operations.md)): `compat.meta.dotted` answers with
 `__name__="compat_meta_dotted"`, where Prometheus with
 `promql-unquoted-utf8-names` answers with the name as stored. It answers a
-stored label name the same way: `sum by (http.route) (compat_dotted_labels)`
+stored label name the same way: `sum by (http.route) (dotted_labels_gauge)`
 answers the groups and values Prometheus answers, each labelled `http_route`
 where Prometheus labels it `http.route`.
 
@@ -234,15 +234,15 @@ reference's answer is not cerberus's.
 | `count_over_time(compat.meta.dotted[5m])`                                                                | 400 (differs)      | 200      | 200                                          |
 | `compat.meta.dotted{form="dotted"} * 2`                                                                  | 400 (differs)      | 200      | 200                                          |
 | `compat_méta_utf8 * 1`                                                                                   | 400 (differs)      | 200      | 200                                          |
-| `compat_dotted_labels{http.route="/users"}`                                                              | 400 (differs)      | 200      | 200 (differs)                                |
-| `count(compat_dotted_labels{http.route="/users"})`                                                       | 400 (differs)      | 200      | 200                                          |
-| `count(compat_dotted_labels{service.name="svc-api"})`                                                    | 400 (differs)      | 200      | 200                                          |
-| `sum by (http.route) (compat_dotted_labels)`                                                             | 400 (differs)      | 200      | 200 (differs)                                |
-| `sum by ("http.route") (compat_dotted_labels)`                                                           | 200 (differs)      | 200      | 200 (differs)                                |
-| `sum by (service.name) (compat_dotted_labels)`                                                           | 400 (differs)      | 200      | 200 (differs)                                |
-| `count without (service.name, http.route) (compat_dotted_labels)`                                        | 400 (differs)      | 200      | 200 (differs)                                |
-| `sum by (team.name) (compat_dotted_labels) / on (team.name) count by (team.name) (compat_dotted_labels)` | 400 (differs)      | 200      | 200 (differs)                                |
-| `compat_dotted_labels * on (team.name, http.route) group_left () compat_dotted_labels`                   | 400 (differs)      | 200      | 200 (differs)                                |
+| `dotted_labels_gauge{http.route="/users"}`                                                               | 400 (differs)      | 200      | 200 (differs)                                |
+| `count(dotted_labels_gauge{http.route="/users"})`                                                        | 400 (differs)      | 200      | 200                                          |
+| `count(dotted_labels_gauge{service.name="svc-api"})`                                                     | 400 (differs)      | 200      | 200                                          |
+| `sum by (http.route) (dotted_labels_gauge)`                                                              | 400 (differs)      | 200      | 200 (differs)                                |
+| `sum by ("http.route") (dotted_labels_gauge)`                                                            | 200 (differs)      | 200      | 200 (differs)                                |
+| `sum by (service.name) (dotted_labels_gauge)`                                                            | 400 (differs)      | 200      | 200 (differs)                                |
+| `count without (service.name, http.route) (dotted_labels_gauge)`                                         | 400 (differs)      | 200      | 200 (differs)                                |
+| `sum by (team.name) (dotted_labels_gauge) / on (team.name) count by (team.name) (dotted_labels_gauge)`   | 400 (differs)      | 200      | 200 (differs)                                |
+| `dotted_labels_gauge * on (team.name, http.route) group_left () dotted_labels_gauge`                     | 400 (differs)      | 200      | 200 (differs)                                |
 | `sum(up) # it's a comment\n+ sum(compat.meta.dotted)`                                                    | 400 (differs)      | 200      | 200                                          |
 | `sum by (a:b) (demo_memory_usage_bytes)`                                                                 | 200 (differs)      | 400      | 400                                          |
 | `demo_num_cpus > bool.5`                                                                                 | 200                | 200      | 200 (differs)                                |
