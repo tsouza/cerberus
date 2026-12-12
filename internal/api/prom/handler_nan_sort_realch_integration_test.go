@@ -12,10 +12,11 @@
 //     that relied on them answered NaN;
 //   - an instant sort() / sort_desc() returns its vector sorted by value,
 //     NaN last, ties in label order, the same on every run;
-//   - predict_linear, and the native deriv on the server whose aggregate fits
-//     the line with Prometheus's arithmetic, answer Prometheus's value on
-//     values near 1e6 and 1e9, where a fit that rounds differently loses the
-//     agreement to cancellation.
+//   - the native predict_linear answers Prometheus's value on values near
+//     1e6 and 1e9, and so does the native deriv in every window of
+//     whole-second samples on the server whose aggregate fits the line with
+//     Prometheus's arithmetic; elsewhere the native deriv stays within the
+//     measured drift of a fit that rounds differently.
 //
 // Every answer is checked against the Prometheus engine evaluating the same
 // samples, through the HTTP handler wired with the production native
@@ -26,33 +27,43 @@ package prom_test
 
 import (
 	"context"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/tsouza/cerberus/internal/api/prom"
 	"github.com/tsouza/cerberus/internal/chopttest"
+	"github.com/tsouza/cerberus/internal/promql"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
 	"github.com/tsouza/cerberus/test/promqlanswer"
 )
 
 // nanSortCHImages are the pinned servers: the supported floor, whose max and
-// min keep a first-read NaN, and a 26.8 LTS build, whose max and min skip it.
+// min keep a first-read NaN, a 26.7 build, and a 26.8 LTS build, whose max
+// and min skip it.
 //
 // derivFitsLikePrometheus marks the server whose timeSeriesDerivToGrid fits
 // the line with Prometheus's own arithmetic (Kahan sums over x relative to
-// the window's first sample), on which the native deriv answers Prometheus's
-// slope to the last bit at any magnitude. The 26.8 build fits by Welford's
-// method, whose answer at values near 1e6 and 1e9 is a different rounding of
-// the same slope (cerberus issue #4820).
+// the window's first sample): there the native deriv answers Prometheus's
+// slope within the parity oracle's comparison in every window of
+// whole-second samples. The 26.7 and 26.8 builds fit by Welford's method, a
+// different rounding of the same slope that drifts past that comparison at
+// values near 1e6 and 1e9 (cerberus issue #4820); welfordDrift is the drift
+// measured on them, which the pins hold the answer to.
 var nanSortCHImages = []struct {
 	image                   string
 	derivFitsLikePrometheus bool
 }{
 	{"clickhouse/clickhouse-server:26.3.17.56-alpine", true},
+	{"clickhouse/clickhouse-server:26.7.13.12-alpine", false},
 	{"clickhouse/clickhouse-server:26.8.10.6-alpine", false},
 }
+
+// welfordDrift bounds how far, relative to Prometheus's, the native deriv
+// slope of the large-magnitude and mixed-precision fixtures sits on a server
+// that fits by Welford's method: measured at up to 1.3e-8 on 26.7.13.12 and
+// 26.8.10.6, near 1e9.
+const welfordDrift = 2e-8
 
 // nanSortServerTimeout bounds one server's boot plus its whole sweep.
 const nanSortServerTimeout = 10 * time.Minute
@@ -67,7 +78,7 @@ func TestNaNExtremesAndSortOrder_RealCH(t *testing.T) {
 				t.Fatalf("apply metrics DDL: %v", err)
 			}
 			var seed []string
-			for _, series := range [][]promqlanswer.Series{promqlanswer.NaNExtremeSeries, promqlanswer.SortOrderSeries, promqlanswer.LargeMagnitudeSeries} {
+			for _, series := range [][]promqlanswer.Series{promqlanswer.NaNExtremeSeries, promqlanswer.SortOrderSeries, promqlanswer.LargeMagnitudeSeries, promqlanswer.MixedPrecisionSeries} {
 				seed = append(seed, promqlanswer.Inserts(series)...)
 			}
 			for _, stmt := range seed {
@@ -77,17 +88,26 @@ func TestNaNExtremesAndSortOrder_RealCH(t *testing.T) {
 			}
 			h := prom.New(client, schema.DefaultOTelMetrics(), nil)
 			h.Lowerers, _ = chopttest.WireAllNativeLowerers(ctx, t, client)
+			h.Lowerers.Deriv = promql.NativeDerivLowerer{Fallback: promql.FanoutDerivLowerer{}, Instant: true}
+			h.Lowerers.PredictLinear = promql.NativePredictLinearLowerer{Fallback: promql.FanoutPredictLinearLowerer{}, Instant: true}
 			handler := promqlanswer.Serve(t, h.Mount)
 
 			t.Run("NaN extremes", func(t *testing.T) {
 				promqlanswer.AssertNaNExtremesMatchPrometheus(t, handler)
 			})
-			t.Run("large-magnitude regression", func(t *testing.T) {
-				cases := promqlanswer.LargeMagnitudePredictLinear
+			t.Run("large-magnitude predict_linear", func(t *testing.T) {
+				promqlanswer.AssertLargeMagnitudeMatchesPrometheus(t, handler, promqlanswer.LargeMagnitudePredictLinear)
+			})
+			t.Run("large-magnitude deriv", func(t *testing.T) {
 				if server.derivFitsLikePrometheus {
-					cases = slices.Concat(cases, promqlanswer.LargeMagnitudeNativeDeriv)
+					promqlanswer.AssertLargeMagnitudeMatchesPrometheus(t, handler, promqlanswer.LargeMagnitudeDeriv)
+					return
 				}
-				promqlanswer.AssertLargeMagnitudeMatchesPrometheus(t, handler, cases)
+				promqlanswer.AssertLargeMagnitudeDrift(t, handler, promqlanswer.LargeMagnitudeDeriv, welfordDrift)
+			})
+			t.Run("mixed-precision deriv", func(t *testing.T) {
+				promqlanswer.AssertMixedPrecisionMatchesPrometheus(t, handler, server.derivFitsLikePrometheus,
+					max(promqlanswer.MillisecondFitDrift, welfordDrift))
 			})
 			t.Run("sort order", func(t *testing.T) {
 				reference := promqlanswer.OracleSeries(promqlanswer.SortOrderSeries)

@@ -113,10 +113,13 @@ CH_REGEX_JIT_IMAGES := "clickhouse/clickhouse-server:26.7.13.12-alpine clickhous
 # each case asserts what that specific build does.
 CH_QUERY_LOG_IMAGES := "clickhouse/clickhouse-server:26.3.17.56-alpine clickhouse/clickhouse-server:26.8.10.6-alpine"
 
-# CH_NAN_SORT_IMAGES are the builds the PromQL NaN-extreme and sort-order
-# real-server pins run on: the minimum supported line, whose max and min keep a
-# first-read NaN, and a 26.8 LTS build, whose max and min skip it.
-CH_NAN_SORT_IMAGES := "clickhouse/clickhouse-server:26.3.17.56-alpine clickhouse/clickhouse-server:26.8.10.6-alpine"
+# CH_NAN_SORT_IMAGES are the builds the PromQL NaN-extreme, sort-order and
+# native-regression real-server pins run on: the minimum supported line, whose
+# max and min keep a first-read NaN and whose deriv fit is Prometheus's own
+# arithmetic; a 26.7 build, whose deriv fit is Welford's but still reports per
+# millisecond; and a 26.8 LTS build, whose max and min skip a NaN and whose
+# deriv reports per second.
+CH_NAN_SORT_IMAGES := "clickhouse/clickhouse-server:26.3.17.56-alpine clickhouse/clickhouse-server:26.7.13.12-alpine clickhouse/clickhouse-server:26.8.10.6-alpine"
 
 # The native timeSeries*ToGrid aggregate-state format boundary
 # (internal/chsql's TestTSGridStateFormatBoundary_Distributed_RealCH and the

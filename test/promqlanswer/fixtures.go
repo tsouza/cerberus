@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/prometheus/model/labels"
+
 	"github.com/tsouza/cerberus/internal/api/format"
 	oracle "github.com/tsouza/cerberus/test/spec/parityoracle/promql"
 )
@@ -140,15 +142,29 @@ var SortOrderSeries = []Series{
 	{"edgewf", map[string]string{"case": "e", "shard": "2"}, false, []float64{10}, nil},
 }
 
-// SortTieSeries are gauges of one value whose label names are OTel
-// attribute names: as stored, `x.b` and `x.y` sort before `x_a`; as the
-// labels `x_b` and `x_y` cerberus answers them with, after it. The reference
-// engine returns equal values in the order its series were created, so they
-// are listed in the order of their answered label sets.
+// SortTieSeries are gauges of one value whose stored label sets order
+// differently from the label sets the handler answers:
+//
+//   - tiewf: `x.b` and `x.y` sort before `x_a` as stored and after it as the
+//     answered `x_b` and `x_y`;
+//   - tiecoll: a series holding both `x.y` and `x_y` answers only `x_y`, so
+//     its stored `x.y` value must not order it;
+//   - tiedigit: `1abc` answers as `_1abc`, after `Zed`;
+//   - a.b and aZ: the stored metric name `a.b` answers as `a_b`, after `aZ`.
+//
+// The reference engine returns equal values in the order its series were
+// created, so each metric's series are listed in the order of their answered
+// label sets.
 var SortTieSeries = []Series{
 	{"tiewf", map[string]string{"x_a": "1"}, false, []float64{5}, nil},
 	{"tiewf", map[string]string{"x.b": "1"}, false, []float64{5}, nil},
 	{"tiewf", map[string]string{"x.y": "1"}, false, []float64{5}, nil},
+	{"tiecoll", map[string]string{"x_y": "5"}, false, []float64{5}, nil},
+	{"tiecoll", map[string]string{"x.y": "1", "x_y": "9"}, false, []float64{5}, nil},
+	{"tiedigit", map[string]string{"Zed": "1"}, false, []float64{5}, nil},
+	{"tiedigit", map[string]string{"1abc": "1"}, false, []float64{5}, nil},
+	{"aZ", map[string]string{"tie": "name"}, false, []float64{5}, nil},
+	{"a.b", map[string]string{"tie": "name"}, false, []float64{5}, nil},
 }
 
 // SortTieQueries are the instant queries over SortTieSeries whose result
@@ -156,6 +172,9 @@ var SortTieSeries = []Series{
 var SortTieQueries = []string{
 	`sort(tiewf)`,
 	`sort_desc(tiewf)`,
+	`sort(tiecoll)`,
+	`sort(tiedigit)`,
+	`sort({__name__=~"a.b|aZ"})`,
 }
 
 // SortOrderQueries are the instant queries whose result order is the answer.
@@ -223,15 +242,12 @@ func sampleLiteral(v float64) string {
 	return strconv.FormatFloat(v, 'f', -1, 64)
 }
 
-// OracleSeries renders series for the reference engine, under the label
-// names cerberus answers them with (format.OTelToPromLabel).
+// OracleSeries renders series for the reference engine, under the label set
+// cerberus answers them with.
 func OracleSeries(series []Series) []oracle.Series {
 	out := make([]oracle.Series, 0, len(series))
 	for _, s := range series {
-		labels := map[string]string{"__name__": s.metric}
-		for name, value := range s.labels {
-			labels[format.OTelToPromLabel(name)] = value
-		}
+		labels := format.NormalizeLabelMap(format.WithMetricName(s.labels, s.metric))
 		o := oracle.Series{Labels: labels}
 		for i, v := range s.values {
 			o.Points = append(o.Points, oracle.Point{TMillis: s.sampleTime(i).UnixMilli(), Value: v})
@@ -372,10 +388,18 @@ var LargeMagnitudePredictLinear = []LargeMagnitudeCase{
 	{`predict_linear(big_gauge[5m], 600)`, SampleStep},
 }
 
-// LargeMagnitudeNativeDeriv is deriv's large-magnitude range case, which
-// lowers onto the native timeSeriesDerivToGrid grid.
-var LargeMagnitudeNativeDeriv = []LargeMagnitudeCase{
+// LargeMagnitudeDeriv are deriv's large-magnitude cases, instant and range.
+var LargeMagnitudeDeriv = []LargeMagnitudeCase{
+	{`deriv(big_gauge[5m])`, 0},
 	{`deriv(big_gauge[5m])`, SampleStep},
+}
+
+// end is the last evaluation instant of c.
+func (c LargeMagnitudeCase) end() time.Time {
+	if c.Step > 0 {
+		return NaNExtremeRangeEnd
+	}
+	return NaNExtremeEval
 }
 
 // AssertLargeMagnitudeMatchesPrometheus asks server every case and requires
@@ -384,16 +408,148 @@ func AssertLargeMagnitudeMatchesPrometheus(t *testing.T, server *httptest.Server
 	t.Helper()
 	reference := OracleSeries(LargeMagnitudeSeries)
 	for _, c := range cases {
-		end := NaNExtremeEval
-		if c.Step > 0 {
-			end = NaNExtremeRangeEnd
-		}
 		t.Run(fmt.Sprintf("%s/step=%s", c.Query, c.Step), func(t *testing.T) {
-			want := ReferenceAnswer(t, reference, c.Query, NaNExtremeEval, end, c.Step)
+			want := ReferenceAnswer(t, reference, c.Query, NaNExtremeEval, c.end(), c.Step)
 			if len(want) == 0 {
 				t.Fatalf("%s: the reference engine answers no sample — the fixture must exercise the query", c.Query)
 			}
-			AssertSameAnswer(t, c.Query, HandlerAnswer(t, server, c.Query, NaNExtremeEval, end, c.Step), want, false)
+			AssertSameAnswer(t, c.Query, HandlerAnswer(t, server, c.Query, NaNExtremeEval, c.end(), c.Step), want, false)
 		})
+	}
+}
+
+// AssertLargeMagnitudeDrift asks server every case and requires the
+// Prometheus engine's samples, each value within maxRelative of
+// Prometheus's, and at least one value outside the parity oracle's
+// comparison: the answer of a server whose fit is a different rounding of
+// the same slope. It fails when the drift grows past maxRelative and when it
+// disappears, so either change is seen.
+func AssertLargeMagnitudeDrift(t *testing.T, server *httptest.Server, cases []LargeMagnitudeCase, maxRelative float64) {
+	t.Helper()
+	reference := OracleSeries(LargeMagnitudeSeries)
+	for _, c := range cases {
+		t.Run(fmt.Sprintf("%s/step=%s", c.Query, c.Step), func(t *testing.T) {
+			want := sortedAnswer(ReferenceAnswer(t, reference, c.Query, NaNExtremeEval, c.end(), c.Step))
+			got := sortedAnswer(HandlerAnswer(t, server, c.Query, NaNExtremeEval, c.end(), c.Step))
+			if len(want) == 0 || len(got) != len(want) {
+				t.Fatalf("%s answered\n%s\nPrometheus answers\n%s", c.Query, Render(got), Render(want))
+			}
+			drifted := false
+			for i := range want {
+				if !labels.Equal(labels.FromMap(got[i].labels), labels.FromMap(want[i].labels)) || got[i].tMillis != want[i].tMillis {
+					t.Fatalf("%s answered\n%s\nPrometheus answers\n%s", c.Query, Render(got), Render(want))
+				}
+				if relative := math.Abs(got[i].value-want[i].value) / math.Abs(want[i].value); relative > maxRelative {
+					t.Fatalf("%s: %s at %d is %.17g, %.2e relative from Prometheus's %.17g, past the measured drift %.2e",
+						c.Query, Render(got[i:i+1]), got[i].tMillis, got[i].value, relative, want[i].value, maxRelative)
+				}
+				drifted = drifted || !oracle.EqualValues(got[i].value, want[i].value)
+			}
+			if !drifted {
+				t.Fatalf("%s: every value agrees with Prometheus within the parity oracle's comparison; "+
+					"the drift this case pins is gone, so the server now belongs with the exact ones", c.Query)
+			}
+		})
+	}
+}
+
+// MixedPrecisionSeries are two gauges near 1e9 sampled every minute for
+// minutes 0 through 10, of which a also holds one sample at 30.5 s: the
+// windows of a five-minute range that end at minutes 1 through 5 hold that
+// sub-second sample, and the windows ending at minutes 6 through 10 hold
+// exactly b's whole-second samples.
+var MixedPrecisionSeries = func() []Series {
+	at := []time.Duration{0, mixedPrecisionSubSecondSample}
+	for minute := 1; minute < rampMinutes; minute++ {
+		at = append(at, time.Duration(minute)*SampleStep)
+	}
+	whole := LargeMagnitudeSeries[1].values
+	withSubSecond := append([]float64{whole[0], mixedPrecisionSubSecondValue}, whole[1:]...)
+	return []Series{
+		{"mix_gauge", map[string]string{"series": "a"}, false, withSubSecond, at},
+		{"mix_gauge", map[string]string{"series": "b"}, false, slices.Clone(whole), nil},
+	}
+}()
+
+// mixedPrecisionSubSecondSample is the offset of series a's sub-second
+// sample, half a second past a whole second.
+const mixedPrecisionSubSecondSample = 30*time.Second + 500*time.Millisecond
+
+// mixedPrecisionSubSecondValue is the value of series a's sub-second sample.
+const mixedPrecisionSubSecondValue = 1000000512.375
+
+// MillisecondFitDrift bounds how far, relative to Prometheus's, the slope of a
+// window holding MixedPrecisionSeries' sub-second sample sits on a server
+// whose timeSeriesDerivToGrid reports per millisecond: the fit there runs
+// over millisecond x values, not Prometheus's seconds, and at values near 1e9
+// the slope's cancellation carries that rounding to 3.5e-9 (cerberus issue
+// #4820).
+const MillisecondFitDrift = 1e-8
+
+// MixedPrecisionDeriv is the query the mixed-precision pins ask.
+const MixedPrecisionDeriv = `deriv(mix_gauge[5m])`
+
+// mixedPrecisionWindow is MixedPrecisionDeriv's range.
+const mixedPrecisionWindow = 5 * time.Minute
+
+// holdsSubSecondSample reports whether the window of s ending at tMillis
+// holds series a's sub-second sample.
+func holdsSubSecondSample(s Sample) bool {
+	sample := Start.Add(mixedPrecisionSubSecondSample)
+	end := time.UnixMilli(s.tMillis)
+	return s.labels["series"] == "a" && sample.After(end.Add(-mixedPrecisionWindow)) && !sample.After(end)
+}
+
+// AssertMixedPrecisionMatchesPrometheus asks server MixedPrecisionDeriv as a
+// range query from NaNExtremeEval to NaNExtremeRangeEnd every SampleStep and
+// as an instant query at each of those steps, and compares every window with
+// the Prometheus engine's slope. A window that holds only whole-second
+// samples must agree within the parity oracle's comparison when
+// wholeSecondExact is set, and within subSecondMaxRelative otherwise; a
+// window that holds the sub-second sample must agree within
+// subSecondMaxRelative, which is the measured drift of a fit that does not
+// run Prometheus's arithmetic, and at least one value must drift past the
+// oracle's comparison, so the pin sees the drift both grow and disappear.
+func AssertMixedPrecisionMatchesPrometheus(t *testing.T, server *httptest.Server, wholeSecondExact bool, subSecondMaxRelative float64) {
+	t.Helper()
+	reference := OracleSeries(MixedPrecisionSeries)
+	var drifted bool
+	check := func(t *testing.T, got, want []Sample) {
+		t.Helper()
+		got, want = sortedAnswer(got), sortedAnswer(want)
+		if len(want) == 0 || len(got) != len(want) {
+			t.Fatalf("%s answered\n%s\nPrometheus answers\n%s", MixedPrecisionDeriv, Render(got), Render(want))
+		}
+		for i := range want {
+			if !labels.Equal(labels.FromMap(got[i].labels), labels.FromMap(want[i].labels)) || got[i].tMillis != want[i].tMillis {
+				t.Fatalf("%s answered\n%s\nPrometheus answers\n%s", MixedPrecisionDeriv, Render(got), Render(want))
+			}
+			equal := oracle.EqualValues(got[i].value, want[i].value)
+			if wholeSecondExact && !holdsSubSecondSample(want[i]) {
+				if !equal {
+					t.Fatalf("%s: whole-second window %s answered %.17g, Prometheus %.17g",
+						MixedPrecisionDeriv, Render(want[i:i+1]), got[i].value, want[i].value)
+				}
+				continue
+			}
+			if relative := math.Abs(got[i].value-want[i].value) / math.Abs(want[i].value); relative > subSecondMaxRelative {
+				t.Fatalf("%s: window %s answered %.17g, %.2e relative from Prometheus's %.17g, past the measured drift %.2e",
+					MixedPrecisionDeriv, Render(want[i:i+1]), got[i].value, relative, want[i].value, subSecondMaxRelative)
+			}
+			drifted = drifted || !equal
+		}
+	}
+	t.Run("range", func(t *testing.T) {
+		check(t, HandlerAnswer(t, server, MixedPrecisionDeriv, NaNExtremeEval, NaNExtremeRangeEnd, SampleStep),
+			ReferenceAnswer(t, reference, MixedPrecisionDeriv, NaNExtremeEval, NaNExtremeRangeEnd, SampleStep))
+	})
+	for at := NaNExtremeEval; !at.After(NaNExtremeRangeEnd); at = at.Add(SampleStep) {
+		t.Run(fmt.Sprintf("instant@%s", at.Sub(Start)), func(t *testing.T) {
+			check(t, HandlerAnswer(t, server, MixedPrecisionDeriv, at, at, 0), ReferenceAnswer(t, reference, MixedPrecisionDeriv, at, at, 0))
+		})
+	}
+	if !drifted {
+		t.Fatalf("%s: every window agrees with Prometheus within the parity oracle's comparison; "+
+			"the drift this pin bounds is gone, so the bound belongs to the exact windows", MixedPrecisionDeriv)
 	}
 }

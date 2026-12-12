@@ -75,19 +75,38 @@ func TestFractionalStartRange_NativeMatchesPrometheus_ChDB(t *testing.T) {
 	}
 }
 
+// nativeRegressionLowerers wires the native deriv and predict_linear lowerers,
+// instant windows included.
+func nativeRegressionLowerers() promql.RangeLowerers {
+	return promql.RangeLowerers{
+		Deriv:         promql.NativeDerivLowerer{Fallback: promql.FanoutDerivLowerer{}, Instant: true},
+		PredictLinear: promql.NativePredictLinearLowerer{Fallback: promql.FanoutPredictLinearLowerer{}, Instant: true},
+	}
+}
+
 // TestLargeMagnitudeRegression_NativeMatchesPrometheus_ChDB asks a handler
-// wired with the native deriv and predict_linear lowerers for series whose
-// values sit near 1e6 and 1e9 (range deriv, instant and range predict_linear)
-// and requires the Prometheus engine's answer within the parity oracle's
-// bound.
+// wired with the native deriv and predict_linear lowerers, instant windows
+// included, for series whose values sit near 1e6 and 1e9, and requires the
+// Prometheus engine's answer within the parity oracle's bound.
 func TestLargeMagnitudeRegression_NativeMatchesPrometheus_ChDB(t *testing.T) {
 	client := chclienttest.NewChDB(t)
 	client.Seed(t, promqlanswer.ChDBSeed(promqlanswer.LargeMagnitudeSeries))
 	h := prom.New(client, schema.DefaultOTelMetrics(), nil)
-	h.Lowerers = promql.RangeLowerers{
-		Deriv:         promql.NativeDerivLowerer{Fallback: promql.FanoutDerivLowerer{}},
-		PredictLinear: promql.NativePredictLinearLowerer{Fallback: promql.FanoutPredictLinearLowerer{}},
-	}
+	h.Lowerers = nativeRegressionLowerers()
 	promqlanswer.AssertLargeMagnitudeMatchesPrometheus(t, promqlanswer.Serve(t, h.Mount),
-		slices.Concat(promqlanswer.LargeMagnitudePredictLinear, promqlanswer.LargeMagnitudeNativeDeriv))
+		slices.Concat(promqlanswer.LargeMagnitudePredictLinear, promqlanswer.LargeMagnitudeDeriv))
+}
+
+// TestMixedPrecisionDeriv_PerWindow_ChDB asks the native deriv, range and
+// instant, over two gauges near 1e9 of which one also holds a sample at
+// 30.5 s. Every window that holds only whole-second samples, on the series
+// with the sub-second sample and on the one without, answers the Prometheus
+// engine's slope within the parity oracle's comparison; the window that holds
+// the sub-second sample answers it within MillisecondFitDrift.
+func TestMixedPrecisionDeriv_PerWindow_ChDB(t *testing.T) {
+	client := chclienttest.NewChDB(t)
+	client.Seed(t, promqlanswer.ChDBSeed(promqlanswer.MixedPrecisionSeries))
+	h := prom.New(client, schema.DefaultOTelMetrics(), nil)
+	h.Lowerers = nativeRegressionLowerers()
+	promqlanswer.AssertMixedPrecisionMatchesPrometheus(t, promqlanswer.Serve(t, h.Mount), true, promqlanswer.MillisecondFitDrift)
 }

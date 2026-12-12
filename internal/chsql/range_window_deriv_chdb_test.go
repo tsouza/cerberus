@@ -19,8 +19,9 @@
 // Equal within the parity oracle's comparison, not bit-identical. The fan-out
 // computes the slope through windowPairsSLRFrag, whose x-axis is the
 // fractional seconds from the anchor. The native emit hands
-// timeSeriesDerivToGrid whole seconds for a series sampled on whole seconds
-// and milliseconds otherwise (nativeDerivGridFrag), so the two independent
+// timeSeriesDerivToGrid whole seconds for a window of whole-second samples and
+// milliseconds for a window holding a sub-second one (nativeDerivGridFrag),
+// so the two independent
 // implementations fit the line in different floating-point orders; the
 // assertion is the parity oracle's EqualValues, whose relative bound is twelve
 // orders of magnitude below the per-nanosecond and per-millisecond unit errors

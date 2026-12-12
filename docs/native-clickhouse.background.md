@@ -47,7 +47,7 @@ a slope of zero or NaN into an infinite or NaN factor, and a unit coarser than
 a second into a factor of zero, each of which would scale every slope wrong
 without an error.
 
-## Why `deriv` keeps the whole-second axis for whole-second series
+## Why `deriv` decides its axis window by window
 
 How far the native slope sits from Prometheus's depends on the arithmetic the
 server's aggregate runs, and that changed across versions. Measured with
@@ -59,26 +59,41 @@ baseline, a 5-minute window, eight seeds per baseline, against Prometheus's
   substrate), `timeSeriesDerivToGrid` on the whole-second axis is
   Prometheus's computation: bit-identical at baselines 0, 1e6 and 1e9.
 - On 26.7.38.18 and 26.8.48.11 the aggregate fits by Welford's method. Its
-  slope at baseline 1e6 is up to 5.1e-12 relative from Prometheus's, and up
-  to 6.8e-9 at 1e9 — a different rounding of the same slope, not a worse one:
-  Prometheus's own slope there is up to 7.1e-9 from the exact one.
+  slope is up to 4.1e-12 (26.7.38.18) and 5.1e-12 (26.8.48.11) relative from
+  Prometheus's at baseline 1e6, and up to 6.8e-9 (26.7.38.18) and 5.9e-9
+  (26.8.48.11) at 1e9 — a different rounding of the same slope, not a worse
+  one: Prometheus's own slope there is up to 7.1e-9 from the exact one.
 
 On a server that reports per millisecond, the millisecond axis runs the same
 arithmetic over x values a thousand times larger, which is not Prometheus's
 computation. On 26.3.72.6 it moved the slope 5e-15 relative from Prometheus's
-at baseline 0, 9.3e-12 at 1e6 and up to 1.0e-8 at 1e9, against a parity
-bound of 9.1e-13 and against 0 for the whole-second axis. Only a series with a
-sample inside a second needs the millisecond axis, so on such a server `deriv`
-decides per series, from the series' own samples, which axis's grid it
-answers; the -If form keeps a per-second server, where the millisecond axis
-is already the whole answer, from paying for the second grid.
+at baseline 0, 9.3e-12 at 1e6 and up to 1.0e-8 at 1e9, against a parity bound
+of 9.1e-13 and against 0 for the whole-second axis. Only a window that holds a
+sample inside a second needs the millisecond axis: such a sample belongs to the
+windows its millisecond falls in, and a window of whole-second samples is the
+same window on either axis. Deciding per series instead would move every
+window of a series with one sub-second sample onto the millisecond axis,
+including windows that hold only whole-second samples, and answer those
+windows differently from an instant query at the same timestamp. The flag
+comes from a resample grid fed only the sub-second samples, with the window
+as its staleness: its cell is non-NULL exactly when the window holds one, and
+since a sub-second sample can never sit on a whole-second window edge, the
+resample grid's own edge convention cannot misplace it. Each -If grid takes
+only the rows it answers from — the whole-second grid the whole-second
+samples, the flag grid the sub-second ones — and neither takes any row on a
+per-second server, where the millisecond axis is already the whole answer.
 
+A window holding a sub-second sample on a per-millisecond server still has
+no exact answer at large values: no axis the aggregate accepts carries the
+seconds Prometheus fits over and the millisecond placement at once. Before
+the millisecond axis, that window floored the sample to its second, which
+put it in the wrong window or at the wrong x and moved the slope far more.
 The fan-out `deriv` (`simpleLinearRegression` over x relative to the anchor)
 is a third computation, and drifts from Prometheus at those magnitudes on
-every server. Neither drift is new. The fan-out is unchanged; on a
-per-millisecond server a whole-second series reads the axis the native path
-always read; and on 26.8.48.11 the millisecond axis moves a whole-second
-series' slope at most 3 units in the last place from the whole-second axis
+every server. In every window of whole-second samples the native answer
+matches what the native path answered before the millisecond axis: the same
+whole-second grid on a per-millisecond server, and on 26.8.48.11 the
+millisecond axis at most 3 units in the last place from the whole-second axis
 (at most 1 at baselines 1e6 and 1e9).
 
 ## Why the native regression path keeps the experimental label despite auto-select

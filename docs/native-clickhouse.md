@@ -32,21 +32,26 @@ the portable SQL path. The capabilities:
   before ClickHouse 26.8 and per second from 26.8; a constant one-second probe
   through the same aggregate tells the emitted statement which, and a probe
   answer in neither unit fails the statement. Where the slope is per
-  millisecond, `deriv` reads a series whose samples all sit on whole seconds on
-  the whole-second axis (`toDateTime(ts)`) and a series with a sub-second sample
-  on the millisecond axis, scaled to per second. Native and fan-out agree within
-  the parity oracle's comparison, proven on the chDB CI substrate
+  millisecond, `deriv` decides each window on its own: a window holding a
+  sample inside a second answers the millisecond-axis grid, scaled to per
+  second, and every other window answers a grid over the whole-second samples
+  on the whole-second axis (`toDateTime(ts)`). A resample grid over the
+  sub-second samples alone marks which windows hold one. Native and fan-out
+  agree within the parity oracle's comparison, proven on the chDB CI substrate
   (ClickHouse 26.5) by the dual-emit parity tests
   (`range_window_deriv_chdb_test.go` / `range_window_predict_linear_chdb_test.go`);
   for samples straddling a window boundary, both agree with the Prometheus
   engine (`range_window_regression_subsecond_chdb_test.go`). At sample values
-  near 1e6 and 1e9 the native `deriv` and `predict_linear` answer the
-  Prometheus engine's value on chDB and on ClickHouse 26.3
+  near 1e6 and 1e9 the native `predict_linear` answers the Prometheus engine's
+  value within that comparison on chDB, 26.3, 26.7 and 26.8, and so does the
+  native `deriv` in every window of whole-second samples on chDB and 26.3
   (`TestLargeMagnitudeRegression_NativeMatchesPrometheus_ChDB`,
-  `TestNaNExtremesAndSortOrder_RealCH`). On ClickHouse 26.7 and later the
-  native `deriv` slope at those magnitudes, and the fan-out `deriv` slope on
-  every server, differ from Prometheus's past that comparison (cerberus issue
-  #4820).
+  `TestMixedPrecisionDeriv_PerWindow_ChDB`,
+  `TestNaNExtremesAndSortOrder_RealCH`). Past that comparison, all near 1e9
+  and tracked by cerberus issue #4820: a native `deriv` window holding a
+  sub-second sample on a per-millisecond server (3.5e-9 relative in those
+  tests), every native `deriv` window on 26.7 and 26.8 (up to 1.3e-8), and the
+  fan-out `deriv` on every server.
 - **`timeSeriesResampleToGridWithStaleness`** — native instant-vector
   selection with Prometheus staleness, retiring the staleness fan-out.
 - **`condition_cache`** and **`aggregation_in_order`** — server-side

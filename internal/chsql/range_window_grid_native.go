@@ -364,28 +364,50 @@ const millisPerSecond = 1000
 // On a per-millisecond server the fit on that axis runs over x values a
 // thousand times Prometheus's, a different floating-point computation, and at
 // large sample values the slope's cancellation carries the difference far
-// past the parity oracle's bound. There a series whose samples all sit on
-// whole seconds reads the whole-second axis (toDateTime), on which the
-// aggregate's fit is Prometheus's own computation, and only a series with a
-// sample inside a second reads the millisecond axis, which places that sample
-// in the windows Prometheus places it in:
+// past the parity oracle's bound. There the grid is decided window by window:
+// a window that holds a sample inside a second answers the millisecond grid,
+// which places that sample where Prometheus places it, and every other window
+// answers a grid over the whole-second samples alone on the whole-second axis
+// (toDateTime), on which the aggregate's fit is Prometheus's own computation.
+// A window holds a sub-second sample exactly when a resample grid fed only
+// the sub-second samples has a value there (timeSeriesResampleToGridWithStaleness
+// with the window as its staleness, the same left-open window; a sub-second
+// sample can never sit on a whole-second window edge):
 //
-//	if(<per millisecond> AND NOT max(toUnixTimestamp64Milli(ts) % 1000 != 0),
-//	   timeSeriesDerivToGridIf(<grid>)(toDateTime(ts), value, <per millisecond>),
-//	   arrayMap(s -> s * <unit factor>, timeSeriesDerivToGrid(<grid>)(toDateTime64(ts, 3), value)))
+//	if(<per millisecond>,
+//	   arrayMap((window_sub_second, whole_slope, milli_slope) ->
+//	              if(isNull(window_sub_second), whole_slope, milli_slope * <unit factor>),
+//	            timeSeriesResampleToGridWithStalenessIf(<grid>)(toDateTime64(ts, 3), value, <per millisecond> AND <sub-second>),
+//	            timeSeriesDerivToGridIf(<grid>)(toDateTime(ts), value, <per millisecond> AND NOT <sub-second>),
+//	            timeSeriesDerivToGrid(<grid>)(toDateTime64(ts, 3), value)),
+//	   timeSeriesDerivToGrid(<grid>)(toDateTime64(ts, 3), value))
 //
-// The -If form feeds the whole-second aggregate no row on a per-second server,
-// so there every series is aggregated once.
+// Each -If grid takes only the rows it answers from, and none on a
+// per-second server.
 func nativeDerivGridFrag(gridParams []Frag, tsColumn, valueColumn string) Frag {
-	derivFn := nativeTSGridFn["deriv"].Fn
+	const (
+		windowSubSecond = "window_sub_second"
+		wholeSlope      = "whole_slope"
+		milliSlope      = "milli_slope"
+	)
 	perMillisecond := func() Frag { return Gt(nativeDerivSlopeUnitFrag(), InlineLit(float64(1))) }
-	subSecond := Call("max", Neq(Mod(ToUnixMillis(Col(tsColumn)), InlineLit(int64(millisPerSecond))), InlineLit(int64(0))))
-	millis := Call("arrayMap",
-		Lambda1("s", Mul(BareIdent("s"), nativeDerivSlopeUnitFrag())),
-		Parametric(derivFn, gridParams, nativeGridTsAxisFrag("deriv", tsColumn), Col(valueColumn)))
-	seconds := Parametric(nativeTSGridFn["deriv"].IfFn, gridParams,
-		Call("toDateTime", Col(tsColumn)), Col(valueColumn), perMillisecond())
-	return Call("if", And(perMillisecond(), Not(subSecond)), seconds, millis)
+	subSecond := func() Frag {
+		return Neq(Mod(ToUnixMillis(Col(tsColumn)), InlineLit(int64(millisPerSecond))), InlineLit(int64(0)))
+	}
+	milliAxis := func() Frag { return nativeGridTsAxisFrag("deriv", tsColumn) }
+	milli := func() Frag {
+		return Parametric(nativeTSGridFn["deriv"].Fn, gridParams, milliAxis(), Col(valueColumn))
+	}
+	subSecondWindows := Parametric(nativeResampleFn+string(chplan.CombIf), gridParams,
+		milliAxis(), Col(valueColumn), And(perMillisecond(), subSecond()))
+	whole := Parametric(nativeTSGridFn["deriv"].IfFn, gridParams,
+		Call("toDateTime", Col(tsColumn)), Col(valueColumn), And(perMillisecond(), Not(subSecond())))
+	pick := Call("if", IsNull(BareIdent(windowSubSecond)), BareIdent(wholeSlope),
+		Mul(BareIdent(milliSlope), nativeDerivSlopeUnitFrag()))
+	perWindow := Call("arrayMap",
+		func(b *Builder) { b.Lambda([]string{windowSubSecond, wholeSlope, milliSlope}, pick) },
+		subSecondWindows, whole, milli())
+	return Call("if", perMillisecond(), perWindow, milli())
 }
 
 // nativeDerivProbeWindowSeconds is the window of the unit probe's one grid
