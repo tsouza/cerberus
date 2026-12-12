@@ -3970,7 +3970,10 @@ equality on that spelling (`{__name__="m\ufffdx"}`) selects it. A classic
 histogram's companion series are spelled each by its whole name
 (`<base>_bucket`, `_count`, `_sum`), and its family — a bare base in
 `match[]`, a key of `/api/v1/metadata` — is spelled as its companions are,
-less the suffix.
+less the suffix. Two stored names spelled alike with one label set
+(`sp.m{job="x"}` and `sp_m{job="x"}`) are one series to a selector read as
+an instant vector, at one instant or at every step of a range query: its
+sample at each step is the latest of either.
 
 A `__name__` equality selects the series advertised under its value and the
 series stored under it, and no other: the whole candidate set of an
