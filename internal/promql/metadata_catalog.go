@@ -163,13 +163,16 @@ func catalogProjectionExpr(s schema.Metrics, cat *metadataCatalog) chplan.Expr {
 
 // catalogLabelNamesExpr fans a row's label names out to one row each:
 //
-//	arrayJoin(arrayConcat(['__name__'], mapKeys(Attributes), mapKeys(<resource source map>)))
+//	arrayJoin(if(length(keys) > 0, keys, ['__name__']))
+//	  keys = arrayConcat(mapKeys(Attributes), mapKeys(<resource source map>))
 //
-// Every matched row is a series that carries a metric name, so every
-// matched row names `__name__`, and a selector that matches no row names
-// nothing — ClickHouse decides both in the one statement that reads the
-// keys, as reference Prometheus asks its querier for the names of the
-// matched series.
+// A matched row with no label but its name contributes `__name__`, so the
+// names come back empty exactly when no row matched — ClickHouse decides
+// that in the one statement that reads the names, and the caller adds
+// `__name__` to any non-empty answer, as reference Prometheus asks its
+// querier for the names of the matched series. A row that carries labels
+// contributes them alone, so naming `__name__` costs no row per labelled
+// series.
 //
 // The resource side reuses [resourceSourceMap] so the allowlist filter
 // and the dedicated-column exclusion (service.name → ServiceName) that
@@ -177,15 +180,23 @@ func catalogProjectionExpr(s schema.Metrics, cat *metadataCatalog) chplan.Expr {
 // key present in both maps is emitted twice and folded by the caller's
 // dedupe.
 func catalogLabelNamesExpr(s schema.Metrics) chplan.Expr {
-	sources := []chplan.Expr{
-		&chplan.FuncCall{Fn: chplan.FnArray, Args: []chplan.Expr{&chplan.LitString{V: model.MetricNameLabel}}},
-		&chplan.FuncCall{Fn: chplan.FnMapKeys, Args: []chplan.Expr{&chplan.ColumnRef{Name: s.AttributesColumn}}},
-	}
+	keys := chplan.Expr(&chplan.FuncCall{
+		Fn:   chplan.FnMapKeys,
+		Args: []chplan.Expr{&chplan.ColumnRef{Name: s.AttributesColumn}},
+	})
 	if resourceAttributesActive(s) {
-		sources = append(sources, &chplan.FuncCall{Fn: chplan.FnMapKeys, Args: []chplan.Expr{resourceSourceMap(s)}})
+		keys = &chplan.FuncCall{
+			Fn: chplan.FnArrayConcat,
+			Args: []chplan.Expr{
+				keys,
+				&chplan.FuncCall{Fn: chplan.FnMapKeys, Args: []chplan.Expr{resourceSourceMap(s)}},
+			},
+		}
 	}
-	keys := &chplan.FuncCall{Fn: chplan.FnArrayConcat, Args: sources}
-	return &chplan.FuncCall{Fn: chplan.FnArrayJoin, Args: []chplan.Expr{keys}}
+	nameOnly := &chplan.FuncCall{Fn: chplan.FnArray, Args: []chplan.Expr{&chplan.LitString{V: model.MetricNameLabel}}}
+	hasLabels := &chplan.Binary{Op: chplan.OpGt, Left: &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{keys}}, Right: &chplan.LitInt{V: 0}}
+	names := &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{hasLabels, keys, nameOnly}}
+	return &chplan.FuncCall{Fn: chplan.FnArrayJoin, Args: []chplan.Expr{names}}
 }
 
 // catalogLabelValuesExpr resolves one Prom label to its per-row value.

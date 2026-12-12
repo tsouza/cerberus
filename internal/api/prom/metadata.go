@@ -1095,11 +1095,12 @@ func (h *Handler) catalogNameTables() (bareTables []string, histogramTable strin
 
 // fetchLabelNamesMatched returns the distinct label names of series
 // matching any of the given match[] selectors: the names the matched rows
-// carry, `__name__` among them whenever any row matched, and no names at
-// all when none did. The statement that reads the names decides both
-// (promql.LowerMetadataLabelNames projects `__name__` from every matched
-// row), so whether anything matched costs no round trip of its own. Names
-// pass through Prom-grammar normalisation before dedupe; see
+// carry and `__name__` when any row matched, and no names at all when none
+// did. The statement that reads the names decides which: a matched row
+// with no label but its name answers `__name__` (promql.
+// LowerMetadataLabelNames), so its answer is empty exactly when nothing
+// matched, and whether anything matched costs no round trip of its own.
+// Names pass through Prom-grammar normalisation before dedupe; see
 // `format.NormalizeLabelNames` for the collision policy.
 //
 // Each input matcher fans out through expandBareHistogramMatcher: a
@@ -1132,7 +1133,10 @@ func (h *Handler) fetchLabelNamesMatched(
 	if err != nil {
 		return nil, err
 	}
-	out := format.NormalizeLabelNames(keys)
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	out := format.NormalizeLabelNames(append([]string{model.MetricNameLabel}, keys...))
 	sort.Strings(out)
 	return out, nil
 }
