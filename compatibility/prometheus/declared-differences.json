@@ -235,19 +235,6 @@
                   "__name__": "dotted_labels_gauge",
                   "http_route": "/users",
                   "job": "dotted_labels",
-                  "service_name": "svc-web",
-                  "team_name": "web"
-                },
-                "value": [
-                  1778461200,
-                  "4"
-                ]
-              },
-              {
-                "metric": {
-                  "__name__": "dotted_labels_gauge",
-                  "http_route": "/users",
-                  "job": "dotted_labels",
                   "service_name": "svc-api",
                   "team_name": "api"
                 },
@@ -255,13 +242,26 @@
                   1778461200,
                   "1"
                 ]
+              },
+              {
+                "metric": {
+                  "__name__": "dotted_labels_gauge",
+                  "http_route": "/users",
+                  "job": "dotted_labels",
+                  "service_name": "svc-web",
+                  "team_name": "web"
+                },
+                "value": [
+                  1778461200,
+                  "4"
+                ]
               }
             ]
           }
         },
         "stock": {
           "status": 400,
-          "error": "invalid parameter \"query\": 1:26: parse error: unexpected character inside braces: '.'"
+          "error": "invalid parameter \"query\": 1:25: parse error: unexpected character inside braces: '.'"
         },
         "unquoted_names": {
           "status": 200,
@@ -319,7 +319,7 @@
         },
         "stock": {
           "status": 400,
-          "error": "invalid parameter \"query\": 1:32: parse error: unexpected character inside braces: '.'"
+          "error": "invalid parameter \"query\": 1:31: parse error: unexpected character inside braces: '.'"
         },
         "unquoted_names": {
           "status": 200,
@@ -358,7 +358,7 @@
         },
         "stock": {
           "status": 400,
-          "error": "invalid parameter \"query\": 1:35: parse error: unexpected character inside braces: '.'"
+          "error": "invalid parameter \"query\": 1:34: parse error: unexpected character inside braces: '.'"
         },
         "unquoted_names": {
           "status": 200,
@@ -531,20 +531,20 @@
             "result": [
               {
                 "metric": {
-                  "service_name": "svc-api"
-                },
-                "value": [
-                  1778461200,
-                  "3"
-                ]
-              },
-              {
-                "metric": {
                   "service_name": "svc-web"
                 },
                 "value": [
                   1778461200,
                   "4"
+                ]
+              },
+              {
+                "metric": {
+                  "service_name": "svc-api"
+                },
+                "value": [
+                  1778461200,
+                  "3"
                 ]
               }
             ]
@@ -657,20 +657,20 @@
             "result": [
               {
                 "metric": {
-                  "team_name": "api"
-                },
-                "value": [
-                  1778461200,
-                  "1.5"
-                ]
-              },
-              {
-                "metric": {
                   "team_name": "web"
                 },
                 "value": [
                   1778461200,
                   "4"
+                ]
+              },
+              {
+                "metric": {
+                  "team_name": "api"
+                },
+                "value": [
+                  1778461200,
+                  "1.5"
                 ]
               }
             ]
@@ -757,7 +757,7 @@
         },
         "stock": {
           "status": 400,
-          "error": "invalid parameter \"query\": 1:32: parse error: unexpected character: '.'"
+          "error": "invalid parameter \"query\": 1:31: parse error: unexpected character: '.'"
         },
         "unquoted_names": {
           "status": 200,
@@ -971,6 +971,17 @@
               {
                 "metric": {
                   "__name__": "demo_num_cpus",
+                  "instance": "demo.promlabs.com:10001",
+                  "job": "demo"
+                },
+                "value": [
+                  1778461200,
+                  "4"
+                ]
+              },
+              {
+                "metric": {
+                  "__name__": "demo_num_cpus",
                   "instance": "demo.promlabs.com:10000",
                   "job": "demo"
                 },
@@ -983,17 +994,6 @@
                 "metric": {
                   "__name__": "demo_num_cpus",
                   "instance": "demo.promlabs.com:10002",
-                  "job": "demo"
-                },
-                "value": [
-                  1778461200,
-                  "4"
-                ]
-              },
-              {
-                "metric": {
-                  "__name__": "demo_num_cpus",
-                  "instance": "demo.promlabs.com:10001",
                   "job": "demo"
                 },
                 "value": [
