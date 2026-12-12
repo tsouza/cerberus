@@ -213,6 +213,7 @@ func QueryTimeoutFromContext(ctx context.Context) (time.Duration, bool) {
 // classifyDriverErr maps a raw clickhouse-go driver error onto the typed
 // per-query resource rejections chclient surfaces — *MemoryLimitError
 // (code 241), *ReadLimitError (codes 158 and 307, readlimit.go),
+// *QuotaError (code 201, quota.go),
 // *ThrowIfError (code 395 or 768), *ShardUnavailableError
 // (code 279), *StaleReplicaFallbackDeniedError (code 369, see
 // distributed_shard_error.go), and *QueryTimeoutError (code 159) — so the
@@ -235,7 +236,7 @@ func (c *Client) classifyDriverErr(ctx context.Context, err error) error {
 	if errors.Is(err, ErrDroppableRetryInvariant) {
 		return err
 	}
-	return wrapQueryTimeout(wrapThrowIf(wrapUnknownName(wrapGateSettingUnsupported(wrapDistributedShardErr(wrapReadLimit(wrapMemoryLimit(err, c.maxMemory))), c.querySettings(ctx)))), c.effectiveQueryTimeout(ctx))
+	return wrapQueryTimeout(wrapThrowIf(wrapUnknownName(wrapGateSettingUnsupported(wrapDistributedShardErr(wrapQuota(wrapReadLimit(wrapMemoryLimit(err, c.maxMemory)), c.serverLocation)), c.querySettings(ctx)))), c.effectiveQueryTimeout(ctx))
 }
 
 // hiddenDeadlineContext hides ctx's own Deadline() from anything reading it

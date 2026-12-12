@@ -1763,12 +1763,30 @@ func classifySentinelError(err error) *apiError {
 	// max_rows_to_read / max_bytes_to_read): the same class as the memory
 	// limit above, classified by the refusal list every head shares and
 	// worded the same on every head.
-	if r, ok := httperr.ClassifyRefusal(err); ok && r.Kind == httperr.RefusalReadLimit {
-		return &apiError{
-			Kind:   ErrExecution,
-			Err:    errors.New(httperr.ReadLimitMessage(r)),
-			Status: http.StatusUnprocessableEntity,
-			Reason: telemetry.ReasonResourceExhausted,
+	//
+	// A quota of the ClickHouse user (code 201) is the same exhaustion over
+	// a time window: the query succeeds again once the quota's interval
+	// ends. Prometheus's API has no quota of its own, so it answers as the
+	// Loki and Tempo heads do, 429 with Retry-After at the interval's end,
+	// errorType=unavailable, naming the resource that fired and never the
+	// ClickHouse user.
+	if r, ok := httperr.ClassifyRefusal(err); ok {
+		switch r.Kind {
+		case httperr.RefusalReadLimit:
+			return &apiError{
+				Kind:   ErrExecution,
+				Err:    errors.New(httperr.ReadLimitMessage(r)),
+				Status: http.StatusUnprocessableEntity,
+				Reason: telemetry.ReasonResourceExhausted,
+			}
+		case httperr.RefusalQuota:
+			return &apiError{
+				Kind:              ErrUnavailable,
+				Err:               errors.New(httperr.QuotaMessage(r)),
+				Status:            http.StatusTooManyRequests,
+				RetryAfterSeconds: httperr.QuotaRetryAfterSeconds(r, time.Now()),
+				Reason:            telemetry.ReasonResourceExhausted,
+			}
 		}
 	}
 	// Wall-clock timeout (open path): the data-plane query hit its
