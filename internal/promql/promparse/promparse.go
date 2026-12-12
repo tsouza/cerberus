@@ -12,9 +12,11 @@
 // constructs a parser directly, so an eleventh site cannot quietly choose
 // different options.
 //
-// The package also evaluates the duration expressions that grammar parses
+// The package also admits the tree that grammar builds ([Prepare]): it
+// evaluates every duration expression into the field consumers read
 // ([EvalDuration]), the one piece of query construction Prometheus's engine
-// performs before reading any data that every PromQL entry point needs.
+// performs before reading any data, and refuses every construct no consumer
+// reads, before the lowering or the migration retention walk reads a field.
 package promparse
 
 import "github.com/prometheus/prometheus/promql/parser"
@@ -51,17 +53,17 @@ func New() parser.Parser {
 // for.
 //
 // The grammar parses the rest of its surface unconditionally, and two parts
-// of it reach the lowering with a field it reads left at zero or a modifier
-// it has no arm for:
+// of it build a tree with a field consumers read left at zero or a modifier
+// they have no arm for:
 //
-//   - a duration expression (`[1m+1m]`, `offset (1m*2)`, `[5m:step()]`)
-//     leaves MatrixSelector.Range, a selector's or subquery's
-//     OriginalOffset, or SubqueryExpr.Range / Step at zero and stores the
-//     expression; internal/promql's preprocessQuery evaluates every one
-//     with [EvalDuration] before anything reads the field;
+//   - a duration expression (`[1m+1m]`, `offset (1m*2)`, `offset +(5m)`,
+//     `[5m:step()]`) leaves MatrixSelector.Range, a selector's or
+//     subquery's OriginalOffset, or SubqueryExpr.Range / Step at zero and
+//     stores the expression; [Prepare] evaluates every one into the field
+//     before any consumer reads it;
 //   - the `anchored` and `smoothed` range-selector modifiers set
-//     VectorSelector.Anchored / Smoothed; preprocessQuery rejects every
-//     query whose answer they change.
+//     VectorSelector.Anchored / Smoothed; [Prepare] refuses every query
+//     whose answer they change.
 func Options() parser.Options {
 	return parser.Options{
 		EnableExperimentalFunctions:        true,

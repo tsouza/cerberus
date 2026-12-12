@@ -1,4 +1,4 @@
-package promql
+package promparse
 
 import (
 	"maps"
@@ -10,7 +10,7 @@ import (
 
 // TestRangeModifierSafeSetsMatchPrometheus pins anchoredSafeFunctions and
 // smoothedSafeFunctions to the pinned Prometheus engine's own
-// AnchoredSafeFunctions and SmoothedSafeFunctions. The lowering cannot link
+// AnchoredSafeFunctions and SmoothedSafeFunctions. promparse cannot link
 // the engine (invariant 21), so the sets are copies; this test is what makes
 // a parser bump that changes upstream's sets fail instead of drifting.
 func TestRangeModifierSafeSetsMatchPrometheus(t *testing.T) {

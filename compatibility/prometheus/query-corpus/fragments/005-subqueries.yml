@@ -143,6 +143,15 @@
   - query: 'max_over_time(demo_memory_usage_bytes[step()*4:step()])'
   - query: 'avg_over_time(demo_memory_usage_bytes[range()])'
   - query: 'rate(demo_cpu_usage_seconds_total[1m+1m] @ end())'
+  - query: 'sum_over_time(demo_memory_usage_bytes[max_of(1m, 2m)])'
+  # A signed parenthesised offset, on a selector, a range and a subquery.
+  - query: 'demo_memory_usage_bytes offset +(5m)'
+  - query: 'demo_memory_usage_bytes offset -(2m)'
+  - query: 'demo_memory_usage_bytes offset -(-5m)'
+  - query: 'demo_memory_usage_bytes offset +(300)'
+  - query: 'sum(demo_memory_usage_bytes offset +(5m))'
+  - query: 'count_over_time(demo_intermittent_metric[5m] offset +(10m))'
+  - query: 'max_over_time(demo_memory_usage_bytes[10m:1m] offset +(5m))'
   - query: 'rate(demo_cpu_usage_seconds_total[2m-2m])'
     should_fail: true
   - query: 'demo_memory_usage_bytes offset (1m / (1m - 1m))'

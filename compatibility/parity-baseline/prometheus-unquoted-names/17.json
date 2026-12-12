@@ -14,9 +14,11 @@
     "delta(demo_cpu_usage_seconds_total[1m])",
     "demo_memory_usage_bytes + (1 * 2 + 4 / 6 - 10)",
     "demo_memory_usage_bytes == time()",
+    "demo_memory_usage_bytes offset -(2m)",
     "increase(demo_cpu_usage_seconds_total[15m] offset 10m)",
     "last_over_time(rate(demo_cpu_usage_seconds_total[5m])[10m:1m])",
     "min_over_time(increase(demo_cpu_usage_seconds_total[1m])[5m:30s])",
-    "sum without() (demo_memory_usage_bytes)"
+    "sum without() (demo_memory_usage_bytes)",
+    "sum_over_time(demo_memory_usage_bytes[max_of(1m, 2m)])"
   ]
 }

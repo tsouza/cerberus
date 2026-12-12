@@ -11,6 +11,7 @@
     "delta(demo_disappearing_requests_total[5m])",
     "demo_memory_usage_bytes * on(instance, job, type) demo_memory_usage_bytes",
     "demo_memory_usage_bytes > (1 * 2 + 4 / 6 - 10)",
+    "demo_memory_usage_bytes offset -(-5m)",
     "demo_memory_usage_bytes{instance=~\"host\"}",
     "demo_num_cpus * Inf",
     "histogram_quantile(0.9, rate({__name__=\"capped_hist_a_b_c_d_e_bucket\"}[5m]))",
