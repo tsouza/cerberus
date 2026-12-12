@@ -170,6 +170,8 @@ func TestRequestParameterErrors_ReferenceBodies(t *testing.T) {
 		{"/api/v1/query", url.Values{"query": {"up"}, "limit": {"-1"}}, `invalid parameter "limit": limit must be non-negative`},
 		{"/api/v1/query_range", rng(url.Values{"start": nil}), `invalid parameter "start": cannot parse "" to a valid timestamp`},
 		{"/api/v1/query_range", rng(url.Values{"step": nil}), `invalid parameter "step": cannot parse "" to a valid duration`},
+		{"/api/v1/query", url.Values{"query": {"up"}, "timeout": {"1e30"}}, `invalid parameter "timeout": cannot parse "1e30" to a valid duration. It overflows int64`},
+		{"/api/v1/query_range", rng(url.Values{"timeout": {"0"}}), `invalid parameter "timeout": timeout must be positive, got 0s`},
 		{"/api/v1/series", url.Values{}, `no match[] parameter provided`},
 		{"/api/v1/series", url.Values{"match[]": {`up`}, "start": {"abc"}}, `invalid parameter "start": invalid time value for 'start': cannot parse "abc" to a valid timestamp`},
 	} {

@@ -844,11 +844,6 @@ func (h *Handler) respondRangeRetry(
 	h.respondError(queryCtx, w, classifyDrainError(retryErr))
 }
 
-// applyQueryTimeout derives the request context every query handler runs
-// under, honouring the standard Prometheus `?timeout=<duration>` query
-// param via the shared [reqctx.ApplyQueryTimeout]. A malformed ?timeout=
-// is a 400 bad_data (matching upstream Prometheus); ok=false signals the
-// caller already wrote the error and must return.
 // metadataContext derives the context a metadata endpoint's (or
 // /query_exemplars') ClickHouse round trip runs under: the request context
 // with the configured QueryTimeout installed (reqctx.WithQueryBudget) — the
@@ -863,10 +858,27 @@ func (h *Handler) metadataContext(r *http.Request) (context.Context, context.Can
 	return reqctx.WithQueryBudget(r.Context(), h.QueryTimeout)
 }
 
+// applyQueryTimeout derives the request context every query handler runs
+// under, honouring the standard Prometheus `?timeout=<duration>` query
+// param via the shared [reqctx.ApplyQueryTimeout]. The value is read as
+// upstream web/api/v1's queryTimeout reads it: a malformed one, and one
+// that is not positive, is a 400 bad_data in the `timeout` parameter's
+// envelope. ok=false signals the caller already wrote the error and must
+// return.
 func (h *Handler) applyQueryTimeout(w http.ResponseWriter, r *http.Request) (context.Context, context.CancelFunc, bool) {
+	if raw := r.FormValue("timeout"); raw != "" {
+		timeout, err := format.ParseDuration(raw)
+		if err == nil && timeout <= 0 {
+			err = fmt.Errorf("timeout must be positive, got %s", timeout)
+		}
+		if err != nil {
+			h.respondError(r.Context(), w, invalidParamError(err, "timeout"))
+			return r.Context(), func() {}, false
+		}
+	}
 	ctx, cancel, err := reqctx.ApplyQueryTimeout(r, h.QueryTimeout)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, ErrBadData, err)
+		h.respondError(r.Context(), w, badDataError(err))
 		return r.Context(), func() {}, false
 	}
 	return ctx, cancel, true

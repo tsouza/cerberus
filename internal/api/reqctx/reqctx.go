@@ -49,13 +49,12 @@ import (
 // the bare request context and cancel is a no-op.
 //
 // A `?timeout=` that parses to ZERO or a NEGATIVE duration is not
-// rejected — reference Prometheus's parseDuration accepts both ("0",
-// "-1") and its handlers install the deadline as given,
+// rejected here: the deadline is installed as given,
 // `context.WithDeadline(ctx, now.Add(timeout))`, which has already passed
-// by the time the query runs: the request answers 503 errorType=timeout.
-// The same already-expired deadline is installed here, so the two
-// degenerate inputs answer what the reference answers rather than a 400
-// (negative) or an uncapped query (zero) of cerberus's own.
+// by the time the query runs, so the request answers its head's timeout
+// rather than running uncapped (zero). The Prometheus head refuses such a
+// value before it calls this, as reference Prometheus's queryTimeout
+// does (internal/api/prom's applyQueryTimeout).
 func ApplyQueryTimeout(r *http.Request, def time.Duration) (context.Context, context.CancelFunc, error) {
 	ctx := r.Context()
 	budget := def
