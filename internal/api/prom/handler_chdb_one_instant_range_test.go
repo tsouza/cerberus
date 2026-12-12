@@ -75,9 +75,10 @@ func TestFractionalStartRange_NativeMatchesPrometheus_ChDB(t *testing.T) {
 	}
 }
 
-// TestLargeMagnitudeRegression_NativeMatchesPrometheus_ChDB asks the native
-// deriv and predict_linear lowerings for series whose values sit near 1e6 and
-// 1e9 and requires the Prometheus engine's answer within the parity oracle's
+// TestLargeMagnitudeRegression_NativeMatchesPrometheus_ChDB asks a handler
+// wired with the native deriv and predict_linear lowerers for series whose
+// values sit near 1e6 and 1e9 (range deriv, instant and range predict_linear)
+// and requires the Prometheus engine's answer within the parity oracle's
 // bound.
 func TestLargeMagnitudeRegression_NativeMatchesPrometheus_ChDB(t *testing.T) {
 	client := chclienttest.NewChDB(t)

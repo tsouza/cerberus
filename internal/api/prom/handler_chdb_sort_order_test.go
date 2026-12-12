@@ -44,10 +44,10 @@ func TestNaNExtremes_MatchPrometheus_ChDB(t *testing.T) {
 
 // TestInstantSortTieOrder_WireLabelNames_ChDB orders equal values whose label
 // names are OTel attribute names, under a schema with no resource-attribute
-// arm, whose rows carry those names as stored. The tie order is the order of
+// arm, whose rows carry those names as stored. Ties come back in the order of
 // the label sets cerberus answers, the names normalised (`x.y` answers as
-// `x_y`, after `x_a`), which is the order Prometheus's evaluation produces the
-// series in.
+// `x_y`, after `x_a`). The reference engine returns ties in the order its
+// series were created, and SortTieSeries creates them in that label order.
 func TestInstantSortTieOrder_WireLabelNames_ChDB(t *testing.T) {
 	client := chclienttest.NewChDB(t)
 	client.Seed(t, promqlanswer.ChDBSeed(promqlanswer.SortTieSeries))
