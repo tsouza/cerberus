@@ -1,0 +1,34 @@
+  # Unquoted names. Cerberus parses names with upstream's unquoted-names
+  # option (`promql-unquoted-utf8-names`), and reads a keyword followed by a
+  # dot and a digit as the keyword and a number, as a server without that
+  # option does. A case cerberus answers differently from one reference is
+  # a declared difference (compatibility/prometheus/declared-differences.json,
+  # docs/coverage.md): that reference's corpus run leaves it out, and the
+  # declared-differences driver pins every server's answer to it.
+  #
+  # A bare dotted or Unicode metric name selects the series stored under it
+  # (compat.meta.dotted and compat_méta_utf8, cmd/seed). Cerberus answers a
+  # dotted stored name under its Prometheus spelling (compat_meta_dotted),
+  # so the bare selector is a declared difference from both references.
+  - query: 'compat.meta.dotted'
+  - query: 'sum(compat.meta.dotted)'
+  - query: 'count_over_time(compat.meta.dotted[5m])'
+  - query: 'compat.meta.dotted{form="dotted"} * 2'
+  - query: 'compat_méta_utf8 * 1'
+  - query: 'sum by (form.kind) (compat.meta.dotted)'
+  # A dotted label name works in a matcher and a matching list.
+  - query: 'count(demo_num_cpus{instance.name=""})'
+  - query: 'sum(demo_num_cpus) + on (team.name) count(demo_num_cpus)'
+  - query: "sum(up) # it's a comment\n+ sum(compat.meta.dotted)"
+  # A quote inside a `#` comment leaves the string literals after it alone.
+  - query: "# don't count health checks\ndemo_memory_usage_bytes{instance=~'nothing|demo.promlabs.com:10000'}"
+  - query: "# the \"main panel\ndemo_memory_usage_bytes{instance=~\"nothing|demo.promlabs.com:10000\"}"
+  # A grouping label holding a colon is rejected with unquoted names.
+  - query: 'sum by (a:b) (demo_memory_usage_bytes)'
+    should_fail: true
+  # A keyword followed by a dot and a digit is the keyword and a number.
+  - query: 'demo_num_cpus > bool.5'
+  - query: 'demo_num_cpus offset.5'
+  - query: 'time() atan2.5'
+  - query: 'sum.5'
+    should_fail: true

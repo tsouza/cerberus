@@ -1351,19 +1351,14 @@ func (b *blockingQuerier) QueryExemplars(_ context.Context, _ string, _ ...any) 
 // --- Section H: dotted metric names end-to-end -------------------------
 //
 // Drives OTel-style dotted metric names through the real `/api/v1/query`
-// handler — i.e. the full parse → lower → emit pipeline behind the
-// normalizeDottedSelectors rewrite. The unit-layer tests in
-// dotted_names_test.go assert string-level rewrites and parser-roundtrip;
-// this layer pins that the HTTP handler returns 200 (not 400 parse
-// error) for every query shape Grafana's metric picker can land on.
+// handler — i.e. the full parse → lower → emit pipeline over the
+// parser's unquoted-names option (promparse.Options). The parser-layer
+// tests in unquoted_names_test.go pin each spelling's AST; this layer pins
+// that the HTTP handler returns 200 (not 400 parse error) for every query
+// shape Grafana's metric picker can land on.
 //
 // One case per selector shape — bare metric, function-wrapped (rate),
-// aggregation-wrapped (sum by le rate), label-matcher-attached. The
-// last shape is the one that motivated the brace-fold fix in
-// normalizeDottedSelectors: `<dotted>{labels}` rewrites to
-// `{__name__="<dotted>",labels}` — splicing into the existing matcher
-// group — instead of emitting two adjacent selectors, which the PromQL
-// parser rejects upstream as "unexpected `{`".
+// aggregation-wrapped (sum by le rate), label-matcher-attached.
 
 func TestConformance_DottedMetricNames(t *testing.T) {
 	t.Parallel()
@@ -1574,10 +1569,8 @@ func TestConformance_LabelsGrammar(t *testing.T) {
 // TestConformance_LabelValuesGrammar pins the /api/v1/label/__name__/values
 // path: metric-name values must satisfy Prom's metric-name grammar
 // `[a-zA-Z_:][a-zA-Z0-9_:]*`. OTel may store dotted metric names
-// (`http.server.duration`) that PromQL's selector position can't
-// reference directly without `normalizeDottedSelectors` wrapping —
-// surfacing the normalised form on the wire keeps Grafana's metric
-// picker honest.
+// (`http.server.duration`); surfacing the normalised form on the wire
+// keeps Grafana's metric picker honest.
 func TestConformance_LabelValuesGrammar(t *testing.T) {
 	t.Parallel()
 

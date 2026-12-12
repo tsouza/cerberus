@@ -34,7 +34,12 @@
 // rejection-parity axis) without a sibling -- expect_grpc_code --
 // (#1714's gRPC-side rejection-parity axis) is not graded over gRPC —
 // see grpc_diff.go's skippedStatusParity. Neither kind enters the
-// tempo-grpc roster.
+// tempo-grpc roster. prometheus and prometheus-unquoted-names are the one
+// PromQL corpus run against two reference servers, Prometheus with its
+// default flags and Prometheus with promql-unquoted-utf8-names; each
+// roster leaves out the queries compatibility/prometheus/declared-
+// differences.json declares different from that server, whose answers
+// cmd/declared-differences pins instead.
 //
 // This is NOT an allow-list. An allow-list names the cases you are
 // permitted to fail; the roster names the cases that must pass, and
@@ -83,7 +88,7 @@
 // committed list cannot drift from what the harness actually ran.
 //
 // Env contract:
-//   HEAD      head name: prometheus | loki | tempo | tempo-grpc (selects
+//   HEAD      head name: prometheus | prometheus-unquoted-names | loki | tempo | tempo-grpc (selects
 //             the baseline entry, must match the cases file's own head
 //             field, and labels the messages).
 //   SCORE     path to that head's compat-score.json (the run's score).

@@ -86,6 +86,9 @@ test/e2e/playwright/playwright-report/
 /compatibility/prometheus/report.json
 /compatibility/prometheus/compat-score.json
 /compatibility/prometheus/compat-cases.json
+/compatibility/prometheus/report-unquoted-names.json
+/compatibility/prometheus/compat-score-unquoted-names.json
+/compatibility/prometheus/compat-cases-unquoted-names.json
 /compatibility/prometheus/rejection-parity.json
 /compatibility/prometheus/metadata-parity.json
 /compatibility/prometheus/error-parity.json

@@ -19,17 +19,36 @@ package promparse
 
 import "github.com/prometheus/prometheus/promql/parser"
 
-// New returns the PromQL parser cerberus parses every query with.
+// New returns the PromQL parser cerberus parses every query with, built
+// from [Options].
+func New() parser.Parser {
+	return parser.NewParser(Options())
+}
+
+// Options returns the parser options cerberus parses every query with.
 //
 // EnableExperimentalFunctions is ON. The upstream grammar gates a set of
 // functions behind it, and cerberus lowers members of that set, so parsing
 // without it would reject queries the engine can answer.
 //
-// EnableBinopFillModifiers and EnableUnquotedUTF8Names are OFF, as they are
-// on the reference server the compatibility lanes grade against.
-// EnableBinopFillModifiers admits the `fill` binary-operator modifiers,
-// which the lowering has no arm for. EnableUnquotedUTF8Names admits
-// unquoted Unicode letters and dots in names.
+// EnableUnquotedUTF8Names is ON, as `promql-unquoted-utf8-names` is on the
+// compatibility lane's unquoted-names reference server (its other
+// reference runs Prometheus's default flags): a name may hold
+// Unicode letters and non-leading dots without quotes, so
+// `http.server.duration` is the metric `{__name__="http.server.duration"}`,
+// and `foo{service.name="api"}` and `sum by (service.name) (foo)` name the
+// label `service.name`. The parser reads the text the client sent, so every
+// error position is a position in that text. A grouping or matching label
+// holding a colon (`sum by (a:b) (foo)`) is rejected.
+// UnquotedUTF8NamesKeywordThenNumber is ON with it: a keyword followed
+// directly by a dot and a digit reads as the keyword and a number
+// (`1 > bool.5`, `foo offset.5`, `time() atan2.5`), as it does without
+// EnableUnquotedUTF8Names. docs/coverage.md § "Unquoted names" lists every
+// query these options read differently from a server without them.
+//
+// EnableBinopFillModifiers is OFF, as it is on the reference server. It
+// admits the `fill` binary-operator modifiers, which the lowering has no arm
+// for.
 //
 // The grammar parses the rest of its surface unconditionally, and two parts
 // of it reach the lowering with a field it reads left at zero or a modifier
@@ -43,6 +62,10 @@ import "github.com/prometheus/prometheus/promql/parser"
 //   - the `anchored` and `smoothed` range-selector modifiers set
 //     VectorSelector.Anchored / Smoothed; preprocessQuery rejects every
 //     query whose answer they change.
-func New() parser.Parser {
-	return parser.NewParser(parser.Options{EnableExperimentalFunctions: true})
+func Options() parser.Options {
+	return parser.Options{
+		EnableExperimentalFunctions:        true,
+		EnableUnquotedUTF8Names:            true,
+		UnquotedUTF8NamesKeywordThenNumber: true,
+	}
 }

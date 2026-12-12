@@ -14,10 +14,9 @@ import (
 // promparser.Options drift between the two parse paths is even
 // structurally possible.
 //
-// Background: PR #639 caught a real drift bug where
-// normalizeDottedSelectors was wired into only one of the two parse
-// paths. The same drift shape could exist for promparser.Options
-// itself — e.g. if h.parser is built with EnableExperimentalFunctions
+// Background: PR #639 caught a real drift bug where a query rewrite
+// was wired into only one of the two parse paths. The same drift shape
+// could exist for promparser.Options itself — e.g. if h.parser is built with EnableExperimentalFunctions
 // =true but a separate lang.Parser defaults to false, a query using
 // an experimental function (e.g. `limitk(3, up)`) would fold-parse
 // on the short-circuit and fail on the engine path. This test
