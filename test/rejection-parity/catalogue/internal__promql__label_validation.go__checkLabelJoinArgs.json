@@ -1,0 +1,34 @@
+{
+  "entries": [
+    {
+      "head": "promql",
+      "site": "internal/promql/label_validation.go:checkLabelJoinArgs#ef60bf7c",
+      "message": "invalid destination label name in label_join(): %s",
+      "class": "rejection",
+      "trigger_query": "label_join(demo_num_cpus, \"\", \"-\", \"instance\")",
+      "evidence": {
+        "guard": [
+          "if !model.UTF8Validation.IsValidLabelName(dst)"
+        ],
+        "callers": [
+          "labelJoinAttributesBuilder"
+        ]
+      }
+    },
+    {
+      "head": "promql",
+      "site": "internal/promql/label_validation.go:checkLabelJoinArgs#f2b0c21e",
+      "message": "invalid source label name in label_join(): %s",
+      "class": "rejection",
+      "trigger_query": "label_join(demo_num_cpus, \"new_label\", \"-\", \"\")",
+      "evidence": {
+        "guard": [
+          "if !model.UTF8Validation.IsValidLabelName(src)"
+        ],
+        "callers": [
+          "labelJoinAttributesBuilder"
+        ]
+      }
+    }
+  ]
+}

@@ -488,6 +488,15 @@ func anchorRegex(regex string) string {
 	return "^(?s:" + regex + ")$"
 }
 
+// LabelReplaceRegexCompiles reports whether reference Prometheus compiles a
+// `label_replace` regex: Go's regexp, over the [anchorRegex] form. A regex
+// it rejects is reference's `invalid regular expression in label_replace()`
+// error, raised before any series is read.
+func LabelReplaceRegexCompiles(regex string) bool {
+	_, err := regexp.Compile(anchorRegex(regex))
+	return err == nil
+}
+
 // matchesEmpty reports whether re's language contains the empty string.
 //
 // This is the hinge the shared-capture-group-name translation rests on

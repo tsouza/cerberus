@@ -14,8 +14,6 @@ import (
 	"io"
 	"os"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/tsouza/cerberus/compatibility/prometheus/declared"
 	"github.com/tsouza/cerberus/compatibility/prometheus/querycorpus"
 )
@@ -87,7 +85,5 @@ func withoutDeclared(cases []querycorpus.Case, declaredPath, reference string) (
 			return nil, fmt.Errorf("%s declares %q, which is not a corpus query", declaredPath, d.Query)
 		}
 	}
-	return yaml.Marshal(struct {
-		TestCases []querycorpus.Case `yaml:"test_cases"`
-	}{kept})
+	return querycorpus.UpstreamDocument(kept)
 }

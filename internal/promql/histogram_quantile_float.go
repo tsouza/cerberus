@@ -568,8 +568,8 @@ func infoSeriesMayCarryBucketBound(c *parser.Call) bool {
 // mintsBucketBound reports whether a label-name argument may name `le`:
 // any argument other than a string literal naming another label may.
 func mintsBucketBound(arg parser.Expr) bool {
-	minted, ok := arg.(*parser.StringLiteral)
-	return !ok || minted.Val == bucketBoundLabel
+	minted, ok := tryStringLiteral(arg)
+	return !ok || minted == bucketBoundLabel
 }
 
 // mentionsBucketBound reports whether any selector in e has an `le`

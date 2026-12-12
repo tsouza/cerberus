@@ -373,8 +373,9 @@ func (c *rowsCursor) Next() bool {
 	}
 	if !c.rows.Next() {
 		if err := c.rows.Err(); err != nil {
-			// A mid-stream CH resource abort — memory-limit (code 241)
-			// or wall-clock timeout (code 159) — is a per-query resource
+			// A mid-stream CH resource abort — memory-limit (code 241),
+			// a read limit (codes 158 and 307, which ClickHouse checks
+			// while it reads) or wall-clock timeout (code 159) — is a per-query resource
 			// rejection, not a transport failure: wrap it so handlers map
 			// it onto the resource-exhausted / timeout wire shape instead
 			// of a 502 (k3d run 27277793810 surfaced the memory case
@@ -390,7 +391,7 @@ func (c *rowsCursor) Next() bool {
 			// classifyDriverErr's chain (the open-time wrap site) is
 			// where it belongs, not this drain-time one. wrapThrowIf is
 			// similarly absent from this mid-stream chain already.
-			c.err = fmt.Errorf("chclient: rows.Err: %w", wrapQueryTimeout(wrapMemoryLimit(err, c.maxMemoryBytes), c.queryTimeout))
+			c.err = fmt.Errorf("chclient: rows.Err: %w", wrapQueryTimeout(wrapReadLimit(wrapMemoryLimit(err, c.maxMemoryBytes)), c.queryTimeout))
 		}
 		return false
 	}

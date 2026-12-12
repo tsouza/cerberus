@@ -21,6 +21,7 @@ import (
 	"github.com/tsouza/cerberus/internal/api/httperr"
 	"github.com/tsouza/cerberus/internal/api/reqctx"
 	"github.com/tsouza/cerberus/internal/chclient"
+	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/chsql"
 	"github.com/tsouza/cerberus/internal/engine"
 	"github.com/tsouza/cerberus/internal/logql"
@@ -795,6 +796,35 @@ func classifySentinelErr(err error) *apiError {
 			// shares with a malformed query. Say which this was; see
 			// httperr.TelemetryReason.
 			Reason: telemetry.ReasonResourceExhausted,
+		}
+	}
+	// A refusal the shared classifier recognises (httperr.ClassifyRefusal,
+	// the list every head reads):
+	//
+	//   - a ClickHouse read limit (codes 158 and 307, an operator-set
+	//     max_rows_to_read / max_bytes_to_read) answers 422
+	//     errorType=execution with the text every head uses — the
+	//     query asked for more than the deployment allows, and
+	//     ClickHouse is healthy;
+	//   - the vector join's uniqueness guard answers HTTP 500, the
+	//     status reference Loki's evaluator gives a vector-vector
+	//     operation whose matching labels are not unique on one side,
+	//     with the guard named as the Prometheus head names it.
+	if r, ok := httperr.ClassifyRefusal(err); ok {
+		switch r.Kind {
+		case httperr.RefusalReadLimit:
+			return &apiError{
+				Kind:   ErrExecution,
+				Err:    errors.New(httperr.ReadLimitMessage(r)),
+				Status: http.StatusUnprocessableEntity,
+				Reason: telemetry.ReasonResourceExhausted,
+			}
+		case httperr.RefusalManyToManyMatch:
+			return &apiError{
+				Kind:   ErrInternal,
+				Err:    errors.New(chplan.ManyToManyMatchMessage),
+				Status: http.StatusInternalServerError,
+			}
 		}
 	}
 	// Wall-clock timeout: the data-plane query hit its max_execution_time

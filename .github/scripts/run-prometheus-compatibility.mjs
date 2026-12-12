@@ -553,6 +553,25 @@ async function main() {
   );
   log(`==> metadata-parity report written to ${ROOT_DIR}/metadata-parity.json`);
 
+  // Error-answer parity pass: every should_fail corpus case that pins the
+  // reference's status and errorType must get exactly that answer from both
+  // backends. See compatibility/prometheus/cmd/error-parity/main.go.
+  log('==> running error-parity driver');
+  exitOnSpawnFailure(
+    spawnSync(
+      'go',
+      [
+        'run', './compatibility/prometheus/cmd/error-parity',
+        '-source', `${ROOT_DIR}/query-corpus`,
+        '-ref', REFERENCES[0].url, '-cerberus', 'http://localhost:29091',
+        '-end', END_TIME,
+        '-report', `${ROOT_DIR}/error-parity.json`,
+      ],
+      { stdio: 'inherit' },
+    ),
+    'error-parity driver',
+  );
+
   // Build + run the in-tree scorer once per reference. Each run reads its
   // report and writes the shields.io endpoint-badge compat-score JSON plus
   // the per-case parity roster under its own head. Its own exit is

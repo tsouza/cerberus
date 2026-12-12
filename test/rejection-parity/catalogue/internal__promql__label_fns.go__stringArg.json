@@ -5,7 +5,7 @@
       "site": "internal/promql/label_fns.go:stringArg#4c3f7595",
       "message": "promql: %s(%s) requires a string literal, got %T",
       "class": "internal",
-      "rationale": "The parser typechecker admits only string literals in string-typed argument slots; PromQL has no other string-producing expression. labelJoinAttributesBuilder and labelReplaceAttributesBuilder receive the same parsed arguments previously validated by the expression helpers.",
+      "rationale": "The parser typechecker admits only string-typed expressions in string-typed argument slots, and PromQL's only string-typed expression is a string literal, possibly parenthesised, which tryStringLiteral unwraps. labelJoinAttributesBuilder and labelReplaceAttributesBuilder receive the same parsed arguments previously validated by the expression helpers.",
       "evidence": {
         "guard": [
           "if !ok"
@@ -18,7 +18,8 @@
         ],
         "cited": [
           "labelJoinAttributesBuilder",
-          "labelReplaceAttributesBuilder"
+          "labelReplaceAttributesBuilder",
+          "tryStringLiteral"
         ]
       }
     }

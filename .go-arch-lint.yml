@@ -347,6 +347,7 @@ deps:
   httperr:
     mayDependOn:
       - chclient
+      - chplan
 
   # QL layers parse upstream syntax and lower to chplan. The LogQL
   # adapter has migrated to the engine.Lang interface, so it depends

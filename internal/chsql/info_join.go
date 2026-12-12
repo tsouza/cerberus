@@ -78,7 +78,7 @@ func (e *emitter) emitInfoJoin(j *chplan.InfoJoin) error {
 		return fmt.Errorf("%w: InfoJoin.IdentityLabels empty", ErrUnsupported)
 	}
 
-	leftFrag, err := e.subqueryFrag(j.Input)
+	leftFrag, err := e.infoJoinBaseFrag(j)
 	if err != nil {
 		return err
 	}
@@ -123,6 +123,34 @@ func (e *emitter) emitInfoJoin(j *chplan.InfoJoin) error {
 		sb.Having(infoConflictGuardFrag(j))
 	}
 	return e.emitSelect(sb)
+}
+
+// infoJoinBaseFrag renders the join's base side (L). A float base whose
+// own SELECT is a derived shape — a name-dropping range function such as
+// `rate(m[5m])`, or an aggregation — exposes no MetricName column (and, in
+// instant mode, no timestamp), so it is read through the canonical
+// quartet projection a VectorSetOp arm takes ([canonicalSampleQuartetFrags]):
+// the empty name such a series carries, and its anchor or the synthesised
+// instant timestamp. Every other base already exposes the four columns.
+func (e *emitter) infoJoinBaseFrag(j *chplan.InfoJoin) (Frag, error) {
+	base, err := e.subqueryFrag(j.Input)
+	if err != nil {
+		return nil, err
+	}
+	cols := chplan.SampleColumns{
+		MetricName: j.MetricNameColumn,
+		Attributes: j.AttributesColumn,
+		Timestamp:  j.TimestampColumn,
+		Value:      j.ValueColumn,
+	}
+	if j.Histogram || !chplan.IsDerivedShape(j.Input, cols) {
+		return base, nil
+	}
+	quartet, err := canonicalSampleQuartetFrags(cols, j.Input)
+	if err != nil {
+		return nil, err
+	}
+	return NewQuery().Select(quartet...).From(base).Frag(), nil
 }
 
 // infoJoinHistogramCols lists the nine fixed chplan.Histogram*Column

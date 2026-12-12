@@ -65,13 +65,14 @@ func TelemetryReason(err error) string {
 	// sentinel is disjoint from DeadlineExceeded above.
 	case errors.Is(err, context.Canceled):
 		return telemetry.ReasonCanceled
-	// The three per-query budgets: the row-count sample budget, the
-	// wide-projection drain-byte budget, and ClickHouse's own memory-limit
-	// abort (code 241). Exactly the set the Tempo head already folds into
-	// ErrClassResourceExhausted.
+	// The per-query budgets: the row-count sample budget, the
+	// wide-projection drain-byte budget, ClickHouse's own memory-limit
+	// abort (code 241) and its read limits (codes 158 and 307). Exactly
+	// the set the Tempo head folds into ErrClassResourceExhausted.
 	case errors.Is(err, chclient.ErrTooManySamples),
 		errors.Is(err, chclient.ErrDrainBytesExceeded),
-		errors.Is(err, chclient.ErrMemoryLimitExceeded):
+		errors.Is(err, chclient.ErrMemoryLimitExceeded),
+		errors.Is(err, chclient.ErrReadLimitExceeded):
 		return telemetry.ReasonResourceExhausted
 	default:
 		return ""

@@ -92,12 +92,9 @@ func lowerCountValuesOverMixedExpHistogramSetOp(agg *parser.AggregateExpr, b *pa
 	if b.ReturnBool {
 		return nil, fmt.Errorf("promql: 'bool' modifier is only allowed on comparison binary ops")
 	}
-	label, ok := tryStringLiteral(agg.Param)
-	if !ok {
-		return nil, fmt.Errorf("promql: count_values requires a string-literal label name as the first arg")
-	}
-	if label == "" {
-		return nil, fmt.Errorf("promql: count_values requires a non-empty label name")
+	label, err := countValuesLabel(agg)
+	if err != nil {
+		return nil, err
 	}
 
 	histForAgg, floatForAgg, err := shadowResolveMixedExpHistogramOperands(b, s, ctx)

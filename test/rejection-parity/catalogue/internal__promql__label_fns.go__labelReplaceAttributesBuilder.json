@@ -36,6 +36,7 @@
           "past returning if err != nil",
           "past returning if err != nil",
           "past returning if err != nil",
+          "past returning if err := checkLabelReplaceArgs(dst, regex); err != nil",
           "if err != nil"
         ],
         "callers": [

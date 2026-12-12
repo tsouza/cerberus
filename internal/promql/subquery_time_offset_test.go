@@ -94,8 +94,8 @@ func TestLowerOuterRangeFnOverSubquery_WidensInnerByOffsetPlusRange(t *testing.T
 			t.Fatal("no inner RangeWindow found under outer.Input")
 		}
 		wantStart := start.Add(-offset - subRange)
-		if !inner.Start.Equal(wantStart) {
-			t.Errorf("inner.Start = %s, want %s (start - offset - subRange)", inner.Start, wantStart)
+		if got := innerReadStart(inner); !got.Equal(wantStart) {
+			t.Errorf("inner read start = %s, want %s (start - offset - subRange)", got, wantStart)
 		}
 	})
 
@@ -115,8 +115,8 @@ func TestLowerOuterRangeFnOverSubquery_WidensInnerByOffsetPlusRange(t *testing.T
 			t.Fatal("no inner RangeWindow found under outer.Input")
 		}
 		wantStart := evalTS.Add(-offset - subRange)
-		if !inner.Start.Equal(wantStart) {
-			t.Errorf("inner.Start = %s, want %s (evalTS - offset - subRange)", inner.Start, wantStart)
+		if got := innerReadStart(inner); !got.Equal(wantStart) {
+			t.Errorf("inner read start = %s, want %s (evalTS - offset - subRange)", got, wantStart)
 		}
 	})
 }
@@ -276,4 +276,11 @@ func firstStepGrid(plan chplan.Node) *chplan.StepGrid {
 		}
 	}
 	return nil
+}
+
+// innerReadStart is the first anchor an inner spine RangeWindow publishes
+// under `anchor_ts`: its grid start less its own Offset, which is what the
+// reducer over it reads.
+func innerReadStart(rw *chplan.RangeWindow) time.Time {
+	return rw.Start.Add(-rw.Offset)
 }
