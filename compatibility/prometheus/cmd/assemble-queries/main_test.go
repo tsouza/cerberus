@@ -126,11 +126,17 @@ func TestRunLeavesOutDeclaredDifferences(t *testing.T) {
 			if len(excluded) == 0 {
 				t.Fatalf("no query is declared different from %s; the run would leave nothing out", reference)
 			}
+			// The tester's document carries the upstream case fields only:
+			// a case's error expectation is cerberus's (cmd/error-parity).
 			var want []querycorpus.Case
 			for _, c := range all {
 				if !excluded[c.Query] {
+					c.ExpectStatus, c.ExpectErrorType = 0, ""
 					want = append(want, c)
 				}
+			}
+			if bytes.Contains(raw, []byte("expect_status")) || bytes.Contains(raw, []byte("expect_error_type")) {
+				t.Fatalf("the document for %s carries a cerberus-only key the upstream tester refuses", reference)
 			}
 			if !reflect.DeepEqual(got.TestCases, want) {
 				t.Fatalf("assembled %d cases, want the %d corpus cases not declared different from %s", len(got.TestCases), len(want), reference)

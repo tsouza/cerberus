@@ -114,6 +114,17 @@ func Load(dir string) ([]byte, []Case, error) {
 	return upstream, cases, nil
 }
 
+// UpstreamDocument renders cases as a promql-compliance-tester document: the
+// test_cases list in the tester's own case shape, without the cerberus-only
+// keys ([cerberusOnlyKeys]) the tester refuses.
+func UpstreamDocument(cases []Case) ([]byte, error) {
+	out := make([]upstreamCase, len(cases))
+	for i, c := range cases {
+		out[i] = upstreamCase{Query: c.Query, VariantArgs: c.VariantArgs, ShouldFail: c.ShouldFail}
+	}
+	return yaml.Marshal(upstreamDocument{TestCases: out})
+}
+
 // upstreamDocumentFrom drops the lines carrying a cerberus-only key from the
 // assembled corpus and proves the result decodes as an upstream document
 // with no unknown field.
