@@ -34,7 +34,10 @@ import (
 // siblings and of its children, its rootedness, and one flag per distinct
 // operand. The steps are an arrayFold over one array literal, one integer
 // per run of one step repeated, so the statement writes each distinct
-// operand's filter and each run in a few bytes. A run applies its step up to
+// operand's filter and each run in a few bytes. A step reads its operand's
+// flags once (spansetChain.fold), so that no lambda iterating over the
+// chain's runs or a trace's spans copies every operand's flags at each
+// element. A run applies its step up to
 // spansetFoldSettleSteps times and reads whether the spans have settled,
 // which a run of one relation over one operand does within a few steps; it
 // applies the rest of the run only where they have not.
@@ -121,6 +124,9 @@ type spansetChain struct {
 	// rows keeps its spans in (StructuralJoin.RowsStartNano), the one
 	// window every such relation of the chain reads; nil for none.
 	rows *[2]int64
+	// capturedOperands is the most distinct operands whose flags the fold
+	// reads from each span's flags (maxCapturedFoldOperands).
+	capturedOperands int
 }
 
 // maxRelationalSpansetChain is the most operations a chain the fold can
@@ -326,7 +332,7 @@ func (e *emitter) spansetChainOf(n chplan.Node) (*spansetChain, bool) {
 // over the first operand base, or reports the index in spine of the
 // relation it stopped at.
 func readSpansetChain(spine []chplan.Node, base chplan.Node) (*spansetChain, int) {
-	c := &spansetChain{top: spine[0]}
+	c := &spansetChain{top: spine[0], capturedOperands: maxCapturedFoldOperands}
 	var ok bool
 	if c.first, ok = c.operand(base); !ok {
 		return nil, len(spine) - 1
@@ -631,6 +637,9 @@ const (
 	foldParents = "_sf_parents"
 	foldSpans   = "_sf_spans"
 	foldFlags   = "_sf_flags"
+	foldInRows  = "_sf_in_rows"
+	foldRuns    = "_sf_runs"
+	foldRunOf   = "_sf_run_flags"
 	foldCount   = "_sf_count"
 	foldBySpan  = "_sf_by_span"
 	foldStarts  = "_sf_starts"
@@ -918,7 +927,11 @@ func (e *emitter) writtenFoldInputs(c *spansetChain) (foldInputs, error) {
 // each reading. With prune, the operands' rows also hold the disjunction of
 // the operands' predicates (operandMarks.pruning), a second writing of each,
 // which ClickHouse reads to prune what it scans as it reads
-// writtenFoldInputs'; without it, those reads prune by the gates alone.
+// writtenFoldInputs'; without it, those reads prune by the gates alone, and
+// the marks write each run of operands of one comparison template as one
+// array expression over their literals (emitter.ownMarks), as the compact
+// form writes them: they prune nothing, and ClickHouse analyses the one
+// expression in a fraction of the time it analyses a comparison per operand.
 func (e *emitter) sharedFoldInputs(prune bool) func(*spansetChain) (foldInputs, error) {
 	return func(c *spansetChain) (foldInputs, error) {
 		var window []Frag
@@ -987,7 +1000,7 @@ func (e *emitter) sharedFoldInputs(prune bool) func(*spansetChain) (foldInputs, 
 		if err != nil {
 			return foldInputs{}, err
 		}
-		body, err := e.markedRows(c, m, from, window)
+		body, err := e.markedRows(c, m, from, window, !prune)
 		if err != nil {
 			return foldInputs{}, err
 		}
@@ -1006,14 +1019,15 @@ func (e *emitter) sharedFoldInputs(prune bool) func(*spansetChain) (foldInputs, 
 }
 
 // markedRows renders the rows of from within window with their marks: each
-// operand's own conjuncts (ownMarks), gated by the gate its operand reads, 1
-// or 0 whatever the predicate's type, NULL reading as 0, as the if of a flag
-// column reads it. A gate is computed once for a row, in a column beneath
-// the marks (gateColumn): a lambda computes what it reads of its row once
-// for each element. The declaration counts no physical scan: each reading
-// of it carries the rendering's.
-func (e *emitter) markedRows(c *spansetChain, m operandMarks, from Frag, window []Frag) (PreRenderedSQL, error) {
-	params, arrays := []string{"_sf_m"}, []Frag{e.ownMarks(m.own)}
+// operand's own conjuncts (ownMarks, a run of one comparison template as an
+// array expression over its literals where listed is set), gated by the
+// gate its operand reads, 1 or 0 whatever the predicate's type, NULL
+// reading as 0, as the if of a flag column reads it. A gate is computed
+// once for a row, in a column beneath the marks (gateColumn): a lambda
+// computes what it reads of its row once for each element. The declaration
+// counts no physical scan: each reading of it carries the rendering's.
+func (e *emitter) markedRows(c *spansetChain, m operandMarks, from Frag, window []Frag, listed bool) (PreRenderedSQL, error) {
+	params, arrays := []string{"_sf_m"}, []Frag{e.ownMarks(m.own, listed)}
 	mark := Frag(BareIdent("_sf_m"))
 	var gate Frag
 	switch {
@@ -1293,27 +1307,106 @@ func exprFrag(x chplan.Expr) Frag {
 // keeps, from nodes, whose rows carry each span's flags as marks. Each layer
 // reads the columns the one beneath it computes: ClickHouse writes an alias
 // out where it is read, so a lambda reading an alias of its own SELECT would
-// analyse the alias's whole expression again at every read.
+// analyse the alias's whole expression again at every read, and would copy
+// what the alias reads for each element it iterates over.
 func (c *spansetChain) foldSpans(nodes *QueryBuilder, marks Frag) *QueryBuilder {
 	x := BareIdent("_sf_x")
 	byTrace := NewQuery().
 		Select(Col(foldTrace), As(Call("arraySort", Call("groupArray", Tuple(Col(foldParent), Col(foldSpan), marks))), foldNodes)).
 		From(nodes.Frag()).
 		GroupBy(Col(foldTrace))
-	flagIndex := BareIdent("_sf_j")
-	split := foldSelect(
-		byTrace,
+	cols := []Frag{
 		Col(foldTrace),
 		As(Call("arrayMap", foldLambda(TupleIndex(x, nodeParent), "_sf_x"), Col(foldNodes)), foldParents),
 		As(Call("arrayMap", foldLambda(TupleIndex(x, nodeSpan), "_sf_x"), Col(foldNodes)), foldSpans),
-		As(Call("arrayMap", foldLambda(Call("arrayMap", foldLambda(Subscript(TupleIndex(x, nodeFlags), flagIndex), "_sf_x"), Col(foldNodes)), "_sf_j"),
-			Call("range", InlineLit(1), InlineLit(c.flagCount()+1))), foldFlags),
+		As(Call("arrayMap", foldLambda(TupleIndex(x, nodeFlags), "_sf_x"), Col(foldNodes)), foldFlags),
 		As(Call("length", Col(foldNodes)), foldCount),
-	)
+	}
+	if c.rows != nil {
+		cols = append(cols, As(Call("arrayMap", foldLambda(Subscript(TupleIndex(x, nodeFlags), InlineLit(len(c.operands)+1)), "_sf_x"), Col(foldNodes)), foldInRows))
+	}
+	split := foldSelect(byTrace, cols...)
+	if c.runFlagsRead() {
+		runs := c.packedRuns()
+		split = foldSelect(split, append(keepCols(append(c.spanColumns(), foldParents, foldCount)...),
+			As(Array(runs...), foldRuns), As(c.runFlags(), foldRunOf))...)
+	}
 	if !c.structural {
 		return foldSelect(split, Col(foldTrace), Col(foldSpans), As(c.fold(), foldKept))
 	}
 	return foldSelect(c.tree(split), Col(foldTrace), Col(foldSpans), As(c.fold(), foldKept))
+}
+
+// maxCapturedFoldOperands is the most distinct operands whose flags the
+// fold's step reads from each span's flags, which the fold's lambda copies
+// at every step (FunctionArrayFold clones the columns a lambda captures for
+// each element): a chain of more distinct operands reads each run's
+// operand's flags, laid out run by run beforehand (runFlags), as an array the
+// fold iterates over alongside its runs, which it does not copy. The copy
+// costs each step a byte per operand and span, so a chain of distinct
+// operands past the bound would fold in time quadratic in them; the runs'
+// flags cost a byte per run and span, held for the whole fold, so a tall
+// chain repeating a few operands would hold far more than the operands'
+// flags. Measured on ClickHouse 26.8 over 300,000 spans (10,411 in the trace
+// window), the `>>` chain of 129 distinct `duration` filters folded in 282 ms
+// and 22 MB reading the spans' flags and in 309 ms and 40 MB reading the
+// runs' flags, and the chain of 1,000 `>>` over 17 filters repeated in 949
+// ms and 16 MB against 1,187 ms and 123 MB; at 300 distinct filters the two
+// took 2.8 and 2.6 s, and at 1,000 11.8 and 4.7 s.
+const maxCapturedFoldOperands = 128
+
+// runFlagsRead reports whether the fold reads each run's operand's flags
+// from the runs' flags (runFlags) rather than from each span's flags.
+func (c *spansetChain) runFlagsRead() bool {
+	return len(c.operands) > c.capturedOperands
+}
+
+// spanColumns are a trace's spans and their flags, and the spans'
+// statement-window flags when a relation keeps its spans in it.
+func (c *spansetChain) spanColumns() []string {
+	cols := []string{foldTrace, foldSpans, foldFlags}
+	if c.rows != nil {
+		cols = append(cols, foldInRows)
+	}
+	return cols
+}
+
+// foldColumns are the columns of a trace the layers beneath the fold carry
+// to it: spanColumns, and the runs and their flags where the fold reads
+// them.
+func (c *spansetChain) foldColumns() []string {
+	cols := c.spanColumns()
+	if c.runFlagsRead() {
+		cols = append(cols, foldRuns, foldRunOf)
+	}
+	return cols
+}
+
+// spanFlags renders, from each span's flags, the array of the flag at
+// position k (k from 1) of every span: an operand's flags, or the
+// statement-window flags.
+func spanFlags(k Frag) Frag {
+	m := BareIdent("_sf_m")
+	return Call("arrayMap", foldLambda(Subscript(m, k), "_sf_m"), Col(foldFlags))
+}
+
+// runFlags renders the flags of each run's operand, run by run: each
+// span's flags laid out operand by operand, the first operand's of every
+// span, then the second's, by sorting them on their position in that order,
+// and the operand's range of them for each run. It reads the spans' flags
+// and the runs as columns of the layer beneath it, and every lambda it
+// writes reads nothing of the trace but its span count.
+func (c *spansetChain) runFlags() Frag {
+	flags := int64(c.flagCount())
+	n := Col(foldCount)
+	i, r := BareIdent("_sf_i"), BareIdent("_sf_run")
+	position := Call("toUInt32", Add(Mul(Mod(i, InlineLit(flags)), n), Call("intDiv", i, InlineLit(flags))))
+	byOperand := Call("arraySort", foldLambda(BareIdent("_sf_o"), "_sf_v", "_sf_o"),
+		Call("arrayFlatten", Col(foldFlags)),
+		Call("arrayMap", foldLambda(position, "_sf_i"), Call("range", Call("toUInt32", Mul(n, InlineLit(flags))))))
+	f := c.runFields(r)
+	ranges := Call("arrayMap", foldLambda(Tuple(Add(Mul(Paren(Sub(f.operand, InlineLit(1))), n), InlineLit(1)), n), "_sf_run"), Col(foldRuns))
+	return Call("arrayReduceInRanges", InlineLit("groupArray"), ranges, byOperand)
 }
 
 // tree renders, over split's per-trace arrays, what the structural
@@ -1330,7 +1423,7 @@ func (c *spansetChain) foldSpans(nodes *QueryBuilder, marks Frag) *QueryBuilder 
 //   - _sf_rooted, whether a span is reachable from a root within the cap.
 func (c *spansetChain) tree(split *QueryBuilder) *QueryBuilder {
 	i, p, s, g := BareIdent("_sf_i"), BareIdent("_sf_p"), BareIdent("_sf_s"), BareIdent("_sf_g")
-	keep := []string{foldTrace, foldSpans, foldFlags}
+	keep := c.foldColumns()
 	positions := foldRange(Col(foldCount))
 	// The positions sorted by SpanId, and where each parent's group of
 	// children starts.
@@ -1385,44 +1478,78 @@ func (c *spansetChain) tree(split *QueryBuilder) *QueryBuilder {
 	)...)
 }
 
-// fold renders the spans the chain keeps of each trace: an arrayFold over
-// the runs of its steps, from the first operand's spans, each run applied as
-// settleRun applies it. Each run is one integer of an array literal, its
+// The radix of each field of a packed run below its count (packedRuns):
+// the window bit; the operand's index from 1 and the operation's code from 1
+// take radixes the chain's sizes set.
+const windowRadix = 2
+
+// packedRuns renders the runs of the chain's steps, each one integer, its
 // operation, operand, statement-window bit and count packed in mixed radix,
 // so a run writes a few bytes however many runs the chain holds.
-func (c *spansetChain) fold() Frag {
-	// The radix of each packed field: the window bit, the operand's index
-	// from 1, the operation's code from 1; the count is the rest.
-	const windowRadix = 2
-	operandRadix := int64(c.flagCount() + 1)
-	opRadix := int64(len(spansetFoldOps) + 1)
+func (c *spansetChain) packedRuns() []Frag {
+	operandRadix, opRadix := c.runRadixes()
 	runs := make([]Frag, len(c.steps))
 	for i, st := range c.steps {
 		packed := ((int64(st.count)*opRadix+int64(st.op))*operandRadix+int64(st.operand+1))*windowRadix + int64(st.rows)
 		runs[i] = InlineLit(packed)
 	}
-	r := BareIdent("_sf_run")
+	return runs
+}
+
+// runRadixes are the radixes of a packed run's operand and operation.
+func (c *spansetChain) runRadixes() (operandRadix, opRadix int64) {
+	return int64(c.flagCount() + 1), int64(len(spansetFoldOps) + 1)
+}
+
+// runFields are the fields of a packed run: its operation's code, its
+// operand's index from 1, its count, and its statement-window bit, nil when
+// no relation keeps its spans in the statement window.
+type runFields struct {
+	op, operand, count, rows Frag
+}
+
+// runFields reads the packed run r.
+func (c *spansetChain) runFields(r Frag) runFields {
+	operandRadix, opRadix := c.runRadixes()
 	field := func(below, radix int64) Frag {
 		return Mod(Call("intDiv", r, InlineLit(below)), InlineLit(radix))
 	}
-	rows := Frag(nil)
-	if c.rows != nil {
-		rows = Mod(r, InlineLit(windowRadix))
+	f := runFields{
+		operand: field(windowRadix, operandRadix),
+		op:      field(windowRadix*operandRadix, opRadix),
+		count:   Call("intDiv", r, InlineLit(windowRadix*operandRadix*opRadix)),
 	}
-	operand := field(windowRadix, operandRadix)
-	op := field(windowRadix*operandRadix, opRadix)
-	count := Call("intDiv", r, InlineLit(windowRadix*operandRadix*opRadix))
-	run := c.settleRun(BareIdent("_sf_x"), op, operand, count, rows)
-	return Call("arrayFold", foldLambda(run, "_sf_x", "_sf_run"), Array(runs...),
-		Subscript(Col(foldFlags), InlineLit(c.first+1)))
+	if c.rows != nil {
+		f.rows = Mod(r, InlineLit(windowRadix))
+	}
+	return f
 }
 
-// settleRun renders the spans count applications of the step (op over the
-// operand at index operand) give the spans x: up to spansetFoldSettleSteps
-// applications, then, where the spans have settled into a fixed set or a
-// cycle of settleCycle, the spans the rest of the run would reach, and the
-// rest of the run applied one step at a time elsewhere.
-func (c *spansetChain) settleRun(x, op, operand, count, rows Frag) Frag {
+// fold renders the spans the chain keeps of each trace: an arrayFold over
+// the runs of its steps, from the first operand's spans, each run applied as
+// settleRun applies it over its operand's flags. The fold reads those flags
+// once for each run, and nothing in it copies every operand's flags at each
+// step: up to maxCapturedFoldOperands distinct operands, from each span's
+// flags; past it, as the element of the runs' flags (runFlags) the fold
+// iterates over alongside the runs.
+func (c *spansetChain) fold() Frag {
+	r, x, rhs := BareIdent("_sf_run"), BareIdent("_sf_x"), BareIdent("_sf_operand")
+	f := c.runFields(r)
+	first := spanFlags(InlineLit(c.first + 1))
+	run := c.settleRun(x, f, rhs)
+	if c.runFlagsRead() {
+		return Call("arrayFold", foldLambda(run, "_sf_x", "_sf_run", "_sf_operand"), Col(foldRuns), Col(foldRunOf), first)
+	}
+	return Call("arrayFold", foldLambda(foldBind("_sf_operand", spanFlags(f.operand), run), "_sf_x", "_sf_run"), Array(c.packedRuns()...), first)
+}
+
+// settleRun renders the spans the run f gives the spans x, its operand's
+// spans flagged by operand: up to spansetFoldSettleSteps applications of its
+// step, then, where the spans have settled into a fixed set or a cycle of
+// settleCycle, the spans the rest of the run would reach, and the rest of
+// the run applied one step at a time elsewhere.
+func (c *spansetChain) settleRun(x Frag, f runFields, operand Frag) Frag {
+	op, count, rows := f.op, f.count, f.rows
 	settle := Call("least", count, InlineLit(spansetFoldSettleSteps))
 	rest := Paren(Sub(count, settle))
 	st := BareIdent("_sf_st")
@@ -1442,8 +1569,8 @@ func (c *spansetChain) settleRun(x, op, operand, count, rows Frag) Frag {
 }
 
 // step renders the spans one step gives the spans l: the operation op over l
-// and the spans of the operand at index operand, those in the statement
-// window where rows, when not nil, is 1.
+// and the operand's spans, flagged by operand, those in the statement window
+// where rows, when not nil, is 1.
 func (c *spansetChain) step(l, op, operand, rows Frag) Frag {
 	L, R, XR := BareIdent("_sf_lhs"), BareIdent("_sf_rhs"), BareIdent("_sf_gated")
 	branches := make([]Frag, 0, 2*len(c.ops))
@@ -1460,11 +1587,11 @@ func (c *spansetChain) step(l, op, operand, rows Frag) Frag {
 	}
 	if rows != nil {
 		out, in := BareIdent("_sf_out"), BareIdent("_sf_u")
-		inRows := Subscript(Col(foldFlags), InlineLit(len(c.operands)+1))
+		inRows := Col(foldInRows)
 		body = foldBind("_sf_out", body, If(Eq(rows, InlineLit(1)),
 			Call("arrayMap", foldLambda(And(in, BareIdent("_sf_v")), "_sf_u", "_sf_v"), out, inRows), out))
 	}
-	return Subscript(Call("arrayMap", foldLambda(body, "_sf_lhs", "_sf_rhs"), Array(l), Array(Subscript(Col(foldFlags), operand))), InlineLit(1))
+	return Subscript(Call("arrayMap", foldLambda(body, "_sf_lhs", "_sf_rhs"), Array(l), Array(operand)), InlineLit(1))
 }
 
 // operation renders the spans the operation coded code keeps of l and r,
