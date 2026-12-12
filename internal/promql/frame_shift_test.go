@@ -264,8 +264,8 @@ func TestFrameShift_RunsOfOneInstant(t *testing.T) {
 // TestFrameShift_RunsOfOneLongStep pins a split range whose step is too
 // long for any frame to hold its margins: two steps of about 292 years
 // span the stored range from a first step whose window and step reach
-// below the floor, and each run of one instant is lowered at
-// [oneInstantStep].
+// below the floor, and each run of one instant is lowered as the instant
+// query at that instant ([lowerCtx.atRangeInstant]).
 func TestFrameShift_RunsOfOneLongStep(t *testing.T) {
 	start, end := time.Date(1677, 9, 21, 0, 15, 0, 0, time.UTC), instantDomainNearCeiling
 	step := time.Duration((end.UnixMilli()-start.UnixMilli())/2) * time.Millisecond
@@ -289,15 +289,15 @@ func TestFrameShift_RunsOfOneLongStep(t *testing.T) {
 		t.Fatal("no range window")
 	}
 	for _, rw := range windows {
-		if rw.Step > oneInstantStep {
-			t.Fatalf("a run's window steps by %s, want at most %s", rw.Step, oneInstantStep)
+		if rw.Step != 0 || rw.OuterRange != 0 {
+			t.Fatalf("a run's window steps by %s over %s, want the instant window of its one instant", rw.Step, rw.OuterRange)
 		}
 	}
 }
 
-// TestLowerCtx_OneInstant pins which evaluation [lowerCtx.oneInstant]
-// lowers at [oneInstantStep]: a range of one instant whose step is longer.
-func TestLowerCtx_OneInstant(t *testing.T) {
+// TestLowerCtx_AtRangeInstant pins which evaluation [lowerCtx.atRangeInstant]
+// lowers as an instant query: a range of one instant, whatever its step.
+func TestLowerCtx_AtRangeInstant(t *testing.T) {
 	at := instantDomainEvalEnd
 	const century = 100 * 365 * 24 * time.Hour
 	for _, tc := range []struct {
@@ -306,22 +306,21 @@ func TestLowerCtx_OneInstant(t *testing.T) {
 		want bool
 	}{
 		{"one instant, long step", lowerCtx{start: at, end: at, step: century}, true},
-		{"one instant, step just longer", lowerCtx{start: at, end: at, step: oneInstantStep + time.Millisecond}, true},
-		{"one instant, step of one second", lowerCtx{start: at, end: at, step: oneInstantStep}, false},
+		{"one instant, step of one second", lowerCtx{start: at, end: at, step: time.Second}, true},
 		{"two instants", lowerCtx{start: at.Add(-century), end: at, step: century}, false},
-		{"instant query", lowerCtx{end: at}, false},
+		{"instant query", lowerCtx{start: at, end: at}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := tc.ctx.oneInstant()
-			if ok != tc.want {
-				t.Fatalf("oneInstant reports %v, want %v", ok, tc.want)
+			got := tc.ctx.atRangeInstant()
+			if got.rangeInstant != tc.want {
+				t.Fatalf("atRangeInstant reports %v, want %v", got.rangeInstant, tc.want)
 			}
 			want := tc.ctx
 			if tc.want {
-				want.step = oneInstantStep
+				want.step = 0
 			}
 			if got.step != want.step || !got.start.Equal(want.start) || !got.end.Equal(want.end) {
-				t.Fatalf("oneInstant = %s..%s by %s, want %s..%s by %s", got.start, got.end, got.step, want.start, want.end, want.step)
+				t.Fatalf("atRangeInstant = %s..%s by %s, want %s..%s by %s", got.start, got.end, got.step, want.start, want.end, want.step)
 			}
 		})
 	}

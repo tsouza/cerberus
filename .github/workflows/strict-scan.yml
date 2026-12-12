@@ -295,6 +295,16 @@ jobs:
         if: matrix.shard == 'handlers'
         run: just stale-marker-flags-integration
 
+      # Every PromQL max / min reduction lets a NaN sample lose to every
+      # number, and an instant sort() / sort_desc() returns Prometheus's
+      # order on every run, checked against the Prometheus engine on the
+      # supported floor (26.3, whose max and min keep a first-read NaN) and
+      # on a 26.8 build. See
+      # internal/api/prom/handler_nan_sort_realch_integration_test.go.
+      - name: Run NaN-extreme and sort-order pins (real ClickHouse)
+        if: matrix.shard == 'handlers'
+        run: just nan-extremes-sort-integration
+
       # TestHistogram_RealExporterSchema_Integration provisions the table
       # shapes the REAL upstream clickhouseexporter creates — LowCardinality-
       # keyed attribute maps (Map(LowCardinality(String), String), not the

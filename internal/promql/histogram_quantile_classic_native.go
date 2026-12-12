@@ -193,13 +193,24 @@ func nativeClassicHistogramEligible(in classicHistogramWindowInput) bool {
 	if in.win.lookback <= 0 {
 		return false
 	}
-	return wholeSeconds(in.ctx.step) && wholeSeconds(in.win.lookback) && wholeSeconds(in.win.offset)
+	return wholeSeconds(in.ctx.step) && wholeSeconds(in.win.lookback) && wholeSeconds(in.win.offset) &&
+		wholeSecondInstant(in.ctx.start)
 }
 
 // wholeSeconds reports whether d is an exact multiple of one second — the
 // resolution every parameter of the timeSeries*ToGrid family is expressed in.
 func wholeSeconds(d time.Duration) bool {
 	return d%time.Second == 0
+}
+
+// wholeSecondInstant reports whether t falls on a whole second. The native
+// timeSeries*ToGrid family renders its grid bounds as whole-second DateTimes
+// and steps its anchors from the start bound, so a grid start (or an instant
+// anchor) inside a second moves every anchor and window edge to the second
+// before it; such a window stays on the fan-out. A later grid end inside a
+// second bounds the same anchors, so only the start is checked.
+func wholeSecondInstant(t time.Time) bool {
+	return t.Nanosecond() == 0
 }
 
 // nativeClassicHistogramNode builds the native ladder aggregate over the

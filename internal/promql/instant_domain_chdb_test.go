@@ -755,9 +755,11 @@ func TestInstantDomainParity_RangeSpanningTheDomain_ChDB(t *testing.T) {
 			if start.UnixMilli()+steps*step.Milliseconds() != end.UnixMilli() {
 				t.Fatalf("%d steps of %s from %s miss %s", steps, step, start, end)
 			}
+			// Every run is one instant, lowered as the instant query at it,
+			// whose root lists the stamped instant after the value.
 			assertRangeParity(t, `count_over_time(`+instantDomainMetric+`[5m])`, start, end, step, [][]any{
-				{map[string]string{"job": "first"}, start.Format(time.RFC3339Nano), 1.0},
-				{map[string]string{"job": "edge"}, end.Format(time.RFC3339Nano), 1.0},
+				{map[string]string{"job": "first"}, 1.0, start.Format(time.RFC3339Nano)},
+				{map[string]string{"job": "edge"}, 1.0, end.Format(time.RFC3339Nano)},
 			})
 		})
 	}

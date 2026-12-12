@@ -106,7 +106,6 @@ func (e *emitter) emitRangeWindowGridNativeInstant(r *chplan.RangeWindowGridNati
 	if r.Func == "predict_linear" {
 		gridParams = append(gridParams, InlineLit(int64(r.Scalars[0])))
 	}
-	tsAxis := nativeGridTsAxisFrag(r.Func, inputTimestamp)
 
 	innerSub, err := e.subqueryFrag(r.Input)
 	if err != nil {
@@ -115,7 +114,7 @@ func (e *emitter) emitRangeWindowGridNativeInstant(r *chplan.RangeWindowGridNati
 
 	inner := NewQuery().From(innerSub)
 	inner.Select(groupFrags...)
-	inner.Select(As(Parametric(agg.Fn, gridParams, tsAxis, Col(inputValueColumn)), nativeGridArrayAlias))
+	inner.Select(As(nativeGridArrayFrag(r.Func, agg.Fn, gridParams, inputTimestamp, inputValueColumn), nativeGridArrayAlias))
 	// Prune the inner scan to the SAME single-window bound the matrix
 	// emitter uses (Anchor for both the start and end of the pruning span),
 	// so ClickHouse skips granules outside the eval window instead of

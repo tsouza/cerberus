@@ -19,6 +19,11 @@ const (
 	// own; Args on the owning AggFunc still lists every argument
 	// (including cond) positionally.
 	CombIf AggCombinator = "If"
+
+	// CombOrNull is CH's `-OrNull` combinator: the base aggregate answers
+	// NULL rather than its type's default when it consumed no row — with
+	// CombIf before it, when no row met the condition.
+	CombOrNull AggCombinator = "OrNull"
 )
 
 // AggFunc is one aggregate-function call in an Aggregate node's projection
