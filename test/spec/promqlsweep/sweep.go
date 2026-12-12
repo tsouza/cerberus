@@ -28,7 +28,6 @@ package promqlsweep
 import (
 	"context"
 	"database/sql"
-	"slices"
 	"testing"
 	"time"
 
@@ -133,7 +132,9 @@ func lowerEmitRangeStep(t *testing.T, ctx context.Context, expr parser.Expr, T t
 	if err != nil {
 		t.Fatalf("emit range-step @%s: %v", T.Format(time.RFC3339), err)
 	}
-	return sql, args
+	// A range of one instant also reports its instant as each row's
+	// timestamp; the sweep compares the series and their values alone.
+	return "SELECT `Attributes`, `Value` FROM (" + sql + ")", args
 }
 
 // sweepServerNow is the deterministic stand-in for ClickHouse's
@@ -156,13 +157,6 @@ func lowerEmitRangeStep(t *testing.T, ctx context.Context, expr parser.Expr, T t
 // buggy window back onto T and mask the very bug under test (exactly the
 // substituteNow64-pins-one-fixed-literal gap that let rc.8 ship).
 var sweepServerNow = time.Date(2027, 6, 16, 12, 0, 0, 0, time.UTC)
-
-// sweepAttributesColumn and sweepValueColumn are the result columns the
-// sweep reads, the default OTel-CH metrics schema's.
-var (
-	sweepAttributesColumn = schema.DefaultOTelMetrics().AttributesColumn
-	sweepValueColumn      = schema.DefaultOTelMetrics().ValueColumn
-)
 
 // runInstant executes a lowered+emitted instant query against `db`,
 // splicing [sweepServerNow] in place of any residual `now64(...)` via
@@ -194,29 +188,22 @@ func runInstant(t *testing.T, db *sql.DB, sqlText string, args []any, T time.Tim
 	}
 	defer func() { _ = rows.Close() }()
 
-	// The rows carry the Map `Attributes` (rewritten server-side to
-	// toJSONString) and the float `Value`; a range of one instant also
-	// reports its instant as each row's timestamp. Both are read by name.
-	columns, err := rows.Columns()
-	if err != nil {
-		t.Fatalf("columns @%s: %v", T.Format(time.RFC3339), err)
-	}
-	attributes, value := slices.Index(columns, sweepAttributesColumn), slices.Index(columns, sweepValueColumn)
-	if attributes < 0 || value < 0 {
-		t.Fatalf("instant rows @%s list %v, want %s and %s", T.Format(time.RFC3339), columns, sweepAttributesColumn, sweepValueColumn)
-	}
+	// The instant range-vector projection is two columns: the Map
+	// `Attributes` (rewritten server-side to toJSONString) and the
+	// float `Value`.
+	const projCols = 2
 	out := evalInstantResult{T: T}
 	for rows.Next() {
-		cells := make([]any, len(columns))
-		ptrs := make([]any, len(columns))
+		cells := make([]any, projCols)
+		ptrs := make([]any, projCols)
 		for i := range cells {
 			ptrs[i] = &cells[i]
 		}
 		if err := rows.Scan(ptrs...); err != nil {
 			t.Fatalf("scan instant row @%s: %v", T.Format(time.RFC3339), err)
 		}
-		labels, _ := spec.DecodeCell(cells[attributes], false).(map[string]any)
-		val := toFloat64Cell(t, spec.DecodeCell(cells[value], false))
+		labels, _ := spec.DecodeCell(cells[0], false).(map[string]any)
+		val := toFloat64Cell(t, spec.DecodeCell(cells[1], false))
 		out.Rows = append(out.Rows, evalInstantRow{Labels: labels, Value: val})
 	}
 	if err := testsql.TolerantRowsErr(rows.Err()); err != nil {
