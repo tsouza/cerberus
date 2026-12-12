@@ -115,6 +115,7 @@ func run() error {
 		scorePath  = flag.String("score", "", "shields.io endpoint-badge score JSON output (required)")
 		casesPath  = flag.String("cases", "", "per-case parity sidecar JSON output (required)")
 		label      = flag.String("label", "PromQL compat", "badge label text")
+		head       = flag.String("head", defaultHeadName, "parity head the cases are recorded under (run-prometheus-compatibility.mjs REFERENCES names one per reference server)")
 	)
 	flag.Parse()
 
@@ -137,7 +138,7 @@ func run() error {
 	if err := score.Write(*scorePath, s); err != nil {
 		return fmt.Errorf("write score: %w", err)
 	}
-	if err := score.WriteCases(*casesPath, headName, caseSet(env.Results)); err != nil {
+	if err := score.WriteCases(*casesPath, *head, caseSet(env.Results)); err != nil {
 		return fmt.Errorf("write cases: %w", err)
 	}
 
@@ -148,10 +149,12 @@ func run() error {
 	return nil
 }
 
-// headName is the harness identifier the ratchet keys its baseline
-// entry on; it must match compatibility/parity-baseline/'s reconstructed
-// heads.<name> and the workflow's HEAD env var.
-const headName = "prometheus"
+// defaultHeadName is the harness identifier the ratchet keys the corpus run
+// against Prometheus with its default flags on. Every head the scorer
+// writes must match compatibility/parity-baseline/'s reconstructed
+// heads.<name> and the workflow's HEAD env var; the ratchet rejects any
+// other.
+const defaultHeadName = "prometheus"
 
 // caseSet reduces the report rows to (identity, agreed) pairs. Every
 // row becomes a case — including the ones that diverged, because the

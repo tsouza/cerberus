@@ -13,7 +13,7 @@ import (
 // NewExplainLang builds an engine.Lang for offline instant explain — the
 // migration preview's read-only "what SQL would cerberus run for this PromQL"
 // path. It reuses the exact unexported lang adapter the HTTP handler drives, so
-// ProjectSamples and Parse (parser options, dotted-name rewrite, lowering) are
+// ProjectSamples and Parse (parser options, lowering) are
 // the production ones.
 //
 // precision is the metrics timestamp precision the SQL renders for. The server

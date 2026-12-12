@@ -25,7 +25,7 @@ export const DEFAULT_BASELINE = 'compatibility/parity-baseline';
 export const SCHEMA_VERSION = 1;
 export const HASH_ALGORITHM = 'sha256-first-32-bits-modulo-v1';
 export const BUCKET_COUNT = 64;
-export const SUPPORTED_HEADS = ['prometheus', 'loki', 'tempo', 'tempo-grpc'];
+export const SUPPORTED_HEADS = ['prometheus', 'prometheus-unquoted-names', 'loki', 'tempo', 'tempo-grpc'];
 
 const MANIFEST_NAME = 'manifest.json';
 const BUCKET_SUFFIX = '.json';

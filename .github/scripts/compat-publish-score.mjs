@@ -36,7 +36,7 @@
 // exit path.
 //
 // Env contract:
-//   HEAD  head name; names the badge file badges/<HEAD>.json (prometheus|tempo|loki)
+//   HEAD  head name; names the badge file badges/<HEAD>.json (prometheus|prometheus-unquoted-names|tempo|loki)
 //   SRC   path to that head's compat-score.json
 //
 // The workflow gates the step with `if: github.event_name == 'push' &&

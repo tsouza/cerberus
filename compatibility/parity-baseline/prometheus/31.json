@@ -3,6 +3,7 @@
   "head": "prometheus",
   "bucket": "31",
   "cases": [
+    "# don't count health checks\ndemo_memory_usage_bytes{instance=~'nothing|demo.promlabs.com:10000'}",
     "absent(sum(demo_memory_usage_bytes))",
     "changes(demo_batch_last_success_timestamp_seconds[5m])",
     "clamp(demo_memory_usage_bytes, 0, 1)",

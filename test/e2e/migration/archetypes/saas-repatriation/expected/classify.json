@@ -12,7 +12,7 @@
       "source": "dashboard:test/e2e/migration/archetypes/saas-repatriation/dashboards/checkout.json/Latency anomalies/A",
       "kind": "panel",
       "bucket": "unsupported",
-      "construct": "engine: parse: 1:47: parse error: unexpected character inside braces: ':'",
+      "construct": "engine: parse: 1:35: parse error: unexpected character inside braces: ':'",
       "risky": false
     },
     {
@@ -38,7 +38,7 @@
       "source": "rule:test/e2e/migration/archetypes/saas-repatriation/rules/repatriated.yaml/repatriated/DatadogMonitorParity",
       "kind": "alert",
       "bucket": "unsupported",
-      "construct": "engine: parse: 1:33: parse error: unexpected character inside braces: '*'",
+      "construct": "engine: parse: 1:21: parse error: unexpected character inside braces: '*'",
       "risky": false
     },
     {

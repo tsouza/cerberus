@@ -172,9 +172,8 @@ func lokiOpenStringState(ch byte) lokiStringState {
 	panic("lokiOpenStringState: not a string opener")
 }
 
-// lokiStringState mirrors stringState in internal/api/prom/dotted_names.go —
-// duplicated here so the LogQL rewrite has no cross-package coupling
-// and the two heads can evolve independently.
+// lokiStringState tracks which (if any) string literal the LogQL rewrite
+// is currently inside.
 type lokiStringState int
 
 const (

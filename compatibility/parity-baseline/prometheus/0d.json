@@ -13,6 +13,7 @@
     "demo_memory_usage_bytes + 1.2345",
     "demo_memory_usage_bytes and demo_sparse_memory_bytes",
     "demo_num_cpus - on(instance) demo_num_cpus",
+    "demo_num_cpus > bool.5",
     "hour(avg_over_time({__name__=~\"demo_disk_usage_bytes|demo_disk_total_bytes\"}[15s]))",
     "irate(demo_cpu_usage_seconds_total[15s])",
     "last_over_time(demo_memory_usage_bytes[5m] offset -1m)",

@@ -866,17 +866,15 @@ func (h *Handler) withSampleDrainBudget(ctx context.Context) context.Context {
 // QL identifier and the (truncated) query string land on the span as
 // `cerberus.ql` + `cerberus.query`.
 //
-// Before parsing, the query passes through normalizeDottedSelectors,
-// which rewrites OTel-style dotted metric names (e.g.
-// `http.server.request.duration`) to the explicit `{__name__="..."}`
-// form. PromQL's parser only accepts ASCII identifiers in selector
-// position; the rewrite lets users keep typing the OTel name they see
-// in Grafana's metric picker without a 400 parse error.
+// The parser reads the query text exactly as the client sent it, so an
+// OTel-style dotted metric name (`http.server.request.duration`) parses as
+// a metric name ([promparse.Options]) and every error position is a
+// position in the client's text.
 func (h *Handler) parseExpr(ctx context.Context, query string) (promparser.Expr, error) {
 	_, span := tracer.Start(ctx, cerbtrace.SpanParse,
 		trace.WithAttributes(cerbtrace.ParseAttrs("promql", query)...))
 	defer span.End()
-	expr, err := h.parser.ParseExpr(normalizeDottedSelectors(query))
+	expr, err := h.parser.ParseExpr(query)
 	if err != nil {
 		span.RecordError(err)
 		return nil, err
@@ -923,7 +921,7 @@ func (h *Handler) parseMatchSelector(ctx context.Context, matcher string) (promp
 	_, span := tracer.Start(ctx, cerbtrace.SpanParse,
 		trace.WithAttributes(cerbtrace.ParseAttrs("promql", matcher)...))
 	defer span.End()
-	matchers, err := h.parser.ParseMetricSelector(normalizeDottedSelectors(matcher))
+	matchers, err := h.parser.ParseMetricSelector(matcher)
 	if err != nil {
 		span.RecordError(err)
 		return nil, err
