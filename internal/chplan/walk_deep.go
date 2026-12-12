@@ -39,18 +39,8 @@ func nodeExprs(n Node, visit func(Expr)) {
 		// reachable through Children().
 	case *RangeWindowStaleResample:
 		visitExpr(v.MergeName, visit)
-	case *VectorJoin:
-		visitExpr(v.Match.Names.Wire, visit)
-	case *HistogramVectorJoin:
-		visitExpr(v.Match.Names.Wire, visit)
-	case *HistogramFloatVectorJoin:
-		visitExpr(v.Match.Names.Wire, visit)
-	case *MixedVectorJoin:
-		visitExpr(v.Match.Names.Wire, visit)
-	case *VectorSetOp:
-		visitExpr(v.Match.Names.Wire, visit)
-	case *NaryVectorSetOp:
-		visitExpr(v.Match.Names.Wire, visit)
+	case *VectorJoin, *HistogramVectorJoin, *HistogramFloatVectorJoin, *MixedVectorJoin, *VectorSetOp, *NaryVectorSetOp:
+		visitExpr(vectorMatchOf(v).Names.Wire, visit)
 	case *Filter:
 		visitExpr(v.Predicate, visit)
 	case *TraceLookupFilter:
@@ -183,4 +173,24 @@ func WalkDeep(n Node, visit func(Node) bool) {
 			WalkDeep(sub, visit)
 		})
 	})
+}
+
+// vectorMatchOf is the VectorMatch of a node that matches two vectors;
+// nodeExprs reads its metric-name expression.
+func vectorMatchOf(n Node) VectorMatch {
+	switch v := n.(type) {
+	case *VectorJoin:
+		return v.Match
+	case *HistogramVectorJoin:
+		return v.Match
+	case *HistogramFloatVectorJoin:
+		return v.Match
+	case *MixedVectorJoin:
+		return v.Match
+	case *VectorSetOp:
+		return v.Match
+	case *NaryVectorSetOp:
+		return v.Match
+	}
+	return VectorMatch{}
 }
