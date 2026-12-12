@@ -6,11 +6,12 @@ import (
 	"github.com/tsouza/cerberus/internal/chplan"
 )
 
-// emitHistogramVectorJoin renders group_left()/group_right() (many-to-one)
-// and one-to-one on()/ignoring() matching between two histogram-valued
-// operands as a real INNER JOIN — see chplan.HistogramVectorJoin's doc for
-// why the default one-to-one path's UnionAll+Aggregate `count() = 2` shape
-// cannot express either.
+// emitHistogramVectorJoin renders group_left()/group_right() (many-to-one),
+// one-to-one on()/ignoring() matching, and default matching of an operand
+// whose series can differ in their metric name alone between two
+// histogram-valued operands as a real INNER JOIN — see
+// chplan.HistogramVectorJoin's doc for why the default one-to-one path's
+// UnionAll+Aggregate `count() = 2` shape cannot express them.
 //
 // Mirrors emitVectorJoin's per-side role split (vector_join.go): the
 // "many" role keeps per-series granularity — unlike VectorJoin's

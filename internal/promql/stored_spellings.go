@@ -54,9 +54,9 @@ type spellingMerge struct {
 // Prometheus holds: one row per wire name, label set and step, carrying
 // the value of the latest sample among the stored spellings. The wire
 // name is computed from the stored name as the wire computes it
-// ([wireMetricNameExpr]) over a LowCardinality column, so ClickHouse
-// evaluates it once per distinct name in a block rather than once per
-// row.
+// ([wireMetricNameExpr]) over a LowCardinality column, over whose
+// dictionary of a block's distinct names ClickHouse evaluates the
+// expression's regular expressions.
 func mergeStoredSpellings(latest chplan.Node, m spellingMerge, s schema.Metrics) chplan.Node {
 	stored := &chplan.FuncCall{Fn: chplan.FnToLowCardinality, Args: []chplan.Expr{&chplan.ColumnRef{Name: s.MetricNameColumn}}}
 	groupBy := []chplan.Expr{wireMetricNameExpr(stored), &chplan.ColumnRef{Name: s.AttributesColumn}}

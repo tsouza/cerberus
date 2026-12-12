@@ -2192,7 +2192,9 @@ func scanFromTables(tables []string, s schema.Metrics) *chplan.Scan {
 // preserves the canonical Sample-row schema — MetricName, Attributes,
 // TimeUnix, Value — so the surrounding plan tree (Aggregate, Project,
 // Filter, ...) keeps consuming the same column shape it did before
-// the LWR wrap landed.
+// the LWR wrap landed. A selector whose stored spellings vary
+// (spellingsVary) then merges its series by wire name
+// ([mergeStoredSpellings]).
 //
 // Schema-preservation is what lets `wrapWithSampleProjection` upstream
 // keep its non-derived-shape path: the root after this wrap is a
@@ -2359,7 +2361,9 @@ func metadataWindowPredicate(pred chplan.Expr, start, end time.Time, s schema.Me
 // boot-wired ctx.lowerers.Staleness strategy, which emits either the
 // native chplan.RangeWindowStaleResample or, for the shape it cannot
 // express (in.sampleTimestamp) and on a fan-out-only deployment, the
-// generic chplan.RangeLWR:
+// generic chplan.RangeLWR. A selector whose stored spellings vary
+// (spellingsVary) asks for each sample's own timestamp and merges its
+// series by wire name ([mergeStoredSpellings]):
 //
 //	RangeLWR step=<step> lookback=5m [offset=<o>] ts=TimeUnix value=Value start=<s> end=<e>
 //	  Scan + matchers_filter
@@ -2445,7 +2449,8 @@ func wrapRangeLatestPerSeries(scan chplan.Node, pred chplan.Expr, anchor evalAnc
 // vector selector pinned by an ABSOLUTE `@` modifier (`@<unix-ts>`,
 // `@ start()`, `@ end()`). The pinned anchor is fixed across every step
 // in `[start, end]`, so every step evaluates the SAME LWR window and
-// yields the same per-series value. Rather than emit the N-anchor
+// yields the same per-series value (merged by wire name for a selector
+// whose stored spellings vary, [mergeStoredSpellings]). Rather than emit the N-anchor
 // StepGrid fan-out that the bare-selector path uses, this wrap:
 //
 //  1. Evaluates the LWR ONCE against the pinned anchor — produces 1 row
