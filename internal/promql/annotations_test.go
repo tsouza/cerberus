@@ -57,8 +57,9 @@ func TestStaticAnnotations_MatchReference(t *testing.T) {
 			steps = steps[:1]
 		}
 		for _, step := range steps {
+			// Sequential: each subtest opens a reference test storage, and
+			// opening them all at once costs over a gigabyte.
 			t.Run(fmt.Sprintf("%s/step=%s", query, step), func(t *testing.T) {
-				t.Parallel()
 				end := annotationEvalTime
 				if step > 0 {
 					end = end.Add(2 * step)
