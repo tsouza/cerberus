@@ -684,6 +684,17 @@ const (
 	// min(x) aggregate — the minimum non-NULL x in the group.
 	FnMin Fn = "min"
 
+	// maxSkipNaN(x) aggregate — the greatest x in the group that is not NaN,
+	// or NaN when every x is NaN: PromQL's max and max_over_time, in which a
+	// NaN sample loses to every other sample. internal/chsql renders it
+	// without relying on how the server's own max orders a NaN.
+	FnMaxSkipNaN Fn = "maxSkipNaN"
+
+	// minSkipNaN(x) aggregate — the least x in the group that is not NaN, or
+	// NaN when every x is NaN: PromQL's min and min_over_time. See
+	// FnMaxSkipNaN.
+	FnMinSkipNaN Fn = "minSkipNaN"
+
 	// quantileExactInclusive(phi)(x) aggregate — the phi-th (0..1) percentile
 	// of x in the group, computed exactly with inclusive linear interpolation
 	// (the estimator Prometheus's own quantile() uses), not CH's reservoir

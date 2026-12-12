@@ -104,6 +104,14 @@ func lowerPredictLinear(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.
 		// and slope, then advance the value by slope * (eval - pin).
 		return wrapRangeWindowAtBroadcast(rw, ctx, s, nil, predictLinearBroadcastValue(rw, anchor, s)), nil
 	case gridSingleAnchor:
+		// A range evaluation of one instant keeps any strategy its one-step
+		// grid takes (lowerCtx.rangeInstantWindow).
+		if grid := ctx.rangeInstantWindow(rw); grid != nil {
+			advancePredictLinearHorizon(grid, offsetSecondsExpr(anchor.Offset))
+			if picked := ctx.lowerers.PredictLinear.LowerPredictLinear(grid, s); rangeInstantStrategy(picked, grid) {
+				return picked, nil
+			}
+		}
 		advancePredictLinearHorizon(rw, instantPredictLinearShift(anchor, ctx))
 	}
 	// Route through the boot-wired PredictLinear strategy: the native impl

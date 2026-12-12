@@ -810,6 +810,39 @@ var intReturningAggregates = map[chplan.Fn]bool{
 	chplan.FnCount: true,
 }
 
+// nanSkippingExtremes maps each NaN-skipping extreme to the ClickHouse
+// aggregate it restricts to the group's non-NaN values.
+var nanSkippingExtremes = map[chplan.Fn]chplan.Fn{
+	chplan.FnMaxSkipNaN: chplan.FnMax,
+	chplan.FnMinSkipNaN: chplan.FnMin,
+}
+
+// nanSkippingExtremeFrag renders base (max or min) over the group's non-NaN
+// values of x, answering NaN when every value is NaN:
+//
+//	ifNull(maxIfOrNull(x, NOT isNaN(x)), nan)
+//
+// PromQL's max, min, max_over_time and min_over_time let a NaN sample lose to
+// every other sample. ClickHouse's own max and min keep a NaN that arrives
+// first on servers before 26.4 and skip it from 26.4 on, so which value the
+// plain aggregate answers would depend on the server and on the order it
+// reads the group's rows in; the restriction decides it the same way on every
+// server. A group always holds at least one row, so the NULL the -OrNull form
+// answers means every value was NaN.
+func nanSkippingExtremeFrag(base chplan.Fn, x Frag) Frag {
+	return func(b *Builder) {
+		name, err := resolveAggFuncName(chplan.AggFunc{Fn: base, Combinators: []chplan.AggCombinator{chplan.CombIf, chplan.CombOrNull}})
+		if err != nil {
+			if b.err == nil {
+				b.err = err
+			}
+			return
+		}
+		call := func(b *Builder) { b.ParamAgg(name, nil, []func(b *Builder){x, Not(Call("isNaN", x))}) }
+		Call("ifNull", call, BareIdent("nan"))(b)
+	}
+}
+
 // aggFuncFrag returns a Frag rendering `<name>[(<params>)](<args>) [AS <alias>]`
 // via Builder.ParamAgg + As. The expression-render errors surface from
 // the pre-flight loop in emitAggregate before the Frag ever runs; the
@@ -841,6 +874,16 @@ func aggFuncFrag(af chplan.AggFunc) Frag {
 		}
 		mkExpr := func(x chplan.Expr) func(b *Builder) {
 			return func(b *Builder) { _ = b.Expr(x) }
+		}
+		if base, ok := nanSkippingExtremes[af.Fn]; ok {
+			if len(af.Args) != 1 || len(af.Params) != 0 || len(af.Combinators) != 0 {
+				if b.err == nil {
+					b.err = fmt.Errorf("%w: aggregate %q takes exactly one argument and no parameter or combinator", ErrUnsupported, af.Fn)
+				}
+				return
+			}
+			As(nanSkippingExtremeFrag(base, mkExpr(af.Args[0])), af.Alias)(b)
+			return
 		}
 		params := make([]func(b *Builder), 0, len(af.Params))
 		for _, p := range af.Params {

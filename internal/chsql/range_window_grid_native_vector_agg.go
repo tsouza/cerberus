@@ -20,12 +20,49 @@ import (
 // element type already makes plain sumForEach report NULL wherever OrNull
 // would. Composing an OrNull combinator on top would add no observable
 // behaviour, so the simpler form is what ships.
+//
+// The NaN-skipping extremes fold through nanSkippingForEachFrag rather than
+// the bare minForEach / maxForEach their entries name.
 var nativeGridVectorAggFn = map[chplan.Fn]string{
-	chplan.FnSum:   "sumForEach",
-	chplan.FnMin:   "minForEach",
-	chplan.FnMax:   "maxForEach",
-	chplan.FnAvg:   "avgForEach",
-	chplan.FnCount: "countForEach",
+	chplan.FnSum:        "sumForEach",
+	chplan.FnMinSkipNaN: "minForEach",
+	chplan.FnMaxSkipNaN: "maxForEach",
+	chplan.FnAvg:        "avgForEach",
+	chplan.FnCount:      "countForEach",
+}
+
+// nativeGridAnyForEach is the per-position any() fold nanSkippingForEachFrag
+// recovers an all-NaN position from.
+const nativeGridAnyForEach = "anyForEach"
+
+// nativeGridExtremeArrayAlias names the folded grid of a NaN-skipping
+// extreme. It differs from nativeGridArrayAlias for the reason
+// nativeGridPartialSumArrayAlias does: the fold reads the raw `grid` column
+// in two aggregates of one SELECT, and an output aliased back onto `grid`
+// would be substituted into the other aggregate's argument.
+const nativeGridExtremeArrayAlias = "grid_extreme"
+
+// nanSkippingForEachFrag folds the per-series grids of a group position by
+// position with the extreme foreachFn (minForEach / maxForEach) names, the
+// way nanSkippingExtremeFrag folds a column: a NaN cell loses to every
+// present number, a position whose present cells are all NaN answers NaN,
+// and a position no series has a cell at stays NULL (absent).
+//
+//	arrayMap((e, a) -> if(isNull(e), a, e),
+//	         maxForEach(arrayMap(x -> if(isNaN(x), NULL, x), grid)),
+//	         anyForEach(grid))
+//
+// The bare -ForEach extremes keep a NaN cell that arrives first on servers
+// before 26.4, the same server-dependent order nanSkippingExtremeFrag
+// removes. The NaN-to-NULL map leaves NULL wherever no number is present,
+// and any() answers the present cell there — a NaN — or NULL for an absent
+// position.
+func nanSkippingForEachFrag(foreachFn string, grid Frag) Frag {
+	numbers := Call("arrayMap", Lambda1("x", Call("if", Call("isNaN", BareIdent("x")), BareIdent("NULL"), BareIdent("x"))), grid)
+	return Call("arrayMap",
+		Lambda2("e", "a", Call("if", Call("isNull", BareIdent("e")), BareIdent("a"), BareIdent("e"))),
+		Call(foreachFn, numbers),
+		Call(nativeGridAnyForEach, grid))
 }
 
 // countForEachAbsentSentinel is the literal countForEach reports at a
@@ -244,6 +281,8 @@ func (e *emitter) emitRangeWindowGridNativeVectorAgg(r *chplan.RangeWindowGridNa
 		// the real ClickHouse ILLEGAL_AGGREGATION this avoids.
 		vecAgg.Select(As(Call(nativeGridVectorAggFn[chplan.FnSum], Col(nativeGridArrayAlias)), nativeGridPartialSumArrayAlias))
 		vecAgg.Select(As(Call(nativeGridVectorAggFn[chplan.FnCount], Col(nativeGridArrayAlias)), nativeGridCountArrayAlias))
+	} else if _, extreme := nanSkippingExtremes[r.Fn]; extreme {
+		vecAgg.Select(As(nanSkippingForEachFrag(foreachFn, Col(nativeGridArrayAlias)), nativeGridExtremeArrayAlias))
 	} else {
 		vecAgg.Select(As(Call(foreachFn, Col(nativeGridArrayAlias)), nativeGridArrayAlias))
 	}
@@ -297,7 +336,11 @@ func (e *emitter) emitRangeWindowGridNativeVectorAgg(r *chplan.RangeWindowGridNa
 	default:
 		outer.Select(As(nativeGridValueExprFor(nativeGrid.Func, nativeGrid.Range.Seconds()), nativeGrid.ValueColumn))
 		filter = IsNotNull(Col(nativeGridValAlias))
-		arrayJoinTerms = append(arrayJoinTerms, As(Col(nativeGridArrayAlias), nativeGridValAlias))
+		folded := nativeGridArrayAlias
+		if _, extreme := nanSkippingExtremes[r.Fn]; extreme {
+			folded = nativeGridExtremeArrayAlias
+		}
+		arrayJoinTerms = append(arrayJoinTerms, As(Col(folded), nativeGridValAlias))
 	}
 	arrayJoinTerms = append(arrayJoinTerms, As(Col(nativeGridTSAlias), RangeWindowAnchorAlias))
 	outer.ArrayJoin(arrayJoinTerms...)
