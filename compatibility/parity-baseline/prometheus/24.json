@@ -9,6 +9,7 @@
     "bottomk (3, demo_memory_usage_bytes)",
     "bottomk without(instance) (2, demo_memory_usage_bytes)",
     "delta(demo_disappearing_requests_total[15m])",
+    "demo_latency_exp_hist </ scalar(vector(3))",
     "demo_memory_usage_bytes != (1 * 2 + 4 / 6 - 10)",
     "demo_memory_usage_bytes offset 10m",
     "increase(demo_delta_requests_total[1h])",
