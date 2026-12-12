@@ -18,14 +18,21 @@
 //
 // Equal within the parity oracle's comparison, not bit-identical. The fan-out
 // computes the slope through windowPairsSLRFrag, whose x-axis is the
-// fractional seconds from the anchor. The native emit feeds
-// timeSeriesDerivToGrid the millisecond axis (toDateTime64(ts, 3)) and scales
-// a per-millisecond slope (ClickHouse before 26.8, the chDB substrate among
-// them) to per second, so the two independent implementations agree to within
-// a unit in the last place rather than to the last bit; the assertion is the
-// parity oracle's EqualValues, whose relative bound is twelve orders of
-// magnitude below the per-nanosecond and per-millisecond unit errors
+// fractional seconds from the anchor. The native emit hands
+// timeSeriesDerivToGrid whole seconds for a series sampled on whole seconds
+// and milliseconds otherwise (nativeDerivGridFrag), so the two independent
+// implementations fit the line in different floating-point orders; the
+// assertion is the parity oracle's EqualValues, whose relative bound is twelve
+// orders of magnitude below the per-nanosecond and per-millisecond unit errors
 // (1e9x, 1e3x) this test was written to catch.
+//
+// Small values only. At values near 1e6 and beyond, the fan-out's
+// simpleLinearRegression drifts from Prometheus's slope past that bound
+// (cerberus issue #4820), so a large-magnitude series here would compare the
+// native slope against a reference that is itself off. The native slope's
+// agreement with Prometheus at 1e6 and 1e9 is pinned against the Prometheus
+// engine directly by TestLargeMagnitudeRegression_NativeMatchesPrometheus_ChDB
+// (internal/api/prom).
 //
 // Scope: whole-second-aligned samples. The sub-second boundary case is pinned
 // against the Prometheus engine by

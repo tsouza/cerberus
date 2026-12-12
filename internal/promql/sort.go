@@ -30,9 +30,11 @@ const naturalSortKeyPadWidth = 20
 // on the Value column over the inner vector; ClickHouse orders a NaN
 // after every number in both directions too. Samples of equal value are
 // then ordered by their label sets, ascending in both directions
-// ([labelSetOrderKey]): Prometheus keeps equal values in the order its
-// evaluation produced them, which for a selector is label order, and a
-// fixed tie order makes every run return the same vector.
+// ([labelSetOrderKey]), so every run returns the same vector. Prometheus
+// leaves the order of equal values undefined: it is the order its storage
+// yields the series in, and past 12 samples Go's unstable sort.Sort
+// permutes it. The label-set order is a deterministic choice within that,
+// not a reproduction of Prometheus's tie order.
 //
 // `sort`/`sort_desc` preserve `__name__` — they don't derive a new
 // sample, they reorder existing ones — so no MetricName rewrite applies
@@ -92,8 +94,18 @@ func lowerSort(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.Node, err
 // `__name__` when the row carries a non-empty one. Arrays of tuples order
 // element by element and a tuple orders by name and then value, so the key
 // orders label sets the way Prometheus's labels.Compare does.
+//
+// The attribute names are the answered ones: an attribute stored as `x.y`
+// answers as the label `x_y`, which sorts after `x_a` where `x.y` sorts
+// before it. The metric name keys as stored. With
+// the resource-attribute arm active the projection every selector reads has
+// already rewritten the names (mergeResourceAttributesExpr); without it the
+// rows carry them as stored and the key rewrites them the same way.
 func labelSetOrderKey(input chplan.Node, s schema.Metrics) chplan.Expr {
-	attrs := &chplan.ColumnRef{Name: s.AttributesColumn}
+	attrs := chplan.Expr(&chplan.ColumnRef{Name: s.AttributesColumn})
+	if !resourceAttributesActive(s) {
+		attrs = sanitizeMapKeysExpr(attrs)
+	}
 	pairs := chplan.Expr(&chplan.FuncCall{Fn: chplan.FnArrayZip, Args: []chplan.Expr{
 		&chplan.FuncCall{Fn: chplan.FnMapKeys, Args: []chplan.Expr{attrs}},
 		&chplan.FuncCall{Fn: chplan.FnMapValues, Args: []chplan.Expr{attrs}},

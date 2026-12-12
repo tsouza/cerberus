@@ -28,15 +28,25 @@ the portable SQL path. The capabilities:
   millisecond axis (`toDateTime64(ts, 3)`), so window membership and the
   regression x-axis are Prometheus's own at sub-second sample offsets. The grid
   start, step, range and offset must be whole seconds; any other query stays
-  on the fan-out. `timeSeriesDerivToGrid` reports its slope per
-  millisecond on this axis before ClickHouse 26.8 and per second from 26.8; the
-  emitted statement normalises it to per second with a constant one-second
-  probe through the same aggregate, so every server answers the per-second
-  slope. Native and fan-out agree within the parity oracle's comparison, proven
-  on the chDB CI substrate (ClickHouse 26.5) by the dual-emit parity tests
-  (`range_window_deriv_chdb_test.go` / `range_window_predict_linear_chdb_test.go`)
-  and, for samples straddling a window boundary, against the Prometheus engine
-  by `range_window_regression_subsecond_chdb_test.go`.
+  on the fan-out. `timeSeriesDerivToGrid` reports its slope per timestamp unit
+  before ClickHouse 26.8 and per second from 26.8; a constant one-second probe
+  through the same aggregate tells the emitted statement which, and a probe
+  answer in neither unit fails the statement. Where the slope is per
+  millisecond, `deriv` reads a series whose samples all sit on whole seconds on
+  the whole-second axis (`toDateTime(ts)`) and a series with a sub-second sample
+  on the millisecond axis, scaled to per second. Native and fan-out agree within
+  the parity oracle's comparison, proven on the chDB CI substrate
+  (ClickHouse 26.5) by the dual-emit parity tests
+  (`range_window_deriv_chdb_test.go` / `range_window_predict_linear_chdb_test.go`);
+  for samples straddling a window boundary, both agree with the Prometheus
+  engine (`range_window_regression_subsecond_chdb_test.go`). At sample values
+  near 1e6 and 1e9 the native `deriv` and `predict_linear` answer the
+  Prometheus engine's value on chDB and on ClickHouse 26.3
+  (`TestLargeMagnitudeRegression_NativeMatchesPrometheus_ChDB`,
+  `TestNaNExtremesAndSortOrder_RealCH`). On ClickHouse 26.7 and later the
+  native `deriv` slope at those magnitudes, and the fan-out `deriv` slope on
+  every server, differ from Prometheus's past that comparison (cerberus issue
+  #4820).
 - **`timeSeriesResampleToGridWithStaleness`** — native instant-vector
   selection with Prometheus staleness, retiring the staleness fan-out.
 - **`condition_cache`** and **`aggregation_in_order`** — server-side

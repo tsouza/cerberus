@@ -41,3 +41,26 @@ func TestNaNExtremes_MatchPrometheus_ChDB(t *testing.T) {
 	server := promqlanswer.Serve(t, prom.New(client, schema.DefaultOTelMetrics(), nil).Mount)
 	promqlanswer.AssertNaNExtremesMatchPrometheus(t, server)
 }
+
+// TestInstantSortTieOrder_WireLabelNames_ChDB orders equal values whose label
+// names are OTel attribute names, under a schema with no resource-attribute
+// arm, whose rows carry those names as stored. The tie order is the order of
+// the label sets cerberus answers, the names normalised (`x.y` answers as
+// `x_y`, after `x_a`), which is the order Prometheus's evaluation produces the
+// series in.
+func TestInstantSortTieOrder_WireLabelNames_ChDB(t *testing.T) {
+	client := chclienttest.NewChDB(t)
+	client.Seed(t, promqlanswer.ChDBSeed(promqlanswer.SortTieSeries))
+	metrics := schema.DefaultOTelMetrics()
+	metrics.ResourceAttributesColumn = ""
+	server := promqlanswer.Serve(t, prom.New(client, metrics, nil).Mount)
+	for _, query := range promqlanswer.SortTieQueries {
+		t.Run(query, func(t *testing.T) {
+			want := promqlanswer.ReferenceAnswer(t, promqlanswer.OracleSeries(promqlanswer.SortTieSeries), query, promqlanswer.SortOrderEval, promqlanswer.SortOrderEval, 0)
+			if len(want) != len(promqlanswer.SortTieSeries) {
+				t.Fatalf("%s: the reference engine answers %d samples, want one per series", query, len(want))
+			}
+			promqlanswer.AssertSameAnswer(t, query, promqlanswer.HandlerAnswer(t, server, query, promqlanswer.SortOrderEval, promqlanswer.SortOrderEval, 0), want, true)
+		})
+	}
+}

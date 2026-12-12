@@ -866,12 +866,6 @@ stale-marker-flags-integration:
     @just _pull-retry {{CH_TEST_IMAGE}} {{CH_STALE_MARKER_26_7_IMAGE}} {{CH_STALE_MARKER_26_8_IMAGE}}
     go test -timeout 20m -tags=integration -count=1 -run TestStaleMarkerFlags_RealCH ./internal/api/prom/...
 
-# Run the PromQL NaN-extreme and instant sort-order pins against the
-# Prometheus engine on real ClickHouse 26.3 and 26.8: every max / min
-# reduction lets a NaN lose to every number on both sides of ClickHouse's
-# 26.4 max/min change, and sort() / sort_desc() return Prometheus's order on
-# every run. See internal/api/prom/handler_nan_sort_realch_integration_test.go.
-
 # Run the NaN-extreme and sort-order pins on real ClickHouse 26.3 / 26.8. Needs Docker.
 nan-extremes-sort-integration:
     @just _pull-retry {{CH_NAN_SORT_IMAGES}}

@@ -3,6 +3,7 @@
 package prom_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -72,4 +73,20 @@ func TestFractionalStartRange_NativeMatchesPrometheus_ChDB(t *testing.T) {
 			promqlanswer.AssertSameAnswer(t, query, promqlanswer.HandlerAnswer(t, server, query, start, end, promqlanswer.OneInstantStep/2), want, false)
 		})
 	}
+}
+
+// TestLargeMagnitudeRegression_NativeMatchesPrometheus_ChDB asks the native
+// deriv and predict_linear lowerings for series whose values sit near 1e6 and
+// 1e9 and requires the Prometheus engine's answer within the parity oracle's
+// bound.
+func TestLargeMagnitudeRegression_NativeMatchesPrometheus_ChDB(t *testing.T) {
+	client := chclienttest.NewChDB(t)
+	client.Seed(t, promqlanswer.ChDBSeed(promqlanswer.LargeMagnitudeSeries))
+	h := prom.New(client, schema.DefaultOTelMetrics(), nil)
+	h.Lowerers = promql.RangeLowerers{
+		Deriv:         promql.NativeDerivLowerer{Fallback: promql.FanoutDerivLowerer{}},
+		PredictLinear: promql.NativePredictLinearLowerer{Fallback: promql.FanoutPredictLinearLowerer{}},
+	}
+	promqlanswer.AssertLargeMagnitudeMatchesPrometheus(t, promqlanswer.Serve(t, h.Mount),
+		slices.Concat(promqlanswer.LargeMagnitudePredictLinear, promqlanswer.LargeMagnitudeNativeDeriv))
 }

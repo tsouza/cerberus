@@ -30,8 +30,8 @@
 // windowPairsSLRFrag x-axis is the fractional seconds from the anchor; the
 // native emit feeds timeSeriesPredictLinearToGrid the millisecond axis
 // (toDateTime64(ts, 3)). The two independent implementations fit the same
-// line in different floating-point orders, so they agree to within a unit in
-// the last place; the assertion is the parity oracle's EqualValues.
+// line in different floating-point orders, so the assertion is the parity
+// oracle's EqualValues, including on the large-magnitude series.
 //
 // Substrate: exercised on CI. timeSeriesPredictLinearToGrid shipped in CH 25.8
 // (PR #84328) and is floor-pinned to 25.9 in internal/chopt (a uniform
@@ -67,7 +67,8 @@ import (
 // predictLinearSeed mirrors the production OTel-CH default schema. It reuses the
 // deriv fixture's two distinct-slope host series (a rising, b falling) so the
 // forecast is non-trivial, non-constant, and differs per series — the same clean
-// 1-minute grid.
+// 1-minute grid — and adds host c, scattered values near 1e9, where the fit's
+// cancellation separates two computations that round differently.
 var predictLinearSeed = chsqltest.MetricsSeedDDL("otel_metrics_gauge") + `
 INSERT INTO otel_metrics_gauge (MetricName, Attributes, TimeUnix, Value) VALUES
     ('load_state', map('host', 'a'), toDateTime64('2026-01-01 00:00:00', 9), 0.0),
@@ -81,7 +82,13 @@ INSERT INTO otel_metrics_gauge (MetricName, Attributes, TimeUnix, Value) VALUES
     ('load_state', map('host', 'b'), toDateTime64('2026-01-01 00:02:00', 9), 91.0),
     ('load_state', map('host', 'b'), toDateTime64('2026-01-01 00:03:00', 9), 82.0),
     ('load_state', map('host', 'b'), toDateTime64('2026-01-01 00:04:00', 9), 70.0),
-    ('load_state', map('host', 'b'), toDateTime64('2026-01-01 00:05:00', 9), 55.0);
+    ('load_state', map('host', 'b'), toDateTime64('2026-01-01 00:05:00', 9), 55.0),
+    ('load_state', map('host', 'c'), toDateTime64('2026-01-01 00:00:00', 9), 1000000225.5652463),
+    ('load_state', map('host', 'c'), toDateTime64('2026-01-01 00:01:00', 9), 1000000186.835222),
+    ('load_state', map('host', 'c'), toDateTime64('2026-01-01 00:02:00', 9), 1000000416.4924768),
+    ('load_state', map('host', 'c'), toDateTime64('2026-01-01 00:03:00', 9), 1000000195.8317159),
+    ('load_state', map('host', 'c'), toDateTime64('2026-01-01 00:04:00', 9), 1000000436.2505567),
+    ('load_state', map('host', 'c'), toDateTime64('2026-01-01 00:05:00', 9), 1000000048.7818716);
 `
 
 // predictLinearQuery forecasts one hour ahead (3600s). The horizon is a bare

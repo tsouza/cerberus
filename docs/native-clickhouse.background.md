@@ -29,12 +29,6 @@ every edge an eligible query has, so no eligible query needs the route; the
 whole-second eligibility of start, step, range and offset is the routing rule
 that remains.
 
-Measured on 26.3.72.6 and 26.8.48.11 against whole-second-aligned samples, the
-millisecond axis moves a cell by at most one unit in the last place against the
-whole-second axis, for both functions — inside the parity oracle's relative
-bound, and the reason the dual-emit tests compare within it rather than
-bit-for-bit.
-
 `predict_linear`'s forecast on the millisecond axis is the fitted value at the
 anchor plus the slope per second times the horizon on every supported server
 (26.3 through 26.8 measured; an earlier measurement of catastrophic
@@ -47,7 +41,45 @@ statement normalises it with a scalar subquery that fits the line through
 resolved at boot: the subquery runs on the server that finalises the
 aggregate, so a fleet that mixes the two conventions during an upgrade still
 gets one factor per executing server, and the factor is exactly 1 or 1000 after
-rounding, so a 26.8 server's slope passes through unchanged.
+rounding, so a 26.8 server's slope passes through unchanged. Any other answer
+fails the statement through `throwIf`: an unchecked `round(1 / slope)` turns
+a slope of zero or NaN into an infinite or NaN factor, and a unit coarser than
+a second into a factor of zero, each of which would scale every slope wrong
+without an error.
+
+## Why `deriv` keeps the whole-second axis for whole-second series
+
+How far the native slope sits from Prometheus's depends on the arithmetic the
+server's aggregate runs, and that changed across versions. Measured with
+gauges sampled every 15 s at random values in a 1000-wide band above a
+baseline, a 5-minute window, eight seeds per baseline, against Prometheus's
+`linearRegression` (Kahan sums over x relative to the window's first sample):
+
+- On 26.3.72.6, 26.4.5.143, 26.5.7.64 and 26.6.8.7 (and the chDB 26.5
+  substrate), `timeSeriesDerivToGrid` on the whole-second axis is
+  Prometheus's computation: bit-identical at baselines 0, 1e6 and 1e9.
+- On 26.7.38.18 and 26.8.48.11 the aggregate fits by Welford's method. Its
+  slope at baseline 1e6 is up to 5.1e-12 relative from Prometheus's, and up
+  to 6.8e-9 at 1e9 — a different rounding of the same slope, not a worse one:
+  Prometheus's own slope there is up to 7.1e-9 from the exact one.
+
+On a server that reports per millisecond, the millisecond axis runs the same
+arithmetic over x values a thousand times larger, which is not Prometheus's
+computation. On 26.3.72.6 it moved the slope 5e-15 relative from Prometheus's
+at baseline 0, 9.3e-12 at 1e6 and up to 1.0e-8 at 1e9, against a parity
+bound of 9.1e-13 and against 0 for the whole-second axis. Only a series with a
+sample inside a second needs the millisecond axis, so on such a server `deriv`
+decides per series, from the series' own samples, which axis's grid it
+answers; the -If form keeps a per-second server, where the millisecond axis
+is already the whole answer, from paying for the second grid.
+
+The fan-out `deriv` (`simpleLinearRegression` over x relative to the anchor)
+is a third computation, and drifts from Prometheus at those magnitudes on
+every server. Neither drift is new. The fan-out is unchanged; on a
+per-millisecond server a whole-second series reads the axis the native path
+always read; and on 26.8.48.11 the millisecond axis moves a whole-second
+series' slope at most 3 units in the last place from the whole-second axis
+(at most 1 at baselines 1e6 and 1e9).
 
 ## Why the native regression path keeps the experimental label despite auto-select
 

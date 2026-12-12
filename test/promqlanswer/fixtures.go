@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"math/rand/v2"
 	"net/http/httptest"
 	"slices"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tsouza/cerberus/internal/api/format"
 	oracle "github.com/tsouza/cerberus/test/spec/parityoracle/promql"
 )
 
@@ -139,6 +141,24 @@ var SortOrderSeries = []Series{
 	{"edgewf", map[string]string{"case": "e", "shard": "2"}, false, []float64{10}, nil},
 }
 
+// SortTieSeries are gauges of one value whose label names are OTel
+// attribute names: as stored, `x.b` and `x.y` sort before `x_a`; as the
+// labels `x_b` and `x_y` cerberus answers them with, after it. The reference
+// engine returns equal values in the order its series were created, so they
+// are listed in the order of their answered label sets.
+var SortTieSeries = []Series{
+	{"tiewf", map[string]string{"x_a": "1"}, false, []float64{5}, nil},
+	{"tiewf", map[string]string{"x.b": "1"}, false, []float64{5}, nil},
+	{"tiewf", map[string]string{"x.y": "1"}, false, []float64{5}, nil},
+}
+
+// SortTieQueries are the instant queries over SortTieSeries whose result
+// order is the answer.
+var SortTieQueries = []string{
+	`sort(tiewf)`,
+	`sort_desc(tiewf)`,
+}
+
 // SortOrderQueries are the instant queries whose result order is the answer.
 var SortOrderQueries = []string{
 	`sort(edgewf)`,
@@ -192,19 +212,27 @@ func Inserts(series []Series) []string {
 	return out
 }
 
+// sampleLiteral renders v as a VALUES literal ClickHouse reads back as v
+// exactly: the shortest round-tripping decimal, in positional notation.
+// ClickHouse's text float reader can land an exponent-notation literal
+// (1.0005406020027682e+06) one unit in the last place off the float64 it
+// denotes, which the reference engine, reading v itself, does not.
 func sampleLiteral(v float64) string {
 	if math.IsNaN(v) {
 		return "nan"
 	}
-	return strconv.FormatFloat(v, 'g', -1, 64)
+	return strconv.FormatFloat(v, 'f', -1, 64)
 }
 
-// OracleSeries renders series for the reference engine.
+// OracleSeries renders series for the reference engine, under the label
+// names cerberus answers them with (format.OTelToPromLabel).
 func OracleSeries(series []Series) []oracle.Series {
 	out := make([]oracle.Series, 0, len(series))
 	for _, s := range series {
 		labels := map[string]string{"__name__": s.metric}
-		maps.Copy(labels, s.labels)
+		for name, value := range s.labels {
+			labels[format.OTelToPromLabel(name)] = value
+		}
 		o := oracle.Series{Labels: labels}
 		for i, v := range s.values {
 			o.Points = append(o.Points, oracle.Point{TMillis: s.sampleTime(i).UnixMilli(), Value: v})
@@ -310,6 +338,77 @@ func AssertOneInstantRangesMatchPrometheus(t *testing.T, server *httptest.Server
 				t.Fatalf("%s: the reference engine answers no sample — the fixture must exercise the query", query)
 			}
 			AssertSameAnswer(t, query, HandlerAnswer(t, server, query, OneInstantAt, OneInstantAt, OneInstantStep), want, false)
+		})
+	}
+}
+
+// largeMagnitudeSeed seeds the large-magnitude series' sample values.
+const largeMagnitudeSeed = 4347
+
+// largeMagnitudeSpread is the width of the band each large-magnitude
+// series' values scatter in above its base.
+const largeMagnitudeSpread = 1000
+
+// largeMagnitudeSamples is how many whole-minute samples each
+// large-magnitude series carries: minutes 0 through 10.
+const largeMagnitudeSamples = rampMinutes
+
+// largeMagnitudeBases are the bases the large-magnitude gauges scatter
+// above: where a least-squares slope loses most of its digits to
+// cancellation, so two computations that round differently disagree.
+var largeMagnitudeBases = []float64{1e6, 1e9}
+
+// LargeMagnitudeSeries are gauges with values scattered in a band above a
+// large base, one sample a minute.
+var LargeMagnitudeSeries = func() []Series {
+	rng := rand.New(rand.NewPCG(largeMagnitudeSeed, largeMagnitudeSeed))
+	out := make([]Series, 0, len(largeMagnitudeBases))
+	for _, base := range largeMagnitudeBases {
+		values := make([]float64, largeMagnitudeSamples)
+		for i := range values {
+			values[i] = base + rng.Float64()*largeMagnitudeSpread
+		}
+		out = append(out, Series{"big_gauge", map[string]string{"base": strconv.FormatFloat(base, 'g', -1, 64)}, false, values, nil})
+	}
+	return out
+}()
+
+// LargeMagnitudeCase is one query over the large-magnitude gauges, asked as
+// an instant query at NaNExtremeEval (Step 0) or as a range query from
+// NaNExtremeEval to NaNExtremeRangeEnd every Step.
+type LargeMagnitudeCase struct {
+	Query string
+	Step  time.Duration
+}
+
+// LargeMagnitudePredictLinear are predict_linear's large-magnitude cases.
+var LargeMagnitudePredictLinear = []LargeMagnitudeCase{
+	{`predict_linear(big_gauge[5m], 600)`, 0},
+	{`predict_linear(big_gauge[5m], 600)`, SampleStep},
+}
+
+// LargeMagnitudeNativeDeriv is deriv's large-magnitude range case, which
+// lowers onto the native timeSeriesDerivToGrid grid.
+var LargeMagnitudeNativeDeriv = []LargeMagnitudeCase{
+	{`deriv(big_gauge[5m])`, SampleStep},
+}
+
+// AssertLargeMagnitudeMatchesPrometheus asks server every case and requires
+// the Prometheus engine's answer.
+func AssertLargeMagnitudeMatchesPrometheus(t *testing.T, server *httptest.Server, cases []LargeMagnitudeCase) {
+	t.Helper()
+	reference := OracleSeries(LargeMagnitudeSeries)
+	for _, c := range cases {
+		end := NaNExtremeEval
+		if c.Step > 0 {
+			end = NaNExtremeRangeEnd
+		}
+		t.Run(fmt.Sprintf("%s/step=%s", c.Query, c.Step), func(t *testing.T) {
+			want := ReferenceAnswer(t, reference, c.Query, NaNExtremeEval, end, c.Step)
+			if len(want) == 0 {
+				t.Fatalf("%s: the reference engine answers no sample — the fixture must exercise the query", c.Query)
+			}
+			AssertSameAnswer(t, c.Query, HandlerAnswer(t, server, c.Query, NaNExtremeEval, end, c.Step), want, false)
 		})
 	}
 }
