@@ -110,3 +110,22 @@ func TestMixedPrecisionDeriv_PerWindow_ChDB(t *testing.T) {
 	h.Lowerers = nativeRegressionLowerers()
 	promqlanswer.AssertMixedPrecisionMatchesPrometheus(t, promqlanswer.Serve(t, h.Mount), true, promqlanswer.MillisecondFitDrift)
 }
+
+// TestLargeMagnitudeDeriv_FanoutDrift_ChDB asks the fan-out deriv, instant and
+// range, for the large-magnitude gauges and for the mixed-precision ones, and
+// holds its slope to the measured drift of simpleLinearRegression's fit from
+// Prometheus's (cerberus issue #4820): it fails if the drift grows past
+// promqlanswer.FanoutFitDrift and if it disappears.
+func TestLargeMagnitudeDeriv_FanoutDrift_ChDB(t *testing.T) {
+	client := chclienttest.NewChDB(t)
+	client.Seed(t, promqlanswer.ChDBSeed(slices.Concat(promqlanswer.LargeMagnitudeSeries, promqlanswer.MixedPrecisionSeries)))
+	h := prom.New(client, schema.DefaultOTelMetrics(), nil)
+	h.Lowerers = promql.RangeLowerers{Deriv: promql.FanoutDerivLowerer{}}
+	server := promqlanswer.Serve(t, h.Mount)
+	t.Run("large magnitude", func(t *testing.T) {
+		promqlanswer.AssertLargeMagnitudeDrift(t, server, promqlanswer.LargeMagnitudeDeriv, promqlanswer.FanoutFitDrift)
+	})
+	t.Run("mixed precision", func(t *testing.T) {
+		promqlanswer.AssertMixedPrecisionMatchesPrometheus(t, server, false, promqlanswer.FanoutFitDrift)
+	})
+}

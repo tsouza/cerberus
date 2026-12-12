@@ -486,6 +486,13 @@ const mixedPrecisionSubSecondValue = 1000000512.375
 // #4820).
 const MillisecondFitDrift = 1e-8
 
+// FanoutFitDrift bounds how far, relative to Prometheus's, the fan-out deriv
+// slope of the large-magnitude and mixed-precision fixtures sits:
+// simpleLinearRegression fits over x relative to the evaluation instant, not
+// Prometheus's Kahan sums over x relative to the window's first sample,
+// measured at up to 1.6e-8 on chDB near 1e9 (cerberus issue #4820).
+const FanoutFitDrift = 3e-8
+
 // MixedPrecisionDeriv is the query the mixed-precision pins ask.
 const MixedPrecisionDeriv = `deriv(mix_gauge[5m])`
 
