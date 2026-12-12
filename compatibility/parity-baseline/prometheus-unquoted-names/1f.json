@@ -5,6 +5,7 @@
   "cases": [
     "avg_over_time({__name__=~\"demo_disk_usage_bytes|demo_disk_total_bytes\"}[15m]) * 2",
     "days_in_month(avg_over_time({__name__=~\"demo_disk_usage_bytes|demo_disk_total_bytes\"}[1s]))",
+    "demo_fine_latency_exp_hist </ scalar(vector(3))",
     "demo_memory_usage_bytes > 1.2345",
     "histogram_quantile(-0.5, rate(demo_shifting_latency_exp_hist[1m]))",
     "histogram_quantile(1, rate(demo_api_request_duration_seconds_bucket[1m]))",

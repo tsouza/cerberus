@@ -180,6 +180,75 @@ cerberus's SQL runs with the setting `0`, an opposite-parsing session reading
 through the cache gets its own cache-off answer (it wrote none), where the same
 SQL with the setting `1` poisons that session on every affected build.
 
+## Why joins over `merge()` skip the condition cache on 26.1 through 26.6
+
+A join runtime filter, built from one side of an `INNER JOIN`, can empty
+granules of the other side's read before that read's own predicate is
+evaluated. When that read goes through `merge()`, the condition cache records
+the emptied granules as "no row matches" under the read's predicate, and every
+later read of `merge()` with the same predicate skips them, a join or not. Two
+joins over `rf2(k, j)` = `('l','x'), ('r1','y'), ('r2','x')` whose left reads
+share `WHERE k = 'l'` show it: the first, joining `k = 'r1'`, matches nothing
+and its runtime filter empties the left granule; the second, joining
+`k = 'r2'`, then counts 0 instead of 1, and so does a plain
+`SELECT count() FROM merge(...) WHERE k = 'l'` run after the first join. The
+same pair read from the plain table, the pair as a `LEFT JOIN`, and an `ON`
+clause with a disjunction all count 1.
+
+Every PromQL vector-vector binary operation over float samples reads both
+operands from `merge(currentDatabase(), '^(otel_metrics_gauge|otel_metrics_sum)$')`
+and joins them, so two queries sharing an operand poison each other:
+`dup_b + dup_a` (no match) followed by `dup_b + dup_b` answered an empty vector
+on the affected builds. The guarded joins of `on(...)` and `group_x`, whose
+`ON` clause carries the duplicate-series disjunct, did not reproduce it with
+the probe's data; the default-matching join does.
+
+The survey ran the plain-SQL pair on every release below, with join runtime
+filters at the server default unless noted:
+
+| Line          | Releases probed                                                                                                 | Poisoned                                                                                               |
+| ------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| 25.3 – 25.9   | 25.3.14.14, 25.4.13.22, 25.5.11.15, 25.6.13.41, 25.7.8.71, 25.8.33.6, 25.9.7.56                                 | no (no join runtime filters)                                                                           |
+| 25.10 – 25.12 | 25.10.7.6, 25.11.1.558, 25.11.9.34, 25.12.11.4                                                                  | no (filters off by default; turned on, the join over `merge()` fails with `NOT_FOUND_COLUMN_IN_BLOCK`) |
+| 26.1          | 26.1.12.23                                                                                                      | no at the default; yes with the filters turned on                                                      |
+| 26.2          | 26.2.1.1139, 26.2.19.43                                                                                         | yes                                                                                                    |
+| 26.3          | 26.3.12.3, 26.3.13.31, 26.3.17.4, 26.3.17.56, 26.3.62.3, 26.3.67.30, 26.3.71.3, 26.3.72.6, 26.3.73.9, 26.3.77.6 | yes                                                                                                    |
+| 26.4          | 26.4.3.37, 26.4.4.38, 26.4.5.143                                                                                | yes                                                                                                    |
+| 26.5          | 26.5.1.882, 26.5.2.39, 26.5.5.8, 26.5.6.64, 26.5.7.64 (and chDB 26.5.1.1)                                       | yes                                                                                                    |
+| 26.6          | 26.6.1.1193, 26.6.8.7                                                                                           | yes                                                                                                    |
+| 26.7          | 26.7.1.1315, 26.7.13.12, 26.7.38.18                                                                             | no                                                                                                     |
+| 26.8 – 26.11  | 26.8.10.6 through 26.11.2.4                                                                                     | no                                                                                                     |
+
+No release of 26.2 through 26.6 carries a fix, so the range runs from 26.1,
+where an operator profile can turn the filters on, to the first 26.7 release.
+`test/chserver`'s join runtime-filter test pins the latest release of each
+affected line and 26.7.1.1315.
+
+The gate is the shape, not the build, for the reason the conversion gate is:
+withholding `condition_cache` on 26.1 through 26.6 would switch the cache off
+for every query on the 26.3 LTS line to protect the vector-vector joins. The
+shape is an `INNER JOIN` node whose side reads a `chplan.Scan` with
+`UnionTables`; the counter windows' prefix joins (LEFT or CROSS) and the trace
+joins (plain tables) keep the cache. Holding `enable_join_runtime_filters=0`
+on those joins instead was the alternative; it needs a gate setting accepted
+only from 25.10 and gives the cache back to the joins at the cost of their
+runtime filters, where `use_query_condition_cache=0` is accepted by every
+build the defect reaches and stops the join from both reading and writing an
+entry.
+
+The cost on 26.3.72.6, over 5.28 million gauge samples (22 metrics × 2,000
+series × 120 samples), median of 10 warm runs, with and without the gate:
+
+| Query                                                  | Gated (`=0`)        | Ungated (`=1`)      | Rows read | Peak memory    |
+| ------------------------------------------------------ | ------------------- | ------------------- | --------- | -------------- |
+| `ccp_m0 / ccp_m1`                                      | 112 – 135 ms        | 113 – 153 ms        | 491,520   | 4.94 MB, both  |
+| `ccp_m0 * on(job, instance) group_left ccp_m1`         | 128 – 164 ms        | 131 – 139 ms        | 491,520   | 4.95 MB, both  |
+| `max_over_time(ccp_m0[5m]) > on(job, instance) ccp_m1` | 144 ms              | 134 ms              | 491,520   | 5.3 MB, 5.2 MB |
+
+The ranges are the spread across repeated probes on a shared host; the reads
+are pruned by the primary key on `MetricName`, so the cache had no granule to
+skip and the gate reads the same rows.
+
 ## Why `TraceId` reads skip the projection index on a negated conjunction from 25.11 to 26.10
 
 From 25.11 (ClickHouse#81021) the server can filter a part's rows through a

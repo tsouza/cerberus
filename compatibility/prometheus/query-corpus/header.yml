@@ -123,6 +123,12 @@
 #     compatibility/prometheus/declared-differences.json and left out of
 #     that reference's run, where cmd/declared-differences pins every
 #     server's answer to it instead.
+# 15. Cerberus-owned trim cases over a row-varying point and over
+#     `demo_fine_latency_exp_hist` (cmd/seed/main.go), an exponential
+#     histogram at scale 3, the one family whose bucket bounds are not powers
+#     of two. The reference reads such a bound from its precalculated
+#     fractions and prints it, and every bucket count a trim interpolates
+#     against it, in full.
 #
 # Series schema: the harness seeds a fixture that mirrors PromLabs's demo
 # service labels (`instance` / `job` / `type` / `mode` / `method` / `path`

@@ -17,6 +17,15 @@ func filterScan(table string) chplan.Node {
 	}
 }
 
+// mergeFilterScan is filterScan over a merge() read of the gauge and sum
+// tables (chplan.Scan.UnionTables).
+func mergeFilterScan() chplan.Node {
+	return &chplan.Filter{
+		Input:     &chplan.Scan{UnionTables: []string{"otel_metrics_gauge", "otel_metrics_sum"}},
+		Predicate: &chplan.LitString{V: "x"},
+	}
+}
+
 // conditionCacheRules returns SettingsRules with ConditionCache ON and the
 // default schema wired (so the predicate-stable check runs against live shapes).
 func conditionCacheRules() SettingsRules {
