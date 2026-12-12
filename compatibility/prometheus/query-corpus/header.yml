@@ -113,7 +113,17 @@
 #     Prometheus reads each `le` rung as an ordinary float series and reduces
 #     it over the window; upstream's corpus applies `histogram_quantile` only
 #     to rate() and to bare selectors.
-# 14. Cerberus-owned trim cases over a row-varying point and over
+# 14. A cerberus-owned unquoted-names block (fragment 008) covers bare
+#     dotted and Unicode metric names, a dotted grouping label, a quote
+#     inside a `#` comment, a colon in a grouping label, and a keyword
+#     followed by a dot and a digit. The lane runs the corpus against two
+#     references, Prometheus with its default flags and Prometheus with
+#     `promql-unquoted-utf8-names`; a case cerberus answers differently from
+#     one of them is declared in
+#     compatibility/prometheus/declared-differences.json and left out of
+#     that reference's run, where cmd/declared-differences pins every
+#     server's answer to it instead.
+# 15. Cerberus-owned trim cases over a row-varying point and over
 #     `demo_fine_latency_exp_hist` (cmd/seed/main.go), an exponential
 #     histogram at scale 3, the one family whose bucket bounds are not powers
 #     of two. The reference reads such a bound from its precalculated

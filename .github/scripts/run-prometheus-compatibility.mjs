@@ -5,11 +5,17 @@
 // genuinely shared with the loki/tempo harnesses live in
 // .github/scripts/lib/compat-compose-lifecycle.mjs.
 //
-// Brings up the docker-compose stack (reference Prometheus + cerberus +
-// ClickHouse + seeder), builds the upstream promql-compliance-tester
-// binary, runs it pointed at the two endpoints, writes the JSON report
-// to compatibility/prometheus/report.json, and emits a shields.io
-// endpoint-badge compat-score JSON next to it.
+// Brings up the docker-compose stack (two reference Prometheus servers +
+// cerberus + ClickHouse + seeder), builds the upstream
+// promql-compliance-tester binary and runs it twice: against Prometheus
+// with its default flags (report.json, parity head `prometheus`) and
+// against Prometheus with promql-unquoted-utf8-names
+// (report-unquoted-names.json, parity head `prometheus-unquoted-names`).
+// Each run emits a shields.io endpoint-badge compat-score JSON and a
+// per-case roster next to its report. A query declared in
+// compatibility/prometheus/declared-differences.json is left out of the
+// run of each reference it differs from, and the declared-differences
+// driver pins every server's answer to it.
 //
 // Per task #68 ("compat is informational" workstream), this harness is
 // report-only BY DEFAULT: per-case parity diffs no longer fail the run.
@@ -46,8 +52,17 @@
 //                     compatibility/prometheus/compat-cases.json). The
 //                     per-case (identity, agreed) roster the parity
 //                     ratchet gates on — see compatibility/internal/score.
-//   TESTER_QUERIES    queries yaml override (default: the deterministic assembly
-//                     of compatibility/prometheus/query-corpus, a curated copy
+//   TESTER_OUTPUT_UNQUOTED_NAMES, TESTER_SCORE_UNQUOTED_NAMES,
+//   TESTER_CASES_UNQUOTED_NAMES
+//                     the same three paths for the run against the
+//                     reference with promql-unquoted-utf8-names (defaults:
+//                     report-unquoted-names.json,
+//                     compat-score-unquoted-names.json,
+//                     compat-cases-unquoted-names.json, same directory).
+//   TESTER_QUERIES    queries yaml override, run as given against both
+//                     references (default: the deterministic assembly
+//                     of compatibility/prometheus/query-corpus without the
+//                     queries declared different from each reference, a curated copy
 //                     of upstream/promql/promql-test-queries.yml with corpus-
 //                     incompatible should_fail entries removed — see
 //                     query-corpus/header.yml for the policy)
@@ -324,81 +339,80 @@ function summarise(report) {
   return { total, passed, diffs, unexpected_failures: unexpectedFailures };
 }
 
-async function main() {
-  deriveComposeProjectSuffix();
+// REFERENCES — the two reference servers the corpus runs against, each a
+// compose service with its own port and tester config, each scored into its
+// own parity head (compatibility/parity-baseline/). `declared` is the
+// reference's key in compatibility/prometheus/declared-differences.json: a
+// query declared different from that server is left out of its corpus run
+// and pinned by the declared-differences driver instead.
+export const REFERENCES = [
+  {
+    declared: 'stock',
+    head: 'prometheus',
+    label: 'PromQL compat',
+    service: 'prometheus',
+    url: 'http://localhost:29090',
+    config: `${ROOT_DIR}/test-cerberus.yml`,
+    output: OUTPUT,
+    score: SCORE,
+    cases: CASES,
+  },
+  {
+    declared: 'unquoted_names',
+    head: 'prometheus-unquoted-names',
+    label: 'PromQL compat (unquoted names)',
+    service: 'prometheus-unquoted-names',
+    url: 'http://localhost:29092',
+    config: `${ROOT_DIR}/test-cerberus-unquoted-names.yml`,
+    output: process.env.TESTER_OUTPUT_UNQUOTED_NAMES || `${ROOT_DIR}/report-unquoted-names.json`,
+    score: process.env.TESTER_SCORE_UNQUOTED_NAMES || `${ROOT_DIR}/compat-score-unquoted-names.json`,
+    cases: process.env.TESTER_CASES_UNQUOTED_NAMES || `${ROOT_DIR}/compat-cases-unquoted-names.json`,
+  },
+];
+const DECLARED_DIFFERENCES = `${ROOT_DIR}/declared-differences.json`;
 
-  const scratchDir = mkdtempSync(join(tmpdir(), 'cerberus-prom-compat-'));
-  registerComposeTeardown({ composeCwd: ROOT_DIR, scratchDir });
-
-  if (queries === '') {
-    log('==> assembling PromQL compatibility query fragments');
-    const assembled = join(scratchDir, 'queries.yml');
-    const res = spawnSync('go', ['run', './compatibility/prometheus/cmd/assemble-queries', '-source', `${ROOT_DIR}/query-corpus`, '-output', assembled], {
-      stdio: 'inherit',
-    });
-    exitOnSpawnFailure(res, 'assemble-queries');
-    queries = assembled;
-  }
-
-  // The images compose FETCHES (ClickHouse, reference Prometheus) are
-  // acquired here rather than by `up` — compose's own pull path does not
-  // carry the credentials `docker login` wrote (see
-  // .github/scripts/compose-pull-images.mjs). This spawnSync call, and the
-  // `up` one below, stay literal per the module header in
-  // lib/compat-compose-lifecycle.mjs.
-  log('==> pre-pulling compose images (retry, over the authenticated pull path)');
-  const prePull = spawnSync('node', ['.github/scripts/compose-pull-images.mjs', 'compatibility/prometheus/docker-compose.yml'], { stdio: 'inherit' });
-  exitOnSpawnFailure(prePull, 'compose-pull-images.mjs');
-
-  log('==> bringing up compatibility stack');
-  const bringUp = spawnSync(
-    'node',
-    [join(process.cwd(), '.github/scripts/build-with-registry-retry.mjs'), 'docker', 'compose', 'up', '-d', '--build', '--wait', 'clickhouse', 'prometheus', 'cerberus'],
-    { cwd: ROOT_DIR, stdio: 'inherit' },
+// assembleQueries — the corpus one reference runs: every corpus query but
+// the ones declared different from that reference. TESTER_QUERIES, when
+// set, is run as given against both.
+function assembleQueries(scratchDir, reference) {
+  if (queries !== '') return queries;
+  log(`==> assembling PromQL compatibility query fragments for the ${reference.service} reference`);
+  const assembled = join(scratchDir, `queries-${reference.head}.yml`);
+  const res = spawnSync(
+    'go',
+    ['run', './compatibility/prometheus/cmd/assemble-queries', '-source', `${ROOT_DIR}/query-corpus`, '-output', assembled, '-declared', DECLARED_DIFFERENCES, '-reference', reference.declared],
+    { stdio: 'inherit' },
   );
-  exitOnSpawnFailure(bringUp, 'build-with-registry-retry.mjs docker compose up');
+  exitOnSpawnFailure(res, 'assemble-queries');
+  return assembled;
+}
 
-  await waitForCerberusReady();
-
-  log('==> running seeder (go run ./cmd/seed)');
-  exitOnSpawnFailure(spawnSync('go', ['run', './compatibility/prometheus/cmd/seed/'], { stdio: 'inherit' }), 'prometheus seeder');
-
-  patchComparer(comparerTimeoutSeconds(process.env.CH_IMAGE || DEFAULT_CH_IMAGE));
-
-  log('==> building promql-compliance-tester');
-  exitOnSpawnFailure(spawnSync('go', ['build', '-o', 'promql-compliance-tester', '.'], { cwd: TESTER_DIR, stdio: 'inherit' }), 'promql-compliance-tester build');
-
-  // Materialise the time-window overlay. The upstream tester reads
-  // `query_time_parameters.end_time` + `range_in_seconds` from one of its
-  // `-config-file` inputs (it concatenates all of them before YAML
-  // parsing). Keeping the overlay ephemeral keeps test-cerberus.yml clean —
-  // that file declares stable wiring; the overlay carries CI-volatile
-  // values (END_TIME / RANGE) expected to differ per invocation.
-  const overlayPath = join(scratchDir, 'overlay.yml');
-  writeFileSync(overlayPath, `query_time_parameters:\n  end_time: '${END_TIME}'\n  range_in_seconds: ${RANGE}\n`);
-
-  log('==> running tester');
-  // The upstream tester's exit code:
-  //   - 0 -> every test passed (no diffs, no unexpected failures)
-  //   - 1 -> at least one diff / unexpected failure, OR a corpus-vs-tester
-  //          mismatch (a should_fail entry that no longer fails)
-  //   - 2 -> flag parse / config load / build error
-  //
-  // Per task #68, RC=1 (parity drift) is no longer a harness failure: the
-  // report.json captures the drift and the scorer below renders it into
-  // compat-score.json. RC=2 is still a hard failure because there is no
-  // usable report to score — distinguished below by whether report.json
-  // parses as JSON with a non-null results array.
-  const testerArgs = ['-config-file', `${ROOT_DIR}/test-cerberus.yml`, '-config-file', queries, '-config-file', overlayPath, '-output-format', 'json'];
+// runTester — one tester pass against one reference. Returns the tester's
+// exit code and the parsed report; exits the harness when the report is
+// unusable.
+//
+// The upstream tester's exit code:
+//   - 0 -> every test passed (no diffs, no unexpected failures)
+//   - 1 -> at least one diff / unexpected failure, OR a corpus-vs-tester
+//          mismatch (a should_fail entry that no longer fails)
+//   - 2 -> flag parse / config load / build error
+//
+// Per task #68, RC=1 (parity drift) is no longer a harness failure: the
+// report captures the drift and the scorer renders it into the score. RC=2
+// is still a hard failure because there is no usable report to score —
+// distinguished by whether the report parses as JSON with a non-empty
+// results array.
+function runTester(reference, corpus, overlayPath) {
+  log(`==> running tester against the ${reference.service} reference (${reference.url})`);
+  const testerArgs = ['-config-file', reference.config, '-config-file', corpus, '-config-file', overlayPath, '-output-format', 'json'];
   testerArgs.push(...testerParallelismArgs());
 
   // Read the report back through the SAME fd the tester wrote it through
-  // (fstatSync + readSync at position 0) rather than reopening OUTPUT by
-  // path — reopening by path is a TOCTOU (js/file-system-race): nothing
-  // guarantees the path still refers to the same file bytes between the
-  // write-side close and a path-based re-open. One open, one file
-  // description, no race.
-  const outFd = openSync(OUTPUT, 'w+'); // 'w+', not 'w' -- the read-back below needs the fd open for reading too
+  // (fstatSync + readSync at position 0) rather than reopening it by path —
+  // reopening by path is a TOCTOU (js/file-system-race): nothing guarantees
+  // the path still refers to the same file bytes between the write-side
+  // close and a path-based re-open. One open, one file description, no race.
+  const outFd = openSync(reference.output, 'w+'); // 'w+', not 'w' -- the read-back below needs the fd open for reading too
   let testerRc;
   let rawReport;
   try {
@@ -416,7 +430,7 @@ async function main() {
     closeSync(outFd);
   }
 
-  log(`==> report written to ${OUTPUT}`);
+  log(`==> report written to ${reference.output}`);
   log('==> summary:');
   let report;
   try {
@@ -437,6 +451,75 @@ async function main() {
     process.exit(hardFailureExit(testerRc));
   }
   log(JSON.stringify(summarise(report)));
+  return { testerRc, report };
+}
+
+async function main() {
+  deriveComposeProjectSuffix();
+
+  const scratchDir = mkdtempSync(join(tmpdir(), 'cerberus-prom-compat-'));
+  registerComposeTeardown({ composeCwd: ROOT_DIR, scratchDir });
+
+  const corpora = REFERENCES.map((reference) => assembleQueries(scratchDir, reference));
+
+  // The images compose FETCHES (ClickHouse, reference Prometheus) are
+  // acquired here rather than by `up` — compose's own pull path does not
+  // carry the credentials `docker login` wrote (see
+  // .github/scripts/compose-pull-images.mjs). This spawnSync call, and the
+  // `up` one below, stay literal per the module header in
+  // lib/compat-compose-lifecycle.mjs.
+  log('==> pre-pulling compose images (retry, over the authenticated pull path)');
+  const prePull = spawnSync('node', ['.github/scripts/compose-pull-images.mjs', 'compatibility/prometheus/docker-compose.yml'], { stdio: 'inherit' });
+  exitOnSpawnFailure(prePull, 'compose-pull-images.mjs');
+
+  log('==> bringing up compatibility stack');
+  const bringUp = spawnSync(
+    'node',
+    [join(process.cwd(), '.github/scripts/build-with-registry-retry.mjs'), 'docker', 'compose', 'up', '-d', '--build', '--wait', 'clickhouse', ...REFERENCES.map((r) => r.service), 'cerberus'],
+    { cwd: ROOT_DIR, stdio: 'inherit' },
+  );
+  exitOnSpawnFailure(bringUp, 'build-with-registry-retry.mjs docker compose up');
+
+  await waitForCerberusReady();
+
+  // The seeder's default remote-write list names both references.
+  log('==> running seeder (go run ./cmd/seed)');
+  exitOnSpawnFailure(spawnSync('go', ['run', './compatibility/prometheus/cmd/seed/'], { stdio: 'inherit' }), 'prometheus seeder');
+
+  patchComparer(comparerTimeoutSeconds(process.env.CH_IMAGE || DEFAULT_CH_IMAGE));
+
+  log('==> building promql-compliance-tester');
+  exitOnSpawnFailure(spawnSync('go', ['build', '-o', 'promql-compliance-tester', '.'], { cwd: TESTER_DIR, stdio: 'inherit' }), 'promql-compliance-tester build');
+
+  // Materialise the time-window overlay. The upstream tester reads
+  // `query_time_parameters.end_time` + `range_in_seconds` from one of its
+  // `-config-file` inputs (it concatenates all of them before YAML
+  // parsing). Keeping the overlay ephemeral keeps test-cerberus.yml clean —
+  // that file declares stable wiring; the overlay carries CI-volatile
+  // values (END_TIME / RANGE) expected to differ per invocation.
+  const overlayPath = join(scratchDir, 'overlay.yml');
+  writeFileSync(overlayPath, `query_time_parameters:\n  end_time: '${END_TIME}'\n  range_in_seconds: ${RANGE}\n`);
+
+  const runs = REFERENCES.map((reference, i) => ({ reference, ...runTester(reference, corpora[i], overlayPath) }));
+
+  // Declared-differences pass: every query declared different from a
+  // reference — left out of that reference's run above — is asked of
+  // cerberus and both references, and each answer must be the recorded one.
+  log('==> running declared-differences driver');
+  exitOnSpawnFailure(
+    spawnSync(
+      'go',
+      [
+        'run', './compatibility/prometheus/cmd/declared-differences',
+        '-declared', DECLARED_DIFFERENCES,
+        '-cerberus', 'http://localhost:29091',
+        '-stock', REFERENCES[0].url, '-unquoted-names', REFERENCES[1].url,
+        '-end', END_TIME,
+      ],
+      { stdio: 'inherit' },
+    ),
+    'declared-differences driver',
+  );
 
   // Rejection-parity pass. -eval-time pins the driver onto the same instant
   // the compliance tester above uses (the fixture is seeded into a fixed
@@ -444,7 +527,7 @@ async function main() {
   runRejectionParityDriver({
     repoRoot: process.cwd(),
     head: 'promql',
-    ref: 'http://localhost:29090',
+    ref: REFERENCES[0].url,
     cerberusUrl: 'http://localhost:29091',
     evalTime: END_TIME,
     reportPath: `${ROOT_DIR}/rejection-parity.json`,
@@ -460,7 +543,7 @@ async function main() {
       'go',
       [
         'run', './compatibility/prometheus/cmd/metadata-parity',
-        '-ref', 'http://localhost:29090', '-cerberus', 'http://localhost:29091',
+        '-ref', REFERENCES[0].url, '-cerberus', 'http://localhost:29091',
         '-end', END_TIME, '-range', RANGE,
         '-report', `${ROOT_DIR}/metadata-parity.json`,
       ],
@@ -470,25 +553,31 @@ async function main() {
   );
   log(`==> metadata-parity report written to ${ROOT_DIR}/metadata-parity.json`);
 
-  // Build + run the in-tree scorer. Reads report.json and writes the
-  // shields.io endpoint-badge compat-score JSON to SCORE plus the per-case
-  // parity roster to CASES. Its own exit is propagated.
+  // Build + run the in-tree scorer once per reference. Each run reads its
+  // report and writes the shields.io endpoint-badge compat-score JSON plus
+  // the per-case parity roster under its own head. Its own exit is
+  // propagated.
   log('==> building prometheus-compat-scorer');
   const scorerBin = join(scratchDir, 'prometheus-compat-scorer');
   exitOnSpawnFailure(spawnSync('go', ['build', '-o', scorerBin, './compatibility/prometheus/cmd/scorer'], { stdio: 'inherit' }), 'prometheus-compat-scorer build');
-
-  exitOnSpawnFailure(spawnSync(scorerBin, ['-report', OUTPUT, '-score', SCORE, '-cases', CASES], { stdio: 'inherit' }), 'prometheus-compat-scorer');
-
-  log(`==> score written to ${SCORE}`);
-  log(`==> per-case roster written to ${CASES}`);
+  for (const { reference } of runs) {
+    exitOnSpawnFailure(
+      spawnSync(scorerBin, ['-report', reference.output, '-score', reference.score, '-cases', reference.cases, '-head', reference.head, '-label', reference.label], { stdio: 'inherit' }),
+      'prometheus-compat-scorer',
+    );
+    log(`==> ${reference.head}: score written to ${reference.score}, per-case roster to ${reference.cases}`);
+  }
 
   // FAIL_ON_DIFF gate (forced-route proof lane). When set, ANY per-case diff
-  // or unexpected failure in report.json is a hard failure.
+  // or unexpected failure in either report is a hard failure.
   if (process.env.FAIL_ON_DIFF) {
-    const { diffs, unexpected_failures: unexpectedFailures } = summarise(report);
-    if (diffs !== 0 || unexpectedFailures !== 0) {
+    let drifted = false;
+    for (const { reference, report } of runs) {
+      const { diffs, unexpected_failures: unexpectedFailures } = summarise(report);
+      if (diffs === 0 && unexpectedFailures === 0) continue;
+      drifted = true;
       error(
-        `FAIL_ON_DIFF set and report.json has ${diffs} diff(s) + ${unexpectedFailures} unexpected failure(s) — route B is NOT byte-identical to reference Prometheus over the corpus`,
+        `FAIL_ON_DIFF set and ${reference.output} has ${diffs} diff(s) + ${unexpectedFailures} unexpected failure(s) against the ${reference.service} reference — route B is NOT byte-identical to reference Prometheus over the corpus`,
         { title: 'forced-route parity drift' },
       );
       log('==> failing cases (query + diff/unexpectedFailure):');
@@ -501,13 +590,15 @@ async function main() {
         if (unexpected !== '') line += `\n    unexpectedFailure: ${unexpected}`;
         log(line);
       }
-      process.exit(1);
     }
-    notice('FAIL_ON_DIFF: zero diffs over the full corpus under forced routing — route B == reference');
+    if (drifted) process.exit(1);
+    notice('FAIL_ON_DIFF: zero diffs over the full corpus under forced routing against both references — route B == reference');
   }
 
-  if (testerRc !== 0 && !process.env.FAIL_ON_DIFF) {
-    log(`==> tester rc=${testerRc} was parity drift (report.json present); exiting 0`);
+  for (const { reference, testerRc } of runs) {
+    if (testerRc !== 0 && !process.env.FAIL_ON_DIFF) {
+      log(`==> tester rc=${testerRc} against ${reference.service} was parity drift (report present); exiting 0`);
+    }
   }
   process.exit(0);
 }

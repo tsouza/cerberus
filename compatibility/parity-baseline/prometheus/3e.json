@@ -3,6 +3,7 @@
   "head": "prometheus",
   "bucket": "3e",
   "cases": [
+    "# the \"main panel\ndemo_memory_usage_bytes{instance=~\"nothing|demo.promlabs.com:10000\"}",
     "-avg_over_time({__name__=~\"demo_disk_usage_bytes|demo_disk_total_bytes\"}[1h])",
     "0.12345 / demo_memory_usage_bytes",
     "day_of_week()",

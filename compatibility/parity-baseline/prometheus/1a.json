@@ -20,6 +20,7 @@
     "rate({__name__=~\"demo_memory_usage_bytes|demo_disk_usage_bytes\"}[5m])",
     "rate({__name__=~\"demo_memory_usage_bytes|demo_sparse_memory_bytes\"}[5m])",
     "stdvar_over_time(demo_memory_usage_bytes[15s])",
-    "sum(demo_shifting_latency_exp_hist)"
+    "sum(demo_shifting_latency_exp_hist)",
+    "time() atan2.5"
   ]
 }

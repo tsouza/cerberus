@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
@@ -156,7 +157,7 @@ func run(logger *slog.Logger) error {
 		password = flag.String("password", envOr("CERBERUS_CH_PASSWORD", "cerberus"), "ClickHouse password")
 		timeout  = flag.Duration("timeout", 60*time.Second, "dial + ready timeout")
 		promURL  = flag.String("prom-remote-write", promRemoteWriteURL(),
-			"Prometheus remote_write URL; set empty to skip the Prom fan-out")
+			"comma-separated Prometheus remote_write URLs, one per reference server; set empty to skip the Prom fan-out")
 	)
 	flag.Parse()
 
@@ -194,9 +195,11 @@ func run(logger *slog.Logger) error {
 	}
 
 	if *promURL != "" {
-		logger.Info("mirroring fixture into prometheus via remote_write", "url", *promURL)
-		if err := remoteWriteFixture(ctx, conn, *promURL, logger); err != nil {
-			return fmt.Errorf("prom remote_write: %w", err)
+		for u := range strings.SplitSeq(*promURL, ",") {
+			logger.Info("mirroring fixture into prometheus via remote_write", "url", u)
+			if err := remoteWriteFixture(ctx, conn, u, logger); err != nil {
+				return fmt.Errorf("prom remote_write to %s: %w", u, err)
+			}
 		}
 	} else {
 		logger.Info("skipping prom remote_write fan-out (empty URL)")

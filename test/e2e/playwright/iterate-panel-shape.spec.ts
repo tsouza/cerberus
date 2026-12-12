@@ -29,7 +29,7 @@
  *
  * What this catches (resolved on main; this is a pin, not a hunt):
  *   - N2: `sum by (cerberus_ql)` panels collapsing to an anonymous
- *     bucket (the `normalizeDottedSelectors` parser-shape regression).
+ *     bucket (a parser-shape regression of the former dotted-name rewrite).
  *   - N11/N14: same shape exhibited by different panels (severity-
  *     partition, error-rate by language). The earlier ad-hoc
  *     `driveCerberusQLPartition` / `driveSeverityPartition` helpers in

@@ -9,7 +9,7 @@
 
 == [panel] dashboard:test/e2e/migration/archetypes/saas-repatriation/dashboards/checkout.json/Latency anomalies/A
    expr:  anomalies(avg:checkout.latency{env:prod}, 'basic', 2)
-   UNSUPPORTED: engine: parse: 1:47: parse error: unexpected character inside braces: ':'
+   UNSUPPORTED: engine: parse: 1:35: parse error: unexpected character inside braces: ':'
 
 == [panel] dashboard:test/e2e/migration/archetypes/saas-repatriation/dashboards/checkout.json/Order rate/A
    expr:  sum(rate(orders_total[5m]))
@@ -23,7 +23,7 @@
 
 == [alert] rule:test/e2e/migration/archetypes/saas-repatriation/rules/repatriated.yaml/repatriated/DatadogMonitorParity
    expr:  avg:system.cpu.user{*}.as_rate()
-   UNSUPPORTED: engine: parse: 1:33: parse error: unexpected character inside braces: '*'
+   UNSUPPORTED: engine: parse: 1:21: parse error: unexpected character inside braces: '*'
 
 == [record] rule:test/e2e/migration/archetypes/saas-repatriation/rules/repatriated.yaml/repatriated/saas:checkout_latency:p95
    expr:  histogram_quantile(0.95, sum by (le) (rate(checkout_latency_seconds_bucket[5m])))

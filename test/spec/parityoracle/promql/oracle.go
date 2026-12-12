@@ -266,8 +266,8 @@ func (q Query) IsRange() bool { return q.Step > 0 }
 // parity failure. That reasoning is why the engine below keeps
 // promqltest.TestParserOpts' permissive grammar (experimental functions,
 // binop fill modifiers, unquoted Unicode letters and dots in names) even
-// though the compat server enables only the first of those upstream
-// feature flags: the compat lane's job is to prove cerberus's ACCEPT/
+// though neither compat reference server enables binop fill modifiers, and
+// only one of them unquoted names: the compat lane's job is to prove cerberus's ACCEPT/
 // REJECT boundary matches the real server, while this oracle's job is
 // only to answer whatever cerberus itself already accepted — a broader
 // grammar here just means fewer fixtures go unattempted, it never

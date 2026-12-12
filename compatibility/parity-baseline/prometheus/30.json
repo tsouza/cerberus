@@ -24,6 +24,7 @@
     "resets(demo_shifting_latency_exp_hist[1m])",
     "stddev(demo_latency_exp_hist)",
     "stdvar_over_time(demo_memory_usage_bytes[15m])",
+    "sum.5",
     "ts_of_max_over_time(demo_memory_usage_bytes[10m:1m])"
   ]
 }

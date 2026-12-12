@@ -2,7 +2,11 @@
 #
 # Services:
 #   clickhouse    OTel-schema CH instance (auth: cerberus/cerberus, db: otel)
-#   prometheus    reference Prom, listens on :29090 (matches test-cerberus.yml)
+#   prometheus    reference Prom with default flags, listens on :29090
+#                 (matches test-cerberus.yml)
+#   prometheus-unquoted-names
+#                 reference Prom with promql-unquoted-utf8-names, listens on
+#                 :29092 (matches test-cerberus-unquoted-names.yml)
 #   cerberus      cerberus under test, listens on :29091 (matches
 #                 test-cerberus.yml)
 #
@@ -66,8 +70,8 @@ services:
   prometheus:
     # The release the go.mod `replace` of github.com/prometheus/prometheus
     # is cut from: the tsouza/prometheus fork tag v0.316.0-cerberus-parser
-    # sits on this image's release commit (the .1 revision go.mod pins adds
-    # one parser patch on top of it), so cerberus's parser, the spec
+    # sits on this image's release commit (the .2 revision go.mod pins adds
+    # two parser patches on top of it), so cerberus's parser, the spec
     # lane's in-process engine and this server are one Prometheus
     # (TestForkVersionSkew pins the three together). The release must be
     # later than v3.0.1, whose `round(...)` keeps `__name__` on its output
@@ -93,6 +97,32 @@ services:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:
       - "29090:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  prometheus-unquoted-names:
+    # The second reference: the `prometheus` server above with
+    # promql-unquoted-utf8-names on, the parser mode cerberus runs
+    # (internal/promql/promparse.Options, EnableUnquotedUTF8Names). The
+    # harness runs the corpus against both servers; a query cerberus answers
+    # differently from one of them is a declared difference
+    # (declared-differences.json). internal/promql/promparse's
+    # TestUnquotedNamesExtensionDocumented pins the flag.
+    image: prom/prometheus:v3.16.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-remote-write-receiver
+      - --web.listen-address=:9090
+      - --enable-feature=promql-experimental-functions
+      - --enable-feature=promql-unquoted-utf8-names
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "29092:9090"
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/ready"]
       interval: 2s
