@@ -1,18 +1,13 @@
 package regression
 
 import (
-	"os"
-	"os/exec"
-	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
-	"strings"
 	"testing"
 
 	promparser "github.com/prometheus/prometheus/promql/parser"
-	"gopkg.in/yaml.v3"
 
+	"github.com/tsouza/cerberus/compatibility/prometheus/parseparity"
 	"github.com/tsouza/cerberus/internal/promql/promparse"
 	parityoraclepromql "github.com/tsouza/cerberus/test/spec/parityoracle/promql"
 )
@@ -171,73 +166,29 @@ func optionValue(opts promparser.Options, option string) any {
 }
 
 // serverParserOptions returns the parser options the compose service server
-// parses with: the zero parser.Options the Prometheus server starts from,
-// with each option its `--enable-feature` flags turn on.
+// parses with (parseparity.ServerParserOptions).
 func serverParserOptions(t *testing.T, server string, flagOptions map[string]string) promparser.Options {
 	t.Helper()
-	raw, err := os.ReadFile(parserOptionsComposeFile)
+	opts, err := parseparity.ServerParserOptions(parserOptionsComposeFile, server, flagOptions)
 	if err != nil {
-		t.Fatalf("read %s: %v", parserOptionsComposeFile, err)
-	}
-	var compose struct {
-		Services map[string]struct {
-			Command []string `yaml:"command"`
-		} `yaml:"services"`
-	}
-	if err := yaml.Unmarshal(raw, &compose); err != nil {
-		t.Fatalf("parse %s: %v", parserOptionsComposeFile, err)
-	}
-	svc, ok := compose.Services[server]
-	if !ok {
-		t.Fatalf("%s has no service %q", parserOptionsComposeFile, server)
-	}
-	var opts promparser.Options
-	v := reflect.ValueOf(&opts).Elem()
-	for _, arg := range svc.Command {
-		features, ok := strings.CutPrefix(arg, "--enable-feature=")
-		if !ok {
-			continue
-		}
-		for feature := range strings.SplitSeq(features, ",") {
-			option, ok := flagOptions[feature]
-			if !ok {
-				continue
-			}
-			for i, f := range reflect.VisibleFields(v.Type()) {
-				if f.Name == option {
-					v.Field(i).SetBool(true)
-				}
-			}
-		}
+		t.Fatal(err)
 	}
 	return opts
 }
 
-// serverFlagCaseRE matches one arm of the Prometheus server's feature-flag
-// switch that sets a parser option: `case "<flag>":` followed by
-// `c.parserOpts.<Option> = true`.
-var serverFlagCaseRE = regexp.MustCompile(`case "([a-z0-9-]+)":\s*\n\s*c\.parserOpts\.(\w+) = true`)
-
 // serverFlagOptions returns the pinned Prometheus server's feature flags
-// that set a parser option, flag to option, read off its
-// cmd/prometheus/main.go, and fails when a parser.Options field is neither
-// set by a flag nor listed in serverOnlyOptions.
+// that set a parser option, flag to option (parseparity.FlagOptions), and
+// fails when a parser.Options field is neither set by a flag nor listed in
+// serverOnlyOptions.
 func serverFlagOptions(t *testing.T) map[string]string {
 	t.Helper()
-	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/prometheus/prometheus").Output()
+	flags, path, err := parseparity.FlagOptions()
 	if err != nil {
-		t.Fatalf("locate the pinned prometheus module: %v", err)
+		t.Fatal(err)
 	}
-	path := filepath.Join(strings.TrimSpace(string(out)), "cmd", "prometheus", "main.go")
-	src, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-	flags := map[string]string{}
 	set := map[string]bool{}
-	for _, m := range serverFlagCaseRE.FindAllStringSubmatch(string(src), -1) {
-		flags[m[1]] = m[2]
-		set[m[2]] = true
+	for _, option := range flags {
+		set[option] = true
 	}
 	for _, f := range reflect.VisibleFields(reflect.TypeFor[promparser.Options]()) {
 		if !set[f.Name] && serverOnlyOptions[f.Name] == "" {

@@ -43,7 +43,7 @@ func assertCanceled503(t *testing.T, resp *http.Response) {
 func TestQuery_CanceledAtOpen503(t *testing.T) {
 	t.Parallel()
 
-	q := &stubQuerier{err: fmt.Errorf("engine: execute: %w", context.Canceled)}
+	q := &stubQuerier{err: context.Canceled}
 	srv := newServer(q)
 	t.Cleanup(srv.Close)
 
@@ -94,7 +94,7 @@ func TestQueryRange_CanceledMidDrain503(t *testing.T) {
 func TestQuery_DeadlineExceededStaysTimeout(t *testing.T) {
 	t.Parallel()
 
-	q := &stubQuerier{err: fmt.Errorf("engine: execute: %w", context.DeadlineExceeded)}
+	q := &stubQuerier{err: context.DeadlineExceeded}
 	srv := newServer(q)
 	t.Cleanup(srv.Close)
 
