@@ -1,0 +1,18 @@
+# PromQL compatibility tester config for cerberus against the second
+# reference: Prometheus with promql-unquoted-utf8-names, the parser mode
+# cerberus runs. test-cerberus.yml is the same wiring against the reference
+# with default flags.
+#
+# Pointed at by `.github/scripts/run-prometheus-compatibility.mjs`; consumed by the upstream
+# `promql-compliance-tester` binary at compatibility/prometheus/upstream/promql/cmd/.
+#
+# Reference target  = Prometheus with promql-unquoted-utf8-names on the docker-compose stack
+# Test target       = cerberus on the docker-compose stack
+
+reference_target_config:
+  query_url: 'http://localhost:29092'
+
+test_target_config:
+  query_url: 'http://localhost:29091'
+
+query_tweaks: []

@@ -664,11 +664,14 @@ func postRemoteWrite(ctx context.Context, promURL string, series []prompb.TimeSe
 	return nil
 }
 
-// promRemoteWriteURL resolves the Prom remote-write endpoint. Lookup order:
-// flag is parsed in main; this file only knows about the env-default chain.
+// promRemoteWriteURL resolves the Prom remote-write endpoints, a
+// comma-separated list: one per reference server the lane runs (the stock
+// one on :29090, the one with promql-unquoted-utf8-names on :29092). Lookup
+// order: flag is parsed in main; this file only knows about the env-default
+// chain.
 func promRemoteWriteURL() string {
 	if v := os.Getenv("CERBERUS_PROM_REMOTE_WRITE"); v != "" {
 		return v
 	}
-	return "http://localhost:29090"
+	return "http://localhost:29090,http://localhost:29092"
 }

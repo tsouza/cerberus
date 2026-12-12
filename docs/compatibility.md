@@ -40,11 +40,11 @@ below).
 > *any* numeric parity diff (`FAIL_ON_DIFF=1`) under the same release-gate
 > posture. See [CI integration](#ci-integration).
 
-| Harness | Location                    | Reference backend                  | Corpus source                                                                                |
-| ------- | --------------------------- | ---------------------------------- | -------------------------------------------------------------------------------------------- |
-| PromQL  | `compatibility/prometheus/` | Reference Prometheus on `:29090`   | [`prometheus/compliance`](https://github.com/prometheus/compliance) submodule under upstream |
-| LogQL   | `compatibility/loki/`       | Reference Loki on `:23100`         | `grafana/loki` `v3.7.1` `pkg/logql/bench` from the module cache plus `cerberus-queries/`     |
-| TraceQL | `compatibility/tempo/`      | Reference Tempo on `:23200`        | Cerberus-owned TXTAR corpus under `compatibility/tempo/driver/corpus/`                       |
+| Harness | Location                    | Reference backend                                                                            | Corpus source                                                                                |
+| ------- | --------------------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| PromQL  | `compatibility/prometheus/` | Reference Prometheus on `:29090` (default flags) and `:29092` (`promql-unquoted-utf8-names`) | [`prometheus/compliance`](https://github.com/prometheus/compliance) submodule under upstream |
+| LogQL   | `compatibility/loki/`       | Reference Loki on `:23100`                                                                   | `grafana/loki` `v3.7.1` `pkg/logql/bench` from the module cache plus `cerberus-queries/`     |
+| TraceQL | `compatibility/tempo/`      | Reference Tempo on `:23200`                                                                  | Cerberus-owned TXTAR corpus under `compatibility/tempo/driver/corpus/`                       |
 
 Scores are published to the orphan
 [`compat-scores`](https://github.com/tsouza/cerberus/tree/compat-scores)
@@ -60,11 +60,34 @@ branch as shields.io badge JSON; the README shows them live. On
   PromLabs / CNCF Prometheus Conformance Program tool, vendored as the
   `prometheus/compliance` submodule under
   `compatibility/prometheus/upstream/`. Not a cerberus-authored diff.
-- **Reference**: a real `prom/prometheus` container seeded with the
+- **References**: two real `prom/prometheus` containers seeded with the
   *same* fixture as cerberus's ClickHouse (the seeder reads the CH rows
-  back and mirrors them into Prometheus over remote-write — see
-  `compatibility/prometheus/cmd/seed/prom_remote.go` — so both backends answer from byte-identical
-  data).
+  back and mirrors them into each Prometheus over remote-write — see
+  `compatibility/prometheus/cmd/seed/prom_remote.go` — so every backend
+  answers from byte-identical data). The `prometheus` service on `:29090`
+  runs Prometheus's default flags (plus
+  `promql-experimental-functions`); the `prometheus-unquoted-names`
+  service on `:29092` adds `promql-unquoted-utf8-names`, the parser mode
+  cerberus runs ([`coverage.md`](coverage.md#promql-unquoted-names-cerberus-extension)).
+  The tester runs the corpus against each (`test-cerberus.yml`,
+  `test-cerberus-unquoted-names.yml`), into its own report, badge and
+  parity head: `prometheus` and `prometheus-unquoted-names`.
+- **Declared differences**: a corpus query cerberus answers differently
+  from one reference on purpose is declared in
+  `compatibility/prometheus/declared-differences.json` with the concrete
+  answer of cerberus and of both references to an instant query at the
+  lane's end time, and listed in
+  [`coverage.md`](coverage.md#declared-differences-in-the-compatibility-lane).
+  The corpus run of that reference leaves it out
+  (`cmd/assemble-queries -declared`), and `cmd/declared-differences` asks
+  every declared query of all three servers on every run and fails when
+  any answer is not the recorded one, so a declared difference is
+  re-proven in both directions and a new, undeclared one fails the run
+  like any other diff. A changed declared answer is re-recorded from a
+  live stack (`COMPOSE_KEEP=1 just compat-promql`, then
+  `go run ./compatibility/prometheus/cmd/declared-differences -record -end 2026-05-11T01:00:00Z`)
+  and reviewed in the pull request's diff. Rejection parity and metadata
+  parity run against the reference with default flags.
 - **Corpus**: vendored
   [`prometheus/compliance/promql/promql-test-queries.yml`](https://github.com/prometheus/compliance),
   template-expanded to concrete cases, plus a small cerberus-owned tail for
@@ -401,8 +424,9 @@ one:
   heads.
 
 Both surfaces run the reference engine's semantics-affecting options
-identically: the real server enables only `promql-experimental-functions`
-(`compatibility/prometheus/docker-compose.yml`), leaving
+identically: both real servers enable `promql-experimental-functions`
+(`compatibility/prometheus/docker-compose.yml`; the second adds the
+parser-only `promql-unquoted-utf8-names`), leaving
 `promql-delayed-name-removal` at Prometheus's documented default of
 **off**, and the spec oracle builds its `promql.Engine` explicitly with
 `EnableDelayedNameRemoval` set to match. The real server is the
@@ -412,16 +436,23 @@ guard: it reads the compose file's `--enable-feature` line and the
 oracle's `EnableDelayedNameRemoval` constant and fails if they disagree,
 so a change to either side surfaces as a CI failure naming both sites.
 
-One residual difference is intentional: the oracle's parser options
-(`promqltest.TestParserOpts`) accept a broader grammar — binop fill
-modifiers and unquoted Unicode letters and dots in names — than the compat
-server, which enables only experimental functions. That is a PARSE
-acceptance difference, not an ANSWER difference (an upstream parse
-rejection on a cerberus-only extension is a fact about the fixture, not a
-parity failure), so it is not held to the same rule. See
-[`compatibility.background.md`](compatibility.background.md#why-the-spec-oracle-runs-delayed-name-removal-off)
-for the shape on which the two settings diverge and why the server's
-default won.
+Two residual differences are intentional:
+
+- The oracle's parser options (`promqltest.TestParserOpts`) accept binop
+  fill modifiers, which neither compat reference nor cerberus enables.
+  That is a PARSE acceptance difference, not an ANSWER difference (an
+  upstream parse rejection on a cerberus-only extension is a fact about the
+  fixture, not a parity failure), so it is not held to the same rule. See
+  [`compatibility.background.md`](compatibility.background.md#why-the-spec-oracle-runs-delayed-name-removal-off)
+  for the shape on which the engine settings diverge and why the server's
+  default won.
+- The oracle and the compat lane's unquoted-names reference read a keyword
+  followed by a dot and a digit (`bool.5`, `offset.5`) as a metric name,
+  where cerberus reads the keyword and a number, as the reference with
+  default flags does ([`coverage.md`](coverage.md#promql-unquoted-names-cerberus-extension)).
+  That form changes the answer, so the tests that pin it
+  (`internal/api/prom/unquoted_names_test.go`) grade cerberus against a
+  server without the flag.
 
 ## Upstream-skip baseline (LogQL)
 
@@ -545,9 +576,9 @@ real bug rather than a silent wrong-rejection:
    Two harness conditions make the PromQL verdicts meaningful, both pinned
    by `test/regression/compat_rejection_parity_reference_test.go`:
 
-   - the reference Prometheus runs with
-     `--enable-feature=promql-experimental-functions`, matching cerberus's
-     own parser config, so a "both 4xx" verdict can never record agreement
+   - the reference Prometheus (the `prometheus` service, default flags)
+     runs with `--enable-feature=promql-experimental-functions`, matching
+     cerberus's function surface, so a "both 4xx" verdict can never record agreement
      about a feature flag instead of about the guard under test;
    - the driver is given `-eval-time` inside the seeded fixture window, so
      upstream guards that validate per series (for example
@@ -636,7 +667,8 @@ Four verdicts, all fatal:
 The rosters live in
 [`compatibility/parity-baseline/`](../compatibility/parity-baseline/manifest.json).
 The shared loader reconstructs `heads.<name>.{passed,total,cases}`, one
-entry per head (`prometheus`, `loki`, `tempo`, `tempo-grpc`). Their sizes
+entry per head (`prometheus`, `prometheus-unquoted-names`, `loki`, `tempo`,
+`tempo-grpc`). Their sizes
 are stated there and nowhere else: the selected head's deterministic
 buckets are synced from its `compat-cases.json`, and `doc-counts.mjs`
 fails the build if a second copy of one of those counts comes back into

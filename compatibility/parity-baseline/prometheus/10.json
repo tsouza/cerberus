@@ -11,6 +11,7 @@
     "demo_memory_usage_bytes atan2 demo_memory_usage_bytes",
     "demo_memory_usage_bytes{job=~\"dem\"}",
     "demo_num_cpus <= bool on(instance) demo_num_cpus",
+    "demo_num_cpus offset.5",
     "histogram_fraction(0.2, 0.8, demo_memory_usage_bytes)",
     "increase(demo_cpu_usage_seconds_total[1m])",
     "increase(demo_cpu_usage_seconds_total[5m] offset 1m)",

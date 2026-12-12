@@ -4,6 +4,7 @@
   "bucket_count": 64,
   "heads": [
     "prometheus",
+    "prometheus-unquoted-names",
     "loki",
     "tempo",
     "tempo-grpc"

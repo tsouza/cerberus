@@ -364,15 +364,18 @@ replace github.com/hashicorp/memberlist => github.com/grafana/memberlist v0.3.1-
 // tests and the compatibility harnesses), and the agpl-clean gate fails the
 // build if an AGPL-licensed module enters ./cmd/cerberus's graph.
 
-// prometheus: one parser patch, which types and checks a chain of
+// prometheus: two parser patches. One types and checks a chain of
 // parentheses and unary operators in a loop rather than one recursive call
-// per level, changing no answer or error. The fork is cut on the upstream
-// release commit the compat reference image runs (v0.316.0-cerberus-parser
-// sits on v3.16.0, e2e28adeee2c; the .1 revision is the patch on top of it),
+// per level, changing no answer or error. The other adds the
+// UnquotedUTF8NamesKeywordThenNumber option, which reads `bool.5` as the
+// keyword and a number under EnableUnquotedUTF8Names. The fork is cut on the
+// upstream release commit the compat reference image runs
+// (v0.316.0-cerberus-parser sits on v3.16.0, e2e28adeee2c; the .2 revision
+// is the patches on top of it),
 // so the parser, the spec lane's in-process engine and prom/prometheus:v3.16.0
 // are one release; TestForkVersionSkew fails when the require, this tag's
 // version core and the image name different releases.
-replace github.com/prometheus/prometheus => github.com/tsouza/prometheus v0.316.0-cerberus-parser.1
+replace github.com/prometheus/prometheus => github.com/tsouza/prometheus v0.316.0-cerberus-parser.2
 
 // tempo: accessor-only patches, consumed by test-only oracles. TraceQL's
 // structural operators (`>>`, `>`, `~`) are declared on the traceql.Span

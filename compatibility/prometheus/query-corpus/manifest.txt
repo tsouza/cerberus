@@ -6,3 +6,4 @@
 005-subqueries.yml
 006-native-histograms.yml
 007-duplicate-labelsets.yml
+008-unquoted-names.yml

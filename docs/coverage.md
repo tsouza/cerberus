@@ -141,6 +141,105 @@ The `@ start()` / `@ end()` modifiers are a separate construct, also
 vector, for instant and range queries, as Prometheus does without its
 `use-start-timestamps` feature flag.
 
+### PromQL: unquoted names (cerberus extension)
+
+Cerberus parses PromQL with upstream's unquoted-names option on, the
+parser setting behind Prometheus's `promql-unquoted-utf8-names` feature
+flag, and the compatibility lane runs one of its two reference servers with
+that flag (the other with Prometheus's default flags). A name
+may hold Unicode letters and non-leading dots without quotes:
+
+- a bare dotted metric name in selector position, such as
+  `http.server.duration`, `rate(http.server.duration[5m])` or
+  `http.server.duration{job="api"}`, selects what
+  `{__name__="http.server.duration"}` selects;
+- a dotted label name works in a matcher (`foo{service.name="api"}`) and in
+  a `by`, `without`, `on`, `ignoring`, `group_left` or `group_right` list,
+  as its quoted form (`"service.name"`) does;
+- Unicode letters work in metric and label names (`température{équipe="ops"}`).
+
+This is **Supported (cerberus extension)**: Prometheus's default
+configuration rejects all of these. The parser reads the text the client
+sent, so every error position is a position in that text.
+
+Cerberus differs from upstream's option in one reading: a keyword directly
+followed by a dot and a digit is the keyword and then a number, as it is
+without the option. `1 > bool.5` compares with `0.5`, `foo offset.5`
+offsets by 500ms and `time() atan2.5` is `atan2` with `0.5`; Prometheus
+with `promql-unquoted-utf8-names` reads `bool.5`, `offset.5` and `atan2.5`
+as metric names. This holds for every keyword of the PromQL lexer, so a
+name such as `sum.5` or `fill.5`, which that flag reads as a metric name,
+is rejected, as Prometheus's default configuration rejects it.
+
+Cerberus answers a series under the Prometheus spelling of its stored
+metric name, a dot written as an underscore
+([`operations.md`](operations.md)): `compat.meta.dotted` answers with
+`__name__="compat_meta_dotted"`, where Prometheus with
+`promql-unquoted-utf8-names` answers with the name as stored.
+
+Every way the extension changes an answer from Prometheus's default
+configuration is one of the rows below. The `/format_query` answer is
+shown, or `rejected` for a 400 parse error.
+
+| Query                                                 | Prometheus default                                    | Cerberus                                              | Prometheus with `promql-unquoted-utf8-names`          |
+| ----------------------------------------------------- | ----------------------------------------------------- | ----------------------------------------------------- | ----------------------------------------------------- |
+| `http.server.duration`                                | rejected                                              | `http.server.duration`                                | `http.server.duration`                                |
+| `rate(http.server.duration[5m])`                      | rejected                                              | `rate(http.server.duration[5m])`                      | `rate(http.server.duration[5m])`                      |
+| `http.server.duration{job="api"}`                     | rejected                                              | `http.server.duration{job="api"}`                     | `http.server.duration{job="api"}`                     |
+| `on.total + Inf.total`                                | rejected                                              | `on.total + Inf.total`                                | `on.total + Inf.total`                                |
+| `température{équipe="ops"}`                           | rejected                                              | `température{équipe="ops"}`                           | `température{équipe="ops"}`                           |
+| `foo{service.name="api"}`                             | rejected                                              | `foo{service.name="api"}`                             | `foo{service.name="api"}`                             |
+| `foo{"service.name"="api"}`                           | `foo{"service.name"="api"}`                           | `foo{service.name="api"}`                             | `foo{service.name="api"}`                             |
+| `sum by (service.name) (foo)`                         | rejected                                              | `sum by (service.name) (foo)`                         | `sum by (service.name) (foo)`                         |
+| `sum by ("service.name") (foo)`                       | `sum by ("service.name") (foo)`                       | `sum by (service.name) (foo)`                         | `sum by (service.name) (foo)`                         |
+| `foo + on (service.name) group_left (team.name) bar`  | rejected                                              | `foo + on (service.name) group_left (team.name) bar`  | `foo + on (service.name) group_left (team.name) bar`  |
+| `sum by (a:b) (foo)`                                  | `sum by ("a:b") (foo)`                                | rejected                                              | rejected                                              |
+| `foo + on (a:b) bar`                                  | `foo + on ("a:b") bar`                                | rejected                                              | rejected                                              |
+| `1 > bool.5`                                          | `1 > bool 0.5`                                        | `1 > bool 0.5`                                        | `1 > bool.5`                                          |
+| `foo offset.5`                                        | `foo offset 500ms`                                    | `foo offset 500ms`                                    | rejected                                              |
+| `time() atan2.5`                                      | `time() atan2 0.5`                                    | `time() atan2 0.5`                                    | rejected                                              |
+| `sum.5`                                               | rejected                                              | rejected                                              | `sum.5`                                               |
+| `sum by ("bool.5") (foo)`                             | `sum by ("bool.5") (foo)`                             | `sum by ("bool.5") (foo)`                             | `sum by (bool.5) (foo)`                               |
+
+A query both configurations reject can carry a different message, because
+a dotted run is one name: `foo a.b` is rejected with
+`1:5: parse error: unexpected identifier "a.b"`, where Prometheus's default
+configuration names `"a"`. `internal/promql/promparse`'s
+`TestUnquotedNamesExtensionDocumented` parses every row of the table with
+all three configurations and fails when this section and the parser
+disagree.
+
+#### Declared differences in the compatibility lane
+
+The PromQL compatibility lane runs its corpus against two reference
+servers: Prometheus with its default flags, and Prometheus with
+`promql-unquoted-utf8-names`. Every corpus query cerberus answers
+differently from one of them is a declared difference, listed below and in
+`compatibility/prometheus/declared-differences.json` with the concrete
+answer of each server. That server's corpus run leaves the query out, and
+the lane asks it of cerberus and of both references on every run and fails
+when any answer is not the recorded one. Any other difference from either
+reference fails the lane. A cell is the HTTP status of an instant
+`/api/v1/query` at the lane's end time, marked `(differs)` where the
+reference's answer is not cerberus's.
+
+| Query                                                        | Prometheus default | Cerberus | Prometheus with `promql-unquoted-utf8-names` |
+| ------------------------------------------------------------ | ------------------ | -------- | -------------------------------------------- |
+| `compat.meta.dotted`                                         | 400 (differs)      | 200      | 200 (differs)                                |
+| `sum(compat.meta.dotted)`                                    | 400 (differs)      | 200      | 200                                          |
+| `count_over_time(compat.meta.dotted[5m])`                    | 400 (differs)      | 200      | 200                                          |
+| `compat.meta.dotted{form="dotted"} * 2`                      | 400 (differs)      | 200      | 200                                          |
+| `compat_méta_utf8 * 1`                                       | 400 (differs)      | 200      | 200                                          |
+| `sum by (form.kind) (compat.meta.dotted)`                    | 400 (differs)      | 200      | 200                                          |
+| `count(demo_num_cpus{instance.name=""})`                     | 400 (differs)      | 200      | 200                                          |
+| `sum(demo_num_cpus) + on (team.name) count(demo_num_cpus)`   | 400 (differs)      | 200      | 200                                          |
+| `sum(up) # it's a comment\n+ sum(compat.meta.dotted)`        | 400 (differs)      | 200      | 200                                          |
+| `sum by (a:b) (demo_memory_usage_bytes)`                     | 200 (differs)      | 400      | 400                                          |
+| `demo_num_cpus > bool.5`                                     | 200                | 200      | 200 (differs)                                |
+| `demo_num_cpus offset.5`                                     | 200                | 200      | 400 (differs)                                |
+| `time() atan2.5`                                             | 200                | 200      | 400 (differs)                                |
+| `sum.5`                                                      | 400                | 400      | 200 (differs)                                |
+
 ## Per-symbol tables
 
 The tables below are generated from the inventory, as is the summary table

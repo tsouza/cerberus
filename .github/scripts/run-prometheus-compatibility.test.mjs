@@ -6,6 +6,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+import { SUPPORTED_HEADS } from './lib/compat-baseline.mjs';
 
 import {
   COMPARER_TIMEOUT_SECONDS,
@@ -17,7 +20,29 @@ import {
   hardFailureExit,
   patchComparerSource,
   reportIsUsable,
+  REFERENCES,
 } from './run-prometheus-compatibility.mjs';
+
+// Each reference the corpus runs against is its own compose service on its
+// own port, its tester config points at that port, it writes its own
+// outputs, and its cases land on a parity head the baseline knows.
+test('the two references are distinct services, configs, outputs and heads', () => {
+  assert.equal(REFERENCES.length, 2);
+  const compose = readFileSync('compatibility/prometheus/docker-compose.yml', 'utf8');
+  for (const key of ['declared', 'head', 'service', 'url', 'config', 'output', 'score', 'cases']) {
+    assert.equal(new Set(REFERENCES.map((r) => r[key])).size, REFERENCES.length, `references share a ${key}`);
+  }
+  for (const r of REFERENCES) {
+    assert.ok(SUPPORTED_HEADS.includes(r.head), `${r.head} is not a parity head`);
+    const config = readFileSync(r.config, 'utf8');
+    assert.match(config, new RegExp(`reference_target_config:\\n  query_url: '${r.url}'`));
+    const port = new URL(r.url).port;
+    assert.match(compose, new RegExp(`\\n  ${r.service}:\\n[\\s\\S]*?"${port}:9090"`));
+  }
+  const [stock, unquoted] = REFERENCES;
+  assert.equal(stock.head, 'prometheus');
+  assert.equal(unquoted.head, 'prometheus-unquoted-names');
+});
 
 test('the floor widening applies only below the native-rate floor', () => {
   assert.ok(FLOOR_COMPARER_TIMEOUT_SECONDS > COMPARER_TIMEOUT_SECONDS);

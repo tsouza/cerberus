@@ -113,6 +113,16 @@
 #     Prometheus reads each `le` rung as an ordinary float series and reduces
 #     it over the window; upstream's corpus applies `histogram_quantile` only
 #     to rate() and to bare selectors.
+# 14. A cerberus-owned unquoted-names block (fragment 008) covers bare
+#     dotted and Unicode metric names, a dotted grouping label, a quote
+#     inside a `#` comment, a colon in a grouping label, and a keyword
+#     followed by a dot and a digit. The lane runs the corpus against two
+#     references, Prometheus with its default flags and Prometheus with
+#     `promql-unquoted-utf8-names`; a case cerberus answers differently from
+#     one of them is declared in
+#     compatibility/prometheus/declared-differences.json and left out of
+#     that reference's run, where cmd/declared-differences pins every
+#     server's answer to it instead.
 #
 # Series schema: the harness seeds a fixture that mirrors PromLabs's demo
 # service labels (`instance` / `job` / `type` / `mode` / `method` / `path`

@@ -179,7 +179,7 @@ replace github.com/hashicorp/memberlist => github.com/grafana/memberlist v0.3.1-
 // grammar cerberus lowers from. LogQL and TraceQL now resolve to upstream
 // Apache Loki / Tempo directly (the AGPL parser forks were dropped); the
 // oracle imports only their exported parser surface as a test-only reference.
-replace github.com/prometheus/prometheus => github.com/tsouza/prometheus v0.316.0-cerberus-parser.1
+replace github.com/prometheus/prometheus => github.com/tsouza/prometheus v0.316.0-cerberus-parser.2
 
 // otel collector-contrib submodule forks (transitively reachable via the
 // loki/tempo graph); mirror root go.mod.
