@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -154,4 +155,15 @@ func wirePoints(t *testing.T, body string) map[string]string {
 		t.Fatalf("unexpected result type in %s", strings.TrimSpace(body))
 	}
 	return out
+}
+
+// referenceWireValue is v as the reference HTTP API writes a sample value,
+// unquoted ([oracle.WireFloat]).
+func referenceWireValue(t *testing.T, v float64) string {
+	t.Helper()
+	s, err := strconv.Unquote(string(oracle.WireFloat(v)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
 }

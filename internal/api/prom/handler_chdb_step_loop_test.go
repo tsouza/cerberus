@@ -37,7 +37,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -88,7 +87,7 @@ func TestQueryRange_StepLoop_NoDrivingVector_ChDB(t *testing.T) {
 			wantValue: func(i int) string {
 				// time() at step i is start.Unix() + i*30 seconds; +1.
 				v := float64(start.Unix()+int64(i)*30) + 1
-				return strconv.FormatFloat(v, 'f', -1, 64)
+				return referenceWireValue(t, v)
 			},
 		},
 		{
@@ -103,7 +102,7 @@ func TestQueryRange_StepLoop_NoDrivingVector_ChDB(t *testing.T) {
 			query: "time()",
 			wantValue: func(i int) string {
 				v := float64(start.Unix() + int64(i)*30)
-				return strconv.FormatFloat(v, 'f', -1, 64)
+				return referenceWireValue(t, v)
 			},
 		},
 		{
@@ -183,7 +182,7 @@ func TestQueryRange_StepLoop_TimeTime_ChDB(t *testing.T) {
 		return float64(start.Unix() + int64(i)*30)
 	}
 	fmtF := func(f float64) string {
-		return strconv.FormatFloat(f, 'f', -1, 64)
+		return referenceWireValue(t, f)
 	}
 
 	cases := []struct {
@@ -353,7 +352,7 @@ func TestQueryRange_StepLoop_TimeMetric_ChDB(t *testing.T) {
 		return float64(100 + i)
 	}
 	fmtF := func(f float64) string {
-		return strconv.FormatFloat(f, 'f', -1, 64)
+		return referenceWireValue(t, f)
 	}
 
 	cases := []struct {
