@@ -6,6 +6,7 @@
     "1.2345 > bool demo_memory_usage_bytes",
     "changes(demo_shifting_latency_exp_hist[5m])",
     "delta(demo_cpu_usage_seconds_total[15m] offset 10m)",
+    "demo_memory_usage_bytes offset +(5m)",
     "floor(-demo_memory_usage_bytes)",
     "histogram_quantile(0.5, sum(rate(demo_shifting_latency_exp_hist[5m])))",
     "idelta(demo_cpu_usage_seconds_total[5m] offset 10m)",

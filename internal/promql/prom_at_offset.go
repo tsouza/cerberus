@@ -115,8 +115,8 @@ func promSelectorHint(ev promEval, vs *parser.VectorSelector, rng time.Duration)
 	end -= off
 	// An instant selector reads its lookback, a range selector its range.
 	// The `anchored` and `smoothed` modifiers, which widen both, never reach
-	// here: the lowering rejects every query whose read they would widen
-	// (rangeModifierError, instantModifierError).
+	// here: promparse.Prepare refuses every query whose read they would
+	// widen.
 	if rng == 0 {
 		rng = instantLookback
 	}

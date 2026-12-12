@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "head": "promql",
+      "site": "internal/promql/promparse/admit.go:engineSelectorFieldError#132bf9d3",
+      "message": "promql: cerberus cannot answer a selector carrying evaluation state only Prometheus's engine sets (%s)",
+      "class": "internal",
+      "rationale": "The parser leaves VectorSelector.Offset, SkipHistogramBuckets, UnexpandedSeriesSet and Series at their zero values: Prometheus's engine sets them while it evaluates a query (PreprocessExpr and its series population), and no cerberus code sets them on a parsed tree, so Prepare never meets one set on a tree parsed from text. TestPrepareRefusesEveryRefusedField sets each on a parsed tree to pin the refusal.",
+      "evidence": {
+        "guard": [
+          "past returning if vs.Offset == 0 \u0026\u0026 !vs.SkipHistogramBuckets \u0026\u0026 vs.UnexpandedSeriesSet == nil \u0026\u0026 vs.Series == nil"
+        ],
+        "callers": [
+          "walk"
+        ],
+        "cited": [
+          "Prepare"
+        ]
+      }
+    }
+  ]
+}

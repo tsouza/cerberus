@@ -110,11 +110,24 @@ const maxSamples = 1_000_000
 // future change to either side that reintroduces the divergence fails
 // there instead of surfacing as a silent, per-fixture disagreement again.
 //
-// The oracle's PARSER options (TestParserOpts, below) are NOT held to the
-// same rule and intentionally stay more permissive than the compat
-// server's grammar — see Evaluate's own doc for why an accept/reject
-// difference is not the same class of problem as an answer difference.
+// The oracle's parser options are [ParserOptions].
 const EnableDelayedNameRemoval = false
+
+// ParserOptions are the parser options the oracle parses every query with:
+// cerberus's own (internal/promql/promparse.Options), spelled here because
+// this package may not import internal/promql. The oracle reads every query
+// text as cerberus reads it, so a fixture's answer is never graded against a
+// different reading of the same text: unquoted Unicode and dotted names,
+// a keyword followed by a dot and a digit read as the keyword and a number,
+// experimental functions on, and the `fill` binary-operator modifiers off.
+// test/regression/promql_parser_options_parity_test.go fails when these and
+// cerberus's options differ, and compares both with the compatibility
+// lane's reference servers.
+var ParserOptions = parser.Options{
+	EnableExperimentalFunctions:        true,
+	EnableUnquotedUTF8Names:            true,
+	UnquotedUTF8NamesKeywordThenNumber: true,
+}
 
 // UseStartTimestamps is the engine's `use-start-timestamps` option, held to
 // the same rule as [EnableDelayedNameRemoval]: the compat lane's server
@@ -260,20 +273,11 @@ func (q Query) IsRange() bool { return q.Step > 0 }
 // returns the resulting samples sorted deterministically.
 //
 // It returns an error rather than failing the test so the caller can
-// attribute a failure precisely: a Prometheus PARSE error on a fixture's
-// query usually means the fixture exercises a cerberus extension that
-// upstream does not accept, which is a fact about the fixture and not a
-// parity failure. That reasoning is why the engine below keeps
-// promqltest.TestParserOpts' permissive grammar (experimental functions,
-// binop fill modifiers, unquoted Unicode letters and dots in names) even
-// though neither compat reference server enables binop fill modifiers, and
-// only one of them unquoted names: the compat lane's job is to prove cerberus's ACCEPT/
-// REJECT boundary matches the real server, while this oracle's job is
-// only to answer whatever cerberus itself already accepted — a broader
-// grammar here just means fewer fixtures go unattempted, it never
-// widens what counts as a passing ANSWER. [EnableDelayedNameRemoval] is
-// held to the opposite, stricter rule because it changes answers, not
-// acceptance — see its own doc.
+// attribute a failure precisely. The engine below parses with
+// [ParserOptions], cerberus's own grammar, so it answers exactly the
+// queries cerberus accepts: the compat lane's job is to prove cerberus's
+// ACCEPT/REJECT boundary matches the real servers, while this oracle's job
+// is only to answer whatever cerberus itself already accepted.
 func Evaluate(tb testing.TB, series []Series, q Query) ([]Result, error) {
 	tb.Helper()
 
@@ -308,7 +312,7 @@ func Evaluate(tb testing.TB, series []Series, q Query) ([]Result, error) {
 		// TestParityOracleImportsNoCerberusLowering), so it cannot share
 		// cerberus's production parser configuration even though the gate
 		// would otherwise want it to.
-		Parser: parser.NewParser(promqltest.TestParserOpts),
+		Parser: parser.NewParser(ParserOptions),
 	})
 	ctx := context.Background()
 

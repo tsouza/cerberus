@@ -5,6 +5,8 @@ import (
 
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/promql/parser"
+
+	"github.com/tsouza/cerberus/internal/promql/promparse"
 )
 
 // spellLabelListsAsProjected rewrites every label name a query reads or
@@ -22,7 +24,7 @@ import (
 // Two names of one list that share a projected spelling name one label,
 // which the rewritten list holds once.
 func spellLabelListsAsProjected(expr parser.Expr) parser.Expr {
-	return mapExpr(expr, func(node parser.Expr) parser.Expr {
+	return promparse.MapExpr(expr, func(node parser.Expr) parser.Expr {
 		switch n := node.(type) {
 		case *parser.AggregateExpr:
 			grouping, changed := projectedLabelNames(n.Grouping)
