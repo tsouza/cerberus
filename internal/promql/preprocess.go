@@ -50,6 +50,9 @@ import (
 // A `__name__` equality on a value holding U+FFFD becomes the regex
 // matcher accepting that value ([matchReplacementCharNames]).
 //
+// A grouping or vector-matching list names each label in the spelling a
+// selector's answer gives it ([spellLabelListsAsProjected]).
+//
 // expr itself is never modified: a rewritten node is a copy ([mapExpr]).
 func preprocessQuery(expr parser.Expr, start, end time.Time, step time.Duration) (parser.Expr, error) {
 	expr = CollapseParenChains(expr)
@@ -95,7 +98,7 @@ func preprocessQuery(expr parser.Expr, start, end time.Time, step time.Duration)
 	if err != nil {
 		return nil, err
 	}
-	return matchReplacementCharNames(out), nil
+	return spellLabelListsAsProjected(matchReplacementCharNames(out)), nil
 }
 
 // durationContext evaluates a query's duration expressions for one request:
