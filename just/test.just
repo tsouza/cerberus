@@ -866,6 +866,11 @@ stale-marker-flags-integration:
     @just _pull-retry {{CH_TEST_IMAGE}} {{CH_STALE_MARKER_26_7_IMAGE}} {{CH_STALE_MARKER_26_8_IMAGE}}
     go test -timeout 20m -tags=integration -count=1 -run TestStaleMarkerFlags_RealCH ./internal/api/prom/...
 
+# Run the NaN-extreme and sort-order pins on real ClickHouse 26.3 / 26.8. Needs Docker.
+nan-extremes-sort-integration:
+    @just _pull-retry {{CH_NAN_SORT_IMAGES}}
+    go test -timeout 20m -tags=integration -count=1 -run TestNaNExtremesAndSortOrder_RealCH ./internal/api/prom/...
+
 # Run internal/api/prom's native range-window lowerer activation lane. Needs Docker.
 native-lowerers-prom-integration:
     @just _pull-retry {{CH_TEST_IMAGE}}

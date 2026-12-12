@@ -3306,7 +3306,7 @@ func millisToEpochSecondsFrag(millis Frag) Frag {
 //	toFloat64(toUnixTimestamp64Milli(
 //	  arrayReduce('argMax',
 //	              arrayMap(p -> tupleElement(p, 1), window_pairs),       -- the ts to return
-//	              arrayMap(p -> (<keyVal>, toUnixTimestamp64Nano(tupleElement(p, 1))), window_pairs)
+//	              arrayMap(p -> (NOT isNaN(<value>), <keyVal>, toUnixTimestamp64Nano(tupleElement(p, 1))), window_pairs)
 //	  ))) / 1000
 //
 // Prometheus's compareOverTime scans the window in time order and
@@ -3321,12 +3321,22 @@ func millisToEpochSecondsFrag(millis Frag) Frag {
 // uses keyVal = -value (maximise -value = minimise value), keeping the
 // SAME `(…, +tsNanos)` tie component so the latest equal-min wins —
 // exactly Prom's `cur <= minVal` forward scan.
+//
+// A NaN sample never becomes the extreme once a number is in the window
+// (Prom replaces a NaN running extreme with the next sample, and a NaN
+// candidate fails both comparisons), and a window of NaNs alone reports
+// its LATEST sample. ClickHouse ranks a NaN tuple component above every
+// number, so the key leads with `NOT isNaN(value)` and carries a NaN's
+// value as 0: every number outranks every NaN, and among NaNs only the
+// timestamp decides.
 func tsOfExtremeFrag(wantMax bool, shiftMillis int64) Frag {
 	val := func() Frag { return Call("tupleElement", BareIdent("p"), InlineLit(int64(2))) }
-	keyVal := val()
+	isNaNVal := func() Frag { return Call("isNaN", val()) }
+	signed := val()
 	if !wantMax {
-		keyVal = Neg(val())
+		signed = Neg(val())
 	}
+	keyVal := Call("if", isNaNVal(), InlineLit(float64(0)), signed)
 	tsNanos := ToUnixNanos(Call("tupleElement", BareIdent("p"), InlineLit(int64(1))))
 	tsArr := Call(
 		"arrayMap",
@@ -3335,7 +3345,7 @@ func tsOfExtremeFrag(wantMax bool, shiftMillis int64) Frag {
 	)
 	keyArr := Call(
 		"arrayMap",
-		Lambda1("p", Tuple(keyVal, tsNanos)),
+		Lambda1("p", Tuple(Not(isNaNVal()), keyVal, tsNanos)),
 		BareIdent("window_pairs"),
 	)
 	extremeTs := Call("arrayReduce", InlineLit("argMax"), tsArr, keyArr)
@@ -3351,10 +3361,11 @@ func tsOfExtremeFrag(wantMax bool, shiftMillis int64) Frag {
 // window-membership rows, so it produces exactly the value the array
 // reduce produced over `window_vals` — but with no array materialised:
 //
-//   - min_over_time   → min(Value)        (arrayMin — a SELECTION, no
-//     summation, so the result is the same element regardless of
-//     reduction order)
-//   - max_over_time   → max(Value)        (arrayMax — likewise a selection)
+//   - min_over_time   → the NaN-skipping min of Value (arrayMin — a
+//     SELECTION, no summation, so the result is the same element regardless
+//     of reduction order; both skip a NaN unless every sample is NaN, see
+//     nanSkippingExtremeFrag)
+//   - max_over_time   → the NaN-skipping max of Value (arrayMax — likewise)
 //   - count_over_time → toFloat64(count()) (toFloat64(length(...)) — an
 //     exact integer cardinality)
 //   - present_over_time → toFloat64(1)    (constant per non-empty group)
@@ -3426,9 +3437,9 @@ type overTimeDirectAgg struct {
 func overTimeDirectAggFrag(r *chplan.RangeWindow) (overTimeDirectAgg, bool) {
 	switch r.Func {
 	case "min_over_time":
-		return overTimeDirectAgg{Build: func(string) Frag { return Call("min", Col(r.ValueColumn)) }}, true
+		return overTimeDirectAgg{Build: func(string) Frag { return nanSkippingExtremeFrag(chplan.FnMin, Col(r.ValueColumn)) }}, true
 	case "max_over_time":
-		return overTimeDirectAgg{Build: func(string) Frag { return Call("max", Col(r.ValueColumn)) }}, true
+		return overTimeDirectAgg{Build: func(string) Frag { return nanSkippingExtremeFrag(chplan.FnMax, Col(r.ValueColumn)) }}, true
 	case "count_over_time":
 		return overTimeDirectAgg{
 			Build: func(tsCol string) Frag {

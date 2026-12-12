@@ -2,6 +2,7 @@ package promql
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/prometheus/prometheus/promql/parser"
@@ -328,11 +329,69 @@ type lowerCtx struct {
 	// the inner expression of an isolated subquery ([unshiftRoot]).
 	rootFrame int64
 
-	// run reports that the lowering is one run of a range split into runs
-	// ([lowerRangeInParts], [lowerIsolatedSubquery]), whose rows the runs'
-	// union lists by name: a run of one instant names its instant
-	// ([stampRunInstant]).
-	run bool
+	// rangeInstant reports that the lowering is the one instant of a range
+	// evaluation — a range query whose start is its end, or a run of one
+	// instant of a range split into runs ([lowerRangeInParts],
+	// [lowerIsolatedSubquery]) — lowered as the instant query at that
+	// instant ([lowerCtx.atRangeInstant]), whose rows name that instant as
+	// their timestamp ([stampRangeInstant]). rangeInstantStep is that range
+	// evaluation's step.
+	rangeInstant     bool
+	rangeInstantStep time.Duration
+}
+
+// atRangeInstant returns c lowered as an instant query when c is a range
+// evaluation of one instant, and c unchanged otherwise. Prometheus
+// evaluates a range of one instant exactly as the instant query at that
+// instant, and reports its one step at that instant; the lowering does
+// the same, so every operator sees the instant shape its operands
+// produce, and [stampRangeInstant] names the instant on the root's rows.
+func (c lowerCtx) atRangeInstant() lowerCtx {
+	if !c.rangeMode() || !c.start.Equal(c.end) {
+		return c
+	}
+	c.rangeInstantStep = c.step
+	c.step = 0
+	c.rangeInstant = true
+	return c
+}
+
+// rangeInstantWindow returns rw, an instant window anchored at the
+// evaluation instant, re-anchored on the one-step grid of the range
+// evaluation of one instant c lowers ([lowerCtx.atRangeInstant]) — the
+// window [applyStepGridFanout] builds for that range — or nil when c is no
+// such evaluation or rw is pinned elsewhere by `@`. A range-window strategy
+// that answers a query_range grid (a native timeSeries*ToGrid aggregate, the
+// downsample tier) answers that one-step grid as well, so the range
+// function keeps the strategy the range query reads it with.
+func (c lowerCtx) rangeInstantWindow(rw *chplan.RangeWindow) *chplan.RangeWindow {
+	if !c.rangeInstant || !rw.End.Equal(c.end) {
+		return nil
+	}
+	grid := *rw
+	grid.Start, grid.End = c.end.UTC(), c.end.UTC()
+	grid.Step, grid.OuterRange = c.rangeInstantStep, 0
+	// The parameter slices are the window's own to adjust (predict_linear
+	// advances its horizon in place), so the copy owns its own.
+	grid.Scalars, grid.ScalarExprs = slices.Clone(rw.Scalars), slices.Clone(rw.ScalarExprs)
+	return &grid
+}
+
+// rangeInstantStrategy reports whether picked, what a range-window strategy
+// returned for grid (rangeInstantWindow), is a strategy's own answer to that
+// one-step grid: a native timeSeries*ToGrid node, the native staleness
+// resample, or the window routed to the downsample tier. The plain fan-out
+// window is not — the instant shape answers it — and neither is a union of
+// a native arm with a fan-out arm, whose fan-out arm a grid of one instant
+// emits in the instant shape, so the two arms list different columns.
+func rangeInstantStrategy(picked chplan.Node, grid *chplan.RangeWindow) bool {
+	switch n := picked.(type) {
+	case *chplan.RangeWindowGridNative, *chplan.RangeWindowStaleResample:
+		return true
+	case *chplan.RangeWindow:
+		return n != grid && n.DownsampleTier
+	}
+	return false
 }
 
 // requestStart is the instant `@ start()` names: the query's start, which
