@@ -41,12 +41,19 @@ import (
 //     operand has a row to pair a duplicate with.
 //   - The message is inlined rather than bound as `?`, because ClickHouse
 //     requires throwIf's message to be a compile-time constant.
-var manyToManyGuardSQL = "WHERE throwIf(greatest(L.`_join_n`, R.`_join_n`) > 1, '" +
-	chplan.ManyToManyMatchMessage + "') = 0"
+//
+// The "one" side (the right operand here) is checked first, as Prometheus
+// checks it before it matches the other; the left operand's check carries
+// the message for its own duplicate, which depends on the cardinality.
+func manyToManyGuardSQL(otherSideMessage string) string {
+	return "WHERE throwIf(greatest(R.`_join_n`, least(R.`_join_n`, L.`_join_n`)) > 1, '" +
+		chplan.ManyToManyMatchMessage + "') = 0 AND throwIf(greatest(L.`_join_n`, least(L.`_join_n`, R.`_join_n`)) > 1, '" +
+		otherSideMessage + "') = 0"
+}
 
 // seriesCountSQL is the per-side aggregate a "one" side counts its match
 // group's distinct series with.
-const seriesCountSQL = "uniqExact(mapSort(`Attributes`)) AS `_join_n`"
+const seriesCountSQL = "uniqUpTo(1)(mapSort(`Attributes`)) AS `_join_n`"
 
 func TestLower_VectorMatch_Cardinality(t *testing.T) {
 	t.Parallel()
@@ -145,8 +152,8 @@ func TestLower_VectorMatch_Cardinality(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Emit: %v", err)
 		}
-		if !strings.Contains(sql, manyToManyGuardSQL) {
-			t.Errorf("expected %q in SQL; got:\n%s", manyToManyGuardSQL, sql)
+		if !strings.Contains(sql, manyToManyGuardSQL(chplan.MultipleMatchesMessage)) {
+			t.Errorf("expected %q in SQL; got:\n%s", manyToManyGuardSQL(chplan.MultipleMatchesMessage), sql)
 		}
 		// The message must NOT be bound: ClickHouse rejects a throwIf whose
 		// message is a query parameter rather than a compile-time constant.
@@ -170,8 +177,8 @@ func TestLower_VectorMatch_Cardinality(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Emit: %v", err)
 		}
-		if !strings.Contains(sql, manyToManyGuardSQL) {
-			t.Errorf("expected %q in SQL; got:\n%s", manyToManyGuardSQL, sql)
+		if !strings.Contains(sql, manyToManyGuardSQL(chplan.MultipleMatchesMessage)) {
+			t.Errorf("expected %q in SQL; got:\n%s", manyToManyGuardSQL(chplan.MultipleMatchesMessage), sql)
 		}
 	})
 
@@ -210,26 +217,26 @@ func TestLower_VectorMatch_Cardinality(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Emit: %v", err)
 		}
-		// The "many" (left) side aggregates by Attributes only. It no
-		// longer groups by MetricName: the per-side projection emits a
-		// constant `'' AS _join_MetricName` (joinMetricNameFrag) instead
-		// of reading the operand's MetricName, so MetricName is not a
-		// grouping key (a constant cannot be grouped). Per-side
-		// aggregation is wrapped in an outer Project that renames
-		// `_join_*` aliases back to canonical names, so the GROUP BY
-		// clause closes with `)) AS L`.
-		if !strings.Contains(sql, "GROUP BY mapSort(`Attributes`))) AS L") {
-			t.Errorf("expected left side per-series aggregation; got:\n%s", sql)
-		}
 		// The join carries the duplicate-series guard.
-		if !strings.Contains(sql, manyToManyGuardSQL) {
-			t.Errorf("expected the duplicate-series guard %q; got:\n%s", manyToManyGuardSQL, sql)
+		if !strings.Contains(sql, manyToManyGuardSQL(chplan.GroupingLabelsMessage)) {
+			t.Errorf("expected the duplicate-series guard %q; got:\n%s", manyToManyGuardSQL(chplan.GroupingLabelsMessage), sql)
 		}
-		// Only the "one" (right) side counts its series: `group_left`
-		// declares the left side may legitimately be many, so counting
-		// it would reject the very shape the modifier exists to express.
+		// Both sides count series: the "one" (right) side the series of
+		// its match group, and the "many" (left) side, aggregated by its
+		// result label set — every label but the include label `env` —
+		// the series sharing one (#4802). `group_left` lets a match group
+		// hold many left series; it never lets two of them produce one
+		// result.
 		if n := strings.Count(sql, seriesCountSQL); n != 1 {
-			t.Errorf("series count appears %d times, want exactly 1 (the \"one\" side); got:\n%s", n, sql)
+			t.Errorf("series count appears %d times, want 1 (the \"one\" side); got:\n%s", n, sql)
+		}
+		const manyCountSQL = "(uniqUpToIf(1)(mapSort(`Attributes`), mapContains(`Attributes`, ?)) + toUInt64(countIf(NOT mapContains(`Attributes`, ?)) > 0)) AS `_join_n`"
+		if !strings.Contains(sql, manyCountSQL) {
+			t.Errorf("expected the left side's result-label-set count %q; got:\n%s", manyCountSQL, sql)
+		}
+		const resultIdentitySQL = "GROUP BY if(mapContains(`Attributes`, ?), mapSort(mapFilter((k, v) -> NOT (k IN (?)), `Attributes`)), mapSort(`Attributes`)))) AS L"
+		if !strings.Contains(sql, resultIdentitySQL) {
+			t.Errorf("expected the left side grouped by its result label set %q; got:\n%s", resultIdentitySQL, sql)
 		}
 	})
 
@@ -247,13 +254,10 @@ func TestLower_VectorMatch_Cardinality(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Emit: %v", err)
 		}
-		// Right side is the "many" → per-series aggregation. It groups
-		// by Attributes only (not MetricName): the per-side projection
-		// emits a constant `'' AS _join_MetricName` (joinMetricNameFrag)
-		// instead of reading the operand's MetricName. The per-side outer
-		// Project closes the inner agg's GROUP BY with a second `)`.
-		if !strings.Contains(sql, "GROUP BY mapSort(`Attributes`))) AS R") {
-			t.Errorf("expected right side per-series aggregation; got:\n%s", sql)
+		// Right side is the "many" → aggregated by its result label set,
+		// every label but the include label `env` (#4802).
+		if !strings.Contains(sql, "GROUP BY if(mapContains(`Attributes`, ?), mapSort(mapFilter((k, v) -> NOT (k IN (?)), `Attributes`)), mapSort(`Attributes`)))) AS R") {
+			t.Errorf("expected the right side grouped by its result label set; got:\n%s", sql)
 		}
 		// Output MetricName is empty (arithmetic V-V drops `__name__`
 		// per PromQL semantics, #355). TimeUnix still comes from R

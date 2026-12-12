@@ -54,15 +54,16 @@ func (e *emitter) emitHistogramFloatVectorJoin(j *chplan.HistogramFloatVectorJoi
 	if err := e.validateHistogramFloatVectorJoinCols(j); err != nil {
 		return err
 	}
-	leftRole, rightRole := histogramFloatVectorJoinRoles(j)
+	collision := newManyCollision(j.Card, j.Include, false, false)
+	leftRole, rightRole := collisionRoles(j.Card, collision)(histogramFloatVectorJoinRoles(j))
 	leftGuard, rightGuard := joinGuardRoles(leftRole, rightRole, j.Card)
-	if j.Card == chplan.CardOneToOne && j.LeftIsRHS && leftGuard != guardNone {
+	if j.Card == chplan.CardOneToOne && j.LeftIsRHS && pairsDuplicates(leftGuard, rightGuard) {
 		// One-to-one's "one" side is the syntactic right operand, which
 		// Left is when the histogram was written second.
 		leftGuard, rightGuard = guardOne, guardOther
 	}
 
-	leftFrag, err := e.histogramFloatVectorJoinHistSideFrag(j, leftRole, leftGuard)
+	leftFrag, err := e.histogramFloatVectorJoinHistSideFrag(j, leftRole, leftGuard, sideCollision(j.Card, "L", collision))
 	if err != nil {
 		return err
 	}
@@ -72,6 +73,7 @@ func (e *emitter) emitHistogramFloatVectorJoin(j *chplan.HistogramFloatVectorJoi
 		// fusion to chplan.VectorJoin only), so this side stays on the
 		// pre-fusion shape.
 		j.Match, j.MetricNameColumn, j.AttributesColumn, j.TimestampColumn, j.ValueColumn, j.StepAligned, false, histogramFloatVectorJoinNameSide(j) == "R", j.Right, rightRole, rightGuard,
+		sideNames(j.Match, "R", histogramFloatVectorJoinSampleColumns(j), j.Right), sideCollision(j.Card, "R", collision),
 	)
 	if err != nil {
 		return err
@@ -95,11 +97,16 @@ func (e *emitter) emitHistogramFloatVectorJoin(j *chplan.HistogramFloatVectorJoi
 	sb := NewQuery().
 		Select(selects...).
 		From(aliasedFrag(leftFrag, "L")).
-		Join(InnerJoin, aliasedFrag(rightFrag, "R"), guardedMatchPredicateFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, leftGuard))
+		Join(InnerJoin, aliasedFrag(rightFrag, "R"), guardedMatchPredicateFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, leftGuard, rightGuard))
 	if leftGuard != guardNone {
-		sb.Where(duplicateSeriesGuardFrag())
+		sb.Where(duplicateSeriesGuardFrag(leftGuard, rightGuard, j.Card))
 	}
 	return e.emitSelect(sb)
+}
+
+// histogramFloatVectorJoinSampleColumns is j's canonical Sample column set.
+func histogramFloatVectorJoinSampleColumns(j *chplan.HistogramFloatVectorJoin) chplan.SampleColumns {
+	return chplan.SampleColumns{MetricName: j.MetricNameColumn, Attributes: j.AttributesColumn, Timestamp: j.TimestampColumn, Value: j.ValueColumn}
 }
 
 func (e *emitter) validateHistogramFloatVectorJoinCols(j *chplan.HistogramFloatVectorJoin) error {
@@ -234,6 +241,6 @@ func histogramFloatVectorJoinHistCols(j *chplan.HistogramFloatVectorJoin) []stri
 // reduced key under CardOneToOne) collapses to one row per Match-reduced
 // key via `any()` per field, under the same duplicate-series guard
 // ([joinGuardRole]) plain VectorJoin's roleOne carries.
-func (e *emitter) histogramFloatVectorJoinHistSideFrag(j *chplan.HistogramFloatVectorJoin, role sideRole, guard joinGuardRole) (Frag, error) {
-	return e.histogramFieldsJoinSideFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, histogramFloatVectorJoinHistCols(j), j.Left, role, guard)
+func (e *emitter) histogramFloatVectorJoinHistSideFrag(j *chplan.HistogramFloatVectorJoin, role sideRole, guard joinGuardRole, collision *manyCollision) (Frag, error) {
+	return e.histogramFieldsJoinSideFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, histogramFloatVectorJoinHistCols(j), j.Left, role, guard, sideNames(j.Match, "L", histogramFloatVectorJoinSampleColumns(j), j.Left), collision)
 }

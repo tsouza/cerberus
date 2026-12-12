@@ -5,8 +5,8 @@ package prom_test
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"slices"
@@ -15,9 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tsouza/cerberus/internal/api/prom"
 	"github.com/tsouza/cerberus/internal/chclienttest"
-	"github.com/tsouza/cerberus/internal/schema"
 	oracle "github.com/tsouza/cerberus/test/spec/parityoracle/promql"
 )
 
@@ -37,6 +35,10 @@ type vmSeedSeries struct {
 	// histogram makes the series a native histogram, seeded with
 	// vmHistogram instead of value.
 	histogram bool
+	// alsoStoredAs are further OTel spellings of the metric name the chDB
+	// seed stores every sample under too, which the wire folds into the
+	// one Prometheus name the reference reads.
+	alsoStoredAs []string
 }
 
 // vmHistogram is every native-histogram series' sample: two
@@ -60,21 +62,31 @@ func vmSeriesSet() []vmSeedSeries {
 		lateEnd     = 20 * time.Minute
 	)
 	return []vmSeedSeries{
-		{map[string]string{"__name__": "dup_b", "job": "x", "i": "1"}, 1, 0, firstWindow, false},
-		{map[string]string{"__name__": "dup_b", "job": "x", "i": "2"}, 2, 0, firstWindow, false},
-		{map[string]string{"__name__": "dup_a", "job": "y"}, 5, 0, firstWindow, false},
-		{map[string]string{"__name__": "dup_c", "job": "x"}, 10, 0, firstWindow, false},
-		{map[string]string{"__name__": "inc_a", "job": "x", "extra": "e1", "inst": "1"}, 5, 0, firstWindow, false},
-		{map[string]string{"__name__": "inc_a", "job": "x", "extra": "e2", "inst": "2"}, 6, 0, firstWindow, false},
-		{map[string]string{"__name__": "inc_b", "job": "x"}, 2, 0, firstWindow, false},
-		{map[string]string{"__name__": "stale_l", "job": "x"}, 3, 0, firstWindow, false},
-		{map[string]string{"__name__": "late_r", "job": "x", "i": "1"}, 7, 0, lateEnd, false},
-		{map[string]string{"__name__": "late_r", "job": "x", "i": "2"}, 8, lateStart, lateEnd, false},
+		{map[string]string{"__name__": "dup_b", "job": "x", "i": "1"}, 1, 0, firstWindow, false, nil},
+		{map[string]string{"__name__": "dup_b", "job": "x", "i": "2"}, 2, 0, firstWindow, false, nil},
+		{map[string]string{"__name__": "dup_a", "job": "y"}, 5, 0, firstWindow, false, nil},
+		{map[string]string{"__name__": "dup_c", "job": "x"}, 10, 0, firstWindow, false, nil},
+		{map[string]string{"__name__": "inc_a", "job": "x", "extra": "e1", "inst": "1"}, 5, 0, firstWindow, false, nil},
+		{map[string]string{"__name__": "inc_a", "job": "x", "extra": "e2", "inst": "2"}, 6, 0, firstWindow, false, nil},
+		{map[string]string{"__name__": "inc_b", "job": "x"}, 2, 0, firstWindow, false, nil},
+		{map[string]string{"__name__": "stale_l", "job": "x"}, 3, 0, firstWindow, false, nil},
+		{map[string]string{"__name__": "late_r", "job": "x", "i": "1"}, 7, 0, lateEnd, false, nil},
+		{map[string]string{"__name__": "late_r", "job": "x", "i": "2"}, 8, lateStart, lateEnd, false, nil},
 		// Native histograms: hdup_exp_hist duplicates the on(job) group
 		// {job="x"}, ha_exp_hist is alone in {job="y"}.
-		{map[string]string{"__name__": "hdup_exp_hist", "job": "x", "i": "1"}, 0, 0, firstWindow, true},
-		{map[string]string{"__name__": "hdup_exp_hist", "job": "x", "i": "2"}, 0, 0, firstWindow, true},
-		{map[string]string{"__name__": "ha_exp_hist", "job": "y"}, 0, 0, firstWindow, true},
+		{map[string]string{"__name__": "hdup_exp_hist", "job": "x", "i": "1"}, 0, 0, firstWindow, true, nil},
+		{map[string]string{"__name__": "hdup_exp_hist", "job": "x", "i": "2"}, 0, 0, firstWindow, true, nil},
+		{map[string]string{"__name__": "ha_exp_hist", "job": "y"}, 0, 0, firstWindow, true, nil},
+		// hb_exp_hist is alone in {job="x"}.
+		{map[string]string{"__name__": "hb_exp_hist", "job": "x"}, 0, 0, firstWindow, true, nil},
+		// nm_a and nm_b differ only in their metric name.
+		{map[string]string{"__name__": "nm_a", "job": "x"}, 1, 0, firstWindow, false, nil},
+		{map[string]string{"__name__": "nm_b", "job": "x"}, 2, 0, firstWindow, false, nil},
+		// mix_c holds two series in {job="x"}, one carrying `extra`.
+		{map[string]string{"__name__": "mix_c", "job": "x"}, 1, 0, firstWindow, false, nil},
+		{map[string]string{"__name__": "mix_c", "job": "x", "extra": "e1"}, 2, 0, firstWindow, false, nil},
+		// sp_m is stored under two OTel spellings of one Prometheus name.
+		{map[string]string{"__name__": "sp_m", "job": "x"}, 4, 0, firstWindow, false, []string{"sp.m"}},
 	}
 }
 
@@ -98,20 +110,25 @@ func vmSeed(t *testing.T) (string, []oracle.Series) {
 			attrs = append(attrs, fmt.Sprintf("'%s', '%s'", k, s.labels[k]))
 		}
 		os := oracle.Series{Labels: s.labels}
+		names := append([]string{s.labels["__name__"]}, s.alsoStoredAs...)
 		for at := s.first; at <= s.end; at += vmScrapeInterval {
 			stamp := vmSeedStart.Add(at)
 			if s.histogram {
 				h := vmHistogram
 				os.Points = append(os.Points, oracle.Point{TMillis: stamp.UnixMilli(), Histogram: &h})
-				histRows = append(histRows, fmt.Sprintf("('%s', map(%s), toDateTime64('%s', 9), %g, %g, %d, 0, %d, [%g], 0, [])",
-					s.labels["__name__"], strings.Join(attrs, ", "), stamp.Format("2006-01-02 15:04:05"),
-					h.Count, h.Sum, h.Scale, h.PositiveOffset, h.PositiveBuckets[0]))
+				for _, name := range names {
+					histRows = append(histRows, fmt.Sprintf("('%s', map(%s), toDateTime64('%s', 9), %g, %g, %d, 0, %d, [%g], 0, [])",
+						name, strings.Join(attrs, ", "), stamp.Format("2006-01-02 15:04:05"),
+						h.Count, h.Sum, h.Scale, h.PositiveOffset, h.PositiveBuckets[0]))
+				}
 				continue
 			}
 			os.Points = append(os.Points, oracle.Point{TMillis: stamp.UnixMilli(), Value: s.value})
-			rows = append(rows, fmt.Sprintf("('%s', map(%s), toDateTime64('%s', 9), %s)",
-				s.labels["__name__"], strings.Join(attrs, ", "), stamp.Format("2006-01-02 15:04:05"),
-				strconv.FormatFloat(s.value, 'f', -1, 64)))
+			for _, name := range names {
+				rows = append(rows, fmt.Sprintf("('%s', map(%s), toDateTime64('%s', 9), %s)",
+					name, strings.Join(attrs, ", "), stamp.Format("2006-01-02 15:04:05"),
+					strconv.FormatFloat(s.value, 'f', -1, 64)))
+			}
 		}
 		series = append(series, os)
 	}
@@ -143,19 +160,18 @@ type vmQuery struct {
 
 // TestVectorMatchingParity_ChDB pins vector-vector binary operations
 // against the Prometheus reference engine through the HTTP handler: the
-// duplicate-series check (#4218), group_left/group_right include labels
-// (#4219) and comparison metric-name retention (#4220). Every case answers
+// duplicate-series check (#4218, with series told apart by their metric
+// name, #4793, and through one-to-one histogram merges, #4795),
+// group_left/group_right include labels (#4219), colliding group_x result
+// label sets (#4802), comparison metric-name retention (#4220), matching on
+// the metric name (#4803) and range native-histogram group_x (#4794). Every case answers
 // what the reference answers, or fails with 422 exactly when the
 // reference fails.
 func TestVectorMatchingParity_ChDB(t *testing.T) {
 	seed, series := vmSeed(t)
 	client := chclienttest.NewChDB(t)
 	client.Seed(t, seed)
-	handler := prom.New(client, schema.DefaultOTelMetrics(), nil)
-	mux := http.NewServeMux()
-	handler.Mount(mux)
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
+	server, _ := newResolvedServer(t, client)
 
 	const (
 		firstWindowEnd = 5 * time.Minute
@@ -225,20 +241,76 @@ func TestVectorMatchingParity_ChDB(t *testing.T) {
 		`inc_a > ignoring(extra) (inc_a - 1)`,
 		`inc_a == bool inc_a`,
 		`inc_a + inc_a`,
-	}
-	var queries []vmQuery
-	for _, expr := range exprs {
-		queries = append(queries, instant(expr), ranged(expr))
-	}
-	// #4218 through the native-histogram group_x join, instant only: a
-	// range query over that join fails on its own (#4794).
-	for _, expr := range []string{
+		// #4793: series that differ only in __name__ are two members of
+		// one match group; one metric stored under two OTel spellings is
+		// one series.
+		`{__name__=~"nm_a|nm_b"} + on(job) dup_c`,
+		`dup_c + on(job) {__name__=~"nm_a|nm_b"}`,
+		`{__name__=~"nm_a|nm_b"} + dup_c`,
+		`dup_c + {__name__=~"nm_a|nm_b"}`,
+		`{__name__=~"nm_a|nm_b"} + ignoring(i) dup_c`,
+		`{__name__=~"nm_a|nm_b"} > bool on(job) dup_c`,
+		`sp_m + on(job) dup_c`,
+		`dup_c + on(job) sp_m`,
+		`sp_m + dup_c`,
+		`dup_c - sp_m`,
+		`sp_m > dup_b`,
+		`dup_c / inc_b`,
+		// #4802: two many-side series of one match group with one result
+		// label set.
+		`dup_b * on(job) group_left(i) dup_c`,
+		`dup_c * on(job) group_right(i) dup_b`,
+		`{__name__=~"dup_c|inc_b"} * on(job) group_left stale_l`,
+		`stale_l * on(job) group_right {__name__=~"dup_c|inc_b"}`,
+		`{__name__=~"dup_c|inc_b"} > on(job) group_left stale_l`,
+		`{__name__=~"dup_c|inc_b"} > on(job) group_left(__name__) stale_l`,
+		`{__name__=~"dup_c|inc_b"} > bool on(job) group_left stale_l`,
+		`sp_m * on(job) group_left stale_l`,
+		`dup_b < on(job) group_left(i) dup_c`,
+		`mix_c * on(job) group_left(extra) dup_c`,
+		`dup_c * on(job) group_right(extra) mix_c`,
+		`mix_c{extra="e1"} * on(job) group_left(extra) dup_c`,
+		`hdup_exp_hist * on(job) group_left(i) dup_c`,
+		`{__name__=~"nm_a|nm_b"}`,
+		// #4803: on(__name__) and ignoring(__name__) read the metric name.
+		`dup_c > on(__name__) inc_b`,
+		`dup_c > on(__name__, job) inc_b`,
+		`dup_c > ignoring(__name__) inc_b`,
+		`dup_c + on(__name__) dup_c`,
+		`dup_c > on(__name__) dup_c`,
+		`dup_c > on(__name__, job) dup_c`,
+		`{__name__=~"dup_c|inc_b"} + on(__name__) {__name__=~"dup_c|inc_b"}`,
+		`{__name__=~"dup_c|inc_b"} > on(__name__) {__name__=~"dup_c|inc_b"}`,
+		`{__name__=~"dup_a|dup_c"} - on(__name__, job) {__name__=~"dup_a|dup_c"}`,
+		`{__name__=~"dup_c|inc_b"} + on(__name__, job) {__name__=~"dup_c|inc_b"}`,
+		`{__name__=~"dup_c|inc_b"} > on(__name__) group_left dup_c`,
+		`sp_m > on(__name__) sp_m`,
+		// #4795: one-to-one native-histogram on()/ignoring() merges.
+		`hdup_exp_hist + on(job) ha_exp_hist`,
+		`hdup_exp_hist{i="9"} + on(job) hdup_exp_hist`,
+		`hdup_exp_hist == on(job) ha_exp_hist`,
+		`ha_exp_hist + on(job) hdup_exp_hist`,
+		`hdup_exp_hist + on(job) hb_exp_hist`,
+		`hb_exp_hist - on(job) hdup_exp_hist`,
+		`hdup_exp_hist + on(job, i) hdup_exp_hist`,
+		`hdup_exp_hist != ignoring(i) hb_exp_hist`,
+		`hb_exp_hist + on(job) hb_exp_hist`,
+		`hb_exp_hist == bool on(job) hb_exp_hist`,
+		`hb_exp_hist == on(job) hb_exp_hist`,
+		`hb_exp_hist == ignoring(i) hb_exp_hist`,
+		`hdup_exp_hist + on(job) group_left(i) hb_exp_hist`,
+		// #4218 and #4794 through the native-histogram group_x join.
 		`hdup_exp_hist + on(job) group_left ha_exp_hist`,
 		`ha_exp_hist + on(job) group_left hdup_exp_hist`,
 		`hdup_exp_hist{i="9"} + on(job) group_left hdup_exp_hist`,
 		`hdup_exp_hist + on(job) group_right hdup_exp_hist{i="9"}`,
-	} {
-		queries = append(queries, instant(expr))
+		`hdup_exp_hist + on(job) group_left hb_exp_hist`,
+		`hb_exp_hist + on(job) group_right hdup_exp_hist`,
+		`hdup_exp_hist == on(job) group_left hb_exp_hist`,
+	}
+	var queries []vmQuery
+	for _, expr := range exprs {
+		queries = append(queries, instant(expr), ranged(expr))
 	}
 	queries = append(
 		queries,
@@ -253,11 +325,6 @@ func TestVectorMatchingParity_ChDB(t *testing.T) {
 			name = fmt.Sprintf("%s/range_%s", q.expr, q.end.Sub(q.start))
 		}
 		t.Run(name, func(t *testing.T) {
-			// The chDB substrate's query condition cache keeps a join
-			// runtime filter's verdict under the left read's predicate
-			// (#4788), so one case could empty a later case that shares
-			// an operand. Each case starts from an empty cache.
-			client.Seed(t, "SYSTEM DROP QUERY CONDITION CACHE")
 			assertVectorMatchingParity(t, server.URL, series, q)
 		})
 	}
@@ -294,7 +361,11 @@ func assertVectorMatchingParity(t *testing.T, baseURL string, series []oracle.Se
 	}
 	want := []string{}
 	for _, sample := range reference {
-		want = append(want, vmRecord(t, sample.Labels, sample.TMillis, strconv.FormatFloat(sample.Value, 'f', -1, 64)))
+		value := strconv.FormatFloat(sample.Value, 'f', -1, 64)
+		if sample.Histogram != nil {
+			value = vmHistogramValue(t, sample.Histogram)
+		}
+		want = append(want, vmRecord(t, sample.Labels, sample.TMillis, value))
 	}
 	slices.Sort(want)
 	got := vmWireRecords(t, body, q.step > 0)
@@ -312,6 +383,64 @@ func vmRecord(t *testing.T, labels map[string]string, stamp int64, value string)
 	return fmt.Sprintf("%s@%d=%s", encoded, stamp, value)
 }
 
+// vmHistogramValue renders a reference histogram sample the way
+// vmWireRecords renders a wire one: its count, its sum and each populated
+// positive bucket as boundary-rule:lower:upper:count, the rule Prometheus
+// gives a positive bucket being 0 (open lower bound, closed upper). The seed
+// populates positive buckets alone, so any other part fails the test rather
+// than be left out of the comparison.
+func vmHistogramValue(t *testing.T, h *oracle.Histogram) string {
+	t.Helper()
+	if h.ZeroCount != 0 || len(h.NegativeBuckets) != 0 {
+		t.Fatalf("reference histogram %+v carries zero or negative buckets the comparison does not render", h)
+	}
+	const positiveBucketRule = 0
+	base := math.Exp2(math.Exp2(-float64(h.Scale)))
+	buckets := []string{}
+	for j, count := range h.PositiveBuckets {
+		if count == 0 {
+			continue
+		}
+		index := float64(h.PositiveOffset) + float64(j)
+		buckets = append(buckets, fmt.Sprintf("%d:%s:%s:%s", positiveBucketRule,
+			strconv.FormatFloat(math.Pow(base, index), 'f', -1, 64),
+			strconv.FormatFloat(math.Pow(base, index+1), 'f', -1, 64),
+			strconv.FormatFloat(count, 'f', -1, 64)))
+	}
+	return fmt.Sprintf("hist{count=%s sum=%s buckets=%v}",
+		strconv.FormatFloat(h.Count, 'f', -1, 64), strconv.FormatFloat(h.Sum, 'f', -1, 64), buckets)
+}
+
+// vmWireHistogramValue renders a wire native-histogram sample's value in
+// vmHistogramValue's form.
+func vmWireHistogramValue(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	var h struct {
+		Count   string              `json:"count"`
+		Sum     string              `json:"sum"`
+		Buckets [][]json.RawMessage `json:"buckets"`
+	}
+	if err := json.Unmarshal(raw, &h); err != nil {
+		t.Fatalf("invalid wire histogram %s: %v", raw, err)
+	}
+	buckets := []string{}
+	for _, b := range h.Buckets {
+		var rule int
+		var lower, upper, count string
+		const wireBucketFields = 4
+		if len(b) != wireBucketFields {
+			t.Fatalf("invalid wire bucket %s", b)
+		}
+		for i, dst := range []any{&rule, &lower, &upper, &count} {
+			if err := json.Unmarshal(b[i], dst); err != nil {
+				t.Fatalf("invalid wire bucket %s: %v", b, err)
+			}
+		}
+		buckets = append(buckets, fmt.Sprintf("%d:%s:%s:%s", rule, lower, upper, count))
+	}
+	return fmt.Sprintf("hist{count=%s sum=%s buckets=%v}", h.Count, h.Sum, buckets)
+}
+
 func vmWireRecords(t *testing.T, body string, matrix bool) []string {
 	t.Helper()
 	var parsed struct {
@@ -319,9 +448,11 @@ func vmWireRecords(t *testing.T, body string, matrix bool) []string {
 		Data   struct {
 			ResultType string `json:"resultType"`
 			Result     []struct {
-				Metric map[string]string   `json:"metric"`
-				Value  []json.RawMessage   `json:"value"`
-				Values [][]json.RawMessage `json:"values"`
+				Metric     map[string]string   `json:"metric"`
+				Value      []json.RawMessage   `json:"value"`
+				Values     [][]json.RawMessage `json:"values"`
+				Histogram  []json.RawMessage   `json:"histogram"`
+				Histograms [][]json.RawMessage `json:"histograms"`
 			} `json:"result"`
 		} `json:"data"`
 	}
@@ -337,11 +468,18 @@ func vmWireRecords(t *testing.T, body string, matrix bool) []string {
 	}
 	got := []string{}
 	for _, s := range parsed.Data.Result {
-		points := s.Values
+		points, histograms := s.Values, s.Histograms
 		if !matrix {
-			points = [][]json.RawMessage{s.Value}
+			points = nil
+			if s.Value != nil {
+				points = [][]json.RawMessage{s.Value}
+			}
+			histograms = nil
+			if s.Histogram != nil {
+				histograms = [][]json.RawMessage{s.Histogram}
+			}
 		}
-		for _, point := range points {
+		for i, point := range append(points, histograms...) {
 			if len(point) != 2 {
 				t.Fatalf("invalid wire point %v in %s", point, body)
 			}
@@ -350,7 +488,9 @@ func vmWireRecords(t *testing.T, body string, matrix bool) []string {
 				t.Fatal(err)
 			}
 			var value string
-			if err := json.Unmarshal(point[1], &value); err != nil {
+			if i >= len(points) {
+				value = vmWireHistogramValue(t, point[1])
+			} else if err := json.Unmarshal(point[1], &value); err != nil {
 				t.Fatal(err)
 			}
 			const millisPerSecond = 1000

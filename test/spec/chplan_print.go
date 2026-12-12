@@ -1331,14 +1331,35 @@ var fnGoNames = map[chplan.Fn]string{
 }
 
 func printVectorMatch(m chplan.VectorMatch) string {
-	if len(m.Labels) == 0 && !m.On {
-		return "default"
+	out := "default"
+	if len(m.Labels) > 0 || m.On {
+		kind := "ignoring"
+		if m.On {
+			kind = "on"
+		}
+		out = fmt.Sprintf("%s(%s)", kind, strings.Join(m.Labels, ","))
 	}
-	kind := "ignoring"
-	if m.On {
-		kind = "on"
+	return out + printMatchNames(m.Names)
+}
+
+// printMatchNames renders how a join reads its operands' metric names:
+// nothing for the zero value, else the sides whose series can differ in
+// their name alone and whether the wire-name expression is set.
+func printMatchNames(n chplan.MatchNames) string {
+	var parts []string
+	if n.LeftVaries {
+		parts = append(parts, "leftVaries")
 	}
-	return fmt.Sprintf("%s(%s)", kind, strings.Join(m.Labels, ","))
+	if n.RightVaries {
+		parts = append(parts, "rightVaries")
+	}
+	if n.Wire != nil {
+		parts = append(parts, "wire")
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " names[" + strings.Join(parts, ",") + "]"
 }
 
 func printVectorCard(c chplan.VectorCard) string {

@@ -8,6 +8,7 @@
     "count by (instance) (demo_latency_exp_hist)",
     "day_of_month(avg_over_time({__name__=~\"demo_disk_usage_bytes|demo_disk_total_bytes\"}[15s]))",
     "delta(demo_cpu_usage_seconds_total[5m])",
+    "demo_fine_latency_exp_hist >/ 2.5",
     "demo_memory_usage_bytes / on(instance, job, type, __name__) demo_memory_usage_bytes",
     "demo_memory_usage_bytes == 1.2345",
     "max without(instance) (demo_memory_usage_bytes)",

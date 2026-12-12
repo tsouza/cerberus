@@ -23,6 +23,16 @@
   # holding it interpolated on the log scale, Count and Sum recomputed. A
   # point strictly inside a populated bucket, as for histogram_fraction.
   - query: 'demo_latency_exp_hist </ 3'
+  # Trim points that vary by row, and a positive scale. A computed scalar
+  # point is evaluated per row in ClickHouse rather than folded while
+  # lowering, and demo_fine_latency_exp_hist's scale-3 bounds are no powers
+  # of two, so these pin the interpolated counts to the reference's own
+  # log2 and bucket bounds. The bare selector pins the bounds alone.
+  - query: 'demo_latency_exp_hist </ scalar(vector(3))'
+  - query: 'demo_fine_latency_exp_hist'
+  - query: 'demo_fine_latency_exp_hist </ 3'
+  - query: 'demo_fine_latency_exp_hist >/ 2.5'
+  - query: 'demo_fine_latency_exp_hist </ scalar(vector(3))'
   # Quantile interpolation across the distribution: phi = 0 (the lower edge
   # of the lowest populated bucket, taken without interpolating — 1 for the
   # offset-0 instance and 2 for the offset-1 one, so the two disagree and a

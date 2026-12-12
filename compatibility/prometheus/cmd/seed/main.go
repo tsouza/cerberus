@@ -860,6 +860,56 @@ var fixtureInserts = []namedStmt{
                OR step % {shifting_exp_hist_sparse_period_steps:UInt64} = 0
         )`,
 	},
+	// demo_fine_latency_exp_hist: 1 instance, an exponential (native)
+	// histogram at a positive scale.
+	//
+	// Every other exponential family sits at a scale at or below zero,
+	// where every bucket bound is a power of two. At a positive scale the
+	// reference reads each bound from its precalculated fractions
+	// (getBoundExponential), which base^index computed directly can miss by
+	// an ULP, and it prints every bound, and every bucket count a trim
+	// interpolates against one, in full.
+	//
+	// Geometry:
+	//
+	//	Scale = 3                        → bucket base 2^(1/8)
+	//	PositiveOffset 6, per-step counts [1, 2, 3, 4, 5, 6, 7, 8]
+	//	                 edges 2^(6/8) … 2^(14/8), about (1.68, 3.36]
+	//	ZeroCount = 0, no negative buckets
+	//
+	// Every count scales with `step + 1`, as demo_latency_exp_hist's do.
+	// Sum is 87.5 × (step + 1), exactly representable in binary.
+	//
+	// Labels are `instance` only, for the reason demo_latency_exp_hist states.
+	{
+		name: "demo_fine_latency_exp_hist",
+		sql: `INSERT INTO otel_metrics_exponential_histogram
+            (ResourceAttributes, MetricName, MetricDescription, MetricUnit,
+             Attributes, StartTimeUnix, TimeUnix,
+             Count, Sum, Scale, ZeroCount,
+             PositiveOffset, PositiveBucketCounts,
+             NegativeOffset, NegativeBucketCounts,
+             Flags, AggregationTemporality)
+        SELECT
+            map('service.name', 'demo'),
+            'demo_fine_latency_exp_hist',
+            'Request latency as an exponential histogram at a positive scale',
+            'seconds',
+            map('instance', 'demo.promlabs.com:10000'),
+            toDateTime64({anchor:String}, 9),
+            toDateTime64({anchor:String}, 9) + INTERVAL step * {step_seconds:UInt64} SECOND,
+            toUInt64(36 * (step + 1)),
+            toFloat64(87.5 * (step + 1)),
+            3,
+            0,
+            6,
+            arrayMap(c -> toUInt64(c * (step + 1)), [1, 2, 3, 4, 5, 6, 7, 8]),
+            0,
+            emptyArrayUInt64(),
+            0,
+            2
+        FROM (SELECT number AS step FROM numbers({steps:UInt64}))`,
+	},
 	// demo_batch_last_success_timestamp_seconds: 3 instances, gauge whose
 	// VALUE is a unix timestamp — the shape `time() - max(...)` and the
 	// seven date functions are written against.

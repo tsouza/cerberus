@@ -42,7 +42,7 @@ var gateSettings = []GateSetting{
 	{
 		Name:    SettingUseQueryConditionCache,
 		Since:   Version{Major: 25, Minor: 3},
-		Defects: []string{"ClickHouse#105686", "ClickHouse#107145", "ClickHouse#119168"},
+		Defects: []string{"ClickHouse#105686", "ClickHouse#107145", "ClickHouse#119168", "the 26.1-26.6 join runtime-filter verdict"},
 	},
 	{
 		Name:    SettingOptimizeUseProjectionFiltering,
@@ -85,6 +85,21 @@ const (
 	// (26.10) was not backported.
 	ShapeDefectConversionConditionCache = "conversion_condition_cache"
 
+	// ShapeDefectJoinRuntimeFilterConditionCache is the 26.1 through 26.6
+	// lines' join runtime filter writing its verdict into the query condition
+	// cache: when a join's runtime filter, built from the right side, empties
+	// granules of a left read through merge(), the cache records "no granule
+	// matches" under the left read's own predicate, and every later read of
+	// merge() with that predicate, a join or not, skips those granules. The
+	// shape is a join-bearing plan that reads through merge(): every PromQL
+	// vector-vector binary operation over float samples. A left read of the
+	// plain table, a LEFT JOIN and an ON clause with a disjunction come back
+	// clean. The defect needs join runtime filters on, the default from 26.2
+	// (26.1 with the setting turned on); 26.7.1.1315, the first 26.7 release,
+	// no longer reproduces it, and no 26.3 through 26.6 release received the
+	// fix.
+	ShapeDefectJoinRuntimeFilterConditionCache = "join_runtime_filter_condition_cache"
+
 	// ShapeDefectNegatedConjunctionProjection is ClickHouse#120286: the
 	// projection index's filter analysis weakened a conjunct it cannot compute
 	// from the projection to true even under a negation, so `NOT (a AND b)`
@@ -117,6 +132,14 @@ var shapeDefects = []ShapeDefect{
 		Builds: []BuildRange{{
 			From: Version{Major: 25, Minor: 3}, Until: Version{Major: 26, Minor: 9},
 			Defect: "ClickHouse#119168: conversion-function verdicts shared across sessions with different conversion settings",
+		}},
+	},
+	{
+		ID:      ShapeDefectJoinRuntimeFilterConditionCache,
+		Setting: SettingUseQueryConditionCache,
+		Builds: []BuildRange{{
+			From: Version{Major: 26, Minor: 1}, Until: Version{Major: 26, Minor: 7},
+			Defect: "join runtime-filter verdicts cached under the predicate of a merge() read",
 		}},
 	},
 	{

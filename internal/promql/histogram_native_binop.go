@@ -36,11 +36,10 @@ import (
 // between two histograms ARE answered by reference with a KEPT result (a
 // structural-equality filter, not a drop and not a merge), need
 // different mechanics than either path in this file, and are tracked
-// separately (#2273). on()/ignoring() matching for `+`/`-` is supported
-// via [applyVectorMatchToHistogramOperand] (histogram_native_binop_match.go);
-// group_left()/group_right() is supported via
+// separately (#2273). on()/ignoring() matching and
+// group_left()/group_right() for `+`/`-` are supported via
 // [mergeTwoHistogramProjectionsCard] (histogram_native_binop_card.go,
-// #2328).
+// #2328, #4795).
 //
 // The bucket RECONCILIATION (which absolute index each operand's own
 // buckets land on at the merged, coarser Scale) is the same integer
@@ -104,13 +103,11 @@ import (
 // runtime many-to-many guard is needed here for DEFAULT matching.
 //
 // on()/ignoring() matching reduces the match key to a label subset, where
-// two distinct series CAN share one key — [applyVectorMatchToHistogramOperand]
-// (histogram_native_binop_match.go) restores the "at most one row per
-// key" invariant this file's own merge depends on, with its own runtime
-// many-to-many guard, before either operand ever reaches
-// [mergeTwoHistogramProjections]. group_left()/group_right() (many-to-one
-// broadcast) routes to a different shape entirely — see
-// [mergeTwoHistogramProjectionsCard] (histogram_native_binop_card.go).
+// two distinct series CAN share one key, and group_left()/group_right()
+// broadcasts one row onto many: both route to a real join instead — see
+// [mergeTwoHistogramProjectionsCard] (histogram_native_binop_card.go),
+// whose duplicate-series guard checks each operand only where
+// Prometheus's VectorBinop does (#4795).
 func expHistogramHistogramBinop(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (lhs, rhs parser.Expr, sub bool, vm *parser.VectorMatching, ok bool) {
 	b, isBin := unwrapBinaryExpr(expr)
 	if !isBin || (b.Op != parser.ADD && b.Op != parser.SUB) {
@@ -127,12 +124,10 @@ func expHistogramHistogramBinop(expr parser.Expr, s schema.Metrics, ctx lowerCtx
 // own existing histogram-valued lowering unchanged — this function only
 // adds the join + merge on top.
 //
-// group_left()/group_right() (vm.Card != CardOneToOne) routes through
-// [mergeTwoHistogramProjectionsCard] (histogram_native_binop_card.go),
-// which broadcasts via a real [chplan.HistogramVectorJoin] instead of the
-// one-to-one path's on()/ignoring()-only [applyVectorMatchToHistogramOperand]
-// pre-reduction — see that node's doc for why the two cardinalities need
-// different join shapes (cerberus issue #2328).
+// A non-default match — on()/ignoring(), group_left()/group_right() —
+// routes through [mergeTwoHistogramProjectionsCard]
+// (histogram_native_binop_card.go), which joins via a real
+// [chplan.HistogramVectorJoin] (cerberus issues #2328, #4795).
 func lowerExpHistogramHistogramBinop(lhsExpr, rhsExpr parser.Expr, sub bool, vm *parser.VectorMatching, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	hpL, err := lowerExpHistogramValuedOperand(lhsExpr, s, ctx)
 	if err != nil {
@@ -151,11 +146,9 @@ func lowerExpHistogramHistogramBinop(lhsExpr, rhsExpr parser.Expr, sub bool, vm 
 		// then fold through the same merge as `+`.
 		hpR = scaleHistogramProjection(hpR, chplan.OpMul, &chplan.LitFloat{V: -1}, s)
 	}
-	if vm != nil && vm.Card != parser.CardOneToOne {
+	if !isDefaultMatching(vm) {
 		return mergeTwoHistogramProjectionsCard(hpL, hpR, vm, s, ctx), nil
 	}
-	hpL = applyVectorMatchToHistogramOperand(hpL, vm, s, ctx)
-	hpR = applyVectorMatchToHistogramOperand(hpR, vm, s, ctx)
 	return mergeTwoHistogramProjections(hpL, hpR, s, ctx), nil
 }
 
@@ -170,8 +163,8 @@ func lowerExpHistogramHistogramBinop(lhsExpr, rhsExpr parser.Expr, sub bool, vm 
 // `unless`, cerberus issue #2324) or, for the scalar-vector scaling
 // family, a *chplan.HistogramFloatVectorJoin, and every consumer below
 // this call (mergeTwoHistogramProjections and its Card sibling,
-// compareTwoHistogramProjections and its Card/bool siblings,
-// applyVectorMatchToHistogramOperand, the two drop-family lowerings)
+// compareTwoHistogramProjections and its Card/bool siblings, the two
+// drop-family lowerings)
 // only ever reads its operands by the canonical Sample column names
 // plus the fixed Histogram*Column aliases — never by Go type — so a
 // concrete *chplan.HistogramProjection was never required, merely

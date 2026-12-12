@@ -120,7 +120,7 @@ func TestResolveCHOptimizations_IncompleteBootGatesFollowTheLowestReachedBuild(t
 		{
 			"incomplete, lowest reached accepts use_query_condition_cache only, so no projection gate",
 			chclient.FleetVersions{Versions: []chopt.Version{shapeCleanBuild, betweenGateSettingsBuild}},
-			[]string{chopt.ShapeDefectConversionConditionCache},
+			[]string{chopt.ShapeDefectConversionConditionCache, chopt.ShapeDefectJoinRuntimeFilterConditionCache},
 			true, true,
 		},
 		{

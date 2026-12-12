@@ -6,17 +6,18 @@ import "slices"
 // vector-matching cardinality) broadcast between two histogram-valued
 // operands — the cerberus issue #2328 gap [VectorJoin] already closes for
 // plain float-valued operands (see that type's own doc, in particular its
-// CardManyToOne / CardOneToMany branches).
+// CardManyToOne / CardOneToMany branches) — and one-to-one on()/ignoring()
+// matching, whose reduced match key two series of one operand can share.
 //
-// One-to-one matching (default, on(), ignoring()) does NOT use this node:
-// it stays on the UnionAll+Aggregate `count() = 2` shape
-// (internal/promql's histogram_native_binop.go
-// mergeTwoHistogramProjections / histogram_native_binop_eq.go
-// compareTwoHistogramProjections), which has no way to express "N rows on
-// one side, 1 row on the other, broadcast the one row's histogram onto
-// each of the N" — see internal/promql/histogram_native_binop_match.go's
-// header doc for why on()/ignoring() can reuse that shape unchanged while
-// group_left()/group_right() cannot.
+// Default one-to-one matching does NOT use this node: it stays on the
+// UnionAll+Aggregate `count() = 2` shape (internal/promql's
+// histogram_native_binop.go mergeTwoHistogramProjections /
+// histogram_native_binop_eq.go compareTwoHistogramProjections), which is
+// sound only while each operand holds one row per match key, as each does
+// on its full label set. That shape has no way to express "N rows on one
+// side, 1 row on the other, broadcast the one row's histogram onto each of
+// the N", nor to check a duplicate on one operand only where the other
+// pairs with it (#4795), so every other match routes here.
 //
 // Left and Right are each an already-lowered *HistogramProjection (the
 // operator's syntactic LHS/RHS operand), unmodified — every field of both
@@ -26,7 +27,7 @@ import "slices"
 // Match-reduced key, guarded by a runtime uniqueness check mirroring
 // chsql's VectorJoin roleOne): CardManyToOne (`group_left`) → Left is
 // many, Right is one. CardOneToMany (`group_right`) → Right is many,
-// Left is one.
+// Left is one. CardOneToOne (on()/ignoring() only) → both are one.
 //
 // The emitter (internal/chsql/histogram_vector_join.go) renders a real
 // INNER JOIN and projects every relevant field from BOTH sides — under
@@ -44,7 +45,7 @@ type HistogramVectorJoin struct {
 	Left, Right Node
 
 	Match   VectorMatch
-	Card    VectorCard // CardManyToOne or CardOneToMany only.
+	Card    VectorCard // CardOneToOne only with an on()/ignoring() Match.
 	Include []string
 
 	// StepAligned mirrors VectorJoin.StepAligned: when true (range mode)

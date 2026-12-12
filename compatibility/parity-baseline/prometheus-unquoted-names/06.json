@@ -4,6 +4,7 @@
   "bucket": "06",
   "cases": [
     "avg(demo_memory_usage_bytes)",
+    "demo_fine_latency_exp_hist </ 3",
     "demo_memory_usage_bytes % 1.2345",
     "demo_memory_usage_bytes < 1.2345",
     "demo_memory_usage_bytes ^ ignoring(job) demo_memory_usage_bytes",

@@ -53,6 +53,7 @@ var compositionRuleFlags = []settingsRuleFlag{
 	{"NativeHistogramAnalyzerFaster", func(r *SettingsRules) { r.NativeHistogramAnalyzerFaster = true }},
 	{"QueryWorkload", func(r *SettingsRules) { r.QueryWorkload = "cerberus_queries" }},
 	{"ConversionConditionCacheDefect", func(r *SettingsRules) { r.ConversionConditionCacheDefect = true }},
+	{"JoinRuntimeFilterConditionCacheDefect", func(r *SettingsRules) { r.JoinRuntimeFilterConditionCacheDefect = true }},
 	{"NegatedConjunctionProjectionDefect", func(r *SettingsRules) { r.NegatedConjunctionProjectionDefect = true }},
 	{"TraceIDProjectionReadDefect", func(r *SettingsRules) { r.TraceIDProjectionReadDefect = true }},
 }
@@ -61,12 +62,14 @@ var compositionRuleFlags = []settingsRuleFlag{
 // facts rather than rules of their own: AnalyzerMandatory and
 // NativeHistogramAnalyzerFaster decide whether the analyzer co-stamps fire on
 // a hazard plan, and the shape defects decide
-// whether the condition-cache rule withholds its 1 on a conversion plan. Each
+// whether the condition-cache rule withholds its 1 on a conversion or
+// merge()-join plan. Each
 // isolated rule carries them, exactly as the composed rules do.
 func carryFleetFacts(only *SettingsRules, rules SettingsRules) {
 	only.AnalyzerMandatory = rules.AnalyzerMandatory
 	only.NativeHistogramAnalyzerFaster = rules.NativeHistogramAnalyzerFaster
 	only.ConversionConditionCacheDefect = rules.ConversionConditionCacheDefect
+	only.JoinRuntimeFilterConditionCacheDefect = rules.JoinRuntimeFilterConditionCacheDefect
 	only.NegatedConjunctionProjectionDefect = rules.NegatedConjunctionProjectionDefect
 	only.TraceIDProjectionReadDefect = rules.TraceIDProjectionReadDefect
 }
@@ -190,6 +193,8 @@ func flagIsSet(rules SettingsRules, f settingsRuleFlag) bool {
 		return rules.QueryWorkload == probe.QueryWorkload
 	case "ConversionConditionCacheDefect":
 		return rules.ConversionConditionCacheDefect == probe.ConversionConditionCacheDefect
+	case "JoinRuntimeFilterConditionCacheDefect":
+		return rules.JoinRuntimeFilterConditionCacheDefect == probe.JoinRuntimeFilterConditionCacheDefect
 	case "NegatedConjunctionProjectionDefect":
 		return rules.NegatedConjunctionProjectionDefect == probe.NegatedConjunctionProjectionDefect
 	case "TraceIDProjectionReadDefect":
@@ -225,6 +230,7 @@ func compositionPlans() []struct {
 		{"compare", compareOverScan()},
 		{"sorted slab", &chplan.RangeWindow{Input: filterScan("otel_metrics_sum"), SortedSlabOverTime: true}},
 		{"vector join", &chplan.VectorJoin{Left: filterScan("otel_metrics_sum"), Right: filterScan("otel_metrics_gauge")}},
+		{"vector join over a merge() read", &chplan.VectorJoin{Left: mergeFilterScan(), Right: filterScan("otel_metrics_gauge")}},
 		{"exp-histogram window", expHistogramWindowPlan()},
 		{"classic-bucket layout", classicBucketLayoutPlan()},
 		{"classic-bucket layout beside an exp-histogram window", &chplan.VectorJoin{

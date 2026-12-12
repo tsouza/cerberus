@@ -22,17 +22,19 @@ const (
 	shapeDefectTestTraceIDValue = "0123456789abcdef0123456789abcdef"
 )
 
-// shapeDefectFleetRules is a fleet carrying ClickHouse#119168 and #120286,
-// with the condition cache and the trace-id bitmap filter resolved in.
+// shapeDefectFleetRules is a fleet carrying ClickHouse#119168, #120286 and
+// the join runtime-filter defect, with the condition cache and the trace-id
+// bitmap filter resolved in.
 func shapeDefectFleetRules() engine.SettingsRules {
 	return engine.SettingsRules{
-		ConditionCache:                     true,
-		TraceIDBitmapFilter:                true,
-		ConversionConditionCacheDefect:     true,
-		NegatedConjunctionProjectionDefect: true,
-		Metrics:                            schema.DefaultOTelMetrics(),
-		Traces:                             schema.DefaultOTelTraces(),
-		Logs:                               schema.DefaultOTelLogs(),
+		ConditionCache:                        true,
+		TraceIDBitmapFilter:                   true,
+		ConversionConditionCacheDefect:        true,
+		JoinRuntimeFilterConditionCacheDefect: true,
+		NegatedConjunctionProjectionDefect:    true,
+		Metrics:                               schema.DefaultOTelMetrics(),
+		Traces:                                schema.DefaultOTelTraces(),
+		Logs:                                  schema.DefaultOTelLogs(),
 	}
 }
 
@@ -79,9 +81,11 @@ func lowerPromQL(t *testing.T, q string) chplan.Node {
 // heads actually lower, so a lowering that moves its String-to-float parse or
 // its negation out of reach of the plan-shape facts fails here rather than in
 // a wrong answer. Each lowering that emits toFloat64OrZero / toFloat64OrNull
-// into a filter is a row with the cache off; the representative unaffected
-// shapes keep it on, and only the negated mixed conjunction loses the
-// projection index.
+// into a filter, and each that INNER JOINs a merge() read, is a row with the
+// cache off; the representative unaffected shapes keep it on — a counter
+// window's prefix LEFT JOIN, a set operator, a trace join over plain tables
+// among them — and only the negated mixed conjunction loses the projection
+// index.
 func TestShapeDefects_RealLowerings(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -118,6 +122,24 @@ func TestShapeDefects_RealLowerings(t *testing.T) {
 		}, 1, nil},
 		{"promql selector", func(t *testing.T) chplan.Node {
 			return lowerPromQL(t, `rate(http_requests_total{job="api"}[5m])`)
+		}, 1, nil},
+		{"promql vector-vector division", func(t *testing.T) chplan.Node {
+			return lowerPromQL(t, `dup_b / dup_c`)
+		}, 0, nil},
+		{"promql group_left", func(t *testing.T) chplan.Node {
+			return lowerPromQL(t, `dup_b + on(job) group_left dup_a`)
+		}, 0, nil},
+		{"promql window compared with a selector", func(t *testing.T) chplan.Node {
+			return lowerPromQL(t, `max_over_time(dup_b[5m]) > on(job) dup_c`)
+		}, 0, nil},
+		{"promql join of two counter windows over the sum table alone", func(t *testing.T) chplan.Node {
+			return lowerPromQL(t, `rate(a_total[5m]) > on(job) rate(b_total[5m])`)
+		}, 1, nil},
+		{"promql set operator", func(t *testing.T) chplan.Node {
+			return lowerPromQL(t, `dup_b and on(job) dup_a`)
+		}, 1, nil},
+		{"traceql structural join", func(t *testing.T) chplan.Node {
+			return lowerTraceQL(t, `{ span.foo = "x" } >> { span.bar = "y" }`)
 		}, 1, nil},
 		{"traceql trace-id lookup", func(t *testing.T) chplan.Node {
 			return lowerTraceQL(t, `{ trace:id = "`+shapeDefectTestTraceIDValue+`" }`)
