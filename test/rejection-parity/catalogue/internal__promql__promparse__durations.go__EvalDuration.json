@@ -1,0 +1,55 @@
+{
+  "entries": [
+    {
+      "head": "promql",
+      "site": "internal/promql/promparse/durations.go:EvalDuration#9747be0e",
+      "message": "%d:%d: duration is NaN or infinite",
+      "class": "rejection",
+      "trigger_query": "demo_memory_usage_bytes offset (10^400)",
+      "evidence": {
+        "guard": [
+          "past returning if err != nil",
+          "case math.IsNaN(seconds) || math.IsInf(seconds, 0) of switch"
+        ],
+        "callers": [
+          "checkDuration",
+          "fold"
+        ]
+      }
+    },
+    {
+      "head": "promql",
+      "site": "internal/promql/promparse/durations.go:EvalDuration#d354d540",
+      "message": "%d:%d: duration must be greater than 0",
+      "class": "rejection",
+      "trigger_query": "rate(demo_memory_usage_bytes[2m-2m])",
+      "evidence": {
+        "guard": [
+          "past returning if err != nil",
+          "case seconds \u003c= 0 \u0026\u0026 !allowNegative of switch"
+        ],
+        "callers": [
+          "checkDuration",
+          "fold"
+        ]
+      }
+    },
+    {
+      "head": "promql",
+      "site": "internal/promql/promparse/durations.go:EvalDuration#ff1a8c5d",
+      "message": "%d:%d: duration is out of range",
+      "class": "rejection",
+      "trigger_query": "demo_memory_usage_bytes offset (1e9*1e9)",
+      "evidence": {
+        "guard": [
+          "past returning if err != nil",
+          "case seconds \u003e maxDurationSeconds || seconds \u003c -maxDurationSeconds of switch"
+        ],
+        "callers": [
+          "checkDuration",
+          "fold"
+        ]
+      }
+    }
+  ]
+}

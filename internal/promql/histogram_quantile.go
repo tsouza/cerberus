@@ -213,6 +213,16 @@ func lowerHistogramQuantile(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chp
 	// else falls through to today's bare-selector path (which still emits
 	// the existing error message if the shape isn't recognised).
 	shape, matched := matchHistogramAggIdiom(c.Args[1], s)
+	if matched && shape.windowRange <= 0 {
+		// A range expression under a millisecond (`[1ms/2]`) evaluates to
+		// the zero-width window Prometheus reads it as, which holds no
+		// sample, so the windowed function answers no series and
+		// histogram_quantile the empty vector. The aggregated lowerings
+		// bind their window's left bound and staleness lower bound from
+		// windowRange unconditionally, so a window that is not positive
+		// never reaches them.
+		return emptyVectorFold(s, ctx)
+	}
 	if matched {
 		// The per-`le` rung fold is resolved here rather than in the
 		// matcher because `quantile`'s parameter may be a computed
