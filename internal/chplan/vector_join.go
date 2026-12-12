@@ -21,19 +21,66 @@ import "slices"
 // (see .go-arch-lint.yml).
 const ManyToManyMatchMessage = "many-to-many matching not allowed: matching labels must be unique on one side"
 
+// MultipleMatchesMessage is the `throwIf` message a one-to-one vector-vector
+// binary operator raises when two series of its left operand match one
+// series of the right, the reference engine's verbatim
+// `ev.errorf("multiple matches for labels: many-to-one matching must be explicit (group_left/group_right)")`.
+const MultipleMatchesMessage = "multiple matches for labels: many-to-one matching must be explicit (group_left/group_right)"
+
+// GroupingLabelsMessage is the `throwIf` message a group_left / group_right
+// binary operator raises when two series of its "many" operand that match
+// one series of the other produce the same result label set, the reference
+// engine's verbatim
+// `ev.errorf("multiple matches for labels: grouping labels must ensure unique matches")`.
+const GroupingLabelsMessage = "multiple matches for labels: grouping labels must ensure unique matches"
+
 // VectorMatch describes how two vector inputs join on labels in a PromQL
 // binary expression. `Labels` is empty + `On` false → default matching on
 // the full Attributes map. `On` true (with Labels non-empty) → match only
 // on the listed labels. `On` false (with Labels non-empty) → match on
-// everything except the listed labels (`ignoring(...)`).
+// everything except the listed labels (`ignoring(...)`). A listed
+// `__name__` reads the metric name: `on(__name__, ...)` matches on it, and
+// `ignoring(__name__)` changes nothing, the name being outside every match
+// that is not `on` it.
 type VectorMatch struct {
 	Labels []string
 	On     bool
+	// Names says how the operands' metric names enter the join: through
+	// `on(__name__)` and through the identity of a series. The zero value
+	// reads no name.
+	Names MatchNames
+}
+
+// MatchNames is how a vector join reads its operands' metric names.
+// Prometheus tells two series apart by every label, the metric name
+// included, and matches `on(__name__)` on the name; the stored name is
+// read through Wire, the name the Prometheus surface gives it, so one
+// metric stored under two OTel spellings stays one series.
+type MatchNames struct {
+	// Wire computes a row's Prometheus metric name from its stored metric
+	// name column. A join whose operands' names enter neither the match
+	// nor the series identity leaves it nil.
+	Wire Expr
+	// LeftVaries and RightVaries report whether two series of the operand
+	// can differ in their metric name alone; a side that reads one name,
+	// or none, counts its series by their labels.
+	LeftVaries, RightVaries bool
+}
+
+// Equal reports structural equality with another MatchNames.
+func (n MatchNames) Equal(other MatchNames) bool {
+	if n.LeftVaries != other.LeftVaries || n.RightVaries != other.RightVaries {
+		return false
+	}
+	if n.Wire == nil || other.Wire == nil {
+		return n.Wire == nil && other.Wire == nil
+	}
+	return n.Wire.Equal(other.Wire)
 }
 
 // Equal reports structural equality with another VectorMatch.
 func (m VectorMatch) Equal(other VectorMatch) bool {
-	return m.On == other.On && slices.Equal(m.Labels, other.Labels)
+	return m.On == other.On && slices.Equal(m.Labels, other.Labels) && m.Names.Equal(other.Names)
 }
 
 // VectorCard captures the cardinality modifier on a PromQL vector-vector

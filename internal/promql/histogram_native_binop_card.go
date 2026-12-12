@@ -1,6 +1,9 @@
 package promql
 
 import (
+	"slices"
+
+	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/promql/parser"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -54,19 +57,19 @@ func histJoinFieldRef(side, col string) chplan.Expr {
 // (the join's Left/Right — the operator's syntactic LHS/RHS operand)
 // plays the "many" role for card: CardManyToOne (`group_left`) keeps
 // Left's own per-series granularity; CardOneToMany (`group_right`) keeps
-// Right's.
+// Right's; one-to-one matching seeds the output from Left.
 func histogramCardManySide(card chplan.VectorCard) string {
-	if card == chplan.CardManyToOne {
-		return histJoinSideL
-	}
-	return histJoinSideR
-}
-
-func histogramCardOneSide(card chplan.VectorCard) string {
-	if card == chplan.CardManyToOne {
+	if card == chplan.CardOneToMany {
 		return histJoinSideR
 	}
 	return histJoinSideL
+}
+
+func histogramCardOneSide(card chplan.VectorCard) string {
+	if card == chplan.CardOneToMany {
+		return histJoinSideL
+	}
+	return histJoinSideR
 }
 
 // histogramCardOutputAttributesExpr renders the group_left(<labels>) /
@@ -79,7 +82,13 @@ func histogramCardOneSide(card chplan.VectorCard) string {
 // Keep/Del reduction does not apply to a non-one-to-one cardinality, so
 // only an explicit Include list adds anything beyond the many side's own
 // full label set.
-func histogramCardOutputAttributesExpr(card chplan.VectorCard, include []string, attrsCol string) chplan.Expr {
+//
+// One-to-one matching (on() / ignoring()) reduces Left's Attributes to the
+// matching label set instead ([oneToOneOutputAttributesExpr]).
+func histogramCardOutputAttributesExpr(match chplan.VectorMatch, card chplan.VectorCard, include []string, attrsCol string) chplan.Expr {
+	if card == chplan.CardOneToOne {
+		return oneToOneOutputAttributesExpr(match, histJoinFieldRef(histJoinSideL, attrsCol))
+	}
 	many := histJoinFieldRef(histogramCardManySide(card), attrsCol)
 	if len(include) == 0 {
 		return many
@@ -87,19 +96,71 @@ func histogramCardOutputAttributesExpr(card chplan.VectorCard, include []string,
 	return includeOverlayAttributesExpr(many, histJoinFieldRef(histogramCardOneSide(card), attrsCol), include)
 }
 
+// oneToOneOutputAttributesExpr is a one-to-one vector match's output label
+// set: the left operand's Attributes attrs reduced to the matching labels,
+// per Prometheus's `resultMetric` — on(labels) keeps only them (on() keeps
+// nothing), ignoring(labels) deletes them, default matching keeps every
+// label.
+func oneToOneOutputAttributesExpr(m chplan.VectorMatch, attrs chplan.Expr) chplan.Expr {
+	if len(m.Labels) == 0 {
+		if m.On {
+			// on() with no labels: Keep() with nothing yields an empty
+			// map. A constant-false mapFilter predicate keeps the
+			// Map(String, String) type.
+			return &chplan.FuncCall{
+				Fn: chplan.FnMapFilter,
+				Args: []chplan.Expr{
+					&chplan.Lambda{Params: []string{"k", "v"}, Body: &chplan.LitBool{V: false}},
+					attrs,
+				},
+			}
+		}
+		// Default matching or ignoring() with no labels: nothing to drop.
+		return attrs
+	}
+	list := make([]chplan.Expr, len(m.Labels))
+	for i, lbl := range m.Labels {
+		list[i] = &chplan.LitString{V: lbl}
+	}
+	// on(labels): Keep() -> k IN (...). ignoring(labels): Del() -> the
+	// negated form (InList.Negated), the flat constant-depth equivalent
+	// of `NOT (k IN (...))`.
+	return &chplan.FuncCall{
+		Fn: chplan.FnMapFilter,
+		Args: []chplan.Expr{
+			&chplan.Lambda{
+				Params: []string{"k", "v"},
+				Body:   &chplan.InList{Left: &chplan.BareIdent{Name: "k"}, List: list, Negated: !m.On},
+			},
+			attrs,
+		},
+	}
+}
+
+// oneToOneDropsName reports whether one-to-one matching under m deletes the
+// left operand's metric name from the result: on(...) keeps only the listed
+// labels, so the name survives only when listed, and ignoring(...) deletes
+// the listed labels, so it survives only when not listed.
+func oneToOneDropsName(m chplan.VectorMatch) bool {
+	return m.On != slices.Contains(m.Labels, model.MetricNameLabel)
+}
+
 // histogramCardFromVectorMatching translates vm's PromQL cardinality
 // modifier to chplan.VectorCard, mirroring binary.go's lowerVectorVector
-// card mapping. Callers only reach here once vm.Card has already been
-// confirmed != CardOneToOne (that case stays on the one-to-one
-// merge/compare path). parser.CardManyToMany never arises: reference
-// only sets it for the `and`/`or`/`unless` set operators, and every
-// caller's own op recogniser (ADD/SUB, EQLC/NEQ) already restricts to
-// arithmetic/equality ops before vm.Card is ever inspected.
+// card mapping. Callers only reach here for a non-default match: default
+// one-to-one matching stays on the one-to-one merge/compare path.
+// parser.CardManyToMany never arises: reference only sets it for the
+// `and`/`or`/`unless` set operators, and every caller's own op recogniser
+// (ADD/SUB, EQLC/NEQ) already restricts to arithmetic/equality ops before
+// vm.Card is ever inspected.
 func histogramCardFromVectorMatching(vm *parser.VectorMatching) chplan.VectorCard {
-	if vm.Card == parser.CardOneToMany {
+	switch vm.Card {
+	case parser.CardOneToMany:
 		return chplan.CardOneToMany
+	case parser.CardManyToOne:
+		return chplan.CardManyToOne
 	}
-	return chplan.CardManyToOne
+	return chplan.CardOneToOne
 }
 
 // newHistogramVectorJoin builds the chplan.HistogramVectorJoin both the
@@ -157,7 +218,7 @@ func mergeTwoHistogramProjectionsCard(hpL, hpR chplan.Node, vm *parser.VectorMat
 	stepAligned := ctx.step > 0
 
 	stage1 := []chplan.Projection{
-		{Expr: histogramCardOutputAttributesExpr(join.Card, join.Include, histSchema.AttributesColumn), Alias: histSchema.AttributesColumn},
+		{Expr: histogramCardOutputAttributesExpr(join.Match, join.Card, join.Include, histSchema.AttributesColumn), Alias: histSchema.AttributesColumn},
 		{Expr: histJoinArrayPair(histSchema.CountColumn), Alias: hqMergeCountsArrayAlias},
 		{Expr: histJoinArrayPair(histSchema.SumColumn), Alias: hqMergeSumsArrayAlias},
 		{
@@ -229,12 +290,15 @@ func mergeTwoHistogramProjectionsCard(hpL, hpR chplan.Node, vm *parser.VectorMat
 		})
 	}
 	projs = append(projs, histogramBinopMergeProjections(histSchema)...)
-	reshaped := &chplan.Project{Roles: metricRoles(s), Input: guarded, Projections: projs}
-
 	tsExpr := chplan.Expr(chplan.NowNano())
 	if stepAligned {
+		// The step's anchor rides through the fold's Project like the
+		// Attributes do: the histogram projection above it reads it, and
+		// a projection reads only the columns its input declares (#4794).
+		projs = append(projs, chplan.Projection{Expr: &chplan.ColumnRef{Name: histSchema.TimestampColumn}, Alias: histSchema.TimestampColumn})
 		tsExpr = &chplan.ColumnRef{Name: histSchema.TimestampColumn}
 	}
+	reshaped := &chplan.Project{Roles: metricRoles(s), Input: guarded, Projections: projs}
 	return nativeHistogramProjection(reshaped, &chplan.LitString{V: ""}, tsExpr, histSchema)
 }
 
@@ -295,7 +359,7 @@ func compareTwoHistogramProjectionsCard(hpL, hpR chplan.Node, vm *parser.VectorM
 	stepAligned := ctx.step > 0
 
 	attrsProj := chplan.Projection{
-		Expr:  histogramCardOutputAttributesExpr(join.Card, join.Include, histSchema.AttributesColumn),
+		Expr:  histogramCardOutputAttributesExpr(join.Match, join.Card, join.Include, histSchema.AttributesColumn),
 		Alias: histSchema.AttributesColumn,
 	}
 
@@ -339,6 +403,9 @@ func compareTwoHistogramProjectionsCard(hpL, hpR chplan.Node, vm *parser.VectorM
 	staged := &chplan.Project{Roles: metricRoles(s), Input: filtered, Projections: projs}
 
 	nameExpr := chplan.Expr(&chplan.ColumnRef{Name: histSchema.MetricNameColumn})
+	if join.Card == chplan.CardOneToOne && oneToOneDropsName(join.Match) {
+		nameExpr = &chplan.LitString{V: ""}
+	}
 	tsExpr := chplan.Expr(chplan.NowNano())
 	if stepAligned {
 		tsExpr = &chplan.ColumnRef{Name: histSchema.TimestampColumn}

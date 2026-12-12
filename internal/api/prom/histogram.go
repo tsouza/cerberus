@@ -1,11 +1,12 @@
 package prom
 
 import (
-	"math"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/tsouza/cerberus/internal/chclient"
+	"github.com/tsouza/cerberus/internal/promql"
 )
 
 // Boundary-rule constants matching upstream Prometheus's
@@ -35,10 +36,11 @@ func histogramSample(ts time.Time, hv *chclient.HistogramValue) Sample {
 // upstream Prometheus's wire shape: an explicit (lower, upper, count)
 // triple per POPULATED bucket, walked in ascending value order.
 //
-// The bucket-boundary math mirrors internal/chsql's
-// histogramQuantileNativeValueFrag (the SQL-side quantile emitter's
-// per-bucket edges: same base = 2^(2^-Scale)) but walks every populated
-// bucket instead of interpolating a single quantile point.
+// Each bound is the one the reference engine gives the bucket
+// ([promql.ExponentialBucketBound]): base^k, with base = 2^(2^-Scale), read
+// as a power of two at a scale at or below zero and from the reference's
+// precalculated fractions at a positive scale, where base^k computed
+// directly can land an ULP away from the bound the reference prints.
 //
 //   - Negative buckets cover `[-base^(offset+i+1), -base^(offset+i))` —
 //     lower inclusive, upper exclusive — walked from the
@@ -61,23 +63,26 @@ func histogramFromValue(hv *chclient.HistogramValue) *Histogram {
 	if hv == nil {
 		return nil
 	}
-	base := math.Pow(2, math.Pow(2, -float64(hv.Scale)))
+	bound := func(k int32) float64 { return promql.ExponentialBucketBound(k, hv.Scale) }
 
-	var buckets []HistogramBucket
-	nlen := len(hv.NegativeBucketCounts)
-	for i := nlen - 1; i >= 0; i-- {
-		count := hv.NegativeBucketCounts[i]
-		if count == 0 {
-			continue
+	// The negative ladder is collected outward from zero, index by index,
+	// and appended largest magnitude first, so the output ascends by value.
+	var negative []HistogramBucket
+	idx := hv.NegativeOffset
+	for _, count := range hv.NegativeBucketCounts {
+		if count != 0 {
+			negative = append(negative, HistogramBucket{
+				Boundaries: boundariesLowerInclusiveUpperExclusive,
+				Lower:      formatWireFloat(-bound(idx + 1)),
+				Upper:      formatWireFloat(-bound(idx)),
+				Count:      formatWireFloat(count),
+			})
 		}
-		idx := float64(hv.NegativeOffset) + float64(i)
-		buckets = append(buckets, HistogramBucket{
-			Boundaries: boundariesLowerInclusiveUpperExclusive,
-			Lower:      formatWireFloat(-math.Pow(base, idx+1)),
-			Upper:      formatWireFloat(-math.Pow(base, idx)),
-			Count:      formatWireFloat(count),
-		})
+		idx++
 	}
+	slices.Reverse(negative)
+	buckets := negative
+	nlen := len(hv.NegativeBucketCounts)
 	if hv.ZeroCount != 0 {
 		lower, upper := -hv.ZeroThreshold, hv.ZeroThreshold
 		if nlen == 0 && len(hv.PositiveBucketCounts) > 0 {
@@ -93,17 +98,17 @@ func histogramFromValue(hv *chclient.HistogramValue) *Histogram {
 			Count:      formatWireFloat(hv.ZeroCount),
 		})
 	}
-	for i, count := range hv.PositiveBucketCounts {
-		if count == 0 {
-			continue
+	idx = hv.PositiveOffset
+	for _, count := range hv.PositiveBucketCounts {
+		if count != 0 {
+			buckets = append(buckets, HistogramBucket{
+				Boundaries: boundariesLowerExclusiveUpperInclusive,
+				Lower:      formatWireFloat(bound(idx)),
+				Upper:      formatWireFloat(bound(idx + 1)),
+				Count:      formatWireFloat(count),
+			})
 		}
-		idx := float64(hv.PositiveOffset) + float64(i)
-		buckets = append(buckets, HistogramBucket{
-			Boundaries: boundariesLowerExclusiveUpperInclusive,
-			Lower:      formatWireFloat(math.Pow(base, idx)),
-			Upper:      formatWireFloat(math.Pow(base, idx+1)),
-			Count:      formatWireFloat(count),
-		})
+		idx++
 	}
 
 	return &Histogram{

@@ -873,11 +873,12 @@ it starts every defect gate whose setting the lowest reached build accepts
 ([Mixed-version fleets](#mixed-version-fleets)), on top of what the reached
 builds carry themselves:
 
-| Gate                                                 | Started on when the lowest reached build is |
-| ---------------------------------------------------- | ------------------------------------------- |
-| The `use_query_condition_cache=0` override           | `25.3` or later                             |
-| [ClickHouse#119168](#shape-scoped-defects)'s gate    | `25.3` or later                             |
-| The two `optimize_use_projection_filtering` gates    | `25.6` or later                             |
+| Gate                                                  | Started on when the lowest reached build is |
+| ----------------------------------------------------- | ------------------------------------------- |
+| The `use_query_condition_cache=0` override            | `25.3` or later                             |
+| [ClickHouse#119168](#shape-scoped-defects)'s gate     | `25.3` or later                             |
+| The [join runtime-filter](#shape-scoped-defects) gate | `25.3` or later                             |
+| The two `optimize_use_projection_filtering` gates     | `25.6` or later                             |
 
 The analyzer decision gets no such start: at boot it follows the reached
 builds alone. Boot logs a `WARN`
@@ -1360,9 +1361,15 @@ accept that setting rejects the shape's queries
 | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- | ---------------------------- |
 | [ClickHouse#119168](https://github.com/ClickHouse/ClickHouse/pull/119168) | A `WHERE` / `PREWHERE` that parses a String to a float (`toFloat64OrZero`, `toFloat64OrNull`): LogQL numeric and bytes label filters, TraceQL numeric attribute comparisons, PromQL's `le` read over float bucket series. | `use_query_condition_cache=0`         | `25.3` – `26.9`              |
 | [ClickHouse#120286](https://github.com/ClickHouse/ClickHouse/pull/120286) | A `TraceId`-keyed read whose filter negates a conjunction that reads any column other than `TraceId` (TraceQL `!(… && …)`).                                                                                               | `optimize_use_projection_filtering=0` | `25.11` – `26.10`            |
+| Join runtime filter                                                       | An `INNER JOIN` with a side that reads through `merge()`: a PromQL vector-vector binary operation over float samples, and `info()` dropping unmatched series.                                                             | `use_query_condition_cache=0`         | `26.1` – `26.7`              |
 | 25.11 projection-index read                                               | Every `TraceId`-keyed read (a trace-by-id lookup, a `trace:id` predicate, a structural join, the search root lookup).                                                                                                     | `optimize_use_projection_filtering=0` | `25.11` – `25.12.11.4`       |
 
-Each upper bound is exclusive. A `TraceId`-keyed read is one with an equality
+Each upper bound is exclusive. The join runtime filter, built from one side of
+an `INNER JOIN`, empties granules of the other side's `merge()` read, and the
+condition cache records that verdict under the read's own predicate, so a later
+read of `merge()` with the same predicate, a join or not, skips those granules.
+It needs join runtime filters on, the server default from 26.2.
+A `TraceId`-keyed read is one with an equality
 or membership test on the bare `TraceId` column, or a TraceQL structural join.
 The projection stamp is independent of `trace_id_bitmap_filter`: a table that
 carries `proj_trace_id` and clears the server's
@@ -1384,10 +1391,10 @@ A gate's setting is stamped whatever the other nodes run. A server that does
 not know a setting rejects the whole query with `UNKNOWN_SETTING` (code 115);
 it does not ignore it. Each gate's setting has a first accepting release:
 
-| Setting                             | First accepting release | Stamped against                                                        |
-| ----------------------------------- | ----------------------- | ---------------------------------------------------------------------- |
-| `use_query_condition_cache`         | `25.3`                  | ClickHouse#105686, ClickHouse#107145 (the override), ClickHouse#119168 |
-| `optimize_use_projection_filtering` | `25.6`                  | ClickHouse#120286, the 25.11 projection-index read                     |
+| Setting                             | First accepting release | Stamped against                                                                                 |
+| ----------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------- |
+| `use_query_condition_cache`         | `25.3`                  | ClickHouse#105686, ClickHouse#107145 (the override), ClickHouse#119168, the join runtime filter |
+| `optimize_use_projection_filtering` | `25.6`                  | ClickHouse#120286, the 25.11 projection-index read                                              |
 
 Every affected range starts at or above its gate's first accepting release, so
 a node too old for the setting also predates the defect. On a fleet mixing

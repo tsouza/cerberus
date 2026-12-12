@@ -1447,6 +1447,23 @@ func classifyThrowIfGuardError(err error) *apiError {
 			Err:    errors.New(chplan.ManyToManyMatchMessage),
 			Status: http.StatusUnprocessableEntity,
 		}
+	// The same family on the other operand: a one-to-one match whose left
+	// operand matched one right series twice, or a group_x whose "many"
+	// operand produced one result label set twice. Upstream raises both
+	// while it matches, so they are 422 errorType=execution with
+	// upstream's verbatim wording too.
+	case throwIfMessageMatches(err, chplan.MultipleMatchesMessage):
+		return &apiError{
+			Kind:   ErrExecution,
+			Err:    errors.New(chplan.MultipleMatchesMessage),
+			Status: http.StatusUnprocessableEntity,
+		}
+	case throwIfMessageMatches(err, chplan.GroupingLabelsMessage):
+		return &apiError{
+			Kind:   ErrExecution,
+			Err:    errors.New(chplan.GroupingLabelsMessage),
+			Status: http.StatusUnprocessableEntity,
+		}
 	// A different family, same shape of guard: the native-histogram
 	// across-series merge (#2385) planted its OWN throwIf rather than
 	// relying on ClickHouse's per-query memory cap to abort after it has

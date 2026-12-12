@@ -219,6 +219,44 @@ func TestApplyShapeDefects_ConditionCache(t *testing.T) {
 	}
 }
 
+// TestApplyShapeDefects_JoinRuntimeFilter pins the join runtime-filter gate:
+// on a fleet carrying the defect an INNER JOIN with either side reading
+// through merge() runs with the cache off, whether or not the condition_cache
+// feature resolved (the server's own default is on); an INNER JOIN of plain
+// tables, a LEFT JOIN, and a merge() read with no join keep the cache, and
+// without the defect the merge() join keeps it too.
+func TestApplyShapeDefects_JoinRuntimeFilter(t *testing.T) {
+	rules := shapeDefectRules()
+	rules.JoinRuntimeFilterConditionCacheDefect = true
+	featureOff := rules
+	featureOff.ConditionCache = false
+	noDefect := rules
+	noDefect.JoinRuntimeFilterConditionCacheDefect = false
+	tests := []struct {
+		name  string
+		rules SettingsRules
+		plan  chplan.Node
+		want  any
+	}{
+		{"defect, merge() left side", rules, &chplan.VectorJoin{Left: mergeFilterScan(), Right: filterScan("otel_metrics_gauge")}, 0},
+		{"defect, merge() right side", rules, &chplan.VectorJoin{Left: filterScan("otel_metrics_sum"), Right: mergeFilterScan()}, 0},
+		{"defect, feature off, merge() join", featureOff, &chplan.VectorJoin{Left: mergeFilterScan(), Right: mergeFilterScan()}, 0},
+		{"defect, inner info join over merge()", rules, &chplan.InfoJoin{Input: mergeFilterScan(), Info: filterScan("otel_metrics_gauge"), DropUnmatched: true}, 0},
+		{"defect, left info join over merge()", rules, &chplan.InfoJoin{Input: mergeFilterScan(), Info: filterScan("otel_metrics_gauge")}, 1},
+		{"defect, plain-table join", rules, &chplan.VectorJoin{Left: filterScan("otel_metrics_sum"), Right: filterScan("otel_metrics_gauge")}, 1},
+		{"defect, merge() read without a join", rules, mergeFilterScan(), 1},
+		{"no defect, merge() join", noDefect, &chplan.VectorJoin{Left: mergeFilterScan(), Right: mergeFilterScan()}, 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := tc.rules.apply(context.Background(), tc.plan)
+			if got := settingValue(ctx, settingUseQueryConditionCache); got != tc.want {
+				t.Errorf("%s = %v; want %v", settingUseQueryConditionCache, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestApplyShapeDefects_ProjectionFiltering pins the per-shape projection
 // gate: ClickHouse#120286 switches the projection index off on a TraceId-keyed
 // plan that negates a mixed conjunction and nowhere else; the 25.11 read loss

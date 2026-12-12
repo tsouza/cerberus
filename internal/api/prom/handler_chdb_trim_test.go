@@ -17,6 +17,7 @@ import (
 
 	"github.com/tsouza/cerberus/internal/api/prom"
 	"github.com/tsouza/cerberus/internal/chclienttest"
+	"github.com/tsouza/cerberus/internal/promql"
 	"github.com/tsouza/cerberus/internal/schema"
 	oracle "github.com/tsouza/cerberus/test/spec/parityoracle/promql"
 )
@@ -55,6 +56,15 @@ var trimHistograms = []trimHistogram{
 		Count: 14, Sum: 11, Scale: 1, ZeroCount: 2,
 		PositiveOffset: -2, PositiveBuckets: []float64{5, 0, 7},
 	}},
+	// Scale 3: no bound but every eighth is a power of two, so each bound
+	// reads the reference's precalculated fractions. Positive buckets span
+	// (2^(6/8), 2^(14/8)], about (1.68, 3.36]; negative ones
+	// [-2^(8/8), -2^(6/8)).
+	{"trim_exp_hist", "s3", oracle.Histogram{
+		Count: 40, Sum: 50, Scale: 3, ZeroCount: 1,
+		PositiveOffset: 6, PositiveBuckets: []float64{1, 2, 3, 4, 5, 6, 7, 8},
+		NegativeOffset: 6, NegativeBuckets: []float64{2, 1},
+	}},
 }
 
 // trimFloat is one seeded float series.
@@ -65,6 +75,7 @@ type trimFloat struct {
 
 var trimFloats = []trimFloat{
 	{"trim_float", "h", 3},
+	{"trim_float", "s3", 2.5},
 	{"trim_point", "p", 1.2},
 	{"trim_other", "f", 5},
 }
@@ -344,7 +355,7 @@ func trimSeriesKey(labels map[string]string) string {
 
 // trimPointFromReference renders a reference sample, deriving each
 // populated bucket's bounds from its scale and index the way getBound
-// does.
+// does ([promql.ExponentialBucketBound]).
 func trimPointFromReference(r oracle.Result) trimPoint {
 	p := trimPoint{series: trimSeriesKey(r.Labels), tMillis: r.TMillis}
 	if r.Histogram == nil {
@@ -354,8 +365,7 @@ func trimPointFromReference(r oracle.Result) trimPoint {
 	}
 	h := r.Histogram
 	p.count, p.sum = h.Count, h.Sum
-	width := math.Pow(2, -float64(h.Scale))
-	bound := func(idx int32) float64 { return math.Pow(2, float64(idx)*width) }
+	bound := func(idx int32) float64 { return promql.ExponentialBucketBound(idx, h.Scale) }
 	for i, c := range h.NegativeBuckets {
 		if c != 0 {
 			idx := h.NegativeOffset + int32(i)
@@ -464,43 +474,74 @@ func trimPointsFromWire(t *testing.T, body string, matrix bool) []trimPoint {
 	return out
 }
 
-// TestTrimLiteralPointBucketCountsAreExact_ChDB pins the interpolated
-// bucket counts of a literal trim point bit for bit against the
-// reference, over the scale-0 series whose bucket bounds are exact powers
-// of two. Reference prints every bucket count in full, so a count one ULP
-// away from it is a wire difference; the literal point's log2 is folded
-// with the same math.Log2 reference calls. A row-varying point and a
-// positive scale are outside this pin (#4804).
-func TestTrimLiteralPointBucketCountsAreExact_ChDB(t *testing.T) {
+// TestTrimBucketCountsAreExact_ChDB pins a trimmed histogram bit for bit
+// against the reference: its count, its sum, and each bucket's bounds and
+// count. Reference prints every one in full, so a value one ULP away from
+// it is a wire difference. The trim point is a literal, a computed scalar
+// and a float vector matched per series, over a scale-0 histogram, whose
+// bounds are powers of two, and a scale-3 one, whose bounds read the
+// reference's precalculated fractions (#4804).
+func TestTrimBucketCountsAreExact_ChDB(t *testing.T) {
 	srv := newTrimServer(t)
 	for _, query := range []string{
 		`trim_exp_hist{series="h"} </ 3`,
 		`trim_exp_hist{series="h"} >/ 3`,
 		`trim_exp_hist{series="h"} </ -3`,
 		`trim_exp_hist{series="h"} >/ 2.5`,
+		`trim_exp_hist{series="s3"} </ 3`,
+		`trim_exp_hist{series="s3"} >/ 3`,
+		`trim_exp_hist{series="s3"} </ -1.9`,
+		`trim_exp_hist{series="s3"} >/ 2.5`,
+		`trim_exp_hist{series="s3"}`,
+		`trim_exp_hist{series=~"h|s3"} </ scalar(trim_point)`,
+		`trim_exp_hist{series=~"h|s3"} </ scalar(trim_float{series="h"})`,
+		`trim_exp_hist{series=~"h|s3"} >/ scalar(trim_float{series="s3"})`,
+		`trim_exp_hist </ trim_float`,
+		`trim_exp_hist >/ on(series) trim_float`,
 	} {
-		t.Run(query, func(t *testing.T) {
-			reference, err := oracle.Evaluate(t, trimOracleSeries(), trimOracleQuery(query, 0))
-			if err != nil {
-				t.Fatalf("reference: %v", err)
-			}
-			status, body := trimGet(t, srv, query, 0)
-			if status != http.StatusOK {
-				t.Fatalf("status=%d body=%s", status, body)
-			}
-			got := trimPointsFromWire(t, body, false)
-			if len(got) != 1 || len(reference) != 1 {
-				t.Fatalf("wire=%v reference=%v", got, reference)
-			}
-			want := trimPointFromReference(reference[0])
-			if len(got[0].buckets) != len(want.buckets) {
-				t.Fatalf("buckets: wire=%v reference=%v", got[0].buckets, want.buckets)
-			}
-			for i := range want.buckets {
-				if got[0].buckets[i] != want.buckets[i] {
-					t.Fatalf("bucket %d: wire=%v reference=%v (bit-for-bit)", i, got[0].buckets[i], want.buckets[i])
+		for _, step := range []time.Duration{0, trimRangeStep} {
+			t.Run(fmt.Sprintf("%s/step=%s", query, step), func(t *testing.T) {
+				reference, err := oracle.Evaluate(t, trimOracleSeries(), trimOracleQuery(query, step))
+				if err != nil {
+					t.Fatalf("reference: %v", err)
 				}
-			}
-		})
+				status, body := trimGet(t, srv, query, step)
+				if status != http.StatusOK {
+					t.Fatalf("status=%d body=%s", status, body)
+				}
+				got := trimPointsFromWire(t, body, step > 0)
+				var want []trimPoint
+				for _, r := range reference {
+					want = append(want, trimPointFromReference(r))
+				}
+				sortTrimPoints(want)
+				sortTrimPoints(got)
+				if len(want) == 0 || len(got) != len(want) {
+					t.Fatalf("wire=%v reference=%v", got, want)
+				}
+				for i := range want {
+					if !trimPointsIdentical(got[i], want[i]) {
+						t.Fatalf("point %d: wire=%+v reference=%+v (bit for bit)\nbody=%s", i, got[i], want[i], body)
+					}
+				}
+			})
+		}
 	}
+}
+
+// trimPointsIdentical reports whether two histogram points carry the same
+// count, sum and buckets, bit for bit.
+func trimPointsIdentical(a, b trimPoint) bool {
+	same := func(x, y float64) bool { return math.Float64bits(x) == math.Float64bits(y) }
+	if a.key() != b.key() || a.float != nil || b.float != nil || !same(a.count, b.count) || !same(a.sum, b.sum) || len(a.buckets) != len(b.buckets) {
+		return false
+	}
+	for i := range a.buckets {
+		for j := range a.buckets[i] {
+			if !same(a.buckets[i][j], b.buckets[i][j]) {
+				return false
+			}
+		}
+	}
+	return true
 }

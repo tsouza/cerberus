@@ -153,12 +153,9 @@ func findHistogramVectorJoin(t *testing.T, n chplan.Node) *chplan.HistogramVecto
 // cerberus issue #2273's on()/ignoring() gap being closed: `+`/`-`
 // between two exponential-histogram selectors lowers successfully under
 // a custom matching modifier, publishing the same histogram-valued
-// contract the default-matching case does. Each UnionAll arm gains an
-// extra match-key-reduction Aggregate ahead of the merge (with a runtime
-// ambiguity guard — see [TestApplyVectorMatchToHistogramOperand_AddsAmbiguityGuard]
-// for that guard's own shape) that the default-matching case does not
-// need — see [applyVectorMatchToHistogramOperand]'s doc
-// (histogram_native_binop_match.go) for why.
+// contract the default-matching case does. The merge reads both operands
+// through a one-to-one chplan.HistogramVectorJoin, whose duplicate-series
+// guard checks each side the way Prometheus's VectorBinop does (#4795).
 func TestLower_ExpHistogram_HistogramBinopSupportsOnIgnoringMatching(t *testing.T) {
 	t.Parallel()
 
@@ -189,6 +186,16 @@ func TestLower_ExpHistogram_HistogramBinopSupportsOnIgnoringMatching(t *testing.
 			}
 			if _, ok := plan.(*chplan.HistogramProjection); !ok {
 				t.Fatalf("lower(%q): plan root is %T, want *chplan.HistogramProjection", query, plan)
+			}
+			var joins []*chplan.HistogramVectorJoin
+			chplan.WalkDeep(plan, func(n chplan.Node) bool {
+				if j, ok := n.(*chplan.HistogramVectorJoin); ok {
+					joins = append(joins, j)
+				}
+				return true
+			})
+			if len(joins) != 1 || joins[0].Card != chplan.CardOneToOne {
+				t.Fatalf("lower(%q): want one one-to-one HistogramVectorJoin, got %v", query, joins)
 			}
 		})
 	}

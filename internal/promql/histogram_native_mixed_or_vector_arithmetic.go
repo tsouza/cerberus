@@ -269,40 +269,7 @@ func mixedVVOutputAttributesExpr(m chplan.VectorMatch, card chplan.VectorCard, i
 		return includeOverlayAttributesExpr(many, mixedJoinFieldRef(mixedVVOneSide(card), attrsCol), include)
 	}
 
-	attrs := mixedJoinFieldRef(mixedVVJoinSideL, attrsCol)
-	if len(m.Labels) == 0 {
-		if m.On {
-			// on() with no labels: Keep() with nothing yields an empty
-			// map. A constant-false mapFilter predicate keeps the
-			// Map(String, String) type.
-			return &chplan.FuncCall{
-				Fn: chplan.FnMapFilter,
-				Args: []chplan.Expr{
-					&chplan.Lambda{Params: []string{"k", "v"}, Body: &chplan.LitBool{V: false}},
-					attrs,
-				},
-			}
-		}
-		// Default matching or ignoring() with no labels: nothing to drop.
-		return attrs
-	}
-	list := make([]chplan.Expr, len(m.Labels))
-	for i, lbl := range m.Labels {
-		list[i] = &chplan.LitString{V: lbl}
-	}
-	// on(labels): Keep() -> k IN (...). ignoring(labels): Del() -> the
-	// negated form (InList.Negated), the flat constant-depth equivalent
-	// of `NOT (k IN (...))`.
-	return &chplan.FuncCall{
-		Fn: chplan.FnMapFilter,
-		Args: []chplan.Expr{
-			&chplan.Lambda{
-				Params: []string{"k", "v"},
-				Body:   &chplan.InList{Left: &chplan.BareIdent{Name: "k"}, List: list, Negated: !m.On},
-			},
-			attrs,
-		},
-	}
+	return oneToOneOutputAttributesExpr(m, mixedJoinFieldRef(mixedVVJoinSideL, attrsCol))
 }
 
 // lowerVectorVectorArithmeticOverMixedExpHistogramSetOp lowers the shape

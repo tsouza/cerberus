@@ -458,6 +458,14 @@ parses a String to a float (a LogQL numeric or bytes label filter, a TraceQL
 numeric attribute comparison), and every other query keeps the cache
 ([Shape-scoped defects](clickhouse-optimizations.md#shape-scoped-defects)).
 
+Every build from 26.1 through 26.6 — the 26.3 LTS line included — likewise lets
+a join runtime filter's verdict into the cache under the predicate of a
+`merge()` read, where it hides rows from every later read of that predicate.
+That one needs no action either: cerberus sends `use_query_condition_cache=0`
+on just the queries that `INNER JOIN` a `merge()` read (a PromQL vector-vector
+binary operation over float samples)
+([Shape-scoped defects](clickhouse-optimizations.md#shape-scoped-defects)).
+
 **Upgrade a fleet still on an unsupported server older than 25.6 past 25.6
 before any node enters these ranges.** The settings cerberus sends against these defects do not exist on
 older servers, which reject the whole query (`UNKNOWN_SETTING`):

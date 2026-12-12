@@ -131,6 +131,12 @@ export const mirroredImages = [
   'clickhouse/clickhouse-server:26.5.2.39-alpine',
   'clickhouse/clickhouse-server:26.5.5.8-alpine',
   'clickhouse/clickhouse-server:26.5.6.64-alpine',
+  // The join runtime-filter condition-cache probe: the latest release of
+  // each line the defect reaches not inventoried elsewhere (26.4.5.143,
+  // 26.5.7.64 and 26.6.8.7 are).
+  'clickhouse/clickhouse-server:26.1.12.23-alpine',
+  'clickhouse/clickhouse-server:26.2.19.43-alpine',
+  'clickhouse/clickhouse-server:26.3.77.6-alpine',
   // The conversion-setting keying boundary (the latest 26.8 release; the
   // first 26.9 release, 26.9.1.1629, is inventoried below), and the
   // projection-filtering boundaries (the last line before the

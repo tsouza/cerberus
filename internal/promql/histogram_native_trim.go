@@ -2,7 +2,6 @@ package promql
 
 import (
 	"fmt"
-	"math"
 	"slices"
 
 	"github.com/prometheus/common/model"
@@ -342,35 +341,87 @@ type trimPoint struct {
 	value, log2 chplan.Expr
 }
 
-// trimPointLog2 returns the log2 of a literal trim point's absolute value,
-// folded at lowering time with Go's math.Log2 — the function reference
-// itself calls. ClickHouse's log2 can land one ULP away from it, and an
-// interpolated bucket count carries that ULP onto the wire, where
-// reference prints every bucket count in full. A point that varies by row
-// (a computed scalar or a float vector) returns nil and is left to
-// ClickHouse's log2 (#4804).
-func trimPointLog2(point chplan.Expr) chplan.Expr {
-	lit, ok := point.(*chplan.LitFloat)
-	if !ok {
-		return nil
+// Columns the trim fold computes ahead of the bucket ladders, read back by
+// name: the reference's bound fractions, each ladder's bounds and their
+// log2, and the log2 of the trim point.
+const (
+	trimBoundsTableAlias = "_trim_bound_fractions"
+	trimPosBoundsAlias   = "_trim_pos_bounds"
+	trimNegBoundsAlias   = "_trim_neg_bounds"
+	trimPosLog2Alias     = "_trim_pos_log2"
+	trimNegLog2Alias     = "_trim_neg_log2"
+	trimPointLog2Alias   = "_trim_point_log2"
+)
+
+// Lambda parameter names of the bound and log2 arrays.
+const (
+	trimParamBoundIndex = "j"
+	trimParamBound      = "b"
+)
+
+// trimLadderBoundsExpr is the n+1 absolute bounds of a ladder of n buckets
+// at offset offsetCol: position j (1-based) holds the reference's bound of
+// index offset+j-1 ([ExponentialBucketBound]), the lower bound of OTel
+// bucket j and the upper bound of bucket j-1, read from the fraction table
+// column table.
+func trimLadderBoundsExpr(countsCol, offsetCol string, h schema.Metrics) chplan.Expr {
+	idx := func() chplan.Expr {
+		return hvAdd(hvCall(chplan.FnToInt64, hvCol(offsetCol)), hvCall(chplan.FnToInt64, hvBare(trimParamBoundIndex)))
 	}
-	return hvLit(math.Log2(math.Abs(lit.V)))
+	scale := func() chplan.Expr { return hvCol(h.ScaleColumn) }
+	return hvCall(chplan.FnArrayMap,
+		&chplan.Lambda{Params: []string{trimParamBoundIndex}, Body: exponentialBoundExpr(idx, scale, hvCol(trimBoundsTableAlias))},
+		hvCall(chplan.FnRange, hvAdd(hvCall(chplan.FnLength, hvCol(countsCol)), hvInt(1))))
 }
 
-// trimStages builds the trim fold over input in three projections: the
-// carried columns published under their canonical names together with
-// the trim point, the trimmed fields computed under their own aliases
-// next to the untouched carried columns, and the trimmed fields renamed
-// onto the histogram column names ([trimHistogramFields] explains the
-// split). carried must publish every histogram column the fold reads.
+// trimLog2sExpr is goLog2Expr of every bound of the bounds column col.
+func trimLog2sExpr(col string) chplan.Expr {
+	return hvCall(chplan.FnArrayMap,
+		&chplan.Lambda{Params: []string{trimParamBound}, Body: goLog2Expr(hvBare(trimParamBound))},
+		hvCol(col))
+}
+
+// trimStages builds the trim fold over input in five projections: the
+// carried columns published under their canonical names together with the
+// trim point and the reference's bound fractions; each ladder's bounds; the
+// log2 of those bounds and of the point, computed as Go's math.Log2 does
+// ([goLog2Expr]), so the interpolation reads the reference's own inputs
+// (#4804); the trimmed fields computed under their own aliases next to the
+// untouched carried columns; and the trimmed fields renamed onto the
+// histogram column names ([trimHistogramFields] explains the split).
+// carried must publish every histogram column the fold reads.
 func trimStages(input chplan.Node, carried []chplan.Projection, upper bool, point chplan.Expr, s schema.Metrics) chplan.Node {
 	h := histogramProjectionSchema(s)
-	base := &chplan.Project{
-		Roles:       metricRoles(s),
-		Input:       input,
-		Projections: append(slices.Clone(carried), chplan.Projection{Expr: point, Alias: trimPointAlias}),
+	forward := func(extra ...string) []chplan.Projection {
+		names := make([]string, 0, len(carried)+len(extra))
+		for _, c := range carried {
+			names = append(names, c.Alias)
+		}
+		return trimForwarded(append(names, extra...)...)
 	}
-	computed, renamed := trimHistogramFields(upper, trimPoint{value: &chplan.ColumnRef{Name: trimPointAlias}, log2: trimPointLog2(point)}, h)
+	base := &chplan.Project{
+		Roles: metricRoles(s),
+		Input: input,
+		Projections: append(slices.Clone(carried),
+			chplan.Projection{Expr: point, Alias: trimPointAlias},
+			chplan.Projection{Expr: exponentialBoundsTableExpr(), Alias: trimBoundsTableAlias}),
+	}
+	bounds := &chplan.Project{
+		Roles: metricRoles(s),
+		Input: base,
+		Projections: append(forward(trimPointAlias),
+			chplan.Projection{Expr: trimLadderBoundsExpr(h.PositiveBucketCountsColumn, h.PositiveOffsetColumn, h), Alias: trimPosBoundsAlias},
+			chplan.Projection{Expr: trimLadderBoundsExpr(h.NegativeBucketCountsColumn, h.NegativeOffsetColumn, h), Alias: trimNegBoundsAlias}),
+	}
+	logs := &chplan.Project{
+		Roles: metricRoles(s),
+		Input: bounds,
+		Projections: append(forward(trimPointAlias, trimPosBoundsAlias, trimNegBoundsAlias),
+			chplan.Projection{Expr: trimLog2sExpr(trimPosBoundsAlias), Alias: trimPosLog2Alias},
+			chplan.Projection{Expr: trimLog2sExpr(trimNegBoundsAlias), Alias: trimNegLog2Alias},
+			chplan.Projection{Expr: goLog2Expr(hvCall(chplan.FnAbs, hvCol(trimPointAlias))), Alias: trimPointLog2Alias}),
+	}
+	computed, renamed := trimHistogramFields(upper, trimPoint{value: hvCol(trimPointAlias), log2: hvCol(trimPointLog2Alias)}, h)
 	trimmed := map[string]bool{}
 	for _, r := range renamed {
 		trimmed[r.Alias] = true
@@ -381,7 +432,7 @@ func trimStages(input chplan.Node, carried []chplan.Projection, upper bool, poin
 			untouched = append(untouched, trimForwarded(c.Alias)...)
 		}
 	}
-	computedRow := &chplan.Project{Roles: metricRoles(s), Input: base, Projections: append(slices.Clone(untouched), computed...)}
+	computedRow := &chplan.Project{Roles: metricRoles(s), Input: logs, Projections: append(slices.Clone(untouched), computed...)}
 	return &chplan.Project{Roles: metricRoles(s), Input: computedRow, Projections: append(untouched, renamed...)}
 }
 
@@ -416,8 +467,8 @@ func trimForwarded(cols ...string) []chplan.Projection {
 // one SELECT would let one field read another's trimmed value.
 func trimHistogramFields(upper bool, tp trimPoint, h schema.Metrics) (computed, renamed []chplan.Projection) {
 	point := tp.value
-	pos := trimLadder(h.PositiveBucketCountsColumn, h.PositiveOffsetColumn, true, upper, tp, h)
-	neg := trimLadder(h.NegativeBucketCountsColumn, h.NegativeOffsetColumn, false, upper, tp, h)
+	pos := trimLadder(h.PositiveBucketCountsColumn, trimPosBoundsAlias, trimPosLog2Alias, true, upper, tp)
+	neg := trimLadder(h.NegativeBucketCountsColumn, trimNegBoundsAlias, trimNegLog2Alias, false, upper, tp)
 	zeroKeep, zeroTerm := trimZeroBucket(upper, point, h)
 
 	trimmed := hvOr(
@@ -470,20 +521,23 @@ const (
 )
 
 // trimLadder renders reference's trimBucket over every bucket of one
-// ladder. OTel bucket i (1-based) of a ladder at offset o covers absolute
-// values (2^((o+i-1)·w), 2^((o+i)·w)] with w = 2^-Scale — the bounds
+// ladder. OTel bucket i (1-based) covers the absolute values between
+// positions i and i+1 of the ladder's bounds column boundsCol — the bounds
 // getBound reports for the same bucket — mirrored onto the negative axis
-// for the negative ladder. A bucket with no observations contributes
-// nothing, as reference skips it.
-func trimLadder(countsCol, offsetCol string, positive, upper bool, tp trimPoint, h schema.Metrics) trimmedLadder {
+// for the negative ladder, and log2Col holds the log2 of each bound. A
+// bucket with no observations contributes nothing, as reference skips it.
+func trimLadder(countsCol, boundsCol, log2Col string, positive, upper bool, tp trimPoint) trimmedLadder {
 	point := tp.value
-	width := hvPow(hvLit(exponentialBucketRadix), hvSub(hvLit(0), hvFloat(hvCol(h.ScaleColumn))))
-	index := hvAdd(hvFloat(hvCol(offsetCol)), hvSub(hvFloat(hvBare(trimParamIndex)), hvLit(1)))
-	absLower := hvPow(hvLit(exponentialBucketRadix), hvMul(index, width))
-	absUpper := hvPow(hvLit(exponentialBucketRadix), hvMul(hvAdd(index, hvLit(1)), width))
+	at := func(col string, offset int64) chplan.Expr {
+		return hvCall(chplan.FnArrayElement, hvCol(col), hvAdd(hvBare(trimParamIndex), hvInt(offset)))
+	}
+	absLower, absUpper := at(boundsCol, 0), at(boundsCol, 1)
+	logAbsLower, logAbsUpper := at(log2Col, 0), at(log2Col, 1)
 	lower, upperBound := absLower, absUpper
+	logLower, logUpper := logAbsLower, logAbsUpper
 	if !positive {
-		lower, upperBound = hvSub(hvLit(0), absUpper), hvSub(hvLit(0), absLower)
+		lower, upperBound = hvSub(hvLit(0), at(boundsCol, 1)), hvSub(hvLit(0), at(boundsCol, 0))
+		logLower, logUpper = logAbsUpper, logAbsLower
 	}
 	count := hvFloat(hvBare(trimParamCount))
 	midpoint := func(lo, hi chplan.Expr) chplan.Expr {
@@ -494,7 +548,7 @@ func trimLadder(countsCol, offsetCol string, positive, upper bool, tp trimPoint,
 		return hvSub(hvLit(0), geoMean)
 	}
 	empty := hvBin(chplan.OpEq, hvBare(trimParamCount), hvInt(0))
-	below := hvMul(count, trimFractionBelow(tp, lower, upperBound))
+	below := hvMul(count, trimFractionBelow(tp, logLower, logUpper))
 
 	var keep, mid chplan.Expr
 	if upper {
@@ -518,17 +572,14 @@ func trimLadder(countsCol, offsetCol string, positive, upper bool, tp trimPoint,
 }
 
 // trimFractionBelow is reference's Bucket.FractionBelow with exponential
-// interpolation: the share of the bucket [lower, upper] at or below the
-// point, computed linearly over log2 of the absolute bounds, mirrored for
-// a negative bucket. tp.log2, when set, stands in for log2(|point|).
-func trimFractionBelow(tp trimPoint, lower, upper chplan.Expr) chplan.Expr {
-	log2Abs := func(e chplan.Expr) chplan.Expr { return hvCall(chplan.FnLog2, hvCall(chplan.FnAbs, e)) }
-	logLower, logUpper, logV := log2Abs(lower), log2Abs(upper), tp.log2
-	if logV == nil {
-		logV = log2Abs(tp.value)
-	}
+// interpolation: the share of the bucket at or below the point, computed
+// linearly over log2 of the absolute bounds — logLower and logUpper, the
+// log2 of the bucket's lower and upper bound's absolute values — mirrored
+// for a negative bucket.
+func trimFractionBelow(tp trimPoint, logLower, logUpper chplan.Expr) chplan.Expr {
+	logV := tp.log2
 	positive := hvDiv(hvSub(logV, logLower), hvSub(logUpper, logLower))
-	negative := hvSub(hvLit(1), hvDiv(hvSub(logV, logUpper), hvSub(logLower, logUpper)))
+	negative := hvSub(hvLit(1), hvDiv(hvSub(chplan.CloneExpr(logV), chplan.CloneExpr(logUpper)), hvSub(chplan.CloneExpr(logLower), chplan.CloneExpr(logUpper))))
 	return hvCall(chplan.FnIf, hvBin(chplan.OpGt, tp.value, hvLit(0)), positive, negative)
 }
 

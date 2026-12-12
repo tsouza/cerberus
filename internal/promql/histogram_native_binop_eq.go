@@ -65,12 +65,10 @@ import (
 // answers those the same way reference does (this file only recognises
 // EQLC/NEQ), so there is no gap to close there.
 //
-// on()/ignoring() matching is supported via
-// [applyVectorMatchToHistogramOperand] (histogram_native_binop_match.go),
-// the same mechanism [lowerExpHistogramHistogramBinop] uses for `+`/`-`.
-// group_left()/group_right() (many-to-one broadcast) is supported via
-// [compareTwoHistogramProjectionsCard] (histogram_native_binop_card.go,
-// cerberus issue #2328).
+// on()/ignoring() matching and group_left()/group_right() are supported
+// via [compareTwoHistogramProjectionsCard] (histogram_native_binop_card.go,
+// cerberus issues #2328, #4795), the join [lowerExpHistogramHistogramBinop]
+// uses for `+`/`-`.
 //
 // The `bool` modifier is ALSO answered, but by a different function
 // ([expHistogramHistogramCompareBoolBinop] /
@@ -158,11 +156,9 @@ func lowerExpHistogramHistogramCompareBinop(lhsExpr, rhsExpr parser.Expr, ne boo
 	if err != nil {
 		return nil, err
 	}
-	if vm != nil && vm.Card != parser.CardOneToOne {
+	if !isDefaultMatching(vm) {
 		return compareTwoHistogramProjectionsCard(hpL, hpR, vm, ne, false /* returnBool */, s, ctx), nil
 	}
-	hpL = applyVectorMatchToHistogramOperand(hpL, vm, s, ctx)
-	hpR = applyVectorMatchToHistogramOperand(hpR, vm, s, ctx)
 	return compareTwoHistogramProjections(hpL, hpR, ne, false /* returnBool */, s, ctx), nil
 }
 
@@ -213,11 +209,9 @@ func lowerExpHistogramHistogramCompareBoolBinop(lhsExpr, rhsExpr parser.Expr, ne
 	if err != nil {
 		return nil, err
 	}
-	if vm != nil && vm.Card != parser.CardOneToOne {
+	if !isDefaultMatching(vm) {
 		return compareTwoHistogramProjectionsCard(hpL, hpR, vm, ne, true /* returnBool */, s, ctx), nil
 	}
-	hpL = applyVectorMatchToHistogramOperand(hpL, vm, s, ctx)
-	hpR = applyVectorMatchToHistogramOperand(hpR, vm, s, ctx)
 	return compareTwoHistogramProjections(hpL, hpR, ne, true /* returnBool */, s, ctx), nil
 }
 
@@ -485,8 +479,8 @@ func histogramCompareFieldsExpr(s schema.Metrics, ne bool) chplan.Expr {
 // The `count() = 2` guard is shared verbatim with `+`/`-`'s merge — see
 // [histogramBinopBothSidesMatchedGuard]'s doc (histogram_native_binop.go)
 // for why that alone implements one-to-one V-V matching's INNER JOIN
-// semantics here too (both for default matching and, once
-// [applyVectorMatchToHistogramOperand] has run, for on()/ignoring()).
+// semantics here too, for default matching, the only matching that
+// reaches it.
 func histogramCompareHavingGuard(s schema.Metrics, ne bool) chplan.Expr {
 	return &chplan.Binary{Op: chplan.OpAnd, Left: histogramBinopBothSidesMatchedGuard(), Right: histogramCompareFieldsExpr(s, ne)}
 }
