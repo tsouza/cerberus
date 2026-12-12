@@ -2514,16 +2514,15 @@ func lowerSubqueryOverAbsent(
 	// selects inner anchors BY their timestamps and already applies the
 	// same offset to its own window — using both applies the shift twice
 	// and the two anchor ranges come out disjoint (empty result).
-	errNoEvalTime := fmt.Errorf("promql: subquery over absent() requires query eval-time context (use LowerAt)")
 	if ctx.end.IsZero() {
-		return nil, errNoEvalTime
+		return nil, fmt.Errorf("promql: subquery over absent() requires query eval-time context (use LowerAt)")
 	}
+	// With an eval time the grid is always known: an instant evaluation
+	// anchors on it and a range evaluation reads the request window, so
+	// the state is derived or empty.
 	gridCtx, state, err := subqueryGridCtx(sub, step, ctx)
 	if err != nil {
 		return nil, err
-	}
-	if state == subqueryGridUnavailable {
-		return nil, errNoEvalTime
 	}
 	gridStart, gridEnd := gridCtx.start, gridCtx.end
 	finish := func(plan chplan.Node) chplan.Node {
