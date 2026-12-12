@@ -154,8 +154,8 @@ func histogramFloatVectorJoinGuardRoles(j *chplan.HistogramFloatVectorJoin, left
 	if j.Card != chplan.CardOneToOne || !j.LeftIsRHS {
 		return joinGuardRoles(leftRole, rightRole, j.Card)
 	}
-	rhsGuard, lhsGuard := joinGuardRoles(rightRole, leftRole, j.Card)
-	return lhsGuard, rhsGuard
+	rightGuard, leftGuard := joinGuardRoles(rightRole, leftRole, j.Card)
+	return leftGuard, rightGuard
 }
 
 // histogramFloatVectorJoinOutputAttributesFrag returns the join's output
