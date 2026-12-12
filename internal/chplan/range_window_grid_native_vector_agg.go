@@ -125,10 +125,10 @@ type RangeWindowGridNativeVectorAgg struct {
 	// than emitting a shape that silently reads the wrong columns.
 	Input Node
 
-	// Fn is the outer PromQL vector aggregation: FnSum, FnMin, FnMax, FnAvg,
-	// or FnCount — the only aggregations proven element-wise-correct over an
-	// already-finished per-series grid (see the type doc). The emitter
-	// rejects any other value.
+	// Fn is the outer PromQL vector aggregation: FnSum, FnMinSkipNaN,
+	// FnMaxSkipNaN, FnAvg, or FnCount — the only aggregations proven
+	// element-wise-correct over an already-finished per-series grid (see the
+	// type doc). The emitter rejects any other value.
 	Fn Fn
 
 	// GroupBy / GroupByAliases are the OUTER by/without keys — the exact

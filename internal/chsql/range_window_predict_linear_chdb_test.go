@@ -14,14 +14,11 @@
 // Why this is the parity proof. The fan-out's per-window forecast is the
 // Prometheus-pinned funcPredictLinear value (the spec corpus is
 // reference-Prometheus-pinned), so native == fan-out transitively proves
-// native == Prometheus on the predict_linear shape FOR WHOLE-SECOND-ALIGNED
-// SAMPLES; the sub-second membership gap this test does not exercise is pinned by
-// TestNativeTSGridPredictLinear_SubSecondMembershipPin
-// (range_window_regression_subsecond_chdb_test.go), and note that predict_linear
-// cannot be made sub-second-correct via the native aggregate at all (its absolute
-// forecast loses precision on a raw-ns axis — see nativeGridTsAxisFrag). We
-// compare the DECODED float64 (never a
-// string render) at full precision.
+// native == Prometheus on the predict_linear shape for whole-second-aligned
+// samples; the sub-second boundary case is pinned against the Prometheus engine
+// by TestNativeTSGridRegression_SubSecondBoundaryAgreesWithFanoutAndPrometheus
+// (range_window_regression_subsecond_chdb_test.go). We compare the DECODED
+// float64 (never a string render) at full precision.
 //
 // Horizon literal, not computed. The native path only fires when the horizon t
 // is a single whole-second literal (nativePredictLinearHorizonEligible): the CH
@@ -29,15 +26,12 @@
 // deliberately a bare integer literal — a computed or fractional horizon would
 // (correctly) stay on the fan-out and the native half would never engage.
 //
-// Bit-identical, not tolerant. Both paths do the SAME regression on this
-// whole-second-aligned seed: the fan-out's windowPairsSLRFrag x-axis is the
-// fractional seconds from the anchor, whole numbers here, and the native emit
-// feeds timeSeriesPredictLinearToGrid a whole-second axis (toDateTime(ts)). On the raw DateTime64(9) column the native forecast only
-// diverged by float-order noise (its slope*offset product masks the deriv
-// axis-unit bug); on the matching whole-second axis the two independent
-// implementations agree to the last bit on this fixture, so the assertion is
-// BIT-IDENTICAL (no ULP tolerance) — the same strictness the changes/resets
-// count parity tests use.
+// Equal within the parity oracle's comparison, not bit-identical. The fan-out's
+// windowPairsSLRFrag x-axis is the fractional seconds from the anchor; the
+// native emit feeds timeSeriesPredictLinearToGrid the millisecond axis
+// (toDateTime64(ts, 3)). The two independent implementations fit the same
+// line in different floating-point orders, so the assertion is the parity
+// oracle's EqualValues, including on the large-magnitude series.
 //
 // Substrate: exercised on CI. timeSeriesPredictLinearToGrid shipped in CH 25.8
 // (PR #84328) and is floor-pinned to 25.9 in internal/chopt (a uniform
@@ -67,12 +61,14 @@ import (
 	"github.com/tsouza/cerberus/internal/promql"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/testsql"
+	oracle "github.com/tsouza/cerberus/test/spec/parityoracle/promql"
 )
 
 // predictLinearSeed mirrors the production OTel-CH default schema. It reuses the
 // deriv fixture's two distinct-slope host series (a rising, b falling) so the
 // forecast is non-trivial, non-constant, and differs per series — the same clean
-// 1-minute grid.
+// 1-minute grid — and adds host c, scattered values near 1e9, where the fit's
+// cancellation separates two computations that round differently.
 var predictLinearSeed = chsqltest.MetricsSeedDDL("otel_metrics_gauge") + `
 INSERT INTO otel_metrics_gauge (MetricName, Attributes, TimeUnix, Value) VALUES
     ('load_state', map('host', 'a'), toDateTime64('2026-01-01 00:00:00', 9), 0.0),
@@ -86,7 +82,13 @@ INSERT INTO otel_metrics_gauge (MetricName, Attributes, TimeUnix, Value) VALUES
     ('load_state', map('host', 'b'), toDateTime64('2026-01-01 00:02:00', 9), 91.0),
     ('load_state', map('host', 'b'), toDateTime64('2026-01-01 00:03:00', 9), 82.0),
     ('load_state', map('host', 'b'), toDateTime64('2026-01-01 00:04:00', 9), 70.0),
-    ('load_state', map('host', 'b'), toDateTime64('2026-01-01 00:05:00', 9), 55.0);
+    ('load_state', map('host', 'b'), toDateTime64('2026-01-01 00:05:00', 9), 55.0),
+    ('load_state', map('host', 'c'), toDateTime64('2026-01-01 00:00:00', 9), 1000000225.5652463),
+    ('load_state', map('host', 'c'), toDateTime64('2026-01-01 00:01:00', 9), 1000000186.835222),
+    ('load_state', map('host', 'c'), toDateTime64('2026-01-01 00:02:00', 9), 1000000416.4924768),
+    ('load_state', map('host', 'c'), toDateTime64('2026-01-01 00:03:00', 9), 1000000195.8317159),
+    ('load_state', map('host', 'c'), toDateTime64('2026-01-01 00:04:00', 9), 1000000436.2505567),
+    ('load_state', map('host', 'c'), toDateTime64('2026-01-01 00:05:00', 9), 1000000048.7818716);
 `
 
 // predictLinearQuery forecasts one hour ahead (3600s). The horizon is a bare
@@ -146,15 +148,12 @@ func TestNativeTSGridPredictLinear_DualEmitParity(t *testing.T) {
 			t.Errorf("cell %+v present in fan-out but absent in native", cell)
 			continue
 		}
-		// predict_linear forecast: on whole-second samples the native
-		// whole-second axis matches the fan-out's regression exactly, so native and fan-out
-		// agree to the last bit — assert BIT-IDENTICAL.
-		if math.Float64bits(nv) != math.Float64bits(fv) {
-			t.Errorf("cell %+v: native=%.20g fanout=%.20g NOT bit-identical — "+
+		if !oracle.EqualValues(nv, fv) {
+			t.Errorf("cell %+v: native=%.20g fanout=%.20g disagree — "+
 				"the native predict_linear forecast diverged from the fan-out (unit/axis regression?)", cell, nv, fv)
 		}
 	}
-	t.Logf("predict_linear dual-emit parity: %d/%d cells bit-identical. "+
+	t.Logf("predict_linear dual-emit parity: %d/%d cells agree. "+
 		"native == fan-out == Prometheus on the predict_linear shape.", len(fanout), len(fanout))
 }
 

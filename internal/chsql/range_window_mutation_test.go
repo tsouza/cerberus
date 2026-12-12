@@ -241,7 +241,7 @@ func TestFusedInstantSubqueryTaken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Emit(fused instant subquery): %v", err)
 	}
-	for _, want := range []string{"arrayReduce('max', vals)", "AS `samples`", "WHERE length(vals) > 0"} {
+	for _, want := range []string{"arrayMax(vals)", "AS `samples`", "WHERE length(vals) > 0"} {
 		if !strings.Contains(sql, want) {
 			t.Errorf("fused shape not emitted (missing %q) — the `handled || err != nil` "+
 				"conjunction or the fused outer-shape guard flipped\nSQL: %s", want, sql)
@@ -281,7 +281,7 @@ func TestFusedMatrixSubqueryTaken(t *testing.T) {
 		"AS `" + fusedOuterAnchorAlias + "`",
 		"arrayJoin(arrayFilter(",
 		"arraySlice(" + fusedAnchorGridAlias,
-		"arrayReduce('max', q)",
+		"arrayMax(q)",
 	} {
 		if !strings.Contains(sql, want) {
 			t.Errorf("fused matrix shape not emitted (missing %q) — fusion is still "+

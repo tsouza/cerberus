@@ -72,6 +72,17 @@ func TestLower(t *testing.T) {
 	rangeStart := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	rangeEnd := rangeStart.Add(5 * time.Minute)
 
+	// rangeWindow is the [start, end] a `range_step:` fixture lowers over: the
+	// deterministic window above, or — when the fixture also carries a
+	// `range_one_instant:` section (body ignored) — the range of the one
+	// instant rangeEnd, a query_range request whose start is its end.
+	rangeWindow := func(c *spec.Case) (time.Time, time.Time) {
+		if hasSection(c, "range_one_instant") {
+			return rangeEnd, rangeEnd
+		}
+		return rangeStart, rangeEnd
+	}
+
 	// The slice of the corpus this PROCESS owns. With SPEC_SHARD_INDEX /
 	// SPEC_SHARD_COUNT unset — a hand-typed `go test ./internal/promql/`, or
 	// `just update-golden promql`, whose TestLower generator declares no
@@ -119,6 +130,9 @@ func TestLower(t *testing.T) {
 			t.Fatalf("fixture %s missing 'query.promql' section", c.Name)
 		}
 		query = strings.TrimSpace(query)
+		if hasSection(c, "range_one_instant") && !hasSection(c, "range_step") {
+			t.Fatalf("fixture %s: a range_one_instant section needs the range_step section its range steps by", c.Name)
+		}
 
 		expr, err := p.ParseExpr(query)
 		if err != nil {
@@ -181,7 +195,8 @@ func TestLower(t *testing.T) {
 				lowerers := wireNativeStrategies(func(name string) bool {
 					return hasSection(c, name)
 				})
-				plan, err = promql.LowerAtRangeOpts(context.Background(), expr, fixtureSchema, rangeStart, rangeEnd, stepDur,
+				from, to := rangeWindow(c)
+				plan, err = promql.LowerAtRangeOpts(context.Background(), expr, fixtureSchema, from, to, stepDur,
 					promql.LowerOpts{Lowerers: lowerers})
 			} else if hasAnyNativeStrategyMarker(c) {
 				// An instant-mode fixture (no `range_step:`) that still
@@ -281,7 +296,8 @@ func TestLower(t *testing.T) {
 			if perr != nil {
 				t.Fatalf("fixture %s: parse range_step %q: %v", c.Name, rs, perr)
 			}
-			parityStart, parityEnd, parityStep = rangeStart, rangeEnd, d
+			from, to := rangeWindow(c)
+			parityStart, parityEnd, parityStep = from, to, d
 		}
 		spec.RunParity(t, c, spec.ParityEval{Start: parityStart, End: parityEnd, Step: parityStep}, roundTripResult)
 	})

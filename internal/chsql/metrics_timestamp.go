@@ -81,6 +81,15 @@ const toDateTime64Fn = "toDateTime64"
 // the identity on a DateTime64(9).
 func ToDateTime64Nanos(x Frag) Frag { return Call(toDateTime64Fn, x, InlineLit(int64(nanoScale))) }
 
+// millisScale is the DateTime64 scale of a millisecond timestamp, the
+// resolution of a Prometheus sample.
+const millisScale = 3
+
+// ToDateTime64Millis renders `toDateTime64(<x>, 3)`: the timestamp x at
+// millisecond resolution, which truncates a finer DateTime64 and widens a
+// DateTime exactly.
+func ToDateTime64Millis(x Frag) Frag { return Call(toDateTime64Fn, x, InlineLit(int64(millisScale))) }
+
 // exprUnixTimestamp64 renders a chplan.FuncCall of FnToUnixNanos /
 // FnToUnixMillis through unixTimestamp64. exprFunc dispatches to it after
 // resolving the Fn, rather than through a fnResolutions Render hook, for the

@@ -210,9 +210,10 @@ func LowerAtRangeOpts(ctx context.Context, expr parser.Expr, s schema.Metrics, s
 }
 
 // lowerFitted fits expr at ctx ([fitInstantDomain]) and lowers it. A range
-// of one instant that the fit rejects is fitted and lowered again at
-// [oneInstantStep] ([lowerCtx.oneInstant]).
+// of one instant is lowered as the instant query at that instant
+// ([lowerCtx.atRangeInstant]).
 func lowerFitted(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
+	ctx = ctx.atRangeInstant()
 	split, parts := splitRegexExpHistogramSelectors(expr, s, ctx)
 	if parts == nil {
 		return lowerFittedOnce(expr, s, ctx)
@@ -224,11 +225,6 @@ func lowerFitted(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Node,
 func lowerFittedOnce(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	ctx = ctx.withTablelessSelectors(expr, s)
 	fitted, domain, err := fitInstantDomain(expr, ctx)
-	if one, ok := ctx.oneInstant(); err != nil && ok {
-		if f, d, oerr := fitInstantDomain(expr, one); oerr == nil {
-			fitted, domain, err, ctx = f, d, nil, one
-		}
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +300,7 @@ func lowerRoot(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Node, e
 	if err := ctx.domain.checkBeyondRead(); err != nil {
 		return nil, err
 	}
-	plan = stampRunInstant(plan, s, ctx)
+	plan = stampRangeInstant(plan, s, ctx)
 	if err := frameStorage(ctx.domain, append([]chplan.Node{plan}, ctx.guardPlans()...)...); err != nil {
 		return nil, ctx.domain.unframedErr
 	}
@@ -3622,6 +3618,15 @@ func lowerRangeVectorCall(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chpla
 		// budget as changes/resets/irate/idelta strategies were added).
 		node = lowerRangeVectorCallFanout(c, s, ctx, rw)
 	case gridSingleAnchor:
+		// A range evaluation of one instant keeps any strategy its one-step
+		// grid takes (lowerCtx.rangeInstantWindow); the plain fan-out window
+		// is answered in the instant shape.
+		if grid := ctx.rangeInstantWindow(rw); grid != nil {
+			if picked := lowerRangeVectorCallStrategy(c, s, ctx, grid); rangeInstantStrategy(picked, grid) {
+				node, rw = picked, grid
+				break
+			}
+		}
 		// Route the instant (single-anchor) shape through the SAME
 		// boot-wired strategy table the matrix shape uses above — see
 		// lowerRangeVectorCallInstant's own doc (cerberus issue #2748).
@@ -3818,6 +3823,14 @@ func lowerRangeVectorCall(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chpla
 // need none at all).
 func lowerRangeVectorCallFanout(c *parser.Call, s schema.Metrics, ctx lowerCtx, rw *chplan.RangeWindow) chplan.Node {
 	applyStepGridFanout(rw, ctx)
+	return lowerRangeVectorCallStrategy(c, s, ctx, rw)
+}
+
+// lowerRangeVectorCallStrategy hands rw, a window on a query_range grid, to
+// the boot-wired strategy for c.Func.Name — lowerRangeVectorCallFanout's
+// dispatch, which lowerRangeVectorCall also runs for the one-step grid of a
+// range evaluation of one instant.
+func lowerRangeVectorCallStrategy(c *parser.Call, s schema.Metrics, ctx lowerCtx, rw *chplan.RangeWindow) chplan.Node {
 	// rate/increase/delta are the only functions whose array-fold fallback
 	// tier reads chplan.RangeWindow.NativeGroupArray (cerberus issue #2749) —
 	// setting it unconditionally here is inert for every other func name,
@@ -4025,7 +4038,7 @@ func nativeTSGridMatrixNode(rw *chplan.RangeWindow, wantFunc string, s schema.Me
 	// native representation — see NativeStalenessLowerer.LowerStaleness for the
 	// verified failure mode (issue #3068). Falling back to nil routes to the
 	// fan-out RangeWindow, which fans out at nanosecond precision instead.
-	if !wholeSeconds(rw.Step) || !wholeSeconds(rw.Range) || !wholeSeconds(rw.Offset) {
+	if !wholeSeconds(rw.Step) || !wholeSeconds(rw.Range) || !wholeSeconds(rw.Offset) || !wholeSecondInstant(rw.Start) {
 		return nil
 	}
 	if !isNativeRateInput(rw.Input, s) {
@@ -4204,7 +4217,7 @@ func nativeTSGridInstantNode(rw *chplan.RangeWindow, wantFunc string, s schema.M
 	// would be truncated — a 500ms range becomes a 0s window — while the
 	// fan-out path keeps nanosecond precision. Fall back rather than answer
 	// wrong.
-	if !wholeSeconds(rw.Range) || !wholeSeconds(rw.Offset) {
+	if !wholeSeconds(rw.Range) || !wholeSeconds(rw.Offset) || !wholeSecondInstant(rw.End) {
 		return nil
 	}
 	if !isNativeRateInput(rw.Input, s) {
@@ -4307,7 +4320,7 @@ func nativeLastOverTimeNode(rw *chplan.RangeWindow, s schema.Metrics) *chplan.Ra
 	// for the verified failure mode (issue #3068). The fan-out RangeWindow this
 	// function's caller (NativeLastOverTimeLowerer.LowerLastOverTime) falls back
 	// to on nil fans out at nanosecond precision instead.
-	if !wholeSeconds(rw.Step) || !wholeSeconds(rw.Range) || !wholeSeconds(rw.Offset) {
+	if !wholeSeconds(rw.Step) || !wholeSeconds(rw.Range) || !wholeSeconds(rw.Offset) || !wholeSecondInstant(rw.Start) {
 		return nil
 	}
 	if !isNativeRateInput(rw.Input, s) {
@@ -5203,11 +5216,11 @@ const rangeBucketAlias = "bucket_ts"
 // keep lowering through the ordinary Aggregate path over the exploded rows,
 // permanently — this is a scope boundary, not a gap to close later.
 var nativeGridVectorAggFns = map[chplan.Fn]struct{}{
-	chplan.FnSum:   {},
-	chplan.FnMin:   {},
-	chplan.FnMax:   {},
-	chplan.FnAvg:   {},
-	chplan.FnCount: {},
+	chplan.FnSum:        {},
+	chplan.FnMinSkipNaN: {},
+	chplan.FnMaxSkipNaN: {},
+	chplan.FnAvg:        {},
+	chplan.FnCount:      {},
 }
 
 // nativeGridVectorAggUnionFns is the aggregate set the rate()/increase()
@@ -5277,11 +5290,11 @@ var nativeGridVectorAggFns = map[chplan.Fn]struct{}{
 //     could otherwise be a legitimate count in the first place, because
 //     none of the surviving rows can ever hit it.
 var nativeGridVectorAggUnionFns = map[chplan.Fn]struct{}{
-	chplan.FnSum:   {},
-	chplan.FnMin:   {},
-	chplan.FnMax:   {},
-	chplan.FnAvg:   {},
-	chplan.FnCount: {},
+	chplan.FnSum:        {},
+	chplan.FnMinSkipNaN: {},
+	chplan.FnMaxSkipNaN: {},
+	chplan.FnAvg:        {},
+	chplan.FnCount:      {},
 }
 
 // rateIncreaseTemporalityUnionArms recognizes the
@@ -7291,9 +7304,9 @@ func plainAggCH(op parser.ItemType) (chplan.Fn, error) {
 	case parser.AVG:
 		return chplan.FnAvg, nil
 	case parser.MIN:
-		return chplan.FnMin, nil
+		return chplan.FnMinSkipNaN, nil
 	case parser.MAX:
-		return chplan.FnMax, nil
+		return chplan.FnMaxSkipNaN, nil
 	case parser.STDDEV:
 		return chplan.FnStddevPop, nil
 	case parser.STDVAR:
