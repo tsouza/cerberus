@@ -1,6 +1,7 @@
 package promql
 
 import (
+	"github.com/tsouza/cerberus/internal/api/format"
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/schema"
 )
@@ -9,99 +10,52 @@ import (
 // storage holds it under several metric names. The wire spells a stored
 // name in the Prometheus grammar ([format.WireMetricName]), so two stored
 // spellings of one name (`sp.m` and `sp_m`) carrying one label set are one
-// series to every client, as Prometheus holds them. A `__name__` equality
-// reads them as one by projecting its value as the name
-// ([selectorMetricNameExpr]); an unpinned selector learns its stored names
-// only from the rows, so its latest-sample collapse keys each stored name
-// apart and [mergeStoredSpellings] then merges the rows whose names the
-// wire spells alike.
+// series to every client, as Prometheus holds them. A selector read as an
+// instant vector — the latest sample of each series, at one instant or at
+// every step — keys its series by that name ([seriesNameExpr]), so the
+// latest-sample collapse picks the latest sample among the spellings. A
+// range read keeps the stored name: it reads each spelling's samples
+// apart.
 
-// selectorSpellings is whether a selector's latest samples can hold one
-// series under several stored metric names.
-type selectorSpellings int
-
-const (
-	// spellingsOne: each series' rows carry one name — a single stored
-	// name, or the value a `__name__` equality projects.
-	spellingsOne selectorSpellings = iota
-	// spellingsVary: an unpinned selector, whose rows carry their stored
-	// names, any two of which the wire can spell alike.
-	spellingsVary
-)
-
-// selectorSpellingsOf is the spellings of a selector whose `__name__`
-// equality selects metricName, empty for an unpinned selector.
-func selectorSpellingsOf(metricName string) selectorSpellings {
-	if metricName == "" {
-		return spellingsVary
+// seriesNameExpr is the MetricName a selector projects for a read: for a
+// latest-sample read, the series name — the value of the selector's
+// `__name__` equality, which every stored spelling it selects is spelled
+// as on the wire ([format.MetricNameEqualityCandidates]), or, for an
+// unpinned selector, the wire spelling of the stored name ([wireNameExpr]);
+// the stored name for a range read and a metadata read, and for an
+// equality whose value one stored name alone is spelled as.
+func seriesNameExpr(metricName string, ctx lowerCtx, s schema.Metrics) chplan.Expr {
+	stored := &chplan.ColumnRef{Name: s.MetricNameColumn}
+	switch {
+	case ctx.inRangeVector || ctx.metadataFullRange:
+		return stored
+	case metricName == "":
+		return wireNameExpr(stored)
+	case len(format.MetricNameEqualityCandidates(metricName)) > 1:
+		return &chplan.LitString{V: metricName}
 	}
-	return spellingsOne
+	return stored
 }
 
-// spellingMergeAliases are the internal aliases of [mergeStoredSpellings]'s
-// aggregate, apart from every column it reads so no alias shadows one.
-const (
-	spellingWireNameAlias = "_spelling_name"
-	spellingValueAlias    = "_spelling_value"
-	spellingTsAlias       = "_spelling_ts"
-)
-
-// spellingMerge describes the latest-sample relation [mergeStoredSpellings]
-// merges: its value column and the column holding the time of the sample
-// that value is, and the step column the relation is keyed by beside the
-// series (empty for one row per series). keepTs publishes the merged
-// sample time under tsCol; a relation keyed by a step publishes it after
-// the value, one keyed by the series alone in the canonical timestamp
-// position before it.
-type spellingMerge struct {
-	valueCol, tsCol, stepCol string
-	keepTs                   bool
+// wireNameExpr is the wire spelling of the stored metric name name
+// ([wireMetricNameExpr]), computed over it as a LowCardinality column: its
+// regular expressions run over each block's dictionary of distinct names,
+// not once per row.
+func wireNameExpr(name chplan.Expr) chplan.Expr {
+	return wireMetricNameExpr(&chplan.FuncCall{Fn: chplan.FnToLowCardinality, Args: []chplan.Expr{name}})
 }
 
-// mergeStoredSpellings collapses latest — the latest samples of a selector
-// keyed by stored metric name, label set and m.stepCol — onto the series
-// Prometheus holds: one row per wire name, label set and step, carrying
-// the value of the latest sample among the stored spellings. The wire
-// name is computed from the stored name as the wire computes it
-// ([wireMetricNameExpr]) over a LowCardinality column, over whose
-// dictionary of a block's distinct names ClickHouse evaluates the
-// expression's regular expressions.
-func mergeStoredSpellings(latest chplan.Node, m spellingMerge, s schema.Metrics) chplan.Node {
-	stored := &chplan.FuncCall{Fn: chplan.FnToLowCardinality, Args: []chplan.Expr{&chplan.ColumnRef{Name: s.MetricNameColumn}}}
-	groupBy := []chplan.Expr{wireMetricNameExpr(stored), &chplan.ColumnRef{Name: s.AttributesColumn}}
-	aliases := []string{spellingWireNameAlias, s.AttributesColumn}
-	if m.stepCol != "" {
-		groupBy = append(groupBy, &chplan.ColumnRef{Name: m.stepCol})
-		aliases = append(aliases, m.stepCol)
+// seriesNamed is input, an unpinned selector's canonical Sample rows, with
+// each row's MetricName the series name [seriesNameExpr] reads it by.
+func seriesNamed(input chplan.Node, ctx lowerCtx, s schema.Metrics) chplan.Node {
+	name := seriesNameExpr("", ctx, s)
+	if ref, ok := name.(*chplan.ColumnRef); ok && ref.Name == s.MetricNameColumn {
+		return input
 	}
-	aggs := []chplan.AggFunc{{
-		Fn:    chplan.FnArgMax,
-		Args:  []chplan.Expr{&chplan.ColumnRef{Name: m.valueCol}, &chplan.ColumnRef{Name: m.tsCol}},
-		Alias: spellingValueAlias,
-	}}
-	if m.keepTs {
-		aggs = append(aggs, chplan.AggFunc{Fn: chplan.FnMax, Args: []chplan.Expr{&chplan.ColumnRef{Name: m.tsCol}}, Alias: spellingTsAlias})
-	}
-	merged := &chplan.Aggregate{
-		Roles:          metricRoles(s),
-		Input:          latest,
-		GroupBy:        groupBy,
-		GroupByAliases: aliases,
-		AggFuncs:       aggs,
-	}
-	projections := []chplan.Projection{
-		{Expr: &chplan.ColumnRef{Name: spellingWireNameAlias}, Alias: s.MetricNameColumn},
+	return &chplan.Project{Roles: metricRoles(s), Input: input, Projections: []chplan.Projection{
+		{Expr: name, Alias: s.MetricNameColumn},
 		{Expr: &chplan.ColumnRef{Name: s.AttributesColumn}, Alias: s.AttributesColumn},
-	}
-	sampleTs := chplan.Projection{Expr: &chplan.ColumnRef{Name: spellingTsAlias}, Alias: m.tsCol}
-	if m.stepCol != "" {
-		projections = append(projections, chplan.Projection{Expr: &chplan.ColumnRef{Name: m.stepCol}, Alias: m.stepCol})
-	} else if m.keepTs {
-		projections = append(projections, sampleTs)
-	}
-	projections = append(projections, chplan.Projection{Expr: &chplan.ColumnRef{Name: spellingValueAlias}, Alias: m.valueCol})
-	if m.stepCol != "" && m.keepTs {
-		projections = append(projections, sampleTs)
-	}
-	return &chplan.Project{Roles: metricRoles(s), Input: merged, Projections: projections}
+		{Expr: &chplan.ColumnRef{Name: s.TimestampColumn}, Alias: s.TimestampColumn},
+		{Expr: &chplan.ColumnRef{Name: s.ValueColumn}, Alias: s.ValueColumn},
+	}}
 }

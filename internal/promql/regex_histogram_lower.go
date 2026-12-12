@@ -251,7 +251,7 @@ func lowerRegexHistogramSelector(v *parser.VectorSelector, s schema.Metrics, ctx
 		inputs = append(inputs, buildRegexExpHistogramBareArm(s, ctx, window, v.LabelMatchers, s.CountColumn, staleMode))
 	}
 
-	selectorInput := chplan.Node(&chplan.UnionAll{Inputs: inputs})
+	selectorInput := seriesNamed(&chplan.UnionAll{Inputs: inputs}, ctx, s)
 	anchor, err := selectorAnchor(v, ctx)
 	if err != nil {
 		return nil, err
@@ -264,9 +264,9 @@ func lowerRegexHistogramSelector(v *parser.VectorSelector, s schema.Metrics, ctx
 	}
 	if ctx.rangeMode() {
 		if hasAbsoluteAt(v) {
-			return wrapRangeAbsoluteAtBroadcast(selectorInput, nil, anchor, ctx, s, spellingsVary), nil
+			return wrapRangeAbsoluteAtBroadcast(selectorInput, nil, anchor, ctx, s), nil
 		}
-		return wrapRangeLatestPerSeries(selectorInput, nil, anchor, ctx, s, spellingsVary), nil
+		return wrapRangeLatestPerSeries(selectorInput, nil, anchor, ctx, s), nil
 	}
 	if ctx.metadataFullRange {
 		if ctx.catalog != nil {
@@ -274,5 +274,5 @@ func lowerRegexHistogramSelector(v *parser.VectorSelector, s schema.Metrics, ctx
 		}
 		return wrapMetadataFullRange(selectorInput, nil, ctx.start, ctx.end, s), nil
 	}
-	return wrapInstantLatestPerSeries(selectorInput, nil, anchor, s, spellingsVary), nil
+	return wrapInstantLatestPerSeries(selectorInput, nil, anchor, s), nil
 }

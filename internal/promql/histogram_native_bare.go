@@ -156,15 +156,13 @@ func expHistogramBareLatest(vs *parser.VectorSelector, s schema.Metrics, ctx low
 // name its matchers accept, so it partitions by the name too, and two
 // histograms of one label set stay two series. That name is the one the
 // wire spells the stored name as ([wireMetricNameExpr]), so one histogram
-// stored under two spellings stays one series, as Prometheus holds it; it
-// is computed over a LowCardinality column, so its regular expressions run
-// over a block's distinct names.
+// stored under two spellings stays one series, as Prometheus holds it
+// ([wireNameExpr]).
 func expHistogramBareSeries(vs *parser.VectorSelector, s schema.Metrics, ctx lowerCtx) ([]chplan.Expr, []string, []chplan.AggFunc) {
 	if !ctx.isExpHistogramPart(vs) {
 		return []chplan.Expr{histogramIdentityExpr(s)}, []string{s.AttributesColumn}, nativeExpHistBareAggs(s)
 	}
-	stored := &chplan.FuncCall{Fn: chplan.FnToLowCardinality, Args: []chplan.Expr{&chplan.ColumnRef{Name: s.MetricNameColumn}}}
-	return []chplan.Expr{histogramIdentityExpr(s), wireMetricNameExpr(stored)},
+	return []chplan.Expr{histogramIdentityExpr(s), wireNameExpr(&chplan.ColumnRef{Name: s.MetricNameColumn})},
 		[]string{s.AttributesColumn, s.MetricNameColumn},
 		nativeExpHistValuedLatestAggs(s)
 }
