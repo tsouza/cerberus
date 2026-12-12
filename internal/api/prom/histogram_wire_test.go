@@ -149,17 +149,6 @@ func TestHistogramFromValue_MatchesReferenceEncoder(t *testing.T) {
 	}
 }
 
-func findBucketByCount(t *testing.T, buckets []HistogramBucket, count string) HistogramBucket {
-	t.Helper()
-	for _, b := range buckets {
-		if b.Count == count {
-			return b
-		}
-	}
-	t.Fatalf("no bucket with count %q in %+v", count, buckets)
-	return HistogramBucket{}
-}
-
 // TestHistogramFromValue_SkipsZeroCountBuckets pins the
 // zero-count-bucket skip, matching upstream's own `if bucket.Count == 0
 // { continue }` — a bucket array may legitimately carry zeros anywhere,
