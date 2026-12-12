@@ -1,0 +1,11 @@
+{
+  "query": "absent_subquery_left_edge/fanout",
+  "lowering": "fanout",
+  "routed": false,
+  "k": 0,
+  "reason": "not-sliceable",
+  "n_anchors": 65,
+  "fanout": 5,
+  "cumulative_d": "5m0s",
+  "outer_range": "1h4m0s"
+}
