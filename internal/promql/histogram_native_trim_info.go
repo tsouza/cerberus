@@ -24,17 +24,20 @@ import (
 // kinds reports only one of them, in an order its storage decides; here
 // each pairing met at some step reports its own.
 
-// trimSampleKinds returns the sample kinds node's rows can hold: a scalar
-// operand (nil) is a float at every instant, a live mixed relation holds
-// both kinds.
+// trimSampleKinds returns the sample kinds node's rows can hold, read the
+// way [lowerTrimBinary] reads its operands: a live mixed relation holds
+// both kinds, a histogram plan histograms, and every other plan, and a
+// scalar operand (nil), floats.
 func trimSampleKinds(node chplan.Node) []chplan.SampleKind {
-	if node == nil {
+	switch {
+	case node == nil:
 		return []chplan.SampleKind{chplan.SampleKindFloat}
+	case mixedRowsNeedPreparation(node):
+		return []chplan.SampleKind{chplan.SampleKindFloat, chplan.SampleKindHistogram}
+	case liveSampleKind(node) == chplan.SampleKindHistogram:
+		return []chplan.SampleKind{chplan.SampleKindHistogram}
 	}
-	if kind := liveSampleKind(node); kind != chplan.SampleKindMixed {
-		return []chplan.SampleKind{kind}
-	}
-	return []chplan.SampleKind{chplan.SampleKindFloat, chplan.SampleKindHistogram}
+	return []chplan.SampleKind{chplan.SampleKindFloat}
 }
 
 // sampleKindNames are the reference's names for the sample kinds in an
