@@ -20,8 +20,8 @@ import (
 // is a non-literal expression (a VectorSelector, a Call, a BinaryExpr, ...).
 //
 // Vector operands lower to a Project that replaces the Value column with
-// `0 - Value` (for `-`) or pass through unchanged (for `+`); MetricName,
-// Attributes and TimeUnix are forwarded as-is.
+// its negation ([negateExpr], for `-`) or pass through unchanged (for
+// `+`); MetricName, Attributes and TimeUnix are forwarded as-is.
 //
 // Scalar-only unary in upstream contexts (a clamp bound, the `phi` of a
 // quantile, the right-hand side of an arithmetic op, ...) is unwrapped by
@@ -101,12 +101,16 @@ func lowerUnary(u *parser.UnaryExpr, s schema.Metrics, ctx lowerCtx) (chplan.Nod
 			return scaleMixedPlan(inner, chplan.OpMul, &chplan.LitFloat{V: -1}, true, s)
 		}
 		return guardedValueProjection(inner, u.Expr, s, ctx, mixedUnaryFamily, func(refs sampleRoleRefs) chplan.Expr {
-			return &chplan.Binary{
-				Op:    chplan.OpSub,
-				Left:  &chplan.LitFloat{V: 0},
-				Right: refs.Value,
-			}
+			return negateExpr(refs.Value)
 		})
 	}
 	return nil, fmt.Errorf("promql: unsupported unary op %v", u.Op)
+}
+
+// negateExpr is reference Prometheus's unary minus over one float, `-v`:
+// v times -1, which flips the sign of every value, zero included, where
+// `0 - v` would answer +0 for a zero v and lose the -0 the reference
+// writes.
+func negateExpr(v chplan.Expr) chplan.Expr {
+	return &chplan.Binary{Op: chplan.OpMul, Left: v, Right: &chplan.LitFloat{V: -1}}
 }

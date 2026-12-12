@@ -306,15 +306,18 @@ func (*expHistogramSplitter) union(floats, hists parser.Expr) parser.Expr {
 // ([splitRegexExpHistogramSelectors]) whose halves parts records. When a
 // native-histogram half reached a consumer no native-histogram lowering
 // recognises ([errExpHistogramPartUnconsumed]), it lowers expr unsplit
-// instead, with the scalar guards the attempt recorded dropped; any other
-// error is returned. When the caller asked for a [Narrowing] and the split
-// lowering built its probe, it records the probe beside expr lowered
-// unsplit. A query that does not lower unsplit offers none, and always
-// runs split.
+// instead, with the scalar guards and annotations the attempt recorded
+// dropped; any other error is returned. When the caller asked for a
+// [Narrowing] and the split lowering built its probe, it records the probe
+// beside expr lowered unsplit. A query that does not lower unsplit offers
+// none, and always runs split.
 func lowerSplitOrUnsplit(split, expr parser.Expr, parts *expHistogramParts, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
-	guards := 0
+	guards, annotations := 0, 0
 	if ctx.guards != nil {
 		guards = len(*ctx.guards)
+	}
+	if ctx.annotations != nil {
+		annotations = len(*ctx.annotations)
 	}
 	splitCtx := ctx
 	splitCtx.expHistogramParts = parts
@@ -322,6 +325,9 @@ func lowerSplitOrUnsplit(split, expr parser.Expr, parts *expHistogramParts, s sc
 	if errors.Is(err, errExpHistogramPartUnconsumed) {
 		if ctx.guards != nil {
 			*ctx.guards = (*ctx.guards)[:guards]
+		}
+		if ctx.annotations != nil {
+			*ctx.annotations = (*ctx.annotations)[:annotations]
 		}
 		return lowerFittedOnce(expr, s, ctx)
 	}
@@ -334,6 +340,10 @@ func lowerSplitOrUnsplit(split, expr parser.Expr, parts *expHistogramParts, s sc
 		if ctx.guards != nil {
 			unsplitCtx.guards = &unsplitGuards
 		}
+		// The split lowering already recorded the query's annotations;
+		// the unsplit plan answers the same query, so its own are not
+		// kept.
+		unsplitCtx.annotations = nil
 		if unsplit, uerr := lowerFittedOnce(expr, s, unsplitCtx); uerr == nil {
 			*ctx.narrowing = Narrowing{Probe: parts.probe, Plan: unsplit, Guards: unsplitGuards}
 		}

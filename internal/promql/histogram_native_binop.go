@@ -28,7 +28,7 @@ import (
 // reference Prometheus itself (NewIncompatibleTypesInBinOpInfo, the same
 // info-annotation drop [expHistogramDroppingScalarBinop] recognises for
 // the scalar/histogram case): reference answers HTTP 200 with an empty
-// result plus a warning annotation, not a query-aborting error. Cerberus
+// result plus an info annotation, not a query-aborting error. Cerberus
 // used to hard-error the same shape at expHistogramSelectorRouting
 // (lower.go); [expHistogramDroppingHistogramBinop] /
 // [lowerExpHistogramDroppingHistogramBinop] below intercept it earlier
@@ -241,20 +241,37 @@ func expHistogramHistogramBinopDrops(op parser.ItemType) bool {
 // row is filtered out, cerberus never uses the RHS lowering's rows, but
 // the RHS lowering still runs so its own errors are still caught before
 // the drop applies.
-func lowerExpHistogramDroppingHistogramBinop(lhsExpr, rhsExpr parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
-	hpL, err := lowerExpHistogramValuedOperand(lhsExpr, s, ctx)
+func lowerExpHistogramDroppingHistogramBinop(b *parser.BinaryExpr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
+	hpL, err := lowerExpHistogramValuedOperand(b.LHS, s, ctx)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := lowerExpHistogramValuedOperand(rhsExpr, s, ctx); err != nil {
+	hpR, err := lowerExpHistogramValuedOperand(b.RHS, s, ctx)
+	if err != nil {
 		return nil, err
 	}
-	// Reference returns keep=false plus an incompatible-types info
-	// annotation. Cerberus has no info-annotation wire channel, but
-	// matches the accepted empty result — the same Filter{Predicate:
-	// LitBool{false}} shape [lowerExpHistogramScalarBinop]'s drop path
-	// uses for the scalar/histogram case.
-	return &chplan.Filter{Input: hpL, Predicate: &chplan.LitBool{V: false}}, nil
+	return droppedHistogramBinop(ctx, b, hpL, hpR, hpL, s), nil
+}
+
+// droppingBinop is the binary expression a drop-family recogniser matched
+// expr as: expr with its transparent wrappers peeled.
+func droppingBinop(expr parser.Expr) *parser.BinaryExpr {
+	b, _ := unwrapBinaryExpr(expr)
+	return b
+}
+
+// droppedHistogramBinop answers a binary expression b whose samples
+// reference drops for their incompatible types (vectorElemBinop's
+// keep=false): no row of capped, an operand's lowering, survives. For a
+// trim operator it records the reference's incompatible-sample-types infos
+// over the operands' lowerings lhs and rhs, nil for a scalar operand
+// ([recordTrimInfos]); the infos of the other operators are not returned
+// (#4822).
+func droppedHistogramBinop(ctx lowerCtx, b *parser.BinaryExpr, lhs, rhs, capped chplan.Node, s schema.Metrics) chplan.Node {
+	if isTrimOp(b.Op) {
+		recordTrimInfos(ctx, b, lhs, rhs, s)
+	}
+	return &chplan.Filter{Input: capped, Predicate: &chplan.LitBool{V: false}}
 }
 
 // mergeTwoHistogramProjections adds hpL and hpR's distributions,

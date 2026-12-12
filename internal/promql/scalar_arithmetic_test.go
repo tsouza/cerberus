@@ -269,7 +269,7 @@ func TestScalarArithmeticHistogramOnlyKeepsDroppingRecognizer(t *testing.T) {
 					}
 					// Root admission uses the histogram-preserving empty Filter,
 					// not the float envelope the nested dropping helper adds.
-					want, err := lowerExpHistogramScalarBinop(histSide, "", nil, s, ctx, true)
+					want, err := lowerExpHistogramScalarBinop(histSide, "", nil, s, ctx, droppingBinop(expr))
 					if err != nil {
 						t.Fatal(err)
 					}

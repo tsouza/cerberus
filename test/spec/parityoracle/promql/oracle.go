@@ -41,17 +41,22 @@ package promql
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"testing"
 	"time"
+
+	jsoniter "github.com/json-iterator/go"
 
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql"
 	"github.com/prometheus/prometheus/promql/parser"
 	"github.com/prometheus/prometheus/promql/promqltest"
+	"github.com/prometheus/prometheus/util/jsonutil"
 	"github.com/prometheus/prometheus/util/teststorage"
 )
 
@@ -172,6 +177,11 @@ type Result struct {
 	// Histogram is the output sample's native-histogram value, or nil
 	// when the reference engine answered with a float.
 	Histogram *Histogram
+
+	// Wire is the sample's value exactly as the reference HTTP API writes
+	// it: a float as util/jsonutil.MarshalFloat quotes it, a histogram as
+	// util/jsonutil.MarshalHistogram's {count, sum, buckets} object.
+	Wire json.RawMessage
 }
 
 // Histogram is one native (exponential) histogram sample, in a DENSE,
@@ -276,12 +286,36 @@ func (q Query) IsRange() bool { return q.Step > 0 }
 // acceptance — see its own doc.
 func Evaluate(tb testing.TB, series []Series, q Query) ([]Result, error) {
 	tb.Helper()
+	results, _, err := EvaluateAnnotated(tb, series, q)
+	return results, err
+}
+
+// Annotations are the warnings and infos the reference attaches to a
+// successful evaluation, each rendered the way the reference HTTP API
+// renders it: the annotation's text followed by the position of the
+// expression that raised it in the query text, at most
+// [referenceAnnotationCap] of each kind (web/api/v1 respond). Each list is
+// sorted: the reference keeps its annotations in a map, so their order on
+// its wire is not defined.
+type Annotations struct {
+	Warnings, Infos []string
+}
+
+// referenceAnnotationCap is how many warnings, and separately how many
+// infos, the reference HTTP API returns before replacing the rest with one
+// "N more ... annotations omitted" line (web/api/v1 respond).
+const referenceAnnotationCap = 10
+
+// EvaluateAnnotated is [Evaluate] that also returns the annotations the
+// reference raised while evaluating q.
+func EvaluateAnnotated(tb testing.TB, series []Series, q Query) ([]Result, Annotations, error) {
+	tb.Helper()
 
 	storage := teststorage.New(tb)
 	tb.Cleanup(func() { _ = storage.Close() })
 
 	if err := appendSeries(storage, series); err != nil {
-		return nil, err
+		return nil, Annotations{}, err
 	}
 
 	// Built explicitly, rather than via promqltest.NewTestEngine, so that
@@ -320,15 +354,22 @@ func Evaluate(tb testing.TB, series []Series, q Query) ([]Result, error) {
 		query, err = engine.NewInstantQuery(ctx, storage, nil, q.Expr, q.Start)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("reference engine rejected the query: %w", err)
+		return nil, Annotations{}, fmt.Errorf("reference engine rejected the query: %w", err)
 	}
 	defer query.Close()
 
 	res := query.Exec(ctx)
 	if res.Err != nil {
-		return nil, fmt.Errorf("reference engine evaluation failed: %w", res.Err)
+		return nil, Annotations{}, fmt.Errorf("reference engine evaluation failed: %w", res.Err)
 	}
-	return flatten(res.Value)
+	results, err := flatten(res.Value)
+	if err != nil {
+		return nil, Annotations{}, err
+	}
+	warnings, infos := res.Warnings.AsStrings(q.Expr, referenceAnnotationCap, referenceAnnotationCap)
+	sort.Strings(warnings)
+	sort.Strings(infos)
+	return results, Annotations{Warnings: warnings, Infos: infos}, nil
 }
 
 // appendSeries writes every sample into the reference storage at its exact
@@ -406,13 +447,14 @@ func flatten(v parser.Value) ([]Result, error) {
 	case promql.Matrix:
 		for _, s := range val {
 			for _, p := range s.Floats {
-				out = append(out, Result{Labels: s.Metric.Map(), TMillis: p.T, Value: p.F})
+				out = append(out, Result{Labels: s.Metric.Map(), TMillis: p.T, Value: p.F, Wire: wireFloat(p.F)})
 			}
 			for _, p := range s.Histograms {
 				out = append(out, Result{
 					Labels:    s.Metric.Map(),
 					TMillis:   p.T,
 					Histogram: histogramFromFloat(p.H),
+					Wire:      wireHistogram(p.H),
 				})
 			}
 		}
@@ -421,19 +463,38 @@ func flatten(v parser.Value) ([]Result, error) {
 			r := Result{Labels: s.Metric.Map(), TMillis: s.T}
 			if s.H != nil {
 				r.Histogram = histogramFromFloat(s.H)
+				r.Wire = wireHistogram(s.H)
 			} else {
 				r.Value = s.F
+				r.Wire = wireFloat(s.F)
 			}
 			out = append(out, r)
 		}
 	case promql.Scalar:
-		out = append(out, Result{Labels: map[string]string{}, TMillis: val.T, Value: val.V})
+		out = append(out, Result{Labels: map[string]string{}, TMillis: val.T, Value: val.V, Wire: wireFloat(val.V)})
 	default:
 		return nil, fmt.Errorf("reference engine returned unsupported value type %T", v)
 	}
 
 	sortResults(out)
 	return out, nil
+}
+
+// wireFloat is f as the reference HTTP API writes a sample value.
+func wireFloat(f float64) json.RawMessage {
+	return wire(func(stream *jsoniter.Stream) { jsonutil.MarshalFloat(f, stream) })
+}
+
+// wireHistogram is h as the reference HTTP API writes a histogram value.
+func wireHistogram(h *histogram.FloatHistogram) json.RawMessage {
+	return wire(func(stream *jsoniter.Stream) { jsonutil.MarshalHistogram(h, stream) })
+}
+
+// wire returns what write renders on a fresh stream.
+func wire(write func(*jsoniter.Stream)) json.RawMessage {
+	stream := jsoniter.NewStream(jsoniter.ConfigCompatibleWithStandardLibrary, nil, 0)
+	write(stream)
+	return slices.Clone(stream.Buffer())
 }
 
 // sortResults orders by label set then timestamp. Deterministic ordering

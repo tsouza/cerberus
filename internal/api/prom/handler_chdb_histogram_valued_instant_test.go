@@ -147,17 +147,17 @@ func TestQuery_HistogramValued_ChDB(t *testing.T) {
 	// The three positive-bucket ladders below all come from the same
 	// seeded rows, so they are named once rather than repeated per case.
 	latestBuckets := [][4]any{
-		{float64(3), "0", "0", "1"},
+		{float64(3), "-0", "0", "1"},
 		{float64(0), "1", "2", "14"},
 		{float64(0), "2", "4", "15"},
 	}
 	summedBuckets := [][4]any{
-		{float64(3), "0", "0", "2"},
+		{float64(3), "-0", "0", "2"},
 		{float64(0), "1", "2", "16"},
 		{float64(0), "2", "4", "18"},
 	}
 	averagedBuckets := [][4]any{
-		{float64(3), "0", "0", "1"},
+		{float64(3), "-0", "0", "1"},
 		{float64(0), "1", "2", "8"},
 		{float64(0), "2", "4", "9"},
 	}
@@ -177,9 +177,9 @@ func TestQuery_HistogramValued_ChDB(t *testing.T) {
 			// The latest scrape, verbatim: Count 30, Sum 15.0,
 			// Scale 0 (base 2), PositiveOffset 0, buckets [14, 15].
 			// Bucket i spans (2^i, 2^(i+1)]. ZeroCount 1 with no
-			// persisted threshold puts the zero band at the point 0,
-			// clamped to [0, 0] because the distribution is
-			// positive-only.
+			// persisted threshold puts the zero band at the point 0:
+			// [-0, 0], as the reference's encoder writes a zero bucket
+			// of threshold 0 whatever side the other buckets are on.
 			name:       "bare selector",
 			query:      "latency_exp_hist",
 			wantMetric: map[string]string{"__name__": "latency_exp_hist", "service": "api"},
@@ -332,7 +332,7 @@ func TestQuery_HistogramValued_ChDB(t *testing.T) {
 			want: wireHistogram{
 				Count: "0.3333333333333333", Sum: "0.16666666666666666",
 				Buckets: [][4]any{
-					{float64(3), "0", "0", "0.016666666666666666"},
+					{float64(3), "-0", "0", "0.016666666666666666"},
 					{float64(0), "1", "2", "0.13333333333333333"},
 					{float64(0), "2", "4", "0.18333333333333332"},
 				},

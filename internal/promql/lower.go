@@ -127,6 +127,13 @@ type LowerOpts struct {
 	// it nil and no guard plan is built.
 	Guards *[]ScalarGuard
 
+	// Annotations is the sink for the warnings and infos reference
+	// Prometheus attaches to the query's answer — see [Annotation]. A
+	// caller that can return them and run their probes (the query
+	// handlers, through the engine) passes a non-nil pointer; every other
+	// caller leaves it nil and no annotation or probe is built.
+	Annotations *[]Annotation
+
 	// Narrowing is the sink for the cheaper lowering a query split into
 	// the float series and the native histograms of its unpinned
 	// selectors answers through when its probe reads no row — see
@@ -186,6 +193,7 @@ func LowerAtRangeOpts(ctx context.Context, expr parser.Expr, s schema.Metrics, s
 		step:                   step,
 		lowerers:               opts.Lowerers.withDefaults(),
 		guards:                 opts.Guards,
+		annotations:            opts.Annotations,
 		narrowing:              opts.Narrowing,
 		resourceBounds:         opts.ResourceBounds.withDefaults(),
 		tagGroups:              opts.TagGroups,
@@ -196,6 +204,9 @@ func LowerAtRangeOpts(ctx context.Context, expr parser.Expr, s schema.Metrics, s
 	if err != nil {
 		span.RecordError(err)
 		return nil, err
+	}
+	for _, a := range staticAnnotations(expr, start, end, step) {
+		lctx.recordAnnotation(a)
 	}
 	plan, split, err := lowerRangeInParts(expr, s, lctx)
 	if !split {
@@ -527,11 +538,11 @@ func lowerHistogramNativeRoot(expr parser.Expr, s schema.Metrics, ctx lowerCtx) 
 		return plan, true, err
 	}
 	if histSide, ok := expHistogramDroppingScalarBinop(expr, s, ctx); ok {
-		plan, err := lowerExpHistogramScalarBinop(histSide, "", nil, s, ctx, true)
+		plan, err := lowerExpHistogramScalarBinop(histSide, "", nil, s, ctx, droppingBinop(expr))
 		return plan, true, err
 	}
-	if lhs, rhs, ok := expHistogramDroppingHistogramBinop(expr, s, ctx); ok {
-		plan, err := lowerExpHistogramDroppingHistogramBinop(lhs, rhs, s, ctx)
+	if _, _, ok := expHistogramDroppingHistogramBinop(expr, s, ctx); ok {
+		plan, err := lowerExpHistogramDroppingHistogramBinop(droppingBinop(expr), s, ctx)
 		return plan, true, err
 	}
 	if histSide, floatSide, op, matching, ok := expHistogramFloatVectorScalingBinop(expr, s, ctx); ok {
@@ -539,7 +550,7 @@ func lowerHistogramNativeRoot(expr parser.Expr, s schema.Metrics, ctx lowerCtx) 
 		return plan, true, err
 	}
 	if histSide, floatSide, ok := expHistogramDroppingVectorBinop(expr, s, ctx); ok {
-		plan, err := lowerExpHistogramDroppingVectorBinop(histSide, floatSide, s, ctx)
+		plan, err := lowerExpHistogramDroppingVectorBinop(droppingBinop(expr), histSide, floatSide, s, ctx)
 		return plan, true, err
 	}
 	// A wrapper around a NESTED drop-family shape (cerberus issue #2528):
@@ -765,9 +776,9 @@ func lowerMixedExpHistogramFamily(expr parser.Expr, s schema.Metrics, ctx lowerC
 	// mixed shape: the histogram rows are trimmed and the float rows
 	// dropped (histogram_native_trim.go). Checked ahead of the drop-family
 	// recognizers for the same reason as the scale family above.
-	if b, upper, point, ok := trimOverMixedExpHistogramSetOp(expr, s, ctx); ok {
+	if setOp, trim, ok := trimOverMixedExpHistogramSetOp(expr, s, ctx); ok {
 		plan, err := lowerWithBespokeMixedOperandPolicy(mixedTrimFamily, mixedRootAdmission, func() (chplan.Node, error) {
-			return lowerTrimOverMixedExpHistogramSetOp(b, upper, point, s, ctx)
+			return lowerTrimOverMixedExpHistogramSetOp(setOp, trim, s, ctx)
 		})
 		return plan, true, err
 	}

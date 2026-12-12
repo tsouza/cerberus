@@ -116,7 +116,7 @@ func lowerExpHistogramValuedShape(expr parser.Expr, s schema.Metrics, ctx lowerC
 		}
 	}
 	if histSide, op, scale, ok := expHistogramScalarBinop(expr, s, ctx); ok {
-		plan, err := lowerExpHistogramScalarBinop(histSide, op, scale, s, ctx, false)
+		plan, err := lowerExpHistogramScalarBinop(histSide, op, scale, s, ctx, nil)
 		return plan, true, err
 	}
 	// `<exp-hist shape> (</|>/) <float>` — the native-histogram trim
