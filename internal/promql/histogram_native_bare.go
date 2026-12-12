@@ -153,13 +153,18 @@ func expHistogramBareLatest(vs *parser.VectorSelector, s schema.Metrics, ctx low
 // aggregates it publishes. A selector pinned to one name partitions by
 // label set and reads the name as the newest row's ([nativeExpHistBareAggs]);
 // the native-histogram half of a split unpinned selector selects every
-// name its matchers accept, so it partitions by the stored name too, and
-// two histograms of one label set stay two series.
+// name its matchers accept, so it partitions by the name too, and two
+// histograms of one label set stay two series. That name is the one the
+// wire spells the stored name as ([wireMetricNameExpr]), so one histogram
+// stored under two spellings stays one series, as Prometheus holds it; it
+// is computed over a LowCardinality column, once per distinct name in a
+// block.
 func expHistogramBareSeries(vs *parser.VectorSelector, s schema.Metrics, ctx lowerCtx) ([]chplan.Expr, []string, []chplan.AggFunc) {
 	if !ctx.isExpHistogramPart(vs) {
 		return []chplan.Expr{histogramIdentityExpr(s)}, []string{s.AttributesColumn}, nativeExpHistBareAggs(s)
 	}
-	return []chplan.Expr{histogramIdentityExpr(s), &chplan.ColumnRef{Name: s.MetricNameColumn}},
+	stored := &chplan.FuncCall{Fn: chplan.FnToLowCardinality, Args: []chplan.Expr{&chplan.ColumnRef{Name: s.MetricNameColumn}}}
+	return []chplan.Expr{histogramIdentityExpr(s), wireMetricNameExpr(stored)},
 		[]string{s.AttributesColumn, s.MetricNameColumn},
 		nativeExpHistValuedLatestAggs(s)
 }
