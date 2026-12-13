@@ -159,6 +159,9 @@ type dataShape struct {
 	desc     string
 	path     string
 	matchers []string
+	// selectsNothing marks a shape no seeded series matches: both backends
+	// must answer no data at all, rather than the same non-empty data.
+	selectsNothing bool
 }
 
 // metaNamesJob and metaNamesFormLabel are the job and per-series label the
@@ -187,17 +190,18 @@ const (
 // asked there.
 func dataShapes() []dataShape {
 	selectors := []struct {
-		desc     string
-		matchers []string
+		desc           string
+		matchers       []string
+		selectsNothing bool
 	}{
-		{"exact name", []string{`{__name__="compat_meta_plain"}`}},
-		{"regex over every form", []string{`{__name__=~"compat.m.?.?ta.*"}`}},
-		{"regex reading a dotted name", []string{`{__name__=~"compat\\.meta\\..*"}`}},
-		{"regex reading a non-ASCII name", []string{`{__name__=~"compat_m.ta_utf8"}`}},
-		{"regex beside a label matcher", []string{`{__name__=~"compat.*", ` + metaNamesFormLabel + `!="plain"}`}},
-		{"negated regex", []string{`{__name__!~"compat_meta_plain", job="` + metaNamesJob + `"}`}},
-		{"several match[]", []string{`{__name__="compat_meta_plain"}`, `{__name__=~"compat.meta.dotted"}`}},
-		{"a name with no series", []string{`nonexistent_metadata_metric`}},
+		{"exact name", []string{`{__name__="compat_meta_plain"}`}, false},
+		{"regex over every form", []string{`{__name__=~"compat.m.?.?ta.*"}`}, false},
+		{"regex reading a dotted name", []string{`{__name__=~"compat\\.meta\\..*"}`}, false},
+		{"regex reading a non-ASCII name", []string{`{__name__=~"compat_m.ta_utf8"}`}, false},
+		{"regex beside a label matcher", []string{`{__name__=~"compat.*", ` + metaNamesFormLabel + `!="plain"}`}, false},
+		{"negated regex", []string{`{__name__!~"compat_meta_plain", job="` + metaNamesJob + `"}`}, false},
+		{"several match[]", []string{`{__name__="compat_meta_plain"}`, `{__name__=~"compat.meta.dotted"}`}, false},
+		{"a name with no series", []string{`nonexistent_metadata_metric`}, true},
 	}
 	nameSelectors := []struct {
 		desc     string
@@ -212,8 +216,8 @@ func dataShapes() []dataShape {
 	for _, sel := range selectors {
 		out = append(
 			out,
-			dataShape{desc: "labels: " + sel.desc, path: "/api/v1/labels", matchers: sel.matchers},
-			dataShape{desc: "label values: " + sel.desc, path: "/api/v1/label/" + metaNamesFormLabel + "/values", matchers: sel.matchers},
+			dataShape{desc: "labels: " + sel.desc, path: "/api/v1/labels", matchers: sel.matchers, selectsNothing: sel.selectsNothing},
+			dataShape{desc: "label values: " + sel.desc, path: "/api/v1/label/" + metaNamesFormLabel + "/values", matchers: sel.matchers, selectsNothing: sel.selectsNothing},
 		)
 	}
 	for _, sel := range nameSelectors {
@@ -420,6 +424,12 @@ func runDataCase(client *http.Client, refURL, cerbURL string, ds dataShape, star
 	case refDecodeErr != nil || cerbDecodeErr != nil:
 		res.Verdict = verdictMismatch
 		res.Detail = fmt.Sprintf("undecodable data: ref=%v cerberus=%v", refDecodeErr, cerbDecodeErr)
+	case ds.selectsNothing:
+		res.Verdict = verdictParity
+		if len(refData) != 0 || len(cerbData) != 0 {
+			res.Verdict = verdictMismatch
+			res.Detail = fmt.Sprintf("a selector no series matches: want no data from both, ref=%q cerberus=%q", refData, cerbData)
+		}
 	case len(refData) == 0:
 		res.Verdict = verdictMismatch
 		res.Detail = "the reference selected nothing: the seeded compat_meta_* families are missing, so the case compares nothing"
