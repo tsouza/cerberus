@@ -2497,32 +2497,14 @@ func writeError(w http.ResponseWriter, status int, kind string, err error) {
 }
 
 // withoutEngineStages removes from msg, err's rendered text, the
-// `engine: <stage>: ` envelope of every engine.StageError in err's chain.
+// `engine: <stage>: ` envelope of every engine.StageError in err's chain,
+// outermost first.
 func withoutEngineStages(msg string, err error) string {
-	for _, se := range engineStageErrors(err) {
+	var se *engine.StageError
+	for errors.As(err, &se) {
 		envelope := strings.TrimSuffix(se.Error(), se.Err.Error())
 		msg = strings.Replace(msg, envelope, "", 1)
+		err = se.Err
 	}
 	return msg
-}
-
-// engineStageErrors returns every engine.StageError in err's chain,
-// outermost first, following both single and multi-error Unwrap.
-func engineStageErrors(err error) []*engine.StageError {
-	var out []*engine.StageError
-	for queue := []error{err}; len(queue) > 0; queue = queue[1:] {
-		e := queue[0]
-		if se, ok := e.(*engine.StageError); ok {
-			out = append(out, se)
-		}
-		switch u := e.(type) {
-		case interface{ Unwrap() error }:
-			if inner := u.Unwrap(); inner != nil {
-				queue = append(queue, inner)
-			}
-		case interface{ Unwrap() []error }:
-			queue = append(queue, u.Unwrap()...)
-		}
-	}
-	return out
 }
