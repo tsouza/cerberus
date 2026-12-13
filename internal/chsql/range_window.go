@@ -583,19 +583,25 @@ func (e *emitter) emitRangeWindowPredictLinear(r *chplan.RangeWindow) error {
 // literal outside (0, 1) never answers: the query's guard rejects it
 // before this statement runs whenever a series is evaluated, and a window
 // with no series evaluated holds too few samples to answer. The computed
-// shape carries reference's
-// rejection predicate into SQL — `f <= 0 OR f >= 1` for either factor —
-// and answers NaN for a rejected row rather than a plausible-looking
-// number from a recurrence whose contraction assumption no longer holds.
-// A NaN factor is not rejected, as in reference, whose comparisons are
-// false for NaN: it smooths with it.
+// shape answers NaN for a row whose factor is out of domain rather than a
+// plausible-looking number from a recurrence whose contraction assumption
+// no longer holds. A NaN factor is not out of domain in reference, whose
+// comparisons are false for NaN: it smooths with it. A NaN smoothing
+// factor makes every window NaN, so its predicate,
+// [holtWintersFactorNotInDomain], answers NaN for it with the
+// out-of-domain values; a NaN trend factor leaves a two-sample window's
+// answer finite, so its predicate is reference's own rejection,
+// [holtWintersFactorRejected], and the fold seed carries the NaN.
+// Each predicate reads its factor twice, and only the trend factor is
+// read once more, by its seed: every read of a computed factor repeats
+// its scalar subquery in the statement.
 func (e *emitter) emitRangeWindowHoltWinters(r *chplan.RangeWindow) error {
 	switch {
 	case len(r.ScalarExprs) == 2:
-		sf, tf := computedHoltWintersFactor(r.ScalarExprs[0]), computedHoltWintersFactor(r.ScalarExprs[1])
+		sf, tf := computedHoltWintersFactor(r.ScalarExprs[0], false), computedHoltWintersFactor(r.ScalarExprs[1], true)
 		return e.emitWindowedArray(r, Call(
 			"if",
-			Or(holtWintersFactorRejected(sf.value), holtWintersFactorRejected(tf.value)),
+			Or(holtWintersFactorNotInDomain(sf.value), holtWintersFactorRejected(tf.value)),
 			BareIdent("nan"),
 			holtWintersValueFrag(sf, tf),
 		), 2)
@@ -617,6 +623,12 @@ func (e *emitter) emitRangeWindowHoltWinters(r *chplan.RangeWindow) error {
 // of domain.
 func holtWintersFactorRejected(f Frag) Frag {
 	return Paren(Or(Lte(f, InlineLit(0.0)), Gte(f, InlineLit(1.0))))
+}
+
+// holtWintersFactorNotInDomain renders `NOT ((f > 0) AND (f < 1))`: true
+// for every factor [holtWintersFactorRejected] rejects, and for NaN.
+func holtWintersFactorNotInDomain(f Frag) Frag {
+	return Not(Paren(And(Gt(f, InlineLit(0.0)), Lt(f, InlineLit(1.0)))))
 }
 
 // holtWintersFactor is one smoothing or trend factor as
@@ -646,17 +658,16 @@ func literalHoltWintersFactor(f float64) holtWintersFactor {
 }
 
 // computedHoltWintersFactor is a computed factor: its complement is the
-// `(1 - <scalar expr>)` shape only ClickHouse can evaluate, and its
-// NaN-ness is decided per row.
-func computedHoltWintersFactor(e chplan.Expr) holtWintersFactor {
+// `(1 - <scalar expr>)` shape only ClickHouse can evaluate. With
+// seedsNaN its seed decides its NaN-ness per row; without, the seed is
+// the slot itself, for a factor whose NaN the caller answers elsewhere.
+func computedHoltWintersFactor(e chplan.Expr, seedsNaN bool) holtWintersFactor {
 	f := Frag(func(b *Builder) { _ = b.Expr(e) })
-	return holtWintersFactor{
-		value:      f,
-		complement: Paren(Sub(InlineLit(1.0), f)),
-		seed: func(slot Frag) Frag {
-			return Call("if", Call("isNaN", f), BareIdent("nan"), slot)
-		},
+	seed := func(slot Frag) Frag { return slot }
+	if seedsNaN {
+		seed = func(slot Frag) Frag { return Call("if", Call("isNaN", f), BareIdent("nan"), slot) }
 	}
+	return holtWintersFactor{value: f, complement: Paren(Sub(InlineLit(1.0), f)), seed: seed}
 }
 
 // holtWintersValueFrag renders the per-window Holt-Winters value
