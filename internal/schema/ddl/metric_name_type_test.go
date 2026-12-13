@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -19,7 +21,7 @@ func TestMetricNameTypeTarget(t *testing.T) {
 	tables := func(types ...string) []metricNameTable {
 		out := make([]metricNameTable, 0, len(types))
 		for i, typ := range types {
-			out = append(out, metricNameTable{name: string(rune('a' + i)), typ: typ})
+			out = append(out, metricNameTable{name: string(rune('a' + i)), types: []string{typ}})
 		}
 		return out
 	}
@@ -35,6 +37,12 @@ func TestMetricNameTypeTarget(t *testing.T) {
 		{name: "collector_won_two", tables: tables(plainStringType, plainStringType, lcStringType), wantTarget: plainStringType, wantMixed: true},
 		{name: "minority_first_in_order", tables: tables(lcStringType, plainStringType, plainStringType), wantTarget: plainStringType, wantMixed: true},
 		{name: "tie_goes_to_first_table", tables: tables(plainStringType, lcStringType), wantTarget: plainStringType, wantMixed: true},
+		{
+			name: "hosts_disagree_on_one_table",
+			tables: append(tables(lcStringType, lcStringType),
+				metricNameTable{name: "split", types: []string{lcStringType, plainStringType}}),
+			wantTarget: lcStringType, wantMixed: true,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			target, mixed := metricNameTypeTarget(tt.tables)
@@ -214,34 +222,60 @@ func TestApplyWithConfig_MetricNameProbeFailureDoesNotFailApply(t *testing.T) {
 	}
 }
 
-// TestApplyWithConfig_DataShardReportsOnly pins the data-sharded layout's
-// check: it reads the Distributed wrappers after their CREATEs, warns on a
-// mixed set, and never retypes, even a minority nothing else reads.
-func TestApplyWithConfig_DataShardReportsOnly(t *testing.T) {
+// TestApplyWithConfig_DataShardRetypesLocalsThenWrappers pins the
+// data-sharded layout: the check votes over the `_local` union tables, retypes
+// the minority `_local` table ON CLUSTER before its ALTERs, and then retypes
+// the Distributed wrapper over it, after the wrapper CREATEs.
+func TestApplyWithConfig_DataShardRetypesLocalsThenWrappers(t *testing.T) {
+	cfg := Config{Database: "otel", Cluster: "prod", DataShardCount: 2}.withDefaults()
+	types := map[string]string{}
+	engines := map[string]string{}
+	for table, typ := range mixedTypes(cfg) {
+		types[table] = typ
+		engines[table] = distributedEngine
+		types[table+DataShardLocalSuffix] = typ
+	}
+	rc := &recordingConn{metricNameTypes: types, metricNameEngines: engines}
+	if err := ApplyWithConfig(context.Background(), rc, cfg, []Signal{Metrics}); err != nil {
+		t.Fatalf("ApplyWithConfig: %v", err)
+	}
+	sum := cfg.Tables.MetricsSum
+	want := []string{
+		"ALTER TABLE otel." + sum + DataShardLocalSuffix + " ON CLUSTER `prod` MODIFY COLUMN IF EXISTS `MetricName` LowCardinality(String)",
+		"ALTER TABLE otel." + sum + " ON CLUSTER `prod` MODIFY COLUMN IF EXISTS `MetricName` LowCardinality(String)",
+	}
+	if got := retypes(rc.execs); !slices.Equal(got, want) {
+		t.Fatalf("retypes = %v, want %v", got, want)
+	}
+	if at, firstAdd := statementIndex(rc.execs, want[0]), statementIndex(rc.execs, "ADD PROJECTION"); at > firstAdd {
+		t.Errorf("local retype at %d, want before the first ADD PROJECTION (%d)", at, firstAdd)
+	}
+	if at, wrapper := statementIndex(rc.execs, want[1]), statementIndex(rc.execs, "CREATE TABLE", "otel."+sum+" ", "Distributed"); wrapper < 0 || at < wrapper {
+		t.Errorf("wrapper retype at %d, want after the wrapper CREATE (%d)", at, wrapper)
+	}
+}
+
+// TestApplyWithConfig_DataShardLeavesWrappersWhileALocalIsLeft pins that the
+// wrappers keep their types while a `_local` union table could not be
+// retyped, so a wrapper never claims a type its local table lacks.
+func TestApplyWithConfig_DataShardLeavesWrappersWhileALocalIsLeft(t *testing.T) {
 	logs := captureWarnings(t)
 	cfg := Config{Database: "otel", Cluster: "prod", DataShardCount: 2}.withDefaults()
-	rc := &recordingConn{metricNameTypes: mixedTypes(cfg)}
+	sumLocal := cfg.Tables.MetricsSum + DataShardLocalSuffix
+	types := map[string]string{}
+	for table, typ := range mixedTypes(cfg) {
+		types[table] = typ
+		types[table+DataShardLocalSuffix] = typ
+	}
+	rc := &recordingConn{metricNameTypes: types, metricNameProjections: map[string][]string{sumLocal: {"proj_operator"}}}
 	if err := ApplyWithConfig(context.Background(), rc, cfg, []Signal{Metrics}); err != nil {
 		t.Fatalf("ApplyWithConfig: %v", err)
 	}
 	if got := retypes(rc.execs); len(got) != 0 {
-		t.Errorf("retyped a data-sharded table: %v", got)
+		t.Errorf("retyped with a blocked local table: %v", got)
 	}
-	if rc.queries == 0 {
-		t.Fatal("the data-sharded check never read the wrappers")
-	}
-	if want := "otel_metrics_sum: data-sharded layout, report only"; !strings.Contains(logs.String(), want) {
+	if want := sumLocal + ": read by projection proj_operator"; !strings.Contains(logs.String(), want) {
 		t.Errorf("warning lacks %q; log:\n%s", want, logs.String())
-	}
-	plan, err := planSignal(cfg, Metrics)
-	if err != nil {
-		t.Fatalf("planSignal: %v", err)
-	}
-	if plan.checkAt != len(plan.stmts) || !strings.Contains(plan.stmts[len(plan.stmts)-1], "Distributed") {
-		t.Errorf("data-sharded check at %d of %d statements, want after the last wrapper CREATE", plan.checkAt, len(plan.stmts))
-	}
-	if !slices.Equal(plan.metricNameCheck.tables, metricUnionTables(cfg)) {
-		t.Errorf("data-sharded check reads %v, want the wrappers %v", plan.metricNameCheck.tables, metricUnionTables(cfg))
 	}
 }
 
@@ -265,64 +299,222 @@ func TestApplyWithConfig_ConsistentMetricNameTypesAreUntouched(t *testing.T) {
 	}
 }
 
-// TestApplyWithConfig_NonSingleNodeLayoutsReportOnly pins that every layout
-// other than a single node only warns, even for an unblocked minority table.
-func TestApplyWithConfig_NonSingleNodeLayoutsReportOnly(t *testing.T) {
+// replicatedEngine is a ReplicatedMergeTree engine with explicit
+// coordinates.
+const replicatedEngine = "ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')"
+
+// TestApplyWithConfig_OnClusterMergeTreeRetypesBeforeALTERs pins an ON
+// CLUSTER layout of plain MergeTree tables: the probe reads every host, and the
+// retype runs ON CLUSTER right after the CREATEs, as on a single node.
+func TestApplyWithConfig_OnClusterMergeTreeRetypesBeforeALTERs(t *testing.T) {
+	cfg := Config{Database: "otel", Cluster: "prod"}.withDefaults()
+	rc := &recordingConn{metricNameTypes: mixedTypes(cfg)}
+	followUp, err := ApplyWithFollowUp(context.Background(), rc, cfg, []Signal{Metrics})
+	if err != nil {
+		t.Fatalf("ApplyWithFollowUp: %v", err)
+	}
+	want := []string{"ALTER TABLE otel." + cfg.Tables.MetricsSum + " ON CLUSTER `prod` MODIFY COLUMN IF EXISTS `MetricName` LowCardinality(String)"}
+	if got := retypes(rc.execs); !slices.Equal(got, want) {
+		t.Fatalf("retypes = %v, want %v", got, want)
+	}
+	if at, firstAdd := statementIndex(rc.execs, want[0]), statementIndex(rc.execs, "ADD PROJECTION"); at > firstAdd {
+		t.Errorf("retype at %d, want before the first ADD PROJECTION (%d)", at, firstAdd)
+	}
+	if !slices.ContainsFunc(rc.queryLog, func(q string) bool { return strings.Contains(q, "clusterAllReplicas") }) {
+		t.Errorf("the ON CLUSTER probe did not read every host: %v", rc.queryLog)
+	}
+	if tables := followUp.Tables(); len(tables) != 0 {
+		t.Errorf("follow-up = %v, want none for MergeTree tables", tables)
+	}
+}
+
+// TestApplyWithConfig_ReplicatedRetypeRunsLast pins the ReplicatedMergeTree
+// layouts: the minority table's own ALTERs are skipped and returned in the
+// follow-up, and its retype is the last statement of the metrics apply, so no
+// ALTER of the apply waits on its mutation.
+func TestApplyWithConfig_ReplicatedRetypeRunsLast(t *testing.T) {
 	for _, tt := range []struct {
-		name   string
-		cfg    Config
-		reason string
+		name    string
+		cfg     Config
+		cluster string
 	}{
-		{name: "on_cluster", cfg: Config{Database: "otel", Cluster: "prod"}, reason: "ON CLUSTER layout"},
 		{
 			name: "replicated_database",
 			cfg: Config{Database: "otel", Cluster: "prod", DatabaseEngine: DatabaseEngine{
 				Replicated: true, ReplicatedZooPath: "/clickhouse/databases/otel",
 			}},
-			reason: "Replicated database",
 		},
-		{
-			name:   "replicated_engine",
-			cfg:    Config{Database: "otel", Engine: "ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')"},
-			reason: "Replicated table engine",
-		},
+		{name: "on_cluster_replicated_engine", cfg: Config{Database: "otel", Cluster: "prod", Engine: replicatedEngine}, cluster: " ON CLUSTER `prod`"},
+		{name: "replicated_engine", cfg: Config{Database: "otel", Engine: replicatedEngine}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			logs := captureWarnings(t)
 			cfg := tt.cfg.withDefaults()
-			rc := &recordingConn{metricNameTypes: mixedTypes(cfg)}
-			if err := ApplyWithConfig(context.Background(), rc, cfg, All); err != nil {
-				t.Fatalf("ApplyWithConfig: %v", err)
+			sum := cfg.Tables.MetricsSum
+			rc := &recordingConn{metricNameTypes: mixedTypes(cfg), metricNameEngines: replicatedEngines(cfg)}
+			followUp, err := ApplyWithFollowUp(context.Background(), rc, cfg, []Signal{Metrics})
+			if err != nil {
+				t.Fatalf("ApplyWithFollowUp: %v", err)
 			}
-			if got := retypes(rc.execs); len(got) != 0 {
-				t.Errorf("retyped under a %s: %v", tt.reason, got)
+			want := "ALTER TABLE otel." + sum + tt.cluster + " MODIFY COLUMN IF EXISTS `MetricName` LowCardinality(String)"
+			if got := retypes(rc.execs); !slices.Equal(got, []string{want}) {
+				t.Fatalf("retypes = %v, want [%s]", got, want)
 			}
-			assertOtherSignalsApplied(t, cfg, rc.execs)
-			if want := "otel_metrics_sum: " + tt.reason + ", report only"; !strings.Contains(logs.String(), want) {
-				t.Errorf("warning lacks %q; log:\n%s", want, logs.String())
+			if at := statementIndex(rc.execs, want); at != len(rc.execs)-1 {
+				t.Errorf("retype at %d of %d statements, want the last", at, len(rc.execs))
+			}
+			stmts, err := RenderAll(cfg, []Signal{Metrics})
+			if err != nil {
+				t.Fatalf("RenderAll: %v", err)
+			}
+			var sumAlters []string
+			for _, stmt := range stmts {
+				if strings.HasPrefix(stmt, "ALTER TABLE otel."+sum+" ") {
+					sumAlters = append(sumAlters, stmt)
+				}
+			}
+			if len(sumAlters) == 0 {
+				t.Fatal("premise: the plan has no ALTER of the sum table")
+			}
+			for _, stmt := range sumAlters {
+				if slices.Contains(rc.execs, stmt) {
+					t.Errorf("the apply ran an ALTER of the table it retypes: %s", stmt)
+				}
+			}
+			if len(followUp.tables) != 1 || followUp.tables[0].table != sum || !slices.Equal(followUp.tables[0].statements, sumAlters) {
+				t.Errorf("follow-up = %+v, want %s with %v", followUp.tables, sum, sumAlters)
 			}
 		})
 	}
 }
 
-// TestApplyWithConfig_ReplicatedTableIsReportedNotRetyped covers a
-// single-node config next to a minority table some other writer created with
-// a replicated engine.
-func TestApplyWithConfig_ReplicatedTableIsReportedNotRetyped(t *testing.T) {
-	logs := captureWarnings(t)
-	cfg := Config{Database: "otel"}.withDefaults()
-	rc := &recordingConn{
-		metricNameTypes:   mixedTypes(cfg),
-		metricNameEngines: map[string]string{cfg.Tables.MetricsSum: "ReplicatedMergeTree"},
+// replicatedEngines reports every metrics table as ReplicatedMergeTree.
+func replicatedEngines(cfg Config) map[string]string {
+	engines := map[string]string{}
+	for table := range mixedTypes(cfg) {
+		engines[table] = replicatedMergeTreeEngine
 	}
-	if err := ApplyWithConfig(context.Background(), rc, cfg, []Signal{Metrics}); err != nil {
-		t.Fatalf("ApplyWithConfig: %v", err)
+	return engines
+}
+
+// TestApplyWithConfig_RunningMutationIsDeferredNotReissued covers an apply
+// that starts while an earlier retype's mutation still rewrites a
+// ReplicatedMergeTree table, whose type already matches: the apply must not
+// retype it again and must defer its ALTERs.
+func TestApplyWithConfig_RunningMutationIsDeferredNotReissued(t *testing.T) {
+	cfg := Config{Database: "otel", Cluster: "prod", Engine: replicatedEngine}.withDefaults()
+	sum := cfg.Tables.MetricsSum
+	types := mixedTypes(cfg)
+	types[sum] = lcStringType
+	rc := &recordingConn{
+		metricNameTypes:    types,
+		metricNameEngines:  replicatedEngines(cfg),
+		metricNameMutating: map[string][]string{sum: {""}},
+		mutatingReads:      1,
+	}
+	followUp, err := ApplyWithFollowUp(context.Background(), rc, cfg, All)
+	if err != nil {
+		t.Fatalf("ApplyWithFollowUp: %v", err)
 	}
 	if got := retypes(rc.execs); len(got) != 0 {
-		t.Errorf("retyped a ReplicatedMergeTree table: %v", got)
+		t.Errorf("retyped a table a MetricName mutation is rewriting: %v", got)
 	}
-	if want := "otel_metrics_sum: ReplicatedMergeTree engine, report only"; !strings.Contains(logs.String(), want) {
-		t.Errorf("warning lacks %q; log:\n%s", want, logs.String())
+	if statementIndex(rc.execs, "ALTER TABLE otel."+sum+" ") >= 0 {
+		t.Errorf("the apply altered %s while its mutation runs", sum)
+	}
+	if got := followUp.Tables(); !slices.Equal(got, []string{sum}) {
+		t.Errorf("follow-up tables = %v, want [%s]", got, sum)
+	}
+	assertOtherSignalsApplied(t, cfg, rc.execs)
+}
+
+// TestApplyWithConfig_ReportOnlyTables pins the tables the check reports and
+// never retypes: an engine other than MergeTree and ReplicatedMergeTree, and
+// a table whose hosts disagree on its type.
+func TestApplyWithConfig_ReportOnlyTables(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		engines map[string]string
+		other   map[string]string
+		want    string
+	}{
+		{
+			name:    "shared_engine",
+			engines: map[string]string{"otel_metrics_sum": "SharedMergeTree"},
+			want:    "otel_metrics_sum: SharedMergeTree engine, report only",
+		},
+		{
+			name:  "hosts_disagree",
+			other: map[string]string{"otel_metrics_sum": lcStringType},
+			want:  "otel_metrics_sum: hosts disagree on its type (LowCardinality(String), String), report only",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := captureWarnings(t)
+			cfg := Config{Database: "otel", Cluster: "prod"}.withDefaults()
+			rc := &recordingConn{metricNameTypes: mixedTypes(cfg), metricNameEngines: tt.engines, otherHostTypes: tt.other}
+			if err := ApplyWithConfig(context.Background(), rc, cfg, All); err != nil {
+				t.Fatalf("ApplyWithConfig: %v", err)
+			}
+			if got := retypes(rc.execs); len(got) != 0 {
+				t.Errorf("retyped a report-only table: %v", got)
+			}
+			assertOtherSignalsApplied(t, cfg, rc.execs)
+			if !strings.Contains(logs.String(), tt.want) {
+				t.Errorf("warning lacks %q; log:\n%s", tt.want, logs.String())
+			}
+		})
+	}
+}
+
+// TestFollowUpRun_WaitsForTheMutation drives a follow-up whose mutation runs
+// for two reads: the deferred ALTERs must not run before the mutation is
+// done, must run in order once it is, and the pending set is reported.
+func TestFollowUpRun_WaitsForTheMutation(t *testing.T) {
+	const sum = "otel_metrics_sum"
+	held := []string{"ALTER TABLE otel.otel_metrics_sum ADD PROJECTION IF NOT EXISTS a", "ALTER TABLE otel.otel_metrics_sum ADD INDEX IF NOT EXISTS b"}
+	rc := &recordingConn{metricNameMutating: map[string][]string{sum: {""}}, mutatingReads: 2}
+	var reports [][]string
+	f := FollowUp{cfg: Config{Database: "otel"}, tables: []deferredTable{{table: sum, statements: held}}, poll: time.Millisecond}
+	f.Run(context.Background(), rc, func(pending []string) {
+		reports = append(reports, pending)
+		if pending != nil && len(rc.execs) != 0 {
+			t.Errorf("deferred ALTERs ran while the mutation was pending: %v", rc.execs)
+		}
+	})
+	if !slices.Equal(rc.execs, held) {
+		t.Errorf("execs = %v, want %v", rc.execs, held)
+	}
+	want := [][]string{{sum}, {sum}, nil}
+	if !slices.EqualFunc(reports, want, slices.Equal) {
+		t.Errorf("reports = %v, want %v", reports, want)
+	}
+	if rc.mutationReads != 3 {
+		t.Errorf("mutation reads = %d, want 3", rc.mutationReads)
+	}
+}
+
+// TestFollowUpRun_RetriesAFailedALTER pins that a deferred ALTER that fails
+// is retried on the next read, and that a column-statistics refusal does not
+// count as a failure.
+func TestFollowUpRun_RetriesAFailedALTER(t *testing.T) {
+	const sum = "otel_metrics_sum"
+	stmts := []string{"ALTER TABLE otel.otel_metrics_sum ADD STATISTICS IF NOT EXISTS s", "ALTER TABLE otel.otel_metrics_sum ADD PROJECTION IF NOT EXISTS a"}
+	rc := &recordingConn{execErr: map[string]error{
+		"ADD STATISTICS": errors.New("code: 344, statistics are not supported (SUPPORT_IS_DISABLED)"),
+		"ADD PROJECTION": errors.New("code: 159, timeout"),
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var reports int
+	f := FollowUp{cfg: Config{Database: "otel"}, tables: []deferredTable{{table: sum, statements: stmts}}, poll: time.Millisecond}
+	f.Run(ctx, rc, func(pending []string) {
+		reports++
+		if reports == 2 {
+			delete(rc.execErr, "ADD PROJECTION")
+		}
+	})
+	if got := statementIndex(rc.execs, "ADD PROJECTION"); got < 0 || len(rc.execs) != 3*len(stmts) {
+		t.Errorf("execs = %v, want the ALTERs run three times, the last time with no error", rc.execs)
 	}
 }
 
@@ -396,5 +588,24 @@ func TestProjectionNames(t *testing.T) {
 				t.Errorf("projectionNames = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestMetricNameMutationPattern pins the pattern against the retype's
+// system.mutations.command as 24.8 and 26.8 report it, and against commands
+// that do not retype MetricName.
+func TestMetricNameMutationPattern(t *testing.T) {
+	pattern := regexp.MustCompile(metricNameMutationPattern)
+	for command, want := range map[string]bool{
+		"MODIFY COLUMN IF EXISTS `MetricName` LowCardinality(String)":   true, // 24.8
+		"(MODIFY COLUMN IF EXISTS `MetricName` LowCardinality(String))": true, // 26.8
+		"(MODIFY COLUMN `MetricName` String)":                           true, // the runbook's form
+		"(MODIFY COLUMN `MetricNameX` String)":                          false,
+		"(MODIFY COLUMN `MetricUnit` LowCardinality(String))":           false,
+		"(MATERIALIZE PROJECTION proj_series)":                          false,
+	} {
+		if got := pattern.MatchString(command); got != want {
+			t.Errorf("pattern matches %q = %v, want %v", command, got, want)
+		}
 	}
 }

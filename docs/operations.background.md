@@ -1598,27 +1598,61 @@ the new type, and the follow-up `ADD PROJECTION IF NOT EXISTS`, `ADD INDEX`
 and `ADD STATISTICS` statements of the same apply returned at once with the
 mutation still pending.
 
-**Only a single-node layout is retyped.** `alter_sync=0` frees only the
-`MODIFY COLUMN` itself. On `ReplicatedMergeTree`, on 24.8.14 and 26.8.54 with
-a Keeper, the next `ALTER` on the same table waits for the retype's mutation:
+**On `ReplicatedMergeTree` the retype runs last and the table's own `ALTER`s
+wait for a follow-up.** `alter_sync=0` frees only the `MODIFY COLUMN` itself.
+On `ReplicatedMergeTree`, on 24.8.14 and 26.8.54 with a Keeper, the next
+`ALTER` on the same table waits for the retype's mutation:
 
 - under `ON CLUSTER` with merges stopped, the apply's `ADD PROJECTION` held it
   for 3 minutes until it failed with code 159 (`distributed_ddl_task_timeout`),
-  with the host's distributed-DDL queue blocked behind it;
+  with the host's distributed-DDL queue blocked behind it: a later
+  `CREATE TABLE IF NOT EXISTS … ON CLUSTER` of an unrelated table timed out
+  with code 159 too, until merges ran again;
 - in a `Replicated` database, the apply ran into its context deadline on the
-  same `ADD PROJECTION`;
+  same `ADD PROJECTION`, while `CREATE`s of other tables in the database
+  still returned at once;
 - with merges running over 80 M rows, the `ADD PROJECTION` took 26 s and
   returned the second the mutation finished;
 - a plain-SQL `ALTER` sent right after an `alter_sync=0` retype failed with
   code 517 ("Metadata on replica is not up to date").
 
-Each of those leaves readiness pending and the logs and traces DDL unrun,
-which the check must never cause. Under `ON CLUSTER` there is a second
-problem: the probe reads this host's `system` tables only, so a retype sent
-`ON CLUSTER` could change a host whose tables already agreed and leave it
-mixed. A replicated or clustered layout therefore only reports, and so does
-any table whose live engine is not plain `MergeTree`, whatever the config
-says, since another writer may have created it with a replicated engine.
+The order cannot simply be swapped: the catalog projections read
+`MetricName`, so a retype after them fails with code 524. So the apply
+leaves the retyped table without its own `ALTER`s and retypes it after
+every other metrics statement, and a follow-up adds the `ALTER`s once
+`system.mutations` shows the mutation done on every host. It must wait for
+every host, not this one: an `ON CLUSTER` `ALTER` that reaches a host still
+mutating blocks that host's distributed-DDL queue, and with it the next
+apply's `CREATE`s. With the retype held to the end, the apply and `/readyz`
+never wait on the mutation; queries answer as soon as the new type is
+committed, and only the minority table's catalog projections arrive late.
+A projection only speeds reads, so that is the cost.
+
+The follow-up runs in the serving process rather than in the apply because
+the apply's own connection closes when it returns, and because readiness
+must not depend on how long the rewrite takes. A restart loses nothing: the
+next apply sees the mutation still running (`system.mutations`, not done),
+does not start a second one, and defers the table's `ALTER`s again; once the
+mutation is done, the next apply adds them itself. A second retype was never
+issued in the tests even when the apply reran mid-mutation. `system.mutations`
+reports the retype's command as
+``MODIFY COLUMN IF EXISTS `MetricName` LowCardinality(String)`` on 24.8 and
+the same in parentheses on 26.8.
+
+The engine decides, not the layout. A `MergeTree` table keeps the
+single-node order even under `ON CLUSTER`: its `ALTER`s do not wait on the
+mutation. A table that a `Replicated` database created with
+`ENGINE = MergeTree` stays a plain `MergeTree`, and its `ADD PROJECTION`
+returned at once with the retype's mutation stalled. Any other engine,
+`SharedMergeTree` among them, is reported, since its waiting behaviour was
+not measured.
+
+**A clustered probe reads every host.** One host's `system` tables show only
+its own tables, so a retype sent `ON CLUSTER` on their evidence could change
+a host whose tables already agreed and leave it mixed. With a cluster
+configured, the probe reads `clusterAllReplicas`. A table whose hosts
+disagree on its type or engine is reported rather than retyped: one `ON
+CLUSTER` statement cannot give two hosts two different answers.
 
 **Only `String` and `LowCardinality(String)` are converted.** Every value of
 one converts to the other, so the mutation cannot fail. Other types can: on
@@ -1637,16 +1671,17 @@ pattern match over the whole statement found a projection named `fake` in a
 table `COMMENT 'xx PROJECTION fake ('`, and returned quoted names with their
 backticks.
 
-**The data-sharded layout only reports.** `merge()` there reads the
-`Distributed` wrappers, and each wrapper copied its column types from its
-`<table>_local` table when it was created. A consistent retype would have to
-change every shard's `_local` table and then every wrapper, but one node's
-system tables show only its own `_local` tables, and collectors are expected
-to write to `_local` directly, so a node cannot tell what the other shards
-hold. The check reads the wrappers, warns when they disagree, and leaves the
-repair to the runbook, which was run against a single-shard cluster with a
-Keeper on 24.8 and 26.8 (on 24.8, `merge()` over `Distributed` tables refuses
-`PREWHERE` outright, mixed types or not).
+**The data-sharded layout retypes the `_local` tables, then the wrappers.**
+`merge()` there reads the `Distributed` wrappers, and each wrapper copied
+its column types from its `<table>_local` table when it was created. So the
+vote and the retype run on the `_local` tables, read on every host through
+`clusterAllReplicas`, and each wrapper is retyped afterwards to the type the
+three `_local` tables now share. A wrapper `ALTER` changes metadata only: on
+24.8 and 26.8 it returned in under half a second with the `_local` table's
+merges stopped, and the wrapper read the retyped `_local` table at once. A
+wrapper is left alone while any `_local` union table keeps another type, so a
+wrapper never claims a type its table lacks. On 24.8, `merge()` over
+`Distributed` tables refuses `PREWHERE` outright, mixed types or not.
 
 **The runbook was run as printed.** Plain database, `ON CLUSTER`, and a
 `Replicated` database, on 24.8.14 and 26.8.54: the `merge()` query failed with

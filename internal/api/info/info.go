@@ -253,6 +253,11 @@ type Options struct {
 	// hook has completed. When nil, true is reported.
 	SchemaReady func() bool
 
+	// MetricNameRetypesPending reports the metrics tables whose schema ALTERs
+	// wait on a running MetricName retype mutation. When nil, none are
+	// reported.
+	MetricNameRetypesPending func() []string
+
 	// Ready reports overall readiness using the SAME condition /readyz uses
 	// (CH reachable AND schema present AND schema ready). When nil, false is
 	// reported.
@@ -278,6 +283,7 @@ type Handler struct {
 	reachable                  func(ctx context.Context) bool
 	breaker                    func() string
 	schemaReady                func() bool
+	metricNameRetypesPending   func() []string
 	ready                      func(ctx context.Context) bool
 	start                      time.Time
 	pingTimeout                time.Duration
@@ -301,6 +307,7 @@ func New(opts Options) *Handler {
 		reachable:                  opts.Reachable,
 		breaker:                    opts.Breaker,
 		schemaReady:                opts.SchemaReady,
+		metricNameRetypesPending:   opts.MetricNameRetypesPending,
 		ready:                      opts.Ready,
 		start:                      opts.StartTime,
 		pingTimeout:                opts.PingTimeout,
@@ -329,6 +336,9 @@ type clickHouseInfo struct {
 	Reachable               bool   `json:"reachable"`
 	Breaker                 string `json:"breaker"`
 	SchemaReady             bool   `json:"schemaReady"`
+	// MetricNameRetypesPending names the metrics tables whose schema ALTERs
+	// wait on a running MetricName retype mutation; empty when none do.
+	MetricNameRetypesPending []string `json:"metricNameRetypesPending"`
 }
 
 // optimizationsInfo is the nested "optimizations" object of the /info body.
@@ -432,15 +442,16 @@ func (h *Handler) snapshotResponse(ctx context.Context) infoResponse {
 		UptimeSeconds: int64(h.uptime().Seconds()),
 		Heads:         h.snap.Heads,
 		ClickHouse: clickHouseInfo{
-			Address:                 h.snap.CHAddress,
-			Database:                h.snap.CHDatabase,
-			ServerVersion:           opts.ServerVersion,
-			ServerVersionSource:     opts.ServerVersionSource,
-			MinimumSupportedVersion: opts.MinimumSupportedVersion,
-			UnsupportedNodes:        opts.UnsupportedNodes,
-			Reachable:               h.reachableNow(pingCtx),
-			Breaker:                 h.breakerNow(),
-			SchemaReady:             h.schemaReadyNow(),
+			Address:                  h.snap.CHAddress,
+			Database:                 h.snap.CHDatabase,
+			ServerVersion:            opts.ServerVersion,
+			ServerVersionSource:      opts.ServerVersionSource,
+			MinimumSupportedVersion:  opts.MinimumSupportedVersion,
+			UnsupportedNodes:         opts.UnsupportedNodes,
+			Reachable:                h.reachableNow(pingCtx),
+			Breaker:                  h.breakerNow(),
+			SchemaReady:              h.schemaReadyNow(),
+			MetricNameRetypesPending: h.metricNameRetypesPendingNow(),
 		},
 		Optimizations: optimizationsInfo{
 			Selection: h.snap.OptSelection,
@@ -558,6 +569,19 @@ func (h *Handler) breakerNow() string {
 		return "closed"
 	}
 	return h.breaker()
+}
+
+// metricNameRetypesPendingNow reads the metrics tables whose schema ALTERs
+// wait on a MetricName retype; an empty list, never null, when none do or
+// the reader is unwired.
+func (h *Handler) metricNameRetypesPendingNow() []string {
+	if h.metricNameRetypesPending == nil {
+		return []string{}
+	}
+	if pending := h.metricNameRetypesPending(); pending != nil {
+		return pending
+	}
+	return []string{}
 }
 
 func (h *Handler) schemaReadyNow() bool {
