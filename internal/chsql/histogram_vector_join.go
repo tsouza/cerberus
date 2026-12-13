@@ -6,11 +6,12 @@ import (
 	"github.com/tsouza/cerberus/internal/chplan"
 )
 
-// emitHistogramVectorJoin renders group_left()/group_right() (many-to-one)
-// and one-to-one on()/ignoring() matching between two histogram-valued
-// operands as a real INNER JOIN — see chplan.HistogramVectorJoin's doc for
-// why the default one-to-one path's UnionAll+Aggregate `count() = 2` shape
-// cannot express either.
+// emitHistogramVectorJoin renders group_left()/group_right() (many-to-one),
+// one-to-one on()/ignoring() matching, and default matching of an operand
+// whose series can differ in their metric name alone between two
+// histogram-valued operands as a real INNER JOIN — see
+// chplan.HistogramVectorJoin's doc for why the default one-to-one path's
+// UnionAll+Aggregate `count() = 2` shape cannot express them.
 //
 // Mirrors emitVectorJoin's per-side role split (vector_join.go): the
 // "many" role keeps per-series granularity — unlike VectorJoin's
@@ -33,7 +34,7 @@ func (e *emitter) emitHistogramVectorJoin(j *chplan.HistogramVectorJoin) error {
 	if err := e.validateHistogramVectorJoinCols(j); err != nil {
 		return err
 	}
-	collision := newManyCollision(j.Card, j.Include, false, false)
+	collision := newManyCollision(j.Card, j.Include, manySideVaries(j.Match.Names, j.Card), j.DropsName)
 	leftRole, rightRole := collisionRoles(j.Card, collision)(histogramVectorJoinRoles(j))
 	leftGuard, rightGuard := joinGuardRoles(leftRole, rightRole, j.Card)
 
@@ -74,8 +75,6 @@ func (e *emitter) validateHistogramVectorJoinCols(j *chplan.HistogramVectorJoin)
 		return fmt.Errorf("%w: HistogramVectorJoin.MetricNameColumn unset", ErrUnsupported)
 	case j.TimestampColumn == "":
 		return fmt.Errorf("%w: HistogramVectorJoin.TimestampColumn unset", ErrUnsupported)
-	case j.Card == chplan.CardOneToOne && len(j.Match.Labels) == 0 && !j.Match.On:
-		return fmt.Errorf("%w: HistogramVectorJoin one-to-one matching needs on() or ignoring()", ErrUnsupported)
 	}
 	return nil
 }
@@ -83,14 +82,18 @@ func (e *emitter) validateHistogramVectorJoinCols(j *chplan.HistogramVectorJoin)
 // histogramVectorJoinRoles resolves the per-side aggregation roles —
 // CardManyToOne (`group_left`) → Left is many, Right is one.
 // CardOneToMany (`group_right`) → Right is many, Left is one.
-// CardOneToOne, which validateHistogramVectorJoinCols admits only with an
-// on()/ignoring() match, collapses both sides to their match keys.
+// CardOneToOne with an on()/ignoring() match collapses both sides to their
+// match keys; under default matching a side collapses only where its
+// series can differ in their metric name alone ([defaultMatchRole]).
 func histogramVectorJoinRoles(j *chplan.HistogramVectorJoin) (sideRole, sideRole) {
 	switch j.Card {
 	case chplan.CardManyToOne:
 		return roleMany, roleOne
 	case chplan.CardOneToMany:
 		return roleOne, roleMany
+	}
+	if len(j.Match.Labels) == 0 && !j.Match.On {
+		return defaultMatchRole(j.Match.Names.LeftVaries), defaultMatchRole(j.Match.Names.RightVaries)
 	}
 	return roleOne, roleOne
 }

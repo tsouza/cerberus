@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 
@@ -44,6 +45,12 @@ func TestClassifyRefusal(t *testing.T) {
 				Cause: &clickhouse.Exception{Code: 307, Name: "TOO_MANY_BYTES", Message: bytesLimit},
 			}),
 			want: httperr.Refusal{Kind: httperr.RefusalReadLimit, Limit: bytesLimit},
+			ok:   true,
+		},
+		{
+			name: "code 201 is a quota",
+			err:  fmt.Errorf("engine: execute: chclient: rows.Err: %w", testQuota),
+			want: httperr.Refusal{Kind: httperr.RefusalQuota, Quota: testQuota},
 			ok:   true,
 		},
 		{
@@ -97,5 +104,38 @@ func TestReadLimitMessage(t *testing.T) {
 	const want = "query processing would read too much data: ClickHouse refused the query: " + limit
 	if got != want {
 		t.Fatalf("ReadLimitMessage = %q; want %q", got, want)
+	}
+}
+
+// testQuota is a quota refusal (code 201) whose interval ends at
+// testQuotaEnd.
+var testQuota = &chclient.QuotaError{
+	Resource: "read_bytes = 1046544/100",
+	Interval: "3600s",
+	End:      testQuotaEnd,
+	Cause:    &clickhouse.Exception{Code: 201, Name: "QUOTA_EXCEEDED", Message: "Quota for user `qtest` for 3600s has been exceeded"},
+}
+
+var testQuotaEnd = time.Date(2026, 12, 12, 23, 0, 0, 0, time.UTC)
+
+// TestQuotaMessageAndRetryAfter pins the shared client-facing text of a
+// quota refusal — the class, the resource over its limit and the interval,
+// never the user — and its Retry-After, the seconds to the interval's end.
+func TestQuotaMessageAndRetryAfter(t *testing.T) {
+	t.Parallel()
+	r := httperr.Refusal{Kind: httperr.RefusalQuota, Quota: testQuota}
+	const want = "query processing exceeded a quota: ClickHouse refused the query: read_bytes = 1046544/100 in an interval of 3600s"
+	if got := httperr.QuotaMessage(r); got != want {
+		t.Fatalf("QuotaMessage = %q; want %q", got, want)
+	}
+	if got := httperr.QuotaRetryAfterSeconds(r, testQuotaEnd.Add(-10*time.Minute)); got != 600 {
+		t.Fatalf("QuotaRetryAfterSeconds = %d; want 600", got)
+	}
+	unparsed := httperr.Refusal{Kind: httperr.RefusalQuota, Quota: &chclient.QuotaError{Resource: "QUOTA_EXCEEDED (code 201)"}}
+	if got := httperr.QuotaMessage(unparsed); got != "query processing exceeded a quota: ClickHouse refused the query: QUOTA_EXCEEDED (code 201)" {
+		t.Fatalf("QuotaMessage of an unparsed refusal = %q", got)
+	}
+	if got := httperr.QuotaRetryAfterSeconds(unparsed, testQuotaEnd); got != 0 {
+		t.Fatalf("QuotaRetryAfterSeconds of a refusal with no end = %d; want 0", got)
 	}
 }

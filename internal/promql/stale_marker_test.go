@@ -164,10 +164,10 @@ func TestStaleMarkers_BucketLayoutIsTimeBounded(t *testing.T) {
 		{name: "instant regex", query: `{__name__=~"http_duration_seconds_bucket"}`, earliest: end.Add(-instantLookback)},
 		{name: "range", query: `http_duration_seconds_bucket`, rangeMode: true, earliest: start.Add(-instantLookback), literal: true},
 		{name: "range at", query: `http_duration_seconds_bucket @ 1767225600`, rangeMode: true, earliest: start.Add(-instantLookback)},
-		{name: "instant subquery", query: `max_over_time(http_duration_seconds_bucket[10m:1m])`, earliest: end.Add(-10*time.Minute - subqueryStalenessLookback)},
-		{name: "range subquery", query: `max_over_time(http_duration_seconds_bucket[10m:1m])`, rangeMode: true, earliest: start.Add(-10*time.Minute - subqueryStalenessLookback), literal: true},
-		{name: "instant label_replace subquery", query: `max_over_time(label_replace(http_duration_seconds_bucket, "x", "y", "", "")[10m:1m])`, earliest: end.Add(-10*time.Minute - subqueryStalenessLookback)},
-		{name: "range label_replace subquery", query: `max_over_time(label_replace(http_duration_seconds_bucket, "x", "y", "", "")[10m:1m])`, rangeMode: true, earliest: start.Add(-10*time.Minute - subqueryStalenessLookback), literal: true},
+		{name: "instant subquery", query: `max_over_time(http_duration_seconds_bucket[10m:1m])`, earliest: end.Add(-10*time.Minute - instantLookback)},
+		{name: "range subquery", query: `max_over_time(http_duration_seconds_bucket[10m:1m])`, rangeMode: true, earliest: start.Add(-10*time.Minute - instantLookback), literal: true},
+		{name: "instant label_replace subquery", query: `max_over_time(label_replace(http_duration_seconds_bucket, "x", "y", "", "")[10m:1m])`, earliest: end.Add(-10*time.Minute - instantLookback)},
+		{name: "range label_replace subquery", query: `max_over_time(label_replace(http_duration_seconds_bucket, "x", "y", "", "")[10m:1m])`, rangeMode: true, earliest: start.Add(-10*time.Minute - instantLookback), literal: true},
 	}
 	s := schema.DefaultOTelMetrics()
 	s.FlagsColumnProbed = true

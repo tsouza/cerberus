@@ -339,7 +339,7 @@ func TestFitBinary_EmptyOperands(t *testing.T) {
 func TestPromSelectorHint_SubqueryOffset(t *testing.T) {
 	ev := promEval{req: &[2]int64{10_000_000, 20_000_000}, sums: promReadSums{off: time.Hour, rng: time.Minute}}
 	want := [2]int64{10_000_000 - 3_600_000 - 60_000 - (300_000 - 1), 20_000_000 - 3_600_000}
-	if got := promSelectorHint(ev, &parser.VectorSelector{}, 0); got != want {
+	if got := promSelectorHint(ev, &parser.VectorSelector{}, 0, instantLookback); got != want {
 		t.Fatalf("promSelectorHint = %v, want %v", got, want)
 	}
 }

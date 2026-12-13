@@ -502,6 +502,11 @@ type Client struct {
 	// min'd, via WithQueryTimeout). 0 = setting not sent.
 	queryTimeout time.Duration
 
+	// serverTZ is the ClickHouse server's time zone, which a quota
+	// refusal's interval end is printed in (wrapQuota). Resolved on first
+	// need and shared by pointer across every ForHead view.
+	serverTZ *serverTimezone
+
 	// cursorDecoder is the cursor-decode strategy resolved ONCE at boot and
 	// ALWAYS non-nil — QueryCursor dispatches to it with no branch. The default
 	// is the concrete rowDecoder (the clickhouse-go/v2 row path). When the
@@ -849,6 +854,7 @@ func assembleClientFromConn(cfg Config, conn driver.Conn, m *connMetrics) *Clien
 		dataShardFanoutGate: dataShardFanoutGate,
 		dataShardFanoutCap:  dataShardFanoutCap,
 		queryTimeout:        cfg.QueryTimeout,
+		serverTZ:            &serverTimezone{},
 
 		conditionCacheDisabled: new(atomic.Bool),
 		rejections:             newGlobalRejectionReporter(),
@@ -1347,6 +1353,7 @@ func newWithConn(conn driver.Conn) *Client {
 	def, registry := buildBreakers(false, 0, 0, 0, nil)
 	c := &Client{
 		conn: conn, br: def, breakers: registry,
+		serverTZ:               &serverTimezone{},
 		conditionCacheDisabled: new(atomic.Bool),
 		rejections:             newRejectionReporter(nil),
 	}

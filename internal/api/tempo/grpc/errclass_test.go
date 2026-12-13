@@ -37,6 +37,8 @@ func TestGRPCStatusFor(t *testing.T) {
 		{"drain-bytes", &chclient.DrainByteBudgetError{Limit: 256 << 20}, codes.ResourceExhausted},
 		{"too-many-samples", &chclient.TooManySamplesError{Limit: 3}, codes.ResourceExhausted},
 		{"memory-limit", &chclient.MemoryLimitError{Limit: 1 << 30}, codes.ResourceExhausted},
+		{"quota", &chclient.QuotaError{Resource: "read_bytes = 1046544/100", Interval: "3600s"}, codes.ResourceExhausted},
+		{"quota/execute-wrapped", fmt.Errorf("engine: execute: %w", &chclient.QuotaError{Resource: "queries = 2/1"}), codes.ResourceExhausted},
 		{"parse-stage", fmt.Errorf("%w: bad traceql", tempo.ErrParseStage), codes.InvalidArgument},
 		{"lower-stage", fmt.Errorf("%w: unsupported", tempo.ErrLowerStage), codes.InvalidArgument},
 		{"emit-stage", errors.New("engine: emit: boom"), codes.Internal},

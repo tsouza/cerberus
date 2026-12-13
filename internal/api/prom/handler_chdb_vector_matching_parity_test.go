@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tsouza/cerberus/internal/api/format"
 	"github.com/tsouza/cerberus/internal/chclienttest"
 	oracle "github.com/tsouza/cerberus/test/spec/parityoracle/promql"
 )
@@ -77,8 +78,13 @@ func vmSeriesSet() []vmSeedSeries {
 		{map[string]string{"__name__": "hdup_exp_hist", "job": "x", "i": "1"}, 0, 0, firstWindow, true, nil},
 		{map[string]string{"__name__": "hdup_exp_hist", "job": "x", "i": "2"}, 0, 0, firstWindow, true, nil},
 		{map[string]string{"__name__": "ha_exp_hist", "job": "y"}, 0, 0, firstWindow, true, nil},
-		// hb_exp_hist is alone in {job="x"}.
+		// hb_exp_hist is alone in {job="x"}; hc_exp_hist differs from it
+		// only in its metric name.
 		{map[string]string{"__name__": "hb_exp_hist", "job": "x"}, 0, 0, firstWindow, true, nil},
+		{map[string]string{"__name__": "hc_exp_hist", "job": "x"}, 0, 0, firstWindow, true, nil},
+		// hsp_exp_hist is stored under two OTel spellings of one
+		// Prometheus name.
+		{map[string]string{"__name__": "hsp_exp_hist", "job": "x"}, 0, 0, firstWindow, true, []string{"hsp.exp_hist"}},
 		// nm_a and nm_b differ only in their metric name.
 		{map[string]string{"__name__": "nm_a", "job": "x"}, 1, 0, firstWindow, false, nil},
 		{map[string]string{"__name__": "nm_b", "job": "x"}, 2, 0, firstWindow, false, nil},
@@ -94,9 +100,15 @@ func vmSeriesSet() []vmSeedSeries {
 // seed, so both backends read one source of truth.
 func vmSeed(t *testing.T) (string, []oracle.Series) {
 	t.Helper()
+	return vmSeedOf(t, vmSeriesSet())
+}
+
+// vmSeedOf renders set as the oracle's input and as the chDB seed.
+func vmSeedOf(t *testing.T, set []vmSeedSeries) (string, []oracle.Series) {
+	t.Helper()
 	var rows, histRows []string
 	var series []oracle.Series
-	for _, s := range vmSeriesSet() {
+	for _, s := range set {
 		attrs := make([]string, 0, len(s.labels))
 		keys := make([]string, 0, len(s.labels))
 		for k := range s.labels {
@@ -164,7 +176,8 @@ type vmQuery struct {
 // name, #4793, and through one-to-one histogram merges, #4795),
 // group_left/group_right include labels (#4219), colliding group_x result
 // label sets (#4802), comparison metric-name retention (#4220), matching on
-// the metric name (#4803) and range native-histogram group_x (#4794). Every case answers
+// the metric name (#4803), range native-histogram group_x (#4794) and the
+// metric-name identity of native-histogram joins (#4815). Every case answers
 // what the reference answers, or fails with 422 exactly when the
 // reference fails.
 func TestVectorMatchingParity_ChDB(t *testing.T) {
@@ -307,6 +320,37 @@ func TestVectorMatchingParity_ChDB(t *testing.T) {
 		`hdup_exp_hist + on(job) group_left hb_exp_hist`,
 		`hb_exp_hist + on(job) group_right hdup_exp_hist`,
 		`hdup_exp_hist == on(job) group_left hb_exp_hist`,
+		// #4815: the native-histogram joins tell apart two series that
+		// differ only in __name__, float operands and histogram operands
+		// alike, and read one metric stored under two OTel spellings as one
+		// series.
+		`{__name__=~"nm_a|nm_b"} * on(job) group_left hb_exp_hist`,
+		`{__name__=~"nm_a|nm_b"} * hb_exp_hist`,
+		`{__name__=~"nm_a|nm_b"} * on(job) hb_exp_hist`,
+		`hb_exp_hist * on(job) group_right {__name__=~"nm_a|nm_b"}`,
+		`hb_exp_hist * {__name__=~"nm_a|nm_b"}`,
+		`(hb_exp_hist or on(__name__) hc_exp_hist) + hb_exp_hist`,
+		`(hb_exp_hist or on(__name__) hc_exp_hist) + on(job) hb_exp_hist`,
+		`(hb_exp_hist or on(__name__) hc_exp_hist) + on(job) group_left hb_exp_hist`,
+		`(hb_exp_hist or on(__name__) hc_exp_hist) + on(__name__) hb_exp_hist`,
+		`hb_exp_hist + (hb_exp_hist or on(__name__) hc_exp_hist)`,
+		`(hb_exp_hist or on(__name__) hc_exp_hist) * on(job) dup_c`,
+		`(hb_exp_hist or on(__name__) hc_exp_hist) * dup_c`,
+		`(hb_exp_hist or on(__name__) hc_exp_hist) == hb_exp_hist`,
+		`(hb_exp_hist or on(__name__) hc_exp_hist) == bool hb_exp_hist`,
+		`(hb_exp_hist or on(__name__) hc_exp_hist) == on(job) group_left hb_exp_hist`,
+		`(hb_exp_hist or on(__name__) hc_exp_hist) </ dup_c`,
+		`(hb_exp_hist or on(__name__) hc_exp_hist) </ on(job) group_left dup_c`,
+		`hsp_exp_hist + hb_exp_hist`,
+		`hsp_exp_hist + on(job) group_left hb_exp_hist`,
+		`hsp_exp_hist * on(job) group_left dup_c`,
+		`dup_c * on(job) group_right hsp_exp_hist`,
+		`sp_m * hb_exp_hist`,
+		`hb_exp_hist * on(job) group_left sp_m`,
+		// #4790: left-hand duplicates that match nothing answer; a
+		// right-hand duplicate fails.
+		`label_replace(dup_b, "job", "same", "", "") + on(job) vector(1)`,
+		`vector(1) + on(job) label_replace(dup_b, "job", "same", "", "")`,
 	}
 	var queries []vmQuery
 	for _, expr := range exprs {
@@ -365,13 +409,25 @@ func assertVectorMatchingParity(t *testing.T, baseURL string, series []oracle.Se
 		if sample.Histogram != nil {
 			value = vmHistogramValue(t, sample.Histogram)
 		}
-		want = append(want, vmRecord(t, sample.Labels, sample.TMillis, value))
+		want = append(want, vmRecord(t, wireLabelSpelling(sample.Labels), sample.TMillis, value))
 	}
 	slices.Sort(want)
 	got := vmWireRecords(t, body, q.step > 0)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%s:\n cerberus  %v\n reference %v", q.expr, got, want)
 	}
+}
+
+// wireLabelSpelling is labels with each name spelled as cerberus spells a
+// stored label name on the wire: in the Prometheus label grammar, a dot
+// written as an underscore (docs/operations.md § "Prometheus
+// resource-attribute labels").
+func wireLabelSpelling(labels map[string]string) map[string]string {
+	out := make(map[string]string, len(labels))
+	for name, value := range labels {
+		out[format.OTelToPromLabel(name)] = value
+	}
+	return out
 }
 
 func vmRecord(t *testing.T, labels map[string]string, stamp int64, value string) string {

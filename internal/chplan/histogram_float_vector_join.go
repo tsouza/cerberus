@@ -105,6 +105,13 @@ type HistogramFloatVectorJoin struct {
 	// output labels do not (see the type doc).
 	LeftIsRHS bool
 
+	// DropsName reports whether the operation drops the "many" operand's
+	// metric name from its result (a scaling `*` / `/` does, a trim does
+	// not), which decides whether two "many" series that differ in their
+	// name alone produce one result label set. Match.Names reads Left as
+	// the histogram operand and Right as the float one.
+	DropsName bool
+
 	MetricNameColumn string
 	AttributesColumn string
 	TimestampColumn  string
@@ -120,7 +127,7 @@ func (j *HistogramFloatVectorJoin) Equal(other Node) bool {
 	if !ok {
 		return false
 	}
-	if !j.Match.Equal(o.Match) || j.StepAligned != o.StepAligned || j.LeftIsRHS != o.LeftIsRHS {
+	if !j.Match.Equal(o.Match) || j.StepAligned != o.StepAligned || j.LeftIsRHS != o.LeftIsRHS || j.DropsName != o.DropsName {
 		return false
 	}
 	if j.Card != o.Card || !slices.Equal(j.Include, o.Include) {

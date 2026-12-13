@@ -3,6 +3,7 @@ package httperr
 import (
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -31,6 +32,13 @@ const (
 	// whose matching key is not unique on the side that must carry one
 	// series per key.
 	RefusalManyToManyMatch
+	// RefusalQuota is a quota of the ClickHouse user refusing the query
+	// (chclient.QuotaError: code 201 QUOTA_EXCEEDED). Unlike a read limit
+	// it is time-windowed: the same query succeeds once the quota's
+	// interval ends, so every head answers it as "too many requests, retry
+	// after the interval": HTTP 429 with Retry-After, gRPC
+	// ResourceExhausted.
+	RefusalQuota
 )
 
 // Refusal is a classified ClickHouse refusal.
@@ -40,6 +48,8 @@ type Refusal struct {
 	// Limit is ClickHouse's own sentence naming the limit that fired and
 	// its value (RefusalReadLimit only).
 	Limit string
+	// Quota is the quota that fired (RefusalQuota only).
+	Quota *chclient.QuotaError
 }
 
 // ClassifyRefusal reports which refusal err is, if it is one. Detection is
@@ -50,6 +60,10 @@ func ClassifyRefusal(err error) (Refusal, bool) {
 	var rl *chclient.ReadLimitError
 	if errors.As(err, &rl) {
 		return Refusal{Kind: RefusalReadLimit, Limit: rl.Limit}, true
+	}
+	var qe *chclient.QuotaError
+	if errors.As(err, &qe) {
+		return Refusal{Kind: RefusalQuota, Quota: qe}, true
 	}
 	if msg, ok := chclient.GuardExceptionMessage(err); ok && strings.HasPrefix(msg, chplan.ManyToManyMatchMessage) {
 		return Refusal{Kind: RefusalManyToManyMatch}, true
@@ -69,4 +83,26 @@ const readLimitMessagePrefix = "query processing would read too much data: Click
 // the same ClickHouse sentence.
 func ReadLimitMessage(r Refusal) string {
 	return readLimitMessagePrefix + r.Limit
+}
+
+// quotaMessagePrefix opens the client-facing text of a quota refusal on the
+// heads whose envelope carries a restated error.
+const quotaMessagePrefix = "query processing exceeded a quota: ClickHouse refused the query: "
+
+// QuotaMessage is the client-facing text of a [RefusalQuota]: one sentence
+// naming the class, followed by the resource that crossed its limit, its
+// usage and the limit, and the quota interval, in ClickHouse's words. The
+// ClickHouse user the exception names is never repeated.
+func QuotaMessage(r Refusal) string {
+	if r.Quota.Interval == "" {
+		return quotaMessagePrefix + r.Quota.Resource
+	}
+	return quotaMessagePrefix + r.Quota.Resource + " in an interval of " + r.Quota.Interval
+}
+
+// QuotaRetryAfterSeconds is the Retry-After of a [RefusalQuota] answered at
+// now: the seconds until the quota's interval ends, zero when ClickHouse's
+// message gives no end the server's time zone places.
+func QuotaRetryAfterSeconds(r Refusal, now time.Time) int {
+	return chclient.RetryAfterUntil(r.Quota.End, now)
 }

@@ -241,12 +241,13 @@ func TestMetadataWindowSweep_ChDB(t *testing.T) {
 				t.Errorf("/label/job/values = %v, want %v  (%s)", gotValues, want, c.description)
 			}
 
-			// /api/v1/labels — the now-wallclock sibling. `__name__` is
-			// always prepended; `job` appears IFF an in-window series
-			// carries it. Full set-equality (not just job-presence) so a
-			// stray extra key would also fail.
+			// /api/v1/labels — the now-wallclock sibling: the names of the
+			// in-window series, `__name__` and `job`, and none when no
+			// series is in the window, as reference Prometheus answers.
+			// Full set-equality (not just job-presence) so a stray extra
+			// key would also fail.
 			gotLabels := stringData(t, getMetaData(t, c.query(srv.URL, "/api/v1/labels", "m", "")))
-			wantLabels := []string{"__name__"}
+			wantLabels := []string{}
 			if nonEmpty {
 				wantLabels = []string{"__name__", "job"}
 			}

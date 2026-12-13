@@ -88,9 +88,9 @@ func TestReadSeededClassicHistograms_UndeclaredBucketColumns(t *testing.T) {
 	ApplySeed(t, db, seed)
 
 	byKey := map[string]*oracle.Series{}
-	nameRestorer := newMetricNameRestorer()
+	storedNames := newStoredNameIndex()
 	if err := readSeededClassicHistograms(
-		db, &RoundTripSections{Seed: seed}, nil, byKey, &nameRestorer, map[string]bool{},
+		db, &RoundTripSections{Seed: seed}, nil, byKey, &storedNames, map[string]bool{},
 	); err != nil {
 		t.Fatalf("readSeededClassicHistograms: %v", err)
 	}

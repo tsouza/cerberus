@@ -256,7 +256,7 @@ func lowerExpHistogramCountRange(agg *parser.AggregateExpr, vs *parser.VectorSel
 	scan := &chplan.Scan{Roles: metricScanRoles(s, s.ExpHistogramTable), Table: s.ExpHistogramTable}
 	pred := buildPredicate(vs.LabelMatchers, s)
 	perSeries := buildLatestHistogramBucketFanout(
-		scan, pred, nil, windowFor(vs, instantLookback),
+		scan, pred, nil, windowFor(vs, ctx.lookback()),
 		[]chplan.Expr{histogramIdentityExpr(s)}, []string{s.AttributesColumn},
 		expHistogramCountLatestAggs(s), s, ctx,
 	)

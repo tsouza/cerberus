@@ -67,12 +67,15 @@ func TelemetryReason(err error) string {
 		return telemetry.ReasonCanceled
 	// The per-query budgets: the row-count sample budget, the
 	// wide-projection drain-byte budget, ClickHouse's own memory-limit
-	// abort (code 241) and its read limits (codes 158 and 307). Exactly
-	// the set the Tempo head folds into ErrClassResourceExhausted.
+	// abort (code 241) and its read limits (codes 158 and 307) — the set
+	// the Tempo head folds into ErrClassResourceExhausted — and the
+	// ClickHouse user's quota (code 201), the same exhaustion over a time
+	// window, which every head answers 429.
 	case errors.Is(err, chclient.ErrTooManySamples),
 		errors.Is(err, chclient.ErrDrainBytesExceeded),
 		errors.Is(err, chclient.ErrMemoryLimitExceeded),
-		errors.Is(err, chclient.ErrReadLimitExceeded):
+		errors.Is(err, chclient.ErrReadLimitExceeded),
+		errors.Is(err, chclient.ErrQuotaExceeded):
 		return telemetry.ReasonResourceExhausted
 	default:
 		return ""

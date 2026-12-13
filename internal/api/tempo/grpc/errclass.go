@@ -20,6 +20,7 @@ import (
 //	ErrClassParse             400 Bad Request           InvalidArgument
 //	ErrClassLower             422 Unprocessable Entity  InvalidArgument
 //	ErrClassResourceExhausted 422 Unprocessable Entity  ResourceExhausted
+//	ErrClassRateLimited       429 Too Many Requests     ResourceExhausted
 //	ErrClassUnavailable       503 Service Unavailable   Unavailable
 //	ErrClassCanceled          499 Client Closed Request Canceled
 //	ErrClassUpstream          502 Bad Gateway           Unavailable
@@ -48,7 +49,7 @@ func grpcCodeFor(err error) codes.Code {
 		return codes.Canceled
 	case tempo.ErrClassParse, tempo.ErrClassLower:
 		return codes.InvalidArgument
-	case tempo.ErrClassResourceExhausted:
+	case tempo.ErrClassResourceExhausted, tempo.ErrClassRateLimited:
 		return codes.ResourceExhausted
 	case tempo.ErrClassUnavailable, tempo.ErrClassUpstream:
 		return codes.Unavailable

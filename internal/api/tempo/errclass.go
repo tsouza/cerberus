@@ -78,6 +78,12 @@ const (
 	// (code 241) or one of its read limits (codes 158 and 307). The query
 	// asked for too much; the server is healthy.
 	ErrClassResourceExhausted
+	// ErrClassRateLimited is a quota of the ClickHouse user refusing the
+	// query (code 201, chclient.QuotaError): the same exhaustion over a
+	// time window, so the same query succeeds once the quota's interval
+	// ends. Reference Tempo answers its own rate limits with 429; the HTTP
+	// response carries Retry-After at the interval's end (writeError).
+	ErrClassRateLimited
 	// ErrClassUnavailable is transient downstream saturation the client
 	// should back off from: the chclient circuit breaker is OPEN, a
 	// wall-clock cap fired (CERBERUS_QUERY_TIMEOUT → ClickHouse
@@ -177,6 +183,8 @@ func ClassifyErr(err error) ErrClass {
 		// an upstream failure like any other ClickHouse rejection, whose
 		// message names the setting or function and what to do about it.
 		return ErrClassUpstream
+	case errors.Is(err, chclient.ErrQuotaExceeded):
+		return ErrClassRateLimited
 	case errors.Is(err, chclient.ErrTooManySamples),
 		errors.Is(err, chclient.ErrDrainBytesExceeded),
 		errors.Is(err, chclient.ErrMemoryLimitExceeded),
@@ -224,6 +232,8 @@ func (c ErrClass) HTTPStatus() int {
 		return http.StatusBadRequest
 	case ErrClassLower, ErrClassResourceExhausted:
 		return http.StatusUnprocessableEntity
+	case ErrClassRateLimited:
+		return http.StatusTooManyRequests
 	case ErrClassUnavailable:
 		return http.StatusServiceUnavailable
 	case ErrClassCanceled:

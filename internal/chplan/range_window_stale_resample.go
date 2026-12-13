@@ -85,6 +85,14 @@ type RangeWindowStaleResample struct {
 	// by Offset WITHOUT moving the emitted anchor timestamp. Zero means no
 	// offset.
 	Offset time.Duration
+
+	// MergeName, when set, names a series by an expression of its stored
+	// metric name rather than by the name itself: the resample state of
+	// each stored name and label set is built first, and the states whose
+	// MergeName agrees with one label set are merged into one series named
+	// by it, which reads the union of their samples. Nil keys a series by
+	// the stored name.
+	MergeName Expr
 }
 
 // StaleResampleColumns is the closed four-role sample contract a
@@ -150,6 +158,9 @@ func (r *RangeWindowStaleResample) Equal(other Node) bool {
 	scalarsEqual := r.Start.Equal(o.Start) && r.End.Equal(o.End) &&
 		r.Step == o.Step && r.Lookback == o.Lookback && r.Offset == o.Offset
 	if !scalarsEqual {
+		return false
+	}
+	if (r.MergeName == nil) != (o.MergeName == nil) || (r.MergeName != nil && !r.MergeName.Equal(o.MergeName)) {
 		return false
 	}
 	if r.Input == nil || o.Input == nil {
