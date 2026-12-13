@@ -56,6 +56,7 @@ var fnResolutions = map[chplan.Fn]fnResolution{
 	chplan.FnArrayMin:               {Name: "arrayMin"},
 	chplan.FnArrayPopBack:           {Name: "arrayPopBack"},
 	chplan.FnArrayPopFront:          {Name: "arrayPopFront"},
+	chplan.FnArrayPushFront:         {Name: "arrayPushFront"},
 	chplan.FnArrayPushBack:          {Name: "arrayPushBack"},
 	chplan.FnArrayReduce:            {Name: "arrayReduce"},
 	chplan.FnArrayReduceInRanges:    {Name: "arrayReduceInRanges"},
