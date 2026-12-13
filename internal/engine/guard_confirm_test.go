@@ -3,8 +3,10 @@ package engine
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/optimizer"
@@ -73,5 +75,40 @@ func TestRunGuards_Confirm(t *testing.T) {
 				t.Fatalf("statements run = %d; want %d", len(q.sql), c.statements)
 			}
 		})
+	}
+}
+
+// sampleQuerier answers every statement with samples.
+type sampleQuerier struct{ samples []chclient.Sample }
+
+func (q sampleQuerier) Query(context.Context, string, ...any) ([]chclient.Sample, error) {
+	return append([]chclient.Sample(nil), q.samples...), nil
+}
+
+// TestRunGuards_ValuesInTimestampThenNameOrder pins the order a guard's
+// Check reads its values in: by timestamp, and within one timestamp by
+// metric name, whatever order the statement returned its rows in. A guard
+// that projects several quantities per step relies on the second key.
+func TestRunGuards_ValuesInTimestampThenNameOrder(t *testing.T) {
+	t.Parallel()
+
+	at := func(sec int64) time.Time { return time.Unix(sec, 0).UTC() }
+	q := sampleQuerier{samples: []chclient.Sample{
+		{MetricName: "tf", Timestamp: at(2), Value: 4},
+		{MetricName: "sf", Timestamp: at(2), Value: 3},
+		{MetricName: "tf", Timestamp: at(1), Value: 2},
+		{MetricName: "sf", Timestamp: at(1), Value: 1},
+	}}
+	var got []float64
+	e := &Engine{Optimizer: optimizer.Default(), Client: q}
+	meta := Meta{Guards: []Guard{{
+		Name: "pair", Plan: narrowingScan("plan_table"),
+		Check: func(values []float64) error { got = values; return nil },
+	}}}
+	if err := e.runGuards(context.Background(), &tsGridStubLang{}, meta); err != nil {
+		t.Fatal(err)
+	}
+	if want := []float64{1, 2, 3, 4}; !slices.Equal(got, want) {
+		t.Fatalf("Check read %v; want %v", got, want)
 	}
 }

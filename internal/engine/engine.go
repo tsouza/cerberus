@@ -1529,7 +1529,11 @@ type Guard struct {
 	// an instant query.
 	Plan chplan.Node
 	// Check applies the domain to the values Plan produced and returns
-	// the reference-shaped error for a violation, or nil to proceed.
+	// the reference-shaped error for a violation, or nil to proceed. The
+	// values come in timestamp order and, within one timestamp, in the
+	// order of their rows' metric names, so a plan that projects several
+	// quantities per step names each quantity's rows to fix the order
+	// Check reads them in.
 	Check func(values []float64) error
 	// Confirm, when set, projects the guarded quantity's values at only
 	// the steps the domain applies to. Plan is then a cheaper superset:
@@ -1593,9 +1597,11 @@ func (e *GuardError) Unwrap() error { return e.Err }
 // A guard plan that could not be emitted or executed is an internal
 // failure, not a domain violation, and keeps its own error shape.
 //
-// The values are handed to Check sorted by timestamp, so a domain whose
-// message names the first offending step (double_exponential_smoothing's
-// does) names the earliest offending step of the guarded quantity.
+// The values are handed to Check sorted by timestamp, then by metric
+// name, so a domain whose message names the first offending step
+// (double_exponential_smoothing's does) names the earliest offending step
+// of the guarded quantity, and a guard that projects several quantities
+// per step reads them in the order it named them.
 //
 // A guard carrying a Confirm plan is judged on Confirm's values once
 // Plan's are rejected; see [Guard.Confirm].
@@ -1624,7 +1630,10 @@ func (e *Engine) runGuardPlan(ctx context.Context, lang Lang, g Guard, plan chpl
 		return err
 	}
 	sort.SliceStable(samples, func(i, j int) bool {
-		return samples[i].Timestamp.Before(samples[j].Timestamp)
+		if !samples[i].Timestamp.Equal(samples[j].Timestamp) {
+			return samples[i].Timestamp.Before(samples[j].Timestamp)
+		}
+		return samples[i].MetricName < samples[j].MetricName
 	})
 	values := make([]float64, len(samples))
 	for i, s := range samples {

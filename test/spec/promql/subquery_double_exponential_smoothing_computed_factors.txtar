@@ -1,8 +1,9 @@
 # double_exponential_smoothing with COMPUTED smoothing/trend factors
 # (#1782). Upstream type-checks both factors as scalar-valued and reads
-# them per step, erroring only when a value falls outside (0,1); cerberus
-# threads them through RangeWindow.ScalarExprs and guards the domain in
-# SQL, so an out-of-domain factor answers NaN rather than a row.
+# them per step, erroring only when a value falls outside (0,1) at a step
+# it evaluates; cerberus threads them through RangeWindow.ScalarExprs,
+# judges the domain in a guard statement that fails the query as upstream
+# does, and its SQL answers NaN for an out-of-domain factor.
 -- query.promql --
 double_exponential_smoothing(rate(http_requests_total[5m])[1h:5m], scalar(sf_k), scalar(tf_k))
 -- parity --

@@ -24,6 +24,10 @@ type sharedDomainCase struct {
 	computedQuery string
 	// value is what the parameter evaluates to in both spellings.
 	value float64
+	// guardRow, when set, is the one step the computed spelling's guard
+	// reads: a guard that judges several parameters together reads each
+	// of them per step. Unset, the guard reads value alone.
+	guardRow []float64
 	// wantError is reference Prometheus's message, verbatim.
 	wantError string
 }
@@ -74,6 +78,7 @@ func TestScalarParameterDomainsAreShared(t *testing.T) {
 			literalQuery:  `double_exponential_smoothing(up[5m], 1.5, 0.3)`,
 			computedQuery: `double_exponential_smoothing(up[5m], scalar(f_metric), 0.3)`,
 			value:         1.5,
+			guardRow:      []float64{1.5, 0.3},
 			wantError:     "invalid smoothing factor. Expected: 0 < sf < 1, got: 1.500000",
 		},
 		{
@@ -81,6 +86,7 @@ func TestScalarParameterDomainsAreShared(t *testing.T) {
 			literalQuery:  `double_exponential_smoothing(up[5m], 0.3, 2)`,
 			computedQuery: `double_exponential_smoothing(up[5m], 0.3, scalar(f_metric))`,
 			value:         2,
+			guardRow:      []float64{0.3, 2},
 			wantError:     "invalid trend factor. Expected: 0 < tf < 1, got: 2.000000",
 		},
 	}
@@ -105,7 +111,11 @@ func TestScalarParameterDomainsAreShared(t *testing.T) {
 				t.Fatalf("computed spelling %q registered %d scalar guards, want exactly 1 — "+
 					"without one the domain check never runs on this path", tc.computedQuery, len(guards))
 			}
-			computed := guards[0].Check([]float64{tc.value})
+			row := tc.guardRow
+			if row == nil {
+				row = []float64{tc.value}
+			}
+			computed := guards[0].Check(row)
 			if computed == nil {
 				t.Fatalf("computed spelling %q: guard %q accepted %v, which the literal path rejects",
 					tc.computedQuery, guards[0].Name, tc.value)
