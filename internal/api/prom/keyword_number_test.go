@@ -52,9 +52,9 @@ func TestKeywordThenNumberReadsAsDefault(t *testing.T) {
 					t.Parallel()
 					want := strconv.Itoa(http.StatusOK) + " "
 					if expr, err := def.ParseExpr(query); err != nil {
-						want = strconv.Itoa(http.StatusBadRequest) + " " + err.Error()
+						want = strconv.Itoa(http.StatusBadRequest) + ` invalid parameter "query": ` + err.Error()
 					} else {
-						want += expr.String()
+						want += expr.Pretty(0)
 					}
 					if got := formatQueryAnswer(t, srv.URL, query); got != want {
 						t.Fatalf("/format_query answers %q, Prometheus's default parser %q", got, want)

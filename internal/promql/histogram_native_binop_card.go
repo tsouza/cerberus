@@ -147,13 +147,15 @@ func oneToOneDropsName(m chplan.VectorMatch) bool {
 
 // histogramCardFromVectorMatching translates vm's PromQL cardinality
 // modifier to chplan.VectorCard, mirroring binary.go's lowerVectorVector
-// card mapping. Callers only reach here for a non-default match: default
-// one-to-one matching stays on the one-to-one merge/compare path.
+// card mapping; a nil vm is default one-to-one matching.
 // parser.CardManyToMany never arises: reference only sets it for the
 // `and`/`or`/`unless` set operators, and every caller's own op recogniser
 // (ADD/SUB, EQLC/NEQ) already restricts to arithmetic/equality ops before
 // vm.Card is ever inspected.
 func histogramCardFromVectorMatching(vm *parser.VectorMatching) chplan.VectorCard {
+	if vm == nil {
+		return chplan.CardOneToOne
+	}
 	switch vm.Card {
 	case parser.CardOneToMany:
 		return chplan.CardOneToMany
@@ -169,19 +171,37 @@ func histogramCardFromVectorMatching(vm *parser.VectorMatching) chplan.VectorCar
 // its own emitter reads both sides by column name through a subquery
 // boundary (internal/chsql's histogramFieldsJoinSideFrag), so a set-op
 // operand (*chplan.VectorSetOp, cerberus issue #2559) composes exactly like
-// a *chplan.HistogramProjection one.
-func newHistogramVectorJoin(hpL, hpR chplan.Node, vm *parser.VectorMatching, s schema.Metrics, ctx lowerCtx) *chplan.HistogramVectorJoin {
+// a *chplan.HistogramProjection one. names is how the join reads its
+// operands' metric names ([vectorMatchNames]) and dropsName whether the
+// operation drops the "many" operand's name.
+func newHistogramVectorJoin(hpL, hpR chplan.Node, vm *parser.VectorMatching, names chplan.MatchNames, dropsName bool, s schema.Metrics, ctx lowerCtx) *chplan.HistogramVectorJoin {
+	match := chplan.VectorMatch{Names: names}
+	var include []string
+	if vm != nil {
+		match.Labels, match.On = append([]string(nil), vm.MatchingLabels...), vm.On
+		include = append([]string(nil), vm.Include...)
+	}
 	return &chplan.HistogramVectorJoin{
 		Left:             hpL,
 		Right:            hpR,
-		Match:            chplan.VectorMatch{Labels: append([]string(nil), vm.MatchingLabels...), On: vm.On},
+		Match:            match,
 		Card:             histogramCardFromVectorMatching(vm),
-		Include:          append([]string(nil), vm.Include...),
+		Include:          include,
+		DropsName:        dropsName,
 		StepAligned:      ctx.step > 0,
 		MetricNameColumn: s.MetricNameColumn,
 		AttributesColumn: s.AttributesColumn,
 		TimestampColumn:  s.TimestampColumn,
 	}
+}
+
+// histogramJoinNeedsVectorJoin reports whether a histogram-histogram
+// operation under vm with operand names names joins through
+// [chplan.HistogramVectorJoin]: every match but default matching of two
+// operands that each read one metric, which the `count() = 2` shape
+// answers.
+func histogramJoinNeedsVectorJoin(vm *parser.VectorMatching, names chplan.MatchNames) bool {
+	return !isDefaultMatching(vm) || names.LeftVaries || names.RightVaries
 }
 
 // histJoinArrayPair renders `array(<Left's own col>, <Right's own col>)`
@@ -212,9 +232,9 @@ func histJoinArrayPair(col string) chplan.Expr {
 // wrapping Project, so histogramBinopMergeProjections needs no changes at
 // all — it cannot tell the difference between a two-row aggregation and a
 // two-element array literal.
-func mergeTwoHistogramProjectionsCard(hpL, hpR chplan.Node, vm *parser.VectorMatching, s schema.Metrics, ctx lowerCtx) chplan.Node {
+func mergeTwoHistogramProjectionsCard(hpL, hpR chplan.Node, vm *parser.VectorMatching, names chplan.MatchNames, s schema.Metrics, ctx lowerCtx) chplan.Node {
 	histSchema := histogramProjectionSchema(s)
-	join := newHistogramVectorJoin(hpL, hpR, vm, s, ctx)
+	join := newHistogramVectorJoin(hpL, hpR, vm, names, true, s, ctx)
 	stepAligned := ctx.step > 0
 
 	stage1 := []chplan.Projection{
@@ -345,9 +365,9 @@ func histogramCompareOutputProjectionsCard(s schema.Metrics) []chplan.Projection
 // function's doc for the returnBool branch's genuinely different output
 // shape (float-valued 1.0/0.0 vs. the non-bool structural filter's
 // histogram-valued LHS passthrough) — both apply identically here.
-func compareTwoHistogramProjectionsCard(hpL, hpR chplan.Node, vm *parser.VectorMatching, ne, returnBool bool, s schema.Metrics, ctx lowerCtx) chplan.Node {
+func compareTwoHistogramProjectionsCard(hpL, hpR chplan.Node, vm *parser.VectorMatching, names chplan.MatchNames, ne, returnBool bool, s schema.Metrics, ctx lowerCtx) chplan.Node {
 	histSchema := histogramProjectionSchema(s)
-	join := newHistogramVectorJoin(hpL, hpR, vm, s, ctx)
+	join := newHistogramVectorJoin(hpL, hpR, vm, names, returnBool, s, ctx)
 	stepAligned := ctx.step > 0
 
 	attrsProj := chplan.Projection{

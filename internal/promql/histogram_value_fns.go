@@ -412,7 +412,7 @@ func lowerHistogramValueFnRange(
 
 	aggs, guardNameDrop := histogramValueFnAggs(vs, s)
 	agg := buildLatestHistogramBucketFanout(
-		scan, pred, nil, windowFor(vs, instantLookback),
+		scan, pred, nil, windowFor(vs, ctx.lookback()),
 		[]chplan.Expr{histogramIdentityExpr(s)},
 		[]string{s.AttributesColumn},
 		aggs, s, ctx,

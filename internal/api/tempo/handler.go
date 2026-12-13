@@ -2383,10 +2383,17 @@ func isValidTraceID(id string) bool {
 // back off for exactly the breaker's recovery window. The 503 status is
 // supplied by ClassifyErr / ErrClass.HTTPStatus; the header
 // is set here so all Tempo error paths get it without each call site
-// repeating the boilerplate.
+// repeating the boilerplate. A ClickHouse quota refusal (the 429 of
+// ErrClassRateLimited) gets one sized to the quota interval's end, when
+// ClickHouse's message gives one.
 func writeError(w http.ResponseWriter, status int, traceID, spanID string, err error) {
 	if errors.Is(err, chclient.ErrCircuitOpen) {
 		w.Header().Set("Retry-After", strconv.Itoa(chclient.RetryAfterSeconds(err)))
+	}
+	if r, ok := httperr.ClassifyRefusal(err); ok && r.Kind == httperr.RefusalQuota {
+		if s := httperr.QuotaRetryAfterSeconds(r, time.Now()); s > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(s))
+		}
 	}
 	httperr.WriteJSON(w, status, ErrorResponse{
 		TraceID: traceID, SpanID: spanID, Error: true,

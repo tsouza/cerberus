@@ -130,6 +130,7 @@ var fnResolutions = map[chplan.Fn]fnResolution{
 	chplan.FnSubstring:                       {Name: "substring"},
 	chplan.FnToJSONString:                    {Name: "toJSONString"},
 	chplan.FnToString:                        {Name: "toString"},
+	chplan.FnToLowCardinality:                {Name: "toLowCardinality"},
 	chplan.FnXxHash64:                        {Name: "xxHash64"},
 
 	// Control-flow and null-handling functions.

@@ -9,7 +9,7 @@
 // collision-DROP semantics get their own dedicated fixture and doc —
 // histogram_native_mixed_or_subquery_aggregate_range_fn_window_purity_chdb_test.go
 // — because reproducing it cleanly needs samples spaced beyond the default
-// 5-minute staleness lookback (subqueryStalenessLookback), which would
+// 5-minute staleness lookback (lowerCtx.lookback), which would
 // otherwise let one series' carried-forward sample smear across several
 // subquery anchors and make this file's own h/f arithmetic much harder to
 // hand-verify.

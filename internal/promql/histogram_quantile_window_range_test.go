@@ -129,8 +129,9 @@ func histogramQuantileShapeCorpus() []string {
 // non-positive windowRange.
 //
 // The two assignments the matcher makes are
-// histogram_quantile.go:`windowRange: instantLookback` (the #1692
-// no-range-wrapper arm; instantLookback is qlcommon.InstantLookback, 5m) and
+// histogram_quantile.go:`windowRange: lookback` (the #1692
+// no-range-wrapper arm; the query's staleness window, which this sweep
+// passes as instantLookback, qlcommon.InstantLookback, 5m) and
 // histogram_quantile.go:`windowRange: ms.Range` (the rate / increase /
 // sum_over_time arm), and this test fails the moment either stops being
 // strictly positive.
@@ -149,7 +150,7 @@ func TestMatchHistogramAggIdiomAlwaysYieldsPositiveWindowRange(t *testing.T) {
 		if !ok || len(call.Args) != 2 {
 			t.Fatalf("ParseExpr(%q) is not a two-argument Call: %T", q, expr)
 		}
-		shape, ok := matchHistogramAggIdiom(call.Args[1], s)
+		shape, ok := matchHistogramAggIdiom(call.Args[1], s, instantLookback)
 		if !ok {
 			continue
 		}
@@ -259,7 +260,7 @@ func TestPreprocessReadsMatrixRangeFromItsExpression(t *testing.T) {
 				continue
 			}
 			s := schema.DefaultOTelMetrics()
-			shape, ok := matchHistogramAggIdiom(call.Args[1], s)
+			shape, ok := matchHistogramAggIdiom(call.Args[1], s, instantLookback)
 			if !ok || shape.windowRange != window {
 				t.Fatalf("%s %q: matchHistogramAggIdiom = %v, windowRange %v; want a match with the window %v", name, q, ok, shape.windowRange, window)
 			}

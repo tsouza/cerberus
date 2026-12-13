@@ -170,6 +170,12 @@ type LowerOpts struct {
 	// chopt.FeatureTSThrowDuplicateSeriesIf's own doc for why the two gates
 	// are deliberately separate.
 	ThrowDuplicateSeriesIf bool
+
+	// LookbackDelta is the request's `lookback_delta`: the staleness window
+	// every instant selection of the query reads, inside subqueries too, as
+	// reference Prometheus's engine reads its per-query lookback. Zero or
+	// negative selects the default window ([instantLookback]).
+	LookbackDelta time.Duration
 }
 
 // LowerAtRangeOpts is the options-carrying variant of [LowerAtRange].
@@ -190,6 +196,7 @@ func LowerAtRangeOpts(ctx context.Context, expr parser.Expr, s schema.Metrics, s
 		resourceBounds:         opts.ResourceBounds.withDefaults(),
 		tagGroups:              opts.TagGroups,
 		throwDuplicateSeriesIf: opts.ThrowDuplicateSeriesIf,
+		lookbackDelta:          opts.LookbackDelta,
 		absentTables:           absentTablesFrom(ctx),
 	}
 	expr, err := preprocessQuery(expr, start, end, step)
@@ -1406,11 +1413,13 @@ func lowerVectorSelector(v *parser.VectorSelector, s schema.Metrics, ctx lowerCt
 	} else {
 		valueExpr = staleMarkerValueExpr(valueExpr, staleMode, s)
 	}
-	if pred != nil && !isIdentitySelectorProjection(selectorAttributesExpr(attrCtx, s), valueExpr, s) {
+	nameExpr := selectorMetricNameExpr(metricName, route, ctx, s)
+	spellings := selectorSpellingsOf(metricName)
+	if pred != nil && !isIdentitySelectorProjection(nameExpr, selectorAttributesExpr(attrCtx, s), valueExpr, s) {
 		selectorInput = &chplan.Filter{Input: selectorInput, Predicate: pred}
 		pred = nil
 	}
-	selectorInput = augmentSelectorAttributesValue(selectorInput, attrCtx, s, valueExpr)
+	selectorInput = augmentSelectorProjection(selectorInput, attrCtx, s, nameExpr, valueExpr)
 
 	if ctx.inRangeVector {
 		// Inside a range vector / subquery the surrounding node owns
@@ -1444,9 +1453,9 @@ func lowerVectorSelector(v *parser.VectorSelector, s schema.Metrics, ctx lowerCt
 		// CrossJoin so the matrix pivot still receives one row per
 		// (series, step).
 		if hasAbsoluteAt(v) {
-			return wrapRangeAbsoluteAtBroadcast(selectorInput, pred, anchor, ctx, s), nil
+			return wrapRangeAbsoluteAtBroadcast(selectorInput, pred, anchor, ctx, s, spellings), nil
 		}
-		return wrapRangeLatestPerSeries(selectorInput, pred, anchor, ctx, s), nil
+		return wrapRangeLatestPerSeries(selectorInput, pred, anchor, ctx, s, spellings), nil
 	}
 	// Metadata enumeration (/series, /labels, /label/<name>/values): full
 	// [start,end] window, no LWR staleness collapse — see
@@ -1463,7 +1472,7 @@ func lowerVectorSelector(v *parser.VectorSelector, s schema.Metrics, ctx lowerCt
 	// `Timestamp <= anchor` upper bound and the staleness lower
 	// bound, so we DON'T pre-add the modifier's timeBoundExpr here —
 	// that would duplicate the upper-bound predicate.
-	return wrapInstantLatestPerSeries(selectorInput, pred, anchor, s), nil
+	return wrapInstantLatestPerSeries(selectorInput, pred, anchor, ctx.lookback(), s, spellings), nil
 }
 
 // wrapHistogramCompanionProject wraps a histogram-table Scan in a
@@ -1606,9 +1615,9 @@ func lowerCompanionUnion(
 	}
 	if ctx.rangeMode() {
 		if hasAbsoluteAt(v) {
-			return wrapRangeAbsoluteAtBroadcast(selectorInput, nil, anchor, ctx, s), nil
+			return wrapRangeAbsoluteAtBroadcast(selectorInput, nil, anchor, ctx, s, spellingsOne), nil
 		}
-		return wrapRangeLatestPerSeries(selectorInput, nil, anchor, ctx, s), nil
+		return wrapRangeLatestPerSeries(selectorInput, nil, anchor, ctx, s, spellingsOne), nil
 	}
 	// Metadata enumeration over the (Gauge, Sum) union: full [start,end]
 	// window, no LWR staleness collapse — same seam as the single-table
@@ -1619,7 +1628,7 @@ func lowerCompanionUnion(
 		}
 		return wrapMetadataFullRange(selectorInput, nil, ctx.start, ctx.end, s), nil
 	}
-	return wrapInstantLatestPerSeries(selectorInput, nil, anchor, s), nil
+	return wrapInstantLatestPerSeries(selectorInput, nil, anchor, ctx.lookback(), s, spellingsOne), nil
 }
 
 // buildHistogramCompanionArm assembles the histogram-table arm of the
@@ -1727,6 +1736,17 @@ func buildLiteralNameCompanionArm(
 	return &chplan.Project{Roles: metricRoles(s), Input: armInput, Projections: projections}
 }
 
+// selectorMetricNameExpr is the MetricName a selector projects: for a plain
+// read, [seriesNameExpr]'s; for a companion or bucket read, which names its
+// rows itself, the stored name.
+func selectorMetricNameExpr(metricName string, route selectorRouting, ctx lowerCtx, s schema.Metrics) chplan.Expr {
+	plain := route.storedSuffix == "" && route.companionValueColumn == "" && route.bucketSuffixed == "" && !route.expHistogramCompanion
+	if !plain {
+		return &chplan.ColumnRef{Name: s.MetricNameColumn}
+	}
+	return seriesNameExpr(metricName, ctx, s)
+}
+
 // augmentSelectorAttributes wraps `input` with a Project that rebinds
 // the Attributes column to `mapConcat(Attributes, <synthesised top-
 // level columns>)` so every projected series carries the dedicated
@@ -1761,8 +1781,16 @@ func augmentSelectorAttributes(input chplan.Node, ctx lowerCtx, s schema.Metrics
 // builds. The Project is skipped only when both the Attributes and the
 // Value projections are identities.
 func augmentSelectorAttributesValue(input chplan.Node, ctx lowerCtx, s schema.Metrics, valueExpr chplan.Expr) chplan.Node {
+	return augmentSelectorProjection(input, ctx, s, &chplan.ColumnRef{Name: s.MetricNameColumn}, valueExpr)
+}
+
+// augmentSelectorProjection is [augmentSelectorAttributesValue] with the
+// MetricName projection supplied by the caller too: the stored name
+// column, or the series name of a latest-sample read
+// ([selectorMetricNameExpr]).
+func augmentSelectorProjection(input chplan.Node, ctx lowerCtx, s schema.Metrics, nameExpr, valueExpr chplan.Expr) chplan.Node {
 	attrsExpr := selectorAttributesExpr(ctx, s)
-	if isIdentitySelectorProjection(attrsExpr, valueExpr, s) {
+	if isIdentitySelectorProjection(nameExpr, attrsExpr, valueExpr, s) {
 		// No resource merge (schema cleared ResourceAttributesColumn) AND
 		// no outer-by overlay — the Project would be a no-op identity, so
 		// skip it to keep custom-schema-without-ResourceAttributes
@@ -1770,7 +1798,7 @@ func augmentSelectorAttributesValue(input chplan.Node, ctx lowerCtx, s schema.Me
 		return input
 	}
 	projections := []chplan.Projection{
-		{Expr: &chplan.ColumnRef{Name: s.MetricNameColumn}, Alias: s.MetricNameColumn},
+		{Expr: nameExpr, Alias: s.MetricNameColumn},
 		{Expr: attrsExpr, Alias: s.AttributesColumn},
 		{Expr: &chplan.ColumnRef{Name: s.TimestampColumn}, Alias: s.TimestampColumn},
 		{Expr: valueExpr, Alias: s.ValueColumn},
@@ -2156,7 +2184,8 @@ func scanFromTables(tables []string, s schema.Metrics) *chplan.Scan {
 // preserves the canonical Sample-row schema — MetricName, Attributes,
 // TimeUnix, Value — so the surrounding plan tree (Aggregate, Project,
 // Filter, ...) keeps consuming the same column shape it did before
-// the LWR wrap landed.
+// the LWR wrap landed. A selector whose stored spellings vary then merges
+// its series by wire name ([mergeStoredSpellings]).
 //
 // Schema-preservation is what lets `wrapWithSampleProjection` upstream
 // keep its non-derived-shape path: the root after this wrap is a
@@ -2172,9 +2201,9 @@ func scanFromTables(tables []string, s schema.Metrics) *chplan.Scan {
 // The outer Project re-aliases back to the canonical names so the
 // surrounding plan tree continues to see the same `MetricName /
 // Attributes / TimeUnix / Value` shape.
-func wrapInstantLatestPerSeries(scan chplan.Node, pred chplan.Expr, anchor evalAnchor, s schema.Metrics) chplan.Node {
+func wrapInstantLatestPerSeries(scan chplan.Node, pred chplan.Expr, anchor evalAnchor, lookback time.Duration, s schema.Metrics, spellings selectorSpellings) chplan.Node {
 	lwr := timeBoundExpr(s.TimestampColumn, anchor)
-	staleness := stalenessLowerBoundExpr(s.TimestampColumn, anchor, instantLookback)
+	staleness := stalenessLowerBoundExpr(s.TimestampColumn, anchor, lookback)
 	combined := pred
 	for _, p := range []chplan.Expr{lwr, staleness} {
 		if combined == nil {
@@ -2215,7 +2244,7 @@ func wrapInstantLatestPerSeries(scan chplan.Node, pred chplan.Expr, anchor evalA
 		},
 	}
 
-	return dropStaleLatestSamples(&chplan.Project{
+	latest := chplan.Node(&chplan.Project{
 		Roles: metricRoles(s),
 		Input: agg,
 		Projections: []chplan.Projection{
@@ -2224,7 +2253,14 @@ func wrapInstantLatestPerSeries(scan chplan.Node, pred chplan.Expr, anchor evalA
 			{Expr: &chplan.ColumnRef{Name: lwrTsAlias}, Alias: s.TimestampColumn},
 			{Expr: &chplan.ColumnRef{Name: lwrValueAlias}, Alias: s.ValueColumn},
 		},
-	}, s)
+	})
+	if spellings == spellingsVary {
+		latest = mergeStoredSpellings(latest, spellingMerge{
+			nameCol: s.MetricNameColumn, attrsCol: s.AttributesColumn, valueCol: s.ValueColumn,
+			tsCol: s.TimestampColumn, keepTs: true, roles: metricRoles(s),
+		})
+	}
+	return dropStaleLatestSamples(latest, s)
 }
 
 // wrapMetadataFullRange filters (scan, pred) to the closed [start,end]
@@ -2319,7 +2355,8 @@ func metadataWindowPredicate(pred chplan.Expr, start, end time.Time, s schema.Me
 // boot-wired ctx.lowerers.Staleness strategy, which emits either the
 // native chplan.RangeWindowStaleResample or, for the shape it cannot
 // express (in.sampleTimestamp) and on a fan-out-only deployment, the
-// generic chplan.RangeLWR:
+// generic chplan.RangeLWR. A selector whose stored spellings vary merges
+// its series by wire name (stalenessLowerInput.mergeName):
 //
 //	RangeLWR step=<step> lookback=5m [offset=<o>] ts=TimeUnix value=Value start=<s> end=<e>
 //	  Scan + matchers_filter
@@ -2348,7 +2385,7 @@ func metadataWindowPredicate(pred chplan.Expr, start, end time.Time, s schema.Me
 // arithmetic, instant fns) keep consuming the same column shape it did
 // before — each (series) produces N rows (one per step inside
 // `[start, end]` that had data) rather than a single row at `end_ts`.
-func wrapRangeLatestPerSeries(scan chplan.Node, pred chplan.Expr, anchor evalAnchor, ctx lowerCtx, s schema.Metrics) chplan.Node {
+func wrapRangeLatestPerSeries(scan chplan.Node, pred chplan.Expr, anchor evalAnchor, ctx lowerCtx, s schema.Metrics, spellings selectorSpellings) chplan.Node {
 	// Inner Scan/Filter — apply matchers via PREWHERE-eligible filter
 	// the optimizer already promotes. The `(scan, pred)` split keeps the
 	// downstream PREWHERE path unchanged; when pred is nil (no matchers)
@@ -2374,7 +2411,7 @@ func wrapRangeLatestPerSeries(scan chplan.Node, pred chplan.Expr, anchor evalAnc
 		start:       ctx.start.UTC(),
 		end:         ctx.end.UTC(),
 		step:        ctx.step,
-		lookback:    instantLookback,
+		lookback:    ctx.lookback(),
 		offset:      anchor.Offset,
 		stepAligned: ctx.stepAligned,
 		// Intrinsic query SHAPE, not feature state: only the range-mode
@@ -2382,6 +2419,7 @@ func wrapRangeLatestPerSeries(scan chplan.Node, pred chplan.Expr, anchor evalAnc
 		// own timestamp, and the native resample cannot publish it, so the
 		// strategy uses this to route that one shape to the fan-out.
 		sampleTimestamp: ctx.needSampleTimestamp,
+		mergeName:       spellingMergeName(spellings, s),
 
 		metricNameCol: s.MetricNameColumn,
 		attributesCol: s.AttributesColumn,
@@ -2394,7 +2432,9 @@ func wrapRangeLatestPerSeries(scan chplan.Node, pred chplan.Expr, anchor evalAnc
 // vector selector pinned by an ABSOLUTE `@` modifier (`@<unix-ts>`,
 // `@ start()`, `@ end()`). The pinned anchor is fixed across every step
 // in `[start, end]`, so every step evaluates the SAME LWR window and
-// yields the same per-series value. Rather than emit the N-anchor
+// yields the same per-series value (merged by wire name for a selector
+// whose stored spellings vary, [mergeStoredSpellings]). Rather than emit
+// the N-anchor
 // StepGrid fan-out that the bare-selector path uses, this wrap:
 //
 //  1. Evaluates the LWR ONCE against the pinned anchor — produces 1 row
@@ -2428,7 +2468,7 @@ func wrapRangeLatestPerSeries(scan chplan.Node, pred chplan.Expr, anchor evalAnc
 // matchers stay on the bare scan (the optimizer promotes them as usual).
 //
 // Closes follow-up #2 from Pool-AK's PR #347.
-func wrapRangeAbsoluteAtBroadcast(scan chplan.Node, pred chplan.Expr, anchor evalAnchor, ctx lowerCtx, s schema.Metrics) chplan.Node {
+func wrapRangeAbsoluteAtBroadcast(scan chplan.Node, pred chplan.Expr, anchor evalAnchor, ctx lowerCtx, s schema.Metrics, spellings selectorSpellings) chplan.Node {
 	// Inner: LWR collapsed once at the pinned anchor. The filter is the
 	// same shape wrapInstantLatestPerSeries uses — Timestamp <= anchor
 	// AND Timestamp > anchor - lookback — with offset (if any) folded
@@ -2436,7 +2476,7 @@ func wrapRangeAbsoluteAtBroadcast(scan chplan.Node, pred chplan.Expr, anchor eva
 	// here lets `metric @ 1700000000 offset 5m` slide the LWR window
 	// back by 5m and still produce a stable per-series result.
 	lwr := timeBoundExpr(s.TimestampColumn, anchor)
-	staleness := stalenessLowerBoundExpr(s.TimestampColumn, anchor, instantLookback)
+	staleness := stalenessLowerBoundExpr(s.TimestampColumn, anchor, ctx.lookback())
 	combined := pred
 	for _, p := range []chplan.Expr{lwr, staleness} {
 		if combined == nil {
@@ -2466,12 +2506,29 @@ func wrapRangeAbsoluteAtBroadcast(scan chplan.Node, pred chplan.Expr, anchor eva
 			Alias: lwrValueAlias,
 		}},
 	}
+	// A selector whose stored spellings vary merges them by the time of
+	// each latest sample ([mergeStoredSpellings]) before the broadcast.
+	merge := spellings == spellingsVary
+	if ctx.needSampleTimestamp || merge {
+		innerAgg.AggFuncs = append(innerAgg.AggFuncs, chplan.AggFunc{
+			Fn:    chplan.FnMax,
+			Args:  []chplan.Expr{&chplan.ColumnRef{Name: s.TimestampColumn}},
+			Alias: chplan.RangeLWRSampleTimestampColumn,
+		})
+	}
+	inner := chplan.Node(innerAgg)
+	if merge {
+		inner = mergeStoredSpellings(innerAgg, spellingMerge{
+			nameCol: s.MetricNameColumn, attrsCol: s.AttributesColumn, valueCol: lwrValueAlias,
+			tsCol: chplan.RangeLWRSampleTimestampColumn, keepTs: ctx.needSampleTimestamp, roles: metricRoles(s),
+		})
+	}
 	// Drop TimeUnix from the inner output so it doesn't collide with
 	// the StepGrid's anchor_ts column once the two sides CrossJoin —
 	// the outer Project re-projects anchor_ts into the TimeUnix slot.
 	innerProject := &chplan.Project{
 		Roles: metricRoles(s),
-		Input: innerAgg,
+		Input: inner,
 		Projections: []chplan.Projection{
 			{Expr: &chplan.ColumnRef{Name: s.MetricNameColumn}, Alias: s.MetricNameColumn},
 			{Expr: &chplan.ColumnRef{Name: s.AttributesColumn}, Alias: s.AttributesColumn},
@@ -2485,11 +2542,6 @@ func wrapRangeAbsoluteAtBroadcast(scan chplan.Node, pred chplan.Expr, anchor eva
 	// and the selecting timestamp coincide. It rides through under its own
 	// name; the canonical TimeUnix slot stays the step anchor.
 	if ctx.needSampleTimestamp {
-		innerAgg.AggFuncs = append(innerAgg.AggFuncs, chplan.AggFunc{
-			Fn:    chplan.FnMax,
-			Args:  []chplan.Expr{&chplan.ColumnRef{Name: s.TimestampColumn}},
-			Alias: chplan.RangeLWRSampleTimestampColumn,
-		})
 		innerProject.Projections = append(innerProject.Projections, chplan.Projection{
 			Expr:  &chplan.ColumnRef{Name: chplan.RangeLWRSampleTimestampColumn},
 			Alias: chplan.RangeLWRSampleTimestampColumn,

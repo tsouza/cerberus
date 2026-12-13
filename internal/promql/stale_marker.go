@@ -462,6 +462,9 @@ type staleLayoutWindow struct {
 	ranged  bool
 	lo, hi  time.Time
 	anchor  evalAnchor
+	// lookback is the query's staleness window, which an anchored layout
+	// reaches back by ([lowerCtx.lookback]).
+	lookback time.Duration
 }
 
 // staleLayoutWindowFor resolves the stale-marker layout window of a
@@ -477,11 +480,11 @@ func staleLayoutWindowFor(v *parser.VectorSelector, ctx lowerCtx) (staleLayoutWi
 	if ctx.rangeMode() && !hasAbsoluteAt(v) {
 		return staleLayoutWindow{
 			ranged: true,
-			lo:     ctx.start.UTC().Add(-anchor.Offset - instantLookback - ctx.step),
+			lo:     ctx.start.UTC().Add(-anchor.Offset - ctx.lookback() - ctx.step),
 			hi:     ctx.end.UTC().Add(-anchor.Offset),
 		}, nil
 	}
-	return staleLayoutWindow{anchor: anchor}, nil
+	return staleLayoutWindow{anchor: anchor, lookback: ctx.lookback()}, nil
 }
 
 // bound is the window as a predicate on col.
@@ -492,7 +495,7 @@ func (w staleLayoutWindow) bound(col string) chplan.Expr {
 	case w.ranged:
 		return staleLayoutWindowBound(col, w.lo, w.hi)
 	}
-	return staleLayoutAnchoredBound(col, w.anchor, instantLookback)
+	return staleLayoutAnchoredBound(col, w.anchor, w.lookback)
 }
 
 // staleLayoutPendingBound is the placeholder bound of a layout whose

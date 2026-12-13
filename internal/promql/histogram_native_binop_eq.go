@@ -143,10 +143,12 @@ func expHistogramHistogramCompareBinop(expr parser.Expr, s schema.Metrics, ctx l
 // to their own existing histogram-valued lowering unchanged — this
 // function only adds the join + structural-equality filter on top.
 //
-// group_left()/group_right() (vm.Card != CardOneToOne) routes through
+// Every match [histogramJoinNeedsVectorJoin] names — on()/ignoring(),
+// group_left()/group_right(), and default matching of an operand whose
+// series can differ in their metric name alone — routes through
 // [compareTwoHistogramProjectionsCard] (histogram_native_binop_card.go),
-// which broadcasts via a real [chplan.HistogramVectorJoin] — cerberus
-// issue #2328.
+// which joins via a real [chplan.HistogramVectorJoin] (cerberus issues
+// #2328, #4815).
 func lowerExpHistogramHistogramCompareBinop(lhsExpr, rhsExpr parser.Expr, ne bool, vm *parser.VectorMatching, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	hpL, err := lowerExpHistogramValuedOperand(lhsExpr, s, ctx)
 	if err != nil {
@@ -156,8 +158,8 @@ func lowerExpHistogramHistogramCompareBinop(lhsExpr, rhsExpr parser.Expr, ne boo
 	if err != nil {
 		return nil, err
 	}
-	if !isDefaultMatching(vm) {
-		return compareTwoHistogramProjectionsCard(hpL, hpR, vm, ne, false /* returnBool */, s, ctx), nil
+	if names := vectorMatchNames(lhsExpr, rhsExpr, vm, s); histogramJoinNeedsVectorJoin(vm, names) {
+		return compareTwoHistogramProjectionsCard(hpL, hpR, vm, names, ne, false /* returnBool */, s, ctx), nil
 	}
 	return compareTwoHistogramProjections(hpL, hpR, ne, false /* returnBool */, s, ctx), nil
 }
@@ -197,9 +199,9 @@ func expHistogramHistogramCompareBoolBinop(b *parser.BinaryExpr, s schema.Metric
 // [expHistogramHistogramCompareBoolBinop] recognised, reusing
 // [compareTwoHistogramProjections]'s join machinery with returnBool=true
 // — see that function's doc for the Having/output-shape difference the
-// `bool` modifier makes. group_left()/group_right() routes through
-// [compareTwoHistogramProjectionsCard] the same way the non-bool compare
-// does — cerberus issue #2328.
+// `bool` modifier makes. A match [histogramJoinNeedsVectorJoin] names
+// routes through [compareTwoHistogramProjectionsCard] the same way the
+// non-bool compare does.
 func lowerExpHistogramHistogramCompareBoolBinop(lhsExpr, rhsExpr parser.Expr, ne bool, vm *parser.VectorMatching, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	hpL, err := lowerExpHistogramValuedOperand(lhsExpr, s, ctx)
 	if err != nil {
@@ -209,8 +211,8 @@ func lowerExpHistogramHistogramCompareBoolBinop(lhsExpr, rhsExpr parser.Expr, ne
 	if err != nil {
 		return nil, err
 	}
-	if !isDefaultMatching(vm) {
-		return compareTwoHistogramProjectionsCard(hpL, hpR, vm, ne, true /* returnBool */, s, ctx), nil
+	if names := vectorMatchNames(lhsExpr, rhsExpr, vm, s); histogramJoinNeedsVectorJoin(vm, names) {
+		return compareTwoHistogramProjectionsCard(hpL, hpR, vm, names, ne, true /* returnBool */, s, ctx), nil
 	}
 	return compareTwoHistogramProjections(hpL, hpR, ne, true /* returnBool */, s, ctx), nil
 }

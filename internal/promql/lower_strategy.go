@@ -116,6 +116,12 @@ type stalenessLowerInput struct {
 	// strategy is allowed to read it.
 	sampleTimestamp bool
 
+	// mergeName, when set, is the series name the strategy keys each
+	// stored name's latest samples by ([spellingMergeName]): the series
+	// whose names it spells alike are merged into one, reading the latest
+	// sample among them. Nil keys a series by its stored name.
+	mergeName chplan.Expr
+
 	metricNameCol, attributesCol string
 	timestampCol, valueCol       string
 }
@@ -1028,8 +1034,11 @@ type FanoutStalenessLowerer struct {
 }
 
 // LowerStaleness builds the fan-out RangeLWR node from in.
+// A merging input (in.mergeName) asks the RangeLWR for each sample's own
+// timestamp, which [mergeStoredSpellings] merges the stored names' rows
+// of one step by.
 func (l FanoutStalenessLowerer) LowerStaleness(in stalenessLowerInput) chplan.Node {
-	return &chplan.RangeLWR{
+	lwr := &chplan.RangeLWR{
 		Input:           in.input,
 		Start:           in.start,
 		End:             in.end,
@@ -1037,7 +1046,7 @@ func (l FanoutStalenessLowerer) LowerStaleness(in stalenessLowerInput) chplan.No
 		Lookback:        in.lookback,
 		Offset:          in.offset,
 		StepAlign:       in.stepAligned,
-		SampleTimestamp: in.sampleTimestamp,
+		SampleTimestamp: in.sampleTimestamp || in.mergeName != nil,
 		ArgAndMaxFusion: l.ArgAndMaxFusion,
 
 		MetricNameCol: in.metricNameCol,
@@ -1045,6 +1054,19 @@ func (l FanoutStalenessLowerer) LowerStaleness(in stalenessLowerInput) chplan.No
 		TimestampCol:  in.timestampCol,
 		ValueCol:      in.valueCol,
 	}
+	if in.mergeName == nil {
+		return lwr
+	}
+	return mergeStoredSpellings(lwr, spellingMerge{
+		nameCol: in.metricNameCol, attrsCol: in.attributesCol, valueCol: in.valueCol,
+		tsCol: chplan.RangeLWRSampleTimestampColumn, stepCol: in.timestampCol, keepTs: in.sampleTimestamp,
+		roles: []chplan.Column{
+			{Name: in.metricNameCol, Role: chplan.RoleMetricName},
+			{Name: in.attributesCol, Role: chplan.RoleAttributes},
+			{Name: in.timestampCol, Role: chplan.RoleTimestamp},
+			{Name: in.valueCol, Role: chplan.RoleValue},
+		},
+	})
 }
 
 // NativeStalenessLowerer is the boot-wired StalenessLowerer that emits the
@@ -1092,12 +1114,13 @@ func (n NativeStalenessLowerer) LowerStaleness(in stalenessLowerInput) chplan.No
 		return n.Fallback.LowerStaleness(in)
 	}
 	return &chplan.RangeWindowStaleResample{
-		Input:    closedStaleResampleInput(in.input, in.metricNameCol, in.attributesCol, in.timestampCol, in.valueCol),
-		Start:    in.start,
-		End:      in.end,
-		Step:     in.step,
-		Lookback: in.lookback,
-		Offset:   in.offset,
+		Input:     closedStaleResampleInput(in.input, in.metricNameCol, in.attributesCol, in.timestampCol, in.valueCol),
+		Start:     in.start,
+		End:       in.end,
+		Step:      in.step,
+		Lookback:  in.lookback,
+		Offset:    in.offset,
+		MergeName: in.mergeName,
 	}
 }
 

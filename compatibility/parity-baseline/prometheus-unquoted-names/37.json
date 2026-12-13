@@ -4,6 +4,7 @@
   "bucket": "37",
   "cases": [
     "0.12345 > demo_memory_usage_bytes",
+    "count(dotted_labels_gauge{http.route=\"/users\"})",
     "day_of_week(demo_batch_last_success_timestamp_seconds offset 10m)",
     "demo_memory_usage_bytes offset (1m / (1m - 1m))",
     "demo_num_cpus + on(instance) demo_num_cpus",

@@ -3,6 +3,7 @@ package promql
 import (
 	"context"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/prometheus/common/model"
@@ -163,7 +164,16 @@ func catalogProjectionExpr(s schema.Metrics, cat *metadataCatalog) chplan.Expr {
 
 // catalogLabelNamesExpr fans a row's label names out to one row each:
 //
-//	arrayJoin(arrayConcat(mapKeys(Attributes), mapKeys(<resource source map>)))
+//	arrayJoin(if(length(keys) > 0, keys, ['__name__']))
+//	  keys = arrayConcat(mapKeys(Attributes), mapKeys(<resource source map>))
+//
+// A matched row with no label but its name contributes `__name__`, so the
+// names come back empty exactly when no row matched — ClickHouse decides
+// that in the one statement that reads the names, and the caller adds
+// `__name__` to any non-empty answer, as reference Prometheus asks its
+// querier for the names of the matched series. A row that carries labels
+// contributes them alone, so naming `__name__` costs no row per labelled
+// series.
 //
 // The resource side reuses [resourceSourceMap] so the allowlist filter
 // and the dedicated-column exclusion (service.name → ServiceName) that
@@ -184,7 +194,10 @@ func catalogLabelNamesExpr(s schema.Metrics) chplan.Expr {
 			},
 		}
 	}
-	return &chplan.FuncCall{Fn: chplan.FnArrayJoin, Args: []chplan.Expr{keys}}
+	nameOnly := &chplan.FuncCall{Fn: chplan.FnArray, Args: []chplan.Expr{&chplan.LitString{V: model.MetricNameLabel}}}
+	hasLabels := &chplan.Binary{Op: chplan.OpGt, Left: &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{keys}}, Right: &chplan.LitInt{V: 0}}
+	names := &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{hasLabels, keys, nameOnly}}
+	return &chplan.FuncCall{Fn: chplan.FnArrayJoin, Args: []chplan.Expr{names}}
 }
 
 // catalogLabelValuesExpr resolves one Prom label to its per-row value.
@@ -280,23 +293,20 @@ func dedicatedLabelColumns(s schema.Metrics) []string {
 }
 
 // sanitizePromLabelChars is the Go mirror of the SQL-side
-// [promLabelSanitizePattern] rewrite: every byte outside
-// `[a-zA-Z0-9_]` becomes `_`. It deliberately does NOT add the
-// leading-underscore prefix format.OTelToPromLabel applies to
+// [promLabelSanitizePattern] rewrite: every character outside
+// `[a-zA-Z0-9_]` becomes `_`. ClickHouse compiles the pattern as UTF-8, so
+// a multi-byte character is one `_`, as it is here. It deliberately does
+// NOT add the leading-underscore prefix format.OTelToPromLabel applies to
 // digit-leading names — the SQL projection it mirrors does not either
 // (see promLabelSanitizePattern's docstring).
 func sanitizePromLabelChars(k string) string {
-	b := make([]byte, len(k))
-	for i := 0; i < len(k); i++ {
-		c := k[i]
+	return strings.Map(func(c rune) rune {
 		switch {
 		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_':
-			b[i] = c
-		default:
-			b[i] = '_'
+			return c
 		}
-	}
-	return string(b)
+		return '_'
+	}, k)
 }
 
 // configuredResourceKeysFor inverts the label sanitisation over the

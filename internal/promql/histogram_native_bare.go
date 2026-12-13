@@ -153,13 +153,16 @@ func expHistogramBareLatest(vs *parser.VectorSelector, s schema.Metrics, ctx low
 // aggregates it publishes. A selector pinned to one name partitions by
 // label set and reads the name as the newest row's ([nativeExpHistBareAggs]);
 // the native-histogram half of a split unpinned selector selects every
-// name its matchers accept, so it partitions by the stored name too, and
-// two histograms of one label set stay two series.
+// name its matchers accept, so it partitions by the name too, and two
+// histograms of one label set stay two series. That name is the one the
+// wire spells the stored name as ([wireMetricNameExpr]), so one histogram
+// stored under two spellings stays one series, as Prometheus holds it
+// ([wireNameExpr]).
 func expHistogramBareSeries(vs *parser.VectorSelector, s schema.Metrics, ctx lowerCtx) ([]chplan.Expr, []string, []chplan.AggFunc) {
 	if !ctx.isExpHistogramPart(vs) {
 		return []chplan.Expr{histogramIdentityExpr(s)}, []string{s.AttributesColumn}, nativeExpHistBareAggs(s)
 	}
-	return []chplan.Expr{histogramIdentityExpr(s), &chplan.ColumnRef{Name: s.MetricNameColumn}},
+	return []chplan.Expr{histogramIdentityExpr(s), wireNameExpr(&chplan.ColumnRef{Name: s.MetricNameColumn})},
 		[]string{s.AttributesColumn, s.MetricNameColumn},
 		nativeExpHistValuedLatestAggs(s)
 }
@@ -186,7 +189,7 @@ func lowerExpHistogramBareRange(vs *parser.VectorSelector, s schema.Metrics, ctx
 	pred := expHistogramSelectorPredicate(vs, s, ctx)
 	keys, aliases, aggs := expHistogramBareSeries(vs, s, ctx)
 	fanout := buildLatestHistogramBucketFanout(
-		scan, pred, nil, windowFor(vs, instantLookback), keys, aliases, aggs, s, ctx,
+		scan, pred, nil, windowFor(vs, ctx.lookback()), keys, aliases, aggs, s, ctx,
 	)
 	return nativeHistogramProjection(fanout, bareExpHistogramNameExpr(s), &chplan.ColumnRef{Name: stepGridAnchorColumn}, s)
 }

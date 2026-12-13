@@ -1081,6 +1081,32 @@ var fixtureInserts = []namedStmt{
             1.0
         FROM (SELECT number AS step FROM numbers({steps:UInt64})) AS s`,
 	},
+	// dotted_labels_gauge: three gauge series whose data-point attributes
+	// hold dotted label names — service.name (the ServiceName column left
+	// empty), team.name and http.route — under their own job, so only the
+	// corpus queries naming them select them. Both references store the
+	// names as written; cerberus answers each under its Prometheus spelling.
+	{
+		name: "dotted_labels_gauge",
+		sql: `INSERT INTO otel_metrics_gauge
+            (ResourceAttributes, MetricName, MetricDescription, MetricUnit,
+             Attributes, StartTimeUnix, TimeUnix, Value)
+        SELECT
+            map(),
+            'dotted_labels_gauge',
+            '',
+            '',
+            map('job', 'dotted_labels', 'service.name', concat('svc-', team), 'team.name', team, 'http.route', route),
+            toDateTime64({anchor:String}, 9),
+            toDateTime64({anchor:String}, 9) + INTERVAL step * {step_seconds:UInt64} SECOND,
+            value
+        FROM (SELECT number AS step FROM numbers({steps:UInt64})) AS s
+        CROSS JOIN (
+            SELECT
+                arrayJoin([('api', '/users', 1.0), ('api', '/orders', 2.0), ('web', '/users', 4.0)]) AS series,
+                series.1 AS team, series.2 AS route, series.3 AS value
+        ) AS d`,
+	},
 	// capped.hist.a.b.c.d.e and spell-dash.dotted: a classic histogram whose
 	// base holds as many separators as the equality candidates of a metric
 	// name re-expand, so its companions hold one more, and a gauge whose
