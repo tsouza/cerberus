@@ -5,6 +5,7 @@ package prom_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -142,9 +143,7 @@ func TestLabels_MatchedNamesOnlyWhenASeriesMatches_ChDB(t *testing.T) {
 		{[]string{`lb_gauge`}, []string{"__name__", "series"}},
 	} {
 		params := url.Values{"match[]": tc.match}
-		for k, v := range window {
-			params[k] = v
-		}
+		maps.Copy(params, window)
 		resp, err := http.Get(srv.URL + "/api/v1/labels?" + params.Encode()) //nolint:noctx // test-local server
 		if err != nil {
 			t.Fatal(err)

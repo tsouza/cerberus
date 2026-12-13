@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -74,19 +75,17 @@ func TestParseErrorBodies_QueryParameterEnvelope(t *testing.T) {
 		query   *string
 		errText string
 	}{
-		{"unclosed", ptr(`sum(foo`), `1:8: parse error: unclosed left parenthesis`},
-		{"empty", ptr(``), `unknown position: parse error: no expression found in input`},
+		{"unclosed", new(`sum(foo`), `1:8: parse error: unclosed left parenthesis`},
+		{"empty", new(``), `unknown position: parse error: no expression found in input`},
 		{"absent", nil, `unknown position: parse error: no expression found in input`},
-		{"whitespace", ptr(` `), `1:1: parse error: no expression found in input`},
-		{"comment", ptr(`# just a comment`), `1:1: parse error: no expression found in input`},
+		{"whitespace", new(` `), `1:1: parse error: no expression found in input`},
+		{"comment", new(`# just a comment`), `1:1: parse error: no expression found in input`},
 	} {
 		for path, base := range queryEndpointParams {
 			t.Run(tc.name+path, func(t *testing.T) {
 				t.Parallel()
 				params := url.Values{}
-				for k, v := range base {
-					params[k] = v
-				}
+				maps.Copy(params, base)
 				if tc.query != nil {
 					params.Set("query", *tc.query)
 				}
@@ -99,8 +98,6 @@ func TestParseErrorBodies_QueryParameterEnvelope(t *testing.T) {
 		}
 	}
 }
-
-func ptr(s string) *string { return &s }
 
 // TestQueryRange_ExpressionTypeInQueryEnvelope pins the range-query type
 // check's body: the reference engine refuses a range- or string-typed
@@ -148,9 +145,7 @@ func TestRequestParameterErrors_ReferenceBodies(t *testing.T) {
 
 	rng := func(extra url.Values) url.Values {
 		v := url.Values{"query": {"up"}, "start": {"1699996400"}, "end": {"1700000000"}, "step": {"60"}}
-		for k, x := range extra {
-			v[k] = x
-		}
+		maps.Copy(v, extra)
 		return v
 	}
 	for _, tc := range []struct {
@@ -257,9 +252,7 @@ func TestErrorBodies_NeverCarryTheEngineStage(t *testing.T) {
 		for _, params := range queries {
 			for _, path := range []string{"/api/v1/query", "/api/v1/query_range", "/api/v1/series", "/api/v1/labels", "/api/v1/query_exemplars"} {
 				p := url.Values{"match[]": {"up"}, "start": {"1699996400"}, "end": {"1700000000"}, "step": {"60"}}
-				for k, v := range params {
-					p[k] = v
-				}
+				maps.Copy(p, params)
 				a := askProm(t, srv.URL, path, p)
 				if strings.Contains(a.Error, "engine: ") {
 					t.Errorf("%s %s (%s querier) answers %d %q, which carries the engine's stage envelope", path, p.Encode(), name, a.Status, a.Error)
