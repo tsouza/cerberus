@@ -2127,9 +2127,9 @@ func startSchemaApply(
 	if err != nil {
 		return nil, nil, err
 	}
-	followUps := &metricNameFollowUps{}
-	ready := setupSchema(ctx, logger, client, cfg.ClickHouse, applyCfg, cfg.Schema, cfg.AutoCreateSchema, cfg.AutoCreateDatabase, followUps)
-	return ready, followUps, nil
+	retypes := &metricNameFollowUps{}
+	ready := setupSchema(ctx, logger, client, cfg.ClickHouse, applyCfg, cfg.Schema, cfg.AutoCreateSchema, cfg.AutoCreateDatabase, retypes)
+	return ready, retypes, nil
 }
 
 // schemaApplyConfig is the schema DDL config the auto-create hook applies:
