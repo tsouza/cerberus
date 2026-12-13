@@ -167,6 +167,7 @@ func cloneRangeNode(n Node) Node {
 	case *RangeWindowStaleResample:
 		c := *v
 		c.Input = CloneNode(v.Input)
+		c.MergeName = cloneExpr(v.MergeName)
 		return &c
 	case *RangeWindowGridNativeInstant:
 		c := *v

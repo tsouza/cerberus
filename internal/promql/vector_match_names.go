@@ -47,18 +47,26 @@ func vectorMatchNames(lhs, rhs parser.Expr, vm *parser.VectorMatching, s schema.
 
 // wireMetricNameExpr is the SQL mirror of format.WireMetricName over the
 // stored name name: its Prometheus-grammar spelling where the wire spells it
-// so ([grammarWireSpelling]), the stored name otherwise.
+// so ([grammarWireSpelling]), the stored name otherwise. A name the wire
+// spells in the grammar holds no character outside it but `.` and `/`
+// separators, so writing those as `_` ([wireSeparatorPattern]) is its
+// grammar spelling; the class matches no invalid UTF-8 byte, so the
+// rewrite needs no invalid-UTF-8 guard.
 func wireMetricNameExpr(name chplan.Expr) chplan.Expr {
 	return &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
 		grammarWireSpelling(name),
 		&chplan.FuncCall{Fn: chplan.FnRegexReplaceAll, Args: []chplan.Expr{
 			chplan.CloneExpr(name),
-			&chplan.LitString{V: promMetricNormalizePattern},
+			&chplan.LitString{V: wireSeparatorPattern},
 			&chplan.LitString{V: "_"},
 		}},
 		chplan.CloneExpr(name),
 	}}
 }
+
+// wireSeparatorPattern matches the separators a metric name the wire
+// spells in the Prometheus grammar holds outside the grammar.
+const wireSeparatorPattern = "[./]"
 
 // exprNameState returns how many metric names e's series can carry,
 // following which operations keep `__name__` in the reference engine (with

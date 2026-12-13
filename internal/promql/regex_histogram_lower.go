@@ -264,9 +264,9 @@ func lowerRegexHistogramSelector(v *parser.VectorSelector, s schema.Metrics, ctx
 	}
 	if ctx.rangeMode() {
 		if hasAbsoluteAt(v) {
-			return wrapRangeAbsoluteAtBroadcast(selectorInput, nil, anchor, ctx, s), nil
+			return wrapRangeAbsoluteAtBroadcast(selectorInput, nil, anchor, ctx, s, spellingsVary), nil
 		}
-		return wrapRangeLatestPerSeries(selectorInput, nil, anchor, ctx, s), nil
+		return wrapRangeLatestPerSeries(selectorInput, nil, anchor, ctx, s, spellingsVary), nil
 	}
 	if ctx.metadataFullRange {
 		if ctx.catalog != nil {
@@ -274,5 +274,5 @@ func lowerRegexHistogramSelector(v *parser.VectorSelector, s schema.Metrics, ctx
 		}
 		return wrapMetadataFullRange(selectorInput, nil, ctx.start, ctx.end, s), nil
 	}
-	return wrapInstantLatestPerSeries(selectorInput, nil, anchor, ctx.lookback(), s), nil
+	return wrapInstantLatestPerSeries(selectorInput, nil, anchor, ctx.lookback(), s, spellingsVary), nil
 }

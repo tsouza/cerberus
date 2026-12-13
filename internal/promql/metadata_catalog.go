@@ -3,6 +3,7 @@ package promql
 import (
 	"context"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/prometheus/common/model"
@@ -292,23 +293,20 @@ func dedicatedLabelColumns(s schema.Metrics) []string {
 }
 
 // sanitizePromLabelChars is the Go mirror of the SQL-side
-// [promLabelSanitizePattern] rewrite: every byte outside
-// `[a-zA-Z0-9_]` becomes `_`. It deliberately does NOT add the
-// leading-underscore prefix format.OTelToPromLabel applies to
+// [promLabelSanitizePattern] rewrite: every character outside
+// `[a-zA-Z0-9_]` becomes `_`. ClickHouse compiles the pattern as UTF-8, so
+// a multi-byte character is one `_`, as it is here. It deliberately does
+// NOT add the leading-underscore prefix format.OTelToPromLabel applies to
 // digit-leading names — the SQL projection it mirrors does not either
 // (see promLabelSanitizePattern's docstring).
 func sanitizePromLabelChars(k string) string {
-	b := make([]byte, len(k))
-	for i := 0; i < len(k); i++ {
-		c := k[i]
+	return strings.Map(func(c rune) rune {
 		switch {
 		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_':
-			b[i] = c
-		default:
-			b[i] = '_'
+			return c
 		}
-	}
-	return string(b)
+		return '_'
+	}, k)
 }
 
 // configuredResourceKeysFor inverts the label sanitisation over the
