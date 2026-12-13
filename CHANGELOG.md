@@ -54,7 +54,13 @@ All notable changes to cerberus will be documented in this file. The format roug
 
 ### Known costs
 
-- **A trim operator that drops samples evaluates its operands once more (#4196).** The incompatible-sample-types info depends on whether the trim meets a pair of samples, so a probe reads the operands beside the main statement. On ClickHouse 26.8, over 2,000 float series and 200 native histograms of one hour at 15 s, a 30-minute range query at 15 s steps went from 109 ms to 606 ms for `trim_float </ 3`, and from 113 ms to 2.3 s for `trim_float >/ trim_other`. A trim of a histogram by a float drops nothing and costs what it did.
+- **A trim operator that drops samples reads its operands to raise its info (#4196); the maintainer accepted the cost on 2026-12-13.** The incompatible-sample-types info depends on whether the trim meets a pair of samples. One statement per query answers the infos of all its trims and reads each operand once, and the trim's own answer, the empty vector, reads none. Measured on ClickHouse 26.8 over 2,000 float series and 200 native histograms holding one hour at 15 s, against a 30-minute range at 15 s steps:
+  - `trim_float </ 3` reads 480,000 rows instead of none at an instant (31 → 65 ms), and 960,000 instead of 480,000 over the range (152 → 892 ms).
+  - `trim_float >/ trim_other` reads 960,000 rows instead of none (37 → 206 ms), and 1,920,000 instead of 480,000 over the range (207 ms → 2.4 s).
+  - `trim_exp_hist </ trim_exp_hist` reads 96,000 rows instead of none (126 → 370 ms), and 144,000 instead of 48,000 over the range (607 ms → 1.4 s).
+  - ClickHouse 26.3 shows the same rows read.
+  - A trim over a mixed float-and-histogram operand, such as `(h or f) </ 3`, reads that operand twice: once to trim its histograms and once for the info (#4841).
+  - A histogram trimmed by a float raises no info, and reads and runs what it did.
 
 ### Performance
 
