@@ -93,29 +93,36 @@ func (h *Handler) handleQueryExemplars(w http.ResponseWriter, r *http.Request) {
 	// r.FormValue merges URL query params with POST form-encoded body
 	// (auto-calling ParseForm). Matches the consistent surface used by
 	// handleQuery / handleQueryRange.
-	q := r.FormValue("query")
-	if q == "" {
-		writeError(w, http.StatusBadRequest, ErrBadData, errors.New("missing query parameter"))
-		return
-	}
-	expr, err := h.parseEvalExpr(r.Context(), q)
+	//
+	// The parameters are read in upstream queryExemplars's order — start,
+	// end, the end-before-start check, then the query text, whose parse
+	// error the reference answers bare, outside any parameter envelope.
+	start, err := parseTimeParam(r, "start", time.Time{})
 	if err != nil {
-		writeError(w, http.StatusBadRequest, ErrBadData, err)
+		h.respondError(r.Context(), w, invalidParamError(err, "start"))
 		return
 	}
-
-	start, err := format.ParseTimeProm(r.FormValue("start"), time.Time{})
-	if err != nil || start.IsZero() {
+	end, err := parseTimeParam(r, "end", time.Time{})
+	if err != nil {
+		h.respondError(r.Context(), w, invalidParamError(err, "end"))
+		return
+	}
+	if start.IsZero() {
 		writeError(w, http.StatusBadRequest, ErrBadData, errors.New("missing or invalid 'start' parameter"))
 		return
 	}
-	end, err := format.ParseTimeProm(r.FormValue("end"), time.Time{})
-	if err != nil || end.IsZero() {
+	if end.IsZero() {
 		writeError(w, http.StatusBadRequest, ErrBadData, errors.New("missing or invalid 'end' parameter"))
 		return
 	}
 	if end.Before(start) {
-		writeError(w, http.StatusBadRequest, ErrBadData, errors.New("'end' must be after 'start'"))
+		writeError(w, http.StatusBadRequest, ErrBadData, errors.New("end timestamp must not be before start timestamp"))
+		return
+	}
+	q := r.FormValue("query")
+	expr, err := h.parseEvalExpr(r.Context(), q)
+	if err != nil {
+		h.respondError(r.Context(), w, badDataError(err))
 		return
 	}
 

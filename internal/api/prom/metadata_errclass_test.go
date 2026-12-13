@@ -102,7 +102,7 @@ func TestClassifyEngineError_ClassicHistogramMemoryLimit(t *testing.T) {
 		{0, "classic-histogram quantile exceeds the ClickHouse memory limit"},
 	} {
 		raw := &chclient.MemoryLimitError{Limit: tc.limit}
-		err := fmt.Errorf("engine: execute: %w", &engine.ClassicHistogramMemoryLimitError{Limit: tc.limit, Err: raw})
+		err := &engine.StageError{Stage: engine.StageExecute, Err: &engine.ClassicHistogramMemoryLimitError{Limit: tc.limit, Err: raw}}
 		for name, classify := range map[string]func(error) error{
 			"engine": classifyEngineError,
 			"drain":  classifyDrainError,

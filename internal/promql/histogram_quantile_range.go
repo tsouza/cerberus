@@ -287,7 +287,7 @@ func lowerHistogramQuantileClassicBareRange(
 	groupByAliases := []string{s.AttributesColumn}
 	attrsRebuild := chplan.Expr(&chplan.ColumnRef{Name: s.AttributesColumn})
 	return buildHistogramRangeTree(
-		scan, pred, leMatchers, windowFor(vs, instantLookback),
+		scan, pred, leMatchers, windowFor(vs, ctx.lookback()),
 		groupBy, groupByAliases, attrsRebuild,
 		classicBucketShaping{aggs: classicBucketLatestAggs(s)}, phi, s, ctx,
 	)
@@ -500,7 +500,7 @@ func lowerHistogramQuantileNativeBareRange(
 	attrsRebuild := chplan.Expr(&chplan.ColumnRef{Name: s.AttributesColumn})
 
 	return buildHistogramNativeRangeTree(
-		scan, pred, windowFor(vs, instantLookback),
+		scan, pred, windowFor(vs, ctx.lookback()),
 		groupBy, groupByAliases, attrsRebuild,
 		nativeExpHistValuedLatestAggs(s), phi, s, ctx,
 	)

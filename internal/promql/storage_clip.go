@@ -125,10 +125,10 @@ func cutMatrix(arg parser.Expr, env domainEnv) (*parser.MatrixSelector, storageC
 // rounding of a timestamp near 2262 to Float64 seconds. A lookback that
 // starts before the first stored instant is not cut: the lookback of
 // `vs @ E` would start there too.
-func cutSelector(vs *parser.VectorSelector, env domainEnv) (parser.Expr, bool) {
+func cutSelector(vs *parser.VectorSelector, env domainEnv, lookback time.Duration) (parser.Expr, bool) {
 	at, _ := pinnedEnv(vs.Timestamp, vs.StartOrEnd, vs.OriginalOffset, env)
-	cut, ok := storageWindow(at, instantLookback)
-	start := at.hi.Add(-instantLookback)
+	cut, ok := storageWindow(at, lookback)
+	start := at.hi.Add(-lookback)
 	// A cut lookback that ends in the stored range starts before it.
 	if !ok || start.Before(instantDomainMin) {
 		return nil, false

@@ -188,7 +188,8 @@ func dataServer(t *testing.T, data string) *httptest.Server {
 
 // TestRunDataCase_ComparesAnswers pins the data-parity verdicts: the same
 // set in any order is parity, a different set or an empty reference answer
-// is a mismatch.
+// is a mismatch; for a shape no series matches, no data from both is
+// parity and any data from either is a mismatch.
 func TestRunDataCase_ComparesAnswers(t *testing.T) {
 	client := &http.Client{Timeout: 5 * time.Second}
 	ds := dataShapes()[0]
@@ -202,6 +203,23 @@ func TestRunDataCase_ComparesAnswers(t *testing.T) {
 		{"same set, any order", `["job","__name__","form"]`, `["__name__","form","job"]`, "parity"},
 		{"different set", `["__name__","form","job"]`, `["__name__","job"]`, "mismatch"},
 		{"empty reference", `[]`, `[]`, "mismatch"},
+	}
+	nothing := dataShape{desc: "labels: a name with no series", path: "/api/v1/labels", matchers: []string{"x"}, selectsNothing: true}
+	for _, c := range []struct {
+		name     string
+		ref, cer string
+		want     string
+	}{
+		{"selects nothing: both empty", `[]`, `[]`, "parity"},
+		{"selects nothing: cerberus answers a name", `[]`, `["__name__"]`, "mismatch"},
+		{"selects nothing: the reference answers a name", `["__name__"]`, `[]`, "mismatch"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res := runDataCase(client, dataServer(t, c.ref).URL, dataServer(t, c.cer).URL, nothing, start, end)
+			if res.Verdict != c.want {
+				t.Errorf("verdict = %q (%s); want %q", res.Verdict, res.Detail, c.want)
+			}
+		})
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

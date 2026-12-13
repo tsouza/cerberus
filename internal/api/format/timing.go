@@ -124,14 +124,17 @@ func timeFromUnixFloatSeconds(f float64) time.Time {
 // `parseSecondsOrDuration` in pkg/api/http.go. Without
 // it `step=1e30` becomes an implementation-defined (in practice
 // negative) time.Duration and the step grid is built from nonsense.
+//
+// The error texts are the references' own: `cannot parse "<raw>" to a valid
+// duration`, with `. It overflows int64` appended for the overflow; an
+// empty value is as unparseable as any other.
 func ParseDuration(raw string) (time.Duration, error) {
-	if raw == "" {
-		return 0, errors.New("missing duration")
-	}
 	if f, err := strconv.ParseFloat(raw, 64); err == nil {
 		ns := f * float64(time.Second)
-		if math.IsNaN(ns) || ns > float64(math.MaxInt64) || ns < float64(math.MinInt64) {
-			return 0, errors.New("duration overflows int64")
+		// float64(math.MaxInt64) is 2^63, which int64 cannot hold, and NaN
+		// passes every comparison.
+		if math.IsNaN(ns) || ns >= float64(math.MaxInt64) || ns < float64(math.MinInt64) {
+			return 0, fmt.Errorf("cannot parse %q to a valid duration. It overflows int64", raw)
 		}
 		return time.Duration(ns), nil
 	}
@@ -204,9 +207,16 @@ func ParseTimeProm(raw string, def time.Time) (time.Time, error) {
 	}
 	t, err := time.Parse(time.RFC3339Nano, raw)
 	if err != nil {
-		return time.Time{}, errors.New("time parameter must be Unix seconds/milliseconds or RFC3339")
+		return time.Time{}, InvalidTimestampError(raw)
 	}
 	return clampStorable(t.UTC()), nil
+}
+
+// InvalidTimestampError is the refusal of a Prometheus-API time parameter
+// [ParseTimeProm] cannot read, in Prometheus's parseTime words
+// (web/api/v1/api.go): `cannot parse "<raw>" to a valid timestamp`.
+func InvalidTimestampError(raw string) error {
+	return fmt.Errorf("cannot parse %q to a valid timestamp", raw)
 }
 
 // ParseTimeUnixScaled parses a time parameter in the widest wire shape

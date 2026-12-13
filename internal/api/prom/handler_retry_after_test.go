@@ -1,13 +1,13 @@
 package prom_test
 
 import (
-	"fmt"
 	"net/http"
 	"net/url"
 	"testing"
 	"time"
 
 	"github.com/tsouza/cerberus/internal/chclient"
+	"github.com/tsouza/cerberus/internal/engine"
 )
 
 // Layer 11 — the `Retry-After` a breaker-open 503 advertises must be the
@@ -21,7 +21,7 @@ import (
 // carrier wrapping the sentinel, stamped with the breaker's interval, seen by
 // the handler through the engine's stage wrap.
 func breakerOpenAfter(d time.Duration) error {
-	return fmt.Errorf("engine: execute: %w", chclient.NewCircuitOpenError("chclient: query", d))
+	return &engine.StageError{Stage: engine.StageExecute, Err: chclient.NewCircuitOpenError("chclient: query", d)}
 }
 
 // TestHandler_RetryAfterTracksBreakerInterval — every endpoint that can 503 on

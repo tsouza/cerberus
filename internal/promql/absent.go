@@ -81,7 +81,7 @@ func lowerAbsent(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.Node, e
 		// stopped reporting hours ago still read as present, every step
 		// of a range query got that same stale verdict, and `@`/`offset`
 		// were ignored outright.
-		window := ctx.domain.absenceWindow(vs)
+		window := ctx.domain.absenceWindow(vs, ctx.lookback())
 		if latest, ok, err := lowerAbsenceOfLatestSample(vs, window, s, ctx); ok || err != nil {
 			return latest, err
 		}

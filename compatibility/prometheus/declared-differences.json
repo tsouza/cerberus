@@ -849,7 +849,7 @@
       "answers": {
         "cerberus": {
           "status": 400,
-          "error": "1:9: parse error: invalid label name for grouping: \"a:b\""
+          "error": "invalid parameter \"query\": 1:9: parse error: invalid label name for grouping: \"a:b\""
         },
         "stock": {
           "status": 200,
@@ -1085,7 +1085,7 @@
       "answers": {
         "cerberus": {
           "status": 400,
-          "error": "1:4: parse error: unexpected number \".5\""
+          "error": "invalid parameter \"query\": 1:4: parse error: unexpected number \".5\""
         },
         "stock": {
           "status": 400,

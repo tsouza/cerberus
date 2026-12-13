@@ -120,6 +120,7 @@ func (rowDecoder) decode(c *Client, ctx context.Context, sql string, args ...any
 		maxSamples:     c.maxSamples,
 		maxMemoryBytes: c.maxMemory,
 		queryTimeout:   c.effectiveQueryTimeout(ctx),
+		serverLocation: c.serverLocation,
 		budget:         budgetFromContext(ctx),
 		byteBudget:     drainByteBudgetFromContext(ctx),
 	}, nil

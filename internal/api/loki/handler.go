@@ -809,7 +809,12 @@ func classifySentinelErr(err error) *apiError {
 	//   - the vector join's uniqueness guard answers HTTP 500, the
 	//     status reference Loki's evaluator gives a vector-vector
 	//     operation whose matching labels are not unique on one side,
-	//     with the guard named as the Prometheus head names it.
+	//     with the guard named as the Prometheus head names it;
+	//   - a quota of the ClickHouse user (code 201) answers 429
+	//     errorType=unavailable with Retry-After at the quota interval's
+	//     end — reference Loki answers its own per-tenant limits that
+	//     reset over time with 429 — naming the resource that fired and
+	//     never the ClickHouse user.
 	if r, ok := httperr.ClassifyRefusal(err); ok {
 		switch r.Kind {
 		case httperr.RefusalReadLimit:
@@ -818,6 +823,14 @@ func classifySentinelErr(err error) *apiError {
 				Err:    errors.New(httperr.ReadLimitMessage(r)),
 				Status: http.StatusUnprocessableEntity,
 				Reason: telemetry.ReasonResourceExhausted,
+			}
+		case httperr.RefusalQuota:
+			return &apiError{
+				Kind:              ErrUnavailable,
+				Err:               errors.New(httperr.QuotaMessage(r)),
+				Status:            http.StatusTooManyRequests,
+				RetryAfterSeconds: httperr.QuotaRetryAfterSeconds(r, time.Now()),
+				Reason:            telemetry.ReasonResourceExhausted,
 			}
 		case httperr.RefusalManyToManyMatch:
 			return &apiError{

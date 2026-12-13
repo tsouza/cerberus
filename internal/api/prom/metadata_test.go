@@ -81,6 +81,9 @@ func TestLabels_Endpoint(t *testing.T) {
 func TestLabels_MatchSelector(t *testing.T) {
 	t.Parallel()
 
+	// The stub answers what ClickHouse answers for matched rows that carry
+	// labels: their keys. The handler adds `__name__` to any non-empty
+	// answer.
 	q := &stubQuerier{
 		strings: []string{"job", "instance"},
 	}
@@ -111,8 +114,8 @@ func TestLabels_MatchSelector(t *testing.T) {
 	// The key fan-out is resolved at the LEAF — the matched-row subquery
 	// already emits one name per row — and the outer query only dedupes
 	// that one column.
-	if !strings.Contains(q.lastSQL, "arrayJoin(arrayConcat(mapKeys(") {
-		t.Errorf("expected the leaf to fan out map keys; got %q", q.lastSQL)
+	if !strings.Contains(q.lastSQL, "arrayJoin(if((length(arrayConcat(mapKeys(") {
+		t.Errorf("expected the leaf to fan out the map keys, or `__name__` for a row with none; got %q", q.lastSQL)
 	}
 	if !strings.HasPrefix(q.lastSQL, "SELECT DISTINCT `name` FROM") {
 		t.Errorf("expected the outer query to dedupe the name column; got %q", q.lastSQL)

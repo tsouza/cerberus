@@ -212,7 +212,7 @@ func lowerHistogramQuantile(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chp
 	// shapes whose underlying terminal is a bare VectorSelector; anything
 	// else falls through to today's bare-selector path (which still emits
 	// the existing error message if the shape isn't recognised).
-	shape, matched := matchHistogramAggIdiom(c.Args[1], s)
+	shape, matched := matchHistogramAggIdiom(c.Args[1], s, ctx.lookback())
 	if matched && shape.windowRange <= 0 {
 		// A range expression under a millisecond (`[1ms/2]`) evaluates to
 		// the zero-width window Prometheus reads it as, which holds no
@@ -1200,7 +1200,7 @@ func histogramAggShapeLowerable(shape histogramAggShape, s schema.Metrics) bool 
 	return shape.classicFold != nil
 }
 
-func matchHistogramAggIdiom(e parser.Expr, s schema.Metrics) (histogramAggShape, bool) {
+func matchHistogramAggIdiom(e parser.Expr, s schema.Metrics, lookback time.Duration) (histogramAggShape, bool) {
 	e = peelWrappers(e)
 
 	// Try an outer aggregation wrapper. Which operators actually have a
@@ -1242,7 +1242,7 @@ func matchHistogramAggIdiom(e parser.Expr, s schema.Metrics) (histogramAggShape,
 			if vs.Name == "" || strings.HasSuffix(vs.Name, bucketSuffix) || s.IsExpHistogramMetric(vs.Name) {
 				return histogramAggShape{
 					selector:    vs,
-					windowRange: instantLookback,
+					windowRange: lookback,
 					windowFn:    "",
 					agg:         agg,
 				}, true
