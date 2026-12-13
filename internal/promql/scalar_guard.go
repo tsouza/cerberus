@@ -80,27 +80,6 @@ func registerScalarGuard(ctx lowerCtx, name string, e parser.Expr, s schema.Metr
 	return nil
 }
 
-// registerConfirmedScalarGuard is [registerScalarGuard] for a parameter
-// whose domain reference applies at only some steps: e is the parameter,
-// checked at every step, and confirm is the parameter at only the steps
-// the domain applies to, which the executor checks once e's values are
-// rejected ([ScalarGuard.Confirm]).
-func registerConfirmedScalarGuard(ctx lowerCtx, name string, e, confirm parser.Expr, s schema.Metrics, check func([]float64) error) error {
-	if ctx.guards == nil {
-		return nil
-	}
-	plan, err := scalarGuardPlan(e, s, ctx)
-	if err != nil {
-		return err
-	}
-	confirmPlan, err := scalarGuardPlan(confirm, s, ctx)
-	if err != nil {
-		return err
-	}
-	appendScalarGuard(ctx.guards, ScalarGuard{Name: name, Plan: plan, Check: check, Confirm: confirmPlan})
-	return nil
-}
-
 // appendScalarGuard records g on sink unless sink already holds the same
 // guard: the same Name, which names the domain Check applies, over the
 // same Plan and Confirm statements. Such a guard reads the same values

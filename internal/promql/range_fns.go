@@ -433,7 +433,7 @@ func holtWintersFactorsPlan(factors []holtWintersFactorArg, rangeArg parser.Expr
 		}
 		rows = append(rows, namedSyntheticScalarVector(f.kind.symbol, value, s, ctx))
 	}
-	var plan chplan.Node = rows[0]
+	plan := rows[0]
 	if len(rows) > 1 {
 		// The rows are re-projected over the union so the statement is
 		// one SELECT, as every other statement the executor runs is.
