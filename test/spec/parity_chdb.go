@@ -56,29 +56,23 @@ type referenceSample struct {
 	Histogram *oracle.Histogram
 }
 
-// seededSeries is the Prometheus-shaped input plus the stored metric spelling
-// each input label set came from. Prometheus evaluates normalized names, while
-// the internal fixture projection retains the stored MetricName spelling.
+// seededSeries is the Prometheus-shaped input the reference engine
+// evaluates. Its series carry the normalized metric name, the spelling
+// cerberus answers every series under.
 type seededSeries struct {
-	series       []oracle.Series
-	nameRestorer metricNameRestorer
+	series []oracle.Series
 }
 
-// metricNameRestorer retains the raw spelling behind each Prometheus input
-// name. A transformed result label set cannot use bySeries, so it falls back
-// only when a normalized name has exactly one stored spelling.
-type metricNameRestorer struct {
-	bySeries         map[string]string
-	byNormalizedName map[string]string
-	ambiguousNames   map[string]bool
+// storedNameIndex records the stored metric spelling behind each
+// Prometheus input series, so that two stored spellings normalizing to the
+// same label set are reported instead of silently merged into one
+// reference series.
+type storedNameIndex struct {
+	bySeries map[string]string
 }
 
-func newMetricNameRestorer() metricNameRestorer {
-	return metricNameRestorer{
-		bySeries:         map[string]string{},
-		byNormalizedName: map[string]string{},
-		ambiguousNames:   map[string]bool{},
-	}
+func newStoredNameIndex() storedNameIndex {
+	return storedNameIndex{bySeries: map[string]string{}}
 }
 
 // lokiParityEvaluator is the seam onto the AGPL-licensed Loki oracle.
@@ -747,7 +741,6 @@ func evaluatePrometheusParity(
 			))
 		}
 	}
-	seeded.nameRestorer.restore(got)
 
 	out := make([]referenceSample, 0, len(got))
 	for _, r := range got {
@@ -820,7 +813,7 @@ func readSeededSeries(
 ) (seededSeries, error) {
 	byKey := map[string]*oracle.Series{}
 	deltaSeries := map[string]bool{}
-	nameRestorer := newMetricNameRestorer()
+	storedNames := newStoredNameIndex()
 	seedCols := testsql.SeedTableColumns(rt.Seed)
 
 	for _, table := range seededMetricsTables {
@@ -840,7 +833,7 @@ func readSeededSeries(
 		if !ok {
 			continue
 		}
-		if err := scanSeriesRows(rows, byKey, &nameRestorer, allow, deltaSeries); err != nil {
+		if err := scanSeriesRows(rows, byKey, &storedNames, allow, deltaSeries); err != nil {
 			_ = rows.Close()
 			return seededSeries{}, err
 		}
@@ -849,7 +842,7 @@ func readSeededSeries(
 		}
 	}
 
-	if err := readSeededClassicHistograms(db, rt, allow, byKey, &nameRestorer, deltaSeries); err != nil {
+	if err := readSeededClassicHistograms(db, rt, allow, byKey, &storedNames, deltaSeries); err != nil {
 		return seededSeries{}, err
 	}
 	infoSecondArgMatchers, err := infoSecondArgHistogramMatchers(expr)
@@ -857,7 +850,7 @@ func readSeededSeries(
 		return seededSeries{}, err
 	}
 	if err := readSeededNativeHistograms(
-		db, rt, allow, byKey, &nameRestorer, exactMetricNameSelectors(expr), infoSecondArgMatchers, deltaSeries,
+		db, rt, allow, byKey, &storedNames, exactMetricNameSelectors(expr), infoSecondArgMatchers, deltaSeries,
 	); err != nil {
 		return seededSeries{}, err
 	}
@@ -872,11 +865,11 @@ func readSeededSeries(
 	sort.Slice(out, func(i, j int) bool {
 		return labelKey(out[i].Labels) < labelKey(out[j].Labels)
 	})
-	return seededSeries{series: out, nameRestorer: nameRestorer}, nil
+	return seededSeries{series: out}, nil
 }
 
 func scanSeriesRows(
-	rows *sql.Rows, byKey map[string]*oracle.Series, nameRestorer *metricNameRestorer, allow resourceAllowlist,
+	rows *sql.Rows, byKey map[string]*oracle.Series, storedNames *storedNameIndex, allow resourceAllowlist,
 	deltaSeries map[string]bool,
 ) error {
 	for rows.Next() {
@@ -894,7 +887,7 @@ func scanSeriesRows(
 		if err != nil {
 			return err
 		}
-		if err := nameRestorer.record(lbls, name); err != nil {
+		if err := storedNames.record(lbls, name); err != nil {
 			return err
 		}
 		key := labelKey(lbls)
@@ -1114,31 +1107,7 @@ func infoSecondArgHistogramMatchers(expr string) ([]*labels.Matcher, error) {
 	return matchers, nil
 }
 
-func (r metricNameRestorer) restore(results []oracle.Result) {
-	restored := make([]oracle.Result, 0, len(results))
-	for _, result := range results {
-		name, ok := r.bySeries[labelKey(result.Labels)]
-		if !ok {
-			normalizedName := result.Labels[promNameLabel]
-			name, ok = r.byNormalizedName[normalizedName]
-			if r.ambiguousNames[normalizedName] {
-				ok = false
-			}
-		}
-		if !ok {
-			restored = append(restored, result)
-			continue
-		}
-		labels := make(map[string]string, len(result.Labels))
-		maps.Copy(labels, result.Labels)
-		labels[promNameLabel] = name
-		result.Labels = labels
-		restored = append(restored, result)
-	}
-	copy(results, restored)
-}
-
-func (r metricNameRestorer) record(labels map[string]string, name string) error {
+func (r storedNameIndex) record(labels map[string]string, name string) error {
 	key := labelKey(labels)
 	if existing, ok := r.bySeries[key]; ok && existing != name {
 		return fmt.Errorf(
@@ -1146,12 +1115,6 @@ func (r metricNameRestorer) record(labels map[string]string, name string) error 
 		)
 	}
 	r.bySeries[key] = name
-	normalizedName := labels[promNameLabel]
-	if existing, ok := r.byNormalizedName[normalizedName]; ok && existing != name {
-		r.ambiguousNames[normalizedName] = true
-	} else {
-		r.byNormalizedName[normalizedName] = name
-	}
 	return nil
 }
 
@@ -1389,7 +1352,7 @@ const (
 // table the fixture did create is (see [querySeededTable]).
 func readSeededClassicHistograms(
 	db *sql.DB, rt *RoundTripSections, allow resourceAllowlist, byKey map[string]*oracle.Series,
-	nameRestorer *metricNameRestorer, deltaSeries map[string]bool,
+	storedNames *storedNameIndex, deltaSeries map[string]bool,
 ) error {
 	seedCols := testsql.SeedTableColumns(rt.Seed)[classicHistogramTable]
 
@@ -1433,7 +1396,7 @@ func readSeededClassicHistograms(
 			seenBounds[histKey] = map[string]bool{}
 		}
 		if flags&otelNoRecordedValueFlag != 0 {
-			if err := appendClassicStaleMarker(byKey, nameRestorer, base, name, seenBounds[histKey], tsMillis); err != nil {
+			if err := appendClassicStaleMarker(byKey, storedNames, base, name, seenBounds[histKey], tsMillis); err != nil {
 				return err
 			}
 			continue
@@ -1469,24 +1432,24 @@ func readSeededClassicHistograms(
 		for i, bound := range bounds {
 			seenBounds[histKey][formatBucketBound(bound)] = true
 			cumulative += counts[i]
-			if err := appendPoint(byKey, nameRestorer, base, name+bucketSuffix,
+			if err := appendPoint(byKey, storedNames, base, name+bucketSuffix,
 				map[string]string{leLabel: formatBucketBound(bound)}, tsMillis, cumulative); err != nil {
 				return err
 			}
 			markDeltaSeries(deltaSeries, seriesKey(base, name+bucketSuffix,
 				map[string]string{leLabel: formatBucketBound(bound)}), temporality)
 		}
-		if err := appendPoint(byKey, nameRestorer, base, name+bucketSuffix,
+		if err := appendPoint(byKey, storedNames, base, name+bucketSuffix,
 			map[string]string{leLabel: positiveInfSTR}, tsMillis, count); err != nil {
 			return err
 		}
 		markDeltaSeries(deltaSeries, seriesKey(base, name+bucketSuffix,
 			map[string]string{leLabel: positiveInfSTR}), temporality)
-		if err := appendPoint(byKey, nameRestorer, base, name+countSuffix, nil, tsMillis, count); err != nil {
+		if err := appendPoint(byKey, storedNames, base, name+countSuffix, nil, tsMillis, count); err != nil {
 			return err
 		}
 		markDeltaSeries(deltaSeries, seriesKey(base, name+countSuffix, nil), temporality)
-		if err := appendPoint(byKey, nameRestorer, base, name+sumSuffix, nil, tsMillis, sum); err != nil {
+		if err := appendPoint(byKey, storedNames, base, name+sumSuffix, nil, tsMillis, sum); err != nil {
 			return err
 		}
 		markDeltaSeries(deltaSeries, seriesKey(base, name+sumSuffix, nil), temporality)
@@ -1499,7 +1462,7 @@ func readSeededClassicHistograms(
 // exposes: each `_bucket` series the histogram has carried (the bounds in
 // les, plus `+Inf`), `_count` and `_sum`.
 func appendClassicStaleMarker(
-	byKey map[string]*oracle.Series, nameRestorer *metricNameRestorer, base map[string]string,
+	byKey map[string]*oracle.Series, storedNames *storedNameIndex, base map[string]string,
 	name string, les map[string]bool, tsMillis int64,
 ) error {
 	stale := math.Float64frombits(value.StaleNaN)
@@ -1509,13 +1472,13 @@ func appendClassicStaleMarker(
 	}
 	bucketLes = append(bucketLes, positiveInfSTR)
 	for _, le := range bucketLes {
-		if err := appendPoint(byKey, nameRestorer, base, name+bucketSuffix,
+		if err := appendPoint(byKey, storedNames, base, name+bucketSuffix,
 			map[string]string{leLabel: le}, tsMillis, stale); err != nil {
 			return err
 		}
 	}
 	for _, suffix := range []string{countSuffix, sumSuffix} {
-		if err := appendPoint(byKey, nameRestorer, base, name+suffix, nil, tsMillis, stale); err != nil {
+		if err := appendPoint(byKey, storedNames, base, name+suffix, nil, tsMillis, stale); err != nil {
 			return err
 		}
 	}
@@ -1558,11 +1521,11 @@ func formatBucketBound(bound float64) string {
 // sight. The base map is never mutated: several synthesised series share
 // one row's labels.
 func appendPoint(
-	byKey map[string]*oracle.Series, nameRestorer *metricNameRestorer, base map[string]string,
+	byKey map[string]*oracle.Series, storedNames *storedNameIndex, base map[string]string,
 	name string, extra map[string]string, tsMillis int64, value float64,
 ) error {
 	lbls := seriesLabels(base, name, extra)
-	if err := nameRestorer.record(lbls, name); err != nil {
+	if err := storedNames.record(lbls, name); err != nil {
 		return err
 	}
 
@@ -2014,7 +1977,10 @@ func referenceShapeOfExpectedRows(rt *RoundTripSections, sc sampleColumns) ([]re
 		lbls := make(map[string]string, len(attrs)+1)
 		maps.Copy(lbls, attrs)
 		if name != "" {
-			lbls[promNameLabel] = name
+			// The wire layer answers every series under its Prometheus
+			// spelling, whichever stored spelling the row carries, so
+			// the name is compared in that spelling.
+			lbls[promNameLabel] = normalizeMetricName(name)
 		}
 		out = append(out, referenceSample{
 			Labels: lbls, TMillis: ts, Value: value, Histogram: hist,
