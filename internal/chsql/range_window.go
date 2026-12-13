@@ -580,8 +580,10 @@ func (e *emitter) emitRangeWindowPredictLinear(r *chplan.RangeWindow) error {
 // `double_exponential_smoothing(v[5m], 0.5, 0.3)` shape) or as computed
 // expressions (ScalarExprs — `double_exponential_smoothing(v[5m],
 // scalar(x), 0.3)`, whose value is only known at execution time). A
-// literal outside (0, 1) never reaches SQL: the lowerer rejects the query
-// before this statement runs. The computed shape carries reference's
+// literal outside (0, 1) never answers: the query's guard rejects it
+// before this statement runs whenever a series is evaluated, and a window
+// with no series evaluated holds too few samples to answer. The computed
+// shape carries reference's
 // rejection predicate into SQL — `f <= 0 OR f >= 1` for either factor —
 // and answers NaN for a rejected row rather than a plausible-looking
 // number from a recurrence whose contraction assumption no longer holds.
@@ -610,9 +612,9 @@ func (e *emitter) emitRangeWindowHoltWinters(r *chplan.RangeWindow) error {
 // holtWintersFactorRejected renders `(f <= 0) OR (f >= 1)` — reference
 // Prometheus's own rejection predicate for a factor, verbatim, so a NaN
 // factor (for which both comparisons are false) is not rejected. It is
-// only needed on the computed-factor path; a literal factor is checked
-// at lowering time (see promql.lowerHoltWinters) and never reaches SQL
-// out of domain.
+// only needed on the computed-factor path; a literal factor is judged by
+// the query's guard (see promql.holtWintersFactors) and never answers out
+// of domain.
 func holtWintersFactorRejected(f Frag) Frag {
 	return Paren(Or(Lte(f, InlineLit(0.0)), Gte(f, InlineLit(1.0))))
 }
@@ -665,12 +667,12 @@ func computedHoltWintersFactor(e chplan.Expr) holtWintersFactor {
 // state after its first step: s[1], and b[2], the trend the third sample
 // is smoothed with. For a finite factor the seed is written out in exact
 // arithmetic: s[1] = sf*y[1] + (1-sf)*(y[0] + b[1]) is y[1], and b[2] =
-// tf*(s[1] - s[0]) + (1-tf)*b[1] is y[1] - y[0]. For a NaN factor both
-// are NaN, so a NaN smoothing factor's seed s is NaN (a two-sample
-// window answers NaN) and a NaN trend factor's seed b is NaN (a
-// two-sample window, which never reads b[2], answers y[1]; a longer one
-// answers NaN from its third sample on), exactly as reference's
-// recurrence carries the NaN through.
+// tf*(s[1] - s[0]) + (1-tf)*b[1] is y[1] - y[0]. A NaN smoothing factor
+// makes s[1] NaN, and with it every later s, so its seed s is NaN and
+// every window answers NaN. A NaN trend factor leaves s[1] = y[1] but
+// makes b[2] NaN, so its seed b is NaN: a two-sample window, which never
+// reads b[2], answers y[1], and a longer one answers NaN from its third
+// sample on, exactly as reference's recurrence carries the NaN through.
 //
 // The expression returns NaN when the window has < 2 samples (Prom
 // emits no sample there).

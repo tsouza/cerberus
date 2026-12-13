@@ -175,12 +175,10 @@ func scalarGuardCtx(ctx lowerCtx) lowerCtx {
 // names each parameter's rows, and the executor hands a step's values to
 // the guard's Check in name order (engine.Guard.Check).
 func namedSyntheticScalarVector(name string, value chplan.Expr, s schema.Metrics, ctx lowerCtx) chplan.Node {
-	plan := syntheticScalarVector(value, nil, s, ctx)
-	if p, ok := plan.(*chplan.Project); ok {
-		for i := range p.Projections {
-			if p.Projections[i].Alias == s.MetricNameColumn {
-				p.Projections[i].Expr = &chplan.LitString{V: name}
-			}
+	plan := syntheticScalarVector(value, nil, s, ctx).(*chplan.Project)
+	for i := range plan.Projections {
+		if plan.Projections[i].Alias == s.MetricNameColumn {
+			plan.Projections[i].Expr = &chplan.LitString{V: name}
 		}
 	}
 	return plan
