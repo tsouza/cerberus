@@ -80,9 +80,11 @@ func TestMetadataPre1900Window_ChDB(t *testing.T) {
 			if got := stringData(t, getMetaData(t, query("/api/v1/label/job/values", false))); !setEqual(got, c.want) {
 				t.Errorf("/label/job/values without match[] = %v, want %v", got, c.want)
 			}
-			wantLabels := []string{"__name__"}
+			// The names of the matched series: none when no series
+			// matches, as reference Prometheus answers.
+			wantLabels := []string{}
 			if len(c.want) > 0 {
-				wantLabels = append(wantLabels, "job")
+				wantLabels = []string{"__name__", "job"}
 			}
 			if got := stringData(t, getMetaData(t, query("/api/v1/labels", true))); !setEqual(got, wantLabels) {
 				t.Errorf("/labels with match[] = %v, want %v", got, wantLabels)

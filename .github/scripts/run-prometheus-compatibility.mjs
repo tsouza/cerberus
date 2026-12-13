@@ -572,6 +572,25 @@ async function main() {
     'error-parity driver',
   );
 
+  // Parse-response parity pass: the generated parse corpus on /query,
+  // /query_range, /parse_query and /format_query, answered by cerberus and
+  // by the reference that reads unquoted names as cerberus does. See
+  // compatibility/prometheus/cmd/parse-parity/main.go.
+  log('==> running parse-parity driver');
+  exitOnSpawnFailure(
+    spawnSync(
+      'go',
+      [
+        'run', './compatibility/prometheus/cmd/parse-parity',
+        '-ref', REFERENCES[1].url, '-ref-service', REFERENCES[1].service,
+        '-cerberus', 'http://localhost:29091',
+        '-report', `${ROOT_DIR}/parse-parity.json`,
+      ],
+      { stdio: 'inherit' },
+    ),
+    'parse-parity driver',
+  );
+
   // Build + run the in-tree scorer once per reference. Each run reads its
   // report and writes the shields.io endpoint-badge compat-score JSON plus
   // the per-case parity roster under its own head. Its own exit is

@@ -444,7 +444,7 @@ func subqueryIdentityWindow(
 	return &chplan.RangeWindow{
 		Input:           inner,
 		Identity:        true,
-		Range:           subqueryStalenessLookback,
+		Range:           ctx.lookback(),
 		OuterRange:      sub.Range,
 		Step:            step,
 		StepAlign:       true, // epoch-align inner subquery sample grid (PromQL)
@@ -1298,7 +1298,7 @@ func lowerSubqueryOverVectorSelector(
 	rw := &chplan.RangeWindow{
 		Input:           inner,
 		Identity:        true,
-		Range:           subqueryStalenessLookback,
+		Range:           ctx.lookback(),
 		OuterRange:      sub.Range,
 		Step:            step,
 		StepAlign:       true, // epoch-align inner subquery sample grid (PromQL)
@@ -2437,21 +2437,20 @@ func subqueryInstantSafe(call *parser.Call) bool {
 	return safe
 }
 
-// subqueryStalenessLookback is the per-anchor lookback every subquery
-// lowering applies: reference Prometheus evaluates the subquery's inner
-// expression as an instant query at each anchor, and instant selector
-// evaluation uses the engine's lookback delta — 5 minutes by default
-// (promql.defaultLookbackDelta). It is the same window the top-level
-// instant selector seam uses, hence the alias rather than a second
-// literal: an anchor carries forward the last sample within 5m of it,
-// and an anchor with no sample in that window emits nothing.
+// Every subquery lowering's per-anchor lookback is the query's staleness
+// window ([lowerCtx.lookback]): reference Prometheus evaluates the
+// subquery's inner expression as an instant query at each anchor, and
+// instant selector evaluation uses the query's lookback delta — 5 minutes
+// unless the request names one. It is the same window the top-level
+// instant selector seam uses: an anchor carries forward the last sample
+// within that window of it, and an anchor with no sample in it emits
+// nothing.
 //
 // Deriving the lookback from the subquery STEP instead (the shape this
 // replaced) is wrong in both directions — a step shorter than the
 // scrape interval silently drops anchors that reference carries a value
-// forward to, and a step longer than 5m resurrects samples reference
-// considers stale.
-const subqueryStalenessLookback = instantLookback
+// forward to, and a step longer than the lookback resurrects samples
+// reference considers stale.
 
 // lowerSubqueryOverAbsent — `absent(<v>)[<range>:<step>]`, typically
 // under an outer reducer (`max_over_time(absent(up)[5m:1m])`).
@@ -2562,7 +2561,7 @@ func lowerSubqueryOverAbsent(
 			return finish(matrixShape(&chplan.AbsentOverTime{
 				Input:            inner,
 				SynthLabels:      synthLabelsFromMatchers(vs.LabelMatchers),
-				Range:            subqueryStalenessLookback,
+				Range:            ctx.lookback(),
 				Start:            gridStart.UTC(),
 				End:              gridEnd.UTC(),
 				Step:             step,
@@ -3440,7 +3439,7 @@ func lowerSubqueryOverSubquery(
 	return &chplan.RangeWindow{
 		Input:           wideInner,
 		Identity:        true,
-		Range:           subqueryStalenessLookback,
+		Range:           ctx.lookback(),
 		OuterRange:      sub.Range,
 		Step:            step,
 		StepAlign:       true, // epoch-align inner subquery sample grid (PromQL)

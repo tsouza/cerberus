@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/tsouza/cerberus/internal/chsql"
+	"github.com/tsouza/cerberus/internal/engine"
 )
 
 // TestClassifyEngineError_EmittedSQLTooLargeIs422 pins the wire status of
@@ -24,9 +25,9 @@ import (
 func TestClassifyEngineError_EmittedSQLTooLargeIs422(t *testing.T) {
 	t.Parallel()
 
-	// The engine tags each stage's failure with an "engine: <stage>:" prefix;
-	// this is exactly what a chsql.Emit rejection arrives as.
-	err := classifyEngineError(fmt.Errorf("engine: emit: %w", chsql.ErrEmittedSQLTooLarge))
+	// The engine wraps each stage's failure in an engine.StageError; this is
+	// exactly what a chsql.Emit rejection arrives as.
+	err := classifyEngineError(&engine.StageError{Stage: engine.StageEmit, Err: chsql.ErrEmittedSQLTooLarge})
 
 	var ae *apiError
 	if !errors.As(err, &ae) {
@@ -53,7 +54,7 @@ func TestClassifyEngineError_EmittedSQLTooLargeIs422(t *testing.T) {
 func TestClassifyEngineError_OtherEmitFailuresStay500(t *testing.T) {
 	t.Parallel()
 
-	err := classifyEngineError(fmt.Errorf("engine: emit: %w: some node", chsql.ErrUnsupported))
+	err := classifyEngineError(&engine.StageError{Stage: engine.StageEmit, Err: fmt.Errorf("%w: some node", chsql.ErrUnsupported)})
 
 	var ae *apiError
 	if !errors.As(err, &ae) {

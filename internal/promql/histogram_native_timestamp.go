@@ -130,7 +130,7 @@ func lowerTimestampOverExpHistogramBareSelector(vs *parser.VectorSelector, s sch
 		scan := &chplan.Scan{Roles: metricScanRoles(s, s.ExpHistogramTable), Table: s.ExpHistogramTable}
 		pred := buildPredicate(vs.LabelMatchers, s)
 		fanout := buildLatestHistogramBucketFanout(
-			scan, pred, nil, windowFor(vs, instantLookback),
+			scan, pred, nil, windowFor(vs, ctx.lookback()),
 			[]chplan.Expr{histogramIdentityExpr(s)}, []string{s.AttributesColumn},
 			histogramSampleTimestampAgg(s), s, ctx,
 		)

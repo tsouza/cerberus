@@ -175,6 +175,9 @@ func TestQuery_TimeoutParamMalformed(t *testing.T) {
 	if body.ErrorType != prom.ErrBadData {
 		t.Fatalf("errorType: got %q, want %q", body.ErrorType, prom.ErrBadData)
 	}
+	if want := `invalid parameter "timeout": cannot parse "not-a-duration" to a valid duration`; body.Error != want {
+		t.Fatalf("error: got %q, want %q", body.Error, want)
+	}
 }
 
 // deadlineCapturingQuerier records the deadline on the ctx its Query
@@ -268,23 +271,29 @@ func TestQuery_TimeoutDisabledNoDeadline(t *testing.T) {
 	}
 }
 
-// TestQuery_NonPositiveTimeoutParamTimesOut pins reference Prometheus's
-// handling of a `?timeout=` that parses to zero or a negative duration:
-// parseDuration accepts both, and the handler installs the deadline as
-// given — already in the past — so the query answers 503 errorType=timeout
-// without running. Cerberus used to answer 400 for the negative and run
-// the query uncapped for the zero, two answers of its own.
-func TestQuery_NonPositiveTimeoutParamTimesOut(t *testing.T) {
+// TestQuery_NonPositiveTimeoutParamRefused pins reference Prometheus's
+// queryTimeout: a `?timeout=` that parses to zero or a negative duration is
+// a 400 bad_data in the `timeout` parameter's envelope, refused before the
+// query runs.
+func TestQuery_NonPositiveTimeoutParamRefused(t *testing.T) {
 	t.Parallel()
 
 	srv := newServerWithTimeout(hangingQuerier{}, 2*time.Minute)
 	t.Cleanup(srv.Close)
 
-	for _, raw := range []string{"0", "0s", "-1"} {
+	for raw, got := range map[string]string{"0": "0s", "0s": "0s", "-1": "-1s"} {
 		resp, err := http.Get(srv.URL + "/api/v1/query?query=up&timeout=" + raw)
 		if err != nil {
 			t.Fatalf("timeout=%s: GET: %v", raw, err)
 		}
-		assertTimeout503(t, resp)
+		var body queryResponse
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatalf("timeout=%s: decode: %v", raw, err)
+		}
+		_ = resp.Body.Close()
+		want := `invalid parameter "timeout": timeout must be positive, got ` + got
+		if resp.StatusCode != http.StatusBadRequest || body.ErrorType != prom.ErrBadData || body.Error != want {
+			t.Errorf("timeout=%s: %d %s %q, want 400 bad_data %q", raw, resp.StatusCode, body.ErrorType, body.Error, want)
+		}
 	}
 }

@@ -96,7 +96,7 @@ func selectorsAndLabelLists(expr promparser.Expr) []string {
 }
 
 // referenceParseErrorPrefix is the text Prometheus's HTTP layer puts before
-// a query parse error; cerberus answers the parse error without it (#4198).
+// a query parse error, and so does cerberus's.
 const referenceParseErrorPrefix = `invalid parameter "query": `
 
 // TestUnquotedNames_ReferenceAnswers drives the queries of #4199 and #4227
@@ -161,8 +161,8 @@ func TestUnquotedNames_ReferenceAnswers(t *testing.T) {
 				t.Fatalf("decode %s: %v", body, err)
 			}
 			if tc.status != http.StatusOK {
-				if want := strings.TrimPrefix(tc.want, referenceParseErrorPrefix); env.Error != want {
-					t.Fatalf("error %q, want %q (reference: %s)", env.Error, want, tc.reference)
+				if env.Error != tc.want {
+					t.Fatalf("error %q, want %q (reference: %s)", env.Error, tc.want, tc.reference)
 				}
 				return
 			}

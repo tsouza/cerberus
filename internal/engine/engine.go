@@ -1682,12 +1682,12 @@ func (e *Engine) runSidePlan(ctx context.Context, lang Lang, what string, plan c
 	sideCtx, _ := e.execContext(ctx, plan, lang.Name(), nil)
 	sql, args, physicalScans, err := emitForHead(sideCtx, lang, plan, e.DeltaPrefixLookback, e.DeltaPrefixReadEnabled, e.routeAResourceBounds(), e.RangeBucketGridNativeMaxRows, e.RangeBucketGridNativeMaxDensityUnits)
 	if err != nil {
-		return nil, fmt.Errorf("engine: emit: %s: %w", what, err)
+		return nil, stageError(StageEmit, fmt.Errorf("%s: %w", what, err))
 	}
 	sideCtx = chclient.WithDataShardFanoutMultiplier(sideCtx, physicalScans)
 	samples, err := e.Client.Query(chclient.WithProgressFor(sideCtx, lang.Name()), sql, args...)
 	if err != nil {
-		return nil, fmt.Errorf("engine: execute: %s: %w", what, err)
+		return nil, stageError(StageExecute, fmt.Errorf("%s: %w", what, err))
 	}
 	return samples, nil
 }
@@ -1793,11 +1793,11 @@ type Result struct {
 // internal, execute → bad-gateway, etc.).
 func (e *Engine) Query(ctx context.Context, lang Lang, query string) (Result, error) {
 	if lang == nil {
-		return Result{}, fmt.Errorf("engine: nil Lang")
+		return Result{}, stageError(StageSetup, errNilLang)
 	}
 	plan, meta, err := lang.Parse(ctx, query)
 	if err != nil {
-		return Result{}, fmt.Errorf("engine: parse: %w", err)
+		return Result{}, stageError(StageParse, err)
 	}
 	return e.QueryPlan(ctx, lang, plan, meta)
 }
@@ -1837,18 +1837,18 @@ type DryRun struct {
 // default single-route mode.
 func (e *Engine) DryRunSQL(ctx context.Context, lang Lang, query string) (DryRun, error) {
 	if lang == nil {
-		return DryRun{}, fmt.Errorf("engine: nil Lang")
+		return DryRun{}, stageError(StageSetup, errNilLang)
 	}
 	ctx = withSchemaStrategies(ctx, lang)
 	plan, meta, err := lang.Parse(ctx, query)
 	if err != nil {
-		return DryRun{}, fmt.Errorf("engine: parse: %w", err)
+		return DryRun{}, stageError(StageParse, err)
 	}
 	dr := DryRun{Meta: meta}
 
 	plan, err = lang.ProjectSamples(plan, meta)
 	if err != nil {
-		return dr, fmt.Errorf("engine: project samples: %w", err)
+		return dr, stageError(StageProjectSamples, err)
 	}
 	if !meta.IsTraceByID {
 		plan = e.Optimizer.Run(ctx, plan)
@@ -1863,7 +1863,7 @@ func (e *Engine) DryRunSQL(ctx context.Context, lang Lang, query string) (DryRun
 
 	sql, args, _, err := emitForHead(ctx, lang, plan, e.DeltaPrefixLookback, e.DeltaPrefixReadEnabled, e.routeAResourceBounds(), e.RangeBucketGridNativeMaxRows, e.RangeBucketGridNativeMaxDensityUnits)
 	if err != nil {
-		return dr, fmt.Errorf("engine: emit: %w", err)
+		return dr, stageError(StageEmit, err)
 	}
 	dr.SQL, dr.Args = sql, args
 	return dr, nil
@@ -1881,10 +1881,10 @@ func (e *Engine) DryRunSQL(ctx context.Context, lang Lang, query string) (DryRun
 // SELECT against the spans table).
 func (e *Engine) QueryPlan(ctx context.Context, lang Lang, plan chplan.Node, meta Meta) (Result, error) {
 	if lang == nil {
-		return Result{}, fmt.Errorf("engine: nil Lang")
+		return Result{}, stageError(StageSetup, errNilLang)
 	}
 	if plan == nil {
-		return Result{}, fmt.Errorf("engine: nil plan")
+		return Result{}, stageError(StageSetup, errNilPlan)
 	}
 	ctx = withSchemaStrategies(ctx, lang)
 
@@ -1918,7 +1918,7 @@ func (e *Engine) QueryPlan(ctx context.Context, lang Lang, plan chplan.Node, met
 	// applies it unconditionally.
 	plan, err = lang.ProjectSamples(plan, meta)
 	if err != nil {
-		return Result{}, fmt.Errorf("engine: project samples: %w", err)
+		return Result{}, stageError(StageProjectSamples, err)
 	}
 
 	// Optimize — unless the adapter signalled a fetch-by-id where
@@ -1957,7 +1957,7 @@ func (e *Engine) QueryPlan(ctx context.Context, lang Lang, plan chplan.Node, met
 	sql, args, physicalScans, err := emitForHead(ctx, lang, plan, e.DeltaPrefixLookback, e.DeltaPrefixReadEnabled, e.routeAResourceBounds(), e.RangeBucketGridNativeMaxRows, e.RangeBucketGridNativeMaxDensityUnits)
 	emitT.Done(ctx)
 	if err != nil {
-		return Result{}, fmt.Errorf("engine: emit: %w", err)
+		return Result{}, stageError(StageEmit, err)
 	}
 
 	// Execute. The progress-context key matches the upstream QL so
@@ -1977,7 +1977,7 @@ func (e *Engine) QueryPlan(ctx context.Context, lang Lang, plan chplan.Node, met
 		// cerberus-side outcome onto the corpus before wrapping the error.
 		e.observeOutcomeForErr(queryID, lang.Name(), plan, decision, err)
 		e.logQueryFailure(lang.Name(), plan, decision, time.Since(start), queryID, err)
-		return Result{}, fmt.Errorf("engine: execute: %w", err)
+		return Result{}, stageError(StageExecute, err)
 	}
 
 	nodes := cerbtrace.CountNodes(plan)
@@ -2369,7 +2369,7 @@ func (e *Engine) executeRouted(
 	decision *solver.Decision,
 ) (Result, error) {
 	if e.Solver == nil || e.Solver.Executor == nil {
-		return Result{}, fmt.Errorf("engine: solver routed without an Executor")
+		return Result{}, stageError(StageSetup, errNoSolverExecutor)
 	}
 	execT := telemetry.ObserveStage(telemetry.StageExecute, lang.Name())
 	start := time.Now()
@@ -2395,7 +2395,7 @@ func (e *Engine) executeRouted(
 		// rather than a join key.
 		e.observeOutcomeForErr("", lang.Name(), plan, decision, err)
 		e.logQueryFailure(lang.Name(), plan, decision, time.Since(start), "", err)
-		return Result{}, fmt.Errorf("engine: solver execute: %w", err)
+		return Result{}, stageError(StageSolverExecute, err)
 	}
 	// Record the fan-out at its dispatch seam, symmetrically with route A's
 	// execContext: the shards are running, so the corpus row is registered
@@ -2420,7 +2420,7 @@ func (e *Engine) executeRouted(
 		// exit_status by route (cerberus issue #3184).
 		e.observeOutcomeForErr(routedQueryID(info), lang.Name(), plan, decision, cerr)
 		e.logQueryFailure(lang.Name(), plan, decision, time.Since(start), routedQueryID(info), cerr)
-		return Result{}, fmt.Errorf("engine: solver drain: %w", cerr)
+		return Result{}, stageError(StageSolverDrain, cerr)
 	}
 	// Eager path drains synchronously above, so — unlike the cursor path,
 	// which needs perRungObservingCursor — the clean-drain row count is
@@ -2543,11 +2543,11 @@ type CursorResult struct {
 // per-stage wrapped errors mirror Query.
 func (e *Engine) QueryCursor(ctx context.Context, lang Lang, query string) (CursorResult, error) {
 	if lang == nil {
-		return CursorResult{}, fmt.Errorf("engine: nil Lang")
+		return CursorResult{}, stageError(StageSetup, errNilLang)
 	}
 	plan, meta, err := lang.Parse(ctx, query)
 	if err != nil {
-		return CursorResult{}, fmt.Errorf("engine: parse: %w", err)
+		return CursorResult{}, stageError(StageParse, err)
 	}
 	return e.QueryPlanCursor(ctx, lang, plan, meta)
 }
@@ -2558,10 +2558,10 @@ func (e *Engine) QueryCursor(ctx context.Context, lang Lang, query string) (Curs
 // identically.
 func (e *Engine) QueryPlanCursor(ctx context.Context, lang Lang, plan chplan.Node, meta Meta) (CursorResult, error) {
 	if lang == nil {
-		return CursorResult{}, fmt.Errorf("engine: nil Lang")
+		return CursorResult{}, stageError(StageSetup, errNilLang)
 	}
 	if plan == nil {
-		return CursorResult{}, fmt.Errorf("engine: nil plan")
+		return CursorResult{}, stageError(StageSetup, errNilPlan)
 	}
 	ctx = withSchemaStrategies(ctx, lang)
 	strategies, _ := chsql.SchemaStrategiesFromContext(ctx)
@@ -2590,7 +2590,7 @@ func (e *Engine) QueryPlanCursor(ctx context.Context, lang Lang, plan chplan.Nod
 
 	plan, err = lang.ProjectSamples(plan, meta)
 	if err != nil {
-		return CursorResult{}, fmt.Errorf("engine: project samples: %w", err)
+		return CursorResult{}, stageError(StageProjectSamples, err)
 	}
 	if !meta.IsTraceByID {
 		optT := telemetry.ObserveStage(telemetry.StageOptimize, lang.Name())
@@ -2684,7 +2684,7 @@ func (e *Engine) QueryPlanCursor(ctx context.Context, lang Lang, plan chplan.Nod
 		// retry went on to recover from.
 		e.observeOutcomeForErr(result.queryID, lang.Name(), plan, decision, err)
 		e.logQueryFailure(lang.Name(), plan, decision, time.Since(dispatchStart), result.queryID, err)
-		return CursorResult{}, fmt.Errorf("engine: execute: %w", err)
+		return CursorResult{}, stageError(StageExecute, err)
 	}
 
 	// Attach the drain-failure retry hook only when the memo mechanism is
@@ -2740,14 +2740,14 @@ func (e *Engine) dispatchRouteACursor(
 ) (routeACursorAttempt, error) {
 	cq, ok := e.Client.(CursorQuerier)
 	if !ok {
-		return routeACursorAttempt{}, fmt.Errorf("engine: client does not implement CursorQuerier")
+		return routeACursorAttempt{}, stageError(StageSetup, errNoCursorQuerier)
 	}
 
 	emitT := telemetry.ObserveStage(telemetry.StageEmit, lang.Name())
 	sql, args, physicalScans, err := emitForHead(ctx, lang, plan, e.DeltaPrefixLookback, e.DeltaPrefixReadEnabled, e.routeAResourceBounds(), e.RangeBucketGridNativeMaxRows, e.RangeBucketGridNativeMaxDensityUnits)
 	emitT.Done(ctx)
 	if err != nil {
-		return routeACursorAttempt{}, fmt.Errorf("engine: emit: %w", err)
+		return routeACursorAttempt{}, stageError(StageEmit, err)
 	}
 
 	execT := telemetry.ObserveStage(telemetry.StageExecute, lang.Name())
@@ -2927,7 +2927,7 @@ func (e *Engine) executeRoutedCursor(
 	decision *solver.Decision,
 ) (CursorResult, error) {
 	if e.Solver == nil || e.Solver.Executor == nil {
-		return CursorResult{}, fmt.Errorf("engine: solver routed without an Executor")
+		return CursorResult{}, stageError(StageSetup, errNoSolverExecutor)
 	}
 	execT := telemetry.ObserveStage(telemetry.StageExecute, lang.Name())
 	start := time.Now()
@@ -2943,7 +2943,7 @@ func (e *Engine) executeRoutedCursor(
 	if err != nil {
 		err = wrapClassicHistogramMemoryLimit(err, plan)
 		e.logQueryFailure(lang.Name(), plan, decision, time.Since(start), "", err)
-		return CursorResult{}, fmt.Errorf("engine: solver execute: %w", err)
+		return CursorResult{}, stageError(StageSolverExecute, err)
 	}
 	// Dispatch seam for the streaming route-B path (the caller owns the drain,
 	// so there is no later engine-side site to record from) — except for the

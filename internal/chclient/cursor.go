@@ -156,6 +156,10 @@ type rowsCursor struct {
 	// the cap itself is enforced server-side via the max_execution_time
 	// setting. 0 = no cap was configured.
 	queryTimeout time.Duration
+	// serverLocation returns the ClickHouse server's time zone, which a
+	// quota refusal raised mid-stream prints its interval end in
+	// (wrapQuota).
+	serverLocation func() *time.Location
 	// interned caches decoded label maps keyed by their canonical
 	// serialised form so all rows of one series share a single map
 	// instance. A long-window matrix query returns thousands of rows
@@ -391,7 +395,7 @@ func (c *rowsCursor) Next() bool {
 			// classifyDriverErr's chain (the open-time wrap site) is
 			// where it belongs, not this drain-time one. wrapThrowIf is
 			// similarly absent from this mid-stream chain already.
-			c.err = fmt.Errorf("chclient: rows.Err: %w", wrapQueryTimeout(wrapReadLimit(wrapMemoryLimit(err, c.maxMemoryBytes)), c.queryTimeout))
+			c.err = fmt.Errorf("chclient: rows.Err: %w", wrapQueryTimeout(wrapQuota(wrapReadLimit(wrapMemoryLimit(err, c.maxMemoryBytes)), c.serverLocation), c.queryTimeout))
 		}
 		return false
 	}

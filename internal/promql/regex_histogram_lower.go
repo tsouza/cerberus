@@ -274,5 +274,5 @@ func lowerRegexHistogramSelector(v *parser.VectorSelector, s schema.Metrics, ctx
 		}
 		return wrapMetadataFullRange(selectorInput, nil, ctx.start, ctx.end, s), nil
 	}
-	return wrapInstantLatestPerSeries(selectorInput, nil, anchor, s, spellingsVary), nil
+	return wrapInstantLatestPerSeries(selectorInput, nil, anchor, ctx.lookback(), s, spellingsVary), nil
 }

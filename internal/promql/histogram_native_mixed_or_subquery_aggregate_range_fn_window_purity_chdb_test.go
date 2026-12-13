@@ -14,7 +14,7 @@
 //
 // Reproducing that shape cleanly needs the histogram sample and the float
 // sample separated by MORE than the default five-minute staleness lookback
-// ([subqueryStalenessLookback] / [instantLookback], modifiers.go) — samples
+// ([lowerCtx.lookback], modifiers.go) — samples
 // closer together than that would have one carry FORWARD into the other's
 // own subquery anchor, producing a genuine SAME-anchor collision the
 // existing per-anchor mechanism would already resolve (by keeping the

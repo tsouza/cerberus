@@ -46,6 +46,11 @@ package regression
 // rather than by calling cerberus's production configuration. It cannot be a _test.go file either:
 // Evaluate is called from other packages' _test.go files, and an external
 // test file cannot import another package's _test.go declarations.
+//
+// And a second reference model: compatibility/prometheus/parseparity's
+// Model, which predicts what a Prometheus server answers at the parse
+// boundary and therefore parses with that server's options, handed to it by
+// its caller, never with cerberus's.
 
 import (
 	"fmt"
@@ -67,12 +72,18 @@ const upstreamPromQLParserPkg = "github.com/prometheus/prometheus/promql/parser"
 // the implementation of the shared configuration, not a consumer of it.
 const promparseImplFile = "internal/promql/promparse/promparse.go"
 
-// oracleParserFile is the ONLY other file allowed to call the upstream
-// constructor, and for the opposite reason: it is the reference oracle,
-// architecturally forbidden from consuming promparse.New (see the package
-// doc above). Its independent parser.Options are documented at that file's
-// own ParserOptions declaration.
-const oracleParserFile = "test/spec/parityoracle/promql/oracle.go"
+// oracleParserFile and parseParityModelFile are the ONLY other files allowed
+// to call the upstream constructor, and for the opposite reason: each is a
+// reference model of Prometheus, not a consumer of cerberus's grammar. The
+// oracle is architecturally forbidden from consuming promparse.New (see the
+// package doc above); its independent parser.Options are documented at that
+// file's own ParserOptions declaration. The parse-response model parses with
+// a reference server's options, which its caller passes in
+// (parseparity.NewModel).
+const (
+	oracleParserFile     = "test/spec/parityoracle/promql/oracle.go"
+	parseParityModelFile = "compatibility/prometheus/parseparity/parseparity.go"
+)
 
 // promparseSelector is the call every consumer makes instead.
 const promparseSelector = "promparse.New"
@@ -113,7 +124,7 @@ func TestPromQLParserOptionsHaveASingleSource(t *testing.T) {
 		if parseErr != nil {
 			return fmt.Errorf("parse %s: %w", rel, parseErr)
 		}
-		if rel != promparseImplFile && rel != oracleParserFile {
+		if rel != promparseImplFile && rel != oracleParserFile && rel != parseParityModelFile {
 			for _, pos := range directParserConstructions(file) {
 				offenders = append(offenders, fmt.Sprintf("%s: %s", rel, pos))
 			}
