@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -540,7 +541,8 @@ func tryStringLiteralExpr(expr promparser.Expr) (string, bool) {
 
 // matrixFromSamples is the instant-query sibling of matrixFromCursor:
 // group rows per canonical series key and emit each sample at its own
-// timestamp, ascending. Used for matrix-typed expressions on
+// timestamp, ascending, the series in Prometheus's matrix order
+// ([sortSeriesByLabels]). Used for matrix-typed expressions on
 // /api/v1/query (`up[5m]`), where the lowered SQL's window predicate
 // already owns sample membership — no clipping or step grid applies.
 func matrixFromSamples(samples []chclient.Sample) []MatrixSample {
@@ -549,7 +551,7 @@ func matrixFromSamples(samples []chclient.Sample) []MatrixSample {
 		rows   []chclient.Sample
 	}
 	bySeries := map[string]*seriesState{}
-	order := make([]string, 0)
+	order := make([]*seriesState, 0)
 	memo := newLabelMemo(len(samples))
 	for _, s := range samples {
 		labels := memo.normalize(s)
@@ -558,15 +560,13 @@ func matrixFromSamples(samples []chclient.Sample) []MatrixSample {
 		if !ok {
 			st = &seriesState{labels: labels}
 			bySeries[key] = st
-			order = append(order, key)
+			order = append(order, st)
 		}
 		st.rows = append(st.rows, s)
 	}
-	sort.Strings(order)
 
-	out := make([]MatrixSample, 0, len(bySeries))
-	for _, key := range order {
-		st := bySeries[key]
+	out := make([]MatrixSample, 0, len(order))
+	for _, st := range order {
 		sort.Slice(st.rows, func(i, j int) bool { return st.rows[i].Timestamp.Before(st.rows[j].Timestamp) })
 		ms := MatrixSample{Metric: st.labels}
 		for _, r := range st.rows {
@@ -574,6 +574,7 @@ func matrixFromSamples(samples []chclient.Sample) []MatrixSample {
 		}
 		out = append(out, ms)
 	}
+	sortSeriesByLabels(out, matrixMetric)
 	return out
 }
 
@@ -2312,15 +2313,11 @@ func matrixFromCursor(
 	_ time.Duration,
 ) ([]MatrixSample, error) {
 	// index maps a series' canonical label key to its position in
-	// out/keys/maxSeen, so a row for an already-known series appends
-	// directly rather than re-buffering. keys is kept parallel to out
-	// (keys[i] names out[i]) purely so the final sort below can reorder
-	// both in lockstep without re-deriving the canonical key from the
-	// label map — see bySeriesKey. maxSeen[i] is the greatest Timestamp
+	// out/maxSeen, so a row for an already-known series appends directly
+	// rather than re-buffering. maxSeen[i] is the greatest Timestamp
 	// appended to out[i] so far, the running check that lets a regression
 	// trigger the defensive re-sort described above.
 	index := make(map[string]int)
-	keys := make([]string, 0)
 	out := make([]MatrixSample, 0)
 	maxSeen := make([]time.Time, 0)
 
@@ -2336,7 +2333,6 @@ func matrixFromCursor(
 		if !ok {
 			i = len(out)
 			index[key] = i
-			keys = append(keys, key)
 			out = append(out, MatrixSample{Metric: labels})
 			maxSeen = append(maxSeen, time.Time{})
 		}
@@ -2361,10 +2357,9 @@ func matrixFromCursor(
 	// `model.Matrix` slices ORDER-SENSITIVELY (cmp.Diff, no pre-sort) — so an
 	// unsorted matrix (first-seen order here) diffs against reference even
 	// when every series + sample is identical. The instant sibling
-	// matrixFromSamples already sorts; this path must match. (Compat query
-	// `{job="demo", __name__!~"..."}` diverged purely on series order before
-	// this.) The sort is over one entry per SERIES, never per row.
-	sort.Sort(bySeriesKey{keys: keys, rows: out})
+	// matrixFromSamples sorts the same way. The sort is over one entry per
+	// SERIES, never per row.
+	sortSeriesByLabels(out, matrixMetric)
 
 	// Filter out any series left with zero in-window points, in place —
 	// same behaviour as before, just without allocating a second slice to
@@ -2378,22 +2373,31 @@ func matrixFromCursor(
 	return filtered, nil
 }
 
-// bySeriesKey sorts two parallel slices — canonical label keys and the
-// MatrixSample each one names — in lockstep by key. Used only by
-// matrixFromCursor to apply Prometheus's canonical series order to the
-// small (one entry per series) result without recomputing
-// format.CanonicalKey per comparison.
-type bySeriesKey struct {
-	keys []string
-	rows []MatrixSample
+// sortSeriesByLabels orders series by the label set metric reads from
+// each, in labels.Compare order: the order the Prometheus engine sorts a
+// matrix result in (promql.Matrix's Less), and the order web/api/v1
+// answers /series and /query_exemplars in. Each label set is built once
+// per series, not once per comparison. The order is the label sets', so
+// it is the same whatever order the series arrived in.
+func sortSeriesByLabels[S any](series []S, metric func(S) map[string]string) {
+	keyed := make([]labelSortEntry[S], len(series))
+	for i, s := range series {
+		keyed[i] = labelSortEntry[S]{set: labels.FromMap(metric(s)), item: s}
+	}
+	slices.SortFunc(keyed, func(a, b labelSortEntry[S]) int { return labels.Compare(a.set, b.set) })
+	for i := range keyed {
+		series[i] = keyed[i].item
+	}
 }
 
-func (b bySeriesKey) Len() int           { return len(b.keys) }
-func (b bySeriesKey) Less(i, j int) bool { return b.keys[i] < b.keys[j] }
-func (b bySeriesKey) Swap(i, j int) {
-	b.keys[i], b.keys[j] = b.keys[j], b.keys[i]
-	b.rows[i], b.rows[j] = b.rows[j], b.rows[i]
+// labelSortEntry is one series and the label set it sorts by.
+type labelSortEntry[S any] struct {
+	set  labels.Labels
+	item S
 }
+
+// matrixMetric is a matrix series' label set, for [sortSeriesByLabels].
+func matrixMetric(ms MatrixSample) map[string]string { return ms.Metric }
 
 // sortMatrixSamplePoints restores ascending-timestamp order in ms.Values and
 // ms.Histograms independently. matrixFromCursor's happy path never needs

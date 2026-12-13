@@ -80,8 +80,8 @@ func TestLower_ExpHistogram_SortByLabelFamilyPreservesSamples(t *testing.T) {
 		`sort_by_label(latency_exp_hist, "job")`,
 		`sort_by_label_desc(latency_exp_hist, "job")`,
 
-		// No label list: funcSortByLabel's zero-comparator stable sort —
-		// still histogram-valued, no OrderBy wraps it.
+		// No label list: funcSortByLabel orders by the whole label set —
+		// still histogram-valued.
 		`sort_by_label(latency_exp_hist)`,
 
 		// Multiple tie-breaker labels.

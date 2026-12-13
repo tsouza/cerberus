@@ -104,17 +104,16 @@ func TestSortByLabelPreserveTopology(t *testing.T) {
 						if !got.RowType().Equal(original.RowType()) {
 							t.Fatal("row roles changed")
 						}
-						if labels == "" {
-							if !got.Equal(original) {
-								t.Fatal("zero-label identity changed")
-							}
-							return
-						}
 						order, ok := got.(*chplan.OrderBy)
 						if !ok || !order.Input.Equal(original) {
 							t.Fatal("sort operand changed")
 						}
-						if len(order.Keys) != 2 {
+						// One key per named label, then the whole label set.
+						wantKeys := 1
+						if labels != "" {
+							wantKeys = 3
+						}
+						if len(order.Keys) != wantKeys {
 							t.Fatal("sort keys changed")
 						}
 						for _, key := range order.Keys {
