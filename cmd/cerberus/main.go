@@ -586,8 +586,7 @@ func run() error {
 	// schemaReady reports whether the auto-create-schema startup hook
 	// has finished at least once; /readyz consults it on every probe.
 	applyFleet, preflightFleet := nestedColumnTTLFleets(logger, cfg, chOpts)
-	pendingRetypes := &metricNameFollowUps{}
-	schemaReady, err := startSchemaApply(ctx, logger, client, cfg, applyFleet, pendingRetypes)
+	schemaReady, pendingRetypes, err := startSchemaApply(ctx, logger, client, cfg, applyFleet)
 	if err != nil {
 		return err
 	}
@@ -2115,20 +2114,22 @@ func setupSchema(
 }
 
 // startSchemaApply starts the auto-create hook (setupSchema) over
-// schemaApplyConfig.
+// schemaApplyConfig, and returns its readiness and the metricNameFollowUps
+// it publishes.
 func startSchemaApply(
 	ctx context.Context,
 	logger *slog.Logger,
 	client *chclient.Client,
 	cfg config.Config,
 	fleet func(context.Context) chopt.Fleet,
-	followUps *metricNameFollowUps,
-) (health.SchemaReadyFunc, error) {
+) (health.SchemaReadyFunc, *metricNameFollowUps, error) {
 	applyCfg, err := schemaApplyConfig(cfg, fleet)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return setupSchema(ctx, logger, client, cfg.ClickHouse, applyCfg, cfg.Schema, cfg.AutoCreateSchema, cfg.AutoCreateDatabase, followUps), nil
+	followUps := &metricNameFollowUps{}
+	ready := setupSchema(ctx, logger, client, cfg.ClickHouse, applyCfg, cfg.Schema, cfg.AutoCreateSchema, cfg.AutoCreateDatabase, followUps)
+	return ready, followUps, nil
 }
 
 // schemaApplyConfig is the schema DDL config the auto-create hook applies:
