@@ -332,6 +332,11 @@ const (
 	// toString(x) — x's default textual representation as a String.
 	FnToString Fn = "toString"
 
+	// toLowCardinality(x) — x as LowCardinality(String): a dictionary of
+	// its distinct values per block, over which ClickHouse evaluates a
+	// function of x once per distinct value.
+	FnToLowCardinality Fn = "toLowCardinality"
+
 	// xxHash64(x) — the 64-bit xxHash of x's byte representation, as UInt64.
 	FnXxHash64 Fn = "xxHash64"
 

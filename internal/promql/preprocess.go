@@ -41,6 +41,9 @@ import (
 // A `__name__` equality on a value holding U+FFFD becomes the regex
 // matcher accepting that value ([matchReplacementCharNames]).
 //
+// A label name the query writes outside a matcher is spelled as a
+// selector's answer spells it ([spellLabelListsAsProjected]).
+//
 // expr itself is never modified: a rewritten node is a copy
 // ([promparse.MapExpr]).
 func preprocessQuery(expr parser.Expr, start, end time.Time, step time.Duration) (parser.Expr, error) {
@@ -72,7 +75,7 @@ func preprocessQuery(expr parser.Expr, start, end time.Time, step time.Duration)
 	if err != nil {
 		return nil, err
 	}
-	return matchReplacementCharNames(out), nil
+	return spellLabelListsAsProjected(matchReplacementCharNames(out)), nil
 }
 
 // queryContextValue returns the value Prometheus folds the query-context

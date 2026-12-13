@@ -16,11 +16,11 @@ import (
 // TestEligibleForAggregationInOrder_PlainInstantSelectorIsIneligible pins the
 // plain instant selector, lowered and optimized the way a request is, as
 // ineligible for optimize_aggregation_in_order. Its lookback Aggregate groups
-// by MetricName, which reaches the Scan, and by the Attributes that the
-// label-normalisation Project rebuilds with mapConcat (resource attributes
-// merged in, keys sanitised, service_name added). That Attributes is not the
-// stored column the sorting key orders by, so ClickHouse could only aggregate
-// in order by the MetricName prefix.
+// by the series name the selector projects — the `__name__` equality's value,
+// which every stored spelling it selects is read as — and by the Attributes
+// that the label-normalisation Project rebuilds (resource attributes merged
+// in, keys sanitised, service_name added). Neither is a stored column the
+// sorting key orders by.
 func TestEligibleForAggregationInOrder_PlainInstantSelectorIsIneligible(t *testing.T) {
 	t.Parallel()
 	const query = "svc_http_requests_total"
@@ -45,8 +45,8 @@ func TestEligibleForAggregationInOrder_PlainInstantSelectorIsIneligible(t *testi
 	if table, ok := f.singleScanTable(); !ok || table != "otel_metrics_sum" {
 		t.Fatalf("%s: singleScanTable = %q, %v; want otel_metrics_sum", query, table, ok)
 	}
-	if stored, ok := storedColumnBelow(agg.Input, "MetricName"); !ok || stored != "MetricName" {
-		t.Errorf("%s: MetricName follows to %q, %v; want the stored MetricName", query, stored, ok)
+	if stored, ok := storedColumnBelow(agg.Input, "MetricName"); ok {
+		t.Errorf("%s: MetricName follows to the stored %q; want it rejected as the series name the selector projects", query, stored)
 	}
 	if stored, ok := storedColumnBelow(agg.Input, "Attributes"); ok {
 		t.Errorf("%s: Attributes follows to the stored %q; want it rejected as rebuilt by the label-normalisation Project", query, stored)

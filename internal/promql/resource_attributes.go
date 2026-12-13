@@ -419,11 +419,16 @@ func isBareAttributesRef(expr chplan.Expr, s schema.Metrics) bool {
 }
 
 // isIdentitySelectorProjection reports whether the selector Project with
-// Attributes attrsExpr and Value valueExpr would be an identity map, which
-// is when [augmentSelectorAttributesValue] skips it.
-func isIdentitySelectorProjection(attrsExpr, valueExpr chplan.Expr, s schema.Metrics) bool {
-	ref, ok := valueExpr.(*chplan.ColumnRef)
-	return ok && ref.Name == s.ValueColumn && ref.Qualifier == "" && isBareAttributesRef(attrsExpr, s)
+// MetricName nameExpr, Attributes attrsExpr and Value valueExpr would be an
+// identity map, which is when [augmentSelectorProjection] skips it.
+func isIdentitySelectorProjection(nameExpr, attrsExpr, valueExpr chplan.Expr, s schema.Metrics) bool {
+	return isBareColumnRef(nameExpr, s.MetricNameColumn) && isBareColumnRef(valueExpr, s.ValueColumn) && isBareAttributesRef(attrsExpr, s)
+}
+
+// isBareColumnRef reports whether e reads column col unqualified.
+func isBareColumnRef(e chplan.Expr, col string) bool {
+	ref, ok := e.(*chplan.ColumnRef)
+	return ok && ref.Name == col && ref.Qualifier == ""
 }
 
 // resourceMatcherFallback returns the ResourceAttributes-side lookup arm

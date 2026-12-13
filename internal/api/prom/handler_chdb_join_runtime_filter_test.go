@@ -55,6 +55,15 @@ func TestJoinRuntimeFilterConditionCache_ChDB(t *testing.T) {
 // which it returns.
 func newResolvedServer(t *testing.T, client *chclienttest.Client) (*httptest.Server, chopt.Version) {
 	t.Helper()
+	return newResolvedServerWith(t, client, false)
+}
+
+// newResolvedServerWith is newResolvedServer, with the native lowerers the
+// substrate's resolved optimizations select installed when lowered is set,
+// as cmd/cerberus installs them on a server whose canary admits the
+// experimental timeSeries*ToGrid family.
+func newResolvedServerWith(t *testing.T, client *chclienttest.Client, lowered bool) (*httptest.Server, chopt.Version) {
+	t.Helper()
 	versions, err := client.QueryStrings(context.Background(), "SELECT version()")
 	if err != nil || len(versions) != 1 {
 		t.Fatalf("read the substrate's version: %v %v", versions, err)
@@ -63,12 +72,21 @@ func newResolvedServer(t *testing.T, client *chclienttest.Client) (*httptest.Ser
 	if !ok {
 		t.Fatalf("parse the substrate's version %q", versions[0])
 	}
-	set, _, err := chopt.Resolve(chopt.Config{Optimizations: chopt.SelectionAuto, Mode: chopt.Enforcing}, version)
+	cfg := chopt.Config{Optimizations: chopt.SelectionAuto, Mode: chopt.Enforcing}
+	if lowered {
+		// chDB runs the experimental timeSeries*ToGrid family, which the boot
+		// canary confirms on a server.
+		cfg.Capability = chopt.CapabilityAvailable
+	}
+	set, _, err := chopt.Resolve(cfg, version)
 	if err != nil {
 		t.Fatalf("resolve the optimizations for %s: %v", version, err)
 	}
 	handler := prom.New(client, schema.DefaultOTelMetrics(), nil)
 	handler.Engine.SetSettings(choptwire.SettingsRules(set, schema.DefaultOTelMetrics(), schema.DefaultOTelTraces(), schema.DefaultOTelLogs()))
+	if lowered {
+		handler.SetLowerers(choptwire.RangeLowerers(set))
+	}
 	mux := http.NewServeMux()
 	handler.Mount(mux)
 	server := httptest.NewServer(mux)

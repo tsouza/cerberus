@@ -9,15 +9,17 @@ import "slices"
 // CardManyToOne / CardOneToMany branches) — and one-to-one on()/ignoring()
 // matching, whose reduced match key two series of one operand can share.
 //
-// Default one-to-one matching does NOT use this node: it stays on the
-// UnionAll+Aggregate `count() = 2` shape (internal/promql's
-// histogram_native_binop.go mergeTwoHistogramProjections /
-// histogram_native_binop_eq.go compareTwoHistogramProjections), which is
-// sound only while each operand holds one row per match key, as each does
-// on its full label set. That shape has no way to express "N rows on one
-// side, 1 row on the other, broadcast the one row's histogram onto each of
-// the N", nor to check a duplicate on one operand only where the other
-// pairs with it (#4795), so every other match routes here.
+// Default one-to-one matching of two operands that each read one metric
+// does NOT use this node: it stays on the UnionAll+Aggregate `count() = 2`
+// shape (internal/promql's histogram_native_binop.go
+// mergeTwoHistogramProjections / histogram_native_binop_eq.go
+// compareTwoHistogramProjections), which is sound only while each operand
+// holds one row per match key, as each does on its full label set. That
+// shape has no way to express "N rows on one side, 1 row on the other,
+// broadcast the one row's histogram onto each of the N", nor to check a
+// duplicate on one operand only where the other pairs with it (#4795), nor
+// to tell apart two series of one operand that differ in their metric name
+// alone (Match.Names), so every other match routes here.
 //
 // Left and Right are each an already-lowered *HistogramProjection (the
 // operator's syntactic LHS/RHS operand), unmodified — every field of both
@@ -27,7 +29,8 @@ import "slices"
 // Match-reduced key, guarded by a runtime uniqueness check mirroring
 // chsql's VectorJoin roleOne): CardManyToOne (`group_left`) → Left is
 // many, Right is one. CardOneToMany (`group_right`) → Right is many,
-// Left is one. CardOneToOne (on()/ignoring() only) → both are one.
+// Left is one. CardOneToOne → both are one under on()/ignoring(); under
+// default matching a side is one only where its names vary.
 //
 // The emitter (internal/chsql/histogram_vector_join.go) renders a real
 // INNER JOIN and projects every relevant field from BOTH sides — under
@@ -45,8 +48,14 @@ type HistogramVectorJoin struct {
 	Left, Right Node
 
 	Match   VectorMatch
-	Card    VectorCard // CardOneToOne only with an on()/ignoring() Match.
+	Card    VectorCard
 	Include []string
+
+	// DropsName reports whether the operation drops the "many" operand's
+	// metric name from its result (a merge, a `bool` comparison), which
+	// decides whether two "many" series that differ in their name alone
+	// produce one result label set.
+	DropsName bool
 
 	// StepAligned mirrors VectorJoin.StepAligned: when true (range mode)
 	// the emitter additionally keeps TimestampColumn in the "one" side's
@@ -71,7 +80,7 @@ func (j *HistogramVectorJoin) Equal(other Node) bool {
 	if !j.Match.Equal(o.Match) || j.Card != o.Card || !slices.Equal(j.Include, o.Include) {
 		return false
 	}
-	if j.StepAligned != o.StepAligned {
+	if j.StepAligned != o.StepAligned || j.DropsName != o.DropsName {
 		return false
 	}
 	if j.MetricNameColumn != o.MetricNameColumn ||

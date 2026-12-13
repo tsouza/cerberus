@@ -124,10 +124,11 @@ func expHistogramHistogramBinop(expr parser.Expr, s schema.Metrics, ctx lowerCtx
 // own existing histogram-valued lowering unchanged — this function only
 // adds the join + merge on top.
 //
-// A non-default match — on()/ignoring(), group_left()/group_right() —
-// routes through [mergeTwoHistogramProjectionsCard]
+// A non-default match — on()/ignoring(), group_left()/group_right() — and
+// default matching of an operand whose series can differ in their metric
+// name alone route through [mergeTwoHistogramProjectionsCard]
 // (histogram_native_binop_card.go), which joins via a real
-// [chplan.HistogramVectorJoin] (cerberus issues #2328, #4795).
+// [chplan.HistogramVectorJoin] (cerberus issues #2328, #4795, #4815).
 func lowerExpHistogramHistogramBinop(lhsExpr, rhsExpr parser.Expr, sub bool, vm *parser.VectorMatching, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	hpL, err := lowerExpHistogramValuedOperand(lhsExpr, s, ctx)
 	if err != nil {
@@ -146,8 +147,8 @@ func lowerExpHistogramHistogramBinop(lhsExpr, rhsExpr parser.Expr, sub bool, vm 
 		// then fold through the same merge as `+`.
 		hpR = scaleHistogramProjection(hpR, chplan.OpMul, &chplan.LitFloat{V: -1}, s)
 	}
-	if !isDefaultMatching(vm) {
-		return mergeTwoHistogramProjectionsCard(hpL, hpR, vm, s, ctx), nil
+	if names := vectorMatchNames(lhsExpr, rhsExpr, vm, s); histogramJoinNeedsVectorJoin(vm, names) {
+		return mergeTwoHistogramProjectionsCard(hpL, hpR, vm, names, s, ctx), nil
 	}
 	return mergeTwoHistogramProjections(hpL, hpR, s, ctx), nil
 }

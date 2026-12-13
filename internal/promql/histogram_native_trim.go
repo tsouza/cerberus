@@ -95,7 +95,7 @@ func lowerExpHistogramTrimBinop(histSide, floatSide parser.Expr, b *parser.Binar
 		}
 		return trimHistogramProjection(hp, upper, point, &chplan.ColumnRef{Name: s.MetricNameColumn}, s), nil
 	}
-	matching, ok := histFloatVectorJoinMatching(b.VectorMatching, true)
+	matching, ok := histFloatVectorJoinMatching(b, true, false, s)
 	if !ok {
 		return nil, fmt.Errorf("promql: unsupported vector-matching cardinality for %s", b.Op.String())
 	}
@@ -199,7 +199,7 @@ func trimHistogramRows(lhs, rhs chplan.Node, point chplan.Expr, b *parser.Binary
 	if err != nil {
 		return nil, err
 	}
-	matching, ok := histFloatVectorJoinMatching(b.VectorMatching, true)
+	matching, ok := histFloatVectorJoinMatching(b, true, false, s)
 	if !ok {
 		return nil, fmt.Errorf("promql: unsupported vector-matching cardinality for %s", b.Op.String())
 	}
