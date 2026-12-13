@@ -89,8 +89,8 @@ func promCanonicalTopLevelLabel(label string) string {
 // the supplied base Attributes expression with one synthesised key per
 // dedicated top-level OTel-CH column configured in s. The shape is
 //
-//	mapConcat(
-//	    mapFilter((k, v) -> k NOT IN ('<promLabel0>', ...), <base>),
+//	mapUpdate(
+//	    <base>,
 //	    mapFilter((k, v) -> v != '',
 //	        map('<promLabel0>', toString(<col0>),
 //	            '<promLabel1>', toString(<col1>),
@@ -105,22 +105,20 @@ func promCanonicalTopLevelLabel(label string) string {
 // the wire) but coerces non-String top-level columns into the
 // Map(String, String) value slot. `mapFilter(v != ”)` drops empty-
 // column rows so a row with `ServiceName=”` doesn't gain a spurious
-// `{service_name:”}` key — matching Prom's "absent label" semantics.
+// `{service_name:”}` key — matching Prom's "absent label" semantics —
+// and keeps the base's own value of the label there, as the matcher's
+// coalesce of the column with the Attributes map reads it
+// ([rawLabelValueExpr]).
 //
-// ClickHouse's `mapConcat` does NOT collapse duplicate keys — it
-// concatenates both sides' key/value arrays, leaving both entries in the
-// resulting Map. "Later-key-wins" holds only for a *subscript* read
-// (`m['k']`); cerberus's series identity is the whole map, so relying on
-// mapConcat ordering alone would let two datapoints that should fold into
-// one series (dedicated column wins, #232) stay split, and would let the
+// `mapUpdate` holds each key once: a key of both maps takes the overlay's
+// value, so the dedicated column wins STRUCTURALLY wherever it holds a
+// value. cerberus's series identity is the whole map, so a map holding a
+// key twice would let two datapoints that should fold into one series
+// (dedicated column wins, #232) stay split, and would let the
 // wire-rendered label ([internal/chclient]'s `buildLabelMap`, which
 // collapses last-wins after `mapSort`) contradict the grouping key that
-// saw the first-occurrence value (#2467). So the overlaid keys are
-// stripped out of `base` BEFORE the concat, making the dedicated column
-// win STRUCTURALLY rather than by mapConcat ordering — the exact shape
-// [internal/chsql/info_join.go]'s `infoExtrasFrag` already uses for the
-// mirror-image hazard (there the base wins structurally; here the overlay
-// does).
+// saw the first-occurrence value (#2467) — which is why the overlay is
+// not a `mapConcat`, which keeps both entries of a key both maps hold.
 //
 // Returns nil when s configures no dedicated top-level column — callers
 // fold a nil augmentation into "no Project wrap" rather than emitting a
@@ -131,7 +129,6 @@ func augmentAttributesForTopLevelExpr(s schema.Metrics, base chplan.Expr) chplan
 		return nil
 	}
 	args := make([]chplan.Expr, 0, len(pairs)*2)
-	excluded := make([]chplan.Expr, 0, len(pairs))
 	for _, p := range pairs {
 		args = append(
 			args,
@@ -141,7 +138,6 @@ func augmentAttributesForTopLevelExpr(s schema.Metrics, base chplan.Expr) chplan
 				Args: []chplan.Expr{&chplan.ColumnRef{Name: p[1]}},
 			},
 		)
-		excluded = append(excluded, &chplan.LitString{V: p[0]})
 	}
 	synth := &chplan.FuncCall{Fn: chplan.FnMap, Args: args}
 	filtered := &chplan.FuncCall{
@@ -158,22 +154,8 @@ func augmentAttributesForTopLevelExpr(s schema.Metrics, base chplan.Expr) chplan
 			synth,
 		},
 	}
-	baseWithoutOverlaidKeys := &chplan.FuncCall{
-		Fn: chplan.FnMapFilter,
-		Args: []chplan.Expr{
-			&chplan.Lambda{
-				Params: []string{"k", "v"},
-				Body: &chplan.InList{
-					Left:    &chplan.BareIdent{Name: "k"},
-					List:    excluded,
-					Negated: true,
-				},
-			},
-			base,
-		},
-	}
 	return &chplan.FuncCall{
-		Fn:   chplan.FnMapMerge,
-		Args: []chplan.Expr{baseWithoutOverlaidKeys, filtered},
+		Fn:   chplan.FnMapUpdate,
+		Args: []chplan.Expr{base, filtered},
 	}
 }

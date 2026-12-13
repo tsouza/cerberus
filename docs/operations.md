@@ -589,11 +589,18 @@ selector, `sum`/`avg by(...)`/`without(...)` aggregations, the matcher `WHERE`,
 Keys are sanitized dot→underscore on the wire for Prometheus legality
 (`k8s.namespace.name` → `k8s_namespace_name`); a matcher like
 `{k8s_namespace_name="prod"}` reverses the sanitized name through the
-dot↔underscore candidate chain to filter the stored dotted key. On a key
-collision the per-datapoint `Attributes` value **wins** over the
-`ResourceAttributes` value (the Prometheus convention that a datapoint label
-overrides a resource label); the dedicated `service.name` → `ServiceName`-column
-handling is preserved.
+dot↔underscore candidate chain to filter the stored dotted key. A label name a
+query writes outside a matcher — in a `by`, `without`, `on`, `ignoring`,
+`group_left` or `group_right` list, as `count_values`' label, or as a label
+argument of `label_replace`, `label_join`, `sort_by_label` or
+`sort_by_label_desc` — names the label under its sanitized spelling, so
+`sum by (k8s.namespace.name)` groups as `sum by (k8s_namespace_name)` does and
+answers the label as `k8s_namespace_name`. On a key collision the
+per-datapoint `Attributes` value **wins** over the `ResourceAttributes` value
+(the Prometheus convention that a datapoint label overrides a resource label).
+The dedicated `ServiceName` column answers `service_name` wherever it holds a
+value; a row whose column is empty answers the `service.name` (or
+`service_name`) its attributes hold.
 
 **Cardinality.** Promote-all is **unbounded by design**: high-churn resource
 keys (`k8s.pod.name`, `k8s.pod.uid`, `host.id`) become labels and multiply
@@ -3963,7 +3970,10 @@ equality on that spelling (`{__name__="m\ufffdx"}`) selects it. A classic
 histogram's companion series are spelled each by its whole name
 (`<base>_bucket`, `_count`, `_sum`), and its family — a bare base in
 `match[]`, a key of `/api/v1/metadata` — is spelled as its companions are,
-less the suffix.
+less the suffix. Two stored names spelled alike with one label set
+(`sp.m{job="x"}` and `sp_m{job="x"}`) are one series to a selector read as
+an instant vector, at one instant or at every step of a range query: its
+sample at each step is the latest of either.
 
 A `__name__` equality selects the series advertised under its value and the
 series stored under it, and no other: the whole candidate set of an

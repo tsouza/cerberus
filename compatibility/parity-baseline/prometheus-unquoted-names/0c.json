@@ -13,7 +13,6 @@
     "ln(demo_memory_usage_bytes)",
     "rate(demo_delta_requests_total[15m])",
     "stdvar(nonexistent_metric_name)",
-    "sum by (form.kind) (compat.meta.dotted)",
     "sum_over_time(demo_memory_usage_bytes[15m])",
     "sum_over_time(demo_memory_usage_bytes[15s])",
     "time() < bool time()"

@@ -846,9 +846,9 @@ type joinSideNames struct {
 // sideNames returns how side ("L" or "R") of a join under m, operand n,
 // reads its metric names: through m.Names.Wire when its series can differ
 // in their name alone or the match is `on(__name__)`, and not at all
-// otherwise. A join whose lowering set no wire expression (the histogram
-// joins, which never mark a side as varying) matches `on(__name__)` on the
-// stored name column, as a set operator does (setOpMatchKeyFrag). An
+// otherwise. A join whose lowering set no wire expression matches
+// `on(__name__)` on the stored name column, as a set operator does
+// (setOpMatchKeyFrag). An
 // operand of derived shape ([chplan.IsDerivedShape]) carries no metric
 // name column: its rows all read the empty name.
 func sideNames(m chplan.VectorMatch, side string, cols chplan.SampleColumns, n chplan.Node) joinSideNames {
@@ -1121,11 +1121,17 @@ func newManyCollision(card chplan.VectorCard, include []string, manyVaries, drop
 
 // vectorJoinCollision is j's manyCollision, nil where none applies.
 func vectorJoinCollision(j *chplan.VectorJoin) *manyCollision {
-	manyVaries := j.Match.Names.LeftVaries
-	if j.Card == chplan.CardOneToMany {
-		manyVaries = j.Match.Names.RightVaries
+	return newManyCollision(j.Card, j.Include, manySideVaries(j.Match.Names, j.Card), vectorJoinDropsName(j))
+}
+
+// manySideVaries reports whether the series of a join's "many" side —
+// Right under CardOneToMany, Left otherwise — can differ in their metric
+// name alone.
+func manySideVaries(names chplan.MatchNames, card chplan.VectorCard) bool {
+	if card == chplan.CardOneToMany {
+		return names.RightVaries
 	}
-	return newManyCollision(j.Card, j.Include, manyVaries, vectorJoinDropsName(j))
+	return names.LeftVaries
 }
 
 // sideCollision is collision for side when it is card's "many" side, and

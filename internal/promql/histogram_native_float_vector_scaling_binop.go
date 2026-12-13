@@ -126,7 +126,7 @@ func expHistogramFloatVectorScalingBinop(expr parser.Expr, s schema.Metrics, ctx
 	default:
 		return nil, nil, "", histFloatJoinMatching{}, false
 	}
-	matching, matched := histFloatVectorJoinMatching(b.VectorMatching, hist == b.LHS)
+	matching, matched := histFloatVectorJoinMatching(b, hist == b.LHS, true, s)
 	if !matched {
 		return nil, nil, "", histFloatJoinMatching{}, false
 	}
@@ -142,6 +142,9 @@ type histFloatJoinMatching struct {
 	// histRHS reports that the histogram operand is the syntactic right
 	// operand ([chplan.HistogramFloatVectorJoin.LeftIsRHS]).
 	histRHS bool
+	// dropsName reports whether the operation drops the "many" operand's
+	// metric name ([chplan.HistogramFloatVectorJoin.DropsName]).
+	dropsName bool
 }
 
 // join builds the [chplan.HistogramFloatVectorJoin] of hist against
@@ -155,6 +158,7 @@ func (m histFloatJoinMatching) join(hist, floats chplan.Node, s schema.Metrics, 
 		Include:          m.include,
 		StepAligned:      ctx.step > 0,
 		LeftIsRHS:        m.histRHS,
+		DropsName:        m.dropsName,
 		MetricNameColumn: s.MetricNameColumn,
 		AttributesColumn: s.AttributesColumn,
 		TimestampColumn:  s.TimestampColumn,
@@ -162,26 +166,33 @@ func (m histFloatJoinMatching) join(hist, floats chplan.Node, s schema.Metrics, 
 	}
 }
 
-// histFloatVectorJoinMatching maps a histogram-vs-float binop's vector
-// matching onto [chplan.HistogramFloatVectorJoin]'s match, card and
-// include, given whether the histogram operand is the syntactic LHS.
-// Shared by every recognizer that joins a histogram operand against a
-// float VECTOR operand ([expHistogramFloatVectorScalingBinop],
-// [expHistogramTrimBinop]).
-func histFloatVectorJoinMatching(vm *parser.VectorMatching, histLHS bool) (histFloatJoinMatching, bool) {
+// histFloatVectorJoinMatching maps the vector matching of b, a
+// histogram-vs-float binop, onto [chplan.HistogramFloatVectorJoin]'s match,
+// card and include, given whether the histogram operand is the syntactic
+// LHS and whether the operation drops the "many" operand's metric name.
+// The match reads the operands' names ([vectorMatchNames]) with Left the
+// histogram operand. Shared by every recognizer that joins a histogram
+// operand against a float VECTOR operand
+// ([expHistogramFloatVectorScalingBinop], [expHistogramTrimBinop]).
+func histFloatVectorJoinMatching(b *parser.BinaryExpr, histLHS, dropsName bool, s schema.Metrics) (histFloatJoinMatching, bool) {
+	vm := b.VectorMatching
+	names := vectorMatchNames(b.LHS, b.RHS, vm, s)
+	if !histLHS {
+		names.LeftVaries, names.RightVaries = names.RightVaries, names.LeftVaries
+	}
 	promCard := parser.CardOneToOne
+	m := chplan.VectorMatch{Names: names}
+	var include []string
 	if vm != nil {
 		promCard = vm.Card
+		m.Labels, m.On = append([]string(nil), vm.MatchingLabels...), vm.On
+		include = append([]string(nil), vm.Include...)
 	}
+	matching := histFloatJoinMatching{match: m, include: include, histRHS: !histLHS, dropsName: dropsName}
 
 	switch promCard {
 	case parser.CardOneToOne:
-		m := chplan.VectorMatch{}
-		if vm != nil {
-			m.Labels = append([]string(nil), vm.MatchingLabels...)
-			m.On = vm.On
-		}
-		return histFloatJoinMatching{match: m, card: chplan.CardOneToOne, histRHS: !histLHS}, true
+		matching.card, matching.include = chplan.CardOneToOne, nil
 	case parser.CardManyToOne:
 		// group_left() keeps the syntactic LHS "many". When the
 		// histogram operand IS that LHS, the histogram stays "many" —
@@ -189,13 +200,10 @@ func histFloatVectorJoinMatching(vm *parser.VectorMatching, histLHS bool) (histF
 		// Otherwise the histogram operand is the RHS, which group_left()
 		// keeps as the "one" side — chplan.CardOneToMany (Left/histogram
 		// one, broadcasting across every matching Right/float row).
-		m := chplan.VectorMatch{Labels: append([]string(nil), vm.MatchingLabels...), On: vm.On}
-		inc := append([]string(nil), vm.Include...)
-		chCard := chplan.CardOneToMany
+		matching.card = chplan.CardOneToMany
 		if histLHS {
-			chCard = chplan.CardManyToOne
+			matching.card = chplan.CardManyToOne
 		}
-		return histFloatJoinMatching{match: m, card: chCard, include: inc, histRHS: !histLHS}, true
 	case parser.CardOneToMany:
 		// group_right() keeps the syntactic RHS "many". When the
 		// histogram operand is that RHS, the histogram stays "many" —
@@ -203,16 +211,14 @@ func histFloatVectorJoinMatching(vm *parser.VectorMatching, histLHS bool) (histF
 		// Otherwise the histogram operand is the LHS, which
 		// group_right() keeps as the "one" side — chplan.CardOneToMany
 		// (Left/histogram one, broadcast).
-		m := chplan.VectorMatch{Labels: append([]string(nil), vm.MatchingLabels...), On: vm.On}
-		inc := append([]string(nil), vm.Include...)
-		chCard := chplan.CardManyToOne
+		matching.card = chplan.CardManyToOne
 		if histLHS {
-			chCard = chplan.CardOneToMany
+			matching.card = chplan.CardOneToMany
 		}
-		return histFloatJoinMatching{match: m, card: chCard, include: inc, histRHS: !histLHS}, true
 	default:
 		return histFloatJoinMatching{}, false
 	}
+	return matching, true
 }
 
 // lowerExpHistogramFloatVectorScalingBinop lowers the shape

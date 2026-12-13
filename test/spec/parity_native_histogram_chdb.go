@@ -66,7 +66,7 @@ const (
 // table the fixture did create is (see [querySeededTable]).
 func readSeededNativeHistograms(
 	db *sql.DB, rt *RoundTripSections, allow resourceAllowlist, byKey map[string]*oracle.Series,
-	nameRestorer *metricNameRestorer, exactNames map[string]bool, infoSecondArg []*labels.Matcher,
+	storedNames *storedNameIndex, exactNames map[string]bool, infoSecondArg []*labels.Matcher,
 	deltaSeries map[string]bool,
 ) error {
 	seedCols := testsql.SeedTableColumns(rt.Seed)[nativeHistogramTable]
@@ -161,7 +161,7 @@ func readSeededNativeHistograms(
 
 		switch {
 		case isInfoSecondArg:
-			if err := nameRestorer.record(lbls, name); err != nil {
+			if err := storedNames.record(lbls, name); err != nil {
 				return err
 			}
 			key := labelKey(lbls)
@@ -173,7 +173,7 @@ func readSeededNativeHistograms(
 			s.Points = append(s.Points, oracle.Point{TMillis: tsMillis, Value: count})
 			markDeltaSeries(deltaSeries, key, temporality)
 		default:
-			if err := nameRestorer.record(lbls, name); err != nil {
+			if err := storedNames.record(lbls, name); err != nil {
 				return err
 			}
 			key := labelKey(lbls)
@@ -193,13 +193,13 @@ func readSeededNativeHistograms(
 			return exactNames[normalizeMetricName(name+suffix)]
 		}
 		if countDeclared && companions(countSuffix) {
-			if err := appendPoint(byKey, nameRestorer, lbls, name+countSuffix, nil, tsMillis, count); err != nil {
+			if err := appendPoint(byKey, storedNames, lbls, name+countSuffix, nil, tsMillis, count); err != nil {
 				return err
 			}
 			markDeltaSeries(deltaSeries, seriesKey(lbls, name+countSuffix, nil), temporality)
 		}
 		if sumDeclared && companions(sumSuffix) {
-			if err := appendPoint(byKey, nameRestorer, lbls, name+sumSuffix, nil, tsMillis, sum); err != nil {
+			if err := appendPoint(byKey, storedNames, lbls, name+sumSuffix, nil, tsMillis, sum); err != nil {
 				return err
 			}
 			markDeltaSeries(deltaSeries, seriesKey(lbls, name+sumSuffix, nil), temporality)

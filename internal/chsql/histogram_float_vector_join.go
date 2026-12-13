@@ -54,14 +54,9 @@ func (e *emitter) emitHistogramFloatVectorJoin(j *chplan.HistogramFloatVectorJoi
 	if err := e.validateHistogramFloatVectorJoinCols(j); err != nil {
 		return err
 	}
-	collision := newManyCollision(j.Card, j.Include, false, false)
+	collision := newManyCollision(j.Card, j.Include, manySideVaries(j.Match.Names, j.Card), j.DropsName)
 	leftRole, rightRole := collisionRoles(j.Card, collision)(histogramFloatVectorJoinRoles(j))
-	leftGuard, rightGuard := joinGuardRoles(leftRole, rightRole, j.Card)
-	if j.Card == chplan.CardOneToOne && j.LeftIsRHS && pairsDuplicates(leftGuard, rightGuard) {
-		// One-to-one's "one" side is the syntactic right operand, which
-		// Left is when the histogram was written second.
-		leftGuard, rightGuard = guardOne, guardOther
-	}
+	leftGuard, rightGuard := histogramFloatVectorJoinGuardRoles(j, leftRole, rightRole)
 
 	leftFrag, err := e.histogramFloatVectorJoinHistSideFrag(j, leftRole, leftGuard, sideCollision(j.Card, "L", collision))
 	if err != nil {
@@ -134,7 +129,8 @@ func (e *emitter) validateHistogramFloatVectorJoinCols(j *chplan.HistogramFloatV
 //     float row (cerberus issue #2537).
 //   - CardOneToOne with full-Attributes match → both sides are "many";
 //     the per-series aggregation already guarantees one row per
-//     matching key.
+//     matching key, unless the side's series can differ in their metric
+//     name alone ([defaultMatchRole]).
 //   - CardOneToOne with a subset (on()/ignoring()) match → both sides
 //     are "one" (uniqueness enforced at runtime on both).
 func histogramFloatVectorJoinRoles(j *chplan.HistogramFloatVectorJoin) (sideRole, sideRole) {
@@ -145,9 +141,21 @@ func histogramFloatVectorJoinRoles(j *chplan.HistogramFloatVectorJoin) (sideRole
 		return roleOne, roleMany
 	}
 	if len(j.Match.Labels) == 0 && !j.Match.On {
-		return roleMany, roleMany
+		return defaultMatchRole(j.Match.Names.LeftVaries), defaultMatchRole(j.Match.Names.RightVaries)
 	}
 	return roleOne, roleOne
+}
+
+// histogramFloatVectorJoinGuardRoles is [joinGuardRoles] over the join's
+// operands in their syntactic order: one-to-one's "one" side is the
+// syntactic right operand, which Left is when the histogram was written
+// second. A group_x Card already names Left's and Right's roles.
+func histogramFloatVectorJoinGuardRoles(j *chplan.HistogramFloatVectorJoin, leftRole, rightRole sideRole) (joinGuardRole, joinGuardRole) {
+	if j.Card != chplan.CardOneToOne || !j.LeftIsRHS {
+		return joinGuardRoles(leftRole, rightRole, j.Card)
+	}
+	rightGuard, leftGuard := joinGuardRoles(rightRole, leftRole, j.Card)
+	return leftGuard, rightGuard
 }
 
 // histogramFloatVectorJoinOutputAttributesFrag returns the join's output

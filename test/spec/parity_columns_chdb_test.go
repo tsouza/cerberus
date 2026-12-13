@@ -309,9 +309,9 @@ INSERT INTO otel_metrics_histogram VALUES
 			ApplySeed(t, db, tc.seed)
 
 			byKey := map[string]*oracle.Series{}
-			nameRestorer := newMetricNameRestorer()
+			storedNames := newStoredNameIndex()
 			if err := readSeededClassicHistograms(
-				db, &RoundTripSections{Seed: tc.seed}, nil, byKey, &nameRestorer, map[string]bool{},
+				db, &RoundTripSections{Seed: tc.seed}, nil, byKey, &storedNames, map[string]bool{},
 			); err != nil {
 				t.Fatalf("readSeededClassicHistograms: %v", err)
 			}
@@ -348,51 +348,37 @@ INSERT INTO otel_metrics_histogram VALUES
 	}
 }
 
-func TestMetricNameRestorer(t *testing.T) {
+func TestStoredMetricNames(t *testing.T) {
 	t.Parallel()
 
-	t.Run("restores a unique name after labels transform", func(t *testing.T) {
-		restorer := newMetricNameRestorer()
-		input := map[string]string{promNameLabel: "container_cpu_usage", "job": "api"}
-		if err := restorer.record(input, "container.cpu.usage"); err != nil {
-			t.Fatalf("record: %v", err)
+	t.Run("compares cerberus's stored spelling in its Prometheus spelling", func(t *testing.T) {
+		rt := &RoundTripSections{ExpectedRows: [][]any{
+			{"container.cpu.usage", map[string]any{"core": "0"}, "2026-01-01T00:00:00Z", float64(0.42)},
+			{"container_memory_usage", map[string]any{"core": "0"}, "2026-01-01T00:00:00Z", float64(1024)},
+		}}
+		sc := sampleColumns{name: 0, attrs: 1, ts: 2, value: 3, mixedIsHistogram: -1}
+		got, err := referenceShapeOfExpectedRows(rt, sc)
+		if err != nil {
+			t.Fatalf("referenceShapeOfExpectedRows: %v", err)
 		}
-		results := []oracle.Result{{Labels: map[string]string{promNameLabel: "container_cpu_usage", "service": "api"}}}
-		restorer.restore(results)
-		if got := results[0].Labels[promNameLabel]; got != "container.cpu.usage" {
-			t.Errorf("restored name = %q, want raw stored spelling", got)
+		want := []string{"container_cpu_usage", "container_memory_usage"}
+		if len(got) != len(want) {
+			t.Fatalf("got %d samples, want %d", len(got), len(want))
 		}
-	})
-
-	t.Run("does not guess an ambiguous normalized name", func(t *testing.T) {
-		restorer := newMetricNameRestorer()
-		for labels, name := range map[string]string{
-			"job=api": "container.cpu.usage",
-			"job=web": "container/cpu/usage",
-		} {
-			labelSet := map[string]string{promNameLabel: "container_cpu_usage"}
-			for pair := range strings.SplitSeq(labels, ",") {
-				key, value, _ := strings.Cut(pair, "=")
-				labelSet[key] = value
+		for i, w := range want {
+			if name := got[i].Labels[promNameLabel]; name != w {
+				t.Errorf("sample %d name = %q, want %q", i, name, w)
 			}
-			if err := restorer.record(labelSet, name); err != nil {
-				t.Fatalf("record %q: %v", name, err)
-			}
-		}
-		results := []oracle.Result{{Labels: map[string]string{promNameLabel: "container_cpu_usage", "service": "api"}}}
-		restorer.restore(results)
-		if got := results[0].Labels[promNameLabel]; got != "container_cpu_usage" {
-			t.Errorf("ambiguous name restored as %q, want normalized spelling left intact", got)
 		}
 	})
 
 	t.Run("rejects a collision on one Prometheus series", func(t *testing.T) {
-		restorer := newMetricNameRestorer()
+		index := newStoredNameIndex()
 		labels := map[string]string{promNameLabel: "container_cpu_usage", "job": "api"}
-		if err := restorer.record(labels, "container.cpu.usage"); err != nil {
+		if err := index.record(labels, "container.cpu.usage"); err != nil {
 			t.Fatalf("record first spelling: %v", err)
 		}
-		if err := restorer.record(labels, "container/cpu/usage"); err == nil {
+		if err := index.record(labels, "container/cpu/usage"); err == nil {
 			t.Error("record accepted two stored spellings for one Prometheus series")
 		}
 	})
@@ -535,9 +521,9 @@ INSERT INTO otel_metrics_exponential_histogram VALUES
 			ApplySeed(t, db, tc.seed)
 
 			byKey := map[string]*oracle.Series{}
-			nameRestorer := newMetricNameRestorer()
+			storedNames := newStoredNameIndex()
 			if err := readSeededNativeHistograms(
-				db, &RoundTripSections{Seed: tc.seed}, nil, byKey, &nameRestorer, tc.exact, nil, map[string]bool{},
+				db, &RoundTripSections{Seed: tc.seed}, nil, byKey, &storedNames, tc.exact, nil, map[string]bool{},
 			); err != nil {
 				t.Fatalf("readSeededNativeHistograms: %v", err)
 			}
