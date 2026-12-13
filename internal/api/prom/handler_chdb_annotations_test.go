@@ -122,7 +122,7 @@ func TestParameterAnnotationsMatchReference_ChDB(t *testing.T) {
 		{`sort(sort(trim_float))`, trimRangeStep, true},
 		{`topk(2, sort(trim_float))`, trimRangeStep, true},
 		{`vector(0) and on() sort(trim_float)`, trimRangeStep, true},
-		{`sort(vector(1))`, trimRangeStep, false},
+		{`sort_by_label(vector(1), "a")`, trimRangeStep, false},
 		{`sort(trim_float @ 100)`, trimRangeStep, false},
 		{`sort(trim_float)[5m:1m]`, 0, true},
 		{`max_over_time(sort(trim_float)[1m:1m])`, 0, true},
