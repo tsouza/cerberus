@@ -181,7 +181,7 @@ func (e *emitter) emitHistogramQuantile(h *chplan.HistogramQuantile) error {
 // histogramQuantileValueFrag returns the Frag that renders the per-row
 // quantile-interpolation expression. A literal phi is rendered as an
 // inline float literal (query-shape parameter, mirrors
-// holtWintersValueExpr's sf / tf treatment); a computed phi
+// holtWintersValueFrag's sf / tf treatment); a computed phi
 // (h.PhiExpr != nil) renders the expression — typically a scalar
 // subquery, which CH evaluates once and folds as a constant — at every
 // phi position, wrapped in a leading `isNaN(phi) → nan` branch
@@ -487,7 +487,7 @@ func newHQClassicWriters(h *chplan.HistogramQuantile, helpers hqClassicHelperCol
 
 	// phi renders the phi parameter: the computed expression when PhiExpr
 	// is set, the inline float literal (query-shape param, mirrors
-	// holtWintersValueExpr's sf / tf) otherwise. Re-invoked at each phi
+	// holtWintersValueFrag's sf / tf) otherwise. Re-invoked at each phi
 	// position so each carries its own `?` placeholder for the PhiExpr
 	// case — matching the legacy emitter's per-position re-emission.
 	w.phi = func() Frag {

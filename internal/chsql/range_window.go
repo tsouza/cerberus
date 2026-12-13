@@ -561,52 +561,45 @@ func (e *emitter) emitRangeWindowPredictLinear(r *chplan.RangeWindow) error {
 
 // emitRangeWindowHoltWinters emits SQL for `holt_winters(v[range], sf, tf)`.
 //
-// Holt-Winters double-exponential smoothing applies the recurrence:
+// Holt-Winters double-exponential smoothing applies reference
+// Prometheus's recurrence (funcDoubleExponentialSmoothing), over the
+// window's samples y[0..n-1]:
 //
 //	s[0] = y[0]
-//	b[0] = y[1] - y[0]
-//	s[i] = sf*y[i] + (1-sf)*(s[i-1] + b[i-1])
-//	b[i] = tf*(s[i] - s[i-1]) + (1-tf)*b[i-1]
+//	b[1] = y[1] - y[0]
+//	s[i] = sf*y[i] + (1-sf)*(s[i-1] + b[i])                  for i >= 1
+//	b[i] = tf*(s[i-1] - s[i-2]) + (1-tf)*b[i-1]              for i >= 2
 //	result = s[n-1]
 //
-// We encode this as an arrayFold over the window. CH's
-// `arrayFold(lambda(acc, x), arr, initial_acc)` carries a Tuple(s, b)
-// accumulator from the first element to the last; the first two
-// samples seed the accumulator and the third onward applies the
-// recurrence.
+// We encode this as an arrayFold over the window; see
+// [holtWintersValueFrag] for the seeding.
 //
-// PromQL behaviour: < 2 samples → NaN.
+// PromQL behaviour: < 2 samples → no sample.
 //
 // The two factors arrive either as literals (Scalars — the common
-// `double_exponential_smoothing(v[5m], 0.5, 0.3)` shape, whose (0, 1)
-// domain the lowerer already checked at compile time) or as computed
+// `double_exponential_smoothing(v[5m], 0.5, 0.3)` shape) or as computed
 // expressions (ScalarExprs — `double_exponential_smoothing(v[5m],
-// scalar(x), 0.3)`, whose value is only known at execution time). The
-// computed shape carries the domain check into SQL: a factor outside
-// (0, 1) — NaN included, since every comparison against NaN is false —
-// yields NaN for that row rather than a plausible-looking number from a
-// recurrence whose contraction assumption no longer holds.
+// scalar(x), 0.3)`, whose value is only known at execution time). A
+// literal outside (0, 1) never reaches SQL: the lowerer rejects the query
+// before this statement runs. The computed shape carries reference's
+// rejection predicate into SQL — `f <= 0 OR f >= 1` for either factor —
+// and answers NaN for a rejected row rather than a plausible-looking
+// number from a recurrence whose contraction assumption no longer holds.
+// A NaN factor is not rejected, as in reference, whose comparisons are
+// false for NaN: it smooths with it.
 func (e *emitter) emitRangeWindowHoltWinters(r *chplan.RangeWindow) error {
 	switch {
 	case len(r.ScalarExprs) == 2:
-		sfExpr, tfExpr := r.ScalarExprs[0], r.ScalarExprs[1]
-		sf := Frag(func(b *Builder) { _ = b.Expr(sfExpr) })
-		tf := Frag(func(b *Builder) { _ = b.Expr(tfExpr) })
-		smoothed := holtWintersValueFrag(
-			sf, Paren(Sub(InlineLit(1.0), sf)),
-			tf, Paren(Sub(InlineLit(1.0), tf)),
-		)
+		sf, tf := computedHoltWintersFactor(r.ScalarExprs[0]), computedHoltWintersFactor(r.ScalarExprs[1])
 		return e.emitWindowedArray(r, Call(
 			"if",
-			And(holtWintersFactorInDomain(sf), holtWintersFactorInDomain(tf)),
-			smoothed,
+			Or(holtWintersFactorRejected(sf.value), holtWintersFactorRejected(tf.value)),
 			BareIdent("nan"),
+			holtWintersValueFrag(sf, tf),
 		), 2)
 	case len(r.Scalars) == 2:
-		sf, tf := r.Scalars[0], r.Scalars[1]
 		return e.emitWindowedArray(r, holtWintersValueFrag(
-			InlineLit(sf), InlineLit(1-sf),
-			InlineLit(tf), InlineLit(1-tf),
+			literalHoltWintersFactor(r.Scalars[0]), literalHoltWintersFactor(r.Scalars[1]),
 		), 2)
 	default:
 		return fmt.Errorf("%w: holt_winters requires 2 scalars (sf, tf), got %d literals + %d exprs",
@@ -614,58 +607,99 @@ func (e *emitter) emitRangeWindowHoltWinters(r *chplan.RangeWindow) error {
 	}
 }
 
-// holtWintersFactorInDomain renders `(f > 0) AND (f < 1)` — reference
-// Prometheus's `sf <= 0 || sf >= 1` rejection predicate, negated. It is
+// holtWintersFactorRejected renders `(f <= 0) OR (f >= 1)` — reference
+// Prometheus's own rejection predicate for a factor, verbatim, so a NaN
+// factor (for which both comparisons are false) is not rejected. It is
 // only needed on the computed-factor path; a literal factor is checked
 // at lowering time (see promql.lowerHoltWinters) and never reaches SQL
 // out of domain.
-func holtWintersFactorInDomain(f Frag) Frag {
-	return And(Gt(f, InlineLit(0.0)), Lt(f, InlineLit(1.0)))
+func holtWintersFactorRejected(f Frag) Frag {
+	return Paren(Or(Lte(f, InlineLit(0.0)), Gte(f, InlineLit(1.0))))
 }
 
-// holtWintersValueExpr renders the per-window Holt-Winters value
+// holtWintersFactor is one smoothing or trend factor as
+// [holtWintersValueFrag] renders it.
+type holtWintersFactor struct {
+	// value renders the factor.
+	value Frag
+	// complement renders 1 - factor.
+	complement Frag
+	// seed renders the fold seed the factor's first use determines:
+	// finite, the seed slot itself; NaN, NaN, which the factor's first
+	// use in reference's recurrence yields.
+	seed func(slot Frag) Frag
+}
+
+// literalHoltWintersFactor is a literal factor, with its complement
+// PRE-FOLDED (`InlineLit(1-f)`, one inline query-shape literal, no `?`
+// binding) and its NaN-ness known here: a finite literal's seed is the
+// seed slot itself, so a finite pair renders exactly the SQL it always
+// has.
+func literalHoltWintersFactor(f float64) holtWintersFactor {
+	seed := func(slot Frag) Frag { return slot }
+	if math.IsNaN(f) {
+		seed = func(Frag) Frag { return BareIdent("nan") }
+	}
+	return holtWintersFactor{value: InlineLit(f), complement: InlineLit(1 - f), seed: seed}
+}
+
+// computedHoltWintersFactor is a computed factor: its complement is the
+// `(1 - <scalar expr>)` shape only ClickHouse can evaluate, and its
+// NaN-ness is decided per row.
+func computedHoltWintersFactor(e chplan.Expr) holtWintersFactor {
+	f := Frag(func(b *Builder) { _ = b.Expr(e) })
+	return holtWintersFactor{
+		value:      f,
+		complement: Paren(Sub(InlineLit(1.0), f)),
+		seed: func(slot Frag) Frag {
+			return Call("if", Call("isNaN", f), BareIdent("nan"), slot)
+		},
+	}
+}
+
+// holtWintersValueFrag renders the per-window Holt-Winters value
 // expression. Operates on `window_vals` (Array(Float64)) and uses
-// `arrayFold` to accumulate the (s, b) tuple. The fold's lambda treats
-// the first two iterations specially via an `index`-tracking trick:
-// the initial accumulator carries `s = ys[1]` and `b = ys[1] - ys[0]`,
-// matching Prometheus's seeding; subsequent iterations apply the
-// recurrence.
+// `arrayFold` to accumulate the (s, b) tuple.
+//
+// The fold starts at the window's third sample, seeded with reference's
+// state after its first step: s[1], and b[2], the trend the third sample
+// is smoothed with. For a finite factor the seed is written out in exact
+// arithmetic: s[1] = sf*y[1] + (1-sf)*(y[0] + b[1]) is y[1], and b[2] =
+// tf*(s[1] - s[0]) + (1-tf)*b[1] is y[1] - y[0]. For a NaN factor both
+// are NaN, so a NaN smoothing factor's seed s is NaN (a two-sample
+// window answers NaN) and a NaN trend factor's seed b is NaN (a
+// two-sample window, which never reads b[2], answers y[1]; a longer one
+// answers NaN from its third sample on), exactly as reference's
+// recurrence carries the NaN through.
 //
 // The expression returns NaN when the window has < 2 samples (Prom
-// emits NaN there).
-//
-// The four factor Frags are supplied by the caller rather than derived
-// here so the literal path can pass PRE-FOLDED complements
-// (`InlineLit(1-sf)`, one inline query-shape literal, no `?` binding —
-// byte-identical to the pinned goldens) while the computed path passes
-// the `(1 - <scalar expr>)` shape that only ClickHouse can evaluate.
-func holtWintersValueFrag(sfL, oneMinusSf, tfL, oneMinusTf Frag) Frag {
-	// We seed with the first two samples, then fold over the slice
-	// `window_vals[3:]` applying the recurrence. CH's arrayFold takes
-	// (lambda, array, initialAcc) and the lambda is (acc, elem).
+// emits no sample there).
+func holtWintersValueFrag(sf, tf holtWintersFactor) Frag {
+	// CH's arrayFold takes (lambda, array, initialAcc) and the lambda is
+	// (acc, elem).
 	accS := Call("tupleElement", BareIdent("acc"), InlineLit(int64(1)))
 	accB := Call("tupleElement", BareIdent("acc"), InlineLit(int64(2)))
 	// new_s = sf*x + (1-sf)*(acc.s + acc.b). A factory because it appears
 	// both as a tuple element and inside new_b.
 	newS := func() Frag {
 		return Add(
-			Mul(sfL, BareIdent("x")),
-			Mul(oneMinusSf, Paren(Add(accS, accB))),
+			Mul(sf.value, BareIdent("x")),
+			Mul(sf.complement, Paren(Add(accS, accB))),
 		)
 	}
 	// new_b = tf*(new_s - acc.s) + (1-tf)*acc.b
 	newB := Add(
-		Mul(tfL, Paren(Sub(newS(), accS))),
-		Mul(oneMinusTf, accB),
+		Mul(tf.value, Paren(Sub(newS(), accS))),
+		Mul(tf.complement, accB),
 	)
 	fold := Call(
 		"arrayFold",
 		Lambda2("acc", "x", Tuple(newS(), newB)),
 		Call("arraySlice", BareIdent("window_vals"), InlineLit(int64(3))),
 		Tuple(
-			Subscript(BareIdent("window_vals"), InlineLit(int64(2))),
-			Sub(Subscript(BareIdent("window_vals"), InlineLit(int64(2))),
-				Subscript(BareIdent("window_vals"), InlineLit(int64(1)))),
+			sf.seed(Subscript(BareIdent("window_vals"), InlineLit(int64(2)))),
+			tf.seed(Sub(Subscript(BareIdent("window_vals"), InlineLit(int64(2))),
+				Subscript(BareIdent("window_vals"), InlineLit(int64(1))))),
 		),
 	)
 	return Call(

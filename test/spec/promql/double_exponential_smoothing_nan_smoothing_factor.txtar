@@ -1,0 +1,29 @@
+# double_exponential_smoothing with a literal NaN smoothing factor. Reference
+# Prometheus smooths with it: its first step, sf*y[1] + (1-sf)*(y[0] + b),
+# is already NaN, so every window of two or more samples answers NaN.
+# Host a's window holds two samples, host b's three and host c's four.
+-- query.promql --
+double_exponential_smoothing(holt_nan[5m], NaN, 0.5)
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query
+scope: full
+-- seed --
+CREATE TABLE otel_metrics_gauge (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    Value Float64
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+INSERT INTO otel_metrics_gauge VALUES
+    ('holt_nan', map('host', 'a'), toDateTime64('2025-12-31 23:57:00', 9), 1.0),
+    ('holt_nan', map('host', 'a'), toDateTime64('2025-12-31 23:59:00', 9), 2.0),
+    ('holt_nan', map('host', 'b'), toDateTime64('2025-12-31 23:56:00', 9), 1.0),
+    ('holt_nan', map('host', 'b'), toDateTime64('2025-12-31 23:58:00', 9), 4.0),
+    ('holt_nan', map('host', 'b'), toDateTime64('2025-12-31 23:59:30', 9), 2.0),
+    ('holt_nan', map('host', 'c'), toDateTime64('2025-12-31 23:56:00', 9), 1.0),
+    ('holt_nan', map('host', 'c'), toDateTime64('2025-12-31 23:57:00', 9), 3.0),
+    ('holt_nan', map('host', 'c'), toDateTime64('2025-12-31 23:58:00', 9), 2.0),
+    ('holt_nan', map('host', 'c'), toDateTime64('2025-12-31 23:59:00', 9), 5.0);
+-- expected_rows --
+[]
