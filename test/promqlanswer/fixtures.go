@@ -268,6 +268,18 @@ var ResultOrderMatrixQueries = []string{
 	`order_exp_hist[3m]`,
 }
 
+// LabelLessSortQueries are sort-function queries over vectors whose series
+// carry no label at all, asked as an instant and as a range query: the
+// label-set tie key must answer them, not fail on an empty label set.
+var LabelLessSortQueries = []string{
+	`sort(vector(1))`,
+	`sort_desc(vector(1))`,
+	`sort(vector(1) * 2)`,
+	`sort_by_label(vector(1), "a")`,
+	`sort_by_label_desc(vector(1))`,
+	`sort(sum(orderbare))`,
+}
+
 // ResultOrderRangeEnd is the end of the result-order range queries, which
 // step every SampleStep from SortOrderEval.
 var ResultOrderRangeEnd = SortOrderEval.Add(2 * SampleStep)
@@ -281,7 +293,9 @@ func ResultOrderInserts() []string {
 // SortOrderRuns times, instant and range, and every matrix-typed query
 // SortOrderRuns times, and requires the Prometheus engine's answer in the
 // engine's order on every run. A plain selector's instant vector has no
-// defined order, so its instant answer is compared as a set.
+// defined order, so its instant answer is compared as a set. Every
+// label-less sort query, instant and range, must answer the engine's
+// samples too.
 func AssertResultOrderMatchesPrometheus(t *testing.T, server *httptest.Server) {
 	t.Helper()
 	reference := append(OracleSeries(ResultOrderSeries), OracleHistogramSeries(ResultOrderHistograms)...)
@@ -307,6 +321,20 @@ func AssertResultOrderMatchesPrometheus(t *testing.T, server *httptest.Server) {
 		t.Run(query, func(t *testing.T) {
 			ask(t, query, ResultOrderRangeEnd, ResultOrderRangeEnd, 0, true)
 		})
+	}
+	for _, query := range LabelLessSortQueries {
+		for _, r := range []struct {
+			end  time.Time
+			step time.Duration
+		}{{SortOrderEval, 0}, {ResultOrderRangeEnd, SampleStep}} {
+			t.Run(fmt.Sprintf("%s/step=%s", query, r.step), func(t *testing.T) {
+				want := ReferenceAnswer(t, reference, query, SortOrderEval, r.end, r.step)
+				if len(want) == 0 {
+					t.Fatalf("%s: the reference engine answers no sample — the fixture must exercise the query", query)
+				}
+				AssertSameAnswer(t, query, HandlerAnswer(t, server, query, SortOrderEval, r.end, r.step), want, true)
+			})
+		}
 	}
 }
 

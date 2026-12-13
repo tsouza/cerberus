@@ -142,8 +142,8 @@ func lowerSortFloatOperand(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chpl
 // [naturalSortKeyExpr]. The series set and the sample values are
 // unchanged; only row order changes, so — exactly like `sort`/`sort_desc`
 // — `__name__` is preserved and no MetricName rewrite applies. The inner
-// plan's columns flow through the OrderBy untouched; we only add sort keys
-// over the natural-sort key of each label-value expression.
+// plan's columns flow through the OrderBy untouched; we only add sort keys:
+// the natural-sort key of each label-value expression, then the label set.
 //
 // A label absent on a row resolves to the empty string (CH `Map`
 // default / Prom's "absent label → empty value" rule). natsort's own
