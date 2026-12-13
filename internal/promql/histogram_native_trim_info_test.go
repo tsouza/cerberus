@@ -27,7 +27,8 @@ func scanCount(plan chplan.Node) int {
 // TestTrimInfoReadsEachOperandOnce pins where a trim's dropped pairs are
 // read: the query's plan reads none of a trim's operands when the trim
 // drops every pairing, and the annotation statement reads each operand of
-// each trim once, whatever the pairings its info covers.
+// each trim once, whatever the pairings its info covers. A table read
+// counts once per operand it serves.
 func TestTrimInfoReadsEachOperandOnce(t *testing.T) {
 	parser := promparse.New()
 	end := time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
@@ -48,8 +49,9 @@ func TestTrimInfoReadsEachOperandOnce(t *testing.T) {
 		{`3 </ (trim_exp_hist or trim_other)`, 0, 2},
 		{`trim_other </ (trim_exp_hist or trim_other)`, 0, 3},
 		// A mixed operand's histograms are trimmed, so the plan reads it,
-		// and the annotation statement reads its floats again.
+		// and the annotation statement reads it again (#4841).
 		{`(trim_exp_hist or trim_other) </ 3`, 2, 2},
+		{`(trim_exp_hist or trim_other) </ trim_float`, 3, 3},
 		{`trim_exp_hist </ 3`, 1, 0},
 	} {
 		for _, step := range []time.Duration{0, 15 * time.Second} {
