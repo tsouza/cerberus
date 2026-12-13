@@ -503,8 +503,7 @@ func TestFollowUpRun_RetriesAFailedALTER(t *testing.T) {
 		"ADD STATISTICS": errors.New("code: 344, statistics are not supported (SUPPORT_IS_DISABLED)"),
 		"ADD PROJECTION": errors.New("code: 159, timeout"),
 	}}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	var reports int
 	f := FollowUp{cfg: Config{Database: "otel"}, tables: []deferredTable{{table: sum, statements: stmts}}, poll: time.Millisecond}
 	f.Run(ctx, rc, func(pending []string) {
