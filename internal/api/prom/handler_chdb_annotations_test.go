@@ -182,6 +182,7 @@ func TestTrimInfosMatchReference_ChDB(t *testing.T) {
 		{`trim_float >/ trim_exp_hist`, true},
 		{`(trim_exp_hist or trim_other) </ 3`, true},
 		{`trim_other </ (trim_exp_hist or trim_other)`, true},
+		{`(trim_float </ 3) or (3 >/ trim_exp_hist)`, true},
 		{`sum(trim_exp_hist </ trim_exp_hist)`, true},
 		{`count(trim_float </ 3) or vector(0)`, true},
 		{`(trim_float </ 3) or (trim_float </ 4)`, true},
@@ -196,6 +197,51 @@ func TestTrimInfosMatchReference_ChDB(t *testing.T) {
 		for _, step := range []time.Duration{0, trimRangeStep} {
 			t.Run(fmt.Sprintf("%s/step=%s", tc.query, step), func(t *testing.T) {
 				assertAnnotationParity(t, tc.query, step, tc.raised)
+			})
+		}
+	}
+}
+
+// TestTrimInfosOverMixedOperands_ChDB covers a trim whose operand holds
+// both sample kinds at one step. The reference keeps one info per step,
+// that of the last dropped pair it iterated, in an order that varies from
+// run to run; the answer reports each pairing the step met. So the wire
+// holds exactly the pairings the data meets, and the reference's info is
+// one of them.
+func TestTrimInfosOverMixedOperands_ChDB(t *testing.T) {
+	info := func(pairing string) string {
+		return "PromQL info: incompatible sample types encountered for binary operator \"</\": " + pairing + " (1:1)"
+	}
+	for _, tc := range []struct {
+		query string
+		infos []string
+	}{
+		{`3 </ (trim_exp_hist or trim_other)`, []string{info("float </ float"), info("float </ histogram")}},
+		{`(trim_exp_hist or trim_other) </ (trim_exp_hist or trim_other)`, []string{info("float </ float"), info("histogram </ histogram")}},
+	} {
+		for _, step := range []time.Duration{0, trimRangeStep} {
+			t.Run(fmt.Sprintf("%s/step=%s", tc.query, step), func(t *testing.T) {
+				srv := newAnnotationServer(t)
+				_, want, err := oracle.EvaluateAnnotated(t, trimOracleSeries(), trimOracleQuery(tc.query, step))
+				if err != nil {
+					t.Fatalf("reference: %v", err)
+				}
+				status, body := trimGet(t, srv, tc.query, step)
+				if status != http.StatusOK {
+					t.Fatalf("status=%d body=%s", status, body)
+				}
+				warnings, infos := wireAnnotationLists(t, body)
+				if len(warnings) != 0 || !slices.Equal(infos, tc.infos) {
+					t.Fatalf("wire warnings=%q infos=%q, want infos=%q", warnings, infos, tc.infos)
+				}
+				if len(want.Warnings) != 0 || len(want.Infos) == 0 {
+					t.Fatalf("reference warnings=%q infos=%q, want an info", want.Warnings, want.Infos)
+				}
+				for _, ref := range want.Infos {
+					if !slices.Contains(tc.infos, ref) {
+						t.Fatalf("reference info %q is not a pairing the data meets: %q", ref, tc.infos)
+					}
+				}
 			})
 		}
 	}

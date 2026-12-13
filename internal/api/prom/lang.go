@@ -161,10 +161,10 @@ func (l *lang) Parse(ctx context.Context, query string) (chplan.Node, engine.Met
 	// histograms of its unpinned selectors.
 	//
 	// It returns annotations beside the answer, so it asks for the
-	// query's, and runs the probes of those the data decides.
+	// query's, and runs the statement answering those the data decides.
 	var guards []promql.ScalarGuard
 	var narrowing promql.Narrowing
-	var annotations []promql.Annotation
+	var annotations promql.Annotations
 	plan, err := promql.LowerAtRangeOpts(ctx, expr, l.Schema, l.Start, l.End, l.Step,
 		promql.LowerOpts{
 			Lowerers:               l.Lowerers,
@@ -179,7 +179,12 @@ func (l *lang) Parse(ctx context.Context, query string) (chplan.Node, engine.Met
 	if err != nil {
 		return nil, engine.Meta{}, &parseStageError{stage: "lower", err: err}
 	}
-	meta := engine.Meta{IsMetric: true, Guards: engineGuards(guards), Annotations: engineAnnotations(annotations)}
+	meta := engine.Meta{
+		IsMetric:             true,
+		Guards:               engineGuards(guards),
+		Annotations:          engineAnnotations(annotations.List),
+		AnnotationConditions: annotations.Statement(l.Schema),
+	}
 	if narrowing.Probe != nil {
 		meta.Narrowing = &engine.Narrowing{
 			Name:   narrowingNativeHistograms,
@@ -227,7 +232,7 @@ func engineAnnotations(annotations []promql.Annotation) []engine.Annotation {
 	}
 	out := make([]engine.Annotation, len(annotations))
 	for i, a := range annotations {
-		out[i] = engine.Annotation{Err: a.Err, Probe: a.Probe}
+		out[i] = engine.Annotation{Err: a.Err, Condition: a.Condition}
 	}
 	return out
 }

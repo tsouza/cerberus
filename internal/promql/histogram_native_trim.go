@@ -141,10 +141,11 @@ func trimJoinKeepsName(match chplan.VectorMatch, card chplan.VectorCard) bool {
 // still carries histogram rows — a live mixed relation, or a histogram
 // plan no recognizer named — has those rows trimmed by the right operand
 // ([trimHistogramRows]) and its float rows dropped. Every other pairing
-// drops its samples, so the answer is the vector operand(s), lowered so
-// their own errors surface, with every row filtered out. The
-// incompatible-sample-types infos reference attaches to the dropped pairs
-// are recorded beside the plan ([recordTrimInfos]).
+// drops its samples, so the answer is the empty vector: the operands are
+// lowered so their own errors surface, and the plan reads none of them
+// ([emptyVectorFold]). The incompatible-sample-types infos reference
+// attaches to the dropped pairs are conditions of the query's annotation
+// statement ([recordTrimInfos]), which reads the operands instead.
 func lowerTrimBinary(b *parser.BinaryExpr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	lhsScalar, rhsScalar := isScalarTypedOperand(b.LHS), isScalarTypedOperand(b.RHS)
 	if lhsScalar && rhsScalar {
@@ -167,11 +168,8 @@ func lowerTrimBinary(b *parser.BinaryExpr, s schema.Metrics, ctx lowerCtx) (chpl
 		return nil, err
 	}
 	recordTrimInfos(ctx, b, lhs, rhs, s)
-	if lhs == nil {
-		return &chplan.Filter{Input: rhs, Predicate: &chplan.LitBool{V: false}}, nil
-	}
-	if !mixedRowsNeedPreparation(lhs) && liveSampleKind(lhs) != chplan.SampleKindHistogram {
-		return &chplan.Filter{Input: lhs, Predicate: &chplan.LitBool{V: false}}, nil
+	if lhs == nil || (!mixedRowsNeedPreparation(lhs) && liveSampleKind(lhs) != chplan.SampleKindHistogram) {
+		return emptyVectorFold(s, ctx)
 	}
 	return trimHistogramRows(lhs, rhs, point, b, s, ctx)
 }
@@ -195,7 +193,7 @@ func trimHistogramRows(lhs, rhs chplan.Node, point chplan.Expr, b *parser.Binary
 		return nil, err
 	}
 	if liveSampleKind(rhs) == chplan.SampleKindHistogram {
-		return &chplan.Filter{Input: histograms, Predicate: &chplan.LitBool{V: false}}, nil
+		return emptyVectorFold(s, ctx)
 	}
 	floats, err := trimSampleRows(rhs, mixedDiscriminatorFloat, trimForwarded(s.MetricNameColumn, s.AttributesColumn, s.TimestampColumn, s.ValueColumn), s)
 	if err != nil {

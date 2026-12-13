@@ -1497,11 +1497,16 @@ type Meta struct {
 	Narrowing *Narrowing
 	// Annotations are the warnings and infos the adapter's lowering found
 	// the reference attaches to the query's answer — see [Annotation]. The
-	// engine runs each one's probe before the main statement, and the Meta
-	// a successful Result or CursorResult carries holds only the ones that
-	// hold, in order, none with a probe. Nil for a query the reference
-	// raises none for.
+	// engine runs AnnotationConditions before the main statement, and the
+	// Meta a successful Result or CursorResult carries holds only the
+	// annotations that hold, in order, none with a condition. Nil for a
+	// query the reference raises none for.
 	Annotations []Annotation
+	// AnnotationConditions answers the conditions of Annotations in one
+	// statement: one canonical Sample per condition the data holds, whose
+	// metric name is the condition's name. Nil when no annotation depends
+	// on the data.
+	AnnotationConditions chplan.Node
 	// Extra is an adapter-specific bag so per-language knobs can ride
 	// through Meta without bloating the type. Engine doesn't read it.
 	Extra map[string]any
@@ -1514,16 +1519,16 @@ type Meta struct {
 // knows them while it lowers. Others depend on the data: reference
 // Prometheus raises an incompatible-sample-types info only when its
 // evaluation meets a pair of samples the operator drops. The data's
-// question is ClickHouse's to answer, so such an annotation rides beside
-// the plan with a Probe reading those samples, and holds exactly when the
-// probe reads a row.
+// question is ClickHouse's to answer, so such an annotation names a
+// condition of [Meta.AnnotationConditions], and holds exactly when that
+// statement reads a row of that name.
 type Annotation struct {
 	// Err is the annotation, in the language's own type and wording.
 	Err error
-	// Probe, when set, reads the rows whose presence raises Err, as
-	// canonical Samples; the engine needs only whether it reads one. Nil
-	// for an annotation that holds unconditionally.
-	Probe chplan.Node
+	// Condition, when set, is the name of the row of
+	// [Meta.AnnotationConditions] whose presence raises Err. Empty for an
+	// annotation that holds unconditionally.
+	Condition string
 }
 
 // Guard is one value-domain check a language could not settle while
@@ -1707,25 +1712,29 @@ func (e *Engine) narrow(ctx context.Context, lang Lang, plan chplan.Node, meta M
 }
 
 // resolveAnnotations returns meta with its annotations narrowed to the
-// ones that hold, in order and without their probes: each one without a
-// probe, and each one whose probe reads a row. A probe runs through
-// [Engine.runSidePlan], like a guard, and one that cannot run fails the
-// request with its own error.
+// ones that hold, in order and without their conditions: each one without
+// a condition, and each one whose condition [Meta.AnnotationConditions]
+// reads a row of. That statement runs through [Engine.runSidePlan], like a
+// guard, and one that cannot run fails the request with its own error.
 func (e *Engine) resolveAnnotations(ctx context.Context, lang Lang, meta Meta) (Meta, error) {
+	met := map[string]bool{}
+	if meta.AnnotationConditions != nil {
+		rows, err := e.runSidePlan(ctx, lang, "annotation conditions", meta.AnnotationConditions)
+		if err != nil {
+			return meta, err
+		}
+		for _, r := range rows {
+			met[r.MetricName] = true
+		}
+	}
 	var held []Annotation
 	for _, a := range meta.Annotations {
-		if a.Probe != nil {
-			rows, err := e.runSidePlan(ctx, lang, "annotation probe", a.Probe)
-			if err != nil {
-				return meta, err
-			}
-			if len(rows) == 0 {
-				continue
-			}
+		if a.Condition == "" || met[a.Condition] {
+			held = append(held, Annotation{Err: a.Err})
 		}
-		held = append(held, Annotation{Err: a.Err})
 	}
 	meta.Annotations = held
+	meta.AnnotationConditions = nil
 	return meta, nil
 }
 

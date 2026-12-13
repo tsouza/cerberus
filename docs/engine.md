@@ -154,13 +154,14 @@ type Lang interface {
 
 ```go
 type Meta struct {
-    IsMetric      bool
-    IsTraceByID   bool
-    ResponseShape string
-    Guards        []Guard
-    Narrowing     *Narrowing
-    Annotations   []Annotation
-    Extra         map[string]any
+    IsMetric             bool
+    IsTraceByID          bool
+    ResponseShape        string
+    Guards               []Guard
+    Narrowing            *Narrowing
+    Annotations          []Annotation
+    AnnotationConditions chplan.Node
+    Extra                map[string]any
 }
 ```
 
@@ -188,11 +189,14 @@ the plan alone:
   probe reads no row. The engine runs the probe first and, when it reads
   no row, runs the narrowing's plan and guards in place of the main ones.
 - `Annotations` — the warnings and infos the language's reference
-  attaches to the answer. An annotation with a `Probe` holds only when
-  the probe reads a row; one without holds unconditionally. The engine
-  runs the probes before the main statement, and the `Meta` a successful
-  `Result` or `CursorResult` carries keeps only the annotations that
-  hold, in order.
+  attaches to the answer. An annotation with a `Condition` holds only when
+  `AnnotationConditions` reads a row whose metric name is that condition;
+  one without holds unconditionally. The `Meta` a successful `Result` or
+  `CursorResult` carries keeps only the annotations that hold, in order.
+- `AnnotationConditions` — one statement answering every condition of
+  `Annotations`: one row per condition the data holds, named by it. The
+  engine runs it before the main statement. Nil when no annotation depends
+  on the data.
 - `Extra` — adapter-specific bag for per-language knobs that ride
   through `Meta` without bloating the type (the LogQL adapter
   uses it to carry the parsed `syntax.Expr` to the handler).
@@ -258,7 +262,7 @@ A typical parsed language-query request flows through the following stages:
    1. `lang.Parse` runs the head's parser and lowers to
       `chplan`. Opens `parse` + `lower` spans.
    2. The engine runs the `Meta.Narrowing` probe, then any `Meta.Guards`
-      and the probes of `Meta.Annotations`, before the main statement.
+      and `Meta.AnnotationConditions`, before the main statement.
    3. `lang.ProjectSamples` wraps the plan into the canonical
       `Sample` row shape.
    4. The optimizer runs (skipped when `Meta.IsTraceByID` is

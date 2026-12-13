@@ -128,11 +128,12 @@ type LowerOpts struct {
 	Guards *[]ScalarGuard
 
 	// Annotations is the sink for the warnings and infos reference
-	// Prometheus attaches to the query's answer — see [Annotation]. A
-	// caller that can return them and run their probes (the query
-	// handlers, through the engine) passes a non-nil pointer; every other
-	// caller leaves it nil and no annotation or probe is built.
-	Annotations *[]Annotation
+	// Prometheus attaches to the query's answer — see [Annotations]. A
+	// caller that can return them and run the statement answering their
+	// conditions (the query handlers, through the engine) passes a non-nil
+	// pointer; every other caller leaves it nil and no annotation or
+	// condition plan is built.
+	Annotations *Annotations
 
 	// Narrowing is the sink for the cheaper lowering a query split into
 	// the float series and the native histograms of its unpinned

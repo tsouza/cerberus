@@ -2,12 +2,14 @@ package promql
 
 import (
 	"math"
+	"strconv"
 	"time"
 
 	"github.com/prometheus/prometheus/promql/parser"
 	"github.com/prometheus/prometheus/util/annotations"
 
 	"github.com/tsouza/cerberus/internal/chplan"
+	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // annotations.go finds the warnings and infos reference Prometheus attaches
@@ -18,8 +20,9 @@ import (
 // Those the query's text and parameters raise on their own are found here,
 // by walking the query in the order the reference evaluates it: a quantile
 // or limit_ratio parameter out of its domain, and a sort function evaluated
-// over more than one instant. Those that depend on the data ride beside the
-// plan with a probe that ClickHouse answers ([Annotation.Probe]).
+// over more than one instant. Those that depend on the data are named
+// conditions ClickHouse answers, all of a query's in one statement
+// ([Annotations.Statement]).
 
 // Annotation is one warning or info reference Prometheus attaches to the
 // query's answer.
@@ -27,19 +30,86 @@ type Annotation struct {
 	// Err is the annotation, an util/annotations value: its text, its kind
 	// (warning or info) and the position of the expression that raised it.
 	Err error
-	// Probe, when set, reads the samples whose presence raises Err, as
-	// canonical Samples: the reference raises it only when its evaluation
-	// meets such a sample. Nil for an annotation the query's text and
-	// parameters raise on their own.
-	Probe chplan.Node
+	// Condition, when set, names the condition the annotation holds on:
+	// the reference raises Err only when its evaluation meets certain
+	// samples, and [Annotations.Statement] answers a row named Condition
+	// exactly when the data holds them. Empty for an annotation the
+	// query's text and parameters raise on their own.
+	Condition string
+}
+
+// Annotations is the lowering's annotation sink: the annotations it found,
+// in the order the reference raises them, and the plans that answer their
+// conditions.
+type Annotations struct {
+	List []Annotation
+	// conditions are plans whose rows each carry, as their metric name,
+	// the Condition of an annotation in List the row's samples raise.
+	conditions []chplan.Node
+}
+
+// annotationsMark is a point in an [Annotations] sink's recording, which
+// [Annotations.restore] rolls the sink back to.
+type annotationsMark struct{ list, conditions int }
+
+// mark returns the sink's current point.
+func (a *Annotations) mark() annotationsMark {
+	return annotationsMark{list: len(a.List), conditions: len(a.conditions)}
+}
+
+// restore drops everything recorded after m.
+func (a *Annotations) restore(m annotationsMark) {
+	a.List = a.List[:m.list]
+	a.conditions = a.conditions[:m.conditions]
+}
+
+// Statement returns the plan answering every condition of the sink's
+// annotations in one statement: one row per condition the data holds,
+// named by it, as a canonical Sample whose other columns mean nothing. Nil
+// when no annotation depends on the data.
+func (a *Annotations) Statement(s schema.Metrics) chplan.Node {
+	if len(a.conditions) == 0 {
+		return nil
+	}
+	input := a.conditions[0]
+	if len(a.conditions) > 1 {
+		input = &chplan.UnionAll{Inputs: append([]chplan.Node(nil), a.conditions...)}
+	}
+	carry := func(column string) chplan.AggFunc {
+		return chplan.AggFunc{Fn: chplan.FnAny, Args: []chplan.Expr{&chplan.ColumnRef{Name: column}}, Alias: column}
+	}
+	return &chplan.Aggregate{
+		Roles:          metricRoles(s),
+		Input:          input,
+		GroupBy:        []chplan.Expr{&chplan.ColumnRef{Name: s.MetricNameColumn}},
+		GroupByAliases: []string{s.MetricNameColumn},
+		AggFuncs:       []chplan.AggFunc{carry(s.AttributesColumn), carry(s.TimestampColumn), carry(s.ValueColumn)},
+	}
 }
 
 // recordAnnotation appends a to the lowering's annotation sink, when the
 // caller asked for annotations ([LowerOpts.Annotations]).
 func (c lowerCtx) recordAnnotation(a Annotation) {
 	if c.annotations != nil {
-		*c.annotations = append(*c.annotations, a)
+		c.annotations.List = append(c.annotations.List, a)
 	}
+}
+
+// recordConditionalAnnotation appends err to the lowering's annotation
+// sink under a condition of its own, and returns the condition's name.
+// The caller records, with [lowerCtx.recordCondition], a plan reading a
+// row of that name exactly when the data raises err.
+func (c lowerCtx) recordConditionalAnnotation(err error) string {
+	name := strconv.Itoa(len(c.annotations.List))
+	c.recordAnnotation(Annotation{Err: err, Condition: name})
+	return name
+}
+
+// recordCondition appends plan, whose rows carry the names of the
+// conditions they meet as their metric names, to the lowering's annotation
+// sink.
+func (c lowerCtx) recordCondition(plan chplan.Node) {
+	c.annotations.conditions = append(c.annotations.conditions, plan)
 }
 
 // sortFunctions are the functions the reference warns about in a range

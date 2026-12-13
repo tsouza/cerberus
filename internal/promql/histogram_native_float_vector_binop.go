@@ -115,7 +115,7 @@ func lowerExpHistogramDroppingVectorBinop(b *parser.BinaryExpr, histSide, floatS
 	if b.RHS == histSide {
 		lhs, rhs = floatNode, hp
 	}
-	return droppedHistogramBinop(ctx, b, lhs, rhs, hp, s), nil
+	return droppedHistogramBinop(ctx, b, lhs, rhs, hp, s)
 }
 
 // requireFloatVectorBinopOperand is the lowering-time backstop behind

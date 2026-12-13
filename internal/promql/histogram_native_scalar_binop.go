@@ -334,7 +334,7 @@ func lowerExpHistogramScalarBinop(histSide parser.Expr, op chplan.BinaryOp, scal
 		if dropped.RHS == histSide {
 			lhs, rhs = nil, node
 		}
-		return droppedHistogramBinop(ctx, dropped, lhs, rhs, node, s), nil
+		return droppedHistogramBinop(ctx, dropped, lhs, rhs, node, s)
 	}
 	return scaleHistogramProjection(node, op, scale, s), nil
 }

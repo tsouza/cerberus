@@ -250,7 +250,7 @@ func lowerExpHistogramDroppingHistogramBinop(b *parser.BinaryExpr, s schema.Metr
 	if err != nil {
 		return nil, err
 	}
-	return droppedHistogramBinop(ctx, b, hpL, hpR, hpL, s), nil
+	return droppedHistogramBinop(ctx, b, hpL, hpR, hpL, s)
 }
 
 // droppingBinop is the binary expression a drop-family recogniser matched
@@ -262,16 +262,19 @@ func droppingBinop(expr parser.Expr) *parser.BinaryExpr {
 
 // droppedHistogramBinop answers a binary expression b whose samples
 // reference drops for their incompatible types (vectorElemBinop's
-// keep=false): no row of capped, an operand's lowering, survives. For a
-// trim operator it records the reference's incompatible-sample-types infos
-// over the operands' lowerings lhs and rhs, nil for a scalar operand
-// ([recordTrimInfos]); the infos of the other operators are not returned
-// (#4822).
-func droppedHistogramBinop(ctx lowerCtx, b *parser.BinaryExpr, lhs, rhs, capped chplan.Node, s schema.Metrics) chplan.Node {
+// keep=false): no row of capped, an operand's lowering, survives. A trim
+// operator records the reference's incompatible-sample-types infos over
+// the operands' lowerings lhs and rhs, nil for a scalar operand
+// ([recordTrimInfos]), whose conditions read the operands; its answer is
+// then the empty vector of [emptyVectorFold], which reads none of them,
+// so each operand is read once. The infos of the other operators are not
+// returned (#4822), so their answer caps capped.
+func droppedHistogramBinop(ctx lowerCtx, b *parser.BinaryExpr, lhs, rhs, capped chplan.Node, s schema.Metrics) (chplan.Node, error) {
 	if isTrimOp(b.Op) {
 		recordTrimInfos(ctx, b, lhs, rhs, s)
+		return emptyVectorFold(s, ctx)
 	}
-	return &chplan.Filter{Input: capped, Predicate: &chplan.LitBool{V: false}}
+	return &chplan.Filter{Input: capped, Predicate: &chplan.LitBool{V: false}}, nil
 }
 
 // mergeTwoHistogramProjections adds hpL and hpR's distributions,

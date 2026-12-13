@@ -201,7 +201,7 @@ type lowerCtx struct {
 	// annotations is the sink [lowerCtx.recordAnnotation] appends to. Nil
 	// when the caller did not ask for annotations — see
 	// [LowerOpts.Annotations].
-	annotations *[]Annotation
+	annotations *Annotations
 
 	// infoMetricSelector marks a lowering of info()'s second-argument
 	// synthetic selector (internal/promql's lowerInfoMetric) — the

@@ -73,14 +73,14 @@ func TestStaticAnnotations_MatchReference(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var sink []promql.Annotation
+				var sink promql.Annotations
 				if _, err := promql.LowerAtRangeOpts(context.Background(), expr, schema.DefaultOTelMetrics(), annotationEvalTime, end, step, promql.LowerOpts{Annotations: &sink}); err != nil {
 					t.Fatalf("lower: %v", err)
 				}
 				var set annotations.Annotations
-				for _, a := range sink {
-					if a.Probe != nil {
-						t.Fatalf("a probe over no data: %v", a.Err)
+				for _, a := range sink.List {
+					if a.Condition != "" {
+						t.Fatalf("a data condition over no data: %v", a.Err)
 					}
 					set.Add(a.Err)
 				}

@@ -312,12 +312,13 @@ func (*expHistogramSplitter) union(floats, hists parser.Expr) parser.Expr {
 // beside expr lowered unsplit. A query that does not lower unsplit offers
 // none, and always runs split.
 func lowerSplitOrUnsplit(split, expr parser.Expr, parts *expHistogramParts, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
-	guards, annotations := 0, 0
+	guards := 0
 	if ctx.guards != nil {
 		guards = len(*ctx.guards)
 	}
+	var annotations annotationsMark
 	if ctx.annotations != nil {
-		annotations = len(*ctx.annotations)
+		annotations = ctx.annotations.mark()
 	}
 	splitCtx := ctx
 	splitCtx.expHistogramParts = parts
@@ -327,7 +328,7 @@ func lowerSplitOrUnsplit(split, expr parser.Expr, parts *expHistogramParts, s sc
 			*ctx.guards = (*ctx.guards)[:guards]
 		}
 		if ctx.annotations != nil {
-			*ctx.annotations = (*ctx.annotations)[:annotations]
+			ctx.annotations.restore(annotations)
 		}
 		return lowerFittedOnce(expr, s, ctx)
 	}
