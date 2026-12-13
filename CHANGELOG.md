@@ -54,12 +54,12 @@ All notable changes to cerberus will be documented in this file. The format roug
 
 ### Known costs
 
-- **A trim operator that drops samples reads its operands to raise its info (#4196); the maintainer accepted the cost on 2026-12-13.** The incompatible-sample-types info depends on whether the trim meets a pair of samples. One statement per query answers the infos of all its trims and reads each operand once, and the trim's own answer, the empty vector, reads none. Measured on ClickHouse 26.8 over 2,000 float series and 200 native histograms holding one hour at 15 s, against a 30-minute range at 15 s steps:
-  - `trim_float </ 3` reads 480,000 rows instead of none at an instant (31 → 65 ms), and 960,000 instead of 480,000 over the range (152 → 892 ms).
-  - `trim_float >/ trim_other` reads 960,000 rows instead of none (37 → 206 ms), and 1,920,000 instead of 480,000 over the range (207 ms → 2.4 s).
-  - `trim_exp_hist </ trim_exp_hist` reads 96,000 rows instead of none (126 → 370 ms), and 144,000 instead of 48,000 over the range (607 ms → 1.4 s).
-  - ClickHouse 26.3 shows the same rows read.
-  - A trim over a mixed float-and-histogram operand, such as `(h or f) </ 3`, reads that operand twice: once to trim its histograms and once for the info (#4841).
+- **A trim operator that drops samples evaluates its operands to raise its info (#4196); accepted by the maintainer on 2026-12-13.** The incompatible-sample-types info depends on whether the trim meets a pair of samples. One statement per query answers the infos of all its trims and evaluates each operand once, and the trim's own answer, the empty vector, reads none. In range mode an operand's evaluation includes its selector's fan-out guard read, as on every range query. Measured over 2,000 float series and 200 native histograms holding one hour at 15 s, against a 30-minute range at 15 s steps (`origin/main` → this release; rows read / peak memory / latency):
+  - `trim_float </ 3`: on 26.8, 0 / 0.9 MB / 31 ms → 480,000 / 4.7 MB / 65 ms at an instant, and 480,000 / 48 MB / 152 ms → 960,000 / 69 MB / 892 ms over the range. On 26.3, 0 / 1.0 MB / 22 ms → 480,000 / 13 MB / 55 ms, and 480,000 / 60 MB / 81 ms → 960,000 / 86 MB / 671 ms.
+  - `trim_float >/ trim_other`: on 26.8, 0 / 0.9 MB / 37 ms → 960,000 / 9.5 MB / 206 ms, and 480,000 / 48 MB / 207 ms → 1,920,000 / 116 MB / 2.4 s. On 26.3, 0 / 1.0 MB / 15 ms → 960,000 / 15 MB / 121 ms, and 480,000 / 61 MB / 117 ms → 1,920,000 / 133 MB / 1.5 s.
+  - `trim_exp_hist </ trim_exp_hist`: on 26.8, 0 / 2.2 MB / 126 ms → 96,000 / 18 MB / 370 ms, and 48,000 / 15 MB / 607 ms → 144,000 / 179 MB / 1.4 s. On 26.3, 0 / 2.2 MB / 105 ms → 96,000 / 18 MB / 372 ms, and 48,000 / 16 MB / 243 ms → 144,000 / 185 MB / 1.4 s.
+  - The non-dropping `trim_exp_hist </ 3` reads the same rows and runs within noise on both versions.
+  - A trim over a mixed float-and-histogram operand, such as `(h or f) </ 3`, evaluates that operand twice: once to trim its histograms and once for the info (#4841).
   - A histogram trimmed by a float raises no info, and reads and runs what it did.
 
 ### Performance
