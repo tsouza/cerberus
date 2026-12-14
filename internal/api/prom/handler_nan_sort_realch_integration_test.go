@@ -11,7 +11,9 @@
 //     before 26.4 and skip it from 26.4 on, so the floor is where a lowering
 //     that relied on them answered NaN;
 //   - an instant sort() / sort_desc() returns its vector sorted by value,
-//     NaN last, ties in label order, the same on every run;
+//     NaN last, ties in label order, the same on every run, and every
+//     answer whose series order Prometheus defines (the sort functions,
+//     range and matrix-typed queries) comes back in that order;
 //   - the native predict_linear answers Prometheus's value on values near
 //     1e6 and 1e9, and so does the native deriv in every window of
 //     whole-second samples on the server whose aggregate fits the line with
@@ -81,6 +83,7 @@ func TestNaNExtremesAndSortOrder_RealCH(t *testing.T) {
 			for _, series := range [][]promqlanswer.Series{promqlanswer.NaNExtremeSeries, promqlanswer.SortOrderSeries, promqlanswer.LargeMagnitudeSeries, promqlanswer.MixedPrecisionSeries} {
 				seed = append(seed, promqlanswer.Inserts(series)...)
 			}
+			seed = append(seed, promqlanswer.ResultOrderInserts()...)
 			for _, stmt := range seed {
 				if err := client.Exec(ctx, stmt); err != nil {
 					t.Fatalf("seed: %v\n%s", err, stmt)
@@ -119,6 +122,9 @@ func TestNaNExtremesAndSortOrder_RealCH(t *testing.T) {
 						}
 					})
 				}
+			})
+			t.Run("result order", func(t *testing.T) {
+				promqlanswer.AssertResultOrderMatchesPrometheus(t, handler)
 			})
 		})
 	}

@@ -127,7 +127,10 @@ func lowerSortFloatOperand(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chpl
 // `sort_by_label`, descending for `sort_by_label_desc`. The first arg
 // is the instant vector; every subsequent arg is a string-literal label
 // name. Later labels act as tie-breakers, so they lower to additional
-// ORDER BY slots in the same direction.
+// ORDER BY slots in the same direction, and series equal on every named
+// label order by their whole label set ([labelSetOrderKey]), ascending for
+// `sort_by_label` and descending for `sort_by_label_desc`, as
+// funcSortByLabel's final labels.Compare does.
 //
 // PromQL semantics (prometheus/promql/functions.go::funcSortByLabel /
 // funcSortByLabelDesc): a NATURAL-ORDER sort on the named label values,
@@ -139,8 +142,8 @@ func lowerSortFloatOperand(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chpl
 // [naturalSortKeyExpr]. The series set and the sample values are
 // unchanged; only row order changes, so — exactly like `sort`/`sort_desc`
 // — `__name__` is preserved and no MetricName rewrite applies. The inner
-// plan's columns flow through the OrderBy untouched; we only add sort keys
-// over the natural-sort key of each label-value expression.
+// plan's columns flow through the OrderBy untouched; we only add sort keys:
+// the natural-sort key of each label-value expression, then the label set.
 //
 // A label absent on a row resolves to the empty string (CH `Map`
 // default / Prom's "absent label → empty value" rule). natsort's own
@@ -152,12 +155,10 @@ func lowerSortFloatOperand(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chpl
 //
 // The LABEL LIST IS OPTIONAL. Upstream declares both spellings
 // `Variadic: -1` over a single required instant-vector argument, so
-// `sort_by_label(v)` parses, type-checks and evaluates: funcSortByLabel
-// runs a STABLE sort whose comparator loops over zero label names and
-// therefore never swaps, returning the input vector in its existing
-// order. Cerberus reproduces that by returning the lowered input
-// untouched — no OrderBy node, which is precisely the "existing order"
-// an unsorted instant vector already has.
+// `sort_by_label(v)` parses, type-checks and evaluates: funcSortByLabel's
+// comparator loops over zero label names and falls through to its final
+// labels.Compare, so the vector comes back ordered by label set
+// (descending for `sort_by_label_desc`) — the whole-label-set key alone.
 //
 // UNLIKE `sort`/`sort_desc` (#2456), reference Prometheus's
 // funcSortByLabel/funcSortByLabelDesc (promql/functions.go) do NOT start
@@ -215,13 +216,8 @@ func lowerSortByLabel(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.No
 	if err != nil {
 		return nil, err
 	}
-	if len(c.Args) == 1 {
-		// No sort key: identity ordering, per funcSortByLabel's
-		// zero-comparator stable sort.
-		return inner, nil
-	}
 	desc := c.Func.Name == fnSortByLabelDesc
-	keys := make([]chplan.OrderKey, 0, len(c.Args)-1)
+	keys := make([]chplan.OrderKey, 0, len(c.Args))
 	for i := 1; i < len(c.Args); i++ {
 		name, err := stringArg(c.Args[i], c.Func.Name, fmt.Sprintf("label_%d", i))
 		if err != nil {
@@ -229,6 +225,10 @@ func lowerSortByLabel(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.No
 		}
 		keys = append(keys, chplan.OrderKey{Expr: naturalSortKeyExpr(mergedLabelValueExpr(name, s)), Desc: desc})
 	}
+	// Series equal on every named label order by their whole label set, in
+	// the same direction: funcSortByLabel's last comparison is
+	// labels.Compare, funcSortByLabelDesc's its negation.
+	keys = append(keys, chplan.OrderKey{Expr: labelSetOrderKey(inner, s), Desc: desc})
 	return &chplan.OrderBy{Input: inner, Keys: keys}, nil
 }
 
