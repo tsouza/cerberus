@@ -69,7 +69,7 @@ func lowerScalarArg(e parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Expr,
 			return nil, err
 		}
 		if v.Op == parser.SUB {
-			return &chplan.Binary{Op: chplan.OpSub, Left: &chplan.LitFloat{V: 0}, Right: inner}, nil
+			return negateExpr(inner), nil
 		}
 		return inner, nil
 	case *parser.BinaryExpr:

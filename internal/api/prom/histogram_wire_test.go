@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/tsouza/cerberus/internal/chclient"
+	oracle "github.com/tsouza/cerberus/test/spec/parityoracle/promql"
 )
 
 // TestHistogramFromValue_PositiveBucketBoundaries pins the positive-side
@@ -100,51 +101,52 @@ func TestHistogramFromValue_ZeroBucketSymmetric(t *testing.T) {
 	}
 }
 
-// TestHistogramFromValue_ZeroBucketOneSidedClamp pins reference
-// Prometheus's one-sided clamp (in promql/quantile.go): a
-// distribution with observations on only ONE side of zero has its zero
-// band collapsed on the side it never recorded, rather than spanning
-// the full symmetric [-ZeroThreshold, +ZeroThreshold] band.
-func TestHistogramFromValue_ZeroBucketOneSidedClamp(t *testing.T) {
+// TestHistogramFromValue_MatchesReferenceEncoder holds histogramFromValue
+// to the reference HTTP API's own rendering of the same histogram
+// (util/jsonutil.MarshalHistogram, through the parity oracle), byte for
+// byte: a zero bucket spanning both sides of zero whatever side the other
+// buckets are on, -0 as the lower bound of a zero threshold of 0, bounds
+// and counts in exponent form where the reference's float rule puts them,
+// and the topmost buckets of a scale, whose upper bounds are 2^1023 and
+// math.MaxFloat64.
+func TestHistogramFromValue_MatchesReferenceEncoder(t *testing.T) {
 	t.Parallel()
-
-	t.Run("positive-only clamps lower to 0", func(t *testing.T) {
-		t.Parallel()
-		hv := &chclient.HistogramValue{
-			ZeroThreshold:        0.5,
-			ZeroCount:            4,
-			PositiveBucketCounts: []float64{1},
-		}
-		h := histogramFromValue(hv)
-		zero := findBucketByCount(t, h.Buckets, "4")
-		if zero.Lower != "0" || zero.Upper != "0.5" {
-			t.Errorf("positive-only zero band: got [%s, %s], want [0, 0.5]", zero.Lower, zero.Upper)
-		}
-	})
-	t.Run("negative-only clamps upper to 0", func(t *testing.T) {
-		t.Parallel()
-		hv := &chclient.HistogramValue{
-			ZeroThreshold:        0.5,
-			ZeroCount:            4,
-			NegativeBucketCounts: []float64{1},
-		}
-		h := histogramFromValue(hv)
-		zero := findBucketByCount(t, h.Buckets, "4")
-		if zero.Lower != "-0.5" || zero.Upper != "0" {
-			t.Errorf("negative-only zero band: got [%s, %s], want [-0.5, 0]", zero.Lower, zero.Upper)
-		}
-	})
-}
-
-func findBucketByCount(t *testing.T, buckets []HistogramBucket, count string) HistogramBucket {
-	t.Helper()
-	for _, b := range buckets {
-		if b.Count == count {
-			return b
-		}
+	for _, tc := range []struct {
+		name string
+		h    oracle.Histogram
+	}{
+		{"positive only, threshold 0.5", oracle.Histogram{Count: 5, Sum: 3, ZeroThreshold: 0.5, ZeroCount: 4, PositiveBuckets: []float64{1}}},
+		{"negative only, threshold 0.5", oracle.Histogram{Count: 5, Sum: -3, ZeroThreshold: 0.5, ZeroCount: 4, NegativeBuckets: []float64{1}}},
+		{"positive only, threshold 0", oracle.Histogram{Count: 14, Sum: 11, Scale: 1, ZeroCount: 2, PositiveOffset: -2, PositiveBuckets: []float64{5, 0, 7}}},
+		{"negative only, threshold 0", oracle.Histogram{Count: 3, Sum: -4, ZeroCount: 1, NegativeOffset: 1, NegativeBuckets: []float64{2}}},
+		{"zero bucket only", oracle.Histogram{Count: 2, ZeroThreshold: 1e-128, ZeroCount: 2}},
+		{"both sides", oracle.Histogram{Count: 13, Sum: 7.5, ZeroThreshold: 0.25, ZeroCount: 4, PositiveBuckets: []float64{1, 2, 3}, NegativeOffset: 1, NegativeBuckets: []float64{2, 1}}},
+		{"exponent-form values", oracle.Histogram{Count: 3e21, Sum: 1e-7, Scale: -2, ZeroCount: 1e-9, PositiveOffset: -80, PositiveBuckets: []float64{1e22, 2e21}, NegativeOffset: 70, NegativeBuckets: []float64{1e21}}},
+		{"top buckets, scale 1", oracle.Histogram{Count: 3, Sum: 1, Scale: 1, PositiveOffset: 2045, PositiveBuckets: []float64{1, 1, 1}}},
+		{"top buckets, scale 8", oracle.Histogram{Count: 2, Sum: 1, Scale: 8, PositiveOffset: 262142, PositiveBuckets: []float64{1, 1}, NegativeOffset: 262142, NegativeBuckets: []float64{1}}},
+		{"top bucket, scale -4", oracle.Histogram{Count: 1, Sum: 1, Scale: -4, PositiveOffset: 63, PositiveBuckets: []float64{1}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			want, err := tc.h.Wire()
+			if err != nil {
+				t.Fatal(err)
+			}
+			hv := &chclient.HistogramValue{
+				Count: tc.h.Count, Sum: tc.h.Sum, Scale: tc.h.Scale,
+				ZeroThreshold: tc.h.ZeroThreshold, ZeroCount: tc.h.ZeroCount,
+				PositiveOffset: tc.h.PositiveOffset, PositiveBucketCounts: tc.h.PositiveBuckets,
+				NegativeOffset: tc.h.NegativeOffset, NegativeBucketCounts: tc.h.NegativeBuckets,
+			}
+			got, err := json.Marshal(histogramFromValue(hv))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != string(want) {
+				t.Errorf("wire histogram\n got %s\nwant %s (reference encoder)", got, want)
+			}
+		})
 	}
-	t.Fatalf("no bucket with count %q in %+v", count, buckets)
-	return HistogramBucket{}
 }
 
 // TestHistogramFromValue_SkipsZeroCountBuckets pins the
