@@ -133,7 +133,15 @@ func ProfileCorpusShard(specDir string, shard Shard) ([]Record, error) {
 			})
 			continue
 		}
-		recs = append(recs, p.ProfileFixture(FixtureID(specDir, path), prep))
+		settings, serr := spec.LegacyAnalyzerClause(c, p.version)
+		if serr != nil {
+			recs = append(recs, Record{
+				Fixture: FixtureID(specDir, path),
+				Err:     fmt.Sprintf("settings: %v", serr),
+			})
+			continue
+		}
+		recs = append(recs, p.ProfileFixture(FixtureID(specDir, path), prep, settings))
 	}
 
 	SortByFanFactor(recs)

@@ -24,6 +24,10 @@ import (
 // before the next fixture starts.
 type Profiler struct {
 	sess *chdb.Session
+	// version is the chDB build's own version(), which
+	// [spec.LegacyAnalyzerClause] resolves a fixture's recorded analyzer
+	// stamp against.
+	version string
 }
 
 // experimentalTSGridSetting is the canonical ClickHouse setting that
@@ -55,6 +59,15 @@ func NewProfiler() (*Profiler, error) {
 		p.Close()
 		return nil, fmt.Errorf("enable experimental ts-grid aggregate: %w", err)
 	}
+	res, err := sess.Query("SELECT version()", "TSVRaw")
+	if err == nil {
+		err = res.Error()
+	}
+	if err != nil {
+		p.Close()
+		return nil, fmt.Errorf("read chDB version: %w", err)
+	}
+	p.version = strings.TrimSpace(res.String())
 	return p, nil
 }
 
@@ -83,8 +96,8 @@ func (p *Profiler) exec(stmt string) error {
 
 // scalarCount runs `SELECT count() FROM (<inner>)` and returns the count
 // plus the native bytes_read stat for that execution.
-func (p *Profiler) scalarCount(inner string) (count int64, bytesRead uint64, err error) {
-	q := "SELECT count() FROM (" + inner + ")"
+func (p *Profiler) scalarCount(inner, settings string) (count int64, bytesRead uint64, err error) {
+	q := "SELECT count() FROM (" + inner + ")" + settings
 	res, err := p.sess.Query(q, "JSON")
 	if err != nil {
 		return 0, 0, err
@@ -100,8 +113,8 @@ func (p *Profiler) scalarCount(inner string) (count int64, bytesRead uint64, err
 }
 
 // explainPlan returns the EXPLAIN PLAN actions=1 text for query.
-func (p *Profiler) explainPlan(query string) (string, error) {
-	res, err := p.sess.Query("EXPLAIN PLAN actions=1 "+query, "CSV")
+func (p *Profiler) explainPlan(query, settings string) (string, error) {
+	res, err := p.sess.Query("EXPLAIN PLAN actions=1 "+query+settings, "CSV")
 	if err != nil {
 		return "", err
 	}
@@ -117,7 +130,9 @@ func (p *Profiler) explainPlan(query string) (string, error) {
 // nightly lane can report profiling gaps instead of dropping fixtures.
 //
 // fixtureID is the "<head>/<name>" identity used in Record.Fixture.
-func (p *Profiler) ProfileFixture(fixtureID string, prep *spec.PreparedRoundTrip) (rec Record) {
+// settings is a SETTINGS clause appended to every statement that runs the
+// fixture's query, [spec.LegacyAnalyzerClause] for a TXTAR fixture.
+func (p *Profiler) ProfileFixture(fixtureID string, prep *spec.PreparedRoundTrip, settings string) (rec Record) {
 	rec = Record{Fixture: fixtureID}
 
 	leave, err := p.enterFixtureDatabase()
@@ -154,7 +169,7 @@ func (p *Profiler) ProfileFixture(fixtureID string, prep *spec.PreparedRoundTrip
 	query := inlineArgs(prep.Query, prep.Args)
 
 	// EXPLAIN PLAN actions=1 — structural fan-out operators.
-	if plan, err := p.explainPlan(query); err == nil {
+	if plan, err := p.explainPlan(query, settings); err == nil {
 		rec.HasCrossJoin = planHasCrossJoin(plan)
 		rec.HasArrayJoin = planHasArrayJoin(plan)
 		rec.HasRecursiveCTE = planHasRecursiveCTE(plan)
@@ -179,7 +194,7 @@ func (p *Profiler) ProfileFixture(fixtureID string, prep *spec.PreparedRoundTrip
 	var peak int64
 	var peakBytes uint64
 	for _, level := range decomposition.levels {
-		c, br, err := p.scalarCount(level.query)
+		c, br, err := p.scalarCount(level.query, settings)
 		if err != nil {
 			// A level that can't be counted in isolation (e.g. it
 			// references a name only in scope at an outer level) is

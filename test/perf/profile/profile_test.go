@@ -61,7 +61,7 @@ SELECT id, v FROM (SELECT id, vals FROM arr) ARRAY JOIN vals AS v
 	}
 	defer p.Close()
 
-	rec := p.ProfileFixture("test/array_join", prep)
+	rec := p.ProfileFixture("test/array_join", prep, "")
 	if rec.Err != "" {
 		t.Fatalf("unexpected profile error: %s", rec.Err)
 	}
@@ -120,10 +120,10 @@ SELECT a FROM (SELECT a FROM merge(currentDatabase(), '^iso_(gauge|sum)$'))
 	}
 	defer p.Close()
 
-	if rec := p.ProfileFixture("test/iso_earlier", earlierPrep); rec.Err != "" {
+	if rec := p.ProfileFixture("test/iso_earlier", earlierPrep, ""); rec.Err != "" {
 		t.Fatalf("profile earlier fixture: %s", rec.Err)
 	}
-	rec := p.ProfileFixture("test/iso_later", laterPrep)
+	rec := p.ProfileFixture("test/iso_later", laterPrep, "")
 	if rec.Err != "" {
 		t.Fatalf("profile later fixture: %s", rec.Err)
 	}
@@ -152,7 +152,7 @@ SELECT a FROM flat WHERE a >= 90
 	}
 	defer p.Close()
 
-	rec := p.ProfileFixture("test/flat", prep)
+	rec := p.ProfileFixture("test/flat", prep, "")
 	if rec.Err != "" {
 		t.Fatalf("unexpected profile error: %s", rec.Err)
 	}
@@ -204,7 +204,11 @@ func TestProfileFixture_FoldCostGuardCTEIsMeasured(t *testing.T) {
 			if !strings.Contains(prep.Query, "_rbf_group_") {
 				t.Fatalf("%s no longer emits the fold-cost guard CTE; pick a fixture that does", fixture)
 			}
-			rec := p.ProfileFixture(fixture, prep)
+			settings, err := spec.LegacyAnalyzerClause(c, p.version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := p.ProfileFixture(fixture, prep, settings)
 			if rec.Err != "" {
 				t.Fatalf("profile error: %s", rec.Err)
 			}
@@ -244,7 +248,7 @@ WITH RECURSIVE walk AS (SELECT n FROM anchor UNION ALL SELECT n + 1 FROM walk WH
 	}
 	defer p.Close()
 
-	rec := p.ProfileFixture("test/rcte", prep)
+	rec := p.ProfileFixture("test/rcte", prep, "")
 	if rec.Err != "" {
 		t.Fatalf("unexpected profile error: %s", rec.Err)
 	}
