@@ -196,6 +196,8 @@ func (e *emitter) histogramFieldsJoinSideFrag(match chplan.VectorMatch, attrsCol
 		inner.Select(As(names.wire, joinWireAlias))
 	}
 
+	// The capacity is a hint on a slice Select copies, so no capacity
+	// make accepts changes the SQL (histogram_vector_join_mutation_test.go).
 	outerProjs := make([]Frag, 0, len(cols)+1)
 	for _, col := range cols {
 		outerProjs = append(outerProjs, As(Col(joinAlias(col)), col))

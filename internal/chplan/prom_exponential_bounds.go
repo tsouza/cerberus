@@ -193,6 +193,10 @@ const (
 // ladder at offset o is the reference's bucket o+i+1.
 func ExponentialBucketBound(idx, schema int32) float64 {
 	switch {
+	// Schema 0 could take either branch: its only fraction is 0.5, and
+	// Ldexp(0.5, idx+1) is Ldexp(1, idx), with the overflow index giving
+	// MaxFloat64 on both. `schema <= 0` answers the same for every index
+	// (prom_exponential_bounds_mutation_test.go).
 	case schema < 0:
 		exp := int(idx) << -schema
 		if exp == overflowBoundExponent {

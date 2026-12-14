@@ -370,9 +370,12 @@ func evaluate(tb testing.TB, series []Series, q Query) ([]Result, Annotations, e
 		// opposite reason that gate exists for: this package is
 		// architecturally forbidden from importing promparse (or anything
 		// else under internal/promql — see this file's own package doc and
-		// TestParityOracleImportsNoCerberusLowering), so it cannot share
-		// cerberus's production parser configuration even though the gate
-		// would otherwise want it to.
+		// TestParityOracleImportsNoCerberusLowering), so it cannot call
+		// promparse.New. It builds its own parser from [ParserOptions], its
+		// own spelling of cerberus's options, which
+		// TestPromQLParserOptionsMatchTheReferences holds equal to
+		// promparse.Options: the oracle parses with cerberus's production
+		// parser configuration without importing it.
 		Parser: parser.NewParser(ParserOptions),
 	})
 	ctx := context.Background()
