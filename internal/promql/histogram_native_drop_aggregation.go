@@ -15,9 +15,9 @@ import (
 // reference Prometheus ignores native-histogram samples. min, max, stddev,
 // stdvar and quantile reduce only the float samples in each group; topk and
 // bottomk likewise rank only float samples. A histogram-only selector
-// therefore produces a successful empty vector (plus an informational
-// annotation, for which cerberus has no wire channel), never a lowering
-// error.
+// therefore produces a successful empty vector, never a lowering error.
+// Reference adds an informational annotation that depends on the data,
+// which cerberus does not return (#4822).
 //
 // A selector that can match both float and histogram series already follows
 // the generic lowering: regex routing contributes the ordinary float arms and

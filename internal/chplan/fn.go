@@ -99,6 +99,9 @@ const (
 	// empty output.
 	FnArrayPopFront Fn = "arrayPopFront"
 
+	// arrayPushFront(arr, x) — arr with x prepended.
+	FnArrayPushFront Fn = "arrayPushFront"
+
 	// arrayPushBack(arr, x) — arr with x appended.
 	FnArrayPushBack Fn = "arrayPushBack"
 
