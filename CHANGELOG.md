@@ -54,6 +54,7 @@ All notable changes to cerberus will be documented in this file. The format roug
 - **Query answers carry the reference's `warnings` and `infos` (#4234, #4196).** A quantile parameter outside [0, 1] (`histogram_quantile`, `histogram_quantiles`, `quantile`), a `limit_ratio` ratio outside [-1, 1], and a sort function over more than one instant each add their warning. A trim operator (`</`, `>/`) that drops a pair of samples adds its incompatible-sample-types info. Both fields are absent when empty.
 - **`histogram_quantile` and `histogram_fraction` over a native histogram answer Prometheus's value to the last bit (#4808).** Each bucket bound is read from the reference's own precalculated fractions, and each log2 and exp2 of the exponential interpolation is computed as Go computes it. At a positive scale, v1.25.0 answered within a few units in the last place: `histogram_quantile(0.5, …)` 2.6314050406672758 where Prometheus answers 2.631405040667275, and `histogram_fraction(2, 3, …)` 0.5689475010096186 where Prometheus answers 0.5689475010096189.
 - **The windowed fan-out's `deriv` and `predict_linear` fit the line as Prometheus does (#4820).** This applies where the native `timeSeries*ToGrid` aggregates are not used: `CERBERUS_CH_OPTIMIZATIONS=off`, the feature left out of an explicit list, or a horizon the native path does not take. The fan-out runs Prometheus's `linearRegression`, with Kahan-compensated sums over x relative to the intercept time. Near 1e9 and with sub-second samples it now answers Prometheus's value, where v1.25.0 drifted from it by up to 1.6e-8 relative.
+- **`predict_linear` fits at the evaluation instant on every path, as Prometheus does (#4820).** Under `@` or `offset` the regression takes each evaluation instant as its intercept time, and a range query over an `@`-pinned window fits that window again at every step. `predict_linear(line[10m:1m] @ 1767228330.5, 60)` over a range answers 176.7619047619048 at 00:45:10 where v1.25.0 answered 176.76190476190476, one unit in the last place.
 
 ### Known costs
 
@@ -88,6 +89,10 @@ All notable changes to cerberus will be documented in this file. The format roug
   - `histogram_fraction(2, 3, h)`: instant on 26.3 0.10 s → 0.16 s and on 26.8 0.12 s → 0.12 s. Range at 60 s on 26.3 0.62 s → 1.13 s, 132 MB → 175 MB, and on 26.8 0.93 s → 0.99 s, 124 MB → 169 MB.
   - A trim (`h </ 3`) reads the same bound mirror and runs within 1.5× of `origin/main` on 26.3 and faster on 26.8.
   - `histogram_quantile` over `rate(h[5m])` and over `sum(rate(h[5m]))` across the two hours exceeds the 1 GiB per-query cap on both versions. This release reaches that 422 in 1.3 to 2.8 times the time on 26.3, and within 1.02 times on 26.8.
+- **An `@`-pinned `predict_linear` under a range query fits its window again at every step (#4820); accepted under the maintainer's standing directive on 2026-12-14.** Each series folds its window's samples once, with every step's sums held side by side. Measured over 2,000 gauge series holding two hours at 15 s, against `predict_linear(x[10m] @ T, 60)` over the two hours (`origin/main` → this release; median of 14 runs; end-to-end latency / ClickHouse query duration / peak memory):
+  - At a 15 s step, on 26.3: 5.37 s / 1.82 s / 109 MiB → 6.71 s / 3.30 s / 177 MiB. On 26.8: 4.89 s / 1.73 s / 110 MiB → 5.82 s / 3.03 s / 109 MiB.
+  - At a 60 s step, on 26.3: 1.28 s / 0.45 s / 36 MiB → 2.03 s / 1.17 s / 48 MiB, 1.58× end to end and 2.6× in ClickHouse. On 26.8: 1.69 s / 0.53 s / 37 MiB → 1.21 s / 0.53 s / 30 MiB.
+  - `deriv(x[10m] @ T)` fits at its first sample and runs within noise at both steps on both versions.
 
 ### Performance
 
