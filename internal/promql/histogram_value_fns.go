@@ -11,13 +11,20 @@ import (
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
+// The two functions that read a classic-bucket ladder, by their PromQL
+// names. lowerHistogramQuantile dispatches both.
+const (
+	histogramQuantileFn = "histogram_quantile"
+	histogramFractionFn = "histogram_fraction"
+)
+
 // isHistogramValueFn reports whether fn is a native-histogram value
 // accessor [lowerHistogramValueFn] lowers — the one list of their names,
 // which lowerCall dispatches on.
 func isHistogramValueFn(fn string) bool {
 	switch fn {
 	case "histogram_count", "histogram_sum", "histogram_avg",
-		"histogram_stddev", "histogram_stdvar", "histogram_fraction":
+		"histogram_stddev", "histogram_stdvar", histogramFractionFn:
 		return true
 	}
 	return false
@@ -55,7 +62,7 @@ func isHistogramValueFn(fn string) bool {
 //     GEOMETRIC midpoint mid = ±√(lower·upper) = ±base^(k+0.5)
 //     (absolute bucket index k), the zero bucket contributes at
 //     mid = 0, and the total divides by Count (population variance).
-//   - histogram_fraction(l, u, v) → (R(u) − R(l)) / Count, where R(v)
+//   - histogram_fraction(l, u, v) over a native histogram → (R(u) − R(l)) / Count, where R(v)
 //     is the interpolated rank of v across the bucket walk
 //     (promql/quantile.go::HistogramFraction): NaN when Count = 0 or
 //     either bound is NaN; 0 when l >= u; exponential (log-scale)
@@ -86,17 +93,30 @@ func isHistogramValueFn(fn string) bool {
 //     runs ONCE at the pinned anchor and [broadcastHistogramAtPin] fans
 //     its per-series value across the grid, since the pin fixes the
 //     window for every step and only the output timestamp varies.
+//
+// histogram_fraction additionally reads classic `le` buckets, as the
+// reference's funcHistogramFraction answers BucketFraction over float
+// samples grouped by their `le` label. Its argument therefore goes through
+// histogram_quantile's dispatch (lowerHistogramQuantile), which hands the
+// classic-bucket inputs to the shared classic kernel and every
+// native-histogram input back to lowerNativeHistogramValueFn.
 func lowerHistogramValueFn(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
-	vecIdx := 0
-	if c.Func.Name == "histogram_fraction" {
+	if c.Func.Name == histogramFractionFn {
 		if len(c.Args) != 3 {
 			return nil, fmt.Errorf("promql: histogram_fraction expects 3 arguments, got %d", len(c.Args))
 		}
-		vecIdx = 2
-	} else if len(c.Args) != 1 {
+		return lowerHistogramQuantile(c, s, ctx)
+	}
+	if len(c.Args) != 1 {
 		return nil, fmt.Errorf("promql: %s expects 1 argument, got %d", c.Func.Name, len(c.Args))
 	}
+	return lowerNativeHistogramValueFn(c, s, ctx)
+}
 
+// lowerNativeHistogramValueFn lowers a native-histogram value function over
+// the native-histogram half of its argument; see lowerHistogramValueFn.
+func lowerNativeHistogramValueFn(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
+	vecIdx := len(c.Args) - 1
 	arg := unwrapParens(c.Args[vecIdx])
 	vs, ok := arg.(*parser.VectorSelector)
 	if !ok {
@@ -121,11 +141,9 @@ func lowerHistogramValueFn(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chpl
 		// histogram_count / histogram_sum / histogram_avg /
 		// histogram_stddev / histogram_stdvar skip float samples, so
 		// fold to the empty vector while preserving the argument's own
-		// lowering errors (emptyVectorFold). The pinned reference's
-		// histogram_fraction instead reads a float pipeline's classic
-		// `le` buckets (BucketFraction); folding it to the empty vector
-		// is cerberus's current behaviour, open as cerberus issue
-		// #4215. A mixed
+		// lowering errors (emptyVectorFold). histogram_fraction never
+		// reaches this fold: lowerHistogramQuantile reads its float
+		// pipelines' classic buckets instead. A mixed
 		// relation an intermediate wrapper already lowered (cerberus
 		// issue #3562: `histogram_count(sort_by_label(h or f, l))`) is
 		// not a float pipeline: its histogram partition is read exactly

@@ -76,6 +76,10 @@ func nodeExprs(n Node, visit func(Expr)) {
 		visitExprs(v.GroupBy, visit)
 	case *HistogramQuantile:
 		visitExpr(v.PhiExpr, visit)
+		if v.Fraction != nil {
+			visitExpr(v.Fraction.Lower, visit)
+			visitExpr(v.Fraction.Upper, visit)
+		}
 		visitExprs(v.GroupBy, visit)
 	case *HistogramQuantileNative:
 		visitExpr(v.PhiExpr, visit)

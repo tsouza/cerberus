@@ -434,6 +434,7 @@ func histogramRangeQuantileTree(
 		Input:                  rebuilt,
 		Phi:                    phi.lit,
 		PhiExpr:                phi.expr,
+		Fraction:               phi.fraction,
 		BucketCountsColumn:     s.BucketCountsColumn,
 		ExplicitBoundsColumn:   s.ExplicitBoundsColumn,
 		BucketCountsCumulative: cumulative,

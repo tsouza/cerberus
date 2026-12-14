@@ -73,18 +73,6 @@ const (
 	runsRowCountsSuffix    = "rc"
 	runsRowBoundsSuffix    = "rb"
 	runsRowTimeSuffix      = "rt"
-
-	// Prefix-maximum (monotonic repair) names.
-	paramPrefixMaxLadder = "kpl"
-	paramPrefixMaxRank   = "kpr"
-	paramPrefixMaxRunMax = "kpm"
-	paramPrefixMaxA      = "kpa"
-	paramPrefixMaxB      = "kpb"
-	paramPrefixMaxIdx    = "kpi"
-	paramPrefixMaxVal    = "kpv"
-	paramPrefixMaxKey    = "kpk"
-	paramPrefixMaxPerm   = "kpp"
-	paramPrefixMaxDiff   = "kpd"
 )
 
 // Tuple positions of a row's (or a group's) reduced entries — see
@@ -284,63 +272,6 @@ func classicBucketWindowRunsExpr(fold histogramWindowTimeFold) chplan.Expr {
 			rungs := call(chplan.FnArrayMap, lambda(fold(bare(run), bare(order)), run, order), runs[0], runs[1])
 			ladder := call(chplan.FnArrayConcat, rungs, call(chplan.FnArray, fold(infCums, tsList)))
 			return call(chplan.FnTuple, union, ladder)
-		})
-	})
-}
-
-// classicBucketMonotonicExpr is Prometheus's ensureMonotonicAndIgnoreSmallDeltas
-// over an arbitrary ladder expression: a prefix maximum, so every rung is at
-// least as high as the one below it, a NaN rung never raising the running
-// maximum, and an equal later rung keeping the earlier one's value — exactly
-// arrayMax over each prefix, without the per-rung prefix rescan that reads
-// the ladder through a capture once per rung.
-//
-// A rung is a RECORD when it is the strict maximum of its prefix. Ranking the
-// rungs (ascending value, and among equal values the EARLIER position
-// ranking higher, NaN ranked 0) turns "strict maximum of the prefix" into
-// "its rank equals the running maximum of the ranks"; the running maximum of
-// integers is exact through the drawdown recurrence
-// g[i] = max(0, g[i-1] + r[i-1] - r[i]) (arrayCumSumNonNegative over the
-// negated rank differences), max = r + g. arrayFill then carries each
-// record forward over the rungs that are not records. Two sorts and a few
-// linear passes, all capture-free.
-func classicBucketMonotonicExpr(ladder chplan.Expr) chplan.Expr {
-	a, b := paramPrefixMaxA, paramPrefixMaxB
-	return hqLet(paramPrefixMaxLadder, ladder, func(l chplan.Expr) chplan.Expr {
-		idx, val := paramPrefixMaxIdx, paramPrefixMaxVal
-		byValue := call(
-			chplan.FnArraySort,
-			lambda(call(chplan.FnTuple, bare(val), subExpr(&chplan.LitInt{V: 0}, bare(idx))), idx, val),
-			call(chplan.FnArrayEnumerate, l), l,
-		)
-		key, perm := paramPrefixMaxKey, paramPrefixMaxPerm
-		ranks := call(chplan.FnArraySort, lambda(bare(perm), key, perm), call(chplan.FnArrayEnumerate, l), byValue)
-		nanUnranked := call(
-			chplan.FnArrayMap,
-			lambda(call(
-				chplan.FnIf,
-				call(chplan.FnIsNaN, bare(val)),
-				&chplan.LitInt{V: 0},
-				call(chplan.FnToInt64, bare(a)),
-			), a, val),
-			ranks, l,
-		)
-		return hqLet(paramPrefixMaxRank, nanUnranked, func(r chplan.Expr) chplan.Expr {
-			diff := paramPrefixMaxDiff
-			drawdown := call(chplan.FnArrayCumSumNonNegative, call(
-				chplan.FnArrayMap,
-				lambda(subExpr(&chplan.LitInt{V: 0}, bare(diff)), diff),
-				call(chplan.FnArrayDifference, r),
-			))
-			runningMax := call(chplan.FnArrayMap, lambda(addExpr(bare(a), bare(b)), a, b), r, drawdown)
-			return hqLet(paramPrefixMaxRunMax, runningMax, func(m chplan.Expr) chplan.Expr {
-				record := call(chplan.FnArrayMap, lambda(&chplan.Binary{
-					Op:    chplan.OpAnd,
-					Left:  &chplan.Binary{Op: chplan.OpGt, Left: bare(a), Right: &chplan.LitInt{V: 0}},
-					Right: &chplan.Binary{Op: chplan.OpEq, Left: bare(a), Right: bare(b)},
-				}, a, b), r, m)
-				return call(chplan.FnArrayFill, lambda(bare(key), val, key), l, record)
-			})
 		})
 	})
 }

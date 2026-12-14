@@ -235,7 +235,9 @@ func TestEmitHistogramQuantilesNative_BindsEachLevelsStopOnce(t *testing.T) {
 // valid; the level's value then ignores that clamped slot and answers
 // NaN / -Inf / +Inf the way Prometheus does, while an in-domain level —
 // including the closed bounds 0 and 1 — reads its own 1-based slot of the
-// aggregate's result array.
+// aggregate's result array. The out-of-domain answers come before the
+// empty-ladder guard, as BucketQuantile tests phi first: they hold over a
+// histogram with no observations too.
 func TestEmitHistogramQuantiles_SharedAggregateCarriesEveryLevel(t *testing.T) {
 	t.Parallel()
 
@@ -255,8 +257,8 @@ func TestEmitHistogramQuantiles_SharedAggregateCarriesEveryLevel(t *testing.T) {
 }
 
 // assertSharedAggregateLevels checks TestEmitHistogramQuantiles_SharedAggregateCarriesEveryLevel's
-// statement, whose level values carry the empty-ladder guard of the ladder
-// the plan reads (hqClassicWriters.emptyLadderNaN).
+// statement, whose in-domain level values carry the empty-ladder guard of
+// the ladder the plan reads (hqClassicWriters.emptyLadderNaN).
 func assertSharedAggregateLevels(t *testing.T, sql string, cumulative bool) {
 	t.Helper()
 
@@ -274,9 +276,9 @@ func assertSharedAggregateLevels(t *testing.T, sql string, cumulative bool) {
 	}
 	wantValues := "[" + strings.Join([]string{
 		level("`_cerb_hq_levels_raw`[1]"),
-		level("nan"),
-		level("-inf"),
-		level("inf"),
+		"nan",
+		"-inf",
+		"inf",
 		level("`_cerb_hq_levels_raw`[5]"),
 		level("`_cerb_hq_levels_raw`[6]"),
 		level("`_cerb_hq_levels_raw`[7]"),

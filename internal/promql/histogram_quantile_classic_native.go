@@ -361,11 +361,16 @@ func (FanoutQuantileRankWalkLowerer) LowerQuantileRankWalk(hq *chplan.HistogramQ
 
 // NativeQuantileRankWalkLowerer is the boot-wired QuantileRankWalkLowerer
 // that marks literal-phi HistogramQuantile nodes native. cmd/cerberus wires it ONLY
-// when chopt resolved the quantile_prom_histogram feature at boot.
+// when chopt resolved the quantile_prom_histogram feature at boot. Two
+// nodes are never marked: a histogram_fraction node (hq.Fraction), since
+// the aggregate answers quantiles, not fractions; and one over a signed
+// ladder (hq.BucketCountsSigned), whose rungs can be NaN — the aggregate
+// walks the ranks with a linear scan, which parts from BucketQuantile's
+// binary search at a NaN rung.
 type NativeQuantileRankWalkLowerer struct{}
 
 // LowerQuantileRankWalk sets hq.UseNativeQuantileAggregate and returns hq.
 func (NativeQuantileRankWalkLowerer) LowerQuantileRankWalk(hq *chplan.HistogramQuantile) *chplan.HistogramQuantile {
-	hq.UseNativeQuantileAggregate = hq.PhiExpr == nil
+	hq.UseNativeQuantileAggregate = hq.PhiExpr == nil && hq.Fraction == nil && !hq.BucketCountsSigned
 	return hq
 }

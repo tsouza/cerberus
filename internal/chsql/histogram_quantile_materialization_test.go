@@ -12,8 +12,8 @@ import (
 // TestEmitHistogramQuantile_MaterialisesEveryArrayWalkOnce pins the
 // classic-quantile emitter's staging contract: each expensive per-row
 // array walk it needs — the coalescing keep mask, the Float64 bucket
-// cast, the coalesced bound array, the cumulative ladder, the
-// observation total and the rank-walk stop index — appears EXACTLY ONCE
+// cast, the coalesced bound array, the cumulative ladder, its monotonic
+// repair and the rank walk's stop index — appears EXACTLY ONCE
 // in the emitted SQL, materialised into its own derived-query column.
 //
 // Why this is a hard assertion and not a style preference. The
@@ -61,11 +61,14 @@ func TestEmitHistogramQuantile_MaterialisesEveryArrayWalkOnce(t *testing.T) {
 			name:       "per-bucket counts",
 			cumulative: false,
 			want: map[string]int{
-				"arrayFilter(":     2, // coalesced bounds + coalesced ladder
-				"arrayConcat(":     1, // the keep mask extended over the overflow rung
-				"arrayCumSum(":     1, // the ladder
-				"arraySum(":        1, // the observation total
-				"arrayFirstIndex(": 1, // the rank walk
+				"arrayFilter(": 2, // coalesced bounds + coalesced ladder
+				"arrayConcat(": 1, // the keep mask extended over the overflow rung
+				"arrayCumSum(": 1, // the ladder
+				"arraySplit(":  0, // a run of equal bounds keeps its first rung
+				// the monotonic repair + the rank walk's bisection.
+				"arrayFold(":       2,
+				"arraySum(":        0, // the total is the repaired ladder's top rung
+				"arrayFirstIndex(": 0,
 				// the coalescing keep mask + the bucket cast.
 				"arrayMap(": 2,
 			},
@@ -74,12 +77,16 @@ func TestEmitHistogramQuantile_MaterialisesEveryArrayWalkOnce(t *testing.T) {
 			name:       "already-cumulative ladder",
 			cumulative: true,
 			want: map[string]int{
-				"arrayFilter(":     2,
-				"arrayConcat(":     1,
-				"arrayCumSum(":     0, // the input IS the ladder
-				"arraySum(":        0, // the total is the ladder's top rung
-				"arrayFirstIndex(": 1,
-				"arrayMap(":        2,
+				"arrayFilter(": 1, // coalesced bounds
+				"arrayConcat(": 1, // the summed runs extended over the overflow rung
+				"arrayCumSum(": 0, // the input IS the ladder
+				"arraySplit(":  1, // the runs of equal bounds
+				// the run sum + the monotonic repair + the rank walk's bisection.
+				"arrayFold(":       3,
+				"arraySum(":        0,
+				"arrayFirstIndex(": 0,
+				// the coalescing keep mask + the bucket cast + the run sums.
+				"arrayMap(": 3,
 			},
 		},
 	}

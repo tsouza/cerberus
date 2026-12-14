@@ -2,16 +2,17 @@ package chsql
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 )
 
-// Helper columns the classic-quantile emission materialises, one per
+// Helper columns the classic-bucket emission materialises, one per
 // derived-query stage, so ClickHouse evaluates each array walk once per
 // row instead of once per use site.
 //
 // The interpolation reads the Float64-cast bucket array, the coalesced
-// bound array, the coalesced cumulative ladder, the observation total
+// bound array, the prepared cumulative ladder, the observation total
 // and the rank-walk stop index between four and eight times each. Left
 // inline, every one of those references re-renders the whole underlying
 // expression tree and the query only stays affordable because
@@ -28,9 +29,14 @@ const (
 	hqClassicKeptMaskColumn     = "_cerb_hqc_kept_mask"
 	hqClassicBucketsColumn      = "_cerb_hqc_buckets"
 	hqClassicBoundsColumn       = "_cerb_hqc_bounds"
+	hqClassicLadderColumn       = "_cerb_hqc_ladder"
 	hqClassicCumColumn          = "_cerb_hqc_cum"
 	hqClassicObservationsColumn = "_cerb_hqc_observations"
 	hqClassicIdxColumn          = "_cerb_hqc_idx"
+	hqClassicLowerIdxColumn     = "_cerb_hqc_lower_idx"
+	hqClassicUpperIdxColumn     = "_cerb_hqc_upper_idx"
+	hqClassicLowerRankColumn    = "_cerb_hqc_lower_rank"
+	hqClassicUpperRankColumn    = "_cerb_hqc_upper_rank"
 )
 
 // hqClassicHelperColumns names the already-materialised helper columns a
@@ -42,130 +48,90 @@ type hqClassicHelperColumns struct {
 	keptMask     string
 	buckets      string
 	bounds       string
+	ladder       string
 	cum          string
 	observations string
 	idx          string
+	lowerRank    string
+	upperRank    string
 }
 
 // emitHistogramQuantile renders a chplan.HistogramQuantile against the
 // OTel-CH classic histogram schema (parallel BucketCounts × ExplicitBounds
-// arrays per row).
+// arrays per row): Prometheus's BucketQuantile, or its BucketFraction when
+// the node carries Fraction.
 //
-// The CH expression chain — for each row out of the inner subquery —
-// computes the interpolated quantile:
+// The ladder is prepared once, in BucketQuantile's own order
+// (promql/quantile.go): the bounds are coalesced, then the cumulative
+// ladder is repaired by ensureMonotonicAndIgnoreSmallDeltas, and the
+// observation total is read off its top rung. classicLadderStages builds
+// that preparation; the rank walk and interpolation read it as plain
+// columns:
 //
-//  1. cum = arrayCumSum(BucketCounts) — running totals across buckets.
-//  2. total = cum[length(cum)] — total observations (last bucket is +Inf,
-//     so this captures every observation).
-//  3. target = phi * total — the desired cumulative-count cutoff.
-//  4. idx = arrayFirstIndex(c -> c >= target, cum) — the 1-based bucket
-//     index whose cumulative first crosses target. On a signed ladder
-//     whose total is negative or NaN none does, and idx is length(cum),
-//     the trailing +Inf rung, as Prometheus's bucketQuantile answers.
-//  5. Linear interpolation between the bucket's lower and upper bounds
+//  1. target = phi * observations — the desired cumulative-count cutoff.
+//  2. idx — the 1-based bucket index whose cumulative first reaches
+//     target, by BucketQuantile's own binary search (rankSearch). When no
+//     rung below the last does, idx is length(cum), the trailing +Inf
+//     rung.
+//  3. Linear interpolation between the bucket's lower and upper bounds
 //     using the cumulative counts at each edge. The lower edge of bucket
 //     1 is (bound=0, cum=0); subsequent buckets read from ExplicitBounds
 //     and cum at idx-1. The trailing +Inf bucket (idx == length(cum))
 //     returns the highest explicit bound — matching upstream Prometheus.
 //
-// Steps 1-4 are each materialised into their own derived-query stage
-// (see the helper-column block above); step 5's interpolation reads them
-// as plain columns.
-//
-// Prom edge cases mirrored (`bucketQuantile`'s domain guards in
-// quantile.go):
-//
-//   - total = 0 (empty histogram) → NaN.
-//   - phi < 0 → -Inf (out of domain).
-//   - phi > 1 → +Inf (out of domain).
-//   - phi == 1 → highest explicit bound (in domain; the idx == length(cum)
-//     guard reads the last finite edge, not +Inf).
-//   - phi == 0 → lowest explicit bound (in domain; idx == 1 lower edge).
-//   - Any other phi → linear interpolation per the steps above.
+// BucketQuantile's guards come in its order: a phi outside [0, 1] (or
+// NaN) answers before the ladder is read at all, then a histogram with no
+// observations answers NaN, and only then does the rank walk run.
 //
 // The outer QueryBuilder projects the GroupBy columns aliased per
-// GroupByAliases, then the interpolated quantile as the `Value` column,
-// matching the Sample contract the lowering's wrapping Project consumes.
+// GroupByAliases, then the answer as the `Value` column, matching the
+// Sample contract the lowering's wrapping Project consumes.
 func (e *emitter) emitHistogramQuantile(h *chplan.HistogramQuantile) error {
-	counts, err := histogramFieldChildColumn("HistogramQuantile", h.Input, chplan.HistogramFieldBucketCounts, false)
-	if err != nil {
-		return err
-	}
-	bounds, err := histogramFieldChildColumn("HistogramQuantile", h.Input, chplan.HistogramFieldExplicitBounds, false)
-	if err != nil {
-		return err
-	}
-	resolved := *h
-	resolved.BucketCountsColumn = counts
-	resolved.ExplicitBoundsColumn = bounds
-	h = &resolved
-	// UseNativeQuantileAggregate is set exactly once, at lowering time, by
-	// the boot-wired promql.QuantileRankWalkLowerer strategy — see
-	// chplan.HistogramQuantile's own doc. This dispatch is the ONLY reader:
-	// no feature-flag or server-version conditional lives in the emitter.
 	if h.UseNativeQuantileAggregate {
+		if h.Fraction != nil {
+			return fmt.Errorf("%w: HistogramQuantile.Fraction with UseNativeQuantileAggregate", ErrUnsupported)
+		}
 		return e.emitHistogramQuantileRankWalkNative(h)
 	}
-	if h.Input == nil {
-		return fmt.Errorf("%w: HistogramQuantile.Input is nil", ErrUnsupported)
-	}
-	if h.BucketCountsColumn == "" || h.ExplicitBoundsColumn == "" {
-		return fmt.Errorf("%w: HistogramQuantile requires BucketCountsColumn and ExplicitBoundsColumn", ErrUnsupported)
-	}
-	sub, err := e.subqueryFrag(h.Input)
+	prepared, resolved, helpers, err := e.classicLadderStages("HistogramQuantile", h)
 	if err != nil {
 		return err
 	}
+	h = resolved
 
-	// Stage 1 — the two derivations that read only base columns: the
-	// coalescing keep mask over ExplicitBounds and the Float64 cast of
-	// BucketCounts. Both coalesced arrays are filtered by the mask, so
-	// staging it first keeps its comparison walk to a single evaluation.
-	rawW := newHQClassicWriters(h, hqClassicHelperColumns{})
-	scanned := NewQuery().
-		Select(
-			Star(),
-			As(rawW.keptBoundMask(), hqClassicKeptMaskColumn),
-			As(rawW.buckets(), hqClassicBucketsColumn),
-		).
-		From(materializeHistogramInput(sub, h.Input.RowType()))
-
-	// Stage 2 — the coalesced bound array and the coalesced cumulative
-	// ladder, both over the staged keep mask and the staged bucket array.
-	scan := hqClassicHelperColumns{
-		keptMask: hqClassicKeptMaskColumn,
-		buckets:  hqClassicBucketsColumn,
+	var sb *QueryBuilder
+	var value Frag
+	if h.Fraction != nil {
+		// Each bound's rank-walk stop index, then its interpolated rank,
+		// which reads the index several times.
+		w := newHQClassicWriters(h, helpers)
+		indexed := NewQuery().
+			Select(
+				Star(),
+				As(w.fractionIdx(h.Fraction.Lower), hqClassicLowerIdxColumn),
+				As(w.fractionIdx(h.Fraction.Upper), hqClassicUpperIdxColumn),
+			).
+			From(Subquery(prepared))
+		lower, _, _ := hqScalar(h.Fraction.Lower)
+		upper, _, _ := hqScalar(h.Fraction.Upper)
+		ranked := NewQuery().
+			Select(
+				Star(),
+				As(w.fractionRank(lower, Col(hqClassicLowerIdxColumn)), hqClassicLowerRankColumn),
+				As(w.fractionRank(upper, Col(hqClassicUpperIdxColumn)), hqClassicUpperRankColumn),
+			).
+			From(Subquery(indexed))
+		helpers.lowerRank, helpers.upperRank = hqClassicLowerRankColumn, hqClassicUpperRankColumn
+		sb, value = NewQuery().From(Subquery(ranked)), histogramFractionValueFrag(h, helpers)
+	} else {
+		// The rank-walk stop index, which needs both the ladder and the
+		// total (target = phi * observations).
+		indexed := NewQuery().
+			Select(Star(), As(newHQClassicWriters(h, helpers).idx(), hqClassicIdxColumn)).
+			From(Subquery(prepared))
+		helpers.idx = hqClassicIdxColumn
+		sb, value = NewQuery().From(Subquery(indexed)), histogramQuantileValueFrag(h, helpers)
 	}
-	scanW := newHQClassicWriters(h, scan)
-	coalesced := NewQuery().
-		Select(
-			Star(),
-			As(scanW.bounds(), hqClassicBoundsColumn),
-			As(scanW.cum(), hqClassicCumColumn),
-		).
-		From(Subquery(scanned))
-
-	// Stage 3 — the observation total. The cumulative-input form reads the
-	// ladder's top rung, so it has to sit above the ladder stage.
-	ladder := scan
-	ladder.bounds = hqClassicBoundsColumn
-	ladder.cum = hqClassicCumColumn
-	counted := NewQuery().
-		Select(Star(), As(newHQClassicWriters(h, ladder).observations(), hqClassicObservationsColumn)).
-		From(Subquery(coalesced))
-
-	// Stage 4 — the rank-walk stop index, which needs both the ladder and
-	// the total (target = phi * observations).
-	ranked := ladder
-	ranked.observations = hqClassicObservationsColumn
-	indexed := NewQuery().
-		Select(Star(), As(newHQClassicWriters(h, ranked).idx(), hqClassicIdxColumn)).
-		From(Subquery(counted))
-
-	helpers := ranked
-	helpers.idx = hqClassicIdxColumn
-
-	sb := NewQuery().From(Subquery(indexed))
 	for i, g := range h.GroupBy {
 		expr := g
 		alias := ""
@@ -174,8 +140,82 @@ func (e *emitter) emitHistogramQuantile(h *chplan.HistogramQuantile) error {
 		}
 		sb.SelectAs(func(b *Builder) { _ = b.Expr(expr) }, alias)
 	}
-	sb.SelectAs(histogramQuantileValueFrag(h, helpers), "Value")
+	sb.SelectAs(value, "Value")
 	return e.emitSelect(sb)
+}
+
+// classicLadderStages resolves h's bucket columns off its input and stages
+// the ladder preparation every classic-bucket kernel reads — the
+// interpolating quantile, the native rank-walk aggregate, the plural
+// quantiles and the fraction — so each reads one preparation rather than
+// a copy of it. owner names the plan node in error messages. It returns
+// the query whose rows carry the prepared columns, h with its bucket
+// columns resolved, and the helper set naming those columns.
+//
+// The stages follow BucketQuantile (promql/quantile.go) in order:
+//
+//  1. the coalescing keep mask over ExplicitBounds and the Float64 cast
+//     of BucketCounts, which read only base columns;
+//  2. the coalesced bounds and the coalesced cumulative ladder;
+//  3. ensureMonotonicAndIgnoreSmallDeltas over that ladder, for a quantile
+//     only: BucketFraction reads the coalesced ladder unrepaired;
+//  4. the observation total, the top rung of the ladder stage 3 left.
+func (e *emitter) classicLadderStages(owner string, h *chplan.HistogramQuantile) (*QueryBuilder, *chplan.HistogramQuantile, hqClassicHelperColumns, error) {
+	if h.Input == nil {
+		return nil, nil, hqClassicHelperColumns{}, fmt.Errorf("%w: %s.Input is nil", ErrUnsupported, owner)
+	}
+	counts, err := histogramFieldChildColumn(owner, h.Input, chplan.HistogramFieldBucketCounts, false)
+	if err != nil {
+		return nil, nil, hqClassicHelperColumns{}, err
+	}
+	bounds, err := histogramFieldChildColumn(owner, h.Input, chplan.HistogramFieldExplicitBounds, false)
+	if err != nil {
+		return nil, nil, hqClassicHelperColumns{}, err
+	}
+	resolved := *h
+	resolved.BucketCountsColumn = counts
+	resolved.ExplicitBoundsColumn = bounds
+	h = &resolved
+	sub, err := e.subqueryFrag(h.Input)
+	if err != nil {
+		return nil, nil, hqClassicHelperColumns{}, err
+	}
+
+	raw := newHQClassicWriters(h, hqClassicHelperColumns{})
+	scanned := NewQuery().
+		Select(
+			Star(),
+			As(raw.keptBoundMask(), hqClassicKeptMaskColumn),
+			As(raw.buckets(), hqClassicBucketsColumn),
+		).
+		From(materializeHistogramInput(sub, h.Input.RowType()))
+
+	helpers := hqClassicHelperColumns{keptMask: hqClassicKeptMaskColumn, buckets: hqClassicBucketsColumn}
+	coalescing := newHQClassicWriters(h, helpers)
+	coalesced := NewQuery().
+		Select(
+			Star(),
+			As(coalescing.bounds(), hqClassicBoundsColumn),
+			As(coalescing.ladder(), hqClassicLadderColumn),
+		).
+		From(Subquery(scanned))
+	helpers.bounds, helpers.ladder = hqClassicBoundsColumn, hqClassicLadderColumn
+
+	ladder := coalesced
+	if h.Fraction == nil {
+		ladder = NewQuery().
+			Select(Star(), As(newHQClassicWriters(h, helpers).cum(), hqClassicCumColumn)).
+			From(Subquery(coalesced))
+		helpers.cum = hqClassicCumColumn
+	} else {
+		helpers.cum = hqClassicLadderColumn
+	}
+
+	counted := NewQuery().
+		Select(Star(), As(newHQClassicWriters(h, helpers).observations(), hqClassicObservationsColumn)).
+		From(Subquery(ladder))
+	helpers.observations = hqClassicObservationsColumn
+	return counted, h, helpers, nil
 }
 
 // histogramQuantileValueFrag returns the Frag that renders the per-row
@@ -184,11 +224,9 @@ func (e *emitter) emitHistogramQuantile(h *chplan.HistogramQuantile) error {
 // holtWintersValueFrag's sf / tf treatment); a computed phi
 // (h.PhiExpr != nil) renders the expression — typically a scalar
 // subquery, which CH evaluates once and folds as a constant — at every
-// phi position, wrapped in a leading `isNaN(phi) → nan` branch
-// because a runtime phi can be NaN (PromQL `scalar()` over zero / many
-// series) and Prom's bucketQuantile returns NaN there. Bound user data
-// lives on the wrapping Filter / Project, not on the per-row
-// arithmetic.
+// phi position. hqPhiDomain answers a phi outside [0, 1] ahead of the
+// rest. Bound user data lives on the wrapping Filter / Project, not on
+// the per-row arithmetic.
 //
 // helpers names the derived-query columns the caller already
 // materialised; an empty set renders every quantity inline, which is the
@@ -205,8 +243,6 @@ func histogramQuantileValueFrag(h *chplan.HistogramQuantile, helpers hqClassicHe
 	// canonicalised `0`, so they ride verbatim (the same posture as
 	// IfNonZero's `0.0` fallback in builder.go).
 	nan := verbatim("nan")
-	negInf := verbatim("-inf")
-	posInf := verbatim("inf")
 	zeroF := verbatim("0.0")
 	highestBound := Subscript(w.bounds(), Call("length", w.bounds())) // coalesced ExplicitBounds' last entry
 
@@ -299,32 +335,88 @@ func histogramQuantileValueFrag(h *chplan.HistogramQuantile, helpers hqClassicHe
 		If(firstBucketNonPositive, lowestBound, interp),
 	)
 
-	// Edge-case chain, outermost first, with emptyLadderNaN's guard around
-	// it:
-	//   if(phi < 0, -inf, if(phi > 1, inf, idxBranch))
-	//
-	// Prometheus semantics (`bucketQuantile`'s domain guards in quantile.go):
-	// phi < 0 → -Inf, phi > 1 → +Inf are OUT of domain. phi == 0 and phi == 1 are IN domain and
-	// fall through to idxBranch: phi == 0 → target 0 → idx 1 → lower edge
-	// 0.0; phi == 1 → target observations → idx == length(cum) → highest finite
-	// bound. ClickHouse parses the bare `inf` / `-inf` tokens as Float64.
-	core := w.emptyLadderNaN(nan,
-		If(Lt(w.phi(), InlineLit(0)), negInf,
-			If(Gt(w.phi(), InlineLit(1)), posInf, idxBranch)))
+	return hqPhiDomain(h, w, w.emptyLadderNaN(nan, idxBranch))
+}
 
+// hqPhiDomain answers BucketQuantile's leading phi switch
+// (promql/quantile.go) ahead of inDomain, the answer for a phi in [0, 1]:
+// a NaN phi answers NaN, phi < 0 answers -Inf and phi > 1 answers +Inf,
+// before the ladder — its +Inf rung, its observations — is read at all. So
+// an out-of-domain phi answers its infinity over a histogram with no
+// observations, or with no +Inf rung, too.
+//
+// A literal phi is resolved here, at emit time, so its statement carries
+// only the answer it reaches. A computed phi (h.PhiExpr, typically a
+// scalar subquery, which CH evaluates once and folds as a constant) is
+// resolved by ClickHouse; it can be NaN at runtime (PromQL `scalar()` over
+// zero or many series), so its chain leads with the isNaN test, and every
+// comparison after it would read false on NaN.
+func hqPhiDomain(h *chplan.HistogramQuantile, w hqClassicWriters, inDomain Frag) Frag {
+	nan, negInf, posInf := verbatim("nan"), verbatim("-inf"), verbatim("inf")
 	if h.PhiExpr == nil {
-		return core
+		switch {
+		case math.IsNaN(h.Phi):
+			return nan
+		case h.Phi < 0:
+			return negInf
+		case h.Phi > 1:
+			return posInf
+		}
+		return inDomain
 	}
-	// Computed phi can be NaN at runtime; every comparison branch above
-	// evaluates false on NaN and the interpolation would index cum[0] —
-	// guard with a leading isNaN → nan branch (Prom's bucketQuantile
-	// NaN-phi contract). The literal path skips the wrapper so existing
-	// fixtures stay byte-stable.
-	return If(Call("isNaN", w.phi()), nan, core)
+	return If(Call("isNaN", w.phi()), nan,
+		If(Lt(w.phi(), InlineLit(0)), negInf,
+			If(Gt(w.phi(), InlineLit(1)), posInf, inDomain)))
+}
+
+// histogramFractionValueFrag renders Prometheus's BucketFraction
+// (promql/quantile.go) between h.Fraction's bounds over the prepared,
+// unrepaired ladder: NaN for a histogram with no observations (and so for
+// one with no +Inf rung, which the lowering collapses to that) or a NaN
+// bound, 0 when lower >= upper, and otherwise the difference of the two
+// bounds' interpolated ranks over the observations. helpers must name the
+// staged lowerRank / upperRank columns as well as the ladder ones.
+func histogramFractionValueFrag(h *chplan.HistogramQuantile, helpers hqClassicHelperColumns) Frag {
+	w := newHQClassicWriters(h, helpers)
+	nan := verbatim("nan")
+	lower, lowerLit, lowerIsLit := hqScalar(h.Fraction.Lower)
+	upper, upperLit, upperIsLit := hqScalar(h.Fraction.Upper)
+	// BucketFraction clamps a rank above the observations to them; a NaN
+	// rank compares false and stays NaN, so this is no `least`.
+	clamped := func(rank string) Frag {
+		return If(Gt(Col(rank), w.observations()), w.observations(), Col(rank))
+	}
+	fraction := Div(Paren(Sub(clamped(helpers.upperRank), clamped(helpers.lowerRank))), w.observations())
+	var core Frag
+	if lowerIsLit && upperIsLit {
+		switch {
+		case math.IsNaN(lowerLit) || math.IsNaN(upperLit):
+			core = nan
+		case lowerLit >= upperLit:
+			core = verbatim("0.0")
+		default:
+			core = fraction
+		}
+	} else {
+		core = If(Or(Call("isNaN", lower()), Call("isNaN", upper())), nan,
+			If(Gte(lower(), upper()), verbatim("0.0"), fraction))
+	}
+	return w.emptyLadderNaN(nan, core)
+}
+
+// hqScalar renders a fraction bound: a fresh Frag per call (so a computed
+// bound re-emits its own `?` placeholders at every position, as a computed
+// phi does), and the literal value when the bound is one.
+func hqScalar(e chplan.Expr) (render func() Frag, lit float64, isLit bool) {
+	render = func() Frag { return func(b *Builder) { _ = b.Expr(e) } }
+	if f, ok := e.(*chplan.LitFloat); ok {
+		return render, f.V, true
+	}
+	return render, 0, false
 }
 
 // hqClassicWriters bundles the per-row sub-expression Frag builders the
-// classic quantile emission composes. Each field is a closure returning a
+// classic-bucket emission composes. Each field is a closure returning a
 // FRESH Frag so a sub-expression rendered at several positions re-emits
 // its own `?` placeholders, matching the legacy emitter's per-position
 // re-emission.
@@ -333,6 +425,7 @@ type hqClassicWriters struct {
 	keptBoundMask func() Frag
 	buckets       func() Frag
 	bounds        func() Frag
+	ladder        func() Frag
 	cum           func() Frag
 	observations  func() Frag
 	target        func() Frag
@@ -346,19 +439,27 @@ type hqClassicWriters struct {
 	// cumulative mirrors h.BucketCountsCumulative: the ladder the writers
 	// read is the input itself, not arrayCumSum of per-bucket counts.
 	cumulative bool
+	// computed is true when the kernel's scalar arguments are evaluated
+	// by ClickHouse rather than folded literals; see firstIndexWhere.
+	computed bool
 }
 
 // newHQClassicWriters builds the writer set for one emission stage.
 // helpers names the quantities already materialised into derived-query
 // columns: a named column short-circuits its writer to a plain Col read,
-// an empty name re-derives the expression inline. emitHistogramQuantile
+// an empty name re-derives the expression inline. classicLadderStages
 // hands each stage only the columns the stages beneath it produced, so
 // the inline forms are what the staging itself renders; a caller that
 // passes the zero value gets the fully inlined expression.
 func newHQClassicWriters(h *chplan.HistogramQuantile, helpers hqClassicHelperColumns) hqClassicWriters {
 	bc := h.BucketCountsColumn
 	eb := h.ExplicitBoundsColumn
-	w := hqClassicWriters{cumulative: h.BucketCountsCumulative}
+	w := hqClassicWriters{cumulative: h.BucketCountsCumulative, computed: h.PhiExpr != nil}
+	if h.Fraction != nil {
+		_, _, lowerLit := hqScalar(h.Fraction.Lower)
+		_, _, upperLit := hqScalar(h.Fraction.Upper)
+		w.computed = !lowerLit || !upperLit
+	}
 
 	// BucketCounts is Array(UInt64) in the OTel-CH schema; arraySum /
 	// arrayCumSum on it return UInt64. The downstream linear-interpolation
@@ -368,33 +469,6 @@ func newHQClassicWriters(h *chplan.HistogramQuantile, helpers hqClassicHelperCol
 	// to Array(Float64) once at the entry so every sum / cumsum derives
 	// Float64 and the interpolation arithmetic stays in a single numeric
 	// domain.
-	//
-	// Monotonicity invariant — why there is no counterpart to Prometheus's
-	// ensureMonotonicAndIgnoreSmallDeltas here. Prometheus repairs its
-	// ladder before interpolating because its input is already CUMULATIVE:
-	// one independently-computed float per `le`, so a later `le` can carry
-	// a smaller count than an earlier one. Cerberus's input is the opposite
-	// shape — BucketCountsColumn is a PER-BUCKET, non-negative array
-	// (Array(UInt64) in the OTel-CH schema, element-wise summed by
-	// sumForEach when the lowering aggregates) — and the ladder is built
-	// HERE by arrayCumSum. IEEE-754 addition is correctly rounded and
-	// monotone, so cum[i+1] = fl(cum[i] + x[i]) >= cum[i] for every
-	// x[i] >= 0: the ladder is non-decreasing by construction and
-	// upstream's `curr < prev` branch has no reachable work to do. A
-	// zero-count bucket yields a flat run — precisely the shape the
-	// upstream repair outputs (pinned by the
-	// histogram_quantile_classic_*_plateau fixtures).
-	//
-	// h.BucketCountsCumulative is the path that breaks that precondition:
-	// the bucket-layout merge hands this node an ALREADY-cumulative,
-	// independently-derived per-`le` ladder (one rung per bound in the
-	// union of the group's layouts, folded across rows in the cumulative
-	// domain). There arrayCumSum must NOT run — the array is the ladder —
-	// and the producer owes Prometheus's ensureMonotonicAndIgnoreSmallDeltas
-	// repair before this node sees it (chplan.HistogramQuantile documents
-	// that debt). `observations` below is then read off the ladder's top
-	// rung rather than summed, or target and ladder disagree exactly when
-	// the repair fires.
 	w.buckets = func() Frag {
 		if helpers.buckets != "" {
 			return Col(helpers.buckets)
@@ -407,21 +481,9 @@ func newHQClassicWriters(h *chplan.HistogramQuantile, helpers hqClassicHelperCol
 	w.boundCount = func() Frag { return Call("length", Col(eb)) }
 	w.cumCount = func() Frag { return Call("length", w.buckets()) }
 
-	// Coalesce buckets that share an upper bound before interpolation. The
-	// classic OTel row is per-bucket while Prometheus observes a sequence of
-	// float bucket samples. Retaining the first rung of a duplicate run
-	// preserves that sequence's ordering: the duplicate interval's mass is
-	// carried into the next distinct rung. Retaining the last rung instead
-	// incorrectly puts that mass at the repeated bound; bounds [1, 1, 5]
-	// with counts [2, 3, 5, 0] then return 0.6 for phi=0.3 rather than the
-	// Prometheus result 1.5.
-	// The trailing +Inf rung is appended unconditionally — it has no
-	// ExplicitBounds entry to be duplicated, and its cumulative value is
-	// the total, which coalescing never changes.
-	//
-	// Duplicate-free input (every real producer) keeps every index, so the
-	// coalesced arrays are element-wise identical to the raw ones and the
-	// quantile is unchanged.
+	// Coalesce buckets that share an upper bound before the ladder is
+	// read — BucketQuantile and BucketFraction both call coalesceBuckets
+	// (promql/quantile.go) on their sorted buckets first.
 	//
 	// keptBoundMask: the keep mask over ExplicitBounds, set on the first
 	// element of every run of equal bounds. It compares each bound with
@@ -433,14 +495,13 @@ func newHQClassicWriters(h *chplan.HistogramQuantile, helpers hqClassicHelperCol
 	// coalescing — and the two gathers below it — quadratic in the row's
 	// bucket count.
 	//
-	// keptCum extends the mask with every cumulative entry past the bounds
-	// array, untouched. That tail is the overflow rung the schema carries
-	// when BucketCounts runs one longer than ExplicitBounds; rebuilding it
-	// from arraySum instead would ADD a rung whenever the two arrays are
-	// the same length, so it is carried across verbatim and the ladder's
-	// height is preserved exactly. A counts array SHORTER than the bounds
-	// is zero-padded to the bounds' length first, which is what reading
-	// past its end answered.
+	// The ladder past the bounds array is carried untouched. That tail is
+	// the overflow rung the schema carries when BucketCounts runs one
+	// longer than ExplicitBounds; rebuilding it from the total instead
+	// would ADD a rung whenever the two arrays are the same length, so it
+	// is carried across verbatim and the ladder's height is preserved
+	// exactly. A counts array SHORTER than the bounds is zero-padded to the
+	// bounds' length first, which is what reading past its end answered.
 	w.keptBoundMask = func() Frag {
 		if helpers.keptMask != "" {
 			return Col(helpers.keptMask)
@@ -454,35 +515,70 @@ func newHQClassicWriters(h *chplan.HistogramQuantile, helpers hqClassicHelperCol
 		}
 		return Call("arrayFilter", Lambda2("b", "k", BareIdent("k")), Col(eb), w.keptBoundMask())
 	}
+
+	// ladder is the coalesced cumulative ladder, before any repair.
+	//
+	// Over a cumulative ladder (h.BucketCountsCumulative) a run of equal
+	// bounds is one rung holding the SUM of the run's counts, as
+	// coalesceBuckets adds them: each is a separate cumulative sample
+	// (`le="1"` and `le="1.0"` are two series of the same bound). The sum
+	// is a left fold from the run's first count, coalesceBuckets' own
+	// order of additions.
+	//
+	// Over per-bucket counts the ladder is arrayCumSum of the row's own
+	// buckets and a run keeps its first rung. A repeated bound there is one
+	// layout entry listed twice, not two samples: the duplicate interval's
+	// mass is carried into the next distinct rung, which is how the
+	// row's bucket series reach Prometheus. Duplicate-free input (every
+	// real producer) keeps every index, so either form is the plain ladder.
+	w.ladder = func() Frag {
+		if helpers.ladder != "" {
+			return Col(helpers.ladder)
+		}
+		padded := func(ladder Frag) Frag {
+			return Call("arrayResize", ladder, Call("greatest", w.cumCount(), w.boundCount()))
+		}
+		tail := func(ladder Frag) Frag {
+			return Call("arraySlice", padded(ladder), Add(w.boundCount(), InlineLit(1)))
+		}
+		if h.BucketCountsCumulative {
+			const runParam, accParam, countParam = "_cerb_hqc_run", "_cerb_hqc_sum", "_cerb_hqc_count"
+			paired := Call("arraySlice", padded(w.buckets()), InlineLit(1), w.boundCount())
+			runs := Call("arraySplit", Lambda2("c", "k", BareIdent("k")), paired, w.keptBoundMask())
+			run := BareIdent(runParam)
+			sum := Call("arrayFold",
+				Lambda2(accParam, countParam, Add(BareIdent(accParam), BareIdent(countParam))),
+				Call("arrayPopFront", run), Subscript(run, InlineLit(1)))
+			return Call("arrayConcat", Call("arrayMap", Lambda1(runParam, sum), runs), tail(w.buckets()))
+		}
+		cum := Call("arrayCumSum", w.buckets())
+		overflow := Call("arrayWithConstant",
+			Call("greatest", Sub(w.cumCount(), w.boundCount()), InlineLit(0)), InlineLit(1))
+		keptCum := Call("arrayConcat", w.keptBoundMask(), overflow)
+		return Call("arrayFilter", Lambda2("c", "k", BareIdent("k")), padded(cum), keptCum)
+	}
+
+	// cum is the ladder the kernel reads: the coalesced ladder repaired by
+	// ensureMonotonicAndIgnoreSmallDeltas for a quantile, the coalesced
+	// ladder itself for a fraction, which BucketFraction reads unrepaired.
 	w.cum = func() Frag {
 		if helpers.cum != "" {
 			return Col(helpers.cum)
 		}
-		rawCumSum := Call("arrayCumSum", w.buckets())
-		if h.BucketCountsCumulative {
-			rawCumSum = w.buckets()
+		if h.Fraction != nil {
+			return w.ladder()
 		}
-		padded := Call("arrayResize", rawCumSum, Call("greatest", w.cumCount(), w.boundCount()))
-		overflow := Call("arrayWithConstant",
-			Call("greatest", Sub(w.cumCount(), w.boundCount()), InlineLit(0)), InlineLit(1))
-		keptCum := Call("arrayConcat", w.keptBoundMask(), overflow)
-		return Call("arrayFilter", Lambda2("c", "k", BareIdent("k")), padded, keptCum)
+		return hqMonotonicRepair(w.ladder())
 	}
 
 	// observations is Prometheus's `observations` (quantile.go): the
-	// ladder's top rung. Per-bucket input reaches it by summing the array;
-	// cumulative input already carries it as the last coalesced entry, and
-	// summing there would total the ladder instead of reading it. Both
-	// forms are the same value in the per-bucket mode, so the sum form
-	// stays there and existing fixtures are byte-stable.
+	// ladder's top rung, read after the repair — which can lower it, when
+	// the top rungs differ by less than the tolerance.
 	w.observations = func() Frag {
 		if helpers.observations != "" {
 			return Col(helpers.observations)
 		}
-		if h.BucketCountsCumulative {
-			return Subscript(w.cum(), Call("length", w.cum()))
-		}
-		return Call("arraySum", w.buckets())
+		return Subscript(w.cum(), Call("length", w.cum()))
 	}
 
 	// phi renders the phi parameter: the computed expression when PhiExpr
@@ -499,59 +595,14 @@ func newHQClassicWriters(h *chplan.HistogramQuantile, helpers hqClassicHelperCol
 	// target = (phi * observations), the desired cumulative-count cutoff.
 	w.target = func() Frag { return Paren(Mul(w.phi(), w.observations())) }
 
-	// idx = arrayFirstIndex(c -> c >= target, cum). Computed phi:
-	// ClickHouse 24.8 rejects a scalar subquery anywhere in
-	// arrayFirstIndex's argument tree with ILLEGAL_COLUMN ("Unexpected
-	// type of filter column") — the lambda's comparison result stops
-	// being the plain UInt8 filter column the higher-order filter
-	// machinery expects (newer CH accepts it). Wrapping the predicate as
-	// `(if(<cmp>, 1, 0) = 1)` restores the constant-folded UInt8 the 24.8
-	// filter path requires. The literal path keeps the bare comparison.
-	//
-	// A computed phi's target also embeds PhiExpr's correlated
-	// per-anchor lookup (it closes over the outer row's `anchor_ts`).
-	// ClickHouse's lambda analyzer only resolves a bound lambda
-	// parameter or another enclosing lambda's parameter inside a
-	// lambda body — not an arbitrary outer-SELECT column or subquery
-	// — so embedding target directly in `c -> ...` fails with
-	// "Unknown expression or function identifier `anchor_ts` in scope
-	// c -> ...". Mapping a lambda over the one-element array [target]
-	// evaluates target once, outside any lambda, and rebinds it as a
-	// genuine lambda parameter that the nested `c -> ...` may then
-	// reference like any enclosing closure. A SELECT-scope alias
-	// (hqNativeLet) would not do: the older analyzer substitutes an
-	// alias's expression at every read, so the correlated lookup would
-	// land back inside `c -> ...`.
-	//
-	// On a signed ladder (chplan.HistogramQuantile.BucketCountsSigned) a
-	// search that finds no rung lands on the trailing +Inf rung, which
-	// answers the highest finite bound. That is Prometheus's own
-	// bucketQuantile: its sort.Search over every rung but the last
-	// returns the last index when none reaches the rank. A signed ladder
-	// gets there whenever its total is negative or NaN, so phi * total
-	// sits above every rung. A non-negative ladder's top rung is its
-	// total, which phi * total never exceeds, so its search always finds
-	// a rung and its SQL carries no guard.
+	// idx is the 1-based rung the rank walk stops at: BucketQuantile's
+	// sort.Search over every rung but the last for the first whose count
+	// reaches target, or the last rung when none does — see rankSearch.
 	w.idx = func() Frag {
 		if helpers.idx != "" {
 			return Col(helpers.idx)
 		}
-		var found Frag
-		if h.PhiExpr != nil {
-			const targetAlias = "_cerb_hqc_target"
-			cmp := Gte(BareIdent("c"), BareIdent(targetAlias))
-			pred := Paren(Eq(If(cmp, InlineLit(1), InlineLit(0)), InlineLit(1)))
-			search := Call("arrayFirstIndex", Lambda1("c", pred), w.cum())
-			bound := func(b *Builder) { b.Lambda([]string{targetAlias}, search) }
-			found = Subscript(Call("arrayMap", bound, Array(w.target())), InlineLit(1))
-		} else {
-			cmp := Gte(BareIdent("c"), w.target())
-			found = Call("arrayFirstIndex", Lambda1("c", cmp), w.cum())
-		}
-		if !h.BucketCountsSigned {
-			return found
-		}
-		return Call("ifNull", Call("nullIf", found, InlineLit(0)), Call("length", w.cum()))
+		return w.rankSearch()
 	}
 	// idxAtOffset renders `<idx>` or `<idx> - 1` (the `idx - 1` lower-edge
 	// lookups). offsetMinusOne selects the `- 1` form.
@@ -569,6 +620,190 @@ func newHQClassicWriters(h *chplan.HistogramQuantile, helpers hqClassicHelperCol
 	}
 
 	return w
+}
+
+// rankSearch renders BucketQuantile's rank walk (promql/quantile.go):
+//
+//	b := sort.Search(len(buckets)-1, func(i int) bool { return buckets[i].Count >= rank })
+//
+// as the 1-based rung index b + 1. sort.Search is a binary search, and it
+// is mirrored as one rather than as a first-index scan, because the two
+// part where the repaired ladder is not monotone: a NaN rung compares
+// false wherever it sits, so the bisection steps over a NaN a scan would
+// stop after. When no rung below the last reaches the rank — a NaN rank,
+// or a total below phi * total on a negative ladder — the search answers
+// the last rung, the +Inf bucket, which answers the highest finite bound.
+//
+// The bisection is an arrayFold carrying the search's half-open interval
+// [lo, hi) over ceil(log2(n + 1)) steps, the count that narrows n rungs to
+// one; a step on an empty interval leaves it as it is. The fold reads the
+// ladder through a capture, so ClickHouse replicates it once per step —
+// logarithmically many copies, not one per rung. A computed target is
+// rebound as a lambda parameter first, as firstIndexWhere explains.
+func (w hqClassicWriters) rankSearch() Frag {
+	const accParam, stepParam, targetParam = "_cerb_hqc_search", "_cerb_hqc_step", "_cerb_hqc_rank"
+	searched := func() Frag {
+		return Call("toInt64", Call("greatest", Sub(Call("length", w.cum()), InlineLit(1)), InlineLit(0)))
+	}
+	steps := Call("toUInt32", Call("ceil", Call("log2", Add(searched(), InlineLit(1)))))
+	lo := func() Frag { return TupleIndex(BareIdent(accParam), 1) }
+	hi := func() Frag { return TupleIndex(BareIdent(accParam), 2) }
+	mid := func() Frag { return Call("intDiv", Add(lo(), hi()), InlineLit(2)) }
+	search := func(target Frag) Frag {
+		reaches := Gte(Subscript(w.cum(), Add(mid(), InlineLit(1))), target)
+		step := If(Lt(lo(), hi()),
+			If(reaches, Tuple(lo(), mid()), Tuple(Add(mid(), InlineLit(1)), hi())),
+			BareIdent(accParam))
+		fold := Call("arrayFold", Lambda2(accParam, stepParam, step), Call("range", steps),
+			Tuple(Call("toInt64", InlineLit(0)), searched()))
+		return Add(TupleIndex(fold, 1), InlineLit(1))
+	}
+	if !w.computed {
+		return search(w.target())
+	}
+	bound := func(b *Builder) { b.Lambda([]string{targetParam}, search(BareIdent(targetParam))) }
+	return Subscript(Call("arrayMap", bound, Array(w.target())), InlineLit(1))
+}
+
+// firstIndexWhere renders arrayFirstIndex(x -> cmp(x, target), arr): the
+// 1-based position of arr's first element standing in relation cmp to
+// target, or 0.
+//
+// A computed target (w.computed): ClickHouse 24.8 rejects a scalar
+// subquery anywhere in arrayFirstIndex's argument tree with ILLEGAL_COLUMN
+// ("Unexpected type of filter column") — the lambda's comparison result
+// stops being the plain UInt8 filter column the higher-order filter
+// machinery expects (newer CH accepts it). Wrapping the predicate as
+// `(if(<cmp>, 1, 0) = 1)` restores the constant-folded UInt8 the 24.8
+// filter path requires. The literal path keeps the bare comparison.
+//
+// A computed target also embeds the scalar's correlated per-anchor
+// lookup (it closes over the outer row's `anchor_ts`). ClickHouse's
+// lambda analyzer only resolves a bound lambda parameter or another
+// enclosing lambda's parameter inside a lambda body — not an arbitrary
+// outer-SELECT column or subquery — so embedding target directly in
+// `x -> ...` fails with "Unknown expression or function identifier
+// `anchor_ts` in scope x -> ...". Mapping a lambda over the one-element
+// array [target] evaluates target once, outside any lambda, and rebinds it
+// as a genuine lambda parameter that the nested `x -> ...` may then
+// reference like any enclosing closure. A SELECT-scope alias (hqNativeLet)
+// would not do: the older analyzer substitutes an alias's expression at
+// every read, so the correlated lookup would land back inside `x -> ...`.
+func (w hqClassicWriters) firstIndexWhere(arr, target Frag, cmp func(l, r Frag) Frag) Frag {
+	const elemParam, targetParam = "c", "_cerb_hqc_target"
+	if !w.computed {
+		return Call("arrayFirstIndex", Lambda1(elemParam, cmp(BareIdent(elemParam), target)), arr)
+	}
+	pred := Paren(Eq(If(cmp(BareIdent(elemParam), BareIdent(targetParam)), InlineLit(1), InlineLit(0)), InlineLit(1)))
+	search := Call("arrayFirstIndex", Lambda1(elemParam, pred), arr)
+	bound := func(b *Builder) { b.Lambda([]string{targetParam}, search) }
+	return Subscript(Call("arrayMap", bound, Array(target)), InlineLit(1))
+}
+
+// fractionIdx renders the rank-walk stop index of one fraction bound v:
+// the 1-based position, among the coalesced finite bounds followed by the
+// +Inf rung, of the first bucket whose upper bound exceeds v — the bucket
+// BucketFraction's walk sets v's rank in. 0 when none does, which only a
+// v of +Inf (or NaN, answered before the rank is read) reaches.
+func (w hqClassicWriters) fractionIdx(v chplan.Expr) Frag {
+	render, _, _ := hqScalar(v)
+	finite := w.firstIndexWhere(w.bounds(), render(), Gt)
+	return If(Neq(finite, InlineLit(0)), finite,
+		If(Lt(render(), verbatim("inf")), Add(Call("length", w.bounds()), InlineLit(1)), InlineLit(0)))
+}
+
+// fractionRank renders BucketFraction's interpolated rank of the bound v
+// (promql/quantile.go), whose walk stops in bucket j (fractionIdx): the
+// cumulative count at v. The walk's buckets are the coalesced finite rungs
+// followed by the +Inf rung, whose count is the observations.
+//
+//   - j = 0 (v is +Inf): the walk never sets the rank, which is then the
+//     observations.
+//   - v at or below the bucket's lower bound: the rank is the cumulative
+//     count below the bucket. Only the first bucket's assumed lower bound
+//     can exceed v — 0 when its upper bound is positive, else -Inf — and a
+//     v equal to a bound lands on the next bucket's lower edge.
+//   - lower bound -Inf: the bucket's own count, as interpolateLinearly
+//     answers rather than read Inf/Inf.
+//   - otherwise the linear interpolation, in Prometheus's order of
+//     operations: rank + (count - rank) * (v - lower) / (upper - lower).
+//     The +Inf bucket's upper bound makes that the rank below it.
+//
+// The caller clamps a rank above the observations to them.
+func (w hqClassicWriters) fractionRank(v func() Frag, j Frag) Frag {
+	zero, negInf, posInf := verbatim("0.0"), verbatim("-inf"), verbatim("inf")
+	n := func() Frag { return Call("length", w.bounds()) }
+	first := func() Frag { return Eq(j, InlineLit(1)) }
+	overflow := func() Frag { return Gt(j, n()) }
+	firstUpper := If(Gt(n(), InlineLit(0)), Subscript(w.bounds(), InlineLit(1)), posInf)
+	lowerBound := func() Frag {
+		return If(first(), If(Lte(firstUpper, InlineLit(0)), negInf, zero), Subscript(w.bounds(), Sub(j, InlineLit(1))))
+	}
+	upperBound := func() Frag { return If(overflow(), posInf, Subscript(w.bounds(), j)) }
+	rankBelow := func() Frag { return If(first(), zero, Subscript(w.cum(), Sub(j, InlineLit(1)))) }
+	count := func() Frag { return If(overflow(), w.observations(), Subscript(w.cum(), j)) }
+	interpolated := Add(rankBelow(), Div(
+		Paren(Mul(Paren(Sub(count(), rankBelow())), Paren(Sub(v(), lowerBound())))),
+		Paren(Sub(upperBound(), lowerBound())),
+	))
+	return If(Eq(j, InlineLit(0)), w.observations(),
+		If(Gte(lowerBound(), v()), rankBelow(),
+			If(Eq(lowerBound(), negInf), count(), interpolated)))
+}
+
+// hqMonotonicRepair renders Prometheus's ensureMonotonicAndIgnoreSmallDeltas
+// (promql/quantile.go) over ladder, a column reference (it is read three
+// times). The repair is a scan carrying the previous KEPT value: a rung
+// equal to it, or within the relative tolerance promSmallDeltaTolerance of
+// it (almost.Equal), or below it, takes the kept value and leaves it
+// unchanged; any other rung is kept and becomes the new kept value. So a
+// NaN rung stays NaN and becomes the kept value, a rung after a NaN is
+// kept as it is, and a run of rungs each within the tolerance of the last
+// kept one snaps to it even when the run drifts past the tolerance in
+// total. The kept value is a dependency between consecutive rungs that no
+// prefix aggregate expresses, so it is one arrayFold over the ladder
+// carrying (kept value, repaired rungs so far), seeded with the first rung.
+func hqMonotonicRepair(ladder Frag) Frag {
+	const accParam, rungParam = "_cerb_hqc_acc", "_cerb_hqc_rung"
+	kept := func() Frag { return TupleIndex(BareIdent(accParam), 1) }
+	rung := func() Frag { return BareIdent(rungParam) }
+	held := func() Frag { return Paren(Or(Lte(rung(), kept()), hqAlmostEqual(kept, rung))) }
+	// A rung equal to the kept value is left as it is rather than
+	// overwritten: the two differ only in the sign of a zero.
+	written := If(And(held(), Neq(rung(), kept())), kept(), rung())
+	step := Tuple(If(held(), kept(), rung()), Call("arrayPushBack", TupleIndex(BareIdent(accParam), 2), written))
+	seed := Tuple(Subscript(ladder, InlineLit(1)), Call("arraySlice", ladder, InlineLit(1), InlineLit(1)))
+	fold := Call("arrayFold", Lambda2(accParam, rungParam, step), Call("arraySlice", ladder, InlineLit(2)), seed)
+	return TupleIndex(fold, 2)
+}
+
+// Prometheus's almost.Equal constants (util/almost/almost.go) and the
+// tolerance BucketQuantile hands it (promql/quantile.go).
+const (
+	// promSmallDeltaTolerance is quantile.go's smallDeltaTolerance.
+	promSmallDeltaTolerance = 1e-12
+	// float64MinNormal is almost.go's minNormal, the smallest positive
+	// normal float64.
+	float64MinNormal = 0x1p-1022
+)
+
+// hqAlmostEqual renders Prometheus's almost.Equal(a, b, promSmallDeltaTolerance)
+// for two Float64 values: both NaN; or, when either is zero or their
+// magnitudes sum below the smallest normal, a difference below
+// tolerance * minNormal; otherwise a difference below tolerance relative
+// to the sum of their magnitudes (capped at MaxFloat64). Equal values are
+// the caller's own test, ahead of this one. A ladder never carries the
+// staleness-marker NaN the reference tests first: the engine drops stale
+// samples before a function sees its input.
+func hqAlmostEqual(a, b func() Frag) Frag {
+	abs := func(x Frag) Frag { return Call("abs", x) }
+	magnitude := func() Frag { return Paren(Add(abs(a()), abs(b()))) }
+	diff := func() Frag { return abs(Paren(Sub(a(), b()))) }
+	tiny := Paren(Or(Eq(a(), InlineLit(0)), Eq(b(), InlineLit(0)), Lt(magnitude(), InlineLit(float64MinNormal))))
+	relative := If(tiny,
+		Lt(diff(), Paren(Mul(InlineLit(promSmallDeltaTolerance), InlineLit(float64MinNormal)))),
+		Lt(Div(diff(), Call("least", magnitude(), InlineLit(math.MaxFloat64))), InlineLit(promSmallDeltaTolerance)))
+	return Or(And(Call("isNaN", a()), Call("isNaN", b())), relative)
 }
 
 // emptyLadderNaN answers NaN for a histogram with no observations, as

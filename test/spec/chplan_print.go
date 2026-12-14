@@ -771,9 +771,12 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 				gb[i] = printExpr(e)
 			}
 		}
-		if v.PhiExpr != nil {
+		switch {
+		case v.Fraction != nil:
+			fmt.Fprintf(b, "%sHistogramQuantile fraction=[%s, %s]", indent, printExpr(v.Fraction.Lower), printExpr(v.Fraction.Upper))
+		case v.PhiExpr != nil:
 			fmt.Fprintf(b, "%sHistogramQuantile phi=%s", indent, printExpr(v.PhiExpr))
-		} else {
+		default:
 			fmt.Fprintf(b, "%sHistogramQuantile phi=%s", indent, strconv.FormatFloat(v.Phi, 'g', -1, 64))
 		}
 		if v.BucketCountsCumulative {

@@ -25,35 +25,29 @@ func TestHistogramQuantileValueFrag_DividesRankBeforeWidth(t *testing.T) {
 
 // TestHistogramQuantileValueFrag_PhiExprGating kills the two
 // CONDITIONALS_NEGATION mutants that gate the computed-phi path: the
-// `h.PhiExpr != nil` inside the arrayFirstIndex predicate built at
-// histogram_quantile.go:`w.idx = func() Frag`, and
-// histogram_quantile.go:`h.PhiExpr == nil`, the early return before the
-// isNaN wrapper.
+// `!w.computed` choosing how the rank search reads its target in
+// histogram_quantile.go:`func (w hqClassicWriters) rankSearch`, and
+// histogram_quantile.go:`h.PhiExpr == nil`, hqPhiDomain's early return
+// before the isNaN wrapper.
 //
-// The first citation names the assignment that opens the closure rather
-// than the guard itself: `h.PhiExpr != nil` is spelled identically at two
-// code lines in this file, so no substring of the guard singles one out,
-// while the closure it lives in is unique.
+// The literal-Phi path (h.PhiExpr == nil) must read the target inside the
+// search's fold directly and must NOT wrap the whole expression in an
+// `isNaN(phi) → nan` guard (h.Phi is a query-shape constant, resolved at
+// emit time). The computed-PhiExpr path is the mirror: a correlated scalar
+// cannot be read inside a lambda body, so the search must rebind the
+// target as the parameter of an arrayMap over `[target]`, and the runtime
+// phi CAN be NaN, so the isNaN guard must wrap the whole expression.
 //
-// The literal-Phi path (h.PhiExpr == nil) must render the BARE `c >=
-// <target>` comparison as the arrayFirstIndex predicate and must NOT
-// wrap the whole expression in an `isNaN(phi) → nan` guard (h.Phi is a
-// query-shape constant, never NaN). The computed-PhiExpr path is the
-// mirror: CH 24.8 rejects a scalar subquery inside arrayFirstIndex's
-// filter unless the comparison is re-folded through `if(...)`, so the
-// predicate must render as `(if(c >= <target>, 1, 0) = 1)`, and the
-// runtime phi CAN be NaN, so the isNaN guard must wrap the whole
-// expression.
-//
-// Negating the predicate guard alone would apply the wrapped
-// `if(...)  = 1)` predicate to the literal-Phi path (and the bare
-// predicate to the PhiExpr path); negating the early return alone would
-// apply (or skip) the isNaN wrapper on the wrong path. Asserting both
-// markers on both cases pins each independently.
+// Negating the search's guard alone would rebind on the literal-Phi path
+// (and read a correlated scalar inside the lambda on the PhiExpr path);
+// negating the early return alone would apply (or skip) the isNaN wrapper
+// on the wrong path. Asserting both markers on both cases pins each
+// independently.
 func TestHistogramQuantileValueFrag_PhiExprGating(t *testing.T) {
 	t.Parallel()
 
-	t.Run("literal phi: bare predicate, no isNaN guard", func(t *testing.T) {
+	const rebound = "arrayMap((_cerb_hqc_rank) -> "
+	t.Run("literal phi: target read in place, no isNaN guard", func(t *testing.T) {
 		t.Parallel()
 		b := NewBuilder()
 		histogramQuantileValueFrag(&chplan.HistogramQuantile{
@@ -62,18 +56,18 @@ func TestHistogramQuantileValueFrag_PhiExprGating(t *testing.T) {
 			ExplicitBoundsColumn: "ExplicitBounds",
 		}, hqClassicHelperColumns{})(b)
 		sql := b.String()
-		if !strings.Contains(sql, "arrayFirstIndex(c -> c >=") {
-			t.Errorf("literal phi must use the bare `c >= target` predicate (histogram_quantile.go:`w.idx = func() Frag`'s guard flipped?):\n%s", sql)
+		if !strings.Contains(sql, "arrayFold((_cerb_hqc_search, _cerb_hqc_step) -> ") {
+			t.Errorf("literal phi must search with the bisecting fold:\n%s", sql)
 		}
-		if strings.Contains(sql, "arrayFirstIndex(c -> (if(") {
-			t.Errorf("literal phi must NOT wrap the predicate in if(...)=1 (histogram_quantile.go:`w.idx = func() Frag`'s guard flipped?):\n%s", sql)
+		if strings.Contains(sql, rebound) {
+			t.Errorf("literal phi must NOT rebind the target (histogram_quantile.go:`func (w hqClassicWriters) rankSearch`'s guard flipped?):\n%s", sql)
 		}
-		if strings.Contains(sql, "isNaN(") {
+		if strings.HasPrefix(sql, "if(isNaN(") {
 			t.Errorf("literal phi must NOT carry the isNaN guard (histogram_quantile.go:`h.PhiExpr == nil` flipped?):\n%s", sql)
 		}
 	})
 
-	t.Run("computed phi: wrapped predicate and isNaN guard", func(t *testing.T) {
+	t.Run("computed phi: target rebound and isNaN guard", func(t *testing.T) {
 		t.Parallel()
 		b := NewBuilder()
 		histogramQuantileValueFrag(&chplan.HistogramQuantile{
@@ -82,12 +76,9 @@ func TestHistogramQuantileValueFrag_PhiExprGating(t *testing.T) {
 			ExplicitBoundsColumn: "ExplicitBounds",
 		}, hqClassicHelperColumns{})(b)
 		sql := b.String()
-		if !strings.Contains(sql, "arrayFirstIndex(c -> (if(c >=") {
-			t.Errorf("computed phi must wrap the predicate as (if(c >= ..., 1, 0) = 1) (histogram_quantile.go:`w.idx = func() Frag`'s guard flipped?):\n%s", sql)
-		}
-		if !strings.Contains(sql, "= 1),") {
-			t.Errorf("computed phi predicate must close with `= 1)` "+
-				"(histogram_quantile.go:`w.idx = func() Frag` flipped?):\n%s", sql)
+		if !strings.Contains(sql, rebound) {
+			t.Errorf("computed phi must rebind the target as a lambda parameter "+
+				"(histogram_quantile.go:`func (w hqClassicWriters) rankSearch`'s guard flipped?):\n%s", sql)
 		}
 		if !strings.HasPrefix(sql, "if(isNaN(") {
 			t.Errorf("computed phi must lead with the isNaN(phi) guard "+
@@ -174,7 +165,7 @@ func TestHistogramQuantileValueFrag_EmptyLadderGuardFollowsTheLadder(t *testing.
 
 	const (
 		factor   = " * if(`_cerb_hqc_observations` = 0, nan, 1)"
-		branches = "if(length(`BucketCounts`) = 0, nan, if(`_cerb_hqc_observations` = 0, nan, if("
+		branches = "if(length(`BucketCounts`) = 0, nan, if(`_cerb_hqc_observations` = 0, nan, "
 	)
 	helpers := hqClassicHelperColumns{observations: hqClassicObservationsColumn}
 	for _, cumulative := range []bool{false, true} {

@@ -45,7 +45,6 @@ const (
 	refParamUnionBound  = "u"
 	refParamRowCum      = "v"
 	refParamRowLayout   = "pbs"
-	refParamLadderIdx   = "i"
 	refParamFiniteBound = "fb"
 	refParamLadderPos   = "j"
 )
@@ -149,22 +148,6 @@ func refClassicBucketMergedLadderExpr(fold classicBucketRungFold) chplan.Expr {
 			refClassicBucketUnionBoundsExpr(),
 		}},
 		&chplan.FuncCall{Fn: chplan.FnArray, Args: []chplan.Expr{fold(infRungs)}},
-	}}
-}
-
-func refClassicBucketMonotonicExpr(ladder chplan.Expr) chplan.Expr {
-	return &chplan.FuncCall{Fn: chplan.FnArrayMap, Args: []chplan.Expr{
-		&chplan.Lambda{
-			Params: []string{refParamLadderIdx},
-			Body: &chplan.FuncCall{Fn: chplan.FnArrayMax, Args: []chplan.Expr{
-				&chplan.FuncCall{Fn: chplan.FnArraySlice, Args: []chplan.Expr{
-					ladder,
-					&chplan.LitInt{V: 1},
-					&chplan.BareIdent{Name: refParamLadderIdx},
-				}},
-			}},
-		},
-		&chplan.FuncCall{Fn: chplan.FnArrayEnumerate, Args: []chplan.Expr{ladder}},
 	}}
 }
 
@@ -623,8 +606,8 @@ func cbmDiffOpenSeeded(t *testing.T) *sql.DB {
 }
 
 // TestClassicBucketRuns_MergeMatchesHasFilterReference compares the
-// across-series merge — layout, raw ladder, and the monotonic repair over
-// it — with the has-filter construction, under every rung fold the
+// across-series merge — layout and ladder — with the has-filter
+// construction, under every rung fold the
 // lowering builds and under the order-revealing fold.
 //
 // Over integer-valued counts every sum is exact, so the two must agree bit
@@ -665,9 +648,9 @@ func TestClassicBucketRuns_MergeMatchesHasFilterReference(t *testing.T) {
 		folds[q] = foldCase{fold: foldOf(q), numeric: true}
 	}
 	const (
-		refUnion, refLadder, refRepaired = "ref_union", "ref_ladder", "ref_repaired"
-		merged, newRepaired              = "new_merged", "new_repaired"
-		newUnion, newLadder              = "new_union", "new_ladder"
+		refUnion, refLadder = "ref_union", "ref_ladder"
+		merged              = "new_merged"
+		newUnion, newLadder = "new_union", "new_ladder"
 	)
 	boundsList := &chplan.ColumnRef{Name: hqAggBoundsListAlias}
 	countsList := &chplan.ColumnRef{Name: hqAggCountsListAlias}
@@ -696,20 +679,10 @@ func TestClassicBucketRuns_MergeMatchesHasFilterReference(t *testing.T) {
 				{Expr: tupleAt(&chplan.ColumnRef{Name: merged}, runsTupleBounds), Alias: newUnion},
 				{Expr: tupleAt(&chplan.ColumnRef{Name: merged}, runsTupleValues), Alias: newLadder},
 			}
-			if fc.numeric {
-				projections = append(
-					projections,
-					chplan.Projection{Expr: refClassicBucketMonotonicExpr(&chplan.ColumnRef{Name: refLadder}), Alias: refRepaired},
-					chplan.Projection{Expr: classicBucketMonotonicExpr(tupleAt(&chplan.ColumnRef{Name: merged}, runsTupleValues)), Alias: newRepaired},
-				)
-			}
 			plan := &chplan.Project{Input: layered, Projections: projections}
 			label := name + " over " + table
 			if n := cbmDiffCompare(t, db, label+" ladder", plan, fc.numeric, tolerance, refUnion, refLadder, newUnion, newLadder); n != cbmDiffGroups {
 				t.Fatalf("%s: compared %d groups, seeded %d", label, n, cbmDiffGroups)
-			}
-			if fc.numeric {
-				cbmDiffCompare(t, db, label+" repaired", plan, true, tolerance, refUnion, refRepaired, newUnion, newRepaired)
 			}
 		}
 	}

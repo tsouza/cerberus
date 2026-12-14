@@ -23,49 +23,19 @@ func (e *emitter) emitHistogramQuantiles(q *chplan.HistogramQuantiles) error {
 	if q.Histogram == nil || len(q.Levels) == 0 {
 		return fmt.Errorf("%w: HistogramQuantiles requires a histogram and levels", ErrUnsupported)
 	}
-	h := *q.Histogram
-	counts, err := histogramFieldChildColumn("HistogramQuantiles", h.Input, chplan.HistogramFieldBucketCounts, false)
+	counted, h, helpers, err := e.classicLadderStages("HistogramQuantiles", q.Histogram)
 	if err != nil {
 		return err
 	}
-	bounds, err := histogramFieldChildColumn("HistogramQuantiles", h.Input, chplan.HistogramFieldExplicitBounds, false)
-	if err != nil {
-		return err
-	}
-	h.BucketCountsColumn, h.ExplicitBoundsColumn = counts, bounds
-	sub, err := e.subqueryFrag(h.Input)
-	if err != nil {
-		return err
-	}
-
-	raw := newHQClassicWriters(&h, hqClassicHelperColumns{})
-	scanned := NewQuery().Select(
-		Star(),
-		As(raw.keptBoundMask(), hqClassicKeptMaskColumn),
-		As(raw.buckets(), hqClassicBucketsColumn),
-	).From(materializeHistogramInput(sub, h.Input.RowType()))
-	helpers := hqClassicHelperColumns{keptMask: hqClassicKeptMaskColumn, buckets: hqClassicBucketsColumn}
-	coalescing := newHQClassicWriters(&h, helpers)
-	coalesced := NewQuery().Select(
-		Star(),
-		As(coalescing.bounds(), hqClassicBoundsColumn),
-		As(coalescing.cum(), hqClassicCumColumn),
-	).From(Subquery(scanned))
-	helpers.bounds, helpers.cum = hqClassicBoundsColumn, hqClassicCumColumn
-	counted := NewQuery().Select(
-		Star(),
-		As(newHQClassicWriters(&h, helpers).observations(), hqClassicObservationsColumn),
-	).From(Subquery(coalesced))
-	helpers.observations = hqClassicObservationsColumn
 
 	var valued *QueryBuilder
 	if h.UseNativeQuantileAggregate {
-		rawValues := NewQuery().Select(Star(), As(sharedPrometheusQuantilesAggregate(&h, q.Levels, helpers), hqLevelsRawColumn)).From(Subquery(counted))
-		valued = NewQuery().Select(Star(), As(sharedPrometheusQuantilesValues(&h, q.Levels, helpers), hqLevelsColumn)).From(Subquery(rawValues))
+		rawValues := NewQuery().Select(Star(), As(sharedPrometheusQuantilesAggregate(h, q.Levels, helpers), hqLevelsRawColumn)).From(Subquery(counted))
+		valued = NewQuery().Select(Star(), As(sharedPrometheusQuantilesValues(h, q.Levels, helpers), hqLevelsColumn)).From(Subquery(rawValues))
 	} else {
 		values := make([]Frag, len(q.Levels))
 		for i, level := range q.Levels {
-			levelHistogram := h
+			levelHistogram := *h
 			levelHistogram.Phi, levelHistogram.PhiExpr = level.Phi, nil
 			values[i] = histogramQuantileValueFrag(&levelHistogram, helpers)
 		}
@@ -170,19 +140,13 @@ func aggregatePhi(phi float64) float64 {
 
 func sharedPrometheusQuantilesValues(h *chplan.HistogramQuantile, levels []chplan.HistogramQuantileLevel, helpers hqClassicHelperColumns) Frag {
 	w := newHQClassicWriters(h, helpers)
-	nan, negInf, posInf := verbatim("nan"), verbatim("-inf"), verbatim("inf")
+	nan := verbatim("nan")
 	values := make([]Frag, len(levels))
 	for i, level := range levels {
-		value := Subscript(Col(hqLevelsRawColumn), InlineLit(i+1))
-		switch {
-		case math.IsNaN(level.Phi):
-			value = nan
-		case level.Phi < 0:
-			value = negInf
-		case level.Phi > 1:
-			value = posInf
-		}
-		values[i] = w.emptyLadderNaN(nan, value)
+		levelHistogram := *h
+		levelHistogram.Phi, levelHistogram.PhiExpr = level.Phi, nil
+		raw := Subscript(Col(hqLevelsRawColumn), InlineLit(i+1))
+		values[i] = hqPhiDomain(&levelHistogram, w, w.emptyLadderNaN(nan, raw))
 	}
 	return Array(values...)
 }

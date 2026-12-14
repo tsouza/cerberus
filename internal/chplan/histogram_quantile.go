@@ -1,8 +1,9 @@
 package chplan
 
 // HistogramQuantile is the lowered form of PromQL's
-// `histogram_quantile(phi, <classic-histogram-selector>)` against the
-// OTel-CH classic-histogram table.
+// `histogram_quantile(phi, <classic-histogram-selector>)` — and, with
+// Fraction set, of `histogram_fraction(lower, upper, <classic buckets>)` —
+// against the OTel-CH classic-histogram table.
 //
 // In the OTel-CH schema, a single histogram row holds the bucket counts
 // (BucketCountsColumn, Array(UInt64)) parallel to the explicit upper
@@ -20,20 +21,26 @@ package chplan
 //     over the classic-histogram table; for `sum by(...)` aggregation,
 //     a chplan.Aggregate that element-wise-sums the arrays via
 //     `sumForEach` and groups by GroupBy).
-//   - BucketCountsColumn is PER-BUCKET and non-negative by default, and
-//     the emitter cumulates it itself with arrayCumSum, which over
-//     non-negative elements is monotone non-decreasing by construction.
-//     That invariant is what makes Prometheus's
-//     ensureMonotonicAndIgnoreSmallDeltas repair unreachable in that mode.
-//     BucketCountsCumulative flips the contract for Inputs that already
-//     carry a per-`le` ladder — see its own doc.
+//   - BucketCountsColumn is PER-BUCKET by default, and the emitter
+//     cumulates it itself with arrayCumSum. BucketCountsCumulative flips
+//     the contract for Inputs that already carry a per-`le` ladder — see
+//     its own doc.
+//   - Whatever the input mode, the emitter prepares the ladder the way
+//     Prometheus's BucketQuantile does (promql/quantile.go): it coalesces
+//     equal bounds, then applies ensureMonotonicAndIgnoreSmallDeltas — the
+//     monotonic repair that also snaps a rung within a relative 1e-12 of
+//     the one below it — and reads the observation total off the repaired
+//     top rung. A producer hands over its ladder as it is: per-bucket
+//     counts that went negative through a rate, a merged ladder whose
+//     independently folded rungs dip, and float-evaluated rungs all reach
+//     the repair. A ladder without its +Inf rung reaches the node as one
+//     with no observations (empty arrays), which the emitter answers NaN.
 //   - Phi is a scalar literal; PhiExpr is the computed-phi sibling
 //     (typically a ScalarSubquery built from `scalar(<vector>)`) and
-//     takes precedence over Phi at emit time. The emitter adds a
-//     leading `isNaN(phi) → nan` branch on the PhiExpr path — a
-//     runtime-computed phi can be NaN (PromQL `scalar()` over a 0- or
-//     multi-series vector) and Prom's bucketQuantile returns NaN for
-//     a NaN phi.
+//     takes precedence over Phi at emit time. A phi outside [0, 1] or NaN
+//     answers -Inf / +Inf / NaN before the ladder is read, as
+//     BucketQuantile does; a literal phi's answer is resolved at emit
+//     time and a computed phi's at run time.
 //   - GroupBy + GroupByAliases match the wrapping Aggregate / Project
 //     contract used elsewhere in the metrics pipeline (PromQL aggregations
 //     drop __name__; the Sample wrapping is the caller's responsibility).
@@ -43,7 +50,7 @@ package chplan
 //
 // The chsql emitter renders the interpolation as a CH expression chain
 // over arrayCumSum / arrayFirstIndex with the standard edge cases
-// (phi >= 1, phi <= 0, empty, overflow into the +Inf bucket).
+// (phi outside [0, 1], empty, overflow into the +Inf bucket).
 type HistogramQuantile struct {
 	Input Node
 	Phi   float64
@@ -63,23 +70,24 @@ type HistogramQuantile struct {
 	// whose ExplicitBounds differ is only well-defined in the cumulative
 	// domain (a per-bucket count means nothing without the layout it was
 	// measured against), so the merge projection emits a ladder over the
-	// union of bounds. Because that ladder is derived per `le` rather
-	// than accumulated from non-negative counts, the producer owes
-	// Prometheus's ensureMonotonicAndIgnoreSmallDeltas repair — a prefix
-	// maximum — BEFORE this node sees the array. The emitter then reads
-	// the total off the repaired top rung, so total and ladder cannot
-	// disagree (see the note in chsql.histogramQuantileValueFrag).
+	// union of bounds. A run of equal bounds in a cumulative ladder is
+	// one bucket holding the SUM of the run's counts, as Prometheus's
+	// coalesceBuckets adds them (`le="1"` and `le="1.0"` are two series of
+	// one bucket); in a per-bucket array it is one layout entry listed
+	// twice, and the run keeps its first rung.
 	BucketCountsCumulative bool
 
 	// BucketCountsSigned declares that the cumulative ladder holds
 	// evaluated float samples — the `le`-labelled samples of an ordinary
 	// float expression, reassembled per series — whose counts may be
-	// negative or NaN (`delta`, `deriv`, negation, …). Only meaningful
-	// with BucketCountsCumulative. A ladder whose total sits below
-	// phi * total has no rung reaching the rank; the emitter then answers
-	// from the trailing +Inf rung, as Prometheus's bucketQuantile does.
-	// Ladders folded from per-bucket counts are non-negative, never reach
-	// that case, and leave this false.
+	// negative or NaN (`delta`, `deriv`, negation, `0 / 0`, …). Only
+	// meaningful with BucketCountsCumulative. The emitter's own kernel
+	// answers such a ladder as Prometheus's BucketQuantile does; the
+	// lowering keeps it off ClickHouse's native rank walk
+	// (UseNativeQuantileAggregate), whose linear scan parts from
+	// BucketQuantile's binary search at a NaN rung. Ladders folded from
+	// per-bucket counts, or from rates of them, are non-negative and finite,
+	// and leave this false.
 	BucketCountsSigned bool
 
 	// GroupBy + GroupByAliases name the per-series projection from the
@@ -100,6 +108,14 @@ type HistogramQuantile struct {
 	AttributesColumn string
 	TimestampColumn  string
 
+	// Fraction, when set, makes the node answer Prometheus's BucketFraction
+	// (promql/quantile.go) between Fraction.Lower and Fraction.Upper instead
+	// of a quantile, over the same prepared ladder: coalesced like the
+	// quantile's, without the monotonic repair, which BucketFraction does
+	// not apply. Phi and PhiExpr are ignored, and UseNativeQuantileAggregate
+	// must be false: ClickHouse has no native fraction aggregate.
+	Fraction *HistogramFraction
+
 	// UseNativeQuantileAggregate selects the ClickHouse-native
 	// quantilePrometheusHistogram(phi)(le, cum) rank-walk aggregate instead
 	// of the hand-rolled arrayCumSum / arrayFirstIndex interpolation chain
@@ -111,6 +127,21 @@ type HistogramQuantile struct {
 	// is eligible (unlike the timeSeries*ToGrid family there is no per-shape
 	// fallback), so the field is a plain bool rather than a node-type split.
 	UseNativeQuantileAggregate bool
+}
+
+// HistogramFraction carries histogram_fraction's two bounds, each a
+// literal or a computed scalar expression.
+type HistogramFraction struct {
+	Lower Expr
+	Upper Expr
+}
+
+// Equal reports whether f and o carry equal bounds; two nil values are equal.
+func (f *HistogramFraction) Equal(o *HistogramFraction) bool {
+	if f == nil || o == nil {
+		return f == o
+	}
+	return f.Lower.Equal(o.Lower) && f.Upper.Equal(o.Upper)
 }
 
 func (*HistogramQuantile) planNode() {}
@@ -126,6 +157,9 @@ func (h *HistogramQuantile) Equal(other Node) bool {
 		return false
 	}
 	if h.PhiExpr != nil && !h.PhiExpr.Equal(o.PhiExpr) {
+		return false
+	}
+	if !h.Fraction.Equal(o.Fraction) {
 		return false
 	}
 	if h.Phi != o.Phi ||
