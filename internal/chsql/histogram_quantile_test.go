@@ -207,12 +207,14 @@ func TestHistogramQuantileValueFrag_EmptyLadderGuardFollowsTheLadder(t *testing.
 // result's series-order sort, which cost the range quantile over a bare
 // bucket selector CPU time on 26.8 and every small statement a fixed
 // 0.1-0.5 MiB, and bounded no memory the empty-ladder factor had not
-// already bounded (#4529).
+// already bounded (#4529). The interpolating kernel's own boundary sits
+// beneath that SELECT: `Value` reads the staged helpers off it
+// (hqClassicPrepared.materialize).
 func TestEmitHistogramQuantile_AnswerIsTheKernelSelect(t *testing.T) {
 	t.Parallel()
 	const (
 		outer    = "SELECT `Attributes` AS `AttrsAlias`, "
-		answered = " AS `Value` FROM (SELECT *, "
+		answered = " AS `Value` FROM (SELECT `_cerb_histogram_input`.1 AS "
 	)
 	for _, native := range []bool{false, true} {
 		for _, cumulative := range []bool{false, true} {

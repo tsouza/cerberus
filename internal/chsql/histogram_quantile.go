@@ -111,7 +111,7 @@ func (e *emitter) emitHistogramQuantile(h *chplan.HistogramQuantile) error {
 				As(w.fractionIdx(h.Fraction.Lower), hqClassicLowerIdxColumn),
 				As(w.fractionIdx(h.Fraction.Upper), hqClassicUpperIdxColumn),
 			).
-			From(Subquery(prepared))
+			From(Subquery(prepared.query))
 		lower, _, _ := hqScalar(h.Fraction.Lower)
 		upper, _, _ := hqScalar(h.Fraction.Upper)
 		ranked := NewQuery().
@@ -120,7 +120,7 @@ func (e *emitter) emitHistogramQuantile(h *chplan.HistogramQuantile) error {
 				As(w.fractionRank(lower, Col(hqClassicLowerIdxColumn)), hqClassicLowerRankColumn),
 				As(w.fractionRank(upper, Col(hqClassicUpperIdxColumn)), hqClassicUpperRankColumn),
 			).
-			From(Subquery(indexed))
+			From(prepared.materialize(indexed, hqClassicLowerIdxColumn, hqClassicUpperIdxColumn))
 		helpers.lowerRank, helpers.upperRank = hqClassicLowerRankColumn, hqClassicUpperRankColumn
 		sb, value = NewQuery().From(Subquery(ranked)), histogramFractionValueFrag(h, helpers)
 	} else {
@@ -128,9 +128,9 @@ func (e *emitter) emitHistogramQuantile(h *chplan.HistogramQuantile) error {
 		// total (target = phi * observations).
 		indexed := NewQuery().
 			Select(Star(), As(newHQClassicWriters(h, helpers).idx(), hqClassicIdxColumn)).
-			From(Subquery(prepared))
+			From(Subquery(prepared.query))
 		helpers.idx = hqClassicIdxColumn
-		sb, value = NewQuery().From(Subquery(indexed)), histogramQuantileValueFrag(h, helpers)
+		sb, value = NewQuery().From(prepared.materialize(indexed, hqClassicIdxColumn)), histogramQuantileValueFrag(h, helpers)
 	}
 	for i, g := range h.GroupBy {
 		expr := g
@@ -144,13 +144,42 @@ func (e *emitter) emitHistogramQuantile(h *chplan.HistogramQuantile) error {
 	return e.emitSelect(sb)
 }
 
+// hqClassicPrepared is the ladder preparation classicLadderStages stages:
+// the query whose rows carry it, and the columns each row carries — the
+// input row's own, then every helper column, in stage order.
+type hqClassicPrepared struct {
+	query *QueryBuilder
+	row   chplan.Schema
+}
+
+// materialize makes stage — a query over the prepared rows that adds the
+// named columns — an execution boundary (materializeHistogramInput), so its
+// consumers read every prepared and added column as a value computed once.
+//
+// Without the boundary ClickHouse folds the stages into the consumer's
+// expression, and its short-circuit evaluation then computes each array walk
+// separately inside every if() branch that reads it: the repair fold and the
+// rank search run once per branch rather than once per row.
+func (p hqClassicPrepared) materialize(stage *QueryBuilder, added ...string) Frag {
+	return materializeHistogramInput(Subquery(stage), p.rowWith(added))
+}
+
+// rowWith returns p's row followed by one column per added name.
+func (p hqClassicPrepared) rowWith(added []string) chplan.Schema {
+	row := chplan.Schema{Columns: append([]chplan.Column(nil), p.row.Columns...)}
+	for _, name := range added {
+		row.Columns = append(row.Columns, chplan.Column{Name: name})
+	}
+	return row
+}
+
 // classicLadderStages resolves h's bucket columns off its input and stages
 // the ladder preparation every classic-bucket kernel reads — the
 // interpolating quantile, the native rank-walk aggregate, the plural
 // quantiles and the fraction — so each reads one preparation rather than
 // a copy of it. owner names the plan node in error messages. It returns
-// the query whose rows carry the prepared columns, h with its bucket
-// columns resolved, and the helper set naming those columns.
+// the prepared rows, h with its bucket columns resolved, and the helper set
+// naming the prepared columns.
 //
 // The stages follow BucketQuantile (promql/quantile.go) in order:
 //
@@ -160,17 +189,19 @@ func (e *emitter) emitHistogramQuantile(h *chplan.HistogramQuantile) error {
 //  3. ensureMonotonicAndIgnoreSmallDeltas over that ladder, for a quantile
 //     only: BucketFraction reads the coalesced ladder unrepaired;
 //  4. the observation total, the top rung of the ladder stage 3 left.
-func (e *emitter) classicLadderStages(owner string, h *chplan.HistogramQuantile) (*QueryBuilder, *chplan.HistogramQuantile, hqClassicHelperColumns, error) {
+//
+// The last stage is an execution boundary (hqClassicPrepared.materialize).
+func (e *emitter) classicLadderStages(owner string, h *chplan.HistogramQuantile) (hqClassicPrepared, *chplan.HistogramQuantile, hqClassicHelperColumns, error) {
 	if h.Input == nil {
-		return nil, nil, hqClassicHelperColumns{}, fmt.Errorf("%w: %s.Input is nil", ErrUnsupported, owner)
+		return hqClassicPrepared{}, nil, hqClassicHelperColumns{}, fmt.Errorf("%w: %s.Input is nil", ErrUnsupported, owner)
 	}
 	counts, err := histogramFieldChildColumn(owner, h.Input, chplan.HistogramFieldBucketCounts, false)
 	if err != nil {
-		return nil, nil, hqClassicHelperColumns{}, err
+		return hqClassicPrepared{}, nil, hqClassicHelperColumns{}, err
 	}
 	bounds, err := histogramFieldChildColumn(owner, h.Input, chplan.HistogramFieldExplicitBounds, false)
 	if err != nil {
-		return nil, nil, hqClassicHelperColumns{}, err
+		return hqClassicPrepared{}, nil, hqClassicHelperColumns{}, err
 	}
 	resolved := *h
 	resolved.BucketCountsColumn = counts
@@ -178,7 +209,7 @@ func (e *emitter) classicLadderStages(owner string, h *chplan.HistogramQuantile)
 	h = &resolved
 	sub, err := e.subqueryFrag(h.Input)
 	if err != nil {
-		return nil, nil, hqClassicHelperColumns{}, err
+		return hqClassicPrepared{}, nil, hqClassicHelperColumns{}, err
 	}
 
 	raw := newHQClassicWriters(h, hqClassicHelperColumns{})
@@ -215,7 +246,18 @@ func (e *emitter) classicLadderStages(owner string, h *chplan.HistogramQuantile)
 		Select(Star(), As(newHQClassicWriters(h, helpers).observations(), hqClassicObservationsColumn)).
 		From(Subquery(ladder))
 	helpers.observations = hqClassicObservationsColumn
-	return counted, h, helpers, nil
+
+	input := hqClassicPrepared{row: h.Input.RowType()}
+	added := []string{hqClassicKeptMaskColumn, hqClassicBucketsColumn, hqClassicBoundsColumn, hqClassicLadderColumn}
+	if h.Fraction == nil {
+		added = append(added, hqClassicCumColumn)
+	}
+	added = append(added, hqClassicObservationsColumn)
+	prepared := hqClassicPrepared{
+		query: NewQuery().Select(Star()).From(input.materialize(counted, added...)),
+		row:   input.rowWith(added),
+	}
+	return prepared, h, helpers, nil
 }
 
 // histogramQuantileValueFrag returns the Frag that renders the per-row

@@ -13,7 +13,7 @@ func (e *emitter) emitHistogramQuantileRankWalkNative(h *chplan.HistogramQuantil
 	if err != nil {
 		return err
 	}
-	query := NewQuery().From(Subquery(counted))
+	query := NewQuery().From(Subquery(counted.query))
 	for i, group := range resolved.GroupBy {
 		alias := ""
 		if i < len(resolved.GroupByAliases) {

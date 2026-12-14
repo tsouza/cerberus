@@ -30,16 +30,28 @@ func (e *emitter) emitHistogramQuantiles(q *chplan.HistogramQuantiles) error {
 
 	var valued *QueryBuilder
 	if h.UseNativeQuantileAggregate {
-		rawValues := NewQuery().Select(Star(), As(sharedPrometheusQuantilesAggregate(h, q.Levels, helpers), hqLevelsRawColumn)).From(Subquery(counted))
+		rawValues := NewQuery().Select(Star(), As(sharedPrometheusQuantilesAggregate(h, q.Levels, helpers), hqLevelsRawColumn)).From(Subquery(counted.query))
 		valued = NewQuery().Select(Star(), As(sharedPrometheusQuantilesValues(h, q.Levels, helpers), hqLevelsColumn)).From(Subquery(rawValues))
 	} else {
-		values := make([]Frag, len(q.Levels))
+		// Each level's rank-walk stop index in its own column, staged behind
+		// an execution boundary like the singular kernel's, then each
+		// level's interpolation over its own index.
+		levelHistograms := make([]chplan.HistogramQuantile, len(q.Levels))
+		idxColumns := make([]string, len(q.Levels))
+		indexed := NewQuery().Select(Star()).From(Subquery(counted.query))
 		for i, level := range q.Levels {
-			levelHistogram := *h
-			levelHistogram.Phi, levelHistogram.PhiExpr = level.Phi, nil
-			values[i] = histogramQuantileValueFrag(&levelHistogram, helpers)
+			levelHistograms[i] = *h
+			levelHistograms[i].Phi, levelHistograms[i].PhiExpr = level.Phi, nil
+			idxColumns[i] = hqClassicIdxColumn + "_" + strconv.Itoa(i)
+			indexed.Select(As(newHQClassicWriters(&levelHistograms[i], helpers).idx(), idxColumns[i]))
 		}
-		valued = NewQuery().Select(Star(), As(Array(values...), hqLevelsColumn)).From(Subquery(counted))
+		values := make([]Frag, len(q.Levels))
+		for i := range q.Levels {
+			levelHelpers := helpers
+			levelHelpers.idx = idxColumns[i]
+			values[i] = histogramQuantileValueFrag(&levelHistograms[i], levelHelpers)
+		}
+		valued = NewQuery().Select(Star(), As(Array(values...), hqLevelsColumn)).From(counted.materialize(indexed, idxColumns...))
 	}
 
 	return e.emitSelect(hqLevelRows(valued, hqLevelGrouping{
