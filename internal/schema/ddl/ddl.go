@@ -921,7 +921,21 @@ func (c Config) Validate() error {
 // The configured database is created first (CREATE DATABASE IF NOT EXISTS) so
 // the fully-qualified `<database>.<table>` CREATE statements that follow never
 // fail against a non-existent database — the cold-cluster bootstrap path.
+//
+// ApplyWithConfig is ApplyWithFollowUp without running its FollowUp. The
+// ALTERs that FollowUp holds are added by the next apply that finds no
+// MetricName mutation running on their table.
 func ApplyWithConfig(ctx context.Context, conn driver.Conn, cfg Config, signals []Signal) error {
+	_, err := ApplyWithFollowUp(ctx, conn, cfg, signals)
+	return err
+}
+
+// ApplyWithFollowUp applies the schema like ApplyWithConfig and returns the
+// ALTERs the apply deferred until a MetricName retype's mutation finishes
+// (see metric_name_type.go). The apply itself never waits on that mutation;
+// the caller runs FollowUp.Run in the background to add them. The FollowUp is
+// empty when ApplyWithFollowUp returns an error.
+func ApplyWithFollowUp(ctx context.Context, conn driver.Conn, cfg Config, signals []Signal) (FollowUp, error) {
 	cfg = cfg.withDefaults()
 	// Validate the config eagerly — BEFORE the empty-signals short-circuit —
 	// so a misconfiguration is rejected regardless of which signals are
@@ -929,20 +943,20 @@ func ApplyWithConfig(ctx context.Context, conn driver.Conn, cfg Config, signals 
 	// of the nil-conn no-op path below; doing it here means a misconfiguration
 	// can't hide behind a zero-signal call.
 	if err := cfg.Validate(); err != nil {
-		return err
+		return FollowUp{}, err
 	}
 	// No signals requested → no tables to create → no database needed. Return
 	// before touching conn so an empty-selector caller (and the nil-conn no-op
 	// contract its tests pin) never issues a stray CREATE DATABASE.
 	if len(signals) == 0 {
-		return nil
+		return FollowUp{}, nil
 	}
 	// Create the database first (unless it's externally managed) so the
 	// fully-qualified `<database>.<table>` table creates never fail against a
 	// non-existent database.
 	if !cfg.SkipDatabaseCreate {
 		if err := conn.Exec(ctx, renderCreateDatabase(cfg)); err != nil {
-			return fmt.Errorf("ddl: create database %s: %w", cfg.Database, err)
+			return FollowUp{}, fmt.Errorf("ddl: create database %s: %w", cfg.Database, err)
 		}
 	}
 	// The Nested column TTL guard runs ahead of the traces DDL. It strips a
@@ -951,6 +965,7 @@ func ApplyWithConfig(ctx context.Context, conn driver.Conn, cfg Config, signals 
 	// skips the traces DDL alone and is returned once the other signals'
 	// DDL has run, so a traces-only problem never holds back metrics or logs.
 	var refused error
+	held := FollowUp{cfg: cfg, poll: followUpPollInterval}
 	for _, s := range signals {
 		if s == Traces {
 			if err := guardNestedColumnTTL(ctx, conn, cfg); err != nil {
@@ -958,11 +973,16 @@ func ApplyWithConfig(ctx context.Context, conn driver.Conn, cfg Config, signals 
 				continue
 			}
 		}
-		if err := applySignal(ctx, conn, cfg, s); err != nil {
-			return errors.Join(err, refused)
+		deferred, err := applySignal(ctx, conn, cfg, s)
+		if err != nil {
+			return FollowUp{}, errors.Join(err, refused)
 		}
+		held.tables = append(held.tables, deferred...)
 	}
-	return refused
+	if refused != nil {
+		return FollowUp{}, refused
+	}
+	return held, nil
 }
 
 // RenderAll returns, in execution order, the CREATE statements
@@ -980,7 +1000,8 @@ func ApplyWithConfig(ctx context.Context, conn driver.Conn, cfg Config, signals 
 //   - the metrics MetricName check (metric_name_type.go) renders nothing, but
 //     ApplyWithConfig may run a MODIFY COLUMN there, on a merge()-unioned
 //     metrics table whose MetricName type differs from the other unioned
-//     tables'.
+//     tables', and defers a ReplicatedMergeTree table's ALTERs while a
+//     MetricName mutation rewrites it.
 //
 // On a server where neither step finds anything to do, the two run the same
 // statements: TestRenderAll_MatchesApply runs ApplyWithConfig against a
@@ -1040,18 +1061,24 @@ func renderCreateDatabase(cfg Config) string {
 	return stmt.SQL()
 }
 
-// applySignal renders + executes the DDL statements for one signal.
+// applySignal renders + executes the DDL statements for one signal, and
+// returns the metrics tables whose ALTERs the MetricName check deferred.
 // Statement order within a signal matches the upstream exporter — for
 // Traces in particular the lookup table must precede the materialized
 // view (the MV references it).
-func applySignal(ctx context.Context, conn driver.Conn, cfg Config, s Signal) error {
+func applySignal(ctx context.Context, conn driver.Conn, cfg Config, s Signal) ([]deferredTable, error) {
 	plan, err := planSignal(cfg, s)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	var check *metricNameReconcile
 	for i, stmt := range plan.stmts {
-		if i == plan.checkAt {
-			plan.runMetricNameCheck(ctx, conn, cfg)
+		if i == plan.checkAt && plan.metricNameCheck != nil {
+			check = plan.metricNameCheck.begin(ctx, conn, cfg)
+		}
+		if table := plan.altered(i); check.defers(table) {
+			check.deferStatement(table, stmt)
+			continue
 		}
 		execCtx := ctx
 		if s == Metrics && cfg.DownsampleTierEnabled && isDownsampleTierDDL(cfg, stmt) {
@@ -1066,37 +1093,42 @@ func applySignal(ctx context.Context, conn driver.Conn, cfg Config, s Signal) er
 		if s == Logs && cfg.TextIndexEnabled && stmt == renderAddBodyTextIndex(physicalTableConfig(cfg, Logs)) {
 			hasTextIndex, probeErr := logsBodyTextIndexExists(ctx, conn, cfg)
 			if probeErr != nil {
-				return fmt.Errorf("ddl: inspect logs body text index: %w", probeErr)
+				return nil, fmt.Errorf("ddl: inspect logs body text index: %w", probeErr)
 			}
 			if hasTextIndex {
 				continue
 			}
 		}
-		if err := conn.Exec(execCtx, stmt); err != nil {
-			// A column-statistics ALTER (issue #2766) can be legitimately
-			// REFUSED by the connected server — ClickHouse Cloud supports no
-			// statistics at all — and that refusal must not fail the whole
-			// signal's apply (nor, via setupSchema's retry loop, wedge
-			// /readyz "pending" forever on a Cloud deployment). Every other
-			// statement in this slice is either a CREATE the boot path
-			// genuinely cannot proceed without, or an idempotent ALTER
-			// ClickHouse Cloud DOES support (ADD PROJECTION / ADD INDEX), so
-			// this check is scoped tightly enough that it can run
-			// unconditionally over every exec error rather than needing to
-			// know in advance which statement produced it.
-			if isColumnStatisticsUnsupported(err) {
-				slog.Default().Warn(
-					"ddl: column statistics ALTER rejected by server; skipping (unsupported on ClickHouse Cloud — cerberus issue #2766)",
-					"signal", s, "err", err,
-				)
-				continue
-			}
-			return fmt.Errorf("ddl: exec %s: %w", s, err)
+		if err := tolerateUnsupportedStatistics(s, conn.Exec(execCtx, stmt)); err != nil {
+			return nil, fmt.Errorf("ddl: exec %s: %w", s, err)
 		}
 	}
-	if plan.checkAt == len(plan.stmts) {
-		plan.runMetricNameCheck(ctx, conn, cfg)
+	if plan.checkAt == len(plan.stmts) && plan.metricNameCheck != nil {
+		check = plan.metricNameCheck.begin(ctx, conn, cfg)
 	}
+	return check.finish(ctx, conn, cfg), nil
+}
+
+// tolerateUnsupportedStatistics returns err, or nil, after a warning, when
+// err is the server refusing a column-statistics ALTER.
+//
+// A column-statistics ALTER (issue #2766) can be legitimately REFUSED by the
+// connected server — ClickHouse Cloud supports no statistics at all — and
+// that refusal must not fail the whole signal's apply (nor, via setupSchema's
+// retry loop, wedge /readyz "pending" forever on a Cloud deployment). Every
+// other statement of an apply is either a CREATE the boot path genuinely
+// cannot proceed without, or an idempotent ALTER ClickHouse Cloud DOES
+// support (ADD PROJECTION / ADD INDEX), so this check is scoped tightly
+// enough that it can run unconditionally over every exec error rather than
+// needing to know in advance which statement produced it.
+func tolerateUnsupportedStatistics(s Signal, err error) error {
+	if err == nil || !isColumnStatisticsUnsupported(err) {
+		return err
+	}
+	slog.Default().Warn(
+		"ddl: column statistics ALTER rejected by server; skipping (unsupported on ClickHouse Cloud — cerberus issue #2766)",
+		"signal", s, "err", err,
+	)
 	return nil
 }
 
@@ -1244,9 +1276,8 @@ func renderDistributedWrapper(cfg Config, table, localTable string) string {
 // table to already exist, which the preceding CREATE guarantees; it does
 // not care about ALTER ordering).
 //
-// The metrics MetricName check moves from the local tables to the wrappers,
-// after the wrapper CREATEs, and only reports (metricNameReportOnly): see
-// metric_name_type.go.
+// The metrics MetricName check keeps the local plan's tables and position,
+// and also aligns the wrappers with them: see metric_name_type.go.
 func planDataShardedSignal(cfg Config, s Signal) (signalPlan, error) {
 	localCfg, pairs := cfg.dataShardLocalConfig(s)
 	plan, err := planSignal(localCfg, s)
@@ -1254,11 +1285,10 @@ func planDataShardedSignal(cfg Config, s Signal) (signalPlan, error) {
 		return signalPlan{}, err
 	}
 	for _, p := range pairs {
-		plan.stmts = append(plan.stmts, renderDistributedWrapper(cfg, p.original, p.local))
+		plan.add("", renderDistributedWrapper(cfg, p.original, p.local))
 	}
 	if plan.metricNameCheck != nil {
-		plan.metricNameCheck = &metricNameCheck{tables: metricUnionTables(cfg), reportOnly: metricNameReportOnly(cfg)}
-		plan.checkAt = len(plan.stmts)
+		plan.metricNameCheck.wrappers = metricUnionTables(cfg)
 	}
 	return plan, nil
 }
@@ -1268,17 +1298,29 @@ func planDataShardedSignal(cfg Config, s Signal) (signalPlan, error) {
 // before statement checkAt (checkAt == len(stmts) runs it after the last
 // statement). A plan with a nil metricNameCheck ignores checkAt.
 type signalPlan struct {
-	stmts           []string
+	stmts []string
+	// alters names, for each statement of stmts that is an ALTER of a
+	// metrics table, the table it alters; the MetricName check defers those
+	// ALTERs on a table a MetricName mutation is rewriting. It is nil for a
+	// signal without the check.
+	alters          []string
 	metricNameCheck *metricNameCheck
 	checkAt         int
 }
 
-// runMetricNameCheck runs the plan's MetricName check, if it carries one.
-// The check never fails the apply: see metric_name_type.go.
-func (p signalPlan) runMetricNameCheck(ctx context.Context, conn driver.Conn, cfg Config) {
-	if p.metricNameCheck != nil {
-		p.metricNameCheck.run(ctx, conn, cfg)
+// add appends stmt, an ALTER of table, or any other statement when table is
+// "".
+func (p *signalPlan) add(table, stmt string) {
+	p.stmts = append(p.stmts, stmt)
+	p.alters = append(p.alters, table)
+}
+
+// altered returns the table statement i alters, or "".
+func (p signalPlan) altered(i int) string {
+	if i < len(p.alters) {
+		return p.alters[i]
 	}
+	return ""
 }
 
 // renderSignal returns the ordered list of statements for a signal: its plan's
@@ -1308,17 +1350,16 @@ func planSignal(cfg Config, s Signal) (signalPlan, error) {
 	case Metrics:
 		ttl := cfg.ttlExpr("TimeUnix", cfg.TTL.Metrics, cfg.Tiering.Metrics)
 		tmpl := metricsCreateTables(cfg.MetricsTimestampPrecision)
-		stmts := []string{
-			renderMetricsTable(tmpl.Gauge, cfg, cfg.Tables.MetricsGauge, ttl),
-			renderMetricsTable(tmpl.Sum, cfg, cfg.Tables.MetricsSum, ttl),
-			renderMetricsTable(tmpl.Histogram, cfg, cfg.Tables.MetricsHistogram, ttl),
-			renderMetricsTable(tmpl.ExpHistogram, cfg, cfg.Tables.MetricsExpHistogram, ttl),
-			renderMetricsTable(tmpl.Summary, cfg, cfg.Tables.MetricsSummary, ttl),
-		}
+		plan := signalPlan{metricNameCheck: &metricNameCheck{tables: metricUnionTables(cfg)}}
+		plan.add("", renderMetricsTable(tmpl.Gauge, cfg, cfg.Tables.MetricsGauge, ttl))
+		plan.add("", renderMetricsTable(tmpl.Sum, cfg, cfg.Tables.MetricsSum, ttl))
+		plan.add("", renderMetricsTable(tmpl.Histogram, cfg, cfg.Tables.MetricsHistogram, ttl))
+		plan.add("", renderMetricsTable(tmpl.ExpHistogram, cfg, cfg.Tables.MetricsExpHistogram, ttl))
+		plan.add("", renderMetricsTable(tmpl.Summary, cfg, cfg.Tables.MetricsSummary, ttl))
 		// The MetricName check runs right after the CREATEs, before every
 		// ALTER below: those ALTERs add the catalog projections, and a
 		// projection that reads MetricName blocks the retype.
-		checkAt := len(stmts)
+		plan.checkAt = len(plan.stmts)
 		// Each CREATE is immediately followed by the curated registry's
 		// idempotent ADD PROJECTION ALTERs on the same table — CREATE precedes
 		// ALTER in the slice and applySignal executes sequentially, so an ALTER
@@ -1329,7 +1370,7 @@ func planSignal(cfg Config, s Signal) (signalPlan, error) {
 			// comment) — metadataProjection's body widens for it alone.
 			hasMonotonic := table == cfg.Tables.MetricsSum
 			for _, p := range metricCatalogProjections {
-				stmts = append(stmts, renderAddMetricProjection(cfg, table, p, hasMonotonic))
+				plan.add(table, renderAddMetricProjection(cfg, table, p, hasMonotonic))
 			}
 		}
 		// The AggregationTemporality skip index applies only to the two
@@ -1341,7 +1382,7 @@ func planSignal(cfg Config, s Signal) (signalPlan, error) {
 		// native/fan-out routing path today (see #1628's scope note), so
 		// indexing it would add write-path cost the read side never spends.
 		for _, table := range []string{cfg.Tables.MetricsSum, cfg.Tables.MetricsHistogram} {
-			stmts = append(stmts, renderAddTemporalityIndex(cfg, table))
+			plan.add(table, renderAddTemporalityIndex(cfg, table))
 		}
 		// The DELTA-prefix aggregate table + its materialized view (cerberus
 		// issue #2389) are entirely opt-in and entirely cerberus-authored — no
@@ -1349,11 +1390,8 @@ func planSignal(cfg Config, s Signal) (signalPlan, error) {
 		// CREATE precedes the MV (which references it in its TO clause) the
 		// same way the traces lookup table precedes its own MV.
 		if cfg.DeltaPrefixEnabled {
-			stmts = append(
-				stmts,
-				renderDeltaPrefixTable(cfg),
-				renderDeltaPrefixView(cfg),
-			)
+			plan.add("", renderDeltaPrefixTable(cfg))
+			plan.add("", renderDeltaPrefixView(cfg))
 		}
 		// The downsampled long-range tier (cerberus issue #2751) is entirely
 		// opt-in and entirely cerberus-authored, the same shape as the
@@ -1364,13 +1402,10 @@ func planSignal(cfg Config, s Signal) (signalPlan, error) {
 		// physical tables — see renderDownsampleTierGaugeView's own doc for
 		// why an identically-configured pair skips it.
 		if cfg.DownsampleTierEnabled {
-			stmts = append(
-				stmts,
-				renderDownsampleTierTable(cfg),
-				renderDownsampleTierView(cfg),
-			)
+			plan.add("", renderDownsampleTierTable(cfg))
+			plan.add("", renderDownsampleTierView(cfg))
 			if cfg.Tables.MetricsGauge != cfg.Tables.MetricsSum {
-				stmts = append(stmts, renderDownsampleTierGaugeView(cfg))
+				plan.add("", renderDownsampleTierGaugeView(cfg))
 			}
 		}
 		// Column statistics (issue #2766) trail every other metrics
@@ -1379,9 +1414,11 @@ func planSignal(cfg Config, s Signal) (signalPlan, error) {
 		// index trails the projections: each ALTER targets a table a
 		// preceding statement in this slice already created.
 		if cfg.ColumnStatisticsEnabled {
-			stmts = append(stmts, renderMetricsColumnStatistics(cfg)...)
+			for _, a := range renderMetricsColumnStatistics(cfg) {
+				plan.add(a.table, a.stmt)
+			}
 		}
-		return signalPlan{stmts: stmts, metricNameCheck: &metricNameCheck{tables: metricUnionTables(cfg), reportOnly: metricNameReportOnly(cfg)}, checkAt: checkAt}, nil
+		return plan, nil
 	case Logs:
 		logs, err := renderLogsTable(cfg)
 		if err != nil {
@@ -2965,7 +3002,7 @@ func renderAddColumnStatistics(cfg Config, table string, columns, types []string
 // exp_histogram carries it but sits outside every temporality-aware routing
 // path, so statistics on it would only tax writes for a column no read path
 // ever filters.
-func renderMetricsColumnStatistics(cfg Config) []string {
+func renderMetricsColumnStatistics(cfg Config) []tableAlter {
 	tables := []string{
 		cfg.Tables.MetricsGauge,
 		cfg.Tables.MetricsSum,
@@ -2973,16 +3010,22 @@ func renderMetricsColumnStatistics(cfg Config) []string {
 		cfg.Tables.MetricsExpHistogram,
 		cfg.Tables.MetricsSummary,
 	}
-	stmts := make([]string, 0, len(tables)+2)
+	alters := make([]tableAlter, 0, len(tables)+2)
 	for _, table := range tables {
-		stmts = append(stmts, renderAddColumnStatistics(cfg, table,
-			[]string{metricServiceNameColumn, metricNameColumn}, stringStatTypes))
+		alters = append(alters, tableAlter{table, renderAddColumnStatistics(cfg, table,
+			[]string{metricServiceNameColumn, metricNameColumn}, stringStatTypes)})
 	}
 	for _, table := range []string{cfg.Tables.MetricsSum, cfg.Tables.MetricsHistogram} {
-		stmts = append(stmts, renderAddColumnStatistics(cfg, table,
-			[]string{aggregationTemporalityColumn}, numericMinMaxUniqStatTypes))
+		alters = append(alters, tableAlter{table, renderAddColumnStatistics(cfg, table,
+			[]string{aggregationTemporalityColumn}, numericMinMaxUniqStatTypes)})
 	}
-	return stmts
+	return alters
+}
+
+// tableAlter is an ALTER statement and the table it alters.
+type tableAlter struct {
+	table string
+	stmt  string
 }
 
 // renderLogsColumnStatistics returns the curated ADD STATISTICS ALTERs for

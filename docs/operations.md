@@ -3785,20 +3785,38 @@ The practical contract for adopters:
   exporter's declare `String`. The read path unions those three tables
   through `merge()` and filters `MetricName` in `PREWHERE`, which ClickHouse
   rejects with code 182 (`ILLEGAL_PREWHERE`) while their types differ. The
-  schema apply checks the three right after its metrics `CREATE`s:
+  schema apply checks the three right after its metrics `CREATE`s. Under
+  the experimental data sharding (`CERBERUS_CH_DATA_SHARDS` above 1) it
+  checks the three `<table>_local` tables. With `CERBERUS_SCHEMA_CLUSTER` set it reads every
+  host's tables through `clusterAllReplicas`, which needs
+  `GRANT REMOTE ON *.* TO <cerberus user>`.
   - When their types differ, the target is the type most of them carry (a
     tie goes to gauge, then sum, then histogram).
   - A table with another type is retyped to the target only when all of
     these hold:
-    - the layout is single-node: `CERBERUS_CH_DATA_SHARDS` is at most 1,
-      `CERBERUS_SCHEMA_DATABASE_REPLICATED` is off, `CERBERUS_SCHEMA_CLUSTER`
-      is empty, `CERBERUS_SCHEMA_TABLE_ENGINE` is not a `Replicated*` engine, and
-      the table itself is a plain `MergeTree`;
+    - every host reports the table with one type and one engine, and that
+      engine is `MergeTree` or `ReplicatedMergeTree`;
     - the change is `String` to `LowCardinality(String)` or back;
-    - no projection and no skip index on the table reads `MetricName`.
-  - The retype is a type-only `MODIFY COLUMN` sent with `alter_sync=0`: the
-    apply does not wait for the mutation that rewrites the column's parts,
-    and queries read the old parts with the new type meanwhile.
+    - no projection and no skip index on the table reads `MetricName`;
+    - no earlier `MetricName` retype is still mutating the table.
+  - The retype is a type-only `MODIFY COLUMN`, sent `ON CLUSTER` where the
+    table's other DDL is, with `alter_sync=0`: the apply does not wait for
+    the mutation that rewrites the column's parts, and queries read the old
+    parts with the new type meanwhile.
+    - On a `MergeTree` table it runs before the table's other `ALTER`s.
+    - On a `ReplicatedMergeTree` table it runs after every other metrics
+      statement, and the apply skips that table's own `ALTER`s (catalog
+      projections, temporality skip index, column statistics). A background
+      follow-up adds them once the mutation has finished on every host.
+      Until then `/info` lists the table under
+      `clickhouse.metricNameRetypesPending` and
+      `cerberus_schema_metric_name_retypes_pending` counts it. Readiness
+      does not wait for it.
+    - An apply that finds a `ReplicatedMergeTree` union table still being
+      rewritten by a `MetricName` mutation, after a restart, does not retype
+      it again and skips its `ALTER`s the same way.
+  - Under data sharding, once the three `_local` tables carry one type, each
+    `Distributed` wrapper whose `MetricName` type differs is retyped to it.
   - Any other table with another type is left as it is, and the apply logs
     one warning, `ddl: the metrics tables unioned through merge() have
     different MetricName types, and cerberus left them unchanged`, naming
@@ -3808,13 +3826,28 @@ The practical contract for adopters:
     readiness is unaffected, and the logs and traces DDL still runs.
   - The exponential-histogram and summary tables are never checked or
     retyped.
-  - Under data sharding the check reads the `Distributed` wrappers after
-    creating them.
 
 #### Repairing mixed `MetricName` types
 
-Run this when the apply warns that the metrics tables' `MetricName` types
-differ. The examples use database `otel`, the default table names, and
+The schema apply retypes the safe cases itself on every layout. Run this
+procedure only when the apply warns that the metrics tables' `MetricName`
+types differ and names a table it left, for one of these reasons:
+
+- `read by projection …` or `read by skip index …`: a projection or a skip
+  index on the table reads `MetricName`;
+- `only String and LowCardinality(String) are retyped`: the table or the
+  target has another type;
+- `<engine> engine, report only`: the table's engine is neither `MergeTree`
+  nor `ReplicatedMergeTree`;
+- `hosts disagree on its type` or `hosts disagree on its engine`;
+- `a MetricName mutation is still running on it` with a type other than the
+  target;
+- `retype failed: …`;
+- the check could not read the tables at all
+  (`could not inspect the metrics tables' MetricName types`), for example
+  without the `REMOTE` grant `clusterAllReplicas` needs.
+
+The examples use database `otel`, the default table names, and
 `otel_metrics_sum` as the table to retype to `LowCardinality(String)`; use
 the table and target type the warning names.
 
@@ -3886,8 +3919,9 @@ In a `Replicated` database (`CERBERUS_SCHEMA_DATABASE_REPLICATED=true`),
 run the statements without `ON CLUSTER`; the database replicates them.
 
 Under data sharding, run the steps against `<table>_local` with
-`ON CLUSTER <cluster>`, then retype the `Distributed` wrapper, which holds
-its own copy of the column types:
+`ON CLUSTER <cluster>`. The next schema apply retypes the `Distributed`
+wrappers once the three `_local` tables agree; to retype a wrapper by hand
+instead:
 
 ```sql
 ALTER TABLE otel.otel_metrics_sum ON CLUSTER my_cluster MODIFY COLUMN MetricName LowCardinality(String);
