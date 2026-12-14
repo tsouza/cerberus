@@ -198,11 +198,10 @@ func TestLower_ExpHistogram_SetOpComposes(t *testing.T) {
 	})
 }
 
-// TestLower_ExpHistogram_MixedOrOverForwardedSetOp pins the shape
-// [lowerExpHistogramValuedOrForwardedOperand] (this file) exists for: a
-// mixed `or` whose histogram side is not a plain histogram-valued
-// selector but an `and`/`unless` chain FORWARDING one
-// ([isExpHistogramForwardedThroughSetOp], cerberus issue #2571). No
+// TestLower_ExpHistogram_MixedOrOverForwardedSetOp pins a mixed `or`
+// whose histogram side is not a plain histogram-valued selector but an
+// `and`/`unless` chain FORWARDING one ([expHistogramForwardingSetOp],
+// cerberus issue #2571). No
 // untagged test previously exercised this branch — every existing
 // coverage of the forwarded-through-`or` shape lives in
 // histogram_native_mixed_or_setop_forwarded_chdb_test.go, which is
@@ -211,13 +210,10 @@ func TestLower_ExpHistogram_SetOpComposes(t *testing.T) {
 // against exactly this).
 //
 // The query's LHS, `(latency_exp_hist and up)`, forwards a histogram
-// LHS ([isExpHistogramForwardedThroughSetOp]) over a FLOAT RHS. That RHS
-// is deliberately float, not another histogram selector: an `and`
-// between two histogram-valued operands is itself
-// [isExpHistogramValuedShape] (cerberus issue #2324's [expHistogramSetOp]
-// recognises it directly), which would route through
-// [lowerExpHistogramValuedOrForwardedOperand]'s FIRST branch instead of
-// exercising the forwarded-through-`or` second branch this test targets.
+// LHS ([expHistogramForwardingSetOp]) over a FLOAT RHS. That RHS is
+// deliberately float, not another histogram selector: an `and` between two
+// histogram-valued operands is cerberus issue #2324's [expHistogramSetOp]
+// shape instead of the forwarding one this test targets.
 func TestLower_ExpHistogram_MixedOrOverForwardedSetOp(t *testing.T) {
 	t.Parallel()
 

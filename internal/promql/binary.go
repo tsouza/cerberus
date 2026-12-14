@@ -289,8 +289,8 @@ func lowerVectorVector(b *parser.BinaryExpr, s schema.Metrics, op chplan.BinaryO
 // every other leg, and every leg of a binop with no mixed operand, takes
 // the ordinary [lowerVectorVectorOperand].
 func lowerMixedJoinLeg(expr parser.Expr, mixedPartner bool, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
-	if mixedPartner && isExpHistogramValuedOrForwarded(expr, s, ctx) {
-		return lowerExpHistogramValuedOrForwardedOperand(expr, s, ctx)
+	if mixedPartner && isExpHistogramValuedShape(expr, s, ctx) {
+		return lowerExpHistogramSetOpOperand(expr, s, ctx)
 	}
 	return lowerVectorVectorOperand(expr, s, ctx)
 }
@@ -640,7 +640,7 @@ func rewriteAnchorToTimeUnix(expr chplan.Expr, s schema.Metrics) chplan.Expr {
 // leftHistogram != rightHistogram mismatch guard falls back on rejecting
 // when NEITHER side already resolved as Mixed) to see an `and`/`unless`
 // chain that forwards a histogram-valued shape arbitrarily many levels
-// deep — see [isExpHistogramForwardedThroughSetOp]
+// deep — see [expHistogramForwardingSetOp]
 // (histogram_native_set_op.go) — so that shape is now caught upstream,
 // before this function's operands are even lowered, rather than
 // reaching this mismatch guard at all.
@@ -733,7 +733,7 @@ func lowerVectorSetOp(b *parser.BinaryExpr, s schema.Metrics, ctx lowerCtx) (chp
 			// [lowerMixedExpHistogramOperands]'s matching operand
 			// lowering) to see an `and`/`unless` chain that FORWARDS a
 			// histogram-valued shape arbitrarily many levels deep
-			// ([isExpHistogramForwardedThroughSetOp],
+			// ([expHistogramForwardingSetOp],
 			// histogram_native_set_op.go), closing the gap where this
 			// function's own [chplan.LiveSampleKind]-based leftHistogram /
 			// rightHistogram computation could already see the
