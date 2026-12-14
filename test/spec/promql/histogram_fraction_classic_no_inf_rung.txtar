@@ -10,7 +10,7 @@ An `le` matcher that keeps no +Inf rung leaves a ladder BucketFraction
 answers NaN.
 
 -- query.promql --
-histogram_fraction(0, 1, rate(x_bucket{le=~"0.5|1.0"}[2m]))
+histogram_fraction(0, 1, rate(x_bucket{le=~"0.5|1"}[2m]))
 -- parity --
 oracle: prometheus
 endpoint: /api/v1/query
