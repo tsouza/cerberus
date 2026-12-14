@@ -2,6 +2,7 @@ package promparse
 
 import (
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/prometheus/model/labels"
 	promparser "github.com/prometheus/prometheus/promql/parser"
 	"github.com/prometheus/prometheus/storage"
 )
@@ -458,3 +460,91 @@ func TestPrepareModifierRefusals(t *testing.T) {
 		}
 	}
 }
+
+// censusSelector is a vector selector Prepare admits.
+func censusSelector() *promparser.VectorSelector {
+	return &promparser.VectorSelector{
+		Name:          "m",
+		LabelMatchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, labels.MetricName, "m")},
+	}
+}
+
+// censusNodes builds, for every census struct that is a syntax-tree node, a
+// node of that type: one whose fields Prepare admits, or, for a node type
+// walk refuses on purpose, the node it refuses.
+var censusNodes = map[string]func() promparser.Expr{
+	"AggregateExpr": func() promparser.Expr {
+		return &promparser.AggregateExpr{Op: promparser.SUM, Expr: censusSelector()}
+	},
+	"BinaryExpr": func() promparser.Expr { return &promparser.BinaryExpr{Op: promparser.ADD, LHS: num(1), RHS: num(2)} },
+	"Call": func() promparser.Expr {
+		return &promparser.Call{Func: promparser.Functions["abs"], Args: promparser.Expressions{censusSelector()}}
+	},
+	"DurationExpr": func() promparser.Expr { return dur(promparser.ADD, num(60), num(60)) },
+	"MatrixSelector": func() promparser.Expr {
+		return &promparser.MatrixSelector{VectorSelector: censusSelector(), Range: time.Minute}
+	},
+	"NumberLiteral":     func() promparser.Expr { return num(1) },
+	"ParenExpr":         func() promparser.Expr { return &promparser.ParenExpr{Expr: num(1)} },
+	"StepInvariantExpr": func() promparser.Expr { return &promparser.StepInvariantExpr{Expr: num(1)} },
+	"StringLiteral":     func() promparser.Expr { return &promparser.StringLiteral{Val: "a"} },
+	"SubqueryExpr": func() promparser.Expr {
+		return &promparser.SubqueryExpr{Expr: censusSelector(), Range: 5 * time.Minute, Step: time.Minute}
+	},
+	"UnaryExpr":      func() promparser.Expr { return &promparser.UnaryExpr{Op: promparser.SUB, Expr: num(1)} },
+	"VectorSelector": func() promparser.Expr { return censusSelector() },
+}
+
+// unadmittedNodeRefusal is the text of walk's default refusal of node, the
+// refusal of a node type walk has no case for.
+func unadmittedNodeRefusal(node promparser.Expr) string {
+	return fmt.Sprintf("promql: cerberus cannot answer a %T node (%s)", node, node)
+}
+
+// TestPrepareWalkNamesEveryCensusNode drives walk with a node of every
+// type the census lists and fails on one that reaches walk's default
+// refusal: a node type added to the census needs a case in walk too. walk
+// admits every census node type but the duration expression, which it
+// refuses by name.
+func TestPrepareWalkNamesEveryCensusNode(t *testing.T) {
+	t.Parallel()
+	// The detector below recognises the default refusal by its text; an
+	// unknown node type pins that text, so a change to the refusal fails
+	// here instead of leaving the detector blind.
+	unknown := &unknownNode{}
+	if _, err := Prepare(unknown, Request{}); err == nil || err.Error() != unadmittedNodeRefusal(unknown) {
+		t.Fatalf("Prepare(%T) = %v, want walk's default refusal %q", unknown, err, unadmittedNodeRefusal(unknown))
+	}
+	exprType := reflect.TypeFor[promparser.Expr]()
+	for name, typ := range censusTypes {
+		if !reflect.PointerTo(typ).Implements(exprType) {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			build := censusNodes[name]
+			if build == nil {
+				t.Fatalf("the census lists the node %s, which censusNodes does not build", name)
+			}
+			node := build()
+			if got := reflect.TypeOf(node); got != reflect.PointerTo(typ) {
+				t.Fatalf("censusNodes[%q] builds a %v, want a %v", name, got, reflect.PointerTo(typ))
+			}
+			_, err := Prepare(node, Request{})
+			switch {
+			case err != nil && err.Error() == unadmittedNodeRefusal(node):
+				t.Fatalf("walk has no case for %s: %v", name, err)
+			case name == "DurationExpr":
+				if err == nil || !strings.HasPrefix(err.Error(), durationNodeRefusalPrefix) {
+					t.Fatalf("Prepare(%s) = %v, want the refusal of a duration expression node", node, err)
+				}
+			case err != nil:
+				t.Fatalf("Prepare(%s) refused a node it admits: %v", node, err)
+			}
+		})
+	}
+}
+
+// durationNodeRefusalPrefix starts walk's refusal of a duration expression
+// node.
+const durationNodeRefusalPrefix = "promql: cerberus cannot answer a duration expression as a node of the expression tree"

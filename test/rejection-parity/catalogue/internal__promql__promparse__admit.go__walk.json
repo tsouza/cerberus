@@ -23,14 +23,34 @@
     },
     {
       "head": "promql",
-      "site": "internal/promql/promparse/admit.go:walk#a29d9c9a",
-      "message": "promql: cerberus cannot answer a %T node (%s)",
+      "site": "internal/promql/promparse/admit.go:walk#989ac2a0",
+      "message": "promql: cerberus cannot answer a duration expression as a node of the expression tree (%s)",
       "class": "internal",
-      "rationale": "Prepare's walk has a case for every node type the pinned parser's ast.go declares; TestPrepareCensusCoversEverySyntaxTreeField reads those types off the pinned parser's source and fails on one the walk does not name, so this default is met only by a node type a parser upgrade adds, which that test fails on first.",
+      "rationale": "The pinned parser never leaves a duration expression as a node of the expression tree. It builds one only inside a range, a subquery step or an offset, and stores it in the RangeExpr, StepExpr or OriginalOffsetExpr field Durations reads, which walk never visits as a node; outside those positions it reads duration literals as numbers, and the duration operators, parentheses and the min_of, max_of, step and range functions as a binary operation, parentheses or a call. TestDurationArithmeticOutsideDurationsIsNoDurationNode pins that for the duration-spelt queries Prometheus answers, and Prometheus's engine has no evaluation of a duration expression node either. walk names the type so that TestPrepareWalkNamesEveryCensusNode holds every census node type to a deliberate case.",
       "evidence": {
         "guard": [
           "past returning if a.duration != nil",
-          "default of switch n := node.(type) over [case *parser.VectorSelector; case *parser.MatrixSelector; case *parser.SubqueryExpr; case *parser.AggregateExpr; case *parser.BinaryExpr; case *parser.Call; case *parser.ParenExpr; case *parser.UnaryExpr; case *parser.StepInvariantExpr; case *parser.NumberLiteral, *parser.StringLiteral; default]"
+          "case *parser.DurationExpr of switch n := node.(type)"
+        ],
+        "callers": [
+          "Prepare",
+          "walk"
+        ],
+        "cited": [
+          "Durations"
+        ]
+      }
+    },
+    {
+      "head": "promql",
+      "site": "internal/promql/promparse/admit.go:walk#a29d9c9a",
+      "message": "promql: cerberus cannot answer a %T node (%s)",
+      "class": "internal",
+      "rationale": "Prepare's walk names every node type the census in admit_test.go lists, and the census is pinned to the parser from both sides: TestPrepareCensusCoversEverySyntaxTreeField reads the node types off the pinned parser's ast.go and fails on one the census does not list, and TestPrepareWalkNamesEveryCensusNode drives walk with a node of every listed type and fails on one that reaches this default. So this default is met only by a node type a parser upgrade adds, which those two tests fail on first.",
+      "evidence": {
+        "guard": [
+          "past returning if a.duration != nil",
+          "default of switch n := node.(type) over [case *parser.VectorSelector; case *parser.MatrixSelector; case *parser.SubqueryExpr; case *parser.AggregateExpr; case *parser.BinaryExpr; case *parser.Call; case *parser.ParenExpr; case *parser.UnaryExpr; case *parser.StepInvariantExpr; case *parser.NumberLiteral, *parser.StringLiteral; case *parser.DurationExpr; default]"
         ],
         "callers": [
           "Prepare",
