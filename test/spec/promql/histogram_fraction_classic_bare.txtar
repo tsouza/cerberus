@@ -1,0 +1,192 @@
+histogram_fraction reads a classic histogram's `le` buckets the way
+histogram_quantile does, answering Prometheus's BucketFraction
+(promql/quantile.go) over the ladder. Series job="x" stores, every 15s
+from 23:55:15, per-bucket counts [i, i, 2i, i] over the bounds
+[0.5, 1, 2], so every window of it holds the ladder [1, 2, 4, 5] scaled;
+series job="empty" stores no observations, which BucketFraction answers
+NaN.
+
+The argument here is a bare classic `_bucket` selector.
+
+-- query.promql --
+histogram_fraction(0, 1, x_bucket)
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query
+scope: full
+-- seed --
+CREATE TABLE otel_metrics_histogram (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    BucketCounts Array(UInt64),
+    ExplicitBounds Array(Float64)
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+INSERT INTO otel_metrics_histogram VALUES
+    ('x', map('job', 'x'), toDateTime64('2025-12-31 23:55:15', 9), [1, 1, 2, 1], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2025-12-31 23:55:15', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2025-12-31 23:55:30', 9), [2, 2, 4, 2], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2025-12-31 23:55:30', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2025-12-31 23:55:45', 9), [3, 3, 6, 3], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2025-12-31 23:55:45', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2025-12-31 23:56:00', 9), [4, 4, 8, 4], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2025-12-31 23:56:00', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2025-12-31 23:56:15', 9), [5, 5, 10, 5], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2025-12-31 23:56:15', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2025-12-31 23:56:30', 9), [6, 6, 12, 6], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2025-12-31 23:56:30', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2025-12-31 23:56:45', 9), [7, 7, 14, 7], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2025-12-31 23:56:45', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2025-12-31 23:57:00', 9), [8, 8, 16, 8], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2025-12-31 23:57:00', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2025-12-31 23:57:15', 9), [9, 9, 18, 9], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2025-12-31 23:57:15', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2025-12-31 23:57:30', 9), [10, 10, 20, 10], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2025-12-31 23:57:30', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2025-12-31 23:57:45', 9), [11, 11, 22, 11], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2025-12-31 23:57:45', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2025-12-31 23:58:00', 9), [12, 12, 24, 12], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2025-12-31 23:58:00', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2025-12-31 23:58:15', 9), [13, 13, 26, 13], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2025-12-31 23:58:15', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2025-12-31 23:58:30', 9), [14, 14, 28, 14], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2025-12-31 23:58:30', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2025-12-31 23:58:45', 9), [15, 15, 30, 15], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2025-12-31 23:58:45', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2025-12-31 23:59:00', 9), [16, 16, 32, 16], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2025-12-31 23:59:00', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2025-12-31 23:59:15', 9), [17, 17, 34, 17], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2025-12-31 23:59:15', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2025-12-31 23:59:30', 9), [18, 18, 36, 18], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2025-12-31 23:59:30', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2025-12-31 23:59:45', 9), [19, 19, 38, 19], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2025-12-31 23:59:45', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2026-01-01 00:00:00', 9), [20, 20, 40, 20], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2026-01-01 00:00:00', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2026-01-01 00:00:15', 9), [21, 21, 42, 21], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2026-01-01 00:00:15', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2026-01-01 00:00:30', 9), [22, 22, 44, 22], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2026-01-01 00:00:30', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2026-01-01 00:00:45', 9), [23, 23, 46, 23], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2026-01-01 00:00:45', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2026-01-01 00:01:00', 9), [24, 24, 48, 24], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2026-01-01 00:01:00', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2026-01-01 00:01:15', 9), [25, 25, 50, 25], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2026-01-01 00:01:15', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2026-01-01 00:01:30', 9), [26, 26, 52, 26], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2026-01-01 00:01:30', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2026-01-01 00:01:45', 9), [27, 27, 54, 27], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2026-01-01 00:01:45', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2026-01-01 00:02:00', 9), [28, 28, 56, 28], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2026-01-01 00:02:00', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2026-01-01 00:02:15', 9), [29, 29, 58, 29], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2026-01-01 00:02:15', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2026-01-01 00:02:30', 9), [30, 30, 60, 30], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2026-01-01 00:02:30', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2026-01-01 00:02:45', 9), [31, 31, 62, 31], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2026-01-01 00:02:45', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2026-01-01 00:03:00', 9), [32, 32, 64, 32], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2026-01-01 00:03:00', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2026-01-01 00:03:15', 9), [33, 33, 66, 33], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2026-01-01 00:03:15', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2026-01-01 00:03:30', 9), [34, 34, 68, 34], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2026-01-01 00:03:30', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2026-01-01 00:03:45', 9), [35, 35, 70, 35], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2026-01-01 00:03:45', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2026-01-01 00:04:00', 9), [36, 36, 72, 36], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2026-01-01 00:04:00', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2026-01-01 00:04:15', 9), [37, 37, 74, 37], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2026-01-01 00:04:15', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2026-01-01 00:04:30', 9), [38, 38, 76, 38], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2026-01-01 00:04:30', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2026-01-01 00:04:45', 9), [39, 39, 78, 39], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2026-01-01 00:04:45', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'x'), toDateTime64('2026-01-01 00:05:00', 9), [40, 40, 80, 40], [0.5, 1.0, 2.0]),
+    ('x', map('job', 'empty'), toDateTime64('2026-01-01 00:05:00', 9), [0, 0, 0, 0], [0.5, 1.0, 2.0]);
+-- expected_rows --
+[
+  ["", {"job": "empty"}, "2026-01-01T00:00:01Z", "NaN"],
+  ["", {"job": "x"}, "2026-01-01T00:00:01Z", 0.4]
+]
+-- args --
+[0] string = ""
+[1] int64 = 9
+[2] float64 = 0
+[3] float64 = 0
+[4] float64 = 1
+[5] float64 = 1
+[6] float64 = 0
+[7] float64 = 0
+[8] float64 = 0
+[9] float64 = 1
+[10] float64 = 1
+[11] float64 = 1
+[12] string = "service.name"
+[13] string = "service_name"
+[14] string = "service.name"
+[15] string = "service_name"
+[16] string = ""
+[17] string = "service_name"
+[18] int64 = 1
+[19] int64 = 1
+[20] int64 = 1
+[21] int64 = 1
+[22] int64 = 1
+[23] string = "x"
+[24] string = "2026-01-01 00:00:01.000000000Z"
+[25] int64 = 9
+[26] string = "2026-01-01 00:00:01.000000000Z"
+[27] int64 = 9
+[28] int64 = 300000000000
+[29] int64 = 1
+[30] int64 = 0
+-- args_optimized --
+[0] string = ""
+[1] int64 = 9
+[2] float64 = 0
+[3] float64 = 0
+[4] float64 = 1
+[5] float64 = 1
+[6] float64 = 0
+[7] float64 = 0
+[8] float64 = 0
+[9] float64 = 1
+[10] float64 = 1
+[11] float64 = 1
+[12] string = "service.name"
+[13] string = "service_name"
+[14] string = "service.name"
+[15] string = "service_name"
+[16] string = ""
+[17] string = "service_name"
+[18] int64 = 1
+[19] int64 = 1
+[20] int64 = 1
+[21] int64 = 1
+[22] int64 = 1
+[23] string = "x"
+[24] string = "2026-01-01 00:00:01.000000000Z"
+[25] int64 = 9
+[26] string = "2026-01-01 00:00:01.000000000Z"
+[27] int64 = 9
+[28] int64 = 300000000000
+[29] int64 = 1
+[30] int64 = 0
+-- chplan --
+Project ["" AS MetricName, Attributes AS Attributes, FnNow64(9) AS TimeUnix, Value AS Value]
+  HistogramQuantile fraction=[0, 1] groupBy=[Attributes AS Attributes]
+    Aggregate groupBy=[FnMapSort(FnMapUpdate(FnMapUpdate(FnMapFromArrays(FnArrayMap(k -> FnRegexReplaceAll(k, "[^a-zA-Z0-9_]", "_"), FnMapKeys(FnMapFilter((k, v) -> (k NOT IN ("service.name", "service_name")), ResourceAttributes))), FnMapValues(FnMapFilter((k, v) -> (k NOT IN ("service.name", "service_name")), ResourceAttributes))), FnMapFromArrays(FnArrayMap(k -> FnRegexReplaceAll(k, "[^a-zA-Z0-9_]", "_"), FnMapKeys(Attributes)), FnMapValues(Attributes))), FnMapFilter((k, v) -> (v != ""), FnMap("service_name", FnToString(ServiceName))))) AS Attributes] funcs=[FnArgMax(BucketCounts, TimeUnix) AS BucketCounts, FnArgMax(ExplicitBounds, TimeUnix) AS ExplicitBounds] having=FnNot((FnBitAnd(FnArgMax(Flags, TimeUnix), 1) != 0)) dropEmptyOnNoGroup
+      Project * REPLACE [FnArrayConcat(FnArrayMap(i -> BucketCounts[i], FnArrayFilter(i -> FnNot((FnIsNaN(ExplicitBounds[i]) OR FnIsInfinite(ExplicitBounds[i]))), FnRange(1, (FnLength(ExplicitBounds) + 1)))), FnArraySlice(BucketCounts, (FnLength(ExplicitBounds) + 1))) AS BucketCounts, FnArrayMap(i -> ExplicitBounds[i], FnArrayFilter(i -> FnNot((FnIsNaN(ExplicitBounds[i]) OR FnIsInfinite(ExplicitBounds[i]))), FnRange(1, (FnLength(ExplicitBounds) + 1)))) AS ExplicitBounds]
+        Filter predicate=(((MetricName = "x") AND (TimeUnix <= FnParseDateTime64BestEffort("2026-01-01 00:00:01.000000000Z", 9))) AND (TimeUnix > (FnParseDateTime64BestEffort("2026-01-01 00:00:01.000000000Z", 9) - FnToIntervalNanosecond(300000000000))))
+          Scan(otel_metrics_histogram)
+-- settings --
+enable_analyzer=1
+enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
+log_comment=cerb:project;agg=1
+max_bytes_before_external_group_by=536870912
+max_bytes_before_external_sort=536870912
+use_query_condition_cache=1
+-- sql --
+SELECT ? AS `MetricName`, `Attributes` AS `Attributes`, now64(?) AS `TimeUnix`, `Value` AS `Value` FROM (SELECT `Attributes` AS `Attributes`, if(length(`BucketCounts`) = 0, nan, if(`_cerb_hqc_observations` = 0, nan, (if(`_cerb_hqc_upper_rank` > `_cerb_hqc_observations`, `_cerb_hqc_observations`, `_cerb_hqc_upper_rank`) - if(`_cerb_hqc_lower_rank` > `_cerb_hqc_observations`, `_cerb_hqc_observations`, `_cerb_hqc_lower_rank`)) / `_cerb_hqc_observations`)) AS `Value` FROM (SELECT *, if(`_cerb_hqc_lower_idx` = 0, `_cerb_hqc_observations`, if(if(`_cerb_hqc_lower_idx` = 1, if(if(length(`_cerb_hqc_bounds`) > 0, `_cerb_hqc_bounds`[1], inf) <= 0, -inf, 0.0), `_cerb_hqc_bounds`[`_cerb_hqc_lower_idx` - 1]) >= toFloat64(?), if(`_cerb_hqc_lower_idx` = 1, 0.0, `_cerb_hqc_ladder`[`_cerb_hqc_lower_idx` - 1]), if(if(`_cerb_hqc_lower_idx` = 1, if(if(length(`_cerb_hqc_bounds`) > 0, `_cerb_hqc_bounds`[1], inf) <= 0, -inf, 0.0), `_cerb_hqc_bounds`[`_cerb_hqc_lower_idx` - 1]) = -inf, if(`_cerb_hqc_lower_idx` > length(`_cerb_hqc_bounds`), `_cerb_hqc_observations`, `_cerb_hqc_ladder`[`_cerb_hqc_lower_idx`]), if(`_cerb_hqc_lower_idx` = 1, 0.0, `_cerb_hqc_ladder`[`_cerb_hqc_lower_idx` - 1]) + ((if(`_cerb_hqc_lower_idx` > length(`_cerb_hqc_bounds`), `_cerb_hqc_observations`, `_cerb_hqc_ladder`[`_cerb_hqc_lower_idx`]) - if(`_cerb_hqc_lower_idx` = 1, 0.0, `_cerb_hqc_ladder`[`_cerb_hqc_lower_idx` - 1])) * (toFloat64(?) - if(`_cerb_hqc_lower_idx` = 1, if(if(length(`_cerb_hqc_bounds`) > 0, `_cerb_hqc_bounds`[1], inf) <= 0, -inf, 0.0), `_cerb_hqc_bounds`[`_cerb_hqc_lower_idx` - 1]))) / (if(`_cerb_hqc_lower_idx` > length(`_cerb_hqc_bounds`), inf, `_cerb_hqc_bounds`[`_cerb_hqc_lower_idx`]) - if(`_cerb_hqc_lower_idx` = 1, if(if(length(`_cerb_hqc_bounds`) > 0, `_cerb_hqc_bounds`[1], inf) <= 0, -inf, 0.0), `_cerb_hqc_bounds`[`_cerb_hqc_lower_idx` - 1]))))) AS `_cerb_hqc_lower_rank`, if(`_cerb_hqc_upper_idx` = 0, `_cerb_hqc_observations`, if(if(`_cerb_hqc_upper_idx` = 1, if(if(length(`_cerb_hqc_bounds`) > 0, `_cerb_hqc_bounds`[1], inf) <= 0, -inf, 0.0), `_cerb_hqc_bounds`[`_cerb_hqc_upper_idx` - 1]) >= toFloat64(?), if(`_cerb_hqc_upper_idx` = 1, 0.0, `_cerb_hqc_ladder`[`_cerb_hqc_upper_idx` - 1]), if(if(`_cerb_hqc_upper_idx` = 1, if(if(length(`_cerb_hqc_bounds`) > 0, `_cerb_hqc_bounds`[1], inf) <= 0, -inf, 0.0), `_cerb_hqc_bounds`[`_cerb_hqc_upper_idx` - 1]) = -inf, if(`_cerb_hqc_upper_idx` > length(`_cerb_hqc_bounds`), `_cerb_hqc_observations`, `_cerb_hqc_ladder`[`_cerb_hqc_upper_idx`]), if(`_cerb_hqc_upper_idx` = 1, 0.0, `_cerb_hqc_ladder`[`_cerb_hqc_upper_idx` - 1]) + ((if(`_cerb_hqc_upper_idx` > length(`_cerb_hqc_bounds`), `_cerb_hqc_observations`, `_cerb_hqc_ladder`[`_cerb_hqc_upper_idx`]) - if(`_cerb_hqc_upper_idx` = 1, 0.0, `_cerb_hqc_ladder`[`_cerb_hqc_upper_idx` - 1])) * (toFloat64(?) - if(`_cerb_hqc_upper_idx` = 1, if(if(length(`_cerb_hqc_bounds`) > 0, `_cerb_hqc_bounds`[1], inf) <= 0, -inf, 0.0), `_cerb_hqc_bounds`[`_cerb_hqc_upper_idx` - 1]))) / (if(`_cerb_hqc_upper_idx` > length(`_cerb_hqc_bounds`), inf, `_cerb_hqc_bounds`[`_cerb_hqc_upper_idx`]) - if(`_cerb_hqc_upper_idx` = 1, if(if(length(`_cerb_hqc_bounds`) > 0, `_cerb_hqc_bounds`[1], inf) <= 0, -inf, 0.0), `_cerb_hqc_bounds`[`_cerb_hqc_upper_idx` - 1]))))) AS `_cerb_hqc_upper_rank` FROM (SELECT *, if(arrayFirstIndex(c -> c > toFloat64(?), `_cerb_hqc_bounds`) != 0, arrayFirstIndex(c -> c > toFloat64(?), `_cerb_hqc_bounds`), if(toFloat64(?) < inf, length(`_cerb_hqc_bounds`) + 1, 0)) AS `_cerb_hqc_lower_idx`, if(arrayFirstIndex(c -> c > toFloat64(?), `_cerb_hqc_bounds`) != 0, arrayFirstIndex(c -> c > toFloat64(?), `_cerb_hqc_bounds`), if(toFloat64(?) < inf, length(`_cerb_hqc_bounds`) + 1, 0)) AS `_cerb_hqc_upper_idx` FROM (SELECT *, `_cerb_hqc_ladder`[length(`_cerb_hqc_ladder`)] AS `_cerb_hqc_observations` FROM (SELECT *, arrayFilter((b, k) -> k, `ExplicitBounds`, `_cerb_hqc_kept_mask`) AS `_cerb_hqc_bounds`, arrayFilter((c, k) -> k, arrayResize(arrayCumSum(`_cerb_hqc_buckets`), greatest(length(`_cerb_hqc_buckets`), length(`ExplicitBounds`))), arrayConcat(`_cerb_hqc_kept_mask`, arrayWithConstant(greatest(length(`_cerb_hqc_buckets`) - length(`ExplicitBounds`), 0), 1))) AS `_cerb_hqc_ladder` FROM (SELECT *, arrayMap((b, p) -> b != p, `ExplicitBounds`, arraySlice(arrayPushFront(`ExplicitBounds`, nan), 1, length(`ExplicitBounds`))) AS `_cerb_hqc_kept_mask`, arrayMap(x -> toFloat64(x), `BucketCounts`) AS `_cerb_hqc_buckets` FROM (SELECT `_cerb_histogram_input`.1 AS `Attributes`, `_cerb_histogram_input`.2 AS `BucketCounts`, `_cerb_histogram_input`.3 AS `ExplicitBounds` FROM (SELECT arrayJoin([(`Attributes`, `BucketCounts`, `ExplicitBounds`)]) AS `_cerb_histogram_input` FROM (SELECT mapSort(mapUpdate(mapUpdate(mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapValues(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(`Attributes`)), mapValues(`Attributes`))), mapFilter((k, v) -> (v != ?), map(?, toString(`ServiceName`))))) AS `Attributes`, argMax(`BucketCounts`, `TimeUnix`) AS `BucketCounts`, argMax(`ExplicitBounds`, `TimeUnix`) AS `ExplicitBounds` FROM (SELECT * REPLACE (arrayConcat(arrayMap(i -> `BucketCounts`[i], arrayFilter(i -> not((isNaN(`ExplicitBounds`[i]) OR isInfinite(`ExplicitBounds`[i]))), range(?, (length(`ExplicitBounds`) + ?)))), arraySlice(`BucketCounts`, (length(`ExplicitBounds`) + ?))) AS `BucketCounts`, arrayMap(i -> `ExplicitBounds`[i], arrayFilter(i -> not((isNaN(`ExplicitBounds`[i]) OR isInfinite(`ExplicitBounds`[i]))), range(?, (length(`ExplicitBounds`) + ?)))) AS `ExplicitBounds`) FROM (SELECT * FROM `otel_metrics_histogram` PREWHERE (`MetricName` = ?) WHERE (`TimeUnix` <= parseDateTime64BestEffort(?, ?)) AND (`TimeUnix` > (parseDateTime64BestEffort(?, ?) - toIntervalNanosecond(?))))) GROUP BY `Attributes` HAVING not((bitAnd(argMax(`Flags`, `TimeUnix`), ?) != ?)))))))))))
+-- sql_optimized --
+SELECT ? AS `MetricName`, `Attributes` AS `Attributes`, now64(?) AS `TimeUnix`, `Value` AS `Value` FROM (SELECT `Attributes` AS `Attributes`, if(length(`BucketCounts`) = 0, nan, if(`_cerb_hqc_observations` = 0, nan, (if(`_cerb_hqc_upper_rank` > `_cerb_hqc_observations`, `_cerb_hqc_observations`, `_cerb_hqc_upper_rank`) - if(`_cerb_hqc_lower_rank` > `_cerb_hqc_observations`, `_cerb_hqc_observations`, `_cerb_hqc_lower_rank`)) / `_cerb_hqc_observations`)) AS `Value` FROM (SELECT *, if(`_cerb_hqc_lower_idx` = 0, `_cerb_hqc_observations`, if(if(`_cerb_hqc_lower_idx` = 1, if(if(length(`_cerb_hqc_bounds`) > 0, `_cerb_hqc_bounds`[1], inf) <= 0, -inf, 0.0), `_cerb_hqc_bounds`[`_cerb_hqc_lower_idx` - 1]) >= toFloat64(?), if(`_cerb_hqc_lower_idx` = 1, 0.0, `_cerb_hqc_ladder`[`_cerb_hqc_lower_idx` - 1]), if(if(`_cerb_hqc_lower_idx` = 1, if(if(length(`_cerb_hqc_bounds`) > 0, `_cerb_hqc_bounds`[1], inf) <= 0, -inf, 0.0), `_cerb_hqc_bounds`[`_cerb_hqc_lower_idx` - 1]) = -inf, if(`_cerb_hqc_lower_idx` > length(`_cerb_hqc_bounds`), `_cerb_hqc_observations`, `_cerb_hqc_ladder`[`_cerb_hqc_lower_idx`]), if(`_cerb_hqc_lower_idx` = 1, 0.0, `_cerb_hqc_ladder`[`_cerb_hqc_lower_idx` - 1]) + ((if(`_cerb_hqc_lower_idx` > length(`_cerb_hqc_bounds`), `_cerb_hqc_observations`, `_cerb_hqc_ladder`[`_cerb_hqc_lower_idx`]) - if(`_cerb_hqc_lower_idx` = 1, 0.0, `_cerb_hqc_ladder`[`_cerb_hqc_lower_idx` - 1])) * (toFloat64(?) - if(`_cerb_hqc_lower_idx` = 1, if(if(length(`_cerb_hqc_bounds`) > 0, `_cerb_hqc_bounds`[1], inf) <= 0, -inf, 0.0), `_cerb_hqc_bounds`[`_cerb_hqc_lower_idx` - 1]))) / (if(`_cerb_hqc_lower_idx` > length(`_cerb_hqc_bounds`), inf, `_cerb_hqc_bounds`[`_cerb_hqc_lower_idx`]) - if(`_cerb_hqc_lower_idx` = 1, if(if(length(`_cerb_hqc_bounds`) > 0, `_cerb_hqc_bounds`[1], inf) <= 0, -inf, 0.0), `_cerb_hqc_bounds`[`_cerb_hqc_lower_idx` - 1]))))) AS `_cerb_hqc_lower_rank`, if(`_cerb_hqc_upper_idx` = 0, `_cerb_hqc_observations`, if(if(`_cerb_hqc_upper_idx` = 1, if(if(length(`_cerb_hqc_bounds`) > 0, `_cerb_hqc_bounds`[1], inf) <= 0, -inf, 0.0), `_cerb_hqc_bounds`[`_cerb_hqc_upper_idx` - 1]) >= toFloat64(?), if(`_cerb_hqc_upper_idx` = 1, 0.0, `_cerb_hqc_ladder`[`_cerb_hqc_upper_idx` - 1]), if(if(`_cerb_hqc_upper_idx` = 1, if(if(length(`_cerb_hqc_bounds`) > 0, `_cerb_hqc_bounds`[1], inf) <= 0, -inf, 0.0), `_cerb_hqc_bounds`[`_cerb_hqc_upper_idx` - 1]) = -inf, if(`_cerb_hqc_upper_idx` > length(`_cerb_hqc_bounds`), `_cerb_hqc_observations`, `_cerb_hqc_ladder`[`_cerb_hqc_upper_idx`]), if(`_cerb_hqc_upper_idx` = 1, 0.0, `_cerb_hqc_ladder`[`_cerb_hqc_upper_idx` - 1]) + ((if(`_cerb_hqc_upper_idx` > length(`_cerb_hqc_bounds`), `_cerb_hqc_observations`, `_cerb_hqc_ladder`[`_cerb_hqc_upper_idx`]) - if(`_cerb_hqc_upper_idx` = 1, 0.0, `_cerb_hqc_ladder`[`_cerb_hqc_upper_idx` - 1])) * (toFloat64(?) - if(`_cerb_hqc_upper_idx` = 1, if(if(length(`_cerb_hqc_bounds`) > 0, `_cerb_hqc_bounds`[1], inf) <= 0, -inf, 0.0), `_cerb_hqc_bounds`[`_cerb_hqc_upper_idx` - 1]))) / (if(`_cerb_hqc_upper_idx` > length(`_cerb_hqc_bounds`), inf, `_cerb_hqc_bounds`[`_cerb_hqc_upper_idx`]) - if(`_cerb_hqc_upper_idx` = 1, if(if(length(`_cerb_hqc_bounds`) > 0, `_cerb_hqc_bounds`[1], inf) <= 0, -inf, 0.0), `_cerb_hqc_bounds`[`_cerb_hqc_upper_idx` - 1]))))) AS `_cerb_hqc_upper_rank` FROM (SELECT *, if(arrayFirstIndex(c -> c > toFloat64(?), `_cerb_hqc_bounds`) != 0, arrayFirstIndex(c -> c > toFloat64(?), `_cerb_hqc_bounds`), if(toFloat64(?) < inf, length(`_cerb_hqc_bounds`) + 1, 0)) AS `_cerb_hqc_lower_idx`, if(arrayFirstIndex(c -> c > toFloat64(?), `_cerb_hqc_bounds`) != 0, arrayFirstIndex(c -> c > toFloat64(?), `_cerb_hqc_bounds`), if(toFloat64(?) < inf, length(`_cerb_hqc_bounds`) + 1, 0)) AS `_cerb_hqc_upper_idx` FROM (SELECT *, `_cerb_hqc_ladder`[length(`_cerb_hqc_ladder`)] AS `_cerb_hqc_observations` FROM (SELECT *, arrayFilter((b, k) -> k, `ExplicitBounds`, `_cerb_hqc_kept_mask`) AS `_cerb_hqc_bounds`, arrayFilter((c, k) -> k, arrayResize(arrayCumSum(`_cerb_hqc_buckets`), greatest(length(`_cerb_hqc_buckets`), length(`ExplicitBounds`))), arrayConcat(`_cerb_hqc_kept_mask`, arrayWithConstant(greatest(length(`_cerb_hqc_buckets`) - length(`ExplicitBounds`), 0), 1))) AS `_cerb_hqc_ladder` FROM (SELECT *, arrayMap((b, p) -> b != p, `ExplicitBounds`, arraySlice(arrayPushFront(`ExplicitBounds`, nan), 1, length(`ExplicitBounds`))) AS `_cerb_hqc_kept_mask`, arrayMap(x -> toFloat64(x), `BucketCounts`) AS `_cerb_hqc_buckets` FROM (SELECT `_cerb_histogram_input`.1 AS `Attributes`, `_cerb_histogram_input`.2 AS `BucketCounts`, `_cerb_histogram_input`.3 AS `ExplicitBounds` FROM (SELECT arrayJoin([(`Attributes`, `BucketCounts`, `ExplicitBounds`)]) AS `_cerb_histogram_input` FROM (SELECT mapSort(mapUpdate(mapUpdate(mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapValues(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(`Attributes`)), mapValues(`Attributes`))), mapFilter((k, v) -> (v != ?), map(?, toString(`ServiceName`))))) AS `Attributes`, argMax(`BucketCounts`, `TimeUnix`) AS `BucketCounts`, argMax(`ExplicitBounds`, `TimeUnix`) AS `ExplicitBounds` FROM (SELECT * REPLACE (arrayConcat(arrayMap(i -> `BucketCounts`[i], arrayFilter(i -> not((isNaN(`ExplicitBounds`[i]) OR isInfinite(`ExplicitBounds`[i]))), range(?, (length(`ExplicitBounds`) + ?)))), arraySlice(`BucketCounts`, (length(`ExplicitBounds`) + ?))) AS `BucketCounts`, arrayMap(i -> `ExplicitBounds`[i], arrayFilter(i -> not((isNaN(`ExplicitBounds`[i]) OR isInfinite(`ExplicitBounds`[i]))), range(?, (length(`ExplicitBounds`) + ?)))) AS `ExplicitBounds`) FROM (SELECT * FROM `otel_metrics_histogram` PREWHERE (`MetricName` = ?) WHERE (`TimeUnix` <= parseDateTime64BestEffort(?, ?)) AND (`TimeUnix` > (parseDateTime64BestEffort(?, ?) - toIntervalNanosecond(?))))) GROUP BY `Attributes` HAVING not((bitAnd(argMax(`Flags`, `TimeUnix`), ?) != ?)))))))))))
