@@ -715,10 +715,13 @@ func histogramRankExpr(s schema.Metrics, v, countF chplan.Expr, located func(int
 	j := func() chplan.Expr { return hvAdd(hvSub(located(locatedIndex), chplan.CloneExpr(offset)), hvInt(1)) }
 	// Before the located positive bucket the walk has passed every
 	// negative bucket, the zero bucket and the positive buckets below it;
-	// before a negative one, the negative buckets of higher index.
+	// before a negative one, the negative buckets of higher index. The
+	// running count is prefixed with a 0 of the counts' own element type,
+	// so the prefix holds whether the counts arrive as Array(UInt64) or,
+	// out of a mixed-type operand, as Array(Float64).
 	cumBefore := hvCall(chplan.FnIf, positive(),
 		hvAdd(hvAdd(tn(), z()), hvFloat(hvSubscript(
-			hvCall(chplan.FnArrayConcat, hvCall(chplan.FnArray, hvCall(chplan.FnToUInt64, hvInt(0))), hvCall(chplan.FnArrayCumSum, hvCol(s.PositiveBucketCountsColumn))),
+			hvCall(chplan.FnArrayPushFront, hvCall(chplan.FnArrayCumSum, hvCol(s.PositiveBucketCountsColumn)), hvInt(0)),
 			j(),
 		))),
 		hvSub(tn(), hvFloat(hvSubscript(hvCall(chplan.FnArrayCumSum, hvCol(s.NegativeBucketCountsColumn)), j()))))

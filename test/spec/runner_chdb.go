@@ -22,6 +22,7 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -29,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tsouza/cerberus/internal/chopt"
 	"github.com/tsouza/cerberus/internal/testsql"
 
 	_ "github.com/chdb-io/chdb-go/chdb/driver"
@@ -436,6 +438,7 @@ func runRoundTripSQL(
 	ApplySeed(t, db, rt.Seed)
 
 	query, queryArgs, colCount := prepareSeededQuery(sql, args, rt.Seed)
+	query += chdbAnalyzerClause(t, db, c)
 
 	rows, err := db.Query(query, queryArgs...)
 	if err != nil {
@@ -838,4 +841,44 @@ func infSafe(v any) any {
 		return out
 	}
 	return v
+}
+
+// chdbServerVersion is the chDB build's own version(), read once per process
+// under chdbEngineMu.
+var chdbServerVersion *chopt.Version
+
+// chdbAnalyzerClause returns the SETTINGS clause that runs a fixture's query
+// under the analyzer cerberus's engine chooses for chDB's own build, or "".
+//
+// The engine stamps enable_analyzer=0 on a plan reaching the native-histogram
+// machinery unless the server build withholds it: the analyzer is mandatory
+// there (chopt.AnalyzerMandatory) or runs those plans faster
+// (chopt.NativeHistogramAnalyzerFaster). A fixture's `-- settings --` section
+// is spec.FormatQuerySettings's read-out of that stamp, resolved with both of
+// those build facts at their zero value, which keeps the stamp. This resolves
+// the same two facts for the chDB build actually running, through the same
+// chopt predicates the engine's fleet probe uses, and applies the recorded
+// enable_analyzer=0 only when that build keeps the stamp. A recorded section
+// is therefore never replayed on a build the engine would not stamp.
+func chdbAnalyzerClause(t *testing.T, db *sql.DB, c *Case) string {
+	t.Helper()
+	recorded, _ := c.Section("settings")
+	if !slices.Contains(strings.Split(recorded, "\n"), "enable_analyzer=0") {
+		return ""
+	}
+	if chdbServerVersion == nil {
+		var raw string
+		if err := db.QueryRow("SELECT version()").Scan(&raw); err != nil {
+			t.Fatalf("read chDB version: %v", err)
+		}
+		v, ok := chopt.ParseVersion(raw)
+		if !ok {
+			t.Fatalf("chDB version %q does not parse", raw)
+		}
+		chdbServerVersion = &v
+	}
+	if chopt.AnalyzerMandatory(*chdbServerVersion) || chopt.NativeHistogramAnalyzerFaster(*chdbServerVersion) {
+		return ""
+	}
+	return " SETTINGS enable_analyzer=0"
 }
