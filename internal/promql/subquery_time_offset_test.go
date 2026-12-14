@@ -174,12 +174,14 @@ func TestLowerSubqueryOverAbsent_ShiftsGridForSubqueryOffset(t *testing.T) {
 				t.Fatalf("ParseExpr(%q): %v", tc.query, err)
 			}
 
-			// The grid a zero-offset query produces in each mode. Range mode
-			// reaches back a subquery range before the REQUEST start so the
-			// leading outer anchors have inner anchors to reduce; instant
-			// mode has no request start and reaches back from the eval
-			// timestamp. The offset case must land wantShift earlier on both
-			// ends, and on both ends only.
+			// The grid a zero-offset query produces in each mode: the
+			// multiples of the subquery's 1m step inside its left-open
+			// window. Range mode reaches back a subquery range before the
+			// REQUEST start (22:13:20, so the window opens at 22:08:20 and
+			// its first minute is 22:09) so the leading outer anchors have
+			// inner anchors to reduce; instant mode has no request start and
+			// reaches back from the eval timestamp. The offset case must
+			// land wantShift earlier on both ends, and on both ends only.
 			for _, mode := range []struct {
 				name                         string
 				unshiftedStart, unshiftedEnd time.Time
@@ -187,8 +189,8 @@ func TestLowerSubqueryOverAbsent_ShiftsGridForSubqueryOffset(t *testing.T) {
 			}{
 				{
 					"range mode",
-					time.Unix(1_700_000_000, 0).UTC().Add(-subRange),
-					time.Unix(1_700_000_000, 0).UTC().Add(2 * time.Hour),
+					time.Date(2023, time.November, 14, 22, 9, 0, 0, time.UTC),
+					time.Date(2023, time.November, 15, 0, 13, 0, 0, time.UTC),
 					func() (chplan.Node, error) {
 						start := time.Unix(1_700_000_000, 0).UTC()
 						return LowerAtRange(context.Background(), expr, s, start, start.Add(2*time.Hour), time.Minute)
@@ -196,7 +198,7 @@ func TestLowerSubqueryOverAbsent_ShiftsGridForSubqueryOffset(t *testing.T) {
 				},
 				{
 					"instant mode",
-					time.Unix(1_700_010_000, 0).UTC().Add(-subRange),
+					time.Unix(1_700_010_000, 0).UTC().Add(-subRange).Add(time.Minute),
 					time.Unix(1_700_010_000, 0).UTC(),
 					func() (chplan.Node, error) {
 						evalTS := time.Unix(1_700_010_000, 0).UTC()

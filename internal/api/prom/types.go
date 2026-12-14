@@ -16,6 +16,10 @@ type Response struct {
 	Data      any    `json:"data,omitempty"`      // nil on errors
 	ErrorType string `json:"errorType,omitempty"` // present on errors
 	Error     string `json:"error,omitempty"`     // present on errors
+	// Warnings and Infos are the query's PromQL annotations on a
+	// successful answer, absent when there are none ([wireAnnotations]).
+	Warnings []string `json:"warnings,omitempty"`
+	Infos    []string `json:"infos,omitempty"`
 }
 
 // QueryData wraps a /api/v1/query or /api/v1/query_range response body.

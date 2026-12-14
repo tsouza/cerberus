@@ -3,6 +3,7 @@
 package prom_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -17,7 +18,6 @@ import (
 
 	"github.com/tsouza/cerberus/internal/api/prom"
 	"github.com/tsouza/cerberus/internal/chclienttest"
-	"github.com/tsouza/cerberus/internal/promql"
 	"github.com/tsouza/cerberus/internal/schema"
 	oracle "github.com/tsouza/cerberus/test/spec/parityoracle/promql"
 )
@@ -296,7 +296,7 @@ func assertTrimParity(t *testing.T, srv *httptest.Server, query string, step tim
 	}
 	var want []trimPoint
 	for _, r := range reference {
-		want = append(want, trimPointFromReference(r))
+		want = append(want, trimPointFromReference(t, r))
 	}
 	status, body := trimGet(t, srv, query, step)
 	if status != http.StatusOK {
@@ -353,44 +353,61 @@ func trimSeriesKey(labels map[string]string) string {
 	return "{" + strings.Join(parts, ",") + "}"
 }
 
-// trimPointFromReference renders a reference sample, deriving each
-// populated bucket's bounds from its scale and index the way getBound
-// does ([promql.ExponentialBucketBound]).
-func trimPointFromReference(r oracle.Result) trimPoint {
+// trimPointFromReference renders a reference sample from the reference's
+// own wire rendering of its value ([oracle.Result.Wire]): a histogram's
+// count, sum and bucket bounds are what the reference's encoder writes,
+// so no cerberus function sits on the expected side.
+func trimPointFromReference(t *testing.T, r oracle.Result) trimPoint {
+	t.Helper()
 	p := trimPoint{series: trimSeriesKey(r.Labels), tMillis: r.TMillis}
 	if r.Histogram == nil {
 		v := r.Value
 		p.float = &v
 		return p
 	}
-	h := r.Histogram
-	p.count, p.sum = h.Count, h.Sum
-	bound := func(idx int32) float64 { return promql.ExponentialBucketBound(idx, h.Scale) }
-	for i, c := range h.NegativeBuckets {
-		if c != 0 {
-			idx := h.NegativeOffset + int32(i)
-			p.buckets = append(p.buckets, [3]float64{-bound(idx + 1), -bound(idx), c})
-		}
-	}
-	if h.ZeroCount != 0 {
-		p.buckets = append(p.buckets, [3]float64{-h.ZeroThreshold, h.ZeroThreshold, h.ZeroCount})
-	}
-	for i, c := range h.PositiveBuckets {
-		if c != 0 {
-			idx := h.PositiveOffset + int32(i)
-			p.buckets = append(p.buckets, [3]float64{bound(idx), bound(idx + 1), c})
-		}
-	}
-	slices.SortFunc(p.buckets, func(a, b [3]float64) int {
-		if a[0] != b[0] {
-			if a[0] < b[0] {
-				return -1
-			}
-			return 1
-		}
-		return 0
-	})
+	p.count, p.sum, p.buckets = parseWireHistogram(t, r.Wire)
 	return p
+}
+
+// parseWireHistogram reads a histogram value's wire object — `{count,
+// sum, buckets}`, every number a quoted string — into its count, its sum
+// and each bucket's lower bound, upper bound and count, ordered by lower
+// bound.
+func parseWireHistogram(t *testing.T, raw json.RawMessage) (count, sum float64, buckets [][3]float64) {
+	t.Helper()
+	var h struct {
+		Count   string              `json:"count"`
+		Sum     string              `json:"sum"`
+		Buckets [][]json.RawMessage `json:"buckets"`
+	}
+	if err := json.Unmarshal(raw, &h); err != nil {
+		t.Fatal(err)
+	}
+	count, sum = parseWireNumber(t, h.Count), parseWireNumber(t, h.Sum)
+	for _, bucket := range h.Buckets {
+		var lower, upper, n string
+		for _, field := range []struct {
+			raw json.RawMessage
+			out *string
+		}{{bucket[1], &lower}, {bucket[2], &upper}, {bucket[3], &n}} {
+			if err := json.Unmarshal(field.raw, field.out); err != nil {
+				t.Fatal(err)
+			}
+		}
+		buckets = append(buckets, [3]float64{parseWireNumber(t, lower), parseWireNumber(t, upper), parseWireNumber(t, n)})
+	}
+	slices.SortStableFunc(buckets, func(a, b [3]float64) int { return cmp.Compare(a[0], b[0]) })
+	return count, sum, buckets
+}
+
+// parseWireNumber reads one quoted wire number.
+func parseWireNumber(t *testing.T, s string) float64 {
+	t.Helper()
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
 }
 
 func trimPointsFromWire(t *testing.T, body string, matrix bool) []trimPoint {
@@ -454,20 +471,8 @@ func trimPointsFromWire(t *testing.T, body string, matrix bool) []trimPoint {
 			out = append(out, trimPoint{series: key, tMillis: stampMillis(point[0]), float: &v})
 		}
 		for _, point := range histograms {
-			var h struct {
-				Count   string              `json:"count"`
-				Sum     string              `json:"sum"`
-				Buckets [][]json.RawMessage `json:"buckets"`
-			}
-			if err := json.Unmarshal(point[1], &h); err != nil {
-				t.Fatal(err)
-			}
 			p := trimPoint{series: key, tMillis: stampMillis(point[0])}
-			p.count = parseFloat(json.RawMessage(strconv.Quote(h.Count)))
-			p.sum = parseFloat(json.RawMessage(strconv.Quote(h.Sum)))
-			for _, bucket := range h.Buckets {
-				p.buckets = append(p.buckets, [3]float64{parseFloat(bucket[1]), parseFloat(bucket[2]), parseFloat(bucket[3])})
-			}
+			p.count, p.sum, p.buckets = parseWireHistogram(t, point[1])
 			out = append(out, p)
 		}
 	}
@@ -479,8 +484,11 @@ func trimPointsFromWire(t *testing.T, body string, matrix bool) []trimPoint {
 // count. Reference prints every one in full, so a value one ULP away from
 // it is a wire difference. The trim point is a literal, a computed scalar
 // and a float vector matched per series, over a scale-0 histogram, whose
-// bounds are powers of two, and a scale-3 one, whose bounds read the
-// reference's precalculated fractions (#4804).
+// bounds are powers of two, a scale-3 one, whose bounds read the
+// reference's precalculated fractions, and a scale-1 one with positive
+// buckets only, whose zero bucket still spans both sides of zero. The
+// expected side is the reference encoder's own rendering, so a wrong
+// cerberus bound function fails it.
 func TestTrimBucketCountsAreExact_ChDB(t *testing.T) {
 	srv := newTrimServer(t)
 	for _, query := range []string{
@@ -493,6 +501,9 @@ func TestTrimBucketCountsAreExact_ChDB(t *testing.T) {
 		`trim_exp_hist{series="s3"} </ -1.9`,
 		`trim_exp_hist{series="s3"} >/ 2.5`,
 		`trim_exp_hist{series="s3"}`,
+		`trim_exp_hist{series="s1"} </ 1.2`,
+		`trim_exp_hist{series="s1"} >/ 0.8`,
+		`trim_exp_hist{series="s1"}`,
 		`trim_exp_hist{series=~"h|s3"} </ scalar(trim_point)`,
 		`trim_exp_hist{series=~"h|s3"} </ scalar(trim_float{series="h"})`,
 		`trim_exp_hist{series=~"h|s3"} >/ scalar(trim_float{series="s3"})`,
@@ -512,7 +523,7 @@ func TestTrimBucketCountsAreExact_ChDB(t *testing.T) {
 				got := trimPointsFromWire(t, body, step > 0)
 				var want []trimPoint
 				for _, r := range reference {
-					want = append(want, trimPointFromReference(r))
+					want = append(want, trimPointFromReference(t, r))
 				}
 				sortTrimPoints(want)
 				sortTrimPoints(got)

@@ -78,21 +78,21 @@ func lowerExpHistogramDroppingShape(expr parser.Expr, s schema.Metrics, ctx lowe
 		return plan, true, err
 	}
 	if histSide, ok := expHistogramDroppingScalarBinop(expr, s, ctx); ok {
-		plan, err := lowerExpHistogramScalarBinop(histSide, "", nil, s, ctx, true)
+		plan, err := lowerExpHistogramScalarBinop(histSide, "", nil, s, ctx, droppingBinop(expr))
 		if err != nil {
 			return nil, true, err
 		}
 		return floatShapedExpHistogramDrop(plan, s), true, nil
 	}
-	if lhs, rhs, ok := expHistogramDroppingHistogramBinop(expr, s, ctx); ok {
-		plan, err := lowerExpHistogramDroppingHistogramBinop(lhs, rhs, s, ctx)
+	if _, _, ok := expHistogramDroppingHistogramBinop(expr, s, ctx); ok {
+		plan, err := lowerExpHistogramDroppingHistogramBinop(droppingBinop(expr), s, ctx)
 		if err != nil {
 			return nil, true, err
 		}
 		return floatShapedExpHistogramDrop(plan, s), true, nil
 	}
 	if histSide, floatSide, ok := expHistogramDroppingVectorBinop(expr, s, ctx); ok {
-		plan, err := lowerExpHistogramDroppingVectorBinop(histSide, floatSide, s, ctx)
+		plan, err := lowerExpHistogramDroppingVectorBinop(droppingBinop(expr), histSide, floatSide, s, ctx)
 		if err != nil {
 			return nil, true, err
 		}

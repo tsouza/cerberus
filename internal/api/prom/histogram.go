@@ -1,6 +1,7 @@
 package prom
 
 import (
+	"math"
 	"slices"
 	"strconv"
 	"time"
@@ -49,13 +50,9 @@ func histogramSample(ts time.Time, hv *chclient.HistogramValue) Sample {
 //   - Positive buckets cover `(base^(offset+i), base^(offset+i+1)]` —
 //     lower exclusive, upper inclusive.
 //   - The zero bucket spans `[-ZeroThreshold, +ZeroThreshold]` (both
-//     inclusive), one-sided-clamped exactly like the SQL emitter's
-//     zeroBandLower / zeroBandUpper when a distribution has
-//     observations on only one side of zero (reference Prometheus's
-//     promql/quantile.go clamp): a distribution recording
-//     nothing on one side has no observation that could have produced
-//     a value there, so that edge collapses to 0 rather than spanning
-//     the full symmetric band.
+//     inclusive) whatever sides the other buckets are on, as the
+//     reference's FloatHistogram.ZeroBucket gives it to its encoder; with
+//     a zero threshold of 0 its lower bound is -0.
 //
 // A bucket whose count is zero is never appended, matching upstream's
 // own `if bucket.Count == 0 { continue }`.
@@ -82,19 +79,11 @@ func histogramFromValue(hv *chclient.HistogramValue) *Histogram {
 	}
 	slices.Reverse(negative)
 	buckets := negative
-	nlen := len(hv.NegativeBucketCounts)
 	if hv.ZeroCount != 0 {
-		lower, upper := -hv.ZeroThreshold, hv.ZeroThreshold
-		if nlen == 0 && len(hv.PositiveBucketCounts) > 0 {
-			lower = 0
-		}
-		if len(hv.PositiveBucketCounts) == 0 && nlen > 0 {
-			upper = 0
-		}
 		buckets = append(buckets, HistogramBucket{
 			Boundaries: boundariesBothInclusive,
-			Lower:      formatWireFloat(lower),
-			Upper:      formatWireFloat(upper),
+			Lower:      formatWireFloat(-hv.ZeroThreshold),
+			Upper:      formatWireFloat(hv.ZeroThreshold),
 			Count:      formatWireFloat(hv.ZeroCount),
 		})
 	}
@@ -118,10 +107,24 @@ func histogramFromValue(hv *chclient.HistogramValue) *Histogram {
 	}
 }
 
-// formatWireFloat renders f the way every numeric value crosses the
-// Prometheus wire: a quoted, shortest-round-trip decimal string —
-// strconv.FormatFloat(f, 'f', -1, 64), the same call every float
-// [Sample] pair in this package already formats its value slot with.
+// The magnitudes between which the reference writes a value in positional
+// notation, below the first and from the second in exponent form
+// (util/jsonutil.MarshalFloat).
+const (
+	wirePositionalMin   = 1e-6
+	wirePositionalLimit = 1e21
+)
+
+// formatWireFloat renders f the way the reference HTTP API writes every
+// sample value, scalar, histogram count, sum, bucket bound and bucket
+// count (util/jsonutil.MarshalFloat): the shortest decimal that reads back
+// as f, in exponent form when its magnitude is below 1e-6 or from 1e21 and
+// positional otherwise, with zero positional and -0 keeping its sign.
+// Every value this package puts on the wire goes through it.
 func formatWireFloat(f float64) string {
-	return strconv.FormatFloat(f, 'f', -1, 64)
+	format := byte('f')
+	if abs := math.Abs(f); abs != 0 && (abs < wirePositionalMin || abs >= wirePositionalLimit) {
+		format = 'e'
+	}
+	return strconv.FormatFloat(f, format, -1, 64)
 }

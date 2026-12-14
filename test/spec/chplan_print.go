@@ -1183,6 +1183,7 @@ var fnGoNames = map[chplan.Fn]string{
 	chplan.FnArrayMin:                         "FnArrayMin",
 	chplan.FnArrayPopBack:                     "FnArrayPopBack",
 	chplan.FnArrayPopFront:                    "FnArrayPopFront",
+	chplan.FnArrayPushFront:                   "FnArrayPushFront",
 	chplan.FnArrayPushBack:                    "FnArrayPushBack",
 	chplan.FnArrayReduce:                      "FnArrayReduce",
 	chplan.FnArrayReduceInRanges:              "FnArrayReduceInRanges",
