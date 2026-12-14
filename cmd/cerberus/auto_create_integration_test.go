@@ -62,7 +62,7 @@ func TestAutoCreateSchema_StartupWiring(t *testing.T) {
 			}
 			applyCfg := ddl.Config{Database: database, DownsampleTierEnabled: tc.downsample}
 			metrics := schema.DefaultOTelMetrics()
-			ready := setupSchema(ctx, logger, client, cfg, applyCfg, metrics, true, true)
+			ready := setupSchema(ctx, logger, client, cfg, applyCfg, metrics, true, true, nil)
 			if !ready() {
 				t.Fatal("schema is not ready after synchronous startup")
 			}
@@ -114,7 +114,7 @@ func TestAutoCreateSchema_StartupWiring(t *testing.T) {
 			}
 			// Reuse the now-existing database with database creation disabled: the
 			// ordinary target-bound client must still provision idempotently.
-			ready = setupSchema(ctx, logger, client, cfg, applyCfg, metrics, true, false)
+			ready = setupSchema(ctx, logger, client, cfg, applyCfg, metrics, true, false, nil)
 			if !ready() {
 				t.Fatal("schema is not ready after repeated startup with an externally managed database")
 			}
@@ -197,7 +197,7 @@ func TestAutoCreateSchema_BlockedMetricNameRetypeKeepsReadiness(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = target.Close() })
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	ready := setupSchema(ctx, logger, target, cfg, applyCfg, schema.DefaultOTelMetrics(), true, false)
+	ready := setupSchema(ctx, logger, target, cfg, applyCfg, schema.DefaultOTelMetrics(), true, false, nil)
 	if !ready() {
 		t.Fatal("schema is not ready after a startup whose MetricName retype was blocked")
 	}

@@ -272,6 +272,12 @@ type Instruments struct {
 	// chopt.MinSupportedVersion. No attributes; recorded on every probe pass
 	// that reads at least one node.
 	ClickHouseUnsupportedNodes metric.Int64Gauge
+
+	// SchemaMetricNameRetypesPending is the number of metrics tables whose
+	// schema ALTERs the schema apply deferred until a MetricName retype's
+	// mutation finishes, and which still wait on it. No attributes; recorded
+	// whenever the set changes.
+	SchemaMetricNameRetypesPending metric.Int64Gauge
 }
 
 // Histogram bucket boundaries, one ladder per instrument, matched to the
@@ -487,23 +493,38 @@ func mustBuild(meter metric.Meter) *Instruments {
 		panic("telemetry: build solver_estimate_drift_alerts_total: " + err.Error())
 	}
 	return &Instruments{
-		QueriesTotal:                  queriesTotal,
-		QueryDuration:                 queryDuration,
-		StageDuration:                 stageDuration,
-		RulesApplied:                  rulesApplied,
-		OptimizerFixpointCapHitsTotal: fixpointCapHits,
-		ClickHouseRowsRead:            chRows,
-		ClickHouseBytesRead:           chBytes,
-		QueryInflight:                 queryInflight,
-		RouteMemoHitSkippedTotal:      routeMemoHitSkipped,
-		RouteMemoPressureActive:       routeMemoPressureActive,
-		RoutedDispatchInflight:        routedDispatchInflight,
-		RouteABSuccessTotal:           routeABSuccess,
-		ExemplarFailuresTotal:         exemplarFailures,
-		EstimateDriftRatio:            estimateDriftRatio,
-		EstimateDriftAlertsTotal:      estimateDriftAlerts,
-		ClickHouseUnsupportedNodes:    mustBuildClickHouseUnsupportedNodes(meter),
+		QueriesTotal:                   queriesTotal,
+		QueryDuration:                  queryDuration,
+		StageDuration:                  stageDuration,
+		RulesApplied:                   rulesApplied,
+		OptimizerFixpointCapHitsTotal:  fixpointCapHits,
+		ClickHouseRowsRead:             chRows,
+		ClickHouseBytesRead:            chBytes,
+		QueryInflight:                  queryInflight,
+		RouteMemoHitSkippedTotal:       routeMemoHitSkipped,
+		RouteMemoPressureActive:        routeMemoPressureActive,
+		RoutedDispatchInflight:         routedDispatchInflight,
+		RouteABSuccessTotal:            routeABSuccess,
+		ExemplarFailuresTotal:          exemplarFailures,
+		EstimateDriftRatio:             estimateDriftRatio,
+		EstimateDriftAlertsTotal:       estimateDriftAlerts,
+		ClickHouseUnsupportedNodes:     mustBuildClickHouseUnsupportedNodes(meter),
+		SchemaMetricNameRetypesPending: mustBuildSchemaMetricNameRetypesPending(meter),
 	}
+}
+
+// mustBuildSchemaMetricNameRetypesPending builds the gauge of metrics tables
+// whose schema ALTERs wait on a MetricName retype's mutation.
+func mustBuildSchemaMetricNameRetypesPending(meter metric.Meter) metric.Int64Gauge {
+	g, err := meter.Int64Gauge(
+		"cerberus_schema_metric_name_retypes_pending",
+		metric.WithDescription("Metrics tables whose schema ALTERs wait on a running MetricName retype mutation."),
+		metric.WithUnit("{table}"),
+	)
+	if err != nil {
+		panic("telemetry: build schema_metric_name_retypes_pending: " + err.Error())
+	}
+	return g
 }
 
 // mustBuildClickHouseUnsupportedNodes builds the unsupported-node gauge; split
@@ -711,6 +732,13 @@ func RecordRouteMemoHitSkipped(ctx context.Context, reason string) {
 // begin/end pair.
 func RecordRouteMemoPressureTransition(ctx context.Context, delta int64) {
 	Get().RouteMemoPressureActive.Add(ctx, delta)
+}
+
+// RecordSchemaMetricNameRetypesPending records n, the number of metrics
+// tables whose schema ALTERs wait on a MetricName retype's mutation, on
+// SchemaMetricNameRetypesPending.
+func RecordSchemaMetricNameRetypesPending(ctx context.Context, n int) {
+	Get().SchemaMetricNameRetypesPending.Record(ctx, int64(n))
 }
 
 // RecordClickHouseUnsupportedNodes records n, the number of ClickHouse nodes a

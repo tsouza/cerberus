@@ -586,7 +586,7 @@ func run() error {
 	// schemaReady reports whether the auto-create-schema startup hook
 	// has finished at least once; /readyz consults it on every probe.
 	applyFleet, preflightFleet := nestedColumnTTLFleets(logger, cfg, chOpts)
-	schemaReady, err := startSchemaApply(ctx, logger, client, cfg, applyFleet)
+	schemaReady, pendingRetypes, err := startSchemaApply(ctx, logger, client, cfg, applyFleet)
 	if err != nil {
 		return err
 	}
@@ -698,7 +698,7 @@ func run() error {
 	// readiness probe uses for its live reachability/breaker fields, and
 	// reuses the /readyz readiness condition for "ready". Like the health
 	// probes it bypasses otelhttp (low-frequency metadata scrape, no spans).
-	infoHandler := info.New(infoOptions(client, cfg, chOpts, schemaReady, schemaPresent, startTime))
+	infoHandler := info.New(infoOptions(client, cfg, chOpts, schemaReady, schemaPresent, pendingRetypes, startTime))
 
 	rootMux := http.NewServeMux()
 	healthHandler.Mount(rootMux)
@@ -1258,6 +1258,7 @@ func infoOptions(
 	live *chOptLive,
 	schemaReady health.SchemaReadyFunc,
 	schemaPresent health.SchemaPresentFunc,
+	followUps *metricNameFollowUps,
 	startTime time.Time,
 ) info.Options {
 	probe := client.ForHead(chclient.HeadProbe)
@@ -1336,10 +1337,11 @@ func infoOptions(
 		TempoTagCatalogViewRefresh: func(ctx context.Context) info.ViewRefreshState {
 			return viewRefreshStateInfo(ctx, probe, cfg.ClickHouse.Database, schema.TagCatalogTable+schema.TagCatalogViewSuffix)
 		},
-		StartTime:   startTime,
-		Reachable:   func(ctx context.Context) bool { return probe.Ping(ctx) == nil },
-		Breaker:     probe.PeekBreakerState,
-		SchemaReady: schemaReadyNow,
+		StartTime:                startTime,
+		Reachable:                func(ctx context.Context) bool { return probe.Ping(ctx) == nil },
+		Breaker:                  probe.PeekBreakerState,
+		SchemaReady:              schemaReadyNow,
+		MetricNameRetypesPending: followUps.Pending,
 		Ready: func(ctx context.Context) bool {
 			return probe.Ping(ctx) == nil && schemaPresentNow() && schemaReadyNow()
 		},
@@ -2013,6 +2015,10 @@ func warnIfClickHouseUnreachable(ctx context.Context, logger *slog.Logger, clien
 // overwhelmingly "ClickHouse isn't up yet" — the apply retries in the
 // background and /readyz reports schema "pending" instead of the
 // process exiting.
+//
+// An apply that deferred a metrics table's ALTERs until a MetricName
+// retype's mutation finishes starts their follow-up in the background over
+// client, publishing its state on followUps; readiness never waits on it.
 func setupSchema(
 	ctx context.Context,
 	logger *slog.Logger,
@@ -2021,6 +2027,7 @@ func setupSchema(
 	applyCfg ddl.Config,
 	metrics schema.Metrics,
 	autoCreateSchema, autoCreateDatabase bool,
+	followUps *metricNameFollowUps,
 ) health.SchemaReadyFunc {
 	ready := new(atomic.Bool)
 	if !autoCreateSchema {
@@ -2085,7 +2092,12 @@ func setupSchema(
 				cfg.DownsampleTierFlagsColumn = metrics.FlagsColumn
 			}
 		}
-		return ddl.ApplyWithConfig(ctx, applyClient.Conn(), cfg, ddl.All)
+		followUp, err := ddl.ApplyWithFollowUp(ctx, applyClient.Conn(), cfg, ddl.All)
+		if err != nil {
+			return err
+		}
+		followUps.start(ctx, logger, client.Conn(), followUp)
+		return nil
 	}
 	if err := apply(ctx); err != nil {
 		logger.Warn(
@@ -2102,19 +2114,22 @@ func setupSchema(
 }
 
 // startSchemaApply starts the auto-create hook (setupSchema) over
-// schemaApplyConfig.
+// schemaApplyConfig, and returns its readiness and the metricNameFollowUps
+// it publishes.
 func startSchemaApply(
 	ctx context.Context,
 	logger *slog.Logger,
 	client *chclient.Client,
 	cfg config.Config,
 	fleet func(context.Context) chopt.Fleet,
-) (health.SchemaReadyFunc, error) {
+) (health.SchemaReadyFunc, *metricNameFollowUps, error) {
 	applyCfg, err := schemaApplyConfig(cfg, fleet)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return setupSchema(ctx, logger, client, cfg.ClickHouse, applyCfg, cfg.Schema, cfg.AutoCreateSchema, cfg.AutoCreateDatabase), nil
+	retypes := &metricNameFollowUps{}
+	ready := setupSchema(ctx, logger, client, cfg.ClickHouse, applyCfg, cfg.Schema, cfg.AutoCreateSchema, cfg.AutoCreateDatabase, retypes)
+	return ready, retypes, nil
 }
 
 // schemaApplyConfig is the schema DDL config the auto-create hook applies:
