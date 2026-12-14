@@ -194,7 +194,7 @@ func (p *Profiler) ProfileFixture(fixtureID string, prep *spec.PreparedRoundTrip
 	var peak int64
 	var peakBytes uint64
 	for _, level := range decomposition.levels {
-		c, br, err := p.scalarCount(level.query, settings)
+		c, br, err := p.scalarCount(level.query, levelSettings(level, settings))
 		if err != nil {
 			// A level that can't be counted in isolation (e.g. it
 			// references a name only in scope at an outer level) is
@@ -248,6 +248,24 @@ func (p *Profiler) ProfileFixture(fixtureID string, prep *spec.PreparedRoundTrip
 	}
 
 	return rec
+}
+
+// levelSettings is the SETTINGS clause level is counted under: the fixture's
+// settings for every level, except that a scan-source level is counted under
+// the server's defaults.
+//
+// The fixture's settings carry the engine's enable_analyzer=0 stamp, which
+// keeps chDB's analyzer from spending minutes on the computed levels of a
+// native-histogram plan. A scan-source level computes no such expression, and
+// the legacy analyzer cannot count one that reads merge() over tables with
+// different columns: `SELECT count() FROM (SELECT * FROM merge(…))` fails
+// with Code 47, a column of one table missing from another, although the same
+// level counts under the analyzer and the full query runs under either.
+func levelSettings(level queryLevel, settings string) string {
+	if level.scanSource {
+		return ""
+	}
+	return settings
 }
 
 // profileFixtureDatabase is the database [Profiler.ProfileFixture] seeds and

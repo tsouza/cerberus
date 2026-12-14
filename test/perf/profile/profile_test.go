@@ -226,6 +226,49 @@ func TestProfileFixture_FoldCostGuardCTEIsMeasured(t *testing.T) {
 	}
 }
 
+// TestProfileFixture_StampedMergeScanIsCounted profiles a fixture that carries
+// the engine's enable_analyzer=0 stamp and scans merge() over tables with
+// different columns, and asserts every level is counted. The legacy analyzer
+// cannot count that scan in isolation (Code 47), so counting it under the
+// stamp leaves the scan uncountable, the fan factor unmeasured and scan_rows 0.
+func TestProfileFixture_StampedMergeScanIsCounted(t *testing.T) {
+	const fixture = "promql/regex_name_matcher_scans_sum_table"
+	p, err := NewProfiler()
+	if err != nil {
+		t.Fatalf("NewProfiler: %v", err)
+	}
+	defer p.Close()
+
+	c, err := spec.Load(filepath.Join("..", "..", "spec", fixture+".txtar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prep, ok, err := spec.PrepareRoundTrip(c)
+	if err != nil || !ok {
+		t.Fatalf("prepare %s: ok=%v err=%v", fixture, ok, err)
+	}
+	if !strings.Contains(prep.Query, "merge(currentDatabase()") {
+		t.Fatalf("%s no longer scans merge(); pick a stamped fixture that does", fixture)
+	}
+	settings, err := spec.LegacyAnalyzerClause(c, p.version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings == "" {
+		t.Fatalf("%s runs without the analyzer stamp on chDB %s; pick a fixture and build that keep it", fixture, p.version)
+	}
+	rec := p.ProfileFixture(fixture, prep, settings)
+	if rec.Err != "" {
+		t.Fatalf("profile error: %s", rec.Err)
+	}
+	if rec.UncountableLevels != 0 {
+		t.Errorf("UncountableLevels = %d, want 0: %v", rec.UncountableLevels, rec.UncountableReasons)
+	}
+	if rec.ScanRows == 0 {
+		t.Errorf("ScanRows = 0, want the merge() scan's rows")
+	}
+}
+
 // TestProfileFixture_RecursiveCTE profiles a recursive CTE and asserts the
 // recursive flag fires, max_recursion_depth reflects the closure size, and
 // — the point of issue #1519 part 2 — fan_factor is nil rather than a
