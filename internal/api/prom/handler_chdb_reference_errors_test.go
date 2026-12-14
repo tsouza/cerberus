@@ -18,7 +18,8 @@ var referenceErrorsSeedTime = time.Date(2026, 5, 11, 12, 0, 0, 0, time.UTC)
 
 // referenceErrorsSeed holds two `foo` series, each with two samples inside
 // a 5m window ending at referenceErrorsSeedTime, so a range function over
-// `foo[5m]` evaluates both series at that instant.
+// `foo[5m]` evaluates both series at that instant, and a `sf_series` that is
+// 0.5 at the first of those samples and 2 at the second.
 func referenceErrorsSeed() string {
 	ts := func(d time.Duration) string {
 		return referenceErrorsSeedTime.Add(-d).Format("2006-01-02 15:04:05.000")
@@ -28,7 +29,9 @@ INSERT INTO otel_metrics_gauge VALUES
     ('foo', map('src', 'a', 'job', 'x'), toDateTime64('%[1]s', 9), 1.0),
     ('foo', map('src', 'a', 'job', 'x'), toDateTime64('%[2]s', 9), 2.0),
     ('foo', map('src', 'b', 'job', 'y'), toDateTime64('%[1]s', 9), 3.0),
-    ('foo', map('src', 'b', 'job', 'y'), toDateTime64('%[2]s', 9), 5.0);`,
+    ('foo', map('src', 'b', 'job', 'y'), toDateTime64('%[2]s', 9), 5.0),
+    ('sf_series', map(), toDateTime64('%[1]s', 9), 0.5),
+    ('sf_series', map(), toDateTime64('%[2]s', 9), 2.0);`,
 		ts(2*time.Minute), ts(time.Minute))
 }
 
@@ -43,6 +46,8 @@ type referenceErrorCase struct {
 	// rangeQuery sends the query to /query_range over the hour ending at
 	// the seed time.
 	rangeQuery bool
+	// before evaluates an instant query that long before the seed time.
+	before time.Duration
 	// wantError is the reference's 422 text; empty means a 200.
 	wantError string
 	// sameAs, for a 200, is a query whose result must equal this one's.
@@ -54,9 +59,9 @@ type referenceErrorCase struct {
 func runReferenceErrorCases(t *testing.T, cases []referenceErrorCase) {
 	t.Helper()
 	srv, _ := newChDBServer(t, referenceErrorsSeed())
-	get := func(t *testing.T, q string, rangeQuery bool) (int, queryResponse, string) {
+	get := func(t *testing.T, q string, rangeQuery bool, before time.Duration) (int, queryResponse, string) {
 		t.Helper()
-		u := fmt.Sprintf("%s/api/v1/query?query=%s&time=%d", srv.URL, url.QueryEscape(q), referenceErrorsSeedTime.Unix())
+		u := fmt.Sprintf("%s/api/v1/query?query=%s&time=%d", srv.URL, url.QueryEscape(q), referenceErrorsSeedTime.Add(-before).Unix())
 		if rangeQuery {
 			u = fmt.Sprintf("%s/api/v1/query_range?query=%s&start=%d&end=%d&step=60", srv.URL, url.QueryEscape(q),
 				referenceErrorsSeedTime.Add(-time.Hour).Unix(), referenceErrorsSeedTime.Unix())
@@ -74,7 +79,7 @@ func runReferenceErrorCases(t *testing.T, cases []referenceErrorCase) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			status, parsed, body := get(t, tc.query, tc.rangeQuery)
+			status, parsed, body := get(t, tc.query, tc.rangeQuery, tc.before)
 			if tc.wantError != "" {
 				if status != http.StatusUnprocessableEntity || parsed.ErrorType != "execution" || parsed.Error != tc.wantError {
 					t.Fatalf("got %d %s %q; want 422 execution %q\nbody=%s", status, parsed.ErrorType, parsed.Error, tc.wantError, body)
@@ -89,7 +94,7 @@ func runReferenceErrorCases(t *testing.T, cases []referenceErrorCase) {
 				t.Fatalf("result = %s; want empty", got)
 			}
 			if tc.sameAs != "" {
-				_, other, otherBody := get(t, tc.sameAs, tc.rangeQuery)
+				_, other, otherBody := get(t, tc.sameAs, tc.rangeQuery, tc.before)
 				want := canonicalSeries(t, other.Data.Result)
 				if got != want || want == "[]" {
 					t.Fatalf("result = %s; want the non-empty result of %s = %s\nbody=%s", got, tc.sameAs, want, otherBody)
@@ -202,6 +207,53 @@ func TestDoubleExponentialSmoothingFactorDomain_ChDB(t *testing.T) {
 			name:      "literal factor nested in a computed factor, series evaluated",
 			query:     `double_exponential_smoothing(foo[5m], scalar(double_exponential_smoothing(foo[5m], 0.9, 1)), 0.5)`,
 			wantError: trend,
+		},
+		// Reference judges both factors at each evaluated step, smoothing
+		// factor first: the trend factor fails the first step foo is
+		// evaluated at, before the smoothing factor fails a later one.
+		{
+			name: "factors judged per step, query_range", query: `double_exponential_smoothing(foo[5m], scalar(sf_series), 1)`,
+			rangeQuery: true, wantError: trend,
+		},
+		{
+			name: "factors judged per step, at the first evaluated step", query: `double_exponential_smoothing(foo[5m], scalar(sf_series), 1)`,
+			before: 2 * time.Minute, wantError: trend,
+		},
+		{
+			name: "factors judged per step, at a later step", query: `double_exponential_smoothing(foo[5m], scalar(sf_series), 1)`,
+			wantError: "invalid smoothing factor. Expected: 0 < sf < 1, got: 2.000000",
+		},
+		{
+			name: "factors judged per step, subquery", query: `double_exponential_smoothing(foo[5m:1m], scalar(sf_series), 1)`,
+			rangeQuery: true, wantError: trend,
+		},
+		// Computed factors in domain at every evaluated step answer.
+		{
+			name: "computed factors in domain, query_range", query: `double_exponential_smoothing(foo[5m], scalar(sum(foo)) / 10, 0.5)`,
+			rangeQuery: true, sameAs: `double_exponential_smoothing(foo[5m], 0.5 * (scalar(sum(foo)) / 5), 0.5)`,
+		},
+		{
+			name: "computed factors in domain, subquery", query: `double_exponential_smoothing(foo[5m:1m], 0.5, scalar(sum(foo)) / 10)`,
+			rangeQuery: true, sameAs: `double_exponential_smoothing(foo[5m:1m], 0.5, 0.5 * (scalar(sum(foo)) / 5))`,
+		},
+		// A computed quantile level that nests a guarded factor runs that
+		// guard, and still answers the out-of-range level rules: +Inf above
+		// one, -Inf below zero, and NaN at the first step of the range,
+		// where no window holds the two samples the smoothing needs.
+		{
+			name:      "guarded factor nested in a quantile level",
+			query:     `quantile(scalar(sum(double_exponential_smoothing(foo[5m], scalar(sum(foo)), 0.5))), foo)`,
+			wantError: "invalid smoothing factor. Expected: 0 < sf < 1, got: 7.000000",
+		},
+		{
+			name:   "quantile level above one, nesting an in-domain factor",
+			query:  `quantile(scalar(sum(double_exponential_smoothing(foo[5m], scalar(sum(foo)) / 10, 0.5))) + 10, foo)`,
+			sameAs: `quantile(2, foo)`,
+		},
+		{
+			name:       "quantile level below zero, nesting an in-domain factor, query_range",
+			query:      `quantile(-10 - scalar(sum(double_exponential_smoothing(foo[5m], scalar(sum(foo)) / 10, 0.5))), foo)`,
+			rangeQuery: true, sameAs: `quantile(-10 - scalar(sum(double_exponential_smoothing(foo[5m], 0.5, 0.5))), foo)`,
 		},
 		{
 			name: "in-domain factors", query: `double_exponential_smoothing(foo[5m], 0.5, 0.5)`,

@@ -637,18 +637,15 @@ func TestAbsentAttrsMap_ArgsSliceCapacityIsTight(t *testing.T) {
 	}
 }
 
-// TestLowerSortByLabel_KeysSliceCapacityIsTight kills the two adjacent
-// mutants on lowerSortByLabel's slice-capacity hint,
-// sort.go:`keys := make([]chplan.OrderKey, 0, len(c.Args)-1)`.
+// TestLowerSortByLabel_KeysSliceCapacityIsTight kills the mutants on
+// lowerSortByLabel's slice-capacity hint,
+// sort.go:`keys := make([]chplan.OrderKey, 0, len(c.Args))`.
 //
-// The `-` is ARITHMETIC_BASE (`-` -> `+`) and the literal `1` is the
-// INVERT_NEGATIVES sibling (`-1` -> `+1`) — both produce the identical
-// observable effect: cap == len(c.Args)+1 instead of len(c.Args)-1. The
-// loop appends exactly len(c.Args)-1 keys (one per label argument), so
-// the original capacity is an exact fit; both mutants over-allocate by
-// 2, and — because 0 <= len(c.Args)-1 <= len(c.Args)+1 — no growth is
-// ever triggered to mask the difference the way the absent.go case
-// above relies on regrowth to detect. cap() is checked directly.
+// The lowering appends one key per label argument (len(c.Args)-1) and the
+// whole-label-set key, len(c.Args) in all, so the capacity is an exact fit
+// and no append regrows it; a mutant that widens or narrows the hint shows
+// in cap() directly (a narrower one regrows past it). cap() is checked
+// directly.
 func TestLowerSortByLabel_KeysSliceCapacityIsTight(t *testing.T) {
 	t.Parallel()
 
@@ -669,15 +666,12 @@ func TestLowerSortByLabel_KeysSliceCapacityIsTight(t *testing.T) {
 		t.Fatalf("plan = %T, want *chplan.OrderBy", plan)
 	}
 
-	const wantKeys = 3 // "a", "b", "c"
+	const wantKeys = 4 // "a", "b", "c", the label set
 	if got := len(ob.Keys); got != wantKeys {
 		t.Fatalf("len(Keys) = %d; want %d", got, wantKeys)
 	}
-	// Original: cap == len(c.Args)-1 == 4-1 == 3, exact fit.
-	// Both mutants: cap == 4+1 == 5.
 	if got := cap(ob.Keys); got != wantKeys {
-		t.Fatalf("cap(Keys) = %d; want %d (mutants at sort.go:`keys := make([]chplan.OrderKey, 0, len(c.Args)-1)` would yield cap=%d)",
-			got, wantKeys, len(call.Args)+1)
+		t.Fatalf("cap(Keys) = %d; want %d", got, wantKeys)
 	}
 }
 

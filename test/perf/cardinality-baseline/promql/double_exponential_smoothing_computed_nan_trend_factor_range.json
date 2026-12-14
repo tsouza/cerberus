@@ -1,0 +1,11 @@
+{
+  "fixture": "promql/double_exponential_smoothing_computed_nan_trend_factor_range",
+  "fan_factor": 2.7777777777777777,
+  "scan_rows": 9,
+  "peak_intermediate": 25,
+  "has_cross_join": false,
+  "has_array_join": true,
+  "has_recursive_cte": false,
+  "max_recursion_depth": 0,
+  "uncountable_levels": 0
+}

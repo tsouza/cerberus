@@ -1,6 +1,8 @@
 package promql
 
 import (
+	"slices"
+
 	"github.com/prometheus/prometheus/promql/parser"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -33,7 +35,7 @@ import (
 // reference aborting before it aggregates.
 type ScalarGuard struct {
 	// Name identifies the guarded parameter in traces and in the wrapped
-	// error, e.g. "topk K" or "double_exponential_smoothing sf".
+	// error, e.g. "topk K" or "double_exponential_smoothing sf, tf".
 	Name string
 	// Plan projects the parameter's per-step value series as canonical
 	// Samples.
@@ -74,29 +76,36 @@ func registerScalarGuard(ctx lowerCtx, name string, e parser.Expr, s schema.Metr
 	if err != nil {
 		return err
 	}
-	*ctx.guards = append(*ctx.guards, ScalarGuard{Name: name, Plan: plan, Check: check})
+	appendScalarGuard(ctx.guards, ScalarGuard{Name: name, Plan: plan, Check: check})
 	return nil
 }
 
-// registerConfirmedScalarGuard is [registerScalarGuard] for a parameter
-// whose domain reference applies at only some steps: e is the parameter,
-// checked at every step, and confirm is the parameter at only the steps
-// the domain applies to, which the executor checks once e's values are
-// rejected ([ScalarGuard.Confirm]).
-func registerConfirmedScalarGuard(ctx lowerCtx, name string, e, confirm parser.Expr, s schema.Metrics, check func([]float64) error) error {
-	if ctx.guards == nil {
-		return nil
+// appendScalarGuard records g on sink unless sink already holds the same
+// guard: the same Name, which names the domain Check applies, over the
+// same Plan and Confirm statements. Such a guard reads the same values
+// and reaches the same verdict, so the executor runs it once.
+//
+// A parameter is lowered more than once wherever a lowering tries one
+// shape before another, or binds the same level in two positions (a
+// computed `quantile` level is both the aggregate's parameter and the
+// level its out-of-range rules read). Each lowering registers the guards
+// nested in the parameter, so without this every guarded parameter would
+// cost its statement once per lowering. The first registration is kept,
+// so the order guards run in — the order reference evaluates them — is
+// unchanged.
+func appendScalarGuard(sink *[]ScalarGuard, g ScalarGuard) {
+	if !slices.ContainsFunc(*sink, g.sameAs) {
+		*sink = append(*sink, g)
 	}
-	plan, err := scalarGuardPlan(e, s, ctx)
-	if err != nil {
-		return err
+}
+
+// sameAs reports whether g and o are the same guard: the same domain over
+// the same statements.
+func (g ScalarGuard) sameAs(o ScalarGuard) bool {
+	if g.Name != o.Name || !g.Plan.Equal(o.Plan) || (g.Confirm == nil) != (o.Confirm == nil) {
+		return false
 	}
-	confirmPlan, err := scalarGuardPlan(confirm, s, ctx)
-	if err != nil {
-		return err
-	}
-	*ctx.guards = append(*ctx.guards, ScalarGuard{Name: name, Plan: plan, Check: check, Confirm: confirmPlan})
-	return nil
+	return g.Confirm == nil || g.Confirm.Equal(o.Confirm)
 }
 
 // scalarGuardPlan lowers a scalar-typed parameter expression as the
@@ -124,12 +133,32 @@ func registerConfirmedScalarGuard(ctx lowerCtx, name string, e, confirm parser.E
 //     sink; and nothing is checked twice, because the main statement's own
 //     lowering of the same parameter registers those nested guards once.
 func scalarGuardPlan(e parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
-	guardCtx := ctx.withStepGridAnchor()
-	guardCtx.pinScalarsOnce = false
-	guardCtx.guards = new([]ScalarGuard)
-	value, err := lowerScalarArg(e, s, guardCtx)
+	value, err := lowerScalarArg(e, s, scalarGuardCtx(ctx))
 	if err != nil {
 		return nil, err
 	}
 	return syntheticScalarVector(value, nil, s, ctx), nil
+}
+
+// scalarGuardCtx is the context a guard statement lowers its parameter
+// in; see [scalarGuardPlan] for each adjustment.
+func scalarGuardCtx(ctx lowerCtx) lowerCtx {
+	guardCtx := ctx.withStepGridAnchor()
+	guardCtx.pinScalarsOnce = false
+	guardCtx.guards = new([]ScalarGuard)
+	return guardCtx
+}
+
+// namedSyntheticScalarVector is [syntheticScalarVector] with its rows
+// named name: a guard statement that projects several parameters per step
+// names each parameter's rows, and the executor hands a step's values to
+// the guard's Check in name order (engine.Guard.Check).
+func namedSyntheticScalarVector(name string, value chplan.Expr, s schema.Metrics, ctx lowerCtx) chplan.Node {
+	plan := syntheticScalarVector(value, nil, s, ctx).(*chplan.Project)
+	for i := range plan.Projections {
+		if plan.Projections[i].Alias == s.MetricNameColumn {
+			plan.Projections[i].Expr = &chplan.LitString{V: name}
+		}
+	}
+	return plan
 }

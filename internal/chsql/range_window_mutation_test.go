@@ -16,10 +16,9 @@ import (
 // where the public Emit surface alone wouldn't isolate the boundary.
 //
 // Mutant inventory (construct → what the flip does):
-//   - range_window.go:`InlineLit(sf), InlineLit(1-sf)` and
-//     range_window.go:`InlineLit(tf), InlineLit(1-tf)` — `1 - sf` / `1 - tf` →
-//     `1 + sf` / `1 + tf` (holt_winters smoothing weights): wrong (1∓w) factor
-//     in the recurrence.
+//   - range_window.go:`complement: InlineLit(1 - f)` — `1 - f` → `1 + f`
+//     for the literal smoothing and trend factors (holt_winters smoothing
+//     weights): wrong (1∓w) factor in the recurrence.
 //   - range_window.go:emitWindowedArrayPairsMatrix:`minWindowSize > 0` → `>= 0`:
 //     spuriously emits the window-length WHERE filter when no minimum was
 //     requested.
@@ -117,8 +116,8 @@ func TestFusedSubqueryPeelsRoleOnlyProject(t *testing.T) {
 }
 
 // TestHoltWintersSmoothingWeightsEmit kills the flips on
-// range_window.go:`InlineLit(sf), InlineLit(1-sf)` and
-// range_window.go:`InlineLit(tf), InlineLit(1-tf)`.
+// range_window.go:`complement: InlineLit(1 - f)`, which renders both
+// literal factors' weights.
 // With sf=0.25, tf=0.125 the (1−w) weights render as the exact literals
 // 0.75 and 0.875; the ARITHMETIC_BASE / INVERT_NEGATIVES flips (1+w) would
 // render 1.25 / 1.125 instead.
@@ -139,7 +138,7 @@ func TestHoltWintersSmoothingWeightsEmit(t *testing.T) {
 	// 1 - sf = 0.75 must appear; the +sf flip's 1.25 must not.
 	if !strings.Contains(sql, "0.75 *") {
 		t.Errorf("missing `1 - sf` weight (0.75 *) — "+
-			"range_window.go:`InlineLit(sf), InlineLit(1-sf)` flipped?\nSQL: %s", sql)
+			"range_window.go:`complement: InlineLit(1 - f)` flipped?\nSQL: %s", sql)
 	}
 	if strings.Contains(sql, "1.25") {
 		t.Errorf("found 1.25 — `1 - sf` mutated to `1 + sf`\nSQL: %s", sql)
@@ -147,7 +146,7 @@ func TestHoltWintersSmoothingWeightsEmit(t *testing.T) {
 	// 1 - tf = 0.875 must appear; the +tf flip's 1.125 must not.
 	if !strings.Contains(sql, "0.875 *") {
 		t.Errorf("missing `1 - tf` weight (0.875 *) — "+
-			"range_window.go:`InlineLit(tf), InlineLit(1-tf)` flipped?\nSQL: %s", sql)
+			"range_window.go:`complement: InlineLit(1 - f)` flipped?\nSQL: %s", sql)
 	}
 	if strings.Contains(sql, "1.125") {
 		t.Errorf("found 1.125 — `1 - tf` mutated to `1 + tf`\nSQL: %s", sql)
