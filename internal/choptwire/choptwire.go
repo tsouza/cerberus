@@ -268,7 +268,11 @@ func adjacencyLowerers(l *promql.RangeLowerers, optSet chopt.EnabledSet, tsGridI
 // gridScalarLowerers resolves deriv and predict_linear, the two ts_grid
 // members whose fallback is the plain fan-out with no narrowing beneath it.
 func gridScalarLowerers(l *promql.RangeLowerers, optSet chopt.EnabledSet, tsGridInstant bool) {
-	l.Deriv = promql.FanoutDerivLowerer{}
+	if optSet.Has(chopt.FeatureTSGridDeriv) {
+		l.Deriv = promql.NativeDerivLowerer{Fallback: promql.FanoutDerivLowerer{}, Instant: tsGridInstant}
+	} else {
+		l.Deriv = promql.FanoutDerivLowerer{}
+	}
 	if optSet.Has(chopt.FeatureTSGridPredictLinear) {
 		l.PredictLinear = promql.NativePredictLinearLowerer{Fallback: promql.FanoutPredictLinearLowerer{}, Instant: tsGridInstant}
 	} else {

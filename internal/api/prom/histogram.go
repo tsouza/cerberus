@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/tsouza/cerberus/internal/chclient"
-	"github.com/tsouza/cerberus/internal/promql"
+	"github.com/tsouza/cerberus/internal/chplan"
 )
 
 // Boundary-rule constants matching upstream Prometheus's
@@ -38,7 +38,7 @@ func histogramSample(ts time.Time, hv *chclient.HistogramValue) Sample {
 // triple per POPULATED bucket, walked in ascending value order.
 //
 // Each bound is the one the reference engine gives the bucket
-// ([promql.ExponentialBucketBound]): base^k, with base = 2^(2^-Scale), read
+// ([chplan.ExponentialBucketBound]): base^k, with base = 2^(2^-Scale), read
 // as a power of two at a scale at or below zero and from the reference's
 // precalculated fractions at a positive scale, where base^k computed
 // directly can land an ULP away from the bound the reference prints.
@@ -60,7 +60,7 @@ func histogramFromValue(hv *chclient.HistogramValue) *Histogram {
 	if hv == nil {
 		return nil
 	}
-	bound := func(k int32) float64 { return promql.ExponentialBucketBound(k, hv.Scale) }
+	bound := func(k int32) float64 { return chplan.ExponentialBucketBound(k, hv.Scale) }
 
 	// The negative ladder is collected outward from zero, index by index,
 	// and appended largest magnitude first, so the output ascends by value.

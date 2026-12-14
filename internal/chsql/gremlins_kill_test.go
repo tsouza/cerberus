@@ -3905,7 +3905,7 @@ func TestWindowFrag_PartitionByBoundary(t *testing.T) {
 // An empty slope column must route through the plain single-value writer
 // (only the `Value` column projected); a non-empty one must route through
 // the "with extra" writer, projecting a SECOND column that reads the
-// slope out of the same simpleLinearRegression tuple
+// slope out of the same linearRegression tuple
 // (`tupleElement(..., 1)`). The `==` → `!=` flip swaps which shape gets
 // which path.
 func TestPredictLinear_SlopeColumnDispatch(t *testing.T) {

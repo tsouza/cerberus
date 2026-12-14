@@ -519,15 +519,23 @@ func histogramVarianceExpr(s schema.Metrics, mean, countF chplan.Expr) chplan.Ex
 	return hvDiv(total, countF)
 }
 
+// Names the bindings histogramFractionExpr gives the reference's bound
+// fractions and each rank's value.
+const (
+	fractionBoundsTableParam = "_hf_bounds"
+	fractionValueParam       = "_hf_v"
+)
+
 // histogramFractionExpr renders HistogramFraction's
 // (R(upper) − R(lower)) / Count with the reference's guard order:
 // Count = 0 or NaN bound → NaN; lower >= upper → 0. Both ranks clamp
 // to Count (the reference's trailing `rank > count → count` clamp).
+// The reference's bound fractions are bound once for both ranks.
 func histogramFractionExpr(s schema.Metrics, lowerE, upperE, countF chplan.Expr) chplan.Expr {
-	rUpper := hvCall(chplan.FnLeast, countF, histogramRankExpr(s, upperE))
-	rLower := hvCall(chplan.FnLeast, countF, histogramRankExpr(s, lowerE))
+	rUpper := hvCall(chplan.FnLeast, countF, histogramRankExpr(s, upperE, countF))
+	rLower := hvCall(chplan.FnLeast, countF, histogramRankExpr(s, lowerE, countF))
 	frac := hvDiv(hvSub(rUpper, rLower), countF)
-	return &chplan.FuncCall{
+	return chplan.BindExpr(fractionBoundsTableParam, chplan.ExponentialBoundsTableExpr(), &chplan.FuncCall{
 		Fn: chplan.FnMultiIf,
 		Args: []chplan.Expr{
 			hvOr(hvBin(chplan.OpEq, countF, hvLit(0)), hvOr(isNaNExpr(lowerE), isNaNExpr(upperE))),
@@ -536,85 +544,138 @@ func histogramFractionExpr(s schema.Metrics, lowerE, upperE, countF chplan.Expr)
 			hvLit(0),
 			frac,
 		},
-	}
+	})
 }
 
-// histogramRankExpr renders R(v): the interpolated count of
-// observations the bucket walk places before value v —
-// HistogramFraction's lowerRank/upperRank closed form for standard
-// exponential buckets with a point zero bucket:
+// histogramRankExpr renders the rank HistogramFraction's bucket walk
+// assigns the value v: the count of the buckets the walk passes before
+// reaching v, plus the share of the bucket v falls inside that lies below
+// v, or countF when the walk ends without reaching v. The walk visits the
+// negative buckets most negative first, then the zero bucket when it holds
+// observations, then the positive buckets, and stops at the first bucket
+// whose lower bound is at or above v or that holds v strictly inside.
 //
-//	v > 0: TN + Z + S_pos(p),  p = log2(v)·2^Scale − PositiveOffset
-//	v = 0: TN
-//	v < 0: S_neg(q),           q = log2(−v)·2^Scale − NegativeOffset
-//
-// where S_pos walks the positive buckets with exponential
-// interpolation inside the covering bucket (p ∈ (j, j+1] ⇒ full
-// counts of buckets ≤ j plus a (p−j) share of bucket j+1) and S_neg
-// mirrors it from the most-negative end (the walk iterates negative
-// buckets most-negative first, so the rank before bucket index j is
-// the count of buckets with HIGHER index, and the in-bucket share is
-// (ceil(q) − q)).
-func histogramRankExpr(s schema.Metrics, v chplan.Expr) chplan.Expr {
+// Every bucket bound is the reference's own ([chplan.ExponentialBoundExpr],
+// fractions read from the binding histogramFractionExpr makes), and the
+// share inside an exponential bucket is Bucket.FractionBelow's, over the
+// bounds' and v's log2 computed as Go computes them
+// ([chplan.GoLog2Expr]); the zero bucket's share is linear over its
+// one-sided-clamped band. Negative bucket j spans
+// [-bound(NegativeOffset+j+1), -bound(NegativeOffset+j)), positive bucket
+// j spans (bound(PositiveOffset+j), bound(PositiveOffset+j+1)].
+func histogramRankExpr(s schema.Metrics, v, countF chplan.Expr) chplan.Expr {
 	// arraySum over Array(UInt64) is UInt64; every consumer below sits
 	// in a multiIf whose other branches are Float64, and CH refuses a
 	// UInt64/Float64 supertype — pin Float64 at the source.
-	tn := hvFloat(hvCall(chplan.FnArraySum, hvCol(s.NegativeBucketCountsColumn)))
-	z := hvFloat(hvCol(s.ZeroCountColumn))
-	tp := hvFloat(hvCall(chplan.FnArraySum, hvCol(s.PositiveBucketCountsColumn)))
-
-	// log-index of |v| in bucket units: log2(|v|) · 2^Scale.
-	logIdx := hvMul(hvCall(chplan.FnLog2, hvCall(chplan.FnAbs, v)), hvPow(hvLit(2), hvFloat(hvCol(s.ScaleColumn))))
-
-	// Positive side: p = logIdx − PositiveOffset.
-	p := hvSub(logIdx, hvFloat(hvCol(s.PositiveOffsetColumn)))
-	pbcLen := hvFloat(hvCall(chplan.FnLength, hvCol(s.PositiveBucketCountsColumn)))
-	cumP := hvCall(chplan.FnArrayCumSum, hvCol(s.PositiveBucketCountsColumn))
-	posFull := hvFloat(hvSubscript(cumP, hvCall(chplan.FnToUInt32, hvCall(chplan.FnFloor, p))))
-	posPartial := hvMul(
-		hvFloat(hvSubscript(hvCol(s.PositiveBucketCountsColumn), hvAdd(hvCall(chplan.FnToUInt32, hvCall(chplan.FnFloor, p)), hvInt(1)))),
-		hvSub(p, hvCall(chplan.FnFloor, p)),
-	)
-	sPos := &chplan.FuncCall{
-		Fn: chplan.FnMultiIf,
-		Args: []chplan.Expr{
-			hvBin(chplan.OpLe, p, hvLit(0)), hvLit(0),
-			hvBin(chplan.OpGe, p, pbcLen), tp,
-			hvAdd(posFull, posPartial),
-		},
+	tn := func() chplan.Expr { return hvFloat(hvCall(chplan.FnArraySum, hvCol(s.NegativeBucketCountsColumn))) }
+	z := func() chplan.Expr { return hvFloat(hvCol(s.ZeroCountColumn)) }
+	nLen := func() chplan.Expr {
+		return hvCall(chplan.FnToInt64, hvCall(chplan.FnLength, hvCol(s.NegativeBucketCountsColumn)))
+	}
+	pLen := func() chplan.Expr {
+		return hvCall(chplan.FnToInt64, hvCall(chplan.FnLength, hvCol(s.PositiveBucketCountsColumn)))
+	}
+	no := func() chplan.Expr { return hvCall(chplan.FnToInt64, hvCol(s.NegativeOffsetColumn)) }
+	po := func() chplan.Expr { return hvCall(chplan.FnToInt64, hvCol(s.PositiveOffsetColumn)) }
+	scale := func() chplan.Expr { return hvCol(s.ScaleColumn) }
+	table := func() chplan.Expr { return hvBare(fractionBoundsTableParam) }
+	bound := func(idx func() chplan.Expr) chplan.Expr { return chplan.ExponentialBoundExpr(idx, scale, table()) }
+	plus := func(e func() chplan.Expr, k int64) func() chplan.Expr {
+		return func() chplan.Expr { return hvAdd(e(), hvInt(k)) }
+	}
+	val := func() chplan.Expr { return hvBare(fractionValueParam) }
+	mag := func() chplan.Expr { return hvCall(chplan.FnAbs, val()) }
+	zt := func() chplan.Expr {
+		if s.ZeroThresholdColumn == "" {
+			return hvLit(0)
+		}
+		return hvFloat(hvCol(s.ZeroThresholdColumn))
+	}
+	// clampIndex holds idx inside [lo, hi]: the bound index the walk can
+	// stop in, whatever value the estimate reads for a v another branch
+	// answers.
+	clampIndex := func(idx, lo, hi chplan.Expr) chplan.Expr {
+		return hvCall(chplan.FnGreatest, lo, hvCall(chplan.FnLeast, hi, idx))
+	}
+	// share reads Bucket.FractionBelow inside the exponential bucket whose
+	// absolute bounds are bound(k) and bound(k+1): over the log2 of those
+	// and of |v|, mirrored on the negative side.
+	share := func(k func() chplan.Expr, negative bool) chplan.Expr {
+		logV := chplan.GoLog2Expr(mag())
+		logK := chplan.GoLog2Expr(bound(k))
+		logNext := chplan.GoLog2Expr(bound(plus(k, 1)))
+		if negative {
+			// Lower is -bound(k+1), Upper is -bound(k).
+			return hvSub(hvLit(1), hvDiv(hvSub(logV, logK), hvSub(logNext, logK)))
+		}
+		return hvDiv(hvSub(logV, logK), hvSub(logNext, logK))
 	}
 
-	// Negative side: q = logIdx − NegativeOffset; covering bucket index
-	// j = ceil(q) − 1 (0-based); rank = (TN − cum[ceil(q)]) +
-	// NBC[ceil(q)]·(ceil(q) − q).
-	q := hvSub(logIdx, hvFloat(hvCol(s.NegativeOffsetColumn)))
-	nbcLen := hvFloat(hvCall(chplan.FnLength, hvCol(s.NegativeBucketCountsColumn)))
-	cumN := hvCall(chplan.FnArrayCumSum, hvCol(s.NegativeBucketCountsColumn))
-	ceilQ := hvCall(chplan.FnCeil, q)
-	negRank := hvAdd(
-		hvSub(tn, hvFloat(hvSubscript(cumN, hvCall(chplan.FnToUInt32, ceilQ)))),
-		hvMul(
-			hvFloat(hvSubscript(hvCol(s.NegativeBucketCountsColumn), hvCall(chplan.FnToUInt32, ceilQ))),
-			hvSub(ceilQ, q),
-		),
-	)
-	sNeg := &chplan.FuncCall{
-		Fn: chplan.FnMultiIf,
-		Args: []chplan.Expr{
-			hvBin(chplan.OpGe, q, nbcLen), hvLit(0),
-			hvBin(chplan.OpLe, q, hvLit(0)), tn,
-			negRank,
-		},
+	// Negative side: v below the upper bound of the least negative bucket.
+	// The walk stops in bucket j = k - NegativeOffset, k the largest index
+	// whose bound lies strictly below |v|, after passing the buckets of
+	// higher index; at or below the most negative bucket's lower bound it
+	// stops before passing any.
+	negIdx := func() chplan.Expr {
+		return clampIndex(chplan.ExponentialBoundIndexExpr(mag(), scale, table, true), no(), hvSub(hvAdd(no(), nLen()), hvInt(1)))
 	}
+	negBefore := func(k func() chplan.Expr) chplan.Expr {
+		j := hvAdd(hvSub(k(), no()), hvInt(1))
+		return hvSub(tn(), hvFloat(hvSubscript(hvCall(chplan.FnArrayCumSum, hvCol(s.NegativeBucketCountsColumn)), j)))
+	}
+	negCount := func(k func() chplan.Expr) chplan.Expr {
+		return hvFloat(hvSubscript(hvCol(s.NegativeBucketCountsColumn), hvAdd(hvSub(k(), no()), hvInt(1))))
+	}
+	const negIdxParam = "_hf_nk"
+	negK := func() chplan.Expr { return hvBare(negIdxParam) }
+	negRank := hvCall(chplan.FnIf,
+		hvBin(chplan.OpGe, mag(), bound(func() chplan.Expr { return hvAdd(no(), nLen()) })),
+		hvLit(0),
+		chplan.BindExpr(negIdxParam, negIdx(), hvAdd(negBefore(negK), hvMul(negCount(negK), share(negK, true)))))
+	inNegative := hvAnd(hvBin(chplan.OpGt, nLen(), hvInt(0)), hvBin(chplan.OpLt, val(), hvSub(hvLit(0), bound(no))))
 
-	return &chplan.FuncCall{
-		Fn: chplan.FnMultiIf,
-		Args: []chplan.Expr{
-			hvBin(chplan.OpGt, v, hvLit(0)), hvAdd(hvAdd(tn, z), sPos),
-			hvBin(chplan.OpLt, v, hvLit(0)), sNeg,
-			tn,
-		},
+	// Zero bucket, walked only when it holds observations: the band
+	// [-ZeroThreshold, ZeroThreshold], narrowed to its observed half when
+	// only one side has buckets.
+	zeroLower := hvCall(chplan.FnIf, hvAnd(hvBin(chplan.OpEq, nLen(), hvInt(0)), hvBin(chplan.OpGt, pLen(), hvInt(0))), hvLit(0), hvSub(hvLit(0), zt()))
+	zeroUpper := hvCall(chplan.FnIf, hvAnd(hvBin(chplan.OpEq, pLen(), hvInt(0)), hvBin(chplan.OpGt, nLen(), hvInt(0))), hvLit(0), zt())
+	const zeroLowerParam, zeroUpperParam = "_hf_zl", "_hf_zu"
+	zl := func() chplan.Expr { return hvBare(zeroLowerParam) }
+	zu := func() chplan.Expr { return hvBare(zeroUpperParam) }
+	inZero := hvAnd(hvBin(chplan.OpGt, z(), hvLit(0)), hvOr(hvBin(chplan.OpGt, zu(), val()), hvBin(chplan.OpGe, zl(), val())))
+	zeroRank := hvCall(chplan.FnIf, hvBin(chplan.OpGe, zl(), val()), tn(),
+		hvAdd(tn(), hvMul(z(), hvDiv(hvSub(val(), zl()), hvSub(zu(), zl())))))
+
+	// Positive side: v below the upper bound of the highest bucket. The
+	// walk stops in bucket j = k - PositiveOffset, k the largest index whose
+	// bound is at most v, after passing every negative bucket, the zero
+	// bucket and the positive buckets below j; at or below the lowest
+	// bucket's lower bound it stops before that bucket.
+	posIdx := func() chplan.Expr {
+		return clampIndex(chplan.ExponentialBoundIndexExpr(val(), scale, table, false), po(), hvSub(hvAdd(po(), pLen()), hvInt(1)))
 	}
+	const posIdxParam = "_hf_pk"
+	posK := func() chplan.Expr { return hvBare(posIdxParam) }
+	posBefore := hvAdd(hvAdd(tn(), z()), hvFloat(hvSubscript(
+		hvCall(chplan.FnArrayConcat, hvCall(chplan.FnArray, hvCall(chplan.FnToUInt64, hvInt(0))), hvCall(chplan.FnArrayCumSum, hvCol(s.PositiveBucketCountsColumn))),
+		hvAdd(hvSub(posK(), po()), hvInt(1)),
+	)))
+	posCount := hvFloat(hvSubscript(hvCol(s.PositiveBucketCountsColumn), hvAdd(hvSub(posK(), po()), hvInt(1))))
+	posRank := hvCall(chplan.FnIf,
+		hvBin(chplan.OpLe, val(), bound(po)),
+		hvAdd(tn(), z()),
+		chplan.BindExpr(posIdxParam, posIdx(), hvAdd(posBefore, hvMul(posCount, share(posK, false)))))
+	inPositive := hvAnd(hvBin(chplan.OpGt, pLen(), hvInt(0)), hvBin(chplan.OpLt, val(), bound(func() chplan.Expr { return hvAdd(po(), pLen()) })))
+
+	return chplan.BindExpr(fractionValueParam, v,
+		chplan.BindExpr(zeroLowerParam, zeroLower,
+			chplan.BindExpr(zeroUpperParam, zeroUpper,
+				&chplan.FuncCall{Fn: chplan.FnMultiIf, Args: []chplan.Expr{
+					inNegative, negRank,
+					inZero, zeroRank,
+					inPositive, posRank,
+					countF,
+				}})))
 }
 
 // hv* are terse constructors for the deeply-nested chplan.Expr trees

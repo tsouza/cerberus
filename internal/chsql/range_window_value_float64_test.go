@@ -44,20 +44,20 @@ var valueExprRe = regexp.MustCompile("(?s)SELECT `Attributes`, (.*) AS `?Value`?
 // Value, while the lenient chDB roundtrip silently coerces it — so the
 // chdb goldens DON'T catch it. This allow-set does.
 var floatProducingTokens = []string{
-	"toFloat64(",             // explicit cast — present_over_time, count_over_time, holt_winters …
-	"CAST(",                  // explicit CAST(... AS Float64) — resets / changes
-	"arraySum(",              // sum_over_time — Float64 array → Float64
-	"arrayAvg(",              // avg_over_time
-	"arrayMin(",              // min_over_time
-	"arrayMax(",              // max_over_time
-	"min(",                   // min_over_time direct CH aggregate over Float64 Value → Float64
-	"max(",                   // max_over_time direct CH aggregate over Float64 Value → Float64
-	"window_vals[",           // first/last_over_time element indexing — Float64 element
-	"sqrt(",                  // stddev_over_time
-	"arrayWithConstant(",     // stdvar_over_time two-pass variance (arrayAvg inside)
-	"simpleLinearRegression", // deriv slope — Float64 tuple element
-	"nan",                    // empty-window sentinel — Float64
-	" / ",                    // division promotes to Float64 (rate, two-pass variance)
+	"toFloat64(",         // explicit cast — present_over_time, count_over_time, holt_winters …
+	"CAST(",              // explicit CAST(... AS Float64) — resets / changes
+	"arraySum(",          // sum_over_time — Float64 array → Float64
+	"arrayAvg(",          // avg_over_time
+	"arrayMin(",          // min_over_time
+	"arrayMax(",          // max_over_time
+	"min(",               // min_over_time direct CH aggregate over Float64 Value → Float64
+	"max(",               // max_over_time direct CH aggregate over Float64 Value → Float64
+	"window_vals[",       // first/last_over_time element indexing — Float64 element
+	"sqrt(",              // stddev_over_time
+	"arrayWithConstant(", // stdvar_over_time two-pass variance (arrayAvg inside)
+	"arrayFold(",         // deriv slope — Float64 element of the linearRegression fold
+	"nan",                // empty-window sentinel — Float64
+	" / ",                // division promotes to Float64 (rate, two-pass variance)
 }
 
 // integerLeakTokens are CH constructs that, when they appear in the

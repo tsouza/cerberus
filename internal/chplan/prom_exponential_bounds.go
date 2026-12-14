@@ -1,12 +1,8 @@
-package promql
+package chplan
 
-import (
-	"math"
+import "math"
 
-	"github.com/tsouza/cerberus/internal/chplan"
-)
-
-// histogram_exponential_bounds.go mirrors how the reference engine reads the
+// prom_exponential_bounds.go mirrors how the reference engine reads the
 // bounds of a standard exponential bucket (model/histogram/generic.go,
 // getBoundExponential): a power of two at a schema at or below zero, and at
 // a positive schema the precalculated fraction of exponentialBounds scaled
@@ -169,6 +165,10 @@ var exponentialBounds = [][]float64{
 	},
 }
 
+// exponentialBucketRadix is the radix of the standard exponential bucket
+// boundaries: at scale n every boundary is 2^(k·2^-n).
+const exponentialBucketRadix = 2
+
 // Reference constants of getBoundExponential.
 const (
 	// maxExponentialSchema is the finest schema the reference defines
@@ -206,16 +206,16 @@ func ExponentialBucketBound(idx, schema int32) float64 {
 	return math.Ldexp(frac, exp)
 }
 
-// exponentialBoundsTableExpr is exponentialBounds flattened into one array,
+// ExponentialBoundsTableExpr is exponentialBounds flattened into one array,
 // schema by schema, so the row of schema s starts at position 2^s (1-based).
-func exponentialBoundsTableExpr() chplan.Expr {
-	var fracs []chplan.Expr
+func ExponentialBoundsTableExpr() Expr {
+	var fracs []Expr
 	for _, row := range exponentialBounds {
 		for _, frac := range row {
-			fracs = append(fracs, hvLit(frac))
+			fracs = append(fracs, pxLit(frac))
 		}
 	}
-	return hvCall(chplan.FnArray, fracs...)
+	return pxCall(FnArray, fracs...)
 }
 
 // IEEE-754 binary64 layout, for the exact powers of two and the frexp of
@@ -240,10 +240,10 @@ const (
 // field is e over a zero mantissa. Outside that range it falls back to
 // pow, whose 2^e is +Inf above it, and below it the subnormal power of two
 // down to 2^-1074 and 0 under that, each the correctly rounded 2^e.
-func exactPow2Expr(e func() chplan.Expr) chplan.Expr {
-	normal := hvAnd(hvBin(chplan.OpGe, e(), hvInt(float64MinNormalExp)), hvBin(chplan.OpLe, e(), hvInt(float64MaxNormalExp)))
-	bits := hvCall(chplan.FnBitShiftLeft, hvCall(chplan.FnToUInt64, hvAdd(e(), hvInt(float64ExponentBias))), hvInt(float64MantissaBits))
-	return hvCall(chplan.FnIf, normal, hvCall(chplan.FnReinterpretAsFloat64, bits), hvPow(hvLit(exponentialBucketRadix), hvFloat(e())))
+func exactPow2Expr(e func() Expr) Expr {
+	normal := pxAnd(pxBin(OpGe, e(), pxInt(float64MinNormalExp)), pxBin(OpLe, e(), pxInt(float64MaxNormalExp)))
+	bits := pxCall(FnBitShiftLeft, pxCall(FnToUInt64, pxAdd(e(), pxInt(float64ExponentBias))), pxInt(float64MantissaBits))
+	return pxCall(FnIf, normal, pxCall(FnReinterpretAsFloat64, bits), pxPow(pxLit(exponentialBucketRadix), pxFloat(e())))
 }
 
 // exactLdexpExpr is Go's math.Ldexp(frac, e) for frac in [0.5, 1) and the
@@ -253,15 +253,15 @@ func exactPow2Expr(e func() chplan.Expr) chplan.Expr {
 // float64MaxNormalExp+1, where 2^e itself overflows but frac * 2^e does
 // not, it is 2·frac, exact, times 2^(e-1); above it, +Inf, as Ldexp's
 // overflow is.
-func exactLdexpExpr(frac, e func() chplan.Expr) chplan.Expr {
-	pastNormal := hvBin(chplan.OpGt, e(), hvInt(float64MaxNormalExp))
-	doubled := hvMul(hvMul(frac(), hvLit(float64Radix)), exactPow2Expr(func() chplan.Expr { return hvSub(e(), hvInt(1)) }))
-	return hvCall(chplan.FnIf, pastNormal, doubled, hvMul(frac(), exactPow2Expr(e)))
+func exactLdexpExpr(frac, e func() Expr) Expr {
+	pastNormal := pxBin(OpGt, e(), pxInt(float64MaxNormalExp))
+	doubled := pxMul(pxMul(frac(), pxLit(float64Radix)), exactPow2Expr(func() Expr { return pxSub(e(), pxInt(1)) }))
+	return pxCall(FnIf, pastNormal, doubled, pxMul(frac(), exactPow2Expr(e)))
 }
 
-// exponentialBoundExpr renders ExponentialBucketBound over the Int64 index
+// ExponentialBoundExpr renders ExponentialBucketBound over the Int64 index
 // idx and the scale column scale, reading the fractions from table, a
-// column holding exponentialBoundsTableExpr. idx and scale mint a fresh
+// column holding ExponentialBoundsTableExpr. idx and scale mint a fresh
 // expression per call.
 //
 // It equals ExponentialBucketBound bit for bit at every index of every
@@ -271,34 +271,34 @@ func exactLdexpExpr(frac, e func() chplan.Expr) chplan.Expr {
 // ClickHouse evaluates every branch over every row, so each branch's shift
 // amounts are clamped into the range that branch reads: a coarse schema's
 // negated schema, a fine schema's schema up to 8.
-func exponentialBoundExpr(idx, scale func() chplan.Expr, table chplan.Expr) chplan.Expr {
-	schema := func() chplan.Expr { return hvCall(chplan.FnToInt64, scale()) }
-	one := func() chplan.Expr { return hvCall(chplan.FnToInt64, hvInt(1)) }
-	coarseShift := func() chplan.Expr { return hvCall(chplan.FnGreatest, hvInt(0), hvSub(hvInt(0), schema())) }
-	fineShift := func() chplan.Expr {
-		return hvCall(chplan.FnLeast, hvCall(chplan.FnGreatest, hvInt(0), schema()), hvInt(maxExponentialSchema))
+func ExponentialBoundExpr(idx, scale func() Expr, table Expr) Expr {
+	schema := func() Expr { return pxCall(FnToInt64, scale()) }
+	one := func() Expr { return pxCall(FnToInt64, pxInt(1)) }
+	coarseShift := func() Expr { return pxCall(FnGreatest, pxInt(0), pxSub(pxInt(0), schema())) }
+	fineShift := func() Expr {
+		return pxCall(FnLeast, pxCall(FnGreatest, pxInt(0), schema()), pxInt(maxExponentialSchema))
 	}
-	coarseExp := func() chplan.Expr {
-		return hvMul(idx(), hvCall(chplan.FnBitShiftLeft, one(), coarseShift()))
+	coarseExp := func() Expr {
+		return pxMul(idx(), pxCall(FnBitShiftLeft, one(), coarseShift()))
 	}
-	coarse := hvCall(chplan.FnIf,
-		hvBin(chplan.OpEq, coarseExp(), hvInt(overflowBoundExponent)),
-		hvLit(math.MaxFloat64),
+	coarse := pxCall(FnIf,
+		pxBin(OpEq, coarseExp(), pxInt(overflowBoundExponent)),
+		pxLit(math.MaxFloat64),
 		exactPow2Expr(coarseExp))
-	rowStart := func() chplan.Expr { return hvCall(chplan.FnBitShiftLeft, one(), fineShift()) }
-	frac := func() chplan.Expr {
-		return hvCall(chplan.FnArrayElement, chplan.CloneExpr(table),
-			hvAdd(rowStart(), hvCall(chplan.FnBitAnd, idx(), hvSub(rowStart(), hvInt(1)))))
+	rowStart := func() Expr { return pxCall(FnBitShiftLeft, one(), fineShift()) }
+	frac := func() Expr {
+		return pxCall(FnArrayElement, CloneExpr(table),
+			pxAdd(rowStart(), pxCall(FnBitAnd, idx(), pxSub(rowStart(), pxInt(1)))))
 	}
-	fineExp := func() chplan.Expr { return hvAdd(hvCall(chplan.FnBitShiftRight, idx(), fineShift()), hvInt(1)) }
-	fine := hvCall(chplan.FnIf,
-		hvAnd(hvBin(chplan.OpEq, frac(), hvLit(lowestBoundFraction)), hvBin(chplan.OpEq, fineExp(), hvInt(overflowBoundExponent+1))),
-		hvLit(math.MaxFloat64),
+	fineExp := func() Expr { return pxAdd(pxCall(FnBitShiftRight, idx(), fineShift()), pxInt(1)) }
+	fine := pxCall(FnIf,
+		pxAnd(pxBin(OpEq, frac(), pxLit(lowestBoundFraction)), pxBin(OpEq, fineExp(), pxInt(overflowBoundExponent+1))),
+		pxLit(math.MaxFloat64),
 		exactLdexpExpr(frac, fineExp))
-	finer := hvPow(hvPow(hvLit(exponentialBucketRadix), hvPow(hvLit(exponentialBucketRadix), hvSub(hvLit(0), hvFloat(scale())))), hvFloat(idx()))
-	return hvCall(chplan.FnMultiIf,
-		hvBin(chplan.OpLt, schema(), hvInt(0)), coarse,
-		hvBin(chplan.OpGt, schema(), hvInt(maxExponentialSchema)), finer,
+	finer := pxPow(pxPow(pxLit(exponentialBucketRadix), pxPow(pxLit(exponentialBucketRadix), pxSub(pxLit(0), pxFloat(scale())))), pxFloat(idx()))
+	return pxCall(FnMultiIf,
+		pxBin(OpLt, schema(), pxInt(0)), coarse,
+		pxBin(OpGt, schema(), pxInt(maxExponentialSchema)), finer,
 		fine)
 }
 
@@ -320,7 +320,7 @@ const (
 	goLogTwo       = 2
 )
 
-// Names the bindings of goLog2Expr give its intermediate values.
+// Names the bindings of GoLog2Expr give its intermediate values.
 const (
 	log2ArgParam   = "_lg_x"
 	log2NormParam  = "_lg_n"
@@ -333,7 +333,7 @@ const (
 	log2S4Param    = "_lg_s4"
 )
 
-// goLog2Expr is Go's math.Log2 of the non-negative Float64 x, computed in
+// GoLog2Expr is Go's math.Log2 of the non-negative Float64 x, computed in
 // ClickHouse with the same IEEE-754 operations in the same order as the
 // reference's own call, so an interpolation against it lands on the
 // reference's value bit for bit: frexp, an exact answer for a power of
@@ -341,52 +341,208 @@ const (
 // exponent. A zero, infinite or NaN x reads ClickHouse's log2, whose
 // -Inf / +Inf / NaN there agree with Go's. Each intermediate value is bound
 // once ([hvLet]) rather than repeated.
-func goLog2Expr(x chplan.Expr) chplan.Expr {
-	arg := func() chplan.Expr { return hvBare(log2ArgParam) }
-	subnormal := func() chplan.Expr {
-		return hvBin(chplan.OpLt, arg(), hvLit(math.SmallestNonzeroFloat64*frexpSubnormalFactor))
+func GoLog2Expr(x Expr) Expr {
+	arg := func() Expr { return pxBare(log2ArgParam) }
+	subnormal := func() Expr {
+		return pxBin(OpLt, arg(), pxLit(math.SmallestNonzeroFloat64*frexpSubnormalFactor))
 	}
-	normalized := hvCall(chplan.FnIf, subnormal(), hvMul(arg(), hvLit(frexpSubnormalFactor)), arg())
-	bits := func() chplan.Expr { return hvCall(chplan.FnReinterpretAsUInt64, hvBare(log2NormParam)) }
-	exp := hvFloat(hvAdd(
-		hvSub(hvCall(chplan.FnToInt64, hvCall(chplan.FnBitAnd, hvCall(chplan.FnBitShiftRight, bits(), hvInt(float64MantissaBits)), hvInt(float64ExponentMask))), hvInt(frexpExponentOffset)),
-		hvCall(chplan.FnIf, subnormal(), hvInt(-float64MantissaBits), hvInt(0)),
+	normalized := pxCall(FnIf, subnormal(), pxMul(arg(), pxLit(frexpSubnormalFactor)), arg())
+	bits := func() Expr { return pxCall(FnReinterpretAsUInt64, pxBare(log2NormParam)) }
+	exp := pxFloat(pxAdd(
+		pxSub(pxCall(FnToInt64, pxCall(FnBitAnd, pxCall(FnBitShiftRight, bits(), pxInt(float64MantissaBits)), pxInt(float64ExponentMask))), pxInt(frexpExponentOffset)),
+		pxCall(FnIf, subnormal(), pxInt(-float64MantissaBits), pxInt(0)),
 	))
-	frac := hvCall(chplan.FnReinterpretAsFloat64, hvAdd(hvCall(chplan.FnBitAnd, bits(), hvInt(float64MantissaMask)), hvInt(frexpFractionBits)))
+	frac := pxCall(FnReinterpretAsFloat64, pxAdd(pxCall(FnBitAnd, bits(), pxInt(float64MantissaMask)), pxInt(frexpFractionBits)))
 
-	f := func() chplan.Expr { return hvBare(log2FracParam) }
-	low := func() chplan.Expr { return hvBin(chplan.OpLt, f(), hvLit(goLogHalfSqrt2)) }
-	r := func() chplan.Expr { return hvBare(log2ShiftParam) }
-	k := func() chplan.Expr { return hvBare(log2KParam) }
-	s := func() chplan.Expr { return hvBare(log2SParam) }
-	s2 := func() chplan.Expr { return hvBare(log2S2Param) }
-	s4 := func() chplan.Expr { return hvBare(log2S4Param) }
-	t1 := hvMul(s2(), hvAdd(hvLit(goLogL1), hvMul(s4(), hvAdd(hvLit(goLogL3), hvMul(s4(), hvAdd(hvLit(goLogL5), hvMul(s4(), hvLit(goLogL7))))))))
-	t2 := hvMul(s4(), hvAdd(hvLit(goLogL2), hvMul(s4(), hvAdd(hvLit(goLogL4), hvMul(s4(), hvLit(goLogL6))))))
-	hfsq := func() chplan.Expr { return hvMul(hvMul(hvLit(goLogHalf), r()), r()) }
-	log := hvSub(hvMul(k(), hvLit(goLogLn2Hi)),
-		hvSub(hvSub(hfsq(), hvAdd(hvMul(s(), hvAdd(hfsq(), hvAdd(t1, t2))), hvMul(k(), hvLit(goLogLn2Lo)))), r()))
-	poly := hvLet(log2ShiftParam, hvSub(hvCall(chplan.FnIf, low(), hvMul(f(), hvLit(goLogTwo)), f()), hvLit(1)),
-		hvLet(log2KParam, hvCall(chplan.FnIf, low(), hvLit(-1), hvLit(0)),
-			hvLet(log2SParam, hvDiv(r(), hvAdd(hvLit(goLogTwo), r())),
-				hvLet(log2S2Param, hvMul(s(), s()),
-					hvLet(log2S4Param, hvMul(s2(), s2()),
-						hvAdd(hvMul(log, hvLit(goLogInvLn2)), hvBare(log2ExpParam)))))))
-	special := hvOr(hvOr(hvBin(chplan.OpEq, arg(), hvLit(0)), hvCall(chplan.FnIsInfinite, arg())), hvCall(chplan.FnIsNaN, arg()))
-	body := hvCall(chplan.FnMultiIf,
-		special, hvCall(chplan.FnLog2, arg()),
-		hvBin(chplan.OpEq, f(), hvLit(goLogHalf)), hvSub(hvBare(log2ExpParam), hvLit(1)),
+	f := func() Expr { return pxBare(log2FracParam) }
+	low := func() Expr { return pxBin(OpLt, f(), pxLit(goLogHalfSqrt2)) }
+	r := func() Expr { return pxBare(log2ShiftParam) }
+	k := func() Expr { return pxBare(log2KParam) }
+	s := func() Expr { return pxBare(log2SParam) }
+	s2 := func() Expr { return pxBare(log2S2Param) }
+	s4 := func() Expr { return pxBare(log2S4Param) }
+	t1 := pxMul(s2(), pxAdd(pxLit(goLogL1), pxMul(s4(), pxAdd(pxLit(goLogL3), pxMul(s4(), pxAdd(pxLit(goLogL5), pxMul(s4(), pxLit(goLogL7))))))))
+	t2 := pxMul(s4(), pxAdd(pxLit(goLogL2), pxMul(s4(), pxAdd(pxLit(goLogL4), pxMul(s4(), pxLit(goLogL6))))))
+	hfsq := func() Expr { return pxMul(pxMul(pxLit(goLogHalf), r()), r()) }
+	log := pxSub(pxMul(k(), pxLit(goLogLn2Hi)),
+		pxSub(pxSub(hfsq(), pxAdd(pxMul(s(), pxAdd(hfsq(), pxAdd(t1, t2))), pxMul(k(), pxLit(goLogLn2Lo)))), r()))
+	poly := BindExpr(log2ShiftParam, pxSub(pxCall(FnIf, low(), pxMul(f(), pxLit(goLogTwo)), f()), pxLit(1)),
+		BindExpr(log2KParam, pxCall(FnIf, low(), pxLit(-1), pxLit(0)),
+			BindExpr(log2SParam, pxDiv(r(), pxAdd(pxLit(goLogTwo), r())),
+				BindExpr(log2S2Param, pxMul(s(), s()),
+					BindExpr(log2S4Param, pxMul(s2(), s2()),
+						pxAdd(pxMul(log, pxLit(goLogInvLn2)), pxBare(log2ExpParam)))))))
+	special := pxOr(pxOr(pxBin(OpEq, arg(), pxLit(0)), pxCall(FnIsInfinite, arg())), pxCall(FnIsNaN, arg()))
+	body := pxCall(FnMultiIf,
+		special, pxCall(FnLog2, arg()),
+		pxBin(OpEq, f(), pxLit(goLogHalf)), pxSub(pxBare(log2ExpParam), pxLit(1)),
 		poly)
-	return hvLet(log2ArgParam, x,
-		hvLet(log2NormParam, normalized,
-			hvLet(log2FracParam, frac,
-				hvLet(log2ExpParam, exp, body))))
+	return BindExpr(log2ArgParam, x,
+		BindExpr(log2NormParam, normalized,
+			BindExpr(log2FracParam, frac,
+				BindExpr(log2ExpParam, exp, body))))
 }
 
-// hvLet evaluates body with name bound to value, once:
+// BindExpr evaluates body with name bound to value, once:
 // arrayElement(arrayMap(name -> body, [value]), 1).
-func hvLet(name string, value, body chplan.Expr) chplan.Expr {
-	return hvCall(chplan.FnArrayElement,
-		hvCall(chplan.FnArrayMap, &chplan.Lambda{Params: []string{name}, Body: body}, hvCall(chplan.FnArray, value)),
-		hvInt(1))
+func BindExpr(name string, value, body Expr) Expr {
+	return pxCall(FnArrayElement,
+		pxCall(FnArrayMap, &Lambda{Params: []string{name}, Body: body}, pxCall(FnArray, value)),
+		pxInt(1))
+}
+
+// px* are terse constructors for the expression trees the mirrors above
+// build.
+func pxCol(name string) Expr          { return &ColumnRef{Name: name} }
+func pxBare(name string) Expr         { return &BareIdent{Name: name} }
+func pxLit(v float64) Expr            { return &LitFloat{V: v} }
+func pxInt(v int64) Expr              { return &LitInt{V: v} }
+func pxCall(fn Fn, args ...Expr) Expr { return &FuncCall{Fn: fn, Args: args} }
+func pxFloat(e Expr) Expr             { return pxCall(FnToFloat64, e) }
+func pxBin(op BinaryOp, l, r Expr) Expr {
+	return &Binary{Op: op, Left: l, Right: r}
+}
+func pxAdd(l, r Expr) Expr { return pxBin(OpAdd, l, r) }
+func pxSub(l, r Expr) Expr { return pxBin(OpSub, l, r) }
+func pxMul(l, r Expr) Expr { return pxBin(OpMul, l, r) }
+func pxDiv(l, r Expr) Expr { return pxBin(OpDiv, l, r) }
+func pxOr(l, r Expr) Expr  { return pxBin(OpOr, l, r) }
+func pxAnd(l, r Expr) Expr { return pxBin(OpAnd, l, r) }
+func pxPow(l, r Expr) Expr { return pxCall(FnPow, l, r) }
+
+// Constants of Go's math.Exp2 (exp.go: exp2 and expmulti, the pure-Go
+// implementation amd64 runs).
+const (
+	goExp2Ln2Hi     = 6.93147180369123816490e-01
+	goExp2Ln2Lo     = 1.90821492927058770002e-10
+	goExp2Overflow  = 1.0239999999999999e+03
+	goExp2Underflow = -1.0740e+03
+	goExp2P1        = 1.66666666666666657415e-01
+	goExp2P2        = -2.77777777770155933842e-03
+	goExp2P3        = 6.61375632143793436117e-05
+	goExp2P4        = -1.65339022054652515390e-06
+	goExp2P5        = 4.13813679705723846039e-08
+	goExp2Round     = 0.5
+	goExp2Two       = 2
+)
+
+// Names the bindings of GoExp2Expr give its intermediate values.
+const (
+	exp2ArgParam = "_ex_x"
+	exp2KParam   = "_ex_k"
+	exp2HiParam  = "_ex_hi"
+	exp2LoParam  = "_ex_lo"
+	exp2RParam   = "_ex_r"
+	exp2TParam   = "_ex_t"
+	exp2CParam   = "_ex_c"
+	exp2YParam   = "_ex_y"
+)
+
+// GoExp2Expr is Go's math.Exp2 of the Float64 x, computed in ClickHouse
+// with the same IEEE-754 operations in the same order: the argument
+// reduced to x = k + t with k the nearest integer, e^(t·ln 2) by the
+// reference's rational approximation, and the result scaled by 2^k as
+// math.Ldexp does. NaN answers NaN, anything above the overflow threshold
+// +Inf and anything below the underflow threshold 0. The reduction reads a
+// finite in-range stand-in for every other x, so no integer conversion ever
+// sees a NaN or an infinity.
+func GoExp2Expr(x Expr) Expr {
+	arg := func() Expr { return pxBare(exp2ArgParam) }
+	inRange := func() Expr {
+		return pxAnd(pxBin(OpLe, arg(), pxLit(goExp2Overflow)), pxBin(OpGe, arg(), pxLit(goExp2Underflow)))
+	}
+	reduced := func() Expr { return pxCall(FnIf, inRange(), arg(), pxLit(0)) }
+	k := pxCall(FnMultiIf,
+		pxBin(OpGt, reduced(), pxLit(0)), pxCall(FnToInt64, pxAdd(reduced(), pxLit(goExp2Round))),
+		pxBin(OpLt, reduced(), pxLit(0)), pxCall(FnToInt64, pxSub(reduced(), pxLit(goExp2Round))),
+		pxCall(FnToInt64, pxInt(0)))
+	kk := func() Expr { return pxBare(exp2KParam) }
+	t := func() Expr { return pxSub(reduced(), pxFloat(kk())) }
+	hi := func() Expr { return pxBare(exp2HiParam) }
+	lo := func() Expr { return pxBare(exp2LoParam) }
+	r := func() Expr { return pxBare(exp2RParam) }
+	tt := func() Expr { return pxBare(exp2TParam) }
+	c := func() Expr { return pxBare(exp2CParam) }
+	y := func() Expr { return pxBare(exp2YParam) }
+	poly := pxMul(tt(), pxAdd(pxLit(goExp2P1), pxMul(tt(), pxAdd(pxLit(goExp2P2), pxMul(tt(), pxAdd(pxLit(goExp2P3), pxMul(tt(), pxAdd(pxLit(goExp2P4), pxMul(tt(), pxLit(goExp2P5))))))))))
+	ySum := pxSub(pxLit(1), pxSub(pxSub(lo(), pxDiv(pxMul(r(), c()), pxSub(pxLit(goExp2Two), c()))), hi()))
+	// math.Ldexp(y, k): y lies in (0.7, 1.5), so y·2^k is exact whenever
+	// 2^k and the product are normal, and rounds once, as Ldexp does, when
+	// the product is subnormal. A k one past the largest normal exponent
+	// scales by 2·2^(k-1), whose first factor is exact.
+	twoToK := exactPow2Expr(kk)
+	beyond := pxBin(OpGt, kk(), pxInt(float64MaxNormalExp))
+	scaled := pxCall(FnIf, beyond,
+		pxMul(pxMul(y(), pxLit(goExp2Two)), exactPow2Expr(func() Expr { return pxSub(kk(), pxInt(1)) })),
+		pxMul(y(), twoToK))
+	finite := BindExpr(exp2KParam, k,
+		BindExpr(exp2HiParam, pxMul(t(), pxLit(goExp2Ln2Hi)),
+			BindExpr(exp2LoParam, pxMul(pxSub(pxLit(0), t()), pxLit(goExp2Ln2Lo)),
+				BindExpr(exp2RParam, pxSub(hi(), lo()),
+					BindExpr(exp2TParam, pxMul(r(), r()),
+						BindExpr(exp2CParam, pxSub(r(), poly),
+							BindExpr(exp2YParam, ySum, scaled)))))))
+	body := pxCall(FnMultiIf,
+		pxCall(FnIsNaN, arg()), arg(),
+		pxBin(OpGt, arg(), pxLit(goExp2Overflow)), pxLit(math.Inf(1)),
+		pxBin(OpLt, arg(), pxLit(goExp2Underflow)), pxLit(0),
+		finite)
+	return BindExpr(exp2ArgParam, x, body)
+}
+
+// ExponentialInterpolationExpr is the reference's exponential
+// interpolation inside the standard exponential bucket between the bounds
+// of indices idx and idx+1 at scale ([ExponentialBoundExpr], fractions read
+// from table): Exp2(log2(lower) + (log2(upper) - log2(lower))·fraction),
+// with lower = bound(idx) and upper = bound(idx+1), each log2 and the
+// Exp2 computed as Go computes them. A positive bucket's quantile reads it
+// at the bucket's fraction; a negative bucket's is its negation read at one
+// minus the fraction, over the bucket's absolute bounds.
+func ExponentialInterpolationExpr(idx, scale, table func() Expr, fraction Expr) Expr {
+	const (
+		logLowerParam = "_ip_lo"
+		logUpperParam = "_ip_hi"
+	)
+	next := func() Expr { return pxAdd(idx(), pxInt(1)) }
+	logLower := func() Expr { return pxBare(logLowerParam) }
+	return BindExpr(logLowerParam, GoLog2Expr(ExponentialBoundExpr(idx, scale, table())),
+		BindExpr(logUpperParam, GoLog2Expr(ExponentialBoundExpr(next, scale, table())),
+			GoExp2Expr(pxAdd(logLower(), pxMul(pxSub(pxBare(logUpperParam), logLower()), fraction)))))
+}
+
+// Names the bindings of ExponentialBoundIndexExpr give its intermediate
+// values.
+const (
+	boundIndexArgParam      = "_bi_x"
+	boundIndexEstimateParam = "_bi_e"
+)
+
+// ExponentialBoundIndexExpr is the largest Int64 index k whose bound
+// ([ExponentialBoundExpr] at scale, fractions read from table) is at most
+// the positive finite Float64 x, or strictly below x when strict holds. It
+// estimates k as floor(log2(x)·2^scale), which lands within one index of
+// the answer, and settles it against the two bounds around the estimate,
+// so the index it answers is the one the bounds themselves order x into.
+// Any other x reads 1 in its place, keeping every branch ClickHouse
+// evaluates finite; the caller decides what such an x answers.
+func ExponentialBoundIndexExpr(x Expr, scale, table func() Expr, strict bool) Expr {
+	arg := func() Expr { return pxBare(boundIndexArgParam) }
+	estimate := func() Expr { return pxBare(boundIndexEstimateParam) }
+	usable := pxAnd(pxBin(OpGt, arg(), pxLit(0)), pxBin(OpLt, arg(), pxLit(math.Inf(1))))
+	logArg := pxCall(FnIf, usable, arg(), pxLit(1))
+	scaled := pxMul(GoLog2Expr(logArg), exactPow2Expr(func() Expr { return pxCall(FnToInt64, scale()) }))
+	below := func(k func() Expr) Expr {
+		op := OpLe
+		if strict {
+			op = OpLt
+		}
+		return pxBin(op, ExponentialBoundExpr(k, scale, table()), arg())
+	}
+	next := func() Expr { return pxAdd(estimate(), pxInt(1)) }
+	settled := pxCall(FnMultiIf,
+		pxCall(FnNot, below(estimate)), pxSub(estimate(), pxInt(1)),
+		below(next), next(),
+		estimate())
+	return BindExpr(boundIndexArgParam, x,
+		BindExpr(boundIndexEstimateParam, pxCall(FnToInt64, pxCall(FnFloor, scaled)), settled))
 }

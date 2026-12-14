@@ -38,10 +38,6 @@ import (
 // times the geometric midpoint of its surviving interval; otherwise both
 // are left as they were.
 
-// exponentialBucketRadix is the radix of the standard exponential bucket
-// boundaries: at scale n every boundary is 2^(k·2^-n).
-const exponentialBucketRadix = 2
-
 // pairMeanDivisor divides the sum of two bounds into their arithmetic
 // mean, the midpoint reference gives a linearly interpolated interval.
 const pairMeanDivisor = 2
@@ -372,14 +368,14 @@ func trimLadderBoundsExpr(countsCol, offsetCol string, h schema.Metrics) chplan.
 	}
 	scale := func() chplan.Expr { return hvCol(h.ScaleColumn) }
 	return hvCall(chplan.FnArrayMap,
-		&chplan.Lambda{Params: []string{trimParamBoundIndex}, Body: exponentialBoundExpr(idx, scale, hvCol(trimBoundsTableAlias))},
+		&chplan.Lambda{Params: []string{trimParamBoundIndex}, Body: chplan.ExponentialBoundExpr(idx, scale, hvCol(trimBoundsTableAlias))},
 		hvCall(chplan.FnRange, hvAdd(hvCall(chplan.FnLength, hvCol(countsCol)), hvInt(1))))
 }
 
-// trimLog2sExpr is goLog2Expr of every bound of the bounds column col.
+// trimLog2sExpr is chplan.GoLog2Expr of every bound of the bounds column col.
 func trimLog2sExpr(col string) chplan.Expr {
 	return hvCall(chplan.FnArrayMap,
-		&chplan.Lambda{Params: []string{trimParamBound}, Body: goLog2Expr(hvBare(trimParamBound))},
+		&chplan.Lambda{Params: []string{trimParamBound}, Body: chplan.GoLog2Expr(hvBare(trimParamBound))},
 		hvCol(col))
 }
 
@@ -387,7 +383,7 @@ func trimLog2sExpr(col string) chplan.Expr {
 // carried columns published under their canonical names together with the
 // trim point and the reference's bound fractions; each ladder's bounds; the
 // log2 of those bounds and of the point, computed as Go's math.Log2 does
-// ([goLog2Expr]), so the interpolation reads the reference's own inputs
+// ([chplan.GoLog2Expr]), so the interpolation reads the reference's own inputs
 // (#4804); the trimmed fields computed under their own aliases next to the
 // untouched carried columns; and the trimmed fields renamed onto the
 // histogram column names ([trimHistogramFields] explains the split).
@@ -406,7 +402,7 @@ func trimStages(input chplan.Node, carried []chplan.Projection, upper bool, poin
 		Input: input,
 		Projections: append(slices.Clone(carried),
 			chplan.Projection{Expr: point, Alias: trimPointAlias},
-			chplan.Projection{Expr: exponentialBoundsTableExpr(), Alias: trimBoundsTableAlias}),
+			chplan.Projection{Expr: chplan.ExponentialBoundsTableExpr(), Alias: trimBoundsTableAlias}),
 	}
 	bounds := &chplan.Project{
 		Roles: metricRoles(s),
@@ -421,7 +417,7 @@ func trimStages(input chplan.Node, carried []chplan.Projection, upper bool, poin
 		Projections: append(forward(trimPointAlias, trimPosBoundsAlias, trimNegBoundsAlias),
 			chplan.Projection{Expr: trimLog2sExpr(trimPosBoundsAlias), Alias: trimPosLog2Alias},
 			chplan.Projection{Expr: trimLog2sExpr(trimNegBoundsAlias), Alias: trimNegLog2Alias},
-			chplan.Projection{Expr: goLog2Expr(hvCall(chplan.FnAbs, hvCol(trimPointAlias))), Alias: trimPointLog2Alias}),
+			chplan.Projection{Expr: chplan.GoLog2Expr(hvCall(chplan.FnAbs, hvCol(trimPointAlias))), Alias: trimPointLog2Alias}),
 	}
 	computed, renamed := trimHistogramFields(upper, trimPoint{value: hvCol(trimPointAlias), log2: hvCol(trimPointLog2Alias)}, h)
 	trimmed := map[string]bool{}

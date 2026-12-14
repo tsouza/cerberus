@@ -121,7 +121,8 @@ func TestEmit_HistogramQuantileNative_LegacyColumnsDoNotDriveInput(t *testing.T)
 
 // TestEmit_HistogramQuantileNative_ShapeSanity emits SQL for a
 // well-formed IR node and asserts the key tokens that prove the
-// Phase 4 algorithm landed in the right shape: pow(base, ...),
+// Phase 4 algorithm landed in the right shape: the reference's bound
+// fractions bound once and read through Go's log2 and exp2,
 // arrayConcat(arrayReverse(NegativeBucketCounts), [ZeroCount],
 // PositiveBucketCounts) cum-sum over the full walk,
 // length(NegativeBucketCounts) boundary, negative/zero/positive
@@ -154,7 +155,13 @@ func TestEmit_HistogramQuantileNative_ShapeSanity(t *testing.T) {
 	}
 
 	wantTokens := []string{
-		"pow(2, pow(2, -`Scale`))",
+		// Every bucket bound reads the reference's precalculated
+		// fractions, bound once per row, and the interpolation runs
+		// through Go's log2 (its frexp split) and exp2 (its argument
+		// reduction).
+		"AS `_cerb_hq_bound_fractions`",
+		"reinterpretAsUInt64(",
+		"arrayElement(`_cerb_hq_bound_fractions`",
 		"arrayConcat(arrayReverse(`NegativeBucketCounts`), [`ZeroCount`], `PositiveBucketCounts`)",
 		// phi = 0.95 >= 0.5, so the rank walk runs BACKWARD from the top
 		// bucket (#2066) — rank = (1 - phi) * Count, tested against the

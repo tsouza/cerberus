@@ -1234,7 +1234,8 @@ func (n NativeResetsLowerer) LowerResets(rw *chplan.RangeWindow, s schema.Metric
 }
 
 // FanoutDerivLowerer is the concrete DEFAULT DerivLowerer: it returns the
-// generic fan-out RangeWindow (the simpleLinearRegression slope) unchanged. It
+// generic fan-out RangeWindow (the slope of Prometheus's linearRegression)
+// unchanged. It
 // is the fallback the native impl embeds AND the strategy a fan-out-only
 // deployment wires directly.
 type FanoutDerivLowerer struct{}
@@ -1282,8 +1283,8 @@ func (n NativeDerivLowerer) LowerDeriv(rw *chplan.RangeWindow, s schema.Metrics)
 }
 
 // FanoutPredictLinearLowerer is the concrete DEFAULT PredictLinearLowerer: it
-// returns the generic fan-out RangeWindow (the simpleLinearRegression
-// intercept + slope*t forecast) unchanged. It is the fallback the native impl
+// returns the generic fan-out RangeWindow (the intercept + slope*t forecast
+// of Prometheus's linearRegression) unchanged. It is the fallback the native impl
 // embeds AND the strategy a fan-out-only deployment wires directly.
 type FanoutPredictLinearLowerer struct{}
 

@@ -88,9 +88,10 @@ no exact answer at large values: no axis the aggregate accepts carries the
 seconds Prometheus fits over and the millisecond placement at once. Before
 the millisecond axis, that window floored the sample to its second, which
 put it in the wrong window or at the wrong x and moved the slope far more.
-The fan-out `deriv` (`simpleLinearRegression` over x relative to the anchor)
-is a third computation, and drifts from Prometheus at those magnitudes on
-every server. In every window of whole-second samples the native answer
+The fan-out `deriv` runs Prometheus's own linearRegression (Kahan sums over
+x relative to the window's first sample) and answers Prometheus's slope in
+every window on every server, at a cost the native aggregate does not pay:
+it materialises each window's samples. In every window of whole-second samples the native answer
 matches what the native path answered before the millisecond axis: the same
 whole-second grid on a per-millisecond server, and on 26.8.48.11 the
 millisecond axis at most 3 units in the last place from the whole-second axis
