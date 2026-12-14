@@ -282,6 +282,12 @@ func isExpHistogramValuedShape(expr parser.Expr, s schema.Metrics, ctx lowerCtx)
 	if _, ok := expHistogramSetOp(expr, s, ctx); ok {
 		return true
 	}
+	// `<exp-hist shape> (and|unless) <any vector>` forwards the
+	// histogram-valued LHS (cerberus issues #2571 and #4800) — see
+	// [expHistogramForwardingSetOp].
+	if _, ok := expHistogramForwardingSetOp(expr, s, ctx); ok {
+		return true
+	}
 	return false
 }
 

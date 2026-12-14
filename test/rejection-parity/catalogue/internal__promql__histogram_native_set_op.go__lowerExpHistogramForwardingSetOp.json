@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "head": "promql",
+      "site": "internal/promql/histogram_native_set_op.go:lowerExpHistogramForwardingSetOp#7d997f33",
+      "message": "promql: internal invariant violated: exp-histogram-forwarding set-op lowering published %s sample kind (%T), want histogram",
+      "class": "internal",
+      "rationale": "Its one caller, lowerExpHistogramValuedShape, reaches it only after expHistogramForwardingSetOp matched: an `and`/`unless` whose LHS satisfies isExpHistogramValuedShape. lower dispatches that BinaryExpr to lowerVectorSetOp, which lowers the LHS through lowerVectorSetOpOperand's isExpHistogramValuedShape arm into lowerExpHistogramSetOpOperand (itself guarded to publish SampleKindHistogram) and forwards the LHS rows, so the set-op plan carries the histogram row shape. Another sample kind can only come from an internal lowerer breaking that postcondition.",
+      "evidence": {
+        "guard": [
+          "past returning if err != nil",
+          "if kind := node.RowType().SampleKind(); kind != chplan.SampleKindHistogram"
+        ],
+        "callers": [
+          "lowerExpHistogramValuedShape"
+        ],
+        "cited": [
+          "expHistogramForwardingSetOp",
+          "isExpHistogramValuedShape",
+          "lowerExpHistogramSetOpOperand",
+          "lowerExpHistogramValuedShape",
+          "lowerVectorSetOp",
+          "lowerVectorSetOpOperand"
+        ]
+      }
+    }
+  ]
+}

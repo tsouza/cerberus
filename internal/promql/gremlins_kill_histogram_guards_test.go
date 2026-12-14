@@ -24,8 +24,7 @@ import (
 // The rule reads "exp-histogram lowering is available when the schema
 // DOES declare a table". Negated it reads "available only when it does
 // NOT", which is no real deployment: [mixedExpHistogramSetOp] reaches the
-// rule through [isExpHistogramValuedOrForwarded] ->
-// [isExpHistogramValuedShape], every one of which then answers false, and
+// rule through [isExpHistogramValuedShape], whose every recognizer then answers false, and
 // the mixed float/histogram `or` silently stops being recognised — taking
 // every composition built on it, subquery inners included, with it.
 //
