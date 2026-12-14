@@ -42,7 +42,10 @@ type scalarDomainCase struct {
 	query string
 	// paramValues is the value series the stubbed backend reports for
 	// every query, including the parameter's own evaluation — so it is
-	// what the computed parameter evaluates to, one entry per step.
+	// what the computed parameter evaluates to, one entry per step. A
+	// guard that judges several parameters together reads each of them
+	// per step: double_exponential_smoothing's reads the smoothing factor
+	// then the trend factor.
 	paramValues []float64
 	// wantError is reference Prometheus's message, verbatim.
 	wantError string
@@ -94,19 +97,19 @@ func TestQuery_ComputedScalarParameterDomain(t *testing.T) {
 		{
 			name:        "smoothing factor above the open interval",
 			query:       `double_exponential_smoothing(up[5m], scalar(f_metric), 0.3)`,
-			paramValues: []float64{1.5},
+			paramValues: []float64{1.5, 0.3},
 			wantError:   "invalid smoothing factor. Expected: 0 < sf < 1, got: 1.500000",
 		},
 		{
 			name:        "smoothing factor at the closed lower bound",
 			query:       `double_exponential_smoothing(up[5m], scalar(f_metric), 0.3)`,
-			paramValues: []float64{0},
+			paramValues: []float64{0, 0.3},
 			wantError:   "invalid smoothing factor. Expected: 0 < sf < 1, got: 0.000000",
 		},
 		{
 			name:        "trend factor above the open interval",
 			query:       `double_exponential_smoothing(up[5m], 0.3, scalar(f_metric))`,
-			paramValues: []float64{2},
+			paramValues: []float64{0.3, 2},
 			wantError:   "invalid trend factor. Expected: 0 < tf < 1, got: 2.000000",
 		},
 	}

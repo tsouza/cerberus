@@ -181,6 +181,31 @@ func holtWintersFactorDomain(kind holtWintersFactorKind, values []float64) error
 	return nil
 }
 
+// holtWintersFactorsDomain applies [holtWintersFactorDomain] to both
+// factors of double_exponential_smoothing at each step, smoothing factor
+// first, as funcDoubleExponentialSmoothing checks them each time it
+// evaluates a series. values holds each step's factors in timestamp
+// order, and within a step in the order of their row names, the factor
+// symbols — `sf` before `tf`, which is the order reference checks them
+// in (see [registerHoltWintersFactorsGuard]). So the reported factor is
+// the first offender in reference's order: the trend factor of an early
+// step before the smoothing factor of a later one. The guard's cheap check
+// may project one computed factor alone; its verdict still holds, since
+// both factors share one domain, and the error a query fails with comes
+// from the confirming statement, which projects both.
+func holtWintersFactorsDomain(values []float64) error {
+	for i, v := range values {
+		if err := holtWintersFactorDomain(holtWintersFactorOrder[i%len(holtWintersFactorOrder)], []float64{v}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// holtWintersFactorOrder is the order funcDoubleExponentialSmoothing
+// checks its factors in.
+var holtWintersFactorOrder = []holtWintersFactorKind{holtWintersSmoothingFactor, holtWintersTrendFactor}
+
 // paramExtrema reproduces newFParams' min/max fold, NaN propagation
 // included: reference seeds max with -MaxFloat64 and min with +MaxFloat64
 // and folds with math.Max / math.Min, both of which return NaN as soon as

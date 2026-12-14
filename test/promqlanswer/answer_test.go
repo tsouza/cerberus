@@ -8,14 +8,17 @@ import (
 
 // TestRender pins the text every failing comparison prints: one indented
 // line per sample, labels in Prometheus's notation, the timestamp in
-// milliseconds and the shortest exact value, NaN included.
+// milliseconds and the shortest exact value, NaN included, or a native
+// histogram's count and sum.
 func TestRender(t *testing.T) {
 	got := Render([]Sample{
-		{map[string]string{"__name__": "m", "b": "2", "a": "1"}, 1767225900000, 0.1},
-		{map[string]string{"x_y": "9"}, 1767225960000, math.NaN()},
+		{labels: map[string]string{"__name__": "m", "b": "2", "a": "1"}, tMillis: 1767225900000, value: 0.1},
+		{labels: map[string]string{"x_y": "9"}, tMillis: 1767225960000, value: math.NaN()},
+		{labels: map[string]string{"h": "1"}, tMillis: 1767225960000, histogram: &histogramDigest{count: 4, sum: 2.5}},
 	})
 	const want = "  {__name__=\"m\", a=\"1\", b=\"2\"} @1767225900000 = 0.1\n" +
-		"  {x_y=\"9\"} @1767225960000 = NaN"
+		"  {x_y=\"9\"} @1767225960000 = NaN\n" +
+		"  {h=\"1\"} @1767225960000 = histogram{count=4, sum=2.5}"
 	if got != want {
 		t.Fatalf("Render answered\n%s\nwant\n%s", got, want)
 	}
