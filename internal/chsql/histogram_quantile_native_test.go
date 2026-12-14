@@ -155,13 +155,13 @@ func TestEmit_HistogramQuantileNative_ShapeSanity(t *testing.T) {
 	}
 
 	wantTokens := []string{
-		// Every bucket bound reads the reference's precalculated
-		// fractions, bound once per row, and the interpolation runs
-		// through Go's log2 (its frexp split) and exp2 (its argument
-		// reduction).
-		"AS `_cerb_hq_bound_fractions`",
+		// The bucket bounds come out of one map over their indices that
+		// reads the reference's precalculated fractions, and the
+		// interpolation runs through Go's log2 (its frexp split) and
+		// exp2 (its argument reduction).
+		"AS `_cerb_hq_interp_bounds`",
+		"reinterpretAsFloat64(_eb_bits)",
 		"reinterpretAsUInt64(",
-		"arrayElement(_cerb_hq_bound_fractions, ",
 		"arrayConcat(arrayReverse(`NegativeBucketCounts`), [`ZeroCount`], `PositiveBucketCounts`)",
 		// phi = 0.95 >= 0.5, so the rank walk runs BACKWARD from the top
 		// bucket (#2066) — rank = (1 - phi) * Count, tested against the
@@ -261,8 +261,9 @@ func TestEmit_HistogramQuantileNative_FactorsSharedExpressions(t *testing.T) {
 // per element, so stacking such bindings over the bucket arrays multiplied
 // the per-row array copies and raised the query's peak memory by about half
 // on the nightly native-histogram sentinel. The exponential interpolation's
-// Go log2 / exp2 mirrors do bind through lambdas, but over per-row scalars
-// and the constant bound-fraction table only, which ClickHouse does not copy.
+// Go log2 / exp2 mirrors and the bounds' map do bind through lambdas, but
+// over per-row scalars and the constant bound-fraction table only, which
+// ClickHouse does not copy.
 func TestEmit_HistogramQuantileNative_BindsWithoutLambdaCopies(t *testing.T) {
 	t.Parallel()
 
@@ -282,46 +283,48 @@ func TestEmit_HistogramQuantileNative_BindsWithoutLambdaCopies(t *testing.T) {
 		if strings.Contains(sql, ")[1]") {
 			t.Errorf("%s: native quantile SQL contains %q, a lambda binding over a one-element array\n--- sql ---\n%s", name, ")[1]", sql)
 		}
-		maps := lambdaMapCalls(sql)
+		maps := arrayMapLambdaBodies(sql)
 		if len(maps) == 0 {
 			t.Errorf("%s: native quantile SQL has no exponential-interpolation map\n--- sql ---\n%s", name, sql)
 		}
 		for _, call := range maps {
 			for _, array := range []string{"`_cerb_hq_buckets`", "`_cerb_hq_cum`", "`_cerb_hq_revcum`", "`NegativeBucketCounts`", "`PositiveBucketCounts`"} {
 				if strings.Contains(call, array) {
-					t.Errorf("%s: a lambda in the native quantile SQL reads the bucket array %s, which ClickHouse copies per mapped element:\n%s", name, array, call)
+					t.Errorf("%s: a lambda in the native quantile SQL reads the array %s, which ClickHouse copies per mapped element:\n%s", name, array, call)
 				}
 			}
 		}
 	}
 }
 
-// lambdaMapCalls answers every arrayMap call in sql, each from its name
-// through its balancing close parenthesis.
-func lambdaMapCalls(sql string) []string {
+// arrayMapLambdaBodies answers the lambda body of every arrayMap call in
+// sql: the text from the call's opening parenthesis up to the comma that
+// ends its lambda argument, leaving out the arrays it maps over.
+func arrayMapLambdaBodies(sql string) []string {
 	const call = "arrayMap("
-	var calls []string
-	for start := strings.Index(sql, call); start >= 0; {
-		depth := 0
-		end := start + len(call) - 1
+	var bodies []string
+	for at := 0; ; {
+		start := strings.Index(sql[at:], call)
+		if start < 0 {
+			return bodies
+		}
+		start += at + len(call)
+		depth, end := 0, start
 		for ; end < len(sql); end++ {
-			if sql[end] == '(' {
+			switch sql[end] {
+			case '(', '[':
 				depth++
-			} else if sql[end] == ')' {
+			case ')', ']':
 				depth--
+			case ',':
 				if depth == 0 {
-					break
+					bodies = append(bodies, sql[start:end])
+					end = len(sql)
 				}
 			}
 		}
-		calls = append(calls, sql[start:min(end+1, len(sql))])
-		next := strings.Index(sql[start+1:], call)
-		if next < 0 {
-			break
-		}
-		start += 1 + next
+		at = start
 	}
-	return calls
 }
 
 // TestEmit_HistogramQuantileNative_SingleSelectOverBoundary pins the nesting

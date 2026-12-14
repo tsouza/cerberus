@@ -1,6 +1,10 @@
 package chplan
 
-import "math"
+import (
+	"math"
+	"strconv"
+	"strings"
+)
 
 // prom_exponential_bounds.go mirrors how the reference engine reads the
 // bounds of a standard exponential bucket (model/histogram/generic.go,
@@ -208,14 +212,43 @@ func ExponentialBucketBound(idx, schema int32) float64 {
 
 // ExponentialBoundsTableExpr is exponentialBounds flattened into one array,
 // schema by schema, so the row of schema s starts at position 2^s (1-based).
+// The fractions travel as one bound string of their IEEE-754 bit patterns,
+// cast to Array(UInt64) and reinterpreted, which reads back every Float64
+// exactly: ClickHouse analyses the one string literal once, where an array
+// of Float64 literals would be hundreds of nodes it folds one by one.
 func ExponentialBoundsTableExpr() Expr {
-	var fracs []Expr
+	const bitsParam = "_eb_bits"
+	return pxCall(FnArrayMap,
+		&Lambda{Params: []string{bitsParam}, Body: pxCall(FnReinterpretAsFloat64, pxBare(bitsParam))},
+		pxCall(FnCast, &LitString{V: exponentialBoundBitsLiteral}, &LitString{V: exponentialBoundBitsType}))
+}
+
+// exponentialBoundBitsType is the type exponentialBoundBitsLiteral is cast to.
+const exponentialBoundBitsType = "Array(UInt64)"
+
+// exponentialBoundBitsLiteral is the text of every exponentialBounds
+// fraction's bit pattern, schema by schema, as ClickHouse parses an
+// Array(UInt64).
+var exponentialBoundBitsLiteral = func() string {
+	var bits []string
 	for _, row := range exponentialBounds {
 		for _, frac := range row {
-			fracs = append(fracs, pxLit(frac))
+			bits = append(bits, strconv.FormatUint(math.Float64bits(frac), 10))
 		}
 	}
-	return pxCall(FnArray, fracs...)
+	return "[" + strings.Join(bits, ",") + "]"
+}()
+
+// ExponentialBoundsExpr is the array of the bounds ([ExponentialBoundExpr])
+// at each of indices, at the scale column scale, read in one map whose
+// lambda reads the fraction table as a constant. Each index is read once,
+// where an [ExponentialBoundExpr] over it would read it a dozen times, and
+// no array column is captured, which ClickHouse would copy per element.
+func ExponentialBoundsExpr(indices []Expr, scale func() Expr) Expr {
+	const indexParam = "_eb_i"
+	return pxCall(FnArrayMap,
+		&Lambda{Params: []string{indexParam}, Body: ExponentialBoundExpr(func() Expr { return pxBare(indexParam) }, scale, ExponentialBoundsTableExpr())},
+		pxCall(FnArray, indices...))
 }
 
 // IEEE-754 binary64 layout, for the exact powers of two and the frexp of
@@ -499,24 +532,23 @@ func GoExp2Expr(x Expr) Expr {
 
 // ExponentialInterpolationExpr is the reference's exponential
 // interpolation inside the standard exponential bucket between the bounds
-// of indices idx and idx+1 at scale ([ExponentialBoundExpr], fractions read
-// from table): Exp2(log2(lower) + (log2(upper) - log2(lower))·fraction),
-// with lower = bound(idx) and upper = bound(idx+1), each log2 and the
-// Exp2 computed as Go computes them. A positive bucket's quantile reads it
-// at the bucket's fraction; a negative bucket's is its negation read at one
-// minus the fraction, over the bucket's absolute bounds.
-func ExponentialInterpolationExpr(idx, scale, table func() Expr, fraction Expr) Expr {
+// lower and upper: Exp2(log2(lower) + (log2(upper) - log2(lower))·fraction),
+// each log2 and the Exp2 computed as Go computes them. A positive bucket's
+// quantile reads it at the bucket's fraction; a negative bucket's is its
+// negation read at one minus the fraction, over the bucket's absolute
+// bounds. lower and upper are read once each.
+func ExponentialInterpolationExpr(lower, upper, fraction Expr) Expr {
 	const (
-		boundIdxParam = "_ip_i"
-		logsParam     = "_ip_l"
-		lowerAt       = 1
-		upperAt       = 2
+		logArgParam = "_ip_x"
+		logsParam   = "_ip_l"
+		lowerAt     = 1
+		upperAt     = 2
 	)
-	// Both bounds' log2 come out of one map, so the bound and log2 mirrors
-	// render once.
+	// Both bounds' log2 come out of one map, so the log2 mirror renders
+	// once.
 	logs := pxCall(FnArrayMap,
-		&Lambda{Params: []string{boundIdxParam}, Body: GoLog2Expr(ExponentialBoundExpr(func() Expr { return pxBare(boundIdxParam) }, scale, table()))},
-		pxCall(FnArray, idx(), pxAdd(idx(), pxInt(1))))
+		&Lambda{Params: []string{logArgParam}, Body: GoLog2Expr(pxBare(logArgParam))},
+		pxCall(FnArray, lower, upper))
 	logLower := func() Expr { return pxCall(FnArrayElement, pxBare(logsParam), pxInt(lowerAt)) }
 	logUpper := pxCall(FnArrayElement, pxBare(logsParam), pxInt(upperAt))
 	return BindExpr(logsParam, logs,

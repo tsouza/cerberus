@@ -192,13 +192,22 @@ const (
 	hqQuantileRunningCountColumn   = "_cerb_hq_count"
 	hqQuantileFirstPopulatedColumn = "_cerb_hq_first_populated"
 	hqQuantileLastPopulatedColumn  = "_cerb_hq_last_populated"
-	hqQuantileBoundsTableColumn    = "_cerb_hq_bound_fractions"
 	hqQuantileInterpPosColumn      = "_cerb_hq_interp_pos"
 	hqQuantileInterpFracColumn     = "_cerb_hq_interp_frac"
 	hqQuantileInterpIdxColumn      = "_cerb_hq_interp_idx"
 	hqQuantileInterpShareColumn    = "_cerb_hq_interp_share"
 	hqQuantileEdgePosColumn        = "_cerb_hq_edge_pos"
 	hqQuantileEdgeIdxColumn        = "_cerb_hq_edge_idx"
+	hqQuantileInterpBoundsColumn   = "_cerb_hq_interp_bounds"
+)
+
+// The positions in the interpolation bounds binding
+// ([hqNativeBindInterpolation]) of the interpolated bucket's lower and
+// upper bound and of the exhausted-walk fallback's upper edge, 1-based.
+const (
+	hqBoundLower = iota + 1
+	hqBoundUpper
+	hqBoundEdge
 )
 
 type hqNativeHelperColumns struct {
@@ -209,17 +218,17 @@ type hqNativeHelperColumns struct {
 	runningCount   string
 	firstPopulated string
 	lastPopulated  string
-	boundsTable    string
 	interp         hqNativeInterpColumns
 }
 
 // hqNativeInterpColumns name the per-row bindings the value reads its
 // answer from ([hqNativeBindInterpolation]): the walk position it
 // interpolates in and the fraction into that bucket, the reference bucket
-// index and share the exponential interpolation reads there, and the walk
-// position and bound index of the exhausted-walk fallback's upper edge.
+// index and share the exponential interpolation reads there, the walk
+// position and bound index of the exhausted-walk fallback's upper edge, and
+// the bounds both read ([hqBoundLower], [hqBoundUpper], [hqBoundEdge]).
 type hqNativeInterpColumns struct {
-	pos, frac, idx, share, edgePos, edgeIdx string
+	pos, frac, idx, share, edgePos, edgeIdx, bounds string
 }
 
 // emitHistogramQuantileNative renders a chplan.HistogramQuantileNative
@@ -416,13 +425,11 @@ func hqNativeBindPrepared(h *chplan.HistogramQuantileNative, needsReverse bool, 
 		bucketed := hqNativeHelperColumns{buckets: hqQuantileBucketsColumn}
 		w := newHQNativeWriters(h, bucketed)
 		bindings := []hqNativeBinding{
-			{hqQuantileBoundsTableColumn, func(b *Builder) { _ = b.Expr(chplan.ExponentialBoundsTableExpr()) }},
 			{hqQuantileCumColumn, w.cum()},
 			{hqQuantileFirstPopulatedColumn, w.firstPopulated()},
 			{hqQuantileLastPopulatedColumn, w.lastPopulated()},
 		}
 		prepared := bucketed
-		prepared.boundsTable = hqQuantileBoundsTableColumn
 		prepared.cum = hqQuantileCumColumn
 		prepared.firstPopulated = hqQuantileFirstPopulatedColumn
 		prepared.lastPopulated = hqQuantileLastPopulatedColumn
@@ -491,6 +498,7 @@ func hqNativeBindInterpolation(h *chplan.HistogramQuantileNative, helpers hqNati
 		pos: hqQuantileInterpPosColumn + suffix, frac: hqQuantileInterpFracColumn + suffix,
 		idx: hqQuantileInterpIdxColumn + suffix, share: hqQuantileInterpShareColumn + suffix,
 		edgePos: hqQuantileEdgePosColumn + suffix, edgeIdx: hqQuantileEdgeIdxColumn + suffix,
+		bounds: hqQuantileInterpBoundsColumn + suffix,
 	}
 	w := newHQNativeWriters(h, helpers)
 	int64Of := func(f Frag) Frag { return Call("toInt64", f) }
@@ -537,9 +545,21 @@ func hqNativeBindInterpolation(h *chplan.HistogramQuantileNative, helpers hqNati
 			{names.share, If(Lte(pos(), w.nLen()), Sub(InlineLit(float64(1)), Col(names.frac)), Col(names.frac))},
 			{names.edgeIdx, bucketIndex(edgePos, 1)},
 		}, func() Frag {
-			bound := helpers
-			bound.interp = names
-			return body(bound)
+			// The three bounds come out of one map, which reads each
+			// index once ([chplan.ExponentialBoundsExpr]).
+			idx := func() chplan.Expr { return &chplan.BareIdent{Name: names.idx} }
+			bounds := chplan.ExponentialBoundsExpr([]chplan.Expr{
+				idx(),
+				&chplan.Binary{Op: chplan.OpAdd, Left: idx(), Right: &chplan.LitInt{V: 1}},
+				&chplan.BareIdent{Name: names.edgeIdx},
+			}, func() chplan.Expr { return &chplan.ColumnRef{Name: h.ScaleColumn} })
+			return hqNativeLet([]hqNativeBinding{
+				{names.bounds, func(b *Builder) { _ = b.Expr(bounds) }},
+			}, func() Frag {
+				bound := helpers
+				bound.interp = names
+				return body(bound)
+			})
 		})
 	})
 }
@@ -564,8 +584,6 @@ func histogramQuantileNativeValueFrag(h *chplan.HistogramQuantileNative, helpers
 	negInf := verbatim("-inf")
 	posInf := verbatim("inf")
 
-	scale := func() chplan.Expr { return &chplan.ColumnRef{Name: h.ScaleColumn} }
-	table := func() chplan.Expr { return &chplan.BareIdent{Name: helpers.boundsTable} }
 	expr := func(e chplan.Expr) Frag { return func(b *Builder) { _ = b.Expr(e) } }
 	pos := func() Frag { return Col(names.pos) }
 	negative := func(p func() Frag) Frag { return Lte(p(), w.nLen()) }
@@ -580,9 +598,11 @@ func histogramQuantileNativeValueFrag(h *chplan.HistogramQuantileNative, helpers
 	//
 	// — one interpolation over the bucket index and share the bindings hold,
 	// negated on the negative side.
+	bound := func(at int64) chplan.Expr {
+		return &chplan.FuncCall{Fn: chplan.FnArrayElement, Args: []chplan.Expr{&chplan.BareIdent{Name: names.bounds}, &chplan.LitInt{V: at}}}
+	}
 	exponential := expr(chplan.ExponentialInterpolationExpr(
-		func() chplan.Expr { return &chplan.BareIdent{Name: names.idx} },
-		scale, table, &chplan.BareIdent{Name: names.share},
+		bound(hqBoundLower), bound(hqBoundUpper), &chplan.BareIdent{Name: names.share},
 	))
 	sign := If(negative(pos), InlineLit(float64(-1)), InlineLit(float64(1)))
 	// Zero bucket: linear interpolation across the clamped band, reference's
@@ -611,9 +631,7 @@ func histogramQuantileNativeValueFrag(h *chplan.HistogramQuantileNative, helpers
 	// arm is picked by phi alone here: the Sum-is-NaN override that also
 	// forces the forward arm has already been answered above.
 	edgePos := func() Frag { return Col(names.edgePos) }
-	edgeBound := expr(chplan.ExponentialBoundExpr(
-		func() chplan.Expr { return &chplan.BareIdent{Name: names.edgeIdx} }, scale, table(),
-	))
+	edgeBound := expr(bound(hqBoundEdge))
 	upperEdge := If(negative(edgePos), Neg(edgeBound), If(zero(edgePos), w.zeroBandUpper(), edgeBound))
 	exhausted := If(w.sumIsNaN(), nan, If(w.emptyWalk(), zeroBandOrigin(), upperEdge))
 

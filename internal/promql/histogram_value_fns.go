@@ -528,7 +528,6 @@ const (
 	fractionLocatedParam   = "_hf_w"
 	fractionEstimateParam  = "_hf_e"
 	fractionBoundsParam    = "_hf_b"
-	fractionBoundIdxParam  = "_hf_i"
 	fractionShiftParam     = "_hf_s"
 	fractionLogArgParam    = "_hf_x"
 	fractionLowerRankIndex = 1
@@ -640,13 +639,7 @@ func fractionLocateExpr(s schema.Metrics, v, pLen, nLen chplan.Expr) chplan.Expr
 		indices = append(indices, hvAdd(e(), hvInt(d)))
 	}
 	indices = append(indices, offset(), hvAdd(offset(), length()))
-	boundsExpr := hvCall(chplan.FnArrayMap,
-		&chplan.Lambda{Params: []string{fractionBoundIdxParam}, Body: chplan.ExponentialBoundExpr(
-			func() chplan.Expr { return hvBare(fractionBoundIdxParam) },
-			func() chplan.Expr { return hvCol(s.ScaleColumn) },
-			chplan.ExponentialBoundsTableExpr(),
-		)},
-		hvCall(chplan.FnArray, indices...))
+	boundsExpr := chplan.ExponentialBoundsExpr(indices, func() chplan.Expr { return hvCol(s.ScaleColumn) })
 	bound := func(i chplan.Expr) chplan.Expr { return hvSubscript(hvBare(fractionBoundsParam), i) }
 	const (
 		atEstimate     = 2 // bound(e)
