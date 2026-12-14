@@ -517,30 +517,32 @@ func (e *emitter) emitRangeWindowPredictLinear(r *chplan.RangeWindow) error {
 	}
 	// In matrix mode each row carries its own anchor_ts; the anchor
 	// Frag the factory receives below renders the per-row anchor so the
-	// per-sample x-offset (the seconds from anchor to sample_ts) is
-	// computed against the anchor of THIS row, not r.End.
+	// intercept time the regression measures every sample from is THIS
+	// row's evaluation instant, not r.End.
 	writer := func(anchor Frag) Frag {
-		slr := predictLinearRegressionFrag(anchor)
-		intercept := Call("tupleElement", slr, InlineLit(int64(2)))
-		slope := Call("tupleElement", slr, InlineLit(int64(1)))
-		// intercept + slope * t
-		predict := Add(intercept, Mul(slope, writeT))
-		return Call(
-			"if",
-			Gt(Call("length", BareIdent("window_pairs")), InlineLit(int64(1))),
-			predict,
-			BareIdent("nan"),
-		)
+		return predictLinearForecastFrag(windowPairsFrag, predictLinearInterceptMillis(r, anchor), writeT)
 	}
-	if r.PredictLinearSlopeColumn == "" {
+	if r.PredictLinearPairsColumn == "" {
 		return e.emitWindowedArrayPairsAnchored(r, writer, 2)
 	}
-	slopeWriter := func(anchor Frag) Frag {
-		return Call("tupleElement", predictLinearRegressionFrag(anchor), InlineLit(int64(1)))
-	}
+	pairsWriter := func(Frag) Frag { return windowPairsFrag() }
 	return e.emitWindowedArrayPairsAnchoredWithExtra(
-		r, writer, 2, r.PredictLinearSlopeColumn, slopeWriter,
+		r, writer, 2, r.PredictLinearPairsColumn, pairsWriter,
 	)
+}
+
+// predictLinearInterceptMillis renders the intercept time, in Unix
+// milliseconds, predict_linear fits the window anchored at anchor with:
+// the anchor moved by r.PredictLinearInterceptShift to Prometheus's
+// evaluation instant.
+func predictLinearInterceptMillis(r *chplan.RangeWindow, anchor Frag) func() Frag {
+	shift := r.PredictLinearInterceptShift
+	return func() Frag {
+		if shift == nil {
+			return ToUnixMillis(anchor)
+		}
+		return Paren(Add(ToUnixMillis(anchor), exprFrag(shift)))
+	}
 }
 
 // emitRangeWindowHoltWinters emits SQL for `holt_winters(v[range], sf, tf)`.
@@ -1082,13 +1084,6 @@ func anchorTimestampAlias(r *chplan.RangeWindow) string {
 	default:
 		return r.TimestampColumn
 	}
-}
-
-// predictLinearRegressionFrag renders Prometheus's linearRegression over
-// window_pairs with the window's anchor as the intercept time, the fit
-// funcPredictLinear forecasts from ([linearRegressionFrag]).
-func predictLinearRegressionFrag(anchor Frag) Frag {
-	return linearRegressionFrag(windowPairsFrag, func() Frag { return ToUnixMillis(anchor) })
 }
 
 // derivRegressionFrag renders Prometheus's linearRegression over

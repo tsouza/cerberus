@@ -652,6 +652,15 @@ const (
 	// radians(x) — x (degrees) converted to radians.
 	FnRadians Fn = "radians"
 
+	// promPredictLinear(pairs, at, t) — Prometheus's predict_linear over one
+	// window: the least-squares fit of pairs (an Array(Tuple(DateTime64,
+	// Float64)) of samples in time order) with the instant at (DateTime64) as
+	// the intercept time, read t (Float64) seconds past at; NaN for a window
+	// of fewer than two samples. ClickHouse has no such function: chsql
+	// renders it from Prometheus's own floating-point operations, as it
+	// renders a predict_linear RangeWindow's value.
+	FnPromPredictLinear Fn = "promPredictLinear"
+
 	// Aggregate functions.
 	// any(x) aggregate — an arbitrary (implementation-chosen, order-dependent)
 	// non-NULL x from the group.

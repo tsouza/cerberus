@@ -1329,17 +1329,37 @@ type NativePredictLinearLowerer struct {
 // the horizon is still eligible — this additionally tries
 // nativeTSGridInstantNode before falling to Fallback.
 func (n NativePredictLinearLowerer) LowerPredictLinear(rw *chplan.RangeWindow, s schema.Metrics) chplan.Node {
-	if nativePredictLinearHorizonEligible(rw) {
-		if native := nativeTSGridMatrixNode(rw, fnPredictLinear, s, noRecollapse); native != nil {
+	if window, ok := nativePredictLinearWindow(rw); ok && nativePredictLinearHorizonEligible(window) {
+		if native := nativeTSGridMatrixNode(window, fnPredictLinear, s, noRecollapse); native != nil {
 			return native
 		}
 		if n.Instant {
-			if native := nativeTSGridInstantNode(rw, fnPredictLinear, s); native != nil {
+			if native := nativeTSGridInstantNode(window, fnPredictLinear, s); native != nil {
 				return native
 			}
 		}
 	}
 	return n.Fallback.LowerPredictLinear(rw, s)
+}
+
+// nativePredictLinearWindow returns the predict_linear window rw as
+// timeSeriesPredictLinearToGrid reads it. The aggregate fits each grid
+// point's window at that point, so rw's intercept shift becomes horizon:
+// the forecast fitted at the anchor, read t + shift seconds past it. A
+// window with a computed shift has no literal horizon to carry it and
+// reports false.
+func nativePredictLinearWindow(rw *chplan.RangeWindow) (*chplan.RangeWindow, bool) {
+	if rw.PredictLinearInterceptShift == nil {
+		return rw, true
+	}
+	shift, ok := rw.PredictLinearInterceptShift.(*chplan.LitInt)
+	if !ok || len(rw.Scalars) != 1 {
+		return nil, false
+	}
+	window := *rw
+	window.PredictLinearInterceptShift = nil
+	window.Scalars = []float64{rw.Scalars[0] + float64(shift.V)/millisPerSecond}
+	return &window, true
 }
 
 // nativePredictLinearHorizonEligible reports whether rw's predict_linear

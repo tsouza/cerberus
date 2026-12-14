@@ -97,22 +97,22 @@ func lowerPredictLinear(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.
 		// Every step forecasts from its own evaluation instant, which an
 		// offset puts past the window's right edge.
 		applyStepGridFanout(rw, ctx)
-		advancePredictLinearHorizon(rw, offsetSecondsExpr(anchor.Offset))
+		shiftPredictLinearIntercept(rw, offsetMillisExpr(anchor.Offset))
 	case gridBroadcast:
-		// The sample window stays pinned, but Prometheus forecasts from each
-		// request-grid evaluation instant. Fit once, broadcast the prediction
-		// and slope, then advance the value by slope * (eval - pin).
-		return wrapRangeWindowAtBroadcast(rw, ctx, s, nil, predictLinearBroadcastValue(rw, anchor, s)), nil
+		// The sample window stays pinned, but Prometheus fits it again at
+		// each request-grid evaluation instant. Broadcast the window's
+		// samples and fit them at every step.
+		return wrapRangeWindowAtBroadcast(rw, ctx, s, nil, predictLinearBroadcastValue(rw)), nil
 	case gridSingleAnchor:
 		// A range evaluation of one instant keeps any strategy its one-step
 		// grid takes (lowerCtx.rangeInstantWindow).
 		if grid := ctx.rangeInstantWindow(rw); grid != nil {
-			advancePredictLinearHorizon(grid, offsetSecondsExpr(anchor.Offset))
+			shiftPredictLinearIntercept(grid, offsetMillisExpr(anchor.Offset))
 			if picked := ctx.lowerers.PredictLinear.LowerPredictLinear(grid, s); rangeInstantStrategy(picked, grid) {
 				return picked, nil
 			}
 		}
-		advancePredictLinearHorizon(rw, instantPredictLinearShift(anchor, ctx))
+		shiftPredictLinearIntercept(rw, instantPredictLinearShift(anchor, ctx))
 	}
 	// Route through the boot-wired PredictLinear strategy: the native impl
 	// emits a RangeWindowGridNative (timeSeriesPredictLinearToGrid) for an eligible
@@ -124,81 +124,79 @@ func lowerPredictLinear(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.
 	return ctx.lowerers.PredictLinear.LowerPredictLinear(rw, s), nil
 }
 
-// predictLinearSlopeColumn is the column a broadcast predict_linear window
-// projects its fitted slope under.
-const predictLinearSlopeColumn = "predict_slope"
+// predictLinearPairsColumn is the column a broadcast predict_linear window
+// projects its samples under.
+const predictLinearPairsColumn = "predict_pairs"
 
-// predictLinearBroadcastValue asks the pinned predict_linear window rw,
-// anchored by anchor, to project its slope, and returns the forecast at each
-// request-grid evaluation instant: the forecast fitted at the window's right
-// edge advanced by slope * (eval - edge).
-func predictLinearBroadcastValue(rw *chplan.RangeWindow, anchor evalAnchor, s schema.Metrics) chplan.Expr {
-	rw.PredictLinearSlopeColumn = predictLinearSlopeColumn
-	return &chplan.Binary{
-		Op:   chplan.OpAdd,
-		Left: &chplan.ColumnRef{Name: s.ValueColumn},
-		Right: &chplan.Binary{
-			Op:    chplan.OpMul,
-			Left:  &chplan.ColumnRef{Name: predictLinearSlopeColumn},
-			Right: secondsBetweenTsExpr(windowRightBoundExpr(anchor), &chplan.ColumnRef{Name: chplan.RangeWindowAnchorColumn}),
-		},
+// predictLinearBroadcastValue asks the pinned predict_linear window rw to
+// project its samples, and returns the forecast at each request-grid
+// evaluation instant: Prometheus's regression over those samples fitted with
+// that instant as the intercept time, read rw's horizon past it.
+func predictLinearBroadcastValue(rw *chplan.RangeWindow) chplan.Expr {
+	rw.PredictLinearPairsColumn = predictLinearPairsColumn
+	var horizon chplan.Expr
+	if len(rw.ScalarExprs) == 1 {
+		horizon = rw.ScalarExprs[0]
+	} else {
+		horizon = &chplan.LitFloat{V: rw.Scalars[0]}
 	}
+	return &chplan.FuncCall{Fn: chplan.FnPromPredictLinear, Args: []chplan.Expr{
+		&chplan.ColumnRef{Name: predictLinearPairsColumn},
+		&chplan.ColumnRef{Name: chplan.RangeWindowAnchorColumn},
+		horizon,
+	}}
 }
 
-// instantPredictLinearShift returns the seconds from the right edge of an
-// instant predict_linear window, anchored by a, to the evaluation instant.
+// instantPredictLinearShift returns the milliseconds from the right edge of
+// an instant predict_linear window, anchored by a, to the evaluation instant.
 //
 // Reference Prometheus's funcPredictLinear fits its regression with the
 // evaluation instant as the intercept time (`linearRegression(samples.Floats,
 // enh.Ts)`), whatever `@` and `offset` did to the window: they only choose
-// which samples it holds. The windowed-array emitter fits the regression at
-// the window's right edge, `anchor - offset`, so the horizon has to advance by
-// the distance between the two. Without a pin the evaluation instant is the
-// anchor and the distance is the offset. With a pin it is the request's
+// which samples it holds. The windowed-array emitter anchors the window at
+// its right edge, `anchor - offset`, so the intercept time sits the distance
+// between the two past that anchor. Without a pin the evaluation instant is
+// the anchor and the distance is the offset. With a pin it is the request's
 // evaluation instant, in milliseconds as Prometheus's own timestamps are, or
 // ClickHouse's now64(9) for a lowering that carries none.
 func instantPredictLinearShift(a evalAnchor, ctx lowerCtx) chplan.Expr {
 	switch {
 	case !a.anchored() || a.End().Equal(ctx.end):
-		return offsetSecondsExpr(a.Offset)
+		return offsetMillisExpr(a.Offset)
 	case ctx.end.IsZero():
-		return secondsBetweenTsExpr(windowRightBoundExpr(a), chplan.NowNano())
+		return &chplan.Binary{
+			Op:    chplan.OpSub,
+			Left:  &chplan.FuncCall{Fn: chplan.FnToUnixMillis, Args: []chplan.Expr{chplan.NowNano()}},
+			Right: &chplan.FuncCall{Fn: chplan.FnToUnixMillis, Args: []chplan.Expr{windowRightBoundExpr(a)}},
+		}
 	}
 	edgeMillis := a.End().UnixMilli() - promDurationMilliseconds(a.Offset)
-	return &chplan.LitFloat{V: float64(ctx.end.UnixMilli()-edgeMillis) / millisPerSecond}
+	return &chplan.LitInt{V: ctx.end.UnixMilli() - edgeMillis}
 }
 
-// offsetSecondsExpr renders an `offset` as the seconds it moves a window's
-// right edge before the evaluation instant, at Prometheus's millisecond
-// resolution.
-func offsetSecondsExpr(offset time.Duration) chplan.Expr {
-	return &chplan.LitFloat{V: float64(promDurationMilliseconds(offset)) / millisPerSecond}
+// offsetMillisExpr renders an `offset` as the milliseconds it moves a
+// window's right edge before the evaluation instant, at Prometheus's
+// millisecond resolution.
+func offsetMillisExpr(offset time.Duration) chplan.Expr {
+	return &chplan.LitInt{V: promDurationMilliseconds(offset)}
 }
 
-// advancePredictLinearHorizon adds by seconds to the horizon of the
-// predict_linear window rw, so that a regression fitted at the window's right
-// edge forecasts from an instant by seconds later: `intercept + slope*(t + by)`
-// at the edge is `intercept' + slope*t` at that later instant. A literal shift
-// folds into a literal horizon, so the native timeSeriesPredictLinearToGrid
-// lowering stays eligible whenever the sum is a whole number of seconds; a
-// zero shift leaves rw untouched.
-func advancePredictLinearHorizon(rw *chplan.RangeWindow, by chplan.Expr) {
-	lit, isLit := by.(*chplan.LitFloat)
-	switch {
+// shiftPredictLinearIntercept moves the intercept time the predict_linear
+// window rw fits its regression at by byMillis milliseconds past where it
+// was, folding two literal shifts into one; a zero literal leaves rw
+// untouched.
+func shiftPredictLinearIntercept(rw *chplan.RangeWindow, byMillis chplan.Expr) {
+	lit, isLit := byMillis.(*chplan.LitInt)
+	switch prior, priorLit := rw.PredictLinearInterceptShift.(*chplan.LitInt); {
 	case isLit && lit.V == 0:
 		return
-	case isLit && len(rw.Scalars) == 1:
-		rw.Scalars[0] += lit.V
-		return
+	case rw.PredictLinearInterceptShift == nil:
+		rw.PredictLinearInterceptShift = byMillis
+	case isLit && priorLit:
+		rw.PredictLinearInterceptShift = &chplan.LitInt{V: prior.V + lit.V}
+	default:
+		rw.PredictLinearInterceptShift = &chplan.Binary{Op: chplan.OpAdd, Left: rw.PredictLinearInterceptShift, Right: byMillis}
 	}
-	var t chplan.Expr
-	if len(rw.ScalarExprs) == 1 {
-		t = rw.ScalarExprs[0]
-	} else {
-		t = &chplan.LitFloat{V: rw.Scalars[0]}
-	}
-	rw.Scalars = nil
-	rw.ScalarExprs = []chplan.Expr{&chplan.Binary{Op: chplan.OpAdd, Left: t, Right: by}}
 }
 
 // lowerHoltWinters handles `holt_winters(v range-vector, sf scalar, tf

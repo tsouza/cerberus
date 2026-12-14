@@ -366,6 +366,9 @@ func nodeExprs(n chplan.Node) []chplan.Expr {
 	case *chplan.RangeWindow:
 		es = append(es, v.GroupBy...)
 		es = append(es, v.ScalarExprs...)
+		if v.PredictLinearInterceptShift != nil {
+			es = append(es, v.PredictLinearInterceptShift)
+		}
 	case *chplan.RangeBucketFanout:
 		es = append(es, v.GroupBy...)
 		for _, f := range v.AggFuncs {

@@ -1,5 +1,11 @@
 package chsql
 
+import (
+	"fmt"
+
+	"github.com/tsouza/cerberus/internal/chplan"
+)
+
 // linear_regression.go renders Prometheus's linearRegression
 // (promql/functions.go), the least-squares fit deriv and predict_linear
 // answer from, over the window_pairs array of a windowed-array emit. Every
@@ -125,6 +131,41 @@ func linearRegressionFrag(pairs, interceptMillis func() Frag) Frag {
 			bindFrag(regressionFirstParam, Subscript(ysRef(), InlineLit(int64(1))),
 				If(constant, flat, fitted))))
 }
+
+// predictLinearForecastFrag renders Prometheus's funcPredictLinear over the
+// window pairs: the [linearRegressionFrag] fit at the intercept time
+// interceptMillis, read horizon seconds past it (intercept + slope·horizon),
+// or NaN for a window of fewer than two samples. pairs and interceptMillis
+// mint a fresh expression per call.
+func predictLinearForecastFrag(pairs, interceptMillis func() Frag, horizon Frag) Frag {
+	fit := func() Frag { return linearRegressionFrag(pairs, interceptMillis) }
+	slope := Call("tupleElement", fit(), InlineLit(int64(1)))
+	intercept := Call("tupleElement", fit(), InlineLit(int64(2)))
+	return If(
+		Gt(Call("length", pairs()), InlineLit(int64(1))),
+		Add(intercept, Mul(slope, horizon)),
+		BareIdent("nan"),
+	)
+}
+
+// promPredictLinearFrag renders chplan.FnPromPredictLinear(pairs, at, t):
+// [predictLinearForecastFrag] over pairs with at as the intercept time.
+func promPredictLinearFrag(args []chplan.Expr) (Frag, error) {
+	if len(args) != promPredictLinearArity {
+		return nil, fmt.Errorf("%w: %s takes %d arguments, got %d",
+			ErrUnsupported, chplan.FnPromPredictLinear, promPredictLinearArity, len(args))
+	}
+	pairs, at, horizon := args[0], args[1], args[2]
+	return predictLinearForecastFrag(
+		func() Frag { return exprFrag(pairs) },
+		func() Frag { return ToUnixMillis(exprFrag(at)) },
+		exprFrag(horizon),
+	), nil
+}
+
+// promPredictLinearArity is chplan.FnPromPredictLinear's argument count:
+// pairs, intercept instant, horizon.
+const promPredictLinearArity = 3
 
 // bindFrag evaluates body with name bound to value, once:
 // arrayElement(arrayMap(name -> body, [value]), 1).

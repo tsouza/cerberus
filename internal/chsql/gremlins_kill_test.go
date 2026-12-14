@@ -3898,17 +3898,16 @@ func TestWindowFrag_PartitionByBoundary(t *testing.T) {
 	}
 }
 
-// --- range_window.go predict_linear slope-column dispatch ---
+// --- range_window.go predict_linear pairs-column dispatch ---
 
-// TestPredictLinear_SlopeColumnDispatch kills the CONDITIONALS_NEGATION
-// mutant at range_window.go:`r.PredictLinearSlopeColumn == ""`.
-// An empty slope column must route through the plain single-value writer
+// TestPredictLinear_PairsColumnDispatch kills the CONDITIONALS_NEGATION
+// mutant at range_window.go:`r.PredictLinearPairsColumn == ""`.
+// An empty pairs column must route through the plain single-value writer
 // (only the `Value` column projected); a non-empty one must route through
-// the "with extra" writer, projecting a SECOND column that reads the
-// slope out of the same linearRegression tuple
-// (`tupleElement(..., 1)`). The `==` → `!=` flip swaps which shape gets
-// which path.
-func TestPredictLinear_SlopeColumnDispatch(t *testing.T) {
+// the "with extra" writer, projecting a SECOND column that carries the
+// window's samples (`window_pairs`). The `==` → `!=` flip swaps which shape
+// gets which path.
+func TestPredictLinear_PairsColumnDispatch(t *testing.T) {
 	t.Parallel()
 
 	base := func() *chplan.RangeWindow {
@@ -3924,34 +3923,26 @@ func TestPredictLinear_SlopeColumnDispatch(t *testing.T) {
 
 	sqlWithout, _, err := Emit(context.Background(), base())
 	if err != nil {
-		t.Fatalf("Emit(no slope column): %v", err)
+		t.Fatalf("Emit(no pairs column): %v", err)
 	}
 	plan := base()
-	plan.PredictLinearSlopeColumn = "predict_slope"
+	plan.PredictLinearPairsColumn = "predict_pairs"
 	sqlWith, _, err := Emit(context.Background(), plan)
 	if err != nil {
-		t.Fatalf("Emit(slope column set): %v", err)
+		t.Fatalf("Emit(pairs column set): %v", err)
 	}
 
-	t.Run("no slope column → no extra projection", func(t *testing.T) {
+	t.Run("no pairs column → no extra projection", func(t *testing.T) {
 		t.Parallel()
-		if strings.Contains(sqlWithout, "predict_slope") {
-			t.Errorf("expected no slope projection with PredictLinearSlopeColumn unset\nSQL: %s", sqlWithout)
+		if strings.Contains(sqlWithout, "predict_pairs") {
+			t.Errorf("expected no pairs projection with PredictLinearPairsColumn unset\nSQL: %s", sqlWithout)
 		}
 	})
 
-	t.Run("slope column set → extra projection reads slot 1", func(t *testing.T) {
+	t.Run("pairs column set → extra projection carries window_pairs", func(t *testing.T) {
 		t.Parallel()
-		// The extra projection reads the SLOPE slot (tupleElement index
-		// 1) of the regression tuple, mirroring the slope term already
-		// inside `predict` (`... , 1) * ?`) — pinning the exact suffix
-		// distinguishes "the slope projection was added" from "some
-		// other tupleElement(...) call happens to precede the alias".
-		if !strings.Contains(sqlWith, "), 1) AS predict_slope") {
-			t.Errorf("expected the slope projection (tupleElement(..., 1) AS predict_slope) with PredictLinearSlopeColumn set\nSQL: %s", sqlWith)
-		}
-		if strings.Contains(sqlWithout, "predict_slope") {
-			t.Errorf("baseline SQL must not carry the slope alias\nSQL: %s", sqlWithout)
+		if !strings.Contains(sqlWith, "window_pairs AS predict_pairs") {
+			t.Errorf("expected the pairs projection (window_pairs AS predict_pairs) with PredictLinearPairsColumn set\nSQL: %s", sqlWith)
 		}
 	})
 }

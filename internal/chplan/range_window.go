@@ -131,12 +131,21 @@ type RangeWindow struct {
 	// on Input (typically "Value" for OTel-CH).
 	ValueColumn string
 
-	// PredictLinearSlopeColumn asks the predict_linear emitter to project
-	// the fitted slope beside its value. The pinned-range lowering uses that
-	// slope after broadcasting the fixed regression across the request grid,
-	// because Prometheus advances the forecast target at every eval step even
-	// though an absolute @ modifier keeps the input window fixed.
-	PredictLinearSlopeColumn string
+	// PredictLinearPairsColumn asks the predict_linear emitter to project
+	// the window's (timestamp, value) pairs beside its value. The pinned-range
+	// lowering broadcasts the fixed window across the request grid and fits
+	// it again at every eval step through FnPromPredictLinear, because
+	// Prometheus fits the regression with each step's evaluation instant as
+	// the intercept time even though an absolute @ modifier keeps the input
+	// window fixed.
+	PredictLinearPairsColumn string
+
+	// PredictLinearInterceptShift is the Int64 count of milliseconds from the
+	// window's anchor to the intercept time predict_linear fits its
+	// regression at: Prometheus's evaluation instant, which an offset or an
+	// @ modifier moves away from the window's right edge. nil fits at the
+	// anchor.
+	PredictLinearInterceptShift Expr
 
 	// TimeShiftMillis is how far, in milliseconds, the instants of the
 	// grid this window reads sit after the instants Prometheus evaluated
@@ -627,7 +636,7 @@ func rangeWindowScalarFieldsEqual(r, o *RangeWindow) bool {
 		return false
 	}
 	if r.TimestampColumn != o.TimestampColumn || r.ValueColumn != o.ValueColumn ||
-		r.PredictLinearSlopeColumn != o.PredictLinearSlopeColumn || r.TimeShiftMillis != o.TimeShiftMillis ||
+		r.PredictLinearPairsColumn != o.PredictLinearPairsColumn || r.TimeShiftMillis != o.TimeShiftMillis ||
 		r.StartBeyond != o.StartBeyond || r.EndBeyond != o.EndBeyond {
 		return false
 	}
@@ -676,6 +685,12 @@ func (r *RangeWindow) Equal(other Node) bool {
 		if r.Scalars[i] != o.Scalars[i] {
 			return false
 		}
+	}
+	if (r.PredictLinearInterceptShift == nil) != (o.PredictLinearInterceptShift == nil) {
+		return false
+	}
+	if r.PredictLinearInterceptShift != nil && !r.PredictLinearInterceptShift.Equal(o.PredictLinearInterceptShift) {
+		return false
 	}
 	if len(r.ScalarExprs) != len(o.ScalarExprs) {
 		return false

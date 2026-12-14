@@ -359,6 +359,9 @@ func rangeWindowColumns(r *chplan.RangeWindow) []string {
 	var roots []chplan.Expr
 	roots = append(roots, r.GroupBy...)
 	roots = append(roots, r.ScalarExprs...)
+	if r.PredictLinearInterceptShift != nil {
+		roots = append(roots, r.PredictLinearInterceptShift)
+	}
 	return stageColumns(bare, roots...)
 }
 
