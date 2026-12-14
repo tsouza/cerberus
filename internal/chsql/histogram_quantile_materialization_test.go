@@ -61,14 +61,13 @@ func TestEmitHistogramQuantile_MaterialisesEveryArrayWalkOnce(t *testing.T) {
 			name:       "per-bucket counts",
 			cumulative: false,
 			want: map[string]int{
-				"arrayFilter(": 2, // coalesced bounds + coalesced ladder
-				"arrayConcat(": 1, // the keep mask extended over the overflow rung
-				"arrayCumSum(": 1, // the ladder
-				"arraySplit(":  0, // a run of equal bounds keeps its first rung
-				// the monotonic repair + the rank walk's bisection.
-				"arrayFold(":       2,
+				"arrayFilter(":     2, // coalesced bounds + coalesced ladder
+				"arrayConcat(":     1, // the keep mask extended over the overflow rung
+				"arrayCumSum(":     1, // the ladder
+				"arraySplit(":      0, // a run of equal bounds keeps its first rung
+				"arrayFold(":       1, // the monotonic repair
 				"arraySum(":        0, // the total is the repaired ladder's top rung
-				"arrayFirstIndex(": 0,
+				"arrayFirstIndex(": 1, // the rank walk
 				// the coalescing keep mask + the bucket cast.
 				"arrayMap(": 2,
 			},
@@ -81,10 +80,10 @@ func TestEmitHistogramQuantile_MaterialisesEveryArrayWalkOnce(t *testing.T) {
 				"arrayConcat(": 1, // the summed runs extended over the overflow rung
 				"arrayCumSum(": 0, // the input IS the ladder
 				"arraySplit(":  1, // the runs of equal bounds
-				// the run sum + the monotonic repair + the rank walk's bisection.
-				"arrayFold(":       3,
+				// the run sum + the monotonic repair.
+				"arrayFold(":       2,
 				"arraySum(":        0,
-				"arrayFirstIndex(": 0,
+				"arrayFirstIndex(": 1,
 				// the coalescing keep mask + the bucket cast + the run sums.
 				"arrayMap(": 3,
 			},

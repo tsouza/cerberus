@@ -70,9 +70,10 @@ type hqClassicHelperColumns struct {
 //
 //  1. target = phi * observations — the desired cumulative-count cutoff.
 //  2. idx — the 1-based bucket index whose cumulative first reaches
-//     target, by BucketQuantile's own binary search (rankSearch). When no
-//     rung below the last does, idx is length(cum), the trailing +Inf
-//     rung.
+//     target, as BucketQuantile's sort.Search finds it (rankSearch: a
+//     first-index scan on a non-negative ladder, the bisection itself on
+//     a signed one). When no rung below the last does, idx is
+//     length(cum), the trailing +Inf rung.
 //  3. Linear interpolation between the bucket's lower and upper bounds
 //     using the cumulative counts at each edge. The lower edge of bucket
 //     1 is (bound=0, cum=0); subsequent buckets read from ExplicitBounds
@@ -478,6 +479,9 @@ type hqClassicWriters struct {
 	// cumulative mirrors h.BucketCountsCumulative: the ladder the writers
 	// read is the input itself, not arrayCumSum of per-bucket counts.
 	cumulative bool
+	// signed is h.BucketCountsSigned: the ladder's rungs may be negative
+	// or NaN.
+	signed bool
 	// computed is true when the kernel's scalar arguments are evaluated
 	// by ClickHouse rather than folded literals; see firstIndexWhere.
 	computed bool
@@ -493,7 +497,7 @@ type hqClassicWriters struct {
 func newHQClassicWriters(h *chplan.HistogramQuantile, helpers hqClassicHelperColumns) hqClassicWriters {
 	bc := h.BucketCountsColumn
 	eb := h.ExplicitBoundsColumn
-	w := hqClassicWriters{cumulative: h.BucketCountsCumulative, computed: h.PhiExpr != nil}
+	w := hqClassicWriters{cumulative: h.BucketCountsCumulative, signed: h.BucketCountsSigned, computed: h.PhiExpr != nil}
 	if h.Fraction != nil {
 		_, _, lowerLit := hqScalar(h.Fraction.Lower)
 		_, _, upperLit := hqScalar(h.Fraction.Upper)
@@ -665,13 +669,22 @@ func newHQClassicWriters(h *chplan.HistogramQuantile, helpers hqClassicHelperCol
 //
 //	b := sort.Search(len(buckets)-1, func(i int) bool { return buckets[i].Count >= rank })
 //
-// as the 1-based rung index b + 1. sort.Search is a binary search, and it
-// is mirrored as one rather than as a first-index scan, because the two
-// part where the repaired ladder is not monotone: a NaN rung compares
-// false wherever it sits, so the bisection steps over a NaN a scan would
-// stop after. When no rung below the last reaches the rank — a NaN rank,
-// or a total below phi * total on a negative ladder — the search answers
-// the last rung, the +Inf bucket, which answers the highest finite bound.
+// as the 1-based rung index b + 1.
+//
+// On a ladder of non-negative finite rungs (one folded from per-bucket
+// counts, or from rates of them) the repair leaves the ladder
+// non-decreasing, so the predicate is monotone and the first rung that
+// reaches the rank is the one sort.Search finds: a first-index scan answers
+// it. The top rung is the total, which phi * total never exceeds, so the
+// scan always finds a rung.
+//
+// A signed ladder (chplan.HistogramQuantile.BucketCountsSigned) is searched
+// with sort.Search's own bisection, because there the two part: a NaN rung
+// compares false wherever it sits, so the bisection steps over a NaN a scan
+// would stop after. When no rung below the last reaches the rank — a NaN
+// rank, or a total below phi * total on a negative ladder — the search
+// answers the last rung, the +Inf bucket, which answers the highest finite
+// bound.
 //
 // The bisection is an arrayFold carrying the search's half-open interval
 // [lo, hi) over ceil(log2(n + 1)) steps, the count that narrows n rungs to
@@ -680,6 +693,9 @@ func newHQClassicWriters(h *chplan.HistogramQuantile, helpers hqClassicHelperCol
 // logarithmically many copies, not one per rung. A computed target is
 // rebound as a lambda parameter first, as firstIndexWhere explains.
 func (w hqClassicWriters) rankSearch() Frag {
+	if !w.signed {
+		return w.firstIndexWhere(w.cum(), w.target(), Gte)
+	}
 	const accParam, stepParam, targetParam = "_cerb_hqc_search", "_cerb_hqc_step", "_cerb_hqc_rank"
 	searched := func() Frag {
 		return Call("toInt64", Call("greatest", Sub(Call("length", w.cum()), InlineLit(1)), InlineLit(0)))
