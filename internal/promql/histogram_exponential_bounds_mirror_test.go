@@ -1,6 +1,7 @@
 package promql
 
 import (
+	"maps"
 	"math"
 	"math/rand/v2"
 	"testing"
@@ -208,9 +209,7 @@ func (m *mirrorEval) arrayMap(c *chplan.FuncCall, env map[string]any) any {
 	out := make([]any, len(arrays[0]))
 	for i := range out {
 		inner := make(map[string]any, len(env)+len(lambda.Params))
-		for k, v := range env {
-			inner[k] = v
-		}
+		maps.Copy(inner, env)
 		for p, name := range lambda.Params {
 			inner[name] = arrays[p][i]
 		}
@@ -360,8 +359,9 @@ func log2Probes() []float64 {
 		goLogHalfSqrt2, math.Nextafter(goLogHalfSqrt2, 0), math.Nextafter(goLogHalfSqrt2, 1),
 		0.5, 1, 2, 3, 10, 1e-300, 1e300, math.MaxFloat64,
 	}
-	const randomProbes = 4096
-	rng := rand.New(rand.NewPCG(1, 2))
+	// randomProbes values from a fixed seed, so a failure reproduces.
+	const randomProbes, randomProbeSeed = 4096, 1
+	rng := rand.New(rand.NewPCG(randomProbeSeed, randomProbeSeed))
 	for range randomProbes {
 		// A random bit pattern below +Inf's: every finite non-negative
 		// float64, subnormals included, equally likely by pattern.
