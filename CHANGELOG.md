@@ -76,6 +76,10 @@ All notable changes to cerberus will be documented in this file. The format roug
   - On 26.8, instant `sum by (job) ({__name__=~"perf[.]dotted.*"})` 292 → 371 ms, `{__name__=~"perf.dotted.metric|nosuch"}` 288 → 321 ms, `sum by (job) ({__name__=~"perf_.*"})` 561 → 595 ms.
   - A range read through the native resample is within noise.
 - **`/api/v1/format_query` answers Prometheus's multi-line rendering (#4835); accepted by the maintainer on 2026-12-12.** The rendering runs in cerberus, with no ClickHouse statement. The 6,001-byte query `1+1+…+1` took 0.18 s and returned 12,032 bytes; it takes 0.38 s and returns 17,737,088 bytes, where Prometheus v3.16.0 returns 17,737,087 bytes after 170 s.
+- **`sort_by_label` orders ties by the whole label set (#4845); accepted by the maintainer on 2026-12-13.** The `sort_by_label` family now computes the whole-label-set key `sort` and `sort_desc` already compute, so ties answer in Prometheus's order. Rows and bytes read are unchanged. Measured over one 2,000-series gauge, 480,000 rows (before → after; peak memory / ClickHouse p50):
+  - On 26.3, instant `sort_by_label(perf_metric, "b")` 10.3 → 11.1 MiB / 73 → 82 ms, `sort_by_label_desc(perf_metric, "b")` 10.3 → 11.1 MiB / 78 → 85 ms, and `sort_by_label(perf_metric)` 8.9 → 9.8 MiB / 69 → 74 ms.
+  - On 26.8, instant `sort_by_label(perf_metric, "b")` 9.8 → 10.6 MiB / 79 → 80 ms, `sort_by_label_desc(perf_metric, "b")` 9.5 → 10.6 MiB / 80 → 89 ms, and `sort_by_label(perf_metric)` 7.9 → 9.0 MiB / 57 → 66 ms.
+  - Range reads are within noise.
 
 ### Performance
 
