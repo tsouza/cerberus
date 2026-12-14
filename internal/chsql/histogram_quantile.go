@@ -248,13 +248,13 @@ func (e *emitter) classicLadderStages(owner string, h *chplan.HistogramQuantile)
 		From(Subquery(ladder))
 	helpers.observations = hqClassicObservationsColumn
 
+	// The row a boundary carries: the input's own columns and the helpers
+	// the kernels read past the boundary. The keep mask and, once repaired,
+	// the unrepaired ladder are spent by then; carrying them would only copy
+	// their arrays.
 	input := hqClassicPrepared{row: h.Input.RowType()}
-	added := []string{hqClassicKeptMaskColumn, hqClassicBucketsColumn, hqClassicBoundsColumn, hqClassicLadderColumn}
-	if h.Fraction == nil {
-		added = append(added, hqClassicCumColumn)
-	}
-	added = append(added, hqClassicObservationsColumn)
-	return hqClassicPrepared{query: counted, row: input.rowWith(added)}, h, helpers, nil
+	carried := []string{hqClassicBucketsColumn, hqClassicBoundsColumn, helpers.cum, hqClassicObservationsColumn}
+	return hqClassicPrepared{query: counted, row: input.rowWith(carried)}, h, helpers, nil
 }
 
 // histogramQuantileValueFrag returns the Frag that renders the per-row
