@@ -200,8 +200,14 @@ func captureLog(t *testing.T) *bytes.Buffer {
 // metricNameTypesIn reads the union tables' MetricName types.
 func metricNameTypesIn(ctx context.Context, t *testing.T, conn driver.Conn, database string) map[string]string {
 	t.Helper()
-	names := make([]chsql.Frag, 0, len(unionTables))
-	for _, table := range unionTables {
+	return metricNameTypesOf(ctx, t, conn, database, unionTables)
+}
+
+// metricNameTypesOf reads tables' MetricName types.
+func metricNameTypesOf(ctx context.Context, t *testing.T, conn driver.Conn, database string, tables []string) map[string]string {
+	t.Helper()
+	names := make([]chsql.Frag, 0, len(tables))
+	for _, table := range tables {
 		names = append(names, chsql.Lit(table))
 	}
 	query, args := chsql.NewQuery().
@@ -388,72 +394,237 @@ func TestApply_BlockedMinorityIsLeftAndWarned(t *testing.T) {
 	}
 }
 
-// TestApply_ReplicatedLayoutsReportOnly covers the replicated layouts, where
-// the check only reports: the collector's sum table exists with a row, merges
-// are stopped on it, and the full apply must still finish promptly, leave its
-// type alone, warn, and create the logs and traces schema.
-func TestApply_ReplicatedLayoutsReportOnly(t *testing.T) {
+// replicatedLayout is one replicated or clustered layout the MetricName check
+// reconciles without an operator step.
+type replicatedLayout struct {
+	name     string
+	cfg      ddl.Config
+	createDB string
+	// engine is the engine the collector created its sum table with.
+	engine string
+	// physical names the sum table the collector created: the table the
+	// check retypes.
+	physical string
+	// wrapped is set for the data-sharded layout, whose union tables are
+	// Distributed wrappers over the `_local` tables.
+	wrapped bool
+}
+
+// replicatedLayouts are the layouts #4553 only reported on: a Replicated
+// database, ON CLUSTER with ReplicatedMergeTree, and data sharding over
+// ReplicatedMergeTree `_local` tables.
+func replicatedLayouts() []replicatedLayout {
 	const replicatedEngine = "ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')"
-	for _, tc := range []struct {
-		name       string
-		cfg        ddl.Config
-		createDB   string
-		someEngine string
-		reason     string
-	}{
+	return []replicatedLayout{
 		{
 			name: "replicated_database",
 			cfg: ddl.Config{Database: "otel_rdb", Cluster: replicatedTestCluster, DatabaseEngine: ddl.DatabaseEngine{
 				Replicated: true, ReplicatedZooPath: "/clickhouse/databases/otel_rdb",
 			}},
-			createDB:   `CREATE DATABASE otel_rdb ENGINE = Replicated('/clickhouse/databases/otel_rdb', '{shard}', '{replica}')`,
-			someEngine: "ReplicatedMergeTree",
-			reason:     "Replicated database",
+			createDB: `CREATE DATABASE otel_rdb ENGINE = Replicated('/clickhouse/databases/otel_rdb', '{shard}', '{replica}')`,
+			engine:   "ReplicatedMergeTree",
+			physical: "otel_metrics_sum",
 		},
 		{
-			name:       "on_cluster_replicated_engine",
-			cfg:        ddl.Config{Database: "otel_oc", Cluster: replicatedTestCluster, Engine: replicatedEngine},
-			createDB:   "CREATE DATABASE otel_oc",
-			someEngine: replicatedEngine,
-			reason:     "ON CLUSTER layout",
+			name:     "on_cluster_replicated_engine",
+			cfg:      ddl.Config{Database: "otel_oc", Cluster: replicatedTestCluster, Engine: replicatedEngine},
+			createDB: "CREATE DATABASE otel_oc",
+			engine:   replicatedEngine,
+			physical: "otel_metrics_sum",
 		},
-	} {
+		{
+			name:     "data_sharded",
+			cfg:      ddl.Config{Database: "otel_ds", Cluster: replicatedTestCluster, Engine: replicatedEngine, DataShardCount: 2},
+			createDB: "CREATE DATABASE otel_ds",
+			engine:   replicatedEngine,
+			physical: "otel_metrics_sum" + ddl.DataShardLocalSuffix,
+			wrapped:  true,
+		},
+	}
+}
+
+// localUnionTables are the data-sharded layout's `_local` union tables.
+func localUnionTables() []string {
+	out := make([]string, 0, len(unionTables))
+	for _, table := range unionTables {
+		out = append(out, table+ddl.DataShardLocalSuffix)
+	}
+	return out
+}
+
+// waitMetricNameTypes polls until every table carries typ: a
+// ReplicatedMergeTree replica applies a committed ALTER asynchronously.
+func waitMetricNameTypes(ctx context.Context, t *testing.T, conn driver.Conn, database string, tables []string, typ string) {
+	t.Helper()
+	deadline := time.Now().Add(metricNameMetadataWait)
+	for {
+		got := metricNameTypesOf(ctx, t, conn, database, tables)
+		ok := len(got) == len(tables)
+		for _, table := range tables {
+			ok = ok && got[table] == typ
+		}
+		if ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("MetricName types = %v, want %s on %v", got, typ, tables)
+		}
+		time.Sleep(metricNameMetadataPoll)
+	}
+}
+
+// metricNameMutations counts the mutations of MetricName ever started on
+// table, and how many are not done.
+func metricNameMutations(ctx context.Context, t *testing.T, conn driver.Conn, database, table string) (started, running uint64) {
+	t.Helper()
+	query, args := chsql.NewQuery().
+		Select(chsql.Call("count"), chsql.Call("countIf", chsql.Not(chsql.Col("is_done")))).
+		From(chsql.Qual("system", "mutations")).
+		Where(chsql.And(
+			chsql.Eq(chsql.Col("database"), chsql.Lit(database)),
+			chsql.Eq(chsql.Col("table"), chsql.Lit(table)),
+			chsql.Call("position", chsql.Col("command"), chsql.Lit("`MetricName`")),
+		)).Build()
+	if err := conn.QueryRow(ctx, query, args...).Scan(&started, &running); err != nil {
+		t.Fatalf("read MetricName mutations: %v", err)
+	}
+	return started, running
+}
+
+// countUpOverMerge runs countUpOverGaugeAndSum's query over database.
+func countUpOverMerge(ctx context.Context, t *testing.T, conn driver.Conn, database string) uint64 {
+	t.Helper()
+	query, args := chsql.NewQuery().
+		Select(chsql.Call("count")).
+		From(chsql.Call("merge", chsql.Lit(database), chsql.InlineLit("^(otel_metrics_gauge|otel_metrics_sum)$"))).
+		Prewhere(chsql.Eq(chsql.Col("MetricName"), chsql.Lit(upSampleName))).
+		Build()
+	var n uint64
+	if err := conn.QueryRow(ctx, query, args...).Scan(&n); err != nil {
+		t.Fatalf("PREWHERE MetricName over merge(gauge|sum): %v", err)
+	}
+	return n
+}
+
+const (
+	// metricNameMetadataWait bounds how long a replica takes to apply a
+	// committed ALTER's metadata.
+	metricNameMetadataWait = 30 * time.Second
+	metricNameMetadataPoll = 200 * time.Millisecond
+	// followUpTimeout bounds a follow-up once merges run again: several of
+	// its 10 s polls.
+	followUpTimeout = 2 * time.Minute
+	// noPrewhereOverDistributed is the server on which merge() over
+	// Distributed tables refuses PREWHERE whatever the types.
+	noPrewhereOverDistributed = "24.8-alpine"
+)
+
+// TestApply_ReplicatedLayoutsReconcileWithoutWaiting covers each replicated
+// or clustered layout with a collector-typed sum table (`MetricName String`,
+// one row) whose merges are stopped, so the retype's mutation cannot finish.
+// The full apply must return well inside retypeNoWaitTimeout, with every
+// union table (and, under data sharding, every wrapper) on one type, the
+// gauge+sum PREWHERE union answering, and the sum table's own ALTERs held in
+// the follow-up. An apply rerun mid-mutation, as after a restart, must not
+// start a second mutation. Once merges run again, the follow-up adds the
+// held catalog projections.
+func TestApply_ReplicatedLayoutsReconcileWithoutWaiting(t *testing.T) {
+	for _, tc := range replicatedLayouts() {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, image := range metricNameImages {
-				t.Run(image[strings.LastIndex(image, ":")+1:], func(t *testing.T) {
+				version := image[strings.LastIndex(image, ":")+1:]
+				t.Run(version, func(t *testing.T) {
 					conn := startClickHouseReplicatedImage(t, image)
-					ctx, cancel := context.WithTimeout(context.Background(), metricNameTypeTestTimeout)
+					ctx, cancel := context.WithTimeout(context.Background(), 2*metricNameTypeTestTimeout)
 					defer cancel()
-					logs := captureLog(t)
-
-					collector := strings.NewReplacer(`"otel".`, `"`+tc.cfg.Database+`".`, "ENGINE = MergeTree()", "ENGINE = "+tc.someEngine)
-					sum := `"` + tc.cfg.Database + `"."otel_metrics_sum"`
+					db := tc.cfg.Database
+					collector := strings.NewReplacer(
+						`"otel".`, `"`+db+`".`,
+						`"otel_metrics_sum"`, `"`+tc.physical+`"`,
+						"ENGINE = MergeTree()", "ENGINE = "+tc.engine,
+					)
+					sum := `"` + db + `"."` + tc.physical + `"`
 					execAll(ctx, t, conn, tc.createDB,
 						collector.Replace(stockCollectorSumDDL), collector.Replace(stockSumUpRow),
 						"SYSTEM STOP MERGES "+sum)
-					defer execAll(ctx, t, conn, "SYSTEM START MERGES "+sum)
+					merging := false
+					defer func() {
+						if !merging {
+							execAll(ctx, t, conn, "SYSTEM START MERGES "+sum)
+						}
+					}()
 
-					applyCtx, applyCancel := context.WithTimeout(ctx, retypeNoWaitTimeout)
-					defer applyCancel()
-					if err := ddl.ApplyWithConfig(applyCtx, conn, tc.cfg, ddl.All); err != nil {
-						t.Fatalf("apply on a %s with a collector-typed sum table: %v", tc.reason, err)
+					first := applyWithin(ctx, t, conn, tc.cfg)
+					if got := first.Tables(); !slices.Equal(got, []string{tc.physical}) {
+						t.Fatalf("follow-up tables = %v, want [%s]", got, tc.physical)
 					}
-					assertMetricNameTypes(ctx, t, conn, tc.cfg.Database, map[string]string{
-						"otel_metrics_gauge":     lcString,
-						"otel_metrics_sum":       plainString,
-						"otel_metrics_histogram": lcString,
-					})
-					if want := "otel_metrics_sum: " + tc.reason + ", report only"; !strings.Contains(logs.String(), want) {
-						t.Errorf("log lacks %q:\n%s", want, logs.String())
+					physical := unionTables
+					if tc.wrapped {
+						physical = localUnionTables()
+						waitMetricNameTypes(ctx, t, conn, db, unionTables, lcString)
 					}
-					tables := listTables(ctx, t, conn, tc.cfg.Database)
+					waitMetricNameTypes(ctx, t, conn, db, physical, lcString)
+					if !tc.wrapped || version != noPrewhereOverDistributed {
+						if got := countUpOverMerge(ctx, t, conn, db); got != wantUpSamples {
+							t.Errorf("up samples over merge(gauge|sum) = %d, want %d", got, wantUpSamples)
+						}
+					}
+					if create := createTableQuery(ctx, t, conn, db, tc.physical); strings.Contains(create, "PROJECTION") {
+						t.Fatalf("the apply added a projection to the table it retyped:\n%s", create)
+					}
+					if started, running := metricNameMutations(ctx, t, conn, db, tc.physical); started != 1 || running != 1 {
+						t.Fatalf("MetricName mutations on %s: %d started, %d running; want 1 running", tc.physical, started, running)
+					}
+
+					// A restart mid-mutation: the rerun detects the running
+					// mutation instead of starting another, and holds the
+					// table's ALTERs again.
+					rerun := applyWithin(ctx, t, conn, tc.cfg)
+					if got := rerun.Tables(); !slices.Equal(got, []string{tc.physical}) {
+						t.Fatalf("rerun follow-up tables = %v, want [%s]", got, tc.physical)
+					}
+					if started, _ := metricNameMutations(ctx, t, conn, db, tc.physical); started != 1 {
+						t.Fatalf("the rerun started another MetricName mutation: %d in all", started)
+					}
+
+					execAll(ctx, t, conn, "SYSTEM START MERGES "+sum)
+					merging = true
+					runCtx, runCancel := context.WithTimeout(ctx, followUpTimeout)
+					defer runCancel()
+					var last []string
+					rerun.Run(runCtx, conn, func(pending []string) { last = pending })
+					if last != nil {
+						t.Fatalf("follow-up still waiting on %v after %s", last, followUpTimeout)
+					}
+					create := createTableQuery(ctx, t, conn, db, tc.physical)
+					for _, want := range []string{"PROJECTION proj_series", "PROJECTION proj_metric_metadata", "INDEX idx_agg_temporality"} {
+						if !strings.Contains(create, want) {
+							t.Errorf("after the follow-up, %s lacks %q:\n%s", tc.physical, want, create)
+						}
+					}
+					tables := listTables(ctx, t, conn, db)
 					for _, want := range []string{"otel_logs", "otel_traces"} {
 						if !slices.Contains(tables, want) {
-							t.Errorf("%s missing after the report-only MetricName check: %v", want, tables)
+							t.Errorf("%s missing after the apply: %v", want, tables)
 						}
 					}
 				})
 			}
 		})
 	}
+}
+
+// applyWithin runs the full apply under retypeNoWaitTimeout and fails the
+// test if it does not return in time: an apply that waited on the retype's
+// stalled mutation would run into the deadline.
+func applyWithin(ctx context.Context, t *testing.T, conn driver.Conn, cfg ddl.Config) ddl.FollowUp {
+	t.Helper()
+	applyCtx, applyCancel := context.WithTimeout(ctx, retypeNoWaitTimeout)
+	defer applyCancel()
+	start := time.Now()
+	followUp, err := ddl.ApplyWithFollowUp(applyCtx, conn, cfg, ddl.All)
+	if err != nil {
+		t.Fatalf("apply with the retype mutation stalled, after %s: %v", time.Since(start), err)
+	}
+	return followUp
 }
