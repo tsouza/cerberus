@@ -43,13 +43,13 @@ func TestLower_PredictLinear_OK(t *testing.T) {
 	}
 
 	// Sanity check that the SQL emitter produces a non-empty query that
-	// fits the window with the linearRegression fold.
+	// fits the window with the linearRegression compensated sums.
 	sql, _, err := chsql.Emit(context.Background(), plan)
 	if err != nil {
 		t.Fatalf("Emit: %v", err)
 	}
-	if !strings.Contains(sql, "arrayFold(") {
-		t.Fatalf("emitted SQL does not contain the linearRegression fold:\n%s", sql)
+	if !strings.Contains(sql, "arrayCumSum(") {
+		t.Fatalf("emitted SQL does not contain the linearRegression compensated sums:\n%s", sql)
 	}
 }
 
@@ -145,7 +145,7 @@ func TestLower_PredictLinear_ComputedHorizon(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Emit: %v", err)
 	}
-	if !strings.Contains(sql, "arrayFold(") {
+	if !strings.Contains(sql, "arrayCumSum(") {
 		t.Fatalf("emitted SQL missing the linearRegression fold:\n%s", sql)
 	}
 }

@@ -323,14 +323,9 @@ const (
 // Names the bindings of GoLog2Expr give its intermediate values.
 const (
 	log2ArgParam   = "_lg_x"
-	log2NormParam  = "_lg_n"
-	log2FracParam  = "_lg_f"
-	log2ExpParam   = "_lg_e"
 	log2ShiftParam = "_lg_r"
 	log2KParam     = "_lg_k"
 	log2SParam     = "_lg_s"
-	log2S2Param    = "_lg_s2"
-	log2S4Param    = "_lg_s4"
 )
 
 // GoLog2Expr is Go's math.Log2 of the non-negative Float64 x, computed in
@@ -339,48 +334,66 @@ const (
 // reference's value bit for bit: frexp, an exact answer for a power of
 // two, and otherwise math.Log of the fraction times 1/Ln2 plus the
 // exponent. A zero, infinite or NaN x reads ClickHouse's log2, whose
-// -Inf / +Inf / NaN there agree with Go's. Each intermediate value is bound
-// once ([hvLet]) rather than repeated.
+// -Inf / +Inf / NaN there agree with Go's.
+//
+// Only x ([bindUnlessIdent]), the shifted fraction r with its exponent
+// adjustment k, and math.Log's s are bound; every other intermediate value
+// is a short expression of those, repeated where it is read. ClickHouse
+// computes a repeated expression once, while each binding is a lambda its
+// query analysis pays for.
 func GoLog2Expr(x Expr) Expr {
-	arg := func() Expr { return pxBare(log2ArgParam) }
-	subnormal := func() Expr {
-		return pxBin(OpLt, arg(), pxLit(math.SmallestNonzeroFloat64*frexpSubnormalFactor))
-	}
-	normalized := pxCall(FnIf, subnormal(), pxMul(arg(), pxLit(frexpSubnormalFactor)), arg())
-	bits := func() Expr { return pxCall(FnReinterpretAsUInt64, pxBare(log2NormParam)) }
-	exp := pxFloat(pxAdd(
-		pxSub(pxCall(FnToInt64, pxCall(FnBitAnd, pxCall(FnBitShiftRight, bits(), pxInt(float64MantissaBits)), pxInt(float64ExponentMask))), pxInt(frexpExponentOffset)),
-		pxCall(FnIf, subnormal(), pxInt(-float64MantissaBits), pxInt(0)),
-	))
-	frac := pxCall(FnReinterpretAsFloat64, pxAdd(pxCall(FnBitAnd, bits(), pxInt(float64MantissaMask)), pxInt(frexpFractionBits)))
+	return bindUnlessIdent(log2ArgParam, x, func(arg func() Expr) Expr {
+		subnormal := func() Expr {
+			return pxBin(OpLt, arg(), pxLit(math.SmallestNonzeroFloat64*frexpSubnormalFactor))
+		}
+		normalized := func() Expr { return pxCall(FnIf, subnormal(), pxMul(arg(), pxLit(frexpSubnormalFactor)), arg()) }
+		bits := func() Expr { return pxCall(FnReinterpretAsUInt64, normalized()) }
+		exp := func() Expr {
+			return pxFloat(pxAdd(
+				pxSub(pxCall(FnToInt64, pxCall(FnBitAnd, pxCall(FnBitShiftRight, bits(), pxInt(float64MantissaBits)), pxInt(float64ExponentMask))), pxInt(frexpExponentOffset)),
+				pxCall(FnIf, subnormal(), pxInt(-float64MantissaBits), pxInt(0)),
+			))
+		}
+		f := func() Expr {
+			return pxCall(FnReinterpretAsFloat64, pxAdd(pxCall(FnBitAnd, bits(), pxInt(float64MantissaMask)), pxInt(frexpFractionBits)))
+		}
+		low := func() Expr { return pxBin(OpLt, f(), pxLit(goLogHalfSqrt2)) }
+		r := func() Expr { return pxBare(log2ShiftParam) }
+		k := func() Expr { return pxBare(log2KParam) }
+		s := func() Expr { return pxBare(log2SParam) }
+		s2 := func() Expr { return pxMul(s(), s()) }
+		s4 := func() Expr { return pxMul(s2(), s2()) }
+		t1 := pxMul(s2(), pxAdd(pxLit(goLogL1), pxMul(s4(), pxAdd(pxLit(goLogL3), pxMul(s4(), pxAdd(pxLit(goLogL5), pxMul(s4(), pxLit(goLogL7))))))))
+		t2 := pxMul(s4(), pxAdd(pxLit(goLogL2), pxMul(s4(), pxAdd(pxLit(goLogL4), pxMul(s4(), pxLit(goLogL6))))))
+		hfsq := func() Expr { return pxMul(pxMul(pxLit(goLogHalf), r()), r()) }
+		log := pxSub(pxMul(k(), pxLit(goLogLn2Hi)),
+			pxSub(pxSub(hfsq(), pxAdd(pxMul(s(), pxAdd(hfsq(), pxAdd(t1, t2))), pxMul(k(), pxLit(goLogLn2Lo)))), r()))
+		shifted := pxSub(pxCall(FnIf, low(), pxMul(f(), pxLit(goLogTwo)), f()), pxLit(1))
+		poly := pxCall(FnArrayElement,
+			pxCall(FnArrayMap,
+				&Lambda{Params: []string{log2ShiftParam, log2KParam}, Body: BindExpr(log2SParam, pxDiv(r(), pxAdd(pxLit(goLogTwo), r())),
+					pxAdd(pxMul(log, pxLit(goLogInvLn2)), exp()))},
+				pxCall(FnArray, shifted), pxCall(FnArray, pxCall(FnIf, low(), pxLit(-1), pxLit(0)))),
+			pxInt(1))
+		special := pxOr(pxOr(pxBin(OpEq, arg(), pxLit(0)), pxCall(FnIsInfinite, arg())), pxCall(FnIsNaN, arg()))
+		return pxCall(FnMultiIf,
+			special, pxCall(FnLog2, arg()),
+			pxBin(OpEq, f(), pxLit(goLogHalf)), pxSub(exp(), pxLit(1)),
+			poly)
+	})
+}
 
-	f := func() Expr { return pxBare(log2FracParam) }
-	low := func() Expr { return pxBin(OpLt, f(), pxLit(goLogHalfSqrt2)) }
-	r := func() Expr { return pxBare(log2ShiftParam) }
-	k := func() Expr { return pxBare(log2KParam) }
-	s := func() Expr { return pxBare(log2SParam) }
-	s2 := func() Expr { return pxBare(log2S2Param) }
-	s4 := func() Expr { return pxBare(log2S4Param) }
-	t1 := pxMul(s2(), pxAdd(pxLit(goLogL1), pxMul(s4(), pxAdd(pxLit(goLogL3), pxMul(s4(), pxAdd(pxLit(goLogL5), pxMul(s4(), pxLit(goLogL7))))))))
-	t2 := pxMul(s4(), pxAdd(pxLit(goLogL2), pxMul(s4(), pxAdd(pxLit(goLogL4), pxMul(s4(), pxLit(goLogL6))))))
-	hfsq := func() Expr { return pxMul(pxMul(pxLit(goLogHalf), r()), r()) }
-	log := pxSub(pxMul(k(), pxLit(goLogLn2Hi)),
-		pxSub(pxSub(hfsq(), pxAdd(pxMul(s(), pxAdd(hfsq(), pxAdd(t1, t2))), pxMul(k(), pxLit(goLogLn2Lo)))), r()))
-	poly := BindExpr(log2ShiftParam, pxSub(pxCall(FnIf, low(), pxMul(f(), pxLit(goLogTwo)), f()), pxLit(1)),
-		BindExpr(log2KParam, pxCall(FnIf, low(), pxLit(-1), pxLit(0)),
-			BindExpr(log2SParam, pxDiv(r(), pxAdd(pxLit(goLogTwo), r())),
-				BindExpr(log2S2Param, pxMul(s(), s()),
-					BindExpr(log2S4Param, pxMul(s2(), s2()),
-						pxAdd(pxMul(log, pxLit(goLogInvLn2)), pxBare(log2ExpParam)))))))
-	special := pxOr(pxOr(pxBin(OpEq, arg(), pxLit(0)), pxCall(FnIsInfinite, arg())), pxCall(FnIsNaN, arg()))
-	body := pxCall(FnMultiIf,
-		special, pxCall(FnLog2, arg()),
-		pxBin(OpEq, f(), pxLit(goLogHalf)), pxSub(pxBare(log2ExpParam), pxLit(1)),
-		poly)
-	return BindExpr(log2ArgParam, x,
-		BindExpr(log2NormParam, normalized,
-			BindExpr(log2FracParam, frac,
-				BindExpr(log2ExpParam, exp, body))))
+// bindUnlessIdent renders body over x: read directly when x is a column or
+// an identifier, which costs nothing to repeat, and otherwise bound once to
+// name ([BindExpr]).
+func bindUnlessIdent(name string, x Expr, body func(x func() Expr) Expr) Expr {
+	switch v := x.(type) {
+	case *ColumnRef:
+		return body(func() Expr { return CloneExpr(v) })
+	case *BareIdent:
+		return body(func() Expr { return pxBare(v.Name) })
+	}
+	return BindExpr(name, x, body(func() Expr { return pxBare(name) }))
 }
 
 // BindExpr evaluates body with name bound to value, once:
@@ -430,12 +443,8 @@ const (
 const (
 	exp2ArgParam = "_ex_x"
 	exp2KParam   = "_ex_k"
-	exp2HiParam  = "_ex_hi"
-	exp2LoParam  = "_ex_lo"
 	exp2RParam   = "_ex_r"
-	exp2TParam   = "_ex_t"
 	exp2CParam   = "_ex_c"
-	exp2YParam   = "_ex_y"
 )
 
 // GoExp2Expr is Go's math.Exp2 of the Float64 x, computed in ClickHouse
@@ -445,49 +454,47 @@ const (
 // math.Ldexp does. NaN answers NaN, anything above the overflow threshold
 // +Inf and anything below the underflow threshold 0. The reduction reads a
 // finite in-range stand-in for every other x, so no integer conversion ever
-// sees a NaN or an infinity.
+// sees a NaN or an infinity. As in [GoLog2Expr], only the values read many
+// times are bound: x, k, the reduced r = hi - lo and the rational
+// approximation's c.
 func GoExp2Expr(x Expr) Expr {
-	arg := func() Expr { return pxBare(exp2ArgParam) }
-	inRange := func() Expr {
-		return pxAnd(pxBin(OpLe, arg(), pxLit(goExp2Overflow)), pxBin(OpGe, arg(), pxLit(goExp2Underflow)))
-	}
-	reduced := func() Expr { return pxCall(FnIf, inRange(), arg(), pxLit(0)) }
-	k := pxCall(FnMultiIf,
-		pxBin(OpGt, reduced(), pxLit(0)), pxCall(FnToInt64, pxAdd(reduced(), pxLit(goExp2Round))),
-		pxBin(OpLt, reduced(), pxLit(0)), pxCall(FnToInt64, pxSub(reduced(), pxLit(goExp2Round))),
-		pxCall(FnToInt64, pxInt(0)))
-	kk := func() Expr { return pxBare(exp2KParam) }
-	t := func() Expr { return pxSub(reduced(), pxFloat(kk())) }
-	hi := func() Expr { return pxBare(exp2HiParam) }
-	lo := func() Expr { return pxBare(exp2LoParam) }
-	r := func() Expr { return pxBare(exp2RParam) }
-	tt := func() Expr { return pxBare(exp2TParam) }
-	c := func() Expr { return pxBare(exp2CParam) }
-	y := func() Expr { return pxBare(exp2YParam) }
-	poly := pxMul(tt(), pxAdd(pxLit(goExp2P1), pxMul(tt(), pxAdd(pxLit(goExp2P2), pxMul(tt(), pxAdd(pxLit(goExp2P3), pxMul(tt(), pxAdd(pxLit(goExp2P4), pxMul(tt(), pxLit(goExp2P5))))))))))
-	ySum := pxSub(pxLit(1), pxSub(pxSub(lo(), pxDiv(pxMul(r(), c()), pxSub(pxLit(goExp2Two), c()))), hi()))
-	// math.Ldexp(y, k): y lies in (0.7, 1.5), so y·2^k is exact whenever
-	// 2^k and the product are normal, and rounds once, as Ldexp does, when
-	// the product is subnormal. A k one past the largest normal exponent
-	// scales by 2·2^(k-1), whose first factor is exact.
-	twoToK := exactPow2Expr(kk)
-	beyond := pxBin(OpGt, kk(), pxInt(float64MaxNormalExp))
-	scaled := pxCall(FnIf, beyond,
-		pxMul(pxMul(y(), pxLit(goExp2Two)), exactPow2Expr(func() Expr { return pxSub(kk(), pxInt(1)) })),
-		pxMul(y(), twoToK))
-	finite := BindExpr(exp2KParam, k,
-		BindExpr(exp2HiParam, pxMul(t(), pxLit(goExp2Ln2Hi)),
-			BindExpr(exp2LoParam, pxMul(pxSub(pxLit(0), t()), pxLit(goExp2Ln2Lo)),
-				BindExpr(exp2RParam, pxSub(hi(), lo()),
-					BindExpr(exp2TParam, pxMul(r(), r()),
-						BindExpr(exp2CParam, pxSub(r(), poly),
-							BindExpr(exp2YParam, ySum, scaled)))))))
-	body := pxCall(FnMultiIf,
-		pxCall(FnIsNaN, arg()), arg(),
-		pxBin(OpGt, arg(), pxLit(goExp2Overflow)), pxLit(math.Inf(1)),
-		pxBin(OpLt, arg(), pxLit(goExp2Underflow)), pxLit(0),
-		finite)
-	return BindExpr(exp2ArgParam, x, body)
+	return bindUnlessIdent(exp2ArgParam, x, func(arg func() Expr) Expr {
+		inRange := func() Expr {
+			return pxAnd(pxBin(OpLe, arg(), pxLit(goExp2Overflow)), pxBin(OpGe, arg(), pxLit(goExp2Underflow)))
+		}
+		reduced := func() Expr { return pxCall(FnIf, inRange(), arg(), pxLit(0)) }
+		k := pxCall(FnMultiIf,
+			pxBin(OpGt, reduced(), pxLit(0)), pxCall(FnToInt64, pxAdd(reduced(), pxLit(goExp2Round))),
+			pxBin(OpLt, reduced(), pxLit(0)), pxCall(FnToInt64, pxSub(reduced(), pxLit(goExp2Round))),
+			pxCall(FnToInt64, pxInt(0)))
+		kk := func() Expr { return pxBare(exp2KParam) }
+		t := func() Expr { return pxSub(reduced(), pxFloat(kk())) }
+		hi := func() Expr { return pxMul(t(), pxLit(goExp2Ln2Hi)) }
+		lo := func() Expr { return pxMul(pxSub(pxLit(0), t()), pxLit(goExp2Ln2Lo)) }
+		r := func() Expr { return pxBare(exp2RParam) }
+		tt := func() Expr { return pxMul(r(), r()) }
+		c := func() Expr { return pxBare(exp2CParam) }
+		poly := pxMul(tt(), pxAdd(pxLit(goExp2P1), pxMul(tt(), pxAdd(pxLit(goExp2P2), pxMul(tt(), pxAdd(pxLit(goExp2P3), pxMul(tt(), pxAdd(pxLit(goExp2P4), pxMul(tt(), pxLit(goExp2P5))))))))))
+		y := func() Expr {
+			return pxSub(pxLit(1), pxSub(pxSub(lo(), pxDiv(pxMul(r(), c()), pxSub(pxLit(goExp2Two), c()))), hi()))
+		}
+		// math.Ldexp(y, k): y lies in (0.7, 1.5), so y·2^k is exact whenever
+		// 2^k and the product are normal, and rounds once, as Ldexp does, when
+		// the product is subnormal. A k one past the largest normal exponent
+		// scales by 2·2^(k-1), whose first factor is exact.
+		beyond := pxBin(OpGt, kk(), pxInt(float64MaxNormalExp))
+		scaled := pxCall(FnIf, beyond,
+			pxMul(pxMul(y(), pxLit(goExp2Two)), exactPow2Expr(func() Expr { return pxSub(kk(), pxInt(1)) })),
+			pxMul(y(), exactPow2Expr(kk)))
+		finite := BindExpr(exp2KParam, k,
+			BindExpr(exp2RParam, pxSub(hi(), lo()),
+				BindExpr(exp2CParam, pxSub(r(), poly), scaled)))
+		return pxCall(FnMultiIf,
+			pxCall(FnIsNaN, arg()), arg(),
+			pxBin(OpGt, arg(), pxLit(goExp2Overflow)), pxLit(math.Inf(1)),
+			pxBin(OpLt, arg(), pxLit(goExp2Underflow)), pxLit(0),
+			finite)
+	})
 }
 
 // ExponentialInterpolationExpr is the reference's exponential
@@ -500,49 +507,18 @@ func GoExp2Expr(x Expr) Expr {
 // minus the fraction, over the bucket's absolute bounds.
 func ExponentialInterpolationExpr(idx, scale, table func() Expr, fraction Expr) Expr {
 	const (
-		logLowerParam = "_ip_lo"
-		logUpperParam = "_ip_hi"
+		boundIdxParam = "_ip_i"
+		logsParam     = "_ip_l"
+		lowerAt       = 1
+		upperAt       = 2
 	)
-	next := func() Expr { return pxAdd(idx(), pxInt(1)) }
-	logLower := func() Expr { return pxBare(logLowerParam) }
-	return BindExpr(logLowerParam, GoLog2Expr(ExponentialBoundExpr(idx, scale, table())),
-		BindExpr(logUpperParam, GoLog2Expr(ExponentialBoundExpr(next, scale, table())),
-			GoExp2Expr(pxAdd(logLower(), pxMul(pxSub(pxBare(logUpperParam), logLower()), fraction)))))
-}
-
-// Names the bindings of ExponentialBoundIndexExpr give its intermediate
-// values.
-const (
-	boundIndexArgParam      = "_bi_x"
-	boundIndexEstimateParam = "_bi_e"
-)
-
-// ExponentialBoundIndexExpr is the largest Int64 index k whose bound
-// ([ExponentialBoundExpr] at scale, fractions read from table) is at most
-// the positive finite Float64 x, or strictly below x when strict holds. It
-// estimates k as floor(log2(x)·2^scale), which lands within one index of
-// the answer, and settles it against the two bounds around the estimate,
-// so the index it answers is the one the bounds themselves order x into.
-// Any other x reads 1 in its place, keeping every branch ClickHouse
-// evaluates finite; the caller decides what such an x answers.
-func ExponentialBoundIndexExpr(x Expr, scale, table func() Expr, strict bool) Expr {
-	arg := func() Expr { return pxBare(boundIndexArgParam) }
-	estimate := func() Expr { return pxBare(boundIndexEstimateParam) }
-	usable := pxAnd(pxBin(OpGt, arg(), pxLit(0)), pxBin(OpLt, arg(), pxLit(math.Inf(1))))
-	logArg := pxCall(FnIf, usable, arg(), pxLit(1))
-	scaled := pxMul(GoLog2Expr(logArg), exactPow2Expr(func() Expr { return pxCall(FnToInt64, scale()) }))
-	below := func(k func() Expr) Expr {
-		op := OpLe
-		if strict {
-			op = OpLt
-		}
-		return pxBin(op, ExponentialBoundExpr(k, scale, table()), arg())
-	}
-	next := func() Expr { return pxAdd(estimate(), pxInt(1)) }
-	settled := pxCall(FnMultiIf,
-		pxCall(FnNot, below(estimate)), pxSub(estimate(), pxInt(1)),
-		below(next), next(),
-		estimate())
-	return BindExpr(boundIndexArgParam, x,
-		BindExpr(boundIndexEstimateParam, pxCall(FnToInt64, pxCall(FnFloor, scaled)), settled))
+	// Both bounds' log2 come out of one map, so the bound and log2 mirrors
+	// render once.
+	logs := pxCall(FnArrayMap,
+		&Lambda{Params: []string{boundIdxParam}, Body: GoLog2Expr(ExponentialBoundExpr(func() Expr { return pxBare(boundIdxParam) }, scale, table()))},
+		pxCall(FnArray, idx(), pxAdd(idx(), pxInt(1))))
+	logLower := func() Expr { return pxCall(FnArrayElement, pxBare(logsParam), pxInt(lowerAt)) }
+	logUpper := pxCall(FnArrayElement, pxBare(logsParam), pxInt(upperAt))
+	return BindExpr(logsParam, logs,
+		GoExp2Expr(pxAdd(logLower(), pxMul(pxSub(logUpper, logLower()), fraction))))
 }

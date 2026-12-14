@@ -18,8 +18,8 @@ import (
 // [instantPredictLinearShift]).
 //
 // IR: a RangeWindow with Func="predict_linear" and Scalars=[t_seconds].
-// The chsql emitter renders Prometheus's linearRegression as an arrayFold
-// over the window's samples, which answers a (slope, intercept) tuple.
+// The chsql emitter renders Prometheus's linearRegression over the
+// window's samples, which answers a (slope, intercept) tuple.
 func lowerPredictLinear(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	if len(c.Args) != 2 {
 		return nil, fmt.Errorf("promql: predict_linear expects 2 arguments, got %d", len(c.Args))

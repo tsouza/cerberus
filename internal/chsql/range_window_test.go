@@ -27,7 +27,7 @@ func rangeWindowPublicTestScan(table string) *chplan.Scan {
 // label set Prom's funcAbsentOverTime emits.
 //
 //   - stdvar_over_time → two-pass Σ(x-μ)²/N (Welford-equivalent precision)
-//   - deriv            → the slope of the linearRegression arrayFold over window_pairs
+//   - deriv            → the slope of the linearRegression over window_pairs
 //   - resets           → count of adjacent pairs where curr < prev
 //   - changes          → count of adjacent pairs where curr != prev
 //
@@ -86,9 +86,10 @@ func TestRangeWindowGapFunctionsEmit(t *testing.T) {
 			fn:   "deriv",
 			wantSubstrs: []string{
 				// Slope (tupleElement index 1) of Prometheus's
-				// linearRegression, folded over the window's
-				// (seconds-from-first-sample, value) pairs.
-				"arrayFold(",
+				// linearRegression over the window's
+				// (seconds-from-first-sample, value) pairs, its sums
+				// Kahan-compensated over running prefix sums.
+				"arrayCumSum(",
 				", 1)",
 				// Uses `window_pairs` directly (the pairs-path emitter)
 				// so the per-sample timestamps are available for the

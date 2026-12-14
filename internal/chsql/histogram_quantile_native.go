@@ -503,15 +503,31 @@ func hqNativeBindInterpolation(h *chplan.HistogramQuantileNative, helpers hqNati
 		positive := Add(int64Of(Col(h.PositiveOffsetColumn)), Paren(Sub(int64Of(pos()), Paren(Add(int64Of(w.nLen()), InlineLit(int64(2)-upperShift))))))
 		return If(Lte(pos(), w.nLen()), negative, positive)
 	}
+	// atEdge renders the quantity at phi = 0, at phi = 1 and otherwise; a
+	// literal phi settles which at emit time.
+	atEdge := func(atZero, atOne, otherwise func() Frag) Frag {
+		if h.PhiExpr == nil {
+			switch h.Phi {
+			case 0:
+				return atZero()
+			case 1:
+				return atOne()
+			default:
+				return otherwise()
+			}
+		}
+		return Call("multiIf",
+			Eq(w.phi(), InlineLit(0)), atZero(),
+			Eq(w.phi(), InlineLit(1)), atOne(),
+			otherwise())
+	}
 	return hqNativeLet([]hqNativeBinding{
-		{names.pos, Call("multiIf",
-			Eq(w.phi(), InlineLit(0)), w.firstPopulated(),
-			Eq(w.phi(), InlineLit(1)), w.lastPopulated(),
-			w.idx())},
-		{names.frac, Call("multiIf",
-			Eq(w.phi(), InlineLit(0)), w.edgeFraction(w.firstPopulated, true),
-			Eq(w.phi(), InlineLit(1)), w.edgeFraction(w.lastPopulated, false),
-			w.fraction())},
+		{names.pos, atEdge(w.firstPopulated, w.lastPopulated, w.idx)},
+		{names.frac, atEdge(
+			func() Frag { return w.edgeFraction(w.firstPopulated, true) },
+			func() Frag { return w.edgeFraction(w.lastPopulated, false) },
+			w.fraction,
+		)},
 		{names.edgePos, w.armSelectFiniteSum(w.lastIterated(), w.firstIterated())},
 	}, func() Frag {
 		pos := func() Frag { return Col(names.pos) }

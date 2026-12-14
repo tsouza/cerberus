@@ -55,7 +55,7 @@ var floatProducingTokens = []string{
 	"window_vals[",       // first/last_over_time element indexing — Float64 element
 	"sqrt(",              // stddev_over_time
 	"arrayWithConstant(", // stdvar_over_time two-pass variance (arrayAvg inside)
-	"arrayFold(",         // deriv slope — Float64 element of the linearRegression fold
+	"_lr_xs ->",          // deriv slope — Float64 element of the linearRegression tuple
 	"nan",                // empty-window sentinel — Float64
 	" / ",                // division promotes to Float64 (rate, two-pass variance)
 }

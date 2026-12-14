@@ -161,7 +161,7 @@ func TestEmit_HistogramQuantileNative_ShapeSanity(t *testing.T) {
 		// reduction).
 		"AS `_cerb_hq_bound_fractions`",
 		"reinterpretAsUInt64(",
-		"arrayElement(`_cerb_hq_bound_fractions`",
+		"arrayElement(_cerb_hq_bound_fractions, ",
 		"arrayConcat(arrayReverse(`NegativeBucketCounts`), [`ZeroCount`], `PositiveBucketCounts`)",
 		// phi = 0.95 >= 0.5, so the rank walk runs BACKWARD from the top
 		// bucket (#2066) — rank = (1 - phi) * Count, tested against the
@@ -176,10 +176,12 @@ func TestEmit_HistogramQuantileNative_ShapeSanity(t *testing.T) {
 		// entry rather than taking an array end.
 		"arrayFirstIndex(c -> c > 0, `_cerb_hq_buckets`)",
 		"arrayLastIndex(c -> c > 0, `_cerb_hq_buckets`)",
+		// A literal phi settles the phi = 0 / phi = 1 saturation at emit
+		// time; the computed-phi case of
+		// TestEmit_HistogramQuantileNative_WalkDirection pins the runtime
+		// branches.
 		"0.95 < 0",
 		"0.95 > 1",
-		"0.95 = 0",
-		"0.95 = 1",
 		// The zero band is one-sidedly clamped (#1836): a distribution
 		// with no negative buckets cannot have observed anything below
 		// 0, so its band starts at 0 rather than -ZeroThreshold, and
@@ -253,11 +255,14 @@ func TestEmit_HistogramQuantileNative_FactorsSharedExpressions(t *testing.T) {
 
 // TestEmit_HistogramQuantileNative_BindsWithoutLambdaCopies pins how the
 // native quantile binds its walk helpers: as SELECT-scope aliases, never as
-// lambda parameters over one-element arrays. ClickHouse copies a value into
-// the one-element array it is mapped over, and copies every array column a
-// lambda body captures once per element, so stacking such bindings over the
-// bucket arrays multiplied the per-row array copies and raised the query's
-// peak memory by about half on the nightly native-histogram sentinel.
+// lambda parameters over one-element arrays, and no lambda body reads a
+// bucket array. ClickHouse copies a value into the one-element array it is
+// mapped over, and copies every array column a lambda body captures once
+// per element, so stacking such bindings over the bucket arrays multiplied
+// the per-row array copies and raised the query's peak memory by about half
+// on the nightly native-histogram sentinel. The exponential interpolation's
+// Go log2 / exp2 mirrors do bind through lambdas, but over per-row scalars
+// and the constant bound-fraction table only, which ClickHouse does not copy.
 func TestEmit_HistogramQuantileNative_BindsWithoutLambdaCopies(t *testing.T) {
 	t.Parallel()
 
@@ -274,12 +279,49 @@ func TestEmit_HistogramQuantileNative_BindsWithoutLambdaCopies(t *testing.T) {
 		if !strings.Contains(sql, " AS `_cerb_hq_buckets`") {
 			t.Errorf("%s: native quantile SQL does not bind the bucket walk as an alias\n--- sql ---\n%s", name, sql)
 		}
-		for _, banned := range []string{"arrayMap(", ")[1]"} {
-			if strings.Contains(sql, banned) {
-				t.Errorf("%s: native quantile SQL contains %q, a lambda binding over a one-element array\n--- sql ---\n%s", name, banned, sql)
+		if strings.Contains(sql, ")[1]") {
+			t.Errorf("%s: native quantile SQL contains %q, a lambda binding over a one-element array\n--- sql ---\n%s", name, ")[1]", sql)
+		}
+		maps := lambdaMapCalls(sql)
+		if len(maps) == 0 {
+			t.Errorf("%s: native quantile SQL has no exponential-interpolation map\n--- sql ---\n%s", name, sql)
+		}
+		for _, call := range maps {
+			for _, array := range []string{"`_cerb_hq_buckets`", "`_cerb_hq_cum`", "`_cerb_hq_revcum`", "`NegativeBucketCounts`", "`PositiveBucketCounts`"} {
+				if strings.Contains(call, array) {
+					t.Errorf("%s: a lambda in the native quantile SQL reads the bucket array %s, which ClickHouse copies per mapped element:\n%s", name, array, call)
+				}
 			}
 		}
 	}
+}
+
+// lambdaMapCalls answers every arrayMap call in sql, each from its name
+// through its balancing close parenthesis.
+func lambdaMapCalls(sql string) []string {
+	const call = "arrayMap("
+	var calls []string
+	for start := strings.Index(sql, call); start >= 0; {
+		depth := 0
+		end := start + len(call) - 1
+		for ; end < len(sql); end++ {
+			if sql[end] == '(' {
+				depth++
+			} else if sql[end] == ')' {
+				depth--
+				if depth == 0 {
+					break
+				}
+			}
+		}
+		calls = append(calls, sql[start:min(end+1, len(sql))])
+		next := strings.Index(sql[start+1:], call)
+		if next < 0 {
+			break
+		}
+		start += 1 + next
+	}
+	return calls
 }
 
 // TestEmit_HistogramQuantileNative_SingleSelectOverBoundary pins the nesting
@@ -483,6 +525,8 @@ func TestEmit_HistogramQuantileNative_WalkDirection(t *testing.T) {
 			phiExpr: &chplan.ColumnRef{Name: "PhiCol"},
 			want: []string{
 				"`PhiCol` < 0.5",
+				"`PhiCol` = 0",
+				"`PhiCol` = 1",
 				"1 - `PhiCol`",
 				"isNaN(`PhiCol`)",
 				revCum,

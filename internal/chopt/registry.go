@@ -133,7 +133,7 @@ const (
 	// FeatureTSGridDeriv opts eligible deriv(<gauge>[<range>]) query_range
 	// shapes onto the native timeSeriesDerivToGrid aggregate (the per-window
 	// simple-linear-regression slope), in place of the linearRegression
-	// arrayFold fan-out (internal/chsql.emitRangeWindowDeriv). Experimental maturity but
+	// fan-out (internal/chsql.emitRangeWindowDeriv). Experimental maturity but
 	// AUTO-SELECTED on capable servers, same experimental gate and the same
 	// 25.9 floor as the rest of the family.
 	//
@@ -147,7 +147,7 @@ const (
 	// FeatureTSGridPredictLinear opts eligible predict_linear(<gauge>[<range>], t)
 	// query_range shapes onto the native timeSeriesPredictLinearToGrid aggregate
 	// (the per-window slope*t + intercept forecast), in place of the
-	// linearRegression arrayFold fan-out
+	// linearRegression fan-out
 	// (internal/chsql.emitRangeWindowPredictLinear). The native path only fires
 	// for a single whole-second literal horizon t (the aggregate's 5th
 	// parametric arg); computed/fractional horizons stay on the fan-out.

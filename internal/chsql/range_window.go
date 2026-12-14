@@ -3731,24 +3731,30 @@ func (e *emitter) emitRangeWindowIntegral(r *chplan.RangeWindow) error {
 }
 
 // kahanIncFrag renders Prometheus's kahansum.Inc(inc, sum, c) as a
-// (sum, compensation) tuple ([kahanIncParts]).
+// (sum, compensation) tuple: t = sum + inc, and the compensation grows by
+// the rounding error of that addition ([kahanErrorTerms]), or resets to 0
+// when t is infinite.
 func kahanIncFrag(inc, sum, c Frag) Frag {
-	t, comp := kahanIncParts(inc, sum, c)
-	return Call("tuple", t, comp)
+	t := Paren(Add(sum, inc))
+	sumLarger, incLarger := kahanErrorTerms(inc, sum, t)
+	return Call(
+		"tuple",
+		t,
+		Call(
+			"multiIf",
+			Call("isInfinite", t), zeroFloat64(),
+			Gte(Call("abs", sum), Call("abs", inc)), Add(c, sumLarger),
+			Add(c, incLarger),
+		),
+	)
 }
 
-// kahanIncParts renders Prometheus's kahansum.Inc(inc, sum, c) as its two
-// results: t = sum + inc, and the compensation grown by the rounding error
-// of that addition, taken from the larger operand (Neumaier's variant), or
-// reset to 0 when t is infinite.
-func kahanIncParts(inc, sum, c Frag) (newSum, newC Frag) {
-	t := Paren(Add(sum, inc))
-	return t, Call(
-		"multiIf",
-		Call("isInfinite", t), zeroFloat64(),
-		Gte(Call("abs", sum), Call("abs", inc)), Add(c, Paren(Add(Paren(Sub(sum, t)), inc))),
-		Add(c, Paren(Add(Paren(Sub(inc, t)), sum))),
-	)
+// kahanErrorTerms renders the rounding error of t = sum + inc that
+// kahansum.Inc adds to its compensation, taken from the larger operand
+// (Neumaier's variant): (sum - t) + inc when |sum| >= |inc|, else
+// (inc - t) + sum.
+func kahanErrorTerms(inc, sum, t Frag) (sumLarger, incLarger Frag) {
+	return Paren(Add(Paren(Sub(sum, t)), inc)), Paren(Add(Paren(Sub(inc, t)), sum))
 }
 
 // zeroFloat64 renders a Float64 zero, so the branches of a conditional over
