@@ -234,6 +234,7 @@ so a rename there cannot ship silently.
 | `cerberus_solver_estimate_drift_ratio`        | histogram          | `cerberus_actuals_source`                                                                   |
 | `cerberus_solver_estimate_drift_alerts_total` | counter            | `cerberus_actuals_source`                                                                   |
 | `cerberus_clickhouse_unsupported_nodes`       | gauge              | —                                                                                           |
+| `cerberus_schema_metric_name_retypes_pending` | gauge              | —                                                                                           |
 
 The four `cerberus_route_*` / `cerberus_routed_*` instruments describe the
 failure-driven route memo and the A/B route outcome; the two
@@ -260,6 +261,21 @@ serves queries against such a server; v1.26.0 refuses to start against it.
 `/info` reports the same count as `clickhouse.unsupportedNodes`
 ([Health](health.md#info--metadata-fingerprint)). Alert on
 `cerberus_clickhouse_unsupported_nodes > 0`.
+
+`cerberus_schema_metric_name_retypes_pending` is how many
+`ReplicatedMergeTree` metrics tables the schema apply retyped to a common
+`MetricName` type and whose own `ALTER`s (catalog projections, skip index,
+statistics) still wait for that retype's mutation to finish on every host. A
+background follow-up re-reads `system.mutations` every 10 seconds and adds
+the `ALTER`s once it is done, logging
+`ddl: the MetricName mutation on a replicated metrics table finished; ran its deferred ALTERs`;
+a mutation that keeps failing is logged at WARN with its
+`latest_fail_reason`. Queries answer while it waits; only the table's
+catalog projections are missing. `/info` lists the same tables as
+`clickhouse.metricNameRetypesPending`
+([Health](health.md#info--metadata-fingerprint)). A value that stays above
+zero means the mutation is not progressing: check
+`system.mutations` for the table (merges stopped, a failing mutation).
 
 `cerberus_optimizer_fixpoint_cap_hits_total` counts optimizer `FixedPoint` batches that exhausted their iteration cap with a rule still reporting change, by batch name. Every production batch converges well inside its cap, so a non-zero rate is a rule bug (two rules undoing each other, or one that always reports a change) that otherwise shows only as a slower `optimize` stage; the same event is logged at WARN as `optimizer: fixpoint batch hit its iteration cap without converging` with the batch name.
 
