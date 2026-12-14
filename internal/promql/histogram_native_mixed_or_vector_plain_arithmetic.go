@@ -84,7 +84,11 @@ func widenPlainVectorToMixedShape(node chplan.Node, s schema.Metrics) (chplan.No
 	refs := temporal.refs()
 
 	zeroFloat := func() chplan.Expr { return &chplan.LitFloat{V: 0} }
-	zeroInt := func() chplan.Expr { return &chplan.LitInt{V: 0} }
+	// A bare integer literal binds as the narrowest type that holds it
+	// (UInt8 for 0), and the float leg's padding reaches the response when
+	// a comparison keeps it, so the padded indices carry the histogram
+	// index type like every histogram row does.
+	zeroIndex := func() chplan.Expr { return histogramIndexExpr(&chplan.LitInt{V: 0}) }
 	emptyBuckets := func() chplan.Expr { return &chplan.FuncCall{Fn: chplan.FnEmptyArrayFloat64} }
 	metricName := chplan.Projection{Expr: &chplan.LitString{V: ""}, Alias: s.MetricNameColumn}
 	if refs.MetricName != nil {
@@ -110,12 +114,12 @@ func widenPlainVectorToMixedShape(node chplan.Node, s schema.Metrics) (chplan.No
 			sampleForwardColumn(refs.Value, s.ValueColumn, true),
 			{Expr: zeroFloat(), Alias: chplan.HistogramCountColumn},
 			{Expr: zeroFloat(), Alias: chplan.HistogramSumColumn},
-			{Expr: zeroInt(), Alias: chplan.HistogramScaleColumn},
+			{Expr: zeroIndex(), Alias: chplan.HistogramScaleColumn},
 			{Expr: zeroFloat(), Alias: chplan.HistogramZeroThresholdColumn},
 			{Expr: zeroFloat(), Alias: chplan.HistogramZeroCountColumn},
-			{Expr: zeroInt(), Alias: chplan.HistogramPositiveOffsetColumn},
+			{Expr: zeroIndex(), Alias: chplan.HistogramPositiveOffsetColumn},
 			{Expr: emptyBuckets(), Alias: chplan.HistogramPositiveBucketCountsColumn},
-			{Expr: zeroInt(), Alias: chplan.HistogramNegativeOffsetColumn},
+			{Expr: zeroIndex(), Alias: chplan.HistogramNegativeOffsetColumn},
 			{Expr: emptyBuckets(), Alias: chplan.HistogramNegativeBucketCountsColumn},
 			{Expr: &chplan.LitInt{V: mixedDiscriminatorFloat}, Alias: mixedDiscriminatorColumn},
 		},

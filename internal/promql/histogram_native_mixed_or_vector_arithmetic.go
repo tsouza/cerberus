@@ -523,17 +523,17 @@ func mixedVVHistMergeInputProjections(op chplan.BinaryOp, s schema.Metrics) []ch
 // reads as Int32 — the type every other histogram-valued node publishes for
 // them ([chplan.HistogramProjection]'s emitter pins it). The merge's index
 // arithmetic promotes to Int64, so the three are cast back to Int32
-// ([mixedVVHistogramIndexExpr]); a merged index always fits, being the
+// ([histogramIndexExpr]); a merged index always fits, being the
 // least scale or a bucket index of the two operands' own Int32 ladders.
 func mixedVVHistMergeOutputProjections() []chplan.Projection {
 	return []chplan.Projection{
 		{Expr: plainArraySum(&chplan.ColumnRef{Name: hqMergeCountsArrayAlias}), Alias: chplan.HistogramCountColumn},
 		{Expr: plainArraySum(&chplan.ColumnRef{Name: hqMergeSumsArrayAlias}), Alias: chplan.HistogramSumColumn},
-		{Expr: mixedVVHistogramIndexExpr(&chplan.ColumnRef{Name: hqAggMergedScaleAlias}), Alias: chplan.HistogramScaleColumn},
+		{Expr: histogramIndexExpr(&chplan.ColumnRef{Name: hqAggMergedScaleAlias}), Alias: chplan.HistogramScaleColumn},
 		{Expr: &chplan.ColumnRef{Name: mixedVVMergedZeroThresholdAlias}, Alias: chplan.HistogramZeroThresholdColumn},
 		{Expr: plainArraySum(&chplan.ColumnRef{Name: hqMergeZeroCountsArrayAlias}), Alias: chplan.HistogramZeroCountColumn},
 		{
-			Expr:  mixedVVHistogramIndexExpr(expHistogramMergeOffsetExpr(hqAggPosOffsetsArrayAlias, hqAggPosBucketsArrayAlias, hqAggScalesArrayAlias, hqAggMergedScaleAlias)),
+			Expr:  histogramIndexExpr(expHistogramMergeOffsetExpr(hqAggPosOffsetsArrayAlias, hqAggPosBucketsArrayAlias, hqAggScalesArrayAlias, hqAggMergedScaleAlias)),
 			Alias: chplan.HistogramPositiveOffsetColumn,
 		},
 		{
@@ -541,7 +541,7 @@ func mixedVVHistMergeOutputProjections() []chplan.Projection {
 			Alias: chplan.HistogramPositiveBucketCountsColumn,
 		},
 		{
-			Expr:  mixedVVHistogramIndexExpr(expHistogramMergeOffsetExpr(hqAggNegOffsetsArrayAlias, hqAggNegBucketsArrayAlias, hqAggScalesArrayAlias, hqAggMergedScaleAlias)),
+			Expr:  histogramIndexExpr(expHistogramMergeOffsetExpr(hqAggNegOffsetsArrayAlias, hqAggNegBucketsArrayAlias, hqAggScalesArrayAlias, hqAggMergedScaleAlias)),
 			Alias: chplan.HistogramNegativeOffsetColumn,
 		},
 		{
@@ -555,9 +555,9 @@ func mixedVVHistMergeOutputProjections() []chplan.Projection {
 // Scale and the two offsets — in every histogram-valued result.
 const histogramIndexType = "Int32"
 
-// mixedVVHistogramIndexExpr casts a merged bucket index — Scale or an
-// offset — to [histogramIndexType].
-func mixedVVHistogramIndexExpr(index chplan.Expr) chplan.Expr {
+// histogramIndexExpr casts a bucket index — Scale or an offset, merged or
+// padded — to [histogramIndexType].
+func histogramIndexExpr(index chplan.Expr) chplan.Expr {
 	return &chplan.FuncCall{Fn: chplan.FnCast, Args: []chplan.Expr{index, &chplan.LitString{V: histogramIndexType}}}
 }
 

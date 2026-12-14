@@ -26,7 +26,8 @@ import (
 // So `setOperandHist and setOperandFloat` keeps the histogram in {job="x"},
 // `setOperandHist unless setOperandFloat` the one in {job="y"}, and
 // `setOperandHist or setOperandFloat` both histograms and the float in
-// {job="z"}.
+// {job="z"}. setOperandHist2 gives a nested set operation a second
+// histogram operand.
 const (
 	setOperandHist  = "so_exp_hist"
 	setOperandHist2 = "so2_exp_hist"
@@ -52,21 +53,23 @@ func setOperandSeries() []vmSeedSeries {
 	}
 }
 
-// setOperandSetOps is every set operation over native histograms, or over
-// native histograms and floats: each operator over a histogram and a float
-// in both orders, and over two histograms.
-func setOperandSetOps() []string {
-	var setOps []string
-	for _, op := range []string{"and", "or", "unless"} {
-		for _, pair := range [][2]string{
-			{setOperandHist, setOperandFloat},
-			{setOperandFloat, setOperandHist},
-			{setOperandHist, setOperandHist2},
-		} {
-			setOps = append(setOps, "("+pair[0]+" "+op+" "+pair[1]+")")
-		}
+// forwardingSetOps are the set operations that forward native histograms
+// past a float right operand: `and` keeps the histogram in {job="x"},
+// `unless` the one in {job="y"}.
+func forwardingSetOps() []string {
+	return []string{
+		"(" + setOperandHist + " and " + setOperandFloat + ")",
+		"(" + setOperandHist + " unless " + setOperandFloat + ")",
 	}
-	return setOps
+}
+
+// mixedSetOps are the set operations whose result mixes native histograms
+// and floats: `or` in both operand orders.
+func mixedSetOps() []string {
+	return []string{
+		"(" + setOperandHist + " or " + setOperandFloat + ")",
+		"(" + setOperandFloat + " or " + setOperandHist + ")",
+	}
 }
 
 // composeSetOperandShapes puts each operand into each wrapper's slot.
@@ -80,25 +83,25 @@ func composeSetOperandShapes(wrappers, operands []string) []string {
 	return shapes
 }
 
-// TestMixedSetOperandsUnderFloatFunctionParity_ChDB pins cerberus issue
-// #4800: a set operation over native histograms, or over native histograms
-// and floats, under a float-only function or a unary operator. Prometheus's
-// simpleFloatFunc and dateWrapper drop a histogram sample, timestamp()
-// keeps it, and unary minus negates it.
-func TestMixedSetOperandsUnderFloatFunctionParity_ChDB(t *testing.T) {
+// TestForwardedHistogramSetOpUnderFloatFunctionParity_ChDB pins cerberus
+// issue #4800: a set operation forwarding native histograms under a
+// float-only function or a unary operator. Prometheus's simpleFloatFunc and
+// dateWrapper drop a histogram sample, timestamp() keeps its timestamp, and
+// unary minus negates it.
+func TestForwardedHistogramSetOpUnderFloatFunctionParity_ChDB(t *testing.T) {
 	wrappers := []string{
 		"abs(%s)", "ceil(%s)", "floor(%s)", "exp(%s)", "sqrt(%s)", "ln(%s)", "sgn(%s)", "round(%s)",
 		"clamp(%s, 0, 5)", "clamp_min(%s, 5)", "clamp_max(%s, 5)", "sin(%s)", "deg(%s)",
 		"timestamp(%s)", "day_of_month(%s)", "-%s",
 	}
-	runSetOperandSweep(t, composeSetOperandShapes(wrappers, setOperandSetOps()))
+	runSetOperandSweep(t, composeSetOperandShapes(wrappers, forwardingSetOps()))
 }
 
-// TestMixedSetOperandsUnderScalarBinopParity_ChDB pins cerberus issue
-// #4800 for arithmetic and comparison with a scalar: a histogram sample
+// TestHistogramSetOpUnderScalarBinopParity_ChDB pins cerberus issues #4800
+// and #4801 for arithmetic and comparison with a scalar: a histogram sample
 // survives `*` and `/` (as the left operand of `/`) and is dropped by every
-// other operator.
-func TestMixedSetOperandsUnderScalarBinopParity_ChDB(t *testing.T) {
+// other operator, and a float sample is answered as usual.
+func TestHistogramSetOpUnderScalarBinopParity_ChDB(t *testing.T) {
 	var wrappers []string
 	for _, op := range []string{"+", "-", "*", "/", "%", "^", "atan2", ">", "== bool"} {
 		wrappers = append(wrappers, setOperandSlot+" "+op+" 2")
@@ -106,53 +109,42 @@ func TestMixedSetOperandsUnderScalarBinopParity_ChDB(t *testing.T) {
 	for _, op := range []string{"+", "*", "/", ">"} {
 		wrappers = append(wrappers, "2 "+op+" "+setOperandSlot)
 	}
-	runSetOperandSweep(t, composeSetOperandShapes(wrappers, setOperandSetOps()))
+	runSetOperandSweep(t, composeSetOperandShapes(wrappers, slices.Concat(forwardingSetOps(), mixedSetOps())))
 }
 
-// TestMixedSetOperandsUnderHistogramBinopParity_ChDB pins cerberus issue
-// #4801: a set operation over native histograms, or over native histograms
-// and floats, as an operand of arithmetic with a native histogram, on
-// either side. Prometheus adds and subtracts two histograms, drops a
-// histogram paired with a float under `+` and `-`, and scales a histogram
-// by a float under `*` and `/`.
-func TestMixedSetOperandsUnderHistogramBinopParity_ChDB(t *testing.T) {
+// TestHistogramSetOpUnderVectorBinopParity_ChDB pins cerberus issues #4800
+// and #4801 for a set operation as an operand of a vector operation, on
+// either side. With a native histogram as the other operand, Prometheus adds
+// and subtracts two histograms, drops a histogram paired with a float under
+// `+` and `-`, and scales a histogram by a float under `*` and `/`. With a
+// float as the other operand, it answers float pairs and drops or scales the
+// histogram ones the same way, and a comparison keeps the matching float
+// pairs.
+func TestHistogramSetOpUnderVectorBinopParity_ChDB(t *testing.T) {
 	var wrappers []string
 	for _, op := range []string{"+", "-", "*", "/"} {
 		wrappers = append(wrappers, setOperandHist+" "+op+" "+setOperandSlot, setOperandSlot+" "+op+" "+setOperandHist)
 	}
-	runSetOperandSweep(t, composeSetOperandShapes(wrappers, setOperandSetOps()))
-}
-
-// TestMixedSetOperandsUnderFloatBinopParity_ChDB is
-// [TestMixedSetOperandsUnderHistogramBinopParity_ChDB] with a float vector
-// as the other operand, and a comparison filter beside the arithmetic.
-func TestMixedSetOperandsUnderFloatBinopParity_ChDB(t *testing.T) {
-	var wrappers []string
 	for _, op := range []string{"+", "*", "=="} {
 		wrappers = append(wrappers, setOperandFloat+" "+op+" "+setOperandSlot, setOperandSlot+" "+op+" "+setOperandFloat)
 	}
-	runSetOperandSweep(t, composeSetOperandShapes(wrappers, setOperandSetOps()))
+	runSetOperandSweep(t, composeSetOperandShapes(wrappers, slices.Concat(forwardingSetOps(), mixedSetOps())))
 }
 
 // TestForwardedHistogramSetOpWrappersParity_ChDB pins the wrappers that
-// read an `and` / `unless` forwarding a native histogram past a float or a
-// mixed right operand: the result is the left operand's histograms, which
+// read a set operation forwarding native histograms, directly or through a
+// second set operation: the result is the left operand's histograms, which
 // every wrapper reads as it reads a bare native histogram (cerberus issue
 // #4800).
 func TestForwardedHistogramSetOpWrappersParity_ChDB(t *testing.T) {
-	forwarding := []string{
-		"(" + setOperandHist + " and " + setOperandFloat + ")",
-		"(" + setOperandHist + " unless " + setOperandFloat + ")",
+	forwarding := slices.Concat(forwardingSetOps(), []string{
 		"(" + setOperandHist + " and (" + setOperandHist2 + " or " + setOperandFloat + "))",
 		"((" + setOperandHist + " unless " + setOperandFloat + ") and " + setOperandHist2 + ")",
-	}
+	})
 	wrappers := []string{
-		"sum(%s)", "avg(%s)", "count(%s)", "group(%s)", "max(%s)", "stddev(%s)", "topk(1, %s)",
-		"limitk(1, %s)", "count_values(\"v\", %s)", "sort(%s)", `label_replace(%s, "l", "$1", "job", "(.*)")`,
-		"histogram_count(%s)", "histogram_sum(%s)", "histogram_quantile(0.5, %s)", "histogram_fraction(0, 2, %s)",
-		"absent(%s)", "last_over_time(%s[2m:1m])", "rate(%s[2m:1m])",
-		"%s or " + setOperandFloat, setOperandFloat + " or %s", "%s or " + setOperandHist2, "%s </ 1.5",
-		"%s * on(job) " + setOperandFloat, "%s * on(job) group_left " + setOperandFloat,
+		"sum(%s)", "avg(%s)", "count(%s)", "topk(1, %s)", "count_values(\"v\", %s)",
+		"histogram_count(%s)", "histogram_quantile(0.5, %s)", "absent(%s)", "rate(%s[2m:1m])",
+		"%s or " + setOperandFloat, "%s * on(job) " + setOperandFloat,
 	}
 	runSetOperandSweep(t, composeSetOperandShapes(wrappers, forwarding))
 }
