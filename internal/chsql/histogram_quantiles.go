@@ -30,7 +30,7 @@ func (e *emitter) emitHistogramQuantiles(q *chplan.HistogramQuantiles) error {
 
 	var valued *QueryBuilder
 	if h.UseNativeQuantileAggregate {
-		rawValues := NewQuery().Select(Star(), As(sharedPrometheusQuantilesAggregate(h, q.Levels, helpers), hqLevelsRawColumn)).From(Subquery(counted.query))
+		rawValues := NewQuery().Select(Star(), As(sharedPrometheusQuantilesAggregate(h, q.Levels, helpers), hqLevelsRawColumn)).From(counted.materialize(counted.query))
 		valued = NewQuery().Select(Star(), As(sharedPrometheusQuantilesValues(h, q.Levels, helpers), hqLevelsColumn)).From(Subquery(rawValues))
 	} else {
 		// Each level's rank-walk stop index in its own column, staged behind

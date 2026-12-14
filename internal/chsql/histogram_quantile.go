@@ -190,7 +190,8 @@ func (p hqClassicPrepared) rowWith(added []string) chplan.Schema {
 //     only: BucketFraction reads the coalesced ladder unrepaired;
 //  4. the observation total, the top rung of the ladder stage 3 left.
 //
-// The last stage is an execution boundary (hqClassicPrepared.materialize).
+// Each kernel puts its own execution boundary (hqClassicPrepared.materialize)
+// above these stages, beneath the if() branches that read them.
 func (e *emitter) classicLadderStages(owner string, h *chplan.HistogramQuantile) (hqClassicPrepared, *chplan.HistogramQuantile, hqClassicHelperColumns, error) {
 	if h.Input == nil {
 		return hqClassicPrepared{}, nil, hqClassicHelperColumns{}, fmt.Errorf("%w: %s.Input is nil", ErrUnsupported, owner)
@@ -253,11 +254,7 @@ func (e *emitter) classicLadderStages(owner string, h *chplan.HistogramQuantile)
 		added = append(added, hqClassicCumColumn)
 	}
 	added = append(added, hqClassicObservationsColumn)
-	prepared := hqClassicPrepared{
-		query: NewQuery().Select(Star()).From(input.materialize(counted, added...)),
-		row:   input.rowWith(added),
-	}
-	return prepared, h, helpers, nil
+	return hqClassicPrepared{query: counted, row: input.rowWith(added)}, h, helpers, nil
 }
 
 // histogramQuantileValueFrag returns the Frag that renders the per-row
