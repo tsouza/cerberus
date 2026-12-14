@@ -59,7 +59,7 @@ func lowerIsolatedSubquery(sub *parser.SubqueryExpr, ev promEval, step time.Dura
 			for _, gp := range g.plans() {
 				ctx.domain.seal(gp)
 			}
-			*ctx.guards = append(*ctx.guards, g)
+			appendScalarGuard(ctx.guards, g)
 		}
 		arms = append(arms, arm)
 		return nil

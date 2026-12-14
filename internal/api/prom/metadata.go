@@ -793,23 +793,16 @@ func (h *Handler) handleSeries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	seen := make(map[string]map[string]string)
+	seen := make(map[string]struct{}, len(sets))
+	out := make([]map[string]string, 0, len(sets))
 	for _, lset := range sets {
 		key := format.CanonicalKey(lset)
 		if _, ok := seen[key]; !ok {
-			seen[key] = lset
+			seen[key] = struct{}{}
+			out = append(out, lset)
 		}
 	}
-
-	out := make([]map[string]string, 0, len(seen))
-	keys := make([]string, 0, len(seen))
-	for k := range seen {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		out = append(out, seen[k])
-	}
+	sortSeriesByLabels(out, func(lset map[string]string) map[string]string { return lset })
 
 	writeJSON(w, http.StatusOK, Response{
 		Status: "success",

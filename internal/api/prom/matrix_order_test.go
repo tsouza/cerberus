@@ -1,75 +1,77 @@
 package prom
 
 import (
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/tsouza/cerberus/internal/api/format"
+	"github.com/prometheus/prometheus/model/labels"
+
 	"github.com/tsouza/cerberus/internal/chclient"
 )
 
-// TestMatrixFromCursor_SortsSeriesByCanonicalKey pins the deterministic,
-// canonical-label-sorted output order of the range-query matrix pivot.
+// TestMatrixPivots_OrderSeriesByLabelSet pins the series order of both
+// matrix pivots — matrixFromCursor (query_range) and matrixFromSamples (a
+// matrix-typed /api/v1/query) — to the order the Prometheus engine sorts a
+// matrix in: labels.Compare over the answered label sets, name by name and
+// then value by value, a label set that is a prefix of another first.
 //
-// Reference Prometheus returns query_range series sorted by labels, and
-// the prometheus/compliance differential tester compares the two
-// `model.Matrix` results ORDER-SENSITIVELY. matrixFromCursor previously
-// emitted series in Go-map iteration order (non-deterministic), so a
-// label-only selector whose matched series have varying label counts
-// (e.g. `{job="demo", __name__!~"..."}` mixes `up{instance,job}` with
-// `demo_disk_total_bytes{device,instance,job}`) returned an unsorted
-// matrix that diffed against reference even though every series + sample
-// was identical. This guard feeds samples in a deliberately jumbled,
-// label-count-varying order and asserts the output is canonical-key
-// sorted — matching the instant sibling matrixFromSamples and Prom's
-// API contract.
-func TestMatrixFromCursor_SortsSeriesByCanonicalKey(t *testing.T) {
+// The prometheus/compliance differential tester compares matrices
+// ORDER-SENSITIVELY, so the order is part of the answer. The fixture mixes
+// series of two and three labels, a label-less series, and the label names
+// `a` and `a0`: labels.Compare ranks `a` first, while a byte comparison of
+// joined `name=value` strings ranks `a0=` before `a=`, so the expected
+// order below is written out by hand rather than derived from any key the
+// pivots compute. Both pivots are fed the rows in two different orders.
+func TestMatrixPivots_OrderSeriesByLabelSet(t *testing.T) {
 	t.Parallel()
 	ts := time.Unix(1778457600, 0).UTC()
-	// Deliberately jumbled input order, mixing 2-label and 3-label series
-	// (the label-count variance that tripped the upstream tester's sort).
 	samples := []chclient.Sample{
+		{MetricName: "x", Labels: map[string]string{"a0": "1"}, Timestamp: ts, Value: 1},
 		{MetricName: "demo_num_cpus", Labels: map[string]string{"instance": "h2", "job": "demo"}, Timestamp: ts, Value: 4},
+		{MetricName: "x", Labels: map[string]string{"a": "1", "b": "2"}, Timestamp: ts, Value: 1},
 		{MetricName: "demo_disk_total_bytes", Labels: map[string]string{"device": "sda1", "instance": "h1", "job": "demo"}, Timestamp: ts, Value: 100},
 		{MetricName: "up", Labels: map[string]string{"instance": "h1", "job": "demo"}, Timestamp: ts, Value: 1},
+		{MetricName: "x", Labels: map[string]string{}, Timestamp: ts, Value: 1},
 		{MetricName: "demo_num_cpus", Labels: map[string]string{"instance": "h1", "job": "demo"}, Timestamp: ts, Value: 4},
 		{MetricName: "demo_disk_total_bytes", Labels: map[string]string{"device": "sda1", "instance": "h0", "job": "demo"}, Timestamp: ts, Value: 100},
+		{MetricName: "x", Labels: map[string]string{"a": "1"}, Timestamp: ts, Value: 1},
 		{MetricName: "up", Labels: map[string]string{"instance": "h0", "job": "demo"}, Timestamp: ts, Value: 1},
 	}
-
-	out, err := matrixFromCursor(&orderTestCursor{samples: samples, idx: -1}, ts.Add(-time.Hour), ts.Add(time.Hour), 10*time.Second)
-	if err != nil {
-		t.Fatalf("matrixFromCursor: %v", err)
-	}
-	if len(out) != len(samples) {
-		t.Fatalf("expected %d series, got %d", len(samples), len(out))
-	}
-
-	// The output order must be non-decreasing by the SAME canonical key
-	// the pivot groups + sorts on (format.CanonicalKey over the
-	// normalised label map). The emitted ms.Metric already carries the
-	// normalised labels incl. __name__, so CanonicalKey of it reproduces
-	// the sort key.
-	keys := make([]string, len(out))
-	for i, ms := range out {
-		keys[i] = format.CanonicalKey(ms.Metric)
-	}
-	for i := 1; i < len(keys); i++ {
-		if keys[i-1] > keys[i] {
-			t.Errorf("matrix series not sorted: series[%d]=%q > series[%d]=%q\nfull order: %v",
-				i-1, keys[i-1], i, keys[i], keys)
-		}
+	want := []string{
+		`{__name__="demo_disk_total_bytes", device="sda1", instance="h0", job="demo"}`,
+		`{__name__="demo_disk_total_bytes", device="sda1", instance="h1", job="demo"}`,
+		`{__name__="demo_num_cpus", instance="h1", job="demo"}`,
+		`{__name__="demo_num_cpus", instance="h2", job="demo"}`,
+		`{__name__="up", instance="h0", job="demo"}`,
+		`{__name__="up", instance="h1", job="demo"}`,
+		`{__name__="x"}`,
+		`{__name__="x", a="1"}`,
+		`{__name__="x", a="1", b="2"}`,
+		`{__name__="x", a0="1"}`,
 	}
 
-	// Determinism: a second pivot over the reversed input yields the
-	// identical order.
-	out2, err := matrixFromCursor(&orderTestCursor{samples: reverseSamples(samples), idx: -1}, ts.Add(-time.Hour), ts.Add(time.Hour), 10*time.Second)
-	if err != nil {
-		t.Fatalf("matrixFromCursor (run 2): %v", err)
+	pivots := map[string]func(in []chclient.Sample) []MatrixSample{
+		"matrixFromCursor": func(in []chclient.Sample) []MatrixSample {
+			out, err := matrixFromCursor(&orderTestCursor{samples: in, idx: -1}, ts.Add(-time.Hour), ts.Add(time.Hour), 10*time.Second)
+			if err != nil {
+				t.Fatalf("matrixFromCursor: %v", err)
+			}
+			return out
+		},
+		"matrixFromSamples": matrixFromSamples,
 	}
-	for i := range out {
-		if format.CanonicalKey(out[i].Metric) != format.CanonicalKey(out2[i].Metric) {
-			t.Fatalf("non-deterministic order at %d: %v vs %v", i, out[i].Metric, out2[i].Metric)
+	for name, pivot := range pivots {
+		for _, in := range [][]chclient.Sample{samples, reverseSamples(samples)} {
+			out := pivot(in)
+			got := make([]string, len(out))
+			for i, ms := range out {
+				got[i] = labels.FromMap(ms.Metric).String()
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%s ordered the series\n%s\nPrometheus orders them\n%s", name, strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
 		}
 	}
 }

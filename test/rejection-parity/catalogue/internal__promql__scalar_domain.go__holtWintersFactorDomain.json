@@ -11,7 +11,8 @@
           "if v \u003c= 0 || v \u003e= 1"
         ],
         "callers": [
-          "holtWintersFactors"
+          "holtWintersFactorsDomain",
+          "registerHoltWintersFactorsGuard"
         ]
       }
     }

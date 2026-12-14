@@ -3,6 +3,7 @@ package promql
 import (
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/prometheus/prometheus/promql/parser"
@@ -290,24 +291,14 @@ func lowerHoltWinters(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.No
 // the expression binding: [chplan.RangeWindow.ScalarExprs] is positional
 // and the emitter reads index 0 as sf and index 1 as tf.
 //
-// The factor domain is [holtWintersFactorDomain] on BOTH paths, and on
-// both it applies where reference applies it: funcDoubleExponentialSmoothing
-// checks the factors only when it evaluates a series, which it does at a
-// step whose window holds at least one sample of that series. A query
-// whose range argument matches nothing therefore answers empty whatever
-// its factors, and an out-of-domain factor fails the query as soon as one
-// series is evaluated. Each factor that may be out of domain registers a
-// [ScalarGuard] the executor runs before the main statement:
-//
-//   - an out-of-domain literal's guard projects the factor at the
-//     evaluated steps only ([holtWintersEvaluatedFactor]), so it rejects
-//     exactly when a series is evaluated;
-//   - a computed factor's guard projects the factor at every step, the
-//     cheap check every in-domain query passes, and confirms a rejection
-//     against the evaluated steps before failing the query.
-//
-// A lowering without a guard sink cannot defer the check to execution,
-// so it rejects an out-of-domain literal on the spot.
+// The factor domain is [holtWintersFactorDomain], applied where reference
+// applies it: funcDoubleExponentialSmoothing checks the factors only when
+// it evaluates a series, which it does at a step whose window holds at
+// least one sample of that series, and it checks both at that step,
+// smoothing factor first. A query whose range argument matches nothing
+// therefore answers empty whatever its factors, and an out-of-domain
+// factor fails the query as soon as one series is evaluated. See
+// [registerHoltWintersFactorsGuard] for the guard that judges it.
 //
 // Shared by [lowerHoltWinters] (matrix-selector argument) and
 // threadOuterRangeFnScalars (subquery argument) so the two argument
@@ -325,7 +316,7 @@ func holtWintersFactors(rangeArg, sfArg, tfArg parser.Expr, s schema.Metrics, ct
 		// arrays rather than a per-row evaluation anchor, so the value
 		// binds once per statement here.
 		//
-		// Lowered before the factor guards below are registered: reference
+		// Lowered before the factor guard below is registered: reference
 		// evaluates each factor expression before the function body checks
 		// either factor, so a guard nested inside a factor (registered by
 		// this lowering) runs first.
@@ -336,33 +327,12 @@ func holtWintersFactors(rangeArg, sfArg, tfArg parser.Expr, s schema.Metrics, ct
 			return 0, 0, nil, nil, err
 		}
 	}
-	for _, f := range []struct {
-		kind holtWintersFactorKind
-		arg  parser.Expr
-		lit  float64
-		ok   bool
-	}{
-		{holtWintersSmoothingFactor, sfArg, sf, okSf},
-		{holtWintersTrendFactor, tfArg, tf, okTf},
-	} {
-		name := "double_exponential_smoothing " + f.kind.symbol
-		check := func(values []float64) error { return holtWintersFactorDomain(f.kind, values) }
-		if f.ok {
-			derr := holtWintersFactorDomain(f.kind, []float64{f.lit})
-			if derr == nil {
-				continue
-			}
-			if ctx.guards == nil {
-				return 0, 0, nil, nil, derr
-			}
-			if err := registerScalarGuard(ctx, name, holtWintersEvaluatedFactor(f.arg, rangeArg), s, check); err != nil {
-				return 0, 0, nil, nil, err
-			}
-			continue
-		}
-		if err := registerConfirmedScalarGuard(ctx, name, f.arg, holtWintersEvaluatedFactor(f.arg, rangeArg), s, check); err != nil {
-			return 0, 0, nil, nil, err
-		}
+	factors := []holtWintersFactorArg{
+		{kind: holtWintersSmoothingFactor, arg: sfArg, literal: sf, isLiteral: okSf},
+		{kind: holtWintersTrendFactor, arg: tfArg, literal: tf, isLiteral: okTf},
+	}
+	if err := registerHoltWintersFactorsGuard(factors, rangeArg, s, ctx); err != nil {
+		return 0, 0, nil, nil, err
 	}
 	if okSf && okTf {
 		return sf, tf, nil, nil, nil
@@ -370,30 +340,134 @@ func holtWintersFactors(rangeArg, sfArg, tfArg parser.Expr, s schema.Metrics, ct
 	return 0, 0, sfExpr, tfExpr, nil
 }
 
-// holtWintersEvaluatedFactor returns the scalar expression whose value at
-// a step is factor where reference evaluates double_exponential_smoothing
-// over rangeArg at that step, and NaN elsewhere:
+// holtWintersFactorArg is one factor argument of double_exponential_smoothing.
+type holtWintersFactorArg struct {
+	kind holtWintersFactorKind
+	arg  parser.Expr
+	// literal is the factor's value when isLiteral.
+	literal   float64
+	isLiteral bool
+}
+
+// holtWintersFactorsGuardName names the guard [registerHoltWintersFactorsGuard]
+// registers.
+const holtWintersFactorsGuardName = "double_exponential_smoothing sf, tf"
+
+// registerHoltWintersFactorsGuard registers the ONE [ScalarGuard] that
+// judges both factors of a double_exponential_smoothing call, in the
+// order factors lists them, per evaluated step: the statement projects
+// each factor at each step as a row named by its symbol, and
+// [holtWintersFactorsDomain] judges the rows step by step.
 //
-//	scalar(vector(factor) and on() count(count_over_time(rangeArg)))
+//   - With an out-of-domain literal factor, every evaluated step rejects,
+//     so the guard projects the factors at the evaluated steps only
+//     ([holtWintersFactorsPlan] with the range argument): it rejects
+//     exactly when a series is evaluated.
+//   - Otherwise, when a factor is computed, the guard projects the
+//     computed factors at every step, the cheap check every in-domain
+//     query passes, and confirms a rejection against both factors at the
+//     evaluated steps before failing the query ([ScalarGuard.Confirm]).
+//     The cheap check leaves out an in-domain literal, which cannot fail.
+//     Both factors share the domain (0, 1), so its verdict does not
+//     depend on which factor a value belongs to; the error the query
+//     fails with comes from the confirming statement, which projects both
+//     in reference's order.
+//   - Two in-domain literals need no guard.
+//
+// A lowering without a guard sink cannot defer the check to execution,
+// so it rejects an out-of-domain literal on the spot.
+func registerHoltWintersFactorsGuard(factors []holtWintersFactorArg, rangeArg parser.Expr, s schema.Metrics, ctx lowerCtx) error {
+	computed := false
+	var literalErr error
+	for _, f := range factors {
+		if !f.isLiteral {
+			computed = true
+			continue
+		}
+		if literalErr == nil {
+			literalErr = holtWintersFactorDomain(f.kind, []float64{f.literal})
+		}
+	}
+	if ctx.guards == nil {
+		return literalErr
+	}
+	if literalErr == nil && !computed {
+		return nil
+	}
+	evaluated, err := holtWintersFactorsPlan(factors, rangeArg, s, ctx)
+	if err != nil {
+		return err
+	}
+	guard := ScalarGuard{Name: holtWintersFactorsGuardName, Plan: evaluated, Check: holtWintersFactorsDomain}
+	if literalErr == nil {
+		guard.Confirm = evaluated
+		computedFactors := slices.DeleteFunc(slices.Clone(factors), func(f holtWintersFactorArg) bool { return f.isLiteral })
+		if guard.Plan, err = holtWintersFactorsPlan(computedFactors, nil, s, ctx); err != nil {
+			return err
+		}
+	}
+	appendScalarGuard(ctx.guards, guard)
+	return nil
+}
+
+// holtWintersFactorsPlan projects every factor at every step, as one row
+// per factor named by its symbol, in canonical Sample shape. With a
+// range argument it keeps only the steps reference evaluates
+// double_exponential_smoothing over it at:
+//
+//	<factor rows> and on() count(count_over_time(rangeArg))
 //
 // Reference's engine evaluates a range function for a series at a step
 // only when the series has a sample in that step's window, and
 // count_over_time answers a series at exactly those steps, so the count
-// has a row at a step exactly when at least one series is evaluated.
-// [holtWintersFactorDomain] passes NaN, as reference's comparisons do,
-// so a step nothing is evaluated at never fails the domain.
-func holtWintersEvaluatedFactor(factor, rangeArg parser.Expr) parser.Expr {
-	evaluated := &parser.AggregateExpr{
+// has a row at a step exactly when at least one series is evaluated. The
+// count is read once for all the factors.
+func holtWintersFactorsPlan(factors []holtWintersFactorArg, rangeArg parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
+	guardCtx := scalarGuardCtx(ctx)
+	rows := make([]chplan.Node, 0, len(factors))
+	for _, f := range factors {
+		value, err := lowerScalarArg(f.arg, s, guardCtx)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, namedSyntheticScalarVector(f.kind.symbol, value, s, ctx))
+	}
+	plan := rows[0]
+	if len(rows) > 1 {
+		// The rows are re-projected over the union so the statement is
+		// one SELECT, as every other statement the executor runs is.
+		plan = &chplan.Project{
+			Roles: metricRoles(s),
+			Input: &chplan.UnionAll{Inputs: rows},
+			Projections: []chplan.Projection{
+				{Expr: &chplan.ColumnRef{Name: s.MetricNameColumn}, Alias: s.MetricNameColumn},
+				{Expr: &chplan.ColumnRef{Name: s.AttributesColumn}, Alias: s.AttributesColumn},
+				{Expr: &chplan.ColumnRef{Name: s.TimestampColumn}, Alias: s.TimestampColumn},
+				{Expr: &chplan.ColumnRef{Name: s.ValueColumn}, Alias: s.ValueColumn},
+			},
+		}
+	}
+	if rangeArg == nil {
+		return plan, nil
+	}
+	evaluated, err := lowerScalarVectorArg(&parser.AggregateExpr{
 		Op:   parser.COUNT,
 		Expr: &parser.Call{Func: parser.Functions[countOverTimeWindowFn], Args: parser.Expressions{rangeArg}},
+	}, s, guardCtx)
+	if err != nil {
+		return nil, err
 	}
-	masked := &parser.BinaryExpr{
-		Op:             parser.LAND,
-		LHS:            &parser.Call{Func: parser.Functions["vector"], Args: parser.Expressions{factor}},
-		RHS:            evaluated,
-		VectorMatching: &parser.VectorMatching{Card: parser.CardManyToMany, On: true},
-	}
-	return &parser.Call{Func: parser.Functions["scalar"], Args: parser.Expressions{masked}}
+	return &chplan.VectorSetOp{
+		Left:             plan,
+		Right:            evaluated,
+		Op:               chplan.VectorSetAnd,
+		Match:            chplan.VectorMatch{On: true},
+		StepAligned:      ctx.step > 0,
+		MetricNameColumn: s.MetricNameColumn,
+		AttributesColumn: s.AttributesColumn,
+		TimestampColumn:  s.TimestampColumn,
+		ValueColumn:      s.ValueColumn,
+	}, nil
 }
 
 // bindHoltWintersFactors writes the factor pair [holtWintersFactors]
