@@ -3,10 +3,12 @@ package promparse
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
 	prometheus "github.com/prometheus/prometheus/promql"
+	"github.com/prometheus/prometheus/promql/parser"
 	"github.com/prometheus/prometheus/util/teststorage"
 )
 
@@ -94,5 +96,91 @@ func TestPrepareRefusesWhatPrometheusRefuses(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestDurationArithmeticOutsideDurationsIsNoDurationNode pins the queries
+// spelt with duration literals and the duration functions outside a
+// range, a subquery step or an offset: the parser reads each as numbers,
+// an arithmetic operation, parentheses or a call, with no duration
+// expression node in the tree, Prepare admits it, and the pinned
+// Prometheus engine answers it, instant and range, with the scalar listed.
+// internal/api/prom's chDB suite holds cerberus's answers to the same
+// queries to the engine's.
+func TestDurationArithmeticOutsideDurationsIsNoDurationNode(t *testing.T) {
+	t.Parallel()
+	storage := teststorage.New(t)
+	t.Cleanup(func() { _ = storage.Close() })
+	engine := prometheus.NewEngine(prometheus.EngineOpts{
+		MaxSamples: engineMaxSamples,
+		Timeout:    engineTimeout,
+		Parser:     New(),
+	})
+	end := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	step := time.Minute
+	start := end.Add(-2 * step)
+	for _, c := range []struct {
+		query string
+		want  float64
+		// stepped is the answer's dependence on the range step: step()
+		// reads it, as zero in an instant query.
+		stepped bool
+	}{
+		{query: `max_of(1m,2m)`, want: 120},
+		{query: `1m+1m`, want: 120},
+		{query: `(5m)`, want: 300},
+		{query: `-(5m)`, want: -300},
+		{query: `step()`, stepped: true},
+		{query: `2^1m`, want: math.Exp2(60)},
+	} {
+		t.Run(c.query, func(t *testing.T) {
+			t.Parallel()
+			expr, err := New().ParseExpr(c.query)
+			if err != nil {
+				t.Fatalf("ParseExpr(%q): %v", c.query, err)
+			}
+			parser.Inspect(expr, func(n parser.Node, _ []parser.Node) error {
+				if _, ok := n.(*parser.DurationExpr); ok {
+					t.Errorf("%q parses with the duration expression node %s", c.query, n)
+				}
+				return nil
+			})
+			for _, req := range []Request{{}, {Step: step, Range: end.Sub(start)}} {
+				if _, err := Prepare(expr, req); err != nil {
+					t.Fatalf("Prepare(%q, %+v) refused: %v", c.query, req, err)
+				}
+			}
+			instant, err := engine.NewInstantQuery(context.Background(), storage, nil, c.query, end)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scalar, err := instant.Exec(context.Background()).Scalar()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scalar.V != c.want {
+				t.Errorf("instant %q = %v, want %v", c.query, scalar.V, c.want)
+			}
+			ranged, err := engine.NewRangeQuery(context.Background(), storage, nil, c.query, start, end, step)
+			if err != nil {
+				t.Fatal(err)
+			}
+			matrix, err := ranged.Exec(context.Background()).Matrix()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := c.want
+			if c.stepped {
+				want = step.Seconds()
+			}
+			if len(matrix) != 1 || len(matrix[0].Floats) != int(end.Sub(start)/step)+1 {
+				t.Fatalf("range %q = %v, want one series with a point per step", c.query, matrix)
+			}
+			for _, p := range matrix[0].Floats {
+				if p.F != want {
+					t.Errorf("range %q at %d = %v, want %v", c.query, p.T, p.F, want)
+				}
+			}
+		})
 	}
 }

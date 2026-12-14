@@ -395,6 +395,9 @@ func trimLog2sExpr(col string) chplan.Expr {
 func trimStages(input chplan.Node, carried []chplan.Projection, upper bool, point chplan.Expr, s schema.Metrics) chplan.Node {
 	h := histogramProjectionSchema(s)
 	forward := func(extra ...string) []chplan.Projection {
+		// The capacity is a hint on a slice only appended to and read, so
+		// no capacity make accepts changes the plan
+		// (histogram_native_trim_mutation_test.go).
 		names := make([]string, 0, len(carried)+len(extra))
 		for _, c := range carried {
 			names = append(names, c.Alias)
