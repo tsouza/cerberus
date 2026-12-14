@@ -455,11 +455,12 @@ func (h *Handler) handleQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	samples, hdr, err := h.executeInstant(ctx, q, ts, ts, lookback)
+	samples, hdr, held, err := h.executeInstant(ctx, q, ts, ts, lookback)
 	if err != nil {
 		h.respondError(r.Context(), w, err)
 		return
 	}
+	notes := newWireAnnotations(q, held)
 
 	httperr.WriteEngineHeaders(w, hdr)
 	switch expr.Type() {
@@ -468,10 +469,7 @@ func (h *Handler) handleQuery(w http.ResponseWriter, r *http.Request) {
 		// "matrix" with every returned sample at its own timestamp,
 		// grouped per series — the SQL window bound owns sample
 		// membership.
-		writeJSON(w, http.StatusOK, Response{
-			Status: "success",
-			Data:   &QueryData{ResultType: "matrix", Result: truncateSeries(matrixFromSamples(samples), limit)},
-		})
+		writeJSON(w, http.StatusOK, notes.success(&QueryData{ResultType: "matrix", Result: truncateSeries(matrixFromSamples(samples), limit)}))
 		return
 	case promparser.ValueTypeScalar:
 		// Top-level `scalar(<vector>)` / `time()` / scalar arithmetic
@@ -497,17 +495,11 @@ func (h *Handler) handleQuery(w http.ResponseWriter, r *http.Request) {
 		if len(samples) > 0 {
 			value = samples[0].Value
 		}
-		writeJSON(w, http.StatusOK, Response{
-			Status: "success",
-			Data:   &QueryData{ResultType: "scalar", Result: scalarPoint(ts, value)},
-		})
+		writeJSON(w, http.StatusOK, notes.success(&QueryData{ResultType: "scalar", Result: scalarPoint(ts, value)}))
 		return
 	default:
 		result := truncateSeries(toVector(samples, ts), limit)
-		writeJSON(w, http.StatusOK, Response{
-			Status: "success",
-			Data:   &QueryData{ResultType: "vector", Result: result},
-		})
+		writeJSON(w, http.StatusOK, notes.success(&QueryData{ResultType: "vector", Result: result}))
 	}
 }
 
@@ -591,7 +583,7 @@ func appendMatrixPoint(ms *MatrixSample, r chclient.Sample) {
 		return
 	}
 	stamp := float64(r.Timestamp.UnixMilli()) / 1e3
-	ms.Values = append(ms.Values, Sample{stamp, strconv.FormatFloat(r.Value, 'f', -1, 64)})
+	ms.Values = append(ms.Values, Sample{stamp, formatWireFloat(r.Value)})
 }
 
 // maxResolutionPoints caps the returned points per timeseries on a range
@@ -731,6 +723,9 @@ func (h *Handler) handleQueryRange(w http.ResponseWriter, r *http.Request) {
 	})
 	defer closeOriginal()
 
+	// The annotations are the query's, so a route-B retry answers with
+	// the same ones.
+	notes := newWireAnnotations(q, result.Meta.Annotations)
 	drainStart := time.Now()
 	matrixResult, drainErr := matrixFromCursor(result.Cursor, start, end, step)
 	if drainErr == nil {
@@ -742,7 +737,7 @@ func (h *Handler) handleQueryRange(w http.ResponseWriter, r *http.Request) {
 		if result.ObserveDrainOutcome != nil {
 			result.ObserveDrainOutcome(nil)
 		}
-		h.respondRangeMatrix(w, result.Headers, result.Cursor, truncateSeries(matrixResult, limit))
+		h.respondRangeMatrix(w, result.Headers, result.Cursor, truncateSeries(matrixResult, limit), notes)
 		return
 	}
 
@@ -762,7 +757,7 @@ func (h *Handler) handleQueryRange(w http.ResponseWriter, r *http.Request) {
 		retryCtx, retryCancel := context.WithCancel(ctx)
 		defer retryCancel()
 		if retryResult, retried := result.Retry(retryCtx, drainErr); retried {
-			h.respondRangeRetry(w, retryCtx, retryResult, retryCancel, start, end, step, limit)
+			h.respondRangeRetry(w, retryCtx, retryResult, retryCancel, start, end, step, limit, notes)
 			return
 		}
 	}
@@ -782,15 +777,12 @@ func (h *Handler) handleQueryRange(w http.ResponseWriter, r *http.Request) {
 // the test-observable onRangeDrain hook when one is installed, mirroring
 // the eager path's Result.Inspected / Tempo's SearchMetrics.InspectedTraces;
 // nil in production.
-func (h *Handler) respondRangeMatrix(w http.ResponseWriter, hdr map[string]string, cursor chclient.Cursor, result []MatrixSample) {
+func (h *Handler) respondRangeMatrix(w http.ResponseWriter, hdr map[string]string, cursor chclient.Cursor, result []MatrixSample, notes wireAnnotations) {
 	if h.onRangeDrain != nil {
 		h.onRangeDrain(cursor.Inspected())
 	}
 	httperr.WriteEngineHeaders(w, hdr)
-	writeJSON(w, http.StatusOK, Response{
-		Status: "success",
-		Data:   &QueryData{ResultType: "matrix", Result: result},
-	})
+	writeJSON(w, http.StatusOK, notes.success(&QueryData{ResultType: "matrix", Result: result}))
 }
 
 // respondRangeRetry drains the failure-driven route memo's retry cursor
@@ -815,6 +807,7 @@ func (h *Handler) respondRangeRetry(
 	start, end time.Time,
 	step time.Duration,
 	limit int,
+	notes wireAnnotations,
 ) {
 	closeRetry := sync.OnceFunc(func() {
 		if cerr := chclient.CloseCursor(queryCtx, retryResult.Cursor, cancel); cerr != nil {
@@ -829,7 +822,7 @@ func (h *Handler) respondRangeRetry(
 		if retryResult.ObserveDrainOutcome != nil {
 			retryResult.ObserveDrainOutcome(nil)
 		}
-		h.respondRangeMatrix(w, retryResult.Headers, retryResult.Cursor, truncateSeries(retryMatrix, limit))
+		h.respondRangeMatrix(w, retryResult.Headers, retryResult.Cursor, truncateSeries(retryMatrix, limit), notes)
 		return
 	}
 	if retryResult.ObserveDrainOutcome != nil {
@@ -996,7 +989,7 @@ func requireNonEmptyMatcher(matchers []*labels.Matcher) error {
 // pair Prometheus uses for both scalar and matrix sample wire shapes,
 // matching the format toVector + the matrix pivot already use.
 func scalarPoint(ts time.Time, v float64) Sample {
-	return Sample{float64(ts.UnixMilli()) / 1e3, strconv.FormatFloat(v, 'f', -1, 64)}
+	return Sample{float64(ts.UnixMilli()) / 1e3, formatWireFloat(v)}
 }
 
 // scalarMatrix builds the matrix shape for a scalar evaluated over a
@@ -1089,7 +1082,7 @@ func (h *Handler) executeRangeStreaming(
 // instant-exclusive — the range-vector name-drop guard reaches it from
 // query_range as well, so both this literal and executeRangeStreaming's own
 // carry it.
-func (h *Handler) executeInstant(ctx context.Context, query string, start, end time.Time, lookback time.Duration) ([]chclient.Sample, map[string]string, error) {
+func (h *Handler) executeInstant(ctx context.Context, query string, start, end time.Time, lookback time.Duration) ([]chclient.Sample, map[string]string, []engine.Annotation, error) {
 	l := &lang{
 		Parser:                 h.parser,
 		Schema:                 h.Schema,
@@ -1106,7 +1099,7 @@ func (h *Handler) executeInstant(ctx context.Context, query string, start, end t
 		return h.Engine.Query(h.withSampleDrainBudget(ctx), l, query)
 	})
 	if err != nil {
-		return nil, nil, classifyEngineError(err)
+		return nil, nil, nil, classifyEngineError(err)
 	}
 	h.Logger.Debug("cerberus query", "promql", telemetry.SanitizeForLog(query), "sql", res.SQL, "args", telemetry.SanitizeArgsForLog(res.Args))
 	// Engine times the execute stage uniformly; surface that to the
@@ -1121,7 +1114,7 @@ func (h *Handler) executeInstant(ctx context.Context, query string, start, end t
 	if h.onInstantDrain != nil {
 		h.onInstantDrain(res.Inspected)
 	}
-	return res.Samples, res.Headers, nil
+	return res.Samples, res.Headers, res.Meta.Annotations, nil
 }
 
 // promMaxSamplesMessage is upstream Prometheus's exact wire message for
@@ -2230,7 +2223,7 @@ func toVector(samples []chclient.Sample, ts time.Time) []VectorSample {
 			hs := histogramSample(ts, l.histogram)
 			vs.Histogram = &hs
 		} else {
-			vs.Value = &Sample{stamp, strconv.FormatFloat(l.value, 'f', -1, 64)}
+			vs.Value = &Sample{stamp, formatWireFloat(l.value)}
 		}
 		out[l.position] = vs
 	}

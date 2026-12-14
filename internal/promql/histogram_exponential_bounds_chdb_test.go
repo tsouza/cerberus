@@ -122,24 +122,29 @@ func TestGoLog2Expr_ChDB_MatchesMathLog2(t *testing.T) {
 }
 
 // TestExponentialBoundExpr_ChDB_MatchesReference holds exponentialBoundExpr
-// to ExponentialBucketBound, itself held to the reference's iterator, bit
-// for bit, for every schema the reference defines and indices on both sides
-// of zero.
+// to the bounds the reference's own bucket iterator reports, bit for bit,
+// for every schema from OTel's coarsest to the reference's finest: indices
+// on both sides of zero and the buckets at each end of the schema's range,
+// the top bucket of regular numbers (upper bound math.MaxFloat64), the
+// buckets just below it, whose bounds are 2^1023 and above, and the +Inf
+// bucket past it.
 func TestExponentialBoundExpr_ChDB_MatchesReference(t *testing.T) {
 	const (
-		minSchema = -4
-		firstIdx  = -60
-		lastIdx   = 60
+		firstIdx = -60
+		lastIdx  = 60
 	)
 	var want []float64
 	var inputs []map[string]chplan.Expr
-	for schema := int32(minSchema); schema <= maxExponentialSchema; schema++ {
-		for idx := int32(firstIdx); idx <= lastIdx; idx++ {
-			want = append(want, ExponentialBucketBound(idx, schema))
-			inputs = append(inputs, map[string]chplan.Expr{
-				mirrorProbeScale: hvInt(int64(schema)),
-				mirrorProbeIndex: hvCall(chplan.FnToInt64, hvInt(int64(idx))),
-			})
+	for schema := int32(otelMinScale); schema <= referenceMaxSchema; schema++ {
+		first, last := exponentialIndexRange(schema)
+		for _, span := range [][2]int32{{first, first + edgeBuckets}, {firstIdx, lastIdx}, {last - edgeBuckets, last}} {
+			for _, b := range referenceLadder(t, schema, span[0], span[1], false) {
+				want = append(want, b.Upper)
+				inputs = append(inputs, map[string]chplan.Expr{
+					mirrorProbeScale: hvInt(int64(schema)),
+					mirrorProbeIndex: hvCall(chplan.FnToInt64, hvInt(int64(b.Index))),
+				})
+			}
 		}
 	}
 	table := exponentialBoundsTableExpr()

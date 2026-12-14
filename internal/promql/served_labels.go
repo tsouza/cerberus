@@ -173,9 +173,8 @@ func servedLabelPairsExpr(attrs, name chplan.Expr) chplan.Expr {
 // field at keyPos) are adjacent, the first entry of each run of equal keys:
 // the one at position 1 and every one whose key differs from the key before
 // it, which arrives as the entries' keys shifted one place right: an empty
-// key before them all, the last one dropped, so the shifted array is as long
-// as the entries — empty for a row with no labels, which arrayFilter
-// requires.
+// key pushed in front and the last key popped, as many keys as entries for
+// every length, none included.
 func firstOfEachKey(sorted chplan.Expr, param string, keyPos int64, at func(string, int64) chplan.Expr) chplan.Expr {
 	bound := &chplan.BareIdent{Name: param}
 	keysOf := &chplan.FuncCall{Fn: chplan.FnArrayMap, Args: []chplan.Expr{
@@ -183,10 +182,7 @@ func firstOfEachKey(sorted chplan.Expr, param string, keyPos int64, at func(stri
 		bound,
 	}}
 	previous := &chplan.FuncCall{Fn: chplan.FnArrayPopBack, Args: []chplan.Expr{
-		&chplan.FuncCall{Fn: chplan.FnArrayConcat, Args: []chplan.Expr{
-			&chplan.FuncCall{Fn: chplan.FnArray, Args: []chplan.Expr{&chplan.InlineString{V: ""}}},
-			keysOf,
-		}},
+		&chplan.FuncCall{Fn: chplan.FnArrayPushFront, Args: []chplan.Expr{keysOf, &chplan.InlineString{V: ""}}},
 	}}
 	return letExpr(param, sorted, &chplan.FuncCall{Fn: chplan.FnArrayFilter, Args: []chplan.Expr{
 		&chplan.Lambda{Params: []string{servedEntryParam, servedPrevParam, servedOrdinalParam}, Body: &chplan.Binary{

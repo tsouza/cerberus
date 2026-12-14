@@ -22,7 +22,8 @@ import (
 //     schema;
 //   - every other operand pairing (float/float, float/histogram,
 //     histogram/histogram) drops the sample with an incompatible-types
-//     info annotation;
+//     info annotation, which ClickHouse finds pairs for
+//     ([recordTrimInfos]);
 //   - two scalar operands fail the query with `operator "</" not allowed
 //     for Scalar operations` (scalarBinop's panic, recovered by the
 //     engine as an execution error).
@@ -140,10 +141,11 @@ func trimJoinKeepsName(match chplan.VectorMatch, card chplan.VectorCard) bool {
 // still carries histogram rows — a live mixed relation, or a histogram
 // plan no recognizer named — has those rows trimmed by the right operand
 // ([trimHistogramRows]) and its float rows dropped. Every other pairing
-// drops its samples, so the answer is the vector operand(s), lowered so
-// their own errors surface, with every row filtered out. Reference also
-// attaches an incompatible-types info annotation to a dropped sample,
-// which cerberus has no wire channel for.
+// drops its samples, so the answer is the empty vector: the operands are
+// lowered so their own errors surface, and the plan reads none of them
+// ([emptyVectorFold]). The incompatible-sample-types infos reference
+// attaches to the dropped pairs are conditions of the query's annotation
+// statement ([recordTrimInfos]), which reads the operands instead.
 func lowerTrimBinary(b *parser.BinaryExpr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	lhsScalar, rhsScalar := isScalarTypedOperand(b.LHS), isScalarTypedOperand(b.RHS)
 	if lhsScalar && rhsScalar {
@@ -165,11 +167,9 @@ func lowerTrimBinary(b *parser.BinaryExpr, s schema.Metrics, ctx lowerCtx) (chpl
 	if err != nil {
 		return nil, err
 	}
-	if lhs == nil {
-		return &chplan.Filter{Input: rhs, Predicate: &chplan.LitBool{V: false}}, nil
-	}
-	if !mixedRowsNeedPreparation(lhs) && liveSampleKind(lhs) != chplan.SampleKindHistogram {
-		return &chplan.Filter{Input: lhs, Predicate: &chplan.LitBool{V: false}}, nil
+	recordTrimInfos(ctx, b, lhs, rhs, s)
+	if lhs == nil || (!mixedRowsNeedPreparation(lhs) && liveSampleKind(lhs) != chplan.SampleKindHistogram) {
+		return emptyVectorFold(s, ctx)
 	}
 	return trimHistogramRows(lhs, rhs, point, b, s, ctx)
 }
@@ -193,7 +193,7 @@ func trimHistogramRows(lhs, rhs chplan.Node, point chplan.Expr, b *parser.Binary
 		return nil, err
 	}
 	if liveSampleKind(rhs) == chplan.SampleKindHistogram {
-		return &chplan.Filter{Input: histograms, Predicate: &chplan.LitBool{V: false}}, nil
+		return emptyVectorFold(s, ctx)
 	}
 	floats, err := trimSampleRows(rhs, mixedDiscriminatorFloat, trimForwarded(s.MetricNameColumn, s.AttributesColumn, s.TimestampColumn, s.ValueColumn), s)
 	if err != nil {
@@ -244,31 +244,33 @@ func trimSampleRows(node chplan.Node, kind int64, cols []chplan.Projection, s sc
 
 // trimOverMixedExpHistogramSetOp recognises `(<h> or <f>) (</|>/)
 // <scalar>`: a trim operator whose left operand is a mixed
-// float/histogram `or` and whose right operand is a scalar.
-func trimOverMixedExpHistogramSetOp(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (setOp *parser.BinaryExpr, upper bool, point parser.Expr, ok bool) {
+// float/histogram `or` and whose right operand is a scalar. It returns the
+// `or` and the trim.
+func trimOverMixedExpHistogramSetOp(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (setOp, trim *parser.BinaryExpr, ok bool) {
 	b, isBin := unwrapBinaryExpr(expr)
 	if !isBin || !isTrimOp(b.Op) || !isScalarTypedOperand(b.RHS) || isScalarTypedOperand(b.LHS) {
-		return nil, false, nil, false
+		return nil, nil, false
 	}
 	inner, matched := mixedExpHistogramSetOp(b.LHS, s, ctx)
 	if !matched {
-		return nil, false, nil, false
+		return nil, nil, false
 	}
-	return inner, b.Op == parser.TRIM_UPPER, b.RHS, true
+	return inner, b, true
 }
 
 // lowerTrimOverMixedExpHistogramSetOp lowers the shape
 // [trimOverMixedExpHistogramSetOp] recognised.
-func lowerTrimOverMixedExpHistogramSetOp(setOp *parser.BinaryExpr, upper bool, pointExpr parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
+func lowerTrimOverMixedExpHistogramSetOp(setOp, trim *parser.BinaryExpr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	inner, err := lowerMixedExpHistogramSetOp(setOp, s, ctx)
 	if err != nil {
 		return nil, err
 	}
-	point, err := lowerScalarArg(pointExpr, s, ctx)
+	point, err := lowerScalarArg(trim.RHS, s, ctx)
 	if err != nil {
 		return nil, err
 	}
-	return trimMixedPlan(inner, upper, point, s)
+	recordTrimInfos(ctx, trim, inner, nil, s)
+	return trimMixedPlan(inner, trim.Op == parser.TRIM_UPPER, point, s)
 }
 
 // trimMixedPlanUnderPolicy authorizes the scalar-trim family's
