@@ -161,13 +161,14 @@ func lowerExpHistogramSetOpOperand(expr parser.Expr, s schema.Metrics, ctx lower
 }
 
 // expHistogramForwardingSetOp reports whether expr is an `and`/`unless`
-// whose LHS is histogram-valued and whose RHS is not — the shape
-// [expHistogramSetOp] leaves out. `and`/`unless` forward exactly the LEFT
-// side's rows verbatim (promql/engine.go's VectorAnd / VectorUnless keep
-// an LHS sample whose signature does, or does not, appear on the RHS); the
-// RHS contributes only its label signatures, so its value type never
-// reaches the output and the result is histogram-valued whatever the RHS
-// is. Because the LHS test is [isExpHistogramValuedShape] itself, which
+// whose LHS is histogram-valued, whatever its RHS. Both recognizer chains
+// try [expHistogramSetOp] first, so this one answers for the shapes that
+// one leaves out, an RHS holding floats. `and`/`unless` forward exactly
+// the LEFT side's rows verbatim (promql/engine.go's VectorAnd /
+// VectorUnless keep an LHS sample whose signature does, or does not,
+// appear on the RHS); the RHS contributes only its label signatures, so
+// its value type never reaches the output and the result is
+// histogram-valued whatever the RHS is. Because the LHS test is [isExpHistogramValuedShape] itself, which
 // lists this shape, an arbitrarily deep chain like `((a and b) and c)
 // unless d` is recognised level by level (cerberus issue #2571).
 //
@@ -193,10 +194,11 @@ func expHistogramForwardingSetOp(expr parser.Expr, s schema.Metrics, ctx lowerCt
 
 // lowerExpHistogramForwardingSetOp lowers the shape
 // [expHistogramForwardingSetOp] recognised through the ordinary [lower]
-// dispatcher, whose set-op lowering ([lowerVectorSetOp]) lowers the histogram-valued LHS through
-// [lowerExpHistogramSetOpOperand] and the RHS through whichever lowering
-// its own shape takes, and publishes the LHS's histogram row shape
-// ([chplan.VectorSetOp.Histogram]) for the semi- or anti-join.
+// dispatcher. Its set-op lowering ([lowerVectorSetOp]) lowers the
+// histogram-valued LHS through [lowerExpHistogramSetOpOperand] and the RHS
+// through whichever lowering its own shape takes, and publishes the LHS's
+// histogram row shape ([chplan.VectorSetOp.Histogram]) for the semi- or
+// anti-join.
 func lowerExpHistogramForwardingSetOp(b *parser.BinaryExpr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	node, err := lower(b, s, ctx)
 	if err != nil {
