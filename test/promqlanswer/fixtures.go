@@ -190,9 +190,214 @@ var SortOrderQueries = []string{
 // lookback of the samples.
 var SortOrderEval = Start.Add(30 * time.Second)
 
-// SortOrderRuns is how many times each sort query is asked: the order must be
-// the same answer on every run, not on one lucky run.
-const SortOrderRuns = 5
+// SortOrderRuns is how many times each order pin asks its query: the order
+// must be the same answer on every run, not on one lucky run. A vector
+// written in Go map iteration order matches a fixed order of three or more
+// series on one run at most about one time in three, so twenty runs all
+// agreeing by chance is below one in three billion.
+const SortOrderRuns = 20
+
+// rangeQuery reports whether a query asked with step is a range query,
+// whose matrix the Prometheus engine sorts by label set: the series order
+// is then part of the answer. An instant vector's order is part of it only
+// where a sort function defines it.
+func rangeQuery(step time.Duration) bool { return step > 0 }
+
+// ResultOrderSeries are the float series the result-order pins read, each
+// with one sample a minute from Start through ResultOrderRangeEnd: dotted
+// attribute names (the issue's `http.route` / `team.name` series, plus one
+// whose value ties another's), a series with no label but its name, and the
+// label names `a` and `a0`, which order differently by label set than by
+// their joined `name=value` text. The reference engine returns equal values
+// in the order its series were created, so the series are listed in the
+// order of their answered label sets.
+var ResultOrderSeries = []Series{
+	{"orderbare", map[string]string{}, false, []float64{2, 2, 2}, nil},
+	{"orderbare", map[string]string{"a": "1"}, false, []float64{2, 2, 2}, nil},
+	{"orderbare", map[string]string{"a": "1", "b": "x"}, false, []float64{5, 5, 5}, nil},
+	{"orderbare", map[string]string{"a": "10"}, false, []float64{3, 3, 3}, nil},
+	{"orderbare", map[string]string{"a": "9"}, false, []float64{3, 3, 3}, nil},
+	{"orderbare", map[string]string{"a0": "1"}, false, []float64{2, 2, 2}, nil},
+	{"orderdot", map[string]string{"http.route": "/orders", "team.name": "api"}, false, []float64{2, 2, 2}, nil},
+	{"orderdot", map[string]string{"http.route": "/users", "team.name": "api"}, false, []float64{1, 1, 1}, nil},
+	{"orderdot", map[string]string{"http.route": "/users", "team.name": "ops"}, false, []float64{2, 2, 2}, nil},
+	{"orderdot", map[string]string{"http.route": "/users", "team.name": "web"}, false, []float64{4, 4, 4}, nil},
+}
+
+// ResultOrderHistograms are the native histogram series the result-order
+// pins read, listed in the order of their answered label sets: two share a
+// `job`, so a sort on it falls through to the label set, and one carries a
+// dotted attribute name.
+var ResultOrderHistograms = []HistogramSeries{
+	{"order_exp_hist", map[string]string{"job": "a"}, []ExpHistogram{{Count: 3, Sum: 1.5, Buckets: []uint64{1, 2}}, {Count: 3, Sum: 1.5, Buckets: []uint64{1, 2}}, {Count: 3, Sum: 1.5, Buckets: []uint64{1, 2}}}},
+	{"order_exp_hist", map[string]string{"job": "a", "x.y": "1"}, []ExpHistogram{{Count: 5, Sum: 4, Buckets: []uint64{2, 3}}, {Count: 5, Sum: 4, Buckets: []uint64{2, 3}}, {Count: 5, Sum: 4, Buckets: []uint64{2, 3}}}},
+	{"order_exp_hist", map[string]string{"job": "b"}, []ExpHistogram{{Count: 7, Sum: 9, Buckets: []uint64{3, 4}}, {Count: 7, Sum: 9, Buckets: []uint64{3, 4}}, {Count: 7, Sum: 9, Buckets: []uint64{3, 4}}}},
+}
+
+// ResultOrderQueries are the queries whose series order is part of the
+// answer, each asked as an instant query at SortOrderEval and as a range
+// query from SortOrderEval to ResultOrderRangeEnd: the sort functions over
+// dotted names, label-less series, an aggregation with a label-less group,
+// several metrics and native histograms, and plain selectors, whose range
+// matrix Prometheus sorts by label set.
+var ResultOrderQueries = []string{
+	`sort(orderdot)`,
+	`sort_desc(orderdot)`,
+	`sort_by_label(orderdot, "http_route")`,
+	`sort_by_label_desc(orderdot, "http_route")`,
+	`sort_by_label(orderdot, "team_name", "http_route")`,
+	`sort_by_label_desc(orderdot, "http_route", "team_name")`,
+	`sort(orderbare)`,
+	`sort_desc(orderbare)`,
+	`sort_by_label(orderbare)`,
+	`sort_by_label_desc(orderbare)`,
+	`sort(sum by (a) (orderbare))`,
+	`sort_desc(sum by (a) (orderbare))`,
+	`sort_desc({__name__=~"orderbare|orderdot"})`,
+	`sort_by_label(order_exp_hist, "job")`,
+	`sort_by_label_desc(order_exp_hist, "job")`,
+	`sort_by_label(order_exp_hist)`,
+	`orderbare`,
+	`order_exp_hist`,
+}
+
+// ResultOrderMatrixQueries are matrix-typed instant queries, whose matrix
+// the Prometheus engine sorts by label set as it does a range query's.
+var ResultOrderMatrixQueries = []string{
+	`orderbare[3m]`,
+	`order_exp_hist[3m]`,
+}
+
+// LabelLessSortQueries are sort-function queries over vectors whose series
+// carry no label at all, asked as an instant and as a range query: the
+// label-set tie key must answer them, not fail on an empty label set.
+var LabelLessSortQueries = []string{
+	`sort(vector(1))`,
+	`sort_desc(vector(1))`,
+	`sort(vector(1) * 2)`,
+	`sort_by_label(vector(1), "a")`,
+	`sort_by_label_desc(vector(1))`,
+	`sort(sum(orderbare))`,
+}
+
+// ResultOrderRangeEnd is the end of the result-order range queries, which
+// step every SampleStep from SortOrderEval.
+var ResultOrderRangeEnd = SortOrderEval.Add(2 * SampleStep)
+
+// ResultOrderInserts renders the INSERTs seeding the result-order series.
+func ResultOrderInserts() []string {
+	return append(Inserts(ResultOrderSeries), HistogramInserts(ResultOrderHistograms)...)
+}
+
+// AssertResultOrderMatchesPrometheus asks server every result-order query
+// SortOrderRuns times, instant and range, and every matrix-typed query
+// SortOrderRuns times, and requires the Prometheus engine's answer in the
+// engine's order on every run. A plain selector's instant vector has no
+// defined order, so its instant answer is compared as a set. Every
+// label-less sort query, instant and range, must answer the engine's
+// samples too.
+func AssertResultOrderMatchesPrometheus(t *testing.T, server *httptest.Server) {
+	t.Helper()
+	reference := append(OracleSeries(ResultOrderSeries), OracleHistogramSeries(ResultOrderHistograms)...)
+	ask := func(t *testing.T, query string, start, end time.Time, step time.Duration, inOrder bool) {
+		t.Helper()
+		want := ReferenceAnswer(t, reference, query, start, end, step)
+		if len(want) < 2 {
+			t.Fatalf("%s: the reference engine answers %d samples — an order needs at least two", query, len(want))
+		}
+		for range SortOrderRuns {
+			AssertSameAnswer(t, query, HandlerAnswer(t, server, query, start, end, step), want, inOrder)
+		}
+	}
+	for _, query := range ResultOrderQueries {
+		t.Run(query+"/instant", func(t *testing.T) {
+			ask(t, query, SortOrderEval, SortOrderEval, 0, strings.HasPrefix(query, "sort"))
+		})
+		t.Run(query+"/range", func(t *testing.T) {
+			ask(t, query, SortOrderEval, ResultOrderRangeEnd, SampleStep, true)
+		})
+	}
+	for _, query := range ResultOrderMatrixQueries {
+		t.Run(query, func(t *testing.T) {
+			ask(t, query, ResultOrderRangeEnd, ResultOrderRangeEnd, 0, true)
+		})
+	}
+	for _, query := range LabelLessSortQueries {
+		for _, r := range []struct {
+			end  time.Time
+			step time.Duration
+		}{{SortOrderEval, 0}, {ResultOrderRangeEnd, SampleStep}} {
+			t.Run(fmt.Sprintf("%s/step=%s", query, r.step), func(t *testing.T) {
+				want := ReferenceAnswer(t, reference, query, SortOrderEval, r.end, r.step)
+				if len(want) == 0 {
+					t.Fatalf("%s: the reference engine answers no sample — the fixture must exercise the query", query)
+				}
+				AssertSameAnswer(t, query, HandlerAnswer(t, server, query, SortOrderEval, r.end, r.step), want, true)
+			})
+		}
+	}
+}
+
+// HistogramSeries is one seeded native (exponential) histogram series: its
+// metric, its labels and one sample a minute from Start.
+type HistogramSeries struct {
+	metric  string
+	labels  map[string]string
+	samples []ExpHistogram
+}
+
+// ExpHistogram is one exponential histogram sample of scale 0 with no zero
+// or negative buckets: its count, its sum and its positive bucket counts
+// from bucket index 0.
+type ExpHistogram struct {
+	Count   uint64
+	Sum     float64
+	Buckets []uint64
+}
+
+// HistogramInserts renders the INSERTs seeding series into the OTel-CH
+// exponential histogram table.
+func HistogramInserts(series []HistogramSeries) []string {
+	var rows []string
+	for _, s := range series {
+		attrs := Series{labels: s.labels}.attributesLiteral()
+		for i, h := range s.samples {
+			buckets := make([]string, len(h.Buckets))
+			for j, b := range h.Buckets {
+				buckets[j] = strconv.FormatUint(b, 10)
+			}
+			rows = append(rows, fmt.Sprintf("('%s', %s, toDateTime64('%s', 9), %d, %s, 0, 0, 0, [%s], 0, [])",
+				s.metric, attrs, Start.Add(time.Duration(i)*SampleStep).Format("2006-01-02 15:04:05.000"),
+				h.Count, sampleLiteral(h.Sum), strings.Join(buckets, ", ")))
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	return []string{"INSERT INTO otel_metrics_exponential_histogram (MetricName, Attributes, TimeUnix, Count, Sum, Scale, ZeroCount, " +
+		"PositiveOffset, PositiveBucketCounts, NegativeOffset, NegativeBucketCounts) VALUES " + strings.Join(rows, ", ")}
+}
+
+// OracleHistogramSeries renders histogram series for the reference engine,
+// under the label set cerberus answers them with.
+func OracleHistogramSeries(series []HistogramSeries) []oracle.Series {
+	out := make([]oracle.Series, 0, len(series))
+	for _, s := range series {
+		o := oracle.Series{Labels: format.NormalizeLabelMap(format.WithMetricName(s.labels, s.metric))}
+		for i, h := range s.samples {
+			buckets := make([]float64, len(h.Buckets))
+			for j, b := range h.Buckets {
+				buckets[j] = float64(b)
+			}
+			o.Points = append(o.Points, oracle.Point{
+				TMillis:   Start.Add(time.Duration(i) * SampleStep).UnixMilli(),
+				Histogram: &oracle.Histogram{Count: float64(h.Count), Sum: h.Sum, PositiveBuckets: buckets},
+			})
+		}
+		out = append(out, o)
+	}
+	return out
+}
 
 // cumulativeTemporality is OTel's AggregationTemporality value for a
 // cumulative sum.
@@ -203,14 +408,10 @@ const cumulativeTemporality = 2
 func Inserts(series []Series) []string {
 	var gauge, sum []string
 	for _, s := range series {
-		keys := slices.Sorted(maps.Keys(s.labels))
-		pairs := make([]string, 0, len(keys))
-		for _, k := range keys {
-			pairs = append(pairs, fmt.Sprintf("'%s', '%s'", k, s.labels[k]))
-		}
+		attrs := s.attributesLiteral()
 		for i, v := range s.values {
-			row := fmt.Sprintf("('%s', map(%s), toDateTime64('%s', 9), %s",
-				s.metric, strings.Join(pairs, ", "),
+			row := fmt.Sprintf("('%s', %s, toDateTime64('%s', 9), %s",
+				s.metric, attrs,
 				s.sampleTime(i).Format("2006-01-02 15:04:05.000"),
 				sampleLiteral(v))
 			if s.counter {
@@ -228,6 +429,17 @@ func Inserts(series []Series) []string {
 		out = append(out, "INSERT INTO otel_metrics_sum (MetricName, Attributes, TimeUnix, Value, AggregationTemporality, IsMonotonic) VALUES "+strings.Join(sum, ", "))
 	}
 	return out
+}
+
+// attributesLiteral renders s's labels as a ClickHouse map literal, its
+// keys in order.
+func (s Series) attributesLiteral() string {
+	keys := slices.Sorted(maps.Keys(s.labels))
+	pairs := make([]string, 0, len(keys))
+	for _, k := range keys {
+		pairs = append(pairs, fmt.Sprintf("'%s', '%s'", k, s.labels[k]))
+	}
+	return "map(" + strings.Join(pairs, ", ") + ")"
 }
 
 // sampleLiteral renders v as a VALUES literal ClickHouse reads back as v
@@ -271,9 +483,26 @@ CREATE TABLE otel_metrics_sum (
 ) ENGINE=MergeTree ORDER BY (MetricName,Attributes,TimeUnix);
 `
 
+// chDBHistogramTable is the OTel-CH exponential histogram table, for the
+// fixtures that seed native histograms.
+const chDBHistogramTable = `
+CREATE TABLE otel_metrics_exponential_histogram (
+    MetricName String, Attributes Map(String,String), ResourceAttributes Map(String,String) DEFAULT map(),
+    ServiceName String DEFAULT '', TimeUnix DateTime64(9), Count UInt64, Sum Float64, Scale Int32,
+    ZeroCount UInt64, PositiveOffset Int32, PositiveBucketCounts Array(UInt64),
+    NegativeOffset Int32, NegativeBucketCounts Array(UInt64), Flags UInt32 DEFAULT 0
+) ENGINE=MergeTree ORDER BY (MetricName,Attributes,TimeUnix);
+`
+
 // ChDBSeed is chDBTables plus the INSERTs for series.
 func ChDBSeed(series []Series) string {
 	return chDBTables + strings.Join(Inserts(series), ";\n") + ";\n"
+}
+
+// ResultOrderChDBSeed is chDBTables and chDBHistogramTable plus
+// ResultOrderInserts.
+func ResultOrderChDBSeed() string {
+	return chDBTables + chDBHistogramTable + strings.Join(ResultOrderInserts(), ";\n") + ";\n"
 }
 
 // AssertNaNExtremesMatchPrometheus asks server every NaN-extreme query, as
@@ -292,7 +521,7 @@ func AssertNaNExtremesMatchPrometheus(t *testing.T, server *httptest.Server) {
 				if len(want) == 0 {
 					t.Fatalf("%s: the reference engine answers no sample — the fixture must exercise the query", query)
 				}
-				AssertSameAnswer(t, query, HandlerAnswer(t, server, query, NaNExtremeEval, r.end, r.step), want, false)
+				AssertSameAnswer(t, query, HandlerAnswer(t, server, query, NaNExtremeEval, r.end, r.step), want, rangeQuery(r.step))
 			})
 		}
 	}
@@ -352,7 +581,7 @@ func AssertOneInstantRangesMatchPrometheus(t *testing.T, server *httptest.Server
 			if len(want) == 0 {
 				t.Fatalf("%s: the reference engine answers no sample — the fixture must exercise the query", query)
 			}
-			AssertSameAnswer(t, query, HandlerAnswer(t, server, query, OneInstantAt, OneInstantAt, OneInstantStep), want, false)
+			AssertSameAnswer(t, query, HandlerAnswer(t, server, query, OneInstantAt, OneInstantAt, OneInstantStep), want, rangeQuery(OneInstantStep))
 		})
 	}
 }
@@ -413,7 +642,7 @@ func AssertLargeMagnitudeMatchesPrometheus(t *testing.T, server *httptest.Server
 			if len(want) == 0 {
 				t.Fatalf("%s: the reference engine answers no sample — the fixture must exercise the query", c.Query)
 			}
-			AssertSameAnswer(t, c.Query, HandlerAnswer(t, server, c.Query, NaNExtremeEval, c.end(), c.Step), want, false)
+			AssertSameAnswer(t, c.Query, HandlerAnswer(t, server, c.Query, NaNExtremeEval, c.end(), c.Step), want, rangeQuery(c.Step))
 		})
 	}
 }

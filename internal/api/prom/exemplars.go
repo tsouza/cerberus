@@ -334,8 +334,9 @@ func buildExemplarsPredicate(matchers []*labels.Matcher, storedSuffix string, s 
 
 // groupExemplars folds [chclient.ExemplarRow] rows into ExemplarSeries
 // keyed by `(MetricName, Attributes, ServiceName)`. The returned slice
-// is deterministically ordered by the canonical series-key so two runs
-// against the same row set produce identical wire envelopes.
+// is ordered by series label set ([sortSeriesByLabels]), as upstream's
+// exemplar storage sorts its answer, so two runs against the same row set
+// produce identical wire envelopes.
 //
 // row.MetricName is already the reported series name — each arm projects
 // its selector's pinned name there ([exemplarArms]).
@@ -363,7 +364,7 @@ func groupExemplars(rows []chclient.ExemplarRow) []ExemplarSeries {
 		seen      map[string]struct{}
 	}
 	bySeries := map[string]*bucket{}
-	keys := make([]string, 0, len(rows))
+	order := make([]*bucket, 0, len(rows))
 
 	for _, r := range rows {
 		seriesLabels := format.WithMetricName(r.Attributes, r.MetricName)
@@ -382,7 +383,7 @@ func groupExemplars(rows []chclient.ExemplarRow) []ExemplarSeries {
 		if !ok {
 			b = &bucket{labels: seriesLabels, seen: map[string]struct{}{}}
 			bySeries[key] = b
-			keys = append(keys, key)
+			order = append(order, b)
 		}
 		ex := projectExemplar(r)
 		exKey := exemplarKey(r, ex)
@@ -393,15 +394,14 @@ func groupExemplars(rows []chclient.ExemplarRow) []ExemplarSeries {
 		b.exemplars = append(b.exemplars, ex)
 	}
 
-	sort.Strings(keys)
-	out := make([]ExemplarSeries, 0, len(keys))
-	for _, k := range keys {
-		b := bySeries[k]
+	out := make([]ExemplarSeries, 0, len(order))
+	for _, b := range order {
 		out = append(out, ExemplarSeries{
 			SeriesLabels: b.labels,
 			Exemplars:    b.exemplars,
 		})
 	}
+	sortSeriesByLabels(out, func(s ExemplarSeries) map[string]string { return s.SeriesLabels })
 	return out
 }
 

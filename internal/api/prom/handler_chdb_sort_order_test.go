@@ -32,6 +32,19 @@ func TestInstantSortOrder_MatchesPrometheus_ChDB(t *testing.T) {
 	}
 }
 
+// TestResultOrder_MatchesPrometheus_ChDB asks every query whose series order
+// is part of Prometheus's answer — the sort functions over dotted names,
+// label-less series, an aggregation with a label-less group and native
+// histograms, as instant and as range queries, and plain selectors as range
+// and matrix-typed queries — twenty times through the HTTP handler and
+// requires the Prometheus engine's answer, in its order, on every run.
+func TestResultOrder_MatchesPrometheus_ChDB(t *testing.T) {
+	client := chclienttest.NewChDB(t)
+	client.Seed(t, promqlanswer.ResultOrderChDBSeed())
+	server := promqlanswer.Serve(t, prom.New(client, schema.DefaultOTelMetrics(), nil).Mount)
+	promqlanswer.AssertResultOrderMatchesPrometheus(t, server)
+}
+
 // TestNaNExtremes_MatchPrometheus_ChDB answers every max / min reduction over
 // windows and groups whose NaN sample sits first, last or alone, instant and
 // range, and requires the Prometheus engine's answer.

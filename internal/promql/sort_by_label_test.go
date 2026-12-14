@@ -28,7 +28,9 @@ func parseExprExp(t *testing.T, q string) parser.Expr {
 // lowers to a chplan.OrderBy whose keys are the named label-value
 // expressions (MapAccess on the Attributes column) in arg order, all
 // ASC; sort_by_label_desc is identical but DESC. Later labels become
-// additional tie-breaker keys. This is the pure-Go pin that runs in the
+// additional tie-breaker keys, and a last key in the same direction orders
+// series equal on every named label by their whole label set. This is the
+// pure-Go pin that runs in the
 // default `check` lane (no chDB); the order-correctness against
 // reference Prometheus is pinned by the chdb-tagged parity test.
 func TestLowerSortByLabel_OrderKeys(t *testing.T) {
@@ -57,9 +59,10 @@ func TestLowerSortByLabel_OrderKeys(t *testing.T) {
 			if !ok {
 				t.Fatalf("Lower(%q): top node = %T, want *chplan.OrderBy", tc.query, plan)
 			}
-			if len(ob.Keys) != len(tc.wantKeys) {
-				t.Fatalf("Lower(%q): got %d order keys, want %d", tc.query, len(ob.Keys), len(tc.wantKeys))
+			if len(ob.Keys) != len(tc.wantKeys)+1 {
+				t.Fatalf("Lower(%q): got %d order keys, want %d label keys and the label-set key", tc.query, len(ob.Keys), len(tc.wantKeys))
 			}
+			assertLabelSetKey(t, ob.Keys[len(ob.Keys)-1], tc.wantDesc)
 			for i, wantLabel := range tc.wantKeys {
 				k := ob.Keys[i]
 				if k.Desc != tc.wantDesc {
@@ -102,8 +105,8 @@ func TestLowerSortByLabel_MetricNameKey(t *testing.T) {
 		t.Fatalf("Lower: %v", err)
 	}
 	ob, ok := plan.(*chplan.OrderBy)
-	if !ok || len(ob.Keys) != 1 {
-		t.Fatalf("plan = %T with keys; want OrderBy with 1 key", plan)
+	if !ok || len(ob.Keys) != 2 {
+		t.Fatalf("plan = %T with keys; want OrderBy with the label key and the label-set key", plan)
 	}
 	inner := unwrapNaturalSortKey(t, ob.Keys[0].Expr)
 	col, ok := inner.(*chplan.ColumnRef)
@@ -138,26 +141,45 @@ func unwrapNaturalSortKey(t *testing.T, e chplan.Expr) chplan.Expr {
 
 // TestLowerSortByLabel_NoLabel pins the single-argument acceptance
 // relaxed for #1783. Reference Prometheus type-checks sort_by_label's
-// label list as variadic-from-zero and answers `sort_by_label(v)` by
-// running funcSortByLabel's stable sort with a zero comparator — i.e.
-// input order, unchanged. Cerberus mirrors that by lowering to the inner
-// plan verbatim, with no chplan.OrderBy wrapper: an ORDER BY on no key
-// would be a different (and in ClickHouse, unstable) contract.
+// label list as variadic-from-zero and answers `sort_by_label(v)` through
+// funcSortByLabel's comparator, which with no label names falls through to
+// its final labels.Compare: the vector ordered by label set, descending for
+// sort_by_label_desc. Cerberus lowers it to an OrderBy on the label-set key
+// alone.
 func TestLowerSortByLabel_NoLabel(t *testing.T) {
 	s := schema.DefaultOTelMetrics()
 
-	for _, q := range []string{
-		`sort_by_label(http_requests)`,
-		`sort_by_label_desc(http_requests)`,
+	for _, c := range []struct {
+		query string
+		desc  bool
+	}{
+		{`sort_by_label(http_requests)`, false},
+		{`sort_by_label_desc(http_requests)`, true},
 	} {
-		expr := parseExprExp(t, q)
+		expr := parseExprExp(t, c.query)
 		plan, err := promql.Lower(context.Background(), expr, s)
 		if err != nil {
-			t.Fatalf("Lower(%q): %v", q, err)
+			t.Fatalf("Lower(%q): %v", c.query, err)
 		}
-		if ob, ok := plan.(*chplan.OrderBy); ok {
-			t.Fatalf("Lower(%q) = *chplan.OrderBy with %d keys, want the inner plan unwrapped", q, len(ob.Keys))
+		ob, ok := plan.(*chplan.OrderBy)
+		if !ok || len(ob.Keys) != 1 {
+			t.Fatalf("Lower(%q) = %T, want an OrderBy on the label-set key alone", c.query, plan)
 		}
+		assertLabelSetKey(t, ob.Keys[0], c.desc)
+	}
+}
+
+// assertLabelSetKey fails unless key is the whole-label-set key in the
+// direction desc names: the served (name, value) pair array, bound once
+// and read through arrayElement, never a natural-sort key over one label.
+func assertLabelSetKey(t *testing.T, key chplan.OrderKey, desc bool) {
+	t.Helper()
+	if key.Desc != desc {
+		t.Errorf("label-set key: Desc=%v, want %v", key.Desc, desc)
+	}
+	call, ok := key.Expr.(*chplan.FuncCall)
+	if !ok || call.Fn != chplan.FnArrayElement {
+		t.Fatalf("label-set key = %T (%v), want the arrayElement-bound served label pairs", key.Expr, key.Expr)
 	}
 }
 
