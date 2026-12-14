@@ -135,12 +135,11 @@ type predictEvalPoint struct {
 
 // predictEvalRegression answers what Prometheus's predict_linear forecasts
 // over points, predictEvalHorizon seconds past the evaluation instant, at
-// every evaluation instant. It transcribes linearRegression
-// (promql/functions.go:2307) and funcPredictLinear's
-// `slope*duration + intercept` (promql/functions.go:2399) of
-// github.com/prometheus/prometheus v0.316.0, the go.mod replace's
-// tsouza/prometheus v0.316.0-cerberus-parser.2, with the evaluation instant
-// as the intercept time. The test asserts it equals the engine bit for bit.
+// every evaluation instant. It transcribes linearRegression and
+// funcPredictLinear's `slope*duration + intercept`, both in promql's
+// functions.go of github.com/prometheus/prometheus v0.316.0 (the go.mod
+// replace's tsouza/prometheus v0.316.0-cerberus-parser.2), with the
+// evaluation instant as the intercept time. The test asserts it equals the engine bit for bit.
 func predictEvalRegression(points ...predictEvalPoint) predictEvalAnswer {
 	return func(at time.Time) (float64, bool) {
 		var n, sumX, cX, sumY, cY, sumXY, cXY, sumX2, cX2 float64
