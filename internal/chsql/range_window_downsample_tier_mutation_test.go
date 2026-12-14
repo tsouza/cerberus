@@ -11,7 +11,7 @@ import (
 )
 
 // This file pins range_window_downsample_tier.go's emission against the
-// gremlins mutation lane (phase2-other, scope ./internal/chsql). Before it
+// gremlins mutation lane (scope ./internal/chsql). Before it
 // the file's only tests were `//go:build chdb` and
 // `//go:build integration` roundtrips plus
 // chplan_ir_discriminates_test.go, which asserts only that the tier plan and
