@@ -100,9 +100,8 @@ func lowerPredictLinear(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.
 		shiftPredictLinearIntercept(rw, offsetMillisExpr(anchor.Offset))
 	case gridBroadcast:
 		// The sample window stays pinned, but Prometheus fits it again at
-		// each request-grid evaluation instant. Broadcast the window's
-		// samples and fit them at every step.
-		return wrapRangeWindowAtBroadcast(rw, ctx, s, nil, predictLinearBroadcastValue(rw)), nil
+		// each request-grid evaluation instant.
+		return wrapPredictLinearAtBroadcast(rw, ctx, s, nil), nil
 	case gridSingleAnchor:
 		// A range evaluation of one instant keeps any strategy its one-step
 		// grid takes (lowerCtx.rangeInstantWindow).
@@ -124,15 +123,29 @@ func lowerPredictLinear(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.
 	return ctx.lowerers.PredictLinear.LowerPredictLinear(rw, s), nil
 }
 
-// predictLinearPairsColumn is the column a broadcast predict_linear window
-// projects its samples under.
-const predictLinearPairsColumn = "predict_pairs"
+// Columns of a broadcast predict_linear: the pinned window's samples, and
+// one (evaluation instant, forecast) point of the request grid.
+const (
+	predictLinearPairsColumn = "predict_pairs"
+	predictLinearPointColumn = "predict_point"
+)
 
-// predictLinearBroadcastValue asks the pinned predict_linear window rw to
-// project its samples, and returns the forecast at each request-grid
-// evaluation instant: Prometheus's regression over those samples fitted with
-// that instant as the intercept time, read rw's horizon past it.
-func predictLinearBroadcastValue(rw *chplan.RangeWindow) chplan.Expr {
+// Positions in a predict_linear grid point (chplan.FnPromPredictLinearGrid).
+const (
+	predictLinearPointAnchor   = 1
+	predictLinearPointForecast = 2
+)
+
+// wrapPredictLinearAtBroadcast broadcasts an `@`-pinned predict_linear
+// window rw across the request's step grid, as [wrapRangeWindowAtBroadcast]
+// broadcasts any other pinned range function, with the same output columns.
+// The window's samples stay pinned, but Prometheus fits them again at every
+// evaluation instant, with that instant as the intercept time, so each step
+// forecasts from its own fit rather than sharing one value: rw projects its
+// samples, and chplan.FnPromPredictLinearGrid fits them at every grid
+// instant in one pass per series. name is projected as the MetricName
+// column, or nil to omit it.
+func wrapPredictLinearAtBroadcast(rw *chplan.RangeWindow, ctx lowerCtx, s schema.Metrics, name chplan.Expr) chplan.Node {
 	rw.PredictLinearPairsColumn = predictLinearPairsColumn
 	var horizon chplan.Expr
 	if len(rw.ScalarExprs) == 1 {
@@ -140,11 +153,42 @@ func predictLinearBroadcastValue(rw *chplan.RangeWindow) chplan.Expr {
 	} else {
 		horizon = &chplan.LitFloat{V: rw.Scalars[0]}
 	}
-	return &chplan.FuncCall{Fn: chplan.FnPromPredictLinear, Args: []chplan.Expr{
+	points := &chplan.FuncCall{Fn: chplan.FnPromPredictLinearGrid, Args: []chplan.Expr{
 		&chplan.ColumnRef{Name: predictLinearPairsColumn},
-		&chplan.ColumnRef{Name: chplan.RangeWindowAnchorColumn},
 		horizon,
+		&chplan.LitInt{V: ctx.start.UnixNano()},
+		&chplan.LitInt{V: ctx.end.UnixNano()},
+		&chplan.LitInt{V: ctx.step.Nanoseconds()},
 	}}
+	inner := make([]chplan.Projection, 0, 3)
+	outer := make([]chplan.Projection, 0, 5)
+	if name != nil {
+		inner = append(inner, chplan.Projection{Expr: name, Alias: s.MetricNameColumn})
+		outer = append(outer, chplan.Projection{Expr: &chplan.ColumnRef{Name: s.MetricNameColumn}, Alias: s.MetricNameColumn})
+	}
+	inner = append(inner,
+		chplan.Projection{Expr: &chplan.ColumnRef{Name: s.AttributesColumn}, Alias: s.AttributesColumn},
+		chplan.Projection{
+			Expr:  &chplan.FuncCall{Fn: chplan.FnArrayJoin, Args: []chplan.Expr{points}},
+			Alias: predictLinearPointColumn,
+		})
+	point := func(pos int64) chplan.Expr {
+		return &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{
+			&chplan.ColumnRef{Name: predictLinearPointColumn}, &chplan.LitInt{V: pos},
+		}}
+	}
+	outer = append(
+		outer,
+		chplan.Projection{Expr: &chplan.ColumnRef{Name: s.AttributesColumn}, Alias: s.AttributesColumn},
+		chplan.Projection{Expr: point(predictLinearPointAnchor), Alias: chplan.RangeWindowAnchorColumn},
+		chplan.Projection{Expr: point(predictLinearPointAnchor), Alias: s.TimestampColumn},
+		chplan.Projection{Expr: point(predictLinearPointForecast), Alias: s.ValueColumn},
+	)
+	return &chplan.Project{
+		Roles:       metricRoles(s),
+		Input:       &chplan.Project{Input: rw, Projections: inner},
+		Projections: outer,
+	}
 }
 
 // instantPredictLinearShift returns the milliseconds from the right edge of

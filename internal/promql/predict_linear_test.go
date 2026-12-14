@@ -170,31 +170,52 @@ func TestLower_PredictLinear_PinnedRangeUsesGridEvalAnchor(t *testing.T) {
 	if !ok {
 		t.Fatalf("plan = %T, want *chplan.Project", plan)
 	}
-	joined, ok := project.Input.(*chplan.CrossJoin)
+	inner, ok := project.Input.(*chplan.Project)
 	if !ok {
-		t.Fatalf("project input = %T, want *chplan.CrossJoin", project.Input)
+		t.Fatalf("project input = %T, want the grid points' *chplan.Project", project.Input)
 	}
-	if _, ok := joined.Left.(*chplan.StepGrid); !ok {
-		t.Fatalf("cross-join left = %T, want *chplan.StepGrid", joined.Left)
-	}
-	rw, ok := joined.Right.(*chplan.RangeWindow)
+	rw, ok := inner.Input.(*chplan.RangeWindow)
 	if !ok {
-		t.Fatalf("cross-join right = %T, want *chplan.RangeWindow", joined.Right)
+		t.Fatalf("grid points' input = %T, want *chplan.RangeWindow", inner.Input)
 	}
 	if rw.PredictLinearPairsColumn == "" {
 		t.Fatal("pinned predict_linear window does not expose its samples")
 	}
-	var value chplan.Expr
-	for _, projection := range project.Projections {
-		if projection.Alias == s.ValueColumn {
-			value = projection.Expr
-			break
+	projected := func(p *chplan.Project, alias string) chplan.Expr {
+		for _, projection := range p.Projections {
+			if projection.Alias == alias {
+				return projection.Expr
+			}
+		}
+		t.Fatalf("no %q projection in %v", alias, p.Projections)
+		return nil
+	}
+	// Each row is one grid point: the request grid's every evaluation
+	// instant, with the pinned samples fitted there.
+	var points *chplan.FuncCall
+	for _, projection := range inner.Projections {
+		if join, ok := projection.Expr.(*chplan.FuncCall); ok && join.Fn == chplan.FnArrayJoin {
+			points, _ = join.Args[0].(*chplan.FuncCall)
+			pointColumn := projection.Alias
+			for alias, pos := range map[string]int64{chplan.RangeWindowAnchorColumn: 1, s.TimestampColumn: 1, s.ValueColumn: 2} {
+				want := &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{
+					&chplan.ColumnRef{Name: pointColumn}, &chplan.LitInt{V: pos},
+				}}
+				if got := projected(project, alias); !got.Equal(want) {
+					t.Errorf("%s = %s, want %s", alias, got, want)
+				}
+			}
 		}
 	}
-	call, ok := value.(*chplan.FuncCall)
-	if !ok || call.Fn != chplan.FnPromPredictLinear || !exprReadsColumn(value, chplan.RangeWindowAnchorColumn) ||
-		!exprReadsColumn(value, rw.PredictLinearPairsColumn) {
-		t.Fatalf("broadcast value %s does not fit %q at %q", value, rw.PredictLinearPairsColumn, chplan.RangeWindowAnchorColumn)
+	want := &chplan.FuncCall{Fn: chplan.FnPromPredictLinearGrid, Args: []chplan.Expr{
+		&chplan.ColumnRef{Name: rw.PredictLinearPairsColumn},
+		&chplan.LitFloat{V: 600},
+		&chplan.LitInt{V: start.UnixNano()},
+		&chplan.LitInt{V: end.UnixNano()},
+		&chplan.LitInt{V: time.Minute.Nanoseconds()},
+	}}
+	if points == nil || !points.Equal(want) {
+		t.Fatalf("grid points = %v, want arrayJoin(%s)", points, want)
 	}
 }
 

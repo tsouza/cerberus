@@ -133,11 +133,10 @@ type RangeWindow struct {
 
 	// PredictLinearPairsColumn asks the predict_linear emitter to project
 	// the window's (timestamp, value) pairs beside its value. The pinned-range
-	// lowering broadcasts the fixed window across the request grid and fits
-	// it again at every eval step through FnPromPredictLinear, because
-	// Prometheus fits the regression with each step's evaluation instant as
-	// the intercept time even though an absolute @ modifier keeps the input
-	// window fixed.
+	// lowering fits the fixed window again at every step of the request grid
+	// through FnPromPredictLinearGrid, because Prometheus fits the regression
+	// with each step's evaluation instant as the intercept time even though
+	// an absolute @ modifier keeps the input window fixed.
 	PredictLinearPairsColumn string
 
 	// PredictLinearInterceptShift is the Int64 count of milliseconds from the

@@ -1492,10 +1492,10 @@ func lowerOuterRangeFnOverSubquery(
 			broadcastName = &chplan.LitString{V: ""}
 		}
 		if rw.Func == fnPredictLinear {
-			// Broadcast the pinned window's samples and fit them at each
-			// request-grid evaluation instant, as the pinned-matrix arm of
-			// [lowerPredictLinear] does.
-			value = predictLinearBroadcastValue(rw)
+			// Fit the pinned window at each request-grid evaluation
+			// instant, as the pinned-matrix arm of [lowerPredictLinear]
+			// does.
+			return wrapPredictLinearAtBroadcast(rw, ctx, s, broadcastName), nil
 		}
 		return wrapRangeWindowAtBroadcast(rw, ctx, s, broadcastName, value), nil
 	case rangeMode:
