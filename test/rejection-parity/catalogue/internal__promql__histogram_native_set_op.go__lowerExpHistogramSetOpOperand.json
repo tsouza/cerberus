@@ -4,7 +4,8 @@
       "head": "promql",
       "site": "internal/promql/histogram_native_set_op.go:lowerExpHistogramSetOpOperand#9d51e668",
       "message": "promql: internal invariant violated: exp-histogram set-op operand matched no known histogram-valued shape for %v",
-      "class": "",
+      "class": "internal",
+      "rationale": "Every caller passes an operand isExpHistogramValuedShape has already accepted: lowerExpHistogramSetOp both sides of a pair expHistogramSetOp matched, lowerVectorSetOpOperand and lowerMixedJoinLeg behind their own isExpHistogramValuedShape guards, and lowerMixedExpHistogramOperands the side oneSideHistogramOr found histogram-valued, re-derived with the same isExpHistogramValuedShape predicate. isExpHistogramValuedShape and lowerExpHistogramValuedShape walk the same recognizer list, so the re-dispatch here cannot report unmatched.",
       "evidence": {
         "guard": [
           "past returning if err != nil",
@@ -15,6 +16,16 @@
           "lowerMixedExpHistogramOperands",
           "lowerMixedJoinLeg",
           "lowerVectorSetOpOperand"
+        ],
+        "cited": [
+          "expHistogramSetOp",
+          "isExpHistogramValuedShape",
+          "lowerExpHistogramSetOp",
+          "lowerExpHistogramValuedShape",
+          "lowerMixedExpHistogramOperands",
+          "lowerMixedJoinLeg",
+          "lowerVectorSetOpOperand",
+          "oneSideHistogramOr"
         ]
       }
     },
@@ -22,7 +33,8 @@
       "head": "promql",
       "site": "internal/promql/histogram_native_set_op.go:lowerExpHistogramSetOpOperand#c8a2e9af",
       "message": "promql: internal invariant violated: exp-histogram set-op operand lowering published %s sample kind (%T), want histogram",
-      "class": "",
+      "class": "internal",
+      "rationale": "This helper has just received matched=true from lowerExpHistogramValuedShape for the same operand. Its matched producers are HistogramProjection plans, histogram-flagged VectorSetOp plans, and the forwarding set op lowerExpHistogramForwardingSetOp already checks for SampleKindHistogram; all publish the histogram row schema, so a different kind can only result from an internal lowerer violating that postcondition.",
       "evidence": {
         "guard": [
           "past returning if err != nil",
@@ -34,6 +46,10 @@
           "lowerMixedExpHistogramOperands",
           "lowerMixedJoinLeg",
           "lowerVectorSetOpOperand"
+        ],
+        "cited": [
+          "lowerExpHistogramForwardingSetOp",
+          "lowerExpHistogramValuedShape"
         ]
       }
     }
