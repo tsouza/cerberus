@@ -160,99 +160,53 @@ func lowerExpHistogramSetOpOperand(expr parser.Expr, s schema.Metrics, ctx lower
 	return node, nil
 }
 
-// isExpHistogramForwardedThroughSetOp reports whether expr is an
-// `and`/`unless` binary expression whose LHS is histogram-valued —
-// directly ([isExpHistogramValuedShape]) or, recursively, itself another
-// `and`/`unless` forwarding one, so an arbitrarily deep chain like
-// `((a and b) and c) and d` is recognised the same as a single-level
-// `a and b` (cerberus issue #2571).
+// expHistogramForwardingSetOp reports whether expr is an `and`/`unless`
+// whose LHS is histogram-valued, whatever its RHS. Both recognizer chains
+// try [expHistogramSetOp] first, so this one answers for the shapes that
+// one leaves out, an RHS holding floats. `and`/`unless` forward exactly
+// the LEFT side's rows verbatim (promql/engine.go's VectorAnd /
+// VectorUnless keep an LHS sample whose signature does, or does not,
+// appear on the RHS); the RHS contributes only its label signatures, so
+// its value type never reaches the output and the result is
+// histogram-valued whatever the RHS is. Because the LHS test is [isExpHistogramValuedShape] itself, which
+// lists this shape, an arbitrarily deep chain like `((a and b) and c)
+// unless d` is recognised level by level (cerberus issue #2571).
 //
-// `and`/`unless` always forward exactly the LEFT side's rows verbatim —
-// the right side's value type never reaches the output, only its label
-// signature is used to filter (see [lowerVectorSetOp]'s own doc comment
-// and its `Histogram: leftHistogram` return) — so only the LHS matters
-// here; a histogram-valued RHS with a non-histogram LHS does NOT make
-// the `and`/`unless` itself histogram-valued, and this predicate
-// correctly answers false for that shape. `or` is deliberately excluded:
-// it unions rather than forwards one side, so a nested `or`'s own
-// histogram-valued-ness is decided by its lowered row type through
-// [chplan.LiveSampleKind] ([chplan.SampleKindHistogram] when
-// [expHistogramSetOp] matched both arms, [chplan.SampleKindMixed] when
-// [mixedExpHistogramSetOp] matched — both already
-// recognised by their own existing static checks) rather than by this
-// LHS-forwarding predicate.
-//
-// This is deliberately a SEPARATE predicate from
-// [isExpHistogramValuedShape] rather than a new branch inside it:
-// [isExpHistogramValuedShape] is paired 1:1 with
-// [lowerExpHistogramValuedShape] (see that function's own doc comment on
-// why the pairing must stay exhaustive), which has no lowering branch for
-// an `and`/`unless` whose RHS is NOT itself histogram-valued — only
-// [expHistogramSetOp]'s BOTH-sides-histogram shape is wired there. The
-// shape this predicate recognises instead already lowers correctly
-// through the ORDINARY [lower] dispatcher: binary.go's [lowerVectorSetOp]
-// computes its own Histogram/Mixed output flags from each operand's
-// ACTUAL lowered [chplan.LiveSampleKind], not from a static recognizer,
-// so an `and`/`unless` whose LHS operand recursively resolves to
-// [chplan.SampleKindHistogram] (via THIS SAME recursion inside
-// [lowerVectorSetOpOperand], or directly via
-// [lowerExpHistogramSetOpOperand]) already publishes HistogramRowShape
-// itself with no extra plumbing — this predicate exists purely so
-// [mixedExpHistogramSetOp] / [lowerMixedExpHistogramOperands] can SEE
-// that fact before lowering, the same way they already see a directly
-// histogram-valued operand via [isExpHistogramValuedShape].
-func isExpHistogramForwardedThroughSetOp(expr parser.Expr, s schema.Metrics, ctx lowerCtx) bool {
+// Registered in both [isExpHistogramValuedShape] and
+// [lowerExpHistogramValuedShape], so every wrapper that reads a
+// histogram-valued argument — a float-only function or a scalar binop
+// dropping the histogram, a scaling binop or unary operator keeping it, an
+// aggregation, a further set operation, a mixed `or` arm — sees the
+// forwarded histogram the same way it sees a bare selector (cerberus
+// issue #4800). `or` is excluded: it unions both sides, so a histogram LHS
+// over a float RHS is a mixed relation ([mixedExpHistogramSetOp]), not a
+// histogram-valued one.
+func expHistogramForwardingSetOp(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (*parser.BinaryExpr, bool) {
 	b, isBin := unwrapBinaryExpr(expr)
 	if !isBin || (b.Op != parser.LAND && b.Op != parser.LUNLESS) {
-		return false
+		return nil, false
 	}
-	return isExpHistogramValuedShape(b.LHS, s, ctx) || isExpHistogramForwardedThroughSetOp(b.LHS, s, ctx)
+	if !isExpHistogramValuedShape(b.LHS, s, ctx) {
+		return nil, false
+	}
+	return b, true
 }
 
-// isExpHistogramValuedOrForwarded reports whether expr is EITHER of the
-// two shapes [lowerExpHistogramValuedOrForwardedOperand] below can lower
-// to a histogram-shaped node: directly histogram-valued
-// ([isExpHistogramValuedShape]) or an `and`/`unless` forwarding one
-// ([isExpHistogramForwardedThroughSetOp]). Shared by
-// [mixedExpHistogramSetOp] and [lowerMixedExpHistogramOperands]
-// (histogram_native_mixed_or.go) so both stay in sync on which side of a
-// mixed `or` is the histogram side — see cerberus issue #2571.
-func isExpHistogramValuedOrForwarded(expr parser.Expr, s schema.Metrics, ctx lowerCtx) bool {
-	return isExpHistogramValuedShape(expr, s, ctx) || isExpHistogramForwardedThroughSetOp(expr, s, ctx)
-}
-
-// lowerExpHistogramValuedOrForwardedOperand lowers expr as the
-// histogram-valued side of a mixed `or` construction
-// ([lowerMixedExpHistogramOperands], histogram_native_mixed_or.go),
-// accepting both shapes [isExpHistogramValuedOrForwarded] recognises:
-//
-//   - A shape [isExpHistogramValuedShape] already recognised — routed
-//     through [lowerExpHistogramSetOpOperand] unchanged, exactly as
-//     before cerberus issue #2571.
-//   - An `and`/`unless` chain forwarding a histogram-valued LHS
-//     ([isExpHistogramForwardedThroughSetOp], cerberus issue #2571) —
-//     routed through the ordinary [lower] dispatcher instead:
-//     binary.go's [lowerVectorSetOp] already resolves this shape
-//     correctly on its own (its Histogram output flag is computed from
-//     the ACTUAL lowered [chplan.LiveSampleKind] of its Left operand, not a
-//     static recognizer — see that function's doc comment), so no
-//     dedicated lowering machinery is needed here, only this
-//     recognition plus the same row-shape assertion
-//     [lowerExpHistogramSetOpOperand] already applies.
-func lowerExpHistogramValuedOrForwardedOperand(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
-	if isExpHistogramValuedShape(expr, s, ctx) {
-		return lowerExpHistogramSetOpOperand(expr, s, ctx)
-	}
-	if !isExpHistogramForwardedThroughSetOp(expr, s, ctx) {
-		return nil, fmt.Errorf("promql: internal invariant violated: mixed exp-histogram operand matched neither isExpHistogramValuedShape nor isExpHistogramForwardedThroughSetOp for %v", expr)
-	}
-	node, err := lower(expr, s, ctx)
+// lowerExpHistogramForwardingSetOp lowers the shape
+// [expHistogramForwardingSetOp] recognised through the ordinary [lower]
+// dispatcher. Its set-op lowering ([lowerVectorSetOp]) lowers the
+// histogram-valued LHS through [lowerExpHistogramSetOpOperand] and the RHS
+// through whichever lowering its own shape takes, and publishes the LHS's
+// histogram row shape ([chplan.VectorSetOp.Histogram]) for the semi- or
+// anti-join.
+func lowerExpHistogramForwardingSetOp(b *parser.BinaryExpr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
+	node, err := lower(b, s, ctx)
 	if err != nil {
 		return nil, err
 	}
 	if kind := node.RowType().SampleKind(); kind != chplan.SampleKindHistogram {
 		return nil, fmt.Errorf(
-			"promql: internal invariant violated: exp-histogram-forwarding set-op operand lowering published %s sample kind (%T), want histogram",
+			"promql: internal invariant violated: exp-histogram-forwarding set-op lowering published %s sample kind (%T), want histogram",
 			kind, node,
 		)
 	}

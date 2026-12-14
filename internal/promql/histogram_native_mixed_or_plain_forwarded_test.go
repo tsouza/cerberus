@@ -14,7 +14,9 @@ import (
 // a pre-release audit finding: vectorPlainArithmeticOverMixedExpHistogramSetOp
 // / comparisonVectorPlainOverMixedExpHistogramSetOp guarded their "plain
 // side" argument with the narrower isExpHistogramValuedShape instead of
-// the wider isExpHistogramValuedOrForwarded (cerberus issue #2571) that
+// a predicate that also sees an and/unless-forwarded histogram (cerberus
+// issue #2571, now [expHistogramForwardingSetOp] inside
+// isExpHistogramValuedShape itself) — the predicate that
 // mixedExpHistogramSetOp/lowerMixedExpHistogramOperands use precisely so
 // they can see an and/unless-forwarded histogram-valued operand.
 //

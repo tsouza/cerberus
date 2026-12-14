@@ -3,6 +3,7 @@
   "head": "prometheus-unquoted-names",
   "bucket": "0d",
   "cases": [
+    "(demo_latency_exp_hist unless demo_num_cpus) + 2",
     "1 % time()",
     "1 <= bool time()",
     "avg by(instance, type) (demo_memory_usage_bytes)",

@@ -388,11 +388,9 @@ func expHistogramRecognizers() []expHistogramRecognizer {
 		{"isExpHistogramDroppingShape", func(e parser.Expr, s schema.Metrics, c lowerCtx) string {
 			return tup(isExpHistogramDroppingShape(e, s, c))
 		}},
-		{"isExpHistogramValuedOrForwarded", func(e parser.Expr, s schema.Metrics, c lowerCtx) string {
-			return tup(isExpHistogramValuedOrForwarded(e, s, c))
-		}},
-		{"isExpHistogramForwardedThroughSetOp", func(e parser.Expr, s schema.Metrics, c lowerCtx) string {
-			return tup(isExpHistogramForwardedThroughSetOp(e, s, c))
+		{"expHistogramForwardingSetOp", func(e parser.Expr, s schema.Metrics, c lowerCtx) string {
+			v0, ok := expHistogramForwardingSetOp(e, s, c)
+			return tup(v0, ok)
 		}},
 		{"selectFnHistogramPreservingSubquery", func(e parser.Expr, s schema.Metrics, c lowerCtx) string {
 			v0, ok := selectFnHistogramPreservingSubquery(e, s, c)
