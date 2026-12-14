@@ -1,0 +1,19 @@
+{
+  "entries": [
+    {
+      "head": "promql",
+      "site": "internal/promql/histogram_native_set_op.go:lowerExpHistogramForwardingSetOp#7d997f33",
+      "message": "promql: internal invariant violated: exp-histogram-forwarding set-op lowering published %s sample kind (%T), want histogram",
+      "class": "",
+      "evidence": {
+        "guard": [
+          "past returning if err != nil",
+          "if kind := node.RowType().SampleKind(); kind != chplan.SampleKindHistogram"
+        ],
+        "callers": [
+          "lowerExpHistogramValuedShape"
+        ]
+      }
+    }
+  ]
+}
