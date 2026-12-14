@@ -308,15 +308,8 @@ func (c *Client) Query(ctx context.Context, query string, args ...any) ([]chclie
 			// does, so the harness normalises them itself. Production
 			// binds concrete types against the emitter's pinned CH
 			// types instead — see internal/chclient/cursor.go.
-			cells := make([]any, histogramColumnCount)
-			dest := []any{&name, &attrsJSON, (*chclient.SampleTime)(&ts), &value}
-			for i := range cells {
-				dest = append(dest, &cells[i])
-			}
-			if err := rows.Scan(dest...); err != nil {
-				return nil, fmt.Errorf("chclienttest: scan: %w", err)
-			}
-			if err := requireHistogramCellTypes(cells); err != nil {
+			cells, err := scanHistogramCells(rows, []any{&name, &attrsJSON, (*chclient.SampleTime)(&ts), &value})
+			if err != nil {
 				return nil, err
 			}
 			decoded, err := histogramFromCells(cells)
@@ -333,17 +326,9 @@ func (c *Client) Query(ctx context.Context, query string, args ...any) ([]chclie
 			// Parquet-driver reason, and read the discriminator through
 			// it too — chDB hands a UInt8 back as its own native
 			// integer type rather than a Go bool.
-			cells := make([]any, histogramColumnCount)
 			var discriminator any
-			dest := []any{&name, &attrsJSON, (*chclient.SampleTime)(&ts), &value}
-			for i := range cells {
-				dest = append(dest, &cells[i])
-			}
-			dest = append(dest, &discriminator)
-			if err := rows.Scan(dest...); err != nil {
-				return nil, fmt.Errorf("chclienttest: scan: %w", err)
-			}
-			if err := requireHistogramCellTypes(cells); err != nil {
+			cells, err := scanHistogramCells(rows, []any{&name, &attrsJSON, (*chclient.SampleTime)(&ts), &value}, &discriminator)
+			if err != nil {
 				return nil, err
 			}
 			isHistogramRow, err := cellFloat(discriminator, mixedDiscriminatorColumn)
@@ -908,6 +893,28 @@ func histogramFromCells(cells []any) (*chclient.HistogramValue, error) {
 		NegativeOffset:       negOffset,
 		NegativeBucketCounts: negBuckets,
 	}, nil
+}
+
+// scanHistogramCells scans one row of the histogram-valued or mixed
+// layout: the sample destinations, then the nine histogram cells into
+// `any`, then any trailing destinations. It holds the cells to the
+// types the production scan binds ([requireHistogramCellTypes]) before
+// returning them.
+func scanHistogramCells(rows *sql.Rows, sample []any, trailing ...any) ([]any, error) {
+	cells := make([]any, histogramColumnCount)
+	dest := make([]any, 0, len(sample)+len(cells)+len(trailing))
+	dest = append(dest, sample...)
+	for i := range cells {
+		dest = append(dest, &cells[i])
+	}
+	dest = append(dest, trailing...)
+	if err := rows.Scan(dest...); err != nil {
+		return nil, fmt.Errorf("chclienttest: scan: %w", err)
+	}
+	if err := requireHistogramCellTypes(cells); err != nil {
+		return nil, err
+	}
+	return cells, nil
 }
 
 // requireHistogramCellTypes fails a row whose histogram cells do not carry
