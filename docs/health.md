@@ -63,7 +63,9 @@ Content-Type: application/json
   pool. The ping is capped at 1 second.
 - When `CERBERUS_AUTO_CREATE_SCHEMA=true`, also waits for the startup
   hook that bootstraps the OTel ClickHouse tables to have completed at
-  least once.
+  least once. It does not wait for a `MetricName` retype's mutation, nor
+  for the `ALTER`s the hook holds back until that mutation finishes
+  (`/info`'s `clickhouse.metricNameRetypesPending`).
 - Holds readiness while the ClickHouse capability set in force came from a
   **failed** probe (the process resolved its features against the supported
   floor because the server was not answering yet); the re-probe lifts it
@@ -146,7 +148,8 @@ Content-Type: application/json
     "unsupportedNodes": 0,
     "reachable": true,
     "breaker": "closed",
-    "schemaReady": true
+    "schemaReady": true,
+    "metricNameRetypesPending": []
   },
   "optimizations": {
     "selection": "auto,columnar_result_decode",
@@ -226,6 +229,11 @@ Live fields, re-read on every request:
   `"half-open"`.
 - `clickhouse.schemaReady` — schema provisioned and the auto-create hook
   complete (or disabled).
+- `clickhouse.metricNameRetypesPending` — the `ReplicatedMergeTree` metrics
+  tables whose catalog projections, skip index and statistics the schema
+  apply holds back until a `MetricName` retype's mutation finishes on every
+  host ([Operations](operations.md#repairing-mixed-metricname-types)); `[]`
+  when none. The schema is ready while a table is listed here.
 - `clickhouse.serverVersion` — resolved server version: the full build
   `<major>.<minor>.<patch>.<build>` the server reports (`26.3.17.56`) — the
   lowest across every node the version probe reaches

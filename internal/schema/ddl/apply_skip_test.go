@@ -18,16 +18,24 @@ import (
 // supplies the rest of the interface (never called here).
 type recordingConn struct {
 	driver.Conn
-	execs                 []string
-	bodyTextIndexCount    uint64
-	queryRowErr           error
-	metricNameTypes       map[string]string
-	metricNameEngines     map[string]string
+	execs              []string
+	bodyTextIndexCount uint64
+	queryRowErr        error
+	metricNameTypes    map[string]string
+	metricNameEngines  map[string]string
+	// otherHostTypes are MetricName types a second host reports.
+	otherHostTypes        map[string]string
 	metricNameProjections map[string][]string
 	metricNameIndexes     map[string][]string
-	queryErr              error // fails every MetricName probe
-	execErr               map[string]error
-	queries               int // MetricName probes made
+	// metricNameMutating is what the MetricName mutation probe reports for
+	// its first mutatingReads reads; later reads report no mutation.
+	metricNameMutating map[string][]string
+	mutatingReads      int
+	mutationReads      int
+	queryErr           error // fails every MetricName probe
+	execErr            map[string]error
+	queries            int // MetricName probes made
+	queryLog           []string
 }
 
 func (r *recordingConn) Exec(_ context.Context, query string, _ ...any) error {
@@ -46,13 +54,26 @@ func (r *recordingConn) Query(_ context.Context, query string, _ ...any) (driver
 		return &stringRows{}, nil
 	}
 	r.queries++
+	r.queryLog = append(r.queryLog, query)
 	if r.queryErr != nil {
 		return nil, r.queryErr
 	}
 	rows := &stringRows{}
 	switch {
+	case strings.Contains(query, "`mutations`"):
+		r.mutationReads++
+		if r.mutationReads <= r.mutatingReads {
+			for table, reasons := range r.metricNameMutating {
+				for _, reason := range reasons {
+					rows.rows = append(rows.rows, []string{table, reason})
+				}
+			}
+		}
 	case strings.Contains(query, "`columns`"):
 		for table, typ := range r.metricNameTypes {
+			rows.rows = append(rows.rows, []string{table, typ})
+		}
+		for table, typ := range r.otherHostTypes {
 			rows.rows = append(rows.rows, []string{table, typ})
 		}
 	case strings.Contains(query, "`data_skipping_indices`"):
