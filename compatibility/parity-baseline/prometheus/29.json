@@ -3,6 +3,7 @@
   "head": "prometheus",
   "bucket": "29",
   "cases": [
+    "(demo_latency_exp_hist and on(instance) demo_num_cpus) * 2",
     "avg_over_time(demo_memory_usage_bytes[1h])",
     "avg_over_time(demo_memory_usage_bytes[5m] offset 5m)",
     "avg_over_time({__name__=~\"demo_disk_usage_bytes|demo_disk_total_bytes\"}[15s]) * 2",

@@ -129,6 +129,17 @@ func (a *admission) walk(node parser.Expr, call *parser.Call, inMatrix bool) {
 	case *parser.StepInvariantExpr:
 		a.walk(n.Expr, nil, false)
 	case *parser.NumberLiteral, *parser.StringLiteral:
+	case *parser.DurationExpr:
+		// Refused on purpose. The parser builds a duration expression only
+		// inside a range, a subquery step or an offset, and stores it in
+		// the RangeExpr, StepExpr or OriginalOffsetExpr field Durations
+		// reads, never as a node of the expression tree: outside those
+		// positions it reads duration literals as numbers and `+`, `(...)`,
+		// `max_of(...)` or `step()` as a binary operation, parentheses or a
+		// call. Prometheus's engine has no evaluation of a duration
+		// expression node either; it fails on one as an unhandled
+		// expression type.
+		a.refuse(fmt.Errorf("promql: cerberus cannot answer a duration expression as a node of the expression tree (%s)", n))
 	default:
 		a.refuse(fmt.Errorf("promql: cerberus cannot answer a %T node (%s)", node, node))
 	}

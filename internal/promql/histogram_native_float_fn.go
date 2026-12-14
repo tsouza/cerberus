@@ -170,6 +170,10 @@ func lowerExpHistogramValuedShape(expr parser.Expr, s schema.Metrics, ctx lowerC
 		plan, err := lowerExpHistogramSetOp(b, s, ctx)
 		return plan, true, err
 	}
+	if b, ok := expHistogramForwardingSetOp(expr, s, ctx); ok {
+		plan, err := lowerExpHistogramForwardingSetOp(b, s, ctx)
+		return plan, true, err
+	}
 	return nil, false, nil
 }
 

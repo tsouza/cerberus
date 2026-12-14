@@ -308,13 +308,9 @@ func (c *Client) Query(ctx context.Context, query string, args ...any) ([]chclie
 			// does, so the harness normalises them itself. Production
 			// binds concrete types against the emitter's pinned CH
 			// types instead — see internal/chclient/cursor.go.
-			cells := make([]any, histogramColumnCount)
-			dest := []any{&name, &attrsJSON, (*chclient.SampleTime)(&ts), &value}
-			for i := range cells {
-				dest = append(dest, &cells[i])
-			}
-			if err := rows.Scan(dest...); err != nil {
-				return nil, fmt.Errorf("chclienttest: scan: %w", err)
+			cells, err := scanHistogramCells(rows, []any{&name, &attrsJSON, (*chclient.SampleTime)(&ts), &value})
+			if err != nil {
+				return nil, err
 			}
 			decoded, err := histogramFromCells(cells)
 			if err != nil {
@@ -330,15 +326,10 @@ func (c *Client) Query(ctx context.Context, query string, args ...any) ([]chclie
 			// Parquet-driver reason, and read the discriminator through
 			// it too — chDB hands a UInt8 back as its own native
 			// integer type rather than a Go bool.
-			cells := make([]any, histogramColumnCount)
 			var discriminator any
-			dest := []any{&name, &attrsJSON, (*chclient.SampleTime)(&ts), &value}
-			for i := range cells {
-				dest = append(dest, &cells[i])
-			}
-			dest = append(dest, &discriminator)
-			if err := rows.Scan(dest...); err != nil {
-				return nil, fmt.Errorf("chclienttest: scan: %w", err)
+			cells, err := scanHistogramCells(rows, []any{&name, &attrsJSON, (*chclient.SampleTime)(&ts), &value}, &discriminator)
+			if err != nil {
+				return nil, err
 			}
 			isHistogramRow, err := cellFloat(discriminator, mixedDiscriminatorColumn)
 			if err != nil {
@@ -903,6 +894,77 @@ func histogramFromCells(cells []any) (*chclient.HistogramValue, error) {
 		NegativeBucketCounts: negBuckets,
 	}, nil
 }
+
+// scanHistogramCells scans one row of the histogram-valued or mixed
+// layout: the sample destinations, then the nine histogram cells into
+// `any`, then any trailing destinations. It holds the cells to the
+// types the production scan binds ([requireHistogramCellTypes]) before
+// returning them.
+func scanHistogramCells(rows *sql.Rows, sample []any, trailing ...any) ([]any, error) {
+	cells := make([]any, histogramColumnCount)
+	dest := make([]any, 0, len(sample)+len(cells)+len(trailing))
+	dest = append(dest, sample...)
+	for i := range cells {
+		dest = append(dest, &cells[i])
+	}
+	dest = append(dest, trailing...)
+	if err := rows.Scan(dest...); err != nil {
+		return nil, fmt.Errorf("chclienttest: scan: %w", err)
+	}
+	if err := requireHistogramCellTypes(cells); err != nil {
+		return nil, err
+	}
+	return cells, nil
+}
+
+// requireHistogramCellTypes fails a row whose histogram cells do not carry
+// the ClickHouse types the production scanner binds: Float64 for the counts,
+// the sum and the zero threshold, Int32 for the scale and the two bucket
+// offsets ([chplan.HistogramProjection]'s pinned output contract). The
+// production scanner binds one typed destination per column and rejects a
+// mismatch on every row, whichever sample kind the row carries; chdb-go hands
+// each cell back at its column's own Go width, so the same mismatch is
+// visible here before [histogramFromCells] normalises the values. A mixed
+// row's histogram cells are checked whether or not its discriminator marks
+// it a histogram. The two bucket arrays are not checked: chdb-go hands an
+// array back as its text rendering or as []any, which carries no element
+// type.
+func requireHistogramCellTypes(cells []any) error {
+	if len(cells) != histogramColumnCount {
+		return fmt.Errorf("chclienttest: histogram row has %d cells, want %d", len(cells), histogramColumnCount)
+	}
+	for i, column := range histogramCellColumns {
+		var ok bool
+		switch i {
+		case histogramScaleCell, histogramPositiveOffsetCell, histogramNegativeOffsetCell:
+			_, ok = cells[i].(int32)
+		case histogramPositiveBucketsCell, histogramNegativeBucketsCell:
+			ok = true
+		default:
+			_, ok = cells[i].(float64)
+		}
+		if !ok {
+			return fmt.Errorf("chclienttest: %s is %T, which the response scanner does not read", column, cells[i])
+		}
+	}
+	return nil
+}
+
+// histogramCellColumns names the nine histogram cells in the positional
+// order [histogramFromCells] reads them.
+var histogramCellColumns = [histogramColumnCount]string{
+	"HistogramCount", "HistogramSum", "HistogramScale", "HistogramZeroThreshold", "HistogramZeroCount",
+	"HistogramPositiveOffset", "HistogramPositiveBucketCounts", "HistogramNegativeOffset", "HistogramNegativeBucketCounts",
+}
+
+// The positions in [histogramCellColumns] of the cells that are not Float64.
+const (
+	histogramScaleCell           = 2
+	histogramPositiveOffsetCell  = 5
+	histogramPositiveBucketsCell = 6
+	histogramNegativeOffsetCell  = 7
+	histogramNegativeBucketsCell = 8
+)
 
 // cellFloat coerces one driver-native numeric cell to float64.
 //
