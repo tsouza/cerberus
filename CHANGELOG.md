@@ -64,11 +64,11 @@ All notable changes to cerberus will be documented in this file. The format roug
   - A trim over a mixed float-and-histogram operand, such as `(h or f) </ 3`, evaluates that operand twice: once to trim its histograms and once for the info (#4841).
   - A histogram trimmed by a float raises no info, and reads and runs what it did.
 - **Exact native-histogram `histogram_quantile` and `histogram_fraction` cost more query analysis (#4808); accepted under the maintainer's standing directive on 2026-12-14.** The exact bound and Go log2 / exp2 mirrors add expressions ClickHouse analyses per query: 0.41 s against 0.07 s for an instant `histogram_quantile` on 26.3. Measured over 500 native histograms holding two hours at 15 s (`origin/main` → this release, latency median of 3 runs, peak memory):
-  - Instant `histogram_quantile(0.5, h)`: on 26.3, 0.14 s → 0.32 s (2.2×) idle and 0.31 s → 0.70 s under load, 21 MB → 30 MB. On 26.8, 0.17 s → 0.24 s, 15 MB → 24 MB.
+  - Instant `histogram_quantile(0.5, h)`: on 26.3, 0.14 s → 0.32 s (2.2×) idle and 0.31 s → 0.70 s under load, 21 MB → 30 MB; `histogram_quantile(0.9, h)` 0.14 s → 0.33 s (2.3×). On 26.8, 0.17 s → 0.24 s, 15 MB → 24 MB.
   - Range `histogram_quantile(0.5, h)` at a 60 s step: on 26.3, 0.68 s → 1.26 s, 147 MB → 152 MB. On 26.8, 0.92 s → 1.11 s, 136 MB → 137 MB.
   - `histogram_fraction(2, 3, h)`: instant on 26.3 0.10 s → 0.16 s and on 26.8 0.12 s → 0.12 s. Range at 60 s on 26.3 0.62 s → 1.13 s, 132 MB → 175 MB, and on 26.8 0.93 s → 0.99 s, 124 MB → 169 MB.
   - A trim (`h </ 3`) reads the same bound mirror and runs within 1.5× of `origin/main` on 26.3 and faster on 26.8.
-  - `histogram_quantile` over `rate(h[5m])` and over `sum(rate(h[5m]))` across the two hours exceeds the 1 GiB per-query cap on both versions. This release reaches that 422 in 1.3 to 2.0 times the time on 26.3.
+  - `histogram_quantile` over `rate(h[5m])` and over `sum(rate(h[5m]))` across the two hours exceeds the 1 GiB per-query cap on both versions. This release reaches that 422 in 1.3 to 2.8 times the time on 26.3, and within 1.02 times on 26.8.
 
 ### Performance
 
