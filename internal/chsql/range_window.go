@@ -491,19 +491,13 @@ func validateRangeWindowBeyond(r *chplan.RangeWindow) error {
 
 // emitRangeWindowPredictLinear emits SQL for `predict_linear(v[range], t)`.
 //
-// The samples in the window become two parallel arrays: `xs` (the
-// per-sample offset from the anchor, in seconds; numbers grow more
-// negative as you go further back in time) and `ys` (the values).
-// ClickHouse's `simpleLinearRegression(x, y)` returns the
-// `(slope, intercept)` tuple of the least-squares fit. The predicted
-// value at horizon `t` seconds past the anchor is therefore
-// `intercept + slope * t`.
+// The window's samples are fitted by Prometheus's own linearRegression with
+// the window's anchor as the intercept time ([predictLinearRegressionFrag]),
+// and the predicted value at horizon `t` seconds past the anchor is
+// `intercept + slope * t`, funcPredictLinear's `slope*duration + intercept`.
 //
 // PromQL semantics: < 2 samples in the window → drop the series (Prom
 // emits NaN; we mirror that with `nan`).
-//
-// The `t` scalar binds as a placeholder argument; range_seconds is
-// only used for the x-axis scale.
 func (e *emitter) emitRangeWindowPredictLinear(r *chplan.RangeWindow) error {
 	// The horizon t arrives either as a literal (Scalars) or as a
 	// computed expression (ScalarExprs — `predict_linear(v[r],
@@ -526,17 +520,7 @@ func (e *emitter) emitRangeWindowPredictLinear(r *chplan.RangeWindow) error {
 	// per-sample x-offset (the seconds from anchor to sample_ts) is
 	// computed against the anchor of THIS row, not r.End.
 	writer := func(anchor Frag) Frag {
-		// arrayMap to derive xs (seconds from anchor) and ys (values).
-		// window_pairs is Array(Tuple(DateTime64(9), Float64)).
-		//
-		// CH's `simpleLinearRegression(x, y)` is an aggregate — it
-		// rejects raw arrays at the call site (ILLEGAL_TYPE_OF_ARGUMENT).
-		// `arrayReduce('simpleLinearRegression', xs, ys)` is the idiom
-		// for applying an aggregate to parallel array columns
-		// row-by-row, matching the per-series shape the window-array
-		// path produces. Mirrors the stddev_over_time / quantile_over_time
-		// emit paths in this file.
-		slr := windowPairsSLRFrag(anchor)
+		slr := predictLinearRegressionFrag(anchor)
 		intercept := Call("tupleElement", slr, InlineLit(int64(2)))
 		slope := Call("tupleElement", slr, InlineLit(int64(1)))
 		// intercept + slope * t
@@ -552,7 +536,7 @@ func (e *emitter) emitRangeWindowPredictLinear(r *chplan.RangeWindow) error {
 		return e.emitWindowedArrayPairsAnchored(r, writer, 2)
 	}
 	slopeWriter := func(anchor Frag) Frag {
-		return Call("tupleElement", windowPairsSLRFrag(anchor), InlineLit(int64(1)))
+		return Call("tupleElement", predictLinearRegressionFrag(anchor), InlineLit(int64(1)))
 	}
 	return e.emitWindowedArrayPairsAnchoredWithExtra(
 		r, writer, 2, r.PredictLinearSlopeColumn, slopeWriter,
@@ -1053,35 +1037,26 @@ func anchorTimestampAlias(r *chplan.RangeWindow) string {
 	}
 }
 
-// windowPairsSLRFrag renders the per-row CH simple-linear-regression
-// over a window of (timestamp, value) pairs:
-//
-//	arrayReduce('simpleLinearRegression',
-//	            arrayMap(p -> toFloat64(dateDiff('nanosecond', <anchor>, tupleElement(p, 1))) / 1e9, window_pairs),
-//	            arrayMap(p -> tupleElement(p, 2), window_pairs))
-//
-// The xs are the signed seconds from `anchor` to each pair's timestamp
-// (tuple element 1), fractional part included — Prometheus's
-// linearRegression x, `float64(sample.T-interceptTime) / 1e3`; the ys are
-// the pair values (tuple element 2). `simpleLinearRegression` is a CH
-// aggregate, so it's applied to the two parallel arrays via arrayReduce.
-// The result is a Tuple(slope, intercept) — element 1 is the slope (k),
-// element 2 the intercept (b) at `anchor`. Shared by predict_linear
-// (intercept + slope*t) and deriv (slope).
-func windowPairsSLRFrag(anchor Frag) Frag {
-	xs := Call(
-		"arrayMap",
-		Lambda1("p", secondsBetweenFrag(anchor,
-			Call("tupleElement", BareIdent("p"), InlineLit(int64(1))))),
-		BareIdent("window_pairs"),
-	)
-	ys := Call(
-		"arrayMap",
-		Lambda1("p", Call("tupleElement", BareIdent("p"), InlineLit(int64(2)))),
-		BareIdent("window_pairs"),
-	)
-	return Call("arrayReduce", InlineLit("simpleLinearRegression"), xs, ys)
+// predictLinearRegressionFrag renders Prometheus's linearRegression over
+// window_pairs with the window's anchor as the intercept time, the fit
+// funcPredictLinear forecasts from ([linearRegressionFrag]).
+func predictLinearRegressionFrag(anchor Frag) Frag {
+	return linearRegressionFrag(windowPairsFrag, func() Frag { return ToUnixMillis(anchor) })
 }
+
+// derivRegressionFrag renders Prometheus's linearRegression over
+// window_pairs with the window's first sample as the intercept time, the fit
+// funcDeriv reads its slope from ([linearRegressionFrag]).
+func derivRegressionFrag() Frag {
+	first := func() Frag {
+		return ToUnixMillis(Call("tupleElement", Subscript(windowPairsFrag(), InlineLit(int64(1))), InlineLit(int64(1))))
+	}
+	return linearRegressionFrag(windowPairsFrag, first)
+}
+
+// windowPairsFrag is the window_pairs column a windowed-array emit's value
+// writer reads.
+func windowPairsFrag() Frag { return BareIdent("window_pairs") }
 
 // fanoutTsSource resolves the per-sample timestamp column the matrix
 // fanout layers (the arrayJoin'd anchor expression + the regroup's
@@ -3627,31 +3602,18 @@ func (e *emitter) emitRangeWindowOverTimeDirectMatrix(r *chplan.RangeWindow, agg
 	return e.emitSelect(regroup)
 }
 
-// emitRangeWindowDeriv emits SQL for `deriv(v[range])`.
-//
-// PromQL: returns the per-second slope of a least-squares linear fit
-// over the samples in the window. The fit's x-axis is the per-sample
-// seconds-from-anchor (negative-going as you walk backwards in time);
-// the y-axis is the sample value. We piggy-back on the same
-// `simpleLinearRegression` aggregate used by predict_linear and pull
-// out tuple element 2 (the slope; element 1 is the intercept).
+// emitRangeWindowDeriv emits SQL for `deriv(v[range])`: the slope of
+// Prometheus's own linearRegression over the window's samples, with the
+// window's first sample as the intercept time ([derivRegressionFrag]), as
+// funcDeriv computes it.
 //
 // PromQL behaviour: < 2 samples in the window → drop the series (Prom
 // emits no sample). We emit NaN there; the engine layer treats NaN as
 // "drop". Additionally, the outer SELECT gets `WHERE length(window_pairs) >= 2`
 // so single-sample series don't reach the projection.
-//
-// Mirrors emitRangeWindowPredictLinear's structure — same xs/ys
-// arrayMap construction, same `simpleLinearRegression` arrayReduce
-// idiom — but pulls slope only (no `+ slope * t` horizon arithmetic
-// and no t scalar).
 func (e *emitter) emitRangeWindowDeriv(r *chplan.RangeWindow) error {
-	// In matrix mode each row's anchor is `anchor_ts` from the arrayJoin
-	// fanout; in instant mode it's r.End (or now64(9) for zero-time).
-	// Use the factory form so the per-sample seconds-from-anchor
-	// computation references the correct per-row anchor.
-	writer := func(anchor Frag) Frag {
-		slope := Call("tupleElement", windowPairsSLRFrag(anchor), InlineLit(int64(1)))
+	writer := func(Frag) Frag {
+		slope := Call("tupleElement", derivRegressionFrag(), InlineLit(int64(1)))
 		return Call(
 			"if",
 			Gt(Call("length", BareIdent("window_pairs")), InlineLit(int64(1))),
@@ -3769,20 +3731,23 @@ func (e *emitter) emitRangeWindowIntegral(r *chplan.RangeWindow) error {
 }
 
 // kahanIncFrag renders Prometheus's kahansum.Inc(inc, sum, c) as a
-// (sum, compensation) tuple: t = sum + inc, and the compensation grows by
-// the rounding error of that addition, taken from the larger operand
-// (Neumaier's variant), or resets to 0 when t is infinite.
+// (sum, compensation) tuple ([kahanIncParts]).
 func kahanIncFrag(inc, sum, c Frag) Frag {
+	t, comp := kahanIncParts(inc, sum, c)
+	return Call("tuple", t, comp)
+}
+
+// kahanIncParts renders Prometheus's kahansum.Inc(inc, sum, c) as its two
+// results: t = sum + inc, and the compensation grown by the rounding error
+// of that addition, taken from the larger operand (Neumaier's variant), or
+// reset to 0 when t is infinite.
+func kahanIncParts(inc, sum, c Frag) (newSum, newC Frag) {
 	t := Paren(Add(sum, inc))
-	return Call(
-		"tuple",
-		t,
-		Call(
-			"multiIf",
-			Call("isInfinite", t), zeroFloat64(),
-			Gte(Call("abs", sum), Call("abs", inc)), Add(c, Paren(Add(Paren(Sub(sum, t)), inc))),
-			Add(c, Paren(Add(Paren(Sub(inc, t)), sum))),
-		),
+	return t, Call(
+		"multiIf",
+		Call("isInfinite", t), zeroFloat64(),
+		Gte(Call("abs", sum), Call("abs", inc)), Add(c, Paren(Add(Paren(Sub(sum, t)), inc))),
+		Add(c, Paren(Add(Paren(Sub(inc, t)), sum))),
 	)
 }
 
