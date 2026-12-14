@@ -33,16 +33,17 @@ import (
 
 const absentSubqueryPresentMetric = "absent_subquery_present_probe_exp_hist"
 
-// absentSubqueryEvalTS anchors the [10m:1m] subquery grid at
-// [00:10:00, 00:20:00] (11 anchors, one per minute).
+// absentSubqueryEvalTS anchors the [10m:1m] subquery grid on the minutes
+// of its left-open window (00:10:00, 00:20:00]: 10 anchors, 00:11 through
+// 00:20, as reference Prometheus evaluates a subquery.
 var (
 	absentSubqueryEvalTS   = time.Date(2026, 1, 1, 0, 20, 0, 0, time.UTC)
-	absentSubqueryGridSize = 11 // (10m / 1m) + 1, inclusive of both grid ends
+	absentSubqueryGridSize = 10 // 10m / 1m: the window excludes its start
 )
 
 // absentSubquerySeed seeds one series (job="api") with a sample every
 // minute from 00:00:00 through 00:25:00 — comfortably covering the
-// [00:05:00, 00:20:00] span every one of the grid's 11 anchors' own 5m
+// [00:06:00, 00:20:00] span every one of the grid's 10 anchors' own 5m
 // staleness lookback reads from.
 var absentSubquerySeed = "" +
 	"CREATE OR REPLACE TABLE otel_metrics_exponential_histogram (" +
@@ -85,7 +86,7 @@ func TestLower_ExpHistogram_AbsentSubquery_ChDB(t *testing.T) {
 	}{
 		// The fixed composition, executed over a series with a matching
 		// sample inside every anchor's 5m lookback: absent() must find
-		// the series present at every one of the 11 anchors and emit
+		// the series present at every one of the 10 anchors and emit
 		// nothing.
 		{
 			name:     "densely_present",
@@ -95,7 +96,7 @@ func TestLower_ExpHistogram_AbsentSubquery_ChDB(t *testing.T) {
 		// The genuinely-empty case: a selector matching zero rows
 		// anywhere in the exp-histogram table. Every anchor's lookback
 		// comes up empty, so absent() must emit the synthesised `1` row
-		// at each of the grid's 11 anchors.
+		// at each of the grid's 10 anchors.
 		{
 			name:      "genuinely_absent",
 			query:     `absent(` + absentSubqueryPresentMetric + `{job="nonexistent"})[10m:1m]`,

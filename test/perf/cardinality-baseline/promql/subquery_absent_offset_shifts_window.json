@@ -1,8 +1,8 @@
 {
   "fixture": "promql/subquery_absent_offset_shifts_window",
-  "fan_factor": 6,
+  "fan_factor": 5,
   "scan_rows": 1,
-  "peak_intermediate": 6,
+  "peak_intermediate": 5,
   "has_cross_join": false,
   "has_array_join": true,
   "has_recursive_cte": false,

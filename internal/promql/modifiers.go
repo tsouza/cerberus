@@ -201,6 +201,10 @@ type lowerCtx struct {
 	// guards is the sink [registerScalarGuard] appends to. Nil when the
 	// caller did not ask for guards — see [LowerOpts.Guards].
 	guards *[]ScalarGuard
+	// annotations is the sink [lowerCtx.recordAnnotation] appends to. Nil
+	// when the caller did not ask for annotations — see
+	// [LowerOpts.Annotations].
+	annotations *Annotations
 
 	// infoMetricSelector marks a lowering of info()'s second-argument
 	// synthetic selector (internal/promql's lowerInfoMetric) — the

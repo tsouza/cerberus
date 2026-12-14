@@ -92,5 +92,5 @@ func lowerUnaryOverExpHistogram(operand parser.Expr, op parser.ItemType, s schem
 		}
 		return node, nil
 	}
-	return lowerExpHistogramScalarBinop(operand, chplan.OpMul, &chplan.LitFloat{V: -1}, s, ctx, false)
+	return lowerExpHistogramScalarBinop(operand, chplan.OpMul, &chplan.LitFloat{V: -1}, s, ctx, nil)
 }
