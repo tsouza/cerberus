@@ -112,19 +112,26 @@ func TestHistogramSetOpUnderScalarBinopParity_ChDB(t *testing.T) {
 	runSetOperandSweep(t, composeSetOperandShapes(wrappers, slices.Concat(forwardingSetOps(), mixedSetOps())))
 }
 
-// TestHistogramSetOpUnderVectorBinopParity_ChDB pins cerberus issues #4800
-// and #4801 for a set operation as an operand of a vector operation, on
-// either side. With a native histogram as the other operand, Prometheus adds
-// and subtracts two histograms, drops a histogram paired with a float under
-// `+` and `-`, and scales a histogram by a float under `*` and `/`. With a
-// float as the other operand, it answers float pairs and drops or scales the
-// histogram ones the same way, and a comparison keeps the matching float
-// pairs.
-func TestHistogramSetOpUnderVectorBinopParity_ChDB(t *testing.T) {
+// TestHistogramSetOpBesideHistogramSeriesParity_ChDB pins cerberus issues
+// #4800 and #4801 for a set operation as an operand of arithmetic with a
+// native histogram, on either side: Prometheus adds and subtracts two
+// histograms, drops a histogram paired with a float under `+` and `-`, and
+// scales a histogram by a float under `*` and `/`.
+func TestHistogramSetOpBesideHistogramSeriesParity_ChDB(t *testing.T) {
 	var wrappers []string
 	for _, op := range []string{"+", "-", "*", "/"} {
 		wrappers = append(wrappers, setOperandHist+" "+op+" "+setOperandSlot, setOperandSlot+" "+op+" "+setOperandHist)
 	}
+	runSetOperandSweep(t, composeSetOperandShapes(wrappers, slices.Concat(forwardingSetOps(), mixedSetOps())))
+}
+
+// TestHistogramSetOpBesideFloatSeriesParity_ChDB is
+// [TestHistogramSetOpBesideHistogramSeriesParity_ChDB] with a float vector
+// as the other operand: float pairs answer as usual, histogram pairs are
+// dropped or scaled the same way, and a comparison keeps the float pairs
+// that compare true.
+func TestHistogramSetOpBesideFloatSeriesParity_ChDB(t *testing.T) {
+	var wrappers []string
 	for _, op := range []string{"+", "*", "=="} {
 		wrappers = append(wrappers, setOperandFloat+" "+op+" "+setOperandSlot, setOperandSlot+" "+op+" "+setOperandFloat)
 	}
