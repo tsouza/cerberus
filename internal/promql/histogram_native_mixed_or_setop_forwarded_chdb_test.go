@@ -19,7 +19,7 @@
 // on; the code path — histogram_native_sum.go's lowerExpHistogramSumOrAvg
 // — is identical with or without one). [fsoQuery2] is a second-level
 // variant proving the recognizer this issue adds
-// ([isExpHistogramForwardedThroughSetOp], histogram_native_set_op.go)
+// ([expHistogramForwardingSetOp], histogram_native_set_op.go)
 // really does recurse rather than stopping after one `and` level: its
 // own second `and fwd_and_filter2_gauge` genuinely drops a series
 // ("f2") the first `and` alone would have kept, and the series that
@@ -228,7 +228,7 @@ func TestNestedAndForwardsHistogramIntoOr_ChDB(t *testing.T) {
 }
 
 // TestDeeplyNestedAndForwardsHistogramIntoOr_ChDB proves the recognizer
-// this issue adds ([isExpHistogramForwardedThroughSetOp]) recurses past
+// this issue adds ([expHistogramForwardingSetOp]) recurses past
 // a single `and` level: `((sum by (series) (hist) and filter1) and
 // filter2) or plain`. "h2" survives BOTH `and` levels and stays
 // histogram-valued through the `or`; "f2" survives the FIRST `and`
