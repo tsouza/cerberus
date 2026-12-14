@@ -919,7 +919,9 @@ func histogramFromCells(cells []any) (*chclient.HistogramValue, error) {
 // each cell back at its column's own Go width, so the same mismatch is
 // visible here before [histogramFromCells] normalises the values. A mixed
 // row's histogram cells are checked whether or not its discriminator marks
-// it a histogram.
+// it a histogram. The two bucket arrays are not checked: chdb-go hands an
+// array back as its text rendering or as []any, which carries no element
+// type.
 func requireHistogramCellTypes(cells []any) error {
 	if len(cells) != histogramColumnCount {
 		return fmt.Errorf("chclienttest: histogram row has %d cells, want %d", len(cells), histogramColumnCount)
