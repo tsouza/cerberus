@@ -282,7 +282,7 @@ func (e *emitter) emitHistogramQuantileNative(h *chplan.HistogramQuantileNative)
 	// SELECT instead of one derived-query stage per helper because every
 	// extra nesting level makes ClickHouse's query analysis re-walk the
 	// whole subtree beneath it — see hqNativeLet.
-	value := hqNativeBindPrepared(h, reachesReverseArm(h), func(prepared hqNativeHelperColumns) Frag {
+	value := hqNativeBindPrepared(h, reachesReverseArm(h), readsPopulatedEdges(h), func(prepared hqNativeHelperColumns) Frag {
 		return hqNativeBoundValue(h, prepared, "")
 	})
 
@@ -417,22 +417,28 @@ func hqNativeLet(bindings []hqNativeBinding, body func() Frag) Frag {
 
 // hqNativeBindPrepared binds the phi-independent per-row walk arrays every
 // native quantile reads — the concatenated bucket walk, its forward (and,
-// when reachable, reverse) running counts, and the first/last populated
-// positions — then renders body with helper columns naming those bindings.
-func hqNativeBindPrepared(h *chplan.HistogramQuantileNative, needsReverse bool, body func(hqNativeHelperColumns) Frag) Frag {
+// when reachable, reverse) running counts, and, when a phi of 0 or 1 is
+// reachable, the first/last populated positions — then renders body with
+// helper columns naming those bindings.
+func hqNativeBindPrepared(h *chplan.HistogramQuantileNative, needsReverse, needsEdges bool, body func(hqNativeHelperColumns) Frag) Frag {
 	raw := newHQNativeWriters(h, hqNativeHelperColumns{})
 	return hqNativeLet([]hqNativeBinding{{hqQuantileBucketsColumn, raw.buckets()}}, func() Frag {
 		bucketed := hqNativeHelperColumns{buckets: hqQuantileBucketsColumn}
 		w := newHQNativeWriters(h, bucketed)
-		bindings := []hqNativeBinding{
-			{hqQuantileCumColumn, w.cum()},
-			{hqQuantileFirstPopulatedColumn, w.firstPopulated()},
-			{hqQuantileLastPopulatedColumn, w.lastPopulated()},
-		}
+		bindings := []hqNativeBinding{{hqQuantileCumColumn, w.cum()}}
 		prepared := bucketed
 		prepared.cum = hqQuantileCumColumn
-		prepared.firstPopulated = hqQuantileFirstPopulatedColumn
-		prepared.lastPopulated = hqQuantileLastPopulatedColumn
+		// The first/last populated positions are read only at phi = 0 and
+		// phi = 1 (hqNativeBindInterpolation's atEdge). A literal phi
+		// strictly inside (0, 1) never reads them, so binding them there
+		// would be two array walks per row that nothing reads.
+		if needsEdges {
+			bindings = append(bindings,
+				hqNativeBinding{hqQuantileFirstPopulatedColumn, w.firstPopulated()},
+				hqNativeBinding{hqQuantileLastPopulatedColumn, w.lastPopulated()})
+			prepared.firstPopulated = hqQuantileFirstPopulatedColumn
+			prepared.lastPopulated = hqQuantileLastPopulatedColumn
+		}
 		// The top-down running count is bound only for a plan that can
 		// actually reach the backward arm. A literal phi below
 		// reverseWalkPhi resolves to the forward arm at emit time (see
@@ -740,6 +746,14 @@ const reverseWalkPhi = 0.5
 // [newHQNativeWriters]'s armSelect makes.
 func reachesReverseArm(h *chplan.HistogramQuantileNative) bool {
 	return h.PhiExpr != nil || h.Phi >= reverseWalkPhi
+}
+
+// readsPopulatedEdges reports whether any row this plan evaluates can read
+// the first/last populated positions: a computed phi can be 0 or 1 on some
+// row, and a literal phi reads them only when it is exactly 0 or 1. Mirrors
+// the phi = 0 / phi = 1 choice hqNativeBindInterpolation's atEdge makes.
+func readsPopulatedEdges(h *chplan.HistogramQuantileNative) bool {
+	return h.PhiExpr != nil || h.Phi == 0 || h.Phi == 1
 }
 
 // attachHQNativeRankWalk fills in the rank-walk half of a

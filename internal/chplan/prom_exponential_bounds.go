@@ -439,7 +439,6 @@ func BindExpr(name string, value, body Expr) Expr {
 
 // px* are terse constructors for the expression trees the mirrors above
 // build.
-func pxCol(name string) Expr          { return &ColumnRef{Name: name} }
 func pxBare(name string) Expr         { return &BareIdent{Name: name} }
 func pxLit(v float64) Expr            { return &LitFloat{V: v} }
 func pxInt(v int64) Expr              { return &LitInt{V: v} }

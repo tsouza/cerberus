@@ -171,15 +171,12 @@ func TestEmit_HistogramQuantileNative_ShapeSanity(t *testing.T) {
 		"arrayReverse(arrayCumSum(arrayReverse(`_cerb_hq_buckets`)))",
 		"arrayLastIndex(c -> c >= ((1 - 0.95) * ",
 		"length(`NegativeBucketCounts`)",
-		// phi == 0 / phi == 1 saturate to the lowest / highest POPULATED
-		// bucket, so each walks the concatenated counts for a non-zero
-		// entry rather than taking an array end.
-		"arrayFirstIndex(c -> c > 0, `_cerb_hq_buckets`)",
-		"arrayLastIndex(c -> c > 0, `_cerb_hq_buckets`)",
 		// A literal phi settles the phi = 0 / phi = 1 saturation at emit
-		// time; the computed-phi case of
+		// time, so phi = 0.95 neither reads nor binds the lowest / highest
+		// POPULATED bucket; the computed-phi case of
 		// TestEmit_HistogramQuantileNative_WalkDirection pins the runtime
-		// branches.
+		// branches, and TestMutation_HQNativePopulatedEdges_BoundOnlyWhereRead
+		// the plans that bind them.
 		"0.95 < 0",
 		"0.95 > 1",
 		// The zero band is one-sidedly clamped (#1836): a distribution
@@ -229,7 +226,9 @@ func TestEmit_HistogramQuantileNative_ShapeSanity(t *testing.T) {
 // use. Re-expanding these expressions is semantically equivalent, but makes
 // shifting-histogram compatibility queries exceed the ClickHouse 24.8 request
 // deadline. Each defining expression renders exactly once, as the value of
-// the SELECT-scope alias it is bound to.
+// the SELECT-scope alias it is bound to. The first / last populated
+// positions, bound only where phi can be 0 or 1, are pinned by
+// TestMutation_HQNativeHelperColumns_MaterializedOnceAndReadBack.
 func TestEmit_HistogramQuantileNative_FactorsSharedExpressions(t *testing.T) {
 	t.Parallel()
 
@@ -241,8 +240,6 @@ func TestEmit_HistogramQuantileNative_FactorsSharedExpressions(t *testing.T) {
 	wantOnce := []string{
 		"arrayConcat(arrayReverse(`NegativeBucketCounts`), [`ZeroCount`], `PositiveBucketCounts`) AS `_cerb_hq_buckets`",
 		"arrayCumSum(`_cerb_hq_buckets`) AS `_cerb_hq_cum`",
-		"arrayFirstIndex(c -> c > 0, `_cerb_hq_buckets`) AS `_cerb_hq_first_populated`",
-		"arrayLastIndex(c -> c > 0, `_cerb_hq_buckets`) AS `_cerb_hq_last_populated`",
 		"arrayFirstIndex(c -> c >= (0.25 * `Count`), `_cerb_hq_cum`) AS `_cerb_hq_idx`",
 		"toFloat64(least(`_cerb_hq_cum`[`_cerb_hq_idx`], `Count`)) AS `_cerb_hq_count`",
 	}
