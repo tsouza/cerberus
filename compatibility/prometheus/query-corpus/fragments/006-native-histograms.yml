@@ -7,6 +7,15 @@
   #
   # Float-only functions accept native histograms but drop those samples.
   - query: 'abs(demo_latency_exp_hist)'
+  # A set operation over native histograms and floats keeps or drops the
+  # histograms by label set alone: under a float-only function or scalar
+  # addition they are then dropped, and a scalar product scales the ones
+  # an `and` kept. A native histogram added to a mixed `or` merges with the
+  # `or`'s own histograms and leaves its floats unmatched.
+  - query: 'abs(demo_latency_exp_hist and demo_num_cpus)'
+  - query: '(demo_latency_exp_hist unless demo_num_cpus) + 2'
+  - query: '(demo_latency_exp_hist and on(instance) demo_num_cpus) * 2'
+  - query: 'demo_latency_exp_hist + (demo_latency_exp_hist or demo_num_cpus)'
   # Value functions: Count / Sum / Sum÷Count, then the bucket-midpoint
   # variance estimate (geometric midpoints for standard exponential
   # buckets) in both its stddev and stdvar spellings.
