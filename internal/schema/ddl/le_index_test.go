@@ -277,17 +277,17 @@ func TestFollowUp_Idle(t *testing.T) {
 // backfill is queued only when the deferred ADD INDEX added the index.
 func TestFollowUpRun_DeferredLeIndexQueuesItsBackfill(t *testing.T) {
 	cfg := Config{Database: "otel"}
-	stmts := []string{renderAddLeIndex(cfg, leSum), renderMaterializeLeIndex(cfg, leSum)}
+	add := renderAddLeIndex(cfg, leSum)
 	for name, tc := range map[string]struct {
 		indexed map[string][]string
 		want    []string
 	}{
-		"index absent":  {nil, stmts},
-		"index present": {map[string][]string{leSum: {"h1"}}, stmts[:1]},
+		"index absent":  {nil, []string{add, renderMaterializeLeIndex(cfg, leSum)}},
+		"index present": {map[string][]string{leSum: {"h1"}}, []string{add}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rc := &leIndexConn{indexed: tc.indexed}
-			f := FollowUp{cfg: cfg, tables: []deferredTable{{table: leSum, statements: stmts}}, poll: time.Millisecond}
+			f := FollowUp{cfg: cfg, tables: []deferredTable{{table: leSum, statements: []string{add}}}, poll: time.Millisecond}
 			f.Run(context.Background(), rc, func([]string) {})
 			if !slices.Equal(rc.execs, tc.want) {
 				t.Errorf("execs = %v; want %v", rc.execs, tc.want)

@@ -25,11 +25,12 @@ func TestRenderSignal_Metrics(t *testing.T) {
 	}
 	// 5 CREATE TABLE + (4 catalog tables × 2 curated projections) ADD
 	// PROJECTION + (2 temporality-bearing tables) ADD INDEX + (3 merge()
-	// tables) stored-`le` ADD INDEX and MATERIALIZE INDEX.
+	// tables) stored-`le` ADD INDEX. The MATERIALIZE INDEX that back-fills
+	// an added index is the apply's, not the plan's.
 	const wantCreates = 5
 	const wantTemporalityIndex = 2
 	const wantCatalogTables = 4
-	const wantLeIndex = 3 * 2
+	const wantLeIndex = 3
 	wantProj := wantCatalogTables * len(metricCatalogProjections)
 	if got, want := len(stmts), wantCreates+wantProj+wantTemporalityIndex+wantLeIndex; got != want {
 		t.Fatalf("metrics: got %d statements, want %d", got, want)
@@ -39,12 +40,8 @@ func TestRenderSignal_Metrics(t *testing.T) {
 		wantAdd := "ALTER TABLE default." + table + " ADD INDEX IF NOT EXISTS idx_attr_le " +
 			"if(mapContainsKey(`Attributes`, 'le') OR mapContainsKey(`ResourceAttributes`, 'le'), `MetricName`, '') " +
 			"TYPE set(0) GRANULARITY 1"
-		if got := leIndex[2*i]; got != wantAdd {
+		if got := leIndex[i]; got != wantAdd {
 			t.Errorf("stored-le ADD INDEX on %s:\n got %s\nwant %s", table, got, wantAdd)
-		}
-		wantMaterialize := "ALTER TABLE default." + table + " MATERIALIZE INDEX idx_attr_le"
-		if got := leIndex[2*i+1]; got != wantMaterialize {
-			t.Errorf("stored-le MATERIALIZE INDEX on %s:\n got %s\nwant %s", table, got, wantMaterialize)
 		}
 	}
 	wantTables := []string{

@@ -96,59 +96,41 @@ func leIndexExpr() chsql.Frag {
 	)
 }
 
-// leIndexApply runs the stored-`le` index's statements of one apply: the
-// ADD INDEX, and the MATERIALIZE INDEX that follows it, which runs only when
-// the ADD INDEX added the index and never waits for the mutation. The zero
-// value is ready to use.
-type leIndexApply struct {
-	// skip records the tables whose MATERIALIZE INDEX does not run: the index
-	// was already there, or reading whether it was failed.
-	skip map[string]bool
-}
+// leIndexApply runs the stored-`le` index's ADD INDEX in one apply and, when
+// the ADD INDEX added the index, queues the MATERIALIZE INDEX that back-fills
+// the existing parts, never waiting for the mutation. The MATERIALIZE INDEX
+// is not a statement of the plan: it depends on the live table, so RenderAll,
+// which has no connection, does not render it.
+type leIndexApply struct{}
 
-// exec runs stmt, a statement on table, when it is one of the stored-`le`
-// index's, and reports whether it was.
-func (a *leIndexApply) exec(ctx context.Context, conn driver.Conn, cfg Config, table, stmt string) (bool, error) {
-	switch stmt {
-	case renderAddLeIndex(cfg, table):
-		existed, err := leIndexExists(ctx, conn, cfg, table)
-		if err != nil {
-			slog.Default().Warn(
-				"ddl: could not read whether a metrics table carries the stored-le index; "+
-					"leaving it without the index until the next schema apply",
-				"table", table, "err", err, "runbook", leIndexRunbook,
-			)
-			a.skipMaterialize(table)
-			return true, nil
-		}
-		if existed {
-			a.skipMaterialize(table)
-		}
-		return true, conn.Exec(ctx, stmt)
-	case renderMaterializeLeIndex(cfg, table):
-		if a.skip[table] {
-			return true, nil
-		}
-		noWait := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{alterSyncSetting: alterSyncNoWait}))
-		if err := conn.Exec(noWait, stmt); err != nil {
-			return true, fmt.Errorf("queue the %s backfill of %s: %w", leIndexName, table, err)
-		}
-		slog.Default().Info(
-			"ddl: added the stored-le index to a metrics table and queued its backfill; "+
-				"histogram_quantile reads stored le labels of plain-named series there once it finishes",
-			"table", table, "runbook", leIndexRunbook,
+// exec runs stmt, a statement on table, when it is the stored-`le` index's
+// ADD INDEX, and reports whether it was.
+func (leIndexApply) exec(ctx context.Context, conn driver.Conn, cfg Config, table, stmt string) (bool, error) {
+	if stmt != renderAddLeIndex(cfg, table) {
+		return false, nil
+	}
+	existed, err := leIndexExists(ctx, conn, cfg, table)
+	if err != nil {
+		slog.Default().Warn(
+			"ddl: could not read whether a metrics table carries the stored-le index; "+
+				"leaving it without the index until the next schema apply",
+			"table", table, "err", err, "runbook", leIndexRunbook,
 		)
 		return true, nil
 	}
-	return false, nil
-}
-
-// skipMaterialize records that table's MATERIALIZE INDEX does not run.
-func (a *leIndexApply) skipMaterialize(table string) {
-	if a.skip == nil {
-		a.skip = map[string]bool{}
+	if err := conn.Exec(ctx, stmt); err != nil || existed {
+		return true, err
 	}
-	a.skip[table] = true
+	noWait := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{alterSyncSetting: alterSyncNoWait}))
+	if err := conn.Exec(noWait, renderMaterializeLeIndex(cfg, table)); err != nil {
+		return true, fmt.Errorf("queue the %s backfill of %s: %w", leIndexName, table, err)
+	}
+	slog.Default().Info(
+		"ddl: added the stored-le index to a metrics table and queued its backfill; "+
+			"histogram_quantile reads stored le labels of plain-named series there once it finishes",
+		"table", table, "runbook", leIndexRunbook,
+	)
+	return true, nil
 }
 
 // leIndexExists reports whether table carries the stored-`le` index on the

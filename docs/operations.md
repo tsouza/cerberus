@@ -2153,6 +2153,9 @@ ALTER TABLE <db>.otel_metrics_gauge MATERIALIZE INDEX idx_attr_le   -- only when
   carry no index, so the probe reads their granules of the queried names.
   Answers stay right; only the reads grow. Run
   `ALTER TABLE <db>.<table> MATERIALIZE INDEX idx_attr_le` to back-fill them.
+  `cerberus migrate schema` prints the `ADD INDEX`
+  without the `MATERIALIZE INDEX`, so a schema applied from it by hand onto
+  tables that already hold data needs the same back-fill.
 - A table whose index read fails at apply is left without the index until
   the next apply, logged at WARN as
   `ddl: could not read whether a metrics table carries the stored-le index; …`.

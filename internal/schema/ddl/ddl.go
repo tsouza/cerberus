@@ -1000,10 +1000,10 @@ func ApplyWithFollowUp(ctx context.Context, conn driver.Conn, cfg Config, signal
 //
 //   - the logs idx_body_text ALTER is rendered, but ApplyWithConfig skips it
 //     when the logs table already carries a text index over lower(Body);
-//   - each metrics MATERIALIZE INDEX idx_attr_le is rendered, but
-//     ApplyWithConfig skips it when the table already carried the index
-//     before its ADD INDEX, and skips both when it cannot read whether it
-//     did;
+//   - each metrics ADD INDEX idx_attr_le is rendered, but ApplyWithConfig
+//     skips it when it cannot read whether the table carries the index, and
+//     follows it with a MATERIALIZE INDEX idx_attr_le, which RenderAll does
+//     not render, when it added the index;
 //   - the metrics MetricName check (metric_name_type.go) renders nothing, but
 //     ApplyWithConfig may run a MODIFY COLUMN there, on a merge()-unioned
 //     metrics table whose MetricName type differs from the other unioned
@@ -1011,9 +1011,10 @@ func ApplyWithFollowUp(ctx context.Context, conn driver.Conn, cfg Config, signal
 //     MetricName mutation rewrites it.
 //
 // On a server where none of them finds anything to do, the two run the same
-// statements: TestRenderAll_MatchesApply runs ApplyWithConfig against a
-// recording conn reporting such a server and asserts the recorded statements
-// equal RenderAll's output.
+// statements but for the idx_attr_le back-fills: TestRenderAll_MatchesApply
+// runs ApplyWithConfig against a recording conn reporting such a server and
+// asserts the recorded statements, without the back-fills, equal RenderAll's
+// output.
 func RenderAll(cfg Config, signals []Signal) ([]string, error) {
 	cfg = cfg.withDefaults()
 	// Validate eagerly — before the empty-signals short-circuit — so a
@@ -1402,12 +1403,10 @@ func planSignal(cfg Config, s Signal) (signalPlan, error) {
 			plan.add(table, renderAddTemporalityIndex(cfg, table))
 		}
 		// The stored-`le` index (le_index.go) goes on every merge()-unioned
-		// metrics table, each ADD INDEX followed by the MATERIALIZE INDEX
-		// that backfills it, which applySignal runs only when the ADD INDEX
-		// added the index.
+		// metrics table. applySignal follows an ADD INDEX that added the
+		// index with the MATERIALIZE INDEX that back-fills it.
 		for _, table := range leIndexTables(cfg) {
 			plan.add(table, renderAddLeIndex(cfg, table))
-			plan.add(table, renderMaterializeLeIndex(cfg, table))
 		}
 		// The DELTA-prefix aggregate table + its materialized view (cerberus
 		// issue #2389) are entirely opt-in and entirely cerberus-authored — no
