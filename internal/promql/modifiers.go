@@ -108,6 +108,15 @@ type lowerCtx struct {
 	// [Narrowing] on ([lowerSplitOrUnsplit]); nil when the caller did not
 	// ask for one — see [LowerOpts.Narrowing].
 	narrowing *Narrowing
+	// storedBucketBounds collects the histogram_quantile arguments the
+	// lowering gated on stored `le` labels ([storedBucketBoundGate]), for
+	// the query path's [Narrowing] ([lowerFitted]); nil when no narrowing
+	// was asked for.
+	storedBucketBounds *storedBucketBoundSites
+	// foldStoredBucketBounds folds every such argument to the empty vector,
+	// as the naming assumption does, instead of gating it: the lowering of
+	// that Narrowing's plan.
+	foldStoredBucketBounds bool
 	// catalog narrows a metadataFullRange lowering to a SINGLE-COLUMN
 	// catalog answer — the distinct values of one known label, or the label
 	// names each matched row carries. It is nil for /series (which needs the

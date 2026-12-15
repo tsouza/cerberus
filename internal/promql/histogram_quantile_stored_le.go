@@ -3,6 +3,7 @@ package promql
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/prometheus/prometheus/promql/parser"
 
@@ -32,14 +33,35 @@ import (
 // row carrying `le` settles that the names may.
 const storedBucketBoundProbeLimit = 1
 
+// storedBucketBoundProbeTimeout bounds the query path's probe statement
+// ([storedBucketBoundSites.narrowing]). The index answers it from its own
+// granule sets in milliseconds; one that runs this long is reading rows, and
+// the query answers by the naming assumption instead.
+const storedBucketBoundProbeTimeout = time.Second
+
+// storedBucketBoundSampleValue is the Value the narrowing probe's rows carry:
+// the engine reads only whether the probe found a row.
+const storedBucketBoundSampleValue = 0.0
+
+// narrowingStoredBucketBounds names the [Narrowing] of a query gated on
+// stored `le` labels.
+const narrowingStoredBucketBounds = "stored le labels of plain-named series"
+
+// storedBucketBoundSite is one histogram_quantile argument whose `le`
+// depends on the naming assumption alone: the stored metric names the
+// assumption covers, and the tables the argument reads.
+type storedBucketBoundSite struct {
+	tables, names []string
+}
+
 // storedBucketBoundGate returns, for an argument arg whose `le` depends on
-// [mayCarryBucketBound]'s naming assumption alone, the predicate that holds
-// when a row stored under one of the names the assumption covers carries
-// `le`, in the tables inner, arg's lowering, reads. It reports false when the
-// label algebra rules `le` out whatever the series store, and when the
-// stored-`le` index does not serve every table inner reads: the naming
-// assumption then stands, as it did before the index existed.
-func storedBucketBoundGate(arg parser.Expr, inner chplan.Node, s schema.Metrics) (func() chplan.Expr, bool) {
+// [mayCarryBucketBound]'s naming assumption alone, the site whose rows decide
+// whether arg may carry `le`, in the tables inner, arg's lowering, reads. It
+// reports false when the label algebra rules `le` out whatever the series
+// store, and when the stored-`le` index does not serve every table inner
+// reads: the naming assumption then stands, as it did before the index
+// existed.
+func storedBucketBoundGate(arg parser.Expr, inner chplan.Node, s schema.Metrics) (storedBucketBoundSite, bool) {
 	var names []string
 	carries := bucketBoundAlgebra{plainNamed: func(name string) bool {
 		names = append(names, storedBucketBoundNames(name, s)...)
@@ -48,11 +70,81 @@ func storedBucketBoundGate(arg parser.Expr, inner chplan.Node, s schema.Metrics)
 	tables := leafScanTables(inner)
 	unserved := func(t string) bool { return !s.LeIndex.Serves(t) }
 	if !carries || len(tables) == 0 || slices.ContainsFunc(tables, unserved) {
-		return nil, false
+		return storedBucketBoundSite{}, false
 	}
 	slices.Sort(names)
-	names = slices.Compact(names)
-	return func() chplan.Expr { return storedBucketBoundProbe(tables, names, s) }, true
+	return storedBucketBoundSite{tables: tables, names: slices.Compact(names)}, true
+}
+
+// predicate is the site's gate: true when one of its tables stores a row of
+// one of its names carrying `le` ([storedBucketBoundProbe]).
+func (site storedBucketBoundSite) predicate(s schema.Metrics) chplan.Expr {
+	return storedBucketBoundProbe(site.tables, site.names, s)
+}
+
+// storedBucketBoundSites collects the gated sites of one query lowering, for
+// the query path's [Narrowing] ([lowerFitted]).
+type storedBucketBoundSites struct {
+	sites []storedBucketBoundSite
+}
+
+// record adds site; a nil collector records nothing.
+func (c *storedBucketBoundSites) record(site storedBucketBoundSite) {
+	if c == nil {
+		return
+	}
+	c.sites = append(c.sites, site)
+}
+
+// probe returns the narrowing probe over every recorded site: at most one
+// row, as a canonical Sample, of a site's name carrying `le` in one of the
+// site's tables. It finds a row exactly when some site's gate holds. Each
+// table is read in an arm of its own, as [storedBucketBoundProbe] reads it.
+func (c *storedBucketBoundSites) probe(s schema.Metrics) chplan.Node {
+	var arms []chplan.Node
+	for _, site := range c.sites {
+		for _, t := range site.tables {
+			arms = append(arms, &chplan.Project{
+				Roles: metricRoles(s),
+				Input: &chplan.Limit{
+					Count: storedBucketBoundProbeLimit,
+					Input: &chplan.Filter{
+						Input:     &chplan.Scan{Roles: metricScanRoles(s, t), Table: t},
+						Predicate: storedBucketBoundRows(site.names, s),
+					},
+				},
+				Projections: []chplan.Projection{
+					{Expr: &chplan.ColumnRef{Name: s.MetricNameColumn}, Alias: s.MetricNameColumn},
+					{Expr: &chplan.ColumnRef{Name: s.AttributesColumn}, Alias: s.AttributesColumn},
+					{Expr: &chplan.ColumnRef{Name: s.TimestampColumn}, Alias: s.TimestampColumn},
+					{Expr: &chplan.LitFloat{V: storedBucketBoundSampleValue}, Alias: s.ValueColumn},
+				},
+			})
+		}
+	}
+	rows := arms[0]
+	if len(arms) > 1 {
+		rows = &chplan.UnionAll{Inputs: arms}
+	}
+	return &chplan.Limit{Count: storedBucketBoundProbeLimit, Input: rows}
+}
+
+// narrowing returns the query path's [Narrowing] of a query whose gated
+// sites c recorded: fold, the query lowered with every site folded to the
+// empty vector, answers it when no site's gate holds, which the probe
+// settles in a statement of its own, so a query over metrics storing no
+// `le` never plans its gated reads. A probe that fails or outlives
+// [storedBucketBoundProbeTimeout] answers by the naming assumption, the
+// fold, as the lowering did before the index existed.
+func (c *storedBucketBoundSites) narrowing(fold chplan.Node, guards []ScalarGuard, s schema.Metrics) Narrowing {
+	return Narrowing{
+		Name:           narrowingStoredBucketBounds,
+		Probe:          c.probe(s),
+		Plan:           fold,
+		Guards:         guards,
+		ProbeTimeout:   storedBucketBoundProbeTimeout,
+		FailureNarrows: true,
+	}
 }
 
 // storedBucketBoundNames returns the stored metric names a selector pinning

@@ -427,11 +427,12 @@ func histogramQuantileOverUnrecognisedArg(arg parser.Expr, inner chplan.Node, ph
 		return emptyVectorFold(s, ctx)
 	}
 	if !mayCarryBucketBound(arg) {
-		gate, ok := storedBucketBoundGate(arg, inner, s)
-		if !ok {
+		site, ok := storedBucketBoundGate(arg, inner, s)
+		if !ok || ctx.foldStoredBucketBounds {
 			return emptyVectorFold(s, ctx)
 		}
-		inner = gateLeafScans(inner, gate)
+		ctx.storedBucketBounds.record(site)
+		inner = gateLeafScans(inner, func() chplan.Expr { return site.predicate(s) })
 	}
 	return lowerHistogramQuantileClassicFloatOverPlan(inner, phi, s, ctx), nil
 }

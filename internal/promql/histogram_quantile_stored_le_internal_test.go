@@ -3,6 +3,7 @@ package promql
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -161,4 +162,93 @@ func TestGateLeafScans(t *testing.T) {
 	if !plan.Inputs[0].(*chplan.Project).Input.(*chplan.Filter).Predicate.Equal(matcher) {
 		t.Error("gateLeafScans changed its input plan")
 	}
+}
+
+// TestStoredBucketBoundNarrowing pins the query path's half of the gate: a
+// query gating an argument on stored `le` labels, lowered with a narrowing
+// sink, carries the gated plan, and a [Narrowing] whose probe reads at most
+// one row of the gated names carrying `le`, one arm per table, and whose
+// plan is the empty-vector fold; a failing or slow probe answers through
+// that fold. An ungated query offers no narrowing.
+func TestStoredBucketBoundNarrowing(t *testing.T) {
+	t.Parallel()
+	p := parser.NewParser(parser.Options{EnableExperimentalFunctions: true})
+	s := schema.DefaultOTelMetrics()
+	s.LeIndex = &schema.LeIndex{}
+	s.LeIndex.Store([]string{s.GaugeTable, s.SumTable}, nil)
+	at := time.Date(2026, 1, 1, 0, 0, 1, 0, time.UTC)
+	for _, tc := range []struct {
+		query  string
+		narrow bool
+	}{
+		{`histogram_quantile(0.9, up * 2)`, true},
+		{`histogram_quantile(0.9, up * 2) + histogram_quantile(0.5, abs(reqs))`, true},
+		{`histogram_quantile(0.9, sum by (job) (up))`, false},
+		{`histogram_quantile(0.9, up_bucket)`, false},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			t.Parallel()
+			expr, err := p.ParseExpr(tc.query)
+			if err != nil {
+				t.Fatalf("ParseExpr: %v", err)
+			}
+			var guards []ScalarGuard
+			var narrowing Narrowing
+			plan, err := LowerAtRangeOpts(context.Background(), expr, s, at, at, 0,
+				LowerOpts{Guards: &guards, Narrowing: &narrowing})
+			if err != nil {
+				t.Fatalf("LowerAtRangeOpts: %v", err)
+			}
+			if !tc.narrow {
+				if narrowing.Probe != nil {
+					t.Errorf("narrowing = %+v; want none", narrowing)
+				}
+				return
+			}
+			if !planHasStoredBucketBoundProbe(plan) {
+				t.Error("the main plan is not gated")
+			}
+			if narrowing.Name != narrowingStoredBucketBounds || !narrowing.FailureNarrows ||
+				narrowing.ProbeTimeout != storedBucketBoundProbeTimeout {
+				t.Errorf("narrowing = %q, FailureNarrows %v, ProbeTimeout %v; want %q, true, %v",
+					narrowing.Name, narrowing.FailureNarrows, narrowing.ProbeTimeout,
+					narrowingStoredBucketBounds, storedBucketBoundProbeTimeout)
+			}
+			if planHasStoredBucketBoundProbe(narrowing.Plan) || !planProvablyEmptyEverywhere(narrowing.Plan) {
+				t.Error("the narrowing's plan is not the empty-vector fold")
+			}
+			limit, ok := narrowing.Probe.(*chplan.Limit)
+			if !ok || limit.Count != storedBucketBoundProbeLimit {
+				t.Fatalf("probe = %#v; want a one-row Limit", narrowing.Probe)
+			}
+			var tables []string
+			chplan.Walk(narrowing.Probe, func(n chplan.Node) bool {
+				if scan, ok := n.(*chplan.Scan); ok {
+					if scan.Table == "" {
+						t.Errorf("the probe reads %v through merge(); want one arm per table", scan.UnionTables)
+					}
+					tables = append(tables, scan.Table)
+				}
+				return true
+			})
+			sites := strings.Count(tc.query, "histogram_quantile")
+			if len(tables) != 2*sites {
+				t.Errorf("probe arms read %v; want the gauge and sum tables once per gated argument", tables)
+			}
+		})
+	}
+}
+
+// planProvablyEmptyEverywhere reports whether plan answers no row: the
+// empty-vector fold itself, or a binary operation over two such plans.
+func planProvablyEmptyEverywhere(plan chplan.Node) bool {
+	if planProvablyEmpty(plan) {
+		return true
+	}
+	for _, child := range plan.Children() {
+		if !planProvablyEmptyEverywhere(child) {
+			return false
+		}
+	}
+	return len(plan.Children()) > 0
 }

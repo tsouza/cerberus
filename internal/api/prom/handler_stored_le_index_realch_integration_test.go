@@ -62,6 +62,14 @@ const (
 // storedLeIndexName is the index the schema apply adds.
 const storedLeIndexName = "idx_attr_le"
 
+// storedLeIndexExpr is the index expression the probe statement filters on,
+// as the emitter spells it; storedLeGate is the scalar subquery a gated
+// argument's scans carry.
+const (
+	storedLeIndexExpr = "if((mapContains(`Attributes`, 'le') OR mapContains(`ResourceAttributes`, 'le')), `MetricName`, '')"
+	storedLeGate      = "(SELECT toFloat64(count())"
+)
+
 // storedLeTables are the merge()-unioned metrics tables the index goes on.
 var storedLeTables = []string{"otel_metrics_gauge", "otel_metrics_sum", "otel_metrics_histogram"}
 
@@ -122,7 +130,7 @@ func TestStoredLeIndex_RealCH(t *testing.T) {
 			prom.New(client, s, nil).Mount(mux)
 
 			t.Run("pending: up * 2 reads nothing", func(t *testing.T) {
-				assertStoredLeReadsNothing(ctx, t, client, mux, eval)
+				assertStoredLeReadsNothing(ctx, t, client, mux, eval, false)
 			})
 			t.Run("pending: lat * 1 keeps the naming assumption", func(t *testing.T) {
 				if got := storedLeQuery(t, mux, `histogram_quantile(0.5, lat * 1)`, eval, ""); len(got) != 0 {
@@ -141,7 +149,7 @@ func TestStoredLeIndex_RealCH(t *testing.T) {
 			}
 
 			t.Run("served: up * 2 reads nothing", func(t *testing.T) {
-				assertStoredLeReadsNothing(ctx, t, client, mux, eval)
+				assertStoredLeReadsNothing(ctx, t, client, mux, eval, true)
 			})
 			t.Run("served: lat * 1 answers Prometheus's value", func(t *testing.T) {
 				got := storedLeQuery(t, mux, `histogram_quantile(0.5, lat * 1)`, eval, "")
@@ -190,8 +198,10 @@ SELECT 'latency', map('instance', toString(number %% 100)), map(), 'svc', %s, 3,
 
 // assertStoredLeReadsNothing runs histogram_quantile(0.9, up * 2) and holds
 // its statements to reading no row and no byte, as v1.24.0's empty-vector
-// fold read.
-func assertStoredLeReadsNothing(ctx context.Context, t *testing.T, client *chclient.Client, mux *http.ServeMux, eval time.Time) {
+// fold read. When served, the query first probes the index in a statement
+// of its own and, finding no row, runs the fold: no statement carries the
+// gated argument.
+func assertStoredLeReadsNothing(ctx context.Context, t *testing.T, client *chclient.Client, mux *http.ServeMux, eval time.Time, served bool) {
 	t.Helper()
 	queryID := fmt.Sprintf("stored-le-%d", time.Now().UnixNano())
 	if got := storedLeQuery(t, mux, `histogram_quantile(0.9, up * 2)`, eval, queryID); len(got) != 0 {
@@ -214,6 +224,18 @@ FROM system.query_log WHERE query_id = ? AND type = 'QueryFinish'`, queryID)
 	}
 	if rows != 0 || bytes != 0 {
 		t.Errorf("read %d rows and %d bytes; want none, as v1.24.0 read; statements:\n%s", rows, bytes, strings.Join(queries, "\n"))
+	}
+	probes := 0
+	for _, q := range queries {
+		if strings.Contains(q, storedLeIndexExpr) {
+			probes++
+		}
+		if strings.Contains(q, storedLeGate) {
+			t.Errorf("a statement carries the gated argument:\n%s", q)
+		}
+	}
+	if want := map[bool]int{false: 0, true: 1}[served]; probes != want {
+		t.Errorf("%d statements probe the index; want %d:\n%s", probes, want, strings.Join(queries, "\n"))
 	}
 }
 

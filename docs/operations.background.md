@@ -621,6 +621,18 @@ Choices behind the probe's shape:
   carry no index and the probe reads their granules of the name: a
   `histogram_quantile(0.9, up * 2)` would read every `up` row in the lookback
   where v1.24.0 read none.
+- The probe runs as a statement of its own before the query, not only as a
+  scalar subquery inside it. Inline, it read no row either, but ClickHouse
+  still planned the whole quantile statement over the gated argument:
+  `histogram_quantile(0.9, up * 2)` over 2,000 `up` series took 130-160 ms
+  of server time on 26.3 and 26.8 where the v1.24.0 fold took 4-7 ms. The
+  probe alone takes about 7 ms, and when it finds no row the query runs the
+  fold. The gated plan keeps the inline probe, which answers each
+  `histogram_quantile` of a query by its own names when the statement-level
+  probe found a row for some.
+- A probe that fails answers by the naming rule rather than refusing the
+  query: that is the answer every version before the index gave, and a
+  refusal would be a new failure for a query that answered before.
 
 The back-fill is queued at boot rather than left to an operator runbook, as
 the `AggregationTemporality` index's is, because the answer depends on it:

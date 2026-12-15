@@ -3,6 +3,7 @@ package promql
 import (
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/prometheus/prometheus/promql/parser"
 	"github.com/prometheus/prometheus/promql/parser/posrange"
@@ -113,6 +114,8 @@ type expHistogramParts struct {
 // runs Probe in ClickHouse for every request, and runs Plan in place of the
 // split plan when Probe answers no row.
 type Narrowing struct {
+	// Name identifies the narrowing in errors and traces.
+	Name string
 	// Probe reads at most one row of the exponential histogram table, as a
 	// canonical Sample: a native histogram the native-histogram half of
 	// some split selector reads.
@@ -122,7 +125,18 @@ type Narrowing struct {
 	Plan chplan.Node
 	// Guards are the scalar guards Plan's lowering recorded.
 	Guards []ScalarGuard
+	// ProbeTimeout bounds Probe's statement; zero leaves it to the
+	// request's deadline.
+	ProbeTimeout time.Duration
+	// FailureNarrows answers through Plan when Probe fails or outlives
+	// ProbeTimeout; otherwise a failed probe fails the request.
+	FailureNarrows bool
 }
+
+// narrowingNativeHistograms names the [Narrowing] of a query whose
+// unpinned selectors read their native histograms beside their float
+// series.
+const narrowingNativeHistograms = "unpinned selector native histograms"
 
 // expHistogramPartPosition is the position the native-histogram half of the
 // selector at pos carries: pos mirrored below zero, where no node of the
@@ -346,7 +360,7 @@ func lowerSplitOrUnsplit(split, expr parser.Expr, parts *expHistogramParts, s sc
 		// kept.
 		unsplitCtx.annotations = nil
 		if unsplit, uerr := lowerFittedOnce(expr, s, unsplitCtx); uerr == nil {
-			*ctx.narrowing = Narrowing{Probe: parts.probe, Plan: unsplit, Guards: unsplitGuards}
+			*ctx.narrowing = Narrowing{Name: narrowingNativeHistograms, Probe: parts.probe, Plan: unsplit, Guards: unsplitGuards}
 		}
 	}
 	return plan, nil

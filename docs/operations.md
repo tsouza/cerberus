@@ -2143,9 +2143,18 @@ ALTER TABLE <db>.otel_metrics_gauge MATERIALIZE INDEX idx_attr_le   -- only when
   - while any table the argument reads is not served, answers the empty
     vector, reading nothing, as a name without the `_bucket` suffix stores
     no `le`;
-  - once every such table is served, adds one probe of the index to the
-    argument's scan, so a name stored with `le` labels answers as Prometheus
-    does, and a name stored without them reads no row of its own.
+  - once every such table is served, first runs a statement of its own
+    that probes the index for one row of the argument's names carrying
+    `le`, one `UNION ALL` arm per table:
+    - when the probe finds none, the query answers the empty vector, as
+      before, reading no row;
+    - when it finds one, the query runs with the same probe on the
+      argument's scans, so a name stored with `le` labels answers as
+      Prometheus does;
+    - when the probe fails, or runs longer than one second, the query
+      answers the empty vector and logs
+      `engine: a narrowing probe failed; the request runs the narrowed plan`
+      at WARN.
 - With auto-create off, the follow-up does not run and the index never
   serves a table, whatever the tables carry.
 - **An index added by hand** with `ADD INDEX` but no `MATERIALIZE INDEX`

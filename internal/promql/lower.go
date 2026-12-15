@@ -233,6 +233,39 @@ func LowerAtRangeOpts(ctx context.Context, expr parser.Expr, s schema.Metrics, s
 // ([lowerCtx.atRangeInstant]).
 func lowerFitted(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	ctx = ctx.atRangeInstant()
+	if ctx.narrowing == nil || ctx.storedBucketBounds != nil || ctx.foldStoredBucketBounds {
+		return lowerFittedSplit(expr, s, ctx)
+	}
+	sites := &storedBucketBoundSites{}
+	ctx.storedBucketBounds = sites
+	plan, err := lowerFittedSplit(expr, s, ctx)
+	if err != nil || len(sites.sites) == 0 || ctx.narrowing.Probe != nil {
+		return plan, err
+	}
+	// The query gates some histogram_quantile argument on stored `le`
+	// labels and has no other narrowing: offer the plan with every gated
+	// argument folded, which the query path runs when no gate holds.
+	foldCtx := ctx
+	foldCtx.storedBucketBounds = nil
+	foldCtx.foldStoredBucketBounds = true
+	foldCtx.narrowing = nil
+	var foldGuards []ScalarGuard
+	if ctx.guards != nil {
+		foldCtx.guards = &foldGuards
+	}
+	// The gated lowering already recorded the query's annotations; the
+	// folded plan answers the same query, so its own are not kept.
+	foldCtx.annotations = nil
+	if fold, ferr := lowerFittedSplit(expr, s, foldCtx); ferr == nil {
+		*ctx.narrowing = sites.narrowing(fold, foldGuards, s)
+	}
+	return plan, nil
+}
+
+// lowerFittedSplit is [lowerFitted] past its stored-`le` narrowing: expr
+// lowered split into the float series and the native histograms of its
+// unpinned selectors when it has any ([splitRegexExpHistogramSelectors]).
+func lowerFittedSplit(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	split, parts := splitRegexExpHistogramSelectors(expr, s, ctx)
 	if parts == nil {
 		return lowerFittedOnce(expr, s, ctx)
