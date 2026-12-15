@@ -352,6 +352,10 @@ func lowerHistogramQuantile(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chp
 		// `sum(up)`, `vector(1)`, `up * 2`, `abs(up)`, …), or whose own
 		// lowering already folded it to zero rows (planProvablyEmpty),
 		// folds to that empty vector without being evaluated at all.
+		// Where the algebra rules `le` out only by assuming a plain-named
+		// series stores none (`up * 2`), and the stored-`le` index serves
+		// every table the argument reads, the argument is evaluated
+		// behind a gate the index answers instead (storedBucketBoundGate).
 		//
 		// A mixed relation an intermediate wrapper already lowered
 		// (cerberus issue #3562: `histogram_quantile(0.9,
@@ -419,8 +423,16 @@ func histogramQuantileOverUnrecognisedArg(arg parser.Expr, inner chplan.Node, ph
 	if mixedRowsNeedPreparation(inner) {
 		return lowerHistogramQuantileNativeOverProjection(wrapMixedHistogramPartition(inner, s), phi, s), nil
 	}
-	if !mayCarryBucketBound(arg) || planProvablyEmpty(inner) {
+	if planProvablyEmpty(inner) {
 		return emptyVectorFold(s, ctx)
+	}
+	if !mayCarryBucketBound(arg) {
+		site, ok := storedBucketBoundGate(arg, inner, s)
+		if !ok || ctx.foldStoredBucketBounds {
+			return emptyVectorFold(s, ctx)
+		}
+		ctx.storedBucketBounds.record(site)
+		inner = gateLeafScans(inner, func() chplan.Expr { return site.predicate(s) })
 	}
 	return lowerHistogramQuantileClassicFloatOverPlan(inner, phi, s, ctx), nil
 }
@@ -507,24 +519,18 @@ func lowerHistogramQuantileClassicBare(
 	if pred != nil {
 		input = &chplan.Filter{Input: scan, Predicate: pred}
 	}
-	input = classicBucketLeRestriction(input, leMatchers, s)
-	// classicBucketLeRestriction narrows by `le` MATCHER (and is a no-op
-	// entirely when leMatchers is empty — the common, no-`le`-matcher
-	// case this function primarily serves); neither branch filters a
-	// literal non-finite value out of the row's own storage
-	// ExplicitBounds. classicBucketFiniteBoundsRestriction closes that
-	// gap unconditionally — see its own doc comment for why the
-	// aggregated/merge path (classicBucketRowEntriesExpr, #2495) already
-	// had this and the
-	// bare-selector path here did not.
-	input = classicBucketFiniteBoundsRestriction(input, s)
+	// Each `le` rung takes its own newest sample in the window, which a
+	// bucket-layout change parts from the series' newest row — see
+	// classic_bucket_bare_ladder.go.
+	ladder := classicBareLadder(classicBareInstantLayouts(classicBareRows(input, s), s), []string{s.AttributesColumn}, leMatchers, s)
 
 	hq := &chplan.HistogramQuantile{
-		Input:                latestSampleAgg(input, classicBucketLatestAggs(s), s),
-		Phi:                  phi.lit,
-		PhiExpr:              phi.expr,
-		BucketCountsColumn:   s.BucketCountsColumn,
-		ExplicitBoundsColumn: s.ExplicitBoundsColumn,
+		Input:                  ladder,
+		Phi:                    phi.lit,
+		PhiExpr:                phi.expr,
+		BucketCountsColumn:     s.BucketCountsColumn,
+		ExplicitBoundsColumn:   s.ExplicitBoundsColumn,
+		BucketCountsCumulative: true,
 		GroupBy: []chplan.Expr{
 			&chplan.ColumnRef{Name: s.AttributesColumn},
 		},
@@ -1400,7 +1406,7 @@ func lowerHistogramQuantileAgg(shape histogramAggShape, phi phiArg, s schema.Met
 	// histogram-row contract HistogramQuantile expects: an Attributes
 	// column (rebuilt from the gkey aliases) plus the merged
 	// BucketCounts + ExplicitBounds pair.
-	rebuilt, cumulative := shaping.reshape(agg, []chplan.Projection{
+	rebuilt := shaping.reshape(agg, []chplan.Projection{
 		{Expr: attrsRebuild, Alias: s.AttributesColumn},
 	}, s)
 
@@ -1410,7 +1416,7 @@ func lowerHistogramQuantileAgg(shape histogramAggShape, phi phiArg, s schema.Met
 		PhiExpr:                phi.expr,
 		BucketCountsColumn:     s.BucketCountsColumn,
 		ExplicitBoundsColumn:   s.ExplicitBoundsColumn,
-		BucketCountsCumulative: cumulative,
+		BucketCountsCumulative: true,
 		GroupBy: []chplan.Expr{
 			&chplan.ColumnRef{Name: s.AttributesColumn},
 		},
@@ -1577,13 +1583,9 @@ func classicBucketFiniteBoundsRestriction(input chplan.Node, s schema.Metrics) c
 // aggregates with the reshape they owe the HistogramQuantile node.
 type classicBucketShaping struct {
 	aggs []chplan.AggFunc
-	// fold is nil when the aggregate already surfaces BucketCounts +
-	// ExplicitBounds by name (the argMax newest-row bare-selector path,
-	// which picks ONE row per group and so has no layouts to merge).
-	// Non-nil selects a layout-merge reshape (groupArray-fold, or sumMap
-	// when sumMap is set) and names the per-rung reduction the
-	// groupArray-fold branch applies. Unused (but still set) when sumMap is
-	// true — see classicBucketMergeShapingSumMap's own doc.
+	// fold names the per-rung reduction the groupArray-fold layout merge
+	// applies. Unused (but still set) when sumMap is true — see
+	// classicBucketMergeShapingSumMap's own doc.
 	fold classicBucketRungFold
 	// sumMap selects classic_bucket_merge_summap.go's sumMap ladder (over
 	// per-row cumulative counts) instead of the groupArray sort-and-split
@@ -1616,25 +1618,14 @@ func classicBucketMergeShaping(fold classicBucketRungFold, s schema.Metrics) cla
 
 // reshape wraps a grouped node in the Projects that surface the
 // histogram-row contract (ExplicitBoundsColumn + BucketCountsColumn),
-// carrying `passthrough` through every layer it adds. It reports whether
-// the resulting BucketCounts is an already-cumulative ladder, which the
-// caller hands to chplan.HistogramQuantile.BucketCountsCumulative.
+// carrying `passthrough` through every layer it adds. The BucketCounts it
+// surfaces is a cumulative ladder
+// (chplan.HistogramQuantile.BucketCountsCumulative).
 func (sh classicBucketShaping) reshape(
 	group chplan.Node,
 	passthrough []chplan.Projection,
 	s schema.Metrics,
-) (chplan.Node, bool) {
-	if sh.fold == nil {
-		projections := make([]chplan.Projection, 0, len(passthrough)+2)
-		projections = append(projections, passthrough...)
-		projections = append(
-			projections,
-			chplan.Projection{Expr: &chplan.ColumnRef{Name: s.BucketCountsColumn}, Alias: s.BucketCountsColumn},
-			chplan.Projection{Expr: &chplan.ColumnRef{Name: s.ExplicitBoundsColumn}, Alias: s.ExplicitBoundsColumn},
-		)
-		return &chplan.Project{Roles: metricScanRoles(s, s.HistogramTable), Input: group, Projections: projections}, false
-	}
-
+) chplan.Node {
 	// Layer 1: the merged layout (every distinct bound any row carried)
 	// and the per-`le` ladder folded across the group's rows, as one
 	// tuple. Both constructions answer the same question — the cumulative
@@ -1669,7 +1660,7 @@ func (sh classicBucketShaping) reshape(
 		Roles:       metricScanRoles(s, s.HistogramTable),
 		Input:       &chplan.Project{Roles: metricScanRoles(s, s.HistogramTable), Input: group, Projections: merged},
 		Projections: repaired,
-	}, true
+	}
 }
 
 // classicBucketRowTotalExpr renders ONE row's +Inf rung — its total

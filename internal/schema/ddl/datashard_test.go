@@ -329,6 +329,7 @@ func TestDataShardCount_MatchesApply(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderAll: %v", err)
 	}
+	rc.execs = withoutLeIndexBackfills(t, rc.execs)
 	if len(rendered) != len(rc.execs) {
 		t.Fatalf("RenderAll returned %d statements, ApplyWithConfig executed %d", len(rendered), len(rc.execs))
 	}

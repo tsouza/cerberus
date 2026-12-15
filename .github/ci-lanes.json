@@ -512,6 +512,7 @@
         "router-corpus-integration",
         "solver-memory-apportion-integration",
         "stale-marker-flags-integration",
+        "stored-le-index-integration",
         "strict-scan-test",
         "structural-two-phase-external-table-integration",
         "tag-groups-differential-integration",

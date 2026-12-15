@@ -226,6 +226,12 @@ ALTER TABLE default.otel_metrics_sum ADD INDEX IF NOT EXISTS idx_agg_temporality
 
 ALTER TABLE default.otel_metrics_histogram ADD INDEX IF NOT EXISTS idx_agg_temporality `AggregationTemporality` TYPE minmax GRANULARITY 1;
 
+ALTER TABLE default.otel_metrics_gauge ADD INDEX IF NOT EXISTS idx_attr_le if(has(mapKeys(`Attributes`), 'le') OR has(mapKeys(`ResourceAttributes`), 'le'), `MetricName`, '') TYPE set(0) GRANULARITY 1;
+
+ALTER TABLE default.otel_metrics_sum ADD INDEX IF NOT EXISTS idx_attr_le if(has(mapKeys(`Attributes`), 'le') OR has(mapKeys(`ResourceAttributes`), 'le'), `MetricName`, '') TYPE set(0) GRANULARITY 1;
+
+ALTER TABLE default.otel_metrics_histogram ADD INDEX IF NOT EXISTS idx_attr_le if(has(mapKeys(`Attributes`), 'le') OR has(mapKeys(`ResourceAttributes`), 'le'), `MetricName`, '') TYPE set(0) GRANULARITY 1;
+
 CREATE TABLE IF NOT EXISTS `default`.`otel_logs`  (
     `Timestamp` DateTime64(9) COMMENT 'Event timestamp with nanosecond precision' CODEC(Delta(8), ZSTD(1)),
     `TraceId` String COMMENT 'W3C trace identifier' CODEC(ZSTD(1)),

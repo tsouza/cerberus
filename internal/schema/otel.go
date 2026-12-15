@@ -101,6 +101,11 @@ type Metrics struct {
 	// naming a column a table may lack. See StaleMarkerFlagsColumn.
 	FlagsColumnProbed bool
 
+	// LeIndex records the tables the stored-`le` skip index serves; see
+	// [LeIndex]. nil serves none, and a plain-named selector is then read
+	// as carrying no `le`.
+	LeIndex *LeIndex
+
 	// Classic histogram + summary columns.
 
 	// CountColumn names the per-sample observation count
