@@ -111,6 +111,7 @@ const (
 	bareParamLayout = "kbl"
 	bareParamCount  = "kbc"
 	bareParamBound  = "kbb"
+	bareParamPrev   = "kbp"
 	bareParamRung   = "kbr"
 	bareParamKeep   = "kbk"
 	bareParamRungs  = "kbs"
@@ -227,8 +228,26 @@ func classicBareLadder(layouts chplan.Node, aliases []string, leMatchers []*labe
 		only := func(pos int64) chplan.Expr {
 			return tupleAt(&chplan.Subscript{Container: &chplan.ColumnRef{Name: hqBareLayoutsAlias}, Key: &chplan.LitInt{V: 1}}, pos)
 		}
-		counts = call(chplan.FnIf, single(), classicBareLayoutCumulative(only(bareLayoutBoundsPos), only(bareLayoutCountsPos)), counts)
-		bounds = call(chplan.FnIf, single(), only(bareLayoutBoundsPos), bounds)
+		// A bound the layout lists twice is one entry listed twice, not
+		// two samples: the rung keeps its first count, and the repeated
+		// entry's mass reaches the next distinct rung, as the stored
+		// row's bucket series reach Prometheus. The kernel's coalescing
+		// would instead sum the repeated rungs (chplan.HistogramQuantile).
+		firstOfRun := func() chplan.Expr { return classicBareFirstOfRunMask(only(bareLayoutBoundsPos)) }
+		layoutCounts := call(
+			chplan.FnArrayFilter,
+			lambda(bare(bareParamKeep), bareParamCount, bareParamKeep),
+			classicBareLayoutCumulative(only(bareLayoutBoundsPos), only(bareLayoutCountsPos)),
+			call(chplan.FnArrayPushBack, firstOfRun(), &chplan.LitBool{V: true}),
+		)
+		layoutBounds := call(
+			chplan.FnArrayFilter,
+			lambda(bare(bareParamKeep), bareParamBound, bareParamKeep),
+			only(bareLayoutBoundsPos),
+			firstOfRun(),
+		)
+		counts = call(chplan.FnIf, single(), layoutCounts, counts)
+		bounds = call(chplan.FnIf, single(), layoutBounds, bounds)
 	}
 
 	projections := make([]chplan.Projection, 0, len(aliases)+2)
@@ -241,6 +260,26 @@ func classicBareLadder(layouts chplan.Node, aliases []string, leMatchers []*labe
 		chplan.Projection{Expr: bounds, Alias: s.ExplicitBoundsColumn},
 	)
 	return &chplan.Project{Roles: metricScanRoles(s, s.HistogramTable), Input: series, Projections: projections}
+}
+
+// classicBareFirstOfRunMask flags, over a layout's ascending bounds, the
+// first bound of every run of equal bounds. It compares each bound with the
+// one before it by zipping the array against itself shifted right by one
+// behind a leading NaN, which compares unequal to everything, so no lambda
+// reads the bounds through a capture.
+func classicBareFirstOfRunMask(bounds chplan.Expr) chplan.Expr {
+	shifted := call(
+		chplan.FnArraySlice,
+		call(chplan.FnArrayPushFront, chplan.CloneExpr(bounds), &chplan.LitFloat{V: math.NaN()}),
+		&chplan.LitInt{V: 1},
+		call(chplan.FnLength, chplan.CloneExpr(bounds)),
+	)
+	return call(
+		chplan.FnArrayMap,
+		lambda(&chplan.Binary{Op: chplan.OpNe, Left: bare(bareParamBound), Right: bare(bareParamPrev)}, bareParamBound, bareParamPrev),
+		chplan.CloneExpr(bounds),
+		shifted,
+	)
 }
 
 // classicBareLayoutCumulative is one layout's cumulative ladder: the
