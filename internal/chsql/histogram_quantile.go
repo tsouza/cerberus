@@ -37,6 +37,7 @@ const (
 	hqClassicUpperIdxColumn     = "_cerb_hqc_upper_idx"
 	hqClassicLowerRankColumn    = "_cerb_hqc_lower_rank"
 	hqClassicUpperRankColumn    = "_cerb_hqc_upper_rank"
+	hqClassicStageColumn        = "_cerb_hqc_stage"
 )
 
 // hqClassicHelperColumns names the already-materialised helper columns a
@@ -154,15 +155,54 @@ type hqClassicPrepared struct {
 }
 
 // materialize makes stage — a query over the prepared rows that adds the
-// named columns — an execution boundary (materializeHistogramInput), so its
-// consumers read every prepared and added column as a value computed once.
+// named columns — an execution boundary (hqClassicBoundary) joined on the
+// added columns, so its consumers read every prepared and added column as a
+// value computed once. With no added column, stage is the prepared query
+// itself, and the boundary joins on the observation total every kernel's
+// guards read, which is computed off the repaired ladder.
 //
 // Without the boundary ClickHouse folds the stages into the consumer's
 // expression, and its short-circuit evaluation then computes each array walk
 // separately inside every if() branch that reads it: the repair fold and the
 // rank search run once per branch rather than once per row.
 func (p hqClassicPrepared) materialize(stage *QueryBuilder, added ...string) Frag {
-	return materializeHistogramInput(Subquery(stage), p.rowWith(added))
+	joinOn := added
+	if len(joinOn) == 0 {
+		joinOn = []string{hqClassicObservationsColumn}
+	}
+	return hqClassicBoundary(stage, p.rowWith(added), joinOn)
+}
+
+// hqClassicBoundary makes stage, whose rows carry row, an execution boundary:
+// an ARRAY JOIN of a singleton tuple of the joinOn columns. Every other column
+// of row rides through the join as one of its replicated columns, and the
+// joined ones are read back off the tuple, so the derived query answers row's
+// columns, each computed once beneath the join. A consumer of a joined column
+// stays above the join.
+//
+// Only the joined columns are packed into the tuple. A column read back off
+// an ARRAY JOIN tuple leaves a range result's series-order sort holding far
+// more memory per row than the same column replicated through the join, so
+// the label map and the bucket arrays ride through as replicated columns.
+func hqClassicBoundary(stage *QueryBuilder, row chplan.Schema, joinOn []string) Frag {
+	joinedAt := make(map[string]int, len(joinOn))
+	values := make([]Frag, len(joinOn))
+	for i, name := range joinOn {
+		joinedAt[name] = i + 1
+		values[i] = Col(name)
+	}
+	joined := NewQuery()
+	unpacked := NewQuery()
+	for _, column := range row.Columns {
+		if at, ok := joinedAt[column.Name]; ok {
+			unpacked.Select(As(TupleIndex(Col(hqClassicStageColumn), at), column.Name))
+			continue
+		}
+		joined.Select(Col(column.Name))
+		unpacked.Select(Col(column.Name))
+	}
+	joined.Select(As(Call("arrayJoin", Array(Call("tuple", values...))), hqClassicStageColumn)).From(Subquery(stage))
+	return Subquery(unpacked.From(Subquery(joined)))
 }
 
 // rowWith returns p's row followed by one column per added name.
@@ -214,14 +254,19 @@ func (e *emitter) classicLadderStages(owner string, h *chplan.HistogramQuantile)
 		return hqClassicPrepared{}, nil, hqClassicHelperColumns{}, err
 	}
 
+	// The first stage reads only the input's own columns; its boundary,
+	// joined on the two columns it adds, computes the input row once
+	// beneath them.
 	raw := newHQClassicWriters(h, hqClassicHelperColumns{})
+	input := hqClassicPrepared{row: h.Input.RowType()}
+	scannedAdded := []string{hqClassicKeptMaskColumn, hqClassicBucketsColumn}
 	scanned := NewQuery().
 		Select(
 			Star(),
 			As(raw.keptBoundMask(), hqClassicKeptMaskColumn),
 			As(raw.buckets(), hqClassicBucketsColumn),
 		).
-		From(materializeHistogramInput(sub, h.Input.RowType()))
+		From(sub)
 
 	helpers := hqClassicHelperColumns{keptMask: hqClassicKeptMaskColumn, buckets: hqClassicBucketsColumn}
 	coalescing := newHQClassicWriters(h, helpers)
@@ -231,7 +276,7 @@ func (e *emitter) classicLadderStages(owner string, h *chplan.HistogramQuantile)
 			As(coalescing.bounds(), hqClassicBoundsColumn),
 			As(coalescing.ladder(), hqClassicLadderColumn),
 		).
-		From(Subquery(scanned))
+		From(hqClassicBoundary(scanned, input.rowWith(scannedAdded), scannedAdded))
 	helpers.bounds, helpers.ladder = hqClassicBoundsColumn, hqClassicLadderColumn
 
 	ladder := coalesced
@@ -253,7 +298,6 @@ func (e *emitter) classicLadderStages(owner string, h *chplan.HistogramQuantile)
 	// the kernels read past the boundary. The keep mask and, once repaired,
 	// the unrepaired ladder are spent by then; carrying them would only copy
 	// their arrays.
-	input := hqClassicPrepared{row: h.Input.RowType()}
 	carried := []string{hqClassicBucketsColumn, hqClassicBoundsColumn, helpers.cum, hqClassicObservationsColumn}
 	return hqClassicPrepared{query: counted, row: input.rowWith(carried)}, h, helpers, nil
 }
@@ -830,7 +874,30 @@ func (w hqClassicWriters) fractionRank(v func() Frag, j Frag) Frag {
 // cost grows with the square of the chunk it scans; ClickHouse evaluates
 // each `if` branch only for the rows that take it, so a ladder without a
 // near record, however long, never reaches the scan.
+//
+// Most ladders need no repair at all: every rung equals the rung below it or
+// is above it by more than the tolerance, so each rung is kept as it is. The
+// repair tests that first (hqSettledLadder) and returns such a ladder
+// unchanged, so only the rows that need the repair evaluate it.
 func hqMonotonicRepair(ladder Frag) Frag {
+	return Call("if", hqSettledLadder(ladder), ladder, hqMonotonicRepairUnsettled(ladder))
+}
+
+// hqSettledLadder renders whether the repair keeps every rung of ladder as it
+// is: each rung after the first equals the rung below it, or is above it and
+// not within the tolerance of it. By induction the kept value at every rung
+// is then the rung itself. A NaN rung fails both tests, so a ladder holding
+// one is never settled.
+func hqSettledLadder(ladder Frag) Frag {
+	const lowerParam, upperParam = "_cerb_hqs_l", "_cerb_hqs_u"
+	lower, upper := func() Frag { return BareIdent(lowerParam) }, func() Frag { return BareIdent(upperParam) }
+	settled := Or(Eq(upper(), lower()), And(Gt(upper(), lower()), Not(hqAlmostEqual(lower, upper))))
+	return Call("arrayAll", foldLambda(settled, lowerParam, upperParam), Call("arrayPopBack", ladder), Call("arrayPopFront", ladder))
+}
+
+// hqMonotonicRepairUnsettled renders hqMonotonicRepair for a ladder
+// hqSettledLadder does not settle.
+func hqMonotonicRepairUnsettled(ladder Frag) Frag {
 	const (
 		maxParam, nearParam, startsParam          = "_cerb_hqm_max", "_cerb_hqm_near", "_cerb_hqm_starts"
 		valueParam, belowParam, belowMaxParam     = "_cerb_hqm_v", "_cerb_hqm_b", "_cerb_hqm_bm"
