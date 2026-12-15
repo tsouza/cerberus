@@ -186,20 +186,10 @@ func histogramIdentityExpr(s schema.Metrics) chplan.Expr {
 	return selectorAttributesSource(nil, s)
 }
 
-// classicBucketLatestAggs renders the newest-sample aggregates for a
-// classic histogram row. argMax(<col>, TimeUnix) picks the value at the
-// row with the highest TimeUnix in the group — the series for the instant
-// path, the (series, anchor) pair for the fan-out.
-func classicBucketLatestAggs(s schema.Metrics) []chplan.AggFunc {
-	return []chplan.AggFunc{
-		latestArgMax(s.BucketCountsColumn, s),
-		latestArgMax(s.ExplicitBoundsColumn, s),
-	}
-}
-
-// nativeExpHistLatestAggs is classicBucketLatestAggs for an exponential
-// histogram row: the per-row Scale / ZeroCount / ±Offset / ±BucketCounts
-// fields the merge and interpolation kernels read.
+// nativeExpHistLatestAggs renders the newest-sample aggregates for an
+// exponential histogram row: argMax(<col>, TimeUnix) of the per-row Scale /
+// ZeroCount / ±Offset / ±BucketCounts fields the merge and interpolation
+// kernels read, for the series or the (series, anchor) pair.
 func nativeExpHistLatestAggs(s schema.Metrics) []chplan.AggFunc {
 	aggs := []chplan.AggFunc{
 		latestArgMax(s.ScaleColumn, s),
@@ -283,14 +273,21 @@ func lowerHistogramQuantileClassicBareRange(
 	// filter find rows.
 	pred, leMatchers := histogramQuantileMatcherPredicate(vs.LabelMatchers, s, nameResolutionWindow(vs, ctx))
 
-	groupBy := []chplan.Expr{histogramIdentityExpr(s)}
-	groupByAliases := []string{s.AttributesColumn}
-	attrsRebuild := chplan.Expr(&chplan.ColumnRef{Name: s.AttributesColumn})
-	return buildHistogramRangeTree(
-		scan, pred, leMatchers, windowFor(vs, ctx.lookback()),
-		groupBy, groupByAliases, attrsRebuild,
-		classicBucketShaping{aggs: classicBucketLatestAggs(s)}, phi, s, ctx,
+	var rows chplan.Node = scan
+	if pred != nil {
+		rows = &chplan.Filter{Input: scan, Predicate: pred}
+	}
+	// Each `le` rung takes its own newest sample in each step's window,
+	// which a bucket-layout change parts from the series' newest row — see
+	// classic_bucket_bare_ladder.go. The fan-out is the layout level, keyed
+	// by (series, layout) per anchor.
+	keys, aliases := classicBareLayoutKeys([]chplan.Expr{histogramIdentityExpr(s)}, []string{s.AttributesColumn}, s)
+	layouts := histogramBucketFanoutOver(
+		classicBareRows(rows, s), windowFor(vs, ctx.lookback()),
+		keys, aliases, classicBareLayoutAggs(s), s, ctx,
 	)
+	ladder := classicBareLadder(layouts, []string{stepGridAnchorColumn, s.AttributesColumn}, leMatchers, s)
+	return histogramRangeQuantileTree(ladder, phi, s, ctx)
 }
 
 // lowerHistogramQuantileClassicAggRange builds the range-mode plan tree
@@ -353,65 +350,19 @@ func lowerHistogramQuantileClassicAggRange(
 		AggFuncs:           shaping.aggs,
 		DropEmptyOnNoGroup: true,
 	}
-	rebuilt, cumulative := shaping.reshape(collapse, []chplan.Projection{
+	rebuilt := shaping.reshape(collapse, []chplan.Projection{
 		{Expr: anchorRef, Alias: stepGridAnchorColumn},
 		{Expr: attrsRebuild, Alias: s.AttributesColumn},
 	}, s)
-	return histogramRangeQuantileTree(rebuilt, cumulative, phi, s, ctx)
-}
-
-// buildHistogramRangeTree assembles the shared range-mode plan tree
-// for the classic-histogram quantile rewrites. The bare-selector and
-// aggregated paths pass distinct (lookback, groupBy, shaping) values;
-// the resulting tree shape is otherwise identical.
-//
-// Plan shape (in chsql output order):
-//
-//	Project [MetricName='', Attributes, anchor_ts AS TimeUnix, Value]
-//	  HistogramQuantile phi groupBy=[anchor_ts, Attributes]
-//	    <shaping reshape: one Project for the newest-row path, two for
-//	     the layout merge — see classicBucketShaping.reshape>
-//	      RangeBucketFanout groupBy=[<user-labels>] funcs=<shaping.aggs>
-//	        Filter(Scan, <matchers>)
-//
-// The RangeBucketFanout node replaces the O(rows × N) StepGrid CROSS
-// JOIN + per-anchor lookback Filter + per-(series, anchor) Aggregate
-// that earlier revisions emitted with the single-pass bounded
-// sample-side fan-out RangeLWR (#804) introduced — see
-// chplan.RangeBucketFanout for the semantics.
-func buildHistogramRangeTree(
-	scan *chplan.Scan,
-	pred chplan.Expr,
-	leMatchers []*labels.Matcher,
-	win histogramWindow,
-	userGroupBy []chplan.Expr,
-	userAliases []string,
-	attrsRebuild chplan.Expr,
-	shaping classicBucketShaping,
-	phi phiArg,
-	s schema.Metrics,
-	ctx lowerCtx,
-) chplan.Node {
-	anchorRef := &chplan.ColumnRef{Name: stepGridAnchorColumn}
-
-	agg := buildLatestHistogramBucketFanout(scan, pred, leMatchers, win, userGroupBy, userAliases, shaping.aggs, s, ctx)
-
-	// Reshape the aggregate output into the histogram-row contract
-	// HistogramQuantile consumes (Attributes + BucketCounts + ExplicitBounds)
-	// while preserving anchor_ts as a passthrough column so the
-	// downstream HistogramQuantile GroupBy can pick it up.
-	rebuilt, cumulative := shaping.reshape(agg, []chplan.Projection{
-		{Expr: anchorRef, Alias: stepGridAnchorColumn},
-		{Expr: attrsRebuild, Alias: s.AttributesColumn},
-	}, s)
-	return histogramRangeQuantileTree(rebuilt, cumulative, phi, s, ctx)
+	return histogramRangeQuantileTree(rebuilt, phi, s, ctx)
 }
 
 // histogramRangeQuantileTree caps a range-mode classic-histogram collapse
 // with the quantile interpolation and the Sample-row contract.
 //
 // `rebuilt` must already surface the histogram-row contract per (anchor,
-// series): anchor_ts + Attributes + BucketCounts + ExplicitBounds.
+// series): anchor_ts + Attributes + a cumulative BucketCounts ladder +
+// ExplicitBounds.
 // HistogramQuantile emits one row per (anchor, series) — the emitter's
 // SELECT projects each GroupBy entry then the per-row
 // quantile-interpolation expression as `Value` — and the outer Project
@@ -419,12 +370,11 @@ func buildHistogramRangeTree(
 // for the matrix pivot.
 //
 // The bare and aggregated paths share this tail but not the collapse
-// beneath it: the bare path picks one newest row per (series, anchor),
-// while the aggregated path reduces each series' window and only then
-// folds across series.
+// beneath it: the bare path picks each rung's newest sample per (series,
+// anchor) (classic_bucket_bare_ladder.go), while the aggregated path
+// reduces each series' window and only then folds across series.
 func histogramRangeQuantileTree(
 	rebuilt chplan.Node,
-	cumulative bool,
 	phi phiArg,
 	s schema.Metrics,
 	ctx lowerCtx,
@@ -436,7 +386,7 @@ func histogramRangeQuantileTree(
 		PhiExpr:                phi.expr,
 		BucketCountsColumn:     s.BucketCountsColumn,
 		ExplicitBoundsColumn:   s.ExplicitBoundsColumn,
-		BucketCountsCumulative: cumulative,
+		BucketCountsCumulative: true,
 		GroupBy: []chplan.Expr{
 			anchorRef,
 			&chplan.ColumnRef{Name: s.AttributesColumn},
@@ -817,6 +767,20 @@ func buildHistogramBucketFanout(
 	// histogram row. No-op (returns rawSide unchanged) when leMatchers is
 	// empty — every non-classic-histogram caller passes nil.
 	rawSide = classicBucketLeRestriction(rawSide, leMatchers, s)
+	return histogramBucketFanoutOver(rawSide, win, userGroupBy, userAliases, aggFuncs, s, ctx)
+}
+
+// histogramBucketFanoutOver is the fan-out of [buildHistogramBucketFanout]
+// over a row set the caller has already filtered and shaped.
+func histogramBucketFanoutOver(
+	rawSide chplan.Node,
+	win histogramWindow,
+	userGroupBy []chplan.Expr,
+	userAliases []string,
+	aggFuncs []chplan.AggFunc,
+	s schema.Metrics,
+	ctx lowerCtx,
+) chplan.Node {
 	fanoutGroupBy := canonicalGroupKeyExprs(userGroupBy, s)
 	rawSide = closeRangeBucketFanoutInput(rawSide, s.TimestampColumn, fanoutGroupBy, aggFuncs)
 
