@@ -66,13 +66,12 @@ import (
 // fold-cost check had to materialise that collection before it could refuse
 // it. A level-one group holds one ladder however many samples it folds, and
 // the level-two fold sorts one entry per (layout, bound) rather than one per
-// (sample, bound). The fan-out therefore carries no growing accumulator for
-// its fold-cost check to bound; its pre-collapse row bound still applies.
-// What still grows with the window is the number of level-one groups, one
-// per distinct layout the window holds: a series whose layout changes at
-// every sample costs a group per sample, and such a shape is bounded by the
-// per-query memory cap, which ClickHouse enforces and cerberus answers as
-// the classic-histogram memory-limit error.
+// (sample, bound). What still grows with the window is the number of
+// level-one groups, one per distinct layout the window holds: a series whose
+// layout changes at every sample costs a group per sample. The fan-out is
+// therefore marked PartialGroups, and the emitter bounds the level-one
+// groups' total cost before the collapse runs, beside the pre-collapse row
+// bound.
 
 // Level-one and level-two column names.
 const (
@@ -153,8 +152,10 @@ func lowerClassicLayoutWindowFanout(in classicHistogramWindowInput, red classicL
 	// lowerClassicHistogramFanout. One statement fits here too: the issue's
 	// 720,000-row hour at a one-minute step peaks at 314-342 MiB on 26.3 and
 	// 26.8 (test/chserver's TestClassicBucketRange_WindowFoldAtIssueScale).
+	// Its groups are per-layout partials, so it is marked PartialGroups.
 	if f, ok := layouts.(*chplan.RangeBucketFanout); ok {
 		f.PeakIndependentOfGrid = peakIndependentOfGrid
+		f.PartialGroups = true
 	}
 
 	anchorRef := &chplan.ColumnRef{Name: stepGridAnchorColumn}

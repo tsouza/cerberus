@@ -2,6 +2,7 @@ package chsql
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -203,7 +204,18 @@ func (e *emitter) emitRangeBucketFanout(r *chplan.RangeBucketFanout) error {
 	// Aggregate node emitted (anchor_ts came first there, but the
 	// downstream reshape Project references every column by name, not
 	// position, so the surface order is observationally identical).
-	collapse := NewQuery().From(fanoutSource)
+	//
+	// A PartialGroups collapse reads the fan-out through a CTE, so the
+	// partial-groups probe below reads the same rows without rendering the
+	// fan-out (and its hoisted keys) a second time.
+	collapse := NewQuery()
+	collapseSource := fanoutSource
+	if r.PartialGroups {
+		cteName := "_rbf_src_" + strconv.Itoa(e.nextCTESeq())
+		collapse.With(cteName, fanoutSource)
+		collapseSource = verbatim(cteName)
+	}
+	collapse.From(collapseSource)
 	collapse.Select(As(verbatim(r.AnchorAlias), r.AnchorAlias))
 	for i, g := range r.GroupBy {
 		alias := ""
@@ -244,6 +256,19 @@ func (e *emitter) emitRangeBucketFanout(r *chplan.RangeBucketFanout) error {
 		groupFrags = append(groupFrags, func(b *Builder) { _ = b.Expr(expr) })
 	}
 	collapse.GroupBy(groupFrags...)
+
+	// A PartialGroups collapse's group count grows with what the window
+	// holds, so its groups are bounded together before the collapse runs.
+	// See rangeBucketFanoutPartialGroupsProbe.
+	if r.PartialGroups {
+		probe, err := rangeBucketFanoutPartialGroupsProbe(collapseSource, groupFrags, r.AggFuncs)
+		if err != nil {
+			return err
+		}
+		collapse.Where(lwrFanoutGuardFrag(
+			probe, e.rangeBucketFanoutFoldCostBound()*partialGroupsCeilingMultiple, RangeBucketFanoutGroupBudgetMessage,
+		))
+	}
 
 	// Per-function "no sample emitted" rule. An anchor whose window holds
 	// fewer than MinSamples distinct sample timestamps produces no row at
@@ -507,4 +532,105 @@ func rangeBucketFanoutHasGrowingAccumulator(aggFuncs []chplan.AggFunc) bool {
 		}
 	}
 	return false
+}
+
+// partialGroupsWidthAlias names the per-group ladder width
+// [rangeBucketFanoutPartialGroupsProbe]'s inner SELECT derives, in the same
+// `_rbf_`-prefixed family as the fold-cost probe's own names.
+const partialGroupsWidthAlias = "_rbf_width"
+
+// partialGroupFixedUnits and partialGroupUnitsPerWidth price one partial
+// group in the fold-cost units of [rangeBucketFanoutFoldCostProbe]: 2w + 2
+// for a group whose -ForEach states are w wide. That is what ONE sample of
+// a w-rung classic ladder costs the single-level window fold the fold-cost
+// bound charges: its w-long BucketCounts and its (w-1)-long ExplicitBounds,
+// one array offset each, and its timestamp. A partial group exists only
+// because at least one such sample fanned into it, so the probe's total
+// never exceeds what the fold-cost probe charges the single-level fold of
+// the same window.
+const (
+	partialGroupFixedUnits    int64 = 2
+	partialGroupUnitsPerWidth int64 = 2
+)
+
+// partialGroupsCeilingMultiple scales the fold-cost ceiling into the
+// partial-groups ceiling: the guard refuses a collapse whose partial groups
+// cost more than twice what the fold-cost guard admits, 30,000,000 units at
+// the 1 GiB default cap. Being at least one multiple, it refuses only a
+// window the fold-cost guard would have refused as a single-level fold; the
+// cap scaling, the operator override and the route-B apportioning all reach
+// it through the fold-cost ceiling it scales.
+//
+// # Calibration
+//
+// ClickHouse 26.8.36.3 and 26.3.17.56 under the 1 GiB cap, the
+// `histogram_quantile(0.9, avg_over_time(<bucket>[5m]))` range query over
+// one hour at a one-minute step, one statement on route A. Each seed holds
+// N series of 240 samples 15 s apart whose layout of W finite bounds changes
+// at every sample, the shape that gives the level-one collapse no reduction:
+// 1,160 groups a series, 2W + 4 units each. Peak memory from
+// system.query_log, 26.8 then 26.3:
+//
+//	W     N     units    outcome
+//	1    3000   20.9M    answered, 657 MiB
+//	10   1000   27.8M    answered, 936-939 MiB; died at the cap in one run
+//	100   120   28.4M    answered, 940-967 MiB
+//	100   140   33.1M    died at the cap (922 / 979 MiB at the abort)
+//	10   1200   33.4M    answered, 1,010 / 949 MiB
+//	30    450   33.4M    died at the cap
+//	10   1500   41.8M    died at the cap
+//
+// The statement dies at the cap between 28M and 33M units, wherever the
+// width puts it in that band; 30M is the multiple of the fold-cost ceiling
+// in it. A refused statement goes to route B like any fold-cost refusal, and
+// one refused there too answers 422 in seconds, where the unguarded
+// statement ran 10-28 s into the cap. The issue-scale avg_over_time query of
+// #4524 costs 4.3M units and peaks at 314-343 MiB.
+const partialGroupsCeilingMultiple int64 = 2
+
+// rangeBucketFanoutPartialGroupsProbe renders the scalar subquery
+// [lwrFanoutGuardFrag] compares against the partial-groups ceiling: the
+// cost, over every group the collapse would produce, of 2w + 2 units per
+// group whose -ForEach states are w wide.
+//
+//	SELECT sum(2 + 2 * `_rbf_width`) AS `n`
+//	FROM (SELECT any(length(<-ForEach argument>) + …) AS `_rbf_width`
+//	      FROM <fan-out> GROUP BY sipHash128(<anchor>, <key>, …))
+//
+// It groups the fan-out rows the collapse groups, by the same keys hashed
+// into one 128-bit key, with no aggregate state beyond one width, so it
+// holds a few words per group where the collapse holds the keys themselves
+// and every state. Two groups whose keys collide merge into one probe group,
+// which only lowers the total: a collision can let a query through, never
+// refuse one.
+func rangeBucketFanoutPartialGroupsProbe(source Frag, groupFrags []Frag, aggFuncs []chplan.AggFunc) (*QueryBuilder, error) {
+	var width Frag
+	for _, af := range aggFuncs {
+		if !slices.Contains(af.Combinators, chplan.CombForEach) || len(af.Args) == 0 {
+			continue
+		}
+		arg := af.Args[0]
+		w := Call("length", func(b *Builder) { _ = b.Expr(arg) })
+		if width == nil {
+			width = w
+		} else {
+			width = Add(width, w)
+		}
+	}
+	if width == nil {
+		return nil, fmt.Errorf(
+			"%w: RangeBucketFanout PartialGroups requires a -ForEach AggFunc to read the group's width from", ErrUnsupported,
+		)
+	}
+
+	perGroup := NewQuery().From(source)
+	perGroup.Select(As(Call("any", width), partialGroupsWidthAlias))
+	perGroup.GroupBy(Call("sipHash128", groupFrags...))
+
+	total := NewQuery().From(perGroup.Frag())
+	total.Select(As(Call("sum", Add(
+		InlineLit(partialGroupFixedUnits),
+		Mul(InlineLit(partialGroupUnitsPerWidth), Col(partialGroupsWidthAlias)),
+	)), "n"))
+	return total, nil
 }
