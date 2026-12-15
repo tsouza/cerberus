@@ -48,10 +48,6 @@ type ckLadder struct {
 // {case=<name>}.
 var ckLadders = []ckLadder{
 	{"simple", []float64{0.5, 1, 2}, []uint64{1, 1, 2, 1}},
-	// Rungs within a relative 1e-12 of the rung below them, which
-	// ensureMonotonicAndIgnoreSmallDeltas snaps down to it (#4217).
-	{"near_equal", []float64{1, 2}, []uint64{10_000_000_000_000, 1, 0}},
-	{"near_equal_chain", []float64{1, 2, 4}, []uint64{10_000_000_000_000, 5, 5, 0}},
 	// A rung 1.5e-12 above the one below it, past the tolerance.
 	{"past_tolerance", []float64{1, 2}, []uint64{1_000_000_000_000, 3, 0}},
 	// No observations at all (#4523).

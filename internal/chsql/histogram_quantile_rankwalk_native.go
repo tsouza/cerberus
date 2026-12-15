@@ -27,8 +27,8 @@ func (e *emitter) emitHistogramQuantileRankWalkNative(h *chplan.HistogramQuantil
 
 // Duplicate finite bounds and cumulative monotonicity are handled by the same
 // preparation as the interpolating kernel (classicLadderStages), so the
-// aggregate reads a coalesced ladder already repaired with Prometheus's
-// tolerance. ClickHouse additionally requires exactly one terminal +Inf
+// aggregate reads a coalesced ladder already repaired (hqMonotonicRepair).
+// ClickHouse additionally requires exactly one terminal +Inf
 // rung, a finite phi parameter in [0,1], and as many counts as bounds.
 // Prometheus's phi-domain and empty/zero-total answers stay outside the
 // aggregate, in BucketQuantile's order (hqPhiDomain).

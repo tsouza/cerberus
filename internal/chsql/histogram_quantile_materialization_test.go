@@ -50,18 +50,15 @@ func TestEmitHistogramQuantile_MaterialisesEveryArrayWalkOnce(t *testing.T) {
 		}
 	}
 
-	// The monotonic repair's own array walks (hqMonotonicRepair), each
-	// rendered once: the rungs and the running maximum shifted one rung up,
-	// for the near records and for the chunk starts; the ladder, its
-	// running maximum and its near records split into chunks; the two
-	// sorts that rank the rungs; the running maximum's fill and the scan's
-	// fill; and the maps that rank, flag, fill and scan.
+	// The monotonic repair's own array walks (hqPrefixMax), each rendered
+	// once: the two sorts that rank the rungs, the running maximum's fill,
+	// and the maps that number the NaN runs, rank, bind the ranks once,
+	// negate the rank differences, sum the drawdown, flag the records and
+	// restore the equal rungs.
 	const (
-		repairShifts      = 4
-		repairChunkSplits = 3
-		repairSorts       = 2
-		repairFills       = 2
-		repairMaps        = 16
+		repairSorts = 2
+		repairFills = 1
+		repairMaps  = 7
 	)
 
 	cases := []struct {
@@ -76,16 +73,14 @@ func TestEmitHistogramQuantile_MaterialisesEveryArrayWalkOnce(t *testing.T) {
 			cumulative: false,
 			want: map[string]int{
 				"arrayFilter(": 2, // coalesced bounds + coalesced ladder
-				// the keep mask extended over the overflow rung + the
-				// repair's rungs shifted under the ladder and its running
-				// maximum, for the near records and the chunk starts.
-				"arrayConcat(": 1 + repairShifts,
+				// the keep mask extended over the overflow rung.
+				"arrayConcat(": 1,
 				// the ladder + the repair's NaN-run numbering.
 				"arrayCumSum(":     2,
-				"arraySplit(":      repairChunkSplits, // a run of equal bounds keeps its first rung
-				"arrayFold(":       1,                 // the repair's scan
-				"arraySum(":        0,                 // the total is the repaired ladder's top rung
-				"arrayFirstIndex(": 1,                 // the rank walk
+				"arraySplit(":      0, // a run of equal bounds keeps its first rung
+				"arrayFold(":       0,
+				"arraySum(":        0, // the total is the repaired ladder's top rung
+				"arrayFirstIndex(": 1, // the rank walk
 				"arraySort(":       repairSorts,
 				"arrayFill(":       repairFills,
 				// the coalescing keep mask + the bucket cast.
@@ -97,14 +92,13 @@ func TestEmitHistogramQuantile_MaterialisesEveryArrayWalkOnce(t *testing.T) {
 			cumulative: true,
 			want: map[string]int{
 				"arrayFilter(": 1, // coalesced bounds
-				// the summed runs extended over the overflow rung + the
-				// repair's shifted rungs.
-				"arrayConcat(": 1 + repairShifts,
+				// the summed runs extended over the overflow rung.
+				"arrayConcat(": 1,
 				"arrayCumSum(": 1, // the repair's NaN-run numbering; the input IS the ladder
-				// the runs of equal bounds + the repair's chunks.
-				"arraySplit(": 1 + repairChunkSplits,
-				// the run sum + the repair's scan.
-				"arrayFold(":       2,
+				// the runs of equal bounds.
+				"arraySplit(": 1,
+				// the run sum.
+				"arrayFold(":       1,
 				"arraySum(":        0,
 				"arrayFirstIndex(": 1,
 				"arraySort(":       repairSorts,

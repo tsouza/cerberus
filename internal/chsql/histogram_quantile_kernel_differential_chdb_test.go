@@ -3,8 +3,10 @@
 // chDB differential of the classic-bucket kernel against Prometheus's own
 // BucketQuantile and BucketFraction (promql/quantile.go), over ladders the
 // promql-level tests cannot store: cumulative ladders whose rungs dip,
-// repeat a bound, sit within the repair's relative tolerance of each other,
-// or carry a NaN — what a merged or float-evaluated ladder hands the kernel.
+// repeat a bound, or carry a NaN — what a merged or float-evaluated ladder
+// hands the kernel. Every two distinct rungs of a ladder here differ by far
+// more than the relative 1e-12 Prometheus's repair ignores, a tolerance the
+// kernel does not apply yet (#4217).
 package chsql_test
 
 import (
@@ -57,14 +59,9 @@ func kdBuckets(l kdLadder, cumulative bool) prom.Buckets {
 var kdFixedCumulative = []kdLadder{
 	// A dip the repair lifts.
 	{[]float64{1, 2, 3}, []float64{5, 3, 7, 7}},
-	// A run of rungs each within 1e-12 of the KEPT rung, drifting past it
-	// in total: every one snaps to the first.
-	{[]float64{1, 2, 3, 4}, []float64{1e13, 1e13 + 6, 1e13 + 12, 1e13 + 18, 1e13 + 18}},
-	// One just past the tolerance.
-	{[]float64{1, 2}, []float64{1e12, 1e12 + 3, 1e12 + 3}},
-	// The top rung within the tolerance of the one below: the repair lowers
-	// the observations.
-	{[]float64{1, 2}, []float64{10, 1e13, 1e13 + 1}},
+	// The top rung below the one under it: the repair raises the
+	// observations.
+	{[]float64{1, 2}, []float64{10, 13, 11}},
 	// Equal bounds, summed (le="1" and le="1.0").
 	{[]float64{1, 1, 2}, []float64{2, 3, 8, 10}},
 	{[]float64{1, 2, 2, 2}, []float64{1, 2, 3, 4, 12}},
@@ -81,25 +78,20 @@ var kdFixedCumulative = []kdLadder{
 
 // kdRandomLadders draws cumulative ladders of integer-valued rungs — so
 // every sum the coalescing takes is exact whichever order adds it — with
-// dips, repeated bounds and near-equal rungs. nonNegative keeps every rung
-// at or above zero, as a fold of counter rates is.
+// dips and repeated bounds. nonNegative keeps every rung at or above zero,
+// as a fold of counter rates is.
 func kdRandomLadders(r *rand.Rand, n int, nonNegative bool) []kdLadder {
 	const (
 		maxFinite   = 6
 		maxStep     = 4
 		boundStride = 0.5
-		nearBase    = 1e13
 	)
 	ladders := make([]kdLadder, 0, n)
 	for range n {
 		finite := r.IntN(maxFinite + 1)
 		l := kdLadder{}
 		bound := float64(r.IntN(3)-1) * boundStride
-		base := 0.0
-		if r.IntN(4) == 0 {
-			base = nearBase
-		}
-		rung := base
+		rung := 0.0
 		for range finite {
 			if r.IntN(4) != 0 {
 				bound += boundStride * float64(1+r.IntN(2))
@@ -118,19 +110,16 @@ func kdRandomLadders(r *rand.Rand, n int, nonNegative bool) []kdLadder {
 	return ladders
 }
 
-// kdRandomLongLadders draws cumulative ladders of a few hundred rungs on a
-// 1e13 base, so a step of a few counts is within the repair's tolerance and
-// a step of a few hundred is past it: long chunks of near records, records
-// inside them that pass the kept rung but not the running maximum, dips,
-// and repeated rungs. withNaN adds NaN rungs, as only a signed ladder holds
-// them.
+// kdRandomLongLadders draws cumulative ladders of a few hundred rungs with
+// small and large steps up, dips below the running maximum, and repeated
+// rungs. withNaN adds NaN rungs, as only a signed ladder holds them.
 func kdRandomLongLadders(r *rand.Rand, n int, withNaN bool) []kdLadder {
 	const (
-		rungs    = 300
-		base     = 1e13
-		nearStep = 7   // below the tolerance at base: 1e13 * 2e-12 = 20
-		farStep  = 400 // past it
-		nanOdds  = 40
+		rungs     = 300
+		base      = 1e3
+		smallStep = 7
+		largeStep = 400
+		nanOdds   = 40
 	)
 	ladders := make([]kdLadder, 0, n)
 	for range n {
@@ -140,11 +129,11 @@ func kdRandomLongLadders(r *rand.Rand, n int, withNaN bool) []kdLadder {
 			l.bounds = append(l.bounds, float64(i+1))
 			switch r.IntN(6) {
 			case 0:
-				rung += float64(r.IntN(farStep))
+				rung += float64(r.IntN(largeStep))
 			case 1:
-				rung -= float64(r.IntN(nearStep))
+				rung -= float64(r.IntN(smallStep))
 			default:
-				rung += float64(r.IntN(nearStep))
+				rung += float64(r.IntN(smallStep))
 			}
 			v := rung
 			if withNaN && r.IntN(nanOdds) == 0 {
@@ -152,7 +141,7 @@ func kdRandomLongLadders(r *rand.Rand, n int, withNaN bool) []kdLadder {
 			}
 			l.counts = append(l.counts, v)
 		}
-		l.counts = append(l.counts, rung+float64(r.IntN(nearStep)))
+		l.counts = append(l.counts, rung+float64(r.IntN(smallStep)))
 		ladders = append(ladders, l)
 	}
 	return ladders
