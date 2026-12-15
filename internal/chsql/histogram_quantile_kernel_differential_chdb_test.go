@@ -118,6 +118,46 @@ func kdRandomLadders(r *rand.Rand, n int, nonNegative bool) []kdLadder {
 	return ladders
 }
 
+// kdRandomLongLadders draws cumulative ladders of a few hundred rungs on a
+// 1e13 base, so a step of a few counts is within the repair's tolerance and
+// a step of a few hundred is past it: long chunks of near records, records
+// inside them that pass the kept rung but not the running maximum, dips,
+// and repeated rungs. withNaN adds NaN rungs, as only a signed ladder holds
+// them.
+func kdRandomLongLadders(r *rand.Rand, n int, withNaN bool) []kdLadder {
+	const (
+		rungs    = 300
+		base     = 1e13
+		nearStep = 7   // below the tolerance at base: 1e13 * 2e-12 = 20
+		farStep  = 400 // past it
+		nanOdds  = 40
+	)
+	ladders := make([]kdLadder, 0, n)
+	for range n {
+		l := kdLadder{}
+		rung := base
+		for i := range rungs {
+			l.bounds = append(l.bounds, float64(i+1))
+			switch r.IntN(6) {
+			case 0:
+				rung += float64(r.IntN(farStep))
+			case 1:
+				rung -= float64(r.IntN(nearStep))
+			default:
+				rung += float64(r.IntN(nearStep))
+			}
+			v := rung
+			if withNaN && r.IntN(nanOdds) == 0 {
+				v = math.NaN()
+			}
+			l.counts = append(l.counts, v)
+		}
+		l.counts = append(l.counts, rung+float64(r.IntN(nearStep)))
+		ladders = append(ladders, l)
+	}
+	return ladders
+}
+
 // kdRandomPerBucket draws per-bucket ladders over strictly ascending
 // bounds, as a stored classic histogram holds them.
 func kdRandomPerBucket(r *rand.Rand, n int) []kdLadder {
@@ -237,12 +277,13 @@ func kdKernels(nativeEligible bool) []kdKernel {
 func TestClassicBucketKernel_DifferentialAgainstPrometheus_ChDB(t *testing.T) {
 	const (
 		randomLadders = 300
+		longLadders   = 20
 		seedValue     = 4217
 	)
 	db := chsqltest.OpenIsolatedChDB(t)
 	r := rand.New(rand.NewPCG(seedValue, seedValue))
-	signed := append(append([]kdLadder(nil), kdFixedCumulative...), kdRandomLadders(r, randomLadders, false)...)
-	rates := kdRandomLadders(r, randomLadders, true)
+	signed := append(append(append([]kdLadder(nil), kdFixedCumulative...), kdRandomLadders(r, randomLadders, false)...), kdRandomLongLadders(r, longLadders, true)...)
+	rates := append(kdRandomLadders(r, randomLadders, true), kdRandomLongLadders(r, longLadders, false)...)
 	perBucket := kdRandomPerBucket(r, randomLadders)
 	kdSeed(t, db, "kd_signed", "Float64", signed)
 	kdSeed(t, db, "kd_rates", "Float64", rates)
