@@ -64,11 +64,15 @@ import (
 // BucketCounts and TimeUnix into each window that covers it, Lookback/Step+1
 // windows per sample, and then sorted every window's flattened entries; its
 // fold-cost check had to materialise that collection before it could refuse
-// it. A level-one group holds one ladder per (anchor, series, layout), and
+// it. A level-one group holds one ladder however many samples it folds, and
 // the level-two fold sorts one entry per (layout, bound) rather than one per
-// (sample, bound). No group state grows with the window's sample count, so
-// the fan-out carries no growing accumulator for its fold-cost check to
-// bound; its pre-collapse row bound still applies.
+// (sample, bound). The fan-out therefore carries no growing accumulator for
+// its fold-cost check to bound; its pre-collapse row bound still applies.
+// What still grows with the window is the number of level-one groups, one
+// per distinct layout the window holds: a series whose layout changes at
+// every sample costs a group per sample, and such a shape is bounded by the
+// per-query memory cap, which ClickHouse enforces and cerberus answers as
+// the classic-histogram memory-limit error.
 
 // Level-one and level-two column names.
 const (
@@ -89,11 +93,10 @@ const (
 	hqWindowLayoutRowsListAlias = "_hq_window_layout_rows_list"
 )
 
-// Lambda parameter names of the level-two fold. Each carries
-// runsPrefixLayout so it never shadows a name of the bound runs it nests in.
-const (
-	runsLayoutRowsSuffix = "rn"
-)
+// runsLayoutRowsSuffix names the level-two fold's lambda parameter for a
+// layout's row count. Like every name of that fold it carries
+// runsPrefixLayout, so it never shadows a name of the bound runs it nests in.
+const runsLayoutRowsSuffix = "rn"
 
 // classicLayoutWindowReduction is one window function's two-level reduction.
 type classicLayoutWindowReduction struct {
@@ -140,20 +143,16 @@ var classicLayoutWindowReductions = map[string]classicLayoutWindowReduction{
 // same `(anchor_ts, Attributes, BucketCounts, ExplicitBounds)` row contract
 // as the single-level stage.
 func lowerClassicLayoutWindowFanout(in classicHistogramWindowInput, red classicLayoutWindowReduction, peakIndependentOfGrid bool) chplan.Node {
-	var rows chplan.Node = in.scan
-	if in.pred != nil {
-		rows = &chplan.Filter{Input: in.scan, Predicate: in.pred}
-	}
-	rows = classicBucketLadderRows(classicBucketLeRestriction(rows, in.leMatchers, in.s), in.s)
-
 	layouts := histogramBucketFanoutOver(
-		rows, in.win,
+		classicBucketLadderRows(histogramBucketFanoutRows(in.scan, in.pred, in.leMatchers, in.s), in.s), in.win,
 		[]chplan.Expr{histogramIdentityExpr(in.s), &chplan.ColumnRef{Name: in.s.ExplicitBoundsColumn}},
 		[]string{in.s.AttributesColumn, hqWindowLayoutAlias},
 		classicLayoutWindowPartialAggs(red, in.s), in.s, in.ctx,
 	)
 	// The same declaration as the single-level stage's — see
-	// lowerClassicHistogramFanout.
+	// lowerClassicHistogramFanout. One statement fits here too: the issue's
+	// 720,000-row hour at a one-minute step peaks at 314-342 MiB on 26.3 and
+	// 26.8 (test/chserver's TestClassicBucketRange_WindowFoldAtIssueScale).
 	if f, ok := layouts.(*chplan.RangeBucketFanout); ok {
 		f.PeakIndependentOfGrid = peakIndependentOfGrid
 	}
