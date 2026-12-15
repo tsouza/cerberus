@@ -338,9 +338,10 @@ func TestTopKTieOrderHistogramQuantileRangeNativeMatchesReference_ChDB(t *testin
 
 // tieRangeReferencePerStep holds the range cases whose reference is the
 // instant evaluation at each step. The reference's range evaluation of a
-// binary operation assembles its output matrix from a map keyed by series
-// hash (evaluator.rangeEval, promql/engine.go lines 2139-2143 of v3.16.0),
-// so a topk over it meets the tied series in a different order on every
+// binary operation assembles its output matrix by ranging over a map keyed
+// by series hash (the "Assemble the output matrix" loop over `seriess` at
+// the end of evaluator.rangeEval, promql/engine.go of v3.16.0), so a topk
+// over it meets the tied series in a different order on every
 // evaluation and the reference range answer has no defined tie order; an
 // instant evaluation takes the single-step shortcut that keeps the input's
 // order, so each step's instant answer is the defined one.
