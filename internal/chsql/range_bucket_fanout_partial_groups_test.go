@@ -29,7 +29,7 @@ func resourceBoundPartialGroupsPlan() *chplan.RangeBucketFanout {
 
 // TestRangeBucketFanoutPartialGroups_GuardChargesEveryGroupItsWidth pins the
 // partial-groups guard's emitted shape: one probe over the fan-out the
-// collapse reads, grouping by one hash of the anchor and every user key,
+// collapse reads, grouping by the anchor and one hash of every user key,
 // charging 2w + 2 per group for its -ForEach width w, against twice the
 // fold-cost ceiling.
 func TestRangeBucketFanoutPartialGroups_GuardChargesEveryGroupItsWidth(t *testing.T) {
@@ -42,7 +42,8 @@ func TestRangeBucketFanoutPartialGroups_GuardChargesEveryGroupItsWidth(t *testin
 	}
 	for _, want := range []string{
 		"any(length(`Value`)) AS `_rbf_width`",
-		"GROUP BY sipHash128(anchor_ts, `_rbf_key_1`, `_rbf_key_2`)",
+		"sipHash128(`_rbf_key_1`, `_rbf_key_2`) AS _rbf_key_hash",
+		"GROUP BY sipHash128(anchor_ts, `_rbf_key_hash`)",
 		"sum(2 + 2 * `_rbf_width`)",
 		"> 1998, 'histogram window fold exceeds the collapsed-payload resource bound'",
 	} {

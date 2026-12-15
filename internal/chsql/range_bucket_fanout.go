@@ -177,6 +177,24 @@ func (e *emitter) emitRangeBucketFanout(r *chplan.RangeBucketFanout) error {
 		hoistedGroupKeys[i] = hoisted
 	}
 
+	// A PartialGroups collapse's guard groups by one hash of the user keys,
+	// computed here, per source row, rather than per fanned row in the
+	// probe: the keys do not depend on the anchor, so ClickHouse evaluates
+	// the hash before the arrayJoin repeats the row. The collapse never
+	// reads the column, so only the probe pays for it.
+	if r.PartialGroups {
+		keys := make([]Frag, 0, len(r.GroupBy))
+		for i, g := range r.GroupBy {
+			if hoisted := hoistedGroupKeys[i]; hoisted != "" {
+				keys = append(keys, Col(hoisted))
+				continue
+			}
+			expr := g
+			keys = append(keys, func(b *Builder) { _ = b.Expr(expr) })
+		}
+		fanout.Select(RawAs(Call("sipHash128", keys...), partialGroupsKeyHashAlias))
+	}
+
 	// Prune the inner scan to the offset-shifted half-open grid span
 	// `(Start - Offset - Lookback, End - Offset]` before the SELECT-list
 	// arrayJoin fans each source row across its anchors — same granule-
@@ -261,7 +279,7 @@ func (e *emitter) emitRangeBucketFanout(r *chplan.RangeBucketFanout) error {
 	// holds, so its groups are bounded together before the collapse runs.
 	// See rangeBucketFanoutPartialGroupsProbe.
 	if r.PartialGroups {
-		probe, err := rangeBucketFanoutPartialGroupsProbe(collapseSource, groupFrags, r.AggFuncs)
+		probe, err := rangeBucketFanoutPartialGroupsProbe(collapseSource, groupFrags[0], r.AggFuncs)
 		if err != nil {
 			return err
 		}
@@ -535,9 +553,13 @@ func rangeBucketFanoutHasGrowingAccumulator(aggFuncs []chplan.AggFunc) bool {
 }
 
 // partialGroupsWidthAlias names the per-group ladder width
-// [rangeBucketFanoutPartialGroupsProbe]'s inner SELECT derives, in the same
-// `_rbf_`-prefixed family as the fold-cost probe's own names.
-const partialGroupsWidthAlias = "_rbf_width"
+// [rangeBucketFanoutPartialGroupsProbe]'s inner SELECT derives, and
+// partialGroupsKeyHashAlias the fan-out's hash of the user keys it groups
+// by, in the same `_rbf_`-prefixed family as the fold-cost probe's own names.
+const (
+	partialGroupsWidthAlias   = "_rbf_width"
+	partialGroupsKeyHashAlias = "_rbf_key_hash"
+)
 
 // partialGroupFixedUnits and partialGroupUnitsPerWidth price one partial
 // group in the fold-cost units of [rangeBucketFanoutFoldCostProbe]: 2w + 2
@@ -595,15 +617,17 @@ const partialGroupsCeilingMultiple int64 = 2
 //
 //	SELECT sum(2 + 2 * `_rbf_width`) AS `n`
 //	FROM (SELECT any(length(<-ForEach argument>) + …) AS `_rbf_width`
-//	      FROM <fan-out> GROUP BY sipHash128(<anchor>, <key>, …))
+//	      FROM <fan-out> GROUP BY sipHash128(<anchor>, `_rbf_key_hash`))
 //
-// It groups the fan-out rows the collapse groups, by the same keys hashed
-// into one 128-bit key, with no aggregate state beyond one width, so it
-// holds a few words per group where the collapse holds the keys themselves
-// and every state. Two groups whose keys collide merge into one probe group,
+// It groups the fan-out rows the collapse groups, by one 128-bit hash of the
+// anchor and the fan-out's hash of the user keys, with no aggregate state
+// beyond one width, so it holds a few words per group where the collapse
+// holds the keys themselves and every state. One fixed-width key rather than
+// the anchor beside the key hash is what keeps 26.3's hash table to about
+// half the memory. Two groups whose keys collide merge into one probe group,
 // which only lowers the total: a collision can let a query through, never
 // refuse one.
-func rangeBucketFanoutPartialGroupsProbe(source Frag, groupFrags []Frag, aggFuncs []chplan.AggFunc) (*QueryBuilder, error) {
+func rangeBucketFanoutPartialGroupsProbe(source, anchor Frag, aggFuncs []chplan.AggFunc) (*QueryBuilder, error) {
 	var width Frag
 	for _, af := range aggFuncs {
 		if !slices.Contains(af.Combinators, chplan.CombForEach) || len(af.Args) == 0 {
@@ -625,7 +649,7 @@ func rangeBucketFanoutPartialGroupsProbe(source Frag, groupFrags []Frag, aggFunc
 
 	perGroup := NewQuery().From(source)
 	perGroup.Select(As(Call("any", width), partialGroupsWidthAlias))
-	perGroup.GroupBy(Call("sipHash128", groupFrags...))
+	perGroup.GroupBy(Call("sipHash128", anchor, Col(partialGroupsKeyHashAlias)))
 
 	total := NewQuery().From(perGroup.Frag())
 	total.Select(As(Call("sum", Add(
