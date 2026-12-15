@@ -84,106 +84,140 @@ export const PHASES = [
   { phase: 'phase1', scope: './internal/chplan', efficacy: EFFICACY, workers: DEFAULT_WORKERS },
 
   // ---------------------------------------------------------------------------
-  // phase2 — four sibling legs over ./internal/chsql (rebalanced from three by
-  // cerberus issue #2636).
+  // phase2 — eight sibling legs over ./internal/chsql (rebalanced from four by
+  // cerberus issue #4861; from three before that by #2636).
   //
   // Unsharded, phase2 was originally the mutation lane's sole critical path:
   // 936 executed mutants at ~2.4s each put it at 38 minutes while the
-  // next-slowest leg (phase4-promql) finished in 13. The three-way split below
-  // this comment used to balance to ~313/310/313 — roughly 12.5 minutes each.
+  // next-slowest leg (phase4-promql) finished in 13. A three-way split, then a
+  // four-way one balanced at 356/355/353/354 (main run 34654726682), followed.
   //
-  // internal/chsql grew past that rebalance point: a real push-to-main (run
-  // 32900297867, cited in issue #2636) measured all three legs individually at
-  // 20-29 minutes (phase2-builder 20m28s, phase2-compare 22m11s, phase2-other
-  // 29m09s) — each back near or past the original 38-minute unsplit figure,
-  // just spread across more legs instead of one.
+  // The package then grew past the four-way split. spanset_chain_fold.go alone
+  // brought 193 executed mutants, and every new file lands in the catch-all, so
+  // phase2-other reached 1,139 and was cancelled at the 90-minute job timeout
+  // on every run that reached it (main runs 49242159857, 49260701530,
+  // 49289974960, 49349849482). The three curated legs had grown to 410-450
+  // executed mutants each, and ran 48-76 minutes on those same main runs
+  // (6.1-9.0 executed mutants a minute) — close enough to the cap that one slow
+  // runner would cancel them too.
   //
-  // Re-measured via `gremlins unleash --dry-run ./internal/chsql`: dry-run
-  // finds every mutant and its coverage status without running a single test,
-  // so its RUNNABLE (covered) count per file is the exact set a real run would
-  // execute — cross-validated against internal/promql below, where the
-  // dry-run total matched a real CI failure's executed-mutant count (backed
-  // out of its reported efficacy) to within two mutants. internal/chsql now
-  // carries 1266 executed mutants (was 936); applying the OLD three-way
-  // split's file assignment to today's counts reproduces the CI-measured
-  // imbalance almost exactly (381 / 404 / 481), confirming growth landed
-  // unevenly across files rather than uniformly.
+  // Re-measured at main bc3b29078 by counting, per file, the mutants gremlins'
+  // token table generates on the lines the package's own untagged
+  // `go test -cover` profile reaches — the population a real run executes, the
+  // RUNNABLE set of `gremlins unleash --dry-run`. The package carries 2,342.
+  // The count reads 6.6% under the executed totals main run 49349849482 logged
+  // for the same files, uniformly enough to balance by. Greedy
+  // largest-file-first assignment to the smallest running total (stable ties
+  // in table order) over eight legs lands at 292-294 each: about 51 minutes at
+  // the slowest measured rate, half the job timeout. The leg names are
+  // anchors only: builder.go and range_window.go are the two largest files
+  // and seed the two legs named after them; the other names carry no theme.
   //
   // Unlike the phase4-logql split, this one is NOT a memory-ceiling workaround
   // — chsql's test binary links no heavy parser graph and no leg has ever
   // OOM'd. It is a pure wall-clock split, so the legs keep gremlins' default
   // fan-out.
   //
-  // Re-measured from main run 34654726682 after the catch-all reached 400
-  // executed mutants: the package now carries 1418 executed mutants. Greedy
-  // largest-file-first assignment to the smallest running total (stable ties:
-  // range, builder, compare, other) lands at 356/355/353/354. Deliberately not
-  // thematic: range_window.go alone now carries 244 mutants (was 228), so any
-  // split that kept "the
-  // range-window emitters" together would rebuild the critical path it exists
-  // to remove.
-  //
   // Rebalance by re-measuring, never by moving a file to keep a shard above the
   // bar. Shard boundaries chosen to hide a weak file are the same evasion as
   // relaxing `efficacy` — both leave the tests that failed to kill a mutant
   // exactly as weak, and only change which number reports it.
   {
-    phase: 'phase2-range',
-    scope: './internal/chsql',
-    efficacy: EFFICACY,
-    workers: DEFAULT_WORKERS,
-    // range_window(244) + range_window_variants(31) +
-    // range_window_downsample_tier(25) + histogram_projection(20) + emit(15) +
-    // histogram_quantile_rankwalk_native(8) + metrics_second_stage(7) +
-    // lwr_fanout_bound(6) = 356. range_window.go alone is the package's single
-    // largest file; the rest of this leg is greedy-balance filler, not theme.
-    // late_mat(25) was part of an earlier balance until cerberus
-    // #2830 deleted late_mat.go outright; the allowlist kept naming it until
-    // the include-tightness check in mutation-matrix.mjs caught the dead name.
-    include_files: '^(emit|histogram_projection|histogram_quantile_rankwalk_native|lwr_fanout_bound|metrics_second_stage|range_window|range_window_downsample_tier|range_window_variants)\\.go$',
-  },
-  {
     phase: 'phase2-builder',
     scope: './internal/chsql',
     efficacy: EFFICACY,
     workers: DEFAULT_WORKERS,
-    // builder(236) + vector_set_op(32) + aggregate_range_lwr_fusion(25) +
-    // scan_resource_bound(22) + histogram_quantile(16) +
-    // range_window_stale_resample(11) + nary_vector_set_op(8) +
-    // fnresolution(5) = 355.
-    include_files: '^(aggregate_range_lwr_fusion|builder|fnresolution|histogram_quantile|nary_vector_set_op|range_window_stale_resample|scan_resource_bound|vector_set_op)\\.go$',
+    // builder(254) + lwr_fanout_bound(19) + range_bucket_grid_native_bound(10) +
+    // child_schema_columns(6) + rate_window_fanout_bound(4) = 293.
+    include_files:
+      '^(builder|child_schema_columns|lwr_fanout_bound|range_bucket_grid_native_bound|rate_window_fanout_bound)\\.go$',
+  },
+  {
+    phase: 'phase2-range',
+    scope: './internal/chsql',
+    efficacy: EFFICACY,
+    workers: DEFAULT_WORKERS,
+    // range_window(231) + range_window_downsample_tier(23) + histogram_quantile(18) +
+    // trace_lookup_filter(12) + emit_shared_subplan(6) + schema_strategies(2) +
+    // distinct_attr_keys(1) = 293.
+    include_files:
+      '^(distinct_attr_keys|emit_shared_subplan|histogram_quantile|range_window|range_window_downsample_tier|schema_strategies|trace_lookup_filter)\\.go$',
   },
   {
     phase: 'phase2-compare',
     scope: './internal/chsql',
     efficacy: EFFICACY,
     workers: DEFAULT_WORKERS,
-    // emit_node(81) + metrics_compare(64) + set_op(37) + exemplars(34) +
-    // nested_set_annotate(33) + range_window_fused(28) +
-    // histogram_over_time(24) + query_exemplars(19) +
-    // range_bucket_grid_native(14) + range_bucket_grid_native_bound(10) +
-    // tableshape(7) + attr_strategy_fullmap(1) + distinct_attr_keys(1) = 353.
-    include_files: '^(attr_strategy_fullmap|distinct_attr_keys|emit_node|exemplars|histogram_over_time|metrics_compare|nested_set_annotate|query_exemplars|range_bucket_grid_native|range_bucket_grid_native_bound|range_window_fused|set_op|tableshape)\\.go$',
+    // spanset_chain_fold(193) + aggregate_range_lwr_fusion(33) + anchor_grid(23) +
+    // range_window_fixed_accumulator(20) + range_window_grid_native_instant(12) +
+    // histogram_vector_join(7) + range_window_stale_resample(6) = 294.
+    include_files:
+      '^(aggregate_range_lwr_fusion|anchor_grid|histogram_vector_join|range_window_fixed_accumulator|range_window_grid_native_instant|range_window_stale_resample|spanset_chain_fold)\\.go$',
+  },
+  {
+    phase: 'phase2-a',
+    scope: './internal/chsql',
+    efficacy: EFFICACY,
+    workers: DEFAULT_WORKERS,
+    // emit_node(113) + nested_set_annotate(46) + range_window_fused(35) +
+    // histogram_projection(29) + search_trace_limit(25) + query_exemplars(20) +
+    // absent_over_time(12) + histogram_quantile_rankwalk_native(8) +
+    // histogram_float_vector_join(4) + histogram_materialize(1) = 293.
+    include_files:
+      '^(absent_over_time|emit_node|histogram_float_vector_join|histogram_materialize|histogram_projection|histogram_quantile_rankwalk_native|nested_set_annotate|query_exemplars|range_window_fused|search_trace_limit)\\.go$',
+  },
+  {
+    phase: 'phase2-b',
+    scope: './internal/chsql',
+    efficacy: EFFICACY,
+    workers: DEFAULT_WORKERS,
+    // regex_invalid_utf8(101) + emit_row_chain(49) + structural_join(36) + vector_set_op(34) +
+    // range_lwr(26) + histogram_quantiles(20) + chosen_traces(15) + metrics_second_stage(7) +
+    // range_window_input_schema(4) = 292.
+    include_files:
+      '^(chosen_traces|emit_row_chain|histogram_quantiles|metrics_second_stage|range_lwr|range_window_input_schema|regex_invalid_utf8|structural_join|vector_set_op)\\.go$',
+  },
+  {
+    phase: 'phase2-c',
+    scope: './internal/chsql',
+    efficacy: EFFICACY,
+    workers: DEFAULT_WORKERS,
+    // ddl(82) + metrics_compare(57) + emit(41) + range_window_grid_native(35) +
+    // range_window_variants(29) + scan_resource_bound(22) + attr_strategy_fullmap(13) +
+    // emit_size_bound(8) + fnresolution(6) = 293.
+    include_files:
+      '^(attr_strategy_fullmap|ddl|emit|emit_size_bound|fnresolution|metrics_compare|range_window_grid_native|range_window_variants|scan_resource_bound)\\.go$',
+  },
+  {
+    phase: 'phase2-d',
+    scope: './internal/chsql',
+    efficacy: EFFICACY,
+    workers: DEFAULT_WORKERS,
+    // vector_join(79) + regex_pattern(59) + prewhere(44) + precedence_guard(34) + exemplars(28) +
+    // logical_chain(21) + histogram_over_time(17) + metrics_timestamp(7) +
+    // range_window_grid_native_input_schema(3) = 292.
+    include_files:
+      '^(exemplars|histogram_over_time|logical_chain|metrics_timestamp|precedence_guard|prewhere|range_window_grid_native_input_schema|regex_pattern|vector_join)\\.go$',
   },
   {
     phase: 'phase2-other',
     scope: './internal/chsql',
     efficacy: EFFICACY,
     workers: DEFAULT_WORKERS,
-    // The scope's CATCH-ALL leg: every internal/chsql file the three curated
+    // The scope's CATCH-ALL leg: every internal/chsql file the seven curated
     // legs above do not name, including every file added since this table was
-    // last edited. On the CI run cerberus issue #3221 worked from, the files
-    // carrying executed mutants here are ddl(75), prewhere(68),
-    // histogram_quantile_native(40), structural_join(37),
-    // range_window_grid_native(32), vector_join(27), range_lwr(24),
-    // range_bucket_fanout(19), range_window_grid_native_instant(11),
-    // emit_size_bound(10), search_trace_limit(7), and
-    // rate_window_fanout_bound(4), totalling 354; the rest of the leg's
-    // files carry only mutants the untagged build never reaches. A file newly
-    // added to internal/chsql needs no edit here — it is picked up
-    // automatically, which is why this leg keeps no positive file list to fall
-    // out of sync, and see the include_files-vs-exclude_files note at the top
-    // of this file for why exactly one leg per scope may work that way.
+    // last edited. At the re-measure above it holds
+    // literal_tables(71) + set_op(66) + regex_literal_set(46) + range_bucket_fanout(34) +
+    // histogram_quantile_native(27) + canonical_map(20) + range_bucket_grid_native(18) +
+    // nary_vector_set_op(7) + tableshape(3) = 292.
+    // The rest of its files carry only mutants the untagged build never
+    // reaches (info_join, mixed_vector_join, range_window_grid_native_vector_agg,
+    // range_window_lag_adjacency, range_window_sorted_slab,
+    // downsample_tier_source) or none at all. A file newly added to
+    // internal/chsql needs no edit here — it is picked up automatically, which
+    // is why this leg keeps no positive file list to fall out of sync, and see
+    // the include_files-vs-exclude_files note at the top of this file for why
+    // exactly one leg per scope may work that way.
     //
     // WHY THIS LEG KEPT FAILING, AND WHY THE ANSWER IS NOT THE PARTITION
     // (cerberus issue #3221). It fell below the 95% floor three times —
@@ -217,35 +251,28 @@ export const PHASES = [
     // that pin the SQL those emitters render.
     //
     // GRADUATION RULE. A file leaves this leg for a curated sibling on ONE
-    // criterion, WALL CLOCK, measured: when `gremlins unleash --dry-run` puts
-    // this leg materially past the ~315-executed-mutant band the four-way
-    // split targets, re-measure every file and re-balance greedily, exactly
-    // as that split was derived. Never move a file because it hosts
-    // survivors. The survivors move with it and the receiving leg inherits
-    // the failure, so the only thing that changes is which number reports it
-    // — the same evasion as lowering `efficacy`, and the sibling of what
-    // "Rebalance by re-measuring" above already forbids.
+    // criterion, WALL CLOCK, measured: when a re-count puts this leg
+    // materially past the ~293-executed-mutant band the eight-way split
+    // targets, re-measure every file and re-balance greedily, exactly as that
+    // split was derived. Never move a file because it hosts survivors. The
+    // survivors move with it and the receiving leg inherits the failure, so
+    // the only thing that changes is which number reports it — the same
+    // evasion as lowering `efficacy`, and the sibling of what "Rebalance by
+    // re-measuring" above already forbids.
     //
     // Documented-equivalent tally (docs/test-strategy.md's "Surviving-mutant
     // policy" #1 — proven, permanent, and NOT absorbed by lowering `efficacy`
-    // below `MUTATION_MIN_EFFICACY`; see that section for why). Re-measured on
-    // main run 34654726682 before this rebalance: 400 executed mutants, of
-    // which exactly 10 are proven equivalent (2.5%, comfortably under the
-    // ~5-point margin `efficacy` below leaves). Six remain in this catch-all;
-    // set_op.go's two and structural_join.go's two move to phase2-compare with
-    // their source files. Each is adjudicated in its own file's "NOT KILLABLE" footer:
-    // prewhere.go's three terminal `break`s (INVERT_LOOPCTRL — a "found it,
-    // stop" boolean latch or a sorted-subarray early exit; scanning further
-    // can never change the result), its `!columnOK || !literalOK` swap guard
-    // (INVERT_LOGICAL — both orientations resolve the same (columnOK,
-    // literalOK) pair) and its `r < best` running minimum
-    // (CONDITIONALS_BOUNDARY — the equal case is unreachable across distinct
-    // columns); set_op.go's `i < j` in-place reversal and its `break` in the
-    // shared-conjunct scan; structural_join.go's `len(cols) > 0` and
-    // `len(seedWhere) > 0` (both render byte-identical SQL at zero); and
-    // emit_size_bound.go's `d > deepest` running maximum (a same-value
-    // reassignment at the boundary). #3221 re-derived all ten independently
-    // and confirmed each; repartitioning changes ownership, not that verdict.
+    // below `MUTATION_MIN_EFFICACY`; see that section for why). Across the
+    // package there are seven, each adjudicated in its own file's "NOT
+    // KILLABLE" footer, and no leg carries more than two (under 1% of a
+    // ~293-mutant leg, comfortably inside the ~5-point margin `efficacy`
+    // leaves): set_op.go's `i < j` in-place reversal and its `break` in the
+    // shared-conjunct scan (this leg); exemplars.go's `maxPerSeries > 0` and
+    // its `len(groupAliases)*2+6` capacity hint (phase2-d); emit_node.go's
+    // `len(p.Replacements) > 0` (phase2-a); builder.go's writeCTEs `break`
+    // (phase2-builder); and histogram_vector_join.go's `outerProjs` capacity
+    // hint (phase2-compare). Re-count this tally the next time a mutant here
+    // gets a new "NOT KILLABLE" note.
     //
     // #2741's report that one of its thirteen was a #2730-class CI-timing
     // flake on prewhere.go's `columnOK && literalOK` is RETRACTED by #3221.
@@ -255,10 +282,9 @@ export const PHASES = [
     // test claiming the kill was written against the retyped form: applied by
     // hand, the real mutant leaves it PASSING, so the LIVED report was right
     // and the flake diagnosis was wrong. That test now feeds an input that
-    // discriminates. Re-count this tally the next time a mutant here gets a
-    // new "NOT KILLABLE" note.
+    // discriminates.
     exclude_files:
-      '^(aggregate_range_lwr_fusion|attr_strategy_fullmap|builder|distinct_attr_keys|emit|emit_node|exemplars|fnresolution|histogram_over_time|histogram_projection|histogram_quantile|histogram_quantile_rankwalk_native|lwr_fanout_bound|metrics_compare|metrics_second_stage|nary_vector_set_op|nested_set_annotate|query_exemplars|range_bucket_grid_native|range_bucket_grid_native_bound|range_window|range_window_downsample_tier|range_window_fused|range_window_stale_resample|range_window_variants|scan_resource_bound|set_op|tableshape|vector_set_op)\\.go$',
+      '^(absent_over_time|aggregate_range_lwr_fusion|anchor_grid|attr_strategy_fullmap|builder|child_schema_columns|chosen_traces|ddl|distinct_attr_keys|emit|emit_node|emit_row_chain|emit_shared_subplan|emit_size_bound|exemplars|fnresolution|histogram_float_vector_join|histogram_materialize|histogram_over_time|histogram_projection|histogram_quantile|histogram_quantile_rankwalk_native|histogram_quantiles|histogram_vector_join|logical_chain|lwr_fanout_bound|metrics_compare|metrics_second_stage|metrics_timestamp|nested_set_annotate|precedence_guard|prewhere|query_exemplars|range_bucket_grid_native_bound|range_lwr|range_window|range_window_downsample_tier|range_window_fixed_accumulator|range_window_fused|range_window_grid_native|range_window_grid_native_input_schema|range_window_grid_native_instant|range_window_input_schema|range_window_stale_resample|range_window_variants|rate_window_fanout_bound|regex_invalid_utf8|regex_pattern|scan_resource_bound|schema_strategies|search_trace_limit|spanset_chain_fold|structural_join|trace_lookup_filter|vector_join|vector_set_op)\\.go$',
   },
   {
     phase: 'phase3-optimizer',
@@ -268,8 +294,8 @@ export const PHASES = [
   },
 
   // ---------------------------------------------------------------------------
-  // phase4-promql — twelve sibling legs over ./internal/promql (split from one
-  // by cerberus issue #2636).
+  // phase4-promql — fifteen sibling legs over ./internal/promql (split from one
+  // by cerberus issue #2636; the catch-all split four ways by #4861).
   //
   // Unsplit, phase4-promql was the FAST leg when phase2 was first split ("the
   // next-slowest leg... finished in 13" minutes — see phase2's own history
@@ -299,6 +325,18 @@ export const PHASES = [
   // mutants each — the same ~315-mutant target band phase2 above rebalanced
   // to, kept consistent across this whole file rather than re-derived per
   // package.
+  //
+  // The catch-all then outgrew that band the same way phase2-other did: every
+  // new file lands in it, and it reached 1,148 executed mutants and was
+  // cancelled at the 90-minute job timeout on every main run that reached it
+  // (49242159857, 49260701530, 49289974960, 49349849482). Re-measured at main
+  // bc3b29078 the way phase2's own re-measure describes, the package carries
+  // 3,020 executed mutants. The curated legs a-i and the two dedicated legs
+  // all sit at or under the band (97-235, and lower.go's 332, which ran 33-46
+  // minutes), so they keep their files; the catch-all's own files greedily
+  // balance into three new curated legs (j, k, l) and the catch-all at
+  // 287-288 each, about 30 minutes at the 10 executed mutants a minute this
+  // package's legs measure.
   //
   // Deliberately not thematic, same as phase2: the histogram_native_mixed_or_*
   // family (added in the #2624 audit-fix batch) is scattered across almost
@@ -452,22 +490,67 @@ export const PHASES = [
       '^(histogram_native_bare|histogram_native_binop_eq|histogram_native_count|histogram_native_count_values|histogram_native_mixed_or_label|histogram_native_mixed_or_value_fn|histogram_native_mixed_or_vector_comparison|histogram_native_subquery_call_subquery|histogram_native_subquery_call_subquery_outer_fn|histogram_native_subquery_select|histogram_native_value_producing_call)\\.go$',
   },
   {
+    phase: 'phase4-promql-j',
+    scope: './internal/promql',
+    efficacy: EFFICACY,
+    workers: DEFAULT_WORKERS,
+    // instant_domain(211) + promparse/durations(18) + histogram_native_sum(14) +
+    // resource_bounds_env(12) + preprocess(10) + histogram_quantile_range(8) +
+    // histogram_native_label_replace(6) + scalar_arithmetic(4) + start_timestamp(3) +
+    // histogram_native_mixed_or_timestamp(1) + served_labels(1) = 288.
+    include_files:
+      '^(histogram_native_label_replace|histogram_native_mixed_or_timestamp|histogram_native_sum|histogram_quantile_range|instant_domain|preprocess|promparse/durations|resource_bounds_env|scalar_arithmetic|served_labels|start_timestamp)\\.go$',
+  },
+  {
+    phase: 'phase4-promql-k',
+    scope: './internal/promql',
+    efficacy: EFFICACY,
+    workers: DEFAULT_WORKERS,
+    // frame_shift(92) + regex_exp_histogram_split(40) + histogram_native_scalar_binop(25) +
+    // histogram_native_mixed_or_subquery_outer_aggregate_fold(22) +
+    // histogram_exponential_bounds(21) + histogram_native_trim_info(18) + absent_tables(17) +
+    // scalar_comparison(13) + exp_histogram_merge_summap(11) + paren_chain(9) + scalar_min_max(7) +
+    // replacement_char_name(4) + sum_avg_mixed_input(4) + histogram_native_availability(2) +
+    // scalar_operand(2) + time_shift(1) = 288.
+    include_files:
+      '^(absent_tables|exp_histogram_merge_summap|frame_shift|histogram_exponential_bounds|histogram_native_availability|histogram_native_mixed_or_subquery_outer_aggregate_fold|histogram_native_scalar_binop|histogram_native_trim_info|paren_chain|regex_exp_histogram_split|replacement_char_name|scalar_comparison|scalar_min_max|scalar_operand|sum_avg_mixed_input|time_shift)\\.go$',
+  },
+  {
+    phase: 'phase4-promql-l',
+    scope: './internal/promql',
+    efficacy: EFFICACY,
+    workers: DEFAULT_WORKERS,
+    // sample_forward(72) + vector_match_names(47) + promparse/admit(36) + stale_marker(24) +
+    // histogram_native_set_op(20) + schema(19) + promparse/mapexpr(16) +
+    // plain_aggregate_kernel(14) + isolated_subquery(10) + exp_histogram_window_sample_bound(9) +
+    // histogram_native_mixed_or_aggregate_topk(7) + histogram_native_window_closed_form(6) +
+    // quantile_per_step(3) + histogram_native_mixed_or_vector_join(2) +
+    // classic_bucket_bound_runs(1) + histogram_quantile_le(1) = 287.
+    include_files:
+      '^(classic_bucket_bound_runs|exp_histogram_window_sample_bound|histogram_native_mixed_or_aggregate_topk|histogram_native_mixed_or_vector_join|histogram_native_set_op|histogram_native_window_closed_form|histogram_quantile_le|isolated_subquery|plain_aggregate_kernel|promparse/admit|promparse/mapexpr|quantile_per_step|sample_forward|schema|stale_marker|vector_match_names)\\.go$',
+  },
+  {
     phase: 'phase4-promql-other',
     scope: './internal/promql',
     efficacy: EFFICACY,
     workers: DEFAULT_WORKERS,
-    // catch-all leg: histogram_quantile_range(65) + histogram_quantile_le(64) +
-    // histogram_native_scalar_binop(41) + histogram_native_sum(38) +
-    // histogram_native_ts_of_first_last_over_time(32) + histogram_native_label_replace(22) +
-    // histogram_native_set_op(19) + histogram_native_float_vector_binop(6) +
-    // histogram_native_mixed_or_aggregate_topk(4),
-    // plus every file no other leg claims (the zero-mutant/uncovered files: doc,
-    // histogram_native_mixed_or_scalar, histogram_native_mixed_or_sort_by_label,
-    // histogram_native_mixed_or_timestamp, parser_shape). A file newly added to
-    // internal/promql needs no edit here — it is picked up automatically, which is
-    // why this leg keeps no positive file list to fall out of sync.
+    // catch-all leg:
+    // annotations(68) + prom_at_offset(56) + histogram_native_trim(31) +
+    // projected_label_names(23) + storage_clip(22) + mixed_operand_policy(18) +
+    // histogram_native_ts_of_first_last_over_time(15) + metadata_name_resolution(14) +
+    // stored_spellings(12) + histogram_native_mixed_or_shape(8) +
+    // histogram_quantile_bucket_rates(7) + histogram_native_float_vector_binop(5) +
+    // classic_bucket_window_bound(3) + selector_mixed(3) + distinct_sample_rows(1) +
+    // label_validation(1) = 287.
+    // plus every file no other leg claims (the files carrying no mutant the
+    // untagged build reaches: doc, evaluation_error,
+    // exp_histogram_merge_summap_bound, fn_names, go_civil,
+    // histogram_shortest_g, parser_shape, prom_fixed_float_string,
+    // range_window_schema, promparse/promparse). A file newly added to
+    // internal/promql needs no edit here — it is picked up automatically, which
+    // is why this leg keeps no positive file list to fall out of sync.
     exclude_files:
-      '^(absent|binary|classic_bucket_merge_summap|date_fns|duplicate_labelset_guard|histogram_bucket|histogram_merge_bound|histogram_native_avg|histogram_native_bare|histogram_native_binop|histogram_native_binop_card|histogram_native_binop_eq|histogram_native_count|histogram_native_count_present_over_time|histogram_native_count_values|histogram_native_drop_aggregation|histogram_native_dropping_shape|histogram_native_float_fn|histogram_native_float_vector_scaling_binop|histogram_native_last_first_over_time|histogram_native_mixed_or|histogram_native_mixed_or_aggregate|histogram_native_mixed_or_aggregate_count_values|histogram_native_mixed_or_aggregate_float_only|histogram_native_mixed_or_aggregate_presence|histogram_native_mixed_or_arithmetic|histogram_native_mixed_or_comparison|histogram_native_mixed_or_datefn|histogram_native_mixed_or_info|histogram_native_mixed_or_label|histogram_native_mixed_or_math_fn|histogram_native_mixed_or_scale|histogram_native_mixed_or_sort|histogram_native_mixed_or_subquery_aggregate_range_fn|histogram_native_mixed_or_subquery_further_setop_range_fn|histogram_native_mixed_or_subquery_last_first|histogram_native_mixed_or_subquery_resets_changes|histogram_native_mixed_or_value_fn|histogram_native_mixed_or_vector_arithmetic|histogram_native_mixed_or_vector_comparison|histogram_native_mixed_or_vector_plain_arithmetic|histogram_native_mixed_or_vector_plain_comparison|histogram_native_over_time|histogram_native_range_fn|histogram_native_reset|histogram_native_resets|histogram_native_subquery_call_subquery|histogram_native_subquery_call_subquery_outer_fn|histogram_native_subquery_select|histogram_native_timestamp|histogram_native_unary|histogram_native_value_producing_call|histogram_quantile|histogram_quantile_classic_native|histogram_quantile_float|histogram_quantile_native_window|histogram_quantile_window|histogram_shape_guard|histogram_synthetic_names|histogram_value_fns|histogram_wire_arms|info_fn|instant_fns|label_fns|lower|lower_strategy|metadata_catalog|modifiers|range_fns|regex_histogram_lower|resource_attributes|scalar|scalar_args|scalar_domain|scalar_guard|schema_lookup|sort|subquery|synthetic|unary)\\.go$',
+      '^(absent|absent_tables|binary|classic_bucket_bound_runs|classic_bucket_merge_summap|date_fns|duplicate_labelset_guard|exp_histogram_merge_summap|exp_histogram_window_sample_bound|frame_shift|histogram_bucket|histogram_exponential_bounds|histogram_merge_bound|histogram_native_availability|histogram_native_avg|histogram_native_bare|histogram_native_binop|histogram_native_binop_card|histogram_native_binop_eq|histogram_native_count|histogram_native_count_present_over_time|histogram_native_count_values|histogram_native_drop_aggregation|histogram_native_dropping_shape|histogram_native_float_fn|histogram_native_float_vector_scaling_binop|histogram_native_label_replace|histogram_native_last_first_over_time|histogram_native_mixed_or|histogram_native_mixed_or_aggregate|histogram_native_mixed_or_aggregate_count_values|histogram_native_mixed_or_aggregate_float_only|histogram_native_mixed_or_aggregate_presence|histogram_native_mixed_or_aggregate_topk|histogram_native_mixed_or_arithmetic|histogram_native_mixed_or_comparison|histogram_native_mixed_or_datefn|histogram_native_mixed_or_info|histogram_native_mixed_or_label|histogram_native_mixed_or_math_fn|histogram_native_mixed_or_scale|histogram_native_mixed_or_sort|histogram_native_mixed_or_subquery_aggregate_range_fn|histogram_native_mixed_or_subquery_further_setop_range_fn|histogram_native_mixed_or_subquery_last_first|histogram_native_mixed_or_subquery_outer_aggregate_fold|histogram_native_mixed_or_subquery_resets_changes|histogram_native_mixed_or_timestamp|histogram_native_mixed_or_value_fn|histogram_native_mixed_or_vector_arithmetic|histogram_native_mixed_or_vector_comparison|histogram_native_mixed_or_vector_join|histogram_native_mixed_or_vector_plain_arithmetic|histogram_native_mixed_or_vector_plain_comparison|histogram_native_over_time|histogram_native_range_fn|histogram_native_reset|histogram_native_resets|histogram_native_scalar_binop|histogram_native_set_op|histogram_native_subquery_call_subquery|histogram_native_subquery_call_subquery_outer_fn|histogram_native_subquery_select|histogram_native_sum|histogram_native_timestamp|histogram_native_trim_info|histogram_native_unary|histogram_native_value_producing_call|histogram_native_window_closed_form|histogram_quantile|histogram_quantile_classic_native|histogram_quantile_float|histogram_quantile_le|histogram_quantile_native_window|histogram_quantile_range|histogram_quantile_window|histogram_shape_guard|histogram_synthetic_names|histogram_value_fns|histogram_wire_arms|info_fn|instant_domain|instant_fns|isolated_subquery|label_fns|lower|lower_strategy|metadata_catalog|modifiers|paren_chain|plain_aggregate_kernel|preprocess|promparse/admit|promparse/durations|promparse/mapexpr|quantile_per_step|range_fns|regex_exp_histogram_split|regex_histogram_lower|replacement_char_name|resource_attributes|resource_bounds_env|sample_forward|scalar|scalar_args|scalar_arithmetic|scalar_comparison|scalar_domain|scalar_guard|scalar_min_max|scalar_operand|schema|schema_lookup|served_labels|sort|stale_marker|start_timestamp|subquery|sum_avg_mixed_input|synthetic|time_shift|unary|vector_match_names)\\.go$',
   },
 
   // ---------------------------------------------------------------------------
@@ -606,7 +689,7 @@ export const PHASES = [
   },
 
   // ---------------------------------------------------------------------------
-  // phase4-traceql — four legs, split by PACKAGE.
+  // phase4-traceql — seven legs, split by PACKAGE, then by wall clock.
   //
   // The original monolithic phase OOM-killed the runner after ~3 minutes: it
   // contained ~109 timeout-inducing mutants in the recursive-descent parser plus
@@ -622,6 +705,20 @@ export const PHASES = [
   // Efficacy is preserved by scoping rather than lost: gremlins runs the mutated
   // file's own package tests per mutant, so scoping the ast legs to
   // ./internal/traceql/ast still runs parser_test.go / *_mutation_test.go.
+  //
+  // The two catch-alls then outgrew the 90-minute job timeout. Every leg here
+  // runs one mutant at a time (SERIAL_WORKERS), and on main runs 49242159857,
+  // 49260701530, 49289974960 and 49349849482 phase4-traceql-ast (554 executed
+  // mutants) took 68-77 minutes or was cancelled at 90, and
+  // phase4-traceql-other (903) took 81-90 minutes or was cancelled (cerberus
+  // issue #4861). Re-measured at main bc3b29078 the way phase2's re-measure
+  // describes, each catch-all's own files greedily balance into curated legs
+  // plus the catch-all: the ast package's 488 into two legs of 243-245 (about
+  // 38 minutes at the 7.3 executed mutants a minute phase4-traceql-ast
+  // measured), and the top-level package's 863 into three legs of 286-290
+  // (about 30 minutes at phase4-traceql-other's 10.3 a minute). parser.go
+  // (183) and lower.go (250) keep their dedicated legs, which ran 22-41
+  // minutes.
   // ---------------------------------------------------------------------------
   {
     phase: 'phase4-traceql-parser',
@@ -635,12 +732,26 @@ export const PHASES = [
       '^(parser)\\.go$',
   },
   {
+    phase: 'phase4-traceql-ast-a',
+    scope: './internal/traceql/ast',
+    efficacy: EFFICACY,
+    workers: SERIAL_WORKERS,
+    // validate(86) + regroup_metadata(59) + lexer(48) + attribute(22) + enum(15) + pipeline(9) +
+    // metrics(6) = 245.
+    include_files:
+      '^(attribute|enum|lexer|metrics|pipeline|regroup_metadata|validate)\\.go$',
+  },
+  {
     phase: 'phase4-traceql-ast',
     scope: './internal/traceql/ast',
     efficacy: EFFICACY,
     workers: SERIAL_WORKERS,
-    // The rest of the ast package (lexer + node defs); parser.go runs above.
-    exclude_files: '^parser\\.go$',
+    // The rest of the ast package; parser.go and the curated leg above run
+    // elsewhere. At the re-measure above it holds
+    // condition_groups(78) + lenient_clean(78) + static(33) + lexer_probe(23) + parse(17) +
+    // rewrite(12) + expr(2) = 243.
+    // A file newly added to the ast package lands here.
+    exclude_files: '^(attribute|enum|lexer|metrics|parser|pipeline|regroup_metadata|validate)\\.go$',
   },
   {
     phase: 'phase4-traceql-lower',
@@ -654,14 +765,37 @@ export const PHASES = [
       '^(lower)\\.go$',
   },
   {
+    phase: 'phase4-traceql-other-a',
+    scope: './internal/traceql',
+    efficacy: EFFICACY,
+    workers: SERIAL_WORKERS,
+    // arithmetic_chain(125) + search_envelope_nested(77) + search_envelope_kind(26) +
+    // trace_scoped_rootless(24) + metrics_compare(21) + spanset_operand(13) = 286.
+    include_files:
+      '^(arithmetic_chain|metrics_compare|search_envelope_kind|search_envelope_nested|spanset_operand|trace_scoped_rootless)\\.go$',
+  },
+  {
+    phase: 'phase4-traceql-other-b',
+    scope: './internal/traceql',
+    efficacy: EFFICACY,
+    workers: SERIAL_WORKERS,
+    // arithmetic_integer(120) + search_envelope(78) + group_coalesce(39) + evaluation(22) +
+    // spanset_multiple_guard(18) + arithmetic_integer_chain(8) + aggregate(5) = 290.
+    include_files:
+      '^(aggregate|arithmetic_integer|arithmetic_integer_chain|evaluation|group_coalesce|search_envelope|spanset_multiple_guard)\\.go$',
+  },
+  {
     phase: 'phase4-traceql-other',
     scope: './internal/traceql',
     efficacy: EFFICACY,
     workers: SERIAL_WORKERS,
-    // The remaining top-level files (aggregate, metrics_compare,
-    // metrics_pipeline, group_coalesce, search_limit, select,
-    // spanset_operand).
-    exclude_files: '^ast/|^lower\\.go$',
+    // The remaining top-level files; the ast/ subtree, lower.go and the two
+    // curated legs above run elsewhere. At the re-measure above it holds
+    // search_limit(94) + fetch_layer(87) + search_envelope_pool(74) + metrics_pipeline(21) +
+    // select(11) = 287.
+    // A file newly added to the top-level package lands here.
+    exclude_files:
+      '^ast/|^(aggregate|arithmetic_chain|arithmetic_integer|arithmetic_integer_chain|evaluation|group_coalesce|lower|metrics_compare|search_envelope|search_envelope_kind|search_envelope_nested|spanset_multiple_guard|spanset_operand|trace_scoped_rootless)\\.go$',
   },
 
   {
