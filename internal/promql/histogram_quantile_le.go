@@ -72,6 +72,10 @@ func classicBucketLeValueExpr(attrs chplan.Expr) chplan.Expr {
 	}}
 }
 
+// leKeptIdxParam names the lambda parameter classicBucketLeRestriction binds
+// the kept bucket positions to.
+const leKeptIdxParam = "_cerb_le_kept"
+
 // classicBucketLeRestriction narrows a classic-histogram row's
 // BucketCounts x ExplicitBounds arrays down to just the buckets an `le`
 // matcher set selects (#1478), re-deriving per-bucket counts from the
@@ -142,9 +146,11 @@ func classicBucketLeRestriction(input chplan.Node, leMatchers []*labels.Matcher,
 	// synthesised le string ([leMatchersPredicate]).
 	lePred := leMatchersPredicate(leMatchers, classicBucketLeStringExpr(&chplan.BareIdent{Name: "i"}, eb))
 
-	// keptIdx = the 1-based bucket positions the `le` matcher set selects,
-	// in ascending order (arrayFilter preserves source order).
-	keptIdx := &chplan.FuncCall{
+	// keptIdxExpr = the 1-based bucket positions the `le` matcher set
+	// selects, in ascending order (arrayFilter preserves source order).
+	// Every use below reads it through the lambda parameter keptIdx, bound
+	// once per projected column by rebindKeptIdx.
+	keptIdxExpr := &chplan.FuncCall{
 		Fn: chplan.FnArrayFilter,
 		Args: []chplan.Expr{
 			&chplan.Lambda{Params: []string{"i"}, Body: lePred},
@@ -154,6 +160,7 @@ func classicBucketLeRestriction(input chplan.Node, leMatchers []*labels.Matcher,
 			},
 		},
 	}
+	keptIdx := &chplan.BareIdent{Name: leKeptIdxParam}
 	lenKept := &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{keptIdx}}
 
 	// keptIdxAllButLast() = keptIdx with its last element dropped —
@@ -162,9 +169,8 @@ func classicBucketLeRestriction(input chplan.Node, leMatchers []*labels.Matcher,
 	// and the retained ExplicitBounds (the top retained rung has no
 	// bound of its own: it is either the +Inf overflow position or,
 	// under the NaN guard below, discarded along with BucketCounts).
-	// Re-invoked at each use site (mirrors histogramQuantileValueFrag's
-	// idx() closure) rather than shared by pointer — ClickHouse's CSE
-	// folds the repeated subexpression.
+	// Re-invoked at each use site rather than shared by pointer, so each
+	// use is its own expression node.
 	keptIdxAllButLast := func() chplan.Expr {
 		return &chplan.FuncCall{
 			Fn: chplan.FnArraySlice,
@@ -254,8 +260,26 @@ func classicBucketLeRestriction(input chplan.Node, leMatchers []*labels.Matcher,
 			},
 		}
 	}
-	finalBC := collapsed(restrictedBC)
-	finalEB := collapsed(restrictedEB)
+	// rebindKeptIdx evaluates body with keptIdx bound to keptIdxExpr:
+	// arrayMap(keptIdx -> body, [keptIdxExpr])[1]. keptIdxExpr renders
+	// every bound's le string, and body reads keptIdx about ten times, so
+	// spelling keptIdxExpr out at each read multiplies the SQL ClickHouse
+	// has to analyse, and plan, by as much at every query level above
+	// this one.
+	rebindKeptIdx := func(body chplan.Expr) chplan.Expr {
+		return &chplan.Subscript{
+			Container: &chplan.FuncCall{
+				Fn: chplan.FnArrayMap,
+				Args: []chplan.Expr{
+					&chplan.Lambda{Params: []string{leKeptIdxParam}, Body: body},
+					&chplan.FuncCall{Fn: chplan.FnArray, Args: []chplan.Expr{keptIdxExpr}},
+				},
+			},
+			Key: &chplan.LitInt{V: 1},
+		}
+	}
+	finalBC := rebindKeptIdx(collapsed(restrictedBC))
+	finalEB := rebindKeptIdx(collapsed(restrictedEB))
 
 	return &chplan.Project{
 		Roles: metricRoles(s),
