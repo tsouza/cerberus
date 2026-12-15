@@ -269,11 +269,12 @@ func runTieOrderCases(t *testing.T, route tieRoute, exprs []string) {
 // Project or an Aggregate. tie_nan pins NaN ranking last for topk and for
 // bottomk alike.
 //
-// The aggregation keeps every label the input's label order leads with
-// (grp, then inst), so its groups follow the order of their first input
-// series. The reference emits an aggregation's groups in that order, which
-// cerberus does not carry through the aggregation; #4877 tracks the
-// grouping where the two orders part.
+// The reference orders an aggregation's groups by their first input
+// series, which cerberus does not carry through the aggregation; it orders
+// tied groups by their output labels instead (#4877). The aggregation case
+// groups by every label the input's label order leads with (grp, then
+// inst), data chosen so the two orders agree; #4877 tracks the groupings
+// where they part.
 var tieFloatExprs = []string{
 	`topk(2, tie_flat)`,
 	`bottomk(2, tie_flat)`,
@@ -338,9 +339,11 @@ func TestTopKTieOrderHistogramQuantileRangeNativeMatchesReference_ChDB(t *testin
 // tieRangeReferencePerStep holds the range cases whose reference is the
 // instant evaluation at each step. The reference's range evaluation of a
 // binary operation assembles its output matrix from a map keyed by series
-// hash (evaluator.rangeEval, promql/engine.go), so a topk over it meets the
-// tied series in a different order on every evaluation; an instant
-// evaluation takes the single-step shortcut that keeps the input's order.
+// hash (evaluator.rangeEval, promql/engine.go lines 2139-2143 of v3.16.0),
+// so a topk over it meets the tied series in a different order on every
+// evaluation and the reference range answer has no defined tie order; an
+// instant evaluation takes the single-step shortcut that keeps the input's
+// order, so each step's instant answer is the defined one.
 var tieRangeReferencePerStep = map[string]bool{
 	`topk(2, tie_step * 2)`: true,
 }
