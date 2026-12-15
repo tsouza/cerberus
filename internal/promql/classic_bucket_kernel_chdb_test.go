@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -256,9 +257,7 @@ func ckRun(t *testing.T, tc ckCase, seed string, lowerer promql.RangeLowerers, r
 		for _, l := range ckLadders {
 			for _, a := range tc.answers {
 				attrs := map[string]string{"case": l.name}
-				for k, v := range a.labels {
-					attrs[k] = v
-				}
+				maps.Copy(attrs, a.labels)
 				expected = append(expected, []any{"", attrs, at.Format(time.RFC3339), ckWireValue(a.value(ckBuckets(l)))})
 			}
 		}
