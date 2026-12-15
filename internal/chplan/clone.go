@@ -98,7 +98,7 @@ func CloneNode(n Node) Node {
 		c.KExpr = CloneNode(v.KExpr)
 		c.By = cloneExprs(v.By)
 		c.SortExpr = cloneExpr(v.SortExpr)
-		c.TieKey = cloneExpr(v.TieKey)
+		c.TieKeys = cloneExprs(v.TieKeys)
 		c.Columns = cloneStrings(v.Columns)
 		return &c
 	case *Limit:

@@ -3027,7 +3027,7 @@ func lowerSubqueryOverTopK(
 			KExpr:     kExpr,
 			By:        by,
 			Unordered: true,
-			TieKey:    topKTieKey(matrix, s),
+			TieKeys:   topKTieKeys(matrix, s),
 			Columns:   columns,
 		}, nil
 	}
@@ -3039,7 +3039,7 @@ func lowerSubqueryOverTopK(
 		By:       by,
 		SortExpr: &chplan.ColumnRef{Name: s.ValueColumn},
 		Desc:     agg.Op == parser.TOPK,
-		TieKey:   topKTieKey(matrix, s),
+		TieKeys:  topKTieKeys(matrix, s),
 		Columns:  columns,
 	}, nil
 }

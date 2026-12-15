@@ -260,8 +260,12 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 		default:
 			fmt.Fprintf(b, "%sTopK k=%d sort=%s %s", indent, v.K, printExpr(v.SortExpr), dir)
 		}
-		if v.TieKey != nil {
-			fmt.Fprintf(b, " tie=%s", printExpr(v.TieKey))
+		if len(v.TieKeys) > 0 {
+			ties := make([]string, len(v.TieKeys))
+			for i, e := range v.TieKeys {
+				ties[i] = printExpr(e)
+			}
+			fmt.Fprintf(b, " tie=[%s]", strings.Join(ties, ", "))
 		}
 		if len(v.By) > 0 {
 			bys := make([]string, len(v.By))

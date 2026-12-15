@@ -6704,7 +6704,7 @@ func lenPrefixExpr(sExpr chplan.Expr) chplan.Expr {
 //	SELECT MetricName, Attributes, TimeUnix, Value FROM (<inner>)
 //	  ORDER BY Value [DESC|ASC], <label set> LIMIT K [BY <partition_exprs>]
 //
-// Series of equal value are taken in label-set order ([topKTieKey]).
+// Series of equal value are taken in label-set order ([topKTieKeys]).
 //
 // K follows reference Prometheus's parameter domain (see topKDomain):
 // K < 1 — including 0, negatives and sub-1 fractions — short-circuits
@@ -6783,15 +6783,14 @@ func buildTopKLiteral(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx, i
 		By:       by,
 		SortExpr: &chplan.ColumnRef{Name: s.ValueColumn},
 		Desc:     a.Op == parser.TOPK,
-		TieKey:   topKTieKey(input, s),
+		TieKeys:  topKTieKeys(input, s),
 		Columns:  topKOutputColumns(input, s),
 	}
 }
 
-// topKTieKey is the order topk, bottomk and limitk pick among series the
+// topKTieKeys is the order topk, bottomk and limitk pick among series the
 // value ranking leaves tied — for limitk, among all of a group's series:
-// ascending by label set ([labelSetOrderKey]), so the earliest label sets
-// survive.
+// ascending by label set, so the earliest label sets survive.
 //
 // Reference Prometheus (promql/engine.go, evaluator.aggregationK, lines
 // 4756-4791 of the v3.16.0 engine go.mod pins) walks the input series in
@@ -6807,15 +6806,36 @@ func buildTopKLiteral(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx, i
 // does not record. Label-set order is therefore the order cerberus can
 // reproduce.
 //
-// It reproduces the heap exactly when the tied series are never evicted
+// That reproduces the heap exactly when the tied series are never evicted
 // after entering it: k = 1, a tie among the k best values (no better
 // series follows a tied one into a full heap), and limitk. When a
 // strictly better series arrives after tied ones have filled the heap,
 // the heap evicts whichever tied series sits at its root, which depends
 // on the heap's internal layout rather than on label order; there the
 // two can keep different members of the tie.
-func topKTieKey(input chplan.Node, s schema.Metrics) chplan.Expr {
-	return labelSetOrderKey(input, s)
+//
+// The keys are the input's own columns — its metric name when it carries
+// one, then its attribute Map — rather than a computed label-set key such
+// as [labelSetOrderKey]: a sort key column that already exists costs the
+// sort only comparisons between tied rows, where a computed one is
+// materialised for every row the ranking reads. A Map compares as its
+// sequence of (name, value) pairs, and the selector projection stores the
+// label names in their served spelling sorted by name, so the two keys
+// order series the way labels.Compare does whenever the compared series
+// share their metric name (or every label name sorts after `__name__`)
+// and any label a lowering appends after the sorted ones — the
+// classic-bucket fan-out's `le` — has the same value in both, as it does
+// within a `by (le)` group. Outside those cases the order is still one
+// fixed order of the label sets, so every evaluation keeps the same
+// series.
+func topKTieKeys(input chplan.Node, s schema.Metrics) []chplan.Expr {
+	attrs := &chplan.ColumnRef{Name: s.AttributesColumn}
+	if rows := input.RowType(); !rows.Open {
+		if _, ok := rows.ByName(s.MetricNameColumn); ok {
+			return []chplan.Expr{&chplan.ColumnRef{Name: s.MetricNameColumn}, attrs}
+		}
+	}
+	return []chplan.Expr{attrs}
 }
 
 // lowerLimitK lowers PromQL's experimental `limitk(K, expr) [by(g) |
@@ -6832,7 +6852,7 @@ func topKTieKey(input chplan.Node, s schema.Metrics) chplan.Expr {
 //
 // There is no value ranking — CH's `LIMIT K BY <group>` returns the first
 // K rows it encounters per partition, and ordering by the label set
-// ([topKTieKey]) makes those the K series reference reaches first in its
+// ([topKTieKeys]) makes those the K series reference reaches first in its
 // label-sorted storage order. The partition shape and the K-domain
 // rules are shared verbatim with topk/bottomk (topKPartition /
 // topKDomain): K < 1 short-circuits to an empty result, fractional
@@ -6878,7 +6898,7 @@ func lowerLimitK(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx) (chpla
 		K:         k,
 		By:        by,
 		Unordered: true,
-		TieKey:    topKTieKey(input, s),
+		TieKeys:   topKTieKeys(input, s),
 		Columns:   limitKOutputColumns(input, s),
 	}, nil
 }
@@ -7088,7 +7108,7 @@ func buildTopKComputed(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx, 
 		Input:   input,
 		KExpr:   kExpr,
 		By:      topKPartition(a, s, ctx),
-		TieKey:  topKTieKey(input, s),
+		TieKeys: topKTieKeys(input, s),
 		Columns: columns,
 	}
 	if a.Op == parser.LIMITK {

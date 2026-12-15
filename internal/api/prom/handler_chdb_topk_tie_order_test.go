@@ -210,64 +210,99 @@ func tieInserts(t *testing.T, target string, rows []string) string {
 	return out.String()
 }
 
-// TestTopKTieOrderMatchesReference_ChDB pins which series topk, bottomk
-// and limitk keep among series of equal value (#4511): every evaluation of
-// a query returns the same body, byte for byte, and that answer is the
-// reference engine's — instant and range, with and without grouping, with
-// a literal and a computed K, and under histogram_quantile over
-// `topk by (le)` / `bottomk by (le)` of classic buckets.
-func TestTopKTieOrderMatchesReference_ChDB(t *testing.T) {
+// tieRoute is one way a tie-order query is served: the instant or the
+// range endpoint, and for a range query the plain or the native lowerers
+// (which read range queries only).
+type tieRoute int
+
+const (
+	tieInstant tieRoute = iota
+	tieRange
+	tieRangeNative
+)
+
+// runTieOrderCases asserts [assertTieOrderParity] for every expr over route.
+// The cases are split across several top-level tests so the chDB fan-out
+// runs them in separate processes: every case issues tieRuns requests.
+func runTieOrderCases(t *testing.T, route tieRoute, exprs []string) {
+	t.Helper()
 	seed, series := tieSeed(t)
 	client := chclienttest.NewChDB(t)
 	client.Seed(t, seed)
-	server, _ := newResolvedServer(t, client)
-	lowered, _ := newResolvedServerWith(t, client, true)
+	server, _ := newResolvedServerWith(t, client, route == tieRangeNative)
 
-	exprs := []string{
-		`topk(2, tie_flat)`,
-		`bottomk(2, tie_flat)`,
-		`limitk(2, tie_flat)`,
-		`topk(2, tie_step)`,
-		`bottomk(2, tie_step)`,
-		`topk by (grp) (2, tie_step)`,
-		`bottomk without (inst, shard) (2, tie_step)`,
-		`limitk by (grp) (2, tie_step)`,
-		`topk(scalar(tie_k), tie_step)`,
-		`limitk(scalar(tie_k), tie_flat)`,
-		`topk(2, sum_over_time(tie_step[5m]))`,
-		`topk(2, max_over_time(tie_flat[5m]))`,
-		`histogram_quantile(0.5, topk by (le) (2, sum_over_time(tie_hist_bucket[5m])))`,
-		`histogram_quantile(0.5, topk by (le) (5, tie_hist_bucket))`,
-		`histogram_quantile(0.5, topk by (le) (2, rate(tie_hist_bucket[5m])))`,
-		`histogram_quantile(0.5, bottomk by (le) (2, tie_hist_bucket))`,
-		`histogram_quantile(0.5, bottomk by (le) (3, rate(tie_hist_bucket[5m])))`,
-	}
 	const (
 		instantAt  = 10 * time.Minute
 		rangeStart = 5 * time.Minute
 		rangeEnd   = 15 * time.Minute
 	)
-	for _, expr := range exprs {
-		for _, q := range []vmQuery{
-			{expr: expr, start: tieSeedStart.Add(instantAt), end: tieSeedStart.Add(instantAt)},
-			{expr: expr, start: tieSeedStart.Add(rangeStart), end: tieSeedStart.Add(rangeEnd), step: time.Minute},
-		} {
-			name := expr + "/instant"
-			if q.step > 0 {
-				name = expr + "/range"
-			}
-			t.Run(name, func(t *testing.T) {
-				assertTieOrderParity(t, server.URL, series, q)
-			})
-			if q.step == 0 {
-				// The native lowerers read range queries only.
-				continue
-			}
-			t.Run(name+"/native", func(t *testing.T) {
-				assertTieOrderParity(t, lowered.URL, series, q)
-			})
-		}
+	q := vmQuery{start: tieSeedStart.Add(instantAt), end: tieSeedStart.Add(instantAt)}
+	if route != tieInstant {
+		q = vmQuery{start: tieSeedStart.Add(rangeStart), end: tieSeedStart.Add(rangeEnd), step: time.Minute}
 	}
+	for _, expr := range exprs {
+		q.expr = expr
+		t.Run(expr, func(t *testing.T) {
+			assertTieOrderParity(t, server.URL, series, q)
+		})
+	}
+}
+
+// tieFloatExprs are the tie-order cases over float series: topk, bottomk
+// and limitk with and without grouping, with a literal and a computed K,
+// over a selector and over a range function.
+var tieFloatExprs = []string{
+	`topk(2, tie_flat)`,
+	`bottomk(2, tie_flat)`,
+	`limitk(2, tie_flat)`,
+	`topk(2, tie_step)`,
+	`bottomk(2, tie_step)`,
+	`topk by (grp) (2, tie_step)`,
+	`bottomk without (inst, shard) (2, tie_step)`,
+	`limitk by (grp) (2, tie_step)`,
+	`topk(scalar(tie_k), tie_step)`,
+	`limitk(scalar(tie_k), tie_flat)`,
+	`topk(2, sum_over_time(tie_step[5m]))`,
+	`topk(2, max_over_time(tie_flat[5m]))`,
+}
+
+// tieHistogramExprs are the tie-order cases under histogram_quantile over
+// `topk by (le)` / `bottomk by (le)` of classic buckets, where the series
+// kept at each bound decide the quantile.
+var tieHistogramExprs = []string{
+	`histogram_quantile(0.5, topk by (le) (2, sum_over_time(tie_hist_bucket[5m])))`,
+	`histogram_quantile(0.5, topk by (le) (5, tie_hist_bucket))`,
+	`histogram_quantile(0.5, topk by (le) (2, rate(tie_hist_bucket[5m])))`,
+	`histogram_quantile(0.5, bottomk by (le) (2, tie_hist_bucket))`,
+	`histogram_quantile(0.5, bottomk by (le) (3, rate(tie_hist_bucket[5m])))`,
+}
+
+// The tests below pin which series topk, bottomk and limitk keep among
+// series of equal value (#4511): every evaluation of a query returns the
+// same body, byte for byte, and that answer is the reference engine's.
+
+func TestTopKTieOrderInstantMatchesReference_ChDB(t *testing.T) {
+	runTieOrderCases(t, tieInstant, tieFloatExprs)
+}
+
+func TestTopKTieOrderRangeMatchesReference_ChDB(t *testing.T) {
+	runTieOrderCases(t, tieRange, tieFloatExprs)
+}
+
+func TestTopKTieOrderRangeNativeMatchesReference_ChDB(t *testing.T) {
+	runTieOrderCases(t, tieRangeNative, tieFloatExprs)
+}
+
+func TestTopKTieOrderHistogramQuantileInstantMatchesReference_ChDB(t *testing.T) {
+	runTieOrderCases(t, tieInstant, tieHistogramExprs)
+}
+
+func TestTopKTieOrderHistogramQuantileRangeMatchesReference_ChDB(t *testing.T) {
+	runTieOrderCases(t, tieRange, tieHistogramExprs)
+}
+
+func TestTopKTieOrderHistogramQuantileRangeNativeMatchesReference_ChDB(t *testing.T) {
+	runTieOrderCases(t, tieRangeNative, tieHistogramExprs)
 }
 
 // assertTieOrderParity runs q tieRuns times against baseURL, requires every

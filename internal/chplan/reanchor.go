@@ -202,7 +202,7 @@ func reanchor(n Node, start, end time.Time) (Node, error) {
 		}
 		c := *v
 		c.Input = input
-		// KExpr / By / SortExpr / TieKey / Columns are below the spine (KExpr is a
+		// KExpr / By / SortExpr / TieKeys / Columns are below the spine (KExpr is a
 		// computed-K scalar plan): off-grid immutable, share verbatim — they
 		// do not participate in the anchor grid.
 		return &c, nil

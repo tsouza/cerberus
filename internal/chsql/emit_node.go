@@ -935,13 +935,13 @@ func (e *emitter) emitLimit(l *chplan.Limit) error {
 // the scalar materialisation's schema.
 //
 // When t.Unordered (PromQL `limitk(K, v)`), SortExpr is nil and the
-// ORDER BY carries t.TieKey alone. CH's `LIMIT K BY <by>` returns the
-// first K rows it encounters per group, so the tie key decides which K
-// those are; with no TieKey the ORDER BY is omitted and the survivors are
+// ORDER BY carries t.TieKeys alone. CH's `LIMIT K BY <by>` returns the
+// first K rows it encounters per group, so the tie keys decide which K
+// those are; with no TieKeys the ORDER BY is omitted and the survivors are
 // whichever K rows CH reads first — including on the computed-K path,
 // where the rank window then carries a bare PARTITION BY.
 //
-// t.TieKey, when set, follows SortExpr as an ascending key in both the
+// t.TieKeys follow SortExpr as ascending keys in both the
 // ORDER BY and the computed-K rank window, so rows of equal value reach
 // the limit in one fixed order on every evaluation (see [chplan.TopK]).
 func (e *emitter) emitTopK(t *chplan.TopK) error {
@@ -1091,7 +1091,7 @@ func (e *emitter) emitTopKComputed(t *chplan.TopK) error {
 }
 
 // topKOrderKeys is the ordering a TopK's partitions are truncated in: the
-// value ranking (SortExpr, absent for limitk), then the ascending TieKey
+// value ranking (SortExpr, absent for limitk), then the ascending TieKeys
 // among the rows the ranking leaves tied. Either may be absent; with both
 // absent the rows reach the limit in read order.
 func topKOrderKeys(t *chplan.TopK) []OrderKey {
@@ -1100,8 +1100,7 @@ func topKOrderKeys(t *chplan.TopK) []OrderKey {
 		sortExpr := t.SortExpr
 		keys = append(keys, OrderKey{Expr: func(b *Builder) { _ = b.Expr(sortExpr) }, Desc: t.Desc})
 	}
-	if t.TieKey != nil {
-		tieKey := t.TieKey
+	for _, tieKey := range t.TieKeys {
 		keys = append(keys, OrderKey{Expr: func(b *Builder) { _ = b.Expr(tieKey) }})
 	}
 	return keys
