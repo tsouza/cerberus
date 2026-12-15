@@ -1146,9 +1146,22 @@ func classicBucketWindowReshape(
 	passthrough []chplan.Projection,
 	s schema.Metrics,
 ) chplan.Node {
+	return classicBucketWindowLadderReshape(group, classicBucketWindowRunsExpr(fold), passthrough, s)
+}
+
+// classicBucketWindowLadderReshape is classicBucketWindowReshape over a
+// ladder already built: windowLadder renders the per-series
+// tuple(bounds, cumulative ladder) the two Projects publish as the
+// classic-histogram row.
+func classicBucketWindowLadderReshape(
+	group chplan.Node,
+	windowLadder chplan.Expr,
+	passthrough []chplan.Projection,
+	s schema.Metrics,
+) chplan.Node {
 	ladder := make([]chplan.Projection, 0, len(passthrough)+1)
 	ladder = append(ladder, passthrough...)
-	ladder = append(ladder, chplan.Projection{Expr: classicBucketWindowRunsExpr(fold), Alias: hqWindowLadderAlias})
+	ladder = append(ladder, chplan.Projection{Expr: windowLadder, Alias: hqWindowLadderAlias})
 
 	counts := make([]chplan.Projection, 0, len(passthrough)+2)
 	for _, p := range passthrough {

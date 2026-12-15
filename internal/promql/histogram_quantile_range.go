@@ -803,6 +803,12 @@ func buildHistogramBucketFanout(
 	s schema.Metrics,
 	ctx lowerCtx,
 ) chplan.Node {
+	return histogramBucketFanoutOver(histogramBucketFanoutRows(scan, pred, leMatchers, s), win, userGroupBy, userAliases, aggFuncs, s, ctx)
+}
+
+// histogramBucketFanoutRows is the row set [buildHistogramBucketFanout] fans
+// out: scan under pred, with the `le` restriction applied.
+func histogramBucketFanoutRows(scan *chplan.Scan, pred chplan.Expr, leMatchers []*labels.Matcher, s schema.Metrics) chplan.Node {
 	// Scan-side metric-bounded Filter: apply label matchers so the
 	// fan-out reads a metric-bounded row set; this is the
 	// PREWHERE-eligible shape the chsql emitter keeps fast.
@@ -816,7 +822,20 @@ func buildHistogramBucketFanout(
 	// operates on the restricted per-bucket shape like any other classic
 	// histogram row. No-op (returns rawSide unchanged) when leMatchers is
 	// empty — every non-classic-histogram caller passes nil.
-	rawSide = classicBucketLeRestriction(rawSide, leMatchers, s)
+	return classicBucketLeRestriction(rawSide, leMatchers, s)
+}
+
+// histogramBucketFanoutOver is the fan-out of [buildHistogramBucketFanout]
+// over a row set the caller has already filtered and shaped.
+func histogramBucketFanoutOver(
+	rawSide chplan.Node,
+	win histogramWindow,
+	userGroupBy []chplan.Expr,
+	userAliases []string,
+	aggFuncs []chplan.AggFunc,
+	s schema.Metrics,
+	ctx lowerCtx,
+) chplan.Node {
 	fanoutGroupBy := canonicalGroupKeyExprs(userGroupBy, s)
 	rawSide = closeRangeBucketFanoutInput(rawSide, s.TimestampColumn, fanoutGroupBy, aggFuncs)
 
