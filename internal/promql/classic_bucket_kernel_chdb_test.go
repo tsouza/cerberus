@@ -224,7 +224,6 @@ func ckCases() []ckCase {
 // for a quantile — the native rank walk too, and requires the reference
 // answer of each.
 func TestClassicBucketKernel_MatchesPrometheusBuckets_ChDB(t *testing.T) {
-	subtests := spec.NewSubtestShard(t)
 	seed := ckSeed()
 	for _, tc := range ckCases() {
 		lowerers := map[string]promql.RangeLowerers{"fanout": {}}
@@ -237,7 +236,7 @@ func TestClassicBucketKernel_MatchesPrometheusBuckets_ChDB(t *testing.T) {
 				if rangeMode {
 					mode = "range"
 				}
-				subtests.Run(tc.name+"/"+lowererName+"/"+mode, func(t *testing.T) {
+				t.Run(tc.name+"/"+lowererName+"/"+mode, func(t *testing.T) {
 					ckRun(t, tc, seed, lowerer, rangeMode)
 				})
 			}

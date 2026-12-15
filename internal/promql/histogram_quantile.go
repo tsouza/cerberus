@@ -306,47 +306,7 @@ func lowerHistogramQuantile(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chp
 	}
 
 	if matched && histogramAggShapeLowerable(shape, s) {
-		if s.IsExpHistogramMetric(shape.selector.Name) {
-			if phi.fraction != nil {
-				return lowerNativeHistogramValueFn(c, s, ctx)
-			}
-			// Range mode: fan the exp-histogram merge + quantile
-			// interpolation across the request's step grid, or — under an
-			// absolute `@` — evaluate it once at the pin and broadcast.
-			switch rangeGridShapeFor(shape.selector, ctx) {
-			case gridFanout:
-				return lowerHistogramQuantileNativeAggRange(shape, phi, s, ctx), nil
-			case gridBroadcast:
-				inner, err := lowerHistogramQuantileNativeAgg(shape, phi, s, ctx)
-				if err != nil {
-					return nil, err
-				}
-				return broadcastHistogramAtPin(inner, s, ctx), nil
-			}
-			return lowerHistogramQuantileNativeAgg(shape, phi, s, ctx)
-		}
-		if plan, ok, err := tryLowerHistogramQuantileNativeBucketRates(shape, phi, s, ctx, func() (phiArg, error) {
-			return lowerHistogramKernelScalars(c, s, ctx)
-		}, func() (chplan.Node, error) {
-			return lower(arg, s, ctx)
-		}); ok {
-			return plan, err
-		}
-		// Range mode: build a per-step plan that fans the bucket
-		// aggregation + quantile interpolation across the request's step
-		// grid, or — under an absolute `@` — evaluate it once at the pin
-		// and broadcast that value over the grid.
-		switch rangeGridShapeFor(shape.selector, ctx) {
-		case gridFanout:
-			return lowerHistogramQuantileClassicAggRange(shape, phi, s, ctx), nil
-		case gridBroadcast:
-			inner, err := lowerHistogramQuantileAgg(shape, phi, s, ctx)
-			if err != nil {
-				return nil, err
-			}
-			return broadcastHistogramAtPin(inner, s, ctx), nil
-		}
-		return lowerHistogramQuantileAgg(shape, phi, s, ctx)
+		return lowerHistogramKernelAggShape(c, arg, shape, phi, s, ctx)
 	}
 
 	// A matched CLASSIC-bucket idiom that is not lowerable is precisely one
@@ -417,6 +377,64 @@ func lowerHistogramQuantile(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chp
 		return histogramQuantileOverUnrecognisedArg(c, inner, phi, s, ctx)
 	}
 
+	return lowerHistogramKernelBare(c, vs, phi, s, ctx)
+}
+
+// lowerHistogramKernelAggShape is lowerHistogramQuantile's aggregated-input
+// path: shape is the matched, lowerable `sum [by/without](rate(...))` idiom
+// over arg, and phi the kernel's lowered scalars. A native-histogram
+// selector merges and interpolates its exponential buckets, or hands a
+// fraction to lowerNativeHistogramValueFn; a classic one folds its `le`
+// rungs into the shared classic kernel.
+func lowerHistogramKernelAggShape(c *parser.Call, arg parser.Expr, shape histogramAggShape, phi phiArg, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
+	if s.IsExpHistogramMetric(shape.selector.Name) {
+		if phi.fraction != nil {
+			return lowerNativeHistogramValueFn(c, s, ctx)
+		}
+		// Range mode: fan the exp-histogram merge + quantile
+		// interpolation across the request's step grid, or — under an
+		// absolute `@` — evaluate it once at the pin and broadcast.
+		switch rangeGridShapeFor(shape.selector, ctx) {
+		case gridFanout:
+			return lowerHistogramQuantileNativeAggRange(shape, phi, s, ctx), nil
+		case gridBroadcast:
+			inner, err := lowerHistogramQuantileNativeAgg(shape, phi, s, ctx)
+			if err != nil {
+				return nil, err
+			}
+			return broadcastHistogramAtPin(inner, s, ctx), nil
+		}
+		return lowerHistogramQuantileNativeAgg(shape, phi, s, ctx)
+	}
+	if plan, ok, err := tryLowerHistogramQuantileNativeBucketRates(shape, phi, s, ctx, func() (phiArg, error) {
+		return lowerHistogramKernelScalars(c, s, ctx)
+	}, func() (chplan.Node, error) {
+		return lower(arg, s, ctx)
+	}); ok {
+		return plan, err
+	}
+	// Range mode: build a per-step plan that fans the bucket
+	// aggregation + quantile interpolation across the request's step
+	// grid, or — under an absolute `@` — evaluate it once at the pin
+	// and broadcast that value over the grid.
+	switch rangeGridShapeFor(shape.selector, ctx) {
+	case gridFanout:
+		return lowerHistogramQuantileClassicAggRange(shape, phi, s, ctx), nil
+	case gridBroadcast:
+		inner, err := lowerHistogramQuantileAgg(shape, phi, s, ctx)
+		if err != nil {
+			return nil, err
+		}
+		return broadcastHistogramAtPin(inner, s, ctx), nil
+	}
+	return lowerHistogramQuantileAgg(shape, phi, s, ctx)
+}
+
+// lowerHistogramKernelBare is lowerHistogramQuantile's bare-selector path
+// over vs, with phi the kernel's lowered scalars: the exponential-histogram
+// quantile (or, for a fraction, lowerNativeHistogramValueFn) over a native
+// histogram, the classic kernel over the selector's bucket arrays otherwise.
+func lowerHistogramKernelBare(c *parser.Call, vs *parser.VectorSelector, phi phiArg, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	if s.IsExpHistogramMetric(vs.Name) {
 		if phi.fraction != nil {
 			return lowerNativeHistogramValueFn(c, s, ctx)
