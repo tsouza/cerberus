@@ -93,17 +93,10 @@ func TestExemplarsMaxPerSeriesZeroNoLimit(t *testing.T) {
 	}
 }
 
-// TestRangeBucketFanoutEmptyGroupBy kills the ARITHMETIC_BASE mutant at
-// range_bucket_fanout.go:`make([]Frag, 0, len(r.GroupBy)+1)` (->
-// `... len(r.GroupBy)-1`).
-//
-// The collapse GROUP BY slot is pre-sized to len(GroupBy)+1 (the user
-// keys plus the implicit anchor). With an empty GroupBy the original
-// capacity is 1; flip `+` to `-` and the capacity becomes
-// `len(GroupBy)-1 == -1`, which makes `make` panic with "cap out of
-// range" at emit time. Exercising the emitter with an empty GroupBy
-// therefore turns the mutation into a panic (test failure) while the
-// original emits clean SQL grouping by the anchor alone.
+// TestRangeBucketFanoutEmptyGroupBy pins the collapse GROUP BY of a fan-out
+// with no user keys: range_bucket_fanout.go:`func rangeBucketFanoutKeyFrags(`
+// renders no key, so the collapse groups by the implicit anchor alone and
+// emits clean SQL rather than an empty or malformed GROUP BY.
 func TestRangeBucketFanoutEmptyGroupBy(t *testing.T) {
 	t.Parallel()
 
