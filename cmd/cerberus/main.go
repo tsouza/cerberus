@@ -485,14 +485,27 @@ func newTelemetryProviders(ctx context.Context, cfg config.Config) (*telemetry.P
 	return providers, nil
 }
 
+// loadRunConfig loads the process configuration from the environment and
+// gives its metrics schema the process's stored-`le` index state: the schema
+// apply's follow-up publishes on it which metrics tables the index serves,
+// and the PromQL head reads it per query.
+func loadRunConfig() (config.Config, error) {
+	cfg, err := config.FromEnv()
+	if err != nil {
+		return config.Config{}, fmt.Errorf("load config: %w", err)
+	}
+	cfg.Schema.LeIndex = &schema.LeIndex{}
+	return cfg, nil
+}
+
 func run() error {
 	// Captured first so the /info fingerprint's uptimeSeconds counts from the
 	// earliest point in process lifetime, before any config/connection work.
 	startTime := time.Now()
 
-	cfg, err := config.FromEnv()
+	cfg, err := loadRunConfig()
 	if err != nil {
-		return fmt.Errorf("load config: %w", err)
+		return err
 	}
 
 	// Stage-1 logger: stderr-only, and it covers exactly one line — the
@@ -586,9 +599,6 @@ func run() error {
 	// schemaReady reports whether the auto-create-schema startup hook
 	// has finished at least once; /readyz consults it on every probe.
 	applyFleet, preflightFleet := nestedColumnTTLFleets(logger, cfg, chOpts)
-	// The schema apply's follow-up publishes on it which metrics tables the
-	// stored-`le` index serves, and the PromQL head reads it per query.
-	cfg.Schema.LeIndex = &schema.LeIndex{}
 	schemaReady, pendingRetypes, err := startSchemaApply(ctx, logger, client, cfg, applyFleet)
 	if err != nil {
 		return err
