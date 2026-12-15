@@ -9,7 +9,7 @@ import (
 )
 
 // This file pins histogram_quantile_rankwalk_native.go's emission against the
-// gremlins mutation lane (phase2-other, scope ./internal/chsql). Before it the
+// gremlins mutation lane (scope ./internal/chsql). Before it the
 // file's only tests were a `//go:build integration` real-ClickHouse
 // differential and chplan_ir_discriminates_test.go, which asserts only that
 // the native and legacy quantile plans emit DIFFERENT SQL. That makes the
