@@ -23,39 +23,51 @@ func experimentalParser() parser.Parser {
 
 // TestLower_LimitK_Shape pins the lowered chplan + emitted SQL shape for
 // PromQL's experimental `limitk(K, v)` aggregator. limitk returns up to
-// K arbitrary series per aggregation group with their samples unchanged
-// — no ranking. The lowering reuses chplan.TopK with Unordered=true, so
-// the emitter renders `LIMIT K BY <partition>` with NO ORDER BY (the
-// "arbitrary K-per-group" contract).
+// K series per aggregation group with their samples unchanged — no value
+// ranking. The lowering reuses chplan.TopK with Unordered=true and the
+// label-set TieKeys, so the emitter keeps, per partition, the K rows
+// whose (MetricName, Attributes, ...) tuples sort first: a
+// `groupArraySorted(K)` over a tuple that leads with the tie keys and
+// carries no value rank, grouped by the partition.
 func TestLower_LimitK_Shape(t *testing.T) {
 	t.Parallel()
 
 	s := schema.DefaultOTelMetrics()
 	p := experimentalParser()
+	const (
+		keptPrefix = "((`MetricName`, `Attributes`, `TimeUnix`, `Value`)) AS `_topk_rows`"
+		keptTail   = ") ARRAY JOIN `_topk_rows` AS `_topk_row`"
+	)
 
 	cases := []struct {
-		name        string
-		query       string
-		wantK       int64
-		wantLimitBy string // substring the emitted SQL must contain
+		name     string
+		query    string
+		wantK    int64
+		wantKept string // the kept-rows aggregate the emitted SQL must contain
+		wantTail string // how the kept-rows subquery ends: its partition GROUP BY, or none
 	}{
 		{
-			name:        "by job",
-			query:       `limitk(3, up) by (job)`,
-			wantK:       3,
-			wantLimitBy: "LIMIT 3 BY",
+			name:     "by job",
+			query:    `limitk(3, up) by (job)`,
+			wantK:    3,
+			wantKept: "groupArraySorted(3)" + keptPrefix,
+			wantTail: "GROUP BY `Attributes`[?]" + keptTail,
 		},
 		{
-			name:        "without instance",
-			query:       `limitk(2, up) without (instance)`,
-			wantK:       2,
-			wantLimitBy: "LIMIT 2 BY mapFilter",
+			name:     "without instance",
+			query:    `limitk(2, up) without (instance)`,
+			wantK:    2,
+			wantKept: "groupArraySorted(2)" + keptPrefix,
+			wantTail: "GROUP BY mapFilter((k, v) -> NOT (k IN (?)), `Attributes`)" + keptTail,
 		},
 		{
-			name:        "bare (no grouping)",
-			query:       `limitk(5, up)`,
-			wantK:       5,
-			wantLimitBy: "LIMIT 5",
+			name:     "bare (no grouping)",
+			query:    `limitk(5, up)`,
+			wantK:    5,
+			wantKept: "groupArraySorted(5)" + keptPrefix,
+			// The input subquery closes, then the kept-rows subquery
+			// closes with no GROUP BY of its own.
+			wantTail: "GROUP BY `MetricName`, `Attributes`))" + keptTail,
 		},
 	}
 	for _, tc := range cases {
@@ -87,11 +99,11 @@ func TestLower_LimitK_Shape(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Emit(%q): %v", tc.query, err)
 			}
-			if strings.Contains(sql, "ORDER BY") {
-				t.Errorf("Emit(%q): SQL must not contain ORDER BY (limitk is unranked).\nSQL: %s", tc.query, sql)
+			if !strings.Contains(sql, tc.wantKept) {
+				t.Errorf("Emit(%q): SQL missing %q.\nSQL: %s", tc.query, tc.wantKept, sql)
 			}
-			if !strings.Contains(sql, tc.wantLimitBy) {
-				t.Errorf("Emit(%q): SQL missing %q.\nSQL: %s", tc.query, tc.wantLimitBy, sql)
+			if !strings.HasSuffix(sql, tc.wantTail) {
+				t.Errorf("Emit(%q): SQL does not end with the partition %q.\nSQL: %s", tc.query, tc.wantTail, sql)
 			}
 		})
 	}

@@ -6699,12 +6699,10 @@ func lenPrefixExpr(sExpr chplan.Expr) chplan.Expr {
 // every input label — `by(...)` only partitions; the result vector
 // keeps all the original labels of the surviving series.
 //
-// SQL shape:
-//
-//	SELECT MetricName, Attributes, TimeUnix, Value FROM (<inner>)
-//	  ORDER BY Value [DESC|ASC], <label set> LIMIT K [BY <partition_exprs>]
-//
-// Series of equal value are taken in label-set order ([topKTieKeys]).
+// Per partition the K series of largest (topk) or smallest (bottomk) Value
+// survive; series of equal value are taken in label-set order
+// ([topKTieKeys]). chplan.TopK documents the SQL forms the emitter
+// renders.
 //
 // K follows reference Prometheus's parameter domain (see topKDomain):
 // K < 1 — including 0, negatives and sub-1 fractions — short-circuits
@@ -6812,13 +6810,20 @@ func buildTopKLiteral(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx, i
 // strictly better series arrives after tied ones have filled the heap,
 // the heap evicts whichever tied series sits at its root, which depends
 // on the heap's internal layout rather than on label order; there the
-// two can keep different members of the tie.
+// two can keep different members of the tie (#4876).
+//
+// Over an aggregation the reference reads the groups in the order of
+// their first input series, which the Aggregate does not carry; the
+// output labels order tied groups instead, and the two orders part when
+// the grouping drops a label the input's label order leads with (#4877).
 //
 // The keys are the input's own columns — its metric name when it carries
 // one, then its attribute Map — rather than a computed label-set key such
-// as [labelSetOrderKey]: a sort key column that already exists costs the
-// sort only comparisons between tied rows, where a computed one is
-// materialised for every row the ranking reads. A Map compares as its
+// as [labelSetOrderKey], which would be materialised for every row the
+// ranking reads. Over a closed row type the emitter keeps K rows per
+// partition in a bounded aggregate instead of sorting every input row
+// (chsql's emitTopKKept), so the keys are held for those K rows only. A
+// Map compares as its
 // sequence of (name, value) pairs, and the selector projection stores the
 // label names in their served spelling sorted by name, so the two keys
 // order series the way labels.Compare does whenever the compared series
@@ -6840,20 +6845,15 @@ func topKTieKeys(input chplan.Node, s schema.Metrics) []chplan.Expr {
 
 // lowerLimitK lowers PromQL's experimental `limitk(K, expr) [by(g) |
 // without(g)] (...)` aggregator. Unlike topk/bottomk, limitk does NOT
-// rank: per aggregation group it returns up to K *arbitrary* series,
-// with their samples unchanged. The result vector keeps every original
-// label of the surviving series — `by(...)` only partitions, it does
-// not drop labels (same shape contract as topk).
+// rank by value: per aggregation group it returns up to K series — the
+// label-set-earliest ones, [topKTieKeys] — with their samples unchanged.
+// The result vector keeps every original label of the surviving series —
+// `by(...)` only partitions, it does not drop labels (same shape contract
+// as topk).
 //
-// SQL shape:
-//
-//	SELECT MetricName, Attributes, TimeUnix, Value FROM (<inner>)
-//	  ORDER BY <label set> LIMIT K [BY <partition_exprs>]
-//
-// There is no value ranking — CH's `LIMIT K BY <group>` returns the first
-// K rows it encounters per partition, and ordering by the label set
-// ([topKTieKeys]) makes those the K series reference reaches first in its
-// label-sorted storage order. The partition shape and the K-domain
+// The TopK carries no SortExpr, only the label-set TieKeys, so the
+// emitter keeps the K label-set-earliest rows per partition — the K series
+// reference reaches first in its label-sorted storage order. The partition shape and the K-domain
 // rules are shared verbatim with topk/bottomk (topKPartition /
 // topKDomain): K < 1 short-circuits to an empty result, fractional
 // K >= 1 truncates toward zero, NaN / int64-overflow K are rejected.

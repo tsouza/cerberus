@@ -5,6 +5,7 @@ package prom_test
 import (
 	"fmt"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -28,6 +29,9 @@ import (
 //   - tie_step: tieSeriesCount gauges; at each sample one series in
 //     tieStepPeriod holds tieStepHigh and the rest tieStepLow, and which one
 //     moves every tieStepHold samples, so every range step has its own tie.
+//   - tie_nan: tieSeriesCount gauges; the label-earliest tieNaNSeries of
+//     them are NaN at every sample and the rest tieFlatValue, so NaN is the
+//     first value read and every K a query keeps is filled by tied numbers.
 //   - tie_k: the one-sample scalar a computed K reads, tieComputedK.
 //   - tie_hist: tieHistSeriesCount classic histograms whose series fall in
 //     tieHistClasses classes with identical histories. The class holding the
@@ -49,6 +53,7 @@ const (
 	tieStepLow         = 5
 	tieStepHold        = 2
 	tieComputedK       = 3
+	tieNaNSeries       = 10
 	tieSamples         = 31
 	// tieRuns is how many times each query runs; every run must return the
 	// first run's body byte for byte.
@@ -133,6 +138,12 @@ func tieSeed(t *testing.T) (string, []oracle.Series) {
 				return tieStepHigh
 			}
 			return tieStepLow
+		})
+		gauge("tie_nan", i, tieSeriesCount, func(int) float64 {
+			if i < tieNaNSeries {
+				return math.NaN()
+			}
+			return tieFlatValue
 		})
 	}
 	kSeries := oracle.Series{Labels: map[string]string{"__name__": "tie_k"}}
@@ -249,8 +260,20 @@ func runTieOrderCases(t *testing.T, route tieRoute, exprs []string) {
 }
 
 // tieFloatExprs are the tie-order cases over float series: topk, bottomk
-// and limitk with and without grouping, with a literal and a computed K,
-// over a selector and over a range function.
+// and limitk with and without grouping, with a literal and a computed K, and
+// over every input shape the lowering hands a TopK. On the range routes a
+// bare selector is the instant-vector grid (RangeLWR, or the native
+// staleness resample on tieRangeNative); a range function is a RangeWindow,
+// and `rate` the native rate grid on tieRangeNative; a subquery is the
+// subquery matrix; an arithmetic or aggregation wraps one of those in a
+// Project or an Aggregate. tie_nan pins NaN ranking last for topk and for
+// bottomk alike.
+//
+// The aggregation keeps every label the input's label order leads with
+// (grp, then inst), so its groups follow the order of their first input
+// series. The reference emits an aggregation's groups in that order, which
+// cerberus does not carry through the aggregation; #4877 tracks the
+// grouping where the two orders part.
 var tieFloatExprs = []string{
 	`topk(2, tie_flat)`,
 	`bottomk(2, tie_flat)`,
@@ -264,6 +287,13 @@ var tieFloatExprs = []string{
 	`limitk(scalar(tie_k), tie_flat)`,
 	`topk(2, sum_over_time(tie_step[5m]))`,
 	`topk(2, max_over_time(tie_flat[5m]))`,
+	`bottomk(2, rate(tie_flat[5m]))`,
+	`topk(2, max_over_time(tie_step[5m:1m]))`,
+	`topk(2, tie_step * 2)`,
+	`bottomk(2, sum by (grp, inst, shard) (tie_step))`,
+	`topk(3, tie_nan)`,
+	`bottomk(3, tie_nan)`,
+	`topk by (grp) (2, tie_nan)`,
 }
 
 // tieHistogramExprs are the tie-order cases under histogram_quantile over
@@ -305,15 +335,45 @@ func TestTopKTieOrderHistogramQuantileRangeNativeMatchesReference_ChDB(t *testin
 	runTieOrderCases(t, tieRangeNative, tieHistogramExprs)
 }
 
+// tieRangeReferencePerStep holds the range cases whose reference is the
+// instant evaluation at each step. The reference's range evaluation of a
+// binary operation assembles its output matrix from a map keyed by series
+// hash (evaluator.rangeEval, promql/engine.go), so a topk over it meets the
+// tied series in a different order on every evaluation; an instant
+// evaluation takes the single-step shortcut that keeps the input's order.
+var tieRangeReferencePerStep = map[string]bool{
+	`topk(2, tie_step * 2)`: true,
+}
+
+// tieReference evaluates q on the reference engine: once over the whole
+// range, or, for a tieRangeReferencePerStep case, as an instant query at
+// every step.
+func tieReference(t *testing.T, series []oracle.Series, q vmQuery) []oracle.Result {
+	t.Helper()
+	if q.step == 0 || !tieRangeReferencePerStep[q.expr] {
+		reference, err := oracle.Evaluate(t, series, oracle.Query{Expr: q.expr, Start: q.start, End: q.end, Step: q.step})
+		if err != nil {
+			t.Fatalf("%s: reference failed: %v", q.expr, err)
+		}
+		return reference
+	}
+	var reference []oracle.Result
+	for at := q.start; !at.After(q.end); at = at.Add(q.step) {
+		step, err := oracle.Evaluate(t, series, oracle.Query{Expr: q.expr, Start: at, End: at})
+		if err != nil {
+			t.Fatalf("%s at %s: reference failed: %v", q.expr, at, err)
+		}
+		reference = append(reference, step...)
+	}
+	return reference
+}
+
 // assertTieOrderParity runs q tieRuns times against baseURL, requires every
 // run to return the first run's body byte for byte, and requires that
 // answer to be the reference engine's.
 func assertTieOrderParity(t *testing.T, baseURL string, series []oracle.Series, q vmQuery) {
 	t.Helper()
-	reference, err := oracle.Evaluate(t, series, oracle.Query{Expr: q.expr, Start: q.start, End: q.end, Step: q.step})
-	if err != nil {
-		t.Fatalf("%s: reference failed: %v", q.expr, err)
-	}
+	reference := tieReference(t, series, q)
 	if len(reference) == 0 {
 		t.Fatalf("%s: the reference answered no samples, so the query breaks no tie", q.expr)
 	}

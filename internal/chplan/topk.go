@@ -10,7 +10,15 @@ package chplan
 // every input column — `by(g1, g2)` only partitions, it does not drop
 // labels.
 //
-// SQL form (literal-K, KExpr == nil, Unordered == false):
+// SQL form (literal-K with TieKeys over a closed Input row type; Rank is
+// SortExpr for bottomk, its negation for topk, and absent for limitk):
+//
+//	SELECT _topk_row.<i> AS <col>, ... FROM (
+//	  SELECT groupArraySorted(K)((<Rank>, <TieKeys>..., <other columns>...)) AS _topk_rows
+//	  FROM (<input>) [GROUP BY <By>...]
+//	) ARRAY JOIN _topk_rows AS _topk_row
+//
+// SQL form (any other literal-K, KExpr == nil, Unordered == false):
 //
 //	SELECT <Columns> FROM (<input>) ORDER BY <SortExpr> [DESC][, <TieKeys>...] LIMIT K [BY <By>...]
 //
@@ -69,9 +77,9 @@ package chplan
 // `TieKeys` are ascending order keys that decide between rows the
 // ranking leaves tied: rows whose SortExpr values are equal, or, under
 // `Unordered`, every row of a partition. The emitter appends them after
-// SortExpr — to the ORDER BY on the literal-K path, to the rank window's
-// ORDER BY on the computed-K path — so the K survivors of a partition are
-// a function of the data alone. None leaves ties to whatever order
+// SortExpr — in the kept-rows tuple or the ORDER BY on the literal-K path,
+// in the rank window's ORDER BY on the computed-K path — so the K
+// survivors of a partition are a function of the data alone. None leaves ties to whatever order
 // ClickHouse reads the rows in, which varies between evaluations.
 type TopK struct {
 	Input     Node
