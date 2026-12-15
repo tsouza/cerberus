@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -38,7 +39,9 @@ func narrowingScan(table string) chplan.Node {
 // engine's half of a [Narrowing]: the probe runs as a statement of its own,
 // and the request keeps its main plan and guards when the probe reads a
 // row, and runs the narrowing's plan and guards when it reads none. A probe
-// that fails fails the request.
+// that fails fails the request, unless the narrowing's FailureNarrows holds
+// and the request is still live: the request then runs the narrowing's
+// plan, also when the probe outlives the narrowing's ProbeTimeout.
 func TestNarrow_RunsTheNarrowingPlanOnlyWhenItsProbeReadsNoRow(t *testing.T) {
 	t.Parallel()
 
@@ -91,6 +94,42 @@ func TestNarrow_RunsTheNarrowingPlanOnlyWhenItsProbeReadsNoRow(t *testing.T) {
 		}
 	})
 
+	t.Run("a failing probe under FailureNarrows runs the narrowing's plan", func(t *testing.T) {
+		failing := meta()
+		failing.Narrowing.FailureNarrows = true
+		e := &Engine{Optimizer: optimizer.Default(), Client: &probeQuerier{err: errors.New("probe refused")}}
+		plan, got, err := e.narrow(context.Background(), &tsGridStubLang{}, main, failing)
+		if err != nil || plan != narrowed || len(got.Guards) != 1 || got.Guards[0].Name != narrowedGuards[0].Name {
+			t.Errorf("narrow = (%v, %v, %v), want the narrowing's plan and guards", plan, got.Guards, err)
+		}
+	})
+
+	t.Run("a probe outliving ProbeTimeout under FailureNarrows runs the narrowing's plan", func(t *testing.T) {
+		slow := meta()
+		slow.Narrowing.FailureNarrows = true
+		slow.Narrowing.ProbeTimeout = time.Millisecond
+		q := &blockingQuerier{}
+		e := &Engine{Optimizer: optimizer.Default(), Client: q}
+		plan, _, err := e.narrow(context.Background(), &tsGridStubLang{}, main, slow)
+		if err != nil || plan != narrowed {
+			t.Errorf("narrow = (%v, %v), want the narrowing's plan", plan, err)
+		}
+		if !q.deadline {
+			t.Error("the probe ran without the narrowing's deadline")
+		}
+	})
+
+	t.Run("a failing probe of an ended request fails it under FailureNarrows", func(t *testing.T) {
+		ended := meta()
+		ended.Narrowing.FailureNarrows = true
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		e := &Engine{Optimizer: optimizer.Default(), Client: &blockingQuerier{}}
+		if _, _, err := e.narrow(ctx, &tsGridStubLang{}, main, ended); !errors.Is(err, context.Canceled) {
+			t.Errorf("narrow = %v, want the request's cancellation", err)
+		}
+	})
+
 	t.Run("no narrowing", func(t *testing.T) {
 		q := &probeQuerier{}
 		e := &Engine{Optimizer: optimizer.Default(), Client: q}
@@ -99,6 +138,18 @@ func TestNarrow_RunsTheNarrowingPlanOnlyWhenItsProbeReadsNoRow(t *testing.T) {
 			t.Errorf("narrow = (%v, %v, %v) after %d statements, want the main plan and no statement", plan, got, err, q.statements)
 		}
 	})
+}
+
+// blockingQuerier answers a statement only once its context ends, with the
+// context's error, recording whether the context carried a deadline.
+type blockingQuerier struct {
+	deadline bool
+}
+
+func (q *blockingQuerier) Query(ctx context.Context, _ string, _ ...any) ([]chclient.Sample, error) {
+	_, q.deadline = ctx.Deadline()
+	<-ctx.Done()
+	return nil, ctx.Err()
 }
 
 // sqlRecordingQuerier answers the first statement with probeRows samples

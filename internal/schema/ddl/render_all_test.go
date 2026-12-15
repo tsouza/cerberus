@@ -25,6 +25,7 @@ func TestRenderAll_MatchesApply(t *testing.T) {
 		t.Fatalf("RenderAll: %v", err)
 	}
 
+	rc.execs = withoutLeIndexBackfills(t, rc.execs)
 	if len(rendered) != len(rc.execs) {
 		t.Fatalf("RenderAll returned %d statements, ApplyWithConfig executed %d", len(rendered), len(rc.execs))
 	}
@@ -50,6 +51,7 @@ func TestRenderAll_SkipDatabaseCreate(t *testing.T) {
 		t.Fatalf("RenderAll: %v", err)
 	}
 
+	rc.execs = withoutLeIndexBackfills(t, rc.execs)
 	if len(rendered) != len(rc.execs) {
 		t.Fatalf("RenderAll returned %d statements, ApplyWithConfig executed %d", len(rendered), len(rc.execs))
 	}
@@ -90,6 +92,7 @@ func TestRenderAll_MatchesApply_ColumnStatistics(t *testing.T) {
 		t.Fatalf("RenderAll: %v", err)
 	}
 
+	rc.execs = withoutLeIndexBackfills(t, rc.execs)
 	if len(rendered) != len(rc.execs) {
 		t.Fatalf("RenderAll returned %d statements, ApplyWithConfig executed %d", len(rendered), len(rc.execs))
 	}
@@ -185,4 +188,25 @@ func TestRenderAll_ReplicatedRejectsMacroInZooPath(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate rejected the macro-free path: %v", err)
 	}
+}
+
+// withoutLeIndexBackfills drops the idx_attr_le MATERIALIZE INDEX statements
+// from an apply's executions, failing t unless each one directly follows the
+// ADD INDEX of its table: the apply queues one after each ADD INDEX that
+// added the index, which on a recording conn is every one, and RenderAll,
+// having no connection, renders none.
+func withoutLeIndexBackfills(t *testing.T, execs []string) []string {
+	t.Helper()
+	kept := make([]string, 0, len(execs))
+	for i, stmt := range execs {
+		table, ok := strings.CutSuffix(stmt, " MATERIALIZE INDEX "+leIndexName)
+		if !ok {
+			kept = append(kept, stmt)
+			continue
+		}
+		if i == 0 || !strings.HasPrefix(execs[i-1], table+" ADD INDEX IF NOT EXISTS "+leIndexName+" ") {
+			t.Errorf("the back-fill %q does not follow its table's ADD INDEX", stmt)
+		}
+	}
+	return kept
 }

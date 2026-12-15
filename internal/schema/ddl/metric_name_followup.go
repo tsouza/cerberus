@@ -7,16 +7,23 @@ import (
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+
+	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // followUpPollInterval is how often FollowUp.Run re-reads the MetricName
 // mutations it waits on.
 const followUpPollInterval = 10 * time.Second
 
-// FollowUp is the work a schema apply deferred until a MetricName retype's
-// mutation finishes: the ALTERs of each ReplicatedMergeTree metrics table a
-// MetricName mutation was rewriting (see metric_name_type.go). The zero value
-// holds no work.
+// FollowUp is the work a schema apply left to finish in the background:
+//
+//   - the ALTERs it deferred until a MetricName retype's mutation finishes,
+//     on each ReplicatedMergeTree metrics table a MetricName mutation was
+//     rewriting (see metric_name_type.go);
+//   - watching the stored-`le` index on the metrics tables until it serves
+//     each of them (see le_index.go), published on a schema.LeIndex.
+//
+// The zero value holds no work.
 //
 // The deferred ALTERs are idempotent, and the next apply defers them again
 // while the mutation runs and runs them itself once it has finished, so a
@@ -25,8 +32,24 @@ const followUpPollInterval = 10 * time.Second
 type FollowUp struct {
 	cfg    Config
 	tables []deferredTable
+	// leIndex is the tables the stored-`le` index was added to, and
+	// leIndexReady where Run publishes which of them it serves.
+	leIndex      []leIndexTable
+	leIndexReady *schema.LeIndex
 	// poll is how often Run re-reads the mutations: followUpPollInterval.
 	poll time.Duration
+}
+
+// PublishingLeIndex returns f with Run publishing on x which tables the
+// stored-`le` index serves and which it does not serve yet.
+func (f FollowUp) PublishingLeIndex(x *schema.LeIndex) FollowUp {
+	f.leIndexReady = x
+	return f
+}
+
+// Idle reports whether Run has nothing to do.
+func (f FollowUp) Idle() bool {
+	return len(f.tables) == 0 && (len(f.leIndex) == 0 || f.leIndexReady == nil)
 }
 
 // Tables returns the tables whose ALTERs the follow-up holds.
@@ -42,16 +65,30 @@ func (f FollowUp) Tables() []string {
 // on any host, then runs that table's deferred ALTERs. It re-reads the
 // mutations every followUpPollInterval, and retries a table whose ALTERs
 // failed on the next read. report is called with the tables still waiting
-// before each wait and once more, with none, when every table is done. Run
-// returns when every table is done or ctx ends.
+// before each wait and once more, with none, when every table is done.
+//
+// On the same reads it publishes, on the schema.LeIndex PublishingLeIndex
+// named, which tables the stored-`le` index serves, until it serves all of
+// them. Run returns when both are done or ctx ends.
 func (f FollowUp) Run(ctx context.Context, conn driver.Conn, report func(pending []string)) {
 	pending := f.tables
-	for len(pending) > 0 {
-		pending = f.step(ctx, conn, pending)
-		if len(pending) == 0 {
+	var leWaiting []leIndexTable
+	if f.leIndexReady != nil {
+		leWaiting = f.leIndex
+	}
+	for {
+		if len(pending) > 0 {
+			pending = f.step(ctx, conn, pending)
+		}
+		if len(leWaiting) > 0 {
+			leWaiting = f.stepLeIndex(ctx, conn, leWaiting)
+		}
+		if len(pending) == 0 && len(leWaiting) == 0 {
 			break
 		}
-		report(FollowUp{tables: pending}.Tables())
+		if len(pending) > 0 {
+			report(FollowUp{tables: pending}.Tables())
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -59,6 +96,28 @@ func (f FollowUp) Run(ctx context.Context, conn driver.Conn, report func(pending
 		}
 	}
 	report(nil)
+}
+
+// stepLeIndex reads which of the tables the stored-`le` index was added to
+// it serves, publishes that, and returns the tables it does not serve yet:
+// waiting, unchanged, when the read fails.
+func (f FollowUp) stepLeIndex(ctx context.Context, conn driver.Conn, waiting []leIndexTable) []leIndexTable {
+	ready, notReady, err := leIndexReadiness(ctx, conn, f.cfg, f.leIndex)
+	if err != nil {
+		slog.Default().Warn(
+			"ddl: could not read the state of the stored-le index on the metrics tables; retrying",
+			"tables", servedNames(waiting), "err", err,
+		)
+		return waiting
+	}
+	f.leIndexReady.Store(servedNames(ready), servedNames(notReady))
+	if len(notReady) < len(waiting) {
+		slog.Default().Info(
+			"ddl: the stored-le index serves metrics tables; histogram_quantile reads stored le labels of plain-named series there",
+			"tables", servedNames(ready), "waiting", servedNames(notReady),
+		)
+	}
+	return notReady
 }
 
 // step runs the deferred ALTERs of every table in pending no MetricName
@@ -85,7 +144,7 @@ func (f FollowUp) step(ctx context.Context, conn driver.Conn, pending []deferred
 			waiting = append(waiting, d)
 			continue
 		}
-		if err := runDeferred(ctx, conn, d); err != nil {
+		if err := f.runDeferred(ctx, conn, d); err != nil {
 			slog.Default().Warn(
 				"ddl: a deferred ALTER on a replicated metrics table failed; retrying",
 				"table", d.table, "err", err,
@@ -101,9 +160,18 @@ func (f FollowUp) step(ctx context.Context, conn driver.Conn, pending []deferred
 	return waiting
 }
 
-// runDeferred runs d's statements in order.
-func runDeferred(ctx context.Context, conn driver.Conn, d deferredTable) error {
+// runDeferred runs d's statements in order, the stored-`le` index's as
+// applySignal runs them.
+func (f FollowUp) runDeferred(ctx context.Context, conn driver.Conn, d deferredTable) error {
+	var leIndex leIndexApply
 	for _, stmt := range d.statements {
+		handled, err := leIndex.exec(ctx, conn, physicalTableConfig(f.cfg, Metrics), d.table, stmt)
+		if err != nil {
+			return err
+		}
+		if handled {
+			continue
+		}
 		if err := tolerateUnsupportedStatistics(Metrics, conn.Exec(ctx, stmt)); err != nil {
 			return err
 		}

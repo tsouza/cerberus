@@ -65,7 +65,8 @@ Content-Type: application/json
   hook that bootstraps the OTel ClickHouse tables to have completed at
   least once. It does not wait for a `MetricName` retype's mutation, nor
   for the `ALTER`s the hook holds back until that mutation finishes
-  (`/info`'s `clickhouse.metricNameRetypesPending`).
+  (`/info`'s `clickhouse.metricNameRetypesPending`), nor for the stored-`le`
+  index back-fill (`/info`'s `clickhouse.leIndexBackfillsPending`).
 - Holds readiness while the ClickHouse capability set in force came from a
   **failed** probe (the process resolved its features against the supported
   floor because the server was not answering yet); the re-probe lifts it
@@ -149,7 +150,8 @@ Content-Type: application/json
     "reachable": true,
     "breaker": "closed",
     "schemaReady": true,
-    "metricNameRetypesPending": []
+    "metricNameRetypesPending": [],
+    "leIndexBackfillsPending": []
   },
   "optimizations": {
     "selection": "auto,columnar_result_decode",
@@ -234,6 +236,11 @@ Live fields, re-read on every request:
   apply holds back until a `MetricName` retype's mutation finishes on every
   host ([Operations](operations.md#repairing-mixed-metricname-types)); `[]`
   when none. The schema is ready while a table is listed here.
+- `clickhouse.leIndexBackfillsPending` — the metrics tables the stored-`le`
+  index does not serve yet: its back-fill is still running, or a host lacks
+  the index ([Operations](operations.md#the-stored-le-index)); `[]` when
+  every table is served, and always `[]` with auto-create off, where the
+  index serves no table. The schema is ready while a table is listed here.
 - `clickhouse.serverVersion` — resolved server version: the full build
   `<major>.<minor>.<patch>.<build>` the server reports (`26.3.17.56`) — the
   lowest across every node the version probe reaches

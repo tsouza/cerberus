@@ -166,10 +166,13 @@ func TestParseRenderedSchemaReadsEveryAddProjection(t *testing.T) {
 }
 
 // TestParseRenderedSchemaReadsEveryAddIndex is
-// TestParseRenderedSchemaReadsEveryAddProjection's sibling for the
-// AggregationTemporality skip index issue #2458 adds: the sum and histogram
-// tables only (see internal/schema/ddl's renderAddTemporalityIndex doc
-// comment for why gauge and exp_histogram are excluded).
+// TestParseRenderedSchemaReadsEveryAddProjection's sibling for the skip
+// indexes: the AggregationTemporality index issue #2458 adds, on the sum and
+// histogram tables only (see internal/schema/ddl's renderAddTemporalityIndex
+// doc comment for why gauge and exp_histogram are excluded), and the
+// stored-`le` index on the gauge, sum and histogram tables, the ones the
+// metrics read path unions through merge() (internal/schema/ddl's
+// leIndexTables).
 func TestParseRenderedSchemaReadsEveryAddIndex(t *testing.T) {
 	t.Parallel()
 
@@ -177,6 +180,9 @@ func TestParseRenderedSchemaReadsEveryAddIndex(t *testing.T) {
 	want := []string{
 		metrics.SumTable + "/idx_agg_temporality",
 		metrics.HistogramTable + "/idx_agg_temporality",
+		metrics.GaugeTable + "/idx_attr_le",
+		metrics.SumTable + "/idx_attr_le",
+		metrics.HistogramTable + "/idx_attr_le",
 	}
 	sort.Strings(want)
 
