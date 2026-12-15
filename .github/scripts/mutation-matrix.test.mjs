@@ -447,7 +447,7 @@ test('the derived harness set does not over-select scripts the lane never runs',
   }
 
   // A `*.test.mjs` suite is reachable from no entry point: it cannot change a
-  // mutant's verdict, so it must not spend all thirty legs proving that.
+  // mutant's verdict, so it must not spend every leg proving that.
   for (const path of HARNESS_PATHS) assert.equal(path.endsWith('.test.mjs'), false, path);
   assert.deepEqual(select(['.github/scripts/mutant-memory-guard.test.mjs']).phases, []);
   assert.deepEqual(select(['.github/scripts/mutation-matrix.test.mjs']).phases, []);
@@ -564,23 +564,27 @@ test('a change under one scope selects exactly that scope’s leg', () => {
 });
 
 test('the chsql legs partition the package, one leg per file', () => {
-  assert.deepEqual(names(select(['internal/chsql/metrics_compare.go'])), ['phase2-compare']);
-  assert.deepEqual(names(select(['internal/chsql/emit_node.go'])), ['phase2-compare']);
-  assert.deepEqual(names(select(['internal/chsql/emit.go'])), ['phase2-range']);
+  assert.deepEqual(names(select(['internal/chsql/builder.go'])), ['phase2-builder']);
+  assert.deepEqual(names(select(['internal/chsql/metrics_compare.go'])), ['phase2-c']);
+  assert.deepEqual(names(select(['internal/chsql/emit_node.go'])), ['phase2-a']);
+  assert.deepEqual(names(select(['internal/chsql/emit.go'])), ['phase2-c']);
+  assert.deepEqual(names(select(['internal/chsql/spanset_chain_fold.go'])), ['phase2-compare']);
+  assert.deepEqual(names(select(['internal/chsql/regex_invalid_utf8.go'])), ['phase2-b']);
+  assert.deepEqual(names(select(['internal/chsql/vector_join.go'])), ['phase2-d']);
   // `histogram_quantile.go` is a prefix of `histogram_quantile_native.go`, and
   // `range_window.go` is a prefix of `range_window_fused.go` — each pair lands
   // in a DIFFERENT leg, so these pin that the `$` anchor on every alternation
   // is what keeps a prefix match from swallowing its longer sibling.
-  assert.deepEqual(names(select(['internal/chsql/histogram_quantile.go'])), ['phase2-builder']);
+  assert.deepEqual(names(select(['internal/chsql/histogram_quantile.go'])), ['phase2-range']);
   assert.deepEqual(names(select(['internal/chsql/histogram_quantile_native.go'])), ['phase2-other']);
   assert.deepEqual(names(select(['internal/chsql/range_window.go'])), ['phase2-range']);
-  assert.deepEqual(names(select(['internal/chsql/range_window_fused.go'])), ['phase2-compare']);
-  assert.deepEqual(names(select(['internal/chsql/range_window_variants.go'])), ['phase2-range']);
-  assert.deepEqual(names(select(['internal/chsql/set_op.go'])), ['phase2-compare']);
-  assert.deepEqual(names(select(['internal/chsql/tableshape.go'])), ['phase2-compare']);
-  // The catch-all leg owns range_window_grid_native.go and everything no
-  // sibling names.
-  assert.deepEqual(names(select(['internal/chsql/range_window_grid_native.go'])), ['phase2-other']);
+  assert.deepEqual(names(select(['internal/chsql/range_window_fused.go'])), ['phase2-a']);
+  assert.deepEqual(names(select(['internal/chsql/range_window_variants.go'])), ['phase2-c']);
+  assert.deepEqual(names(select(['internal/chsql/set_op.go'])), ['phase2-other']);
+  // The catch-all leg owns literal_tables.go and everything no sibling names,
+  // such as info_join.go.
+  assert.deepEqual(names(select(['internal/chsql/literal_tables.go'])), ['phase2-other']);
+  assert.deepEqual(names(select(['internal/chsql/info_join.go'])), ['phase2-other']);
 });
 
 test('resolvePhases derives an include_files leg\'s real exclude_files from a directory walk', () => {
@@ -749,7 +753,7 @@ test('every scope with sibling legs has exactly one catch-all to absorb a new fi
   // Every scope in the table is covered, and the conversion actually happened:
   // the allowlist legs are the majority now, not the chsql-only exception.
   assert.equal(byScope.size, 10);
-  assert.equal(PHASES.filter((p) => p.include_files !== undefined).length, 20);
+  assert.equal(PHASES.filter((p) => p.include_files !== undefined).length, 30);
 });
 
 test('resolvePhases leaves an exclude_files (or bare) leg completely untouched', () => {
@@ -767,9 +771,13 @@ test('the promql legs partition the package, one leg per file', () => {
   // test above does.
   assert.deepEqual(names(select(['internal/promql/histogram_quantile_window.go'])), ['phase4-promql-b']);
   assert.deepEqual(names(select(['internal/promql/subquery.go'])), ['phase4-promql-a']);
-  // The catch-all leg owns histogram_quantile_range.go and everything no
-  // sibling names.
-  assert.deepEqual(names(select(['internal/promql/histogram_quantile_range.go'])), ['phase4-promql-other']);
+  assert.deepEqual(names(select(['internal/promql/histogram_quantile_range.go'])), ['phase4-promql-j']);
+  assert.deepEqual(names(select(['internal/promql/frame_shift.go'])), ['phase4-promql-k']);
+  // A curated leg's allowlist names a subpackage file by its scope-relative
+  // path.
+  assert.deepEqual(names(select(['internal/promql/promparse/admit.go'])), ['phase4-promql-l']);
+  // The catch-all leg owns annotations.go and everything no sibling names.
+  assert.deepEqual(names(select(['internal/promql/annotations.go'])), ['phase4-promql-other']);
   assert.deepEqual(names(select(['internal/promql/doc.go'])), ['phase4-promql-other']);
 });
 
@@ -793,9 +801,12 @@ test('the lsyntax subtree is excluded from the logql legs and owned by its own',
 
 test('the traceql ast subtree is excluded from the package legs and owned by its own', () => {
   assert.deepEqual(names(select(['internal/traceql/lower.go'])), ['phase4-traceql-lower']);
-  assert.deepEqual(names(select(['internal/traceql/metrics_compare.go'])), ['phase4-traceql-other']);
+  assert.deepEqual(names(select(['internal/traceql/metrics_compare.go'])), ['phase4-traceql-other-a']);
+  assert.deepEqual(names(select(['internal/traceql/arithmetic_integer.go'])), ['phase4-traceql-other-b']);
+  assert.deepEqual(names(select(['internal/traceql/search_limit.go'])), ['phase4-traceql-other']);
   assert.deepEqual(names(select(['internal/traceql/ast/parser.go'])), ['phase4-traceql-parser']);
-  assert.deepEqual(names(select(['internal/traceql/ast/lexer.go'])), ['phase4-traceql-ast']);
+  assert.deepEqual(names(select(['internal/traceql/ast/lexer.go'])), ['phase4-traceql-ast-a']);
+  assert.deepEqual(names(select(['internal/traceql/ast/condition_groups.go'])), ['phase4-traceql-ast']);
 });
 
 test('several changed paths union their legs', () => {
