@@ -27,6 +27,8 @@ SELECT 'request_latency', map('method', if(s % 2 = 0, 'GET', 'POST'), 'pod', toS
 FROM (SELECT intDiv(number, 40) AS s, number % 40 AS t,
              arrayMap(j -> toUInt64((t * 7 + j * 3 + s * 5) % 11), range(201)) AS c
       FROM numbers(160));
+-- expected_rows --
+[]
 -- description --
 The range form of a per-series histogram_quantile over avg_over_time, on
 200-bucket layouts at a 15-second scrape: every five-minute window holds

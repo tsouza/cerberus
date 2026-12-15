@@ -160,21 +160,12 @@ func lowerClassicLayoutWindowFanout(in classicHistogramWindowInput, red classicL
 
 	anchorRef := &chplan.ColumnRef{Name: stepGridAnchorColumn}
 	attrsRef := &chplan.ColumnRef{Name: in.s.AttributesColumn}
-	aggs := []chplan.AggFunc{
-		{Fn: chplan.FnGroupArray, Args: []chplan.Expr{&chplan.ColumnRef{Name: hqWindowLayoutAlias}}, Alias: hqWindowLayoutsAlias},
-		{Fn: chplan.FnGroupArray, Args: []chplan.Expr{&chplan.ColumnRef{Name: hqWindowLayoutLadderAlias}}, Alias: hqWindowLayoutLaddersAlias},
-	}
-	if red.countsRows {
-		aggs = append(aggs, chplan.AggFunc{
-			Fn: chplan.FnGroupArray, Args: []chplan.Expr{&chplan.ColumnRef{Name: hqWindowLayoutRowsAlias}}, Alias: hqWindowLayoutRowsListAlias,
-		})
-	}
 	series := &chplan.Aggregate{
 		Roles:              metricRoles(in.s),
 		Input:              layouts,
 		GroupBy:            []chplan.Expr{anchorRef, attrsRef},
 		GroupByAliases:     []string{stepGridAnchorColumn, in.s.AttributesColumn},
-		AggFuncs:           aggs,
+		AggFuncs:           classicLayoutWindowSeriesAggs(red),
 		DropEmptyOnNoGroup: true,
 	}
 	return classicBucketWindowLadderReshape(
@@ -230,6 +221,23 @@ func classicLayoutWindowPartialAggs(red classicLayoutWindowReduction, s schema.M
 	}}
 	if red.countsRows {
 		aggs = append(aggs, chplan.AggFunc{Fn: chplan.FnCount, Alias: hqWindowLayoutRowsAlias})
+	}
+	return aggs
+}
+
+// classicLayoutWindowSeriesAggs is level two's functions: the lists, one
+// entry per layout, of the level-one columns classicLayoutWindowLadderExpr
+// reads.
+func classicLayoutWindowSeriesAggs(red classicLayoutWindowReduction) []chplan.AggFunc {
+	list := func(column, alias string) chplan.AggFunc {
+		return chplan.AggFunc{Fn: chplan.FnGroupArray, Args: []chplan.Expr{&chplan.ColumnRef{Name: column}}, Alias: alias}
+	}
+	aggs := []chplan.AggFunc{
+		list(hqWindowLayoutAlias, hqWindowLayoutsAlias),
+		list(hqWindowLayoutLadderAlias, hqWindowLayoutLaddersAlias),
+	}
+	if red.countsRows {
+		aggs = append(aggs, list(hqWindowLayoutRowsAlias, hqWindowLayoutRowsListAlias))
 	}
 	return aggs
 }
