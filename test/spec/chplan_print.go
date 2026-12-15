@@ -1320,6 +1320,7 @@ var fnGoNames = map[chplan.Fn]string{
 	chplan.FnTanh:                             "FnTanh",
 	chplan.FnDegrees:                          "FnDegrees",
 	chplan.FnRadians:                          "FnRadians",
+	chplan.FnPromPredictLinearGrid:            "FnPromPredictLinearGrid",
 	chplan.FnAny:                              "FnAny",
 	chplan.FnArgMax:                           "FnArgMax",
 	chplan.FnArgMin:                           "FnArgMin",
