@@ -52,7 +52,7 @@ INSERT INTO otel_metrics_gauge VALUES
 [8] float64 = 1000
 -- chplan --
 Project [Attributes AS Attributes, FnTupleElement(predict_point, 1) AS anchor_ts, FnTupleElement(predict_point, 1) AS TimeUnix, FnTupleElement(predict_point, 2) AS Value]
-  Project [Attributes AS Attributes, FnArrayJoin(promPredictLinearGrid(predict_pairs, 60, 1767225600000000000, 1767225900000000000, 60000000000)) AS predict_point]
+  Project [Attributes AS Attributes, FnArrayJoin(FnPromPredictLinearGrid(predict_pairs, 60, 1767225600000000000, 1767225900000000000, 60000000000)) AS predict_point]
     RangeWindow func=predict_linear range=5m0s step=0s ts=anchor_ts value=Value predictPairs=predict_pairs groupBy=[Attributes] scalars=[60] start=0001-01-01T00:00:00Z end=2026-01-01T00:00:00Z distinctSampleRows
       Project [Attributes AS Attributes, anchor_ts AS anchor_ts, TimeUnix AS TimeUnix, Value AS Value]
         Project [Attributes AS Attributes, TimeUnix AS anchor_ts, TimeUnix AS TimeUnix, Value AS Value] subqueryGrid
