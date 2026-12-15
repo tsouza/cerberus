@@ -871,6 +871,11 @@ nan-extremes-sort-integration:
     @just _pull-retry {{CH_NAN_SORT_IMAGES}}
     go test -timeout 20m -tags=integration -count=1 -run TestNaNExtremesAndSortOrder_RealCH ./internal/api/prom/...
 
+# Run the stored-le index pins on real ClickHouse 26.3 / 26.8. Needs Docker.
+stored-le-index-integration:
+    @just _pull-retry {{CH_STORED_LE_INDEX_IMAGES}}
+    go test -timeout 20m -tags=integration -count=1 -run TestStoredLeIndex_RealCH ./internal/api/prom/...
+
 # Run internal/api/prom's native range-window lowerer activation lane. Needs Docker.
 native-lowerers-prom-integration:
     @just _pull-retry {{CH_TEST_IMAGE}}

@@ -2104,6 +2104,62 @@ maintenance window, not the boot path. Track progress in `system.mutations`
 reads and rewrites the indexed column's marks, not the whole part, so it is
 far cheaper than a `MATERIALIZE PROJECTION` over the same table.
 
+### The stored-`le` index
+
+Auto-create installs a `set` skip index on the gauge, sum and classic
+histogram tables (on the `_local` tables under data sharding), and queues its
+back-fill:
+
+```sql
+ALTER TABLE <db>.otel_metrics_gauge ADD INDEX IF NOT EXISTS idx_attr_le
+  if(mapContainsKey(Attributes, 'le') OR mapContainsKey(ResourceAttributes, 'le'), MetricName, '')
+  TYPE set(0) GRANULARITY 1
+ALTER TABLE <db>.otel_metrics_gauge MATERIALIZE INDEX idx_attr_le   -- only when the ADD created it
+```
+
+- The index holds, per granule, the names of the rows that carry an `le`
+  label.
+- The apply sends the `MATERIALIZE INDEX` with `alter_sync=0` and only when
+  its `ADD INDEX` created the index: boot and readiness never wait for it, and
+  a later boot never queues it again.
+  - The back-fill is a background mutation that reads the `MetricName`,
+    `Attributes` and `ResourceAttributes` columns of every existing part and
+    writes the index beside them. Its IO is proportional to those columns'
+    size; reads continue meanwhile.
+  - Progress shows in `system.mutations` (`is_done`, `parts_to_do`).
+  - A failing back-fill is logged at WARN as
+    `ddl: the stored-le index backfill on a metrics table is failing; …`
+    with its `latest_fail_reason`, every 10 seconds while it fails.
+- **The index serves a table** once it is present on every host holding the
+  table and no `MATERIALIZE INDEX idx_attr_le` mutation on it is pending in
+  `system.mutations`. A background follow-up re-reads that state every 10
+  seconds and logs
+  `ddl: the stored-le index serves metrics tables; …` when it changes.
+  `/info` lists the tables still waiting as
+  `clickhouse.leIndexBackfillsPending`.
+- **What it changes.** `histogram_quantile` over an argument whose series
+  keep a plain metric name (`lat * 1`, `max by (le) (lat)`) and carry no
+  `le` matcher:
+  - while any table the argument reads is not served, answers the empty
+    vector, reading nothing, as a name without the `_bucket` suffix stores
+    no `le`;
+  - once every such table is served, adds one probe of the index to the
+    argument's scan, so a name stored with `le` labels answers as Prometheus
+    does, and a name stored without them reads no row of its own.
+- With auto-create off, the follow-up does not run and the index never
+  serves a table, whatever the tables carry.
+- **An index added by hand** with `ADD INDEX` but no `MATERIALIZE INDEX`
+  serves its table as soon as it is present: the parts written before it
+  carry no index, so the probe reads their granules of the queried names.
+  Answers stay right; only the reads grow. Run
+  `ALTER TABLE <db>.<table> MATERIALIZE INDEX idx_attr_le` to back-fill them.
+- A table whose index read fails at apply is left without the index until
+  the next apply, logged at WARN as
+  `ddl: could not read whether a metrics table carries the stored-le index; …`.
+
+See [`operations.background.md`](operations.background.md#why-the-stored-le-index-exists)
+for why the index exists and the shape of its probe.
+
 ### Column statistics for PREWHERE and join ordering
 
 Auto-create can also install ClickHouse **column statistics** — an opt-in

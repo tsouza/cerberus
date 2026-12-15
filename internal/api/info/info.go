@@ -258,6 +258,12 @@ type Options struct {
 	// reported.
 	MetricNameRetypesPending func() []string
 
+	// LeIndexBackfillsPending reports the metrics tables the stored-`le`
+	// skip index (idx_attr_le) was added to but does not serve yet: its
+	// MATERIALIZE INDEX backfill is still running, or the index is not on
+	// every host. When nil, none are reported.
+	LeIndexBackfillsPending func() []string
+
 	// Ready reports overall readiness using the SAME condition /readyz uses
 	// (CH reachable AND schema present AND schema ready). When nil, false is
 	// reported.
@@ -284,6 +290,7 @@ type Handler struct {
 	breaker                    func() string
 	schemaReady                func() bool
 	metricNameRetypesPending   func() []string
+	leIndexBackfillsPending    func() []string
 	ready                      func(ctx context.Context) bool
 	start                      time.Time
 	pingTimeout                time.Duration
@@ -308,6 +315,7 @@ func New(opts Options) *Handler {
 		breaker:                    opts.Breaker,
 		schemaReady:                opts.SchemaReady,
 		metricNameRetypesPending:   opts.MetricNameRetypesPending,
+		leIndexBackfillsPending:    opts.LeIndexBackfillsPending,
 		ready:                      opts.Ready,
 		start:                      opts.StartTime,
 		pingTimeout:                opts.PingTimeout,
@@ -339,6 +347,9 @@ type clickHouseInfo struct {
 	// MetricNameRetypesPending names the metrics tables whose schema ALTERs
 	// wait on a running MetricName retype mutation; empty when none do.
 	MetricNameRetypesPending []string `json:"metricNameRetypesPending"`
+	// LeIndexBackfillsPending names the metrics tables the stored-`le` skip
+	// index does not serve yet; empty when it serves every one.
+	LeIndexBackfillsPending []string `json:"leIndexBackfillsPending"`
 }
 
 // optimizationsInfo is the nested "optimizations" object of the /info body.
@@ -451,7 +462,8 @@ func (h *Handler) snapshotResponse(ctx context.Context) infoResponse {
 			Reachable:                h.reachableNow(pingCtx),
 			Breaker:                  h.breakerNow(),
 			SchemaReady:              h.schemaReadyNow(),
-			MetricNameRetypesPending: h.metricNameRetypesPendingNow(),
+			MetricNameRetypesPending: tablesNow(h.metricNameRetypesPending),
+			LeIndexBackfillsPending:  tablesNow(h.leIndexBackfillsPending),
 		},
 		Optimizations: optimizationsInfo{
 			Selection: h.snap.OptSelection,
@@ -571,15 +583,14 @@ func (h *Handler) breakerNow() string {
 	return h.breaker()
 }
 
-// metricNameRetypesPendingNow reads the metrics tables whose schema ALTERs
-// wait on a MetricName retype; an empty list, never null, when none do or
-// the reader is unwired.
-func (h *Handler) metricNameRetypesPendingNow() []string {
-	if h.metricNameRetypesPending == nil {
+// tablesNow reads a list of tables from reader; an empty list, never null,
+// when it reports none or is unwired.
+func tablesNow(reader func() []string) []string {
+	if reader == nil {
 		return []string{}
 	}
-	if pending := h.metricNameRetypesPending(); pending != nil {
-		return pending
+	if tables := reader(); tables != nil {
+		return tables
 	}
 	return []string{}
 }

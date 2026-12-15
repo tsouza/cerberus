@@ -587,6 +587,45 @@ prunes the ordinary single-arm case: any plain scan carrying an
 `AggregationTemporality` predicate (the fan-out emitter's own per-row branch,
 or a future consumer) benefits identically.
 
+## Why the stored-`le` index exists
+
+Prometheus's `histogram_quantile` groups the float samples of its argument
+by every label but `le` and reads the bucket bound from `le`
+(`funcHistogramQuantile`, `promql/functions.go:2535`, and
+`EvalNodeHelper.resetHistograms`, `promql/engine.go:1871`, in the pinned
+fork). Any series carrying `le` feeds it, whatever its name. Cerberus's
+lowering knows a series carries `le` only from its name (a `_bucket` name)
+or a matcher; for a plain name it assumed none, and v1.24.0 answered every
+such query with the empty vector, reading nothing. That answer is wrong for a
+gauge stored under a plain name with `le` labels, and the only way to know is
+to look at the stored rows.
+
+Looking costs reads. The index turns the look into a skip-index lookup: the
+probe asks for one row of the queried names whose `le`-carrying expression
+equals the name, and ClickHouse drops every granule whose index set lacks
+the name. For a name with no `le` row, the probe and the gated scan read
+nothing, so the answer that was free in v1.24.0 stays free.
+
+Choices behind the probe's shape:
+
+- The probe compares with `IN (<names>)`, not `!= ''`. A `!=` cannot drop a
+  granule whose set holds another name's `le` rows, and the sort key puts
+  rows of neighbouring names in one granule, so `!= ''` read the boundary
+  granules (16,384 rows in the measurement).
+- The probe reads each physical table in its own `UNION ALL` arm,
+  projecting `MetricName`, not through the `merge()` table function the
+  scan uses. On ClickHouse 26.8, `merge()` read every granule of the queried
+  name (2,028,192 rows for a name stored as 2,000,000 rows over 2,000 series) where the same
+  predicate on the table read none; 26.3 skipped them either way.
+- The gate waits for the back-fill. Before it, the parts written earlier
+  carry no index and the probe reads their granules of the name: a
+  `histogram_quantile(0.9, up * 2)` would read every `up` row in the lookback
+  where v1.24.0 read none.
+
+The back-fill is queued at boot rather than left to an operator runbook, as
+the `AggregationTemporality` index's is, because the answer depends on it:
+without it the index never serves the table and a stored `le` stays unread.
+
 ## Why the curated column-statistics set is what it is
 
 **Why these columns, and why two ALTERs per table.** ServiceName / MetricName

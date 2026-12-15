@@ -586,6 +586,9 @@ func run() error {
 	// schemaReady reports whether the auto-create-schema startup hook
 	// has finished at least once; /readyz consults it on every probe.
 	applyFleet, preflightFleet := nestedColumnTTLFleets(logger, cfg, chOpts)
+	// The schema apply's follow-up publishes on it which metrics tables the
+	// stored-`le` index serves, and the PromQL head reads it per query.
+	cfg.Schema.LeIndex = &schema.LeIndex{}
 	schemaReady, pendingRetypes, err := startSchemaApply(ctx, logger, client, cfg, applyFleet)
 	if err != nil {
 		return err
@@ -1342,6 +1345,7 @@ func infoOptions(
 		Breaker:                  probe.PeekBreakerState,
 		SchemaReady:              schemaReadyNow,
 		MetricNameRetypesPending: followUps.Pending,
+		LeIndexBackfillsPending:  cfg.Schema.LeIndex.Pending,
 		Ready: func(ctx context.Context) bool {
 			return probe.Ping(ctx) == nil && schemaPresentNow() && schemaReadyNow()
 		},
@@ -2096,7 +2100,7 @@ func setupSchema(
 		if err != nil {
 			return err
 		}
-		followUps.start(ctx, logger, client.Conn(), followUp)
+		followUps.start(ctx, logger, client.Conn(), followUp, metrics.LeIndex)
 		return nil
 	}
 	if err := apply(ctx); err != nil {

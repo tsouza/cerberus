@@ -39,12 +39,12 @@ const hqClassOutputBoundary = "_cerb_histogram_output"
 // fan-out and the native rate lowerer (the one a server with the ts_grid
 // functions boots with), and pins each statement's class:
 //
-//   - the kernel over per-bucket counts (a bare bucket selector, and a
-//     selector that names no bucket metric) guards the empty ladder with
-//     the branch chain;
-//   - the kernel over a cumulative ladder (the per-series quantile of a
-//     rate, whose memory the factor bounds, and the layout merge of an
-//     aggregation by `le`) guards it with the factor;
+//   - every classic shape here feeds the kernel a cumulative ladder (a bare
+//     bucket selector and a selector that names no bucket metric, whose
+//     rungs each take their own newest sample; the per-series quantile of a
+//     rate, whose memory the factor bounds; and the layout merge of an
+//     aggregation by `le`), so each guards the empty ladder with the factor,
+//     never the branch chain the kernel renders over per-bucket counts;
 //   - no classic statement hands its answer up through a singleton ARRAY
 //     JOIN, which bounded nothing the factor had not already bounded and
 //     cost every statement a pipeline stage.
@@ -54,10 +54,10 @@ func TestHistogramQuantileStatementClass(t *testing.T) {
 		query      string
 		cumulative bool
 	}{
-		{query: `histogram_quantile(0.5, http_server_request_duration_bucket{method="GET"})`},
-		{query: `histogram_quantile(0.5, http_server_request_duration_bucket)`},
+		{query: `histogram_quantile(0.5, http_server_request_duration_bucket{method="GET"})`, cumulative: true},
+		{query: `histogram_quantile(0.5, http_server_request_duration_bucket)`, cumulative: true},
 		{query: `histogram_quantile(0.9, sum by (le) (http_server_request_duration_bucket))`, cumulative: true},
-		{query: `histogram_quantile(0.9, http_requests_total)`},
+		{query: `histogram_quantile(0.9, http_requests_total)`, cumulative: true},
 		{query: `histogram_quantile(0.9, rate(http_server_request_duration_bucket{method="GET"}[5m]))`, cumulative: true},
 		{query: `histogram_quantile(0.9, rate(http_server_request_duration_bucket[5m]))`, cumulative: true},
 		{query: `histogram_quantile(0.9, rate(http_requests_total[5m]))`, cumulative: true},

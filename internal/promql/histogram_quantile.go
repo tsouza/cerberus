@@ -352,6 +352,10 @@ func lowerHistogramQuantile(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chp
 		// `sum(up)`, `vector(1)`, `up * 2`, `abs(up)`, …), or whose own
 		// lowering already folded it to zero rows (planProvablyEmpty),
 		// folds to that empty vector without being evaluated at all.
+		// Where the algebra rules `le` out only by assuming a plain-named
+		// series stores none (`up * 2`), and the stored-`le` index serves
+		// every table the argument reads, the argument is evaluated
+		// behind a gate the index answers instead (storedBucketBoundGate).
 		//
 		// A mixed relation an intermediate wrapper already lowered
 		// (cerberus issue #3562: `histogram_quantile(0.9,
@@ -419,8 +423,15 @@ func histogramQuantileOverUnrecognisedArg(arg parser.Expr, inner chplan.Node, ph
 	if mixedRowsNeedPreparation(inner) {
 		return lowerHistogramQuantileNativeOverProjection(wrapMixedHistogramPartition(inner, s), phi, s), nil
 	}
-	if !mayCarryBucketBound(arg) || planProvablyEmpty(inner) {
+	if planProvablyEmpty(inner) {
 		return emptyVectorFold(s, ctx)
+	}
+	if !mayCarryBucketBound(arg) {
+		gate, ok := storedBucketBoundGate(arg, inner, s)
+		if !ok {
+			return emptyVectorFold(s, ctx)
+		}
+		inner = gateLeafScans(inner, gate)
 	}
 	return lowerHistogramQuantileClassicFloatOverPlan(inner, phi, s, ctx), nil
 }

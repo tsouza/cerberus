@@ -34,6 +34,12 @@ func TestRenderSignal_AllTablesCarryIfNotExists(t *testing.T) {
 			if strings.Contains(stmt, "MODIFY COLUMN IF EXISTS") {
 				continue
 			}
+			if strings.HasSuffix(stmt, " MATERIALIZE INDEX "+leIndexName) {
+				// The stored-`le` backfill has no guard clause; the apply
+				// runs it only when the ADD INDEX before it added the index
+				// (TestApplyWithConfig_LeIndexMaterializeOnlyWhenAdded).
+				continue
+			}
 			if !strings.Contains(stmt, "IF NOT EXISTS") {
 				t.Errorf("%s[%d]: missing IF NOT EXISTS — re-apply would fail:\n%s", sig, i, stmt)
 			}
@@ -332,9 +338,10 @@ func TestRenderSignal_MetricsOnlySubset(t *testing.T) {
 		t.Fatalf("renderSignal(Metrics): %v", err)
 	}
 	// 5 CREATE TABLE + (4 catalog tables × len(registry)) ADD PROJECTION +
-	// 2 temporality-bearing tables ADD INDEX.
+	// 2 temporality-bearing tables ADD INDEX + 3 merge() tables' stored-`le`
+	// ADD INDEX and MATERIALIZE INDEX.
 	const catalogTables = 4
-	wantStmts := 5 + catalogTables*len(metricCatalogProjections) + 2
+	wantStmts := 5 + catalogTables*len(metricCatalogProjections) + 2 + 3*2
 	if len(stmts) != wantStmts {
 		t.Fatalf("metrics subset: got %d statements; want %d", len(stmts), wantStmts)
 	}

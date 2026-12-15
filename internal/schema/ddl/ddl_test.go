@@ -24,13 +24,28 @@ func TestRenderSignal_Metrics(t *testing.T) {
 		t.Fatalf("renderSignal(Metrics): %v", err)
 	}
 	// 5 CREATE TABLE + (4 catalog tables × 2 curated projections) ADD
-	// PROJECTION + (2 temporality-bearing tables) ADD INDEX.
+	// PROJECTION + (2 temporality-bearing tables) ADD INDEX + (3 merge()
+	// tables) stored-`le` ADD INDEX and MATERIALIZE INDEX.
 	const wantCreates = 5
 	const wantTemporalityIndex = 2
 	const wantCatalogTables = 4
+	const wantLeIndex = 3 * 2
 	wantProj := wantCatalogTables * len(metricCatalogProjections)
-	if got, want := len(stmts), wantCreates+wantProj+wantTemporalityIndex; got != want {
+	if got, want := len(stmts), wantCreates+wantProj+wantTemporalityIndex+wantLeIndex; got != want {
 		t.Fatalf("metrics: got %d statements, want %d", got, want)
+	}
+	leIndex := stmts[wantCreates+wantProj+wantTemporalityIndex:]
+	for i, table := range []string{"otel_metrics_gauge", "otel_metrics_sum", "otel_metrics_histogram"} {
+		wantAdd := "ALTER TABLE default." + table + " ADD INDEX IF NOT EXISTS idx_attr_le " +
+			"if(mapContainsKey(`Attributes`, 'le') OR mapContainsKey(`ResourceAttributes`, 'le'), `MetricName`, '') " +
+			"TYPE set(0) GRANULARITY 1"
+		if got := leIndex[2*i]; got != wantAdd {
+			t.Errorf("stored-le ADD INDEX on %s:\n got %s\nwant %s", table, got, wantAdd)
+		}
+		wantMaterialize := "ALTER TABLE default." + table + " MATERIALIZE INDEX idx_attr_le"
+		if got := leIndex[2*i+1]; got != wantMaterialize {
+			t.Errorf("stored-le MATERIALIZE INDEX on %s:\n got %s\nwant %s", table, got, wantMaterialize)
+		}
 	}
 	wantTables := []string{
 		"otel_metrics_gauge",
@@ -125,7 +140,7 @@ func TestRenderSignal_Metrics(t *testing.T) {
 
 	// The temporality skip-index ALTERs trail the projection ALTERs, one per
 	// temporality-bearing table in sum-then-histogram order — see #2458.
-	tempIdx := stmts[wantCreates+wantProj:]
+	tempIdx := stmts[wantCreates+wantProj : wantCreates+wantProj+wantTemporalityIndex]
 	if len(tempIdx) != wantTemporalityIndex {
 		t.Fatalf("metrics temporality index: got %d statements, want %d", len(tempIdx), wantTemporalityIndex)
 	}

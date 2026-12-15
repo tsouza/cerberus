@@ -162,10 +162,17 @@ func TestLower(t *testing.T) {
 		// /api/v1/label/<name>/values and /api/v1/labels emit. A
 		// `resource_labels:` section (one OTel resource-attribute key per
 		// line) overrides the schema's resource-promotion allowlist so a
-		// fixture can pin how a closed key set is resolved.
+		// fixture can pin how a closed key set is resolved. A `le_index:`
+		// section (one metrics table per line) names the tables the
+		// stored-`le` index serves (schema.LeIndex); without it the index
+		// serves none.
 		fixtureSchema := s
 		if rl, ok := c.Section("resource_labels"); ok {
 			fixtureSchema.PromResourceLabels = nonEmptyLines(rl)
+		}
+		if served, ok := c.Section("le_index"); ok {
+			fixtureSchema.LeIndex = &schema.LeIndex{}
+			fixtureSchema.LeIndex.Store(nonEmptyLines(served), nil)
 		}
 		var plan chplan.Node
 		switch {

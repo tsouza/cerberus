@@ -412,8 +412,8 @@ func hqFloatPairedLadderExpr() chplan.Expr {
 //
 // The selector rule rests on a naming assumption rather than on the
 // data: a series whose name lacks the `_bucket` suffix is taken to store
-// no `le` label. A plain-named series that does store one answers empty
-// here where Prometheus would interpolate it (cerberus issue #4393).
+// no `le` label. A plain-named series that does store one is found by
+// [storedBucketBoundGate] where the stored-`le` index serves its tables.
 //
 //   - A scalar or string expression outputs no labels.
 //   - A selector carries `le` only from a classic-histogram bucket fan-out
@@ -423,7 +423,7 @@ func hqFloatPairedLadderExpr() chplan.Expr {
 //     (regex, or omitted) answers true.
 //   - A range selector, a subquery, a unary minus, parentheses and `@` read
 //     their operand's label sets unchanged.
-//   - A function call carries `le` as [callMayCarryBucketBound] decides.
+//   - A function call carries `le` as [bucketBoundAlgebra.call] decides.
 //   - A reducing aggregation outputs exactly its grouping labels: `le`
 //     survives `by` only when listed, and `without` only when not listed
 //     and the operand may carry it. No grouping at all outputs no labels.
@@ -435,51 +435,76 @@ func hqFloatPairedLadderExpr() chplan.Expr {
 //     (`group_left` / `group_right` copy them from the other operand), so
 //     it carries `le` only when one of them may.
 func mayCarryBucketBound(e parser.Expr) bool {
+	return bucketBoundAlgebra{plainNamed: func(string) bool { return false }}.may(e)
+}
+
+// bucketBoundAlgebra is [mayCarryBucketBound]'s label algebra with the
+// selector rule's naming assumption left to plainNamed: it decides a
+// selector that pins a name without the `_bucket` suffix and has no `le`
+// matcher, given that name. It evaluates every operand of a binary
+// operation and every argument of a call, so plainNamed sees each such
+// selector whose `le` could reach the output.
+type bucketBoundAlgebra struct {
+	plainNamed func(name string) bool
+}
+
+// may applies the algebra to e.
+func (a bucketBoundAlgebra) may(e parser.Expr) bool {
 	if t := e.Type(); t == parser.ValueTypeScalar || t == parser.ValueTypeString {
 		return false
 	}
 	switch n := e.(type) {
 	case *parser.ParenExpr:
-		return mayCarryBucketBound(n.Expr)
+		return a.may(n.Expr)
 	case *parser.StepInvariantExpr:
-		return mayCarryBucketBound(n.Expr)
+		return a.may(n.Expr)
 	case *parser.UnaryExpr:
-		return mayCarryBucketBound(n.Expr)
+		return a.may(n.Expr)
 	case *parser.SubqueryExpr:
-		return mayCarryBucketBound(n.Expr)
+		return a.may(n.Expr)
 	case *parser.MatrixSelector:
-		return mayCarryBucketBound(n.VectorSelector)
+		return a.may(n.VectorSelector)
 	case *parser.VectorSelector:
-		return selectorMayCarryBucketBound(n.LabelMatchers)
+		return a.selector(n.LabelMatchers)
 	case *parser.Call:
-		return callMayCarryBucketBound(n)
+		return a.call(n)
 	case *parser.BinaryExpr:
-		return mayCarryBucketBound(n.LHS) || mayCarryBucketBound(n.RHS)
+		return a.any(n.LHS, n.RHS)
 	case *parser.AggregateExpr:
 		switch n.Op {
 		case parser.TOPK, parser.BOTTOMK, parser.LIMITK, parser.LIMIT_RATIO:
-			return mayCarryBucketBound(n.Expr)
+			return a.may(n.Expr)
 		case parser.COUNT_VALUES:
 			if mintsBucketBound(n.Param) {
 				return true
 			}
-			return groupingMayKeepBucketBound(n)
+			return a.grouping(n)
 		case parser.SUM, parser.AVG, parser.MIN, parser.MAX, parser.COUNT, parser.GROUP,
 			parser.STDDEV, parser.STDVAR, parser.QUANTILE:
-			return groupingMayKeepBucketBound(n)
+			return a.grouping(n)
 		}
 	}
 	return true
 }
 
-// selectorMayCarryBucketBound applies [mayCarryBucketBound]'s selector rule
-// to a selector's matchers.
-func selectorMayCarryBucketBound(matchers []*labels.Matcher) bool {
+// any reports whether one of exprs may carry `le`, applying the algebra to
+// every one of them.
+func (a bucketBoundAlgebra) any(exprs ...parser.Expr) bool {
+	carries := false
+	for _, e := range exprs {
+		carries = a.may(e) || carries
+	}
+	return carries
+}
+
+// selector applies [mayCarryBucketBound]'s selector rule to a selector's
+// matchers.
+func (a bucketBoundAlgebra) selector(matchers []*labels.Matcher) bool {
 	name := metricNameFromMatchers(matchers)
-	if name == "" || strings.HasSuffix(name, bucketSuffix) {
+	if name == "" || strings.HasSuffix(name, bucketSuffix) || hasBucketBoundMatcher(matchers) {
 		return true
 	}
-	return hasBucketBoundMatcher(matchers)
+	return a.plainNamed(name)
 }
 
 // hasBucketBoundMatcher reports whether matchers include one on `le`.
@@ -492,7 +517,7 @@ func hasBucketBoundMatcher(matchers []*labels.Matcher) bool {
 // labelKeepingFunctions names the functions whose output labels are a
 // subset of their arguments' labels, so they carry `le` only when an
 // argument may. A function missing from this set and from
-// [callMayCarryBucketBound]'s own cases answers true.
+// [bucketBoundAlgebra.call]'s own cases answers true.
 var labelKeepingFunctions = map[string]struct{}{
 	"abs": {}, "acos": {}, "acosh": {}, "asin": {}, "asinh": {}, "atan": {},
 	"atanh": {}, "avg_over_time": {}, "ceil": {}, "changes": {}, "clamp": {},
@@ -517,10 +542,10 @@ var labelKeepingFunctions = map[string]struct{}{
 	"ts_of_min_over_time": {}, "vector": {}, "year": {},
 }
 
-// callMayCarryBucketBound applies [mayCarryBucketBound] to a function
-// call. A label-keeping function ([labelKeepingFunctions]) carries `le`
-// when one of its arguments may; its scalar and string arguments carry
-// none, so `vector(s)` and an argument-less `hour()` answer false.
+// call applies the algebra to a function call. A label-keeping function
+// ([labelKeepingFunctions]) carries `le` when one of its arguments may; its
+// scalar and string arguments carry none, so `vector(s)` and an
+// argument-less `hour()` answer false.
 //
 //   - `label_replace` / `label_join` / `histogram_quantiles` keep their
 //     vector argument's labels and write the label their second argument
@@ -530,31 +555,31 @@ var labelKeepingFunctions = map[string]struct{}{
 //     argument matches on it.
 //   - `info` keeps its vector argument's labels and copies data labels
 //     from the info series its second argument selects: see
-//     [infoSeriesMayCarryBucketBound].
-func callMayCarryBucketBound(c *parser.Call) bool {
+//     [bucketBoundAlgebra.infoSeries].
+func (a bucketBoundAlgebra) call(c *parser.Call) bool {
 	switch c.Func.Name {
 	case fnLabelReplace, fnLabelJoin, "histogram_quantiles":
-		return mintsBucketBound(c.Args[1]) || mayCarryBucketBound(c.Args[0])
+		return mintsBucketBound(c.Args[1]) || a.may(c.Args[0])
 	case "absent", "absent_over_time":
 		return mentionsBucketBound(c.Args[0])
 	case "info":
-		return mayCarryBucketBound(c.Args[0]) || infoSeriesMayCarryBucketBound(c)
+		infoCarries := a.infoSeries(c)
+		return a.may(c.Args[0]) || infoCarries
 	}
 	if _, keeps := labelKeepingFunctions[c.Func.Name]; !keeps {
 		return true
 	}
-	return slices.ContainsFunc(c.Args, mayCarryBucketBound)
+	return a.any(c.Args...)
 }
 
-// infoSeriesMayCarryBucketBound reports whether the info series an `info`
-// call selects can contribute an `le` label. info copies only the data
-// labels its selector has matchers for, so with any data-label matcher the
-// series contribute `le` only when one of those matchers names it. With
-// none, info copies every label of the info metric it reads (Prometheus's
+// infoSeries reports whether the info series an `info` call selects can
+// contribute an `le` label. info copies only the data labels its selector
+// has matchers for, so with any data-label matcher the series contribute
+// `le` only when one of those matchers names it. With none, info copies
+// every label of the info metric it reads (Prometheus's
 // combineWithInfoVector), and that metric — [effectiveInfoNameMatchers],
-// [targetInfoMetric] by default — is judged by
-// [selectorMayCarryBucketBound]'s naming rule.
-func infoSeriesMayCarryBucketBound(c *parser.Call) bool {
+// [targetInfoMetric] by default — is judged by the selector rule.
+func (a bucketBoundAlgebra) infoSeries(c *parser.Call) bool {
 	nameMatchers, dataMatchers, err := infoSecondArgMatchers(c)
 	if err != nil {
 		return true
@@ -562,7 +587,7 @@ func infoSeriesMayCarryBucketBound(c *parser.Call) bool {
 	if len(dataMatchers) > 0 {
 		return hasBucketBoundMatcher(dataMatchers)
 	}
-	return selectorMayCarryBucketBound(effectiveInfoNameMatchers(nameMatchers))
+	return a.selector(effectiveInfoNameMatchers(nameMatchers))
 }
 
 // mintsBucketBound reports whether a label-name argument may name `le`:
@@ -585,14 +610,14 @@ func mentionsBucketBound(e parser.Expr) bool {
 	return found
 }
 
-// groupingMayKeepBucketBound applies a reducing aggregation's grouping to
-// its operand's `le`: see [mayCarryBucketBound].
-func groupingMayKeepBucketBound(agg *parser.AggregateExpr) bool {
+// grouping applies a reducing aggregation's grouping to its operand's `le`:
+// see [mayCarryBucketBound].
+func (a bucketBoundAlgebra) grouping(agg *parser.AggregateExpr) bool {
 	listed := slices.Contains(agg.Grouping, bucketBoundLabel)
 	if agg.Without == listed {
 		return false
 	}
-	return mayCarryBucketBound(agg.Expr)
+	return a.may(agg.Expr)
 }
 
 // emptyVectorFold is the plan of a function whose argument provably carries
