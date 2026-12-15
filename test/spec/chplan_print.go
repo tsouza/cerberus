@@ -267,6 +267,9 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 			}
 			fmt.Fprintf(b, " tie=[%s]", strings.Join(ties, ", "))
 		}
+		if v.KeptMaxK > 0 {
+			fmt.Fprintf(b, " kept<=%d", v.KeptMaxK)
+		}
 		if len(v.By) > 0 {
 			bys := make([]string, len(v.By))
 			for i, e := range v.By {

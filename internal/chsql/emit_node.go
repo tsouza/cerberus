@@ -945,6 +945,8 @@ func (e *emitter) emitLimit(l *chplan.Limit) error {
 // t.TieKeys follow SortExpr as ascending keys in both the
 // ORDER BY and the computed-K rank window, so rows of equal value reach
 // the limit in one fixed order on every evaluation (see [chplan.TopK]).
+// A literal K up to t.KeptMaxK renders instead as the kept-rows form
+// ([emitter.emitTopKKept]), which keeps the same rows.
 func (e *emitter) emitTopK(t *chplan.TopK) error {
 	if !t.Unordered && t.SortExpr == nil {
 		return fmt.Errorf("%w: TopK with nil SortExpr", ErrUnsupported)
@@ -1094,10 +1096,6 @@ func (e *emitter) emitTopKComputed(t *chplan.TopK) error {
 	return e.emitSelect(outer)
 }
 
-// maxTopKKeptLimit is the largest K ClickHouse's groupArraySorted accepts
-// as its parameter (the function rejects anything above 0xFFFFFF).
-const maxTopKKeptLimit = 1<<24 - 1
-
 // topKKeptRowAlias and topKKeptRowsAlias name the per-partition array of
 // kept rows and the row ARRAY JOIN unrolls from it.
 const (
@@ -1107,16 +1105,17 @@ const (
 
 // topKKeptColumns reports whether a literal-K TopK takes the kept-rows
 // form of [emitter.emitTopKKept], and returns the input columns that form
-// rebuilds each row from. The form needs TieKeys (without them no order
-// among tied rows is asked for, and the ORDER BY form keeps CH's read
-// order), a K groupArraySorted accepts, and a closed input row type whose
-// columns all have distinct names. An open row type has no column list to
+// rebuilds each row from. The form needs a K no larger than t.KeptMaxK
+// (see [chplan.TopK] for why the lowering bounds it), TieKeys (without
+// them no order among tied rows is asked for, and the ORDER BY form keeps
+// CH's read order), and a closed input row type whose columns all have
+// distinct names. An open row type has no column list to
 // rebuild a row from: that is a column-less [chplan.Scan] (`SELECT *`) and
 // every node that passes its row type through unchanged — Filter, Limit,
 // OrderBy, the TraceQL second stage and lookup filters, a CrossJoin with an
 // open side. Those keep the ORDER BY … LIMIT K BY form, TieKeys included.
 func topKKeptColumns(t *chplan.TopK) ([]string, bool) {
-	if len(t.TieKeys) == 0 || t.K > maxTopKKeptLimit {
+	if len(t.TieKeys) == 0 || t.K > t.KeptMaxK {
 		return nil, false
 	}
 	rows := t.Input.RowType()

@@ -10,8 +10,9 @@ package chplan
 // every input column — `by(g1, g2)` only partitions, it does not drop
 // labels.
 //
-// SQL form (literal-K with TieKeys over a closed Input row type; Rank is
-// SortExpr for bottomk, its negation for topk, and absent for limitk):
+// SQL form (literal K <= KeptMaxK, with TieKeys, over a closed Input row
+// type; Rank is SortExpr for bottomk, its negation for topk, and absent for
+// limitk):
 //
 //	SELECT _topk_row.<i> AS <col>, ... FROM (
 //	  SELECT groupArraySorted(K)((<Rank>, <TieKeys>..., <other columns>...)) AS _topk_rows
@@ -79,8 +80,19 @@ package chplan
 // `Unordered`, every row of a partition. The emitter appends them after
 // SortExpr — in the kept-rows tuple or the ORDER BY on the literal-K path,
 // in the rank window's ORDER BY on the computed-K path — so the K
-// survivors of a partition are a function of the data alone. None leaves ties to whatever order
-// ClickHouse reads the rows in, which varies between evaluations.
+// survivors of a partition are a function of the data alone. None leaves
+// ties to whatever order ClickHouse reads the rows in, which varies between
+// evaluations.
+//
+// `KeptMaxK` is the largest literal K the emitter selects with the
+// kept-rows form; 0 never selects it. The kept form holds K tuples per
+// partition where the ORDER BY form sorts every input row by the TieKeys,
+// which materialises an attribute Map that a range grid's ARRAY JOIN had
+// left lazily replicated, one copy per step. Each kept tuple, though, is
+// held as a generic value of about 2.6 KB, so its cost grows with K times
+// the partition count. The PromQL lowering sets KeptMaxK on range TopKs,
+// whose partitions are per step, and leaves it 0 on instant ones, whose
+// input carries no replicated Map.
 type TopK struct {
 	Input     Node
 	K         int64
@@ -90,6 +102,7 @@ type TopK struct {
 	Desc      bool     // true = topk (DESC), false = bottomk (ASC)
 	Unordered bool     // true = limitk (no value ranking)
 	TieKeys   []Expr   // ascending order keys among rows the ranking ties; empty = none
+	KeptMaxK  int64    // largest literal K rendered in the kept-rows form; 0 = never
 	Columns   []string // explicit outer SELECT column list; empty = `SELECT *`
 }
 
@@ -104,7 +117,7 @@ func (t *TopK) Children() []Node {
 
 func (t *TopK) Equal(other Node) bool {
 	o, ok := other.(*TopK)
-	if !ok || t.K != o.K || t.Desc != o.Desc || t.Unordered != o.Unordered ||
+	if !ok || t.K != o.K || t.Desc != o.Desc || t.Unordered != o.Unordered || t.KeptMaxK != o.KeptMaxK ||
 		len(t.By) != len(o.By) || len(t.TieKeys) != len(o.TieKeys) || len(t.Columns) != len(o.Columns) {
 		return false
 	}
