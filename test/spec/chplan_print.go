@@ -253,12 +253,22 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 		}
 		switch {
 		case v.Unordered:
-			// limitk: no ranking — arbitrary K rows per partition.
+			// limitk: no ranking by value — K rows per partition.
 			fmt.Fprintf(b, "%sLimitK k=%d", indent, v.K)
 		case v.KExpr != nil:
 			fmt.Fprintf(b, "%sTopK k=<expr> sort=%s %s", indent, printExpr(v.SortExpr), dir)
 		default:
 			fmt.Fprintf(b, "%sTopK k=%d sort=%s %s", indent, v.K, printExpr(v.SortExpr), dir)
+		}
+		if len(v.TieKeys) > 0 {
+			ties := make([]string, len(v.TieKeys))
+			for i, e := range v.TieKeys {
+				ties[i] = printExpr(e)
+			}
+			fmt.Fprintf(b, " tie=[%s]", strings.Join(ties, ", "))
+		}
+		if v.KeptMaxK > 0 {
+			fmt.Fprintf(b, " kept<=%d", v.KeptMaxK)
 		}
 		if len(v.By) > 0 {
 			bys := make([]string, len(v.By))

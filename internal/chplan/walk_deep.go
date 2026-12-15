@@ -70,6 +70,7 @@ func nodeExprs(n Node, visit func(Expr)) {
 	case *TopK:
 		visitExprs(v.By, visit)
 		visitExpr(v.SortExpr, visit)
+		visitExprs(v.TieKeys, visit)
 	case *RangeBucketFanout:
 		visitExprs(v.GroupBy, visit)
 		visitAggFuncs(v.AggFuncs, visit)
