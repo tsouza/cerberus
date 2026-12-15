@@ -4,11 +4,10 @@
       "head": "promql",
       "site": "internal/promql/histogram_value_fns.go:lowerHistogramValueFn#5337b47e",
       "message": "promql: histogram_fraction expects 3 arguments, got %d",
-      "class": "internal",
-      "rationale": "The PromQL parser enforces builtin arity for histogram_fraction at parse time; a wrong-arity call never reaches lowering.",
+      "class": "",
       "evidence": {
         "guard": [
-          "if c.Func.Name == \"histogram_fraction\"",
+          "if c.Func.Name == histogramFractionFn",
           "if len(c.Args) != 3"
         ],
         "callers": [
@@ -20,11 +19,10 @@
       "head": "promql",
       "site": "internal/promql/histogram_value_fns.go:lowerHistogramValueFn#749adc13",
       "message": "promql: %s expects 1 argument, got %d",
-      "class": "internal",
-      "rationale": "The PromQL parser enforces builtin arity for the one-argument histogram value functions at parse time; a wrong-arity call never reaches lowering.",
+      "class": "",
       "evidence": {
         "guard": [
-          "else of if c.Func.Name == \"histogram_fraction\"",
+          "past returning if c.Func.Name == histogramFractionFn",
           "if len(c.Args) != 1"
         ],
         "callers": [
