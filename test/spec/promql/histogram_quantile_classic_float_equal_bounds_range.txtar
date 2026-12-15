@@ -530,7 +530,7 @@ INSERT INTO otel_metrics_histogram VALUES
 [246] string = "le"
 -- chplan --
 Project ["" AS MetricName, Attributes AS Attributes, TimeUnix AS TimeUnix, Value AS Value]
-  HistogramQuantile phi=0.5 cumulative signed groupBy=[Attributes AS Attributes, TimeUnix AS TimeUnix]
+  HistogramQuantile phi=0.5 signed groupBy=[Attributes AS Attributes, TimeUnix AS TimeUnix]
     Project [gkey_0 AS Attributes, _hq_ts AS TimeUnix, FnArrayFilter(b -> FnNot(FnIsInfinite(b)), FnArraySlice(_hq_le_sorted, 1, -1)) AS ExplicitBounds, FnIf(FnArrayExists(b -> (FnIsInfinite(b) AND (b > 0)), _hq_le_sorted), FnArrayConcat(FnArrayFilter((c, b) -> FnNot(FnIsInfinite(b)), FnArraySlice(_hq_cum_sorted, 1, -1), FnArraySlice(_hq_le_sorted, 1, -1)), FnArray(FnArraySum(FnArrayFilter((c, b) -> (FnIsInfinite(b) AND (b > 0)), _hq_cum_sorted, _hq_le_sorted)))), FnArraySlice(FnArrayConcat(FnArrayFilter((c, b) -> FnNot(FnIsInfinite(b)), FnArraySlice(_hq_cum_sorted, 1, -1), FnArraySlice(_hq_le_sorted, 1, -1)), FnArray(FnArraySum(FnArrayFilter((c, b) -> (FnIsInfinite(b) AND (b > 0)), _hq_cum_sorted, _hq_le_sorted)))), 1, 0)) AS BucketCounts]
       Project [gkey_0 AS gkey_0, _hq_ts AS _hq_ts, FnArraySort(_hq_le_list) AS _hq_le_sorted, FnArraySort((c, b) -> b, _hq_cum_list, _hq_le_list) AS _hq_cum_sorted]
         Aggregate groupBy=[mapWithout(Attributes, [le]) AS gkey_0, TimeUnix AS _hq_ts] funcs=[FnGroupArray(FnAssumeNotNull(FnToFloat64OrNull(Attributes["le"]))) AS _hq_le_list, FnGroupArray(Value) AS _hq_cum_list]
