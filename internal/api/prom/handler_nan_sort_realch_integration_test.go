@@ -18,7 +18,9 @@
 //     1e6 and 1e9, and so does the native deriv in every window of
 //     whole-second samples on the server whose aggregate fits the line with
 //     Prometheus's arithmetic; elsewhere the native deriv stays within the
-//     measured drift of a fit that rounds differently.
+//     measured drift of a fit that rounds differently. The fan-out deriv and
+//     predict_linear answer Prometheus's value in every window on every
+//     server.
 //
 // Every answer is checked against the Prometheus engine evaluating the same
 // samples, through the HTTP handler wired with the production native
@@ -29,6 +31,7 @@ package prom_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -111,6 +114,14 @@ func TestNaNExtremesAndSortOrder_RealCH(t *testing.T) {
 			t.Run("mixed-precision deriv", func(t *testing.T) {
 				promqlanswer.AssertMixedPrecisionMatchesPrometheus(t, handler, server.derivFitsLikePrometheus,
 					max(promqlanswer.MillisecondFitDrift, welfordDrift))
+			})
+			fanout := prom.New(client, schema.DefaultOTelMetrics(), nil)
+			fanout.Lowerers = promql.RangeLowerers{Deriv: promql.FanoutDerivLowerer{}, PredictLinear: promql.FanoutPredictLinearLowerer{}}
+			fanoutHandler := promqlanswer.Serve(t, fanout.Mount)
+			t.Run("fan-out regression", func(t *testing.T) {
+				promqlanswer.AssertLargeMagnitudeMatchesPrometheus(t, fanoutHandler,
+					slices.Concat(promqlanswer.LargeMagnitudePredictLinear, promqlanswer.LargeMagnitudeDeriv))
+				promqlanswer.AssertMixedPrecisionExact(t, fanoutHandler, promqlanswer.MixedPrecisionDeriv, promqlanswer.MixedPrecisionPredictLinear)
 			})
 			t.Run("sort order", func(t *testing.T) {
 				reference := promqlanswer.OracleSeries(promqlanswer.SortOrderSeries)

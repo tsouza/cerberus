@@ -26,6 +26,7 @@ package promql_test
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -313,5 +314,43 @@ func TestHistogramValueFnNestedSumRange_ChDB(t *testing.T) {
 	}
 	if want := 30.0; got[end.Unix()] != want {
 		t.Errorf("%s: anchor %v = %v, want %v (10+20)", query, end, got[end.Unix()], want)
+	}
+}
+
+// TestHistogramFractionMixedOr_ChDB proves histogram_fraction answers over a
+// mixed float-and-histogram `or` operand, whose histogram columns publish the
+// bucket counts as Array(Float64) rather than the table's Array(UInt64). The
+// rank walk prefixes the positive running count with a 0 of the counts' own
+// element type; a UInt64 0 there has no common type with Float64 counts and
+// ClickHouse refuses the query (code 386, NO_COMMON_TYPE).
+//
+// The histogram's positive buckets at scale 0 are (1, 2], (2, 4] and (4, 8]
+// holding 1, 2 and 1 observations, so 3 lies in (2, 4] at log-space share
+// log2(3) - 1 and histogram_fraction(0, 3, …) is (1 + 2·(log2(3) - 1)) / 4,
+// the bare selector's answer.
+func TestHistogramFractionMixedOr_ChDB(t *testing.T) {
+	const (
+		histMetric  = "hvfn_fraction_mixed_or_exp_hist"
+		floatMetric = "hvfn_fraction_mixed_or_gauge"
+	)
+	seed := subqHistDDL +
+		"INSERT INTO otel_metrics_exponential_histogram " +
+		"(MetricName, Attributes, TimeUnix, Count, Sum, Scale, ZeroCount, PositiveOffset, PositiveBucketCounts, NegativeOffset, NegativeBucketCounts) VALUES\n" +
+		"    ('" + histMetric + "', map('svc', 'x'), toDateTime64('2026-01-01 00:01:00', 9), 4, 12.0, 0, 0, 0, [1, 2, 1], 0, []);\n" +
+		swapGaugeSeedDDL +
+		"INSERT INTO otel_metrics_gauge (MetricName, Attributes, TimeUnix, Value) VALUES\n" +
+		"    ('" + floatMetric + "', map('job', 'y'), toDateTime64('2026-01-01 00:01:00', 9), 1.0);\n"
+	fixture := newChDBFixture(t, seed)
+
+	s := schema.DefaultOTelMetrics()
+	evalTS := time.Date(2026, 1, 1, 0, 1, 0, 0, time.UTC)
+
+	bare := hvfnRunScalar(t, fixture, s, "histogram_fraction(0, 3, "+histMetric+")", evalTS)
+	mixed := hvfnRunScalar(t, fixture, s, "histogram_fraction(0, 3, ("+histMetric+" or "+floatMetric+"))", evalTS)
+	if want := (1 + 2*(math.Log2(3)-1)) / 4; bare != want {
+		t.Fatalf("histogram_fraction(0, 3, m) = %v, want %v", bare, want)
+	}
+	if mixed != bare {
+		t.Fatalf("histogram_fraction(0, 3, (m or f)) = %v, want the bare selector's %v", mixed, bare)
 	}
 }

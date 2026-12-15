@@ -17,8 +17,9 @@
 // compare the DECODED float64 (never a string render) at full precision.
 //
 // Equal within the parity oracle's comparison, not bit-identical. The fan-out
-// computes the slope through windowPairsSLRFrag, whose x-axis is the
-// fractional seconds from the anchor. The native emit hands
+// computes the slope through linearRegressionFrag, Prometheus's own
+// arithmetic over the seconds from the window's first sample. The native
+// emit hands
 // timeSeriesDerivToGrid whole seconds for a window of whole-second samples and
 // milliseconds for a window holding a sub-second one (nativeDerivGridFrag),
 // so the two independent
@@ -27,13 +28,10 @@
 // orders of magnitude below the per-nanosecond and per-millisecond unit errors
 // (1e9x, 1e3x) this test was written to catch.
 //
-// Small values only. At values near 1e6 and beyond, the fan-out's
-// simpleLinearRegression drifts from Prometheus's slope past that bound
-// (cerberus issue #4820), so a large-magnitude series here would compare the
-// native slope against a reference that is itself off. The native slope's
-// agreement with Prometheus at 1e6 and 1e9 is pinned against the Prometheus
-// engine directly by TestLargeMagnitudeRegression_NativeMatchesPrometheus_ChDB
-// (internal/api/prom).
+// Large magnitude included. Host c sits near 1e9, where a fit that does not
+// run Prometheus's arithmetic drifts past the parity bound; on whole-second
+// samples the substrate's aggregate and the fan-out both answer Prometheus's
+// slope there.
 //
 // Scope: whole-second-aligned samples. The sub-second boundary case is pinned
 // against the Prometheus engine by
@@ -74,7 +72,7 @@ import (
 // derivSeed mirrors the production OTel-CH default schema (ResourceAttributes
 // present, DEFAULT map(), column-explicit INSERT). Two host series with
 // distinct, non-constant slopes so the regression value is non-trivial and
-// differs per series, on a clean 1-minute grid.
+// differs per series, on a clean 1-minute grid, and a third near 1e9.
 var derivSeed = chsqltest.MetricsSeedDDL("otel_metrics_gauge") + `
 INSERT INTO otel_metrics_gauge (MetricName, Attributes, TimeUnix, Value) VALUES
     ('load_state', map('host', 'a'), toDateTime64('2026-01-01 00:00:00', 9), 0.0),
@@ -88,7 +86,13 @@ INSERT INTO otel_metrics_gauge (MetricName, Attributes, TimeUnix, Value) VALUES
     ('load_state', map('host', 'b'), toDateTime64('2026-01-01 00:02:00', 9), 91.0),
     ('load_state', map('host', 'b'), toDateTime64('2026-01-01 00:03:00', 9), 82.0),
     ('load_state', map('host', 'b'), toDateTime64('2026-01-01 00:04:00', 9), 70.0),
-    ('load_state', map('host', 'b'), toDateTime64('2026-01-01 00:05:00', 9), 55.0);
+    ('load_state', map('host', 'b'), toDateTime64('2026-01-01 00:05:00', 9), 55.0),
+    ('load_state', map('host', 'c'), toDateTime64('2026-01-01 00:00:00', 9), 1000000225.5652463),
+    ('load_state', map('host', 'c'), toDateTime64('2026-01-01 00:01:00', 9), 1000000186.835222),
+    ('load_state', map('host', 'c'), toDateTime64('2026-01-01 00:02:00', 9), 1000000416.4924768),
+    ('load_state', map('host', 'c'), toDateTime64('2026-01-01 00:03:00', 9), 1000000195.8317159),
+    ('load_state', map('host', 'c'), toDateTime64('2026-01-01 00:04:00', 9), 1000000436.2505567),
+    ('load_state', map('host', 'c'), toDateTime64('2026-01-01 00:05:00', 9), 1000000048.7818716);
 `
 
 // derivQuery wraps the deriv() matrix fn in a transparent `sum by` (each series

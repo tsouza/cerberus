@@ -229,8 +229,8 @@ func (r *RangeWindow) RowType() Schema {
 		}
 	}
 	out.Columns = append(out.Columns, Column{Name: r.ValueColumn, Role: RoleValue})
-	if r.Func == "predict_linear" && !r.Identity && r.OuterRange == 0 && r.PredictLinearSlopeColumn != "" {
-		out.Columns = append(out.Columns, Column{Name: r.PredictLinearSlopeColumn})
+	if r.Func == "predict_linear" && !r.Identity && r.OuterRange == 0 && r.PredictLinearPairsColumn != "" {
+		out.Columns = append(out.Columns, Column{Name: r.PredictLinearPairsColumn})
 	}
 	return out
 }

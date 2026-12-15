@@ -1,8 +1,8 @@
-package promql
+package chplan
 
 // NOT KILLABLE — documented, not defended by a test.
 //
-// histogram_exponential_bounds.go:ExponentialBucketBound:`schema < 0`
+// prom_exponential_bounds.go:ExponentialBucketBound:`schema < 0`
 // (CONDITIONALS_BOUNDARY, `schema < 0` -> `schema <= 0`) is EQUIVALENT. The
 // two guards disagree only at schema 0, which the original sends down the
 // fraction-table branch and the mutant down the coarse branch:

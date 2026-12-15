@@ -652,6 +652,19 @@ const (
 	// radians(x) — x (degrees) converted to radians.
 	FnRadians Fn = "radians"
 
+	// promPredictLinearGrid(pairs, t, start, end, step) — Prometheus's
+	// predict_linear over one window at every instant of a step grid: an
+	// Array(Tuple(DateTime64(9), Float64)) holding, for each grid instant in
+	// time order, that instant and the least-squares fit of pairs (an
+	// Array(Tuple(DateTime64, Float64)) of samples in time order) with it as
+	// the intercept time, read t (Float64) seconds past it; NaN for a window
+	// of fewer than two samples. start, end and step are Int64 literals of
+	// Unix nanoseconds, nanoseconds and nanoseconds, spelling the grid a
+	// StepGrid of the same bounds emits. ClickHouse has no such function:
+	// chsql renders it from Prometheus's own floating-point operations, as it
+	// renders a predict_linear RangeWindow's value.
+	FnPromPredictLinearGrid Fn = "promPredictLinearGrid"
+
 	// Aggregate functions.
 	// any(x) aggregate — an arbitrary (implementation-chosen, order-dependent)
 	// non-NULL x from the group.
