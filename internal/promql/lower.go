@@ -6702,7 +6702,9 @@ func lenPrefixExpr(sExpr chplan.Expr) chplan.Expr {
 // SQL shape:
 //
 //	SELECT MetricName, Attributes, TimeUnix, Value FROM (<inner>)
-//	  ORDER BY Value [DESC|ASC] LIMIT K [BY <partition_exprs>]
+//	  ORDER BY Value [DESC|ASC], <label set> LIMIT K [BY <partition_exprs>]
+//
+// Series of equal value are taken in label-set order ([topKTieKey]).
 //
 // K follows reference Prometheus's parameter domain (see topKDomain):
 // K < 1 — including 0, negatives and sub-1 fractions — short-circuits
@@ -6781,8 +6783,39 @@ func buildTopKLiteral(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx, i
 		By:       by,
 		SortExpr: &chplan.ColumnRef{Name: s.ValueColumn},
 		Desc:     a.Op == parser.TOPK,
+		TieKey:   topKTieKey(input, s),
 		Columns:  topKOutputColumns(input, s),
 	}
+}
+
+// topKTieKey is the order topk, bottomk and limitk pick among series the
+// value ranking leaves tied — for limitk, among all of a group's series:
+// ascending by label set ([labelSetOrderKey]), so the earliest label sets
+// survive.
+//
+// Reference Prometheus (promql/engine.go, evaluator.aggregationK, lines
+// 4756-4791 of the v3.16.0 engine go.mod pins) walks the input series in
+// storage order and keeps a k-sized heap. A series enters while the heap
+// has room, and afterwards only when its value is strictly better than
+// the heap's root (`group.heap[0].F < s.F` for topk, `>` for bottomk), so
+// a series that ties the root never displaces it: among tied series the
+// ones reached first survive. limitk keeps the first k series it reaches
+// outright. Storage order is label-set order wherever Prometheus reads
+// persisted blocks or merges more than one querier (the merge querier
+// selects sorted series from each); the in-memory head alone yields
+// series in the order they were first ingested, which a ClickHouse table
+// does not record. Label-set order is therefore the order cerberus can
+// reproduce.
+//
+// It reproduces the heap exactly when the tied series are never evicted
+// after entering it: k = 1, a tie among the k best values (no better
+// series follows a tied one into a full heap), and limitk. When a
+// strictly better series arrives after tied ones have filled the heap,
+// the heap evicts whichever tied series sits at its root, which depends
+// on the heap's internal layout rather than on label order; there the
+// two can keep different members of the tie.
+func topKTieKey(input chplan.Node, s schema.Metrics) chplan.Expr {
+	return labelSetOrderKey(input, s)
 }
 
 // lowerLimitK lowers PromQL's experimental `limitk(K, expr) [by(g) |
@@ -6795,21 +6828,20 @@ func buildTopKLiteral(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx, i
 // SQL shape:
 //
 //	SELECT MetricName, Attributes, TimeUnix, Value FROM (<inner>)
-//	  LIMIT K [BY <partition_exprs>]
+//	  ORDER BY <label set> LIMIT K [BY <partition_exprs>]
 //
-// There is no ORDER BY — CH's `LIMIT K BY <group>` returns the first K
-// rows it encounters per partition, which is exactly limitk's "any K
-// series per group" contract. The partition shape and the K-domain
+// There is no value ranking — CH's `LIMIT K BY <group>` returns the first
+// K rows it encounters per partition, and ordering by the label set
+// ([topKTieKey]) makes those the K series reference reaches first in its
+// label-sorted storage order. The partition shape and the K-domain
 // rules are shared verbatim with topk/bottomk (topKPartition /
 // topKDomain): K < 1 short-circuits to an empty result, fractional
 // K >= 1 truncates toward zero, NaN / int64-overflow K are rejected.
 //
 // Computed K (`limitk(scalar(<vector>), v)`) falls through to
 // lowerTopKComputed, which swaps CH's constant-only LIMIT for a
-// `row_number() OVER (PARTITION BY <by>) <= K` rank filter. The window
-// carries no ORDER BY there, so the K survivors are again whichever rows
-// the window numbers first — the same arbitrary-K-per-group contract
-// `LIMIT K BY` gives on the literal path.
+// `row_number() OVER (PARTITION BY <by> ORDER BY <label set>) <= K` rank
+// filter, keeping the same K series the literal path keeps.
 //
 // Range mode (ctx.step > 0): like topk, limitk selects K series per
 // evaluation step. topKPartition appends the per-step TimeUnix anchor
@@ -6846,6 +6878,7 @@ func lowerLimitK(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx) (chpla
 		K:         k,
 		By:        by,
 		Unordered: true,
+		TieKey:    topKTieKey(input, s),
 		Columns:   limitKOutputColumns(input, s),
 	}, nil
 }
@@ -7055,12 +7088,12 @@ func buildTopKComputed(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx, 
 		Input:   input,
 		KExpr:   kExpr,
 		By:      topKPartition(a, s, ctx),
+		TieKey:  topKTieKey(input, s),
 		Columns: columns,
 	}
 	if a.Op == parser.LIMITK {
-		// limitk keeps K arbitrary series per group — no ranking, so the
-		// rank filter's window carries a bare PARTITION BY and the
-		// surviving rows are whichever K the window numbers first.
+		// limitk has no value ranking: the rank window orders by the
+		// tie key alone.
 		t.Unordered = true
 	} else {
 		t.SortExpr = &chplan.ColumnRef{Name: s.ValueColumn}

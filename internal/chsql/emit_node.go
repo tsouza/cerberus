@@ -917,7 +917,7 @@ func (e *emitter) emitLimit(l *chplan.Limit) error {
 }
 
 // emitTopK renders `SELECT * FROM (<input>) ORDER BY <sortExpr> [DESC]
-// LIMIT K [BY <by_exprs>...]` — ClickHouse's `LIMIT N BY <expr>`
+// [, <tieKey>] LIMIT K [BY <by_exprs>...]` — ClickHouse's `LIMIT N BY <expr>`
 // extension is the natural shape for PromQL's `topk(K, v) by (g)`
 // (per-partition top-K) and `topk(K, v)` (whole-result top-K, no
 // partitioning).
@@ -934,13 +934,16 @@ func (e *emitter) emitLimit(l *chplan.Limit) error {
 // (<k_subtree>) LIMIT 1)`, resolving the one named value-role column from
 // the scalar materialisation's schema.
 //
-// When t.Unordered (PromQL `limitk(K, v)`), the ORDER BY is omitted
-// entirely: the result is K *arbitrary* rows per partition, no ranking.
-// CH's `LIMIT K BY <by>` already returns the first K rows it encounters
-// per group, which is exactly limitk's "any K series" contract. SortExpr
-// is nil in this shape, so the ORDER BY clause is skipped — including on
-// the computed-K path, where the rank window carries a bare PARTITION BY
-// and the survivors are whichever K rows it numbers first.
+// When t.Unordered (PromQL `limitk(K, v)`), SortExpr is nil and the
+// ORDER BY carries t.TieKey alone. CH's `LIMIT K BY <by>` returns the
+// first K rows it encounters per group, so the tie key decides which K
+// those are; with no TieKey the ORDER BY is omitted and the survivors are
+// whichever K rows CH reads first — including on the computed-K path,
+// where the rank window then carries a bare PARTITION BY.
+//
+// t.TieKey, when set, follows SortExpr as an ascending key in both the
+// ORDER BY and the computed-K rank window, so rows of equal value reach
+// the limit in one fixed order on every evaluation (see [chplan.TopK]).
 func (e *emitter) emitTopK(t *chplan.TopK) error {
 	if !t.Unordered && t.SortExpr == nil {
 		return fmt.Errorf("%w: TopK with nil SortExpr", ErrUnsupported)
@@ -973,11 +976,8 @@ func (e *emitter) emitTopK(t *chplan.TopK) error {
 	// the alias's type (e.g. the chDB roundtrip runner wraps Map columns
 	// in toJSONString(...) on the outermost SELECT).
 	inner := NewQuery().From(sub)
-	if t.SortExpr != nil {
-		// topk/bottomk: rank by Value before truncating. limitk
-		// (Unordered) skips this — its surviving series are arbitrary.
-		sortExpr := t.SortExpr
-		inner.OrderBy(func(b *Builder) { _ = b.Expr(sortExpr) }, t.Desc)
+	for _, key := range topKOrderKeys(t) {
+		inner.OrderBy(key.Expr, key.Desc)
 	}
 	inner.Limit(t.K)
 	if len(t.By) > 0 {
@@ -1048,19 +1048,10 @@ func (e *emitter) emitTopKComputed(t *chplan.TopK) error {
 		partitionBy = append(partitionBy, func(b *Builder) { _ = b.Expr(byExpr) })
 	}
 
-	// `row_number() OVER (PARTITION BY <by> [ORDER BY <sortExpr> [DESC]])`.
-	// Unordered (limitk) carries no SortExpr, so the window ranks in
-	// whatever order CH reads the partition — limitk's "any K series per
-	// group" contract, the same arbitrariness `LIMIT K BY` gives.
-	var orderKeys []OrderKey
-	if t.SortExpr != nil {
-		sortExpr := t.SortExpr
-		orderKeys = []OrderKey{{
-			Expr: func(b *Builder) { _ = b.Expr(sortExpr) },
-			Desc: t.Desc,
-		}}
-	}
-	rankFrag := Window(Call("row_number"), partitionBy, orderKeys)
+	// `row_number() OVER (PARTITION BY <by> [ORDER BY <sortExpr> [DESC]]
+	// [, <tieKey>])`: the same keys, in the same order, as the literal-K
+	// ORDER BY, so both K bindings keep the same rows.
+	rankFrag := Window(Call("row_number"), partitionBy, topKOrderKeys(t))
 
 	// Inner SELECT projects all input columns + the synthetic rank alias.
 	// `*` forwards every column from the input subquery so the outer
@@ -1097,6 +1088,23 @@ func (e *emitter) emitTopKComputed(t *chplan.TopK) error {
 		outer.Select(StarExcept(Star(), "_rn"))
 	}
 	return e.emitSelect(outer)
+}
+
+// topKOrderKeys is the ordering a TopK's partitions are truncated in: the
+// value ranking (SortExpr, absent for limitk), then the ascending TieKey
+// among the rows the ranking leaves tied. Either may be absent; with both
+// absent the rows reach the limit in read order.
+func topKOrderKeys(t *chplan.TopK) []OrderKey {
+	var keys []OrderKey
+	if t.SortExpr != nil {
+		sortExpr := t.SortExpr
+		keys = append(keys, OrderKey{Expr: func(b *Builder) { _ = b.Expr(sortExpr) }, Desc: t.Desc})
+	}
+	if t.TieKey != nil {
+		tieKey := t.TieKey
+		keys = append(keys, OrderKey{Expr: func(b *Builder) { _ = b.Expr(tieKey) }})
+	}
+	return keys
 }
 
 // emitOrderBy renders `SELECT * FROM (<input>) ORDER BY <k1> [DESC], …`

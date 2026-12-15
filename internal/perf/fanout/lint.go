@@ -383,7 +383,7 @@ func nodeExprs(n chplan.Node) []chplan.Expr {
 		}
 	case *chplan.TopK:
 		es = append(es, v.By...)
-		es = append(es, v.SortExpr)
+		es = append(es, v.SortExpr, v.TieKey)
 	case *chplan.MetricsAggregate:
 		es = append(es, v.Attr)
 		es = append(es, v.GroupBy...)
