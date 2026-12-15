@@ -142,7 +142,8 @@ func TestClassicBucketMerge_DisjointLayoutAcrossBuilds(t *testing.T) {
 // classicMergeMux mounts the production Prometheus handler over s, wired the
 // way cmd/cerberus wires it: the optimizations selection resolves on the
 // build, their settings, the default resource bounds and the 1 GiB query cap.
-func classicMergeMux(ctx context.Context, t *testing.T, s *server, selection string) *http.ServeMux {
+// Each option then adjusts the handler before it mounts.
+func classicMergeMux(ctx context.Context, t *testing.T, s *server, selection string, options ...func(*prom.Handler)) *http.ServeMux {
 	t.Helper()
 	client := s.client(t, adminUser, adminPassword, chclient.Config{MaxQueryMemoryBytes: classicMergeQueryMemoryBytes})
 	set := chopttest.ResolveEnabledSet(ctx, t, s.admin, selection)
@@ -150,6 +151,9 @@ func classicMergeMux(ctx context.Context, t *testing.T, s *server, selection str
 	handler.Engine.SetSettings(choptwire.SettingsRules(set, schema.DefaultOTelMetrics(), schema.DefaultOTelTraces(), schema.DefaultOTelLogs()))
 	handler.SetLowerers(choptwire.RangeLowerers(set))
 	handler.ResourceBounds = promql.DefaultResourceBounds()
+	for _, option := range options {
+		option(handler)
+	}
 	mux := http.NewServeMux()
 	handler.Mount(mux)
 	return mux

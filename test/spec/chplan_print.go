@@ -483,6 +483,7 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 		printFlags(b, []flag{
 			{"stepAlign", v.StepAlign},
 			{"peakIndependentOfGrid", v.PeakIndependentOfGrid},
+			{"partialGroups", v.PartialGroups},
 		})
 		if !v.Start.IsZero() || !v.End.IsZero() {
 			fmt.Fprintf(b, " start=%s end=%s", v.Start.UTC().Format("2006-01-02T15:04:05Z"), v.End.UTC().Format("2006-01-02T15:04:05Z"))
@@ -1154,8 +1155,9 @@ func combinatorDisplayName(c chplan.AggCombinator) string {
 // TestCombinatorGoNames_CoversEveryDeclaredAggCombinator the same way
 // fnGoNames is ratcheted against fn.go's const block.
 var combinatorGoNames = map[chplan.AggCombinator]string{
-	chplan.CombIf:     "If",
-	chplan.CombOrNull: "OrNull",
+	chplan.CombIf:      "If",
+	chplan.CombOrNull:  "OrNull",
+	chplan.CombForEach: "ForEach",
 }
 
 // fnGoNames maps every chplan.Fn constant (internal/chplan/fn.go) to its

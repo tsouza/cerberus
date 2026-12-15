@@ -143,6 +143,17 @@ type RangeBucketFanout struct {
 	// helps", which preserves every existing lowering's behaviour. Only a
 	// site that has MEASURED route A to fit sets it true.
 	PeakIndependentOfGrid bool
+
+	// PartialGroups marks a collapse whose groups are partial states, each
+	// over a part of one (anchor, user key) group, that a later stage gathers
+	// back together. The number of groups then grows with what the window
+	// holds, not with the anchors and keys, and the emitter bounds what all
+	// of them cost before the collapse runs: each group is charged a fixed
+	// cost plus its -ForEach states' widths (chsql's
+	// rangeBucketFanoutPartialGroupsProbe). False leaves the collapse
+	// uncharged on that axis, which a collapse whose group count the
+	// anchors and keys fix needs.
+	PartialGroups bool
 }
 
 func (*RangeBucketFanout) planNode() {}
@@ -232,6 +243,10 @@ func (r *RangeBucketFanout) Equal(other Node) bool {
 	// AnchorGridDivides), so two otherwise-identical fan-outs that disagree
 	// here are genuinely different plans.
 	if r.PeakIndependentOfGrid != o.PeakIndependentOfGrid {
+		return false
+	}
+	// Part of plan identity: it adds a resource bound to the emitted SQL.
+	if r.PartialGroups != o.PartialGroups {
 		return false
 	}
 	if len(r.GroupBy) != len(o.GroupBy) || len(r.AggFuncs) != len(o.AggFuncs) {

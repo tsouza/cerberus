@@ -83,6 +83,9 @@ func (FanoutClassicHistogramWindowLowerer) LowerClassicHistogramWindow(in classi
 // classic-histogram lowering, and that cost is real enough to push the
 // internal/promql mutation phase past its per-mutant timeout.
 func lowerClassicHistogramFanout(in classicHistogramWindowInput, peakIndependentOfGrid bool) chplan.Node {
+	if red, ok := classicLayoutWindowReductions[in.shape.windowFn]; ok {
+		return lowerClassicLayoutWindowFanout(in, red, peakIndependentOfGrid)
+	}
 	fanout := buildHistogramBucketFanout(
 		in.scan, in.pred, in.leMatchers, in.win,
 		[]chplan.Expr{histogramIdentityExpr(in.s)}, []string{in.s.AttributesColumn},
