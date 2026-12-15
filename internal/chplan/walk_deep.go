@@ -55,6 +55,7 @@ func nodeExprs(n Node, visit func(Expr)) {
 	case *RangeWindow:
 		visitExprs(v.GroupBy, visit)
 		visitExprs(v.ScalarExprs, visit)
+		visitExpr(v.PredictLinearInterceptShift, visit)
 	case *RangeWindowGridNative:
 		visitExprs(v.GroupBy, visit)
 		visitProjections(v.Recollapse, visit)

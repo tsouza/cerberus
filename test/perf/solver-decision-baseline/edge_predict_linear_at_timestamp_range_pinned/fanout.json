@@ -3,9 +3,9 @@
   "lowering": "fanout",
   "routed": false,
   "k": 0,
-  "reason": "not-sliceable",
-  "n_anchors": 241,
+  "reason": "instant",
+  "n_anchors": 0,
   "fanout": 0,
   "cumulative_d": "5m0s",
-  "outer_range": "1h0m0s"
+  "outer_range": "0s"
 }

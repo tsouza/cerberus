@@ -199,20 +199,22 @@ func (e *emitter) emitHistogramQuantilesNative(q *chplan.HistogramQuantilesNativ
 		return err
 	}
 
-	needsReverse := false
+	needsReverse, needsEdges := false, false
 	for _, level := range q.Levels {
 		levelHistogram := h
 		levelHistogram.Phi, levelHistogram.PhiExpr = level.Phi, nil
 		needsReverse = needsReverse || reachesReverseArm(&levelHistogram)
+		needsEdges = needsEdges || readsPopulatedEdges(&levelHistogram)
 	}
 	// Every level reads the same once-bound walk arrays (hqNativeBindPrepared)
 	// inside this single SELECT — including binding the reverse-walk array
-	// only when needsReverse, so a plan that never reaches the backward arm
-	// pays for no extra array walk. Only the rank position and interpolation
+	// only when needsReverse and the populated positions only when
+	// needsEdges, so a plan that never reads them pays for no extra array
+	// walk. Only the rank position and interpolation
 	// are per level, and each level binds its own stop index, running count
 	// and value index once (hqNativeBoundValue), exactly as the single-phi
 	// emitter does.
-	values := hqNativeBindPrepared(&h, needsReverse, func(helpers hqNativeHelperColumns) Frag {
+	values := hqNativeBindPrepared(&h, needsReverse, needsEdges, func(helpers hqNativeHelperColumns) Frag {
 		perLevel := make([]Frag, len(q.Levels))
 		for i, level := range q.Levels {
 			levelHistogram := h

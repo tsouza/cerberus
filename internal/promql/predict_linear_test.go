@@ -42,14 +42,14 @@ func TestLower_PredictLinear_OK(t *testing.T) {
 		t.Fatalf("Scalars = %v, want [3600]", rw.Scalars)
 	}
 
-	// Sanity check that the SQL emitter produces a non-empty,
-	// `simpleLinearRegression`-flavoured query.
+	// Sanity check that the SQL emitter produces a non-empty query that
+	// fits the window with the linearRegression compensated sums.
 	sql, _, err := chsql.Emit(context.Background(), plan)
 	if err != nil {
 		t.Fatalf("Emit: %v", err)
 	}
-	if !strings.Contains(sql, "simpleLinearRegression") {
-		t.Fatalf("emitted SQL does not contain simpleLinearRegression:\n%s", sql)
+	if !strings.Contains(sql, "arrayCumSum(") {
+		t.Fatalf("emitted SQL does not contain the linearRegression compensated sums:\n%s", sql)
 	}
 }
 
@@ -145,8 +145,8 @@ func TestLower_PredictLinear_ComputedHorizon(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Emit: %v", err)
 	}
-	if !strings.Contains(sql, "simpleLinearRegression") {
-		t.Fatalf("emitted SQL missing simpleLinearRegression:\n%s", sql)
+	if !strings.Contains(sql, "arrayCumSum(") {
+		t.Fatalf("emitted SQL missing the linearRegression fold:\n%s", sql)
 	}
 }
 
@@ -170,30 +170,52 @@ func TestLower_PredictLinear_PinnedRangeUsesGridEvalAnchor(t *testing.T) {
 	if !ok {
 		t.Fatalf("plan = %T, want *chplan.Project", plan)
 	}
-	joined, ok := project.Input.(*chplan.CrossJoin)
+	inner, ok := project.Input.(*chplan.Project)
 	if !ok {
-		t.Fatalf("project input = %T, want *chplan.CrossJoin", project.Input)
+		t.Fatalf("project input = %T, want the grid points' *chplan.Project", project.Input)
 	}
-	if _, ok := joined.Left.(*chplan.StepGrid); !ok {
-		t.Fatalf("cross-join left = %T, want *chplan.StepGrid", joined.Left)
-	}
-	rw, ok := joined.Right.(*chplan.RangeWindow)
+	rw, ok := inner.Input.(*chplan.RangeWindow)
 	if !ok {
-		t.Fatalf("cross-join right = %T, want *chplan.RangeWindow", joined.Right)
+		t.Fatalf("grid points' input = %T, want *chplan.RangeWindow", inner.Input)
 	}
-	if rw.PredictLinearSlopeColumn == "" {
-		t.Fatal("pinned predict_linear window does not expose its fitted slope")
+	if rw.PredictLinearPairsColumn == "" {
+		t.Fatal("pinned predict_linear window does not expose its samples")
 	}
-	var value chplan.Expr
-	for _, projection := range project.Projections {
-		if projection.Alias == s.ValueColumn {
-			value = projection.Expr
-			break
+	projected := func(p *chplan.Project, alias string) chplan.Expr {
+		for _, projection := range p.Projections {
+			if projection.Alias == alias {
+				return projection.Expr
+			}
+		}
+		t.Fatalf("no %q projection in %v", alias, p.Projections)
+		return nil
+	}
+	// Each row is one grid point: the request grid's every evaluation
+	// instant, with the pinned samples fitted there.
+	var points *chplan.FuncCall
+	for _, projection := range inner.Projections {
+		if join, ok := projection.Expr.(*chplan.FuncCall); ok && join.Fn == chplan.FnArrayJoin {
+			points, _ = join.Args[0].(*chplan.FuncCall)
+			pointColumn := projection.Alias
+			for alias, pos := range map[string]int64{chplan.RangeWindowAnchorColumn: 1, s.TimestampColumn: 1, s.ValueColumn: 2} {
+				want := &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{
+					&chplan.ColumnRef{Name: pointColumn}, &chplan.LitInt{V: pos},
+				}}
+				if got := projected(project, alias); !got.Equal(want) {
+					t.Errorf("%s = %s, want %s", alias, got, want)
+				}
+			}
 		}
 	}
-	if value == nil || !exprReadsColumn(value, chplan.RangeWindowAnchorColumn) ||
-		!exprReadsColumn(value, rw.PredictLinearSlopeColumn) {
-		t.Fatalf("broadcast value does not combine %q with %q", chplan.RangeWindowAnchorColumn, rw.PredictLinearSlopeColumn)
+	want := &chplan.FuncCall{Fn: chplan.FnPromPredictLinearGrid, Args: []chplan.Expr{
+		&chplan.ColumnRef{Name: rw.PredictLinearPairsColumn},
+		&chplan.LitFloat{V: 600},
+		&chplan.LitInt{V: start.UnixNano()},
+		&chplan.LitInt{V: end.UnixNano()},
+		&chplan.LitInt{V: time.Minute.Nanoseconds()},
+	}}
+	if points == nil || !points.Equal(want) {
+		t.Fatalf("grid points = %v, want arrayJoin(%s)", points, want)
 	}
 }
 
@@ -210,36 +232,38 @@ func predictLinearWindows(plan chplan.Node) []*chplan.RangeWindow {
 	return out
 }
 
-// TestLower_PredictLinear_HorizonStartsAtEvaluationInstant pins the horizon
-// each lowering hands the regression. The emitter fits the regression at the
-// window's right edge, the anchor minus the offset; reference Prometheus
-// forecasts from the evaluation instant (`linearRegression(samples.Floats,
-// enh.Ts)`). The lowering advances the horizon by the distance between the
-// two, at millisecond precision, so `@` and `offset` choose only the samples.
-func TestLower_PredictLinear_HorizonStartsAtEvaluationInstant(t *testing.T) {
+// TestLower_PredictLinear_InterceptAtEvaluationInstant pins the intercept
+// time each lowering hands the regression. The emitter anchors the window at
+// its right edge, the anchor minus the offset; reference Prometheus fits the
+// regression with the evaluation instant as the intercept time
+// (`linearRegression(samples.Floats, enh.Ts)`). The lowering shifts the
+// intercept time by the distance between the two, in milliseconds, and leaves
+// the horizon alone, so `@` and `offset` choose only the samples.
+func TestLower_PredictLinear_InterceptAtEvaluationInstant(t *testing.T) {
 	t.Parallel()
 
 	s := schema.DefaultOTelMetrics()
 	p := parser.NewParser(parser.Options{})
+	const horizon = 60
 	// eval is 00:46:10; the pins are 00:45:30.5 and 00:45:30.
 	eval := time.Date(2026, 1, 1, 0, 46, 10, 0, time.UTC)
 	cases := []struct {
-		name  string
-		query string
-		step  time.Duration
-		want  float64
+		name       string
+		query      string
+		step       time.Duration
+		wantMillis int64
 	}{
-		{"no modifier", `predict_linear(m[10m], 60)`, 0, 60},
-		{"fractional pin", `predict_linear(m[10m] @ 1767228330.5, 60)`, 0, 60 + 39.5},
-		{"whole pin", `predict_linear(m[10m] @ 1767228330, 60)`, 0, 60 + 40},
-		{"fractional pin with offset", `predict_linear(m[10m] @ 1767228330.5 offset 30s, 60)`, 0, 60 + 69.5},
-		{"pin at the evaluation instant", `predict_linear(m[10m] @ end(), 60)`, 0, 60},
-		{"offset", `predict_linear(m[10m] offset 30s, 60)`, 0, 60 + 30},
-		{"negative offset", `predict_linear(m[10m] offset -30s, 60)`, 0, 60 - 30},
-		{"sub-second offset", `predict_linear(m[10m] offset 700ms, 60)`, 0, 60 + 0.7},
-		{"offset on the range grid", `predict_linear(m[10m] offset 30s, 60)`, time.Minute, 60 + 30},
-		{"subquery offset", `predict_linear(m[10m:1m] offset 30s, 60)`, 0, 60 + 30},
-		{"subquery offset on the range grid", `predict_linear(m[10m:1m] offset 30s, 60)`, time.Minute, 60 + 30},
+		{"no modifier", `predict_linear(m[10m], 60)`, 0, 0},
+		{"fractional pin", `predict_linear(m[10m] @ 1767228330.5, 60)`, 0, 39500},
+		{"whole pin", `predict_linear(m[10m] @ 1767228330, 60)`, 0, 40000},
+		{"fractional pin with offset", `predict_linear(m[10m] @ 1767228330.5 offset 30s, 60)`, 0, 69500},
+		{"pin at the evaluation instant", `predict_linear(m[10m] @ end(), 60)`, 0, 0},
+		{"offset", `predict_linear(m[10m] offset 30s, 60)`, 0, 30000},
+		{"negative offset", `predict_linear(m[10m] offset -30s, 60)`, 0, -30000},
+		{"sub-second offset", `predict_linear(m[10m] offset 700ms, 60)`, 0, 700},
+		{"offset on the range grid", `predict_linear(m[10m] offset 30s, 60)`, time.Minute, 30000},
+		{"subquery offset", `predict_linear(m[10m:1m] offset 30s, 60)`, 0, 30000},
+		{"subquery offset on the range grid", `predict_linear(m[10m:1m] offset 30s, 60)`, time.Minute, 30000},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -260,17 +284,33 @@ func TestLower_PredictLinear_HorizonStartsAtEvaluationInstant(t *testing.T) {
 			if len(windows) != 1 {
 				t.Fatalf("plan holds %d predict_linear windows, want 1", len(windows))
 			}
-			if got := windows[0].Scalars; len(got) != 1 || got[0] != tc.want {
-				t.Fatalf("horizon Scalars = %v (ScalarExprs %v), want [%v]", got, windows[0].ScalarExprs, tc.want)
+			if got := windows[0].Scalars; len(got) != 1 || got[0] != horizon {
+				t.Fatalf("horizon Scalars = %v (ScalarExprs %v), want [%v]", got, windows[0].ScalarExprs, horizon)
+			}
+			if got := interceptShiftMillis(t, windows[0]); got != tc.wantMillis {
+				t.Fatalf("intercept shift = %d ms, want %d ms", got, tc.wantMillis)
 			}
 		})
 	}
 }
 
-// TestLower_PredictLinear_ComputedHorizonAdvancesToEvaluationInstant pins the
+// interceptShiftMillis returns rw's literal intercept shift, 0 for none.
+func interceptShiftMillis(t *testing.T, rw *chplan.RangeWindow) int64 {
+	t.Helper()
+	if rw.PredictLinearInterceptShift == nil {
+		return 0
+	}
+	lit, ok := rw.PredictLinearInterceptShift.(*chplan.LitInt)
+	if !ok {
+		t.Fatalf("intercept shift = %#v, want a literal", rw.PredictLinearInterceptShift)
+	}
+	return lit.V
+}
+
+// TestLower_PredictLinear_ComputedHorizonKeepsItsExpression pins the
 // computed-horizon arm: a pinned window's distance to the evaluation instant
-// is added to the scalar-subquery horizon rather than folded.
-func TestLower_PredictLinear_ComputedHorizonAdvancesToEvaluationInstant(t *testing.T) {
+// moves the intercept time and leaves the scalar-subquery horizon as written.
+func TestLower_PredictLinear_ComputedHorizonKeepsItsExpression(t *testing.T) {
 	t.Parallel()
 
 	expr, err := parser.NewParser(parser.Options{}).ParseExpr(`predict_linear(m[10m] @ 1767228330.5, scalar(other))`)
@@ -286,19 +326,18 @@ func TestLower_PredictLinear_ComputedHorizonAdvancesToEvaluationInstant(t *testi
 	if len(windows) != 1 || len(windows[0].ScalarExprs) != 1 || len(windows[0].Scalars) != 0 {
 		t.Fatalf("want one predict_linear window with a single computed horizon, got %d windows", len(windows))
 	}
-	sum, ok := windows[0].ScalarExprs[0].(*chplan.Binary)
-	if !ok || sum.Op != chplan.OpAdd {
-		t.Fatalf("horizon = %#v, want <scalar(other)> + <shift>", windows[0].ScalarExprs[0])
+	if sum, ok := windows[0].ScalarExprs[0].(*chplan.Binary); ok && sum.Op == chplan.OpAdd {
+		t.Fatalf("horizon = %#v, want the scalar(other) expression unshifted", windows[0].ScalarExprs[0])
 	}
-	if shift, ok := sum.Right.(*chplan.LitFloat); !ok || shift.V != 39.5 {
-		t.Fatalf("horizon shift = %#v, want 39.5", sum.Right)
+	if got := interceptShiftMillis(t, windows[0]); got != 39500 {
+		t.Fatalf("intercept shift = %d ms, want 39500 ms", got)
 	}
 }
 
 // TestLower_PredictLinear_PinWithoutEvaluationInstantReadsNow pins the
 // context-free [promql.Lower] arm: with no request instant the evaluation
-// instant is ClickHouse's now64(9), so the shift is computed in SQL from the
-// pinned window's right edge.
+// instant is ClickHouse's now64(9), so the intercept shift is computed in
+// SQL from the pinned window's right edge.
 func TestLower_PredictLinear_PinWithoutEvaluationInstantReadsNow(t *testing.T) {
 	t.Parallel()
 
@@ -311,41 +350,41 @@ func TestLower_PredictLinear_PinWithoutEvaluationInstantReadsNow(t *testing.T) {
 		t.Fatalf("Lower: %v", err)
 	}
 	windows := predictLinearWindows(plan)
-	if len(windows) != 1 || len(windows[0].ScalarExprs) != 1 {
-		t.Fatalf("want one predict_linear window with a computed horizon, got %d windows", len(windows))
+	if len(windows) != 1 || windows[0].PredictLinearInterceptShift == nil {
+		t.Fatalf("want one predict_linear window with a computed intercept shift, got %d windows", len(windows))
 	}
 	readsNow := false
-	chplan.InspectExpr(windows[0].ScalarExprs[0], func(e chplan.Expr) bool {
+	chplan.InspectExpr(windows[0].PredictLinearInterceptShift, func(e chplan.Expr) bool {
 		if call, ok := e.(*chplan.FuncCall); ok && call.Fn == chplan.FnNow64 {
 			readsNow = true
 		}
 		return true
 	})
 	if !readsNow {
-		t.Fatalf("horizon %#v does not read the evaluation instant now64(9)", windows[0].ScalarExprs[0])
+		t.Fatalf("intercept shift %#v does not read the evaluation instant now64(9)", windows[0].PredictLinearInterceptShift)
 	}
 }
 
 // TestLower_PredictLinear_PinnedSubqueryForecastsFromEvaluation pins cerberus
 // issue #3878: Prometheus wraps only an `@`-pinned subquery's inner
 // expression in a StepInvariantExpr, never the subquery itself, so
-// predict_linear still fits the pinned window and forecasts from the
-// evaluation instant. An instant lowering folds the distance from the pin to
-// the evaluation instant into the horizon; a range lowering fits once and
-// broadcasts the slope so every step forecasts from its own instant.
+// predict_linear still fits the pinned window with the evaluation instant as
+// the intercept time. An instant lowering shifts the intercept time by the
+// distance from the pin to the evaluation instant; a range lowering
+// broadcasts the window's samples so every step fits them at its own instant.
 func TestLower_PredictLinear_PinnedSubqueryForecastsFromEvaluation(t *testing.T) {
 	t.Parallel()
 
 	eval := time.Date(2026, 1, 1, 0, 0, 1, 0, time.UTC)
 	for _, tc := range []struct {
 		query string
-		// horizon is the instant lowering's horizon in seconds: 60 plus the
+		// shiftMillis is the instant lowering's intercept shift: the
 		// distance from the pin to eval.
-		horizon float64
+		shiftMillis int64
 	}{
-		{`predict_linear(vector(time())[5m:1m] @ 1767225600, 60)`, 61},
-		{`predict_linear((m[10m:1m] @ 1767225600), 60)`, 61},
-		{`predict_linear(vector(time())[5m:1m] @ end(), 60)`, 60},
+		{`predict_linear(vector(time())[5m:1m] @ 1767225600, 60)`, 1000},
+		{`predict_linear((m[10m:1m] @ 1767225600), 60)`, 1000},
+		{`predict_linear(vector(time())[5m:1m] @ end(), 60)`, 0},
 	} {
 		for _, step := range []time.Duration{0, time.Minute} {
 			expr, err := parser.NewParser(parser.Options{}).ParseExpr(tc.query)
@@ -366,13 +405,13 @@ func TestLower_PredictLinear_PinnedSubqueryForecastsFromEvaluation(t *testing.T)
 			}
 			w := windows[0]
 			if step > 0 {
-				if w.PredictLinearSlopeColumn == "" {
-					t.Fatalf("%q (step %v): the pinned window projects no slope to forecast each step from", tc.query, step)
+				if w.PredictLinearPairsColumn == "" {
+					t.Fatalf("%q (step %v): the pinned window projects no samples to fit at each step", tc.query, step)
 				}
 				continue
 			}
-			if len(w.Scalars) != 1 || w.Scalars[0] != tc.horizon {
-				t.Fatalf("%q (instant): horizon %v (exprs %#v), want %v", tc.query, w.Scalars, w.ScalarExprs, tc.horizon)
+			if got := interceptShiftMillis(t, w); got != tc.shiftMillis {
+				t.Fatalf("%q (instant): intercept shift %d ms, want %d ms", tc.query, got, tc.shiftMillis)
 			}
 		}
 	}

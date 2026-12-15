@@ -1,6 +1,6 @@
 //go:build chdb
 
-package promql
+package chplan_test
 
 import (
 	"context"
@@ -40,24 +40,24 @@ func mirrorProbe(t *testing.T, inputs []map[string]chplan.Expr, expr chplan.Expr
 	}
 	tuples := make([]chplan.Expr, len(inputs))
 	for i, in := range inputs {
-		fields := []chplan.Expr{hvInt(int64(i))}
+		fields := []chplan.Expr{probeInt(int64(i))}
 		for _, name := range names {
 			fields = append(fields, in[name])
 		}
-		tuples[i] = hvCall(chplan.FnTuple, fields...)
+		tuples[i] = probeCall(chplan.FnTuple, fields...)
 	}
 	const rowAlias = "_row"
 	rows := &chplan.Project{Input: &chplan.OneRow{}, Projections: []chplan.Projection{
-		{Expr: hvCall(chplan.FnArrayJoin, hvCall(chplan.FnArray, tuples...)), Alias: rowAlias},
+		{Expr: probeCall(chplan.FnArrayJoin, probeCall(chplan.FnArray, tuples...)), Alias: rowAlias},
 	}}
-	unpacked := []chplan.Projection{{Expr: hvCall(chplan.FnTupleElement, hvCol(rowAlias), hvInt(1)), Alias: "_ord"}}
+	unpacked := []chplan.Projection{{Expr: probeCall(chplan.FnTupleElement, probeCol(rowAlias), probeInt(1)), Alias: "_ord"}}
 	for i, name := range names {
 		const firstFieldAfterOrdinal = 2
-		unpacked = append(unpacked, chplan.Projection{Expr: hvCall(chplan.FnTupleElement, hvCol(rowAlias), hvInt(int64(i+firstFieldAfterOrdinal))), Alias: name})
+		unpacked = append(unpacked, chplan.Projection{Expr: probeCall(chplan.FnTupleElement, probeCol(rowAlias), probeInt(int64(i+firstFieldAfterOrdinal))), Alias: name})
 	}
 	plan := &chplan.Project{
 		Input:       &chplan.Project{Input: rows, Projections: unpacked},
-		Projections: []chplan.Projection{{Expr: hvCol("_ord"), Alias: "_ord"}, {Expr: expr, Alias: mirrorProbeOutput}},
+		Projections: []chplan.Projection{{Expr: probeCol("_ord"), Alias: "_ord"}, {Expr: expr, Alias: mirrorProbeOutput}},
 	}
 	query, args, err := chsql.Emit(context.Background(), plan)
 	if err != nil {
@@ -85,7 +85,7 @@ func mirrorProbe(t *testing.T, inputs []map[string]chplan.Expr, expr chplan.Expr
 	return out
 }
 
-// TestGoLog2Expr_ChDB_MatchesMathLog2 holds goLog2Expr to Go's math.Log2
+// TestGoLog2Expr_ChDB_MatchesMathLog2 holds chplan.GoLog2Expr to Go's math.Log2
 // bit for bit on the substrate: powers of two, the trim points and bucket
 // bounds whose log2 ClickHouse's own log2 rounds differently (3, 2.5,
 // 0.3), subnormals, the special values, and random positive floats across
@@ -94,7 +94,7 @@ func TestGoLog2Expr_ChDB_MatchesMathLog2(t *testing.T) {
 	values := []float64{
 		1, 2, 0.5, 3, 2.5, 0.3, 1.5, 0.75, 1e-300, 1e300, math.MaxFloat64,
 		math.SmallestNonzeroFloat64, 3 * math.SmallestNonzeroFloat64, 0x1p-1023,
-		0, math.Inf(1), math.NaN(), ExponentialBucketBound(13, 3), ExponentialBucketBound(-7, 8),
+		0, math.Inf(1), math.NaN(), chplan.ExponentialBucketBound(13, 3), chplan.ExponentialBucketBound(-7, 8),
 	}
 	const randomValues = 2000
 	rng := rand.New(rand.NewPCG(1, 2))
@@ -107,9 +107,9 @@ func TestGoLog2Expr_ChDB_MatchesMathLog2(t *testing.T) {
 			// A random bit pattern can be a NaN: it stays a NaN.
 			v = math.NaN()
 		}
-		inputs[i] = map[string]chplan.Expr{mirrorProbeInput: hvLit(v)}
+		inputs[i] = map[string]chplan.Expr{mirrorProbeInput: probeLit(v)}
 	}
-	got := mirrorProbe(t, inputs, goLog2Expr(hvCol(mirrorProbeInput)))
+	got := mirrorProbe(t, inputs, chplan.GoLog2Expr(probeCol(mirrorProbeInput)))
 	for i, v := range values {
 		want := math.Log2(v)
 		if math.IsNaN(want) && math.IsNaN(got[i]) {
@@ -121,7 +121,7 @@ func TestGoLog2Expr_ChDB_MatchesMathLog2(t *testing.T) {
 	}
 }
 
-// TestExponentialBoundExpr_ChDB_MatchesReference holds exponentialBoundExpr
+// TestExponentialBoundExpr_ChDB_MatchesReference holds chplan.ExponentialBoundExpr
 // to the bounds the reference's own bucket iterator reports, bit for bit,
 // for every schema from OTel's coarsest to the reference's finest: indices
 // on both sides of zero and the buckets at each end of the schema's range,
@@ -141,21 +141,69 @@ func TestExponentialBoundExpr_ChDB_MatchesReference(t *testing.T) {
 			for _, b := range referenceLadder(t, schema, span[0], span[1], false) {
 				want = append(want, b.Upper)
 				inputs = append(inputs, map[string]chplan.Expr{
-					mirrorProbeScale: hvInt(int64(schema)),
-					mirrorProbeIndex: hvCall(chplan.FnToInt64, hvInt(int64(b.Index))),
+					mirrorProbeScale: probeInt(int64(schema)),
+					mirrorProbeIndex: probeCall(chplan.FnToInt64, probeInt(int64(b.Index))),
 				})
 			}
 		}
 	}
-	table := exponentialBoundsTableExpr()
-	got := mirrorProbe(t, inputs, exponentialBoundExpr(
-		func() chplan.Expr { return hvCol(mirrorProbeIndex) },
-		func() chplan.Expr { return hvCol(mirrorProbeScale) },
+	table := chplan.ExponentialBoundsTableExpr()
+	got := mirrorProbe(t, inputs, chplan.ExponentialBoundExpr(
+		func() chplan.Expr { return probeCol(mirrorProbeIndex) },
+		func() chplan.Expr { return probeCol(mirrorProbeScale) },
 		table,
 	))
 	for i := range want {
 		if math.Float64bits(got[i]) != math.Float64bits(want[i]) {
 			t.Errorf("bound %d (%v) = %v, reference %v", i, inputs[i], got[i], want[i])
+		}
+	}
+}
+
+// probe* build the probe rows' expressions.
+func probeLit(v float64) chplan.Expr { return &chplan.LitFloat{V: v} }
+func probeInt(v int64) chplan.Expr   { return &chplan.LitInt{V: v} }
+func probeCol(name string) chplan.Expr {
+	return &chplan.ColumnRef{Name: name}
+}
+
+func probeCall(fn chplan.Fn, args ...chplan.Expr) chplan.Expr {
+	return &chplan.FuncCall{Fn: fn, Args: args}
+}
+
+// TestGoExp2Expr_ChDB_MatchesMathExp2 holds chplan.GoExp2Expr to Go's
+// math.Exp2 bit for bit on the substrate: integers, the halves the argument
+// reduction rounds away from zero, both thresholds and their neighbours, the
+// exponents past the largest normal power of two and inside the subnormal
+// range, the special values, and random arguments across the whole domain.
+func TestGoExp2Expr_ChDB_MatchesMathExp2(t *testing.T) {
+	values := []float64{
+		0, 1, -1, 0.5, -0.5, 1.5, -1.5, 2.5, 0.1, -0.3, 10.75, 1.3333333333333333,
+		1023, 1023.4, 1023.5, 1023.75, 1023.9999999999999, 1024, 1e300,
+		-1022, -1022.5, -1023.25, -1050.7, -1073.9, -1074, -1074.0000000000002, -1e300,
+		math.Inf(1), math.Inf(-1), math.NaN(),
+	}
+	const (
+		randomValues = 4000
+		domainWidth  = 2100
+		domainLow    = -1076
+	)
+	rng := rand.New(rand.NewPCG(3, 4))
+	for range randomValues {
+		values = append(values, domainLow+rng.Float64()*domainWidth)
+	}
+	inputs := make([]map[string]chplan.Expr, len(values))
+	for i, v := range values {
+		inputs[i] = map[string]chplan.Expr{mirrorProbeInput: probeLit(v)}
+	}
+	got := mirrorProbe(t, inputs, chplan.GoExp2Expr(probeCol(mirrorProbeInput)))
+	for i, v := range values {
+		want := math.Exp2(v)
+		if math.IsNaN(want) && math.IsNaN(got[i]) {
+			continue
+		}
+		if math.Float64bits(got[i]) != math.Float64bits(want) {
+			t.Errorf("exp2(%v) = %v, Go %v", v, got[i], want)
 		}
 	}
 }

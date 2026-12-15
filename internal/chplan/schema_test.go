@@ -267,15 +267,15 @@ func TestRowTypeWindowBranches(t *testing.T) {
 	r.Identity = false
 	r.OuterRange = 0
 	r.Func = "predict_linear"
-	r.PredictLinearSlopeColumn = "slope"
-	want.Columns = []Column{{Name: "labels", Role: RoleAttributes}, {Name: "value", Role: RoleValue}, {Name: "slope"}}
+	r.PredictLinearPairsColumn = "pairs"
+	want.Columns = []Column{{Name: "labels", Role: RoleAttributes}, {Name: "value", Role: RoleValue}, {Name: "pairs"}}
 	if got := r.RowType(); !got.Equal(want) {
-		t.Fatalf("slope: %#v", got)
+		t.Fatalf("pairs: %#v", got)
 	}
 	r.Func = "rate"
 	want.Columns = want.Columns[:len(want.Columns)-1]
 	if got := r.RowType(); !got.Equal(want) {
-		t.Fatalf("non-predict slope ignored: %#v", got)
+		t.Fatalf("non-predict pairs ignored: %#v", got)
 	}
 }
 

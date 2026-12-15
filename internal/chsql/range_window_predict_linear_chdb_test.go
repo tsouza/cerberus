@@ -6,8 +6,8 @@
 //
 // The test lowers the SAME `sum by (host) (predict_linear(load_state[5m], 3600))`
 // query_range expression TWICE against the SAME seed — once with the native
-// predict_linear strategy OFF (the simpleLinearRegression intercept + slope*t
-// forecast fan-out, RangeWindow) and once with it ON (the native
+// predict_linear strategy OFF (the intercept + slope*t forecast of
+// Prometheus's linearRegression, RangeWindow) and once with it ON (the native
 // timeSeriesPredictLinearToGrid, RangeWindowGridNative) — runs BOTH on the same
 // ephemeral chDB session, and compares the per-(series, anchor) forecast values.
 //
@@ -27,7 +27,7 @@
 // (correctly) stay on the fan-out and the native half would never engage.
 //
 // Equal within the parity oracle's comparison, not bit-identical. The fan-out's
-// windowPairsSLRFrag x-axis is the fractional seconds from the anchor; the
+// linearRegressionFrag x-axis is the seconds from the anchor; the
 // native emit feeds timeSeriesPredictLinearToGrid the millisecond axis
 // (toDateTime64(ts, 3)). The two independent implementations fit the same
 // line in different floating-point orders, so the assertion is the parity

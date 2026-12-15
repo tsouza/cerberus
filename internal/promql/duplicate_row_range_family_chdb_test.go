@@ -76,10 +76,10 @@ INSERT INTO otel_metrics_gauge (MetricName, Attributes, TimeUnix, Value) VALUES
 `
 
 // dupRowPoint is one sample of the window, positioned by its offset from the
-// evaluation anchor in seconds (negative going back in time) — the same x-axis
-// chsql's windowPairsSLRFrag builds (the fractional seconds from the anchor), so
-// the regression reducers below are computed over the emitter's own axis
-// rather than a re-derivation of it.
+// evaluation anchor in seconds (negative going back in time) — the x-axis
+// predict_linear's linearRegression fold reads (the seconds from the
+// anchor); deriv's fold measures from the window's first sample instead,
+// which moves the intercept but not the slope.
 type dupRowPoint struct {
 	offsetSeconds float64
 	value         float64
@@ -149,8 +149,8 @@ func dupRowIrate(pts []dupRowPoint) float64 {
 	return delta / interval
 }
 
-// dupRowSimpleLinearRegression is ClickHouse's simpleLinearRegression and
-// Prometheus's linearRegression: the ordinary least-squares (slope, intercept)
+// dupRowSimpleLinearRegression is Prometheus's linearRegression without its
+// Kahan compensation: the ordinary least-squares (slope, intercept)
 // of the window against the anchor-relative seconds axis. The intercept is the
 // fitted value AT the anchor, which is what makes predict_linear's answer
 // `intercept + slope*t`.

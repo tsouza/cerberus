@@ -520,6 +520,9 @@ func (p *Planner) walkNode(n chplan.Node, predStart, predEnd time.Time, predStep
 		for _, e := range v.ScalarExprs {
 			p.walkExpr(e, predStart, predEnd, v.Step, sig)
 		}
+		if v.PredictLinearInterceptShift != nil {
+			p.walkExpr(v.PredictLinearInterceptShift, predStart, predEnd, v.Step, sig)
+		}
 		// Recurse into the inner spine widened via the single shared owner
 		// of this arithmetic (mirrors ReanchorRange / widenSubquerySpine) so
 		// the grid this predicts for the child matches what re-anchoring

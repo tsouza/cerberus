@@ -161,8 +161,8 @@ func TestNativePredictLinearFractionalFallsBack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("emit: %v", err)
 	}
-	if !strings.Contains(sqlStr, "simpleLinearRegression") {
-		t.Errorf("fractional-horizon predict_linear fan-out missing simpleLinearRegression:\n%s", sqlStr)
+	if !strings.Contains(sqlStr, "arrayCumSum(") {
+		t.Errorf("fractional-horizon predict_linear fan-out missing the linearRegression compensated sums:\n%s", sqlStr)
 	}
 	if strings.Contains(sqlStr, "timeSeriesPredictLinearToGrid(") {
 		t.Errorf("fractional-horizon predict_linear must NOT emit the native aggregate:\n%s", sqlStr)
@@ -193,8 +193,8 @@ func TestNativePredictLinearNegativeHorizonFallsBack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("emit: %v", err)
 	}
-	if !strings.Contains(sqlStr, "simpleLinearRegression") {
-		t.Errorf("negative-horizon predict_linear fan-out missing simpleLinearRegression:\n%s", sqlStr)
+	if !strings.Contains(sqlStr, "arrayCumSum(") {
+		t.Errorf("negative-horizon predict_linear fan-out missing the linearRegression compensated sums:\n%s", sqlStr)
 	}
 	if strings.Contains(sqlStr, "timeSeriesPredictLinearToGrid(") {
 		t.Errorf("negative-horizon predict_linear must NOT emit the native aggregate:\n%s", sqlStr)
@@ -224,8 +224,8 @@ func TestNativeDerivPredictFeatureDisabledStaysFanout(t *testing.T) {
 			if err != nil {
 				t.Fatalf("emit: %v", err)
 			}
-			if !strings.Contains(sqlStr, "simpleLinearRegression") {
-				t.Errorf("feature-OFF %q fan-out missing simpleLinearRegression:\n%s", q, sqlStr)
+			if !strings.Contains(sqlStr, "arrayCumSum(") {
+				t.Errorf("feature-OFF %q fan-out missing the linearRegression compensated sums:\n%s", q, sqlStr)
 			}
 			if strings.Contains(sqlStr, "ToGrid(") {
 				t.Errorf("feature-OFF %q must NOT emit any native *ToGrid aggregate:\n%s", q, sqlStr)

@@ -1907,7 +1907,7 @@ func runRangeModeQueryRange(t *testing.T, baseURL, query string, start, end time
 }
 
 // TestQueryRange_RangeMode_SubScrape_ChDB pins the sub-scrape window
-// behaviour for the `instantValue` / `simpleLinearRegression` family:
+// behaviour for the `instantValue` / `linearRegression` family:
 // `irate` / `idelta` / `deriv` / `predict_linear` over query_range
 // with a `[15s]` range against a 30s-scrape series. Each per-step
 // window `(anchor - 15s, anchor]` holds at most one sample, and
@@ -1919,7 +1919,7 @@ func runRangeModeQueryRange(t *testing.T, baseURL, query string, start, end time
 //
 // Pool-BD #366 followup — the `extrapolatedRate` boundary correction
 // covered `rate` / `increase` / `delta`; this test pins the parallel
-// drop semantics for the `instantValue` / `simpleLinearRegression`
+// drop semantics for the `instantValue` / `linearRegression`
 // path so the sub-scrape variants flagged in Pool-AU's Bucket 3 audit
 // (#355) stay green.
 func TestQueryRange_RangeMode_SubScrape_ChDB(t *testing.T) {
@@ -1961,7 +1961,7 @@ func TestQueryRange_RangeMode_SubScrape_ChDB(t *testing.T) {
 		{"irate", "irate(demo_cpu_usage_seconds_total[15s])"},
 		{"idelta", "idelta(demo_disk_usage_bytes[15s])"},
 		// deriv / predict_linear — Prom's funcDeriv / funcPredictLinear
-		// each guard `len(samples.Floats) < 2`. simpleLinearRegression
+		// each guard `len(samples.Floats) < 2`. linearRegression
 		// requires ≥2 points to fit a line.
 		{"deriv", "deriv(demo_disk_usage_bytes[15s])"},
 		{"predict_linear", "predict_linear(demo_disk_usage_bytes[15s], 600)"},

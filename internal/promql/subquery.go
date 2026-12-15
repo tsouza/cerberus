@@ -1436,11 +1436,11 @@ func lowerOuterRangeFnOverSubquery(
 		// Prometheus forecasts from the evaluation instant, which the
 		// subquery's offset puts past the right edge of the window the
 		// regression is fitted at (see [instantPredictLinearShift]). A
-		// pinned subquery shifts its horizon in the pinned arms below:
+		// pinned subquery shifts its intercept time in the pinned arms below:
 		// Prometheus wraps only the subquery's inner expression in a
 		// StepInvariantExpr, never the subquery itself, so the pinned
 		// window is still fitted and forecast from each evaluation instant.
-		advancePredictLinearHorizon(rw, offsetSecondsExpr(rw.Offset))
+		shiftPredictLinearIntercept(rw, offsetMillisExpr(rw.Offset))
 	}
 
 	// Resolve the per-series `__name__` ONCE, before the arms split: all
@@ -1492,10 +1492,10 @@ func lowerOuterRangeFnOverSubquery(
 			broadcastName = &chplan.LitString{V: ""}
 		}
 		if rw.Func == fnPredictLinear {
-			// Fit the pinned window once and broadcast it, then forecast
-			// from each request-grid evaluation instant, as the
-			// pinned-matrix arm of [lowerPredictLinear] does.
-			value = predictLinearBroadcastValue(rw, anchor, s)
+			// Fit the pinned window at each request-grid evaluation
+			// instant, as the pinned-matrix arm of [lowerPredictLinear]
+			// does.
+			return wrapPredictLinearAtBroadcast(rw, ctx, s, broadcastName), nil
 		}
 		return wrapRangeWindowAtBroadcast(rw, ctx, s, broadcastName, value), nil
 	case rangeMode:
@@ -1553,7 +1553,7 @@ func lowerOuterRangeFnOverSubquery(
 		if anchor.anchored() {
 			rw.End = anchor.End()
 			if rw.Func == fnPredictLinear && pinned {
-				advancePredictLinearHorizon(rw, instantPredictLinearShift(anchor, ctx))
+				shiftPredictLinearIntercept(rw, instantPredictLinearShift(anchor, ctx))
 			}
 			// Widen by Offset+Range, matching RangeWindow.InputWindow and the
 			// range-mode branch above (#1464).

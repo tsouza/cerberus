@@ -715,15 +715,47 @@ const mixedPrecisionSubSecondValue = 1000000512.375
 // #4820).
 const MillisecondFitDrift = 1e-8
 
-// FanoutFitDrift bounds how far, relative to Prometheus's, the fan-out deriv
-// slope of the large-magnitude and mixed-precision fixtures sits:
-// simpleLinearRegression fits over x relative to the evaluation instant, not
-// Prometheus's Kahan sums over x relative to the window's first sample,
-// measured at up to 1.6e-8 on chDB near 1e9 (cerberus issue #4820).
-const FanoutFitDrift = 3e-8
-
 // MixedPrecisionDeriv is the query the mixed-precision pins ask.
 const MixedPrecisionDeriv = `deriv(mix_gauge[5m])`
+
+// MixedPrecisionPredictLinear is predict_linear's mixed-precision query.
+const MixedPrecisionPredictLinear = `predict_linear(mix_gauge[5m], 600)`
+
+// askMixedPrecision asks server query as a range query from NaNExtremeEval
+// to NaNExtremeRangeEnd every SampleStep and as an instant query at each of
+// those steps, and hands check each answer with the Prometheus engine's over
+// reference.
+func askMixedPrecision(t *testing.T, server *httptest.Server, reference []oracle.Series, query string, check func(t *testing.T, got, want []Sample)) {
+	t.Helper()
+	t.Run(query+"/range", func(t *testing.T) {
+		check(t, HandlerAnswer(t, server, query, NaNExtremeEval, NaNExtremeRangeEnd, SampleStep),
+			ReferenceAnswer(t, reference, query, NaNExtremeEval, NaNExtremeRangeEnd, SampleStep))
+	})
+	for at := NaNExtremeEval; !at.After(NaNExtremeRangeEnd); at = at.Add(SampleStep) {
+		t.Run(fmt.Sprintf("%s/instant@%s", query, at.Sub(Start)), func(t *testing.T) {
+			check(t, HandlerAnswer(t, server, query, at, at, 0), ReferenceAnswer(t, reference, query, at, at, 0))
+		})
+	}
+}
+
+// AssertMixedPrecisionExact asks server each of queries over
+// MixedPrecisionSeries, range and instant ([askMixedPrecision]), and
+// requires the Prometheus engine's answer in every window, the windows
+// holding the sub-second sample included: the answer of a fit that runs
+// Prometheus's own arithmetic.
+func AssertMixedPrecisionExact(t *testing.T, server *httptest.Server, queries ...string) {
+	t.Helper()
+	reference := OracleSeries(MixedPrecisionSeries)
+	for _, query := range queries {
+		askMixedPrecision(t, server, reference, query, func(t *testing.T, got, want []Sample) {
+			t.Helper()
+			if len(want) == 0 {
+				t.Fatalf("%s: the reference engine answers no sample — the fixture must exercise the query", query)
+			}
+			AssertSameAnswer(t, query, got, want, false)
+		})
+	}
+}
 
 // mixedPrecisionWindow is MixedPrecisionDeriv's range.
 const mixedPrecisionWindow = 5 * time.Minute
@@ -775,15 +807,7 @@ func AssertMixedPrecisionMatchesPrometheus(t *testing.T, server *httptest.Server
 			drifted = drifted || !equal
 		}
 	}
-	t.Run("range", func(t *testing.T) {
-		check(t, HandlerAnswer(t, server, MixedPrecisionDeriv, NaNExtremeEval, NaNExtremeRangeEnd, SampleStep),
-			ReferenceAnswer(t, reference, MixedPrecisionDeriv, NaNExtremeEval, NaNExtremeRangeEnd, SampleStep))
-	})
-	for at := NaNExtremeEval; !at.After(NaNExtremeRangeEnd); at = at.Add(SampleStep) {
-		t.Run(fmt.Sprintf("instant@%s", at.Sub(Start)), func(t *testing.T) {
-			check(t, HandlerAnswer(t, server, MixedPrecisionDeriv, at, at, 0), ReferenceAnswer(t, reference, MixedPrecisionDeriv, at, at, 0))
-		})
-	}
+	askMixedPrecision(t, server, reference, MixedPrecisionDeriv, check)
 	if !drifted {
 		t.Fatalf("%s: every window agrees with Prometheus within the parity oracle's comparison; "+
 			"the drift this pin bounds is gone, so the bound belongs to the exact windows", MixedPrecisionDeriv)

@@ -280,6 +280,32 @@ func TestRangeWindowColumns_Variants(t *testing.T) {
 	}
 }
 
+// TestRangeWindowColumns_PredictLinearInterceptShift pins that the columns a
+// predict_linear window's intercept shift reads are kept: the emitter renders
+// the shift into the regression's intercept time, so a column it names is
+// read off Input like any ScalarExprs column.
+func TestRangeWindowColumns_PredictLinearInterceptShift(t *testing.T) {
+	t.Parallel()
+
+	r := &chplan.RangeWindow{
+		Input:                       &chplan.Scan{Table: "otel_metrics_gauge"},
+		Func:                        "predict_linear",
+		TimestampColumn:             "TimeUnix",
+		ValueColumn:                 "Value",
+		Scalars:                     []float64{60},
+		PredictLinearInterceptShift: &chplan.ColumnRef{Name: "ShiftMillis"},
+	}
+	want := []string{"ShiftMillis", "TimeUnix", "Value"}
+	if got := rangeWindowColumns(r); !reflect.DeepEqual(got, want) {
+		t.Errorf("rangeWindowColumns() = %v, want %v", got, want)
+	}
+	r.PredictLinearInterceptShift = nil
+	want = []string{"TimeUnix", "Value"}
+	if got := rangeWindowColumns(r); !reflect.DeepEqual(got, want) {
+		t.Errorf("rangeWindowColumns() without a shift = %v, want %v", got, want)
+	}
+}
+
 // TestAggregateColumns_Having pins the third #2127 latent gap:
 // aggregateColumns must include the columns Having references, since
 // emitAggregate (chsql/emit_node.go) renders Having as a real SQL HAVING

@@ -142,6 +142,7 @@ func cloneRangeNode(n Node) Node {
 		c.GroupBy = cloneExprs(v.GroupBy)
 		c.Scalars = cloneFloats(v.Scalars)
 		c.ScalarExprs = cloneExprs(v.ScalarExprs)
+		c.PredictLinearInterceptShift = CloneExpr(v.PredictLinearInterceptShift)
 		// RangeWindowVariant holds only value fields, so a slice copy
 		// fully detaches the clone's arms from the original's.
 		c.Variants = slices.Clone(v.Variants)

@@ -1,16 +1,18 @@
-package promql
+package chplan_test
 
 import (
 	"maps"
 	"math"
 	"math/rand/v2"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 )
 
 // The SQL mirrors of ExponentialBucketBound and math.Log2 are expression
-// trees. histogram_exponential_bounds_chdb_test.go runs them on ClickHouse;
+// trees. prom_exponential_bounds_chdb_test.go runs them on ClickHouse;
 // the tests below evaluate the same trees with ClickHouse's semantics for
 // the handful of functions they use, so the untagged suite holds each
 // mirror to its Go reference value at the indices, schemas and inputs
@@ -31,6 +33,8 @@ func (m *mirrorEval) eval(e chplan.Expr, env map[string]any) any {
 	case *chplan.LitInt:
 		return v.V
 	case *chplan.LitFloat:
+		return v.V
+	case *chplan.LitString:
 		return v.V
 	case *chplan.BareIdent:
 		return m.bound(v.Name, env)
@@ -189,9 +193,34 @@ func (m *mirrorEval) call(c *chplan.FuncCall, env map[string]any) any {
 		return arg(0).([]any)[m.integer(arg(1))-1]
 	case chplan.FnArrayMap:
 		return m.arrayMap(c, env)
+	case chplan.FnCast:
+		return m.cast(arg(0), arg(1))
 	}
 	m.t.Fatalf("mirror evaluation: unsupported function %s", c.Fn)
 	return nil
+}
+
+// mirrorUInt64ArrayType is the one CAST target the mirrors use: the
+// fraction table's bit patterns, parsed from their array text.
+const mirrorUInt64ArrayType = "Array(UInt64)"
+
+// cast parses the array text v as ClickHouse casts it to typ.
+func (m *mirrorEval) cast(v, typ any) any {
+	m.t.Helper()
+	text, ok := v.(string)
+	if !ok || typ != mirrorUInt64ArrayType {
+		m.t.Fatalf("mirror evaluation: CAST(%T AS %v) is not a string cast to %s", v, typ, mirrorUInt64ArrayType)
+	}
+	items := strings.Split(strings.TrimSuffix(strings.TrimPrefix(text, "["), "]"), ",")
+	out := make([]any, len(items))
+	for i, item := range items {
+		n, err := strconv.ParseUint(item, 10, 64)
+		if err != nil {
+			m.t.Fatalf("mirror evaluation: CAST element %q: %v", item, err)
+		}
+		out[i] = n
+	}
+	return out
 }
 
 // arrayMap applies the lambda of c to the elements of its array arguments,
@@ -258,6 +287,9 @@ func (m *mirrorEval) boolean(v any) bool {
 	return b
 }
 
+// mirrorIdent is the bare identifier name, which mirrorEval binds.
+func mirrorIdent(name string) chplan.Expr { return &chplan.BareIdent{Name: name} }
+
 // Identifiers the mirror tests bind their inputs to.
 const (
 	mirrorIndexIdent = "_mt_i"
@@ -282,7 +314,7 @@ func TestExactPow2Expr_ReadsTheExponentField(t *testing.T) {
 	t.Parallel()
 	smallestNormal := math.Float64frombits(1 << 52)
 	minNormal, maxNormal := math.Ilogb(smallestNormal), math.Ilogb(math.MaxFloat64)
-	expr := exactPow2Expr(func() chplan.Expr { return hvBare(mirrorExpIdent) })
+	expr := chplan.ExactPow2Expr(func() chplan.Expr { return mirrorIdent(mirrorExpIdent) })
 	const pastEachEnd = 60
 	for e := minNormal - pastEachEnd; e <= maxNormal+pastEachEnd; e++ {
 		m := &mirrorEval{t: t}
@@ -302,9 +334,9 @@ func TestExactPow2Expr_ReadsTheExponentField(t *testing.T) {
 // overflow, where the reference answers math.MaxFloat64 and then +Inf.
 var boundAnchorExponents = []int{-1075, -1074, -1023, -1022, -1021, -1, 0, 1, 1022, 1023, 1024, 1025}
 
-// finerSchemas are schemas past maxExponentialSchema, which read
+// finerSchemas are schemas past referenceMaxSchema, which read
 // base^index: the first one and OTel's finest.
-var finerSchemas = []int32{maxExponentialSchema + 1, 20}
+var finerSchemas = []int32{referenceMaxSchema + 1, 20}
 
 // TestExponentialBoundExpr_MatchesExponentialBucketBound evaluates the
 // bound mirror against ExponentialBucketBound, bit for bit, at every
@@ -313,22 +345,22 @@ var finerSchemas = []int32{maxExponentialSchema + 1, 20}
 // and at the anchor indices of the finer schemas.
 func TestExponentialBoundExpr_MatchesExponentialBucketBound(t *testing.T) {
 	t.Parallel()
-	table := exponentialBoundsTableExpr()
-	expr := exponentialBoundExpr(
-		func() chplan.Expr { return hvBare(mirrorIndexIdent) },
-		func() chplan.Expr { return hvBare(mirrorScaleIdent) },
-		hvBare(mirrorTableIdent),
+	table := chplan.ExponentialBoundsTableExpr()
+	expr := chplan.ExponentialBoundExpr(
+		func() chplan.Expr { return mirrorIdent(mirrorIndexIdent) },
+		func() chplan.Expr { return mirrorIdent(mirrorScaleIdent) },
+		mirrorIdent(mirrorTableIdent),
 	)
 	tableValue := (&mirrorEval{t: t}).eval(table, nil)
 	check := func(schema int32, idx int64) {
 		got := (&mirrorEval{t: t}).eval(expr, map[string]any{
 			mirrorIndexIdent: idx, mirrorScaleIdent: int64(schema), mirrorTableIdent: tableValue,
 		}).(float64)
-		if want := ExponentialBucketBound(int32(idx), schema); !sameFloat(got, want) {
+		if want := chplan.ExponentialBucketBound(int32(idx), schema); !sameFloat(got, want) {
 			t.Errorf("schema %d index %d: mirror %v, ExponentialBucketBound %v", schema, idx, got, want)
 		}
 	}
-	for schema := int32(otelMinScale); schema <= maxExponentialSchema; schema++ {
+	for schema := int32(otelMinScale); schema <= referenceMaxSchema; schema++ {
 		row := int64(1) << max(schema, 0)
 		for _, e := range boundAnchorExponents {
 			// A bound at exponent e is index e << schema at a fine schema,
@@ -356,7 +388,7 @@ func log2Probes() []float64 {
 		0, math.Inf(1), math.NaN(),
 		math.SmallestNonzeroFloat64, 3 * math.SmallestNonzeroFloat64, math.Ldexp(1, -1050),
 		math.Nextafter(smallestNormal, 0), smallestNormal, math.Nextafter(smallestNormal, 1),
-		goLogHalfSqrt2, math.Nextafter(goLogHalfSqrt2, 0), math.Nextafter(goLogHalfSqrt2, 1),
+		chplan.GoLogHalfSqrt2, math.Nextafter(chplan.GoLogHalfSqrt2, 0), math.Nextafter(chplan.GoLogHalfSqrt2, 1),
 		0.5, 1, 2, 3, 10, 1e-300, 1e300, math.MaxFloat64,
 	}
 	// randomProbes values from a fixed seed, so a failure reproduces.
@@ -374,11 +406,11 @@ func log2Probes() []float64 {
 // math.Log2, bit for bit.
 func TestGoLog2Expr_MatchesMathLog2(t *testing.T) {
 	t.Parallel()
-	expr := goLog2Expr(hvBare(mirrorArgIdent))
+	expr := chplan.GoLog2Expr(mirrorIdent(mirrorArgIdent))
 	for _, x := range log2Probes() {
 		got := (&mirrorEval{t: t}).eval(expr, map[string]any{mirrorArgIdent: x}).(float64)
 		if want := math.Log2(x); !sameFloat(got, want) {
-			t.Errorf("goLog2Expr(%v) = %v, math.Log2 %v", x, got, want)
+			t.Errorf("GoLog2Expr(%v) = %v, math.Log2 %v", x, got, want)
 		}
 	}
 }
