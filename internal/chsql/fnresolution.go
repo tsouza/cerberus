@@ -276,8 +276,9 @@ func resolveFn(fn chplan.Fn) (resolvedName string, render fnRender, err error) {
 // Completeness against chplan's declared AggCombinator set is enforced
 // the same way fnResolutions is, by fnresolution_completeness_test.go.
 var combinatorSuffixes = map[chplan.AggCombinator]string{
-	chplan.CombIf:     "If",
-	chplan.CombOrNull: "OrNull",
+	chplan.CombIf:      "If",
+	chplan.CombOrNull:  "OrNull",
+	chplan.CombForEach: "ForEach",
 }
 
 // resolveAggFuncName resolves af's rendered ClickHouse aggregate-function

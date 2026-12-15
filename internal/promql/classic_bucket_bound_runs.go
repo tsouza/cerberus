@@ -49,12 +49,14 @@ import (
 // construction as its reference and checks every merge fold and window
 // reducer against it.
 
-// Lambda parameter and binding names. The row, merge and window levels each
-// carry their own prefix so a nested level never shadows an enclosing one.
+// Lambda parameter and binding names. The row, merge, window and window
+// layout levels each carry their own prefix so a nested level never shadows
+// an enclosing one.
 const (
 	runsPrefixRow    = "kr"
 	runsPrefixMerge  = "km"
 	runsPrefixWindow = "kw"
+	runsPrefixLayout = "kl"
 
 	runsSortedBoundsSuffix = "b"
 	runsStartsSuffix       = "s"

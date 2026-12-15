@@ -444,8 +444,14 @@ instead (` + "`internal/engine/resource_bound_env.go`" + `,
   (series, anchor) group of ` + "`E + W^2`" + ` where ` + "`E`" + ` is the group's
   accumulated bucket-ladder payload in elements and ` + "`W`" + ` its ladder width.
   Applies only to a collapse carrying a groupArray-family accumulator (the
-  classic and exponential histogram window folds); an argMax/sumForEach
-  collapse reduces every group to a fixed-size row and is not charged.
+  exponential histogram window folds, and the classic ones other than
+  ` + "`sum_over_time`" + `, ` + "`avg_over_time`" + `, ` + "`max_over_time`" + ` and
+  ` + "`min_over_time`" + `); an argMax or -ForEach collapse reduces every group to a
+  fixed-size row and is not charged on this axis. The classic folds of those
+  four functions group each window's samples by bucket layout, so their group
+  count grows with the layouts a window holds; their collapse is refused when
+  its groups cost more than twice this ceiling, at ` + "`2w + 2`" + ` units a group
+  whose ladder is ` + "`w`" + ` rungs wide.
   Unset, the ceiling is derived from ` + "`CERBERUS_CH_QUERY_MAX_MEMORY`" + ` at
   15,000,000 units per GiB of cap (so 15,000,000 at the 1 GiB default),
   because the units it counts are a proxy for bytes and the byte budget is

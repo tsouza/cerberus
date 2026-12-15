@@ -532,8 +532,14 @@ layout, linear in the cap (`1910572` at `512Mi`, `7642290` at `2Gi`), and the
 `CERBERUS_PROMQL_CLASSIC_BUCKET_WINDOW_SERIES_MAX_ENTRIES` to a positive entry
 count pins it.
 
-Nothing else bounds the quantile: neither the window stage as a whole nor the
-cross-series merge, instant or range. A classic-histogram quantile that needs
+On the range path, the window stage as a whole is bounded by the fan-out's
+fold-cost ceiling (`CERBERUS_CH_RANGE_BUCKET_FANOUT_GROUP_MAX_COST_UNITS`, see
+[`configuration.md`](configuration.md)). A query over it is refused with HTTP
+422 and the message `histogram window fold exceeds the collapsed-payload
+resource bound`.
+
+Nothing else bounds the quantile: neither the instant window stage as a whole
+nor the cross-series merge, instant or range. A classic-histogram quantile that needs
 more memory than the cap runs until ClickHouse aborts it at
 `CERBERUS_CH_QUERY_MAX_MEMORY` (code 241). For any query carrying a
 classic-histogram quantile, instant or range, the Prometheus head answers that
