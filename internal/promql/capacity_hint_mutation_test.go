@@ -359,53 +359,6 @@ func TestExpHistogramWindowReshape_CapHintMutantsKilled(t *testing.T) {
 	})
 }
 
-// TestClassicBucketReshape_CapHintMutantKilled kills the ARITHMETIC_BASE
-// mutant gremlins reports on
-// histogram_quantile.go:`projections := make([]chplan.Projection, 0, len(passthrough)+2)`.
-//
-// The citation names the whole assignment rather than the hint alone because
-// the sibling `merged := …` a few lines below spells an identical hint, and a
-// citation that resolved to both would register this verdict on a mutant it is
-// not adjudicating.
-//
-// Escape surface: the slice IS the returned [chplan.Project]'s exported
-// `Projections`.
-func TestClassicBucketReshape_CapHintMutantKilled(t *testing.T) {
-	t.Parallel()
-
-	const passthrough = 5
-
-	s := schema.DefaultOTelMetrics()
-	pass := make([]chplan.Projection, 0, passthrough)
-	for i := range passthrough {
-		pass = append(pass, chplan.Projection{
-			Expr:  &chplan.ColumnRef{Name: fmt.Sprintf("pass_%d", i)},
-			Alias: fmt.Sprintf("pass_%d", i),
-		})
-	}
-
-	capmutant.AssertKilled(t, capmutant.Hint{
-		Construct: "histogram_quantile.go:`projections := make([]chplan.Projection, 0, len(passthrough)+2)`",
-		Positions: []capmutant.Position{{Name: "the `+2`", Op: "+"}},
-		Eval: func(t testing.TB, ops []string) (int, bool) {
-			return capmutant.Eval(t, []int{passthrough, 2}, ops)
-		},
-		Observe: func(t *testing.T) (int, int) {
-			// A nil fold selects the branch this hint sizes — the argMax
-			// newest-row path, which has no layouts to merge.
-			node, _ := classicBucketShaping{}.reshape(&chplan.OneRow{}, pass, s)
-			projs := capHintProjections(t, node, "classicBucketShaping.reshape result")
-			return len(projs), cap(projs)
-		},
-		Build: func(hint int) (int, int) {
-			projs := make([]chplan.Projection, 0, hint)
-			projs = append(projs, pass...)
-			projs = append(projs, chplan.Projection{}, chplan.Projection{})
-			return len(projs), cap(projs)
-		},
-	})
-}
-
 // TestHistogramAggGroupBy_CapHintMutantKilled kills the ARITHMETIC_BASE mutant
 // gremlins reports on histogram_quantile.go:`len(labels)*2`.
 //

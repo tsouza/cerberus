@@ -332,9 +332,10 @@ func TestRenderSignal_MetricsOnlySubset(t *testing.T) {
 		t.Fatalf("renderSignal(Metrics): %v", err)
 	}
 	// 5 CREATE TABLE + (4 catalog tables × len(registry)) ADD PROJECTION +
-	// 2 temporality-bearing tables ADD INDEX.
+	// 2 temporality-bearing tables ADD INDEX + 3 merge() tables' stored-`le`
+	// ADD INDEX.
 	const catalogTables = 4
-	wantStmts := 5 + catalogTables*len(metricCatalogProjections) + 2
+	wantStmts := 5 + catalogTables*len(metricCatalogProjections) + 2 + 3
 	if len(stmts) != wantStmts {
 		t.Fatalf("metrics subset: got %d statements; want %d", len(stmts), wantStmts)
 	}

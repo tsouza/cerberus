@@ -546,6 +546,40 @@ func TestAlterTableAddColumn_Default(t *testing.T) {
 	}
 }
 
+// TestAlterTableMaterializeIndex pins the MATERIALIZE INDEX statement: the
+// qualified (or bare) <db>.<table>, the bare index identifier, and the
+// optional ON CLUSTER clause.
+func TestAlterTableMaterializeIndex(t *testing.T) {
+	cases := []struct {
+		name string
+		stmt *MaterializeIndexBuilder
+		want string
+	}{
+		{
+			"unqualified_table",
+			AlterTableMaterializeIndex("", "otel_metrics_gauge", "idx_attr_le"),
+			"ALTER TABLE otel_metrics_gauge MATERIALIZE INDEX idx_attr_le",
+		},
+		{
+			"qualified_table",
+			AlterTableMaterializeIndex("otel", "otel_metrics_gauge", "idx_attr_le"),
+			"ALTER TABLE otel.otel_metrics_gauge MATERIALIZE INDEX idx_attr_le",
+		},
+		{
+			"on_cluster",
+			AlterTableMaterializeIndex("otel", "otel_metrics_gauge", "idx_attr_le").OnCluster("prod"),
+			"ALTER TABLE otel.otel_metrics_gauge ON CLUSTER `prod` MATERIALIZE INDEX idx_attr_le",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.stmt.SQL(); got != tc.want {
+				t.Errorf("SQL() = %q; want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestAlterTableMaterializeColumn pins the MATERIALIZE COLUMN statement
 // (cerberus issue #2776): the fully-qualified (or bare) <db>.<table>, the
 // bare column identifier (MATERIALIZE COLUMN has no IF NOT EXISTS-shaped

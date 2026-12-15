@@ -1594,6 +1594,13 @@ type Narrowing struct {
 	Plan chplan.Node
 	// Guards are Plan's guards, run in place of the main plan's.
 	Guards []Guard
+	// ProbeTimeout bounds the probe's statement; zero leaves it to the
+	// request's own deadline.
+	ProbeTimeout time.Duration
+	// FailureNarrows runs Plan when the probe fails, or outlives
+	// ProbeTimeout, while the request itself is still live; otherwise a
+	// failed probe fails the request.
+	FailureNarrows bool
 }
 
 // GuardError reports a [Guard] whose Check rejected the values its plan
@@ -1702,15 +1709,26 @@ func (e *Engine) runSidePlan(ctx context.Context, lang Lang, what string, plan c
 }
 
 // narrow returns the plan and meta the request runs: meta's [Narrowing]
-// plan and guards when its probe reads no row, plan and meta otherwise.
+// plan and guards when its probe reads no row, or fails under
+// [Narrowing.FailureNarrows], and plan and meta otherwise.
 func (e *Engine) narrow(ctx context.Context, lang Lang, plan chplan.Node, meta Meta) (chplan.Node, Meta, error) {
 	n := meta.Narrowing
 	if n == nil {
 		return plan, meta, nil
 	}
-	rows, err := e.runSidePlan(ctx, lang, "narrowing "+n.Name, n.Probe)
+	probeCtx, cancel := ctx, context.CancelFunc(func() {})
+	if n.ProbeTimeout > 0 {
+		probeCtx, cancel = context.WithTimeout(ctx, n.ProbeTimeout)
+	}
+	rows, err := e.runSidePlan(probeCtx, lang, "narrowing "+n.Name, n.Probe)
+	cancel()
 	if err != nil {
-		return nil, meta, err
+		if !n.FailureNarrows || ctx.Err() != nil {
+			return nil, meta, err
+		}
+		slog.Default().Warn("engine: a narrowing probe failed; the request runs the narrowed plan",
+			"narrowing", n.Name, "err", err)
+		rows = nil
 	}
 	meta.Narrowing = nil
 	if len(rows) > 0 {

@@ -1397,6 +1397,68 @@ func (a *AddIndexBuilder) SQL() string {
 	return RenderDDL(a.frag())
 }
 
+// --- ALTER TABLE ... MATERIALIZE INDEX surface ---
+//
+// MaterializeIndexBuilder renders
+// `ALTER TABLE [<db>.]<table> [ON CLUSTER x] MATERIALIZE INDEX <name>`, the
+// mutation that builds a data-skipping index on the parts written before
+// AddIndexBuilder added it. ClickHouse runs it in the background; the caller
+// chooses whether the statement waits for it (the alter_sync setting).
+//
+// Like the other DDL builders it binds no positional `?` values, so SQL
+// renders through RenderDDL.
+
+// MaterializeIndexBuilder builds an ALTER TABLE MATERIALIZE INDEX statement.
+type MaterializeIndexBuilder struct {
+	database string // "" => unqualified table reference
+	table    string
+	name     string
+	cluster  string // "" => no ON CLUSTER clause
+}
+
+// AlterTableMaterializeIndex starts a MATERIALIZE INDEX builder building the
+// data-skipping index named <name> on the existing parts of
+// [<database>.]<table>. An empty database emits no qualifier, so a table the
+// connection's own database owns is referenced bare.
+func AlterTableMaterializeIndex(database, table, name string) *MaterializeIndexBuilder {
+	return &MaterializeIndexBuilder{database: database, table: table, name: name}
+}
+
+// OnCluster adds an `ON CLUSTER <name>` clause so the ALTER replicates the
+// same way the CREATE statements do under a classic ON CLUSTER deployment.
+// A Replicated database replicates the DDL itself and needs no clause.
+func (a *MaterializeIndexBuilder) OnCluster(name string) *MaterializeIndexBuilder {
+	a.cluster = name
+	return a
+}
+
+// frag assembles the statement from typed pieces: keyword tokens via
+// ddlToken, bare database/table/index identifiers via BareIdent, and the
+// optional ON CLUSTER clause via the typed constructor — no raw token is
+// written here.
+func (a *MaterializeIndexBuilder) frag() Frag {
+	return func(b *Builder) {
+		ddlToken("ALTER TABLE ")(b)
+		if a.database != "" {
+			BareIdent(a.database)(b)
+			ddlToken(".")(b)
+		}
+		BareIdent(a.table)(b)
+		if a.cluster != "" {
+			ddlToken(" ")(b)
+			OnCluster(a.cluster)(b)
+		}
+		ddlToken(" MATERIALIZE INDEX ")(b)
+		BareIdent(a.name)(b)
+	}
+}
+
+// SQL renders the ALTER TABLE MATERIALIZE INDEX statement to ClickHouse text
+// via RenderDDL (which asserts the no-positional-bindings DDL invariant).
+func (a *MaterializeIndexBuilder) SQL() string {
+	return RenderDDL(a.frag())
+}
+
 // --- ALTER TABLE ... DROP INDEX surface ---
 //
 // DropIndexBuilder renders

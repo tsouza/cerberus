@@ -978,6 +978,9 @@ func ApplyWithFollowUp(ctx context.Context, conn driver.Conn, cfg Config, signal
 			return FollowUp{}, errors.Join(err, refused)
 		}
 		held.tables = append(held.tables, deferred...)
+		if s == Metrics {
+			held.leIndex = leIndexTargets(cfg)
+		}
 	}
 	if refused != nil {
 		return FollowUp{}, refused
@@ -991,22 +994,27 @@ func ApplyWithFollowUp(ctx context.Context, conn driver.Conn, cfg Config, signal
 // operators the exact schema cerberus expects before they provision anything.
 //
 // The statement text, their order, the CREATE DATABASE gating, and the
-// Replicated-engine validation are identical to ApplyWithConfig. Two steps of
-// ApplyWithConfig read the live tables, so RenderAll, which has no connection,
+// Replicated-engine validation are identical to ApplyWithConfig. Three steps
+// of ApplyWithConfig read the live tables, so RenderAll, which has no connection,
 // cannot show what they do:
 //
 //   - the logs idx_body_text ALTER is rendered, but ApplyWithConfig skips it
 //     when the logs table already carries a text index over lower(Body);
+//   - each metrics ADD INDEX idx_attr_le is rendered, but ApplyWithConfig
+//     skips it when it cannot read whether the table carries the index, and
+//     follows it with a MATERIALIZE INDEX idx_attr_le, which RenderAll does
+//     not render, when it added the index;
 //   - the metrics MetricName check (metric_name_type.go) renders nothing, but
 //     ApplyWithConfig may run a MODIFY COLUMN there, on a merge()-unioned
 //     metrics table whose MetricName type differs from the other unioned
 //     tables', and defers a ReplicatedMergeTree table's ALTERs while a
 //     MetricName mutation rewrites it.
 //
-// On a server where neither step finds anything to do, the two run the same
-// statements: TestRenderAll_MatchesApply runs ApplyWithConfig against a
-// recording conn reporting such a server and asserts the recorded statements
-// equal RenderAll's output.
+// On a server where none of them finds anything to do, the two run the same
+// statements but for the idx_attr_le back-fills: TestRenderAll_MatchesApply
+// runs ApplyWithConfig against a recording conn reporting such a server and
+// asserts the recorded statements, without the back-fills, equal RenderAll's
+// output.
 func RenderAll(cfg Config, signals []Signal) ([]string, error) {
 	cfg = cfg.withDefaults()
 	// Validate eagerly — before the empty-signals short-circuit — so a
@@ -1072,6 +1080,7 @@ func applySignal(ctx context.Context, conn driver.Conn, cfg Config, s Signal) ([
 		return nil, err
 	}
 	var check *metricNameReconcile
+	var leIndex leIndexApply
 	for i, stmt := range plan.stmts {
 		if i == plan.checkAt && plan.metricNameCheck != nil {
 			check = plan.metricNameCheck.begin(ctx, conn, cfg)
@@ -1096,6 +1105,15 @@ func applySignal(ctx context.Context, conn driver.Conn, cfg Config, s Signal) ([
 				return nil, fmt.Errorf("ddl: inspect logs body text index: %w", probeErr)
 			}
 			if hasTextIndex {
+				continue
+			}
+		}
+		if s == Metrics {
+			handled, err := leIndex.exec(ctx, conn, physicalTableConfig(cfg, Metrics), plan.altered(i), stmt)
+			if err != nil {
+				return nil, fmt.Errorf("ddl: exec %s: %w", s, err)
+			}
+			if handled {
 				continue
 			}
 		}
@@ -1383,6 +1401,12 @@ func planSignal(cfg Config, s Signal) (signalPlan, error) {
 		// indexing it would add write-path cost the read side never spends.
 		for _, table := range []string{cfg.Tables.MetricsSum, cfg.Tables.MetricsHistogram} {
 			plan.add(table, renderAddTemporalityIndex(cfg, table))
+		}
+		// The stored-`le` index (le_index.go) goes on every merge()-unioned
+		// metrics table. applySignal follows an ADD INDEX that added the
+		// index with the MATERIALIZE INDEX that back-fills it.
+		for _, table := range leIndexTables(cfg) {
+			plan.add(table, renderAddLeIndex(cfg, table))
 		}
 		// The DELTA-prefix aggregate table + its materialized view (cerberus
 		// issue #2389) are entirely opt-in and entirely cerberus-authored — no

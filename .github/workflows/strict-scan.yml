@@ -305,6 +305,16 @@ jobs:
         if: matrix.shard == 'handlers'
         run: just nan-extremes-sort-integration
 
+      # The schema apply adds the stored-`le` skip index and queues its
+      # backfill; the index serves a table only once the backfill is done,
+      # and histogram_quantile over a plain-named metric with no `le` reads
+      # no row before or after. Pinned on the supported floor (26.3) and on
+      # a 26.8 build. See
+      # internal/api/prom/handler_stored_le_index_realch_integration_test.go.
+      - name: Run stored-le index pins (real ClickHouse)
+        if: matrix.shard == 'handlers'
+        run: just stored-le-index-integration
+
       # TestHistogram_RealExporterSchema_Integration provisions the table
       # shapes the REAL upstream clickhouseexporter creates — LowCardinality-
       # keyed attribute maps (Map(LowCardinality(String), String), not the

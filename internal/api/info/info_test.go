@@ -473,6 +473,44 @@ func TestInfo_CatalogViewRefreshNilFuncDefaultsToZero(t *testing.T) {
 	}
 }
 
+// TestInfo_LeIndexBackfillsPending pins clickhouse.leIndexBackfillsPending:
+// the reader's tables verbatim, and an empty array, never null, when the
+// reader reports none (nil) or is unwired.
+func TestInfo_LeIndexBackfillsPending(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		reader func() []string
+		want   string
+	}{
+		{name: "unwired", want: `[]`},
+		{name: "nil_list", reader: func() []string { return nil }, want: `[]`},
+		{name: "tables", reader: func() []string { return []string{"otel_metrics_gauge", "otel_metrics_sum"} }, want: `["otel_metrics_gauge","otel_metrics_sum"]`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := New(Options{Snapshot: baseSnapshot(), LeIndexBackfillsPending: tt.reader})
+			mux := http.NewServeMux()
+			h.Mount(mux)
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/info", nil))
+			var body struct {
+				ClickHouse struct {
+					LeIndexBackfillsPending  json.RawMessage `json:"leIndexBackfillsPending"`
+					MetricNameRetypesPending json.RawMessage `json:"metricNameRetypesPending"`
+				} `json:"clickhouse"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode /info body: %v (body=%q)", err, rec.Body.String())
+			}
+			if got := string(body.ClickHouse.LeIndexBackfillsPending); got != tt.want {
+				t.Errorf("clickhouse.leIndexBackfillsPending = %s; want %s", got, tt.want)
+			}
+			if got := string(body.ClickHouse.MetricNameRetypesPending); got != `[]` {
+				t.Errorf("clickhouse.metricNameRetypesPending = %s; want the unwired []", got)
+			}
+		})
+	}
+}
+
 // TestInfo_MetricNameRetypesPending pins clickhouse.metricNameRetypesPending:
 // the reader's tables verbatim, and an empty array, never null, when the
 // reader reports none (nil) or is unwired.
