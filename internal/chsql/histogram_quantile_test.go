@@ -88,7 +88,7 @@ func TestHistogramQuantileValueFrag_PhiExprGating(t *testing.T) {
 
 	t.Run("signed ladder: bisecting fold, no scan", func(t *testing.T) {
 		t.Parallel()
-		sql := render(&chplan.HistogramQuantile{Phi: 0.5, BucketCountsCumulative: true, BucketCountsSigned: true})
+		sql := render(&chplan.HistogramQuantile{Phi: 0.5, BucketCountsSigned: true})
 		if !strings.Contains(sql, bisect) {
 			t.Errorf("a signed ladder must search with the bisecting fold (histogram_quantile.go:`func (w hqClassicWriters) rankSearch`'s guard flipped?):\n%s", sql)
 		}
@@ -162,57 +162,38 @@ func TestEmitHistogramQuantile_GroupByAliasFallback(t *testing.T) {
 	}
 }
 
-// TestHistogramQuantileValueFrag_EmptyLadderGuardFollowsTheLadder pins the
-// empty-ladder guard of both singular classic kernels by the ladder they
-// read. Over a cumulative ladder the guard is a factor of the value, never
-// the condition of a branch around it: ClickHouse filters every array column
-// a row-dependent `if` branch reads down to that branch's rows, which raised
-// the per-series range quantile of a rate several-fold (#4518). Over
-// per-bucket counts it is the branch chain
-// `if(length(BucketCounts) = 0, nan, if(observations = 0, nan, …))`, whose
-// statement the factor does not improve on (#4529).
-func TestHistogramQuantileValueFrag_EmptyLadderGuardFollowsTheLadder(t *testing.T) {
+// TestHistogramQuantileValueFrag_EmptyLadderGuardIsAFactor pins the
+// empty-ladder guard of both singular classic kernels as a factor of the
+// value, never the condition of a branch around it: ClickHouse filters every
+// array column a row-dependent `if` branch reads down to that branch's rows,
+// which raised the per-series range quantile of a rate several-fold (#4518).
+func TestHistogramQuantileValueFrag_EmptyLadderGuardIsAFactor(t *testing.T) {
 	t.Parallel()
 
-	const (
-		factor   = " * if(`_cerb_hqc_observations` = 0, nan, 1)"
-		branches = "if(length(`BucketCounts`) = 0, nan, if(`_cerb_hqc_observations` = 0, nan, "
-	)
+	const factor = " * if(`_cerb_hqc_observations` = 0, nan, 1)"
 	helpers := hqClassicHelperColumns{observations: hqClassicObservationsColumn}
-	for _, cumulative := range []bool{false, true} {
-		h := &chplan.HistogramQuantile{
-			Phi:                    0.5,
-			BucketCountsColumn:     "BucketCounts",
-			ExplicitBoundsColumn:   "ExplicitBounds",
-			BucketCountsCumulative: cumulative,
+	h := &chplan.HistogramQuantile{
+		Phi:                  0.5,
+		BucketCountsColumn:   "BucketCounts",
+		ExplicitBoundsColumn: "ExplicitBounds",
+	}
+	for name, frag := range map[string]Frag{
+		"interpolating": histogramQuantileValueFrag(h, helpers),
+		"native":        histogramQuantileRankWalkNativeValueFrag(h, helpers),
+	} {
+		sql := renderFragToSQL(frag)
+		if !strings.HasSuffix(sql, factor) {
+			t.Errorf("%s kernel must end in the empty-ladder factor %q:\n%s", name, factor, sql)
 		}
-		for name, frag := range map[string]Frag{
-			"interpolating": histogramQuantileValueFrag(h, helpers),
-			"native":        histogramQuantileRankWalkNativeValueFrag(h, helpers),
-		} {
-			sql := renderFragToSQL(frag)
-			if cumulative {
-				if !strings.HasSuffix(sql, factor) {
-					t.Errorf("%s kernel over a cumulative ladder must end in the empty-ladder factor %q:\n%s", name, factor, sql)
-				}
-				if strings.Contains(sql, "if(`_cerb_hqc_observations` = 0, nan, if") ||
-					strings.Contains(sql, "length(`BucketCounts`) = 0") {
-					t.Errorf("%s kernel over a cumulative ladder branches on an empty ladder:\n%s", name, sql)
-				}
-				continue
-			}
-			if !strings.HasPrefix(sql, branches) {
-				t.Errorf("%s kernel over per-bucket counts must open with the empty-ladder branches %q:\n%s", name, branches, sql)
-			}
-			if strings.Contains(sql, factor) {
-				t.Errorf("%s kernel over per-bucket counts carries the empty-ladder factor:\n%s", name, sql)
-			}
+		if strings.Contains(sql, "if(`_cerb_hqc_observations` = 0, nan, if") ||
+			strings.Contains(sql, "length(`BucketCounts`) = 0") {
+			t.Errorf("%s kernel branches on an empty ladder:\n%s", name, sql)
 		}
 	}
 }
 
 // TestEmitHistogramQuantile_AnswerIsTheKernelSelect pins that both singular
-// classic kernels, over either ladder, answer straight from the SELECT that
+// classic kernels answer straight from the SELECT that
 // computes `Value`: no further stage, such as a singleton ARRAY JOIN over the
 // answer row, sits above it. Such a stage keeps the kernel beneath the range
 // result's series-order sort, which cost the range quantile over a bare
@@ -238,23 +219,20 @@ func TestEmitHistogramQuantile_AnswerIsTheKernelSelect(t *testing.T) {
 		return ok && !strings.Contains(unpacking, "FROM (")
 	}
 	for _, native := range []bool{false, true} {
-		for _, cumulative := range []bool{false, true} {
-			h := rankWalkNativePlan()
-			h.UseNativeQuantileAggregate = native
-			h.BucketCountsCumulative = cumulative
-			sql, _, err := Emit(context.Background(), h)
-			if err != nil {
-				t.Fatalf("native=%v cumulative=%v: Emit: %v", native, cumulative, err)
-			}
-			if !strings.HasPrefix(sql, outer) {
-				t.Errorf("native=%v cumulative=%v: the statement must be the kernel's own SELECT, want prefix %q\nSQL: %s", native, cumulative, outer, sql)
-			}
-			if !native && !answered(sql) {
-				t.Errorf("native=%v cumulative=%v: the kernel's SELECT must compute Value over its staged helpers\nSQL: %s", native, cumulative, sql)
-			}
-			if strings.Contains(sql, "arrayJoin([(`AttrsAlias`") {
-				t.Errorf("native=%v cumulative=%v: the answer row passes through a singleton ARRAY JOIN\nSQL: %s", native, cumulative, sql)
-			}
+		h := rankWalkNativePlan()
+		h.UseNativeQuantileAggregate = native
+		sql, _, err := Emit(context.Background(), h)
+		if err != nil {
+			t.Fatalf("native=%v: Emit: %v", native, err)
+		}
+		if !strings.HasPrefix(sql, outer) {
+			t.Errorf("native=%v: the statement must be the kernel's own SELECT, want prefix %q\nSQL: %s", native, outer, sql)
+		}
+		if !native && !answered(sql) {
+			t.Errorf("native=%v: the kernel's SELECT must compute Value over its staged helpers\nSQL: %s", native, sql)
+		}
+		if strings.Contains(sql, "arrayJoin([(`AttrsAlias`") {
+			t.Errorf("native=%v: the answer row passes through a singleton ARRAY JOIN\nSQL: %s", native, sql)
 		}
 	}
 }

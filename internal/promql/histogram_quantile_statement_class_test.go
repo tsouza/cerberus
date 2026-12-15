@@ -23,8 +23,10 @@ var (
 // hqClassStep is the range cases' evaluation step.
 const hqClassStep = time.Minute
 
-// The empty-ladder guards hqClassicWriters.emptyLadderNaN renders, as the
-// classic kernel's SQL spells them.
+// hqClassFactorGuard is the empty-ladder guard hqClassicWriters.emptyLadderNaN
+// renders, as the classic kernel's SQL spells it; hqClassBranchGuard is the
+// row-dependent branch chain it replaces, which #4518 measured at several
+// times the factor's peak memory.
 const (
 	hqClassBranchGuard = "if(length(`BucketCounts`) = 0, nan, if(`_cerb_hqc_observations` = 0, nan, "
 	hqClassFactorGuard = " * if(`_cerb_hqc_observations` = 0, nan, 1)"
@@ -39,41 +41,34 @@ const hqClassOutputBoundary = "_cerb_histogram_output"
 // fan-out and the native rate lowerer (the one a server with the ts_grid
 // functions boots with), and pins each statement's class:
 //
-//   - every classic shape here feeds the kernel a cumulative ladder (a bare
-//     bucket selector and a selector that names no bucket metric, whose
-//     rungs each take their own newest sample; the per-series quantile of a
-//     rate, whose memory the factor bounds; and the layout merge of an
-//     aggregation by `le`), so each guards the empty ladder with the factor,
-//     never the branch chain the kernel renders over per-bucket counts;
+//   - each guards the empty ladder with the factor, never the branch chain
+//     (a bare bucket selector and a selector that names no bucket metric,
+//     whose rungs each take their own newest sample; the per-series
+//     quantile of a rate, whose memory the factor bounds; and the layout
+//     merge of an aggregation by `le`);
 //   - no classic statement hands its answer up through a singleton ARRAY
 //     JOIN, which bounded nothing the factor had not already bounded and
 //     cost every statement a pipeline stage.
 func TestHistogramQuantileStatementClass(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		query      string
-		cumulative bool
-	}{
-		{query: `histogram_quantile(0.5, http_server_request_duration_bucket{method="GET"})`, cumulative: true},
-		{query: `histogram_quantile(0.5, http_server_request_duration_bucket)`, cumulative: true},
-		{query: `histogram_quantile(0.9, sum by (le) (http_server_request_duration_bucket))`, cumulative: true},
-		{query: `histogram_quantile(0.9, http_requests_total)`, cumulative: true},
-		{query: `histogram_quantile(0.9, rate(http_server_request_duration_bucket{method="GET"}[5m]))`, cumulative: true},
-		{query: `histogram_quantile(0.9, rate(http_server_request_duration_bucket[5m]))`, cumulative: true},
-		{query: `histogram_quantile(0.9, rate(http_requests_total[5m]))`, cumulative: true},
-		{query: `histogram_quantile(0.9, sum by (le) (rate(http_requests_total[5m])))`, cumulative: true},
+	for _, query := range []string{
+		`histogram_quantile(0.5, http_server_request_duration_bucket{method="GET"})`,
+		`histogram_quantile(0.5, http_server_request_duration_bucket)`,
+		`histogram_quantile(0.9, sum by (le) (http_server_request_duration_bucket))`,
+		`histogram_quantile(0.9, http_requests_total)`,
+		`histogram_quantile(0.9, rate(http_server_request_duration_bucket{method="GET"}[5m]))`,
+		`histogram_quantile(0.9, rate(http_server_request_duration_bucket[5m]))`,
+		`histogram_quantile(0.9, rate(http_requests_total[5m]))`,
+		`histogram_quantile(0.9, sum by (le) (rate(http_requests_total[5m])))`,
 	} {
 		for _, mode := range []hqClassMode{hqClassInstant, hqClassRangeFanout, hqClassRangeNative} {
-			t.Run(string(mode)+" "+tc.query, func(t *testing.T) {
+			t.Run(string(mode)+" "+query, func(t *testing.T) {
 				t.Parallel()
-				plan := hqClassLower(t, tc.query, mode)
+				plan := hqClassLower(t, query, mode)
 				quantiles := 0
 				chplan.Walk(plan, func(n chplan.Node) bool {
-					if hq, ok := n.(*chplan.HistogramQuantile); ok {
+					if _, ok := n.(*chplan.HistogramQuantile); ok {
 						quantiles++
-						if hq.BucketCountsCumulative != tc.cumulative {
-							t.Errorf("the quantile reads BucketCountsCumulative=%v; want %v", hq.BucketCountsCumulative, tc.cumulative)
-						}
 					}
 					return true
 				})
@@ -84,12 +79,8 @@ func TestHistogramQuantileStatementClass(t *testing.T) {
 				if strings.Contains(sql, hqClassOutputBoundary) {
 					t.Errorf("the statement hands the answer up through a singleton ARRAY JOIN (%s)\nSQL: %s", hqClassOutputBoundary, sql)
 				}
-				want, unwanted := hqClassBranchGuard, hqClassFactorGuard
-				if tc.cumulative {
-					want, unwanted = hqClassFactorGuard, hqClassBranchGuard
-				}
-				if !strings.Contains(sql, want) || strings.Contains(sql, unwanted) {
-					t.Errorf("the kernel's empty-ladder guard: want %q and not %q\nSQL: %s", want, unwanted, sql)
+				if !strings.Contains(sql, hqClassFactorGuard) || strings.Contains(sql, hqClassBranchGuard) {
+					t.Errorf("the kernel's empty-ladder guard: want %q and not %q\nSQL: %s", hqClassFactorGuard, hqClassBranchGuard, sql)
 				}
 			})
 		}

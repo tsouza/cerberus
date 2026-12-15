@@ -134,68 +134,60 @@ func TestLower_HistogramQuantile_OverAggregation(t *testing.T) {
 	mergeAggs := []string{"groupArray", "groupArray"}
 
 	cases := []struct {
-		name           string
-		query          string
-		wantPhi        float64
-		wantAgg        bool
-		wantAggFuncs   []string
-		wantCumulative bool
+		name         string
+		query        string
+		wantPhi      float64
+		wantAgg      bool
+		wantAggFuncs []string
 	}{
 		{
-			name:           "sum by(le) over rate",
-			query:          `histogram_quantile(0.95, sum by(le) (rate(http_server_request_duration[5m])))`,
-			wantPhi:        0.95,
-			wantAgg:        true,
-			wantAggFuncs:   mergeAggs,
-			wantCumulative: true,
+			name:         "sum by(le) over rate",
+			query:        `histogram_quantile(0.95, sum by(le) (rate(http_server_request_duration[5m])))`,
+			wantPhi:      0.95,
+			wantAgg:      true,
+			wantAggFuncs: mergeAggs,
 		},
 		{
-			name:           "sum by(le, job) over rate",
-			query:          `histogram_quantile(0.99, sum by(le, job) (rate(http_server_request_duration[5m])))`,
-			wantPhi:        0.99,
-			wantAgg:        true,
-			wantAggFuncs:   mergeAggs,
-			wantCumulative: true,
+			name:         "sum by(le, job) over rate",
+			query:        `histogram_quantile(0.99, sum by(le, job) (rate(http_server_request_duration[5m])))`,
+			wantPhi:      0.99,
+			wantAgg:      true,
+			wantAggFuncs: mergeAggs,
 		},
 		{
-			name:           "sum without over rate",
-			query:          `histogram_quantile(0.5, sum without(instance) (rate(http_server_request_duration[5m])))`,
-			wantPhi:        0.5,
-			wantAgg:        true,
-			wantAggFuncs:   mergeAggs,
-			wantCumulative: true,
+			name:         "sum without over rate",
+			query:        `histogram_quantile(0.5, sum without(instance) (rate(http_server_request_duration[5m])))`,
+			wantPhi:      0.5,
+			wantAgg:      true,
+			wantAggFuncs: mergeAggs,
 		},
 		{
-			name:           "max by(le) over rate",
-			query:          `histogram_quantile(0.5, max by(le) (rate(http_server_request_duration[5m])))`,
-			wantPhi:        0.5,
-			wantAgg:        true,
-			wantAggFuncs:   mergeAggs,
-			wantCumulative: true,
+			name:         "max by(le) over rate",
+			query:        `histogram_quantile(0.5, max by(le) (rate(http_server_request_duration[5m])))`,
+			wantPhi:      0.5,
+			wantAgg:      true,
+			wantAggFuncs: mergeAggs,
 		},
 		{
-			name:           "count by(le) over rate",
-			query:          `histogram_quantile(0.5, count by(le) (rate(http_server_request_duration[5m])))`,
-			wantPhi:        0.5,
-			wantAgg:        true,
-			wantAggFuncs:   mergeAggs,
-			wantCumulative: true,
+			name:         "count by(le) over rate",
+			query:        `histogram_quantile(0.5, count by(le) (rate(http_server_request_duration[5m])))`,
+			wantPhi:      0.5,
+			wantAgg:      true,
+			wantAggFuncs: mergeAggs,
 		},
 		{
-			name:           "bare rate (no sum wrapper)",
-			query:          `histogram_quantile(0.5, rate(http_server_request_duration[5m]))`,
-			wantPhi:        0.5,
-			wantAgg:        true,
-			wantAggFuncs:   mergeAggs,
-			wantCumulative: true,
+			name:         "bare rate (no sum wrapper)",
+			query:        `histogram_quantile(0.5, rate(http_server_request_duration[5m]))`,
+			wantPhi:      0.5,
+			wantAgg:      true,
+			wantAggFuncs: mergeAggs,
 		},
 		{
-			name:           "increase variant",
-			query:          `histogram_quantile(0.5, sum by(le) (increase(http_server_request_duration[10m])))`,
-			wantPhi:        0.5,
-			wantAgg:        true,
-			wantAggFuncs:   mergeAggs,
-			wantCumulative: true,
+			name:         "increase variant",
+			query:        `histogram_quantile(0.5, sum by(le) (increase(http_server_request_duration[10m])))`,
+			wantPhi:      0.5,
+			wantAgg:      true,
+			wantAggFuncs: mergeAggs,
 		},
 	}
 	for _, tc := range cases {
@@ -262,10 +254,6 @@ func TestLower_HistogramQuantile_OverAggregation(t *testing.T) {
 			// so the layout MUST NOT appear as a grouping key — that
 			// would split one requested series into one output series
 			// per layout.
-			//
-			// The bare-selector path picks the newest row per group with
-			// argMax, so it has a single layout by construction and
-			// carries no merge.
 			if foundAgg != nil {
 				gotAggs := make([]string, 0, len(foundAgg.AggFuncs))
 				for _, f := range foundAgg.AggFuncs {
@@ -280,10 +268,6 @@ func TestLower_HistogramQuantile_OverAggregation(t *testing.T) {
 							s.ExplicitBoundsColumn, foundAgg.GroupBy)
 					}
 				}
-			}
-			if hq.BucketCountsCumulative != tc.wantCumulative {
-				t.Errorf("HistogramQuantile.BucketCountsCumulative = %v, want %v",
-					hq.BucketCountsCumulative, tc.wantCumulative)
 			}
 		})
 	}

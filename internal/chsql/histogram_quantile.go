@@ -372,9 +372,7 @@ func histogramQuantileValueFrag(h *chplan.HistogramQuantile, helpers hqClassicHe
 	// short-circuiting to highestBound skips that interpolation and
 	// answers with the raw bound instead of Prometheus's own
 	// bucketQuantile result. cumCount != boundCount is exactly the
-	// "genuine overflow rung present" test: the merged/cumulative path
-	// always appends one (cumCount = boundCount + 1, unaffected by this
-	// change) and so does any canonical per-bucket row.
+	// "genuine overflow rung present" test.
 	//
 	// Nested inside the else: upstream's `b == 0 && buckets[0].UpperBound
 	// <= 0` short-circuit. The interpolation below assumes the first
@@ -516,13 +514,9 @@ type hqClassicWriters struct {
 	idx           func() Frag
 	cumAt         func(offsetMinusOne bool) Frag
 	boundAt       func(offsetMinusOne bool) Frag
-	lengthBC      func() Frag
 	boundCount    func() Frag
 	cumCount      func() Frag
 
-	// cumulative mirrors h.BucketCountsCumulative: the ladder the writers
-	// read is the input itself, not arrayCumSum of per-bucket counts.
-	cumulative bool
 	// signed is h.BucketCountsSigned: the ladder's rungs may be negative
 	// or NaN.
 	signed bool
@@ -541,15 +535,15 @@ type hqClassicWriters struct {
 func newHQClassicWriters(h *chplan.HistogramQuantile, helpers hqClassicHelperColumns) hqClassicWriters {
 	bc := h.BucketCountsColumn
 	eb := h.ExplicitBoundsColumn
-	w := hqClassicWriters{cumulative: h.BucketCountsCumulative, signed: h.BucketCountsSigned, computed: h.PhiExpr != nil}
+	w := hqClassicWriters{signed: h.BucketCountsSigned, computed: h.PhiExpr != nil}
 	if h.Fraction != nil {
 		_, _, lowerLit := hqScalar(h.Fraction.Lower)
 		_, _, upperLit := hqScalar(h.Fraction.Upper)
 		w.computed = !lowerLit || !upperLit
 	}
 
-	// BucketCounts is Array(UInt64) in the OTel-CH schema; arraySum /
-	// arrayCumSum on it return UInt64. The downstream linear-interpolation
+	// BucketCounts is Array(UInt64) in the OTel-CH schema, and a ladder a
+	// producer cumulates from it stays UInt64. The downstream linear-interpolation
 	// arithmetic mixes those with Float64 ExplicitBounds and the `0.0`
 	// edge-case literals, which CH rejects with NO_COMMON_TYPE
 	// ("some are integers and some are floating point"). Cast BucketCounts
@@ -562,9 +556,6 @@ func newHQClassicWriters(h *chplan.HistogramQuantile, helpers hqClassicHelperCol
 		}
 		return Call("arrayMap", Lambda1("x", Call("toFloat64", BareIdent("x"))), Col(bc))
 	}
-	// length(BucketCounts) reads the raw column directly: it is the
-	// "row carries no buckets at all" test, and the cast preserves length.
-	w.lengthBC = func() Frag { return Call("length", Col(bc)) }
 	w.boundCount = func() Frag { return Call("length", Col(eb)) }
 	w.cumCount = func() Frag { return Call("length", w.buckets()) }
 
@@ -603,21 +594,12 @@ func newHQClassicWriters(h *chplan.HistogramQuantile, helpers hqClassicHelperCol
 		return Call("arrayFilter", Lambda2("b", "k", BareIdent("k")), Col(eb), w.keptBoundMask())
 	}
 
-	// ladder is the coalesced cumulative ladder, before any repair.
-	//
-	// Over a cumulative ladder (h.BucketCountsCumulative) a run of equal
-	// bounds is one rung holding the SUM of the run's counts, as
+	// ladder is the coalesced cumulative ladder, before any repair. A run
+	// of equal bounds is one rung holding the SUM of the run's counts, as
 	// coalesceBuckets adds them: each is a separate cumulative sample
 	// (`le="1"` and `le="1.0"` are two series of the same bound). The sum
 	// is a left fold from the run's first count, coalesceBuckets' own
 	// order of additions.
-	//
-	// Over per-bucket counts the ladder is arrayCumSum of the row's own
-	// buckets and a run keeps its first rung. A repeated bound there is one
-	// layout entry listed twice, not two samples: the duplicate interval's
-	// mass is carried into the next distinct rung, which is how the
-	// row's bucket series reach Prometheus. Duplicate-free input (every
-	// real producer) keeps every index, so either form is the plain ladder.
 	w.ladder = func() Frag {
 		if helpers.ladder != "" {
 			return Col(helpers.ladder)
@@ -628,21 +610,14 @@ func newHQClassicWriters(h *chplan.HistogramQuantile, helpers hqClassicHelperCol
 		tail := func(ladder Frag) Frag {
 			return Call("arraySlice", padded(ladder), Add(w.boundCount(), InlineLit(1)))
 		}
-		if h.BucketCountsCumulative {
-			const runParam, accParam, countParam = "_cerb_hqc_run", "_cerb_hqc_sum", "_cerb_hqc_count"
-			paired := Call("arraySlice", padded(w.buckets()), InlineLit(1), w.boundCount())
-			runs := Call("arraySplit", Lambda2("c", "k", BareIdent("k")), paired, w.keptBoundMask())
-			run := BareIdent(runParam)
-			sum := Call("arrayFold",
-				Lambda2(accParam, countParam, Add(BareIdent(accParam), BareIdent(countParam))),
-				Call("arrayPopFront", run), Subscript(run, InlineLit(1)))
-			return Call("arrayConcat", Call("arrayMap", Lambda1(runParam, sum), runs), tail(w.buckets()))
-		}
-		cum := Call("arrayCumSum", w.buckets())
-		overflow := Call("arrayWithConstant",
-			Call("greatest", Sub(w.cumCount(), w.boundCount()), InlineLit(0)), InlineLit(1))
-		keptCum := Call("arrayConcat", w.keptBoundMask(), overflow)
-		return Call("arrayFilter", Lambda2("c", "k", BareIdent("k")), padded(cum), keptCum)
+		const runParam, accParam, countParam = "_cerb_hqc_run", "_cerb_hqc_sum", "_cerb_hqc_count"
+		paired := Call("arraySlice", padded(w.buckets()), InlineLit(1), w.boundCount())
+		runs := Call("arraySplit", Lambda2("c", "k", BareIdent("k")), paired, w.keptBoundMask())
+		run := BareIdent(runParam)
+		sum := Call("arrayFold",
+			Lambda2(accParam, countParam, Add(BareIdent(accParam), BareIdent(countParam))),
+			Call("arrayPopFront", run), Subscript(run, InlineLit(1)))
+		return Call("arrayConcat", Call("arrayMap", Lambda1(runParam, sum), runs), tail(w.buckets()))
 	}
 
 	// cum is the ladder the kernel reads: the coalesced ladder repaired by
@@ -915,40 +890,24 @@ func hqPrefixMax(ladder Frag) Frag {
 
 // emptyLadderNaN answers NaN for a histogram with no observations, as
 // Prometheus's bucketQuantile does, and value otherwise. A row with no
-// buckets at all is one of them: its per-bucket sum is 0, and its cumulative
-// ladder is empty or zero-padded to the bounds' length, so its top rung reads
-// 0 too.
+// buckets at all is one of them: its ladder is empty or zero-padded to the
+// bounds' length, so its top rung reads 0 too.
 //
-// The guard takes one of two forms, by the ladder the kernel reads. Both
-// answer the same values, signed zeros, infinities and NaN included.
-//
-// Over a cumulative ladder (h.BucketCountsCumulative) it renders
-// `value * if(observations = 0, nan, 1)`. Multiplying by 1 returns value
-// unchanged and multiplying by NaN gives NaN. Every operand value reads is
-// defined on an empty or all-zero ladder: array subscripts past the end read
-// 0, the float divisions give NaN or an infinity, and the ladder is padded to
-// the bounds' length; the rank-walk kernel sizes the native aggregate's
-// counts by that padded ladder, so its two arrays stay aligned on such a row
-// too (histogramQuantileRankWalkNativeValueFrag). The
-// guard stays out of any branch condition because of what ClickHouse does
-// with a row-dependent `if`: it evaluates the branch for only the rows its
-// mask selects, and filters every array column that branch reads down to
-// those rows first. Over the per-series range quantile of a rate, whose
-// ladder is cumulative, the branch form
+// The guard renders `value * if(observations = 0, nan, 1)`. Multiplying by 1
+// returns value unchanged and multiplying by NaN gives NaN, signed zeros,
+// infinities and NaN included. Every operand value reads is defined on an
+// empty or all-zero ladder: array subscripts past the end read 0, the float
+// divisions give NaN or an infinity, and the ladder is padded to the bounds'
+// length; the rank-walk kernel sizes the native aggregate's counts by that
+// padded ladder, so its two arrays stay aligned on such a row too
+// (histogramQuantileRankWalkNativeValueFrag). The guard stays out of any
+// branch condition because of what ClickHouse does with a row-dependent
+// `if`: it evaluates the branch for only the rows its mask selects, and
+// filters every array column that branch reads down to those rows first.
+// Over the per-series range quantile of a rate, the branch form
 // `if(length(BucketCounts) = 0, nan, if(observations = 0, nan, value))`
 // peaked at 815 MiB on 26.3.17.56 and 824 MiB on 26.8.36.3, against 173 and
 // 165 MiB as a factor (https://github.com/tsouza/cerberus/issues/4518).
-//
-// Over per-bucket counts it renders that branch form,
-// `if(length(BucketCounts) = 0, nan, if(observations = 0, nan, value))`.
-// There the factor bounds nothing: the range quantile over a bare bucket
-// selector peaked at 365.5 MiB with the branches against 367.9 MiB with the
-// factor on 26.3.17.56, and 360.6 against 362.3 MiB on 26.8.36.3, and the
-// branch form is the statement these shapes have always run
-// (https://github.com/tsouza/cerberus/issues/4529).
 func (w hqClassicWriters) emptyLadderNaN(nan, value Frag) Frag {
-	if w.cumulative {
-		return Mul(value, If(Eq(w.observations(), InlineLit(0)), nan, InlineLit(1)))
-	}
-	return If(Eq(w.lengthBC(), InlineLit(0)), nan, If(Eq(w.observations(), InlineLit(0)), nan, value))
+	return Mul(value, If(Eq(w.observations(), InlineLit(0)), nan, InlineLit(1)))
 }

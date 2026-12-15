@@ -17,20 +17,18 @@ package chplan
 // IR contract:
 //
 //   - Input produces rows that surface BucketCountsColumn and
-//     ExplicitBoundsColumn as Array columns (typically a Scan or Filter
-//     over the classic-histogram table; for `sum by(...)` aggregation,
-//     a chplan.Aggregate that element-wise-sums the arrays via
-//     `sumForEach` and groups by GroupBy).
-//   - BucketCountsColumn is PER-BUCKET by default, and the emitter
-//     cumulates it itself with arrayCumSum. BucketCountsCumulative flips
-//     the contract for Inputs that already carry a per-`le` ladder — see
-//     its own doc.
-//   - Whatever the input mode, the emitter prepares the ladder the way
-//     Prometheus's BucketQuantile does (promql/quantile.go): it coalesces
-//     equal bounds, then applies ensureMonotonicAndIgnoreSmallDeltas's
-//     monotonic repair (without its relative 1e-12 tolerance, #4217) and
-//     reads the observation total off the repaired top rung. A producer hands over its ladder as it is: per-bucket
-//     counts that went negative through a rate, a merged ladder whose
+//     ExplicitBoundsColumn as Array columns.
+//   - BucketCountsColumn holds the CUMULATIVE per-`le` ladder (Prometheus's
+//     own bucket representation): one count per ExplicitBounds entry plus
+//     the trailing +Inf rung. A run of equal bounds is one bucket holding
+//     the SUM of the run's counts, as Prometheus's coalesceBuckets adds
+//     them (`le="1"` and `le="1.0"` are two series of one bucket).
+//   - The emitter prepares the ladder the way Prometheus's BucketQuantile
+//     does (promql/quantile.go): it coalesces equal bounds, then applies
+//     ensureMonotonicAndIgnoreSmallDeltas's monotonic repair (without its
+//     relative 1e-12 tolerance, #4217) and reads the observation total off
+//     the repaired top rung. A producer hands over its ladder as it is:
+//     rungs that went negative through a rate, a merged ladder whose
 //     independently folded rungs dip, and float-evaluated rungs all reach
 //     the repair. A ladder without its +Inf rung reaches the node as one
 //     with no observations (empty arrays), which the emitter answers NaN.
@@ -59,28 +57,10 @@ type HistogramQuantile struct {
 	BucketCountsColumn   string
 	ExplicitBoundsColumn string
 
-	// BucketCountsCumulative declares that BucketCountsColumn already
-	// holds the CUMULATIVE per-`le` ladder (Prometheus's own bucket
-	// representation) rather than per-bucket counts, so the emitter must
-	// not arrayCumSum it and must read the observation total off the
-	// ladder's top rung instead of summing the array.
-	//
-	// The classic-histogram bucket-layout merge sets this: folding rows
-	// whose ExplicitBounds differ is only well-defined in the cumulative
-	// domain (a per-bucket count means nothing without the layout it was
-	// measured against), so the merge projection emits a ladder over the
-	// union of bounds. A run of equal bounds in a cumulative ladder is
-	// one bucket holding the SUM of the run's counts, as Prometheus's
-	// coalesceBuckets adds them (`le="1"` and `le="1.0"` are two series of
-	// one bucket); in a per-bucket array it is one layout entry listed
-	// twice, and the run keeps its first rung.
-	BucketCountsCumulative bool
-
-	// BucketCountsSigned declares that the cumulative ladder holds
-	// evaluated float samples — the `le`-labelled samples of an ordinary
-	// float expression, reassembled per series — whose counts may be
-	// negative or NaN (`delta`, `deriv`, negation, `0 / 0`, …). Only
-	// meaningful with BucketCountsCumulative. The emitter's own kernel
+	// BucketCountsSigned declares that the ladder holds evaluated float
+	// samples — the `le`-labelled samples of an ordinary float expression,
+	// reassembled per series — whose counts may be negative or NaN
+	// (`delta`, `deriv`, negation, `0 / 0`, …). The emitter's own kernel
 	// answers such a ladder as Prometheus's BucketQuantile does; the
 	// lowering keeps it off ClickHouse's native rank walk
 	// (UseNativeQuantileAggregate), whose linear scan parts from
@@ -164,7 +144,6 @@ func (h *HistogramQuantile) Equal(other Node) bool {
 	if h.Phi != o.Phi ||
 		h.BucketCountsColumn != o.BucketCountsColumn ||
 		h.ExplicitBoundsColumn != o.ExplicitBoundsColumn ||
-		h.BucketCountsCumulative != o.BucketCountsCumulative ||
 		h.BucketCountsSigned != o.BucketCountsSigned ||
 		h.MetricNameColumn != o.MetricNameColumn ||
 		h.AttributesColumn != o.AttributesColumn ||

@@ -28,28 +28,21 @@ import (
 )
 
 // kdLadder is one ladder: ascending finite bounds and, per bound and then
-// for the +Inf bucket, a count — cumulative or per-bucket as the table it
-// is stored in says.
+// for the +Inf bucket, a cumulative count.
 type kdLadder struct {
 	bounds []float64
 	counts []float64
 }
 
 // kdBuckets is l as Prometheus's bucket functions read it.
-func kdBuckets(l kdLadder, cumulative bool) prom.Buckets {
+func kdBuckets(l kdLadder) prom.Buckets {
 	buckets := make(prom.Buckets, 0, len(l.counts))
-	running := 0.0
 	for i, count := range l.counts {
 		bound := math.Inf(1)
 		if i < len(l.bounds) {
 			bound = l.bounds[i]
 		}
-		if cumulative {
-			running = count
-		} else {
-			running += count
-		}
-		buckets = append(buckets, prom.Bucket{UpperBound: bound, Count: running})
+		buckets = append(buckets, prom.Bucket{UpperBound: bound, Count: count})
 	}
 	return buckets
 }
@@ -147,21 +140,25 @@ func kdRandomLongLadders(r *rand.Rand, n int, withNaN bool) []kdLadder {
 	return ladders
 }
 
-// kdRandomPerBucket draws per-bucket ladders over strictly ascending
-// bounds, as a stored classic histogram holds them.
-func kdRandomPerBucket(r *rand.Rand, n int) []kdLadder {
+// kdRandomStored draws the cumulative ladders of stored classic histograms:
+// per-bucket counts over strictly ascending bounds, cumulated, as the bare
+// selector's ladder hands them over (UInt64 rungs that never dip).
+func kdRandomStored(r *rand.Rand, n int) []kdLadder {
 	const maxFinite, maxCount = 6, 5
 	ladders := make([]kdLadder, 0, n)
 	for range n {
 		finite := r.IntN(maxFinite + 1)
 		l := kdLadder{}
 		bound := float64(r.IntN(3) - 1)
+		running := 0.0
 		for range finite {
 			bound += float64(1 + r.IntN(2))
+			running += float64(r.IntN(maxCount))
 			l.bounds = append(l.bounds, bound)
-			l.counts = append(l.counts, float64(r.IntN(maxCount)))
+			l.counts = append(l.counts, running)
 		}
-		l.counts = append(l.counts, float64(r.IntN(maxCount)))
+		running += float64(r.IntN(maxCount))
+		l.counts = append(l.counts, running)
 		ladders = append(ladders, l)
 	}
 	return ladders
@@ -259,8 +256,8 @@ func kdKernels(nativeEligible bool) []kdKernel {
 }
 
 // TestClassicBucketKernel_DifferentialAgainstPrometheus_ChDB emits the
-// kernel over every ladder — per-bucket, cumulative non-negative as a fold
-// of rates is, and cumulative signed as a float expression's is — for every
+// kernel over every ladder — stored counts, non-negative as a fold of rates
+// is, and signed as a float expression's is — for every
 // kernel, and requires Prometheus's answer for each ladder exactly, NaN for
 // NaN.
 func TestClassicBucketKernel_DifferentialAgainstPrometheus_ChDB(t *testing.T) {
@@ -273,19 +270,19 @@ func TestClassicBucketKernel_DifferentialAgainstPrometheus_ChDB(t *testing.T) {
 	r := rand.New(rand.NewPCG(seedValue, seedValue))
 	signed := append(append(append([]kdLadder(nil), kdFixedCumulative...), kdRandomLadders(r, randomLadders, false)...), kdRandomLongLadders(r, longLadders, true)...)
 	rates := append(kdRandomLadders(r, randomLadders, true), kdRandomLongLadders(r, longLadders, false)...)
-	perBucket := kdRandomPerBucket(r, randomLadders)
+	stored := kdRandomStored(r, randomLadders)
 	kdSeed(t, db, "kd_signed", "Float64", signed)
 	kdSeed(t, db, "kd_rates", "Float64", rates)
-	kdSeed(t, db, "kd_per_bucket", "UInt64", perBucket)
+	kdSeed(t, db, "kd_stored", "UInt64", stored)
 
 	for _, table := range []struct {
-		name               string
-		ladders            []kdLadder
-		cumulative, signed bool
+		name    string
+		ladders []kdLadder
+		signed  bool
 	}{
-		{"kd_per_bucket", perBucket, false, false},
-		{"kd_rates", rates, true, false},
-		{"kd_signed", signed, true, true},
+		{"kd_stored", stored, false},
+		{"kd_rates", rates, false},
+		{"kd_signed", signed, true},
 	} {
 		for _, k := range kdKernels(!table.signed) {
 			t.Run(table.name+"/"+k.name, func(t *testing.T) {
@@ -295,13 +292,12 @@ func TestClassicBucketKernel_DifferentialAgainstPrometheus_ChDB(t *testing.T) {
 					{Name: "ExplicitBounds", Role: chplan.RoleHistogramField, HistogramField: chplan.HistogramFieldExplicitBounds},
 				}
 				h := &chplan.HistogramQuantile{
-					Input:                  &chplan.Scan{Table: table.name, Columns: []string{"Id", "BucketCounts", "ExplicitBounds"}, Roles: roles},
-					BucketCountsColumn:     "BucketCounts",
-					ExplicitBoundsColumn:   "ExplicitBounds",
-					BucketCountsCumulative: table.cumulative,
-					BucketCountsSigned:     table.signed,
-					GroupBy:                []chplan.Expr{&chplan.ColumnRef{Name: "Id"}},
-					GroupByAliases:         []string{"Id"},
+					Input:                &chplan.Scan{Table: table.name, Columns: []string{"Id", "BucketCounts", "ExplicitBounds"}, Roles: roles},
+					BucketCountsColumn:   "BucketCounts",
+					ExplicitBoundsColumn: "ExplicitBounds",
+					BucketCountsSigned:   table.signed,
+					GroupBy:              []chplan.Expr{&chplan.ColumnRef{Name: "Id"}},
+					GroupByAliases:       []string{"Id"},
 				}
 				k.configure(h)
 				query, args, err := chsql.Emit(context.Background(), h)
@@ -322,7 +318,7 @@ func TestClassicBucketKernel_DifferentialAgainstPrometheus_ChDB(t *testing.T) {
 					}
 					seen++
 					l := table.ladders[id]
-					want := k.reference(kdBuckets(l, table.cumulative))
+					want := k.reference(kdBuckets(l))
 					if math.Float64bits(got) != math.Float64bits(want) && !(math.IsNaN(got) && math.IsNaN(want)) {
 						t.Errorf("ladder %d (bounds %v, counts %v): got %v, Prometheus answers %v", id, l.bounds, l.counts, got, want)
 					}

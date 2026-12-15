@@ -38,16 +38,13 @@ func TestEmitHistogramQuantile_MaterialisesEveryArrayWalkOnce(t *testing.T) {
 	// projection contributes are not part of the quantile arithmetic;
 	// this plan has none of them, so every arrayMap counted below belongs
 	// to the quantile itself.
-	newPlan := func(cumulative bool) *chplan.HistogramQuantile {
-		return &chplan.HistogramQuantile{
-			Input:                  classicQuantileTestInput(),
-			Phi:                    0.9,
-			BucketCountsColumn:     "BucketCounts",
-			ExplicitBoundsColumn:   "ExplicitBounds",
-			BucketCountsCumulative: cumulative,
-			GroupBy:                []chplan.Expr{&chplan.ColumnRef{Name: "Attributes"}},
-			GroupByAliases:         []string{"Attributes"},
-		}
+	plan := &chplan.HistogramQuantile{
+		Input:                classicQuantileTestInput(),
+		Phi:                  0.9,
+		BucketCountsColumn:   "BucketCounts",
+		ExplicitBoundsColumn: "ExplicitBounds",
+		GroupBy:              []chplan.Expr{&chplan.ColumnRef{Name: "Attributes"}},
+		GroupByAliases:       []string{"Attributes"},
 	}
 
 	// The monotonic repair's own array walks (hqPrefixMax), each rendered
@@ -61,66 +58,30 @@ func TestEmitHistogramQuantile_MaterialisesEveryArrayWalkOnce(t *testing.T) {
 		repairMaps  = 7
 	)
 
-	cases := []struct {
-		name string
-		// cumulative selects the already-cumulative ladder contract, on
-		// which the emitter neither arrayCumSums nor arraySums.
-		cumulative bool
-		want       map[string]int
-	}{
-		{
-			name:       "per-bucket counts",
-			cumulative: false,
-			want: map[string]int{
-				"arrayFilter(": 2, // coalesced bounds + coalesced ladder
-				// the keep mask extended over the overflow rung.
-				"arrayConcat(": 1,
-				// the ladder + the repair's NaN-run numbering.
-				"arrayCumSum(":     2,
-				"arraySplit(":      0, // a run of equal bounds keeps its first rung
-				"arrayFold(":       0,
-				"arraySum(":        0, // the total is the repaired ladder's top rung
-				"arrayFirstIndex(": 1, // the rank walk
-				"arraySort(":       repairSorts,
-				"arrayFill(":       repairFills,
-				// the coalescing keep mask + the bucket cast.
-				"arrayMap(": 2 + repairMaps,
-			},
-		},
-		{
-			name:       "already-cumulative ladder",
-			cumulative: true,
-			want: map[string]int{
-				"arrayFilter(": 1, // coalesced bounds
-				// the summed runs extended over the overflow rung.
-				"arrayConcat(": 1,
-				"arrayCumSum(": 1, // the repair's NaN-run numbering; the input IS the ladder
-				// the runs of equal bounds.
-				"arraySplit(": 1,
-				// the run sum.
-				"arrayFold(":       1,
-				"arraySum(":        0,
-				"arrayFirstIndex(": 1,
-				"arraySort(":       repairSorts,
-				"arrayFill(":       repairFills,
-				// the coalescing keep mask + the bucket cast + the run sums.
-				"arrayMap(": 3 + repairMaps,
-			},
-		},
+	want := map[string]int{
+		"arrayFilter(": 1, // coalesced bounds
+		// the summed runs extended over the overflow rung.
+		"arrayConcat(": 1,
+		"arrayCumSum(": 1, // the repair's NaN-run numbering; the input IS the ladder
+		// the runs of equal bounds.
+		"arraySplit(": 1,
+		// the run sum.
+		"arrayFold(":       1,
+		"arraySum(":        0, // the total is the repaired ladder's top rung
+		"arrayFirstIndex(": 1, // the rank walk
+		"arraySort(":       repairSorts,
+		"arrayFill(":       repairFills,
+		// the coalescing keep mask + the bucket cast + the run sums.
+		"arrayMap(": 3 + repairMaps,
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			sql, _, err := chsql.Emit(context.Background(), newPlan(tc.cumulative))
-			if err != nil {
-				t.Fatalf("Emit: %v", err)
-			}
-			for fn, want := range tc.want {
-				if got := strings.Count(sql, fn); got != want {
-					t.Errorf("%s occurs %d time(s), want %d — a quantile array walk is being re-derived at its use sites instead of read from its staged column\nsql=%s", fn, got, want, sql)
-				}
-			}
-		})
+	sql, _, err := chsql.Emit(context.Background(), plan)
+	if err != nil {
+		t.Fatalf("Emit: %v", err)
+	}
+	for fn, n := range want {
+		if got := strings.Count(sql, fn); got != n {
+			t.Errorf("%s occurs %d time(s), want %d — a quantile array walk is being re-derived at its use sites instead of read from its staged column\nsql=%s", fn, got, n, sql)
+		}
 	}
 }

@@ -45,8 +45,8 @@ import (
 // each bound keeps its newest row's count, then kept by liveness and by the
 // selector's `le` matchers.
 //
-// The output is the cumulative ladder (HistogramQuantile's
-// BucketCountsCumulative contract): the finite bounds as ExplicitBounds and
+// The output is the cumulative ladder (chplan.HistogramQuantile's
+// BucketCountsColumn contract): the finite bounds as ExplicitBounds and
 // one cumulative count per bound plus the trailing +Inf rung, which is the
 // row's total, as readSeededClassicHistograms flattens it. Rungs taken from
 // different rows can dip; the kernel's monotonic repair lifts them

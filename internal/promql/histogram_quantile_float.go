@@ -205,14 +205,13 @@ func lowerHistogramQuantileClassicFloatOverPlan(inner chplan.Node, phi phiArg, s
 	}
 
 	hq := &chplan.HistogramQuantile{
-		Input:                  reshaped,
-		Phi:                    phi.lit,
-		PhiExpr:                phi.expr,
-		Fraction:               phi.fraction,
-		BucketCountsColumn:     s.BucketCountsColumn,
-		ExplicitBoundsColumn:   s.ExplicitBoundsColumn,
-		BucketCountsCumulative: true,
-		BucketCountsSigned:     bool(sign),
+		Input:                reshaped,
+		Phi:                  phi.lit,
+		PhiExpr:              phi.expr,
+		Fraction:             phi.fraction,
+		BucketCountsColumn:   s.BucketCountsColumn,
+		ExplicitBoundsColumn: s.ExplicitBoundsColumn,
+		BucketCountsSigned:   bool(sign),
 		GroupBy: []chplan.Expr{
 			&chplan.ColumnRef{Name: s.AttributesColumn},
 			&chplan.ColumnRef{Name: s.TimestampColumn},
@@ -332,9 +331,8 @@ func hqFloatFiniteBoundsExpr() chplan.Expr {
 // A ladder without one fails the same way the array-domain `le`
 // restriction fails it — by collapsing BucketCounts to an empty array,
 // whose ladder holds no observations. The emitter's empty-ladder guard
-// (hqClassicWriters.emptyLadderNaN) turns that into Prometheus's NaN: this
-// ladder is cumulative (BucketCountsCumulative), so the guard is the
-// factor `value * if(observations = 0, nan, 1)`. That keeps the guard in
+// (hqClassicWriters.emptyLadderNaN) turns that into Prometheus's NaN with
+// the factor `value * if(observations = 0, nan, 1)`. That keeps the guard in
 // the shape of the plan and out of the emitter.
 //
 // Everything else BucketQuantile does to the ladder is the kernel's:

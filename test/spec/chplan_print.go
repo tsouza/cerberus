@@ -783,9 +783,6 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 		default:
 			fmt.Fprintf(b, "%sHistogramQuantile phi=%s", indent, strconv.FormatFloat(v.Phi, 'g', -1, 64))
 		}
-		if v.BucketCountsCumulative {
-			b.WriteString(" cumulative")
-		}
 		if v.BucketCountsSigned {
 			b.WriteString(" signed")
 		}

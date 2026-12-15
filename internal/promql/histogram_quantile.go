@@ -602,13 +602,12 @@ func lowerHistogramQuantileClassicBare(
 	ladder := classicBareLadder(classicBareInstantLayouts(classicBareRows(input, s), s), []string{s.AttributesColumn}, leMatchers, s)
 
 	hq := &chplan.HistogramQuantile{
-		Input:                  ladder,
-		Phi:                    phi.lit,
-		PhiExpr:                phi.expr,
-		Fraction:               phi.fraction,
-		BucketCountsColumn:     s.BucketCountsColumn,
-		ExplicitBoundsColumn:   s.ExplicitBoundsColumn,
-		BucketCountsCumulative: true,
+		Input:                ladder,
+		Phi:                  phi.lit,
+		PhiExpr:              phi.expr,
+		Fraction:             phi.fraction,
+		BucketCountsColumn:   s.BucketCountsColumn,
+		ExplicitBoundsColumn: s.ExplicitBoundsColumn,
 		GroupBy: []chplan.Expr{
 			&chplan.ColumnRef{Name: s.AttributesColumn},
 		},
@@ -1489,13 +1488,12 @@ func lowerHistogramQuantileAgg(shape histogramAggShape, phi phiArg, s schema.Met
 	}, s)
 
 	hq := &chplan.HistogramQuantile{
-		Input:                  rebuilt,
-		Phi:                    phi.lit,
-		PhiExpr:                phi.expr,
-		Fraction:               phi.fraction,
-		BucketCountsColumn:     s.BucketCountsColumn,
-		ExplicitBoundsColumn:   s.ExplicitBoundsColumn,
-		BucketCountsCumulative: true,
+		Input:                rebuilt,
+		Phi:                  phi.lit,
+		PhiExpr:              phi.expr,
+		Fraction:             phi.fraction,
+		BucketCountsColumn:   s.BucketCountsColumn,
+		ExplicitBoundsColumn: s.ExplicitBoundsColumn,
 		GroupBy: []chplan.Expr{
 			&chplan.ColumnRef{Name: s.AttributesColumn},
 		},
@@ -1697,8 +1695,8 @@ func classicBucketMergeShaping(fold classicBucketRungFold, s schema.Metrics) cla
 // reshape wraps a grouped node in the Projects that surface the
 // histogram-row contract (ExplicitBoundsColumn + BucketCountsColumn),
 // carrying `passthrough` through every layer it adds. The BucketCounts it
-// surfaces is a cumulative ladder
-// (chplan.HistogramQuantile.BucketCountsCumulative).
+// surfaces is a cumulative ladder (chplan.HistogramQuantile's
+// BucketCountsColumn contract).
 func (sh classicBucketShaping) reshape(
 	group chplan.Node,
 	passthrough []chplan.Projection,
