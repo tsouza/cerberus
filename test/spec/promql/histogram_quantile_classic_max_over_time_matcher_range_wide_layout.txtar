@@ -1,0 +1,36 @@
+-- query.promql --
+histogram_quantile(0.9, max_over_time(request_latency_bucket{method="GET"}[5m]))
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query_range
+scope: full
+-- range_step --
+5s
+-- seed --
+CREATE TABLE otel_metrics_histogram (
+    MetricName String, Attributes Map(String, String), ResourceAttributes Map(String, String),
+    TimeUnix DateTime64(9), Count UInt64, Sum Float64,
+    BucketCounts Array(UInt64), ExplicitBounds Array(Float64)
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+CREATE TABLE otel_metrics_sum (
+    MetricName String, Attributes Map(String, String), ResourceAttributes Map(String, String),
+    TimeUnix DateTime64(9), Value Float64
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+CREATE TABLE otel_metrics_gauge (
+    MetricName String, Attributes Map(String, String), ResourceAttributes Map(String, String),
+    TimeUnix DateTime64(9), Value Float64
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+INSERT INTO otel_metrics_histogram (MetricName, Attributes, ResourceAttributes, TimeUnix, Count, Sum, BucketCounts, ExplicitBounds)
+SELECT 'request_latency', map('method', if(s % 2 = 0, 'GET', 'POST'), 'pod', toString(s)), map(),
+    toDateTime64('2025-12-31 23:55:15', 9) + toIntervalSecond(15 * t), arraySum(c), toFloat64(arraySum(c)), c,
+    if(s = 0 AND t >= 20, arrayMap(i -> i * 1.5, range(1, 201)), arrayMap(i -> toFloat64(i), range(1, 201)))
+FROM (SELECT intDiv(number, 40) AS s, number % 40 AS t,
+             arrayMap(j -> toUInt64((t * 7 + j * 3 + s * 5) % 11), range(201)) AS c
+      FROM numbers(160));
+-- description --
+The range form of a per-series histogram_quantile over max_over_time under a
+label matcher, on 200-bucket layouts at a 15-second scrape: every five-minute
+window holds twenty samples, and series pod=0 changes its layout halfway
+through, so the windows that straddle the change fold two layouts. Each
+(series, step) window is reduced per layout and the layouts are folded per
+bound, so no window collects its samples' bucket arrays.

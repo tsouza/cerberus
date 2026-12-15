@@ -24,6 +24,14 @@ const (
 	// NULL rather than its type's default when it consumed no row — with
 	// CombIf before it, when no row met the condition.
 	CombOrNull AggCombinator = "OrNull"
+
+	// CombForEach is CH's `-ForEach` combinator: the base aggregate runs
+	// once per array position over the group's array arguments, and the
+	// result is the array of those per-position results — `maxForEach(a)`
+	// is the element-wise maximum of every row's `a`. Its state holds one
+	// base state per position, so it is as large as the longest array the
+	// group saw, not as large as the group.
+	CombForEach AggCombinator = "ForEach"
 )
 
 // AggFunc is one aggregate-function call in an Aggregate node's projection

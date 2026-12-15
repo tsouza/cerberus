@@ -817,6 +817,20 @@ func buildHistogramBucketFanout(
 	// histogram row. No-op (returns rawSide unchanged) when leMatchers is
 	// empty — every non-classic-histogram caller passes nil.
 	rawSide = classicBucketLeRestriction(rawSide, leMatchers, s)
+	return histogramBucketFanoutOver(rawSide, win, userGroupBy, userAliases, aggFuncs, s, ctx)
+}
+
+// histogramBucketFanoutOver is the fan-out of [buildHistogramBucketFanout]
+// over a row set the caller has already filtered and shaped.
+func histogramBucketFanoutOver(
+	rawSide chplan.Node,
+	win histogramWindow,
+	userGroupBy []chplan.Expr,
+	userAliases []string,
+	aggFuncs []chplan.AggFunc,
+	s schema.Metrics,
+	ctx lowerCtx,
+) chplan.Node {
 	fanoutGroupBy := canonicalGroupKeyExprs(userGroupBy, s)
 	rawSide = closeRangeBucketFanoutInput(rawSide, s.TimestampColumn, fanoutGroupBy, aggFuncs)
 
