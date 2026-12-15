@@ -2,7 +2,6 @@ package promql
 
 import (
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/prometheus/prometheus/promql/parser"
@@ -378,9 +377,6 @@ func (c lowerCtx) rangeInstantWindow(rw *chplan.RangeWindow) *chplan.RangeWindow
 	grid := *rw
 	grid.Start, grid.End = c.end.UTC(), c.end.UTC()
 	grid.Step, grid.OuterRange = c.rangeInstantStep, 0
-	// The parameter slices are the window's own to adjust (predict_linear
-	// advances its horizon in place), so the copy owns its own.
-	grid.Scalars, grid.ScalarExprs = slices.Clone(rw.Scalars), slices.Clone(rw.ScalarExprs)
 	return &grid
 }
 

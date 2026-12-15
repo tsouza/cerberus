@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/tools/txtar"
+
 	"github.com/tsouza/cerberus/internal/chplan"
 )
 
@@ -30,5 +32,40 @@ func TestFormatQuerySettings(t *testing.T) {
 	}
 	if again := FormatQuerySettings(plan); again != got {
 		t.Errorf("settings changed between probes:\n%s\n%s", got, again)
+	}
+}
+
+func TestLegacyAnalyzerClause(t *testing.T) {
+	const (
+		stamped   = "-- settings --\nenable_analyzer=0\nenabled_opts=\n"
+		unstamped = "-- settings --\nenabled_opts=\n"
+		// keepsStamp is chDB's own build: neither analyzer-mandatory nor
+		// native-histogram-analyzer-faster.
+		keepsStamp = "26.5.1.1"
+		faster     = "26.8.10.6"
+		mandatory  = "26.9.1.1"
+	)
+	caseOf := func(sections string) *Case { return &Case{archive: txtar.Parse([]byte(sections))} }
+	for _, tc := range []struct {
+		name, sections, version, want string
+	}{
+		{"stamp kept on a build that keeps it", stamped, keepsStamp, " SETTINGS enable_analyzer=0"},
+		{"stamp withheld where the analyzer is faster", stamped, faster, ""},
+		{"stamp withheld where the analyzer is mandatory", stamped, mandatory, ""},
+		{"no recorded stamp", unstamped, keepsStamp, ""},
+		{"no settings section", "-- sql --\nSELECT 1\n", keepsStamp, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := LegacyAnalyzerClause(caseOf(tc.sections), tc.version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("LegacyAnalyzerClause = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if _, err := LegacyAnalyzerClause(caseOf(stamped), "not-a-version"); err == nil {
+		t.Error("LegacyAnalyzerClause accepted an unparseable version")
 	}
 }

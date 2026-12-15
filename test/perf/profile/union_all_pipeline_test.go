@@ -30,7 +30,7 @@ SELECT a FROM (
 	}
 	defer p.Close()
 
-	rec := p.ProfileFixture("test/union_all_pipeline", prep)
+	rec := p.ProfileFixture("test/union_all_pipeline", prep, "")
 	if rec.Err != "" {
 		t.Fatalf("unexpected profile error: %s", rec.Err)
 	}

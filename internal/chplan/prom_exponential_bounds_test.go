@@ -1,10 +1,12 @@
-package promql
+package chplan_test
 
 import (
 	"math"
 	"testing"
 
 	"github.com/prometheus/prometheus/model/histogram"
+
+	"github.com/tsouza/cerberus/internal/chplan"
 )
 
 // Schemas whose bucket bounds the reference defines and a stored
@@ -13,7 +15,7 @@ import (
 // computes a schema below -4 with the same power-of-two rule as -4 to -1.
 const (
 	otelMinScale       = -10
-	referenceMaxSchema = maxExponentialSchema
+	referenceMaxSchema = chplan.MaxExponentialSchema
 	// float64ZeroBoundExponent is the power of two at and below which a
 	// bound rounds to 0: half the smallest subnormal, 2^-1075, ties to
 	// even.
@@ -26,9 +28,9 @@ const (
 // numbers, whose upper bound is +Inf.
 func exponentialIndexRange(schema int32) (first, last int32) {
 	if schema < 0 {
-		return float64ZeroBoundExponent >> -schema, (overflowBoundExponent >> -schema) + 1
+		return float64ZeroBoundExponent >> -schema, (chplan.OverflowBoundExponent >> -schema) + 1
 	}
-	return float64ZeroBoundExponent << schema, (overflowBoundExponent << schema) + 1
+	return float64ZeroBoundExponent << schema, (chplan.OverflowBoundExponent << schema) + 1
 }
 
 // referenceLadder returns the buckets the reference's own iterator reports
@@ -79,7 +81,7 @@ func TestExponentialBucketBound_MatchesReferenceIterator(t *testing.T) {
 		}
 		mismatches := 0
 		for _, b := range buckets {
-			lower, upper := ExponentialBucketBound(b.Index-1, schema), ExponentialBucketBound(b.Index, schema)
+			lower, upper := chplan.ExponentialBucketBound(b.Index-1, schema), chplan.ExponentialBucketBound(b.Index, schema)
 			if math.Float64bits(lower) == math.Float64bits(b.Lower) && math.Float64bits(upper) == math.Float64bits(b.Upper) {
 				continue
 			}
@@ -106,10 +108,10 @@ func TestExponentialBucketBound_NegativeLadderMatchesReference(t *testing.T) {
 		first, last := exponentialIndexRange(schema)
 		for _, span := range [][2]int32{{first, first + edgeBuckets}, {-edgeBuckets, edgeBuckets}, {last - edgeBuckets, last}} {
 			for _, b := range referenceLadder(t, schema, span[0], span[1], true) {
-				if got := -ExponentialBucketBound(b.Index, schema); math.Float64bits(got) != math.Float64bits(b.Lower) {
+				if got := -chplan.ExponentialBucketBound(b.Index, schema); math.Float64bits(got) != math.Float64bits(b.Lower) {
 					t.Errorf("schema %d negative bucket %d: lower %v, reference %v", schema, b.Index, got, b.Lower)
 				}
-				if got := -ExponentialBucketBound(b.Index-1, schema); math.Float64bits(got) != math.Float64bits(b.Upper) {
+				if got := -chplan.ExponentialBucketBound(b.Index-1, schema); math.Float64bits(got) != math.Float64bits(b.Upper) {
 					t.Errorf("schema %d negative bucket %d: upper %v, reference %v", schema, b.Index, got, b.Upper)
 				}
 			}

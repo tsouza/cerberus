@@ -319,8 +319,11 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 		if v.ValueColumn != "" {
 			fmt.Fprintf(b, " value=%s", v.ValueColumn)
 		}
-		if v.PredictLinearSlopeColumn != "" {
-			fmt.Fprintf(b, " predictSlope=%s", v.PredictLinearSlopeColumn)
+		if v.PredictLinearPairsColumn != "" {
+			fmt.Fprintf(b, " predictPairs=%s", v.PredictLinearPairsColumn)
+		}
+		if v.PredictLinearInterceptShift != nil {
+			fmt.Fprintf(b, " predictInterceptShift=%s", printExpr(v.PredictLinearInterceptShift))
 		}
 		if v.TimeShiftMillis != 0 {
 			fmt.Fprintf(b, " timeShiftMillis=%d", v.TimeShiftMillis)
@@ -1317,6 +1320,7 @@ var fnGoNames = map[chplan.Fn]string{
 	chplan.FnTanh:                             "FnTanh",
 	chplan.FnDegrees:                          "FnDegrees",
 	chplan.FnRadians:                          "FnRadians",
+	chplan.FnPromPredictLinearGrid:            "FnPromPredictLinearGrid",
 	chplan.FnAny:                              "FnAny",
 	chplan.FnArgMax:                           "FnArgMax",
 	chplan.FnArgMin:                           "FnArgMin",

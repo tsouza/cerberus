@@ -21,8 +21,8 @@ the portable SQL path. The capabilities:
 - **`timeSeriesDerivToGrid` / `timeSeriesPredictLinearToGrid`**
   (`deriv` / `predict_linear`, ClickHouse 25.8, registry-pinned to the family's
   25.9 floor) — a per-window least-squares fit whose slope is `deriv` and whose
-  `slope*t + intercept` projection is `predict_linear`, retiring the
-  `simpleLinearRegression`/`arrayReduce` fan-out. `predict_linear` threads its
+  `slope*t + intercept` projection is `predict_linear`, in place of the
+  fan-out's Prometheus linearRegression. `predict_linear` threads its
   whole-second horizon `t` as the aggregate's 5th parametric arg; a computed or
   fractional `t` stays on the fan-out. Both aggregates read the samples on a
   millisecond axis (`toDateTime64(ts, 3)`), so window membership and the

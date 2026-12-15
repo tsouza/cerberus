@@ -436,6 +436,7 @@ func runRoundTripSQL(
 	ApplySeed(t, db, rt.Seed)
 
 	query, queryArgs, colCount := prepareSeededQuery(sql, args, rt.Seed)
+	query += chdbAnalyzerClause(t, db, c)
 
 	rows, err := db.Query(query, queryArgs...)
 	if err != nil {
@@ -838,4 +839,24 @@ func infSafe(v any) any {
 		return out
 	}
 	return v
+}
+
+// chdbServerVersion is the chDB build's own version(), read once per process
+// under chdbEngineMu.
+var chdbServerVersion string
+
+// chdbAnalyzerClause returns [LegacyAnalyzerClause] for c on the chDB build db
+// runs, reading that build's version() once per process.
+func chdbAnalyzerClause(t *testing.T, db *sql.DB, c *Case) string {
+	t.Helper()
+	if chdbServerVersion == "" {
+		if err := db.QueryRow("SELECT version()").Scan(&chdbServerVersion); err != nil {
+			t.Fatalf("read chDB version: %v", err)
+		}
+	}
+	clause, err := LegacyAnalyzerClause(c, chdbServerVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return clause
 }

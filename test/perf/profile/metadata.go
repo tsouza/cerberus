@@ -377,7 +377,7 @@ func ProfileMetadataEndpoints() ([]Record, error) {
 			continue
 		}
 		prep := &spec.PreparedRoundTrip{Seed: seed, Query: f.query, Args: f.args}
-		recs = append(recs, p.ProfileFixture(f.id, prep))
+		recs = append(recs, p.ProfileFixture(f.id, prep, ""))
 	}
 	return recs, nil
 }

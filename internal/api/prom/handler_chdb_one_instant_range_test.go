@@ -111,21 +111,23 @@ func TestMixedPrecisionDeriv_PerWindow_ChDB(t *testing.T) {
 	promqlanswer.AssertMixedPrecisionMatchesPrometheus(t, promqlanswer.Serve(t, h.Mount), true, promqlanswer.MillisecondFitDrift)
 }
 
-// TestLargeMagnitudeDeriv_FanoutDrift_ChDB asks the fan-out deriv, instant and
-// range, for the large-magnitude gauges and for the mixed-precision ones, and
-// holds its slope to the measured drift of simpleLinearRegression's fit from
-// Prometheus's (cerberus issue #4820): it fails if the drift grows past
-// promqlanswer.FanoutFitDrift and if it disappears.
-func TestLargeMagnitudeDeriv_FanoutDrift_ChDB(t *testing.T) {
+// TestLargeMagnitudeRegression_FanoutMatchesPrometheus_ChDB asks the fan-out
+// deriv and predict_linear, instant and range, for the large-magnitude gauges
+// near 1e6 and 1e9 and for the mixed-precision ones, whose windows hold a
+// sample half a second past a whole second, and requires the Prometheus
+// engine's answer in every window within the parity oracle's comparison: the
+// fan-out fits the line with Prometheus's own linearRegression arithmetic.
+func TestLargeMagnitudeRegression_FanoutMatchesPrometheus_ChDB(t *testing.T) {
 	client := chclienttest.NewChDB(t)
 	client.Seed(t, promqlanswer.ChDBSeed(slices.Concat(promqlanswer.LargeMagnitudeSeries, promqlanswer.MixedPrecisionSeries)))
 	h := prom.New(client, schema.DefaultOTelMetrics(), nil)
-	h.Lowerers = promql.RangeLowerers{Deriv: promql.FanoutDerivLowerer{}}
+	h.Lowerers = promql.RangeLowerers{Deriv: promql.FanoutDerivLowerer{}, PredictLinear: promql.FanoutPredictLinearLowerer{}}
 	server := promqlanswer.Serve(t, h.Mount)
 	t.Run("large magnitude", func(t *testing.T) {
-		promqlanswer.AssertLargeMagnitudeDrift(t, server, promqlanswer.LargeMagnitudeDeriv, promqlanswer.FanoutFitDrift)
+		promqlanswer.AssertLargeMagnitudeMatchesPrometheus(t, server,
+			slices.Concat(promqlanswer.LargeMagnitudePredictLinear, promqlanswer.LargeMagnitudeDeriv))
 	})
 	t.Run("mixed precision", func(t *testing.T) {
-		promqlanswer.AssertMixedPrecisionMatchesPrometheus(t, server, false, promqlanswer.FanoutFitDrift)
+		promqlanswer.AssertMixedPrecisionExact(t, server, promqlanswer.MixedPrecisionDeriv, promqlanswer.MixedPrecisionPredictLinear)
 	})
 }

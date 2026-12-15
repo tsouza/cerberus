@@ -17,6 +17,7 @@
     "deriv(demo_disk_usage_bytes[15s])",
     "histogram_count(rate({__name__=~\"demo_latency_exp.*\"}[5m]))",
     "histogram_quantile(0.1, sum(rate(demo_shifting_latency_exp_hist[1m])))",
+    "histogram_quantile(0.3, demo_fine_latency_exp_hist)",
     "histogram_sum(demo_memory_usage_bytes)",
     "idelta(demo_cpu_usage_seconds_total[5m] offset 1m)",
     "last_over_time(last_over_time(demo_memory_usage_bytes[5m])[10m:1m])",

@@ -15,6 +15,7 @@
     "day_of_week(avg_over_time({__name__=~\"demo_disk_usage_bytes|demo_disk_total_bytes\"}[1m]))",
     "demo_memory_usage_bytes - time()",
     "demo_memory_usage_bytes < on(instance, job, type) demo_memory_usage_bytes",
+    "histogram_quantile(0.5, demo_fine_latency_exp_hist)",
     "max_over_time(demo_memory_usage_bytes[5m] offset -1m)",
     "max_over_time(demo_memory_usage_bytes[step()*4:step()])",
     "quantile_over_time(0.5, demo_memory_usage_bytes[1m])",

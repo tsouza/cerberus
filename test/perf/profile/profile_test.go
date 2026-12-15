@@ -61,7 +61,7 @@ SELECT id, v FROM (SELECT id, vals FROM arr) ARRAY JOIN vals AS v
 	}
 	defer p.Close()
 
-	rec := p.ProfileFixture("test/array_join", prep)
+	rec := p.ProfileFixture("test/array_join", prep, "")
 	if rec.Err != "" {
 		t.Fatalf("unexpected profile error: %s", rec.Err)
 	}
@@ -120,10 +120,10 @@ SELECT a FROM (SELECT a FROM merge(currentDatabase(), '^iso_(gauge|sum)$'))
 	}
 	defer p.Close()
 
-	if rec := p.ProfileFixture("test/iso_earlier", earlierPrep); rec.Err != "" {
+	if rec := p.ProfileFixture("test/iso_earlier", earlierPrep, ""); rec.Err != "" {
 		t.Fatalf("profile earlier fixture: %s", rec.Err)
 	}
-	rec := p.ProfileFixture("test/iso_later", laterPrep)
+	rec := p.ProfileFixture("test/iso_later", laterPrep, "")
 	if rec.Err != "" {
 		t.Fatalf("profile later fixture: %s", rec.Err)
 	}
@@ -152,7 +152,7 @@ SELECT a FROM flat WHERE a >= 90
 	}
 	defer p.Close()
 
-	rec := p.ProfileFixture("test/flat", prep)
+	rec := p.ProfileFixture("test/flat", prep, "")
 	if rec.Err != "" {
 		t.Fatalf("unexpected profile error: %s", rec.Err)
 	}
@@ -204,7 +204,11 @@ func TestProfileFixture_FoldCostGuardCTEIsMeasured(t *testing.T) {
 			if !strings.Contains(prep.Query, "_rbf_group_") {
 				t.Fatalf("%s no longer emits the fold-cost guard CTE; pick a fixture that does", fixture)
 			}
-			rec := p.ProfileFixture(fixture, prep)
+			settings, err := spec.LegacyAnalyzerClause(c, p.version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := p.ProfileFixture(fixture, prep, settings)
 			if rec.Err != "" {
 				t.Fatalf("profile error: %s", rec.Err)
 			}
@@ -219,6 +223,49 @@ func TestProfileFixture_FoldCostGuardCTEIsMeasured(t *testing.T) {
 			}
 			t.Logf("%s: fan_factor=%.2f scan_rows=%d peak_intermediate=%d", fixture, *rec.FanFactor, rec.ScanRows, rec.PeakIntermediate)
 		})
+	}
+}
+
+// TestProfileFixture_StampedMergeScanIsCounted profiles a fixture that carries
+// the engine's enable_analyzer=0 stamp and scans merge() over tables with
+// different columns, and asserts every level is counted. The legacy analyzer
+// cannot count that scan in isolation (Code 47), so counting it under the
+// stamp leaves the scan uncountable, the fan factor unmeasured and scan_rows 0.
+func TestProfileFixture_StampedMergeScanIsCounted(t *testing.T) {
+	const fixture = "promql/regex_name_matcher_scans_sum_table"
+	p, err := NewProfiler()
+	if err != nil {
+		t.Fatalf("NewProfiler: %v", err)
+	}
+	defer p.Close()
+
+	c, err := spec.Load(filepath.Join("..", "..", "spec", fixture+".txtar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prep, ok, err := spec.PrepareRoundTrip(c)
+	if err != nil || !ok {
+		t.Fatalf("prepare %s: ok=%v err=%v", fixture, ok, err)
+	}
+	if !strings.Contains(prep.Query, "merge(currentDatabase()") {
+		t.Fatalf("%s no longer scans merge(); pick a stamped fixture that does", fixture)
+	}
+	settings, err := spec.LegacyAnalyzerClause(c, p.version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings == "" {
+		t.Fatalf("%s runs without the analyzer stamp on chDB %s; pick a fixture and build that keep it", fixture, p.version)
+	}
+	rec := p.ProfileFixture(fixture, prep, settings)
+	if rec.Err != "" {
+		t.Fatalf("profile error: %s", rec.Err)
+	}
+	if rec.UncountableLevels != 0 {
+		t.Errorf("UncountableLevels = %d, want 0: %v", rec.UncountableLevels, rec.UncountableReasons)
+	}
+	if rec.ScanRows == 0 {
+		t.Errorf("ScanRows = 0, want the merge() scan's rows")
 	}
 }
 
@@ -244,7 +291,7 @@ WITH RECURSIVE walk AS (SELECT n FROM anchor UNION ALL SELECT n + 1 FROM walk WH
 	}
 	defer p.Close()
 
-	rec := p.ProfileFixture("test/rcte", prep)
+	rec := p.ProfileFixture("test/rcte", prep, "")
 	if rec.Err != "" {
 		t.Fatalf("unexpected profile error: %s", rec.Err)
 	}
@@ -287,5 +334,42 @@ func TestSortByFanFactor(t *testing.T) {
 	if recs[0].Fixture != "d" || recs[1].Fixture != "b" || recs[2].Fixture != "c" || recs[3].Fixture != "a" {
 		t.Errorf("sort order = %s,%s,%s,%s; want d,b,c,a",
 			recs[0].Fixture, recs[1].Fixture, recs[2].Fixture, recs[3].Fixture)
+	}
+}
+
+// TestProfileCorpusFixture_RecordsEachFailure profiles a fixture that does
+// not load, one that is not a round trip, and a stamped one whose analyzer
+// stamp cannot be resolved against the chDB version, and asserts each lands
+// in its record's Err, under its own identity, rather than being profiled.
+func TestProfileCorpusFixture_RecordsEachFailure(t *testing.T) {
+	p, err := NewProfiler()
+	if err != nil {
+		t.Fatalf("NewProfiler: %v", err)
+	}
+	defer p.Close()
+
+	notRoundTrip := filepath.Join(t.TempDir(), "query_only.txtar")
+	if err := os.WriteFile(notRoundTrip, []byte("-- query.promql --\nup\n"), 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	stamped := filepath.Join("..", "..", "spec", "promql", "regex_name_matcher_scans_sum_table.txtar")
+	unresolvable := *p
+	unresolvable.version = "not-a-version"
+	for _, c := range []struct {
+		name     string
+		profiler *Profiler
+		path     string
+		wantErr  string
+	}{
+		{"missing", p, filepath.Join(t.TempDir(), "missing.txtar"), "load: "},
+		{"not a round trip", p, notRoundTrip, "prepare: ok=false err=<nil>"},
+		{"unresolvable stamp", &unresolvable, stamped, `settings: ClickHouse version "not-a-version" does not parse`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rec := c.profiler.profileCorpusFixture(c.name, c.path)
+			if rec.Fixture != c.name || !strings.HasPrefix(rec.Err, c.wantErr) {
+				t.Fatalf("record = {Fixture: %q, Err: %q}, want {Fixture: %q, Err: %q…}", rec.Fixture, rec.Err, c.name, c.wantErr)
+			}
+		})
 	}
 }

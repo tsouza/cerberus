@@ -2320,12 +2320,30 @@ func TestRangeWindow_Equal_Negative_ScalarExprs(t *testing.T) {
 	}
 }
 
-func TestRangeWindow_Equal_Negative_PredictLinearSlopeColumn(t *testing.T) {
+func TestRangeWindow_Equal_Negative_PredictLinearPairsColumn(t *testing.T) {
 	t.Parallel()
-	a := &chplan.RangeWindow{PredictLinearSlopeColumn: "predict_slope"}
-	b := &chplan.RangeWindow{PredictLinearSlopeColumn: "other_slope"}
+	a := &chplan.RangeWindow{PredictLinearPairsColumn: "predict_pairs"}
+	b := &chplan.RangeWindow{PredictLinearPairsColumn: "other_pairs"}
 	if a.Equal(b) || b.Equal(a) {
-		t.Error("different PredictLinearSlopeColumn values should not be Equal")
+		t.Error("different PredictLinearPairsColumn values should not be Equal")
+	}
+}
+
+func TestRangeWindow_Equal_Negative_PredictLinearInterceptShift(t *testing.T) {
+	t.Parallel()
+	const shiftMillis, otherShiftMillis = 39500, 30000
+	mk := func(shift chplan.Expr) *chplan.RangeWindow {
+		return &chplan.RangeWindow{Input: &chplan.Scan{Table: "t"}, PredictLinearInterceptShift: shift}
+	}
+	a, b, none := mk(&chplan.LitInt{V: shiftMillis}), mk(&chplan.LitInt{V: otherShiftMillis}), mk(nil)
+	if a.Equal(b) || b.Equal(a) {
+		t.Error("different PredictLinearInterceptShift values should not be Equal")
+	}
+	if a.Equal(none) || none.Equal(a) {
+		t.Error("a PredictLinearInterceptShift and none should not be Equal")
+	}
+	if !a.Equal(mk(&chplan.LitInt{V: shiftMillis})) {
+		t.Error("equal PredictLinearInterceptShift values should be Equal")
 	}
 }
 

@@ -1210,6 +1210,14 @@ func (b *Builder) exprFunc(f *chplan.FuncCall) error {
 	if f.Fn == chplan.FnMapSort {
 		return b.exprCanonicalMap(f)
 	}
+	if f.Fn == chplan.FnPromPredictLinearGrid {
+		frag, err := promPredictLinearGridFrag(f.Args)
+		if err != nil {
+			return err
+		}
+		frag(b)
+		return b.err
+	}
 	if parsedMapTypeFns[f.Fn] {
 		return b.exprParsedMap(f)
 	}

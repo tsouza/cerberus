@@ -198,9 +198,6 @@ func TestEmitHistogramQuantileNative_ExhaustedWalkMatchesReferenceFallback(t *te
 			if err != nil {
 				t.Fatalf("emit: %v", err)
 			}
-			if len(args) != 0 {
-				t.Fatalf("plan has no parameters, got args %v", args)
-			}
 
 			query := replaceScanTable(t, gotSQL, "`hq`", "("+tc.row.sql()+")")
 
@@ -208,7 +205,7 @@ func TestEmitHistogramQuantileNative_ExhaustedWalkMatchesReferenceFallback(t *te
 			// ClickHouse's own Float64, not on the chDB driver's column-type
 			// mapping.
 			var raw string
-			if err := db.QueryRow("SELECT toString(`Value`) FROM (" + query + ")").Scan(&raw); err != nil {
+			if err := db.QueryRow("SELECT toString(`Value`) FROM ("+query+")", args...).Scan(&raw); err != nil {
 				t.Fatalf("query %s: %v", query, err)
 			}
 			got, err := strconv.ParseFloat(raw, 64)
