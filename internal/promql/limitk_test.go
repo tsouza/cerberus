@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/prometheus/promql/parser"
 
@@ -23,41 +24,62 @@ func experimentalParser() parser.Parser {
 
 // TestLower_LimitK_Shape pins the lowered chplan + emitted SQL shape for
 // PromQL's experimental `limitk(K, v)` aggregator. limitk returns up to
-// K arbitrary series per aggregation group with their samples unchanged
-// — no ranking. The lowering reuses chplan.TopK with Unordered=true, so
-// the emitter renders `LIMIT K BY <partition>` with NO ORDER BY (the
-// "arbitrary K-per-group" contract).
+// K series per aggregation group with their samples unchanged — no value
+// ranking. The lowering reuses chplan.TopK with Unordered=true and the
+// label-set TieKeys, so the K series kept per partition are the ones whose
+// (MetricName, Attributes) sort first. An instant limitk leaves KeptMaxK 0
+// and renders `ORDER BY MetricName, Attributes LIMIT K BY <partition>`; a
+// range one sets it, and a small K renders the kept-rows form: a
+// `groupArraySorted(K)` over a tuple that leads with the tie keys and
+// carries no value rank, grouped by the partition and the step.
 func TestLower_LimitK_Shape(t *testing.T) {
 	t.Parallel()
 
 	s := schema.DefaultOTelMetrics()
 	p := experimentalParser()
+	const keptTail = ") ARRAY JOIN `_topk_rows` AS `_topk_row`"
 
 	cases := []struct {
-		name        string
-		query       string
-		wantK       int64
-		wantLimitBy string // substring the emitted SQL must contain
+		name     string
+		query    string
+		step     time.Duration // 0 = instant
+		wantK    int64
+		wantKept bool   // KeptMaxK set, so the kept-rows form renders
+		wantSQL  string // a fragment the emitted SQL must contain
+		wantTail string // how the emitted SQL ends
 	}{
 		{
-			name:        "by job",
-			query:       `limitk(3, up) by (job)`,
-			wantK:       3,
-			wantLimitBy: "LIMIT 3 BY",
+			name:     "instant by job",
+			query:    `limitk(3, up) by (job)`,
+			wantK:    3,
+			wantSQL:  "ORDER BY `MetricName`, `Attributes` LIMIT 3 BY `Attributes`[?]",
+			wantTail: "LIMIT 3 BY `Attributes`[?])",
 		},
 		{
-			name:        "without instance",
-			query:       `limitk(2, up) without (instance)`,
-			wantK:       2,
-			wantLimitBy: "LIMIT 2 BY mapFilter",
+			name:     "instant without instance",
+			query:    `limitk(2, up) without (instance)`,
+			wantK:    2,
+			wantSQL:  "ORDER BY `MetricName`, `Attributes` LIMIT 2 BY mapFilter(",
+			wantTail: "LIMIT 2 BY mapFilter((k, v) -> NOT (k IN (?)), `Attributes`))",
 		},
 		{
-			name:        "bare (no grouping)",
-			query:       `limitk(5, up)`,
-			wantK:       5,
-			wantLimitBy: "LIMIT 5",
+			name:     "instant bare (no grouping)",
+			query:    `limitk(5, up)`,
+			wantK:    5,
+			wantSQL:  "ORDER BY `MetricName`, `Attributes` LIMIT 5",
+			wantTail: "ORDER BY `MetricName`, `Attributes` LIMIT 5)",
+		},
+		{
+			name:     "range by job",
+			query:    `limitk(3, up) by (job)`,
+			step:     time.Minute,
+			wantK:    3,
+			wantKept: true,
+			wantSQL:  "groupArraySorted(3)((`MetricName`, `Attributes`, `TimeUnix`, `Value`)) AS `_topk_rows`",
+			wantTail: "GROUP BY `Attributes`[?], `TimeUnix`" + keptTail,
 		},
 	}
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -65,13 +87,23 @@ func TestLower_LimitK_Shape(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseExpr(%q): %v", tc.query, err)
 			}
-			plan, err := promql.Lower(context.Background(), expr, s)
+			end := start
+			if tc.step > 0 {
+				end = start.Add(10 * tc.step)
+			}
+			plan, err := promql.LowerAtRange(context.Background(), expr, s, start, end, tc.step)
 			if err != nil {
 				t.Fatalf("Lower(%q): %v", tc.query, err)
 			}
-			tk, ok := plan.(*chplan.TopK)
-			if !ok {
-				t.Fatalf("Lower(%q) = %T, want *chplan.TopK", tc.query, plan)
+			var tk *chplan.TopK
+			chplan.Walk(plan, func(n chplan.Node) bool {
+				if found, ok := n.(*chplan.TopK); ok && tk == nil {
+					tk = found
+				}
+				return tk == nil
+			})
+			if tk == nil {
+				t.Fatalf("Lower(%q) has no *chplan.TopK:\n%#v", tc.query, plan)
 			}
 			if !tk.Unordered {
 				t.Fatalf("Lower(%q): TopK.Unordered = false, want true (limitk has no ranking)", tc.query)
@@ -82,16 +114,19 @@ func TestLower_LimitK_Shape(t *testing.T) {
 			if tk.K != tc.wantK {
 				t.Fatalf("Lower(%q): K = %d, want %d", tc.query, tk.K, tc.wantK)
 			}
+			if got := tk.KeptMaxK > 0; got != tc.wantKept {
+				t.Fatalf("Lower(%q): KeptMaxK = %d, want it set = %v", tc.query, tk.KeptMaxK, tc.wantKept)
+			}
 
 			sql, _, err := chsql.Emit(context.Background(), plan)
 			if err != nil {
 				t.Fatalf("Emit(%q): %v", tc.query, err)
 			}
-			if strings.Contains(sql, "ORDER BY") {
-				t.Errorf("Emit(%q): SQL must not contain ORDER BY (limitk is unranked).\nSQL: %s", tc.query, sql)
+			if !strings.Contains(sql, tc.wantSQL) {
+				t.Errorf("Emit(%q): SQL missing %q.\nSQL: %s", tc.query, tc.wantSQL, sql)
 			}
-			if !strings.Contains(sql, tc.wantLimitBy) {
-				t.Errorf("Emit(%q): SQL missing %q.\nSQL: %s", tc.query, tc.wantLimitBy, sql)
+			if !strings.HasSuffix(sql, tc.wantTail) {
+				t.Errorf("Emit(%q): SQL does not end with %q.\nSQL: %s", tc.query, tc.wantTail, sql)
 			}
 		})
 	}
