@@ -336,3 +336,40 @@ func TestSortByFanFactor(t *testing.T) {
 			recs[0].Fixture, recs[1].Fixture, recs[2].Fixture, recs[3].Fixture)
 	}
 }
+
+// TestProfileCorpusFixture_RecordsEachFailure profiles a fixture that does
+// not load, one that is not a round trip, and a stamped one whose analyzer
+// stamp cannot be resolved against the chDB version, and asserts each lands
+// in its record's Err, under its own identity, rather than being profiled.
+func TestProfileCorpusFixture_RecordsEachFailure(t *testing.T) {
+	p, err := NewProfiler()
+	if err != nil {
+		t.Fatalf("NewProfiler: %v", err)
+	}
+	defer p.Close()
+
+	notRoundTrip := filepath.Join(t.TempDir(), "query_only.txtar")
+	if err := os.WriteFile(notRoundTrip, []byte("-- query.promql --\nup\n"), 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	stamped := filepath.Join("..", "..", "spec", "promql", "regex_name_matcher_scans_sum_table.txtar")
+	unresolvable := *p
+	unresolvable.version = "not-a-version"
+	for _, c := range []struct {
+		name     string
+		profiler *Profiler
+		path     string
+		wantErr  string
+	}{
+		{"missing", p, filepath.Join(t.TempDir(), "missing.txtar"), "load: "},
+		{"not a round trip", p, notRoundTrip, "prepare: ok=false err=<nil>"},
+		{"unresolvable stamp", &unresolvable, stamped, `settings: ClickHouse version "not-a-version" does not parse`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rec := c.profiler.profileCorpusFixture(c.name, c.path)
+			if rec.Fixture != c.name || !strings.HasPrefix(rec.Err, c.wantErr) {
+				t.Fatalf("record = {Fixture: %q, Err: %q}, want {Fixture: %q, Err: %q…}", rec.Fixture, rec.Err, c.name, c.wantErr)
+			}
+		})
+	}
+}

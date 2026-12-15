@@ -117,33 +117,28 @@ func ProfileCorpusShard(specDir string, shard Shard) ([]Record, error) {
 
 	recs := make([]Record, 0, len(paths))
 	for _, path := range paths {
-		c, lerr := spec.Load(path)
-		if lerr != nil {
-			recs = append(recs, Record{
-				Fixture: FixtureID(specDir, path),
-				Err:     fmt.Sprintf("load: %v", lerr),
-			})
-			continue
-		}
-		prep, ok, perr := spec.PrepareRoundTrip(c)
-		if perr != nil || !ok || prep == nil {
-			recs = append(recs, Record{
-				Fixture: FixtureID(specDir, path),
-				Err:     fmt.Sprintf("prepare: ok=%v err=%v", ok, perr),
-			})
-			continue
-		}
-		settings, serr := spec.LegacyAnalyzerClause(c, p.version)
-		if serr != nil {
-			recs = append(recs, Record{
-				Fixture: FixtureID(specDir, path),
-				Err:     fmt.Sprintf("settings: %v", serr),
-			})
-			continue
-		}
-		recs = append(recs, p.ProfileFixture(FixtureID(specDir, path), prep, settings))
+		recs = append(recs, p.profileCorpusFixture(FixtureID(specDir, path), path))
 	}
 
 	SortByFanFactor(recs)
 	return recs, nil
+}
+
+// profileCorpusFixture loads, prepares and profiles the fixture at path under
+// the identity id, and records a load, prepare or settings failure in the
+// record's Err.
+func (p *Profiler) profileCorpusFixture(id, path string) Record {
+	c, err := spec.Load(path)
+	if err != nil {
+		return Record{Fixture: id, Err: fmt.Sprintf("load: %v", err)}
+	}
+	prep, ok, err := spec.PrepareRoundTrip(c)
+	if err != nil || !ok || prep == nil {
+		return Record{Fixture: id, Err: fmt.Sprintf("prepare: ok=%v err=%v", ok, err)}
+	}
+	settings, err := spec.LegacyAnalyzerClause(c, p.version)
+	if err != nil {
+		return Record{Fixture: id, Err: fmt.Sprintf("settings: %v", err)}
+	}
+	return p.ProfileFixture(id, prep, settings)
 }
