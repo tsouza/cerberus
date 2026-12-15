@@ -81,15 +81,19 @@ func renderMaterializeLeIndex(cfg Config, table string) string {
 	return stmt.SQL()
 }
 
-// leIndexExpr is the indexed expression over the OTel-CH metric columns: `if(mapContainsKey(Attributes, 'le') OR
-// mapContainsKey(ResourceAttributes, 'le'), MetricName, ”)`.
+// leIndexExpr is the indexed expression over the OTel-CH metric columns:
+// `if(has(mapKeys(Attributes), 'le') OR has(mapKeys(ResourceAttributes), 'le'), MetricName, ”)`.
+// It is spelled with has(mapKeys(...)), which every ClickHouse build parses
+// alike: mapContainsKey is unknown to ClickHouse 25.3 and older, and newer
+// builds rewrite a query's mapContains to mapContainsKey, so an index
+// declared with mapContains never matches the query that reads it.
 func leIndexExpr() chsql.Frag {
 	label := chsql.InlineLit(schema.BucketBoundLabel)
 	return chsql.Call(
 		"if",
 		chsql.Or(
-			chsql.Call("mapContainsKey", chsql.Col(metricAttributesColumn), label),
-			chsql.Call("mapContainsKey", chsql.Col(metricResourceAttributesColumn), label),
+			chsql.Call("has", chsql.Call("mapKeys", chsql.Col(metricAttributesColumn)), label),
+			chsql.Call("has", chsql.Call("mapKeys", chsql.Col(metricResourceAttributesColumn)), label),
 		),
 		chsql.Col(metricNameColumn),
 		chsql.InlineLit(""),

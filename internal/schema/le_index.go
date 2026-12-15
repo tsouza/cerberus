@@ -12,7 +12,7 @@ const BucketBoundLabel = "le"
 // LeIndex records which metrics tables the stored-`le` skip index serves. The
 // index, idx_attr_le (internal/schema/ddl), is a set index over
 //
-//	if(mapContainsKey(Attributes, 'le') OR mapContainsKey(ResourceAttributes, 'le'), MetricName, '')
+//	if(has(mapKeys(Attributes), 'le') OR has(mapKeys(ResourceAttributes), 'le'), MetricName, '')
 //
 // and serves a table once it exists there and no MATERIALIZE INDEX of it is
 // pending: from then on `<expression> IN (<names>)` reads no row of a metric

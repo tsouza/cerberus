@@ -66,7 +66,7 @@ const storedLeIndexName = "idx_attr_le"
 // as the emitter spells it; storedLeGate is the scalar subquery a gated
 // argument's scans carry.
 const (
-	storedLeIndexExpr = "if((mapContains(`Attributes`, 'le') OR mapContains(`ResourceAttributes`, 'le')), `MetricName`, '')"
+	storedLeIndexExpr = "if((has(mapKeys(`Attributes`), 'le') OR has(mapKeys(`ResourceAttributes`), 'le')), `MetricName`, '')"
 	storedLeGate      = "(SELECT toFloat64(count())"
 )
 

@@ -164,7 +164,7 @@ func storedBucketBoundNames(name string, s schema.Metrics) []string {
 //
 //	(SELECT count() FROM (
 //	    SELECT MetricName FROM <table> WHERE MetricName IN (<names>)
-//	      AND if(mapContains(Attributes, 'le') OR mapContains(ResourceAttributes, 'le'), MetricName, '') IN (<names>)
+//	      AND if(has(mapKeys(Attributes), 'le') OR has(mapKeys(ResourceAttributes), 'le'), MetricName, '') IN (<names>)
 //	    LIMIT 1
 //	  UNION ALL …one arm per table…)) > 0
 //
@@ -238,10 +238,14 @@ func storedBucketBoundRows(names []string, s schema.Metrics) chplan.Expr {
 	}
 }
 
-// storedBucketBoundKey is `mapContains(<column>, 'le')`.
+// storedBucketBoundKey is `has(mapKeys(<column>), 'le')`, the stored-`le`
+// index's own spelling: ClickHouse matches a skip index only against the
+// expression it was declared with, and the newer builds rewrite a query's
+// mapContains to mapContainsKey, which ClickHouse 25.3 and older do not know,
+// so no mapContains spelling is declared alike on every build.
 func storedBucketBoundKey(column string) chplan.Expr {
-	return &chplan.FuncCall{Fn: chplan.FnMapContainsKey, Args: []chplan.Expr{
-		&chplan.ColumnRef{Name: column},
+	return &chplan.FuncCall{Fn: chplan.FnArrayHas, Args: []chplan.Expr{
+		&chplan.FuncCall{Fn: chplan.FnMapKeys, Args: []chplan.Expr{&chplan.ColumnRef{Name: column}}},
 		&chplan.LitString{V: schema.BucketBoundLabel},
 	}}
 }

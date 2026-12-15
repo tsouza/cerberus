@@ -38,7 +38,7 @@ func TestRenderSignal_Metrics(t *testing.T) {
 	leIndex := stmts[wantCreates+wantProj+wantTemporalityIndex:]
 	for i, table := range []string{"otel_metrics_gauge", "otel_metrics_sum", "otel_metrics_histogram"} {
 		wantAdd := "ALTER TABLE default." + table + " ADD INDEX IF NOT EXISTS idx_attr_le " +
-			"if(mapContainsKey(`Attributes`, 'le') OR mapContainsKey(`ResourceAttributes`, 'le'), `MetricName`, '') " +
+			"if(has(mapKeys(`Attributes`), 'le') OR has(mapKeys(`ResourceAttributes`), 'le'), `MetricName`, '') " +
 			"TYPE set(0) GRANULARITY 1"
 		if got := leIndex[i]; got != wantAdd {
 			t.Errorf("stored-le ADD INDEX on %s:\n got %s\nwant %s", table, got, wantAdd)

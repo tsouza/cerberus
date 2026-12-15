@@ -2112,7 +2112,7 @@ back-fill:
 
 ```sql
 ALTER TABLE <db>.otel_metrics_gauge ADD INDEX IF NOT EXISTS idx_attr_le
-  if(mapContainsKey(Attributes, 'le') OR mapContainsKey(ResourceAttributes, 'le'), MetricName, '')
+  if(has(mapKeys(Attributes), 'le') OR has(mapKeys(ResourceAttributes), 'le'), MetricName, '')
   TYPE set(0) GRANULARITY 1
 ALTER TABLE <db>.otel_metrics_gauge MATERIALIZE INDEX idx_attr_le   -- only when the ADD created it
 ```
