@@ -14,9 +14,9 @@ import (
 //
 // Prometheus reads each `le` series of `x_bucket` as a series of its own, so
 // an instant selection takes every rung's own newest sample in the lookback
-// window (evaluator.vectorSelectorSingle, promql/engine.go:3358 at the pinned
-// v0.316.0-cerberus-parser.2), and a stale marker ends the rungs it was
-// written for. A stored classic-histogram row carries the whole ladder of one
+// window (the evaluator's vectorSelectorSingle in the promql package's
+// engine.go at the pinned v0.316.0-cerberus-parser.2), and a stale marker
+// ends the rungs it was written for. A stored classic-histogram row carries the whole ladder of one
 // scrape, so the rows of one series in the window can disagree on the
 // layout: after a bucket-layout change the old layout's rungs stay in the
 // lookback next to the new layout's until their own newest sample ages out.
@@ -50,7 +50,8 @@ import (
 // one cumulative count per bound plus the trailing +Inf rung, which is the
 // row's total, as readSeededClassicHistograms flattens it. Rungs taken from
 // different rows can dip, so the merged ladder gets Prometheus's
-// ensureMonotonicAndIgnoreSmallDeltas repair (promql/quantile.go:685).
+// repair (ensureMonotonicAndIgnoreSmallDeltas in the promql package's
+// quantile.go).
 
 // Aliases of the two aggregation levels. The `_hq_` prefix keeps them out of
 // the user-label namespace, as for every other histogram_quantile alias.

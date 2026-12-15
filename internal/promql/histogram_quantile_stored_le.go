@@ -14,10 +14,10 @@ import (
 // Stored `le` labels on plain-named series.
 //
 // Prometheus's histogram_quantile reads the `le` label of every float sample
-// it is given, whatever the series is named (funcHistogramQuantile,
-// promql/functions.go:2535, through EvalNodeHelper.resetHistograms,
-// promql/engine.go:1871, in tsouza/prometheus
-// v0.316.0-cerberus-parser.2), so a gauge stored
+// it is given, whatever the series is named (funcHistogramQuantile in the
+// promql package's functions.go, through EvalNodeHelper.resetHistograms in
+// its engine.go, in tsouza/prometheus v0.316.0-cerberus-parser.2), so a gauge
+// stored
 // with `le` labels is a bucket ladder to it. [mayCarryBucketBound]'s selector
 // rule assumes instead that a series named without the `_bucket` suffix
 // stores no `le`, which lets histogram_quantile over it fold to the empty

@@ -591,8 +591,8 @@ or a future consumer) benefits identically.
 
 Prometheus's `histogram_quantile` groups the float samples of its argument
 by every label but `le` and reads the bucket bound from `le`
-(`funcHistogramQuantile`, `promql/functions.go:2535`, and
-`EvalNodeHelper.resetHistograms`, `promql/engine.go:1871`, in the pinned
+(`funcHistogramQuantile` in the promql package's `functions.go`, and
+`EvalNodeHelper.resetHistograms` in its `engine.go`, in the pinned
 fork). Any series carrying `le` feeds it, whatever its name. Cerberus's
 lowering knows a series carries `le` only from its name (a `_bucket` name)
 or a matcher; for a plain name it assumed none, and v1.24.0 answered every
