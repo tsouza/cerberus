@@ -13,13 +13,12 @@ import (
 //
 // # The reduction
 //
-// Prometheus folds every `le` rung as its own float series:
-// funcSumOverTime (promql/functions.go:1780) sums the rung's in-window
-// samples, funcAvgOverTime (functions.go:1423) divides that Kahan sum by the
-// sample count, and funcMaxOverTime / funcMinOverTime (functions.go:1766 /
-// 1773, through compareOverTime at functions.go:1737) keep its largest or
-// smallest sample. A rung exists at a sample only when that sample's bucket
-// layout carries its bound; the +Inf rung exists at every sample.
+// Prometheus folds every `le` rung as its own float series: the upstream
+// engine's funcSumOverTime sums the rung's in-window samples, funcAvgOverTime
+// divides that Kahan sum by the sample count, and funcMaxOverTime /
+// funcMinOverTime (both through compareOverTime) keep its largest or smallest
+// sample. A rung exists at a sample only when that sample's bucket layout
+// carries its bound; the +Inf rung exists at every sample.
 //
 // Each of those folds is a fold of partial folds: the sum of a rung over a
 // window is the sum of its sums over any partition of the window's samples,

@@ -166,16 +166,7 @@ func (e *emitter) emitRangeBucketFanout(r *chplan.RangeBucketFanout) error {
 	// key's expression — measured at +6,368 placeholder bytes on the
 	// level-2 mixed subquery composition, enough to push that statement
 	// past ClickHouse's default max_query_size once its args are inlined.
-	hoistedGroupKeys := make([]string, len(r.GroupBy))
-	for i, g := range r.GroupBy {
-		if i >= len(r.GroupByAliases) || r.GroupByAliases[i] == "" {
-			continue
-		}
-		expr := g
-		hoisted := rangeBucketFanoutGroupKeyAlias(i)
-		fanout.Select(RawAs(func(b *Builder) { _ = b.Expr(expr) }, hoisted))
-		hoistedGroupKeys[i] = hoisted
-	}
+	hoistedGroupKeys := hoistRangeBucketFanoutGroupKeys(fanout, r)
 
 	// A PartialGroups collapse's guard groups by one hash of the user keys,
 	// computed here, per source row, rather than per fanned row in the
@@ -183,15 +174,7 @@ func (e *emitter) emitRangeBucketFanout(r *chplan.RangeBucketFanout) error {
 	// the hash before the arrayJoin repeats the row. The collapse never
 	// reads the column, so only the probe pays for it.
 	if r.PartialGroups {
-		keys := make([]Frag, 0, len(r.GroupBy))
-		for i, g := range r.GroupBy {
-			if hoisted := hoistedGroupKeys[i]; hoisted != "" {
-				keys = append(keys, Col(hoisted))
-				continue
-			}
-			expr := g
-			keys = append(keys, func(b *Builder) { _ = b.Expr(expr) })
-		}
+		keys := rangeBucketFanoutKeyFrags(r, hoistedGroupKeys)
 		fanout.Select(RawAs(Call("sipHash128", keys...), partialGroupsKeyHashAlias))
 	}
 
@@ -263,16 +246,7 @@ func (e *emitter) emitRangeBucketFanout(r *chplan.RangeBucketFanout) error {
 	// column, so the two name the identical value. An un-aliased key still
 	// re-renders its raw expression, matching [groupKeyFrags]'s existing
 	// fallback for that case.
-	groupFrags := make([]Frag, 0, len(r.GroupBy)+1)
-	groupFrags = append(groupFrags, verbatim(r.AnchorAlias))
-	for i, g := range r.GroupBy {
-		if hoisted := hoistedGroupKeys[i]; hoisted != "" {
-			groupFrags = append(groupFrags, Col(hoisted))
-			continue
-		}
-		expr := g
-		groupFrags = append(groupFrags, func(b *Builder) { _ = b.Expr(expr) })
-	}
+	groupFrags := append([]Frag{verbatim(r.AnchorAlias)}, rangeBucketFanoutKeyFrags(r, hoistedGroupKeys)...)
 	collapse.GroupBy(groupFrags...)
 
 	// A PartialGroups collapse's group count grows with what the window
@@ -323,6 +297,39 @@ func (e *emitter) emitRangeBucketFanout(r *chplan.RangeBucketFanout) error {
 	}
 
 	return e.emitSelect(collapse)
+}
+
+// hoistRangeBucketFanoutGroupKeys selects every aliased GroupBy entry into
+// fanout under its own synthetic per-index column
+// ([rangeBucketFanoutGroupKeyAlias]) and returns those column names by
+// GroupBy index, "" for an un-aliased key that stays unhoisted.
+func hoistRangeBucketFanoutGroupKeys(fanout *QueryBuilder, r *chplan.RangeBucketFanout) []string {
+	hoisted := make([]string, len(r.GroupBy))
+	for i, g := range r.GroupBy {
+		if i >= len(r.GroupByAliases) || r.GroupByAliases[i] == "" {
+			continue
+		}
+		expr := g
+		hoisted[i] = rangeBucketFanoutGroupKeyAlias(i)
+		fanout.Select(RawAs(func(b *Builder) { _ = b.Expr(expr) }, hoisted[i]))
+	}
+	return hoisted
+}
+
+// rangeBucketFanoutKeyFrags renders the user group keys in GroupBy order: a
+// hoisted key as a bare reference to its fan-out column, an un-hoisted key
+// as its raw expression.
+func rangeBucketFanoutKeyFrags(r *chplan.RangeBucketFanout, hoisted []string) []Frag {
+	keys := make([]Frag, 0, len(r.GroupBy))
+	for i, g := range r.GroupBy {
+		if hoisted[i] != "" {
+			keys = append(keys, Col(hoisted[i]))
+			continue
+		}
+		expr := g
+		keys = append(keys, func(b *Builder) { _ = b.Expr(expr) })
+	}
+	return keys
 }
 
 // rangeBucketFanoutGrid resolves the anchor count and the two grid bases for
