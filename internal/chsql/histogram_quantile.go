@@ -925,6 +925,7 @@ func hqMonotonicRepairUnsettled(ladder, runningMax Frag) Frag {
 	const (
 		nearParam, startsParam                    = "_cerb_hqm_near", "_cerb_hqm_starts"
 		valueParam, belowParam, belowMaxParam     = "_cerb_hqm_v", "_cerb_hqm_b", "_cerb_hqm_bm"
+		belowLadderParam, belowRunningMaxParam    = "_cerb_hqm_bl", "_cerb_hqm_brm"
 		flagParam                                 = "_cerb_hqm_f"
 		chunkParam, maxChunkParam, nearChunkParam = "_cerb_hqm_c", "_cerb_hqm_mc", "_cerb_hqm_nc"
 	)
@@ -936,25 +937,32 @@ func hqMonotonicRepairUnsettled(ladder, runningMax Frag) Frag {
 	// restarts: the first rung, a NaN rung, or the rung after one.
 	restarts := func() Frag { return Paren(Or(Call("isNaN", BareIdent(belowParam)), Call("isNaN", value()))) }
 	above := func() Frag { return Gt(value(), belowMax()) }
-	// perRung maps every rung, with the rung and the running maximum
-	// below it, to cond.
-	perRung := func(cond Frag) Frag {
-		return Call("arrayMap", foldLambda(cond, valueParam, belowParam, belowMaxParam), ladder, below(ladder), below(runningMax))
-	}
-	nearRecords := perRung(And(Not(restarts()), above(), hqAlmostEqual(belowMax, value)))
-	chunkStarts := perRung(Or(restarts(), And(above(), Not(hqAlmostEqual(belowMax, value)))))
 	anyFlag := func(flags Frag) Frag { return Call("arrayExists", Lambda1(flagParam, BareIdent(flagParam)), flags) }
-	return letBindFrag(nearParam, nearRecords, func(near Frag) Frag {
-		scanned := letBindFrag(startsParam, chunkStarts, func(starts Frag) Frag {
-			chunks := func(arr Frag) Frag {
-				return Call("arraySplit", Lambda2(valueParam, flagParam, BareIdent(flagParam)), arr, starts)
+	// Both per-rung maps read the ladder and the running maximum moved one
+	// rung up, so each shifted array is bound once rather than rendered in
+	// each map.
+	return letBindFrag(belowLadderParam, below(ladder), func(belowLadder Frag) Frag {
+		return letBindFrag(belowRunningMaxParam, below(runningMax), func(belowRunningMax Frag) Frag {
+			// perRung maps every rung, with the rung and the running
+			// maximum below it, to cond.
+			perRung := func(cond Frag) Frag {
+				return Call("arrayMap", foldLambda(cond, valueParam, belowParam, belowMaxParam), ladder, belowLadder, belowRunningMax)
 			}
-			chunk := Call("if", anyFlag(BareIdent(nearChunkParam)), hqMonotonicRepairScan(BareIdent(chunkParam)), BareIdent(maxChunkParam))
-			return Call("arrayFlatten", Call("arrayMap",
-				foldLambda(chunk, chunkParam, maxChunkParam, nearChunkParam),
-				chunks(ladder), chunks(runningMax), chunks(near)))
+			nearRecords := perRung(And(Not(restarts()), above(), hqAlmostEqual(belowMax, value)))
+			chunkStarts := perRung(Or(restarts(), And(above(), Not(hqAlmostEqual(belowMax, value)))))
+			return letBindFrag(nearParam, nearRecords, func(near Frag) Frag {
+				scanned := letBindFrag(startsParam, chunkStarts, func(starts Frag) Frag {
+					chunks := func(arr Frag) Frag {
+						return Call("arraySplit", Lambda2(valueParam, flagParam, BareIdent(flagParam)), arr, starts)
+					}
+					chunk := Call("if", anyFlag(BareIdent(nearChunkParam)), hqMonotonicRepairScan(BareIdent(chunkParam)), BareIdent(maxChunkParam))
+					return Call("arrayFlatten", Call("arrayMap",
+						foldLambda(chunk, chunkParam, maxChunkParam, nearChunkParam),
+						chunks(ladder), chunks(runningMax), chunks(near)))
+				})
+				return Call("if", anyFlag(near), scanned, runningMax)
+			})
 		})
-		return Call("if", anyFlag(near), scanned, runningMax)
 	})
 }
 
