@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -104,14 +105,11 @@ func TestRangeTopKTieOrderCost_ChDB(t *testing.T) {
 // with the fixture.
 func seedTieCostHistograms(t *testing.T, db *sql.DB) {
 	t.Helper()
-	bounds := "["
+	rendered := make([]string, len(tieCostBounds))
 	for i, b := range tieCostBounds {
-		if i > 0 {
-			bounds += ", "
-		}
-		bounds += strconv.FormatFloat(b, 'f', -1, 64)
+		rendered[i] = strconv.FormatFloat(b, 'f', -1, 64)
 	}
-	bounds += "]"
+	bounds := "[" + strings.Join(rendered, ", ") + "]"
 	buckets := strconv.Itoa(len(tieCostBounds) + 1)
 	stmts := []string{
 		`DROP TABLE IF EXISTS otel_metrics_histogram`,
