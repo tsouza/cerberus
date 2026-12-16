@@ -267,9 +267,6 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 			}
 			fmt.Fprintf(b, " tie=[%s]", strings.Join(ties, ", "))
 		}
-		if v.KeptMaxK > 0 {
-			fmt.Fprintf(b, " kept<=%d", v.KeptMaxK)
-		}
 		if len(v.By) > 0 {
 			bys := make([]string, len(v.By))
 			for i, e := range v.By {
@@ -415,6 +412,7 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 			}
 			fmt.Fprintf(b, " recollapse=[%s]", strings.Join(rc, ", "))
 		}
+		printSeriesKey(b, v.SeriesKey)
 		if !v.Start.IsZero() || !v.End.IsZero() {
 			fmt.Fprintf(b, " start=%s end=%s", v.Start.UTC().Format("2006-01-02T15:04:05Z"), v.End.UTC().Format("2006-01-02T15:04:05Z"))
 		}
@@ -467,6 +465,7 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 		if v.MergeName != nil {
 			fmt.Fprintf(b, " mergeName=%s", printExpr(v.MergeName))
 		}
+		printSeriesKey(b, v.SeriesKey)
 		b.WriteString("\n")
 		printChild(b, visited, v.Input, depth+1)
 	case *chplan.RangeBucketFanout:
@@ -1484,4 +1483,11 @@ func printLabelReplaceSegments(segments []chplan.LabelReplaceSegment) string {
 // trace overlaps and the trace window its extent is read over.
 func overlapLabel(o chplan.TraceOverlap) string {
 	return fmt.Sprintf("overlap=[%d,%d] trace=[%d,%d]", o.WindowStartNano, o.WindowEndNano, o.TraceStartNano, o.TraceEndNano)
+}
+
+// printSeriesKey renders a grid node's per-series key request, if any.
+func printSeriesKey(b *strings.Builder, k *chplan.SeriesKey) {
+	if k != nil {
+		fmt.Fprintf(b, " seriesKey=[%s]", strings.Join(k.Order, ", "))
+	}
 }
