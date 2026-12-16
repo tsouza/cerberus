@@ -254,9 +254,14 @@ func (e *emitter) classicLadderStages(owner string, h *chplan.HistogramQuantile)
 		return hqClassicPrepared{}, nil, hqClassicHelperColumns{}, err
 	}
 
+	// The input is itself a boundary, joined on the two bucket columns every
+	// stage reads. Without it ClickHouse merges the input's own projection
+	// into the first stage's expressions, and a producer that builds the
+	// bucket arrays in a row-dependent if() (the bare selector's per-rung
+	// ladder) has them computed again for each reading.
+	//
 	// The first stage reads only the input's own columns; its boundary,
-	// joined on the two columns it adds, computes the input row once
-	// beneath them.
+	// joined on the two columns it adds, computes them once beneath it.
 	raw := newHQClassicWriters(h, hqClassicHelperColumns{})
 	input := hqClassicPrepared{row: h.Input.RowType()}
 	scannedAdded := []string{hqClassicKeptMaskColumn, hqClassicBucketsColumn}
@@ -266,7 +271,7 @@ func (e *emitter) classicLadderStages(owner string, h *chplan.HistogramQuantile)
 			As(raw.keptBoundMask(), hqClassicKeptMaskColumn),
 			As(raw.buckets(), hqClassicBucketsColumn),
 		).
-		From(sub)
+		From(hqClassicBoundary(NewQuery().Select(Star()).From(sub), input.row, []string{counts, bounds}))
 
 	helpers := hqClassicHelperColumns{keptMask: hqClassicKeptMaskColumn, buckets: hqClassicBucketsColumn}
 	coalescing := newHQClassicWriters(h, helpers)

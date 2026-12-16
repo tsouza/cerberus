@@ -236,3 +236,44 @@ func TestEmitHistogramQuantile_AnswerIsTheKernelSelect(t *testing.T) {
 		}
 	}
 }
+
+// TestEmitHistogramQuantile_InputIsABoundary pins that every classic-bucket
+// kernel — the interpolating quantile, the native rank walk and the fraction
+// — reads its input through an execution boundary joined on the two bucket
+// columns, beneath the first stage that reads them. Without it ClickHouse
+// merges the input's projection into that stage, and a producer that builds
+// the bucket arrays in a row-dependent if() has them computed once per
+// reading (classicLadderStages).
+func TestEmitHistogramQuantile_InputIsABoundary(t *testing.T) {
+	t.Parallel()
+	const (
+		boundary = "arrayJoin([tuple(`BucketCounts`, `ExplicitBounds`)]) AS `" + hqClassicStageColumn + "`"
+		// firstStage opens the stage that reads the bucket columns: the
+		// coalescing keep mask over ExplicitBounds.
+		firstStage = "arrayMap((b, p) -> b != p, `ExplicitBounds`"
+	)
+	fraction := rankWalkNativePlan()
+	fraction.UseNativeQuantileAggregate = false
+	fraction.Fraction = &chplan.HistogramFraction{Lower: &chplan.LitFloat{V: 0}, Upper: &chplan.LitFloat{V: 1}}
+	interpolating := rankWalkNativePlan()
+	interpolating.UseNativeQuantileAggregate = false
+	for name, h := range map[string]*chplan.HistogramQuantile{
+		"interpolating": interpolating,
+		"native":        rankWalkNativePlan(),
+		"fraction":      fraction,
+	} {
+		sql, _, err := Emit(context.Background(), h)
+		if err != nil {
+			t.Fatalf("%s: Emit: %v", name, err)
+		}
+		at := strings.Index(sql, boundary)
+		if at < 0 {
+			t.Errorf("%s: the input must be a boundary joined on the bucket columns, want %q\nSQL: %s", name, boundary, sql)
+			continue
+		}
+		// The first stage wraps the boundary, so it is rendered before it.
+		if stage := strings.Index(sql, firstStage); stage < 0 || stage > at {
+			t.Errorf("%s: the stage reading the bucket columns must sit above the input boundary\nSQL: %s", name, sql)
+		}
+	}
+}
