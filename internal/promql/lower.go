@@ -6806,17 +6806,15 @@ func buildTopKLiteral(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx, i
 		}
 	}
 
-	by, keptMaxK := topKPartition(a, s, ctx)
-
+	input, tieKeys, columns := topKTieOrder(input, s, ctx, topKOutputColumns(input, s))
 	return &chplan.TopK{
 		Input:    input,
 		K:        k,
-		By:       by,
+		By:       topKPartition(a, s, ctx),
 		SortExpr: &chplan.ColumnRef{Name: s.ValueColumn},
 		Desc:     a.Op == parser.TOPK,
-		TieKeys:  topKTieKeys(input, s),
-		KeptMaxK: keptMaxK,
-		Columns:  topKOutputColumns(input, s),
+		TieKeys:  tieKeys,
+		Columns:  columns,
 	}
 }
 
@@ -6854,10 +6852,9 @@ func buildTopKLiteral(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx, i
 // The keys are the input's own columns — its metric name when it carries
 // one, then its attribute Map — rather than a computed label-set key such
 // as [labelSetOrderKey], which would be materialised for every row the
-// ranking reads. On a range TopK with K up to [topKKeptMaxK] the emitter
-// keeps K rows per partition in a bounded aggregate instead of sorting
-// every input row (chsql's emitTopKKept), so the keys are held for those K
-// rows only. A Map compares as its
+// ranking reads. A range TopK over a grid node replaces them with the grid
+// node's per-series key, which orders the series the same way
+// ([topKTieOrder]). A Map compares as its
 // sequence of (name, value) pairs, and the selector projection stores the
 // label names in their served spelling sorted by name, so the two keys
 // order series the way labels.Compare does whenever the compared series
@@ -6925,16 +6922,14 @@ func lowerLimitK(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx) (chpla
 		}, nil
 	}
 
-	by, keptMaxK := topKPartition(a, s, ctx)
-
+	input, tieKeys, columns := topKTieOrder(input, s, ctx, limitKOutputColumns(input, s))
 	return &chplan.TopK{
 		Input:     input,
 		K:         k,
-		By:        by,
+		By:        topKPartition(a, s, ctx),
 		Unordered: true,
-		TieKeys:   topKTieKeys(input, s),
-		KeptMaxK:  keptMaxK,
-		Columns:   limitKOutputColumns(input, s),
+		TieKeys:   tieKeys,
+		Columns:   columns,
 	}, nil
 }
 
@@ -6949,11 +6944,7 @@ func lowerLimitK(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx) (chpla
 // label values. Range mode (ctx.step > 0) appends the TimeUnix anchor
 // so the topk fires per evaluation step rather than globally — the
 // PromQL semantics for `topk(K, v)` over a range.
-//
-// The second result is the TopK's KeptMaxK: [topKKeptMaxK] for a range
-// partition, whose input rows come from a grid fan-out, and 0 for an
-// instant one.
-func topKPartition(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx) ([]chplan.Expr, int64) {
+func topKPartition(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx) []chplan.Expr {
 	var by []chplan.Expr
 	switch {
 	case a.Without && len(a.Grouping) == 0:
@@ -6984,26 +6975,10 @@ func topKPartition(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx) ([]c
 	// (ctx.step == 0) keeps the original partition shape so the existing
 	// instant-mode fixtures stay byte-stable.
 	if ctx.step > 0 {
-		return append(by, &chplan.ColumnRef{Name: s.TimestampColumn}), topKKeptMaxK
+		return append(by, &chplan.ColumnRef{Name: s.TimestampColumn})
 	}
-	return by, 0
+	return by
 }
-
-// topKKeptMaxK is the largest literal K a TopK over per-step partitions
-// selects with the kept-rows form ([chplan.TopK] KeptMaxK); a larger K
-// sorts. It is the crossover measured on a range `bottomk(K, <selector>)`
-// over 20,000 series and 31 steps, peak memory in MB of the ORDER BY form
-// without tie keys / the ORDER BY form with them / the kept form:
-//
-//	K      ClickHouse 26.3      ClickHouse 26.8
-//	100    53 / 131 / 53        95 / 197 / 101
-//	1000   53 / 139 / 63        95 / 209 / 170
-//	5000   87 / 201 / 192       95 / 242 / 495
-//
-// Up to 1000 the kept form stays near the untied sort on both versions;
-// by 5000 it costs as much as the tied sort on 26.3 and twice as much on
-// 26.8, because each kept tuple is held as a generic value (#4880).
-const topKKeptMaxK = 1000
 
 // canonicalSampleColumns adapts the schema's configurable column naming
 // into the [chplan.SampleColumns] shape every chplan classifier takes.
@@ -7158,15 +7133,13 @@ func buildTopKComputed(a *parser.AggregateExpr, s schema.Metrics, ctx lowerCtx, 
 	if a.Op == parser.LIMITK {
 		columns = limitKOutputColumns(input, s)
 	}
+	input, tieKeys, columns := topKTieOrder(input, s, ctx, columns)
 
-	// A computed K has no literal to bound, so KeptMaxK stays unused: the
-	// rank window always orders by the tie keys.
-	by, _ := topKPartition(a, s, ctx)
 	t := &chplan.TopK{
 		Input:   input,
 		KExpr:   kExpr,
-		By:      by,
-		TieKeys: topKTieKeys(input, s),
+		By:      topKPartition(a, s, ctx),
+		TieKeys: tieKeys,
 		Columns: columns,
 	}
 	if a.Op == parser.LIMITK {

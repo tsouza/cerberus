@@ -27,24 +27,20 @@ func experimentalParser() parser.Parser {
 // K series per aggregation group with their samples unchanged — no value
 // ranking. The lowering reuses chplan.TopK with Unordered=true and the
 // label-set TieKeys, so the K series kept per partition are the ones whose
-// (MetricName, Attributes) sort first. An instant limitk leaves KeptMaxK 0
-// and renders `ORDER BY MetricName, Attributes LIMIT K BY <partition>`; a
-// range one sets it, and a small K renders the kept-rows form: a
-// `groupArraySorted(K)` over a tuple that leads with the tie keys and
-// carries no value rank, grouped by the partition and the step.
+// (MetricName, Attributes) sort first: `ORDER BY MetricName, Attributes
+// LIMIT K BY <partition>`, with the step appended to the partition on a
+// range query.
 func TestLower_LimitK_Shape(t *testing.T) {
 	t.Parallel()
 
 	s := schema.DefaultOTelMetrics()
 	p := experimentalParser()
-	const keptTail = ") ARRAY JOIN `_topk_rows` AS `_topk_row`"
 
 	cases := []struct {
 		name     string
 		query    string
 		step     time.Duration // 0 = instant
 		wantK    int64
-		wantKept bool   // KeptMaxK set, so the kept-rows form renders
 		wantSQL  string // a fragment the emitted SQL must contain
 		wantTail string // how the emitted SQL ends
 	}{
@@ -74,9 +70,8 @@ func TestLower_LimitK_Shape(t *testing.T) {
 			query:    `limitk(3, up) by (job)`,
 			step:     time.Minute,
 			wantK:    3,
-			wantKept: true,
-			wantSQL:  "groupArraySorted(3)((`MetricName`, `Attributes`, `TimeUnix`, `Value`)) AS `_topk_rows`",
-			wantTail: "GROUP BY `Attributes`[?], `TimeUnix`" + keptTail,
+			wantSQL:  "ORDER BY `MetricName`, `Attributes` LIMIT 3 BY `Attributes`[?], `TimeUnix`",
+			wantTail: "LIMIT 3 BY `Attributes`[?], `TimeUnix`)",
 		},
 	}
 	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
@@ -113,9 +108,6 @@ func TestLower_LimitK_Shape(t *testing.T) {
 			}
 			if tk.K != tc.wantK {
 				t.Fatalf("Lower(%q): K = %d, want %d", tc.query, tk.K, tc.wantK)
-			}
-			if got := tk.KeptMaxK > 0; got != tc.wantKept {
-				t.Fatalf("Lower(%q): KeptMaxK = %d, want it set = %v", tc.query, tk.KeptMaxK, tc.wantKept)
 			}
 
 			sql, _, err := chsql.Emit(context.Background(), plan)

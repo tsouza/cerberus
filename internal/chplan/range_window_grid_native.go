@@ -157,6 +157,10 @@ type RangeWindowGridNative struct {
 	// whole-second literal before populating it (computed / fractional horizons
 	// stay on the fan-out RangeWindow).
 	Scalars []float64
+
+	// SeriesKey, when set, adds the [SeriesKeyColumn] per-series key to the
+	// output. Only the two-level shape (no Recollapse) carries one.
+	SeriesKey *SeriesKey
 }
 
 func (*RangeWindowGridNative) planNode() {}
@@ -213,7 +217,7 @@ func (r *RangeWindowGridNative) Equal(other Node) bool {
 			return false
 		}
 	}
-	if len(r.Recollapse) != len(o.Recollapse) {
+	if len(r.Recollapse) != len(o.Recollapse) || !r.SeriesKey.Equal(o.SeriesKey) {
 		return false
 	}
 	for i := range r.Recollapse {

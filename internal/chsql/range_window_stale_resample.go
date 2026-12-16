@@ -151,6 +151,13 @@ func (e *emitter) emitRangeWindowStaleResample(r *chplan.RangeWindowStaleResampl
 	if r.MergeName != nil {
 		grids = mergedStaleResampleFrag(r.MergeName, columns, grids, resampleParams, gridTS)
 	}
+	if r.SeriesKey != nil {
+		// The key ranks the output series, so it is taken over the level that
+		// holds one row per output series: after the MergeName merge, if any.
+		keyed := NewQuery().From(grids)
+		keyed.Select(Star(), seriesKeyFrag(r.SeriesKey))
+		grids = keyed.Frag()
+	}
 
 	// Outer SELECT — explode the parallel arrays in lockstep, drop NULL cells,
 	// cast to a non-nullable Float64, and surface anchor_ts under the schema
@@ -160,6 +167,9 @@ func (e *emitter) emitRangeWindowStaleResample(r *chplan.RangeWindowStaleResampl
 	outer.Select(Col(columns.Attributes))
 	outer.Select(As(nativeAnchorTimestampFrag(), columns.Timestamp))
 	outer.Select(As(Call("toFloat64", Call("assumeNotNull", Col(nativeGridValAlias))), columns.Value))
+	if r.SeriesKey != nil {
+		outer.Select(Col(chplan.SeriesKeyColumn))
+	}
 	outer.ArrayJoin(
 		As(Col(nativeGridArrayAlias), nativeGridValAlias),
 		As(Col(nativeGridTSAlias), RangeWindowAnchorAlias),

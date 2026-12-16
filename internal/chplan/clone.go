@@ -155,6 +155,7 @@ func cloneRangeNode(n Node) Node {
 		c.GroupBy = cloneExprs(v.GroupBy)
 		c.Recollapse = cloneProjections(v.Recollapse)
 		c.Scalars = cloneFloats(v.Scalars)
+		c.SeriesKey = v.SeriesKey.Clone()
 		return &c
 	case *RangeWindowGridNativeVectorAgg:
 		c := *v
@@ -170,6 +171,7 @@ func cloneRangeNode(n Node) Node {
 		c := *v
 		c.Input = CloneNode(v.Input)
 		c.MergeName = cloneExpr(v.MergeName)
+		c.SeriesKey = v.SeriesKey.Clone()
 		return &c
 	case *RangeWindowGridNativeInstant:
 		c := *v
