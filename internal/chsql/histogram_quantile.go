@@ -857,7 +857,7 @@ func (w hqClassicWriters) fractionRank(v func() Frag, j Frag) Frag {
 const classicRepairExactRungCap = 2000
 
 // hqMonotonicRepair renders Prometheus's ensureMonotonicAndIgnoreSmallDeltas
-// (promql/quantile.go:685-725, v3.16.0) over ladder, a column reference, for
+// (promql/quantile.go, v3.16.0) over ladder, a column reference, for
 // a ladder of at most classicRepairExactRungCap rungs. The repair scans the
 // ladder carrying the previous KEPT value: a rung equal to it, or within the
 // relative tolerance promSmallDeltaTolerance of it (almost.Equal), or below

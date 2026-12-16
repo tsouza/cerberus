@@ -17,7 +17,7 @@ import (
 )
 
 // promRepair transcribes the repair of Prometheus's
-// ensureMonotonicAndIgnoreSmallDeltas (promql/quantile.go:685-725, v3.16.0)
+// ensureMonotonicAndIgnoreSmallDeltas (promql/quantile.go, v3.16.0)
 // over a ladder's counts: a rung equal to the previous kept value, within
 // tolerance of it (almost.Equal) or below it takes the kept value, and any
 // other rung becomes the kept value. Tolerance 0 is the repair a ladder
