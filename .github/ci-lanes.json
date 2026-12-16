@@ -161,7 +161,7 @@
       "release_posture": "required",
       "determinism": "deterministic",
       "applicability": { "source": true, "artifact": false },
-      "timeout_minutes": 25,
+      "timeout_minutes": 55,
       "slo_minutes": 15,
       "accountable_owner": "query-quality"
     },

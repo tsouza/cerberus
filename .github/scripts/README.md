@@ -1177,7 +1177,8 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
     every broken one, with its originating file:line(s).
 - **`ch-server-safety-shards.mjs`** — `strict-scan.yml`'s
   `ch-server-safety-setup`, `ch-server-safety-shard` and `ch-server-safety`
-  jobs, and `just/test.just`'s `ch-server-safety-integration SHARD` recipe.
+  jobs, and `just/test.just`'s `ch-server-safety-pull SHARD` and
+  `ch-server-safety-integration SHARD` recipes.
   `plan` emits one shard per build of test/chserver's `cancellationBuilds`
   table, one per test family of `FAMILY_SHARDS` (the top-level tests sharing a
   name prefix), plus a `rest` shard, and `dump` prints the same rows for the

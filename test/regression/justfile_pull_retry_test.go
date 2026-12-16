@@ -236,11 +236,12 @@ func TestComposeUpAcquiresImagesOverTheAuthenticatedPullPath(t *testing.T) {
 }
 
 // TestJustfileIntegrationLanesPrePullTestImages pins that every `-tags=integration`
-// recipe acquires its container images through `_pull-retry` first. Those tests
-// start ClickHouse via testcontainers, which does the pull itself with no retry
-// — the `schema-ddl` job failed exactly that way during the v1.13.0 release
-// window. testcontainers reuses an image already in the daemon, so pre-pulling
-// is what makes the pull retryable.
+// recipe acquires its container images through `_pull-retry` first, in its own
+// body or in a dependency, which just runs before the body. Those tests start
+// ClickHouse via testcontainers, which does the pull itself with no retry — the
+// `schema-ddl` job failed exactly that way during the v1.13.0 release window.
+// testcontainers reuses an image already in the daemon, so pre-pulling is what
+// makes the pull retryable.
 func TestJustfileIntegrationLanesPrePullTestImages(t *testing.T) {
 	t.Parallel()
 
@@ -255,7 +256,7 @@ func TestJustfileIntegrationLanesPrePullTestImages(t *testing.T) {
 			continue
 		}
 		found++
-		if !strings.Contains(body, "_pull-retry") {
+		if !strings.Contains(justRecipeBodyWithDeps(t, name), "_pull-retry") {
 			t.Errorf("Justfile recipe %q runs %s tests without pre-pulling their images via `_pull-retry`. "+
 				"testcontainers pulls single-attempt, so one Docker Hub timeout fails the lane.", name, integrationTag)
 		}
