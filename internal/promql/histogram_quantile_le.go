@@ -72,6 +72,10 @@ func classicBucketLeValueExpr(attrs chplan.Expr) chplan.Expr {
 	}}
 }
 
+// leKeptIdxParam names the lambda parameter classicBucketLeRestriction binds
+// the kept bucket positions to.
+const leKeptIdxParam = "_cerb_le_kept"
+
 // classicBucketLeRestriction narrows a classic-histogram row's
 // BucketCounts x ExplicitBounds arrays down to just the buckets an `le`
 // matcher set selects (#1478), re-deriving per-bucket counts from the
@@ -95,17 +99,18 @@ func classicBucketLeValueExpr(attrs chplan.Expr) chplan.Expr {
 // together, matching PromQL's own selector semantics for repeated
 // matchers on one label name.
 //
-// Prometheus's own bucketQuantile (promql/quantile.go) refuses to
-// interpolate a ladder whose top (highest-index) bucket isn't the +Inf
-// overflow bucket, and separately refuses one with fewer than two
-// buckets — both return NaN. This mirrors both guards: whenever either
-// fails, BucketCounts collapses to an empty array, whose ladder holds no
-// observations, so the chsql emitter's empty-ladder guard
-// (hqClassicWriters.emptyLadderNaN) answers NaN. Over per-bucket counts that
-// guard is `if(length(BucketCounts) = 0, nan, if(observations = 0, nan,
-// value))`; over a ladder the shaping made cumulative it is the factor
-// `value * if(observations = 0, nan, 1)`. Either way no emitter change is
-// needed — the guard lives entirely in the shape this Project constructs.
+// Prometheus's BucketQuantile and BucketFraction (promql/quantile.go) both
+// answer NaN for a ladder whose top (highest-index) bucket is not the +Inf
+// overflow bucket. This mirrors that guard: when the matchers drop the
+// +Inf position, BucketCounts AND ExplicitBounds both collapse to empty
+// arrays, a ladder that holds no observations, so the chsql emitter's
+// empty-ladder guard (hqClassicWriters.emptyLadderNaN) answers NaN. Both
+// arrays collapse because every downstream stage reads them as a pair:
+// the window and merge stages filter one by a mask derived from the
+// other, which ClickHouse refuses outright when their lengths differ. A
+// ladder left with the +Inf rung alone stays as it is — BucketFraction
+// reads it, and BucketQuantile's own fewer-than-two-buckets guard answers
+// NaN for it in the kernel.
 func classicBucketLeRestriction(input chplan.Node, leMatchers []*labels.Matcher, s schema.Metrics) chplan.Node {
 	if len(leMatchers) == 0 {
 		return input
@@ -141,9 +146,11 @@ func classicBucketLeRestriction(input chplan.Node, leMatchers []*labels.Matcher,
 	// synthesised le string ([leMatchersPredicate]).
 	lePred := leMatchersPredicate(leMatchers, classicBucketLeStringExpr(&chplan.BareIdent{Name: "i"}, eb))
 
-	// keptIdx = the 1-based bucket positions the `le` matcher set selects,
-	// in ascending order (arrayFilter preserves source order).
-	keptIdx := &chplan.FuncCall{
+	// keptIdxExpr = the 1-based bucket positions the `le` matcher set
+	// selects, in ascending order (arrayFilter preserves source order).
+	// Every use below reads it through the lambda parameter keptIdx, bound
+	// once per projected column by rebindKeptIdx.
+	keptIdxExpr := &chplan.FuncCall{
 		Fn: chplan.FnArrayFilter,
 		Args: []chplan.Expr{
 			&chplan.Lambda{Params: []string{"i"}, Body: lePred},
@@ -153,6 +160,7 @@ func classicBucketLeRestriction(input chplan.Node, leMatchers []*labels.Matcher,
 			},
 		},
 	}
+	keptIdx := &chplan.BareIdent{Name: leKeptIdxParam}
 	lenKept := &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{keptIdx}}
 
 	// keptIdxAllButLast() = keptIdx with its last element dropped —
@@ -160,10 +168,9 @@ func classicBucketLeRestriction(input chplan.Node, leMatchers []*labels.Matcher,
 	// except the last contributes a "previous" point to the NEXT rung)
 	// and the retained ExplicitBounds (the top retained rung has no
 	// bound of its own: it is either the +Inf overflow position or,
-	// under the NaN guards below, discarded along with BucketCounts).
-	// Re-invoked at each use site (mirrors histogramQuantileValueFrag's
-	// idx() closure) rather than shared by pointer — ClickHouse's CSE
-	// folds the repeated subexpression.
+	// under the NaN guard below, discarded along with BucketCounts).
+	// Re-invoked at each use site rather than shared by pointer, so each
+	// use is its own expression node.
 	keptIdxAllButLast := func() chplan.Expr {
 		return &chplan.FuncCall{
 			Fn: chplan.FnArraySlice,
@@ -226,31 +233,10 @@ func classicBucketLeRestriction(input chplan.Node, leMatchers []*labels.Matcher,
 		},
 	}
 
-	// The two NaN guards Prometheus's bucketQuantile applies before ever
-	// interpolating: the retained ladder's top rung must be the +Inf
-	// overflow bucket (checked via array membership of position n, the
-	// only position classicBucketLeStringExpr ever renders as the +Inf
-	// bound), and at least two
-	// rungs must remain.
+	// The retained ladder's top rung must be the +Inf overflow bucket,
+	// checked via array membership of position n, the only position
+	// classicBucketLeStringExpr ever renders as the +Inf bound.
 	overflowRetained := &chplan.FuncCall{Fn: chplan.FnArrayHas, Args: []chplan.Expr{keptIdx, n}}
-	atLeastTwoRungs := &chplan.Binary{Op: chplan.OpGe, Left: lenKept, Right: &chplan.LitInt{V: 2}}
-	nanTrigger := &chplan.FuncCall{
-		Fn:   chplan.FnNot,
-		Args: []chplan.Expr{andExpr(overflowRetained, atLeastTwoRungs)},
-	}
-
-	// Force BucketCounts to length 0 whenever either guard fails —
-	// arraySlice(_, 1, 0) keeps the exact element type (Float64) rather
-	// than introducing a second array-literal branch `if` would have to
-	// reconcile types with.
-	finalBC := &chplan.FuncCall{
-		Fn: chplan.FnIf,
-		Args: []chplan.Expr{
-			nanTrigger,
-			&chplan.FuncCall{Fn: chplan.FnArraySlice, Args: []chplan.Expr{restrictedBC, &chplan.LitInt{V: 1}, &chplan.LitInt{V: 0}}},
-			restrictedBC,
-		},
-	}
 
 	restrictedEB := &chplan.FuncCall{
 		Fn: chplan.FnArrayMap,
@@ -260,12 +246,47 @@ func classicBucketLeRestriction(input chplan.Node, leMatchers []*labels.Matcher,
 		},
 	}
 
+	// Collapse both arrays to length 0 when the overflow rung is dropped —
+	// arraySlice(_, 1, 0) keeps each array's exact element type rather than
+	// introducing a second array-literal branch `if` would have to
+	// reconcile types with.
+	collapsed := func(restricted chplan.Expr) chplan.Expr {
+		return &chplan.FuncCall{
+			Fn: chplan.FnIf,
+			Args: []chplan.Expr{
+				overflowRetained,
+				restricted,
+				&chplan.FuncCall{Fn: chplan.FnArraySlice, Args: []chplan.Expr{restricted, &chplan.LitInt{V: 1}, &chplan.LitInt{V: 0}}},
+			},
+		}
+	}
+	// rebindKeptIdx evaluates body with keptIdx bound to keptIdxExpr:
+	// arrayMap(keptIdx -> body, [keptIdxExpr])[1]. keptIdxExpr renders
+	// every bound's le string, and body reads keptIdx about ten times, so
+	// spelling keptIdxExpr out at each read multiplies the SQL ClickHouse
+	// has to analyse, and plan, by as much at every query level above
+	// this one.
+	rebindKeptIdx := func(body chplan.Expr) chplan.Expr {
+		return &chplan.Subscript{
+			Container: &chplan.FuncCall{
+				Fn: chplan.FnArrayMap,
+				Args: []chplan.Expr{
+					&chplan.Lambda{Params: []string{leKeptIdxParam}, Body: body},
+					&chplan.FuncCall{Fn: chplan.FnArray, Args: []chplan.Expr{keptIdxExpr}},
+				},
+			},
+			Key: &chplan.LitInt{V: 1},
+		}
+	}
+	finalBC := rebindKeptIdx(collapsed(restrictedBC))
+	finalEB := rebindKeptIdx(collapsed(restrictedEB))
+
 	return &chplan.Project{
 		Roles: metricRoles(s),
 		Input: input,
 		Replacements: []chplan.Projection{
 			{Expr: finalBC, Alias: s.BucketCountsColumn},
-			{Expr: restrictedEB, Alias: s.ExplicitBoundsColumn},
+			{Expr: finalEB, Alias: s.ExplicitBoundsColumn},
 		},
 	}
 }

@@ -1123,7 +1123,8 @@ func classicBucketWindowStage(input chplan.Node, shape histogramAggShape, rangeS
 // telescopes back to the ladder it came from. That also makes a rung
 // that dips below its predecessor harmless here: it differences to a
 // negative count, re-accumulates to the same dipped ladder, and is
-// repaired once, at the end, by the merge's monotonic envelope.
+// repaired once, at the end, by the kernel's
+// ensureMonotonicAndIgnoreSmallDeltas repair (chplan.HistogramQuantile).
 func classicBucketWindowCountsExpr() chplan.Expr {
 	ladder := tupleAt(&chplan.ColumnRef{Name: hqWindowLadderAlias}, runsTupleValues)
 	return &chplan.FuncCall{Fn: chplan.FnArrayConcat, Args: []chplan.Expr{

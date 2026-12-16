@@ -54,13 +54,13 @@ import (
 // keys are therefore the merged layout and its first value column the merged
 // ladder, with no separate union construction or lookup.
 //
-// # The merged ladder still owes the monotonic repair
+// # The merged ladder can dip
 //
 // Rungs folded independently per bound can DIP — a bound only one narrow
 // producer carries sits below the rung beneath it — so this ladder, exactly
-// like the groupArray merge's, is handed to classicBucketMonotonicExpr
-// (Prometheus's ensureMonotonicAndIgnoreSmallDeltas) by
-// classicBucketShaping.reshape.
+// like the groupArray merge's, reaches the kernel unrepaired, and the
+// kernel's ensureMonotonicAndIgnoreSmallDeltas repair answers the dip
+// (chplan.HistogramQuantile).
 //
 // # -0.0 / 0.0 and NaN
 //
@@ -68,8 +68,7 @@ import (
 // and the quantile emitter coalesces equal adjacent bounds anyway. A NaN
 // count poisons the row's cumulative counts at and above its bucket through
 // arrayCumSum — the same reach the groupArray merge's per-row reduction
-// gives it — and the repair answers poisoned rungs identically on both
-// paths.
+// gives it — so both paths hand the kernel the same poisoned rungs.
 //
 // # Cost (real ClickHouse 26.6.8.7 and 26.8.36.3)
 //
@@ -184,8 +183,8 @@ func classicBucketRowTotalColumnExpr(s schema.Metrics) chplan.Expr {
 //
 // This is classicBucketMergeRunsExpr's counterpart and stands in exactly the
 // same place: classicBucketShaping.reshape aliases it to hqAggMergedAlias and
-// hands its ladder to classicBucketMonotonicExpr, because per-bound rungs
-// folded independently can dip. See this file's header.
+// hands its ladder to the kernel, whose repair answers the dips per-bound
+// rungs folded independently can carry. See this file's header.
 func classicBucketSumMapMergedExpr() chplan.Expr {
 	sm := chplan.Expr(&chplan.ColumnRef{Name: hqAggSumMapAlias})
 	keys := &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{sm, &chplan.LitInt{V: runsTupleBounds}}}

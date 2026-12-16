@@ -349,8 +349,8 @@ INSERT INTO otel_metrics_histogram (MetricName, Attributes, TimeUnix, BucketCoun
 }
 
 // TestClassicBucketMergeSumMap_NaNPrimitives pins, directly against real
-// ClickHouse, the two primitives classic_bucket_merge_summap.go's header
-// relies on for its claim that a NaN reaches the same rungs on both merge
+// ClickHouse, the primitive classic_bucket_merge_summap.go's header relies
+// on for its claim that a NaN reaches the same rungs on both merge
 // strategies.
 //
 // A NaN cannot reach this stage through a legitimate seeded BucketCounts
@@ -363,8 +363,6 @@ INSERT INTO otel_metrics_histogram (MetricName, Attributes, TimeUnix, BucketCoun
 //     NaN poisons that row's rungs at and above the NaN bucket and no
 //     others — the same reach it has through the groupArray merge, which
 //     reduces each row with the same arrayCumSum (classicBucketRowEntriesExpr).
-//   - arrayMax IGNORES a NaN, so the monotonic repair both strategies share
-//     answers a poisoned rung with the running maximum either way.
 func TestClassicBucketMergeSumMap_NaNPrimitives(t *testing.T) {
 	fixture := newChDBFixture(t, `SELECT 1`)
 
@@ -382,22 +380,6 @@ func TestClassicBucketMergeSumMap_NaNPrimitives(t *testing.T) {
 		t.Fatalf("arrayCumSum([1, nan, 2, 3]) = %s, want %s — the within-row NaN reach "+
 			"classic_bucket_merge_summap.go's header documents no longer holds on this "+
 			"ClickHouse version", gotCum, wantCum)
-	}
-
-	maxRows := fixture.queryOverEmitted(t, "toString(arrayMax([1., nan, 2.]))", "SELECT 1", nil)
-	defer func() { _ = maxRows.Close() }()
-	if !maxRows.Next() {
-		t.Fatal("no rows")
-	}
-	var gotMax string
-	if err := maxRows.Scan(&gotMax); err != nil {
-		t.Fatalf("scan: %v", err)
-	}
-	const wantMax = "2"
-	if gotMax != wantMax {
-		t.Fatalf("arrayMax([1, nan, 2]) = %s, want %s — classicBucketMonotonicExpr's prefix "+
-			"maximum no longer ignores a NaN, so the two merge strategies' shared repair layer "+
-			"needs re-verifying against a poisoned rung", gotMax, wantMax)
 	}
 }
 

@@ -22,8 +22,8 @@ const (
 	hqFloatCountListAlias = "_hq_cum_list"
 	// hqFloatSortedBoundAlias / hqFloatSortedCountAlias hold the same two
 	// arrays re-ordered by ascending bound. They get their own Project
-	// layer because the guards and the monotonic repair below read them
-	// several times each, and inlining the sorts would multiply them.
+	// layer because the guard and the ladder below read them several times
+	// each, and inlining the sorts would multiply them.
 	hqFloatSortedBoundAlias = "_hq_le_sorted"
 	hqFloatSortedCountAlias = "_hq_cum_sorted"
 	// hqFloatGroupKeyAlias / hqFloatTimeAlias name the two group keys:
@@ -32,13 +32,6 @@ const (
 	hqFloatGroupKeyAlias = "gkey_0"
 	hqFloatTimeAlias     = "_hq_ts"
 )
-
-// hqFloatMinRungs is Prometheus's `len(buckets) < 2` guard from
-// bucketQuantile (promql/quantile.go): a ladder with a single rung has no
-// interval to interpolate across, and upstream answers NaN rather than
-// inventing one. Counted over the whole ladder, so it means "the +Inf rung
-// plus at least one finite bound".
-const hqFloatMinRungs = 2
 
 // lowerHistogramQuantileClassicFloat lowers
 // `histogram_quantile(phi, <shaping-aggregation>(...))` over classic
@@ -65,7 +58,7 @@ const hqFloatMinRungs = 2
 //
 //	Project [Sample-row contract]
 //	  HistogramQuantile phi=phi, cumulative, groupBy=[Attributes, TimeUnix]
-//	    Project [Attributes, TimeUnix, finite bounds, guarded monotone ladder]
+//	    Project [Attributes, TimeUnix, finite bounds, guarded ladder]
 //	      Project [gkey_0, _hq_ts, bounds sorted ascending, counts in that order]
 //	        Aggregate groupBy=[Attributes minus `le`, evaluation instant]
 //	                  funcs=[groupArray(le), groupArray(Value)]
@@ -104,13 +97,26 @@ func lowerHistogramQuantileClassicFloat(
 	if err != nil {
 		return nil, err
 	}
-	return lowerHistogramQuantileClassicFloatOverPlan(inner, phi, s, ctx), nil
+	return lowerHistogramQuantileClassicFloatOverPlan(inner, phi, floatLadderSigned, s, ctx), nil
 }
+
+// floatLadderSign says what a float-domain ladder's rungs can hold — see
+// chplan.HistogramQuantile.BucketCountsSigned.
+type floatLadderSign bool
+
+const (
+	// floatLadderSigned is the ladder of an arbitrary float expression,
+	// whose rungs can be negative or NaN.
+	floatLadderSigned floatLadderSign = true
+	// floatLadderRates is the ladder of per-`le` folds of counter rates,
+	// whose rungs are non-negative and finite.
+	floatLadderRates floatLadderSign = false
+)
 
 // lowerHistogramQuantileClassicFloatOverPlan reassembles the ladder over an
 // argument already lowered as an ordinary float expression; see
 // [lowerHistogramQuantileClassicFloat].
-func lowerHistogramQuantileClassicFloatOverPlan(inner chplan.Node, phi phiArg, s schema.Metrics, ctx lowerCtx) chplan.Node {
+func lowerHistogramQuantileClassicFloatOverPlan(inner chplan.Node, phi phiArg, sign floatLadderSign, s schema.Metrics, ctx lowerCtx) chplan.Node {
 	attrs := chplan.Expr(&chplan.ColumnRef{Name: s.AttributesColumn})
 
 	// Prometheus reads each float sample's `le` and skips the sample when
@@ -199,13 +205,13 @@ func lowerHistogramQuantileClassicFloatOverPlan(inner chplan.Node, phi phiArg, s
 	}
 
 	hq := &chplan.HistogramQuantile{
-		Input:                  reshaped,
-		Phi:                    phi.lit,
-		PhiExpr:                phi.expr,
-		BucketCountsColumn:     s.BucketCountsColumn,
-		ExplicitBoundsColumn:   s.ExplicitBoundsColumn,
-		BucketCountsCumulative: true,
-		BucketCountsSigned:     true,
+		Input:                reshaped,
+		Phi:                  phi.lit,
+		PhiExpr:              phi.expr,
+		Fraction:             phi.fraction,
+		BucketCountsColumn:   s.BucketCountsColumn,
+		ExplicitBoundsColumn: s.ExplicitBoundsColumn,
+		BucketCountsSigned:   bool(sign),
 		GroupBy: []chplan.Expr{
 			&chplan.ColumnRef{Name: s.AttributesColumn},
 			&chplan.ColumnRef{Name: s.TimestampColumn},
@@ -243,20 +249,19 @@ func hqFloatOverflowRungExpr() chplan.Expr {
 	return &chplan.FuncCall{Fn: chplan.FnArrayExists, Args: []chplan.Expr{
 		&chplan.Lambda{
 			Params: []string{paramBucketBound},
-			Body: andExpr(
-				&chplan.FuncCall{
-					Fn:   chplan.FnIsInfinite,
-					Args: []chplan.Expr{&chplan.BareIdent{Name: paramBucketBound}},
-				},
-				&chplan.Binary{
-					Op:    chplan.OpGt,
-					Left:  &chplan.BareIdent{Name: paramBucketBound},
-					Right: &chplan.LitInt{V: 0},
-				},
-			),
+			Body:   hqFloatIsOverflowBound(paramBucketBound),
 		},
 		&chplan.ColumnRef{Name: hqFloatSortedBoundAlias},
 	}}
+}
+
+// hqFloatIsOverflowBound reports whether the lambda parameter param, a
+// bound, is +Inf, the overflow rung's bound.
+func hqFloatIsOverflowBound(param string) chplan.Expr {
+	return andExpr(
+		&chplan.FuncCall{Fn: chplan.FnIsInfinite, Args: []chplan.Expr{&chplan.BareIdent{Name: param}}},
+		&chplan.Binary{Op: chplan.OpGt, Left: &chplan.BareIdent{Name: param}, Right: &chplan.LitInt{V: 0}},
+	)
 }
 
 // hqFloatBoundsButLastExpr / hqFloatCountsButLastExpr render the sorted
@@ -321,43 +326,33 @@ func hqFloatFiniteBoundsExpr() chplan.Expr {
 }
 
 // hqFloatGuardedLadderExpr renders the group's cumulative ladder with the
-// two NaN guards bucketQuantile applies before it will interpolate at all:
-// the highest rung must be the +Inf overflow, and at least
-// hqFloatMinRungs rungs must exist. Both fail the same way the array-domain
-// `le` restriction fails them — by collapsing BucketCounts to an empty
-// array, whose ladder holds no observations. The emitter's empty-ladder
-// guard (hqClassicWriters.emptyLadderNaN) turns that into Prometheus's NaN:
-// this ladder is cumulative (BucketCountsCumulative), so the guard is the
-// factor `value * if(observations = 0, nan, 1)`. That keeps the guard in the
-// shape of the plan and out of the emitter.
+// guard BucketQuantile and BucketFraction (promql/quantile.go) apply before
+// they read a ladder at all: its highest rung must be the +Inf overflow.
+// A ladder without one fails the same way the array-domain `le`
+// restriction fails it — by collapsing BucketCounts to an empty array,
+// whose ladder holds no observations. The emitter's empty-ladder guard
+// (hqClassicWriters.emptyLadderNaN) turns that into Prometheus's NaN with
+// the factor `value * if(observations = 0, nan, 1)`. That keeps the guard in
+// the shape of the plan and out of the emitter.
 //
-// Passing the guards, the ladder gets Prometheus's
-// ensureMonotonicAndIgnoreSmallDeltas repair, which the cumulative input
-// mode of chplan.HistogramQuantile requires of its producer. It is not
-// theoretical here: each rung is an independently evaluated float — a
-// separate series through a separate `rate` — so a higher bound can carry
-// a smaller count than a lower one, and the interpolation would read a
-// negative-width interval.
+// Everything else BucketQuantile does to the ladder is the kernel's:
+// coalescing equal bounds, the ensureMonotonicAndIgnoreSmallDeltas repair,
+// and the fewer-than-two-buckets guard (chplan.HistogramQuantile). Here
+// the repair is not theoretical: each rung is an independently evaluated
+// float — a separate series through a separate `rate` — so a higher bound
+// can carry a smaller count than a lower one.
 func hqFloatGuardedLadderExpr() chplan.Expr {
 	// Called once per use site rather than bound to a shared local: the
 	// chplan IR stays a tree, never a DAG (see lowerCtx.scalarAnchorColumn's
 	// doc comment for the same discipline elsewhere), so each reference
 	// below builds its OWN independent expression tree of identical shape
-	// rather than three branches of the plan pointing at one shared node.
-	interpolable := andExpr(
-		hqFloatOverflowRungExpr(),
-		&chplan.Binary{
-			Op:    chplan.OpGe,
-			Left:  &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{hqFloatPairedLadderExpr()}},
-			Right: &chplan.LitInt{V: hqFloatMinRungs},
-		},
-	)
+	// rather than two branches of the plan pointing at one shared node.
 	return &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
-		interpolable,
-		classicBucketMonotonicExpr(hqFloatPairedLadderExpr()),
+		hqFloatOverflowRungExpr(),
+		hqFloatPairedLadderExpr(),
 		// arraySlice(_, 1, 0) empties the array while keeping its element
 		// type, so the branches need no type reconciliation — the same
-		// device classicBucketLeRestriction uses for the same guards.
+		// device classicBucketLeRestriction uses for the same guard.
 		&chplan.FuncCall{Fn: chplan.FnArraySlice, Args: []chplan.Expr{
 			hqFloatPairedLadderExpr(), &chplan.LitInt{V: 1}, &chplan.LitInt{V: 0},
 		}},
@@ -377,12 +372,12 @@ func hqFloatGuardedLadderExpr() chplan.Expr {
 // float-domain sibling of #2495's array-domain fix in histogram_quantile.go's
 // classicBucketRowEntriesExpr).
 //
-// The trailing +Inf overflow's OWN count is carried through
-// UNCONDITIONALLY via `arraySlice(sorted, -1)` — CH's negative-offset
-// slice reads the last element as a one-item array without ever
-// subscripting (and so never throwing on an empty group) — rather than
-// through the interior filter, matching ExplicitBounds running exactly
-// one shorter than BucketCounts by construction.
+// The trailing overflow rung is the SUM of every +Inf-bound sample's count,
+// as Prometheus's coalesceBuckets adds the counts of buckets sharing an
+// upper bound: `le="+Inf"` and `le="Inf"` are two series of the one +Inf
+// bucket. It is always one element, so ExplicitBounds runs exactly one
+// shorter than BucketCounts by construction; over a group with no +Inf
+// sample it is 0, and the guard above discards the ladder anyway.
 func hqFloatPairedLadderExpr() chplan.Expr {
 	pairedInterior := &chplan.FuncCall{Fn: chplan.FnArrayFilter, Args: []chplan.Expr{
 		&chplan.Lambda{
@@ -397,8 +392,16 @@ func hqFloatPairedLadderExpr() chplan.Expr {
 		hqFloatCountsButLastExpr(),
 		hqFloatBoundsButLastExpr(),
 	}}
-	trailingCount := &chplan.FuncCall{Fn: chplan.FnArraySlice, Args: []chplan.Expr{
-		&chplan.ColumnRef{Name: hqFloatSortedCountAlias}, &chplan.LitInt{V: -1},
+	overflowCounts := &chplan.FuncCall{Fn: chplan.FnArrayFilter, Args: []chplan.Expr{
+		&chplan.Lambda{
+			Params: []string{paramBucketCount, paramBucketBound},
+			Body:   hqFloatIsOverflowBound(paramBucketBound),
+		},
+		&chplan.ColumnRef{Name: hqFloatSortedCountAlias},
+		&chplan.ColumnRef{Name: hqFloatSortedBoundAlias},
+	}}
+	trailingCount := &chplan.FuncCall{Fn: chplan.FnArray, Args: []chplan.Expr{
+		&chplan.FuncCall{Fn: chplan.FnArraySum, Args: []chplan.Expr{overflowCounts}},
 	}}
 	return &chplan.FuncCall{Fn: chplan.FnArrayConcat, Args: []chplan.Expr{pairedInterior, trailingCount}}
 }

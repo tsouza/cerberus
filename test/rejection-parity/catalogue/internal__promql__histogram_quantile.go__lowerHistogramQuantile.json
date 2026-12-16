@@ -5,14 +5,19 @@
       "site": "internal/promql/histogram_quantile.go:lowerHistogramQuantile#afa8cb1f",
       "message": "promql: histogram_quantile expects 2 arguments, got %d",
       "class": "internal",
-      "rationale": "parser-enforced arity: parser.Functions pins histogram_quantile at exactly two arguments",
+      "rationale": "parser-enforced arity: parser.Functions pins histogram_quantile at exactly two arguments. The guard fires only for histogram_quantile itself; lowerHistogramValueFn hands histogram_fraction to lowerHistogramQuantile only after checking its own three-argument arity.",
       "evidence": {
         "guard": [
-          "if len(c.Args) != 2"
+          "if c.Func.Name == histogramQuantileFn \u0026\u0026 len(c.Args) != 2"
         ],
         "callers": [
           "lowerCall",
-          "lowerHistogramQuantiles"
+          "lowerHistogramQuantiles",
+          "lowerHistogramValueFn"
+        ],
+        "cited": [
+          "lowerHistogramQuantile",
+          "lowerHistogramValueFn"
         ]
       }
     }

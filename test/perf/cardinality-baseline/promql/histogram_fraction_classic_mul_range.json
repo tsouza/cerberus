@@ -1,0 +1,11 @@
+{
+  "fixture": "promql/histogram_fraction_classic_mul_range",
+  "fan_factor": 12,
+  "scan_rows": 80,
+  "peak_intermediate": 960,
+  "has_cross_join": false,
+  "has_array_join": true,
+  "has_recursive_cte": false,
+  "max_recursion_depth": 0,
+  "uncountable_levels": 0
+}

@@ -154,9 +154,62 @@ func histogramQuantileMatcherPredicate(matchers []*labels.Matcher, s schema.Metr
 // by lowerScalarArg from `scalar(<vector>)` and friends) that the
 // emitters render in place of the literal. Maps 1:1 onto the
 // Phi / PhiExpr field pair on chplan.HistogramQuantile{,Native}.
+//
+// fraction, when set, turns the classic-bucket kernel into
+// histogram_fraction's: the node answers BucketFraction between the two
+// bounds instead of a quantile, and lit / expr are unused. Every
+// classic-bucket constructor copies it onto chplan.HistogramQuantile, so
+// histogram_fraction reads exactly the ladders histogram_quantile does.
 type phiArg struct {
-	lit  float64
-	expr chplan.Expr
+	lit      float64
+	expr     chplan.Expr
+	fraction *chplan.HistogramFraction
+}
+
+// computed reports whether any of the kernel's scalar arguments is
+// evaluated by ClickHouse rather than folded at lowering time.
+func (p phiArg) computed() bool {
+	if p.fraction != nil {
+		_, lowerLit := p.fraction.Lower.(*chplan.LitFloat)
+		_, upperLit := p.fraction.Upper.(*chplan.LitFloat)
+		return !lowerLit || !upperLit
+	}
+	return p.expr != nil
+}
+
+// histogramKernelVectorArg is the instant-vector argument of a
+// classic-bucket kernel call: histogram_quantile(phi, v) and
+// histogram_fraction(lower, upper, v) both take it last.
+func histogramKernelVectorArg(c *parser.Call) parser.Expr {
+	return c.Args[len(c.Args)-1]
+}
+
+// lowerHistogramKernelScalars lowers a classic-bucket kernel call's scalar
+// arguments under ctx: histogram_quantile's phi, or histogram_fraction's
+// two bounds. A literal folds at lowering time; anything else binds as a
+// scalar-subquery expression the emitters render in its place, with the
+// domain branches (NaN, phi outside [0, 1], lower >= upper) resolved at
+// runtime instead.
+func lowerHistogramKernelScalars(c *parser.Call, s schema.Metrics, ctx lowerCtx) (phiArg, error) {
+	if c.Func.Name == histogramFractionFn {
+		lower, err := histogramFractionBound(c.Args[0], s, ctx)
+		if err != nil {
+			return phiArg{}, err
+		}
+		upper, err := histogramFractionBound(c.Args[1], s, ctx)
+		if err != nil {
+			return phiArg{}, err
+		}
+		return phiArg{fraction: &chplan.HistogramFraction{Lower: lower, Upper: upper}}, nil
+	}
+	if lit, ok := tryScalarLiteral(c.Args[0]); ok {
+		return phiArg{lit: lit}, nil
+	}
+	expr, err := lowerScalarArg(c.Args[0], s, ctx)
+	if err != nil {
+		return phiArg{}, err
+	}
+	return phiArg{expr: expr}, nil
 }
 
 // lowerHistogramQuantile handles `histogram_quantile(phi, X)`. X is
@@ -204,15 +257,16 @@ type phiArg struct {
 // `TimeUnix = now64(9)` (instant eval anchor), `Value` from the
 // interpolated quantile.
 func lowerHistogramQuantile(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
-	if len(c.Args) != 2 {
+	if c.Func.Name == histogramQuantileFn && len(c.Args) != 2 {
 		return nil, fmt.Errorf("promql: histogram_quantile expects 2 arguments, got %d", len(c.Args))
 	}
+	arg := histogramKernelVectorArg(c)
 	// Recognise the canonical Prom idiom — `sum [by/without](rate(...))`
 	// — and dispatch to the aggregated-input path. The walker only accepts
 	// shapes whose underlying terminal is a bare VectorSelector; anything
 	// else falls through to today's bare-selector path (which still emits
 	// the existing error message if the shape isn't recognised).
-	shape, matched := matchHistogramAggIdiom(c.Args[1], s, ctx.lookback())
+	shape, matched := matchHistogramAggIdiom(arg, s, ctx.lookback())
 	if matched && shape.windowRange <= 0 {
 		// A range expression under a millisecond (`[1ms/2]`) evaluates to
 		// the zero-width window Prometheus reads it as, which holds no
@@ -244,61 +298,15 @@ func lowerHistogramQuantile(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chp
 	// aggregated dispatch because it, together with the shape above,
 	// decides which scope a computed phi lands in — and that has to be
 	// settled before phi is lowered.
-	vs, isBare := unwrapVectorSelector(c.Args[1])
+	vs, isBare := unwrapVectorSelector(arg)
 
-	var phi phiArg
-	if lit, ok := tryScalarLiteral(c.Args[0]); ok {
-		phi.lit = lit
-	} else {
-		// Computed phi (`histogram_quantile(scalar(x), b)`): bind phi
-		// as a scalar-subquery expression; the emitters render it in
-		// place of the literal, with the phi-domain branches
-		// (phi <= 0 / phi >= 1 plus a leading isNaN guard) resolved at
-		// runtime instead of compile time.
-		expr, err := lowerScalarArg(c.Args[0], s, phiScalarArgCtx(shape, matched, vs, isBare, s, ctx))
-		if err != nil {
-			return nil, err
-		}
-		phi.expr = expr
+	phi, err := lowerHistogramKernelScalars(c, s, phiScalarArgCtx(shape, matched, vs, isBare, s, ctx))
+	if err != nil {
+		return nil, err
 	}
 
 	if matched && histogramAggShapeLowerable(shape, s) {
-		if s.IsExpHistogramMetric(shape.selector.Name) {
-			// Range mode: fan the exp-histogram merge + quantile
-			// interpolation across the request's step grid, or — under an
-			// absolute `@` — evaluate it once at the pin and broadcast.
-			switch rangeGridShapeFor(shape.selector, ctx) {
-			case gridFanout:
-				return lowerHistogramQuantileNativeAggRange(shape, phi, s, ctx), nil
-			case gridBroadcast:
-				inner, err := lowerHistogramQuantileNativeAgg(shape, phi, s, ctx)
-				if err != nil {
-					return nil, err
-				}
-				return broadcastHistogramAtPin(inner, s, ctx), nil
-			}
-			return lowerHistogramQuantileNativeAgg(shape, phi, s, ctx)
-		}
-		if plan, ok, err := tryLowerHistogramQuantileNativeBucketRates(shape, phi, c.Args[0], s, ctx, func() (chplan.Node, error) {
-			return lower(c.Args[1], s, ctx)
-		}); ok {
-			return plan, err
-		}
-		// Range mode: build a per-step plan that fans the bucket
-		// aggregation + quantile interpolation across the request's step
-		// grid, or — under an absolute `@` — evaluate it once at the pin
-		// and broadcast that value over the grid.
-		switch rangeGridShapeFor(shape.selector, ctx) {
-		case gridFanout:
-			return lowerHistogramQuantileClassicAggRange(shape, phi, s, ctx), nil
-		case gridBroadcast:
-			inner, err := lowerHistogramQuantileAgg(shape, phi, s, ctx)
-			if err != nil {
-				return nil, err
-			}
-			return broadcastHistogramAtPin(inner, s, ctx), nil
-		}
-		return lowerHistogramQuantileAgg(shape, phi, s, ctx)
+		return lowerHistogramKernelAggShape(c, arg, shape, phi, s, ctx)
 	}
 
 	// A matched CLASSIC-bucket idiom that is not lowerable is precisely one
@@ -312,7 +320,7 @@ func lowerHistogramQuantile(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chp
 	// native-histogram samples under every aggregation but sum / avg, so
 	// the empty fallback below is its answer there, not a gap.
 	if matched && !s.IsExpHistogramMetric(shape.selector.Name) {
-		return lowerHistogramQuantileClassicFloat(c.Args[1], phi, s, ctx)
+		return lowerHistogramQuantileClassicFloat(arg, phi, s, ctx)
 	}
 
 	if !isBare {
@@ -325,7 +333,11 @@ func lowerHistogramQuantile(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chp
 		// carry a real merged distribution for histogram_quantile to walk
 		// — not the `le`-labelled float samples the fallback below
 		// reassembles a ladder from (cerberus issue #2554).
-		if node, matched, err := lowerHistogramQuantileHistogramValuedArg(c.Args[1], phi, s, ctx); matched {
+		if phi.fraction != nil {
+			if node, matched, err := lowerHistogramValueFnHistogramValuedArg(c, arg, s, ctx); matched {
+				return node, err
+			}
+		} else if node, matched, err := lowerHistogramQuantileHistogramValuedArg(arg, phi, s, ctx); matched {
 			return node, err
 		}
 
@@ -362,14 +374,75 @@ func lowerHistogramQuantile(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chp
 		// sort_by_label(h or f, l))`) is not such a pipeline: its
 		// histogram partition is interpolated exactly as the direct mixed
 		// `or`'s is above.
-		inner, err := lower(c.Args[1], s, ctx)
+		inner, err := lower(arg, s, ctx)
 		if err != nil {
 			return nil, err
 		}
-		return histogramQuantileOverUnrecognisedArg(c.Args[1], inner, phi, s, ctx)
+		return histogramQuantileOverUnrecognisedArg(c, inner, phi, s, ctx)
 	}
 
+	return lowerHistogramKernelBare(c, vs, phi, s, ctx)
+}
+
+// lowerHistogramKernelAggShape is lowerHistogramQuantile's aggregated-input
+// path: shape is the matched, lowerable `sum [by/without](rate(...))` idiom
+// over arg, and phi the kernel's lowered scalars. A native-histogram
+// selector merges and interpolates its exponential buckets, or hands a
+// fraction to lowerNativeHistogramValueFn; a classic one folds its `le`
+// rungs into the shared classic kernel.
+func lowerHistogramKernelAggShape(c *parser.Call, arg parser.Expr, shape histogramAggShape, phi phiArg, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
+	if s.IsExpHistogramMetric(shape.selector.Name) {
+		if phi.fraction != nil {
+			return lowerNativeHistogramValueFn(c, s, ctx)
+		}
+		// Range mode: fan the exp-histogram merge + quantile
+		// interpolation across the request's step grid, or — under an
+		// absolute `@` — evaluate it once at the pin and broadcast.
+		switch rangeGridShapeFor(shape.selector, ctx) {
+		case gridFanout:
+			return lowerHistogramQuantileNativeAggRange(shape, phi, s, ctx), nil
+		case gridBroadcast:
+			inner, err := lowerHistogramQuantileNativeAgg(shape, phi, s, ctx)
+			if err != nil {
+				return nil, err
+			}
+			return broadcastHistogramAtPin(inner, s, ctx), nil
+		}
+		return lowerHistogramQuantileNativeAgg(shape, phi, s, ctx)
+	}
+	if plan, ok, err := tryLowerHistogramQuantileNativeBucketRates(shape, phi, s, ctx, func() (phiArg, error) {
+		return lowerHistogramKernelScalars(c, s, ctx)
+	}, func() (chplan.Node, error) {
+		return lower(arg, s, ctx)
+	}); ok {
+		return plan, err
+	}
+	// Range mode: build a per-step plan that fans the bucket
+	// aggregation + quantile interpolation across the request's step
+	// grid, or — under an absolute `@` — evaluate it once at the pin
+	// and broadcast that value over the grid.
+	switch rangeGridShapeFor(shape.selector, ctx) {
+	case gridFanout:
+		return lowerHistogramQuantileClassicAggRange(shape, phi, s, ctx), nil
+	case gridBroadcast:
+		inner, err := lowerHistogramQuantileAgg(shape, phi, s, ctx)
+		if err != nil {
+			return nil, err
+		}
+		return broadcastHistogramAtPin(inner, s, ctx), nil
+	}
+	return lowerHistogramQuantileAgg(shape, phi, s, ctx)
+}
+
+// lowerHistogramKernelBare is lowerHistogramQuantile's bare-selector path
+// over vs, with phi the kernel's lowered scalars: the exponential-histogram
+// quantile (or, for a fraction, lowerNativeHistogramValueFn) over a native
+// histogram, the classic kernel over the selector's bucket arrays otherwise.
+func lowerHistogramKernelBare(c *parser.Call, vs *parser.VectorSelector, phi phiArg, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	if s.IsExpHistogramMetric(vs.Name) {
+		if phi.fraction != nil {
+			return lowerNativeHistogramValueFn(c, s, ctx)
+		}
 		// Range mode (ctx.step > 0): build a per-step plan that fans the
 		// exponential-histogram quantile interpolation across the
 		// request's step grid. Each anchor independently runs the LWR
@@ -416,17 +489,21 @@ func lowerHistogramQuantile(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chp
 // histogramQuantileOverUnrecognisedArg is lowerHistogramQuantile's
 // unrecognised-inner-shape fallback over arg's ordinary lowering inner:
 // see the comment at its call site.
-func histogramQuantileOverUnrecognisedArg(arg parser.Expr, inner chplan.Node, phi phiArg, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
+func histogramQuantileOverUnrecognisedArg(c *parser.Call, inner chplan.Node, phi phiArg, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	if err := requireMixedPlanPolicy(inner, mixedHistogramValueFamily, mixedBespoke); err != nil {
 		return nil, err
 	}
 	if mixedRowsNeedPreparation(inner) {
-		return lowerHistogramQuantileNativeOverProjection(wrapMixedHistogramPartition(inner, s), phi, s), nil
+		partition := wrapMixedHistogramPartition(inner, s)
+		if phi.fraction != nil {
+			return lowerHistogramValueFnOverProjection(c, partition, s, ctx)
+		}
+		return lowerHistogramQuantileNativeOverProjection(partition, phi, s), nil
 	}
 	if planProvablyEmpty(inner) {
 		return emptyVectorFold(s, ctx)
 	}
-	if !mayCarryBucketBound(arg) {
+	if arg := histogramKernelVectorArg(c); !mayCarryBucketBound(arg) {
 		site, ok := storedBucketBoundGate(arg, inner, s)
 		if !ok || ctx.foldStoredBucketBounds {
 			return emptyVectorFold(s, ctx)
@@ -434,7 +511,7 @@ func histogramQuantileOverUnrecognisedArg(arg parser.Expr, inner chplan.Node, ph
 		ctx.storedBucketBounds.record(site)
 		inner = gateLeafScans(inner, func() chplan.Expr { return site.predicate(s) })
 	}
-	return lowerHistogramQuantileClassicFloatOverPlan(inner, phi, s, ctx), nil
+	return lowerHistogramQuantileClassicFloatOverPlan(inner, phi, floatLadderSigned, s, ctx), nil
 }
 
 // histogramScalarArgCtx returns the context a computed scalar argument of
@@ -525,12 +602,12 @@ func lowerHistogramQuantileClassicBare(
 	ladder := classicBareLadder(classicBareInstantLayouts(classicBareRows(input, s), s), []string{s.AttributesColumn}, leMatchers, s)
 
 	hq := &chplan.HistogramQuantile{
-		Input:                  ladder,
-		Phi:                    phi.lit,
-		PhiExpr:                phi.expr,
-		BucketCountsColumn:     s.BucketCountsColumn,
-		ExplicitBoundsColumn:   s.ExplicitBoundsColumn,
-		BucketCountsCumulative: true,
+		Input:                ladder,
+		Phi:                  phi.lit,
+		PhiExpr:              phi.expr,
+		Fraction:             phi.fraction,
+		BucketCountsColumn:   s.BucketCountsColumn,
+		ExplicitBoundsColumn: s.ExplicitBoundsColumn,
 		GroupBy: []chplan.Expr{
 			&chplan.ColumnRef{Name: s.AttributesColumn},
 		},
@@ -1319,7 +1396,7 @@ func matchHistogramAggIdiom(e parser.Expr, s schema.Metrics, lookback time.Durat
 //
 //	Project [Sample-row contract]
 //	  HistogramQuantile phi=phi, cumulative, groupBy=[Attributes]
-//	    Project [Attributes, monotonic(ladder) AS BucketCounts, ExplicitBounds]
+//	    Project [Attributes, ladder AS BucketCounts, ExplicitBounds]
 //	      Project [Attributes (rebuilt from gkeys), merged ladder, union bounds]
 //	        Aggregate groupBy=[<user labels>] funcs=[groupArray(ExplicitBounds), groupArray(BucketCounts)]
 //	          Filter <metric matchers> AND TimeUnix in (anchor-Range, anchor]
@@ -1411,12 +1488,12 @@ func lowerHistogramQuantileAgg(shape histogramAggShape, phi phiArg, s schema.Met
 	}, s)
 
 	hq := &chplan.HistogramQuantile{
-		Input:                  rebuilt,
-		Phi:                    phi.lit,
-		PhiExpr:                phi.expr,
-		BucketCountsColumn:     s.BucketCountsColumn,
-		ExplicitBoundsColumn:   s.ExplicitBoundsColumn,
-		BucketCountsCumulative: true,
+		Input:                rebuilt,
+		Phi:                  phi.lit,
+		PhiExpr:              phi.expr,
+		Fraction:             phi.fraction,
+		BucketCountsColumn:   s.BucketCountsColumn,
+		ExplicitBoundsColumn: s.ExplicitBoundsColumn,
 		GroupBy: []chplan.Expr{
 			&chplan.ColumnRef{Name: s.AttributesColumn},
 		},
@@ -1589,8 +1666,7 @@ type classicBucketShaping struct {
 	fold classicBucketRungFold
 	// sumMap selects classic_bucket_merge_summap.go's sumMap ladder (over
 	// per-row cumulative counts) instead of the groupArray sort-and-split
-	// fold. The two ladders share the monotonic repair layer and answer
-	// identically; only their cost differs. Only
+	// fold. The two ladders answer identically; only their cost differs. Only
 	// classicBucketMergeShapingSumMap ever sets it, and only ever for the
 	// SUM fold — see ClassicBucketMergeLowerer (lower_strategy.go).
 	sumMap bool
@@ -1619,8 +1695,8 @@ func classicBucketMergeShaping(fold classicBucketRungFold, s schema.Metrics) cla
 // reshape wraps a grouped node in the Projects that surface the
 // histogram-row contract (ExplicitBoundsColumn + BucketCountsColumn),
 // carrying `passthrough` through every layer it adds. The BucketCounts it
-// surfaces is a cumulative ladder
-// (chplan.HistogramQuantile.BucketCountsCumulative).
+// surfaces is a cumulative ladder (chplan.HistogramQuantile's
+// BucketCountsColumn contract).
 func (sh classicBucketShaping) reshape(
 	group chplan.Node,
 	passthrough []chplan.Projection,
@@ -1631,8 +1707,10 @@ func (sh classicBucketShaping) reshape(
 	// tuple. Both constructions answer the same question — the cumulative
 	// count at each union bound, folded over the rows whose OWN layout
 	// carries it — and both produce it one rung at a time rather than by
-	// accumulating, so both owe Layer 2's repair. See
-	// classic_bucket_bound_runs.go and classic_bucket_merge_summap.go.
+	// accumulating, so a rung can dip below the one beneath it; the
+	// kernel's ensureMonotonicAndIgnoreSmallDeltas repair answers that
+	// (chplan.HistogramQuantile). See classic_bucket_bound_runs.go and
+	// classic_bucket_merge_summap.go.
 	mergedExpr := classicBucketMergeRunsExpr(sh.fold,
 		&chplan.ColumnRef{Name: hqAggBoundsListAlias},
 		&chplan.ColumnRef{Name: hqAggCountsListAlias})
@@ -1643,23 +1721,23 @@ func (sh classicBucketShaping) reshape(
 	merged = append(merged, passthrough...)
 	merged = append(merged, chplan.Projection{Expr: mergedExpr, Alias: hqAggMergedAlias})
 
-	// Layer 2: Prometheus's ensureMonotonicAndIgnoreSmallDeltas over that
-	// ladder, aliased into the BucketCounts slot HistogramQuantile reads.
+	// Layer 2: the ladder and the layout unpacked into the BucketCounts /
+	// ExplicitBounds slots HistogramQuantile reads.
 	mergedRef := chplan.Expr(&chplan.ColumnRef{Name: hqAggMergedAlias})
-	repaired := make([]chplan.Projection, 0, len(passthrough)+2)
+	unpacked := make([]chplan.Projection, 0, len(passthrough)+2)
 	for _, p := range passthrough {
-		repaired = append(repaired, chplan.Projection{Expr: &chplan.ColumnRef{Name: p.Alias}, Alias: p.Alias})
+		unpacked = append(unpacked, chplan.Projection{Expr: &chplan.ColumnRef{Name: p.Alias}, Alias: p.Alias})
 	}
-	repaired = append(
-		repaired,
-		chplan.Projection{Expr: classicBucketMonotonicExpr(tupleAt(mergedRef, runsTupleValues)), Alias: s.BucketCountsColumn},
+	unpacked = append(
+		unpacked,
+		chplan.Projection{Expr: tupleAt(mergedRef, runsTupleValues), Alias: s.BucketCountsColumn},
 		chplan.Projection{Expr: tupleAt(mergedRef, runsTupleBounds), Alias: s.ExplicitBoundsColumn},
 	)
 
 	return &chplan.Project{
 		Roles:       metricScanRoles(s, s.HistogramTable),
 		Input:       &chplan.Project{Roles: metricScanRoles(s, s.HistogramTable), Input: group, Projections: merged},
-		Projections: repaired,
+		Projections: unpacked,
 	}
 }
 

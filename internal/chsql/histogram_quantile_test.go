@@ -23,75 +23,77 @@ func TestHistogramQuantileValueFrag_DividesRankBeforeWidth(t *testing.T) {
 	}
 }
 
-// TestHistogramQuantileValueFrag_PhiExprGating kills the two
-// CONDITIONALS_NEGATION mutants that gate the computed-phi path: the
-// `h.PhiExpr != nil` inside the arrayFirstIndex predicate built at
-// histogram_quantile.go:`w.idx = func() Frag`, and
-// histogram_quantile.go:`h.PhiExpr == nil`, the early return before the
-// isNaN wrapper.
-//
-// The first citation names the assignment that opens the closure rather
-// than the guard itself: `h.PhiExpr != nil` is spelled identically at two
-// code lines in this file, so no substring of the guard singles one out,
-// while the closure it lives in is unique.
+// TestHistogramQuantileValueFrag_PhiExprGating kills the
+// CONDITIONALS_NEGATION mutants that gate the rank search: the `!w.signed`
+// choosing a first-index scan over the bisecting fold in
+// histogram_quantile.go:`func (w hqClassicWriters) rankSearch`, the
+// `!w.computed` choosing the bare predicate in
+// histogram_quantile.go:`func (w hqClassicWriters) firstIndexWhere`, and
+// histogram_quantile.go:`h.PhiExpr == nil`, hqPhiDomain's early return
+// before the isNaN wrapper.
 //
 // The literal-Phi path (h.PhiExpr == nil) must render the BARE `c >=
 // <target>` comparison as the arrayFirstIndex predicate and must NOT
 // wrap the whole expression in an `isNaN(phi) → nan` guard (h.Phi is a
-// query-shape constant, never NaN). The computed-PhiExpr path is the
-// mirror: CH 24.8 rejects a scalar subquery inside arrayFirstIndex's
-// filter unless the comparison is re-folded through `if(...)`, so the
-// predicate must render as `(if(c >= <target>, 1, 0) = 1)`, and the
-// runtime phi CAN be NaN, so the isNaN guard must wrap the whole
-// expression.
-//
-// Negating the predicate guard alone would apply the wrapped
-// `if(...)  = 1)` predicate to the literal-Phi path (and the bare
-// predicate to the PhiExpr path); negating the early return alone would
-// apply (or skip) the isNaN wrapper on the wrong path. Asserting both
-// markers on both cases pins each independently.
+// query-shape constant, resolved at emit time). The computed-PhiExpr path
+// is the mirror: CH 24.8 rejects a scalar subquery inside
+// arrayFirstIndex's filter unless the comparison is re-folded through
+// `if(...)`, so the predicate must render as `(if(c >= <target>, 1, 0) =
+// 1)`, and the runtime phi CAN be NaN, so the isNaN guard must wrap the
+// whole expression. A signed ladder searches with the bisecting fold and
+// no first-index scan at all.
 func TestHistogramQuantileValueFrag_PhiExprGating(t *testing.T) {
 	t.Parallel()
 
+	const bisect = "arrayFold((_cerb_hqc_search, _cerb_hqc_step) -> "
+	render := func(h *chplan.HistogramQuantile) string {
+		h.BucketCountsColumn, h.ExplicitBoundsColumn = "BucketCounts", "ExplicitBounds"
+		b := NewBuilder()
+		histogramQuantileValueFrag(h, hqClassicHelperColumns{})(b)
+		return b.String()
+	}
+
 	t.Run("literal phi: bare predicate, no isNaN guard", func(t *testing.T) {
 		t.Parallel()
-		b := NewBuilder()
-		histogramQuantileValueFrag(&chplan.HistogramQuantile{
-			Phi:                  0.5,
-			BucketCountsColumn:   "BucketCounts",
-			ExplicitBoundsColumn: "ExplicitBounds",
-		}, hqClassicHelperColumns{})(b)
-		sql := b.String()
+		sql := render(&chplan.HistogramQuantile{Phi: 0.5})
 		if !strings.Contains(sql, "arrayFirstIndex(c -> c >=") {
-			t.Errorf("literal phi must use the bare `c >= target` predicate (histogram_quantile.go:`w.idx = func() Frag`'s guard flipped?):\n%s", sql)
+			t.Errorf("literal phi must use the bare `c >= target` predicate (histogram_quantile.go:`func (w hqClassicWriters) firstIndexWhere`'s guard flipped?):\n%s", sql)
 		}
 		if strings.Contains(sql, "arrayFirstIndex(c -> (if(") {
-			t.Errorf("literal phi must NOT wrap the predicate in if(...)=1 (histogram_quantile.go:`w.idx = func() Frag`'s guard flipped?):\n%s", sql)
+			t.Errorf("literal phi must NOT wrap the predicate in if(...)=1 (histogram_quantile.go:`func (w hqClassicWriters) firstIndexWhere`'s guard flipped?):\n%s", sql)
 		}
-		if strings.Contains(sql, "isNaN(") {
+		if strings.Contains(sql, bisect) {
+			t.Errorf("an unsigned ladder must not bisect (histogram_quantile.go:`func (w hqClassicWriters) rankSearch`'s guard flipped?):\n%s", sql)
+		}
+		if strings.HasPrefix(sql, "if(isNaN(") {
 			t.Errorf("literal phi must NOT carry the isNaN guard (histogram_quantile.go:`h.PhiExpr == nil` flipped?):\n%s", sql)
 		}
 	})
 
 	t.Run("computed phi: wrapped predicate and isNaN guard", func(t *testing.T) {
 		t.Parallel()
-		b := NewBuilder()
-		histogramQuantileValueFrag(&chplan.HistogramQuantile{
-			PhiExpr:              &chplan.ColumnRef{Name: "PhiCol"},
-			BucketCountsColumn:   "BucketCounts",
-			ExplicitBoundsColumn: "ExplicitBounds",
-		}, hqClassicHelperColumns{})(b)
-		sql := b.String()
+		sql := render(&chplan.HistogramQuantile{PhiExpr: &chplan.ColumnRef{Name: "PhiCol"}})
 		if !strings.Contains(sql, "arrayFirstIndex(c -> (if(c >=") {
-			t.Errorf("computed phi must wrap the predicate as (if(c >= ..., 1, 0) = 1) (histogram_quantile.go:`w.idx = func() Frag`'s guard flipped?):\n%s", sql)
+			t.Errorf("computed phi must wrap the predicate as (if(c >= ..., 1, 0) = 1) (histogram_quantile.go:`func (w hqClassicWriters) firstIndexWhere`'s guard flipped?):\n%s", sql)
 		}
 		if !strings.Contains(sql, "= 1),") {
 			t.Errorf("computed phi predicate must close with `= 1)` "+
-				"(histogram_quantile.go:`w.idx = func() Frag` flipped?):\n%s", sql)
+				"(histogram_quantile.go:`func (w hqClassicWriters) firstIndexWhere`'s guard flipped?):\n%s", sql)
 		}
 		if !strings.HasPrefix(sql, "if(isNaN(") {
 			t.Errorf("computed phi must lead with the isNaN(phi) guard "+
 				"(histogram_quantile.go:`h.PhiExpr == nil` flipped?):\n%s", sql)
+		}
+	})
+
+	t.Run("signed ladder: bisecting fold, no scan", func(t *testing.T) {
+		t.Parallel()
+		sql := render(&chplan.HistogramQuantile{Phi: 0.5, BucketCountsSigned: true})
+		if !strings.Contains(sql, bisect) {
+			t.Errorf("a signed ladder must search with the bisecting fold (histogram_quantile.go:`func (w hqClassicWriters) rankSearch`'s guard flipped?):\n%s", sql)
+		}
+		if strings.Contains(sql, "arrayFirstIndex(") {
+			t.Errorf("a signed ladder must not scan for its rung:\n%s", sql)
 		}
 	})
 }
@@ -160,87 +162,118 @@ func TestEmitHistogramQuantile_GroupByAliasFallback(t *testing.T) {
 	}
 }
 
-// TestHistogramQuantileValueFrag_EmptyLadderGuardFollowsTheLadder pins the
-// empty-ladder guard of both singular classic kernels by the ladder they
-// read. Over a cumulative ladder the guard is a factor of the value, never
-// the condition of a branch around it: ClickHouse filters every array column
-// a row-dependent `if` branch reads down to that branch's rows, which raised
-// the per-series range quantile of a rate several-fold (#4518). Over
-// per-bucket counts it is the branch chain
-// `if(length(BucketCounts) = 0, nan, if(observations = 0, nan, …))`, whose
-// statement the factor does not improve on (#4529).
-func TestHistogramQuantileValueFrag_EmptyLadderGuardFollowsTheLadder(t *testing.T) {
+// TestHistogramQuantileValueFrag_EmptyLadderGuardIsAFactor pins the
+// empty-ladder guard of both singular classic kernels as a factor of the
+// value, never the condition of a branch around it: ClickHouse filters every
+// array column a row-dependent `if` branch reads down to that branch's rows,
+// which raised the per-series range quantile of a rate several-fold (#4518).
+func TestHistogramQuantileValueFrag_EmptyLadderGuardIsAFactor(t *testing.T) {
 	t.Parallel()
 
-	const (
-		factor   = " * if(`_cerb_hqc_observations` = 0, nan, 1)"
-		branches = "if(length(`BucketCounts`) = 0, nan, if(`_cerb_hqc_observations` = 0, nan, if("
-	)
+	const factor = " * if(`_cerb_hqc_observations` = 0, nan, 1)"
 	helpers := hqClassicHelperColumns{observations: hqClassicObservationsColumn}
-	for _, cumulative := range []bool{false, true} {
-		h := &chplan.HistogramQuantile{
-			Phi:                    0.5,
-			BucketCountsColumn:     "BucketCounts",
-			ExplicitBoundsColumn:   "ExplicitBounds",
-			BucketCountsCumulative: cumulative,
+	h := &chplan.HistogramQuantile{
+		Phi:                  0.5,
+		BucketCountsColumn:   "BucketCounts",
+		ExplicitBoundsColumn: "ExplicitBounds",
+	}
+	for name, frag := range map[string]Frag{
+		"interpolating": histogramQuantileValueFrag(h, helpers),
+		"native":        histogramQuantileRankWalkNativeValueFrag(h, helpers),
+	} {
+		sql := renderFragToSQL(frag)
+		if !strings.HasSuffix(sql, factor) {
+			t.Errorf("%s kernel must end in the empty-ladder factor %q:\n%s", name, factor, sql)
 		}
-		for name, frag := range map[string]Frag{
-			"interpolating": histogramQuantileValueFrag(h, helpers),
-			"native":        histogramQuantileRankWalkNativeValueFrag(h, helpers),
-		} {
-			sql := renderFragToSQL(frag)
-			if cumulative {
-				if !strings.HasSuffix(sql, factor) {
-					t.Errorf("%s kernel over a cumulative ladder must end in the empty-ladder factor %q:\n%s", name, factor, sql)
-				}
-				if strings.Contains(sql, "if(`_cerb_hqc_observations` = 0, nan, if") ||
-					strings.Contains(sql, "length(`BucketCounts`) = 0") {
-					t.Errorf("%s kernel over a cumulative ladder branches on an empty ladder:\n%s", name, sql)
-				}
-				continue
-			}
-			if !strings.HasPrefix(sql, branches) {
-				t.Errorf("%s kernel over per-bucket counts must open with the empty-ladder branches %q:\n%s", name, branches, sql)
-			}
-			if strings.Contains(sql, factor) {
-				t.Errorf("%s kernel over per-bucket counts carries the empty-ladder factor:\n%s", name, sql)
-			}
+		if strings.Contains(sql, "if(`_cerb_hqc_observations` = 0, nan, if") ||
+			strings.Contains(sql, "length(`BucketCounts`) = 0") {
+			t.Errorf("%s kernel branches on an empty ladder:\n%s", name, sql)
 		}
 	}
 }
 
 // TestEmitHistogramQuantile_AnswerIsTheKernelSelect pins that both singular
-// classic kernels, over either ladder, answer straight from the SELECT that
+// classic kernels answer straight from the SELECT that
 // computes `Value`: no further stage, such as a singleton ARRAY JOIN over the
 // answer row, sits above it. Such a stage keeps the kernel beneath the range
 // result's series-order sort, which cost the range quantile over a bare
 // bucket selector CPU time on 26.8 and every small statement a fixed
 // 0.1-0.5 MiB, and bounded no memory the empty-ladder factor had not
-// already bounded (#4529).
+// already bounded (#4529). The interpolating kernel's own boundary sits
+// beneath that SELECT: `Value` reads the staged helpers straight off the
+// query that unpacks the boundary's joined index
+// (hqClassicPrepared.materialize).
 func TestEmitHistogramQuantile_AnswerIsTheKernelSelect(t *testing.T) {
 	t.Parallel()
 	const (
 		outer    = "SELECT `Attributes` AS `AttrsAlias`, "
-		answered = " AS `Value` FROM (SELECT *, "
+		valued   = " AS `Value` FROM ("
+		unpacked = "`" + hqClassicStageColumn + "`.1 AS `" + hqClassicIdxColumn + "` FROM (SELECT "
 	)
+	answered := func(sql string) bool {
+		_, afterValue, ok := strings.Cut(sql, valued)
+		if !ok {
+			return false
+		}
+		unpacking, _, ok := strings.Cut(afterValue, unpacked)
+		return ok && !strings.Contains(unpacking, "FROM (")
+	}
 	for _, native := range []bool{false, true} {
-		for _, cumulative := range []bool{false, true} {
-			h := rankWalkNativePlan()
-			h.UseNativeQuantileAggregate = native
-			h.BucketCountsCumulative = cumulative
-			sql, _, err := Emit(context.Background(), h)
-			if err != nil {
-				t.Fatalf("native=%v cumulative=%v: Emit: %v", native, cumulative, err)
-			}
-			if !strings.HasPrefix(sql, outer) {
-				t.Errorf("native=%v cumulative=%v: the statement must be the kernel's own SELECT, want prefix %q\nSQL: %s", native, cumulative, outer, sql)
-			}
-			if !native && !strings.Contains(sql, answered) {
-				t.Errorf("native=%v cumulative=%v: the kernel's SELECT must compute Value over its staged helpers\nSQL: %s", native, cumulative, sql)
-			}
-			if strings.Contains(sql, "arrayJoin([(`AttrsAlias`") {
-				t.Errorf("native=%v cumulative=%v: the answer row passes through a singleton ARRAY JOIN\nSQL: %s", native, cumulative, sql)
-			}
+		h := rankWalkNativePlan()
+		h.UseNativeQuantileAggregate = native
+		sql, _, err := Emit(context.Background(), h)
+		if err != nil {
+			t.Fatalf("native=%v: Emit: %v", native, err)
+		}
+		if !strings.HasPrefix(sql, outer) {
+			t.Errorf("native=%v: the statement must be the kernel's own SELECT, want prefix %q\nSQL: %s", native, outer, sql)
+		}
+		if !native && !answered(sql) {
+			t.Errorf("native=%v: the kernel's SELECT must compute Value over its staged helpers\nSQL: %s", native, sql)
+		}
+		if strings.Contains(sql, "arrayJoin([(`AttrsAlias`") {
+			t.Errorf("native=%v: the answer row passes through a singleton ARRAY JOIN\nSQL: %s", native, sql)
+		}
+	}
+}
+
+// TestEmitHistogramQuantile_InputIsABoundary pins that every classic-bucket
+// kernel — the interpolating quantile, the native rank walk and the fraction
+// — reads its input through an execution boundary joined on the two bucket
+// columns, beneath the first stage that reads them. Without it ClickHouse
+// merges the input's projection into that stage, and a producer that builds
+// the bucket arrays in a row-dependent if() has them computed once per
+// reading (classicLadderStages).
+func TestEmitHistogramQuantile_InputIsABoundary(t *testing.T) {
+	t.Parallel()
+	const (
+		boundary = "arrayJoin([tuple(`BucketCounts`, `ExplicitBounds`)]) AS `" + hqClassicStageColumn + "`"
+		// firstStage opens the stage that reads the bucket columns: the
+		// coalescing keep mask over ExplicitBounds.
+		firstStage = "arrayMap((b, p) -> b != p, `ExplicitBounds`"
+	)
+	fraction := rankWalkNativePlan()
+	fraction.UseNativeQuantileAggregate = false
+	fraction.Fraction = &chplan.HistogramFraction{Lower: &chplan.LitFloat{V: 0}, Upper: &chplan.LitFloat{V: 1}}
+	interpolating := rankWalkNativePlan()
+	interpolating.UseNativeQuantileAggregate = false
+	for name, h := range map[string]*chplan.HistogramQuantile{
+		"interpolating": interpolating,
+		"native":        rankWalkNativePlan(),
+		"fraction":      fraction,
+	} {
+		sql, _, err := Emit(context.Background(), h)
+		if err != nil {
+			t.Fatalf("%s: Emit: %v", name, err)
+		}
+		at := strings.Index(sql, boundary)
+		if at < 0 {
+			t.Errorf("%s: the input must be a boundary joined on the bucket columns, want %q\nSQL: %s", name, boundary, sql)
+			continue
+		}
+		// The first stage wraps the boundary, so it is rendered before it.
+		if stage := strings.Index(sql, firstStage); stage < 0 || stage > at {
+			t.Errorf("%s: the stage reading the bucket columns must sit above the input boundary\nSQL: %s", name, sql)
 		}
 	}
 }

@@ -19,14 +19,15 @@ func assertHQRankWalkCardinality(ctx context.Context, t *testing.T, db *sql.DB) 
 		seriesCount    = 75_000
 		queryMemoryCap = 1024 * 1024 * 1024
 		table          = "hq_cardinality"
-		// Total mass 91 gives rank 45.5, halfway through the first of ten
-		// observations in (256,512]: 256 + (0.5/10)*(512-256).
+		// The per-bucket counts 1..13 cumulate to a total mass of 91, which
+		// gives rank 45.5, halfway through the first of ten observations in
+		// (256,512]: 256 + (0.5/10)*(512-256).
 		median = 268.8
 	)
 	if _, err := db.ExecContext(ctx, "CREATE TABLE hq_cardinality (Attributes Map(String, String), BucketCounts Array(UInt64), ExplicitBounds Array(Float64)) ENGINE = MergeTree ORDER BY tuple()"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, "INSERT INTO hq_cardinality SELECT map('case', toString(number)), [1,2,3,4,5,6,7,8,9,10,11,12,13], [1.,2.,4.,8.,16.,32.,64.,128.,256.,512.,1024.,2048.] FROM numbers(?)", seriesCount); err != nil {
+	if _, err := db.ExecContext(ctx, "INSERT INTO hq_cardinality SELECT map('case', toString(number)), arrayCumSum([1,2,3,4,5,6,7,8,9,10,11,12,13]), [1.,2.,4.,8.,16.,32.,64.,128.,256.,512.,1024.,2048.] FROM numbers(?)", seriesCount); err != nil {
 		t.Fatal(err)
 	}
 	for _, native := range []bool{false, true} {
