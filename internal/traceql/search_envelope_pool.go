@@ -530,8 +530,12 @@ func scopeAttributeMapText(scope traceql.AttributeScope, fields []pooledFieldAt,
 			return err
 		}
 		loads = disjoin(loads, conjoin(keyIn(namesOf(read)), pred))
+		var ordinals smallSet[int]
+		for _, r := range read {
+			ordinals.add(r.ordinal)
+		}
 		for i, f := range present {
-			if slices.ContainsFunc(read, func(r pooledFieldAt) bool { return r.ordinal == f.ordinal }) {
+			if ordinals.has(f.ordinal) {
 				loaded[i] = true
 				guarded[i] = guarded[i] || needsPresence
 			}

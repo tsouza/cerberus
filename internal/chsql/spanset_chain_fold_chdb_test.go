@@ -160,7 +160,9 @@ func chainHead(plan chplan.Node) chplan.Node {
 // Tempo; the fold renders a chain only where the relational rendering is
 // past the statement bound, over the shared marks past a few distinct
 // operands, and over them without the operands' disjunction past the bound
-// again.
+// again. Each fold over shared marks, which a chain of more than
+// maxCapturedFoldOperands distinct operands renders, also reads its runs'
+// operands' flags as such a chain reads them.
 func TestSpansetChainFoldMatchesRelational_ChDB(t *testing.T) {
 	db := chsqltest.OpenIsolatedChDB(t)
 	if _, err := db.Exec(anchorWindowSpansDDL); err != nil {
@@ -192,10 +194,14 @@ func TestSpansetChainFoldMatchesRelational_ChDB(t *testing.T) {
 				t.Fatalf("emit: %v", err)
 			}
 			want := spanRows(t, db, relational, rargs)
-			for name, fold := range map[string]func(context.Context, chplan.Node) (string, []any, error){
+			folds := map[string]func(context.Context, chplan.Node) (string, []any, error){
 				"fold over written filters": chsql.FoldSpansetChainWritten, "fold over shared marks": chsql.FoldSpansetChainShared,
 				"fold over shared marks, unpruned": chsql.FoldSpansetChainSharedUnpruned,
-			} {
+			}
+			for _, name := range []string{"fold over shared marks", "fold over shared marks, unpruned"} {
+				folds[name+", reading the runs' flags"] = chsql.OverRunFlags(folds[name])
+			}
+			for name, fold := range folds {
 				folded, fargs, err := fold(emitCtx, head)
 				if err != nil {
 					t.Fatalf("%s: %v", name, err)

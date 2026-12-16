@@ -2,9 +2,12 @@ package traceql
 
 import (
 	"context"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/schema"
@@ -259,3 +262,157 @@ func TestFetchConditionCollectionIsLinear(t *testing.T) {
 // grow when the conditions double, with room for the allocator's rounding: a
 // cost linear in them stays flat per condition, and a quadratic one doubles.
 const fetchConditionGrowthCeiling = 1.5
+
+// TestDistinctComparisonsLowerLinearly pins #4756: lowering a filter of n
+// comparisons of distinct span, resource, event or link attributes, with
+// one value or a distinct value each, costs allocations and time linear in
+// n. Building the restriction's group of each attribute of a scope, by each
+// of the scope's predicates, deduplicated by rendered text, and restricting
+// the filter to every group, each group checked against every comparison,
+// made it quadratic.
+func TestDistinctComparisonsLowerLinearly(t *testing.T) {
+	for _, scope := range []string{"span", "resource", "event", "link"} {
+		for _, distinct := range []bool{false, true} {
+			assertLowersLinearly(t, scope+" comparisons, distinct values "+strconv.FormatBool(distinct), func(n int) []string {
+				conds := make([]string, n)
+				for i := range conds {
+					value := "v"
+					if distinct {
+						value += strconv.Itoa(i)
+					}
+					conds[i] = scope + ".a" + strconv.Itoa(i) + " = " + strconv.Quote(value)
+				}
+				return append(append([]string{"{"}, strings.Join(conds, " && ")), "}")
+			})
+		}
+	}
+}
+
+// TestDistinctFilterChainLowersLinearly pins #4758: lowering a chain of n
+// distinct spanset filters, `{ duration > 0 } OP { duration > 1 } OP …`,
+// joined by && or ||, costs allocations and time linear in n. Restricting
+// each filter indexed every part of the restriction's group again, a part
+// per filter.
+func TestDistinctFilterChainLowersLinearly(t *testing.T) {
+	for _, op := range []string{"&&", "||"} {
+		assertLowersLinearly(t, op+" chain", func(n int) []string {
+			filters := make([]string, n)
+			for i := range filters {
+				filters[i] = "{ duration > " + strconv.Itoa(i) + " }"
+			}
+			return []string{strings.Join(filters, " "+op+" ")}
+		})
+	}
+}
+
+// Lowering heights the linearity tests compare, the tall one
+// linearGrowthFactor times the short one.
+const (
+	linearShortHeight  = 500
+	linearGrowthFactor = 4
+)
+
+// linearAllocationCeiling and linearTimeCeiling are the most a lowering's
+// allocations and its time per condition may grow from the short height to
+// the tall one. A cost linear in the conditions keeps its allocations flat,
+// with room for the allocator's rounding, and its time within about twice,
+// what a larger working set costs each condition in the processor's caches;
+// a quadratic one grows both linearGrowthFactor times.
+const (
+	linearAllocationCeiling = 1.5
+	linearTimeCeiling       = 3
+)
+
+// linearTimingRuns is how many times each height is lowered for its time,
+// alternating heights; the fastest run of each is compared, which a busy
+// host slows least.
+const linearTimingRuns = 5
+
+// assertLowersLinearly lowers, with a search window, the query whose
+// whitespace-separated pieces query returns for a height, at
+// linearShortHeight and linearGrowthFactor times it, and fails when its
+// allocations or its fastest time per fetch condition grow past
+// linearAllocationCeiling or linearTimeCeiling.
+func assertLowersLinearly(t *testing.T, name string, query func(n int) []string) {
+	t.Helper()
+	start := time.Unix(1782571392, 0)
+	ctx := WithSearchWindow(WithSearchTraceLimit(context.Background(), 20), start, start.Add(30*time.Minute))
+	type height struct {
+		expr       *tempo.RootExpr
+		conditions int
+		allocs     float64
+		fastest    time.Duration
+	}
+	lower := func(h *height) {
+		if _, err := Lower(ctx, h.expr, schema.DefaultOTelTraces()); err != nil {
+			t.Fatalf("%s: Lower: %v", name, err)
+		}
+	}
+	heights := make([]*height, 2)
+	for i, n := range []int{linearShortHeight, linearShortHeight * linearGrowthFactor} {
+		expr, err := tempo.Parse(chunkAligned(query(n)))
+		if err != nil {
+			t.Fatalf("%s: Parse: %v", name, err)
+		}
+		h := &height{expr: expr, conditions: len(expr.FetchRequest().Conditions)}
+		if h.conditions != n {
+			t.Fatalf("%s: %d conditions at height %d", name, h.conditions, n)
+		}
+		h.allocs = testing.AllocsPerRun(1, func() { lower(h) })
+		heights[i] = h
+	}
+	// The collector's share of a run grows with the heap the taller height
+	// keeps; it is off while the runs are timed.
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	for range linearTimingRuns {
+		runtime.GC()
+		for _, h := range heights {
+			began := time.Now()
+			lower(h)
+			if d := time.Since(began); h.fastest == 0 || d < h.fastest {
+				h.fastest = d
+			}
+		}
+	}
+	short, tall := heights[0], heights[1]
+	perCondition := func(short, tall float64) float64 {
+		return (tall / float64(heights[1].conditions)) / (short / float64(heights[0].conditions))
+	}
+	allocs := perCondition(short.allocs, tall.allocs)
+	took := perCondition(float64(short.fastest), float64(tall.fastest))
+	t.Logf("%s: %.0f allocations and %v over %d conditions, %.0f and %v over %d", name, short.allocs, short.fastest, short.conditions, tall.allocs, tall.fastest, tall.conditions)
+	if allocs > linearAllocationCeiling {
+		t.Errorf("%s: lowering allocates %.0f times over %d conditions and %.0f over %d: %.2fx per condition, past %vx",
+			name, short.allocs, short.conditions, tall.allocs, tall.conditions, allocs, linearAllocationCeiling)
+	}
+	if took > linearTimeCeiling {
+		t.Errorf("%s: lowering takes %v over %d conditions and %v over %d: %.2fx per condition, past %vx",
+			name, short.fastest, short.conditions, tall.fastest, tall.conditions, took, linearTimeCeiling)
+	}
+}
+
+// lexerChunkBytes is the size of the parser's scanner's read buffer
+// (text/scanner).
+const lexerChunkBytes = 1024
+
+// chunkAligned joins the pieces of a query with spaces, padded so that each
+// lexerChunkBytes boundary of the text falls between two spaces: the
+// parser, as Tempo's, looks ahead past its scanner's buffer by reading the
+// next chunk from a copy of the scanner, which the scanner then never sees.
+func chunkAligned(pieces []string) string {
+	const chunk = lexerChunkBytes
+	var b strings.Builder
+	for _, piece := range pieces {
+		for tok := range strings.FieldsSeq(piece) {
+			if b.Len()/chunk != (b.Len()+len(tok)+1)/chunk {
+				for b.Len()%chunk != 0 {
+					b.WriteByte(' ')
+				}
+				b.WriteByte(' ')
+			}
+			b.WriteString(tok)
+			b.WriteByte(' ')
+		}
+	}
+	return b.String()
+}

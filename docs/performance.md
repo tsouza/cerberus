@@ -120,7 +120,13 @@ the plan before any rule runs.
   reads share: conjuncts several filters share are written once for all of
   them, and those the trace window the fold reads already holds not at all.
   While the statement keeps within the bound, the operands' rows also hold
-  the disjunction of the filters, which ClickHouse prunes them by. Filters
+  the disjunction of the filters, which ClickHouse prunes them by; past it,
+  they leave the disjunction out, and the marks write a run of operands of
+  one comparison template as one `arrayMap` over their literals. A step reads
+  its operand's flags once: from each span's flags over up to 128 distinct
+  operands, and over more from each run's operand's flags, laid out run by
+  run before the fold, so the fold's time and memory grow linearly with its
+  distinct operands. Filters
   over a nested-set position read it through one numbering: of every span of
   the trace window the fold reads for a chain with a structural relation, of
   the spans the filters' shared stages admit for a chain of set operations.

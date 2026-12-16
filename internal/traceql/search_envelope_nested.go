@@ -361,10 +361,11 @@ func (r *nestedReader) sameElementPredicate(conds []traceql.FetchCondition) (chp
 	var out chplan.Expr
 	var pool []traceql.FetchCondition
 	var names []string
+	var named smallSet[string]
 	for _, c := range conds {
 		if scope, ok := pooledScope(c.Attribute); ok && pooledCondition(c, scope) {
 			pool = append(pool, c)
-			if !slices.Contains(names, c.Attribute.Name) {
+			if named.add(c.Attribute.Name) {
 				names = append(names, c.Attribute.Name)
 			}
 			continue
