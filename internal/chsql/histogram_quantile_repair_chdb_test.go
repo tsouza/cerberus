@@ -197,7 +197,7 @@ func runRepair(t *testing.T, ladders [][]float64) [][]float64 {
 			got[id] = []float64{}
 			continue
 		}
-		for _, field := range strings.Split(text, ",") {
+		for field := range strings.SplitSeq(text, ",") {
 			b, err := strconv.ParseUint(field, 10, 64)
 			if err != nil {
 				t.Fatal(err)
