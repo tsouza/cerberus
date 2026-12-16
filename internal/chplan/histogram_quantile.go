@@ -25,9 +25,11 @@ package chplan
 //     them (`le="1"` and `le="1.0"` are two series of one bucket).
 //   - The emitter prepares the ladder the way Prometheus's BucketQuantile
 //     does (promql/quantile.go): it coalesces equal bounds, then applies
-//     ensureMonotonicAndIgnoreSmallDeltas's monotonic repair (without its
-//     relative 1e-12 tolerance, #4217) and reads the observation total off
-//     the repaired top rung. A producer hands over its ladder as it is:
+//     ensureMonotonicAndIgnoreSmallDeltas — the monotonic repair that also
+//     holds a rung within a relative 1e-12 of the kept rung below it at that
+//     rung, on a ladder of up to chsql's classicRepairExactRungCap rungs
+//     and without the tolerance above it — and reads the observation total
+//     off the repaired top rung. A producer hands over its ladder as it is:
 //     rungs that went negative through a rate, a merged ladder whose
 //     independently folded rungs dip, and float-evaluated rungs all reach
 //     the repair. A ladder without its +Inf rung reaches the node as one
