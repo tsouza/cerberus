@@ -592,6 +592,9 @@ func (e *emitter) emitRangeWindowGridNative(r *chplan.RangeWindowGridNative) err
 		outer.Select(As(nativeAnchorTimestampFrag(), r.TimestampColumn))
 	}
 	outer.Select(As(nativeGridValueExpr(r), r.ValueColumn))
+	if r.SeriesKey != nil {
+		outer.Select(Col(chplan.SeriesKeyColumn))
+	}
 	outer.ArrayJoin(
 		As(Col(nativeGridArrayAlias), nativeGridValAlias),
 		As(Col(nativeGridTSAlias), RangeWindowAnchorAlias),
@@ -660,6 +663,9 @@ func (e *emitter) nativeGridArrayLevel(r *chplan.RangeWindowGridNative) (arrayLe
 		groupFrags      []Frag
 		recollapseFrags []Frag
 	)
+	if r.SeriesKey != nil && len(r.Recollapse) > 0 {
+		return nil, nil, nativeTSGridAgg{}, nil, fmt.Errorf("%w: RangeWindowGridNative SeriesKey with Recollapse", ErrUnsupported)
+	}
 	if len(r.Recollapse) == 0 {
 		if groupFrags, err = e.collectGroupByFrags(r.GroupBy); err != nil {
 			return nil, nil, nativeTSGridAgg{}, nil, err
@@ -723,6 +729,9 @@ func (e *emitter) nativeGridArrayLevel(r *chplan.RangeWindowGridNative) (arrayLe
 		inner.Select(groupFrags...)
 		inner.Select(As(nativeGridArrayFrag(r.Func, agg.Fn, gridParams, inputColumns.timestamp, inputColumns.value), nativeGridArrayAlias))
 		inner.Select(As(gridTS, nativeGridTSAlias))
+		if r.SeriesKey != nil {
+			inner.Select(seriesKeyFrag(r.SeriesKey))
+		}
 		// Prune the inner scan to the offset-shifted half-open grid span
 		// `(Start - Offset - Range, End - Offset]` BEFORE the per-series GROUP
 		// BY so ClickHouse skips granules outside the eval window — the

@@ -129,7 +129,7 @@ func (r *RangeWindowStaleResample) RowType() Schema {
 	if !ok {
 		return Schema{}
 	}
-	return sampleSchema(columns.MetricName, columns.Attributes, columns.Timestamp, columns.Value)
+	return withSeriesKey(sampleSchema(columns.MetricName, columns.Attributes, columns.Timestamp, columns.Value), r.SeriesKey)
 }
 
 func (v *VectorJoin) RowType() Schema {
@@ -182,7 +182,7 @@ func (r *RangeWindowGridNative) RowType() Schema {
 	input := r.Input.RowType()
 	out := windowSchema(input, r.GroupBy, true, r.TimestampColumn, r.ValueColumn)
 	if len(r.Recollapse) == 0 {
-		return out
+		return withSeriesKey(out, r.SeriesKey)
 	}
 	groupNames := make([]string, len(r.GroupBy))
 	for i, key := range r.GroupBy {
