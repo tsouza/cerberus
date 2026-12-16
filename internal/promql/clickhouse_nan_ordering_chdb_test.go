@@ -6,10 +6,12 @@
 //
 // Neither lowering emits any NaN handling of its own. `max(v)` /
 // `min(v)` lower to ClickHouse's own `max`/`min`, and `topk(k, v)` /
-// `bottomk(k, v)` lower to an `ORDER BY <Value> [DESC]` plus either
-// `LIMIT k BY …` (literal k) or `row_number() OVER (… ORDER BY <Value>
-// [DESC])` (computed k — see internal/chsql's emitTopK /
-// emitTopKComputed). Every one of those answers is therefore whatever
+// `bottomk(k, v)` lower to one of three rankings: a
+// `groupArraySorted(k)((<Value or its negation>, <tie keys>…))` per
+// partition (literal k over a closed row type — internal/chsql's
+// emitTopKKept), an `ORDER BY <Value> [DESC]` plus `LIMIT k BY …` (literal
+// k otherwise — emitTopK), or `row_number() OVER (… ORDER BY <Value>
+// [DESC])` (computed k — emitTopKComputed). Every one of those answers is therefore whatever
 // ClickHouse decides, and cerberus is only correct while ClickHouse
 // happens to agree with Prometheus.
 //
@@ -127,9 +129,13 @@ func TestClickHouseIgnoresNaNInMaxMin(t *testing.T) {
 }
 
 // TestClickHouseSortsNaNLastInBothDirections pins the ordering half, in
-// both the plain `ORDER BY` shape internal/chsql's emitTopK emits for a
-// literal k and the `row_number() OVER (… ORDER BY …)` window shape
-// emitTopKComputed emits for a computed one.
+// all three ranking shapes: the plain `ORDER BY` emitTopK emits for a
+// literal k, the `groupArraySorted` over a (value, tie key) tuple
+// emitTopKKept emits for a literal k over a closed row type — topk
+// negates the value, and NaN stays NaN under negation, so NaN must sort
+// after every number inside an ascending tuple comparison — and the
+// `row_number() OVER (… ORDER BY …)` window emitTopKComputed emits for a
+// computed one.
 //
 // NaN LAST in BOTH directions is the ordering spelling of Prometheus's
 // heap rule `math.IsNaN(group.heap[0].F) && !math.IsNaN(s.F)`
@@ -157,6 +163,21 @@ func TestClickHouseSortsNaNLastInBothDirections(t *testing.T) {
 			name:  "plain order by asc",
 			query: "SELECT id " + mixedWhere + " ORDER BY v ASC" + nanOrderingSmallBlock,
 			want:  nanOrderingRealIDsAsc,
+		},
+		{
+			// The emitTopKKept shapes: topk keeps the smallest tuples of
+			// the negated value, bottomk of the value itself; the kept
+			// array is read back in its own order.
+			name: "groupArraySorted tuple of negated value",
+			query: "SELECT r.2 AS id FROM (SELECT groupArraySorted(6)((-(v), id)) AS kept " +
+				mixedWhere + ") ARRAY JOIN kept AS r" + nanOrderingSmallBlock,
+			want: nanOrderingRealIDsDesc,
+		},
+		{
+			name: "groupArraySorted tuple of value",
+			query: "SELECT r.2 AS id FROM (SELECT groupArraySorted(6)((v, id)) AS kept " +
+				mixedWhere + ") ARRAY JOIN kept AS r" + nanOrderingSmallBlock,
+			want: nanOrderingRealIDsAsc,
 		},
 		{
 			// The emitTopKComputed shape: rank inside a window, then

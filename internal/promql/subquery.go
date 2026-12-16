@@ -3014,19 +3014,21 @@ func lowerSubqueryOverTopK(
 		}, nil
 	}
 
-	by := subqueryTopKPartition(agg, s)
+	by, keptMaxK := subqueryTopKPartition(agg, s)
 	columns := subqueryTopKColumns(s)
 
 	if agg.Op == parser.LIMITK {
-		// limitk: K arbitrary series per (partition, anchor) — no
-		// ranking. Unordered emits `LIMIT K BY <by>` with no ORDER BY
-		// and a nil SortExpr (mirrors lower.go's lowerLimitK).
+		// limitk: K series per (partition, anchor) with no value
+		// ranking — the label-set tie key alone orders them (mirrors
+		// lower.go's lowerLimitK).
 		return &chplan.TopK{
 			Input:     matrix,
 			K:         k,
 			KExpr:     kExpr,
 			By:        by,
 			Unordered: true,
+			TieKeys:   topKTieKeys(matrix, s),
+			KeptMaxK:  keptMaxK,
 			Columns:   columns,
 		}, nil
 	}
@@ -3038,6 +3040,8 @@ func lowerSubqueryOverTopK(
 		By:       by,
 		SortExpr: &chplan.ColumnRef{Name: s.ValueColumn},
 		Desc:     agg.Op == parser.TOPK,
+		TieKeys:  topKTieKeys(matrix, s),
+		KeptMaxK: keptMaxK,
 		Columns:  columns,
 	}, nil
 }
@@ -3047,8 +3051,9 @@ func lowerSubqueryOverTopK(
 // form — see lower.go's lowerTopK) PLUS anchor_ts so the per-partition
 // truncation fires per outer-anchor bucket. Without the anchor key, K
 // series would be selected once across the whole matrix instead of K
-// per evaluation step.
-func subqueryTopKPartition(agg *parser.AggregateExpr, s schema.Metrics) []chplan.Expr {
+// per evaluation step. The second result is the TopK's KeptMaxK,
+// [topKKeptMaxK]: every subquery partition is per step.
+func subqueryTopKPartition(agg *parser.AggregateExpr, s schema.Metrics) ([]chplan.Expr, int64) {
 	var by []chplan.Expr
 	switch {
 	case agg.Without && len(agg.Grouping) == 0:
@@ -3065,7 +3070,7 @@ func subqueryTopKPartition(agg *parser.AggregateExpr, s schema.Metrics) []chplan
 		}
 	}
 	const anchorAlias = "anchor_ts"
-	return append(by, &chplan.ColumnRef{Name: anchorAlias})
+	return append(by, &chplan.ColumnRef{Name: anchorAlias}), topKKeptMaxK
 }
 
 // subqueryTopKColumns is the canonical matrix row shape a subquery

@@ -3,6 +3,7 @@ package chsql
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -917,7 +918,7 @@ func (e *emitter) emitLimit(l *chplan.Limit) error {
 }
 
 // emitTopK renders `SELECT * FROM (<input>) ORDER BY <sortExpr> [DESC]
-// LIMIT K [BY <by_exprs>...]` — ClickHouse's `LIMIT N BY <expr>`
+// [, <tieKey>] LIMIT K [BY <by_exprs>...]` — ClickHouse's `LIMIT N BY <expr>`
 // extension is the natural shape for PromQL's `topk(K, v) by (g)`
 // (per-partition top-K) and `topk(K, v)` (whole-result top-K, no
 // partitioning).
@@ -934,13 +935,18 @@ func (e *emitter) emitLimit(l *chplan.Limit) error {
 // (<k_subtree>) LIMIT 1)`, resolving the one named value-role column from
 // the scalar materialisation's schema.
 //
-// When t.Unordered (PromQL `limitk(K, v)`), the ORDER BY is omitted
-// entirely: the result is K *arbitrary* rows per partition, no ranking.
-// CH's `LIMIT K BY <by>` already returns the first K rows it encounters
-// per group, which is exactly limitk's "any K series" contract. SortExpr
-// is nil in this shape, so the ORDER BY clause is skipped — including on
-// the computed-K path, where the rank window carries a bare PARTITION BY
-// and the survivors are whichever K rows it numbers first.
+// When t.Unordered (PromQL `limitk(K, v)`), SortExpr is nil and the
+// ORDER BY carries t.TieKeys alone. CH's `LIMIT K BY <by>` returns the
+// first K rows it encounters per group, so the tie keys decide which K
+// those are; with no TieKeys the ORDER BY is omitted and the survivors are
+// whichever K rows CH reads first — including on the computed-K path,
+// where the rank window then carries a bare PARTITION BY.
+//
+// t.TieKeys follow SortExpr as ascending keys in both the
+// ORDER BY and the computed-K rank window, so rows of equal value reach
+// the limit in one fixed order on every evaluation (see [chplan.TopK]).
+// A literal K up to t.KeptMaxK renders instead as the kept-rows form
+// ([emitter.emitTopKKept]), which keeps the same rows.
 func (e *emitter) emitTopK(t *chplan.TopK) error {
 	if !t.Unordered && t.SortExpr == nil {
 		return fmt.Errorf("%w: TopK with nil SortExpr", ErrUnsupported)
@@ -956,6 +962,9 @@ func (e *emitter) emitTopK(t *chplan.TopK) error {
 	}
 	if t.KExpr != nil {
 		return e.emitTopKComputed(t)
+	}
+	if columns, ok := topKKeptColumns(t); ok {
+		return e.emitTopKKept(t, columns)
 	}
 
 	sub, err := e.subqueryFrag(t.Input)
@@ -973,11 +982,8 @@ func (e *emitter) emitTopK(t *chplan.TopK) error {
 	// the alias's type (e.g. the chDB roundtrip runner wraps Map columns
 	// in toJSONString(...) on the outermost SELECT).
 	inner := NewQuery().From(sub)
-	if t.SortExpr != nil {
-		// topk/bottomk: rank by Value before truncating. limitk
-		// (Unordered) skips this — its surviving series are arbitrary.
-		sortExpr := t.SortExpr
-		inner.OrderBy(func(b *Builder) { _ = b.Expr(sortExpr) }, t.Desc)
+	for _, key := range topKOrderKeys(t) {
+		inner.OrderBy(key.Expr, key.Desc)
 	}
 	inner.Limit(t.K)
 	if len(t.By) > 0 {
@@ -1048,19 +1054,10 @@ func (e *emitter) emitTopKComputed(t *chplan.TopK) error {
 		partitionBy = append(partitionBy, func(b *Builder) { _ = b.Expr(byExpr) })
 	}
 
-	// `row_number() OVER (PARTITION BY <by> [ORDER BY <sortExpr> [DESC]])`.
-	// Unordered (limitk) carries no SortExpr, so the window ranks in
-	// whatever order CH reads the partition — limitk's "any K series per
-	// group" contract, the same arbitrariness `LIMIT K BY` gives.
-	var orderKeys []OrderKey
-	if t.SortExpr != nil {
-		sortExpr := t.SortExpr
-		orderKeys = []OrderKey{{
-			Expr: func(b *Builder) { _ = b.Expr(sortExpr) },
-			Desc: t.Desc,
-		}}
-	}
-	rankFrag := Window(Call("row_number"), partitionBy, orderKeys)
+	// `row_number() OVER (PARTITION BY <by> [ORDER BY <sortExpr> [DESC]]
+	// [, <tieKey>])`: the same keys, in the same order, as the literal-K
+	// ORDER BY, so both K bindings keep the same rows.
+	rankFrag := Window(Call("row_number"), partitionBy, topKOrderKeys(t))
 
 	// Inner SELECT projects all input columns + the synthetic rank alias.
 	// `*` forwards every column from the input subquery so the outer
@@ -1097,6 +1094,145 @@ func (e *emitter) emitTopKComputed(t *chplan.TopK) error {
 		outer.Select(StarExcept(Star(), "_rn"))
 	}
 	return e.emitSelect(outer)
+}
+
+// topKKeptRowAlias and topKKeptRowsAlias name the per-partition array of
+// kept rows and the row ARRAY JOIN unrolls from it.
+const (
+	topKKeptRowsAlias = "_topk_rows"
+	topKKeptRowAlias  = "_topk_row"
+)
+
+// topKKeptColumns reports whether a literal-K TopK takes the kept-rows
+// form of [emitter.emitTopKKept], and returns the input columns that form
+// rebuilds each row from. The form needs a K no larger than t.KeptMaxK
+// (see [chplan.TopK] for why the lowering bounds it), TieKeys (without
+// them no order among tied rows is asked for, and the ORDER BY form keeps
+// CH's read order), and a closed input row type whose columns all have
+// distinct names. An open row type has no column list to
+// rebuild a row from: that is a column-less [chplan.Scan] (`SELECT *`) and
+// every node that passes its row type through unchanged — Filter, Limit,
+// OrderBy, the TraceQL second stage and lookup filters, a CrossJoin with an
+// open side. Those keep the ORDER BY … LIMIT K BY form, TieKeys included.
+func topKKeptColumns(t *chplan.TopK) ([]string, bool) {
+	if len(t.TieKeys) == 0 || t.K > t.KeptMaxK {
+		return nil, false
+	}
+	rows := t.Input.RowType()
+	if rows.Open || len(rows.Columns) == 0 {
+		return nil, false
+	}
+	columns := make([]string, 0, len(rows.Columns))
+	for _, column := range rows.Columns {
+		if column.Name == "" || slices.Contains(columns, column.Name) {
+			return nil, false
+		}
+		columns = append(columns, column.Name)
+	}
+	return columns, true
+}
+
+// emitTopKKept renders a literal-K TopK as a bounded per-partition
+// selection rather than a sort of every input row:
+//
+//	SELECT _topk_row.<i> AS <col>, … FROM (
+//	  SELECT groupArraySorted(K)((<rank>, <TieKeys>..., <other columns>...)) AS _topk_rows
+//	  FROM (<input>) [GROUP BY <By>]
+//	) ARRAY JOIN _topk_rows AS _topk_row
+//
+// <rank> is SortExpr ascending for bottomk and its negation for topk, and
+// is absent for limitk. groupArraySorted keeps the K smallest tuples of
+// each partition, comparing them element by element, so the kept rows are
+// the ones `ORDER BY <SortExpr> [DESC], <TieKeys> LIMIT K BY <By>` keeps.
+// Inside a tuple ClickHouse orders NaN after every number in ascending
+// order, and the negation of NaN is NaN, so NaN ranks last for topk and
+// for bottomk alike, as the ORDER BY form ranks it
+// (internal/promql/clickhouse_nan_ordering_chdb_test.go pins this). Every
+// output column rides in the tuple: a TieKeys column reference is reused
+// at its key position, and the remaining columns follow it, breaking a tie
+// the TieKeys leave in column order.
+//
+// The point of the form is memory. A sort materialises every key column
+// of every input row, including a series' label Map that an ARRAY JOIN
+// fan-out upstream had left lazily replicated, one copy per step; the
+// bounded aggregate keeps K tuples per partition. Without By the
+// aggregate returns one row even over an empty input; its array is empty,
+// and ARRAY JOIN drops it.
+func (e *emitter) emitTopKKept(t *chplan.TopK, inputColumns []string) error {
+	sub, err := e.subqueryFrag(t.Input)
+	if err != nil {
+		return err
+	}
+	outputColumns := inputColumns
+	if len(t.Columns) > 0 {
+		outputColumns = t.Columns
+	}
+
+	var elements []Frag
+	position := make(map[string]int, len(outputColumns))
+	if t.SortExpr != nil {
+		sortExpr := t.SortExpr
+		rank := func(b *Builder) { _ = b.Expr(sortExpr) }
+		if t.Desc {
+			rank = Neg(Paren(rank))
+		}
+		elements = append(elements, rank)
+	}
+	for _, tieKey := range t.TieKeys {
+		if ref, ok := tieKey.(*chplan.ColumnRef); ok && slices.Contains(inputColumns, ref.Name) {
+			if _, placed := position[ref.Name]; !placed {
+				elements = append(elements, Col(ref.Name))
+				position[ref.Name] = len(elements)
+			}
+			continue
+		}
+		key := tieKey
+		elements = append(elements, func(b *Builder) { _ = b.Expr(key) })
+	}
+	for _, column := range outputColumns {
+		if _, placed := position[column]; !placed {
+			elements = append(elements, Col(column))
+			position[column] = len(elements)
+		}
+	}
+
+	kept := NewQuery().From(sub).Select(As(
+		Parametric("groupArraySorted", []Frag{InlineLit(t.K)}, Tuple(elements...)),
+		topKKeptRowsAlias,
+	))
+	if len(t.By) > 0 {
+		byFrags := make([]Frag, 0, len(t.By))
+		for _, by := range t.By {
+			expr := by
+			byFrags = append(byFrags, func(b *Builder) { _ = b.Expr(expr) })
+		}
+		kept.GroupBy(byFrags...)
+	}
+
+	selects := make([]Frag, 0, len(outputColumns))
+	for _, column := range outputColumns {
+		selects = append(selects, As(TupleIndex(Col(topKKeptRowAlias), position[column]), column))
+	}
+	outer := NewQuery().From(kept.Frag()).
+		ArrayJoin(As(Col(topKKeptRowsAlias), topKKeptRowAlias)).
+		Select(selects...)
+	return e.emitSelect(outer)
+}
+
+// topKOrderKeys is the ordering a TopK's partitions are truncated in: the
+// value ranking (SortExpr, absent for limitk), then the ascending TieKeys
+// among the rows the ranking leaves tied. Either may be absent; with both
+// absent the rows reach the limit in read order.
+func topKOrderKeys(t *chplan.TopK) []OrderKey {
+	var keys []OrderKey
+	if t.SortExpr != nil {
+		sortExpr := t.SortExpr
+		keys = append(keys, OrderKey{Expr: func(b *Builder) { _ = b.Expr(sortExpr) }, Desc: t.Desc})
+	}
+	for _, tieKey := range t.TieKeys {
+		keys = append(keys, OrderKey{Expr: func(b *Builder) { _ = b.Expr(tieKey) }})
+	}
+	return keys
 }
 
 // emitOrderBy renders `SELECT * FROM (<input>) ORDER BY <k1> [DESC], …`
