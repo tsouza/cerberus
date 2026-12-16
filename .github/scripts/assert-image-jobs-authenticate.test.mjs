@@ -259,6 +259,23 @@ test('a composite action contributes its own steps', () => {
   assert.equal(findings.viaSharedPolicy, true, 'the setup-buildx bootstrap pull was not seen');
 });
 
+test('`just --no-deps` resolves its recipe and leaves out the recipe dependencies', () => {
+  // ch-server-safety-shard pulls its images in a step of its own and then runs
+  // `just --no-deps ch-server-safety-integration`, whose one dependency is that
+  // same pull. The flag must neither read as a recipe name nor drag the skipped
+  // dependency's pull back into the test step.
+  const job = 'strict-scan.yml:ch-server-safety-shard';
+  const live = findingsFor(job, realScan());
+  assert.deepEqual(live.unresolved, []);
+  assert.equal(live.viaSharedPolicy, true, 'the pull step was not seen as acquiring');
+  const testStepOnly = findingsFor(
+    job,
+    scanWith('strict-scan.yml', withoutStep("Pull shard ${{ matrix.name }}'s ClickHouse images")),
+  );
+  assert.deepEqual(testStepOnly.unresolved, []);
+  assert.deepEqual(testStepOnly.acquisitions, [], 'the --no-deps step ran its skipped pull dependency');
+});
+
 // ---------------------------------------------------------------------------
 // Negative controls — each rule, proved against the real workflow text.
 // ---------------------------------------------------------------------------
