@@ -44,7 +44,9 @@ import (
 //     one kind, `x IN (…)`, tests membership in their list;
 //   - the fold's marks (spanset_chain_fold.go) write a run of operands whose
 //     own conjuncts are comparisons of one template as one arrayMap over
-//     their literals;
+//     their literals, and its pruning disjunction of more than
+//     maxNestedLogicalOperands operands writes their comparisons of one
+//     template as one arrayExists over their literals;
 //   - each distinct list of literals is a WITH alias of the statement,
 //     written once however many places read it (emitBound).
 //
@@ -56,7 +58,13 @@ import (
 //
 // A lambda predicate prunes nothing by the table's indexes, so only a
 // statement ClickHouse would refuse to parse renders in the compact form;
-// every other statement renders as it did.
+// every other statement renders as it did, but for a fold over more than
+// maxNestedLogicalOperands operands (emitter.listedOperands). Its marks and
+// its pruning disjunction write their comparisons of one template over
+// their literals in the full form too, each list written where it is read,
+// and the disjunction's equalities of a column as the column's membership
+// in their list, which prunes as the equalities do: ClickHouse's cost grows
+// with every comparison the statement writes, however short.
 
 // The lambda parameters of the compact form: the bound value, a literal of
 // the list, and an element of an event or link value array.
@@ -112,22 +120,38 @@ func literalTableAlias(i int) string {
 // where a bound float costs the cast clickhouse-go writes around it.
 func (t *literalTables) declare(q *QueryBuilder) {
 	for i, lits := range t.lists {
-		elems := make([]Frag, len(lits))
-		floats := true
-		for j, l := range lits {
-			elems[j] = exprFrag(l)
-			if f, ok := l.(*chplan.LitFloat); ok {
-				elems[j] = InlineLit(f.V)
-			} else {
-				floats = false
-			}
-		}
-		list := Array(elems...)
-		if floats {
-			list = Cast(list, "Array(Float64)")
-		}
-		q.WithValue(literalTableAlias(i), list)
+		q.WithValue(literalTableAlias(i), literalListFrag(lits))
 	}
+}
+
+// literalListFrag renders lits as the array literal a list of literals
+// declares (literalTables.declare).
+func literalListFrag(lits []chplan.Expr) Frag {
+	elems := make([]Frag, len(lits))
+	floats := true
+	for j, l := range lits {
+		elems[j] = exprFrag(l)
+		if f, ok := l.(*chplan.LitFloat); ok {
+			elems[j] = InlineLit(f.V)
+		} else {
+			floats = false
+		}
+	}
+	list := Array(elems...)
+	if floats {
+		list = Cast(list, "Array(Float64)")
+	}
+	return list
+}
+
+// literalList renders the list of literals lits: the alias of its
+// declaration in t, the compact form's lists, or, in the full form, t nil,
+// the array literal itself, which the statement writes where it reads it.
+func literalList(t *literalTables, lits []chplan.Expr) Frag {
+	if t == nil {
+		return literalListFrag(lits)
+	}
+	return BareIdent(t.alias(lits))
 }
 
 // checkpoint returns a function that puts t back as it is now.
@@ -448,22 +472,27 @@ func (b *Builder) exprKeys() *exprKeys {
 
 // chainParts renders the operands of a chain of op, AND or OR, as the parts
 // the chain joins: each operand, or, in the compact form and for a chain
-// longer than maxNestedLogicalOperands, each group of comparisons of one
-// template as one array predicate over its literals, in place of its first
-// comparison.
+// longer than maxNestedLogicalOperands, the parts listedParts renders.
 func (b *Builder) chainParts(op chplan.BinaryOp, operands []chplan.Expr) []Frag {
-	t := b.literalTables()
-	if t == nil || len(operands) <= maxNestedLogicalOperands {
+	if b.literalTables() == nil || len(operands) <= maxNestedLogicalOperands {
 		parts := make([]Frag, len(operands))
 		for i, x := range operands {
 			parts[i] = exprFrag(x)
 		}
 		return parts
 	}
-	fn := "arrayExists"
-	if op == chplan.OpAnd {
-		fn = "arrayAll"
-	}
+	return b.listedParts(op, operands)
+}
+
+// listedParts renders the operands of a chain of op, AND or OR, as the parts
+// the chain joins, each group of comparisons of one template as one
+// predicate over its literals, in place of its first comparison. A group of
+// equalities of a column joined by OR, in the full form, is the column's
+// membership in the list, which ClickHouse prunes its reads by through the
+// column's sorting key or skip index as it does by each equality; any other
+// group is an array predicate over the list (literalGroup.listPredicate).
+func (b *Builder) listedParts(op chplan.BinaryOp, operands []chplan.Expr) []Frag {
+	t := b.literalTables()
 	groups := literalGroupsOf(operands, b.exprKeys(), false)
 	parts := make([]Frag, len(groups))
 	for i, g := range groups {
@@ -472,17 +501,35 @@ func (b *Builder) chainParts(op chplan.BinaryOp, operands []chplan.Expr) []Frag 
 			continue
 		}
 		c := g.comps[0]
-		pred := Call(fn, Lambda1(literalParam, g.holds()), BareIdent(t.alias(g.literals())))
-		if c.nested == nil {
-			pred = If(Call("isNull", BareIdent(literalValueParam)), InlineLit(nil), pred)
+		if _, column := c.value.(*chplan.ColumnRef); t == nil && op == chplan.OpOr && column && c.op == chplan.OpEq {
+			parts[i] = exprFrag(&chplan.InList{Left: c.value, List: g.literals()})
+			continue
 		}
-		parts[i] = foldBind(literalValueParam, c.boundValue(), pred)
+		parts[i] = g.listPredicate(op, literalList(t, g.literals()))
 	}
 	return parts
 }
 
+// listPredicate renders g's comparisons joined by op, AND or OR, as one
+// array predicate over list, the list of g's literals: arrayAll for AND and
+// arrayExists for OR, NULL where the bound value is NULL for a binary
+// template.
+func (g literalGroup) listPredicate(op chplan.BinaryOp, list Frag) Frag {
+	fn := "arrayExists"
+	if op == chplan.OpAnd {
+		fn = "arrayAll"
+	}
+	c := g.comps[0]
+	pred := Call(fn, Lambda1(literalParam, g.holds()), list)
+	if c.nested == nil {
+		pred = If(Call("isNull", BareIdent(literalValueParam)), InlineLit(nil), pred)
+	}
+	return foldBind(literalValueParam, c.boundValue(), pred)
+}
+
 // ownMarks renders the array of the fold's operands' own conjuncts, own,
-// 1 for an operand without one: in the compact form, each run of operands
+// 1 for an operand without one: in the compact form, or for more than
+// maxNestedLogicalOperands operands (listedOperands), each run of operands
 // whose own conjuncts are comparisons of one template as one arrayMap over
 // its literals, and the array as the concatenation of the runs and of the
 // arrays of the operands between them.
@@ -493,7 +540,7 @@ func (e *emitter) ownMarks(own []chplan.Expr) Frag {
 		}
 		return exprFrag(p)
 	}
-	if e.literals == nil {
+	if !e.listedOperands(len(own)) {
 		marks := make([]Frag, len(own))
 		for i, p := range own {
 			marks[i] = mark(p)
@@ -517,11 +564,24 @@ func (e *emitter) ownMarks(own []chplan.Expr) Frag {
 		flush()
 		c := g.comps[0]
 		parts = append(parts, foldBind(literalValueParam, c.boundValue(),
-			Call("arrayMap", Lambda1(literalParam, g.holds()), BareIdent(e.literals.alias(g.literals())))))
+			Call("arrayMap", Lambda1(literalParam, g.holds()), literalList(e.literals, g.literals()))))
 	}
 	flush()
 	if len(parts) == 1 {
 		return parts[0]
 	}
 	return Call("arrayConcat", parts...)
+}
+
+// listedOperands reports whether the fold's marks, and the disjunction it
+// prunes its reads by (operandMarks.pruning), write the comparisons of one
+// template among its n operands as one predicate over their literals: in
+// the compact form, and for more than maxNestedLogicalOperands operands in
+// the full form too. ClickHouse's cost for a statement grows with every
+// comparison it writes, at each place the statement reads it, however
+// short: a fold over thousands of `SpanName = ?` keeps within the
+// emitted-statement bound written whole and costs ClickHouse minutes where
+// the same fold over their literals costs seconds.
+func (e *emitter) listedOperands(n int) bool {
+	return e.literals != nil || n > maxNestedLogicalOperands
 }

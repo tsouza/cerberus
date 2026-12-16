@@ -93,6 +93,10 @@ type RangeWindowStaleResample struct {
 	// by it, which reads the union of their samples. Nil keys a series by
 	// the stored name.
 	MergeName Expr
+
+	// SeriesKey, when set, adds the [SeriesKeyColumn] per-series key to the
+	// output, ranking the output series (after any MergeName merge).
+	SeriesKey *SeriesKey
 }
 
 // StaleResampleColumns is the closed four-role sample contract a
@@ -160,7 +164,7 @@ func (r *RangeWindowStaleResample) Equal(other Node) bool {
 	if !scalarsEqual {
 		return false
 	}
-	if (r.MergeName == nil) != (o.MergeName == nil) || (r.MergeName != nil && !r.MergeName.Equal(o.MergeName)) {
+	if (r.MergeName == nil) != (o.MergeName == nil) || (r.MergeName != nil && !r.MergeName.Equal(o.MergeName)) || !r.SeriesKey.Equal(o.SeriesKey) {
 		return false
 	}
 	if r.Input == nil || o.Input == nil {
