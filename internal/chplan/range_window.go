@@ -476,6 +476,12 @@ type RangeWindow struct {
 	//
 	// false (the default) keeps every stored row counted.
 	DistinctSampleRows bool
+
+	// SeriesKey, when set, adds the [SeriesKeyColumn] per-series key to the
+	// output of a range-matrix window (OuterRange > 0): the window's rows
+	// are folded into one row per series, the series are ranked, and the
+	// rows are restored with their series' key.
+	SeriesKey *SeriesKey
 }
 
 // RangeWindowVariant is one arm of a fused multi-arm RangeWindow: the range
@@ -711,6 +717,9 @@ func (r *RangeWindow) Equal(other Node) bool {
 		return false
 	}
 	if !optionalNodeEqual(r.DownsampleTierInput, o.DownsampleTierInput) {
+		return false
+	}
+	if !r.SeriesKey.Equal(o.SeriesKey) {
 		return false
 	}
 	return r.Input.Equal(o.Input)

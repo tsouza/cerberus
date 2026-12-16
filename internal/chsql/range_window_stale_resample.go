@@ -72,15 +72,49 @@ const (
 // the plan (shared planHasTSGridNative path) and stamps
 // allow_experimental_time_series_aggregate_functions=1 onto the per-query ctx.
 func (e *emitter) emitRangeWindowStaleResample(r *chplan.RangeWindowStaleResample) error {
+	if r.SeriesKey != nil {
+		frame, err := e.staleResampleFrame(r)
+		if err != nil {
+			return err
+		}
+		return e.emitKeyedFrame(frame, r.SeriesKey, unkeyedColumns(r.RowType()))
+	}
+	grids, columns, err := e.staleResampleGrids(r)
+	if err != nil {
+		return err
+	}
+
+	// Outer SELECT — explode the parallel arrays in lockstep, drop NULL cells,
+	// cast to a non-nullable Float64, and surface anchor_ts under the schema
+	// timestamp column name (the canonical 4-column Sample contract).
+	outer := NewQuery().From(grids)
+	outer.Select(Col(columns.MetricName))
+	outer.Select(Col(columns.Attributes))
+	outer.Select(As(nativeAnchorTimestampFrag(), columns.Timestamp))
+	outer.Select(As(Call("toFloat64", Call("assumeNotNull", Col(nativeGridValAlias))), columns.Value))
+	outer.ArrayJoin(
+		As(Col(nativeGridArrayAlias), nativeGridValAlias),
+		As(Col(nativeGridTSAlias), RangeWindowAnchorAlias),
+	)
+	outer.Where(IsNotNull(Col(nativeGridValAlias)))
+
+	return e.emitSelect(outer)
+}
+
+// staleResampleGrids renders the level of r that holds one row per output
+// series — after any MergeName merge — with its metric name and attributes
+// columns, its resample grid ([nativeGridArrayAlias]) and its anchor axis
+// ([nativeGridTSAlias]), and returns it with r's input columns.
+func (e *emitter) staleResampleGrids(r *chplan.RangeWindowStaleResample) (Frag, chplan.StaleResampleColumns, error) {
 	columns, ok := r.InputColumns()
 	if !ok {
-		return fmt.Errorf("%w: RangeWindowStaleResample requires a closed child schema with unique named metric-name/attributes/timestamp/value roles", ErrUnsupported)
+		return nil, columns, fmt.Errorf("%w: RangeWindowStaleResample requires a closed child schema with unique named metric-name/attributes/timestamp/value roles", ErrUnsupported)
 	}
 	if r.Step <= 0 {
-		return fmt.Errorf("%w: RangeWindowStaleResample requires Step > 0 (range mode)", ErrUnsupported)
+		return nil, columns, fmt.Errorf("%w: RangeWindowStaleResample requires Step > 0 (range mode)", ErrUnsupported)
 	}
 	if r.Start.IsZero() || r.End.IsZero() {
-		return fmt.Errorf("%w: RangeWindowStaleResample requires pinned Start/End (range mode)", ErrUnsupported)
+		return nil, columns, fmt.Errorf("%w: RangeWindowStaleResample requires pinned Start/End (range mode)", ErrUnsupported)
 	}
 
 	// Offset folds onto both grid bounds (window slides back), mirroring the
@@ -124,7 +158,7 @@ func (e *emitter) emitRangeWindowStaleResample(r *chplan.RangeWindowStaleResampl
 
 	innerSub, err := e.subqueryFrag(r.Input)
 	if err != nil {
-		return err
+		return nil, columns, err
 	}
 
 	// Inner SELECT — one row per series carrying the (grid, grid_ts) pair.
@@ -151,32 +185,7 @@ func (e *emitter) emitRangeWindowStaleResample(r *chplan.RangeWindowStaleResampl
 	if r.MergeName != nil {
 		grids = mergedStaleResampleFrag(r.MergeName, columns, grids, resampleParams, gridTS)
 	}
-	if r.SeriesKey != nil {
-		// The key ranks the output series, so it is taken over the level that
-		// holds one row per output series: after the MergeName merge, if any.
-		keyed := NewQuery().From(grids)
-		keyed.Select(Star(), seriesKeyFrag(r.SeriesKey))
-		grids = keyed.Frag()
-	}
-
-	// Outer SELECT — explode the parallel arrays in lockstep, drop NULL cells,
-	// cast to a non-nullable Float64, and surface anchor_ts under the schema
-	// timestamp column name (the canonical 4-column Sample contract).
-	outer := NewQuery().From(grids)
-	outer.Select(Col(columns.MetricName))
-	outer.Select(Col(columns.Attributes))
-	outer.Select(As(nativeAnchorTimestampFrag(), columns.Timestamp))
-	outer.Select(As(Call("toFloat64", Call("assumeNotNull", Col(nativeGridValAlias))), columns.Value))
-	if r.SeriesKey != nil {
-		outer.Select(Col(chplan.SeriesKeyColumn))
-	}
-	outer.ArrayJoin(
-		As(Col(nativeGridArrayAlias), nativeGridValAlias),
-		As(Col(nativeGridTSAlias), RangeWindowAnchorAlias),
-	)
-	outer.Where(IsNotNull(Col(nativeGridValAlias)))
-
-	return e.emitSelect(outer)
+	return grids, columns, nil
 }
 
 // mergedStaleResampleFrag merges states, one resample state per stored

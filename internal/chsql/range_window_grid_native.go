@@ -577,6 +577,13 @@ func checkedNativeDerivSlopeUnitFrag(source Frag) Frag {
 // onto the per-query ClickHouse context (see internal/engine +
 // internal/chclient).
 func (e *emitter) emitRangeWindowGridNative(r *chplan.RangeWindowGridNative) error {
+	if r.SeriesKey != nil {
+		frame, err := e.gridNativeFrame(r)
+		if err != nil {
+			return err
+		}
+		return e.emitKeyedFrame(frame, r.SeriesKey, unkeyedColumns(r.RowType()))
+	}
 	arrayLevel, outerKeyFrags, _, _, err := e.nativeGridArrayLevel(r)
 	if err != nil {
 		return err
@@ -592,9 +599,6 @@ func (e *emitter) emitRangeWindowGridNative(r *chplan.RangeWindowGridNative) err
 		outer.Select(As(nativeAnchorTimestampFrag(), r.TimestampColumn))
 	}
 	outer.Select(As(nativeGridValueExpr(r), r.ValueColumn))
-	if r.SeriesKey != nil {
-		outer.Select(Col(chplan.SeriesKeyColumn))
-	}
 	outer.ArrayJoin(
 		As(Col(nativeGridArrayAlias), nativeGridValAlias),
 		As(Col(nativeGridTSAlias), RangeWindowAnchorAlias),
@@ -663,9 +667,6 @@ func (e *emitter) nativeGridArrayLevel(r *chplan.RangeWindowGridNative) (arrayLe
 		groupFrags      []Frag
 		recollapseFrags []Frag
 	)
-	if r.SeriesKey != nil && len(r.Recollapse) > 0 {
-		return nil, nil, nativeTSGridAgg{}, nil, fmt.Errorf("%w: RangeWindowGridNative SeriesKey with Recollapse", ErrUnsupported)
-	}
 	if len(r.Recollapse) == 0 {
 		if groupFrags, err = e.collectGroupByFrags(r.GroupBy); err != nil {
 			return nil, nil, nativeTSGridAgg{}, nil, err
@@ -729,9 +730,6 @@ func (e *emitter) nativeGridArrayLevel(r *chplan.RangeWindowGridNative) (arrayLe
 		inner.Select(groupFrags...)
 		inner.Select(As(nativeGridArrayFrag(r.Func, agg.Fn, gridParams, inputColumns.timestamp, inputColumns.value), nativeGridArrayAlias))
 		inner.Select(As(gridTS, nativeGridTSAlias))
-		if r.SeriesKey != nil {
-			inner.Select(seriesKeyFrag(r.SeriesKey))
-		}
 		// Prune the inner scan to the offset-shifted half-open grid span
 		// `(Start - Offset - Range, End - Offset]` BEFORE the per-series GROUP
 		// BY so ClickHouse skips granules outside the eval window — the
@@ -817,7 +815,14 @@ func nativeGridValueExpr(r *chplan.RangeWindowGridNative) Frag {
 // the shared core is nonetheless func-agnostic so a future instant "increase"
 // arm would not have to duplicate this rule.
 func nativeGridValueExprFor(fn string, rangeSeconds float64) Frag {
-	v := Call("toFloat64", Call("assumeNotNull", Col(nativeGridValAlias)))
+	return nativeGridCellValue(fn, rangeSeconds, Col(nativeGridValAlias))
+}
+
+// nativeGridCellValue is [nativeGridValueExprFor] over an arbitrary grid
+// cell rather than the exploded grid_val column: a series frame
+// (series_frame.go) explodes the grid under its own element alias.
+func nativeGridCellValue(fn string, rangeSeconds float64, cell Frag) Frag {
+	v := Call("toFloat64", Call("assumeNotNull", cell))
 	if fn == "increase" {
 		return Mul(v, InlineLit(rangeSeconds))
 	}

@@ -165,7 +165,9 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 		printChild(b, visited, v.Left, depth+1)
 		printChild(b, visited, v.Right, depth+1)
 	case *chplan.UnionAll:
-		fmt.Fprintf(b, "%sUnionAll arms=%d\n", indent, len(v.Inputs))
+		fmt.Fprintf(b, "%sUnionAll arms=%d", indent, len(v.Inputs))
+		printSeriesKey(b, v.SeriesKey)
+		b.WriteString("\n")
 		for _, in := range v.Inputs {
 			printChild(b, visited, in, depth+1)
 		}
@@ -376,6 +378,7 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 			{"nativeGroupArray", v.NativeGroupArray},
 			{"distinctSampleRows", v.DistinctSampleRows},
 		})
+		printSeriesKey(b, v.SeriesKey)
 		b.WriteString("\n")
 		printChild(b, visited, v.Input, depth+1)
 		if v.DeltaPrefixAggregateInput != nil {
@@ -1485,9 +1488,14 @@ func overlapLabel(o chplan.TraceOverlap) string {
 	return fmt.Sprintf("overlap=[%d,%d] trace=[%d,%d]", o.WindowStartNano, o.WindowEndNano, o.TraceStartNano, o.TraceEndNano)
 }
 
-// printSeriesKey renders a grid node's per-series key request, if any.
+// printSeriesKey renders a node's per-series key request, if any, with its
+// relabel.
 func printSeriesKey(b *strings.Builder, k *chplan.SeriesKey) {
-	if k != nil {
-		fmt.Fprintf(b, " seriesKey=[%s]", strings.Join(k.Order, ", "))
+	if k == nil {
+		return
+	}
+	fmt.Fprintf(b, " seriesKey=[%s]", strings.Join(k.Order, ", "))
+	if k.Relabel != nil {
+		fmt.Fprintf(b, " relabel=%s AS %s", printExpr(k.Relabel.Expr), k.Relabel.Alias)
 	}
 }

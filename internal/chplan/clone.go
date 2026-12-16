@@ -116,6 +116,7 @@ func CloneNode(n Node) Node {
 	case *UnionAll:
 		c := *v
 		c.Inputs = cloneNodes(v.Inputs)
+		c.SeriesKey = v.SeriesKey.Clone()
 		return &c
 	default:
 		return cloneRangeNode(n)
@@ -147,6 +148,7 @@ func cloneRangeNode(n Node) Node {
 		// RangeWindowVariant holds only value fields, so a slice copy
 		// fully detaches the clone's arms from the original's.
 		c.Variants = slices.Clone(v.Variants)
+		c.SeriesKey = v.SeriesKey.Clone()
 		// InstantScanBounded is a bool — copied by the `c := *v` above.
 		return &c
 	case *RangeWindowGridNative:
