@@ -1142,8 +1142,13 @@ func (cs *conjunctClasses) of(x chplan.Expr) *conjunctClass {
 // the one gate holds in its rows already. ClickHouse reads it to prune what
 // it scans, as it reads writtenFoldInputs' disjunction of the predicates.
 // It is nil when an operand admits every row.
+//
+// Past maxNestedLogicalOperands terms, the comparisons of one template among
+// them are one predicate over their literals (Builder.listedParts), as in
+// the marks (emitter.listedOperands).
 func (m operandMarks) pruning(structural bool) Frag {
 	terms := make([]Frag, len(m.own))
+	exprs := make([]chplan.Expr, len(m.own))
 	for i, own := range m.own {
 		parts := appendNonNilExprs(nil, own)
 		if k := m.gateOf[i]; k > 0 && m.gateColumn(structural) {
@@ -1152,9 +1157,14 @@ func (m operandMarks) pruning(structural bool) Frag {
 		if len(parts) == 0 {
 			return nil
 		}
-		terms[i] = conjunctionFrag(parts)
+		terms[i], exprs[i] = conjunctionFrag(parts), conjoinExprs(parts)
 	}
-	return disjunctionCall(terms)
+	if len(terms) <= maxNestedLogicalOperands {
+		return disjunctionCall(terms)
+	}
+	return func(b *Builder) {
+		disjunctionCall(b.listedParts(chplan.OpOr, exprs))(b)
+	}
 }
 
 // gateColumn reports whether the marked rows carry a gate column: when an

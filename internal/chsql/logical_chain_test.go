@@ -4,12 +4,14 @@ import (
 	"math"
 	"reflect"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 )
@@ -192,26 +194,30 @@ func TestExprKeysReadEveryField(t *testing.T) {
 // the nested shape, a long chain each.
 const chainCostHeight, chainCostGrowth, chainCostRun = 32_000, 8, maxNestedLogicalOperands + 1
 
-// chainCostCeiling is the most the cost may grow when the shape grows
-// chainCostGrowth-fold. A linear cost grows eightfold and a quadratic one
-// sixty-fourfold. The room between eightfold and the ceiling is for what the
-// process's CPU time counts besides the rendering: the garbage collector's
-// background workers and, in the chdb build, the embedded ClickHouse's own
-// threads, which made a linear cost read 8.4-fold at a fourfold growth.
-const chainCostCeiling = 32
+// chainCostGrowthExponentCeiling bounds how fast the cost may grow with the
+// shape: cost ∝ size^exponent, so a linear cost has exponent 1 and grows
+// eightfold for chainCostGrowth, and a quadratic one has exponent 2 and
+// grows sixty-fourfold. 1.5 sits halfway between them on a log scale,
+// 22.6-fold. The measurement counts the rendering's own CPU time and
+// nothing else (threadCPU), so a linear cost needs no room past eightfold
+// for other work the process does meanwhile.
+const chainCostGrowthExponentCeiling = 1.5
 
 // chainCostRuns is how many times each cost is measured; the least is kept.
 const chainCostRuns = 5
 
-// processCPU is the CPU time the process has spent, which a loaded host
-// does not inflate as it inflates the wall clock.
-func processCPU(t *testing.T) time.Duration {
+// threadCPU is the CPU time the calling thread has spent, in user and
+// system mode. With the goroutine locked to its thread and the collector
+// stopped, it counts the rendering's own work and nothing else the process
+// runs meanwhile: not the threads libchdb starts in the chdb build, nor the
+// collector's workers, which the process's CPU time counts.
+func threadCPU(t *testing.T) time.Duration {
 	t.Helper()
-	var u syscall.Rusage
-	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &u); err != nil {
-		t.Fatalf("getrusage: %v", err)
+	var ts unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_THREAD_CPUTIME_ID, &ts); err != nil {
+		t.Fatalf("clock_gettime(CLOCK_THREAD_CPUTIME_ID): %v", err)
 	}
-	return time.Duration(u.Utime.Nano() + u.Stime.Nano())
+	return time.Duration(ts.Nano())
 }
 
 // TestLogicalChainCostIsLinear pins that rendering a long chain costs CPU
@@ -219,7 +225,8 @@ func processCPU(t *testing.T) time.Duration {
 // hash reads whole (event attribute comparisons), one of a kind it does not
 // (line filters), which are kept without comparing them, and chains nested
 // level within level, whose nodes are hashed once however many chains hold
-// them. Not parallel: the CPU time is the process's.
+// them. Not parallel: the measurement locks the goroutine to its thread
+// and stops the collector.
 func TestLogicalChainCostIsLinear(t *testing.T) {
 	shapes := map[string]func(n int) chplan.Expr{
 		"event comparisons": func(n int) chplan.Expr {
@@ -249,24 +256,34 @@ func TestLogicalChainCostIsLinear(t *testing.T) {
 			return inner
 		},
 	}
+	// The collector runs between the measurements, not during them, and the
+	// rendering starts no goroutine, so its whole cost is spent on the
+	// thread the goroutine is locked to.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	ceiling := math.Pow(chainCostGrowth, chainCostGrowthExponentCeiling)
 	for name, shape := range shapes {
 		cost := func(n int) time.Duration {
 			e := shape(n)
 			best := time.Duration(math.MaxInt64)
 			for range chainCostRuns {
 				runtime.GC()
-				start := processCPU(t)
+				start := threadCPU(t)
 				if err := NewBuilder().Expr(e); err != nil {
 					t.Fatalf("%s: %v", name, err)
 				}
-				best = min(best, processCPU(t)-start)
+				best = min(best, threadCPU(t)-start)
 			}
 			return best
 		}
 		small, large := cost(chainCostHeight/chainCostGrowth), cost(chainCostHeight)
-		if large > chainCostCeiling*max(small, time.Millisecond) {
-			t.Errorf("%s: rendering took %v at %d and %v at %d; want at most %d times as long",
-				name, small, chainCostHeight/chainCostGrowth, large, chainCostHeight, chainCostCeiling)
+		growth := float64(large) / float64(small)
+		t.Logf("%s: %v at %d, %v at %d: %.2fx", name, small, chainCostHeight/chainCostGrowth, large, chainCostHeight, growth)
+		if growth > ceiling {
+			t.Errorf("%s: rendering took %v at %d and %v at %d: %.1fx for %dx the operands, exponent %.2f, past %.1fx (exponent %.1f)",
+				name, small, chainCostHeight/chainCostGrowth, large, chainCostHeight, growth, chainCostGrowth,
+				math.Log(growth)/math.Log(chainCostGrowth), ceiling, chainCostGrowthExponentCeiling)
 		}
 	}
 }
