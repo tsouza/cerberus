@@ -23,9 +23,10 @@ import (
 // an Aggregate that groups by them, asks that node for a SeriesKey over its
 // tie columns and orders ties by `_series_key` alone, keeping the key out of
 // its own output, ranking the series once. A label rewrite (label_replace)
-// moves into the key as its relabel. Every other input — one that drops labels (an aggregation, a
-// binary operator between two vectors) — keeps the label-set tie keys, as
-// does every instant TopK.
+// moves into the key as its relabel. Every other input — one that drops
+// labels (an aggregation, a binary operator between two vectors), or a label
+// rewrite over a temporality union, whose key takes no relabel — keeps the
+// label-set tie keys, as does every instant TopK.
 func TestRangeTopKSeriesKey_RealLowerings(t *testing.T) {
 	keyed := []struct {
 		name, query string
@@ -43,13 +44,13 @@ func TestRangeTopKSeriesKey_RealLowerings(t *testing.T) {
 		{"union of temporality arms", `topk(2, rate(http_requests_total[5m]))`, []string{"Attributes"}, false},
 		{"window over raw samples", `topk(2, sum_over_time(http_requests_total[5m]))`, []string{"Attributes"}, false},
 		{"label_replace over a selector", `topk(2, label_replace(http_requests_total, "x", "$1", "code", "(.*)"))`, []string{"MetricName", "Attributes"}, true},
-		{"label_replace over a temporality union", `topk(2, label_replace(rate(http_requests_total[5m]), "x", "$1", "code", "(.*)"))`, []string{"Attributes"}, true},
 	}
 	fallback := []struct {
 		name, query string
 	}{
 		{"aggregation", `topk(2, sum by (code) (rate(http_requests_total[5m])))`},
 		{"binop between vectors", `topk(2, http_requests_total / on(code) group_left http_errors_total)`},
+		{"label_replace over a temporality union", `topk(2, label_replace(rate(http_requests_total[5m]), "x", "$1", "code", "(.*)"))`},
 	}
 	for _, server := range []chopt.Version{{Major: 26, Minor: 3, Patch: 77}, {Major: 26, Minor: 8, Patch: 47}} {
 		lowerers, _ := adaptiveDispatch(t, server)

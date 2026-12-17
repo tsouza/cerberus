@@ -51,12 +51,11 @@ var tieSeriesKeyExprs = []string{
 // tieFoldSeriesKeyExprs are the range tie-order cases whose TopK breaks
 // ties on the per-series key of a node the key is folded or unioned onto: a
 // range-matrix window over raw samples, the union of a counter's
-// cumulative and delta arms, and a label_replace relabelling either one.
+// cumulative and delta arms, and a label_replace relabelling a grid node or
+// a window.
 // Each label_replace rewrites `shard`, the stored Map's first key, so the
-// relabelled series order differs from the stored one. The label_replace
-// over the counter's union reads only the series one arm holds: a label set
-// both arms hold is two series of one label set after the relabel, which
-// label_replace refuses.
+// relabelled series order differs from the stored one; the one over a rate
+// relabels a grid that recollapses its label sets.
 var tieFoldSeriesKeyExprs = []string{
 	`topk(2, sum_over_time(tie_flat[5m]))`,
 	`bottomk(3, sum_over_time(tie_step[5m]))`,
@@ -69,8 +68,8 @@ var tieFoldSeriesKeyExprs = []string{
 	`topk(scalar(tie_k), rate(tie_ctr_total[5m]))`,
 	`topk(2, label_replace(tie_flat, "shard", "z$1", "inst", "(.*)"))`,
 	`bottomk(2, label_replace(tie_step, "shard", "z$1", "inst", "(.*)"))`,
-	`topk(2, label_replace(rate(tie_ctr_total{inst=~"[0-1].|[4-5]."}[5m]), "shard", "z$1", "inst", "(.*)"))`,
 	`topk(2, label_replace(sum_over_time(tie_flat[5m]), "shard", "z$1", "inst", "(.*)"))`,
+	`topk(2, label_replace(rate(tie_flat[5m]), "shard", "z$1", "inst", "(.*)"))`,
 }
 
 // TestTopKSeriesKeyMatchesTiedOrder_ChDB pins that a range TopK ordering

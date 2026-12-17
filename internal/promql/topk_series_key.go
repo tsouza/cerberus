@@ -44,7 +44,8 @@ func rangeTopKTieOrder(input chplan.Node, tieKeys []chplan.Expr) (chplan.Node, [
 // The switch is the closed list of node kinds that carry a key:
 //
 //   - a range node that ranks its own series ([keyedRangeNode]): the grid
-//     nodes, a range-matrix RangeWindow, and a UnionAll of those;
+//     nodes, a range-matrix RangeWindow, and a UnionAll of those, which
+//     takes no relabel;
 //   - a Filter, which keeps its input's columns, unless it reads the column
 //     a pending relabel rewrites;
 //   - a Project that publishes every order column by name, as a constant,
@@ -81,9 +82,15 @@ func withSeriesKey(n chplan.Node, key chplan.SeriesKey) (chplan.Node, bool) {
 // [chplan.RangeWindowStaleResample], whose grid level already holds one row
 // per series; a range-matrix [chplan.RangeWindow], whose rows are folded per
 // series; or a [chplan.UnionAll] of such nodes, ranked together. key must
-// name the node's own series columns ([seriesKeyFits]).
+// name the node's own series columns ([seriesKeyFits]). A UnionAll takes no
+// relabel: rewriting the labels of the union's per-series rows ahead of its
+// rank holds the rewrite's intermediates for every series of both arms at
+// once, so label_replace over a union keeps the label-set tie keys.
 func keyedRangeNode(n chplan.Node, key chplan.SeriesKey) (chplan.Node, bool) {
 	if !rankableRangeNode(n) || !seriesKeyFits(n.RowType(), key) {
+		return nil, false
+	}
+	if _, union := n.(*chplan.UnionAll); union && key.Relabel != nil {
 		return nil, false
 	}
 	switch v := n.(type) {
