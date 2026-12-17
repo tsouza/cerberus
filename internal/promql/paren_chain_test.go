@@ -130,8 +130,7 @@ func TestLower_DeepParenChain(t *testing.T) {
 // runs as that takes at either depth, so a linear pass costs about the same per
 // sample at both, and a pass quadratic in the depth costs linearGrowthFactor
 // times as much at the larger. A sample's cost is the CPU time of the thread
-// the pass runs on (costtest.OnThread), which no other work on the host adds
-// to.
+// the pass runs on (costtest.OnThread), which counts no other thread's work.
 const (
 	linearGrowthFactor = 4
 	// linearGrowthGate is the geometric midpoint of the linear ratio, 1, and
@@ -147,17 +146,22 @@ const (
 // at small levels. prepare builds a run's input outside the measured region.
 func requireLinearGrowth[In any](t *testing.T, small, sampleLevels int, prepare func(levels int) In, run func(In)) {
 	t.Helper()
-	cost := func(levels int) time.Duration {
-		in := prepare(levels)
-		return costtest.Least(linearGrowthRounds, func() time.Duration {
-			return costtest.OnThread(t, func() {
-				for range sampleLevels / levels {
-					run(in)
-				}
-			})
+	baseIn, grownIn := prepare(small), prepare(small*linearGrowthFactor)
+	sample := func(in In, levels int) time.Duration {
+		return costtest.OnThread(t, func() {
+			for range sampleLevels / levels {
+				run(in)
+			}
 		})
 	}
-	base, grown := cost(small), cost(small*linearGrowthFactor)
+	// The two depths alternate, so a burst of load on the host, which slows
+	// even the measured thread on the cores it shares, lands on both rather
+	// than on one depth's samples.
+	base, grown := sample(baseIn, small), sample(grownIn, small*linearGrowthFactor)
+	for range linearGrowthRounds - 1 {
+		base = min(base, sample(baseIn, small))
+		grown = min(grown, sample(grownIn, small*linearGrowthFactor))
+	}
 	ratio := float64(grown) / float64(base)
 	t.Logf("%d levels at a time cost %.2fx per level what %d did (%s against %s for %d levels)",
 		small*linearGrowthFactor, ratio, small, grown, base, sampleLevels)
