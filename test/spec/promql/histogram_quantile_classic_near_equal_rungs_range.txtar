@@ -1,0 +1,510 @@
+Prometheus's BucketQuantile repairs the cumulative ladder with
+ensureMonotonicAndIgnoreSmallDeltas (promql/quantile.go), which also
+holds a rung within a relative 1e-12 of the last rung it kept at that
+rung. Series "flat" stores, every 30s, per-bucket counts [1e13, 1, 0]
+over the bounds [1, 2]: its ladder [1e13, 1e13 + 1, 1e13 + 1] repairs to
+three equal rungs, so the whole histogram sits in the first bucket.
+Series "growing" stores [1e13 i, i, 0], whose rates carry the same
+near-equal ladder.
+
+-- query.promql --
+histogram_quantile(0.9999999999999, flat_bucket)
+-- parity --
+oracle: prometheus
+endpoint: /api/v1/query_range
+scope: full
+-- range_step --
+60s
+-- seed --
+CREATE TABLE otel_metrics_histogram (
+    MetricName String,
+    Attributes Map(String, String),
+    TimeUnix DateTime64(9),
+    BucketCounts Array(UInt64),
+    ExplicitBounds Array(Float64)
+) ENGINE = MergeTree ORDER BY (MetricName, Attributes, TimeUnix);
+INSERT INTO otel_metrics_histogram VALUES
+    ('flat', map('job', 'x'), toDateTime64('2025-12-31 23:55:00', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('growing', map('job', 'x'), toDateTime64('2025-12-31 23:55:00', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('flat', map('job', 'x'), toDateTime64('2025-12-31 23:55:30', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('growing', map('job', 'x'), toDateTime64('2025-12-31 23:55:30', 9), [20000000000000, 2, 0], [1.0, 2.0]),
+    ('flat', map('job', 'x'), toDateTime64('2025-12-31 23:56:00', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('growing', map('job', 'x'), toDateTime64('2025-12-31 23:56:00', 9), [30000000000000, 3, 0], [1.0, 2.0]),
+    ('flat', map('job', 'x'), toDateTime64('2025-12-31 23:56:30', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('growing', map('job', 'x'), toDateTime64('2025-12-31 23:56:30', 9), [40000000000000, 4, 0], [1.0, 2.0]),
+    ('flat', map('job', 'x'), toDateTime64('2025-12-31 23:57:00', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('growing', map('job', 'x'), toDateTime64('2025-12-31 23:57:00', 9), [50000000000000, 5, 0], [1.0, 2.0]),
+    ('flat', map('job', 'x'), toDateTime64('2025-12-31 23:57:30', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('growing', map('job', 'x'), toDateTime64('2025-12-31 23:57:30', 9), [60000000000000, 6, 0], [1.0, 2.0]),
+    ('flat', map('job', 'x'), toDateTime64('2025-12-31 23:58:00', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('growing', map('job', 'x'), toDateTime64('2025-12-31 23:58:00', 9), [70000000000000, 7, 0], [1.0, 2.0]),
+    ('flat', map('job', 'x'), toDateTime64('2025-12-31 23:58:30', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('growing', map('job', 'x'), toDateTime64('2025-12-31 23:58:30', 9), [80000000000000, 8, 0], [1.0, 2.0]),
+    ('flat', map('job', 'x'), toDateTime64('2025-12-31 23:59:00', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('growing', map('job', 'x'), toDateTime64('2025-12-31 23:59:00', 9), [90000000000000, 9, 0], [1.0, 2.0]),
+    ('flat', map('job', 'x'), toDateTime64('2025-12-31 23:59:30', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('growing', map('job', 'x'), toDateTime64('2025-12-31 23:59:30', 9), [100000000000000, 10, 0], [1.0, 2.0]),
+    ('flat', map('job', 'x'), toDateTime64('2026-01-01 00:00:00', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('growing', map('job', 'x'), toDateTime64('2026-01-01 00:00:00', 9), [110000000000000, 11, 0], [1.0, 2.0]),
+    ('flat', map('job', 'x'), toDateTime64('2026-01-01 00:00:30', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('growing', map('job', 'x'), toDateTime64('2026-01-01 00:00:30', 9), [120000000000000, 12, 0], [1.0, 2.0]),
+    ('flat', map('job', 'x'), toDateTime64('2026-01-01 00:01:00', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('growing', map('job', 'x'), toDateTime64('2026-01-01 00:01:00', 9), [130000000000000, 13, 0], [1.0, 2.0]),
+    ('flat', map('job', 'x'), toDateTime64('2026-01-01 00:01:30', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('growing', map('job', 'x'), toDateTime64('2026-01-01 00:01:30', 9), [140000000000000, 14, 0], [1.0, 2.0]),
+    ('flat', map('job', 'x'), toDateTime64('2026-01-01 00:02:00', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('growing', map('job', 'x'), toDateTime64('2026-01-01 00:02:00', 9), [150000000000000, 15, 0], [1.0, 2.0]),
+    ('flat', map('job', 'x'), toDateTime64('2026-01-01 00:02:30', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('growing', map('job', 'x'), toDateTime64('2026-01-01 00:02:30', 9), [160000000000000, 16, 0], [1.0, 2.0]),
+    ('flat', map('job', 'x'), toDateTime64('2026-01-01 00:03:00', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('growing', map('job', 'x'), toDateTime64('2026-01-01 00:03:00', 9), [170000000000000, 17, 0], [1.0, 2.0]),
+    ('flat', map('job', 'x'), toDateTime64('2026-01-01 00:03:30', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('growing', map('job', 'x'), toDateTime64('2026-01-01 00:03:30', 9), [180000000000000, 18, 0], [1.0, 2.0]),
+    ('flat', map('job', 'x'), toDateTime64('2026-01-01 00:04:00', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('growing', map('job', 'x'), toDateTime64('2026-01-01 00:04:00', 9), [190000000000000, 19, 0], [1.0, 2.0]),
+    ('flat', map('job', 'x'), toDateTime64('2026-01-01 00:04:30', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('growing', map('job', 'x'), toDateTime64('2026-01-01 00:04:30', 9), [200000000000000, 20, 0], [1.0, 2.0]),
+    ('flat', map('job', 'x'), toDateTime64('2026-01-01 00:05:00', 9), [10000000000000, 1, 0], [1.0, 2.0]),
+    ('growing', map('job', 'x'), toDateTime64('2026-01-01 00:05:00', 9), [210000000000000, 21, 0], [1.0, 2.0]);
+-- expected_rows --
+[
+  ["", {"job": "x"}, "2026-01-01T00:00:00Z", 0.9999999999999],
+  ["", {"job": "x"}, "2026-01-01T00:01:00Z", 0.9999999999999],
+  ["", {"job": "x"}, "2026-01-01T00:02:00Z", 0.9999999999999],
+  ["", {"job": "x"}, "2026-01-01T00:03:00Z", 0.9999999999999],
+  ["", {"job": "x"}, "2026-01-01T00:04:00Z", 0.9999999999999],
+  ["", {"job": "x"}, "2026-01-01T00:05:00Z", 0.9999999999999]
+]
+-- args --
+[0] string = ""
+[1] int64 = 1
+[2] int64 = 1
+[3] int64 = 3
+[4] int64 = 1
+[5] int64 = 1
+[6] int64 = 2
+[7] int64 = 1
+[8] int64 = 2
+[9] int64 = 1
+[10] int64 = 3
+[11] int64 = 1
+[12] int64 = 2
+[13] int64 = 1
+[14] int64 = 2
+[15] int64 = 1
+[16] int64 = 1
+[17] int64 = 2
+[18] bool = true
+[19] int64 = 1
+[20] int64 = 1
+[21] int64 = 1
+[22] int64 = 2
+[23] int64 = 2
+[24] int64 = 2
+[25] int64 = 1
+[26] int64 = 1
+[27] int64 = 2
+[28] string = "maxMap"
+[29] int64 = 2
+[30] int64 = 4
+[31] int64 = 1
+[32] int64 = 0
+[33] int64 = 1
+[34] int64 = 3
+[35] int64 = 1
+[36] int64 = 2
+[37] int64 = 2
+[38] int64 = 3
+[39] int64 = 4
+[40] int64 = 1
+[41] int64 = 0
+[42] int64 = 1
+[43] int64 = 1
+[44] int64 = 2
+[45] int64 = 1
+[46] int64 = 1
+[47] int64 = 1
+[48] int64 = 2
+[49] int64 = 2
+[50] int64 = 2
+[51] int64 = 1
+[52] int64 = 1
+[53] int64 = 2
+[54] string = "maxMap"
+[55] int64 = 2
+[56] int64 = 4
+[57] int64 = 1
+[58] int64 = 0
+[59] int64 = 1
+[60] int64 = 3
+[61] int64 = 1
+[62] int64 = 2
+[63] int64 = 2
+[64] int64 = 3
+[65] int64 = 4
+[66] int64 = 1
+[67] int64 = 0
+[68] int64 = 1
+[69] int64 = 1
+[70] int64 = -1
+[71] int64 = 1
+[72] int64 = 1
+[73] int64 = 1
+[74] int64 = 2
+[75] int64 = 2
+[76] int64 = 2
+[77] int64 = 1
+[78] int64 = 1
+[79] int64 = 2
+[80] string = "maxMap"
+[81] int64 = 2
+[82] int64 = 4
+[83] int64 = 1
+[84] int64 = 0
+[85] int64 = 1
+[86] int64 = 3
+[87] int64 = 1
+[88] int64 = 2
+[89] int64 = 2
+[90] int64 = 3
+[91] int64 = 4
+[92] int64 = 1
+[93] int64 = 0
+[94] int64 = 1
+[95] int64 = 2
+[96] int64 = 1
+[97] int64 = 1
+[98] int64 = 2
+[99] int64 = 1
+[100] int64 = 2
+[101] int64 = 1
+[102] int64 = 2
+[103] int64 = 1
+[104] int64 = 1
+[105] int64 = 2
+[106] int64 = 1
+[107] int64 = 1
+[108] int64 = 1
+[109] int64 = 2
+[110] int64 = 2
+[111] int64 = 2
+[112] int64 = 1
+[113] int64 = 1
+[114] int64 = 2
+[115] string = "maxMap"
+[116] int64 = 2
+[117] int64 = 4
+[118] int64 = 1
+[119] int64 = 0
+[120] int64 = 1
+[121] int64 = 3
+[122] int64 = 1
+[123] int64 = 2
+[124] int64 = 2
+[125] int64 = 3
+[126] int64 = 4
+[127] int64 = 1
+[128] int64 = 0
+[129] int64 = 1
+[130] int64 = 1
+[131] int64 = 2
+[132] int64 = 1
+[133] int64 = 1
+[134] int64 = 1
+[135] int64 = 2
+[136] int64 = 2
+[137] int64 = 2
+[138] int64 = 1
+[139] int64 = 1
+[140] int64 = 2
+[141] string = "maxMap"
+[142] int64 = 2
+[143] int64 = 4
+[144] int64 = 1
+[145] int64 = 0
+[146] int64 = 1
+[147] int64 = 3
+[148] int64 = 1
+[149] int64 = 2
+[150] int64 = 2
+[151] int64 = 3
+[152] int64 = 4
+[153] int64 = 1
+[154] int64 = 0
+[155] int64 = 1
+[156] int64 = 1
+[157] int64 = -1
+[158] int64 = 1
+[159] int64 = 1
+[160] int64 = 1
+[161] int64 = 2
+[162] int64 = 2
+[163] int64 = 2
+[164] int64 = 1
+[165] int64 = 1
+[166] int64 = 2
+[167] string = "maxMap"
+[168] int64 = 2
+[169] int64 = 4
+[170] int64 = 1
+[171] int64 = 0
+[172] int64 = 1
+[173] int64 = 3
+[174] int64 = 1
+[175] int64 = 2
+[176] int64 = 2
+[177] int64 = 3
+[178] int64 = 4
+[179] int64 = 1
+[180] int64 = 0
+[181] int64 = 1
+[182] int64 = 1
+[183] int64 = 1
+[184] int64 = 0
+[185] string = "service.name"
+[186] string = "service_name"
+[187] string = "service.name"
+[188] string = "service_name"
+[189] string = ""
+[190] string = "service_name"
+[191] int64 = 1
+[192] int64 = 1
+[193] int64 = 1
+[194] int64 = 1
+[195] int64 = 1
+[196] string = "flat"
+[197] int64 = 1
+[198] int64 = 1
+[199] int64 = 1
+[200] int64 = 1
+[201] int64 = 1
+[202] string = "flat"
+[203] int64 = 1
+[204] int64 = 0
+-- args_optimized --
+[0] string = ""
+[1] int64 = 1
+[2] int64 = 1
+[3] int64 = 3
+[4] int64 = 1
+[5] int64 = 1
+[6] int64 = 2
+[7] int64 = 1
+[8] int64 = 2
+[9] int64 = 1
+[10] int64 = 3
+[11] int64 = 1
+[12] int64 = 2
+[13] int64 = 1
+[14] int64 = 2
+[15] int64 = 1
+[16] int64 = 1
+[17] int64 = 2
+[18] bool = true
+[19] int64 = 1
+[20] int64 = 1
+[21] int64 = 1
+[22] int64 = 2
+[23] int64 = 2
+[24] int64 = 2
+[25] int64 = 1
+[26] int64 = 1
+[27] int64 = 2
+[28] string = "maxMap"
+[29] int64 = 2
+[30] int64 = 4
+[31] int64 = 1
+[32] int64 = 0
+[33] int64 = 1
+[34] int64 = 3
+[35] int64 = 1
+[36] int64 = 2
+[37] int64 = 2
+[38] int64 = 3
+[39] int64 = 4
+[40] int64 = 1
+[41] int64 = 0
+[42] int64 = 1
+[43] int64 = 1
+[44] int64 = 2
+[45] int64 = 1
+[46] int64 = 1
+[47] int64 = 1
+[48] int64 = 2
+[49] int64 = 2
+[50] int64 = 2
+[51] int64 = 1
+[52] int64 = 1
+[53] int64 = 2
+[54] string = "maxMap"
+[55] int64 = 2
+[56] int64 = 4
+[57] int64 = 1
+[58] int64 = 0
+[59] int64 = 1
+[60] int64 = 3
+[61] int64 = 1
+[62] int64 = 2
+[63] int64 = 2
+[64] int64 = 3
+[65] int64 = 4
+[66] int64 = 1
+[67] int64 = 0
+[68] int64 = 1
+[69] int64 = 1
+[70] int64 = -1
+[71] int64 = 1
+[72] int64 = 1
+[73] int64 = 1
+[74] int64 = 2
+[75] int64 = 2
+[76] int64 = 2
+[77] int64 = 1
+[78] int64 = 1
+[79] int64 = 2
+[80] string = "maxMap"
+[81] int64 = 2
+[82] int64 = 4
+[83] int64 = 1
+[84] int64 = 0
+[85] int64 = 1
+[86] int64 = 3
+[87] int64 = 1
+[88] int64 = 2
+[89] int64 = 2
+[90] int64 = 3
+[91] int64 = 4
+[92] int64 = 1
+[93] int64 = 0
+[94] int64 = 1
+[95] int64 = 2
+[96] int64 = 1
+[97] int64 = 1
+[98] int64 = 2
+[99] int64 = 1
+[100] int64 = 2
+[101] int64 = 1
+[102] int64 = 2
+[103] int64 = 1
+[104] int64 = 1
+[105] int64 = 2
+[106] int64 = 1
+[107] int64 = 1
+[108] int64 = 1
+[109] int64 = 2
+[110] int64 = 2
+[111] int64 = 2
+[112] int64 = 1
+[113] int64 = 1
+[114] int64 = 2
+[115] string = "maxMap"
+[116] int64 = 2
+[117] int64 = 4
+[118] int64 = 1
+[119] int64 = 0
+[120] int64 = 1
+[121] int64 = 3
+[122] int64 = 1
+[123] int64 = 2
+[124] int64 = 2
+[125] int64 = 3
+[126] int64 = 4
+[127] int64 = 1
+[128] int64 = 0
+[129] int64 = 1
+[130] int64 = 1
+[131] int64 = 2
+[132] int64 = 1
+[133] int64 = 1
+[134] int64 = 1
+[135] int64 = 2
+[136] int64 = 2
+[137] int64 = 2
+[138] int64 = 1
+[139] int64 = 1
+[140] int64 = 2
+[141] string = "maxMap"
+[142] int64 = 2
+[143] int64 = 4
+[144] int64 = 1
+[145] int64 = 0
+[146] int64 = 1
+[147] int64 = 3
+[148] int64 = 1
+[149] int64 = 2
+[150] int64 = 2
+[151] int64 = 3
+[152] int64 = 4
+[153] int64 = 1
+[154] int64 = 0
+[155] int64 = 1
+[156] int64 = 1
+[157] int64 = -1
+[158] int64 = 1
+[159] int64 = 1
+[160] int64 = 1
+[161] int64 = 2
+[162] int64 = 2
+[163] int64 = 2
+[164] int64 = 1
+[165] int64 = 1
+[166] int64 = 2
+[167] string = "maxMap"
+[168] int64 = 2
+[169] int64 = 4
+[170] int64 = 1
+[171] int64 = 0
+[172] int64 = 1
+[173] int64 = 3
+[174] int64 = 1
+[175] int64 = 2
+[176] int64 = 2
+[177] int64 = 3
+[178] int64 = 4
+[179] int64 = 1
+[180] int64 = 0
+[181] int64 = 1
+[182] int64 = 1
+[183] int64 = 1
+[184] int64 = 0
+[185] string = "service.name"
+[186] string = "service_name"
+[187] string = "service.name"
+[188] string = "service_name"
+[189] string = ""
+[190] string = "service_name"
+[191] int64 = 1
+[192] int64 = 1
+[193] int64 = 1
+[194] int64 = 1
+[195] int64 = 1
+[196] string = "flat"
+[197] int64 = 1
+[198] int64 = 1
+[199] int64 = 1
+[200] int64 = 1
+[201] int64 = 1
+[202] string = "flat"
+[203] int64 = 1
+[204] int64 = 0
+-- chplan --
+Project ["" AS MetricName, Attributes AS Attributes, anchor_ts AS TimeUnix, Value AS Value]
+  HistogramQuantile phi=0.9999999999999 groupBy=[anchor_ts AS anchor_ts, Attributes AS Attributes]
+    Project [anchor_ts AS anchor_ts, Attributes AS Attributes, FnIf((FnLength(_hq_layouts) = 1), FnArrayFilter((kbc, kbk) -> kbk, FnArrayConcat(FnArrayResize(FnArraySlice(FnArrayCumSum(FnArrayMap(kbc -> FnToFloat64(kbc), FnTupleElement(_hq_layouts[1], 3))), 1, FnLength(FnTupleElement(_hq_layouts[1], 2))), FnLength(FnTupleElement(_hq_layouts[1], 2))), FnArray(FnArraySum(FnArrayMap(kbc -> FnToFloat64(kbc), FnTupleElement(_hq_layouts[1], 3))))), FnArrayPushBack(FnArrayMap((kbb, kbp) -> (kbb != kbp), FnTupleElement(_hq_layouts[1], 2), FnArraySlice(FnArrayPushFront(FnTupleElement(_hq_layouts[1], 2), NaN), 1, FnLength(FnTupleElement(_hq_layouts[1], 2)))), true)), FnIf(((FnLength(FnTupleElement(FnArrayMap(kbs -> FnTuple(FnArrayFilter((kbb, kbk) -> kbk, FnTupleElement(kbs, 1), FnArrayMap((kbb, kbr) -> (FnTupleElement(kbr, 1) > _hq_stale_ts), FnTupleElement(kbs, 1), FnTupleElement(kbs, 2))), FnArrayFilter((kbc, kbk) -> kbk, FnArrayMap(kbr -> FnTupleElement(kbr, 2), FnTupleElement(kbs, 2)), FnArrayMap((kbb, kbr) -> (FnTupleElement(kbr, 1) > _hq_stale_ts), FnTupleElement(kbs, 1), FnTupleElement(kbs, 2)))), FnArray(FnArrayReduce("maxMap", FnArrayMap(kbl -> FnArrayConcat(FnTupleElement(kbl, 2), FnArray(+Inf)), FnArrayFilter(kbl -> FnNot((FnBitAnd(FnTupleElement(kbl, 4), 1) != 0)), _hq_layouts)), FnArrayMap(kbl -> FnArrayMap(kbc -> FnTuple(FnTupleElement(kbl, 1), kbc), FnArrayConcat(FnArrayResize(FnArraySlice(FnArrayCumSum(FnArrayMap(kbc -> FnToFloat64(kbc), FnTupleElement(kbl, 3))), 1, FnLength(FnTupleElement(kbl, 2))), FnLength(FnTupleElement(kbl, 2))), FnArray(FnArraySum(FnArrayMap(kbc -> FnToFloat64(kbc), FnTupleElement(kbl, 3)))))), FnArrayFilter(kbl -> FnNot((FnBitAnd(FnTupleElement(kbl, 4), 1) != 0)), _hq_layouts)))))[1], 1)) >= 2) AND (FnTupleElement(FnArrayMap(kbs -> FnTuple(FnArrayFilter((kbb, kbk) -> kbk, FnTupleElement(kbs, 1), FnArrayMap((kbb, kbr) -> (FnTupleElement(kbr, 1) > _hq_stale_ts), FnTupleElement(kbs, 1), FnTupleElement(kbs, 2))), FnArrayFilter((kbc, kbk) -> kbk, FnArrayMap(kbr -> FnTupleElement(kbr, 2), FnTupleElement(kbs, 2)), FnArrayMap((kbb, kbr) -> (FnTupleElement(kbr, 1) > _hq_stale_ts), FnTupleElement(kbs, 1), FnTupleElement(kbs, 2)))), FnArray(FnArrayReduce("maxMap", FnArrayMap(kbl -> FnArrayConcat(FnTupleElement(kbl, 2), FnArray(+Inf)), FnArrayFilter(kbl -> FnNot((FnBitAnd(FnTupleElement(kbl, 4), 1) != 0)), _hq_layouts)), FnArrayMap(kbl -> FnArrayMap(kbc -> FnTuple(FnTupleElement(kbl, 1), kbc), FnArrayConcat(FnArrayResize(FnArraySlice(FnArrayCumSum(FnArrayMap(kbc -> FnToFloat64(kbc), FnTupleElement(kbl, 3))), 1, FnLength(FnTupleElement(kbl, 2))), FnLength(FnTupleElement(kbl, 2))), FnArray(FnArraySum(FnArrayMap(kbc -> FnToFloat64(kbc), FnTupleElement(kbl, 3)))))), FnArrayFilter(kbl -> FnNot((FnBitAnd(FnTupleElement(kbl, 4), 1) != 0)), _hq_layouts)))))[1], 1)[-1] = +Inf)), FnTupleElement(FnArrayMap(kbs -> FnTuple(FnArrayFilter((kbb, kbk) -> kbk, FnTupleElement(kbs, 1), FnArrayMap((kbb, kbr) -> (FnTupleElement(kbr, 1) > _hq_stale_ts), FnTupleElement(kbs, 1), FnTupleElement(kbs, 2))), FnArrayFilter((kbc, kbk) -> kbk, FnArrayMap(kbr -> FnTupleElement(kbr, 2), FnTupleElement(kbs, 2)), FnArrayMap((kbb, kbr) -> (FnTupleElement(kbr, 1) > _hq_stale_ts), FnTupleElement(kbs, 1), FnTupleElement(kbs, 2)))), FnArray(FnArrayReduce("maxMap", FnArrayMap(kbl -> FnArrayConcat(FnTupleElement(kbl, 2), FnArray(+Inf)), FnArrayFilter(kbl -> FnNot((FnBitAnd(FnTupleElement(kbl, 4), 1) != 0)), _hq_layouts)), FnArrayMap(kbl -> FnArrayMap(kbc -> FnTuple(FnTupleElement(kbl, 1), kbc), FnArrayConcat(FnArrayResize(FnArraySlice(FnArrayCumSum(FnArrayMap(kbc -> FnToFloat64(kbc), FnTupleElement(kbl, 3))), 1, FnLength(FnTupleElement(kbl, 2))), FnLength(FnTupleElement(kbl, 2))), FnArray(FnArraySum(FnArrayMap(kbc -> FnToFloat64(kbc), FnTupleElement(kbl, 3)))))), FnArrayFilter(kbl -> FnNot((FnBitAnd(FnTupleElement(kbl, 4), 1) != 0)), _hq_layouts)))))[1], 2), FnEmptyArrayFloat64())) AS BucketCounts, FnIf((FnLength(_hq_layouts) = 1), FnArrayFilter((kbb, kbk) -> kbk, FnTupleElement(_hq_layouts[1], 2), FnArrayMap((kbb, kbp) -> (kbb != kbp), FnTupleElement(_hq_layouts[1], 2), FnArraySlice(FnArrayPushFront(FnTupleElement(_hq_layouts[1], 2), NaN), 1, FnLength(FnTupleElement(_hq_layouts[1], 2))))), FnIf(((FnLength(FnTupleElement(FnArrayMap(kbs -> FnTuple(FnArrayFilter((kbb, kbk) -> kbk, FnTupleElement(kbs, 1), FnArrayMap((kbb, kbr) -> (FnTupleElement(kbr, 1) > _hq_stale_ts), FnTupleElement(kbs, 1), FnTupleElement(kbs, 2))), FnArrayFilter((kbc, kbk) -> kbk, FnArrayMap(kbr -> FnTupleElement(kbr, 2), FnTupleElement(kbs, 2)), FnArrayMap((kbb, kbr) -> (FnTupleElement(kbr, 1) > _hq_stale_ts), FnTupleElement(kbs, 1), FnTupleElement(kbs, 2)))), FnArray(FnArrayReduce("maxMap", FnArrayMap(kbl -> FnArrayConcat(FnTupleElement(kbl, 2), FnArray(+Inf)), FnArrayFilter(kbl -> FnNot((FnBitAnd(FnTupleElement(kbl, 4), 1) != 0)), _hq_layouts)), FnArrayMap(kbl -> FnArrayMap(kbc -> FnTuple(FnTupleElement(kbl, 1), kbc), FnArrayConcat(FnArrayResize(FnArraySlice(FnArrayCumSum(FnArrayMap(kbc -> FnToFloat64(kbc), FnTupleElement(kbl, 3))), 1, FnLength(FnTupleElement(kbl, 2))), FnLength(FnTupleElement(kbl, 2))), FnArray(FnArraySum(FnArrayMap(kbc -> FnToFloat64(kbc), FnTupleElement(kbl, 3)))))), FnArrayFilter(kbl -> FnNot((FnBitAnd(FnTupleElement(kbl, 4), 1) != 0)), _hq_layouts)))))[1], 1)) >= 2) AND (FnTupleElement(FnArrayMap(kbs -> FnTuple(FnArrayFilter((kbb, kbk) -> kbk, FnTupleElement(kbs, 1), FnArrayMap((kbb, kbr) -> (FnTupleElement(kbr, 1) > _hq_stale_ts), FnTupleElement(kbs, 1), FnTupleElement(kbs, 2))), FnArrayFilter((kbc, kbk) -> kbk, FnArrayMap(kbr -> FnTupleElement(kbr, 2), FnTupleElement(kbs, 2)), FnArrayMap((kbb, kbr) -> (FnTupleElement(kbr, 1) > _hq_stale_ts), FnTupleElement(kbs, 1), FnTupleElement(kbs, 2)))), FnArray(FnArrayReduce("maxMap", FnArrayMap(kbl -> FnArrayConcat(FnTupleElement(kbl, 2), FnArray(+Inf)), FnArrayFilter(kbl -> FnNot((FnBitAnd(FnTupleElement(kbl, 4), 1) != 0)), _hq_layouts)), FnArrayMap(kbl -> FnArrayMap(kbc -> FnTuple(FnTupleElement(kbl, 1), kbc), FnArrayConcat(FnArrayResize(FnArraySlice(FnArrayCumSum(FnArrayMap(kbc -> FnToFloat64(kbc), FnTupleElement(kbl, 3))), 1, FnLength(FnTupleElement(kbl, 2))), FnLength(FnTupleElement(kbl, 2))), FnArray(FnArraySum(FnArrayMap(kbc -> FnToFloat64(kbc), FnTupleElement(kbl, 3)))))), FnArrayFilter(kbl -> FnNot((FnBitAnd(FnTupleElement(kbl, 4), 1) != 0)), _hq_layouts)))))[1], 1)[-1] = +Inf)), FnArrayPopBack(FnTupleElement(FnArrayMap(kbs -> FnTuple(FnArrayFilter((kbb, kbk) -> kbk, FnTupleElement(kbs, 1), FnArrayMap((kbb, kbr) -> (FnTupleElement(kbr, 1) > _hq_stale_ts), FnTupleElement(kbs, 1), FnTupleElement(kbs, 2))), FnArrayFilter((kbc, kbk) -> kbk, FnArrayMap(kbr -> FnTupleElement(kbr, 2), FnTupleElement(kbs, 2)), FnArrayMap((kbb, kbr) -> (FnTupleElement(kbr, 1) > _hq_stale_ts), FnTupleElement(kbs, 1), FnTupleElement(kbs, 2)))), FnArray(FnArrayReduce("maxMap", FnArrayMap(kbl -> FnArrayConcat(FnTupleElement(kbl, 2), FnArray(+Inf)), FnArrayFilter(kbl -> FnNot((FnBitAnd(FnTupleElement(kbl, 4), 1) != 0)), _hq_layouts)), FnArrayMap(kbl -> FnArrayMap(kbc -> FnTuple(FnTupleElement(kbl, 1), kbc), FnArrayConcat(FnArrayResize(FnArraySlice(FnArrayCumSum(FnArrayMap(kbc -> FnToFloat64(kbc), FnTupleElement(kbl, 3))), 1, FnLength(FnTupleElement(kbl, 2))), FnLength(FnTupleElement(kbl, 2))), FnArray(FnArraySum(FnArrayMap(kbc -> FnToFloat64(kbc), FnTupleElement(kbl, 3)))))), FnArrayFilter(kbl -> FnNot((FnBitAnd(FnTupleElement(kbl, 4), 1) != 0)), _hq_layouts)))))[1], 1)), FnEmptyArrayFloat64())) AS ExplicitBounds]
+      Aggregate groupBy=[anchor_ts AS anchor_ts, Attributes AS Attributes] funcs=[FnGroupArray(FnTuple(_hq_layout_ts, _hq_layout, _hq_layout_counts, _hq_layout_flags)) AS _hq_layouts, FnMax(_hq_layout_stale_ts) AS _hq_stale_ts] having=FnNot((FnBitAnd(FnArgMax(_hq_layout_flags, _hq_layout_ts), 1) != 0)) dropEmptyOnNoGroup
+        RangeBucketFanout step=1m0s lookback=5m0s groupBy=[FnMapSort(FnMapUpdate(FnMapUpdate(FnMapFromArrays(FnArrayMap(k -> FnRegexReplaceAll(k, "[^a-zA-Z0-9_]", "_"), FnMapKeys(FnMapFilter((k, v) -> (k NOT IN ("service.name", "service_name")), ResourceAttributes))), FnMapValues(FnMapFilter((k, v) -> (k NOT IN ("service.name", "service_name")), ResourceAttributes))), FnMapFromArrays(FnArrayMap(k -> FnRegexReplaceAll(k, "[^a-zA-Z0-9_]", "_"), FnMapKeys(Attributes)), FnMapValues(Attributes))), FnMapFilter((k, v) -> (v != ""), FnMap("service_name", FnToString(ServiceName))))) AS Attributes, ExplicitBounds AS _hq_layout] funcs=[FnArgMax(BucketCounts, TimeUnix) AS _hq_layout_counts, FnMax(TimeUnix) AS _hq_layout_ts, FnArgMax(Flags, TimeUnix) AS _hq_layout_flags, FnMaxIf(TimeUnix, (FnBitAnd(Flags, 1) != 0)) AS _hq_layout_stale_ts] start=2026-01-01T00:00:00Z end=2026-01-01T00:05:00Z
+          Project [TimeUnix AS TimeUnix, ResourceAttributes AS ResourceAttributes, FnMapSort(Attributes) AS Attributes, ServiceName AS ServiceName, ExplicitBounds AS ExplicitBounds, BucketCounts AS BucketCounts, Flags AS Flags]
+            Project * REPLACE [FnArrayConcat(FnArrayMap(i -> BucketCounts[i], FnArrayFilter(i -> FnNot((FnIsNaN(ExplicitBounds[i]) OR FnIsInfinite(ExplicitBounds[i]))), FnRange(1, (FnLength(ExplicitBounds) + 1)))), FnArraySlice(BucketCounts, (FnLength(ExplicitBounds) + 1))) AS BucketCounts, FnArrayMap(i -> ExplicitBounds[i], FnArrayFilter(i -> FnNot((FnIsNaN(ExplicitBounds[i]) OR FnIsInfinite(ExplicitBounds[i]))), FnRange(1, (FnLength(ExplicitBounds) + 1)))) AS ExplicitBounds]
+              Filter predicate=(MetricName = "flat")
+                Scan(otel_metrics_histogram)
+-- settings --
+enable_analyzer=1
+enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
+log_comment=cerb:project;agg=2;rbf
+max_bytes_before_external_group_by=536870912
+max_bytes_before_external_sort=536870912
+use_query_condition_cache=1
+-- sql --
+SELECT ? AS `MetricName`, `Attributes` AS `Attributes`, `anchor_ts` AS `TimeUnix`, `Value` AS `Value` FROM (SELECT `anchor_ts` AS `anchor_ts`, `Attributes` AS `Attributes`, if(`_cerb_hqc_idx` = length(`_cerb_hqc_cum`) AND length(`_cerb_hqc_buckets`) != length(`ExplicitBounds`), if(length(`ExplicitBounds`) = 0, nan, `_cerb_hqc_bounds`[length(`_cerb_hqc_bounds`)]), if(`_cerb_hqc_idx` = 1 AND `_cerb_hqc_bounds`[1] <= 0, `_cerb_hqc_bounds`[1], (if(`_cerb_hqc_idx` = 1, 0.0, `_cerb_hqc_bounds`[`_cerb_hqc_idx` - 1]) + (`_cerb_hqc_bounds`[`_cerb_hqc_idx`] - if(`_cerb_hqc_idx` = 1, 0.0, `_cerb_hqc_bounds`[`_cerb_hqc_idx` - 1])) * (((0.9999999999999 * `_cerb_hqc_observations`) - if(`_cerb_hqc_idx` = 1, 0.0, `_cerb_hqc_cum`[`_cerb_hqc_idx` - 1])) / (`_cerb_hqc_cum`[`_cerb_hqc_idx`] - if(`_cerb_hqc_idx` = 1, 0.0, `_cerb_hqc_cum`[`_cerb_hqc_idx` - 1])))))) * if(`_cerb_hqc_observations` = 0, nan, 1) AS `Value` FROM (SELECT `anchor_ts`, `Attributes`, `BucketCounts`, `ExplicitBounds`, `_cerb_hqc_buckets`, `_cerb_hqc_bounds`, `_cerb_hqc_cum`, `_cerb_hqc_observations`, `_cerb_hqc_stage`.1 AS `_cerb_hqc_idx` FROM (SELECT `anchor_ts`, `Attributes`, `BucketCounts`, `ExplicitBounds`, `_cerb_hqc_buckets`, `_cerb_hqc_bounds`, `_cerb_hqc_cum`, `_cerb_hqc_observations`, arrayJoin([tuple(`_cerb_hqc_idx`)]) AS `_cerb_hqc_stage` FROM (SELECT *, arrayFirstIndex(c -> c >= (0.9999999999999 * `_cerb_hqc_observations`), `_cerb_hqc_cum`) AS `_cerb_hqc_idx` FROM (SELECT *, `_cerb_hqc_cum`[length(`_cerb_hqc_cum`)] AS `_cerb_hqc_observations` FROM (SELECT *, if(if(length(`_cerb_hqc_ladder`) <= 2000, arrayAll((_cerb_hqs_l, _cerb_hqs_u) -> _cerb_hqs_u = _cerb_hqs_l OR _cerb_hqs_u > _cerb_hqs_l AND NOT (isNaN(_cerb_hqs_l) AND isNaN(_cerb_hqs_u) OR if((_cerb_hqs_l = 0 OR _cerb_hqs_u = 0 OR (abs(_cerb_hqs_l) + abs(_cerb_hqs_u)) < 2.2250738585072014e-308), abs((_cerb_hqs_l - _cerb_hqs_u)) < (0.000000000001 * 2.2250738585072014e-308), abs((_cerb_hqs_l - _cerb_hqs_u)) / least((abs(_cerb_hqs_l) + abs(_cerb_hqs_u)), 179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000) < 0.000000000001)), arrayPopBack(`_cerb_hqc_ladder`), arrayPopFront(`_cerb_hqc_ladder`)), arrayAll((_cerb_hqs_l, _cerb_hqs_u) -> _cerb_hqs_u >= _cerb_hqs_l, arrayPopBack(`_cerb_hqc_ladder`), arrayPopFront(`_cerb_hqc_ladder`))), `_cerb_hqc_ladder`, arrayMap(_cerb_hqm_max -> if(length(`_cerb_hqc_ladder`) <= 2000, arrayMap(_cerb_hqm_bl -> arrayMap(_cerb_hqm_brm -> arrayMap(_cerb_hqm_near -> if(arrayExists(_cerb_hqm_f -> _cerb_hqm_f, _cerb_hqm_near), arrayMap(_cerb_hqm_starts -> arrayFlatten(arrayMap((_cerb_hqm_c, _cerb_hqm_mc, _cerb_hqm_nc) -> if(arrayExists(_cerb_hqm_f -> _cerb_hqm_f, _cerb_hqm_nc), arrayMap(_cerb_hqc_kept -> arrayMap((_cerb_hqc_rung, _cerb_hqc_kept) -> if(_cerb_hqc_rung = _cerb_hqc_kept, _cerb_hqc_rung, _cerb_hqc_kept), _cerb_hqm_c, arrayFill((_cerb_hqc_rung, _cerb_hqc_at) -> _cerb_hqc_at, _cerb_hqm_c, arrayResize(arrayFlatten(arrayMap(_cerb_hqc_gap -> arrayPushBack(arrayWithConstant(_cerb_hqc_gap - 1, 0), 1), arrayPopFront(arrayDifference(arrayPushFront(_cerb_hqc_kept, 0))))), length(_cerb_hqm_c), 0))), [arrayFold((_cerb_hqc_acc, _cerb_hqc_rung) -> if((_cerb_hqc_rung <= _cerb_hqc_acc.1 OR (isNaN(_cerb_hqc_acc.1) AND isNaN(_cerb_hqc_rung) OR if((_cerb_hqc_acc.1 = 0 OR _cerb_hqc_rung = 0 OR (abs(_cerb_hqc_acc.1) + abs(_cerb_hqc_rung)) < 2.2250738585072014e-308), abs((_cerb_hqc_acc.1 - _cerb_hqc_rung)) < (0.000000000001 * 2.2250738585072014e-308), abs((_cerb_hqc_acc.1 - _cerb_hqc_rung)) / least((abs(_cerb_hqc_acc.1) + abs(_cerb_hqc_rung)), 179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000) < 0.000000000001))), (_cerb_hqc_acc.1, _cerb_hqc_acc.2 + 1, _cerb_hqc_acc.3), (_cerb_hqc_rung, _cerb_hqc_acc.2 + 1, arrayPushBack(_cerb_hqc_acc.3, _cerb_hqc_acc.2 + 1))), arraySlice(_cerb_hqm_c, 2), (_cerb_hqm_c[1], toUInt64(1), [toUInt64(1)])).3])[1], _cerb_hqm_mc), arraySplit((_cerb_hqm_v, _cerb_hqm_f) -> _cerb_hqm_f, `_cerb_hqc_ladder`, _cerb_hqm_starts), arraySplit((_cerb_hqm_v, _cerb_hqm_f) -> _cerb_hqm_f, _cerb_hqm_max, _cerb_hqm_starts), arraySplit((_cerb_hqm_v, _cerb_hqm_f) -> _cerb_hqm_f, _cerb_hqm_near, _cerb_hqm_starts))), [arrayMap((_cerb_hqm_v, _cerb_hqm_b, _cerb_hqm_bm) -> (isNaN(_cerb_hqm_b) OR isNaN(_cerb_hqm_v)) OR _cerb_hqm_v > _cerb_hqm_bm AND NOT (isNaN(_cerb_hqm_bm) AND isNaN(_cerb_hqm_v) OR if((_cerb_hqm_bm = 0 OR _cerb_hqm_v = 0 OR (abs(_cerb_hqm_bm) + abs(_cerb_hqm_v)) < 2.2250738585072014e-308), abs((_cerb_hqm_bm - _cerb_hqm_v)) < (0.000000000001 * 2.2250738585072014e-308), abs((_cerb_hqm_bm - _cerb_hqm_v)) / least((abs(_cerb_hqm_bm) + abs(_cerb_hqm_v)), 179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000) < 0.000000000001)), `_cerb_hqc_ladder`, _cerb_hqm_bl, _cerb_hqm_brm)])[1], _cerb_hqm_max), [arrayMap((_cerb_hqm_v, _cerb_hqm_b, _cerb_hqm_bm) -> NOT (isNaN(_cerb_hqm_b) OR isNaN(_cerb_hqm_v)) AND _cerb_hqm_v > _cerb_hqm_bm AND (isNaN(_cerb_hqm_bm) AND isNaN(_cerb_hqm_v) OR if((_cerb_hqm_bm = 0 OR _cerb_hqm_v = 0 OR (abs(_cerb_hqm_bm) + abs(_cerb_hqm_v)) < 2.2250738585072014e-308), abs((_cerb_hqm_bm - _cerb_hqm_v)) < (0.000000000001 * 2.2250738585072014e-308), abs((_cerb_hqm_bm - _cerb_hqm_v)) / least((abs(_cerb_hqm_bm) + abs(_cerb_hqm_v)), 179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000) < 0.000000000001)), `_cerb_hqc_ladder`, _cerb_hqm_bl, _cerb_hqm_brm)])[1], [arrayPopBack(arrayConcat([nan], _cerb_hqm_max))])[1], [arrayPopBack(arrayConcat([nan], `_cerb_hqc_ladder`))])[1], _cerb_hqm_max), [arrayMap(_cerb_hqp_rank -> arrayMap((_cerb_hqp_a, _cerb_hqp_v) -> if(isNaN(_cerb_hqp_v) OR _cerb_hqp_v = _cerb_hqp_a, _cerb_hqp_v, _cerb_hqp_a), arrayFill((_cerb_hqp_v, _cerb_hqp_k) -> _cerb_hqp_k, `_cerb_hqc_ladder`, arrayMap((_cerb_hqp_a, _cerb_hqp_b) -> _cerb_hqp_a > 0 AND _cerb_hqp_a = _cerb_hqp_b, _cerb_hqp_rank, arrayMap((_cerb_hqp_a, _cerb_hqp_b) -> _cerb_hqp_a + _cerb_hqp_b, _cerb_hqp_rank, arrayCumSumNonNegative(arrayMap(_cerb_hqp_d -> -_cerb_hqp_d, arrayDifference(_cerb_hqp_rank)))))), `_cerb_hqc_ladder`), [arrayMap((_cerb_hqp_a, _cerb_hqp_v) -> if(isNaN(_cerb_hqp_v), 0, toInt64(_cerb_hqp_a)), arraySort((_cerb_hqp_i, _cerb_hqp_v) -> _cerb_hqp_v, arrayEnumerate(`_cerb_hqc_ladder`), arraySort((_cerb_hqp_i, _cerb_hqp_v, _cerb_hqp_s) -> (_cerb_hqp_s, if(isNaN(_cerb_hqp_v), 0, _cerb_hqp_v), -toInt64(_cerb_hqp_i)), arrayEnumerate(`_cerb_hqc_ladder`), `_cerb_hqc_ladder`, arrayCumSum(arrayMap(_cerb_hqp_v -> toUInt64(isNaN(_cerb_hqp_v)), `_cerb_hqc_ladder`)))), `_cerb_hqc_ladder`)])[1]])[1]) AS `_cerb_hqc_cum` FROM (SELECT *, arrayFilter((b, k) -> k, `ExplicitBounds`, `_cerb_hqc_kept_mask`) AS `_cerb_hqc_bounds`, arrayConcat(arrayMap(_cerb_hqc_run -> arrayFold((_cerb_hqc_sum, _cerb_hqc_count) -> _cerb_hqc_sum + _cerb_hqc_count, arrayPopFront(_cerb_hqc_run), _cerb_hqc_run[1]), arraySplit((c, k) -> k, arraySlice(arrayResize(`_cerb_hqc_buckets`, greatest(length(`_cerb_hqc_buckets`), length(`ExplicitBounds`))), 1, length(`ExplicitBounds`)), `_cerb_hqc_kept_mask`)), arraySlice(arrayResize(`_cerb_hqc_buckets`, greatest(length(`_cerb_hqc_buckets`), length(`ExplicitBounds`))), length(`ExplicitBounds`) + 1)) AS `_cerb_hqc_ladder` FROM (SELECT `anchor_ts`, `Attributes`, `BucketCounts`, `ExplicitBounds`, `_cerb_hqc_stage`.1 AS `_cerb_hqc_kept_mask`, `_cerb_hqc_stage`.2 AS `_cerb_hqc_buckets` FROM (SELECT `anchor_ts`, `Attributes`, `BucketCounts`, `ExplicitBounds`, arrayJoin([tuple(`_cerb_hqc_kept_mask`, `_cerb_hqc_buckets`)]) AS `_cerb_hqc_stage` FROM (SELECT *, arrayMap((b, p) -> b != p, `ExplicitBounds`, arraySlice(arrayPushFront(`ExplicitBounds`, nan), 1, length(`ExplicitBounds`))) AS `_cerb_hqc_kept_mask`, arrayMap(x -> toFloat64(x), `BucketCounts`) AS `_cerb_hqc_buckets` FROM (SELECT `anchor_ts`, `Attributes`, `_cerb_hqc_stage`.1 AS `BucketCounts`, `_cerb_hqc_stage`.2 AS `ExplicitBounds` FROM (SELECT `anchor_ts`, `Attributes`, arrayJoin([tuple(`BucketCounts`, `ExplicitBounds`)]) AS `_cerb_hqc_stage` FROM (SELECT * FROM (SELECT `anchor_ts` AS `anchor_ts`, `Attributes` AS `Attributes`, if((length(`_hq_layouts`) = ?), arrayFilter((kbc, kbk) -> kbk, arrayConcat(arrayResize(arraySlice(arrayCumSum(arrayMap(kbc -> toFloat64(kbc), tupleElement(`_hq_layouts`[?], ?))), ?, length(tupleElement(`_hq_layouts`[?], ?))), length(tupleElement(`_hq_layouts`[?], ?))), array(arraySum(arrayMap(kbc -> toFloat64(kbc), tupleElement(`_hq_layouts`[?], ?))))), arrayPushBack(arrayMap((kbb, kbp) -> (kbb != kbp), tupleElement(`_hq_layouts`[?], ?), arraySlice(arrayPushFront(tupleElement(`_hq_layouts`[?], ?), (0.0/0)), ?, length(tupleElement(`_hq_layouts`[?], ?)))), ?)), if(((length(tupleElement(arrayMap(kbs -> tuple(arrayFilter((kbb, kbk) -> kbk, tupleElement(kbs, ?), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?))), arrayFilter((kbc, kbk) -> kbk, arrayMap(kbr -> tupleElement(kbr, ?), tupleElement(kbs, ?)), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?)))), array(arrayReduce(?, arrayMap(kbl -> arrayConcat(tupleElement(kbl, ?), array((1.0/0))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)), arrayMap(kbl -> arrayMap(kbc -> tuple(tupleElement(kbl, ?), kbc), arrayConcat(arrayResize(arraySlice(arrayCumSum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?))), ?, length(tupleElement(kbl, ?))), length(tupleElement(kbl, ?))), array(arraySum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?)))))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)))))[?], ?)) >= ?) AND (tupleElement(arrayMap(kbs -> tuple(arrayFilter((kbb, kbk) -> kbk, tupleElement(kbs, ?), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?))), arrayFilter((kbc, kbk) -> kbk, arrayMap(kbr -> tupleElement(kbr, ?), tupleElement(kbs, ?)), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?)))), array(arrayReduce(?, arrayMap(kbl -> arrayConcat(tupleElement(kbl, ?), array((1.0/0))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)), arrayMap(kbl -> arrayMap(kbc -> tuple(tupleElement(kbl, ?), kbc), arrayConcat(arrayResize(arraySlice(arrayCumSum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?))), ?, length(tupleElement(kbl, ?))), length(tupleElement(kbl, ?))), array(arraySum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?)))))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)))))[?], ?)[?] = (1.0/0))), tupleElement(arrayMap(kbs -> tuple(arrayFilter((kbb, kbk) -> kbk, tupleElement(kbs, ?), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?))), arrayFilter((kbc, kbk) -> kbk, arrayMap(kbr -> tupleElement(kbr, ?), tupleElement(kbs, ?)), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?)))), array(arrayReduce(?, arrayMap(kbl -> arrayConcat(tupleElement(kbl, ?), array((1.0/0))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)), arrayMap(kbl -> arrayMap(kbc -> tuple(tupleElement(kbl, ?), kbc), arrayConcat(arrayResize(arraySlice(arrayCumSum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?))), ?, length(tupleElement(kbl, ?))), length(tupleElement(kbl, ?))), array(arraySum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?)))))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)))))[?], ?), emptyArrayFloat64())) AS `BucketCounts`, if((length(`_hq_layouts`) = ?), arrayFilter((kbb, kbk) -> kbk, tupleElement(`_hq_layouts`[?], ?), arrayMap((kbb, kbp) -> (kbb != kbp), tupleElement(`_hq_layouts`[?], ?), arraySlice(arrayPushFront(tupleElement(`_hq_layouts`[?], ?), (0.0/0)), ?, length(tupleElement(`_hq_layouts`[?], ?))))), if(((length(tupleElement(arrayMap(kbs -> tuple(arrayFilter((kbb, kbk) -> kbk, tupleElement(kbs, ?), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?))), arrayFilter((kbc, kbk) -> kbk, arrayMap(kbr -> tupleElement(kbr, ?), tupleElement(kbs, ?)), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?)))), array(arrayReduce(?, arrayMap(kbl -> arrayConcat(tupleElement(kbl, ?), array((1.0/0))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)), arrayMap(kbl -> arrayMap(kbc -> tuple(tupleElement(kbl, ?), kbc), arrayConcat(arrayResize(arraySlice(arrayCumSum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?))), ?, length(tupleElement(kbl, ?))), length(tupleElement(kbl, ?))), array(arraySum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?)))))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)))))[?], ?)) >= ?) AND (tupleElement(arrayMap(kbs -> tuple(arrayFilter((kbb, kbk) -> kbk, tupleElement(kbs, ?), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?))), arrayFilter((kbc, kbk) -> kbk, arrayMap(kbr -> tupleElement(kbr, ?), tupleElement(kbs, ?)), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?)))), array(arrayReduce(?, arrayMap(kbl -> arrayConcat(tupleElement(kbl, ?), array((1.0/0))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)), arrayMap(kbl -> arrayMap(kbc -> tuple(tupleElement(kbl, ?), kbc), arrayConcat(arrayResize(arraySlice(arrayCumSum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?))), ?, length(tupleElement(kbl, ?))), length(tupleElement(kbl, ?))), array(arraySum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?)))))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)))))[?], ?)[?] = (1.0/0))), arrayPopBack(tupleElement(arrayMap(kbs -> tuple(arrayFilter((kbb, kbk) -> kbk, tupleElement(kbs, ?), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?))), arrayFilter((kbc, kbk) -> kbk, arrayMap(kbr -> tupleElement(kbr, ?), tupleElement(kbs, ?)), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?)))), array(arrayReduce(?, arrayMap(kbl -> arrayConcat(tupleElement(kbl, ?), array((1.0/0))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)), arrayMap(kbl -> arrayMap(kbc -> tuple(tupleElement(kbl, ?), kbc), arrayConcat(arrayResize(arraySlice(arrayCumSum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?))), ?, length(tupleElement(kbl, ?))), length(tupleElement(kbl, ?))), array(arraySum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?)))))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)))))[?], ?)), emptyArrayFloat64())) AS `ExplicitBounds` FROM (SELECT `anchor_ts` AS `anchor_ts`, `Attributes` AS `Attributes`, groupArray(tuple(`_hq_layout_ts`, `_hq_layout`, `_hq_layout_counts`, `_hq_layout_flags`)) AS `_hq_layouts`, max(`_hq_layout_stale_ts`) AS `_hq_stale_ts` FROM (SELECT anchor_ts AS `anchor_ts`, `_rbf_key_1` AS `Attributes`, `_rbf_key_2` AS `_hq_layout`, argMax(`BucketCounts`, `TimeUnix`) AS `_hq_layout_counts`, max(`TimeUnix`) AS `_hq_layout_ts`, argMax(`Flags`, `TimeUnix`) AS `_hq_layout_flags`, maxIf(`TimeUnix`, (bitAnd(`Flags`, ?) != ?)) AS `_hq_layout_stale_ts` FROM (SELECT * FROM (SELECT * FROM (SELECT *, arrayJoin(arrayMap(i -> parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9) - toIntervalNanosecond(i * 60000000000), range(greatest(0, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) < 0) + 1), least(6, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) < 0) + 1)))) AS anchor_ts, mapSort(mapUpdate(mapUpdate(mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapValues(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(`Attributes`)), mapValues(`Attributes`))), mapFilter((k, v) -> (v != ?), map(?, toString(`ServiceName`))))) AS _rbf_key_1, `ExplicitBounds` AS _rbf_key_2 FROM (SELECT `TimeUnix` AS `TimeUnix`, `ResourceAttributes` AS `ResourceAttributes`, mapSort(`Attributes`) AS `Attributes`, `ServiceName` AS `ServiceName`, `ExplicitBounds` AS `ExplicitBounds`, `BucketCounts` AS `BucketCounts`, `Flags` AS `Flags` FROM (SELECT * REPLACE (arrayConcat(arrayMap(i -> `BucketCounts`[i], arrayFilter(i -> not((isNaN(`ExplicitBounds`[i]) OR isInfinite(`ExplicitBounds`[i]))), range(?, (length(`ExplicitBounds`) + ?)))), arraySlice(`BucketCounts`, (length(`ExplicitBounds`) + ?))) AS `BucketCounts`, arrayMap(i -> `ExplicitBounds`[i], arrayFilter(i -> not((isNaN(`ExplicitBounds`[i]) OR isInfinite(`ExplicitBounds`[i]))), range(?, (length(`ExplicitBounds`) + ?)))) AS `ExplicitBounds`) FROM (SELECT * FROM `otel_metrics_histogram` PREWHERE (`MetricName` = ?)))) WHERE `TimeUnix` > parseDateTime64BestEffort('2026-01-01 00:00:00.000000000Z', 9) - toIntervalNanosecond(300000000000) AND `TimeUnix` <= parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) LIMIT 4000001) WHERE throwIf((SELECT count() AS `n` FROM (SELECT `TimeUnix` FROM (SELECT *, arrayJoin(arrayMap(i -> parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9) - toIntervalNanosecond(i * 60000000000), range(greatest(0, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) < 0) + 1), least(6, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) < 0) + 1)))) AS anchor_ts FROM (SELECT `TimeUnix` AS `TimeUnix`, `ResourceAttributes` AS `ResourceAttributes`, mapSort(`Attributes`) AS `Attributes`, `ServiceName` AS `ServiceName`, `ExplicitBounds` AS `ExplicitBounds`, `BucketCounts` AS `BucketCounts`, `Flags` AS `Flags` FROM (SELECT * REPLACE (arrayConcat(arrayMap(i -> `BucketCounts`[i], arrayFilter(i -> not((isNaN(`ExplicitBounds`[i]) OR isInfinite(`ExplicitBounds`[i]))), range(?, (length(`ExplicitBounds`) + ?)))), arraySlice(`BucketCounts`, (length(`ExplicitBounds`) + ?))) AS `BucketCounts`, arrayMap(i -> `ExplicitBounds`[i], arrayFilter(i -> not((isNaN(`ExplicitBounds`[i]) OR isInfinite(`ExplicitBounds`[i]))), range(?, (length(`ExplicitBounds`) + ?)))) AS `ExplicitBounds`) FROM (SELECT * FROM `otel_metrics_histogram` PREWHERE (`MetricName` = ?)))) WHERE `TimeUnix` > parseDateTime64BestEffort('2026-01-01 00:00:00.000000000Z', 9) - toIntervalNanosecond(300000000000) AND `TimeUnix` <= parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) LIMIT 4000001)) > 4000000, 'histogram/LWR sample fanout exceeds the series-times-anchors resource bound') = 0) GROUP BY anchor_ts, `_rbf_key_1`, `_rbf_key_2`) GROUP BY `anchor_ts`, `Attributes` HAVING not((bitAnd(argMax(`_hq_layout_flags`, `_hq_layout_ts`), ?) != ?)))))))))))))))))
+-- sql_optimized --
+SELECT ? AS `MetricName`, `Attributes` AS `Attributes`, `anchor_ts` AS `TimeUnix`, `Value` AS `Value` FROM (SELECT `anchor_ts` AS `anchor_ts`, `Attributes` AS `Attributes`, if(`_cerb_hqc_idx` = length(`_cerb_hqc_cum`) AND length(`_cerb_hqc_buckets`) != length(`ExplicitBounds`), if(length(`ExplicitBounds`) = 0, nan, `_cerb_hqc_bounds`[length(`_cerb_hqc_bounds`)]), if(`_cerb_hqc_idx` = 1 AND `_cerb_hqc_bounds`[1] <= 0, `_cerb_hqc_bounds`[1], (if(`_cerb_hqc_idx` = 1, 0.0, `_cerb_hqc_bounds`[`_cerb_hqc_idx` - 1]) + (`_cerb_hqc_bounds`[`_cerb_hqc_idx`] - if(`_cerb_hqc_idx` = 1, 0.0, `_cerb_hqc_bounds`[`_cerb_hqc_idx` - 1])) * (((0.9999999999999 * `_cerb_hqc_observations`) - if(`_cerb_hqc_idx` = 1, 0.0, `_cerb_hqc_cum`[`_cerb_hqc_idx` - 1])) / (`_cerb_hqc_cum`[`_cerb_hqc_idx`] - if(`_cerb_hqc_idx` = 1, 0.0, `_cerb_hqc_cum`[`_cerb_hqc_idx` - 1])))))) * if(`_cerb_hqc_observations` = 0, nan, 1) AS `Value` FROM (SELECT `anchor_ts`, `Attributes`, `BucketCounts`, `ExplicitBounds`, `_cerb_hqc_buckets`, `_cerb_hqc_bounds`, `_cerb_hqc_cum`, `_cerb_hqc_observations`, `_cerb_hqc_stage`.1 AS `_cerb_hqc_idx` FROM (SELECT `anchor_ts`, `Attributes`, `BucketCounts`, `ExplicitBounds`, `_cerb_hqc_buckets`, `_cerb_hqc_bounds`, `_cerb_hqc_cum`, `_cerb_hqc_observations`, arrayJoin([tuple(`_cerb_hqc_idx`)]) AS `_cerb_hqc_stage` FROM (SELECT *, arrayFirstIndex(c -> c >= (0.9999999999999 * `_cerb_hqc_observations`), `_cerb_hqc_cum`) AS `_cerb_hqc_idx` FROM (SELECT *, `_cerb_hqc_cum`[length(`_cerb_hqc_cum`)] AS `_cerb_hqc_observations` FROM (SELECT *, if(if(length(`_cerb_hqc_ladder`) <= 2000, arrayAll((_cerb_hqs_l, _cerb_hqs_u) -> _cerb_hqs_u = _cerb_hqs_l OR _cerb_hqs_u > _cerb_hqs_l AND NOT (isNaN(_cerb_hqs_l) AND isNaN(_cerb_hqs_u) OR if((_cerb_hqs_l = 0 OR _cerb_hqs_u = 0 OR (abs(_cerb_hqs_l) + abs(_cerb_hqs_u)) < 2.2250738585072014e-308), abs((_cerb_hqs_l - _cerb_hqs_u)) < (0.000000000001 * 2.2250738585072014e-308), abs((_cerb_hqs_l - _cerb_hqs_u)) / least((abs(_cerb_hqs_l) + abs(_cerb_hqs_u)), 179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000) < 0.000000000001)), arrayPopBack(`_cerb_hqc_ladder`), arrayPopFront(`_cerb_hqc_ladder`)), arrayAll((_cerb_hqs_l, _cerb_hqs_u) -> _cerb_hqs_u >= _cerb_hqs_l, arrayPopBack(`_cerb_hqc_ladder`), arrayPopFront(`_cerb_hqc_ladder`))), `_cerb_hqc_ladder`, arrayMap(_cerb_hqm_max -> if(length(`_cerb_hqc_ladder`) <= 2000, arrayMap(_cerb_hqm_bl -> arrayMap(_cerb_hqm_brm -> arrayMap(_cerb_hqm_near -> if(arrayExists(_cerb_hqm_f -> _cerb_hqm_f, _cerb_hqm_near), arrayMap(_cerb_hqm_starts -> arrayFlatten(arrayMap((_cerb_hqm_c, _cerb_hqm_mc, _cerb_hqm_nc) -> if(arrayExists(_cerb_hqm_f -> _cerb_hqm_f, _cerb_hqm_nc), arrayMap(_cerb_hqc_kept -> arrayMap((_cerb_hqc_rung, _cerb_hqc_kept) -> if(_cerb_hqc_rung = _cerb_hqc_kept, _cerb_hqc_rung, _cerb_hqc_kept), _cerb_hqm_c, arrayFill((_cerb_hqc_rung, _cerb_hqc_at) -> _cerb_hqc_at, _cerb_hqm_c, arrayResize(arrayFlatten(arrayMap(_cerb_hqc_gap -> arrayPushBack(arrayWithConstant(_cerb_hqc_gap - 1, 0), 1), arrayPopFront(arrayDifference(arrayPushFront(_cerb_hqc_kept, 0))))), length(_cerb_hqm_c), 0))), [arrayFold((_cerb_hqc_acc, _cerb_hqc_rung) -> if((_cerb_hqc_rung <= _cerb_hqc_acc.1 OR (isNaN(_cerb_hqc_acc.1) AND isNaN(_cerb_hqc_rung) OR if((_cerb_hqc_acc.1 = 0 OR _cerb_hqc_rung = 0 OR (abs(_cerb_hqc_acc.1) + abs(_cerb_hqc_rung)) < 2.2250738585072014e-308), abs((_cerb_hqc_acc.1 - _cerb_hqc_rung)) < (0.000000000001 * 2.2250738585072014e-308), abs((_cerb_hqc_acc.1 - _cerb_hqc_rung)) / least((abs(_cerb_hqc_acc.1) + abs(_cerb_hqc_rung)), 179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000) < 0.000000000001))), (_cerb_hqc_acc.1, _cerb_hqc_acc.2 + 1, _cerb_hqc_acc.3), (_cerb_hqc_rung, _cerb_hqc_acc.2 + 1, arrayPushBack(_cerb_hqc_acc.3, _cerb_hqc_acc.2 + 1))), arraySlice(_cerb_hqm_c, 2), (_cerb_hqm_c[1], toUInt64(1), [toUInt64(1)])).3])[1], _cerb_hqm_mc), arraySplit((_cerb_hqm_v, _cerb_hqm_f) -> _cerb_hqm_f, `_cerb_hqc_ladder`, _cerb_hqm_starts), arraySplit((_cerb_hqm_v, _cerb_hqm_f) -> _cerb_hqm_f, _cerb_hqm_max, _cerb_hqm_starts), arraySplit((_cerb_hqm_v, _cerb_hqm_f) -> _cerb_hqm_f, _cerb_hqm_near, _cerb_hqm_starts))), [arrayMap((_cerb_hqm_v, _cerb_hqm_b, _cerb_hqm_bm) -> (isNaN(_cerb_hqm_b) OR isNaN(_cerb_hqm_v)) OR _cerb_hqm_v > _cerb_hqm_bm AND NOT (isNaN(_cerb_hqm_bm) AND isNaN(_cerb_hqm_v) OR if((_cerb_hqm_bm = 0 OR _cerb_hqm_v = 0 OR (abs(_cerb_hqm_bm) + abs(_cerb_hqm_v)) < 2.2250738585072014e-308), abs((_cerb_hqm_bm - _cerb_hqm_v)) < (0.000000000001 * 2.2250738585072014e-308), abs((_cerb_hqm_bm - _cerb_hqm_v)) / least((abs(_cerb_hqm_bm) + abs(_cerb_hqm_v)), 179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000) < 0.000000000001)), `_cerb_hqc_ladder`, _cerb_hqm_bl, _cerb_hqm_brm)])[1], _cerb_hqm_max), [arrayMap((_cerb_hqm_v, _cerb_hqm_b, _cerb_hqm_bm) -> NOT (isNaN(_cerb_hqm_b) OR isNaN(_cerb_hqm_v)) AND _cerb_hqm_v > _cerb_hqm_bm AND (isNaN(_cerb_hqm_bm) AND isNaN(_cerb_hqm_v) OR if((_cerb_hqm_bm = 0 OR _cerb_hqm_v = 0 OR (abs(_cerb_hqm_bm) + abs(_cerb_hqm_v)) < 2.2250738585072014e-308), abs((_cerb_hqm_bm - _cerb_hqm_v)) < (0.000000000001 * 2.2250738585072014e-308), abs((_cerb_hqm_bm - _cerb_hqm_v)) / least((abs(_cerb_hqm_bm) + abs(_cerb_hqm_v)), 179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000) < 0.000000000001)), `_cerb_hqc_ladder`, _cerb_hqm_bl, _cerb_hqm_brm)])[1], [arrayPopBack(arrayConcat([nan], _cerb_hqm_max))])[1], [arrayPopBack(arrayConcat([nan], `_cerb_hqc_ladder`))])[1], _cerb_hqm_max), [arrayMap(_cerb_hqp_rank -> arrayMap((_cerb_hqp_a, _cerb_hqp_v) -> if(isNaN(_cerb_hqp_v) OR _cerb_hqp_v = _cerb_hqp_a, _cerb_hqp_v, _cerb_hqp_a), arrayFill((_cerb_hqp_v, _cerb_hqp_k) -> _cerb_hqp_k, `_cerb_hqc_ladder`, arrayMap((_cerb_hqp_a, _cerb_hqp_b) -> _cerb_hqp_a > 0 AND _cerb_hqp_a = _cerb_hqp_b, _cerb_hqp_rank, arrayMap((_cerb_hqp_a, _cerb_hqp_b) -> _cerb_hqp_a + _cerb_hqp_b, _cerb_hqp_rank, arrayCumSumNonNegative(arrayMap(_cerb_hqp_d -> -_cerb_hqp_d, arrayDifference(_cerb_hqp_rank)))))), `_cerb_hqc_ladder`), [arrayMap((_cerb_hqp_a, _cerb_hqp_v) -> if(isNaN(_cerb_hqp_v), 0, toInt64(_cerb_hqp_a)), arraySort((_cerb_hqp_i, _cerb_hqp_v) -> _cerb_hqp_v, arrayEnumerate(`_cerb_hqc_ladder`), arraySort((_cerb_hqp_i, _cerb_hqp_v, _cerb_hqp_s) -> (_cerb_hqp_s, if(isNaN(_cerb_hqp_v), 0, _cerb_hqp_v), -toInt64(_cerb_hqp_i)), arrayEnumerate(`_cerb_hqc_ladder`), `_cerb_hqc_ladder`, arrayCumSum(arrayMap(_cerb_hqp_v -> toUInt64(isNaN(_cerb_hqp_v)), `_cerb_hqc_ladder`)))), `_cerb_hqc_ladder`)])[1]])[1]) AS `_cerb_hqc_cum` FROM (SELECT *, arrayFilter((b, k) -> k, `ExplicitBounds`, `_cerb_hqc_kept_mask`) AS `_cerb_hqc_bounds`, arrayConcat(arrayMap(_cerb_hqc_run -> arrayFold((_cerb_hqc_sum, _cerb_hqc_count) -> _cerb_hqc_sum + _cerb_hqc_count, arrayPopFront(_cerb_hqc_run), _cerb_hqc_run[1]), arraySplit((c, k) -> k, arraySlice(arrayResize(`_cerb_hqc_buckets`, greatest(length(`_cerb_hqc_buckets`), length(`ExplicitBounds`))), 1, length(`ExplicitBounds`)), `_cerb_hqc_kept_mask`)), arraySlice(arrayResize(`_cerb_hqc_buckets`, greatest(length(`_cerb_hqc_buckets`), length(`ExplicitBounds`))), length(`ExplicitBounds`) + 1)) AS `_cerb_hqc_ladder` FROM (SELECT `anchor_ts`, `Attributes`, `BucketCounts`, `ExplicitBounds`, `_cerb_hqc_stage`.1 AS `_cerb_hqc_kept_mask`, `_cerb_hqc_stage`.2 AS `_cerb_hqc_buckets` FROM (SELECT `anchor_ts`, `Attributes`, `BucketCounts`, `ExplicitBounds`, arrayJoin([tuple(`_cerb_hqc_kept_mask`, `_cerb_hqc_buckets`)]) AS `_cerb_hqc_stage` FROM (SELECT *, arrayMap((b, p) -> b != p, `ExplicitBounds`, arraySlice(arrayPushFront(`ExplicitBounds`, nan), 1, length(`ExplicitBounds`))) AS `_cerb_hqc_kept_mask`, arrayMap(x -> toFloat64(x), `BucketCounts`) AS `_cerb_hqc_buckets` FROM (SELECT `anchor_ts`, `Attributes`, `_cerb_hqc_stage`.1 AS `BucketCounts`, `_cerb_hqc_stage`.2 AS `ExplicitBounds` FROM (SELECT `anchor_ts`, `Attributes`, arrayJoin([tuple(`BucketCounts`, `ExplicitBounds`)]) AS `_cerb_hqc_stage` FROM (SELECT * FROM (SELECT `anchor_ts` AS `anchor_ts`, `Attributes` AS `Attributes`, if((length(`_hq_layouts`) = ?), arrayFilter((kbc, kbk) -> kbk, arrayConcat(arrayResize(arraySlice(arrayCumSum(arrayMap(kbc -> toFloat64(kbc), tupleElement(`_hq_layouts`[?], ?))), ?, length(tupleElement(`_hq_layouts`[?], ?))), length(tupleElement(`_hq_layouts`[?], ?))), array(arraySum(arrayMap(kbc -> toFloat64(kbc), tupleElement(`_hq_layouts`[?], ?))))), arrayPushBack(arrayMap((kbb, kbp) -> (kbb != kbp), tupleElement(`_hq_layouts`[?], ?), arraySlice(arrayPushFront(tupleElement(`_hq_layouts`[?], ?), (0.0/0)), ?, length(tupleElement(`_hq_layouts`[?], ?)))), ?)), if(((length(tupleElement(arrayMap(kbs -> tuple(arrayFilter((kbb, kbk) -> kbk, tupleElement(kbs, ?), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?))), arrayFilter((kbc, kbk) -> kbk, arrayMap(kbr -> tupleElement(kbr, ?), tupleElement(kbs, ?)), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?)))), array(arrayReduce(?, arrayMap(kbl -> arrayConcat(tupleElement(kbl, ?), array((1.0/0))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)), arrayMap(kbl -> arrayMap(kbc -> tuple(tupleElement(kbl, ?), kbc), arrayConcat(arrayResize(arraySlice(arrayCumSum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?))), ?, length(tupleElement(kbl, ?))), length(tupleElement(kbl, ?))), array(arraySum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?)))))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)))))[?], ?)) >= ?) AND (tupleElement(arrayMap(kbs -> tuple(arrayFilter((kbb, kbk) -> kbk, tupleElement(kbs, ?), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?))), arrayFilter((kbc, kbk) -> kbk, arrayMap(kbr -> tupleElement(kbr, ?), tupleElement(kbs, ?)), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?)))), array(arrayReduce(?, arrayMap(kbl -> arrayConcat(tupleElement(kbl, ?), array((1.0/0))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)), arrayMap(kbl -> arrayMap(kbc -> tuple(tupleElement(kbl, ?), kbc), arrayConcat(arrayResize(arraySlice(arrayCumSum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?))), ?, length(tupleElement(kbl, ?))), length(tupleElement(kbl, ?))), array(arraySum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?)))))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)))))[?], ?)[?] = (1.0/0))), tupleElement(arrayMap(kbs -> tuple(arrayFilter((kbb, kbk) -> kbk, tupleElement(kbs, ?), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?))), arrayFilter((kbc, kbk) -> kbk, arrayMap(kbr -> tupleElement(kbr, ?), tupleElement(kbs, ?)), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?)))), array(arrayReduce(?, arrayMap(kbl -> arrayConcat(tupleElement(kbl, ?), array((1.0/0))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)), arrayMap(kbl -> arrayMap(kbc -> tuple(tupleElement(kbl, ?), kbc), arrayConcat(arrayResize(arraySlice(arrayCumSum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?))), ?, length(tupleElement(kbl, ?))), length(tupleElement(kbl, ?))), array(arraySum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?)))))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)))))[?], ?), emptyArrayFloat64())) AS `BucketCounts`, if((length(`_hq_layouts`) = ?), arrayFilter((kbb, kbk) -> kbk, tupleElement(`_hq_layouts`[?], ?), arrayMap((kbb, kbp) -> (kbb != kbp), tupleElement(`_hq_layouts`[?], ?), arraySlice(arrayPushFront(tupleElement(`_hq_layouts`[?], ?), (0.0/0)), ?, length(tupleElement(`_hq_layouts`[?], ?))))), if(((length(tupleElement(arrayMap(kbs -> tuple(arrayFilter((kbb, kbk) -> kbk, tupleElement(kbs, ?), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?))), arrayFilter((kbc, kbk) -> kbk, arrayMap(kbr -> tupleElement(kbr, ?), tupleElement(kbs, ?)), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?)))), array(arrayReduce(?, arrayMap(kbl -> arrayConcat(tupleElement(kbl, ?), array((1.0/0))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)), arrayMap(kbl -> arrayMap(kbc -> tuple(tupleElement(kbl, ?), kbc), arrayConcat(arrayResize(arraySlice(arrayCumSum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?))), ?, length(tupleElement(kbl, ?))), length(tupleElement(kbl, ?))), array(arraySum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?)))))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)))))[?], ?)) >= ?) AND (tupleElement(arrayMap(kbs -> tuple(arrayFilter((kbb, kbk) -> kbk, tupleElement(kbs, ?), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?))), arrayFilter((kbc, kbk) -> kbk, arrayMap(kbr -> tupleElement(kbr, ?), tupleElement(kbs, ?)), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?)))), array(arrayReduce(?, arrayMap(kbl -> arrayConcat(tupleElement(kbl, ?), array((1.0/0))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)), arrayMap(kbl -> arrayMap(kbc -> tuple(tupleElement(kbl, ?), kbc), arrayConcat(arrayResize(arraySlice(arrayCumSum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?))), ?, length(tupleElement(kbl, ?))), length(tupleElement(kbl, ?))), array(arraySum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?)))))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)))))[?], ?)[?] = (1.0/0))), arrayPopBack(tupleElement(arrayMap(kbs -> tuple(arrayFilter((kbb, kbk) -> kbk, tupleElement(kbs, ?), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?))), arrayFilter((kbc, kbk) -> kbk, arrayMap(kbr -> tupleElement(kbr, ?), tupleElement(kbs, ?)), arrayMap((kbb, kbr) -> (tupleElement(kbr, ?) > `_hq_stale_ts`), tupleElement(kbs, ?), tupleElement(kbs, ?)))), array(arrayReduce(?, arrayMap(kbl -> arrayConcat(tupleElement(kbl, ?), array((1.0/0))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)), arrayMap(kbl -> arrayMap(kbc -> tuple(tupleElement(kbl, ?), kbc), arrayConcat(arrayResize(arraySlice(arrayCumSum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?))), ?, length(tupleElement(kbl, ?))), length(tupleElement(kbl, ?))), array(arraySum(arrayMap(kbc -> toFloat64(kbc), tupleElement(kbl, ?)))))), arrayFilter(kbl -> not((bitAnd(tupleElement(kbl, ?), ?) != ?)), `_hq_layouts`)))))[?], ?)), emptyArrayFloat64())) AS `ExplicitBounds` FROM (SELECT `anchor_ts` AS `anchor_ts`, `Attributes` AS `Attributes`, groupArray(tuple(`_hq_layout_ts`, `_hq_layout`, `_hq_layout_counts`, `_hq_layout_flags`)) AS `_hq_layouts`, max(`_hq_layout_stale_ts`) AS `_hq_stale_ts` FROM (SELECT anchor_ts AS `anchor_ts`, `_rbf_key_1` AS `Attributes`, `_rbf_key_2` AS `_hq_layout`, argMax(`BucketCounts`, `TimeUnix`) AS `_hq_layout_counts`, max(`TimeUnix`) AS `_hq_layout_ts`, argMax(`Flags`, `TimeUnix`) AS `_hq_layout_flags`, maxIf(`TimeUnix`, (bitAnd(`Flags`, ?) != ?)) AS `_hq_layout_stale_ts` FROM (SELECT * FROM (SELECT * FROM (SELECT *, arrayJoin(arrayMap(i -> parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9) - toIntervalNanosecond(i * 60000000000), range(greatest(0, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) < 0) + 1), least(6, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) < 0) + 1)))) AS anchor_ts, mapSort(mapUpdate(mapUpdate(mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapValues(mapFilter((k, v) -> (k NOT IN (?, ?)), `ResourceAttributes`))), mapFromArrays(arrayMap(k -> replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_'), mapKeys(`Attributes`)), mapValues(`Attributes`))), mapFilter((k, v) -> (v != ?), map(?, toString(`ServiceName`))))) AS _rbf_key_1, `ExplicitBounds` AS _rbf_key_2 FROM (SELECT `TimeUnix` AS `TimeUnix`, `ResourceAttributes` AS `ResourceAttributes`, mapSort(`Attributes`) AS `Attributes`, `ServiceName` AS `ServiceName`, `ExplicitBounds` AS `ExplicitBounds`, `BucketCounts` AS `BucketCounts`, `Flags` AS `Flags` FROM (SELECT * REPLACE (arrayConcat(arrayMap(i -> `BucketCounts`[i], arrayFilter(i -> not((isNaN(`ExplicitBounds`[i]) OR isInfinite(`ExplicitBounds`[i]))), range(?, (length(`ExplicitBounds`) + ?)))), arraySlice(`BucketCounts`, (length(`ExplicitBounds`) + ?))) AS `BucketCounts`, arrayMap(i -> `ExplicitBounds`[i], arrayFilter(i -> not((isNaN(`ExplicitBounds`[i]) OR isInfinite(`ExplicitBounds`[i]))), range(?, (length(`ExplicitBounds`) + ?)))) AS `ExplicitBounds`) FROM (SELECT * FROM `otel_metrics_histogram` PREWHERE (`MetricName` = ?)))) WHERE `TimeUnix` > parseDateTime64BestEffort('2026-01-01 00:00:00.000000000Z', 9) - toIntervalNanosecond(300000000000) AND `TimeUnix` <= parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) LIMIT 4000001) WHERE throwIf((SELECT count() AS `n` FROM (SELECT `TimeUnix` FROM (SELECT *, arrayJoin(arrayMap(i -> parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9) - toIntervalNanosecond(i * 60000000000), range(greatest(0, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) - 300000000000, toInt64(60000000000)) < 0) + 1), least(6, intDiv(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `TimeUnix`, parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)), toInt64(60000000000)) < 0) + 1)))) AS anchor_ts FROM (SELECT `TimeUnix` AS `TimeUnix`, `ResourceAttributes` AS `ResourceAttributes`, mapSort(`Attributes`) AS `Attributes`, `ServiceName` AS `ServiceName`, `ExplicitBounds` AS `ExplicitBounds`, `BucketCounts` AS `BucketCounts`, `Flags` AS `Flags` FROM (SELECT * REPLACE (arrayConcat(arrayMap(i -> `BucketCounts`[i], arrayFilter(i -> not((isNaN(`ExplicitBounds`[i]) OR isInfinite(`ExplicitBounds`[i]))), range(?, (length(`ExplicitBounds`) + ?)))), arraySlice(`BucketCounts`, (length(`ExplicitBounds`) + ?))) AS `BucketCounts`, arrayMap(i -> `ExplicitBounds`[i], arrayFilter(i -> not((isNaN(`ExplicitBounds`[i]) OR isInfinite(`ExplicitBounds`[i]))), range(?, (length(`ExplicitBounds`) + ?)))) AS `ExplicitBounds`) FROM (SELECT * FROM `otel_metrics_histogram` PREWHERE (`MetricName` = ?)))) WHERE `TimeUnix` > parseDateTime64BestEffort('2026-01-01 00:00:00.000000000Z', 9) - toIntervalNanosecond(300000000000) AND `TimeUnix` <= parseDateTime64BestEffort('2026-01-01 00:05:00.000000000Z', 9)) LIMIT 4000001)) > 4000000, 'histogram/LWR sample fanout exceeds the series-times-anchors resource bound') = 0) GROUP BY anchor_ts, `_rbf_key_1`, `_rbf_key_2`) GROUP BY `anchor_ts`, `Attributes` HAVING not((bitAnd(argMax(`_hq_layout_flags`, `_hq_layout_ts`), ?) != ?)))))))))))))))))
