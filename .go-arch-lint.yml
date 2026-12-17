@@ -49,6 +49,12 @@
 #                       chsql because that suite straddles both the internal
 #                       `package chsql` and the external `package chsql_test`,
 #                       so a shared definition cannot live in either.
+#     costtest        — cost measurements that runner contention cannot
+#                       move, for the tests that bound a cost's growth or
+#                       one workload's cost over another's: the CPU time of
+#                       one thread, and wall times compared in alternating
+#                       pairs. Depends on nothing; consumed by test files
+#                       only.
 #     testsql         — textual SQL/DDL rewrites the test substrates apply
 #                       around an already-emitted query. Depends on
 #                       nothing; both chclienttest and test/spec consume
@@ -202,6 +208,7 @@ components:
   sealedscan:     { in: sealedscan }
   dispatchscan:   { in: dispatchscan }
   testsql:        { in: testsql }
+  costtest:       { in: costtest }
   qlcommon:       { in: qlcommon }
   # Clean-room in-house Drain log-template miner (replaces the AGPL
   # grafana/loki pkg/pattern/drain). Stdlib-only leaf; the loki `/patterns`

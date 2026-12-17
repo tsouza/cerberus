@@ -178,28 +178,11 @@ func TestSetUnion_IdentityDedup_Cost(t *testing.T) {
 	// CH never materializes.
 	unionDistinct := `(SELECT * FROM otel_traces WHERE SpanKind = 'Producer') UNION DISTINCT (SELECT * FROM otel_traces WHERE SpanKind = 'Consumer')`
 
-	best := func(q string, a []any) time.Duration {
-		// warm-up
-		var sink int64
-		if err := db.QueryRow("SELECT count() FROM ("+q+")", a...).Scan(&sink); err != nil {
-			t.Fatalf("query failed: %v\nSQL: %s", err, q)
-		}
-		b := time.Hour
-		for range 5 {
-			s := time.Now()
-			_ = db.QueryRow("SELECT count() FROM ("+q+")", a...).Scan(&sink)
-			if d := time.Since(s); d < b {
-				b = d
-			}
-		}
-		return b
-	}
-
-	emitWall := best(stripTrailingSemi(sqlText), args)
-	distinctWall := best(unionDistinct, nil)
-	ratio := float64(emitWall) / float64(distinctWall)
-	t.Logf("cerberus `||` wall=%s / full-row UNION DISTINCT wall=%s = %.2fx (bound %.2fx)",
-		emitWall.Round(time.Microsecond), distinctWall.Round(time.Microsecond), ratio, setUnionMaxFractionOfUnionDistinct)
+	counted := func(q string) string { return "SELECT count() FROM (" + q + ")" }
+	walls := compareQueryWalls(t, db, counted(unionDistinct), nil, counted(stripTrailingSemi(sqlText)), args)
+	ratio := walls.Ratio
+	t.Logf("cerberus `||` wall=%s / full-row UNION DISTINCT wall=%s = %.2fx (pairs %.2f, bound %.2fx)",
+		walls.After.Round(time.Microsecond), walls.Before.Round(time.Microsecond), ratio, walls.PairRatios, setUnionMaxFractionOfUnionDistinct)
 	if ratio > setUnionMaxFractionOfUnionDistinct {
 		t.Errorf("cerberus `||` is %.2fx the cost of the full-row UNION DISTINCT it replaced, over the "+
 			"committed %.2fx bound. The spanset-union emit is carrying a wide-row-dedup tax again — "+

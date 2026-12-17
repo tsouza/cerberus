@@ -35,8 +35,6 @@ const (
 	// ranking sorts the whole partition and the tie order decides nothing
 	// but costs its full price.
 	tieCostK = tieCostSeries
-	// tieCostIters is the best-of-N count each timed query runs.
-	tieCostIters = 5
 	// tieCostWallRatioBound is the most a range topk may cost over its own
 	// input ranked without any tie order. On this fixture the per-series key
 	// measures about 1.0x, sorting by the label-set columns themselves
@@ -59,7 +57,8 @@ var tieCostQuery = `topk by (le) (` + strconv.Itoa(tieCostK) + `, rate(perf_buck
 // TestRangeTopKTieOrderCost_ChDB pins what a range topk's deterministic tie
 // order costs over the classic-bucket rate grid: the production plan's wall
 // over the wall of the same TopK with no tie keys, over the same input
-// lowered alone. Both run in the same process, so machine speed cancels.
+// lowered alone. Both run in the same process, so machine speed cancels, in
+// interleaved pairs (compareQueryWalls), so a stall on the runner does too.
 func TestRangeTopKTieOrderCost_ChDB(t *testing.T) {
 	db := openScaleWallDB(t)
 	seedTieCostHistograms(t, db)
@@ -92,12 +91,12 @@ func TestRangeTopKTieOrderCost_ChDB(t *testing.T) {
 		t.Fatalf("the production plan answers %d rows and the untied plan %d; want the same nonzero count", tiedRows, referenceRows)
 	}
 
-	tiedWall := bestOfWall(t, db, tied, tiedArgs, tieCostIters)
-	referenceWall := bestOfWall(t, db, reference, referenceArgs, tieCostIters)
-	ratio := float64(tiedWall) / float64(referenceWall)
-	t.Logf("range topk tie order: %v over %v untied (%.2fx, bound %.2fx) on %d rows", tiedWall, referenceWall, ratio, tieCostWallRatioBound, tiedRows)
-	if ratio > tieCostWallRatioBound {
-		t.Errorf("range topk tie order costs %.2fx its untied input (%v vs %v), over the %.2fx bound", ratio, tiedWall, referenceWall, tieCostWallRatioBound)
+	walls := compareQueryWalls(t, db, reference, referenceArgs, tied, tiedArgs)
+	t.Logf("range topk tie order: %v over %v untied (%.2fx, pairs %.2f, bound %.2fx) on %d rows",
+		walls.After, walls.Before, walls.Ratio, walls.PairRatios, tieCostWallRatioBound, tiedRows)
+	if walls.Ratio > tieCostWallRatioBound {
+		t.Errorf("range topk tie order costs %.2fx its untied input (%v vs %v, pairs %.2f), over the %.2fx bound",
+			walls.Ratio, walls.After, walls.Before, walls.PairRatios, tieCostWallRatioBound)
 	}
 }
 

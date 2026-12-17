@@ -15,9 +15,11 @@
 // operation per operator. The chains are `/` and `/` with `%` mixed, over a
 // literal and over a new attribute at each operation, from 1 operator to 120.
 // Over a seeded table both must read the same rows, the integer chain must
-// take at most chainWallRatioBound times the twin's best-of-N wall (or
+// take at most chainWallRatioBound times the twin's wall (or
 // inlineChainWallRatioBound up to inlineChainOperators), measured by
-// ClickHouse in the same process so that machine speed cancels, and
+// ClickHouse in the same process so that machine speed cancels, as the
+// median ratio of interleaved pairs (compareSessionWalls) so that a stall
+// on the runner does not, and
 // ClickHouse must analyse the integer chain within maxChainAnalysisSeconds.
 //
 // PRONG 3 pins #4716's tall integer chains: the tallest integer `/`, `%` and
@@ -25,7 +27,8 @@
 // of at most tallIntegerChainStatementBytes, where lowering each operation
 // rendered past the statement-size bound; and the shortest chain computed in
 // folds (lowerIntegerChain) must take at most foldedChainWallRatioBound times
-// the wall of the longest one lowerIntegerTree computes, over
+// the wall of the longest one lowerIntegerTree computes, measured the same
+// way, over
 // foldedChainRows spans.
 //
 // Build-tagged chdb; rides `just perf-chdb`.
@@ -68,8 +71,6 @@ const (
 	arithmeticChainRows           = 1_000_000
 	arithmeticChainDistinctValues = 9
 	arithmeticChainFloatEvery     = 10
-	// arithmeticChainWallIters is the best-of-N count, as scaleWallIters.
-	arithmeticChainWallIters = 9
 )
 
 // chainOperatorCounts are the chain lengths PRONG 2 runs: the expressions
@@ -257,11 +258,12 @@ func TestArithmeticChainExecutionCost(t *testing.T) {
 	for _, twin := range chainTwins {
 		for _, operators := range twin.operators {
 			integer, float := twin.integer(operators), twin.float(operators)
-			intCost, floatCost := bestOfSessionWall(t, sess, integer), bestOfSessionWall(t, sess, float)
-			ratio := intCost.wall / floatCost.wall
-			t.Logf("%s, %d operators: integer %.1fms (analysis %.1fms), float twin %.1fms (analysis %.1fms), %.2fx; rows to read %q and %q",
-				twin.name, operators, intCost.wall*1000, intCost.analysis*1000, floatCost.wall*1000, floatCost.analysis*1000,
-				ratio, intCost.rows, floatCost.rows)
+			intCost, floatCost := chainStatementOf(t, sess, integer), chainStatementOf(t, sess, float)
+			walls := compareSessionWalls(t, sess, floatCost.stmt, intCost.stmt)
+			ratio := walls.Ratio
+			t.Logf("%s, %d operators: integer %v (analysis %.1fms), float twin %v (analysis %.1fms), %.2fx (pairs %.2f); rows to read %q and %q",
+				twin.name, operators, walls.After, intCost.analysis*1000, walls.Before, floatCost.analysis*1000,
+				ratio, walls.PairRatios, intCost.rows, floatCost.rows)
 			if intCost.rows != floatCost.rows {
 				t.Errorf("%s, %d operators: the integer chain reads %q, the float twin %q", twin.name, operators, intCost.rows, floatCost.rows)
 			}
@@ -295,21 +297,21 @@ func sessionQuery(sess *chdb.Session, stmt string) (string, error) {
 // query condition cache would answer a repeated filter from the first run.
 const arithmeticChainSettings = " SETTINGS use_query_condition_cache = 0"
 
-// chainCost is what bestOfSessionWall measures of a query: its best wall
-// and its analysis, each in seconds by ClickHouse's own elapsed time, and the
-// rows ClickHouse plans to read for it (EXPLAIN ESTIMATE).
-type chainCost struct {
-	wall, analysis float64
-	rows           string
+// chainStatement is query's search statement as compareSessionWalls runs
+// it, what ClickHouse takes to analyse it, in seconds by its own elapsed
+// time, and the rows ClickHouse plans to read for it (EXPLAIN ESTIMATE).
+type chainStatement struct {
+	stmt     string
+	analysis float64
+	rows     string
 }
 
-// bestOfSessionWall measures query's search statement: the fastest of
-// arithmeticChainWallIters runs after one untimed warm-up, the time
-// ClickHouse takes to analyse it (EXPLAIN, which plans the statement and runs
-// none of it), and the rows it plans to read.
-func bestOfSessionWall(t *testing.T, sess *chdb.Session, query string) chainCost {
+// chainStatementOf lowers query's search statement and measures the time
+// ClickHouse takes to analyse it (EXPLAIN, which plans the statement and
+// runs none of it) and the rows it plans to read.
+func chainStatementOf(t *testing.T, sess *chdb.Session, query string) chainStatement {
 	t.Helper()
-	var cost chainCost
+	var cost chainStatement
 	sqlText, args, err := lowerSearchSQL(query)
 	if err != nil {
 		t.Fatalf("%s: %v", query, err)
@@ -326,22 +328,7 @@ func bestOfSessionWall(t *testing.T, sess *chdb.Session, query string) chainCost
 		t.Fatalf("%s: explain: %v", query, e)
 	}
 	cost.analysis = explained.Elapsed()
-	stmt += arithmeticChainSettings
-	if _, err := sessionQuery(sess, stmt); err != nil {
-		t.Fatalf("%s: warm-up: %v", query, err)
-	}
-	for i := range arithmeticChainWallIters {
-		res, err := sess.Query(stmt, "CSV")
-		if err != nil {
-			t.Fatalf("%s: %v", query, err)
-		}
-		if e := res.Error(); e != nil {
-			t.Fatalf("%s: %v", query, e)
-		}
-		if elapsed := res.Elapsed(); i == 0 || elapsed < cost.wall {
-			cost.wall = elapsed
-		}
-	}
+	cost.stmt = stmt + arithmeticChainSettings
 	return cost
 }
 
@@ -435,10 +422,11 @@ func TestTallIntegerChainCost(t *testing.T) {
 			t.Fatalf("%.20q: %d operations render %d bytes, %d render %d: the longer chain is not folded",
 				shape.unit, shape.treeOperations+shape.unitOperations, len(foldedSQL), shape.treeOperations, len(treeSQL))
 		}
-		tree, folded := bestOfSessionWall(t, sess, treeQuery), bestOfSessionWall(t, sess, foldedQuery)
-		ratio := folded.wall / tree.wall
-		t.Logf("%.20q: %d operations %.1fms, %d %.1fms: %.2fx", shape.unit, shape.treeOperations, tree.wall*1000,
-			shape.treeOperations+shape.unitOperations, folded.wall*1000, ratio)
+		tree, folded := chainStatementOf(t, sess, treeQuery), chainStatementOf(t, sess, foldedQuery)
+		walls := compareSessionWalls(t, sess, tree.stmt, folded.stmt)
+		ratio := walls.Ratio
+		t.Logf("%.20q: %d operations %v, %d %v: %.2fx (pairs %.2f)", shape.unit, shape.treeOperations, walls.Before,
+			shape.treeOperations+shape.unitOperations, walls.After, ratio, walls.PairRatios)
 		if folded.rows != tree.rows {
 			t.Errorf("%.20q: the folded chain reads %q, the tree %q", shape.unit, folded.rows, tree.rows)
 		}

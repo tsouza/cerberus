@@ -35,8 +35,10 @@
 //	deterministic, reproduces run-to-run.
 //
 //	PRONG 2 — ratio-based wall pin (catches the GROSS-WALL class like #97's
-//	6x). Times the real query best-of-N (the floor strips GC / scheduler
-//	jitter) and divides by an IN-RUN yardstick measured in the SAME process:
+//	6x). Times the real query against an IN-RUN yardstick measured in the
+//	SAME process, in interleaved pairs, and takes the median of the
+//	per-pair ratios (compareQueryWalls), so a stall on the runner lands on
+//	both halves of a pair or moves one pair, not the median. The yardstick is
 //	a bare groupArray/arraySort window-pairing aggregate over the SAME scan
 //	that does comparable per-row array machinery but carries NO anchor
 //	fan-out. Because both timings ride the same chDB engine on the same
@@ -103,13 +105,6 @@ const (
 	scaleSampleStepS  = 15 // seconds between samples per series
 	scaleRateMetric   = "http_requests_total"
 	scaleQueryRangeQL = "sum(rate(" + scaleRateMetric + "[5m]))"
-	// best-of-N: the floor strips GC / scheduler jitter. N=9 (not the
-	// scaling harness's 5) because under whole-process load a single GC
-	// pause can occasionally land on a best-of-5 minimum and inflate the
-	// numerator — the floor over 9 trials is far harder to perturb, which
-	// tightens PRONG 2's ratio spread (verified: max observed ratio drops
-	// well back under the calibration envelope).
-	scaleWallIters = 9
 )
 
 // scaleWallBaseline is the committed bound pair. Kept tiny + JSON so the
@@ -165,14 +160,15 @@ func TestScaleWallPin(t *testing.T) {
 
 	// --- PRONG 2: ratio-based wall pin -----------------------------------
 	//
-	// best-of-N wall of the real query / best-of-N wall of the in-run
-	// yardstick. Both ride the same engine in the same process, so machine
-	// speed + CGO overhead cancel — the ratio is portable.
-	queryWall := bestOfWall(t, db, "SELECT count() FROM ("+stripTrailingScaleSemi(sqlText)+")", args, scaleWallIters)
-	yardWall := bestOfWall(t, db, yardstickSQL(), nil, scaleWallIters)
-	wallRatio := float64(queryWall) / float64(yardWall)
-	t.Logf("PRONG 2 (wall ratio): query=%v yard=%v ratio=%.2f",
-		queryWall.Round(time.Microsecond), yardWall.Round(time.Microsecond), wallRatio)
+	// wall of the real query / wall of the in-run yardstick, the median over
+	// interleaved pairs (compareQueryWalls). Both ride the same engine in
+	// the same process, so machine speed + CGO overhead cancel — the ratio
+	// is portable — and each pair runs the two back to back, so a stall on
+	// the runner lands on both or moves one pair, not the median.
+	walls := compareQueryWalls(t, db, yardstickSQL(), nil, "SELECT count() FROM ("+stripTrailingScaleSemi(sqlText)+")", args)
+	queryWall, yardWall, wallRatio := walls.After, walls.Before, walls.Ratio
+	t.Logf("PRONG 2 (wall ratio): query=%v yard=%v ratio=%.2f (pairs %.2f)",
+		queryWall.Round(time.Microsecond), yardWall.Round(time.Microsecond), wallRatio, walls.PairRatios)
 
 	if os.Getenv(scaleWallUpdateEnv) == "1" {
 		writeScaleWallBaseline(t, scaleWallBaseline{
@@ -338,12 +334,9 @@ func countLevel(t *testing.T, db *sql.DB, level string, args []any) (int64, bool
 }
 
 // bestOfWall times `q` `iters` times and returns the fastest wall (the floor
-// strips GC / scheduler jitter — the floor is what the ratio compares).
+// strips GC / scheduler jitter).
 func bestOfWall(t *testing.T, db *sql.DB, q string, args []any, iters int) time.Duration {
 	t.Helper()
-	if iters <= 0 {
-		iters = scaleWallIters
-	}
 	// One untimed warm-up so first-call codegen / page faults / mark-tables
 	// don't land inside the sampled minimum.
 	var warm int64
