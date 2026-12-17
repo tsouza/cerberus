@@ -12,8 +12,8 @@ import (
 // TestEmitHistogramQuantile_MaterialisesEveryArrayWalkOnce pins the
 // classic-quantile emitter's staging contract: each expensive per-row
 // array walk it needs — the coalescing keep mask, the Float64 bucket
-// cast, the coalesced bound array, the cumulative ladder, the
-// observation total and the rank-walk stop index — appears EXACTLY ONCE
+// cast, the coalesced bound array, the cumulative ladder, its monotonic
+// repair and the rank walk's stop index — appears EXACTLY ONCE
 // in the emitted SQL, materialised into its own derived-query column.
 //
 // Why this is a hard assertion and not a style preference. The
@@ -38,64 +38,66 @@ func TestEmitHistogramQuantile_MaterialisesEveryArrayWalkOnce(t *testing.T) {
 	// projection contributes are not part of the quantile arithmetic;
 	// this plan has none of them, so every arrayMap counted below belongs
 	// to the quantile itself.
-	newPlan := func(cumulative bool) *chplan.HistogramQuantile {
-		return &chplan.HistogramQuantile{
-			Input:                  classicQuantileTestInput(),
-			Phi:                    0.9,
-			BucketCountsColumn:     "BucketCounts",
-			ExplicitBoundsColumn:   "ExplicitBounds",
-			BucketCountsCumulative: cumulative,
-			GroupBy:                []chplan.Expr{&chplan.ColumnRef{Name: "Attributes"}},
-			GroupByAliases:         []string{"Attributes"},
+	plan := &chplan.HistogramQuantile{
+		Input:                classicQuantileTestInput(),
+		Phi:                  0.9,
+		BucketCountsColumn:   "BucketCounts",
+		ExplicitBoundsColumn: "ExplicitBounds",
+		GroupBy:              []chplan.Expr{&chplan.ColumnRef{Name: "Attributes"}},
+		GroupByAliases:       []string{"Attributes"},
+	}
+
+	// The monotonic repair's own array walks (hqPrefixMax), each rendered
+	// once: the two sorts that rank the rungs, the running maximum's fill,
+	// and the maps that number the NaN runs, rank, bind the ranks once,
+	// negate the rank differences, sum the drawdown, flag the records and
+	// restore the equal rungs.
+	const (
+		repairSorts = 2
+		repairFills = 1
+		repairMaps  = 7
+	)
+	// The tolerance repair's own walks (hqMonotonicRepairUnsettled and
+	// hqMonotonicRepairScan), each rendered once: the ladder and the running
+	// maximum moved one rung up (two concats), the chunks of the ladder, the
+	// running maximum and the near-record flags (three splits), the scan's
+	// fold and its carry-forward fill, and the maps that bind the running
+	// maximum, the two shifted arrays, the near-record flags, the chunk
+	// starts and the kept positions (six), flag the near records and the
+	// chunk starts (two), repair each chunk, expand the kept positions into
+	// marks and restore the held rungs.
+	const (
+		toleranceConcats = 2
+		toleranceSplits  = 3
+		toleranceFolds   = 1
+		toleranceFills   = 1
+		toleranceMaps    = 6 + 2 + 3
+	)
+
+	want := map[string]int{
+		"arrayFilter(": 1, // coalesced bounds
+		// the summed runs extended over the overflow rung.
+		"arrayConcat(": 1 + toleranceConcats,
+		"arrayCumSum(": 1, // the repair's NaN-run numbering; the input IS the ladder
+		// the runs of equal bounds.
+		"arraySplit(": 1 + toleranceSplits,
+		// the run sum.
+		"arrayFold(":       1 + toleranceFolds,
+		"arraySum(":        0, // the total is the repaired ladder's top rung
+		"arrayFirstIndex(": 1, // the rank walk
+		"arraySort(":       repairSorts,
+		"arrayFill(":       repairFills + toleranceFills,
+		// the coalescing keep mask + the bucket cast + the run sums.
+		"arrayMap(": 3 + repairMaps + toleranceMaps,
+	}
+
+	sql, _, err := chsql.Emit(context.Background(), plan)
+	if err != nil {
+		t.Fatalf("Emit: %v", err)
+	}
+	for fn, n := range want {
+		if got := strings.Count(sql, fn); got != n {
+			t.Errorf("%s occurs %d time(s), want %d — a quantile array walk is being re-derived at its use sites instead of read from its staged column\nsql=%s", fn, got, n, sql)
 		}
-	}
-
-	cases := []struct {
-		name string
-		// cumulative selects the already-cumulative ladder contract, on
-		// which the emitter neither arrayCumSums nor arraySums.
-		cumulative bool
-		want       map[string]int
-	}{
-		{
-			name:       "per-bucket counts",
-			cumulative: false,
-			want: map[string]int{
-				"arrayFilter(":     2, // coalesced bounds + coalesced ladder
-				"arrayConcat(":     1, // the keep mask extended over the overflow rung
-				"arrayCumSum(":     1, // the ladder
-				"arraySum(":        1, // the observation total
-				"arrayFirstIndex(": 1, // the rank walk
-				// the coalescing keep mask + the bucket cast.
-				"arrayMap(": 2,
-			},
-		},
-		{
-			name:       "already-cumulative ladder",
-			cumulative: true,
-			want: map[string]int{
-				"arrayFilter(":     2,
-				"arrayConcat(":     1,
-				"arrayCumSum(":     0, // the input IS the ladder
-				"arraySum(":        0, // the total is the ladder's top rung
-				"arrayFirstIndex(": 1,
-				"arrayMap(":        2,
-			},
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			sql, _, err := chsql.Emit(context.Background(), newPlan(tc.cumulative))
-			if err != nil {
-				t.Fatalf("Emit: %v", err)
-			}
-			for fn, want := range tc.want {
-				if got := strings.Count(sql, fn); got != want {
-					t.Errorf("%s occurs %d time(s), want %d — a quantile array walk is being re-derived at its use sites instead of read from its staged column\nsql=%s", fn, got, want, sql)
-				}
-			}
-		})
 	}
 }

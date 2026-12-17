@@ -28,7 +28,10 @@ const quantilePrometheusHistogramImage = "clickhouse/clickhouse-server:25.10-alp
 // hqRankWalkDiffCase is one seeded classic-histogram row for the
 // differential sweep — a distinct Attributes value (the GroupBy key) paired
 // with a (BucketCounts, ExplicitBounds) layout exercising one edge case
-// named in chopt.FeatureQuantilePromHistogram's own doc.
+// named in chopt.FeatureQuantilePromHistogram's own doc. buckets are a
+// stored row's per-bucket counts; the seed stores their cumulative ladder
+// (hqCumulative), the BucketCountsColumn contract of
+// chplan.HistogramQuantile.
 type hqRankWalkDiffCase struct {
 	name    string
 	buckets []uint64
@@ -55,17 +58,27 @@ var hqRankWalkDiffCases = []hqRankWalkDiffCase{
 	{name: "single_bucket", buckets: []uint64{5, 3}, bounds: []float64{10}},
 	// ZERO finite buckets: ExplicitBounds is empty but BucketCounts still
 	// carries one count (the lone +Inf-only rung) — a genuinely different
-	// shape from "empty" above, which has BOTH arrays empty and never
-	// reaches this file's logic at all (it hits the earlier
-	// length(BucketCounts) == 0 -> nan guard in
-	// histogramQuantileRankWalkNativeValueFrag before the aggregate is
-	// even considered). Here length(BucketCounts) == 1 != 0, so the row
+	// shape from "empty" above, which has BOTH arrays empty and holds no
+	// observations, so the empty-ladder factor in
+	// histogramQuantileRankWalkNativeValueFrag answers NaN whatever the
+	// aggregate returns. Here the lone rung holds observations, so the row
 	// proceeds through Stage 1 coalescing (nothing to coalesce — an empty
 	// ExplicitBounds keeps every index), Stage 3's observation total (the
 	// lone count), and into the bounded rank walk with a ladder of exactly
 	// one rung: (+Inf, observations). Every phi must resolve straight to
 	// that rung's own value.
 	{name: "inf_only_rung", buckets: []uint64{7}, bounds: []float64{}},
+}
+
+// hqCumulative is the cumulative ladder of per-bucket counts.
+func hqCumulative(buckets []uint64) []uint64 {
+	ladder := make([]uint64, len(buckets))
+	var running uint64
+	for i, b := range buckets {
+		running += b
+		ladder[i] = running
+	}
+	return ladder
 }
 
 // hqRankWalkDiffPhis covers reference Prometheus's full domain split: below
@@ -143,7 +156,7 @@ func TestHistogramQuantile_RankWalkNative_DifferentialRealCH(t *testing.T) {
 		if _, err := db.ExecContext(
 			ctx,
 			fmt.Sprintf("INSERT INTO %s (Attributes, BucketCounts, ExplicitBounds) VALUES (?, ?, ?)", table),
-			map[string]string{"case": c.name}, c.buckets, c.bounds,
+			map[string]string{"case": c.name}, hqCumulative(c.buckets), c.bounds,
 		); err != nil {
 			t.Fatalf("insert %s: %v", c.name, err)
 		}

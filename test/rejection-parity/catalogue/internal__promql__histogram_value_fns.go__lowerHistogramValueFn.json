@@ -8,7 +8,7 @@
       "rationale": "The PromQL parser enforces builtin arity for histogram_fraction at parse time; a wrong-arity call never reaches lowering.",
       "evidence": {
         "guard": [
-          "if c.Func.Name == \"histogram_fraction\"",
+          "if c.Func.Name == histogramFractionFn",
           "if len(c.Args) != 3"
         ],
         "callers": [
@@ -24,7 +24,7 @@
       "rationale": "The PromQL parser enforces builtin arity for the one-argument histogram value functions at parse time; a wrong-arity call never reaches lowering.",
       "evidence": {
         "guard": [
-          "else of if c.Func.Name == \"histogram_fraction\"",
+          "past returning if c.Func.Name == histogramFractionFn",
           "if len(c.Args) != 1"
         ],
         "callers": [

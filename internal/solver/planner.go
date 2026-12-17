@@ -1274,14 +1274,15 @@ func classicHistogramOf(n chplan.Node) *chplan.HistogramQuantile {
 	return nil
 }
 
-// walkHistogramQuantile sweeps a HistogramQuantile's GroupBy and PhiExpr for
-// now64 / scalar-heavy hazards, then recurses into Input at the same depth
-// (the node adds no grid nesting of its own — see chplan.reanchor's
-// *HistogramQuantile arm, a pass-through mirroring *Project). PhiExpr is
-// typically a ScalarSubquery for a computed phi (see
-// chplan.HistogramQuantile.PhiExpr's doc), so leaving it unswept would let an
-// embedded now64 or scalar-heavy interior escape every gate now that this
-// kind is registered slice-invariant — mirrors the Aggregate arm's sweep.
+// walkHistogramQuantile sweeps a HistogramQuantile's GroupBy, PhiExpr and
+// fraction bounds for now64 / scalar-heavy hazards, then recurses into Input
+// at the same depth (the node adds no grid nesting of its own — see
+// chplan.reanchor's *HistogramQuantile arm, a pass-through mirroring
+// *Project). PhiExpr and a computed fraction bound are typically a
+// ScalarSubquery (see chplan.HistogramQuantile.PhiExpr's doc), so leaving
+// them unswept would let an embedded now64 or scalar-heavy interior escape
+// every gate now that this kind is registered slice-invariant — mirrors the
+// Aggregate arm's sweep.
 // Factored out of walkNode's switch to keep that function under funlen's
 // statement cap.
 func (p *Planner) walkHistogramQuantile(v *chplan.HistogramQuantile, predStart, predEnd time.Time, predStep time.Duration, depth int, sig *signals) {
@@ -1292,6 +1293,10 @@ func (p *Planner) walkHistogramQuantile(v *chplan.HistogramQuantile, predStart, 
 		p.walkExpr(e, predStart, predEnd, predStep, sig)
 	}
 	p.walkExpr(v.PhiExpr, predStart, predEnd, predStep, sig)
+	if v.Fraction != nil {
+		p.walkExpr(v.Fraction.Lower, predStart, predEnd, predStep, sig)
+		p.walkExpr(v.Fraction.Upper, predStart, predEnd, predStep, sig)
+	}
 	p.walkNode(v.Input, predStart, predEnd, predStep, depth, sig)
 }
 

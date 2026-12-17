@@ -20,10 +20,11 @@ func TestEmptyVectorFold_DropsTheArgumentsPlan(t *testing.T) {
 	p := parser.NewParser(parser.Options{EnableExperimentalFunctions: true})
 	for _, query := range []string{
 		// A float pipeline under a native-histogram value function.
-		`histogram_fraction(0, 0.1, sum by (le) (rate(http_server_request_duration_bucket[5m])))`,
 		`histogram_count(sum(rate(http_server_request_duration_bucket[5m])))`,
-		// An argument that carries no le label under histogram_quantile.
+		// An argument that carries no le label under the two functions that
+		// read classic buckets.
 		`histogram_quantile(0.9, rate(up[5m]) * 2)`,
+		`histogram_fraction(0, 0.1, rate(up[5m]) * 2)`,
 		`histogram_quantile(0.5, count_values("hist", latency_exp_hist))`,
 	} {
 		for _, mode := range []hqClassMode{hqClassInstant, hqClassRangeFanout, hqClassRangeNative} {

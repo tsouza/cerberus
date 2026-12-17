@@ -340,6 +340,9 @@ func cloneHistogramQuantile(v *HistogramQuantile) Node {
 	c := *v
 	c.Input = CloneNode(v.Input)
 	c.PhiExpr = cloneExpr(v.PhiExpr)
+	if v.Fraction != nil {
+		c.Fraction = &HistogramFraction{Lower: cloneExpr(v.Fraction.Lower), Upper: cloneExpr(v.Fraction.Upper)}
+	}
 	c.GroupBy = cloneExprs(v.GroupBy)
 	c.GroupByAliases = cloneStrings(v.GroupByAliases)
 	return &c

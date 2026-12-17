@@ -1,8 +1,6 @@
 package promql
 
 import (
-	"github.com/prometheus/prometheus/promql/parser"
-
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/schema"
 )
@@ -33,21 +31,21 @@ func isClassicBucketRateGrid(input chplan.Node, s schema.Metrics) bool {
 // histogram's full ladder inside the cross-series quantile merge.
 // Older servers and non-eligible grids keep their specialized bounded path.
 //
-// phiArgAST is the ORIGINAL, un-lowered `histogram_quantile` phi argument.
-// The caller lowers phi eagerly under the array-domain rung fold's
-// stepGridAnchorColumn scope — the right scope for the fold this function
-// bypasses — but lowerHistogramQuantileClassicFloatOverPlan's float-domain
-// reuse re-forms a Sample-row contract keyed on the Sample timestamp
-// column instead. A computed phi (phi.expr != nil) is therefore re-lowered
-// from phiArgAST under the ordinary ctx once this route is confirmed, so
-// its per-anchor lookup keys on the column this route actually exposes
-// rather than the one the fold it bypassed would have.
+// The caller lowers the kernel's scalar arguments eagerly under the
+// array-domain rung fold's stepGridAnchorColumn scope — the right scope for
+// the fold this function bypasses — but
+// lowerHistogramQuantileClassicFloatOverPlan's float-domain reuse re-forms
+// a Sample-row contract keyed on the Sample timestamp column instead. A
+// computed argument is therefore re-lowered by relowerScalars under the
+// ordinary ctx once this route is confirmed, so its per-anchor lookup keys
+// on the column this route actually exposes rather than the one the fold
+// it bypassed would have.
 func tryLowerHistogramQuantileNativeBucketRates(
 	shape histogramAggShape,
 	phi phiArg,
-	phiArgAST parser.Expr,
 	s schema.Metrics,
 	ctx lowerCtx,
+	relowerScalars func() (phiArg, error),
 	lowerInput func() (chplan.Node, error),
 ) (chplan.Node, bool, error) {
 	if shape.windowFn != "rate" {
@@ -60,14 +58,13 @@ func tryLowerHistogramQuantileNativeBucketRates(
 	if !nativeBucketRateEligible(inner) {
 		return nil, false, nil
 	}
-	if phi.expr != nil {
-		expr, err := lowerScalarArg(phiArgAST, s, ctx)
+	if phi.computed() {
+		phi, err = relowerScalars()
 		if err != nil {
 			return nil, true, err
 		}
-		phi.expr = expr
 	}
-	return lowerHistogramQuantileClassicFloatOverPlan(inner, phi, s, ctx), true, nil
+	return lowerHistogramQuantileClassicFloatOverPlan(inner, phi, floatLadderRates, s, ctx), true, nil
 }
 
 // nativeBucketRateEligible reports whether inner's rate lowering produced

@@ -28,6 +28,11 @@ import (
 // (TestHistogramQuantile_RankWalkNative_DifferentialRealCH) and by
 // test/spec/promql/histogram_quantile_classic_range_step_native.txtar
 // (the one shape reachable through the marker-section mechanism).
+//
+// The float-domain site keeps a signed ladder (topk over sum_over_time) off
+// the native rank walk whichever lowerer is wired, so its wiring is pinned
+// through the native bucket-rate route, whose ladder is non-negative; the
+// signed case pins that it stays off.
 func TestQuantileRankWalk_ReachesEveryConstructionSite(t *testing.T) {
 	t.Parallel()
 
@@ -39,10 +44,18 @@ func TestQuantileRankWalk_ReachesEveryConstructionSite(t *testing.T) {
 		name      string
 		query     string
 		rangeMode bool
+		// nativeRateGrid wires the native rate-grid strategy, whose bucket
+		// rates the float-domain reassembly folds into a non-negative ladder.
+		nativeRateGrid bool
+		// signedLadder marks a float-domain ladder of an arbitrary float
+		// expression (chplan.HistogramQuantile.BucketCountsSigned): it stays
+		// off the native rank walk whichever lowerer is wired.
+		signedLadder bool
 	}{
 		{name: "instant bare selector", query: `histogram_quantile(0.9, http_server_request_duration_bucket)`},
 		{name: "instant cross-series merge", query: `histogram_quantile(0.5, quantile by (le) (0.9, rate(http_server_request_duration_bucket[5m])))`},
-		{name: "float-domain (topk)", query: `histogram_quantile(0.5, topk by(le) (2, sum_over_time(http_server_request_duration_bucket[5m])))`},
+		{name: "float-domain over native bucket rates", query: `histogram_quantile(0.9, sum by(le)(rate(http_server_request_duration_bucket[5m])))`, rangeMode: true, nativeRateGrid: true},
+		{name: "float-domain signed ladder (topk)", query: `histogram_quantile(0.5, topk by(le) (2, sum_over_time(http_server_request_duration_bucket[5m])))`, signedLadder: true},
 		{name: "range bare selector", query: `histogram_quantile(0.9, http_server_request_duration_bucket)`, rangeMode: true},
 		{name: "range aggregated", query: `histogram_quantile(0.9, sum by(le)(rate(http_server_request_duration_bucket[5m])))`, rangeMode: true},
 	}
@@ -60,6 +73,9 @@ func TestQuantileRankWalk_ReachesEveryConstructionSite(t *testing.T) {
 				if native {
 					lowerers.QuantileRankWalk = NativeQuantileRankWalkLowerer{}
 				}
+				if tt.nativeRateGrid {
+					lowerers.Rate = NativeRateLowerer{Fallback: FanoutRateLowerer{}}
+				}
 				lowerers = lowerers.withDefaults()
 
 				ctx := lowerCtx{lowerers: lowerers, resourceBounds: DefaultResourceBounds()}
@@ -74,30 +90,36 @@ func TestQuantileRankWalk_ReachesEveryConstructionSite(t *testing.T) {
 					t.Fatalf("lower(%q, native=%v): %v", tt.query, native, err)
 				}
 
-				got, found := findHistogramQuantileNative(plan)
-				if !found {
+				hq := findHistogramQuantile(plan)
+				if hq == nil {
 					t.Fatalf("lower(%q, native=%v): plan has no HistogramQuantile node", tt.query, native)
 				}
-				if got != native {
+				got := hq.UseNativeQuantileAggregate
+				want := native && !tt.signedLadder
+				if got != want {
 					t.Errorf("lower(%q, native=%v): HistogramQuantile.UseNativeQuantileAggregate = %v, want %v",
-						tt.query, native, got, native)
+						tt.query, native, got, want)
+				}
+				if hq.BucketCountsSigned != tt.signedLadder {
+					t.Errorf("lower(%q, native=%v): HistogramQuantile.BucketCountsSigned = %v, want %v",
+						tt.query, native, hq.BucketCountsSigned, tt.signedLadder)
 				}
 			}
 		})
 	}
 }
 
-// findHistogramQuantileNative walks root for a *chplan.HistogramQuantile
-// node and returns its UseNativeQuantileAggregate flag, or ok=false if the
-// plan carries none.
-func findHistogramQuantileNative(root chplan.Node) (native, ok bool) {
+// findHistogramQuantile returns the first *chplan.HistogramQuantile node in
+// root, or nil when the plan carries none.
+func findHistogramQuantile(root chplan.Node) *chplan.HistogramQuantile {
+	var found *chplan.HistogramQuantile
 	var walk func(chplan.Node)
 	walk = func(n chplan.Node) {
-		if n == nil || ok {
+		if n == nil || found != nil {
 			return
 		}
 		if hq, isHQ := n.(*chplan.HistogramQuantile); isHQ {
-			native, ok = hq.UseNativeQuantileAggregate, true
+			found = hq
 			return
 		}
 		for _, c := range n.Children() {
@@ -105,5 +127,5 @@ func findHistogramQuantileNative(root chplan.Node) (native, ok bool) {
 		}
 	}
 	walk(root)
-	return native, ok
+	return found
 }

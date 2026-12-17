@@ -381,12 +381,12 @@ func histogramRangeQuantileTree(
 ) chplan.Node {
 	anchorRef := &chplan.ColumnRef{Name: stepGridAnchorColumn}
 	hq := &chplan.HistogramQuantile{
-		Input:                  rebuilt,
-		Phi:                    phi.lit,
-		PhiExpr:                phi.expr,
-		BucketCountsColumn:     s.BucketCountsColumn,
-		ExplicitBoundsColumn:   s.ExplicitBoundsColumn,
-		BucketCountsCumulative: true,
+		Input:                rebuilt,
+		Phi:                  phi.lit,
+		PhiExpr:              phi.expr,
+		Fraction:             phi.fraction,
+		BucketCountsColumn:   s.BucketCountsColumn,
+		ExplicitBoundsColumn: s.ExplicitBoundsColumn,
 		GroupBy: []chplan.Expr{
 			anchorRef,
 			&chplan.ColumnRef{Name: s.AttributesColumn},
