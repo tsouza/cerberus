@@ -1,0 +1,194 @@
+package main
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/health"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
+
+	"github.com/tsouza/cerberus/internal/config"
+)
+
+func testHTTPIdentity(t *testing.T, usage x509.ExtKeyUsage, issuer *tls.Certificate) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "test"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+	}
+	parent, signer := tmpl, key
+	if issuer == nil {
+		tmpl.IsCA = true
+		tmpl.KeyUsage |= x509.KeyUsageCertSign
+	} else {
+		tmpl.SerialNumber = big.NewInt(int64(usage) + 1)
+		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{usage}
+		tmpl.DNSNames = []string{"cerberus.test"}
+		parent = issuer.Leaf
+		signer = issuer.PrivateKey.(*ecdsa.PrivateKey)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, &key.PublicKey, signer)
+	require.NoError(t, err)
+	leaf, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
+}
+
+func TestInboundMTLS(t *testing.T) {
+	ca := testHTTPIdentity(t, x509.ExtKeyUsageAny, nil)
+	other := testHTTPIdentity(t, x509.ExtKeyUsageAny, nil)
+	server := testHTTPIdentity(t, x509.ExtKeyUsageServerAuth, &ca)
+	client := testHTTPIdentity(t, x509.ExtKeyUsageClientAuth, &ca)
+	untrusted := testHTTPIdentity(t, x509.ExtKeyUsageClientAuth, &other)
+	roots := x509.NewCertPool()
+	roots.AddCert(ca.Leaf)
+	listener := bufconn.Listen(1 << 20)
+	gs := grpc.NewServer()
+	healthpb.RegisterHealthServer(gs, health.NewServer())
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && len(r.TLS.VerifiedChains) == 0 {
+			t.Error("protected handler reached without a verified identity")
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	cfg := config.HTTPServerConfig{TLS: &tls.Config{
+		Certificates: []tls.Certificate{server},
+		ClientCAs:    roots,
+		ClientAuth:   tls.RequestClientCert,
+		MinVersion:   tls.VersionTLS13,
+	}}
+	srv := buildDualStackServer("", cfg, mux, gs)
+	require.NotNil(t, srv.TLSConfig)
+	require.True(t, srv.Protocols.HTTP2())
+	require.False(t, srv.Protocols.UnencryptedHTTP2())
+	done := make(chan error, 1)
+	go func() { done <- srv.ServeTLS(listener, "", "") }()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		gs.Stop()
+		require.ErrorIs(t, <-done, http.ErrServerClosed)
+	})
+	dial := func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }
+	tlsFor := func(id *tls.Certificate) *tls.Config {
+		c := &tls.Config{RootCAs: roots, ServerName: "cerberus.test", MinVersion: tls.VersionTLS13}
+		if id != nil {
+			c.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return id, nil }
+		}
+		return c
+	}
+	for _, tc := range []struct {
+		name string
+		id   *tls.Certificate
+		ok   bool
+	}{
+		{"missing", nil, false},
+		{"untrusted", &untrusted, false},
+		{"wrong EKU", &server, false},
+		{"valid", &client, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := &http.Transport{
+				TLSClientConfig:   tlsFor(tc.id),
+				ForceAttemptHTTP2: true,
+				DialContext:       func(ctx context.Context, _, addr string) (net.Conn, error) { return dial(ctx, addr) },
+			}
+			hc := &http.Client{Transport: tr, Timeout: 5 * time.Second}
+			defer hc.CloseIdleConnections()
+			for _, path := range []string{
+				"/healthz", "/readyz", "/api/v1/query", "/loki/api/v1/query_range",
+				"/loki/api/v1/tail", "/api/search", "/api/v2/traces/abc",
+				"/info", "/metrics", "/debug/pprof/", "/healthz/extra",
+			} {
+				resp, err := hc.Get("https://cerberus.test" + path)
+				require.NoError(t, err, path)
+				body, err := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				require.NoError(t, err)
+				require.Equal(t, 2, resp.ProtoMajor)
+				if tc.ok || path == "/healthz" || path == "/readyz" {
+					require.Equal(t, http.StatusOK, resp.StatusCode, path)
+					continue
+				}
+				require.Equal(t, http.StatusUnauthorized, resp.StatusCode, path)
+				var envelope map[string]any
+				require.NoError(t, json.Unmarshal(body, &envelope))
+				if path == "/api/search" || path == "/api/v2/traces/abc" {
+					require.Equal(t, true, envelope["error"])
+					require.NotEmpty(t, envelope["message"])
+				} else {
+					require.Equal(t, "error", envelope["status"])
+				}
+			}
+			conn, err := grpc.NewClient("passthrough:///cerberus.test",
+				grpc.WithContextDialer(dial),
+				grpc.WithTransportCredentials(credentials.NewTLS(tlsFor(tc.id))),
+			)
+			require.NoError(t, err)
+			defer conn.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			_, err = healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{})
+			if tc.ok {
+				require.NoError(t, err)
+			} else {
+				require.Equal(t, codes.Unauthenticated, status.Code(err))
+			}
+		})
+	}
+}
+
+func TestInboundMTLSProbeBoundary(t *testing.T) {
+	t.Parallel()
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	plain := buildDualStackServer("", config.HTTPServerConfig{}, next, nil)
+	require.Nil(t, plain.TLSConfig)
+	require.True(t, plain.Protocols.HTTP1())
+	require.True(t, plain.Protocols.UnencryptedHTTP2())
+	w := httptest.NewRecorder()
+	plain.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/search", nil))
+	require.Equal(t, http.StatusNoContent, w.Code)
+
+	protected := requireClientCert(x509.NewCertPool(), next)
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{"HEAD", "/readyz", http.StatusNoContent},
+		{"HEAD", "/healthz", http.StatusNoContent},
+		{"POST", "/healthz", http.StatusUnauthorized},
+		{"GET", "/readyz/", http.StatusUnauthorized},
+		{"GET", "/healthz/../info", http.StatusUnauthorized},
+		{"GET", "/api/v1/query", http.StatusUnauthorized},
+	} {
+		req := httptest.NewRequest(tc.method, "https://cerberus.test"+tc.path, nil)
+		req.Header.Set("X-Forwarded-Client-Cert", "untrusted")
+		w := httptest.NewRecorder()
+		protected.ServeHTTP(w, req)
+		require.Equal(t, tc.want, w.Code, "%s %s", tc.method, tc.path)
+	}
+}

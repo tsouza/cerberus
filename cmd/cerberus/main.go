@@ -705,7 +705,7 @@ func run() error {
 	})
 
 	// /info is cerberus's own metadata/health/connection fingerprint — a
-	// top-level, unauthenticated sibling to /healthz + /readyz, deliberately
+	// top-level sibling to /healthz + /readyz, deliberately
 	// NOT under the upstream-compat buildinfo namespaces (which must mirror
 	// Prometheus/Loki byte-for-byte). It reads the SAME HeadProbe breaker the
 	// readiness probe uses for its live reachability/breaker fields, and
@@ -728,8 +728,8 @@ func run() error {
 
 	serverErr := make(chan error, 1)
 	go func() {
-		logger.Info("HTTP listener ready")
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		logger.Info("starting HTTP listener", "tls", srv.TLSConfig != nil)
+		if err := listenAndServe(srv); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serverErr <- err
 		}
 	}()
@@ -2650,18 +2650,6 @@ func retrySchemaApply(
 	}
 }
 
-// buildDualStackServer wires an http.Server that serves HTTP/1.1 (for
-// existing Prom/Loki/Tempo HTTP handlers + /healthz + /readyz) AND
-// unencrypted HTTP/2 (for the Tempo gRPC StreamingQuerier) on the same
-// listener. A content-type dispatcher routes HTTP/2 + application/grpc
-// requests to the gRPC server; everything else flows to the HTTP mux.
-//
-// Cerberus accepts:
-//
-//   - HTTP/1.1 clients (Grafana HTTP datasource, curl, /healthz)
-//   - HTTP/2 clients via prior-knowledge (grpc-go default)
-//   - HTTP/2 upgrades from HTTP/1.1 (h2c-aware proxies)
-//
 // maybeMountPProf registers the standard net/http/pprof debug handlers under
 // /debug/pprof/ on mux when enabled is set (CERBERUS_DEBUG_PPROF, see
 // config.Config.DebugPProf) — a no-op otherwise, so the profiling surface
@@ -2682,12 +2670,9 @@ func maybeMountPProf(mux *http.ServeMux, enabled bool, logger *slog.Logger) {
 	logger.Warn("pprof debug endpoints enabled (CERBERUS_DEBUG_PPROF) — /debug/pprof/* is reachable on the HTTP listener")
 }
 
-// Go 1.24+ `http.Server.Protocols` supersedes the deprecated
-// `golang.org/x/net/http2/h2c.NewHandler` wrap — same wire behaviour,
-// no extra dep. Behind a TLS-terminating proxy (ingress-nginx, Envoy,
-// Cloud Run) the proxy negotiates h2 with the client and forwards
-// h2c upstream — the standard pattern. See
-// docs/operations.md#port-binding.
+// buildDualStackServer serves HTTP/1.1 and HTTP/2 on one port. The default
+// listener accepts h2c. With TLS, ALPN negotiates h2 for streaming gRPC and
+// HTTP clients. Authenticate before dispatch to cover both paths.
 // A nil grpcServer (the tempo head disabled via CERBERUS_ENABLED_HEADS)
 // disables the gRPC dispatch branch entirely: every request, including an
 // HTTP/2 application/grpc one, flows to rootMux, which answers 404 for the
@@ -2696,12 +2681,12 @@ func maybeMountPProf(mux *http.ServeMux, enabled bool, logger *slog.Logger) {
 // compare, not the non-nil-interface-wrapping-nil trap.
 func buildDualStackServer(addr string, httpCfg config.HTTPServerConfig, rootMux http.Handler, grpcServer *grpc.Server) *http.Server {
 	dispatcher := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if grpcServer != nil && r.ProtoMajor == 2 && strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc") {
+		if grpcServer != nil && isGRPCRequest(r) {
 			grpcServer.ServeHTTP(w, r)
 			return
 		}
 		// HTTP path only (the gRPC branch above has already returned, so gRPC
-		// framing is never touched): cap the request body so an unauthenticated
+		// framing is never touched): cap the request body so a large
 		// ParseForm/FormValue read can't stream an unbounded body into memory.
 		// 0 disables the cap.
 		if httpCfg.MaxBodyBytes > 0 {
@@ -2711,7 +2696,13 @@ func buildDualStackServer(addr string, httpCfg config.HTTPServerConfig, rootMux 
 	})
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
-	protocols.SetUnencryptedHTTP2(true)
+	var handler http.Handler = dispatcher
+	if httpCfg.TLS != nil {
+		protocols.SetHTTP2(true)
+		handler = requireClientCert(httpCfg.TLS.ClientCAs, dispatcher)
+	} else {
+		protocols.SetUnencryptedHTTP2(true)
+	}
 	// All five timeout / size knobs come from CERBERUS_HTTP_* (internal/config).
 	// ReadHeaderTimeout defaults to the promoted 5s; ReadTimeout / WriteTimeout
 	// default to 0 (unlimited) so the Loki /tail WebSocket and long query_range
@@ -2719,7 +2710,8 @@ func buildDualStackServer(addr string, httpCfg config.HTTPServerConfig, rootMux 
 	// keep-alive connection; MaxHeaderBytes 0 leaves Go's 1 MiB default.
 	return &http.Server{
 		Addr:              addr,
-		Handler:           dispatcher,
+		Handler:           handler,
+		TLSConfig:         httpCfg.TLS,
 		Protocols:         protocols,
 		ReadTimeout:       httpCfg.ReadTimeout,
 		ReadHeaderTimeout: httpCfg.ReadHeaderTimeout,

@@ -56,6 +56,7 @@ type envDocGroup struct {
 // would otherwise have to catch at test time rather than build time.
 const (
 	groupHTTPServer         = "HTTP server"
+	groupHTTPTLS            = "HTTP server mTLS"
 	groupClickHouseConn     = "ClickHouse connection"
 	groupConnectionPool     = "Connection pool"
 	groupQueryLimitsAndMem  = "Query limits and memory"
@@ -80,6 +81,10 @@ var envDocGroups = []envDocGroup{
 			"duration and a non-zero server-side write deadline would sever them\n" +
 			"mid-response. `ReadHeaderTimeout` (the promoted 5s) still bounds slow-header\n" +
 			"attacks; `IdleTimeout` reclaims idle keep-alive connections.",
+	},
+	{
+		Name:  groupHTTPTLS,
+		Intro: "Set `CERBERUS_HTTP_TLS_ENABLED=true` and supply all three PEM files. See [client certificates](operations.md#client-certificates) for the listener and probe configuration.",
 	},
 	{
 		Name: groupClickHouseConn,
@@ -233,6 +238,10 @@ var envDocGroups = []envDocGroup{
 var envDocs = []EnvDoc{
 	// --- HTTP server ---
 	{envHTTPAddr, "string", groupHTTPServer, "HTTP listen address for the Prom / Loki / Tempo APIs and the `/healthz` / `/readyz` probes."},
+	{envHTTPTLSEnabled, "bool", groupHTTPTLS, "Enable TLS 1.3 and require trusted client certificates on all routes except GET and HEAD /healthz and /readyz."},
+	{envHTTPTLSCertFile, "string", groupHTTPTLS, "PEM server certificate chain, leaf first."},
+	{envHTTPTLSKeyFile, "string", groupHTTPTLS, "PEM private key matching the server certificate."},
+	{envHTTPTLSClientCAFile, "string", groupHTTPTLS, "PEM trust bundle for incoming client certificates. Independent of ClickHouse TLS."},
 	{envHTTPReadTimeout, docTypeDuration, groupHTTPServer, "Whole-request read deadline (headers + body). `0` = unlimited (streaming-safe)."},
 	{envHTTPReadHdrTimeout, docTypeDuration, groupHTTPServer, "Request-header read deadline. Must be `<=` `CERBERUS_HTTP_READ_TIMEOUT` when that is `> 0`. `0` falls back to `CERBERUS_HTTP_READ_TIMEOUT`, and is unlimited when that is `0` too."},
 	{envHTTPWriteTimeout, docTypeDuration, groupHTTPServer, "Response write deadline. `0` = unlimited - required so `/tail` + long matrices stream uninterrupted."},

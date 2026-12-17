@@ -97,6 +97,7 @@ type cfgdocTemplateData struct {
 // documentation, not loader state, so it lives here; cfgdocRenderTable keeps it
 // aligned. Each row is {Rule, Knobs involved, Why it fails fast}.
 var cfgdocDependencyMatrixRows = [][]string{
+	{"HTTP mTLS requires all three files", "`CERBERUS_HTTP_TLS_ENABLED` and `CERBERUS_HTTP_TLS_*_FILE`", "The listener needs a server key pair and a client CA bundle. Supplying files while disabled is rejected."},
 	{"TLS cert/key are both-or-neither", "`_TLS_CERT_FILE`, `_TLS_KEY_FILE`", "A lone cert or key cannot form an mTLS client key pair."},
 	{"TLS sub-knobs require enable", "`_TLS_ENABLED` vs the other `_TLS_*` knobs", "Silently-ignored TLS config is a security footgun."},
 	{"skip-verify contradicts CA / server-name", "`_TLS_INSECURE_SKIP_VERIFY` vs `_TLS_CA_FILE` / `_TLS_SERVER_NAME`", "skip-verify ignores both - pinning a CA or hostname alongside it is incoherent."},
