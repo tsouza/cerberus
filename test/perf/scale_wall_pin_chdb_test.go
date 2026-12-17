@@ -344,7 +344,7 @@ func bestOfWall(t *testing.T, db *sql.DB, q string, args []any, iters int) time.
 		t.Fatalf("warm-up query: %v\nSQL: %s", err, q)
 	}
 	best := time.Hour
-	for i := 0; i < iters; i++ {
+	for range iters {
 		s := time.Now()
 		var c int64
 		if err := db.QueryRow(q, args...).Scan(&c); err != nil {
