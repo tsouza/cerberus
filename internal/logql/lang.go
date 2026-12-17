@@ -74,6 +74,9 @@ type Lang struct {
 	LogLineLimit    int64
 	LogLineBackward bool
 
+	// CategorizeLabels keeps the synthesized level in per-entry metadata.
+	CategorizeLabels bool
+
 	// Strategies are the chplan.SchemaStrategies the logs table's deployed
 	// columns resolve to (its attribute-map storage), as the boot
 	// requirements check resolved them. internal/api/loki's Handler loads
@@ -124,6 +127,7 @@ func (l *Lang) Parse(ctx context.Context, query string) (chplan.Node, engine.Met
 		TextIndexLineFilter:  l.TextIndexLineFilter,
 		LogLineLimit:         l.LogLineLimit,
 		LogLineBackward:      l.LogLineBackward,
+		CategorizeLabels:     l.CategorizeLabels,
 		PrewhereInWhereOrder: l.Strategies.PrewhereInWhereOrder,
 	})
 	lowerT.Done(ctx)

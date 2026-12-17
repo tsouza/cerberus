@@ -288,3 +288,28 @@ func TestBuildRangeData_MetricQueryIgnoresMetadataFold(t *testing.T) {
 		t.Errorf("metric series %v gained a structured-metadata label", rows[0].Metric)
 	}
 }
+
+func TestCategorizedLevelSharedMaps(t *testing.T) {
+	labels := map[string]string{"job": "api"}
+	metadata := map[string]string{"detected_level": "info"}
+	rows := []chclient.LogRow{
+		{Line: "warn", Labels: labels, Metadata: metadata},
+		{Line: "error", Labels: labels, Metadata: metadata},
+	}
+	got := applyLineTransform(rows, func(line string, _ int64, attrs map[string]string) (string, map[string]string, bool) {
+		original := attrs["detected_level"]
+		attrs["detected_level"] = line
+		return original, attrs, true
+	}, true)
+	if len(got) != 2 {
+		t.Fatalf("got %d rows", len(got))
+	}
+	for i, row := range got {
+		if row.Line != "info" || row.Metadata["detected_level"] != rows[i].Line || !maps.Equal(row.Labels, labels) {
+			t.Errorf("row %d: %+v", i, row)
+		}
+	}
+	if !maps.Equal(labels, map[string]string{"job": "api"}) || !maps.Equal(metadata, map[string]string{"detected_level": "info"}) {
+		t.Errorf("mutated input: %v %v", labels, metadata)
+	}
+}

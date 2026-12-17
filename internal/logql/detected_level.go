@@ -664,9 +664,8 @@ func withDetectedLevelAndColumns(s schema.Logs, baseLabels, levelValue chplan.Ex
 // pins this exact shim. `toJSONString` returns a plain `String` that
 // BOTH backends scan; the cursor json.Unmarshal's it back into a map.
 //
-// Callers gate on a non-empty AttributesColumn — a custom schema without
-// a structured-metadata column never reaches this expression.
-func structuredMetadataExpr(s schema.Logs) chplan.Expr {
+// A categorized response also includes the normalized detected_level.
+func structuredMetadataExpr(metadata chplan.Expr) chplan.Expr {
 	return &chplan.FuncCall{
 		Fn: chplan.FnToJSONString,
 		Args: []chplan.Expr{
@@ -681,7 +680,7 @@ func structuredMetadataExpr(s schema.Logs) chplan.Expr {
 							Right: &chplan.LitString{V: ""},
 						},
 					},
-					&chplan.ColumnRef{Name: s.AttributesColumn},
+					metadata,
 				},
 			},
 		},

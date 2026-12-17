@@ -91,6 +91,9 @@ type lowerCtx struct {
 	LogLineLimit    int64
 	LogLineBackward bool
 
+	// CategorizeLabels keeps the synthesized level in per-entry metadata.
+	CategorizeLabels bool
+
 	// PrewhereInWhereOrder is the logs table's
 	// chplan.SchemaStrategies.PrewhereInWhereOrder, threaded from
 	// [LowerOpts] down to [rowLayers.gatherAtScan] — the only reader.
@@ -268,6 +271,9 @@ type LowerOpts struct {
 	LogLineLimit    int64
 	LogLineBackward bool
 
+	// CategorizeLabels keeps the synthesized level in per-entry metadata.
+	CategorizeLabels bool
+
 	// PrewhereInWhereOrder is the logs table's
 	// chplan.SchemaStrategies.PrewhereInWhereOrder — see
 	// lowerCtx.PrewhereInWhereOrder's doc comment.
@@ -287,6 +293,7 @@ func LowerAtRangeOpts(ctx context.Context, expr syntax.Expr, s schema.Logs, star
 		TextIndexLineFilter:  opts.TextIndexLineFilter,
 		LogLineLimit:         opts.LogLineLimit,
 		LogLineBackward:      opts.LogLineBackward,
+		CategorizeLabels:     opts.CategorizeLabels,
 		PrewhereInWhereOrder: opts.PrewhereInWhereOrder,
 	})
 }

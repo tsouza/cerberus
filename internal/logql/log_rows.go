@@ -34,7 +34,8 @@ import (
 // SELECT only for the part [rowLayers.gatherAtScan] moves there, and
 // renders one SELECT per layer above it.
 //
-// The Attributes column carries the synthesized `detected_level` label.
+// With categorize-labels the Metadata column carries detected_level.
+// Otherwise the Attributes column carries the synthesized label.
 // Reference Loki surfaces `detected_level` on every log query that
 // returns rows whose severity can be detected from stream /
 // structured-metadata labels, parser-stage extraction, or content scan
@@ -77,7 +78,7 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 		labels = projectedStreamLabels(pipeline, s, stageLabels, labels)
 	}
 	attrs := labels
-	if levelValue := detectedLevelIdentityExpr(sel, level); levelValue != nil {
+	if levelValue := detectedLevelIdentityExpr(sel, level); !lc.CategorizeLabels && levelValue != nil {
 		attrs = withDetectedLevel(s, attrs, levelValue)
 	}
 	// `| unpack` replaces the line with the payload's `_entry` member, and
@@ -94,23 +95,23 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 		{Expr: attrs, Alias: sampleAttributesCol},
 		{Expr: &chplan.ColumnRef{Name: s.TimestampColumn}, Alias: sampleTimeUnixCol},
 	}
-	// Surface the OTel-CH LogAttributes map as Loki structured metadata —
-	// the third element of each `[ts, line, {metadata}]` value tuple. The
-	// stream identity (Attributes) stays the low-cardinality
-	// ResourceAttributes + detected_level set so streams don't fragment;
-	// the genuinely per-line keys (duration / bytes / query_id / …) ride
-	// here instead, which is exactly the shape Grafana's Logs Drilldown
-	// reads to render clean, well-formed columns. The chclient cursor
-	// detects this trailing `Metadata` column and binds a four-destination
-	// log-row scan; the four-column metric / prom / tempo paths are
-	// untouched. Schemas without a structured-metadata column
-	// (AttributesColumn == "") skip the projection entirely, leaving the
-	// bare three-column log-row shape.
-	if s.AttributesColumn != "" {
-		projections = append(projections, chplan.Projection{
-			Expr:  structuredMetadataExpr(s),
-			Alias: logMetadataCol,
-		})
+	// Keep real resource labels in Attributes. Once the two maps are
+	// combined the encoder cannot distinguish an indexed detected_level
+	// from the synthesized value. Categorized queries need a metadata
+	// column even on schemas without LogAttributes.
+	if lc.CategorizeLabels || s.AttributesColumn != "" {
+		var metadata chplan.Expr
+		if s.AttributesColumn != "" {
+			metadata = &chplan.ColumnRef{Name: s.AttributesColumn}
+		}
+		if lc.CategorizeLabels {
+			entry := &chplan.FuncCall{Fn: chplan.FnMap, Args: []chplan.Expr{&chplan.LitString{V: detectedLevelLabel}, level}}
+			if metadata != nil {
+				entry = &chplan.FuncCall{Fn: chplan.FnMapUpdate, Args: []chplan.Expr{metadata, entry}}
+			}
+			metadata = entry
+		}
+		projections = append(projections, chplan.Projection{Expr: structuredMetadataExpr(metadata), Alias: logMetadataCol})
 	}
 	order, limit := logLineLimit(sel, s, lc)
 	rows.hoist(logMapColumns(s), order, limit)
