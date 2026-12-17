@@ -499,12 +499,17 @@ query-log-integration:
 # selects one CI shard: `rest`, a `cancellation-<tag>` id, or a test-family id
 # such as `classic-histogram` or `distinct-spill-harm`, as
 # `node .github/scripts/ch-server-safety-shards.mjs plan` lists them; the
-# default `all` runs the whole package.
+# default `all` runs the whole package. CI runs the pull as a step of its own,
+# `just ch-server-safety-pull`, then this recipe with `--no-deps`, so each
+# phase spends its own step budget.
 
 # Run the condition-cache and cancellation probes across pinned ClickHouse builds. Needs Docker.
-ch-server-safety-integration SHARD="all":
-    @just _pull-retry $(node .github/scripts/ch-server-safety-shards.mjs images {{SHARD}} {{CH_SERVER_SAFETY_IMAGES}} {{CH_HISTOGRAM_REPORT_IMAGE}})
+ch-server-safety-integration SHARD="all": (ch-server-safety-pull SHARD)
     @CH_SERVER_SAFETY_SHARD={{SHARD}} node .github/scripts/ch-server-safety-shards.mjs go test -timeout 20m -tags=integration -count=1 ./test/chserver/...
+
+# Pull the pinned ClickHouse images one ch-server-safety shard boots, with retry.
+ch-server-safety-pull SHARD="all":
+    @just _pull-retry $(node .github/scripts/ch-server-safety-shards.mjs images {{SHARD}} {{CH_SERVER_SAFETY_IMAGES}} {{CH_HISTOGRAM_REPORT_IMAGE}})
 
 # Run the strict-scan differential: execute the matrix-shaped spec golden
 # SQL corpus against a REAL ClickHouse (testcontainers-go) through the
