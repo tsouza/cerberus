@@ -3,12 +3,16 @@ package prom_test
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	jsoniter "github.com/json-iterator/go"
+	"github.com/prometheus/prometheus/util/jsonutil"
 
 	"github.com/tsouza/cerberus/internal/api/prom"
 	"github.com/tsouza/cerberus/internal/chclient"
@@ -425,49 +429,41 @@ func TestQueryExemplars_CompanionSuffixFansOutAcrossLayouts(t *testing.T) {
 	}
 }
 
-// TestQueryExemplars_EnvelopeShape — pin the data array shape so a
-// future implementation can't drift. The empty-data path serialises as
-// `data:[]`, and the field-name vocabulary (`seriesLabels` /
-// `exemplars` / `labels` / `value` / `timestamp`) matches Prom's
-// documented response shape verbatim.
+// TestQueryExemplars_EnvelopeShape compares the handler body byte for byte
+// with the value and timestamp encoders used by Prometheus marshalExemplarJSON.
 func TestQueryExemplars_EnvelopeShape(t *testing.T) {
 	t.Parallel()
 
-	// Marshal a hand-built ExemplarSeries to assert the field names
-	// match Prom's wire format. Done in-process — no HTTP roundtrip
-	// needed for this assertion.
-	in := []prom.ExemplarSeries{
-		{
-			SeriesLabels: map[string]string{"__name__": "http_request_duration_seconds_bucket", "job": "api"},
-			Exemplars: []prom.Exemplar{
-				{
-					Labels:    map[string]string{"trace_id": "abc123", "span_id": "def456"},
-					Value:     0.0125,
-					Timestamp: 1717999199.5,
-				},
-			},
-		},
+	base := time.Unix(1717999199, 0)
+	rows := []chclient.ExemplarRow{
+		{Value: 1e-7, Timestamp: base.Add(1500 * time.Microsecond)},
+		{Value: 1e21, Timestamp: base.Add(250 * time.Millisecond)},
+		{Value: 0.0125, Timestamp: base.Add(500 * time.Millisecond)},
+		{Value: math.Copysign(0, -1), Timestamp: base.Add(999 * time.Microsecond)},
+		{Value: 100, Timestamp: base},
 	}
-	out, err := json.Marshal(in)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	for _, key := range []string{
-		`"seriesLabels"`,
-		`"exemplars"`,
-		`"labels"`,
-		`"value"`,
-		`"timestamp"`,
-		`"trace_id"`,
-	} {
-		if !strings.Contains(string(out), key) {
-			t.Errorf("expected wire-format key %s; got %s", key, string(out))
+	want := jsoniter.NewStream(jsoniter.ConfigCompatibleWithStandardLibrary, nil, 0)
+	want.WriteRaw(`{"status":"success","data":[{"seriesLabels":{"__name__":"requests_total"},"exemplars":[`)
+	for i := range rows {
+		rows[i].MetricName = "requests_total"
+		rows[i].TraceID = "abc123"
+		rows[i].SpanID = "def456"
+		if i > 0 {
+			want.WriteMore()
 		}
+		want.WriteRaw(`{"labels":{"span_id":"def456","trace_id":"abc123"},"value":`)
+		jsonutil.MarshalFloat(rows[i].Value, want)
+		want.WriteRaw(`,"timestamp":`)
+		jsonutil.MarshalTimestamp(rows[i].Timestamp.UnixMilli(), want)
+		want.WriteObjectEnd()
 	}
-	// Numeric value (not stringified) — distinguishes exemplar wire
-	// shape from Sample, which stringifies for precision.
-	if !strings.Contains(string(out), `"value":0.0125`) {
-		t.Errorf("expected numeric value field; got %s", string(out))
+	want.WriteRaw("]}]}\n")
+
+	srv := newServer(&stubQuerier{exemplarRows: rows})
+	t.Cleanup(srv.Close)
+	status, body := getExemplars(t, srv, "requests_total")
+	if status != http.StatusOK || body != string(want.Buffer()) {
+		t.Fatalf("status %d, body mismatch:\ngot  %s\nwant %s", status, body, want.Buffer())
 	}
 }
 

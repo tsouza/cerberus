@@ -1,6 +1,7 @@
 package prom
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -30,14 +31,13 @@ type ExemplarSeries struct {
 	Exemplars    []Exemplar        `json:"exemplars"`
 }
 
-// Exemplar is one exemplar inside an ExemplarSeries. `Value` is a float
-// (Prom's exemplar JSON keeps it as a number, unlike Sample which
-// stringifies for precision). `Timestamp` is unix seconds with fractional
-// nanos.
+// Exemplar follows Prometheus marshalExemplarJSON: value is a quoted
+// sample value and timestamp is a JSON number in Unix seconds with
+// millisecond resolution.
 type Exemplar struct {
 	Labels    map[string]string `json:"labels"`
-	Value     float64           `json:"value"`
-	Timestamp float64           `json:"timestamp"`
+	Value     string            `json:"value"`
+	Timestamp json.Number       `json:"timestamp"`
 }
 
 // handleQueryExemplars implements `/api/v1/query_exemplars`.
@@ -406,8 +406,8 @@ func groupExemplars(rows []chclient.ExemplarRow) []ExemplarSeries {
 }
 
 // exemplarKey is an exemplar's identity within its series: the row's
-// nanosecond timestamp (the wire float would merge exemplars a few
-// hundred nanoseconds apart), its value, and the projected label set
+// nanosecond timestamp (the wire timestamp loses sub-millisecond
+// differences), its value, and the projected label set
 // (trace_id / span_id included).
 func exemplarKey(r chclient.ExemplarRow, ex Exemplar) string {
 	return r.Timestamp.UTC().Format(time.RFC3339Nano) + " " +
@@ -439,16 +439,17 @@ func projectExemplar(r chclient.ExemplarRow) Exemplar {
 	// `code.namespace`) surface as `http_target` / `code_namespace`.
 	return Exemplar{
 		Labels:    format.NormalizeLabelMap(out),
-		Value:     r.Value,
+		Value:     formatWireFloat(r.Value),
 		Timestamp: timestampSeconds(r.Timestamp),
 	}
 }
 
-// timestampSeconds turns a CH DateTime64(9) value into unix seconds with
-// fractional nanos — the per-exemplar timestamp wire shape Prometheus
-// uses (numeric, not stringified). Equivalent to
-// `float64(t.UnixNano()) / 1e9` but stays well-defined past 2262 where
-// nanoseconds overflow int64.
-func timestampSeconds(t time.Time) float64 {
-	return float64(t.Unix()) + float64(t.Nanosecond())/1e9
+// timestampSeconds matches Prometheus jsonutil.MarshalTimestamp: omit
+// the fraction for whole seconds and keep all three digits otherwise.
+func timestampSeconds(t time.Time) json.Number {
+	ms := t.UnixMilli()
+	if ms%1000 == 0 {
+		return json.Number(strconv.FormatInt(ms/1000, 10))
+	}
+	return json.Number(strconv.FormatFloat(float64(ms)/1000, 'f', 3, 64))
 }
