@@ -496,35 +496,39 @@ func TestApplySortedSlabOverTimeMemoryBound_NestedStampsMaxBlockSize(t *testing.
 	}
 }
 
-// TestApplyVectorJoinAndChainOff_VectorJoinStampsOff — a plan carrying a
+// TestApplyVectorJoinAnalyzerRewritesOff_VectorJoinStampsOff — a plan carrying a
 // vector-vector join gets optimize_and_compare_chain=0, wherever the join
 // sits: at the root, or inside a scalar-binding subtree chplan.Walk does not
 // follow.
-func TestApplyVectorJoinAndChainOff_VectorJoinStampsOff(t *testing.T) {
+func TestApplyVectorJoinAnalyzerRewritesOff_VectorJoinStampsOff(t *testing.T) {
 	join := &chplan.VectorJoin{Left: &chplan.Scan{Table: "otel_metrics_sum"}, Right: &chplan.Scan{Table: "otel_metrics_gauge"}}
 	nested := &chplan.Project{
 		Input:       &chplan.Scan{Table: "otel_metrics_gauge"},
 		Projections: []chplan.Projection{{Expr: &chplan.ScalarSubquery{Input: join}, Alias: "Value"}},
 	}
 	for name, plan := range map[string]chplan.Node{"root": join, "nested": nested} {
-		ctx := applyVectorJoinAndChainOff(context.Background(), shapeOf(plan))
-		if got := settingValue(ctx, settingOptimizeAndCompareChain); got != 0 {
-			t.Errorf("%s: optimize_and_compare_chain = %v; want 0", name, got)
+		ctx := applyVectorJoinAnalyzerRewritesOff(context.Background(), shapeOf(plan))
+		for _, setting := range []string{settingOptimizeAndCompareChain, settingOptimizeExtractCommonExpressions} {
+			if got := settingValue(ctx, setting); got != 0 {
+				t.Errorf("%s: %s = %v; want 0", name, setting, got)
+			}
 		}
 	}
 }
 
-// TestApplyVectorJoinAndChainOff_NoVectorJoinStampsNothing — a plan with no
+// TestApplyVectorJoinAnalyzerRewritesOff_NoVectorJoinStampsNothing — a plan with no
 // vector-vector join keeps ClickHouse's default rewrite, including one whose
 // only join is a set operator's or a trace join.
-func TestApplyVectorJoinAndChainOff_NoVectorJoinStampsNothing(t *testing.T) {
+func TestApplyVectorJoinAnalyzerRewritesOff_NoVectorJoinStampsNothing(t *testing.T) {
 	for name, plan := range map[string]chplan.Node{
 		"scan":            &chplan.RangeWindow{Input: &chplan.Scan{Table: "otel_metrics_sum"}},
 		"structural join": &chplan.StructuralJoin{},
 	} {
-		ctx := applyVectorJoinAndChainOff(context.Background(), shapeOf(plan))
-		if got := settingValue(ctx, settingOptimizeAndCompareChain); got != nil {
-			t.Errorf("%s: optimize_and_compare_chain = %v; want absent", name, got)
+		ctx := applyVectorJoinAnalyzerRewritesOff(context.Background(), shapeOf(plan))
+		for _, setting := range []string{settingOptimizeAndCompareChain, settingOptimizeExtractCommonExpressions} {
+			if got := settingValue(ctx, setting); got != nil {
+				t.Errorf("%s: %s = %v; want absent", name, setting, got)
+			}
 		}
 	}
 }

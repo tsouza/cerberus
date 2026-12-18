@@ -72,7 +72,7 @@ type planShapeFacts struct {
 	tsGridNative bool
 	// vectorJoin: a vector-vector join (chplan.VectorJoin,
 	// HistogramFloatVectorJoin, HistogramVectorJoin or MixedVectorJoin) —
-	// see applyVectorJoinAndChainOff.
+	// see applyVectorJoinAnalyzerRewritesOff.
 	vectorJoin bool
 	// hasStructuralJoin: a chplan.StructuralJoin, whose recursive closure is
 	// keyed on TraceId by construction (eligibleForTraceIDBitmapFilter).

@@ -699,32 +699,39 @@ func applySortedSlabOverTimeMemoryBound(ctx context.Context, f planShapeFacts) c
 // comparison rewrite (LogicalExpressionOptimizerPass) on and off.
 const settingOptimizeAndCompareChain = "optimize_and_compare_chain"
 
-// applyVectorJoinAndChainOff stamps optimize_and_compare_chain=0 on a query
-// whose plan carries a vector-vector join (f.vectorJoin).
+// settingOptimizeExtractCommonExpressions switches the analyzer's
+// extraction of an expression common to every disjunct of an OR on and off.
+const settingOptimizeExtractCommonExpressions = "optimize_extract_common_expressions"
+
+// applyVectorJoinAnalyzerRewritesOff stamps optimize_and_compare_chain=0 and
+// optimize_extract_common_expressions=0 on a query whose plan carries a
+// vector-vector join (f.vectorJoin).
 //
-// The rewrite gathers the comparisons of every AND into a graph to add the
-// constant comparisons they imply, and it keys each comparison operand by
-// its query-tree hash. The hash of a column read from a subquery hashes that
-// subquery's whole tree, so every comparison of a join's ON clause or of the
-// WHERE above it re-hashes a whole operand subquery: the matched labels and
-// the step's timestamp in the ON clause, the duplicate-series guard and a
-// filtering comparison in the WHERE. On a vector match over a small
-// fixture, that hashing is a fifth of the statement's ClickHouse CPU
-// (#4925). It finds nothing to add on these plans: each operand's own window
-// bounds sit inside its subquery, where they already compare their columns
-// with constants, and the join compares the two sides' columns with each
-// other.
+// Both analyzer rewrites key the operands they inspect by query-tree hash,
+// and the hash of a column read from a subquery hashes that subquery's whole
+// tree. A vector join's operands are two large subqueries, and its ON clause
+// and the WHERE above it compare their columns: the AND-chain rewrite hashes
+// every comparison of an AND (the matched labels and the step's timestamp,
+// the duplicate-series guard beside a filtering comparison), and the
+// extraction hashes every disjunct of the guarded join's
+// `(<match>) OR (<mark> = <dup>)` ON clause. On a vector match over a small
+// fixture that hashing is up to a fifth of the statement's ClickHouse CPU
+// (#4925). Neither rewrite has anything to add on these plans: the join
+// compares the two sides' columns with each other and with no constant, and
+// each operand's window bounds already compare its own columns with
+// constants inside its subquery.
 //
 // It is unconditional, like applySortedSlabOverTimeMemoryBound, and
-// RESULT-EQUIVALENT: the rewrite only adds comparisons the AND already
-// implies, so a query answers the same rows with it off. The setting is
-// per-query, so it also covers each operand's subquery; their own ANDs
-// compare columns with constants, which imply no further comparison.
-func applyVectorJoinAndChainOff(ctx context.Context, f planShapeFacts) context.Context {
+// RESULT-EQUIVALENT: the AND-chain rewrite only adds comparisons an AND
+// already implies, and the extraction only factors a disjunction into an
+// equivalent conjunction, so a query answers the same rows with either off.
+// Both settings are per-query, so they also cover each operand's subquery.
+func applyVectorJoinAnalyzerRewritesOff(ctx context.Context, f planShapeFacts) context.Context {
 	if !f.vectorJoin {
 		return ctx
 	}
-	return chclient.WithQuerySetting(ctx, settingOptimizeAndCompareChain, 0)
+	ctx = chclient.WithQuerySetting(ctx, settingOptimizeAndCompareChain, 0)
+	return chclient.WithQuerySetting(ctx, settingOptimizeExtractCommonExpressions, 0)
 }
 
 // applyNativeHistogramAnalyzerFix stamps enable_analyzer=0 on a query whose

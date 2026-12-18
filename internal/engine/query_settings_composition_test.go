@@ -121,8 +121,8 @@ func compositionContributors() []settingsContributor {
 		{"sorted_slab_memory_bound", func(ctx context.Context, plan chplan.Node, _ int64, _ SettingsRules) context.Context {
 			return applySortedSlabOverTimeMemoryBound(ctx, shapeOf(plan))
 		}},
-		{"vector_join_and_chain_off", func(ctx context.Context, plan chplan.Node, _ int64, _ SettingsRules) context.Context {
-			return applyVectorJoinAndChainOff(ctx, shapeOf(plan))
+		{"vector_join_analyzer_rewrites_off", func(ctx context.Context, plan chplan.Node, _ int64, _ SettingsRules) context.Context {
+			return applyVectorJoinAnalyzerRewritesOff(ctx, shapeOf(plan))
 		}},
 		{"exp_histogram_two_level", func(ctx context.Context, plan chplan.Node, _ int64, rules SettingsRules) context.Context {
 			return applyExpHistogramTwoLevelBound(ctx, shapeOf(plan), rules.ExpHistogramTwoLevel)
