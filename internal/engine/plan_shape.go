@@ -70,6 +70,10 @@ type planShapeFacts struct {
 	// tsGridNative: a node from the experimental timeSeries*ToGrid family —
 	// see planHasTSGridNative for the member list.
 	tsGridNative bool
+	// vectorJoin: a vector-vector join (chplan.VectorJoin,
+	// HistogramFloatVectorJoin, HistogramVectorJoin or MixedVectorJoin) —
+	// see applyVectorJoinAndChainOff.
+	vectorJoin bool
 	// hasStructuralJoin: a chplan.StructuralJoin, whose recursive closure is
 	// keyed on TraceId by construction (eligibleForTraceIDBitmapFilter).
 	hasStructuralJoin bool
@@ -214,6 +218,8 @@ func (f *planShapeFacts) recordNode(n chplan.Node, spine bool) {
 		f.hasJoin = true
 	}
 	switch v := n.(type) {
+	case *chplan.VectorJoin, *chplan.HistogramFloatVectorJoin, *chplan.HistogramVectorJoin, *chplan.MixedVectorJoin:
+		f.vectorJoin = true
 	case *chplan.MetricsCompare:
 		f.hasCompare = true
 	case *chplan.StructuralJoin:
