@@ -48,12 +48,13 @@ const (
 	// statements before #4925 cost 1.30-1.33x.
 	guardCostWallRatioBound = 1.2
 	// guardCostIncludeResidual is what an include-label group_left still
-	// costs over v1.25.0's statement on the chDB substrate (26.5), measured
-	// at 1.14-1.18x: the result-identity check #4811 added for it (about
-	// 5%), and the duplicate-series guard's disjunctive join, which costs
-	// about a tenth more there than v1.25.0's per-side HAVING guard. On
-	// 26.3 and 26.8 the same shape costs no more ClickHouse CPU than
-	// v1.25.0's statement. The statement before #4925 cost 1.55-1.64x.
+	// costs over v1.25.0's statement in the chDB substrate's wall time,
+	// measured at 1.14-1.18x: the result-identity check #4811 added for it
+	// (about 5%), and the duplicate-series guard's disjunctive join, about
+	// a tenth more there than v1.25.0's per-side HAVING guard. Measured as
+	// ClickHouse CPU on a 26.3, 26.5 or 26.8 server, the same shape costs
+	// no more than v1.25.0's statement. The statement before #4925 cost
+	// 1.55-1.64x.
 	guardCostIncludeResidual = 1.15
 	// guardCostPairs is the number of interleaved pairs each ratio is the
 	// median of, the first discarded (pairedWallWarmup).
