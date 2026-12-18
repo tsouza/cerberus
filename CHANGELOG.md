@@ -68,6 +68,14 @@ All notable changes to cerberus will be documented in this file. The format roug
 
 ### Known costs
 
+- **A range `topk`, `bottomk` or `limitk` still costs more than v1.25.0 to order its tied series on some shapes (#4895); accepted by the maintainer on 2026-12-17, tracked in #4900.** Ties over a selector, a native range function, the union of a counter's cumulative and delta arms, a `*_over_time` window over a selector, and a `label_replace` over any of these except the union are ordered by a rank computed once per series. A `label_replace` over the union keeps sorting tied series by their labels. ClickHouse CPU ms / peak MiB, v1.25.0 → this release, median of 9 runs, 20,000 series over 30 min at a 60 s step:
+  - `histogram_quantile(0.5, topk by (le) (2, sum_over_time(<bucket>[5m])))`: 43264 / 655 → 48927 / 601 on 26.3 and 44959 / 632 → 50701 / 613 on 26.8, +13% CPU.
+  - `topk(scalar(…), <selector>)`: 7254 / 169 → 7219 / 183 on 26.3 and 7790 / 102 → 8072 / 131 on 26.8, +8% and +29% memory.
+  - `topk(scalar(…), rate(<counter>[5m]))`: 6685 / 144 → 6685 / 209 on 26.3, +45% memory, and 6416 / 149 → 7007 / 150 on 26.8, +9% CPU.
+  - `topk(2, label_replace(rate(<counter>[5m]), …))`: 3098 / 297 → 4263 / 305 on 26.3 and 2852 / 250 → 4001 / 260 on 26.8, +38–40% CPU.
+  - `topk(2, sum_over_time(<selector>[5m]))`: +5% CPU on both versions. `topk(2, rate(<counter>[5m]))`: +6–7% CPU. `topk(2, label_replace(<selector>, …))`: +2% CPU.
+  - The answers are those of #4511.
+
 - **`histogram_quantile` over a plain-named argument runs a probe of the stored-`le` index first (#4393); accepted by the maintainer on 2026-12-15.** Once the index serves the tables, `histogram_quantile(0.9, up * 2)` and its siblings run a one-row probe statement, then the empty-vector fold when the probe finds no `le` row: 0 rows and 0 bytes read, as before, for +10–35 ms of ClickHouse time and +0.4 MB peak memory. ClickHouse ms / peak MB, v1.25.0 → this release, 2,000 `up` series, 1 h, step 60 s:
   - `up * 2`: on 26.8, 4 / 1.3 → 41 / 1.7 at an instant and 6 / 1.4 → 31 / 1.8 over the range. On 26.3, 2 / 1.4 → 13 / 1.8 and 3 / 1.5 → 13 / 1.9.
   - `abs(up)`: on 26.8, 4 / 1.3 → 21 / 1.7 and 10 / 1.4 → 34 / 1.8. On 26.3, 2 / 1.4 → 15 / 1.8 and 5 / 1.5 → 16 / 1.9.

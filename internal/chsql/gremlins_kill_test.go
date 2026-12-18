@@ -3,6 +3,7 @@ package chsql
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -4166,6 +4167,40 @@ func TestPlainGroupColumnNames_NonColumnRefNoPanic(t *testing.T) {
 	_, err := plainGroupColumnNames([]chplan.Expr{&chplan.LitInt{V: 1}})
 	if !errors.Is(err, ErrUnsupported) {
 		t.Errorf("expected ErrUnsupported for a non-ColumnRef group key, got %v", err)
+	}
+}
+
+// TestCollectGroupByFrags_BindsArgsInPlace pins that a group-by frag
+// binds its args where its placeholders are written: after a parameterised
+// expression the receiving Builder wrote first, and once for each place the
+// frag is written.
+func TestCollectGroupByFrags_BindsArgsInPlace(t *testing.T) {
+	t.Parallel()
+	access := &chplan.MapAccess{
+		Map: &chplan.ColumnRef{Name: "Attributes"},
+		Key: &chplan.LitString{V: "group-key"},
+	}
+	e := &emitter{}
+	frags, err := e.collectGroupByFrags([]chplan.Expr{access})
+	if err != nil {
+		t.Fatalf("collectGroupByFrags: %v", err)
+	}
+	if len(e.args) != 0 {
+		t.Fatalf("collectGroupByFrags bound args %v before any frag was written", e.args)
+	}
+	b := &Builder{}
+	b.Arg("written-first")
+	b.sb.WriteString(", ")
+	frags[0](b)
+	b.sb.WriteString(", ")
+	frags[0](b)
+	sql, args, err := b.Build()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	want := []any{"written-first", "group-key", "group-key"}
+	if strings.Count(sql, "?") != len(want) || !slices.Equal(args, want) {
+		t.Errorf("args %v for %q, want %v", args, sql, want)
 	}
 }
 

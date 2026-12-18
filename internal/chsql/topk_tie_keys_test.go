@@ -68,11 +68,13 @@ func TestEmitTopK_TieKeysFollowTheRank(t *testing.T) {
 	}
 }
 
-// TestEmitSeriesKey pins how the two grid nodes render a SeriesKey: a
-// dense_rank over the key's Order columns at the level that holds one row
-// per output series, carried through the ARRAY JOIN as `_series_key`. The
-// stale resample ranks after its MergeName merge, so the merged series are
-// the ones ranked. A grid node without a SeriesKey renders no window.
+// TestEmitSeriesKey pins how the two grid nodes render a SeriesKey: their
+// per-series level becomes a frame holding the anchor axis and the grid as
+// two arrays, which a dense_rank over the key's Order columns ranks once per
+// series before the frame's ARRAY JOIN explodes it, carrying `_series_key`
+// onto every row. The stale resample ranks after its MergeName merge, so the
+// merged series are the ones ranked, and a grid with Recollapse ranks the
+// recollapsed series. A grid node without a SeriesKey renders no window.
 func TestEmitSeriesKey(t *testing.T) {
 	t.Parallel()
 
@@ -84,12 +86,13 @@ func TestEmitSeriesKey(t *testing.T) {
 		{Name: "TimeUnix", Role: chplan.RoleTimestamp},
 		{Name: "Value", Role: chplan.RoleValue},
 	}}
-	grid := func(key *chplan.SeriesKey) *chplan.RangeWindowGridNative {
+	grid := func(key *chplan.SeriesKey, recollapse []chplan.Projection) *chplan.RangeWindowGridNative {
 		return &chplan.RangeWindowGridNative{
 			Input: samples, Func: "rate", Range: 5 * time.Minute, Step: time.Minute, Start: start, End: end,
 			TimestampColumn: "TimeUnix", ValueColumn: "Value",
-			GroupBy:   []chplan.Expr{&chplan.ColumnRef{Name: "Attributes"}},
-			SeriesKey: key,
+			GroupBy:    []chplan.Expr{&chplan.ColumnRef{Name: "Attributes"}},
+			SeriesKey:  key,
+			Recollapse: recollapse,
 		}
 	}
 	resample := func(key *chplan.SeriesKey, merge chplan.Expr) *chplan.RangeWindowStaleResample {
@@ -107,27 +110,39 @@ func TestEmitSeriesKey(t *testing.T) {
 	}{
 		{
 			name: "grid ranks its per-series level",
-			plan: grid(&chplan.SeriesKey{Order: []string{"Attributes"}}),
+			plan: grid(&chplan.SeriesKey{Order: []string{"Attributes"}}, nil),
 			want: []string{
-				"`Value`, `_series_key` FROM (SELECT `Attributes`, ",
-				rank + "`Attributes`) AS `_series_key` FROM ",
-				"GROUP BY `Attributes`) ARRAY JOIN `grid`",
+				"SELECT `Attributes`, toDateTime64(`_series_row_0`, 9) AS `anchor_ts`, ",
+				"toFloat64(assumeNotNull(`_series_row_1`)) AS `Value`, `_series_key` FROM (SELECT *, " + rank + "`Attributes`) AS `_series_key` FROM (SELECT `Attributes`, `grid_ts` AS `_series_rows_0`, `grid` AS `_series_rows_1` FROM ",
+				"GROUP BY `Attributes`))) ARRAY JOIN `_series_rows_0` AS `_series_row_0`, `_series_rows_1` AS `_series_row_1` WHERE `_series_row_1` IS NOT NULL",
+			},
+		},
+		{
+			name: "grid ranks its recollapsed series",
+			plan: grid(&chplan.SeriesKey{Order: []string{"Attributes"}}, []chplan.Projection{{
+				Expr:  &chplan.FuncCall{Fn: chplan.FnMapSort, Args: []chplan.Expr{&chplan.ColumnRef{Name: "Attributes"}}},
+				Alias: "Attributes",
+			}}),
+			want: []string{
+				"FROM (SELECT *, " + rank + "`Attributes`) AS `_series_key` FROM (SELECT `shaped_key_0` AS `Attributes`, `grid_ts` AS `_series_rows_0`",
+				"mapSort(`Attributes`) AS `shaped_key_0`",
+				"GROUP BY `shaped_key_0`))) ARRAY JOIN `_series_rows_0` AS `_series_row_0`",
 			},
 		},
 		{
 			name: "resample ranks its series",
 			plan: resample(&chplan.SeriesKey{Order: []string{"MetricName", "Attributes"}}, nil),
 			want: []string{
-				"`Value`, `_series_key` FROM (SELECT *, " + rank + "`MetricName`, `Attributes`) AS `_series_key` FROM (SELECT `MetricName`, `Attributes`, ",
-				"GROUP BY `MetricName`, `Attributes`)) ARRAY JOIN `grid`",
+				"`Value`, `_series_key` FROM (SELECT *, " + rank + "`MetricName`, `Attributes`) AS `_series_key` FROM (SELECT `MetricName`, `Attributes`, `grid_ts` AS `_series_rows_0`, `grid` AS `_series_rows_1` FROM ",
+				"GROUP BY `MetricName`, `Attributes`))) ARRAY JOIN `_series_rows_0` AS `_series_row_0`, `_series_rows_1` AS `_series_row_1`",
 			},
 		},
 		{
 			name: "resample ranks the merged series",
 			plan: resample(&chplan.SeriesKey{Order: []string{"MetricName", "Attributes"}}, &chplan.FuncCall{Fn: chplan.FnLower, Args: []chplan.Expr{&chplan.ColumnRef{Name: "MetricName"}}}),
 			want: []string{
-				"FROM (SELECT *, " + rank + "`MetricName`, `Attributes`) AS `_series_key` FROM (SELECT `merged_name` AS `MetricName`",
-				"ARRAY JOIN `grid`",
+				"FROM (SELECT *, " + rank + "`MetricName`, `Attributes`) AS `_series_key` FROM (SELECT `MetricName`, `Attributes`, `grid_ts` AS `_series_rows_0`, `grid` AS `_series_rows_1` FROM (SELECT `merged_name` AS `MetricName`",
+				"ARRAY JOIN `_series_rows_0`",
 			},
 		},
 	}
@@ -152,7 +167,7 @@ func TestEmitSeriesKey(t *testing.T) {
 		})
 	}
 
-	for _, plan := range []chplan.Node{grid(nil), resample(nil, nil)} {
+	for _, plan := range []chplan.Node{grid(nil, nil), resample(nil, nil)} {
 		got, _, err := chsql.Emit(context.Background(), plan)
 		if err != nil {
 			t.Fatalf("Emit: %v", err)
@@ -160,10 +175,5 @@ func TestEmitSeriesKey(t *testing.T) {
 		if strings.Contains(got, "dense_rank") || strings.Contains(got, chplan.SeriesKeyColumn) {
 			t.Errorf("grid node without a SeriesKey renders one:\n%s", got)
 		}
-	}
-	keyed := grid(&chplan.SeriesKey{Order: []string{"Attributes"}})
-	keyed.Recollapse = []chplan.Projection{{Expr: &chplan.ColumnRef{Name: "Attributes"}, Alias: "Attributes"}}
-	if _, _, err := chsql.Emit(context.Background(), keyed); err == nil {
-		t.Errorf("Emit of a SeriesKey with Recollapse succeeded, want an error")
 	}
 }

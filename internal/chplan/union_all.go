@@ -37,6 +37,12 @@ type UnionAll struct {
 	// emitter rejects them so the lowering cannot accidentally produce
 	// a degenerate union.
 	Inputs []Node
+
+	// SeriesKey, when set, adds the [SeriesKeyColumn] per-series key to the
+	// output, ranking the series of every arm together: a series whose
+	// identity columns are equal in two arms gets one key. Every arm is a
+	// node that can carry a key itself, with the union's column names.
+	SeriesKey *SeriesKey
 }
 
 func (*UnionAll) planNode() {}
@@ -59,7 +65,7 @@ func (u *UnionAll) Equal(other Node) bool {
 	if !ok {
 		return false
 	}
-	if len(u.Inputs) != len(o.Inputs) {
+	if len(u.Inputs) != len(o.Inputs) || !u.SeriesKey.Equal(o.SeriesKey) {
 		return false
 	}
 	for i := range u.Inputs {
