@@ -52,11 +52,11 @@ on:
         default: ''
       measure_ref:
         description: >-
-          A tag, branch or commit SHA whose code the sentinel or calibration
-          legs measure, with the dispatched branch's sentinel definitions and
-          bound file (perf-nightly-measure-ref.mjs). A new sentinel's bound is
-          calibrated on the previous release this way. Empty measures the
-          dispatched branch.
+          A tag, branch or full commit SHA whose code the sentinel or
+          calibration legs measure with the dispatched branch's harness, its
+          sentinel definitions and its bound file
+          (perf-nightly-measure-ref.mjs). A bound is calibrated on the
+          previous release this way. Empty measures the dispatched branch.
         type: string
         default: ''
 

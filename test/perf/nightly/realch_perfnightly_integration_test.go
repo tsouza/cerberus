@@ -116,7 +116,6 @@ import (
 	"github.com/tsouza/cerberus/internal/chsqltest"
 	"github.com/tsouza/cerberus/internal/optcorpus"
 	"github.com/tsouza/cerberus/internal/preflight"
-	"github.com/tsouza/cerberus/internal/promql"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
 )
@@ -534,28 +533,6 @@ func sampleParquetPath(t *testing.T, name string) string {
 	return filepath.Join("testdata", "samples", name)
 }
 
-// nightlyClassicHistogramLowerer reads the SAME chopt.FeatureTSGridHistogram
-// decision cmd/cerberus's own boot wiring (nativeRangeLowerers, main.go)
-// makes off the already-resolved set, returning just the one
-// promql.ClassicHistogramWindowLowerer classic_histogram_quantile_by_route
-// needs. The probe-and-resolve itself is chopttest.ResolveEnabledSet's, run
-// once by the caller and shared with the SettingsRules axis, so this lane has
-// exactly one version probe and one resolved set — the same posture a real
-// boot has.
-func nightlyClassicHistogramLowerer(t *testing.T, set chopt.EnabledSet) promql.ClassicHistogramWindowLowerer {
-	t.Helper()
-	enabled := set.Has(chopt.FeatureTSGridHistogram)
-	t.Logf("ts_grid_histogram enabled=%v", enabled)
-
-	// Matches cmd/cerberus's own nativeRangeLowerers exactly.
-	if enabled {
-		return promql.NativeClassicHistogramWindowLowerer{
-			Fallback: promql.FanoutClassicHistogramWindowLowerer{},
-		}
-	}
-	return promql.FanoutClassicHistogramWindowLowerer{}
-}
-
 func startPerfNightlyCH(ctx context.Context, t *testing.T) (*tcclickhouse.ClickHouseContainer, *chclient.Client) {
 	t.Helper()
 	container, err := tcclickhouse.Run(
@@ -712,18 +689,19 @@ func stockKeyRenamedMetrics() schema.Metrics {
 }
 
 // nightlyMux mounts a prom handler on client's database the way cmd/cerberus
-// wires one from the boot-resolved set: the classic-histogram lowering, the
-// per-query settings rules, and the SchemaStrategies the requirements check
+// wires one from the boot-resolved set: the range lowerers, the per-query
+// settings rules, and the SchemaStrategies the requirements check
 // resolves from the deployed tables, with the server facts set decides.
 func nightlyMux(ctx context.Context, t *testing.T, client *chclient.Client, database string, metrics schema.Metrics, set chopt.EnabledSet) *http.ServeMux {
 	t.Helper()
 	handler := prom.New(client, metrics, nil)
 
-	// prom.New's zero-value Lowerers table would leave
-	// chplan.RangeBucketGridNative unreachable whatever the server's
-	// version: promql.RangeLowerers.withDefaults normalises every nil field
-	// to its fan-out impl at the lowering entry (issue #2487).
-	handler.Lowerers.ClassicHistogram = nightlyClassicHistogramLowerer(t, set)
+	// prom.New's zero-value Lowerers table would lower every range function
+	// through its fan-out impl whatever the server's version
+	// (promql.RangeLowerers.withDefaults, issue #2487): the boot wiring's
+	// table is the plan production dispatches.
+	handler.Lowerers = harnessLowerers(set)
+	t.Logf("ts_grid_histogram enabled=%v", set.Has(chopt.FeatureTSGridHistogram))
 
 	// prom.New leaves Engine.Settings at its zero value, which applies
 	// nothing, so no SettingsRules mechanism would be reachable here
