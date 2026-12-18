@@ -46,6 +46,21 @@ const standInMeanObservation = "0.1"
 // latency gate, issue every sentinel's request against data its selectors
 // match. It returns the rows written.
 func SeedStandIn(ctx context.Context, conn driver.Conn, series int) (uint64, error) {
+	for _, stmt := range standInStatements(series) {
+		if err := conn.Exec(ctx, stmt); err != nil {
+			return 0, fmt.Errorf("seed the nightly stand-in: %w", err)
+		}
+	}
+	var rows uint64
+	if err := conn.QueryRow(ctx, standInCountSQL()).Scan(&rows); err != nil {
+		return 0, fmt.Errorf("count the nightly stand-in: %w", err)
+	}
+	return rows, nil
+}
+
+// standInStatements are the statements SeedStandIn runs for series series
+// per metric.
+func standInStatements(series int) []string {
 	samples := int(standInCaptureEnd.Sub(standInCaptureStart)/standInSampleStep) + 1
 	start := standInCaptureStart.Format(time.DateTime)
 	step := int(standInSampleStep / time.Second)
@@ -87,21 +102,17 @@ FROM (SELECT number AS s FROM numbers(%d)) AS a CROSS JOIN (SELECT number AS t F
 			gaugeMetric, start, start, step, series, samples),
 		nativeHistogramDerivationSQL(),
 	}
-	for _, stmt := range stmts {
-		if err := conn.Exec(ctx, stmt); err != nil {
-			return 0, fmt.Errorf("seed the nightly stand-in: %w", err)
-		}
-	}
-	var rows uint64
-	if err := conn.QueryRow(ctx, fmt.Sprintf(`SELECT
+	return stmts
+}
+
+// standInCountSQL counts the rows of every stand-in metric.
+func standInCountSQL() string {
+	return fmt.Sprintf(`SELECT
   (SELECT count() FROM otel_metrics_histogram WHERE MetricName IN ('%s')) +
   (SELECT count() FROM otel_metrics_sum WHERE MetricName = '%s') +
   (SELECT count() FROM otel_metrics_gauge WHERE MetricName = '%s') +
   (SELECT count() FROM otel_metrics_exponential_histogram WHERE MetricName = '%s')`,
-		histogramMetric, sumMetric, gaugeMetric, nativeHistogramMetric)).Scan(&rows); err != nil {
-		return 0, fmt.Errorf("count the nightly stand-in: %w", err)
-	}
-	return rows, nil
+		histogramMetric, sumMetric, gaugeMetric, nativeHistogramMetric)
 }
 
 // Request is the path and the query-string parameters the sentinel's request
