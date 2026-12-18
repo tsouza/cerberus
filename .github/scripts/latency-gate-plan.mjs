@@ -41,7 +41,7 @@ export const VERSION_KEYS = ['min_clickhouse', 'quickstart_clickhouse'];
 // SHARDS is how many legs measure each server's corpus, each its own slice
 // (test/perf/latencygate, shard.go), so a leg's wall time stays inside the
 // merge lanes' budget (ci-lane-contract.mjs MERGE_P95_SLO_MINUTES).
-export const SHARDS = 6;
+export const SHARDS = 8;
 
 // lineImage is the pinned image a server line boots: its `<line>-alpine` tag
 // when pinned, else the one pinned `<line>.<patch>…-alpine` build.
