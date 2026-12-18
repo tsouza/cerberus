@@ -3641,7 +3641,7 @@ type QueryBuilder struct {
 	selectList []Frag
 	from       Frag
 	joins      []joinClause
-	arrayJoin  []Frag
+	arrayJoins [][]Frag
 	where      []Frag
 	prewhere   []Frag
 	groupBy    []Frag
@@ -3745,9 +3745,23 @@ func (s *QueryBuilder) Join(kind JoinKind, src, on Frag) *QueryBuilder {
 // the `arrayJoin(...)` scalar function, which cross-products independent
 // arrays.)
 //
-// Multiple ArrayJoin calls chain into a single comma-separated clause.
+// Multiple ArrayJoin calls chain into a single comma-separated clause:
+// the last one ThenArrayJoin started, or the first.
 func (s *QueryBuilder) ArrayJoin(terms ...Frag) *QueryBuilder {
-	s.arrayJoin = append(s.arrayJoin, terms...)
+	if len(s.arrayJoins) == 0 {
+		s.arrayJoins = append(s.arrayJoins, nil)
+	}
+	last := len(s.arrayJoins) - 1
+	s.arrayJoins[last] = append(s.arrayJoins[last], terms...)
+	return s
+}
+
+// ThenArrayJoin starts a further `ARRAY JOIN` clause after every clause
+// already added. CH applies the clauses in order, so a term of a later
+// clause reads the columns an earlier clause produced, each as a column
+// of the joined rows rather than as the expression that computed it.
+func (s *QueryBuilder) ThenArrayJoin(terms ...Frag) *QueryBuilder {
+	s.arrayJoins = append(s.arrayJoins, append([]Frag(nil), terms...))
 	return s
 }
 
@@ -4143,9 +4157,9 @@ func (s *QueryBuilder) writeInto(b *Builder) {
 			j.On(b)
 		}
 	}
-	if len(s.arrayJoin) > 0 {
+	for _, clause := range s.arrayJoins {
 		b.sb.WriteString(" ARRAY JOIN ")
-		for i, f := range s.arrayJoin {
+		for i, f := range clause {
 			if i > 0 {
 				b.sb.WriteString(", ")
 			}

@@ -182,24 +182,15 @@
 // than the fixed upper edge.
 package chsql
 
-import "github.com/tsouza/cerberus/internal/chplan"
+import (
+	"strconv"
 
-const (
-	hqQuantileBucketsColumn        = "_cerb_hq_buckets"
-	hqQuantileCumColumn            = "_cerb_hq_cum"
-	hqQuantileRevCumColumn         = "_cerb_hq_revcum"
-	hqQuantileIdxColumn            = "_cerb_hq_idx"
-	hqQuantileRunningCountColumn   = "_cerb_hq_count"
-	hqQuantileFirstPopulatedColumn = "_cerb_hq_first_populated"
-	hqQuantileLastPopulatedColumn  = "_cerb_hq_last_populated"
-	hqQuantileInterpPosColumn      = "_cerb_hq_interp_pos"
-	hqQuantileInterpFracColumn     = "_cerb_hq_interp_frac"
-	hqQuantileInterpIdxColumn      = "_cerb_hq_interp_idx"
-	hqQuantileInterpShareColumn    = "_cerb_hq_interp_share"
-	hqQuantileEdgePosColumn        = "_cerb_hq_edge_pos"
-	hqQuantileEdgeIdxColumn        = "_cerb_hq_edge_idx"
-	hqQuantileInterpBoundsColumn   = "_cerb_hq_interp_bounds"
+	"github.com/tsouza/cerberus/internal/chplan"
 )
+
+// hqNativeStageAlias prefixes the alias of each ARRAY JOIN stage a native
+// quantile binds its per-row values in ([hqNativeStages]), numbered in order.
+const hqNativeStageAlias = "_cerb_hq_s"
 
 // The positions in the interpolation bounds binding
 // ([hqNativeBindInterpolation]) of the interpolated bucket's lower and
@@ -210,25 +201,45 @@ const (
 	hqBoundEdge
 )
 
+// hqNativeHelperColumns says where the writers read the quantile's inputs:
+// the histogram fields, read off the input boundary's tuple at the positions
+// fields holds or, for a field fields does not hold, as the input's column;
+// the stop index once it is staged (nil renders the rank walk itself); and
+// the interpolation's staged quantities.
 type hqNativeHelperColumns struct {
-	buckets        string
-	cum            string
-	revCum         string
-	idx            string
-	runningCount   string
-	firstPopulated string
-	lastPopulated  string
-	interp         hqNativeInterpColumns
+	fields map[string]int
+	idx    *hqNativeStaged
+	interp hqNativeInterpColumns
 }
 
-// hqNativeInterpColumns name the per-row bindings the value reads its
+// field reads the histogram field column name.
+func (c hqNativeHelperColumns) field(name string) Frag {
+	if at, ok := c.fields[name]; ok {
+		return histogramInputField(at)
+	}
+	return Col(name)
+}
+
+// fieldExpr is [hqNativeHelperColumns.field] as a plan expression.
+func (c hqNativeHelperColumns) fieldExpr(name string) chplan.Expr {
+	if at, ok := c.fields[name]; ok {
+		return &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{
+			&chplan.ColumnRef{Name: histogramInputTupleAlias}, &chplan.LitInt{V: int64(at + 1)},
+		}}
+	}
+	return &chplan.ColumnRef{Name: name}
+}
+
+// hqNativeInterpColumns are the staged per-row values the value reads its
 // answer from ([hqNativeBindInterpolation]): the walk position it
 // interpolates in and the fraction into that bucket, the reference bucket
 // index and share the exponential interpolation reads there, the walk
 // position and bound index of the exhausted-walk fallback's upper edge, and
 // the bounds both read ([hqBoundLower], [hqBoundUpper], [hqBoundEdge]).
 type hqNativeInterpColumns struct {
-	pos, frac, idx, share, edgePos, edgeIdx, bounds string
+	pos, frac, bounds hqNativeStaged
+	share             chplan.Expr
+	edgePos           func() Frag
 }
 
 // emitHistogramQuantileNative renders a chplan.HistogramQuantileNative
@@ -272,37 +283,29 @@ func (e *emitter) emitHistogramQuantileNative(h *chplan.HistogramQuantileNative)
 		return err
 	}
 
-	// Native quantile interpolation reuses the bucket walk, cumulative
-	// counts, stop index, value index, and the first/last populated-bucket
-	// positions many times. Each is bound ONCE per row as a SELECT-scope
-	// alias (see hqNativeLet) rather than expanded at every use site:
-	// expansion pushed the CH 24.8 compatibility floor past its request
-	// deadline and re-derived the firstPopulated/lastPopulated array walks
-	// at each of their four use sites. The bindings live inside a single
-	// SELECT instead of one derived-query stage per helper because every
-	// extra nesting level makes ClickHouse's query analysis re-walk the
-	// whole subtree beneath it — see hqNativeLet.
-	value := hqNativeBindPrepared(h, reachesReverseArm(h), readsPopulatedEdges(h), func(prepared hqNativeHelperColumns) Frag {
-		return hqNativeBoundValue(h, prepared, "")
-	})
-
+	// Native quantile interpolation reuses the stop index and the quantities
+	// read off it many times. Each is computed ONCE per row in an ARRAY JOIN
+	// stage over the quantile's input ([hqNativeStages]), and every later
+	// stage and the value read it as a column of the joined rows.
 	row := h.Input.RowType()
 	// The quantile reads its input through the ARRAY JOIN materialization
 	// boundary. When every output key is one of the input's own columns, the
-	// fields are bound straight off the boundary's tuple (hqNativeLet again)
-	// inside this SELECT, rather than through the derived query that would
-	// otherwise unpack the tuple back into columns — one nesting level fewer
-	// over the whole folded-histogram subtree.
+	// fields are read straight off the boundary's tuple, rather than through
+	// the derived query that would otherwise unpack the tuple back into
+	// columns — one nesting level fewer over the whole folded-histogram
+	// subtree.
 	if keys, fields, ok := hqNativeInlineUnpack(h, row); ok {
 		sb := NewQuery().From(histogramInputBoundary(sub, row))
+		value := hqNativeBoundValue(&hqNativeStages{sb: sb}, h, fields)
 		for _, key := range keys {
 			sb.Select(As(histogramInputField(key.index), key.alias))
 		}
-		sb.Select(As(hqNativeLet(fields, func() Frag { return value }), "Value"))
+		sb.Select(As(value, "Value"))
 		return e.emitSelect(sb)
 	}
 
 	sb := NewQuery().From(materializeHistogramInput(sub, row))
+	value := hqNativeBoundValue(&hqNativeStages{sb: sb}, h, nil)
 	for i, g := range h.GroupBy {
 		expr := g
 		sb.SelectAs(func(b *Builder) { _ = b.Expr(expr) }, hqNativeGroupAlias(h, i))
@@ -331,9 +334,9 @@ type hqNativeInputKey struct {
 // its input fields straight off the materialization boundary's tuple. It can
 // when every GroupBy entry is a bare reference to an input column (so the key
 // is that tuple field under its alias) and every histogram field the value
-// reads is an input column. It returns the keys to publish and the field
-// bindings.
-func hqNativeInlineUnpack(h *chplan.HistogramQuantileNative, row chplan.Schema) ([]hqNativeInputKey, []hqNativeBinding, bool) {
+// reads is an input column. It returns the keys to publish and each field's
+// position in the tuple.
+func hqNativeInlineUnpack(h *chplan.HistogramQuantileNative, row chplan.Schema) ([]hqNativeInputKey, map[string]int, bool) {
 	position := make(map[string]int, len(row.Columns))
 	for i, column := range row.Columns {
 		position[column.Name] = i
@@ -362,128 +365,101 @@ func hqNativeInlineUnpack(h *chplan.HistogramQuantileNative, row chplan.Schema) 
 	if h.ZeroThresholdColumn != "" {
 		names = append(names, h.ZeroThresholdColumn)
 	}
-	fields := make([]hqNativeBinding, 0, len(names))
+	fields := make(map[string]int, len(names))
 	for _, name := range names {
 		index, ok := position[name]
 		if !ok {
 			return nil, nil, false
 		}
-		fields = append(fields, hqNativeBinding{name: name, value: histogramInputField(index)})
+		fields[name] = index
 	}
 	return keys, fields, true
 }
 
-// hqNativeBinding is one value an [hqNativeLet] binds: the name the body
-// reads it by and the per-row value bound to it.
-type hqNativeBinding struct {
-	name  string
-	value Frag
+// hqNativeStages adds the native quantile's per-row stages to the SELECT sb
+// renders, one ARRAY JOIN clause per [hqNativeStages.stage].
+type hqNativeStages struct {
+	sb *QueryBuilder
+	n  int
 }
 
-// hqNativeLet renders `tupleElement(tuple(<value> AS <name>, …, <body>), <n>)`,
-// where n is the body's position. ClickHouse has no `let`; an alias declared
-// anywhere in a SELECT names one per-row value the whole SELECT can read, so
-// each value is evaluated once and the body reads it by name any number of
-// times. The tuple only carries the declarations: its elements are the
-// columns themselves, and tupleElement returns the body's.
+// hqNativeStaged reads one staged value, as a Frag and as a plan expression.
+type hqNativeStaged struct {
+	frag func() Frag
+	expr func() chplan.Expr
+}
+
+// stage computes values once per row in an ARRAY JOIN clause of their own
+// after every clause staged before it — `ARRAY JOIN [<value>] AS <stage>`, or
+// `ARRAY JOIN [tuple(<value>, …)] AS <stage>` for several — and answers a
+// reader of each. Every later stage and the SELECT list read a staged value
+// as a column of the joined rows, which ClickHouse resolves as a leaf of the
+// query tree. One clause joins one array: ClickHouse 26.3 and 26.8 drop a
+// column of a clause that joins several arrays in lockstep when a later
+// clause reads another of them (NOT_FOUND_COLUMN_IN_BLOCK).
 //
 // Two other spellings are equivalent in answer but not in cost:
 //
+//   - A SELECT-scope alias, `tupleElement(tuple(<value> AS <name>, …, <body>), n)`.
+//     ClickHouse's analysis substitutes an alias's whole expression for every
+//     reference to it, and every later binding that reads it carries that
+//     expression again, so each reference to a late binding repeated the
+//     whole chain beneath it. The query tree of a native quantile grew
+//     several times over the expressions it computes, and its analysis —
+//     every pass over that tree, the comparison-chain pass first — took most
+//     of the request's ClickHouse time.
 //   - One `SELECT *, <value> AS <name> FROM (…)` stage per binding. Every
 //     extra nesting level makes ClickHouse's query analysis re-walk the
 //     derived query's whole subtree, so each stage stacked over the (large)
 //     folded-histogram input added a fraction of that input's own analysis
 //     cost to every request.
-//   - A lambda parameter over a one-element array,
-//     `arrayMap((<name>, …) -> <body>, [<value>], …)[1]`. ClickHouse copies
-//     the bound array values into the one-element arrays and copies every
-//     column the lambda body captures once per element, so nesting such
-//     bindings over bucket arrays multiplied the per-row array copies and
-//     raised the query's peak memory.
 //
-// The names are SELECT-scope, so a binding must not reuse a name the same
-// SELECT gives another value. The helper names are emitter-reserved; a field
-// binding takes the field's column name, which the output keys never reuse
-// because the lowering publishes them under the schema's attribute and
-// timestamp column names.
-func hqNativeLet(bindings []hqNativeBinding, body func() Frag) Frag {
-	parts := make([]Frag, 0, len(bindings)+1)
-	for _, binding := range bindings {
-		parts = append(parts, As(binding.value, binding.name))
+// A stage is not free either: ClickHouse plans each ARRAY JOIN clause as a
+// step of its own, so a value is staged only where its readers would
+// otherwise repeat a long expression.
+func (s *hqNativeStages) stage(values ...Frag) []hqNativeStaged {
+	s.n++
+	alias := hqNativeStageAlias + strconv.Itoa(s.n)
+	if len(values) == 1 {
+		s.sb.ThenArrayJoin(As(Array(values[0]), alias))
+		return []hqNativeStaged{{
+			frag: func() Frag { return Col(alias) },
+			expr: func() chplan.Expr { return &chplan.ColumnRef{Name: alias} },
+		}}
 	}
-	parts = append(parts, body())
-	return Call("tupleElement", Call("tuple", parts...), InlineLit(len(parts)))
+	s.sb.ThenArrayJoin(As(Array(Tuple(values...)), alias))
+	read := make([]hqNativeStaged, len(values))
+	for i := range values {
+		at := i + 1
+		read[i] = hqNativeStaged{
+			frag: func() Frag { return TupleIndex(Col(alias), at) },
+			expr: func() chplan.Expr {
+				return &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{&chplan.ColumnRef{Name: alias}, &chplan.LitInt{V: int64(at)}}}
+			},
+		}
+	}
+	return read
 }
 
-// hqNativeBindPrepared binds the phi-independent per-row walk arrays every
-// native quantile reads — the concatenated bucket walk, its forward (and,
-// when reachable, reverse) running counts, and, when a phi of 0 or 1 is
-// reachable, the first/last populated positions — then renders body with
-// helper columns naming those bindings.
-func hqNativeBindPrepared(h *chplan.HistogramQuantileNative, needsReverse, needsEdges bool, body func(hqNativeHelperColumns) Frag) Frag {
-	raw := newHQNativeWriters(h, hqNativeHelperColumns{})
-	return hqNativeLet([]hqNativeBinding{{hqQuantileBucketsColumn, raw.buckets()}}, func() Frag {
-		bucketed := hqNativeHelperColumns{buckets: hqQuantileBucketsColumn}
-		w := newHQNativeWriters(h, bucketed)
-		bindings := []hqNativeBinding{{hqQuantileCumColumn, w.cum()}}
-		prepared := bucketed
-		prepared.cum = hqQuantileCumColumn
-		// The first/last populated positions are read only at phi = 0 and
-		// phi = 1 (hqNativeBindInterpolation's atEdge). A literal phi
-		// strictly inside (0, 1) never reads them, so binding them there
-		// would be two array walks per row that nothing reads.
-		if needsEdges {
-			bindings = append(bindings,
-				hqNativeBinding{hqQuantileFirstPopulatedColumn, w.firstPopulated()},
-				hqNativeBinding{hqQuantileLastPopulatedColumn, w.lastPopulated()})
-			prepared.firstPopulated = hqQuantileFirstPopulatedColumn
-			prepared.lastPopulated = hqQuantileLastPopulatedColumn
-		}
-		// The top-down running count is bound only for a plan that can
-		// actually reach the backward arm. A literal phi below
-		// reverseWalkPhi resolves to the forward arm at emit time (see
-		// armSelect), so binding revCum there would be a second full array
-		// walk per row that nothing reads.
-		if needsReverse {
-			bindings = append(bindings, hqNativeBinding{hqQuantileRevCumColumn, w.revCum()})
-			prepared.revCum = hqQuantileRevCumColumn
-		}
-		return hqNativeLet(bindings, func() Frag { return body(prepared) })
+// hqNativeBoundValue renders h's quantile over the input fields at the tuple
+// positions fields holds (nil reads them as the input's columns). The
+// phi-dependent stop index is staged once ([hqNativeStages.stage]); the walk
+// arrays and the running count are short expressions written out where they
+// are read; and the interpolation's quantities are staged after the stop
+// index ([hqNativeBindInterpolation]). Without the stop index's stage, every
+// reader of it would carry its rank-walk lambda, and the running count and
+// value index each the stop index again.
+func hqNativeBoundValue(stages *hqNativeStages, h *chplan.HistogramQuantileNative, fields map[string]int) Frag {
+	unstaged := hqNativeHelperColumns{fields: fields}
+	idx := stages.stage(newHQNativeWriters(h, unstaged).idx())[0]
+	indexed := unstaged
+	indexed.idx = &idx
+	return hqNativeBindInterpolation(stages, h, indexed, func(bound hqNativeHelperColumns) Frag {
+		return histogramQuantileNativeValueFrag(h, bound)
 	})
 }
 
-// hqNativeBoundValue renders one phi's quantile over the phi-independent
-// walk arrays prepared names (see [hqNativeBindPrepared]). The phi-dependent
-// stop index is bound once, then the running count and value index read off
-// it are bound once, each as a SELECT-scope alias ([hqNativeLet]), and the
-// interpolation reads them by name. Without the bindings every use site of
-// the stop index re-renders its rank-walk lambda, and the running count and
-// value index each re-render the stop index again.
-//
-// suffix distinguishes the bindings of one phi from another's when several
-// phis share a SELECT ([emitHistogramQuantilesNative]): the alias names are
-// SELECT-scope, so each level binds its own.
-func hqNativeBoundValue(h *chplan.HistogramQuantileNative, prepared hqNativeHelperColumns, suffix string) Frag {
-	idxName := hqQuantileIdxColumn + suffix
-	runningCountName := hqQuantileRunningCountColumn + suffix
-	idxW := newHQNativeWriters(h, prepared)
-	return hqNativeLet([]hqNativeBinding{{idxName, idxW.idx()}}, func() Frag {
-		indexed := prepared
-		indexed.idx = idxName
-		stopW := newHQNativeWriters(h, indexed)
-		return hqNativeLet([]hqNativeBinding{
-			{runningCountName, stopW.runningCount()},
-		}, func() Frag {
-			helpers := indexed
-			helpers.runningCount = runningCountName
-			return hqNativeBindInterpolation(h, helpers, suffix, func(bound hqNativeHelperColumns) Frag {
-				return histogramQuantileNativeValueFrag(h, bound)
-			})
-		})
-	})
-}
-
-// hqNativeBindInterpolation binds, under names suffixed by suffix, where the
+// hqNativeBindInterpolation stages where the
 // quantile is read: the walk position the answer interpolates in and the
 // fraction into that bucket — the rank-walk stop bucket, or for phi == 0 /
 // phi == 1 the lowest / highest populated one at the fraction reference's
@@ -499,13 +475,7 @@ func hqNativeBoundValue(h *chplan.HistogramQuantileNative, prepared hqNativeHelp
 // (bound(k), bound(k+1)] ([chplan.ExponentialBoundExpr]). Reference reads a
 // positive bucket's quantile at its fraction f and a negative one's,
 // mirrored, at 1 - f.
-func hqNativeBindInterpolation(h *chplan.HistogramQuantileNative, helpers hqNativeHelperColumns, suffix string, body func(hqNativeHelperColumns) Frag) Frag {
-	names := hqNativeInterpColumns{
-		pos: hqQuantileInterpPosColumn + suffix, frac: hqQuantileInterpFracColumn + suffix,
-		idx: hqQuantileInterpIdxColumn + suffix, share: hqQuantileInterpShareColumn + suffix,
-		edgePos: hqQuantileEdgePosColumn + suffix, edgeIdx: hqQuantileEdgeIdxColumn + suffix,
-		bounds: hqQuantileInterpBoundsColumn + suffix,
-	}
+func hqNativeBindInterpolation(stages *hqNativeStages, h *chplan.HistogramQuantileNative, helpers hqNativeHelperColumns, body func(hqNativeHelperColumns) Frag) Frag {
 	w := newHQNativeWriters(h, helpers)
 	int64Of := func(f Frag) Frag { return Call("toInt64", f) }
 	// bucketIndex is the absolute index k of the bucket at walk position p,
@@ -513,8 +483,8 @@ func hqNativeBindInterpolation(h *chplan.HistogramQuantileNative, helpers hqNati
 	// positive side (a negative bucket's upper bound is its smaller
 	// magnitude, bound(k)).
 	bucketIndex := func(pos func() Frag, upperShift int64) Frag {
-		negative := Add(int64Of(Col(h.NegativeOffsetColumn)), Paren(Sub(int64Of(w.nLen()), int64Of(pos()))))
-		positive := Add(int64Of(Col(h.PositiveOffsetColumn)), Paren(Sub(int64Of(pos()), Paren(Add(int64Of(w.nLen()), InlineLit(int64(2)-upperShift))))))
+		negative := Add(int64Of(helpers.field(h.NegativeOffsetColumn)), Paren(Sub(int64Of(w.nLen()), int64Of(pos()))))
+		positive := Add(int64Of(helpers.field(h.PositiveOffsetColumn)), Paren(Sub(int64Of(pos()), Paren(Add(int64Of(w.nLen()), InlineLit(int64(2)-upperShift))))))
 		return If(Lte(pos(), w.nLen()), negative, positive)
 	}
 	// atEdge renders the quantity at phi = 0, at phi = 1 and otherwise; a
@@ -535,39 +505,41 @@ func hqNativeBindInterpolation(h *chplan.HistogramQuantileNative, helpers hqNati
 			Eq(w.phi(), InlineLit(1)), atOne(),
 			otherwise())
 	}
-	return hqNativeLet([]hqNativeBinding{
-		{names.pos, atEdge(w.firstPopulated, w.lastPopulated, w.idx)},
-		{names.frac, atEdge(
-			func() Frag { return w.edgeFraction(w.firstPopulated, true) },
-			func() Frag { return w.edgeFraction(w.lastPopulated, false) },
-			w.fraction,
-		)},
-		{names.edgePos, w.armSelectFiniteSum(w.lastIterated(), w.firstIterated())},
-	}, func() Frag {
-		pos := func() Frag { return Col(names.pos) }
-		edgePos := func() Frag { return Col(names.edgePos) }
-		return hqNativeLet([]hqNativeBinding{
-			{names.idx, bucketIndex(pos, 0)},
-			{names.share, If(Lte(pos(), w.nLen()), Sub(InlineLit(float64(1)), Col(names.frac)), Col(names.frac))},
-			{names.edgeIdx, bucketIndex(edgePos, 1)},
-		}, func() Frag {
-			// The three bounds come out of one map, which reads each
-			// index once ([chplan.ExponentialBoundsExpr]).
-			idx := func() chplan.Expr { return &chplan.BareIdent{Name: names.idx} }
-			bounds := chplan.ExponentialBoundsExpr([]chplan.Expr{
-				idx(),
-				&chplan.Binary{Op: chplan.OpAdd, Left: idx(), Right: &chplan.LitInt{V: 1}},
-				&chplan.BareIdent{Name: names.edgeIdx},
-			}, func() chplan.Expr { return &chplan.ColumnRef{Name: h.ScaleColumn} })
-			return hqNativeLet([]hqNativeBinding{
-				{names.bounds, func(b *Builder) { _ = b.Expr(bounds) }},
-			}, func() Frag {
-				bound := helpers
-				bound.interp = names
-				return body(bound)
-			})
-		})
-	})
+	var interp hqNativeInterpColumns
+	// The stop index is the walk position of every literal phi strictly
+	// inside (0, 1); any other phi stages the position it reads.
+	if h.PhiExpr == nil && h.Phi != 0 && h.Phi != 1 {
+		interp.pos = *helpers.idx
+	} else {
+		interp.pos = stages.stage(atEdge(w.firstPopulated, w.lastPopulated, w.idx))[0]
+	}
+	// The fraction is staged: the share and the zero-bucket interpolation
+	// both read it. The share, the bucket indices and the fallback's edge
+	// position are short expressions written out where they are read.
+	interp.frac = stages.stage(atEdge(
+		func() Frag { return w.edgeFraction(w.firstPopulated, true) },
+		func() Frag { return w.edgeFraction(w.lastPopulated, false) },
+		w.fraction,
+	))[0]
+	edgePos := func() Frag { return w.armSelectFiniteSum(w.lastIterated(), w.firstIterated()) }
+	interp.edgePos = edgePos
+	interp.share = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
+		&chplan.Binary{Op: chplan.OpLe, Left: interp.pos.expr(), Right: &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{helpers.fieldExpr(h.NegativeBucketCountsColumn)}}},
+		&chplan.Binary{Op: chplan.OpSub, Left: &chplan.LitInt{V: 1}, Right: interp.frac.expr()},
+		interp.frac.expr(),
+	}}
+	// The three bounds come out of one map, which reads each index once
+	// ([chplan.ExponentialBoundLambda]).
+	k := func() Frag { return bucketIndex(interp.pos.frag, 0) }
+	lambda := chplan.ExponentialBoundLambda(func() chplan.Expr { return helpers.fieldExpr(h.ScaleColumn) })
+	interp.bounds = stages.stage(Call(
+		"arrayMap",
+		func(b *Builder) { _ = b.Expr(lambda) },
+		Array(k(), Add(k(), InlineLit(1)), bucketIndex(edgePos, 1)),
+	))[0]
+	bound := helpers
+	bound.interp = interp
+	return body(bound)
 }
 
 // histogramQuantileNativeValueFrag returns the Frag rendering the
@@ -591,7 +563,7 @@ func histogramQuantileNativeValueFrag(h *chplan.HistogramQuantileNative, helpers
 	posInf := verbatim("inf")
 
 	expr := func(e chplan.Expr) Frag { return func(b *Builder) { _ = b.Expr(e) } }
-	pos := func() Frag { return Col(names.pos) }
+	pos := names.pos.frag
 	negative := func(p func() Frag) Frag { return Lte(p(), w.nLen()) }
 	zero := func(p func() Frag) Frag { return Eq(p(), Add(w.nLen(), InlineLit(1))) }
 
@@ -605,10 +577,10 @@ func histogramQuantileNativeValueFrag(h *chplan.HistogramQuantileNative, helpers
 	// — one interpolation over the bucket index and share the bindings hold,
 	// negated on the negative side.
 	bound := func(at int64) chplan.Expr {
-		return &chplan.FuncCall{Fn: chplan.FnArrayElement, Args: []chplan.Expr{&chplan.BareIdent{Name: names.bounds}, &chplan.LitInt{V: at}}}
+		return &chplan.FuncCall{Fn: chplan.FnArrayElement, Args: []chplan.Expr{names.bounds.expr(), &chplan.LitInt{V: at}}}
 	}
 	exponential := expr(chplan.ExponentialInterpolationExpr(
-		bound(hqBoundLower), bound(hqBoundUpper), &chplan.BareIdent{Name: names.share},
+		bound(hqBoundLower), bound(hqBoundUpper), names.share,
 	))
 	sign := If(negative(pos), InlineLit(float64(-1)), InlineLit(float64(1)))
 	// Zero bucket: linear interpolation across the clamped band, reference's
@@ -618,7 +590,7 @@ func histogramQuantileNativeValueFrag(h *chplan.HistogramQuantileNative, helpers
 	// zeroBandUpper.
 	zeroInterp := Add(
 		w.zeroBandLower(),
-		Mul(Paren(Sub(w.zeroBandUpper(), w.zeroBandLower())), Col(names.frac)),
+		Mul(Paren(Sub(w.zeroBandUpper(), w.zeroBandLower())), names.frac.frag()),
 	)
 	interpolated := If(zero(pos), zeroInterp, Mul(sign, exponential))
 
@@ -636,7 +608,7 @@ func histogramQuantileNativeValueFrag(h *chplan.HistogramQuantileNative, helpers
 	// The rank the walk failed to reach is phi * rankBase either way, so the
 	// arm is picked by phi alone here: the Sum-is-NaN override that also
 	// forces the forward arm has already been answered above.
-	edgePos := func() Frag { return Col(names.edgePos) }
+	edgePos := names.edgePos
 	edgeBound := expr(bound(hqBoundEdge))
 	upperEdge := If(negative(edgePos), Neg(edgeBound), If(zero(edgePos), w.zeroBandUpper(), edgeBound))
 	exhausted := If(w.sumIsNaN(), nan, If(w.emptyWalk(), zeroBandOrigin(), upperEdge))
@@ -738,24 +710,6 @@ func zeroBandOrigin() Frag { return verbatim("0.") }
 // applies (cerberus issue #2072).
 const reverseWalkPhi = 0.5
 
-// reachesReverseArm reports whether any row this plan evaluates can take
-// the backward rank walk. A computed phi is unknown until the row is
-// evaluated, and a literal phi at or above reverseWalkPhi still needs the
-// runtime `isNaN(Sum)` dispatch — only a literal phi BELOW it resolves to
-// the forward arm for every row at emit time. Mirrors the arm choice
-// [newHQNativeWriters]'s armSelect makes.
-func reachesReverseArm(h *chplan.HistogramQuantileNative) bool {
-	return h.PhiExpr != nil || h.Phi >= reverseWalkPhi
-}
-
-// readsPopulatedEdges reports whether any row this plan evaluates can read
-// the first/last populated positions: a computed phi can be 0 or 1 on some
-// row, and a literal phi reads them only when it is exactly 0 or 1. Mirrors
-// the phi = 0 / phi = 1 choice hqNativeBindInterpolation's atEdge makes.
-func readsPopulatedEdges(h *chplan.HistogramQuantileNative) bool {
-	return h.PhiExpr != nil || h.Phi == 0 || h.Phi == 1
-}
-
 // attachHQNativeRankWalk fills in the rank-walk half of a
 // [hqNativeWriters]: the two directional stop-index searches, the running
 // count each of them accumulates, and the rebased rank that becomes the
@@ -854,8 +808,8 @@ func attachHQNativeRankWalk(w *hqNativeWriters, h *chplan.HistogramQuantileNativ
 	// idx: the direction-selected stop index (see the file header,
 	// step 4).
 	w.idx = func() Frag {
-		if helpers.idx != "" {
-			return Col(helpers.idx)
+		if helpers.idx != nil {
+			return helpers.idx.frag()
 		}
 		return armSelect(fwdIdx(), revIdx())
 	}
@@ -887,9 +841,6 @@ func attachHQNativeRankWalk(w *hqNativeWriters, h *chplan.HistogramQuantileNativ
 	// for a row whose stored Count is smaller than one of its own buckets.
 	// UInt64 wraps there; Float64 gives reference's negative.
 	w.runningCount = func() Frag {
-		if helpers.runningCount != "" {
-			return Col(helpers.runningCount)
-		}
 		return Call("toFloat64", Call("least",
 			armSelect(Subscript(w.cum(), w.idx()), Subscript(w.revCum(), w.idx())),
 			w.rankBase()))
@@ -952,15 +903,9 @@ func newHQNativeWriters(h *chplan.HistogramQuantileNative, helpers hqNativeHelpe
 	// arrayReverse on an empty array yields [], so the walk collapses to
 	// the positive-only shape when NegativeBucketCounts is empty.
 	w.buckets = func() Frag {
-		if helpers.buckets != "" {
-			return Col(helpers.buckets)
-		}
-		return Call("arrayConcat", Call("arrayReverse", Col(nbc)), Array(Col(zc)), Col(pbc))
+		return Call("arrayConcat", Call("arrayReverse", helpers.field(nbc)), Array(helpers.field(zc)), helpers.field(pbc))
 	}
 	w.cum = func() Frag {
-		if helpers.cum != "" {
-			return Col(helpers.cum)
-		}
 		return Call("arrayCumSum", w.buckets())
 	}
 	// revCum is the bucket array accumulated from the TOP:
@@ -970,9 +915,6 @@ func newHQNativeWriters(h *chplan.HistogramQuantileNative, helpers hqNativeHelpe
 	// matches reference Prometheus's own reverse iterator bit for bit —
 	// see revIdx below.
 	w.revCum = func() Frag {
-		if helpers.revCum != "" {
-			return Col(helpers.revCum)
-		}
 		return Call("arrayReverse", Call("arrayCumSum", Call("arrayReverse", w.buckets())))
 	}
 	// rankBase is the histogram's own stored Count — what reference
@@ -981,14 +923,14 @@ func newHQNativeWriters(h *chplan.HistogramQuantileNative, helpers hqNativeHelpe
 	// Sum is finite; they diverge only for a histogram that counted NaN
 	// observations, which inflate Count without landing in any bucket
 	// (cerberus issue #2072).
-	w.rankBase = func() Frag { return Col(countCol) }
+	w.rankBase = func() Frag { return helpers.field(countCol) }
 	// sumIsNaN reports whether this row's stored Sum is NaN — reference's
 	// marker for "counted an observation that fell in no bucket" and the
 	// condition that forces the forward rank walk regardless of phi.
-	w.sumIsNaN = func() Frag { return Call("isNaN", Col(sumCol)) }
+	w.sumIsNaN = func() Frag { return Call("isNaN", helpers.field(sumCol)) }
 	attachHQNativeRankWalk(&w, h, helpers)
-	w.nLen = func() Frag { return Call("length", Col(nbc)) }
-	w.pLen = func() Frag { return Call("length", Col(pbc)) }
+	w.nLen = func() Frag { return Call("length", helpers.field(nbc)) }
+	w.pLen = func() Frag { return Call("length", helpers.field(pbc)) }
 	// first / last position the reference all-bucket iterator YIELDS, in the
 	// same concatenated walk order every index in this file is expressed in.
 	// These are the ARRAY ends, not the populated ones w.firstPopulated /
@@ -1002,7 +944,7 @@ func newHQNativeWriters(h *chplan.HistogramQuantileNative, helpers hqNativeHelpe
 		return If(
 			Gt(w.pLen(), InlineLit(0)),
 			Add(Add(w.nLen(), InlineLit(1)), w.pLen()),
-			If(Gt(Col(zc), InlineLit(0)), Add(w.nLen(), InlineLit(1)), w.nLen()),
+			If(Gt(helpers.field(zc), InlineLit(0)), Add(w.nLen(), InlineLit(1)), w.nLen()),
 		)
 	}
 	// Position 1 is the most-negative bucket when the histogram has one and
@@ -1010,7 +952,7 @@ func newHQNativeWriters(h *chplan.HistogramQuantileNative, helpers hqNativeHelpe
 	// positive bucket, which sits at position 2 since nlen is 0 there.
 	w.firstIterated = func() Frag {
 		return If(
-			Or(Gt(w.nLen(), InlineLit(0)), Gt(Col(zc), InlineLit(0))),
+			Or(Gt(w.nLen(), InlineLit(0)), Gt(helpers.field(zc), InlineLit(0))),
 			InlineLit(1),
 			InlineLit(2),
 		)
@@ -1024,7 +966,7 @@ func newHQNativeWriters(h *chplan.HistogramQuantileNative, helpers hqNativeHelpe
 		return And(
 			Eq(w.nLen(), InlineLit(0)),
 			Eq(w.pLen(), InlineLit(0)),
-			Eq(Col(zc), InlineLit(0)),
+			Eq(helpers.field(zc), InlineLit(0)),
 		)
 	}
 	// first / last POPULATED position in the same concatenated walk order
@@ -1033,16 +975,13 @@ func newHQNativeWriters(h *chplan.HistogramQuantileNative, helpers hqNativeHelpe
 	// empty buckets, so a saturating phi (0 / 1) must land on a bucket an
 	// observation actually fell in — not on an array end that may be a
 	// trailing or leading zero.
-	populated := func(fn, helperCol string) func() Frag {
+	populated := func(fn string) func() Frag {
 		return func() Frag {
-			if helperCol != "" {
-				return Col(helperCol)
-			}
 			return Call(fn, Lambda1("c", Gt(BareIdent("c"), InlineLit(0))), w.buckets())
 		}
 	}
-	w.firstPopulated = populated("arrayFirstIndex", helpers.firstPopulated)
-	w.lastPopulated = populated("arrayLastIndex", helpers.lastPopulated)
+	w.firstPopulated = populated("arrayFirstIndex")
+	w.lastPopulated = populated("arrayLastIndex")
 	// Zero-bucket upper edge. With a configured ZeroThreshold column the
 	// edge is the stored per-row value; an empty column name means the
 	// physical schema doesn't persist the OTLP zero_threshold (the
@@ -1052,7 +991,7 @@ func newHQNativeWriters(h *chplan.HistogramQuantileNative, helpers hqNativeHelpe
 		if zt == "" {
 			return zeroBandOrigin()
 		}
-		return Col(zt)
+		return helpers.field(zt)
 	}
 	// The zero bucket's band edges, with reference Prometheus's
 	// one-sided clamp applied (promql/quantile.go):
