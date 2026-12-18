@@ -4,14 +4,11 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"runtime"
-	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
 
-	"golang.org/x/sys/unix"
-
+	"github.com/tsouza/cerberus/internal/costtest"
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
@@ -67,20 +64,6 @@ func tallestUnderSizeCap(shape func(operators int) string) int {
 	return (schema.DefaultMaxQueryExpressionSizeBytes - head) / perOperator
 }
 
-// threadCPU is the CPU time the calling thread has spent, in user and
-// system mode. With the goroutine locked to its thread and the collector
-// stopped, it counts the query's own work and nothing else the process runs
-// meanwhile: not the threads libchdb starts under the chdb tag, nor the
-// goroutines other tests leave behind, which the process's CPU time counts.
-func threadCPU(t *testing.T) time.Duration {
-	t.Helper()
-	var ts unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_THREAD_CPUTIME_ID, &ts); err != nil {
-		t.Fatalf("clock_gettime(CLOCK_THREAD_CPUTIME_ID): %v", err)
-	}
-	return time.Duration(ts.Nano())
-}
-
 // TestTallChainCostIsLinear pins #4688: parsing, validating, lowering and
 // emitting a tall chain, as /api/search does, costs CPU time linear in its
 // operators. Each shape is measured at the most operators the default size
@@ -88,37 +71,38 @@ func threadCPU(t *testing.T) time.Duration {
 // exponent of at most tallChainGrowthExponentCeiling between them. The
 // arithmetic chain is longer than the lowering's
 // maxRegionedArithmeticOperations at both heights, so both costs are of its
-// folded rendering. Not parallel: the measurement locks the goroutine to its
-// thread and stops the collector.
+// folded rendering. The cost is the CPU time of the thread the query runs on
+// (costtest.OnThread): not the threads libchdb starts under the chdb tag,
+// nor the goroutines other tests leave behind, which the process's CPU time
+// counts. Not parallel: the measurement stops the collector.
 func TestTallChainCostIsLinear(t *testing.T) {
 	h := New(pipelineStubQuerier{}, schema.DefaultOTelTraces(), "v1.0.0-test", nil)
+	// The least of tallChainRuns measurements of the query's cost. The
+	// collector runs between the measurements, not during them: its cost
+	// scanning the stack of a deep recursion grows with the heap the query
+	// builds, apart from the passes'. Nothing on the search path starts a
+	// goroutine, so the query's whole cost is spent on the measured thread.
 	cost := func(query string) time.Duration {
 		vals := url.Values{}
 		vals.Set("q", query)
-		// The collector runs between the measurements, not during
-		// them: its cost scanning the stack of a deep recursion grows
-		// with the heap the query builds, apart from the passes'.
-		runtime.GC()
-		gcPercent := debug.SetGCPercent(-1)
-		defer debug.SetGCPercent(gcPercent)
-		// Nothing on the search path starts a goroutine, so the query's
-		// whole cost is spent on the thread the goroutine is locked to.
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
-		start := threadCPU(t)
-		status, msg := httpOutcome(t, h.handleSearch, "/api/search?"+vals.Encode())
-		elapsed := threadCPU(t) - start
-		if status != http.StatusOK {
-			t.Fatalf("%.60q…: got %d %.300q; want it answered", query, status, msg)
-		}
-		return elapsed
+		return costtest.Least(tallChainRuns, func() time.Duration {
+			var status int
+			var msg string
+			elapsed := costtest.OnThread(t, func() {
+				status, msg = httpOutcome(t, h.handleSearch, "/api/search?"+vals.Encode())
+			})
+			if status != http.StatusOK {
+				t.Fatalf("%.60q…: got %d %.300q; want it answered", query, status, msg)
+			}
+			return elapsed
+		})
 	}
 	ceiling := math.Pow(tallChainGrowth, tallChainGrowthExponentCeiling)
 	for name, shape := range tallChainShapes {
 		t.Run(name, func(t *testing.T) {
 			short := tallestUnderSizeCap(shape) / tallChainGrowth
 			tall := short * tallChainGrowth
-			shortCost, tallCost := leastCost(cost, shape(short)), leastCost(cost, shape(tall))
+			shortCost, tallCost := cost(shape(short)), cost(shape(tall))
 			growth := float64(tallCost) / float64(shortCost)
 			t.Logf("%v at %d operators, %v at %d: %.2fx", shortCost, short, tallCost, tall, growth)
 			if growth > ceiling {
@@ -128,13 +112,4 @@ func TestTallChainCostIsLinear(t *testing.T) {
 			}
 		})
 	}
-}
-
-// leastCost is the least of tallChainRuns measurements of the query's cost.
-func leastCost(cost func(query string) time.Duration, query string) time.Duration {
-	least := cost(query)
-	for range tallChainRuns - 1 {
-		least = min(least, cost(query))
-	}
-	return least
 }
