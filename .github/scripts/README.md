@@ -4073,12 +4073,22 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
 
 - **`go-test-fanout.mjs`** — `chdb.yml`, the `probe` job, through `just
   test-chdb`. Runs the `go test` invocation it is handed as arguments, with
-  each package in its `FANOUT` table (`internal/api/prom`) split across that
-  many concurrent processes: it resolves the package patterns with `go list`
-  under the invocation's own `-tags`, lists each split package's top-level
-  tests with `go test -json -list`, and hash-partitions them into `-run`
-  selectors with `lib/coverage-partition.mjs`. Every other package runs in one
-  ordinary `go test` process alongside. A partition whose selector would pass
+  each package in its `FANOUT` table (`internal/api/prom`,
+  `internal/api/tempo`, `internal/chsql`) split across that entry's
+  `processes` concurrent processes: it resolves the package patterns with
+  `go list` under the invocation's own `-tags`, lists each split package's
+  top-level tests with `go test -json -list`, and partitions them into `-run`
+  selectors balanced by measured time. Each entry's `testSeconds` records
+  every test measured at `MEASURED_TEST_FLOOR_SECONDS` or more and
+  `unlistedSeconds` the rest together; the partitioner places the longest
+  test first, each onto the process with the least measured time so far
+  (`lib/longest-first.mjs`, which `chdb-roundtrip.mjs` shares), and fails
+  when `testSeconds` names a test `go test` does not list. The entries'
+  `processes` add up to `PARTITION_PROCESSES`, one per vCPU of the `probe`
+  runner beside the process that runs every other package, split so the
+  slowest planned process is as short as it can be. A passed test without a
+  `testSeconds` entry that ran `UNMEASURED_REPORT_SECONDS` or more raises a
+  workflow warning naming it. A partition whose selector would pass
   the 64 KiB argument budget runs as one process per selector. Each process
   runs with `-json` and fails unless exactly the tests its selector names
   passed, each once, so a selector that matched nothing cannot pass. libchdb executes one query at a time
@@ -4086,9 +4096,13 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
   and its whole wall-clock counts against the one `-timeout`; separate
   processes are the only parallelism it can get (#3674). Each process keeps
   the invocation's own flags, including `-timeout`. Output is buffered per
-  process and printed in a group as soon as that process exits.
+  process and printed in a group, titled with its exit code and wall-clock
+  seconds, as soon as that process exits.
   `go-test-fanout.test.mjs` is the `node --test` guard (`ci.yml`'s
-  `forbid-skip` job): every listed test lands in exactly one partition, a
+  `forbid-skip` job): every listed test lands in exactly one partition,
+  partitions balance measured time rather than test count, every `FANOUT`
+  package plans each process inside two thirds of `test-chdb`'s `-timeout`,
+  the process split matches the `probe` runner's vCPUs and plans the least, a
   partition that runs none of its tests fails the script, and the `test-chdb`
   recipe routes through the script.
   - Args: `go test [flags] <./-relative packages>`, with flags in any of

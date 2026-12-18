@@ -8,3 +8,4 @@ self-hosted-runner:
     - ubicloud-standard-2
     - ubicloud-standard-4
     - ubicloud-standard-8
+    - ubicloud-standard-16

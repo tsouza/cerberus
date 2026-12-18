@@ -1,6 +1,9 @@
 package testsql
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // TestPromoteCreateTable pins the rewrite to the bare `CREATE TABLE` form:
 // every other spelling already states its own collision semantics, and
@@ -21,5 +24,23 @@ func TestPromoteCreateTable(t *testing.T) {
 		if got := PromoteCreateTable(c.in); got != c.want {
 			t.Errorf("PromoteCreateTable(%q) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+// TestSeedCreatedTables pins which tables a seed creates: every
+// createTableHeads spelling, in any case, named as written, each once.
+func TestSeedCreatedTables(t *testing.T) {
+	seed := `-- the gauge table
+create table otel_metrics_gauge (a Int8) ENGINE = Memory;
+INSERT INTO otel_metrics_gauge VALUES (1);
+CREATE OR REPLACE TABLE otel_metrics_sum(a Int8) ENGINE = Memory;
+CREATE TABLE IF NOT EXISTS ` + "`Mixed_Case`" + ` (a Int8) ENGINE = Memory;
+CREATE TABLE db.t (a Int8) ENGINE = Memory;
+CREATE TABLE otel_metrics_gauge (a Int8) ENGINE = Memory;
+CREATE DATABASE db;
+CREATE VIEW v AS SELECT 1`
+	want := []string{"otel_metrics_gauge", "otel_metrics_sum", "`Mixed_Case`", "db.t"}
+	if got := SeedCreatedTables(seed); !slices.Equal(got, want) {
+		t.Errorf("SeedCreatedTables = %q, want %q", got, want)
 	}
 }

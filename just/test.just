@@ -348,8 +348,8 @@ spec-chdb:
 # in CI could see.
 #
 # The go test runs through go-test-fanout.mjs, which splits the packages its
-# FANOUT table names (./internal/api/prom) across
-# concurrent processes: libchdb runs one query at a time per process, so a
+# FANOUT table names (./internal/api/prom, ./internal/api/tempo,
+# ./internal/chsql) across concurrent processes balanced by measured time: libchdb runs one query at a time per process, so a
 # package's chDB suite is serial inside its own binary and its whole
 # wall-clock counts against the one -timeout (#3674). That -timeout is 15m:
 # internal/api/tempo's suite, about 460s on the probe runner, grew past 600s

@@ -265,14 +265,17 @@ jobs:
     # (#3674): a runner whose CPU is a contended ceiling rather than a fixed
     # allocation runs the suite past go test's alarm while it is
     # still making progress (every timeout dump shows the running test at
-    # 0-1s old, not a blocked goroutine). The runner's vCPUs are sized to
-    # the suite's real parallelism: go-test-fanout.mjs runs internal/api/prom
-    # as four partition processes beside one process for every other
-    # package, and that process's long chDB packages (internal/chsql,
-    # internal/solver, test/consumer-corpus, internal/api/loki) run as
-    # concurrent test binaries, so about eight libchdb sessions are busy at
-    # once. Eight dedicated vCPUs give each its own core; more would sit idle.
-    runs-on: ubicloud-standard-8
+    # 0-1s old, not a blocked goroutine). go-test-fanout.mjs splits
+    # internal/api/prom, internal/api/tempo and internal/chsql into
+    # PARTITION_PROCESSES processes balanced by each test's measured time
+    # (its FANOUT table records the measurements), beside one process for
+    # every other package, whose long chDB packages (internal/solver,
+    # test/consumer-corpus, internal/api/loki) run as concurrent test
+    # binaries. The runner gives each of those processes a vCPU of its own:
+    # on eight vCPUs the same processes all ended within about 100s of each
+    # other, 560-794s in, bound by the CPU rather than by their plans, and
+    # go-test-fanout.test.mjs holds the vCPU count to the process count.
+    runs-on: ubicloud-standard-16
     # The suite's own `-timeout 15m` (just/test.just's test-chdb) and the 3m
     # abort-reporting margin (test/regression/go_test_timeout_budget_test.go),
     # plus the work ahead of it: two capped checkout steps run to their 3m
