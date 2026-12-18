@@ -391,6 +391,12 @@ var stockKeyRenamedTables = map[string]string{
 // repeats left in it.
 const settingUseQueryConditionCache = "use_query_condition_cache"
 
+// settingEnableAdaptiveAggregator switches ClickHouse's adaptive aggregator
+// off on a sentinel whose plan it can take over under the server's memory
+// pressure at the moment, which earlier repeats and background merges move:
+// the same statement then peaks at a multiple of its usual memory (#4934).
+const settingEnableAdaptiveAggregator = "enable_adaptive_aggregator"
+
 // The sample slice the label-matcher sentinels read: one real, scrubbed
 // method value of sumMetric over the last five minutes before 12:30, a span
 // the captured day covers without a gap.
@@ -454,6 +460,7 @@ var Sentinels = []Sentinel{
 		WindowEnd:        time.Date(2026, 8, 18, 9, 10, 0, 0, time.UTC),
 		Step:             time.Minute,
 		BaselineHeadroom: histogramBaselineHeadroom,
+		QuerySettings:    map[string]any{settingEnableAdaptiveAggregator: 0},
 		NotOn: map[string]string{
 			"24.8": "the native classic-histogram grid this sentinel measures (chopt ts_grid_histogram) floors at 25.9; " +
 				"on 24.8 the fan-out lowering's collapsed-payload resource bound rejects this window by design (" +
