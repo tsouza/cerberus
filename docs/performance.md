@@ -337,6 +337,15 @@ every PR) to *broad* (corpus-wide, nightly).
    dispatched statement, minimum of three samples interleaved with the
    peer's, must take at most `maxPlanningPeerRatio` (4x) the peer's minimum.
 
+   The nightly corpus mounts the boot wiring's range-lowerer table
+   (`choptwire.RangeLowerers`), as `cmd/cerberus` does, so each sentinel
+   measures the plan production dispatches. A `perf-nightly.yml` dispatch
+   with `measure_ref` measures another ref's code with the dispatched
+   branch's harness, sentinels and bound file
+   (`perf-nightly-measure-ref.mjs`): that is how a bound is calibrated on the
+   previous release, and how a sentinel is shown to fail on the build it
+   exists to catch.
+
    A gating run makes one pass over the nightly corpus and asserts one
    max-of-5 round per sentinel. A calibration is a `perf-nightly.yml` dispatch
    with `calibrate` (and, to recalibrate only some sentinels,
