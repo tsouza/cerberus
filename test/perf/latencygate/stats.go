@@ -105,7 +105,9 @@ func bootstrapThreshold(logRatios []float64, center float64, seed string) float6
 	}
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(seed))
-	rng := rand.New(rand.NewPCG(h.Sum64(), uint64(len(residuals))))
+	// A seeded generator: the same pairs resample the same way on every run,
+	// so a report's thresholds are reproducible from its measurements.
+	rng := rand.New(rand.NewPCG(h.Sum64(), uint64(len(residuals)))) //nolint:gosec // a reproducible resample, not a secret
 	sample := make([]float64, len(residuals))
 	medians := make([]float64, bootstrapResamples)
 	for b := range medians {

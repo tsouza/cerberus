@@ -1129,6 +1129,115 @@
         "id": "e2e.startup-bench"
       },
       {
+        "lane_id": "latency-gate.latency-gate",
+        "context_name": "latency-gate",
+        "merge_required": false,
+        "release_required": false,
+        "binding_ids": [
+          "BINDING-ARCH-BREAKER-RESILIENCE-STATE-MACHINE",
+          "BINDING-ARCH-CANCELLATION-CLEANUP-PANIC",
+          "BINDING-ARCH-CAP-FILTER-LABEL-MATCHER",
+          "BINDING-ARCH-CAP-FILTER-LINE",
+          "BINDING-ARCH-CAP-FILTER-SPAN-ATTR",
+          "BINDING-ARCH-COMPUTE-FANOUT-CARDINALITY-RATCHET",
+          "BINDING-ARCH-COMPUTE-FANOUT-STATIC-LINT",
+          "BINDING-ARCH-CURSOR-TEARDOWN-CH-RECOVERY",
+          "BINDING-ARCH-FANOUT-BOUND-ALLOCATION-FLOOR",
+          "BINDING-ARCH-FANOUT-BOUND-CANCEL-KILL-ORDER",
+          "BINDING-ARCH-FANOUT-BOUND-CONCURRENCY-CAP",
+          "BINDING-ARCH-FANOUT-BOUND-DENIAL-BREAKER-NEUTRAL",
+          "BINDING-ARCH-FANOUT-BOUND-REAL-SERVER-KILL",
+          "BINDING-ARCH-HEAD-EMIT-ROUNDTRIP",
+          "BINDING-ARCH-HEAD-EMIT-STRUCTURAL",
+          "BINDING-ARCH-HEAD-LOWER-LOGQL",
+          "BINDING-ARCH-HEAD-LOWER-PROMQL",
+          "BINDING-ARCH-HEAD-LOWER-TRACEQL",
+          "BINDING-ARCH-HEAD-OPTIMIZE-PROPERTY",
+          "BINDING-ARCH-HEAD-OPTIMIZE-SNAPSHOT-PAIR",
+          "BINDING-ARCH-HEAD-OPTIMIZE-TERMINATION",
+          "BINDING-ARCH-HEAD-WIRE-LOGQL",
+          "BINDING-ARCH-HEAD-WIRE-PROMQL",
+          "BINDING-ARCH-HEAD-WIRE-TRACEQL",
+          "BINDING-ARCH-NO-CACHING-STATIC",
+          "BINDING-ARCH-NO-CACHING-WINDOW-TESTS",
+          "BINDING-ARCH-PERF-BASELINE-NIGHTLY-GATE",
+          "BINDING-ARCH-PERF-BASELINE-PRONG-ORDERING",
+          "BINDING-ARCH-STRICT-SCAN-CORPUS-DIFFERENTIAL",
+          "BINDING-ARCH-STRICT-SCAN-ENUM-RECONCILIATION",
+          "BINDING-LOGQL-LABEL-FORMAT-SPEC-FIXTURE",
+          "BINDING-LOGQL-LABEL-MATCHER-ANCHORING-SET-REWRITE",
+          "BINDING-LOGQL-LABEL-MATCHER-ANCHORING-SPEC",
+          "BINDING-LOGQL-LINE-FILTER-REGEX-SPEC",
+          "BINDING-LOGQL-PIPELINE-STAGE-ORDER-FILTER-THEN-LINE",
+          "BINDING-LOGQL-PIPELINE-STAGE-ORDER-UNPACK-FORMAT",
+          "BINDING-LOGQL-RANGE-AGGREGATION-REFERENCE",
+          "BINDING-LOGQL-STREAM-ROW-PARITY-EXEMPTION-REVIEW",
+          "BINDING-LOGQL-STRUCTURED-EXTRACTION-FIXTURE",
+          "BINDING-LOGQL-UNWRAP-FIXTURE",
+          "BINDING-PROMQL-LABEL-MATCHER-ANCHORING-SET-REWRITE",
+          "BINDING-PROMQL-LABEL-MATCHER-ANCHORING-SPEC",
+          "BINDING-PROMQL-LABEL-REPLACE-REJECTION-BOUNDARY",
+          "BINDING-PROMQL-RANGE-ALIGNMENT-SPEC",
+          "BINDING-SIGNAL-ADMISSION-CAPACITY-RECOVERY",
+          "BINDING-SIGNAL-ADMISSION-CH-CONN-TEARDOWN-BOUNDARY",
+          "BINDING-SIGNAL-ADMISSION-CROSS-HEAD-ISOLATION",
+          "BINDING-SIGNAL-ADMISSION-GRPC-TRANSPORT",
+          "BINDING-SIGNAL-ADMISSION-LOGQL-WIRING",
+          "BINDING-SIGNAL-ADMISSION-PROMQL-WIRING",
+          "BINDING-SIGNAL-ADMISSION-TAIL-CLOSE-SHAPE",
+          "BINDING-SIGNAL-ADMISSION-TAIL-INDEPENDENCE",
+          "BINDING-SIGNAL-ADMISSION-TRACEQL-GRPC-SERVER-ADMITS",
+          "BINDING-SIGNAL-ADMISSION-TRACEQL-GRPC-SERVER-WIRING",
+          "BINDING-SIGNAL-ADMISSION-TRACEQL-WIRING",
+          "BINDING-SIGNAL-LABEL-MATCHER-LOGQL",
+          "BINDING-SIGNAL-LABEL-MATCHER-PROMQL",
+          "BINDING-SIGNAL-LABEL-MATCHER-SET-REWRITE",
+          "BINDING-TRACEQL-ATTRIBUTE-SCOPE-UNSCOPED-COALESCE-SPEC",
+          "BINDING-TRACEQL-ORACLE-AUTHORITY-IN-PROCESS-REFERENCE",
+          "BINDING-TRACEQL-SELECT-PRESERVES-MATCH-SET-SPEC",
+          "BINDING-TRACEQL-SPAN-ATTRIBUTE-TYPE-COERCION-BOOL-DIFFERENTIAL",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COHORT-RECURSIVE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-COMPARE-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-EXEMPLARS-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-HISTOGRAM-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-INSTANT-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-NESTED-SET-ROOT-BEFORE-SPAN-SPEC",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-NESTED-SET-SPEC",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-PER-TRACE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-QUANTILE-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-RECURSIVE-ARM-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-ROOT-NAME-LOOKUP-SPEC",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-STRUCTURAL-CHILD-SPEC",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-STRUCTURAL-DESCENDANT-SPEC",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-STRUCTURAL-PARENT-BEFORE-SPAN-SPEC",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-TRACE-DURATION-LOOKUP-SPEC",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-METRICS-TRACE-DURATION-MEMBERSHIP-SPEC",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-COHORT-RECURSIVE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-DRAIN-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-NESTED-SET-SPEC",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-PARTNERS-HANDLER",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-PER-TRACE-EMIT",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-ROOT-BEFORE-START-SPEC",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-ROOT-OUTSIDE-WINDOW-SPEC",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-STRUCTURAL-ANCESTOR-SPEC",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-STRUCTURAL-NEGATED-ROOT-SPEC",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-STRUCTURAL-NEGATED-SPEC",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-STRUCTURAL-PARENT-SPEC",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-STRUCTURE-TAB-SPEC",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-TRACE-ENDS-AFTER-END-SPEC",
+          "BINDING-TRACEQL-STATEMENT-WINDOW-SEARCH-TRACE-LONGER-THAN-LOOKBACK-SPEC",
+          "BINDING-TRACEQL-STRUCTURAL-CHILD-SPEC",
+          "BINDING-TRACEQL-STRUCTURAL-DESCENDANT-SPEC",
+          "BINDING-TRACEQL-TRACE-SCOPED-COUNT-SPEC",
+          "BINDING-TRACEQL-TYPED-ATTRIBUTE-COERCION-BOUNDARY-SPEC"
+        ],
+        "id": "latency-gate.latency-gate"
+      },
+      {
         "lane_id": "performance.benchmark",
         "context_name": "benchstat diff (baseline vs ref)",
         "merge_required": false,
@@ -2369,6 +2478,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -2457,6 +2572,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -2541,6 +2662,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -2812,6 +2939,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -3030,6 +3163,12 @@
             {
               "lane_id": "e2e.startup-bench",
               "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -3400,6 +3539,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -3537,6 +3682,12 @@
             {
               "lane_id": "e2e.startup-bench",
               "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -3682,6 +3833,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -3823,6 +3980,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -3958,6 +4121,12 @@
             {
               "lane_id": "e2e.startup-bench",
               "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -4132,6 +4301,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -4244,6 +4419,12 @@
             {
               "lane_id": "e2e.startup-bench",
               "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -4415,6 +4596,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -4524,6 +4711,12 @@
             {
               "lane_id": "e2e.startup-bench",
               "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -4694,6 +4887,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -4769,6 +4968,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -4950,6 +5155,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -5038,6 +5249,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -5122,6 +5339,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -5339,6 +5562,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -5427,6 +5656,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -5542,6 +5777,12 @@
             {
               "lane_id": "e2e.startup-bench",
               "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -5746,6 +5987,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -5866,6 +6113,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -6002,6 +6255,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -6242,6 +6501,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -6359,6 +6624,12 @@
             {
               "lane_id": "e2e.startup-bench",
               "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -6862,6 +7133,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "perf-nightly-selfcheck.perf-nightly-selfcheck",
               "context_name": "perf-nightly-selfcheck (",
               "merge_required": false,
@@ -6979,6 +7256,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -7653,6 +7936,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -8107,6 +8396,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -8373,6 +8668,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "perf-nightly.classic-histogram-report",
               "context_name": "perf-nightly",
               "merge_required": false,
@@ -8475,6 +8776,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -8631,6 +8938,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -8980,6 +9293,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -9064,6 +9383,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -9479,6 +9804,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -9730,6 +10061,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -9818,6 +10155,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -9902,6 +10245,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -10506,6 +10855,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "perf-nightly.classic-histogram-report",
               "context_name": "perf-nightly",
               "merge_required": false,
@@ -10608,6 +10963,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -10820,6 +11181,12 @@
             {
               "lane_id": "e2e.startup-bench",
               "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -11552,6 +11919,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -12061,6 +12434,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -12196,6 +12575,12 @@
             {
               "lane_id": "e2e.startup-bench",
               "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -12339,6 +12724,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -12474,6 +12865,12 @@
             {
               "lane_id": "e2e.startup-bench",
               "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -12623,6 +13020,12 @@
             {
               "lane_id": "e2e.startup-bench",
               "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -12788,6 +13191,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -12933,6 +13342,12 @@
             {
               "lane_id": "e2e.startup-bench",
               "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -13092,6 +13507,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -13247,6 +13668,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -13396,6 +13823,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -13541,6 +13974,12 @@
             {
               "lane_id": "e2e.startup-bench",
               "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -13896,6 +14335,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -13980,6 +14425,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -14104,6 +14555,12 @@
             {
               "lane_id": "e2e.startup-bench",
               "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -15095,6 +15552,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -15288,6 +15751,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -15865,6 +16334,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -16033,6 +16508,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -16341,6 +16822,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -16482,6 +16969,12 @@
             {
               "lane_id": "e2e.startup-bench",
               "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -16634,6 +17127,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -16775,6 +17274,12 @@
             {
               "lane_id": "e2e.startup-bench",
               "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -16927,6 +17432,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -17075,6 +17586,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -17216,6 +17733,12 @@
             {
               "lane_id": "e2e.startup-bench",
               "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -17368,6 +17891,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -17516,6 +18045,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -17610,6 +18145,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -17694,6 +18235,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -17833,6 +18380,12 @@
             {
               "lane_id": "e2e.startup-bench",
               "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -17985,6 +18538,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -18130,6 +18689,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -18224,6 +18789,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -18308,6 +18879,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -18400,6 +18977,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -18484,6 +19067,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -18576,6 +19165,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -18660,6 +19255,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -18787,6 +19388,12 @@
             {
               "lane_id": "e2e.startup-bench",
               "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -18951,6 +19558,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -19041,6 +19654,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -19187,6 +19806,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -19320,6 +19945,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -19426,6 +20057,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -19510,6 +20147,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -19602,6 +20245,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -19686,6 +20335,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -19778,6 +20433,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -19862,6 +20523,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -19954,6 +20621,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -20042,6 +20715,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -20126,6 +20805,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -20369,6 +21054,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -20510,6 +21201,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -20749,6 +21446,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -21122,6 +21825,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },

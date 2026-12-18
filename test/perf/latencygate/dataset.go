@@ -211,7 +211,7 @@ func (d Dataset) strings(ctx context.Context, query string, args ...any) ([]stri
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []string
 	for rows.Next() {
 		var s string
