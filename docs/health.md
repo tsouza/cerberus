@@ -199,8 +199,8 @@ The Prometheus and Loki
 byte-for-byte and stay faithful; cerberus's own metadata lives here at the
 top level instead.
 
-An authenticated `/info` request returns `200 OK` even when `/readyz`
-reports a dependency failure. Readiness is reported in the response body
+Unlike `/readyz`, `/info` returns `200 OK` to every request it serves,
+including when `/readyz` reports a dependency failure. Readiness is reported in the response body
 (`ready` and `clickhouse`), so a client can read the fingerprint of
 an unready process. Every field that describes something the process can
 change while it runs is read on each request — the connection state through

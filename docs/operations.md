@@ -814,8 +814,16 @@ See [configuration](configuration.md) for environment overrides and
 
 ## Security posture
 
-Authentication is disabled by default. Restrict network access to trusted
-callers or an authenticating proxy. With client authentication enabled,
+Authentication is disabled by default. Without it, every route on the
+listener answers any caller that can reach the port: restrict network
+access to trusted callers or an authenticating proxy, with a
+`NetworkPolicy` (or security group) that lets only that proxy dial the
+port. The chart's `ingress.enabled=true` publishes the port
+unauthenticated unless its annotations configure authentication. With
+client authentication enabled, an ingress or proxy that terminates TLS
+does not forward the caller's certificate, so every protected request
+through it answers 401: use TLS passthrough to reach Cerberus directly.
+With client authentication enabled,
 only GET and HEAD on `/healthz` and `/readyz` are public over HTTPS.
 Readiness exposes dependency status. Restrict access to probes at the
 network boundary. All other endpoints, including `/info`, `/metrics`,
