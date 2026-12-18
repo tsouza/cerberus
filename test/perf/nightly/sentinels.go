@@ -164,17 +164,20 @@ const queryRangePath = "/api/v1/query_range"
 
 // The classic range sentinels' slice of the sample: one real, scrubbed
 // http_route of histogramMetric, which carries 498 of the sample's 3,677
-// histogram series, over the half hour from 09:05 at a one-minute step.
-// The window is as wide as v1.25.0 answers the topk shape over this route:
-// over the full hour its range-window fanout (about 3.9M rows, the route's
-// bucket samples times the five steps each [5m] window spans) passes the
-// 2.8M-row bound it refuses at (chsql's maxRateWindowFanoutRows), and over
-// the half hour it is about 2.1M.
+// histogram series, over the quarter hour from 09:05 at a one-minute step.
+// The window is sized by what v1.25.0 does with the topk shape over this
+// route. Over the full hour its range-window fanout (about 3.9M rows, the
+// route's bucket samples times the five steps each [5m] window spans) passes
+// the 2.8M-row bound it refuses at (chsql's maxRateWindowFanoutRows). Over
+// the half hour it answers, at a peak of 713M-889M bytes across four runners'
+// five rounds each per line (25.9, 26.8, 26.9): so close to the 1 GiB cap
+// that the committed ceiling clamps to the cap-relative one and no headroom
+// is left above the noise. The quarter hour keeps both prongs live.
 const scrubbedHistogramRoute = "scrubbed-d6ebec5ffeda"
 
 var (
 	classicRangeWindowStart = time.Date(2026, 8, 18, 9, 5, 0, 0, time.UTC)
-	classicRangeWindowEnd   = time.Date(2026, 8, 18, 9, 35, 0, 0, time.UTC)
+	classicRangeWindowEnd   = time.Date(2026, 8, 18, 9, 20, 0, 0, time.UTC)
 )
 
 // classicTopKKeepsEverySeries is the K of the topk-by-le sentinel: at or
