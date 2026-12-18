@@ -148,9 +148,15 @@ func TestLatencyGate(t *testing.T) {
 	if err := ddl.ApplyWithConfig(ctx, conn, ddl.Config{Database: gateDatabase}, []ddl.Signal{ddl.Metrics, ddl.Logs, ddl.Traces}); err != nil {
 		t.Fatalf("apply the DDL: %v", err)
 	}
+	// Each build's user reads nothing from ClickHouse's query cache and
+	// writes nothing into it: the result_cache feature stamps
+	// use_query_cache=1 on a closed window, which every gate window is, and a
+	// timed request served from the cache would measure the cache instead
+	// of the shape. Neither build sets either of these two settings itself.
 	for _, user := range []string{baseUser, headUser} {
 		for _, stmt := range []string{
-			"CREATE USER " + user + " IDENTIFIED BY '" + gatePassword + "'",
+			"CREATE USER " + user + " IDENTIFIED BY '" + gatePassword + "' " +
+				"SETTINGS enable_reads_from_query_cache = 0, enable_writes_to_query_cache = 0",
 			"GRANT CURRENT GRANTS ON *.* TO " + user,
 		} {
 			if err := conn.Exec(ctx, stmt); err != nil {

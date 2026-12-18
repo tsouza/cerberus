@@ -198,14 +198,15 @@ func logqlRequest(c *spec.Case, label string) (string, url.Values, error) {
 }
 
 // seedSpanStep is the step a TraceQL metrics fixture with no metrics window
-// is requested at, over the span its seed's timestamps cover.
+// is requested at, over the span its seed's timestamps cover, and the
+// granularity of that span.
 const seedSpanStep = time.Minute
 
 // seedTimestamp matches a timestamp literal in a seed script.
 var seedTimestamp = regexp.MustCompile(`toDateTime64\('([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})`)
 
-// seedSpan is the window a TraceQL metrics fixture with no metrics_window
-// section is requested over: from the minute of its seed's earliest
+// seedSpan is the window a TraceQL fixture naming no window of its own is
+// requested over: from the minute of its seed's earliest
 // timestamp literal to one seedSpanStep past the minute of its latest, or
 // the first seedSpanStep of the Unix epoch, the timestamp a seed row without
 // one is backfilled with (internal/testsql), when the seed writes none.
@@ -232,8 +233,9 @@ func seedSpan(c *spec.Case) (time.Time, time.Time, error) {
 
 // traceqlRequest is the Tempo API request a TraceQL fixture's lowering
 // corresponds to (internal/traceql/lower_test.go): a metrics query over the
-// fixture's metrics window (its seed's span when it names none), and a search with its search window and trace
-// limit, each only when the fixture names one.
+// fixture's metrics window, and a search over its search window with its
+// trace limit when it names one; a fixture naming no window is requested
+// over its seed's span.
 func traceqlRequest(c *spec.Case, label string) (string, url.Values, error) {
 	query, ok := c.Section("query.traceql")
 	if !ok {
@@ -266,12 +268,19 @@ func traceqlRequest(c *spec.Case, label string) (string, url.Values, error) {
 		}, nil
 	}
 	params := url.Values{"q": {isolated}}
-	if start, end, ok, err := c.SearchWindow(); err != nil {
+	start, end, ok, err := c.SearchWindow()
+	if err != nil {
 		return "", nil, err
-	} else if ok {
-		params.Set("start", seconds(start))
-		params.Set("end", seconds(end))
 	}
+	if !ok {
+		// A windowless search reads only the most recent hour, which no
+		// seed is in: the search covers the seed's span instead.
+		if start, end, err = seedSpan(c); err != nil {
+			return "", nil, err
+		}
+	}
+	params.Set("start", seconds(start))
+	params.Set("end", seconds(end))
 	if n, ok, err := c.SearchLimit(); err != nil {
 		return "", nil, err
 	} else if ok {
