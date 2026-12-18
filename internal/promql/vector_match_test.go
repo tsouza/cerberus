@@ -228,13 +228,10 @@ func TestLower_VectorMatch_Cardinality(t *testing.T) {
 		// result label set — every label but the include label `env` —
 		// the series sharing one (#4802). `group_left` lets a match group
 		// hold many left series; it never lets two of them produce one
-		// result.
-		if n := strings.Count(sql, seriesCountSQL); n != 1 {
-			t.Errorf("series count appears %d times, want 1 (the \"one\" side); got:\n%s", n, sql)
-		}
-		const manyCountSQL = "(uniqUpToIf(1)(mapSort(`Attributes`), mapContains(`Attributes`, ?)) + toUInt64(countIf(NOT mapContains(`Attributes`, ?)) > 0)) AS `_join_n`"
-		if !strings.Contains(sql, manyCountSQL) {
-			t.Errorf("expected the left side's result-label-set count %q; got:\n%s", manyCountSQL, sql)
+		// result. Each side counts its group's distinct label sets alike;
+		// their GROUP BYs tell the groups apart.
+		if n := strings.Count(sql, seriesCountSQL); n != 2 {
+			t.Errorf("series count appears %d times, want 2 (the \"one\" side and the \"many\" side); got:\n%s", n, sql)
 		}
 		const resultIdentitySQL = "GROUP BY if(mapContains(`Attributes`, ?), mapSort(mapFilter((k, v) -> NOT (k IN (?)), `Attributes`)), mapSort(`Attributes`)))) AS L"
 		if !strings.Contains(sql, resultIdentitySQL) {
