@@ -112,8 +112,10 @@ type Client struct {
 
 // NewChDB opens an ephemeral chDB session bound to t's lifetime and
 // returns a Client that satisfies the prom / loki / tempo Querier
-// interfaces. Each test gets an isolated session — there is no
-// process-wide shared state.
+// interfaces. chdb-go shares one catalog across the process (see Seed), so
+// when t ends the Client drops every table its Seed calls created before it
+// closes the session: a later test in the same process sees none of them,
+// whichever tests ran before it.
 //
 // A test that asserts a rejection followed by a success on the SAME
 // session (the guard tests, which raise through throwIf) does not need
@@ -140,11 +142,19 @@ func NewChDB(t testing.TB) *Client {
 	if err != nil {
 		t.Fatalf("chclienttest: open chdb: %v", err)
 	}
-	t.Cleanup(func() { _ = db.Close() })
+	c := &Client{db: db}
+	t.Cleanup(func() {
+		for _, table := range testsql.SeedCreatedTables(c.seedDDL) {
+			if _, err := db.Exec("DROP TABLE IF EXISTS " + table); err != nil {
+				t.Errorf("chclienttest: drop seeded table %s: %v", table, err)
+			}
+		}
+		_ = db.Close()
+	})
 	if err := db.Ping(); err != nil {
 		t.Fatalf("chclienttest: ping chdb: %v", err)
 	}
-	return &Client{db: db}
+	return c
 }
 
 // NewChDBWithError returns a Client whose Querier methods all return
@@ -185,10 +195,11 @@ func (c *Client) queryContext(ctx context.Context, queryText string, args ...any
 // Cross-test isolation: chdb-go shares one engine across a process, so
 // CREATE TABLE statements from a prior test would collide with this
 // one's seed (chdb-go v1.11.0 has no `:memory:` flavour that resets
-// per-Open — every connection lands in the same shared catalog). The
-// seed-applier therefore promotes bare `CREATE TABLE` to `CREATE OR
-// REPLACE TABLE` so each test's setup is idempotent against whatever
-// the prior test left behind. Authors who want the upstream semantics
+// per-Open — every connection lands in the same shared catalog). NewChDB
+// drops the tables a Client's seeds created when its test ends, and the
+// seed-applier also promotes bare `CREATE TABLE` to `CREATE OR REPLACE
+// TABLE` so each test's setup is idempotent against a table created
+// outside Seed. Authors who want the upstream semantics
 // can opt out by writing `CREATE OR REPLACE TABLE` / `CREATE TABLE IF
 // NOT EXISTS` themselves — the rewrite only fires on the bare form.
 func (c *Client) Seed(t testing.TB, ddl string) {
