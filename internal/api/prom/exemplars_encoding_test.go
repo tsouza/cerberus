@@ -179,9 +179,11 @@ func TestTimestampSeconds_MatchesPrometheusMarshalTimestamp(t *testing.T) {
 	}
 	for _, n := range ns {
 		ts := time.Unix(0, n)
-		ms := ts.UnixMilli()
-		if n >= 0 && ms != n/nsPerMs {
-			t.Fatalf("ns %d: millisecond %d, upstream's truncation gives %d", n, ms, n/nsPerMs)
+		// Upstream's convertTimeStamp for an OTLP (unsigned) time; the
+		// floor below zero, where upstream has no ingest path.
+		ms := n / nsPerMs
+		if n < 0 && n%nsPerMs != 0 {
+			ms--
 		}
 		want := jsoniter.NewStream(jsoniter.ConfigCompatibleWithStandardLibrary, nil, 0)
 		jsonutil.MarshalTimestamp(ms, want)
@@ -224,5 +226,43 @@ func TestGroupExemplars_OneExemplarPerMillisecond(t *testing.T) {
 	}
 	if want := []string{"1717999199.001", "1717999199.002"}; !slices.Equal(got, want) {
 		t.Fatalf("exemplar timestamps = %v; want %v", got, want)
+	}
+}
+
+// TestGroupExemplars_ValueIdentityFollowsUpstreamEquals pins the value half
+// of exemplar identity to upstream's exemplar.Equals, which compares values
+// with ==: 0 and -0 are one exemplar, and NaN equals nothing, so two NaN
+// exemplars in one millisecond are two, while one NaN row read twice (two
+// overlapping selectors) is still one.
+func TestGroupExemplars_ValueIdentityFollowsUpstreamEquals(t *testing.T) {
+	t.Parallel()
+
+	base := time.Unix(1717999199, 0)
+	row := func(v float64, offset time.Duration) chclient.ExemplarRow {
+		return chclient.ExemplarRow{MetricName: "requests_total", Timestamp: base.Add(offset), Value: v, TraceID: "abc123", SpanID: "def456"}
+	}
+	for _, tc := range []struct {
+		name string
+		rows []chclient.ExemplarRow
+		want []string
+	}{
+		{"zero and negative zero", []chclient.ExemplarRow{row(0, 0), row(math.Copysign(0, -1), 300*time.Nanosecond)}, []string{"0"}},
+		{"two NaN exemplars", []chclient.ExemplarRow{row(math.NaN(), 0), row(math.NaN(), 300*time.Nanosecond)}, []string{"NaN", "NaN"}},
+		{"one NaN row read twice", []chclient.ExemplarRow{row(math.NaN(), 0), row(math.NaN(), 0)}, []string{"NaN"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			series := groupExemplars(tc.rows)
+			if len(series) != 1 {
+				t.Fatalf("len(series) = %d; want 1", len(series))
+			}
+			var got []string
+			for _, ex := range series[0].Exemplars {
+				got = append(got, ex.Value)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("exemplar values = %v; want %v", got, tc.want)
+			}
+		})
 	}
 }

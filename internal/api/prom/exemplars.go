@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -405,16 +406,28 @@ func groupExemplars(rows []chclient.ExemplarRow) []ExemplarSeries {
 	return out
 }
 
-// exemplarKey is an exemplar's identity within its series: its
-// millisecond timestamp, its value, and the projected label set
-// (trace_id / span_id included) — the fields upstream's exemplar.Equals
-// compares. Upstream stores exemplar time in milliseconds, so two rows
-// a few hundred nanoseconds apart are one exemplar there, and here they
-// would otherwise reach the wire as two identical entries.
+// exemplarKey is an exemplar's identity within its series, as upstream's
+// exemplar.Equals decides it: the wire (millisecond) timestamp, the value
+// compared with ==, and the projected label set (trace_id / span_id
+// included). Two rows inside one millisecond with the same value and
+// labels are one exemplar upstream, which stores milliseconds.
+//
+// == makes 0 and -0 one value, so the key spells both "0". NaN equals
+// nothing, so upstream keeps every NaN exemplar it is sent; the key
+// adds the row's nanoseconds for a NaN value, which still collapses one
+// row read twice by overlapping selectors.
 func exemplarKey(r chclient.ExemplarRow, ex Exemplar) string {
-	return strconv.FormatInt(r.Timestamp.UnixMilli(), 10) + " " +
-		strconv.FormatFloat(r.Value, 'g', -1, 64) + " " +
+	value := r.Value
+	if value == 0 {
+		value = 0 // -0 == 0
+	}
+	key := ex.Timestamp.String() + " " +
+		strconv.FormatFloat(value, 'g', -1, 64) + " " +
 		format.CanonicalKey(ex.Labels)
+	if math.IsNaN(value) {
+		key += " " + strconv.FormatInt(r.Timestamp.UnixNano(), 10)
+	}
+	return key
 }
 
 // projectExemplar shapes one row into a wire-format Exemplar. The
