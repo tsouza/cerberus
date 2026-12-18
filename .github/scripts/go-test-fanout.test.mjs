@@ -284,9 +284,15 @@ test('every FANOUT package plans each process inside two thirds of the test-chdb
 
 test('FANOUT splits PARTITION_PROCESSES, one per probe vCPU, the way whose slowest process plans the least', () => {
   const workflow = readFileSync(new URL('../workflows/chdb.yml', import.meta.url), 'utf8');
-  const probe = workflow.match(/^ {2}probe:\n(?: {4}.*\n|\s*\n)*? {4}runs-on: ubicloud-standard-(\d+)$/m);
-  assert.ok(probe, 'chdb.yml probe names no ubicloud-standard runner');
-  assert.equal(PARTITION_PROCESSES + 1, Number(probe[1]), 'one vCPU per partition process and one for every other package');
+  // The probe job's own lines: from `  probe:` to the next job key.
+  const lines = workflow.split('\n');
+  const start = lines.indexOf('  probe:');
+  assert.ok(start >= 0, 'chdb.yml has no probe job');
+  const end = lines.findIndex((line, i) => i > start && /^ {2}\S/.test(line));
+  const runner = lines.slice(start, end < 0 ? undefined : end).find((line) => line.startsWith('    runs-on: ubicloud-standard-'));
+  assert.ok(runner, 'chdb.yml probe names no ubicloud-standard runner');
+  const vcpus = Number(runner.slice('    runs-on: ubicloud-standard-'.length));
+  assert.equal(PARTITION_PROCESSES + 1, vcpus, 'one vCPU per partition process and one for every other package');
   const entries = Object.entries(FANOUT);
   assert.equal(entries.reduce((sum, [, e]) => sum + e.processes, 0), PARTITION_PROCESSES);
   const minProcesses = 2;
