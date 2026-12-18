@@ -496,10 +496,11 @@ func TestApplySortedSlabOverTimeMemoryBound_NestedStampsMaxBlockSize(t *testing.
 	}
 }
 
-// TestApplyVectorJoinAnalyzerRewritesOff_VectorJoinStampsOff — a plan carrying a
-// vector-vector join gets optimize_and_compare_chain=0, wherever the join
-// sits: at the root, or inside a scalar-binding subtree chplan.Walk does not
-// follow.
+// TestApplyVectorJoinAnalyzerRewritesOff_VectorJoinStampsOff — with the
+// feature on, a plan carrying a vector-vector join gets
+// optimize_and_compare_chain=0 and optimize_extract_common_expressions=0,
+// wherever the join sits: at the root, or inside a scalar-binding subtree
+// chplan.Walk does not follow.
 func TestApplyVectorJoinAnalyzerRewritesOff_VectorJoinStampsOff(t *testing.T) {
 	join := &chplan.VectorJoin{Left: &chplan.Scan{Table: "otel_metrics_sum"}, Right: &chplan.Scan{Table: "otel_metrics_gauge"}}
 	nested := &chplan.Project{
@@ -507,7 +508,7 @@ func TestApplyVectorJoinAnalyzerRewritesOff_VectorJoinStampsOff(t *testing.T) {
 		Projections: []chplan.Projection{{Expr: &chplan.ScalarSubquery{Input: join}, Alias: "Value"}},
 	}
 	for name, plan := range map[string]chplan.Node{"root": join, "nested": nested} {
-		ctx := applyVectorJoinAnalyzerRewritesOff(context.Background(), shapeOf(plan))
+		ctx := applyVectorJoinAnalyzerRewritesOff(context.Background(), shapeOf(plan), true)
 		for _, setting := range []string{settingOptimizeAndCompareChain, settingOptimizeExtractCommonExpressions} {
 			if got := settingValue(ctx, setting); got != 0 {
 				t.Errorf("%s: %s = %v; want 0", name, setting, got)
@@ -524,12 +525,38 @@ func TestApplyVectorJoinAnalyzerRewritesOff_NoVectorJoinStampsNothing(t *testing
 		"scan":            &chplan.RangeWindow{Input: &chplan.Scan{Table: "otel_metrics_sum"}},
 		"structural join": &chplan.StructuralJoin{},
 	} {
-		ctx := applyVectorJoinAnalyzerRewritesOff(context.Background(), shapeOf(plan))
+		ctx := applyVectorJoinAnalyzerRewritesOff(context.Background(), shapeOf(plan), true)
 		for _, setting := range []string{settingOptimizeAndCompareChain, settingOptimizeExtractCommonExpressions} {
 			if got := settingValue(ctx, setting); got != nil {
 				t.Errorf("%s: %s = %v; want absent", name, setting, got)
 			}
 		}
+	}
+}
+
+// TestApplyVectorJoinAnalyzerRewritesOff_DisabledStampsNothing — with the
+// feature off (a server below 25.2, or an operator listing without it), a
+// vector-vector join keeps ClickHouse's default rewrites: an older server
+// does not know either setting's name.
+func TestApplyVectorJoinAnalyzerRewritesOff_DisabledStampsNothing(t *testing.T) {
+	join := &chplan.VectorJoin{Left: &chplan.Scan{Table: "otel_metrics_sum"}, Right: &chplan.Scan{Table: "otel_metrics_gauge"}}
+	ctx := applyVectorJoinAnalyzerRewritesOff(context.Background(), shapeOf(join), false)
+	for _, setting := range []string{settingOptimizeAndCompareChain, settingOptimizeExtractCommonExpressions} {
+		if got := settingValue(ctx, setting); got != nil {
+			t.Errorf("%s = %v; want absent", setting, got)
+		}
+	}
+}
+
+// TestSettingsRulesEnabledOpts_ReportsVectorJoinAnalyzerRewritesOff pins the
+// rule's id in the enabled-opts the corpus reconciler records.
+func TestSettingsRulesEnabledOpts_ReportsVectorJoinAnalyzerRewritesOff(t *testing.T) {
+	const id = "vector_join_analyzer_rewrites_off"
+	if got := (SettingsRules{VectorJoinAnalyzerRewritesOff: true}).enabledOpts(); !slices.Contains(got, id) {
+		t.Errorf("enabledOpts() = %v; want it to contain %q", got, id)
+	}
+	if got := (SettingsRules{}).enabledOpts(); slices.Contains(got, id) {
+		t.Errorf("zero SettingsRules enabledOpts() = %v; want no %q", got, id)
 	}
 }
 

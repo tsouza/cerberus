@@ -2466,6 +2466,33 @@ const (
 	// Result-equivalent. Refusing servers below the minimum supported
 	// version (26.3) deletes this feature (https://github.com/tsouza/cerberus/issues/4451).
 	FeatureMergePlanFilters = "merge_plan_filters"
+
+	// FeatureVectorJoinAnalyzerRewritesOff stamps optimize_and_compare_chain=0
+	// and optimize_extract_common_expressions=0 on a plan carrying a
+	// vector-vector join (a PromQL or LogQL binary operator between two
+	// vectors), so the analyzer skips its AND-chain comparison rewrite and its
+	// extraction of an expression common to every disjunct of an OR.
+	//
+	// Both rewrites key the operands they inspect by query-tree hash, and the
+	// hash of a column a join reads from a subquery covers that subquery's
+	// whole tree. The join's ON clause and the WHERE above it compare the two
+	// operand subqueries' columns, and the duplicate-series guard's ON clause
+	// is a disjunction, so on a small vector match that hashing is up to a
+	// fifth of the statement's ClickHouse CPU
+	// (https://github.com/tsouza/cerberus/issues/4925). Neither rewrite has
+	// anything to add there: the join compares the two sides' columns with
+	// each other and with no constant, and each operand's window bounds
+	// compare its own columns with constants inside its own subquery.
+	//
+	// It is RESULT-EQUIVALENT: the AND-chain rewrite only adds comparisons an
+	// AND already implies, and the extraction only factors a disjunction into
+	// an equivalent conjunction.
+	//
+	// MinVersion is 25.2, the first release carrying optimize_and_compare_chain
+	// (optimize_extract_common_expressions arrives in 24.12); an older server
+	// rejects the names. AutoSelect is true: the stamp only turns off two
+	// analyzer rewrites on the plans they cost CPU on.
+	FeatureVectorJoinAnalyzerRewritesOff = "vector_join_analyzer_rewrites_off"
 )
 
 // searchDrainScalarAutoRange is the release lines on which a bounded
@@ -3229,6 +3256,16 @@ var registry = []Feature{
 		Doc: "stamp query_plan_merge_filters=1 on a plan whose LogQL per-row stage leaves a filter on a value it " +
 			"computes above the scan's scope, such as an unwrap's, so that filter reaches the table's PREWHERE " +
 			"(result-equivalent; auto picks it on server >= 24.7 and < 24.11, the releases that have the setting off by default)",
+	},
+	{
+		ID:          FeatureVectorJoinAnalyzerRewritesOff,
+		MinVersion:  Version{Major: 25, Minor: 2},
+		Stability:   Stable,
+		AutoSelect:  true,
+		SettingOnly: true,
+		Doc: "stamp optimize_and_compare_chain=0 and optimize_extract_common_expressions=0 on a plan carrying a " +
+			"vector-vector join, so the analyzer does not hash both operand subqueries for every comparison and " +
+			"disjunct of the join's ON and WHERE clauses (result-equivalent, server >= 25.2 -- #4925)",
 	},
 }
 

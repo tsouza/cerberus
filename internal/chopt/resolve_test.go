@@ -155,7 +155,7 @@ func TestResolve_Auto_EnablesAutoSelectByVersion(t *testing.T) {
 	assertSet(t, set, FeatureExpHistogramTwoLevel, FeatureAggregationInOrder, FeatureLagInFrameAdjacency,
 		FeatureTSGridRange, FeatureTSGridIncrease, FeatureTSGridResample, FeatureTSGridResets, FeatureTSGridDelta,
 		FeatureTSGridDeriv, FeatureTSGridPredictLinear, FeatureTSGridRecollapse,
-		FeatureTSGridHistogram, FeatureTSGridIrate, FeatureTSGridIdelta, FeatureResultCache, FeatureMoveToPrewhere)
+		FeatureTSGridHistogram, FeatureTSGridIrate, FeatureTSGridIdelta, FeatureResultCache, FeatureMoveToPrewhere, FeatureVectorJoinAnalyzerRewritesOff)
 	if set.Has(FeatureColumnarResultDecode) {
 		t.Errorf("auto on 25.9 enabled %q; want it off (opt-in only)", FeatureColumnarResultDecode)
 	}
@@ -172,7 +172,7 @@ func TestResolve_Auto_NativeAggregatesOffBelow259(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	assertSet(t, set, FeatureExpHistogramTwoLevel, FeatureMoveToPrewhere, FeatureAggregationInOrder, FeatureLagInFrameAdjacency, FeatureResultCache)
+	assertSet(t, set, FeatureExpHistogramTwoLevel, FeatureMoveToPrewhere, FeatureAggregationInOrder, FeatureLagInFrameAdjacency, FeatureResultCache, FeatureVectorJoinAnalyzerRewritesOff)
 	for _, off := range []string{
 		FeatureTSGridRange, FeatureTSGridIncrease, FeatureTSGridResample, FeatureTSGridChanges, FeatureTSGridResets,
 		FeatureTSGridDeriv, FeatureTSGridPredictLinear, FeatureTSGridRecollapse,
@@ -192,7 +192,7 @@ func TestResolve_Auto_EmptySelectionDefaultsToAuto(t *testing.T) {
 	assertSet(t, set, FeatureExpHistogramTwoLevel, FeatureMoveToPrewhere, FeatureAggregationInOrder, FeatureLagInFrameAdjacency,
 		FeatureTSGridRange, FeatureTSGridIncrease, FeatureTSGridResample, FeatureTSGridResets, FeatureTSGridDelta,
 		FeatureTSGridDeriv, FeatureTSGridPredictLinear, FeatureTSGridRecollapse,
-		FeatureTSGridHistogram, FeatureTSGridIrate, FeatureTSGridIdelta, FeatureResultCache)
+		FeatureTSGridHistogram, FeatureTSGridIrate, FeatureTSGridIdelta, FeatureResultCache, FeatureVectorJoinAnalyzerRewritesOff)
 	if set.Has(FeatureTSGridChanges) {
 		t.Errorf("empty-selection-defaults-to-auto enabled %q; want it off (opt-in only, #1721)", FeatureTSGridChanges)
 	}
@@ -226,19 +226,19 @@ func TestResolve_Auto_VersionBoundaries(t *testing.T) {
 		{
 			name:       "25.3 meets condition_cache's floor on a known-unsafe build, no native aggregates",
 			server:     v(25, 3),
-			want:       []string{FeatureExpHistogramTwoLevel, FeatureMoveToPrewhere, FeatureAggregationInOrder, FeatureLagInFrameAdjacency, FeatureResultCache},
+			want:       []string{FeatureExpHistogramTwoLevel, FeatureMoveToPrewhere, FeatureAggregationInOrder, FeatureLagInFrameAdjacency, FeatureResultCache, FeatureVectorJoinAnalyzerRewritesOff},
 			wantWarned: []string{FeatureConditionCache},
 		},
 		{
 			name:       "25.6 below the 25.9 native floor (closed-window aggregates)",
 			server:     v(25, 6),
-			want:       []string{FeatureExpHistogramTwoLevel, FeatureMoveToPrewhere, FeatureAggregationInOrder, FeatureLagInFrameAdjacency, FeatureResultCache},
+			want:       []string{FeatureExpHistogramTwoLevel, FeatureMoveToPrewhere, FeatureAggregationInOrder, FeatureLagInFrameAdjacency, FeatureResultCache, FeatureVectorJoinAnalyzerRewritesOff},
 			wantWarned: []string{FeatureConditionCache},
 		},
 		{
 			name:       "25.8 still below the 25.9 native floor",
 			server:     v(25, 8),
-			want:       []string{FeatureExpHistogramTwoLevel, FeatureMoveToPrewhere, FeatureAggregationInOrder, FeatureLagInFrameAdjacency, FeatureResultCache},
+			want:       []string{FeatureExpHistogramTwoLevel, FeatureMoveToPrewhere, FeatureAggregationInOrder, FeatureLagInFrameAdjacency, FeatureResultCache, FeatureVectorJoinAnalyzerRewritesOff},
 			wantWarned: []string{FeatureConditionCache},
 		},
 		{
@@ -248,7 +248,7 @@ func TestResolve_Auto_VersionBoundaries(t *testing.T) {
 				FeatureAggregationInOrder, FeatureExpHistogramTwoLevel, FeatureLagInFrameAdjacency, FeatureMoveToPrewhere,
 				FeatureTSGridRange, FeatureTSGridIncrease, FeatureTSGridResample, FeatureTSGridResets, FeatureTSGridDelta,
 				FeatureTSGridDeriv, FeatureTSGridPredictLinear, FeatureTSGridRecollapse,
-				FeatureTSGridHistogram, FeatureTSGridIrate, FeatureTSGridIdelta, FeatureResultCache,
+				FeatureTSGridHistogram, FeatureTSGridIrate, FeatureTSGridIdelta, FeatureResultCache, FeatureVectorJoinAnalyzerRewritesOff,
 			},
 			wantWarned: []string{FeatureConditionCache},
 		},
@@ -627,7 +627,7 @@ func TestResolve_AutoPlusOptIn_UnionsBoth(t *testing.T) {
 		FeatureTSGridRange, FeatureTSGridIncrease, FeatureTSGridResample, FeatureTSGridResets, FeatureTSGridDelta,
 		FeatureTSGridDeriv, FeatureTSGridPredictLinear, FeatureTSGridRecollapse,
 		FeatureTSGridHistogram, FeatureTSGridIrate, FeatureTSGridIdelta, FeatureResultCache,
-		FeatureColumnarResultDecode)
+		FeatureColumnarResultDecode, FeatureVectorJoinAnalyzerRewritesOff)
 }
 
 func TestResolve_AutoPlusOptIn_AutoSetStillVersionGated(t *testing.T) {
@@ -789,7 +789,7 @@ func TestResolve_LegacyUnset_NoEffect(t *testing.T) {
 	assertSet(t, set, FeatureExpHistogramTwoLevel, FeatureMoveToPrewhere, FeatureAggregationInOrder, FeatureLagInFrameAdjacency,
 		FeatureTSGridRange, FeatureTSGridIncrease, FeatureTSGridResample, FeatureTSGridResets, FeatureTSGridDelta,
 		FeatureTSGridDeriv, FeatureTSGridPredictLinear, FeatureTSGridRecollapse,
-		FeatureTSGridHistogram, FeatureTSGridIrate, FeatureTSGridIdelta)
+		FeatureTSGridHistogram, FeatureTSGridIrate, FeatureTSGridIdelta, FeatureVectorJoinAnalyzerRewritesOff)
 	if hasDeprecation(warns) {
 		t.Errorf("unset legacy must not emit deprecation; warns = %v", warns)
 	}
@@ -864,6 +864,7 @@ func TestRegistry_SeededEntries(t *testing.T) {
 		FeatureSearchDrainScalarTraces:        {ID: FeatureSearchDrainScalarTraces, MinVersion: AlwaysAvailable, Stability: Stable, AutoSelect: true, AutoRange: VersionRange{From: v(26, 2), Until: v(26, 4)}},
 		FeatureSearchDrainTraceBounds:         {ID: FeatureSearchDrainTraceBounds, MinVersion: AlwaysAvailable, Stability: Stable, AutoSelect: true, AutoRange: VersionRange{From: v(26, 2), Until: v(26, 4)}},
 		FeatureMergePlanFilters:               {ID: FeatureMergePlanFilters, MinVersion: v(24, 7), Stability: Stable, AutoSelect: true, AutoRange: VersionRange{Until: v(24, 11)}, SettingOnly: true},
+		FeatureVectorJoinAnalyzerRewritesOff:  {ID: FeatureVectorJoinAnalyzerRewritesOff, MinVersion: v(25, 2), Stability: Stable, AutoSelect: true, SettingOnly: true},
 	}
 	if len(reg) != len(want) {
 		t.Fatalf("registry has %d entries; want %d", len(reg), len(want))
@@ -902,7 +903,7 @@ func TestResolve_Auto_CapabilityForbidden_DropsNativeKeepsStable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	assertSet(t, set, FeatureExpHistogramTwoLevel, FeatureMoveToPrewhere, FeatureAggregationInOrder, FeatureLagInFrameAdjacency, FeatureResultCache)
+	assertSet(t, set, FeatureExpHistogramTwoLevel, FeatureMoveToPrewhere, FeatureAggregationInOrder, FeatureLagInFrameAdjacency, FeatureResultCache, FeatureVectorJoinAnalyzerRewritesOff)
 	// 25.9 is also a known-unsafe condition_cache build; its WARN is a
 	// different axis and is set aside before counting the capability ones.
 	var capabilityWarns []string
@@ -942,7 +943,7 @@ func TestResolve_Auto_CapabilityUnreachable_DropsNative(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	assertSet(t, set, FeatureExpHistogramTwoLevel, FeatureMoveToPrewhere, FeatureAggregationInOrder, FeatureLagInFrameAdjacency, FeatureResultCache)
+	assertSet(t, set, FeatureExpHistogramTwoLevel, FeatureMoveToPrewhere, FeatureAggregationInOrder, FeatureLagInFrameAdjacency, FeatureResultCache, FeatureVectorJoinAnalyzerRewritesOff)
 	for _, native := range []string{FeatureTSGridRange, FeatureTSGridResample, FeatureTSGridChanges, FeatureTSGridResets} {
 		if set.Has(native) {
 			t.Errorf("auto enabled %q on an unreachable-capability server; want it dropped", native)
@@ -958,7 +959,7 @@ func TestResolve_Auto_CapabilityUnknown_DropsNative(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	assertSet(t, set, FeatureExpHistogramTwoLevel, FeatureMoveToPrewhere, FeatureAggregationInOrder, FeatureLagInFrameAdjacency)
+	assertSet(t, set, FeatureExpHistogramTwoLevel, FeatureMoveToPrewhere, FeatureAggregationInOrder, FeatureLagInFrameAdjacency, FeatureVectorJoinAnalyzerRewritesOff)
 }
 
 func TestResolve_ExplicitTSGrid_CapabilityForbidden_EnforcingFatal(t *testing.T) {

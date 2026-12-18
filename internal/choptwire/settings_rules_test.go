@@ -41,6 +41,38 @@ func TestSettingsRules_HistogramAdaptiveAggregatorOffFollowsTheResolvedSet(t *te
 	}
 }
 
+// TestSettingsRules_VectorJoinAnalyzerRewritesOffFollowsTheResolvedSet pins
+// that SettingsRules carries the vector_join_analyzer_rewrites_off verdict:
+// auto turns it on from 25.2, the first release with both
+// optimize_and_compare_chain and optimize_extract_common_expressions, and
+// leaves it off below, where the server would reject a setting; a listing
+// without the feature leaves it off.
+func TestSettingsRules_VectorJoinAnalyzerRewritesOffFollowsTheResolvedSet(t *testing.T) {
+	for _, tc := range []struct {
+		selection string
+		server    chopt.Version
+		want      bool
+	}{
+		{chopt.SelectionAuto, chopt.Version{Major: 24, Minor: 12}, false},
+		{chopt.SelectionAuto, chopt.Version{Major: 25, Minor: 1}, false},
+		{chopt.SelectionAuto, chopt.Version{Major: 25, Minor: 2}, true},
+		{chopt.SelectionAuto, chopt.Version{Major: 26, Minor: 3}, true},
+		{chopt.SelectionAuto, chopt.Version{Major: 26, Minor: 8}, true},
+		{chopt.FeatureExpHistogramTwoLevel, chopt.Version{Major: 26, Minor: 8}, false},
+		{chopt.FeatureVectorJoinAnalyzerRewritesOff, chopt.Version{Major: 25, Minor: 2}, true},
+	} {
+		set, _, err := chopt.Resolve(chopt.Config{Optimizations: tc.selection}, tc.server)
+		if err != nil {
+			t.Fatalf("chopt.Resolve(%q) on %v: %v", tc.selection, tc.server, err)
+		}
+		rules := choptwire.SettingsRules(set, schema.DefaultOTelMetrics(), schema.DefaultOTelTraces(), schema.DefaultOTelLogs())
+		if rules.VectorJoinAnalyzerRewritesOff != tc.want {
+			t.Errorf("selection %q on %v: VectorJoinAnalyzerRewritesOff = %v; want %v",
+				tc.selection, tc.server, rules.VectorJoinAnalyzerRewritesOff, tc.want)
+		}
+	}
+}
+
 // TestSettingsRules_ClassicBucketLayoutTwoLevelFollowsTheResolvedSet pins
 // that SettingsRules carries the classic_bucket_layout_two_level verdict:
 // auto turns it on from 26.3 up to 26.8, the lines on which the two-level
