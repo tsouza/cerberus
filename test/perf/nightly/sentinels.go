@@ -159,14 +159,22 @@ const (
 	classicRangeBaselineHeadroom = 1.30
 )
 
+// queryRangePath is the Prometheus range-query endpoint most sentinels ask.
+const queryRangePath = "/api/v1/query_range"
+
 // The classic range sentinels' slice of the sample: one real, scrubbed
 // http_route of histogramMetric, which carries 498 of the sample's 3,677
-// histogram series, over the hour from 09:05 at a one-minute step.
+// histogram series, over the half hour from 09:05 at a one-minute step.
+// The window is as wide as v1.25.0 answers the topk shape over this route:
+// over the full hour its range-window fanout (about 3.9M rows, the route's
+// bucket samples times the five steps each [5m] window spans) passes the
+// 2.8M-row bound it refuses at (chsql's maxRateWindowFanoutRows), and over
+// the half hour it is about 2.1M.
 const scrubbedHistogramRoute = "scrubbed-d6ebec5ffeda"
 
 var (
 	classicRangeWindowStart = time.Date(2026, 8, 18, 9, 5, 0, 0, time.UTC)
-	classicRangeWindowEnd   = time.Date(2026, 8, 18, 10, 5, 0, 0, time.UTC)
+	classicRangeWindowEnd   = time.Date(2026, 8, 18, 9, 35, 0, 0, time.UTC)
 )
 
 // classicTopKKeepsEverySeries is the K of the topk-by-le sentinel: at or
@@ -431,7 +439,7 @@ var Sentinels = []Sentinel{
 		// 1.5x headroom, which the 10- and 20-anchor points do not.
 		Name:             "classic_histogram_quantile_by_route",
 		Family:           "histogram_quantile over a classic (bucket/bounds) histogram — issue #2408's arrayJoin bucket-rate fan-out",
-		Path:             "/api/v1/query_range",
+		Path:             queryRangePath,
 		ExpectedStatus:   http.StatusOK,
 		WindowStart:      time.Date(2026, 8, 18, 9, 5, 0, 0, time.UTC),
 		WindowEnd:        time.Date(2026, 8, 18, 9, 10, 0, 0, time.UTC),
@@ -463,7 +471,7 @@ var Sentinels = []Sentinel{
 		// to succeed at a genuinely unsafe scale, not "still 422".
 		Name:                   "request_rate_by_method",
 		Family:                 "plain counter rate() + sum by() — baseline construct, no histogram/gauge machinery",
-		Path:                   "/api/v1/query_range",
+		Path:                   queryRangePath,
 		ExpectedStatus:         http.StatusUnprocessableEntity,
 		ExpectedErrorSubstring: chsql.RateWindowFanoutBudgetMessage,
 		BaselineHeadroom:       requestRateBaselineHeadroom,
@@ -476,7 +484,7 @@ var Sentinels = []Sentinel{
 	{
 		Name:             "pod_status_reason_gauge",
 		Family:           "Gauge aggregation — signal type the smoke tier has zero coverage of",
-		Path:             "/api/v1/query_range",
+		Path:             queryRangePath,
 		ExpectedStatus:   http.StatusOK,
 		BaselineHeadroom: gaugeBaselineHeadroom,
 		Params: func(start, end time.Time) url.Values {
@@ -497,7 +505,7 @@ var Sentinels = []Sentinel{
 		// request_rate_by_method above — see its comment.
 		Name:                   "error_ratio_by_namespace",
 		Family:                 "cross-series ratio (error-rate shape) — two independent rate() aggregations divided, a common real-world PromQL construct absent from the smoke tier entirely",
-		Path:                   "/api/v1/query_range",
+		Path:                   queryRangePath,
 		ExpectedStatus:         http.StatusUnprocessableEntity,
 		ExpectedErrorSubstring: chsql.RateWindowFanoutBudgetMessage,
 		BaselineHeadroom:       errorRatioBaselineHeadroom,
@@ -566,7 +574,7 @@ var Sentinels = []Sentinel{
 		// window or query shape.
 		Name:             "classic_native_histogram_derived",
 		Family:           "histogram_quantile over a DERIVED exponential histogram — same real cardinality/cadence as the classic sentinel above, re-bucketed (see loader.go)",
-		Path:             "/api/v1/query_range",
+		Path:             queryRangePath,
 		ExpectedStatus:   http.StatusOK,
 		BaselineHeadroom: nativeHistogramBaselineHeadroom,
 		WindowStart:      time.Date(2026, 8, 18, 9, 5, 0, 0, time.UTC),
@@ -664,7 +672,7 @@ var Sentinels = []Sentinel{
 		// memory of the emitter's split.
 		Name:             "rate_by_route_matcher_stock_key",
 		Family:           "rate() by a label under a matcher on the exporter's sorting key — the explicit PREWHERE/WHERE split of a range-window scan",
-		Path:             "/api/v1/query_range",
+		Path:             queryRangePath,
 		ExpectedStatus:   http.StatusOK,
 		WindowStart:      matcherWindowStart,
 		WindowEnd:        matcherWindowEnd,
@@ -705,7 +713,7 @@ var Sentinels = []Sentinel{
 		// without any sentinel measuring it.
 		Name:             "classic_histogram_quantile_bare_range",
 		Family:           "range histogram_quantile over a bare classic bucket selector — the per-step ladder over each series' latest bucket sample",
-		Path:             "/api/v1/query_range",
+		Path:             queryRangePath,
 		ExpectedStatus:   http.StatusOK,
 		WindowStart:      classicRangeWindowStart,
 		WindowEnd:        classicRangeWindowEnd,
@@ -723,7 +731,7 @@ var Sentinels = []Sentinel{
 		// series' labels in each step's sorted array.
 		Name:             "classic_histogram_quantile_topk_by_le",
 		Family:           "range histogram_quantile over topk by (le) with K at or above the series count — the range topk's per-step ranking and tie order",
-		Path:             "/api/v1/query_range",
+		Path:             queryRangePath,
 		ExpectedStatus:   http.StatusOK,
 		WindowStart:      classicRangeWindowStart,
 		WindowEnd:        classicRangeWindowEnd,
