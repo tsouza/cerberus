@@ -363,6 +363,12 @@ const (
 	// non-default names stockKeyRenamedTables gives them, in database
 	// stockKeyRenamedDB.
 	DeploymentStockKeyRenamed
+	// DeploymentNativeRateOff is DeploymentProvisioned's tables read by a
+	// cerberus whose native rate path is pinned off
+	// (CERBERUS_EXPERIMENTAL_TS_GRID_RANGE=false under auto): the boot wiring
+	// lowers every range function through its fan-out impl on every server,
+	// as it does on its own below 25.9.
+	DeploymentNativeRateOff
 )
 
 // The databases the stock-keyed deployments live in.
@@ -478,6 +484,9 @@ var Sentinels = []Sentinel{
 		ExpectedStatus:         http.StatusUnprocessableEntity,
 		ExpectedErrorSubstring: chsql.RateWindowFanoutBudgetMessage,
 		BaselineHeadroom:       requestRateBaselineHeadroom,
+		// The #2429 bound sits on the fan-out rate lowering, which production
+		// takes only where the native rate path is off.
+		Deployment: DeploymentNativeRateOff,
 		Params: func(start, end time.Time) url.Values {
 			return url.Values{
 				"query": {`sum by (method) (rate(` + sumMetric + `[5m]))`},
@@ -512,6 +521,9 @@ var Sentinels = []Sentinel{
 		ExpectedStatus:         http.StatusUnprocessableEntity,
 		ExpectedErrorSubstring: chsql.RateWindowFanoutBudgetMessage,
 		BaselineHeadroom:       errorRatioBaselineHeadroom,
+		// The #2429 bound sits on the fan-out rate lowering, which production
+		// takes only where the native rate path is off.
+		Deployment: DeploymentNativeRateOff,
 		Params: func(start, end time.Time) url.Values {
 			return url.Values{
 				"query": {

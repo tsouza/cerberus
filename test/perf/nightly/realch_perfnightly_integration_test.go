@@ -251,11 +251,13 @@ func TestPerfNightlyRealCH(t *testing.T) {
 	// statements resolve unqualified table names against.
 	pipelineConns := map[Deployment]driver.Conn{
 		DeploymentProvisioned:     conn,
+		DeploymentNativeRateOff:   conn,
 		DeploymentStockKey:        stockKeyClient.Conn(),
 		DeploymentStockKeyRenamed: stockKeyRenamedClient.Conn(),
 	}
 	muxes := map[Deployment]*http.ServeMux{
 		DeploymentProvisioned:     nightlyMux(ctx, t, client, perfNightlyDB, schema.DefaultOTelMetrics(), set),
+		DeploymentNativeRateOff:   nightlyMux(ctx, t, client, perfNightlyDB, schema.DefaultOTelMetrics(), nativeRateOffSet(ctx, t, client)),
 		DeploymentStockKey:        nightlyMux(ctx, t, stockKeyClient, stockKeyDB, schema.DefaultOTelMetrics(), set),
 		DeploymentStockKeyRenamed: nightlyMux(ctx, t, stockKeyRenamedClient, stockKeyRenamedDB, stockKeyRenamedMetrics(), set),
 	}
@@ -531,6 +533,27 @@ func runSentinelOnce(t *testing.T, mux *http.ServeMux, sentinel Sentinel, queryI
 func sampleParquetPath(t *testing.T, name string) string {
 	t.Helper()
 	return filepath.Join("testdata", "samples", name)
+}
+
+// nativeRateOffSet is the set a boot resolves under auto with the native rate
+// path pinned off (DeploymentNativeRateOff), against the same server probes
+// the auto set reads.
+func nativeRateOffSet(ctx context.Context, t *testing.T, client *chclient.Client) chopt.EnabledSet {
+	t.Helper()
+	version, err := client.ProbeVersion(ctx)
+	if err != nil {
+		t.Fatalf("probe the server version: %v", err)
+	}
+	set, _, err := chopt.Resolve(chopt.Config{
+		Optimizations: "auto",
+		Mode:          chopt.Enforcing,
+		Capability:    client.ProbeTSGridCapability(ctx),
+		LegacyTSGrid:  chopt.LegacyFlag{Set: true, Value: false},
+	}, version)
+	if err != nil {
+		t.Fatalf("resolve auto with the native rate path off: %v", err)
+	}
+	return set
 }
 
 func startPerfNightlyCH(ctx context.Context, t *testing.T) (*tcclickhouse.ClickHouseContainer, *chclient.Client) {
