@@ -441,6 +441,11 @@ func TestQueryExemplars_EnvelopeShape(t *testing.T) {
 		{Value: 0.0125, Timestamp: base.Add(500 * time.Millisecond)},
 		{Value: math.Copysign(0, -1), Timestamp: base.Add(999 * time.Microsecond)},
 		{Value: 100, Timestamp: base},
+		{Value: 1e-6, Timestamp: base.Add(2 * time.Millisecond)},
+		{Value: -9.5e20, Timestamp: base.Add(3 * time.Millisecond)},
+		{Value: math.NaN(), Timestamp: base.Add(4 * time.Millisecond)},
+		{Value: math.Inf(1), Timestamp: base.Add(5 * time.Millisecond)},
+		{Value: math.Inf(-1), Timestamp: base.Add(6 * time.Millisecond)},
 	}
 	want := jsoniter.NewStream(jsoniter.ConfigCompatibleWithStandardLibrary, nil, 0)
 	want.WriteRaw(`{"status":"success","data":[{"seriesLabels":{"__name__":"requests_total"},"exemplars":[`)

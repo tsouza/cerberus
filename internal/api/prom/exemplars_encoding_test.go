@@ -1,8 +1,14 @@
 package prom
 
 import (
+	"math"
+	"math/rand/v2"
+	"slices"
 	"testing"
 	"time"
+
+	jsoniter "github.com/json-iterator/go"
+	"github.com/prometheus/prometheus/util/jsonutil"
 
 	"github.com/tsouza/cerberus/internal/chclient"
 )
@@ -144,5 +150,79 @@ func TestGroupExemplars_TraceIDByteExactPassthrough(t *testing.T) {
 				t.Errorf("span_id = %q; want %q (byte-exact passthrough of the CH column value)", gotSpanID, tc.wantSpanID)
 			}
 		})
+	}
+}
+
+// TestTimestampSeconds_MatchesPrometheusMarshalTimestamp compares the
+// exemplar wire timestamp with upstream's jsonutil.MarshalTimestamp over
+// the whole range a DateTime64(9) row can carry (every int64 nanosecond),
+// at the millisecond edges and at seeded random instants. Upstream's OTLP
+// translator turns an exemplar's nanoseconds into milliseconds with
+// truncating integer division (convertTimeStamp), so a sub-millisecond
+// remainder never rounds up; an OTLP time is unsigned, so before 1970 the
+// floor time.Time.UnixMilli takes is checked for its formatting only.
+func TestTimestampSeconds_MatchesPrometheusMarshalTimestamp(t *testing.T) {
+	t.Parallel()
+
+	const nsPerMs = int64(time.Millisecond)
+	ns := []int64{
+		math.MinInt64, math.MaxInt64,
+		time.Date(1800, time.January, 1, 0, 0, 0, 1, time.UTC).UnixNano(),
+		0, 1, nsPerMs - 1, nsPerMs, nsPerMs + 1, 999 * nsPerMs, 1000 * nsPerMs, 1001 * nsPerMs,
+		10*nsPerMs + nsPerMs/2, 1717999199*int64(time.Second) + 1999999,
+		-1, -nsPerMs, -nsPerMs - 1, -999 * nsPerMs, -1000 * nsPerMs, -1500 * nsPerMs,
+	}
+	rng := rand.New(rand.NewPCG(4824, 4905))
+	const randomInstants = 10000
+	for range randomInstants {
+		ns = append(ns, int64(rng.Uint64()))
+	}
+	for _, n := range ns {
+		ts := time.Unix(0, n)
+		ms := ts.UnixMilli()
+		if n >= 0 && ms != n/nsPerMs {
+			t.Fatalf("ns %d: millisecond %d, upstream's truncation gives %d", n, ms, n/nsPerMs)
+		}
+		want := jsoniter.NewStream(jsoniter.ConfigCompatibleWithStandardLibrary, nil, 0)
+		jsonutil.MarshalTimestamp(ms, want)
+		if got := timestampSeconds(ts).String(); got != string(want.Buffer()) {
+			t.Fatalf("ns %d: timestamp %s, upstream writes %s", n, got, want.Buffer())
+		}
+	}
+}
+
+// TestGroupExemplars_OneExemplarPerMillisecond pins exemplar identity at
+// upstream's resolution: two rows of one series whose times differ below
+// the millisecond, with the same value and labels, are one exemplar
+// (upstream stores milliseconds and exemplar.Equals drops the repeat),
+// while a row a millisecond later is another.
+func TestGroupExemplars_OneExemplarPerMillisecond(t *testing.T) {
+	t.Parallel()
+
+	base := time.Unix(1717999199, 0)
+	row := func(offset time.Duration) chclient.ExemplarRow {
+		return chclient.ExemplarRow{
+			MetricName: "requests_total",
+			Timestamp:  base.Add(offset),
+			Value:      0.5,
+			TraceID:    "abc123",
+			SpanID:     "def456",
+		}
+	}
+	rows := []chclient.ExemplarRow{
+		row(1200 * time.Microsecond),
+		row(1700 * time.Microsecond),
+		row(2100 * time.Microsecond),
+	}
+	series := groupExemplars(rows)
+	if len(series) != 1 {
+		t.Fatalf("len(series) = %d; want 1", len(series))
+	}
+	var got []string
+	for _, ex := range series[0].Exemplars {
+		got = append(got, ex.Timestamp.String())
+	}
+	if want := []string{"1717999199.001", "1717999199.002"}; !slices.Equal(got, want) {
+		t.Fatalf("exemplar timestamps = %v; want %v", got, want)
 	}
 }

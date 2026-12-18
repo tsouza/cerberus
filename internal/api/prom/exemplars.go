@@ -405,12 +405,14 @@ func groupExemplars(rows []chclient.ExemplarRow) []ExemplarSeries {
 	return out
 }
 
-// exemplarKey is an exemplar's identity within its series: the row's
-// nanosecond timestamp (the wire timestamp loses sub-millisecond
-// differences), its value, and the projected label set
-// (trace_id / span_id included).
+// exemplarKey is an exemplar's identity within its series: its
+// millisecond timestamp, its value, and the projected label set
+// (trace_id / span_id included) — the fields upstream's exemplar.Equals
+// compares. Upstream stores exemplar time in milliseconds, so two rows
+// a few hundred nanoseconds apart are one exemplar there, and here they
+// would otherwise reach the wire as two identical entries.
 func exemplarKey(r chclient.ExemplarRow, ex Exemplar) string {
-	return r.Timestamp.UTC().Format(time.RFC3339Nano) + " " +
+	return strconv.FormatInt(r.Timestamp.UnixMilli(), 10) + " " +
 		strconv.FormatFloat(r.Value, 'g', -1, 64) + " " +
 		format.CanonicalKey(ex.Labels)
 }
