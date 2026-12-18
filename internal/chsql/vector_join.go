@@ -364,7 +364,7 @@ func (e *emitter) joinSideFrag(match chplan.VectorMatch, metricNameCol, attrsCol
 		// argMax picks the representative label set of a match group by
 		// its latest sample (oneAttrsFrag).
 		groupAttrs := func(pick Frag) Frag {
-			return As(oneAttrsFrag(j.AttributesColumn, names, collision, pick), joinAlias(j.AttributesColumn))
+			return As(oneAttrsFrag(j.AttributesColumn, collision, pick), joinAlias(j.AttributesColumn))
 		}
 		switch {
 		case j.StepAligned:
@@ -940,9 +940,9 @@ func oneCountFrag(attrsCol string, names joinSideNames, collision *manyCollision
 // match group, or, for a group under manyCollision — which holds one
 // series wherever it survives the guard — the label set the collision
 // check reads more cheaply (manyCollision.attrsFrag).
-func oneAttrsFrag(attrsCol string, names joinSideNames, collision *manyCollision, pick Frag) Frag {
+func oneAttrsFrag(attrsCol string, collision *manyCollision, pick Frag) Frag {
 	if collision != nil {
-		return collision.attrsFrag(attrsCol, names)
+		return collision.attrsFrag(attrsCol)
 	}
 	return pick
 }
@@ -1021,39 +1021,25 @@ func (c *manyCollision) groupFrags(m chplan.VectorMatch, attrsCol string, names 
 	return append(matchKeyGroupFrags(m, attrsCol, names.wire), keys...)
 }
 
-// attrsFrag is a group's representative label set: under the shortcut, the
-// group key itself where no row carries an include label (the rows are one
-// series whose labels the key is), and any() of the carrying rows' labels
-// otherwise; without it, any() of every row's labels. Wherever the group
-// holds more than one series, the guard rejects it or the join drops it.
-func (c *manyCollision) attrsFrag(attrsCol string, names joinSideNames) Frag {
-	labels := canonicalMatchKeyFrag(Col(attrsCol))
-	if !c.shortcut(names) {
-		return Call("any", labels)
-	}
-	carries := c.carriesIncludeFrag(attrsCol)
-	return Call("if", Gt(Call("countIf", carries), InlineLit(int64(0))),
-		Call("anyIf", labels, carries),
-		c.reducedLabelsFrag(attrsCol, names))
+// attrsFrag is a group's representative label set: any() of its rows'
+// labels. Wherever the group holds more than one series, the guard rejects
+// it or the join drops it, so the label set any() picks is the one series'
+// own.
+func (c *manyCollision) attrsFrag(attrsCol string) Frag {
+	return Call("any", canonicalMatchKeyFrag(Col(attrsCol)))
 }
 
 // countFrag is the group's distinct series count up to two, as
-// joinSeriesCountFrag counts: under the shortcut, the distinct series
-// among the rows carrying an include label, plus one where some row
-// carries none (those rows are one series).
+// joinSeriesCountFrag counts. The shortcut needs no split of its own here:
+// the rows of a group that carry no include label all hold the group key as
+// their labels, one series, and every row carrying one holds a label set
+// that differs from it in that label.
 func (c *manyCollision) countFrag(attrsCol string, names joinSideNames) Frag {
 	identity := canonicalMatchKeyFrag(Col(attrsCol))
 	if names.varies {
 		identity = Tuple(names.wire, identity)
 	}
-	if !c.shortcut(names) {
-		return Parametric("uniqUpTo", []Frag{joinSingleSeries}, identity)
-	}
-	carries := c.carriesIncludeFrag(attrsCol)
-	return Paren(Add(
-		Parametric("uniqUpToIf", []Frag{joinSingleSeries}, identity, carries),
-		Call("toUInt64", Gt(Call("countIf", Not(carries)), InlineLit(int64(0)))),
-	))
+	return Parametric("uniqUpTo", []Frag{joinSingleSeries}, identity)
 }
 
 // determinesMatchKey reports whether the result identity alone determines

@@ -177,12 +177,16 @@ func TestManyCollisionShortcut(t *testing.T) {
 			if got := c.collision.shortcut(names); got != c.want {
 				t.Errorf("shortcut = %v, want %v", got, c.want)
 			}
-			// Without the shortcut, the count reads every row's identity;
-			// with it, the rows carrying an include label and the rest
-			// apart.
+			// Without the shortcut, the group key drops the include labels
+			// from every row; with it, only from the rows carrying one.
+			key := renderFrag(c.collision.reducedLabelsFrag("Attributes", names))
+			if split := strings.Contains(key, "mapContains("); split != c.want {
+				t.Errorf("reducedLabelsFrag = %s: splits the rows by include label = %v, want %v", key, split, c.want)
+			}
+			// The count reads every row's identity either way.
 			count := renderFrag(c.collision.countFrag("Attributes", names))
-			if split := strings.Contains(count, "uniqUpToIf("); split != c.want {
-				t.Errorf("countFrag = %s: splits the rows by include label = %v, want %v", count, split, c.want)
+			if strings.Contains(count, "uniqUpToIf(") || !strings.Contains(count, "uniqUpTo(") {
+				t.Errorf("countFrag = %s: want one uniqUpTo over every row's identity", count)
 			}
 		})
 	}
@@ -256,7 +260,7 @@ func TestHistogramFieldsJoinSideFrag_CollisionPicksTheLabelSet(t *testing.T) {
 	for _, col := range cols {
 		want := renderFrag(As(Call("any", Col(col)), joinAlias(col)))
 		if col == attrsCol {
-			want = renderFrag(As(collision.attrsFrag(attrsCol, names), joinAlias(col)))
+			want = renderFrag(As(collision.attrsFrag(attrsCol), joinAlias(col)))
 		}
 		if !strings.Contains(sql, want) {
 			t.Errorf("the side does not select %s as %s; sql=%s", col, want, sql)

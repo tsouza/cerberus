@@ -183,7 +183,7 @@ func (e *emitter) histogramFieldsJoinSideFrag(match chplan.VectorMatch, attrsCol
 		for _, col := range cols {
 			pick := Call("any", Col(col))
 			if col == attrsCol {
-				pick = oneAttrsFrag(attrsCol, names, collision, pick)
+				pick = oneAttrsFrag(attrsCol, collision, pick)
 			}
 			projs = append(projs, As(pick, joinAlias(col)))
 		}
