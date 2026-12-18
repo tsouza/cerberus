@@ -57,22 +57,38 @@ func TestEmitHistogramQuantile_MaterialisesEveryArrayWalkOnce(t *testing.T) {
 		repairFills = 1
 		repairMaps  = 7
 	)
+	// The tolerance repair's own walks (hqMonotonicRepairUnsettled and
+	// hqMonotonicRepairScan), each rendered once: the ladder and the running
+	// maximum moved one rung up (two concats), the chunks of the ladder, the
+	// running maximum and the near-record flags (three splits), the scan's
+	// fold and its carry-forward fill, and the maps that bind the running
+	// maximum, the two shifted arrays, the near-record flags, the chunk
+	// starts and the kept positions (six), flag the near records and the
+	// chunk starts (two), repair each chunk, expand the kept positions into
+	// marks and restore the held rungs.
+	const (
+		toleranceConcats = 2
+		toleranceSplits  = 3
+		toleranceFolds   = 1
+		toleranceFills   = 1
+		toleranceMaps    = 6 + 2 + 3
+	)
 
 	want := map[string]int{
 		"arrayFilter(": 1, // coalesced bounds
 		// the summed runs extended over the overflow rung.
-		"arrayConcat(": 1,
+		"arrayConcat(": 1 + toleranceConcats,
 		"arrayCumSum(": 1, // the repair's NaN-run numbering; the input IS the ladder
 		// the runs of equal bounds.
-		"arraySplit(": 1,
+		"arraySplit(": 1 + toleranceSplits,
 		// the run sum.
-		"arrayFold(":       1,
+		"arrayFold(":       1 + toleranceFolds,
 		"arraySum(":        0, // the total is the repaired ladder's top rung
 		"arrayFirstIndex(": 1, // the rank walk
 		"arraySort(":       repairSorts,
-		"arrayFill(":       repairFills,
+		"arrayFill(":       repairFills + toleranceFills,
 		// the coalescing keep mask + the bucket cast + the run sums.
-		"arrayMap(": 3 + repairMaps,
+		"arrayMap(": 3 + repairMaps + toleranceMaps,
 	}
 
 	sql, _, err := chsql.Emit(context.Background(), plan)

@@ -111,7 +111,7 @@ func (u *UnionAll) RowType() Schema {
 	if len(u.Inputs) == 0 {
 		return Schema{}
 	}
-	return u.Inputs[0].RowType()
+	return withSeriesKey(u.Inputs[0].RowType(), u.SeriesKey)
 }
 func (s *SetOperation) RowType() Schema { return s.Left.RowType() }
 func (n *NestedSetAnnotate) RowType() Schema {
@@ -199,6 +199,12 @@ func (r *RangeWindowGridNative) RowType() Schema {
 }
 
 func (r *RangeWindow) RowType() Schema {
+	return withSeriesKey(r.UnkeyedRowType(), r.SeriesKey)
+}
+
+// UnkeyedRowType is r's output schema without its [SeriesKey] column: the
+// rows a keyed window folds per series and restores.
+func (r *RangeWindow) UnkeyedRowType() Schema {
 	if r.DownsampleTier {
 		return r.variantWindowSchema(r.DownsampleTierInput.RowType(), false)
 	}

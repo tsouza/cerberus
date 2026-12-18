@@ -35,14 +35,14 @@ const (
 	// ranking sorts the whole partition and the tie order decides nothing
 	// but costs its full price.
 	tieCostK = tieCostSeries
-	// tieCostIters is the best-of-N count each timed query runs.
-	tieCostIters = 5
 	// tieCostWallRatioBound is the most a range topk may cost over its own
-	// input ranked without any tie order. On this fixture the per-series key
-	// measures about 1.0x, sorting by the label-set columns themselves
-	// 1.3-1.5x, and keeping K (value, labels, row) tuples per partition about
-	// 3.8x; the bound sits between the last two, with room for runner noise
-	// over the first.
+	// input ranked without any tie order. On the histogram fixture the
+	// per-series key measures about 1.0x, sorting by the label-set columns
+	// themselves 1.3-1.5x, and keeping K (value, labels, row) tuples per
+	// partition about 3.8x; the bound sits between the last two, with room
+	// for runner noise over the first. On the counter fixture the key
+	// ranked over both temporality arms measures about 1.1x and sorting by
+	// the label-set columns 2.1-2.3x.
 	tieCostWallRatioBound = 1.6
 )
 
@@ -56,22 +56,51 @@ var tieCostStart = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 // rate of every classic bucket, the input histogram_quantile reads.
 var tieCostQuery = `topk by (le) (` + strconv.Itoa(tieCostK) + `, rate(perf_bucket[5m]))`
 
+// The counter tie-cost fixture: tieCostCounterSeries counters over the
+// histogram fixture's samples. Their label sets share every pair but the
+// last, so ordering two of them by labels compares every pair.
+const tieCostCounterSeries = 2000
+
+// tieCostCounterQuery is a range topk over the rate of a counter stored in
+// both temporalities, which lowers to the union of a cumulative and a delta
+// arm. Every series grows alike, so every step is one tie of every series,
+// and K keeps them all.
+var tieCostCounterQuery = `topk(` + strconv.Itoa(tieCostCounterSeries) + `, rate(perf_ctr[5m]))`
+
 // TestRangeTopKTieOrderCost_ChDB pins what a range topk's deterministic tie
 // order costs over the classic-bucket rate grid: the production plan's wall
 // over the wall of the same TopK with no tie keys, over the same input
-// lowered alone. Both run in the same process, so machine speed cancels.
+// lowered alone. Both run in the same process, so machine speed cancels, in
+// interleaved pairs (compareQueryWalls), so a stall on the runner does too.
 func TestRangeTopKTieOrderCost_ChDB(t *testing.T) {
 	db := openScaleWallDB(t)
 	seedTieCostHistograms(t, db)
-	lowerers := tieCostLowerers(t, db)
+	assertTieOrderCost(t, db, tieCostQuery, `rate(perf_bucket[5m])`)
+}
 
-	plan := tieCostLower(t, lowerers, tieCostQuery)
+// TestRangeTopKUnionTieOrderCost_ChDB pins the same over the union of a
+// counter's temporality arms, whose series key ranks both arms' series
+// together.
+func TestRangeTopKUnionTieOrderCost_ChDB(t *testing.T) {
+	db := openScaleWallDB(t)
+	seedTieCostCounters(t, db)
+	assertTieOrderCost(t, db, tieCostCounterQuery, `rate(perf_ctr[5m])`)
+}
+
+// assertTieOrderCost lowers query, a range topk, and its input lowered alone
+// beneath the same TopK with no tie keys, checks both answer the same
+// nonzero row count, and fails when the production plan's best wall exceeds
+// tieCostWallRatioBound times the untied one's.
+func assertTieOrderCost(t *testing.T, db *sql.DB, query, input string) {
+	t.Helper()
+	lowerers := tieCostLowerers(t, db)
+	plan := tieCostLower(t, lowerers, query)
 	topk := findTopK(t, plan)
 	if len(topk.TieKeys) == 0 {
 		t.Fatalf("the production topk orders no ties; the pin measures nothing")
 	}
 	untied := &chplan.TopK{
-		Input:    tieCostLower(t, lowerers, `rate(perf_bucket[5m])`),
+		Input:    tieCostLower(t, lowerers, input),
 		K:        topk.K,
 		By:       topk.By,
 		SortExpr: topk.SortExpr,
@@ -92,12 +121,44 @@ func TestRangeTopKTieOrderCost_ChDB(t *testing.T) {
 		t.Fatalf("the production plan answers %d rows and the untied plan %d; want the same nonzero count", tiedRows, referenceRows)
 	}
 
-	tiedWall := bestOfWall(t, db, tied, tiedArgs, tieCostIters)
-	referenceWall := bestOfWall(t, db, reference, referenceArgs, tieCostIters)
-	ratio := float64(tiedWall) / float64(referenceWall)
-	t.Logf("range topk tie order: %v over %v untied (%.2fx, bound %.2fx) on %d rows", tiedWall, referenceWall, ratio, tieCostWallRatioBound, tiedRows)
-	if ratio > tieCostWallRatioBound {
-		t.Errorf("range topk tie order costs %.2fx its untied input (%v vs %v), over the %.2fx bound", ratio, tiedWall, referenceWall, tieCostWallRatioBound)
+	walls := compareQueryWalls(t, db, reference, referenceArgs, tied, tiedArgs)
+	t.Logf("range topk tie order: %v over %v untied (%.2fx, pairs %.2f, bound %.2fx) on %d rows",
+		walls.After, walls.Before, walls.Ratio, walls.PairRatios, tieCostWallRatioBound, tiedRows)
+	if walls.Ratio > tieCostWallRatioBound {
+		t.Errorf("range topk tie order costs %.2fx its untied input (%v vs %v, pairs %.2f), over the %.2fx bound",
+			walls.Ratio, walls.After, walls.Before, walls.PairRatios, tieCostWallRatioBound)
+	}
+}
+
+// seedTieCostCounters creates the sum table and fills it with tieCostSeries
+// counters, alternating cumulative and delta, over the histogram fixture's
+// samples. A cumulative series stores its running total and a delta series
+// its per-sample increment, the same for every series, so every rate ties.
+func seedTieCostCounters(t *testing.T, db *sql.DB) {
+	t.Helper()
+	stmts := []string{
+		`DROP TABLE IF EXISTS otel_metrics_sum`,
+		`CREATE TABLE otel_metrics_sum (
+		  MetricName String, Attributes Map(String,String),
+		  ResourceAttributes Map(String,String) DEFAULT map(), ServiceName LowCardinality(String) DEFAULT '',
+		  StartTimeUnix DateTime64(9), TimeUnix DateTime64(9), Value Float64,
+		  AggregationTemporality Int32, IsMonotonic Bool DEFAULT true
+		) ENGINE = MergeTree() ORDER BY (MetricName, Attributes, TimeUnix)`,
+		`INSERT INTO otel_metrics_sum (MetricName, Attributes, StartTimeUnix, TimeUnix, Value, AggregationTemporality)
+		SELECT 'perf_ctr', attrs, start, ts, if(delta, 1, t + 1), if(delta, ` +
+			strconv.FormatInt(schema.AggregationTemporalityDelta, 10) + `, ` + strconv.FormatInt(schema.AggregationTemporalityCumulative, 10) + `)
+		FROM (SELECT s, t, s % 2 = 1 AS delta,
+		  map('cluster', 'production-eu-west-1', 'namespace', 'observability-platform', 'service', 'gateway-query-frontend',
+		      'zinstance', concat('p-', leftPad(toString(s), 5, '0'))) AS attrs,
+		  toDateTime64('` + tieCostStart.Format(time.DateTime) + `', 9) AS start,
+		  start + toIntervalSecond(` + strconv.Itoa(tieCostSampleStepS) + ` * t) AS ts
+		  FROM (SELECT number AS s FROM numbers(` + strconv.Itoa(tieCostCounterSeries) + `)) AS a
+		  CROSS JOIN (SELECT number AS t FROM numbers(` + strconv.Itoa(tieCostSamples) + `)) AS b)`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			t.Fatalf("seed: %v\n%s", err, s)
+		}
 	}
 }
 

@@ -400,6 +400,13 @@ func metricsMultiQuantileFanoutFrag(qs []float64, qsCol string) Frag {
 // the last sample in the window — used by bare-vector subqueries like
 // `up[5m:1m]`.
 func (e *emitter) emitRangeWindow(r *chplan.RangeWindow) error {
+	if r.SeriesKey != nil {
+		frame, err := e.rangeWindowFrame(r)
+		if err != nil {
+			return err
+		}
+		return e.emitKeyedFrame(frame, r.SeriesKey, unkeyedColumns(r.RowType()))
+	}
 	if err := validateRangeWindowBeyond(r); err != nil {
 		return err
 	}
@@ -5880,45 +5887,37 @@ func (e *emitter) emitWindowedArrayMatrix(r *chplan.RangeWindow, value Frag, min
 	return e.emitSelect(outer)
 }
 
-// collectGroupByFrags renders each GroupBy expression to an isolated
-// captured SQL+args once, then returns a []Frag that replays only the
-// SQL (no args) into the receiving Builder. Args captured during
-// pre-render are appended to e.args at call time so they land in the
-// final args slice at the position the first occurrence (the outermost
-// SELECT-list) writes — matching the legacy collectGroupBy
-// semantics.
-//
-// The pre-render-once + splice-only-string shape means group-by
-// expressions can appear in both the SELECT-list and the GROUP BY
-// clause without binding their args twice.
+// collectGroupByFrags validates each GroupBy expression by rendering it
+// once into a scratch Builder, then returns a []Frag that renders the
+// expression in place, under the emitter's strategies, wherever the
+// receiving Builder writes it. Rendering in
+// place binds the expression's args at the position its text takes in the
+// final statement, and once per place the text appears, so a frag written
+// after other parameterised text, or into both the SELECT list and the
+// GROUP BY clause, binds its args where its placeholders are.
 func (e *emitter) collectGroupByFrags(group []chplan.Expr) ([]Frag, error) {
 	out := make([]Frag, 0, len(group))
 	for _, g := range group {
-		// Render to a separate buffer so we can reuse the string. Threaded
-		// with e.strategies (not a bare &Builder{}) so a JSON-typed
-		// MapAccess/FieldAccess would render correctly here too: every
-		// current lowering path pre-computes JSON-strategy-dependent
-		// expressions into a preceding chplan.Project before they reach
-		// RangeWindow.GroupBy, so this only ever sees bare ColumnRefs
-		// today, but a future lowering that feeds a raw attribute access
-		// straight into GroupBy must not silently mis-render against a
-		// JSON-typed column.
+		// Threaded with e.strategies (not a bare &Builder{}) so a JSON-typed
+		// MapAccess/FieldAccess is validated as it will render.
 		sub := &Builder{strategies: e.strategies, env: e}
 		if err := sub.Expr(g); err != nil {
 			return nil, err
 		}
-		// Expr's error is already checked above; Build's sticky b.err is
-		// therefore always nil here — see Builder.err.
-		sql, args, _ := sub.Build()
-		// Append captured args to the emitter so they land at the
-		// position the outer SELECT-list will reference them. Since
-		// every supported group-by expression is currently arg-free
-		// (bare ColumnRef), `args` is empty in practice; the append
-		// is harmless when it is non-empty for future expressions.
-		e.args = append(e.args, args...)
-		out = append(out, verbatim(sql))
+		out = append(out, e.strategyExprFrag(g))
 	}
 	return out, nil
+}
+
+// strategyExprFrag renders x in place under the emitter's own schema
+// strategies and emission, whatever the receiving Builder carries.
+func (e *emitter) strategyExprFrag(x chplan.Expr) Frag {
+	return func(b *Builder) {
+		prevStrategies, prevEnv := b.strategies, b.env
+		b.strategies, b.env = e.strategies, e
+		_ = b.Expr(x)
+		b.strategies, b.env = prevStrategies, prevEnv
+	}
 }
 
 // plainGroupColumnNames returns the unqualified column identity of the range

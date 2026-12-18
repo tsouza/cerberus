@@ -6,9 +6,10 @@
 // remainder of its operands' significands. This pins its cost against a
 // float `/` over the same operands: over the arithmetic chain seed (one
 // million spans), each `%` shape must read the rows its `/` twin reads, add
-// at most floatModuloOperationCost times the twin's best-of-N wall for each
-// `%` it holds, measured by ClickHouse in the same process so that machine
-// speed cancels, and run within floatModuloMemoryRatioBound times the twin's
+// at most floatModuloOperationCost times the twin's wall for each `%` it
+// holds, measured by ClickHouse in the same process so that machine speed
+// cancels, as the median ratio of interleaved pairs (compareSessionWalls)
+// so that a stall on the runner does not, and run within floatModuloMemoryRatioBound times the twin's
 // peak memory.
 //
 // Build-tagged chdb; rides `just perf-chdb`.
@@ -74,12 +75,13 @@ func TestFloatModuloCost(t *testing.T) {
 	}
 	t.Cleanup(func() { _, _ = sessionQuery(sess, "DROP TABLE IF EXISTS otel_traces") })
 	for _, twin := range floatModuloTwins {
-		modulo, divide := bestOfSessionWall(t, sess, twin.modulo), bestOfSessionWall(t, sess, twin.divide)
-		wallRatio := modulo.wall / divide.wall
+		modulo, divide := chainStatementOf(t, sess, twin.modulo), chainStatementOf(t, sess, twin.divide)
+		walls := compareSessionWalls(t, sess, divide.stmt, modulo.stmt)
+		wallRatio := walls.Ratio
 		dividePeak := peakMemory(t, sess, twin.divide)
 		memoryBound := int64(floatModuloMemoryRatioBound * float64(dividePeak))
-		t.Logf("%s: %% %.1fms, / %.1fms: %.2fx wall; / peaks at %d MiB; rows to read %q and %q",
-			twin.name, modulo.wall*1000, divide.wall*1000, wallRatio, dividePeak>>20, modulo.rows, divide.rows)
+		t.Logf("%s: %% %v, / %v: %.2fx wall (pairs %.2f); / peaks at %d MiB; rows to read %q and %q",
+			twin.name, walls.After, walls.Before, wallRatio, walls.PairRatios, dividePeak>>20, modulo.rows, divide.rows)
 		if modulo.rows != divide.rows {
 			t.Errorf("%s: %q reads %q, %q reads %q", twin.name, twin.modulo, modulo.rows, twin.divide, divide.rows)
 		}

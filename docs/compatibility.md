@@ -124,6 +124,18 @@ branch as shields.io badge JSON; the README shows them live. On
   buckets. Count, sum and zero-count are exact at any scale; only the
   bucket ladder, and any quantile read from it, is coarser. Prometheus
   merges at the minimum scale with sparse spans and applies no budget.
+- **Classic-histogram ladders over 2,000 rungs**: `histogram_quantile()`
+  over classic buckets repairs each ladder as Prometheus's
+  `ensureMonotonicAndIgnoreSmallDeltas` does, including its relative 1e-12
+  tolerance, on a ladder of at most 2,000 rungs (the coalesced `le` bounds
+  of one output series at one instant, `+Inf` included). A longer ladder
+  gets the repair without the tolerance: a rung above the last kept rung
+  by less than 1e-12 relative is kept as it is where Prometheus holds it at
+  the kept rung, so the rank walk can stop in a different bucket. A ladder
+  that long reaches the repair through an aggregation over series whose
+  bounds differ, `sum by (le)` over a union of layouts for example. The
+  limit is `classicRepairExactRungCap`
+  (`internal/chsql/histogram_quantile.go`, #4883).
 - **Stale markers**: the OTel collector stores a scraped Prometheus stale
   marker as a data point carrying the `NoRecordedValue` flag (bit 0 of the
   `Flags` column) and `Value = 0`. Once the boot requirements check has

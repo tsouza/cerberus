@@ -33,12 +33,15 @@ func nodeExprs(n Node, visit func(Expr)) {
 	switch v := n.(type) {
 	case *Scan, *OneRow, *StepGrid, *NestedSetAnnotate, *SearchTraceLimit, *ChosenTraces,
 		*Limit, *AbsentOverTime, *RangeLWR,
-		*MetricsSecondStage, *InfoJoin, *UnionAll,
+		*MetricsSecondStage, *InfoJoin,
 		*CrossJoin, *StructuralJoin, *SetOperation:
 		// Nodes with no Expr-typed field. Their plan subtrees are entirely
 		// reachable through Children().
+	case *UnionAll:
+		visitSeriesKey(v.SeriesKey, visit)
 	case *RangeWindowStaleResample:
 		visitExpr(v.MergeName, visit)
+		visitSeriesKey(v.SeriesKey, visit)
 	case *VectorJoin, *HistogramVectorJoin, *HistogramFloatVectorJoin, *MixedVectorJoin, *VectorSetOp, *NaryVectorSetOp:
 		visitExpr(vectorMatchOf(v).Names.Wire, visit)
 	case *Filter:
@@ -56,9 +59,11 @@ func nodeExprs(n Node, visit func(Expr)) {
 		visitExprs(v.GroupBy, visit)
 		visitExprs(v.ScalarExprs, visit)
 		visitExpr(v.PredictLinearInterceptShift, visit)
+		visitSeriesKey(v.SeriesKey, visit)
 	case *RangeWindowGridNative:
 		visitExprs(v.GroupBy, visit)
 		visitProjections(v.Recollapse, visit)
+		visitSeriesKey(v.SeriesKey, visit)
 	case *RangeWindowGridNativeVectorAgg:
 		visitExprs(v.GroupBy, visit)
 	case *RangeWindowGridNativeInstant:
@@ -130,6 +135,15 @@ func visitExprs(es []Expr, visit func(Expr)) {
 func visitProjections(ps []Projection, visit func(Expr)) {
 	for _, p := range ps {
 		visitExpr(p.Expr, visit)
+	}
+}
+
+// visitSeriesKey feeds the relabel Expr of an optional series key to visit.
+// The key's Order names columns, not expressions, so the relabel is its one
+// Expr slot.
+func visitSeriesKey(k *SeriesKey, visit func(Expr)) {
+	if k != nil && k.Relabel != nil {
+		visitExpr(k.Relabel.Expr, visit)
 	}
 }
 

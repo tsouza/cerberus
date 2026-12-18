@@ -830,38 +830,179 @@ func (w hqClassicWriters) fractionRank(v func() Frag, j Frag) Frag {
 			If(Eq(lowerBound(), negInf), count(), interpolated)))
 }
 
-// hqMonotonicRepair renders the monotonic repair of Prometheus's
-// ensureMonotonicAndIgnoreSmallDeltas (promql/quantile.go) over ladder, a
-// column reference. The repair scans the ladder carrying the previous KEPT
-// value: a rung equal to it, or below it, takes the kept value and leaves it
-// unchanged; any other rung is kept and becomes the new kept value. So a NaN
-// rung stays NaN and becomes the kept value, and a rung after a NaN is kept
-// as it is. Prometheus also holds a rung within a relative 1e-12 of the kept
-// value at the kept value; that tolerance is not applied here (#4217), so a
-// rung above the kept value by less than it is kept.
+// classicRepairExactRungCap is the longest ladder hqMonotonicRepair repairs
+// with Prometheus's relative tolerance. A longer ladder gets the repair
+// without it (hqMonotonicRepair), so it can answer what Prometheus does not
+// (#4883).
 //
-// Most ladders need no repair at all: every rung is at or above the rung
-// below it, so each rung is kept as it is. The repair tests that first
-// (hqSettledLadder) and returns such a ladder unchanged, so only the rows
-// that need the repair evaluate hqPrefixMax.
+// The cap is the longest ladder whose exact repair stays within twice the
+// latency and peak memory of the tolerance-free repair, on the ladders that
+// cost the exact repair most: every rung a near record, the scan running the
+// ladder's whole length. Measured with `histogram_quantile(0.5, sum by (le)
+// (x_bucket))` over 100-bucket series whose bounds interleave into one ladder
+// of the given length, rungs 1e13 + k%2, 1e13 + k and 1e13 + 15k (k the
+// rung's index), as the worst ratio of the three, median of seven runs:
+//
+//	rungs   26.8.36.3 latency  26.8.36.3 memory  26.3.17.56 latency  26.3.17.56 memory
+//	 1500   1.69x              1.26x             1.82x               1.36x
+//	 2000   1.75x              1.69x             1.85x               1.91x
+//	 2250   1.81x              1.99x             2.13x               1.91x
+//	 2500   1.99x              1.99x             2.12x               1.91x
+//	 3000   2.13x              2.26x             2.24x               2.45x
+//
+// The cost is arrayFold's: it evaluates its lambda once per element of the
+// array it folds, about 4 KiB and 12-40 microseconds per step on one row, so
+// the scan grows linearly with the ladder from a constant no rewrite of the
+// lambda removes.
+const classicRepairExactRungCap = 2000
+
+// hqMonotonicRepair renders Prometheus's ensureMonotonicAndIgnoreSmallDeltas
+// (promql/quantile.go, v3.16.0) over ladder, a column reference, for
+// a ladder of at most classicRepairExactRungCap rungs. The repair scans the
+// ladder carrying the previous KEPT value: a rung equal to it, or within the
+// relative tolerance promSmallDeltaTolerance of it (almost.Equal), or below
+// it, takes the kept value and leaves it unchanged; any other rung is kept
+// and becomes the new kept value. So a NaN rung stays NaN and becomes the
+// kept value, a rung after a NaN is kept as it is, and a run of rungs each
+// within the tolerance of the last kept one snaps to it even when the run
+// drifts past the tolerance in total.
+//
+// A ladder longer than classicRepairExactRungCap gets the same repair with no
+// tolerance: each rung is the maximum of the rungs from the last NaN rung (or
+// the first rung) through it (hqPrefixMax), so a rung above the kept value by
+// less than the tolerance is kept as it is rather than snapped to the kept
+// value. Prometheus applies the tolerance at any length, so over such a
+// ladder the two can answer different quantiles.
+//
+// Until a NEAR record — a rung above the running maximum but within the
+// tolerance of it — the kept value is the running maximum restarted after
+// every NaN rung: a rung at or below it is held, and a rung above it is
+// kept. So a ladder holding no near record repairs to hqPrefixMax, a few
+// sorts and linear passes. A ladder holding one needs the scan, but the scan
+// restarts at every rung above the running maximum by more than the
+// tolerance: such a rung is above every earlier kept value by more than the
+// tolerance too, so it is kept. The ladder is split into chunks at those
+// rungs; a chunk holding no near record takes the running maximum, and a
+// chunk holding one is scanned (hqMonotonicRepairScan). ClickHouse evaluates
+// each `if` branch only for the rows that take it, so a ladder without a
+// near record never reaches the scan.
+//
+// Most ladders need no repair at all: each rung is kept as it is. The repair
+// tests that first (hqLadderSettled) and returns such a ladder unchanged, so
+// only the rows that need the repair evaluate it.
 func hqMonotonicRepair(ladder Frag) Frag {
-	return Call("if", hqSettledLadder(ladder), ladder, hqPrefixMax(ladder))
+	const lowerParam, upperParam, maxParam = "_cerb_hqs_l", "_cerb_hqs_u", "_cerb_hqm_max"
+	lower, upper := func() Frag { return BareIdent(lowerParam) }, func() Frag { return BareIdent(upperParam) }
+	withTolerance := func() Frag { return Lte(Call("length", ladder), InlineLit(classicRepairExactRungCap)) }
+	// A ladder needs no repair when each rung is kept as it is: under the
+	// tolerance, when it equals the rung below it or is above it by more than
+	// the tolerance; without it, when it is at or above the rung below it.
+	// By induction the kept value at every rung is then the rung itself. A
+	// NaN rung fails every test, so a ladder holding one is never settled.
+	settled := If(withTolerance(),
+		hqLadderAll(ladder, Or(Eq(upper(), lower()), And(Gt(upper(), lower()), Not(hqAlmostEqual(lower, upper)))), lowerParam, upperParam),
+		hqLadderAll(ladder, Gte(upper(), lower()), lowerParam, upperParam))
+	// The running maximum is rendered once: ClickHouse evaluates an
+	// expression two lazily evaluated branches share for every row, so a
+	// copy in each branch would sort every settled ladder too.
+	repaired := letBindFrag(maxParam, hqPrefixMax(ladder), func(runningMax Frag) Frag {
+		return Call("if", withTolerance(), hqMonotonicRepairUnsettled(ladder, runningMax), runningMax)
+	})
+	return Call("if", settled, ladder, repaired)
 }
 
-// hqSettledLadder renders whether the repair keeps every rung of ladder as it
-// is: each rung after the first is at or above the rung below it. By
-// induction the kept value at every rung is then the rung itself. A NaN rung
-// fails the test, so a ladder holding one is never settled.
-func hqSettledLadder(ladder Frag) Frag {
-	const lowerParam, upperParam = "_cerb_hqs_l", "_cerb_hqs_u"
-	settled := Gte(BareIdent(upperParam), BareIdent(lowerParam))
-	return Call("arrayAll", foldLambda(settled, lowerParam, upperParam), Call("arrayPopBack", ladder), Call("arrayPopFront", ladder))
+// hqLadderAll renders whether cond, a condition over the adjacent rungs
+// lowerParam and upperParam, holds for every pair of adjacent rungs of
+// ladder.
+func hqLadderAll(ladder, cond Frag, lowerParam, upperParam string) Frag {
+	return Call("arrayAll", foldLambda(cond, lowerParam, upperParam), Call("arrayPopBack", ladder), Call("arrayPopFront", ladder))
 }
 
-// hqPrefixMax renders the repair hqMonotonicRepair describes: each rung is
-// the maximum of the rungs from the last NaN rung (or the first rung) through
-// it, except that a NaN rung, and a rung equal to that maximum, stays as it
-// is (the two differ only in the sign of a zero).
+// hqMonotonicRepairUnsettled renders hqMonotonicRepair's tolerance repair
+// for a ladder its settled test does not settle, given runningMax, the
+// ladder's hqPrefixMax.
+func hqMonotonicRepairUnsettled(ladder, runningMax Frag) Frag {
+	const (
+		nearParam, startsParam                    = "_cerb_hqm_near", "_cerb_hqm_starts"
+		valueParam, belowParam, belowMaxParam     = "_cerb_hqm_v", "_cerb_hqm_b", "_cerb_hqm_bm"
+		belowLadderParam, belowRunningMaxParam    = "_cerb_hqm_bl", "_cerb_hqm_brm"
+		flagParam                                 = "_cerb_hqm_f"
+		chunkParam, maxChunkParam, nearChunkParam = "_cerb_hqm_c", "_cerb_hqm_mc", "_cerb_hqm_nc"
+	)
+	// below(arr) is arr moved one rung up, NaN under the first rung.
+	below := func(arr Frag) Frag {
+		return Call("arrayPopBack", Call("arrayConcat", Array(verbatim("nan")), arr))
+	}
+	value, belowMax := func() Frag { return BareIdent(valueParam) }, func() Frag { return BareIdent(belowMaxParam) }
+	// restarts: the first rung, a NaN rung, or the rung after one.
+	restarts := func() Frag { return Paren(Or(Call("isNaN", BareIdent(belowParam)), Call("isNaN", value()))) }
+	above := func() Frag { return Gt(value(), belowMax()) }
+	anyFlag := func(flags Frag) Frag { return Call("arrayExists", Lambda1(flagParam, BareIdent(flagParam)), flags) }
+	// Both per-rung maps read the ladder and the running maximum moved one
+	// rung up, so each shifted array is bound once rather than rendered in
+	// each map.
+	return letBindFrag(belowLadderParam, below(ladder), func(belowLadder Frag) Frag {
+		return letBindFrag(belowRunningMaxParam, below(runningMax), func(belowRunningMax Frag) Frag {
+			// perRung maps every rung, with the rung and the running
+			// maximum below it, to cond.
+			perRung := func(cond Frag) Frag {
+				return Call("arrayMap", foldLambda(cond, valueParam, belowParam, belowMaxParam), ladder, belowLadder, belowRunningMax)
+			}
+			nearRecords := perRung(And(Not(restarts()), above(), hqAlmostEqual(belowMax, value)))
+			chunkStarts := perRung(Or(restarts(), And(above(), Not(hqAlmostEqual(belowMax, value)))))
+			return letBindFrag(nearParam, nearRecords, func(near Frag) Frag {
+				scanned := letBindFrag(startsParam, chunkStarts, func(starts Frag) Frag {
+					chunks := func(arr Frag) Frag {
+						return Call("arraySplit", Lambda2(valueParam, flagParam, BareIdent(flagParam)), arr, starts)
+					}
+					chunk := Call("if", anyFlag(BareIdent(nearChunkParam)), hqMonotonicRepairScan(BareIdent(chunkParam)), BareIdent(maxChunkParam))
+					return Call("arrayFlatten", Call("arrayMap",
+						foldLambda(chunk, chunkParam, maxChunkParam, nearChunkParam),
+						chunks(ladder), chunks(runningMax), chunks(near)))
+				})
+				return Call("if", anyFlag(near), scanned, runningMax)
+			})
+		})
+	})
+}
+
+// hqMonotonicRepairScan renders the repair hqMonotonicRepair describes as
+// the scan itself over chunk, a lambda parameter holding no NaN rung. One
+// arrayFold over the chunk's rungs carries (kept value, position, positions
+// where a rung became the kept value), seeded with the first rung at
+// position 1. The kept positions expand into one mark per rung — each gap
+// between two kept positions becomes that many marks, the last one set —
+// and arrayFill carries each kept rung forward over the rungs held at it.
+// The fold reads the rungs alone and the marks capture no array: arrayFold
+// pays for every array it folds at every step, and a lambda that captures
+// an array copies it once per element it maps.
+func hqMonotonicRepairScan(chunk Frag) Frag {
+	const (
+		accParam, rungParam, gapParam = "_cerb_hqc_acc", "_cerb_hqc_rung", "_cerb_hqc_gap"
+		keptParam, rungAtParam        = "_cerb_hqc_kept", "_cerb_hqc_at"
+	)
+	acc := func(n int) Frag { return TupleIndex(BareIdent(accParam), n) }
+	kept := func() Frag { return acc(1) }
+	rung := func() Frag { return BareIdent(rungParam) }
+	pos := func() Frag { return Add(acc(2), InlineLit(1)) }
+	held := Paren(Or(Lte(rung(), kept()), hqAlmostEqual(kept, rung)))
+	step := If(held, Tuple(kept(), pos(), acc(3)), Tuple(rung(), pos(), Call("arrayPushBack", acc(3), pos())))
+	seed := Tuple(Subscript(chunk, InlineLit(1)), Call("toUInt64", InlineLit(1)), Array(Call("toUInt64", InlineLit(1))))
+	fold := Call("arrayFold", foldLambda(step, accParam, rungParam), Call("arraySlice", chunk, InlineLit(2)), seed)
+	return letBindFrag(keptParam, TupleIndex(fold, 3), func(keptAt Frag) Frag {
+		gaps := Call("arrayPopFront", Call("arrayDifference", Call("arrayPushFront", keptAt, InlineLit(0))))
+		expand := Lambda1(gapParam, Call("arrayPushBack", Call("arrayWithConstant", Sub(BareIdent(gapParam), InlineLit(1)), InlineLit(0)), InlineLit(1)))
+		marks := Call("arrayResize", Call("arrayFlatten", Call("arrayMap", expand, gaps)), Call("length", chunk), InlineLit(0))
+		filled := Call("arrayFill", Lambda2(rungParam, rungAtParam, BareIdent(rungAtParam)), chunk, marks)
+		return Call("arrayMap", Lambda2(rungParam, keptParam, If(Eq(rung(), BareIdent(keptParam)), rung(), BareIdent(keptParam))), chunk, filled)
+	})
+}
+
+// hqPrefixMax renders the repair of a ladder holding no near record
+// (hqMonotonicRepair): each rung is the maximum of the rungs from the last
+// NaN rung (or the first rung) through it, except that a NaN rung, and a
+// rung equal to that maximum, stays as it is (the two differ only in the
+// sign of a zero).
 //
 // A rung is a RECORD when it is the strict maximum of its run so far.
 // Ranking the rungs by (run, value), an earlier rung ranking above a later
@@ -891,6 +1032,36 @@ func hqPrefixMax(ladder Frag) Frag {
 		filled := Call("arrayFill", Lambda2(valueParam, keep, BareIdent(keep)), ladder, record)
 		return Call("arrayMap", Lambda2(aParam, valueParam, If(Or(Call("isNaN", value), Eq(value, a)), value, a)), filled, ladder)
 	})
+}
+
+// Prometheus's almost.Equal constants (util/almost/almost.go) and the
+// tolerance BucketQuantile hands it (promql/quantile.go).
+const (
+	// promSmallDeltaTolerance is quantile.go's smallDeltaTolerance.
+	promSmallDeltaTolerance = 1e-12
+	// float64MinNormal is almost.go's minNormal, the smallest positive
+	// normal float64.
+	float64MinNormal = 0x1p-1022
+)
+
+// hqAlmostEqual renders Prometheus's almost.Equal(a, b, promSmallDeltaTolerance)
+// for two Float64 values: both NaN; or, when either is zero or their
+// magnitudes sum below the smallest normal, a difference below
+// tolerance * minNormal; otherwise a difference below tolerance relative
+// to the sum of their magnitudes (capped at MaxFloat64). Equal values are
+// the caller's own test, ahead of this one. A ladder never carries the
+// staleness-marker NaN the reference tests first: the engine drops stale
+// samples before a function sees its input. The disjunction is
+// parenthesised, so it composes under AND and NOT.
+func hqAlmostEqual(a, b func() Frag) Frag {
+	abs := func(x Frag) Frag { return Call("abs", x) }
+	magnitude := func() Frag { return Paren(Add(abs(a()), abs(b()))) }
+	diff := func() Frag { return abs(Paren(Sub(a(), b()))) }
+	tiny := Paren(Or(Eq(a(), InlineLit(0)), Eq(b(), InlineLit(0)), Lt(magnitude(), InlineLit(float64MinNormal))))
+	relative := If(tiny,
+		Lt(diff(), Paren(Mul(InlineLit(promSmallDeltaTolerance), InlineLit(float64MinNormal)))),
+		Lt(Div(diff(), Call("least", magnitude(), InlineLit(math.MaxFloat64))), InlineLit(promSmallDeltaTolerance)))
+	return Paren(Or(And(Call("isNaN", a()), Call("isNaN", b())), relative))
 }
 
 // emptyLadderNaN answers NaN for a histogram with no observations, as

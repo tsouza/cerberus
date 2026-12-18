@@ -686,6 +686,9 @@ function newFindings() {
   };
 }
 
+// The one `just` flag the resolver understands; see Resolver.justRecipe.
+const JUST_NO_DEPS_FLAG = '--no-deps';
+
 class Resolver {
   constructor(root) {
     this.root = root;
@@ -909,9 +912,15 @@ class Resolver {
     if (i !== -1 && argv[i + 1]) this.noteRef(argv[i + 1], scope, findings);
   }
 
+  // `just --no-deps <recipe>` runs the recipe's own body and none of its
+  // dependencies, so the dependencies' acquisitions are not this step's. It is
+  // the one flag read here; any other leading flag stays unresolved, so a flag
+  // that changes what runs (`--dry-run`, `--justfile`) fails closed.
   justRecipe(argv, scope, findings, depth) {
     const { vars, recipes } = this.justfile();
-    const name = argv[1];
+    const noDeps = argv[1] === JUST_NO_DEPS_FLAG;
+    const at = noDeps ? 2 : 1;
+    const name = argv[at];
     if (name === undefined) return;
     const recipe = recipes.get(name);
     if (!recipe) {
@@ -925,7 +934,7 @@ class Resolver {
     // would arrive at `pull-images.mjs` still unexpanded — which is exactly how
     // two jobs pulling a named Docker Hub image read as "ref unknown" and slipped
     // the Docker Hub rule.
-    const args = argv.slice(2).map((a) => expandVars(a, bound) ?? a);
+    const args = argv.slice(at + 1).map((a) => expandVars(a, bound) ?? a);
     recipe.params.forEach((p, i) => {
       // A variadic parameter swallows the rest; anything unsupplied falls back
       // to its default, and a required parameter with nothing behind it stays
@@ -934,7 +943,7 @@ class Resolver {
       if (value !== undefined && value !== '') bound[p.name] = value;
       else if (p.dflt !== null) bound[p.name] = expandVars(p.dflt, bound) ?? p.dflt;
     });
-    for (const dep of recipe.deps) this.command(['just', dep], scope, findings, depth + 1);
+    if (!noDeps) for (const dep of recipe.deps) this.command(['just', dep], scope, findings, depth + 1);
     for (const line of recipe.body) {
       for (const cmd of splitCommands(line)) {
         this.command(tokenise(cmd), bound, findings, depth + 1);
