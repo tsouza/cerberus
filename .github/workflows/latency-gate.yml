@@ -113,6 +113,7 @@ jobs:
       LATENCY_GATE_BASE_SHA: ${{ needs.latency-gate-build.outputs.base_sha }}
       LATENCY_GATE_HEAD_REF: ${{ needs.latency-gate-build.outputs.head_ref }}
       LATENCY_GATE_HEAD_SHA: ${{ needs.latency-gate-build.outputs.head_sha }}
+      LATENCY_GATE_RUN: ${{ github.run_id }}
       LATENCY_GATE_SHARD_INDEX: ${{ matrix.shard }}
       LATENCY_GATE_SHARD_COUNT: ${{ matrix.shards }}
       LATENCY_GATE_REPORT_FILE: ${{ github.workspace }}/latency-gate-report-${{ matrix.clickhouse }}-${{ matrix.shard }}.json

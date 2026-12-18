@@ -11,6 +11,8 @@ import (
 // verdict. It is the file the gate job uploads and the report scripts
 // render, and what a calibration reads back from many runs.
 type Report struct {
+	// Run names the gate run the report came from (its workflow run ID).
+	Run        string `json:"run"`
 	ClickHouse string `json:"clickhouse"`
 	// ServerVersion is the full version the server reported.
 	ServerVersion string `json:"server_version"`

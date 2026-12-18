@@ -40,8 +40,10 @@ const (
 	envBaseSHA = "LATENCY_GATE_BASE_SHA"
 	envHeadRef = "LATENCY_GATE_HEAD_REF"
 	envHeadSHA = "LATENCY_GATE_HEAD_SHA"
-	// envReport is the path the report is written to.
+	// envReport is the path the report is written to, and envRun the
+	// workflow run it names.
 	envReport = "LATENCY_GATE_REPORT"
+	envRun    = "LATENCY_GATE_RUN"
 	// envShapes, when set, is a regular expression a shape's ID must match
 	// to be measured: a narrowed local run.
 	envShapes = "LATENCY_GATE_SHAPES"
@@ -183,6 +185,7 @@ func TestLatencyGate(t *testing.T) {
 	head := startBuild(ctx, t, "head", headBin, nativeAddr, headUser)
 
 	report := Report{
+		Run:           os.Getenv(envRun),
 		ClickHouse:    fmt.Sprintf("%d.%d", line.Major, line.Minor),
 		ServerVersion: serverVersion,
 		Base:          Build{Ref: os.Getenv(envBaseRef), SHA: os.Getenv(envBaseSHA)},
