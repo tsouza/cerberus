@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tsouza/cerberus/internal/chsql"
+	"github.com/tsouza/cerberus/internal/costtest"
 	"github.com/tsouza/cerberus/internal/optimizer"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
@@ -31,11 +32,15 @@ const arithmeticChainSpans = 100_000
 // chains here analysed in under two seconds on a two-CPU server. An integer
 // chain computes each operation in Int64 as well as in Float64, and measured
 // up to about 3.2x its float twin there (4.6x in chDB); the wall bound
-// carries headroom for runner noise.
+// carries headroom for runner noise. The wall ratio is the median over
+// arithmeticChainWallPairs interleaved pairs of the chain and its twin
+// (costtest.ComparePaired), the first arithmeticChainWallWarmup of them
+// discarded.
 const (
 	maxArithmeticChainAnalysis  = 10 * time.Second
 	arithmeticChainWallRatioMax = 5.0
-	arithmeticChainWallIters    = 3
+	arithmeticChainWallPairs    = 4
+	arithmeticChainWallWarmup   = 1
 )
 
 // arithmeticChainOperators are the chain lengths the sentinel runs, and
@@ -118,19 +123,19 @@ func TestTraceQLArithmeticChainAnalysisAndWall(t *testing.T) {
 	for _, shape := range shapes {
 		for _, n := range arithmeticChainOperators {
 			t.Run(shape.name+"/"+strconv.Itoa(n), func(t *testing.T) {
-				analysis, wall := arithmeticChainCost(ctx, t, s, shape.integer(n))
+				analysis, run := arithmeticChainCost(ctx, t, s, shape.integer(n))
 				if analysis > maxArithmeticChainAnalysis {
 					t.Errorf("ClickHouse analysed the chain in %v, past %v", analysis, maxArithmeticChainAnalysis)
 				}
 				if n > arithmeticChainTwinOperators {
-					t.Logf("analysis %v, wall %v", analysis, wall)
+					t.Logf("analysis %v, wall %v", analysis, run())
 					return
 				}
 				_, twin := arithmeticChainCost(ctx, t, s, shape.float(n))
-				ratio := float64(wall) / float64(twin)
-				t.Logf("analysis %v, wall %v, float twin %v (%.2fx)", analysis, wall, twin, ratio)
-				if ratio > arithmeticChainWallRatioMax {
-					t.Errorf("the chain took %.2fx its float twin's wall, past %.1fx", ratio, arithmeticChainWallRatioMax)
+				walls := costtest.ComparePaired(arithmeticChainWallPairs, arithmeticChainWallWarmup, twin, run)
+				t.Logf("analysis %v, wall %v, float twin %v (%.2fx, pairs %.2f)", analysis, walls.After, walls.Before, walls.Ratio, walls.PairRatios)
+				if walls.Ratio > arithmeticChainWallRatioMax {
+					t.Errorf("the chain took %.2fx its float twin's wall (pairs %.2f), past %.1fx", walls.Ratio, walls.PairRatios, arithmeticChainWallRatioMax)
 				}
 			})
 		}
@@ -139,8 +144,9 @@ func TestTraceQLArithmeticChainAnalysisAndWall(t *testing.T) {
 
 // arithmeticChainCost lowers query as /api/search does and returns the time
 // ClickHouse takes to analyse its statement (EXPLAIN, which plans it and runs
-// none of it) and the fastest of arithmeticChainWallIters runs of it.
-func arithmeticChainCost(ctx context.Context, t *testing.T, s *server, query string) (analysis, wall time.Duration) {
+// none of it) and a costtest.ComparePaired workload that runs it once and
+// returns its wall time.
+func arithmeticChainCost(ctx context.Context, t *testing.T, s *server, query string) (analysis time.Duration, run func() time.Duration) {
 	t.Helper()
 	expr, err := traceqlast.Parse(query)
 	if err != nil {
@@ -169,15 +175,13 @@ func arithmeticChainCost(ctx context.Context, t *testing.T, s *server, query str
 	_ = rows.Close()
 	analysis = time.Since(start)
 	stmt += " SETTINGS use_query_condition_cache = 0"
-	for i := range arithmeticChainWallIters {
+	return analysis, func() time.Duration {
+		t.Helper()
 		start := time.Now()
 		var count uint64
 		if err := s.admin.Conn().QueryRow(ctx, stmt, args...).Scan(&count); err != nil {
 			t.Fatalf("run %.80q: %v", query, err)
 		}
-		if elapsed := time.Since(start); i == 0 || elapsed < wall {
-			wall = elapsed
-		}
+		return time.Since(start)
 	}
-	return analysis, wall
 }

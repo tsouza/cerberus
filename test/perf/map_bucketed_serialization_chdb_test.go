@@ -262,8 +262,7 @@ func TestMapBucketedSerialization_Correctness(t *testing.T) {
 var mapBucketTimingKeyCounts = []int{32, 256, 2048}
 
 // mapBucketTimingIters is the best-of-N repeat count bestOfWall runs per
-// timed query — matching scale_wall_pin_chdb_test.go's own floor rationale
-// (the minimum strips GC / scheduler jitter).
+// timed query (the minimum strips GC / scheduler jitter).
 const mapBucketTimingIters = 5
 
 // TestMapBucketedSerialization_SingleKeyReadTiming is the performance half:
