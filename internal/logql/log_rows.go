@@ -34,17 +34,20 @@ import (
 // SELECT only for the part [rowLayers.gatherAtScan] moves there, and
 // renders one SELECT per layer above it.
 //
-// With categorize-labels the Metadata column carries detected_level.
-// Otherwise the Attributes column carries the synthesized label.
 // Reference Loki surfaces `detected_level` on every log query that
 // returns rows whose severity can be detected from stream /
 // structured-metadata labels, parser-stage extraction, or content scan
 // (see [detectedLevelIdentityExpr]'s doc comment for the upstream
 // detection sources cerberus mirrors, and for how a `| drop` / `| keep`
-// stage projects the label away again). Reference Loki splits even a bare
-// selector query into one Stream per detected_level value, so the label
-// is surfaced for bare selectors, line filters, label filters on
-// unrelated keys and parser-stage queries alike.
+// stage projects the label away again). It stores the level as each
+// entry's structured metadata. A response without `categorize-labels`
+// folds structured metadata into the stream labels, so Loki splits even a
+// bare selector query into one Stream per detected_level value, and the
+// Attributes column carries the synthesized label for bare selectors,
+// line filters, label filters on unrelated keys and parser-stage queries
+// alike. A `categorize-labels` response keys each stream on its indexed
+// labels alone, so the Metadata column carries the level instead and the
+// handler applies the `| drop` / `| keep` projection to it.
 //
 // When the pipeline carries a SQL-side labels stage (see
 // [projectedStreamLabels]), the Attributes column starts from the
@@ -105,7 +108,7 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 			metadata = &chplan.ColumnRef{Name: s.AttributesColumn}
 		}
 		if lc.CategorizeLabels {
-			entry := &chplan.FuncCall{Fn: chplan.FnMap, Args: []chplan.Expr{&chplan.LitString{V: detectedLevelLabel}, level}}
+			entry := &chplan.FuncCall{Fn: chplan.FnMap, Args: []chplan.Expr{&chplan.LitString{V: DetectedLevelLabel}, level}}
 			if metadata != nil {
 				entry = &chplan.FuncCall{Fn: chplan.FnMapUpdate, Args: []chplan.Expr{metadata, entry}}
 			}

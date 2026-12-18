@@ -4,9 +4,11 @@ package loki_test
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"testing"
 
 	"github.com/tsouza/cerberus/internal/api/loki"
@@ -23,7 +25,8 @@ INSERT INTO otel_logs (Timestamp, Body, SeverityText, ResourceAttributes, LogAtt
     (toDateTime64('2026-05-14 12:00:01',9), 'first', '', map('job','api'), map('id','a')),
     (toDateTime64('2026-05-14 12:00:02',9), 'INFO', 'INFO', map('job','api'), map('id','b')),
     (toDateTime64('2026-05-14 12:00:03',9), 'indexed', 'INFO', map('job','other','detected_level','custom'), map()),
-    (toDateTime64('2026-05-14 12:00:04',9), 'explicit', 'INFO', map('job','attr'), map('detected_level','WARNING'));
+    (toDateTime64('2026-05-14 12:00:04',9), 'explicit', 'INFO', map('job','attr'), map('detected_level','WARNING')),
+    (toDateTime64('2026-05-14 12:00:05',9), '{"detected_level":"crit"}', 'ERROR', map('job','json'), map());
 `)
 	mux := http.NewServeMux()
 	loki.New(c, schema.DefaultOTelLogs(), nil).Mount(mux)
@@ -86,11 +89,10 @@ INSERT INTO otel_logs (Timestamp, Body, SeverityText, ResourceAttributes, LogAtt
 		}
 	})
 	for _, tc := range []struct{ name, expr, key, value, level string }{
-		{"indexed", `{job="other"}`, "detected_level", "custom", ""},
 		{"normalized", `{job="attr"}`, "job", "attr", "warn"},
 		{"drilldown", selector + ` | detected_level="unknown" | json | logfmt | drop __error__, __error_details__`, "job", "api", "unknown"},
 		{"drop explicit", `{job="attr"} | drop detected_level`, "job", "attr", ""},
-		{"overwrite", `{job="attr"} | label_format detected_level="custom"`, "job", "attr", "custom"},
+		{"overwrite", `{job="attr"} | label_format detected_level="custom"`, "detected_level", "custom", ""},
 		{"keep level", `{job="attr"} | keep job, detected_level`, "job", "attr", "warn"},
 		{"filter", selector + ` | detected_level="info"`, "job", "api", "info"},
 		{"drop", selector + ` | detected_level="info" | drop detected_level`, "job", "api", ""},
@@ -104,6 +106,26 @@ INSERT INTO otel_logs (Timestamp, Body, SeverityText, ResourceAttributes, LogAtt
 			}
 			if _, ok := got[0].Stream["detected_level"]; ok && tc.key != "detected_level" {
 				t.Errorf("unexpected indexed level in %+v", got)
+			}
+		})
+	}
+	// A row whose labels already carry a detected_level, an indexed one or
+	// one a parser extracted, keeps that label and still returns the
+	// synthesized level in its metadata, as reference Loki's distributor
+	// stamps it whatever the stream carries. Loki renames the colliding
+	// key `detected_level_extracted` (#4918), so the metadata key name is
+	// left out of the assertion.
+	for _, tc := range []struct{ name, expr, labelled, level string }{
+		{"indexed collision", `{job="other"}`, "custom", "info"},
+		{"parsed collision", `{job="json"} | json`, "crit", "error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := query(t, mux, window, tc.expr, true)
+			if len(got) != 1 || len(got[0].Values) != 1 || got[0].Stream["detected_level"] != tc.labelled {
+				t.Fatalf("%s: want one stream keeping detected_level=%q, got %+v", tc.expr, tc.labelled, got)
+			}
+			if !slices.Contains(slices.Collect(maps.Values(got[0].Values[0].Metadata)), tc.level) {
+				t.Errorf("%s: metadata %v lacks the synthesized level %q", tc.expr, got[0].Values[0].Metadata, tc.level)
 			}
 		})
 	}

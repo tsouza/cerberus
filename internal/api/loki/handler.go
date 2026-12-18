@@ -1275,9 +1275,14 @@ func toMatrixStepGrid(samples []chclient.Sample, start, end time.Time, _ time.Du
 	return out
 }
 
-// applyLineTransform folds plain metadata and runs tx before grouping.
-// Categorized rows keep per-entry metadata separate from stream labels.
-// A nil transform only resolves the metadata representation.
+// applyLineTransform folds structured metadata into the labels of a
+// response without `categorize-labels` ([foldStructuredMetadata]), then
+// runs tx over every row, keeping only the ones tx keeps (a
+// *syntax.LabelFilterExpr step — see newLabelFilterStep — can drop a row
+// once its label filter no longer matches the labels newPatternStep just
+// computed). Returns a NEW slice with each surviving row's
+// Line/Labels/Metadata replaced by tx's output ([transformLogRow]); nil tx
+// returns the folded rows unchanged.
 //
 // MUST run before [clampLogRows]: Loki's contract for `limit` is
 // "filter, then limit, then take the first N" — clamping first would
@@ -1287,13 +1292,10 @@ func toMatrixStepGrid(samples []chclient.Sample, start, end time.Time, _ time.Du
 // buildRangeData).
 func applyLineTransform(rows []chclient.LogRow, tx lineTransform, categorize bool) []chclient.LogRow {
 	rows = foldStructuredMetadata(rows, categorize)
-	if tx == nil && !categorize {
+	if tx == nil {
 		return rows
 	}
-	out := rows[:0]
-	if tx != nil {
-		out = make([]chclient.LogRow, 0, len(rows))
-	}
+	out := make([]chclient.LogRow, 0, len(rows))
 	for _, row := range rows {
 		if transformLogRow(&row, tx, categorize) {
 			out = append(out, row)
@@ -1302,40 +1304,40 @@ func applyLineTransform(rows []chclient.LogRow, tx lineTransform, categorize boo
 	return out
 }
 
-const detectedLevelKey = "detected_level"
-
-// Expose the computed level to templates and projections, then separate
-// it before grouping. Indexed labels win collisions. Both maps can be shared.
+// transformLogRow runs tx over one row and reports whether tx keeps it.
+//
+// In a `categorize-labels` response the synthesized detected_level is the
+// entry's structured metadata, as reference Loki's distributor stores it.
+// Loki's pipeline seeds its LabelsBuilder with an entry's structured
+// metadata, so the stages read detected_level like any label: here it is
+// added to the labels tx sees, and afterwards returns to the metadata,
+// unless a stage dropped it (it leaves the metadata) or wrote another
+// value (the written value is a stage-created label and stays with the
+// labels, where every stage-created label lands). When the row's labels
+// already carry a detected_level of their own, an indexed or a
+// parser-extracted one, the two values stay where they are.
+//
+// LogRow.Labels is interned per series and Metadata may be shared, so
+// neither is written in place.
 func transformLogRow(row *chclient.LogRow, tx lineTransform, categorize bool) bool {
-	level := row.Metadata[detectedLevelKey]
-	_, indexed := row.Labels[detectedLevelKey]
-	split := categorize && level != "" && !indexed
-	if categorize && level != "" && indexed {
-		row.Metadata = maps.Clone(row.Metadata)
-		delete(row.Metadata, detectedLevelKey)
-	}
-	if tx == nil {
-		return true
-	}
+	level := row.Metadata[logql.DetectedLevelLabel]
+	_, labelled := row.Labels[logql.DetectedLevelLabel]
+	split := categorize && level != "" && !labelled
 	if split {
 		row.Labels = copyLabelMap(row.Labels)
-		row.Labels[detectedLevelKey] = level
+		row.Labels[logql.DetectedLevelLabel] = level
 	}
 	var keep bool
 	row.Line, row.Labels, keep = tx(row.Line, row.Timestamp.UnixNano(), row.Labels)
 	if !keep || !split {
 		return keep
 	}
-	updated := row.Labels[detectedLevelKey]
-	delete(row.Labels, detectedLevelKey)
-	if updated != level {
-		row.Metadata = maps.Clone(row.Metadata)
-		if updated == "" {
-			delete(row.Metadata, detectedLevelKey)
-		} else {
-			row.Metadata[detectedLevelKey] = updated
-		}
+	if updated, ok := row.Labels[logql.DetectedLevelLabel]; ok && updated == level {
+		delete(row.Labels, logql.DetectedLevelLabel)
+		return true
 	}
+	row.Metadata = maps.Clone(row.Metadata)
+	delete(row.Metadata, logql.DetectedLevelLabel)
 	return true
 }
 

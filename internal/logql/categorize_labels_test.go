@@ -2,7 +2,6 @@ package logql_test
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -64,9 +63,6 @@ func TestLogQueryCategorizeLabelsMovesDetectedLevelToMetadata(t *testing.T) {
 			}
 			if tc.schema.AttributesColumn == "" && !tc.categorize && strings.Contains(outer, "AS `Metadata`") {
 				t.Errorf("outer SELECT projects Metadata on a schema without LogAttributes:\n%s", outer)
-			}
-			if !slices.Contains(dr.Args, any("detected_level")) {
-				t.Errorf("args %v lack the detected_level key", dr.Args)
 			}
 		})
 	}

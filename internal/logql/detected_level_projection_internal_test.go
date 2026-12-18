@@ -170,7 +170,7 @@ func TestProjectSyntheticLabelValue_EmptyKeepIsIdentity(t *testing.T) {
 	value := &chplan.LitString{V: "sentinel"}
 	got := projectSyntheticLabelValue(
 		&syntax.PipelineExpr{MultiStages: []syntax.StageExpr{&syntax.KeepLabelsExpr{}}},
-		detectedLevelLabel,
+		DetectedLevelLabel,
 		func() chplan.Expr { return value },
 	)
 	if got != chplan.Expr(value) {
@@ -189,7 +189,7 @@ func TestProjectSyntheticLabelValue_FreshValuePerUse(t *testing.T) {
 	calls := 0
 	got := projectSyntheticLabelValue(
 		parseProjectionExpr(t, `{job="api"} | drop detected_level="info"`).(*syntax.PipelineExpr),
-		detectedLevelLabel,
+		DetectedLevelLabel,
 		func() chplan.Expr {
 			calls++
 			return &chplan.LitString{V: "v"}
