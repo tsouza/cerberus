@@ -220,16 +220,6 @@ func (c hqNativeHelperColumns) field(name string) Frag {
 	return Col(name)
 }
 
-// fieldExpr is [hqNativeHelperColumns.field] as a plan expression.
-func (c hqNativeHelperColumns) fieldExpr(name string) chplan.Expr {
-	if at, ok := c.fields[name]; ok {
-		return &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{
-			&chplan.ColumnRef{Name: histogramInputTupleAlias}, &chplan.LitInt{V: int64(at + 1)},
-		}}
-	}
-	return &chplan.ColumnRef{Name: name}
-}
-
 // hqNativeInterpColumns are the staged per-row values the value reads its
 // answer from ([hqNativeBindInterpolation]): the walk position it
 // interpolates in and the fraction into that bucket, the reference bucket
@@ -503,29 +493,36 @@ func hqNativeBindInterpolation(stages *hqNativeStages, h *chplan.HistogramQuanti
 		interp.pos = stages.stage(atEdge(w.firstPopulated, w.lastPopulated, w.idx))[0]
 	}
 	// The fraction is staged: the share and the zero-bucket interpolation
-	// both read it. The share, the bucket indices and the fallback's edge
-	// position are short expressions written out where they are read.
-	interp.frac = stages.stage(atEdge(
+	// both read it. The bucket indices and the fallback's edge position are
+	// short expressions written out where they are read. The scale is staged
+	// beside the fraction and the share beside the bounds, so the bounds' map
+	// and the interpolation's lambdas read per-row scalars only: a lambda
+	// body that read a field off the input boundary's tuple would capture
+	// the whole tuple, bucket arrays included, and ClickHouse copies a
+	// captured column once per mapped element.
+	fracAndScale := stages.stage(atEdge(
 		func() Frag { return w.edgeFraction(w.firstPopulated, true) },
 		func() Frag { return w.edgeFraction(w.lastPopulated, false) },
 		w.fraction,
-	))[0]
+	), helpers.field(h.ScaleColumn))
+	interp.frac = fracAndScale[0]
+	scale := fracAndScale[1]
 	edgePos := func() Frag { return w.armSelectFiniteSum(w.lastIterated(), w.firstIterated()) }
 	interp.edgePos = edgePos
-	interp.share = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
-		&chplan.Binary{Op: chplan.OpLe, Left: interp.pos.expr(), Right: &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{helpers.fieldExpr(h.NegativeBucketCountsColumn)}}},
-		&chplan.Binary{Op: chplan.OpSub, Left: &chplan.LitInt{V: 1}, Right: interp.frac.expr()},
-		interp.frac.expr(),
-	}}
 	// The three bounds come out of one map, which reads each index once
 	// ([chplan.ExponentialBoundLambda]).
 	k := func() Frag { return bucketIndex(interp.pos.frag, 0) }
-	lambda := chplan.ExponentialBoundLambda(func() chplan.Expr { return helpers.fieldExpr(h.ScaleColumn) })
-	interp.bounds = stages.stage(Call(
-		"arrayMap",
-		func(b *Builder) { _ = b.Expr(lambda) },
-		Array(k(), Add(k(), InlineLit(1)), bucketIndex(edgePos, 1)),
-	))[0]
+	lambda := chplan.ExponentialBoundLambda(scale.expr)
+	boundsAndShare := stages.stage(
+		Call(
+			"arrayMap",
+			func(b *Builder) { _ = b.Expr(lambda) },
+			Array(k(), Add(k(), InlineLit(1)), bucketIndex(edgePos, 1)),
+		),
+		If(Lte(interp.pos.frag(), w.nLen()), Sub(InlineLit(1), interp.frac.frag()), interp.frac.frag()),
+	)
+	interp.bounds = boundsAndShare[0]
+	interp.share = boundsAndShare[1].expr()
 	bound := helpers
 	bound.interp = interp
 	return body(bound)
