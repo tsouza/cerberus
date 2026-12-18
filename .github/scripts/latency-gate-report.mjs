@@ -32,7 +32,7 @@
 // Exit codes: always 0. The gate reports and never fails a run: a leg that
 // wrote no report is named in the comment, and a refused comment is a notice.
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
@@ -78,10 +78,16 @@ function listed(report, shape) {
 // row, and the run's artifacts carry every report.
 export const COMMENT_ROW_LIMIT = 60;
 
-// readFiles reads one report file, or every *.json file under a directory.
+// readFiles reads one report file, or every *.json file under a directory. A
+// path that does not exist holds no report. The file is read without a prior
+// existence or type check, so nothing can change between a check and the read.
 function readFiles(path) {
-  if (!existsSync(path)) return [];
-  if (!statSync(path).isDirectory()) return [JSON.parse(readFileSync(path, 'utf8'))];
+  try {
+    return [JSON.parse(readFileSync(path, 'utf8'))];
+  } catch (err) {
+    if (err.code === 'ENOENT') return [];
+    if (err.code !== 'EISDIR') throw err;
+  }
   const out = [];
   for (const entry of readdirSync(path, { recursive: true })) {
     if (String(entry).endsWith('.json')) out.push(...readFiles(join(path, String(entry))));
