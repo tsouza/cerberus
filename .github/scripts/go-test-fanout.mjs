@@ -78,6 +78,9 @@ import { assertExecuted, parseTestInventory, selectorRuns, selectorTests, testKe
  *   155121765171, 155122515973, 155122866244): 560-794 / 322-491 / 545-784.
  *   The processes ended within about 100s of each other, so the 15 of them
  *   were bound by the runner's eight vCPUs rather than by their plans.
+ * - this cost split, 9/3/3 processes on ubicloud-standard-16 (jobs
+ *   155139825670, 155148976193, 155149063598, 155149109294):
+ *   293-425 / 260-307 / 215-379, the slowest under half the 15-minute alarm.
  */
 export const FANOUT = {
   'github.com/tsouza/cerberus/internal/api/prom': {
