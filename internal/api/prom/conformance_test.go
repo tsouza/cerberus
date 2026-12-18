@@ -621,15 +621,8 @@ func decodeParseQuery(t *testing.T, path string) map[string]any {
 //     `/query` / `/query_range`);
 //   - per-element `seriesLabels` is a flat `map[string]string`
 //     (NOT nested under a `metric` key the way `/query` does);
-//   - per-exemplar `timestamp` decodes as `float64` — numeric, not
-//     stringified the way Sample.Value is. Distinguishes exemplar
-//     wire shape from Sample, which stringifies for precision per
-//     the Prom JSON envelope.
-//
-// The handler requires a literal `__name__` matcher (PR #520); the
-// test request includes one (`up{job="api"}`) so the chsql emitter is
-// reached — exercising the full handler → groupExemplars → JSON path
-// rather than the early-return error path.
+//   - each exemplar has a string value and a numeric timestamp in
+//     Unix seconds at millisecond resolution.
 func TestConformance_PromExemplarsBasic(t *testing.T) {
 	t.Parallel()
 
@@ -733,17 +726,12 @@ func TestConformance_PromExemplarsBasic(t *testing.T) {
 				t.Errorf("data[%d].exemplars[%d] not an object: %T", i, j, raw)
 				continue
 			}
-			// `timestamp` MUST decode as float64. Distinguishes
-			// exemplar wire shape from Sample.Value, which is
-			// stringified for precision.
-			if _, ok := ex["timestamp"].(float64); !ok {
-				t.Errorf("data[%d].exemplars[%d].timestamp = %T (%v); want float64 (numeric, not stringified)",
-					i, j, ex["timestamp"], ex["timestamp"])
+			want := rows[i]
+			if got := ex["timestamp"]; got != float64(want.Timestamp.UnixMilli())/1000 {
+				t.Errorf("data[%d].exemplars[%d].timestamp = %T (%v), want Unix seconds at millisecond resolution", i, j, got, got)
 			}
-			// `value` is also numeric float64 (NOT stringified).
-			if _, ok := ex["value"].(float64); !ok {
-				t.Errorf("data[%d].exemplars[%d].value = %T (%v); want float64",
-					i, j, ex["value"], ex["value"])
+			if got := ex["value"]; got != strconv.FormatFloat(want.Value, 'f', -1, 64) {
+				t.Errorf("data[%d].exemplars[%d].value = %T (%v), want quoted %v", i, j, got, got, want.Value)
 			}
 			// `labels` is a flat map[string]string with `trace_id`
 			// and `span_id` overlaid from the dedicated columns.

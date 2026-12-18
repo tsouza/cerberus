@@ -585,6 +585,24 @@ func PromoteCreateTable(stmt string) string {
 	return prefix + "CREATE OR REPLACE TABLE " + rest
 }
 
+// SeedCreatedTables returns the name of every table seed creates, as the
+// seed spells it (database qualifier and backquotes included), each once, in
+// the order seed first creates it. It reads the same `CREATE … TABLE `
+// spellings [createTableHeads] lists.
+func SeedCreatedTables(seed string) []string {
+	var tables []string
+	for _, stmt := range SplitStatements(seed) {
+		rest, ok := createTableTail(stripLeadingNoise(stmt))
+		if !ok {
+			continue
+		}
+		if name := firstToken(rest); name != "" && !slices.Contains(tables, name) {
+			tables = append(tables, name)
+		}
+	}
+	return tables
+}
+
 // stripLeadingNoise consumes leading whitespace and `-- …\n` line
 // comments from s, returning the remaining suffix. Block comments
 // (`/* … */`) are not stripped — no current fixture uses them — but
