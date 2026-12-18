@@ -657,8 +657,14 @@ func dialContext(dial time.Duration, cfg Config, m *connMetrics) func(context.Co
 			Count:    cfg.KeepAliveProbes,
 		},
 	}
+	// clickhouse-go skips its TLS dial when a custom native dialer is set.
+	// net/http performs its own handshake after DialContext returns.
+	connect := d.DialContext
+	if cfg.Protocol == clickhouse.Native && cfg.TLS != nil {
+		connect = (&tls.Dialer{NetDialer: d, Config: cfg.TLS}).DialContext
+	}
 	return func(ctx context.Context, addr string) (net.Conn, error) {
-		conn, err := d.DialContext(ctx, "tcp", addr)
+		conn, err := connect(ctx, "tcp", addr)
 		if err != nil {
 			// A failed dial mints no connection, so it is not churn — it is a
 			// connectivity failure the breaker already owns.

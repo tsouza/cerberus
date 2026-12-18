@@ -580,7 +580,7 @@ func validateCompressionLevel(c chExtra) error {
 	return nil
 }
 
-// httpServerFromEnv parses the CERBERUS_HTTP_* server-timeout knobs into an
+// httpServerFromEnv parses the CERBERUS_HTTP_* listener settings into an
 // HTTPServerConfig. Read / write default to 0 (unlimited, streaming-safe);
 // the header timeout is the promoted 5s; idle defaults to 120s. The
 // "header-timeout <= read-timeout when read-timeout > 0" coupling is enforced
@@ -639,7 +639,12 @@ func httpServerFromEnv(v *viper.Viper) (HTTPServerConfig, error) {
 		return HTTPServerConfig{}, fmt.Errorf("%s (%s) must be <= %s (%s)", envHTTPReadHdrTimeout, readHdrTO, envHTTPReadTimeout, readTO)
 	}
 
+	listenerTLS, err := httpTLSFromEnv(v)
+	if err != nil {
+		return HTTPServerConfig{}, err
+	}
 	return HTTPServerConfig{
+		TLS:               listenerTLS,
 		ReadTimeout:       readTO,
 		ReadHeaderTimeout: readHdrTO,
 		WriteTimeout:      writeTO,
