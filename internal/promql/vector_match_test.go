@@ -27,27 +27,29 @@ import (
 //   - Default (full-Attributes) matching skips the runtime guard —
 //     uniqueness is guaranteed by construction.
 //
-// manyToManyGuardSQL is the emitted duplicate-series guard, verbatim. Three
+// manyToManyGuardSQL is the emitted duplicate-series guard, verbatim. Four
 // details of its shape are load-bearing and all are asserted by matching the
 // whole clause rather than a loose `throwIf` substring:
 //
 //   - It rides in the join's WHERE, not in a SELECT list. ClickHouse's
 //     analyzer prunes a SELECT-list expression nothing reads, throwIf's side
 //     effect included, so a guard planted there never fires (#1734); a WHERE
-//     conjunct decides which rows survive, so nothing can prune it. `throwIf`
+//     clause decides which rows survive, so nothing can prune it. `throwIf`
 //     returns 0 on success, hence `= 0`.
-//   - It reads both sides' series counts, so ClickHouse cannot push it below
-//     the JOIN onto one side, where it would fire whether or not the other
-//     operand has a row to pair a duplicate with.
+//   - It is one conjunct reading both sides' series counts, so ClickHouse
+//     cannot push it below the JOIN onto one side, where it would fire
+//     whether or not the other operand has a row to pair a duplicate with,
+//     and the analyzer's AND-chain rewrite has no comparison chain to hash.
+//   - The "one" side's check (the right operand here) is an operand of the
+//     other side's, so it raises first, as Prometheus checks the "one"
+//     operand before it matches the other; the outer check carries the
+//     message for the left operand's own duplicate, which depends on the
+//     cardinality.
 //   - The message is inlined rather than bound as `?`, because ClickHouse
 //     requires throwIf's message to be a compile-time constant.
-//
-// The "one" side (the right operand here) is checked first, as Prometheus
-// checks it before it matches the other; the left operand's check carries
-// the message for its own duplicate, which depends on the cardinality.
 func manyToManyGuardSQL(otherSideMessage string) string {
-	return "WHERE throwIf(greatest(R.`_join_n`, least(R.`_join_n`, L.`_join_n`)) > 1, '" +
-		chplan.ManyToManyMatchMessage + "') = 0 AND throwIf(greatest(L.`_join_n`, least(L.`_join_n`, R.`_join_n`)) > 1, '" +
+	return "WHERE throwIf(L.`_join_n` + throwIf(R.`_join_n` > 1, '" +
+		chplan.ManyToManyMatchMessage + "') > 1, '" +
 		otherSideMessage + "') = 0"
 }
 

@@ -769,12 +769,12 @@ func guardedMatchPredicateFrag(m chplan.VectorMatch, attrsCol, tsCol string, ste
 	return Or(Paren(And(matched...)), Paren(And(duplicated...)))
 }
 
-// duplicateSeriesGuardFrag returns the guarded join's WHERE conjunct. When
-// the "one" side pairs duplicates (guardOne) it checks that side first, as
-// Prometheus checks the "one" operand before it matches the other:
+// duplicateSeriesGuardFrag returns the guarded join's WHERE clause, one
+// conjunct. When the "one" side pairs duplicates (guardOne) it checks that
+// side first, as Prometheus checks the "one" operand before it matches the
+// other:
 //
-//	throwIf(greatest(<one>._join_n, least(<one>._join_n, <other>._join_n)) > 1, '<ManyToManyMatchMessage>') = 0
-//	AND throwIf(greatest(<other>._join_n, least(<other>._join_n, <one>._join_n)) > 1, '<other side's message>') = 0
+//	throwIf(<other>._join_n + throwIf(<one>._join_n > 1, '<ManyToManyMatchMessage>') > 1, '<other side's message>') = 0
 //
 // and otherwise only the counting side can exceed one:
 //
@@ -785,13 +785,21 @@ func guardedMatchPredicateFrag(m chplan.VectorMatch, attrsCol, tsCol string, ste
 // joined row whose side count exceeds one is a duplicated group with a row
 // to pair it with — a matching pair, or a duplicated one-side group paired
 // with any other-side row at its step — so the query fails exactly where
-// Prometheus's does (see joinGuardRole). Every conjunct reads BOTH sides on
-// purpose, which is what the greatest/least of the two counts is for:
-// ClickHouse pushes a WHERE conjunct that reads one side only below the
-// JOIN, where it would see every duplicated group whether or not the other
-// side has rows. It is a WHERE conjunct, not a SELECT column, because
-// ClickHouse prunes a SELECT-list expression nothing reads, throwIf side
-// effect included.
+// Prometheus's does (see joinGuardRole).
+//
+// The "one" side's check is an operand of the other side's: the outer
+// throwIf reads the inner one's result (0 whenever it does not raise), so
+// ClickHouse evaluates the inner check, and raises its message, before the
+// outer one can. The clause reads both sides' counts in its single
+// conjunct, so ClickHouse cannot push it below the JOIN onto one side,
+// where it would see every duplicated group whether or not the other side
+// has rows. It is one conjunct rather than an AND of two comparisons
+// because the analyzer's AND-chain rewrite (LogicalExpressionOptimizerPass)
+// hashes every comparison operand of an AND, and an operand reading a
+// joined column hashes that side's whole subquery tree, which costs about a fifth
+// more ClickHouse CPU on a small vector match. It is a
+// WHERE clause, not a SELECT column, because ClickHouse prunes a
+// SELECT-list expression nothing reads, throwIf side effect included.
 //
 // The messages are inlined rather than bound as a positional `?` because
 // ClickHouse requires `throwIf`'s message to be a compile-time constant.
@@ -804,23 +812,19 @@ func duplicateSeriesGuardFrag(leftGuard, rightGuard joinGuardRole, card chplan.V
 	if leftGuard == guardOne {
 		oneSide, otherSide = "L", "R"
 	}
-	return And(
-		seriesCountGuardFrag(sideCountReadingBoth(oneSide, otherSide), chplan.ManyToManyMatchMessage),
-		seriesCountGuardFrag(sideCountReadingBoth(otherSide, oneSide), other),
-	)
+	oneCheck := seriesCountCheckFrag(qualColFrag(oneSide, joinSeriesCountAlias), chplan.ManyToManyMatchMessage)
+	return seriesCountGuardFrag(Add(qualColFrag(otherSide, joinSeriesCountAlias), oneCheck), other)
 }
 
-// sideCountReadingBoth is side's series count, read through an expression
-// of both sides' counts: greatest(<side>.n, least(<side>.n, <partner>.n))
-// equals <side>.n.
-func sideCountReadingBoth(side, partner string) Frag {
-	own := qualColFrag(side, joinSeriesCountAlias)
-	return Call("greatest", own, Call("least", own, qualColFrag(partner, joinSeriesCountAlias)))
+// seriesCountCheckFrag is `throwIf(<count> > 1, '<message>')`: 0 unless it
+// raises.
+func seriesCountCheckFrag(count Frag, message string) Frag {
+	return Call("throwIf", Gt(count, joinSingleSeries), InlineLit(message))
 }
 
 // seriesCountGuardFrag is `throwIf(<count> > 1, '<message>') = 0`.
 func seriesCountGuardFrag(count Frag, message string) Frag {
-	return Eq(Call("throwIf", Gt(count, joinSingleSeries), InlineLit(message)), InlineLit(int64(0)))
+	return Eq(seriesCountCheckFrag(count, message), InlineLit(int64(0)))
 }
 
 // otherSideMessage is the reference's error for a duplicate on the side
