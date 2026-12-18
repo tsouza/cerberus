@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -82,6 +83,14 @@ func TestInboundMTLS(t *testing.T) {
 	viaIntermediate := testHTTPIdentity(t, x509.ExtKeyUsageClientAuth, &intermediate)
 	leafOnly := viaIntermediate
 	viaIntermediate.Certificate = append(viaIntermediate.Certificate[:1:1], intermediate.Certificate[0])
+	// Chain building tries every presented certificate as an issuer, so a
+	// list past the cap is refused before verification even when a valid
+	// chain sits inside it.
+	padded := viaIntermediate
+	padded.Certificate = append([][]byte{}, viaIntermediate.Certificate...)
+	for len(padded.Certificate) <= maxPresentedClientCerts {
+		padded.Certificate = append(padded.Certificate, other.Certificate[0])
+	}
 	roots := x509.NewCertPool()
 	roots.AddCert(ca.Leaf)
 	listener := bufconn.Listen(1 << 20)
@@ -130,6 +139,7 @@ func TestInboundMTLS(t *testing.T) {
 		{"intermediate withheld", &leafOnly, false},
 		{"valid", &client, true},
 		{"valid through intermediate", &viaIntermediate, true},
+		{"padded past the chain cap", &padded, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tr := &http.Transport{
@@ -139,6 +149,15 @@ func TestInboundMTLS(t *testing.T) {
 			}
 			hc := &http.Client{Transport: tr, Timeout: 5 * time.Second}
 			defer hc.CloseIdleConnections()
+			// Every path below shares one HTTP/2 connection: its chain is
+			// verified once, not once per request.
+			var verifications atomic.Int32
+			verify := verifyClientChains
+			verifyClientChains = func(state *tls.ConnectionState, roots *x509.CertPool) [][]*x509.Certificate {
+				verifications.Add(1)
+				return verify(state, roots)
+			}
+			defer func() { verifyClientChains = verify }()
 			for _, path := range []string{
 				"/healthz", "/readyz", "/api/v1/query", "/loki/api/v1/query_range",
 				"/loki/api/v1/tail", "/api/search", "/api/v2/traces/abc",
@@ -163,6 +182,10 @@ func TestInboundMTLS(t *testing.T) {
 				} else {
 					require.Equal(t, "error", envelope["status"])
 				}
+			}
+			require.LessOrEqual(t, verifications.Load(), int32(1))
+			if tc.ok {
+				require.Equal(t, int32(1), verifications.Load())
 			}
 			conn, err := grpc.NewClient(
 				"passthrough:///cerberus.test",
@@ -212,4 +235,16 @@ func TestInboundMTLSProbeBoundary(t *testing.T) {
 		protected.ServeHTTP(w, req)
 		require.Equal(t, tc.want, w.Code, "%s %s", tc.method, tc.path)
 	}
+}
+
+// A connection's chain is verified once, so a certificate that expires while
+// the connection stays open must still be refused on its later requests.
+func TestCurrentChainsRechecksValidity(t *testing.T) {
+	t.Parallel()
+	ca := testHTTPIdentity(t, x509.ExtKeyUsageAny, nil)
+	client := testHTTPIdentity(t, x509.ExtKeyUsageClientAuth, &ca)
+	chains := [][]*x509.Certificate{{client.Leaf, ca.Leaf}}
+	require.Len(t, currentChains(chains, time.Now()), 1)
+	require.Empty(t, currentChains(chains, client.Leaf.NotAfter.Add(time.Second)))
+	require.Empty(t, currentChains(chains, client.Leaf.NotBefore.Add(-time.Second)))
 }

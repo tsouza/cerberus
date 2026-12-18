@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"google.golang.org/grpc/codes"
 
@@ -27,6 +31,34 @@ func isGRPCRequest(r *http.Request) bool {
 	return r.ProtoMajor == 2 && strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc")
 }
 
+// maxPresentedClientCerts bounds the certificates a client may present: its
+// leaf and the intermediates that chain it to the client CA. x509 chain
+// building tries every presented certificate as a candidate issuer, so an
+// unbounded list lets a client with no trusted credential spend up to x509's
+// own signature-check ceiling of server CPU on one verification.
+const maxPresentedClientCerts = 4
+
+// verifyClientChains is verifiedClientChains, held in a variable so a test can
+// count how often a connection's chain is verified.
+var verifyClientChains = verifiedClientChains
+
+type clientIdentityKey struct{}
+
+// clientIdentity holds one TLS connection's verified client chains. A TLS 1.3
+// connection cannot change its peer certificates, so the chain is verified on
+// the connection's first protected request and every later request re-checks
+// only the certificates' validity windows.
+type clientIdentity struct {
+	once   sync.Once
+	chains [][]*x509.Certificate
+}
+
+// withClientIdentity is the TLS listener's http.Server.ConnContext: it gives
+// each accepted connection its own clientIdentity.
+func withClientIdentity(ctx context.Context, _ net.Conn) context.Context {
+	return context.WithValue(ctx, clientIdentityKey{}, new(clientIdentity))
+}
+
 // RequestClientCert lets kubelet reach the two HTTPS probes. Verify all
 // other requests here, before dispatch to either HTTP or gRPC. This also
 // checks certificate expiry on long-lived HTTP/2 connections.
@@ -38,7 +70,13 @@ func requireClientCert(roots *x509.CertPool, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		chains := verifiedClientChains(r.TLS, roots)
+		id, ok := r.Context().Value(clientIdentityKey{}).(*clientIdentity)
+		if !ok {
+			rejectClient(w, r)
+			return
+		}
+		id.once.Do(func() { id.chains = verifyClientChains(r.TLS, roots) })
+		chains := currentChains(id.chains, time.Now())
 		if len(chains) == 0 {
 			rejectClient(w, r)
 			return
@@ -54,7 +92,8 @@ func requireClientCert(roots *x509.CertPool, next http.Handler) http.Handler {
 }
 
 func verifiedClientChains(state *tls.ConnectionState, roots *x509.CertPool) [][]*x509.Certificate {
-	if roots == nil || state == nil || len(state.PeerCertificates) == 0 {
+	if roots == nil || state == nil || len(state.PeerCertificates) == 0 ||
+		len(state.PeerCertificates) > maxPresentedClientCerts {
 		return nil
 	}
 	intermediates := x509.NewCertPool()
@@ -69,6 +108,24 @@ func verifiedClientChains(state *tls.ConnectionState, roots *x509.CertPool) [][]
 		return nil
 	}
 	return chains
+}
+
+// currentChains keeps the chains whose every certificate is valid at now.
+func currentChains(chains [][]*x509.Certificate, now time.Time) [][]*x509.Certificate {
+	var current [][]*x509.Certificate
+	for _, chain := range chains {
+		valid := true
+		for _, cert := range chain {
+			if now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			current = append(current, chain)
+		}
+	}
+	return current
 }
 
 func rejectClient(w http.ResponseWriter, r *http.Request) {

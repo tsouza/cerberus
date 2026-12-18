@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/pprof"
 	"os"
@@ -2697,9 +2698,11 @@ func buildDualStackServer(addr string, httpCfg config.HTTPServerConfig, rootMux 
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
 	var handler http.Handler = dispatcher
+	var connContext func(context.Context, net.Conn) context.Context
 	if httpCfg.TLS != nil {
 		protocols.SetHTTP2(true)
 		handler = requireClientCert(httpCfg.TLS.ClientCAs, dispatcher)
+		connContext = withClientIdentity
 	} else {
 		protocols.SetUnencryptedHTTP2(true)
 	}
@@ -2711,6 +2714,7 @@ func buildDualStackServer(addr string, httpCfg config.HTTPServerConfig, rootMux 
 	return &http.Server{
 		Addr:              addr,
 		Handler:           handler,
+		ConnContext:       connContext,
 		TLSConfig:         httpCfg.TLS,
 		Protocols:         protocols,
 		ReadTimeout:       httpCfg.ReadTimeout,
