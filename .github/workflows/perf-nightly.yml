@@ -50,6 +50,15 @@ on:
         description: Space-separated sentinel names to recalibrate (empty recalibrates every sentinel).
         type: string
         default: ''
+      measure_ref:
+        description: >-
+          A tag, branch or commit SHA whose code the sentinel or calibration
+          legs measure, with the dispatched branch's sentinel definitions and
+          bound file (perf-nightly-measure-ref.mjs). A new sentinel's bound is
+          calibrated on the previous release this way. Empty measures the
+          dispatched branch.
+        type: string
+        default: ''
 
 concurrency:
   # Main pushes and matching cron schedules replace only their own modes.
@@ -101,6 +110,11 @@ jobs:
           # fetch is explicit here rather than a repo-wide `lfs: true` on
           # every checkout.
           lfs: true
+
+      - name: Switch to the measured ref
+        env:
+          MEASURE_REF: ${{ inputs.measure_ref }}
+        run: node .github/scripts/perf-nightly-measure-ref.mjs
 
       - uses: ./.github/actions/setup-go
 
@@ -161,6 +175,11 @@ jobs:
         with:
           # The trimmed sample parquet files; see perf-nightly-sentinels.
           lfs: true
+
+      - name: Switch to the measured ref
+        env:
+          MEASURE_REF: ${{ inputs.measure_ref }}
+        run: node .github/scripts/perf-nightly-measure-ref.mjs
 
       - uses: ./.github/actions/setup-go
 

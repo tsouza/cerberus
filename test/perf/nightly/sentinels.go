@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/tsouza/cerberus/internal/chopt"
@@ -143,7 +144,35 @@ const (
 	// three separate calibration runs, the run-to-run spread a calibration
 	// now samples on nightlyCalibrationRunners runners.
 	nativeQuantilesBaselineHeadroom = 1.50
+	// classicRangeBaselineHeadroom (classic_histogram_quantile_bare_range and
+	// classic_histogram_quantile_topk_by_le) sits between what the shapes'
+	// own builds measured, peak memory of two to three runs per build over
+	// this sample's route window on a 4-CPU server: main's highest over
+	// v1.25.0's is 1.16x (the topk shape on 26.3: 147M against 125M-127M;
+	// 25.9 1.15x, 26.9 1.08x, 26.8 1.01x), and 00cd08110's lowest over
+	// v1.25.0's on a line of the matrix is 1.45x (the topk shape on 25.9:
+	// 552M-556M against 352M-381M; 26.8 4.0x, 26.9 4.0x). 00cd08110 is the
+	// build #4885 measured at 3.6x-3.9x v1.25.0's CPU. The bare shape's peak
+	// stays at or below v1.25.0's on every line: 1.30x clears the widest
+	// noise seen with room and fails the regressed build on every line the
+	// topk sentinel runs on.
+	classicRangeBaselineHeadroom = 1.30
 )
+
+// The classic range sentinels' slice of the sample: one real, scrubbed
+// http_route of histogramMetric, which carries 498 of the sample's 3,677
+// histogram series, over the hour from 09:05 at a one-minute step.
+const scrubbedHistogramRoute = "scrubbed-d6ebec5ffeda"
+
+var (
+	classicRangeWindowStart = time.Date(2026, 8, 18, 9, 5, 0, 0, time.UTC)
+	classicRangeWindowEnd   = time.Date(2026, 8, 18, 10, 5, 0, 0, time.UTC)
+)
+
+// classicTopKKeepsEverySeries is the K of the topk-by-le sentinel: at or
+// above the 498 series the route selects, so every series of every (le,
+// step) partition is kept and ranked, the K = 1000 #4885 measured.
+const classicTopKKeepsEverySeries = 1000
 
 // Sentinel describes one real-data query the nightly harness issues and the
 // construct family it exercises. Unlike test/perf/smoke's fixed 3-sentinel
@@ -666,6 +695,47 @@ var Sentinels = []Sentinel{
 		QuerySettings:    map[string]any{settingUseQueryConditionCache: 0},
 		Params: func(start, end time.Time) url.Values {
 			return url.Values{"query": {sumMetric}}
+		},
+	},
+	{
+		// A range histogram_quantile straight over the classic bucket
+		// series, with no rate() and no aggregation: each step reads every
+		// selected series' latest bucket sample and folds its ladder. The
+		// cost #4887 records for this shape grew between v1.25.0 and main
+		// without any sentinel measuring it.
+		Name:             "classic_histogram_quantile_bare_range",
+		Family:           "range histogram_quantile over a bare classic bucket selector — the per-step ladder over each series' latest bucket sample",
+		Path:             "/api/v1/query_range",
+		ExpectedStatus:   http.StatusOK,
+		WindowStart:      classicRangeWindowStart,
+		WindowEnd:        classicRangeWindowEnd,
+		Step:             time.Minute,
+		BaselineHeadroom: classicRangeBaselineHeadroom,
+		Params: func(start, end time.Time) url.Values {
+			return url.Values{"query": {`histogram_quantile(0.5, ` + histogramMetric + `_bucket{http_route="` + scrubbedHistogramRoute + `"})`}}
+		},
+	},
+	{
+		// A range histogram_quantile over topk by (le) whose K keeps every
+		// series of each partition (#4885): the range topk ranks the whole
+		// partition at every step and breaks its ties in a deterministic
+		// series order, which is where the regressed form kept every
+		// series' labels in each step's sorted array.
+		Name:             "classic_histogram_quantile_topk_by_le",
+		Family:           "range histogram_quantile over topk by (le) with K at or above the series count — the range topk's per-step ranking and tie order",
+		Path:             "/api/v1/query_range",
+		ExpectedStatus:   http.StatusOK,
+		WindowStart:      classicRangeWindowStart,
+		WindowEnd:        classicRangeWindowEnd,
+		Step:             time.Minute,
+		BaselineHeadroom: classicRangeBaselineHeadroom,
+		NotOn: map[string]string{
+			"24.8": "the native classic-histogram grid floors at 25.9; on 24.8 the fan-out lowering's collapsed-payload " +
+				"resource bound rejects this window by design (chsql.RangeBucketFanoutGroupBudgetMessage)",
+		},
+		Params: func(start, end time.Time) url.Values {
+			return url.Values{"query": {`histogram_quantile(0.9, topk by (le) (` + strconv.Itoa(classicTopKKeepsEverySeries) +
+				`, rate(` + histogramMetric + `_bucket{http_route="` + scrubbedHistogramRoute + `"}[5m])))`}}
 		},
 	},
 }
