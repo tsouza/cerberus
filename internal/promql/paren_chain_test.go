@@ -2,8 +2,6 @@ package promql
 
 import (
 	"context"
-	"math"
-	"runtime"
 	"runtime/debug"
 	"strings"
 	"testing"
@@ -12,6 +10,7 @@ import (
 	"github.com/prometheus/prometheus/promql/parser"
 
 	"github.com/tsouza/cerberus/internal/chsql"
+	"github.com/tsouza/cerberus/internal/costtest"
 	"github.com/tsouza/cerberus/internal/promql/promparse"
 	"github.com/tsouza/cerberus/internal/schema"
 )
@@ -125,44 +124,43 @@ func TestLower_DeepParenChain(t *testing.T) {
 	}
 }
 
-// The linear-cost tests time a pass at two depths, the larger
+// The linear-cost tests measure a pass at two depths, the larger
 // [linearGrowthFactor] times the smaller, and compare its cost per level. Each
 // sample runs the pass over [linearGrowthSampleLevels] levels in total, as many
 // runs as that takes at either depth, so a linear pass costs about the same per
 // sample at both, and a pass quadratic in the depth costs linearGrowthFactor
-// times as much at the larger.
+// times as much at the larger. A sample's cost is the CPU time of the thread
+// the pass runs on (costtest.OnThread), which counts no other thread's work.
 const (
 	linearGrowthFactor = 4
 	// linearGrowthGate is the geometric midpoint of the linear ratio, 1, and
 	// the quadratic one, [linearGrowthFactor].
 	linearGrowthGate = 2
-	// linearGrowthRounds is how many samples each depth takes; the fastest
-	// counts, which discards scheduler noise.
+	// linearGrowthRounds is how many samples each depth takes; the least
+	// counts.
 	linearGrowthRounds = 5
 )
 
 // requireLinearGrowth fails when run's cost per level at
 // small*[linearGrowthFactor] levels exceeds [linearGrowthGate] times its cost
-// at small levels. prepare builds a run's input outside the timed region.
+// at small levels. prepare builds a run's input outside the measured region.
 func requireLinearGrowth[In any](t *testing.T, small, sampleLevels int, prepare func(levels int) In, run func(In)) {
 	t.Helper()
-	sample := func(levels int) time.Duration {
-		in := prepare(levels)
-		// Start on a collected heap, so a collection the previous sample
-		// left due is not billed to this one.
-		runtime.GC()
-		start := time.Now()
-		for range sampleLevels / levels {
-			run(in)
-		}
-		return time.Since(start)
+	baseIn, grownIn := prepare(small), prepare(small*linearGrowthFactor)
+	sample := func(in In, levels int) time.Duration {
+		return costtest.OnThread(t, func() {
+			for range sampleLevels / levels {
+				run(in)
+			}
+		})
 	}
-	// The two depths alternate, so a burst of load on the host lands on both
-	// rather than on one depth's samples.
-	base, grown := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
-	for range linearGrowthRounds {
-		base = min(base, sample(small))
-		grown = min(grown, sample(small*linearGrowthFactor))
+	// The two depths alternate, so a burst of load on the host, which slows
+	// even the measured thread on the cores it shares, lands on both rather
+	// than on one depth's samples.
+	base, grown := sample(baseIn, small), sample(grownIn, small*linearGrowthFactor)
+	for range linearGrowthRounds - 1 {
+		base = min(base, sample(baseIn, small))
+		grown = min(grown, sample(grownIn, small*linearGrowthFactor))
 	}
 	ratio := float64(grown) / float64(base)
 	t.Logf("%d levels at a time cost %.2fx per level what %d did (%s against %s for %d levels)",

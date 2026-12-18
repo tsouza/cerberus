@@ -348,8 +348,8 @@ spec-chdb:
 # in CI could see.
 #
 # The go test runs through go-test-fanout.mjs, which splits the packages its
-# FANOUT table names (./internal/api/prom) across
-# concurrent processes: libchdb runs one query at a time per process, so a
+# FANOUT table names (./internal/api/prom, ./internal/api/tempo,
+# ./internal/chsql) across concurrent processes balanced by measured time: libchdb runs one query at a time per process, so a
 # package's chDB suite is serial inside its own binary and its whole
 # wall-clock counts against the one -timeout (#3674). That -timeout is 15m:
 # internal/api/tempo's suite, about 460s on the probe runner, grew past 600s
@@ -499,12 +499,17 @@ query-log-integration:
 # selects one CI shard: `rest`, a `cancellation-<tag>` id, or a test-family id
 # such as `classic-histogram` or `distinct-spill-harm`, as
 # `node .github/scripts/ch-server-safety-shards.mjs plan` lists them; the
-# default `all` runs the whole package.
+# default `all` runs the whole package. CI runs the pull as a step of its own,
+# `just ch-server-safety-pull`, then this recipe with `--no-deps`, so each
+# phase spends its own step budget.
 
 # Run the condition-cache and cancellation probes across pinned ClickHouse builds. Needs Docker.
-ch-server-safety-integration SHARD="all":
-    @just _pull-retry $(node .github/scripts/ch-server-safety-shards.mjs images {{SHARD}} {{CH_SERVER_SAFETY_IMAGES}} {{CH_HISTOGRAM_REPORT_IMAGE}})
+ch-server-safety-integration SHARD="all": (ch-server-safety-pull SHARD)
     @CH_SERVER_SAFETY_SHARD={{SHARD}} node .github/scripts/ch-server-safety-shards.mjs go test -timeout 20m -tags=integration -count=1 ./test/chserver/...
+
+# Pull the pinned ClickHouse images one ch-server-safety shard boots, with retry.
+ch-server-safety-pull SHARD="all":
+    @just _pull-retry $(node .github/scripts/ch-server-safety-shards.mjs images {{SHARD}} {{CH_SERVER_SAFETY_IMAGES}} {{CH_HISTOGRAM_REPORT_IMAGE}})
 
 # Run the strict-scan differential: execute the matrix-shaped spec golden
 # SQL corpus against a REAL ClickHouse (testcontainers-go) through the

@@ -114,14 +114,15 @@ func TestNestedSetChainCost_ChDB(t *testing.T) {
 			if !strings.Contains(chain, "_sf_kept") {
 				t.Fatalf("a chain of %d nested-set filters did not render through the fold", operands)
 			}
-			baseWall, baseRows := foldBestRun(t, sess, base)
-			wall, rows := foldBestRun(t, sess, chain)
-			t.Logf("a chain of %d: %d rows, %.3fs; a chain of %d: %d rows, %.3fs", operands, rows, wall, nestedSetChainBaseOperands, baseRows, baseWall)
+			walls, baseRows, rows := foldCompare(t, sess, base, chain)
+			t.Logf("a chain of %d: %d rows, %v; a chain of %d: %d rows, %v; %.2fx (pairs %.2f)",
+				operands, rows, walls.After, nestedSetChainBaseOperands, baseRows, walls.Before, walls.Ratio, walls.PairRatios)
 			if rows > maxNestedSetChainRowsRatio*baseRows {
 				t.Errorf("a chain of %d nested-set filters read %d rows, past %d times the chain of %d's %d", operands, rows, maxNestedSetChainRowsRatio, nestedSetChainBaseOperands, baseRows)
 			}
-			if wall > maxNestedSetChainWallRatio*baseWall {
-				t.Errorf("a chain of %d nested-set filters took %.3fs, past %d times the chain of %d's %.3fs", operands, wall, maxNestedSetChainWallRatio, nestedSetChainBaseOperands, baseWall)
+			if walls.Ratio > maxNestedSetChainWallRatio {
+				t.Errorf("a chain of %d nested-set filters took %.2fx the chain of %d's wall (%v against %v, pairs %.2f), past %dx",
+					operands, walls.Ratio, nestedSetChainBaseOperands, walls.After, walls.Before, walls.PairRatios, maxNestedSetChainWallRatio)
 			}
 		})
 	}

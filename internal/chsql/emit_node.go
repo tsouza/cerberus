@@ -270,6 +270,13 @@ func (e *emitter) emitUnionAll(u *chplan.UnionAll) error {
 	if len(u.Inputs) == 0 {
 		return fmt.Errorf("%w: UnionAll has no inputs", ErrUnsupported)
 	}
+	if u.SeriesKey != nil {
+		frame, err := e.unionFrame(u)
+		if err != nil {
+			return err
+		}
+		return e.emitKeyedFrame(frame, u.SeriesKey, unkeyedColumns(u.RowType()))
+	}
 	arms := make([]Frag, len(u.Inputs))
 	for i, in := range u.Inputs {
 		f, err := e.subqueryFrag(in)

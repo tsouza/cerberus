@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/tsouza/cerberus/internal/chopt"
@@ -12,40 +13,44 @@ import (
 )
 
 // TestRangeTopKSeriesKey_RealLowerings pins which range topk, bottomk and
-// limitk shapes break ties on a grid node's per-series key, over what
-// production lowers on the ClickHouse floor and the latest supported
-// version.
+// limitk shapes break ties on a per-series key, over what production lowers
+// on the ClickHouse floor and the latest supported version.
 //
-// A TopK whose input is a native grid node, reached through a Filter or a
-// Project that passes the tie columns through by name or as a constant,
-// asks the grid node for a SeriesKey over its tie columns and orders ties
-// by `_series_key` alone, keeping the key out of its own output. Every
-// other input — one that changes labels (label_replace, an aggregation, a
-// binary operator between two vectors), a union of temporality arms, a
-// window over raw samples — keeps the label-set tie keys, as does every
-// instant TopK.
+// A TopK whose input reaches a range node that ranks its own series — a
+// native grid node, a range-matrix window over raw samples, or a union of
+// temporality arms built of those — through a Filter, a Project that passes
+// the tie columns through by name, as a constant or as a label rewrite, or
+// an Aggregate that groups by them, asks that node for a SeriesKey over its
+// tie columns and orders ties by `_series_key` alone, keeping the key out of
+// its own output, ranking the series once. A label rewrite (label_replace)
+// moves into the key as its relabel. Every other input — one that drops
+// labels (an aggregation, a binary operator between two vectors), or a label
+// rewrite over a temporality union, whose key takes no relabel — keeps the
+// label-set tie keys, as does every instant TopK.
 func TestRangeTopKSeriesKey_RealLowerings(t *testing.T) {
 	keyed := []struct {
 		name, query string
 		order       []string
+		relabel     bool
 	}{
-		{"topk over a classic bucket rate", `topk(1000, rate(perf_bucket[5m]))`, []string{"Attributes"}},
-		{"topk by le under histogram_quantile", `histogram_quantile(0.9, topk by (le) (1000, rate(perf_bucket[5m])))`, []string{"Attributes"}},
-		{"bottomk over a selector", `bottomk(100, http_requests_total)`, []string{"MetricName", "Attributes"}},
-		{"limitk over a selector", `limitk(2, http_requests_total)`, []string{"MetricName", "Attributes"}},
-		{"computed K over a selector", `topk(scalar(count(up)), http_requests_total)`, []string{"MetricName", "Attributes"}},
-		{"selector with offset", `topk(2, http_requests_total offset 5m)`, []string{"MetricName", "Attributes"}},
-		{"scalar binop dropping the name", `topk(2, http_requests_total * 2)`, []string{"Attributes"}},
-		{"scalar binop over a bucket rate", `topk(2, rate(perf_bucket[5m]) * 2)`, []string{"Attributes"}},
+		{"topk over a classic bucket rate", `topk(1000, rate(perf_bucket[5m]))`, []string{"Attributes"}, false},
+		{"topk by le under histogram_quantile", `histogram_quantile(0.9, topk by (le) (1000, rate(perf_bucket[5m])))`, []string{"Attributes"}, false},
+		{"bottomk over a selector", `bottomk(100, http_requests_total)`, []string{"MetricName", "Attributes"}, false},
+		{"limitk over a selector", `limitk(2, http_requests_total)`, []string{"MetricName", "Attributes"}, false},
+		{"computed K over a selector", `topk(scalar(count(up)), http_requests_total)`, []string{"MetricName", "Attributes"}, false},
+		{"selector with offset", `topk(2, http_requests_total offset 5m)`, []string{"MetricName", "Attributes"}, false},
+		{"scalar binop dropping the name", `topk(2, http_requests_total * 2)`, []string{"Attributes"}, false},
+		{"scalar binop over a bucket rate", `topk(2, rate(perf_bucket[5m]) * 2)`, []string{"Attributes"}, false},
+		{"union of temporality arms", `topk(2, rate(http_requests_total[5m]))`, []string{"Attributes"}, false},
+		{"window over raw samples", `topk(2, sum_over_time(http_requests_total[5m]))`, []string{"Attributes"}, false},
+		{"label_replace over a selector", `topk(2, label_replace(http_requests_total, "x", "$1", "code", "(.*)"))`, []string{"MetricName", "Attributes"}, true},
 	}
 	fallback := []struct {
 		name, query string
 	}{
-		{"label_replace", `topk(2, label_replace(http_requests_total, "x", "$1", "code", "(.*)"))`},
 		{"aggregation", `topk(2, sum by (code) (rate(http_requests_total[5m])))`},
 		{"binop between vectors", `topk(2, http_requests_total / on(code) group_left http_errors_total)`},
-		{"union of temporality arms", `topk(2, rate(http_requests_total[5m]))`},
-		{"window over raw samples", `topk(2, sum_over_time(http_requests_total[5m]))`},
+		{"label_replace over a temporality union", `topk(2, label_replace(rate(http_requests_total[5m]), "x", "$1", "code", "(.*)"))`},
 	}
 	for _, server := range []chopt.Version{{Major: 26, Minor: 3, Patch: 77}, {Major: 26, Minor: 8, Patch: 47}} {
 		lowerers, _ := adaptiveDispatch(t, server)
@@ -57,13 +62,20 @@ func TestRangeTopKSeriesKey_RealLowerings(t *testing.T) {
 					t.Fatalf("TieKeys = %v, want [%s]", topk.TieKeys, chplan.SeriesKeyColumn)
 				}
 				if len(keys) != 1 || !slices.Equal(keys[0].Order, tc.order) {
-					t.Fatalf("grid SeriesKeys = %v, want one ordered by %v", keys, tc.order)
+					t.Fatalf("SeriesKeys = %v, want one ordered by %v", keys, tc.order)
+				}
+				if (keys[0].Relabel != nil) != tc.relabel {
+					t.Fatalf("SeriesKey relabel = %v, want relabel %v", keys[0].Relabel, tc.relabel)
 				}
 				if len(topk.Columns) == 0 || slices.Contains(topk.Columns, chplan.SeriesKeyColumn) {
 					t.Fatalf("TopK Columns = %v, want an explicit list without %s", topk.Columns, chplan.SeriesKeyColumn)
 				}
-				if _, _, err := chsql.Emit(context.Background(), plan); err != nil {
+				sql, _, err := chsql.Emit(context.Background(), plan)
+				if err != nil {
 					t.Fatalf("Emit: %v", err)
+				}
+				if n := strings.Count(sql, "dense_rank()"); n != 1 {
+					t.Fatalf("SQL ranks series %d times, want once:\n%s", n, sql)
 				}
 			})
 		}
@@ -77,7 +89,7 @@ func TestRangeTopKSeriesKey_RealLowerings(t *testing.T) {
 					plan := optimizer.Default().Run(context.Background(), lowerPromQLWith(t, lowerers, tc.query, rangeQuery))
 					topk, keys := topKAndSeriesKeys(t, plan)
 					if len(keys) != 0 {
-						t.Fatalf("grid SeriesKeys = %v, want none", keys)
+						t.Fatalf("SeriesKeys = %v, want none", keys)
 					}
 					for _, key := range topk.TieKeys {
 						if key.Equal(&chplan.ColumnRef{Name: chplan.SeriesKeyColumn}) {
@@ -100,8 +112,8 @@ func TestRangeTopKSeriesKey_RealLowerings(t *testing.T) {
 	}
 }
 
-// topKAndSeriesKeys returns plan's one TopK and every SeriesKey a grid node
-// in plan carries.
+// topKAndSeriesKeys returns plan's one TopK and every SeriesKey a node in
+// plan carries.
 func topKAndSeriesKeys(t *testing.T, plan chplan.Node) (*chplan.TopK, []*chplan.SeriesKey) {
 	t.Helper()
 	var topks []*chplan.TopK
@@ -115,6 +127,14 @@ func topKAndSeriesKeys(t *testing.T, plan chplan.Node) (*chplan.TopK, []*chplan.
 				keys = append(keys, v.SeriesKey)
 			}
 		case *chplan.RangeWindowStaleResample:
+			if v.SeriesKey != nil {
+				keys = append(keys, v.SeriesKey)
+			}
+		case *chplan.RangeWindow:
+			if v.SeriesKey != nil {
+				keys = append(keys, v.SeriesKey)
+			}
+		case *chplan.UnionAll:
 			if v.SeriesKey != nil {
 				keys = append(keys, v.SeriesKey)
 			}

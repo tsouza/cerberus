@@ -43,7 +43,7 @@
 // this test reports and guards against REGRESSING — it does not assert a
 // specific multiplier, because asserting one would misstate what actually
 // moves for this shape. The two variants are timed as interleaved pairs
-// (comparePairedLatency), so a host slowdown that overlaps one variant's
+// (costtest.ComparePaired), so a host slowdown that overlaps one variant's
 // stretch of the run cannot pass for a plan difference.
 //
 // Both are real, both are cerberus issue #2767's actual production shapes,
@@ -66,6 +66,8 @@ import (
 	"time"
 
 	_ "github.com/chdb-io/chdb-go/chdb/driver" // registers "chdb" sql driver
+
+	"github.com/tsouza/cerberus/internal/costtest"
 )
 
 const (
@@ -95,7 +97,7 @@ const (
 	tpLookupTraceStride = 997
 
 	// tpLatencyReps / tpLatencyWarmup: BEFORE/AFTER pairs timed by
-	// comparePairedLatency, the first tpLatencyWarmup of them discarded
+	// costtest.ComparePaired, the first tpLatencyWarmup of them discarded
 	// (warmup primes chDB's own part/mark metadata caches so the FIRST
 	// timed pair is not penalized for one-time setup cost neither variant
 	// pays in steady state) — medians, not means, are reported since chDB's
@@ -257,12 +259,12 @@ func tpProjectionUsed(t *testing.T, db *sql.DB, query string) bool {
 	return false
 }
 
-// tpQueryTimer returns a comparePairedLatency runner that executes query on
-// db, drains every row, and returns the wall-clock duration — the headline
-// "measured, not assumed" number cerberus issue #2767's
+// tpQueryTimer returns a costtest.ComparePaired workload that executes query
+// on db, drains every row, and returns the wall-clock duration — the
+// headline "measured, not assumed" number cerberus issue #2767's
 // performance-verification directive asks for.
-func tpQueryTimer(t *testing.T, db *sql.DB) func(query string) time.Duration {
-	return func(query string) time.Duration {
+func tpQueryTimer(t *testing.T, db *sql.DB, query string) func() time.Duration {
+	return func() time.Duration {
 		t.Helper()
 		start := time.Now()
 		rows, err := db.Query(query)
@@ -289,7 +291,7 @@ func tpQueryTimer(t *testing.T, db *sql.DB) func(query string) time.Duration {
 }
 
 // tpLogResult prints the shared before/after summary both probes below use.
-func tpLogResult(t *testing.T, label string, beforeGranules, afterGranules int, latency latencyComparison) {
+func tpLogResult(t *testing.T, label string, beforeGranules, afterGranules int, latency costtest.Paired) {
 	t.Helper()
 	t.Logf("=== %s: %d spans, %d spans/trace, %d dense day-partitions, %d IDs looked up ===",
 		label, tpTotalSpans, tpSpansPerTrace, tpNumDays, tpLookupTraceCount)
@@ -351,7 +353,7 @@ func TestTraceIDProjectionPrune_CoveringOnly(t *testing.T) {
 
 	beforeGranules := tpDataGranules(t, db, beforeQuery)
 	afterGranules := tpDataGranules(t, db, afterQuery)
-	latency := comparePairedLatency(tpLatencyReps, tpLatencyWarmup, tpQueryTimer(t, db), beforeQuery, afterQuery)
+	latency := costtest.ComparePaired(tpLatencyReps, tpLatencyWarmup, tpQueryTimer(t, db, beforeQuery), tpQueryTimer(t, db, afterQuery))
 	tpLogResult(t, "proj_trace_id covering-only (existence check)", beforeGranules, afterGranules, latency)
 
 	if afterGranules >= beforeGranules {
@@ -428,7 +430,7 @@ func TestTraceIDProjectionPrune_FullRow(t *testing.T) {
 
 	beforeGranules := tpDataGranules(t, db, beforeQuery)
 	afterGranules := tpDataGranules(t, db, afterQuery)
-	latency := comparePairedLatency(tpLatencyReps, tpLatencyWarmup, tpQueryTimer(t, db), beforeQuery, afterQuery)
+	latency := costtest.ComparePaired(tpLatencyReps, tpLatencyWarmup, tpQueryTimer(t, db, beforeQuery), tpQueryTimer(t, db, afterQuery))
 	tpLogResult(t, "proj_trace_id full-row (root_lookup.go shape)", beforeGranules, afterGranules, latency)
 
 	// --- REGRESSION GUARD (not a win assertion — see the doc comment) ----

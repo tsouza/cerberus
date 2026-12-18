@@ -25,10 +25,7 @@
 //     plan §7 "Reserved-key precedence") which the seed indirectly
 //     pins by surfacing the trace/span IDs that did NOT exist as keys
 //     in the FilteredAttributes map.
-//   - `timestamp` is a numeric unix-seconds float (not the stringified
-//     PromQL Sample convention). The seed places each exemplar at a
-//     distinct sub-second offset so the decoded float carries
-//     fractional nanos through the round-trip.
+//   - `timestamp` is numeric Unix time in seconds at millisecond resolution.
 
 package prom_test
 
@@ -135,11 +132,8 @@ func newChDBExemplarsServer(t *testing.T, ddl string) (*httptest.Server, *chclie
 //     (the dedicated columns surfaced via projectExemplar) AND the
 //     `request_id` key that lived in the FilteredAttributes map
 //     (so groupExemplars's reserved-key merge is exercised);
-//   - per-exemplar `timestamp` is a unix-seconds float (numeric, not
-//     stringified) and matches the seeded sub-second offset to within
-//     CH's DateTime64(9) precision;
-//   - per-exemplar `value` is a numeric Float64 (the V observed at
-//     the exemplar's timestamp, NOT the parent data-point's Value).
+//   - per-exemplar `timestamp` preserves the seeded millisecond offset;
+//   - per-exemplar `value` is the quoted exemplar value.
 func TestQueryExemplars_ChDB_Roundtrip(t *testing.T) {
 	// Anchor well in the past so request `start` / `end` framing the
 	// query window is deterministic across any wall-clock drift in CI.
@@ -147,11 +141,7 @@ func TestQueryExemplars_ChDB_Roundtrip(t *testing.T) {
 	const tsFmt = "2006-01-02 15:04:05.000000000"
 	tsBase := base.Format(tsFmt)
 	// Three exemplars per row, each at a distinct sub-second offset
-	// (10ms / 250ms / 500ms past the row's TimeUnix). The offsets are
-	// chosen so the resulting unix-seconds float carries a non-trivial
-	// fractional component — sanity check that the timestamp
-	// projection round-trips through CH's DateTime64(9) without
-	// dropping precision.
+	// (10ms / 250ms / 500ms past the row time).
 	tsEx1 := base.Add(10 * time.Millisecond).Format(tsFmt)
 	tsEx2 := base.Add(250 * time.Millisecond).Format(tsFmt)
 	tsEx3 := base.Add(500 * time.Millisecond).Format(tsFmt)
@@ -271,16 +261,14 @@ INSERT INTO otel_metrics_sum (
 		}
 
 		if got, want := len(series.Exemplars), 3; got != want {
-			t.Errorf("job=%s: len(exemplars) = %d; want %d", job, got, want)
+			t.Fatalf("job=%s: len(exemplars) = %d; want %d", job, got, want)
 		}
 
 		// Per-exemplar assertions:
 		//   - trace_id + span_id non-empty (dedicated columns surface
 		//     through projectExemplar's reserved-key merge);
 		//   - request_id key from FilteredAttributes carries through;
-		//   - value is non-zero (the seeded micro-second-scale latency);
-		//   - timestamp is in the [start, end] window and carries the
-		//     sub-second offset within DateTime64(9) precision.
+		//   - value and timestamp match the seeded exemplar.
 		var prefix string
 		switch job {
 		case "api":
@@ -288,6 +276,11 @@ INSERT INTO otel_metrics_sum (
 		case "db":
 			prefix = "b"
 		}
+		wantValues := map[string][3]string{
+			"api": {"0.001", "0.002", "0.003"},
+			"db":  {"0.004", "0.005", "0.006"},
+		}
+		offset := [...]int{10, 250, 500}
 		for i, ex := range series.Exemplars {
 			if got := ex.Labels["trace_id"]; got == "" {
 				t.Errorf("job=%s exemplar[%d]: trace_id empty; labels=%+v", job, i, ex.Labels)
@@ -305,31 +298,11 @@ INSERT INTO otel_metrics_sum (
 			} else if want := fmt.Sprintf("req-%s%d", prefix, i+1); got != want {
 				t.Errorf("job=%s exemplar[%d]: request_id=%q want %q", job, i, got, want)
 			}
-			if ex.Value == 0 {
-				t.Errorf("job=%s exemplar[%d]: value=0; want non-zero seeded value", job, i)
+			if want := wantValues[job][i]; ex.Value != want {
+				t.Errorf("job=%s exemplar[%d]: value=%q, want %q", job, i, ex.Value, want)
 			}
-			// Timestamp must fall in the request window. groupExemplars
-			// fans out per-row exemplars verbatim — no bucketisation —
-			// so the timestamps land at the exact seeded sub-second
-			// offsets. Allow CH's DateTime64(9) round-trip slop
-			// (~1ns) by widening the comparison to a full second on
-			// each side; the load-bearing assertion is just that the
-			// timestamp is a float (not a stringified value) in the
-			// window.
-			startF := float64(startUnix)
-			endF := float64(endUnix)
-			if ex.Timestamp < startF || ex.Timestamp > endF+1 {
-				t.Errorf("job=%s exemplar[%d]: timestamp=%v outside [%v, %v]",
-					job, i, ex.Timestamp, startF, endF)
-			}
-			// Sub-second component MUST be non-zero — exemplars are
-			// seeded at 10ms / 250ms / 500ms offsets past the row's
-			// TimeUnix. A zero fractional component means
-			// timestampSeconds lost the nanos.
-			frac := ex.Timestamp - float64(int64(ex.Timestamp))
-			if frac == 0 {
-				t.Errorf("job=%s exemplar[%d]: timestamp=%v has zero fractional second; "+
-					"DateTime64(9) round-trip dropped nanos", job, i, ex.Timestamp)
+			if want := fmt.Sprintf("%d.%03d", base.Unix(), offset[i]); ex.Timestamp.String() != want {
+				t.Errorf("job=%s exemplar[%d]: timestamp=%s, want %s", job, i, ex.Timestamp, want)
 			}
 		}
 	}
@@ -478,7 +451,7 @@ INSERT INTO otel_metrics_histogram (
 	if ex.Labels["request_id"] != "req-h1" {
 		t.Errorf("exemplar labels=%v; want the seeded request_id", ex.Labels)
 	}
-	if ex.Value != 0.042 {
+	if ex.Value != "0.042" {
 		t.Errorf("exemplar value=%v; want the seeded 0.042", ex.Value)
 	}
 }
@@ -691,13 +664,14 @@ INSERT INTO otel_metrics_sum (
 				t.Fatalf("decode: %v", err)
 			}
 
-			// Compared at millisecond resolution — the exemplar wire format
-			// is float seconds, whose last bits round differently from a
-			// Go-side float64(UnixNano)/1e9.
 			var got []int64
 			for _, s := range out.Data {
 				for _, ex := range s.Exemplars {
-					got = append(got, int64(math.Round(ex.Timestamp*float64(time.Second/time.Millisecond))))
+					seconds, err := ex.Timestamp.Float64()
+					if err != nil {
+						t.Fatal(err)
+					}
+					got = append(got, int64(math.Round(seconds*float64(time.Second/time.Millisecond))))
 				}
 			}
 			slices.Sort(got)

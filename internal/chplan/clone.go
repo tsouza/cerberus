@@ -114,9 +114,7 @@ func CloneNode(n Node) Node {
 		c := *v
 		return &c
 	case *UnionAll:
-		c := *v
-		c.Inputs = cloneNodes(v.Inputs)
-		return &c
+		return cloneUnionAll(v)
 	default:
 		return cloneRangeNode(n)
 	}
@@ -147,6 +145,7 @@ func cloneRangeNode(n Node) Node {
 		// RangeWindowVariant holds only value fields, so a slice copy
 		// fully detaches the clone's arms from the original's.
 		c.Variants = slices.Clone(v.Variants)
+		c.SeriesKey = v.SeriesKey.Clone()
 		// InstantScanBounded is a bool — copied by the `c := *v` above.
 		return &c
 	case *RangeWindowGridNative:
@@ -316,6 +315,16 @@ func cloneNaryVectorSetOp(v *NaryVectorSetOp) Node {
 	}
 	c.Match.Labels = cloneStrings(v.Match.Labels)
 	c.Match.Names.Wire = cloneExpr(v.Match.Names.Wire)
+	return &c
+}
+
+// cloneUnionAll deep-copies a UnionAll, cloning its arms and its optional
+// series key. Split out of CloneNode so that switch stays within the funlen
+// budget.
+func cloneUnionAll(v *UnionAll) Node {
+	c := *v
+	c.Inputs = cloneNodes(v.Inputs)
+	c.SeriesKey = v.SeriesKey.Clone()
 	return &c
 }
 

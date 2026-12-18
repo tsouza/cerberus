@@ -100,6 +100,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { error, notice, log, group } from './lib/gh.mjs';
 import { runLegBuffered } from './lib/spawn-tagged.mjs';
+import { placeLongestFirst } from './lib/longest-first.mjs';
 
 /**
  * How many PROCESSES each head's leg fans out to.
@@ -349,13 +350,15 @@ export function assignLegs(names, count, ledger) {
     if (entry && entry.seconds > 0) weighed.push([name, entry]);
     else legOf.set(name, hashLeg(name, count));
   }
-  weighed.sort(([a, ea], [b, eb]) => eb.seconds - ea.seconds || (a < b ? -1 : a > b ? 1 : 0));
+  // Each package's binary has its own loads, so each package's tests are
+  // placed on their own.
+  const byPkg = new Map();
   for (const [name, { pkg, seconds }] of weighed) {
-    const load = loads[pkg];
-    let lightest = 0;
-    for (let leg = 1; leg < count; leg++) if (load[leg] < load[lightest]) lightest = leg;
-    load[lightest] += seconds;
-    legOf.set(name, lightest + 1);
+    if (!byPkg.has(pkg)) byPkg.set(pkg, []);
+    byPkg.get(pkg).push({ key: name, seconds });
+  }
+  for (const [pkg, items] of byPkg) {
+    for (const [name, leg] of placeLongestFirst(items, loads[pkg])) legOf.set(name, leg + 1);
   }
   return legOf;
 }

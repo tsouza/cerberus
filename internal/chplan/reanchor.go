@@ -392,7 +392,7 @@ func reanchorUnionAll(v *UnionAll, start, end time.Time) (Node, error) {
 		}
 		inputs[i] = arm
 	}
-	return &UnionAll{Inputs: inputs}, nil
+	return &UnionAll{Inputs: inputs, SeriesKey: v.SeriesKey}, nil
 }
 
 // reanchorRangeLWR re-grids the bare-selector last-with-respect-to leaf. Its

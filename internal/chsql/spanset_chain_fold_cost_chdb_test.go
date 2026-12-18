@@ -15,6 +15,7 @@ import (
 
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/chsql"
+	"github.com/tsouza/cerberus/internal/costtest"
 	"github.com/tsouza/cerberus/internal/schema"
 	tql "github.com/tsouza/cerberus/internal/traceql"
 	"github.com/tsouza/cerberus/internal/traceql/ast"
@@ -108,8 +109,13 @@ const (
 	foldCostMemoryRatioBound = 1.15
 )
 
-// foldCostRuns is how many times each wall is measured; the least is kept.
-const foldCostRuns = 3
+// The pairs a wall ratio is measured over (foldCompare): foldCostPairs
+// pairs of the two statements run back to back, the first foldCostWarmup of
+// them discarded so that neither statement's first-run costs count.
+const (
+	foldCostPairs  = 4
+	foldCostWarmup = 1
+)
 
 // The range and precision foldPeakMemory searches a statement's peak memory
 // in.
@@ -167,15 +173,15 @@ func TestSpansetChainFoldSharedMarksCost_ChDB(t *testing.T) {
 			head := chainHead(plan(t, chain))
 			written := counted(t, func() (string, []any, error) { return chsql.FoldSpansetChainWritten(emitCtx, head) })
 			shared := counted(t, func() (string, []any, error) { return chsql.FoldSpansetChainShared(emitCtx, head) })
-			wwall, wrows := foldBestRun(t, sess, written)
-			swall, srows := foldBestRun(t, sess, shared)
+			walls, wrows, srows := foldCompare(t, sess, written, shared)
 			wpeak := foldPeakMemory(t, sess, written)
-			t.Logf("written: %d rows, %.3fs, %d MiB; shared: %d rows, %.3fs", wrows, wwall, wpeak>>20, srows, swall)
+			t.Logf("written: %d rows, %v, %d MiB; shared: %d rows, %v; %.2fx (pairs %.2f)",
+				wrows, walls.Before, wpeak>>20, srows, walls.After, walls.Ratio, walls.PairRatios)
 			if srows != wrows {
 				t.Errorf("the shared marks read %d rows, the written filters %d", srows, wrows)
 			}
-			if ratio := swall / wwall; name != "boundary" && ratio > foldCostWallRatioBound {
-				t.Errorf("the shared marks took %.2fx the written filters' wall, past %.2fx", ratio, foldCostWallRatioBound)
+			if name != "boundary" && walls.Ratio > foldCostWallRatioBound {
+				t.Errorf("the shared marks took %.2fx the written filters' wall (pairs %.2f), past %.2fx", walls.Ratio, walls.PairRatios, foldCostWallRatioBound)
 			}
 			bound := int64(foldCostMemoryRatioBound * float64(wpeak))
 			if _, err := foldQuery(sess, shared+foldMemorySettings(bound)); err != nil {
@@ -189,8 +195,8 @@ func TestSpansetChainFoldSharedMarksCost_ChDB(t *testing.T) {
 			t.Fatalf("the search statement: %.300v", err)
 		}
 		head := chainHead(plan(t, foldNameChain(foldCostTallOperations, 0)))
-		_, pruned := foldBestRun(t, sess, counted(t, func() (string, []any, error) { return chsql.FoldSpansetChainShared(emitCtx, head) }))
-		_, unpruned := foldBestRun(t, sess, counted(t, func() (string, []any, error) { return chsql.FoldSpansetChainSharedUnpruned(emitCtx, head) }))
+		_, pruned := foldRun(t, sess, counted(t, func() (string, []any, error) { return chsql.FoldSpansetChainShared(emitCtx, head) }))
+		_, unpruned := foldRun(t, sess, counted(t, func() (string, []any, error) { return chsql.FoldSpansetChainSharedUnpruned(emitCtx, head) }))
 		t.Logf("the fold read %d rows, %d without the operands' disjunction", pruned, unpruned)
 		if pruned >= unpruned {
 			t.Errorf("the fold read %d rows, and %d without the operands' disjunction; want fewer", pruned, unpruned)
@@ -210,31 +216,40 @@ func foldQuery(sess *chdb.Session, stmt string) (string, error) {
 	return res.String(), nil
 }
 
-// foldBestRun runs query foldCostRuns times and returns its least elapsed
-// time, in seconds, and the rows it read, as ClickHouse reports them.
-func foldBestRun(t *testing.T, sess *chdb.Session, query string) (float64, uint64) {
+// foldRun runs query once and returns its elapsed time and the rows it
+// read, as ClickHouse reports them.
+func foldRun(t *testing.T, sess *chdb.Session, query string) (time.Duration, uint64) {
 	t.Helper()
-	best, rows := 0.0, uint64(0)
-	for range foldCostRuns {
-		out, err := foldQuery(sess, query+" SETTINGS use_query_condition_cache = 0")
-		if err != nil {
-			t.Fatalf("run: %.300v", err)
-		}
-		var answer struct {
-			Statistics struct {
-				Elapsed  float64 `json:"elapsed"`
-				RowsRead uint64  `json:"rows_read"`
-			} `json:"statistics"`
-		}
-		if err := json.Unmarshal([]byte(out), &answer); err != nil {
-			t.Fatalf("decode: %v", err)
-		}
-		if best == 0 || answer.Statistics.Elapsed < best {
-			best = answer.Statistics.Elapsed
-		}
-		rows = answer.Statistics.RowsRead
+	out, err := foldQuery(sess, query+" SETTINGS use_query_condition_cache = 0")
+	if err != nil {
+		t.Fatalf("run: %.300v", err)
 	}
-	return best, rows
+	var answer struct {
+		Statistics struct {
+			Elapsed  float64 `json:"elapsed"`
+			RowsRead uint64  `json:"rows_read"`
+		} `json:"statistics"`
+	}
+	if err := json.Unmarshal([]byte(out), &answer); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	return time.Duration(answer.Statistics.Elapsed * float64(time.Second)), answer.Statistics.RowsRead
+}
+
+// foldCompare measures after's wall time over before's as foldCostPairs
+// interleaved pairs (costtest.ComparePaired), and returns the rows each
+// read.
+func foldCompare(t *testing.T, sess *chdb.Session, before, after string) (walls costtest.Paired, beforeRows, afterRows uint64) {
+	t.Helper()
+	run := func(query string, rows *uint64) func() time.Duration {
+		return func() time.Duration {
+			wall, read := foldRun(t, sess, query)
+			*rows = read
+			return wall
+		}
+	}
+	walls = costtest.ComparePaired(foldCostPairs, foldCostWarmup, run(before, &beforeRows), run(after, &afterRows))
+	return walls, beforeRows, afterRows
 }
 
 // foldMemorySettings runs a statement under max_memory_usage = bytes, each
