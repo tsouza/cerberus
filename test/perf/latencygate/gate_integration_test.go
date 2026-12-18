@@ -25,6 +25,7 @@ import (
 	"github.com/tsouza/cerberus/internal/chopt"
 	"github.com/tsouza/cerberus/internal/costtest"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
+	"github.com/tsouza/cerberus/test/spec"
 )
 
 // The environment the gate run reads (just latency-gate).
@@ -48,7 +49,8 @@ const (
 	// to be measured: a narrowed local run.
 	envShapes = "LATENCY_GATE_SHAPES"
 	// envShardIndex and envShardCount, when set, pick the slice of the
-	// corpus this run measures (Shard).
+	// corpus this run measures (spec.ShardFromEnvNames: 1-based, a shape
+	// held by the hash of its ID).
 	envShardIndex = "LATENCY_GATE_SHARD_INDEX"
 	envShardCount = "LATENCY_GATE_SHARD_COUNT"
 )
@@ -79,6 +81,12 @@ const (
 // requestTimeout bounds one request: cerberus's own default query timeout,
 // past which it gives up on the statement itself.
 const requestTimeout = 2 * time.Minute
+
+// reportReserve is how much of the go test deadline the measurement leaves
+// unused: no new shape starts after it, so a slice whose shapes slowed down
+// still writes the report of every shape it measured, and names the rest.
+// It covers one shape's warm-up pair at the request timeout.
+const reportReserve = 2 * requestTimeout
 
 // readyTimeout bounds a build's start-up, until its /readyz answers 200.
 const readyTimeout = 2 * time.Minute
@@ -115,11 +123,11 @@ func TestLatencyGate(t *testing.T) {
 	if pattern := os.Getenv(envShapes); pattern != "" {
 		shapes = filterShapes(t, shapes, pattern)
 	}
-	shard, err := ShardFromEnv(os.Getenv(envShardIndex), os.Getenv(envShardCount))
+	shard, err := spec.ShardFromEnvNames(envShardIndex, envShardCount)
 	if err != nil {
 		t.Fatal(err)
 	}
-	shapes = shard.Of(shapes)
+	shapes = spec.FilterShard(shard, shapes, func(s Shape) string { return s.ID })
 
 	container, err := tcclickhouse.Run(ctx, image,
 		tcclickhouse.WithUsername(adminUser), tcclickhouse.WithPassword(adminUser), tcclickhouse.WithDatabase(gateDatabase),
@@ -192,6 +200,8 @@ func TestLatencyGate(t *testing.T) {
 
 	report := Report{
 		Run:           os.Getenv(envRun),
+		Shard:         shard.Index,
+		Shards:        shard.Count,
 		ClickHouse:    fmt.Sprintf("%d.%d", line.Major, line.Minor),
 		ServerVersion: serverVersion,
 		Base:          Build{Ref: os.Getenv(envBaseRef), SHA: os.Getenv(envBaseSHA)},
@@ -201,7 +211,15 @@ func TestLatencyGate(t *testing.T) {
 		Warmup:        gateWarmup,
 	}
 	measureStart := time.Now()
+	deadline, hasDeadline := t.Deadline()
 	for i, shape := range shapes {
+		if hasDeadline && time.Until(deadline) < reportReserve {
+			for _, rest := range shapes[i:] {
+				report.Unmeasured = append(report.Unmeasured, rest.ID)
+			}
+			t.Logf("stopped %v before the test deadline with %d shapes unmeasured", reportReserve, len(report.Unmeasured))
+			break
+		}
 		result := measureShape(ctx, t, conn, base, head, shape)
 		report.Shapes = append(report.Shapes, result)
 		if result.Verdict == VerdictRegressed || result.Verdict == VerdictNewRefusal || (i+1)%progressEvery == 0 {
@@ -212,6 +230,18 @@ func TestLatencyGate(t *testing.T) {
 	t.Logf("measured %d shapes in %v", len(shapes), time.Since(measureStart).Round(time.Second))
 	if err := WriteReport(reportPath, report); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// dropConditionCache empties ClickHouse's query condition cache before a
+// request: cerberus stamps use_query_condition_cache=1, so a request after
+// the first would skip the granules an earlier one ruled out, and a filter
+// whose cost changed would be measured warm. Neither build can be told not
+// to stamp it.
+func dropConditionCache(ctx context.Context, t *testing.T, conn driver.Conn) {
+	t.Helper()
+	if err := conn.Exec(ctx, "SYSTEM DROP QUERY CONDITION CACHE"); err != nil {
+		t.Fatalf("drop the query condition cache: %v", err)
 	}
 }
 
@@ -368,11 +398,13 @@ func measureShape(ctx context.Context, t *testing.T, conn driver.Conn, base, hea
 	var baseRuns, headRuns []run
 	paired := costtest.ComparePaired(gateWarmup+gatePairs, gateWarmup,
 		func() time.Duration {
+			dropConditionCache(ctx, t, conn)
 			r := issue(ctx, t, base, shape)
 			baseRuns = append(baseRuns, r)
 			return r.end.Sub(r.start)
 		},
 		func() time.Duration {
+			dropConditionCache(ctx, t, conn)
 			r := issue(ctx, t, head, shape)
 			headRuns = append(headRuns, r)
 			return r.end.Sub(r.start)
@@ -383,6 +415,7 @@ func measureShape(ctx context.Context, t *testing.T, conn driver.Conn, base, hea
 		time.Sleep(logSettle)
 		readStatements(ctx, t, conn, base.user, baseRuns, head.user, headRuns)
 	}
+	unsteady := !steadyStatements(baseRuns) || !steadyStatements(headRuns)
 
 	cpu := Judge(field(baseRuns, func(r run) float64 { return r.cpuMicros }), field(headRuns, func(r run) float64 { return r.cpuMicros }), shape.ID+"/cpu", GateRule)
 	memory := Judge(field(baseRuns, func(r run) float64 { return r.peakBytes }), field(headRuns, func(r run) float64 { return r.peakBytes }), shape.ID+"/memory", GateRule)
@@ -396,6 +429,7 @@ func measureShape(ctx context.Context, t *testing.T, conn driver.Conn, base, hea
 		Base:       baseSide,
 		Head:       headSide,
 		WallChange: paired.Ratio - 1,
+		Unsteady:   unsteady,
 	}
 }
 

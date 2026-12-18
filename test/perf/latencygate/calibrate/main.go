@@ -19,7 +19,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
+	"regexp"
 
 	"github.com/tsouza/cerberus/test/perf/latencygate"
 )
@@ -75,12 +75,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return exitDerived
 }
 
-// readReports reads every report named, or found under a named directory.
+// joinedReport is the file name of a server's joined report, the one a gate
+// run's latency-gate-reports artifact holds. A downloaded run also holds each
+// leg's report of the same shapes, which would count every observation twice.
+var joinedReport = regexp.MustCompile(`^latency-gate-report-[0-9]+\.[0-9]+\.json$`)
+
+// readReports reads every joined report named, or found under a named
+// directory.
 func readReports(paths []string) ([]latencygate.Report, error) {
 	var reports []latencygate.Report
 	for _, p := range paths {
 		err := filepath.WalkDir(p, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".json") {
+			if err != nil || d.IsDir() || !joinedReport.MatchString(d.Name()) {
 				return err
 			}
 			r, err := latencygate.ReadReport(path)

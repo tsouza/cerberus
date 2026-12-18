@@ -20,14 +20,14 @@ import (
 // threshold (the misses of the bootstrap threshold), and F grows with u: a
 // higher cut-off judges noisier shapes and the floor has to grow with them.
 //
-// DeriveRule takes the highest cut-off whose floor stays below target, the
-// smallest change the gate is required to catch: below it every judged
-// shape's regression of that size passes both bars, and above it the floor
-// would hide one.
+// DeriveRule takes the highest cut-off below target whose floor also stays
+// below target, the smallest change the gate is required to catch: then a
+// judged shape's bar, the larger of its threshold and the floor, is below
+// target, so its regression of that size passes both.
 type Calibration struct {
 	// Rule is the derived rule: UnstableCutoff is the highest threshold any
-	// observation showed at which F stays below the target, and Floor is F
-	// there.
+	// observation showed, below the target, at which F stays below the
+	// target too, and Floor is F there.
 	Rule Rule
 	// Runs is the number of distinct calibration runs, Reports the number
 	// of reports (one per run and server) and Observations the number of
@@ -137,7 +137,7 @@ func DeriveRule(reports []Report, target float64) (Calibration, error) {
 }
 
 // deriveLog is the cut-off and the floor on the log scale: the highest
-// observed threshold u at which F(u) < target, and F(u). F only steps up at
+// observed threshold u below target at which F(u) < target, and F(u). F only steps up at
 // an observation's threshold, so it is swept in threshold order. ok is false
 // when F already reaches target at the lowest threshold; floor is then F
 // there.
@@ -147,6 +147,11 @@ func deriveLog(obs []observation, target float64) (cutoff, floor float64, ok boo
 	f := 0.0
 	for i := 0; i < len(sorted); {
 		u := sorted[i].threshold
+		// A judged shape's bar is at least its own threshold: past target,
+		// a judged shape could not catch a change of target.
+		if u >= target {
+			break
+		}
 		next := f
 		// Every observation at threshold u is judged together.
 		for ; i < len(sorted) && sorted[i].threshold == u; i++ {

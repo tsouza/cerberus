@@ -107,7 +107,9 @@ func TestShapeVerdict(t *testing.T) {
 	}{
 		{"a new refusal outranks every cost", answers, refuses, unchanged, unchanged, VerdictNewRefusal},
 		{"a lifted refusal", refuses, answers, unchanged, unchanged, VerdictRefusalLifted},
-		{"both refuse", refuses, refuses, unchanged, unchanged, VerdictBothRefuse},
+		{"both refuse alike", refuses, refuses, unchanged, unchanged, VerdictBothRefuse},
+		{"a refusal that became a timeout", refuses, Side{Status: 504, Refused: true}, unchanged, unchanged, VerdictRefusalChanged},
+		{"new work outranks a regression", answers, answers, Judgment{Verdict: VerdictNewWork}, regressed, VerdictNewWork},
 		{"memory regressed, CPU unchanged", answers, answers, unchanged, regressed, VerdictRegressed},
 		{"CPU regressed, memory unstable", answers, answers, regressed, unstable, VerdictRegressed},
 		{"unstable outranks unchanged", answers, answers, unchanged, unstable, VerdictUnstable},
@@ -115,5 +117,15 @@ func TestShapeVerdict(t *testing.T) {
 		if got := ShapeVerdict(c.base, c.head, c.cpu, c.memory); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+func TestJudge_WorkWhereTheBaseHadNoneIsNewWork(t *testing.T) {
+	none := make([]float64, len(quiet))
+	if j := Judge(none, quiet, "new", testRule); j.Verdict != VerdictNewWork {
+		t.Fatalf("the head charging CPU where the base charged none: %+v, want new work", j)
+	}
+	if j := Judge(quiet, none, "gone", testRule); j.Verdict != VerdictUnjudged {
+		t.Fatalf("the head charging none: %+v, want unjudged", j)
 	}
 }

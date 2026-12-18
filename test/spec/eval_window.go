@@ -28,6 +28,12 @@ var (
 	PromQLAtEnd   = time.Unix(500, 0).UTC()
 )
 
+// FormatPromTime renders t as the Prometheus API's fractional Unix seconds,
+// the form a `time`, `start` or `end` parameter takes.
+func FormatPromTime(t time.Time) string {
+	return strconv.FormatFloat(float64(t.UnixNano())/1e9, 'f', 3, 64)
+}
+
 // SectionRangeOneInstant names the PromQL fixture section (body ignored)
 // that turns a `range_step:` window into the range of the one instant
 // PromQLRangeEnd.

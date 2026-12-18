@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/tsouza/cerberus/internal/chopt"
+	"github.com/tsouza/cerberus/test/spec"
 )
 
 // Metric names the seed builders write and the sentinel queries read. Kept
@@ -762,10 +763,10 @@ func (s Sentinel) Request(start, end time.Time) (path string, params url.Values)
 	switch {
 	case s.Path == "/api/v1/query":
 		// A Prometheus instant query evaluates at the window's end.
-		params.Set("time", formatPromTime(end))
+		params.Set("time", spec.FormatPromTime(end))
 	case s.Path == "/api/v1/query_range":
-		params.Set("start", formatPromTime(start))
-		params.Set("end", formatPromTime(end))
+		params.Set("start", spec.FormatPromTime(start))
+		params.Set("end", spec.FormatPromTime(end))
 		params.Set("step", formatPromStep(s.Step))
 	case strings.HasPrefix(s.Path, "/loki/"):
 		// Loki's wire format: nanosecond epochs, and a step the Prom
@@ -781,9 +782,4 @@ func (s Sentinel) Request(start, end time.Time) (path string, params url.Values)
 		}
 	}
 	return s.Path, params
-}
-
-// formatPromTime renders t as the Prometheus API's fractional Unix seconds.
-func formatPromTime(t time.Time) string {
-	return strconv.FormatFloat(float64(t.UnixNano())/1e9, 'f', 3, 64)
 }

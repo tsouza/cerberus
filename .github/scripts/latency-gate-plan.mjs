@@ -23,7 +23,8 @@
 //
 // Outputs (GITHUB_OUTPUT):
 //   matrix       JSON { include: [{ clickhouse, image, shard, shards }] }:
-//                every server, floor first, split into SHARDS legs.
+//                every server, floor first, split into SHARDS legs; shard
+//                counts from 1.
 //   base         the ref the base build is built from.
 //
 // Exit codes: 0 on success; 1 when versions.yaml lacks a line, a line has no
@@ -70,7 +71,8 @@ export function gateMatrix(versions, justCommon, shards = SHARDS) {
   }
   const include = lines.flatMap((line) => {
     const image = lineImage(line, pinned);
-    return Array.from({ length: shards }, (_, shard) => ({ clickhouse: line, image, shard, shards }));
+    // Slices are 1-based, as test/spec's ShardFromEnvNames reads them.
+    return Array.from({ length: shards }, (_, i) => ({ clickhouse: line, image, shard: i + 1, shards }));
   });
   return { include };
 }

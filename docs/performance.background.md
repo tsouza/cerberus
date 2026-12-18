@@ -70,16 +70,22 @@ release's ClickHouse CPU) and the bare-selector range `histogram_quantile`
   needs the widest. The gate's own purpose fixes the trade: the cut-off is as
   high as it can go while the floor it needs stays below the smallest
   regression the gate is required to catch.
-- **The query cache is off for the measured users.** The `result_cache`
-  feature stamps `use_query_cache=1` on a fully closed window, and every
-  fixture and sentinel window is closed: the timed requests would read the
-  previous request's result and measure the cache.
+- **The query cache is off for the measured users, and the condition cache
+  is emptied before every request.** The `result_cache` feature stamps
+  `use_query_cache=1` on a fully closed window, and every fixture and
+  sentinel window is closed: the timed requests would read the previous
+  request's result and measure the cache. The condition cache would let a
+  request skip the granules an earlier one ruled out, so a filter whose cost
+  changed would be measured warm.
 - **Sentinels run on stand-ins at the gate's scale.** The perf-nightly sample
   is an LFS object the pull-request checkout does not fetch, and the smoke
   scale is sized to engage memory mechanisms, not to fit a corpus of more
   than a thousand shapes into a merge lane's budget. The stand-ins keep each
   sentinel's selectors, labels and window, at a size where its request costs
-  at most a few seconds of ClickHouse CPU.
+  at most a few seconds of ClickHouse CPU. They live in the gate's one schema:
+  a sentinel the nightly runs against the exporter's sorting key or renamed
+  tables, or with a per-request setting, runs here as a plain request on the
+  default tables, and the nightly keeps measuring the layout it exists for.
 - **Fixtures are isolated by label, not by database.** Every fixture's seed
   lands in the one dataset under its own `gate_fixture` value, and its query
   selects that value, so each fixture reads its own seed as its round trip

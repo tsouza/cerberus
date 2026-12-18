@@ -26,8 +26,13 @@ const (
 	VerdictImproved  = "improved"
 	VerdictUnchanged = "unchanged"
 	VerdictUnstable  = "unstable"
-	// VerdictUnjudged is a metric with nothing to compare: a pair with no
-	// ClickHouse work on either side.
+	// VerdictNewWork is a metric the head charges where the base charges
+	// nothing in every pair: a ratio cannot say by how much.
+	VerdictNewWork = "new work"
+	// VerdictUnjudged is a metric with no ratio to judge: no ClickHouse work
+	// on either side, or a pair with work on one side only while another
+	// pair has it on both (a run whose statements the query log did not
+	// attribute).
 	VerdictUnjudged = "unjudged"
 )
 
@@ -62,6 +67,10 @@ func Judge(base, head []float64, seed string, rule Rule) Judgment {
 		panic(fmt.Sprintf("latencygate.Judge: %d base and %d head measurements are not a set of pairs", len(base), len(head)))
 	}
 	j := Judgment{BaseMedian: median(base), HeadMedian: median(head), Verdict: VerdictUnjudged}
+	if slices.Max(base) <= 0 && slices.Min(head) > 0 {
+		j.Verdict = VerdictNewWork
+		return j
+	}
 	logRatios := make([]float64, 0, len(base))
 	for i := range base {
 		if base[i] <= 0 || head[i] <= 0 {

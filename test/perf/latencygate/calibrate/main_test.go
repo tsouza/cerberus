@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,7 +21,15 @@ func writeReport(t *testing.T, dir, run string, cpu ...[2]float64) {
 			Memory: latencygate.Judgment{Verdict: latencygate.VerdictUnjudged},
 		})
 	}
-	if err := latencygate.WriteReport(filepath.Join(dir, "latency-gate-report-"+run+".json"), r); err != nil {
+	runDir := filepath.Join(dir, "run-"+run)
+	if err := os.MkdirAll(runDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := latencygate.WriteReport(filepath.Join(runDir, "latency-gate-report-26.8.json"), r); err != nil {
+		t.Fatal(err)
+	}
+	// A leg's report of the same shapes, which the command must not count.
+	if err := latencygate.WriteReport(filepath.Join(runDir, "latency-gate-report-26.8-1.json"), r); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -51,6 +60,7 @@ func TestRun_RefusesWhatItCannotDerive(t *testing.T) {
 		"no target":            {dir},
 		"no report":            {"-target", "0.1"},
 		"a missing path":       {"-target", "0.1", filepath.Join(dir, "absent")},
+		"no joined report":     {"-target", "0.1", t.TempDir()},
 		"a target under noise": {"-target", "0.05", dir},
 	} {
 		var stdout, stderr bytes.Buffer

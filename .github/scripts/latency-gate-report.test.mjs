@@ -3,7 +3,11 @@ import { test } from 'node:test';
 import {
   COMMENT_MARKER,
   COMMENT_ROW_LIMIT,
+  VERDICT_ORDER,
+  gaps,
   joinReports,
+  missingLegs,
+  movedPastItsNoise,
   postComment,
   renderComment,
   renderSummary,
@@ -27,9 +31,11 @@ function shape(id, verdict, over = {}) {
   };
 }
 
-function leg(clickhouse, shapes) {
+function leg(clickhouse, shapes, shard = 1) {
   return {
     clickhouse,
+    shard,
+    shards: 2,
     server_version: `${clickhouse}.1.1`,
     base: { ref: 'v1.25.0', sha: 'aaaaaaaaaaaa' },
     head: { ref: 'pr', sha: 'bbbbbbbbbbbb' },
@@ -54,8 +60,9 @@ test('the counts tally every verdict per server', () => {
   const counts = verdictCounts([leg('26.3', [shape('a', 'regressed'), shape('b', 'unchanged'), shape('c', 'unchanged')])]);
   const row = counts.split('\n').find((l) => l.startsWith('| 26.3'));
   const cells = row.split('|').map((c) => c.trim());
-  assert.equal(cells[3], '1', 'regressed');
-  assert.equal(cells[9], '2', 'unchanged');
+  const at = (verdict) => cells[2 + VERDICT_ORDER.indexOf(verdict)];
+  assert.equal(at('regressed'), '1', 'regressed');
+  assert.equal(at('unchanged'), '2', 'unchanged');
 });
 
 test('the comment lists the changed shapes, worst first, and none of the unchanged ones', () => {
@@ -116,4 +123,30 @@ test('the comment is created on the first run', async () => {
   };
   assert.equal(await postComment({ repo: 'o/r', number: 7, token: 't', body: 'new', fetchImpl }), 'created');
   assert.ok(requests.includes('POST https://api.github.com/repos/o/r/issues/7/comments'));
+});
+
+test('a leg that wrote no report and a leg that ran out of time are both named', () => {
+  const reports = joinReports([
+    leg('26.3', [shape('a', 'unchanged')], 1),
+    { ...leg('26.3', [shape('b', 'unchanged')], 2), unmeasured: ['c', 'd'] },
+    leg('26.8', [shape('a', 'unchanged')], 2),
+  ]);
+  const plan = { include: [1, 2].flatMap((shard) => ['26.3', '26.8'].map((clickhouse) => ({ clickhouse, shard, shards: 2 }))) };
+  assert.deepEqual(missingLegs(plan, reports), ['ClickHouse 26.8 slice 1 of 2']);
+  const note = gaps(plan, reports);
+  assert.match(note, /26\.8 slice 1 of 2: no report/);
+  assert.match(note, /26\.3: 2 shapes unmeasured/);
+  assert.match(renderComment(reports, 'u', plan), /Not covered/);
+  assert.equal(gaps({ include: [{ clickhouse: '26.8', shard: 2, shards: 2 }] }, reports.slice(1)), '');
+});
+
+test('an unstable shape is listed when its change passes its threshold and the floor', () => {
+  const report = leg('26.8', []);
+  const noisy = (change) => shape('n', 'unstable', { cpu: { ...judged('unstable', change), threshold: 0.3 } });
+  assert.equal(movedPastItsNoise(report, noisy(2.6)), true);
+  assert.equal(movedPastItsNoise(report, noisy(0.2)), false);
+  const joined = joinReports([{ ...report, shapes: [noisy(2.6), shape('quiet', 'unstable', { cpu: { ...judged('unstable', 0.01), threshold: 0.3 } })] }]);
+  const comment = renderComment(joined, 'u');
+  assert.match(comment, /`n`/);
+  assert.doesNotMatch(comment, /`quiet`/);
 });

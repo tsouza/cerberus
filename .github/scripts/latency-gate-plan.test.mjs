@@ -14,10 +14,10 @@ const JUST = [
 test('the matrix is the floor and the deployment line, each in every slice, floor first', () => {
   const matrix = gateMatrix({ min_clickhouse: '26.3', quickstart_clickhouse: '26.8' }, JUST, 2);
   assert.deepEqual(matrix.include, [
-    { clickhouse: '26.3', image: 'clickhouse/clickhouse-server:26.3.17.56-alpine', shard: 0, shards: 2 },
     { clickhouse: '26.3', image: 'clickhouse/clickhouse-server:26.3.17.56-alpine', shard: 1, shards: 2 },
-    { clickhouse: '26.8', image: 'clickhouse/clickhouse-server:26.8-alpine', shard: 0, shards: 2 },
+    { clickhouse: '26.3', image: 'clickhouse/clickhouse-server:26.3.17.56-alpine', shard: 2, shards: 2 },
     { clickhouse: '26.8', image: 'clickhouse/clickhouse-server:26.8-alpine', shard: 1, shards: 2 },
+    { clickhouse: '26.8', image: 'clickhouse/clickhouse-server:26.8-alpine', shard: 2, shards: 2 },
   ]);
 });
 

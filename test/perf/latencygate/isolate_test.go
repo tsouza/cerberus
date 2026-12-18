@@ -3,6 +3,8 @@ package latencygate
 import (
 	"strings"
 	"testing"
+
+	traceqlast "github.com/tsouza/cerberus/internal/traceql/ast"
 )
 
 func TestIsolatePromQL_EverySelectorReadsItsFixture(t *testing.T) {
@@ -47,5 +49,26 @@ func TestRewriteBraces_UnbalancedIsAnError(t *testing.T) {
 		if _, err := rewriteBraces(q, func(s string) string { return s }); err == nil {
 			t.Errorf("%s: accepted", q)
 		}
+	}
+}
+
+// TestIsolateTraceQL_ShiftsATokenOffTheScannerBoundary pins the #4913
+// workaround: a query whose attribute token straddles byte 1024 is
+// requested with the leading spaces that make it parse.
+func TestIsolateTraceQL_ShiftsATokenOffTheScannerBoundary(t *testing.T) {
+	parsedAll := true
+	for n := 960; n < 1030; n++ {
+		query := "{" + strings.Repeat(" ", n) + `span.a_b = "x" }`
+		got, err := isolateTraceQL(query, "f1")
+		if err != nil {
+			t.Fatalf("padding %d: %v", n, err)
+		}
+		if _, err := traceqlast.Parse(got); err != nil {
+			t.Errorf("padding %d: the request %q does not parse: %v", n, got, err)
+			parsedAll = false
+		}
+	}
+	if !parsedAll {
+		t.FailNow()
 	}
 }

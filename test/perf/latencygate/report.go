@@ -11,8 +11,11 @@ import (
 // verdict. It is the file the gate job uploads and the report scripts
 // render, and what a calibration reads back from many runs.
 type Report struct {
-	// Run names the gate run the report came from (its workflow run ID).
+	// Run names the gate run the report came from (its workflow run ID),
+	// and Shard of Shards the slice of the corpus it measured (1-based).
 	Run        string `json:"run"`
+	Shard      int    `json:"shard"`
+	Shards     int    `json:"shards"`
 	ClickHouse string `json:"clickhouse"`
 	// ServerVersion is the full version the server reported.
 	ServerVersion string `json:"server_version"`
@@ -24,6 +27,9 @@ type Report struct {
 	Pairs  int           `json:"pairs"`
 	Warmup int           `json:"warmup"`
 	Shapes []ShapeResult `json:"shapes"`
+	// Unmeasured lists the slice's shapes left unmeasured when the run's
+	// deadline came near (reportReserve).
+	Unmeasured []string `json:"unmeasured,omitempty"`
 }
 
 // Build names one side of the comparison.
@@ -39,19 +45,21 @@ const (
 	// VerdictRefusalLifted is a shape the head answers where the base
 	// refuses.
 	VerdictRefusalLifted = "refusal lifted"
-	// VerdictBothRefuse is a shape both builds refuse; its cost is not
-	// compared.
+	// VerdictBothRefuse is a shape both builds refuse with the same HTTP
+	// status; its cost is not compared.
 	VerdictBothRefuse = "both refuse"
+	// VerdictRefusalChanged is a shape both builds refuse, with different
+	// statuses: a refusal that became a timeout, say.
+	VerdictRefusalChanged = "refusal changed"
 )
 
 // ShapeResult is one shape's measurements and verdict.
 type ShapeResult struct {
 	ID     string `json:"id"`
 	Source string `json:"source"`
-	// Verdict is the shape's verdict: a refusal verdict when the builds'
-	// answers differ in kind, else the worse of CPU's and memory's
-	// (regressed over unstable over improved over unchanged), unjudged when
-	// neither metric had ClickHouse work to compare.
+	// Verdict is the shape's verdict: a refusal verdict when either build
+	// refuses, else the worse of CPU's and memory's (new work over regressed
+	// over unstable over improved over unchanged over unjudged).
 	Verdict string   `json:"verdict"`
 	CPU     Judgment `json:"cpu"`
 	Memory  Judgment `json:"memory"`
@@ -61,6 +69,10 @@ type ShapeResult struct {
 	// WallChange is the median paired wall ratio minus one: reported, not
 	// judged.
 	WallChange float64 `json:"wall_change"`
+	// Unsteady marks a shape whose runs of one build logged different
+	// numbers of statements even after the query log was read again: a run
+	// short of its statements is measured short.
+	Unsteady bool `json:"unsteady,omitempty"`
 }
 
 // Side summarises one build's timed runs of a shape.
@@ -83,11 +95,12 @@ type Side struct {
 
 // verdictRank orders the per-metric verdicts a shape combines, worst first.
 var verdictRank = map[string]int{
-	VerdictRegressed: 0,
-	VerdictUnstable:  1,
-	VerdictImproved:  2,
-	VerdictUnchanged: 3,
-	VerdictUnjudged:  4,
+	VerdictNewWork:   0,
+	VerdictRegressed: 1,
+	VerdictUnstable:  2,
+	VerdictImproved:  3,
+	VerdictUnchanged: 4,
+	VerdictUnjudged:  5,
 }
 
 // ShapeVerdict combines a shape's refusals and metric verdicts.
@@ -97,6 +110,8 @@ func ShapeVerdict(base, head Side, cpu, memory Judgment) string {
 		return VerdictNewRefusal
 	case base.Refused && !head.Refused:
 		return VerdictRefusalLifted
+	case base.Refused && head.Refused && base.Status != head.Status:
+		return VerdictRefusalChanged
 	case base.Refused && head.Refused:
 		return VerdictBothRefuse
 	}

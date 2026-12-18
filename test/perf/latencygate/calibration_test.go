@@ -81,3 +81,16 @@ func TestFloorAt(t *testing.T) {
 		t.Fatalf("floors %v, want [0 3%% 25%%]", floors)
 	}
 }
+
+func TestDeriveRule_TheCutoffStaysBelowTheTarget(t *testing.T) {
+	// The 15% threshold needs no floor, but a judged shape with a threshold
+	// past a 10% target could not catch a 10% change.
+	reports := []Report{calibrationReport("1", [2]float64{0.01, 0.02}, [2]float64{0.05, 0.15})}
+	c, err := DeriveRule(reports, 0.10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !near(c.Rule.UnstableCutoff, 0.02) || c.Rule.Floor != 0 {
+		t.Fatalf("rule %+v, want cut-off 2%% and no floor", c.Rule)
+	}
+}

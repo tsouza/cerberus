@@ -383,21 +383,28 @@ every PR) to *broad* (corpus-wide, nightly).
    cache.
 
    Every shape is requested from both builds in `gateWarmup + gatePairs`
-   adjacent pairs, alternating which build goes first, and the warm-up pair
-   is discarded. After a `SYSTEM FLUSH LOGS`, each request's statements are
-   read back from `system.query_log`: ClickHouse CPU (`UserTimeMicroseconds`
-   - `SystemTimeMicroseconds`), peak memory, rows and bytes read, and the
-   HTTP status. CPU and peak memory are each judged from the timed pairs'
-   ratios: the change is their median, and the threshold is the
+   adjacent pairs, alternating which build goes first, with the query
+   condition cache dropped before each request, and the warm-up pair is
+   discarded. After a `SYSTEM FLUSH LOGS`, each request's statements are read
+   back from `system.query_log`: ClickHouse CPU (the sum of
+   `UserTimeMicroseconds` and `SystemTimeMicroseconds`), peak memory, and
+   rows and bytes read. CPU and peak memory are each judged from the timed
+   pairs' ratios: the change is their median, and the threshold is the
    `bootstrapQuantile` quantile of the median over `bootstrapResamples`
    resamples of the ratios with the change taken out. A change counts when
    it passes both the threshold and `GateRule.Floor`; a shape whose
-   threshold passes `GateRule.UnstableCutoff` is reported unstable. A shape
-   the head refuses where the base answers is a new refusal; wall time is
-   reported and not judged. Each leg writes its slice's report to its job
-   summary; the `latency-gate` job joins them per server, uploads them as
-   the `latency-gate-reports` artifact, and posts one comment on the pull
-   request, edited in place on every later run.
+   threshold passes `GateRule.UnstableCutoff` is reported unstable, and is
+   listed when its change passes both bars all the same. A metric the head
+   charges where the base charges nothing is new work. From the HTTP
+   statuses, a shape the head refuses where the base answers is a new
+   refusal, and one both refuse with different statuses a changed refusal.
+   Wall time is reported and not judged. Each leg stops starting shapes
+   `reportReserve` before its test deadline and names the shapes it left.
+   Each leg writes its slice's report to its job summary; the
+   `latency-gate` job joins them per server, uploads them as the
+   `latency-gate-reports` artifact, and posts one comment on the pull
+   request, edited in place on every later run, which names every leg that
+   wrote no report and every shape left unmeasured.
 
    A `latency-gate.yml` dispatch measures any `head` against any `base` (a
    tag, branch or full commit SHA; an empty `base` is the previous release)

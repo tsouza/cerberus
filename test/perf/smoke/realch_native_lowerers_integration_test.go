@@ -59,6 +59,7 @@ import (
 	"github.com/tsouza/cerberus/internal/chopttest"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
+	"github.com/tsouza/cerberus/test/spec"
 )
 
 // nativeLowererCounterMetric / nativeLowererGaugeMetric are the two series
@@ -222,8 +223,8 @@ func runNativeLowererQuery(t *testing.T, mux *http.ServeMux, query string, start
 	t.Helper()
 	params := url.Values{}
 	params.Set("query", query)
-	params.Set("start", formatPromTime(start))
-	params.Set("end", formatPromTime(end))
+	params.Set("start", spec.FormatPromTime(start))
+	params.Set("end", spec.FormatPromTime(end))
 	params.Set("step", nativeLowererStep.String())
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/query_range?"+params.Encode(), nil)

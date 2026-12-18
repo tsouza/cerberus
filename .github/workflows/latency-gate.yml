@@ -196,6 +196,7 @@ jobs:
         env:
           MODE: comment
           REPORTS: ${{ runner.temp }}/latency-gate-reports
+          PLAN: ${{ needs.latency-gate-plan.outputs.matrix }}
           MERGED_DIR: ${{ runner.temp }}/latency-gate-merged
           PR_NUMBER: ${{ github.event.pull_request.number }}
           GITHUB_TOKEN: ${{ github.token }}

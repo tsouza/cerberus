@@ -101,11 +101,6 @@ func Corpus(repoRoot string) ([]Shape, error) {
 	return shapes, nil
 }
 
-// promTime renders t as the Prometheus API's fractional Unix seconds.
-func promTime(t time.Time) string {
-	return strconv.FormatFloat(float64(t.UnixNano())/1e9, 'f', 3, 64)
-}
-
 // promqlRequest is the Prometheus API request a PromQL fixture's lowering
 // corresponds to (internal/promql/lower_test.go): a metadata endpoint over
 // [PromQLAtStart, PromQLAtEnd] for a metadata fixture, a range over that
@@ -121,7 +116,7 @@ func promqlRequest(c *spec.Case, label string) (string, url.Values, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	window := url.Values{"start": {promTime(spec.PromQLAtStart)}, "end": {promTime(spec.PromQLAtEnd)}}
+	window := url.Values{"start": {spec.FormatPromTime(spec.PromQLAtStart)}, "end": {spec.FormatPromTime(spec.PromQLAtEnd)}}
 	if label, ok := c.Section("metadata_label_values"); ok {
 		window.Set("match[]", isolated)
 		return "/api/v1/label/" + url.PathEscape(strings.TrimSpace(label)) + "/values", window, nil
@@ -142,11 +137,11 @@ func promqlRequest(c *spec.Case, label string) (string, url.Values, error) {
 		}
 		start, end := c.PromQLRangeWindow()
 		return "/api/v1/query_range", url.Values{
-			"query": {isolated}, "start": {promTime(start)}, "end": {promTime(end)},
+			"query": {isolated}, "start": {spec.FormatPromTime(start)}, "end": {spec.FormatPromTime(end)},
 			"step": {strconv.FormatFloat(step.Seconds(), 'f', -1, 64)},
 		}, nil
 	}
-	return "/api/v1/query", url.Values{"query": {isolated}, "time": {promTime(spec.FixtureEvalInstant)}}, nil
+	return "/api/v1/query", url.Values{"query": {isolated}, "time": {spec.FormatPromTime(spec.FixtureEvalInstant)}}, nil
 }
 
 // logqlLookback is how far before its end a LogQL fixture's log query (one

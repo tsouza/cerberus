@@ -4,9 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+
+	"github.com/tsouza/cerberus/internal/schema"
+	"github.com/tsouza/cerberus/test/spec"
 )
 
 // standInSampleStep is the stand-in's sample interval, the real sample's
@@ -26,6 +30,14 @@ var (
 // select its busiest route in the real sample.
 const standInRouteShare = 4
 
+// standInBounds are the stand-in histogram's explicit bucket bounds, the
+// Prometheus client's default ones.
+var standInBounds = []string{"0.005", "0.01", "0.025", "0.05", "0.1", "0.25", "0.5", "1", "2.5", "5", "10"}
+
+// standInMeanObservation is the stand-in histogram's Sum over its Count: every
+// series' observations average this many seconds.
+const standInMeanObservation = "0.1"
+
 // SeedStandIn writes a synthetic stand-in for the real sample into the
 // metrics tables conn's database holds: the same metric names, the label
 // keys and the scrubbed values the sentinels select on, over the same
@@ -37,8 +49,9 @@ func SeedStandIn(ctx context.Context, conn driver.Conn, series int) (uint64, err
 	samples := int(standInCaptureEnd.Sub(standInCaptureStart)/standInSampleStep) + 1
 	start := standInCaptureStart.Format(time.DateTime)
 	step := int(standInSampleStep / time.Second)
-	bounds := "[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10]"
-	buckets := 12
+	bounds := "[" + strings.Join(standInBounds, ", ") + "]"
+	// One bucket per bound, and the +Inf bucket past the last.
+	buckets := len(standInBounds) + 1
 	stmts := []string{
 		fmt.Sprintf(`INSERT INTO otel_metrics_histogram
   (MetricName, Attributes, StartTimeUnix, TimeUnix, Count, Sum, BucketCounts, ExplicitBounds, AggregationTemporality)
@@ -48,10 +61,10 @@ SELECT '%s',
       'k8s_namespace_name', 'namespace-0', 'k8s_pod_name', concat('pod-', toString(s)),
       'method', if(s %% 9 = 0, 'method-1', 'method-0'), 'service', 'service-0'),
   toDateTime64('%s', 9), toDateTime64('%s', 9) + toIntervalSecond(%d * t),
-  arraySum(bc), toFloat64(arraySum(bc)) / 10, bc, %s, 2
+  arraySum(bc), toFloat64(arraySum(bc)) * %s, bc, %s, %d
 FROM (SELECT s, t, arrayMap(i -> toUInt64(((s * 7 + i * 3) %% 11 + 1) * (t + 1)), range(%d)) AS bc
       FROM (SELECT number AS s FROM numbers(%d)) AS a CROSS JOIN (SELECT number AS t FROM numbers(%d)) AS b)`,
-			histogramMetric, standInRouteShare, scrubbedHistogramRoute, start, start, step, bounds, buckets, series, samples),
+			histogramMetric, standInRouteShare, scrubbedHistogramRoute, start, start, step, standInMeanObservation, bounds, schema.AggregationTemporalityCumulative, buckets, series, samples),
 		fmt.Sprintf(`INSERT INTO otel_metrics_sum
   (MetricName, Attributes, StartTimeUnix, TimeUnix, Value, AggregationTemporality, IsMonotonic)
 SELECT '%s',
@@ -60,9 +73,9 @@ SELECT '%s',
       'method', if(s %% 3 = 0, '%s', 'method-0'), 'service', 'service-0',
       'status_class', if(s %% 10 = 0, '%s', 'status-0')),
   toDateTime64('%s', 9), toDateTime64('%s', 9) + toIntervalSecond(%d * t),
-  toFloat64((s %% 17 + 1) * (t + 1)), 2, true
+  toFloat64((s %% 17 + 1) * (t + 1)), %d, true
 FROM (SELECT number AS s FROM numbers(%d)) AS a CROSS JOIN (SELECT number AS t FROM numbers(%d)) AS b`,
-			sumMetric, scrubbedMethod, scrubbedRareStatusClass, start, start, step, series, samples),
+			sumMetric, scrubbedMethod, scrubbedRareStatusClass, start, start, step, schema.AggregationTemporalityCumulative, series, samples),
 		fmt.Sprintf(`INSERT INTO otel_metrics_gauge
   (MetricName, Attributes, StartTimeUnix, TimeUnix, Value)
 SELECT '%s',
@@ -101,16 +114,11 @@ func (s Sentinel) Request() (path string, params url.Values) {
 	}
 	params = s.Params(start, end)
 	if start.Equal(end) {
-		params.Set("time", formatPromTime(end))
+		params.Set("time", spec.FormatPromTime(end))
 	} else {
-		params.Set("start", formatPromTime(start))
-		params.Set("end", formatPromTime(end))
+		params.Set("start", spec.FormatPromTime(start))
+		params.Set("end", spec.FormatPromTime(end))
 		params.Set("step", step.String())
 	}
 	return s.Path, params
-}
-
-// formatPromTime renders t as the Prometheus API's fractional Unix seconds.
-func formatPromTime(t time.Time) string {
-	return fmt.Sprintf("%.3f", float64(t.UnixNano())/1e9)
 }

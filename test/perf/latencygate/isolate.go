@@ -79,18 +79,24 @@ func isolateTraceQL(query, label string) (string, error) {
 	if isolated == query {
 		isolated = "{ " + condition + " } | " + query
 	}
-	if _, err := traceqlast.Parse(isolated); err != nil && len(isolated) <= traceqlScannerBuffer {
-		return "", fmt.Errorf("the isolated query %q does not parse: %w", isolated, err)
+	// The in-house parser can reject a valid query whose attribute token
+	// lies across a multiple of 1,024 bytes of its text (#4913), and v1.25.0
+	// shares the defect. Leading spaces shift every token without changing
+	// the query, so the first padding that parses is the request.
+	var parseErr error
+	for pad := range traceqlParsePaddings {
+		padded := strings.Repeat(" ", pad) + isolated
+		if _, parseErr = traceqlast.Parse(padded); parseErr == nil {
+			return padded, nil
+		}
 	}
-	return isolated, nil
+	return "", fmt.Errorf("the isolated query %q does not parse: %w", isolated, parseErr)
 }
 
-// traceqlScannerBuffer is the length past which the in-house TraceQL parser
-// can reject a valid query, when an attribute token lies across a multiple
-// of this many bytes (#4913). An isolated query longer than it that the
-// parser rejects stays in the corpus: both builds refuse it alike, and the
-// report shows the refusal.
-const traceqlScannerBuffer = 1024
+// traceqlParsePaddings is how many leading-space paddings, from none, an
+// isolated TraceQL query is tried at: an attribute token is far shorter, so
+// one of them moves it off the 1,024-byte boundary it straddled.
+const traceqlParsePaddings = 16
 
 // errUnbalanced is a query whose braces outside string literals do not pair.
 var errUnbalanced = errors.New("unbalanced braces")

@@ -1,6 +1,7 @@
 package latencygate
 
 import (
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -48,8 +49,9 @@ func TestCorpus_HoldsEveryHeadAndEverySentinel(t *testing.T) {
 			t.Errorf("fixture %s: seed %d bytes, label %q (unique: %v)", s.ID, len(s.Seed), s.Label, !labels[s.Label])
 		}
 		labels[s.Label] = true
-		if readsData(t, s) && !strings.Contains(s.Params.Encode(), s.Label) {
-			t.Errorf("fixture %s: its request %s reads data but does not select its label %q", s.ID, s.Params.Encode(), s.Label)
+		if readsData(t, s) && !strings.Contains(s.Params.Encode(), url.Values{"": {FixtureLabel + `="` + s.Label + `"`}}.Encode()[1:]) &&
+			!strings.Contains(s.Params.Get("q"), FixtureLabel+` = "`+s.Label+`"`) {
+			t.Errorf("fixture %s: its request %s reads data but does not select %s=%q", s.ID, s.Params.Encode(), FixtureLabel, s.Label)
 		}
 	}
 	for _, head := range fixtureHeads {

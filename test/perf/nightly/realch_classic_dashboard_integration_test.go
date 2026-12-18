@@ -22,6 +22,7 @@ import (
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
 	"github.com/tsouza/cerberus/internal/solver"
+	"github.com/tsouza/cerberus/test/spec"
 )
 
 const (
@@ -111,7 +112,7 @@ func TestClassicDashboardRealCH(t *testing.T) {
 							expr = "histogram_quantile(0.5," + inner + ")"
 						}
 						queryID := fmt.Sprintf("classic-dashboard-%s-%t-%t", mode, quantile, instant)
-						params := url.Values{"query": {expr}, "start": {formatPromTime(start)}, "end": {formatPromTime(end)}, "step": {strconv.FormatFloat(classicDashboardInterval.Seconds(), 'f', -1, 64)}, "time": {formatPromTime(end)}}
+						params := url.Values{"query": {expr}, "start": {spec.FormatPromTime(start)}, "end": {spec.FormatPromTime(end)}, "step": {strconv.FormatFloat(classicDashboardInterval.Seconds(), 'f', -1, 64)}, "time": {spec.FormatPromTime(end)}}
 						path := "/api/v1/query_range"
 						if instant {
 							path = "/api/v1/query"
