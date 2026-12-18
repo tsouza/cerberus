@@ -11,13 +11,19 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { FANOUT, judge, parseInvocation, planCommands, readTestEvents, tagArgs } from './go-test-fanout.mjs';
+import {
+  FANOUT, MEASURED_TEST_FLOOR_SECONDS, judge, parseInvocation, partitionByCost, planCommands, readTestEvents, tagArgs,
+} from './go-test-fanout.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./go-test-fanout.mjs', import.meta.url));
 
 const PROM = 'github.com/tsouza/cerberus/internal/api/prom';
 const OTHER = 'github.com/tsouza/cerberus/internal/solver';
 const FLAGS = ['-timeout', '10m', '-tags', 'chdb', '-count=1'];
+
+// A FANOUT entry for the synthetic inventories below, whose names the real
+// table does not measure.
+const SPLIT = { [PROM]: { processes: 4, unlistedSeconds: 100, testSeconds: {} } };
 
 function inventoryOf(pkg, names) {
   return names.map((name) => ({ package: pkg, name }));
@@ -60,9 +66,9 @@ test('tagArgs forwards -tags in both spellings and nothing else', () => {
 
 test('a fanned-out package runs every listed test in exactly one process', () => {
   const inventories = new Map([[PROM, inventoryOf(PROM, NAMES)]]);
-  const commands = planCommands({ go: 'go', flags: FLAGS, importPaths: [OTHER, PROM], inventories });
+  const commands = planCommands({ go: 'go', flags: FLAGS, importPaths: [OTHER, PROM], inventories, fanout: SPLIT });
   const legs = commands.filter((c) => c.argv.at(-1) === PROM);
-  assert.equal(legs.length, FANOUT[PROM]);
+  assert.equal(legs.length, SPLIT[PROM].processes);
   for (const leg of legs) assert.ok(leg.argv.includes('-json'), 'a partition runs without -json, so its execution is unverified');
   const selectors = legs.map((c) => new RegExp(c.argv[c.argv.indexOf('-run') + 1]));
   for (const name of NAMES) {
@@ -76,8 +82,8 @@ test('a fanned-out package runs every listed test in exactly one process', () =>
 
 test('every process keeps the invocation flags, including its -timeout', () => {
   const inventories = new Map([[PROM, inventoryOf(PROM, NAMES)]]);
-  const commands = planCommands({ go: 'go', flags: FLAGS, importPaths: [OTHER, PROM], inventories });
-  assert.equal(commands.length, 1 + FANOUT[PROM]);
+  const commands = planCommands({ go: 'go', flags: FLAGS, importPaths: [OTHER, PROM], inventories, fanout: SPLIT });
+  assert.equal(commands.length, 1 + SPLIT[PROM].processes);
   for (const c of commands) assert.deepEqual(c.argv.slice(0, 2 + FLAGS.length), ['go', 'test', ...FLAGS]);
   const whole = commands.find((c) => c.argv.at(-1) === OTHER);
   assert.ok(!whole.argv.includes(PROM), 'the fanned-out package also ran whole');
@@ -116,7 +122,7 @@ function event(fields) {
 
 test('a partition passes only when exactly its selected tests passed', () => {
   const inventories = new Map([[PROM, inventoryOf(PROM, NAMES)]]);
-  const [leg] = planCommands({ go: 'go', flags: FLAGS, importPaths: [PROM], inventories });
+  const [leg] = planCommands({ go: 'go', flags: FLAGS, importPaths: [PROM], inventories, fanout: SPLIT });
   const selected = leg.plan.selected.map((t) => t.name);
   const passLines = selected.map((name) => event({ Action: 'pass', Package: PROM, Test: name }));
   const ok = [event({ Action: 'output', Package: PROM, Output: 'ok  \tprom\t1.0s\n' }), ...passLines].join('\n');
@@ -154,9 +160,9 @@ test('the whole-package process is judged by its exit code alone', () => {
   assert.equal(judge(whole, 1, 'FAIL').ok, false);
 });
 
-// main(), end to end, against a stand-in `go` that lists two tests and whose
-// partition runs pass nothing: every partition must fail, and so must the
-// script.
+// main(), end to end, against a stand-in `go` that lists the real table's
+// measured tests and forty more, and whose partition runs pass nothing:
+// every partition must fail, and so must the script.
 test('main exits 1 when a partition runs none of its tests', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'go-test-fanout-'));
   try {
@@ -165,7 +171,9 @@ test('main exits 1 when a partition runs none of its tests', () => {
 const args = process.argv.slice(2);
 if (args[0] === 'list') { console.log('${PROM}'); process.exit(0); }
 if (args.includes('-list')) {
-  for (let i = 0; i < 40; i++) console.log(JSON.stringify({ Action: 'output', Package: '${PROM}', Output: 'TestFake' + i + '\\n' }));
+  const names = ${JSON.stringify(Object.keys(FANOUT[PROM].testSeconds))};
+  for (let i = 0; i < 40; i++) names.push('TestFake' + i);
+  for (const name of names) console.log(JSON.stringify({ Action: 'output', Package: '${PROM}', Output: name + '\\n' }));
   process.exit(0);
 }
 console.log(JSON.stringify({ Action: 'output', Package: '${PROM}', Output: 'testing: warning: no tests to run\\n' }));
@@ -175,7 +183,8 @@ process.exit(0);
     const res = spawnSync(process.execPath, [SCRIPT, fakeGo, 'test', '-count=1', './internal/api/prom'], { encoding: 'utf8' });
     assert.equal(res.status, 1, res.stdout + res.stderr);
     assert.match(res.stdout, /missing=/);
-    assert.match(res.stdout, new RegExp(`${FANOUT[PROM]} of ${FANOUT[PROM]} process\\(es\\) failed`));
+    const { processes } = FANOUT[PROM];
+    assert.match(res.stdout, new RegExp(`${processes} of ${processes} process\\(es\\) failed`));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -190,8 +199,8 @@ test('main exits 1 on an argv it cannot run faithfully', () => {
 test('a partition past the argument budget runs as one process per selector, each judged on its own tests', () => {
   const names = Array.from({ length: 6000 }, (_, i) => `Test${createHash('sha256').update(String(i)).digest('hex')}`);
   const inventories = new Map([[PROM, inventoryOf(PROM, names)]]);
-  const legs = planCommands({ go: 'go', flags: FLAGS, importPaths: [PROM], inventories });
-  assert.ok(legs.length > FANOUT[PROM], 'a partition splits into several processes');
+  const legs = planCommands({ go: 'go', flags: FLAGS, importPaths: [PROM], inventories, fanout: SPLIT });
+  assert.ok(legs.length > SPLIT[PROM].processes, 'a partition splits into several processes');
   const seen = new Set();
   for (const leg of legs) {
     const selector = leg.argv[leg.argv.indexOf('-run') + 1];
@@ -205,4 +214,61 @@ test('a partition past the argument budget runs as one process per selector, eac
     assert.equal(judge(leg, 0, `${passes}\n${JSON.stringify({ Action: 'pass', Package: PROM, Test: own[0] })}`).ok, false);
   }
   assert.deepEqual(seen, new Set(names));
+});
+
+// Three measured tests and sixty unmeasured ones, whose unlistedSeconds make
+// each unmeasured test weigh one second.
+const HEAVY = { TestHeavyA_ChDB: 300, TestHeavyB_ChDB: 290, TestHeavyC_ChDB: 280 };
+const LIGHT = Array.from({ length: 60 }, (_, i) => `TestLight${i}`);
+const WEIGHED = { processes: 3, unlistedSeconds: LIGHT.length, testSeconds: HEAVY };
+
+test('partitions balance measured time, not test count', () => {
+  const plans = partitionByCost(PROM, inventoryOf(PROM, [...Object.keys(HEAVY), ...LIGHT].sort()), WEIGHED);
+  assert.equal(plans.length, WEIGHED.processes);
+  for (const name of Object.keys(HEAVY)) {
+    assert.equal(plans.filter((p) => p.selected.some((t) => t.name === name)).length, 1, `${name} lands once`);
+  }
+  const heavyPerPlan = plans.map((p) => p.selected.filter((t) => Object.hasOwn(HEAVY, t.name)).length);
+  assert.deepEqual(heavyPerPlan, [1, 1, 1], 'two measured tests share a process while another has none');
+  // Each plan's time is its own tests' weights, and the plans end within one
+  // unmeasured test of each other although they hold different test counts.
+  for (const p of plans) {
+    const own = p.selected.reduce((sum, t) => sum + (HEAVY[t.name] ?? 1), 0);
+    assert.equal(p.seconds, own);
+  }
+  const seconds = plans.map((p) => p.seconds);
+  assert.ok(Math.max(...seconds) - Math.min(...seconds) <= 1, `unbalanced: ${seconds}`);
+  assert.notEqual(new Set(plans.map((p) => p.selected.length)).size, 1, 'balanced by count, not by time');
+});
+
+test('a measured test go test does not list is an error, not a stale weight', () => {
+  const inventory = inventoryOf(PROM, LIGHT);
+  assert.throws(() => partitionByCost(PROM, inventory, WEIGHED), /TestHeavyA_ChDB, TestHeavyB_ChDB, TestHeavyC_ChDB, which go test does not list/);
+});
+
+test('a package with fewer tests than processes is an error, not an empty process', () => {
+  const entry = { processes: 3, unlistedSeconds: 2, testSeconds: {} };
+  assert.throws(() => partitionByCost(PROM, inventoryOf(PROM, ['TestA', 'TestB']), entry), /cannot fill 3 processes/);
+});
+
+// The slowest process at or below two thirds of go test's alarm leaves the
+// last third for a shared runner's contention (#4921).
+const PLANNED_SHARE_OF_TIMEOUT = 2 / 3;
+
+test('every FANOUT package plans each process inside two thirds of the test-chdb -timeout', () => {
+  const recipes = readFileSync(new URL('../../just/test.just', import.meta.url), 'utf8');
+  const minutes = recipes.match(/^test-chdb:\n.*go-test-fanout\.mjs go test -timeout (\d+)m /m);
+  assert.ok(minutes, 'test-chdb names no -timeout in minutes');
+  const budget = Number(minutes[1]) * 60 * PLANNED_SHARE_OF_TIMEOUT;
+  for (const [pkg, entry] of Object.entries(FANOUT)) {
+    for (const [name, seconds] of Object.entries(entry.testSeconds)) {
+      assert.ok(seconds >= MEASURED_TEST_FLOOR_SECONDS, `${pkg} ${name}: ${seconds}s is under the floor; fold it into unlistedSeconds`);
+    }
+    // The unmeasured tests as one-second tests, the weight partitionByCost
+    // gives them when there are unlistedSeconds of them.
+    const unlisted = Array.from({ length: entry.unlistedSeconds }, (_, i) => `TestUnlisted${i}`);
+    const plans = partitionByCost(pkg, inventoryOf(pkg, [...Object.keys(entry.testSeconds), ...unlisted]), entry);
+    const slowest = Math.max(...plans.map((p) => p.seconds));
+    assert.ok(slowest <= budget, `${pkg}: a process plans ${slowest}s, past ${budget}s; raise its processes`);
+  }
 });

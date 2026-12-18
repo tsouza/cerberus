@@ -1,5 +1,5 @@
 // go-test-fanout.mjs — runs one `go test` invocation, with every package named
-// in FANOUT split across that many concurrent test processes.
+// in FANOUT split across its FANOUT[pkg].processes concurrent test processes.
 //
 // Usage (the arguments after the script ARE the `go test` command it runs):
 //
@@ -7,8 +7,9 @@
 //
 // The script resolves the package patterns with `go list` under the same build
 // tags, enumerates each FANOUT package's top-level tests with
-// `go test -json -list`, and hash-partitions them into FANOUT[pkg] `-run`
-// selectors (lib/coverage-partition.mjs). It then runs, concurrently:
+// `go test -json -list`, and partitions them into FANOUT[pkg].processes `-run`
+// selectors balanced by measured cost (partitionByCost). It then runs,
+// concurrently:
 //
 //   - one `go test <flags> <every other package>` process; and
 //   - one `go test <flags> -json -run <selector> <pkg>` process per partition.
@@ -24,10 +25,11 @@
 // numerous gets no parallelism from `t.Parallel` or from the runner's cores
 // unless its tests are spread over several processes.
 //
-// Each process's output is buffered and printed whole, in a group, the moment
-// that process exits, so a goroutine dump from one process is never
-// interleaved with another's output and a finished process's diagnostics are
-// already in the log if the step is cancelled later. A partition's `-json`
+// Each process's output is buffered and printed whole, in a group titled with
+// its exit code and wall-clock seconds, the moment that process exits, so a
+// goroutine dump from one process is never interleaved with another's output
+// and a finished process's diagnostics are already in the log if the step is
+// cancelled later. A partition's `-json`
 // events are printed as their plain `go test` output text.
 //
 // Env: none.
@@ -41,33 +43,153 @@ import process from 'node:process';
 import { spawnSync } from 'node:child_process';
 import { error, group, log, notice } from './lib/gh.mjs';
 import { runLegBuffered } from './lib/spawn-tagged.mjs';
-import { assertExecuted, parseTestInventory, partitionTests, selectorTests, testKey } from './lib/coverage-partition.mjs';
+import { assertExecuted, parseTestInventory, selectorRuns, selectorTests, testKey } from './lib/coverage-partition.mjs';
 
 /**
- * Import path → process count. Every entry is a package whose own chDB suite
- * runs serially inside one libchdb session.
+ * Import path → how that package's tests are split. Every entry is a package
+ * whose own chDB suite runs serially inside one libchdb session, so a
+ * process's wall-clock is the sum of its tests' own times.
  *
- * internal/api/prom: the whole package took 343-443s of go test's 600s
- * per-binary alarm on ubuntu-latest and ran past the alarm on a CPU-capped
- * runner (#3674). Measured under a 3-CPU cap, its 415 top-level tests summed
- * to 1172s; the name-hash partition splits that 291/354/331/197s four ways,
- * where three ways put 727s on one process (a few fold-family tests of
- * 80-213s each share a partition).
+ * - processes: how many concurrent `go test` processes run the package.
+ * - testSeconds: every test whose measured time reaches
+ *   MEASURED_TEST_FLOOR_SECONDS, at that time.
+ * - unlistedSeconds: the measured time of all the package's other tests
+ *   together, which partitionByCost spreads evenly over them.
  *
- * internal/api/tempo: the whole package took 464s on ubuntu-latest; its
- * tests of TraceQL chains of thousands of distinct filters, which chDB folds
- * for one to four minutes each, add about ten minutes more. Four ways put
- * the two longest, the name and nested-set filter chains, on processes of
- * their own.
+ * Every time is the mean `--- PASS` elapsed over the `probe` jobs
+ * 154890222946, 155098363033, 155098594157 and 154911633199
+ * (ubicloud-standard-8). They split internal/api/prom four ways by name
+ * hash, which put its three tie-order histogram tests (743s together) on two
+ * processes; those two ran into go test's 15-minute alarm in three of the
+ * four jobs, and its processes ran 621-900s.
  *
- * internal/chsql: the whole package took 542s on ubuntu-latest, and the
- * nested-set chain cost sentinel adds about two minutes.
+ * internal/api/prom: 3120s in all, 340s of it one test. Eight processes plan
+ * 390s each, inside two thirds of the 15-minute alarm with room for the
+ * runner's contention; six would plan 520s, and even a balanced four 780s.
+ *
+ * internal/api/tempo: 1014s in all, 236s of it one test. Four processes plan
+ * 254s each, where the hash split ran one for 439-470s.
+ *
+ * internal/chsql: 920s in all, 328s of it one test. Two processes plan 461s
+ * each, where the hash split ran one for 632-673s.
  */
 export const FANOUT = {
-  'github.com/tsouza/cerberus/internal/api/prom': 4,
-  'github.com/tsouza/cerberus/internal/api/tempo': 4,
-  'github.com/tsouza/cerberus/internal/chsql': 2,
+  'github.com/tsouza/cerberus/internal/api/prom': {
+    processes: 8,
+    unlistedSeconds: 665,
+    testSeconds: {
+      TestTopKTieOrderHistogramQuantileRangeMatchesReference_ChDB: 340,
+      TestTopKTieOrderHistogramQuantileRangeNativeMatchesReference_ChDB: 203,
+      TestTopKTieOrderHistogramQuantileInstantMatchesReference_ChDB: 200,
+      TestVectorMatchingParity_ChDB: 162,
+      TestQuery_RegexName_NativeHistogramSharingAFloatName_ChDB: 126,
+      TestMetadataMatch_AbsentMetricTable_ChDB: 118,
+      TestQuery_RegexName_NativeHistogram_ChDB: 109,
+      TestMetricNameSpelling_RegexSelectorsAnswerTheirNamesUnion_ChDB: 106,
+      TestForwardedHistogramSetOpWrappersParity_ChDB: 101,
+      TestResultOrder_MatchesPrometheus_ChDB: 94,
+      TestQueryRange_MixedOrSubqueryFoldFamily_DuplicateLabelset_ChDB: 93,
+      TestParameterAnnotationsMatchReference_ChDB: 62,
+      TestProvisionedSchema_TimestampTypes_PromQL_ChDB: 60,
+      TestHistogramSetOpBesideHistogramSeriesParity_ChDB: 57,
+      TestQuery_RegexName_NativeHistogramReadThroughOffsetOrAt_ChDB: 53,
+      TestMetricNameSpelling_AdvertisedNamesSelectTheirSeries_ChDB: 51,
+      TestQueryRange_HistOrSubqueryFoldFamily_DuplicateLabelset_ChDB: 51,
+      TestSeriesIdentityParity_ChDB: 45,
+      TestTrimOperatorsMatchReference_ChDB: 41,
+      TestHistogramSetOpUnderScalarBinopParity_ChDB: 40,
+      TestTrimInfosMatchReference_ChDB: 37,
+      TestHistogramSetOpBesideFloatSeriesParity_ChDB: 32,
+      TestQuery_RegexName_AbsentGaugeTable_ChDB: 31,
+      TestQuery_RegexSelectorOverAbsentExpHistogramTable_ChDB: 31,
+      TestTopKTieOrderRangeMatchesReference_ChDB: 30,
+      TestQuery_RegexName_NativeHistogramNameDropCollision_ChDB: 25,
+      TestForwardedHistogramSetOpUnderFloatFunctionParity_ChDB: 25,
+      TestQuery_CallSubqueryNameDropping_DistinctLabelsets_ChDB: 23,
+      TestTopKTieOrderRangeNativeMatchesReference_ChDB: 22,
+      TestQueryRange_MixedOrSubquerySelectFamily_DuplicateLabelset_ChDB: 22,
+      TestMetadataEndpoints_RegexNameForms_ChDB: 22,
+      TestProvisionedSchema_PromQL_ChDB: 21,
+      TestQuery_MixedOrSubqueryFoldFamily_DistinctLabelsets_ChDB: 21,
+    },
+  },
+  'github.com/tsouza/cerberus/internal/api/tempo': {
+    processes: 4,
+    unlistedSeconds: 253,
+    testSeconds: {
+      TestCapChainsAnswerTempo_ChDB: 236,
+      TestDistinctNestedSetFilterChainAnswersTempo_ChDB: 112,
+      TestDistinctNameFilterChainAnswersTempo_ChDB: 64,
+      TestSearchArithmeticChain_ChDB: 58,
+      TestDistinctCapChainsAnswerTempo_ChDB: 55,
+      TestDistinctUnscopedFilterChainAnswersTempo_ChDB: 49,
+      TestNestedSetChainWalksWholeTrees_ChDB: 38,
+      TestDistinctEventFilterChainAnswersTempo_ChDB: 37,
+      TestSearch_SelectMaterializedAttribute_ChDB: 33,
+      TestDistinctResourceFilterChainAnswersTempo_ChDB: 27,
+      TestTallChainCostIsLinear: 27,
+      TestLogicalChainsAnswerTempo_ChDB: 24,
+    },
+  },
+  'github.com/tsouza/cerberus/internal/chsql': {
+    processes: 2,
+    unlistedSeconds: 106,
+    testSeconds: {
+      TestSpansetChainFoldMatchesRelational_ChDB: 328,
+      TestNativeClassicHistogramLadder_DualEmitParity: 200,
+      TestSpansetChainFoldSharedMarksCost_ChDB: 123,
+      TestFusedSubqueryMatchesMaterialized_ChDB: 49,
+      TestNestedSetChainCost_ChDB: 36,
+      TestClassicBucketKernel_DifferentialAgainstPrometheus_ChDB: 35,
+      TestCompactFormAnswersAsFullForm_ChDB: 23,
+      TestEmitHistogramQuantileNative_ExhaustedWalkMatchesReferenceFallback: 22,
+    },
+  },
 };
+
+/**
+ * A test measured at this many seconds or more has its own testSeconds
+ * entry. A test below it can tip a partition by less than this, about 5% of
+ * the 390s an internal/api/prom partition plans, so the tests below it share
+ * unlistedSeconds instead of each carrying an entry.
+ */
+export const MEASURED_TEST_FLOOR_SECONDS = 20;
+
+/**
+ * Splits one FANOUT package's inventory into entry.processes partitions,
+ * longest test first, each onto the partition with the least measured time
+ * so far (then the fewest tests, then the lowest index). A test without a
+ * testSeconds entry weighs entry.unlistedSeconds shared evenly among all
+ * such tests. A testSeconds entry the inventory does not list is an error,
+ * so a renamed or removed test cannot leave its time behind. Each partition
+ * is { index, count, selected, selectors, seconds }, the shape
+ * lib/coverage-partition.mjs's selectorTests and assertExecuted read.
+ */
+export function partitionByCost(pkg, inventory, entry) {
+  const count = entry.processes;
+  if (!Number.isInteger(count) || count < 2) throw new Error(`${pkg}: processes must be an integer of at least 2`);
+  if (inventory.length < count) throw new Error(`${pkg}: ${inventory.length} test(s) cannot fill ${count} processes`);
+  const listed = new Set(inventory.map(({ name }) => name));
+  const stale = Object.keys(entry.testSeconds).filter((name) => !listed.has(name));
+  if (stale.length > 0) {
+    throw new Error(`${pkg}: FANOUT measures ${stale.join(', ')}, which go test does not list; remove or rename the entry`);
+  }
+  const unlisted = inventory.filter(({ name }) => !Object.hasOwn(entry.testSeconds, name)).length;
+  const weight = ({ name }) => (Object.hasOwn(entry.testSeconds, name) ? entry.testSeconds[name] : entry.unlistedSeconds / unlisted);
+  const order = inventory.slice().sort((a, b) => weight(b) - weight(a) || a.name.localeCompare(b.name, 'en'));
+  const plans = Array.from({ length: count }, (_, i) => ({ index: i + 1, count, selected: [], seconds: 0 }));
+  for (const test of order) {
+    const target = plans.reduce((best, p) =>
+      (p.seconds < best.seconds || (p.seconds === best.seconds && p.selected.length < best.selected.length) ? p : best));
+    target.selected.push(test);
+    target.seconds += weight(test);
+  }
+  return plans.map((plan) => ({
+    ...plan,
+    selected: plan.selected.sort((a, b) => testKey(a).localeCompare(testKey(b), 'en')),
+    selectors: selectorRuns([...new Set(plan.selected.map(({ name }) => name))].sort()),
+  }));
+}
 
 /**
  * Flags the script refuses, by name without the leading dash or `test.`
@@ -136,8 +258,8 @@ export function tagArgs(flags) {
  * parseTestInventory result.
  */
 export function planCommands({ go, flags, importPaths, inventories, fanout = FANOUT }) {
-  const split = importPaths.filter((p) => fanout[p] > 1);
-  const whole = importPaths.filter((p) => !(fanout[p] > 1));
+  const split = importPaths.filter((p) => Object.hasOwn(fanout, p));
+  const whole = importPaths.filter((p) => !Object.hasOwn(fanout, p));
   const commands = [];
   if (whole.length > 0) {
     commands.push({ name: `${whole.length} package(s)`, argv: [go, 'test', ...flags, ...whole], env: {} });
@@ -145,15 +267,13 @@ export function planCommands({ go, flags, importPaths, inventories, fanout = FAN
   for (const pkg of split) {
     const inventory = inventories.get(pkg);
     if (!inventory) throw new Error(`no test inventory for ${pkg}`);
-    const count = fanout[pkg];
-    for (let index = 1; index <= count; index++) {
-      const plan = partitionTests(inventory, index, count);
+    for (const plan of partitionByCost(pkg, inventory, fanout[pkg])) {
       // A partition whose selector is past the argument budget runs as one
       // process per selector, each judged on the tests its selector names.
       plan.selectors.forEach((selector, part) => {
         const run = plan.selectors.length > 1 ? ` run ${part + 1}/${plan.selectors.length}` : '';
         commands.push({
-          name: `${pkg} ${index}/${count}${run}`,
+          name: `${pkg} ${plan.index}/${plan.count}${run}`,
           argv: [go, 'test', ...flags, '-json', '-run', selector.pattern, pkg],
           env: {},
           plan: { selected: selectorTests(plan, selector) },
@@ -228,7 +348,7 @@ async function main() {
   try {
     const importPaths = capture([go, 'list', ...tagArgs(flags), ...packages]).split('\n').filter(Boolean);
     const inventories = new Map();
-    for (const pkg of importPaths.filter((p) => FANOUT[p] > 1)) {
+    for (const pkg of importPaths.filter((p) => Object.hasOwn(FANOUT, p))) {
       // Listing compiles and links the package's test binary, so the
       // partition processes below start from a warm build cache instead of
       // each compiling the same binary at once.
@@ -244,9 +364,11 @@ async function main() {
   const started = Date.now();
   const results = await Promise.all(
     commands.map(async (command) => {
+      const legStarted = Date.now();
       const { code, out } = await runLegBuffered(command);
+      const seconds = Math.round((Date.now() - legStarted) / 1000);
       const verdict = judge(command, code, out);
-      group(`${command.name} (exit ${code}${verdict.ok ? '' : ', FAILED'})`, () => log(verdict.text.trimEnd()));
+      group(`${command.name} (exit ${code}, ${seconds}s${verdict.ok ? '' : ', FAILED'})`, () => log(verdict.text.trimEnd()));
       return verdict;
     }),
   );
