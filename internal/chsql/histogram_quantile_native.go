@@ -188,8 +188,8 @@ import (
 	"github.com/tsouza/cerberus/internal/chplan"
 )
 
-// hqNativeStageAlias prefixes the alias of each ARRAY JOIN stage a native
-// quantile binds its per-row values in ([hqNativeStages]), numbered in order.
+// hqNativeStageAlias prefixes the alias of each per-row value a native
+// quantile stages ([hqNativeStages]), numbered in order.
 const hqNativeStageAlias = "_cerb_hq_s"
 
 // The positions in the interpolation bounds binding
@@ -284,9 +284,9 @@ func (e *emitter) emitHistogramQuantileNative(h *chplan.HistogramQuantileNative)
 	}
 
 	// Native quantile interpolation reuses the stop index and the quantities
-	// read off it many times. Each is computed ONCE per row in an ARRAY JOIN
-	// stage over the quantile's input ([hqNativeStages]), and every later
-	// stage and the value read it as a column of the joined rows.
+	// read off it many times. Each is computed ONCE per row in a derived
+	// query over the quantile's input ([hqNativeStages]), and every later
+	// stage and the value read it as a column.
 	row := h.Input.RowType()
 	// The quantile reads its input through the ARRAY JOIN materialization
 	// boundary. When every output key is one of the input's own columns, the
@@ -295,8 +295,9 @@ func (e *emitter) emitHistogramQuantileNative(h *chplan.HistogramQuantileNative)
 	// columns — one nesting level fewer over the whole folded-histogram
 	// subtree.
 	if keys, fields, ok := hqNativeInlineUnpack(h, row); ok {
-		sb := NewQuery().From(histogramInputBoundary(sub, row))
-		value := hqNativeBoundValue(&hqNativeStages{sb: sb}, h, fields)
+		stages := &hqNativeStages{from: histogramInputBoundary(sub, row)}
+		value := hqNativeBoundValue(stages, h, fields)
+		sb := NewQuery().From(stages.from)
 		for _, key := range keys {
 			sb.Select(As(histogramInputField(key.index), key.alias))
 		}
@@ -304,8 +305,9 @@ func (e *emitter) emitHistogramQuantileNative(h *chplan.HistogramQuantileNative)
 		return e.emitSelect(sb)
 	}
 
-	sb := NewQuery().From(materializeHistogramInput(sub, row))
-	value := hqNativeBoundValue(&hqNativeStages{sb: sb}, h, nil)
+	stages := &hqNativeStages{from: materializeHistogramInput(sub, row)}
+	value := hqNativeBoundValue(stages, h, nil)
+	sb := NewQuery().From(stages.from)
 	for i, g := range h.GroupBy {
 		expr := g
 		sb.SelectAs(func(b *Builder) { _ = b.Expr(expr) }, hqNativeGroupAlias(h, i))
@@ -376,11 +378,11 @@ func hqNativeInlineUnpack(h *chplan.HistogramQuantileNative, row chplan.Schema) 
 	return keys, fields, true
 }
 
-// hqNativeStages adds the native quantile's per-row stages to the SELECT sb
-// renders, one ARRAY JOIN clause per [hqNativeStages.stage].
+// hqNativeStages stages the native quantile's per-row values in derived
+// queries over its input: from is the rows the next stage reads.
 type hqNativeStages struct {
-	sb *QueryBuilder
-	n  int
+	from Frag
+	n    int
 }
 
 // hqNativeStaged reads one staged value, as a Frag and as a plan expression.
@@ -389,16 +391,13 @@ type hqNativeStaged struct {
 	expr func() chplan.Expr
 }
 
-// stage computes values once per row in an ARRAY JOIN clause of their own
-// after every clause staged before it — `ARRAY JOIN [<value>] AS <stage>`, or
-// `ARRAY JOIN [tuple(<value>, …)] AS <stage>` for several — and answers a
-// reader of each. Every later stage and the SELECT list read a staged value
-// as a column of the joined rows, which ClickHouse resolves as a leaf of the
-// query tree. One clause joins one array: ClickHouse 26.3 and 26.8 drop a
-// column of a clause that joins several arrays in lockstep when a later
-// clause reads another of them (NOT_FOUND_COLUMN_IN_BLOCK).
+// stage computes values once per row in a derived query of their own over
+// the rows staged so far, `SELECT *, <value> AS <stage> … FROM (…)`, and
+// answers a reader of each. Every later stage and the quantile's SELECT read
+// a staged value as a column of the derived query, which ClickHouse resolves
+// as a leaf of the query tree.
 //
-// Two other spellings are equivalent in answer but not in cost:
+// Two other spellings are equivalent in answer but not in cost or reach:
 //
 //   - A SELECT-scope alias, `tupleElement(tuple(<value> AS <name>, …, <body>), n)`.
 //     ClickHouse's analysis substitutes an alias's whole expression for every
@@ -408,36 +407,26 @@ type hqNativeStaged struct {
 //     several times over the expressions it computes, and its analysis —
 //     every pass over that tree, the comparison-chain pass first — took most
 //     of the request's ClickHouse time.
-//   - One `SELECT *, <value> AS <name> FROM (…)` stage per binding. Every
-//     extra nesting level makes ClickHouse's query analysis re-walk the
-//     derived query's whole subtree, so each stage stacked over the (large)
-//     folded-histogram input added a fraction of that input's own analysis
-//     cost to every request.
+//   - One ARRAY JOIN clause of a one-element array per stage. The legacy
+//     analyzer, which the engine selects for native-histogram plans on some
+//     ClickHouse builds, refuses a second ARRAY JOIN clause (code 48).
 //
-// A stage is not free either: ClickHouse plans each ARRAY JOIN clause as a
-// step of its own, so a value is staged only where its readers would
+// A stage is not free: ClickHouse's analysis walks each derived query's
+// subtree again, so a value is staged only where its readers would
 // otherwise repeat a long expression.
 func (s *hqNativeStages) stage(values ...Frag) []hqNativeStaged {
-	s.n++
-	alias := hqNativeStageAlias + strconv.Itoa(s.n)
-	if len(values) == 1 {
-		s.sb.ThenArrayJoin(As(Array(values[0]), alias))
-		return []hqNativeStaged{{
+	q := NewQuery().Select(Star())
+	read := make([]hqNativeStaged, len(values))
+	for i, value := range values {
+		s.n++
+		alias := hqNativeStageAlias + strconv.Itoa(s.n)
+		q.Select(As(value, alias))
+		read[i] = hqNativeStaged{
 			frag: func() Frag { return Col(alias) },
 			expr: func() chplan.Expr { return &chplan.ColumnRef{Name: alias} },
-		}}
-	}
-	s.sb.ThenArrayJoin(As(Array(Tuple(values...)), alias))
-	read := make([]hqNativeStaged, len(values))
-	for i := range values {
-		at := i + 1
-		read[i] = hqNativeStaged{
-			frag: func() Frag { return TupleIndex(Col(alias), at) },
-			expr: func() chplan.Expr {
-				return &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{&chplan.ColumnRef{Name: alias}, &chplan.LitInt{V: int64(at)}}}
-			},
 		}
 	}
+	s.from = Subquery(q.From(s.from))
 	return read
 }
 

@@ -220,24 +220,26 @@ func (e *emitter) emitHistogramQuantilesNative(q *chplan.HistogramQuantilesNativ
 	h.Phi, h.PhiExpr = 0, &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{
 		&chplan.BareIdent{Name: hqLevelColumn}, &chplan.LitInt{V: hqLevelPhiAt},
 	}}
-	levels := As(Call("arrayZip", hqLevelLabels(q.Levels), hqLevelPhis(q.Levels)), hqLevelColumn)
+	levels := func(from Frag) Frag {
+		return Subquery(NewQuery().Select(Star(), As(Call("arrayJoin", Call("arrayZip", hqLevelLabels(q.Levels), hqLevelPhis(q.Levels))), hqLevelColumn)).From(from))
+	}
 	// As in the single-phi emitter, when every output key is an input column
-	// the fields are bound straight off the ARRAY JOIN materialization
-	// boundary's tuple, so one SELECT sits over the folded-histogram subtree.
+	// the fields are read straight off the ARRAY JOIN materialization
+	// boundary's tuple.
 	row := h.Input.RowType()
-	var sb *QueryBuilder
-	var value Frag
 	if keys, fields, ok := hqNativeInlineUnpack(&h, row); ok {
-		sb = NewQuery().From(histogramInputBoundary(sub, row)).ThenArrayJoin(levels)
-		value = hqNativeBoundValue(&hqNativeStages{sb: sb}, &h, fields)
+		stages := &hqNativeStages{from: levels(histogramInputBoundary(sub, row))}
+		value := hqNativeBoundValue(stages, &h, fields)
+		sb := NewQuery().From(stages.from)
 		for _, key := range keys {
 			sb.Select(As(grouping.levelKey(histogramInputField(key.index), key.alias), key.alias))
 		}
-	} else {
-		sb = NewQuery().From(sub).ThenArrayJoin(levels)
-		value = hqNativeBoundValue(&hqNativeStages{sb: sb}, &h, nil)
-		grouping.selectKeys(sb)
+		return e.emitSelect(sb.Select(As(value, "Value")))
 	}
+	stages := &hqNativeStages{from: levels(sub)}
+	value := hqNativeBoundValue(stages, &h, nil)
+	sb := NewQuery().From(stages.from)
+	grouping.selectKeys(sb)
 	return e.emitSelect(sb.Select(As(value, "Value")))
 }
 
