@@ -56,6 +56,12 @@
           "expected_status": 200,
           "max_of_n_bytes": 39156052,
           "ceiling_bytes": 58734078
+        },
+        {
+          "name": "classic_histogram_quantile_bare_range",
+          "expected_status": 200,
+          "max_of_n_bytes": 126184048,
+          "ceiling_bytes": 164039262
         }
       ]
     },
@@ -121,6 +127,18 @@
           "expected_status": 200,
           "max_of_n_bytes": 52092528,
           "ceiling_bytes": 78138792
+        },
+        {
+          "name": "classic_histogram_quantile_bare_range",
+          "expected_status": 200,
+          "max_of_n_bytes": 124069492,
+          "ceiling_bytes": 161290339
+        },
+        {
+          "name": "classic_histogram_quantile_topk_by_le",
+          "expected_status": 200,
+          "max_of_n_bytes": 665021324,
+          "ceiling_bytes": 864527721
         }
       ]
     },
@@ -186,6 +204,18 @@
           "expected_status": 200,
           "max_of_n_bytes": 34857863,
           "ceiling_bytes": 52286794
+        },
+        {
+          "name": "classic_histogram_quantile_bare_range",
+          "expected_status": 200,
+          "max_of_n_bytes": 131470133,
+          "ceiling_bytes": 170911172
+        },
+        {
+          "name": "classic_histogram_quantile_topk_by_le",
+          "expected_status": 200,
+          "max_of_n_bytes": 647080159,
+          "ceiling_bytes": 841204206
         }
       ]
     },
@@ -251,6 +281,18 @@
           "expected_status": 200,
           "max_of_n_bytes": 34852306,
           "ceiling_bytes": 52278459
+        },
+        {
+          "name": "classic_histogram_quantile_bare_range",
+          "expected_status": 200,
+          "max_of_n_bytes": 133880681,
+          "ceiling_bytes": 174044885
+        },
+        {
+          "name": "classic_histogram_quantile_topk_by_le",
+          "expected_status": 200,
+          "max_of_n_bytes": 646276516,
+          "ceiling_bytes": 840159470
         }
       ]
     }
