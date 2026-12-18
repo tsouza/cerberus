@@ -2480,9 +2480,14 @@ const (
 	// is a disjunction, so on a small vector match that hashing is up to a
 	// fifth of the statement's ClickHouse CPU
 	// (https://github.com/tsouza/cerberus/issues/4925). Neither rewrite has
-	// anything to add there: the join compares the two sides' columns with
-	// each other and with no constant, and each operand's window bounds
-	// compare its own columns with constants inside its own subquery.
+	// anything to add there. The AND-chain rewrite derives a comparison only
+	// from a column compared both with another column and with a constant
+	// in one AND (a < b AND b < 5 adds a < 5): the join's ON clause compares
+	// the two sides' columns only with each other, its WHERE compares the
+	// guard's throwIf results and the operands' values, and each operand's
+	// own filters compare its columns only with constants. The extraction
+	// finds nothing common to the guarded ON clause's two disjuncts but the
+	// step's timestamp equality, which the hash join matches either way.
 	//
 	// It is RESULT-EQUIVALENT: the AND-chain rewrite only adds comparisons an
 	// AND already implies, and the extraction only factors a disjunction into

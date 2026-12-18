@@ -360,7 +360,7 @@ func (e *emitter) joinSideFrag(match chplan.VectorMatch, metricNameCol, attrsCol
 		if j.StepAligned {
 			groupFrags = append(groupFrags, Col(j.TimestampColumn))
 		}
-		seriesCount := oneCountFrag(j.AttributesColumn, names, collision)
+		seriesCount := joinSeriesCountFrag(j.AttributesColumn, names)
 		// argMax picks the representative label set of a match group by
 		// its latest sample (oneAttrsFrag).
 		groupAttrs := func(pick Frag) Frag {
@@ -694,6 +694,12 @@ func pairsDuplicates(leftGuard, rightGuard joinGuardRole) bool {
 // side whose series can differ in their metric name alone counts the name
 // too: two series that differ only in it are two members of the group
 // (#4793).
+//
+// A "many" side under manyCollision counts its result-identity groups the
+// same way. Under the collision shortcut the rows of such a group that
+// carry no include label all hold the group key as their label set, one
+// series, and every row carrying one differs from the key in that label,
+// so the distinct label sets are the group's distinct series.
 func joinSeriesCountFrag(attrsCol string, names joinSideNames) Frag {
 	identity := canonicalMatchKeyFrag(Col(attrsCol))
 	if names.varies {
@@ -793,13 +799,14 @@ func guardedMatchPredicateFrag(m chplan.VectorMatch, attrsCol, tsCol string, ste
 // outer one can. The clause reads both sides' counts in its single
 // conjunct, so ClickHouse cannot push it below the JOIN onto one side,
 // where it would see every duplicated group whether or not the other side
-// has rows. It is one conjunct rather than an AND of two comparisons
-// because the analyzer's AND-chain rewrite (LogicalExpressionOptimizerPass)
-// hashes every comparison operand of an AND, and an operand reading a
-// joined column hashes that side's whole subquery tree, which costs about a fifth
-// more ClickHouse CPU on a small vector match. It is a
-// WHERE clause, not a SELECT column, because ClickHouse prunes a
-// SELECT-list expression nothing reads, throwIf side effect included.
+// has rows. It is one comparison rather than an AND of two: the analyzer
+// hashes each comparison that reads a joined column, a hash that covers the
+// column's whole operand subquery (chopt's
+// vector_join_analyzer_rewrites_off), and the nesting reads both sides
+// without the greatest/least wrappers an AND of two needs to keep each of
+// its conjuncts above the JOIN. It is a WHERE clause, not a SELECT column,
+// because ClickHouse prunes a SELECT-list expression nothing reads, throwIf
+// side effect included.
 //
 // The messages are inlined rather than bound as a positional `?` because
 // ClickHouse requires `throwIf`'s message to be a compile-time constant.
@@ -927,19 +934,10 @@ func manyArmKeys(armKey Frag, names joinSideNames) []Frag {
 	return []Frag{armKey}
 }
 
-// oneCountFrag is a roleOne side's series count column: the manyCollision
-// count for a "many" side under the check, joinSeriesCountFrag otherwise.
-func oneCountFrag(attrsCol string, names joinSideNames, collision *manyCollision) Frag {
-	if collision != nil {
-		return As(collision.countFrag(attrsCol, names), joinSeriesCountAlias)
-	}
-	return joinSeriesCountFrag(attrsCol, names)
-}
-
 // oneAttrsFrag is a roleOne side's representative label set: pick for a
-// match group, or, for a group under manyCollision — which holds one
-// series wherever it survives the guard — the label set the collision
-// check reads more cheaply (manyCollision.attrsFrag).
+// match group, or any() of its rows' labels for a group under manyCollision
+// (manyCollision.attrsFrag), which holds one series wherever it survives
+// the guard and the join.
 func oneAttrsFrag(attrsCol string, collision *manyCollision, pick Frag) Frag {
 	if collision != nil {
 		return collision.attrsFrag(attrsCol)
@@ -1027,19 +1025,6 @@ func (c *manyCollision) groupFrags(m chplan.VectorMatch, attrsCol string, names 
 // own.
 func (c *manyCollision) attrsFrag(attrsCol string) Frag {
 	return Call("any", canonicalMatchKeyFrag(Col(attrsCol)))
-}
-
-// countFrag is the group's distinct series count up to two, as
-// joinSeriesCountFrag counts. The shortcut needs no split of its own here:
-// the rows of a group that carry no include label all hold the group key as
-// their labels, one series, and every row carrying one holds a label set
-// that differs from it in that label.
-func (c *manyCollision) countFrag(attrsCol string, names joinSideNames) Frag {
-	identity := canonicalMatchKeyFrag(Col(attrsCol))
-	if names.varies {
-		identity = Tuple(names.wire, identity)
-	}
-	return Parametric("uniqUpTo", []Frag{joinSingleSeries}, identity)
 }
 
 // determinesMatchKey reports whether the result identity alone determines

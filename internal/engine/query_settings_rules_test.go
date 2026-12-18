@@ -518,8 +518,8 @@ func TestApplyVectorJoinAnalyzerRewritesOff_VectorJoinStampsOff(t *testing.T) {
 }
 
 // TestApplyVectorJoinAnalyzerRewritesOff_NoVectorJoinStampsNothing — a plan with no
-// vector-vector join keeps ClickHouse's default rewrite, including one whose
-// only join is a set operator's or a trace join.
+// vector-vector join keeps ClickHouse's default rewrites, a trace join's
+// plan included.
 func TestApplyVectorJoinAnalyzerRewritesOff_NoVectorJoinStampsNothing(t *testing.T) {
 	for name, plan := range map[string]chplan.Node{
 		"scan":            &chplan.RangeWindow{Input: &chplan.Scan{Table: "otel_metrics_sum"}},

@@ -36,10 +36,9 @@ import (
 //     effect included, so a guard planted there never fires (#1734); a WHERE
 //     clause decides which rows survive, so nothing can prune it. `throwIf`
 //     returns 0 on success, hence `= 0`.
-//   - It is one conjunct reading both sides' series counts, so ClickHouse
+//   - It is one comparison reading both sides' series counts, so ClickHouse
 //     cannot push it below the JOIN onto one side, where it would fire
-//     whether or not the other operand has a row to pair a duplicate with,
-//     and the analyzer's AND-chain rewrite has no comparison chain to hash.
+//     whether or not the other operand has a row to pair a duplicate with.
 //   - The "one" side's check (the right operand here) is an operand of the
 //     other side's, so it raises first, as Prometheus checks the "one"
 //     operand before it matches the other; the outer check carries the

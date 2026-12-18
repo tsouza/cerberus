@@ -729,10 +729,8 @@ const settingOptimizeExtractCommonExpressions = chopt.SettingOptimizeExtractComm
 // and the extraction hashes every disjunct of the guarded join's
 // `(<match>) OR (<mark> = <dup>)` ON clause. On a vector match over a small
 // fixture that hashing is up to a fifth of the statement's ClickHouse CPU
-// (#4925). Neither rewrite has anything to add on these plans: the join
-// compares the two sides' columns with each other and with no constant, and
-// each operand's window bounds already compare its own columns with
-// constants inside its subquery.
+// (#4925). Neither rewrite has anything to add on these plans; see
+// chopt.FeatureVectorJoinAnalyzerRewritesOff for why.
 //
 // It is RESULT-EQUIVALENT: the AND-chain rewrite only adds comparisons an
 // AND already implies, and the extraction only factors a disjunction into

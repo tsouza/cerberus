@@ -183,11 +183,6 @@ func TestManyCollisionShortcut(t *testing.T) {
 			if split := strings.Contains(key, "mapContains("); split != c.want {
 				t.Errorf("reducedLabelsFrag = %s: splits the rows by include label = %v, want %v", key, split, c.want)
 			}
-			// The count reads every row's identity either way.
-			count := renderFrag(c.collision.countFrag("Attributes", names))
-			if strings.Contains(count, "uniqUpToIf(") || !strings.Contains(count, "uniqUpTo(") {
-				t.Errorf("countFrag = %s: want one uniqUpTo over every row's identity", count)
-			}
 		})
 	}
 }

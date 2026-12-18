@@ -187,7 +187,7 @@ func (e *emitter) histogramFieldsJoinSideFrag(match chplan.VectorMatch, attrsCol
 			}
 			projs = append(projs, As(pick, joinAlias(col)))
 		}
-		inner.Select(append(projs, oneCountFrag(attrsCol, names, collision))...).GroupBy(groupFrags...)
+		inner.Select(append(projs, joinSeriesCountFrag(attrsCol, names))...).GroupBy(groupFrags...)
 	}
 	if matchesOnName(match) {
 		// A row's own wire name: a GROUP BY key of a roleOne side, whose
