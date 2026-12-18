@@ -29,7 +29,7 @@ import (
 	"github.com/tsouza/cerberus/internal/config"
 )
 
-func testHTTPIdentity(t *testing.T, usage x509.ExtKeyUsage, issuer *tls.Certificate) tls.Certificate {
+func testHTTPIdentity(t *testing.T, usage x509.ExtKeyUsage, issuer *tls.Certificate, adjust ...func(*x509.Certificate)) tls.Certificate {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -52,6 +52,9 @@ func testHTTPIdentity(t *testing.T, usage x509.ExtKeyUsage, issuer *tls.Certific
 		parent = issuer.Leaf
 		signer = issuer.PrivateKey.(*ecdsa.PrivateKey)
 	}
+	for _, f := range adjust {
+		f(tmpl)
+	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, &key.PublicKey, signer)
 	require.NoError(t, err)
 	leaf, err := x509.ParseCertificate(der)
@@ -65,6 +68,20 @@ func TestInboundMTLS(t *testing.T) {
 	server := testHTTPIdentity(t, x509.ExtKeyUsageServerAuth, &ca)
 	client := testHTTPIdentity(t, x509.ExtKeyUsageClientAuth, &ca)
 	untrusted := testHTTPIdentity(t, x509.ExtKeyUsageClientAuth, &other)
+	expired := testHTTPIdentity(t, x509.ExtKeyUsageClientAuth, &ca, func(c *x509.Certificate) {
+		// Inside the issuing CA's validity, so only the leaf's own expiry rejects it.
+		c.NotBefore = time.Now().Add(-time.Hour / 2)
+		c.NotAfter = time.Now().Add(-time.Minute)
+	})
+	// The pool holds only the root: a client chain through an intermediate it
+	// presents itself must verify, and the same leaf without it must not.
+	intermediate := testHTTPIdentity(t, x509.ExtKeyUsageClientAuth, &ca, func(c *x509.Certificate) {
+		c.IsCA = true
+		c.KeyUsage |= x509.KeyUsageCertSign
+	})
+	viaIntermediate := testHTTPIdentity(t, x509.ExtKeyUsageClientAuth, &intermediate)
+	leafOnly := viaIntermediate
+	viaIntermediate.Certificate = append(viaIntermediate.Certificate[:1:1], intermediate.Certificate[0])
 	roots := x509.NewCertPool()
 	roots.AddCert(ca.Leaf)
 	listener := bufconn.Listen(1 << 20)
@@ -109,7 +126,10 @@ func TestInboundMTLS(t *testing.T) {
 		{"missing", nil, false},
 		{"untrusted", &untrusted, false},
 		{"wrong EKU", &server, false},
+		{"expired", &expired, false},
+		{"intermediate withheld", &leafOnly, false},
 		{"valid", &client, true},
+		{"valid through intermediate", &viaIntermediate, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tr := &http.Transport{
@@ -144,7 +164,8 @@ func TestInboundMTLS(t *testing.T) {
 					require.Equal(t, "error", envelope["status"])
 				}
 			}
-			conn, err := grpc.NewClient("passthrough:///cerberus.test",
+			conn, err := grpc.NewClient(
+				"passthrough:///cerberus.test",
 				grpc.WithContextDialer(dial),
 				grpc.WithTransportCredentials(credentials.NewTLS(tlsFor(tc.id))),
 			)
