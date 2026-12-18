@@ -243,7 +243,7 @@ service-pinned query costs only a couple of extra granules. See
 
 A one-time optimization is worthless if the next refactor quietly undoes it.
 A human manually sweeping Grafana for the bugs above is not a control. Cerberus
-holds the speed in place with four automated layers, spanning *static* (cheap,
+holds the speed in place with six automated layers, spanning *static* (cheap,
 every PR) to *broad* (corpus-wide, nightly).
 
 1. **Static fan-out lint** — `internal/perf/fanout`, always-on in the
@@ -364,6 +364,57 @@ every PR) to *broad* (corpus-wide, nightly).
    run-to-run noise; it is resolved in the headroom, not by calibrating
    again.
 
+6. **Pre-merge latency gate** — `test/perf/latencygate`, the `latency-gate`
+   workflow, on every pull request except a merge-queue draft. It reports and
+   never fails the run. One job builds the previous release (the highest
+   `vMAJOR.MINOR.PATCH` tag) and the head; per ClickHouse line — the
+   supported floor (`versions.yaml` `min_clickhouse`) and the deployment line
+   (`quickstart_clickhouse`), each from the image `just/common.just` pins for
+   it — `latency-gate-plan.mjs`'s `SHARDS` legs each boot one server, start
+   both builds against it, and measure one slice of the corpus. The corpus
+   is every executable `test/spec` fixture (a seed, expected rows and SQL)
+   and every perf-nightly and perf-smoke sentinel. The dataset is every
+   fixture's seed, each copied into the gate's tables under its own
+   `gate_fixture` label that the fixture's query is rewritten to select
+   (`isolate.go`), and the sentinels' data at the gate's scale: perf-nightly's
+   synthetic stand-in for its sample (`nightly.SeedStandIn`) and each
+   perf-smoke sentinel's own seed (`dataset.go`). Each build connects as its
+   own ClickHouse user, which neither reads from nor writes to the query
+   cache.
+
+   Every shape is requested from both builds in `gateWarmup + gatePairs`
+   adjacent pairs, alternating which build goes first, and the warm-up pair
+   is discarded. After a `SYSTEM FLUSH LOGS`, each request's statements are
+   read back from `system.query_log`: ClickHouse CPU (`UserTimeMicroseconds`
+   - `SystemTimeMicroseconds`), peak memory, rows and bytes read, and the
+   HTTP status. CPU and peak memory are each judged from the timed pairs'
+   ratios: the change is their median, and the threshold is the
+   `bootstrapQuantile` quantile of the median over `bootstrapResamples`
+   resamples of the ratios with the change taken out. A change counts when
+   it passes both the threshold and `GateRule.Floor`; a shape whose
+   threshold passes `GateRule.UnstableCutoff` is reported unstable. A shape
+   the head refuses where the base answers is a new refusal; wall time is
+   reported and not judged. Each leg writes its slice's report to its job
+   summary; the `latency-gate` job joins them per server, uploads them as
+   the `latency-gate-reports` artifact, and posts one comment on the pull
+   request, edited in place on every later run.
+
+   A `latency-gate.yml` dispatch measures any `head` against any `base` (a
+   tag, branch or full commit SHA; an empty `base` is the previous release)
+   with the dispatched branch's harness and corpus. Locally, `just
+   latency-gate <image> <report.json>` measures two built binaries named by
+   `LATENCY_GATE_BASE_BIN` and `LATENCY_GATE_HEAD_BIN`; `LATENCY_GATE_SHAPES`
+   (a regular expression over shape IDs) narrows the corpus.
+
+   **Calibration.** `GateRule`'s floor and cut-off are read off at least 20
+   calibration runs: dispatches whose `base` and `head` are the same commit
+   of `main`, so every change they report is the measurement's own noise.
+   `go run ./test/perf/latencygate/calibrate -target <change>
+   <latency-gate-reports directory>...` reads them: at each cut-off, the
+   floor no judged shape's change passes, and the highest cut-off whose
+   floor stays below `target`, the smallest regression the gate has to
+   catch. `GateRule`'s doc comment records the runs and the numbers.
+
 The static fan-out lint is the per-PR gate (in the required `check` job); the
 scaling harness and cardinality ratchet are release-gate checks that no-op on
 an ordinary PR and run for real through the `perf-guards` chDB lane on
@@ -371,13 +422,15 @@ push-to-main / nightly / dispatch / a `release/*` PR; the profiler is the same
 release-gate posture through the `profile` job, with the nightly run as its
 wide net for the unknown shapes; the real-ClickHouse memory sentinels run for
 real on every PR through the required `strict-scan` job, since they measure
-against a real server rather than chDB.
+against a real server rather than chDB; the latency gate runs on every PR and
+reports without gating.
 
 **Blind spot: this whole assurance framework is EXPLAIN-blind under a
 ClickHouse DATA-shard topology.** Layers 1-4 profile via chDB `EXPLAIN`
 (single-node, no cluster concept at all); layer 5's real-ClickHouse
-sentinels boot a single testcontainers-go instance, not a `Distributed`
-table. None of the five observes real per-shard execution once
+sentinels and layer 6's latency gate boot a single testcontainers-go
+instance, not a `Distributed` table. None of the six observes real per-shard
+execution once
 `clickhouse.bundled.dataShards.count > 1` (epic
 [#3074](https://github.com/tsouza/cerberus/issues/3074)'s ClickHouse
 cluster data-PARTITION sense — a different "shard" than the sharded-pushdown

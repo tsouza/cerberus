@@ -32,6 +32,60 @@ server. That is why layer 5 seeds each sentinel at the scale #2364's own
 root-cause mechanisms need in order to engage, and reads peak per-query memory
 back from a real server's `system.query_log`.
 
+## Why the latency gate (assurance layer 6) exists, and measures what it does
+
+Layers 1-4 measure structure, and layer 5 and the nightly sentinels bound peak
+memory against committed ceilings. None compared a shape's CPU or memory with
+the previous release before merge, and two slowdowns passed every pre-merge
+lane: the range `topk by (le)` kept-rows form (#4885, about 3.6x the previous
+release's ClickHouse CPU) and the bare-selector range `histogram_quantile`
+(#4887, 7-14% more CPU). Both were found by a hand measurement.
+
+- **ClickHouse CPU is the primary metric.** Shared CI runners move wall time
+  by more than the changes the gate exists for; the user and system time
+  ClickHouse charges a statement depends on the SQL and the data, not on the
+  cerberus binary's layout or the runner's other tenants, and peak memory
+  is what the per-query cap and the OOMs in this file act on. Wall time is
+  reported for context only.
+- **The baseline is built in the same job.** A committed latency number
+  would be a number from another machine; building the previous release
+  next to the head and running both against one server makes every
+  comparison a same-host, same-data, same-moment one, and the baseline moves
+  at each release cut without anyone regenerating it.
+- **Interleaved, order-alternating pairs** follow ClickHouse's own CI and the
+  measurement-bias result that setup order alone can produce effects larger
+  than the change measured (Mytkowicz et al., ASPLOS 2009): each pair is
+  adjacent in time, and each build goes first in as many pairs as the other.
+- **Per-shape bootstrap thresholds with a floor and an unstable cut-off** are
+  ClickHouse CI's decision rule: each shape carries its own noise in its own
+  run, the floor covers what eight pairs' bootstrap underestimates, and a
+  shape too noisy to judge is said to be so rather than judged.
+- **Calibration runs compare main with itself.** A run against the previous
+  release mixes noise with every real change since the release, and a floor
+  set to cover those would hide the next real change of the same size. With
+  the same build on both sides, every reported change is noise. Over such
+  runs the floor that keeps every judged shape unchanged grows with the
+  cut-off — a higher cut-off judges noisier shapes — so neither number can be
+  read off on its own: judging nothing needs no floor, and judging everything
+  needs the widest. The gate's own purpose fixes the trade: the cut-off is as
+  high as it can go while the floor it needs stays below the smallest
+  regression the gate is required to catch.
+- **The query cache is off for the measured users.** The `result_cache`
+  feature stamps `use_query_cache=1` on a fully closed window, and every
+  fixture and sentinel window is closed: the timed requests would read the
+  previous request's result and measure the cache.
+- **Sentinels run on stand-ins at the gate's scale.** The perf-nightly sample
+  is an LFS object the pull-request checkout does not fetch, and the smoke
+  scale is sized to engage memory mechanisms, not to fit a corpus of more
+  than a thousand shapes into a merge lane's budget. The stand-ins keep each
+  sentinel's selectors, labels and window, at a size where its request costs
+  at most a few seconds of ClickHouse CPU.
+- **Fixtures are isolated by label, not by database.** Every fixture's seed
+  lands in the one dataset under its own `gate_fixture` value, and its query
+  selects that value, so each fixture reads its own seed as its round trip
+  does, against the full schema and its indexes, with one server start per
+  leg.
+
 ## Why a nightly calibration takes several rounds on several runners
 
 A nightly ceiling used to be the max-of-5 of a single calibration run times the
