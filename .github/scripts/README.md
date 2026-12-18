@@ -4081,9 +4081,14 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
   selectors balanced by measured time. Each entry's `testSeconds` records
   every test measured at `MEASURED_TEST_FLOOR_SECONDS` or more and
   `unlistedSeconds` the rest together; the partitioner places the longest
-  test first, each onto the process with the least measured time so far, and
-  fails when `testSeconds` names a test `go test` does not list. Every other
-  package runs in one ordinary `go test` process alongside. A partition whose selector would pass
+  test first, each onto the process with the least measured time so far
+  (`lib/longest-first.mjs`, which `chdb-roundtrip.mjs` shares), and fails
+  when `testSeconds` names a test `go test` does not list. The entries'
+  `processes` add up to `PARTITION_PROCESSES`, one per vCPU of the `probe`
+  runner beside the process that runs every other package, split so the
+  slowest planned process is as short as it can be. A passed test without a
+  `testSeconds` entry that ran `UNMEASURED_REPORT_SECONDS` or more raises a
+  workflow warning naming it. A partition whose selector would pass
   the 64 KiB argument budget runs as one process per selector. Each process
   runs with `-json` and fails unless exactly the tests its selector names
   passed, each once, so a selector that matched nothing cannot pass. libchdb executes one query at a time
@@ -4096,7 +4101,8 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
   `go-test-fanout.test.mjs` is the `node --test` guard (`ci.yml`'s
   `forbid-skip` job): every listed test lands in exactly one partition,
   partitions balance measured time rather than test count, every `FANOUT`
-  package plans each process inside two thirds of `test-chdb`'s `-timeout`, a
+  package plans each process inside two thirds of `test-chdb`'s `-timeout`,
+  the process split matches the `probe` runner's vCPUs and plans the least, a
   partition that runs none of its tests fails the script, and the `test-chdb`
   recipe routes through the script.
   - Args: `go test [flags] <./-relative packages>`, with flags in any of

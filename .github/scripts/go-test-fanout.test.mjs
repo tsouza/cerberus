@@ -12,7 +12,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-  FANOUT, MEASURED_TEST_FLOOR_SECONDS, judge, parseInvocation, partitionByCost, planCommands, readTestEvents, tagArgs,
+  FANOUT, MEASURED_TEST_FLOOR_SECONDS, PARTITION_PROCESSES, UNMEASURED_REPORT_SECONDS, judge, parseInvocation,
+  partitionByCost, planCommands, readTestEvents, tagArgs, unmeasuredSlowTests,
 } from './go-test-fanout.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./go-test-fanout.mjs', import.meta.url));
@@ -216,11 +217,14 @@ test('a partition past the argument budget runs as one process per selector, eac
   assert.deepEqual(seen, new Set(names));
 });
 
-// Three measured tests and sixty unmeasured ones, whose unlistedSeconds make
-// each unmeasured test weigh one second.
-const HEAVY = { TestHeavyA_ChDB: 300, TestHeavyB_ChDB: 290, TestHeavyC_ChDB: 280 };
+// Three measured tests that sort after sixty unmeasured ones, whose
+// unlistedSeconds make each unmeasured test weigh two seconds. Placed in
+// inventory order rather than longest first, the measured tests would land
+// last and leave the partitions 20s apart.
+const HEAVY = { TestZHeavyA_ChDB: 300, TestZHeavyB_ChDB: 290, TestZHeavyC_ChDB: 280 };
 const LIGHT = Array.from({ length: 60 }, (_, i) => `TestLight${i}`);
-const WEIGHED = { processes: 3, unlistedSeconds: LIGHT.length, testSeconds: HEAVY };
+const LIGHT_SECONDS = 2;
+const WEIGHED = { processes: 3, unlistedSeconds: LIGHT.length * LIGHT_SECONDS, testSeconds: HEAVY };
 
 test('partitions balance measured time, not test count', () => {
   const plans = partitionByCost(PROM, inventoryOf(PROM, [...Object.keys(HEAVY), ...LIGHT].sort()), WEIGHED);
@@ -233,17 +237,17 @@ test('partitions balance measured time, not test count', () => {
   // Each plan's time is its own tests' weights, and the plans end within one
   // unmeasured test of each other although they hold different test counts.
   for (const p of plans) {
-    const own = p.selected.reduce((sum, t) => sum + (HEAVY[t.name] ?? 1), 0);
+    const own = p.selected.reduce((sum, t) => sum + (HEAVY[t.name] ?? LIGHT_SECONDS), 0);
     assert.equal(p.seconds, own);
   }
   const seconds = plans.map((p) => p.seconds);
-  assert.ok(Math.max(...seconds) - Math.min(...seconds) <= 1, `unbalanced: ${seconds}`);
+  assert.ok(Math.max(...seconds) - Math.min(...seconds) <= LIGHT_SECONDS, `unbalanced: ${seconds}`);
   assert.notEqual(new Set(plans.map((p) => p.selected.length)).size, 1, 'balanced by count, not by time');
 });
 
 test('a measured test go test does not list is an error, not a stale weight', () => {
   const inventory = inventoryOf(PROM, LIGHT);
-  assert.throws(() => partitionByCost(PROM, inventory, WEIGHED), /TestHeavyA_ChDB, TestHeavyB_ChDB, TestHeavyC_ChDB, which go test does not list/);
+  assert.throws(() => partitionByCost(PROM, inventory, WEIGHED), /TestZHeavyA_ChDB, TestZHeavyB_ChDB, TestZHeavyC_ChDB, which go test does not list/);
 });
 
 test('a package with fewer tests than processes is an error, not an empty process', () => {
@@ -255,6 +259,15 @@ test('a package with fewer tests than processes is an error, not an empty proces
 // last third for a shared runner's contention (#4921).
 const PLANNED_SHARE_OF_TIMEOUT = 2 / 3;
 
+// The slowest planned process of entry split into `processes`, over its
+// measured tests and its unmeasured ones as one-second tests, the weight
+// partitionByCost gives them when there are unlistedSeconds of them.
+function slowestPlan(pkg, entry, processes) {
+  const unlisted = Array.from({ length: entry.unlistedSeconds }, (_, i) => `TestUnlisted${i}`);
+  const inventory = inventoryOf(pkg, [...Object.keys(entry.testSeconds), ...unlisted].sort());
+  return Math.max(...partitionByCost(pkg, inventory, { ...entry, processes }).map((p) => p.seconds));
+}
+
 test('every FANOUT package plans each process inside two thirds of the test-chdb -timeout', () => {
   const recipes = readFileSync(new URL('../../just/test.just', import.meta.url), 'utf8');
   const minutes = recipes.match(/^test-chdb:\n.*go-test-fanout\.mjs go test -timeout (\d+)m /m);
@@ -264,11 +277,46 @@ test('every FANOUT package plans each process inside two thirds of the test-chdb
     for (const [name, seconds] of Object.entries(entry.testSeconds)) {
       assert.ok(seconds >= MEASURED_TEST_FLOOR_SECONDS, `${pkg} ${name}: ${seconds}s is under the floor; fold it into unlistedSeconds`);
     }
-    // The unmeasured tests as one-second tests, the weight partitionByCost
-    // gives them when there are unlistedSeconds of them.
-    const unlisted = Array.from({ length: entry.unlistedSeconds }, (_, i) => `TestUnlisted${i}`);
-    const plans = partitionByCost(pkg, inventoryOf(pkg, [...Object.keys(entry.testSeconds), ...unlisted]), entry);
-    const slowest = Math.max(...plans.map((p) => p.seconds));
+    const slowest = slowestPlan(pkg, entry, entry.processes);
     assert.ok(slowest <= budget, `${pkg}: a process plans ${slowest}s, past ${budget}s; raise its processes`);
   }
+});
+
+test('FANOUT splits PARTITION_PROCESSES, one per probe vCPU, the way whose slowest process plans the least', () => {
+  const workflow = readFileSync(new URL('../workflows/chdb.yml', import.meta.url), 'utf8');
+  const probe = workflow.match(/^ {2}probe:\n(?: {4}.*\n|\s*\n)*? {4}runs-on: ubicloud-standard-(\d+)$/m);
+  assert.ok(probe, 'chdb.yml probe names no ubicloud-standard runner');
+  assert.equal(PARTITION_PROCESSES + 1, Number(probe[1]), 'one vCPU per partition process and one for every other package');
+  const entries = Object.entries(FANOUT);
+  assert.equal(entries.reduce((sum, [, e]) => sum + e.processes, 0), PARTITION_PROCESSES);
+  const minProcesses = 2;
+  const cache = new Map();
+  const plan = (pkg, entry, n) => {
+    const key = `${pkg} ${n}`;
+    if (!cache.has(key)) cache.set(key, slowestPlan(pkg, entry, n));
+    return cache.get(key);
+  };
+  const chosen = Math.max(...entries.map(([pkg, e]) => plan(pkg, e, e.processes)));
+  // Every other split of PARTITION_PROCESSES among the packages.
+  const best = (index, left) => {
+    if (index === entries.length - 1) return left >= minProcesses ? plan(...entries[index], left) : Infinity;
+    let least = Infinity;
+    for (let n = minProcesses; n <= left - minProcesses * (entries.length - 1 - index); n++) {
+      least = Math.min(least, Math.max(plan(...entries[index], n), best(index + 1, left - n)));
+    }
+    return least;
+  };
+  assert.equal(chosen, best(0, PARTITION_PROCESSES));
+});
+
+test('a passed partition reports the slow tests FANOUT does not measure, from their -json elapsed', () => {
+  const pass = (name, seconds) => event({ Action: 'pass', Package: PROM, Test: name, Elapsed: seconds });
+  const stream = [
+    pass('TestZHeavyA_ChDB', 400),
+    pass('TestLight1', UNMEASURED_REPORT_SECONDS),
+    pass('TestLight2', UNMEASURED_REPORT_SECONDS - 1),
+    pass('TestLight1/sub', 2 * UNMEASURED_REPORT_SECONDS),
+  ].join('\n');
+  const { timings } = readTestEvents(stream);
+  assert.deepEqual(unmeasuredSlowTests(WEIGHED, timings), [{ name: 'TestLight1', seconds: UNMEASURED_REPORT_SECONDS }]);
 });

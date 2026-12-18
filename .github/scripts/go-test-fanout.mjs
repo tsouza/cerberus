@@ -41,8 +41,9 @@
 
 import process from 'node:process';
 import { spawnSync } from 'node:child_process';
-import { error, group, log, notice } from './lib/gh.mjs';
+import { error, group, log, notice, warning } from './lib/gh.mjs';
 import { runLegBuffered } from './lib/spawn-tagged.mjs';
+import { placeLongestFirst } from './lib/longest-first.mjs';
 import { assertExecuted, parseTestInventory, selectorRuns, selectorTests, testKey } from './lib/coverage-partition.mjs';
 
 /**
@@ -56,27 +57,32 @@ import { assertExecuted, parseTestInventory, selectorRuns, selectorTests, testKe
  * - unlistedSeconds: the measured time of all the package's other tests
  *   together, which partitionByCost spreads evenly over them.
  *
- * Every time is the mean `--- PASS` elapsed over the `probe` jobs
- * 154890222946, 155098363033, 155098594157 and 154911633199
- * (ubicloud-standard-8). They split internal/api/prom four ways by name
- * hash, which put its three tie-order histogram tests (743s together) on two
- * processes; those two ran into go test's 15-minute alarm in three of the
- * four jobs, and its processes ran 621-900s.
+ * Every time is a test's mean `--- PASS` elapsed over those of the `probe`
+ * jobs 154890222946, 155098363033, 155098594157 and 154911633199 it passed
+ * in. Those jobs split internal/api/prom four ways by name hash, which put
+ * its three tie-order histogram tests (743s together) on two processes; those
+ * two ran into go test's 15-minute alarm in three of the four jobs.
  *
- * internal/api/prom: 3120s in all, 340s of it one test. Eight processes plan
- * 390s each, inside two thirds of the 15-minute alarm with room for the
- * runner's contention; six would plan 520s, and even a balanced four 780s.
+ * The three packages measure 3120s (internal/api/prom, 340s of it one test),
+ * 1013s (internal/api/tempo, 236s) and 922s (internal/chsql, 328s). The
+ * `probe` runner's vCPUs hold one process each: PARTITION_PROCESSES of them
+ * split these packages, and the split below is the one whose slowest process
+ * plans the least: 9, 3 and 3 processes plan at most 347s, 338s and 328s.
  *
- * internal/api/tempo: 1014s in all, 236s of it one test. Four processes plan
- * 254s each, where the hash split ran one for 439-470s.
+ * Measured per-process seconds, internal/api/prom / internal/api/tempo /
+ * internal/chsql:
  *
- * internal/chsql: 920s in all, 328s of it one test. Two processes plan 461s
- * each, where the hash split ran one for 632-673s.
+ * - four-way name hash, 4/4/2 processes on ubicloud-standard-8 (the jobs
+ *   above): 621-900 / 173-470 / 251-673, the 900s ones killed by the alarm.
+ * - this cost split, 8/4/2 processes on ubicloud-standard-8 (jobs
+ *   155121765171, 155122515973, 155122866244): 560-794 / 322-491 / 545-784.
+ *   The processes ended within about 100s of each other, so the 15 of them
+ *   were bound by the runner's eight vCPUs rather than by their plans.
  */
 export const FANOUT = {
   'github.com/tsouza/cerberus/internal/api/prom': {
-    processes: 8,
-    unlistedSeconds: 665,
+    processes: 9,
+    unlistedSeconds: 465,
     testSeconds: {
       TestTopKTieOrderHistogramQuantileRangeMatchesReference_ChDB: 340,
       TestTopKTieOrderHistogramQuantileRangeNativeMatchesReference_ChDB: 203,
@@ -103,19 +109,30 @@ export const FANOUT = {
       TestQuery_RegexName_AbsentGaugeTable_ChDB: 31,
       TestQuery_RegexSelectorOverAbsentExpHistogramTable_ChDB: 31,
       TestTopKTieOrderRangeMatchesReference_ChDB: 30,
-      TestQuery_RegexName_NativeHistogramNameDropCollision_ChDB: 25,
       TestForwardedHistogramSetOpUnderFloatFunctionParity_ChDB: 25,
+      TestQuery_RegexName_NativeHistogramNameDropCollision_ChDB: 25,
       TestQuery_CallSubqueryNameDropping_DistinctLabelsets_ChDB: 23,
-      TestTopKTieOrderRangeNativeMatchesReference_ChDB: 22,
-      TestQueryRange_MixedOrSubquerySelectFamily_DuplicateLabelset_ChDB: 22,
       TestMetadataEndpoints_RegexNameForms_ChDB: 22,
+      TestQueryRange_MixedOrSubquerySelectFamily_DuplicateLabelset_ChDB: 22,
+      TestTopKTieOrderRangeNativeMatchesReference_ChDB: 22,
       TestProvisionedSchema_PromQL_ChDB: 21,
       TestQuery_MixedOrSubqueryFoldFamily_DistinctLabelsets_ChDB: 21,
+      TestMetricNameSpelling_EqualitySelectsOnlyWhatTheWireNames_ChDB: 20,
+      TestNativeQuantileFractionPositiveScale_ExactReference_ChDB: 20,
+      TestQueryRange_ExpHistogramWindowSampleBound_RejectedAt422_ChDB: 19,
+      TestTopKSeriesKeyMatchesTiedOrder_ChDB: 19,
+      TestTrimBucketCountsAreExact_ChDB: 19,
+      TestHistogramDivergentMapKeyOrder_ChDB: 18,
+      TestQueryRange_LabelRewritePhysicalColumns_ChDB: 18,
+      TestTrimInfosOverMixedOperands_ChDB: 18,
+      TestQuery_CallSubqueryNameDropping_DuplicateLabelset_ChDB: 17,
+      TestQuery_MixedOrSubqueryFoldFamily_DuplicateLabelset_ChDB: 17,
+      TestQuery_InfoOverRegexSelectorsAnswers_ChDB: 16,
     },
   },
   'github.com/tsouza/cerberus/internal/api/tempo': {
-    processes: 4,
-    unlistedSeconds: 253,
+    processes: 3,
+    unlistedSeconds: 221,
     testSeconds: {
       TestCapChainsAnswerTempo_ChDB: 236,
       TestDistinctNestedSetFilterChainAnswersTempo_ChDB: 112,
@@ -129,10 +146,12 @@ export const FANOUT = {
       TestDistinctResourceFilterChainAnswersTempo_ChDB: 27,
       TestTallChainCostIsLinear: 27,
       TestLogicalChainsAnswerTempo_ChDB: 24,
+      TestSearch_WindowDrainManyTraces_ChDB: 17,
+      TestSearchArithmeticOperands_ChDB: 15,
     },
   },
   'github.com/tsouza/cerberus/internal/chsql': {
-    processes: 2,
+    processes: 3,
     unlistedSeconds: 106,
     testSeconds: {
       TestSpansetChainFoldMatchesRelational_ChDB: 328,
@@ -149,20 +168,28 @@ export const FANOUT = {
 
 /**
  * A test measured at this many seconds or more has its own testSeconds
- * entry. A test below it can tip a partition by less than this, about 5% of
- * the 390s an internal/api/prom partition plans, so the tests below it share
- * unlistedSeconds instead of each carrying an entry.
+ * entry. Weighing the tests under it as an even share of unlistedSeconds,
+ * then re-weighing each with its own measured time, puts every process of the
+ * split above within 25s of its plan; a 20s floor left internal/api/prom
+ * processes 46s apart from theirs.
  */
-export const MEASURED_TEST_FLOOR_SECONDS = 20;
+export const MEASURED_TEST_FLOOR_SECONDS = 15;
+
+/**
+ * How many partition processes FANOUT splits its packages into, together:
+ * one per vCPU of the `probe` runner (ubicloud-standard-16) beside the one
+ * process that runs every other package.
+ */
+export const PARTITION_PROCESSES = 15;
 
 /**
  * Splits one FANOUT package's inventory into entry.processes partitions,
  * longest test first, each onto the partition with the least measured time
- * so far (then the fewest tests, then the lowest index). A test without a
- * testSeconds entry weighs entry.unlistedSeconds shared evenly among all
- * such tests. A testSeconds entry the inventory does not list is an error,
- * so a renamed or removed test cannot leave its time behind. Each partition
- * is { index, count, selected, selectors, seconds }, the shape
+ * so far (lib/longest-first.mjs). A test without a testSeconds entry weighs
+ * entry.unlistedSeconds shared evenly among all such tests. A testSeconds
+ * entry the inventory does not list is an error, so a renamed or removed test
+ * cannot leave its time behind. Each partition is
+ * { index, count, selected, selectors, seconds }, the shape
  * lib/coverage-partition.mjs's selectorTests and assertExecuted read.
  */
 export function partitionByCost(pkg, inventory, entry) {
@@ -172,23 +199,26 @@ export function partitionByCost(pkg, inventory, entry) {
   const listed = new Set(inventory.map(({ name }) => name));
   const stale = Object.keys(entry.testSeconds).filter((name) => !listed.has(name));
   if (stale.length > 0) {
-    throw new Error(`${pkg}: FANOUT measures ${stale.join(', ')}, which go test does not list; remove or rename the entry`);
+    throw new Error(`${pkg}: FANOUT measures ${stale.join(', ')}, which go test does not list under this invocation's -tags; `
+      + 'remove or rename the entry if the test is gone');
   }
   const unlisted = inventory.filter(({ name }) => !Object.hasOwn(entry.testSeconds, name)).length;
-  const weight = ({ name }) => (Object.hasOwn(entry.testSeconds, name) ? entry.testSeconds[name] : entry.unlistedSeconds / unlisted);
-  const order = inventory.slice().sort((a, b) => weight(b) - weight(a) || a.name.localeCompare(b.name, 'en'));
-  const plans = Array.from({ length: count }, (_, i) => ({ index: i + 1, count, selected: [], seconds: 0 }));
-  for (const test of order) {
-    const target = plans.reduce((best, p) =>
-      (p.seconds < best.seconds || (p.seconds === best.seconds && p.selected.length < best.selected.length) ? p : best));
-    target.selected.push(test);
-    target.seconds += weight(test);
-  }
-  return plans.map((plan) => ({
-    ...plan,
-    selected: plan.selected.sort((a, b) => testKey(a).localeCompare(testKey(b), 'en')),
-    selectors: selectorRuns([...new Set(plan.selected.map(({ name }) => name))].sort()),
+  const items = inventory.map(({ name }) => ({
+    key: name,
+    seconds: Object.hasOwn(entry.testSeconds, name) ? entry.testSeconds[name] : entry.unlistedSeconds / unlisted,
   }));
+  const seconds = new Array(count).fill(0);
+  const binOf = placeLongestFirst(items, seconds);
+  return seconds.map((planned, bin) => {
+    const selected = inventory.filter(({ name }) => binOf.get(name) === bin);
+    return {
+      index: bin + 1,
+      count,
+      selected,
+      seconds: planned,
+      selectors: selectorRuns(selected.map(({ name }) => name).sort()),
+    };
+  });
 }
 
 /**
@@ -276,6 +306,7 @@ export function planCommands({ go, flags, importPaths, inventories, fanout = FAN
           name: `${pkg} ${plan.index}/${plan.count}${run}`,
           argv: [go, 'test', ...flags, '-json', '-run', selector.pattern, pkg],
           env: {},
+          pkg,
           plan: { selected: selectorTests(plan, selector) },
         });
       });
@@ -286,12 +317,14 @@ export function planCommands({ go, flags, importPaths, inventories, fanout = FAN
 
 /**
  * Reads one partition's `go test -json` stream: the plain output text it
- * carries, and the key of every top-level pass, repeats included. Lines that are
- * not JSON (a build failure's stderr) pass through as text.
+ * carries, the key of every top-level pass, repeats included, and each such
+ * pass's name and elapsed seconds. Lines that are not JSON (a build failure's
+ * stderr) pass through as text.
  */
 export function readTestEvents(stream) {
   const text = [];
   const passed = [];
+  const timings = [];
   for (const line of stream.split('\n')) {
     if (line === '') continue;
     let event;
@@ -304,9 +337,29 @@ export function readTestEvents(stream) {
     if (typeof event.Output === 'string') text.push(event.Output.replace(/\n$/, ''));
     if (event.Action === 'pass' && event.Test && !event.Test.includes('/')) {
       passed.push(testKey({ package: event.Package, name: event.Test }));
+      timings.push({ name: event.Test, seconds: event.Elapsed ?? 0 });
     }
   }
-  return { text: text.join('\n'), passed };
+  return { text: text.join('\n'), passed, timings };
+}
+
+/**
+ * A test without a testSeconds entry that runs this long is reported. Across
+ * the four measured probe jobs one test's slowest run took at most 1.53 times
+ * its fastest (TestMetadataScanBound_MetricNamesExplain_Repro, 3.8-5.8s), so
+ * a test measured under MEASURED_TEST_FLOOR_SECONDS reaches twice it only
+ * when the test itself has grown.
+ */
+export const UNMEASURED_REPORT_SECONDS = 2 * MEASURED_TEST_FLOOR_SECONDS;
+
+/**
+ * The tests of a passed partition that ran UNMEASURED_REPORT_SECONDS or more
+ * without a testSeconds entry: partitionByCost weighed each as an even share
+ * of unlistedSeconds, so they unbalance the partitions until FANOUT records
+ * them.
+ */
+export function unmeasuredSlowTests(entry, timings) {
+  return timings.filter(({ name, seconds }) => seconds >= UNMEASURED_REPORT_SECONDS && !Object.hasOwn(entry.testSeconds, name));
 }
 
 /**
@@ -316,14 +369,14 @@ export function readTestEvents(stream) {
  */
 export function judge(command, code, out) {
   if (!command.plan) return { ok: code === 0, text: out };
-  const { text, passed } = readTestEvents(out);
+  const { text, passed, timings } = readTestEvents(out);
   if (code !== 0) return { ok: false, text };
   try {
     assertExecuted(command.plan, passed);
   } catch (e) {
     return { ok: false, text: `${text}\n${e.message}` };
   }
-  return { ok: true, text };
+  return { ok: true, text, timings };
 }
 
 function capture(argv) {
@@ -369,6 +422,11 @@ async function main() {
       const seconds = Math.round((Date.now() - legStarted) / 1000);
       const verdict = judge(command, code, out);
       group(`${command.name} (exit ${code}, ${seconds}s${verdict.ok ? '' : ', FAILED'})`, () => log(verdict.text.trimEnd()));
+      if (verdict.ok && command.pkg) {
+        for (const { name, seconds: took } of unmeasuredSlowTests(FANOUT[command.pkg], verdict.timings)) {
+          warning(`go-test-fanout: ${command.pkg} ${name} took ${Math.round(took)}s and has no FANOUT testSeconds entry; record it`);
+        }
+      }
       return verdict;
     }),
   );
