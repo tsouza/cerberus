@@ -715,9 +715,12 @@ jobs:
       # `cancelled`: every build's verdict is reported.
       fail-fast: false
       matrix: ${{ fromJSON(needs.ch-server-safety-setup.outputs.matrix) }}
-    # One cancellation build's probes are bounded by their 20-minute test
-    # context; `rest` runs thirteen condition-cache servers three at a time.
-    timeout-minutes: 25
+    # The job holds three budgets end to end: up to 10 minutes of setup (the
+    # checkout, the disk reclaim, Go, just and the registry login took 3-7
+    # minutes in the runs measured), the image pull step's own 20, and the
+    # test step's own 25. A slow registry spends the pull step's budget, never
+    # the tests'.
+    timeout-minutes: 55
     steps:
       - name: gate on the changes job
         if: needs.changes.result != 'success'
@@ -744,8 +747,22 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           docker-hub-pat: ${{ secrets.DOCKER_HUB_PAT }}
 
+      # The pinned images come from the ghcr.io mirror. The pull phase takes
+      # about 2 minutes, and took up to 13.5 on a slow registry; its budget is
+      # its own, so a slow pull fails here, by name, rather than spending the
+      # test step's time.
+      - name: Pull shard ${{ matrix.name }}'s ClickHouse images
+        timeout-minutes: 20
+        run: just ch-server-safety-pull ${{ matrix.id }}
+
+      # One cancellation build's probes are bounded by their 20-minute test
+      # context; `rest` runs thirteen condition-cache servers three at a time.
+      # `go test -timeout 20m` stops a hanging test first and dumps every
+      # goroutine; the step's 25 minutes leave room for the build and for
+      # that dump to reach the log.
       - name: Run shard ${{ matrix.name }} of the condition-cache and cancellation probes (real ClickHouse)
-        run: just ch-server-safety-integration ${{ matrix.id }}
+        timeout-minutes: 25
+        run: just --no-deps ch-server-safety-integration ${{ matrix.id }}
 
   ch-server-safety:
     name: ch-server-safety

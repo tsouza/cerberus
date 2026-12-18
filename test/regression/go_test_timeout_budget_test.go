@@ -72,11 +72,11 @@ var (
 	// deep; a step's sits deeper and is not the job's budget.
 	timeoutMinutesRe = regexp.MustCompile(`^    timeout-minutes:\s*(\S+)`)
 
-	// justInvocationRe matches a `just <recipe>` call. The recipe name is
-	// checked against the Justfile's own recipe set afterwards, so a `just`
-	// appearing in English prose ("just the pushed tag") cannot masquerade
-	// as an invocation.
-	justInvocationRe = regexp.MustCompile(`\bjust\s+([a-z0-9][a-z0-9-]*)`)
+	// justInvocationRe matches a `just <recipe>` call, past any flags such as
+	// `--no-deps`. The recipe name is checked against the Justfile's own
+	// recipe set afterwards, so a `just` appearing in English prose ("just
+	// the pushed tag") cannot masquerade as an invocation.
+	justInvocationRe = regexp.MustCompile(`\bjust\s+(?:-\S+\s+)*([a-z0-9][a-z0-9-]*)`)
 
 	goTestRe = regexp.MustCompile(`\bgo test\b`)
 

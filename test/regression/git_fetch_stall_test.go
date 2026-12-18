@@ -92,11 +92,13 @@ const (
 	checkoutTimeoutShare = 0.5
 )
 
-// stallStep is the subset of a workflow step the stall guards read.
+// stallStep is the subset of a workflow step the stall guards and the
+// ch-server-safety pull-budget guard read.
 type stallStep struct {
 	ID              string         `yaml:"id"`
 	Name            string         `yaml:"name"`
 	Uses            string         `yaml:"uses"`
+	Run             string         `yaml:"run"`
 	If              any            `yaml:"if"`
 	With            map[string]any `yaml:"with"`
 	TimeoutMinutes  any            `yaml:"timeout-minutes"`

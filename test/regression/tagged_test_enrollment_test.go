@@ -503,20 +503,33 @@ func discoverTaggedTestInvocations(t *testing.T, root string) ([]taggedTestInvoc
 						invocation.Raw = command.Raw
 						invocations = append(invocations, invocation)
 					case "just":
-						if len(command.Args) == 0 {
+						// `just --no-deps <recipe>` runs the recipe's own body and
+						// none of its dependencies. It is the one flag read here:
+						// any other leading flag is taken as the recipe name and
+						// fails closed, so a flag that changes what runs
+						// (`--dry-run`) never counts as execution evidence.
+						justArgs := command.Args
+						noDeps := len(justArgs) > 0 && !justArgs[0].Dynamic && justArgs[0].Text == justNoDepsFlag
+						if noDeps {
+							justArgs = justArgs[1:]
+						}
+						if len(justArgs) == 0 {
 							problems = append(problems, fmt.Sprintf("%s: just invocation names no recipe", where))
 							continue
 						}
-						if command.Args[0].Dynamic {
-							problems = append(problems, fmt.Sprintf("%s: dynamic Just recipe %q cannot prove execution", where, command.Args[0].Text))
+						if justArgs[0].Dynamic {
+							problems = append(problems, fmt.Sprintf("%s: dynamic Just recipe %q cannot prove execution", where, justArgs[0].Text))
 							continue
 						}
-						recipe := command.Args[0].Text
+						recipe := justArgs[0].Text
 						if !recipeNames[recipe] {
 							problems = append(problems, fmt.Sprintf("%s: Justfile has no statically invoked recipe %q", where, recipe))
 							continue
 						}
 						body := justRecipeBodyWithDeps(t, recipe)
+						if noDeps {
+							body = justRecipeBody(t, recipe)
+						}
 						coverageJoin := taggedCoverageRecipeJoinIsFailClosed(recipe, body)
 						recipeInvocations, recipeProblems := taggedGoTestsInRecipe(body, workflowPath, jobID, recipe)
 						for _, invocation := range recipeInvocations {
