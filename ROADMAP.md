@@ -41,16 +41,13 @@ Tracked in [#4019](https://github.com/tsouza/cerberus/issues/4019).
 
 ## Authentication
 
-cerberus ships no authentication and relies on the deployment boundary in front of it
-([docs/operations.md](docs/operations.md#security-posture)). Built-in, opt-in authentication lets
-Grafana connect to cerberus directly, using credentials the Grafana Prometheus, Loki and Tempo
-datasources already send:
+[Mutual TLS](docs/operations.md#client-certificates) is available for direct
+connections from Grafana. Other planned authentication mechanisms include:
 
 - **Basic auth and bearer tokens**, checked against hashed credentials in the configuration.
 - **OpenID Connect.** The datasources' Forward OAuth identity option forwards the signed-in user's
   token; cerberus validates it against the identity provider's published keys, issuer, audience and
   expiry.
-- **Mutual TLS.** Client certificates verified against a configured certificate authority.
 
 Authentication is off by default, so a deployment behind an authenticating proxy is unchanged, and
 the health and readiness probes stay unauthenticated.

@@ -118,17 +118,14 @@ Cerberus does not work around this in emitted SQL: the shapes that avoid it do
 so incidentally, so pinning a golden to one would encode an upstream bug as a
 cerberus invariant.
 
-## Why cerberus ships no authentication
+## Why client authentication is optional
 
-The recorded reason is scope, the same scope decision the listener makes
-about TLS: cerberus is a stateless query gateway that sits behind an
-operator's ingress, and authentication, authorization and tenant
-separation are properties of that boundary rather than of the gateway —
-one implementation at the ingress covers every head, whereas a
-cerberus-side implementation would be a second authn surface to keep
-consistent with it. The decision is load-bearing for how the process is
-deployed, so `operations.md` spells it out rather than leaving it to be
-inferred from the absence of a `CERBERUS_AUTH_*` knob.
+Existing deployments use an authenticating ingress for all three APIs.
+The default listener keeps that deployment model. Direct connections can
+use a dedicated client CA without adding a proxy. The shared listener
+requests a certificate and checks the chain at dispatch so kubelet can
+probe the service and API clients can receive protocol-specific errors.
+Authorization and tenant separation remain deployment responsibilities.
 
 ## Why the tail budget is sized separately from the Loki request budget
 

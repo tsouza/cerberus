@@ -189,6 +189,10 @@ var bindings = []binding{
 	{"prom.resourceLabels", schema.EnvPromResourceLabels, bindCommaList},
 
 	// Server surface.
+	{"http.tls.enabled", envHTTPTLSEnabled, bindScalar},
+	{"http.tls.certFile", envHTTPTLSCertFile, bindScalar},
+	{"http.tls.keyFile", envHTTPTLSKeyFile, bindScalar},
+	{"http.tls.clientCAFile", envHTTPTLSClientCAFile, bindScalar},
 	{"http.addr", envHTTPAddr, bindScalar},
 	{"debug.pprof", envDebugPProf, bindScalar},
 	{"chOptimizations", envCHOptimizations, bindCommaList},

@@ -770,68 +770,82 @@ translation layer in front of it.
 
 ## Port binding
 
-Cerberus binds a single HTTP listener on `CERBERUS_HTTP_ADDR` (default
-`:8080`). All three upstream APIs (Prometheus, Loki, Tempo) plus the
-`/healthz` and `/readyz` probes are mounted on that one listener —
-there is no separate admin port, no Unix socket, no embedded TLS
-terminator. A reverse proxy or a Kubernetes `Service` publishes the
-port to the outside world; cerberus itself only knows how to bind and
-serve.
-
-The same binding semantics apply in every environment: `docker compose
-up` exposes `8080:8080`, `test/e2e/k3s/cerberus-values.yaml` declares a
-`NodePort` on `30080 → 8080`, and a local `./cerberus` run from source
-listens on `:8080`. No env-var translation is needed between deployment
-targets.
+Cerberus serves the Prometheus, Loki and Tempo APIs, gRPC, metrics and
+probes on `CERBERUS_HTTP_ADDR` (default `:8080`). There is no separate admin port.
+The port number is independent of the protocol.
 
 ### HTTP/2 (h2c) + gRPC on the same port
 
-The same `:8080` socket accepts three protocol shapes:
+By default the listener accepts HTTP/1.1 and cleartext HTTP/2 (h2c) with
+prior knowledge; an HTTP/1.1 `Upgrade: h2c` request is served as HTTP/1.1.
+A terminating proxy can negotiate
+HTTP/2 with Grafana and forward h2c to Cerberus.
 
-- **HTTP/1.1** — the Prometheus, Loki, and Tempo HTTP datasources, plus
-  `/healthz` and `/readyz` probes, plus Loki's WebSocket tail
-  (`/loki/api/v1/tail`).
-- **HTTP/2 cleartext (h2c)** — `application/grpc` content-type traffic
-  flows into the embedded gRPC server. Cerberus serves the Tempo
-  `StreamingQuerier` gRPC surface that Grafana's Tempo datasource opens
-  when the user enables the "Streaming" toggle in datasource settings.
-- **HTTP/2 prior-knowledge** — Go gRPC clients (Grafana's backend
-  client included) connect directly without an upgrade dance.
+With inbound TLS enabled, the same port accepts HTTPS only. ALPN
+negotiates HTTP/1.1 or HTTP/2. The server dispatches HTTP/2 requests with
+an `application/grpc` content type to the Tempo streaming service when
+enabled. Loki WebSocket tail uses HTTP/1.1.
 
-The dispatch happens at the handler layer: an `h2c.NewHandler` wraps a
-content-type-aware dispatcher that routes `application/grpc` requests
-into the `*grpc.Server` and everything else into the existing HTTP
-mux. This keeps deployment topology unchanged — one container port,
-one `Service` port, one ingress rule.
+### Client certificates
 
-Behind a TLS-terminating proxy (ingress-nginx, Envoy, Cloud Run): the
-proxy negotiates HTTP/2 with the client and forwards h2c upstream to
-cerberus. This is the standard pattern for in-cluster gRPC services
-and needs no cerberus-side configuration.
+Use this `cerberus.yaml` configuration to serve HTTPS with client authentication:
 
-Cerberus's own listener is plain HTTP/h2c and has no TLS configuration
-(the only `CERBERUS_*_TLS_*` knobs are the client-side ones for the
-ClickHouse connection). Terminate TLS at the ingress, proxy or sidecar in
-front of it.
+```yaml
+http:
+  addr: ":8443"
+  tls:
+    enabled: true
+    certFile: /tls/server.crt
+    keyFile: /tls/server.key
+    clientCAFile: /tls/clients.pem
+```
+
+Mount the PEM files read-only. Supply the server certificate followed by
+intermediates, its matching private key and a dedicated trust bundle for
+client certificates. The listener requires TLS 1.3. Restart after rotation.
+Missing files, a mismatched key or a trust bundle without certificates
+prevent startup. Supplying file settings with TLS disabled is an error.
+
+Configure each Grafana datasource with the HTTPS address, the CA that
+issued the server certificate and a client certificate and key. For Tempo
+streaming, configure the gRPC client for TLS on the same port. The
+`CERBERUS_CH_TLS_*` settings govern the separate ClickHouse connection.
+See [configuration](configuration.md) for environment overrides and
+[probe settings](health.md#kubernetes-probe-configuration) for Kubernetes.
 
 ## Security posture
 
-Cerberus ships **no authentication, no authorization, and no tenant
-isolation** (see [`operations.background.md`](operations.background.md) for the
-scope decision behind that). Vulnerability reporting
-and the in-scope threat model live in
-[`SECURITY.md`](../SECURITY.md).
+Authentication is disabled by default. Without it, every route on the
+listener answers any caller that can reach the port: restrict network
+access to trusted callers or an authenticating proxy, with a
+`NetworkPolicy` (or security group) that lets only that proxy dial the
+port. The chart's `ingress.enabled=true` publishes the port
+unauthenticated unless its annotations configure authentication. With
+client authentication enabled, an ingress or proxy that terminates TLS
+does not forward the caller's certificate: either pass TLS through to
+Cerberus, or have the proxy open its own TLS connection to Cerberus with a
+client certificate the client CA trusts, in which case Cerberus
+authenticates the proxy rather than the caller. With client
+authentication enabled, only GET and HEAD on `/healthz` and `/readyz` are public over HTTPS.
+Readiness exposes dependency status. Restrict access to probes at the
+network boundary. All other endpoints, including `/info`, `/metrics`,
+profiling and WebSocket upgrades, require a trusted client certificate.
 
-**Everything on the listener is open to whoever can reach the port.**
-There is no privileged route and no unprivileged one: the three query
-heads, `/healthz`, `/readyz`, and `/info` all answer any caller that
-completes a TCP connection. Treat `:8080` as an internal port and put
-the authn boundary in front of it — a TLS terminator plus an
-authenticating proxy (mTLS, `oauth2-proxy`, ingress basic-auth, a
-service mesh), and a `NetworkPolicy` (or security group) that lets only
-that proxy dial the port. The chart's `ingress.enabled=true` publishes
-the port unauthenticated unless you supply the annotations that
-authenticate it; nothing in cerberus will object.
+Cerberus asks for a certificate during the handshake. On a connection's
+first protected request it verifies the presented chain for client
+authentication against the client CA bundle; a client that presents more
+than four certificates (its leaf and up to three intermediates) is
+refused without verification. Every protected request on the connection
+then re-checks that each certificate in the verified chain is within its
+validity period before dispatch. Missing or untrusted credentials return
+HTTP 401 in the requested API's error format or gRPC `UNAUTHENTICATED`. A
+TLS handshake failure occurs before an HTTP response can be sent.
+Existing streams are checked at admission. The listener does not consult
+revocation lists or OCSP.
+
+Each accepted client has access to all enabled query APIs. Cerberus does
+not enforce roles or isolate tenants. Use a separate authorization boundary
+for per-user access. See [SECURITY.md](../SECURITY.md).
 
 **No tenant header is read.** `X-Scope-OrgID` is ignored on every
 serving path, so a multi-tenant Grafana pointed at one cerberus gets one
@@ -874,14 +888,15 @@ the emitted SQL's internal aliases. The full exception text is
 unaffected on the logging and tracing side, so the log and span sinks
 belong inside the boundary even though the response body no longer
 does. The port still belongs behind an authn boundary for the reason
-above — everything on it answers any caller — rather than because of
-what an error body discloses.
+above — with authentication disabled, everything on it answers any
+caller — rather than because of what an error body discloses.
 
 **The diagnostic surface is opt-in, except `/info`.**
 `/debug/pprof/*` is mounted only under `CERBERUS_DEBUG_PPROF=true` (and
 logs a `WARN` for as long as it is on), so enable it transiently and
-turn it back off. `/info` has no switch: it always answers `200` with
-the build identity plus the configured ClickHouse address and database
+turn it back off. `/info` has no switch: it answers every request it
+serves (with client authentication enabled, every authenticated request)
+with `200` and the build identity plus the configured ClickHouse address and database
 (never credentials) — see [`health.md`](health.md). Both are internal
 surfaces; neither should be routable from outside the boundary.
 

@@ -9,6 +9,7 @@
 package config
 
 import (
+	"crypto/tls"
 	"fmt"
 	"io"
 	"log/slog"
@@ -894,8 +895,8 @@ type AdmitConfig struct {
 	Tail int
 }
 
-// HTTPServerConfig holds the cerberus HTTP server's net/http timeout knobs
-// (cmd/cerberus's http.Server). Every field maps 1:1 to an http.Server field.
+// HTTPServerConfig holds the cerberus HTTP server's listener settings
+// (cmd/cerberus's http.Server). TLS settings apply only to incoming requests.
 //
 // Defaults preserve today's behaviour: ReadHeaderTimeout is the promoted 5s
 // that was previously hardcoded; ReadTimeout and WriteTimeout default to 0
@@ -904,6 +905,9 @@ type AdmitConfig struct {
 // an otherwise-leaked keep-alive connection; MaxHeaderBytes 0 leaves Go's
 // 1 MiB default.
 type HTTPServerConfig struct {
+	// TLS is nil for the default HTTP/h2c listener.
+	TLS *tls.Config
+
 	// ReadTimeout caps the time to read the ENTIRE request including the body
 	// (http.Server.ReadTimeout). 0 = unlimited. A streaming-safe default.
 	ReadTimeout time.Duration
@@ -1040,6 +1044,10 @@ const (
 	envHTTPWriteTimeout             = "CERBERUS_HTTP_WRITE_TIMEOUT" //nolint:gosec // env-var name, not a credential
 	envHTTPIdleTimeout              = "CERBERUS_HTTP_IDLE_TIMEOUT"
 	envHTTPMaxHeaderBytes           = "CERBERUS_HTTP_MAX_HEADER_BYTES"
+	envHTTPTLSEnabled               = "CERBERUS_HTTP_TLS_ENABLED"
+	envHTTPTLSCertFile              = "CERBERUS_HTTP_TLS_CERT_FILE"
+	envHTTPTLSKeyFile               = "CERBERUS_HTTP_TLS_KEY_FILE"
+	envHTTPTLSClientCAFile          = "CERBERUS_HTTP_TLS_CLIENT_CA_FILE"
 	envHTTPMaxBodyBytes             = "CERBERUS_HTTP_MAX_BODY_BYTES"
 	envLokiTailWriteTO              = "CERBERUS_LOKI_TAIL_WRITE_TIMEOUT"
 	envLokiPatternsMinVolume        = "CERBERUS_LOKI_PATTERNS_MIN_VOLUME"
@@ -1496,6 +1504,10 @@ var allEnvKeys = []string{
 	envHTTPWriteTimeout,
 	envHTTPIdleTimeout,
 	envHTTPMaxHeaderBytes,
+	envHTTPTLSEnabled,
+	envHTTPTLSCertFile,
+	envHTTPTLSKeyFile,
+	envHTTPTLSClientCAFile,
 	envHTTPMaxBodyBytes,
 	envLokiTailWriteTO,
 	envLokiPatternsMinVolume,
@@ -1675,6 +1687,7 @@ func newDefaults() *viper.Viper {
 	v.SetDefault(envHTTPWriteTimeout, defaultHTTPWriteTimeout.String())
 	v.SetDefault(envHTTPIdleTimeout, defaultHTTPIdleTimeout.String())
 	v.SetDefault(envHTTPMaxHeaderBytes, defaultHTTPMaxHeaderBytes)
+	setHTTPTLSDefaults(v)
 	v.SetDefault(envHTTPMaxBodyBytes, defaultHTTPMaxBodyBytes)
 	// Grouped into one call — see setLokiDefaults's own doc — purely to keep
 	// this function under golangci-lint's funlen cap.
