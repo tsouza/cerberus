@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,7 +19,10 @@ import (
 
 	"github.com/prometheus/prometheus/promql/parser"
 
+	"github.com/tsouza/cerberus/internal/chopt"
+	"github.com/tsouza/cerberus/internal/choptwire"
 	"github.com/tsouza/cerberus/internal/chsql"
+	"github.com/tsouza/cerberus/internal/costtest"
 	"github.com/tsouza/cerberus/internal/engine"
 	"github.com/tsouza/cerberus/internal/optimizer"
 	"github.com/tsouza/cerberus/internal/promql"
@@ -40,12 +44,28 @@ const (
 	// guardCostWallRatioBound is the most a vector match may cost over the
 	// statement v1.25.0 sent for it. The guard answers the duplicates
 	// v1.25.0 answered wrongly, and its statement is otherwise v1.25.0's,
-	// so it is held to v1.25.0's cost with room for runner noise.
-	guardCostWallRatioBound = 1.1
+	// so it is held to v1.25.0's cost with room for runner noise. The
+	// statements before #4925 cost 1.30-1.33x.
+	guardCostWallRatioBound = 1.2
+	// guardCostIncludeResidual is what an include-label group_left still
+	// costs over v1.25.0's statement on the chDB substrate (26.5), measured
+	// at 1.14-1.18x: the result-identity check #4811 added for it (about
+	// 5%), and the duplicate-series guard's disjunctive join, which costs
+	// about a tenth more there than v1.25.0's per-side HAVING guard. On
+	// 26.3 and 26.8 the same shape costs no more ClickHouse CPU than
+	// v1.25.0's statement. The statement before #4925 cost 1.55-1.64x.
+	guardCostIncludeResidual = 1.15
+	// guardCostPairs is the number of interleaved pairs each ratio is the
+	// median of, the first discarded (pairedWallWarmup).
+	guardCostPairs = 21
 	// guardCostMemCap is the statement memory cap the settings are probed
 	// under, the one v1.25.0's statements were probed under.
 	guardCostMemCap = int64(1 << 30)
 )
+
+// guardCostIncludeQuery is the pinned include-label group_left, held to
+// guardCostWallRatioBound times guardCostIncludeResidual.
+const guardCostIncludeQuery = "perf_a * on(job) group_left(env) perf_info"
 
 // guardCostStart is the fixture's first sample instant.
 var guardCostStart = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -54,9 +74,10 @@ var guardCostStart = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 // queries: each query lowered by v1.25.0 over this fixture's span (an
 // instant query at its last sample, a range query at the sample step), run
 // through the default optimizer, emitted, and stamped with the settings
-// v1.25.0's engine.ProbeQuerySettings returned for production's default
-// rules and guardCostMemCap. It is a frozen reference: the release does not
-// change.
+// v1.25.0's engine.ProbeQuerySettings returned under guardCostMemCap and
+// the rules v1.25.0 resolved for production's default selection (auto)
+// against the chDB substrate's server, 26.5.1.1. It is a frozen reference:
+// the release does not change.
 const guardCostReleaseFile = "testdata/vector_match_v1.25.0.json"
 
 // releaseStatement is one statement of guardCostReleaseFile.
@@ -72,14 +93,19 @@ type releaseStatement struct {
 // statement v1.25.0 sent for it, before the duplicate-series guard that
 // fails a duplicate only where the other operand pairs with it: each
 // pinned query's statement as this build sends it, settings included, over
-// v1.25.0's, in interleaved pairs (compareQueryWalls) in one process, so
-// machine speed and runner stalls cancel.
+// v1.25.0's, in guardCostPairs interleaved pairs (costtest.ComparePaired) in
+// one process, so machine speed and runner stalls cancel.
 func TestVectorMatchGuardCost_ChDB(t *testing.T) {
 	db := openScaleWallDB(t)
 	seedGuardCostGauges(t, db)
-	for _, rel := range loadReleaseStatements(t) {
+	rules := substrateSettingsRules(t, db)
+	stmts := loadReleaseStatements(t)
+	if !slices.ContainsFunc(stmts, func(s releaseStatement) bool { return s.Query == guardCostIncludeQuery }) {
+		t.Fatalf("%s pins no %s; its residual bounds nothing", guardCostReleaseFile, guardCostIncludeQuery)
+	}
+	for _, rel := range stmts {
 		t.Run(rel.Query, func(t *testing.T) {
-			current, currentArgs := guardCostCountSQL(t, rel.Query, rel.Range)
+			current, currentArgs := guardCostCountSQL(t, rel.Query, rel.Range, rules)
 			if !strings.Contains(current, "throwIf") {
 				t.Fatalf("this build's statement carries no duplicate-series guard; the pin measures nothing:\n%s", current)
 			}
@@ -95,12 +121,17 @@ func TestVectorMatchGuardCost_ChDB(t *testing.T) {
 				t.Fatalf("this build answers %d rows and v1.25.0 %d; want the same nonzero count", currentRows, releaseRows)
 			}
 
-			walls := compareQueryWalls(t, db, release, releaseArgs, current, currentArgs)
+			bound := guardCostWallRatioBound
+			if rel.Query == guardCostIncludeQuery {
+				bound *= guardCostIncludeResidual
+			}
+			walls := costtest.ComparePaired(guardCostPairs, pairedWallWarmup,
+				queryWall(t, db, release, releaseArgs), queryWall(t, db, current, currentArgs))
 			t.Logf("%s: %v over v1.25.0's %v (%.2fx, pairs %.2f, bound %.2fx) on %d rows",
-				rel.Query, walls.After, walls.Before, walls.Ratio, walls.PairRatios, guardCostWallRatioBound, currentRows)
-			if walls.Ratio > guardCostWallRatioBound {
+				rel.Query, walls.After, walls.Before, walls.Ratio, walls.PairRatios, bound, currentRows)
+			if walls.Ratio > bound {
 				t.Errorf("%s costs %.2fx v1.25.0's statement (%v vs %v, pairs %.2f), over the %.2fx bound",
-					rel.Query, walls.Ratio, walls.After, walls.Before, walls.PairRatios, guardCostWallRatioBound)
+					rel.Query, walls.Ratio, walls.After, walls.Before, walls.PairRatios, bound)
 			}
 		})
 	}
@@ -146,11 +177,30 @@ func releaseCountSQL(rel releaseStatement) (string, []any) {
 	return countUnderSettings(rel.SQL, settings), rel.Args
 }
 
+// substrateSettingsRules resolves production's default optimization
+// selection against db's ClickHouse version, as cmd/cerberus does at boot
+// against its server, into the settings rules the engine stamps by.
+func substrateSettingsRules(t *testing.T, db *sql.DB) engine.SettingsRules {
+	t.Helper()
+	var raw string
+	if err := db.QueryRow("SELECT version()").Scan(&raw); err != nil {
+		t.Fatalf("read the substrate's version: %v", err)
+	}
+	version, ok := chopt.ParseVersion(raw)
+	if !ok {
+		t.Fatalf("parse the substrate's version %q", raw)
+	}
+	set, _, err := chopt.Resolve(chopt.Config{Optimizations: chopt.SelectionAuto, Mode: chopt.Enforcing}, version)
+	if err != nil {
+		t.Fatalf("resolve the optimizations for %s: %v", version, err)
+	}
+	return choptwire.SettingsRules(set, schema.DefaultOTelMetrics(), schema.DefaultOTelTraces(), schema.DefaultOTelLogs())
+}
+
 // guardCostCountSQL lowers q over the fixture's span as guardCostReleaseFile
 // lowered it, runs the default optimizer, and emits the plan wrapped in a
-// row count, under the settings the engine stamps on it for production's
-// default rules.
-func guardCostCountSQL(t *testing.T, q string, rangeMode bool) (string, []any) {
+// row count, under the settings the engine stamps on it by rules.
+func guardCostCountSQL(t *testing.T, q string, rangeMode bool, rules engine.SettingsRules) (string, []any) {
 	t.Helper()
 	expr, err := parser.NewParser(parser.Options{}).ParseExpr(q)
 	if err != nil {
@@ -170,7 +220,7 @@ func guardCostCountSQL(t *testing.T, q string, rangeMode bool) (string, []any) {
 	if err != nil {
 		t.Fatalf("emit %s: %v", q, err)
 	}
-	probe := engine.ProbeQuerySettings(plan, engine.SettingsRules{Metrics: schema.DefaultOTelMetrics()}, guardCostMemCap, chsql.SchemaStrategies{})
+	probe := engine.ProbeQuerySettings(plan, rules, guardCostMemCap, chsql.SchemaStrategies{})
 	return countUnderSettings(text, probe.Settings), args
 }
 

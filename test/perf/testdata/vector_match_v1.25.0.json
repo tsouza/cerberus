@@ -50,6 +50,7 @@
     ],
     "settings": {
       "max_bytes_before_external_group_by": "536870912",
+      "max_bytes_before_external_join": "536870912",
       "max_bytes_before_external_sort": "536870912"
     }
   },
@@ -114,6 +115,7 @@
     ],
     "settings": {
       "max_bytes_before_external_group_by": "536870912",
+      "max_bytes_before_external_join": "536870912",
       "max_bytes_before_external_sort": "536870912"
     }
   },
@@ -162,6 +164,7 @@
     ],
     "settings": {
       "max_bytes_before_external_group_by": "536870912",
+      "max_bytes_before_external_join": "536870912",
       "max_bytes_before_external_sort": "536870912"
     }
   }
