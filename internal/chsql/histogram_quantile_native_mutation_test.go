@@ -1,6 +1,7 @@
 package chsql
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -34,28 +35,45 @@ func hqNativeComputedPhiMutationPlan() *chplan.HistogramQuantileNative {
 	return plan
 }
 
-// The exhausted-walk branch: Sum not NaN, the iterator yielded at least one
-// bucket, and the fallback reads the upper edge at the position bound as
-// `_cerb_hq_edge_pos`. That binding is armSelectFiniteSum's choice, and it is
-// the ONLY place in the emitted chain where that helper's output lands, so
-// the assertions below anchor on it and read the arm selection and nothing
-// else.
-const hqExhaustedFiniteSumHead = "if(isNaN(`Sum`), nan, " +
-	"if(length(`NegativeBucketCounts`) = 0 AND length(`PositiveBucketCounts`) = 0 AND `ZeroCount` = 0, 0., " +
-	"if(`_cerb_hq_edge_pos` <= length(`NegativeBucketCounts`), "
+// hqNativeField renders the histogram field at 1-based position at of
+// nativeQuantileInput's row, read off the input boundary's tuple: with no
+// group key the quantile reads every field there.
+func hqNativeField(at int) string { return "`_cerb_histogram_input`." + strconv.Itoa(at) }
 
-// The alias the exhausted-walk fallback's walk position is bound to.
-const hqEdgePosBinding = " AS `_cerb_hq_edge_pos`"
+// Positions of the fields the exhausted-walk assertions read, in
+// nativeQuantileInput's row.
+const (
+	hqFieldSum      = 2
+	hqFieldZero     = 5
+	hqFieldPositive = 7
+	hqFieldNegative = 9
+)
+
+// hqExhaustedFiniteSumHead is the exhausted-walk branch up to the fallback's
+// walk position: Sum not NaN, the iterator yielded at least one bucket, and
+// the fallback reads the upper edge at edge, the position armSelectFiniteSum
+// chose. The position is written out where it is read, so the assertions
+// below anchor on this head and read the arm selection and nothing else.
+func hqExhaustedFiniteSumHead(edge string) string {
+	n, p, z := hqNativeField(hqFieldNegative), hqNativeField(hqFieldPositive), hqNativeField(hqFieldZero)
+	return "if(isNaN(" + hqNativeField(hqFieldSum) + "), nan, " +
+		"if(if(length(" + n + ") = 0, if(length(" + p + ") = 0, " + z + " = 0, 0), 0), 0., " +
+		"if(" + edge + " <= length(" + n + "), "
+}
 
 // The forward arm's fallback position: w.lastIterated, the top of the walk
 // order.
-const hqLastIteratedEdge = "if(length(`PositiveBucketCounts`) > 0, " +
-	"length(`NegativeBucketCounts`) + 1 + length(`PositiveBucketCounts`), " +
-	"if(`ZeroCount` > 0, length(`NegativeBucketCounts`) + 1, length(`NegativeBucketCounts`)))"
+func hqLastIteratedEdge() string {
+	n, p, z := hqNativeField(hqFieldNegative), hqNativeField(hqFieldPositive), hqNativeField(hqFieldZero)
+	return "if(length(" + p + ") > 0, length(" + n + ") + 1 + length(" + p + "), " +
+		"if(" + z + " > 0, length(" + n + ") + 1, length(" + n + ")))"
+}
 
 // The backward arm's fallback position: w.firstIterated, the bottom of the
 // walk order.
-const hqFirstIteratedEdge = "if(length(`NegativeBucketCounts`) > 0 OR `ZeroCount` > 0, 1, 2)"
+func hqFirstIteratedEdge() string {
+	return "if(length(" + hqNativeField(hqFieldNegative) + ") > 0 OR " + hqNativeField(hqFieldZero) + " > 0, 1, 2)"
+}
 
 // TestMutation_HQNativeArmSelectFiniteSum_ForwardBelowReverseWalkPhi pins the
 // exhausted-walk fallback for a literal phi BELOW reverseWalkPhi: reference
@@ -70,12 +88,12 @@ const hqFirstIteratedEdge = "if(length(`NegativeBucketCounts`) > 0 OR `ZeroCount
 // the backward arm's firstIterated edge for phi = 0.25, and the
 // CONDITIONALS_NEGATION on `h.PhiExpr == nil` (-> `!= nil`), which drops
 // through to the computed-phi form and emits a runtime `if(0.25 < 0.5, …)`
-// over two arms, so neither arm is followed directly by the binding's alias.
+// over two arms, so neither arm directly follows the exhausted-walk head.
 func TestMutation_HQNativeArmSelectFiniteSum_ForwardBelowReverseWalkPhi(t *testing.T) {
 	t.Parallel()
 
 	sql := emitNodeSQL(t, hqNativeMutationPlan(0.25))
-	if !strings.Contains(sql, hqExhaustedFiniteSumHead) || !strings.Contains(sql, hqLastIteratedEdge+hqEdgePosBinding) {
+	if !strings.Contains(sql, hqExhaustedFiniteSumHead(hqLastIteratedEdge())) {
 		t.Fatalf("a literal phi below reverseWalkPhi must resolve the exhausted-walk fallback to the "+
 			"forward arm's lastIterated edge at emit time, got %q", sql)
 	}
@@ -93,98 +111,85 @@ func TestMutation_HQNativeArmSelectFiniteSum_ForwardBelowReverseWalkPhi(t *testi
 // CONDITIONALS_NEGATION (`>=`, also forward here) and the
 // CONDITIONALS_NEGATION on `h.PhiExpr == nil` (which emits the runtime
 // `if(0.5 < 0.5, …)` form instead, so the backward arm is followed by the
-// runtime if's closing parenthesis, not directly by the binding's alias).
+// runtime if's closing parenthesis, not directly by the head's comparison).
 func TestMutation_HQNativeArmSelectFiniteSum_BackwardAtReverseWalkPhi(t *testing.T) {
 	t.Parallel()
 
 	sql := emitNodeSQL(t, hqNativeMutationPlan(reverseWalkPhi))
-	if !strings.Contains(sql, hqExhaustedFiniteSumHead) || !strings.Contains(sql, hqFirstIteratedEdge+hqEdgePosBinding) {
+	if !strings.Contains(sql, hqExhaustedFiniteSumHead(hqFirstIteratedEdge())) {
 		t.Fatalf("a literal phi AT reverseWalkPhi must resolve the exhausted-walk fallback to the "+
 			"backward arm's firstIterated edge at emit time, got %q", sql)
 	}
 }
 
-// TestMutation_HQNativeHelperColumns_MaterializedOnceAndReadBack pins the
-// helper-name protocol emitHistogramQuantileNative's let-bindings run on. Each
-// binding builds its writers with the helper names bound SO FAR: an EMPTY name
-// means "this binding is the one that computes the quantity, so expand the
-// expression", and a non-empty one means "an enclosing binding already holds
-// it, read the parameter". Inverting that test makes every writer do exactly
-// the wrong thing — the defining binding emits `Col("")`, which renders as an
-// empty backtick-quoted identifier, and every consumer re-expands the full
-// array walk per use, which is the unbounded-cost shape the binding exists to
-// avoid.
+// TestMutation_HQNativeStopIndex_StagedOnceAndReadBack pins the stage
+// protocol the native quantile's writers run on: the writer set that stages
+// the stop index renders the rank walk (its helper names hold no staged
+// index), and every writer built after it reads the staged column. Inverting
+// that test makes the defining stage dereference an index it has not staged
+// yet, and every consumer re-render the rank walk, the expansion the stage
+// exists to avoid.
 //
-// Kills the surviving CONDITIONALS_NEGATION mutants of that test:
-// histogram_quantile_native.go:`helpers.revCum != ""` and
-// histogram_quantile_native.go:`helperCol != ""` (shared by firstPopulated
-// and lastPopulated).
+// Kills the CONDITIONALS_NEGATION mutant of
+// histogram_quantile_native.go:`helpers.idx != nil`.
 //
-// phi is computed, so reachesReverseArm and readsPopulatedEdges both hold and
-// revCum and the populated positions are all bound.
-func TestMutation_HQNativeHelperColumns_MaterializedOnceAndReadBack(t *testing.T) {
+// phi is computed, so both walk directions and the phi = 0 / phi = 1
+// populated positions are reachable and the walk position is staged on its
+// own, reading the stop index as its fallback.
+func TestMutation_HQNativeStopIndex_StagedOnceAndReadBack(t *testing.T) {
 	t.Parallel()
 
 	sql := emitNodeSQL(t, hqNativeComputedPhiMutationPlan())
 
-	// Each helper is DEFINED once, by expansion, as the value its alias is
-	// bound to …
-	for _, want := range []string{
-		"arrayReverse(arrayCumSum(arrayReverse(`_cerb_hq_buckets`))) AS `_cerb_hq_revcum`",
-		"arrayFirstIndex(c -> c > 0, `_cerb_hq_buckets`) AS `_cerb_hq_first_populated`",
-		"arrayLastIndex(c -> c > 0, `_cerb_hq_buckets`) AS `_cerb_hq_last_populated`",
-	} {
-		if got := strings.Count(sql, want); got != 1 {
-			t.Fatalf("helper must be bound once by expansion: expected %q once, got %d, in\n%s", want, got, sql)
+	// The stop index is DEFINED once, by expansion: each walk direction's
+	// search renders once, in the first stage.
+	for _, walk := range []string{"arrayFirstIndex(c -> (if(c >= (", "arrayLastIndex(c -> (if(c >= (("} {
+		if got := strings.Count(sql, walk); got != 1 {
+			t.Fatalf("the rank walk must render once, in the stop index's stage: expected %q once, got %d, in\n%s", walk, got, sql)
 		}
 	}
-	// … and READ BACK through that alias everywhere it is used.
-	for _, want := range []string{
-		"`_cerb_hq_revcum`[`_cerb_hq_idx`]",
-		"multiIf(`PhiCol` = 0, `_cerb_hq_first_populated`, `PhiCol` = 1, `_cerb_hq_last_populated`, `_cerb_hq_idx`) AS `_cerb_hq_interp_pos`",
-		"`_cerb_hq_buckets`[`_cerb_hq_first_populated`]",
-		"`_cerb_hq_buckets`[`_cerb_hq_last_populated`]",
-	} {
-		if !strings.Contains(sql, want) {
-			t.Fatalf("bound helper must be read back by name: expected %q in\n%s", want, sql)
-		}
+	if got := strings.Count(sql, " AS `_cerb_hq_s1`"); got != 1 {
+		t.Fatalf("the stop index must be staged once as `_cerb_hq_s1`, got %d, in\n%s", got, sql)
 	}
-	// The negated guard's signature: Col("") renders as a bare pair of
-	// backticks, which no legitimate identifier in this query produces.
-	if strings.Contains(sql, "``") {
-		t.Fatalf("emitted SQL contains an empty backtick-quoted identifier:\n%s", sql)
+	// … and READ BACK through its column: the walk position falls back to it.
+	walk := "arrayConcat(arrayReverse(" + hqNativeField(hqFieldNegative) + "), [" + hqNativeField(hqFieldZero) + "], " + hqNativeField(hqFieldPositive) + ")"
+	position := "multiIf(`PhiCol` = 0, arrayFirstIndex(c -> c > 0, " + walk + "), `PhiCol` = 1, arrayLastIndex(c -> c > 0, " + walk + "), `_cerb_hq_s1`) AS `_cerb_hq_s2`"
+	if !strings.Contains(sql, position) {
+		t.Fatalf("the staged stop index must be read back by name: expected %q in\n%s", position, sql)
 	}
 }
 
-// TestMutation_HQNativePopulatedEdges_BoundOnlyWhereRead pins
-// readsPopulatedEdges: the first/last populated positions are bound when phi
-// is 0, 1 or computed, the only plans that read them, and are not bound for a
-// literal phi strictly inside (0, 1), where binding them would be two array
-// walks per row that nothing reads. Kills the CONDITIONALS_NEGATION mutants
-// of each term of readsPopulatedEdges and of hqNativeBindPrepared's
-// `if needsEdges`.
-func TestMutation_HQNativePopulatedEdges_BoundOnlyWhereRead(t *testing.T) {
+// TestMutation_HQNativePopulatedEdges_RenderedOnlyWhereRead pins
+// hqNativeBindInterpolation's atEdge: the first/last populated positions are
+// rendered when phi is 0, 1 or computed, the only plans that read them, and
+// not for a literal phi strictly inside (0, 1), where they would be two array
+// walks per row that nothing reads. Kills the mutants of atEdge's literal-phi
+// switch and of its `h.PhiExpr == nil` test.
+func TestMutation_HQNativePopulatedEdges_RenderedOnlyWhereRead(t *testing.T) {
 	t.Parallel()
 
-	const firstBound = "AS `_cerb_hq_first_populated`"
-	const lastBound = "AS `_cerb_hq_last_populated`"
+	const firstPopulated = "arrayFirstIndex(c -> c > 0, "
+	const lastPopulated = "arrayLastIndex(c -> c > 0, "
 	for _, tc := range []struct {
-		name  string
-		plan  *chplan.HistogramQuantileNative
-		bound bool
+		name        string
+		plan        *chplan.HistogramQuantileNative
+		first, last bool
 	}{
-		{"phi=0", hqNativeMutationPlan(0), true},
-		{"phi=1", hqNativeMutationPlan(1), true},
-		{"computed phi", hqNativeComputedPhiMutationPlan(), true},
-		{"phi=0.25", hqNativeMutationPlan(0.25), false},
-		{"phi=reverseWalkPhi", hqNativeMutationPlan(reverseWalkPhi), false},
+		{"phi=0", hqNativeMutationPlan(0), true, false},
+		{"phi=1", hqNativeMutationPlan(1), false, true},
+		{"computed phi", hqNativeComputedPhiMutationPlan(), true, true},
+		{"phi=0.25", hqNativeMutationPlan(0.25), false, false},
+		{"phi=reverseWalkPhi", hqNativeMutationPlan(reverseWalkPhi), false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			sql := emitNodeSQL(t, tc.plan)
-			for _, alias := range []string{firstBound, lastBound} {
-				if got := strings.Contains(sql, alias); got != tc.bound {
-					t.Fatalf("%s bound = %v, want %v, in\n%s", alias, got, tc.bound, sql)
+			for _, edge := range []struct {
+				walk string
+				want bool
+			}{{firstPopulated, tc.first}, {lastPopulated, tc.last}} {
+				if got := strings.Contains(sql, edge.walk); got != edge.want {
+					t.Fatalf("%s rendered = %v, want %v, in\n%s", edge.walk, got, edge.want, sql)
 				}
 			}
 		})
