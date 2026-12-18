@@ -191,16 +191,17 @@ Content-Type: application/json
 }
 ```
 
-`/info` is cerberus's own, unauthenticated build/config/connection
-fingerprint — **not** an upstream-compat surface. The Prometheus and Loki
+`/info` exposes the Cerberus build, configuration and connection
+fingerprint. With inbound TLS enabled, it requires a client certificate.
+The Prometheus and Loki
 `buildinfo` endpoints (`/api/v1/status/buildinfo`,
 `/loki/api/v1/status/buildinfo`) mirror their reference backends
 byte-for-byte and stay faithful; cerberus's own metadata lives here at the
 top level instead.
 
-Unlike `/readyz`, `/info` **always returns `200 OK`** — it is a metadata
-surface, not a probe. Readiness is reported *in the body* (`ready`, plus
-the live `clickhouse` sub-object), so a scrape can read the fingerprint of
+Unlike `/readyz`, `/info` returns `200 OK` to every request it serves,
+including when `/readyz` reports a dependency failure. Readiness is reported in the response body
+(`ready` and `clickhouse`), so a client can read the fingerprint of
 an unready process. Every field that describes something the process can
 change while it runs is read on each request — the connection state through
 the same dedicated `probe` breaker `/readyz` uses, and the ClickHouse
@@ -299,6 +300,12 @@ what it booted with. Watching `optimizations.enabled` is therefore how an
 operator confirms an upgrade actually reached the query path.
 
 ## Kubernetes probe configuration
+
+With [inbound TLS](operations.md#client-certificates), set
+`livenessProbe.httpGet.scheme` and `readinessProbe.httpGet.scheme` to
+`HTTPS` and use the listener port. Set the same scheme for an enabled
+HTTP startup probe. GET and HEAD on `/healthz` and `/readyz` do not require
+a client certificate. Metrics scrapers must present a certificate.
 
 The shipped `test/e2e/k3s/cerberus-values.yaml` wires the probes as follows:
 
