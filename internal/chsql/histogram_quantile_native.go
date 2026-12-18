@@ -619,11 +619,11 @@ func histogramQuantileNativeValueFrag(h *chplan.HistogramQuantileNative, helpers
 	//   if(phi < 0, -inf,
 	//     if(phi > 1, inf,
 	//       if(rankBase = 0, nan,
-	//         if(phi != 0 AND phi != 1 AND idx = 0, exhausted,
+	//         if(phi != 0 AND phi != 1 AND idx = 0, exhausted,   (hqAllOf)
 	//           interpolated))))
 	//
 	// ClickHouse parses the bare `inf` / `-inf` tokens as Float64.
-	walked := And(Neq(w.phi(), InlineLit(0)), Neq(w.phi(), InlineLit(1)), Eq(w.idx(), InlineLit(0)))
+	walked := hqAllOf(Neq(w.phi(), InlineLit(0)), Neq(w.phi(), InlineLit(1)), Eq(w.idx(), InlineLit(0)))
 	core := If(Lt(w.phi(), InlineLit(0)), negInf,
 		If(Gt(w.phi(), InlineLit(1)), posInf,
 			If(Eq(w.rankBase(), InlineLit(0)), nan,
@@ -952,7 +952,7 @@ func newHQNativeWriters(h *chplan.HistogramQuantileNative, helpers hqNativeHelpe
 	// Count: a histogram that observed only +Inf counts the observation
 	// without landing it in any bucket.
 	w.emptyWalk = func() Frag {
-		return And(
+		return hqAllOf(
 			Eq(w.nLen(), InlineLit(0)),
 			Eq(w.pLen(), InlineLit(0)),
 			Eq(helpers.field(zc), InlineLit(0)),
@@ -1010,14 +1010,14 @@ func newHQNativeWriters(h *chplan.HistogramQuantileNative, helpers hqNativeHelpe
 	// default OTel-CH exp-histogram DDL.
 	w.zeroBandLower = func() Frag {
 		return If(
-			And(Eq(w.nLen(), InlineLit(0)), Gt(w.pLen(), InlineLit(0))),
+			hqAllOf(Eq(w.nLen(), InlineLit(0)), Gt(w.pLen(), InlineLit(0))),
 			zeroBandOrigin(),
 			Neg(w.zt()),
 		)
 	}
 	w.zeroBandUpper = func() Frag {
 		return If(
-			And(Eq(w.pLen(), InlineLit(0)), Gt(w.nLen(), InlineLit(0))),
+			hqAllOf(Eq(w.pLen(), InlineLit(0)), Gt(w.nLen(), InlineLit(0))),
 			zeroBandOrigin(),
 			w.zt(),
 		)
