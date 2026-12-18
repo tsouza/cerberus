@@ -73,7 +73,7 @@ func TestClickHouseDialTransport(t *testing.T) {
 				}
 				defer raw.Close()
 				_ = raw.SetDeadline(time.Now().Add(5 * time.Second))
-				var peer net.Conn = raw
+				peer := raw
 				if tc.wantTLS {
 					cfg := &tls.Config{Certificates: []tls.Certificate{server}, MinVersion: tls.VersionTLS12}
 					if tc.requireClient {
