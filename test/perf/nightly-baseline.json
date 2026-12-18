@@ -71,8 +71,8 @@
         {
           "name": "classic_histogram_quantile_by_route",
           "expected_status": 200,
-          "max_of_n_bytes": 192702333,
-          "ceiling_bytes": 231242799
+          "max_of_n_bytes": 193966898,
+          "ceiling_bytes": 232760277
         },
         {
           "name": "request_rate_by_method",
@@ -148,8 +148,8 @@
         {
           "name": "classic_histogram_quantile_by_route",
           "expected_status": 200,
-          "max_of_n_bytes": 593213481,
-          "ceiling_bytes": 711856177
+          "max_of_n_bytes": 232525671,
+          "ceiling_bytes": 279030805
         },
         {
           "name": "request_rate_by_method",
@@ -225,8 +225,8 @@
         {
           "name": "classic_histogram_quantile_by_route",
           "expected_status": 200,
-          "max_of_n_bytes": 608644294,
-          "ceiling_bytes": 730373152
+          "max_of_n_bytes": 230843576,
+          "ceiling_bytes": 277012291
         },
         {
           "name": "request_rate_by_method",
