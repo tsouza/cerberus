@@ -177,7 +177,7 @@ func TestNativeRangeLowerers_RealCH_Integration(t *testing.T) {
 		t.Fatalf("apply metrics DDL: %v", err)
 	}
 
-	end := sentinelWindowEnd
+	end := SentinelWindowEnd
 	start := end.Add(-nativeLowererWindow)
 	seedStart := start.Add(-nativeLowererRange)
 

@@ -630,6 +630,7 @@ var generatedMatrices = map[string][]string{
 	"update-golden.yml#regenerate":           {"node", ".github/scripts/manual-golden-update.mjs", "dump"},
 	"post-merge-drift.yml#regenerate":        {"node", ".github/scripts/post-merge-golden-drift.mjs", "dump"},
 	"strict-scan.yml#ch-server-safety-shard": {"node", ".github/scripts/ch-server-safety-shards.mjs", "dump"},
+	"latency-gate.yml#latency-gate-measure":  {"node", ".github/scripts/latency-gate-plan.mjs", "dump"},
 }
 
 // generatedMatrixCombos runs a registered generator and renders its rows as

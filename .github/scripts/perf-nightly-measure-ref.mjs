@@ -23,15 +23,12 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
-import { assertSafeArg, error, git, notice } from './lib/gh.mjs';
+import { error, git, notice } from './lib/gh.mjs';
+import { checkRef } from './lib/git-ref.mjs';
 
 // SENTINEL_FILES are what a measured ref takes from the dispatched branch:
 // the sentinel definitions and the bounds a gating leg compares them with.
 export const SENTINEL_FILES = ['test/perf/nightly/sentinels.go', 'test/perf/nightly-baseline.json'];
-
-// REF_PATTERN is the ref text this script passes to git: a tag, a branch or
-// a SHA, never an option or a refspec.
-const REF_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 
 // measureRef switches the checkout to ref and restores SENTINEL_FILES from
 // the branch. runGit is git(), injectable for the test.
@@ -39,10 +36,7 @@ export function measureRef(ref, { runGit = git, readFile = readFileSync, writeFi
   if (ref === '') {
     return { switched: false };
   }
-  if (!REF_PATTERN.test(ref)) {
-    throw new Error(`MEASURE_REF ${JSON.stringify(ref)} is not a tag, branch or commit SHA`);
-  }
-  assertSafeArg(ref, 'MEASURE_REF');
+  checkRef(ref, 'MEASURE_REF');
   const kept = SENTINEL_FILES.map((path) => ({ path, body: readFile(path) }));
   const steps = [
     ['fetch', '--no-tags', '--depth=1', 'origin', ref],

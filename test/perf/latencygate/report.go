@@ -1,0 +1,130 @@
+package latencygate
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+)
+
+// Report is one gate run on one ClickHouse server: the two builds it
+// compared, the rule it judged with, and every shape's measurements and
+// verdict. It is the file the gate job uploads and the report scripts
+// render, and what a calibration reads back from many runs.
+type Report struct {
+	ClickHouse string `json:"clickhouse"`
+	// ServerVersion is the full version the server reported.
+	ServerVersion string `json:"server_version"`
+	Base          Build  `json:"base"`
+	Head          Build  `json:"head"`
+	Rule          Rule   `json:"rule"`
+	// Pairs is the number of timed pairs per shape, after Warmup pairs
+	// that are run and discarded.
+	Pairs  int           `json:"pairs"`
+	Warmup int           `json:"warmup"`
+	Shapes []ShapeResult `json:"shapes"`
+}
+
+// Build names one side of the comparison.
+type Build struct {
+	Ref string `json:"ref"`
+	SHA string `json:"sha"`
+}
+
+// Shape verdicts beyond the per-metric ones (stats.go).
+const (
+	// VerdictNewRefusal is a shape the head refuses where the base answers.
+	VerdictNewRefusal = "new refusal"
+	// VerdictRefusalLifted is a shape the head answers where the base
+	// refuses.
+	VerdictRefusalLifted = "refusal lifted"
+	// VerdictBothRefuse is a shape both builds refuse; its cost is not
+	// compared.
+	VerdictBothRefuse = "both refuse"
+)
+
+// ShapeResult is one shape's measurements and verdict.
+type ShapeResult struct {
+	ID     string `json:"id"`
+	Source string `json:"source"`
+	// Verdict is the shape's verdict: a refusal verdict when the builds'
+	// answers differ in kind, else the worse of CPU's and memory's
+	// (regressed over unstable over improved over unchanged), unjudged when
+	// neither metric had ClickHouse work to compare.
+	Verdict string   `json:"verdict"`
+	CPU     Judgment `json:"cpu"`
+	Memory  Judgment `json:"memory"`
+	// Base and Head are each side's timed runs, summarised.
+	Base Side `json:"base"`
+	Head Side `json:"head"`
+	// WallChange is the median paired wall ratio minus one: reported, not
+	// judged.
+	WallChange float64 `json:"wall_change"`
+}
+
+// Side summarises one build's timed runs of a shape.
+type Side struct {
+	// Status is the HTTP status of the build's runs; Refused is whether it
+	// refused (any status outside 2xx) on any of them.
+	Status  int  `json:"status"`
+	Refused bool `json:"refused"`
+	// Error is the first refusal's response body, cut short.
+	Error string `json:"error,omitempty"`
+	// Statements is the median number of ClickHouse statements one run
+	// issued.
+	Statements int     `json:"statements"`
+	CPUMicros  float64 `json:"cpu_us"`
+	PeakBytes  float64 `json:"peak_bytes"`
+	ReadRows   float64 `json:"read_rows"`
+	ReadBytes  float64 `json:"read_bytes"`
+	WallMillis float64 `json:"wall_ms"`
+}
+
+// verdictRank orders the per-metric verdicts a shape combines, worst first.
+var verdictRank = map[string]int{
+	VerdictRegressed: 0,
+	VerdictUnstable:  1,
+	VerdictImproved:  2,
+	VerdictUnchanged: 3,
+	VerdictUnjudged:  4,
+}
+
+// ShapeVerdict combines a shape's refusals and metric verdicts.
+func ShapeVerdict(base, head Side, cpu, memory Judgment) string {
+	switch {
+	case head.Refused && !base.Refused:
+		return VerdictNewRefusal
+	case base.Refused && !head.Refused:
+		return VerdictRefusalLifted
+	case base.Refused && head.Refused:
+		return VerdictBothRefuse
+	}
+	if verdictRank[memory.Verdict] < verdictRank[cpu.Verdict] {
+		return memory.Verdict
+	}
+	return cpu.Verdict
+}
+
+// WriteReport writes r to path as indented JSON.
+func WriteReport(path string, r Report) error {
+	buf, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal the gate report: %w", err)
+	}
+	if err := os.WriteFile(path, append(buf, '\n'), 0o600); err != nil { //nolint:gosec // the report path the gate recipe names
+		return fmt.Errorf("write the gate report: %w", err)
+	}
+	return nil
+}
+
+// ReadReport reads a report WriteReport wrote.
+func ReadReport(path string) (Report, error) {
+	buf, err := os.ReadFile(path) //nolint:gosec // a report named on the calibration's command line
+	if err != nil {
+		return Report{}, fmt.Errorf("read gate report %s: %w", path, err)
+	}
+	var r Report
+	if err := json.Unmarshal(buf, &r); err != nil {
+		return Report{}, fmt.Errorf("parse gate report %s: %w", path, err)
+	}
+	return r, nil
+}

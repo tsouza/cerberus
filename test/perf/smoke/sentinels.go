@@ -3,6 +3,7 @@ package smoke
 import (
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/tsouza/cerberus/internal/chopt"
@@ -747,4 +748,42 @@ func SentinelsForFloor(floor ServerFloor) []Sentinel {
 // really does parse with `time.ParseDuration`, which accepts "7.5s".
 func formatPromStep(d time.Duration) string {
 	return strconv.FormatFloat(d.Seconds(), 'f', -1, 64)
+}
+
+// SentinelWindowEnd anchors every sentinel's query_range window. Fixed (not
+// time.Now()) so a re-run against a freshly-seeded server is
+// byte-reproducible.
+var SentinelWindowEnd = time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+
+// Request is the path and the query-string parameters the sentinel's request
+// over [start, end) carries, in the wire format of the head its path serves.
+func (s Sentinel) Request(start, end time.Time) (path string, params url.Values) {
+	params = s.Params(start, end)
+	switch {
+	case s.Path == "/api/v1/query":
+		// A Prometheus instant query evaluates at the window's end.
+		params.Set("time", formatPromTime(end))
+	case s.Path == "/api/v1/query_range":
+		params.Set("start", formatPromTime(start))
+		params.Set("end", formatPromTime(end))
+		params.Set("step", formatPromStep(s.Step))
+	case strings.HasPrefix(s.Path, "/loki/"):
+		// Loki's wire format: nanosecond epochs, and a step the Prom
+		// spelling of which the Loki head parses the same way.
+		params.Set("start", strconv.FormatInt(start.UnixNano(), 10))
+		params.Set("end", strconv.FormatInt(end.UnixNano(), 10))
+		params.Set("step", formatPromStep(s.Step))
+	default:
+		params.Set("start", strconv.FormatInt(start.UnixNano(), 10))
+		params.Set("end", strconv.FormatInt(end.UnixNano(), 10))
+		if s.Step > 0 {
+			params.Set("step", s.Step.String())
+		}
+	}
+	return s.Path, params
+}
+
+// formatPromTime renders t as the Prometheus API's fractional Unix seconds.
+func formatPromTime(t time.Time) string {
+	return strconv.FormatFloat(float64(t.UnixNano())/1e9, 'f', 3, 64)
 }

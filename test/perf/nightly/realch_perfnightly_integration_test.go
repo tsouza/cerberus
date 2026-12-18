@@ -514,20 +514,8 @@ func TestPerfNightlyRealCH(t *testing.T) {
 // confirm the RIGHT guard fired.
 func runSentinelOnce(t *testing.T, mux *http.ServeMux, sentinel Sentinel, queryID string) (int, string) {
 	t.Helper()
-	start, end, step := sampleWindowStart, sampleWindowEnd, sentinelStep
-	if !sentinel.WindowStart.IsZero() {
-		start, end, step = sentinel.WindowStart, sentinel.WindowEnd, sentinel.Step
-	}
-	params := sentinel.Params(start, end)
-	if start.Equal(end) {
-		params.Set("time", formatPromTime(end))
-	} else {
-		params.Set("start", formatPromTime(start))
-		params.Set("end", formatPromTime(end))
-		params.Set("step", step.String())
-	}
-
-	req := httptest.NewRequest(http.MethodGet, sentinel.Path+"?"+params.Encode(), nil)
+	path, params := sentinel.Request()
+	req := httptest.NewRequest(http.MethodGet, path+"?"+params.Encode(), nil)
 	reqCtx := chclient.WithQueryID(req.Context(), queryID)
 	for name, value := range sentinel.QuerySettings {
 		reqCtx = chclient.WithQuerySetting(reqCtx, name, value)
@@ -536,10 +524,6 @@ func runSentinelOnce(t *testing.T, mux *http.ServeMux, sentinel Sentinel, queryI
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	return rec.Code, rec.Body.String()
-}
-
-func formatPromTime(t time.Time) string {
-	return fmt.Sprintf("%.3f", float64(t.UnixNano())/1e9)
 }
 
 // sampleParquetPath resolves a trimmed sample's path relative to this test

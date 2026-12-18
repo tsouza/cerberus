@@ -1,0 +1,134 @@
+package latencygate
+
+import (
+	"fmt"
+	"hash/fnv"
+	"math"
+	"math/rand/v2"
+	"slices"
+)
+
+// The decision rule's constants. A shape's metric is judged from its timed
+// pairs' log ratios ln(head/base): their median is the change, and the
+// bootstrap threshold is how far that median moves under resampling once
+// the change is taken out, the run's own noise for that shape.
+const (
+	// bootstrapResamples is how many resamples the threshold is read from.
+	bootstrapResamples = 2000
+	// bootstrapQuantile is the share of resampled medians the threshold
+	// sits above: a change inside it is one the run's own noise reaches.
+	bootstrapQuantile = 0.99
+)
+
+// Verdicts a metric, and a shape, can carry.
+const (
+	VerdictRegressed = "regressed"
+	VerdictImproved  = "improved"
+	VerdictUnchanged = "unchanged"
+	VerdictUnstable  = "unstable"
+	// VerdictUnjudged is a metric with nothing to compare: a pair with no
+	// ClickHouse work on either side.
+	VerdictUnjudged = "unjudged"
+)
+
+// Rule is the decision rule's calibrated part: a change counts only above
+// both the shape's bootstrap threshold and Floor, and a shape whose
+// threshold exceeds UnstableCutoff is reported unstable instead of judged.
+// Both are relative changes (0.1 is 10%).
+type Rule struct {
+	Floor          float64 `json:"floor"`
+	UnstableCutoff float64 `json:"unstable_cutoff"`
+}
+
+// Judgment is one metric of one shape: the medians of the timed runs on
+// each side, the median paired ratio and its bootstrap threshold, both as
+// relative changes, and the verdict the rule reads from them.
+type Judgment struct {
+	BaseMedian float64 `json:"base_median"`
+	HeadMedian float64 `json:"head_median"`
+	// Change is exp(median ln(head/base)) - 1: 0.25 is head 25% above base.
+	Change float64 `json:"change"`
+	// Threshold is exp(t) - 1 for the bootstrap threshold t on the log
+	// scale.
+	Threshold float64 `json:"threshold"`
+	Verdict   string  `json:"verdict"`
+}
+
+// Judge reads one metric's timed pairs. base[i] and head[i] are the i-th
+// pair's two measurements; seed fixes the bootstrap's resampling so the same
+// pairs always give the same threshold.
+func Judge(base, head []float64, seed string, rule Rule) Judgment {
+	if len(base) != len(head) || len(base) == 0 {
+		panic(fmt.Sprintf("latencygate.Judge: %d base and %d head measurements are not a set of pairs", len(base), len(head)))
+	}
+	j := Judgment{BaseMedian: median(base), HeadMedian: median(head), Verdict: VerdictUnjudged}
+	logRatios := make([]float64, 0, len(base))
+	for i := range base {
+		if base[i] <= 0 || head[i] <= 0 {
+			return j
+		}
+		logRatios = append(logRatios, math.Log(head[i]/base[i]))
+	}
+	change := median(logRatios)
+	threshold := bootstrapThreshold(logRatios, change, seed)
+	j.Change = math.Expm1(change)
+	j.Threshold = math.Expm1(threshold)
+	j.Verdict = rule.verdict(change, threshold)
+	return j
+}
+
+// verdict applies the rule to a change and its threshold, both on the log
+// scale.
+func (r Rule) verdict(change, threshold float64) string {
+	if threshold > math.Log1p(r.UnstableCutoff) {
+		return VerdictUnstable
+	}
+	bar := max(threshold, math.Log1p(r.Floor))
+	switch {
+	case change > bar:
+		return VerdictRegressed
+	case change < -bar:
+		return VerdictImproved
+	default:
+		return VerdictUnchanged
+	}
+}
+
+// bootstrapThreshold is the bootstrapQuantile quantile of |median| over
+// bootstrapResamples resamples, with replacement, of the log ratios centred
+// on their median: the spread the median shows when the pairs differ only
+// by their noise.
+func bootstrapThreshold(logRatios []float64, center float64, seed string) float64 {
+	residuals := make([]float64, len(logRatios))
+	for i, r := range logRatios {
+		residuals[i] = r - center
+	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(seed))
+	rng := rand.New(rand.NewPCG(h.Sum64(), uint64(len(residuals))))
+	sample := make([]float64, len(residuals))
+	medians := make([]float64, bootstrapResamples)
+	for b := range medians {
+		for i := range sample {
+			sample[i] = residuals[rng.IntN(len(residuals))]
+		}
+		medians[b] = math.Abs(median(sample))
+	}
+	slices.Sort(medians)
+	return medians[int(math.Ceil(bootstrapQuantile*float64(len(medians))))-1]
+}
+
+// median is the middle value of xs, the mean of the two middle values when
+// len(xs) is even. xs is not reordered.
+func median(xs []float64) float64 {
+	sorted := slices.Clone(xs)
+	slices.Sort(sorted)
+	n := len(sorted)
+	if n%2 == 1 {
+		return sorted[n/2]
+	}
+	return (sorted[n/2-1] + sorted[n/2]) / 2
+}
+
+// GateRule is the rule the gate judges with.
+var GateRule = Rule{Floor: 0.05, UnstableCutoff: 0.10}
