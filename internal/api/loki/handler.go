@@ -1280,7 +1280,7 @@ func toMatrixStepGrid(samples []chclient.Sample, start, end time.Time, _ time.Du
 // A nil transform only resolves the metadata representation.
 //
 // MUST run before [clampLogRows]: Loki's contract for `limit` is
-// "filter, then limit, then take the first N" - clamping first would
+// "filter, then limit, then take the first N" — clamping first would
 // apply the request's limit to the wrong (pre-filter) candidate set,
 // silently truncating below the caller's requested count once a
 // downstream filter drops any candidate rows (see buildInstantData /
