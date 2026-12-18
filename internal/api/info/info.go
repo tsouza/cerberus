@@ -1,4 +1,4 @@
-// Package info serves GET /info — a cerberus-native, unauthenticated
+// Package info serves GET /info — a cerberus-native
 // metadata/health/connection fingerprint of the running process. It is a
 // sibling to /healthz + /readyz (internal/api/health) and is deliberately NOT
 // an upstream-compat surface: the Prometheus/Loki buildinfo endpoints

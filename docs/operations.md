@@ -776,8 +776,9 @@ The port number is independent of the protocol.
 
 ### HTTP/2 (h2c) + gRPC on the same port
 
-By default the listener accepts HTTP/1.1 and cleartext HTTP/2 (h2c),
-including prior knowledge and upgrades. A terminating proxy can negotiate
+By default the listener accepts HTTP/1.1 and cleartext HTTP/2 (h2c) with
+prior knowledge; an HTTP/1.1 `Upgrade: h2c` request is served as HTTP/1.1.
+A terminating proxy can negotiate
 HTTP/2 with Grafana and forward h2c to Cerberus.
 
 With inbound TLS enabled, the same port accepts HTTPS only. ALPN
@@ -821,20 +822,26 @@ access to trusted callers or an authenticating proxy, with a
 port. The chart's `ingress.enabled=true` publishes the port
 unauthenticated unless its annotations configure authentication. With
 client authentication enabled, an ingress or proxy that terminates TLS
-does not forward the caller's certificate, so every protected request
-through it answers 401: use TLS passthrough to reach Cerberus directly.
-With client authentication enabled,
-only GET and HEAD on `/healthz` and `/readyz` are public over HTTPS.
+does not forward the caller's certificate: either pass TLS through to
+Cerberus, or have the proxy open its own TLS connection to Cerberus with a
+client certificate the client CA trusts, in which case Cerberus
+authenticates the proxy rather than the caller. With client
+authentication enabled, only GET and HEAD on `/healthz` and `/readyz` are public over HTTPS.
 Readiness exposes dependency status. Restrict access to probes at the
 network boundary. All other endpoints, including `/info`, `/metrics`,
 profiling and WebSocket upgrades, require a trusted client certificate.
 
-Cerberus asks for a certificate during the handshake and validates its
-chain for client authentication before dispatching each protected request.
-Missing or untrusted credentials return HTTP 401 in the requested API's
-error format or gRPC `UNAUTHENTICATED`. A TLS handshake failure occurs
-before an HTTP response can be sent. Existing streams are checked at
-admission. The listener does not consult revocation lists or OCSP.
+Cerberus asks for a certificate during the handshake. On a connection's
+first protected request it verifies the presented chain for client
+authentication against the client CA bundle; a client that presents more
+than four certificates (its leaf and up to three intermediates) is
+refused without verification. Every protected request on the connection
+then re-checks that each certificate in the verified chain is within its
+validity period before dispatch. Missing or untrusted credentials return
+HTTP 401 in the requested API's error format or gRPC `UNAUTHENTICATED`. A
+TLS handshake failure occurs before an HTTP response can be sent.
+Existing streams are checked at admission. The listener does not consult
+revocation lists or OCSP.
 
 Each accepted client has access to all enabled query APIs. Cerberus does
 not enforce roles or isolate tenants. Use a separate authorization boundary
@@ -881,14 +888,15 @@ the emitted SQL's internal aliases. The full exception text is
 unaffected on the logging and tracing side, so the log and span sinks
 belong inside the boundary even though the response body no longer
 does. The port still belongs behind an authn boundary for the reason
-above — everything on it answers any caller — rather than because of
-what an error body discloses.
+above — with authentication disabled, everything on it answers any
+caller — rather than because of what an error body discloses.
 
 **The diagnostic surface is opt-in, except `/info`.**
 `/debug/pprof/*` is mounted only under `CERBERUS_DEBUG_PPROF=true` (and
 logs a `WARN` for as long as it is on), so enable it transiently and
-turn it back off. `/info` has no switch: it always answers `200` with
-the build identity plus the configured ClickHouse address and database
+turn it back off. `/info` has no switch: it answers every request it
+serves (with client authentication enabled, every authenticated request)
+with `200` and the build identity plus the configured ClickHouse address and database
 (never credentials) — see [`health.md`](health.md). Both are internal
 surfaces; neither should be routable from outside the boundary.
 
