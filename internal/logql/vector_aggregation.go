@@ -168,7 +168,7 @@ func levelAwareGroupKey(label string, s schema.Logs) chplan.Expr {
 		// needed.
 		return &chplan.MapAccess{
 			Map: &chplan.ColumnRef{Name: s.ResourceAttributesColumn},
-			Key: &chplan.LitString{V: detectedLevelLabel},
+			Key: &chplan.LitString{V: DetectedLevelLabel},
 		}
 	}
 	if col, ok := topLevelLogColumnFor(label, s); ok {
@@ -266,7 +266,7 @@ func canonicalLevelKeys(groups []string) []string {
 	out := make([]string, len(groups))
 	for i, g := range groups {
 		if isDetectedLevelGroupingLabel(g) {
-			out[i] = detectedLevelLabel
+			out[i] = DetectedLevelLabel
 			continue
 		}
 		out[i] = g

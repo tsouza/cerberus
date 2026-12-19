@@ -71,7 +71,7 @@ func TestDropMatchersScanPastOtherLabels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseExpr(%q): %v", query, err)
 	}
-	got := projectSyntheticLabelValue(expr, detectedLevelLabel, syntheticValue)
+	got := projectSyntheticLabelValue(expr, DetectedLevelLabel, syntheticValue)
 	requireConditionalRetention(t, got, query)
 }
 

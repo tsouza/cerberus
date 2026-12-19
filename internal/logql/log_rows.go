@@ -34,16 +34,20 @@ import (
 // SELECT only for the part [rowLayers.gatherAtScan] moves there, and
 // renders one SELECT per layer above it.
 //
-// The Attributes column carries the synthesized `detected_level` label.
 // Reference Loki surfaces `detected_level` on every log query that
 // returns rows whose severity can be detected from stream /
 // structured-metadata labels, parser-stage extraction, or content scan
 // (see [detectedLevelIdentityExpr]'s doc comment for the upstream
 // detection sources cerberus mirrors, and for how a `| drop` / `| keep`
-// stage projects the label away again). Reference Loki splits even a bare
-// selector query into one Stream per detected_level value, so the label
-// is surfaced for bare selectors, line filters, label filters on
-// unrelated keys and parser-stage queries alike.
+// stage projects the label away again). It stores the level as each
+// entry's structured metadata. A response without `categorize-labels`
+// folds structured metadata into the stream labels, so Loki splits even a
+// bare selector query into one Stream per detected_level value, and the
+// Attributes column carries the synthesized label for bare selectors,
+// line filters, label filters on unrelated keys and parser-stage queries
+// alike. A `categorize-labels` response keys each stream on its indexed
+// labels alone, so the Metadata column carries the level instead and the
+// handler applies the `| drop` / `| keep` projection to it.
 //
 // When the pipeline carries a SQL-side labels stage (see
 // [projectedStreamLabels]), the Attributes column starts from the
@@ -77,7 +81,7 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 		labels = projectedStreamLabels(pipeline, s, stageLabels, labels)
 	}
 	attrs := labels
-	if levelValue := detectedLevelIdentityExpr(sel, level); levelValue != nil {
+	if levelValue := detectedLevelIdentityExpr(sel, level); !lc.CategorizeLabels && levelValue != nil {
 		attrs = withDetectedLevel(s, attrs, levelValue)
 	}
 	// `| unpack` replaces the line with the payload's `_entry` member, and
@@ -94,23 +98,23 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 		{Expr: attrs, Alias: sampleAttributesCol},
 		{Expr: &chplan.ColumnRef{Name: s.TimestampColumn}, Alias: sampleTimeUnixCol},
 	}
-	// Surface the OTel-CH LogAttributes map as Loki structured metadata —
-	// the third element of each `[ts, line, {metadata}]` value tuple. The
-	// stream identity (Attributes) stays the low-cardinality
-	// ResourceAttributes + detected_level set so streams don't fragment;
-	// the genuinely per-line keys (duration / bytes / query_id / …) ride
-	// here instead, which is exactly the shape Grafana's Logs Drilldown
-	// reads to render clean, well-formed columns. The chclient cursor
-	// detects this trailing `Metadata` column and binds a four-destination
-	// log-row scan; the four-column metric / prom / tempo paths are
-	// untouched. Schemas without a structured-metadata column
-	// (AttributesColumn == "") skip the projection entirely, leaving the
-	// bare three-column log-row shape.
-	if s.AttributesColumn != "" {
-		projections = append(projections, chplan.Projection{
-			Expr:  structuredMetadataExpr(s),
-			Alias: logMetadataCol,
-		})
+	// Keep real resource labels in Attributes. Once the two maps are
+	// combined the encoder cannot distinguish an indexed detected_level
+	// from the synthesized value. Categorized queries need a metadata
+	// column even on schemas without LogAttributes.
+	if lc.CategorizeLabels || s.AttributesColumn != "" {
+		var metadata chplan.Expr
+		if s.AttributesColumn != "" {
+			metadata = &chplan.ColumnRef{Name: s.AttributesColumn}
+		}
+		if lc.CategorizeLabels {
+			entry := &chplan.FuncCall{Fn: chplan.FnMap, Args: []chplan.Expr{&chplan.LitString{V: DetectedLevelLabel}, level}}
+			if metadata != nil {
+				entry = &chplan.FuncCall{Fn: chplan.FnMapUpdate, Args: []chplan.Expr{metadata, entry}}
+			}
+			metadata = entry
+		}
+		projections = append(projections, chplan.Projection{Expr: structuredMetadataExpr(metadata), Alias: logMetadataCol})
 	}
 	order, limit := logLineLimit(sel, s, lc)
 	rows.hoist(logMapColumns(s), order, limit)

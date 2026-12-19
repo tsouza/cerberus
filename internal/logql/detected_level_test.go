@@ -140,8 +140,8 @@ func TestDetectedLevel_GroupingLevelAliasesToDetectedLevel(t *testing.T) {
 		t.Fatalf("GroupBy MapAccess.Map = %v; want ColumnRef(%q)", ma.Map, s.ResourceAttributesColumn)
 	}
 	keyLit, ok := ma.Key.(*chplan.LitString)
-	if !ok || keyLit.V != detectedLevelLabel {
-		t.Fatalf("GroupBy MapAccess.Key = %v; want %q (level alias canonicalised to detected_level)", ma.Key, detectedLevelLabel)
+	if !ok || keyLit.V != DetectedLevelLabel {
+		t.Fatalf("GroupBy MapAccess.Key = %v; want %q (level alias canonicalised to detected_level)", ma.Key, DetectedLevelLabel)
 	}
 }
 
@@ -274,8 +274,8 @@ func TestDetectedLevel_GroupingDetectedLevelCanonical(t *testing.T) {
 			outerAgg := outerProject.Input.(*chplan.Aggregate)
 			ma := outerAgg.GroupBy[0].(*chplan.MapAccess)
 			keyLit := ma.Key.(*chplan.LitString)
-			if keyLit.V != detectedLevelLabel {
-				t.Errorf("by (%s): MapAccess.Key = %q; want canonical %q", alias, keyLit.V, detectedLevelLabel)
+			if keyLit.V != DetectedLevelLabel {
+				t.Errorf("by (%s): MapAccess.Key = %q; want canonical %q", alias, keyLit.V, DetectedLevelLabel)
 			}
 		})
 	}
@@ -392,7 +392,7 @@ func TestDetectedLevel_NoColumnRefToDetectedLevelLabel(t *testing.T) {
 		if !ok {
 			return
 		}
-		if lit.V == detectedLevelLabel {
+		if lit.V == DetectedLevelLabel {
 			found = true
 		}
 	})
@@ -994,7 +994,7 @@ func TestDetectedLevelSource_PrecedenceCascade(t *testing.T) {
 	// Expected key order: detected_level, then allowedLevelFields, each
 	// contributing a (LogAttributes[key] != "", LogAttributes[key]) pair,
 	// then the SeverityText fallback.
-	wantKeys := append([]string{detectedLevelLabel}, allowedLevelFields...)
+	wantKeys := append([]string{DetectedLevelLabel}, allowedLevelFields...)
 	wantArgs := len(wantKeys)*2 + 1
 	if got := len(cascade.Args); got != wantArgs {
 		t.Fatalf("cascade has %d args; want %d (%d keys × 2 + fallback)", got, wantArgs, len(wantKeys))
@@ -1094,7 +1094,7 @@ func TestDetectedLevelSource_CapHintMutantsAreKilled(t *testing.T) {
 	// The cascade contributes one (condition, value) pair per source key and
 	// one trailing severity-column fallback, so the pair count IS the key
 	// count — the same `n` the hint measures with `len(keys)`.
-	n := len(append([]string{detectedLevelLabel}, allowedLevelFields...))
+	n := len(append([]string{DetectedLevelLabel}, allowedLevelFields...))
 	trueHint := sourceCapHint(t, n, origMulOp, origTailOp)
 	trueLen, trueCap := capAfterPairedAppends(trueHint, n)
 
@@ -1296,7 +1296,7 @@ func TestLevelMatchesExprMatchesTheNormalisation(t *testing.T) {
 	normalised := normaliseLevelExpr(src)
 	for _, pattern := range patterns {
 		for _, mt := range []labels.MatchType{labels.MatchRegexp, labels.MatchNotRegexp} {
-			m := labels.MustNewMatcher(mt, detectedLevelLabel, pattern)
+			m := labels.MustNewMatcher(mt, DetectedLevelLabel, pattern)
 			predicate := levelMatchesExpr(src, m)
 			for _, source := range values {
 				level := evalLevelPredicate(t, normalised, source).(string)
