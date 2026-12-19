@@ -591,8 +591,13 @@ func structuralPairRelFrag(j *chplan.StructuralJoin) (Frag, error) {
 // spanScopeFrag renders a superset of n's span rows as (TraceId, SpanId,
 // ParentSpanId), the span-level counterpart of traceScopeFrag: the rows of a
 // set operation or a structural relation are spans of its operands, so its
-// scope is the union of theirs; a Limit, or a Project passing the three
-// columns through, has its input's spans; any other node is read as it is.
+// scope is the union of theirs; a Limit, a nested-set numbering, a per-trace
+// lookup filter, a Filter over anything but a Scan, or a Project passing the
+// three columns through keeps or drops its input's spans, so it has its
+// input's scope; any other node, a Filter over a Scan the leaf among them,
+// is read as it is. Reading a node's input in place of the node leaves out
+// what makes the node costly — a numbering walk, a lookup, a relation —
+// which the gated side reads once already.
 func (e *emitter) spanScopeFrag(n chplan.Node, j *chplan.StructuralJoin) (Frag, error) {
 	var left, right chplan.Node
 	switch t := n.(type) {
@@ -602,6 +607,14 @@ func (e *emitter) spanScopeFrag(n chplan.Node, j *chplan.StructuralJoin) (Frag, 
 		left, right = t.Left, t.Right
 	case *chplan.Limit:
 		return e.spanScopeFrag(t.Input, j)
+	case *chplan.NestedSetAnnotate:
+		return e.spanScopeFrag(t.Input, j)
+	case *chplan.TraceLookupFilter:
+		return e.spanScopeFrag(t.Input, j)
+	case *chplan.Filter:
+		if _, leaf := t.Input.(*chplan.Scan); !leaf {
+			return e.spanScopeFrag(t.Input, j)
+		}
 	case *chplan.Project:
 		if projectsBareColumn(t, j.TraceIDColumn) && projectsBareColumn(t, j.SpanIDColumn) && projectsBareColumn(t, j.ParentSpanIDColumn) {
 			return e.spanScopeFrag(t.Input, j)
