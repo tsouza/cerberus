@@ -50,6 +50,9 @@ cerberus-queries/
     anchored-regex-matcher.yaml
                           anchored regex matcher differential coverage (issue #1741)
     unpack.yaml           | unpack differential coverage (issue #1611)
+    pipeline-stages-metric.yaml
+                          | label_format / | line_format / | pattern /
+                          | decolorize in metric queries (issue #4943)
     structured-metadata-generic.yaml
                           generic (non-detected_level) structured-
                           metadata differential coverage (issue #1498)
