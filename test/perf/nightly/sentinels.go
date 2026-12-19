@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/tsouza/cerberus/internal/chopt"
@@ -143,7 +144,48 @@ const (
 	// three separate calibration runs, the run-to-run spread a calibration
 	// now samples on nightlyCalibrationRunners runners.
 	nativeQuantilesBaselineHeadroom = 1.50
+	// classicRangeBaselineHeadroom (classic_histogram_quantile_bare_range and
+	// classic_histogram_quantile_topk_by_le) is set against v1.25.0's
+	// bounds (perf-nightly calibration 50353691057, production wiring) and
+	// the max-of-5 peak memory of two gating runs under the same wiring:
+	// e69598e3c, the build it was set on (50388717692), and 00cd08110
+	// (50388923889, measure_ref), the build #4885 measured at 3.6x-3.9x
+	// v1.25.0's CPU. e69598e3c's highest over v1.25.0's is 1.10x (the topk
+	// shape on 26.9: 171.7M against 155.4M; 26.8 1.09x, 25.9 0.94x), and its
+	// bare shape stays at 0.6x-0.9x v1.25.0's on every line. 00cd08110's topk shape peaks at
+	// 3.4x v1.25.0's on 26.8 (527.1M against 155.7M) and 3.3x on 26.9, so
+	// 1.30x clears the noise and fails that build on both. It does not on
+	// 25.9: v1.25.0 itself peaks at 484.4M there, and 00cd08110 at 500.3M
+	// (1.03x), so 00cd08110 passes on 25.9. The topk sentinel does not run
+	// on 24.8 (NotOn).
+	classicRangeBaselineHeadroom = 1.30
 )
+
+// queryRangePath is the Prometheus range-query endpoint most sentinels ask.
+const queryRangePath = "/api/v1/query_range"
+
+// The classic range sentinels' slice of the sample: one real, scrubbed
+// http_route of histogramMetric, which carries 498 of the sample's 3,677
+// histogram series, over the quarter hour from 09:05 at a one-minute step.
+// The window is sized by what v1.25.0 does with the topk shape over this
+// route. Over the full hour its range-window fanout (about 3.9M rows, the
+// route's bucket samples times the five steps each [5m] window spans) passes
+// the 2.8M-row bound it refuses at (chsql's maxRateWindowFanoutRows). Over
+// the half hour it answers, at a peak of 713M-889M bytes across four runners'
+// five rounds each per line (25.9, 26.8, 26.9): so close to the 1 GiB cap
+// that the committed ceiling clamps to the cap-relative one and no headroom
+// is left above the noise. The quarter hour keeps both prongs live.
+const scrubbedHistogramRoute = "scrubbed-d6ebec5ffeda"
+
+var (
+	classicRangeWindowStart = time.Date(2026, 8, 18, 9, 5, 0, 0, time.UTC)
+	classicRangeWindowEnd   = time.Date(2026, 8, 18, 9, 20, 0, 0, time.UTC)
+)
+
+// classicTopKKeepsEverySeries is the K of the topk-by-le sentinel: at or
+// above the 498 series the route selects, so every series of every (le,
+// step) partition is kept and ranked, the K = 1000 #4885 measured.
+const classicTopKKeepsEverySeries = 1000
 
 // Sentinel describes one real-data query the nightly harness issues and the
 // construct family it exercises. Unlike test/perf/smoke's fixed 3-sentinel
@@ -323,6 +365,12 @@ const (
 	// non-default names stockKeyRenamedTables gives them, in database
 	// stockKeyRenamedDB.
 	DeploymentStockKeyRenamed
+	// DeploymentNativeRateOff is DeploymentProvisioned's tables read by a
+	// cerberus whose native rate path is pinned off
+	// (CERBERUS_EXPERIMENTAL_TS_GRID_RANGE=false under auto): the boot wiring
+	// lowers every range function through its fan-out impl on every server,
+	// as it does on its own below 25.9.
+	DeploymentNativeRateOff
 )
 
 // The databases the stock-keyed deployments live in.
@@ -344,6 +392,12 @@ var stockKeyRenamedTables = map[string]string{
 // off on a sentinel whose peak memory would otherwise depend on what earlier
 // repeats left in it.
 const settingUseQueryConditionCache = "use_query_condition_cache"
+
+// settingEnableAdaptiveAggregator switches ClickHouse's adaptive aggregator
+// off on a sentinel whose plan it can take over under the server's memory
+// pressure at the moment, which earlier repeats and background merges move:
+// the same statement then peaks at a multiple of its usual memory (#4934).
+const settingEnableAdaptiveAggregator = "enable_adaptive_aggregator"
 
 // The sample slice the label-matcher sentinels read: one real, scrubbed
 // method value of sumMetric over the last five minutes before 12:30, a span
@@ -402,12 +456,13 @@ var Sentinels = []Sentinel{
 		// 1.5x headroom, which the 10- and 20-anchor points do not.
 		Name:             "classic_histogram_quantile_by_route",
 		Family:           "histogram_quantile over a classic (bucket/bounds) histogram — issue #2408's arrayJoin bucket-rate fan-out",
-		Path:             "/api/v1/query_range",
+		Path:             queryRangePath,
 		ExpectedStatus:   http.StatusOK,
 		WindowStart:      time.Date(2026, 8, 18, 9, 5, 0, 0, time.UTC),
 		WindowEnd:        time.Date(2026, 8, 18, 9, 10, 0, 0, time.UTC),
 		Step:             time.Minute,
 		BaselineHeadroom: histogramBaselineHeadroom,
+		QuerySettings:    map[string]any{settingEnableAdaptiveAggregator: 0},
 		NotOn: map[string]string{
 			"24.8": "the native classic-histogram grid this sentinel measures (chopt ts_grid_histogram) floors at 25.9; " +
 				"on 24.8 the fan-out lowering's collapsed-payload resource bound rejects this window by design (" +
@@ -434,10 +489,13 @@ var Sentinels = []Sentinel{
 		// to succeed at a genuinely unsafe scale, not "still 422".
 		Name:                   "request_rate_by_method",
 		Family:                 "plain counter rate() + sum by() — baseline construct, no histogram/gauge machinery",
-		Path:                   "/api/v1/query_range",
+		Path:                   queryRangePath,
 		ExpectedStatus:         http.StatusUnprocessableEntity,
 		ExpectedErrorSubstring: chsql.RateWindowFanoutBudgetMessage,
 		BaselineHeadroom:       requestRateBaselineHeadroom,
+		// The #2429 bound sits on the fan-out rate lowering, which production
+		// takes only where the native rate path is off.
+		Deployment: DeploymentNativeRateOff,
 		Params: func(start, end time.Time) url.Values {
 			return url.Values{
 				"query": {`sum by (method) (rate(` + sumMetric + `[5m]))`},
@@ -447,7 +505,7 @@ var Sentinels = []Sentinel{
 	{
 		Name:             "pod_status_reason_gauge",
 		Family:           "Gauge aggregation — signal type the smoke tier has zero coverage of",
-		Path:             "/api/v1/query_range",
+		Path:             queryRangePath,
 		ExpectedStatus:   http.StatusOK,
 		BaselineHeadroom: gaugeBaselineHeadroom,
 		Params: func(start, end time.Time) url.Values {
@@ -468,10 +526,13 @@ var Sentinels = []Sentinel{
 		// request_rate_by_method above — see its comment.
 		Name:                   "error_ratio_by_namespace",
 		Family:                 "cross-series ratio (error-rate shape) — two independent rate() aggregations divided, a common real-world PromQL construct absent from the smoke tier entirely",
-		Path:                   "/api/v1/query_range",
+		Path:                   queryRangePath,
 		ExpectedStatus:         http.StatusUnprocessableEntity,
 		ExpectedErrorSubstring: chsql.RateWindowFanoutBudgetMessage,
 		BaselineHeadroom:       errorRatioBaselineHeadroom,
+		// The #2429 bound sits on the fan-out rate lowering, which production
+		// takes only where the native rate path is off.
+		Deployment: DeploymentNativeRateOff,
 		Params: func(start, end time.Time) url.Values {
 			return url.Values{
 				"query": {
@@ -537,7 +598,7 @@ var Sentinels = []Sentinel{
 		// window or query shape.
 		Name:             "classic_native_histogram_derived",
 		Family:           "histogram_quantile over a DERIVED exponential histogram — same real cardinality/cadence as the classic sentinel above, re-bucketed (see loader.go)",
-		Path:             "/api/v1/query_range",
+		Path:             queryRangePath,
 		ExpectedStatus:   http.StatusOK,
 		BaselineHeadroom: nativeHistogramBaselineHeadroom,
 		WindowStart:      time.Date(2026, 8, 18, 9, 5, 0, 0, time.UTC),
@@ -635,7 +696,7 @@ var Sentinels = []Sentinel{
 		// memory of the emitter's split.
 		Name:             "rate_by_route_matcher_stock_key",
 		Family:           "rate() by a label under a matcher on the exporter's sorting key — the explicit PREWHERE/WHERE split of a range-window scan",
-		Path:             "/api/v1/query_range",
+		Path:             queryRangePath,
 		ExpectedStatus:   http.StatusOK,
 		WindowStart:      matcherWindowStart,
 		WindowEnd:        matcherWindowEnd,
@@ -666,6 +727,47 @@ var Sentinels = []Sentinel{
 		QuerySettings:    map[string]any{settingUseQueryConditionCache: 0},
 		Params: func(start, end time.Time) url.Values {
 			return url.Values{"query": {sumMetric}}
+		},
+	},
+	{
+		// A range histogram_quantile straight over the classic bucket
+		// series, with no rate() and no aggregation: each step reads every
+		// selected series' latest bucket sample and folds its ladder. The
+		// cost #4887 records for this shape grew between v1.25.0 and main
+		// without any sentinel measuring it.
+		Name:             "classic_histogram_quantile_bare_range",
+		Family:           "range histogram_quantile over a bare classic bucket selector — the per-step ladder over each series' latest bucket sample",
+		Path:             queryRangePath,
+		ExpectedStatus:   http.StatusOK,
+		WindowStart:      classicRangeWindowStart,
+		WindowEnd:        classicRangeWindowEnd,
+		Step:             time.Minute,
+		BaselineHeadroom: classicRangeBaselineHeadroom,
+		Params: func(start, end time.Time) url.Values {
+			return url.Values{"query": {`histogram_quantile(0.5, ` + histogramMetric + `_bucket{http_route="` + scrubbedHistogramRoute + `"})`}}
+		},
+	},
+	{
+		// A range histogram_quantile over topk by (le) whose K keeps every
+		// series of each partition (#4885): the range topk ranks the whole
+		// partition at every step and breaks its ties in a deterministic
+		// series order, which is where the regressed form kept every
+		// series' labels in each step's sorted array.
+		Name:             "classic_histogram_quantile_topk_by_le",
+		Family:           "range histogram_quantile over topk by (le) with K at or above the series count — the range topk's per-step ranking and tie order",
+		Path:             queryRangePath,
+		ExpectedStatus:   http.StatusOK,
+		WindowStart:      classicRangeWindowStart,
+		WindowEnd:        classicRangeWindowEnd,
+		Step:             time.Minute,
+		BaselineHeadroom: classicRangeBaselineHeadroom,
+		NotOn: map[string]string{
+			"24.8": "the native classic-histogram grid floors at 25.9; on 24.8 the fan-out lowering's collapsed-payload " +
+				"resource bound rejects this window by design (chsql.RangeBucketFanoutGroupBudgetMessage)",
+		},
+		Params: func(start, end time.Time) url.Values {
+			return url.Values{"query": {`histogram_quantile(0.9, topk by (le) (` + strconv.Itoa(classicTopKKeepsEverySeries) +
+				`, rate(` + histogramMetric + `_bucket{http_route="` + scrubbedHistogramRoute + `"}[5m])))`}}
 		},
 	},
 }

@@ -74,7 +74,7 @@ var chdbEngineMu sync.Mutex
 // by construction (asserted in TestNowAnchorLiteralMatchesDefault), so
 // the fixed-anchor and per-eval substitution paths share one source of
 // truth for the default instant.
-var defaultNowAnchor = time.Date(2026, 1, 1, 0, 0, 1, 0, time.UTC)
+var defaultNowAnchor = FixtureEvalInstant
 
 // CHNow64Literal renders a `time.Time` as the CH DateTime64(9) literal
 // shape `substituteNow64` splices in — `toDateTime64('YYYY-MM-DD

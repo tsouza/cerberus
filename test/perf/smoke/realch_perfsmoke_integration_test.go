@@ -71,7 +71,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -231,11 +230,6 @@ const mergePlanFiltersLogLines = 3_000_000
 
 // --- harness --------------------------------------------------------------
 
-// sentinelWindowEnd anchors every sentinel's query_range window. Fixed
-// (not time.Now()) so a re-run against a freshly-seeded container is
-// byte-reproducible.
-var sentinelWindowEnd = time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
-
 // sentinelLane is one floor's fully-wired substrate: the connection its
 // query_log is read through, the mux(es) its sentinels are issued against,
 // and the query_log reader their memory is measured with.
@@ -272,7 +266,7 @@ func TestPerfSmokeRealCH(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 
-	end := sentinelWindowEnd
+	end := SentinelWindowEnd
 	start := end.Add(-sentinelWindow)
 
 	baseline := loadPerfSmokeBaseline(t)
@@ -434,30 +428,8 @@ func runSentinelFloor(
 // prom.New / tempo.New's wiring, so route A always applies).
 func runSentinelOnce(t *testing.T, mux *http.ServeMux, sentinel Sentinel, start, end time.Time, queryID string) int {
 	t.Helper()
-	params := sentinel.Params(start, end)
-	switch {
-	case sentinel.Path == "/api/v1/query":
-		// A Prometheus instant query evaluates at the window's end.
-		params.Set("time", formatPromTime(end))
-	case sentinel.Path == "/api/v1/query_range":
-		params.Set("start", formatPromTime(start))
-		params.Set("end", formatPromTime(end))
-		params.Set("step", formatPromStep(sentinel.Step))
-	case strings.HasPrefix(sentinel.Path, "/loki/"):
-		// Loki's wire format: nanosecond epochs, and a step the Prom
-		// spelling of which the Loki head parses the same way.
-		params.Set("start", fmt.Sprintf("%d", start.UnixNano()))
-		params.Set("end", fmt.Sprintf("%d", end.UnixNano()))
-		params.Set("step", formatPromStep(sentinel.Step))
-	default:
-		params.Set("start", fmt.Sprintf("%d", start.UnixNano()))
-		params.Set("end", fmt.Sprintf("%d", end.UnixNano()))
-		if sentinel.Step > 0 {
-			params.Set("step", sentinel.Step.String())
-		}
-	}
-
-	req := httptest.NewRequest(http.MethodGet, sentinel.Path+"?"+params.Encode(), nil)
+	path, params := sentinel.Request(start, end)
+	req := httptest.NewRequest(http.MethodGet, path+"?"+params.Encode(), nil)
 	req = req.WithContext(chclient.WithQueryID(req.Context(), queryID))
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
@@ -465,10 +437,6 @@ func runSentinelOnce(t *testing.T, mux *http.ServeMux, sentinel Sentinel, start,
 		t.Logf("%s: HTTP %d body: %s", sentinel.Name, rec.Code, rec.Body.String())
 	}
 	return rec.Code
-}
-
-func formatPromTime(t time.Time) string {
-	return fmt.Sprintf("%.3f", float64(t.UnixNano())/1e9)
 }
 
 // optimizeTableFinal runs OPTIMIZE TABLE ... FINAL on table so background

@@ -47,41 +47,12 @@ func TestLower(t *testing.T) {
 	s := spec.FixtureMetrics()
 	p := parser.NewParser(parser.Options{EnableExperimentalFunctions: true})
 
-	// Fixed start/end used when a fixture's query contains `@ start()`
-	// or `@ end()`. Picking small Unix-epoch values keeps the generated
-	// SQL literals short and deterministic.
-	const (
-		fixtureStartUnix = int64(100)
-		fixtureEndUnix   = int64(500)
-	)
-	start := time.Unix(fixtureStartUnix, 0).UTC()
-	end := time.Unix(fixtureEndUnix, 0).UTC()
-
-	// Every other fixture uses a deterministic instant-eval anchor
-	// just after the seed timestamps (the round-trip fixtures all use
-	// `toDateTime64('2026-01-01 00:00:00', 9)`). One second after that
-	// keeps the seed inside the 5-minute LWR staleness window the
-	// instant-selector lowering applies. This is what gets passed to
-	// LowerAt as both start and end — instant queries have
-	// start == end == eval_ts.
-	instantEval := time.Date(2026, 1, 1, 0, 0, 1, 0, time.UTC)
-
-	// Deterministic range-mode anchor used by fixtures that opt into the
-	// `range_step` section. The window `[2026-01-01 00:00:00, 00:05:00]`
-	// keeps the SQL literals short and the step grid deterministic.
-	rangeStart := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	rangeEnd := rangeStart.Add(5 * time.Minute)
-
-	// rangeWindow is the [start, end] a `range_step:` fixture lowers over: the
-	// deterministic window above, or — when the fixture also carries a
-	// `range_one_instant:` section (body ignored) — the range of the one
-	// instant rangeEnd, a query_range request whose start is its end.
-	rangeWindow := func(c *spec.Case) (time.Time, time.Time) {
-		if hasSection(c, "range_one_instant") {
-			return rangeEnd, rangeEnd
-		}
-		return rangeStart, rangeEnd
-	}
+	// A fixture using `@ start()` / `@ end()` lowers over the fixed
+	// [spec.PromQLAtStart, spec.PromQLAtEnd] window, one with a
+	// `range_step:` section over c.PromQLRangeWindow(), and every other one
+	// at the instant spec.FixtureEvalInstant.
+	start, end := spec.PromQLAtStart, spec.PromQLAtEnd
+	instantEval := spec.FixtureEvalInstant
 
 	// The slice of the corpus this PROCESS owns. With SPEC_SHARD_INDEX /
 	// SPEC_SHARD_COUNT unset — a hand-typed `go test ./internal/promql/`, or
@@ -130,7 +101,7 @@ func TestLower(t *testing.T) {
 			t.Fatalf("fixture %s missing 'query.promql' section", c.Name)
 		}
 		query = strings.TrimSpace(query)
-		if hasSection(c, "range_one_instant") && !hasSection(c, "range_step") {
+		if hasSection(c, spec.SectionRangeOneInstant) && !hasSection(c, "range_step") {
 			t.Fatalf("fixture %s: a range_one_instant section needs the range_step section its range steps by", c.Name)
 		}
 
@@ -202,7 +173,7 @@ func TestLower(t *testing.T) {
 				lowerers := wireNativeStrategies(func(name string) bool {
 					return hasSection(c, name)
 				})
-				from, to := rangeWindow(c)
+				from, to := c.PromQLRangeWindow()
 				plan, err = promql.LowerAtRangeOpts(context.Background(), expr, fixtureSchema, from, to, stepDur,
 					promql.LowerOpts{Lowerers: lowerers})
 			} else if hasAnyNativeStrategyMarker(c) {
@@ -303,7 +274,7 @@ func TestLower(t *testing.T) {
 			if perr != nil {
 				t.Fatalf("fixture %s: parse range_step %q: %v", c.Name, rs, perr)
 			}
-			from, to := rangeWindow(c)
+			from, to := c.PromQLRangeWindow()
 			parityStart, parityEnd, parityStep = from, to, d
 		}
 		spec.RunParity(t, c, spec.ParityEval{Start: parityStart, End: parityEnd, Step: parityStep}, roundTripResult)
