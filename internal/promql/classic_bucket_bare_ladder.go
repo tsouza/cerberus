@@ -427,6 +427,6 @@ func classicBucketBoundLeExpr(bound chplan.Expr) chplan.Expr {
 		chplan.FnIf,
 		&chplan.Binary{Op: chplan.OpEq, Left: bound, Right: &chplan.LitFloat{V: math.Inf(1)}},
 		&chplan.LitString{V: bucketBoundInfLabel},
-		promFixedFloatStringExpr(chplan.CloneExpr(bound)),
+		promFixedFloatBoundStringExpr(chplan.CloneExpr(bound)),
 	)
 }

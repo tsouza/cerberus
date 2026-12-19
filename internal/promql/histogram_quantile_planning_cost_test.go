@@ -201,7 +201,7 @@ func projectionConjunctions(sql string) []int {
 // TestClassicBucketLeRegex_MatchesWithoutTheInvalidUTF8Guard pins that a
 // regex over a classic bucket's `le` matches the formatted bound with no
 // invalid-UTF-8 guard. The bound is Go's 'f' rendering of a Float64
-// (promFixedFloatStringExpr), ASCII by its structure (chsql's
+// (promFixedFloatBoundStringExpr), ASCII by its structure (chsql's
 // asciiByConstruction), so the guard's validity test and its U+FFFD
 // fallback, each a further copy of the rendering, answer nothing the plain
 // match does not. A regex over a stored label keeps the guard: the second

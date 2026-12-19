@@ -146,12 +146,7 @@ func promFixedFloatStringExpr(value chplan.Expr) chplan.Expr {
 		})
 	}
 
-	// The value is bound as toFloat64 of itself, the identity on the Float64
-	// every caller passes, so the rendering is a number's text and nothing
-	// else by its structure alone: chsql then matches a regex against it
-	// with no invalid-UTF-8 guard (chsql's asciiByConstruction).
-	asFloat := call(chplan.FnToFloat64, value)
-	return hqLet(valueParam, asFloat, func(v chplan.Expr) chplan.Expr {
+	return hqLet(valueParam, value, func(v chplan.Expr) chplan.Expr {
 		return hqLet(renderParam, call(chplan.FnToString, v), func(u chplan.Expr) chplan.Expr {
 			negative := func() chplan.Expr { return call(chplan.FnStartsWith, u, str("-")) }
 
@@ -182,4 +177,15 @@ func promFixedFloatStringExpr(value chplan.Expr) chplan.Expr {
 				finite)
 		})
 	})
+}
+
+// promFixedFloatBoundStringExpr is [promFixedFloatStringExpr] of a classic
+// bucket bound, the text of its `le` label. The bound is read as toFloat64
+// of itself, the identity on the Float64 an ExplicitBounds element is, so
+// the rendering is a number's text by its structure alone: chsql matches an
+// `le` regex against it with no invalid-UTF-8 guard (chsql's
+// asciiByConstruction). The other callers format a sample value, which no
+// regex reads before it is a stored label, and pass it as it is.
+func promFixedFloatBoundStringExpr(bound chplan.Expr) chplan.Expr {
+	return promFixedFloatStringExpr(call(chplan.FnToFloat64, bound))
 }

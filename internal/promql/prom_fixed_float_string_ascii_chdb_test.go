@@ -23,9 +23,9 @@ const pffASCIISeed = 4947
 // the special values.
 const pffASCIIRandomValues = 4096
 
-// TestPromFixedFloatStringIsASCII runs the 'f' formatter
-// ([promFixedFloatStringExpr]) over every special Float64 and thousands of
-// random bit patterns in chDB, and pins that each rendering is ASCII and is
+// TestPromFixedFloatStringIsASCII runs the 'f' formatter of a bucket bound
+// ([promFixedFloatBoundStringExpr]) over every special Float64 and
+// thousands of random bit patterns in chDB, and pins that each rendering is ASCII and is
 // Go's strconv.FormatFloat(v, 'f', -1, 64). A regex over a classic bucket's
 // `le` matches this rendering with no invalid-UTF-8 guard, because chsql
 // proves it ASCII from its structure (asciiByConstruction); this is the same
@@ -55,7 +55,7 @@ func TestPromFixedFloatStringIsASCII(t *testing.T) {
 		bits[i] = strconv.FormatUint(math.Float64bits(v), 10)
 	}
 	b := chsql.NewBuilder()
-	if err := b.Expr(promFixedFloatStringExpr(&chplan.FuncCall{
+	if err := b.Expr(promFixedFloatBoundStringExpr(&chplan.FuncCall{
 		Fn: chplan.FnReinterpretAsFloat64, Args: []chplan.Expr{&chplan.BareIdent{Name: "bits"}},
 	})); err != nil {
 		t.Fatalf("emit: %v", err)

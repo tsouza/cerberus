@@ -50,7 +50,7 @@ func classicBucketLeStringExpr(idx, bounds chplan.Expr) chplan.Expr {
 				Right: &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{bounds}},
 			},
 			&chplan.LitString{V: bucketBoundInfLabel},
-			promFixedFloatStringExpr(&chplan.Subscript{Container: bounds, Key: idx}),
+			promFixedFloatBoundStringExpr(&chplan.Subscript{Container: bounds, Key: idx}),
 		},
 	}
 }
