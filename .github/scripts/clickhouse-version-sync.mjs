@@ -106,6 +106,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
+import { parseVersionsYaml, readJustImages } from './lib/clickhouse-pins.mjs';
 
 // repoRoot - .github/scripts/ is two levels under the repo root.
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -151,17 +152,6 @@ function vstr(v) {
 
 function readFile(rel) {
   return readFileSync(join(repoRoot, rel), 'utf8');
-}
-
-// versions.yaml is read with a flat `key: "value"` scanner rather than a YAML
-// dependency (the file is intentionally flat). Returns a string map.
-function parseVersionsYaml(text) {
-  const out = {};
-  for (const line of text.split('\n')) {
-    const m = /^([a-z_]+):\s*"?([^"#\s]+)"?/.exec(line);
-    if (m) out[m[1]] = m[2];
-  }
-  return out;
 }
 
 // The compose image tag, from either the literal form
@@ -465,15 +455,6 @@ const PERF_NIGHTLY_SPLIT_FEATURE = 'move_to_prewhere';
 // alpineImage — the image a perf-nightly leg boots for a server.
 function alpineImage(server) {
   return `clickhouse/clickhouse-server:${server}-alpine`;
-}
-
-// readJustImages — every clickhouse-server image a `NAME := "image"` line
-// of just/common.just pins.
-function readJustImages(text) {
-  const images = new Set();
-  const re = /^[A-Z0-9_]+\s*:=\s*"(clickhouse\/clickhouse-server:[^"]+)"/gm;
-  for (let m; (m = re.exec(text)); ) images.add(m[1]);
-  return images;
 }
 
 // readAnalyzerMandatorySince — the release line chopt.AnalyzerMandatorySince

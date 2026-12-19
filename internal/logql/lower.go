@@ -1800,7 +1800,7 @@ func unpackErrorMarkers(s schema.Logs) chplan.Expr {
 	return &chplan.FuncCall{
 		Fn: chplan.FnIf,
 		Args: []chplan.Expr{
-			&chplan.Binary{Op: chplan.OpAnd, Left: nonEmpty, Right: unreadable},
+			chplan.AllOf(nonEmpty, unreadable),
 			markers,
 			emptyLabelMap(),
 		},
@@ -2037,7 +2037,7 @@ func labelFiltererLower(lf syntax.LabelFilterer, s schema.Logs, labelsExpr chpla
 		pred, mark := durationLabelFilterExpr(v, s, labelsExpr, row.definer())
 		return pred, []labelFilterMark{mark}, nil
 	case *syntax.BytesLabelFilter:
-		pred, mark := bytesLabelFilterExpr(v, s, labelsExpr)
+		pred, mark := bytesLabelFilterExpr(v, s, labelsExpr, row.definer())
 		return pred, []labelFilterMark{mark}, nil
 	case *syntax.IPLabelFilter:
 		// `| addr = ip("...")` / `!= ip("...")` — no marks: reference
@@ -2109,11 +2109,7 @@ func numericLabelFilterExpr(f *syntax.NumericLabelFilter, s schema.Logs, labelsE
 		},
 	}
 	mark := labelFilterMark{
-		cond: &chplan.Binary{
-			Op:    chplan.OpAnd,
-			Left:  exists,
-			Right: notExpr(parse.valid),
-		},
+		cond:    chplan.AllOf(exists, notExpr(parse.valid)),
 		kind:    errLabelFilterKind,
 		details: parse.details,
 	}
@@ -2157,11 +2153,7 @@ func durationLabelFilterExpr(f *syntax.DurationLabelFilter, s schema.Logs, label
 		},
 	}
 	mark := labelFilterMark{
-		cond: &chplan.Binary{
-			Op:    chplan.OpAnd,
-			Left:  exists,
-			Right: notExpr(parse.valid),
-		},
+		cond:    chplan.AllOf(exists, notExpr(parse.valid)),
 		kind:    errLabelFilterKind,
 		details: parse.details,
 	}
@@ -2192,9 +2184,9 @@ func durationLabelFilterExpr(f *syntax.DurationLabelFilter, s schema.Logs, label
 // `f * multiplier` arithmetic rather than CH's `parseReadableSize`,
 // which threw on four shapes humanize accepts and rounded where
 // humanize truncates — see [newBytesParse].
-func bytesLabelFilterExpr(f *syntax.BytesLabelFilter, s schema.Logs, labelsExpr chplan.Expr) (chplan.Expr, labelFilterMark) {
-	access := structuredOrStreamLookupOnMap(s, labelsExpr, f.Name)
-	parse := newBytesParse(access)
+func bytesLabelFilterExpr(f *syntax.BytesLabelFilter, s schema.Logs, labelsExpr chplan.Expr, define defineFunc) (chplan.Expr, labelFilterMark) {
+	access := define("source", structuredOrStreamLookupOnMap(s, labelsExpr, f.Name))
+	parse := newBytesParse(access, define)
 	exists := labelPresenceOnMap(s, labelsExpr, f.Name)
 	pred := &chplan.FuncCall{
 		Fn: chplan.FnMultiIf,
@@ -2209,11 +2201,7 @@ func bytesLabelFilterExpr(f *syntax.BytesLabelFilter, s schema.Logs, labelsExpr 
 		},
 	}
 	mark := labelFilterMark{
-		cond: &chplan.Binary{
-			Op:    chplan.OpAnd,
-			Left:  exists,
-			Right: notExpr(parse.valid),
-		},
+		cond:    chplan.AllOf(exists, notExpr(parse.valid)),
 		kind:    errLabelFilterKind,
 		details: parse.details,
 	}

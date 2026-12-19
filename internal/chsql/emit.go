@@ -228,24 +228,35 @@ func emitStatement(ctx context.Context, n chplan.Node, form statementForm) (*emi
 	// plan that carries no gate at all, which is every PromQL / LogQL plan
 	// and every unbounded TraceQL one.
 	scope := chplan.BindBoundedTraceScope(n)
-	// Pass 1 renders inline and records which sub-statements render more
-	// than once; only when one does, pass 2 re-renders hoisting each of them
-	// into a single CTE (emit_shared_subplan.go).
+	// Pass 1 renders inline and records which sub-statements and scalar
+	// subqueries render more than once; only when one does, pass 2
+	// re-renders hoisting each of them onto the outermost statement once
+	// (emit_shared_subplan.go).
 	var mapCastFree map[chplan.Expr]bool
 	if schemaStrategiesFromCtx(ctx).CanonicalMapTypeCast {
 		mapCastFree = mapTypeCastFree(n)
 	}
-	var repeated map[sharedSubplanKey]bool
+	var (
+		repeated     map[sharedSubplanKey]bool
+		hoistScalars map[scalarKey]bool
+	)
 	for {
 		e := newEmitter(ctx)
 		e.rootPlan = n
 		e.mapCastFree = mapCastFree
-		e.shared = newSharedSubplans(repeated)
+		e.shared = newSharedSubplans(repeated, hoistScalars)
 		if form != fullForm {
 			e.literals = newLiteralTables(form == compactUnprunedForm)
 		}
-		if err := e.emitBound(scope, n); err != nil || repeated != nil || len(e.shared.repeated) == 0 {
+		if err := e.emitBound(scope, n); err != nil || repeated != nil {
 			return e, err
+		}
+		hoistScalars = e.shared.repeatedScalars
+		if len(hoistScalars) > 0 && mayRunUnderLegacyAnalyzer(n) {
+			hoistScalars = map[scalarKey]bool{}
+		}
+		if len(e.shared.repeated) == 0 && len(hoistScalars) == 0 {
+			return e, nil
 		}
 		repeated = e.shared.repeated
 	}

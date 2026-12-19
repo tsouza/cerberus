@@ -860,7 +860,7 @@ func unwrapConversion(u *syntax.UnwrapExpr, source chplan.Expr, define defineFun
 		// counter_delta arrayMap's `if(c < p, c, c - p)` — resolves one
 		// common type, which it could not do against
 		// `parseReadableSize`'s UInt64.
-		parse := newBytesParse(source)
+		parse := newBytesParse(source, define)
 		valid = define("valid", parse.valid)
 		value = &chplan.FuncCall{
 			Fn:   chplan.FnIf,

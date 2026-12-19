@@ -116,7 +116,6 @@ import (
 	"github.com/tsouza/cerberus/internal/chsqltest"
 	"github.com/tsouza/cerberus/internal/optcorpus"
 	"github.com/tsouza/cerberus/internal/preflight"
-	"github.com/tsouza/cerberus/internal/promql"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
 )
@@ -252,11 +251,13 @@ func TestPerfNightlyRealCH(t *testing.T) {
 	// statements resolve unqualified table names against.
 	pipelineConns := map[Deployment]driver.Conn{
 		DeploymentProvisioned:     conn,
+		DeploymentNativeRateOff:   conn,
 		DeploymentStockKey:        stockKeyClient.Conn(),
 		DeploymentStockKeyRenamed: stockKeyRenamedClient.Conn(),
 	}
 	muxes := map[Deployment]*http.ServeMux{
 		DeploymentProvisioned:     nightlyMux(ctx, t, client, perfNightlyDB, schema.DefaultOTelMetrics(), set),
+		DeploymentNativeRateOff:   nightlyMux(ctx, t, client, perfNightlyDB, schema.DefaultOTelMetrics(), nativeRateOffSet(ctx, t, client)),
 		DeploymentStockKey:        nightlyMux(ctx, t, stockKeyClient, stockKeyDB, schema.DefaultOTelMetrics(), set),
 		DeploymentStockKeyRenamed: nightlyMux(ctx, t, stockKeyRenamedClient, stockKeyRenamedDB, stockKeyRenamedMetrics(), set),
 	}
@@ -514,20 +515,8 @@ func TestPerfNightlyRealCH(t *testing.T) {
 // confirm the RIGHT guard fired.
 func runSentinelOnce(t *testing.T, mux *http.ServeMux, sentinel Sentinel, queryID string) (int, string) {
 	t.Helper()
-	start, end, step := sampleWindowStart, sampleWindowEnd, sentinelStep
-	if !sentinel.WindowStart.IsZero() {
-		start, end, step = sentinel.WindowStart, sentinel.WindowEnd, sentinel.Step
-	}
-	params := sentinel.Params(start, end)
-	if start.Equal(end) {
-		params.Set("time", formatPromTime(end))
-	} else {
-		params.Set("start", formatPromTime(start))
-		params.Set("end", formatPromTime(end))
-		params.Set("step", step.String())
-	}
-
-	req := httptest.NewRequest(http.MethodGet, sentinel.Path+"?"+params.Encode(), nil)
+	path, params := sentinel.Request()
+	req := httptest.NewRequest(http.MethodGet, path+"?"+params.Encode(), nil)
 	reqCtx := chclient.WithQueryID(req.Context(), queryID)
 	for name, value := range sentinel.QuerySettings {
 		reqCtx = chclient.WithQuerySetting(reqCtx, name, value)
@@ -538,10 +527,6 @@ func runSentinelOnce(t *testing.T, mux *http.ServeMux, sentinel Sentinel, queryI
 	return rec.Code, rec.Body.String()
 }
 
-func formatPromTime(t time.Time) string {
-	return fmt.Sprintf("%.3f", float64(t.UnixNano())/1e9)
-}
-
 // sampleParquetPath resolves a trimmed sample's path relative to this test
 // file's own package directory, independent of the working directory `go
 // test` is invoked from.
@@ -550,26 +535,25 @@ func sampleParquetPath(t *testing.T, name string) string {
 	return filepath.Join("testdata", "samples", name)
 }
 
-// nightlyClassicHistogramLowerer reads the SAME chopt.FeatureTSGridHistogram
-// decision cmd/cerberus's own boot wiring (nativeRangeLowerers, main.go)
-// makes off the already-resolved set, returning just the one
-// promql.ClassicHistogramWindowLowerer classic_histogram_quantile_by_route
-// needs. The probe-and-resolve itself is chopttest.ResolveEnabledSet's, run
-// once by the caller and shared with the SettingsRules axis, so this lane has
-// exactly one version probe and one resolved set — the same posture a real
-// boot has.
-func nightlyClassicHistogramLowerer(t *testing.T, set chopt.EnabledSet) promql.ClassicHistogramWindowLowerer {
+// nativeRateOffSet is the set a boot resolves under auto with the native rate
+// path pinned off (DeploymentNativeRateOff), against the same server probes
+// the auto set reads.
+func nativeRateOffSet(ctx context.Context, t *testing.T, client *chclient.Client) chopt.EnabledSet {
 	t.Helper()
-	enabled := set.Has(chopt.FeatureTSGridHistogram)
-	t.Logf("ts_grid_histogram enabled=%v", enabled)
-
-	// Matches cmd/cerberus's own nativeRangeLowerers exactly.
-	if enabled {
-		return promql.NativeClassicHistogramWindowLowerer{
-			Fallback: promql.FanoutClassicHistogramWindowLowerer{},
-		}
+	version, err := client.ProbeVersion(ctx)
+	if err != nil {
+		t.Fatalf("probe the server version: %v", err)
 	}
-	return promql.FanoutClassicHistogramWindowLowerer{}
+	set, _, err := chopt.Resolve(chopt.Config{
+		Optimizations: "auto",
+		Mode:          chopt.Enforcing,
+		Capability:    client.ProbeTSGridCapability(ctx),
+		LegacyTSGrid:  chopt.LegacyFlag{Set: true, Value: false},
+	}, version)
+	if err != nil {
+		t.Fatalf("resolve auto with the native rate path off: %v", err)
+	}
+	return set
 }
 
 func startPerfNightlyCH(ctx context.Context, t *testing.T) (*tcclickhouse.ClickHouseContainer, *chclient.Client) {
@@ -728,18 +712,20 @@ func stockKeyRenamedMetrics() schema.Metrics {
 }
 
 // nightlyMux mounts a prom handler on client's database the way cmd/cerberus
-// wires one from the boot-resolved set: the classic-histogram lowering, the
-// per-query settings rules, and the SchemaStrategies the requirements check
+// wires one from the boot-resolved set: the range lowerers, the per-query
+// settings rules, and the SchemaStrategies the requirements check
 // resolves from the deployed tables, with the server facts set decides.
 func nightlyMux(ctx context.Context, t *testing.T, client *chclient.Client, database string, metrics schema.Metrics, set chopt.EnabledSet) *http.ServeMux {
 	t.Helper()
 	handler := prom.New(client, metrics, nil)
 
-	// prom.New's zero-value Lowerers table would leave
-	// chplan.RangeBucketGridNative unreachable whatever the server's
-	// version: promql.RangeLowerers.withDefaults normalises every nil field
-	// to its fan-out impl at the lowering entry (issue #2487).
-	handler.Lowerers.ClassicHistogram = nightlyClassicHistogramLowerer(t, set)
+	// prom.New's zero-value Lowerers table would lower every range function
+	// through its fan-out impl whatever the server's version
+	// (promql.RangeLowerers.withDefaults, issue #2487): the boot wiring's
+	// table (cmd/cerberus nativeRangeLowerers) is the plan production
+	// dispatches, so every sentinel measures it (#4031).
+	handler.Lowerers = choptwire.RangeLowerers(set)
+	t.Logf("ts_grid_histogram enabled=%v", set.Has(chopt.FeatureTSGridHistogram))
 
 	// prom.New leaves Engine.Settings at its zero value, which applies
 	// nothing, so no SettingsRules mechanism would be reachable here

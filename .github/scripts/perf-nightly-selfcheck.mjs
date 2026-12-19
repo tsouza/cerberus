@@ -97,8 +97,9 @@
 //      the matcher's map read first. On 26.6 rate_by_route_matcher_stock_key
 //      measured 296 MB against 40 MB and goes red on its committed ceiling.
 //
-//   5. plural-native-quantile-analyzer-hazard-lost — internal/engine/
-//      plan_shape.go's native-histogram analyzer hazard, blind to the plural
+//   5. plural-native-quantile-analyzer-hazard-lost — the native-histogram
+//      analyzer hazard (internal/chplan/native_histogram_analyzer_hazard.go,
+//      which internal/engine's settings rules read), blind to the plural
 //      chplan.HistogramQuantilesNative node again. histogram_quantiles over
 //      rate() of a native histogram then reaches ClickHouse under the analyzer
 //      the native-histogram analyzer fix turns off, and its statement plans
@@ -257,14 +258,14 @@ export const MUTATIONS = [
     id: 'plural-native-quantile-analyzer-hazard-lost',
     clickhouse: ['25.9'],
     description:
-      "Drop chplan.HistogramQuantilesNative from internal/engine/plan_shape.go's native-histogram analyzer " +
+      'Drop chplan.HistogramQuantilesNative from chplan.NativeHistogramAnalyzerHazard, the native-histogram analyzer ' +
       'hazard, so histogram_quantiles over a native histogram plans under the analyzer the fix turns off. ' +
       'The nightly native_histogram_quantiles_rate sentinel must go red on its planning prong.',
     recipe: 'perf-nightly-integration',
-    file: 'internal/engine/plan_shape.go',
+    file: 'internal/chplan/native_histogram_analyzer_hazard.go',
     sentinels: ['native_histogram_quantiles_rate'],
-    find: 'case *chplan.HistogramQuantileNative, *chplan.HistogramQuantilesNative, *chplan.HistogramProjection:\n',
-    replace: 'case *chplan.HistogramQuantileNative, *chplan.HistogramProjection:\n',
+    find: 'case *HistogramQuantileNative, *HistogramQuantilesNative, *HistogramProjection:\n',
+    replace: 'case *HistogramQuantileNative, *HistogramProjection:\n',
   },
 ];
 

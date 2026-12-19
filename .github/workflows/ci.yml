@@ -744,6 +744,17 @@ jobs:
       - name: perf-nightly-step-summary self-test
         run: node .github/scripts/run-node-tests.mjs .github/scripts/perf-nightly-step-summary.test.mjs
 
+      # The latency gate's plan, build and report steps and perf-nightly's
+      # measure_ref switch run only in their own lanes (a dispatch, or the
+      # report-only gate whose verdicts no check reads), so their suites run
+      # here, on the pull request that edits them.
+      - name: latency-gate and perf-nightly measure_ref self-tests
+        run: |
+          node .github/scripts/run-node-tests.mjs .github/scripts/latency-gate-plan.test.mjs
+          node .github/scripts/run-node-tests.mjs .github/scripts/latency-gate-build.test.mjs
+          node .github/scripts/run-node-tests.mjs .github/scripts/latency-gate-report.test.mjs
+          node .github/scripts/run-node-tests.mjs .github/scripts/perf-nightly-measure-ref.test.mjs
+
   # `forbid-skip` is the GA test-discipline gate. The maintainer's
   # NON-NEGOTIABLE rule is "no t.Skip in test files — fix the bug, do
   # not skip." Greps `*_test.go` for `t.Skip` / `t.Skipf` / `t.SkipNow`

@@ -177,21 +177,24 @@ const bytesUnitPrefixLetters = "kmgtpe"
 const bytesTooLargeThreshold = 18446744073709551616.0
 
 // newBytesParse builds the parse expressions for one label access,
-// replicating humanize.ParseBytes in CH function calls.
-func newBytesParse(raw chplan.Expr) bytesParse {
+// replicating humanize.ParseBytes in CH function calls, naming each
+// intermediate value whose readers would otherwise repeat a long
+// expression through define (see [defineFunc]): the comma-stripped number,
+// and the unit, which the unit table's multiIf chains read about forty times.
+func newBytesParse(raw chplan.Expr, define defineFunc) bytesParse {
 	// number = the leading [0-9.,] run; numStripped = that run with
 	// commas removed (humanize's `strings.Replace(num, ",", "", -1)`).
 	number := &chplan.FuncCall{
 		Fn:   chplan.FnRegexExtractFirst,
 		Args: []chplan.Expr{raw, &chplan.LitString{V: bytesNumberRe}},
 	}
-	numStripped := &chplan.FuncCall{
+	numStripped := define("number", &chplan.FuncCall{
 		Fn:   chplan.FnReplaceAll,
 		Args: []chplan.Expr{number, &chplan.LitString{V: ","}, &chplan.LitString{V: ""}},
-	}
+	})
 	// rest = the suffix after the number run, lowercased and
 	// whitespace-trimmed — humanize's `strings.ToLower(strings.TrimSpace(...))`.
-	rest := &chplan.FuncCall{
+	rest := define("unit", &chplan.FuncCall{
 		Fn: chplan.FnRegexReplaceAll,
 		Args: []chplan.Expr{
 			&chplan.FuncCall{
@@ -210,7 +213,8 @@ func newBytesParse(raw chplan.Expr) bytesParse {
 			&chplan.LitString{V: `^\s+|\s+$`},
 			&chplan.LitString{V: ""},
 		},
-	}
+	})
+	unit := newBytesUnit(rest)
 	numberValid := &chplan.FuncCall{
 		Fn: chplan.FnIsNotNull,
 		Args: []chplan.Expr{
@@ -243,13 +247,13 @@ func newBytesParse(raw chplan.Expr) bytesParse {
 			Args: []chplan.Expr{numStripped, &chplan.LitString{V: `^0*$`}},
 		},
 	}
-	useExact := &chplan.Binary{Op: chplan.OpAnd, Left: isWholeNumber, Right: numFitsUInt64}
+	useExact := chplan.AllOf(isWholeNumber, numFitsUInt64)
 
-	multiplierExact, overflowThresholdExact := bytesExactMultiplierAndOverflowThreshold(rest)
+	multiplierExact, overflowThresholdExact := bytesExactMultiplierAndOverflowThreshold(unit)
 	exactValue := &chplan.Binary{Op: chplan.OpMul, Left: numExact, Right: multiplierExact}
 	overflowExact := &chplan.Binary{Op: chplan.OpGt, Left: numExact, Right: overflowThresholdExact}
 
-	scaled := bytesScaledExpr(numStripped, rest)
+	scaled := bytesScaledExpr(numStripped, unit)
 	inRange := &chplan.FuncCall{
 		Fn: chplan.FnIf,
 		Args: []chplan.Expr{
@@ -258,14 +262,10 @@ func newBytesParse(raw chplan.Expr) bytesParse {
 			&chplan.Binary{Op: chplan.OpLt, Left: scaled, Right: &chplan.LitFloat{V: bytesTooLargeThreshold}},
 		},
 	}
-	valid := &chplan.Binary{
-		Op:   chplan.OpAnd,
-		Left: &chplan.Binary{Op: chplan.OpAnd, Left: numberValid, Right: unitValid},
-		// The overflow bound is humanize's THIRD rejection, and it is
-		// reached only once the number and the unit have both been
-		// accepted — mirroring the order of ParseBytes's own returns.
-		Right: inRange,
-	}
+	// The overflow bound is humanize's THIRD rejection, and it is reached
+	// only once the number and the unit have both been accepted —
+	// mirroring the order of ParseBytes's own returns.
+	valid := chplan.AllOf(numberValid, unitValid, inRange)
 	// value: humanize's `uint64(f)`, i.e. truncation toward zero, taken
 	// through the exact-integer path when it applies (see `useExact`
 	// above) and through the float64 multiply otherwise — matching
@@ -308,6 +308,32 @@ func newBytesParse(raw chplan.Expr) bytesParse {
 	return bytesParse{raw: raw, valid: valid, value: value, details: details}
 }
 
+// bytesUnit is the unit a bytes parse reads its multiplier off: its first
+// letter, the SI prefix ([bytesUnitPrefixLetters]), and whether its second
+// letter is the `i` that makes the prefix binary.
+type bytesUnit struct {
+	head, binary chplan.Expr
+}
+
+// newBytesUnit splits the unit rest into the [bytesUnit] the multipliers
+// read.
+func newBytesUnit(rest chplan.Expr) bytesUnit {
+	return bytesUnit{
+		head: &chplan.FuncCall{
+			Fn:   chplan.FnSubstring,
+			Args: []chplan.Expr{rest, &chplan.LitInt{V: 1}, &chplan.LitInt{V: 1}},
+		},
+		binary: &chplan.Binary{
+			Op: chplan.OpEq,
+			Left: &chplan.FuncCall{
+				Fn:   chplan.FnSubstring,
+				Args: []chplan.Expr{rest, &chplan.LitInt{V: 2}, &chplan.LitInt{V: 1}},
+			},
+			Right: &chplan.LitString{V: "i"},
+		},
+	}
+}
+
 // bytesScaledExpr is humanize's `f *= float64(m)`: the comma-stripped
 // number multiplied by the multiplier its unit names.
 //
@@ -321,24 +347,12 @@ func newBytesParse(raw chplan.Expr) bytesParse {
 // This expression is only meaningful for a unit [bytesUnitRe] admits;
 // for anything else the exponent falls through to 0, and the caller
 // gates on `valid` before reading it.
-func bytesScaledExpr(numStripped, rest chplan.Expr) chplan.Expr {
-	head := &chplan.FuncCall{
-		Fn:   chplan.FnSubstring,
-		Args: []chplan.Expr{rest, &chplan.LitInt{V: 1}, &chplan.LitInt{V: 1}},
-	}
-	isBinary := &chplan.Binary{
-		Op: chplan.OpEq,
-		Left: &chplan.FuncCall{
-			Fn:   chplan.FnSubstring,
-			Args: []chplan.Expr{rest, &chplan.LitInt{V: 2}, &chplan.LitInt{V: 1}},
-		},
-		Right: &chplan.LitString{V: "i"},
-	}
+func bytesScaledExpr(numStripped chplan.Expr, unit bytesUnit) chplan.Expr {
 	expArgs := make([]chplan.Expr, 0, 2*len(bytesUnitPrefixLetters)+1)
 	for i, letter := range bytesUnitPrefixLetters {
 		expArgs = append(
 			expArgs,
-			&chplan.Binary{Op: chplan.OpEq, Left: head, Right: &chplan.LitString{V: string(letter)}},
+			&chplan.Binary{Op: chplan.OpEq, Left: unit.head, Right: &chplan.LitString{V: string(letter)}},
 			&chplan.LitInt{V: int64(i + 1)},
 		)
 	}
@@ -348,7 +362,7 @@ func bytesScaledExpr(numStripped, rest chplan.Expr) chplan.Expr {
 	base := &chplan.FuncCall{
 		Fn: chplan.FnIf,
 		Args: []chplan.Expr{
-			isBinary,
+			unit.binary,
 			&chplan.LitInt{V: bytesBinaryUnitBase},
 			&chplan.LitInt{V: bytesDecimalUnitBase},
 		},
@@ -366,35 +380,22 @@ func bytesScaledExpr(numStripped, rest chplan.Expr) chplan.Expr {
 // scale without overflowing UInt64 (`bits.Mul64`'s own overflow check,
 // restated as `numExact > threshold` so the caller never has to divide
 // at query time). Both are literals per unit, computed once in Go.
-func bytesExactMultiplierAndOverflowThreshold(rest chplan.Expr) (multiplier, overflowThreshold chplan.Expr) {
-	head := &chplan.FuncCall{
-		Fn:   chplan.FnSubstring,
-		Args: []chplan.Expr{rest, &chplan.LitInt{V: 1}, &chplan.LitInt{V: 1}},
-	}
-	isBinary := &chplan.Binary{
-		Op: chplan.OpEq,
-		Left: &chplan.FuncCall{
-			Fn:   chplan.FnSubstring,
-			Args: []chplan.Expr{rest, &chplan.LitInt{V: 2}, &chplan.LitInt{V: 1}},
-		},
-		Right: &chplan.LitString{V: "i"},
-	}
-
+func bytesExactMultiplierAndOverflowThreshold(unit bytesUnit) (multiplier, overflowThreshold chplan.Expr) {
 	multArgs := make([]chplan.Expr, 0, 2*len(bytesUnitPrefixLetters)+1)
 	thresholdArgs := make([]chplan.Expr, 0, 2*len(bytesUnitPrefixLetters)+1)
 	for i, letter := range bytesUnitPrefixLetters {
 		exp := i + 1
 		decMult := uint64PowLit(bytesDecimalUnitBase, exp)
 		binMult := uint64PowLit(bytesBinaryUnitBase, exp)
-		cond := &chplan.Binary{Op: chplan.OpEq, Left: head, Right: &chplan.LitString{V: string(letter)}}
+		cond := &chplan.Binary{Op: chplan.OpEq, Left: unit.head, Right: &chplan.LitString{V: string(letter)}}
 		multArgs = append(multArgs, cond, &chplan.FuncCall{
 			Fn:   chplan.FnIf,
-			Args: []chplan.Expr{isBinary, binMult, decMult},
+			Args: []chplan.Expr{unit.binary, binMult, decMult},
 		})
 		thresholdArgs = append(thresholdArgs, cond, &chplan.FuncCall{
 			Fn: chplan.FnIf,
 			Args: []chplan.Expr{
-				isBinary,
+				unit.binary,
 				uint64Lit(math.MaxUint64 / pow(bytesBinaryUnitBase, exp)),
 				uint64Lit(math.MaxUint64 / pow(bytesDecimalUnitBase, exp)),
 			},

@@ -344,7 +344,7 @@ func bucketGridGroupCountGuardFrag(probeCount *QueryBuilder, numAnchors, maxRows
 	return Eq(
 		Call(
 			"throwIf",
-			Gt(Mul(Subquery(probeCount), InlineLit(numAnchors)), InlineLit(maxRows)),
+			Gt(Mul(ScalarSubquery(probeCount), InlineLit(numAnchors)), InlineLit(maxRows)),
 			InlineLit(message),
 		),
 		InlineLit(int64(0)),
@@ -760,20 +760,13 @@ const RangeBucketGridNativeDensityBudgetMessage = "classic-histogram native rate
 // at all — strictly cheaper than either axis1's probe or Level 0's own
 // unnest.
 //
-// rawRowsProbe and maxWidthProbe below are two SEPARATE
-// `NewQuery().From(inputSource)` probes rather than one combined
-// `count()` + `max(length(...))` SELECT — considered and set aside: a
-// single combined probe would need `bucketGridDensityGuardFrag` to pull
-// two scalar values out of ONE `Subquery(...)` Frag (e.g. via
-// `tupleElement(...)`), and that Frag would then itself need to be
-// referenced TWICE (once per tupleElement call) to extract both — which,
-// per this file's own splicing model (see [QueryBuilder.With]'s doc: a
-// relational reference is inlined, and re-evaluated, at every use), reads
-// inputSource just as many times as keeping the two probes separate does.
-// There is no CTE-style single-materialization primitive in this codebase
-// that would make the combined form cheaper, so the two probes stay
-// separate rather than trade this doc's accuracy for a change that would
-// not actually reduce reads.
+// rawRowsProbe and maxWidthProbe below are two `NewQuery().From(inputSource)`
+// probes, each a [ScalarSubquery]. The guard reads the width probe five
+// times and the others twice. Outside a plan that may run under the legacy
+// analyzer, the statement binds each probe once on its outermost statement
+// ([sharedSubplans.scalarRef]), so ClickHouse analyses each once; inside
+// one, every read stays inline. Either way ClickHouse computes each probe's
+// value once.
 func bucketGridDensityBoundedSourceFrag(
 	source, groupsSource Frag, keyCols []Frag,
 	inputSource Frag, tsCol, boundsCol string, start, end time.Time, offsetNS, rangeNS int64,
@@ -816,9 +809,9 @@ func bucketGridDensityBoundedSourceFrag(
 // cardinality). Only the NEW rawRows/width quantities this guard
 // introduces are clamped — see this file's "Overflow safety" doc.
 func bucketGridDensityGuardFrag(groupsProbe, rawRowsProbe, maxWidthProbe *QueryBuilder, numAnchors, maxUnits int64, message string) Frag {
-	groupsXAnchors := Mul(Subquery(groupsProbe), InlineLit(numAnchors))
-	clampedRows := Call("least", Subquery(rawRowsProbe), InlineLit(int64(maxRangeBucketGridNativeDensityClampedRows)))
-	clampedWidth := Call("least", Subquery(maxWidthProbe), InlineLit(int64(maxRangeBucketGridNativeDensityClampedWidth)))
+	groupsXAnchors := Mul(ScalarSubquery(groupsProbe), InlineLit(numAnchors))
+	clampedRows := Call("least", ScalarSubquery(rawRowsProbe), InlineLit(int64(maxRangeBucketGridNativeDensityClampedRows)))
+	clampedWidth := Call("least", ScalarSubquery(maxWidthProbe), InlineLit(int64(maxRangeBucketGridNativeDensityClampedWidth)))
 	marginal := Mul(clampedRows, Mul(clampedWidth, clampedWidth))
 	cost := Add(groupsXAnchors, marginal)
 	return Eq(
@@ -846,9 +839,12 @@ func bucketGridDensityGuardFrag(groupsProbe, rawRowsProbe, maxWidthProbe *QueryB
 // Cost is free. ClickHouse evaluates a scalar subquery during analysis and
 // substitutes it as a literal, so naming the same probes again here does not
 // re-run them — verified against a real engine, where the entire concat folds
-// to a constant string before execution. The message stays a suffix of its
-// caller's constant so internal/engine's route-outcome classifier, which
-// matches guard messages by containment, is unaffected.
+// to a constant string before execution. Outside a plan that may run under
+// the legacy analyzer the statement also binds each probe once
+// ([ScalarSubquery]), so naming it again is not analysed again either. The
+// message stays a suffix of its caller's constant so internal/engine's
+// route-outcome classifier, which matches guard messages by containment, is
+// unaffected.
 func guardOverageMessageFrag(message string, cost, width Frag, numAnchors, maxUnits int64) Frag {
 	return Call(
 		"concat",
