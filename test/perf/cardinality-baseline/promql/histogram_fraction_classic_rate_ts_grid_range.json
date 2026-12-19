@@ -1,11 +1,11 @@
 {
   "fixture": "promql/histogram_fraction_classic_rate_ts_grid_range",
-  "fan_factor": null,
-  "scan_rows": 12,
-  "peak_intermediate": 12,
+  "fan_factor": 2.8,
+  "scan_rows": 80,
+  "peak_intermediate": 224,
   "has_cross_join": false,
   "has_array_join": true,
   "has_recursive_cte": false,
   "max_recursion_depth": 0,
-  "uncountable_levels": 1
+  "uncountable_levels": 0
 }
