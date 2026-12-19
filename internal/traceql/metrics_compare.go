@@ -48,6 +48,9 @@ const (
 	rootNameAlias     = "__root_name"
 	rootServiceAlias  = "__root_service_name"
 	compareNilLiteral = "nil"
+	// wellKnownKeyParam is the lambda parameter a well-known attribute's
+	// key binds to.
+	wellKnownKeyParam = "wk"
 )
 
 // arrayZip produces 1-based (key, value) tuples; tupleElement indexes them.
@@ -282,24 +285,30 @@ func compareAttrPairsExpr(s schema.Traces) chplan.Expr {
 
 	// Well-known dedicated attributes: present map entries surface
 	// verbatim, absent ones as the literal "nil" (reference Tempo's
-	// null-cell contract — see wellKnownResourceAttrs).
-	wellKnown := func(mapCol, scopePrefix string, keys []string) []chplan.Expr {
-		out := make([]chplan.Expr, 0, len(keys))
-		for _, k := range keys {
-			out = append(out, pair(
-				scopePrefix+k,
-				call(
-					chplan.FnIf,
-					call(chplan.FnMapContainsKey, col(mapCol), lit(k)),
-					&chplan.MapAccess{Map: col(mapCol), Key: lit(k)},
-					lit(compareNilLiteral),
-				),
-			))
+	// null-cell contract — see wellKnownResourceAttrs). One arrayMap over
+	// the keys per map; a JSON-strategy column renders it one key at a
+	// time (chsql's jsonKeyUnrolled).
+	wellKnown := func(mapCol, scopePrefix string, keys []string) chplan.Expr {
+		key := &chplan.BareIdent{Name: wellKnownKeyParam}
+		names := make([]chplan.Expr, len(keys))
+		for i, k := range keys {
+			names[i] = lit(k)
 		}
-		return out
+		return call(
+			chplan.FnArrayMap,
+			&chplan.Lambda{Params: []string{wellKnownKeyParam}, Body: call(
+				chplan.FnTuple,
+				call(chplan.FnConcat, lit(scopePrefix), key),
+				call(chplan.FnToString, call(
+					chplan.FnIf,
+					call(chplan.FnMapContainsKey, col(mapCol), key),
+					&chplan.MapAccess{Map: col(mapCol), Key: key},
+					lit(compareNilLiteral),
+				)),
+			)},
+			call(chplan.FnArray, names...),
+		)
 	}
-	fixed = append(fixed, wellKnown(s.ResourceAttributesColumn, "resource.", wellKnownResourceAttrs)...)
-	fixed = append(fixed, wellKnown(s.AttributesColumn, "span.", wellKnownSpanAttrs)...)
 
 	// Generic map attributes: scope-prefix every (key, value) entry that
 	// is NOT carried by a well-known dedicated column above.
@@ -332,6 +341,8 @@ func compareAttrPairsExpr(s schema.Traces) chplan.Expr {
 	return call(
 		chplan.FnArrayConcat,
 		call(chplan.FnArray, fixed...),
+		wellKnown(s.ResourceAttributesColumn, "resource.", wellKnownResourceAttrs),
+		wellKnown(s.AttributesColumn, "span.", wellKnownSpanAttrs),
 		generic(s.ResourceAttributesColumn, "resource.", wellKnownResourceAttrs),
 		generic(s.AttributesColumn, "span.", wellKnownSpanAttrs),
 	)

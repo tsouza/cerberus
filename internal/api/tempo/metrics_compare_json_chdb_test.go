@@ -114,9 +114,9 @@ func TestTraceQL_JSONAttrStrategy_CompareGenericFanOut_ChDB(t *testing.T) {
 	strategies := chsql.AttrStrategies{"SpanAttributes": chsql.AttrStrategyJSON}
 
 	mapSrv := compareServer(t, c, mapTable, "Map(String, String)",
-		"map('custom_tag', 'checkout')", "map()", nil)
+		"map('custom_tag', 'checkout', 'http.method', 'GET')", "map()", nil)
 	jsonSrv := compareServer(t, c, jsonTable, "JSON",
-		`'{"custom_tag":"checkout"}'`, `'{}'`, strategies)
+		`'{"custom_tag":"checkout","http":{"method":"GET"}}'`, `'{}'`, strategies)
 
 	start := time.Date(2026, 5, 12, 10, 0, 0, 0, time.UTC)
 	end := time.Date(2026, 5, 12, 10, 3, 0, 0, time.UTC)
@@ -126,8 +126,8 @@ func TestTraceQL_JSONAttrStrategy_CompareGenericFanOut_ChDB(t *testing.T) {
 		"step":  "180s",
 	}
 
-	mapGot := customTagSeries(t, mapSrv, metricsQueryRangeURL(mapSrv.URL, `{} | compare({status = error}, 10)`, params))
-	jsonGot := customTagSeries(t, jsonSrv, metricsQueryRangeURL(jsonSrv.URL, `{} | compare({status = error}, 10)`, params))
+	mapGot := attrSeries(t, mapSrv, metricsQueryRangeURL(mapSrv.URL, `{} | compare({status = error}, 10)`, params), "span.custom_tag")
+	jsonGot := attrSeries(t, jsonSrv, metricsQueryRangeURL(jsonSrv.URL, `{} | compare({status = error}, 10)`, params), "span.custom_tag")
 
 	want := map[string]float64{
 		"selection:checkout": 1,
@@ -142,11 +142,39 @@ func TestTraceQL_JSONAttrStrategy_CompareGenericFanOut_ChDB(t *testing.T) {
 	}
 }
 
-// customTagSeries issues the compare() query and returns, for every series
-// carrying a "span.custom_tag" label, a "<meta>:<value>" -> total-count map
+// TestTraceQL_JSONAttrStrategy_CompareWellKnown_ChDB is the same comparison
+// for a well-known span attribute, span.http.method: a span carrying it
+// reads its value, a span without it reads "nil". The well-known attributes
+// are folded into one arrayMap over their keys, which a JSON column renders
+// key by key (chsql's jsonKeyUnrolled), so both column types must agree.
+func TestTraceQL_JSONAttrStrategy_CompareWellKnown_ChDB(t *testing.T) {
+	c := chclienttest.NewChDB(t)
+	const mapTable, jsonTable = "attr_strategy_compare_wk_map", "attr_strategy_compare_wk_json"
+	strategies := chsql.AttrStrategies{"SpanAttributes": chsql.AttrStrategyJSON}
+	mapSrv := compareServer(t, c, mapTable, "Map(String, String)",
+		"map('custom_tag', 'checkout', 'http.method', 'GET')", "map()", nil)
+	jsonSrv := compareServer(t, c, jsonTable, "JSON",
+		`'{"custom_tag":"checkout","http":{"method":"GET"}}'`, `'{}'`, strategies)
+
+	params := map[string]string{
+		"start": fmt.Sprintf("%d", time.Date(2026, 5, 12, 10, 0, 0, 0, time.UTC).Unix()),
+		"end":   fmt.Sprintf("%d", time.Date(2026, 5, 12, 10, 3, 0, 0, time.UTC).Unix()),
+		"step":  "180s",
+	}
+	const q = `{} | compare({status = error}, 10)`
+	want := map[string]float64{"selection:GET": 1, "baseline:GET": 1, "baseline:nil": 1}
+	for name, srv := range map[string]*httptest.Server{"Map": mapSrv, "JSON": jsonSrv} {
+		if got := attrSeries(t, srv, metricsQueryRangeURL(srv.URL, q, params), "span.http.method"); !floatMapEq(got, want) {
+			t.Errorf("%s compare() span.http.method series = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// attrSeries issues the compare() query and returns, for every value series
+// carrying the attribute label key, a "<meta>:<value>" -> total-count map
 // (summed across the zero-filled grid) — the shape the test compares
 // between the Map and JSON variants.
-func customTagSeries(t *testing.T, srv *httptest.Server, u string) map[string]float64 {
+func attrSeries(t *testing.T, srv *httptest.Server, u, key string) map[string]float64 {
 	t.Helper()
 	resp, err := http.Get(u)
 	if err != nil {
@@ -163,17 +191,17 @@ func customTagSeries(t *testing.T, srv *httptest.Server, u string) map[string]fl
 	got := map[string]float64{}
 	for _, s := range out.Series {
 		var meta, attrVal string
-		hasCustomTag := false
+		hasAttr := false
 		for _, l := range s.Labels {
 			switch l.Key {
 			case "__meta_type":
 				meta = l.Value
-			case "span.custom_tag":
-				hasCustomTag = true
+			case key:
+				hasAttr = true
 				attrVal = l.Value
 			}
 		}
-		if !hasCustomTag || (meta != "selection" && meta != "baseline") {
+		if !hasAttr || (meta != "selection" && meta != "baseline") {
 			continue
 		}
 		var total float64
