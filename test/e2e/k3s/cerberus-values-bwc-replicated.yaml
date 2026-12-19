@@ -99,7 +99,8 @@ chOptimizations: >-
   exp_histogram_two_level,query_log_union,move_to_prewhere,
   canonical_map_type_cast,histogram_adaptive_aggregator_off,merge_plan_filters,
   classic_bucket_layout_two_level,
-  search_drain_scalar_traces,search_drain_trace_bounds
+  search_drain_scalar_traces,search_drain_trace_bounds,
+  vector_join_analyzer_rewrites_off
 
 schema:
   ttl: "7d"

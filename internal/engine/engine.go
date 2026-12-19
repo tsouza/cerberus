@@ -482,6 +482,12 @@ func applySharedQuerySettings(ctx context.Context, f planShapeFacts, memCap int6
 	// series row are freed row-by-row instead of retained across an entire
 	// vectorized block (cerberus issue #3046).
 	ctx = applySortedSlabOverTimeMemoryBound(ctx, f)
+	// Vector-vector joins only, on ClickHouse 25.2+ where both settings
+	// exist: switch off the analyzer's AND-chain and common-expression
+	// rewrites, which re-hash a whole operand subquery for every comparison
+	// and disjunct of the join's ON clause and the WHERE above it, and add
+	// nothing on these plans (#4925).
+	ctx = applyVectorJoinAnalyzerRewritesOff(ctx, f, rules.VectorJoinAnalyzerRewritesOff)
 	// Windowed exponential-histogram plans only, and only when the
 	// exp_histogram_two_level feature resolved in: force ClickHouse's
 	// aggregator to its two-level table so the array stages above the
