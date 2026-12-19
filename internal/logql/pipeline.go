@@ -314,8 +314,11 @@ func lowerLabelFormat(formats []syntax.LabelFmt, row pipelineRow, lc lowerCtx, d
 		}
 		cur.labels = define(fmt.Sprintf("fmt%d", j), labels)
 		if cur.s.AttributesColumn != "" {
-			metadata := define(fmt.Sprintf("fmt%d_md", j), mapWithout(&chplan.ColumnRef{Name: cur.s.AttributesColumn}, removed))
-			cur.s.AttributesColumn = metadata.(*chplan.ColumnRef).Name
+			metadata, ok := define(fmt.Sprintf("fmt%d_md", j), mapWithout(&chplan.ColumnRef{Name: cur.s.AttributesColumn}, removed)).(*chplan.ColumnRef)
+			if !ok {
+				return stageResult{}, fmt.Errorf("logql: `| label_format` structured metadata after format %d is not a column", j)
+			}
+			cur.s.AttributesColumn = metadata.Name
 			metadataChanged = true
 		}
 	}

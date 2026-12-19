@@ -168,7 +168,7 @@ func TestJSONExtractStringExpr_CapHintMutantKilled(t *testing.T) {
 			return capmutant.Eval(t, []int{segments, 1}, ops)
 		},
 		Observe: func(t *testing.T) (int, int) {
-			expr, err := jsonExtractStringExpr(s, path)
+			expr, err := jsonExtractStringExpr(&chplan.ColumnRef{Name: s.BodyColumn}, path)
 			if err != nil {
 				t.Fatalf("jsonExtractStringExpr(%q): %v", path, err)
 			}

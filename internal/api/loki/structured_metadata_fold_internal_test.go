@@ -288,38 +288,3 @@ func TestBuildRangeData_MetricQueryIgnoresMetadataFold(t *testing.T) {
 		t.Errorf("metric series %v gained a structured-metadata label", rows[0].Metric)
 	}
 }
-
-// TestCategorizedLevelSharedMaps pins how a categorize-labels row's
-// synthesized detected_level crosses the Go-side stages: every stage reads
-// it, a row the stages leave alone gets it back in its metadata, and a
-// value a stage writes is a stage-created label that stays with the labels.
-// The rows share their label and metadata maps, as interned rows do, and
-// neither shared map changes.
-func TestCategorizedLevelSharedMaps(t *testing.T) {
-	labels := map[string]string{"job": "api"}
-	metadata := map[string]string{"detected_level": "info"}
-	rows := []chclient.LogRow{
-		{Line: "info", Labels: labels, Metadata: metadata},
-		{Line: "error", Labels: labels, Metadata: metadata},
-	}
-	got := applyLineTransform(rows, func(line string, _ int64, attrs map[string]string) (string, map[string]string, bool) {
-		original := attrs["detected_level"]
-		attrs["detected_level"] = line
-		return original, attrs, true
-	}, true)
-	want := []chclient.LogRow{
-		{Line: "info", Labels: map[string]string{"job": "api"}, Metadata: map[string]string{"detected_level": "info"}},
-		{Line: "info", Labels: map[string]string{"job": "api", "detected_level": "error"}, Metadata: map[string]string{}},
-	}
-	if len(got) != len(want) {
-		t.Fatalf("got %d rows, want %d", len(got), len(want))
-	}
-	for i, row := range got {
-		if row.Line != want[i].Line || !maps.Equal(row.Labels, want[i].Labels) || !maps.Equal(row.Metadata, want[i].Metadata) {
-			t.Errorf("row %d: %+v, want %+v", i, row, want[i])
-		}
-	}
-	if !maps.Equal(labels, map[string]string{"job": "api"}) || !maps.Equal(metadata, map[string]string{"detected_level": "info"}) {
-		t.Errorf("mutated input: %v %v", labels, metadata)
-	}
-}

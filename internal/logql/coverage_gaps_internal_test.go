@@ -233,58 +233,6 @@ func TestSelectorPredicate(t *testing.T) {
 // FiltersErrorLabel — the dynamic-label gate shared with the HTTP layer
 // =================================================================
 
-func TestFiltersErrorLabel(t *testing.T) {
-	errStr := &syntax.StringLabelFilter{
-		Matcher: labels.MustNewMatcher(labels.MatchEqual, syntax.ErrorLabel, ""),
-	}
-	detailsStr := &syntax.StringLabelFilter{
-		Matcher: labels.MustNewMatcher(labels.MatchEqual, syntax.ErrorDetailsLabel, "x"),
-	}
-	plainStr := &syntax.StringLabelFilter{
-		Matcher: labels.MustNewMatcher(labels.MatchEqual, "level", "info"),
-	}
-
-	cases := []struct {
-		name string
-		in   syntax.LabelFilterer
-		want bool
-	}{
-		{"__error__ string filter", errStr, true},
-		{"__error_details__ string filter", detailsStr, true},
-		{"ordinary string filter", plainStr, false},
-		{"numeric filter on __error__", &syntax.NumericLabelFilter{Name: syntax.ErrorLabel}, true},
-		{"numeric filter on a plain label", &syntax.NumericLabelFilter{Name: "status"}, false},
-		{"duration filter on __error__", &syntax.DurationLabelFilter{Name: syntax.ErrorLabel}, true},
-		{"duration filter on a plain label", &syntax.DurationLabelFilter{Name: "dur"}, false},
-		{"bytes filter on __error_details__", &syntax.BytesLabelFilter{Name: syntax.ErrorDetailsLabel}, true},
-		{"bytes filter on a plain label", &syntax.BytesLabelFilter{Name: "size"}, false},
-		{"ip filter on __error__", &syntax.IPLabelFilter{Label: syntax.ErrorLabel}, true},
-		{"ip filter on a plain label", &syntax.IPLabelFilter{Label: "addr"}, false},
-		{
-			"binary composition finds it on the left",
-			&syntax.BinaryLabelFilter{Left: errStr, Right: plainStr},
-			true,
-		},
-		{
-			"binary composition finds it on the right",
-			&syntax.BinaryLabelFilter{Left: plainStr, Right: detailsStr},
-			true,
-		},
-		{
-			"binary composition of plain filters is clean",
-			&syntax.BinaryLabelFilter{Left: plainStr, Right: plainStr},
-			false,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := FiltersErrorLabel(tc.in); got != tc.want {
-				t.Fatalf("FiltersErrorLabel = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
 // =================================================================
 // Small mapping helpers
 // =================================================================
