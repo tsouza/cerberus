@@ -760,16 +760,13 @@ const RangeBucketGridNativeDensityBudgetMessage = "classic-histogram native rate
 // at all — strictly cheaper than either axis1's probe or Level 0's own
 // unnest.
 //
-// rawRowsProbe and maxWidthProbe below are two SEPARATE
-// `NewQuery().From(inputSource)` probes rather than one combined
-// `count()` + `max(length(...))` SELECT — considered and set aside: a
-// single combined probe would need `bucketGridDensityGuardFrag` to pull
-// two scalar values out of ONE scalar subquery (e.g. via
-// `tupleElement(...)`), which reads inputSource once either way. Each
-// probe is a [ScalarSubquery]: the guard reads the width probe five times
-// and the others twice, and the statement binds each once on its outermost
-// statement ([sharedSubplans.scalarRef]), so ClickHouse analyses and
-// computes each once.
+// rawRowsProbe and maxWidthProbe below are two `NewQuery().From(inputSource)`
+// probes, each a [ScalarSubquery]. The guard reads the width probe five
+// times and the others twice. Outside a plan that may run under the legacy
+// analyzer, the statement binds each probe once on its outermost statement
+// ([sharedSubplans.scalarRef]), so ClickHouse analyses each once; inside
+// one, every read stays inline. Either way ClickHouse computes each probe's
+// value once.
 func bucketGridDensityBoundedSourceFrag(
 	source, groupsSource Frag, keyCols []Frag,
 	inputSource Frag, tsCol, boundsCol string, start, end time.Time, offsetNS, rangeNS int64,
@@ -842,10 +839,12 @@ func bucketGridDensityGuardFrag(groupsProbe, rawRowsProbe, maxWidthProbe *QueryB
 // Cost is free. ClickHouse evaluates a scalar subquery during analysis and
 // substitutes it as a literal, so naming the same probes again here does not
 // re-run them — verified against a real engine, where the entire concat folds
-// to a constant string before execution — and the statement binds each probe
-// once ([ScalarSubquery]), so it is not analysed again either. The message stays a suffix of its
-// caller's constant so internal/engine's route-outcome classifier, which
-// matches guard messages by containment, is unaffected.
+// to a constant string before execution. Outside a plan that may run under
+// the legacy analyzer the statement also binds each probe once
+// ([ScalarSubquery]), so naming it again is not analysed again either. The
+// message stays a suffix of its caller's constant so internal/engine's
+// route-outcome classifier, which matches guard messages by containment, is
+// unaffected.
 func guardOverageMessageFrag(message string, cost, width Frag, numAnchors, maxUnits int64) Frag {
 	return Call(
 		"concat",
