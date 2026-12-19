@@ -143,12 +143,12 @@ All notable changes to cerberus will be documented in this file. The format roug
 
 ### Performance
 
-- **LogQL duration and bytes conversions, a native-histogram `==` and the range windows plan in less time (#4947).** These statements wrote values they read several times out at every read, or projected `and`s of comparisons, which start ClickHouse's compare-chain pass over the operands' whole expression trees. A duration's components are folded once and a byte count's unit is computed once on the row stage, and the projected conjunctions of the LogQL label filters and conversions, the native-histogram `==` and the range windows' extrapolation, DELTA prefix, irate and smoothing tests are nested `if()`s. Replayed on their seeds against the previous build, ClickHouse CPU / peak memory, 26.8 and 26.3:
-  - `| unwrap duration(…)` and `| latency > 250ms`: statements a third smaller, 17–39% less CPU and 25–40% less peak memory.
-  - `| size > 10KB`: statements 55% smaller, 2–26% less CPU and up to 23% less peak memory, except 3% more peak memory with a trailing `| __error__ = ""` on 26.3 (37.1 → 38.2 MB).
-  - `| unwrap bytes(…)`: statements 29% smaller, 7–13% less CPU and 19–21% less peak memory.
-  - A native-histogram `==`: 64–75% less CPU, `http_server_duration_exp_hist == bool http_client_duration_exp_hist` 188 → 55 ms on 26.8, and 1% more peak memory.
-  - `rate`, `increase` and `irate` over a selector: 3–24% less CPU.
+- **LogQL duration and bytes conversions, a native-histogram `==` and the range windows plan in less time (#4947).** These statements wrote values they read several times out at every read, or projected `and`s of comparisons, which start ClickHouse's compare-chain pass over the operands' whole expression trees. A duration's components are folded once and a byte count's unit is computed once on the row stage, and the projected conjunctions of the LogQL label filters and conversions, the native-histogram `==` and the range windows' extrapolation, DELTA prefix, irate and smoothing tests are nested `if()`s. Against the previous build, ClickHouse CPU / peak memory, 26.8 and 26.3:
+  - `| unwrap duration(…)` and `| latency > 250ms`: statements 30–37% smaller, 22–36% less CPU and 22–35% less peak memory.
+  - `| size > 10KB`: statements 53% smaller, 20–25% less CPU on 26.8 and 1–2% on 26.3, and 7–13% less peak memory.
+  - `| unwrap bytes(…)`: statements 24% smaller, 6–7% less CPU and 19–20% less peak memory.
+  - A native-histogram `==` without a matching modifier: 68–74% less CPU, `http_server_duration_exp_hist == bool http_client_duration_exp_hist` 125 → 36 ms on 26.8, and peak memory within 1%, or 13% less.
+  - `rate`, `increase` and `irate` over a selector: 6–16% less CPU.
 
   The answers are unchanged.
 - **A statement reads each repeated scalar subquery from one binding (#4947).** A `scalar(...)` argument read several times — a quantile's phi, a `topk`'s k, the smoothing factors of `double_exponential_smoothing` — and the classic bucket grid's guard probes were written out at every read, and ClickHouse analysed every copy. Each one now binds once on the outermost statement. A plan the engine may run under the legacy analyzer (a native-histogram node) keeps them inline, where the bound form is slower. Against the previous build, the 28 rewritten fixtures v1.25.0 also runs take 16–18% less peak memory on 26.3 and 26.8 at the geometric mean, up to 57%, and 6% less ClickHouse CPU on 26.8 and 3% less on 26.3: `quantile_over_time(scalar(threshold), up[5m])` from 72 to 43 ms and 8.9 to 3.9 MB on 26.8, its statement from 14,829 to 4,079 bytes. The answers are unchanged.
