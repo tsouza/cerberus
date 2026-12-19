@@ -3,7 +3,11 @@ package nightly
 import (
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -90,4 +94,25 @@ func TestSentinelRequest(t *testing.T) {
 	if _, p := shared.Request(); p.Get("step") != sentinelStep.String() || p.Get("start") == "" {
 		t.Errorf("a sentinel on the sample's window requests %v", p)
 	}
+}
+
+// TestStandInStatements_NameEveryModulusAndFactor reads stand_in.go: no SQL
+// literal of the stand-in takes a number modulo, or multiplies by, a bare
+// literal. Each spread is a named constant passed in (invariant 13), so the
+// label and value spreads a sentinel's selectors rely on are read in one
+// place.
+func TestStandInStatements_NameEveryModulusAndFactor(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "stand_in.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare := regexp.MustCompile(`(%%|\*)\s*[0-9]`)
+	ast.Inspect(file, func(n ast.Node) bool {
+		if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING && strings.Contains(lit.Value, "SELECT") {
+			if m := bare.FindString(lit.Value); m != "" {
+				t.Errorf("a stand-in statement applies %q to a bare number: name it", m)
+			}
+		}
+		return true
+	})
 }
