@@ -144,12 +144,14 @@ func newDurationParse(raw chplan.Expr, define defineFunc) durationParse {
 		Args: []chplan.Expr{raw, &chplan.LitString{V: `^[+-]`}, &chplan.LitString{V: ``}},
 	})
 	// components holds Go's (number, fraction, unit) triples, one array
-	// per capture group, read by both the overflow replay and the
-	// seconds sum.
+	// per capture group.
 	components := define("components", &chplan.FuncCall{
 		Fn:   chplan.FnRegexExtractAllGroupsHorizontal,
 		Args: []chplan.Expr{stripped, &chplan.LitString{V: goDurationComponentRe}},
 	})
+	// parts holds each component's overflow test and nanoseconds, read by
+	// both the overflow replay and the seconds sum.
+	parts := define("parts", goDurationParts(components))
 	isZero := &chplan.Binary{Op: chplan.OpEq, Left: stripped, Right: &chplan.LitString{V: "0"}}
 	// A regex-shaped value is only valid when it also fits Go's int64
 	// nanosecond range — the regex alone accepts "123456789h", which Go
@@ -158,14 +160,13 @@ func newDurationParse(raw chplan.Expr, define defineFunc) durationParse {
 	valid := define("valid", &chplan.Binary{
 		Op:   chplan.OpOr,
 		Left: isZero,
-		Right: &chplan.Binary{
-			Op: chplan.OpAnd,
-			Left: &chplan.FuncCall{
+		Right: chplan.AllOf(
+			&chplan.FuncCall{
 				Fn:   chplan.FnRegexMatch,
 				Args: []chplan.Expr{stripped, &chplan.LitString{V: goDurationValidRe}},
 			},
-			Right: notExpr(goDurationOverflows(raw, components, define)),
-		},
+			notExpr(goDurationOverflows(raw, parts, define)),
+		),
 	})
 
 	// seconds: a zero magnitude sits OUTSIDE the sign multiplier so "-0",
@@ -181,15 +182,11 @@ func newDurationParse(raw chplan.Expr, define defineFunc) durationParse {
 			&chplan.LitFloat{V: 1},
 		},
 	}
-	magnitude := define("magnitude", goDurationSeconds(components, define))
+	magnitude := define("magnitude", goDurationSeconds(parts, define))
 	seconds := &chplan.FuncCall{
 		Fn: chplan.FnIf,
 		Args: []chplan.Expr{
-			&chplan.Binary{
-				Op:    chplan.OpAnd,
-				Left:  valid,
-				Right: &chplan.Binary{Op: chplan.OpNe, Left: magnitude, Right: &chplan.LitFloat{V: 0}},
-			},
+			chplan.AllOf(valid, &chplan.Binary{Op: chplan.OpNe, Left: magnitude, Right: &chplan.LitFloat{V: 0}}),
 			&chplan.Binary{Op: chplan.OpMul, Left: sign, Right: magnitude},
 			&chplan.LitFloat{V: 0},
 		},
@@ -254,7 +251,7 @@ type labelFilterMark struct {
 // gateMark returns a copy of m whose condition is AND-ed with gate.
 func gateMark(m labelFilterMark, gate chplan.Expr) labelFilterMark {
 	return labelFilterMark{
-		cond:    &chplan.Binary{Op: chplan.OpAnd, Left: gate, Right: m.cond},
+		cond:    chplan.AllOf(gate, m.cond),
 		kind:    m.kind,
 		details: m.details,
 	}
@@ -297,7 +294,7 @@ func wrapLabelsWithMarks(labelsExpr chplan.Expr, marks []labelFilterMark) chplan
 	for _, m := range marks {
 		args = append(
 			args,
-			&chplan.Binary{Op: chplan.OpAnd, Left: noPriorError, Right: m.cond},
+			chplan.AllOf(noPriorError, m.cond),
 			&chplan.FuncCall{Fn: chplan.FnMap, Args: []chplan.Expr{
 				&chplan.LitString{V: syntax.ErrorLabel},
 				&chplan.LitString{V: m.kind},
@@ -363,35 +360,9 @@ var (
 	}
 )
 
-// goDurationSeconds is time.ParseDuration(stripped).Seconds() for a
-// stripped value the validity regex accepts, computed the way Go
-// computes it rather than through ClickHouse's parseTimeDelta, whose
-// floating-point unit scaling lands one ulp away from Go for `us` and
-// `ns` values (`5us` → 4.9999999999999996e-06, Go 5e-06).
-//
-// Per component, Go's ParseDuration accumulates an integer nanosecond
-// count: `whole * unit + uint64(float64(frac) * (float64(unit) / scale))`
-// with (frac, scale) as leadingFraction returns them. The total d is then converted by
-// Duration.Seconds(): `float64(d / 1e9) + float64(d % 1e9) / 1e9`. The
-// expression mirrors both steps operation for operation:
-//
-//	sec  = intDiv(d, 1e9)
-//	secs = toFloat64(sec) + toFloat64(d - sec * 1e9) / 1e9
-//	d    = arraySum(arrayMap((i, f, u) -> <component nanos>, groups…))
-//
-// The fraction's (frac, scale) pair is [goLeadingFraction], a fold that
-// replays Go's leadingFraction digit by digit, so a fraction of any
-// length reads exactly the digits Go reads and scales by the same
-// float64 product of tens.
-//
-// Every function on this path is total over strings, so the expression
-// never aborts a query.
-//
 // unitNanosExpr maps a captured unit token (bound to the given ident
 // expression) to its length in nanoseconds via Go's time.unitMap
-// ([goDurationUnitNames] / [goDurationUnitNanos]). Shared by
-// [goDurationSeconds] and [goDurationOverflows] so both read the same
-// unit table.
+// ([goDurationUnitNames] / [goDurationUnitNanos]).
 func unitNanosExpr(u chplan.Expr) chplan.Expr {
 	unitNames := make([]chplan.Expr, len(goDurationUnitNames))
 	for i, name := range goDurationUnitNames {
@@ -429,14 +400,110 @@ func pow2_63() chplan.Expr {
 	}
 }
 
+// Positions in a [goDurationParts] element.
+const (
+	partOverflowAt = 1
+	partNanosAt    = 2
+)
+
+// goDurationParts is, for each (number, fraction, unit) component of an
+// already-validated Go duration (the capture groups of
+// [goDurationComponentRe]), the pair Go's ParseDuration loop
+// (time/format.go) computes for it: whether the component alone overflows,
+// and its nanoseconds,
+//
+//	v  = whole * unit
+//	v2 = v + uint64(float64(frac) * (float64(unit) / scale))
+//
+// with (frac, scale) as leadingFraction returns them ([goLeadingFraction]).
+// The component overflows when its integer digit run is longer than
+// 1<<63's (toUInt64OrZero zeroes a run past UInt64's range, which would
+// hide it), or `v > 1<<63/unit`, checked via integer division before the
+// multiply, exactly as Go checks it. The fraction is folded once per
+// component and the unit looked up once, each in a map of its own, and
+// [goDurationOverflows] and [goDurationSeconds] both read v2 from here.
+//
+// CH's UInt64 arithmetic wraps mod 2^64 exactly as Go's uint64 does, so
+// mirroring Go's explicit bound checks — each evaluated before the value
+// it guards could wrap — reproduces its overflow behaviour bit-for-bit
+// rather than merely approximating it.
+func goDurationParts(groups chplan.Expr) chplan.Expr {
+	group := func(n int64) chplan.Expr {
+		return &chplan.FuncCall{Fn: chplan.FnArrayElement, Args: []chplan.Expr{groups, &chplan.LitInt{V: n}}}
+	}
+	const (
+		digitsParam   = "__dur_i"
+		fractionParam = "__dur_fr"
+		unitParam     = "__dur_n"
+		rawFracParam  = "__dur_f"
+		rawUnitParam  = "__dur_u"
+	)
+	digits := &chplan.BareIdent{Name: digitsParam}
+	unit := func() chplan.Expr { return &chplan.BareIdent{Name: unitParam} }
+	fraction := func(n int64) chplan.Expr {
+		return &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{&chplan.BareIdent{Name: fractionParam}, &chplan.LitInt{V: n}}}
+	}
+	whole := func() chplan.Expr {
+		return &chplan.FuncCall{Fn: chplan.FnToUInt64OrZero, Args: []chplan.Expr{digits}}
+	}
+	tooManyDigits := &chplan.Binary{
+		Op:    chplan.OpGt,
+		Left:  &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{digits}},
+		Right: &chplan.LitInt{V: maxSafeIntegerDigits},
+	}
+	overflows := &chplan.Binary{
+		Op:   chplan.OpOr,
+		Left: tooManyDigits,
+		Right: &chplan.Binary{
+			Op:    chplan.OpGt,
+			Left:  whole(),
+			Right: &chplan.FuncCall{Fn: chplan.FnIntDiv, Args: []chplan.Expr{pow2_63(), unit()}},
+		},
+	}
+	fracNanos := &chplan.FuncCall{
+		Fn: chplan.FnToUInt64,
+		Args: []chplan.Expr{&chplan.Binary{
+			Op:   chplan.OpMul,
+			Left: &chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{fraction(1)}},
+			Right: &chplan.Binary{
+				Op:    chplan.OpDiv,
+				Left:  &chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{unit()}},
+				Right: fraction(2),
+			},
+		}},
+	}
+	nanos := &chplan.Binary{
+		Op:    chplan.OpAdd,
+		Left:  &chplan.Binary{Op: chplan.OpMul, Left: whole(), Right: unit()},
+		Right: fracNanos,
+	}
+	mapOver := func(param string, body, over chplan.Expr) chplan.Expr {
+		return &chplan.FuncCall{Fn: chplan.FnArrayMap, Args: []chplan.Expr{
+			&chplan.Lambda{Params: []string{param}, Body: body}, over,
+		}}
+	}
+	return &chplan.FuncCall{
+		Fn: chplan.FnArrayMap,
+		Args: []chplan.Expr{
+			&chplan.Lambda{
+				Params: []string{digitsParam, fractionParam, unitParam},
+				Body:   &chplan.FuncCall{Fn: chplan.FnTuple, Args: []chplan.Expr{overflows, nanos}},
+			},
+			group(1),
+			mapOver(rawFracParam, goLeadingFraction(&chplan.BareIdent{Name: rawFracParam}), group(2)),
+			mapOver(rawUnitParam, unitNanosExpr(&chplan.BareIdent{Name: rawUnitParam}), group(3)),
+		},
+	}
+}
+
 // goDurationOverflows is a UInt8 predicate: Go's time.ParseDuration
 // would reject stripped with the overflow error (cerberus issue
 // #3686), computed by replaying its uint64 accumulator loop
-// (time/format.go's ParseDuration) component by component:
+// (time/format.go's ParseDuration) over parts ([goDurationParts]),
+// component by component:
 //
-//   - a component's integer part times its unit is past 1<<63
-//     (`v > 1<<63/unit`, checked via integer division before the
-//     multiply, exactly as Go checks it);
+//   - the component alone overflows (its integer part times its unit is
+//     past 1<<63);
 //   - adding the fractional nanoseconds pushes that component past
 //     1<<63 (`v > 1<<63` after the fraction add — Go reaches this
 //     line only when the component has a fraction, but the prior
@@ -449,92 +516,40 @@ func pow2_63() chplan.Expr {
 // non-negative total must not exceed 1<<63-1 (MaxInt64) — a negative
 // total may legitimately reach -1<<63 (MinInt64), the one case where
 // the running sum hits 1<<63 exactly without erroring.
-//
-// CH's UInt64 arithmetic wraps mod 2^64 exactly as Go's uint64 does,
-// so mirroring Go's explicit bound checks — each evaluated before the
-// value it guards could wrap — reproduces its overflow behaviour
-// bit-for-bit rather than merely approximating it.
-func goDurationOverflows(raw, groups chplan.Expr, define defineFunc) chplan.Expr {
-	group := func(n int64) chplan.Expr {
-		return &chplan.FuncCall{Fn: chplan.FnArrayElement, Args: []chplan.Expr{groups, &chplan.LitInt{V: n}}}
-	}
-
+func goDurationOverflows(raw, parts chplan.Expr, define defineFunc) chplan.Expr {
 	const (
-		accParam    = "__dur_ovf_acc"
-		digitIParam = "__dur_ovf_i"
-		digitFParam = "__dur_ovf_f"
-		digitUParam = "__dur_ovf_u"
+		accParam  = "__dur_ovf_acc"
+		partParam = "__dur_ovf_p"
 	)
 	acc := &chplan.BareIdent{Name: accParam}
 	accD := &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{acc, &chplan.LitInt{V: 1}}}
 	accOvf := &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{acc, &chplan.LitInt{V: 2}}}
-
-	whole := &chplan.FuncCall{Fn: chplan.FnToUInt64OrZero, Args: []chplan.Expr{&chplan.BareIdent{Name: digitIParam}}}
-	unit := unitNanosExpr(&chplan.BareIdent{Name: digitUParam})
-	// Go's own leadingInt (time/format.go) overflows — and errors —
-	// before ParseDuration ever reaches the unit multiply, once the
-	// integer-part digit run itself exceeds 1<<63. `toUInt64OrZero`
-	// has no such check: past UInt64's own range (20+ digits) it
-	// silently returns 0, which would hide the overflow from bound1
-	// below (0 times anything is never past the bound). 1<<63 is a
-	// 19-digit number, so any 20-plus-digit run is unconditionally
-	// past it regardless of unit — maxSafeIntegerDigits catches that
-	// case directly instead of trusting the (possibly zeroed) parse.
-	tooManyDigits := &chplan.Binary{
-		Op:    chplan.OpGt,
-		Left:  &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{&chplan.BareIdent{Name: digitIParam}}},
-		Right: &chplan.LitInt{V: maxSafeIntegerDigits},
+	part := func(at int64) chplan.Expr {
+		return &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{&chplan.BareIdent{Name: partParam}, &chplan.LitInt{V: at}}}
 	}
-	bound1 := &chplan.Binary{
-		Op:   chplan.OpOr,
-		Left: tooManyDigits,
-		Right: &chplan.Binary{
-			Op:    chplan.OpGt,
-			Left:  whole,
-			Right: &chplan.FuncCall{Fn: chplan.FnIntDiv, Args: []chplan.Expr{pow2_63(), unit}},
-		},
-	}
-	v := &chplan.Binary{Op: chplan.OpMul, Left: whole, Right: unit}
-
-	fraction := goLeadingFraction(&chplan.BareIdent{Name: digitFParam})
-	frac := &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{fraction, &chplan.LitInt{V: 1}}}
-	scale := &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{fraction, &chplan.LitInt{V: 2}}}
-	fracNanos := &chplan.FuncCall{
-		Fn: chplan.FnToUInt64,
-		Args: []chplan.Expr{&chplan.Binary{
-			Op:   chplan.OpMul,
-			Left: &chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{frac}},
-			Right: &chplan.Binary{
-				Op:    chplan.OpDiv,
-				Left:  &chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{unit}},
-				Right: scale,
-			},
-		}},
-	}
-	v2 := &chplan.Binary{Op: chplan.OpAdd, Left: v, Right: fracNanos}
-	bound2 := &chplan.Binary{Op: chplan.OpGt, Left: v2, Right: pow2_63()}
-
-	newD := &chplan.Binary{Op: chplan.OpAdd, Left: accD, Right: v2}
-	bound3 := &chplan.Binary{Op: chplan.OpGt, Left: newD, Right: pow2_63()}
+	v2 := func() chplan.Expr { return part(partNanosAt) }
+	newD := func() chplan.Expr { return &chplan.Binary{Op: chplan.OpAdd, Left: accD, Right: v2()} }
+	bound2 := &chplan.Binary{Op: chplan.OpGt, Left: v2(), Right: pow2_63()}
+	bound3 := &chplan.Binary{Op: chplan.OpGt, Left: newD(), Right: pow2_63()}
 
 	newOvf := &chplan.Binary{
 		Op:   chplan.OpOr,
 		Left: accOvf,
 		Right: &chplan.Binary{
-			Op: chplan.OpOr, Left: bound1,
+			Op: chplan.OpOr, Left: part(partOverflowAt),
 			Right: &chplan.Binary{Op: chplan.OpOr, Left: bound2, Right: bound3},
 		},
 	}
 	step := &chplan.FuncCall{Fn: chplan.FnTuple, Args: []chplan.Expr{
-		&chplan.FuncCall{Fn: chplan.FnToUInt64, Args: []chplan.Expr{newD}},
+		&chplan.FuncCall{Fn: chplan.FnToUInt64, Args: []chplan.Expr{newD()}},
 		&chplan.FuncCall{Fn: chplan.FnToUInt64, Args: []chplan.Expr{newOvf}},
 	}}
 
 	folded := define("overflow_fold", &chplan.FuncCall{
 		Fn: chplan.FnArrayFold,
 		Args: []chplan.Expr{
-			&chplan.Lambda{Params: []string{accParam, digitIParam, digitFParam, digitUParam}, Body: step},
-			group(1), group(2), group(3),
+			&chplan.Lambda{Params: []string{accParam, partParam}, Body: step},
+			parts,
 			&chplan.FuncCall{Fn: chplan.FnTuple, Args: []chplan.Expr{
 				&chplan.FuncCall{Fn: chplan.FnToUInt64, Args: []chplan.Expr{&chplan.LitInt{V: 0}}},
 				&chplan.FuncCall{Fn: chplan.FnToUInt64, Args: []chplan.Expr{&chplan.LitInt{V: 0}}},
@@ -545,15 +560,14 @@ func goDurationOverflows(raw, groups chplan.Expr, define defineFunc) chplan.Expr
 	foldedOvf := &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{folded, &chplan.LitInt{V: 2}}}
 
 	isNeg := &chplan.FuncCall{Fn: chplan.FnStartsWith, Args: []chplan.Expr{raw, &chplan.LitString{V: "-"}}}
-	finalBound := &chplan.Binary{
-		Op:   chplan.OpAnd,
-		Left: notExpr(isNeg),
-		Right: &chplan.Binary{
+	finalBound := chplan.AllOf(
+		notExpr(isNeg),
+		&chplan.Binary{
 			Op:    chplan.OpGt,
 			Left:  foldedD,
 			Right: &chplan.FuncCall{Fn: chplan.FnToUInt64, Args: []chplan.Expr{&chplan.LitInt{V: math.MaxInt64}}},
 		},
-	}
+	)
 	return &chplan.Binary{
 		Op:    chplan.OpOr,
 		Left:  &chplan.Binary{Op: chplan.OpEq, Left: foldedOvf, Right: &chplan.LitInt{V: 1}},
@@ -561,45 +575,37 @@ func goDurationOverflows(raw, groups chplan.Expr, define defineFunc) chplan.Expr
 	}
 }
 
-func goDurationSeconds(groups chplan.Expr, define defineFunc) chplan.Expr {
-	group := func(n int64) chplan.Expr {
-		return &chplan.FuncCall{Fn: chplan.FnArrayElement, Args: []chplan.Expr{groups, &chplan.LitInt{V: n}}}
-	}
-
-	unitNanos := unitNanosExpr(&chplan.BareIdent{Name: "u"})
-	whole := &chplan.Binary{
-		Op:    chplan.OpMul,
-		Left:  &chplan.FuncCall{Fn: chplan.FnToUInt64OrZero, Args: []chplan.Expr{&chplan.BareIdent{Name: "i"}}},
-		Right: unitNanos,
-	}
-	fraction := goLeadingFraction(&chplan.BareIdent{Name: "f"})
-	frac := &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{fraction, &chplan.LitInt{V: 1}}}
-	scale := &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{fraction, &chplan.LitInt{V: 2}}}
-	fracNanos := &chplan.FuncCall{
-		Fn: chplan.FnToUInt64,
-		Args: []chplan.Expr{&chplan.Binary{
-			Op: chplan.OpMul,
-			Left: &chplan.FuncCall{
-				Fn:   chplan.FnToFloat64,
-				Args: []chplan.Expr{frac},
-			},
-			Right: &chplan.Binary{
-				Op:    chplan.OpDiv,
-				Left:  &chplan.FuncCall{Fn: chplan.FnToFloat64, Args: []chplan.Expr{unitNanos}},
-				Right: scale,
-			},
-		}},
-	}
+// goDurationSeconds is time.ParseDuration(stripped).Seconds() for a
+// stripped value the validity regex accepts, computed the way Go
+// computes it rather than through ClickHouse's parseTimeDelta, whose
+// floating-point unit scaling lands one ulp away from Go for `us` and
+// `ns` values (`5us` → 4.9999999999999996e-06, Go 5e-06).
+//
+// Go's ParseDuration accumulates the integer nanosecond count of every
+// component ([goDurationParts]), and Duration.Seconds() converts the
+// total d: `float64(d / 1e9) + float64(d % 1e9) / 1e9`. The expression
+// mirrors both steps operation for operation:
+//
+//	d    = arraySum(<each part's nanoseconds>)
+//	sec  = intDiv(d, 1e9)
+//	secs = toFloat64(sec) + toFloat64(d - sec * 1e9) / 1e9
+//
+// Every function on this path is total over strings, so the expression
+// never aborts a query.
+func goDurationSeconds(parts chplan.Expr, define defineFunc) chplan.Expr {
+	const partParam = "__dur_p"
 	nanos := define("nanos", &chplan.FuncCall{
 		Fn: chplan.FnArraySum,
 		Args: []chplan.Expr{&chplan.FuncCall{
 			Fn: chplan.FnArrayMap,
 			Args: []chplan.Expr{
 				&chplan.Lambda{
-					Params: []string{"i", "f", "u"},
-					Body:   &chplan.Binary{Op: chplan.OpAdd, Left: whole, Right: fracNanos},
+					Params: []string{partParam},
+					Body: &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{
+						&chplan.BareIdent{Name: partParam}, &chplan.LitInt{V: partNanosAt},
+					}},
 				},
-				group(1), group(2), group(3),
+				parts,
 			},
 		}},
 	})
