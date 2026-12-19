@@ -135,6 +135,23 @@ var fnResolutions = map[chplan.Fn]fnResolution{
 	chplan.FnRegexReplaceFirst:               {Name: "replaceRegexpOne"},
 	chplan.FnStartsWith:                      {Name: "startsWith"},
 	chplan.FnSubstring:                       {Name: "substring"},
+	chplan.FnBase64Encode:                    {Name: "base64Encode"},
+	chplan.FnCountMatches:                    {Name: "countMatches"},
+	chplan.FnEndsWith:                        {Name: "endsWith"},
+	chplan.FnFormatDateTime:                  {Name: "formatDateTime"},
+	chplan.FnLeftPadUTF8:                     {Name: "leftPadUTF8"},
+	chplan.FnLengthUTF8:                      {Name: "lengthUTF8"},
+	chplan.FnLowerUTF8:                       {Name: "lowerUTF8"},
+	chplan.FnRepeat:                          {Name: "repeat"},
+	chplan.FnReplaceOne:                      {Name: "replaceOne"},
+	chplan.FnRightPadUTF8:                    {Name: "rightPadUTF8"},
+	chplan.FnSubstringUTF8:                   {Name: "substringUTF8"},
+	chplan.FnTrimBoth:                        {Name: "trimBoth"},
+	chplan.FnTrimLeft:                        {Name: "trimLeft"},
+	chplan.FnTrimRight:                       {Name: "trimRight"},
+	chplan.FnUpperUTF8:                       {Name: "upperUTF8"},
+	chplan.FnIsValidUTF8:                     {Name: "isValidUTF8"},
+	chplan.FnTranslateUTF8:                   {Name: "translateUTF8"},
 	chplan.FnToJSONString:                    {Name: "toJSONString"},
 	chplan.FnToString:                        {Name: "toString"},
 	chplan.FnToLowCardinality:                {Name: "toLowCardinality"},
@@ -346,4 +363,20 @@ func arrayReduceParametricFrag(fn chplan.Fn, params []Frag, arr Frag) (Frag, err
 			"positional argument(s); its parameters must render as inline literals", ErrUnsupported, fn, len(args))
 	}
 	return Call("arrayReduce", InlineLit(spec), arr), nil
+}
+
+// FnGoRunes's render reaches the whole expression emitter, which reads
+// fnResolutions, so it is registered here rather than in the literal.
+func init() {
+	fnResolutions[chplan.FnGoRunes] = fnResolution{Render: renderGoRunes}
+}
+
+// renderGoRunes renders chplan.FnGoRunes: its argument with every byte
+// Go's decoder reads as invalid replaced by U+FFFD (see [replacementRunes]).
+func renderGoRunes(b *Builder, args []chplan.Expr) error {
+	if len(args) != 1 {
+		return fmt.Errorf("%w: goRunes takes 1 argument, got %d", ErrUnsupported, len(args))
+	}
+	replacementRunes(exprFrag(args[0]))(b)
+	return b.err
 }

@@ -326,6 +326,73 @@ const (
 	// counts from the end, as in CH.
 	FnSubstring Fn = "substring"
 
+	// base64Encode(s) — s in standard base64 with padding.
+	FnBase64Encode Fn = "base64Encode"
+
+	// countMatches(haystack, pattern) — the number of non-overlapping regex
+	// matches of pattern in haystack, as UInt64.
+	FnCountMatches Fn = "countMatches"
+
+	// endsWith(s, suffix) — true if s ends with suffix.
+	FnEndsWith Fn = "endsWith"
+
+	// formatDateTime(t, format, timezone) — t rendered with a MySQL-style
+	// format string in the named zone.
+	FnFormatDateTime Fn = "formatDateTime"
+
+	// leftPadUTF8(s, len, pad) — s left-padded with pad to len code points;
+	// cut to its first len code points if longer.
+	FnLeftPadUTF8 Fn = "leftPadUTF8"
+
+	// lengthUTF8(s) — the number of code points in a UTF-8 String.
+	FnLengthUTF8 Fn = "lengthUTF8"
+
+	// goRunes(s) — s as Go's UTF-8 decoder reads it: every byte that does not
+	// begin a valid UTF-8 sequence replaced by U+FFFD, one per byte. Rendered
+	// by chsql (see its fnRender hook), not by a ClickHouse function of that
+	// name.
+	FnGoRunes Fn = "goRunes"
+
+	// isValidUTF8(s) — true if s is valid UTF-8, by the rules of Go's
+	// utf8.ValidString.
+	FnIsValidUTF8 Fn = "isValidUTF8"
+
+	// lowerUTF8(s) — s with every code point lowercased.
+	FnLowerUTF8 Fn = "lowerUTF8"
+
+	// repeat(s, n) — s concatenated n times.
+	FnRepeat Fn = "repeat"
+
+	// replaceOne(haystack, pattern, replacement) — the first literal
+	// (non-regex) occurrence of pattern replaced.
+	FnReplaceOne Fn = "replaceOne"
+
+	// rightPadUTF8(s, len, pad) — s right-padded with pad to len code points;
+	// cut to its first len code points if longer.
+	FnRightPadUTF8 Fn = "rightPadUTF8"
+
+	// substringUTF8(s, offset[, length]) — substring over code points; a
+	// negative offset counts from the end.
+	FnSubstringUTF8 Fn = "substringUTF8"
+
+	// translateUTF8(s, from, to) — s with each code point of from replaced by
+	// the code point at the same position of to; from and to have equal code
+	// point counts.
+	FnTranslateUTF8 Fn = "translateUTF8"
+
+	// trimBoth(s, chars) — s with every leading and trailing byte in chars
+	// removed.
+	FnTrimBoth Fn = "trimBoth"
+
+	// trimLeft(s, chars) — s with every leading byte in chars removed.
+	FnTrimLeft Fn = "trimLeft"
+
+	// trimRight(s, chars) — s with every trailing byte in chars removed.
+	FnTrimRight Fn = "trimRight"
+
+	// upperUTF8(s) — s with every code point uppercased.
+	FnUpperUTF8 Fn = "upperUTF8"
+
 	// toJSONString(x) — x serialised to a JSON-text String.
 	FnToJSONString Fn = "toJSONString"
 
