@@ -421,6 +421,15 @@ every PR) to *broad* (corpus-wide, nightly).
    request, edited in place on every later run, which names every leg that
    wrote no report and every shape left unmeasured.
 
+   Both builds read one dataset, laid out by the DDL of the tree the harness
+   runs from (`internal/schema/ddl`: the pull request's head, or on a
+   dispatch the dispatched branch). **Blind spot: a schema change.** A change
+   to the tables themselves — a sorting key, a skip index, a projection, a
+   column type, a materialized view — is in place for both builds at once,
+   so its cost or saving does not show as a change, and a head that relies
+   on a layout the previous release's DDL does not create is measured on a
+   layout the base never had.
+
    A `latency-gate.yml` dispatch measures any `head` against any `base` (a
    tag, branch or full commit SHA; an empty `base` is the previous release)
    with the dispatched branch's harness and corpus. Locally, `just
