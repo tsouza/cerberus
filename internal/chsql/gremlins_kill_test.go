@@ -3783,7 +3783,9 @@ func TestEmitHistogramQuantileNative_ComputedPhiNaNGuard(t *testing.T) {
 	}
 	// Both literal and computed phi still carry the isNaN(Sum)
 	// walk-direction guard (Phi=0.9 >= reverseWalkPhi in this fixture).
-	if !strings.Contains(literal, "isNaN(`Sum`)") {
+	// With no group key the literal-phi quantile reads Sum off the input
+	// boundary's tuple, at its position 2.
+	if !strings.Contains(literal, "isNaN(`_cerb_histogram_input`.2)") {
 		t.Errorf("literal-phi native quantile must still carry the isNaN(Sum) walk-direction guard; got:\n%s", literal)
 	}
 }

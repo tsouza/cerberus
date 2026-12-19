@@ -65,9 +65,17 @@ func TestEmit_HistogramQuantileNative_NoZeroThresholdColumn(t *testing.T) {
 	// when there is no zero_threshold to clamp, so the band is a point
 	// at zero however the distribution is shaped — which is exactly why
 	// the clamp divergence (#1836) is invisible on the default DDL.
-	const constantZeroBand = "if(length(`NegativeBucketCounts`) = 0 AND length(`PositiveBucketCounts`) > 0, 0., -0.)" +
-		" + (if(length(`PositiveBucketCounts`) = 0 AND length(`NegativeBucketCounts`) > 0, 0., 0.)" +
-		" - if(length(`NegativeBucketCounts`) = 0 AND length(`PositiveBucketCounts`) > 0, 0., -0.)) *"
+	//
+	// The plan has no group key, so the quantile reads the bucket arrays
+	// off the input boundary's tuple: positive at 6, negative at 8 of the
+	// row without a ZeroThreshold column.
+	const (
+		positive = "`_cerb_histogram_input`.6"
+		negative = "`_cerb_histogram_input`.8"
+	)
+	const constantZeroBand = "if(if(length(" + negative + ") = 0, length(" + positive + ") > 0, 0), 0., -0.)" +
+		" + (if(if(length(" + positive + ") = 0, length(" + negative + ") > 0, 0), 0., 0.)" +
+		" - if(if(length(" + negative + ") = 0, length(" + positive + ") > 0, 0), 0., -0.)) *"
 	if !strings.Contains(sql, constantZeroBand) {
 		t.Errorf("emitted SQL does not render the constant-0 zero-bucket interpolation:\n%s", sql)
 	}
@@ -122,7 +130,7 @@ func TestEmit_HistogramQuantileNative_LegacyColumnsDoNotDriveInput(t *testing.T)
 // TestEmit_HistogramQuantileNative_ShapeSanity emits SQL for a
 // well-formed IR node and asserts the key tokens that prove the
 // Phase 4 algorithm landed in the right shape: the reference's bound
-// fractions bound once and read through Go's log2 and exp2,
+// fractions staged once and read through Go's log2 and exp2,
 // arrayConcat(arrayReverse(NegativeBucketCounts), [ZeroCount],
 // PositiveBucketCounts) cum-sum over the full walk,
 // length(NegativeBucketCounts) boundary, negative/zero/positive
@@ -155,11 +163,11 @@ func TestEmit_HistogramQuantileNative_ShapeSanity(t *testing.T) {
 	}
 
 	wantTokens := []string{
-		// The bucket bounds come out of one map over their indices that
-		// reads the reference's precalculated fractions, and the
+		// The bucket bounds come out of one staged map over their indices
+		// that reads the reference's precalculated fractions, and the
 		// interpolation runs through Go's log2 (its frexp split) and
 		// exp2 (its argument reduction).
-		"AS `_cerb_hq_interp_bounds`",
+		"SELECT *, arrayMap(_eb_i -> ",
 		"reinterpretAsFloat64(_eb_bits)",
 		"reinterpretAsUInt64(",
 		"arrayConcat(arrayReverse(`NegativeBucketCounts`), [`ZeroCount`], `PositiveBucketCounts`)",
@@ -168,15 +176,15 @@ func TestEmit_HistogramQuantileNative_ShapeSanity(t *testing.T) {
 		// count at or above each bucket, which is the bucket array
 		// accumulated from the TOP rather than the forward cum-sum's
 		// complement.
-		"arrayReverse(arrayCumSum(arrayReverse(`_cerb_hq_buckets`)))",
+		"arrayReverse(arrayCumSum(arrayReverse(arrayConcat(arrayReverse(`NegativeBucketCounts`), [`ZeroCount`], `PositiveBucketCounts`))))",
 		"arrayLastIndex(c -> c >= ((1 - 0.95) * ",
 		"length(`NegativeBucketCounts`)",
 		// A literal phi settles the phi = 0 / phi = 1 saturation at emit
-		// time, so phi = 0.95 neither reads nor binds the lowest / highest
-		// POPULATED bucket; the computed-phi case of
+		// time, so phi = 0.95 never reads the lowest / highest POPULATED
+		// bucket; the computed-phi case of
 		// TestEmit_HistogramQuantileNative_WalkDirection pins the runtime
-		// branches, and TestMutation_HQNativePopulatedEdges_BoundOnlyWhereRead
-		// the plans that bind them.
+		// branches, and TestMutation_HQNativePopulatedEdges_RenderedOnlyWhereRead
+		// the plans that read them.
 		"0.95 < 0",
 		"0.95 > 1",
 		// The zero band is one-sidedly clamped (#1836): a distribution
@@ -186,8 +194,8 @@ func TestEmit_HistogramQuantileNative_ShapeSanity(t *testing.T) {
 		// buckets. Both arms must appear, and the interpolation must
 		// span lower -> upper rather than the unclamped 2*ZeroThreshold
 		// width.
-		"if(length(`NegativeBucketCounts`) = 0 AND length(`PositiveBucketCounts`) > 0, 0., -`ZeroThreshold`)",
-		"if(length(`PositiveBucketCounts`) = 0 AND length(`NegativeBucketCounts`) > 0, 0., `ZeroThreshold`)",
+		"if(if(length(`NegativeBucketCounts`) = 0, length(`PositiveBucketCounts`) > 0, 0), 0., -`ZeroThreshold`)",
+		"if(if(length(`PositiveBucketCounts`) = 0, length(`NegativeBucketCounts`) > 0, 0), 0., `ZeroThreshold`)",
 		"FROM `otel_metrics_exponential_histogram`",
 	}
 	// The unclamped fixed-width band is precisely the bug #1836 fixes;
@@ -221,15 +229,14 @@ func TestEmit_HistogramQuantileNative_ShapeSanity(t *testing.T) {
 	}
 }
 
-// TestEmit_HistogramQuantileNative_FactorsSharedExpressions pins the
-// bindings that keep the native bucket walk from being expanded at every
-// use. Re-expanding these expressions is semantically equivalent, but makes
-// shifting-histogram compatibility queries exceed the ClickHouse 24.8 request
-// deadline. Each defining expression renders exactly once, as the value of
-// the SELECT-scope alias it is bound to. The first / last populated
-// positions, bound only where phi can be 0 or 1, are pinned by
-// TestMutation_HQNativeHelperColumns_MaterializedOnceAndReadBack.
-func TestEmit_HistogramQuantileNative_FactorsSharedExpressions(t *testing.T) {
+// TestEmit_HistogramQuantileNative_StagesTheStopIndexOnce pins the stage
+// that keeps the native rank walk from being rendered at every use: the stop
+// index is computed once, in a derived query of its own, and the running
+// count, the fraction and the value index read it as a column. Rendered at
+// every use instead, each reader carries the rank-walk lambda again, and on
+// ClickHouse's analyzer that repetition is planning cost. The bucket walk and
+// its running counts are short expressions written out where they are read.
+func TestEmit_HistogramQuantileNative_StagesTheStopIndexOnce(t *testing.T) {
 	t.Parallel()
 
 	sql, _, err := chsql.Emit(context.Background(), hqNativePlan(0.25, nil))
@@ -237,30 +244,31 @@ func TestEmit_HistogramQuantileNative_FactorsSharedExpressions(t *testing.T) {
 		t.Fatalf("Emit: %v", err)
 	}
 
-	wantOnce := []string{
-		"arrayConcat(arrayReverse(`NegativeBucketCounts`), [`ZeroCount`], `PositiveBucketCounts`) AS `_cerb_hq_buckets`",
-		"arrayCumSum(`_cerb_hq_buckets`) AS `_cerb_hq_cum`",
-		"arrayFirstIndex(c -> c >= (0.25 * `Count`), `_cerb_hq_cum`) AS `_cerb_hq_idx`",
-		"toFloat64(least(`_cerb_hq_cum`[`_cerb_hq_idx`], `Count`)) AS `_cerb_hq_count`",
+	const stage = "arrayFirstIndex(c -> c >= (0.25 * `Count`), " +
+		"arrayCumSum(arrayConcat(arrayReverse(`NegativeBucketCounts`), [`ZeroCount`], `PositiveBucketCounts`))) AS `_cerb_hq_s1`"
+	if got := strings.Count(sql, stage); got != 1 {
+		t.Errorf("SQL stages the stop index %d times, want 1: %q\n--- sql ---\n%s", got, stage, sql)
 	}
-	for _, fragment := range wantOnce {
-		if got := strings.Count(sql, fragment); got != 1 {
-			t.Errorf("SQL contains shared-expression fragment %q %d times, want 1\n--- sql ---\n%s", fragment, got, sql)
-		}
+	if got := strings.Count(sql, "arrayFirstIndex(c -> c >= ("); got != 1 {
+		t.Errorf("SQL renders the rank walk %d times, want 1\n--- sql ---\n%s", got, sql)
+	}
+	const runningCount = "toFloat64(least(arrayCumSum(arrayConcat(arrayReverse(`NegativeBucketCounts`), [`ZeroCount`], `PositiveBucketCounts`))[`_cerb_hq_s1`], `Count`))"
+	if !strings.Contains(sql, runningCount) {
+		t.Errorf("the running count does not read the staged stop index: want %q\n--- sql ---\n%s", runningCount, sql)
 	}
 }
 
 // TestEmit_HistogramQuantileNative_BindsWithoutLambdaCopies pins how the
-// native quantile binds its walk helpers: as SELECT-scope aliases, never as
-// lambda parameters over one-element arrays, and no lambda body reads a
-// bucket array. ClickHouse copies a value into the one-element array it is
-// mapped over, and copies every array column a lambda body captures once
-// per element, so stacking such bindings over the bucket arrays multiplied
-// the per-row array copies and raised the query's peak memory by about half
-// on the nightly native-histogram sentinel. The exponential interpolation's
-// Go log2 / exp2 mirrors and the bounds' map do bind through lambdas, but
-// over per-row scalars and the constant bound-fraction table only, which
-// ClickHouse does not copy.
+// native quantile binds its per-row values: as staged derived-query columns,
+// never as lambda parameters over one-element arrays, and no lambda body
+// reads a bucket array or the input boundary's tuple that carries them.
+// ClickHouse copies a value into the one-element array it is mapped over,
+// and copies every column a lambda body captures once per element, so
+// stacking such bindings over the bucket arrays multiplied the per-row array
+// copies and raised the query's peak memory by about half on the nightly
+// native-histogram sentinel. The exponential interpolation's Go log2 / exp2
+// mirrors and the bounds' map do bind through lambdas, but over staged
+// per-row scalars and the constant bound-fraction table only.
 func TestEmit_HistogramQuantileNative_BindsWithoutLambdaCopies(t *testing.T) {
 	t.Parallel()
 
@@ -274,8 +282,8 @@ func TestEmit_HistogramQuantileNative_BindsWithoutLambdaCopies(t *testing.T) {
 	}
 	for name, plan := range plans {
 		sql := emitQuantilesSQL(t, plan)
-		if !strings.Contains(sql, " AS `_cerb_hq_buckets`") {
-			t.Errorf("%s: native quantile SQL does not bind the bucket walk as an alias\n--- sql ---\n%s", name, sql)
+		if !strings.Contains(sql, " AS `_cerb_hq_s1`") {
+			t.Errorf("%s: native quantile SQL does not stage the stop index\n--- sql ---\n%s", name, sql)
 		}
 		if strings.Contains(sql, ")[1]") {
 			t.Errorf("%s: native quantile SQL contains %q, a lambda binding over a one-element array\n--- sql ---\n%s", name, ")[1]", sql)
@@ -285,7 +293,7 @@ func TestEmit_HistogramQuantileNative_BindsWithoutLambdaCopies(t *testing.T) {
 			t.Errorf("%s: native quantile SQL has no exponential-interpolation map\n--- sql ---\n%s", name, sql)
 		}
 		for _, call := range maps {
-			for _, array := range []string{"`_cerb_hq_buckets`", "`_cerb_hq_cum`", "`_cerb_hq_revcum`", "`NegativeBucketCounts`", "`PositiveBucketCounts`"} {
+			for _, array := range []string{"`NegativeBucketCounts`", "`PositiveBucketCounts`", "`_cerb_histogram_input`"} {
 				if strings.Contains(call, array) {
 					t.Errorf("%s: a lambda in the native quantile SQL reads the array %s, which ClickHouse copies per mapped element:\n%s", name, array, call)
 				}
@@ -324,16 +332,15 @@ func arrayMapLambdaBodies(sql string) []string {
 	}
 }
 
-// TestEmit_HistogramQuantileNative_SingleSelectOverBoundary pins the nesting
-// depth of the native quantile: ClickHouse's query analysis re-walks a derived
-// query's whole subtree for every level above it, so every level the quantile
-// stacks over its (typically large) folded-histogram input is paid for again.
-// With output keys that are plain input columns, the quantile is exactly two
-// SELECTs over its input — the ARRAY JOIN materialization boundary and the
-// quantile itself, which reads the histogram fields straight off the
-// boundary's tuple. A key the tuple cannot supply keeps the unpacking
-// derived query in between.
-func TestEmit_HistogramQuantileNative_SingleSelectOverBoundary(t *testing.T) {
+// TestEmit_HistogramQuantileNative_StagesOverBoundary pins the nesting of the
+// native quantile over its input: the ARRAY JOIN materialization boundary,
+// then one derived query per staged value — the stop index, the fraction
+// with the scale, the bounds with the share — and the quantile's own SELECT.
+// With output keys that are plain input columns, every stage reads the
+// histogram fields straight off the boundary's tuple; a key the tuple cannot
+// supply keeps the unpacking derived query between the boundary and the
+// first stage.
+func TestEmit_HistogramQuantileNative_StagesOverBoundary(t *testing.T) {
 	t.Parallel()
 
 	withAttributes := func(rename map[string]string) *chplan.Scan {
@@ -350,6 +357,12 @@ func TestEmit_HistogramQuantileNative_SingleSelectOverBoundary(t *testing.T) {
 	attributes := &chplan.ColumnRef{Name: "Attributes"}
 
 	const boundary = "SELECT arrayJoin([(`Attributes`, `Count`, "
+	// The stages, from the last one down: the bounds' map, the fraction,
+	// and the stop index.
+	stages := []string{"SELECT *, arrayMap(_eb_i -> ", "SELECT *, ((0.25 * ", "SELECT *, arrayFirstIndex(c -> c >= (0.25 * "}
+	heads := func(quantile string, rest ...string) []string {
+		return append(append([]string{quantile}, stages...), rest...)
+	}
 	cases := []struct {
 		name    string
 		input   *chplan.Scan
@@ -360,45 +373,35 @@ func TestEmit_HistogramQuantileNative_SingleSelectOverBoundary(t *testing.T) {
 		wantHeads []string
 	}{
 		{
-			name:    "input column key reads the boundary tuple",
-			input:   withAttributes(nil),
-			groupBy: attributes,
-			aliases: []string{"Attributes"},
-			wantHeads: []string{
-				"SELECT `_cerb_histogram_input`.1 AS `Attributes`, tupleElement(tuple(`_cerb_histogram_input`.2 AS `Count`, `_cerb_histogram_input`.3 AS `Sum`, ",
-				boundary,
-			},
+			name:      "input column key reads the boundary tuple",
+			input:     withAttributes(nil),
+			groupBy:   attributes,
+			aliases:   []string{"Attributes"},
+			wantHeads: heads("SELECT `_cerb_histogram_input`.1 AS `Attributes`, if(0.25 < 0, ", boundary),
 		},
 		{
-			name:    "aliased input column key keeps its alias",
-			input:   withAttributes(nil),
-			groupBy: attributes,
-			aliases: []string{"labels"},
-			wantHeads: []string{
-				"SELECT `_cerb_histogram_input`.1 AS `labels`, tupleElement(tuple(`_cerb_histogram_input`.2 AS `Count`, ",
-				boundary,
-			},
+			name:      "aliased input column key keeps its alias",
+			input:     withAttributes(nil),
+			groupBy:   attributes,
+			aliases:   []string{"labels"},
+			wantHeads: heads("SELECT `_cerb_histogram_input`.1 AS `labels`, if(0.25 < 0, ", boundary),
 		},
 		{
 			name:    "computed key keeps the unpacking query",
 			input:   withAttributes(nil),
 			groupBy: &chplan.FuncCall{Fn: chplan.FnMapSort, Args: []chplan.Expr{attributes}},
 			aliases: []string{"Attributes"},
-			wantHeads: []string{
-				"SELECT mapSort(`Attributes`) AS `Attributes`, tupleElement(tuple(arrayConcat(",
+			wantHeads: heads("SELECT mapSort(`Attributes`) AS `Attributes`, if(0.25 < 0, ",
 				"SELECT `_cerb_histogram_input`.1 AS `Attributes`, `_cerb_histogram_input`.2 AS `Count`, ",
-				boundary,
-			},
+				boundary),
 		},
 		{
 			name:    "non-identifier field reads the boundary tuple",
 			input:   withAttributes(map[string]string{"Sum": "sum.total"}),
 			groupBy: attributes,
 			aliases: []string{"Attributes"},
-			wantHeads: []string{
-				"SELECT `_cerb_histogram_input`.1 AS `Attributes`, tupleElement(tuple(`_cerb_histogram_input`.2 AS `Count`, `_cerb_histogram_input`.3 AS `sum.total`, ",
-				"SELECT arrayJoin([(`Attributes`, `Count`, `sum.total`, ",
-			},
+			wantHeads: heads("SELECT `_cerb_histogram_input`.1 AS `Attributes`, if(0.25 < 0, ",
+				"SELECT arrayJoin([(`Attributes`, `Count`, `sum.total`, "),
 		},
 	}
 	for _, tc := range cases {
@@ -475,7 +478,7 @@ func TestEmit_HistogramQuantileNative_WalkDirection(t *testing.T) {
 	const (
 		fwdWalk = "arrayFirstIndex(c -> "
 		revWalk = "arrayLastIndex(c -> "
-		revCum  = "arrayReverse(arrayCumSum(arrayReverse(`_cerb_hq_buckets`)))"
+		revCum  = "arrayReverse(arrayCumSum(arrayReverse(arrayConcat(arrayReverse(`NegativeBucketCounts`), [`ZeroCount`], `PositiveBucketCounts`))))"
 		fwdRank = "c >= ("
 		revRank = "c >= (("
 	)

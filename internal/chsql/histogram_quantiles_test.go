@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"math"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -114,10 +113,10 @@ func emitQuantilesSQL(t *testing.T, plan chplan.Node) string {
 // output rows both plural emitters share: every group key under its alias,
 // the key past the end of the alias list under its own name, the level label
 // stamped into the Attributes carrier only, and the level's quantile as
-// Value — one row per level over (label, value) pairs. The classic emitter,
-// and the native one when a key is not an input column, expand the pairs with
-// arrayJoin in a derived query; the native one otherwise expands them with
-// the ARRAY JOIN of the SELECT that reads the input boundary's tuple.
+// Value — one row per level. The classic emitter expands (label, value)
+// pairs with arrayJoin in a derived query over the computed levels; the
+// native one expands (label, phi) pairs with arrayJoin over its input first
+// and computes one quantile at the row's phi.
 func TestEmitHistogramQuantiles_OneRowPerLevelWithLabelledAttributes(t *testing.T) {
 	t.Parallel()
 
@@ -126,23 +125,23 @@ func TestEmitHistogramQuantiles_OneRowPerLevelWithLabelledAttributes(t *testing.
 		"`MetricName` AS `Metric`, `TimeUnix`, `_cerb_hq_level`.2 AS `Value` " +
 		"FROM (SELECT *, arrayJoin(arrayZip(['0.25', '0.75'], `_cerb_hq_levels`)) AS `_cerb_hq_level` FROM ("
 	const inline = "SELECT mapConcat(mapFilter((k, v) -> k != 'quantile', `_cerb_histogram_input`.1), map('quantile', `_cerb_hq_level`.1)) AS `Attributes`, " +
-		"`_cerb_histogram_input`.2 AS `Metric`, `_cerb_histogram_input`.3 AS `TimeUnix`, `_cerb_hq_level`.2 AS `Value` " +
-		"FROM (SELECT arrayJoin([(`Attributes`, `MetricName`, `TimeUnix`, "
+		"`_cerb_histogram_input`.2 AS `Metric`, `_cerb_histogram_input`.3 AS `TimeUnix`, if(isNaN(tupleElement(_cerb_hq_level, ?)), nan, "
 	computedKey := nativeQuantilesPlan(levels...)
 	computedKey.Histogram.GroupBy = append([]chplan.Expr{
 		&chplan.FuncCall{Fn: chplan.FnMapSort, Args: []chplan.Expr{&chplan.ColumnRef{Name: "Attributes"}}},
 	}, computedKey.Histogram.GroupBy[1:]...)
 	const computedStaged = "SELECT mapConcat(mapFilter((k, v) -> k != 'quantile', mapSort(`Attributes`)), map('quantile', `_cerb_hq_level`.1)) AS `Attributes`, " +
-		"`MetricName` AS `Metric`, `TimeUnix`, `_cerb_hq_level`.2 AS `Value` " +
-		"FROM (SELECT *, arrayJoin(arrayZip(['0.25', '0.75'], `_cerb_hq_levels`)) AS `_cerb_hq_level` FROM ("
+		"`MetricName` AS `Metric`, `TimeUnix`, if(isNaN(tupleElement(_cerb_hq_level, ?)), nan, "
+	// The native levels expand over the quantile's input, ahead of its stages.
+	const nativeLevels = "SELECT *, arrayJoin(arrayZip(['0.25', '0.75'], [0.25, 0.75])) AS `_cerb_hq_level` FROM ("
 	for name, tc := range map[string]struct {
 		plan       chplan.Node
 		wantPrefix string
 		wantJoin   string
 	}{
 		"classic":             {plan: classicQuantilesPlan(levels...), wantPrefix: staged},
-		"native":              {plan: nativeQuantilesPlan(levels...), wantPrefix: inline, wantJoin: ") ARRAY JOIN arrayZip(['0.25', '0.75'], "},
-		"native/computed key": {plan: computedKey, wantPrefix: computedStaged},
+		"native":              {plan: nativeQuantilesPlan(levels...), wantPrefix: inline, wantJoin: nativeLevels},
+		"native/computed key": {plan: computedKey, wantPrefix: computedStaged, wantJoin: nativeLevels},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -157,74 +156,49 @@ func TestEmitHistogramQuantiles_OneRowPerLevelWithLabelledAttributes(t *testing.
 	}
 }
 
-// TestEmitHistogramQuantilesNative_SingleSelectOverBoundary pins the nesting
-// depth of the plural native quantile. ClickHouse's query analysis re-walks a
-// derived query's whole subtree for every level above it, so the plural
-// quantile, like the single-phi one, is exactly two SELECTs over its input:
-// the ARRAY JOIN materialization boundary, and the SELECT that reads the
-// histogram fields off the boundary's tuple, computes every level and expands
-// the levels into rows through its own ARRAY JOIN.
-func TestEmitHistogramQuantilesNative_SingleSelectOverBoundary(t *testing.T) {
+// TestEmitHistogramQuantilesNative_OneQuantileForEveryLevel pins the shape
+// of the plural native quantile: the levels expand into rows over the
+// input's ARRAY JOIN materialization boundary, and one quantile at the row's
+// phi answers every level, so the quantile's stages and their analysis are
+// paid once whatever the level count. It is the single-phi quantile's
+// nesting plus the level expansion: the boundary, the expansion, the stop
+// index, the walk position, the fraction with the scale, the bounds with the
+// share, and the quantile's own SELECT. Each walk direction's rank search
+// renders once, in the stop index's stage.
+func TestEmitHistogramQuantilesNative_OneQuantileForEveryLevel(t *testing.T) {
 	t.Parallel()
 
-	plan := nativeQuantilesPlan(
-		chplan.HistogramQuantileLevel{Phi: 0.25, Label: "0.25"},
-		chplan.HistogramQuantileLevel{Phi: 0.9, Label: "0.9"},
-	)
-	// The lowering hands the quantile an input whose Attributes key is
-	// already canonical. A raw one would get the emit path's series-key
-	// repair Project spliced beneath the quantile, a level the input emitted
-	// on its own does not have.
-	plan.Histogram.Input = &chplan.Project{
-		Input: plan.Histogram.Input,
-		Replacements: []chplan.Projection{{
-			Expr:  chplan.CanonicalAttributesExpr(&chplan.ColumnRef{Name: "Attributes"}),
-			Alias: "Attributes",
-		}},
-	}
-	sql := emitQuantilesSQL(t, plan)
-	input, _, err := chsql.Emit(context.Background(), plan.Histogram.Input)
-	if err != nil {
-		t.Fatalf("Emit input: %v", err)
-	}
-	const quantileAndBoundary = 2
-	if got, want := strings.Count(sql, "SELECT "), strings.Count(input, "SELECT ")+quantileAndBoundary; got != want {
-		t.Errorf("plural native quantile renders %d SELECTs over an input of %d, want %d\n--- sql ---\n%s",
-			got, strings.Count(input, "SELECT "), want, sql)
-	}
-}
-
-// TestEmitHistogramQuantilesNative_BindsEachLevelsStopOnce pins that each
-// level binds its own rank-walk stop index and running count exactly once,
-// under names no other level shares, and that the rank walk itself is
-// rendered once per arm a level can take. Rendered at every use
-// site instead, the walk and the values read off it repeat many times per
-// level, and on ClickHouse's analyzer that repetition is planning cost.
-func TestEmitHistogramQuantilesNative_BindsEachLevelsStopOnce(t *testing.T) {
-	t.Parallel()
-
-	levels := []chplan.HistogramQuantileLevel{
-		{Phi: 0.25, Label: "0.25"},
-		{Phi: 0.75, Label: "0.75"},
-		{Phi: 0.9, Label: "0.9"},
-	}
-	sql := emitQuantilesSQL(t, nativeQuantilesPlan(levels...))
-	for i := range levels {
-		for _, helper := range []string{"_cerb_hq_idx", "_cerb_hq_count"} {
-			decl := " AS `" + helper + "_" + strconv.Itoa(i+1) + "`"
-			if got := strings.Count(sql, decl); got != 1 {
-				t.Errorf("level %d binds %s %d times, want 1\n--- sql ---\n%s", i+1, helper, got, sql)
+	for _, levels := range [][]chplan.HistogramQuantileLevel{
+		{{Phi: 0.25, Label: "0.25"}, {Phi: 0.9, Label: "0.9"}},
+		{{Phi: 0.25, Label: "0.25"}, {Phi: 0.75, Label: "0.75"}, {Phi: 0.9, Label: "0.9"}, {Phi: 0.99, Label: "0.99"}},
+	} {
+		plan := nativeQuantilesPlan(levels...)
+		// The lowering hands the quantile an input whose Attributes key is
+		// already canonical. A raw one would get the emit path's series-key
+		// repair Project spliced beneath the quantile, a level the input
+		// emitted on its own does not have.
+		plan.Histogram.Input = &chplan.Project{
+			Input: plan.Histogram.Input,
+			Replacements: []chplan.Projection{{
+				Expr:  chplan.CanonicalAttributesExpr(&chplan.ColumnRef{Name: "Attributes"}),
+				Alias: "Attributes",
+			}},
+		}
+		sql := emitQuantilesSQL(t, plan)
+		input, _, err := chsql.Emit(context.Background(), plan.Histogram.Input)
+		if err != nil {
+			t.Fatalf("Emit input: %v", err)
+		}
+		const boundaryExpansionStagesAndQuantile = 7
+		if got, want := strings.Count(sql, "SELECT "), strings.Count(input, "SELECT ")+boundaryExpansionStagesAndQuantile; got != want {
+			t.Errorf("%d levels: plural native quantile renders %d SELECTs over an input of %d, want %d\n--- sql ---\n%s",
+				len(levels), got, strings.Count(input, "SELECT "), want, sql)
+		}
+		for _, walk := range []string{"arrayFirstIndex(c -> (if(c >= (", "arrayLastIndex(c -> (if(c >= (("} {
+			if got := strings.Count(sql, walk); got != 1 {
+				t.Errorf("%d levels: rank walk %q rendered %d times, want 1\n--- sql ---\n%s", len(levels), walk, got, sql)
 			}
 		}
-	}
-	// Every level can take the forward walk (a NaN Sum forces it); the two
-	// levels at or above 0.5 can also take the backward one.
-	const forwardWalks, backwardWalks = 3, 2
-	if got := strings.Count(sql, "arrayFirstIndex(c -> c >= ("); got != forwardWalks {
-		t.Errorf("forward rank walk rendered %d times, want %d\n--- sql ---\n%s", got, forwardWalks, sql)
-	}
-	if got := strings.Count(sql, "arrayLastIndex(c -> c >= ((1 - "); got != backwardWalks {
-		t.Errorf("backward rank walk rendered %d times, want %d\n--- sql ---\n%s", got, backwardWalks, sql)
 	}
 }
 
@@ -274,40 +248,6 @@ func TestEmitHistogramQuantiles_SharedAggregateCarriesEveryLevel(t *testing.T) {
 	}, ", ") + "] AS `_cerb_hq_levels`"
 	if !strings.Contains(sql, wantValues) {
 		t.Errorf("level values: want %s\nSQL: %s", wantValues, sql)
-	}
-}
-
-// TestEmitHistogramQuantilesNative_MaterialisesReverseWalkOnlyWhenALevelNeedsIt
-// pins the shared reverse cumulative walk: it is bound once (as a
-// hqNativeLet SELECT-scope alias, not a derived-query column — see
-// hqNativeBindPrepared) when any level can take the backward rank walk (a
-// literal phi at or above 0.5), and left out when every level resolves to
-// the forward walk at emit time.
-func TestEmitHistogramQuantilesNative_MaterialisesReverseWalkOnlyWhenALevelNeedsIt(t *testing.T) {
-	t.Parallel()
-
-	// The alias declaration is the one-and-only binding site; every read of
-	// the bound value names it as an ordinary identifier, `_cerb_hq_revcum`.
-	const declSite = " AS `_cerb_hq_revcum`"
-	const useSite = "`_cerb_hq_revcum`"
-	forward := emitQuantilesSQL(t, nativeQuantilesPlan(
-		chplan.HistogramQuantileLevel{Phi: 0.1, Label: "0.1"},
-		chplan.HistogramQuantileLevel{Phi: 0.25, Label: "0.25"},
-	))
-	if strings.Contains(forward, declSite) || strings.Contains(forward, useSite) {
-		t.Errorf("forward-only levels materialised the reverse walk\nSQL: %s", forward)
-	}
-	mixed := emitQuantilesSQL(t, nativeQuantilesPlan(
-		chplan.HistogramQuantileLevel{Phi: 0.1, Label: "0.1"},
-		chplan.HistogramQuantileLevel{Phi: 0.9, Label: "0.9"},
-	))
-	if got := strings.Count(mixed, declSite); got != 1 {
-		t.Errorf("a level at phi 0.9 needs the reverse walk bound once, got %d\nSQL: %s", got, mixed)
-	}
-	// The level's value reads the bound alias rather than re-deriving the
-	// reverse walk inline; the declaration itself spells the name once.
-	if uses := strings.Count(mixed, useSite) - strings.Count(mixed, declSite); uses == 0 {
-		t.Errorf("the phi 0.9 level never reads the bound reverse walk\nSQL: %s", mixed)
 	}
 }
 
