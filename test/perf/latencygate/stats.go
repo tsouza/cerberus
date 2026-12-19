@@ -142,8 +142,8 @@ func median(xs []float64) float64 {
 }
 
 // GateRule is the rule the gate judges with, read off 20 calibration runs
-// (DeriveRule) for a 10% target: the smallest regression the gate is held to
-// catch, below the bare-selector range histogram_quantile cost #4887 records
+// (DeriveRule) for a 10% target: the regression size the gate's bar is held
+// under, below the bare-selector range histogram_quantile cost #4887 records
 // (+12% ClickHouse CPU at the gate's scale for #4869 alone, #4928).
 //
 // The runs are latency-gate dispatches measuring main 97c806396 against
@@ -152,8 +152,8 @@ func median(xs []float64) float64 {
 // 50313163742, 50352024781, 50352030502, 50352036328, 50352042112,
 // 50369770762, 50369776708, 50369781675, 50369787312, 50385238019,
 // 50385251740, 50385265697, 50385278832, 50396095453, 50396110425,
-// 50396123355 and 50396136106. Their 40 reports hold 126,960 judged CPU and
-// memory observations; the largest change any of them shows is 79.9%.
+// 50396123355 and 50396136106. Their 40 reports hold 126,960 CPU and memory
+// observations; the largest change any of them shows is 79.9%.
 //
 // The floor each cut-off needs, and the share of observations it judges:
 //
@@ -166,17 +166,31 @@ func median(xs []float64) float64 {
 // floor rounded up, so the rounding never judges a calibration shape it
 // would have called unstable, nor lets one through below its floor. Under
 // it, 26.7% of the observations are unstable and none of the judged ones is
-// regressed or improved; 573 judged ones changed by more than their own
-// threshold and are held unchanged by the floor alone.
+// regressed or improved.
 //
-// The cut-off sits below the floor because the two bound different things.
-// The cut-off bounds a shape's own bootstrap threshold, the noise its eight
-// pairs show inside one run; the floor bounds the change. Across runs the
-// same shapes move by more than one run's pairs show: shapes whose threshold
-// stayed within 6.64% still changed by up to 9.80% between the two sides of
-// a same-build run. So every judged shape's bar, the larger of its threshold
-// and the floor, is the floor, and the cut-off only decides which shapes are
-// quiet enough to be judged at all. `go run
+// The floor is there for multiplicity, not because a shape's threshold
+// underestimates its noise. Each threshold is a 99% bound, and it holds: 573
+// of the 93,086 judged observations (0.62%) changed by more than their own
+// threshold. But one run judges about 4,650 metrics, CPU and memory of every
+// shape on both servers, so even that rate would report some 29 unchanged
+// shapes regressed or improved in every run. The floor keeps them out, which
+// is why it sits above the cut-off: every judged shape's bar, the larger of
+// its threshold and the floor, is the floor, and the cut-off only decides
+// which shapes are quiet enough to be judged at all.
+//
+// The 10% target is where a regression starts to be caught, not where it is
+// sure to be. A regression adds to each shape's own measured change, noise
+// included, so how often one is reported is read off the same runs
+// (DetectionPower):
+//
+//	regression                           10%    11%    12%    15%
+//	CPU, of the judged observations      53.4%  80.2%  93.0%  99.8%
+//	memory, of the judged observations   97.5%  99.2%  99.5%  99.9%
+//
+// Memory is caught almost always because most of its judged observations
+// show no change at all. A shape past the cut-off is not judged at any size,
+// and 50.7% of the CPU observations are (2.6% of the memory ones): a CPU
+// regression on those shapes is reported unstable, not regressed. `go run
 // ./test/perf/latencygate/calibrate -target 0.1 <the runs' latency-gate-reports>`
 // reproduces every number here.
 var GateRule = Rule{Floor: 0.098, UnstableCutoff: 0.0664}

@@ -21,9 +21,14 @@ import (
 // higher cut-off judges noisier shapes and the floor has to grow with them.
 //
 // DeriveRule takes the highest cut-off below target whose floor also stays
-// below target, the smallest change the gate is required to catch: then a
+// below target, the smallest change the gate is meant to catch: then a
 // judged shape's bar, the larger of its threshold and the floor, is below
-// target, so its regression of that size passes both.
+// target. That makes target the size at which a judged shape's regression
+// starts to be caught, not one it is sure to be: a regression of target is
+// measured with the run's noise on top, so it passes the bar only when that
+// noise does not pull it back below the floor, about half the time on
+// ClickHouse CPU, whose noise is continuous. A shape past the cut-off is not
+// judged at any size. DetectionPower measures both off the calibration runs.
 type Calibration struct {
 	// Rule is the derived rule: UnstableCutoff is the highest threshold any
 	// observation showed, below the target, at which F stays below the
@@ -46,8 +51,18 @@ type Calibration struct {
 // changes are not the measurement's noise alone.
 var errNotCalibration = errors.New("not a calibration run: the base and the head are different builds")
 
-// observation is one metric judgment on the log scale.
-type observation struct{ change, threshold float64 }
+// The metrics a shape is judged on.
+const (
+	MetricCPU    = "cpu"
+	MetricMemory = "memory"
+)
+
+// observation is one metric judgment on the log scale: the metric, its
+// signed change and its threshold.
+type observation struct {
+	metric            string
+	change, threshold float64
+}
 
 // observations reads every judged metric of calibration reports, and the
 // number of distinct runs they came from.
@@ -66,11 +81,14 @@ func observations(reports []Report) ([]observation, int, error) {
 			if s.Base.Refused || s.Head.Refused {
 				continue
 			}
-			for _, j := range []Judgment{s.CPU, s.Memory} {
-				if j.Verdict == VerdictUnjudged {
+			for _, m := range []struct {
+				name string
+				j    Judgment
+			}{{MetricCPU, s.CPU}, {MetricMemory, s.Memory}} {
+				if m.j.Verdict == VerdictUnjudged {
 					continue
 				}
-				obs = append(obs, observation{change: math.Abs(math.Log1p(j.Change)), threshold: math.Log1p(j.Threshold)})
+				obs = append(obs, observation{metric: m.name, change: math.Log1p(m.j.Change), threshold: math.Log1p(m.j.Threshold)})
 			}
 		}
 	}
@@ -79,6 +97,10 @@ func observations(reports []Report) ([]observation, int, error) {
 	}
 	return obs, len(runs), nil
 }
+
+// missed reports whether the observation's change passed its own threshold:
+// with the same build on both sides, a miss of the bootstrap threshold.
+func (o observation) missed() bool { return math.Abs(o.change) > o.threshold }
 
 // FloorAt is F at each cut-off of cutoffs (relative changes): the floor the
 // calibration reports need for no judged shape to be a false positive, and
@@ -96,8 +118,8 @@ func FloorAt(reports []Report, cutoffs []float64) (floors []float64, judged []in
 				continue
 			}
 			n++
-			if o.change > o.threshold {
-				f = max(f, o.change)
+			if o.missed() {
+				f = max(f, math.Abs(o.change))
 			}
 		}
 		floors = append(floors, math.Expm1(f))
@@ -106,8 +128,8 @@ func FloorAt(reports []Report, cutoffs []float64) (floors []float64, judged []in
 	return floors, judged, len(obs), nil
 }
 
-// DeriveRule reads the decision rule off calibration reports for a gate that
-// has to catch a change of target (a relative change: 0.1 is 10%).
+// DeriveRule reads the decision rule off calibration reports for a gate
+// meant to catch a change of target (a relative change: 0.1 is 10%).
 func DeriveRule(reports []Report, target float64) (Calibration, error) {
 	obs, runs, err := observations(reports)
 	if err != nil {
@@ -125,11 +147,11 @@ func DeriveRule(reports []Report, target float64) (Calibration, error) {
 		Observations: len(obs),
 	}
 	for _, o := range obs {
-		c.MaxChange = max(c.MaxChange, math.Expm1(o.change))
+		c.MaxChange = max(c.MaxChange, math.Expm1(math.Abs(o.change)))
 		switch {
 		case o.threshold > cutoff:
 			c.Unstable++
-		case o.change > o.threshold:
+		case o.missed():
 			c.Covered++
 		}
 	}
@@ -155,8 +177,8 @@ func deriveLog(obs []observation, target float64) (cutoff, floor float64, ok boo
 		next := f
 		// Every observation at threshold u is judged together.
 		for ; i < len(sorted) && sorted[i].threshold == u; i++ {
-			if sorted[i].change > sorted[i].threshold {
-				next = max(next, sorted[i].change)
+			if sorted[i].missed() {
+				next = max(next, math.Abs(sorted[i].change))
 			}
 		}
 		if next >= target {
@@ -188,4 +210,50 @@ func rejudge(j Judgment, rule Rule) Judgment {
 		j.Verdict = rule.verdict(math.Log1p(j.Change), math.Log1p(j.Threshold))
 	}
 	return j
+}
+
+// Power is how a rule would judge one metric of the calibration runs'
+// shapes under a regression of Change added to every one of them.
+type Power struct {
+	Metric string
+	Change float64
+	// Observations is the metric's judged observations, Judged how many of
+	// them the rule's cut-off judges, and Caught how many of those the
+	// regression, on top of the observation's own change, makes regressed.
+	Observations, Judged, Caught int
+}
+
+// DetectionPower is how often rule would catch a regression of each of
+// changes (relative changes), per metric, CPU first. A regression that
+// scales every request of a shape by the same factor moves each pair's log
+// ratio, and so the median, by ln(1+change), and leaves the threshold,
+// read off the ratios with their median taken out, where it was: so an
+// observation of a calibration run shows what the same shape measures under
+// that regression.
+func DetectionPower(reports []Report, rule Rule, changes []float64) ([]Power, error) {
+	obs, _, err := observations(reports)
+	if err != nil {
+		return nil, err
+	}
+	var out []Power
+	for _, metric := range []string{MetricCPU, MetricMemory} {
+		for _, change := range changes {
+			p := Power{Metric: metric, Change: change}
+			for _, o := range obs {
+				if o.metric != metric {
+					continue
+				}
+				p.Observations++
+				if o.threshold > math.Log1p(rule.UnstableCutoff) {
+					continue
+				}
+				p.Judged++
+				if rule.verdict(o.change+math.Log1p(change), o.threshold) == VerdictRegressed {
+					p.Caught++
+				}
+			}
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }

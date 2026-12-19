@@ -433,8 +433,13 @@ every PR) to *broad* (corpus-wide, nightly).
    `go run ./test/perf/latencygate/calibrate -target <change>
    <latency-gate-reports directory>...` reads them: at each cut-off, the
    floor no judged shape's change passes, and the highest cut-off whose
-   floor stays below `target`, the smallest regression the gate has to
-   catch. `GateRule`'s doc comment records the runs and the numbers.
+   floor stays below `target`, the regression size the gate's bar is held
+   under. It also prints how often `GateRule` would report a regression of
+   `target` and of sizes past it, per metric: a regression of `target` adds
+   to each shape's own measured change, so it passes the floor only about
+   half the time on ClickHouse CPU, and a shape past the cut-off is not
+   judged at any size. `GateRule`'s doc comment records the runs and the
+   numbers.
 
 The static fan-out lint is the per-PR gate (in the required `check` job); the
 scaling harness and cardinality ratchet are release-gate checks that no-op on

@@ -94,3 +94,30 @@ func TestDeriveRule_TheCutoffStaysBelowTheTarget(t *testing.T) {
 		t.Fatalf("rule %+v, want cut-off 2%% and no floor", c.Rule)
 	}
 }
+
+// TestDetectionPower_AddsTheRegressionToEachJudgedShape pins how the
+// calibration measures what a rule catches: a regression moves each judged
+// shape's own change, noise included, and leaves its threshold; a shape past
+// the cut-off is not judged at any size.
+func TestDetectionPower_AddsTheRegressionToEachJudgedShape(t *testing.T) {
+	reports := []Report{calibrationReport(
+		"1",
+		// Noise pulls a 5% regression down to 2.9%, under the 5% floor.
+		[2]float64{-0.02, 0.01},
+		// Noise pushes it to 6.05%, past the floor.
+		[2]float64{0.01, 0.01},
+		// Past the 3% cut-off: unstable whatever it moves by.
+		[2]float64{0, 0.04},
+	)}
+	powers, err := DetectionPower(reports, Rule{Floor: 0.05, UnstableCutoff: 0.03}, []float64{0.05})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Power{
+		{Metric: MetricCPU, Change: 0.05, Observations: 3, Judged: 2, Caught: 1},
+		{Metric: MetricMemory, Change: 0.05},
+	}
+	if len(powers) != len(want) || powers[0] != want[0] || powers[1] != want[1] {
+		t.Fatalf("powers %+v, want %+v", powers, want)
+	}
+}

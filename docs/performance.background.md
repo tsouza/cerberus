@@ -58,8 +58,11 @@ release's ClickHouse CPU) and the bare-selector range `histogram_quantile`
   adjacent in time, and each build goes first in as many pairs as the other.
 - **Per-shape bootstrap thresholds with a floor and an unstable cut-off** are
   ClickHouse CI's decision rule: each shape carries its own noise in its own
-  run, the floor covers what eight pairs' bootstrap underestimates, and a
-  shape too noisy to judge is said to be so rather than judged.
+  run, and a shape too noisy to judge is said to be so rather than judged.
+  The floor is there for multiplicity: each threshold is a 99% bound, and in
+  the calibration runs 0.62% of the judged observations passed their own,
+  but a run judges thousands of metrics, so that rate alone would report
+  dozens of unchanged shapes in every run.
 - **Calibration runs compare main with itself.** A run against the previous
   release mixes noise with every real change since the release, and a floor
   set to cover those would hide the next real change of the same size. With
@@ -69,7 +72,9 @@ release's ClickHouse CPU) and the bare-selector range `histogram_quantile`
   read off on its own: judging nothing needs no floor, and judging everything
   needs the widest. The gate's own purpose fixes the trade: the cut-off is as
   high as it can go while the floor it needs stays below the smallest
-  regression the gate is required to catch.
+  regression the gate is meant to catch. A regression of exactly that size
+  is then caught about as often as the run's noise does not pull it back
+  under the floor; larger ones are caught nearly always.
 - **The query cache is off for the measured users, and the condition cache
   is emptied before every request.** The `result_cache` feature stamps
   `use_query_cache=1` on a fully closed window, and every fixture and

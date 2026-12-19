@@ -145,17 +145,19 @@ const (
 	// now samples on nightlyCalibrationRunners runners.
 	nativeQuantilesBaselineHeadroom = 1.50
 	// classicRangeBaselineHeadroom (classic_histogram_quantile_bare_range and
-	// classic_histogram_quantile_topk_by_le) sits between what the shapes'
-	// own builds measured, peak memory of two to three runs per build over
-	// this sample's route window on a 4-CPU server: main's highest over
-	// v1.25.0's is 1.16x (the topk shape on 26.3: 147M against 125M-127M;
-	// 25.9 1.15x, 26.9 1.08x, 26.8 1.01x), and 00cd08110's lowest over
-	// v1.25.0's on a line of the matrix is 1.45x (the topk shape on 25.9:
-	// 552M-556M against 352M-381M; 26.8 4.0x, 26.9 4.0x). 00cd08110 is the
-	// build #4885 measured at 3.6x-3.9x v1.25.0's CPU. The bare shape's peak
-	// stays at or below v1.25.0's on every line: 1.30x clears the widest
-	// noise seen with room and fails the regressed build on every line the
-	// topk sentinel runs on.
+	// classic_histogram_quantile_topk_by_le) is set against v1.25.0's
+	// bounds (perf-nightly calibration 50353691057, production wiring) and
+	// the max-of-5 peak memory of two gating runs under the same wiring:
+	// e69598e3c, the build it was set on (50388717692), and 00cd08110
+	// (50388923889, measure_ref), the build #4885 measured at 3.6x-3.9x
+	// v1.25.0's CPU. e69598e3c's highest over v1.25.0's is 1.10x (the topk
+	// shape on 26.9: 171.7M against 155.4M; 26.8 1.09x, 25.9 0.94x), and its
+	// bare shape stays at 0.6x-0.9x v1.25.0's on every line. 00cd08110's topk shape peaks at
+	// 3.4x v1.25.0's on 26.8 (527.1M against 155.7M) and 3.3x on 26.9, so
+	// 1.30x clears the noise and fails that build on both. It does not on
+	// 25.9: v1.25.0 itself peaks at 484.4M there, and 00cd08110 at 500.3M
+	// (1.03x), so 00cd08110 passes on 25.9. The topk sentinel does not run
+	// on 24.8 (NotOn).
 	classicRangeBaselineHeadroom = 1.30
 )
 

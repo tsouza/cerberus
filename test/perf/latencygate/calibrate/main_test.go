@@ -46,6 +46,8 @@ func TestRun_PrintsTheSweepAndTheDerivedRule(t *testing.T) {
 		"| 5.0% | 66.7% | 3.00% |",
 		"2 runs, 2 reports, 3 observations",
 		"unstable cut-off 4.00%, floor 3.00%",
+		"| cpu | +10.0% |",
+		"| memory | +20.0% |",
 	} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, stdout.String())
