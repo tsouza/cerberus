@@ -735,13 +735,40 @@ func (b *Builder) exprScalarSubquery(s *chplan.ScalarSubquery) error {
 		return fmt.Errorf("%w: chplan.ScalarSubquery has nil Input", ErrUnsupported)
 	}
 	e := b.subEmitter()
-	if err := e.emitSubquery(s.Input); err != nil {
+	if err := e.emitNode(s.Input); err != nil {
 		return err
 	}
-	b.sb.WriteString(e.b.String())
-	b.args = append(b.args, e.args...)
-	b.physicalScans += e.physicalScans
+	b.scalar(PreRenderedSQL{SQL: e.b.String(), Args: e.args, PhysicalScans: e.physicalScans})
 	return nil
+}
+
+// ScalarSubquery renders body in ClickHouse's scalar-subquery position,
+// `(<SELECT ...>)`: a single-row, single-column statement read as a value.
+// Unlike [Subquery], which also renders a relation, the value is the
+// statement's to share: a scalar subquery the statement renders more than
+// once is bound once on the outermost statement and read by name
+// ([sharedSubplans.scalarRef]).
+func ScalarSubquery(body *QueryBuilder) Frag {
+	return func(b *Builder) {
+		sql, args, err := body.renderIn(b.strategies)
+		if err != nil && b.err == nil {
+			b.err = err
+		}
+		b.scalar(PreRenderedSQL{SQL: sql, Args: args, PhysicalScans: body.physicalScans()})
+	}
+}
+
+// scalar writes the scalar subquery r: the name it is bound to on the
+// outermost statement when the statement's emission hoists it, `(<r>)`
+// otherwise.
+func (b *Builder) scalar(r PreRenderedSQL) {
+	if b.env != nil && b.env.shared != nil {
+		if name, ok := b.env.shared.scalarRef(b.env, r); ok {
+			BareIdent(name)(b)
+			return
+		}
+	}
+	Subquery(r)(b)
 }
 
 // exprInSubquery renders chplan.InSubquery as `<Left> IN (<SELECT ...>)`.
