@@ -142,6 +142,17 @@ attacks; `IdleTimeout` reclaims idle keep-alive connections.
 | `CERBERUS_DEBUG_PPROF`              | `debug.pprof`  | bool     | `false`           | Mount the `net/http/pprof` debug endpoints (`/debug/pprof/*`) on the HTTP listener. **Off by default** - opt-in only, so the profiling surface never ships open in production.                                                                                                                                                                                                                                                               |
 | `CERBERUS_ENABLED_HEADS`            | `enabledHeads` | string   | `prom,loki,tempo` | Comma-separated subset of query heads this process serves: `prom`, `loki`, `tempo` (case-insensitive). Default (all three) preserves full backward compatibility. A subset skips building **and** mounting the disabled heads' handler/client/limiter (and the Tempo gRPC service) so one head can run isolated in its own process/cgroup; `/healthz` + `/readyz` stay served in every mode. An unknown head or an empty list fails startup. |
 
+## HTTP server mTLS
+
+Set `CERBERUS_HTTP_TLS_ENABLED=true` and supply all three PEM files. See [client certificates](operations.md#client-certificates) for the listener and probe configuration.
+
+| Variable                           | Config file             | Type   | Default | Description                                                                                                    |
+| ---------------------------------- | ----------------------- | ------ | ------- | -------------------------------------------------------------------------------------------------------------- |
+| `CERBERUS_HTTP_TLS_ENABLED`        | `http.tls.enabled`      | bool   | `false` | Enable TLS 1.3 and require trusted client certificates on all routes except GET and HEAD /healthz and /readyz. |
+| `CERBERUS_HTTP_TLS_CERT_FILE`      | `http.tls.certFile`     | string | (empty) | PEM server certificate chain, leaf first.                                                                      |
+| `CERBERUS_HTTP_TLS_KEY_FILE`       | `http.tls.keyFile`      | string | (empty) | PEM private key matching the server certificate.                                                               |
+| `CERBERUS_HTTP_TLS_CLIENT_CA_FILE` | `http.tls.clientCAFile` | string | (empty) | PEM trust bundle for incoming client certificates. Independent of ClickHouse TLS.                              |
+
 ## ClickHouse connection
 
 ClickHouse is the only mandatory backing service, reached exclusively through
@@ -621,16 +632,17 @@ next to another. Cerberus rejects these **combinations** at startup with an
 error that names both knobs, rather than silently ignoring or downgrading one
 of them. The full set of cross-setting rules:
 
-| Rule                                     | Knobs involved                                                      | Why it fails fast                                                                                         |
-| ---------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| TLS cert/key are both-or-neither         | `_TLS_CERT_FILE`, `_TLS_KEY_FILE`                                   | A lone cert or key cannot form an mTLS client key pair.                                                   |
-| TLS sub-knobs require enable             | `_TLS_ENABLED` vs the other `_TLS_*` knobs                          | Silently-ignored TLS config is a security footgun.                                                        |
-| skip-verify contradicts CA / server-name | `_TLS_INSECURE_SKIP_VERIFY` vs `_TLS_CA_FILE` / `_TLS_SERVER_NAME`  | skip-verify ignores both - pinning a CA or hostname alongside it is incoherent.                           |
-| HTTP-protocol knobs require `http`       | `CERBERUS_CH_PROTOCOL` vs the `_HTTP_*` protocol knobs              | Under `native` they would be silently dropped.                                                            |
-| Compression level requires a method      | `CERBERUS_CH_COMPRESSION` vs `CERBERUS_CH_COMPRESSION_LEVEL`        | A level with `none` does nothing; a level must sit in the method's range (lz4 `0..12`, zstd `1..22`).     |
-| Read timeout >= query timeout            | `CERBERUS_CH_READ_TIMEOUT` vs `CERBERUS_QUERY_TIMEOUT`              | A socket read shorter than the query budget would kill legitimate long queries.                           |
-| Idle conns <= open conns                 | `CERBERUS_CH_MAX_IDLE_CONNS` vs `CERBERUS_CH_MAX_OPEN_CONNS`        | More idle than total pooled connections is a degenerate pool. Fires only when idle is **explicitly set**. |
-| Server header timeout <= read timeout    | `CERBERUS_HTTP_READ_HEADER_TIMEOUT` vs `CERBERUS_HTTP_READ_TIMEOUT` | A header deadline longer than the whole-request deadline can never fire.                                  |
+| Rule                                        | Knobs involved                                                                                      | Why it fails fast                                                                                         |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| HTTP mTLS requires all three files          | `CERBERUS_HTTP_TLS_ENABLED` and `CERBERUS_HTTP_TLS_*_FILE`                                          | The listener needs a server key pair and a client CA bundle. Supplying files while disabled is rejected.  |
+| ClickHouse TLS cert/key are both-or-neither | `CERBERUS_CH_TLS_CERT_FILE`, `CERBERUS_CH_TLS_KEY_FILE`                                             | A lone cert or key cannot form an mTLS client key pair.                                                   |
+| ClickHouse TLS sub-knobs require enable     | `CERBERUS_CH_TLS_ENABLED` vs the other `CERBERUS_CH_TLS_*` knobs                                    | Silently-ignored TLS config is a security footgun.                                                        |
+| skip-verify contradicts CA / server-name    | `CERBERUS_CH_TLS_INSECURE_SKIP_VERIFY` vs `CERBERUS_CH_TLS_CA_FILE` / `CERBERUS_CH_TLS_SERVER_NAME` | skip-verify ignores both - pinning a CA or hostname alongside it is incoherent.                           |
+| HTTP-protocol knobs require `http`          | `CERBERUS_CH_PROTOCOL` vs the `_HTTP_*` protocol knobs                                              | Under `native` they would be silently dropped.                                                            |
+| Compression level requires a method         | `CERBERUS_CH_COMPRESSION` vs `CERBERUS_CH_COMPRESSION_LEVEL`                                        | A level with `none` does nothing; a level must sit in the method's range (lz4 `0..12`, zstd `1..22`).     |
+| Read timeout >= query timeout               | `CERBERUS_CH_READ_TIMEOUT` vs `CERBERUS_QUERY_TIMEOUT`                                              | A socket read shorter than the query budget would kill legitimate long queries.                           |
+| Idle conns <= open conns                    | `CERBERUS_CH_MAX_IDLE_CONNS` vs `CERBERUS_CH_MAX_OPEN_CONNS`                                        | More idle than total pooled connections is a degenerate pool. Fires only when idle is **explicitly set**. |
+| Server header timeout <= read timeout       | `CERBERUS_HTTP_READ_HEADER_TIMEOUT` vs `CERBERUS_HTTP_READ_TIMEOUT`                                 | A header deadline longer than the whole-request deadline can never fire.                                  |
 
 Benign-but-pointless combinations are **not** hard errors - they are noted here
 rather than rejected:

@@ -26,6 +26,7 @@ Please include:
 
 ## Threat model in scope
 
+- Access to protected HTTP or gRPC endpoints without a verified client certificate when inbound mTLS is enabled. The two public HTTPS probes are documented in [Security posture](docs/operations.md#security-posture).
 - Query-injection / SQL-construction safety in `internal/chsql`. Arguments are bound positionally via `?` placeholders; bugs that allow literal interpolation are in scope.
 - ReDoS or super-linear parser pathologies in any of the three QL parsers. PromQL is parsed by the upstream `prometheus/prometheus` parser (a pathology there is in scope for cerberus only where cerberus fails to apply the same rejection Prometheus applies); LogQL (`internal/logql/lsyntax`) and TraceQL (`internal/traceql/ast`) are cerberus's own clean-room parsers, so any pathology in them is a cerberus bug — report it here, not to Grafana.
 - Information disclosure via error messages (CH-side schema details leaking into Prometheus-shaped error responses).
@@ -33,12 +34,14 @@ Please include:
 ## Out of scope
 
 - Bugs in the upstream libraries cerberus links — the `prometheus/prometheus` PromQL parser and `clickhouse-go` — please file upstream. (`grafana/loki` and `grafana/tempo` are not linked into the binary; their query languages are reimplemented in-house, and a bug in those reimplementations belongs here.)
-- Misconfigurations in deployments (e.g. exposing CH without auth in front of cerberus). Cerberus itself ships no authentication, authorization, or tenant isolation — [`docs/operations.md` → Security posture](docs/operations.md#security-posture) documents the boundary an operator has to provide.
+- Deployment configuration, including the choice of trusted CAs, network access to public probes, authorization and tenant isolation. See [Security posture](docs/operations.md#security-posture).
 - Denial of service via legitimately expensive queries; cerberus relies on ClickHouse's query-time controls. We'll happily document mitigations.
 
 ## Cryptographic hardening
 
-cerberus doesn't ship cryptographic primitives. The HTTP server delegates TLS to a reverse proxy (the example manifests under `test/e2e/k3s/` show one wiring). Bugs in upstream TLS / authn libraries should go to those projects.
+The optional inbound listener uses Go `crypto/tls` and `crypto/x509`.
+Report defects in Cerberus certificate handling here and defects in the
+underlying libraries to their respective maintainers.
 
 ## Hall of fame
 
