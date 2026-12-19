@@ -138,9 +138,6 @@ type sharedSubplans struct {
 	// declaredScalars maps a pass-2 hoisted scalar subquery to the name it
 	// is bound to.
 	declaredScalars map[scalarKey]string
-	// keepScalarsInline renders every scalar subquery inline: the plan may
-	// run under ClickHouse's legacy analyzer ([mayRunUnderLegacyAnalyzer]).
-	keepScalarsInline bool
 }
 
 func newSharedSubplans(hoist map[sharedSubplanKey]bool, hoistScalars map[scalarKey]bool) *sharedSubplans {
@@ -154,11 +151,6 @@ func newSharedSubplans(hoist map[sharedSubplanKey]bool, hoistScalars map[scalarK
 		repeatedScalars: map[scalarKey]bool{},
 		declaredScalars: map[scalarKey]string{},
 	}
-}
-
-// repeats reports whether pass 1 found anything to hoist.
-func (s *sharedSubplans) repeats() bool {
-	return len(s.repeated) > 0 || len(s.repeatedScalars) > 0
 }
 
 // sharedSubplanCTEPrefix names a hoisted CTE; the emitter's CTE counter
@@ -265,14 +257,11 @@ const sharedScalarPrefix = "_shared_scalar_"
 // Pass 1 counts each scalar subquery's renderings and renders every one
 // inline; pass 2 binds the ones rendered more than once, the first rendering
 // registering the binding, and answers the name for each. A scalar subquery
-// rendered once keeps its inline rendering in both passes, and a plan that
-// may run under the legacy analyzer keeps every one inline
-// ([mayRunUnderLegacyAnalyzer]). ok is false where the rendering stays
-// inline.
+// rendered once keeps its inline rendering in both passes, and so does
+// every one of a plan that may run under the legacy analyzer
+// ([mayRunUnderLegacyAnalyzer]): emitStatement binds none there. ok is
+// false where the rendering stays inline.
 func (s *sharedSubplans) scalarRef(e *emitter, r PreRenderedSQL) (name string, ok bool) {
-	if s.keepScalarsInline {
-		return "", false
-	}
 	key := scalarKey{sql: r.SQL, args: fmt.Sprintf("%#v", r.Args)}
 	if s.hoistScalars == nil {
 		s.scalarSeen[key]++
