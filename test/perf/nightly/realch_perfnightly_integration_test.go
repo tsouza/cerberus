@@ -722,8 +722,9 @@ func nightlyMux(ctx context.Context, t *testing.T, client *chclient.Client, data
 	// prom.New's zero-value Lowerers table would lower every range function
 	// through its fan-out impl whatever the server's version
 	// (promql.RangeLowerers.withDefaults, issue #2487): the boot wiring's
-	// table is the plan production dispatches.
-	handler.Lowerers = harnessLowerers(set)
+	// table (cmd/cerberus nativeRangeLowerers) is the plan production
+	// dispatches, so every sentinel measures it (#4031).
+	handler.Lowerers = choptwire.RangeLowerers(set)
 	t.Logf("ts_grid_histogram enabled=%v", set.Has(chopt.FeatureTSGridHistogram))
 
 	// prom.New leaves Engine.Settings at its zero value, which applies
