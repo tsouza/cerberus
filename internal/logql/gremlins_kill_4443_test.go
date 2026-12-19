@@ -17,7 +17,7 @@ import (
 // letter, then the fallback branch.
 func TestBytesUnitCascadesAllocateTheirArgumentsOnce(t *testing.T) {
 	t.Parallel()
-	rest := &chplan.ColumnRef{Name: "rest"}
+	rest := newBytesUnit(&chplan.ColumnRef{Name: "rest"})
 	want := 2*len(bytesUnitPrefixLetters) + 1
 
 	scaled, ok := bytesScaledExpr(&chplan.ColumnRef{Name: "num"}, rest).(*chplan.Binary)

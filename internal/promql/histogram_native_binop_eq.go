@@ -441,10 +441,8 @@ func histCompareFirstElem(alias string) chplan.Expr {
 }
 
 // histogramCompareFieldsExpr renders the field-by-field comparison
-// [FloatHistogram.Equals] performs — the AND of every
-// [histogramCompareFieldColumns] field comparing equal for `==`, or its
-// De Morgan dual (the OR of any one field comparing unequal) for `!=`
-// (ne=true). Neither direction needs a NOT() wrapper.
+// [FloatHistogram.Equals] performs ([histogramFieldsCompare]) over the
+// fields' groupArrayIf collections.
 //
 // Shared by two callers with different uses for the same boolean:
 // [histogramCompareHavingGuard] ANDs it with the both-sides-matched guard
@@ -453,25 +451,44 @@ func histCompareFirstElem(alias string) chplan.Expr {
 // directly as the `bool`-modifier VALUE, since reference keeps every
 // matched pair there regardless of this expression's truth value.
 func histogramCompareFieldsExpr(s schema.Metrics, ne bool) chplan.Expr {
-	op, combine := chplan.OpEq, chplan.OpAnd
-	if ne {
-		op, combine = chplan.OpNe, chplan.OpOr
-	}
+	return histogramFieldsCompare(s, ne, func(col string, lhs bool) chplan.Expr {
+		side := histEqSideRHS
+		if lhs {
+			side = histEqSideLHS
+		}
+		return histCompareFirstElem(histCompareFieldAlias(col, side))
+	})
+}
 
-	var fieldCmp chplan.Expr
-	for _, f := range histogramCompareFieldColumns(s) {
-		cond := &chplan.Binary{
-			Op:    op,
-			Left:  histCompareFirstElem(histCompareFieldAlias(f, histEqSideLHS)),
-			Right: histCompareFirstElem(histCompareFieldAlias(f, histEqSideRHS)),
-		}
-		if fieldCmp == nil {
-			fieldCmp = cond
-			continue
-		}
-		fieldCmp = &chplan.Binary{Op: combine, Left: fieldCmp, Right: cond}
+// histogramFieldsCompare renders the field-by-field comparison
+// [FloatHistogram.Equals] performs over the fields field reads for each
+// side: every [histogramCompareFieldColumns] field comparing equal for
+// `==`, or its De Morgan dual (any one field comparing unequal) for `!=`
+// (ne=true). Neither direction needs a NOT() wrapper.
+//
+// The `==` conjunction is spelled as nested if()s ([chplan.AllOf]): as the
+// `bool` modifier's value it is a projection, where an `and` of the nine
+// equalities starts ClickHouse's compare-chain pass, which measured three
+// quarters of the request's ClickHouse CPU on 26.3. Each equality is a
+// non-nullable UInt8, so the if()s answer the `and`'s value too.
+func histogramFieldsCompare(s schema.Metrics, ne bool, field func(col string, lhs bool) chplan.Expr) chplan.Expr {
+	op := chplan.OpEq
+	if ne {
+		op = chplan.OpNe
 	}
-	return fieldCmp
+	columns := histogramCompareFieldColumns(s)
+	conds := make([]chplan.Expr, len(columns))
+	for i, f := range columns {
+		conds[i] = &chplan.Binary{Op: op, Left: field(f, true), Right: field(f, false)}
+	}
+	if !ne {
+		return chplan.AllOf(conds...)
+	}
+	anyUnequal := conds[0]
+	for _, cond := range conds[1:] {
+		anyUnequal = &chplan.Binary{Op: chplan.OpOr, Left: anyUnequal, Right: cond}
+	}
+	return anyUnequal
 }
 
 // histogramCompareHavingGuard renders `count() = 2 AND <field equality>`

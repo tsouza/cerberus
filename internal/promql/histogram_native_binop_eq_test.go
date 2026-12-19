@@ -234,8 +234,8 @@ func TestLower_ExpHistogram_HistogramCompareBoolBinopIsFloatValued(t *testing.T)
 // operands feeding a chplan.Aggregate grouped by Attributes with a
 // Having guard that ANDs the shared `count() = 2` match guard
 // (histogram_native_binop.go's [histogramBinopBothSidesMatchedGuard])
-// with the field-by-field structural comparison — AND-combined for
-// `==`, OR-combined (De Morgan) for `!=`.
+// with the field-by-field structural comparison — nested if()s
+// (chplan.AllOf) for `==`, OR-combined (De Morgan) for `!=`.
 func TestLower_ExpHistogram_HistogramCompareBinopBuildsUnionAllAndCountGuard(t *testing.T) {
 	t.Parallel()
 
@@ -293,10 +293,15 @@ func TestLower_ExpHistogram_HistogramCompareBinopBuildsUnionAllAndCountGuard(t *
 
 			fieldCmp := having.Right
 			// The field comparison chain nests as a left-leaning tree of
-			// tc.combineOp Binary nodes bottoming out in tc.fieldCmpOp
-			// leaves; walk down the rightmost leaf to check the op without
-			// pinning the exact field count/order.
+			// tc.combineOp Binary nodes, or for `==` as chplan.AllOf's
+			// nested if()s, bottoming out in tc.fieldCmpOp leaves; walk down
+			// the rightmost leaf to check the op without pinning the exact
+			// field count/order.
 			for {
+				if f, ok := fieldCmp.(*chplan.FuncCall); ok && tc.combineOp == chplan.OpAnd && f.Fn == chplan.FnIf && len(f.Args) == 3 {
+					fieldCmp = f.Args[1]
+					continue
+				}
 				b, ok := fieldCmp.(*chplan.Binary)
 				if !ok {
 					t.Fatalf("lower(%q): Having.Right chain node = %#v, want a Binary", tc.query, fieldCmp)

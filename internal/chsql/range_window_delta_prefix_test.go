@@ -19,7 +19,7 @@ func TestDeltaPrefixAnchorArrayEmitsAtMostOneConditionalEvent(t *testing.T) {
 
 	for _, want := range []string{
 		"arrayMap(i -> `query_end` - toIntervalNanosecond(i * 60000000000)",
-		"+ if(`temporality` = 1 AND `sample_ts` <= `query_end` - toIntervalNanosecond(300000000000), 1, 0)",
+		"+ if(if(`temporality` = 1, `sample_ts` <= `query_end` - toIntervalNanosecond(300000000000), 0), 1, 0)",
 		// prefixIndex's upper clamp is numAnchors-1 (5 for numAnchors=6): the
 		// prefix bucket index space is [0, numAnchors), so the greatest valid
 		// prefix-bucket index is one less than numAnchors. Pins both the

@@ -442,7 +442,7 @@ func (e *emitter) fixedAccumRegroupLayer(
 	// rendered as an always-true no-op.
 	inWindow := func(cond Frag) Frag { return cond }
 	if needsDeltaFirstLevel {
-		inWindow = func(cond Frag) Frag { return And(Gt(Col(srcTs), windowStart), cond) }
+		inWindow = func(cond Frag) Frag { return allOf(Gt(Col(srcTs), windowStart), cond) }
 	}
 
 	regroup := NewQuery().From(fanout.Frag())
@@ -467,7 +467,7 @@ func (e *emitter) fixedAccumRegroupLayer(
 	}
 	if needsResetTerm {
 		regroup.Select(As(
-			Call("sumIf", Col(lagAdjPrevValAlias), inWindow(And(
+			Call("sumIf", Col(lagAdjPrevValAlias), inWindow(allOf(
 				lagAdjacencyValidPrevFrag(rangeNS),
 				lagAdjResetsKernel(Col(r.ValueColumn), Col(lagAdjPrevValAlias)),
 			))),

@@ -158,7 +158,7 @@ func (p asciiProof) binding(s *chplan.Subscript) (asciiProof, chplan.Expr, bool)
 	if !ok || len(lambda.Params) != len(mapped.Args)-1 {
 		return nil, nil, false
 	}
-	bound := make(asciiProof, len(p)+len(lambda.Params))
+	bound := asciiProof{}
 	maps.Copy(bound, p)
 	for i, param := range lambda.Params {
 		array, ok := mapped.Args[i+1].(*chplan.FuncCall)
