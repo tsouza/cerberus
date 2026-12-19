@@ -24,8 +24,8 @@ func parentlessFrag(col Frag) Frag {
 	return In(col, parentlessLits()...)
 }
 
-// parentedFrag is parentlessFrag's negation, `<col> NOT IN (”,
-// '0000000000000000')`: col names a parent span.
+// parentedFrag is parentlessFrag's negation: col names a parent span, one
+// of no schema.ParentlessSpanIDs.
 func parentedFrag(col Frag) Frag {
 	return NotIn(col, parentlessLits()...)
 }
