@@ -41,15 +41,16 @@ var distinctSpillBuilds = []struct {
 
 // Probe shape. Every trace is one root span of distinctSpillParentService
 // with distinctSpillChildrenPerTrace children of distinctSpillChildService.
-// The structural query's rooted closure walks every span of every trace, and
-// its `SELECT DISTINCT TraceId, SpanId` holds one hash-set entry per span: at
-// distinctSpillTraces traces that set outgrows distinctSpillQueryMemoryBytes,
-// the per-query cap the client stamps as max_memory_usage, while the
-// closure's own in-memory working table stays under it.
+// The structural query's rooted climb starts from every root, each the parent
+// of a child span, and its `SELECT DISTINCT`s hold an entry per root and level
+// climbed: at distinctSpillTraces traces those sets outgrow
+// distinctSpillQueryMemoryBytes, the per-query cap the client stamps as
+// max_memory_usage, while the climb's own in-memory working table stays under
+// it.
 const (
 	distinctSpillTraces           = 1_500_000
 	distinctSpillChildrenPerTrace = 1
-	distinctSpillQueryMemoryBytes = 1 << 30
+	distinctSpillQueryMemoryBytes = 1 << 29
 	distinctSpillParentService    = "frontend"
 	distinctSpillChildService     = "api"
 	settingExternalDistinct       = "max_bytes_before_external_distinct"
@@ -58,9 +59,10 @@ const (
 	distinctSpillProbeBudget      = 15 * time.Minute
 )
 
-// distinctSpillTraceQL lowers to the structural rooted closure: a recursive
-// CTE whose anchor and steps are SELECT DISTINCT TraceId, SpanId,
-// ParentSpanId, read back through SELECT DISTINCT TraceId, SpanId.
+// distinctSpillTraceQL lowers to the structural rooted climb: a recursive CTE
+// whose anchor and steps are SELECT DISTINCTs over the trace, the span the
+// climb started from and the id it reached, read back through SELECT
+// DISTINCT.
 const distinctSpillTraceQL = `{ resource.service.name = "` + distinctSpillParentService +
 	`" } > { resource.service.name = "` + distinctSpillChildService + `" } | count_over_time()`
 
