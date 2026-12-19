@@ -33,37 +33,26 @@ import (
 // series counting every occurrence of the attribute, top-N survivors or
 // not. Every series is zero-filled across the whole anchor grid:
 //
-//	SELECT `is_selection`, `attr`, series.2 AS `val`, series.1 AS `is_total`,
-//	       series.3 AS `rank`, mapPopulateSeries(<series.4 from index 0>,
-//	       <series.5 likewise>, N - 1) AS grid,
-//	       arrayJoin(arrayZip(grid.1, grid.2)) AS point,
-//	       <anchor at point.1> AS anchor_ts, toFloat64(point.2) AS `Value`
+//	SELECT `is_selection`, `attr`, point.2 AS `val`, point.1 AS `is_total`,
+//	       point.3 AS `rank`, <anchor at point.4> AS anchor_ts,
+//	       toFloat64(point.5) AS `Value`
 //	FROM (
 //	  SELECT `is_selection`, `attr`,
-//	         arrayJoin(arrayPushBack(
-//	           arrayMap((entry, pos) -> (0, entry.2, pos, entry.3, entry.4),
-//	                    top_values, arrayEnumerate(top_values)),
-//	           (1, 'nil', 0, attr_totals.1, attr_totals.2))) AS series
+//	         groupArraySorted(<topN>)((-toInt64(arraySum(sparse.2)), `val`, sparse)) AS top_values,
+//	         sumMap(sparse.1, sparse.2) AS attr_totals,
+//	         arrayJoin(arrayFlatten(arrayMap(series -> <one point per anchor>,
+//	           arrayPushBack(arrayMap(entry -> (0, entry.2, entry.1, entry.3), top_values),
+//	                         (1, 'nil', 0, attr_totals))))) AS point
 //	  FROM (
-//	    SELECT `is_selection`, `attr`,
-//	           groupArraySorted(<topN>)((-toInt64(value_total), `val`, idxs, counts)) AS top_values,
-//	           sumMap(idxs, counts) AS attr_totals
+//	    SELECT `is_selection`, `attr`, `val`, sumMap([i + 1], [1]) AS sparse
 //	    FROM (
-//	      SELECT `is_selection`, `attr`, `val`, sum(c) AS value_total,
-//	             groupArray(i) AS idxs, groupArray(c) AS counts
-//	      FROM (
-//	        SELECT `is_selection`, `attr`, `val`, i, count() AS c
-//	        FROM (
-//	          SELECT `is_selection`, tupleElement(kv, ?) AS `attr`,
-//	                 tupleElement(kv, ?) AS `val`, arrayJoin(<sample anchor indices>) AS i
-//	          FROM (<cohort base, scan-bounded — see compareScanBound>)
-//	        )
-//	        GROUP BY `is_selection`, `attr`, `val`, i
-//	      )
-//	      GROUP BY `is_selection`, `attr`, `val`
+//	      SELECT `is_selection`, tupleElement(kv, ?) AS `attr`,
+//	             tupleElement(kv, ?) AS `val`, arrayJoin(<sample anchor indices>) AS i
+//	      FROM (<cohort base, scan-bounded — see compareScanBound>)
 //	    )
-//	    GROUP BY `is_selection`, `attr`
+//	    GROUP BY `is_selection`, `attr`, `val`
 //	  )
+//	  GROUP BY `is_selection`, `attr`
 //	)
 //
 // Each value keeps its counts sparse — the anchor indices it was seen at —
