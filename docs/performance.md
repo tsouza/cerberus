@@ -389,7 +389,8 @@ every PR) to *broad* (corpus-wide, nightly).
    synthetic stand-in for its sample (`nightly.SeedStandIn`) and each
    perf-smoke sentinel's own seed (`dataset.go`). Each build connects as its
    own ClickHouse user, which neither reads from nor writes to the query
-   cache.
+   cache, and a leg fails when `system.query_log` shows any statement of
+   either user served from it (`query_cache_usage = 'Read'`).
 
    Every shape is requested from both builds in `gateWarmup + gatePairs`
    adjacent pairs, alternating which build goes first, with the query

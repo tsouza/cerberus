@@ -206,6 +206,30 @@ func TestLatencyGate(t *testing.T) {
 	if err := WriteReport(reportPath, report); err != nil {
 		t.Fatal(err)
 	}
+	if n := queryCacheReads(ctx, t, conn); n > 0 {
+		t.Errorf("%d statements the builds sent were served from ClickHouse's query cache: the report measures the cache for them, not their shapes", n)
+	}
+}
+
+// queryCacheReadsSQL counts the statements either build's user had served
+// from ClickHouse's query cache.
+const queryCacheReadsSQL = `SELECT count() FROM system.query_log
+WHERE user IN (?, ?) AND type = 'QueryFinish' AND query_cache_usage = 'Read'`
+
+// queryCacheReads is how many statements of the run, warm-up included, read
+// their result from the query cache, after the query log is flushed. Each
+// build's user is created with the cache off, so it must be none: a request
+// served from the cache would measure the cache instead of the shape.
+func queryCacheReads(ctx context.Context, t *testing.T, conn driver.Conn) uint64 {
+	t.Helper()
+	if err := conn.Exec(ctx, "SYSTEM FLUSH LOGS"); err != nil {
+		t.Fatalf("flush the query log: %v", err)
+	}
+	var n uint64
+	if err := conn.QueryRow(ctx, queryCacheReadsSQL, baseUser, headUser).Scan(&n); err != nil {
+		t.Fatalf("count the query-cache reads: %v", err)
+	}
+	return n
 }
 
 // dropConditionCache empties ClickHouse's query condition cache before a
