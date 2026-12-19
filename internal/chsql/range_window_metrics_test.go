@@ -302,12 +302,12 @@ func TestRangeWindowMetricsQuantileBuckets(t *testing.T) {
 		// anchor) tuples survive the GROUP BY with __bucket=0/count=0
 		// (SQL-side zero-fill via the UNION ALL generator arm — see
 		// metricsZeroFillGridArm).
-		"if(in_window = 1 AND metric_arg >= 2, ",
+		"if(if(in_window = 1, metric_arg >= 2, 0), ",
 		"pow(2, ceil(log2(toFloat64(metric_arg))))",
 		", 0) AS `__bucket`",
 		// Value is countIf over the same predicate so phantom rows
 		// count 0 and real-bucket rows count matched samples.
-		"toFloat64(countIf(in_window = 1 AND metric_arg >= 2))",
+		"toFloat64(countIf(if(in_window = 1, metric_arg >= 2, 0)))",
 		// Generator arm: full-grid anchors + 0 placeholders, UNION ALL'd
 		// against the sample-side fanout arm.
 		"UNION ALL",
@@ -362,10 +362,10 @@ func TestRangeWindowMetricsQuantileBucketsDuration(t *testing.T) {
 		t.Fatalf("Emit: %v", err)
 	}
 	wantSubstrings := []string{
-		"if(in_window = 1 AND metric_arg * 1000000000 >= 2, ",
+		"if(if(in_window = 1, metric_arg * 1000000000 >= 2, 0), ",
 		"pow(2, ceil(log2(toFloat64(metric_arg) * 1000000000))) / 1000000000",
 		", 0) AS `__bucket`",
-		"toFloat64(countIf(in_window = 1 AND metric_arg * 1000000000 >= 2))",
+		"toFloat64(countIf(if(in_window = 1, metric_arg * 1000000000 >= 2, 0)))",
 	}
 	for _, s := range wantSubstrings {
 		if !strings.Contains(sql, s) {

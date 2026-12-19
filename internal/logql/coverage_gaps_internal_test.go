@@ -336,7 +336,7 @@ func TestLogqlBinaryOp(t *testing.T) {
 	}
 }
 
-func TestGateMark_AndsTheGateOnTheLeftAndKeepsTheDiagnostics(t *testing.T) {
+func TestGateMark_GatesTheConditionAndKeepsTheDiagnostics(t *testing.T) {
 	m := labelFilterMark{
 		cond:    &chplan.ColumnRef{Name: "c"},
 		kind:    "SampleExtractionErr",
@@ -345,15 +345,8 @@ func TestGateMark_AndsTheGateOnTheLeftAndKeepsTheDiagnostics(t *testing.T) {
 	gate := &chplan.ColumnRef{Name: "g"}
 
 	out := gateMark(m, gate)
-	b, ok := out.cond.(*chplan.Binary)
-	if !ok || b.Op != chplan.OpAnd {
-		t.Fatalf("gateMark cond = %#v, want an AND", out.cond)
-	}
-	if !b.Left.Equal(gate) {
-		t.Fatalf("the gate must be the left arm, got %#v", b.Left)
-	}
-	if !b.Right.Equal(m.cond) {
-		t.Fatalf("the original condition must be the right arm, got %#v", b.Right)
+	if want := chplan.AllOf(gate, m.cond); !out.cond.Equal(want) {
+		t.Fatalf("gateMark cond = %#v, want the gate then the original condition, %#v", out.cond, want)
 	}
 	if out.kind != m.kind || !out.details.Equal(m.details) {
 		t.Fatalf("gateMark must carry kind/details through, got %q/%#v", out.kind, out.details)
