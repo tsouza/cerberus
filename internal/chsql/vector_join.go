@@ -360,11 +360,11 @@ func (e *emitter) joinSideFrag(match chplan.VectorMatch, metricNameCol, attrsCol
 		if j.StepAligned {
 			groupFrags = append(groupFrags, Col(j.TimestampColumn))
 		}
-		seriesCount := oneCountFrag(j.AttributesColumn, names, collision)
+		seriesCount := joinSeriesCountFrag(j.AttributesColumn, names)
 		// argMax picks the representative label set of a match group by
 		// its latest sample (oneAttrsFrag).
 		groupAttrs := func(pick Frag) Frag {
-			return As(oneAttrsFrag(j.AttributesColumn, names, collision, pick), joinAlias(j.AttributesColumn))
+			return As(oneAttrsFrag(j.AttributesColumn, collision, pick), joinAlias(j.AttributesColumn))
 		}
 		switch {
 		case j.StepAligned:
@@ -694,6 +694,12 @@ func pairsDuplicates(leftGuard, rightGuard joinGuardRole) bool {
 // side whose series can differ in their metric name alone counts the name
 // too: two series that differ only in it are two members of the group
 // (#4793).
+//
+// A "many" side under manyCollision counts its result-identity groups the
+// same way. Under the collision shortcut the rows of such a group that
+// carry no include label all hold the group key as their label set, one
+// series, and every row carrying one differs from the key in that label,
+// so the distinct label sets are the group's distinct series.
 func joinSeriesCountFrag(attrsCol string, names joinSideNames) Frag {
 	identity := canonicalMatchKeyFrag(Col(attrsCol))
 	if names.varies {
@@ -769,12 +775,12 @@ func guardedMatchPredicateFrag(m chplan.VectorMatch, attrsCol, tsCol string, ste
 	return Or(Paren(And(matched...)), Paren(And(duplicated...)))
 }
 
-// duplicateSeriesGuardFrag returns the guarded join's WHERE conjunct. When
-// the "one" side pairs duplicates (guardOne) it checks that side first, as
-// Prometheus checks the "one" operand before it matches the other:
+// duplicateSeriesGuardFrag returns the guarded join's WHERE clause, one
+// conjunct. When the "one" side pairs duplicates (guardOne) it checks that
+// side first, as Prometheus checks the "one" operand before it matches the
+// other:
 //
-//	throwIf(greatest(<one>._join_n, least(<one>._join_n, <other>._join_n)) > 1, '<ManyToManyMatchMessage>') = 0
-//	AND throwIf(greatest(<other>._join_n, least(<other>._join_n, <one>._join_n)) > 1, '<other side's message>') = 0
+//	throwIf(<other>._join_n + throwIf(<one>._join_n > 1, '<ManyToManyMatchMessage>') > 1, '<other side's message>') = 0
 //
 // and otherwise only the counting side can exceed one:
 //
@@ -785,13 +791,22 @@ func guardedMatchPredicateFrag(m chplan.VectorMatch, attrsCol, tsCol string, ste
 // joined row whose side count exceeds one is a duplicated group with a row
 // to pair it with — a matching pair, or a duplicated one-side group paired
 // with any other-side row at its step — so the query fails exactly where
-// Prometheus's does (see joinGuardRole). Every conjunct reads BOTH sides on
-// purpose, which is what the greatest/least of the two counts is for:
-// ClickHouse pushes a WHERE conjunct that reads one side only below the
-// JOIN, where it would see every duplicated group whether or not the other
-// side has rows. It is a WHERE conjunct, not a SELECT column, because
-// ClickHouse prunes a SELECT-list expression nothing reads, throwIf side
-// effect included.
+// Prometheus's does (see joinGuardRole).
+//
+// The "one" side's check is an operand of the other side's: the outer
+// throwIf reads the inner one's result (0 whenever it does not raise), so
+// ClickHouse evaluates the inner check, and raises its message, before the
+// outer one can. The clause reads both sides' counts in its single
+// conjunct, so ClickHouse cannot push it below the JOIN onto one side,
+// where it would see every duplicated group whether or not the other side
+// has rows. It is one comparison rather than an AND of two: the analyzer
+// hashes each comparison that reads a joined column, a hash that covers the
+// column's whole operand subquery (chopt's
+// vector_join_analyzer_rewrites_off), and the nesting reads both sides
+// without the greatest/least wrappers an AND of two needs to keep each of
+// its conjuncts above the JOIN. It is a WHERE clause, not a SELECT column,
+// because ClickHouse prunes a SELECT-list expression nothing reads, throwIf
+// side effect included.
 //
 // The messages are inlined rather than bound as a positional `?` because
 // ClickHouse requires `throwIf`'s message to be a compile-time constant.
@@ -804,23 +819,19 @@ func duplicateSeriesGuardFrag(leftGuard, rightGuard joinGuardRole, card chplan.V
 	if leftGuard == guardOne {
 		oneSide, otherSide = "L", "R"
 	}
-	return And(
-		seriesCountGuardFrag(sideCountReadingBoth(oneSide, otherSide), chplan.ManyToManyMatchMessage),
-		seriesCountGuardFrag(sideCountReadingBoth(otherSide, oneSide), other),
-	)
+	oneCheck := seriesCountCheckFrag(qualColFrag(oneSide, joinSeriesCountAlias), chplan.ManyToManyMatchMessage)
+	return seriesCountGuardFrag(Add(qualColFrag(otherSide, joinSeriesCountAlias), oneCheck), other)
 }
 
-// sideCountReadingBoth is side's series count, read through an expression
-// of both sides' counts: greatest(<side>.n, least(<side>.n, <partner>.n))
-// equals <side>.n.
-func sideCountReadingBoth(side, partner string) Frag {
-	own := qualColFrag(side, joinSeriesCountAlias)
-	return Call("greatest", own, Call("least", own, qualColFrag(partner, joinSeriesCountAlias)))
+// seriesCountCheckFrag is `throwIf(<count> > 1, '<message>')`: 0 unless it
+// raises.
+func seriesCountCheckFrag(count Frag, message string) Frag {
+	return Call("throwIf", Gt(count, joinSingleSeries), InlineLit(message))
 }
 
 // seriesCountGuardFrag is `throwIf(<count> > 1, '<message>') = 0`.
 func seriesCountGuardFrag(count Frag, message string) Frag {
-	return Eq(Call("throwIf", Gt(count, joinSingleSeries), InlineLit(message)), InlineLit(int64(0)))
+	return Eq(seriesCountCheckFrag(count, message), InlineLit(int64(0)))
 }
 
 // otherSideMessage is the reference's error for a duplicate on the side
@@ -923,22 +934,13 @@ func manyArmKeys(armKey Frag, names joinSideNames) []Frag {
 	return []Frag{armKey}
 }
 
-// oneCountFrag is a roleOne side's series count column: the manyCollision
-// count for a "many" side under the check, joinSeriesCountFrag otherwise.
-func oneCountFrag(attrsCol string, names joinSideNames, collision *manyCollision) Frag {
-	if collision != nil {
-		return As(collision.countFrag(attrsCol, names), joinSeriesCountAlias)
-	}
-	return joinSeriesCountFrag(attrsCol, names)
-}
-
 // oneAttrsFrag is a roleOne side's representative label set: pick for a
-// match group, or, for a group under manyCollision — which holds one
-// series wherever it survives the guard — the label set the collision
-// check reads more cheaply (manyCollision.attrsFrag).
-func oneAttrsFrag(attrsCol string, names joinSideNames, collision *manyCollision, pick Frag) Frag {
+// match group, or any() of its rows' labels for a group under manyCollision
+// (manyCollision.attrsFrag), which holds one series wherever it survives
+// the guard and the join.
+func oneAttrsFrag(attrsCol string, collision *manyCollision, pick Frag) Frag {
 	if collision != nil {
-		return collision.attrsFrag(attrsCol, names)
+		return collision.attrsFrag(attrsCol)
 	}
 	return pick
 }
@@ -1017,39 +1019,12 @@ func (c *manyCollision) groupFrags(m chplan.VectorMatch, attrsCol string, names 
 	return append(matchKeyGroupFrags(m, attrsCol, names.wire), keys...)
 }
 
-// attrsFrag is a group's representative label set: under the shortcut, the
-// group key itself where no row carries an include label (the rows are one
-// series whose labels the key is), and any() of the carrying rows' labels
-// otherwise; without it, any() of every row's labels. Wherever the group
-// holds more than one series, the guard rejects it or the join drops it.
-func (c *manyCollision) attrsFrag(attrsCol string, names joinSideNames) Frag {
-	labels := canonicalMatchKeyFrag(Col(attrsCol))
-	if !c.shortcut(names) {
-		return Call("any", labels)
-	}
-	carries := c.carriesIncludeFrag(attrsCol)
-	return Call("if", Gt(Call("countIf", carries), InlineLit(int64(0))),
-		Call("anyIf", labels, carries),
-		c.reducedLabelsFrag(attrsCol, names))
-}
-
-// countFrag is the group's distinct series count up to two, as
-// joinSeriesCountFrag counts: under the shortcut, the distinct series
-// among the rows carrying an include label, plus one where some row
-// carries none (those rows are one series).
-func (c *manyCollision) countFrag(attrsCol string, names joinSideNames) Frag {
-	identity := canonicalMatchKeyFrag(Col(attrsCol))
-	if names.varies {
-		identity = Tuple(names.wire, identity)
-	}
-	if !c.shortcut(names) {
-		return Parametric("uniqUpTo", []Frag{joinSingleSeries}, identity)
-	}
-	carries := c.carriesIncludeFrag(attrsCol)
-	return Paren(Add(
-		Parametric("uniqUpToIf", []Frag{joinSingleSeries}, identity, carries),
-		Call("toUInt64", Gt(Call("countIf", Not(carries)), InlineLit(int64(0)))),
-	))
+// attrsFrag is a group's representative label set: any() of its rows'
+// labels. Wherever the group holds more than one series, the guard rejects
+// it or the join drops it, so the label set any() picks is the one series'
+// own.
+func (c *manyCollision) attrsFrag(attrsCol string) Frag {
+	return Call("any", canonicalMatchKeyFrag(Col(attrsCol)))
 }
 
 // determinesMatchKey reports whether the result identity alone determines

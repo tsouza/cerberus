@@ -432,6 +432,7 @@ func SettingsRules(set chopt.EnabledSet, metrics schema.Metrics, traces schema.T
 		ResultCache:                    set.Has(chopt.FeatureResultCache),
 		LazyMaterialization:            set.Has(chopt.FeatureLazyMaterialization),
 		MergePlanFilters:               set.Has(chopt.FeatureMergePlanFilters),
+		VectorJoinAnalyzerRewritesOff:  set.Has(chopt.FeatureVectorJoinAnalyzerRewritesOff),
 		AnalyzerMandatory:              set.AnalyzerMandatory(),
 		NativeHistogramAnalyzerFaster:  set.NativeHistogramAnalyzerFaster(),
 		// The fleet's shape defects gate one query shape each, whatever
