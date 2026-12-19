@@ -377,7 +377,9 @@ func (e *emitter) emitStructuralSiblingJoin(j *chplan.StructuralJoin) error {
 // The physical root/step scans inherit the structural node's trace window
 // (WindowStartNano: the statement window widened by the maximum trace
 // duration, so a root preceding the statement window is found) and phase-B
-// trace restriction, and recursion shares the package depth cap.
+// trace restriction, and recursion shares the package depth cap. A recursive
+// relation gates its L operand here; a direct one climbs to the root from
+// the L spans it pairs instead (rootedDirectLeftSub).
 func (e *emitter) rootedStructuralLeftSub(j *chplan.StructuralJoin, leftSub Frag) (Frag, error) {
 	table := e.scanTable(j.Left)
 	if table == "" {
