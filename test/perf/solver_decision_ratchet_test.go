@@ -221,7 +221,7 @@ func nativeLowerers(t *testing.T) promql.RangeLowerers {
 			chopt.FeatureLagInFrameAdjacency:
 			// A RangeLowerers dispatch strategy (or a modifier on one) —
 			// composed by choptwire.RangeLowerers from the resolved set.
-		case chopt.FeatureAggregationInOrder, chopt.FeatureConditionCache, chopt.FeatureJoinSpill, chopt.FeatureResultCache, chopt.FeatureLazyMaterialization, chopt.FeatureTraceIDBitmapFilter, chopt.FeatureTSThrowDuplicateSeriesIf, chopt.FeatureExpHistogramTwoLevel, chopt.FeatureClassicBucketLayoutTwoLevel, chopt.FeatureHistogramAdaptiveAggregatorOff, chopt.FeatureMoveToPrewhere, chopt.FeatureCanonicalMapTypeCast, chopt.FeatureSearchDrainScalarTraces, chopt.FeatureSearchDrainTraceBounds, chopt.FeatureMergePlanFilters:
+		case chopt.FeatureAggregationInOrder, chopt.FeatureConditionCache, chopt.FeatureJoinSpill, chopt.FeatureResultCache, chopt.FeatureLazyMaterialization, chopt.FeatureTraceIDBitmapFilter, chopt.FeatureTSThrowDuplicateSeriesIf, chopt.FeatureExpHistogramTwoLevel, chopt.FeatureClassicBucketLayoutTwoLevel, chopt.FeatureHistogramAdaptiveAggregatorOff, chopt.FeatureMoveToPrewhere, chopt.FeatureCanonicalMapTypeCast, chopt.FeatureSearchDrainScalarTraces, chopt.FeatureSearchDrainTraceBounds, chopt.FeatureMergePlanFilters, chopt.FeatureVectorJoinAnalyzerRewritesOff:
 			// CH SETTINGS stamped at emit time, not a RangeLowerers dispatch
 			// strategy — no effect on which lowering table a query takes.
 			// FeatureJoinSpill mirrors the other two exactly: it stamps

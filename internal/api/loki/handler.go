@@ -453,7 +453,10 @@ func (h *Handler) handleQuery(w http.ResponseWriter, r *http.Request) {
 	// see [qlcommon.InstantLookback]'s doc. Upstream's instant handler
 	// 400s a log selector outright, and its own 30s
 	// `max_look_back_period` is unreachable from HTTP.
-	res, err := h.Engine.Query(ctx, h.langForRequest(ctx, ts.Add(-qlcommon.InstantLookback), ts, limit, dir), q)
+	categorize := wantsCategorizedLabels(r)
+	lang := h.langForRequest(ctx, ts.Add(-qlcommon.InstantLookback), ts, limit, dir)
+	lang.CategorizeLabels = categorize
+	res, err := h.Engine.Query(ctx, lang, q)
 	if err != nil {
 		h.respondError(r.Context(), w, classifyEngineErr(err))
 		return
@@ -461,7 +464,7 @@ func (h *Handler) handleQuery(w http.ResponseWriter, r *http.Request) {
 	expr, _ := res.Meta.Extra["expr"].(syntax.Expr)
 	h.Logger.Debug("cerberus loki query", "logql", telemetry.SanitizeForLog(q), "sql", res.SQL, "args", telemetry.SanitizeArgsForLog(res.Args))
 
-	data, err := buildInstantData(expr, res.Samples, ts, h.Schema, limit, dir, wantsCategorizedLabels(r))
+	data, err := buildInstantData(expr, res.Samples, ts, h.Schema, limit, dir, categorize)
 	if err != nil {
 		h.respondError(r.Context(), w, err)
 		return
@@ -538,7 +541,10 @@ func (h *Handler) handleQueryRange(w http.ResponseWriter, r *http.Request) {
 	}
 	defer cancel()
 
-	res, err := h.Engine.Query(ctx, h.langForRangeRequest(ctx, start, end, step, limit, dir), q)
+	categorize := wantsCategorizedLabels(r)
+	lang := h.langForRangeRequest(ctx, start, end, step, limit, dir)
+	lang.CategorizeLabels = categorize
+	res, err := h.Engine.Query(ctx, lang, q)
 	if err != nil {
 		h.respondError(r.Context(), w, classifyEngineErr(err))
 		return
@@ -549,7 +555,7 @@ func (h *Handler) handleQueryRange(w http.ResponseWriter, r *http.Request) {
 	expr, _ := res.Meta.Extra["expr"].(syntax.Expr)
 	h.Logger.Debug("cerberus loki query_range", "logql", telemetry.SanitizeForLog(q), "sql", res.SQL, "args", telemetry.SanitizeArgsForLog(res.Args))
 
-	data, err := buildRangeData(expr, res.Samples, start, end, step, h.Schema, limit, dir, wantsCategorizedLabels(r))
+	data, err := buildRangeData(expr, res.Samples, start, end, step, h.Schema, limit, dir, categorize)
 	if err != nil {
 		h.respondError(r.Context(), w, err)
 		return
@@ -963,7 +969,7 @@ func buildInstantData(expr syntax.Expr, samples []chclient.Sample, ts time.Time,
 	// The structured-metadata fold runs BEFORE the transform so the
 	// pipeline's label stages see the same label set upstream's
 	// LabelsBuilder does — see [foldStructuredMetadata].
-	rows := applyLineTransform(foldStructuredMetadata(chclient.DecodeLogRows(samples), categorize), tx)
+	rows := applyLineTransform(chclient.DecodeLogRows(samples), tx, categorize)
 	rows = clampLogRows(rows, limit, dir)
 	streams := toStreams(rows, categorize)
 	return &QueryData{
@@ -993,7 +999,7 @@ func buildRangeData(expr syntax.Expr, samples []chclient.Sample, start, end time
 	}
 	// See buildInstantData: fold metadata, then transform (and drop),
 	// then clamp.
-	rows := applyLineTransform(foldStructuredMetadata(chclient.DecodeLogRows(samples), categorize), tx)
+	rows := applyLineTransform(chclient.DecodeLogRows(samples), tx, categorize)
 	rows = clampLogRows(rows, limit, dir)
 	streams := toStreams(rows, categorize)
 	return &QueryData{
@@ -1269,12 +1275,14 @@ func toMatrixStepGrid(samples []chclient.Sample, start, end time.Time, _ time.Du
 	return out
 }
 
-// applyLineTransform runs tx over every row, keeping only the ones tx
-// keeps (a *syntax.LabelFilterExpr step — see newLabelFilterStep — can
-// drop a row once its label filter no longer matches the labels
-// newPatternStep just computed). Returns a NEW slice with
-// each surviving row's Line/Labels replaced by tx's output; nil tx is
-// the identity (rows returned unchanged, same length).
+// applyLineTransform folds structured metadata into the labels of a
+// response without `categorize-labels` ([foldStructuredMetadata]), then
+// runs tx over every row, keeping only the ones tx keeps (a
+// *syntax.LabelFilterExpr step — see newLabelFilterStep — can drop a row
+// once its label filter no longer matches the labels newPatternStep just
+// computed). Returns a NEW slice with each surviving row's
+// Line/Labels/Metadata replaced by tx's output ([transformLogRow]); nil tx
+// returns the folded rows unchanged.
 //
 // MUST run before [clampLogRows]: Loki's contract for `limit` is
 // "filter, then limit, then take the first N" — clamping first would
@@ -1282,21 +1290,55 @@ func toMatrixStepGrid(samples []chclient.Sample, start, end time.Time, _ time.Du
 // silently truncating below the caller's requested count once a
 // downstream filter drops any candidate rows (see buildInstantData /
 // buildRangeData).
-func applyLineTransform(rows []chclient.LogRow, tx lineTransform) []chclient.LogRow {
+func applyLineTransform(rows []chclient.LogRow, tx lineTransform, categorize bool) []chclient.LogRow {
+	rows = foldStructuredMetadata(rows, categorize)
 	if tx == nil {
 		return rows
 	}
 	out := make([]chclient.LogRow, 0, len(rows))
-	for _, r := range rows {
-		line, labels, keep := tx(r.Line, r.Timestamp.UnixNano(), r.Labels)
-		if !keep {
-			continue
+	for _, row := range rows {
+		if transformLogRow(&row, tx, categorize) {
+			out = append(out, row)
 		}
-		r.Line = line
-		r.Labels = labels
-		out = append(out, r)
 	}
 	return out
+}
+
+// transformLogRow runs tx over one row and reports whether tx keeps it.
+//
+// In a `categorize-labels` response the synthesized detected_level is the
+// entry's structured metadata, as reference Loki's distributor stores it.
+// Loki's pipeline seeds its LabelsBuilder with an entry's structured
+// metadata, so the stages read detected_level like any label: here it is
+// added to the labels tx sees, and afterwards returns to the metadata,
+// unless a stage dropped it (it leaves the metadata) or wrote another
+// value (the written value is a stage-created label and stays with the
+// labels, where every stage-created label lands). When the row's labels
+// already carry a detected_level of their own, an indexed or a
+// parser-extracted one, the two values stay where they are.
+//
+// LogRow.Labels is interned per series and Metadata may be shared, so
+// neither is written in place.
+func transformLogRow(row *chclient.LogRow, tx lineTransform, categorize bool) bool {
+	level := row.Metadata[logql.DetectedLevelLabel]
+	_, labelled := row.Labels[logql.DetectedLevelLabel]
+	split := categorize && level != "" && !labelled
+	if split {
+		row.Labels = copyLabelMap(row.Labels)
+		row.Labels[logql.DetectedLevelLabel] = level
+	}
+	var keep bool
+	row.Line, row.Labels, keep = tx(row.Line, row.Timestamp.UnixNano(), row.Labels)
+	if !keep || !split {
+		return keep
+	}
+	if updated, ok := row.Labels[logql.DetectedLevelLabel]; ok && updated == level {
+		delete(row.Labels, logql.DetectedLevelLabel)
+		return true
+	}
+	row.Metadata = maps.Clone(row.Metadata)
+	delete(row.Metadata, logql.DetectedLevelLabel)
+	return true
 }
 
 // toStreams pivots ALREADY-transformed log rows into Loki's "streams"
@@ -1357,7 +1399,7 @@ func toStreams(rows []chclient.LogRow, categorize bool) []Stream {
 // post-fetch clamp, so there's no separate clamp step to reorder
 // against the way buildInstantData / buildRangeData need.
 func toStreamsWithTransform(rows []chclient.LogRow, tx lineTransform, categorize bool) []Stream {
-	return toStreams(applyLineTransform(foldStructuredMetadata(rows, categorize), tx), categorize)
+	return toStreams(applyLineTransform(rows, tx, categorize), categorize)
 }
 
 // foldStructuredMetadata merges each row's per-line structured metadata

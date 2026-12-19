@@ -11,7 +11,7 @@ import (
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
-// detectedLevelLabel is the synthesized label name Loki 3.x exposes for
+// DetectedLevelLabel is the synthesized label name Loki 3.x exposes for
 // the "detected" log level — a normalised, lower-case severity drawn
 // from the record's structured-metadata `detected_level` label or the
 // record's `severity_text` / OTel `SeverityText` field.
@@ -56,7 +56,9 @@ import (
 // the body text maps to `unknown` here, where a reference Loki with
 // content discovery enabled would refine it.
 const (
-	detectedLevelLabel = "detected_level"
+	// DetectedLevelLabel is the name of the synthesized level label,
+	// reference Loki's constants.LevelLabel.
+	DetectedLevelLabel = "detected_level"
 	// levelLabelAlias is the short alias Loki accepts as equivalent to
 	// `detected_level` once severity detection settles. The aggregation
 	// grouping path (by/without) routes both forms through the same
@@ -75,7 +77,7 @@ const (
 // `level` (from `| logfmt`, `| json`, etc.) still resolves through
 // labelsExpr.
 func isDetectedLevelLabel(name string) bool {
-	return name == detectedLevelLabel
+	return name == DetectedLevelLabel
 }
 
 // isDetectedLevelGroupingLabel reports whether `name` references the
@@ -88,7 +90,7 @@ func isDetectedLevelLabel(name string) bool {
 // produce a real `level` key in the labels map that should win over
 // the synthesized expression.
 func isDetectedLevelGroupingLabel(name string) bool {
-	return name == detectedLevelLabel || name == levelLabelAlias
+	return name == DetectedLevelLabel || name == levelLabelAlias
 }
 
 // allowedLevelFields is the structured-metadata key set cerberus scans
@@ -204,7 +206,7 @@ func detectedLevelSourceExpr(s schema.Logs) chplan.Expr {
 	// verbatim — NOT OTel dotted resource attributes — so a plain
 	// MapAccess (no dotted-form fallback) is the correct, lean lookup.
 	keys := make([]string, 0, len(allowedLevelFields)+1)
-	keys = append(keys, detectedLevelLabel)
+	keys = append(keys, DetectedLevelLabel)
 	keys = append(keys, allowedLevelFields...)
 
 	attrCol := &chplan.ColumnRef{Name: s.AttributesColumn}
@@ -575,7 +577,7 @@ func withDetectedLevel(s schema.Logs, baseLabels, levelValue chplan.Expr) chplan
 func withDetectedLevelAndColumns(s schema.Logs, baseLabels, levelValue chplan.Expr, outerByLabels []string, parsedLabels chplan.Expr) chplan.Expr {
 	var args []chplan.Expr
 	if levelValue != nil {
-		args = append(args, &chplan.LitString{V: detectedLevelLabel}, levelValue)
+		args = append(args, &chplan.LitString{V: DetectedLevelLabel}, levelValue)
 	}
 	for _, col := range topLevelColumnsReferencedBy(outerByLabels, s) {
 		args = append(
@@ -641,12 +643,15 @@ func withDetectedLevelAndColumns(s schema.Logs, baseLabels, levelValue chplan.Ex
 	}
 }
 
-// structuredMetadataExpr returns the chplan expression that surfaces a
-// log row's OTel-CH LogAttributes map as Loki structured metadata — the
-// third element of each `[ts, line, {metadata}]` value tuple in a
-// streams response. The shape is
+// structuredMetadataExpr returns the chplan expression that surfaces
+// metadata, a log row's structured-metadata map, as Loki structured
+// metadata — the third element of each `[ts, line, {metadata}]` value
+// tuple in a streams response. metadata is the OTel-CH LogAttributes map
+// and, in a `categorize-labels` query, that map with the synthesized
+// detected_level set over it, or the level alone on a schema without
+// LogAttributes ([lowerLogQuery]). The shape is
 //
-//	toJSONString(mapFilter((k, v) -> v != '', LogAttributes))
+//	toJSONString(mapFilter((k, v) -> v != '', <metadata>))
 //
 // Empty-valued entries are dropped so a row that doesn't populate a given
 // attribute doesn't advertise an empty column — mirroring reference
@@ -663,10 +668,7 @@ func withDetectedLevelAndColumns(s schema.Logs, baseLabels, levelValue chplan.Ex
 // `map[string]string` — see internal/chclient/chdb_probe_test.go, which
 // pins this exact shim. `toJSONString` returns a plain `String` that
 // BOTH backends scan; the cursor json.Unmarshal's it back into a map.
-//
-// Callers gate on a non-empty AttributesColumn — a custom schema without
-// a structured-metadata column never reaches this expression.
-func structuredMetadataExpr(s schema.Logs) chplan.Expr {
+func structuredMetadataExpr(metadata chplan.Expr) chplan.Expr {
 	return &chplan.FuncCall{
 		Fn: chplan.FnToJSONString,
 		Args: []chplan.Expr{
@@ -681,7 +683,7 @@ func structuredMetadataExpr(s schema.Logs) chplan.Expr {
 							Right: &chplan.LitString{V: ""},
 						},
 					},
-					&chplan.ColumnRef{Name: s.AttributesColumn},
+					metadata,
 				},
 			},
 		},
@@ -735,7 +737,7 @@ func structuredMetadataExpr(s schema.Logs) chplan.Expr {
 // parser-derived keys in the output label map (Loki's reference
 // response carries both when applicable).
 func detectedLevelIdentityExpr(expr syntax.Expr, level chplan.Expr) chplan.Expr {
-	return projectSyntheticLabelValue(expr, detectedLevelLabel, func() chplan.Expr { return level })
+	return projectSyntheticLabelValue(expr, DetectedLevelLabel, func() chplan.Expr { return level })
 }
 
 // Column aliases a range aggregation's row stage defines for the
@@ -779,7 +781,7 @@ func defineDetectedLevel(rows *rowLayers, s schema.Logs) (source, level chplan.E
 // nil when the pipeline removes the label on every row. A projection
 // that changes the value is defined as a column of rows of its own.
 func projectedLevelColumn(rows *rowLayers, level chplan.Expr, pipeline syntax.Expr) func() chplan.Expr {
-	value := projectSyntheticLabelValue(pipeline, detectedLevelLabel, func() chplan.Expr { return level })
+	value := projectSyntheticLabelValue(pipeline, DetectedLevelLabel, func() chplan.Expr { return level })
 	if value == nil {
 		return func() chplan.Expr { return nil }
 	}

@@ -496,6 +496,70 @@ func TestApplySortedSlabOverTimeMemoryBound_NestedStampsMaxBlockSize(t *testing.
 	}
 }
 
+// TestApplyVectorJoinAnalyzerRewritesOff_VectorJoinStampsOff — with the
+// feature on, a plan carrying a vector-vector join gets
+// optimize_and_compare_chain=0 and optimize_extract_common_expressions=0,
+// wherever the join sits: at the root, or inside a scalar-binding subtree
+// chplan.Walk does not follow.
+func TestApplyVectorJoinAnalyzerRewritesOff_VectorJoinStampsOff(t *testing.T) {
+	join := &chplan.VectorJoin{Left: &chplan.Scan{Table: "otel_metrics_sum"}, Right: &chplan.Scan{Table: "otel_metrics_gauge"}}
+	nested := &chplan.Project{
+		Input:       &chplan.Scan{Table: "otel_metrics_gauge"},
+		Projections: []chplan.Projection{{Expr: &chplan.ScalarSubquery{Input: join}, Alias: "Value"}},
+	}
+	for name, plan := range map[string]chplan.Node{"root": join, "nested": nested} {
+		ctx := applyVectorJoinAnalyzerRewritesOff(context.Background(), shapeOf(plan), true)
+		for _, setting := range []string{settingOptimizeAndCompareChain, settingOptimizeExtractCommonExpressions} {
+			if got := settingValue(ctx, setting); got != 0 {
+				t.Errorf("%s: %s = %v; want 0", name, setting, got)
+			}
+		}
+	}
+}
+
+// TestApplyVectorJoinAnalyzerRewritesOff_NoVectorJoinStampsNothing — a plan with no
+// vector-vector join keeps ClickHouse's default rewrites, a trace join's
+// plan included.
+func TestApplyVectorJoinAnalyzerRewritesOff_NoVectorJoinStampsNothing(t *testing.T) {
+	for name, plan := range map[string]chplan.Node{
+		"scan":            &chplan.RangeWindow{Input: &chplan.Scan{Table: "otel_metrics_sum"}},
+		"structural join": &chplan.StructuralJoin{},
+	} {
+		ctx := applyVectorJoinAnalyzerRewritesOff(context.Background(), shapeOf(plan), true)
+		for _, setting := range []string{settingOptimizeAndCompareChain, settingOptimizeExtractCommonExpressions} {
+			if got := settingValue(ctx, setting); got != nil {
+				t.Errorf("%s: %s = %v; want absent", name, setting, got)
+			}
+		}
+	}
+}
+
+// TestApplyVectorJoinAnalyzerRewritesOff_DisabledStampsNothing — with the
+// feature off (a server below 25.2, or an operator listing without it), a
+// vector-vector join keeps ClickHouse's default rewrites: an older server
+// does not know either setting's name.
+func TestApplyVectorJoinAnalyzerRewritesOff_DisabledStampsNothing(t *testing.T) {
+	join := &chplan.VectorJoin{Left: &chplan.Scan{Table: "otel_metrics_sum"}, Right: &chplan.Scan{Table: "otel_metrics_gauge"}}
+	ctx := applyVectorJoinAnalyzerRewritesOff(context.Background(), shapeOf(join), false)
+	for _, setting := range []string{settingOptimizeAndCompareChain, settingOptimizeExtractCommonExpressions} {
+		if got := settingValue(ctx, setting); got != nil {
+			t.Errorf("%s = %v; want absent", setting, got)
+		}
+	}
+}
+
+// TestSettingsRulesEnabledOpts_ReportsVectorJoinAnalyzerRewritesOff pins the
+// rule's id in the enabled-opts the corpus reconciler records.
+func TestSettingsRulesEnabledOpts_ReportsVectorJoinAnalyzerRewritesOff(t *testing.T) {
+	const id = "vector_join_analyzer_rewrites_off"
+	if got := (SettingsRules{VectorJoinAnalyzerRewritesOff: true}).enabledOpts(); !slices.Contains(got, id) {
+		t.Errorf("enabledOpts() = %v; want it to contain %q", got, id)
+	}
+	if got := (SettingsRules{}).enabledOpts(); slices.Contains(got, id) {
+		t.Errorf("zero SettingsRules enabledOpts() = %v; want no %q", got, id)
+	}
+}
+
 // legacyAnalyzerRules is the rule set a fleet with a node on a build where the
 // legacy analyzer is faster, and none on 26.9 or newer, resolves, so the fix
 // stamps. It is the zero

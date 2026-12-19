@@ -97,6 +97,20 @@ const settingQueryPlanMaxLimitForLazyMaterialization = chopt.SettingQueryPlanMax
 // more.
 const settingQueryPlanMergeFilters = chopt.SettingQueryPlanMergeFilters
 
+// settingOptimizeAndCompareChain switches the analyzer's AND-chain
+// comparison rewrite (LogicalExpressionOptimizerPass) on and off.
+//
+// perf-sentinel: neutral — a query-analysis rewrite. Switched off, the
+// analyzer derives no extra comparison from an AND; no state is bounded.
+const settingOptimizeAndCompareChain = chopt.SettingOptimizeAndCompareChain
+
+// settingOptimizeExtractCommonExpressions switches the analyzer's
+// extraction of an expression common to every disjunct of an OR on and off.
+//
+// perf-sentinel: neutral — a query-analysis rewrite. Switched off, the
+// analyzer leaves a disjunction as written; no state is bounded.
+const settingOptimizeExtractCommonExpressions = chopt.SettingOptimizeExtractCommonExpressions
+
 // settingMinTableRowsToUseProjectionIndex is the ClickHouse setting (>= 25.11,
 // upstream PR #81021) that gates whether the optimizer will even CONSIDER a
 // lightweight (`_part_offset`-only) projection as a secondary index for
@@ -341,6 +355,15 @@ type SettingsRules struct {
 	// (chopt.FeatureMergePlanFilters).
 	MergePlanFilters bool
 
+	// VectorJoinAnalyzerRewritesOff, when true, stamps
+	// optimize_and_compare_chain=0 and optimize_extract_common_expressions=0
+	// on a plan carrying a vector-vector join (see
+	// applyVectorJoinAnalyzerRewritesOff). Driven by the
+	// vector_join_analyzer_rewrites_off registry feature, which only resolves
+	// in on server >= 25.2, the first release carrying both settings; below
+	// that this flag is false and nothing is stamped.
+	VectorJoinAnalyzerRewritesOff bool
+
 	// AnalyzerMandatory, when true, withholds the enable_analyzer=0 stamp
 	// applyNativeHistogramAnalyzerFix puts on a plan carrying the
 	// native-histogram analyzer hazard: a reachable node runs ClickHouse 26.9
@@ -457,6 +480,9 @@ func (r SettingsRules) enabledOpts() []string {
 	}
 	if r.MergePlanFilters {
 		opts = append(opts, "merge_plan_filters")
+	}
+	if r.VectorJoinAnalyzerRewritesOff {
+		opts = append(opts, "vector_join_analyzer_rewrites_off")
 	}
 	if r.legacyAnalyzerPermitted() {
 		opts = append(opts, "native_histogram_legacy_analyzer")
@@ -693,6 +719,35 @@ func applySortedSlabOverTimeMemoryBound(ctx context.Context, f planShapeFacts) c
 		return ctx
 	}
 	return chclient.WithQuerySetting(ctx, settingMaxBlockSize, sortedSlabOverTimeMaxBlockSize)
+}
+
+// applyVectorJoinAnalyzerRewritesOff stamps optimize_and_compare_chain=0 and
+// optimize_extract_common_expressions=0 on a query whose plan carries a
+// vector-vector join (f.vectorJoin), when the
+// chopt.FeatureVectorJoinAnalyzerRewritesOff verdict
+// (SettingsRules.VectorJoinAnalyzerRewritesOff) is on.
+//
+// Both analyzer rewrites key the operands they inspect by query-tree hash,
+// and the hash of a column read from a subquery hashes that subquery's whole
+// tree. A vector join's operands are two large subqueries, and its ON clause
+// and the WHERE above it compare their columns: the AND-chain rewrite hashes
+// every comparison of an AND (the matched labels and the step's timestamp),
+// and the extraction hashes every disjunct of the guarded join's
+// `(<match>) OR (<mark> = <dup>)` ON clause. On a vector match over a small
+// fixture that hashing is up to a fifth of the statement's ClickHouse CPU
+// (#4925). Neither rewrite has anything to add on these plans; see
+// chopt.FeatureVectorJoinAnalyzerRewritesOff for why.
+//
+// It is RESULT-EQUIVALENT: the AND-chain rewrite only adds comparisons an
+// AND already implies, and the extraction only factors a disjunction into
+// an equivalent conjunction, so a query answers the same rows with either off.
+// Both settings are per-query, so they also cover each operand's subquery.
+func applyVectorJoinAnalyzerRewritesOff(ctx context.Context, f planShapeFacts, enabled bool) context.Context {
+	if !enabled || !f.vectorJoin {
+		return ctx
+	}
+	ctx = chclient.WithQuerySetting(ctx, settingOptimizeAndCompareChain, 0)
+	return chclient.WithQuerySetting(ctx, settingOptimizeExtractCommonExpressions, 0)
 }
 
 // applyNativeHistogramAnalyzerFix stamps enable_analyzer=0 on a query whose
