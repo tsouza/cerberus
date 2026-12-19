@@ -100,6 +100,10 @@ func TestInspectPlanShape_DeepFactsReachExprSlots(t *testing.T) {
 	}{
 		{"compare", compareOverScan(), func(f planShapeFacts) bool { return f.hasCompare }},
 		{"join", &chplan.VectorJoin{}, func(f planShapeFacts) bool { return f.hasJoin }},
+		{"vector join", &chplan.VectorJoin{}, func(f planShapeFacts) bool { return f.vectorJoin }},
+		{"histogram-float vector join", &chplan.HistogramFloatVectorJoin{}, func(f planShapeFacts) bool { return f.vectorJoin }},
+		{"histogram vector join", &chplan.HistogramVectorJoin{}, func(f planShapeFacts) bool { return f.vectorJoin }},
+		{"mixed vector join", &chplan.MixedVectorJoin{}, func(f planShapeFacts) bool { return f.vectorJoin }},
 		{"sorted slab", &chplan.RangeWindow{Input: &chplan.Scan{Table: "otel_metrics_sum"}, SortedSlabOverTime: true}, func(f planShapeFacts) bool { return f.sortedSlabOverTime }},
 		{"native histogram", expHistogramWindowPlan(), func(f planShapeFacts) bool { return f.nativeHistogramAnalyzerHazard }},
 		{"exp-histogram window", expHistogramWindowPlan(), func(f planShapeFacts) bool { return f.expHistogramWindowGrouping }},
