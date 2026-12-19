@@ -225,3 +225,12 @@ test('the script exits 0 on malformed input and reports it', () => {
   assert.match(written, /`broken\.json`: not a readable report/);
   assert.match(written, /`PLAN`: not a readable report/);
 });
+
+test('an unmeasurable fixture is named with its reason', () => {
+  const reports = joinReports([
+    { ...leg('26.3', [shape('a', 'unchanged')], 1), unmeasurable: [{ id: 'promql/bad', reason: 'range_step: invalid duration' }] },
+    leg('26.3', [shape('b', 'unchanged')], 2),
+  ]);
+  assert.deepEqual(reports[0].unmeasurable.map((u) => u.id), ['promql/bad']);
+  assert.match(renderComment(reports, 'u'), /`promql\/bad` is unmeasurable \(range_step: invalid duration\)/);
+});

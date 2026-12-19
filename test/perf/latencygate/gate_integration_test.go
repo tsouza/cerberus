@@ -78,18 +78,22 @@ func TestLatencyGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shapes, err := Corpus(root)
+	shapes, unmeasurable, err := Corpus(root)
 	if err != nil {
 		t.Fatalf("build the corpus: %v", err)
 	}
 	if pattern := os.Getenv(envShapes); pattern != "" {
-		shapes = filterShapes(t, shapes, pattern)
+		shapes = filterIDs(t, shapes, pattern, func(s Shape) string { return s.ID })
+		unmeasurable = filterIDs(t, unmeasurable, pattern, func(u Unmeasurable) string { return u.ID })
 	}
 	shard, err := spec.ShardFromEnvNames(envShardIndex, envShardCount)
 	if err != nil {
 		t.Fatal(err)
 	}
 	shapes = spec.FilterShard(shard, shapes, func(s Shape) string { return s.ID })
+	// Each unmeasurable fixture is named by the one slice that would have
+	// measured it.
+	unmeasurable = spec.FilterShard(shard, unmeasurable, func(u Unmeasurable) string { return u.ID })
 
 	container, err := tcclickhouse.Run(ctx, image,
 		tcclickhouse.WithUsername(adminUser), tcclickhouse.WithPassword(adminUser), tcclickhouse.WithDatabase(gateDatabase),
@@ -138,15 +142,18 @@ func TestLatencyGate(t *testing.T) {
 	dataset := Dataset{Conn: conn, Database: gateDatabase, HTTPURL: "http://" + httpAddr, User: adminUser, Password: adminUser}
 	loadStart := time.Now()
 	fixtures := 0
+	loaded := shapes[:0]
 	for _, shape := range shapes {
-		if shape.Seed == "" {
-			continue
+		if shape.Seed != "" {
+			if err := dataset.LoadFixture(ctx, shape); err != nil {
+				unmeasurable = append(unmeasurable, Unmeasurable{ID: shape.ID, Reason: err.Error()})
+				continue
+			}
+			fixtures++
 		}
-		if err := dataset.LoadFixture(ctx, shape); err != nil {
-			t.Fatalf("load the dataset: %v", err)
-		}
-		fixtures++
+		loaded = append(loaded, shape)
 	}
+	shapes = loaded
 	if slices.ContainsFunc(shapes, func(s Shape) bool { return s.Seed == "" }) {
 		if err := dataset.LoadStandIns(ctx); err != nil {
 			t.Fatalf("load the stand-ins: %v", err)
@@ -171,6 +178,7 @@ func TestLatencyGate(t *testing.T) {
 		Rule:          GateRule,
 		Pairs:         gatePairs,
 		Warmup:        gateWarmup,
+		Unmeasurable:  unmeasurable,
 	}
 	measureStart := time.Now()
 	// stopAt is when the last pair may start: reportReserve before the test
@@ -222,17 +230,17 @@ func requireEnv(t *testing.T, name string) string {
 	return v
 }
 
-// filterShapes keeps the shapes whose ID matches pattern.
-func filterShapes(t *testing.T, shapes []Shape, pattern string) []Shape {
+// filterIDs keeps the items whose ID matches pattern.
+func filterIDs[T any](t *testing.T, items []T, pattern string, id func(T) string) []T {
 	t.Helper()
 	re, err := regexp.Compile(pattern)
 	if err != nil {
 		t.Fatalf("%s: %v", envShapes, err)
 	}
-	var kept []Shape
-	for _, s := range shapes {
-		if re.MatchString(s.ID) {
-			kept = append(kept, s)
+	var kept []T
+	for _, item := range items {
+		if re.MatchString(id(item)) {
+			kept = append(kept, item)
 		}
 	}
 	return kept

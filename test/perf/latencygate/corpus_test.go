@@ -2,7 +2,9 @@ package latencygate
 
 import (
 	"net/url"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,9 +31,14 @@ func repoRoot(t *testing.T) string {
 // every head contributes fixtures, every fixture reads its own seed under its
 // own label, and every nightly and smoke sentinel is a shape.
 func TestCorpus_HoldsEveryHeadAndEverySentinel(t *testing.T) {
-	shapes, err := Corpus(repoRoot(t))
+	shapes, unmeasurable, err := Corpus(repoRoot(t))
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The gate measures around an unmeasurable fixture; the tree itself
+	// carries none, so a fixture the gate cannot request fails here.
+	for _, u := range unmeasurable {
+		t.Errorf("fixture %s is unmeasurable: %s", u.ID, u.Reason)
 	}
 	ids := map[string]bool{}
 	heads := map[string]int{}
@@ -101,3 +108,44 @@ func readsData(t *testing.T, s Shape) bool {
 	}
 	return true
 }
+
+// TestCorpus_AnUnmeasurableFixtureLeavesTheRestMeasured pins that one fixture
+// the gate cannot request is reported unmeasurable, and every other shape
+// is still in the corpus: it does not fail the corpus for every leg.
+func TestCorpus_AnUnmeasurableFixtureLeavesTheRestMeasured(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "test", "spec", "promql")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	good, err := os.ReadFile(filepath.Join(repoRoot(t), "test", "spec", "promql", roundTripFixture+".txtar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string][]byte{
+		"good.txtar": good,
+		// The same fixture, with a range step no duration parses.
+		"bad.txtar": append(slices.Clone(good), []byte("-- range_step --\nevery so often\n")...),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shapes, unmeasurable, err := Corpus(root)
+	if err != nil {
+		t.Fatalf("one unmeasurable fixture failed the corpus: %v", err)
+	}
+	if len(unmeasurable) != 1 || unmeasurable[0].ID != "promql/bad" || !strings.Contains(unmeasurable[0].Reason, "range_step") {
+		t.Fatalf("unmeasurable %+v, want promql/bad and its range_step error", unmeasurable)
+	}
+	if !slices.ContainsFunc(shapes, func(s Shape) bool { return s.ID == "promql/good" }) {
+		t.Fatal("the measurable fixture is not in the corpus")
+	}
+	if want := 1 + len(nightly.Sentinels) + len(smoke.Sentinels); len(shapes) != want {
+		t.Fatalf("%d shapes, want the good fixture and every sentinel (%d)", len(shapes), want)
+	}
+}
+
+// roundTripFixture is a PromQL fixture of the round-trip set the corpus
+// takes, requested as an instant query.
+const roundTripFixture = "abs_metric"

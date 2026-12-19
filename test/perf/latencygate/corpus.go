@@ -56,38 +56,41 @@ var fixtureHeads = []struct {
 	{"traceql", traceqlRequest},
 }
 
+// Unmeasurable is a fixture the gate cannot turn into a request, or
+// whose seed it cannot load, and why: the report names it, and the rest of
+// the corpus is measured without it.
+type Unmeasurable struct {
+	ID     string `json:"id"`
+	Reason string `json:"reason"`
+}
+
 // Corpus is every shape the gate measures: each executable fixture under
 // repoRoot's test/spec (one with a seed, expected rows and SQL, the
-// round-trip set), then the perf-nightly and perf-smoke sentinels.
-func Corpus(repoRoot string) ([]Shape, error) {
-	var shapes []Shape
+// round-trip set), then the perf-nightly and perf-smoke sentinels. A
+// fixture that does not load, or whose request cannot be built, is
+// returned among the unmeasurable instead; err is for a tree the corpus
+// cannot be read from at all.
+func Corpus(repoRoot string) ([]Shape, []Unmeasurable, error) {
+	var (
+		shapes       []Shape
+		unmeasurable []Unmeasurable
+	)
 	for _, head := range fixtureHeads {
 		paths, err := filepath.Glob(filepath.Join(repoRoot, "test", "spec", head.dir, "*.txtar"))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		slices.Sort(paths)
 		for _, path := range paths {
-			c, err := spec.Load(path)
+			id := head.dir + "/" + strings.TrimSuffix(filepath.Base(path), ".txtar")
+			shape, ok, err := fixtureShape(head.request, head.dir, path, fixtureLabelPrefix+strconv.Itoa(len(shapes)))
 			if err != nil {
-				return nil, err
-			}
-			rt, err := spec.LoadRoundTrip(c)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", path, err)
-			}
-			if !rt.IsRoundTrip() || strings.TrimSpace(rt.SQL) == "" {
+				unmeasurable = append(unmeasurable, Unmeasurable{ID: id, Reason: err.Error()})
 				continue
 			}
-			label := fixtureLabelPrefix + strconv.Itoa(len(shapes))
-			reqPath, params, err := head.request(c, label)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", path, err)
+			if ok {
+				shapes = append(shapes, shape)
 			}
-			shapes = append(shapes, Shape{
-				ID: head.dir + "/" + c.Name, Source: SourceFixture, Path: reqPath, Params: params,
-				Seed: rt.Seed, Label: label,
-			})
 		}
 	}
 	for _, s := range nightly.Sentinels {
@@ -98,7 +101,32 @@ func Corpus(repoRoot string) ([]Shape, error) {
 		path, params := s.Request(smoke.SentinelWindowEnd.Add(-s.Window), smoke.SentinelWindowEnd)
 		shapes = append(shapes, Shape{ID: SourceSmoke + "/" + s.Name, Source: SourceSmoke, Path: path, Params: params})
 	}
-	return shapes, nil
+	return shapes, unmeasurable, nil
+}
+
+// fixtureShape is the shape of the fixture at path, labelled label. ok is
+// false for a fixture outside the round-trip set, which the gate does not
+// measure.
+func fixtureShape(request func(*spec.Case, string) (string, url.Values, error), dir, path, label string) (shape Shape, ok bool, err error) {
+	c, err := spec.Load(path)
+	if err != nil {
+		return Shape{}, false, err
+	}
+	rt, err := spec.LoadRoundTrip(c)
+	if err != nil {
+		return Shape{}, false, err
+	}
+	if !rt.IsRoundTrip() || strings.TrimSpace(rt.SQL) == "" {
+		return Shape{}, false, nil
+	}
+	reqPath, params, err := request(c, label)
+	if err != nil {
+		return Shape{}, false, err
+	}
+	return Shape{
+		ID: dir + "/" + c.Name, Source: SourceFixture, Path: reqPath, Params: params,
+		Seed: rt.Seed, Label: label,
+	}, true, nil
 }
 
 // promqlRequest is the Prometheus API request a PromQL fixture's lowering

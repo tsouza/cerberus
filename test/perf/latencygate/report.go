@@ -30,6 +30,9 @@ type Report struct {
 	// Unmeasured lists the slice's shapes left unmeasured when the run's
 	// deadline came near (reportReserve).
 	Unmeasured []string `json:"unmeasured,omitempty"`
+	// Unmeasurable lists the slice's fixtures the gate could not request
+	// or whose seed it could not load, each with the reason.
+	Unmeasurable []Unmeasurable `json:"unmeasurable,omitempty"`
 }
 
 // Build names one side of the comparison.

@@ -137,6 +137,7 @@ export function joinReports(legs) {
       joined.shapes.push(...leg.shapes);
       joined.slices.push(leg.shard);
       joined.unmeasured.push(...(leg.unmeasured ?? []));
+      joined.unmeasurable.push(...(leg.unmeasurable ?? []));
     } else {
       const { shard, ...rest } = leg;
       byLine.set(leg.clickhouse, {
@@ -144,6 +145,7 @@ export function joinReports(legs) {
         shapes: [...leg.shapes],
         slices: [shard],
         unmeasured: [...(leg.unmeasured ?? [])],
+        unmeasurable: [...(leg.unmeasurable ?? [])],
       });
     }
   }
@@ -152,6 +154,7 @@ export function joinReports(legs) {
     r.shapes.sort((a, b) => a.id.localeCompare(b.id));
     r.slices.sort((a, b) => a - b);
     r.unmeasured.sort();
+    r.unmeasurable.sort((a, b) => a.id.localeCompare(b.id));
   }
   return reports;
 }
@@ -166,12 +169,15 @@ export function missingLegs(plan, reports) {
 }
 
 // gaps is the note on what the reports do not cover: report files that could
-// not be read, legs that wrote no report, and shapes a leg left unmeasured at
-// its deadline.
+// not be read, legs that wrote no report, fixtures the gate could not request
+// or seed, and shapes a leg left unmeasured at its deadline.
 export function gaps(plan, reports, malformed = []) {
   const lines = malformed.map(({ path, reason }) => `- \`${basename(path)}\`: not a readable report (${reason}), so none of its shapes is judged.`);
   lines.push(...missingLegs(plan, reports).map((leg) => `- ${leg}: no report, so none of its shapes is judged.`));
   for (const r of reports) {
+    for (const u of r.unmeasurable ?? []) {
+      lines.push(`- ClickHouse ${r.clickhouse}: \`${u.id}\` is unmeasurable (${u.reason}).`);
+    }
     if ((r.unmeasured ?? []).length > 0) {
       lines.push(`- ClickHouse ${r.clickhouse}: ${r.unmeasured.length} shapes unmeasured at the leg's deadline (${r.unmeasured.slice(0, GAP_SHAPE_LIMIT).map((id) => `\`${id}\``).join(', ')}${r.unmeasured.length > GAP_SHAPE_LIMIT ? ', …' : ''}).`);
     }
