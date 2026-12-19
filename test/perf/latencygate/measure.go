@@ -48,7 +48,7 @@ const gateDatabase = "latency_gate"
 const (
 	baseUser     = "latency_gate_base"
 	headUser     = "latency_gate_head"
-	gatePassword = "latency_gate"
+	gatePassword = "latency_gate" //nolint:gosec // G101: the password of a user on the gate's own throwaway test container, not a credential.
 	adminUser    = "cerberus"
 )
 
