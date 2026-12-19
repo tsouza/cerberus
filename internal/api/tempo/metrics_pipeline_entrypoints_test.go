@@ -49,7 +49,7 @@ type pipelineStubQuerier struct{}
 
 func (pipelineStubQuerier) Query(context.Context, string, ...any) ([]chclient.Sample, error) {
 	return []chclient.Sample{{
-		Labels:    map[string]string{"__name__": "rate", "__bucket": "0.25", "__meta_type": "baseline"},
+		Labels:    map[string]string{"__name__": "rate", "__bucket": "0.25", "__meta_type": "baseline", "__rank": "1"},
 		Timestamp: pipelineFixtureStart,
 		Value:     1,
 	}}, nil

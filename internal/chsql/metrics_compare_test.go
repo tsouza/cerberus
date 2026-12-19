@@ -811,8 +811,9 @@ func TestEmitMetricsCompare_BareShape(t *testing.T) {
 }
 
 // TestEmitRangeWindowCompare_MatrixShape — the RangeWindow wrap adds
-// the sample-side anchor fanout, the anchor GROUP BY axis, and the
-// (Start - range, End] scan-bound pushdown.
+// the sample-side anchor fanout, the anchor-index GROUP BY axis, the
+// top-N cut, the totals, the zero-filled grid, and the (Start - range,
+// End] scan-bound pushdown.
 func TestEmitRangeWindowCompare_MatrixShape(t *testing.T) {
 	t.Parallel()
 
@@ -830,7 +831,10 @@ func TestEmitRangeWindowCompare_MatrixShape(t *testing.T) {
 	}
 	for _, want := range []string{
 		"AS `anchor_ts`",
-		"GROUP BY `is_selection`, `attr`, `val`, `anchor_ts`",
+		"GROUP BY `is_selection`, `attr`, `val`, i",
+		"groupArraySorted(10)(",
+		"sumMap(idxs, counts)",
+		"mapPopulateSeries(",
 		"`Timestamp` > parseDateTime64BestEffort('2026-05-12 10:00:00.000000000Z', 9) - toIntervalNanosecond(60000000000)",
 		"`Timestamp` <= parseDateTime64BestEffort('2026-05-12 10:03:00.000000000Z', 9)",
 	} {
