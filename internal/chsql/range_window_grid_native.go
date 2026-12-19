@@ -399,9 +399,9 @@ func nativeDerivGridFrag(gridParams []Frag, tsColumn, valueColumn string) Frag {
 		return Parametric(nativeTSGridFn["deriv"].Fn, gridParams, milliAxis(), Col(valueColumn))
 	}
 	subSecondWindows := Parametric(nativeResampleFn+string(chplan.CombIf), gridParams,
-		milliAxis(), Col(valueColumn), And(perMillisecond(), subSecond()))
+		milliAxis(), Col(valueColumn), allOf(perMillisecond(), subSecond()))
 	whole := Parametric(nativeTSGridFn["deriv"].IfFn, gridParams,
-		Call("toDateTime", Col(tsColumn)), Col(valueColumn), And(perMillisecond(), Not(subSecond())))
+		Call("toDateTime", Col(tsColumn)), Col(valueColumn), allOf(perMillisecond(), Not(subSecond())))
 	pick := Call("if", IsNull(BareIdent(windowSubSecond)), BareIdent(wholeSlope),
 		Mul(BareIdent(milliSlope), nativeDerivSlopeUnitFrag()))
 	perWindow := Call("arrayMap",

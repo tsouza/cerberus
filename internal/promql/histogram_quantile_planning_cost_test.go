@@ -11,6 +11,7 @@ import (
 	"github.com/tsouza/cerberus/internal/chsql"
 	"github.com/tsouza/cerberus/internal/optimizer"
 	"github.com/tsouza/cerberus/internal/schema"
+	"github.com/tsouza/cerberus/internal/testsql"
 )
 
 // Planning-cost pins for histogram_quantile's emitted statements. On a small
@@ -106,9 +107,9 @@ func TestHistogramQuantilesNative_StatementFitsTheQueryLog(t *testing.T) {
 // which walks the whole query tree beneath the projection; over a quantile's
 // stacked stages that walk measured a third or more of the request's
 // ClickHouse CPU on 26.3 and 26.8. The kernels spell their row-level
-// conjunctions as nested if()s instead (chsql's hqAllOf). A filter clause's
-// conjunction (WHERE, PREWHERE, HAVING) and a lambda body's are outside the
-// pin.
+// conjunctions as nested if()s instead (chsql's allOf). A filter clause's
+// conjunction and a lambda body's are outside the pin
+// ([testsql.ProjectionConjunctions]).
 func TestHistogramQuantile_ProjectionsSpellNoAnd(t *testing.T) {
 	t.Parallel()
 
@@ -131,69 +132,73 @@ func TestHistogramQuantile_ProjectionsSpellNoAnd(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			sql, _ := emitOptimized(t, tc.q, tc.rangeMode)
-			for _, at := range projectionConjunctions(sql) {
+			for _, at := range testsql.ProjectionConjunctions(sql) {
 				t.Errorf("a projection spells AND at offset %d: …%s…", at, sql[max(0, at-120):min(len(sql), at+120)])
 			}
 		})
 	}
 }
 
-// projectionConjunctions answers the offsets of every ` AND ` in sql that sits
-// neither in a lambda body nor in a WHERE, PREWHERE or HAVING clause. A lambda
-// body runs from its `->` to the comma or closing parenthesis that ends the
-// lambda argument; a filter clause from its keyword to the next clause of its
-// query or the parenthesis that closes the query.
-func projectionConjunctions(sql string) []int {
-	const and = " AND "
-	filterKeywords := []string{" PREWHERE ", " WHERE ", " HAVING "}
-	clauseEnds := []string{" GROUP BY ", " ORDER BY ", " LIMIT ", " SETTINGS ", " WINDOW ", " QUALIFY "}
-	var (
-		found   []int
-		depth   int
-		lambdas []int // depths whose lambda body is open
-		filters []int // depths whose filter clause is open
-	)
-	closeAt := func(stack []int, d int) []int {
-		for len(stack) > 0 && stack[len(stack)-1] >= d {
-			stack = stack[:len(stack)-1]
-		}
-		return stack
+// TestNativeHistogramCompare_FieldsSpellNoAnd pins that a native-histogram
+// `==` spells its field-by-field equality as nested if()s (chplan.AllOf):
+// no ` AND ` joins two of its field comparisons, in the `bool` modifier's
+// projection or in the non-bool filter. An `and` of the nine equalities
+// starts ClickHouse's compare-chain pass, which measured two thirds or more
+// of these requests' ClickHouse CPU on 26.8.
+func TestNativeHistogramCompare_FieldsSpellNoAnd(t *testing.T) {
+	t.Parallel()
+
+	// fieldComparison opens one field comparison: a field of the grouped
+	// sides' collections, or of a group_left / group_right join's sides.
+	fieldComparison := []string{" AND (arrayElement(`_hq_eq_", " AND (`_hq_L_"}
+	for _, q := range []string{
+		`http_server_duration_exp_hist == http_client_duration_exp_hist`,
+		`http_server_duration_exp_hist == bool http_client_duration_exp_hist`,
+		`http_server_duration_exp_hist == ignoring(az) http_client_duration_exp_hist`,
+		`baseline_exp_hist == bool on(service) group_right() latency_exp_hist`,
+	} {
+		t.Run(q, func(t *testing.T) {
+			t.Parallel()
+			sql, _ := emitOptimized(t, q, false)
+			for _, comparison := range fieldComparison {
+				if at := strings.Index(sql, comparison); at >= 0 {
+					t.Errorf("the field comparisons are joined by AND at offset %d: …%s…", at, sql[max(0, at-120):min(len(sql), at+120)])
+				}
+			}
+		})
 	}
-	inQuote := false
-	for i := 0; i < len(sql); i++ {
-		c := sql[i]
-		if c == '\'' {
-			inQuote = !inQuote
+}
+
+// TestRangeWindow_ProjectionsSpellNoAnd pins that the range-window
+// emitters spell their row-level conjunctions as nested if()s (chsql's
+// allOf): the counter extrapolation's zero-crossing test, the DELTA prefix
+// anchor's eligibility, irate's two-sample guard and the smoothing factors'
+// domain. Each is an `and` of comparisons in a projection, which starts
+// ClickHouse's compare-chain pass; over a rate's extrapolation alone that
+// pass measured about a tenth of the request's ClickHouse CPU on 26.8.
+func TestRangeWindow_ProjectionsSpellNoAnd(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		q         string
+		rangeMode bool
+	}{
+		{`rate(http_requests_total[5m])`, false},
+		{`increase(http_requests_total[5m])`, true},
+		{`2 * rate(req_total[5m]) / rate(req_total[5m])`, true},
+		{`irate(http_requests_total[5m])`, false},
+		{`double_exponential_smoothing(http_requests_total[5m], scalar(sf), scalar(tf))`, false},
+	} {
+		name := tc.q + "/instant"
+		if tc.rangeMode {
+			name = tc.q + "/range"
 		}
-		if inQuote {
-			continue
-		}
-		switch {
-		case c == '(' || c == '[':
-			depth++
-		case c == ')' || c == ']':
-			lambdas = closeAt(lambdas, depth)
-			filters = closeAt(filters, depth)
-			depth--
-		case c == ',':
-			lambdas = closeAt(lambdas, depth)
-		case strings.HasPrefix(sql[i:], "->"):
-			lambdas = append(lambdas, depth)
-		case strings.HasPrefix(sql[i:], and):
-			if len(lambdas) == 0 && len(filters) == 0 {
-				found = append(found, i)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			sql, _ := emitOptimized(t, tc.q, tc.rangeMode)
+			for _, at := range testsql.ProjectionConjunctions(sql) {
+				t.Errorf("a projection spells AND at offset %d: …%s…", at, sql[max(0, at-120):min(len(sql), at+120)])
 			}
-		}
-		for _, keyword := range filterKeywords {
-			if strings.HasPrefix(sql[i:], keyword) {
-				filters = append(filters, depth)
-			}
-		}
-		for _, end := range clauseEnds {
-			if strings.HasPrefix(sql[i:], end) && len(filters) > 0 && filters[len(filters)-1] == depth {
-				filters = filters[:len(filters)-1]
-			}
-		}
+		})
 	}
-	return found
 }

@@ -91,7 +91,7 @@ func TestBytesParseMatchesHumanize(t *testing.T) {
 		}
 	}
 
-	parse := newBytesParse(&chplan.ColumnRef{Name: "Raw"})
+	parse := newBytesParse(&chplan.ColumnRef{Name: "Raw"}, inlineDefine)
 	validSQL, validArgs := emitBytesExpr(t, parse.valid)
 	valueSQL, valueArgs := emitBytesExpr(t, parse.value)
 	detailsSQL, detailsArgs := emitBytesExpr(t, parse.details)

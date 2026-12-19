@@ -408,8 +408,8 @@ func TestMetricsQueryRange_ZeroFillSkippedForOverTimeAggs(t *testing.T) {
 // buckets. The chsql emitter UNION ALLs a per-(group, grid-anchor)
 // zero-fill generator arm (in_window = 0) alongside the sample-side
 // fanout arm, wraps the per-row bucket projection in
-// `if(in_window = 1 AND <guard>, <real bucket>, 0)` and the count in
-// `countIf(in_window = 1 AND <guard>)` — empty anchors fall into a
+// `if(if(in_window = 1, <guard>, 0), <real bucket>, 0)` and the count in
+// `countIf(if(in_window = 1, <guard>, 0))` — empty anchors fall into a
 // phantom `__bucket=0 / count=0` row that the handler's post-processor
 // (Log2QuantileWithBucket) resolves to a 0 sample.
 //
@@ -448,13 +448,13 @@ func TestMetricsQueryRange_ZeroFillSQLShapeQuantileOverTime(t *testing.T) {
 	// so the assertion targets the right statement.
 	matrixSQL := findSQLContaining(t, q.queriedSQLs, "arrayJoin")
 	// Bucket projection wraps the real bucket in
-	// `if(in_window = 1 AND <guard>, ..., 0)` so generator-arm rows and
+	// `if(if(in_window = 1, <guard>, 0), ..., 0)` so generator-arm rows and
 	// guard-failing samples fall into the phantom 0-bucket group. The
-	// count wraps in `countIf(in_window = 1 AND <guard>)` so observed
+	// count wraps in `countIf(if(in_window = 1, <guard>, 0))` so observed
 	// buckets count matched rows and the phantom buckets count zero.
-	assertSQLContains(t, matrixSQL, "if(in_window = 1 AND ")
+	assertSQLContains(t, matrixSQL, "if(if(in_window = 1, ")
 	assertSQLContains(t, matrixSQL, ", 0)")
-	assertSQLContains(t, matrixSQL, "countIf(in_window = 1 AND ")
+	assertSQLContains(t, matrixSQL, "countIf(if(in_window = 1, ")
 	// The zero rows come from the UNION ALL generator arm.
 	assertSQLContains(t, matrixSQL, "UNION ALL")
 	assertSQLContains(t, matrixSQL, "0 AS `in_window`")

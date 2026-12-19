@@ -54,7 +54,7 @@ func TestExtrapolatedValueExpr_DividesFactorNotProduct(t *testing.T) {
 
 	// clampedStart is the counter zero-crossing clamp the rate / increase
 	// kinds wrap duration_to_start in; delta (a gauge) reads it bare.
-	const clampedStart = "if(" + cd + " > 0 AND " + fv + " >= 0, least(" +
+	const clampedStart = "if(if(" + cd + " > 0, " + fv + " >= 0, 0), least(" +
 		ds + ", " + si + " * " + fv + " / " + cd + "), " + ds + ")"
 
 	tests := []struct {
