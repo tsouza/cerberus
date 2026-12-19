@@ -2,13 +2,14 @@
   "entries": [
     {
       "head": "logql",
-      "site": "internal/logql/pipeline.go:lowerLabelFormat#1491ff35",
-      "message": "logql: `| label_format` structured metadata after format %d is not a column",
+      "site": "internal/logql/pipeline.go:lowerLabelFormat#a79e87b8",
+      "message": "logql: `| label_format` structured metadata is not a column",
       "class": "",
       "evidence": {
         "guard": [
           "past returning if err := validateLabelFormats(formats); err != nil",
-          "if cur.s.AttributesColumn != \"\"",
+          "inside func literal",
+          "if removed != nil",
           "if !ok"
         ],
         "callers": [
