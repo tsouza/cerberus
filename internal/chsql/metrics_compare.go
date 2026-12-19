@@ -603,43 +603,47 @@ func (e *emitter) emitMetricsCompare(m *chplan.MetricsCompare) error {
 	return e.emitSelect(outer)
 }
 
-// Column aliases of the matrix shape's intermediate levels (see the file
-// comment's skeleton).
+// Column aliases and lambda parameters of the matrix shape's levels (see
+// the file comment's skeleton).
 const (
 	compareAnchorIdxAlias = "i"
-	compareCountAlias     = "c"
-	compareTotalAlias     = "value_total"
-	compareIdxsAlias      = "idxs"
-	compareCountsAlias    = "counts"
+	compareSparseAlias    = "sparse"
 	compareTopAlias       = "top_values"
 	compareTotalsAlias    = "attr_totals"
-	compareSeriesAlias    = "series"
-	compareGridAlias      = "grid"
 	comparePointAlias     = "point"
 	compareEntryParam     = "entry"
-	comparePosParam       = "pos"
+	compareSeriesParam    = "series"
+	compareCountParam     = "count_at"
+	compareAnchorParam    = "anchor_idx"
 )
 
-// The fields of a top-N entry, `(-value_total, val, idxs, counts)`, ordered so
+// The fields of a top-N entry, `(-total, val, sparse)`, ordered so
 // groupArraySorted's ascending tuple order is total descending, then value
-// ascending. Field 1, the negated total, is the sort key alone.
+// ascending: the negated total is the value's rank.
 const (
-	compareTopVal = iota + 2
-	compareTopIdxs
-	compareTopCounts
+	compareTopRank = iota + 1
+	compareTopVal
+	compareTopSparse
 )
 
-// The fields of a series tuple, `(is_total, val, rank, idxs, counts)`.
+// The fields of a series tuple, `(is_total, val, rank, sparse)`.
 const (
 	compareSeriesIsTotal = iota + 1
 	compareSeriesVal
 	compareSeriesRank
-	compareSeriesIdxs
-	compareSeriesCounts
+	compareSeriesSparse
 )
 
-// The fields of sumMap's `(keys, sums)` result and of mapPopulateSeries'
-// `(keys, values)` result, and of a grid point `(anchor index, count)`.
+// The fields of a point, `(is_total, val, rank, anchor index, count)`.
+const (
+	comparePointIsTotal = iota + 1
+	comparePointVal
+	comparePointRank
+	comparePointAnchorIdx
+	comparePointCount
+)
+
+// The fields of a sumMap or mapPopulateSeries result, `(keys, values)`.
 const (
 	compareKeysField = iota + 1
 	compareValuesField
@@ -687,7 +691,7 @@ func (e *emitter) emitRangeWindowCompare(r *chplan.RangeWindow, m *chplan.Metric
 	}
 
 	selA, attrA, valA := compareSelOut(m), compareAttrOut(m), compareValOut(m)
-	idx, cnt := BareIdent(compareAnchorIdxAlias), BareIdent(compareCountAlias)
+	idx := BareIdent(compareAnchorIdxAlias)
 
 	fanout := NewQuery().From(base.Frag())
 	fanout.Select(Col(selA))
@@ -698,75 +702,87 @@ func (e *emitter) emitRangeWindowCompare(r *chplan.RangeWindow, m *chplan.Metric
 		compareAnchorIdxAlias,
 	)
 
-	counts := NewQuery().From(fanout.Frag())
-	counts.Select(Col(selA), Col(attrA), Col(valA), idx)
-	counts.SelectAs(Call("count"), compareCountAlias)
-	counts.GroupBy(Col(selA), Col(attrA), Col(valA), idx)
-
-	values := NewQuery().From(counts.Frag())
+	// Per value: its counts by anchor index, sparse — (sorted indices,
+	// counts).
+	values := NewQuery().From(fanout.Frag())
 	values.Select(Col(selA), Col(attrA), Col(valA))
-	values.SelectAs(Call("sum", cnt), compareTotalAlias)
-	values.SelectAs(Call("groupArray", idx), compareIdxsAlias)
-	values.SelectAs(Call("groupArray", cnt), compareCountsAlias)
+	// Indices are stored one up, so that index 0 is free for the zero
+	// mapPopulateSeries fills from (compareSeriesPointsFrag).
+	values.SelectAs(Call("sumMap", Array(Add(idx, InlineLit(int64(1)))), Array(InlineLit(int64(1)))), compareSparseAlias)
 	values.GroupBy(Col(selA), Col(attrA), Col(valA))
 
-	idxs, cnts := BareIdent(compareIdxsAlias), BareIdent(compareCountsAlias)
+	// Per (cohort, attribute): the top-N values, the totals, and one
+	// point per (series, anchor).
+	sparse := BareIdent(compareSparseAlias)
 	topN := int64(m.TopN)
 	attrs := NewQuery().From(values.Frag())
 	attrs.Select(Col(selA), Col(attrA))
 	attrs.SelectAs(func(b *Builder) {
 		b.ParamAgg("groupArraySorted", []func(*Builder){InlineLit(topN)}, []func(*Builder){
-			Tuple(Neg(Call("toInt64", BareIdent(compareTotalAlias))), Col(valA), idxs, cnts),
+			Tuple(Neg(Call("toInt64", Call("arraySum", TupleIndex(sparse, compareValuesField)))), Col(valA), sparse),
 		})
 	}, compareTopAlias)
-	attrs.SelectAs(Call("sumMap", idxs, cnts), compareTotalsAlias)
+	attrs.SelectAs(Call("sumMap", TupleIndex(sparse, compareKeysField), TupleIndex(sparse, compareValuesField)), compareTotalsAlias)
+	attrs.Select(RawAs(Call("arrayJoin", Call("arrayFlatten", Call(
+		"arrayMap",
+		Lambda1(compareSeriesParam, compareSeriesPointsFrag(numAnchors)),
+		compareSeriesListFrag(),
+	))), comparePointAlias))
 	attrs.GroupBy(Col(selA), Col(attrA))
 
-	top, totals := BareIdent(compareTopAlias), BareIdent(compareTotalsAlias)
-	topEntry, topRank := BareIdent(compareEntryParam), BareIdent(comparePosParam)
-	series := NewQuery().From(attrs.Frag())
-	series.Select(Col(selA), Col(attrA))
-	series.SelectAs(Call("arrayJoin", Call(
+	point := BareIdent(comparePointAlias)
+	out := NewQuery().From(attrs.Frag())
+	out.Select(Col(selA), Col(attrA))
+	out.SelectAs(TupleIndex(point, comparePointVal), valA)
+	out.SelectAs(TupleIndex(point, comparePointIsTotal), chplan.MetricsCompareTotalColumn)
+	out.SelectAs(TupleIndex(point, comparePointRank), chplan.MetricsCompareRankColumn)
+	out.SelectAs(anchorAtIdxFrag(grid, end, TupleIndex(point, comparePointAnchorIdx)), RangeWindowAnchorAlias)
+	out.SelectAs(Call("toFloat64", TupleIndex(point, comparePointCount)), compareValueOut(m))
+
+	return e.emitSelect(out)
+}
+
+// compareSeriesListFrag renders the series of a (cohort, attribute), each
+// `(is_total, val, rank, sparse)`: its top-N values, whose rank is their
+// sort key, then its totals series under the value "nil" and rank 0.
+func compareSeriesListFrag() Frag {
+	entry := BareIdent(compareEntryParam)
+	return Call(
 		"arrayPushBack",
 		Call(
 			"arrayMap",
-			Lambda2(compareEntryParam, comparePosParam, Tuple(
-				InlineLit(int64(0)), TupleIndex(topEntry, compareTopVal), topRank,
-				TupleIndex(topEntry, compareTopIdxs), TupleIndex(topEntry, compareTopCounts),
+			Lambda1(compareEntryParam, Tuple(
+				InlineLit(int64(0)), TupleIndex(entry, compareTopVal), TupleIndex(entry, compareTopRank), TupleIndex(entry, compareTopSparse),
 			)),
-			top, Call("arrayEnumerate", top),
+			BareIdent(compareTopAlias),
 		),
-		Tuple(
-			InlineLit(int64(1)), InlineLit(compareTotalsVal), InlineLit(int64(0)),
-			TupleIndex(totals, compareKeysField), TupleIndex(totals, compareValuesField),
-		),
-	)), compareSeriesAlias)
+		Tuple(InlineLit(int64(1)), InlineLit(compareTotalsVal), InlineLit(int64(0)), BareIdent(compareTotalsAlias)),
+	)
+}
 
-	s := BareIdent(compareSeriesAlias)
-	seriesIdxs, seriesCounts := TupleIndex(s, compareSeriesIdxs), TupleIndex(s, compareSeriesCounts)
-	// mapPopulateSeries fills from the smallest key it is given, so a series
-	// first seen past anchor 0 gets a zero count planted there.
-	seenAtZero := Call("has", seriesIdxs, InlineLit(int64(0)))
-	g, p := BareIdent(compareGridAlias), BareIdent(comparePointAlias)
-	out := NewQuery().From(series.Frag())
-	out.Select(Col(selA), Col(attrA))
-	out.SelectAs(TupleIndex(s, compareSeriesVal), valA)
-	out.SelectAs(TupleIndex(s, compareSeriesIsTotal), chplan.MetricsCompareTotalColumn)
-	out.SelectAs(TupleIndex(s, compareSeriesRank), chplan.MetricsCompareRankColumn)
-	out.SelectAs(Call(
+// compareSeriesPointsFrag renders, for the series bound to the lambda
+// parameter compareSeriesParam, one point `(is_total, val, rank, anchor
+// index, count)` per anchor of the grid: its sparse counts, stored at
+// index+1, zero-filled by mapPopulateSeries from a zero planted at 0, which
+// is then dropped.
+func compareSeriesPointsFrag(numAnchors int64) Frag {
+	s := BareIdent(compareSeriesParam)
+	sparse := TupleIndex(s, compareSeriesSparse)
+	dense := Call("arrayPopFront", TupleIndex(Call(
 		"mapPopulateSeries",
-		If(seenAtZero, seriesIdxs, Call("arrayPushFront", seriesIdxs, InlineLit(int64(0)))),
-		If(seenAtZero, seriesCounts, Call("arrayPushFront", seriesCounts, InlineLit(int64(0)))),
-		InlineLit(numAnchors-1),
-	), compareGridAlias)
-	out.SelectAs(Call("arrayJoin", Call(
-		"arrayZip",
-		TupleIndex(g, compareKeysField), TupleIndex(g, compareValuesField),
-	)), comparePointAlias)
-	out.SelectAs(anchorAtIdxFrag(grid, end, TupleIndex(p, compareKeysField)), RangeWindowAnchorAlias)
-	out.SelectAs(Call("toFloat64", TupleIndex(p, compareValuesField)), compareValueOut(m))
-
-	return e.emitSelect(out)
+		Call("arrayPushFront", TupleIndex(sparse, compareKeysField), InlineLit(int64(0))),
+		Call("arrayPushFront", TupleIndex(sparse, compareValuesField), InlineLit(int64(0))),
+		InlineLit(numAnchors),
+	), compareValuesField))
+	count, anchor := BareIdent(compareCountParam), BareIdent(compareAnchorParam)
+	return Call(
+		"arrayMap",
+		Lambda2(compareCountParam, compareAnchorParam, Tuple(
+			TupleIndex(s, compareSeriesIsTotal), TupleIndex(s, compareSeriesVal), TupleIndex(s, compareSeriesRank),
+			anchor, count,
+		)),
+		dense, Call("range", InlineLit(numAnchors)),
+	)
 }
 
 // compareMatrixRangeNS validates the matrix wrapper's required fields and

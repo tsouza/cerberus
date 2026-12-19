@@ -831,9 +831,10 @@ func TestEmitRangeWindowCompare_MatrixShape(t *testing.T) {
 	}
 	for _, want := range []string{
 		"AS `anchor_ts`",
-		"GROUP BY `is_selection`, `attr`, `val`, i",
+		"sumMap([i + 1], [1]) AS `sparse`",
+		"GROUP BY `is_selection`, `attr`, `val`",
 		"groupArraySorted(10)(",
-		"sumMap(idxs, counts)",
+		"sumMap(sparse.1, sparse.2)",
 		"mapPopulateSeries(",
 		"`Timestamp` > parseDateTime64BestEffort('2026-05-12 10:00:00.000000000Z', 9) - toIntervalNanosecond(60000000000)",
 		"`Timestamp` <= parseDateTime64BestEffort('2026-05-12 10:03:00.000000000Z', 9)",

@@ -30,7 +30,9 @@ import (
 //     for totals (the "nil" value mirrors the zero-Static label
 //     upstream's BaselineAggregator round-trips as the string "nil");
 //   - a deterministic series order: value series by (cohort, attribute,
-//     top-N rank), then totals series by (cohort, attribute).
+//     top-N rank), then totals series by (cohort, attribute). A value's
+//     rank is its top-N sort key, the negated total count, so equal ranks
+//     are ordered by value as the top-N cut breaks them.
 //
 // Upstream also tracks a `{__meta_error="__too_many_values__"}` series
 // per attribute that exceeded topN — but those series carry no samples
@@ -167,7 +169,10 @@ func compareSeriesFromRows(samples []chclient.Sample) ([]MetricsSeries, error) {
 		if a.attr != b.attr {
 			return a.attr < b.attr
 		}
-		return byKey[a].rank < byKey[b].rank
+		if ra, rb := byKey[a].rank, byKey[b].rank; ra != rb {
+			return ra < rb
+		}
+		return a.val < b.val
 	})
 
 	series := make([]MetricsSeries, 0, len(keys))
