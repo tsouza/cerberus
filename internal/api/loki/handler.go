@@ -958,18 +958,7 @@ func buildInstantData(expr syntax.Expr, samples []chclient.Sample, ts time.Time,
 			Result:     toVector(samples, ts),
 		}, nil
 	}
-	tx, err := postProcessExtract(expr)
-	if err != nil {
-		return nil, &apiError{Kind: ErrBadData, Err: err, Status: http.StatusBadRequest}
-	}
-	// Transform (including any post-`| unpack` label-filter drop — see
-	// newLabelFilterStep) BEFORE clamping to limit: Loki's contract is
-	// "filter, then limit", and clamping first would apply `limit` to
-	// the wrong (pre-filter) candidate set — see [applyLineTransform].
-	// The structured-metadata fold runs BEFORE the transform so the
-	// pipeline's label stages see the same label set upstream's
-	// LabelsBuilder does — see [foldStructuredMetadata].
-	rows := applyLineTransform(chclient.DecodeLogRows(samples), tx, categorize)
+	rows := applyLineTransform(chclient.DecodeLogRows(samples), postProcessExtract(expr), categorize)
 	rows = clampLogRows(rows, limit, dir)
 	streams := toStreams(rows, categorize)
 	return &QueryData{
@@ -993,13 +982,7 @@ func buildRangeData(expr syntax.Expr, samples []chclient.Sample, start, end time
 			Result:     toMatrixStepGrid(samples, start, end, step),
 		}, nil
 	}
-	tx, err := postProcessExtract(expr)
-	if err != nil {
-		return nil, &apiError{Kind: ErrBadData, Err: err, Status: http.StatusBadRequest}
-	}
-	// See buildInstantData: fold metadata, then transform (and drop),
-	// then clamp.
-	rows := applyLineTransform(chclient.DecodeLogRows(samples), tx, categorize)
+	rows := applyLineTransform(chclient.DecodeLogRows(samples), postProcessExtract(expr), categorize)
 	rows = clampLogRows(rows, limit, dir)
 	streams := toStreams(rows, categorize)
 	return &QueryData{
@@ -1277,68 +1260,17 @@ func toMatrixStepGrid(samples []chclient.Sample, start, end time.Time, _ time.Du
 
 // applyLineTransform folds structured metadata into the labels of a
 // response without `categorize-labels` ([foldStructuredMetadata]), then
-// runs tx over every row, keeping only the ones tx keeps (a
-// *syntax.LabelFilterExpr step — see newLabelFilterStep — can drop a row
-// once its label filter no longer matches the labels newPatternStep just
-// computed). Returns a NEW slice with each surviving row's
-// Line/Labels/Metadata replaced by tx's output ([transformLogRow]); nil tx
-// returns the folded rows unchanged.
-//
-// MUST run before [clampLogRows]: Loki's contract for `limit` is
-// "filter, then limit, then take the first N" — clamping first would
-// apply the request's limit to the wrong (pre-filter) candidate set,
-// silently truncating below the caller's requested count once a
-// downstream filter drops any candidate rows (see buildInstantData /
-// buildRangeData).
+// runs tx, when there is one, over every row. Returns the rows with each
+// row's Line and Labels replaced by tx's output.
 func applyLineTransform(rows []chclient.LogRow, tx lineTransform, categorize bool) []chclient.LogRow {
 	rows = foldStructuredMetadata(rows, categorize)
 	if tx == nil {
 		return rows
 	}
-	out := make([]chclient.LogRow, 0, len(rows))
-	for _, row := range rows {
-		if transformLogRow(&row, tx, categorize) {
-			out = append(out, row)
-		}
+	for i := range rows {
+		rows[i].Line, rows[i].Labels = tx(rows[i].Line, rows[i].Timestamp.UnixNano(), rows[i].Labels)
 	}
-	return out
-}
-
-// transformLogRow runs tx over one row and reports whether tx keeps it.
-//
-// In a `categorize-labels` response the synthesized detected_level is the
-// entry's structured metadata, as reference Loki's distributor stores it.
-// Loki's pipeline seeds its LabelsBuilder with an entry's structured
-// metadata, so the stages read detected_level like any label: here it is
-// added to the labels tx sees, and afterwards returns to the metadata,
-// unless a stage dropped it (it leaves the metadata) or wrote another
-// value (the written value is a stage-created label and stays with the
-// labels, where every stage-created label lands). When the row's labels
-// already carry a detected_level of their own, an indexed or a
-// parser-extracted one, the two values stay where they are.
-//
-// LogRow.Labels is interned per series and Metadata may be shared, so
-// neither is written in place.
-func transformLogRow(row *chclient.LogRow, tx lineTransform, categorize bool) bool {
-	level := row.Metadata[logql.DetectedLevelLabel]
-	_, labelled := row.Labels[logql.DetectedLevelLabel]
-	split := categorize && level != "" && !labelled
-	if split {
-		row.Labels = copyLabelMap(row.Labels)
-		row.Labels[logql.DetectedLevelLabel] = level
-	}
-	var keep bool
-	row.Line, row.Labels, keep = tx(row.Line, row.Timestamp.UnixNano(), row.Labels)
-	if !keep || !split {
-		return keep
-	}
-	if updated, ok := row.Labels[logql.DetectedLevelLabel]; ok && updated == level {
-		delete(row.Labels, logql.DetectedLevelLabel)
-		return true
-	}
-	row.Metadata = maps.Clone(row.Metadata)
-	delete(row.Metadata, logql.DetectedLevelLabel)
-	return true
+	return rows
 }
 
 // toStreams pivots ALREADY-transformed log rows into Loki's "streams"

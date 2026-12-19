@@ -185,20 +185,7 @@ func (h *Handler) handleTail(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 
-	tx, err := postProcessExtract(expr)
-	if err != nil {
-		// postProcessExtract failure on a log-stream query is unexpected
-		// (the pipeline parsed fine above); send an error frame and exit.
-		// The write error (if any) is intentionally discarded: the
-		// connection is about to be closed by the deferred Close above,
-		// so logging a separate write failure adds noise without signal.
-		_ = conn.WriteJSON(Response{
-			Status:    "error",
-			ErrorType: ErrBadData,
-			Error:     err.Error(),
-		})
-		return
-	}
+	tx := postProcessExtract(expr)
 
 	h.runTailLoop(r.Context(), conn, tailLoopCfg{
 		matchers:   matchers,
