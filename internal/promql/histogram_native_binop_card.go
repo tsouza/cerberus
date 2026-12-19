@@ -316,30 +316,19 @@ func mergeTwoHistogramProjectionsCard(hpL, hpR chplan.Node, vm *parser.VectorMat
 
 // histogramCompareFieldsExprCard is histogramCompareFieldsExpr's
 // group_left()/group_right() sibling: the identical field-by-field
-// AND (`==`) / OR (`!=`, ne=true) structural-equality expression, but
+// structural-equality expression ([histogramFieldsCompare]), but
 // reading each field DIRECTLY off the join's `_hq_L_<col>` / `_hq_R_<col>`
 // columns rather than through histCompareFirstElem's arrayElement(...)
 // unwrap — a HistogramVectorJoin row already IS one L/R pair, so there is
 // no groupArrayIf collection to unwrap.
 func histogramCompareFieldsExprCard(s schema.Metrics, ne bool) chplan.Expr {
-	op, combine := chplan.OpEq, chplan.OpAnd
-	if ne {
-		op, combine = chplan.OpNe, chplan.OpOr
-	}
-	var fieldCmp chplan.Expr
-	for _, f := range histogramCompareFieldColumns(s) {
-		cond := &chplan.Binary{
-			Op:    op,
-			Left:  histJoinFieldRef(histJoinSideL, f),
-			Right: histJoinFieldRef(histJoinSideR, f),
+	return histogramFieldsCompare(s, ne, func(col string, lhs bool) chplan.Expr {
+		side := histJoinSideR
+		if lhs {
+			side = histJoinSideL
 		}
-		if fieldCmp == nil {
-			fieldCmp = cond
-			continue
-		}
-		fieldCmp = &chplan.Binary{Op: combine, Left: fieldCmp, Right: cond}
-	}
-	return fieldCmp
+		return histJoinFieldRef(side, col)
+	})
 }
 
 // histogramCompareOutputProjectionsCard is

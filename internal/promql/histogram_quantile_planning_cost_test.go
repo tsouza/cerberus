@@ -138,3 +138,33 @@ func TestHistogramQuantile_ProjectionsSpellNoAnd(t *testing.T) {
 		})
 	}
 }
+
+// TestNativeHistogramCompare_FieldsSpellNoAnd pins that a native-histogram
+// `==` spells its field-by-field equality as nested if()s (chplan.AllOf):
+// no ` AND ` joins two of its field comparisons, in the `bool` modifier's
+// projection or in the non-bool filter. An `and` of the nine equalities
+// starts ClickHouse's compare-chain pass, which measured two thirds or more
+// of these requests' ClickHouse CPU on 26.8.
+func TestNativeHistogramCompare_FieldsSpellNoAnd(t *testing.T) {
+	t.Parallel()
+
+	// fieldComparison opens one field comparison: a field of the grouped
+	// sides' collections, or of a group_left / group_right join's sides.
+	fieldComparison := []string{" AND (arrayElement(`_hq_eq_", " AND (`_hq_L_"}
+	for _, q := range []string{
+		`http_server_duration_exp_hist == http_client_duration_exp_hist`,
+		`http_server_duration_exp_hist == bool http_client_duration_exp_hist`,
+		`http_server_duration_exp_hist == ignoring(az) http_client_duration_exp_hist`,
+		`baseline_exp_hist == bool on(service) group_right() latency_exp_hist`,
+	} {
+		t.Run(q, func(t *testing.T) {
+			t.Parallel()
+			sql, _ := emitOptimized(t, q, false)
+			for _, comparison := range fieldComparison {
+				if at := strings.Index(sql, comparison); at >= 0 {
+					t.Errorf("the field comparisons are joined by AND at offset %d: …%s…", at, sql[max(0, at-120):min(len(sql), at+120)])
+				}
+			}
+		})
+	}
+}
