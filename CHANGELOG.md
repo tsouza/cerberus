@@ -68,6 +68,10 @@ All notable changes to cerberus will be documented in this file. The format roug
 
 ### Known costs
 
+- **`compare()` computes its top-N values, totals and zero-filled grid in ClickHouse, which costs more than v1.25.0 on some small windows (#4944); accepted by the maintainer on 2026-12-19.** v1.25.0 returned every value's raw counts and cerberus picked the top N, summed the totals and filled the grid itself; ClickHouse now does that work, through one more aggregation level. The answers are unchanged. Latency-gate medians against v1.25.0, as ClickHouse CPU µs and peak memory:
+  - `trace_scoped_value_compare_root_name_eq_name`: 32,536 → 37,882 µs (+16.6%) and 3.16 → 3.61 MiB (+14.0%) on 26.3; 40,613 → 48,542 µs (+18.8%) and 3.05 → 3.47 MiB (+14.0%) on 26.8.
+  - `metrics_compare` and `metrics_compare_window` stay within the gate's noise: +3–7% CPU and under +1% memory on both versions.
+
 - **Native-histogram and bare classic `histogram_quantile` still cost more ClickHouse planning than v1.25.0 over a few series (#4927, #4928); accepted by the maintainer on 2026-12-18, with the exact answers kept, tracked in #4940.** On a window of a few series ClickHouse's cost is analysing the statement, and these statements are two to four times v1.25.0's size. Latency-gate medians against v1.25.0 on 26.3 and 26.8, ClickHouse CPU / peak memory:
   - A native histogram over a few series: +40–75% peak memory (`histogram_quantile(0.95, <native>)` 3.35 → 5.84 MiB on 26.8), and on 26.8 the smallest shapes +23–47% CPU. The cost is #4850's exact Go log2 and bound mirrors.
   - A bare classic bucket selector over a few series: about twice the CPU and +100–200% peak memory (`histogram_quantile(0.5, <bucket>)` 49 → 118 ms and 2.1 → 6.9 MiB on 26.8). Most of it is the per-layout merge of each `le` rung's newest sample (#4869), and the rest the bucket coalescing and 1e-12 repair (#4864, #4902). The bare classic range stand-in costs +12–14% CPU.
