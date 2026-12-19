@@ -34,7 +34,7 @@ func TestASCIIByConstruction(t *testing.T) {
 		{"a map lookup", &chplan.MapAccess{Map: col("Attributes"), Key: &chplan.LitString{V: "le"}}, false},
 		{"a number's text", text, true},
 		{"a column's text", call(chplan.FnToString, col("le")), false},
-		{"the text of a nullable conversion", call(chplan.FnToString, call(chplan.FnToFloat64OrNull, col("le"))), false},
+		{"the text of a conversion the proof does not list", call(chplan.FnToString, call(chplan.FnToFloat64OrNull, col("le"))), false},
 		{"a length's text", call(chplan.FnToString, call(chplan.FnLength, col("le"))), true},
 		{"arithmetic's text", call(chplan.FnToString, &chplan.Binary{Op: chplan.OpAdd, Left: number, Right: &chplan.LitInt{V: 1}}), true},
 		{"text of arithmetic over a column", call(chplan.FnToString, &chplan.Binary{Op: chplan.OpAdd, Left: col("v"), Right: &chplan.LitInt{V: 1}}), false},

@@ -1,6 +1,7 @@
 package chsql
 
 import (
+	"maps"
 	"unicode/utf8"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -27,10 +28,9 @@ import (
 //   - a lambda parameter bound to one value
 //     (`arrayMap(p -> body, [value])[1]`) reads as that value.
 //
-// A number is a numeric literal, a conversion to a number type that cannot
-// answer NULL (toFloat64, toInt64, toUInt64, toUInt32), a length or a
-// position, arithmetic over numbers, or an if() whose result branches are
-// numbers. Anything else — a column, a map lookup, a function this list
+// A number is a numeric literal, a conversion to a number type (toFloat64,
+// toInt64, toUInt64, toUInt32), a length or a position, arithmetic over
+// numbers, or an if() whose result branches are numbers. Anything else — a column, a map lookup, a function this list
 // does not name — is not proven, and keeps the guard. A wrong proof would
 // let an invalid byte through to RE2, where Go's regexp reads it as U+FFFD
 // (#3664), so the rules admit only what holds for every input.
@@ -159,9 +159,7 @@ func (p asciiProof) binding(s *chplan.Subscript) (asciiProof, chplan.Expr, bool)
 		return nil, nil, false
 	}
 	bound := make(asciiProof, len(p)+len(lambda.Params))
-	for name, kind := range p {
-		bound[name] = kind
-	}
+	maps.Copy(bound, p)
 	for i, param := range lambda.Params {
 		array, ok := mapped.Args[i+1].(*chplan.FuncCall)
 		if !ok || array.Fn != chplan.FnArray || len(array.Args) != 1 {
