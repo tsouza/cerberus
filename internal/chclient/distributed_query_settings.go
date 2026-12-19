@@ -209,9 +209,9 @@ package chclient
 //     — additionally run a `WITH RECURSIVE` closure whose step arm
 //     self-joins `otel_traces` against the growing CTE.
 //   - EVERY structural operator's L side is first gated through
-//     rootedStructuralLeftSub, itself a `WITH RECURSIVE … SELECT * FROM (<L>)
-//     WHERE (TraceId, SpanId) IN (<recursive closure over otel_traces>)` — the
-//     literal "RecursiveCTESource" the CH error names.
+//     rootedStructuralLeftSub or rootedDirectLeftSub, each a `WITH RECURSIVE
+//     … SELECT * FROM (<L>) WHERE (TraceId, SpanId) IN (<recursive walk over
+//     otel_traces>)` — the literal "RecursiveCTESource" the CH error names.
 //   - `select(nestedSetLeft, nestedSetParent, nestedSetRight)` —
 //     internal/chsql/nested_set_annotate.go's emitNestedSetAnnotate — LEFT
 //     JOINs the search result against its own `WITH RECURSIVE` nested-set
