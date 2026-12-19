@@ -178,3 +178,15 @@ func promFixedFloatStringExpr(value chplan.Expr) chplan.Expr {
 		})
 	})
 }
+
+// promFixedFloatBoundStringExpr is [promFixedFloatStringExpr] of a classic
+// bucket bound an `le` matcher tests. The bound is read as toFloat64 of
+// itself, the identity on the Float64 an ExplicitBounds element is, so the
+// rendering is a number's text by its structure alone: chsql matches an
+// `le` regex against it with no invalid-UTF-8 guard (chsql's
+// asciiByConstruction). Every other rendering, a bucket's `le` label and a
+// count_values value, is no regex subject there and takes the plain
+// formatter: the conversion costs ClickHouse memory for nothing.
+func promFixedFloatBoundStringExpr(bound chplan.Expr) chplan.Expr {
+	return promFixedFloatStringExpr(call(chplan.FnToFloat64, bound))
+}
