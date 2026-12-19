@@ -23,6 +23,7 @@ import (
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // Container resource bounds. The benchmark reports server CPU time, so the
@@ -157,10 +158,10 @@ func startServer(ctx context.Context, t testing.TB, image string, extra ...testc
 		}),
 	}, extra...)
 	ctr, err := tcclickhouse.Run(bootCtx, image, opts...)
+	containertest.Cleanup(t, ctr)
 	if err != nil {
 		t.Fatalf("start %s: %v", image, err)
 	}
-	t.Cleanup(func() { _ = ctr.Terminate(context.Background()) })
 
 	host, err := ctr.Host(bootCtx)
 	if err != nil {

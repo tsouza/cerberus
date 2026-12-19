@@ -75,6 +75,7 @@ import (
 	"github.com/tsouza/cerberus/internal/api/prom"
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/schema"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // metadataEndpointsCHImage matches the other real-CH integration lanes
@@ -220,10 +221,10 @@ func TestMetadataEndpoints_RealClickHouse(t *testing.T) {
 		tcclickhouse.WithPassword("cerberus"),
 		tcclickhouse.WithDatabase("otel"),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(ctx) })
 
 	host, err := container.Host(ctx)
 	if err != nil {

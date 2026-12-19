@@ -35,6 +35,7 @@ import (
 	tcclickhouse "github.com/testcontainers/testcontainers-go/modules/clickhouse"
 
 	"github.com/tsouza/cerberus/internal/chsql"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // queryExitCHImage pins the ClickHouse server image, matching every other
@@ -242,10 +243,10 @@ func startQueryExitCH(ctx context.Context, t *testing.T) driver.Conn {
 		tcclickhouse.WithPassword(chPass),
 		tcclickhouse.WithDatabase(chDB),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(ctx) })
 
 	host, err := container.Host(ctx)
 	if err != nil {

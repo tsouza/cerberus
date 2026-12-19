@@ -87,6 +87,7 @@ import (
 
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/optcorpus"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // realCHStartTimeout bounds container pull + start + the full write/read cycle.
@@ -353,10 +354,10 @@ func startRealCH(ctx context.Context, t *testing.T) *chclient.Client {
 		tcclickhouse.WithPassword(chPass),
 		tcclickhouse.WithDatabase(chDB),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(ctx) })
 
 	host, err := container.Host(ctx)
 	if err != nil {

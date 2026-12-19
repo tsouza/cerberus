@@ -119,6 +119,7 @@ import (
 	"github.com/tsouza/cerberus/internal/promql"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // perfNightlyCHImageEnv names the ClickHouse image the lane boots.
@@ -581,10 +582,10 @@ func startPerfNightlyCH(ctx context.Context, t *testing.T) (*tcclickhouse.ClickH
 		tcclickhouse.WithPassword("cerberus"),
 		tcclickhouse.WithDatabase(perfNightlyDB),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(ctx) })
 
 	return container, newPerfNightlyClient(ctx, t, container, perfNightlyDB)
 }

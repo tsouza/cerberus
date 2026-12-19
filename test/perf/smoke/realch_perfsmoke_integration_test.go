@@ -91,6 +91,7 @@ import (
 	"github.com/tsouza/cerberus/internal/preflight"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // perfSmokeCHImage pins the same ClickHouse server image every other
@@ -779,10 +780,10 @@ func startPerfSmokeCH(ctx context.Context, t *testing.T, image string) *chclient
 		tcclickhouse.WithPassword("cerberus"),
 		tcclickhouse.WithDatabase(perfSmokeDB),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(ctx) })
 
 	host, err := container.Host(ctx)
 	if err != nil {

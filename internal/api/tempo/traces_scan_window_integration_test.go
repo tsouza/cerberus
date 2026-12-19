@@ -49,6 +49,7 @@ import (
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // scanWinCHImage pins the same ClickHouse server image the other real-CH lanes
@@ -547,10 +548,10 @@ func startScanWinCH(ctx context.Context, t *testing.T) *chclient.Client {
 		tcclickhouse.WithPassword("cerberus"),
 		tcclickhouse.WithDatabase(scanWinDB),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(ctx) })
 
 	host, err := container.Host(ctx)
 	if err != nil {
