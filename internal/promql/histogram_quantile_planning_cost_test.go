@@ -202,3 +202,33 @@ func TestRangeWindow_ProjectionsSpellNoAnd(t *testing.T) {
 		})
 	}
 }
+
+// TestClassicBucketLeRegex_MatchesWithoutTheInvalidUTF8Guard pins that a
+// regex over a classic bucket's `le` matches the formatted bound with no
+// invalid-UTF-8 guard. The bound is Go's 'f' rendering of a Float64
+// (promFixedFloatBoundStringExpr), ASCII by its structure (chsql's
+// asciiByConstruction), so the guard's validity test and its U+FFFD
+// fallback, each a further copy of the rendering, answer nothing the plain
+// match does not. A regex over a stored label keeps the guard: the second
+// query's `job` matcher is still guarded.
+func TestClassicBucketLeRegex_MatchesWithoutTheInvalidUTF8Guard(t *testing.T) {
+	t.Parallel()
+
+	const guard = "isValidUTF8("
+	for _, tc := range []struct {
+		q       string
+		guarded bool
+	}{
+		{`histogram_quantile(0.5, rate(lat_hist_bucket{le=~"1|2.5"}[5m]))`, false},
+		{`histogram_quantile(0.5, lat_hist_bucket{le!~"0.5|2.5"})`, false},
+		{`histogram_quantile(0.5, rate(lat_hist_bucket{le=~"1|2.5", job=~"a.b"}[5m]))`, true},
+	} {
+		t.Run(tc.q, func(t *testing.T) {
+			t.Parallel()
+			sql, _ := emitOptimized(t, tc.q, true)
+			if got := strings.Contains(sql, guard); got != tc.guarded {
+				t.Errorf("the statement spells %s: %v, want %v", guard, got, tc.guarded)
+			}
+		})
+	}
+}
