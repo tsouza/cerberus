@@ -88,9 +88,9 @@ func TestFromSourceLevels(t *testing.T) {
 			want:  []string{"SELECT * FROM (SELECT 1)", "SELECT 1"},
 		},
 		{
-			name:  "scalar WITH alias kept at depth 0 only",
+			name:  "scalar WITH binding at depth 0 is inlined and descended",
 			query: "WITH (SELECT 1) AS m SELECT * FROM (SELECT m)",
-			want:  []string{"WITH (SELECT 1) AS m SELECT * FROM (SELECT m)"},
+			want:  []string{"SELECT * FROM (SELECT (SELECT 1))", "SELECT (SELECT 1)"},
 		},
 		{
 			name:  "FROM source is a table function, not a subquery",
@@ -199,9 +199,15 @@ func TestLevelsWithReasons(t *testing.T) {
 			wantReasons: nil,
 		},
 		{
-			name:        "scalar WITH alias at depth 0 — still uncountable",
+			name:        "scalar WITH binding at depth 0 — inlined, every level countable",
 			query:       "WITH (SELECT max(a) FROM t) AS m SELECT * FROM (SELECT a FROM t WHERE a < m)",
-			wantLevels:  []string{"WITH (SELECT max(a) FROM t) AS m SELECT * FROM (SELECT a FROM t WHERE a < m)"},
+			wantLevels:  []string{"SELECT * FROM (SELECT a FROM t WHERE a < (SELECT max(a) FROM t))", "SELECT a FROM t WHERE a < (SELECT max(a) FROM t)"},
+			wantReasons: nil,
+		},
+		{
+			name:        "literal-array WITH binding at depth 0 — uncountable",
+			query:       "WITH [1, 2] AS m SELECT * FROM (SELECT a FROM t WHERE has(m, a))",
+			wantLevels:  []string{"WITH [1, 2] AS m SELECT * FROM (SELECT a FROM t WHERE has(m, a))"},
 			wantReasons: []string{uncountableCTEReason(0)},
 		},
 		{
@@ -235,7 +241,7 @@ func TestLevelsWithReasons(t *testing.T) {
 // and in the tail) is replaced by the parenthesised body, in declaration
 // order, and the shapes the inliner cannot rewrite faithfully are refused
 // untouched.
-func TestInlineRelationalCTEs(t *testing.T) {
+func TestInlineCTEs(t *testing.T) {
 	tests := []struct {
 		name  string
 		query string
@@ -273,9 +279,27 @@ func TestInlineRelationalCTEs(t *testing.T) {
 			ok:    false,
 		},
 		{
-			name:  "scalar alias refused",
-			query: "WITH (SELECT 1) AS m SELECT m",
-			want:  "WITH (SELECT 1) AS m SELECT m",
+			name:  "scalar binding read twice",
+			query: "WITH (SELECT 1) AS m SELECT m + m",
+			want:  "SELECT (SELECT 1) + (SELECT 1)",
+			ok:    true,
+		},
+		{
+			name:  "relational and scalar entries — the scalar reads the relation",
+			query: "WITH c AS (SELECT 1 AS n), (SELECT max(n) FROM c) AS m SELECT * FROM c WHERE n = m",
+			want:  "SELECT * FROM (SELECT 1 AS n) WHERE n = (SELECT max(n) FROM (SELECT 1 AS n))",
+			ok:    true,
+		},
+		{
+			name:  "unbalanced scalar entry refused",
+			query: "WITH (SELECT 1 AS m SELECT m",
+			want:  "WITH (SELECT 1 AS m SELECT m",
+			ok:    false,
+		},
+		{
+			name:  "literal-array binding refused",
+			query: "WITH [1, 2] AS m SELECT m",
+			want:  "WITH [1, 2] AS m SELECT m",
 			ok:    false,
 		},
 		{
@@ -287,9 +311,9 @@ func TestInlineRelationalCTEs(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := inlineRelationalCTEs(tc.query)
+			got, ok := inlineCTEs(tc.query)
 			if ok != tc.ok || got != tc.want {
-				t.Errorf("inlineRelationalCTEs(%q)\n got = %q, %v\nwant = %q, %v", tc.query, got, ok, tc.want, tc.ok)
+				t.Errorf("inlineCTEs(%q)\n got = %q, %v\nwant = %q, %v", tc.query, got, ok, tc.want, tc.ok)
 			}
 		})
 	}

@@ -57,12 +57,13 @@ func planHasRecursiveCTE(plan string) bool {
 // `(<body>)`, which is exactly what ClickHouse itself does with a
 // non-recursive CTE (a name, not a materialisation), so the inlined
 // statement counts the same rows at every level and the descent sees
-// through the wrap. A recursive WITH, and a scalar `(<body>) AS n` CTE,
-// are kept intact at their level and not descended: the recursion's
-// closure has no standalone per-level count, and a scalar alias binds a
-// value rather than a relation. The outer count() still measures the
-// post-CTE result, and the EXPLAIN plan flags still detect the
-// recursive/cross operators.
+// through the wrap. A scalar `(<body>) AS n` entry, the emitter's binding
+// of a scalar subquery it reads more than once, is inlined the same way:
+// ClickHouse computes the value once either way, so every level counts
+// the same rows. A recursive WITH is kept intact at its level and not
+// descended: the recursion's closure has no standalone per-level count.
+// The outer count() still measures the post-CTE result, and the EXPLAIN
+// plan flags still detect the recursive/cross operators.
 // FromSourceLevels is the exported wrapper over [fromSourceLevels] for
 // callers outside the corpus profiler that need the same per-level
 // decomposition — notably the scale-wall pin (test/perf), which counts
@@ -126,14 +127,15 @@ const maxFromSourceDepth = 64
 // only for the fraction of cases the leftmost chain happens to pass
 // through, would both double-count some fixtures and miss others.
 //
-// The non-recursive RELATIONAL case (a plain `WITH c AS (...) SELECT ...`
-// CTE — RangeBucketFanout's fold-cost guard in
-// internal/chsql/range_bucket_fanout.go, the set-op CSE) is inlined by
-// [inlineRelationalCTEs] before the walk, so it neither stops the descent
-// nor produces a reason. What remains reported here is the WITH head this
-// function cannot inline — a scalar `(<body>) AS name` alias, which binds a
-// value, not a relation — the "CTE reference" / "pre-rendered subquery
-// splice" category from issue #1519.
+// A non-recursive WITH head — a relational `WITH c AS (...) SELECT ...`
+// CTE (RangeBucketFanout's fold-cost guard in
+// internal/chsql/range_bucket_fanout.go, the set-op CSE) or a scalar
+// `WITH (...) AS s` binding (a scalar subquery the statement reads more
+// than once) — is inlined by [inlineCTEs] before the walk, so it neither
+// stops the descent nor produces a reason. What remains reported here is a
+// WITH head [inlineCTEs] cannot parse, such as a literal-array binding —
+// the "CTE reference" / "pre-rendered subquery splice" category from
+// issue #1519.
 func levelsWithReasons(query string) ([]string, []string) {
 	decomposition := decomposeQuery(query, 0)
 	levels := make([]string, 0, len(decomposition.levels))
@@ -159,11 +161,11 @@ func decomposeQuery(query string, depth int) queryDecomposition {
 		decomposition.levels[0].scanSource = true
 		return decomposition
 	}
-	// A non-recursive WITH-prefixed top-level query: inline its relational
-	// CTEs and walk the result. A head the inliner cannot rewrite (a
-	// scalar alias) stays as 1 level, with a reason.
+	// A non-recursive WITH-prefixed top-level query: inline its CTEs and
+	// walk the result. A head the inliner cannot rewrite stays as 1 level,
+	// with a reason.
 	if hasWithPrefix(query) {
-		inlined, ok := inlineRelationalCTEs(query)
+		inlined, ok := inlineCTEs(query)
 		if !ok {
 			decomposition.levels[0].scanSource = true
 			decomposition.reasons = []string{uncountableCTEReason(depth)}
@@ -199,7 +201,7 @@ func decomposeQuery(query string, depth int) queryDecomposition {
 		return decomposition
 	}
 	if hasWithPrefix(inner) {
-		inlined, ok := inlineRelationalCTEs(inner)
+		inlined, ok := inlineCTEs(inner)
 		if !ok {
 			decomposition.levels[0].scanSource = true
 			decomposition.reasons = []string{uncountableCTEReason(depth + 1)}
@@ -296,63 +298,53 @@ func trimEnclosingParens(query string) string {
 
 // uncountableCTEReason renders the human-readable line recorded in
 // [Record.UncountableReasons] when the descent stops on a non-recursive
-// WITH-prefixed subquery at the given depth that [inlineRelationalCTEs]
+// WITH-prefixed subquery at the given depth that [inlineCTEs]
 // could not rewrite.
 func uncountableCTEReason(depth int) string {
 	return fmt.Sprintf(
-		"depth %d: WITH-prefixed subquery (scalar CTE alias / pre-rendered subquery splice) not descended — "+
+		"depth %d: WITH-prefixed subquery (a head the inliner cannot parse / pre-rendered subquery splice) not descended — "+
 			"its body's inner row counts are out of scope to measure standalone", depth,
 	)
 }
 
-// inlineRelationalCTEs rewrites a non-recursive `WITH n1 AS (<b1>)[, n2 AS
-// (<b2>)…] <select>` statement into `<select>` with every whole-word
-// reference to each name — in the tail and in every later CTE body —
-// replaced by the parenthesised body. That is the substitution ClickHouse
-// performs itself for a non-recursive CTE, so the rewritten statement
-// counts the same rows at every level; it only makes the levels visible
-// to [leftmostFromSubquery]'s descent, which cannot otherwise see past a
+// inlineCTEs rewrites a non-recursive `WITH <e1>[, <e2>…] <select>`
+// statement, each entry a relational `name AS (<body>)` or a scalar
+// `(<body>) AS name`, into `<select>` with every whole-word reference to
+// each name — in the tail and in every later entry's body — replaced by
+// the parenthesised body. That is the substitution ClickHouse performs
+// itself for a non-recursive CTE, and a scalar subquery's value is the
+// same wherever it is written, so the rewritten statement counts the same
+// rows at every level; it only makes the levels visible to
+// [leftmostFromSubquery]'s descent, which cannot otherwise see past a
 // name whose body lives in the WITH head.
 //
 // Reports false, leaving the statement untouched, for anything it cannot
-// rewrite faithfully: a scalar `(<body>) AS name` entry (a value alias,
-// not a relation), a recursive head, or a head whose shape does not parse
-// as `name AS (<balanced body>)` entries. The emitters render CTE names
-// as bare synthetic tokens (`_rbf_group_N`, `_struct_closure`), so a
-// whole-word match outside string literals is the name's every
-// reference and nothing else.
-func inlineRelationalCTEs(query string) (string, bool) {
+// rewrite faithfully: a recursive head, or a head whose shape does not
+// parse as those entries (a literal-array binding, say). The emitters
+// render the names as bare synthetic tokens (`_rbf_group_N`,
+// `_struct_closure`, `_shared_scalar_N`), so a whole-word match outside
+// string literals is the name's every reference and nothing else.
+func inlineCTEs(query string) (string, bool) {
 	query = strings.TrimSpace(query)
 	if hasWithRecursivePrefix(query) || !hasWithPrefix(query) {
 		return query, false
 	}
 	rest := strings.TrimSpace(query[len("WITH "):])
-	type cte struct{ name, body string }
 	var ctes []cte
 	for {
-		if rest == "" || rest[0] == '(' {
-			// A scalar `(<body>) AS name` entry, or a malformed head.
-			return query, false
+		var (
+			c  cte
+			ok bool
+		)
+		if strings.HasPrefix(rest, "(") {
+			c, rest, ok = scalarWithEntry(rest)
+		} else {
+			c, rest, ok = relationalWithEntry(rest)
 		}
-		nameEnd := 0
-		for nameEnd < len(rest) && isSQLWordByte(rest[nameEnd]) {
-			nameEnd++
-		}
-		name := rest[:nameEnd]
-		after := skipSQLSpace(rest, nameEnd)
-		if name == "" || !sqlWordAt(rest, after, "AS") {
-			return query, false
-		}
-		bodyStart := skipSQLSpace(rest, after+len("AS"))
-		if bodyStart >= len(rest) || rest[bodyStart] != '(' {
-			return query, false
-		}
-		body, ok := balancedParen(rest[bodyStart:])
 		if !ok {
 			return query, false
 		}
-		ctes = append(ctes, cte{name: name, body: body})
-		rest = strings.TrimSpace(rest[bodyStart+len(body)+2:])
+		ctes = append(ctes, c)
 		if strings.HasPrefix(rest, ",") {
 			rest = strings.TrimSpace(rest[1:])
 			continue
@@ -372,6 +364,56 @@ func inlineRelationalCTEs(query string) (string, bool) {
 		rest = replaceSQLWord(rest, c.name, replacement)
 	}
 	return rest, true
+}
+
+// cte is one WITH-head entry: the name it binds and its body, without the
+// body's enclosing parentheses.
+type cte struct{ name, body string }
+
+// relationalWithEntry parses the relational entry `name AS (<body>)` at the
+// start of rest and answers it with what follows it.
+func relationalWithEntry(rest string) (cte, string, bool) {
+	nameEnd := 0
+	for nameEnd < len(rest) && isSQLWordByte(rest[nameEnd]) {
+		nameEnd++
+	}
+	name := rest[:nameEnd]
+	after := skipSQLSpace(rest, nameEnd)
+	if name == "" || !sqlWordAt(rest, after, "AS") {
+		return cte{}, rest, false
+	}
+	bodyStart := skipSQLSpace(rest, after+len("AS"))
+	if bodyStart >= len(rest) || rest[bodyStart] != '(' {
+		return cte{}, rest, false
+	}
+	body, ok := balancedParen(rest[bodyStart:])
+	if !ok {
+		return cte{}, rest, false
+	}
+	return cte{name: name, body: body}, strings.TrimSpace(rest[bodyStart+len(body)+2:]), true
+}
+
+// scalarWithEntry parses the scalar entry `(<body>) AS name` at the start of
+// rest — a scalar subquery bound to a name, as the emitter binds a scalar
+// subquery it reads more than once — and answers it with what follows it.
+func scalarWithEntry(rest string) (cte, string, bool) {
+	body, ok := balancedParen(rest)
+	if !ok {
+		return cte{}, rest, false
+	}
+	after := skipSQLSpace(rest, len(body)+2)
+	if !sqlWordAt(rest, after, "AS") {
+		return cte{}, rest, false
+	}
+	nameStart := skipSQLSpace(rest, after+len("AS"))
+	nameEnd := nameStart
+	for nameEnd < len(rest) && isSQLWordByte(rest[nameEnd]) {
+		nameEnd++
+	}
+	if nameEnd == nameStart {
+		return cte{}, rest, false
+	}
+	return cte{name: rest[nameStart:nameEnd], body: body}, strings.TrimSpace(rest[nameEnd:]), true
 }
 
 // replaceSQLWord replaces every whole-word occurrence of word in s that
