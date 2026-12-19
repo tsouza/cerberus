@@ -2,6 +2,7 @@ package logql
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -131,6 +132,16 @@ func (l *Lang) Parse(ctx context.Context, query string) (chplan.Node, engine.Met
 		PrewhereInWhereOrder: l.Strategies.PrewhereInWhereOrder,
 	})
 	lowerT.Done(ctx)
+	var tmplErr *TemplateError
+	if errors.As(err, &tmplErr) {
+		// A template the stage cannot build is a malformed query, as it
+		// is when the reference builds the stage.
+		return nil, engine.Meta{}, &httperr.Error{
+			Kind:   errBadData,
+			Err:    err,
+			Status: http.StatusBadRequest,
+		}
+	}
 	if err != nil {
 		return nil, engine.Meta{}, &httperr.Error{
 			Kind:   errExecution,

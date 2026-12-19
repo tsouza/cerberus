@@ -13,7 +13,7 @@
 //
 // This file drives the identical scenario — five rows sharing one poll
 // window, a tail opened with limit=2 so the first poll's batch is
-// truncated — through the real handler, real buildTailSQL, and a real
+// truncated — through the real handler, real query path, and a real
 // chDB-backed Querier. Because production's per-tick query is fully
 // parameterised (?-placeholders via chsql, not the inlined literals the
 // stub's regex has to reverse-engineer), no cursorAwareQuerier-style
@@ -47,7 +47,7 @@ import (
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
-// tailOverflowLogsDDL is the minimal otel_logs projection buildTailSQL
+// tailOverflowLogsDDL is the minimal otel_logs projection the tail query
 // touches: Timestamp (poll-window bound + ORDER BY), Body (the line),
 // and ResourceAttributes (the `{job="api"}` stream-selector target).
 // Engine = Memory: the tail poll is a straight SELECT ... WHERE

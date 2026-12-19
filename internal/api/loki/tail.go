@@ -8,13 +8,10 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/prometheus/prometheus/model/labels"
 
 	"github.com/tsouza/cerberus/internal/api/format"
 	"github.com/tsouza/cerberus/internal/chclient"
-	"github.com/tsouza/cerberus/internal/chsql"
 	"github.com/tsouza/cerberus/internal/logql"
-	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // Defaults that mirror upstream Loki's documented /tail contract:
@@ -156,12 +153,6 @@ func (h *Handler) handleTail(w http.ResponseWriter, r *http.Request) {
 			errors.New("/tail accepts log-line queries only; metric-form queries (rate, count_over_time, ...) are not supported"))
 		return
 	}
-	matchers, err := selectorMatchers(q)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, ErrBadData, err)
-		return
-	}
-
 	conn, err := tailUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		// Upgrade has already written the HTTP error response; just log.
@@ -188,13 +179,11 @@ func (h *Handler) handleTail(w http.ResponseWriter, r *http.Request) {
 	tx := postProcessExtract(expr)
 
 	h.runTailLoop(r.Context(), conn, tailLoopCfg{
-		matchers:   matchers,
-		schema:     h.Schema,
-		strategies: h.logsStrategies(r.Context()),
-		cursor:     start,
-		delayFor:   delayFor,
-		limit:      limit,
-		tx:         tx,
+		query:    q,
+		cursor:   start,
+		delayFor: delayFor,
+		limit:    limit,
+		tx:       tx,
 	})
 }
 
@@ -202,15 +191,13 @@ func (h *Handler) handleTail(w http.ResponseWriter, r *http.Request) {
 // as a value type so the loop is straightforward to unit-test by
 // substituting the Querier in h.
 type tailLoopCfg struct {
-	matchers []*labels.Matcher
-	schema   schema.Logs
-	// strategies are the logs SchemaStrategies the tail request took when it
-	// connected; every poll renders under them.
-	strategies chsql.SchemaStrategies
-	cursor     time.Time
-	delayFor   time.Duration
-	limit      int
-	tx         lineTransform
+	// query is the LogQL log query the tail follows; every poll runs it,
+	// pipeline included, over the window it reads.
+	query    string
+	cursor   time.Time
+	delayFor time.Duration
+	limit    int
+	tx       lineTransform
 }
 
 // runTailLoop is the polling driver. It ticks every tailPollInterval,
@@ -252,41 +239,38 @@ func (h *Handler) runTailLoop(ctx context.Context, conn *websocket.Conn, cfg tai
 			continue
 		}
 
-		sqlStr, args, err := buildTailSQL(cfg.schema, cfg.strategies, cfg.matchers, cursor, end, cfg.limit)
+		// Each poll reads [cursor, end) through the query path itself, so
+		// every pipeline stage the query carries runs in the SQL exactly
+		// as it does for /query_range, ascending and capped at the limit.
+		lang := h.langForRequest(loopCtx, cursor, end, cfg.limit, directionForward)
+		res, err := h.Engine.Query(loopCtx, lang, cfg.query)
 		if err != nil {
-			h.Logger.Error("cerberus loki tail buildSQL failed", "err", err)
+			h.Logger.Error("cerberus loki tail query failed", "err", err)
 			return
 		}
 
-		samples, err := h.Client.Query(loopCtx, sqlStr, args...)
-		if err != nil {
-			h.Logger.Error("cerberus loki tail CH query failed", "err", err)
-			return
-		}
-
-		rows := chclient.DecodeLogRows(samples)
+		rows := chclient.DecodeLogRows(res.Samples)
 		// The tail websocket stream uses the plain two-element value shape:
 		// Grafana's tail client doesn't negotiate `categorize-labels` over
 		// the socket, so per-line structured metadata is not surfaced here.
-		streams := toStreamsWithTransform(rows, cfg.tx, false)
+		streams := toStreams(applyLineTransform(rows, cfg.tx, false), false)
 		// Advance the cursor. The batch is ordered ascending and capped at
 		// cfg.limit, so when it comes back FULL it may be truncated — more
-		// rows can exist in (lastSent, end]. In that case advance only PAST
-		// the last row we actually sent, so the overflow is re-queried on
-		// the next poll instead of being skipped. Otherwise (a short or
-		// empty batch) the window is fully drained, so advance to `end` to
-		// avoid re-querying it. The previous code seeded nextCursor at `end`
-		// and only bumped it UP — but every row is bounded `<= end`, so the
-		// bump never fired and a truncated window silently dropped its tail.
+		// rows can exist in (lastSent, end). In that case advance only PAST
+		// the last row actually sent, so the overflow is re-queried on the
+		// next poll instead of being skipped. Otherwise (a short or empty
+		// batch) the window is fully drained; its end is exclusive, so the
+		// next poll starts exactly there.
 		nextCursor := end
 		if len(rows) > 0 && len(rows) == cfg.limit {
-			nextCursor = rows[len(rows)-1].Timestamp // latest sent (ASC order)
+			// Tick forward by 1ns so the inclusive lower bound doesn't
+			// re-send the boundary row next poll. (A rare exact-nanosecond
+			// tie straddling a truncation boundary is dropped — acceptable
+			// for a best-effort live tail; distinct-timestamp overflow is
+			// preserved.)
+			nextCursor = rows[len(rows)-1].Timestamp.Add(time.Nanosecond)
 		}
-		// Tick forward by 1ns so the inclusive `>=` lower bound doesn't
-		// re-send the boundary row next poll. (A rare exact-nanosecond tie
-		// straddling a truncation boundary is dropped — acceptable for a
-		// best-effort live tail; distinct-timestamp overflow is preserved.)
-		cursor = nextCursor.Add(time.Nanosecond)
+		cursor = nextCursor
 
 		// Skip the wire write on empty chunks — both upstream Loki and
 		// the JS websocket client tolerate that, and Grafana's logs
@@ -348,60 +332,6 @@ func writeTailCapClose(conn *websocket.Conn, writeTimeout time.Duration) {
 		websocket.FormatCloseMessage(tailCapCloseCode, tailCapCloseReason),
 		time.Now().Add(writeTimeout),
 	)
-}
-
-// buildTailSQL constructs the per-tick polling SELECT. The shape is:
-//
-//	SELECT `Body` AS Line, `ResourceAttributes` AS Attributes,
-//	       `Timestamp` AS TimeUnix
-//	FROM `otel_logs`
-//	WHERE <matchers> AND `Timestamp` >= <cursor> AND `Timestamp` <= <end>
-//	ORDER BY `Timestamp` ASC
-//	LIMIT <n>
-//
-// That is the log-stream projection shape [logql.LogLineColumn] names:
-// the line takes the positional row's first, String-typed column, and
-// there is no numeric column at all — a log stream has no value, so the
-// cursor recognises the leading alias and binds no float destination
-// (issue #1430). chclient.DecodeLogRows decodes the row into
-// chclient.LogRow. All identifiers and time-range bounds flow through
-// chsql.QueryBuilder — no fmt.Sprintf-on-SQL.
-//
-// The statement renders under strategies, so a JSON-typed resource
-// attribute column is matched by its JSON paths and projected as the Map
-// the row decoder reads (attrMapFrag).
-//
-// Rows are sorted ascending so the runTailLoop cursor-advance logic
-// picks the genuinely latest sample. Without ORDER BY the LIMIT could
-// truncate to an arbitrary subset and the cursor would skip over rows
-// that arrive on the next poll.
-func buildTailSQL(
-	s schema.Logs, strategies chsql.SchemaStrategies, matchers []*labels.Matcher, cursor, end time.Time, limit int,
-) (string, []any, error) {
-	pred := logql.SelectorPredicate(matchers, s)
-	sb := chsql.NewQuery().
-		WithSchemaStrategies(strategies).
-		Select(
-			chsql.As(chsql.Col(s.BodyColumn), logql.LogLineColumn),
-			chsql.As(attrMapFrag(strategies.Attrs, s.ResourceAttributesColumn), "Attributes"),
-			chsql.As(chsql.Col(s.TimestampColumn), "TimeUnix"),
-		).
-		From(chsql.Col(s.LogsTable))
-
-	if pred != nil {
-		whereFrag, err := exprFrag(pred)
-		if err != nil {
-			return "", nil, err
-		}
-		sb.Where(whereFrag)
-	}
-	sb.Where(timeBoundFrag(s.TimestampColumn, ">=", cursor))
-	sb.Where(timeBoundFrag(s.TimestampColumn, "<=", end))
-	sb.OrderBy(chsql.Col(s.TimestampColumn), false).
-		Limit(int64(limit))
-
-	sqlStr, args := sb.Build()
-	return sqlStr, args, nil
 }
 
 // parseTailDelayFor reads the optional `delay_for` query param.

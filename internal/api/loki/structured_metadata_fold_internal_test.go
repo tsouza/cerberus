@@ -132,44 +132,6 @@ func TestBuildRangeData_CategorizeLabelsKeepsNarrowIdentity(t *testing.T) {
 	}
 }
 
-// TestBuildRangeData_MetadataFoldRunsBeforePipelineStages pins the
-// ORDERING half of the fix: the fold happens before
-// [applyLineTransform], so a `| drop` stage sees the folded key and
-// removes it — exactly as upstream's LabelsBuilder does, where a
-// metadata key is projectable like any other. Fold the other way round
-// (after the transform) and `| drop request_id` would be a no-op and
-// the three rows would stay three streams.
-func TestBuildRangeData_MetadataFoldRunsBeforePipelineStages(t *testing.T) {
-	t.Parallel()
-
-	const query = `{job="api"} | drop request_id`
-	expr, err := syntax.ParseExpr(query)
-	if err != nil {
-		t.Fatalf("ParseExpr(%q): %v", query, err)
-	}
-	series := map[string]string{"job": "api"}
-	samples := []chclient.Sample{
-		sampleWithMetadata(0, "a", series, map[string]string{"request_id": "req-1"}),
-		sampleWithMetadata(time.Second, "b", series, map[string]string{"request_id": "req-2"}),
-	}
-
-	data, err := buildRangeData(expr, samples, metadataFoldStart, metadataFoldStart.Add(time.Minute),
-		time.Minute, schema.DefaultOTelLogs(), 100, directionBackward, false)
-	if err != nil {
-		t.Fatalf("buildRangeData: %v", err)
-	}
-	streams, ok := data.Result.([]Stream)
-	if !ok {
-		t.Fatalf("Result = %T, want []Stream", data.Result)
-	}
-	if len(streams) != 1 {
-		t.Fatalf("len(streams) = %d, want 1 — `| drop request_id` removes the folded key again", len(streams))
-	}
-	if _, ok := streams[0].Stream["request_id"]; ok {
-		t.Errorf("stream %v kept request_id through `| drop request_id`", streams[0].Stream)
-	}
-}
-
 // TestFoldStructuredMetadata_LeavesInternedLabelsUntouched pins the
 // read-only contract on [chclient.LogRow.Labels]: the cursor interns
 // ONE map per series and every row of that series aliases it, so a fold

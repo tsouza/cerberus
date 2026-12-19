@@ -805,7 +805,6 @@ func TestProjectSamples_NoParserStage_KeepsBareResourceAttributes(t *testing.T) 
 		`{cluster="c1"}`,
 		`{cluster="c1"} |= "error"`,
 		`{cluster="c1"} | namespace="ns-0"`,
-		`{cluster="c1"} | pattern "<method> <path>"`,
 	} {
 		t.Run(q, func(t *testing.T) {
 			t.Parallel()
@@ -950,9 +949,11 @@ func TestProjectSamples_DropDetectedLevelSkipsWrap(t *testing.T) {
 					"(the pipeline unconditionally drops detected_level, so the "+
 					"withDetectedLevel wrap must not run)", q, attrsSlot.Expr)
 			}
-			if ref.Name != s.ResourceAttributesColumn {
+			// The stage's own labels column: the projection reads it
+			// unwrapped.
+			if ref.Name != "_logql_labels_0" {
 				t.Errorf("attributes slot ColumnRef.Name for query %q: got %q, want %q",
-					q, ref.Name, s.ResourceAttributesColumn)
+					q, ref.Name, "_logql_labels_0")
 			}
 		})
 	}

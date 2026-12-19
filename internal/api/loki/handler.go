@@ -1273,15 +1273,10 @@ func applyLineTransform(rows []chclient.LogRow, tx lineTransform, categorize boo
 	return rows
 }
 
-// toStreams pivots ALREADY-transformed log rows into Loki's "streams"
-// result shape. Each distinct label set becomes one Stream; values
-// are sorted by ts ascending. Callers that need a per-row transform
-// (line_format / decolorize / label_format / unpack / pattern / a
-// post-unpack label filter) run [applyLineTransform] first — see
-// buildInstantData / buildRangeData for the limit-safe ordering, and
-// [toStreamsWithTransform] for the tail-websocket path that doesn't
-// need that ordering (its row cap is a SQL LIMIT, applied before any
-// row reaches here).
+// toStreams pivots log rows into Loki's "streams" result shape. Each
+// distinct label set becomes one Stream; values are sorted by ts
+// ascending. Callers run [applyLineTransform] first — see
+// buildInstantData / buildRangeData.
 func toStreams(rows []chclient.LogRow, categorize bool) []Stream {
 	type acc struct {
 		labels map[string]string
@@ -1323,15 +1318,6 @@ func toStreams(rows []chclient.LogRow, categorize bool) []Stream {
 		out = append(out, Stream{Stream: format.NormalizeLabelMap(a.labels), Values: a.values})
 	}
 	return out
-}
-
-// toStreamsWithTransform applies tx (if any) then groups — used by the
-// /tail websocket (see tail.go's runTailLoop), whose row cap is a SQL
-// LIMIT applied to the query itself (buildTailSQL) rather than a
-// post-fetch clamp, so there's no separate clamp step to reorder
-// against the way buildInstantData / buildRangeData need.
-func toStreamsWithTransform(rows []chclient.LogRow, tx lineTransform, categorize bool) []Stream {
-	return toStreams(applyLineTransform(rows, tx, categorize), categorize)
 }
 
 // foldStructuredMetadata merges each row's per-line structured metadata
