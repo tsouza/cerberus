@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,7 +22,6 @@ import (
 
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/chopt"
-	"github.com/tsouza/cerberus/internal/costtest"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
 	"github.com/tsouza/cerberus/test/spec"
 )
@@ -55,47 +53,11 @@ const (
 	envShardCount = "LATENCY_GATE_SHARD_COUNT"
 )
 
-// gateDatabase is the database the dataset lives in and both builds read.
-const gateDatabase = "latency_gate"
-
-// The ClickHouse users the two builds connect as, so each statement in the
-// query log names the build that sent it.
-const (
-	baseUser     = "latency_gate_base"
-	headUser     = "latency_gate_head"
-	gatePassword = "latency_gate"
-	adminUser    = "cerberus"
-)
-
-// The measurement: every shape is run in gateWarmup + gatePairs adjacent
-// pairs of one request per build, alternating which build goes first
-// (costtest.ComparePaired), and the first gateWarmup pairs are discarded,
-// so neither build's first request (a cold plan cache, cold marks) counts.
-// An even gatePairs puts each build first in as many timed pairs as the
-// other.
-const (
-	gatePairs  = 8
-	gateWarmup = 1
-)
-
-// requestTimeout bounds one request: cerberus's own default query timeout,
-// past which it gives up on the statement itself.
-const requestTimeout = 2 * time.Minute
-
-// reportReserve is how much of the go test deadline the measurement leaves
-// unused: no new shape starts after it, so a slice whose shapes slowed down
-// still writes the report of every shape it measured, and names the rest.
-// It covers one shape's warm-up pair at the request timeout.
-const reportReserve = 2 * requestTimeout
-
 // readyTimeout bounds a build's start-up, until its /readyz answers 200.
 const readyTimeout = 2 * time.Minute
 
 // readyPoll is how often a starting build's /readyz is asked.
 const readyPoll = 250 * time.Millisecond
-
-// refusalExcerpt is how much of a refused request's body the report keeps.
-const refusalExcerpt = 300
 
 // progressEvery is how many shapes pass between two progress lines.
 const progressEvery = 50
@@ -211,23 +173,28 @@ func TestLatencyGate(t *testing.T) {
 		Warmup:        gateWarmup,
 	}
 	measureStart := time.Now()
-	deadline, hasDeadline := t.Deadline()
+	// stopAt is when the last pair may start: reportReserve before the test
+	// deadline, so the report of every shape measured whole is written.
+	var stopAt time.Time
+	if deadline, ok := t.Deadline(); ok {
+		stopAt = deadline.Add(-reportReserve)
+	}
 	for i, shape := range shapes {
-		if hasDeadline && time.Until(deadline) < reportReserve {
+		result, measured := measureShape(ctx, t, conn, base, head, shape, stopAt)
+		if !measured {
 			for _, rest := range shapes[i:] {
 				report.Unmeasured = append(report.Unmeasured, rest.ID)
 			}
 			t.Logf("stopped %v before the test deadline with %d shapes unmeasured", reportReserve, len(report.Unmeasured))
 			break
 		}
-		result := measureShape(ctx, t, conn, base, head, shape)
 		report.Shapes = append(report.Shapes, result)
 		if result.Verdict == VerdictRegressed || result.Verdict == VerdictNewRefusal || (i+1)%progressEvery == 0 {
 			t.Logf("[%d/%d, %v] %s: %s (CPU %+.1f%%, memory %+.1f%%)", i+1, len(shapes), time.Since(measureStart).Round(time.Second),
 				shape.ID, result.Verdict, 100*result.CPU.Change, 100*result.Memory.Change)
 		}
 	}
-	t.Logf("measured %d shapes in %v", len(shapes), time.Since(measureStart).Round(time.Second))
+	t.Logf("measured %d shapes in %v", len(report.Shapes), time.Since(measureStart).Round(time.Second))
 	if err := WriteReport(reportPath, report); err != nil {
 		t.Fatal(err)
 	}
@@ -304,15 +271,7 @@ func startBuild(ctx context.Context, t *testing.T, name, binary, chAddr, user st
 	_ = listener.Close()
 
 	cmd := exec.CommandContext(ctx, binary) //nolint:gosec // the build the gate recipe names
-	cmd.Env = append(
-		os.Environ(),
-		"CERBERUS_CH_ADDR="+chAddr,
-		"CERBERUS_CH_DATABASE="+gateDatabase,
-		"CERBERUS_CH_USERNAME="+user,
-		"CERBERUS_CH_PASSWORD="+gatePassword,
-		"CERBERUS_HTTP_ADDR="+addr,
-		"CERBERUS_LOG_LEVEL=error",
-	)
+	cmd.Env = append(os.Environ(), buildEnv(chAddr, user, gatePassword, addr)...)
 	logPath := filepath.Join(t.TempDir(), name+".log")
 	logFile, err := os.Create(logPath) //nolint:gosec // a file under t.TempDir()
 	if err != nil {
@@ -346,24 +305,6 @@ func startBuild(ctx context.Context, t *testing.T, name, binary, chAddr, user st
 	}
 }
 
-// run is one request a build answered.
-type run struct {
-	status     int
-	body       string
-	start, end time.Time
-	// The statements ClickHouse logged for the request.
-	statements int
-	cpuMicros  float64
-	peakBytes  float64
-	readRows   float64
-	readBytes  float64
-}
-
-// refused reports whether the build answered with anything but success.
-func (r run) refused() bool {
-	return r.status < http.StatusOK || r.status >= http.StatusMultipleChoices
-}
-
 // issue sends shape's request to b.
 func issue(ctx context.Context, t *testing.T, b build, shape Shape) run {
 	t.Helper()
@@ -393,22 +334,25 @@ func issue(ctx context.Context, t *testing.T, b build, shape Shape) run {
 
 // measureShape runs shape on both builds in interleaved pairs, reads each
 // request's statements back from the query log, and judges the timed pairs.
-func measureShape(ctx context.Context, t *testing.T, conn driver.Conn, base, head build, shape Shape) ShapeResult {
+// A shape a build refuses stops at that pair with a refusal verdict.
+// measured is false when its pairs could not all start before stopAt.
+func measureShape(ctx context.Context, t *testing.T, conn driver.Conn, base, head build, shape Shape, stopAt time.Time) (result ShapeResult, measured bool) {
 	t.Helper()
-	var baseRuns, headRuns []run
-	paired := costtest.ComparePaired(gateWarmup+gatePairs, gateWarmup,
-		func() time.Duration {
+	baseRuns, headRuns, outcome := measurePairs(gateWarmup, gatePairs, stopAt, time.Now,
+		func() run {
 			dropConditionCache(ctx, t, conn)
-			r := issue(ctx, t, base, shape)
-			baseRuns = append(baseRuns, r)
-			return r.end.Sub(r.start)
+			return issue(ctx, t, base, shape)
 		},
-		func() time.Duration {
+		func() run {
 			dropConditionCache(ctx, t, conn)
-			r := issue(ctx, t, head, shape)
-			headRuns = append(headRuns, r)
-			return r.end.Sub(r.start)
+			return issue(ctx, t, head, shape)
 		})
+	switch outcome {
+	case pairsOutOfTime:
+		return ShapeResult{}, false
+	case pairsRefused:
+		return refusedResult(shape, baseRuns, headRuns), true
+	}
 	baseRuns, headRuns = baseRuns[gateWarmup:], headRuns[gateWarmup:]
 	readStatements(ctx, t, conn, base.user, baseRuns, head.user, headRuns)
 	if !steadyStatements(baseRuns) || !steadyStatements(headRuns) {
@@ -428,9 +372,9 @@ func measureShape(ctx context.Context, t *testing.T, conn driver.Conn, base, hea
 		Memory:     memory,
 		Base:       baseSide,
 		Head:       headSide,
-		WallChange: paired.Ratio - 1,
+		WallChange: wallChange(baseRuns, headRuns),
 		Unsteady:   unsteady,
-	}
+	}, true
 }
 
 // statementsSQL reads the statements the two builds' users started inside a
@@ -507,36 +451,6 @@ func steadyStatements(runs []run) bool {
 		}
 	}
 	return true
-}
-
-// field is one measurement of every run.
-func field(runs []run, f func(run) float64) []float64 {
-	out := make([]float64, len(runs))
-	for i, r := range runs {
-		out[i] = f(r)
-	}
-	return out
-}
-
-// summarise reduces one side's timed runs to their medians.
-func summarise(runs []run) Side {
-	s := Side{Status: runs[0].status}
-	for _, r := range runs {
-		if r.refused() && !s.Refused {
-			s.Refused, s.Status = true, r.status
-			s.Error = strings.TrimSpace(r.body)
-			if len(s.Error) > refusalExcerpt {
-				s.Error = s.Error[:refusalExcerpt]
-			}
-		}
-	}
-	s.Statements = int(median(field(runs, func(r run) float64 { return float64(r.statements) })))
-	s.CPUMicros = median(field(runs, func(r run) float64 { return r.cpuMicros }))
-	s.PeakBytes = median(field(runs, func(r run) float64 { return r.peakBytes }))
-	s.ReadRows = median(field(runs, func(r run) float64 { return r.readRows }))
-	s.ReadBytes = median(field(runs, func(r run) float64 { return r.readBytes }))
-	s.WallMillis = median(field(runs, func(r run) float64 { return float64(r.end.Sub(r.start).Microseconds()) / 1e3 }))
-	return s
 }
 
 func minTime(a, b time.Time) time.Time {

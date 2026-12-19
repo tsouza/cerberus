@@ -407,8 +407,13 @@ every PR) to *broad* (corpus-wide, nightly).
    charges where the base charges nothing is new work. From the HTTP
    statuses, a shape the head refuses where the base answers is a new
    refusal, and one both refuse with different statuses a changed refusal.
-   Wall time is reported and not judged. Each leg stops starting shapes
-   `reportReserve` before its test deadline and names the shapes it left.
+   Wall time is reported and not judged. A shape stops after the first pair
+   in which either build refuses or times out, with that refusal as its
+   verdict. Each build caps a statement at `buildQueryTimeout`
+   (`CERBERUS_QUERY_TIMEOUT`), and the harness waits `requestTimeoutMargin`
+   past it, so a timeout is the build's own refusal. No pair starts within
+   `reportReserve` of the leg's test deadline: the shape it belongs to, and
+   every later one, is named unmeasured.
    Each leg writes its slice's report to its job summary; the
    `latency-gate` job joins them per server, uploads them as the
    `latency-gate-reports` artifact, and posts one comment on the pull

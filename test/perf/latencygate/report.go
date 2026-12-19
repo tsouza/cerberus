@@ -73,6 +73,10 @@ type ShapeResult struct {
 	// numbers of statements even after the query log was read again: a run
 	// short of its statements is measured short.
 	Unsteady bool `json:"unsteady,omitempty"`
+	// StoppedAtPair is, for a shape a build refused, the pair (1-based,
+	// the warm-up counted) after which no pair ran: its verdict is the
+	// refusal, which more pairs cannot change.
+	StoppedAtPair int `json:"stopped_at_pair,omitempty"`
 }
 
 // Side summarises one build's timed runs of a shape.
