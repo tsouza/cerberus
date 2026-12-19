@@ -52,21 +52,28 @@ const loadedFieldsSeed = `INSERT INTO otel_traces (Timestamp, TraceId, SpanId, P
 
 // The measurement: each statement runs loadedFieldsRuns times, and its peak
 // memory is the median memory_usage the query log records, every allocation
-// counted as it is made (max_untracked_memory = 0). The bound is the latency
-// gate's floor: today's statement may allocate at most 5% more than
-// v1.25.0's.
+// counted as it is made (max_untracked_memory = 0). Measured so, v1.25.0's
+// statement for the request and today's differ only by the two loaded fields:
+// projected as the values the filter fixes, they add about 3% on 26.3 and
+// 26.8; computed per span from the columns, about 13%. The bound sits between.
 const (
-	loadedFieldsRuns             = 5
-	loadedFieldsMemoryRatioBound = 1.05
+	loadedFieldsRuns            = 5
+	loadedFieldsFixedFieldBound = 1.05
 )
 
-// TestSearchLoadedFieldsMemory holds the first statement /api/search sends for
-// a TraceQL search, the span rows it answers with, to v1.25.0's peak memory
-// for the same request now that each span carries the fields reference
-// Tempo's fetch layer loads for it. On a fixture of a few spans the
-// projection of those fields is most of what the statement allocates beyond
-// v1.25.0's; peak memory is the measure because a statement's few
-// milliseconds of CPU at that size sit below the noise of any runner.
+// TestSearchLoadedFieldsMemory pins how a search projects a loaded field every
+// span it answers with fixes: the first statement /api/search sends for
+// `{ status = error && kind = server }`, the span rows it answers with,
+// carries the status and kind reference Tempo's fetch layer loads for each
+// span, and every such span holds `error` and `server`, so the statement
+// projects those values rather than computing them per span. The test holds
+// the statement's peak memory over v1.25.0's statement for the same request,
+// which carries no loaded field, to loadedFieldsFixedFieldBound. It measures
+// the projection of the fields, not the search's cost against v1.25.0: under
+// the latency gate's settings the same statement allocates about 1.24 times
+// v1.25.0's (CHANGELOG, Known costs, #4930). Peak memory is the measure
+// because a statement's few milliseconds of CPU at this size sit below the
+// noise of any runner.
 func TestSearchLoadedFieldsMemory(t *testing.T) {
 	reference, err := os.ReadFile(loadedFieldsReference)
 	if err != nil {
@@ -90,9 +97,9 @@ func TestSearchLoadedFieldsMemory(t *testing.T) {
 			beforePeak, afterPeak := s.loadedFieldsPeak(ctx, t, before, "before"), s.loadedFieldsPeak(ctx, t, after, "after")
 			ratio := float64(afterPeak) / float64(beforePeak)
 			t.Logf("%s: peak memory v1.25.0 %d bytes, now %d bytes, %.3fx", image, beforePeak, afterPeak, ratio)
-			if ratio > loadedFieldsMemoryRatioBound {
-				t.Errorf("%s: the statement allocates %.3fx v1.25.0's peak memory (%d against %d bytes), past %.2fx",
-					image, ratio, afterPeak, beforePeak, loadedFieldsMemoryRatioBound)
+			if ratio > loadedFieldsFixedFieldBound {
+				t.Errorf("%s: the statement allocates %.3fx v1.25.0's peak memory (%d against %d bytes), past %.2fx: its loaded fields are computed per span",
+					image, ratio, afterPeak, beforePeak, loadedFieldsFixedFieldBound)
 			}
 		})
 	}
