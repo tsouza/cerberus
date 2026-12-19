@@ -35,6 +35,11 @@ type Report struct {
 	Unmeasurable []Unmeasurable `json:"unmeasurable,omitempty"`
 }
 
+// ReportRetentionDays is how long latency-gate.yml keeps every report it
+// uploads: the window in which a calibration can be reproduced from its runs'
+// reports (GateRule), and GitHub's longest retention.
+const ReportRetentionDays = 90
+
 // Build names one side of the comparison.
 type Build struct {
 	Ref string `json:"ref"`

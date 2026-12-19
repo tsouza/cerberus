@@ -154,6 +154,8 @@ jobs:
           REPORTS: ${{ env.LATENCY_GATE_REPORT_FILE }}
         run: node .github/scripts/latency-gate-report.mjs
 
+      # Kept as long as the joined reports, which a calibration reads back
+      # (ReportRetentionDays, test/perf/latencygate).
       - name: Upload the report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
@@ -161,6 +163,7 @@ jobs:
           name: latency-gate-report-${{ matrix.clickhouse }}-${{ matrix.shard }}
           path: ${{ env.LATENCY_GATE_REPORT_FILE }}
           if-no-files-found: warn
+          retention-days: 90
 
   # Joins every leg's report into one per server, uploads them, and posts
   # both servers' verdicts on the pull request as one comment, edited in
@@ -204,6 +207,8 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: node .github/scripts/latency-gate-report.mjs
 
+      # A calibration (GateRule) is reproduced from these for as long as
+      # they are kept (ReportRetentionDays, test/perf/latencygate).
       - name: Upload the joined reports
         if: ${{ !cancelled() && needs.latency-gate-plan.result == 'success' }}
         uses: actions/upload-artifact@v7
@@ -211,3 +216,4 @@ jobs:
           name: latency-gate-reports
           path: ${{ runner.temp }}/latency-gate-merged
           if-no-files-found: warn
+          retention-days: 90

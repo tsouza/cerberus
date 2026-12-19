@@ -164,7 +164,9 @@ func median(xs []float64) float64 {
 // 50369770762, 50369776708, 50369781675, 50369787312, 50385238019,
 // 50385251740, 50385265697, 50385278832, 50396095453, 50396110425,
 // 50396123355 and 50396136106. Their 40 reports hold 126,960 CPU and memory
-// observations; the largest change any of them shows is 79.9%.
+// observations; the largest change any of them shows is 79.9%. A run's
+// reports are kept ReportRetentionDays (90) after it, so these expire around
+// 2027-03-18; a calibration after that takes new runs.
 //
 // The floor each cut-off needs, and the share of observations it judges:
 //
