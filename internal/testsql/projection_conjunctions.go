@@ -8,7 +8,7 @@ import "strings"
 // between a window frame's BETWEEN and its bound. ClickHouse's analyzer
 // answers such an `and` of comparisons with its compare-chain pass, which
 // walks the operands' whole expression trees, so the lowerings spell their
-// projected conjunctions as nested if()s (chplan.AllOf, chsql.AllOf) and
+// projected conjunctions as nested if()s (chplan.AllOf, chsql's allOf) and
 // their tests pin that none is left.
 //
 // A lambda body runs from its `->` to the comma or closing parenthesis that
