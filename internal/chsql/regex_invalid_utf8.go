@@ -332,11 +332,15 @@ const (
 )
 
 // readingOf classifies the subject e of a regex test: subjectValid when
-// [replacesEveryInvalidByte] holds for it, subjectNested when rendering it
-// evaluates a regex anywhere inside it (a regex function, a match or
-// non-match, a label_replace or a line filter), subjectPlain otherwise.
+// [replacesEveryInvalidByte] holds for it or it is ASCII by construction
+// ([asciiByConstruction]), subjectNested when rendering it evaluates a
+// regex anywhere inside it (a regex function, a match or non-match, a
+// label_replace or a line filter), subjectPlain otherwise.
 func readingOf(e chplan.Expr) subjectReading {
 	if f, ok := e.(*chplan.FuncCall); ok && replacesEveryInvalidByte(f) {
+		return subjectValid
+	}
+	if asciiByConstruction(e) {
 		return subjectValid
 	}
 	nested := false
