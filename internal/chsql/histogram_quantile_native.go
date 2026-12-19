@@ -620,7 +620,7 @@ func histogramQuantileNativeValueFrag(h *chplan.HistogramQuantileNative, helpers
 	//           interpolated))))
 	//
 	// ClickHouse parses the bare `inf` / `-inf` tokens as Float64.
-	walked := hqAllOf(Neq(w.phi(), InlineLit(0)), Neq(w.phi(), InlineLit(1)), Eq(w.idx(), InlineLit(0)))
+	walked := hqAllOf(Neq(w.phi(), InlineLit(0)), Or(Neq(w.phi(), InlineLit(1)), w.sumIsNaN()), Eq(w.idx(), InlineLit(0)))
 	core := If(Lt(w.phi(), InlineLit(0)), negInf,
 		If(Gt(w.phi(), InlineLit(1)), posInf,
 			If(Eq(w.rankBase(), InlineLit(0)), nan,
