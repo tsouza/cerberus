@@ -599,7 +599,7 @@ func lwrFanoutGuardFrag(probeCount *QueryBuilder, maxRows int64, message string)
 	return Eq(
 		Call(
 			"throwIf",
-			Gt(Subquery(probeCount), InlineLit(maxRows)),
+			Gt(ScalarSubquery(probeCount), InlineLit(maxRows)),
 			InlineLit(message),
 		),
 		InlineLit(int64(0)),

@@ -1,6 +1,7 @@
 package chsql
 
 import (
+	"fmt"
 	"strconv"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -84,10 +85,19 @@ type sharedSubplanRef struct {
 	physicalScans int
 }
 
-// sharedSubplanCTE is one hoisted body, in declaration order.
+// sharedSubplanCTE is one hoisted body, in declaration order: a relation
+// (a CTE every reference reads again) or, with scalar, a scalar subquery
+// (a value ClickHouse computes once).
 type sharedSubplanCTE struct {
-	name string
-	body PreRenderedSQL
+	name   string
+	body   PreRenderedSQL
+	scalar bool
+}
+
+// scalarKey identifies one scalar subquery by its rendering: two renderings
+// share one binding only when their text and arguments are the same.
+type scalarKey struct {
+	sql, args string
 }
 
 // sharedSubplanRendering is one key's first rendering, cached in pass 1 so a
@@ -116,15 +126,39 @@ type sharedSubplans struct {
 	declared map[sharedSubplanKey]sharedSubplanRef
 	// ctes lists the pass-2 hoisted bodies in declaration order.
 	ctes []sharedSubplanCTE
+
+	// hoistScalars is nil during pass 1 and holds pass 1's repeated scalar
+	// subqueries in pass 2.
+	hoistScalars map[scalarKey]bool
+	// scalarSeen counts pass 1's renderings of each scalar subquery.
+	scalarSeen map[scalarKey]int
+	// repeatedScalars records every scalar subquery pass 1 rendered more
+	// than once.
+	repeatedScalars map[scalarKey]bool
+	// declaredScalars maps a pass-2 hoisted scalar subquery to the name it
+	// is bound to.
+	declaredScalars map[scalarKey]string
+	// keepScalarsInline renders every scalar subquery inline: the plan may
+	// run under ClickHouse's legacy analyzer ([mayRunUnderLegacyAnalyzer]).
+	keepScalarsInline bool
 }
 
-func newSharedSubplans(hoist map[sharedSubplanKey]bool) *sharedSubplans {
+func newSharedSubplans(hoist map[sharedSubplanKey]bool, hoistScalars map[scalarKey]bool) *sharedSubplans {
 	return &sharedSubplans{
-		hoist:       hoist,
-		firstRender: map[sharedSubplanKey]sharedSubplanRendering{},
-		repeated:    map[sharedSubplanKey]bool{},
-		declared:    map[sharedSubplanKey]sharedSubplanRef{},
+		hoist:           hoist,
+		firstRender:     map[sharedSubplanKey]sharedSubplanRendering{},
+		repeated:        map[sharedSubplanKey]bool{},
+		declared:        map[sharedSubplanKey]sharedSubplanRef{},
+		hoistScalars:    hoistScalars,
+		scalarSeen:      map[scalarKey]int{},
+		repeatedScalars: map[scalarKey]bool{},
+		declaredScalars: map[scalarKey]string{},
 	}
+}
+
+// repeats reports whether pass 1 found anything to hoist.
+func (s *sharedSubplans) repeats() bool {
+	return len(s.repeated) > 0 || len(s.repeatedScalars) > 0
 }
 
 // sharedSubplanCTEPrefix names a hoisted CTE; the emitter's CTE counter
@@ -186,10 +220,75 @@ func (e *emitter) renderShared(n chplan.Node) (sql string, args []any, physicalS
 }
 
 // withSharedSubplans declares every hoisted body on q, in registration
-// order, so a body referencing an earlier hoisted CTE sees it declared first.
+// order, so a body referencing an earlier hoisted CTE or scalar sees it
+// declared first. A scalar body's physical scans count once, at its
+// declaration: ClickHouse computes it once however many times it is read.
 func (s *sharedSubplans) withSharedSubplans(q *QueryBuilder) *QueryBuilder {
 	for _, c := range s.ctes {
+		if c.scalar {
+			q.WithValue(c.name, Subquery(c.body))
+			continue
+		}
 		q.With(c.name, Subquery(c.body))
 	}
 	return q
+}
+
+// mayRunUnderLegacyAnalyzer reports whether the engine may run plan n under
+// ClickHouse's legacy analyzer (enable_analyzer=0): some node of it carries
+// chplan.NativeHistogramAnalyzerHazard. Such a plan keeps its scalar
+// subqueries inline. Under the legacy analyzer the hoisted binding measured
+// two to ten times the inline form's ClickHouse CPU on the native-histogram
+// fixtures it would rewrite, where under the analyzer it cuts it.
+func mayRunUnderLegacyAnalyzer(n chplan.Node) bool {
+	hazard := false
+	chplan.WalkDeep(n, func(m chplan.Node) bool {
+		hazard = hazard || chplan.NativeHistogramAnalyzerHazard(m)
+		return !hazard
+	})
+	return hazard
+}
+
+// sharedScalarPrefix names a hoisted scalar subquery's binding; the
+// emitter's CTE counter suffixes it so it cannot collide with any other
+// name in the statement.
+const sharedScalarPrefix = "_shared_scalar_"
+
+// scalarRef is the scalar-subquery front of the shared-subplan hoisting: a
+// scalar subquery the statement renders more than once is bound once on the
+// outermost statement, `WITH (<SELECT ...>) AS _shared_scalar_N`, and every
+// rendering reads the name ([QueryBuilder.WithValue]). ClickHouse analyses a
+// scalar subquery's whole statement at every place it is written before it
+// computes the value once, so each further copy is analysis the statement
+// pays for nothing; bound once, the statement is analysed once.
+//
+// Pass 1 counts each scalar subquery's renderings and renders every one
+// inline; pass 2 binds the ones rendered more than once, the first rendering
+// registering the binding, and answers the name for each. A scalar subquery
+// rendered once keeps its inline rendering in both passes, and a plan that
+// may run under the legacy analyzer keeps every one inline
+// ([mayRunUnderLegacyAnalyzer]). ok is false where the rendering stays
+// inline.
+func (s *sharedSubplans) scalarRef(e *emitter, r PreRenderedSQL) (name string, ok bool) {
+	if s.keepScalarsInline {
+		return "", false
+	}
+	key := scalarKey{sql: r.SQL, args: fmt.Sprintf("%#v", r.Args)}
+	if s.hoistScalars == nil {
+		s.scalarSeen[key]++
+		if s.scalarSeen[key] > 1 {
+			s.repeatedScalars[key] = true
+		}
+		return "", false
+	}
+	if !s.hoistScalars[key] {
+		return "", false
+	}
+	if name, ok := s.declaredScalars[key]; ok {
+		return name, true
+	}
+	name = sharedScalarPrefix + strconv.Itoa(e.nextCTESeq())
+	s.ctes = append(s.ctes, sharedSubplanCTE{name: name, body: r, scalar: true})
+	s.declaredScalars[key] = name
+	return name, true
 }
