@@ -97,6 +97,20 @@ const settingQueryPlanMaxLimitForLazyMaterialization = chopt.SettingQueryPlanMax
 // more.
 const settingQueryPlanMergeFilters = chopt.SettingQueryPlanMergeFilters
 
+// settingOptimizeAndCompareChain switches the analyzer's AND-chain
+// comparison rewrite (LogicalExpressionOptimizerPass) on and off.
+//
+// perf-sentinel: neutral — a query-analysis rewrite. Switched off, the
+// analyzer derives no extra comparison from an AND; no state is bounded.
+const settingOptimizeAndCompareChain = chopt.SettingOptimizeAndCompareChain
+
+// settingOptimizeExtractCommonExpressions switches the analyzer's
+// extraction of an expression common to every disjunct of an OR on and off.
+//
+// perf-sentinel: neutral — a query-analysis rewrite. Switched off, the
+// analyzer leaves a disjunction as written; no state is bounded.
+const settingOptimizeExtractCommonExpressions = chopt.SettingOptimizeExtractCommonExpressions
+
 // settingMinTableRowsToUseProjectionIndex is the ClickHouse setting (>= 25.11,
 // upstream PR #81021) that gates whether the optimizer will even CONSIDER a
 // lightweight (`_part_offset`-only) projection as a secondary index for
@@ -706,14 +720,6 @@ func applySortedSlabOverTimeMemoryBound(ctx context.Context, f planShapeFacts) c
 	}
 	return chclient.WithQuerySetting(ctx, settingMaxBlockSize, sortedSlabOverTimeMaxBlockSize)
 }
-
-// settingOptimizeAndCompareChain switches the analyzer's AND-chain
-// comparison rewrite (LogicalExpressionOptimizerPass) on and off.
-const settingOptimizeAndCompareChain = chopt.SettingOptimizeAndCompareChain
-
-// settingOptimizeExtractCommonExpressions switches the analyzer's
-// extraction of an expression common to every disjunct of an OR on and off.
-const settingOptimizeExtractCommonExpressions = chopt.SettingOptimizeExtractCommonExpressions
 
 // applyVectorJoinAnalyzerRewritesOff stamps optimize_and_compare_chain=0 and
 // optimize_extract_common_expressions=0 on a query whose plan carries a
