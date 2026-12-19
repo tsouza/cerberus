@@ -419,7 +419,10 @@ every PR) to *broad* (corpus-wide, nightly).
    `latency-gate` job joins them per server, uploads them as the
    `latency-gate-reports` artifact, and posts one comment on the pull
    request, edited in place on every later run, which names every leg that
-   wrote no report and every shape left unmeasured.
+   wrote no report, every report it could not read, every shape left
+   unmeasured, and every fixture the gate could not request or seed
+   (`Corpus`'s unmeasurable, measured around rather than failing the leg).
+   Every report artifact is kept `ReportRetentionDays` (90 days).
 
    Both builds read one dataset, laid out by the DDL of the tree the harness
    runs from (`internal/schema/ddl`: the pull request's head, or on a
