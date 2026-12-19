@@ -49,8 +49,8 @@ func TestEmitSibling_GateRequiresRootReachability(t *testing.T) {
 			}
 			for _, want := range []string{
 				"WITH RECURSIVE _struct_rooted_",
-				"t.`TraceId` = c.`TraceId` AND t.`SpanId` = c.`_cur` WHERE c.`_cur` NOT IN ('', '0000000000000000')",
-				"SELECT DISTINCT `TraceId`, `_origin` FROM _struct_rooted_1 WHERE `_cur` IN ('', '0000000000000000')",
+				"t.`TraceId` = c.`TraceId` AND t.`SpanId` = c.`_cur` WHERE (c._depth = 0 OR c.`_cur` NOT IN ('', '0000000000000000'))",
+				"SELECT DISTINCT `TraceId`, `_origin` FROM _struct_rooted_1 WHERE _depth > 0 AND `_cur` IN ('', '0000000000000000')",
 				"WHERE (`TraceId`, `SpanId`) GLOBAL IN (WITH RECURSIVE _struct_rooted_",
 			} {
 				if !strings.Contains(sql, want) {
@@ -72,7 +72,7 @@ func TestEmitSibling_RootedClimbStartsFromPairedSpans(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Emit: %v", err)
 	}
-	if !strings.Contains(sql, "L.`ParentSpanId` AS `_cur`, 0 AS _depth FROM (SELECT `TraceId`, `SpanId`, `ParentSpanId` FROM (SELECT * FROM `otel_traces`)) AS L "+
+	if !strings.Contains(sql, "L.`SpanId` AS `_cur`, 0 AS _depth FROM (SELECT `TraceId`, `SpanId`, `ParentSpanId` FROM (SELECT * FROM `otel_traces`)) AS L "+
 		"INNER JOIN (SELECT `TraceId`, `SpanId`, `ParentSpanId` FROM (SELECT * FROM `otel_traces`)) AS R ON L.`TraceId` = R.`TraceId` AND L.`ParentSpanId` = R.`ParentSpanId` UNION ALL") {
 		t.Fatalf("the rooted climb must start from the L spans paired with an R span:\n%s", sql)
 	}

@@ -464,12 +464,16 @@ func rootedGate(j *chplan.StructuralJoin, leftSub Frag, rooted *QueryBuilder) Fr
 }
 
 // The columns of a direct relation's rooted climb (rootedDirectLeftSub): the
-// span the climb starts from, and the parent id of the ancestor it has
-// reached.
+// span the climb starts from, and the span id it has reached.
 const (
 	climbOriginColumn = "_origin"
 	climbParentColumn = "_cur"
 )
+
+// climbSelfStep is the step the climb takes from the span it starts from to
+// the rows that carry that span's id: one more step than the walk down
+// takes to reach the span from its root.
+const climbSelfStep = 1
 
 // rootedDirectLeftSub gates a direct relation's L operand (`>`, `<`, `~` and
 // their negated and union forms) to the spans rootedStructuralLeftSub admits,
@@ -477,30 +481,34 @@ const (
 // root rather than walking every trace down from its roots:
 //
 //	WITH RECURSIVE rooted AS (
-//	  SELECT DISTINCT L.TraceId, L.SpanId AS _origin, L.ParentSpanId AS _cur, 0 AS _depth
+//	  SELECT DISTINCT L.TraceId, L.SpanId AS _origin, L.SpanId AS _cur, 0 AS _depth
 //	    FROM (<L spans>) AS L INNER JOIN (<R spans>) AS R ON <relation>
 //	  UNION ALL
 //	  SELECT DISTINCT t.TraceId, c._origin, t.ParentSpanId, c._depth + 1
 //	    FROM spans AS t INNER JOIN rooted AS c ON t.TraceId = c.TraceId AND t.SpanId = c._cur
-//	   WHERE c._cur NOT IN (<parentless>) AND c._depth < <cap> AND <trace window>
+//	   WHERE (c._depth = 0 OR c._cur NOT IN (<parentless>)) AND c._depth < <cap> + 1 AND <trace window>
 //	)
-//	SELECT DISTINCT TraceId, _origin FROM rooted WHERE _cur IN (<parentless>)
+//	SELECT DISTINCT TraceId, _origin FROM rooted WHERE _depth > 0 AND _cur IN (<parentless>)
 //
-// A span is rooted when a chain of parent edges through spans of the trace
-// window leads from a parentless span to it within the depth cap, so
-// climbing the chain up from the span finds the same root the walk down
-// finds, within the same cap: the climb admits the spans the walk down
-// admits, of the spans it starts from. The relation pairs an L span with an
-// R span of its own trace, and an L span the relation pairs with none takes
-// part in no relation, so the climb starts from the paired L spans alone
-// (spanScopeFrag of each side, a superset of its spans, joined on the
-// relation) and the relation reads the same L spans through either gate.
+// The walk down admits a (TraceId, SpanId) when a chain of parent edges
+// through spans of the trace window leads from a parentless span to a span
+// with that id within the depth cap. The climb follows the same edges up from
+// the id: its first step reads every span carrying it (a span id can be
+// stored on more than one row, each with its parent), each later step the
+// spans carrying the parent ids reached, and it admits the id when it reaches
+// a parentless parent id within the cap plus that first step. So it admits
+// the same ids as the walk down, of the ids it starts from. The relation
+// pairs an L span with an R span of its own trace, and an L span the relation
+// pairs with none takes part in no relation, so the climb starts from the
+// paired L spans alone (spanScopeFrag of each side, a superset of its spans,
+// joined on the relation) and the relation reads the same L spans through
+// either gate.
 //
 // The cost is in the reads of the trace window, the statement window widened
 // by the maximum trace duration on both sides: the walk down reads it once
 // for the roots and once per level of the deepest trace the L side touches,
-// while the climb reads it once per level of the deepest paired L span, and
-// not at all when the relation pairs none.
+// while the climb reads it once per level of the deepest paired L span plus
+// once, and not at all when the relation pairs none.
 func (e *emitter) rootedDirectLeftSub(j *chplan.StructuralJoin, leftSub Frag) (Frag, error) {
 	table := e.scanTable(j.Left)
 	if table == "" {
@@ -527,7 +535,7 @@ func (e *emitter) rootedDirectLeftSub(j *chplan.StructuralJoin, leftSub Frag) (F
 		Select(
 			Distinct(As(qualColFrag("L", j.TraceIDColumn), j.TraceIDColumn)),
 			As(qualColFrag("L", j.SpanIDColumn), climbOriginColumn),
-			As(qualColFrag("L", j.ParentSpanIDColumn), climbParentColumn),
+			As(qualColFrag("L", j.SpanIDColumn), climbParentColumn),
 			verbatim("0 AS _depth"),
 		).
 		From(aliasedFrag(leftSpans, "L")).
@@ -556,13 +564,16 @@ func (e *emitter) rootedDirectLeftSub(j *chplan.StructuralJoin, leftSub Frag) (F
 				spanIDPairFrag("t", j.SpanIDColumn, "c", climbParentColumn),
 			),
 		).
-		Where(append([]Frag{parentedFrag(qualColFrag("c", climbParentColumn))}, structuralStepWhere(j)...)...)
+		Where(append([]Frag{
+			Paren(Or(Eq(verbatim("c._depth"), InlineLit(0)), parentedFrag(qualColFrag("c", climbParentColumn)))),
+			Lt(verbatim("c._depth"), InlineLit(effectiveRecursionDepth(j.MaxDepth)+climbSelfStep)),
+		}, structuralStepScanBounds(j)...)...)
 
 	rooted := NewQuery().
 		WithRecursive(cteName, anchor, step).
 		Select(Distinct(Col(j.TraceIDColumn)), Col(climbOriginColumn)).
 		From(verbatim(cteName)).
-		Where(parentlessFrag(Col(climbParentColumn)))
+		Where(Gt(verbatim("_depth"), InlineLit(0)), parentlessFrag(Col(climbParentColumn)))
 	return rootedGate(j, leftSub, rooted), nil
 }
 
@@ -1143,7 +1154,14 @@ func (e *emitter) buildStructuralInverseClosure(j *chplan.StructuralJoin, rightS
 // set width + the depth cap), which is what memoryStreamingBound records at
 // the fromSpansScan site.
 func structuralStepWhere(j *chplan.StructuralJoin) []Frag {
-	conds := []Frag{structuralDepthBoundFrag(j.MaxDepth)}
+	return append([]Frag{structuralDepthBoundFrag(j.MaxDepth)}, structuralStepScanBounds(j)...)
+}
+
+// structuralStepScanBounds is the bounds a recursive step's physical `t`
+// scan of the spans table takes: the trace window and the phase-B trace-id
+// restriction.
+func structuralStepScanBounds(j *chplan.StructuralJoin) []Frag {
+	var conds []Frag
 	// Bound the step's physical `t` scan of the spans table to the trace
 	// window so ClickHouse prunes partitions. Omitted (no-op) when the node was
 	// not window-stamped (TimestampColumn / Window* unset on the spec /
