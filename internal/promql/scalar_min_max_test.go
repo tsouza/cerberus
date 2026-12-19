@@ -155,9 +155,11 @@ func TestLowerMinOfMaxOf_LiteralArgumentsFold(t *testing.T) {
 
 // TestLowerClampComputedBoundsReadEachBoundOnce pins how often a computed
 // clamp bound's scalar subquery appears in the SQL. clamp_min / clamp_max
-// read their bound once. The 3-argument clamp reads each bound once in its
-// value expression and once more in the row filter that drops every sample
-// when max < min, which is a separate plan node.
+// read their bound once. The 3-argument clamp reads each bound in its value
+// expression and again in the row filter that drops every sample when
+// max < min, a separate plan node; the statement binds a bound read twice
+// once on its outermost statement (chsql's shared scalar subqueries), so
+// each bound's subquery is written once.
 func TestLowerClampComputedBoundsReadEachBoundOnce(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 1, 1, 0, 5, 0, 0, time.UTC)
@@ -167,8 +169,8 @@ func TestLowerClampComputedBoundsReadEachBoundOnce(t *testing.T) {
 	}{
 		{"clamp_max(cpu, scalar(bound))", 1},
 		{"clamp_min(cpu, scalar(bound))", 1},
-		{"clamp(cpu, scalar(lo), scalar(hi))", 4},
-		{"clamp(cpu, scalar(lo), 5)", 2},
+		{"clamp(cpu, scalar(lo), scalar(hi))", 2},
+		{"clamp(cpu, scalar(lo), 5)", 1},
 	} {
 		plan, err := LowerAt(context.Background(), parseExperimental(t, tc.query), schema.DefaultOTelMetrics(), at, at)
 		if err != nil {
