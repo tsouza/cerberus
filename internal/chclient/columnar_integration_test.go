@@ -12,6 +12,7 @@ import (
 	tcclickhouse "github.com/testcontainers/testcontainers-go/modules/clickhouse"
 
 	"github.com/tsouza/cerberus/internal/chclient"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // asTooMany unwraps err onto a *TooManySamplesError, reporting whether it
@@ -152,10 +153,10 @@ func startColumnarCH(ctx context.Context, t *testing.T) string {
 		tcclickhouse.WithPassword("cerberus"),
 		tcclickhouse.WithDatabase("otel"),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(ctx) })
 
 	host, err := container.Host(ctx)
 	if err != nil {

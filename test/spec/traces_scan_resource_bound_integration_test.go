@@ -78,6 +78,7 @@ import (
 	"github.com/tsouza/cerberus/internal/schema/ddl"
 	tql "github.com/tsouza/cerberus/internal/traceql"
 	"github.com/tsouza/cerberus/internal/traceql/ast"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // scanBoundCHImage pins the same ClickHouse server image the other real-CH
@@ -606,10 +607,10 @@ func startScanBoundCH(ctx context.Context, t *testing.T) *chclient.Client {
 		tcclickhouse.WithPassword("cerberus"),
 		tcclickhouse.WithDatabase(scanBoundDB),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(ctx) })
 
 	host, err := container.Host(ctx)
 	if err != nil {

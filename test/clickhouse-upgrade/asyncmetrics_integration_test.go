@@ -33,6 +33,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/tsouza/cerberus/internal/chsql"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 const (
@@ -258,10 +259,10 @@ func runScenario(t *testing.T, sc scenario, queries []any, collectorImage string
 		chOpts = append(chOpts, tcclickhouse.WithConfigFile(cfg))
 	}
 	ch, err := tcclickhouse.Run(ctx, sc.image, chOpts...)
+	containertest.Cleanup(t, ch)
 	if err != nil {
 		t.Fatalf("%s: start clickhouse: %v", label, err)
 	}
-	t.Cleanup(func() { _ = ch.Terminate(context.Background()) })
 	conn := dial(ctx, t, ch)
 	if sc.perCoreFamily {
 		waitForPerCoreFamily(ctx, t, label, conn)
@@ -290,10 +291,10 @@ func runScenario(t *testing.T, sc scenario, queries []any, collectorImage string
 			hc.Binds = append(hc.Binds, out+":"+collectorOutDir)
 		}),
 	)
+	containertest.Cleanup(t, col)
 	if err != nil {
 		t.Fatalf("%s: start collector: %v", label, err)
 	}
-	t.Cleanup(func() { _ = col.Terminate(context.Background()) })
 
 	scrapes := waitForScrapes(t, label, filepath.Join(out, collectorOut))
 	assertCollectorLogsClean(ctx, t, label, col)

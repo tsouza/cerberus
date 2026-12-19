@@ -36,6 +36,7 @@ import (
 	"github.com/tsouza/cerberus/internal/preflight"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // staleMarkerCHImages are the pinned servers the stale-marker pins run on:
@@ -149,10 +150,10 @@ func startStaleMarkerCH(t *testing.T, image string) *chclient.Client {
 		tcclickhouse.WithPassword("cerberus"),
 		tcclickhouse.WithDatabase("otel"),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start %s: %v", image, err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(context.Background()) })
 	host, err := container.Host(ctx)
 	if err != nil {
 		t.Fatalf("host: %v", err)

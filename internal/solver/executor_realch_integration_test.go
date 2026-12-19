@@ -85,6 +85,7 @@ import (
 
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/chplan"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // memProbeCHImage pins the ClickHouse server image, matching the other
@@ -359,7 +360,8 @@ func startMemProbeCH(ctx context.Context, t *testing.T) (addr, database, usernam
 	// goleak — correctly, from its own package's perspective — would flag it
 	// as an unexpected goroutine. It is not a leak in the code under test:
 	// this test already tears its container down deterministically via the
-	// t.Cleanup below, so the safety net Ryuk provides is redundant here.
+	// containertest.Cleanup below, so the safety net Ryuk provides is
+	// redundant here.
 	t.Setenv("TESTCONTAINERS_RYUK_DISABLED", "true")
 
 	const (
@@ -374,10 +376,10 @@ func startMemProbeCH(ctx context.Context, t *testing.T) (addr, database, usernam
 		tcclickhouse.WithPassword(chPass),
 		tcclickhouse.WithDatabase(chDB),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(ctx) })
 
 	host, err := container.Host(ctx)
 	if err != nil {

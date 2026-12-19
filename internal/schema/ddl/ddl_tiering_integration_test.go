@@ -17,6 +17,7 @@ import (
 
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // The tiered deployment this file provisions: a storage policy with a HOT and a
@@ -80,12 +81,10 @@ func startClickHouseTiered(t *testing.T) driver.Conn {
 		tcclickhouse.WithDatabase("otel"),
 		tcclickhouse.WithConfigFile(cfgPath),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = container.Terminate(context.Background())
-	})
 
 	host, err := container.Host(ctx)
 	if err != nil {

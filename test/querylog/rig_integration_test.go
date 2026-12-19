@@ -22,6 +22,7 @@ import (
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/engine"
 	"github.com/tsouza/cerberus/internal/solver"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // The pinned builds: a build of the minimum supported line (versions.yaml
@@ -128,15 +129,16 @@ func startNode(ctx context.Context, t *testing.T, image string, opts nodeOptions
 	if opts.volume != "" {
 		custom = append(custom, testcontainers.WithMounts(testcontainers.VolumeMount(opts.volume, serverDataDir)))
 	}
+	var terminateOpts []testcontainers.TerminateOption
+	if opts.removeVolume {
+		terminateOpts = append(terminateOpts, testcontainers.RemoveVolumes(opts.volume))
+	}
 	ctr, err := tcclickhouse.Run(bootCtx, image, custom...)
+	containertest.Cleanup(t, ctr, terminateOpts...)
 	if err != nil {
 		t.Fatalf("start %s: %v", image, err)
 	}
-	n := &node{image: image, ctr: ctr}
-	if opts.removeVolume {
-		n.terminateOpts = append(n.terminateOpts, testcontainers.RemoveVolumes(opts.volume))
-	}
-	t.Cleanup(func() { n.stop(t) })
+	n := &node{image: image, ctr: ctr, terminateOpts: terminateOpts}
 
 	host, err := ctr.Host(bootCtx)
 	if err != nil {
@@ -156,15 +158,15 @@ func startNode(ctx context.Context, t *testing.T, image string, opts nodeOptions
 	return n
 }
 
-// stop terminates the server; later calls are no-ops.
+// stop terminates the server before the test ends; later calls are no-ops.
+// The removal startNode registered still runs at the end of the test and
+// finds the server already gone.
 func (n *node) stop(t *testing.T) {
 	t.Helper()
 	if n.ctr == nil {
 		return
 	}
-	if err := n.ctr.Terminate(context.Background(), n.terminateOpts...); err != nil {
-		t.Errorf("%s: terminate: %v", n.image, err)
-	}
+	containertest.Terminate(t, n.ctr, n.terminateOpts...)
 	n.ctr = nil
 }
 

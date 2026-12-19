@@ -16,6 +16,7 @@ import (
 
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/chopt"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // Container resource bounds. Every probe here is deliberately CPU-bound or
@@ -72,10 +73,10 @@ func startServer(ctx context.Context, t *testing.T, image string, extra ...testc
 		}),
 	}, extra...)
 	ctr, err := tcclickhouse.Run(bootCtx, image, opts...)
+	containertest.Cleanup(t, ctr)
 	if err != nil {
 		t.Fatalf("start %s: %v", image, err)
 	}
-	t.Cleanup(func() { _ = ctr.Terminate(context.Background()) })
 
 	host, err := ctr.Host(bootCtx)
 	if err != nil {

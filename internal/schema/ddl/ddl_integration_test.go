@@ -18,6 +18,7 @@ import (
 	"github.com/tsouza/cerberus/internal/chsql"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 func TestApplyWithConfig_DownsampleTierExperimentalGate(t *testing.T) {
@@ -76,12 +77,10 @@ func startClickHouseImage(t *testing.T, image string, opts ...testcontainers.Con
 			tcclickhouse.WithDatabase("otel"),
 		}, opts...)...,
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = container.Terminate(context.Background())
-	})
 
 	host, err := container.Host(ctx)
 	if err != nil {
@@ -134,12 +133,10 @@ func startClickHouseDefaultDB(t *testing.T) driver.Conn {
 		tcclickhouse.WithUsername("cerberus"),
 		tcclickhouse.WithPassword("cerberus"),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = container.Terminate(context.Background())
-	})
 
 	host, err := container.Host(ctx)
 	if err != nil {

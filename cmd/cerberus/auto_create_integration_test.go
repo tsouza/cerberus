@@ -21,6 +21,7 @@ import (
 	"github.com/tsouza/cerberus/internal/chsql"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
+	"github.com/tsouza/cerberus/test/containertest"
 )
 
 // TestAutoCreateSchema_StartupWiring exercises the actual startup path against
@@ -133,10 +134,10 @@ func startAutoCreateClickHouse(ctx context.Context, t *testing.T) string {
 		tcclickhouse.WithPassword("cerberus"),
 		tcclickhouse.WithDatabase("default"),
 	)
+	containertest.Cleanup(t, container)
 	if err != nil {
 		t.Fatalf("start clickhouse: %v", err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(context.Background()) })
 	host, err := container.Host(ctx)
 	if err != nil {
 		t.Fatalf("host: %v", err)
