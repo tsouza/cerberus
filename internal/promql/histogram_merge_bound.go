@@ -91,10 +91,9 @@ import (
 // dead code the analyzer could drop.
 //
 // Rejecting — not truncating the merge to the cap — matches the rest of the
-// resource-bound family (requireCompareGridBudget's doc makes the same
-// call): a silently partial histogram-quantile answer would be worse than an
-// honest refusal, and every peer bound already rejects rather than
-// truncates.
+// resource-bound family: a silently partial histogram-quantile answer would
+// be worse than an honest refusal, and every peer bound already rejects
+// rather than truncates.
 //
 // # Calibration (real ClickHouse 25.9-alpine, issue #2500's quadratic-cost
 // # algorithm, 1 GiB cap — the CERBERUS_CH_QUERY_MAX_MEMORY default)
