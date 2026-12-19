@@ -11,6 +11,7 @@ import (
 	"github.com/tsouza/cerberus/internal/chsql"
 	"github.com/tsouza/cerberus/internal/optimizer"
 	"github.com/tsouza/cerberus/internal/schema"
+	"github.com/tsouza/cerberus/internal/testsql"
 )
 
 // Planning-cost pins for histogram_quantile's emitted statements. On a small
@@ -107,8 +108,8 @@ func TestHistogramQuantilesNative_StatementFitsTheQueryLog(t *testing.T) {
 // stacked stages that walk measured a third or more of the request's
 // ClickHouse CPU on 26.3 and 26.8. The kernels spell their row-level
 // conjunctions as nested if()s instead (chsql's hqAllOf). A filter clause's
-// conjunction (WHERE, PREWHERE, HAVING) and a lambda body's are outside the
-// pin.
+// conjunction and a lambda body's are outside the pin
+// ([testsql.ProjectionConjunctions]).
 func TestHistogramQuantile_ProjectionsSpellNoAnd(t *testing.T) {
 	t.Parallel()
 
@@ -131,69 +132,9 @@ func TestHistogramQuantile_ProjectionsSpellNoAnd(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			sql, _ := emitOptimized(t, tc.q, tc.rangeMode)
-			for _, at := range projectionConjunctions(sql) {
+			for _, at := range testsql.ProjectionConjunctions(sql) {
 				t.Errorf("a projection spells AND at offset %d: …%s…", at, sql[max(0, at-120):min(len(sql), at+120)])
 			}
 		})
 	}
-}
-
-// projectionConjunctions answers the offsets of every ` AND ` in sql that sits
-// neither in a lambda body nor in a WHERE, PREWHERE or HAVING clause. A lambda
-// body runs from its `->` to the comma or closing parenthesis that ends the
-// lambda argument; a filter clause from its keyword to the next clause of its
-// query or the parenthesis that closes the query.
-func projectionConjunctions(sql string) []int {
-	const and = " AND "
-	filterKeywords := []string{" PREWHERE ", " WHERE ", " HAVING "}
-	clauseEnds := []string{" GROUP BY ", " ORDER BY ", " LIMIT ", " SETTINGS ", " WINDOW ", " QUALIFY "}
-	var (
-		found   []int
-		depth   int
-		lambdas []int // depths whose lambda body is open
-		filters []int // depths whose filter clause is open
-	)
-	closeAt := func(stack []int, d int) []int {
-		for len(stack) > 0 && stack[len(stack)-1] >= d {
-			stack = stack[:len(stack)-1]
-		}
-		return stack
-	}
-	inQuote := false
-	for i := 0; i < len(sql); i++ {
-		c := sql[i]
-		if c == '\'' {
-			inQuote = !inQuote
-		}
-		if inQuote {
-			continue
-		}
-		switch {
-		case c == '(' || c == '[':
-			depth++
-		case c == ')' || c == ']':
-			lambdas = closeAt(lambdas, depth)
-			filters = closeAt(filters, depth)
-			depth--
-		case c == ',':
-			lambdas = closeAt(lambdas, depth)
-		case strings.HasPrefix(sql[i:], "->"):
-			lambdas = append(lambdas, depth)
-		case strings.HasPrefix(sql[i:], and):
-			if len(lambdas) == 0 && len(filters) == 0 {
-				found = append(found, i)
-			}
-		}
-		for _, keyword := range filterKeywords {
-			if strings.HasPrefix(sql[i:], keyword) {
-				filters = append(filters, depth)
-			}
-		}
-		for _, end := range clauseEnds {
-			if strings.HasPrefix(sql[i:], end) && len(filters) > 0 && filters[len(filters)-1] == depth {
-				filters = filters[:len(filters)-1]
-			}
-		}
-	}
-	return found
 }
