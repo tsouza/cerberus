@@ -167,7 +167,16 @@ func median(xs []float64) float64 {
 // would have called unstable, nor lets one through below its floor. Under
 // it, 26.7% of the observations are unstable and none of the judged ones is
 // regressed or improved; 573 judged ones changed by more than their own
-// threshold and are held unchanged by the floor alone. `go run
+// threshold and are held unchanged by the floor alone.
+//
+// The cut-off sits below the floor because the two bound different things.
+// The cut-off bounds a shape's own bootstrap threshold, the noise its eight
+// pairs show inside one run; the floor bounds the change. Across runs the
+// same shapes move by more than one run's pairs show: shapes whose threshold
+// stayed within 6.64% still changed by up to 9.80% between the two sides of
+// a same-build run. So every judged shape's bar, the larger of its threshold
+// and the floor, is the floor, and the cut-off only decides which shapes are
+// quiet enough to be judged at all. `go run
 // ./test/perf/latencygate/calibrate -target 0.1 <the runs' latency-gate-reports>`
 // reproduces every number here.
 var GateRule = Rule{Floor: 0.098, UnstableCutoff: 0.0664}
