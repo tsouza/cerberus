@@ -62,6 +62,26 @@ func TestASCIIByConstruction(t *testing.T) {
 			Container: call(chplan.FnArrayMap, &chplan.Lambda{Params: []string{"s"}, Body: bare("s")}, call(chplan.FnArray, text, col("le"))),
 			Key:       &chplan.LitInt{V: 1},
 		}, false},
+		{"a literal holding the byte 0x80", &chplan.LitString{V: "\x80"}, false},
+		{"an empty concat", call(chplan.FnConcat), false},
+		{"a substring of nothing", call(chplan.FnSubstring), false},
+		{"a leftPad without its pad", call(chplan.FnLeftPad, str(""), &chplan.LitInt{V: 3}), false},
+		{"an if() whose then-branch is a column", call(chplan.FnIf, col("c"), col("le"), str("a")), false},
+		{"a multiIf() with an even argument count", call(chplan.FnMultiIf, col("c"), str("a"), col("le"), str("b")), false},
+		{"the text of a number bound to a parameter", call(chplan.FnToString, let("v", number, bare("v"))), true},
+		{"the text of a column bound to a parameter", call(chplan.FnToString, let("v", col("le"), bare("v"))), false},
+		{"a subscript of another higher-order function", &chplan.Subscript{
+			Container: call(chplan.FnArrayFilter, &chplan.Lambda{Params: []string{"s"}, Body: bare("s")}, call(chplan.FnArray, text)),
+			Key:       &chplan.LitInt{V: 1},
+		}, false},
+		{"a lambda with more parameters than arrays", &chplan.Subscript{
+			Container: call(chplan.FnArrayMap, &chplan.Lambda{Params: []string{"s", "t"}, Body: bare("s")}, call(chplan.FnArray, text)),
+			Key:       &chplan.LitInt{V: 1},
+		}, false},
+		{"a map over a column rather than one value", &chplan.Subscript{
+			Container: call(chplan.FnArrayMap, &chplan.Lambda{Params: []string{"s"}, Body: bare("s")}, col("les")),
+			Key:       &chplan.LitInt{V: 1},
+		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
