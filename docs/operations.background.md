@@ -873,6 +873,21 @@ partner side or its operands used to read full retention, which no partition
 bound reached, and now read the widened window — 34.4M to 5.2M rows for
 `{ } > { } | rate()` and 98.5M to 7.1M for `{ nestedSetLeft > 0 } | rate()`.
 
+The rootedness gate of a direct relation (`>`, `<`, `~` and their negated and
+union forms) climbs from the L spans the relation pairs with an R span to
+their root instead of walking every trace the L side touches down from its
+roots. The walk down read the widened window once for the roots and once per
+level of the deepest trace; the climb reads it once for the rows carrying the
+paired span's own id and once per level above it, and not at all when the
+relation pairs no span. Over the same 8M spans and one-hour window on
+ClickHouse 26.8, the search statement of `{ name = "op-1" } !< { name = "op-2" }`
+went from 634.8 ms of CPU, 2.24M rows and 67.3 MiB (v1.25.0: 234.4 ms, 1.37M
+rows, 28.8 MiB) to 54.0 ms, 0.29M rows and 14.7 MiB. A relation whose paired
+spans sit deep in their traces reads the widened window once per level and
+stays above v1.25.0, which read the plain window as often: with the paired
+spans three levels below the root, `{ name = "op-6" } > { name = "op-7" }`
+costs 351.8 ms and 1.46M rows against v1.25.0's 277.2 ms and 1.37M (#4960).
+
 ## Why the TraceId lookup projection covers logs as well as traces
 
 **Both tables carry it, not traces alone.** The issue's own motivation names

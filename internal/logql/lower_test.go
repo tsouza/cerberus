@@ -63,7 +63,7 @@ func TestLower(t *testing.T) {
 			t.Fatalf("ParseExprPermissive(%q): %v", query, err)
 		}
 
-		start, end, step, err := readWindowSections(c)
+		start, end, step, err := c.WindowSections()
 		if err != nil {
 			t.Fatalf("window sections: %v", err)
 		}
@@ -126,73 +126,23 @@ func TestLower(t *testing.T) {
 	})
 }
 
-// fixtureInstantAnchor is the eval instant a fixture without `start:` /
-// `end:` sections is answered at. It is the same instant the round-trip
-// runner splices in for `now64(...)` (test/spec/runner_chdb.go's
-// defaultNowAnchor), because the reference engine has to be asked the
-// question cerberus's emitted SQL was actually executed with — a
-// different instant would move the range window and diverge for a reason
-// that has nothing to do with the lowering.
-var fixtureInstantAnchor = time.Date(2026, 1, 1, 0, 0, 1, 0, time.UTC)
-
 // parityWindow maps a fixture's optional window sections onto the
 // evaluation the reference engine runs.
 //
 // A fixture with a `step:` is a range query over [start, end]. One with
 // `start:` / `end:` but no step lowers through LowerAt, which evaluates a
 // single instant at the window's END. One with no window sections at all
-// is answered at [fixtureInstantAnchor].
+// is answered at [spec.FixtureEvalInstant], the instant the round-trip
+// runner splices in for `now64(...)`.
 func parityWindow(start, end time.Time, step time.Duration) (time.Time, time.Time, time.Duration) {
 	switch {
 	case start.IsZero() && end.IsZero():
-		return fixtureInstantAnchor, fixtureInstantAnchor, 0
+		return spec.FixtureEvalInstant, spec.FixtureEvalInstant, 0
 	case step > 0:
 		return start, end, step
 	default:
 		return end, end, 0
 	}
-}
-
-// readWindowSections pulls optional `start:` / `end:` (RFC3339Nano) and
-// `step:` (Go duration) sections from c. Missing or empty sections
-// return zero values so the caller falls back to the no-window Lower
-// path (or the no-step LowerAt path when only start/end are set).
-func readWindowSections(c *spec.Case) (time.Time, time.Time, time.Duration, error) {
-	var (
-		start, end time.Time
-		step       time.Duration
-	)
-	if v, ok := c.Section("start"); ok {
-		v = strings.TrimSpace(v)
-		if v != "" {
-			t, err := time.Parse(time.RFC3339Nano, v)
-			if err != nil {
-				return time.Time{}, time.Time{}, 0, fmt.Errorf("start: %w", err)
-			}
-			start = t
-		}
-	}
-	if v, ok := c.Section("end"); ok {
-		v = strings.TrimSpace(v)
-		if v != "" {
-			t, err := time.Parse(time.RFC3339Nano, v)
-			if err != nil {
-				return time.Time{}, time.Time{}, 0, fmt.Errorf("end: %w", err)
-			}
-			end = t
-		}
-	}
-	if v, ok := c.Section("step"); ok {
-		v = strings.TrimSpace(v)
-		if v != "" {
-			d, err := time.ParseDuration(v)
-			if err != nil {
-				return time.Time{}, time.Time{}, 0, fmt.Errorf("step: %w", err)
-			}
-			step = d
-		}
-	}
-	return start, end, step, nil
 }
 
 func formatArgs(args []any) string {

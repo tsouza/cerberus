@@ -21,12 +21,23 @@ import (
 // that SpanId is in the data: an absent parent row makes a span an
 // orphan, never a root.
 func parentlessFrag(col Frag) Frag {
+	return In(col, parentlessLits()...)
+}
+
+// parentedFrag is parentlessFrag's negation: col names a parent span, one
+// of no schema.ParentlessSpanIDs.
+func parentedFrag(col Frag) Frag {
+	return NotIn(col, parentlessLits()...)
+}
+
+// parentlessLits is schema.ParentlessSpanIDs as string literals.
+func parentlessLits() []Frag {
 	ids := schema.ParentlessSpanIDs()
 	lits := make([]Frag, len(ids))
 	for i, id := range ids {
 		lits[i] = InlineLit(id)
 	}
-	return In(col, lits...)
+	return lits
 }
 
 // defaultStructuralRecursionDepth caps the WITH RECURSIVE closure walk
@@ -174,7 +185,7 @@ func (e *emitter) emitStructuralDirectJoin(j *chplan.StructuralJoin) error {
 	if err != nil {
 		return err
 	}
-	leftSub, err = e.rootedStructuralLeftSub(j, leftSub)
+	leftSub, err = e.rootedDirectLeftSub(j, leftSub)
 	if err != nil {
 		return err
 	}
@@ -273,7 +284,7 @@ func (e *emitter) emitStructuralSiblingJoin(j *chplan.StructuralJoin) error {
 	if err != nil {
 		return err
 	}
-	leftSub, err = e.rootedStructuralLeftSub(j, leftSub)
+	leftSub, err = e.rootedDirectLeftSub(j, leftSub)
 	if err != nil {
 		return err
 	}
@@ -366,7 +377,9 @@ func (e *emitter) emitStructuralSiblingJoin(j *chplan.StructuralJoin) error {
 // The physical root/step scans inherit the structural node's trace window
 // (WindowStartNano: the statement window widened by the maximum trace
 // duration, so a root preceding the statement window is found) and phase-B
-// trace restriction, and recursion shares the package depth cap.
+// trace restriction, and recursion shares the package depth cap. A recursive
+// relation gates its L operand here; a direct one climbs to the root from
+// the L spans it pairs instead (rootedDirectLeftSub).
 func (e *emitter) rootedStructuralLeftSub(j *chplan.StructuralJoin, leftSub Frag) (Frag, error) {
 	table := e.scanTable(j.Left)
 	if table == "" {
@@ -432,6 +445,13 @@ func (e *emitter) rootedStructuralLeftSub(j *chplan.StructuralJoin, leftSub Frag
 		WithRecursive(cteName, anchor, step).
 		Select(Distinct(Col(j.TraceIDColumn)), Col(j.SpanIDColumn)).
 		From(verbatim(cteName))
+	return rootedGate(j, leftSub, rooted), nil
+}
+
+// rootedGate renders `SELECT * FROM (<L>) AS _rooted_l WHERE (TraceId,
+// SpanId) IN (<rooted>)`: L's spans whose (TraceId, SpanId) the rooted walk
+// reaches.
+func rootedGate(j *chplan.StructuralJoin, leftSub Frag, rooted *QueryBuilder) Frag {
 	gate := InSubquery(
 		Tuple(Col(j.TraceIDColumn), Col(j.SpanIDColumn)),
 		Subquery(rooted),
@@ -440,6 +460,184 @@ func (e *emitter) rootedStructuralLeftSub(j *chplan.StructuralJoin, leftSub Frag
 		Select(Star()).
 		From(aliasedFrag(leftSub, "_rooted_l")).
 		Where(gate).
+		Frag()
+}
+
+// The columns of a direct relation's rooted climb (rootedDirectLeftSub): the
+// span the climb starts from, and the span id it has reached.
+const (
+	climbOriginColumn = "_origin"
+	climbParentColumn = "_cur"
+)
+
+// climbSelfStep is the step the climb takes from the span it starts from to
+// the rows that carry that span's id: one more step than the walk down
+// takes to reach the span from its root.
+const climbSelfStep = 1
+
+// rootedDirectLeftSub gates a direct relation's L operand (`>`, `<`, `~` and
+// their negated and union forms) to the spans rootedStructuralLeftSub admits,
+// climbing from the L spans the relation pairs with an R span up to their
+// root rather than walking every trace down from its roots:
+//
+//	WITH RECURSIVE rooted AS (
+//	  SELECT DISTINCT L.TraceId, L.SpanId AS _origin, L.SpanId AS _cur, 0 AS _depth
+//	    FROM (<L spans>) AS L INNER JOIN (<R spans>) AS R ON <relation>
+//	  UNION ALL
+//	  SELECT DISTINCT t.TraceId, c._origin, t.ParentSpanId, c._depth + 1
+//	    FROM spans AS t INNER JOIN rooted AS c ON t.TraceId = c.TraceId AND t.SpanId = c._cur
+//	   WHERE (c._depth = 0 OR c._cur NOT IN (<parentless>)) AND c._depth < <cap> + 1 AND <trace window>
+//	)
+//	SELECT DISTINCT TraceId, _origin FROM rooted WHERE _depth > 0 AND _cur IN (<parentless>)
+//
+// The walk down admits a (TraceId, SpanId) when a chain of parent edges
+// through spans of the trace window leads from a parentless span to a span
+// with that id within the depth cap. The climb follows the same edges up from
+// the id: its first step reads every span carrying it (a span id can be
+// stored on more than one row, each with its parent), each later step the
+// spans carrying the parent ids reached, and it admits the id when it reaches
+// a parentless parent id within the cap plus that first step. So it admits
+// the same ids as the walk down, of the ids it starts from. The relation
+// pairs an L span with an R span of its own trace, and an L span the relation
+// pairs with none takes part in no relation, so the climb starts from the
+// paired L spans alone (spanScopeFrag of each side, a superset of its spans,
+// joined on the relation) and the relation reads the same L spans through
+// either gate.
+//
+// The cost is in the reads of the trace window, the statement window widened
+// by the maximum trace duration on both sides: the walk down reads it once
+// for the roots and once per level of the deepest trace the L side touches,
+// while the climb reads it once per level of the deepest paired L span plus
+// once, and not at all when the relation pairs none.
+func (e *emitter) rootedDirectLeftSub(j *chplan.StructuralJoin, leftSub Frag) (Frag, error) {
+	table := e.scanTable(j.Left)
+	if table == "" {
+		return nil, fmt.Errorf("%w: StructuralJoin needs a Scan in L subtree for rootedness", ErrUnsupported)
+	}
+	e.spansTable = table
+	if err := requireSpansScanWindow(e.ctxSpansTable, table, j.TimestampColumn, j.WindowStartNano, j.WindowEndNano); err != nil {
+		return nil, err
+	}
+	rel, err := structuralPairRelFrag(j)
+	if err != nil {
+		return nil, err
+	}
+	leftSpans, err := e.spanScopeFrag(j.Left, j)
+	if err != nil {
+		return nil, err
+	}
+	rightSpans, err := e.spanScopeFrag(j.Right, j)
+	if err != nil {
+		return nil, err
+	}
+	cteName := "_struct_rooted_" + strconv.Itoa(e.nextCTESeq())
+	anchor := NewQuery().
+		Select(
+			Distinct(As(qualColFrag("L", j.TraceIDColumn), j.TraceIDColumn)),
+			As(qualColFrag("L", j.SpanIDColumn), climbOriginColumn),
+			As(qualColFrag("L", j.SpanIDColumn), climbParentColumn),
+			verbatim("0 AS _depth"),
+		).
+		From(aliasedFrag(leftSpans, "L")).
+		Join(InnerJoin, aliasedFrag(rightSpans, "R"), structuralDirectOnFrag(j, rel))
+	if f, ok := traceIDRestrictionFrag(j, qualColFrag("L", j.TraceIDColumn)); ok {
+		anchor = anchor.Where(f)
+	}
+
+	stepFrom, err := e.fromSpansScan(table, memoryStreamingBound())
+	if err != nil {
+		return nil, err
+	}
+	step := NewQuery().
+		Select(
+			Distinct(qualColFrag("t", j.TraceIDColumn)),
+			qualColFrag("c", climbOriginColumn),
+			qualColFrag("t", j.ParentSpanIDColumn),
+			verbatim("c._depth + 1"),
+		).
+		From(aliasedFrag(stepFrom, "t")).
+		Join(
+			InnerJoin,
+			aliasedFrag(verbatim(cteName), "c"),
+			And(
+				spanIDPairFrag("t", j.TraceIDColumn, "c", j.TraceIDColumn),
+				spanIDPairFrag("t", j.SpanIDColumn, "c", climbParentColumn),
+			),
+		).
+		Where(append([]Frag{
+			Paren(Or(Eq(verbatim("c._depth"), InlineLit(0)), parentedFrag(qualColFrag("c", climbParentColumn)))),
+			Lt(verbatim("c._depth"), InlineLit(effectiveRecursionDepth(j.MaxDepth)+climbSelfStep)),
+		}, structuralStepScanBounds(j)...)...)
+
+	rooted := NewQuery().
+		WithRecursive(cteName, anchor, step).
+		Select(Distinct(Col(j.TraceIDColumn)), Col(climbOriginColumn)).
+		From(verbatim(cteName)).
+		Where(Gt(verbatim("_depth"), InlineLit(0)), parentlessFrag(Col(climbParentColumn)))
+	return rootedGate(j, leftSub, rooted), nil
+}
+
+// structuralPairRelFrag is the relation a direct structural join pairs an L
+// span with an R span of its trace on: structuralDirectRelFrag's, and for
+// the sibling family the shared parent (its distinct-span rule only narrows
+// the pairs).
+func structuralPairRelFrag(j *chplan.StructuralJoin) (Frag, error) {
+	if j.Op.Positive() == chplan.StructuralSibling {
+		return spanIDPairFrag("L", j.ParentSpanIDColumn, "R", j.ParentSpanIDColumn), nil
+	}
+	return structuralDirectRelFrag(j)
+}
+
+// spanScopeFrag renders a superset of n's span rows as (TraceId, SpanId,
+// ParentSpanId), the span-level counterpart of traceScopeFrag: the rows of a
+// set operation or a structural relation are spans of its operands, so its
+// scope is the union of theirs; a Limit, a nested-set numbering, a per-trace
+// lookup filter, a Filter over anything but a Scan, or a Project passing the
+// three columns through keeps or drops its input's spans, so it has its
+// input's scope; any other node, a Filter over a Scan the leaf among them,
+// is read as it is. Reading a node's input in place of the node leaves out
+// what makes the node costly — a numbering walk, a lookup, a relation —
+// which the gated side reads once already.
+func (e *emitter) spanScopeFrag(n chplan.Node, j *chplan.StructuralJoin) (Frag, error) {
+	var left, right chplan.Node
+	switch t := n.(type) {
+	case *chplan.SetOperation:
+		left, right = t.Left, t.Right
+	case *chplan.StructuralJoin:
+		left, right = t.Left, t.Right
+	case *chplan.Limit:
+		return e.spanScopeFrag(t.Input, j)
+	case *chplan.NestedSetAnnotate:
+		return e.spanScopeFrag(t.Input, j)
+	case *chplan.TraceLookupFilter:
+		return e.spanScopeFrag(t.Input, j)
+	case *chplan.Filter:
+		if _, leaf := t.Input.(*chplan.Scan); !leaf {
+			return e.spanScopeFrag(t.Input, j)
+		}
+	case *chplan.Project:
+		if projectsBareColumn(t, j.TraceIDColumn) && projectsBareColumn(t, j.SpanIDColumn) && projectsBareColumn(t, j.ParentSpanIDColumn) {
+			return e.spanScopeFrag(t.Input, j)
+		}
+	}
+	if left != nil {
+		l, err := e.spanScopeFrag(left, j)
+		if err != nil {
+			return nil, err
+		}
+		r, err := e.spanScopeFrag(right, j)
+		if err != nil {
+			return nil, err
+		}
+		return Paren(UnionAll(l, r)), nil
+	}
+	sub, err := e.subqueryFrag(n)
+	if err != nil {
+		return nil, err
+	}
+	return NewQuery().
+		Select(Col(j.TraceIDColumn), Col(j.SpanIDColumn), Col(j.ParentSpanIDColumn)).
+		From(sub).
 		Frag(), nil
 }
 
@@ -969,7 +1167,14 @@ func (e *emitter) buildStructuralInverseClosure(j *chplan.StructuralJoin, rightS
 // set width + the depth cap), which is what memoryStreamingBound records at
 // the fromSpansScan site.
 func structuralStepWhere(j *chplan.StructuralJoin) []Frag {
-	conds := []Frag{structuralDepthBoundFrag(j.MaxDepth)}
+	return append([]Frag{structuralDepthBoundFrag(j.MaxDepth)}, structuralStepScanBounds(j)...)
+}
+
+// structuralStepScanBounds is the bounds a recursive step's physical `t`
+// scan of the spans table takes: the trace window and the phase-B trace-id
+// restriction.
+func structuralStepScanBounds(j *chplan.StructuralJoin) []Frag {
+	var conds []Frag
 	// Bound the step's physical `t` scan of the spans table to the trace
 	// window so ClickHouse prunes partitions. Omitted (no-op) when the node was
 	// not window-stamped (TimestampColumn / Window* unset on the spec /

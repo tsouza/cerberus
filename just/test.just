@@ -711,6 +711,19 @@ histogram-dashboard-unit:
 	go test -race -timeout 3m -count=1 -run 'TestResourceBoundClassification_Exhaustive' ./internal/engine
 	go test -race -timeout 3m -count=1 -run 'TestChplanPrint' ./test/spec
 
+# The pre-merge latency gate (test/perf/latencygate): the gate shapes of one
+# slice of the corpus (LATENCY_GATE_SHARD_INDEX of LATENCY_GATE_SHARD_COUNT,
+# the whole corpus when both are unset) on the two builds
+# latency-gate-build.mjs built (LATENCY_GATE_BASE_BIN / LATENCY_GATE_HEAD_BIN,
+# with their refs and SHAs), against one ClickHouse image, into a report.
+# latency-gate.yml runs it once per server and slice. Requires Docker; gated
+# behind the `integration` build tag.
+
+# Measure the latency gate's shapes on the base and the head builds against one ClickHouse image. Needs Docker.
+latency-gate image report:
+    @just _pull-retry {{image}}
+    LATENCY_GATE_CH_IMAGE={{image}} LATENCY_GATE_REPORT={{absolute_path(report)}} go test -v -timeout 30m -tags=integration -count=1 -run '^TestLatencyGate$' ./test/perf/latencygate/
+
 # Measure one calibration runner's rounds for the #2370 nightly sentinels on
 # the ClickHouse image named, into the rounds file `out`: the max-of-N peak
 # memory_usage of each of nightlyCalibrationRounds whole-corpus passes, per

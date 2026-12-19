@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -161,39 +160,15 @@ type metricsWindow struct {
 	step       time.Duration
 }
 
-// metricsWindowFieldCount is the number of whitespace-separated fields a
-// `metrics_window:` section carries: start, end (Unix seconds) and step
-// (seconds).
-const metricsWindowFieldCount = 3
-
 // metricsWindowSection parses c's `metrics_window:` section; ok is false when
 // c carries none.
 func metricsWindowSection(t *testing.T, c *spec.Case) (w metricsWindow, ok bool) {
 	t.Helper()
-	v, ok := c.Section("metrics_window")
-	if !ok {
-		return metricsWindow{}, false
+	start, end, step, ok, err := c.MetricsWindow()
+	if err != nil {
+		t.Fatal(err)
 	}
-	fields := strings.Fields(v)
-	if len(fields) != metricsWindowFieldCount {
-		t.Fatalf("fixture %s: metrics_window wants start, end (Unix seconds) and step (seconds), got %q", c.Name, v)
-	}
-	var secs [metricsWindowFieldCount]int64
-	for i, f := range fields {
-		n, err := strconv.ParseInt(f, 10, 64)
-		if err != nil {
-			t.Fatalf("fixture %s: bad metrics_window field %q: %v", c.Name, f, err)
-		}
-		secs[i] = n
-	}
-	if secs[2] <= 0 {
-		t.Fatalf("fixture %s: metrics_window step must be positive, got %d", c.Name, secs[2])
-	}
-	return metricsWindow{
-		start: time.Unix(secs[0], 0).UTC(),
-		end:   time.Unix(secs[1], 0).UTC(),
-		step:  time.Duration(secs[2]) * time.Second,
-	}, true
+	return metricsWindow{start: start, end: end, step: step}, ok
 }
 
 // wrap wraps plan — a lowered metrics pipeline with no second stage — in the

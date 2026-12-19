@@ -27,6 +27,7 @@ import (
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
 	"github.com/tsouza/cerberus/internal/solver"
+	"github.com/tsouza/cerberus/test/spec"
 )
 
 const (
@@ -113,7 +114,7 @@ func TestHistogramReportLFSRealCH(t *testing.T) {
 						copy(traceID[:], digest[:len(traceID)])
 						copy(spanID[:], digest[len(traceID):len(traceID)+len(spanID)])
 						requestContext := trace.ContextWithSpanContext(ctx, trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: spanID}))
-						params := url.Values{"query": {target.expression}, "start": {formatPromTime(start)}, "end": {formatPromTime(end)}, "time": {formatPromTime(end)}, "step": {strconv.FormatFloat(step.Seconds(), 'f', -1, 64)}}
+						params := url.Values{"query": {target.expression}, "start": {spec.FormatPromTime(start)}, "end": {spec.FormatPromTime(end)}, "time": {spec.FormatPromTime(end)}, "step": {strconv.FormatFloat(step.Seconds(), 'f', -1, 64)}}
 						path := "/api/v1/query_range"
 						if instant {
 							path = "/api/v1/query"
