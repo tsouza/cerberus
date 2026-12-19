@@ -406,10 +406,9 @@ const (
 	partNanosAt    = 2
 )
 
-// goDurationParts is, for each (number, fraction, unit) component of an
-// already-validated Go duration (the capture groups of
-// [goDurationComponentRe]), the pair Go's ParseDuration loop
-// (time/format.go) computes for it: whether the component alone overflows,
+// goDurationParts is, for each (number, fraction, unit) component the
+// capture groups of [goDurationComponentRe] hold, the pair Go's
+// ParseDuration loop (time/format.go) computes for it: whether the component alone overflows,
 // and its nanoseconds,
 //
 //	v  = whole * unit
@@ -446,6 +445,15 @@ func goDurationParts(groups chplan.Expr) chplan.Expr {
 	whole := func() chplan.Expr {
 		return &chplan.FuncCall{Fn: chplan.FnToUInt64OrZero, Args: []chplan.Expr{digits}}
 	}
+	// Go's own leadingInt (time/format.go) overflows — and errors —
+	// before ParseDuration ever reaches the unit multiply, once the
+	// integer-part digit run itself exceeds 1<<63. `toUInt64OrZero`
+	// has no such check: past UInt64's own range (20+ digits) it
+	// silently returns 0, which would hide the overflow from the unit
+	// bound below (0 times anything is never past the bound). 1<<63 is a
+	// 19-digit number, so any 20-plus-digit run is unconditionally
+	// past it regardless of unit — maxSafeIntegerDigits catches that
+	// case directly instead of trusting the (possibly zeroed) parse.
 	tooManyDigits := &chplan.Binary{
 		Op:    chplan.OpGt,
 		Left:  &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{digits}},
