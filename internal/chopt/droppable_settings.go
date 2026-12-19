@@ -22,6 +22,8 @@ const (
 	SettingQueryPlanOptimizeLazyMaterialization    = "query_plan_optimize_lazy_materialization"
 	SettingQueryPlanMaxLimitForLazyMaterialization = "query_plan_max_limit_for_lazy_materialization"
 	SettingQueryPlanMergeFilters                   = "query_plan_merge_filters"
+	SettingOptimizeAndCompareChain                 = "optimize_and_compare_chain"
+	SettingOptimizeExtractCommonExpressions        = "optimize_extract_common_expressions"
 )
 
 // DroppableSetting is a setting a version-gated feature stamps that a query
@@ -78,6 +80,9 @@ var droppableSettings = []DroppableSetting{
 	{Name: SettingQueryPlanMaxLimitForLazyMaterialization, Feature: FeatureLazyMaterialization, Since: Version{Major: 25, Minor: 4}},
 	// A plan optimisation: filters merged, so one reaches PREWHERE.
 	{Name: SettingQueryPlanMergeFilters, Feature: FeatureMergePlanFilters, Since: Version{Major: 24, Minor: 7}},
+	// Two analyzer rewrites, switched off on vector-vector joins.
+	{Name: SettingOptimizeAndCompareChain, Feature: FeatureVectorJoinAnalyzerRewritesOff, Since: Version{Major: 25, Minor: 2}},
+	{Name: SettingOptimizeExtractCommonExpressions, Feature: FeatureVectorJoinAnalyzerRewritesOff, Since: Version{Major: 24, Minor: 12}},
 	// The query condition cache, switched on. Switched off (0) it is the
 	// gate against the cache's wrong-result builds, and stays.
 	{Name: SettingUseQueryConditionCache, Feature: FeatureConditionCache, Since: Version{Major: 25, Minor: 3}, OnlyAt: conditionCacheOn},
