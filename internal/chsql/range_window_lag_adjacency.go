@@ -253,11 +253,12 @@ func lagAdjResetsKernel(curr, prev Frag) Frag {
 // lagAdjChangesKernel is the per-pair indicator for changes():
 // `curr != prev AND NOT (isNaN(curr) AND isNaN(prev))` — the #1489
 // both-NaN carve-out. Byte-identical semantics to emitRangeWindowChanges's
-// arrayMap lambda body.
+// arrayMap lambda body, spelled as nested if()s ([allOf]): it is the
+// condition of a projected sumIf.
 func lagAdjChangesKernel(curr, prev Frag) Frag {
-	return And(
+	return allOf(
 		Neq(curr, prev),
-		Not(Paren(And(Call("isNaN", curr), Call("isNaN", prev)))),
+		Not(allOf(Call("isNaN", curr), Call("isNaN", prev))),
 	)
 }
 
@@ -325,7 +326,7 @@ func (e *emitter) emitLagAdjacencyChangesResets(r *chplan.RangeWindow, kernel fu
 	regroup.Select(Col(RangeWindowAnchorAlias))
 	regroup.Select(As(Call("count"), lagAdjCountAlias))
 	regroup.Select(As(
-		Call("sumIf", InlineLit(int64(1)), And(
+		Call("sumIf", InlineLit(int64(1)), allOf(
 			lagAdjacencyValidPrevFrag(rangeNS),
 			kernel(Col(r.ValueColumn), Col(lagAdjPrevValAlias)),
 		)),

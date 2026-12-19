@@ -621,7 +621,7 @@ func holtWintersFactorRejected(f Frag) Frag {
 // holtWintersFactorNotInDomain renders `NOT ((f > 0) AND (f < 1))`: true
 // for every factor [holtWintersFactorRejected] rejects, and for NaN.
 func holtWintersFactorNotInDomain(f Frag) Frag {
-	return Not(Paren(And(Gt(f, InlineLit(0.0)), Lt(f, InlineLit(1.0)))))
+	return Not(allOf(Gt(f, InlineLit(0.0)), Lt(f, InlineLit(1.0))))
 }
 
 // holtWintersFactor is one smoothing or trend factor as
@@ -1785,10 +1785,10 @@ func quantileCountIfFrag(isDuration bool) Frag {
 func quantileSamplePredicateFrag(isDuration bool) Frag {
 	inWindow := Eq(BareIdent("in_window"), InlineLit(int64(1)))
 	if isDuration {
-		return And(inWindow,
+		return allOf(inWindow,
 			Gte(Mul(BareIdent("metric_arg"), InlineLit(chplan.NanoToSecondDivisor)), InlineLit(int64(2))))
 	}
-	return And(inWindow, Gte(BareIdent("metric_arg"), InlineLit(int64(2))))
+	return allOf(inWindow, Gte(BareIdent("metric_arg"), InlineLit(int64(2))))
 }
 
 // metricsQuantileBucketAlias is the SELECT-list alias the matrix-path
@@ -1985,7 +1985,7 @@ func deltaPrefixAnchorArrayFrag(
 ) Frag {
 	g := newAnchorGrid(stepNS, rangeNS, numAnchors)
 	prefixIndex := prefixAnchorIndexFrag(g, end, ts, rangeNS, numAnchors)
-	prefixCondition := And(
+	prefixCondition := allOf(
 		Eq(temporality, InlineLit(schema.AggregationTemporalityDelta)),
 		Lte(ts, rangeStartFrag(end, rangeNS)),
 	)
@@ -2027,7 +2027,7 @@ func deltaPrefixAggregateRawAnchorArrayFrag(end, ts, temporality Frag, stepNS, r
 	prefixIndex := prefixAnchorIndexFrag(g, end, ts, rangeNS, numAnchors)
 	assignedAnchor := anchorAtIdxFrag(g, end, prefixIndex)
 	sameDay := Eq(SumDayStart(ts), SumDayStart(rangeStartFrag(assignedAnchor, rangeNS)))
-	condition := And(
+	condition := allOf(
 		Eq(temporality, InlineLit(schema.AggregationTemporalityDelta)),
 		sameDay,
 		Lte(ts, rangeStartFrag(end, rangeNS)),
@@ -4025,7 +4025,7 @@ func irateValueFrag(temporality Frag) Frag {
 	// nanosecond) — return NaN rather than divide-by-zero.
 	return Call(
 		"if",
-		And(Gt(n, InlineLit(int64(1))), Gt(dt(), InlineLit(int64(0)))),
+		allOf(Gt(n, InlineLit(int64(1))), Gt(dt(), InlineLit(int64(0)))),
 		Div(Paren(delta), Paren(Div(Paren(dt()), BareIdent("1e9")))),
 		BareIdent("nan"),
 	)
@@ -5652,7 +5652,7 @@ func extrapolatedValueExpr(
 	if kind.isCounter() {
 		durStart = Call(
 			"if",
-			And(
+			allOf(
 				Gt(counterDelta, InlineLit(int64(0))),
 				Gte(firstVal, InlineLit(int64(0))),
 			),

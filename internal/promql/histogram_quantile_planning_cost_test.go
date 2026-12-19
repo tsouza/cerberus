@@ -107,7 +107,7 @@ func TestHistogramQuantilesNative_StatementFitsTheQueryLog(t *testing.T) {
 // which walks the whole query tree beneath the projection; over a quantile's
 // stacked stages that walk measured a third or more of the request's
 // ClickHouse CPU on 26.3 and 26.8. The kernels spell their row-level
-// conjunctions as nested if()s instead (chsql's hqAllOf). A filter clause's
+// conjunctions as nested if()s instead (chsql's allOf). A filter clause's
 // conjunction and a lambda body's are outside the pin
 // ([testsql.ProjectionConjunctions]).
 func TestHistogramQuantile_ProjectionsSpellNoAnd(t *testing.T) {
@@ -164,6 +164,40 @@ func TestNativeHistogramCompare_FieldsSpellNoAnd(t *testing.T) {
 				if at := strings.Index(sql, comparison); at >= 0 {
 					t.Errorf("the field comparisons are joined by AND at offset %d: …%s…", at, sql[max(0, at-120):min(len(sql), at+120)])
 				}
+			}
+		})
+	}
+}
+
+// TestRangeWindow_ProjectionsSpellNoAnd pins that the range-window
+// emitters spell their row-level conjunctions as nested if()s (chsql's
+// allOf): the counter extrapolation's zero-crossing test, the DELTA prefix
+// anchor's eligibility, irate's two-sample guard and the smoothing factors'
+// domain. Each is an `and` of comparisons in a projection, which starts
+// ClickHouse's compare-chain pass; over a rate's extrapolation alone that
+// pass measured about a tenth of the request's ClickHouse CPU on 26.8.
+func TestRangeWindow_ProjectionsSpellNoAnd(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		q         string
+		rangeMode bool
+	}{
+		{`rate(http_requests_total[5m])`, false},
+		{`increase(http_requests_total[5m])`, true},
+		{`2 * rate(req_total[5m]) / rate(req_total[5m])`, true},
+		{`irate(http_requests_total[5m])`, false},
+		{`double_exponential_smoothing(http_requests_total[5m], scalar(sf), scalar(tf))`, false},
+	} {
+		name := tc.q + "/instant"
+		if tc.rangeMode {
+			name = tc.q + "/range"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			sql, _ := emitOptimized(t, tc.q, tc.rangeMode)
+			for _, at := range testsql.ProjectionConjunctions(sql) {
+				t.Errorf("a projection spells AND at offset %d: …%s…", at, sql[max(0, at-120):min(len(sql), at+120)])
 			}
 		})
 	}
