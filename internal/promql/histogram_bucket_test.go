@@ -175,7 +175,7 @@ func TestLower_HistogramBucket_EmittedShape_CumulativeAndPlusInf(t *testing.T) {
 	if !strings.Contains(sql, want) {
 		t.Errorf("emitted SQL missing +Inf branch %q\nSQL: %s", want, sql)
 	}
-	if !strings.Contains(sql, "array(toFloat64(`ExplicitBounds`[le_idx]))") {
+	if !strings.Contains(sql, "array(`ExplicitBounds`[le_idx])") {
 		t.Errorf("emitted SQL missing the finite arm's bound read\nSQL: %s", sql)
 	}
 	if strings.Contains(sql, "toString(`ExplicitBounds`[le_idx])") {

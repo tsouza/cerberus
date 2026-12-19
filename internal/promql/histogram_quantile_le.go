@@ -41,6 +41,21 @@ const bucketBoundInfLabel = "+Inf"
 // spells `0.0000001` came out `1e-7`, so a dashboard selecting
 // `{le="0.0000001"}` matched nothing.
 func classicBucketLeStringExpr(idx, bounds chplan.Expr) chplan.Expr {
+	return classicBucketLeText(idx, bounds, promFixedFloatStringExpr)
+}
+
+// classicBucketLeMatchSubjectExpr is [classicBucketLeStringExpr] as the
+// subject an `le` matcher tests: the same text, with the bound formatted by
+// [promFixedFloatBoundStringExpr] so chsql proves it ASCII and matches a
+// regex against it with no invalid-UTF-8 guard. The label itself keeps the
+// plain formatter, whose value needs no conversion.
+func classicBucketLeMatchSubjectExpr(idx, bounds chplan.Expr) chplan.Expr {
+	return classicBucketLeText(idx, bounds, promFixedFloatBoundStringExpr)
+}
+
+// classicBucketLeText is the `le` text of position idx with the bound
+// rendered by format.
+func classicBucketLeText(idx, bounds chplan.Expr, format func(chplan.Expr) chplan.Expr) chplan.Expr {
 	return &chplan.FuncCall{
 		Fn: chplan.FnIf,
 		Args: []chplan.Expr{
@@ -50,7 +65,7 @@ func classicBucketLeStringExpr(idx, bounds chplan.Expr) chplan.Expr {
 				Right: &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{bounds}},
 			},
 			&chplan.LitString{V: bucketBoundInfLabel},
-			promFixedFloatBoundStringExpr(&chplan.Subscript{Container: bounds, Key: idx}),
+			format(&chplan.Subscript{Container: bounds, Key: idx}),
 		},
 	}
 }
@@ -144,7 +159,7 @@ func classicBucketLeRestriction(input chplan.Node, leMatchers []*labels.Matcher,
 
 	// lePred(i) ANDs every `le` matcher against the position-`i` bucket's
 	// synthesised le string ([leMatchersPredicate]).
-	lePred := leMatchersPredicate(leMatchers, classicBucketLeStringExpr(&chplan.BareIdent{Name: "i"}, eb))
+	lePred := leMatchersPredicate(leMatchers, classicBucketLeMatchSubjectExpr(&chplan.BareIdent{Name: "i"}, eb))
 
 	// keptIdxExpr = the 1-based bucket positions the `le` matcher set
 	// selects, in ascending order (arrayFilter preserves source order).
