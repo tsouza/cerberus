@@ -83,6 +83,15 @@ func hqLevelRows(valued *QueryBuilder, g hqLevelGrouping, levels []chplan.Histog
 	)).From(Subquery(valued))
 
 	query := NewQuery().From(Subquery(expanded))
+	g.selectKeys(query)
+	return query.Select(As(TupleIndex(Col(hqLevelColumn), 2), "Value"))
+}
+
+// selectKeys projects the group keys onto query under their aliases (a key
+// past the end of the alias list stays unaliased), stamping
+// labelName=Level.Label into the key aliased as the attributes column, read
+// off the level tuple query's rows carry under hqLevelColumn.
+func (g hqLevelGrouping) selectKeys(query *QueryBuilder) {
 	for i, group := range g.groupBy {
 		alias := ""
 		if i < len(g.groupByAliases) {
@@ -95,7 +104,6 @@ func hqLevelRows(valued *QueryBuilder, g hqLevelGrouping, levels []chplan.Histog
 			query.SelectAs(groupFrag, alias)
 		}
 	}
-	return query.Select(As(TupleIndex(Col(hqLevelColumn), 2), "Value"))
 }
 
 // hqLevelLabels is the array of level labels, positionally aligned with the
@@ -199,57 +207,52 @@ func (e *emitter) emitHistogramQuantilesNative(q *chplan.HistogramQuantilesNativ
 		return err
 	}
 
-	needsReverse, needsEdges := false, false
-	for _, level := range q.Levels {
-		levelHistogram := h
-		levelHistogram.Phi, levelHistogram.PhiExpr = level.Phi, nil
-		needsReverse = needsReverse || reachesReverseArm(&levelHistogram)
-		needsEdges = needsEdges || readsPopulatedEdges(&levelHistogram)
-	}
-	// Every level reads the same once-bound walk arrays (hqNativeBindPrepared)
-	// inside this single SELECT — including binding the reverse-walk array
-	// only when needsReverse and the populated positions only when
-	// needsEdges, so a plan that never reads them pays for no extra array
-	// walk. Only the rank position and interpolation
-	// are per level, and each level binds its own stop index, running count
-	// and value index once (hqNativeBoundValue), exactly as the single-phi
-	// emitter does.
-	values := hqNativeBindPrepared(&h, needsReverse, needsEdges, func(helpers hqNativeHelperColumns) Frag {
-		perLevel := make([]Frag, len(q.Levels))
-		for i, level := range q.Levels {
-			levelHistogram := h
-			levelHistogram.Phi, levelHistogram.PhiExpr = level.Phi, nil
-			perLevel[i] = hqNativeBoundValue(&levelHistogram, helpers, hqNativeLevelSuffix(i))
-		}
-		return Array(perLevel...)
-	})
+	// The levels expand first, through an ARRAY JOIN of the (label, phi)
+	// pairs over the input rows, and one quantile reads its row's phi as a
+	// computed one. The quantile's expressions are then analysed once for
+	// every level, where a quantile per level repeats them all in the SELECT.
 	grouping := hqLevelGrouping{
 		groupBy:          h.GroupBy,
 		groupByAliases:   h.GroupByAliases,
 		attributesColumn: h.AttributesColumn,
 		labelName:        q.LabelName,
 	}
+	h.Phi, h.PhiExpr = 0, &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{
+		&chplan.BareIdent{Name: hqLevelColumn}, &chplan.LitInt{V: hqLevelPhiAt},
+	}}
+	levels := func(from Frag) Frag {
+		return Subquery(NewQuery().Select(Star(), As(Call("arrayJoin", Call("arrayZip", hqLevelLabels(q.Levels), hqLevelPhis(q.Levels))), hqLevelColumn)).From(from))
+	}
 	// As in the single-phi emitter, when every output key is an input column
-	// the fields are bound straight off the ARRAY JOIN materialization
-	// boundary's tuple, and the levels expand through this same SELECT's
-	// ARRAY JOIN, so one SELECT sits over the folded-histogram subtree instead
-	// of the three derived queries hqLevelRows stacks over it.
+	// the fields are read straight off the ARRAY JOIN materialization
+	// boundary's tuple.
 	row := h.Input.RowType()
 	if keys, fields, ok := hqNativeInlineUnpack(&h, row); ok {
-		levels := hqNativeLet(fields, func() Frag { return values })
-		sb := NewQuery().From(histogramInputBoundary(sub, row)).
-			ArrayJoin(As(Call("arrayZip", hqLevelLabels(q.Levels), levels), hqLevelColumn))
+		stages := &hqNativeStages{from: levels(histogramInputBoundary(sub, row))}
+		value := hqNativeBoundValue(stages, &h, fields)
+		sb := NewQuery().From(stages.from)
 		for _, key := range keys {
 			sb.Select(As(grouping.levelKey(histogramInputField(key.index), key.alias), key.alias))
 		}
-		return e.emitSelect(sb.Select(As(TupleIndex(Col(hqLevelColumn), 2), "Value")))
+		return e.emitSelect(sb.Select(As(value, "Value")))
 	}
-	valued := NewQuery().Select(Star(), As(values, hqLevelsColumn)).From(sub)
-	return e.emitSelect(hqLevelRows(valued, grouping, q.Levels))
+	stages := &hqNativeStages{from: levels(sub)}
+	value := hqNativeBoundValue(stages, &h, nil)
+	sb := NewQuery().From(stages.from)
+	grouping.selectKeys(sb)
+	return e.emitSelect(sb.Select(As(value, "Value")))
 }
 
-// hqNativeLevelSuffix names level i's per-phi bindings apart from every other
-// level's inside the one SELECT [emitHistogramQuantilesNative] renders.
-func hqNativeLevelSuffix(i int) string {
-	return "_" + strconv.Itoa(i+1)
+// hqLevelPhiAt is the position of a level's phi in the (label, phi) pairs
+// [emitHistogramQuantilesNative] expands, after its label.
+const hqLevelPhiAt = 2
+
+// hqLevelPhis is the array of level phis, positionally aligned with
+// hqLevelLabels.
+func hqLevelPhis(levels []chplan.HistogramQuantileLevel) Frag {
+	phis := make([]Frag, len(levels))
+	for i, level := range levels {
+		phis[i] = InlineLit(level.Phi)
+	}
+	return Array(phis...)
 }

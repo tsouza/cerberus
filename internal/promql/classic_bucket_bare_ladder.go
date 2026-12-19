@@ -71,6 +71,9 @@ const (
 	hqBareLayoutsAlias = "_hq_layouts"
 	// hqBareStaleAlias is the time of the series' newest stale marker.
 	hqBareStaleAlias = "_hq_stale_ts"
+	// hqBareLadderAlias is the series' ladder before it is unpacked: the
+	// (keys, values) pair of its finite bounds and cumulative counts.
+	hqBareLadderAlias = "_hq_ladder"
 )
 
 // Positions of a hqBareLayoutsAlias entry, the tuple
@@ -84,7 +87,8 @@ const (
 
 // Positions of a (keys, values) pair: the `maxMap` result, whose values are
 // (row time, cumulative count) rungs, and the kept ladder, whose values are
-// cumulative counts.
+// cumulative counts. The ladder (hqBareLadderAlias) is a (keys, values) pair
+// too: its finite bounds and its cumulative counts.
 const (
 	bareKeysPos     = 1
 	bareValuesPos   = 2
@@ -214,16 +218,14 @@ func classicBareLadder(layouts chplan.Node, aliases []string, leMatchers []*labe
 		DropEmptyOnNoGroup: true,
 	}
 
-	counts, bounds := classicBareMergedLadder(leMatchers, s)
+	ladder := classicBareMergedLadder(leMatchers, s)
 	if len(leMatchers) == 0 {
 		// One layout in the window: its newest row is every rung's newest
 		// sample, newer than any stale marker the HAVING let through.
-		single := func() chplan.Expr {
-			return &chplan.Binary{
-				Op:    chplan.OpEq,
-				Left:  call(chplan.FnLength, &chplan.ColumnRef{Name: hqBareLayoutsAlias}),
-				Right: &chplan.LitInt{V: 1},
-			}
+		single := &chplan.Binary{
+			Op:    chplan.OpEq,
+			Left:  call(chplan.FnLength, &chplan.ColumnRef{Name: hqBareLayoutsAlias}),
+			Right: &chplan.LitInt{V: 1},
 		}
 		only := func(pos int64) chplan.Expr {
 			return tupleAt(&chplan.Subscript{Container: &chplan.ColumnRef{Name: hqBareLayoutsAlias}, Key: &chplan.LitInt{V: 1}}, pos)
@@ -246,20 +248,31 @@ func classicBareLadder(layouts chplan.Node, aliases []string, leMatchers []*labe
 			only(bareLayoutBoundsPos),
 			firstOfRun(),
 		)
-		counts = call(chplan.FnIf, single(), layoutCounts, counts)
-		bounds = call(chplan.FnIf, single(), layoutBounds, bounds)
+		ladder = call(chplan.FnIf, single, call(chplan.FnTuple, layoutBounds, layoutCounts), ladder)
 	}
 
-	projections := make([]chplan.Projection, 0, len(aliases)+2)
+	// The ladder is projected once and unpacked one level up, so the merge
+	// that builds it is written out once: each of the two columns reading
+	// it directly would carry the whole merge, which ClickHouse analyses
+	// once per copy.
+	laddered := make([]chplan.Projection, 0, len(aliases)+1)
+	unpacked := make([]chplan.Projection, 0, len(aliases)+2)
 	for _, a := range aliases {
-		projections = append(projections, chplan.Projection{Expr: &chplan.ColumnRef{Name: a}, Alias: a})
+		laddered = append(laddered, chplan.Projection{Expr: &chplan.ColumnRef{Name: a}, Alias: a})
+		unpacked = append(unpacked, chplan.Projection{Expr: &chplan.ColumnRef{Name: a}, Alias: a})
 	}
-	projections = append(
-		projections,
-		chplan.Projection{Expr: counts, Alias: s.BucketCountsColumn},
-		chplan.Projection{Expr: bounds, Alias: s.ExplicitBoundsColumn},
+	laddered = append(laddered, chplan.Projection{Expr: ladder, Alias: hqBareLadderAlias})
+	ladderRef := &chplan.ColumnRef{Name: hqBareLadderAlias}
+	unpacked = append(
+		unpacked,
+		chplan.Projection{Expr: tupleAt(ladderRef, bareValuesPos), Alias: s.BucketCountsColumn},
+		chplan.Projection{Expr: tupleAt(chplan.CloneExpr(ladderRef), bareKeysPos), Alias: s.ExplicitBoundsColumn},
 	)
-	return &chplan.Project{Roles: metricScanRoles(s, s.HistogramTable), Input: series, Projections: projections}
+	return &chplan.Project{
+		Roles:       metricScanRoles(s, s.HistogramTable),
+		Input:       &chplan.Project{Roles: metricScanRoles(s, s.HistogramTable), Input: series, Projections: laddered},
+		Projections: unpacked,
+	}
 }
 
 // classicBareFirstOfRunMask flags, over a layout's ascending bounds, the
@@ -300,41 +313,38 @@ func classicBareLayoutCumulative(bounds, counts chplan.Expr) chplan.Expr {
 }
 
 // classicBareMergedLadder renders the merged ladder of a series' layouts
-// (hqBareLayoutsAlias): the kept rungs' cumulative counts and their finite
-// bounds. A kept ladder whose top rung is not +Inf, or that
+// (hqBareLayoutsAlias): the (keys, values) pair of the kept rungs' finite
+// bounds and cumulative counts. A kept ladder whose top rung is not +Inf, or that
 // holds fewer than bareLadderMinRungs rungs, is the NaN BucketQuantile
 // answers, handed over as empty arrays; only an `le` matcher can leave one
-// behind.
-func classicBareMergedLadder(leMatchers []*labels.Matcher, s schema.Metrics) (counts, bounds chplan.Expr) {
-	// kept is the (bounds, cumulative counts) pair of the kept rungs. Each
-	// use builds its own tree, as the plan is a tree; ClickHouse evaluates
-	// the repeated expression once.
-	kept := func() chplan.Expr {
-		return hqLet(bareParamRungs, classicBareRungsExpr(s), func(rungs chplan.Expr) chplan.Expr {
-			keys := func() chplan.Expr { return tupleAt(rungs, bareKeysPos) }
-			values := func() chplan.Expr { return tupleAt(rungs, bareValuesPos) }
-			keep := func() chplan.Expr {
-				return call(
-					chplan.FnArrayMap,
-					lambda(classicBareRungKeptExpr(bare(bareParamBound), bare(bareParamRung), leMatchers, s), bareParamBound, bareParamRung),
-					keys(), values(),
-				)
-			}
+// behind. The kept rungs are bound once ([hqLet]) and read by every part of
+// the ladder.
+func classicBareMergedLadder(leMatchers []*labels.Matcher, s schema.Metrics) chplan.Expr {
+	// kept is the (bounds, cumulative counts) pair of the kept rungs.
+	kept := hqLet(bareParamRungs, classicBareRungsExpr(s), func(rungs chplan.Expr) chplan.Expr {
+		keys := func() chplan.Expr { return tupleAt(rungs, bareKeysPos) }
+		values := func() chplan.Expr { return tupleAt(rungs, bareValuesPos) }
+		keep := func() chplan.Expr {
 			return call(
-				chplan.FnTuple,
-				call(chplan.FnArrayFilter, lambda(bare(bareParamKeep), bareParamBound, bareParamKeep), keys(), keep()),
-				call(
-					chplan.FnArrayFilter,
-					lambda(bare(bareParamKeep), bareParamCount, bareParamKeep),
-					call(chplan.FnArrayMap, lambda(tupleAt(bare(bareParamRung), bareRungCumPos), bareParamRung), values()),
-					keep(),
-				),
+				chplan.FnArrayMap,
+				lambda(classicBareRungKeptExpr(bare(bareParamBound), bare(bareParamRung), leMatchers, s), bareParamBound, bareParamRung),
+				keys(), values(),
 			)
-		})
-	}
-	keptBounds := func() chplan.Expr { return tupleAt(kept(), bareKeysPos) }
-	valid := func() chplan.Expr {
-		return andExpr(
+		}
+		return call(
+			chplan.FnTuple,
+			call(chplan.FnArrayFilter, lambda(bare(bareParamKeep), bareParamBound, bareParamKeep), keys(), keep()),
+			call(
+				chplan.FnArrayFilter,
+				lambda(bare(bareParamKeep), bareParamCount, bareParamKeep),
+				call(chplan.FnArrayMap, lambda(tupleAt(bare(bareParamRung), bareRungCumPos), bareParamRung), values()),
+				keep(),
+			),
+		)
+	})
+	return hqLet(bareParamLadder, kept, func(ladder chplan.Expr) chplan.Expr {
+		keptBounds := func() chplan.Expr { return tupleAt(ladder, bareKeysPos) }
+		valid := andExpr(
 			&chplan.Binary{Op: chplan.OpGe, Left: call(chplan.FnLength, keptBounds()), Right: &chplan.LitInt{V: bareLadderMinRungs}},
 			&chplan.Binary{
 				Op:    chplan.OpEq,
@@ -342,10 +352,12 @@ func classicBareMergedLadder(leMatchers []*labels.Matcher, s schema.Metrics) (co
 				Right: &chplan.LitFloat{V: math.Inf(1)},
 			},
 		)
-	}
-	counts = call(chplan.FnIf, valid(), tupleAt(kept(), bareValuesPos), call(chplan.FnEmptyArrayFloat64))
-	bounds = call(chplan.FnIf, valid(), call(chplan.FnArrayPopBack, keptBounds()), call(chplan.FnEmptyArrayFloat64))
-	return counts, bounds
+		return call(
+			chplan.FnIf, valid,
+			call(chplan.FnTuple, call(chplan.FnArrayPopBack, keptBounds()), tupleAt(chplan.CloneExpr(ladder), bareValuesPos)),
+			call(chplan.FnTuple, call(chplan.FnEmptyArrayFloat64), call(chplan.FnEmptyArrayFloat64)),
+		)
+	})
 }
 
 // classicBareRungsExpr folds the series' layouts into one rung per bound:

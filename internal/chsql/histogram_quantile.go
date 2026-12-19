@@ -391,7 +391,7 @@ func histogramQuantileValueFrag(h *chplan.HistogramQuantile, helpers hqClassicHe
 	// switch exactly — a lone +Inf bucket satisfies both predicates and
 	// upstream resolves it as the trailing bucket.
 	lowestBound := Subscript(w.bounds(), InlineLit(1))
-	firstBucketNonPositive := And(Eq(w.idx(), InlineLit(1)), Lte(lowestBound, InlineLit(0)))
+	firstBucketNonPositive := hqAllOf(Eq(w.idx(), InlineLit(1)), Lte(lowestBound, InlineLit(0)))
 	hasOverflowRung := Neq(w.cumCount(), w.boundCount())
 
 	// noFiniteBuckets mirrors upstream bucketQuantile's `len(buckets) < 2`
@@ -417,7 +417,7 @@ func histogramQuantileValueFrag(h *chplan.HistogramQuantile, helpers hqClassicHe
 	// bounds[1]-indexing else-arm below.
 	noFiniteBuckets := Eq(w.boundCount(), InlineLit(0))
 	idxBranch := If(
-		And(Eq(w.idx(), Call("length", w.cum())), hasOverflowRung),
+		hqAllOf(Eq(w.idx(), Call("length", w.cum())), hasOverflowRung),
 		If(noFiniteBuckets, nan, highestBound),
 		If(firstBucketNonPositive, lowestBound, interp),
 	)
@@ -1043,6 +1043,26 @@ const (
 	// normal float64.
 	float64MinNormal = 0x1p-1022
 )
+
+// hqAllOf renders the conjunction of conds as nested if()s,
+// `if(c1, if(c2, c3, 0), 0)`: true where every cond is, false otherwise, as
+// `c1 AND c2 AND c3` is for the non-nullable conditions the quantile kernels
+// test. The kernels' row-level answers spell their conjunctions this way
+// because ClickHouse's analyzer answers an `and` of comparisons in a
+// projection with its compare-chain pass (optimize_and_compare_chain), which
+// walks the whole query tree beneath the projection: over the stacked ladder
+// stages of a histogram quantile that walk measured about a third of the
+// request's ClickHouse CPU on 26.3 and 26.8, for no comparison it could add.
+// An `and` inside a lambda body does not start the walk, so the kernels'
+// lambdas keep And.
+func hqAllOf(conds ...Frag) Frag {
+	last := len(conds) - 1
+	all := conds[last]
+	for i := last - 1; i >= 0; i-- {
+		all = If(conds[i], all, InlineLit(0))
+	}
+	return all
+}
 
 // hqAlmostEqual renders Prometheus's almost.Equal(a, b, promSmallDeltaTolerance)
 // for two Float64 values: both NaN; or, when either is zero or their
