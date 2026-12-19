@@ -552,7 +552,7 @@ A LogQL pipeline evaluates its stream-selector matchers first, then its MultiSta
 **Blind spots:**
 
 - The property oracle's random generator draws at most one pipeline stage per query (test/property/gen/logql.go's drawLogQLShape single-shapeID switch), so it never exercises a genuine multi-stage composition; this contract's ordering claim rests entirely on the fixed TXTAR fixture set cited below, not on a property sweep.
-- Cerberus's real lowering (lowerPipelineStages) carries per-stage rules materially richer than what this contract or the from-scratch oracle model: the \`| pattern\` dynamic-label gate and its \_\_error\_\_/\_\_error\_details\_\_ skip-ahead special case, and post-fetch-only stages (\`| line\_format\`, \`| decolorize\`) that return a nil SQL predicate and apply in Go after fetch. Neither the property oracle's two-stage-kind dispatch (LineFilterExpr, LabelFmtExpr) nor this contract's cited fixtures exercise that richer rule set as a swept property — only as fixed, pinned cases.
+- Cerberus's real lowering (lowerPipelineStages) carries per-stage rules materially richer than what this contract or the from-scratch oracle model: every stage reads the line and labels the stages before it left, \`| line\_format\` / \`| decolorize\` / \`| unpack\` rewrite that line, and \`| label\_format\` / \`| pattern\` / \`| drop\` / \`| keep\` rewrite the labels and the structured metadata. Neither the property oracle's two-stage-kind dispatch (LineFilterExpr, LabelFmtExpr) nor this contract's cited fixtures exercise that richer rule set as a swept property — only as fixed, pinned cases.
 
 **Complement gaps** (informational — does not change assurance above):
 

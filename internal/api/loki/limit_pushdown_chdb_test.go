@@ -3,24 +3,13 @@
 // chDB-backed correctness proof for cerberus issue #2829 (Loki's `limit`
 // pushed into a real SQL `ORDER BY Timestamp {DESC|ASC} LIMIT N`).
 //
-// Two claims need proving, not asserting, per the issue's own correctness
-// bar:
-//
-//  1. For a pipeline shape [pipelineCanDropRowsInGo] classifies SAFE, SQL
-//     truncating the result set is IDENTICAL to today's decode-everything-
-//     then-Go-clamp path — see TestLimitPushdown_SafeShapes_IdenticalToGoOnlyClamp_ChDB,
-//     which runs the SAME query through the SAME buildRangeData post-
-//     processing pipeline twice — once against a plan with no SQL Limit
-//     (today's shape) and once against the pushed-down plan — and asserts
-//     the two *QueryData results are deeply equal.
-//  2. For the ONE shape it classifies UNSAFE (`| pattern` followed by a
-//     `__error__` / `__error_details__` label filter), naively pushing the
-//     SQL Limit ahead of that stage's Go-only re-filter (see
-//     internal/api/loki/post_process.go's newLabelFilterStep) WOULD have
-//     produced a wrong answer — see
-//     TestLimitPushdown_UnsafeShape_NaivePushdownWouldBeWrong_ChDB, which
-//     builds the naive (unguarded) plan by hand, alongside the actual
-//     shipped plan, and shows they diverge (10 correct streams vs 0).
+// Every pipeline stage runs in the SQL, so for every pipeline shape SQL
+// truncating the result set is IDENTICAL to the decode-everything-then-
+// Go-clamp path — see TestLimitPushdown_SafeShapes_IdenticalToGoOnlyClamp_ChDB,
+// which runs the SAME query through the SAME buildRangeData post-processing
+// pipeline twice — once against a plan with no SQL Limit and once against
+// the pushed-down plan — and asserts the two *QueryData results are deeply
+// equal.
 package loki
 
 import (
@@ -32,7 +21,6 @@ import (
 	"time"
 
 	"github.com/tsouza/cerberus/internal/chclienttest"
-	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/engine"
 	"github.com/tsouza/cerberus/internal/logql"
 	"github.com/tsouza/cerberus/internal/schema"
@@ -108,9 +96,8 @@ func insertRows(n int, start time.Time, attrs func(i int) map[string]string, bod
 // first (LogLineLimit == N) and then running the identical
 // [buildRangeData] post-processing on the smaller row set.
 //
-// Falsifiability: if [pipelineCanDropRowsInGo] under-classified a shape
-// as safe (missed a Go-side row-dropping stage), the two paths would
-// disagree whenever a dropped-and-not-yet-decoded row would have
+// Falsifiability: if a stage could still drop a row after the SQL ran,
+// the two paths would disagree whenever a dropped-and-not-yet-decoded row would have
 // displaced a kept one inside the requested limit — this test's window
 // (200 rows, limit 10) gives that scenario ample room to manifest.
 func TestLimitPushdown_SafeShapes_IdenticalToGoOnlyClamp_ChDB(t *testing.T) {
@@ -213,139 +200,6 @@ func TestLimitPushdown_SafeShapes_IdenticalToGoOnlyClamp_ChDB(t *testing.T) {
 			}
 		})
 	}
-}
-
-// TestLimitPushdown_UnsafeShape_NaivePushdownWouldBeWrong_ChDB is the
-// negative-side proof: it demonstrates that if the `| pattern` +
-// `__error__`-filter shape were NOT excluded from pushdown, cerberus
-// would silently return the wrong log lines.
-//
-// `| pattern` never changes labelsExpr in the lowering (it extracts
-// purely in Go — see internal/logql/lower.go's IsDynamicLabelStage /
-// lowerStage's OpParserTypePattern case), so for
-// `{app="x"} | pattern "<lvl> <_>" | __error__=""` the SQL Filter this
-// PR would wrap a naive Limit(OrderBy(...)) around carries ONLY
-// `app="x"` plus the request window — the `__error__=""` predicate is
-// entirely absent from SQL (internal/logql/lower.go's
-// lowerPipelineStages `continue`-skips it), so the row's real
-// ResourceAttributes `__error__` value (a legitimate Map key like any
-// other — nothing in the OTel-CH schema or the lowering's `Map(String,
-// String)` access reserves it) is the ONLY place that predicate is ever
-// evaluated: internal/api/loki/post_process.go's newLabelFilterStep,
-// Go-side, AFTER SQL has already returned rows.
-//
-// Seed: the 60 most-recent rows carry `__error__="boom"` (should be
-// excluded); the 50 rows before them carry no `__error__` key (absent
-// reads as "", so they pass `__error__=""` and should be kept).
-// direction=backward (Loki's default, most-recent-first), limit=10.
-//
-//   - Correct answer (what the shipped code returns, because
-//     [pipelineCanDropRowsInGo] excludes this shape from pushdown): SQL
-//     returns the full 110-row candidate set, the Go filter drops the 60
-//     "boom" rows, and the clamp takes the top 10 of the remaining 50 —
-//     10 streams.
-//   - Naive answer (what an UNGUARDED pushdown would have returned): SQL
-//     truncates to the 10 most-recent rows BEFORE the Go filter ever
-//     runs — all 10 are "boom" rows — and the Go filter then drops all
-//     10, leaving ZERO. limit=10 in the request, 0 in the naive
-//     response: a silently wrong answer, not merely a perf regression.
-func TestLimitPushdown_UnsafeShape_NaivePushdownWouldBeWrong_ChDB(t *testing.T) {
-	const (
-		errorRows = 60
-		cleanRows = 50
-		limit     = 10
-	)
-	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	end := start.Add(time.Duration(errorRows+cleanRows) * time.Second)
-	s := schema.DefaultOTelLogs()
-
-	attrs := func(i int) map[string]string {
-		// i indexes rows in seed (insertion/timestamp) order, oldest
-		// first: the first cleanRows rows are clean, the last errorRows
-		// (most recent) carry __error__.
-		if i < cleanRows {
-			return map[string]string{"app": "x"}
-		}
-		return map[string]string{"app": "x", "__error__": "boom"}
-	}
-	body := func(i int) string { return fmt.Sprintf("info line-%d", i) }
-
-	ddl := insertRows(errorRows+cleanRows, start, attrs, body)
-	eng := newLimitPushdownEngine(t, ddl)
-
-	const query = `{app="x"} | pattern "<lvl> <_>" | __error__=""`
-	expr, err := logql.ParseExprPermissive(query)
-	if err != nil {
-		t.Fatalf("ParseExprPermissive: %v", err)
-	}
-
-	ctx := context.Background()
-	lang := &logql.Lang{Schema: s, Start: start, End: end, LogLineLimit: limit, LogLineBackward: true}
-
-	// The correct (shipped) path: Lang.Parse itself, exactly as
-	// production runs it. Because this shape is UNSAFE,
-	// logLineLimit leaves the plan un-pushed regardless of
-	// LogLineLimit being set — confirmed structurally by
-	// TestLogLineLimitPushdown_ShapeAndGating in internal/logql; this
-	// assertion is the end-to-end behavioral half of that same claim.
-	resShipped, err := eng.Query(ctx, lang, query)
-	if err != nil {
-		t.Fatalf("Query (shipped path): %v", err)
-	}
-	if len(resShipped.Samples) != errorRows+cleanRows {
-		t.Fatalf("shipped path returned %d rows, want all %d (SQL must NOT have truncated this unsafe shape)", len(resShipped.Samples), errorRows+cleanRows)
-	}
-	dataShipped, err := buildRangeData(expr, resShipped.Samples, start, end, time.Minute, s, limit, directionBackward, false)
-	if err != nil {
-		t.Fatalf("buildRangeData (shipped): %v", err)
-	}
-	gotShipped := countStreamEntries(t, dataShipped)
-	if gotShipped != limit {
-		t.Fatalf("shipped path returned %d entries, want %d (the %d clean rows immediately preceding the %d error rows)", gotShipped, limit, cleanRows, errorRows)
-	}
-
-	// The naive counterexample: build Limit(OrderBy(<the SAME base
-	// Filter LowerAt produces>)) by hand — simulating what this PR would
-	// have shipped WITHOUT the pipelineCanDropRowsInGo guard.
-	basePlan, err := logql.LowerAt(ctx, expr, s, start, end)
-	if err != nil {
-		t.Fatalf("LowerAt (base plan): %v", err)
-	}
-	// The limit goes directly under the log-row projection, the node
-	// ProjectSamples reads, so every value the projection reads is
-	// computed below it.
-	naivePlan, ok := basePlan.(*chplan.Project)
-	if !ok {
-		t.Fatalf("base plan is %T, want the log-row projection", basePlan)
-	}
-	naivePlan.Input = &chplan.Limit{
-		Count: limit,
-		Input: &chplan.OrderBy{
-			Input: naivePlan.Input,
-			Keys: []chplan.OrderKey{
-				{Expr: &chplan.ColumnRef{Name: s.TimestampColumn}, Desc: true},
-			},
-		},
-	}
-	meta := engine.Meta{IsMetric: false, ResponseShape: "loki-streams", Extra: map[string]any{"expr": expr}}
-	resNaive, err := eng.QueryPlan(ctx, lang, naivePlan, meta)
-	if err != nil {
-		t.Fatalf("QueryPlan (naive counterexample): %v", err)
-	}
-	if len(resNaive.Samples) != limit {
-		t.Fatalf("naive plan returned %d rows from SQL, want exactly %d (it must have truncated BEFORE the Go filter runs, or this counterexample doesn't demonstrate anything)", len(resNaive.Samples), limit)
-	}
-	dataNaive, err := buildRangeData(expr, resNaive.Samples, start, end, time.Minute, s, limit, directionBackward, false)
-	if err != nil {
-		t.Fatalf("buildRangeData (naive): %v", err)
-	}
-	gotNaive := countStreamEntries(t, dataNaive)
-
-	if gotNaive != 0 {
-		t.Fatalf("counterexample construction failed to reproduce the bug: naive pushdown returned %d entries, want 0 (all 10 SQL-selected rows should have been __error__=\"boom\" and dropped Go-side)", gotNaive)
-	}
-
-	t.Logf("shipped (correct, gated off): %d entries; naive (unguarded pushdown): %d entries — request limit was %d", gotShipped, gotNaive, limit)
 }
 
 // countStreamEntries sums the entry count across every stream in a

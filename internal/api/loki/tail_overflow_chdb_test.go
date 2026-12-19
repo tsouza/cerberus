@@ -47,16 +47,20 @@ import (
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
-// tailOverflowLogsDDL is the minimal otel_logs projection the tail query
-// touches: Timestamp (poll-window bound + ORDER BY), Body (the line),
-// and ResourceAttributes (the `{job="api"}` stream-selector target).
-// Engine = Memory: the tail poll is a straight SELECT ... WHERE
-// Timestamp BETWEEN ... ORDER BY Timestamp LIMIT n, no MergeTree
-// features involved.
+// tailOverflowLogsDDL is the otel_logs layout the tail query reads: the
+// log query path's columns — Timestamp (poll-window bound + ORDER BY),
+// Body (the line), ResourceAttributes (the `{job="api"}` stream-selector
+// target), and the severity and structured-metadata columns the synthesized
+// detected_level reads. Engine = Memory: the tail poll is a straight
+// SELECT ... WHERE Timestamp in the window ORDER BY Timestamp LIMIT n, no
+// MergeTree features involved.
 const tailOverflowLogsDDL = `CREATE TABLE otel_logs (
     Timestamp DateTime64(9),
     Body String,
-    ResourceAttributes Map(String, String)
+    SeverityText LowCardinality(String) DEFAULT '',
+    SeverityNumber UInt8 DEFAULT 0,
+    ResourceAttributes Map(String, String),
+    LogAttributes Map(String, String)
 ) ENGINE = Memory;`
 
 // TestTail_ChDB_OverflowRowsNotDropped is the chDB-backed sibling of

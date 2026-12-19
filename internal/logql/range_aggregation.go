@@ -110,10 +110,10 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 		identityBase, errorBypassLabels = unwrapSeriesIdentity(e, labelsExpr, unwrapHasErrorMarks)
 	}
 	// `| drop` / `| keep` narrow the series identity before it becomes a
-	// grouping key. On a log query the same projection runs post-fetch in
-	// Go; on a metric query it has to happen here, or two streams that
-	// differ only in a dropped label stay separate groups and the caller
-	// gets a split matrix Loki would have merged (issue #1491).
+	// grouping key: the pipeline applied them to the labels map, but the
+	// identity is the raw stream-label column, and two streams that differ
+	// only in a dropped label must not stay separate groups — the caller
+	// would get a split matrix Loki merges (issue #1491).
 	identityBase = narrowIdentityByProjection(identityBase, e.Left.Left)
 
 	// The same projection also applies to the synthesized

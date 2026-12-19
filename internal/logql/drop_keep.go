@@ -16,17 +16,15 @@ const (
 // narrowIdentityByProjection applies a pipeline's `| drop` / `| keep`
 // stages to a SERIES-IDENTITY map expression, in pipeline order.
 //
-// For a log query the projection is post-fetch: the API handler's
-// [newLabelProjectionStep] rewrites the label map of each returned row
-// and the SQL is unaffected. For a METRIC query that is not enough —
-// the identity map is also the RangeWindow's grouping key, so a `| drop`
-// that erases the only label distinguishing two streams has to erase it
-// BEFORE the group-by, or ClickHouse aggregates the streams separately
-// and the caller gets two series where Loki returns one (issue #1491).
-//
-// The semantics mirror [newLabelProjectionStep] exactly — same rules,
-// expressed as a ClickHouse `mapFilter` predicate instead of a Go map
-// mutation:
+// The pipeline lowering applies the stages to the labels map in order
+// ([lowerDropLabels] / [lowerKeepLabels]); a METRIC query's series
+// identity is the raw stream-label column, not that map, so the same
+// projection is applied to it here — the identity map is also the
+// RangeWindow's grouping key, so a `| drop` that erases the only label
+// distinguishing two streams has to erase it BEFORE the group-by, or
+// ClickHouse aggregates the streams separately and the caller gets two
+// series where Loki returns one (issue #1491). The rules, as a ClickHouse
+// `mapFilter` predicate:
 //
 //   - `| drop`: a bare entry removes the named key; a matcher entry
 //     (`| drop x="v"`) removes it only when the value also matches.
@@ -81,11 +79,12 @@ func narrowIdentityByProjection(identity chplan.Expr, sel syntax.LogSelectorExpr
 // expression, so the predicate and the retained value are independent
 // trees (no shared node aliased into two positions of the plan).
 //
-// The three outcomes mirror [newLabelProjectionStep]'s Go-side rules:
+// The three outcomes:
 //
 //   - nil — the pipeline removes the key on EVERY row: a bare
-//     `| drop <key>`, or a non-empty `| keep` list no entry of which
-//     can ever match the key.
+//     `| drop <key>`, a non-empty `| keep` list no entry of which can
+//     ever match the key, or a `| label_format` that writes the key or
+//     renames it away.
 //   - `newValue()` — no stage touches the key.
 //   - `if(<survives>, newValue(), ”)` — value-matcher entries
 //     (`| drop detected_level="info"`, `| keep detected_level=~"e.*"`)
@@ -116,6 +115,15 @@ func projectSyntheticLabelValue(expr syntax.Expr, key string, newValue func() ch
 					Fn:   chplan.FnNot,
 					Args: []chplan.Expr{syntheticValueMatches(e, newValue())},
 				})
+			}
+		case *syntax.LabelFmtExpr:
+			// A `| label_format` that writes the key, or renames it to
+			// another name, leaves the synthetic value behind: the labels
+			// map carries whatever the stage wrote.
+			for _, f := range st.Formats {
+				if f.Name == key || (f.Rename && f.Value == key) {
+					return nil
+				}
 			}
 		case *syntax.KeepLabelsExpr:
 			entries := st.Matchers()
@@ -261,7 +269,7 @@ func keyEquals(name string) chplan.Expr {
 }
 
 // specialLabelKeyPredicate matches the reserved error labels `| keep`
-// always retains, mirroring the Go-side `isSpecialLabel`.
+// always retains.
 func specialLabelKeyPredicate() chplan.Expr {
 	return &chplan.InList{
 		Left: &chplan.BareIdent{Name: projectionKeyParam},

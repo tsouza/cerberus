@@ -313,14 +313,13 @@ func lowerWithCtx(ctx context.Context, expr syntax.Expr, s schema.Logs, lc lower
 // logLineLimit returns the `ORDER BY Timestamp {DESC|ASC} LIMIT N` — a
 // Limit over an OrderBy, inputs unset — that [lowerLogQuery] places over
 // the filtered rows of sel, a Loki log-LINE query (a bare stream selector
-// or a pipeline) whose pipeline stages are proven incapable of dropping a
-// row in Go after the SQL executes (see [pipelineCanDropRowsInGo]),
-// letting ClickHouse itself truncate the result set instead of cerberus
+// or a pipeline, every stage of which runs in the SQL), letting
+// ClickHouse itself truncate the result set instead of cerberus
 // decoding and discarding every row in the window. This is what makes the
 // shape eligible for query_plan_optimize_lazy_materialization
 // (internal/engine's EligibleForLazyMaterialization walks for exactly this
-// Limit(OrderBy(...)) shape) — cerberus issue #2829. It returns nil for
-// every other shape, and the rows go unlimited.
+// Limit(OrderBy(...)) shape) — cerberus issue #2829. It returns nil when
+// the request carries no limit, and the rows go unlimited.
 //
 // Only the top-level log query of a lowering is limited: lc.logLineWindow
 // is set by [lowerWithCtx] alone, and only for a query that returns log
@@ -332,11 +331,9 @@ func lowerWithCtx(ctx context.Context, expr syntax.Expr, s schema.Logs, lc lower
 //
 // This is a strictly ADDITIVE fast path: internal/api/loki/handler.go's
 // clampLogRows keeps sorting + truncating every decoded row exactly as it
-// always has, on whatever rows come back (the whole window for an unsafe
-// or LogLineLimit<=0 shape, or the SQL-truncated top-N for an eligible
-// one) — so an unproven or unsafe pipeline shape simply returns every
-// row of the window unsorted, never a wrong row set.
-func logLineLimit(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (*chplan.OrderBy, *chplan.Limit) {
+// always has, on whatever rows come back (the whole window when
+// LogLineLimit<=0, or the SQL-truncated top-N otherwise).
+func logLineLimit(s schema.Logs, lc lowerCtx) (*chplan.OrderBy, *chplan.Limit) {
 	if lc.LogLineLimit <= 0 || !lc.logLineWindow {
 		return nil, nil
 	}
@@ -400,9 +397,9 @@ func lowerMatchers(e *syntax.MatchersExpr, s schema.Logs, lc lowerCtx) chplan.No
 // stream-selector label, Loki appends this suffix to the extracted
 // key so the stream label wins on collision and the extracted value
 // is still reachable under the suffixed name. Cerberus mirrors that
-// disambiguation contract on the SQL side (see [logfmtMergeLabels]
-// + [logfmtExpressionMergeLabels]) and on the Go-side
-// post-processing path (`internal/api/loki/post_process.go`).
+// disambiguation contract for every parser stage (see
+// [logfmtMergeLabels], [logfmtExpressionMergeLabels] and
+// [patternLabels]).
 const duplicateSuffix = "_extracted"
 
 // logfmtMergeLabels wraps the current labelsExpr with a

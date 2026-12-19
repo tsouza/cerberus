@@ -215,6 +215,20 @@ func labelValueOf(row pipelineRow, lc lowerCtx, name string) chplan.Expr {
 	return structuredOrStreamLookupOnMap(row.s, row.labels, name)
 }
 
+// labelPresenceOf reports whether label name exists for row, with the
+// coverage of [labelValueOf]: the synthesized detected_level exists when
+// the row's level is not empty.
+func labelPresenceOf(row pipelineRow, lc lowerCtx, name string) chplan.Expr {
+	present := labelPresenceOnMap(row.s, row.labels, name)
+	if isDetectedLevelLabel(name) && lc.row.level != nil {
+		return &chplan.Binary{
+			Op: chplan.OpOr, Left: present,
+			Right: &chplan.Binary{Op: chplan.OpNe, Left: chplan.CloneExpr(lc.row.level), Right: &chplan.LitString{V: ""}},
+		}
+	}
+	return present
+}
+
 // templateRowOf is what a template reads from row.
 func templateRowOf(row pipelineRow, lc lowerCtx) templateRow {
 	return templateRow{
@@ -234,12 +248,6 @@ func decolorizeExpr(line chplan.Expr) chplan.Expr {
 	return fnCall(chplan.FnRegexReplaceAll, chplan.CloneExpr(line), &chplan.LitString{V: ansiEscapePattern}, &chplan.LitString{V: ""})
 }
 
-// keyParam / valueParam are the parameters of a map lambda.
-const (
-	mapKeyParam   = "k"
-	mapValueParam = "v"
-)
-
 // keyIsLabel is the predicate, over a map lambda's key, that the key is
 // label name: the name itself or one of the dotted OTel spellings a
 // structured-metadata or stream key of that label can be stored under
@@ -251,7 +259,7 @@ func keyIsLabel(name string) chplan.Expr {
 	}
 	var out chplan.Expr
 	for _, c := range candidates {
-		eq := &chplan.Binary{Op: chplan.OpEq, Left: &chplan.BareIdent{Name: mapKeyParam}, Right: &chplan.LitString{V: c}}
+		eq := &chplan.Binary{Op: chplan.OpEq, Left: &chplan.BareIdent{Name: projectionKeyParam}, Right: &chplan.LitString{V: c}}
 		if out == nil {
 			out = eq
 			continue
@@ -265,7 +273,7 @@ func keyIsLabel(name string) chplan.Expr {
 // the lambda's key and value parameters.
 func mapWithout(m, drop chplan.Expr) chplan.Expr {
 	return fnCall(chplan.FnMapFilter,
-		&chplan.Lambda{Params: []string{mapKeyParam, mapValueParam}, Body: notExpr(drop)},
+		&chplan.Lambda{Params: []string{projectionKeyParam, projectionValueParam}, Body: notExpr(drop)},
 		chplan.CloneExpr(m))
 }
 
@@ -287,14 +295,14 @@ func lowerLabelFormat(formats []syntax.LabelFmt, row pipelineRow, lc lowerCtx, d
 	for j, f := range formats {
 		var labels, removed chplan.Expr
 		if f.Rename {
-			found := labelPresenceOnMap(cur.s, cur.labels, f.Value)
+			found := labelPresenceOf(cur, lc, f.Value)
 			value := labelValueOf(cur, lc, f.Value)
 			set := fnCall(chplan.FnIf, found,
 				fnCall(chplan.FnMap, &chplan.LitString{V: f.Name}, value),
 				emptyLabelMap())
 			// Set, then delete the source: `label_format a=a` deletes a.
 			labels = mapWithout(fnCall(chplan.FnMapUpdate, chplan.CloneExpr(cur.labels), set),
-				&chplan.Binary{Op: chplan.OpEq, Left: &chplan.BareIdent{Name: mapKeyParam}, Right: &chplan.LitString{V: f.Value}})
+				&chplan.Binary{Op: chplan.OpEq, Left: &chplan.BareIdent{Name: projectionKeyParam}, Right: &chplan.LitString{V: f.Value}})
 			removed = &chplan.Binary{
 				Op:    chplan.OpOr,
 				Left:  keyIsLabel(f.Value),
@@ -346,16 +354,6 @@ func validateLabelFormats(formats []syntax.LabelFmt) error {
 	return nil
 }
 
-// isProjectionSpecialLabel is the reserved error-label family `| keep`
-// always retains.
-func isProjectionSpecialLabel(name string) bool {
-	switch name {
-	case syntax.ErrorLabel, syntax.ErrorDetailsLabel, syntax.PreserveErrorLabel:
-		return true
-	}
-	return false
-}
-
 // lowerDropLabels lowers `| drop`: a bare name deletes the label; a
 // matcher deletes it when the label's value — read with the usual
 // precedence — matches. The deletion reaches the structured metadata too.
@@ -401,7 +399,7 @@ func lowerKeepLabels(entries []syntax.NamedLabelMatcher, row pipelineRow) stageR
 		keep = orExpr(keep, &chplan.Binary{
 			Op:    chplan.OpAnd,
 			Left:  keyIsLabel(e.Matcher.Name),
-			Right: syntheticValueMatches(e, &chplan.BareIdent{Name: mapValueParam}),
+			Right: syntheticValueMatches(e, &chplan.BareIdent{Name: projectionValueParam}),
 		})
 	}
 	labels := mapWithout(row.labels, notExpr(&chplan.Binary{Op: chplan.OpOr, Left: specialLabelKeyPredicate(), Right: keep}))
@@ -546,6 +544,6 @@ func patternLabels(row pipelineRow, names []string, captures chplan.Expr) chplan
 	reached := fnCall(chplan.FnMapFromArrays,
 		fnCall(chplan.FnArraySlice, fnCall(chplan.FnArray, keys...), &chplan.LitInt{V: 1}, fnCall(chplan.FnLength, chplan.CloneExpr(captures))),
 		chplan.CloneExpr(captures))
-	named := mapWithout(reached, &chplan.Binary{Op: chplan.OpEq, Left: &chplan.BareIdent{Name: mapKeyParam}, Right: &chplan.LitString{V: patternUnnamed}})
+	named := mapWithout(reached, &chplan.Binary{Op: chplan.OpEq, Left: &chplan.BareIdent{Name: projectionKeyParam}, Right: &chplan.LitString{V: patternUnnamed}})
 	return fnCall(chplan.FnMapUpdate, chplan.CloneExpr(row.labels), named)
 }

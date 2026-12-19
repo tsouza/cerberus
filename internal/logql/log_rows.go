@@ -116,7 +116,7 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 		}
 		projections = append(projections, chplan.Projection{Expr: structuredMetadataExpr(metadata), Alias: logMetadataCol})
 	}
-	order, limit := logLineLimit(sel, s, lc)
+	order, limit := logLineLimit(s, lc)
 	rows.hoist(logMapColumns(s), order, limit)
 	out := &chplan.Project{
 		Roles:       logSampleRoles(),
