@@ -30,17 +30,21 @@
 //                 report (comment mode; optional).
 //
 // Exit codes: always 0. The gate reports and never fails a run: a leg that
-// wrote no report is named in the comment, and a refused comment is a notice.
+// wrote no report, and a report that cannot be read, are named in the
+// comment; a refused comment, and any other failure to render, is a notice.
 
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { appendStepSummary, notice } from './lib/gh.mjs';
 import { DEFAULT_API_BASE, NOT_FOUND_THROW, ghJSON, ghPaginate, issueNumber } from './lib/gh-api.mjs';
 
-// COMMENT_MARKER identifies the gate's comment among a pull request's.
+// COMMENT_MARKER identifies the gate's comment among a pull request's, and
+// COMMENT_AUTHOR the account that posts it (the workflow's GITHUB_TOKEN):
+// a comment carrying the marker from anyone else is not the gate's to edit.
 export const COMMENT_MARKER = '<!-- latency-gate -->';
+export const COMMENT_AUTHOR = 'github-actions[bot]';
 
 // VERDICT_ORDER lists the verdicts worst first, as the tables sort them.
 export const VERDICT_ORDER = [
@@ -59,38 +63,64 @@ export const VERDICT_ORDER = [
 // CHANGE_VERDICTS are the verdicts the comment lists shape by shape.
 const CHANGE_VERDICTS = new Set(['new refusal', 'refusal changed', 'new work', 'regressed', 'refusal lifted', 'improved']);
 
-// movedPastItsNoise reports whether an unstable shape's CPU or memory change
-// still passes both its own threshold and the floor: not judged, but listed,
-// so a large change on a noisy shape is in front of the reader.
-export function movedPastItsNoise(report, shape) {
-  const bar = (j) => Math.max(Math.log1p(j.threshold), Math.log1p(report.rule.floor));
-  return [shape.cpu, shape.memory].some(
-    (j) => j.verdict !== 'unjudged' && Math.abs(Math.log1p(j.change)) > bar(j),
-  );
-}
-
-// listed is whether the comment lists a shape row by row.
-function listed(report, shape) {
-  return CHANGE_VERDICTS.has(shape.verdict) || (shape.verdict === 'unstable' && movedPastItsNoise(report, shape));
+// listed is whether the comment lists a shape row by row: a change verdict,
+// or an unstable shape whose CPU or memory change the Go report marks past
+// both its threshold and the floor (past_bar), so a large change on a noisy
+// shape is in front of the reader.
+export function listed(_report, shape) {
+  return CHANGE_VERDICTS.has(shape.verdict) || (shape.verdict === 'unstable' && (shape.cpu.past_bar || shape.memory.past_bar));
 }
 
 // COMMENT_ROW_LIMIT caps the comment's table; the step summary lists every
 // row, and the run's artifacts carry every report.
 export const COMMENT_ROW_LIMIT = 60;
 
-// readFiles reads one report file, or every *.json file under a directory. A
-// path that does not exist holds no report. The file is read without a prior
-// existence or type check, so nothing can change between a check and the read.
-function readFiles(path) {
+// validReport is whether a parsed file has the shape of a gate report
+// (report.go) as far as this script reads it.
+function validReport(r) {
+  const judgment = (j) => j !== null && typeof j === 'object' && typeof j.verdict === 'string';
+  const side = (s) => s !== null && typeof s === 'object' && typeof s.refused === 'boolean';
+  return (
+    r !== null &&
+    typeof r === 'object' &&
+    typeof r.clickhouse === 'string' &&
+    r.rule !== null &&
+    typeof r.rule === 'object' &&
+    typeof r.rule.floor === 'number' &&
+    typeof r.rule.unstable_cutoff === 'number' &&
+    Array.isArray(r.shapes) &&
+    r.shapes.every(
+      (s) => typeof s?.id === 'string' && typeof s.verdict === 'string' && judgment(s.cpu) && judgment(s.memory) && side(s.base) && side(s.head),
+    )
+  );
+}
+
+// readFiles reads one report file, or every *.json file under a directory,
+// into legs and the files that are not a readable report (malformed, with
+// the reason). A path that does not exist holds no report. The file is read
+// without a prior existence or type check, so nothing can change between a
+// check and the read.
+export function readFiles(path, out = { legs: [], malformed: [] }) {
+  let text;
   try {
-    return [JSON.parse(readFileSync(path, 'utf8'))];
+    text = readFileSync(path, 'utf8');
   } catch (err) {
-    if (err.code === 'ENOENT') return [];
-    if (err.code !== 'EISDIR') throw err;
+    if (err.code === 'ENOENT') return out;
+    if (err.code !== 'EISDIR') {
+      out.malformed.push({ path, reason: err.message });
+      return out;
+    }
+    for (const entry of readdirSync(path, { recursive: true })) {
+      if (String(entry).endsWith('.json')) readFiles(join(path, String(entry)), out);
+    }
+    return out;
   }
-  const out = [];
-  for (const entry of readdirSync(path, { recursive: true })) {
-    if (String(entry).endsWith('.json')) out.push(...readFiles(join(path, String(entry))));
+  try {
+    const report = JSON.parse(text);
+    if (validReport(report)) out.legs.push(report);
+    else out.malformed.push({ path, reason: 'not a latency gate report' });
+  } catch (err) {
+    out.malformed.push({ path, reason: err.message });
   }
   return out;
 }
@@ -135,10 +165,12 @@ export function missingLegs(plan, reports) {
     .map((leg) => `ClickHouse ${leg.clickhouse} slice ${leg.shard} of ${leg.shards}`);
 }
 
-// gaps is the note on what the reports do not cover: legs that wrote no
-// report, and shapes a leg left unmeasured at its deadline.
-export function gaps(plan, reports) {
-  const lines = missingLegs(plan, reports).map((leg) => `- ${leg}: no report, so none of its shapes is judged.`);
+// gaps is the note on what the reports do not cover: report files that could
+// not be read, legs that wrote no report, and shapes a leg left unmeasured at
+// its deadline.
+export function gaps(plan, reports, malformed = []) {
+  const lines = malformed.map(({ path, reason }) => `- \`${basename(path)}\`: not a readable report (${reason}), so none of its shapes is judged.`);
+  lines.push(...missingLegs(plan, reports).map((leg) => `- ${leg}: no report, so none of its shapes is judged.`));
   for (const r of reports) {
     if ((r.unmeasured ?? []).length > 0) {
       lines.push(`- ClickHouse ${r.clickhouse}: ${r.unmeasured.length} shapes unmeasured at the leg's deadline (${r.unmeasured.slice(0, GAP_SHAPE_LIMIT).map((id) => `\`${id}\``).join(', ')}${r.unmeasured.length > GAP_SHAPE_LIMIT ? ', …' : ''}).`);
@@ -150,15 +182,23 @@ export function gaps(plan, reports) {
 // GAP_SHAPE_LIMIT is how many unmeasured shapes a gap line names.
 const GAP_SHAPE_LIMIT = 10;
 
-// readReports reads every leg's report under path and joins them by server.
+// readReports reads every leg's report under path and joins them by server,
+// with the files that are not a readable report.
 export function readReports(path) {
-  return joinReports(readFiles(path));
+  const { legs, malformed } = readFiles(path);
+  return { reports: joinReports(legs), malformed };
 }
 
 function compareLines(a, b) {
   const [am, an] = a.split('.').map(Number);
   const [bm, bn] = b.split('.').map(Number);
   return am - bm || an - bn;
+}
+
+// rate renders a rule's relative value as a percentage at the precision it
+// is committed with: 0.098 is 9.8%, 0.0664 is 6.64%.
+export function rate(x) {
+  return `${Number((100 * x).toFixed(4))}%`;
 }
 
 function pct(x) {
@@ -230,17 +270,19 @@ function header(reports) {
   return (
     `Base \`${r.base.ref}\` (${short(r.base.sha)}) against head \`${r.head.ref}\` (${short(r.head.sha)}), ` +
     `${r.pairs} interleaved pairs per shape after ${r.warmup} warm-up. A change counts above both its ` +
-    `bootstrap threshold and the ${(100 * r.rule.floor).toFixed(0)}% floor; a threshold above ` +
-    `${(100 * r.rule.unstable_cutoff).toFixed(0)}% is unstable and not judged. Report only: no verdict fails ` +
+    `bootstrap threshold and the ${rate(r.rule.floor)} floor; a threshold above ` +
+    `${rate(r.rule.unstable_cutoff)} is unstable and not judged. Report only: no verdict fails ` +
     'the run.\n\n'
   );
 }
 
 // renderSummary is the step summary: counts and every shape not unchanged.
-export function renderSummary(reports, plan) {
-  if (reports.length === 0) return '## Latency gate\n\nNo report was written: the measurement did not finish.\n';
+export function renderSummary(reports, plan, malformed = []) {
+  if (reports.length === 0) {
+    return '## Latency gate\n\nNo report was written: the measurement did not finish.\n\n' + gaps(plan, reports, malformed);
+  }
   const rows = rowsWhere(reports, (_, s) => s.verdict !== 'unchanged');
-  let out = '## Latency gate\n\n' + header(reports) + verdictCounts(reports) + '\n' + gaps(plan, reports);
+  let out = '## Latency gate\n\n' + header(reports) + verdictCounts(reports) + '\n' + gaps(plan, reports, malformed);
   if (rows.length > 0) {
     out += TABLE_HEADER + rows.map(({ report, shape }) => '| ' + shapeRow(report, shape).join(' | ') + ' |').join('\n') + '\n';
   }
@@ -249,12 +291,12 @@ export function renderSummary(reports, plan) {
 
 // renderComment is the pull request comment: counts and every changed shape,
 // up to COMMENT_ROW_LIMIT rows.
-export function renderComment(reports, runUrl, plan) {
+export function renderComment(reports, runUrl, plan, malformed = []) {
   let out = COMMENT_MARKER + '\n## Latency gate\n\n';
   if (reports.length === 0) {
-    return out + `No report was written: the measurement did not finish ([run](${runUrl})).\n`;
+    return out + `No report was written: the measurement did not finish ([run](${runUrl})).\n\n` + gaps(plan, reports, malformed);
   }
-  out += header(reports) + verdictCounts(reports) + '\n' + gaps(plan, reports);
+  out += header(reports) + verdictCounts(reports) + '\n' + gaps(plan, reports, malformed);
   const rows = rowsWhere(reports, listed);
   if (rows.length === 0) {
     out += 'No measured shape changed beyond its threshold and the floor.\n';
@@ -282,7 +324,9 @@ export async function postComment({ repo, number, token, body, fetchImpl = globa
     what: 'list the pull request comments',
     fetchImpl,
   });
-  const ours = comments.find((c) => typeof c.body === 'string' && c.body.startsWith(COMMENT_MARKER));
+  const ours = comments.find(
+    (c) => c.user?.login === COMMENT_AUTHOR && typeof c.body === 'string' && c.body.startsWith(COMMENT_MARKER),
+  );
   const init = { method: ours ? 'PATCH' : 'POST', body: JSON.stringify({ body }) };
   const url = ours ? `${issues}/comments/${ours.id}` : `${issues}/${issueNumber(number)}/comments`;
   await ghJSON(url, { token, what: 'post the latency gate comment', notFound: NOT_FOUND_THROW, init, fetchImpl });
@@ -299,22 +343,34 @@ function writeJoined(reports, dir) {
   }
 }
 
-async function main() {
-  const reports = readReports(process.env.REPORTS ?? '');
-  const plan = process.env.PLAN ? JSON.parse(process.env.PLAN) : undefined;
-  if (process.env.MERGED_DIR) writeJoined(reports, process.env.MERGED_DIR);
-  if (process.env.MODE === 'summary') {
-    appendStepSummary(renderSummary(reports, plan));
+// readPlan parses PLAN; a plan that does not parse is reported as malformed
+// input and treated as absent.
+function readPlan(text, malformed) {
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    malformed.push({ path: 'PLAN', reason: err.message });
+    return undefined;
+  }
+}
+
+export async function main(env = process.env) {
+  const { reports, malformed } = readReports(env.REPORTS ?? '');
+  const plan = readPlan(env.PLAN, malformed);
+  if (env.MERGED_DIR) writeJoined(reports, env.MERGED_DIR);
+  if (env.MODE === 'summary') {
+    appendStepSummary(renderSummary(reports, plan, malformed));
     return;
   }
-  const body = renderComment(reports, process.env.RUN_URL ?? '', plan);
-  const number = process.env.PR_NUMBER ?? '';
+  const body = renderComment(reports, env.RUN_URL ?? '', plan, malformed);
+  const number = env.PR_NUMBER ?? '';
   if (number === '') {
     appendStepSummary(body);
     return;
   }
   try {
-    const how = await postComment({ repo: process.env.REPO, number, token: process.env.GITHUB_TOKEN, body });
+    const how = await postComment({ repo: env.REPO, number, token: env.GITHUB_TOKEN, body });
     notice(`latency gate comment ${how} on #${number}`);
   } catch (err) {
     notice(`the latency gate comment was not posted (${err.message}); the summary carries it`);
@@ -323,5 +379,10 @@ async function main() {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  await main();
+  try {
+    await main();
+  } catch (err) {
+    notice(`the latency gate's reports could not be rendered (${err.message})`);
+  }
+  process.exit(0);
 }

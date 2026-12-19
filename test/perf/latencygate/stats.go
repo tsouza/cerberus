@@ -57,6 +57,12 @@ type Judgment struct {
 	// scale.
 	Threshold float64 `json:"threshold"`
 	Verdict   string  `json:"verdict"`
+	// PastBar is whether the change, either way, passes both the threshold
+	// and the rule's floor. It is set for an unstable metric too, whose
+	// verdict does not say so: the report lists an unstable shape that moved
+	// past both, so a large change on a noisy shape is in front of the
+	// reader.
+	PastBar bool `json:"past_bar"`
 }
 
 // Judge reads one metric's timed pairs. base[i] and head[i] are the i-th
@@ -83,24 +89,29 @@ func Judge(base, head []float64, seed string, rule Rule) Judgment {
 	j.Change = math.Expm1(change)
 	j.Threshold = math.Expm1(threshold)
 	j.Verdict = rule.verdict(change, threshold)
+	j.PastBar = rule.pastBar(change, threshold)
 	return j
 }
 
 // verdict applies the rule to a change and its threshold, both on the log
 // scale.
 func (r Rule) verdict(change, threshold float64) string {
-	if threshold > math.Log1p(r.UnstableCutoff) {
-		return VerdictUnstable
-	}
-	bar := max(threshold, math.Log1p(r.Floor))
 	switch {
-	case change > bar:
-		return VerdictRegressed
-	case change < -bar:
-		return VerdictImproved
-	default:
+	case threshold > math.Log1p(r.UnstableCutoff):
+		return VerdictUnstable
+	case !r.pastBar(change, threshold):
 		return VerdictUnchanged
+	case change > 0:
+		return VerdictRegressed
+	default:
+		return VerdictImproved
 	}
+}
+
+// pastBar reports whether a change passes its bar, the larger of its
+// threshold and the floor, either way; both on the log scale.
+func (r Rule) pastBar(change, threshold float64) bool {
+	return math.Abs(change) > max(threshold, math.Log1p(r.Floor))
 }
 
 // bootstrapThreshold is the bootstrapQuantile quantile of |median| over

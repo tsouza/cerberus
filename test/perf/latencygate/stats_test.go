@@ -129,3 +129,28 @@ func TestJudge_WorkWhereTheBaseHadNoneIsNewWork(t *testing.T) {
 		t.Fatalf("the head charging none: %+v, want unjudged", j)
 	}
 }
+
+// TestJudge_PastBarIsSetForAnUnstableShapeThatMovedPastBoth pins the field
+// the report script lists an unstable shape by: the verdict alone cannot
+// say whether a noisy shape's change passed its threshold and the floor.
+func TestJudge_PastBarIsSetForAnUnstableShapeThatMovedPastBoth(t *testing.T) {
+	// Pairs swinging around a 2x median: unstable, but far past both bars.
+	swinging := []float64{1.2, 3.2, 1.4, 3.0, 2.0, 2.0, 1.3, 3.1}
+	if j := Judge(quiet, scaled(quiet, swinging), "moved", testRule); j.Verdict != VerdictUnstable || !j.PastBar {
+		t.Fatalf("a noisy 2x: %+v, want unstable and past its bar", j)
+	}
+	noisy := []float64{0.6, 1.6, 0.7, 1.5, 0.6, 1.6, 0.65, 1.55}
+	if j := Judge(quiet, scaled(quiet, noisy), "noisy", testRule); j.Verdict != VerdictUnstable || j.PastBar {
+		t.Fatalf("noise around no change: %+v, want unstable and not past its bar", j)
+	}
+	small := make([]float64, len(steady))
+	for i, f := range steady {
+		small[i] = 1.05 * f
+	}
+	if j := Judge(quiet, scaled(quiet, small), "small", testRule); j.PastBar {
+		t.Fatalf("a steady +5%% under a 10%% floor: %+v, want not past its bar", j)
+	}
+	if j := Judge(quiet, scaled(quiet, []float64{1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5}), "up", testRule); j.Verdict != VerdictRegressed || !j.PastBar {
+		t.Fatalf("a steady 1.5x: %+v, want regressed and past its bar", j)
+	}
+}

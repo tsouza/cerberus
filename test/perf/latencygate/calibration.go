@@ -207,7 +207,8 @@ func Verdicts(reports []Report, rule Rule) map[string]int {
 // rejudge applies rule to a judgment's own change and threshold.
 func rejudge(j Judgment, rule Rule) Judgment {
 	if j.Verdict != VerdictUnjudged {
-		j.Verdict = rule.verdict(math.Log1p(j.Change), math.Log1p(j.Threshold))
+		change, threshold := math.Log1p(j.Change), math.Log1p(j.Threshold)
+		j.Verdict, j.PastBar = rule.verdict(change, threshold), rule.pastBar(change, threshold)
 	}
 	return j
 }

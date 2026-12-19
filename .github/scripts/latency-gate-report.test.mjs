@@ -1,20 +1,37 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
+  COMMENT_AUTHOR,
   COMMENT_MARKER,
   COMMENT_ROW_LIMIT,
   VERDICT_ORDER,
   gaps,
   joinReports,
+  listed,
   missingLegs,
-  movedPastItsNoise,
   postComment,
+  rate,
+  readReports,
   renderComment,
   renderSummary,
   verdictCounts,
 } from './latency-gate-report.mjs';
 
-const judged = (verdict, change) => ({ base_median: 100, head_median: 100 * (1 + change), change, threshold: 0.03, verdict });
+const SCRIPT = fileURLToPath(new URL('./latency-gate-report.mjs', import.meta.url));
+
+const judged = (verdict, change, pastBar = verdict === 'regressed' || verdict === 'improved') => ({
+  base_median: 100,
+  head_median: 100 * (1 + change),
+  change,
+  threshold: 0.03,
+  verdict,
+  past_bar: pastBar,
+});
 const side = (over = {}) => ({ status: 200, refused: false, statements: 1, cpu_us: 1000, peak_bytes: 1048576, read_rows: 10, read_bytes: 100, wall_ms: 5, ...over });
 
 function shape(id, verdict, over = {}) {
@@ -105,7 +122,13 @@ test('the comment is edited in place when an earlier run left one', async () => 
   const fetchImpl = async (url, init = {}) => {
     requests.push(`${init.method ?? 'GET'} ${url}`);
     if (url.includes('/issues/7/comments?')) {
-      return new Response(JSON.stringify([{ id: 1, body: 'other' }, { id: 42, body: `${COMMENT_MARKER}\nold` }]), { status: 200 });
+      return new Response(
+        JSON.stringify([
+          { id: 1, body: 'other', user: { login: COMMENT_AUTHOR } },
+          { id: 42, body: `${COMMENT_MARKER}\nold`, user: { login: COMMENT_AUTHOR } },
+        ]),
+        { status: 200 },
+      );
     }
     return new Response(JSON.stringify({}), { status: 200 });
   };
@@ -140,13 +163,65 @@ test('a leg that wrote no report and a leg that ran out of time are both named',
   assert.equal(gaps({ include: [{ clickhouse: '26.8', shard: 2, shards: 2 }] }, reports.slice(1)), '');
 });
 
-test('an unstable shape is listed when its change passes its threshold and the floor', () => {
-  const report = leg('26.8', []);
-  const noisy = (change) => shape('n', 'unstable', { cpu: { ...judged('unstable', change), threshold: 0.3 } });
-  assert.equal(movedPastItsNoise(report, noisy(2.6)), true);
-  assert.equal(movedPastItsNoise(report, noisy(0.2)), false);
-  const joined = joinReports([{ ...report, shapes: [noisy(2.6), shape('quiet', 'unstable', { cpu: { ...judged('unstable', 0.01), threshold: 0.3 } })] }]);
+test('an unstable shape is listed when the report marks its change past its bar', () => {
+  const noisy = (pastBar) => shape('n', 'unstable', { cpu: { ...judged('unstable', 2.6, pastBar), threshold: 0.3 } });
+  assert.equal(listed(undefined, noisy(true)), true);
+  assert.equal(listed(undefined, noisy(false)), false);
+  const joined = joinReports([
+    leg('26.8', [noisy(true), shape('quiet', 'unstable', { memory: { ...judged('unstable', 0.5, false), threshold: 0.6 } })]),
+  ]);
   const comment = renderComment(joined, 'u');
   assert.match(comment, /`n`/);
   assert.doesNotMatch(comment, /`quiet`/);
+});
+
+test("the header renders the rule's committed values, not rounded ones", () => {
+  assert.equal(rate(0.098), '9.8%');
+  assert.equal(rate(0.0664), '6.64%');
+  const body = renderComment([{ ...leg('26.3', []), rule: { floor: 0.098, unstable_cutoff: 0.0664 } }], 'u');
+  assert.match(body, /the 9\.8% floor; a threshold above 6\.64% is unstable/);
+});
+
+test('a comment carrying the marker from another account is not edited', async () => {
+  const requests = [];
+  const fetchImpl = async (url, init = {}) => {
+    requests.push(`${init.method ?? 'GET'} ${url}`);
+    if (url.includes('?')) {
+      return new Response(JSON.stringify([{ id: 9, body: `${COMMENT_MARKER}\nquoted`, user: { login: 'someone' } }]), { status: 200 });
+    }
+    return new Response('{}', { status: 201 });
+  };
+  assert.equal(await postComment({ repo: 'o/r', number: 7, token: 't', body: 'new', fetchImpl }), 'created');
+  assert.ok(!requests.some((r) => r.startsWith('PATCH')));
+});
+
+test('a malformed report is named and the readable ones still render', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'latency-gate-report-'));
+  writeFileSync(join(dir, 'good.json'), JSON.stringify(leg('26.3', [shape('promql/y', 'regressed')])));
+  writeFileSync(join(dir, 'truncated.json'), '{"clickhouse": "26.8", "shapes": [');
+  writeFileSync(join(dir, 'other.json'), JSON.stringify({ clickhouse: '26.8', shapes: 'none' }));
+  const { reports, malformed } = readReports(dir);
+  assert.deepEqual(reports.map((r) => r.clickhouse), ['26.3']);
+  assert.deepEqual(malformed.map((m) => m.path.split('/').pop()).sort(), ['other.json', 'truncated.json']);
+  const body = renderComment(reports, 'u', undefined, malformed);
+  assert.match(body, /`truncated\.json`: not a readable report/);
+  assert.match(body, /`other\.json`: not a readable report \(not a latency gate report\)/);
+  assert.match(body, /promql\/y/);
+});
+
+test('the script exits 0 on malformed input and reports it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'latency-gate-report-'));
+  writeFileSync(join(dir, 'broken.json'), 'not json');
+  const summary = join(dir, 'summary.md');
+  writeFileSync(summary, '');
+  for (const env of [
+    { MODE: 'summary', REPORTS: dir },
+    { MODE: 'comment', REPORTS: dir, PLAN: '{not json' },
+  ]) {
+    const result = spawnSync(process.execPath, [SCRIPT], { env: { PATH: process.env.PATH, GITHUB_STEP_SUMMARY: summary, ...env }, encoding: 'utf8' });
+    assert.equal(result.status, 0, `${env.MODE}: ${result.stderr}`);
+  }
+  const written = readFileSync(summary, 'utf8');
+  assert.match(written, /`broken\.json`: not a readable report/);
+  assert.match(written, /`PLAN`: not a readable report/);
 });
