@@ -14,7 +14,8 @@ const (
 )
 
 // narrowIdentityByProjection applies a pipeline's `| drop` / `| keep`
-// stages to a SERIES-IDENTITY map expression, in pipeline order.
+// stages, and the stream labels a `| label_format` renames away or
+// overwrites, to a SERIES-IDENTITY map expression, in pipeline order.
 //
 // The pipeline lowering applies the stages to the labels map in order
 // ([lowerDropLabels] / [lowerKeepLabels]); a METRIC query's series
@@ -48,6 +49,22 @@ func narrowIdentityByProjection(identity chplan.Expr, sel syntax.LogSelectorExpr
 					Args: []chplan.Expr{pred},
 				})
 			}
+		case *syntax.LabelFmtExpr:
+			// A renamed-away source leaves the stream labels, and a
+			// written destination no longer holds its stream value: the
+			// pipeline's labels map carries the stage's outcome, and an
+			// enclosing `by (...)` reads it from there.
+			var names []string
+			for _, f := range st.Formats {
+				names = append(names, f.Name)
+				if f.Rename {
+					names = append(names, f.Value)
+				}
+			}
+			identity = mapFilterExpr(identity, &chplan.FuncCall{
+				Fn:   chplan.FnNot,
+				Args: []chplan.Expr{keyIn(names)},
+			})
 		case *syntax.KeepLabelsExpr:
 			// An empty keep list is upstream's "keep everything", not
 			// "keep nothing" — leaving identity untouched is the whole
@@ -279,4 +296,13 @@ func specialLabelKeyPredicate() chplan.Expr {
 			&chplan.LitString{V: syntax.PreserveErrorLabel},
 		},
 	}
+}
+
+// keyIn matches a map entry whose key is one of names.
+func keyIn(names []string) chplan.Expr {
+	list := make([]chplan.Expr, len(names))
+	for i, n := range names {
+		list[i] = &chplan.LitString{V: n}
+	}
+	return &chplan.InList{Left: &chplan.BareIdent{Name: projectionKeyParam}, List: list}
 }

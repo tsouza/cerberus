@@ -88,7 +88,7 @@ type stageResult struct {
 func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, rows *rowLayers) (pipelineRow, error) {
 	lc.row.rows = rows
 	row := newPipelineRow(s)
-	for i, stage := range e.MultiStages {
+	for i, stage := range reorderLineFilters(e.MultiStages) {
 		define := func(part string, expr chplan.Expr) chplan.Expr {
 			return rows.defineWide(pipelineLabelsAlias(i)+"_"+part, expr)
 		}
@@ -115,6 +115,42 @@ func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, row
 		}
 	}
 	return row, nil
+}
+
+// reorderLineFilters returns stages in the order the reference runs them:
+// a line filter moves ahead of every stage before it back to the nearest
+// label filter, `| line_format` or `| unpack` — the stages it may not
+// cross. A `| decolorize` therefore does not reach the line filters after
+// it: they match the line as it stood before the stage.
+func reorderLineFilters(stages syntax.MultiStageExpr) []syntax.StageExpr {
+	out := make([]syntax.StageExpr, 0, len(stages))
+	var lineFilters, others []syntax.StageExpr
+	flush := func() {
+		out = append(out, lineFilters...)
+		out = append(out, others...)
+		lineFilters, others = nil, nil
+	}
+	for _, st := range stages {
+		switch v := st.(type) {
+		case *syntax.LabelFilterExpr:
+			flush()
+			out = append(out, v)
+		case *syntax.LineFilterExpr:
+			lineFilters = append(lineFilters, v)
+		case *syntax.LineFmtExpr:
+			others = append(others, v)
+			flush()
+		case *syntax.LineParserExpr:
+			others = append(others, v)
+			if v.Op == syntax.OpParserTypeUnpack {
+				flush()
+			}
+		default:
+			others = append(others, v)
+		}
+	}
+	flush()
+	return out
 }
 
 // stageDefine defines an intermediate value of one stage as a column and
@@ -272,9 +308,7 @@ func keyIsLabel(name string) chplan.Expr {
 // mapWithout is m without the entries for which drop holds; drop reads
 // the lambda's key and value parameters.
 func mapWithout(m, drop chplan.Expr) chplan.Expr {
-	return fnCall(chplan.FnMapFilter,
-		&chplan.Lambda{Params: []string{projectionKeyParam, projectionValueParam}, Body: notExpr(drop)},
-		chplan.CloneExpr(m))
+	return mapFilterExpr(chplan.CloneExpr(m), notExpr(drop))
 }
 
 // lowerLabelFormat lowers `| label_format`, reproducing the reference's
