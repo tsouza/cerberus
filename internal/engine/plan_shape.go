@@ -41,10 +41,9 @@ type planShapeFacts struct {
 	distinctSpillHarmful bool
 	// hasCompare: a chplan.MetricsCompare node — TraceQL compare().
 	hasCompare bool
-	// nativeHistogramAnalyzerHazard: a HistogramQuantileNative,
-	// HistogramQuantilesNative or HistogramProjection node, or a RangeBucketFanout whose RowType carries
-	// the exponential-only HistogramFieldScale column — see
-	// applyNativeHistogramAnalyzerFix for the two shapes and why both.
+	// nativeHistogramAnalyzerHazard: a node chplan.NativeHistogramAnalyzerHazard
+	// reports — see applyNativeHistogramAnalyzerFix for the two shapes and
+	// why both.
 	nativeHistogramAnalyzerHazard bool
 	// sortedSlabOverTime: a RangeWindow with SortedSlabOverTime set.
 	sortedSlabOverTime bool
@@ -217,6 +216,10 @@ func (f *planShapeFacts) recordNode(n chplan.Node, spine bool) {
 	if chplan.IsJoinNode(n) {
 		f.hasJoin = true
 	}
+	if chplan.NativeHistogramAnalyzerHazard(n) {
+		f.nativeHistogramAnalyzerHazard = true
+		f.expHistogramNode = true
+	}
 	switch v := n.(type) {
 	case *chplan.VectorJoin, *chplan.HistogramFloatVectorJoin, *chplan.HistogramVectorJoin, *chplan.MixedVectorJoin:
 		f.vectorJoin = true
@@ -228,15 +231,8 @@ func (f *planShapeFacts) recordNode(n chplan.Node, spine bool) {
 		// HistogramQuantiles' Children() skip the HistogramQuantile it
 		// wraps, so the plural node is matched itself.
 		f.classicHistogramQuantile = true
-	case *chplan.HistogramQuantileNative, *chplan.HistogramQuantilesNative, *chplan.HistogramProjection:
-		f.nativeHistogramAnalyzerHazard = true
-		f.expHistogramNode = true
 	case *chplan.RangeBucketFanout:
 		f.windowedFanout = true
-		if _, ok := v.RowType().FindHistogramField(chplan.HistogramFieldScale); ok {
-			f.nativeHistogramAnalyzerHazard = true
-			f.expHistogramNode = true
-		}
 	case *chplan.RangeWindow:
 		if v.SortedSlabOverTime {
 			f.sortedSlabOverTime = true
