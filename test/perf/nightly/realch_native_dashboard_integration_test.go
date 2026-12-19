@@ -21,6 +21,7 @@ import (
 	"github.com/tsouza/cerberus/internal/choptwire"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
+	"github.com/tsouza/cerberus/test/spec"
 )
 
 const (
@@ -115,7 +116,7 @@ func TestNativeDashboardRealCH(t *testing.T) {
 				t.Run(fmt.Sprintf("instant=%t", instant), func(t *testing.T) {
 					queryID := fmt.Sprintf("native-dashboard-%s-%t", workload.name, instant)
 					expr := "histogram_quantile(0.50, sum by (cerberus_ql)(rate(" + workload.selector + "[5m])))"
-					params := url.Values{"query": {expr}, "start": {formatPromTime(start)}, "end": {formatPromTime(end)}, "step": {strconv.FormatFloat(nativeDashboardInterval.Seconds(), 'f', -1, 64)}, "time": {formatPromTime(end)}}
+					params := url.Values{"query": {expr}, "start": {spec.FormatPromTime(start)}, "end": {spec.FormatPromTime(end)}, "step": {strconv.FormatFloat(nativeDashboardInterval.Seconds(), 'f', -1, 64)}, "time": {spec.FormatPromTime(end)}}
 					path := "/api/v1/query_range"
 					if instant {
 						path = "/api/v1/query"

@@ -1724,6 +1724,56 @@
       "accountable_owner": "quality-platform"
     },
     {
+      "id": "latency-gate.latency-gate",
+      "description": "Report-only pre-merge latency gate: every executable test/spec fixture and the perf-nightly and perf-smoke sentinel shapes, run in interleaved pairs on the previous release and the head against real ClickHouse at the floor and the deployment line, each shape's ClickHouse CPU and peak memory judged by a bootstrap threshold and a calibrated floor.",
+      "owner": {
+        "workflow": ".github/workflows/latency-gate.yml",
+        "jobs": [
+          "latency-gate-plan",
+          "latency-gate-build",
+          "latency-gate-measure",
+          "latency-gate"
+        ],
+        "producer_jobs": [
+          "latency-gate-plan",
+          "latency-gate-build",
+          "latency-gate-measure"
+        ],
+        "context_job": "latency-gate"
+      },
+      "executions": ["default"],
+      "context": {
+        "match": "exact",
+        "name": "latency-gate",
+        "protected": false
+      },
+      "purpose": "performance",
+      "layers": ["11"],
+      "oracle_class": "performance",
+      "recipes": ["latency-gate"],
+      "command": "node .github/scripts/latency-gate-build.mjs, then just latency-gate per server and slice, then node .github/scripts/latency-gate-report.mjs",
+      "build_tags": ["integration"],
+      "package_globs": [
+        ".github/ci-lanes.json",
+        ".github/scripts/latency-gate-*.mjs",
+        ".github/workflows/latency-gate.yml",
+        "cmd/**",
+        "internal/**",
+        "test/perf/**",
+        "test/spec/**"
+      ],
+      "substrate": "real-clickhouse",
+      "risk_domains": ["performance"],
+      "merge_posture": "always",
+      "main_posture": "never",
+      "release_posture": "advisory",
+      "determinism": "observational",
+      "applicability": { "source": true, "artifact": false },
+      "timeout_minutes": 35,
+      "slo_minutes": 20,
+      "accountable_owner": "query-quality"
+    },
+    {
       "id": "migration.e2e",
       "description": "Tier-0, Tier-1, and Tier-2 Gherkin execution plus run-report attestation.",
       "owner": {
