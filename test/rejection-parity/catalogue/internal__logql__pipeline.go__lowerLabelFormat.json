@@ -1,0 +1,20 @@
+{
+  "entries": [
+    {
+      "head": "logql",
+      "site": "internal/logql/pipeline.go:lowerLabelFormat#1491ff35",
+      "message": "logql: `| label_format` structured metadata after format %d is not a column",
+      "class": "",
+      "evidence": {
+        "guard": [
+          "past returning if err := validateLabelFormats(formats); err != nil",
+          "if cur.s.AttributesColumn != \"\"",
+          "if !ok"
+        ],
+        "callers": [
+          "lowerStage"
+        ]
+      }
+    }
+  ]
+}
