@@ -33,9 +33,9 @@ import (
 //     plus `{__meta_type="baseline_total|selection_total", <attr>="nil"}`
 //     totals series (BaselineAggregator.Results).
 //
-// The SQL this node emits produces the raw per-(cohort, attr, value
-// [, anchor]) counts; the Tempo HTTP handler mirrors the
-// BaselineAggregator (top-N, totals, zero-fill, label scheme). See
+// Under a RangeWindow the SQL this node emits produces that result whole
+// (top-N, totals, zero-fill), and the Tempo HTTP handler applies the
+// label scheme. See internal/chsql/metrics_compare.go and
 // internal/api/tempo/metrics_query_range_compare.go.
 
 // Output-column aliases for the compare SQL shape. The handler's

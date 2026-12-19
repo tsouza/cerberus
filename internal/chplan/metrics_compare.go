@@ -22,13 +22,14 @@ import "time"
 // Cerberus splits the same work between SQL and the Tempo HTTP handler:
 //
 //   - SQL (this node, emitted by internal/chsql/metrics_compare.go)
-//     produces the raw per-(cohort, attribute, value[, anchor]) counts:
-//     the span-attribute explosion is an arrayJoin over Pairs, the
-//     cohort flag is the Selection predicate projected as a 0/1 column.
+//     computes the series: the span-attribute explosion is an arrayJoin
+//     over Pairs, the cohort flag is the Selection predicate projected as
+//     a 0/1 column. Under a RangeWindow it computes Tempo's
+//     BaselineAggregator result whole: top-N per (cohort, attribute) by
+//     total count, per-attribute totals series and zero-filled anchor
+//     grids.
 //   - The handler (internal/api/tempo/metrics_query_range_compare.go)
-//     mirrors Tempo's BaselineAggregator: top-N per (cohort, attribute)
-//     by total count, per-attribute totals series, zero-filled anchor
-//     grids, and the `__meta_type` label scheme.
+//     reshapes those rows into the `__meta_type` label scheme.
 //
 // Fields:
 //
@@ -38,10 +39,9 @@ import "time"
 //     this expression (mirroring MetricsCompare.isSelection upstream,
 //     which only evaluates the filter for spans inside the window and
 //     assigns everything else to the baseline).
-//   - TopN: the per-attribute series cap (upstream default 10). Carried
-//     on the IR for the handler's BaselineAggregator-equivalent; the
-//     SQL emits ALL observed values because the totals series must
-//     count every occurrence, not just the top-N survivors.
+//   - TopN: the per-attribute value-series cap (upstream default 10).
+//     The matrix SQL keeps the topN values of each (cohort, attribute)
+//     by total count; the totals series still count every occurrence.
 //   - StartNs / EndNs: the optional selection window (unix nanoseconds,
 //     0 = unset). Carried for plan printing / Equal; the executable
 //     window predicate already lives inside Selection.
@@ -77,7 +77,7 @@ import "time"
 //     names because it is a separate physical relation, not a plan child.
 //
 // Wrapping by chplan.RangeWindow produces the `/api/metrics/query_range`
-// matrix shape — one row per (cohort, attr, val, anchor_ts). Bare
+// matrix shape — one row per (series, anchor_ts). Bare
 // emission collapses time — one row per (cohort, attr, val), ordered
 // deterministically for the TXTAR roundtrip layer.
 type MetricsCompare struct {

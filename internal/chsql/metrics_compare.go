@@ -622,10 +622,9 @@ const (
 
 // The fields of a top-N entry, `(-value_total, val, idxs, counts)`, ordered so
 // groupArraySorted's ascending tuple order is total descending, then value
-// ascending.
+// ascending. Field 1, the negated total, is the sort key alone.
 const (
-	compareTopNegTotal = iota + 1
-	compareTopVal
+	compareTopVal = iota + 2
 	compareTopIdxs
 	compareTopCounts
 )
