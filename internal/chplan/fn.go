@@ -406,10 +406,10 @@ const (
 	FnTryBase64Decode Fn = "tryBase64Decode"
 
 	// encodeURLFormComponent(s) — s percent-encoded as a form value: every
-	// byte but `A-Za-z0-9-_.~` as `%XX` in upper-case hex, a space as `+`.
+	// byte but `A-Za-z0-9-_.~` as `%HH` in upper-case hex, a space as `+`.
 	FnEncodeURLFormComponent Fn = "encodeURLFormComponent"
 
-	// decodeURLFormComponent(s) — s with every `%XX` escape decoded to its
+	// decodeURLFormComponent(s) — s with every `%HH` escape decoded to its
 	// byte and every `+` read as a space.
 	FnDecodeURLFormComponent Fn = "decodeURLFormComponent"
 

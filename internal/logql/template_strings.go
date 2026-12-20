@@ -523,11 +523,11 @@ func tplURLEncode(cc callCtx) (tplVal, error) {
 // quoted escape.
 const goURLEscapeErrPrefix = "invalid URL escape "
 
-// urlEscapeLen is the length of a `%XX` escape.
+// urlEscapeLen is the length of a `%HH` escape.
 const urlEscapeLen = 3
 
 // tplURLDecode lowers urldecode, url.QueryUnescape: `+` reads as a space
-// and `%XX` as the byte XX. The first `%` not followed by two hex digits
+// and `%HH` as the byte HH. The first `%` not followed by two hex digits
 // fails the call with `invalid URL escape` and the Go-quoted text from it,
 // at most three bytes.
 func tplURLDecode(cc callCtx) (tplVal, error) {

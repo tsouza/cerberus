@@ -340,8 +340,8 @@ var jsEscapes = []struct{ from, to string }{
 }
 
 // tplJS lowers js, template.JSEscapeString of the arguments: the ASCII
-// escapes of [jsEscapes], a control byte as `\u00XX`, a non-ASCII rune
-// strconv.IsPrint rejects as `\uXXXX`, and every other rune — a byte the
+// escapes of [jsEscapes], a control byte as `\u00NN`, a non-ASCII rune
+// strconv.IsPrint rejects as `\uNNNN`, and every other rune — a byte the
 // decoder reads as invalid included — as itself.
 func tplJS(cc callCtx) (tplVal, error) {
 	c := cc.c
