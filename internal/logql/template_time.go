@@ -2,7 +2,7 @@ package logql
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"text/template/parse"
 
@@ -532,7 +532,7 @@ func tplUnixToTime(cc callCtx) (tplVal, error) {
 	for l := range unixToTimeUnits {
 		lengths = append(lengths, l)
 	}
-	sort.Slice(lengths, func(a, b int) bool { return lengths[a] < lengths[b] })
+	slices.Sort(lengths)
 	var sec, nsec []chplan.Expr
 	var knownLen chplan.Expr = &chplan.LitBool{V: false}
 	for _, l := range lengths {

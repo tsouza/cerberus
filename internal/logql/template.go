@@ -2,6 +2,7 @@ package logql
 
 import (
 	"fmt"
+	"maps"
 	"text/template"
 	"text/template/parse"
 
@@ -477,9 +478,7 @@ func (c *templateCompiler) snapshotVars() []map[string]tplVal {
 	out := make([]map[string]tplVal, len(c.vars))
 	for i, m := range c.vars {
 		out[i] = make(map[string]tplVal, len(m))
-		for k, v := range m {
-			out[i][k] = v
-		}
+		maps.Copy(out[i], m)
 	}
 	return out
 }
@@ -487,9 +486,7 @@ func (c *templateCompiler) snapshotVars() []map[string]tplVal {
 func (c *templateCompiler) restoreVars(s []map[string]tplVal) {
 	for i := range s {
 		c.vars[i] = make(map[string]tplVal, len(s[i]))
-		for k, v := range s[i] {
-			c.vars[i][k] = v
-		}
+		maps.Copy(c.vars[i], s[i])
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"sort"
 	"strconv"
@@ -412,18 +413,19 @@ func openTemplateOracleDB(t *testing.T) *sql.DB {
 		}
 		sort.Strings(keys)
 		mapArgs := []any{}
-		mapSQL := "map("
+		var mapSQL strings.Builder
+		mapSQL.WriteString("map(")
 		for j, k := range keys {
 			if j > 0 {
-				mapSQL += ", "
+				mapSQL.WriteString(", ")
 			}
-			mapSQL += "?, ?"
+			mapSQL.WriteString("?, ?")
 			mapArgs = append(mapArgs, k, r.labels[k])
 		}
-		mapSQL += ")"
+		mapSQL.WriteString(")")
 		args := append([]any{i}, mapArgs...)
 		args = append(args, r.line, r.ts)
-		if _, err := db.Exec("INSERT INTO tpl_rows SELECT ?, "+mapSQL+", ?, fromUnixTimestamp64Nano(toInt64(?))", args...); err != nil {
+		if _, err := db.Exec("INSERT INTO tpl_rows SELECT ?, "+mapSQL.String()+", ?, fromUnixTimestamp64Nano(toInt64(?))", args...); err != nil {
 			t.Fatalf("seed row %d: %v", i, err)
 		}
 	}
@@ -582,9 +584,7 @@ func referenceTemplate(t *testing.T, kind templateKind, tmpl string, r templateO
 		t.Fatalf("reference pipeline %q: %v", q, err)
 	}
 	lbls := map[string]string{"__oracle__": "x"}
-	for k, v := range r.labels {
-		lbls[k] = v
-	}
+	maps.Copy(lbls, r.labels)
 	sp := p.ForStream(labels.FromMap(lbls))
 	line, res, ok := sp.ProcessString(r.ts, r.line, labels.EmptyLabels())
 	if !ok {

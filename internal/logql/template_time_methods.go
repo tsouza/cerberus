@@ -27,7 +27,7 @@ type timeMethod struct {
 
 // timeType is time.Time's reflected type, whose method set decides which
 // names are methods.
-var timeType = reflect.TypeOf(time.Time{})
+var timeType = reflect.TypeFor[time.Time]()
 
 // isUnexportedTimeField reports whether name is one of time.Time's own
 // (unexported) struct fields.
@@ -42,7 +42,7 @@ func goodFuncError(name string, typ reflect.Type) string {
 	switch numOut := typ.NumOut(); {
 	case numOut == 1:
 		return ""
-	case numOut == 2 && typ.Out(1) == reflect.TypeOf((*error)(nil)).Elem():
+	case numOut == 2 && typ.Out(1) == reflect.TypeFor[error]():
 		return ""
 	case numOut == 2:
 		return fmt.Sprintf("invalid function signature for %s: second return value should be error; is %s", name, typ.Out(1))
@@ -254,9 +254,9 @@ func (c *templateCompiler) callMethod(n parse.Node, recv tplVal, name string, ar
 	case tplTime:
 		rt = timeType
 	case tplMonth:
-		rt = reflect.TypeOf(time.January)
+		rt = reflect.TypeFor[time.Month]()
 	case tplWeekday:
-		rt = reflect.TypeOf(time.Sunday)
+		rt = reflect.TypeFor[time.Weekday]()
 	default:
 		return tplVal{}, false, nil
 	}

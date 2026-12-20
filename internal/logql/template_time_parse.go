@@ -2,6 +2,7 @@ package logql
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -61,9 +62,7 @@ type parseState struct {
 
 func (st parseState) with(ok, rest chplan.Expr) parseState {
 	f := make(map[string]chplan.Expr, len(st.fields))
-	for k, v := range st.fields {
-		f[k] = v
-	}
+	maps.Copy(f, st.fields)
 	return parseState{ok: ok, rest: rest, fields: f}
 }
 
