@@ -27,19 +27,27 @@ import (
 // starts to be caught, not one it is sure to be: a regression of target is
 // measured with the run's noise on top, so it passes the bar only when that
 // noise does not pull it back below the floor, about half the time on
-// ClickHouse CPU, whose noise is continuous. A shape past the cut-off is not
-// judged at any size. DetectionPower measures both off the calibration runs.
+// ClickHouse CPU, whose noise is continuous. DetectionPower measures it off
+// the calibration runs.
+//
+// A metric past the cut-off is noisy: its own threshold understates what its
+// change does across runs, so it is judged against a noisy bar instead
+// (Rule.bar). NoisyScale and DeriveNoiseBars read that bar's two parts off
+// the same runs, DeriveMargin checks it against runs the bars never saw, and
+// ShapesPower names the regression each shape's bar lets through.
 type Calibration struct {
 	// Rule is the derived rule: UnstableCutoff is the highest threshold any
 	// observation showed, below the target, at which F stays below the
-	// target too, and Floor is F there.
+	// target too, and Floor is F there. Its NoisyThresholdScale is
+	// NoisyScale's.
 	Rule Rule
 	// Runs is the number of distinct calibration runs, Reports the number
 	// of reports (one per run and server) and Observations the number of
 	// metric judgments read from them (CPU and memory of every shape both
 	// builds answered with ClickHouse work to compare).
 	Runs, Reports, Observations int
-	// Unstable is how many of the observations Rule calls unstable, and
+	// Unstable is how many of the observations are noisy (past Rule's
+	// cut-off), and
 	// Covered how many judged ones changed by more than their own threshold
 	// and are held unchanged by the floor alone.
 	Unstable, Covered int
@@ -57,9 +65,10 @@ const (
 	MetricMemory = "memory"
 )
 
-// observation is one metric judgment on the log scale: the metric, its
-// signed change and its threshold.
+// observation is one metric judgment on the log scale: the run, line and
+// shape it came from, the metric, its signed change and its threshold.
 type observation struct {
+	run, line, shape  string
 	metric            string
 	change, threshold float64
 }
@@ -88,7 +97,10 @@ func observations(reports []Report) ([]observation, int, error) {
 				if m.j.Verdict == VerdictUnjudged {
 					continue
 				}
-				obs = append(obs, observation{metric: m.name, change: math.Log1p(m.j.Change), threshold: math.Log1p(m.j.Threshold)})
+				obs = append(obs, observation{
+					run: r.Run, line: r.ClickHouse, shape: s.ID, metric: m.name,
+					change: math.Log1p(m.j.Change), threshold: math.Log1p(m.j.Threshold),
+				})
 			}
 		}
 	}
@@ -155,6 +167,7 @@ func DeriveRule(reports []Report, target float64) (Calibration, error) {
 			c.Covered++
 		}
 	}
+	c.Rule.NoisyThresholdScale = noisyScale(obs, c.Rule)
 	return c, nil
 }
 
@@ -192,25 +205,143 @@ func deriveLog(obs []observation, target float64) (cutoff, floor float64, ok boo
 	return cutoff, f, ok
 }
 
-// Verdicts is how many of the calibration reports' shapes rule judges each
-// way: a rule the calibration supports judges none regressed or improved.
-func Verdicts(reports []Report, rule Rule) map[string]int {
+// Verdicts is how many of the calibration reports' shapes rule and bars
+// judge each way: a rule the calibration supports judges none regressed or
+// improved.
+func Verdicts(reports []Report, rule Rule, bars NoiseBars) map[string]int {
 	counts := map[string]int{}
 	for _, r := range reports {
 		for _, s := range r.Shapes {
-			counts[ShapeVerdict(s.Base, s.Head, rejudge(s.CPU, rule), rejudge(s.Memory, rule))]++
+			cpu := rejudge(s.CPU, rule, bars.For(r.ClickHouse, s.ID, MetricCPU))
+			memory := rejudge(s.Memory, rule, bars.For(r.ClickHouse, s.ID, MetricMemory))
+			counts[ShapeVerdict(s.Base, s.Head, cpu, memory)]++
 		}
 	}
 	return counts
 }
 
-// rejudge applies rule to a judgment's own change and threshold.
-func rejudge(j Judgment, rule Rule) Judgment {
-	if j.Verdict != VerdictUnjudged {
-		change, threshold := math.Log1p(j.Change), math.Log1p(j.Threshold)
-		j.Verdict, j.PastBar = rule.verdict(change, threshold), rule.pastBar(change, threshold)
+// rejudge applies rule and the shape's noise bar to a judgment's own change
+// and threshold.
+func rejudge(j Judgment, rule Rule, noiseBar float64) Judgment {
+	if j.Verdict == VerdictUnjudged || j.Verdict == VerdictNewWork {
+		return j
 	}
-	return j
+	return rule.judge(j, math.Log1p(j.Change), math.Log1p(j.Threshold), noiseBar)
+}
+
+// observationVerdict is the verdict rule and the noise bar (relative) give
+// an observation whose change is moved by shift on the log scale.
+func (o observation) verdict(rule Rule, noiseBar, shift float64) string {
+	return rule.judge(Judgment{}, o.change+shift, o.threshold, noiseBar).Verdict
+}
+
+// NoisyScale is the NoisyThresholdScale the calibration reports need under
+// rule's cut-off: the largest ratio of a noisy observation's change to its
+// own threshold, both on the log scale, so no noisy observation passes its
+// threshold scaled by it. 0 when no observation is noisy.
+func NoisyScale(reports []Report, rule Rule) (float64, error) {
+	obs, _, err := observations(reports)
+	if err != nil {
+		return 0, err
+	}
+	return noisyScale(obs, rule), nil
+}
+
+func noisyScale(obs []observation, rule Rule) float64 {
+	scale := 0.0
+	for _, o := range obs {
+		if o.threshold > math.Log1p(rule.UnstableCutoff) {
+			scale = max(scale, math.Abs(o.change)/o.threshold)
+		}
+	}
+	return scale
+}
+
+// DeriveNoiseBars is each shape's noise bar from calibration reports: its
+// largest change, either way, on the log scale, times margin.
+func DeriveNoiseBars(reports []Report, margin float64) (NoiseBars, error) {
+	obs, _, err := observations(reports)
+	if err != nil {
+		return NoiseBars{}, err
+	}
+	b := noiseBars(obs, margin)
+	for _, r := range reports {
+		if !slices.Contains(b.Runs, r.Run) {
+			b.Runs = append(b.Runs, r.Run)
+		}
+	}
+	slices.Sort(b.Runs)
+	return b, nil
+}
+
+func noiseBars(obs []observation, margin float64) NoiseBars {
+	b := NoiseBars{Margin: margin, Bars: map[string]map[string]map[string]float64{}}
+	for _, o := range obs {
+		if b.Bars[o.line] == nil {
+			b.Bars[o.line] = map[string]map[string]float64{}
+		}
+		if b.Bars[o.line][o.shape] == nil {
+			b.Bars[o.line][o.shape] = map[string]float64{}
+		}
+		bar := math.Ceil(math.Expm1(margin*math.Abs(o.change))/barResolution) * barResolution
+		b.Bars[o.line][o.shape][o.metric] = max(b.Bars[o.line][o.shape][o.metric], bar)
+	}
+	return b
+}
+
+// barResolution is the step a noise bar is rounded up to, so the committed
+// file stays readable; rounding up keeps every bar at or past the change it
+// was read from.
+const barResolution = 1e-4
+
+// HeldOut is how one noise-bar margin fares when each calibration run is
+// judged by the scale and the bars the other runs give: the false positives
+// (observations judged regressed or improved) a run the bars never saw shows.
+type HeldOut struct {
+	Margin float64
+	// FalsePositives counts the observations judged changed, and Reports
+	// the reports (run and line) holding at least one.
+	FalsePositives, Reports int
+}
+
+// DeriveMargin picks the noise bars' margin: the smallest of margins under
+// which every calibration run, judged by the NoisyScale and the noise bars
+// the other runs alone give, shows no false positive. A margin the runs
+// themselves set cannot be checked against them, since a shape's bar is never
+// below its own largest change; holding each run out measures what a run the
+// bars never saw, a pull request's, will show. ok is false when no margin of
+// margins holds.
+func DeriveMargin(reports []Report, rule Rule, margins []float64) (margin float64, table []HeldOut, ok bool, err error) {
+	obs, _, err := observations(reports)
+	if err != nil {
+		return 0, nil, false, err
+	}
+	byRun := map[string][]observation{}
+	for _, o := range obs {
+		byRun[o.run] = append(byRun[o.run], o)
+	}
+	for _, m := range margins {
+		h := HeldOut{Margin: m}
+		for run, held := range byRun {
+			others := slices.DeleteFunc(slices.Clone(obs), func(o observation) bool { return o.run == run })
+			heldRule := rule
+			heldRule.NoisyThresholdScale = noisyScale(others, rule)
+			bars := noiseBars(others, m)
+			flagged := map[string]bool{}
+			for _, o := range held {
+				if v := o.verdict(heldRule, bars.For(o.line, o.shape, o.metric), 0); v == VerdictRegressed || v == VerdictImproved {
+					h.FalsePositives++
+					flagged[o.line] = true
+				}
+			}
+			h.Reports += len(flagged)
+		}
+		table = append(table, h)
+		if h.FalsePositives == 0 && !ok {
+			margin, ok = m, true
+		}
+	}
+	return margin, table, ok, nil
 }
 
 // Power is how a rule would judge one metric of the calibration runs'
@@ -218,20 +349,21 @@ func rejudge(j Judgment, rule Rule) Judgment {
 type Power struct {
 	Metric string
 	Change float64
-	// Observations is the metric's judged observations, Judged how many of
-	// them the rule's cut-off judges, and Caught how many of those the
-	// regression, on top of the observation's own change, makes regressed.
+	// Observations is the metric's observations, Judged how many of them
+	// are quiet (within the cut-off), and Caught how many of all of them,
+	// quiet or noisy, the regression on top of the observation's own change
+	// makes regressed.
 	Observations, Judged, Caught int
 }
 
-// DetectionPower is how often rule would catch a regression of each of
-// changes (relative changes), per metric, CPU first. A regression that
-// scales every request of a shape by the same factor moves each pair's log
-// ratio, and so the median, by ln(1+change), and leaves the threshold,
+// DetectionPower is how often rule and bars would catch a regression of
+// each of changes (relative changes), per metric, CPU first. A regression
+// that scales every request of a shape by the same factor moves each pair's
+// log ratio, and so the median, by ln(1+change), and leaves the threshold,
 // read off the ratios with their median taken out, where it was: so an
 // observation of a calibration run shows what the same shape measures under
 // that regression.
-func DetectionPower(reports []Report, rule Rule, changes []float64) ([]Power, error) {
+func DetectionPower(reports []Report, rule Rule, bars NoiseBars, changes []float64) ([]Power, error) {
 	obs, _, err := observations(reports)
 	if err != nil {
 		return nil, err
@@ -245,16 +377,63 @@ func DetectionPower(reports []Report, rule Rule, changes []float64) ([]Power, er
 					continue
 				}
 				p.Observations++
-				if o.threshold > math.Log1p(rule.UnstableCutoff) {
-					continue
+				if o.threshold <= math.Log1p(rule.UnstableCutoff) {
+					p.Judged++
 				}
-				p.Judged++
-				if rule.verdict(o.change+math.Log1p(change), o.threshold) == VerdictRegressed {
+				if o.verdict(rule, bars.For(o.line, o.shape, o.metric), math.Log1p(change)) == VerdictRegressed {
 					p.Caught++
 				}
 			}
 			out = append(out, p)
 		}
 	}
+	return out, nil
+}
+
+// ShapePower is how large a regression of one metric of one shape on one
+// line the gate catches: Detectable is the smallest of the sizes tried that
+// the rule and bars judge regressed in at least the asked share of the
+// shape's calibration observations, and 0 when none of them is.
+type ShapePower struct {
+	Line, Shape, Metric string
+	Observations        int
+	Detectable          float64
+}
+
+// ShapesPower is ShapePower for every line, shape and metric the calibration
+// reports measured, sorted by line, shape and metric. sizes are tried in
+// ascending order.
+func ShapesPower(reports []Report, rule Rule, bars NoiseBars, sizes []float64, share float64) ([]ShapePower, error) {
+	obs, _, err := observations(reports)
+	if err != nil {
+		return nil, err
+	}
+	type key struct{ line, shape, metric string }
+	byKey := map[key][]observation{}
+	for _, o := range obs {
+		k := key{o.line, o.shape, o.metric}
+		byKey[k] = append(byKey[k], o)
+	}
+	out := make([]ShapePower, 0, len(byKey))
+	for k, os := range byKey {
+		p := ShapePower{Line: k.line, Shape: k.shape, Metric: k.metric, Observations: len(os)}
+		bar := bars.For(k.line, k.shape, k.metric)
+		for _, size := range sizes {
+			caught := 0
+			for _, o := range os {
+				if o.verdict(rule, bar, math.Log1p(size)) == VerdictRegressed {
+					caught++
+				}
+			}
+			if float64(caught) >= share*float64(len(os)) {
+				p.Detectable = size
+				break
+			}
+		}
+		out = append(out, p)
+	}
+	slices.SortFunc(out, func(a, b ShapePower) int {
+		return cmp.Or(cmp.Compare(a.Line, b.Line), cmp.Compare(a.Shape, b.Shape), cmp.Compare(a.Metric, b.Metric))
+	})
 	return out, nil
 }

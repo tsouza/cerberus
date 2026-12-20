@@ -6,10 +6,17 @@ import (
 	"os"
 )
 
-// Report is one gate run on one ClickHouse server: the two builds it
-// compared, the rule it judged with, and every shape's measurements and
-// verdict. It is the file the gate job uploads and the report scripts
-// render, and what a calibration reads back from many runs.
+// Report is one gate run on one ClickHouse server: the builds it compared,
+// the rule it judged with, and every shape's measurements and verdicts. It is
+// the file the gate job uploads and the report scripts render, and what a
+// calibration reads back from many runs.
+//
+// The head is compared with two bases. Base is the previous release: the
+// comparison every shape's top-level verdict reports, so the cost
+// accumulated since the release stays in view. MergeBase is the commit the
+// head was merged onto (a pull request's target branch, a main commit's
+// parent): the comparison whose verdict passes or fails the gate (Fails), so
+// a pull request answers only for what it changes itself.
 type Report struct {
 	// Run names the gate run the report came from (its workflow run ID),
 	// and Shard of Shards the slice of the corpus it measured (1-based).
@@ -20,6 +27,7 @@ type Report struct {
 	// ServerVersion is the full version the server reported.
 	ServerVersion string `json:"server_version"`
 	Base          Build  `json:"base"`
+	MergeBase     Build  `json:"merge_base"`
 	Head          Build  `json:"head"`
 	Rule          Rule   `json:"rule"`
 	// Pairs is the number of timed pairs per shape, after Warmup pairs
@@ -61,31 +69,57 @@ const (
 	VerdictRefusalChanged = "refusal changed"
 )
 
-// ShapeResult is one shape's measurements and verdict.
+// Comparison is the head judged against one base: the verdict, each
+// metric's judgment, the base's timed runs summarised, and the median paired
+// wall ratio minus one (reported, not judged).
+type Comparison struct {
+	// Verdict is a refusal verdict when either build refuses, else the
+	// worse of CPU's and memory's (new work over regressed over unstable
+	// over improved over unchanged over unjudged).
+	Verdict    string   `json:"verdict"`
+	CPU        Judgment `json:"cpu"`
+	Memory     Judgment `json:"memory"`
+	Base       Side     `json:"base"`
+	WallChange float64  `json:"wall_change"`
+}
+
+// ShapeResult is one shape's measurements and verdicts: its comparison with
+// the previous release, inline, and with the merge base, which decides the
+// gate.
 type ShapeResult struct {
 	ID     string `json:"id"`
 	Source string `json:"source"`
-	// Verdict is the shape's verdict: a refusal verdict when either build
-	// refuses, else the worse of CPU's and memory's (new work over regressed
-	// over unstable over improved over unchanged over unjudged).
-	Verdict string   `json:"verdict"`
-	CPU     Judgment `json:"cpu"`
-	Memory  Judgment `json:"memory"`
-	// Base and Head are each side's timed runs, summarised.
-	Base Side `json:"base"`
+	Comparison
+	// Head is the head's timed runs, summarised.
 	Head Side `json:"head"`
-	// WallChange is the median paired wall ratio minus one: reported, not
-	// judged.
-	WallChange float64 `json:"wall_change"`
+	// MergeBase is the head against the merge base. It is absent from a
+	// report written before the gate measured one.
+	MergeBase *Comparison `json:"merge_base,omitempty"`
+	// Fails is whether the merge-base comparison's verdict fails the gate
+	// (Failing).
+	Fails bool `json:"fails"`
 	// Unsteady marks a shape whose runs of one build logged different
 	// numbers of statements even after the query log was read again: a run
 	// short of its statements is measured short.
 	Unsteady bool `json:"unsteady,omitempty"`
-	// StoppedAtPair is, for a shape a build refused, the pair (1-based,
-	// the warm-up counted) after which no pair ran: its verdict is the
-	// refusal, which more pairs cannot change.
+	// StoppedAtPair is, for a shape a build refused, the round (1-based,
+	// the warm-up counted) after which no round ran: its verdict is the
+	// refusal, which more rounds cannot change.
 	StoppedAtPair int `json:"stopped_at_pair,omitempty"`
 }
+
+// failingVerdicts are the merge-base verdicts that fail the gate: a cost
+// past its bar, work where the base did none, and a refusal the merge base
+// did not give.
+var failingVerdicts = map[string]bool{
+	VerdictRegressed:      true,
+	VerdictNewWork:        true,
+	VerdictNewRefusal:     true,
+	VerdictRefusalChanged: true,
+}
+
+// Failing reports whether a merge-base verdict fails the gate.
+func Failing(verdict string) bool { return failingVerdicts[verdict] }
 
 // Side summarises one build's timed runs of a shape.
 type Side struct {

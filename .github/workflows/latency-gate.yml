@@ -1,25 +1,36 @@
 name: latency-gate
 
 # The pre-merge latency gate (docs/performance.md § "How fast is kept fast"):
-# on every pull request, the previous release and the head are built in the
-# same job and run against the same real ClickHouse, the floor and the latest
-# supported line (latency-gate-plan.mjs reads both, and the previous release,
-# from the repository). Every executable test/spec fixture, the perf-nightly
-# and the perf-smoke sentinels are issued to both builds in interleaved,
-# order-alternating pairs; each request's ClickHouse CPU, peak memory and
+# on every pull request and every push to main, the previous release, the
+# merge base (the head's first parent: a pull request's target branch tip, or
+# main before the push) and the head are built in the same job and run
+# against the same real ClickHouse, the floor and the latest supported line
+# (latency-gate-plan.mjs reads both, and the previous release, from the
+# repository). Every executable test/spec fixture, the perf-nightly and the
+# perf-smoke sentinels are issued to the three builds in interleaved,
+# order-alternating rounds; each request's ClickHouse CPU, peak memory and
 # rows and bytes read come back from system.query_log, and each shape is
-# judged by its own bootstrap threshold and the calibrated floor
+# judged against each base by its own bootstrap threshold, the calibrated
+# floor and, for a noisy shape, its own calibrated noise bar
 # (test/perf/latencygate).
 #
-# Report only: the gate posts its table on the pull request and in each
-# leg's summary, and no verdict fails the run.
+# The comparison with the release is reported; the comparison with the merge
+# base decides the gate. latency-gate-verdict.mjs fails a pull request on a
+# shape the head regresses, charges new work for or refuses anew against the
+# merge base, unless an approving review from the PERF_ACCEPT_REVIEWER
+# account names it, and on any shape the run left unmeasured. A push to main
+# records its verdicts without failing, and latency-gate-drift screens main's
+# series for slow drift.
 #
-# A dispatch measures any ref against any base with the dispatched branch's
+# A dispatch measures any ref against any bases with the dispatched branch's
 # harness: `head` names the commit to measure (a calibration measures
-# `main`, a proof a past commit), `base` replaces the previous release.
+# `main`, a proof a past commit), `base` replaces the previous release, and
+# `merge_base` the head's first parent.
 
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       head:
@@ -30,6 +41,10 @@ on:
         description: The tag, branch or commit SHA measured as the base. Empty measures the previous release.
         type: string
         default: ''
+      merge_base:
+        description: The tag, branch or commit SHA measured as the merge base. Empty measures the head's first parent.
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -38,13 +53,15 @@ permissions:
 
 concurrency:
   # A new push to a pull request replaces the run of its previous head; a
-  # dispatch is its own run.
+  # dispatch and a push to main are each their own run, so every main commit
+  # is a point of the drift series.
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'mergify/merge-queue/') }}
 
 jobs:
   # A merge-queue draft carries the code its pull request's own run already
-  # measured, rebased; the report-only gate has nothing to add there.
+  # measured and passed, rebased; the run of the merged commit on main
+  # measures it again.
   latency-gate-plan:
     name: latency-gate-plan
     if: ${{ !startsWith(github.head_ref, 'mergify/merge-queue/') }}
@@ -61,7 +78,8 @@ jobs:
           BASE_INPUT: ${{ inputs.base }}
         run: node .github/scripts/latency-gate-plan.mjs
 
-  # Builds the previous release and the head once, for every measurement leg.
+  # Builds the previous release, the merge base and the head once, for every
+  # measurement leg.
   latency-gate-build:
     name: latency-gate-build
     needs: latency-gate-plan
@@ -69,6 +87,8 @@ jobs:
     timeout-minutes: 20
     outputs:
       base_sha: ${{ steps.build.outputs.base_sha }}
+      merge_base_ref: ${{ steps.build.outputs.merge_base_ref }}
+      merge_base_sha: ${{ steps.build.outputs.merge_base_sha }}
       head_ref: ${{ steps.build.outputs.head_ref }}
       head_sha: ${{ steps.build.outputs.head_sha }}
     steps:
@@ -76,11 +96,12 @@ jobs:
 
       - uses: ./.github/actions/setup-go
 
-      - name: Build the base and the head
+      - name: Build the base, the merge base and the head
         id: build
         env:
           BASE_REF: ${{ needs.latency-gate-plan.outputs.base }}
           HEAD_REF: ${{ inputs.head }}
+          MERGE_BASE_REF: ${{ inputs.merge_base }}
           OUT_DIR: ${{ runner.temp }}/latency-gate-builds
         run: node .github/scripts/latency-gate-build.mjs
 
@@ -90,6 +111,7 @@ jobs:
           name: latency-gate-builds
           path: |
             ${{ runner.temp }}/latency-gate-builds/cerberus-base
+            ${{ runner.temp }}/latency-gate-builds/cerberus-merge-base
             ${{ runner.temp }}/latency-gate-builds/cerberus-head
           if-no-files-found: error
           retention-days: 1
@@ -102,15 +124,18 @@ jobs:
       # Each leg's report stands on its own.
       fail-fast: false
       matrix: ${{ fromJSON(needs.latency-gate-plan.outputs.matrix) }}
-    # The dataset load and one slice of the corpus measured in pairs: the
+    # The dataset load and one slice of the corpus measured in rounds: the
     # recipe's 30m go test timeout has to fit under it
     # (go_test_timeout_budget_test.go).
     timeout-minutes: 35
     env:
       LATENCY_GATE_BASE_BIN: ${{ github.workspace }}/../latency-gate-builds/cerberus-base
+      LATENCY_GATE_MERGE_BASE_BIN: ${{ github.workspace }}/../latency-gate-builds/cerberus-merge-base
       LATENCY_GATE_HEAD_BIN: ${{ github.workspace }}/../latency-gate-builds/cerberus-head
       LATENCY_GATE_BASE_REF: ${{ needs.latency-gate-plan.outputs.base }}
       LATENCY_GATE_BASE_SHA: ${{ needs.latency-gate-build.outputs.base_sha }}
+      LATENCY_GATE_MERGE_BASE_REF: ${{ needs.latency-gate-build.outputs.merge_base_ref }}
+      LATENCY_GATE_MERGE_BASE_SHA: ${{ needs.latency-gate-build.outputs.merge_base_sha }}
       LATENCY_GATE_HEAD_REF: ${{ needs.latency-gate-build.outputs.head_ref }}
       LATENCY_GATE_HEAD_SHA: ${{ needs.latency-gate-build.outputs.head_sha }}
       LATENCY_GATE_RUN: ${{ github.run_id }}
@@ -140,7 +165,7 @@ jobs:
 
       # An artifact does not keep the executable bit.
       - name: Mark the builds executable
-        run: chmod +x "$LATENCY_GATE_BASE_BIN" "$LATENCY_GATE_HEAD_BIN"
+        run: chmod +x "$LATENCY_GATE_BASE_BIN" "$LATENCY_GATE_MERGE_BASE_BIN" "$LATENCY_GATE_HEAD_BIN"
 
       - name: Measure on ClickHouse ${{ matrix.clickhouse }}, slice ${{ matrix.shard }}
         env:
@@ -165,13 +190,19 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
 
-  # Joins every leg's report into one per server, uploads them, and posts
-  # both servers' verdicts on the pull request as one comment, edited in
-  # place on every later run.
+  # Joins every leg's report into one per server, uploads them, posts both
+  # servers' verdicts on the pull request as one comment, edited in place on
+  # every later run, and passes or fails the gate (latency-gate-verdict.mjs).
+  # This job's check is the required `latency-gate` context.
   #
   # It runs whatever became of the legs, so a leg that died still leaves the
-  # others' verdicts on the pull request; its steps stand down on a cancelled
-  # run and on a merge-queue draft, where nothing was planned.
+  # others' verdicts on the pull request, and the verdict fails on the shapes
+  # it did not measure. Its steps stand down on a cancelled run and on a
+  # merge-queue draft, where nothing was planned; a plan that failed fails it.
+  #
+  # An accepted-cost review submitted after a failed run re-runs this job
+  # (latency-gate-accept.yml): the legs' reports are kept, and the upload of
+  # the joined reports overwrites the earlier attempt's.
   latency-gate:
     name: latency-gate
     needs: [latency-gate-plan, latency-gate-build, latency-gate-measure]
@@ -179,11 +210,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Job-level permissions REPLACE the workflow-level block: contents: read
-    # for checkout, pull-requests: write for the comment.
+    # for checkout, pull-requests: write for the comment and the reviews.
     permissions:
       contents: read
       pull-requests: write
     steps:
+      - name: Fail on a plan that did not run
+        if: ${{ !cancelled() && needs.latency-gate-plan.result != 'success' && needs.latency-gate-plan.result != 'skipped' }}
+        env:
+          PLAN_RESULT: ${{ needs.latency-gate-plan.result }}
+        run: |
+          echo "::error::the latency gate's plan ended $PLAN_RESULT, so nothing was measured"
+          exit 1
+
       - uses: actions/checkout@v7
         if: ${{ !cancelled() && needs.latency-gate-plan.result == 'success' }}
 
@@ -207,8 +246,9 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: node .github/scripts/latency-gate-report.mjs
 
-      # A calibration (GateRule) is reproduced from these for as long as
-      # they are kept (ReportRetentionDays, test/perf/latencygate).
+      # A calibration (GateRule) and the drift screen read these back for as
+      # long as they are kept (ReportRetentionDays, test/perf/latencygate).
+      # A re-run of this job replaces the earlier attempt's.
       - name: Upload the joined reports
         if: ${{ !cancelled() && needs.latency-gate-plan.result == 'success' }}
         uses: actions/upload-artifact@v7
@@ -216,4 +256,79 @@ jobs:
           name: latency-gate-reports
           path: ${{ runner.temp }}/latency-gate-merged
           if-no-files-found: warn
+          retention-days: 90
+          overwrite: true
+
+      - name: Pass or fail the gate
+        if: ${{ !cancelled() && needs.latency-gate-plan.result == 'success' }}
+        env:
+          REPORTS: ${{ runner.temp }}/latency-gate-merged
+          PLAN: ${{ needs.latency-gate-plan.outputs.matrix }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+          ACCEPT_REVIEWER: ${{ vars.PERF_ACCEPT_REVIEWER }}
+        run: node .github/scripts/latency-gate-verdict.mjs
+
+  # Adds this main commit's numbers to the series the previous main run left
+  # and screens it for slow drift (latency-gate-drift.mjs), opening an issue
+  # for each upward step it finds.
+  latency-gate-drift:
+    name: latency-gate-drift
+    needs: [latency-gate-plan, latency-gate]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.latency-gate-plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Find the previous series
+        id: locate
+        env:
+          MODE: locate
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/latency-gate-drift.mjs
+
+      - name: Download the previous series
+        if: ${{ steps.locate.outputs.run_id != '' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: latency-gate-series
+          path: ${{ runner.temp }}/latency-gate-series-in
+          run-id: ${{ steps.locate.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Download this run's reports
+        uses: actions/download-artifact@v8
+        with:
+          name: latency-gate-reports
+          path: ${{ runner.temp }}/latency-gate-merged
+
+      - name: Screen the series
+        env:
+          MODE: screen
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          GITHUB_TOKEN: ${{ github.token }}
+          REPORTS: ${{ runner.temp }}/latency-gate-merged
+          SERIES_IN: ${{ runner.temp }}/latency-gate-series-in/series.json
+          SERIES_OUT: ${{ runner.temp }}/latency-gate-series-out/series.json
+        run: |
+          mkdir -p "$(dirname "$SERIES_OUT")"
+          node .github/scripts/latency-gate-drift.mjs
+
+      - name: Upload the series
+        uses: actions/upload-artifact@v7
+        with:
+          name: latency-gate-series
+          path: ${{ runner.temp }}/latency-gate-series-out/series.json
+          if-no-files-found: error
           retention-days: 90

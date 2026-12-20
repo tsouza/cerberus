@@ -1,0 +1,39 @@
+name: latency-gate-accept
+
+# Judges a pull request's latency gate again when the account named by the
+# PERF_ACCEPT_REVIEWER repository variable approves it: the gate's verdict
+# (latency-gate-verdict.mjs) reads that account's review when it runs, and a
+# review submitted after a failed run would otherwise wait for a push, which
+# no approval older than that push covers. latency-gate-rerun.mjs re-runs the
+# failed jobs of the head's latest gate run, so its legs' reports are kept and
+# only the verdict is read again.
+
+on:
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  latency-gate-accept:
+    name: latency-gate-accept
+    if: ${{ github.event.review.state == 'approved' && vars.PERF_ACCEPT_REVIEWER != '' && github.event.review.user.login == vars.PERF_ACCEPT_REVIEWER }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Judge the latency gate again
+        env:
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/latency-gate-rerun.mjs

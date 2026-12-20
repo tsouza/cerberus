@@ -2,15 +2,17 @@ package latencygate
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
 
 // The measurement: every shape is run in gateWarmup + gatePairs adjacent
-// pairs of one request per build, alternating which build goes first, and
-// the first gateWarmup pairs are discarded, so neither build's first request
-// (a cold plan cache, cold marks) counts. An even gatePairs puts each build
-// first in as many timed pairs as the other.
+// rounds of one request per build, the builds in one order and then in the
+// reverse one, and the first gateWarmup rounds are discarded, so no build's
+// first request (a cold plan cache, cold marks) counts. Any two builds are
+// then a pair in every round, each going first in alternate rounds: an even
+// gatePairs puts each first in as many timed pairs as the other.
 const (
 	gatePairs  = 8
 	gateWarmup = 1
@@ -34,22 +36,27 @@ const requestTimeout = buildQueryTimeout + requestTimeoutMargin
 // pair, and the report's write, are allowed.
 const queryLogReadAllowance = time.Minute
 
+// gateBuilds is how many builds a round runs: the previous release, the
+// merge base and the head.
+const gateBuilds = 3
+
 // reportReserve is how much of the go test deadline the measurement leaves
-// unused: no pair starts after it, so a slice whose shapes slowed down still
+// unused: no round starts after it, so a slice whose shapes slowed down still
 // writes the report of every shape it measured whole, and names the rest. It
-// covers one pair at the request timeout and the query-log read after it.
-const reportReserve = 2*requestTimeout + queryLogReadAllowance
+// covers one round at the request timeout and the query-log read after it.
+const reportReserve = gateBuilds*requestTimeout + queryLogReadAllowance
 
 // gateDatabase is the database the dataset lives in and both builds read.
 const gateDatabase = "latency_gate"
 
-// The ClickHouse users the two builds connect as, so each statement in the
-// query log names the build that sent it.
+// The ClickHouse users the builds connect as, so each statement in the query
+// log names the build that sent it.
 const (
-	baseUser     = "latency_gate_base"
-	headUser     = "latency_gate_head"
-	gatePassword = "latency_gate" //nolint:gosec // G101: the password of a user on the gate's own throwaway test container, not a credential.
-	adminUser    = "cerberus"
+	baseUser      = "latency_gate_base"
+	mergeBaseUser = "latency_gate_merge_base"
+	headUser      = "latency_gate_head"
+	gatePassword  = "latency_gate" //nolint:gosec // G101: the password of a user on the gate's own throwaway test container, not a credential.
+	adminUser     = "cerberus"
 )
 
 // buildEnv is the environment a build runs with, besides the harness's own:
@@ -89,45 +96,56 @@ func (r run) refused() bool {
 // wall is how long the request took.
 func (r run) wall() time.Duration { return r.end.Sub(r.start) }
 
-// pairsOutcome is how a shape's pairs ended.
-type pairsOutcome int
+// roundsOutcome is how a shape's rounds ended.
+type roundsOutcome int
 
 const (
-	// pairsComplete: every pair ran, and both builds answered every request.
-	pairsComplete pairsOutcome = iota
-	// pairsRefused: a build refused a request (or timed out), and no pair
-	// ran after that one: the shape's verdict is a refusal, which more
-	// pairs cannot change, and each would cost up to two request timeouts.
-	pairsRefused
-	// pairsOutOfTime: the next pair could have run past stopAt, so the
+	// roundsComplete: every round ran, and the head answered every request.
+	// A base that refused was not asked again (measureRounds).
+	roundsComplete roundsOutcome = iota
+	// roundsRefused: the head refused a request (or timed out), or every
+	// base did, and no round ran after that one: every comparison is a
+	// refusal, which more rounds cannot change.
+	roundsRefused
+	// roundsOutOfTime: the next round could have run past stopAt, so the
 	// shape is left unmeasured.
-	pairsOutOfTime
+	roundsOutOfTime
 )
 
-// measurePairs runs warmup + pairs adjacent pairs of one base and one head
-// request, the base first in even pairs and the head first in odd ones. It
-// stops after the first pair in which either build refused, and before any
-// pair that starts after stopAt (the zero time: never). It returns every
-// run of each build, warm-up included, in order.
-func measurePairs(warmup, pairs int, stopAt time.Time, now func() time.Time, base, head func() run) (baseRuns, headRuns []run, outcome pairsOutcome) {
-	for i := range warmup + pairs {
+// measureRounds runs warmup + rounds rounds of one request per build, the
+// builds in order in even rounds and in reverse order in odd ones. The last
+// build is the head, which every other one, a base, is compared with. A base
+// that refuses a request (or times out) is not asked again: its comparison
+// is a refusal, which more rounds cannot change, and each further request
+// could cost a timeout, while the other bases' comparisons go on. The rounds
+// stop after the head refuses, once no base answers, and before any round
+// that would start after stopAt (the zero time: never). It returns every run
+// of each build, warm-up included, in order: runs[b] is builds[b]'s.
+func measureRounds(warmup, rounds int, stopAt time.Time, now func() time.Time, builds []func() run) (runs [][]run, outcome roundsOutcome) {
+	runs = make([][]run, len(builds))
+	head := len(builds) - 1
+	refused := make([]bool, len(builds))
+	for i := range warmup + rounds {
 		if !stopAt.IsZero() && now().After(stopAt) {
-			return baseRuns, headRuns, pairsOutOfTime
+			return runs, roundsOutOfTime
 		}
-		var b, h run
-		if i%2 == 0 {
-			b = base()
-			h = head()
-		} else {
-			h = head()
-			b = base()
+		for k := range builds {
+			b := k
+			if i%2 == 1 {
+				b = head - k
+			}
+			if refused[b] {
+				continue
+			}
+			r := builds[b]()
+			runs[b] = append(runs[b], r)
+			refused[b] = r.refused()
 		}
-		baseRuns, headRuns = append(baseRuns, b), append(headRuns, h)
-		if b.refused() || h.refused() {
-			return baseRuns, headRuns, pairsRefused
+		if refused[head] || !slices.Contains(refused[:head], false) {
+			return runs, roundsRefused
 		}
 	}
-	return baseRuns, headRuns, pairsComplete
+	return runs, roundsComplete
 }
 
 // wallChange is the median paired wall-time ratio, head over base, minus
@@ -173,20 +191,54 @@ func summarise(runs []run) Side {
 	return s
 }
 
-// refusedResult is the result of a shape whose pairs stopped at a refusal:
-// each side summarised over every run it made, the warm-up included, and a
-// refusal verdict. Its cost is not judged.
-func refusedResult(shape Shape, baseRuns, headRuns []run) ShapeResult {
+// compare is the head's runs against one base's, warm-up included. When
+// either build refused any of them, it is that refusal, with each side
+// summarised over every run it made and its cost not judged. Otherwise each
+// metric of the timed runs is judged, with the shape's noise bars on line.
+func compare(shape Shape, line string, base, head []run) Comparison {
 	unjudged := Judgment{Verdict: VerdictUnjudged}
-	base, head := summarise(baseRuns), summarise(headRuns)
-	return ShapeResult{
-		ID:            shape.ID,
-		Source:        shape.Source,
-		Verdict:       ShapeVerdict(base, head, unjudged, unjudged),
-		CPU:           unjudged,
-		Memory:        unjudged,
-		Base:          base,
-		Head:          head,
-		StoppedAtPair: len(baseRuns),
+	if slices.ContainsFunc(base, run.refused) || slices.ContainsFunc(head, run.refused) {
+		baseSide := summarise(base)
+		return Comparison{
+			Verdict: ShapeVerdict(baseSide, summarise(head), unjudged, unjudged),
+			CPU:     unjudged,
+			Memory:  unjudged,
+			Base:    baseSide,
+		}
 	}
+	base, head = base[gateWarmup:], head[gateWarmup:]
+	bars := GateNoiseBars()
+	cpu := Judge(field(base, func(r run) float64 { return r.cpuMicros }), field(head, func(r run) float64 { return r.cpuMicros }),
+		shape.ID+"/cpu", GateRule, bars.For(line, shape.ID, MetricCPU))
+	memory := Judge(field(base, func(r run) float64 { return r.peakBytes }), field(head, func(r run) float64 { return r.peakBytes }),
+		shape.ID+"/memory", GateRule, bars.For(line, shape.ID, MetricMemory))
+	baseSide := summarise(base)
+	return Comparison{
+		Verdict:    ShapeVerdict(baseSide, summarise(head), cpu, memory),
+		CPU:        cpu,
+		Memory:     memory,
+		Base:       baseSide,
+		WallChange: wallChange(base, head),
+	}
+}
+
+// shapeResult is a measured shape's result on ClickHouse line from its runs
+// on the previous release, the merge base and the head, warm-up included,
+// and how its rounds ended.
+func shapeResult(shape Shape, line string, release, mergeBase, head []run, outcome roundsOutcome) ShapeResult {
+	gate := compare(shape, line, mergeBase, head)
+	result := ShapeResult{
+		ID:         shape.ID,
+		Source:     shape.Source,
+		Comparison: compare(shape, line, release, head),
+		MergeBase:  &gate,
+		Fails:      Failing(gate.Verdict),
+	}
+	if outcome == roundsRefused {
+		result.Head = summarise(head)
+		result.StoppedAtPair = max(len(release), len(mergeBase), len(head))
+		return result
+	}
+	result.Head = summarise(head[gateWarmup:])
+	return result
 }

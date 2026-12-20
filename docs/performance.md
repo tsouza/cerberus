@@ -374,13 +374,15 @@ every PR) to *broad* (corpus-wide, nightly).
    again.
 
 6. **Pre-merge latency gate** — `test/perf/latencygate`, the `latency-gate`
-   workflow, on every pull request except a merge-queue draft. It reports and
-   never fails the run. One job builds the previous release (the highest
-   `vMAJOR.MINOR.PATCH` tag) and the head; per ClickHouse line — the
+   workflow, on every pull request except a merge-queue draft and on every
+   push to `main`. One job builds three binaries: the previous release (the
+   highest `vMAJOR.MINOR.PATCH` tag), the merge base (the head's first
+   parent: on a pull request, the tip of its target branch; on a push, the
+   commit `main` held before) and the head. Per ClickHouse line — the
    supported floor (`versions.yaml` `min_clickhouse`) and the deployment line
    (`quickstart_clickhouse`), each from the image `just/common.just` pins for
    it — `latency-gate-plan.mjs`'s `SHARDS` legs each boot one server, start
-   both builds against it, and measure one slice of the corpus. The corpus
+   the three builds against it, and measure one slice of the corpus. The corpus
    is every executable `test/spec` fixture (a seed, expected rows and SQL)
    and every perf-nightly and perf-smoke sentinel. The dataset is every
    fixture's seed, each copied into the gate's tables under its own
@@ -390,31 +392,38 @@ every PR) to *broad* (corpus-wide, nightly).
    perf-smoke sentinel's own seed (`dataset.go`). Each build connects as its
    own ClickHouse user, which neither reads from nor writes to the query
    cache, and a leg fails when `system.query_log` shows any statement of
-   either user served from it (`query_cache_usage = 'Read'`).
+   any of them served from it (`query_cache_usage = 'Read'`).
 
-   Every shape is requested from both builds in `gateWarmup + gatePairs`
-   adjacent pairs, alternating which build goes first, with the query
-   condition cache dropped before each request, and the warm-up pair is
-   discarded. After a `SYSTEM FLUSH LOGS`, each request's statements are read
-   back from `system.query_log`: ClickHouse CPU (the sum of
-   `UserTimeMicroseconds` and `SystemTimeMicroseconds`), peak memory, and
-   rows and bytes read. CPU and peak memory are each judged from the timed
-   pairs' ratios: the change is their median, and the threshold is the
-   `bootstrapQuantile` quantile of the median over `bootstrapResamples`
-   resamples of the ratios with the change taken out. A change counts when
-   it passes both the threshold and `GateRule.Floor`; a shape whose
-   threshold passes `GateRule.UnstableCutoff` is reported unstable, and is
-   listed when its change passes both bars all the same. A metric the head
-   charges where the base charges nothing is new work. From the HTTP
-   statuses, a shape the head refuses where the base answers is a new
-   refusal, and one both refuse with different statuses a changed refusal.
-   Wall time is reported and not judged. A shape stops after the first pair
-   in which either build refuses or times out, with that refusal as its
-   verdict. Each build caps a statement at `buildQueryTimeout`
-   (`CERBERUS_QUERY_TIMEOUT`), and the harness waits `requestTimeoutMargin`
-   past it, so a timeout is the build's own refusal. No pair starts within
-   `reportReserve` of the leg's test deadline: the shape it belongs to, and
-   every later one, is named unmeasured.
+   Every shape is requested from the three builds in `gateWarmup +
+   gatePairs` adjacent rounds, the builds in one order and then in the
+   reverse one, with the query condition cache dropped before each request,
+   and the warm-up round is discarded. The head is compared with each base
+   from the pairs the rounds make. After a `SYSTEM FLUSH LOGS`, each
+   request's statements are read back from `system.query_log`: ClickHouse
+   CPU (the sum of `UserTimeMicroseconds` and `SystemTimeMicroseconds`),
+   peak memory, and rows and bytes read. CPU and peak memory are each judged
+   from the timed pairs' ratios: the change is their median, and the
+   threshold is the `bootstrapQuantile` quantile of the median over
+   `bootstrapResamples` resamples of the ratios with the change taken out.
+   A metric whose threshold is within `GateRule.UnstableCutoff` is quiet,
+   and its change counts when it passes both the threshold and
+   `GateRule.Floor`. A metric whose threshold passes the cut-off is noisy,
+   and its change counts only when it passes its noisy bar, the largest of
+   `GateRule.NoisyThresholdScale` times its threshold (on the log scale),
+   the floor, and the shape's own noise bar for that line and metric
+   (`noise_bars.json`); short of it the metric is unstable, and the shape is
+   listed when its change passes the threshold and the floor all the same.
+   A metric the head charges where the base charges nothing is new work.
+   From the HTTP statuses, a shape the head refuses where the base answers
+   is a new refusal, and one both refuse with different statuses a changed
+   refusal. Wall time is reported and not judged. A base that refuses or
+   times out is not asked again, and its comparison is that refusal; a
+   shape stops after the first round in which the head refuses or times
+   out, or once no base answers. Each build caps a statement at
+   `buildQueryTimeout` (`CERBERUS_QUERY_TIMEOUT`), and the harness waits
+   `requestTimeoutMargin` past it, so a timeout is the build's own refusal.
+   No round starts within `reportReserve` of the leg's test deadline: the
+   shape it belongs to, and every later one, is named unmeasured.
    Each leg writes its slice's report to its job summary; the
    `latency-gate` job joins them per server, uploads them as the
    `latency-gate-reports` artifact, and posts one comment on the pull
@@ -422,37 +431,96 @@ every PR) to *broad* (corpus-wide, nightly).
    wrote no report, every report it could not read, every shape left
    unmeasured, and every fixture the gate could not request or seed
    (`Corpus`'s unmeasurable, measured around rather than failing the leg).
-   Every report artifact is kept `ReportRetentionDays` (90 days).
+   The comment has two parts: the verdicts against the merge base, with
+   every shape that fails the gate, and the verdicts against the previous
+   release, with every shape that changed. Every report artifact is kept
+   `ReportRetentionDays` (90 days).
 
-   Both builds read one dataset, laid out by the DDL of the tree the harness
+   **The gate's verdict** (`latency-gate-verdict.mjs`, the `latency-gate`
+   check). A shape fails when its verdict against the merge base is
+   regressed, new work, a new refusal or a changed refusal (`Failing`). On a
+   pull request, the gate fails when any shape fails, or when the run did
+   not measure every planned shape: a leg with no report, a report that
+   cannot be read, a shape left unmeasured. The verdicts against the
+   previous release are reported and never fail the run. On a push to
+   `main` the verdicts are recorded and nothing fails the run.
+
+   **An accepted cost.** A failing shape passes when an approving review
+   names it, under all of these:
+
+   - the review is from the account the `PERF_ACCEPT_REVIEWER` repository
+     variable names: the maintainer's second GitHub account, never the
+     repository owner's account (the gate refuses a variable that names the
+     owner);
+   - the account has triage or write access to the repository, so the
+     review's author association is a collaborator's;
+   - it is that account's latest review that approves or requests changes;
+   - its `commit_id` is the pull request head the gate measured, so a
+     review submitted before the latest push does not count;
+   - its body names each accepted shape by its ID (`promql/…`), as a whole
+     token.
+
+   The pull request body's Accepted cost section and the `CHANGELOG.md`
+   Known costs of the release carry the measured figures of every accepted
+   shape. Nothing in the repository lists an accepted shape. Automated
+   agents never submit this review. The review triggers
+   `latency-gate-accept.yml`, which re-runs the failed jobs of the head's
+   latest gate run (`latency-gate-rerun.mjs`), so the verdict is read again
+   with the review in place.
+
+   **Slow drift on `main`** (`latency-gate-drift.mjs`, the
+   `latency-gate-drift` job on a push to `main`). Each `main` run adds a
+   point to the `latency-gate-series` artifact the previous `main` run
+   left: per ClickHouse line, shape and metric, the log of the head's change
+   against the previous release. The points measured against the newest
+   point's release, at most `MAX_POINTS`, are screened per line, shape and
+   metric by E-Divisive means with Welch's t-test (`lib/change-point.mjs`),
+   as Apache Otava does: a split counts when its p-value is at most
+   `FALSE_ALARM` divided by the number of series screened, each side holds
+   at least `MIN_SEGMENT` points, and the step between the sides' means is
+   at least `MIN_STEP`. Each upward step opens one issue per commit range
+   (`perf: main's cost stepped up between …`), naming the commits on each
+   side and every shape metric that stepped there; a step an earlier issue
+   already names, at a commit within `MIN_SEGMENT` points, is not reported
+   again.
+
+   The builds read one dataset, laid out by the DDL of the tree the harness
    runs from (`internal/schema/ddl`: the pull request's head, or on a
    dispatch the dispatched branch). **Blind spot: a schema change.** A change
    to the tables themselves — a sorting key, a skip index, a projection, a
-   column type, a materialized view — is in place for both builds at once,
+   column type, a materialized view — is in place for every build at once,
    so its cost or saving does not show as a change, and a head that relies
-   on a layout the previous release's DDL does not create is measured on a
-   layout the base never had.
+   on a layout a base's DDL does not create is measured on a layout that
+   base never had.
 
-   A `latency-gate.yml` dispatch measures any `head` against any `base` (a
-   tag, branch or full commit SHA; an empty `base` is the previous release)
-   with the dispatched branch's harness and corpus. Locally, `just
-   latency-gate <image> <report.json>` measures two built binaries named by
-   `LATENCY_GATE_BASE_BIN` and `LATENCY_GATE_HEAD_BIN`; `LATENCY_GATE_SHAPES`
+   A `latency-gate.yml` dispatch measures any `head` against any `base` and
+   `merge_base` (a tag, branch or full commit SHA; an empty `base` is the
+   previous release, an empty `merge_base` the head's first parent) with the
+   dispatched branch's harness and corpus. Locally, `just
+   latency-gate <image> <report.json>` measures three built binaries named by
+   `LATENCY_GATE_BASE_BIN`, `LATENCY_GATE_MERGE_BASE_BIN` and
+   `LATENCY_GATE_HEAD_BIN`; `LATENCY_GATE_SHAPES`
    (a regular expression over shape IDs) narrows the corpus.
 
-   **Calibration.** `GateRule`'s floor and cut-off are read off at least 20
+   **Calibration.** `GateRule` and the noise bars are read off at least 20
    calibration runs: dispatches whose `base` and `head` are the same commit
    of `main`, so every change they report is the measurement's own noise.
-   `go run ./test/perf/latencygate/calibrate -target <change>
-   <latency-gate-reports directory>...` reads them: at each cut-off, the
-   floor no judged shape's change passes, and the highest cut-off whose
-   floor stays below `target`, the regression size the gate's bar is held
-   under. It also prints how often `GateRule` would report a regression of
-   `target` and of sizes past it, per metric: a regression of `target` adds
-   to each shape's own measured change, so it passes the floor only about
-   half the time on ClickHouse CPU, and a shape past the cut-off is not
-   judged at any size. `GateRule`'s doc comment records the runs and the
-   numbers.
+   `go run ./test/perf/latencygate/calibrate -target <change> [-bars
+   test/perf/latencygate/noise_bars.json] [-power
+   docs/latency-gate-power.md] <latency-gate-reports directory>...` reads
+   them: at each cut-off, the floor no quiet shape's change passes, and the
+   highest cut-off whose floor stays below `target`, the regression size the
+   gate's bar is held under; the noisy threshold scale, the largest ratio of
+   a noisy observation's change to its threshold; and the noise bars, each
+   shape's largest change times the smallest margin under which every run,
+   judged by the scale and the bars the other runs alone give, shows no
+   shape regressed or improved (`DeriveMargin`). It prints how often
+   `GateRule` would report a regression of `target` and of sizes past it,
+   per metric, and writes the noise bars (`-bars`) and the per-shape
+   detection power (`-power`): [`latency-gate-power.md`](latency-gate-power.md)
+   names, per line, shape and metric, the smallest regression caught in nine
+   of ten calibration runs, and every shape metric that does not catch
+   +50%. `GateRule`'s doc comment records the runs and the numbers.
 
 The static fan-out lint is the per-PR gate (in the required `check` job); the
 scaling harness and cardinality ratchet are release-gate checks that no-op on
@@ -461,8 +529,9 @@ push-to-main / nightly / dispatch / a `release/*` PR; the profiler is the same
 release-gate posture through the `profile` job, with the nightly run as its
 wide net for the unknown shapes; the real-ClickHouse memory sentinels run for
 real on every PR through the required `strict-scan` job, since they measure
-against a real server rather than chDB; the latency gate runs on every PR and
-reports without gating.
+against a real server rather than chDB; the latency gate runs on every PR,
+fails one that regresses a shape against its merge base, and screens `main`
+for slow drift.
 
 **Blind spot: this whole assurance framework is EXPLAIN-blind under a
 ClickHouse DATA-shard topology.** Layers 1-4 profile via chDB `EXPLAIN`
