@@ -2,82 +2,217 @@ package logql
 
 import (
 	"fmt"
+	"sort"
 	"strings"
+	"text/template/parse"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 )
 
+// Time values of a reference template. A template's time.Time is held as
+// a ClickHouse Tuple(Int64, Int64): the Unix second and the nanosecond
+// within it, as time.Time itself keeps them, so a time outside
+// DateTime64's range — a Unix second count of ten digits reaches 2286 —
+// stays exact, and it is rendered by civil-date arithmetic rather than
+// by formatDateTime. Every time the walk produces is in the reference's
+// local zone, which its images run in UTC: `__timestamp__` and
+// `unixToTime` are time.Unix values, and sprig's date renders in the
+// local zone.
+
 // goTimeStringLayout is the layout time.Time.String formats with, which is
-// how a template prints `{{ __timestamp__ }}`.
+// how a template prints a time.
 const goTimeStringLayout = "2006-01-02 15:04:05.999999999 -0700 MST"
 
 // templateTimeZone is the zone a template's time values are rendered in.
-// The reference renders `__timestamp__` in its process's local zone, and
-// its distributed images run in UTC.
 const templateTimeZone = "UTC"
 
 // goFracDigits is the number of fractional-second digits a Go layout can
 // print: nanoseconds.
 const goFracDigits = 9
 
+// Calendar constants of the civil-date arithmetic (Howard Hinnant's
+// days-to-civil algorithm, which counts years from March).
+const (
+	secondsPerMinute = 60
+	secondsPerHour   = 3600
+	secondsPerDay    = 86400
+	daysPerWeek      = 7
+	hoursPerHalfDay  = 12
+	// unixEpochWeekday is the weekday of 1970-01-01, a Thursday, counted
+	// from Sunday as time.Weekday counts.
+	unixEpochWeekday = 4
+	// civilEpochShift moves day 0 from 1970-01-01 to 0000-03-01, the
+	// start of the era the algorithm counts in.
+	civilEpochShift = 719468
+	daysPerEra      = 146097
+	yearsPerEra     = 400
+	daysPerYear     = 365
+	// daysPer4Years / daysPerCentury / lastDayOfEra are the leap-day
+	// corrections of a day within an era.
+	daysPer4Years   = 1460
+	daysPerCentury  = 36524
+	lastDayOfEra    = daysPerEra - 1
+	marchBasedMonth = 153
+	// marchToJanuary is the month index, counting from March, at which
+	// the months move into the next civil year.
+	marchToJanuary  = 10
+	yearsPerCentury = 100
+	twoDigitYear    = 100
+)
+
+// timeVal builds a time value from its Unix second and nanosecond.
+func timeVal(sec, nsec chplan.Expr) tplVal {
+	return tplVal{typ: tplTime, expr: fnCall(chplan.FnTuple, sec, nsec)}
+}
+
+// timeSec / timeNsec read a time value's parts.
+func timeSec(t chplan.Expr) chplan.Expr {
+	return fnCall(chplan.FnTupleElement, t, &chplan.LitInt{V: 1})
+}
+
+func timeNsec(t chplan.Expr) chplan.Expr {
+	return fnCall(chplan.FnTupleElement, t, &chplan.LitInt{V: 2})
+}
+
+// posMod is a mod b in [0, b).
+func posMod(a chplan.Expr, b int64) chplan.Expr {
+	return fnCall(chplan.FnModulo, bin(chplan.OpAdd, fnCall(chplan.FnModulo, a, i64(b)), i64(b)), i64(b))
+}
+
+// timeFromNanos is time.Unix(0, nanos).
+func timeFromNanos(nanos chplan.Expr) tplVal {
+	return timeVal(floorDiv(nanos, nanosPerSecond), posMod(cl(nanos), nanosPerSecond))
+}
+
+// civilTime is a time's fields in the template zone, each an expression
+// over bound identifiers.
+type civilTime struct {
+	year, month, day, yday, weekday, hour, minute, second, nsec chplan.Expr
+}
+
+// tuple reads field i of a bound tuple.
+func tuple(t chplan.Expr, i int64) chplan.Expr {
+	return fnCall(chplan.FnTupleElement, cl(t), &chplan.LitInt{V: i})
+}
+
+// civil binds t's civil fields and hands them to body.
+func (c *templateCompiler) civil(t chplan.Expr, body func(civilTime) chplan.Expr) chplan.Expr {
+	idiv := func(a chplan.Expr, b int64) chplan.Expr { return fnCall(chplan.FnIntDiv, a, i64(b)) }
+	return c.let(t, func(tv chplan.Expr) chplan.Expr {
+		days := floorDiv(timeSec(cl(tv)), secondsPerDay)
+		parts := fnCall(chplan.FnTuple, days, posMod(timeSec(cl(tv)), secondsPerDay), timeNsec(cl(tv)))
+		return c.let(parts, func(dsn chplan.Expr) chplan.Expr {
+			z := bin(chplan.OpAdd, tuple(dsn, 1), i64(civilEpochShift))
+			era := floorDiv(z, daysPerEra)
+			return c.let(fnCall(chplan.FnTuple, era, bin(chplan.OpSub, cl(z), bin(chplan.OpMul, cl(era), i64(daysPerEra)))), func(ed chplan.Expr) chplan.Expr {
+				doe := func() chplan.Expr { return tuple(ed, 2) }
+				yoe := idiv(bin(chplan.OpSub, bin(chplan.OpAdd, bin(chplan.OpSub, doe(), idiv(doe(), daysPer4Years)),
+					idiv(doe(), daysPerCentury)), idiv(doe(), lastDayOfEra)), daysPerYear)
+				return c.let(yoe, func(yo chplan.Expr) chplan.Expr {
+					doy := bin(chplan.OpSub, doe(), bin(chplan.OpSub, bin(chplan.OpAdd, bin(chplan.OpMul, i64(daysPerYear), cl(yo)),
+						idiv(cl(yo), 4)), idiv(cl(yo), yearsPerCentury)))
+					return c.let(doy, func(dy chplan.Expr) chplan.Expr {
+						mp := idiv(bin(chplan.OpAdd, bin(chplan.OpMul, i64(5), cl(dy)), i64(2)), marchBasedMonth)
+						return c.let(mp, func(m chplan.Expr) chplan.Expr {
+							day := bin(chplan.OpAdd, bin(chplan.OpSub, cl(dy),
+								idiv(bin(chplan.OpAdd, bin(chplan.OpMul, i64(marchBasedMonth), cl(m)), i64(2)), 5)), i64(1))
+							month := fnCall(chplan.FnIf, bin(chplan.OpLt, cl(m), i64(marchToJanuary)),
+								bin(chplan.OpAdd, cl(m), i64(3)), bin(chplan.OpSub, cl(m), i64(9)))
+							year := bin(chplan.OpAdd, bin(chplan.OpAdd, cl(yo), bin(chplan.OpMul, tuple(ed, 1), i64(yearsPerEra))),
+								fnCall(chplan.FnIf, bin(chplan.OpLe, cl(month), i64(2)), i64(1), i64(0)))
+							return c.let(fnCall(chplan.FnTuple, year, month, day), func(ymd chplan.Expr) chplan.Expr {
+								sod := func() chplan.Expr { return tuple(dsn, 2) }
+								yday := bin(chplan.OpAdd, bin(chplan.OpSub, tuple(dsn, 1), c.daysFromCivilJan1(tuple(ymd, 1))), i64(1))
+								return body(civilTime{
+									year: tuple(ymd, 1), month: tuple(ymd, 2), day: tuple(ymd, 3),
+									yday:    yday,
+									weekday: posMod(bin(chplan.OpAdd, tuple(dsn, 1), i64(unixEpochWeekday)), daysPerWeek),
+									hour:    idiv(sod(), secondsPerHour),
+									minute:  idiv(posMod(sod(), secondsPerHour), secondsPerMinute),
+									second:  posMod(sod(), secondsPerMinute),
+									nsec:    tuple(dsn, 3),
+								})
+							})
+						})
+					})
+				})
+			})
+		})
+	})
+}
+
+// daysFromCivilJan1 is the day count since 1970 of January 1 of year:
+// Hinnant's days-from-civil for January 1, which falls in the previous
+// March-based year.
+func (c *templateCompiler) daysFromCivilJan1(year chplan.Expr) chplan.Expr {
+	y := bin(chplan.OpSub, year, i64(1))
+	return c.let(fnCall(chplan.FnTuple, y, floorDiv(cl(y), yearsPerEra)), func(ye chplan.Expr) chplan.Expr {
+		yoe := bin(chplan.OpSub, tuple(ye, 1), bin(chplan.OpMul, tuple(ye, 2), i64(yearsPerEra)))
+		// The March-based day of the year January 1 is.
+		const jan1DayOfYear = (marchBasedMonth*marchToJanuary + 2) / 5
+		doe := bin(chplan.OpAdd, bin(chplan.OpSub, bin(chplan.OpAdd, bin(chplan.OpMul, cl(yoe), i64(daysPerYear)),
+			fnCall(chplan.FnIntDiv, cl(yoe), i64(4))), fnCall(chplan.FnIntDiv, cl(yoe), i64(yearsPerCentury))), i64(jan1DayOfYear))
+		return bin(chplan.OpSub, bin(chplan.OpAdd, bin(chplan.OpMul, tuple(ye, 2), i64(daysPerEra)), doe), i64(civilEpochShift))
+	})
+}
+
 // goTimeChunk is one element of a Go time layout: literal text, or a
-// layout element and the ClickHouse expression rendering it.
+// layout element and its rendering of the civil fields.
 type goTimeChunk struct {
 	literal string
-	render  func(t chplan.Expr) chplan.Expr
+	render  func(t civilTime) chplan.Expr
 }
 
 // goTimeLayout lowers t formatted with the Go time layout to a ClickHouse
 // String expression, recognising layout elements by Go's own rules (see
 // time.Time.Format). An element it cannot render is refused.
-func goTimeLayout(layout string, t chplan.Expr) (chplan.Expr, error) {
+func (c *templateCompiler) goTimeLayout(layout string, t chplan.Expr) (chplan.Expr, error) {
 	chunks, err := splitGoTimeLayout(layout)
 	if err != nil {
 		return nil, err
 	}
-	parts := make([]chplan.Expr, 0, len(chunks))
-	for _, c := range chunks {
-		if c.render == nil {
-			parts = append(parts, &chplan.LitString{V: c.literal})
-			continue
+	return c.civil(t, func(ct civilTime) chplan.Expr {
+		parts := make([]chplan.Expr, 0, len(chunks))
+		for _, ch := range chunks {
+			if ch.render == nil {
+				parts = append(parts, lit(ch.literal))
+				continue
+			}
+			parts = append(parts, ch.render(ct))
 		}
-		parts = append(parts, c.render(t))
+		return concatParts(parts)
+	}), nil
+}
+
+// field renders a non-negative field in decimal, padded with pad to
+// width (unpadded for width 0).
+func field(get func(civilTime) chplan.Expr, width int64, pad string) func(civilTime) chplan.Expr {
+	return func(t civilTime) chplan.Expr {
+		if width == 0 {
+			return decimal(cl(get(t)))
+		}
+		return padLeft(decimal(cl(get(t))), i64(width), pad)
 	}
-	return concatParts(parts), nil
 }
 
-// formatPart renders one ClickHouse formatDateTime specifier of t in the
-// template zone.
-func formatPart(t chplan.Expr, spec string) chplan.Expr {
-	return fnCall(chplan.FnFormatDateTime, t, &chplan.LitString{V: spec}, &chplan.LitString{V: templateTimeZone})
+func hour12(t civilTime) chplan.Expr {
+	h := posMod(cl(t.hour), hoursPerHalfDay)
+	return fnCall(chplan.FnIf, bin(chplan.OpEq, h, i64(0)), i64(hoursPerHalfDay), cl(h))
 }
 
-// unpadded renders a zero-padded numeric specifier without its padding.
-func unpadded(t chplan.Expr, spec string) chplan.Expr {
-	return fnCall(chplan.FnToString, fnCall(chplan.FnToUInt32, formatPart(t, spec)))
+func renderConst(s string) func(civilTime) chplan.Expr {
+	return func(civilTime) chplan.Expr { return lit(s) }
 }
 
-func renderSpec(spec string) func(chplan.Expr) chplan.Expr {
-	return func(t chplan.Expr) chplan.Expr { return formatPart(t, spec) }
-}
-
-func renderUnpadded(spec string) func(chplan.Expr) chplan.Expr {
-	return func(t chplan.Expr) chplan.Expr { return unpadded(t, spec) }
-}
-
-func renderConst(s string) func(chplan.Expr) chplan.Expr {
-	return func(chplan.Expr) chplan.Expr { return &chplan.LitString{V: s} }
-}
-
-// renderName renders a name picked from names by a 1-based numeric
-// specifier.
-func renderName(spec string, names []string) func(chplan.Expr) chplan.Expr {
-	return func(t chplan.Expr) chplan.Expr {
+// renderName renders the name a field picks from names, the field
+// counting from base.
+func renderName(get func(civilTime) chplan.Expr, names []string, base int64) func(civilTime) chplan.Expr {
+	return func(t civilTime) chplan.Expr {
 		lits := make([]chplan.Expr, len(names))
 		for i, n := range names {
-			lits[i] = &chplan.LitString{V: n}
+			lits[i] = lit(n)
 		}
-		return fnCall(chplan.FnArrayElement, fnCall(chplan.FnArray, lits...), fnCall(chplan.FnToUInt32, formatPart(t, spec)))
+		return fnCall(chplan.FnArrayElement, fnCall(chplan.FnArray, lits...), bin(chplan.OpAdd, cl(get(t)), i64(1-base)))
 	}
 }
 
@@ -86,31 +221,38 @@ var (
 		"January", "February", "March", "April", "May", "June", "July",
 		"August", "September", "October", "November", "December",
 	}
-	// longDayNames is ordered by ClickHouse's `%u`: Monday is 1.
-	longDayNames = []string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"}
+	// longDayNames is ordered by time.Weekday: Sunday is 0.
+	longDayNames = []string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
 )
+
+// shortNameLen is the length of a time layout's abbreviated names.
+const shortNameLen = 3
+
+func shortNames(names []string) []string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = n[:shortNameLen]
+	}
+	return out
+}
 
 // renderFraction renders the fractional second the way a `.000` (fixed)
 // or `.999` (trailing zeros and an all-zero fraction dropped) layout
 // element with digits places does, sep being its `.` or `,`.
-func renderFraction(digits int, trim bool, sep string) func(chplan.Expr) chplan.Expr {
-	return func(t chplan.Expr) chplan.Expr {
-		// digitsOf builds a fresh tree per use: a plan node is never
-		// aliased into two positions.
+func renderFraction(digits int, trim bool, sep string) func(civilTime) chplan.Expr {
+	return func(t civilTime) chplan.Expr {
 		digitsOf := func() chplan.Expr {
-			nanos := fnCall(chplan.FnModulo, fnCall(chplan.FnToUnixNanos, t), &chplan.LitInt{V: nanosPerSecond})
-			nine := fnCall(chplan.FnLeftPad, fnCall(chplan.FnToString, nanos),
-				fnCall(chplan.FnToUInt64, &chplan.LitInt{V: goFracDigits}), &chplan.LitString{V: "0"})
+			nine := padLeft(decimal(cl(t.nsec)), i64(goFracDigits), "0")
 			return fnCall(chplan.FnSubstring, nine, &chplan.LitInt{V: 1}, &chplan.LitInt{V: int64(digits)})
 		}
 		if !trim {
-			return concatParts([]chplan.Expr{&chplan.LitString{V: sep}, digitsOf()})
+			return concatParts([]chplan.Expr{lit(sep), digitsOf()})
 		}
-		trimmed := func() chplan.Expr { return fnCall(chplan.FnTrimRight, digitsOf(), &chplan.LitString{V: "0"}) }
+		trimmed := func() chplan.Expr { return fnCall(chplan.FnTrimRight, digitsOf(), lit("0")) }
 		return fnCall(chplan.FnIf,
-			&chplan.Binary{Op: chplan.OpEq, Left: trimmed(), Right: &chplan.LitString{V: ""}},
-			&chplan.LitString{V: ""},
-			concatParts([]chplan.Expr{&chplan.LitString{V: sep}, trimmed()}))
+			bin(chplan.OpEq, trimmed(), lit("")),
+			lit(""),
+			concatParts([]chplan.Expr{lit(sep), trimmed()}))
 	}
 }
 
@@ -135,10 +277,6 @@ func splitGoTimeLayout(layout string) ([]goTimeChunk, error) {
 			lit.Reset()
 		}
 	}
-	emit := func(r func(chplan.Expr) chplan.Expr) {
-		flush()
-		out = append(out, goTimeChunk{render: r})
-	}
 	for i := 0; i < len(layout); {
 		rest := layout[i:]
 		n, render, err := goTimeElement(layout, i)
@@ -156,7 +294,8 @@ func splitGoTimeLayout(layout string) ([]goTimeChunk, error) {
 			i++
 			continue
 		}
-		emit(render)
+		flush()
+		out = append(out, goTimeChunk{render: render})
 		i += n
 	}
 	flush()
@@ -173,74 +312,83 @@ var zoneElements = []struct{ elem, utc string }{
 	{"-07", "+00"},
 }
 
+func getYear(t civilTime) chplan.Expr    { return t.year }
+func getMonth(t civilTime) chplan.Expr   { return t.month }
+func getDay(t civilTime) chplan.Expr     { return t.day }
+func getYday(t civilTime) chplan.Expr    { return t.yday }
+func getWeekday(t civilTime) chplan.Expr { return t.weekday }
+func getHour(t civilTime) chplan.Expr    { return t.hour }
+func getMinute(t civilTime) chplan.Expr  { return t.minute }
+func getSecond(t civilTime) chplan.Expr  { return t.second }
+
+func getYear2(t civilTime) chplan.Expr { return posMod(cl(t.year), twoDigitYear) }
+
+// zeroPaddedElements are the two-digit elements `01` to `06`.
+var zeroPaddedElements = [...]func(civilTime) chplan.Expr{getMonth, getDay, hour12, getMinute, getSecond, getYear2}
+
 // goTimeElement reports the layout element starting at layout[i]: its
 // length and renderer, a zero length for literal text, or a renderer of
 // nil with length 1 for the `_` of `_2006`.
-func goTimeElement(layout string, i int) (int, func(chplan.Expr) chplan.Expr, error) {
+func goTimeElement(layout string, i int) (int, func(civilTime) chplan.Expr, error) {
 	rest := layout[i:]
 	switch rest[0] {
 	case 'J':
 		if strings.HasPrefix(rest, "January") {
-			return len("January"), renderName("%m", longMonthNames), nil
+			return len("January"), renderName(getMonth, longMonthNames, 1), nil
 		}
 		if strings.HasPrefix(rest, "Jan") && !startsWithLower(rest[3:]) {
-			return len("Jan"), renderSpec("%b"), nil
+			return len("Jan"), renderName(getMonth, shortNames(longMonthNames), 1), nil
 		}
 	case 'M':
 		if strings.HasPrefix(rest, "Monday") {
-			return len("Monday"), renderName("%u", longDayNames), nil
+			return len("Monday"), renderName(getWeekday, longDayNames, 0), nil
 		}
 		if strings.HasPrefix(rest, "Mon") && !startsWithLower(rest[3:]) {
-			return len("Mon"), renderSpec("%a"), nil
+			return len("Mon"), renderName(getWeekday, shortNames(longDayNames), 0), nil
 		}
 		if strings.HasPrefix(rest, "MST") {
 			return len("MST"), renderConst(templateTimeZone), nil
 		}
 	case '0':
 		if len(rest) >= 2 && '1' <= rest[1] && rest[1] <= '6' {
-			spec := [...]string{"%m", "%d", "%I", "%i", "%S", "%y"}[rest[1]-'1']
-			return 2, renderSpec(spec), nil
+			return 2, field(zeroPaddedElements[rest[1]-'1'], 2, "0"), nil
 		}
 		if strings.HasPrefix(rest, "002") {
-			return 3, renderSpec("%j"), nil
+			return 3, field(getYday, 3, "0"), nil
 		}
 	case '1':
 		if strings.HasPrefix(rest, "15") {
-			return 2, renderSpec("%H"), nil
+			return 2, field(getHour, 2, "0"), nil
 		}
-		return 1, renderUnpadded("%m"), nil
+		return 1, field(getMonth, 0, ""), nil
 	case '2':
 		if strings.HasPrefix(rest, "2006") {
-			return 4, renderSpec("%Y"), nil
+			return 4, field(getYear, 4, "0"), nil
 		}
-		return 1, renderUnpadded("%d"), nil
+		return 1, field(getDay, 0, ""), nil
 	case '_':
 		if strings.HasPrefix(rest, "_2006") {
 			return 1, nil, nil
 		}
 		if strings.HasPrefix(rest, "_2") {
-			return 2, func(t chplan.Expr) chplan.Expr {
-				return fnCall(chplan.FnLeftPad, unpadded(t, "%d"), fnCall(chplan.FnToUInt64, &chplan.LitInt{V: 2}), &chplan.LitString{V: " "})
-			}, nil
+			return 2, field(getDay, 2, " "), nil
 		}
 		if strings.HasPrefix(rest, "__2") {
-			return 3, func(t chplan.Expr) chplan.Expr {
-				return fnCall(chplan.FnLeftPad, unpadded(t, "%j"), fnCall(chplan.FnToUInt64, &chplan.LitInt{V: 3}), &chplan.LitString{V: " "})
-			}, nil
+			return 3, field(getYday, 3, " "), nil
 		}
 	case '3':
-		return 1, renderUnpadded("%I"), nil
+		return 1, field(hour12, 0, ""), nil
 	case '4':
-		return 1, renderUnpadded("%i"), nil
+		return 1, field(getMinute, 0, ""), nil
 	case '5':
-		return 1, renderUnpadded("%S"), nil
+		return 1, field(getSecond, 0, ""), nil
 	case 'P':
 		if strings.HasPrefix(rest, "PM") {
-			return 2, renderSpec("%p"), nil
+			return 2, meridiem("AM", "PM"), nil
 		}
 	case 'p':
 		if strings.HasPrefix(rest, "pm") {
-			return 2, func(t chplan.Expr) chplan.Expr { return fnCall(chplan.FnLowerUTF8, formatPart(t, "%p")) }, nil
+			return 2, meridiem("am", "pm"), nil
 		}
 	case '-':
 		for _, z := range zoneElements {
@@ -271,4 +419,148 @@ func goTimeElement(layout string, i int) (int, func(chplan.Expr) chplan.Expr, er
 		}
 	}
 	return 0, nil, nil
+}
+
+func meridiem(am, pm string) func(civilTime) chplan.Expr {
+	return func(t civilTime) chplan.Expr {
+		return fnCall(chplan.FnIf, bin(chplan.OpGe, cl(t.hour), i64(hoursPerHalfDay)), lit(pm), lit(am))
+	}
+}
+
+// nanosPerMicrosecond is time.Microsecond in nanoseconds.
+const nanosPerMicrosecond = 1_000
+
+// unixToTimeUnits maps the length of unixToTime's text to the unit it
+// counts, in nanoseconds; 0 means days.
+var unixToTimeUnits = map[int64]int64{
+	5:  0,
+	10: nanosPerSecond,
+	13: nanosPerMillisecond,
+	16: nanosPerMicrosecond,
+	19: 1,
+}
+
+// tplUnixToTime lowers the reference's unixToTime: the text parsed by
+// strconv.ParseInt(s, 10, 64) and read, by its length in bytes, as days
+// (5), seconds (10), milliseconds (13), microseconds (16) or nanoseconds
+// (19) — time.Unix(i*86400, 0), time.Unix(i, 0) or time.Unix(0, i*unit),
+// the product wrapping as Go's int64 does. A text ParseInt rejects, or of
+// another length, fails the call.
+func tplUnixToTime(cc callCtx) (tplVal, error) {
+	c := cc.c
+	s := cc.args[0]
+	n := byteLen(s.use())
+	i := fnCall(chplan.FnToInt64OrZero, s.use())
+	lengths := make([]int64, 0, len(unixToTimeUnits))
+	for l := range unixToTimeUnits {
+		lengths = append(lengths, l)
+	}
+	sort.Slice(lengths, func(a, b int) bool { return lengths[a] < lengths[b] })
+	var sec, nsec []chplan.Expr
+	var knownLen chplan.Expr = &chplan.LitBool{V: false}
+	for _, l := range lengths {
+		unit := unixToTimeUnits[l]
+		cond := func() chplan.Expr { return bin(chplan.OpEq, cl(n), i64(l)) }
+		knownLen = bin(chplan.OpOr, knownLen, cond())
+		switch unit {
+		case 0:
+			sec = append(sec, cond(), bin(chplan.OpMul, cl(i), i64(secondsPerDay)))
+			nsec = append(nsec, cond(), i64(0))
+		case nanosPerSecond:
+			sec = append(sec, cond(), cl(i))
+			nsec = append(nsec, cond(), i64(0))
+		default:
+			nanos := bin(chplan.OpMul, cl(i), i64(unit))
+			sec = append(sec, cond(), floorDiv(nanos, nanosPerSecond))
+			nsec = append(nsec, cond(), posMod(cl(nanos), nanosPerSecond))
+		}
+	}
+	sec = append(sec, i64(0))
+	nsec = append(nsec, i64(0))
+	out := timeVal(fnCall(chplan.FnMultiIf, sec...), fnCall(chplan.FnMultiIf, nsec...))
+	// The parse error, else fmt.Errorf's %w of the nil error the length
+	// switch wraps.
+	reason := c.let(c.goParseIntDecError(s.use()), func(pe chplan.Expr) chplan.Expr {
+		return fnCall(chplan.FnMultiIf, bin(chplan.OpNe, cl(pe), lit("")), cl(pe), notExpr(knownLen), lit("%!w(<nil>)"), lit(""))
+	})
+	return cc.failWith(out, c.let(reason, func(r chplan.Expr) chplan.Expr {
+		return fnCall(chplan.FnIf, bin(chplan.OpEq, cl(r), lit("")), lit(""),
+			concatParts([]chplan.Expr{lit("unable to parse time '"), s.use(), lit("': "), cl(r)}))
+	})), nil
+}
+
+// goParseIntDecError is the error text of strconv.ParseInt(s, 10, 64), ""
+// when it parses: an optional sign and decimal digits whose magnitude
+// fits int64.
+func (c *templateCompiler) goParseIntDecError(s chplan.Expr) chplan.Expr {
+	return c.let(s, func(src chplan.Expr) chplan.Expr {
+		digits := fnCall(chplan.FnRegexReplaceFirst, cl(src), lit("^[+-]"), lit(""))
+		mag := fnCall(chplan.FnRegexReplaceFirst, digits, lit("^0+"), lit(""))
+		limit := goIntSyntaxes[0].limit
+		limitLen := &chplan.LitInt{V: int64(len(limit))}
+		inRange := bin(chplan.OpOr,
+			bin(chplan.OpLt, fnCall(chplan.FnLength, cl(mag)), limitLen),
+			chplan.AllOf(bin(chplan.OpEq, fnCall(chplan.FnLength, cl(mag)), cl(limitLen)),
+				fnCall(chplan.FnIf, fnCall(chplan.FnStartsWith, cl(src), lit("-")),
+					bin(chplan.OpLe, cl(mag), lit(limit)), bin(chplan.OpLt, mag, lit(limit)))))
+		reason := fnCall(chplan.FnMultiIf,
+			notExpr(fnCall(chplan.FnRegexMatch, cl(src), lit(`^[+-]?[0-9]+$`))), lit("invalid syntax"),
+			notExpr(inRange), lit("value out of range"),
+			lit(""))
+		return c.let(reason, func(r chplan.Expr) chplan.Expr {
+			return fnCall(chplan.FnIf, bin(chplan.OpEq, cl(r), lit("")), lit(""),
+				concatParts([]chplan.Expr{lit("strconv.ParseInt: parsing "), c.goQuote(cl(src)), lit(": "), cl(r)}))
+		})
+	})
+}
+
+// tplEpoch lowers unixEpoch / unixEpochMillis / unixEpochNanos: the
+// time's Unix count of the unit, as a decimal string — time.Time's Unix
+// (the second), UnixMilli (second·1e3 + nanosecond/1e6) and UnixNano
+// (second·1e9 + nanosecond, wrapping as int64).
+func tplEpoch(cc callCtx, unitNanos int64) (tplVal, error) {
+	return strVal(cc.c.let(cc.arg(0), func(t chplan.Expr) chplan.Expr {
+		sec, nsec := timeSec(cl(t)), timeNsec(cl(t))
+		switch unitNanos {
+		case nanosPerSecond:
+			return decimal(sec)
+		case 1:
+			return decimal(bin(chplan.OpAdd, bin(chplan.OpMul, sec, i64(nanosPerSecond)), nsec))
+		}
+		perSecond := nanosPerSecond / unitNanos
+		return decimal(bin(chplan.OpAdd, bin(chplan.OpMul, sec, i64(perSecond)), fnCall(chplan.FnIntDiv, nsec, i64(unitNanos))))
+	})), nil
+}
+
+// tplDate lowers sprig's `date layout t` for a constant layout: t
+// formatted in the local zone. A time is formatted as it is, and an int
+// or int64 as time.Unix(t, 0); for any other operand sprig formats
+// time.Now(), which the reference reads per row as it renders it.
+func tplDate(cc callCtx) (tplVal, error) {
+	layout, err := cc.constStr(0, "layout")
+	if err != nil {
+		return tplVal{}, err
+	}
+	t := cc.args[1]
+	switch t.typ {
+	case tplTime:
+	case tplInt, tplInt64:
+		t = timeVal(t.use(), i64(0))
+	default:
+		return tplVal{}, cc.c.unsupported(cc.nodes[1], "date over a "+t.typ.String()+", which formats the reference's wall clock")
+	}
+	out, err := cc.c.goTimeLayout(layout, t.use())
+	if err != nil {
+		return tplVal{}, cc.c.unsupported(cc.nodes[0], err.Error())
+	}
+	return strVal(out), nil
+}
+
+// printTime renders a time value as time.Time.String does.
+func (c *templateCompiler) printTime(n parse.Node, v tplVal) (chplan.Expr, error) {
+	out, err := c.goTimeLayout(goTimeStringLayout, v.use())
+	if err != nil {
+		return nil, c.unsupported(n, err.Error())
+	}
+	return out, nil
 }

@@ -18,7 +18,7 @@
 // [openMetricsFloatExpr] and [nativeHistogramShortestGString] used to
 // carry two transcriptions of one decomposition, and that is how they
 // drifted into disagreeing about the scientific-notation threshold
-// (#3214). #3228 collapsed them onto [shortestGExpr]. What pinned the
+// (#3214). #3228 collapsed them onto [qlcommon.ShortestGExpr]. What pinned the
 // OpenMetrics side at the time was two fixtures — phi = 0.5 and
 // phi = 1e-5 — against a formatter with eight branches: the hardcoded
 // 1 / 0 / -1 / NaN / ±Inf cases, the scientific arm and the fixed arm.

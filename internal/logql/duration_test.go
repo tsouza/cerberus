@@ -297,9 +297,9 @@ func TestDurationLabelFilterExpr_ReferenceSemantics(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		`time: missing unit in duration "`,
-		`time: unknown unit "`,
-		`time: invalid duration "`,
+		`time: missing unit in duration `,
+		`time: unknown unit `,
+		`time: invalid duration `,
 	} {
 		found := false
 		for _, p := range prefixes {

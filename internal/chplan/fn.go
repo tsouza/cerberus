@@ -70,6 +70,14 @@ const (
 	// lambda predicate.
 	FnArrayFilter Fn = "arrayFilter"
 
+	// arrayFirstIndex(lambda, arr) — the 1-based index of the first element of
+	// arr the lambda predicate holds for; 0 when it holds for none.
+	FnArrayFirstIndex Fn = "arrayFirstIndex"
+
+	// arrayLastIndex(lambda, arr) — the 1-based index of the last element of
+	// arr the lambda predicate holds for; 0 when it holds for none.
+	FnArrayLastIndex Fn = "arrayLastIndex"
+
 	// arrayFlatten(arrOfArr) — a nested array flattened by one level.
 	FnArrayFlatten Fn = "arrayFlatten"
 
@@ -393,6 +401,29 @@ const (
 	// upperUTF8(s) — s with every code point uppercased.
 	FnUpperUTF8 Fn = "upperUTF8"
 
+	// tryBase64Decode(s) — the bytes the standard, padded base64 text s
+	// encodes; the empty string when s is not valid base64.
+	FnTryBase64Decode Fn = "tryBase64Decode"
+
+	// encodeURLFormComponent(s) — s percent-encoded as a form value: every
+	// byte but `A-Za-z0-9-_.~` as `%HH` in upper-case hex, a space as `+`.
+	FnEncodeURLFormComponent Fn = "encodeURLFormComponent"
+
+	// decodeURLFormComponent(s) — s with every `%HH` escape decoded to its
+	// byte and every `+` read as a space.
+	FnDecodeURLFormComponent Fn = "decodeURLFormComponent"
+
+	// splitByString(sep, s) — s split at every occurrence of sep; an empty
+	// sep splits s into its single bytes.
+	FnSplitByString Fn = "splitByString"
+
+	// reinterpretAsUInt8(s) — the first byte of s as a UInt8.
+	FnReinterpretAsUInt8 Fn = "reinterpretAsUInt8"
+
+	// hex(x) — x in upper-case hexadecimal: two digits per byte of a String,
+	// the minimal even number of digits for an unsigned integer.
+	FnHex Fn = "hex"
+
 	// toJSONString(x) — x serialised to a JSON-text String.
 	FnToJSONString Fn = "toJSONString"
 
@@ -623,6 +654,9 @@ const (
 	// Math functions.
 	// bitAnd(x, y) — the bitwise AND of two integers.
 	FnBitAnd Fn = "bitAnd"
+
+	// bitOr(a, b) — the bitwise OR of two integers.
+	FnBitOr Fn = "bitOr"
 
 	// abs(x) — the absolute value of a numeric x.
 	FnAbs Fn = "abs"
