@@ -148,14 +148,15 @@ func (e *emitter) emitStructuralJoin(j *chplan.StructuralJoin) error {
 }
 
 // emitStructuralDirectJoin renders the single-join form used by `>` and
-// `<` (`~` goes to emitStructuralSiblingJoin). The positive variants are
-// R LEFT SEMI JOIN L, which returns each R span with at least one
+// `<` (`~` goes to emitStructuralSiblingJoin). The positive variants keep
+// the R spans whose (TraceId, relation key) is among the admitted L spans'
+// (directPairedFrag), which returns each R span with at least one
 // matching L span once: Tempo's relation answers the set of matching
 // spans, so a parent with several matching children is one span, not one
-// row per child. Negated variants (`!>` / `!<`) swap the JOIN kind to
-// LEFT ANTI JOIN (R rows with no matching L). Union variants (`&>` /
-// `&<`) emit an INNER JOIN twice — once projecting R.*, once L.* — glued
-// by emitStructuralSpanUnion (UNION ALL plus identity dedup). MaxDepth is
+// row per child. Negated variants (`!>` / `!<`) are R LEFT ANTI JOIN L (R
+// rows with no matching L). Union variants (`&>` / `&<`) emit an INNER
+// JOIN twice — once projecting R.*, once L.* — glued by
+// emitStructuralSpanUnion (UNION ALL plus identity dedup). MaxDepth is
 // ignored for all direct flavours.
 //
 // The projection list re-aliases the join-key columns (TraceId,
@@ -185,7 +186,7 @@ func (e *emitter) emitStructuralDirectJoin(j *chplan.StructuralJoin) error {
 	if err != nil {
 		return err
 	}
-	leftSub, err = e.rootedDirectLeftSub(j, leftSub)
+	climb, err := e.rootedDirectClimb(j)
 	if err != nil {
 		return err
 	}
@@ -195,8 +196,6 @@ func (e *emitter) emitStructuralDirectJoin(j *chplan.StructuralJoin) error {
 	}
 
 	rightProj := structuralProjectionFrags(j, "R")
-	leftProj := structuralProjectionFrags(j, "L")
-
 	switch {
 	case j.Op.IsNegated():
 		// Negated direct: R LEFT ANTI JOIN L on the positive relation.
@@ -208,7 +207,7 @@ func (e *emitter) emitStructuralDirectJoin(j *chplan.StructuralJoin) error {
 			From(aliasedFrag(rightSub, "R")).
 			Join(
 				LeftAntiJoin,
-				aliasedFrag(leftSub, "L"),
+				aliasedFrag(rootedGate(j, leftSub, climb.rooted), "L"),
 				structuralDirectOnFrag(j, relFrag),
 			)
 		return e.emitSelect(sb)
@@ -217,17 +216,18 @@ func (e *emitter) emitStructuralDirectJoin(j *chplan.StructuralJoin) error {
 		//   UNION ALL
 		// (SELECT L.* FROM L INNER JOIN R ON <rel>),
 		// identity-deduped by emitStructuralSpanUnion.
+		gated := rootedGate(j, leftSub, climb.rooted)
 		rightArm := NewQuery().
 			Select(rightProj...).
-			From(aliasedFrag(leftSub, "L")).
+			From(aliasedFrag(gated, "L")).
 			Join(
 				InnerJoin,
 				aliasedFrag(rightSub, "R"),
 				structuralDirectOnFrag(j, relFrag),
 			)
 		leftArm := NewQuery().
-			Select(leftProj...).
-			From(aliasedFrag(leftSub, "L")).
+			Select(structuralProjectionFrags(j, "L")...).
+			From(aliasedFrag(gated, "L")).
 			Join(
 				InnerJoin,
 				aliasedFrag(rightSub, "R"),
@@ -235,18 +235,39 @@ func (e *emitter) emitStructuralDirectJoin(j *chplan.StructuralJoin) error {
 			)
 		return e.emitStructuralSpanUnion(j, rightArm, leftArm)
 	default:
-		// Positive direct: R LEFT SEMI JOIN L on the relation, each R
-		// span once however many L spans it relates to.
+		// Positive direct: each R span once however many L spans it
+		// relates to.
 		sb := NewQuery().
 			Select(rightProj...).
 			From(aliasedFrag(rightSub, "R")).
-			Join(
-				LeftSemiJoin,
-				aliasedFrag(leftSub, "L"),
-				structuralDirectOnFrag(j, relFrag),
-			)
+			Where(directPairedFrag(j, leftSub, climb))
 		return e.emitSelect(sb)
 	}
+}
+
+// directPairedFrag is the predicate a positive direct relation keeps its R
+// spans by: `(R.TraceId, R.<R key>) IN (<the admitted L spans' (TraceId,
+// <L key>)>)`, the relation's join keys (directPairKeys). The admitted L
+// spans are L gated by the rooted climb; when the climb starts from L's own
+// spans (rootedClimb.exactLeft) and the relation pairs on L's span id (`>`),
+// the climb's admitted origins are those spans' (TraceId, SpanId) already,
+// and L is not read a second time.
+//
+// A set membership rather than R LEFT SEMI JOIN L: ClickHouse plans a join
+// whose right side carries no row estimate — a subquery, as L always is
+// here — as a parallel hash join, which sizes a hash table per thread before
+// reading a row, and a set does not. The two keep the same R rows: the join
+// keys are equalities over String ids, never Nullable.
+func directPairedFrag(j *chplan.StructuralJoin, leftSub Frag, climb rootedClimb) Frag {
+	lkey, rkey := directPairKeys(j)
+	paired := Subquery(climb.rooted)
+	if !climb.exactLeft || lkey != j.SpanIDColumn {
+		paired = NewQuery().
+			Select(Col(j.TraceIDColumn), Col(lkey)).
+			From(rootedGate(j, leftSub, climb.rooted)).
+			Frag()
+	}
+	return InSubquery(Tuple(qualColFrag("R", j.TraceIDColumn), qualColFrag("R", rkey)), paired)
 }
 
 // emitStructuralSiblingJoin renders the sibling family (`~` / `!~` /
@@ -510,25 +531,43 @@ const climbSelfStep = 1
 // while the climb reads it once per level of the deepest paired L span plus
 // once, and not at all when the relation pairs none.
 func (e *emitter) rootedDirectLeftSub(j *chplan.StructuralJoin, leftSub Frag) (Frag, error) {
+	climb, err := e.rootedDirectClimb(j)
+	if err != nil {
+		return nil, err
+	}
+	return rootedGate(j, leftSub, climb.rooted), nil
+}
+
+// rootedClimb is a direct relation's rooted climb (rootedDirectLeftSub):
+// rooted selects the (TraceId, SpanId) of the L spans it admits, and
+// exactLeft reports that the climb starts from L's own spans rather than a
+// superset of them (spanScopeFrag), so every span it admits is an L span.
+type rootedClimb struct {
+	rooted    *QueryBuilder
+	exactLeft bool
+}
+
+// rootedDirectClimb builds j's rooted climb (rootedDirectLeftSub).
+func (e *emitter) rootedDirectClimb(j *chplan.StructuralJoin) (rootedClimb, error) {
 	table := e.scanTable(j.Left)
 	if table == "" {
-		return nil, fmt.Errorf("%w: StructuralJoin needs a Scan in L subtree for rootedness", ErrUnsupported)
+		return rootedClimb{}, fmt.Errorf("%w: StructuralJoin needs a Scan in L subtree for rootedness", ErrUnsupported)
 	}
 	e.spansTable = table
 	if err := requireSpansScanWindow(e.ctxSpansTable, table, j.TimestampColumn, j.WindowStartNano, j.WindowEndNano); err != nil {
-		return nil, err
+		return rootedClimb{}, err
 	}
 	rel, err := structuralPairRelFrag(j)
 	if err != nil {
-		return nil, err
+		return rootedClimb{}, err
 	}
-	leftSpans, err := e.spanScopeFrag(j.Left, j)
+	leftSpans, exactLeft, err := e.spanScopeFrag(j.Left, j)
 	if err != nil {
-		return nil, err
+		return rootedClimb{}, err
 	}
-	rightSpans, err := e.spanScopeFrag(j.Right, j)
+	rightSpans, _, err := e.spanScopeFrag(j.Right, j)
 	if err != nil {
-		return nil, err
+		return rootedClimb{}, err
 	}
 	cteName := "_struct_rooted_" + strconv.Itoa(e.nextCTESeq())
 	anchor := NewQuery().
@@ -546,7 +585,7 @@ func (e *emitter) rootedDirectLeftSub(j *chplan.StructuralJoin, leftSub Frag) (F
 
 	stepFrom, err := e.fromSpansScan(table, memoryStreamingBound())
 	if err != nil {
-		return nil, err
+		return rootedClimb{}, err
 	}
 	step := NewQuery().
 		Select(
@@ -574,7 +613,18 @@ func (e *emitter) rootedDirectLeftSub(j *chplan.StructuralJoin, leftSub Frag) (F
 		Select(Distinct(Col(j.TraceIDColumn)), Col(climbOriginColumn)).
 		From(verbatim(cteName)).
 		Where(Gt(verbatim("_depth"), InlineLit(0)), parentlessFrag(Col(climbParentColumn)))
-	return rootedGate(j, leftSub, rooted), nil
+	return rootedClimb{rooted: rooted, exactLeft: exactLeft}, nil
+}
+
+// directPairKeys are the columns a `>` or `<` relation pairs an L span with
+// an R span of its trace on, L's key equal to R's: `A > B` pairs L's SpanId
+// with R's ParentSpanId, `A < B` L's ParentSpanId with R's SpanId
+// (structuralDirectRelFrag).
+func directPairKeys(j *chplan.StructuralJoin) (lkey, rkey string) {
+	if j.Op.Positive() == chplan.StructuralParent {
+		return j.ParentSpanIDColumn, j.SpanIDColumn
+	}
+	return j.SpanIDColumn, j.ParentSpanIDColumn
 }
 
 // structuralPairRelFrag is the relation a direct structural join pairs an L
@@ -597,8 +647,9 @@ func structuralPairRelFrag(j *chplan.StructuralJoin) (Frag, error) {
 // input's scope; any other node, a Filter over a Scan the leaf among them,
 // is read as it is. Reading a node's input in place of the node leaves out
 // what makes the node costly — a numbering walk, a lookup, a relation —
-// which the gated side reads once already.
-func (e *emitter) spanScopeFrag(n chplan.Node, j *chplan.StructuralJoin) (Frag, error) {
+// which the gated side reads once already. exact reports that n is read as
+// it is, so the scope holds n's spans and no others.
+func (e *emitter) spanScopeFrag(n chplan.Node, j *chplan.StructuralJoin) (scope Frag, exact bool, err error) {
 	var left, right chplan.Node
 	switch t := n.(type) {
 	case *chplan.SetOperation:
@@ -606,39 +657,46 @@ func (e *emitter) spanScopeFrag(n chplan.Node, j *chplan.StructuralJoin) (Frag, 
 	case *chplan.StructuralJoin:
 		left, right = t.Left, t.Right
 	case *chplan.Limit:
-		return e.spanScopeFrag(t.Input, j)
+		return e.inputSpanScopeFrag(t.Input, j)
 	case *chplan.NestedSetAnnotate:
-		return e.spanScopeFrag(t.Input, j)
+		return e.inputSpanScopeFrag(t.Input, j)
 	case *chplan.TraceLookupFilter:
-		return e.spanScopeFrag(t.Input, j)
+		return e.inputSpanScopeFrag(t.Input, j)
 	case *chplan.Filter:
 		if _, leaf := t.Input.(*chplan.Scan); !leaf {
-			return e.spanScopeFrag(t.Input, j)
+			return e.inputSpanScopeFrag(t.Input, j)
 		}
 	case *chplan.Project:
 		if projectsBareColumn(t, j.TraceIDColumn) && projectsBareColumn(t, j.SpanIDColumn) && projectsBareColumn(t, j.ParentSpanIDColumn) {
-			return e.spanScopeFrag(t.Input, j)
+			return e.inputSpanScopeFrag(t.Input, j)
 		}
 	}
 	if left != nil {
-		l, err := e.spanScopeFrag(left, j)
+		l, _, err := e.spanScopeFrag(left, j)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		r, err := e.spanScopeFrag(right, j)
+		r, _, err := e.spanScopeFrag(right, j)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return Paren(UnionAll(l, r)), nil
+		return Paren(UnionAll(l, r)), false, nil
 	}
 	sub, err := e.subqueryFrag(n)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	return NewQuery().
 		Select(Col(j.TraceIDColumn), Col(j.SpanIDColumn), Col(j.ParentSpanIDColumn)).
 		From(sub).
-		Frag(), nil
+		Frag(), true, nil
+}
+
+// inputSpanScopeFrag is spanScopeFrag of the input a node is read through:
+// a superset of the node's spans, never exact.
+func (e *emitter) inputSpanScopeFrag(input chplan.Node, j *chplan.StructuralJoin) (Frag, bool, error) {
+	scope, _, err := e.spanScopeFrag(input, j)
+	return scope, false, err
 }
 
 // structuralProjectionFrags returns the projection list for a structural
