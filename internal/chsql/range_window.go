@@ -499,7 +499,7 @@ func validateRangeWindowBeyond(r *chplan.RangeWindow) error {
 // emitRangeWindowPredictLinear emits SQL for `predict_linear(v[range], t)`.
 //
 // The window's samples are fitted by Prometheus's own linearRegression with
-// the window's anchor as the intercept time ([predictLinearRegressionFrag]),
+// the window's anchor as the intercept time ([predictLinearForecastFrag]),
 // and the predicted value at horizon `t` seconds past the anchor is
 // `intercept + slope * t`, funcPredictLinear's `slope*duration + intercept`.
 //
@@ -1093,14 +1093,14 @@ func anchorTimestampAlias(r *chplan.RangeWindow) string {
 	}
 }
 
-// derivRegressionFrag renders Prometheus's linearRegression over
-// window_pairs with the window's first sample as the intercept time, the fit
-// funcDeriv reads its slope from ([linearRegressionFrag]).
-func derivRegressionFrag() Frag {
+// derivSlopeFrag renders the slope of Prometheus's linearRegression over
+// window_pairs with the window's first sample as the intercept time, which
+// funcDeriv answers ([linearRegressionFrag]).
+func derivSlopeFrag() Frag {
 	first := func() Frag {
 		return ToUnixMillis(Call("tupleElement", Subscript(windowPairsFrag(), InlineLit(int64(1))), InlineLit(int64(1))))
 	}
-	return linearRegressionFrag(windowPairsFrag, first)
+	return linearRegressionFrag(windowPairsFrag, first, func(slope, _ Frag) Frag { return slope })
 }
 
 // windowPairsFrag is the window_pairs column a windowed-array emit's value
@@ -3662,7 +3662,7 @@ func (e *emitter) emitRangeWindowOverTimeDirectMatrix(r *chplan.RangeWindow, agg
 
 // emitRangeWindowDeriv emits SQL for `deriv(v[range])`: the slope of
 // Prometheus's own linearRegression over the window's samples, with the
-// window's first sample as the intercept time ([derivRegressionFrag]), as
+// window's first sample as the intercept time ([derivSlopeFrag]), as
 // funcDeriv computes it.
 //
 // PromQL behaviour: < 2 samples in the window → drop the series (Prom
@@ -3671,11 +3671,10 @@ func (e *emitter) emitRangeWindowOverTimeDirectMatrix(r *chplan.RangeWindow, agg
 // so single-sample series don't reach the projection.
 func (e *emitter) emitRangeWindowDeriv(r *chplan.RangeWindow) error {
 	writer := func(Frag) Frag {
-		slope := Call("tupleElement", derivRegressionFrag(), InlineLit(int64(1)))
 		return Call(
 			"if",
 			Gt(Call("length", BareIdent("window_pairs")), InlineLit(int64(1))),
-			slope,
+			derivSlopeFrag(),
 			BareIdent("nan"),
 		)
 	}
