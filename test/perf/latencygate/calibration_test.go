@@ -162,7 +162,7 @@ func TestDeriveNoiseBars_IsEachShapesLargestChangeTimesTheMargin(t *testing.T) {
 	if got := bars.For("26.8", "s0", MetricCPU); math.Abs(got-0.5625) > barResolution {
 		t.Errorf("s0's bar %v, want 56.25%%", got)
 	}
-	if got := bars.For("26.8", "s1", MetricCPU); math.Abs(got-(math.Pow(1.02, 2)-1)) > barResolution {
+	if got := bars.For("26.8", "s1", MetricCPU); math.Abs(got-(1.02*1.02-1)) > barResolution {
 		t.Errorf("s1's bar %v, want (1.02)^2 - 1", got)
 	}
 	if bars.For("26.3", "s0", MetricCPU) != 0 || bars.For("26.8", "absent", MetricCPU) != 0 || bars.Margin != 2 || len(bars.Runs) != 2 {
