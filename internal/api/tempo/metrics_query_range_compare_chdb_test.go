@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -73,15 +74,16 @@ func compareChDBServer(t *testing.T, table string, spans []compareChDBSpan) (*ht
 	t.Helper()
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, compareTracesDDL(table, "Map(String, String)"))
-	insert := "INSERT INTO " + table + " VALUES "
+	var insert strings.Builder
+	insert.WriteString("INSERT INTO " + table + " VALUES ")
 	for i, s := range spans {
 		if i > 0 {
-			insert += ", "
+			insert.WriteString(", ")
 		}
-		insert += fmt.Sprintf("('%032x', '%016x', '', 'op', 'Server', '%s', '', '', '', 'svc', 1000, "+
+		fmt.Fprintf(&insert, "('%032x', '%016x', '', 'op', 'Server', '%s', '', '', '', 'svc', 1000, "+
 			"toDateTime64('2026-05-12 %s.000000000', 9), map('k', '%s'), map())", i+1, i+1, s.status, s.at, s.k)
 	}
-	c.Seed(t, insert+";")
+	c.Seed(t, insert.String()+";")
 
 	rec := &rowRecorder{Client: c}
 	s := linklessTraces()
