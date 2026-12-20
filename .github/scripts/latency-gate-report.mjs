@@ -138,7 +138,8 @@ export function readFiles(path, out = { legs: [], malformed: [] }) {
 
 // joinReports joins the legs' reports of each server into one: the legs of a
 // server measured the same builds with the same rule, each its own slice of
-// the corpus. A joined report lists the slices it holds and every shape a
+// the corpus. A report joined before (MERGED_DIR's, read back by the verdict
+// and the drift screen) brings the slices it holds. A joined report lists the slices it holds and every shape a
 // leg left unmeasured. Servers come floor first, shapes by ID.
 export function joinReports(legs) {
   const byLine = new Map();
@@ -146,15 +147,15 @@ export function joinReports(legs) {
     const joined = byLine.get(leg.clickhouse);
     if (joined) {
       joined.shapes.push(...leg.shapes);
-      joined.slices.push(leg.shard);
+      joined.slices.push(...legSlices(leg));
       joined.unmeasured.push(...(leg.unmeasured ?? []));
       joined.unmeasurable.push(...(leg.unmeasurable ?? []));
     } else {
-      const { shard, ...rest } = leg;
+      const { shard: _shard, slices: _slices, ...rest } = leg;
       byLine.set(leg.clickhouse, {
         ...rest,
         shapes: [...leg.shapes],
-        slices: [shard],
+        slices: legSlices(leg),
         unmeasured: [...(leg.unmeasured ?? [])],
         unmeasurable: [...(leg.unmeasurable ?? [])],
       });
@@ -168,6 +169,12 @@ export function joinReports(legs) {
     r.unmeasurable.sort((a, b) => a.id.localeCompare(b.id));
   }
   return reports;
+}
+
+// legSlices is the slices one report holds: a leg's own, or every slice of
+// a report joined before.
+function legSlices(leg) {
+  return Array.isArray(leg.slices) ? leg.slices : [leg.shard];
 }
 
 // missingLegs is every leg of the plan's matrix ({ include: [{ clickhouse,
@@ -300,8 +307,9 @@ function header(reports) {
     `The previous release \`${r.base.ref}\` (${short(r.base.sha)})${mergeBase} and the head \`${r.head.ref}\` ` +
     `(${short(r.head.sha)}), ${r.pairs} interleaved rounds per shape after ${r.warmup} warm-up. A change counts above both its ` +
     `bootstrap threshold and the ${rate(r.rule.floor)} floor; a shape whose threshold is above ` +
-    `${rate(r.rule.unstable_cutoff)} is noisy, and its change counts only above ${r.rule.noisy_threshold_scale ?? 1} times its ` +
-    'threshold and its own calibrated noise bar. The gate fails on a shape the head regresses, charges new work for, or ' +
+    `${rate(r.rule.unstable_cutoff)} is noisy, and its change counts only above the largest of ${r.rule.noisy_threshold_scale ?? 1} ` +
+    'times its threshold, the floor and the shape\'s own calibrated noise bar. The gate fails on a shape the head regresses, ' +
+    'charges new work for, or ' +
     'refuses anew against the merge base, unless an accepted-cost review names it ' +
     '(`docs/performance.md`, "How fast is kept fast").\n\n'
   );
