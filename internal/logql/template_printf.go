@@ -95,161 +95,209 @@ func tplPrintf(cc callCtx) (tplVal, error) {
 	return strVal(concatParts(p.parts)), nil
 }
 
+// printfScan is doPrintf's walk over a fixed format: the position, the
+// next operand, and whether the operands were reordered or the current
+// verb's index is bad.
+type printfScan struct {
+	p                     *printfLowering
+	format                string
+	i, argNum             int
+	afterIndex, reordered bool
+	goodArgNum            bool
+}
+
+// argNumber is fmt's argNumber: an explicit `[n]` index at the current
+// position.
+func (sc *printfScan) argNumber() {
+	sc.afterIndex = false
+	if len(sc.format) <= sc.i || sc.format[sc.i] != '[' {
+		return
+	}
+	sc.reordered = true
+	index, wid, ok := parseArgNumber(sc.format[sc.i:])
+	sc.i += wid
+	sc.afterIndex = ok
+	if ok && 0 <= index && index < len(sc.p.args) {
+		sc.argNum = index
+		return
+	}
+	sc.goodArgNum = false
+}
+
 // doPrintf is fmt's doPrintf over a fixed format.
 func (p *printfLowering) doPrintf(format string) {
-	end := len(format)
-	argNum := 0
-	afterIndex := false
-	reordered := false
-	goodArgNum := true
-	argNumber := func(argNum, i int) (int, int, bool) {
-		if len(format) <= i || format[i] != '[' {
-			return argNum, i, false
+	sc := &printfScan{p: p, format: format}
+	for sc.i < len(format) {
+		sc.goodArgNum = true
+		lasti := sc.i
+		for sc.i < len(format) && format[sc.i] != '%' {
+			sc.i++
 		}
-		reordered = true
-		index, wid, ok := parseArgNumber(format[i:])
-		if ok && 0 <= index && index < len(p.args) {
-			return index, i + wid, true
+		if sc.i > lasti {
+			p.text(format[lasti:sc.i])
 		}
-		goodArgNum = false
-		return argNum, i + wid, ok
-	}
-formatLoop:
-	for i := 0; i < end; {
-		goodArgNum = true
-		lasti := i
-		for i < end && format[i] != '%' {
-			i++
-		}
-		if i > lasti {
-			p.text(format[lasti:i])
-		}
-		if i >= end {
+		if sc.i >= len(format) {
 			break
 		}
-		i++
+		sc.i++
 		p.f = fmtState{}
-	simpleFormat:
-		for ; i < end; i++ {
-			c := format[i]
-			switch c {
-			case '#':
-				p.f.sharp = true
-			case '0':
-				p.f.zero = true
-			case '+':
-				p.f.plus = true
-			case '-':
-				p.f.minus = true
-			case ' ':
-				p.f.space = true
-			default:
-				if 'a' <= c && c <= 'z' && argNum < len(p.args) {
-					if c == 'v' {
-						p.f.sharpV, p.f.sharp = p.f.sharp, false
-						p.f.plusV, p.f.plus = p.f.plus, false
-					}
-					p.printArg(p.args[argNum], rune(c))
-					argNum++
-					i++
-					continue formatLoop
-				}
-				break simpleFormat
-			}
+		if sc.flags() {
+			continue
 		}
-		argNum, i, afterIndex = argNumber(argNum, i)
-		// cases are the renderings a `*` computed per row splits the verb
-		// into; with none, there is one.
-		cases := []printfCase{{f: p.f}}
-		if i < end && format[i] == '*' {
-			i++
-			cases, argNum = p.starWidth(cases, argNum)
-			afterIndex = false
-		} else {
-			wid, present, ni := parsenum(format, i, end)
-			i = ni
-			for k := range cases {
-				cases[k].f.wid, cases[k].f.widPresent = wid, present
-			}
-			if afterIndex && present {
-				goodArgNum = false
-			}
-		}
-		if i+1 < end && format[i] == '.' {
-			i++
-			if afterIndex {
-				goodArgNum = false
-			}
-			argNum, i, afterIndex = argNumber(argNum, i)
-			if i < end && format[i] == '*' {
-				i++
-				cases, argNum = p.starPrec(cases, argNum)
-				afterIndex = false
-			} else {
-				prec, present, ni := parsenum(format, i, end)
-				i = ni
-				if !present {
-					prec = 0
-				}
-				for k := range cases {
-					cases[k].f.prec, cases[k].f.precPresent = prec, true
-				}
-			}
-		}
-		if !afterIndex {
-			argNum, i, afterIndex = argNumber(argNum, i)
-		}
-		if i >= end {
-			p.writeCases(cases, func(*printfLowering) {})
-			p.text("%!(NOVERB)")
+		if !sc.verb(sc.widthPrec()) {
 			break
 		}
-		verb, size := rune(format[i]), 1
-		if verb >= utf8.RuneSelf {
-			verb, size = utf8.DecodeRuneInString(format[i:])
-		}
-		i += size
-		if verb == 'w' && goodArgNum && argNum < len(p.args) {
-			p.unsupported("printf verb %w")
+		if p.refuse != nil {
 			return
 		}
-		an := argNum
-		p.writeCases(cases, func(q *printfLowering) {
-			switch {
-			case verb == '%':
-				q.text("%")
-			case !goodArgNum:
-				q.text("%!" + string(verb) + "(BADINDEX)")
-			case an >= len(q.args):
-				q.text("%!" + string(verb) + "(MISSING)")
-			case verb == 'v':
-				q.f.sharpV, q.f.sharp = q.f.sharp, false
-				q.f.plusV, q.f.plus = q.f.plus, false
-				fallthrough
-			default:
-				q.printArg(q.args[an], verb)
+	}
+	p.extraArgs(sc)
+}
+
+// flags reads a verb's flags. It reports whether it printed the verb too:
+// a lower-case verb right after the flags takes the next operand as it is.
+func (sc *printfScan) flags() bool {
+	p := sc.p
+	for ; sc.i < len(sc.format); sc.i++ {
+		c := sc.format[sc.i]
+		switch c {
+		case '#':
+			p.f.sharp = true
+		case '0':
+			p.f.zero = true
+		case '+':
+			p.f.plus = true
+		case '-':
+			p.f.minus = true
+		case ' ':
+			p.f.space = true
+		default:
+			if 'a' <= c && c <= 'z' && sc.argNum < len(p.args) {
+				if c == 'v' {
+					p.f.sharpV, p.f.sharp = p.f.sharp, false
+					p.f.plusV, p.f.plus = p.f.plus, false
+				}
+				p.printArg(p.args[sc.argNum], rune(c))
+				sc.argNum++
+				sc.i++
+				return true
 			}
-		})
-		if verb != '%' && goodArgNum && argNum < len(p.args) {
-			argNum++
+			return false
 		}
 	}
-	if !reordered && argNum < len(p.args) {
-		p.f = fmtState{}
-		p.text("%!(EXTRA ")
-		for i, a := range p.args[argNum:] {
-			if i > 0 {
-				p.text(", ")
-			}
-			if a.typ == tplNil {
-				p.text("<nil>")
-				continue
-			}
-			p.text(a.typ.String() + "=")
-			p.printArg(a, 'v')
+	return false
+}
+
+// widthPrec reads a verb's argument index, width and precision. The
+// cases are the renderings a `*` computed per row splits the verb into;
+// with none, there is one.
+func (sc *printfScan) widthPrec() []printfCase {
+	p, format, end := sc.p, sc.format, len(sc.format)
+	sc.argNumber()
+	cases := []printfCase{{f: p.f}}
+	if sc.i < end && format[sc.i] == '*' {
+		sc.i++
+		cases, sc.argNum = p.starWidth(cases, sc.argNum)
+		sc.afterIndex = false
+	} else {
+		wid, present, ni := parsenum(format, sc.i, end)
+		sc.i = ni
+		for k := range cases {
+			cases[k].f.wid, cases[k].f.widPresent = wid, present
 		}
-		p.text(")")
+		if sc.afterIndex && present {
+			sc.goodArgNum = false
+		}
 	}
+	if sc.i+1 < end && format[sc.i] == '.' {
+		sc.i++
+		if sc.afterIndex {
+			sc.goodArgNum = false
+		}
+		sc.argNumber()
+		if sc.i < end && format[sc.i] == '*' {
+			sc.i++
+			cases, sc.argNum = p.starPrec(cases, sc.argNum)
+			sc.afterIndex = false
+		} else {
+			prec, present, ni := parsenum(format, sc.i, end)
+			sc.i = ni
+			if !present {
+				prec = 0
+			}
+			for k := range cases {
+				cases[k].f.prec, cases[k].f.precPresent = prec, true
+			}
+		}
+	}
+	if !sc.afterIndex {
+		sc.argNumber()
+	}
+	return cases
+}
+
+// verb renders the verb at the current position under each case. It
+// reports false when the format ends before a verb.
+func (sc *printfScan) verb(cases []printfCase) bool {
+	p := sc.p
+	if sc.i >= len(sc.format) {
+		p.writeCases(cases, func(*printfLowering) {})
+		p.text("%!(NOVERB)")
+		return false
+	}
+	verb, size := rune(sc.format[sc.i]), 1
+	if verb >= utf8.RuneSelf {
+		verb, size = utf8.DecodeRuneInString(sc.format[sc.i:])
+	}
+	sc.i += size
+	takes := verb != '%' && sc.goodArgNum && sc.argNum < len(p.args)
+	if verb == 'w' && takes {
+		p.unsupported("printf verb %w")
+		return true
+	}
+	an, good := sc.argNum, sc.goodArgNum
+	p.writeCases(cases, func(q *printfLowering) {
+		switch {
+		case verb == '%':
+			q.text("%")
+		case !good:
+			q.text("%!" + string(verb) + "(BADINDEX)")
+		case an >= len(q.args):
+			q.text("%!" + string(verb) + "(MISSING)")
+		case verb == 'v':
+			q.f.sharpV, q.f.sharp = q.f.sharp, false
+			q.f.plusV, q.f.plus = q.f.plus, false
+			fallthrough
+		default:
+			q.printArg(q.args[an], verb)
+		}
+	})
+	if takes {
+		sc.argNum++
+	}
+	return true
+}
+
+// extraArgs is fmt's %!(EXTRA …) of the operands no verb used, unless the
+// format reordered them.
+func (p *printfLowering) extraArgs(sc *printfScan) {
+	if sc.reordered || sc.argNum >= len(p.args) {
+		return
+	}
+	p.f = fmtState{}
+	p.text("%!(EXTRA ")
+	for i, a := range p.args[sc.argNum:] {
+		if i > 0 {
+			p.text(", ")
+		}
+		if a.typ == tplNil {
+			p.text("<nil>")
+			continue
+		}
+		p.text(a.typ.String() + "=")
+		p.printArg(a, 'v')
+	}
+	p.text(")")
 }
 
 // printfCase is one rendering of a verb: the condition a row takes it
@@ -766,7 +814,7 @@ func (p *printfLowering) fmtInteger(v chplan.Expr, base int, signed bool, verb r
 			}
 		}
 		zeros := padLeft(cl(ds), width, "0")
-		var prefix chplan.Expr = lit("")
+		prefix := lit("")
 		if f.sharp {
 			switch base {
 			case 2:

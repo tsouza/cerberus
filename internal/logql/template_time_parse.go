@@ -1,6 +1,7 @@
 package logql
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -211,7 +212,7 @@ func signedOffsetLen(v chplan.Expr) chplan.Expr {
 // zoneNameLen is time's parseTimeZone: the length of the zone name r
 // starts with, 0 when there is none.
 func zoneNameLen(r chplan.Expr) chplan.Expr {
-	upper := byteLen(fnCall(chplan.FnRegexExtractFirst, cl(r), lit(`^[A-Z]{0,6}`)))
+	upper := byteLen(fnCall(chplan.FnRegexExtractFirst, cl(r), lit(fmt.Sprintf(`^[A-Z]{0,%d}`, maxZoneUpper))))
 	prefix := func(p string) chplan.Expr { return fnCall(chplan.FnStartsWith, cl(r), lit(p)) }
 	return fnCall(chplan.FnMultiIf,
 		bin(chplan.OpLt, byteLen(cl(r)), i64(3)), i64(0),
@@ -504,8 +505,7 @@ func (c *templateCompiler) parsedTime(st parseState, has map[string]bool, local 
 	month, day := f("month", 1), f("day", 1)
 	return c.let(fnCall(chplan.FnTuple, year, hour), func(yh chplan.Expr) chplan.Expr {
 		y := func() chplan.Expr { return tuple(yh, 1) }
-		var assemble func(month, day, ok chplan.Expr) chplan.Expr
-		assemble = func(month, day, ok chplan.Expr) chplan.Expr {
+		assemble := func(month, day, ok chplan.Expr) chplan.Expr {
 			return c.let(fnCall(chplan.FnTuple, month, day), func(md chplan.Expr) chplan.Expr {
 				m, d := func() chplan.Expr { return tuple(md, 1) }, func() chplan.Expr { return tuple(md, 2) }
 				daysIn := fnCall(chplan.FnIf, chplan.AllOf(bin(chplan.OpEq, m(), i64(2)), leap(y())), i64(leapDayOfYear-ydayMonthWidth),

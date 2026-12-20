@@ -189,9 +189,8 @@ func (c *templateCompiler) callFunc(id *parse.IdentifierNode, callNode parse.Nod
 	if final != nil {
 		numIn++
 	}
-	numFixed := len(argNodes)
 	if s.variadic {
-		numFixed = len(s.params) - 1
+		numFixed := len(s.params) - 1
 		if numIn < numFixed {
 			return c.fail(fmt.Sprintf("wrong number of args for %s: want at least %d got %d", name, numFixed, len(argNodes))), nil
 		}
