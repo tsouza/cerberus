@@ -1,6 +1,7 @@
 package logql
 
 import (
+	"strconv"
 	"unicode/utf8"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -22,6 +23,9 @@ type fmtState struct {
 	sharpV, plusV                   bool
 	wid, prec                       int
 	widPresent, precPresent         bool
+	// widExpr / precExpr, when set, are a width or precision a `*`
+	// reads per row, in place of wid / prec.
+	widExpr, precExpr chplan.Expr
 }
 
 // printfLowering is one printf call being lowered.
@@ -154,23 +158,20 @@ formatLoop:
 			}
 		}
 		argNum, i, afterIndex = argNumber(argNum, i)
+		// cases are the renderings a `*` computed per row splits the verb
+		// into; with none, there is one.
+		cases := []printfCase{{f: p.f}}
 		if i < end && format[i] == '*' {
 			i++
-			var ok bool
-			p.f.wid, ok, argNum = p.intFromArg(argNum)
-			p.f.widPresent = ok
-			if !ok {
-				p.text("%!(BADWIDTH)")
-			}
-			if p.f.wid < 0 {
-				p.f.wid = -p.f.wid
-				p.f.minus = true
-				p.f.zero = false
-			}
+			cases, argNum = p.starWidth(cases, argNum)
 			afterIndex = false
 		} else {
-			p.f.wid, p.f.widPresent, i = parsenum(format, i, end)
-			if afterIndex && p.f.widPresent {
+			wid, present, ni := parsenum(format, i, end)
+			i = ni
+			for k := range cases {
+				cases[k].f.wid, cases[k].f.widPresent = wid, present
+			}
+			if afterIndex && present {
 				goodArgNum = false
 			}
 		}
@@ -182,22 +183,16 @@ formatLoop:
 			argNum, i, afterIndex = argNumber(argNum, i)
 			if i < end && format[i] == '*' {
 				i++
-				var ok bool
-				p.f.prec, ok, argNum = p.intFromArg(argNum)
-				p.f.precPresent = ok
-				if p.f.prec < 0 {
-					p.f.prec = 0
-					p.f.precPresent = false
-				}
-				if !p.f.precPresent {
-					p.text("%!(BADPREC)")
-				}
+				cases, argNum = p.starPrec(cases, argNum)
 				afterIndex = false
 			} else {
-				p.f.prec, p.f.precPresent, i = parsenum(format, i, end)
-				if !p.f.precPresent {
-					p.f.prec = 0
-					p.f.precPresent = true
+				prec, present, ni := parsenum(format, i, end)
+				i = ni
+				if !present {
+					prec = 0
+				}
+				for k := range cases {
+					cases[k].f.prec, cases[k].f.precPresent = prec, true
 				}
 			}
 		}
@@ -205,6 +200,7 @@ formatLoop:
 			argNum, i, afterIndex = argNumber(argNum, i)
 		}
 		if i >= end {
+			p.writeCases(cases, func(*printfLowering) {})
 			p.text("%!(NOVERB)")
 			break
 		}
@@ -213,22 +209,28 @@ formatLoop:
 			verb, size = utf8.DecodeRuneInString(format[i:])
 		}
 		i += size
-		switch {
-		case verb == '%':
-			p.text("%")
-		case !goodArgNum:
-			p.text("%!" + string(verb) + "(BADINDEX)")
-		case argNum >= len(p.args):
-			p.text("%!" + string(verb) + "(MISSING)")
-		case verb == 'w':
+		if verb == 'w' && goodArgNum && argNum < len(p.args) {
 			p.unsupported("printf verb %w")
 			return
-		case verb == 'v':
-			p.f.sharpV, p.f.sharp = p.f.sharp, false
-			p.f.plusV, p.f.plus = p.f.plus, false
-			fallthrough
-		default:
-			p.printArg(p.args[argNum], verb)
+		}
+		an := argNum
+		p.writeCases(cases, func(q *printfLowering) {
+			switch {
+			case verb == '%':
+				q.text("%")
+			case !goodArgNum:
+				q.text("%!" + string(verb) + "(BADINDEX)")
+			case an >= len(q.args):
+				q.text("%!" + string(verb) + "(MISSING)")
+			case verb == 'v':
+				q.f.sharpV, q.f.sharp = q.f.sharp, false
+				q.f.plusV, q.f.plus = q.f.plus, false
+				fallthrough
+			default:
+				q.printArg(q.args[an], verb)
+			}
+		})
+		if verb != '%' && goodArgNum && argNum < len(p.args) {
 			argNum++
 		}
 	}
@@ -250,25 +252,161 @@ formatLoop:
 	}
 }
 
-// intFromArg is fmt's intFromArg for a `*` width or precision: the
-// operand must be an integer the template fixes.
-func (p *printfLowering) intFromArg(argNum int) (num int, isInt bool, newArgNum int) {
-	newArgNum = argNum
-	if argNum < len(p.args) {
-		a := p.args[argNum]
-		if a.typ.isInteger() {
-			if a.k == nil {
-				p.unsupported("a printf width or precision computed per row")
-				return 0, false, argNum + 1
-			}
-			num, isInt = int(a.k.i), true
+// printfCase is one rendering of a verb: the condition a row takes it
+// under (nil for the only one), the text written before the verb, and the
+// verb's flags.
+type printfCase struct {
+	cond chplan.Expr
+	pre  string
+	f    fmtState
+}
+
+// writeCases renders the verb once per case and writes the rendering each
+// row takes.
+func (p *printfLowering) writeCases(cases []printfCase, render func(q *printfLowering)) {
+	outs := make([]chplan.Expr, len(cases))
+	for k, cs := range cases {
+		q := &printfLowering{cc: p.cc, args: p.args, f: cs.f}
+		q.text(cs.pre)
+		render(q)
+		if q.refuse != nil && p.refuse == nil {
+			p.refuse = q.refuse
 		}
-		newArgNum = argNum + 1
-		if tooLarge(num) {
-			num, isInt = 0, false
+		outs[k] = concatParts(q.parts)
+	}
+	if len(cases) == 1 {
+		p.write(outs[0])
+		return
+	}
+	args := make([]chplan.Expr, 0, 2*len(cases))
+	for k, cs := range cases[:len(cases)-1] {
+		args = append(args, cs.cond, outs[k])
+	}
+	p.write(fnCall(chplan.FnMultiIf, append(args, outs[len(outs)-1])...))
+}
+
+// fmtWidthLimit is fmt's bound on a `*` operand: past ±1e6 it reads as
+// absent.
+const fmtWidthLimit = int64(fmtMaxNum)
+
+// starArg is fmt's intFromArg: the operand a `*` reads, when it is an
+// integer, and the argument index after it.
+func (p *printfLowering) starArg(argNum int) (*tplVal, int) {
+	if argNum >= len(p.args) {
+		return nil, argNum
+	}
+	a := p.args[argNum]
+	if !a.typ.isInteger() {
+		return nil, argNum + 1
+	}
+	return &a, argNum + 1
+}
+
+// splitCases crosses every case with the given branches.
+func splitCases(cases, branches []printfCase) []printfCase {
+	out := make([]printfCase, 0, len(cases)*len(branches))
+	for _, cs := range cases {
+		for _, b := range branches {
+			n := cs
+			n.pre += b.pre
+			n.f = b.f
+			switch {
+			case cs.cond == nil:
+				n.cond = b.cond
+			case b.cond == nil:
+				n.cond = cs.cond
+			default:
+				n.cond = chplan.AllOf(chplan.CloneExpr(cs.cond), chplan.CloneExpr(b.cond))
+			}
+			out = append(out, n)
 		}
 	}
-	return num, isInt, newArgNum
+	return out
+}
+
+// starWidth applies a `*` width: an absent or too large operand writes
+// %!(BADWIDTH) and sets no width; a negative one is a width under the -
+// flag, with zero padding off.
+func (p *printfLowering) starWidth(cases []printfCase, argNum int) ([]printfCase, int) {
+	a, next := p.starArg(argNum)
+	var out []printfCase
+	for _, cs := range cases {
+		bad, neg, ok := cs.f, cs.f, cs.f
+		bad.wid, bad.widExpr, bad.widPresent = 0, nil, false
+		switch {
+		case a == nil:
+			out = append(out, printfCase{cond: cs.cond, pre: cs.pre + "%!(BADWIDTH)", f: bad})
+			continue
+		case a.k != nil:
+			n := a.k.i
+			switch {
+			case n > fmtWidthLimit || n < -fmtWidthLimit:
+				out = append(out, printfCase{cond: cs.cond, pre: cs.pre + "%!(BADWIDTH)", f: bad})
+			case n < 0:
+				neg.wid, neg.widPresent, neg.minus, neg.zero = int(-n), true, true, false
+				out = append(out, printfCase{cond: cs.cond, pre: cs.pre, f: neg})
+			default:
+				ok.wid, ok.widPresent = int(n), true
+				out = append(out, printfCase{cond: cs.cond, pre: cs.pre, f: ok})
+			}
+			continue
+		}
+		v := fnCall(chplan.FnToInt64, a.use())
+		neg.widExpr, neg.widPresent, neg.minus, neg.zero = bin(chplan.OpSub, i64(0), cl(v)), true, true, false
+		ok.widExpr, ok.widPresent = cl(v), true
+		out = append(out, splitCases([]printfCase{cs}, []printfCase{
+			{cond: bin(chplan.OpOr, bin(chplan.OpGt, cl(v), i64(fmtWidthLimit)), bin(chplan.OpLt, cl(v), i64(-fmtWidthLimit))), pre: "%!(BADWIDTH)", f: bad},
+			{cond: bin(chplan.OpLt, cl(v), i64(0)), f: neg},
+			{f: ok},
+		})...)
+	}
+	return out, next
+}
+
+// starPrec applies a `*` precision: an absent, too large or negative
+// operand writes %!(BADPREC) and sets no precision.
+func (p *printfLowering) starPrec(cases []printfCase, argNum int) ([]printfCase, int) {
+	a, next := p.starArg(argNum)
+	var out []printfCase
+	for _, cs := range cases {
+		bad, ok := cs.f, cs.f
+		bad.prec, bad.precExpr, bad.precPresent = 0, nil, false
+		switch {
+		case a == nil:
+			out = append(out, printfCase{cond: cs.cond, pre: cs.pre + "%!(BADPREC)", f: bad})
+			continue
+		case a.k != nil:
+			if n := a.k.i; n < 0 || n > fmtWidthLimit {
+				out = append(out, printfCase{cond: cs.cond, pre: cs.pre + "%!(BADPREC)", f: bad})
+			} else {
+				ok.prec, ok.precPresent = int(n), true
+				out = append(out, printfCase{cond: cs.cond, pre: cs.pre, f: ok})
+			}
+			continue
+		}
+		v := fnCall(chplan.FnToInt64, a.use())
+		ok.precExpr, ok.precPresent = cl(v), true
+		out = append(out, splitCases([]printfCase{cs}, []printfCase{
+			{cond: bin(chplan.OpOr, bin(chplan.OpLt, cl(v), i64(0)), bin(chplan.OpGt, cl(v), i64(fmtWidthLimit))), pre: "%!(BADPREC)", f: bad},
+			{f: ok},
+		})...)
+	}
+	return out, next
+}
+
+// widE / precE are the width and precision as expressions.
+func (f fmtState) widE() chplan.Expr {
+	if f.widExpr != nil {
+		return cl(f.widExpr)
+	}
+	return i64(int64(f.wid))
+}
+
+func (f fmtState) precE() chplan.Expr {
+	if f.precExpr != nil {
+		return cl(f.precExpr)
+	}
+	return i64(int64(f.prec))
 }
 
 // badVerb is fmt's rendering of a verb its operand's type has no meaning
@@ -340,29 +478,29 @@ func runeCount(s chplan.Expr) chplan.Expr {
 }
 
 // padding is width less n of the pad byte, nothing when n reaches width.
-func padding(width int, n chplan.Expr, zero bool) chplan.Expr {
+func padding(width, n chplan.Expr, zero bool) chplan.Expr {
 	pad := " "
 	if zero {
 		pad = "0"
 	}
-	return fnCall(chplan.FnRepeat, lit(pad), fnCall(chplan.FnToUInt64, fnCall(chplan.FnGreatest, bin(chplan.OpSub, i64(int64(width)), n), i64(0))))
+	return fnCall(chplan.FnRepeat, lit(pad), fnCall(chplan.FnToUInt64, fnCall(chplan.FnGreatest, bin(chplan.OpSub, width, n), i64(0))))
 }
 
 // pad is fmt's pad: b padded to the width by its rune count, on the left
 // (with zeros under the 0 flag) or, under -, on the right with spaces.
 func (p *printfLowering) pad(b chplan.Expr) {
-	if !p.f.widPresent || p.f.wid == 0 {
+	if !p.f.widPresent || (p.f.widExpr == nil && p.f.wid == 0) {
 		p.write(b)
 		return
 	}
 	n := runeCount(cl(b))
 	if !p.f.minus {
-		p.write(padding(p.f.wid, n, p.f.zero))
+		p.write(padding(p.f.widE(), n, p.f.zero))
 		p.write(b)
 		return
 	}
 	p.write(b)
-	p.write(padding(p.f.wid, n, false))
+	p.write(padding(p.f.widE(), n, false))
 }
 
 // padString is fmt's padString.
@@ -376,7 +514,7 @@ func (p *printfLowering) truncateString(s chplan.Expr) chplan.Expr {
 	}
 	c := p.cc.c
 	return c.let(c.goRuneChunks(s), func(runes chplan.Expr) chplan.Expr {
-		return fnCall(chplan.FnArrayStringConcat, fnCall(chplan.FnArraySlice, cl(runes), i64(1), i64(int64(p.f.prec))))
+		return fnCall(chplan.FnArrayStringConcat, fnCall(chplan.FnArraySlice, cl(runes), i64(1), p.f.precE()))
 	})
 }
 
@@ -410,7 +548,7 @@ func (p *printfLowering) fmtStringVerb(s chplan.Expr, verb rune, a tplVal) {
 func (p *printfLowering) fmtSx(s chplan.Expr, digits string) {
 	c := p.cc.c
 	if p.f.precPresent {
-		s = fnCall(chplan.FnSubstring, s, i64(1), i64(int64(p.f.prec)))
+		s = fnCall(chplan.FnSubstring, s, i64(1), p.f.precE())
 	}
 	prefix := "0" + digits[16:]
 	b := c.fresh()
@@ -442,10 +580,10 @@ func (p *printfLowering) fmtSx(s chplan.Expr, digits string) {
 	n := fnCall(chplan.FnToInt64, fnCall(chplan.FnLength, cl(body)))
 	if p.f.minus {
 		p.write(body)
-		p.write(padding(p.f.wid, n, false))
+		p.write(padding(p.f.widE(), n, false))
 		return
 	}
-	p.write(padding(p.f.wid, n, p.f.zero))
+	p.write(padding(p.f.widE(), n, p.f.zero))
 	p.write(body)
 }
 
@@ -468,7 +606,11 @@ func (p *printfLowering) fmtIntegerVerb(a tplVal, verb rune) {
 	switch verb {
 	case 'v':
 		if p.f.sharpV && !signed {
-			p.unsupported("printf %#v of a uint8")
+			// fmt0x64: hexadecimal with a leading 0x.
+			sharp := p.f.sharp
+			p.f.sharp = true
+			p.fmtInteger(v, 16, signed, verb, "0123456789abcdefx")
+			p.f.sharp = sharp
 			return
 		}
 		p.fmtInteger(v, 10, signed, verb, "0123456789abcdefx")
@@ -493,7 +635,7 @@ func (p *printfLowering) fmtIntegerVerb(a tplVal, verb rune) {
 		}
 		p.pad(quoted)
 	case 'U':
-		p.fmtUnicode(v)
+		p.fmtUnicode(v, a.k)
 	default:
 		p.badVerb(a, verb)
 	}
@@ -548,21 +690,36 @@ func goEncodeRune(cp chplan.Expr) chplan.Expr {
 // fmtUnicode is fmt's fmtUnicode: `U+` and at least four upper-case hex
 // digits (the precision's number, if more), with ` 'c'` after it under #
 // when the rune is printable.
-func (p *printfLowering) fmtUnicode(v chplan.Expr) {
-	if p.f.sharp {
-		p.unsupported("printf %#U")
-		return
-	}
-	digits := goQuoteShortHexDigits
-	if p.f.precPresent && p.f.prec > digits {
-		digits = p.f.prec
+func (p *printfLowering) fmtUnicode(v chplan.Expr, k *tplConst) {
+	digits := i64(goQuoteShortHexDigits)
+	if p.f.precPresent {
+		digits = fnCall(chplan.FnGreatest, p.f.precE(), i64(goQuoteShortHexDigits))
 	}
 	u := fnCall(chplan.FnReinterpretAsUInt64, cl(v))
 	hexDigits := fnCall(chplan.FnRegexReplaceFirst, fnCall(chplan.FnHex, u), lit("^0+"), lit(""))
-	body := concatParts([]chplan.Expr{lit("U+"), padLeft(hexDigits, i64(int64(digits)), "0")})
+	parts := []chplan.Expr{lit("U+"), padLeft(hexDigits, digits, "0")}
+	if p.f.sharp {
+		// Under #, a printable rune follows in single quotes.
+		valid := chplan.AllOf(
+			bin(chplan.OpGe, cl(v), i64(0)),
+			bin(chplan.OpLe, cl(v), i64(utf8.MaxRune)),
+			notExpr(chplan.AllOf(bin(chplan.OpGe, cl(v), i64(surrogateMin)), bin(chplan.OpLe, cl(v), i64(surrogateMax)))),
+		)
+		switch {
+		case k != nil:
+			// A rune the template fixes is classified as it is lowered.
+			if k.i >= 0 && k.i <= utf8.MaxRune && strconv.IsPrint(rune(k.i)) {
+				parts = append(parts, lit(" '"+string(rune(k.i))+"'"))
+			}
+		default:
+			r := goRuneString(cl(v))
+			printable := chplan.AllOf(valid, fnCall(chplan.FnRegexMatch, cl(r), lit(`^`+goPrintClass()+`$`)))
+			parts = append(parts, fnCall(chplan.FnIf, printable, concatParts([]chplan.Expr{lit(" '"), r, lit("'")}), lit("")))
+		}
+	}
 	oldZero := p.f.zero
 	p.f.zero = false
-	p.pad(body)
+	p.pad(concatParts(parts))
 	p.f.zero = oldZero
 }
 
@@ -579,24 +736,24 @@ func (p *printfLowering) fmtInteger(v chplan.Expr, base int, signed bool, verb r
 	}
 	mag := fnCall(chplan.FnIf, cl(negative), fnCall(chplan.FnToUInt64, bin(chplan.OpSub, i64(0), cl(v))), fnCall(chplan.FnToUInt64, cl(v)))
 	text := c.let(mag, func(m chplan.Expr) chplan.Expr { return magnitudeDigits(m, base, digits) })
-	prec := 0
+	prec := i64(0)
 	zeroFill := false
 	switch {
 	case f.precPresent:
-		prec = f.prec
+		prec = f.precE()
 	case f.zero && !f.minus && f.widPresent:
 		zeroFill = true
 	}
 	body := c.let(fnCall(chplan.FnTuple, text, negative), func(t chplan.Expr) chplan.Expr {
 		ds := fnCall(chplan.FnTupleElement, cl(t), &chplan.LitInt{V: 1})
 		neg := fnCall(chplan.FnTupleElement, cl(t), &chplan.LitInt{V: 2})
-		width := i64(int64(prec))
+		width := cl(prec)
 		if zeroFill {
-			width = i64(int64(f.wid))
+			width = f.widE()
 			if f.plus || f.space {
-				width = i64(int64(f.wid - 1))
+				width = bin(chplan.OpSub, f.widE(), i64(1))
 			} else if signed {
-				width = bin(chplan.OpSub, i64(int64(f.wid)), fnCall(chplan.FnIf, cl(neg), i64(1), i64(0)))
+				width = bin(chplan.OpSub, f.widE(), fnCall(chplan.FnIf, cl(neg), i64(1), i64(0)))
 			}
 		}
 		zeros := padLeft(cl(ds), width, "0")
@@ -623,9 +780,9 @@ func (p *printfLowering) fmtInteger(v chplan.Expr, base int, signed bool, verb r
 		}
 		return concatParts([]chplan.Expr{fnCall(chplan.FnIf, cl(neg), lit("-"), lit(sign)), prefix, zeros})
 	})
-	if f.precPresent && prec == 0 {
+	if f.precPresent && (f.precExpr != nil || f.prec == 0) {
 		// Precision 0 and the value 0 print only padding.
-		isZero := bin(chplan.OpEq, cl(v), i64(0))
+		isZero := chplan.AllOf(bin(chplan.OpEq, f.precE(), i64(0)), bin(chplan.OpEq, cl(v), i64(0)))
 		body = fnCall(chplan.FnIf, isZero, lit(""), body)
 	}
 	oldZero := p.f.zero
@@ -671,10 +828,7 @@ func magnitudeDigits(m chplan.Expr, base int, digits string) chplan.Expr {
 func (p *printfLowering) fmtFloatVerb(a tplVal, verb rune) {
 	switch verb {
 	case 'v':
-		if p.f.sharpV {
-			p.unsupported("printf %#v of a float64")
-			return
-		}
+		// %#v prints a float64 as %v does: the shortest %g.
 		p.fmtFloatShortest(a.use(), false)
 	case 'g', 'G':
 		if p.f.precPresent || p.f.sharp {
@@ -746,7 +900,7 @@ func (p *printfLowering) signedPad(num chplan.Expr) chplan.Expr {
 		n := fnCall(chplan.FnToInt64, fnCall(chplan.FnLength, cl(num)))
 		return concatParts([]chplan.Expr{
 			fnCall(chplan.FnSubstring, cl(num), i64(1), i64(1)),
-			padding(f.wid, n, true),
+			padding(f.widE(), n, true),
 			fnCall(chplan.FnSubstring, num, i64(2)),
 		})
 	}
