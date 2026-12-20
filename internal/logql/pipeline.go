@@ -39,6 +39,18 @@ type pipelineRow struct {
 	line   chplan.Expr
 	labels chplan.Expr
 	s      schema.Logs
+	// captures are the values the last stage captured when it was a
+	// `| pattern` and no stage has changed the labels since: a label
+	// filter on those names reads them instead of the labels map.
+	captures *patternCaptures
+}
+
+// patternCaptures is what a `| pattern` stage captured: the labels map
+// before the stage, and each named capture's value column (NULL on a row
+// the capture did not reach).
+type patternCaptures struct {
+	prev   chplan.Expr
+	values map[string]chplan.Expr
 }
 
 // newPipelineRow is the row before any stage: the stored body, the stream
@@ -65,6 +77,7 @@ type stageResult struct {
 	line     chplan.Expr
 	labels   chplan.Expr
 	metadata chplan.Expr
+	captures *patternCaptures
 }
 
 // lowerPipelineStages lowers e's stages onto rows, which already holds
@@ -101,6 +114,7 @@ func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, row
 		rows.filter(out.pred)
 		if out.labels != nil {
 			row.labels = rows.defineWide(pipelineLabelsAlias(i), out.labels)
+			row.captures = out.captures
 		}
 		if out.line != nil {
 			row.line = rows.defineWide(pipelineLineAliasPrefix+strconv.Itoa(i), out.line)
@@ -169,7 +183,7 @@ func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define sta
 		p, err := lowerLineFilter(st, row.line, lc)
 		return stageResult{pred: p}, err
 	case *syntax.LabelFilterExpr:
-		pred, marks, err := labelFiltererLower(st.LabelFilterer, s, row.labels, lc.row)
+		pred, marks, err := labelFiltererLower(st.LabelFilterer, s, filterLabels(row, st.LabelFilterer), lc.row)
 		if err != nil {
 			return stageResult{}, err
 		}
@@ -194,8 +208,8 @@ func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define sta
 	case *syntax.LineParserExpr:
 		switch st.Op {
 		case syntax.OpParserTypePattern:
-			labels, err := patternMergeLabels(row, st.Param)
-			return stageResult{labels: labels}, err
+			labels, caps, err := patternMergeLabels(row, st.Param, define)
+			return stageResult{labels: labels, captures: caps}, err
 		case syntax.OpParserTypeUnpack:
 			// The labels are read from the packed payload, before the
 			// stage replaces the line with its `_entry` member.
@@ -503,10 +517,10 @@ func orExpr(pred, next chplan.Expr) chplan.Expr {
 // A capture named like a stream label or a structured-metadata key lands
 // under `<name>_extracted`. A name an earlier parser already extracted
 // keeps that parser's value.
-func patternMergeLabels(row pipelineRow, src string) (chplan.Expr, error) {
+func patternMergeLabels(row pipelineRow, src string, define stageDefine) (chplan.Expr, *patternCaptures, error) {
 	m, err := patternMatcher(src)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	line := func() chplan.Expr { return chplan.CloneExpr(row.line) }
 	matched := &chplan.Binary{
@@ -536,7 +550,15 @@ func patternMergeLabels(row pipelineRow, src string) (chplan.Expr, error) {
 		values[i] = fnCall(chplan.FnSubstring, line(), chplan.CloneExpr(start), length)
 		start = &chplan.Binary{Op: chplan.OpAdd, Left: at, Right: &chplan.LitInt{V: int64(len(end))}}
 	}
-	return patternLabels(row, m.names, values), nil
+	caps := &patternCaptures{prev: row.labels, values: map[string]chplan.Expr{}}
+	for i, n := range m.names {
+		if n == patternUnnamed || values[i] == nil {
+			continue
+		}
+		values[i] = define(fmt.Sprintf("cap%d", i), values[i])
+		caps.values[n] = values[i]
+	}
+	return patternLabels(row, m.names, values), caps, nil
 }
 
 // compiledPattern is a `| pattern` expression as the fold reads it: the
@@ -561,6 +583,75 @@ func patternMatcher(src string) (compiledPattern, error) {
 	return out, nil
 }
 
+// patternNameCollides reports whether capture name n lands under
+// `<n>_extracted`: a stream label or a structured-metadata key has it.
+func patternNameCollides(row pipelineRow, n string) chplan.Expr {
+	collides := fnCall(chplan.FnMapContainsKey, &chplan.ColumnRef{Name: row.s.ResourceAttributesColumn}, &chplan.LitString{V: n})
+	if row.s.AttributesColumn != "" {
+		collides = &chplan.Binary{Op: chplan.OpOr, Left: collides, Right: structuredMetadataPresence(row.s, n)}
+	}
+	return collides
+}
+
+// filterLabels is the labels map a label filter of row reads. Right after
+// a `| pattern`, a filter that names only captured labels reads a map of
+// just those labels, built from the capture columns, rather than the
+// stage's whole labels map — the same values: a name an earlier stage
+// already held keeps that value, a name a stream label or a
+// structured-metadata key holds is not the capture's, and a capture the
+// row did not reach is absent.
+func filterLabels(row pipelineRow, lf syntax.LabelFilterer) chplan.Expr {
+	if row.captures == nil {
+		return row.labels
+	}
+	names := labelFiltererNames(lf)
+	if len(names) == 0 {
+		return row.labels
+	}
+	entries := make([]chplan.Expr, 0, len(names))
+	for _, n := range names {
+		value, ok := row.captures.values[n]
+		if !ok {
+			return row.labels
+		}
+		prev := row.captures.prev
+		inPrev := fnCall(chplan.FnMapContainsKey, chplan.CloneExpr(prev), &chplan.LitString{V: n})
+		entries = append(entries, fnCall(chplan.FnMultiIf,
+			inPrev, fnCall(chplan.FnMap, &chplan.LitString{V: n}, &chplan.MapAccess{Map: chplan.CloneExpr(prev), Key: &chplan.LitString{V: n}}),
+			&chplan.Binary{Op: chplan.OpAnd, Left: notExpr(patternNameCollides(row, n)), Right: fnCall(chplan.FnIsNotNull, chplan.CloneExpr(value))},
+			fnCall(chplan.FnMap, &chplan.LitString{V: n}, fnCall(chplan.FnAssumeNotNull, chplan.CloneExpr(value))),
+			emptyLabelMap()))
+	}
+	if len(entries) == 1 {
+		return entries[0]
+	}
+	return fnCall(chplan.FnMapMerge, entries...)
+}
+
+// labelFiltererNames is every label name lf reads, or nil when it reads
+// one this file cannot name (which keeps the filter on the labels map).
+func labelFiltererNames(lf syntax.LabelFilterer) []string {
+	switch f := lf.(type) {
+	case *syntax.StringLabelFilter:
+		return []string{f.Name}
+	case *syntax.NumericLabelFilter:
+		return []string{f.Name}
+	case *syntax.DurationLabelFilter:
+		return []string{f.Name}
+	case *syntax.BytesLabelFilter:
+		return []string{f.Name}
+	case *syntax.IPLabelFilter:
+		return []string{f.Label}
+	case *syntax.BinaryLabelFilter:
+		left, right := labelFiltererNames(f.Left), labelFiltererNames(f.Right)
+		if left == nil || right == nil {
+			return nil
+		}
+		return append(left, right...)
+	}
+	return nil
+}
+
 // patternUnnamed is the name of the capture that matches without
 // extracting.
 const patternUnnamed = "_"
@@ -570,24 +661,24 @@ const patternUnnamed = "_"
 // name — suffixed `_extracted` when a stream label or a structured-metadata
 // key has that name. The unnamed capture extracts nothing.
 func patternLabels(row pipelineRow, names []string, values []chplan.Expr) chplan.Expr {
-	args := make([]chplan.Expr, 0, 2*len(names))
+	var reached []chplan.Expr
 	for i, n := range names {
 		if n == patternUnnamed || values[i] == nil {
 			continue
 		}
-		collides := fnCall(chplan.FnMapContainsKey, &chplan.ColumnRef{Name: row.s.ResourceAttributesColumn}, &chplan.LitString{V: n})
-		if row.s.AttributesColumn != "" {
-			collides = &chplan.Binary{Op: chplan.OpOr, Left: collides, Right: structuredMetadataPresence(row.s, n)}
-		}
-		args = append(args, fnCall(chplan.FnIf, collides, &chplan.LitString{V: n + duplicateSuffix}, &chplan.LitString{V: n}), values[i])
+		key := fnCall(chplan.FnIf, patternNameCollides(row, n), &chplan.LitString{V: n + duplicateSuffix}, &chplan.LitString{V: n})
+		reached = append(reached, fnCall(chplan.FnIf, fnCall(chplan.FnIsNotNull, chplan.CloneExpr(values[i])),
+			fnCall(chplan.FnMap, key, fnCall(chplan.FnAssumeNotNull, chplan.CloneExpr(values[i]))),
+			emptyLabelMap()))
 	}
-	reached := fnCall(chplan.FnMapFilter,
-		&chplan.Lambda{
-			Params: []string{projectionKeyParam, projectionValueParam},
-			Body:   fnCall(chplan.FnIsNotNull, &chplan.BareIdent{Name: projectionValueParam}),
-		},
-		fnCall(chplan.FnMap, args...))
-	captured := fnCall(chplan.FnCast, reached, &chplan.LitString{V: labelMapType})
+	var captured chplan.Expr = emptyLabelMap()
+	switch len(reached) {
+	case 0:
+	case 1:
+		captured = reached[0]
+	default:
+		captured = fnCall(chplan.FnMapMerge, reached...)
+	}
 	// An earlier parser's label of the same name stands: the reference
 	// records every parsed label as extracted and skips it here. A stream
 	// label of the name cannot be in the way — the capture moved to
