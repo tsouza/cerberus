@@ -28,17 +28,20 @@ import (
 
 // The environment the gate run reads (just latency-gate).
 const (
-	// envImage is the ClickHouse image both builds run against.
+	// envImage is the ClickHouse image every build runs against.
 	envImage = "LATENCY_GATE_CH_IMAGE"
-	// envBaseBin and envHeadBin are the two cerberus binaries compared.
-	envBaseBin = "LATENCY_GATE_BASE_BIN"
-	envHeadBin = "LATENCY_GATE_HEAD_BIN"
-	// envBaseRef, envBaseSHA, envHeadRef and envHeadSHA name them in the
-	// report.
-	envBaseRef = "LATENCY_GATE_BASE_REF"
-	envBaseSHA = "LATENCY_GATE_BASE_SHA"
-	envHeadRef = "LATENCY_GATE_HEAD_REF"
-	envHeadSHA = "LATENCY_GATE_HEAD_SHA"
+	// envBaseBin, envMergeBaseBin and envHeadBin are the cerberus binaries
+	// compared: the previous release, the merge base and the head.
+	envBaseBin      = "LATENCY_GATE_BASE_BIN"
+	envMergeBaseBin = "LATENCY_GATE_MERGE_BASE_BIN"
+	envHeadBin      = "LATENCY_GATE_HEAD_BIN"
+	// The refs and SHAs that name them in the report.
+	envBaseRef      = "LATENCY_GATE_BASE_REF"
+	envBaseSHA      = "LATENCY_GATE_BASE_SHA"
+	envMergeBaseRef = "LATENCY_GATE_MERGE_BASE_REF"
+	envMergeBaseSHA = "LATENCY_GATE_MERGE_BASE_SHA"
+	envHeadRef      = "LATENCY_GATE_HEAD_REF"
+	envHeadSHA      = "LATENCY_GATE_HEAD_SHA"
 	// envReport is the path the report is written to, and envRun the
 	// workflow run it names.
 	envReport = "LATENCY_GATE_REPORT"
@@ -70,7 +73,7 @@ const logSettle = time.Second
 
 func TestLatencyGate(t *testing.T) {
 	image := requireEnv(t, envImage)
-	baseBin, headBin := requireEnv(t, envBaseBin), requireEnv(t, envHeadBin)
+	baseBin, mergeBaseBin, headBin := requireEnv(t, envBaseBin), requireEnv(t, envMergeBaseBin), requireEnv(t, envHeadBin)
 	reportPath := requireEnv(t, envReport)
 	ctx := context.Background()
 
@@ -127,7 +130,7 @@ func TestLatencyGate(t *testing.T) {
 	// use_query_cache=1 on a closed window, which every gate window is, and a
 	// timed request served from the cache would measure the cache instead
 	// of the shape. Neither build sets either of these two settings itself.
-	for _, user := range []string{baseUser, headUser} {
+	for _, user := range gateUsers {
 		for _, stmt := range []string{
 			"CREATE USER " + user + " IDENTIFIED BY '" + gatePassword + "' " +
 				"SETTINGS enable_reads_from_query_cache = 0, enable_writes_to_query_cache = 0",
@@ -164,16 +167,21 @@ func TestLatencyGate(t *testing.T) {
 	}
 	t.Logf("loaded %d fixtures' seeds and the stand-ins of %d sentinels in %v", fixtures, len(shapes)-fixtures, time.Since(loadStart).Round(time.Second))
 
-	base := startBuild(ctx, t, "base", baseBin, nativeAddr, baseUser)
-	head := startBuild(ctx, t, "head", headBin, nativeAddr, headUser)
+	builds := []build{
+		startBuild(ctx, t, "base", baseBin, nativeAddr, baseUser),
+		startBuild(ctx, t, "merge-base", mergeBaseBin, nativeAddr, mergeBaseUser),
+		startBuild(ctx, t, "head", headBin, nativeAddr, headUser),
+	}
+	clickhouseLine := fmt.Sprintf("%d.%d", line.Major, line.Minor)
 
 	report := Report{
 		Run:           os.Getenv(envRun),
 		Shard:         shard.Index,
 		Shards:        shard.Count,
-		ClickHouse:    fmt.Sprintf("%d.%d", line.Major, line.Minor),
+		ClickHouse:    clickhouseLine,
 		ServerVersion: serverVersion,
 		Base:          Build{Ref: os.Getenv(envBaseRef), SHA: os.Getenv(envBaseSHA)},
+		MergeBase:     Build{Ref: os.Getenv(envMergeBaseRef), SHA: os.Getenv(envMergeBaseSHA)},
 		Head:          Build{Ref: os.Getenv(envHeadRef), SHA: os.Getenv(envHeadSHA)},
 		Rule:          GateRule,
 		Pairs:         gatePairs,
@@ -188,7 +196,7 @@ func TestLatencyGate(t *testing.T) {
 		stopAt = deadline.Add(-reportReserve)
 	}
 	for i, shape := range shapes {
-		result, measured := measureShape(ctx, t, conn, base, head, shape, stopAt)
+		result, measured := measureShape(ctx, t, conn, clickhouseLine, builds, shape, stopAt)
 		if !measured {
 			for _, rest := range shapes[i:] {
 				report.Unmeasured = append(report.Unmeasured, rest.ID)
@@ -197,9 +205,10 @@ func TestLatencyGate(t *testing.T) {
 			break
 		}
 		report.Shapes = append(report.Shapes, result)
-		if result.Verdict == VerdictRegressed || result.Verdict == VerdictNewRefusal || (i+1)%progressEvery == 0 {
-			t.Logf("[%d/%d, %v] %s: %s (CPU %+.1f%%, memory %+.1f%%)", i+1, len(shapes), time.Since(measureStart).Round(time.Second),
-				shape.ID, result.Verdict, 100*result.CPU.Change, 100*result.Memory.Change)
+		if result.Fails || (i+1)%progressEvery == 0 {
+			t.Logf("[%d/%d, %v] %s: %s against the merge base (CPU %+.1f%%, memory %+.1f%%), %s against the release", i+1, len(shapes),
+				time.Since(measureStart).Round(time.Second), shape.ID, result.MergeBase.Verdict, 100*result.MergeBase.CPU.Change,
+				100*result.MergeBase.Memory.Change, result.Verdict)
 		}
 	}
 	t.Logf("measured %d shapes in %v", len(report.Shapes), time.Since(measureStart).Round(time.Second))
@@ -211,10 +220,14 @@ func TestLatencyGate(t *testing.T) {
 	}
 }
 
-// queryCacheReadsSQL counts the statements either build's user had served
-// from ClickHouse's query cache.
+// gateUsers are the builds' ClickHouse users, in the order of a round:
+// the previous release, the merge base, the head.
+var gateUsers = []string{baseUser, mergeBaseUser, headUser}
+
+// queryCacheReadsSQL counts the statements any build's user had served from
+// ClickHouse's query cache.
 const queryCacheReadsSQL = `SELECT count() FROM system.query_log
-WHERE user IN (?, ?) AND type = 'QueryFinish' AND query_cache_usage = 'Read'`
+WHERE has(?, user) AND type = 'QueryFinish' AND query_cache_usage = 'Read'`
 
 // queryCacheReads is how many statements of the run, warm-up included, read
 // their result from the query cache, after the query log is flushed. Each
@@ -226,7 +239,7 @@ func queryCacheReads(ctx context.Context, t *testing.T, conn driver.Conn) uint64
 		t.Fatalf("flush the query log: %v", err)
 	}
 	var n uint64
-	if err := conn.QueryRow(ctx, queryCacheReadsSQL, baseUser, headUser).Scan(&n); err != nil {
+	if err := conn.QueryRow(ctx, queryCacheReadsSQL, gateUsers).Scan(&n); err != nil {
 		t.Fatalf("count the query-cache reads: %v", err)
 	}
 	return n
@@ -364,52 +377,46 @@ func issue(ctx context.Context, t *testing.T, b build, shape Shape) run {
 	return r
 }
 
-// measureShape runs shape on both builds in interleaved pairs, reads each
-// request's statements back from the query log, and judges the timed pairs.
-// A shape a build refuses stops at that pair with a refusal verdict.
-// measured is false when its pairs could not all start before stopAt.
-func measureShape(ctx context.Context, t *testing.T, conn driver.Conn, base, head build, shape Shape, stopAt time.Time) (result ShapeResult, measured bool) {
+// measureShape runs shape on every build in interleaved rounds, reads each
+// request's statements back from the query log, and judges the head's timed
+// runs against each base's. A build that refuses stops being asked
+// (measureRounds), and its comparison is the refusal. measured is false when
+// the shape's rounds could not all start before stopAt.
+func measureShape(ctx context.Context, t *testing.T, conn driver.Conn, line string, builds []build, shape Shape, stopAt time.Time) (result ShapeResult, measured bool) {
 	t.Helper()
-	baseRuns, headRuns, outcome := measurePairs(gateWarmup, gatePairs, stopAt, time.Now,
-		func() run {
+	requests := make([]func() run, len(builds))
+	for i, b := range builds {
+		requests[i] = func() run {
 			dropConditionCache(ctx, t, conn)
-			return issue(ctx, t, base, shape)
-		},
-		func() run {
-			dropConditionCache(ctx, t, conn)
-			return issue(ctx, t, head, shape)
-		})
-	switch outcome {
-	case pairsOutOfTime:
+			return issue(ctx, t, b, shape)
+		}
+	}
+	runs, outcome := measureRounds(gateWarmup, gatePairs, stopAt, time.Now, requests)
+	if outcome == roundsOutOfTime {
 		return ShapeResult{}, false
-	case pairsRefused:
-		return refusedResult(shape, baseRuns, headRuns), true
 	}
-	baseRuns, headRuns = baseRuns[gateWarmup:], headRuns[gateWarmup:]
-	readStatements(ctx, t, conn, base.user, baseRuns, head.user, headRuns)
-	if !steadyStatements(baseRuns) || !steadyStatements(headRuns) {
+	readStatements(ctx, t, conn, builds, runs)
+	if !allSteady(runs) {
 		time.Sleep(logSettle)
-		readStatements(ctx, t, conn, base.user, baseRuns, head.user, headRuns)
+		readStatements(ctx, t, conn, builds, runs)
 	}
-	unsteady := !steadyStatements(baseRuns) || !steadyStatements(headRuns)
-
-	cpu := Judge(field(baseRuns, func(r run) float64 { return r.cpuMicros }), field(headRuns, func(r run) float64 { return r.cpuMicros }), shape.ID+"/cpu", GateRule)
-	memory := Judge(field(baseRuns, func(r run) float64 { return r.peakBytes }), field(headRuns, func(r run) float64 { return r.peakBytes }), shape.ID+"/memory", GateRule)
-	baseSide, headSide := summarise(baseRuns), summarise(headRuns)
-	return ShapeResult{
-		ID:         shape.ID,
-		Source:     shape.Source,
-		Verdict:    ShapeVerdict(baseSide, headSide, cpu, memory),
-		CPU:        cpu,
-		Memory:     memory,
-		Base:       baseSide,
-		Head:       headSide,
-		WallChange: wallChange(baseRuns, headRuns),
-		Unsteady:   unsteady,
-	}, true
+	result = shapeResult(shape, line, runs[0], runs[1], runs[2], outcome)
+	result.Unsteady = !allSteady(runs)
+	return result, true
 }
 
-// statementsSQL reads the statements the two builds' users started inside a
+// allSteady reports whether every build's timed runs logged steady
+// statement counts.
+func allSteady(runs [][]run) bool {
+	for _, r := range runs {
+		if len(r) > gateWarmup && !steadyStatements(r[gateWarmup:]) {
+			return false
+		}
+	}
+	return true
+}
+
+// statementsSQL reads the statements the builds' users started inside a
 // window, after the query log is flushed: each one's user and start, its CPU
 // (user plus system time over every thread it ran on), peak memory, and rows
 // and bytes read. A statement that reads no table, or only system tables, is
@@ -418,26 +425,34 @@ const statementsSQL = `SELECT user, toUnixTimestamp64Micro(query_start_time_micr
   ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds'],
   memory_usage, read_rows, read_bytes
 FROM system.query_log
-WHERE user IN (?, ?) AND type != 'QueryStart' AND is_initial_query
+WHERE has(?, user) AND type != 'QueryStart' AND is_initial_query
   AND query_start_time_microseconds >= fromUnixTimestamp64Micro(?)
   AND query_start_time_microseconds <= fromUnixTimestamp64Micro(?)
   AND notEmpty(tables) AND NOT arrayAll(t -> startsWith(t, 'system.'), tables)`
 
 // readStatements flushes the query log once and attributes every statement
-// each user started to that user's run whose window holds its start.
-func readStatements(ctx context.Context, t *testing.T, conn driver.Conn, baseUser string, baseRuns []run, headUser string, headRuns []run) {
+// each build's user started to that build's run whose window holds its
+// start. runs[i] are builds[i]'s runs, warm-up included.
+func readStatements(ctx context.Context, t *testing.T, conn driver.Conn, builds []build, runs [][]run) {
 	t.Helper()
 	if err := conn.Exec(ctx, "SYSTEM FLUSH LOGS"); err != nil {
 		t.Fatalf("flush the query log: %v", err)
 	}
-	from, to := baseRuns[0].start, baseRuns[0].end
-	for _, runs := range [][]run{baseRuns, headRuns} {
-		for i := range runs {
-			from, to = minTime(from, runs[i].start), maxTime(to, runs[i].end)
-			runs[i].statements, runs[i].cpuMicros, runs[i].peakBytes, runs[i].readRows, runs[i].readBytes = 0, 0, 0, 0, 0
+	var from, to time.Time
+	users := make([]string, len(builds))
+	byUser := map[string][]run{}
+	for b := range builds {
+		users[b] = builds[b].user
+		byUser[builds[b].user] = runs[b]
+		for i := range runs[b] {
+			if from.IsZero() {
+				from, to = runs[b][i].start, runs[b][i].end
+			}
+			from, to = minTime(from, runs[b][i].start), maxTime(to, runs[b][i].end)
+			runs[b][i].statements, runs[b][i].cpuMicros, runs[b][i].peakBytes, runs[b][i].readRows, runs[b][i].readBytes = 0, 0, 0, 0, 0
 		}
 	}
-	rows, err := conn.Query(ctx, statementsSQL, baseUser, headUser, from.UnixMicro(), to.UnixMicro())
+	rows, err := conn.Query(ctx, statementsSQL, users, from.UnixMicro(), to.UnixMicro())
 	if err != nil {
 		t.Fatalf("read the query log: %v", err)
 	}
@@ -452,18 +467,15 @@ func readStatements(ctx context.Context, t *testing.T, conn driver.Conn, baseUse
 		if err := rows.Scan(&user, &startMicros, &cpu, &memory, &readRows, &readByts); err != nil {
 			t.Fatalf("read the query log: %v", err)
 		}
-		runs := baseRuns
-		if user == headUser {
-			runs = headRuns
-		}
+		userRuns := byUser[user]
 		started := time.UnixMicro(startMicros)
-		for i := range runs {
-			if !started.Before(runs[i].start.Truncate(time.Microsecond)) && !started.After(runs[i].end) {
-				runs[i].statements++
-				runs[i].cpuMicros += float64(cpu)
-				runs[i].peakBytes = max(runs[i].peakBytes, float64(memory))
-				runs[i].readRows += float64(readRows)
-				runs[i].readBytes += float64(readByts)
+		for i := range userRuns {
+			if !started.Before(userRuns[i].start.Truncate(time.Microsecond)) && !started.After(userRuns[i].end) {
+				userRuns[i].statements++
+				userRuns[i].cpuMicros += float64(cpu)
+				userRuns[i].peakBytes = max(userRuns[i].peakBytes, float64(memory))
+				userRuns[i].readRows += float64(readRows)
+				userRuns[i].readBytes += float64(readByts)
 				break
 			}
 		}
