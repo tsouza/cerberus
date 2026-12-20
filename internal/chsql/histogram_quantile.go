@@ -998,16 +998,15 @@ func hqMonotonicRepairUnsettled(ladder, runningMax Frag) Frag {
 }
 
 // hqMonotonicRepairScan renders the repair hqMonotonicRepair describes as
-// the scan itself over chunk, a lambda parameter. One arrayFold over the
-// chunk's rungs after the first, each beside its position, carries (kept
-// value, positions where a rung became the kept value), seeded with the first
-// rung at position 1; a held rung leaves the accumulator as it is. The kept
-// positions expand into one mark per rung — each gap between two kept
-// positions becomes that many marks, the last one set — and arrayFill
-// carries each kept rung forward over the rungs held at it. The fold reads
-// the rungs and their positions alone and the marks capture no array:
-// arrayFold pays for every array it folds at every step, and a lambda that
-// captures an array copies it once per element it maps.
+// the scan itself over chunk, a lambda parameter. One
+// arrayFold over the chunk's rungs carries (kept value, position, positions
+// where a rung became the kept value), seeded with the first rung at
+// position 1. The kept positions expand into one mark per rung — each gap
+// between two kept positions becomes that many marks, the last one set —
+// and arrayFill carries each kept rung forward over the rungs held at it.
+// The fold reads the rungs alone and the marks capture no array: arrayFold
+// pays for every array it folds at every step, and a lambda that captures
+// an array copies it once per element it maps.
 func hqMonotonicRepairScan(chunk Frag) Frag {
 	const (
 		accParam, rungParam, gapParam = "_cerb_hqc_acc", "_cerb_hqc_rung", "_cerb_hqc_gap"
@@ -1016,12 +1015,12 @@ func hqMonotonicRepairScan(chunk Frag) Frag {
 	acc := func(n int) Frag { return TupleIndex(BareIdent(accParam), n) }
 	kept := func() Frag { return acc(1) }
 	rung := func() Frag { return BareIdent(rungParam) }
+	pos := func() Frag { return Add(acc(2), InlineLit(1)) }
 	held := Paren(Or(Lte(rung(), kept()), hqAlmostEqual(kept, rung)))
-	step := If(held, BareIdent(accParam), Tuple(rung(), Call("arrayPushBack", acc(2), BareIdent(rungAtParam))))
-	// The positions of the rungs the fold reads, 2 through the chunk's length.
-	positions := Call("range", InlineLit(2), Add(Call("length", chunk), InlineLit(1)))
-	seed := Tuple(Subscript(chunk, InlineLit(1)), Array(Call("toUInt64", InlineLit(1))))
-	keptAt := TupleIndex(Call("arrayFold", foldLambda(step, accParam, rungParam, rungAtParam), Call("arraySlice", chunk, InlineLit(2)), positions, seed), 2)
+	step := If(held, Tuple(kept(), pos(), acc(3)), Tuple(rung(), pos(), Call("arrayPushBack", acc(3), pos())))
+	seed := Tuple(Subscript(chunk, InlineLit(1)), Call("toUInt64", InlineLit(1)), Array(Call("toUInt64", InlineLit(1))))
+	// The kept positions are read once, outside every lambda below.
+	keptAt := TupleIndex(Call("arrayFold", foldLambda(step, accParam, rungParam), Call("arraySlice", chunk, InlineLit(2)), seed), 3)
 	gaps := Call("arrayPopFront", Call("arrayDifference", Call("arrayPushFront", keptAt, InlineLit(0))))
 	expand := Lambda1(gapParam, Call("arrayPushBack", Call("arrayWithConstant", Sub(BareIdent(gapParam), InlineLit(1)), InlineLit(0)), InlineLit(1)))
 	marks := Call("arrayResize", Call("arrayFlatten", Call("arrayMap", expand, gaps)), Call("length", chunk), InlineLit(0))
