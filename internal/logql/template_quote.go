@@ -2,6 +2,7 @@ package logql
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -158,6 +159,10 @@ func (c *templateCompiler) goQuote(s chplan.Expr) chplan.Expr { return c.goQuote
 // rune as a one-letter escape, `\xNN` (a control byte), `\uNNNN` or
 // `\UNNNNNNNN`.
 func (c *templateCompiler) goQuoteWith(s chplan.Expr, quote byte, asciiOnly bool) chplan.Expr {
+	if l, ok := s.(*chplan.LitString); ok {
+		// A text the template fixes is quoted as it is lowered.
+		return lit(goQuoteConst(l.V, quote, asciiOnly))
+	}
 	r := c.fresh()
 	ref := func() chplan.Expr { return &chplan.BareIdent{Name: r} }
 	lowerHex := func(e chplan.Expr, digits int64) chplan.Expr {
@@ -192,4 +197,19 @@ func (c *templateCompiler) goQuoteWith(s chplan.Expr, quote byte, asciiOnly bool
 		fnCall(chplan.FnArrayStringConcat, fnCall(chplan.FnArrayMap, quoteRune, c.goRuneChunks(s))),
 		lit(string(quote)),
 	})
+}
+
+// goQuoteConst is [templateCompiler.goQuoteWith] of a fixed text.
+func goQuoteConst(s string, quote byte, asciiOnly bool) string {
+	if quote == '\'' {
+		r, _ := utf8.DecodeRuneInString(s)
+		if asciiOnly {
+			return strconv.QuoteRuneToASCII(r)
+		}
+		return strconv.QuoteRune(r)
+	}
+	if asciiOnly {
+		return strconv.QuoteToASCII(s)
+	}
+	return strconv.Quote(s)
 }

@@ -136,6 +136,16 @@ func (cc callCtx) failWhen(v tplVal, cond, msg chplan.Expr) tplVal {
 	return v
 }
 
+// failWith returns v with the call failing on the rows where msg, an
+// error text that is empty where the call succeeds, is not empty.
+func (cc callCtx) failWith(v tplVal, msg chplan.Expr) tplVal {
+	prefix := cc.errPrefix()
+	v.marks = append(v.marks, tplMark{msg: cc.c.let(msg, func(m chplan.Expr) chplan.Expr {
+		return fnCall(chplan.FnIf, bin(chplan.OpEq, cl(m), lit("")), lit(""), concatParts([]chplan.Expr{lit(prefix), cl(m)}))
+	})})
+	return v
+}
+
 // failAlways is the call failing on every row with msg.
 func (cc callCtx) failAlways(msg string) tplVal {
 	v := cc.failWhen(strVal(&chplan.LitString{V: ""}), &chplan.LitBool{V: true}, &chplan.LitString{V: msg})

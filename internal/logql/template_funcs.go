@@ -27,7 +27,7 @@ func init() {
 			return strVal(chplan.CloneExpr(cc.c.row.line)), nil
 		},
 		templateTimestampFunc: func(cc callCtx) (tplVal, error) {
-			return tplVal{typ: tplTime, expr: chplan.CloneExpr(cc.c.row.ts)}, nil
+			return timeFromNanos(fnCall(chplan.FnToUnixNanos, chplan.CloneExpr(cc.c.row.ts))), nil
 		},
 		"not":      func(cc callCtx) (tplVal, error) { return boolVal(notExpr(truth(cc.args[0]))), nil },
 		"len":      tplLen,
@@ -104,6 +104,7 @@ func init() {
 		"unixEpochMillis":  func(cc callCtx) (tplVal, error) { return tplEpoch(cc, nanosPerMillisecond) },
 		"unixEpochNanos":   func(cc callCtx) (tplVal, error) { return tplEpoch(cc, 1) },
 		"date":             tplDate,
+		"unixToTime":       tplUnixToTime,
 		"bytes":            tplBytes,
 		"duration":         tplDuration,
 		"duration_seconds": tplDuration,
@@ -171,7 +172,9 @@ func incompatible(a, b tplType) string {
 }
 
 // equalExpr is the equality text/template's eq computes between a and b,
-// whose kinds match or are an int and a uint.
+// whose kinds match or are an int and a uint. Two time.Time values the
+// walk produces share the local zone and carry no monotonic reading, so
+// Go's struct equality is equality of the instant.
 func equalExpr(a, b tplVal) chplan.Expr {
 	ka, kb := basicKind(a.typ), basicKind(b.typ)
 	switch {
@@ -193,7 +196,7 @@ func tplEq(cc callCtx) (tplVal, error) {
 	a := cc.args[0]
 	var out chplan.Expr
 	var marks []tplMark
-	for i, b := range cc.args[1:] {
+	for _, b := range cc.args[1:] {
 		ka, kb := basicKind(a.typ), basicKind(b.typ)
 		comparable := ka == kb || (ka == kindInt && kb == kindUint) || (ka == kindUint && kb == kindInt)
 		if !comparable {
@@ -209,9 +212,6 @@ func tplEq(cc callCtx) (tplVal, error) {
 			v.marks = append(marks, v.marks...)
 			v.dead = out == nil
 			return v, nil
-		}
-		if ka == kindInvalid {
-			return tplVal{}, cc.c.unsupported(cc.nodes[i+1], "comparing time.Time values")
 		}
 		eq := equalExpr(a, b)
 		if out == nil {
@@ -244,9 +244,6 @@ func tplOrdered(cc callCtx, op cmpOp) (tplVal, error) {
 	if op == cmpNe {
 		if ka != kb && !mixedInts {
 			return cc.failAlways(incompatible(a.typ, b.typ)), nil
-		}
-		if ka == kindInvalid {
-			return tplVal{}, cc.c.unsupported(cc.n, "comparing time.Time values")
 		}
 		return boolVal(notExpr(equalExpr(a, b))), nil
 	}
@@ -779,40 +776,4 @@ const (
 func floorDiv(a chplan.Expr, b int64) chplan.Expr {
 	return bin(chplan.OpSub, fnCall(chplan.FnIntDiv, a, i64(b)),
 		fnCall(chplan.FnIf, bin(chplan.OpLt, fnCall(chplan.FnModulo, cl(a), i64(b)), i64(0)), i64(1), i64(0)))
-}
-
-// tplEpoch lowers unixEpoch / unixEpochMillis / unixEpochNanos: the
-// time's Unix count of the unit, as a decimal string.
-func tplEpoch(cc callCtx, unitNanos int64) (tplVal, error) {
-	nanos := fnCall(chplan.FnToUnixNanos, cc.arg(0))
-	if unitNanos == 1 {
-		return strVal(fnCall(chplan.FnToString, nanos)), nil
-	}
-	return strVal(fnCall(chplan.FnToString, floorDiv(nanos, unitNanos))), nil
-}
-
-// tplDate lowers sprig's `date layout t` for a constant layout over a
-// time.
-func tplDate(cc callCtx) (tplVal, error) {
-	layout, err := cc.constStr(0, "layout")
-	if err != nil {
-		return tplVal{}, err
-	}
-	if cc.args[1].typ != tplTime {
-		return tplVal{}, cc.c.unsupported(cc.nodes[1], "date over a "+cc.args[1].typ.String())
-	}
-	out, err := goTimeLayout(layout, cc.arg(1))
-	if err != nil {
-		return tplVal{}, cc.c.unsupported(cc.nodes[0], err.Error())
-	}
-	return strVal(out), nil
-}
-
-// printTime renders a time value as time.Time.String does.
-func (c *templateCompiler) printTime(n parse.Node, v tplVal) (chplan.Expr, error) {
-	out, err := goTimeLayout(goTimeStringLayout, v.use())
-	if err != nil {
-		return nil, c.unsupported(n, err.Error())
-	}
-	return out, nil
 }

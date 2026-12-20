@@ -142,8 +142,9 @@ func (t tplType) isInteger() bool { return t == tplInt || t == tplInt64 || t == 
 
 // tplMark is one execution error a template can raise: the condition
 // under which execution reaches the failing step and fails there, and the
-// error's text. Marks are kept in execution order; the first whose
-// condition holds is the row's error.
+// error's text. A mark with no condition is self-conditional: its text is
+// the empty string on the rows it does not fail. Marks are kept in
+// execution order; the first whose condition holds is the row's error.
 type tplMark struct {
 	cond chplan.Expr
 	msg  chplan.Expr
@@ -232,32 +233,34 @@ func compileTemplate(kind templateKind, src string, row templateRow) (value, fai
 	if err != nil {
 		return nil, nil, err
 	}
-	return out.expr, marksFailure(out.marks), nil
+	return out.expr, c.marksFailure(out.marks), nil
 }
 
 // marksFailure is the row's error text: the first mark that holds, or
-// the empty string.
-func marksFailure(marks []tplMark) chplan.Expr {
+// the empty string. It is built from the last mark back, so each mark's
+// expressions appear once.
+func (c *templateCompiler) marksFailure(marks []tplMark) chplan.Expr {
 	if len(marks) == 0 {
 		return nil
 	}
-	args := make([]chplan.Expr, 0, 2*len(marks)+1)
-	for _, m := range marks {
-		if b, ok := m.cond.(*chplan.LitBool); ok && b.V {
-			// An unconditional mark decides every row that reaches it.
-			if len(args) == 0 {
-				return m.msg
-			}
-			args = append(args, m.msg)
-			return fnCall(chplan.FnMultiIf, args...)
+	var out chplan.Expr = &chplan.LitString{V: ""}
+	for i := len(marks) - 1; i >= 0; i-- {
+		m := marks[i]
+		rest := out
+		switch b, ok := m.cond.(*chplan.LitBool); {
+		case m.cond == nil:
+			// A self-conditional mark: its text is empty when it holds
+			// no error.
+			out = c.let(m.msg, func(msg chplan.Expr) chplan.Expr {
+				return fnCall(chplan.FnIf, bin(chplan.OpNe, cl(msg), lit("")), cl(msg), rest)
+			})
+		case ok && b.V:
+			out = m.msg
+		default:
+			out = fnCall(chplan.FnIf, m.cond, m.msg, rest)
 		}
-		args = append(args, m.cond, m.msg)
 	}
-	args = append(args, &chplan.LitString{V: ""})
-	if len(args) == 3 {
-		return fnCall(chplan.FnIf, args...)
-	}
-	return fnCall(chplan.FnMultiIf, args...)
+	return out
 }
 
 // at moves the execution state to n, as text/template's state.at does.
@@ -295,6 +298,12 @@ func gateMarks(marks []tplMark, gate chplan.Expr) []tplMark {
 	out := make([]tplMark, len(marks))
 	for i, m := range marks {
 		cond := m.cond
+		if cond == nil {
+			// A self-conditional mark stays one: its text is emptied
+			// where the gate does not hold.
+			out[i] = tplMark{msg: fnCall(chplan.FnIf, chplan.CloneExpr(gate), m.msg, &chplan.LitString{V: ""})}
+			continue
+		}
 		if b, ok := cond.(*chplan.LitBool); ok && b.V {
 			cond = chplan.CloneExpr(gate)
 		} else {

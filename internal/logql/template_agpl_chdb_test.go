@@ -243,6 +243,16 @@ var templateOracleSupported = []string{
 	`{{ eq (len .app) (add 1 2) }} {{ eq (count "a" .app) 1 }}`,
 	`{{ printf "%v %v" 1.5 (float64 .num) }}`,
 	`{{ bytes .size }}`,
+	`{{ unixToTime "1673798889" }}|{{ unixToTime "19373" }}|{{ unixToTime "1673798889902" }}|{{ unixToTime "1673798889902000" }}|{{ unixToTime "1673798889902000001" }}`,
+	`{{ unixToTime "9999999999" }}|{{ unixToTime "-999999999" }}|{{ unixToTime "9999999999999" }}|{{ unixToTime "+1234" }}|{{ unixToTime "-9999" }}`,
+	`{{ unixToTime .num }}`,
+	`{{ unixToTime "abc" }}`,
+	`{{ unixToTime "123" }}`,
+	`{{ unixToTime "99999999999999999999" }}`,
+	`{{ unixToTime "1673798889" | date "Mon Jan 2 15:04:05 2006 002 __2 PM" }}|{{ date "2006-01-02T15:04:05Z07:00" 0 }}|{{ date "2006 Jan" (len .app) }}`,
+	`{{ unixEpoch (unixToTime "-1") }}|{{ unixEpochMillis (unixToTime "-1500000000000000") }}|{{ unixEpochNanos (unixToTime "9999999999") }}`,
+	`{{ eq __timestamp__ __timestamp__ }}|{{ eq (unixToTime "1673798889") (unixToTime "1673798889000") }}|{{ ne __timestamp__ (unixToTime "0000000000") }}`,
+	`{{ date "Monday January 2 2006 002" (unixToTime "-25000") }}|{{ date "2006-01-02" (unixToTime "11016") }}|{{ date "2006-01-02 002" (unixToTime "10957") }}`,
 	`{{ printf "%5s|%-5s|%.2s|%5.1s|%05s|%q|%+q|%#q|%x|%X|% x|%#x|% #X|%.1x|%8x" .app .app .app .app .app .unicode .unicode .app .app .app .app .app .app .app .app }}`,
 	`{{ printf "%d|%5d|%-5d|%05d|%+d|% d|%.3d|%8.3d|%x|%X|%#x|%o|%#o|%O|%b|%#b|%c|%q|%U|%.0d" (len .app) -42 7 -42 5 5 -7 9 255 255 255 8 8 8 5 5 233 233 233 0 }}`,
 	`{{ printf "%c|%c|%c|%q|%U|%d" 0x1F600 -1 55296 39 0x1F600 (index .app 0) }}`,
@@ -280,7 +290,6 @@ var templateOracleRefused = []string{
 	`{{ regexReplaceAll "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)" .x "$1$2$3$4$5$6$7$8$9$10" }}`,
 	`{{ $x := 1 }}{{ $x = 2 }}`,
 	`{{ date "2006" .x }}`,
-	`{{ eq __timestamp__ __timestamp__ }}`,
 }
 
 // templateOracleSettings are the query settings the oracle evaluates

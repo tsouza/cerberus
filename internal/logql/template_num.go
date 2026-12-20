@@ -418,13 +418,53 @@ func tplRound(cc callCtx) (tplVal, error) {
 	return floatVal(v), nil
 }
 
+// letScope is a [defineFunc] that names each value it is given as a
+// lambda parameter, then binds them all around an expression ([Let]), so
+// a parse that reads its intermediate values many times spells each once.
+type letScope struct {
+	c     *templateCompiler
+	names []string
+	vals  []chplan.Expr
+}
+
+func (l *letScope) define(_ string, e chplan.Expr) chplan.Expr {
+	name := l.c.fresh()
+	l.names = append(l.names, name)
+	l.vals = append(l.vals, e)
+	return &chplan.BareIdent{Name: name}
+}
+
+// wrap binds the defined values, in definition order, around body.
+func (l *letScope) wrap(body chplan.Expr) chplan.Expr {
+	for i := len(l.names) - 1; i >= 0; i-- {
+		inner := body
+		body = qlcommon.Let(l.names[i], l.vals[i], func(chplan.Expr) chplan.Expr { return inner })
+	}
+	return body
+}
+
+// parsedWithError lowers a converter whose parse yields a float64 value
+// and, where it rejects the text, an error: the value and the error text
+// (empty where the parse succeeds) are computed together under one
+// binding of the parse's values, and the call fails with the error.
+func parsedWithError(cc callCtx, build func(define defineFunc) (value, valid, details chplan.Expr)) tplVal {
+	scope := func() chplan.Expr {
+		ls := &letScope{c: cc.c}
+		value, valid, details := build(ls.define)
+		return ls.wrap(fnCall(chplan.FnTuple, value, fnCall(chplan.FnIf, valid, lit(""), details)))
+	}
+	return cc.failWith(floatVal(fnCall(chplan.FnTupleElement, scope(), &chplan.LitInt{V: 1})),
+		fnCall(chplan.FnTupleElement, scope(), &chplan.LitInt{V: 2}))
+}
+
 // tplBytes lowers bytes, the reference's convertBytes: humanize.ParseBytes
 // of the string as a float64 ([newBytesParse]), failing the call with
 // humanize's error when it rejects the text.
 func tplBytes(cc callCtx) (tplVal, error) {
-	p := newBytesParse(cc.arg(0), inlineDefine)
-	return cc.failWhen(floatVal(fnCall(chplan.FnIf, p.valid, p.value, &chplan.LitFloat{V: 0})),
-		notExpr(cl(p.valid)), p.details), nil
+	return parsedWithError(cc, func(define defineFunc) (chplan.Expr, chplan.Expr, chplan.Expr) {
+		p := newBytesParse(cc.arg(0), define)
+		return fnCall(chplan.FnIf, p.valid, p.value, &chplan.LitFloat{V: 0}), cl(p.valid), p.details
+	}), nil
 }
 
 // tplDuration lowers duration and duration_seconds, the reference's
@@ -432,6 +472,8 @@ func tplBytes(cc callCtx) (tplVal, error) {
 // ([newDurationParse]), failing the call with the time package's error
 // when it rejects the text.
 func tplDuration(cc callCtx) (tplVal, error) {
-	p := newDurationParse(cc.arg(0), inlineDefine)
-	return cc.failWhen(floatVal(p.seconds), notExpr(cl(p.valid)), p.details), nil
+	return parsedWithError(cc, func(define defineFunc) (chplan.Expr, chplan.Expr, chplan.Expr) {
+		p := newDurationParse(cc.arg(0), define)
+		return p.seconds, p.valid, p.details
+	}), nil
 }
