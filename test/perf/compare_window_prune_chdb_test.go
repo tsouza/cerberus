@@ -376,6 +376,10 @@ const nonRootSeedLookback = 5 * 365 * 24 * time.Hour
 // the emitter for the leg instead of recovering it from the emitted text by
 // scanning for a `LEFT JOIN (` marker, counting parens to its match, and
 // counting `?` placeholders to guess which slice of the args it consumes.
+// compareRootLegTopN is the compare() value cap of the plan the root leg is
+// read from; the leg does not depend on it.
+const compareRootLegTopN = 10
+
 func compareNonRootRootLookupSQL(t *testing.T, spansTable, lookupTable string, winLo, winHi time.Time, envelope bool) (string, []any) {
 	t.Helper()
 
@@ -384,6 +388,7 @@ func compareNonRootRootLookupSQL(t *testing.T, spansTable, lookupTable string, w
 	}
 	m := &chplan.MetricsCompare{
 		Selection:        matchingChild,
+		TopN:             compareRootLegTopN,
 		PerTraceLookback: nonRootSeedLookback,
 		Pairs: &chplan.FuncCall{Fn: chplan.FnArray, Args: []chplan.Expr{
 			&chplan.FuncCall{Fn: chplan.FnTuple, Args: []chplan.Expr{

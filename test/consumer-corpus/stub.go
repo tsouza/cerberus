@@ -247,19 +247,26 @@ var stubFixtures = map[string]func() *StubQuerier{
 	},
 
 	// tempo-compare mirrors compareRow in
-	// internal/api/tempo/metrics_query_range_compare_test.go: the raw
-	// __is_sel / __attr / __val projection wrapCompareForSample emits.
+	// internal/api/tempo/metrics_query_range_compare_test.go: the
+	// __is_sel / __attr / __val / __is_total / __rank projection
+	// wrapCompareForSample emits — the value series and the totals series
+	// the compare() statement returns.
 	"tempo-compare": func() *StubQuerier {
-		row := func(isSel, attr, val string, count float64) chclient.Sample {
+		row := func(isSel, attr, val, isTotal, rank string, count float64) chclient.Sample {
 			return chclient.Sample{
-				Labels:    map[string]string{"__is_sel": isSel, "__attr": attr, "__val": val},
+				Labels: map[string]string{
+					"__is_sel": isSel, "__attr": attr, "__val": val,
+					"__is_total": isTotal, "__rank": rank,
+				},
 				Timestamp: stubTempoAnchor.Add(time.Minute),
 				Value:     count,
 			}
 		}
 		return &StubQuerier{Samples: []chclient.Sample{
-			row("0", "resource.service.name", "shop", 3),
-			row("1", "resource.service.name", "shop", 1),
+			row("0", "resource.service.name", "shop", "0", "-3", 3),
+			row("1", "resource.service.name", "shop", "0", "-1", 1),
+			row("0", "resource.service.name", "nil", "1", "0", 3),
+			row("1", "resource.service.name", "nil", "1", "0", 1),
 		}}
 	},
 

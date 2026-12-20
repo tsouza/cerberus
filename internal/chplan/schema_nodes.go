@@ -216,7 +216,9 @@ func (r *RangeWindow) UnkeyedRowType() Schema {
 	case *MetricsCompare:
 		out := m.RowType()
 		value := out.Columns[len(out.Columns)-1]
-		out.Columns = append(out.Columns[:len(out.Columns)-1], Column{Name: RangeWindowAnchorColumn, Role: RoleAnchor}, value)
+		out.Columns = append(out.Columns[:len(out.Columns)-1],
+			Column{Name: MetricsCompareTotalColumn}, Column{Name: MetricsCompareRankColumn},
+			Column{Name: RangeWindowAnchorColumn, Role: RoleAnchor}, value)
 		return out
 	}
 	input := r.Input.RowType()

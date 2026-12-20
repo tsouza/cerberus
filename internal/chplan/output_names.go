@@ -38,6 +38,16 @@ const (
 	MetricsCompareValColumn       = "val"
 )
 
+// MetricsCompareTotalColumn / MetricsCompareRankColumn are the matrix
+// shape's (a RangeWindow over a MetricsCompare) series columns: 1 on a
+// (cohort, attribute) totals series and 0 on a value series, and a value
+// series' top-N sort key, its negated total count, which with the value
+// orders the series (0 on a totals series).
+const (
+	MetricsCompareTotalColumn = "is_total"
+	MetricsCompareRankColumn  = "rank"
+)
+
 // MetricsGroupKeyName is the output name of the i-th group-by key of a
 // Tempo metrics node that carries no alias for it.
 func MetricsGroupKeyName(i int) string { return "g" + strconv.Itoa(i) }

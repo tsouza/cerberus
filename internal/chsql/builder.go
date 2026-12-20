@@ -1254,6 +1254,9 @@ func (b *Builder) exprFunc(f *chplan.FuncCall) error {
 // exprFuncCall renders a FuncCall whose Fn exprFunc does not special-case,
 // through fnResolutions.
 func (b *Builder) exprFuncCall(f *chplan.FuncCall) error {
+	if unrolled, ok := b.jsonKeyUnrolled(f); ok {
+		return b.Expr(unrolled)
+	}
 	if jsonFullMapFns[f.Fn] {
 		f = b.substituteJSONFullMapArgs(f)
 	}
