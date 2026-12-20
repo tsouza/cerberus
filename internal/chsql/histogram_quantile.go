@@ -183,8 +183,10 @@ func hqLet(bindings []hqBinding, body Frag) Frag {
 // a lambda body cannot hold (firstIndexWhere), and for a quantile the
 // coalesced ladder repaired by ensureMonotonicAndIgnoreSmallDeltas
 // (hqMonotonicRepair). A fraction reads the coalesced ladder unrepaired, as
-// BucketFraction does. The observations, the top rung of that ladder, stay
-// a subscript of it at every read.
+// BucketFraction does. The observations, the top rung of that ladder, are
+// bound inside them: a lambda that reads the ladder's top rung captures the
+// whole ladder, which ClickHouse copies once per element the lambda maps,
+// where the bound total is one number per row.
 func (p hqClassicPrepared) bind(h *chplan.HistogramQuantile, helpers hqClassicHelperColumns, body func(hqClassicHelperColumns) Frag) Frag {
 	var bindings []hqBinding
 	if h.PhiExpr != nil {
@@ -211,7 +213,9 @@ func (p hqClassicPrepared) bind(h *chplan.HistogramQuantile, helpers hqClassicHe
 		bindings = append(bindings, hqBinding{hqClassicCumColumn, hqMonotonicRepair(Col(helpers.ladder))})
 		helpers.cum = hqClassicCumColumn
 	}
-	return hqLet(bindings, body(helpers))
+	observations := newHQClassicWriters(h, helpers).observations()
+	helpers.observations = hqClassicObservationsColumn
+	return hqLet(bindings, hqLet([]hqBinding{{hqClassicObservationsColumn, observations}}, body(helpers)))
 }
 
 // classicLadderStages resolves h's bucket columns off its input and stages

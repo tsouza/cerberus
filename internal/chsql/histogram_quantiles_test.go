@@ -245,7 +245,7 @@ func TestEmitHistogramQuantiles_SharedAggregateCarriesEveryLevel(t *testing.T) {
 		level("`_cerb_hq_levels_raw`[5]"),
 		level("`_cerb_hq_levels_raw`[6]"),
 		level("`_cerb_hq_levels_raw`[7]"),
-	}, ", ") + "] AS `_cerb_hq_levels`"
+	}, ", ") + "]"
 	if !strings.Contains(sql, wantValues) {
 		t.Errorf("level values: want %s\nSQL: %s", wantValues, sql)
 	}

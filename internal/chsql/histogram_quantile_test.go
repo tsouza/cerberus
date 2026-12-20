@@ -199,24 +199,26 @@ func TestHistogramQuantileValueFrag_EmptyLadderGuardIsAFactor(t *testing.T) {
 // result's series-order sort, which cost the range quantile over a bare
 // bucket selector CPU time on 26.8 and every small statement a fixed
 // 0.1-0.5 MiB, and bounded no memory the empty-ladder factor had not
-// already bounded (#4529). The interpolating kernel's own boundary sits
-// beneath that SELECT: `Value` reads the staged helpers straight off the
-// query that unpacks the boundary's joined index
-// (hqClassicPrepared.materialize).
+// already bounded (#4529). Nor does any stage sit between that SELECT and
+// the preparation: `Value` binds the kernel's quantities in its own
+// expression (hqLet) over the prepared ladder, read straight off the query
+// that prepares it (classicLadderStages). Every derived query between the
+// two is analysed and planned once more for each one above it, a fixed cost
+// of every statement (#4964).
 func TestEmitHistogramQuantile_AnswerIsTheKernelSelect(t *testing.T) {
 	t.Parallel()
 	const (
-		outer    = "SELECT `Attributes` AS `AttrsAlias`, "
-		valued   = " AS `Value` FROM ("
-		unpacked = "`" + hqClassicStageColumn + "`.1 AS `" + hqClassicIdxColumn + "` FROM (SELECT "
+		outer  = "SELECT `Attributes` AS `AttrsAlias`, "
+		valued = " AS `Value` FROM (SELECT "
+		ladder = " AS `" + hqClassicLadderColumn + "` FROM ("
 	)
 	answered := func(sql string) bool {
 		_, afterValue, ok := strings.Cut(sql, valued)
 		if !ok {
 			return false
 		}
-		unpacking, _, ok := strings.Cut(afterValue, unpacked)
-		return ok && !strings.Contains(unpacking, "FROM (")
+		prepared, _, ok := strings.Cut(afterValue, ladder)
+		return ok && !strings.Contains(prepared, "FROM (")
 	}
 	for _, native := range []bool{false, true} {
 		h := rankWalkNativePlan()
@@ -228,8 +230,8 @@ func TestEmitHistogramQuantile_AnswerIsTheKernelSelect(t *testing.T) {
 		if !strings.HasPrefix(sql, outer) {
 			t.Errorf("native=%v: the statement must be the kernel's own SELECT, want prefix %q\nSQL: %s", native, outer, sql)
 		}
-		if !native && !answered(sql) {
-			t.Errorf("native=%v: the kernel's SELECT must compute Value over its staged helpers\nSQL: %s", native, sql)
+		if !answered(sql) {
+			t.Errorf("native=%v: the kernel's SELECT must compute Value straight over the prepared ladder\nSQL: %s", native, sql)
 		}
 		if strings.Contains(sql, "arrayJoin([(`AttrsAlias`") {
 			t.Errorf("native=%v: the answer row passes through a singleton ARRAY JOIN\nSQL: %s", native, sql)
@@ -240,17 +242,20 @@ func TestEmitHistogramQuantile_AnswerIsTheKernelSelect(t *testing.T) {
 // TestEmitHistogramQuantile_InputIsABoundary pins that every classic-bucket
 // kernel — the interpolating quantile, the native rank walk and the fraction
 // — reads its input through an execution boundary joined on the two bucket
-// columns, beneath the first stage that reads them. Without it ClickHouse
-// merges the input's projection into that stage, and a producer that builds
-// the bucket arrays in a row-dependent if() has them computed once per
-// reading (classicLadderStages).
+// columns, and that the preparation reads the two arrays back off the
+// boundary's tuple, never off the input's own columns. Without it ClickHouse
+// merges the input's projection into the preparation, and a producer that
+// builds the bucket arrays in a row-dependent if() has them computed once
+// per reading (classicLadderStages).
 func TestEmitHistogramQuantile_InputIsABoundary(t *testing.T) {
 	t.Parallel()
 	const (
 		boundary = "arrayJoin([tuple(`BucketCounts`, `ExplicitBounds`)]) AS `" + hqClassicStageColumn + "`"
-		// firstStage opens the stage that reads the bucket columns: the
-		// coalescing keep mask over ExplicitBounds.
-		firstStage = "arrayMap((b, p) -> b != p, `ExplicitBounds`"
+		unpacked = "`" + hqClassicStageColumn + "`.1 AS `" + hqClassicCountsColumn + "`, `" +
+			hqClassicStageColumn + "`.2 AS `" + hqClassicExplicitBoundsCol + "`"
+		// keptMask opens the coalescing keep mask, the first expression that
+		// reads the bounds.
+		keptMask = "arrayMap((b, p) -> b != p, `" + hqClassicExplicitBoundsCol + "`"
 	)
 	fraction := rankWalkNativePlan()
 	fraction.UseNativeQuantileAggregate = false
@@ -271,9 +276,11 @@ func TestEmitHistogramQuantile_InputIsABoundary(t *testing.T) {
 			t.Errorf("%s: the input must be a boundary joined on the bucket columns, want %q\nSQL: %s", name, boundary, sql)
 			continue
 		}
-		// The first stage wraps the boundary, so it is rendered before it.
-		if stage := strings.Index(sql, firstStage); stage < 0 || stage > at {
-			t.Errorf("%s: the stage reading the bucket columns must sit above the input boundary\nSQL: %s", name, sql)
+		// The preparation is the boundary's own SELECT: the arrays read back
+		// off its tuple, then the keep mask over them, before its FROM.
+		preparation, _, _ := strings.Cut(sql[at:], " FROM (")
+		if !strings.Contains(preparation, unpacked) || !strings.Contains(preparation, keptMask) {
+			t.Errorf("%s: the preparation must read the bucket arrays back off the boundary, want %q and %q in\n%s", name, unpacked, keptMask, preparation)
 		}
 	}
 }
