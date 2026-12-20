@@ -102,17 +102,29 @@ func lowerSort(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.Node, err
 // than computed per row.
 func labelSetOrderKey(input chplan.Node, s schema.Metrics) chplan.Expr {
 	attrs := &chplan.ColumnRef{Name: s.AttributesColumn}
-	if rows := input.RowType(); !rows.Open {
-		if _, ok := rows.ByName(s.MetricNameColumn); ok {
-			if name, ok := literalColumnValue(input, s.MetricNameColumn); ok {
-				if key, ok := servedLabelPairsWithLiteralName(attrs, name); ok {
-					return key
-				}
-			}
-			return servedLabelPairsExpr(attrs, &chplan.ColumnRef{Name: s.MetricNameColumn})
-		}
+	rows := input.RowType()
+	if rows.Open {
+		return servedLabelPairsExpr(attrs, nil)
 	}
-	return servedLabelPairsExpr(attrs, nil)
+	if _, ok := rows.ByName(s.MetricNameColumn); !ok {
+		return servedLabelPairsExpr(attrs, nil)
+	}
+	if key, ok := literalNameOrderKey(input, attrs, s.MetricNameColumn); ok {
+		return key
+	}
+	return servedLabelPairsExpr(attrs, &chplan.ColumnRef{Name: s.MetricNameColumn})
+}
+
+// literalNameOrderKey is labelSetOrderKey's key when every row of input
+// carries one literal metric name in column, with its wire spelling written
+// in; it answers false when the plan states no such literal or the name has
+// no literal wire spelling.
+func literalNameOrderKey(input chplan.Node, attrs chplan.Expr, column string) (chplan.Expr, bool) {
+	name, ok := literalColumnValue(input, column)
+	if !ok {
+		return nil, false
+	}
+	return servedLabelPairsWithLiteralName(attrs, name)
 }
 
 // literalColumnValue reports the string literal every row of n carries in
