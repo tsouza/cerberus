@@ -41,8 +41,9 @@ type templateOracleRow struct {
 
 var templateOracleRows = []templateOracleRow{
 	{
-		labels: map[string]string{"date": "2024-01-15 14:05:09.123 +0200 PST",
-			"app": "api", "level": "error", "path": "/a/b/c", "num": "42", "empty": "", "size": "1.5 KiB", "dur": "1h2m3.5s",
+		labels: map[string]string{
+			"date": "2024-01-15 14:05:09.123 +0200 PST",
+			"app":  "api", "level": "error", "path": "/a/b/c", "num": "42", "empty": "", "size": "1.5 KiB", "dur": "1h2m3.5s",
 			"spaces": " \t pad me  \n", "unicode": "Ünïcödé ΣΑΣ straße", "nl": "x\ny", "invalid": "a\xffb\xc3",
 		},
 		line: "hello world",
@@ -64,8 +65,9 @@ var templateOracleRows = []templateOracleRow{
 		ts:     time.Date(2022, 2, 28, 12, 30, 1, 7_000, time.UTC).UnixNano(),
 	},
 	{
-		labels: map[string]string{"date": "15/Jan/2024:10:11:12 -0700",
-			"app": "hello wORLD-foo_bar ǆx ﬁx 3d", "num": "3.5", "b64": "aGVsbG8=", "url": "a%20b+c%C3%A9",
+		labels: map[string]string{
+			"date": "15/Jan/2024:10:11:12 -0700",
+			"app":  "hello wORLD-foo_bar ǆx ﬁx 3d", "num": "3.5", "b64": "aGVsbG8=", "url": "a%20b+c%C3%A9",
 			"hex": "0x1F", "bin": "0b101", "oct": "017", "big": "9223372036854775808", "f": "1e3",
 			"size": "99999999999 EiB", "dur": "1é",
 		},
@@ -73,24 +75,27 @@ var templateOracleRows = []templateOracleRow{
 		ts:   time.Date(1969, 12, 31, 23, 59, 58, 500_000_000, time.UTC).UnixNano(),
 	},
 	{
-		labels: map[string]string{"date": "2020-02-30",
-			"app": "\xff\t", "num": "-9223372036854775808", "b64": "aGVs\nbG8", "url": "%zz", "hex": "1_000",
+		labels: map[string]string{
+			"date": "2020-02-30",
+			"app":  "\xff\t", "num": "-9223372036854775808", "b64": "aGVs\nbG8", "url": "%zz", "hex": "1_000",
 			"bin": "+5", "oct": "0o17", "big": "-.5e2", "f": "inf", "size": "12345678901234567890", "dur": "\"x\\", "unicode": "a\u0085b\u00adc\U0001F600\x7f\x00",
 		},
 		line: "line\twith\x00ctl",
 		ts:   time.Date(2020, 6, 1, 0, 0, 0, 0, time.UTC).UnixNano(),
 	},
 	{
-		labels: map[string]string{"date": "12:30 PM GMT+3",
-			"app": "Ab", "num": "abc", "b64": "YQ==x", "url": "%4", "hex": "0x_1p4", "bin": "1__0", "oct": "1.",
+		labels: map[string]string{
+			"date": "12:30 PM GMT+3",
+			"app":  "Ab", "num": "abc", "b64": "YQ==x", "url": "%4", "hex": "0x_1p4", "bin": "1__0", "oct": "1.",
 			"big": "0x1.8p1", "f": "-0", "invalid": "\xc3(", "path": "Y===",
 		},
 		line: "<a href=\"x\">&'=</a>",
 		ts:   time.Date(2021, 3, 4, 5, 6, 7, 0, time.UTC).UnixNano(),
 	},
 	{
-		labels: map[string]string{"date": "2024-02-29T23:59:59.999999999Z",
-			"app": "", "num": "1e400", "b64": "YQ=\n=", "url": "a%e9%", "hex": "0X10", "bin": "0b", "oct": ".5",
+		labels: map[string]string{
+			"date": "2024-02-29T23:59:59.999999999Z",
+			"app":  "", "num": "1e400", "b64": "YQ=\n=", "url": "a%e9%", "hex": "0X10", "bin": "0b", "oct": ".5",
 			"big": "18446744073709551616", "f": "NaN", "path": "!!",
 		},
 		line: "",

@@ -238,7 +238,7 @@ func tplEq(cc callCtx) (tplVal, error) {
 			v.dead = out == nil
 			return v, nil
 		}
-		if a.typ == tplTime && !(a.plainZone && b.plainZone) {
+		if a.typ == tplTime && (!a.plainZone || !b.plainZone) {
 			// A fixed zone a parse made is a fresh *time.Location, which
 			// Go's struct equality compares by pointer.
 			return tplVal{}, cc.c.unsupported(cc.n, "comparing a time.Time that may carry a parsed zone")
@@ -278,7 +278,7 @@ func tplOrdered(cc callCtx, op cmpOp) (tplVal, error) {
 		if ka != kb && !mixedInts {
 			return cc.failAlways(incompatible(a.typ, b.typ)), nil
 		}
-		if a.typ == tplTime && !(a.plainZone && b.plainZone) {
+		if a.typ == tplTime && (!a.plainZone || !b.plainZone) {
 			return tplVal{}, cc.c.unsupported(cc.n, "comparing a time.Time that may carry a parsed zone")
 		}
 		return boolVal(notExpr(equalExpr(a, b))), nil
@@ -716,7 +716,7 @@ func goReplacementRefs(re *regexp.Regexp, tmpl string) []goReplacementRef {
 			continue
 		}
 		tmpl = rest
-		idx := -1
+		var idx int
 		if n, err := strconv.Atoi(name); err == nil && n >= 0 && isAllDigits(name) {
 			idx = n
 		} else {

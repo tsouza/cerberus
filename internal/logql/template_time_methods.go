@@ -1,6 +1,7 @@
 package logql
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"text/template/parse"
@@ -312,7 +313,7 @@ func (c *templateCompiler) callMethod(n parse.Node, recv tplVal, name string, ar
 		vals = append(vals, v.bare())
 	}
 	out, err := tm.lower(c, recv.use(), vals, recv.plainZone)
-	if err == errPerRowLayout {
+	if errors.Is(err, errPerRowLayout) {
 		return tplVal{}, true, c.unsupported(n, "a Format layout computed per row")
 	}
 	if err != nil {

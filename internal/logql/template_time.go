@@ -229,10 +229,6 @@ func hour12(t civilTime) chplan.Expr {
 	return fnCall(chplan.FnIf, bin(chplan.OpEq, h, i64(0)), i64(hoursPerHalfDay), cl(h))
 }
 
-func renderConst(s string) func(civilTime) chplan.Expr {
-	return func(civilTime) chplan.Expr { return lit(s) }
-}
-
 // renderName renders the name a field picks from names, the field
 // counting from base.
 func renderName(get func(civilTime) chplan.Expr, names []string, base int64) func(civilTime) chplan.Expr {
@@ -403,9 +399,6 @@ func getSecond(t civilTime) chplan.Expr  { return t.second }
 
 func getYear2(t civilTime) chplan.Expr { return posMod(cl(t.year), twoDigitYear) }
 
-// zeroPaddedElements are the two-digit elements `01` to `06`.
-var zeroPaddedElements = [...]func(civilTime) chplan.Expr{getMonth, getDay, hour12, getMinute, getSecond, getYear2}
-
 // goStd is one layout element, as time's nextStdChunk recognises it: the
 // element's text (std) — its zone element or fraction shape for those —
 // and its rendering of a time's civil fields.
@@ -418,100 +411,91 @@ type goStd struct {
 	render func(civilTime) chplan.Expr
 }
 
+// goFixedElement is a layout element spelled by fixed text. word says the
+// element is a name ("Jan", "Mon") that a lower-case letter after it turns
+// back into literal text.
+type goFixedElement struct {
+	std    string
+	word   bool
+	render func(civilTime) chplan.Expr
+}
+
+// goFixedElements are the fixed-text layout elements, each before any
+// shorter one it starts with, as time's nextStdChunk tries them. "_2006"
+// has no renderer: it is a literal underscore before the year.
+var goFixedElements = []goFixedElement{
+	{std: "January", render: renderName(getMonth, longMonthNames, 1)},
+	{std: "Jan", word: true, render: renderName(getMonth, shortNames(longMonthNames), 1)},
+	{std: "Monday", render: renderName(getWeekday, longDayNames, 0)},
+	{std: "Mon", word: true, render: renderName(getWeekday, shortNames(longDayNames), 0)},
+	{std: "MST", render: renderZoneName},
+	{std: "01", render: field(getMonth, 2, "0")},
+	{std: "02", render: field(getDay, 2, "0")},
+	{std: "03", render: field(hour12, 2, "0")},
+	{std: "04", render: field(getMinute, 2, "0")},
+	{std: "05", render: field(getSecond, 2, "0")},
+	{std: "06", render: field(getYear2, 2, "0")},
+	{std: "002", render: field(getYday, 3, "0")},
+	{std: "15", render: field(getHour, 2, "0")},
+	{std: "1", render: field(getMonth, 0, "")},
+	{std: "2006", render: field(getYear, 4, "0")},
+	{std: "2", render: field(getDay, 0, "")},
+	{std: "_2006"},
+	{std: "_2", render: field(getDay, 2, " ")},
+	{std: "__2", render: field(getYday, 3, " ")},
+	{std: "3", render: field(hour12, 0, "")},
+	{std: "4", render: field(getMinute, 0, "")},
+	{std: "5", render: field(getSecond, 0, "")},
+	{std: "PM", render: meridiem("AM", "PM")},
+	{std: "pm", render: meridiem("am", "pm")},
+}
+
 // goTimeElement reports the layout element starting at layout[i]: its
 // length and element, a zero length for literal text, or an element with
 // no renderer and length 1 for the `_` of `_2006`.
 func goTimeElement(layout string, i int) (int, goStd, error) {
 	rest := layout[i:]
-	el := func(std string, render func(civilTime) chplan.Expr) (int, goStd, error) {
-		return len(std), goStd{std: std, render: render}, nil
-	}
-	switch rest[0] {
-	case 'J':
-		if strings.HasPrefix(rest, "January") {
-			return el("January", renderName(getMonth, longMonthNames, 1))
+	for _, e := range goFixedElements {
+		if !strings.HasPrefix(rest, e.std) || (e.word && startsWithLower(rest[len(e.std):])) {
+			continue
 		}
-		if strings.HasPrefix(rest, "Jan") && !startsWithLower(rest[3:]) {
-			return el("Jan", renderName(getMonth, shortNames(longMonthNames), 1))
-		}
-	case 'M':
-		if strings.HasPrefix(rest, "Monday") {
-			return el("Monday", renderName(getWeekday, longDayNames, 0))
-		}
-		if strings.HasPrefix(rest, "Mon") && !startsWithLower(rest[3:]) {
-			return el("Mon", renderName(getWeekday, shortNames(longDayNames), 0))
-		}
-		if strings.HasPrefix(rest, "MST") {
-			return el("MST", renderZoneName)
-		}
-	case '0':
-		if len(rest) >= 2 && '1' <= rest[1] && rest[1] <= '6' {
-			return el(rest[:2], field(zeroPaddedElements[rest[1]-'1'], 2, "0"))
-		}
-		if strings.HasPrefix(rest, "002") {
-			return el("002", field(getYday, 3, "0"))
-		}
-	case '1':
-		if strings.HasPrefix(rest, "15") {
-			return el("15", field(getHour, 2, "0"))
-		}
-		return el("1", field(getMonth, 0, ""))
-	case '2':
-		if strings.HasPrefix(rest, "2006") {
-			return el("2006", field(getYear, 4, "0"))
-		}
-		return el("2", field(getDay, 0, ""))
-	case '_':
-		if strings.HasPrefix(rest, "_2006") {
+		if e.render == nil {
 			return 1, goStd{}, nil
 		}
-		if strings.HasPrefix(rest, "_2") {
-			return el("_2", field(getDay, 2, " "))
-		}
-		if strings.HasPrefix(rest, "__2") {
-			return el("__2", field(getYday, 3, " "))
-		}
-	case '3':
-		return el("3", field(hour12, 0, ""))
-	case '4':
-		return el("4", field(getMinute, 0, ""))
-	case '5':
-		return el("5", field(getSecond, 0, ""))
-	case 'P':
-		if strings.HasPrefix(rest, "PM") {
-			return el("PM", meridiem("AM", "PM"))
-		}
-	case 'p':
-		if strings.HasPrefix(rest, "pm") {
-			return el("pm", meridiem("am", "pm"))
-		}
-	case '-', 'Z':
-		for k := range zoneElements {
-			z := &zoneElements[k]
-			if strings.HasPrefix(rest, z.elem) {
-				return len(z.elem), goStd{std: z.elem, zone: z, render: renderZone(*z)}, nil
-			}
-		}
-	case '.', ',':
-		if len(rest) > 1 && (rest[1] == '0' || rest[1] == '9') {
-			ch := rest[1]
-			j := 1
-			for j < len(rest) && rest[j] == ch {
-				j++
-			}
-			if !isDigitAt(rest, j) {
-				digits := j - 1
-				if digits > goFracDigits {
-					return 0, goStd{}, fmt.Errorf("a %d-digit fractional second", digits)
-				}
-				return j, goStd{
-					std: rest[:j], digits: digits, trim: ch == '9', sep: rest[0],
-					render: renderFraction(digits, ch == '9', string(rest[0])),
-				}, nil
-			}
+		return len(e.std), goStd{std: e.std, render: e.render}, nil
+	}
+	for k := range zoneElements {
+		z := &zoneElements[k]
+		if strings.HasPrefix(rest, z.elem) {
+			return len(z.elem), goStd{std: z.elem, zone: z, render: renderZone(*z)}, nil
 		}
 	}
-	return 0, goStd{}, nil
+	return goFractionElement(rest)
+}
+
+// goFractionElement reports a `.000` / `.999` (or comma) fractional-second
+// element at the start of rest: a run of one digit, 0 or 9, not followed by
+// another digit.
+func goFractionElement(rest string) (int, goStd, error) {
+	if len(rest) < 2 || (rest[0] != '.' && rest[0] != ',') || (rest[1] != '0' && rest[1] != '9') {
+		return 0, goStd{}, nil
+	}
+	ch := rest[1]
+	j := 1
+	for j < len(rest) && rest[j] == ch {
+		j++
+	}
+	if isDigitAt(rest, j) {
+		return 0, goStd{}, nil
+	}
+	digits := j - 1
+	if digits > goFracDigits {
+		return 0, goStd{}, fmt.Errorf("a %d-digit fractional second", digits)
+	}
+	return j, goStd{
+		std: rest[:j], digits: digits, trim: ch == '9', sep: rest[0],
+		render: renderFraction(digits, ch == '9', string(rest[0])),
+	}, nil
 }
 
 func meridiem(am, pm string) func(civilTime) chplan.Expr {

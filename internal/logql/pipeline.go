@@ -376,48 +376,39 @@ func lowerLabelFormat(formats []syntax.LabelFmt, row pipelineRow, lc lowerCtx, d
 		return nil
 	}
 	var snapshot *pipelineRow
+	// snapshotOnce settles and records the labels every template of the
+	// stage reads: those of the first template's turn.
+	snapshotOnce := func() error {
+		if snapshot != nil {
+			return nil
+		}
+		if err := settle(); err != nil {
+			return err
+		}
+		snap := cur
+		snapshot = &snap
+		return nil
+	}
+	defineFailure := func(failure chplan.Expr) chplan.Expr {
+		ref := define(fmt.Sprintf("fmt%d_err", defined), failure)
+		defined++
+		return ref
+	}
 	for _, f := range formats {
 		var drop chplan.Expr
 		if f.Rename {
 			if err := settle(); err != nil {
 				return stageResult{}, err
 			}
-			found := labelPresenceOf(cur, lc, f.Value)
-			value := labelValueOf(cur, lc, f.Value)
-			set := fnCall(chplan.FnIf, found,
-				fnCall(chplan.FnMap, &chplan.LitString{V: f.Name}, value),
-				emptyLabelMap())
-			// Set, then delete the source: `label_format a=a` deletes a.
-			cur.labels = mapWithout(fnCall(chplan.FnMapUpdate, chplan.CloneExpr(cur.labels), set),
-				&chplan.Binary{Op: chplan.OpEq, Left: &chplan.BareIdent{Name: projectionKeyParam}, Right: &chplan.LitString{V: f.Value}})
-			drop = &chplan.Binary{
-				Op:    chplan.OpOr,
-				Left:  keyIsLabel(f.Value),
-				Right: &chplan.Binary{Op: chplan.OpAnd, Left: chplan.CloneExpr(found), Right: keyIsLabel(f.Name)},
-			}
+			drop = renameLabel(&cur, lc, f)
 		} else {
-			if snapshot == nil {
-				if err := settle(); err != nil {
-					return stageResult{}, err
-				}
-				snap := cur
-				snapshot = &snap
-			}
-			value, failure, err := compileTemplate(templateKind{name: "label", label: f.Name}, f.Value, templateRowOf(*snapshot, lc))
-			if err != nil {
+			if err := snapshotOnce(); err != nil {
 				return stageResult{}, err
 			}
-			set := fnCall(chplan.FnMap, &chplan.LitString{V: f.Name}, value)
-			drop = keyIsLabel(f.Name)
-			if failure != nil {
-				// A row the template fails for leaves the label unset
-				// and carries the error.
-				failure = define(fmt.Sprintf("fmt%d_err", defined), failure)
-				defined++
-				set = fnCall(chplan.FnIf, templateSucceeded(failure), set, templateFailureLabels(failure))
-				drop = chplan.AllOf(templateSucceeded(failure), drop)
+			var err error
+			if drop, err = templateLabel(&cur, *snapshot, lc, f, defineFailure); err != nil {
+				return stageResult{}, err
 			}
-			cur.labels = fnCall(chplan.FnMapUpdate, chplan.CloneExpr(cur.labels), set)
 		}
 		if cur.s.AttributesColumn != "" {
 			removed = orExpr(removed, drop)
@@ -432,6 +423,45 @@ func lowerLabelFormat(formats []syntax.LabelFmt, row pipelineRow, lc lowerCtx, d
 		}
 	}
 	return out, nil
+}
+
+// renameLabel applies the rename `f.Name=f.Value` to cur's labels and
+// returns the predicate of the structured-metadata keys it deletes.
+func renameLabel(cur *pipelineRow, lc lowerCtx, f syntax.LabelFmt) chplan.Expr {
+	found := labelPresenceOf(*cur, lc, f.Value)
+	value := labelValueOf(*cur, lc, f.Value)
+	set := fnCall(chplan.FnIf, found,
+		fnCall(chplan.FnMap, &chplan.LitString{V: f.Name}, value),
+		emptyLabelMap())
+	// Set, then delete the source: `label_format a=a` deletes a.
+	cur.labels = mapWithout(fnCall(chplan.FnMapUpdate, chplan.CloneExpr(cur.labels), set),
+		&chplan.Binary{Op: chplan.OpEq, Left: &chplan.BareIdent{Name: projectionKeyParam}, Right: &chplan.LitString{V: f.Value}})
+	return &chplan.Binary{
+		Op:    chplan.OpOr,
+		Left:  keyIsLabel(f.Value),
+		Right: &chplan.Binary{Op: chplan.OpAnd, Left: chplan.CloneExpr(found), Right: keyIsLabel(f.Name)},
+	}
+}
+
+// templateLabel writes the template `f.Name=f.Value`, rendered over the
+// snapshot, to cur's labels and returns the predicate of the
+// structured-metadata keys it deletes. A row the template fails for
+// leaves the label unset and carries the error; defineFailure names the
+// failure text as a column.
+func templateLabel(cur *pipelineRow, snapshot pipelineRow, lc lowerCtx, f syntax.LabelFmt, defineFailure func(chplan.Expr) chplan.Expr) (chplan.Expr, error) {
+	value, failure, err := compileTemplate(templateKind{name: "label", label: f.Name}, f.Value, templateRowOf(snapshot, lc))
+	if err != nil {
+		return nil, err
+	}
+	set := fnCall(chplan.FnMap, &chplan.LitString{V: f.Name}, value)
+	drop := keyIsLabel(f.Name)
+	if failure != nil {
+		failure = defineFailure(failure)
+		set = fnCall(chplan.FnIf, templateSucceeded(failure), set, templateFailureLabels(failure))
+		drop = chplan.AllOf(templateSucceeded(failure), drop)
+	}
+	cur.labels = fnCall(chplan.FnMapUpdate, chplan.CloneExpr(cur.labels), set)
+	return drop, nil
 }
 
 // templateSucceeded is the predicate that a template's failure text (see
