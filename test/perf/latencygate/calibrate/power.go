@@ -158,9 +158,10 @@ func alignedTable(header []string, rows [][]string, firstNumeric int) string {
 			sep[i] = strings.Repeat("-", widths[i])
 		}
 	}
-	out := line(header) + "| " + strings.Join(sep, " | ") + " |\n"
+	var out strings.Builder
+	out.WriteString(line(header) + "| " + strings.Join(sep, " | ") + " |\n")
 	for _, row := range rows {
-		out += line(row)
+		out.WriteString(line(row))
 	}
-	return out
+	return out.String()
 }
