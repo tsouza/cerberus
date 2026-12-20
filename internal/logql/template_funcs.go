@@ -360,7 +360,7 @@ func tplJS(cc callCtx) (tplVal, error) {
 	}
 	isByte := bin(chplan.OpEq, fnCall(chplan.FnLength, ref()), &chplan.LitInt{V: 1})
 	upperHex := func(e chplan.Expr, digits int64) chplan.Expr {
-		return fnCall(chplan.FnLeftPad, fnCall(chplan.FnHex, e), fnCall(chplan.FnToUInt64, &chplan.LitInt{V: digits}), lit("0"))
+		return padLeft(fnCall(chplan.FnRegexReplaceFirst, fnCall(chplan.FnHex, e), lit("^0+"), lit("")), i64(digits), "0")
 	}
 	args = append(args,
 		chplan.AllOf(isByte, bin(chplan.OpLt, fnCall(chplan.FnReinterpretAsUInt8, ref()), &chplan.LitInt{V: ' '})),

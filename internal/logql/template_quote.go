@@ -63,6 +63,13 @@ func (c *templateCompiler) goRuneChunks(s chplan.Expr) chplan.Expr {
 	return fnCall(chplan.FnArrayFlatten, fnCall(chplan.FnArrayMap, split, groups))
 }
 
+// padLeft is s left-padded with pad to n bytes; unlike leftPad it never
+// cuts a longer s.
+func padLeft(s, n chplan.Expr, pad string) chplan.Expr {
+	return fnCall(chplan.FnLeftPad, s, fnCall(chplan.FnToUInt64, fnCall(chplan.FnGreatest, n,
+		fnCall(chplan.FnToInt64, fnCall(chplan.FnLength, cl(s))))), lit(pad))
+}
+
 // goRuneCodePoint is the code point of a valid UTF-8 rune r.
 func goRuneCodePoint(r chplan.Expr) chplan.Expr {
 	at := func(i int64) chplan.Expr {
@@ -128,7 +135,8 @@ func runeClass(keep func(rune) bool) string {
 }
 
 // goQuoteEscapes are the runes strconv.Quote writes as a backslash
-// escape of one letter, and the quote and backslash it escapes.
+// escape of one letter, and the backslash it escapes; the quote character
+// itself is escaped too.
 var goQuoteEscapes = []struct{ r, esc string }{
 	{"\a", `\a`},
 	{"\b", `\b`},
@@ -137,20 +145,23 @@ var goQuoteEscapes = []struct{ r, esc string }{
 	{"\r", `\r`},
 	{"\t", `\t`},
 	{"\v", `\v`},
-	{`"`, `\"`},
 	{`\`, `\\`},
 }
 
-// goQuote is strconv.Quote(s): s in double quotes, each byte the decoder
-// reads as invalid as `\xNN`, a quote or backslash escaped, a printable
-// rune as itself, and any other rune as a one-letter escape, `\xNN` (a
-// control byte), `\uNNNN` or `\UNNNNNNNN`.
-func (c *templateCompiler) goQuote(s chplan.Expr) chplan.Expr {
+// goQuote is strconv.Quote(s).
+func (c *templateCompiler) goQuote(s chplan.Expr) chplan.Expr { return c.goQuoteWith(s, '"', false) }
+
+// goQuoteWith is strconv.Quote (quote `"`), QuoteRune's body (quote `'`)
+// or, with asciiOnly, QuoteToASCII: s between quotes, each byte the
+// decoder reads as invalid as `\xNN`, the quote and backslash escaped, a
+// printable rune (an ASCII one, with asciiOnly) as itself, and any other
+// rune as a one-letter escape, `\xNN` (a control byte), `\uNNNN` or
+// `\UNNNNNNNN`.
+func (c *templateCompiler) goQuoteWith(s chplan.Expr, quote byte, asciiOnly bool) chplan.Expr {
 	r := c.fresh()
 	ref := func() chplan.Expr { return &chplan.BareIdent{Name: r} }
 	lowerHex := func(e chplan.Expr, digits int64) chplan.Expr {
-		return fnCall(chplan.FnLeftPad, fnCall(chplan.FnLower, fnCall(chplan.FnHex, e)),
-			fnCall(chplan.FnToUInt64, &chplan.LitInt{V: digits}), lit("0"))
+		return padLeft(fnCall(chplan.FnRegexReplaceFirst, fnCall(chplan.FnLower, fnCall(chplan.FnHex, e)), lit("^0+"), lit("")), i64(digits), "0")
 	}
 	cp := func() chplan.Expr { return goRuneCodePoint(ref()) }
 	args := []chplan.Expr{
@@ -159,12 +170,17 @@ func (c *templateCompiler) goQuote(s chplan.Expr) chplan.Expr {
 			bin(chplan.OpGe, fnCall(chplan.FnReinterpretAsUInt8, ref()), &chplan.LitInt{V: utf8.RuneSelf}),
 		),
 		concatParts([]chplan.Expr{lit(`\x`), lowerHex(fnCall(chplan.FnReinterpretAsUInt8, ref()), 2)}),
+		bin(chplan.OpEq, ref(), lit(string(quote))), lit(`\` + string(quote)),
 	}
 	for _, e := range goQuoteEscapes {
 		args = append(args, bin(chplan.OpEq, ref(), lit(e.r)), lit(e.esc))
 	}
+	printable := fnCall(chplan.FnRegexMatch, ref(), lit(`^`+goPrintClass()+`$`))
+	if asciiOnly {
+		printable = chplan.AllOf(bin(chplan.OpEq, fnCall(chplan.FnLength, ref()), &chplan.LitInt{V: 1}), printable)
+	}
 	args = append(args,
-		fnCall(chplan.FnRegexMatch, ref(), lit(`^`+goPrintClass()+`$`)), ref(),
+		printable, ref(),
 		bin(chplan.OpOr, bin(chplan.OpLt, cp(), &chplan.LitInt{V: ' '}), bin(chplan.OpEq, cp(), &chplan.LitInt{V: asciiDel})),
 		concatParts([]chplan.Expr{lit(`\x`), lowerHex(fnCall(chplan.FnReinterpretAsUInt8, ref()), 2)}),
 		bin(chplan.OpLe, cp(), &chplan.LitInt{V: goQuoteShortEscapeMax}),
@@ -172,8 +188,8 @@ func (c *templateCompiler) goQuote(s chplan.Expr) chplan.Expr {
 		concatParts([]chplan.Expr{lit(`\U`), lowerHex(cp(), goQuoteLongHexDigits)}))
 	quoteRune := &chplan.Lambda{Params: []string{r}, Body: fnCall(chplan.FnMultiIf, args...)}
 	return concatParts([]chplan.Expr{
-		lit(`"`),
+		lit(string(quote)),
 		fnCall(chplan.FnArrayStringConcat, fnCall(chplan.FnArrayMap, quoteRune, c.goRuneChunks(s))),
-		lit(`"`),
+		lit(string(quote)),
 	})
 }
