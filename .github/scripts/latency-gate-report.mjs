@@ -300,8 +300,9 @@ function header(reports) {
     `The previous release \`${r.base.ref}\` (${short(r.base.sha)})${mergeBase} and the head \`${r.head.ref}\` ` +
     `(${short(r.head.sha)}), ${r.pairs} interleaved rounds per shape after ${r.warmup} warm-up. A change counts above both its ` +
     `bootstrap threshold and the ${rate(r.rule.floor)} floor; a shape whose threshold is above ` +
-    `${rate(r.rule.unstable_cutoff)} is noisy, and its change counts only above ${r.rule.noisy_threshold_scale ?? 1} times its ` +
-    'threshold and its own calibrated noise bar. The gate fails on a shape the head regresses, charges new work for, or ' +
+    `${rate(r.rule.unstable_cutoff)} is noisy, and its change counts only above the largest of ${r.rule.noisy_threshold_scale ?? 1} ` +
+    'times its threshold, the floor and the shape\'s own calibrated noise bar. The gate fails on a shape the head regresses, ' +
+    'charges new work for, or ' +
     'refuses anew against the merge base, unless an accepted-cost review names it ' +
     '(`docs/performance.md`, "How fast is kept fast").\n\n'
   );
