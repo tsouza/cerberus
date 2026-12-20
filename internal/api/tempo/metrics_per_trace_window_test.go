@@ -51,13 +51,13 @@ var (
 	membershipSites = boundSites{perTrace: 1, rows: 1} // the membership subquery and the span rows it filters
 	selectionSites  = boundSites{perTrace: 1}          // a compare() selection's membership subquery
 	noSites         = boundSites{}
+	spanRowsSites   = boundSites{rows: 1} // a lookup's input span rows, read without the lookup
 )
 
 const (
 	inputRendersHistogram = 2 // the sample arm and the zero-fill bucket discovery arm
 	inputRendersGrouped   = 2 // the sample arm and the zero-fill group discovery arm
 	inputRendersCompare   = 2 // the span leg and the root lookup's trace-id seed
-	structuralLeftRenders = 2 // a structural join's left operand: the closure seed and the rooted-trace anchor
 )
 
 // ownBinds counts the binds of the bound instants an emitter makes for a
@@ -224,18 +224,23 @@ func TestMetricsPerTraceSubqueriesWindowed(t *testing.T) {
 func TestMetricsStructuralPartnerReadsTraceWindow(t *testing.T) {
 	t.Parallel()
 	const (
-		answerRender          = 1 // the relation's answer operand
-		answerAndCandidateSet = 2 // and the candidate prefilter's copy of it (`>>` over two selective filters)
+		answerAndCandidateSet = 2 // the relation's answer operand and the candidate prefilter's copy of it (`>>` over two selective filters)
+		answerAndClimbSeed    = 2 // the relation's answer operand and the rooted climb's paired spans read of it (a direct relation)
 	)
 	cases := []struct {
-		name    string
-		query   string
-		partner boundSites // the partner's per-trace subqueries and span rows, per render
-		answer  int        // renders of the answer operand
+		name  string
+		query string
+		// partner lists the bounded sites of each render of the partner
+		// operand: a recursive relation reads it as the closure seed and
+		// under the rooted walk's trace scope, a direct one as the gated
+		// operand and as the rooted climb's paired spans, where a lookup's
+		// input span rows stand in for the lookup (spanScopeFrag).
+		partner []boundSites
+		answer  int // renders of the answer operand
 	}{
-		{"structural_membership_left", `{ rootName = "x" } >> { kind = server } | rate()`, membershipSites, answerAndCandidateSet},
-		{"structural_lookup_left", `{ rootName = name } ~ { kind = server } | rate()`, lookupSites, answerRender},
-		{"structural_duration_left", `{ traceDuration > 1s } > { kind = server } | count_over_time()`, membershipSites, answerRender},
+		{"structural_membership_left", `{ rootName = "x" } >> { kind = server } | rate()`, []boundSites{membershipSites, membershipSites}, answerAndCandidateSet},
+		{"structural_lookup_left", `{ rootName = name } ~ { kind = server } | rate()`, []boundSites{lookupSites, spanRowsSites}, answerAndClimbSeed},
+		{"structural_duration_left", `{ traceDuration > 1s } > { kind = server } | count_over_time()`, []boundSites{membershipSites, membershipSites}, answerAndClimbSeed},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -253,7 +258,10 @@ func TestMetricsStructuralPartnerReadsTraceWindow(t *testing.T) {
 					counts[v]++
 				}
 			}
-			wantTrace := (tc.partner.perTrace+tc.partner.rows)*structuralLeftRenders + tc.answer
+			wantTrace := tc.answer
+			for _, render := range tc.partner {
+				wantTrace += render.perTrace + render.rows
+			}
 			for _, want := range []struct {
 				name    string
 				instant int64

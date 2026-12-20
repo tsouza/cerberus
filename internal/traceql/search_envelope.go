@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	traceql "github.com/tsouza/cerberus/internal/traceql/ast"
 
@@ -354,6 +355,9 @@ type spanAttribute struct {
 	// numeric is true when the query reads the field as a number
 	// (RootExpr.NumericReads), which types its value (entryKinds.addNumbers).
 	numeric bool
+	// everySpan holds the conditions of conds every span the search answers
+	// with satisfies (conditionsOnEverySpan).
+	everySpan []traceql.FetchCondition
 }
 
 // spanAttributesOf returns the fields reference Tempo returns on the spans of
@@ -408,11 +412,76 @@ func spanAttributesOf(expr *traceql.RootExpr) []spanAttribute {
 	}
 	pools := map[scopePass][]traceql.FetchCondition{}
 	numeric := expr.NumericReads()
+	onEverySpan := conditionsOnEverySpan(expr)
 	for i := range out {
 		out[i].pools = poolsOf(out[i], conds, pools)
 		out[i].numeric = readsAsNumber(out[i].attr, numeric)
+		for _, c := range out[i].conds {
+			if !c.SecondPass && slices.ContainsFunc(onEverySpan, func(e traceql.FetchCondition) bool { return sameCondition(c, e) }) {
+				out[i].everySpan = append(out[i].everySpan, c)
+			}
+		}
 	}
 	return out
+}
+
+// conditionsOnEverySpan returns the conditions every span a search answers
+// with satisfies, of those it can tell: in a query that is one spanset
+// filter, each conjunct of the filter that compares the span name, kind or
+// status with a literal by `=` or `!=`. Either operator reads the same with
+// its operands swapped, so the condition the fetch layer holds for the
+// conjunct (RootExpr.FetchConditions) is the conjunct itself, and the
+// filter's rows are the spans that satisfy every conjunct.
+func conditionsOnEverySpan(expr *traceql.RootExpr) []traceql.FetchCondition {
+	if expr == nil || expr.MetricsPipeline != nil || len(expr.Pipeline.Elements) != 1 {
+		return nil
+	}
+	var filter traceql.FieldExpression
+	switch f := expr.Pipeline.Elements[0].(type) {
+	case *traceql.SpansetFilter:
+		if f != nil {
+			filter = f.Expression
+		}
+	case traceql.SpansetFilter:
+		filter = f.Expression
+	}
+	var out []traceql.FetchCondition
+	var conjuncts func(e traceql.FieldExpression)
+	conjuncts = func(e traceql.FieldExpression) {
+		op, ok := e.(*traceql.BinaryOperation)
+		if !ok || op == nil {
+			return
+		}
+		if op.Op == traceql.OpAnd {
+			conjuncts(op.LHS)
+			conjuncts(op.RHS)
+			return
+		}
+		if op.Op != traceql.OpEqual && op.Op != traceql.OpNotEqual {
+			return
+		}
+		attr, lit := op.LHS, op.RHS
+		if _, isStatic := attr.(traceql.Static); isStatic {
+			attr, lit = lit, attr
+		}
+		a, isAttr := attr.(traceql.Attribute)
+		l, isStatic := lit.(traceql.Static)
+		if !isAttr || !isStatic || a.Parent {
+			return
+		}
+		switch a.Intrinsic {
+		case traceql.IntrinsicName, traceql.IntrinsicKind, traceql.IntrinsicStatus:
+			out = append(out, traceql.FetchCondition{Attribute: a, Op: op.Op, Operand: l})
+		}
+	}
+	conjuncts(filter)
+	return out
+}
+
+// sameCondition reports whether a and b compare the same field with the same
+// literal by the same operator.
+func sameCondition(a, b traceql.FetchCondition) bool {
+	return a.Op == b.Op && a.Attribute.String() == b.Attribute.String() && a.Operand.String() == b.Operand.String()
 }
 
 // returnedOnSpans reports whether a is a field whose loaded value reference
@@ -581,6 +650,11 @@ func spanAttributeText(ordinal int, a spanAttribute, row chplan.Schema, s schema
 		return "", nil, false, err
 	}
 	text = valueText(value, kind)
+	if fixed, ok, err := everySpanValueText(a, value, kind, carried); err != nil {
+		return "", nil, false, err
+	} else if ok {
+		text = fixed
+	}
 	if when != nil {
 		text = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{when, text, &chplan.LitString{V: ""}}}
 	}
@@ -687,6 +761,11 @@ func admitsRootsOnly(conds []traceql.FetchCondition) bool {
 // span without it. It is nil when every span returns the field: one every
 // span carries, read with no predicate.
 func returnedWhen(a spanAttribute, value chplan.Expr, carried schema.Traces) (chplan.Expr, error) {
+	if len(a.everySpan) > 0 {
+		// Every span the search answers with satisfies one of the
+		// conditions.
+		return nil, nil
+	}
 	scope, attribute := pooledScope(a.attr)
 	var satisfied chplan.Expr
 	for _, c := range a.conds {
@@ -711,6 +790,57 @@ func returnedWhen(a spanAttribute, value chplan.Expr, carried schema.Traces) (ch
 		return &chplan.LitBool{V: false}, nil
 	}
 	return satisfied, nil
+}
+
+// everySpanValueText is the text valueText renders for value, a's field, on
+// every span the search answers with, when one of the `=` conditions every
+// such span satisfies (spanAttribute.everySpan) fixes it: the condition lowers
+// to value equal to a string literal, so the field holds that literal on each
+// of those spans. An enum's text is lowercase, as valueText renders it, so a
+// literal past ASCII, whose lowercase ClickHouse's lower() and Go might
+// spell differently, is left to valueText.
+func everySpanValueText(a spanAttribute, value chplan.Expr, kind GroupValueKind, carried schema.Traces) (chplan.Expr, bool, error) {
+	col, ok := value.(*chplan.ColumnRef)
+	if !ok {
+		return nil, false, nil
+	}
+	for _, c := range a.everySpan {
+		if c.Op != traceql.OpEqual {
+			continue
+		}
+		cmp, err := lowerBooleanFieldExpr(&traceql.BinaryOperation{Op: c.Op, LHS: c.Attribute, RHS: c.Operand}, carried, false)
+		if err != nil {
+			return nil, false, err
+		}
+		eq, ok := cmp.(*chplan.Binary)
+		if !ok || eq.Op != chplan.OpEq {
+			continue
+		}
+		left, isCol := eq.Left.(*chplan.ColumnRef)
+		lit, isLit := eq.Right.(*chplan.LitString)
+		if !isCol || !isLit || left.Name != col.Name || left.Qualifier != col.Qualifier {
+			continue
+		}
+		text := lit.V
+		if kind == GroupValueEnum {
+			if !isASCII(text) {
+				continue
+			}
+			text = strings.ToLower(text)
+		}
+		return &chplan.LitString{V: AttributeValuePresent + text}, true, nil
+	}
+	return nil, false, nil
+}
+
+// isASCII reports whether s holds ASCII bytes only.
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 // disjoin ORs left and right, either of which may be nil.

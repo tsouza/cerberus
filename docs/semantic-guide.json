@@ -1142,6 +1142,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -1288,6 +1294,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.profile",
               "context_name": "profile",
               "merge_required": false,
@@ -1402,6 +1414,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -1547,6 +1565,12 @@
               "release_required": false
             },
             {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
               "lane_id": "performance.benchmark",
               "context_name": "benchstat diff (baseline vs ref)",
               "merge_required": false,
@@ -1622,6 +1646,12 @@
             {
               "lane_id": "compatibility.gate",
               "context_name": "gate",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },
@@ -1725,6 +1755,12 @@
             {
               "lane_id": "e2e.startup-bench",
               "context_name": "startup-bench",
+              "merge_required": false,
+              "release_required": false
+            },
+            {
+              "lane_id": "latency-gate.latency-gate",
+              "context_name": "latency-gate",
               "merge_required": false,
               "release_required": false
             },

@@ -74,6 +74,7 @@ import (
 	"github.com/tsouza/cerberus/internal/optcorpus"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
+	"github.com/tsouza/cerberus/test/spec"
 )
 
 // tsGridInstantCHImage is pinned above the ts_grid_instant 26.5 floor — see
@@ -217,7 +218,7 @@ func runTSGridInstantQuery(t *testing.T, mux *http.ServeMux, query string, ts ti
 	t.Helper()
 	params := url.Values{}
 	params.Set("query", query)
-	params.Set("time", formatPromTime(ts))
+	params.Set("time", spec.FormatPromTime(ts))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/query?"+params.Encode(), nil)
 	req = req.WithContext(chclient.WithQueryID(req.Context(), queryID))
