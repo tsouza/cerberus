@@ -200,17 +200,17 @@ func TestHistogramQuantileValueFrag_EmptyLadderGuardIsAFactor(t *testing.T) {
 // bucket selector CPU time on 26.8 and every small statement a fixed
 // 0.1-0.5 MiB, and bounded no memory the empty-ladder factor had not
 // already bounded (#4529). Nor does any stage sit between that SELECT and
-// the preparation: `Value` binds the kernel's quantities in its own
-// expression (hqLet) over the prepared ladder, read straight off the query
-// that prepares it (classicLadderStages). Every derived query between the
-// two is analysed and planned once more for each one above it, a fixed cost
-// of every statement (#4964).
+// the repaired ladder: `Value` binds the kernel's quantities in its own
+// expression (hqLet) over the ladder, read straight off the query that
+// repairs it (classicLadderStages). Every derived query between the two is
+// analysed and planned once more for each one above it, a fixed cost of
+// every statement (#4964).
 func TestEmitHistogramQuantile_AnswerIsTheKernelSelect(t *testing.T) {
 	t.Parallel()
 	const (
 		outer  = "SELECT `Attributes` AS `AttrsAlias`, "
 		valued = " AS `Value` FROM (SELECT "
-		ladder = " AS `" + hqClassicLadderColumn + "` FROM ("
+		ladder = " AS `" + hqClassicCumColumn + "` FROM ("
 	)
 	answered := func(sql string) bool {
 		_, afterValue, ok := strings.Cut(sql, valued)
@@ -231,7 +231,7 @@ func TestEmitHistogramQuantile_AnswerIsTheKernelSelect(t *testing.T) {
 			t.Errorf("native=%v: the statement must be the kernel's own SELECT, want prefix %q\nSQL: %s", native, outer, sql)
 		}
 		if !answered(sql) {
-			t.Errorf("native=%v: the kernel's SELECT must compute Value straight over the prepared ladder\nSQL: %s", native, sql)
+			t.Errorf("native=%v: the kernel's SELECT must compute Value straight over the repaired ladder\nSQL: %s", native, sql)
 		}
 		if strings.Contains(sql, "arrayJoin([(`AttrsAlias`") {
 			t.Errorf("native=%v: the answer row passes through a singleton ARRAY JOIN\nSQL: %s", native, sql)

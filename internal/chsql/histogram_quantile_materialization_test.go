@@ -63,20 +63,19 @@ func TestEmitHistogramQuantile_MaterialisesEveryArrayWalkOnce(t *testing.T) {
 	// one rung up (one concat), the chunks of the ladder, the running maximum
 	// and the near-record flags (three splits), the scan's fold and its
 	// carry-forward fill, and the maps that bind the running maximum, its
-	// shifted copy, the near-record flags, the chunk starts and the kept
-	// positions (five), flag the near records and the chunk starts (two),
-	// repair each chunk, expand the kept positions into marks and restore the
-	// held rungs.
+	// shifted copy, the near-record flags and the chunk starts (four), flag
+	// the near records and the chunk starts (two), repair each chunk, expand
+	// the kept positions into marks and restore the held rungs.
 	const (
 		toleranceConcats = 1
 		toleranceSplits  = 3
 		toleranceFolds   = 1
 		toleranceFills   = 1
-		toleranceMaps    = 5 + 2 + 3
+		toleranceMaps    = 4 + 2 + 3
 	)
-	// The kernel binds the repaired ladder, its observations and the rank
-	// walk's stop index (hqLet), one map each.
-	const kernelBindings = 3
+	// The kernel binds the rank walk's target and its stop index (hqLet),
+	// one map each.
+	const kernelBindings = 2
 
 	want := map[string]int{
 		"arrayFilter(": 1, // coalesced bounds

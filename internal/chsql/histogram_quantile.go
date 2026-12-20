@@ -963,7 +963,7 @@ func hqMonotonicRepairUnsettled(ladder, runningMax Frag) Frag {
 	const (
 		nearParam, startsParam                    = "_cerb_hqm_near", "_cerb_hqm_starts"
 		valueParam, belowMaxParam, nearRungParam  = "_cerb_hqm_v", "_cerb_hqm_bm", "_cerb_hqm_n"
-		flagParam                                 = "_cerb_hqm_f"
+		belowRunningMaxParam, flagParam           = "_cerb_hqm_brm", "_cerb_hqm_f"
 		chunkParam, maxChunkParam, nearChunkParam = "_cerb_hqm_c", "_cerb_hqm_mc", "_cerb_hqm_nc"
 	)
 	value, belowMax := func() Frag { return BareIdent(valueParam) }, func() Frag { return BareIdent(belowMaxParam) }
@@ -971,43 +971,43 @@ func hqMonotonicRepairUnsettled(ladder, runningMax Frag) Frag {
 	// maximum, so the tolerance is read without almost.Equal's NaN test.
 	above := func() Frag { return Gt(value(), belowMax()) }
 	anyFlag := func(flags Frag) Frag { return Call("arrayExists", Lambda1(flagParam, BareIdent(flagParam)), flags) }
-	// The running maximum moved one rung up, NaN under the first rung, which
-	// both per-rung maps read. The chunk starts are only computed for a
-	// ladder holding a near record, so the shift is rendered in each map
-	// rather than bound for every unsettled ladder.
-	belowRunningMax := func() Frag {
-		return Call("arrayPopBack", Call("arrayConcat", Array(verbatim("nan")), runningMax))
-	}
-	nearRecords := Call("arrayMap", foldLambda(And(above(), hqWithinTolerance(belowMax, value)), valueParam, belowMaxParam), ladder, belowRunningMax())
-	return letBindFrag(nearParam, nearRecords, func(near Frag) Frag {
-		// A chunk starts at every rung above the running maximum by more
-		// than the tolerance: above it, and not a near record.
-		chunkStarts := Call("arrayMap",
-			foldLambda(And(above(), Not(BareIdent(nearRungParam))), valueParam, belowMaxParam, nearRungParam),
-			ladder, belowRunningMax(), near)
-		scanned := letBindFrag(startsParam, chunkStarts, func(starts Frag) Frag {
-			chunks := func(arr Frag) Frag {
-				return Call("arraySplit", Lambda2(valueParam, flagParam, BareIdent(flagParam)), arr, starts)
-			}
-			chunk := Call("if", anyFlag(BareIdent(nearChunkParam)), hqMonotonicRepairScan(BareIdent(chunkParam)), BareIdent(maxChunkParam))
-			return Call("arrayFlatten", Call("arrayMap",
-				foldLambda(chunk, chunkParam, maxChunkParam, nearChunkParam),
-				chunks(ladder), chunks(runningMax), chunks(near)))
+	// Both per-rung maps read the running maximum moved one rung up, NaN
+	// under the first rung, so the shifted array is bound once rather than
+	// rendered in each map.
+	belowRunningMax := Call("arrayPopBack", Call("arrayConcat", Array(verbatim("nan")), runningMax))
+	return letBindFrag(belowRunningMaxParam, belowRunningMax, func(belowRunningMax Frag) Frag {
+		nearRecords := Call("arrayMap", foldLambda(And(above(), hqWithinTolerance(belowMax, value)), valueParam, belowMaxParam), ladder, belowRunningMax)
+		return letBindFrag(nearParam, nearRecords, func(near Frag) Frag {
+			// A chunk starts at every rung above the running maximum by more
+			// than the tolerance: above it, and not a near record.
+			chunkStarts := Call("arrayMap",
+				foldLambda(And(above(), Not(BareIdent(nearRungParam))), valueParam, belowMaxParam, nearRungParam),
+				ladder, belowRunningMax, near)
+			scanned := letBindFrag(startsParam, chunkStarts, func(starts Frag) Frag {
+				chunks := func(arr Frag) Frag {
+					return Call("arraySplit", Lambda2(valueParam, flagParam, BareIdent(flagParam)), arr, starts)
+				}
+				chunk := Call("if", anyFlag(BareIdent(nearChunkParam)), hqMonotonicRepairScan(BareIdent(chunkParam)), BareIdent(maxChunkParam))
+				return Call("arrayFlatten", Call("arrayMap",
+					foldLambda(chunk, chunkParam, maxChunkParam, nearChunkParam),
+					chunks(ladder), chunks(runningMax), chunks(near)))
+			})
+			return Call("if", anyFlag(near), scanned, runningMax)
 		})
-		return Call("if", anyFlag(near), scanned, runningMax)
 	})
 }
 
 // hqMonotonicRepairScan renders the repair hqMonotonicRepair describes as
-// the scan itself over chunk, a lambda parameter. One
-// arrayFold over the chunk's rungs carries (kept value, position, positions
-// where a rung became the kept value), seeded with the first rung at
-// position 1. The kept positions expand into one mark per rung — each gap
-// between two kept positions becomes that many marks, the last one set —
-// and arrayFill carries each kept rung forward over the rungs held at it.
-// The fold reads the rungs alone and the marks capture no array: arrayFold
-// pays for every array it folds at every step, and a lambda that captures
-// an array copies it once per element it maps.
+// the scan itself over chunk, a lambda parameter. One arrayFold over the
+// chunk's rungs after the first, each beside its position, carries (kept
+// value, positions where a rung became the kept value), seeded with the first
+// rung at position 1; a held rung leaves the accumulator as it is. The kept
+// positions expand into one mark per rung — each gap between two kept
+// positions becomes that many marks, the last one set — and arrayFill
+// carries each kept rung forward over the rungs held at it. The fold reads
+// the rungs and their positions alone and the marks capture no array:
+// arrayFold pays for every array it folds at every step, and a lambda that
+// captures an array copies it once per element it maps.
 func hqMonotonicRepairScan(chunk Frag) Frag {
 	const (
 		accParam, rungParam, gapParam = "_cerb_hqc_acc", "_cerb_hqc_rung", "_cerb_hqc_gap"
@@ -1016,11 +1016,12 @@ func hqMonotonicRepairScan(chunk Frag) Frag {
 	acc := func(n int) Frag { return TupleIndex(BareIdent(accParam), n) }
 	kept := func() Frag { return acc(1) }
 	rung := func() Frag { return BareIdent(rungParam) }
-	pos := func() Frag { return Add(acc(2), InlineLit(1)) }
 	held := Paren(Or(Lte(rung(), kept()), hqAlmostEqual(kept, rung)))
-	step := If(held, Tuple(kept(), pos(), acc(3)), Tuple(rung(), pos(), Call("arrayPushBack", acc(3), pos())))
-	seed := Tuple(Subscript(chunk, InlineLit(1)), Call("toUInt64", InlineLit(1)), Array(Call("toUInt64", InlineLit(1))))
-	keptAt := TupleIndex(Call("arrayFold", foldLambda(step, accParam, rungParam), Call("arraySlice", chunk, InlineLit(2)), seed), 3)
+	step := If(held, BareIdent(accParam), Tuple(rung(), Call("arrayPushBack", acc(2), BareIdent(rungAtParam))))
+	// The positions of the rungs the fold reads, 2 through the chunk's length.
+	positions := Call("range", InlineLit(2), Add(Call("length", chunk), InlineLit(1)))
+	seed := Tuple(Subscript(chunk, InlineLit(1)), Array(Call("toUInt64", InlineLit(1))))
+	keptAt := TupleIndex(Call("arrayFold", foldLambda(step, accParam, rungParam, rungAtParam), Call("arraySlice", chunk, InlineLit(2)), positions, seed), 2)
 	gaps := Call("arrayPopFront", Call("arrayDifference", Call("arrayPushFront", keptAt, InlineLit(0))))
 	expand := Lambda1(gapParam, Call("arrayPushBack", Call("arrayWithConstant", Sub(BareIdent(gapParam), InlineLit(1)), InlineLit(0)), InlineLit(1)))
 	marks := Call("arrayResize", Call("arrayFlatten", Call("arrayMap", expand, gaps)), Call("length", chunk), InlineLit(0))
