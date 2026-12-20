@@ -68,6 +68,12 @@ All notable changes to cerberus will be documented in this file. The format roug
 
 ### Known costs
 
+- **`sort`, `sort_desc` and `sort_by_label` still cost more than v1.25.0 over a few series (#4979); accepted by the maintainer on 2026-12-20, with the tie order kept.** The answers and the tie order are unchanged. Series of equal value are ordered by the label set the response carries (#4806), a key v1.25.0 did not compute. That key now runs one sort instead of two. Where every row carries one metric name, the plan writes its wire spelling in rather than computing it per row. Latency-gate medians, v1.25.0 → `main` → this release, ClickHouse CPU ms / peak MiB:
+  - `sort(<gauge>)`: 14.8 / 1.45 → 22.8 / 2.45 → 18.9 / 2.06 on 26.8, and 13.6 / 1.44 → 21.1 / 2.26 → 18.7 / 1.94 on 26.3. `sort_desc` and `sort_by_label` without labels measure the same: +27–43% CPU and +35–49% memory over v1.25.0.
+  - `sort_by_label` with labels: +12–21% CPU and +12–24% memory over v1.25.0, from +21–48% CPU and +21–37% memory on `main`.
+  - The mixed exponential-histogram wrapper shapes (`mixed_wrapper_*_shadow`, `*_mirror`, `sort_by_label_*mixed_or_mirror`) cost 2–4% less than on `main`. On 26.8 they cost +3–40% CPU and +10–42% memory over v1.25.0; on 26.3 their CPU is below v1.25.0's except `mixed_wrapper_sort_mirror`, at +61%.
+  - `sort` inside a subquery: +47–55% CPU and +40–50% memory over v1.25.0.
+
 - **`compare()` computes its top-N values, totals and zero-filled grid in ClickHouse, which costs more than v1.25.0 on some small windows (#4944); accepted by the maintainer on 2026-12-19.** v1.25.0 returned every value's raw counts and cerberus picked the top N, summed the totals and filled the grid itself; ClickHouse now does that work, through one more aggregation level. The answers are unchanged. Latency-gate medians against v1.25.0, as ClickHouse CPU µs and peak memory:
   - `trace_scoped_value_compare_root_name_eq_name`: 32,536 → 37,882 µs (+16.6%) and 3.16 → 3.61 MiB (+14.0%) on 26.3; 40,613 → 48,542 µs (+18.8%) and 3.05 → 3.47 MiB (+14.0%) on 26.8.
   - `metrics_compare` and `metrics_compare_window` stay within the gate's noise: +3–7% CPU and under +1% memory on both versions.
