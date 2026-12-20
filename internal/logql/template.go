@@ -426,15 +426,23 @@ func (c *templateCompiler) branch(n parse.Node, b *parse.BranchNode, dot tplDot,
 		v := cond.bare()
 		inner = tplDot{scalar: &v}
 	}
+	// A variable either list assigns holds, after the construct, the
+	// value the taken list left it.
+	before := c.snapshotVars()
 	then, err := c.scopedList(b.List, inner)
 	if err != nil {
 		return tplVal{}, err
 	}
+	afterThen := c.snapshotVars()
+	c.restoreVars(before)
 	els, err := c.scopedList(b.ElseList, dot)
 	if err != nil {
 		return tplVal{}, err
 	}
 	taken := truth(cond)
+	if err := c.mergeVars(n, before, afterThen, taken); err != nil {
+		return tplVal{}, err
+	}
 	marks := append([]tplMark{}, cond.marks...)
 	marks = append(marks, gateMarks(then.marks, taken)...)
 	marks = append(marks, gateMarks(els.marks, notExpr(chplan.CloneExpr(taken)))...)
@@ -444,6 +452,46 @@ func (c *templateCompiler) branch(n parse.Node, b *parse.BranchNode, dot tplDot,
 		marks: marks,
 		dead:  then.dead && els.dead,
 	}, nil
+}
+
+// snapshotVars copies the variable scopes.
+func (c *templateCompiler) snapshotVars() []map[string]tplVal {
+	out := make([]map[string]tplVal, len(c.vars))
+	for i, m := range c.vars {
+		out[i] = make(map[string]tplVal, len(m))
+		for k, v := range m {
+			out[i][k] = v
+		}
+	}
+	return out
+}
+
+func (c *templateCompiler) restoreVars(s []map[string]tplVal) {
+	for i := range s {
+		c.vars[i] = make(map[string]tplVal, len(s[i]))
+		for k, v := range s[i] {
+			c.vars[i][k] = v
+		}
+	}
+}
+
+// mergeVars sets each variable the then list (afterThen) or the else list
+// (the current scopes) assigned to the value of the list taken. The two
+// values must share a type, so the variable keeps one.
+func (c *templateCompiler) mergeVars(n parse.Node, before, afterThen []map[string]tplVal, taken chplan.Expr) error {
+	for i, m := range before {
+		for name, orig := range m {
+			tv, ev := afterThen[i][name], c.vars[i][name]
+			if tv.expr == orig.expr && ev.expr == orig.expr {
+				continue
+			}
+			if tv.typ != ev.typ {
+				return c.unsupported(n, "a variable the branches assign values of different types")
+			}
+			c.vars[i][name] = tplVal{typ: tv.typ, expr: fnCall(chplan.FnIf, chplan.CloneExpr(taken), tv.use(), ev.use())}
+		}
+	}
+	return nil
 }
 
 func (c *templateCompiler) scopedList(l *parse.ListNode, dot tplDot) (tplVal, error) {
@@ -457,9 +505,6 @@ func (c *templateCompiler) scopedList(l *parse.ListNode, dot tplDot) (tplVal, er
 func (c *templateCompiler) pipe(p *parse.PipeNode, dot tplDot) (tplVal, error) {
 	if p == nil {
 		return tplVal{}, c.unsupported(p, "an empty pipeline")
-	}
-	if p.IsAssign {
-		return tplVal{}, c.unsupported(p, "variable assignment")
 	}
 	if len(p.Decl) > 1 {
 		return tplVal{}, c.unsupported(p, "declaring two variables")
@@ -480,7 +525,18 @@ func (c *templateCompiler) pipe(p *parse.PipeNode, dot tplDot) (tplVal, error) {
 		final = &b
 	}
 	if len(p.Decl) == 1 {
-		c.vars[len(c.vars)-1][p.Decl[0].Ident[0]] = *final
+		name := p.Decl[0].Ident[0]
+		scope := len(c.vars) - 1
+		if p.IsAssign {
+			// `$x = …` sets the nearest variable of that name.
+			for scope > 0 {
+				if _, ok := c.vars[scope][name]; ok {
+					break
+				}
+				scope--
+			}
+		}
+		c.vars[scope][name] = *final
 	}
 	out := *final
 	out.marks = marks
@@ -664,7 +720,7 @@ func (c *templateCompiler) print(n parse.Node, v tplVal) (chplan.Expr, error) {
 	case tplInt, tplInt64, tplUint8:
 		return fnCall(chplan.FnToString, v.use()), nil
 	case tplFloat:
-		return goFloatString(v.use()), nil
+		return c.let(v.use(), goFloatString), nil
 	case tplTime:
 		return c.printTime(n, v)
 	}

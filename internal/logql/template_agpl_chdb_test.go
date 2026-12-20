@@ -243,6 +243,10 @@ var templateOracleSupported = []string{
 	`{{ eq (len .app) (add 1 2) }} {{ eq (count "a" .app) 1 }}`,
 	`{{ printf "%v %v" 1.5 (float64 .num) }}`,
 	`{{ bytes .size }}`,
+	`{{ int (float64 .f) }}|{{ int 1e300 }}|{{ add (float64 .num) 1 }}|{{ int (float64 .big) }}|{{ max (float64 .num) 1 }}`,
+	`{{ ceil (len .app) }}|{{ floor true }}|{{ round (len .app) 0 }}|{{ maxf (index .app 0) 1 }}`,
+	`{{ $x := 1 }}{{ $x = 2 }}{{ $x }}|{{ $y := .app }}{{ if eq .level "error" }}{{ $y = "E" }}{{ else if .level }}{{ $y = .level }}{{ end }}{{ $y }}`,
+	`{{ $n := 0 }}{{ with .path }}{{ $n = len . }}{{ end }}{{ $n }}|{{ $s := "" }}{{ if .missing }}{{ else }}{{ $s = "m" }}{{ end }}{{ $s }}`,
 	`{{ unixToTime "1673798889" }}|{{ unixToTime "19373" }}|{{ unixToTime "1673798889902" }}|{{ unixToTime "1673798889902000" }}|{{ unixToTime "1673798889902000001" }}`,
 	`{{ unixToTime "9999999999" }}|{{ unixToTime "-999999999" }}|{{ unixToTime "9999999999999" }}|{{ unixToTime "+1234" }}|{{ unixToTime "-9999" }}`,
 	`{{ unixToTime .num }}`,
@@ -288,8 +292,8 @@ var templateOracleRefused = []string{
 	`{{ regexReplaceAll "a*" .x "y" }}`,
 	`{{ count "a?" .x }}`,
 	`{{ regexReplaceAll "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)" .x "$1$2$3$4$5$6$7$8$9$10" }}`,
-	`{{ $x := 1 }}{{ $x = 2 }}`,
 	`{{ date "2006" .x }}`,
+	`{{ $x := 1 }}{{ if .x }}{{ $x = "a" }}{{ end }}{{ $x }}`,
 }
 
 // templateOracleSettings are the query settings the oracle evaluates
