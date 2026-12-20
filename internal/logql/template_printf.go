@@ -239,6 +239,10 @@ formatLoop:
 			if i > 0 {
 				p.text(", ")
 			}
+			if a.typ == tplNil {
+				p.text("<nil>")
+				continue
+			}
 			p.text(a.typ.String() + "=")
 			p.printArg(a, 'v')
 		}
@@ -278,6 +282,25 @@ func (p *printfLowering) badVerb(a tplVal, verb rune) {
 
 // printArg is fmt's printArg for the walk's value types.
 func (p *printfLowering) printArg(a tplVal, verb rune) {
+	if a.typ == tplNil {
+		switch verb {
+		case 'T', 'v':
+			p.padString(lit("<nil>"))
+		default:
+			p.text("%!" + string(verb) + "(<nil>)")
+		}
+		return
+	}
+	switch verb {
+	case 'T':
+		// The operand's type, formatted as a string.
+		p.fmtStringVerb(lit(a.typ.String()), 's', a)
+		return
+	case 'p':
+		// None of the walk's values is a pointer.
+		p.badVerb(a, verb)
+		return
+	}
 	switch a.typ {
 	case tplBool:
 		switch verb {

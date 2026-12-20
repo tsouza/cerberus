@@ -120,6 +120,10 @@ func tplDefault(cc callCtx) (tplVal, error) {
 		return d, nil
 	}
 	given := cc.args[1]
+	if given.typ == tplNil {
+		// sprig's empty holds for nil.
+		return d, nil
+	}
 	if d.typ != given.typ {
 		return tplVal{}, cc.c.unsupported(cc.n, "default over values of different types")
 	}
@@ -130,7 +134,13 @@ func tplDefault(cc callCtx) (tplVal, error) {
 // produces has a length.
 func tplLen(cc callCtx) (tplVal, error) {
 	a := cc.args[0]
-	if a.typ != tplString {
+	switch a.typ {
+	case tplNil:
+		// length's own error message reads the type of the invalid value,
+		// which panics in reflect.
+		return cc.failAlways("reflect: call of reflect.Value.Type on zero Value"), nil
+	case tplString:
+	default:
 		return cc.failAlways("len of type " + a.typ.String()), nil
 	}
 	return intVal(byteLen(a.use())), nil
@@ -186,6 +196,15 @@ func equalExpr(a, b tplVal) chplan.Expr {
 	return bin(chplan.OpEq, a.use(), b.use())
 }
 
+// nilEquality is eq's verdict on a and b when either is nil: equal when
+// both are, unequal otherwise, never an error.
+func nilEquality(a, b tplVal) (chplan.Expr, bool) {
+	if a.typ != tplNil && b.typ != tplNil {
+		return nil, false
+	}
+	return &chplan.LitBool{V: a.typ == b.typ}, true
+}
+
 // tplEq lowers `eq a b c…`: a equals any of b, c, …, compared in order,
 // stopping at the first equal one. An operand of a kind a cannot be
 // compared with fails the call when execution reaches it.
@@ -197,6 +216,10 @@ func tplEq(cc callCtx) (tplVal, error) {
 	var out chplan.Expr
 	var marks []tplMark
 	for _, b := range cc.args[1:] {
+		if eq, ok := nilEquality(a, b); ok {
+			out = orExpr(out, eq)
+			continue
+		}
 		ka, kb := basicKind(a.typ), basicKind(b.typ)
 		comparable := ka == kb || (ka == kindInt && kb == kindUint) || (ka == kindUint && kb == kindInt)
 		if !comparable {
@@ -242,6 +265,9 @@ func tplOrdered(cc callCtx, op cmpOp) (tplVal, error) {
 	ka, kb := basicKind(a.typ), basicKind(b.typ)
 	mixedInts := (ka == kindInt && kb == kindUint) || (ka == kindUint && kb == kindInt)
 	if op == cmpNe {
+		if eq, ok := nilEquality(a, b); ok {
+			return boolVal(notExpr(eq)), nil
+		}
 		if ka != kb && !mixedInts {
 			return cc.failAlways(incompatible(a.typ, b.typ)), nil
 		}
@@ -272,8 +298,12 @@ func tplOrdered(cc callCtx, op cmpOp) (tplVal, error) {
 	return boolVal(notExpr(less)), nil
 }
 
-// printed renders a value as fmt.Sprint renders one operand.
+// printed renders a value as fmt.Sprint renders one operand: nil as
+// "<nil>".
 func printed(cc callCtx, i int) (chplan.Expr, error) {
+	if cc.args[i].typ == tplNil {
+		return lit("<nil>"), nil
+	}
 	return cc.c.print(cc.nodes[i], cc.args[i])
 }
 
@@ -307,11 +337,20 @@ func tplPrint(cc callCtx, ln bool) (tplVal, error) {
 }
 
 // evalArgs is text/template's rendering of the escapers' arguments: a
-// single string as itself, anything else as fmt.Sprint renders it.
+// single string as itself, anything else as fmt.Sprint renders it, a nil
+// argument read as the "<no value>" text/template prints for it.
 func evalArgs(cc callCtx) (chplan.Expr, error) {
 	if len(cc.args) == 1 && cc.args[0].typ == tplString {
 		return cc.arg(0), nil
 	}
+	args := make([]tplVal, len(cc.args))
+	for i, a := range cc.args {
+		if a.typ == tplNil {
+			a = strConst("<no value>")
+		}
+		args[i] = a
+	}
+	cc.args = args
 	return sprint(cc, false)
 }
 
@@ -381,6 +420,9 @@ func tplURLQuery(cc callCtx) (tplVal, error) {
 // n: an integer in [0, n], returned as Int64, with the call's error for
 // any other value.
 func indexArg(cc callCtx, v, out tplVal, n chplan.Expr) (chplan.Expr, tplVal) {
+	if v.typ == tplNil {
+		return nil, cc.failAlways("cannot index slice/array with nil")
+	}
 	if !v.typ.isInteger() {
 		return nil, cc.failAlways("cannot index slice/array with type " + v.typ.String())
 	}
@@ -397,6 +439,9 @@ const goStringIndexPanic = "reflect: string index out of range"
 // byte at i with one. Indexing a byte fails.
 func tplIndex(cc callCtx) (tplVal, error) {
 	item := cc.args[0]
+	if item.typ == tplNil {
+		return cc.failAlways("index of untyped nil"), nil
+	}
 	if len(cc.args) == 1 {
 		return item, nil
 	}
@@ -427,6 +472,8 @@ const maxSliceIndexes = 3
 func tplSlice(cc callCtx) (tplVal, error) {
 	item, idx := cc.args[0], cc.args[1:]
 	switch {
+	case item.typ == tplNil:
+		return cc.failAlways("slice of untyped nil"), nil
 	case len(idx) > maxSliceIndexes:
 		return cc.failAlways(fmt.Sprintf("too many slice indexes: %d", len(idx))), nil
 	case item.typ != tplString:
@@ -459,6 +506,9 @@ func tplSlice(cc callCtx) (tplVal, error) {
 // other type).
 func tplCall(cc callCtx) (tplVal, error) {
 	fn := cc.args[0]
+	if fn.typ == tplNil {
+		return cc.failAlways("call of nil"), nil
+	}
 	if _, piped := cc.nodes[0].(*parse.CommandNode); !piped || len(cc.args) > 1 {
 		return cc.failAlways(fmt.Sprintf("non-function %s of type %s", cc.nodes[0], fn.typ)), nil
 	}

@@ -116,6 +116,9 @@ const (
 	tplUint8
 	tplFloat
 	tplTime
+	// tplNil is the untyped nil a `nil` argument passes to an
+	// `interface{}` parameter.
+	tplNil
 )
 
 // String is the type's Go spelling, as text/template's errors name it.
@@ -133,6 +136,8 @@ func (t tplType) String() string {
 		return "float64"
 	case tplTime:
 		return "time.Time"
+	case tplNil:
+		return "<nil>"
 	}
 	return "string"
 }
@@ -583,6 +588,8 @@ func (c *templateCompiler) command(cmd *parse.CommandNode, dot tplDot, final *tp
 		return c.idealConstant(n)
 	case *parse.StringNode:
 		return strConst(n.Text), nil
+	case *parse.NilNode:
+		return c.fail("nil is not a command"), nil
 	}
 	return tplVal{}, c.unsupported(first, fmt.Sprintf("command %s", first))
 }
@@ -723,6 +730,9 @@ func (c *templateCompiler) print(n parse.Node, v tplVal) (chplan.Expr, error) {
 		return c.let(v.use(), goFloatString), nil
 	case tplTime:
 		return c.printTime(n, v)
+	case tplNil:
+		// An action prints an invalid value as "<no value>".
+		return lit("<no value>"), nil
 	}
 	return nil, c.unsupported(n, "printing a "+v.typ.String())
 }
@@ -739,6 +749,8 @@ func truth(v tplVal) chplan.Expr {
 		return &chplan.Binary{Op: chplan.OpNe, Left: v.use(), Right: &chplan.LitFloat{V: 0}}
 	case tplTime:
 		return &chplan.LitBool{V: true}
+	case tplNil:
+		return &chplan.LitBool{V: false}
 	}
 	return &chplan.Binary{Op: chplan.OpNe, Left: v.use(), Right: &chplan.LitString{V: ""}}
 }
@@ -764,6 +776,9 @@ func boolConst(b bool) tplVal {
 func intConst(i int64) tplVal {
 	return tplVal{typ: tplInt, expr: fnCall(chplan.FnToInt64, &chplan.LitInt{V: i}), k: &tplConst{i: i}}
 }
+
+// nilVal is the untyped nil.
+func nilVal() tplVal { return tplVal{typ: tplNil, expr: &chplan.LitString{V: ""}} }
 
 func floatConst(f float64) tplVal {
 	return tplVal{typ: tplFloat, expr: fnCall(chplan.FnToFloat64, &chplan.LitFloat{V: f}), k: &tplConst{f: f}}

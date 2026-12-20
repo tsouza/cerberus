@@ -259,7 +259,11 @@ func (c *templateCompiler) evalArg(n parse.Node, kind paramKind, dot tplDot) (tp
 	case *parse.DotNode:
 		v, err = c.dotValue(n, dot)
 	case *parse.NilNode:
-		return tplVal{}, c.unsupported(n, "nil")
+		// nil is assignable to an interface{} parameter only.
+		if kind == paramAny {
+			return nilVal(), nil
+		}
+		return c.fail("cannot assign nil to " + kind.goType()), nil
 	case *parse.FieldNode:
 		v, err = c.fieldNode(n, dot, []parse.Node{n}, nil)
 	case *parse.VariableNode:
