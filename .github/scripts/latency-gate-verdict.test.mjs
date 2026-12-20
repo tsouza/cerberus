@@ -113,3 +113,18 @@ test('a shape is named only as a whole ID', () => {
   assert.equal(names('x/promql/a', 'promql/a'), false);
   assert.equal(names(null, 'promql/a'), false);
 });
+
+test('the joined reports the workflow writes and reads back cover the plan', async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { joinReports, readReports } = await import('./latency-gate-report.mjs');
+  const leg = (clickhouse, shard) => ({
+    clickhouse, shard, shards: 1, server_version: clickhouse, base: { ref: 'v', sha: 'a' }, head: { ref: 'h', sha: 'b' },
+    rule: { floor: 0.1, unstable_cutoff: 0.2 }, pairs: 8, warmup: 1, shapes: [shape(`s-${clickhouse}`, 'unchanged')],
+  });
+  const dir = mkdtempSync(join(tmpdir(), 'latency-gate-verdict-'));
+  for (const r of joinReports([leg('26.3', 1), leg('26.8', 1)])) writeFileSync(join(dir, `latency-gate-report-${r.clickhouse}.json`), JSON.stringify(r));
+  const { reports, malformed } = readReports(dir);
+  assert.deepEqual(uncovered(reports, plan, malformed), []);
+});

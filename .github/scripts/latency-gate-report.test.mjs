@@ -271,3 +271,19 @@ test('a report without merge-base comparisons still reads, its gate counts unjud
   assert.equal(malformed.length, 0);
   assert.match(verdictCounts(reports, (s) => s.merge_base), /\| 26\.3 \(26\.3\.1\.1\) \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \| 1 \| 0 \|/);
 });
+
+test('joined reports read back keep the slices they hold, so no planned leg reads as missing', () => {
+  const plan = { include: [1, 2].flatMap((shard) => ['26.3', '26.8'].map((clickhouse) => ({ clickhouse, shard, shards: 2 }))) };
+  const joined = joinReports([
+    leg('26.3', [shape('a', 'unchanged')], 1),
+    leg('26.3', [shape('b', 'unchanged')], 2),
+    leg('26.8', [shape('a', 'unchanged')], 1),
+    leg('26.8', [shape('b', 'unchanged')], 2),
+  ]);
+  const dir = mkdtempSync(join(tmpdir(), 'latency-gate-report-'));
+  for (const r of joined) writeFileSync(join(dir, `latency-gate-report-${r.clickhouse}.json`), JSON.stringify(r));
+  const { reports } = readReports(dir);
+  assert.deepEqual(reports.map((r) => r.slices), [[1, 2], [1, 2]]);
+  assert.deepEqual(missingLegs(plan, reports), []);
+  assert.equal(reports[0].shapes.length, 2);
+});
