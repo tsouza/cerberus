@@ -203,9 +203,22 @@ const (
 // hex float before it truncates.
 const goHexMantissaDigits = 16
 
-// float64ExpStep bounds the binary exponent of one scaling step: scaling
-// a value in [1, 2^64] by at most 2^±1000 never leaves the normal range.
-const float64ExpStep = 1000
+// float64 layout constants of strconv's atofHex.
+const (
+	float64MantBits = 52
+	float64ExpBits  = 11
+	float64Bias     = -1023
+	// float64RoundedBits is the width atofHex rounds from: a leading 1,
+	// the mantissa bits and two rounding bits.
+	float64RoundedBits = 1 + float64MantBits + 2
+	// float64MinExp is the smallest normal exponent.
+	float64MinExp  = float64Bias + 1
+	float64MaxExp  = 1<<float64ExpBits + float64Bias - 2
+	float64SignBit = 63
+	// strconvExpDigits bounds the exponent digits readFloat accumulates:
+	// it stops adding digits once the exponent reaches 10000.
+	strconvExpDigits = 5
+)
 
 // goCastParseFloat is cast.ToFloat64 of a string: strconv.ParseFloat, with
 // 0 for any text it rejects — out-of-range magnitudes included, which
@@ -214,8 +227,8 @@ const float64ExpStep = 1000
 // A decimal text is parsed by ClickHouse after its underscores are
 // dropped; the result is Go's correctly rounded value only where the
 // server parses floats precisely (precise_float_parsing, the default from
-// ClickHouse 26.7). A hexadecimal text is computed from its first 16
-// significant digits, scaled by its exponent.
+// ClickHouse 26.7). A hexadecimal text is rounded on its bits
+// ([templateCompiler.goHexFloat]).
 func (c *templateCompiler) goCastParseFloat(s chplan.Expr) chplan.Expr {
 	return c.let(s, func(src chplan.Expr) chplan.Expr {
 		dec := fnCall(chplan.FnToFloat64OrZero, fnCall(chplan.FnReplaceAll, cl(src), lit("_"), lit("")))
@@ -236,52 +249,104 @@ func (c *templateCompiler) goCastParseFloat(s chplan.Expr) chplan.Expr {
 	})
 }
 
-// goHexFloat is the value of a hexadecimal float text: its significant
-// digits (leading zeros dropped, at most [goHexMantissaDigits] read) as an
-// integer mantissa, scaled by 2 to the exponent less four per mantissa
-// digit after the point.
+// goHexFloat is strconv's hexadecimal float parse: readFloat's mantissa
+// — the first 16 significant digits, a sticky bit for any non-zero digit
+// after them — and binary exponent, then atofHex's rounding to nearest
+// even, done on the bits exactly as atofHex does: normalize to 55 bits
+// (two rounding bits) with the sticky bit, shift right into the subnormal
+// range, round, and assemble the IEEE bits. An out-of-range magnitude is
+// ±Inf, which ParseFloat reports as an error.
 func (c *templateCompiler) goHexFloat(s chplan.Expr) chplan.Expr {
 	body := fnCall(chplan.FnLower, fnCall(chplan.FnReplaceAll, cl(s), lit("_"), lit("")))
+	u64 := func(v int64) chplan.Expr { return fnCall(chplan.FnToUInt64, &chplan.LitInt{V: v}) }
+	shr := func(a, k chplan.Expr) chplan.Expr { return fnCall(chplan.FnBitShiftRight, a, k) }
+	shl := func(a, k chplan.Expr) chplan.Expr { return fnCall(chplan.FnBitShiftLeft, a, k) }
+	and := func(a, b chplan.Expr) chplan.Expr { return fnCall(chplan.FnBitAnd, a, b) }
+	or := func(a, b chplan.Expr) chplan.Expr { return fnCall(chplan.FnBitOr, a, b) }
+	lowBits := func(k chplan.Expr) chplan.Expr { return bin(chplan.OpSub, shl(u64(1), k), u64(1)) }
+	// sticky is m shifted right by k with every bit shifted out ORed
+	// into the lowest bit.
+	sticky := func(m, k chplan.Expr) chplan.Expr {
+		return or(shr(cl(m), cl(k)), fnCall(chplan.FnToUInt64, bin(chplan.OpNe, and(cl(m), lowBits(cl(k))), u64(0))))
+	}
 	return c.let(body, func(t chplan.Expr) chplan.Expr {
 		neg := fnCall(chplan.FnStartsWith, cl(t), lit("-"))
 		mantText := fnCall(chplan.FnRegexExtractFirst, cl(t), lit(`0x([0-9a-f.]*)p`))
-		expText := fnCall(chplan.FnRegexExtractFirst, cl(t), lit(`p([+-]?[0-9]+)$`))
+		expDigits := fnCall(chplan.FnRegexReplaceFirst, fnCall(chplan.FnRegexExtractFirst, cl(t), lit(`p[+-]?([0-9]+)$`)), lit("^0+"), lit(""))
+		// readFloat stops accumulating exponent digits at 10000.
+		expAbs := fnCall(chplan.FnToInt64OrZero, fnCall(chplan.FnSubstring, expDigits, i64(1), i64(strconvExpDigits)))
+		expVal := fnCall(chplan.FnIf, fnCall(chplan.FnRegexMatch, cl(t), lit(`p-`)), bin(chplan.OpSub, i64(0), expAbs), cl(expAbs))
 		intDigits := fnCall(chplan.FnRegexExtractFirst, cl(mantText), lit(`^[0-9a-f]*`))
 		allDigits := fnCall(chplan.FnReplaceAll, cl(mantText), lit("."), lit(""))
-		// Leading zeros carry no value; each one after the point lowers
-		// the point's position by a digit.
 		sig := fnCall(chplan.FnRegexReplaceFirst, cl(allDigits), lit("^0+"), lit(""))
 		read := fnCall(chplan.FnSubstring, cl(sig), &chplan.LitInt{V: 1}, &chplan.LitInt{V: goHexMantissaDigits})
+		trunc := fnCall(chplan.FnRegexMatch, fnCall(chplan.FnSubstring, cl(sig), &chplan.LitInt{V: goHexMantissaDigits + 1}), lit("[1-9a-f]"))
 		// The point sits after intDigits digits of allDigits; the digits
 		// read end after (len(allDigits) - len(sig)) + len(read) of them.
 		pointShift := bin(chplan.OpSub,
 			byteLen(cl(intDigits)),
 			bin(chplan.OpAdd, bin(chplan.OpSub, byteLen(cl(allDigits)), byteLen(cl(sig))), byteLen(cl(read))))
-		e := bin(chplan.OpAdd, fnCall(chplan.FnToInt64OrZero, expText), bin(chplan.OpMul, pointShift, i64(4)))
-		acc, x := "tplhacc", "tplhdig"
+		e := bin(chplan.OpAdd, bin(chplan.OpAdd, expVal, bin(chplan.OpMul, pointShift, i64(4))), i64(float64MantBits))
+		acc, x := c.fresh(), c.fresh()
 		mant := fnCall(chplan.FnArrayFold,
 			&chplan.Lambda{Params: []string{acc, x}, Body: bin(chplan.OpAdd,
-				bin(chplan.OpMul, &chplan.BareIdent{Name: acc}, fnCall(chplan.FnToUInt64, &chplan.LitInt{V: 16})),
+				bin(chplan.OpMul, &chplan.BareIdent{Name: acc}, u64(16)),
 				fnCall(chplan.FnToUInt64, bin(chplan.OpSub,
 					fnCall(chplan.FnStringPosition, lit(hexDigits), &chplan.BareIdent{Name: x}), &chplan.LitInt{V: 1})))},
 			fnCall(chplan.FnSplitByString, lit(""), read),
-			fnCall(chplan.FnToUInt64, &chplan.LitInt{V: 0}))
-		return c.let(e, func(exp chplan.Expr) chplan.Expr {
-			step := func(lo, hi int64) chplan.Expr {
-				return fnCall(chplan.FnPow, &chplan.LitFloat{V: 2},
-					fnCall(chplan.FnGreatest, i64(lo), fnCall(chplan.FnLeast, i64(hi), cl(exp))))
-			}
-			// Three steps of at most 2^±1000 reach any exponent a
-			// finite or overflowing result needs without an
-			// intermediate leaving the normal range.
-			first := step(-float64ExpStep, float64ExpStep)
-			rest := bin(chplan.OpSub, cl(exp), fnCall(chplan.FnGreatest, i64(-float64ExpStep), fnCall(chplan.FnLeast, i64(float64ExpStep), cl(exp))))
-			second := fnCall(chplan.FnPow, &chplan.LitFloat{V: 2},
-				fnCall(chplan.FnGreatest, i64(-float64ExpStep), fnCall(chplan.FnLeast, i64(float64ExpStep), cl(rest))))
-			third := fnCall(chplan.FnPow, &chplan.LitFloat{V: 2},
-				bin(chplan.OpSub, cl(rest), fnCall(chplan.FnGreatest, i64(-float64ExpStep), fnCall(chplan.FnLeast, i64(float64ExpStep), cl(rest)))))
-			v := bin(chplan.OpMul, bin(chplan.OpMul, bin(chplan.OpMul, fnCall(chplan.FnToFloat64, mant), first), second), third)
-			return fnCall(chplan.FnIf, neg, bin(chplan.OpMul, cl(v), &chplan.LitFloat{V: -1}), v)
+			u64(0))
+		return c.let(fnCall(chplan.FnTuple, mant, e, trunc, neg), func(st chplan.Expr) chplan.Expr {
+			m0 := func() chplan.Expr { return tuple(st, 1) }
+			// The mantissa's bit length: floor(log2) of its float64
+			// value, one too large where that value rounded up to a
+			// power of two.
+			l0 := fnCall(chplan.FnLeast, i64(64), bin(chplan.OpAdd, fnCall(chplan.FnToInt64,
+				fnCall(chplan.FnFloor, fnCall(chplan.FnLog2, fnCall(chplan.FnToFloat64, fnCall(chplan.FnGreatest, m0(), u64(1)))))), i64(1)))
+			bitLen := c.let(l0, func(l chplan.Expr) chplan.Expr {
+				return bin(chplan.OpSub, cl(l), fnCall(chplan.FnIf,
+					bin(chplan.OpEq, shr(m0(), bin(chplan.OpSub, cl(l), i64(1))), u64(0)), i64(1), i64(0)))
+			})
+			return c.let(bitLen, func(bl chplan.Expr) chplan.Expr {
+				left := fnCall(chplan.FnGreatest, bin(chplan.OpSub, i64(float64RoundedBits), cl(bl)), i64(0))
+				right := fnCall(chplan.FnGreatest, bin(chplan.OpSub, cl(bl), i64(float64RoundedBits)), i64(0))
+				withTrunc := or(shl(m0(), cl(left)), fnCall(chplan.FnToUInt64, tuple(st, 3)))
+				normalized := fnCall(chplan.FnTuple, sticky(withTrunc, cl(right)),
+					bin(chplan.OpAdd, bin(chplan.OpSub, tuple(st, 2), cl(left)), cl(right)))
+				return c.let(normalized, func(n chplan.Expr) chplan.Expr {
+					// Shift into the subnormal range: at most 54 steps,
+					// after which the mantissa is 1.
+					k := fnCall(chplan.FnLeast, fnCall(chplan.FnGreatest, bin(chplan.OpSub, i64(float64MinExp-2), tuple(n, 2)), i64(0)),
+						i64(float64RoundedBits-1))
+					return c.let(k, func(kk chplan.Expr) chplan.Expr {
+						denorm := fnCall(chplan.FnTuple, sticky(tuple(n, 1), cl(kk)), bin(chplan.OpAdd, tuple(n, 2), cl(kk)))
+						return c.let(denorm, func(d chplan.Expr) chplan.Expr {
+							m := tuple(d, 1)
+							roundBits := or(and(cl(m), u64(3)), and(shr(cl(m), u64(2)), u64(1)))
+							up := bin(chplan.OpEq, roundBits, u64(3))
+							rounded := bin(chplan.OpAdd, shr(cl(m), u64(2)), fnCall(chplan.FnToUInt64, up))
+							return c.let(fnCall(chplan.FnTuple, rounded, bin(chplan.OpAdd, tuple(d, 2), i64(2))), func(r chplan.Expr) chplan.Expr {
+								carry := bin(chplan.OpEq, tuple(r, 1), shl(u64(1), u64(float64MantBits+1)))
+								mFinal := fnCall(chplan.FnIf, cl(carry), shr(tuple(r, 1), u64(1)), tuple(r, 1))
+								expFinal := bin(chplan.OpAdd, tuple(r, 2), fnCall(chplan.FnIf, carry, i64(1), i64(0)))
+								return c.let(fnCall(chplan.FnTuple, mFinal, expFinal), func(f chplan.Expr) chplan.Expr {
+									mf := func() chplan.Expr { return tuple(f, 1) }
+									ef := fnCall(chplan.FnIf, bin(chplan.OpEq, shr(mf(), u64(float64MantBits)), u64(0)), i64(float64Bias), tuple(f, 2))
+									return c.let(ef, func(ex chplan.Expr) chplan.Expr {
+										overflow := bin(chplan.OpGt, cl(ex), i64(float64MaxExp))
+										bits := or(or(
+											and(mf(), lowBits(u64(float64MantBits))),
+											shl(fnCall(chplan.FnToUInt64, and(bin(chplan.OpSub, cl(ex), i64(float64Bias)), i64(1<<float64ExpBits-1))), u64(float64MantBits)),
+										),
+											shl(fnCall(chplan.FnToUInt64, tuple(st, 4)), u64(float64SignBit)))
+										inf := fnCall(chplan.FnIf, tuple(st, 4), &chplan.LitFloat{V: math.Inf(-1)}, &chplan.LitFloat{V: math.Inf(1)})
+										return fnCall(chplan.FnIf, overflow, inf, fnCall(chplan.FnReinterpretAsFloat64, bits))
+									})
+								})
+							})
+						})
+					})
+				})
+			})
 		})
 	})
 }

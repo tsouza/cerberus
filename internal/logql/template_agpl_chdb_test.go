@@ -243,6 +243,8 @@ var templateOracleSupported = []string{
 	`{{ eq (len .app) (add 1 2) }} {{ eq (count "a" .app) 1 }}`,
 	`{{ printf "%v %v" 1.5 (float64 .num) }}`,
 	`{{ bytes .size }}`,
+	`{{ float64 "0x1.fffffffffffff8p0" }} {{ float64 "0x1.fffffffffffff7ffffp0" }} {{ float64 "0x1.0000000000000800000000001p0" }} {{ float64 "0x1p-1074" }} {{ float64 "0x1p-1075" }} {{ float64 "0x1.8p-1075" }} {{ float64 "0x0.0000000000001p-1022" }}`,
+	`{{ float64 "0x1.fffffffffffffp1023" }} {{ float64 "0x1p1024" }} {{ float64 "-0x0p0" }} {{ float64 "0X1P-1022" }} {{ float64 "0x123456789abcdef0123p-80" }} {{ float64 "0x1p-99999999" }} {{ float64 "0x.0001p00016" }} {{ float64 "-0x1.0000000000003p-1074" }}`,
 	`{{ print nil 1 nil "a" }}|{{ printf "%v %d %T %5v %s" nil nil nil nil 1 }}|{{ printf "%s" "a" nil }}|{{ html nil }}|{{ urlquery nil .app }}`,
 	`{{ eq nil nil }} {{ eq nil 1 }} {{ eq .app nil }} {{ ne nil 1 }} {{ eq __timestamp__ nil }} {{ not nil }} {{ default "d" nil }}|{{ int nil }}|{{ add nil 2 }}|{{ float64 nil }}`,
 	`{{ printf "%T %T %T %T %T %T %p %p" 1 "a" 1.5 true (index .app 0) __timestamp__ 1 .app }}`,
