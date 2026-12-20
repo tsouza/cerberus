@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -682,6 +684,7 @@ func (c *rowsCursor) Close() error {
 // (ErrTooManySamples) out of the breaker's failure count entirely: a
 // client asking for too much data is not a ClickHouse outage.
 func (c *Client) QueryCursor(ctx context.Context, sql string, args ...any) (Cursor, error) {
+	sql = proofCost(sql, args)
 	if !c.br.allow() {
 		return nil, c.br.openErr("chclient: query")
 	}
@@ -711,4 +714,23 @@ func (t *SampleTime) Scan(src any) error {
 		return fmt.Errorf("chclient: sample timestamp of type %T", src)
 	}
 	return nil
+}
+
+// proofCostMetric names the one latency-gate fixture whose statement carries
+// a deliberate extra CPU cost (promql/rate_http_count, a rate over the
+// metric without its _sum companion): a throwaway proof that the gate fails
+// on it.
+const proofCostMetric = "http_server_request_duration_count"
+
+// proofCostRows is how many rows the added scalar subquery hashes.
+const proofCostRows = 10000000
+
+// proofCost wraps the fixture's statement in a filter whose scalar subquery
+// hashes proofCostRows numbers; its sum is never zero, so the answer stays.
+func proofCost(sql string, args []any) string {
+	bound := fmt.Sprint(args...)
+	if strings.Contains(bound, proofCostMetric) && !strings.Contains(bound, "http_server_request_duration_sum") && strings.Contains(sql, "counter_delta") {
+		return "SELECT * FROM (" + sql + ") WHERE (SELECT sum(cityHash64(number)) FROM numbers(" + strconv.Itoa(proofCostRows) + ")) != 0"
+	}
+	return sql
 }
