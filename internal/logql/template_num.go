@@ -417,3 +417,21 @@ func tplRound(cc callCtx) (tplVal, error) {
 	})
 	return floatVal(v), nil
 }
+
+// tplBytes lowers bytes, the reference's convertBytes: humanize.ParseBytes
+// of the string as a float64 ([newBytesParse]), failing the call with
+// humanize's error when it rejects the text.
+func tplBytes(cc callCtx) (tplVal, error) {
+	p := newBytesParse(cc.arg(0), inlineDefine)
+	return cc.failWhen(floatVal(fnCall(chplan.FnIf, p.valid, p.value, &chplan.LitFloat{V: 0})),
+		notExpr(cl(p.valid)), p.details), nil
+}
+
+// tplDuration lowers duration and duration_seconds, the reference's
+// convertDuration: time.ParseDuration of the string in seconds
+// ([newDurationParse]), failing the call with the time package's error
+// when it rejects the text.
+func tplDuration(cc callCtx) (tplVal, error) {
+	p := newDurationParse(cc.arg(0), inlineDefine)
+	return cc.failWhen(floatVal(p.seconds), notExpr(cl(p.valid)), p.details), nil
+}

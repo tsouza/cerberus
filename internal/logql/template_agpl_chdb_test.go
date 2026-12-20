@@ -42,24 +42,24 @@ type templateOracleRow struct {
 var templateOracleRows = []templateOracleRow{
 	{
 		labels: map[string]string{
-			"app": "api", "level": "error", "path": "/a/b/c", "num": "42", "empty": "",
+			"app": "api", "level": "error", "path": "/a/b/c", "num": "42", "empty": "", "size": "1.5 KiB", "dur": "1h2m3.5s",
 			"spaces": " \t pad me  \n", "unicode": "Ünïcödé ΣΑΣ straße", "nl": "x\ny", "invalid": "a\xffb\xc3",
 		},
 		line: "hello world",
 		ts:   time.Date(2024, 1, 15, 14, 5, 9, 123_450_000, time.UTC).UnixNano(),
 	},
 	{
-		labels: map[string]string{"app": "web-frontend", "level": "info", "path": "relative", "num": "-7"},
+		labels: map[string]string{"app": "web-frontend", "level": "info", "path": "relative", "num": "-7", "size": "5,000 kb", "dur": "-5x"},
 		line:   "\x1b[31mred\x1b[0m line\nsecond",
 		ts:     time.Date(2023, 12, 3, 0, 0, 0, 0, time.UTC).UnixNano(),
 	},
 	{
-		labels: map[string]string{"app": "x", "level": "warn"},
+		labels: map[string]string{"app": "x", "level": "warn", "size": "abc", "dur": "5"},
 		line:   "",
 		ts:     time.Date(2025, 7, 4, 23, 59, 59, 999_999_999, time.UTC).UnixNano(),
 	},
 	{
-		labels: map[string]string{"app": "ab", "path": "//", "unicode": "日本語テキスト"},
+		labels: map[string]string{"app": "ab", "path": "//", "unicode": "日本語テキスト", "size": "5 zz", "dur": "5µs"},
 		line:   "a/b a/b",
 		ts:     time.Date(2022, 2, 28, 12, 30, 1, 7_000, time.UTC).UnixNano(),
 	},
@@ -67,6 +67,7 @@ var templateOracleRows = []templateOracleRow{
 		labels: map[string]string{
 			"app": "hello wORLD-foo_bar ǆx ﬁx 3d", "num": "3.5", "b64": "aGVsbG8=", "url": "a%20b+c%C3%A9",
 			"hex": "0x1F", "bin": "0b101", "oct": "017", "big": "9223372036854775808", "f": "1e3",
+			"size": "99999999999 EiB", "dur": "1é",
 		},
 		line: "x",
 		ts:   time.Date(1969, 12, 31, 23, 59, 58, 500_000_000, time.UTC).UnixNano(),
@@ -74,7 +75,7 @@ var templateOracleRows = []templateOracleRow{
 	{
 		labels: map[string]string{
 			"app": "\xff\t", "num": "-9223372036854775808", "b64": "aGVs\nbG8", "url": "%zz", "hex": "1_000",
-			"bin": "+5", "oct": "0o17", "big": "-.5e2", "f": "inf", "unicode": "a\u0085b\u00adc\U0001F600\x7f\x00",
+			"bin": "+5", "oct": "0o17", "big": "-.5e2", "f": "inf", "size": "12345678901234567890", "dur": "\"x\\", "unicode": "a\u0085b\u00adc\U0001F600\x7f\x00",
 		},
 		line: "line\twith\x00ctl",
 		ts:   time.Date(2020, 6, 1, 0, 0, 0, 0, time.UTC).UnixNano(),
@@ -241,6 +242,8 @@ var templateOracleSupported = []string{
 	`{{ if lt (float64 .num) 4.0 }}lo{{ else }}hi{{ end }} {{ gt 2.5 1.0 }} {{ le .app .level }} {{ ge 1 2 }}`,
 	`{{ eq (len .app) (add 1 2) }} {{ eq (count "a" .app) 1 }}`,
 	`{{ printf "%v %v" 1.5 (float64 .num) }}`,
+	`{{ bytes .size }}`,
+	`{{ duration .dur }}|{{ duration_seconds .dur }}`,
 }
 
 // templateOracleRefused are templates the lowering must refuse.
