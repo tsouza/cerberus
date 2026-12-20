@@ -9,11 +9,11 @@ import (
 // intact without a second ARRAY JOIN / GROUP BY, and lets the native function
 // perform its own rank search instead of searching once before calling it.
 func (e *emitter) emitHistogramQuantileRankWalkNative(h *chplan.HistogramQuantile) error {
-	counted, resolved, helpers, err := e.classicLadderStages("HistogramQuantile", h)
+	prepared, resolved, helpers, err := e.classicLadderStages("HistogramQuantile", h)
 	if err != nil {
 		return err
 	}
-	query := NewQuery().From(counted.materialize(counted.query))
+	query := NewQuery().From(Subquery(prepared.query))
 	for i, group := range resolved.GroupBy {
 		alias := ""
 		if i < len(resolved.GroupByAliases) {
@@ -21,7 +21,9 @@ func (e *emitter) emitHistogramQuantileRankWalkNative(h *chplan.HistogramQuantil
 		}
 		query.SelectAs(func(b *Builder) { _ = b.Expr(group) }, alias)
 	}
-	query.SelectAs(histogramQuantileRankWalkNativeValueFrag(resolved, helpers), "Value")
+	query.SelectAs(prepared.bind(resolved, helpers, func(helpers hqClassicHelperColumns) Frag {
+		return histogramQuantileRankWalkNativeValueFrag(resolved, helpers)
+	}), "Value")
 	return e.emitSelect(query)
 }
 
