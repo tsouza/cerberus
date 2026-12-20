@@ -201,19 +201,3 @@ func TestLimitPushdown_SafeShapes_IdenticalToGoOnlyClamp_ChDB(t *testing.T) {
 		})
 	}
 }
-
-// countStreamEntries sums the entry count across every stream in a
-// streams-shaped *QueryData, so the two paths above can be compared by a
-// single scalar without caring about incidental stream grouping.
-func countStreamEntries(t *testing.T, data *QueryData) int {
-	t.Helper()
-	streams, ok := data.Result.([]Stream)
-	if !ok {
-		t.Fatalf("QueryData.Result = %T, want []Stream", data.Result)
-	}
-	n := 0
-	for _, s := range streams {
-		n += len(s.Values)
-	}
-	return n
-}

@@ -711,7 +711,7 @@ func patternLabels(row pipelineRow, names []string, values []chplan.Expr) chplan
 			fnCall(chplan.FnMap, key, fnCall(chplan.FnAssumeNotNull, chplan.CloneExpr(values[i]))),
 			emptyLabelMap()))
 	}
-	var captured chplan.Expr = emptyLabelMap()
+	captured := emptyLabelMap()
 	switch len(reached) {
 	case 0:
 	case 1:

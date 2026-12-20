@@ -4,7 +4,8 @@
       "head": "logql",
       "site": "internal/logql/lower.go:jsonExpressionMergeLabels#9cb94bcf",
       "message": "logql: `| json` expression has empty identifier",
-      "class": "",
+      "class": "internal",
+      "rationale": "the grammar requires a non-empty identifier on `| json foo=...` expression stages; an empty identifier is a parse error",
       "evidence": {
         "guard": [
           "past returning if len(exprs) == 0",

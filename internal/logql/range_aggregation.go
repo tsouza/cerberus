@@ -74,7 +74,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 		return nil, err
 	}
 
-	value, err := rangeValueExpr(e, prow.line, unwrapValue)
+	value, err := rangeValueExpr(e, s, prow.line, unwrapValue)
 	if err != nil {
 		return nil, err
 	}
@@ -400,8 +400,9 @@ func lowerLogRange(lr *syntax.LogRangeExpr, s schema.Logs, lc lowerCtx) (rows *r
 	}
 	rows = newRowLayers(lowerMatchers(stream, s, lc))
 	source, level := defineDetectedLevel(rows, s)
-	// No pipeline — the stored body and the ResourceAttributes column.
-	row = newPipelineRow(s)
+	// No pipeline — the ResourceAttributes column, and no line expression:
+	// a nil line is the stored body (see [rangeValueExpr]).
+	row = pipelineRow{labels: &chplan.ColumnRef{Name: s.ResourceAttributesColumn}, s: s}
 	if pipeline != nil {
 		lc.row.level = level
 		// A detected_level filter reads the source where WHERE order holds,
@@ -754,7 +755,7 @@ func matrixBucketColumn(plan chplan.Node) string {
 // loses precision at ≥ 2^53). The cast keeps the units aligned with
 // the line-counter path (`LitInt{V:1}` → Int64) where arithmetic
 // remains exact across the [start, end] window.
-func rangeValueExpr(e *syntax.RangeAggregationExpr, line, unwrapValue chplan.Expr) (chplan.Expr, error) {
+func rangeValueExpr(e *syntax.RangeAggregationExpr, s schema.Logs, line, unwrapValue chplan.Expr) (chplan.Expr, error) {
 	op := e.Operation
 	// Byte counters refuse unwrap (LogQL parser rejects it already, but
 	// guard at lowering to surface helpful errors if a future parser
@@ -777,6 +778,10 @@ func rangeValueExpr(e *syntax.RangeAggregationExpr, line, unwrapValue chplan.Exp
 	case syntax.OpRangeTypeRate, syntax.OpRangeTypeCount:
 		return &chplan.LitInt{V: 1}, nil
 	case syntax.OpRangeTypeBytesRate, syntax.OpRangeTypeBytes:
+		// The line the pipeline leaves; nil when no stage rewrote it.
+		if line == nil {
+			line = &chplan.ColumnRef{Name: s.BodyColumn}
+		}
 		return &chplan.FuncCall{
 			Fn: chplan.FnToFloat64,
 			Args: []chplan.Expr{&chplan.FuncCall{

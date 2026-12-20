@@ -3,7 +3,6 @@ package logql
 import (
 	"fmt"
 	"net/netip"
-	"regexp"
 
 	"go4.org/netipx"
 
@@ -98,11 +97,6 @@ func parseIPPattern(pattern string) (ipPatternRange, error) {
 const (
 	ipv4CandidateRegex = "[0-9.]+"
 	ipv6CandidateRegex = "[0-9a-fA-F:.]+"
-)
-
-var (
-	ipv4CandidateRe = regexp.MustCompile(ipv4CandidateRegex)
-	ipv6CandidateRe = regexp.MustCompile(ipv6CandidateRegex)
 )
 
 // ipSubjectMatchExpr renders the "subject contains an IP inside the

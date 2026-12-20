@@ -95,26 +95,7 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 	// from the synthesized value. Categorized queries need a metadata
 	// column even on schemas without LogAttributes.
 	if lc.CategorizeLabels || s.AttributesColumn != "" {
-		var metadata chplan.Expr
-		if row.s.AttributesColumn != "" {
-			// The structured metadata the pipeline leaves, which a
-			// `| drop`, `| keep` or `| label_format` may have narrowed.
-			metadata = &chplan.ColumnRef{Name: row.s.AttributesColumn}
-		}
-		if lc.CategorizeLabels {
-			// The synthesized level is the entry's structured metadata, as
-			// reference Loki's distributor stores it, with the pipeline's
-			// `| drop` / `| keep` projection applied to it.
-			entry := emptyLabelMap()
-			if levelValue != nil {
-				entry = &chplan.FuncCall{Fn: chplan.FnMap, Args: []chplan.Expr{&chplan.LitString{V: DetectedLevelLabel}, chplan.CloneExpr(levelValue)}}
-			}
-			if metadata != nil {
-				entry = &chplan.FuncCall{Fn: chplan.FnMapUpdate, Args: []chplan.Expr{metadata, entry}}
-			}
-			metadata = entry
-		}
-		projections = append(projections, chplan.Projection{Expr: structuredMetadataExpr(metadata), Alias: logMetadataCol})
+		projections = append(projections, chplan.Projection{Expr: structuredMetadataExpr(logRowMetadata(row, levelValue, lc.CategorizeLabels)), Alias: logMetadataCol})
 	}
 	order, limit := logLineLimit(s, lc)
 	rows.hoist(logMapColumns(s), order, limit)
@@ -128,6 +109,30 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 	}
 	rows.seal(out)
 	return out, nil
+}
+
+// logRowMetadata is the structured metadata a log row returns: what the
+// pipeline leaves, which a `| drop`, `| keep` or `| label_format` may have
+// narrowed, and in a `categorize-labels` response the synthesized level,
+// stored there as reference Loki's distributor stores it, with the
+// pipeline's `| drop` / `| keep` projection applied to it. Nil when there
+// is neither.
+func logRowMetadata(row pipelineRow, levelValue chplan.Expr, categorize bool) chplan.Expr {
+	var metadata chplan.Expr
+	if row.s.AttributesColumn != "" {
+		metadata = &chplan.ColumnRef{Name: row.s.AttributesColumn}
+	}
+	if !categorize {
+		return metadata
+	}
+	entry := emptyLabelMap()
+	if levelValue != nil {
+		entry = &chplan.FuncCall{Fn: chplan.FnMap, Args: []chplan.Expr{&chplan.LitString{V: DetectedLevelLabel}, chplan.CloneExpr(levelValue)}}
+	}
+	if metadata == nil {
+		return entry
+	}
+	return &chplan.FuncCall{Fn: chplan.FnMapUpdate, Args: []chplan.Expr{metadata, entry}}
 }
 
 // logMetadataCol is the alias of a log row's structured-metadata column.

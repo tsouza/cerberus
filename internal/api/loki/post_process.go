@@ -93,11 +93,3 @@ func withoutParserError(labels map[string]string) map[string]string {
 // parser-extracted labels that would otherwise shadow a stream label.
 // See `loglib.duplicateSuffix` (unexported, kept in sync by name).
 const duplicateSuffix = "_extracted"
-
-// copyLabelMap returns a shallow copy of in so per-row mutations stay
-// scoped to the result.
-func copyLabelMap(in map[string]string) map[string]string {
-	out := make(map[string]string, len(in))
-	maps.Copy(out, in)
-	return out
-}

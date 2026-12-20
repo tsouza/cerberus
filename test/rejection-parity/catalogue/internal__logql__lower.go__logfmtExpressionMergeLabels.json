@@ -4,7 +4,8 @@
       "head": "logql",
       "site": "internal/logql/lower.go:logfmtExpressionMergeLabels#dcff5a88",
       "message": "logql: `| logfmt` expression has empty identifier",
-      "class": "",
+      "class": "internal",
+      "rationale": "the grammar requires a non-empty identifier on `| logfmt foo=...` expression stages; an empty identifier is a parse error",
       "evidence": {
         "guard": [
           "past returning if len(exprs) == 0",
