@@ -26,31 +26,23 @@ oracle: tempo
 endpoint: /api/search
 scope: full
 -- args --
-[0] string = "Server"
+[0] string = "=client"
 [1] string = "Client"
-[2] string = "="
-[3] string = ""
-[4] string = ""
-[5] string = "Client"
-[6] string = "Server"
-[7] string = "a"
-[8] string = "b"
+[2] string = "Server"
+[3] string = "a"
+[4] string = "b"
 -- args_optimized --
 [0] string = "__cerberus_traceID"
 [1] string = "__cerberus_parentSpanID"
 [2] string = "__cerberus_spanID"
 [3] string = "__cerberus_attr:0:e:kind"
-[4] string = "Server"
+[4] string = "=client"
 [5] string = "Client"
-[6] string = "="
-[7] string = ""
-[8] string = ""
-[9] string = "Client"
-[10] string = "Server"
-[11] string = "a"
-[12] string = "b"
+[6] string = "Server"
+[7] string = "a"
+[8] string = "b"
 -- chplan --
-Project [TraceId, SpanId, Timestamp, FnIf(((SpanKind = "Server") OR (SpanKind = "Client")), FnIfNull(FnConcat("=", FnToString(FnLower(SpanKind))), ""), "") AS __cerberus_attr:0:e:kind]
+Project [TraceId, SpanId, Timestamp, "=client" AS __cerberus_attr:0:e:kind]
   Filter predicate=(((SpanKind = "Server") OR FnNot(("a" = "b"))) AND (SpanKind = "Client"))
     Scan(otel_traces)
 -- settings --
@@ -61,6 +53,6 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql --
-SELECT `TraceId`, `SpanId`, `Timestamp`, if(((`SpanKind` = ?) OR (`SpanKind` = ?)), ifNull(concat(?, toString(lower(`SpanKind`))), ?), ?) AS `__cerberus_attr:0:e:kind` FROM (SELECT * FROM `otel_traces` PREWHERE (`SpanKind` = ?) WHERE ((`SpanKind` = ?) OR not((? = ?))))
+SELECT `TraceId`, `SpanId`, `Timestamp`, ? AS `__cerberus_attr:0:e:kind` FROM (SELECT * FROM `otel_traces` PREWHERE (`SpanKind` = ?) WHERE ((`SpanKind` = ?) OR not((? = ?))))
 -- sql_optimized --
-SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, if(((`SpanKind` = ?) OR (`SpanKind` = ?)), ifNull(concat(?, toString(lower(`SpanKind`))), ?), ?))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanKind`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` PREWHERE (`SpanKind` = ?) WHERE ((`SpanKind` = ?) OR not((? = ?))))
+SELECT `SpanName` AS `MetricName`, mapConcat(`ResourceAttributes`, map(?, `TraceId`, ?, `ParentSpanId`, ?, `SpanId`, ?, ?)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toFloat64(`Duration`) AS `Value` FROM (SELECT `Duration`, `ParentSpanId`, `ResourceAttributes`, `SpanId`, `SpanKind`, `SpanName`, `Timestamp`, `TraceId` FROM `otel_traces` PREWHERE (`SpanKind` = ?) WHERE ((`SpanKind` = ?) OR not((? = ?))))
