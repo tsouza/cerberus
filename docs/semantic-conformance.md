@@ -1833,7 +1833,7 @@ A `golden-text` detector kills by comparing a TXTAR fixture's emitted sql/args/c
 | id                                                 | disposition | bucket      | detector(s)                                                                                                       | target                                |
 | -------------------------------------------------- | ----------- | ----------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
 | MUTANT-LOGQL-LABEL-MATCHER-UNANCHORED-1741         | killed      | denominator | `logql-stream-regex-no-overmatch (golden-text), promql-regex-unanchored-no-overmatch-supplementary (golden-text)` | `internal/chsql/builder.go`           |
-| MUTANT-LOGQL-PIPELINE-STAGE-ORDER-REVERSED         | killed      | denominator | `logql-logfmt-then-numeric-filter-order (golden-text)`                                                            | `internal/logql/lower.go`             |
+| MUTANT-LOGQL-PIPELINE-STAGE-ORDER-REVERSED         | killed      | denominator | `logql-logfmt-then-numeric-filter-order (golden-text)`                                                            | `internal/logql/pipeline.go`          |
 | MUTANT-SIGNAL-REGEX-LITERAL-SET-ACCEPTS-REPETITION | killed      | denominator | `regex-literal-set-answers-as-anchored-match (execution)`                                                         | `internal/chsql/regex_literal_set.go` |
 
 | status               | count |
