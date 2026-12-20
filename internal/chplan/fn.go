@@ -74,6 +74,10 @@ const (
 	// arr the lambda predicate holds for; 0 when it holds for none.
 	FnArrayFirstIndex Fn = "arrayFirstIndex"
 
+	// arrayLastIndex(lambda, arr) — the 1-based index of the last element of
+	// arr the lambda predicate holds for; 0 when it holds for none.
+	FnArrayLastIndex Fn = "arrayLastIndex"
+
 	// arrayFlatten(arrOfArr) — a nested array flattened by one level.
 	FnArrayFlatten Fn = "arrayFlatten"
 

@@ -58,67 +58,158 @@ func tplTrimSpace(cc callCtx) (tplVal, error) {
 	return strVal(fnCall(chplan.FnRegexReplaceAll, cc.arg(0), lit(trimSpacePattern), lit(""))), nil
 }
 
-// replaceAll lowers strings.Replace(s, old, new, -1) for a constant,
-// non-empty old (an empty old inserts new between every rune).
-func replaceAll(cc callCtx, s, newV chplan.Expr, oldIdx int) (tplVal, error) {
-	old, err := cc.constStr(oldIdx, "search string")
-	if err != nil {
-		return tplVal{}, err
-	}
-	if old == "" {
-		return tplVal{}, cc.c.unsupported(cc.nodes[oldIdx], "an empty search string in "+cc.name)
-	}
-	return strVal(fnCall(chplan.FnReplaceAll, s, lit(old), newV)), nil
-}
-
 // tplStringsReplace lowers `Replace s old new n`.
 func tplStringsReplace(cc callCtx) (tplVal, error) {
-	s, newV := cc.arg(0), cc.arg(2)
-	n, err := cc.constInt(3)
-	if err != nil {
-		return tplVal{}, err
-	}
-	switch {
-	case n < 0:
-		return replaceAll(cc, s, newV, 1)
-	case n == 0:
-		return strVal(s), nil
-	case n == 1:
-		old, err := cc.constStr(1, "search string")
-		if err != nil {
-			return tplVal{}, err
-		}
-		if old == "" {
-			return tplVal{}, cc.c.unsupported(cc.nodes[1], "an empty search string in "+cc.name)
-		}
-		return strVal(fnCall(chplan.FnReplaceOne, s, lit(old), newV)), nil
-	}
-	return tplVal{}, cc.c.unsupported(cc.nodes[3], "a replacement count above 1 in "+cc.name)
+	return strVal(cc.c.goReplace(cc.args[0], cc.args[1], cc.args[2], cc.args[3])), nil
 }
 
-// tplSprigReplace lowers `replace old new src`.
+// tplSprigReplace lowers `replace old new src`: strings.Replace(src, old,
+// new, -1).
 func tplSprigReplace(cc callCtx) (tplVal, error) {
-	return replaceAll(cc, cc.arg(2), cc.arg(1), 0)
+	return strVal(cc.c.goReplace(cc.args[2], cc.args[0], cc.args[1], intConst(-1))), nil
 }
 
-// tplTrimCutset lowers strings.Trim / TrimLeft / TrimRight for a constant
-// ASCII cutset. ClickHouse trims bytes, and an ASCII byte never occurs
-// inside a multi-byte UTF-8 sequence, so byte and rune trimming agree.
-func tplTrimCutset(cc callCtx, sIdx, cutIdx int, fn chplan.Fn) (tplVal, error) {
-	s := cc.arg(sIdx)
-	cut, err := cc.constStr(cutIdx, "cutset")
-	if err != nil {
-		return tplVal{}, err
-	}
-	for i := 0; i < len(cut); i++ {
-		if cut[i] >= utf8.RuneSelf {
-			return tplVal{}, cc.c.unsupported(cc.nodes[cutIdx], "a non-ASCII cutset in "+cc.name)
+// goReplace is strings.Replace(s, old, new, n): s itself when old equals
+// new or n is 0; otherwise the first n occurrences of old — all of them
+// for a negative n — replaced, scanning left to right without overlap. An
+// empty old matches before every rune (an invalid byte is one) and at the
+// end.
+func (c *templateCompiler) goReplace(s, old, newV, n tplVal) chplan.Expr {
+	if old.k != nil && old.k.s != "" && n.k != nil {
+		// A fixed, non-empty search string with a fixed count has a
+		// ClickHouse function of its own.
+		switch {
+		case n.k.i == 0 || (newV.k != nil && newV.k.s == old.k.s):
+			return s.use()
+		case n.k.i < 0:
+			return fnCall(chplan.FnReplaceAll, s.use(), old.use(), newV.use())
+		case n.k.i == 1:
+			return fnCall(chplan.FnReplaceOne, s.use(), old.use(), newV.use())
 		}
 	}
-	if cut == "" {
-		return strVal(s), nil
+	return c.let(fnCall(chplan.FnTuple, s.use(), old.use(), newV.use(), n.use()), func(t chplan.Expr) chplan.Expr {
+		get := func(i int64) chplan.Expr { return fnCall(chplan.FnTupleElement, cl(t), &chplan.LitInt{V: i}) }
+		src, from, to, count := func() chplan.Expr { return get(1) }, func() chplan.Expr { return get(2) },
+			func() chplan.Expr { return get(3) }, func() chplan.Expr { return get(4) }
+		return c.let(c.goRuneChunks(src()), func(runes chplan.Expr) chplan.Expr {
+			emptyOld := bin(chplan.OpEq, from(), lit(""))
+			found := fnCall(chplan.FnIf, cl(emptyOld),
+				bin(chplan.OpAdd, fnCall(chplan.FnToInt64, fnCall(chplan.FnLength, cl(runes))), i64(1)),
+				fnCall(chplan.FnToInt64, fnCall(chplan.FnCountSubstrings, src(), from())))
+			return c.let(found, func(m chplan.Expr) chplan.Expr {
+				k := fnCall(chplan.FnIf, bin(chplan.OpOr, bin(chplan.OpLt, count(), i64(0)), bin(chplan.OpLt, cl(m), count())), cl(m), count())
+				return c.let(k, func(k chplan.Expr) chplan.Expr {
+					return fnCall(chplan.FnMultiIf,
+						bin(chplan.OpOr, bin(chplan.OpEq, from(), to()), bin(chplan.OpEq, count(), i64(0))), src(),
+						cl(emptyOld), c.replaceBeforeRunes(cl(runes), to(), cl(k)),
+						c.replaceFirstK(src(), from(), to(), cl(k)))
+				})
+			})
+		})
+	})
+}
+
+// replaceBeforeRunes is strings.Replace with an empty search string:
+// newV before each of the first k runes, and at the end when k reaches
+// one past the last rune.
+func (c *templateCompiler) replaceBeforeRunes(runes, newV, k chplan.Expr) chplan.Expr {
+	r, i := c.fresh(), c.fresh()
+	ins := &chplan.Lambda{Params: []string{r, i}, Body: fnCall(chplan.FnIf,
+		bin(chplan.OpLe, &chplan.BareIdent{Name: i}, cl(k)),
+		concatParts([]chplan.Expr{cl(newV), &chplan.BareIdent{Name: r}}),
+		&chplan.BareIdent{Name: r})}
+	return concatParts([]chplan.Expr{
+		fnCall(chplan.FnArrayStringConcat, fnCall(chplan.FnArrayMap, ins, cl(runes), fnCall(chplan.FnArrayEnumerate, cl(runes)))),
+		fnCall(chplan.FnIf, bin(chplan.OpGt, cl(k), fnCall(chplan.FnToInt64, fnCall(chplan.FnLength, runes))), newV, lit("")),
+	})
+}
+
+// replaceFirstK replaces the first k occurrences of a non-empty old in s,
+// k at most the number there are: a fold that carries the text written so
+// far and the text left to scan.
+func (c *templateCompiler) replaceFirstK(s, old, newV, k chplan.Expr) chplan.Expr {
+	acc, i := c.fresh(), c.fresh()
+	done := func() chplan.Expr {
+		return fnCall(chplan.FnTupleElement, &chplan.BareIdent{Name: acc}, &chplan.LitInt{V: 1})
 	}
-	return strVal(fnCall(fn, s, lit(cut))), nil
+	rest := func() chplan.Expr {
+		return fnCall(chplan.FnTupleElement, &chplan.BareIdent{Name: acc}, &chplan.LitInt{V: 2})
+	}
+	at := func() chplan.Expr { return fnCall(chplan.FnStringPosition, rest(), cl(old)) }
+	step := &chplan.Lambda{Params: []string{acc, i}, Body: fnCall(chplan.FnTuple,
+		concatParts([]chplan.Expr{done(), fnCall(chplan.FnSubstring, rest(), i64(1), bin(chplan.OpSub, at(), &chplan.LitInt{V: 1})), cl(newV)}),
+		fnCall(chplan.FnSubstring, rest(), fnCall(chplan.FnGreatest, bin(chplan.OpAdd, at(), fnCall(chplan.FnLength, cl(old))), &chplan.LitInt{V: 1})))}
+	folded := fnCall(chplan.FnArrayFold, step, fnCall(chplan.FnRange, fnCall(chplan.FnToUInt64, fnCall(chplan.FnGreatest, k, i64(0)))),
+		fnCall(chplan.FnTuple, lit(""), s))
+	return c.let(folded, func(t chplan.Expr) chplan.Expr {
+		return concatParts([]chplan.Expr{
+			fnCall(chplan.FnTupleElement, cl(t), &chplan.LitInt{V: 1}),
+			fnCall(chplan.FnTupleElement, cl(t), &chplan.LitInt{V: 2}),
+		})
+	})
+}
+
+// tplTrimCutset lowers strings.Trim / TrimLeft / TrimRight and sprig's
+// trimAll. A fixed ASCII cutset trims bytes, which ClickHouse's trim
+// functions do: an ASCII byte never occurs inside a multi-byte UTF-8
+// sequence. Any other cutset is applied rune by rune ([goTrim]).
+func tplTrimCutset(cc callCtx, sIdx, cutIdx int, fn chplan.Fn) (tplVal, error) {
+	s, cut := cc.args[sIdx], cc.args[cutIdx]
+	if cut.k != nil && isASCII(cut.k.s) {
+		if cut.k.s == "" {
+			return s, nil
+		}
+		return strVal(fnCall(fn, s.use(), cut.use())), nil
+	}
+	return strVal(cc.c.goTrim(s.use(), cut.use(), fn != chplan.FnTrimRight, fn != chplan.FnTrimLeft)), nil
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// goTrim is strings.Trim (left and right), TrimLeft or TrimRight of s by
+// a cutset, rune by rune: the leading (trailing) runes the cutset contains
+// are dropped. A byte the decoder reads as invalid is the rune U+FFFD,
+// which the cutset contains when it holds U+FFFD or any invalid byte of
+// its own (strings.ContainsRune's rule for utf8.RuneError).
+func (c *templateCompiler) goTrim(s, cutset chplan.Expr, left, right bool) chplan.Expr {
+	return c.let(fnCall(chplan.FnTuple, c.goRuneChunks(s), cutset), func(t chplan.Expr) chplan.Expr {
+		runes := func() chplan.Expr { return fnCall(chplan.FnTupleElement, cl(t), &chplan.LitInt{V: 1}) }
+		cut := func() chplan.Expr { return fnCall(chplan.FnTupleElement, cl(t), &chplan.LitInt{V: 2}) }
+		cutHoldsInvalid := bin(chplan.OpOr, notExpr(fnCall(chplan.FnIsValidUTF8, cut())),
+			bin(chplan.OpGt, fnCall(chplan.FnStringPosition, cut(), lit(string(utf8.RuneError))), &chplan.LitInt{V: 0}))
+		r := c.fresh()
+		ref := func() chplan.Expr { return &chplan.BareIdent{Name: r} }
+		isRuneError := bin(chplan.OpOr,
+			chplan.AllOf(bin(chplan.OpEq, fnCall(chplan.FnLength, ref()), &chplan.LitInt{V: 1}),
+				bin(chplan.OpGe, fnCall(chplan.FnReinterpretAsUInt8, ref()), &chplan.LitInt{V: utf8.RuneSelf})),
+			bin(chplan.OpEq, ref(), lit(string(utf8.RuneError))))
+		kept := func() chplan.Expr {
+			return &chplan.Lambda{Params: []string{r}, Body: notExpr(fnCall(chplan.FnIf, cl(isRuneError), cl(cutHoldsInvalid),
+				bin(chplan.OpGt, fnCall(chplan.FnStringPosition, cut(), ref()), &chplan.LitInt{V: 0})))}
+		}
+		first := chplan.Expr(i64(1))
+		if left {
+			first = fnCall(chplan.FnToInt64, fnCall(chplan.FnArrayFirstIndex, kept(), runes()))
+		}
+		last := fnCall(chplan.FnToInt64, fnCall(chplan.FnLength, runes()))
+		if right {
+			last = fnCall(chplan.FnToInt64, fnCall(chplan.FnArrayLastIndex, kept(), runes()))
+		}
+		return c.let(fnCall(chplan.FnTuple, first, last), func(fl chplan.Expr) chplan.Expr {
+			f := func() chplan.Expr { return fnCall(chplan.FnTupleElement, cl(fl), &chplan.LitInt{V: 1}) }
+			l := func() chplan.Expr { return fnCall(chplan.FnTupleElement, cl(fl), &chplan.LitInt{V: 2}) }
+			return fnCall(chplan.FnIf, bin(chplan.OpOr, bin(chplan.OpEq, f(), i64(0)), bin(chplan.OpEq, l(), i64(0))), lit(""),
+				fnCall(chplan.FnArrayStringConcat, fnCall(chplan.FnArraySlice, runes(), fnCall(chplan.FnGreatest, f(), i64(1)),
+					fnCall(chplan.FnGreatest, bin(chplan.OpAdd, bin(chplan.OpSub, l(), f()), i64(1)), i64(0)))))
+		})
+	})
 }
 
 // tplTrimAffix lowers TrimPrefix / TrimSuffix and their sprig forms.
@@ -192,34 +283,29 @@ func tplTrunc(cc callCtx) (tplVal, error) {
 
 // tplAlign lowers alignLeft / alignRight: s fitted to count runes, padded
 // with spaces (after it for alignLeft, before it for alignRight) or cut to
-// its first (alignLeft) or last (alignRight) count runes. Runes are Go's:
-// an invalid UTF-8 byte is one rune, and a cut re-encodes it as U+FFFD,
-// while a padded or untouched s keeps its bytes.
+// its first (alignLeft) or last (alignRight) count runes; a negative count
+// leaves s as it is. Runes are Go's: an invalid UTF-8 byte is one rune, and
+// a cut re-encodes it as U+FFFD, while a padded or untouched s keeps its
+// bytes.
 func tplAlign(cc callCtx, right bool) (tplVal, error) {
-	n, err := cc.constInt(0)
-	if err != nil {
-		return tplVal{}, err
+	n, s := cc.args[0], cc.args[1]
+	text := func() chplan.Expr { return goRuneText(s.use()) }
+	runes := func() chplan.Expr { return fnCall(chplan.FnToInt64, fnCall(chplan.FnLengthUTF8, text())) }
+	pad := func() chplan.Expr {
+		return fnCall(chplan.FnRepeat, lit(" "),
+			fnCall(chplan.FnToUInt64, fnCall(chplan.FnGreatest, bin(chplan.OpSub, n.use(), runes()), i64(0))))
 	}
-	s := cc.arg(1)
-	if n < 0 {
-		return strVal(s), nil
-	}
-	runes := fnCall(chplan.FnLengthUTF8, goRuneText(cl(s)))
-	pad := fnCall(chplan.FnRepeat, lit(" "),
-		fnCall(chplan.FnToUInt64, bin(chplan.OpSub, &chplan.LitInt{V: n}, cl(runes))))
-	padded := concatParts([]chplan.Expr{cl(s), pad})
-	cut := fnCall(chplan.FnSubstringUTF8, goRuneText(cl(s)), &chplan.LitInt{V: 1}, &chplan.LitInt{V: n})
+	padded := concatParts([]chplan.Expr{s.use(), pad()})
+	cut := fnCall(chplan.FnSubstringUTF8, text(), i64(1), fnCall(chplan.FnGreatest, n.use(), i64(0)))
 	if right {
-		padded = concatParts([]chplan.Expr{cl(pad), cl(s)})
+		padded = concatParts([]chplan.Expr{pad(), s.use()})
 		// The last n runes; for n == 0 the empty string.
-		cut = lit("")
-		if n > 0 {
-			cut = fnCall(chplan.FnSubstringUTF8, goRuneText(cl(s)), &chplan.LitInt{V: -n})
-		}
+		cut = fnCall(chplan.FnIf, bin(chplan.OpEq, n.use(), i64(0)), lit(""),
+			fnCall(chplan.FnSubstringUTF8, text(), fnCall(chplan.FnLeast, bin(chplan.OpSub, i64(0), n.use()), i64(-1))))
 	}
 	return strVal(fnCall(chplan.FnMultiIf,
-		bin(chplan.OpEq, cl(runes), &chplan.LitInt{V: n}), s,
-		bin(chplan.OpLt, runes, &chplan.LitInt{V: n}), padded,
+		bin(chplan.OpOr, bin(chplan.OpLt, n.use(), i64(0)), bin(chplan.OpEq, runes(), n.use())), s.use(),
+		bin(chplan.OpLt, runes(), n.use()), padded,
 		cut)), nil
 }
 

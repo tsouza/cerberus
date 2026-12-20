@@ -49,6 +49,7 @@ var fnResolutions = map[chplan.Fn]fnResolution{
 	chplan.FnArrayFill:              {Name: "arrayFill"},
 	chplan.FnArrayFilter:            {Name: "arrayFilter"},
 	chplan.FnArrayFirstIndex:        {Name: "arrayFirstIndex"},
+	chplan.FnArrayLastIndex:         {Name: "arrayLastIndex"},
 	chplan.FnArrayFlatten:           {Name: "arrayFlatten"},
 	chplan.FnArrayFold:              {Name: "arrayFold"},
 	chplan.FnArrayJoin:              {Name: "arrayJoin"},

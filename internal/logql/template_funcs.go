@@ -571,7 +571,7 @@ func tplRegexReplace(cc callCtx, literal bool) (tplVal, error) {
 	}
 	chRepl := strings.ReplaceAll(repl, `\`, `\\`)
 	if !literal {
-		chRepl, err = goExpandToClickHouse(re, repl)
+		pattern, chRepl, err = goExpandToClickHouse(re, pattern, repl)
 		if err != nil {
 			return tplVal{}, cc.c.unsupported(cc.nodes[2], err.Error())
 		}
@@ -584,29 +584,77 @@ func tplRegexReplace(cc callCtx, literal bool) (tplVal, error) {
 // `\n`, `$$` as `$`, a `$` that starts no reference as itself, and every
 // literal backslash doubled. A reference to a group that does not exist
 // expands to nothing, as it does in Go.
-func goExpandToClickHouse(re *regexp.Regexp, tmpl string) (string, error) {
+//
+// ClickHouse references groups 0 to 9 only. When the template references
+// a higher group, the pattern is rewritten with every group it does not
+// reference made non-capturing — which changes no match — so the groups
+// it does reference renumber from 1; at most nine distinct groups can be
+// referenced that way.
+func goExpandToClickHouse(re *regexp.Regexp, pattern, tmpl string) (string, string, error) {
+	refs := goReplacementRefs(re, tmpl)
+	renumber := map[int]int{}
+	for _, r := range refs {
+		if r.group > maxReplacementGroup {
+			var err error
+			pattern, renumber, err = renumberReferencedGroups(pattern, refs)
+			if err != nil {
+				return "", "", err
+			}
+			break
+		}
+	}
 	var out strings.Builder
+	for _, r := range refs {
+		out.WriteString(r.text)
+		switch {
+		case r.group < 0:
+		case r.group == 0 || len(renumber) == 0:
+			out.WriteString(`\` + strconv.Itoa(r.group))
+		default:
+			out.WriteString(`\` + strconv.Itoa(renumber[r.group]))
+		}
+	}
+	return pattern, out.String(), nil
+}
+
+// goReplacementRef is one piece of a Go replacement template: literal
+// text already in ClickHouse's escaping, then the group it references
+// (-1 for none).
+type goReplacementRef struct {
+	text  string
+	group int
+}
+
+// goReplacementRefs splits a Go replacement template, by
+// regexp.Regexp.Expand's rules, into literal text and group references.
+func goReplacementRefs(re *regexp.Regexp, tmpl string) []goReplacementRef {
+	var out []goReplacementRef
+	var text strings.Builder
+	emit := func(group int) {
+		out = append(out, goReplacementRef{text: text.String(), group: group})
+		text.Reset()
+	}
 	for len(tmpl) > 0 {
 		i := strings.IndexAny(tmpl, `$\`)
 		if i < 0 {
-			out.WriteString(tmpl)
+			text.WriteString(tmpl)
 			break
 		}
-		out.WriteString(tmpl[:i])
+		text.WriteString(tmpl[:i])
 		if tmpl[i] == '\\' {
-			out.WriteString(`\\`)
+			text.WriteString(`\\`)
 			tmpl = tmpl[i+1:]
 			continue
 		}
 		tmpl = tmpl[i:]
 		if len(tmpl) > 1 && tmpl[1] == '$' {
-			out.WriteByte('$')
+			text.WriteByte('$')
 			tmpl = tmpl[2:]
 			continue
 		}
 		name, rest, ok := extractGoGroupRef(tmpl)
 		if !ok {
-			out.WriteByte('$')
+			text.WriteByte('$')
 			tmpl = tmpl[1:]
 			continue
 		}
@@ -620,12 +668,47 @@ func goExpandToClickHouse(re *regexp.Regexp, tmpl string) (string, error) {
 		if idx < 0 || idx > re.NumSubexp() {
 			continue
 		}
-		if idx > maxReplacementGroup {
-			return "", fmt.Errorf("a replacement referencing group %d", idx)
-		}
-		out.WriteString(`\` + strconv.Itoa(idx))
+		emit(idx)
 	}
-	return out.String(), nil
+	emit(-1)
+	return out
+}
+
+// renumberReferencedGroups rewrites pattern with every capturing group
+// refs does not reference made non-capturing, and returns each referenced
+// group's new number.
+func renumberReferencedGroups(pattern string, refs []goReplacementRef) (string, map[int]int, error) {
+	parsed, err := syntax.Parse(pattern, syntax.Perl)
+	if err != nil {
+		return "", nil, err
+	}
+	keep := map[int]bool{}
+	for _, r := range refs {
+		if r.group > 0 {
+			keep[r.group] = true
+		}
+	}
+	if len(keep) > maxReplacementGroup {
+		return "", nil, fmt.Errorf("a replacement referencing more than %d groups", maxReplacementGroup)
+	}
+	renumber := map[int]int{}
+	var walk func(*syntax.Regexp)
+	walk = func(n *syntax.Regexp) {
+		if n.Op == syntax.OpCapture {
+			if keep[n.Cap] {
+				renumber[n.Cap] = len(renumber) + 1
+				n.Cap = renumber[n.Cap]
+			} else {
+				// A group's own text, without the capture.
+				n.Op, n.Cap, n.Name = syntax.OpConcat, 0, ""
+			}
+		}
+		for _, sub := range n.Sub {
+			walk(sub)
+		}
+	}
+	walk(parsed)
+	return parsed.String(), renumber, nil
 }
 
 // extractGoGroupRef reads the `$name` or `${name}` at the start of s, by
