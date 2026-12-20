@@ -41,7 +41,7 @@ type templateOracleRow struct {
 
 var templateOracleRows = []templateOracleRow{
 	{
-		labels: map[string]string{
+		labels: map[string]string{"date": "2024-01-15 14:05:09.123 +0200 PST",
 			"app": "api", "level": "error", "path": "/a/b/c", "num": "42", "empty": "", "size": "1.5 KiB", "dur": "1h2m3.5s",
 			"spaces": " \t pad me  \n", "unicode": "Ünïcödé ΣΑΣ straße", "nl": "x\ny", "invalid": "a\xffb\xc3",
 		},
@@ -49,22 +49,22 @@ var templateOracleRows = []templateOracleRow{
 		ts:   time.Date(2024, 1, 15, 14, 5, 9, 123_450_000, time.UTC).UnixNano(),
 	},
 	{
-		labels: map[string]string{"app": "web-frontend", "level": "info", "path": "relative", "num": "-7", "size": "5,000 kb", "dur": "-5x"},
+		labels: map[string]string{"date": "2023-02-29", "app": "web-frontend", "level": "info", "path": "relative", "num": "-7", "size": "5,000 kb", "dur": "-5x"},
 		line:   "\x1b[31mred\x1b[0m line\nsecond",
 		ts:     time.Date(2023, 12, 3, 0, 0, 0, 0, time.UTC).UnixNano(),
 	},
 	{
-		labels: map[string]string{"app": "x", "level": "warn", "size": "abc", "dur": "5"},
+		labels: map[string]string{"date": "Jan  2 15:04:05 2006", "app": "x", "level": "warn", "size": "abc", "dur": "5"},
 		line:   "",
 		ts:     time.Date(2025, 7, 4, 23, 59, 59, 999_999_999, time.UTC).UnixNano(),
 	},
 	{
-		labels: map[string]string{"app": "ab", "path": "//", "unicode": "日本語テキスト", "size": "5 zz", "dur": "5µs"},
+		labels: map[string]string{"date": "2024-366", "app": "ab", "path": "//", "unicode": "日本語テキスト", "size": "5 zz", "dur": "5µs"},
 		line:   "a/b a/b",
 		ts:     time.Date(2022, 2, 28, 12, 30, 1, 7_000, time.UTC).UnixNano(),
 	},
 	{
-		labels: map[string]string{
+		labels: map[string]string{"date": "15/Jan/2024:10:11:12 -0700",
 			"app": "hello wORLD-foo_bar ǆx ﬁx 3d", "num": "3.5", "b64": "aGVsbG8=", "url": "a%20b+c%C3%A9",
 			"hex": "0x1F", "bin": "0b101", "oct": "017", "big": "9223372036854775808", "f": "1e3",
 			"size": "99999999999 EiB", "dur": "1é",
@@ -73,7 +73,7 @@ var templateOracleRows = []templateOracleRow{
 		ts:   time.Date(1969, 12, 31, 23, 59, 58, 500_000_000, time.UTC).UnixNano(),
 	},
 	{
-		labels: map[string]string{
+		labels: map[string]string{"date": "2020-02-30",
 			"app": "\xff\t", "num": "-9223372036854775808", "b64": "aGVs\nbG8", "url": "%zz", "hex": "1_000",
 			"bin": "+5", "oct": "0o17", "big": "-.5e2", "f": "inf", "size": "12345678901234567890", "dur": "\"x\\", "unicode": "a\u0085b\u00adc\U0001F600\x7f\x00",
 		},
@@ -81,7 +81,7 @@ var templateOracleRows = []templateOracleRow{
 		ts:   time.Date(2020, 6, 1, 0, 0, 0, 0, time.UTC).UnixNano(),
 	},
 	{
-		labels: map[string]string{
+		labels: map[string]string{"date": "12:30 PM GMT+3",
 			"app": "Ab", "num": "abc", "b64": "YQ==x", "url": "%4", "hex": "0x_1p4", "bin": "1__0", "oct": "1.",
 			"big": "0x1.8p1", "f": "-0", "invalid": "\xc3(", "path": "Y===",
 		},
@@ -89,7 +89,7 @@ var templateOracleRows = []templateOracleRow{
 		ts:   time.Date(2021, 3, 4, 5, 6, 7, 0, time.UTC).UnixNano(),
 	},
 	{
-		labels: map[string]string{
+		labels: map[string]string{"date": "2024-02-29T23:59:59.999999999Z",
 			"app": "", "num": "1e400", "b64": "YQ=\n=", "url": "a%e9%", "hex": "0X10", "bin": "0b", "oct": ".5",
 			"big": "18446744073709551616", "f": "NaN", "path": "!!",
 		},
@@ -243,6 +243,13 @@ var templateOracleSupported = []string{
 	`{{ eq (len .app) (add 1 2) }} {{ eq (count "a" .app) 1 }}`,
 	`{{ printf "%v %v" 1.5 (float64 .num) }}`,
 	`{{ bytes .size }}`,
+	`{{ toDate "2006-01-02 15:04:05.000 -0700 MST" .date }}|{{ toDate "2006-01-02" .date }}|{{ toDate "Jan _2 15:04:05 2006" .date }}`,
+	`{{ (toDate "2006-002" .date).GoString }}|{{ toDate "02/Jan/2006:15:04:05 -0700" .date }}|{{ toDate "3:04 PM MST" .date }}|{{ toDate "2006-01-02T15:04:05.999999999Z07:00" .date }}`,
+	`{{ toDateInZone "2006-01-02" "UTC" .date }}|{{ (toDateInZone "2006-01-02" "Local" .date).GoString }}|{{ toDateInZone "2006-01-02 15:04" "Nowhere/Zone" .date }}|{{ toDateInZone "2006-01-02T15:04:05Z07:00" "" .date }}`,
+	`{{ toDate "2006-01-02" "2024-02-29" }}|{{ toDate "06-1-2" "24-2-3" }}|{{ toDate "Monday, January 2, 2006 3:04:05pm" "Friday, March 1, 2024 9:07:30am" }}|{{ toDate "2006-01-02 15:04:05" "2024-01-02 15:04:05.123456789123" }}`,
+	`{{ toDate "2006 MST" "2024 GMT-03" }}|{{ toDate "2006 MST" "2024 ChST" }}|{{ toDate "2006 -07:00:00" "2024 -00:00:01" }}|{{ toDate "2006 .000" "2024 ,+12" }}|{{ toDate "2006__2" "2024 60" }}|{{ toDate "2006 MST" "2024 WITA" }}|{{ toDate "15 PM" "12 AM" }}`,
+	`{{ unixEpoch (toDate "2006-01-02 -0700" "2024-01-02 +0530") }}|{{ date "2006-01-02 15:04 MST" (toDate "2006-01-02 15:04 -0700" "2024-01-02 10:00 +0530") }}|{{ (toDate "2006 Z07" "2024 -03").GoString }}|{{ toDate "2006-01-02  15" "2024-01-02 15" }}|{{ toDate "2006-01-02 15" "2024-01-0215" }}`,
+	`{{ (toDate "2006-01-02" .date).Year }}|{{ (toDate "2006-01-02 -0700" "2024-03-04 -0130").Hour }}|{{ eq (toDate "2006" "2024") (toDate "2006" "2024") }}`,
 	`{{ with __timestamp__ }}{{ .Year }}-{{ .Month }}-{{ .Day }} {{ .Hour }}:{{ .Minute }}:{{ .Second }}.{{ .Nanosecond }} {{ .YearDay }} {{ .Weekday }} {{ .Unix }} {{ .UnixMilli }} {{ .UnixMicro }} {{ .UnixNano }}{{ end }}`,
 	`{{ (__timestamp__).Format "2006-01-02T15:04:05Z07:00 MST" }}|{{ $t := __timestamp__ }}{{ $t.String }}|{{ $t.GoString }}|{{ $t.IsZero }}|{{ $t.IsDST }}|{{ $t.UTC }}|{{ $t.UTC.GoString }}|{{ $t.Local.GoString }}`,
 	`{{ $t := __timestamp__ }}{{ $u := unixToTime "1700000000" }}{{ $t.Before $u }} {{ $t.After $u }} {{ $t.Equal $u }} {{ $t.Compare $u }} {{ $t.Equal $t }} {{ $u.Compare $t }}`,
@@ -324,6 +331,8 @@ var templateOracleRefused = []string{
 	`{{ fromJson .x }}`,
 	`{{ now }}`,
 	`{{ addf 1 2 }}`,
+	`{{ toDateInZone "2006" "America/New_York" .x }}`,
+	`{{ eq (toDate "2006 MST" .x) (toDate "2006 MST" .x) }}`,
 	`{{ (__timestamp__).Sub __timestamp__ }}`,
 	`{{ (__timestamp__).Location }}`,
 	`{{ default nil .app }}`,

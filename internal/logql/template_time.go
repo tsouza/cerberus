@@ -186,10 +186,10 @@ func (c *templateCompiler) daysFromCivilJan1(year chplan.Expr) chplan.Expr {
 }
 
 // goTimeChunk is one element of a Go time layout: literal text, or a
-// layout element and its rendering of the civil fields.
+// layout element.
 type goTimeChunk struct {
 	literal string
-	render  func(t civilTime) chplan.Expr
+	std     *goStd
 }
 
 // goTimeLayout lowers t formatted with the Go time layout to a ClickHouse
@@ -203,11 +203,11 @@ func (c *templateCompiler) goTimeLayout(layout string, t chplan.Expr) (chplan.Ex
 	return c.civil(t, func(ct civilTime) chplan.Expr {
 		parts := make([]chplan.Expr, 0, len(chunks))
 		for _, ch := range chunks {
-			if ch.render == nil {
+			if ch.std == nil {
 				parts = append(parts, lit(ch.literal))
 				continue
 			}
-			parts = append(parts, ch.render(ct))
+			parts = append(parts, ch.std.render(ct))
 		}
 		return concatParts(parts)
 	}), nil
@@ -308,7 +308,7 @@ func splitGoTimeLayout(layout string) ([]goTimeChunk, error) {
 	}
 	for i := 0; i < len(layout); {
 		rest := layout[i:]
-		n, render, err := goTimeElement(layout, i)
+		n, std, err := goTimeElement(layout, i)
 		if err != nil {
 			return nil, err
 		}
@@ -317,14 +317,14 @@ func splitGoTimeLayout(layout string) ([]goTimeChunk, error) {
 			i++
 			continue
 		}
-		if render == nil {
+		if std.render == nil {
 			// `_2006`: a literal underscore before the year.
 			lit.WriteByte('_')
 			i++
 			continue
 		}
 		flush()
-		out = append(out, goTimeChunk{render: render})
+		out = append(out, goTimeChunk{std: &std})
 		i += n
 	}
 	flush()
@@ -406,74 +406,90 @@ func getYear2(t civilTime) chplan.Expr { return posMod(cl(t.year), twoDigitYear)
 // zeroPaddedElements are the two-digit elements `01` to `06`.
 var zeroPaddedElements = [...]func(civilTime) chplan.Expr{getMonth, getDay, hour12, getMinute, getSecond, getYear2}
 
+// goStd is one layout element, as time's nextStdChunk recognises it: the
+// element's text (std) — its zone element or fraction shape for those —
+// and its rendering of a time's civil fields.
+type goStd struct {
+	std    string
+	zone   *goZoneElem
+	digits int
+	trim   bool
+	sep    byte
+	render func(civilTime) chplan.Expr
+}
+
 // goTimeElement reports the layout element starting at layout[i]: its
-// length and renderer, a zero length for literal text, or a renderer of
-// nil with length 1 for the `_` of `_2006`.
-func goTimeElement(layout string, i int) (int, func(civilTime) chplan.Expr, error) {
+// length and element, a zero length for literal text, or an element with
+// no renderer and length 1 for the `_` of `_2006`.
+func goTimeElement(layout string, i int) (int, goStd, error) {
 	rest := layout[i:]
+	el := func(std string, render func(civilTime) chplan.Expr) (int, goStd, error) {
+		return len(std), goStd{std: std, render: render}, nil
+	}
 	switch rest[0] {
 	case 'J':
 		if strings.HasPrefix(rest, "January") {
-			return len("January"), renderName(getMonth, longMonthNames, 1), nil
+			return el("January", renderName(getMonth, longMonthNames, 1))
 		}
 		if strings.HasPrefix(rest, "Jan") && !startsWithLower(rest[3:]) {
-			return len("Jan"), renderName(getMonth, shortNames(longMonthNames), 1), nil
+			return el("Jan", renderName(getMonth, shortNames(longMonthNames), 1))
 		}
 	case 'M':
 		if strings.HasPrefix(rest, "Monday") {
-			return len("Monday"), renderName(getWeekday, longDayNames, 0), nil
+			return el("Monday", renderName(getWeekday, longDayNames, 0))
 		}
 		if strings.HasPrefix(rest, "Mon") && !startsWithLower(rest[3:]) {
-			return len("Mon"), renderName(getWeekday, shortNames(longDayNames), 0), nil
+			return el("Mon", renderName(getWeekday, shortNames(longDayNames), 0))
 		}
 		if strings.HasPrefix(rest, "MST") {
-			return len("MST"), renderZoneName, nil
+			return el("MST", renderZoneName)
 		}
 	case '0':
 		if len(rest) >= 2 && '1' <= rest[1] && rest[1] <= '6' {
-			return 2, field(zeroPaddedElements[rest[1]-'1'], 2, "0"), nil
+			return el(rest[:2], field(zeroPaddedElements[rest[1]-'1'], 2, "0"))
 		}
 		if strings.HasPrefix(rest, "002") {
-			return 3, field(getYday, 3, "0"), nil
+			return el("002", field(getYday, 3, "0"))
 		}
 	case '1':
 		if strings.HasPrefix(rest, "15") {
-			return 2, field(getHour, 2, "0"), nil
+			return el("15", field(getHour, 2, "0"))
 		}
-		return 1, field(getMonth, 0, ""), nil
+		return el("1", field(getMonth, 0, ""))
 	case '2':
 		if strings.HasPrefix(rest, "2006") {
-			return 4, field(getYear, 4, "0"), nil
+			return el("2006", field(getYear, 4, "0"))
 		}
-		return 1, field(getDay, 0, ""), nil
+		return el("2", field(getDay, 0, ""))
 	case '_':
 		if strings.HasPrefix(rest, "_2006") {
-			return 1, nil, nil
+			return 1, goStd{}, nil
 		}
 		if strings.HasPrefix(rest, "_2") {
-			return 2, field(getDay, 2, " "), nil
+			return el("_2", field(getDay, 2, " "))
 		}
 		if strings.HasPrefix(rest, "__2") {
-			return 3, field(getYday, 3, " "), nil
+			return el("__2", field(getYday, 3, " "))
 		}
 	case '3':
-		return 1, field(hour12, 0, ""), nil
+		return el("3", field(hour12, 0, ""))
 	case '4':
-		return 1, field(getMinute, 0, ""), nil
+		return el("4", field(getMinute, 0, ""))
 	case '5':
-		return 1, field(getSecond, 0, ""), nil
+		return el("5", field(getSecond, 0, ""))
 	case 'P':
 		if strings.HasPrefix(rest, "PM") {
-			return 2, meridiem("AM", "PM"), nil
+			return el("PM", meridiem("AM", "PM"))
 		}
 	case 'p':
 		if strings.HasPrefix(rest, "pm") {
-			return 2, meridiem("am", "pm"), nil
+			return el("pm", meridiem("am", "pm"))
 		}
 	case '-', 'Z':
-		for _, z := range zoneElements {
+		for k := range zoneElements {
+			z := &zoneElements[k]
 			if strings.HasPrefix(rest, z.elem) {
-				return len(z.elem), renderZone(z), nil
+				return len(z.elem), goStd{std: z.elem, zone: z, render: renderZone(*z)}, nil
 			}
 		}
 	case '.', ',':
@@ -486,13 +502,16 @@ func goTimeElement(layout string, i int) (int, func(civilTime) chplan.Expr, erro
 			if !isDigitAt(rest, j) {
 				digits := j - 1
 				if digits > goFracDigits {
-					return 0, nil, fmt.Errorf("a %d-digit fractional second", digits)
+					return 0, goStd{}, fmt.Errorf("a %d-digit fractional second", digits)
 				}
-				return j, renderFraction(digits, ch == '9', string(rest[0])), nil
+				return j, goStd{
+					std: rest[:j], digits: digits, trim: ch == '9', sep: rest[0],
+					render: renderFraction(digits, ch == '9', string(rest[0])),
+				}, nil
 			}
 		}
 	}
-	return 0, nil, nil
+	return 0, goStd{}, nil
 }
 
 func meridiem(am, pm string) func(civilTime) chplan.Expr {

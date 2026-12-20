@@ -105,6 +105,8 @@ func init() {
 		"unixEpochNanos":   func(cc callCtx) (tplVal, error) { return tplEpoch(cc, 1) },
 		"date":             tplDate,
 		"unixToTime":       tplUnixToTime,
+		"toDate":           tplToDate,
+		"toDateInZone":     tplToDateInZone,
 		"bytes":            tplBytes,
 		"duration":         tplDuration,
 		"duration_seconds": tplDuration,
