@@ -3,6 +3,7 @@ package chsql
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 )
@@ -180,13 +181,8 @@ func hqLet(bindings []hqBinding, body Frag) Frag {
 // bind renders body, a kernel's answer over the prepared row, inside the
 // bindings every kernel shares, named on the helper set body is given: a
 // computed phi or computed fraction bounds, which may be scalar subqueries
-// a lambda body cannot hold (firstIndexWhere), and for a quantile the
-// coalesced ladder repaired by ensureMonotonicAndIgnoreSmallDeltas
-// (hqMonotonicRepair). A fraction reads the coalesced ladder unrepaired, as
-// BucketFraction does. The observations, the top rung of that ladder, are
-// bound inside them: a lambda that reads the ladder's top rung captures the
-// whole ladder, which ClickHouse copies once per element the lambda maps,
-// where the bound total is one number per row.
+// a lambda body cannot hold (firstIndexWhere). With neither, body is
+// returned as it is.
 func (p hqClassicPrepared) bind(h *chplan.HistogramQuantile, helpers hqClassicHelperColumns, body func(hqClassicHelperColumns) Frag) Frag {
 	var bindings []hqBinding
 	if h.PhiExpr != nil {
@@ -208,14 +204,8 @@ func (p hqClassicPrepared) bind(h *chplan.HistogramQuantile, helpers hqClassicHe
 				*bound.name = bound.param
 			}
 		}
-		helpers.cum = helpers.ladder
-	} else {
-		bindings = append(bindings, hqBinding{hqClassicCumColumn, hqMonotonicRepair(Col(helpers.ladder))})
-		helpers.cum = hqClassicCumColumn
 	}
-	observations := newHQClassicWriters(h, helpers).observations()
-	helpers.observations = hqClassicObservationsColumn
-	return hqLet(bindings, hqLet([]hqBinding{{hqClassicObservationsColumn, observations}}, body(helpers)))
+	return hqLet(bindings, body(helpers))
 }
 
 // classicLadderStages resolves h's bucket columns off its input and stages
@@ -226,8 +216,8 @@ func (p hqClassicPrepared) bind(h *chplan.HistogramQuantile, helpers hqClassicHe
 // the prepared rows, h with its bucket columns resolved to the prepared
 // copies, and the helper set naming the prepared columns.
 //
-// The preparation is one derived query over the input, following
-// BucketQuantile (promql/quantile.go) in order:
+// The preparation follows BucketQuantile (promql/quantile.go) in order. One
+// derived query over the input prepares the coalesced ladder:
 //
 //  1. the input's two bucket arrays, read back off an ARRAY JOIN of a
 //     singleton tuple of them, under their own names
@@ -235,6 +225,12 @@ func (p hqClassicPrepared) bind(h *chplan.HistogramQuantile, helpers hqClassicHe
 //  2. the coalescing keep mask over the bounds and the Float64 cast of the
 //     counts;
 //  3. the coalesced bounds and the coalesced cumulative ladder.
+//
+// For a quantile a second derived query repairs that ladder with
+// ensureMonotonicAndIgnoreSmallDeltas (hqMonotonicRepair); a fraction reads
+// it unrepaired, as BucketFraction does. Every kernel reads the repaired
+// ladder (or the coalesced one) as hqClassicHelperColumns.cum, and the
+// observations, its top rung, as a subscript of it.
 //
 // The ARRAY JOIN makes the input an execution boundary: everything above it
 // reads the two arrays as values computed once beneath it. Without it
@@ -245,8 +241,11 @@ func (p hqClassicPrepared) bind(h *chplan.HistogramQuantile, helpers hqClassicHe
 // input column is replicated by it, which keeps a range result's
 // series-order sort from holding the label map off a tuple.
 //
-// Each kernel binds the repaired ladder and its own quantities over these
-// columns (hqClassicPrepared.bind, hqLet) in one derived query above it.
+// The ladder is repaired in a derived query of its own because the repair
+// reads it dozens of times: an alias of the same SELECT is analysed again at
+// every read. Each kernel computes its answer over the repaired ladder in
+// one derived query above it, binding what it reads more than once
+// (hqLet).
 func (e *emitter) classicLadderStages(owner string, h *chplan.HistogramQuantile) (hqClassicPrepared, *chplan.HistogramQuantile, hqClassicHelperColumns, error) {
 	if h.Input == nil {
 		return hqClassicPrepared{}, nil, hqClassicHelperColumns{}, fmt.Errorf("%w: %s.Input is nil", ErrUnsupported, owner)
@@ -269,28 +268,46 @@ func (e *emitter) classicLadderStages(owner string, h *chplan.HistogramQuantile)
 	h = &resolved
 
 	prepared := hqClassicPrepared{}
-	query := NewQuery()
+	coalesced := NewQuery()
 	for _, column := range h.Input.RowType().Columns {
 		if column.Name == counts || column.Name == bounds {
 			continue
 		}
 		prepared.carried = append(prepared.carried, column.Name)
-		query.Select(Col(column.Name))
+		coalesced.Select(Col(column.Name))
 	}
 	stage := func(at int) Frag { return TupleIndex(Col(hqClassicStageColumn), at) }
-	query.Select(
+	coalesced.Select(
 		As(Call("arrayJoin", Array(Call("tuple", Col(counts), Col(bounds)))), hqClassicStageColumn),
 		As(stage(1), hqClassicCountsColumn),
 		As(stage(2), hqClassicExplicitBoundsCol),
 	)
 
 	raw := newHQClassicWriters(h, hqClassicHelperColumns{})
-	query.Select(As(raw.keptBoundMask(), hqClassicKeptMaskColumn), As(raw.buckets(), hqClassicBucketsColumn))
+	coalesced.Select(As(raw.keptBoundMask(), hqClassicKeptMaskColumn), As(raw.buckets(), hqClassicBucketsColumn))
 	helpers := hqClassicHelperColumns{keptMask: hqClassicKeptMaskColumn, buckets: hqClassicBucketsColumn}
 	coalescing := newHQClassicWriters(h, helpers)
-	query.Select(As(coalescing.bounds(), hqClassicBoundsColumn), As(coalescing.ladder(), hqClassicLadderColumn))
+	coalesced.Select(As(coalescing.bounds(), hqClassicBoundsColumn), As(coalescing.ladder(), hqClassicLadderColumn))
 	helpers.bounds, helpers.ladder = hqClassicBoundsColumn, hqClassicLadderColumn
-	prepared.query = query.From(sub)
+	coalesced.From(sub)
+	if h.Fraction != nil {
+		helpers.cum = hqClassicLadderColumn
+		prepared.query = coalesced
+		return prepared, h, helpers, nil
+	}
+
+	// The repair stage carries only what the kernels read past it: the
+	// input's own columns, the bucket arrays' lengths' operands and the
+	// coalesced bounds. The keep mask, the unrepaired ladder and the
+	// boundary's tuple are spent by then; carrying them would only copy
+	// their arrays.
+	repaired := NewQuery()
+	for _, column := range append(slices.Clone(prepared.carried), hqClassicExplicitBoundsCol, hqClassicBucketsColumn, hqClassicBoundsColumn) {
+		repaired.Select(Col(column))
+	}
+	repaired.Select(As(hqMonotonicRepair(Col(hqClassicLadderColumn)), hqClassicCumColumn)).From(Subquery(coalesced))
+	helpers.cum = hqClassicCumColumn
+	prepared.query = repaired
 	return prepared, h, helpers, nil
 }
 
@@ -712,7 +729,15 @@ func newHQClassicWriters(h *chplan.HistogramQuantile, helpers hqClassicHelperCol
 // rebound as a lambda parameter first, as firstIndexWhere explains.
 func (w hqClassicWriters) rankSearch() Frag {
 	if !w.signed {
-		return w.firstIndexWhere(w.cum(), w.target(), Gte)
+		// The target reads the ladder's top rung; bound as a parameter, the
+		// scan's predicate captures one number per row, not the ladder,
+		// which ClickHouse would copy once per rung the scan maps.
+		if w.computed {
+			return w.firstIndexWhere(w.cum(), w.target(), Gte)
+		}
+		const elemParam, targetParam = "c", "_cerb_hqc_target"
+		scan := Call("arrayFirstIndex", Lambda1(elemParam, Gte(BareIdent(elemParam), BareIdent(targetParam))), w.cum())
+		return hqLet([]hqBinding{{targetParam, w.target()}}, scan)
 	}
 	const accParam, stepParam, targetParam = "_cerb_hqc_search", "_cerb_hqc_step", "_cerb_hqc_rank"
 	searched := func() Frag {
@@ -938,7 +963,7 @@ func hqMonotonicRepairUnsettled(ladder, runningMax Frag) Frag {
 	const (
 		nearParam, startsParam                    = "_cerb_hqm_near", "_cerb_hqm_starts"
 		valueParam, belowMaxParam, nearRungParam  = "_cerb_hqm_v", "_cerb_hqm_bm", "_cerb_hqm_n"
-		belowRunningMaxParam, flagParam           = "_cerb_hqm_brm", "_cerb_hqm_f"
+		flagParam                                 = "_cerb_hqm_f"
 		chunkParam, maxChunkParam, nearChunkParam = "_cerb_hqm_c", "_cerb_hqm_mc", "_cerb_hqm_nc"
 	)
 	value, belowMax := func() Frag { return BareIdent(valueParam) }, func() Frag { return BareIdent(belowMaxParam) }
@@ -947,27 +972,29 @@ func hqMonotonicRepairUnsettled(ladder, runningMax Frag) Frag {
 	above := func() Frag { return Gt(value(), belowMax()) }
 	anyFlag := func(flags Frag) Frag { return Call("arrayExists", Lambda1(flagParam, BareIdent(flagParam)), flags) }
 	// The running maximum moved one rung up, NaN under the first rung, which
-	// both per-rung maps read.
-	belowRunningMax := Call("arrayPopBack", Call("arrayConcat", Array(verbatim("nan")), runningMax))
-	return letBindFrag(belowRunningMaxParam, belowRunningMax, func(belowRunningMax Frag) Frag {
-		nearRecords := Call("arrayMap", foldLambda(And(above(), hqWithinTolerance(belowMax, value)), valueParam, belowMaxParam), ladder, belowRunningMax)
-		return letBindFrag(nearParam, nearRecords, func(near Frag) Frag {
-			// A chunk starts at every rung above the running maximum by more
-			// than the tolerance: above it, and not a near record.
-			chunkStarts := Call("arrayMap",
-				foldLambda(And(above(), Not(BareIdent(nearRungParam))), valueParam, belowMaxParam, nearRungParam),
-				ladder, belowRunningMax, near)
-			scanned := letBindFrag(startsParam, chunkStarts, func(starts Frag) Frag {
-				chunks := func(arr Frag) Frag {
-					return Call("arraySplit", Lambda2(valueParam, flagParam, BareIdent(flagParam)), arr, starts)
-				}
-				chunk := Call("if", anyFlag(BareIdent(nearChunkParam)), hqMonotonicRepairScan(BareIdent(chunkParam)), BareIdent(maxChunkParam))
-				return Call("arrayFlatten", Call("arrayMap",
-					foldLambda(chunk, chunkParam, maxChunkParam, nearChunkParam),
-					chunks(ladder), chunks(runningMax), chunks(near)))
-			})
-			return Call("if", anyFlag(near), scanned, runningMax)
+	// both per-rung maps read. The chunk starts are only computed for a
+	// ladder holding a near record, so the shift is rendered in each map
+	// rather than bound for every unsettled ladder.
+	belowRunningMax := func() Frag {
+		return Call("arrayPopBack", Call("arrayConcat", Array(verbatim("nan")), runningMax))
+	}
+	nearRecords := Call("arrayMap", foldLambda(And(above(), hqWithinTolerance(belowMax, value)), valueParam, belowMaxParam), ladder, belowRunningMax())
+	return letBindFrag(nearParam, nearRecords, func(near Frag) Frag {
+		// A chunk starts at every rung above the running maximum by more
+		// than the tolerance: above it, and not a near record.
+		chunkStarts := Call("arrayMap",
+			foldLambda(And(above(), Not(BareIdent(nearRungParam))), valueParam, belowMaxParam, nearRungParam),
+			ladder, belowRunningMax(), near)
+		scanned := letBindFrag(startsParam, chunkStarts, func(starts Frag) Frag {
+			chunks := func(arr Frag) Frag {
+				return Call("arraySplit", Lambda2(valueParam, flagParam, BareIdent(flagParam)), arr, starts)
+			}
+			chunk := Call("if", anyFlag(BareIdent(nearChunkParam)), hqMonotonicRepairScan(BareIdent(chunkParam)), BareIdent(maxChunkParam))
+			return Call("arrayFlatten", Call("arrayMap",
+				foldLambda(chunk, chunkParam, maxChunkParam, nearChunkParam),
+				chunks(ladder), chunks(runningMax), chunks(near)))
 		})
+		return Call("if", anyFlag(near), scanned, runningMax)
 	})
 }
 
@@ -993,14 +1020,12 @@ func hqMonotonicRepairScan(chunk Frag) Frag {
 	held := Paren(Or(Lte(rung(), kept()), hqAlmostEqual(kept, rung)))
 	step := If(held, Tuple(kept(), pos(), acc(3)), Tuple(rung(), pos(), Call("arrayPushBack", acc(3), pos())))
 	seed := Tuple(Subscript(chunk, InlineLit(1)), Call("toUInt64", InlineLit(1)), Array(Call("toUInt64", InlineLit(1))))
-	fold := Call("arrayFold", foldLambda(step, accParam, rungParam), Call("arraySlice", chunk, InlineLit(2)), seed)
-	return letBindFrag(keptParam, TupleIndex(fold, 3), func(keptAt Frag) Frag {
-		gaps := Call("arrayPopFront", Call("arrayDifference", Call("arrayPushFront", keptAt, InlineLit(0))))
-		expand := Lambda1(gapParam, Call("arrayPushBack", Call("arrayWithConstant", Sub(BareIdent(gapParam), InlineLit(1)), InlineLit(0)), InlineLit(1)))
-		marks := Call("arrayResize", Call("arrayFlatten", Call("arrayMap", expand, gaps)), Call("length", chunk), InlineLit(0))
-		filled := Call("arrayFill", Lambda2(rungParam, rungAtParam, BareIdent(rungAtParam)), chunk, marks)
-		return Call("arrayMap", Lambda2(rungParam, keptParam, If(Eq(rung(), BareIdent(keptParam)), rung(), BareIdent(keptParam))), chunk, filled)
-	})
+	keptAt := TupleIndex(Call("arrayFold", foldLambda(step, accParam, rungParam), Call("arraySlice", chunk, InlineLit(2)), seed), 3)
+	gaps := Call("arrayPopFront", Call("arrayDifference", Call("arrayPushFront", keptAt, InlineLit(0))))
+	expand := Lambda1(gapParam, Call("arrayPushBack", Call("arrayWithConstant", Sub(BareIdent(gapParam), InlineLit(1)), InlineLit(0)), InlineLit(1)))
+	marks := Call("arrayResize", Call("arrayFlatten", Call("arrayMap", expand, gaps)), Call("length", chunk), InlineLit(0))
+	filled := Call("arrayFill", Lambda2(rungParam, rungAtParam, BareIdent(rungAtParam)), chunk, marks)
+	return Call("arrayMap", Lambda2(rungParam, keptParam, If(Eq(rung(), BareIdent(keptParam)), rung(), BareIdent(keptParam))), chunk, filled)
 }
 
 // hqPrefixMax renders the repair of a ladder holding no near record
