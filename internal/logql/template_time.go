@@ -98,7 +98,11 @@ func renderFraction(digits int, trim bool, sep string) func(chplan.Expr) chplan.
 		// digitsOf builds a fresh tree per use: a plan node is never
 		// aliased into two positions.
 		digitsOf := func() chplan.Expr {
-			nanos := fnCall(chplan.FnModulo, fnCall(chplan.FnToUnixNanos, t), &chplan.LitInt{V: nanosPerSecond})
+			// The fraction counts up from the second's start, before
+			// 1970 too: the modulo is taken into [0, 1s).
+			nanos := fnCall(chplan.FnModulo,
+				bin(chplan.OpAdd, fnCall(chplan.FnModulo, fnCall(chplan.FnToUnixNanos, cl(t)), i64(nanosPerSecond)), i64(nanosPerSecond)),
+				i64(nanosPerSecond))
 			nine := fnCall(chplan.FnLeftPad, fnCall(chplan.FnToString, nanos),
 				fnCall(chplan.FnToUInt64, &chplan.LitInt{V: goFracDigits}), &chplan.LitString{V: "0"})
 			return fnCall(chplan.FnSubstring, nine, &chplan.LitInt{V: 1}, &chplan.LitInt{V: int64(digits)})

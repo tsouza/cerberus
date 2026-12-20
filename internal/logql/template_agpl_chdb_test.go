@@ -17,7 +17,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,6 +62,38 @@ var templateOracleRows = []templateOracleRow{
 		labels: map[string]string{"app": "ab", "path": "//", "unicode": "日本語テキスト"},
 		line:   "a/b a/b",
 		ts:     time.Date(2022, 2, 28, 12, 30, 1, 7_000, time.UTC).UnixNano(),
+	},
+	{
+		labels: map[string]string{
+			"app": "hello wORLD-foo_bar ǆx ﬁx 3d", "num": "3.5", "b64": "aGVsbG8=", "url": "a%20b+c%C3%A9",
+			"hex": "0x1F", "bin": "0b101", "oct": "017", "big": "9223372036854775808", "f": "1e3",
+		},
+		line: "x",
+		ts:   time.Date(1969, 12, 31, 23, 59, 58, 500_000_000, time.UTC).UnixNano(),
+	},
+	{
+		labels: map[string]string{
+			"app": "\xff\t", "num": "-9223372036854775808", "b64": "aGVs\nbG8", "url": "%zz", "hex": "1_000",
+			"bin": "+5", "oct": "0o17", "big": "-.5e2", "f": "inf", "unicode": "a\u0085b\u00adc\U0001F600\x7f\x00",
+		},
+		line: "line\twith\x00ctl",
+		ts:   time.Date(2020, 6, 1, 0, 0, 0, 0, time.UTC).UnixNano(),
+	},
+	{
+		labels: map[string]string{
+			"app": "Ab", "num": "abc", "b64": "YQ==x", "url": "%4", "hex": "0x_1p4", "bin": "1__0", "oct": "1.",
+			"big": "0x1.8p1", "f": "-0", "invalid": "\xc3(", "path": "Y===",
+		},
+		line: "<a href=\"x\">&'=</a>",
+		ts:   time.Date(2021, 3, 4, 5, 6, 7, 0, time.UTC).UnixNano(),
+	},
+	{
+		labels: map[string]string{
+			"app": "", "num": "1e400", "b64": "YQ=\n=", "url": "a%e9%", "hex": "0X10", "bin": "0b", "oct": ".5",
+			"big": "18446744073709551616", "f": "NaN", "path": "!!",
+		},
+		line: "",
+		ts:   time.Date(2024, 2, 29, 23, 0, 0, 1, time.UTC).UnixNano(),
 	},
 }
 
@@ -143,41 +178,131 @@ var templateOracleSupported = []string{
 	`{{ regexReplaceAll "x.y" .nl "Z" }} {{ count "." .nl }}`,
 	`{{ upper .invalid }}|{{ alignLeft 2 .invalid }}|{{ alignRight 9 .invalid }}|{{ len .invalid }}`,
 	`{{ lower "ΣΑΣ İ ß ᾳ" }} {{ upper "ΣΑΣ İ ß ᾳ ﬁ ǅ" }}`,
+	// Execution errors: the row keeps its line and carries the error.
+	`{{ substr 1 9 .app }}`,
+	`{{ substr 0 2 .app }}|{{ substr -1 2 .app }}|{{ substr 1 -1 .app }}|{{ substr 2 99 .app }}`,
+	`{{ substr -1 -2 .app }}`,
+	`{{ substr 5 3 .app }}`,
+	`{{ .app | substr 2 1 }}`,
+	`{{ substr "a" 1 .app }}`,
+	`{{ substr 1 }}`,
+	`{{ ToUpper 1 }}`,
+	`{{ ToUpper (len .app) }}`,
+	`{{ len .app | ToUpper }}`,
+	`{{ .app 1 }}`,
+	`{{ .app.b }}`,
+	`{{ "x" 1 }}`,
+	`{{ add 1 }}x{{ div 4 0 }}`,
+	`{{ div (len .app) (sub (len .path) (len .path)) }}`,
+	`{{ div -9223372036854775808 -1 }} {{ mod -9223372036854775808 -1 }} {{ mod 7 0 }}`,
+	`{{ if eq .level "error" }}{{ div 1 0 }}{{ else }}ok{{ end }}`,
+	`{{ and .missing (substr 1 99 .app) }}|{{ or .app (substr 1 99 .app) }}|{{ or .missing (substr 1 99 .app) }}`,
+	`{{ and (len .app) (len (substr 1 99 .app)) }}`,
+	`{{ eq 1 "a" }}`,
+	`{{ eq .app "api" 1 }}`,
+	`{{ eq 1 }}`,
+	`{{ lt 1 2.5 }}`,
+	`{{ lt true false }}`,
+	`{{ ne .app 1 }}`,
+	`{{ lt __timestamp__ 1 }}`,
+	`{{ call .app }}|{{ .app | call }}`,
+	`{{ len 3 }}`,
+	`{{ repeat -1 "x" }}`,
+	`{{ indent -2 .app }}`,
+	`{{ regexReplaceAll "(" .app "x" }}`,
+	// Strings.
+	`{{ title .app }}|{{ title .unicode }}|{{ title .invalid }}`,
+	`{{ b64dec .b64 }}|{{ b64dec .path }}|{{ b64dec .app }}`,
+	`{{ urlencode .app }}|{{ urlencode .unicode }}|{{ urlencode .invalid }}`,
+	`{{ urldecode .url }}`,
+	`{{ trunc (len .level) .app }}|{{ trunc -2 .app }}|{{ trunc -99 .app }}`,
+	`{{ index .app 0 }}|{{ index .app }}`,
+	`{{ index .app 99 }}`,
+	`{{ index .app (len .app) }}`,
+	`{{ index .app 0 0 }}`,
+	`{{ index .app "a" }}`,
+	`{{ slice .app 1 }}|{{ slice .app 1 2 }}|{{ slice .app }}`,
+	`{{ slice .app 2 1 }}`,
+	`{{ slice .app 1 2 3 }}`,
+	`{{ slice .app 0 99 }}`,
+	`{{ eq (index .app 0) 97 }}`,
+	`{{ html .line }}{{ html __line__ }}|{{ html 1 "<" }}`,
+	`{{ js __line__ }}|{{ js .unicode }}|{{ js .invalid }}|{{ js .app }}`,
+	`{{ urlquery .app " &" }}|{{ urlquery 1 2 }}`,
+	// Numbers.
+	`{{ 1.5 }} {{ 1e3 }} {{ 0x10 }} {{ 'a' }} {{ -0.0 }} {{ 1e21 }} {{ 1e-7 }} {{ 123456.789 }}`,
+	`{{ int .num }}|{{ int .hex }}|{{ int .bin }}|{{ int .oct }}|{{ int .big }}|{{ int .f }}|{{ int .app }}`,
+	`{{ float64 .num }}|{{ float64 .hex }}|{{ float64 .bin }}|{{ float64 .oct }}|{{ float64 .big }}|{{ float64 .f }}|{{ float64 .app }}`,
+	`{{ add .num 1 }}|{{ sub .hex .oct }}|{{ mul .bin 3 }}|{{ max .num .hex }}|{{ min .num .hex 2 }}`,
+	`{{ add 1.9 -1.9 true }}|{{ mul 9223372036854775807 2 }}|{{ add __timestamp__ 1 }}`,
+	`{{ ceil .num }} {{ floor .num }} {{ ceil -0.5 }} {{ floor "x" }}`,
+	`{{ round .num 0 }} {{ round 2.675 2 }} {{ round -2.5 0 }} {{ round 1.25 1 0.6 }}`,
+	`{{ maxf .num 1 }} {{ minf .num 1 }} {{ maxf 0 -0.0 }} {{ minf 0 -0.0 }} {{ maxf .f 1 }}`,
+	`{{ if lt (float64 .num) 4.0 }}lo{{ else }}hi{{ end }} {{ gt 2.5 1.0 }} {{ le .app .level }} {{ ge 1 2 }}`,
+	`{{ eq (len .app) (add 1 2) }} {{ eq (count "a" .app) 1 }}`,
+	`{{ printf "%v %v" 1.5 (float64 .num) }}`,
 }
 
 // templateOracleRefused are templates the lowering must refuse.
 var templateOracleRefused = []string{
 	`{{ . }}`,
-	`{{ .a.b }}`,
 	`{{ range $i, $v := .x }}{{ end }}`,
 	`{{ fromJson .x }}`,
-	`{{ substr 1 2 .x }}`,
-	`{{ title .x }}`,
-	`{{ b64dec .x }}`,
-	`{{ urldecode .x }}`,
-	`{{ bytes .x }}`,
-	`{{ duration .x }}`,
 	`{{ now }}`,
-	`{{ toDate "2006" .x }}`,
-	`{{ unixToTime .x }}`,
-	`{{ add .x 1 }}`,
-	`{{ div 4 0 }}`,
 	`{{ addf 1 2 }}`,
-	`{{ printf "%5s" .x }}`,
-	`{{ printf "%d" .x }}`,
-	`{{ eq .x 1 }}`,
 	`{{ Replace .x "" "y" -1 }}`,
 	`{{ Replace .x .y "z" -1 }}`,
 	`{{ regexReplaceAll "a*" .x "y" }}`,
 	`{{ Trim .x "é" }}`,
 	`{{ $x := 1 }}{{ $x = 2 }}`,
-	`{{ 1.5 }}`,
 	`{{ date "2006" .x }}`,
+	`{{ eq __timestamp__ __timestamp__ }}`,
 }
+
+// templateOracleSettings are the query settings the oracle evaluates
+// under: precise float parsing, ClickHouse's default from 26.7, which is
+// what makes a string parsed as a float64 Go's correctly rounded value.
+const templateOracleSettings = " SETTINGS precise_float_parsing = 1"
 
 func TestTemplateMatchesReferenceLineFormat(t *testing.T) {
 	time.Local = time.UTC
 
+	db := openTemplateOracleDB(t)
+	row := templateOracleRowRefs()
+
+	for _, tmpl := range templateOracleSupported {
+		t.Run(tmpl, func(t *testing.T) {
+			for _, kind := range []templateKind{{name: "line"}, {name: "label", label: "dst"}} {
+				got := renderTemplateRows(t, db, kind, tmpl, row)
+				for idx, r := range templateOracleRows {
+					want := referenceTemplate(t, kind, tmpl, r)
+					if got[idx] != want {
+						t.Errorf("%s row %d:\nclickhouse %+v\nreference  %+v", kind.name, idx, got[idx], want)
+					}
+				}
+			}
+		})
+	}
+
+	for _, tmpl := range templateOracleRefused {
+		t.Run("refused/"+tmpl, func(t *testing.T) {
+			_, _, err := compileTemplate(templateKind{name: "line"}, tmpl, row)
+			var te *TemplateError
+			if !errors.As(err, &te) {
+				t.Fatalf("compile accepted a construct it cannot reproduce (err %v)", err)
+			}
+		})
+	}
+}
+
+// templateOutcome is what a template does to one row: the text it renders
+// when it executes, or the execution error it fails with.
+type templateOutcome struct {
+	value, failure string
+}
+
+func openTemplateOracleDB(t *testing.T) *sql.DB {
+	t.Helper()
 	db, err := sql.Open("chdb", "")
 	if err != nil {
 		t.Fatalf("open chdb: %v", err)
@@ -208,67 +333,152 @@ func TestTemplateMatchesReferenceLineFormat(t *testing.T) {
 			t.Fatalf("seed row %d: %v", i, err)
 		}
 	}
+	return db
+}
 
-	row := templateRow{
+func templateOracleRowRefs() templateRow {
+	return templateRow{
 		field: func(name string) chplan.Expr {
 			return &chplan.MapAccess{Map: &chplan.ColumnRef{Name: "labels"}, Key: &chplan.LitString{V: name}}
 		},
 		line: &chplan.ColumnRef{Name: "line"},
 		ts:   &chplan.ColumnRef{Name: "ts"},
 	}
-
-	for _, tmpl := range templateOracleSupported {
-		t.Run(tmpl, func(t *testing.T) {
-			expr, err := compileTemplate(templateKind{name: "line"}, tmpl, row)
-			if err != nil {
-				t.Fatalf("compile: %v", err)
-			}
-			b := chsql.NewBuilder()
-			if err := b.Expr(expr); err != nil {
-				t.Fatalf("emit: %v", err)
-			}
-			exprSQL, args, err := b.Build()
-			if err != nil {
-				t.Fatalf("build: %v", err)
-			}
-			rows, err := db.Query("SELECT idx, "+exprSQL+" FROM tpl_rows ORDER BY idx", args...)
-			if err != nil {
-				t.Fatalf("query: %v\nsql: %s", err, exprSQL)
-			}
-			defer func() { _ = rows.Close() }()
-			for rows.Next() {
-				var idx int
-				var got string
-				if err := rows.Scan(&idx, &got); err != nil {
-					t.Fatalf("scan: %v", err)
-				}
-				want := referenceLineFormat(t, tmpl, templateOracleRows[idx])
-				if got != want {
-					t.Errorf("row %d: clickhouse %q, reference %q\nsql: %s", idx, got, want, exprSQL)
-				}
-			}
-			if err := rows.Err(); err != nil {
-				t.Fatalf("rows: %v", err)
-			}
-		})
-	}
-
-	for _, tmpl := range templateOracleRefused {
-		t.Run("refused/"+tmpl, func(t *testing.T) {
-			_, err := compileTemplate(templateKind{name: "line"}, tmpl, row)
-			var te *TemplateError
-			if !errors.As(err, &te) {
-				t.Fatalf("compile accepted a construct it cannot reproduce (err %v)", err)
-			}
-		})
-	}
 }
 
-// referenceLineFormat runs the template through the reference engine's
-// own `| line_format` stage over one row.
-func referenceLineFormat(t *testing.T, tmpl string, r templateOracleRow) string {
+// renderTemplateRows evaluates the lowered template over every row.
+func renderTemplateRows(t *testing.T, db *sql.DB, kind templateKind, tmpl string, row templateRow) []templateOutcome {
 	t.Helper()
-	q := fmt.Sprintf("{__oracle__=\"x\"} | line_format `%s`", tmpl)
+	value, failure, err := compileTemplate(kind, tmpl, row)
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	if failure == nil {
+		failure = &chplan.LitString{V: ""}
+	}
+	b := chsql.NewBuilder()
+	if err := b.Expr(value); err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	valueSQL, valueArgs, err := b.Build()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	fb := chsql.NewBuilder()
+	if err := fb.Expr(failure); err != nil {
+		t.Fatalf("emit failure: %v", err)
+	}
+	failureSQL, failureArgs, err := fb.Build()
+	if err != nil {
+		t.Fatalf("build failure: %v", err)
+	}
+	q := inlineOracleArgs(t, "SELECT idx, "+valueSQL+", "+failureSQL+" FROM tpl_rows ORDER BY idx", append(valueArgs, failureArgs...)) +
+		templateOracleSettings
+	rows, err := db.Query(q)
+	if err != nil {
+		t.Fatalf("query: %v\nsql: %s", err, q)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]templateOutcome, len(templateOracleRows))
+	for rows.Next() {
+		var idx int
+		var o templateOutcome
+		if err := rows.Scan(&idx, &o.value, &o.failure); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		if o.failure != "" {
+			o.value = ""
+		}
+		out[idx] = o
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows: %v", err)
+	}
+	return out
+}
+
+// inlineOracleArgs writes each bound argument into the SQL as a
+// ClickHouse literal. The chdb driver's own binding neither escapes a
+// backslash in a string argument nor keeps a `\u` sequence in one as
+// written.
+func inlineOracleArgs(t *testing.T, q string, args []any) string {
+	t.Helper()
+	var b strings.Builder
+	next := 0
+	inQuote := false
+	for i := 0; i < len(q); i++ {
+		ch := q[i]
+		switch {
+		case inQuote && ch == '\\' && i+1 < len(q):
+			b.WriteByte(ch)
+			i++
+			b.WriteByte(q[i])
+			continue
+		case ch == '\'':
+			inQuote = !inQuote
+		case ch == '?' && !inQuote:
+			if next >= len(args) {
+				t.Fatalf("more placeholders than arguments in %s", q)
+			}
+			b.WriteString(oracleLiteral(t, args[next]))
+			next++
+			continue
+		}
+		b.WriteByte(ch)
+	}
+	if next != len(args) {
+		t.Fatalf("%d arguments for %d placeholders", len(args), next)
+	}
+	return b.String()
+}
+
+func oracleLiteral(t *testing.T, v any) string {
+	t.Helper()
+	switch v := v.(type) {
+	case string:
+		var b strings.Builder
+		b.WriteByte('\'')
+		for i := 0; i < len(v); i++ {
+			switch c := v[i]; {
+			case c == '\\' || c == '\'':
+				b.WriteByte('\\')
+				b.WriteByte(c)
+			case c < ' ' || c == 0x7f:
+				fmt.Fprintf(&b, `\x%02X`, c)
+			default:
+				b.WriteByte(c)
+			}
+		}
+		b.WriteByte('\'')
+		return b.String()
+	case bool:
+		return strconv.FormatBool(v)
+	case float64:
+		switch {
+		case math.IsNaN(v):
+			return "nan"
+		case math.IsInf(v, 1):
+			return "inf"
+		case math.IsInf(v, -1):
+			return "-inf"
+		}
+		return "toFloat64('" + strconv.FormatFloat(v, 'g', -1, 64) + "')"
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		return fmt.Sprint(v)
+	}
+	t.Fatalf("argument %v of type %T has no literal", v, v)
+	return ""
+}
+
+// referenceTemplate runs the template through the reference engine's own
+// `| line_format` or `| label_format` stage over one row.
+func referenceTemplate(t *testing.T, kind templateKind, tmpl string, r templateOracleRow) templateOutcome {
+	t.Helper()
+	stage := fmt.Sprintf("line_format `%s`", tmpl)
+	if kind.label != "" {
+		stage = fmt.Sprintf("label_format %s=`%s`", kind.label, tmpl)
+	}
+	q := fmt.Sprintf("{__oracle__=\"x\"} | %s", stage)
 	expr, err := lokisyntax.ParseLogSelector(q, true)
 	if err != nil {
 		t.Fatalf("reference parse %q: %v", q, err)
@@ -287,7 +497,13 @@ func referenceLineFormat(t *testing.T, tmpl string, r templateOracleRow) string 
 		t.Fatalf("reference dropped the row")
 	}
 	if e := res.Labels().Get("__error__"); e != "" {
-		t.Fatalf("reference failed the template: %s %s", e, res.Labels().Get("__error_details__"))
+		if e != templateFormatErr {
+			t.Fatalf("reference failed with %q", e)
+		}
+		return templateOutcome{failure: res.Labels().Get("__error_details__")}
 	}
-	return line
+	if kind.label != "" {
+		return templateOutcome{value: res.Labels().Get(kind.label)}
+	}
+	return templateOutcome{value: line}
 }

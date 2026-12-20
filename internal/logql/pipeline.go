@@ -185,8 +185,17 @@ func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define sta
 		}
 		return out, nil
 	case *syntax.LineFmtExpr:
-		line, err := compileTemplate(templateKind{name: "line"}, st.Value, templateRowOf(row, lc))
-		return stageResult{line: line}, err
+		line, failure, err := compileTemplate(templateKind{name: "line"}, st.Value, templateRowOf(row, lc))
+		if err != nil || failure == nil {
+			return stageResult{line: line}, err
+		}
+		// A row the template fails for keeps its line and carries the
+		// error.
+		failure = define("tplerr", failure)
+		return stageResult{
+			line:   fnCall(chplan.FnIf, templateSucceeded(failure), line, chplan.CloneExpr(row.line)),
+			labels: fnCall(chplan.FnMapUpdate, chplan.CloneExpr(row.labels), templateFailureLabels(failure)),
+		}, nil
 	case *syntax.DecolorizeExpr:
 		return stageResult{line: decolorizeExpr(row.line)}, nil
 	case *syntax.LabelFmtExpr:
@@ -380,12 +389,21 @@ func lowerLabelFormat(formats []syntax.LabelFmt, row pipelineRow, lc lowerCtx, d
 				snap := cur
 				snapshot = &snap
 			}
-			value, err := compileTemplate(templateKind{name: "label", label: f.Name}, f.Value, templateRowOf(*snapshot, lc))
+			value, failure, err := compileTemplate(templateKind{name: "label", label: f.Name}, f.Value, templateRowOf(*snapshot, lc))
 			if err != nil {
 				return stageResult{}, err
 			}
-			cur.labels = fnCall(chplan.FnMapUpdate, chplan.CloneExpr(cur.labels), fnCall(chplan.FnMap, &chplan.LitString{V: f.Name}, value))
+			set := fnCall(chplan.FnMap, &chplan.LitString{V: f.Name}, value)
 			drop = keyIsLabel(f.Name)
+			if failure != nil {
+				// A row the template fails for leaves the label unset
+				// and carries the error.
+				failure = define(fmt.Sprintf("fmt%d_err", defined), failure)
+				defined++
+				set = fnCall(chplan.FnIf, templateSucceeded(failure), set, templateFailureLabels(failure))
+				drop = chplan.AllOf(templateSucceeded(failure), drop)
+			}
+			cur.labels = fnCall(chplan.FnMapUpdate, chplan.CloneExpr(cur.labels), set)
 		}
 		if cur.s.AttributesColumn != "" {
 			removed = orExpr(removed, drop)
@@ -401,6 +419,28 @@ func lowerLabelFormat(formats []syntax.LabelFmt, row pipelineRow, lc lowerCtx, d
 	}
 	return out, nil
 }
+
+// templateSucceeded is the predicate that a template's failure text (see
+// [compileTemplate]) reports no error.
+func templateSucceeded(failure chplan.Expr) chplan.Expr {
+	return &chplan.Binary{Op: chplan.OpEq, Left: chplan.CloneExpr(failure), Right: &chplan.LitString{V: ""}}
+}
+
+// templateFailureLabels is what the reference writes when a template
+// fails for a row: `__error__` set to TemplateFormatErr and
+// `__error_details__` to the execution error, nothing when the template
+// succeeds.
+func templateFailureLabels(failure chplan.Expr) chplan.Expr {
+	return fnCall(chplan.FnIf, templateSucceeded(failure),
+		fnCall(chplan.FnMap),
+		fnCall(chplan.FnMap,
+			&chplan.LitString{V: syntax.ErrorLabel}, &chplan.LitString{V: templateFormatErr},
+			&chplan.LitString{V: syntax.ErrorDetailsLabel}, chplan.CloneExpr(failure)))
+}
+
+// templateFormatErr is the `__error__` value of a row a template fails
+// for.
+const templateFormatErr = "TemplateFormatErr"
 
 // validateLabelFormats applies the reference's rules for one
 // `| label_format` stage: `__error__` cannot be a destination, and no
