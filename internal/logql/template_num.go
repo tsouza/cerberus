@@ -51,7 +51,7 @@ func goFloatToInt64(f chplan.Expr) chplan.Expr {
 // and anything else (a time.Time) as 0.
 func (c *templateCompiler) castInt64(v tplVal) chplan.Expr {
 	switch v.typ {
-	case tplInt, tplInt64:
+	case tplInt, tplInt64, tplMonth, tplWeekday:
 		return v.use()
 	case tplUint8:
 		return fnCall(chplan.FnToInt64, v.use())
@@ -72,7 +72,7 @@ func (c *templateCompiler) castFloat64(v tplVal) chplan.Expr {
 	switch v.typ {
 	case tplFloat:
 		return v.use()
-	case tplInt, tplInt64, tplUint8:
+	case tplInt, tplInt64, tplUint8, tplMonth, tplWeekday:
 		return fnCall(chplan.FnToFloat64, v.use())
 	case tplBool:
 		return fnCall(chplan.FnIf, v.use(), &chplan.LitFloat{V: 1}, &chplan.LitFloat{V: 0})

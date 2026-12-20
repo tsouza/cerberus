@@ -116,6 +116,10 @@ const (
 	tplUint8
 	tplFloat
 	tplTime
+	// tplMonth / tplWeekday are time.Month and time.Weekday, which a
+	// time's methods return: integers that print their names.
+	tplMonth
+	tplWeekday
 	// tplNil is the untyped nil a `nil` argument passes to an
 	// `interface{}` parameter.
 	tplNil
@@ -138,12 +142,18 @@ func (t tplType) String() string {
 		return "time.Time"
 	case tplNil:
 		return "<nil>"
+	case tplMonth:
+		return "time.Month"
+	case tplWeekday:
+		return "time.Weekday"
 	}
 	return "string"
 }
 
 // isInteger reports whether a value of the type is a Go integer.
-func (t tplType) isInteger() bool { return t == tplInt || t == tplInt64 || t == tplUint8 }
+func (t tplType) isInteger() bool {
+	return t == tplInt || t == tplInt64 || t == tplUint8 || t == tplMonth || t == tplWeekday
+}
 
 // tplMark is one execution error a template can raise: the condition
 // under which execution reaches the failing step and fails there, and the
@@ -179,6 +189,9 @@ type tplVal struct {
 	k     *tplConst
 	marks []tplMark
 	dead  bool
+	// plainZone says a time value's location is time.UTC or time.Local,
+	// never a fixed zone a parse made.
+	plainZone bool
 }
 
 // use returns a fresh copy of the value's expression: a value read twice
@@ -646,9 +659,9 @@ func containsAny(s, chars string) bool {
 func (c *templateCompiler) fieldNode(n *parse.FieldNode, dot tplDot, args []parse.Node, final *tplVal) (tplVal, error) {
 	c.at(n)
 	if dot.scalar == nil {
-		return c.fieldChain(n, nil, n.Ident, args, final)
+		return c.fieldChain(n, dot, nil, n.Ident, args, final)
 	}
-	return c.fieldChain(n, dot.scalar, n.Ident, args, final)
+	return c.fieldChain(n, dot, dot.scalar, n.Ident, args, final)
 }
 
 // variableNode evaluates `$x` or `$x.a…`.
@@ -658,7 +671,7 @@ func (c *templateCompiler) variableNode(n *parse.VariableNode, dot tplDot, args 
 		if len(n.Ident) == 1 {
 			return tplVal{}, c.unsupported(n, "the label map as a value")
 		}
-		return c.fieldChain(n, nil, n.Ident[1:], args, final)
+		return c.fieldChain(n, dot, nil, n.Ident[1:], args, final)
 	}
 	v, ok := c.lookupVar(n.Ident[0])
 	if !ok {
@@ -670,7 +683,7 @@ func (c *templateCompiler) variableNode(n *parse.VariableNode, dot tplDot, args 
 		}
 		return v, nil
 	}
-	return c.fieldChain(n, &v, n.Ident[1:], args, final)
+	return c.fieldChain(n, dot, &v, n.Ident[1:], args, final)
 }
 
 // chainNode evaluates `(pipe).a…`.
@@ -680,7 +693,7 @@ func (c *templateCompiler) chainNode(n *parse.ChainNode, dot tplDot, args []pars
 	if err != nil || recv.dead {
 		return recv, err
 	}
-	out, err := c.fieldChain(n, &recv, n.Field, args, final)
+	out, err := c.fieldChain(n, dot, &recv, n.Field, args, final)
 	if err != nil {
 		return tplVal{}, err
 	}
@@ -689,12 +702,14 @@ func (c *templateCompiler) chainNode(n *parse.ChainNode, dot tplDot, args []pars
 }
 
 // fieldChain walks the field names ident from receiver — the label map
-// when nil. On the map, a name reads that label; on any other value it
-// fails, as no value the walk produces has a field, and a method call on
-// a time.Time is refused.
-func (c *templateCompiler) fieldChain(n parse.Node, receiver *tplVal, ident []string, args []parse.Node, final *tplVal) (tplVal, error) {
+// when nil. On the map, a name reads that label. On any other value a
+// name is a method call ([templateCompiler.callMethod]) — the last one
+// taking the command's arguments — or fails, as no value the walk
+// produces has an exported field.
+func (c *templateCompiler) fieldChain(n parse.Node, dot tplDot, receiver *tplVal, ident []string, args []parse.Node, final *tplVal) (tplVal, error) {
 	hasArgs := len(args) > 1 || final != nil
 	var cur tplVal
+	var marks []tplMark
 	for i, name := range ident {
 		last := i == len(ident)-1
 		if receiver == nil && i == 0 {
@@ -704,15 +719,35 @@ func (c *templateCompiler) fieldChain(n parse.Node, receiver *tplVal, ident []st
 			cur = strVal(c.row.field(name))
 			continue
 		}
-		recvType := cur.typ
+		recv := cur
 		if i == 0 {
-			recvType = receiver.typ
+			recv = receiver.bare()
 		}
-		if recvType == tplTime {
-			return tplVal{}, c.unsupported(n, "a field or method of a time.Time")
+		var mArgs []parse.Node
+		var mFinal *tplVal
+		if last {
+			mArgs, mFinal = args, final
 		}
-		return c.fail(fmt.Sprintf("can't evaluate field %s in type %s", name, recvType)), nil
+		v, handled, err := c.callMethod(n, recv, name, mArgs, mFinal, dot)
+		if err != nil {
+			return tplVal{}, err
+		}
+		if !handled {
+			f := c.fail(fmt.Sprintf("can't evaluate field %s in type %s", name, recv.typ))
+			if recv.typ == tplTime && isUnexportedTimeField(name) {
+				f = c.fail(fmt.Sprintf("%s is an unexported field of struct type time.Time", name))
+			}
+			f.marks = append(marks, f.marks...)
+			return f, nil
+		}
+		marks = append(marks, v.marks...)
+		if v.dead {
+			v.marks = marks
+			return v, nil
+		}
+		cur = v.bare()
 	}
+	cur.marks = marks
 	return cur, nil
 }
 
@@ -730,6 +765,8 @@ func (c *templateCompiler) print(n parse.Node, v tplVal) (chplan.Expr, error) {
 		return c.let(v.use(), goFloatString), nil
 	case tplTime:
 		return c.printTime(n, v)
+	case tplMonth, tplWeekday:
+		return stringerName(v), nil
 	case tplNil:
 		// An action prints an invalid value as "<no value>".
 		return lit("<no value>"), nil
@@ -743,7 +780,7 @@ func truth(v tplVal) chplan.Expr {
 	switch v.typ {
 	case tplBool:
 		return v.use()
-	case tplInt, tplInt64, tplUint8:
+	case tplInt, tplInt64, tplUint8, tplMonth, tplWeekday:
 		return &chplan.Binary{Op: chplan.OpNe, Left: v.use(), Right: &chplan.LitInt{V: 0}}
 	case tplFloat:
 		return &chplan.Binary{Op: chplan.OpNe, Left: v.use(), Right: &chplan.LitFloat{V: 0}}

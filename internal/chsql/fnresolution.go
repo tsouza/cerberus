@@ -200,6 +200,7 @@ var fnResolutions = map[chplan.Fn]fnResolution{
 	chplan.FnToInt64OrZero:             {Name: "toInt64OrZero"},
 	chplan.FnToIntervalNanosecond:      {Name: "toIntervalNanosecond"},
 	chplan.FnToNullable:                {Name: "toNullable"},
+	chplan.FnToUInt8:                   {Name: "toUInt8"},
 	chplan.FnToUInt32:                  {Name: "toUInt32"},
 	chplan.FnToUInt64:                  {Name: "toUInt64"},
 	chplan.FnToUInt64OrZero:            {Name: "toUInt64OrZero"},

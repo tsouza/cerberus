@@ -453,12 +453,21 @@ func (p *printfLowering) printArg(a tplVal, verb rune) {
 		p.fmtFloatVerb(a, verb)
 	case tplString:
 		p.fmtStringVerb(a.use(), verb, a)
+	case tplMonth, tplWeekday:
+		// A fmt.Stringer: %v, %s, %q, %x and %X format its name; every
+		// other verb, and %#v, the integer.
+		if !p.f.sharpV && (verb == 'v' || verb == 's' || verb == 'x' || verb == 'X' || verb == 'q') {
+			p.fmtStringVerb(stringerName(a), verb, a)
+			return
+		}
+		p.fmtIntegerVerb(a, verb)
 	case tplTime:
 		// time.Time is a fmt.Stringer: %v, %s, %q, %x and %X format its
-		// String(); %#v reads its GoString.
+		// String(); %#v reads its GoString, which fmtS truncates and
+		// pads as it does a string.
 		switch {
 		case p.f.sharpV:
-			p.unsupported("printf %#v of a time.Time")
+			p.padString(p.truncateString(p.cc.c.goTimeGoString(a.use())))
 		case verb == 'v' || verb == 's' || verb == 'x' || verb == 'X' || verb == 'q':
 			s, err := p.cc.c.printTime(p.cc.n, a)
 			if err != nil {

@@ -580,6 +580,9 @@ const (
 	// toNullable(x) — x's type wrapped as Nullable, value unchanged.
 	FnToNullable Fn = "toNullable"
 
+	// toUInt8(x) — x cast to UInt8; for an integer in [0, 255], x itself.
+	FnToUInt8 Fn = "toUInt8"
+
 	// toUInt32(x) — x cast to UInt32; aborts the query if x is negative or out of
 	// range.
 	FnToUInt32 Fn = "toUInt32"

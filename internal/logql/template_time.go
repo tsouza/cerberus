@@ -10,21 +10,19 @@ import (
 )
 
 // Time values of a reference template. A template's time.Time is held as
-// a ClickHouse Tuple(Int64, Int64): the Unix second and the nanosecond
-// within it, as time.Time itself keeps them, so a time outside
-// DateTime64's range — a Unix second count of ten digits reaches 2286 —
-// stays exact, and it is rendered by civil-date arithmetic rather than
-// by formatDateTime. Every time the walk produces is in the reference's
-// local zone, which its images run in UTC: `__timestamp__` and
-// `unixToTime` are time.Unix values, and sprig's date renders in the
-// local zone.
+// a ClickHouse Tuple(Int64, Int64, Int64, String, UInt8): the Unix second
+// and the nanosecond within it, as time.Time itself keeps them, then its
+// location — the zone offset in seconds, the zone's name, and which
+// location it is ([locUTC], [locLocal] or a fixed zone a parse made). A
+// time outside DateTime64's range — a Unix second count of ten digits
+// reaches 2286 — stays exact, as it is rendered by civil-date arithmetic
+// rather than by formatDateTime. The reference's local zone is UTC, as
+// its images run: `__timestamp__` and `unixToTime` are time.Unix values in
+// it, and sprig's date renders in it.
 
 // goTimeStringLayout is the layout time.Time.String formats with, which is
 // how a template prints a time.
 const goTimeStringLayout = "2006-01-02 15:04:05.999999999 -0700 MST"
-
-// templateTimeZone is the zone a template's time values are rendered in.
-const templateTimeZone = "UTC"
 
 // goFracDigits is the number of fractional-second digits a Go layout can
 // print: nanoseconds.
@@ -60,18 +58,45 @@ const (
 	twoDigitYear    = 100
 )
 
-// timeVal builds a time value from its Unix second and nanosecond.
+// The locations a time can carry: time.UTC, time.Local, or a fixed zone
+// time.Parse made for an offset or zone name the local zone does not
+// have.
+const (
+	locUTC   = 0
+	locLocal = 1
+	locFixed = 2
+)
+
+// localZoneName is the zone name the reference's local zone, UTC, gives
+// every instant.
+const localZoneName = "UTC"
+
+// zeroTimeUnix is time.Time{}'s Unix second: January 1 of year 1, UTC.
+const zeroTimeUnix = -62135596800
+
+// zonedTime builds a time value from its parts. plain says the location is
+// known to be time.UTC or time.Local, never a fixed zone.
+func zonedTime(sec, nsec, offset, zone, loc chplan.Expr, plain bool) tplVal {
+	return tplVal{typ: tplTime, plainZone: plain, expr: fnCall(chplan.FnTuple, sec, nsec, offset, zone, fnCall(chplan.FnToUInt8, loc))}
+}
+
+// timeVal builds a time.Unix value, in the local zone, from its Unix
+// second and nanosecond.
 func timeVal(sec, nsec chplan.Expr) tplVal {
-	return tplVal{typ: tplTime, expr: fnCall(chplan.FnTuple, sec, nsec)}
+	return zonedTime(sec, nsec, i64(0), lit(localZoneName), i64(locLocal), true)
 }
 
-// timeSec / timeNsec read a time value's parts.
-func timeSec(t chplan.Expr) chplan.Expr {
-	return fnCall(chplan.FnTupleElement, t, &chplan.LitInt{V: 1})
-}
+// timeSec / timeNsec / timeOffset / timeZone / timeLoc read a time value's
+// parts.
+func timeSec(t chplan.Expr) chplan.Expr    { return tuple(t, 1) }
+func timeNsec(t chplan.Expr) chplan.Expr   { return tuple(t, 2) }
+func timeOffset(t chplan.Expr) chplan.Expr { return tuple(t, 3) }
+func timeZone(t chplan.Expr) chplan.Expr   { return tuple(t, 4) }
+func timeLoc(t chplan.Expr) chplan.Expr    { return tuple(t, 5) }
 
-func timeNsec(t chplan.Expr) chplan.Expr {
-	return fnCall(chplan.FnTupleElement, t, &chplan.LitInt{V: 2})
+// inLocal is t.In(time.Local): the same instant in the local zone.
+func inLocal(t chplan.Expr) chplan.Expr {
+	return zonedTime(timeSec(t), timeNsec(t), i64(0), lit(localZoneName), i64(locLocal), true).expr
 }
 
 // posMod is a mod b in [0, b).
@@ -84,10 +109,11 @@ func timeFromNanos(nanos chplan.Expr) tplVal {
 	return timeVal(floorDiv(nanos, nanosPerSecond), posMod(cl(nanos), nanosPerSecond))
 }
 
-// civilTime is a time's fields in the template zone, each an expression
-// over bound identifiers.
+// civilTime is a time's fields in its own location, each an expression
+// over bound identifiers, with the location's offset and zone name.
 type civilTime struct {
 	year, month, day, yday, weekday, hour, minute, second, nsec chplan.Expr
+	offset, zone                                                chplan.Expr
 }
 
 // tuple reads field i of a bound tuple.
@@ -99,8 +125,9 @@ func tuple(t chplan.Expr, i int64) chplan.Expr {
 func (c *templateCompiler) civil(t chplan.Expr, body func(civilTime) chplan.Expr) chplan.Expr {
 	idiv := func(a chplan.Expr, b int64) chplan.Expr { return fnCall(chplan.FnIntDiv, a, i64(b)) }
 	return c.let(t, func(tv chplan.Expr) chplan.Expr {
-		days := floorDiv(timeSec(cl(tv)), secondsPerDay)
-		parts := fnCall(chplan.FnTuple, days, posMod(timeSec(cl(tv)), secondsPerDay), timeNsec(cl(tv)))
+		local := func() chplan.Expr { return bin(chplan.OpAdd, timeSec(tv), timeOffset(tv)) }
+		days := floorDiv(local(), secondsPerDay)
+		parts := fnCall(chplan.FnTuple, days, posMod(local(), secondsPerDay), timeNsec(tv))
 		return c.let(parts, func(dsn chplan.Expr) chplan.Expr {
 			z := bin(chplan.OpAdd, tuple(dsn, 1), i64(civilEpochShift))
 			era := floorDiv(z, daysPerEra)
@@ -131,6 +158,8 @@ func (c *templateCompiler) civil(t chplan.Expr, body func(civilTime) chplan.Expr
 									minute:  idiv(posMod(sod(), secondsPerHour), secondsPerMinute),
 									second:  posMod(sod(), secondsPerMinute),
 									nsec:    tuple(dsn, 3),
+									offset:  timeOffset(tv),
+									zone:    timeZone(tv),
 								})
 							})
 						})
@@ -302,14 +331,65 @@ func splitGoTimeLayout(layout string) ([]goTimeChunk, error) {
 	return out, nil
 }
 
-// zoneElements are the numeric zone elements, longest first, with the
-// text each renders for UTC; a `Z` form renders "Z" for UTC.
-var zoneElements = []struct{ elem, utc string }{
-	{"-07:00:00", "+00:00:00"},
-	{"-070000", "+000000"},
-	{"-07:00", "+00:00"},
-	{"-0700", "+0000"},
-	{"-07", "+00"},
+// goZoneElem is one numeric zone layout element: its text, whether it is
+// an ISO 8601 form (a `Z` for a zero offset), and which of a colon, the
+// minutes and the seconds it writes.
+type goZoneElem struct {
+	elem                   string
+	iso, colon, short, sec bool
+}
+
+// zoneElements are the numeric zone elements, longest first within each
+// spelling.
+var zoneElements = []goZoneElem{
+	{elem: "Z07:00:00", iso: true, colon: true, sec: true},
+	{elem: "-07:00:00", colon: true, sec: true},
+	{elem: "Z070000", iso: true, sec: true},
+	{elem: "-070000", sec: true},
+	{elem: "Z07:00", iso: true, colon: true},
+	{elem: "-07:00", colon: true},
+	{elem: "Z0700", iso: true},
+	{elem: "-0700"},
+	{elem: "Z07", iso: true, short: true},
+	{elem: "-07", short: true},
+}
+
+// renderZone renders the offset as time.Format writes the zone element z:
+// the sign of the offset's whole minutes, hours, then minutes and seconds
+// as z asks, each two digits.
+func renderZone(z goZoneElem) func(civilTime) chplan.Expr {
+	return func(t civilTime) chplan.Expr {
+		minutes := fnCall(chplan.FnIntDiv, cl(t.offset), i64(secondsPerMinute))
+		absMin := fnCall(chplan.FnAbs, cl(minutes))
+		two := func(e chplan.Expr) chplan.Expr { return padLeft(decimal(e), i64(2), "0") }
+		parts := []chplan.Expr{
+			fnCall(chplan.FnIf, bin(chplan.OpLt, minutes, i64(0)), lit("-"), lit("+")),
+			two(fnCall(chplan.FnIntDiv, cl(absMin), i64(secondsPerMinute))),
+		}
+		if z.colon {
+			parts = append(parts, lit(":"))
+		}
+		if !z.short {
+			parts = append(parts, two(fnCall(chplan.FnModulo, cl(absMin), i64(secondsPerMinute))))
+		}
+		if z.sec {
+			if z.colon {
+				parts = append(parts, lit(":"))
+			}
+			parts = append(parts, two(fnCall(chplan.FnModulo, fnCall(chplan.FnAbs, cl(t.offset)), i64(secondsPerMinute))))
+		}
+		out := concatParts(parts)
+		if z.iso {
+			return fnCall(chplan.FnIf, bin(chplan.OpEq, cl(t.offset), i64(0)), lit("Z"), out)
+		}
+		return out
+	}
+}
+
+// renderZoneName renders the MST element: the zone's name, or, for a zone
+// with none, its offset as -0700 writes it.
+func renderZoneName(t civilTime) chplan.Expr {
+	return fnCall(chplan.FnIf, bin(chplan.OpNe, cl(t.zone), lit("")), cl(t.zone), renderZone(goZoneElem{elem: "-0700"})(t))
 }
 
 func getYear(t civilTime) chplan.Expr    { return t.year }
@@ -347,7 +427,7 @@ func goTimeElement(layout string, i int) (int, func(civilTime) chplan.Expr, erro
 			return len("Mon"), renderName(getWeekday, shortNames(longDayNames), 0), nil
 		}
 		if strings.HasPrefix(rest, "MST") {
-			return len("MST"), renderConst(templateTimeZone), nil
+			return len("MST"), renderZoneName, nil
 		}
 	case '0':
 		if len(rest) >= 2 && '1' <= rest[1] && rest[1] <= '6' {
@@ -390,16 +470,10 @@ func goTimeElement(layout string, i int) (int, func(civilTime) chplan.Expr, erro
 		if strings.HasPrefix(rest, "pm") {
 			return 2, meridiem("am", "pm"), nil
 		}
-	case '-':
+	case '-', 'Z':
 		for _, z := range zoneElements {
 			if strings.HasPrefix(rest, z.elem) {
-				return len(z.elem), renderConst(z.utc), nil
-			}
-		}
-	case 'Z':
-		for _, z := range zoneElements {
-			if strings.HasPrefix(rest, "Z"+z.elem[1:]) {
-				return len(z.elem), renderConst("Z"), nil
+				return len(z.elem), renderZone(z), nil
 			}
 		}
 	case '.', ',':
@@ -544,6 +618,8 @@ func tplDate(cc callCtx) (tplVal, error) {
 	t := cc.args[1]
 	switch t.typ {
 	case tplTime:
+		// dateInZone formats t.In(time.Local).
+		t = tplVal{typ: tplTime, plainZone: true, expr: inLocal(t.use())}
 	case tplInt, tplInt64:
 		t = timeVal(t.use(), i64(0))
 	default:

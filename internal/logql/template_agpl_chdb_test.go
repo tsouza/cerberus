@@ -243,6 +243,23 @@ var templateOracleSupported = []string{
 	`{{ eq (len .app) (add 1 2) }} {{ eq (count "a" .app) 1 }}`,
 	`{{ printf "%v %v" 1.5 (float64 .num) }}`,
 	`{{ bytes .size }}`,
+	`{{ with __timestamp__ }}{{ .Year }}-{{ .Month }}-{{ .Day }} {{ .Hour }}:{{ .Minute }}:{{ .Second }}.{{ .Nanosecond }} {{ .YearDay }} {{ .Weekday }} {{ .Unix }} {{ .UnixMilli }} {{ .UnixMicro }} {{ .UnixNano }}{{ end }}`,
+	`{{ (__timestamp__).Format "2006-01-02T15:04:05Z07:00 MST" }}|{{ $t := __timestamp__ }}{{ $t.String }}|{{ $t.GoString }}|{{ $t.IsZero }}|{{ $t.IsDST }}|{{ $t.UTC }}|{{ $t.UTC.GoString }}|{{ $t.Local.GoString }}`,
+	`{{ $t := __timestamp__ }}{{ $u := unixToTime "1700000000" }}{{ $t.Before $u }} {{ $t.After $u }} {{ $t.Equal $u }} {{ $t.Compare $u }} {{ $t.Equal $t }} {{ $u.Compare $t }}`,
+	`{{ $t := __timestamp__ }}{{ ($t.Add 3600000000000).String }}|{{ $t.Add -1500000000 }}|{{ $t.AddDate 1 13 40 }}|{{ $t.AddDate 0 -1 -31 }}|{{ $t.AddDate (len .app) 0 0 }}`,
+	`{{ $m := (__timestamp__).Month }}{{ $w := (__timestamp__).Weekday }}{{ printf "%v|%d|%s|%q|%x|%#v|%T|%-10v|%v" $m $m $m $m $m $m $m $m $w }}{{ $m.String }}|{{ eq $m 1 }}|{{ add $m 1 }}|{{ $m }}|{{ $w }}|{{ print $m $w }}`,
+	`{{ printf "%#v|%30.15v|%.10s" __timestamp__ __timestamp__ __timestamp__ }}`,
+	`{{ (__timestamp__).Clock }}`,
+	`{{ (__timestamp__).ISOWeek }}`,
+	`{{ (__timestamp__).ZoneBounds }}`,
+	`{{ (__timestamp__).Year 1 }}`,
+	`{{ (__timestamp__).Format 1 }}`,
+	`{{ (__timestamp__).Add .app }}`,
+	`{{ (__timestamp__).Add "x" }}`,
+	`{{ (__timestamp__).Before 1 }}`,
+	`{{ (__timestamp__).wall }}`,
+	`{{ (__timestamp__).Foo }}`,
+	`{{ $m := (__timestamp__).Month }}{{ $m.Foo }}`,
 	`{{ printf "%*d|%-*s|%.*s|%*.*d|%0*d" (len .level) 7 (sub 0 (len .app)) .app (len .level) .unicode (len .app) 2 5 (len .path) -42 }}`,
 	`{{ printf "%*d|%.*d|%.*x" (mul (len .app) 1000000) 1 (sub 0 (len .app)) 5 (len .app) 255 }}`,
 	`{{ printf "%*s" "x" .app }}|{{ printf "%.*s" .app 1 }}|{{ printf "%*" 3 }}|{{ printf "%-*d" (len .app) }}`,
@@ -307,6 +324,8 @@ var templateOracleRefused = []string{
 	`{{ fromJson .x }}`,
 	`{{ now }}`,
 	`{{ addf 1 2 }}`,
+	`{{ (__timestamp__).Sub __timestamp__ }}`,
+	`{{ (__timestamp__).Location }}`,
 	`{{ default nil .app }}`,
 	`{{ printf "%.2f" 1.5 }}`,
 	`{{ printf "%e" 1.5 }}`,
@@ -323,7 +342,10 @@ var templateOracleRefused = []string{
 const templateOracleSettings = " SETTINGS precise_float_parsing = 1"
 
 func TestTemplateMatchesReferenceLineFormat(t *testing.T) {
-	time.Local = time.UTC
+	// The reference's local zone is UTC, as its images run; a zone of its
+	// own (rather than time.UTC itself) keeps time.Local a location
+	// distinct from time.UTC, as it is there.
+	time.Local = time.FixedZone("UTC", 0)
 
 	db := openTemplateOracleDB(t)
 	row := templateOracleRowRefs()

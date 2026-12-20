@@ -34,6 +34,8 @@ func (p paramKind) goType() string {
 		return "time.Time"
 	case paramAny:
 		return "interface {}"
+	case paramDuration:
+		return "time.Duration"
 	}
 	return "string"
 }
@@ -50,6 +52,8 @@ func (p paramKind) accepts(t tplType) bool {
 		return t == tplFloat
 	case paramTime:
 		return t == tplTime
+	case paramDuration:
+		return false
 	}
 	return true
 }
@@ -291,7 +295,7 @@ func (c *templateCompiler) literalArg(n parse.Node, kind paramKind) (tplVal, err
 			return strConst(s.Text), nil
 		}
 		return c.fail(fmt.Sprintf("expected string; found %s", n)), nil
-	case paramInt:
+	case paramInt, paramDuration:
 		if num, ok := n.(*parse.NumberNode); ok && num.IsInt {
 			return intConst(num.Int64), nil
 		}
