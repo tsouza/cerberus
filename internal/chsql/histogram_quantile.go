@@ -100,11 +100,16 @@ type hqClassicHelperColumns struct {
 // GroupByAliases, then the answer as the `Value` column, matching the
 // Sample contract the lowering's wrapping Project consumes.
 func (e *emitter) emitHistogramQuantile(h *chplan.HistogramQuantile) error {
+	return e.emitHistogramQuantileOutputs(h, hqKernelOutputs(h))
+}
+
+// emitHistogramQuantileOutputs renders h with outputs as its select list.
+func (e *emitter) emitHistogramQuantileOutputs(h *chplan.HistogramQuantile, outputs []hqOutput) error {
 	if h.UseNativeQuantileAggregate {
 		if h.Fraction != nil {
 			return fmt.Errorf("%w: HistogramQuantile.Fraction with UseNativeQuantileAggregate", ErrUnsupported)
 		}
-		return e.emitHistogramQuantileRankWalkNative(h)
+		return e.emitHistogramQuantileRankWalkNative(h, outputs)
 	}
 	prepared, resolved, helpers, err := e.classicLadderStages("HistogramQuantile", h)
 	if err != nil {
@@ -132,17 +137,7 @@ func (e *emitter) emitHistogramQuantile(h *chplan.HistogramQuantile) error {
 		helpers.lowerRank, helpers.upperRank = hqClassicLowerRankColumn, hqClassicUpperRankColumn
 		return hqLet(stops, hqLet(ranks, histogramFractionValueFrag(h, helpers)))
 	})
-	sb := NewQuery().From(Subquery(prepared.query))
-	for i, g := range h.GroupBy {
-		expr := g
-		alias := ""
-		if i < len(h.GroupByAliases) {
-			alias = h.GroupByAliases[i]
-		}
-		sb.SelectAs(func(b *Builder) { _ = b.Expr(expr) }, alias)
-	}
-	sb.SelectAs(value, "Value")
-	return e.emitSelect(sb)
+	return e.emitSelect(hqSelectOutputs(NewQuery().From(Subquery(prepared.query)), h, value, outputs))
 }
 
 // hqClassicPrepared is the ladder preparation classicLadderStages stages:

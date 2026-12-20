@@ -8,23 +8,15 @@ import (
 // prepared bucket array per input row. arrayReduce keeps histogram identity
 // intact without a second ARRAY JOIN / GROUP BY, and lets the native function
 // perform its own rank search instead of searching once before calling it.
-func (e *emitter) emitHistogramQuantileRankWalkNative(h *chplan.HistogramQuantile) error {
+func (e *emitter) emitHistogramQuantileRankWalkNative(h *chplan.HistogramQuantile, outputs []hqOutput) error {
 	prepared, resolved, helpers, err := e.classicLadderStages("HistogramQuantile", h)
 	if err != nil {
 		return err
 	}
-	query := NewQuery().From(Subquery(prepared.query))
-	for i, group := range resolved.GroupBy {
-		alias := ""
-		if i < len(resolved.GroupByAliases) {
-			alias = resolved.GroupByAliases[i]
-		}
-		query.SelectAs(func(b *Builder) { _ = b.Expr(group) }, alias)
-	}
-	query.SelectAs(prepared.bind(resolved, helpers, func(helpers hqClassicHelperColumns) Frag {
+	value := prepared.bind(resolved, helpers, func(helpers hqClassicHelperColumns) Frag {
 		return histogramQuantileRankWalkNativeValueFrag(resolved, helpers)
-	}), "Value")
-	return e.emitSelect(query)
+	})
+	return e.emitSelect(hqSelectOutputs(NewQuery().From(Subquery(prepared.query)), resolved, value, outputs))
 }
 
 // Duplicate finite bounds and cumulative monotonicity are handled by the same
