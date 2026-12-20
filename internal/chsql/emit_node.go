@@ -3,7 +3,6 @@ package chsql
 import (
 	"fmt"
 	"math"
-	"slices"
 	"strings"
 	"time"
 
@@ -968,9 +967,6 @@ func (e *emitter) emitTopK(t *chplan.TopK) error {
 	if t.KExpr != nil {
 		return e.emitTopKComputed(t)
 	}
-	if columns, ok := topKKeptColumns(t); ok {
-		return e.emitTopKKept(t, columns)
-	}
 	sub, err := e.subqueryFrag(t.Input)
 	if err != nil {
 		return err
@@ -1133,130 +1129,4 @@ func (e *emitter) emitOrderBy(o *chplan.OrderBy) error {
 		sb.OrderBy(func(b *Builder) { _ = b.Expr(expr) }, k.Desc)
 	}
 	return e.emitSelect(sb)
-}
-
-// proofKeptMaxK reintroduces the pre-#4896 kept-rows form's bound.
-const proofKeptMaxK = 1000
-
-// topKKeptRowAlias and topKKeptRowsAlias name the per-partition array of
-// kept rows and the row ARRAY JOIN unrolls from it.
-const (
-	topKKeptRowsAlias = "_topk_rows"
-	topKKeptRowAlias  = "_topk_row"
-)
-
-// topKKeptColumns reports whether a literal-K TopK takes the kept-rows
-// form of [emitter.emitTopKKept], and returns the input columns that form
-// rebuilds each row from. The form needs a K no larger than t.KeptMaxK
-// (see [chplan.TopK] for why the lowering bounds it), TieKeys (without
-// them no order among tied rows is asked for, and the ORDER BY form keeps
-// CH's read order), and a closed input row type whose columns all have
-// distinct names. An open row type has no column list to
-// rebuild a row from: that is a column-less [chplan.Scan] (`SELECT *`) and
-// every node that passes its row type through unchanged — Filter, Limit,
-// OrderBy, the TraceQL second stage and lookup filters, a CrossJoin with an
-// open side. Those keep the ORDER BY … LIMIT K BY form, TieKeys included.
-func topKKeptColumns(t *chplan.TopK) ([]string, bool) {
-	if len(t.TieKeys) == 0 || t.K > proofKeptMaxK {
-		return nil, false
-	}
-	rows := t.Input.RowType()
-	if rows.Open || len(rows.Columns) == 0 {
-		return nil, false
-	}
-	columns := make([]string, 0, len(rows.Columns))
-	for _, column := range rows.Columns {
-		if column.Name == "" || slices.Contains(columns, column.Name) {
-			return nil, false
-		}
-		columns = append(columns, column.Name)
-	}
-	return columns, true
-}
-
-// emitTopKKept renders a literal-K TopK as a bounded per-partition
-// selection rather than a sort of every input row:
-//
-//	SELECT _topk_row.<i> AS <col>, … FROM (
-//	  SELECT groupArraySorted(K)((<rank>, <TieKeys>..., <other columns>...)) AS _topk_rows
-//	  FROM (<input>) [GROUP BY <By>]
-//	) ARRAY JOIN _topk_rows AS _topk_row
-//
-// <rank> is SortExpr ascending for bottomk and its negation for topk, and
-// is absent for limitk. groupArraySorted keeps the K smallest tuples of
-// each partition, comparing them element by element, so the kept rows are
-// the ones `ORDER BY <SortExpr> [DESC], <TieKeys> LIMIT K BY <By>` keeps.
-// Inside a tuple ClickHouse orders NaN after every number in ascending
-// order, and the negation of NaN is NaN, so NaN ranks last for topk and
-// for bottomk alike, as the ORDER BY form ranks it
-// (internal/promql/clickhouse_nan_ordering_chdb_test.go pins this). Every
-// output column rides in the tuple: a TieKeys column reference is reused
-// at its key position, and the remaining columns follow it, breaking a tie
-// the TieKeys leave in column order.
-//
-// The point of the form is memory. A sort materialises every key column
-// of every input row, including a series' label Map that an ARRAY JOIN
-// fan-out upstream had left lazily replicated, one copy per step; the
-// bounded aggregate keeps K tuples per partition. Without By the
-// aggregate returns one row even over an empty input; its array is empty,
-// and ARRAY JOIN drops it.
-func (e *emitter) emitTopKKept(t *chplan.TopK, inputColumns []string) error {
-	sub, err := e.subqueryFrag(t.Input)
-	if err != nil {
-		return err
-	}
-	outputColumns := inputColumns
-	if len(t.Columns) > 0 {
-		outputColumns = t.Columns
-	}
-
-	var elements []Frag
-	position := make(map[string]int, len(outputColumns))
-	if t.SortExpr != nil {
-		sortExpr := t.SortExpr
-		rank := func(b *Builder) { _ = b.Expr(sortExpr) }
-		if t.Desc {
-			rank = Neg(Paren(rank))
-		}
-		elements = append(elements, rank)
-	}
-	for _, tieKey := range t.TieKeys {
-		if ref, ok := tieKey.(*chplan.ColumnRef); ok && slices.Contains(inputColumns, ref.Name) {
-			if _, placed := position[ref.Name]; !placed {
-				elements = append(elements, Col(ref.Name))
-				position[ref.Name] = len(elements)
-			}
-			continue
-		}
-		key := tieKey
-		elements = append(elements, func(b *Builder) { _ = b.Expr(key) })
-	}
-	for _, column := range outputColumns {
-		if _, placed := position[column]; !placed {
-			elements = append(elements, Col(column))
-			position[column] = len(elements)
-		}
-	}
-
-	kept := NewQuery().From(sub).Select(As(
-		Parametric("groupArraySorted", []Frag{InlineLit(t.K)}, Tuple(elements...)),
-		topKKeptRowsAlias,
-	))
-	if len(t.By) > 0 {
-		byFrags := make([]Frag, 0, len(t.By))
-		for _, by := range t.By {
-			expr := by
-			byFrags = append(byFrags, func(b *Builder) { _ = b.Expr(expr) })
-		}
-		kept.GroupBy(byFrags...)
-	}
-
-	selects := make([]Frag, 0, len(outputColumns))
-	for _, column := range outputColumns {
-		selects = append(selects, As(TupleIndex(Col(topKKeptRowAlias), position[column]), column))
-	}
-	outer := NewQuery().From(kept.Frag()).
-		ArrayJoin(As(Col(topKKeptRowsAlias), topKKeptRowAlias)).
-		Select(selects...)
-	return e.emitSelect(outer)
 }
