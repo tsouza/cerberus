@@ -11,17 +11,9 @@ import (
 // This file emits chplan.MetricsCompare — TraceQL's
 // `| compare({...}, topN[, start, end])` first-stage metrics operator.
 //
-// The SQL produces the RAW per-(cohort, attribute, value[, anchor])
-// counts; the Tempo HTTP handler
-// (internal/api/tempo/metrics_query_range_compare.go) mirrors upstream
-// Tempo's BaselineAggregator on top of the row stream — top-N per
-// (cohort, attribute), per-attribute totals, zero-filled anchor grids,
-// and the `__meta_type` label scheme. Top-N is deliberately NOT pushed
-// into the SQL: the totals series count every occurrence (not just the
-// top-N survivors), so the full value inventory must reach the handler
-// anyway.
-//
-// Bare shape (no RangeWindow wrapper — TXTAR / chdb layer):
+// Bare shape (no RangeWindow wrapper — TXTAR / chdb layer): the raw
+// per-(cohort, attribute, value) counts over the whole input, time
+// collapsed:
 //
 //	SELECT `is_selection`, tupleElement(kv, ?) AS `attr`,
 //	       tupleElement(kv, ?) AS `val`, toFloat64(count(?)) AS `Value`
@@ -32,25 +24,40 @@ import (
 //	GROUP BY `is_selection`, `attr`, `val`
 //	ORDER BY `is_selection`, `attr`, `val`
 //
-// The ORDER BY pins a deterministic row order for the bare shape only
-// (GROUP BY output order is otherwise unspecified); the matrix shape
-// leaves ordering to the handler, matching the other metrics emitters.
+// The ORDER BY pins a deterministic row order for the bare shape.
 //
-// Matrix shape (RangeWindow wrapper — /api/metrics/query_range):
+// Matrix shape (RangeWindow wrapper — /api/metrics/query_range): the
+// complete wire series set of Tempo's BaselineAggregator, one row per
+// (series, grid anchor). Every (cohort, attribute) carries its top-N value
+// series by total count, ties broken by value ascending, and one totals
+// series counting every occurrence of the attribute, top-N survivors or
+// not. Every series is zero-filled across the whole anchor grid:
 //
-//	SELECT `is_selection`, `attr`, `val`, anchor_ts, toFloat64(count(?)) AS `Value`
+//	SELECT `is_selection`, `attr`, point.2 AS `val`, point.1 AS `is_total`,
+//	       point.3 AS `rank`, <anchor at point.4> AS anchor_ts,
+//	       toFloat64(point.5) AS `Value`
 //	FROM (
-//	  SELECT `is_selection`, tupleElement(kv, ?) AS `attr`,
-//	         tupleElement(kv, ?) AS `val`, <sample-side anchor fanout> AS anchor_ts
+//	  SELECT `is_selection`, `attr`,
+//	         groupArraySorted(<topN>)((-toInt64(arraySum(sparse.2)), `val`, sparse)) AS top_values,
+//	         sumMap(sparse.1, sparse.2) AS attr_totals,
+//	         arrayJoin(arrayFlatten(arrayMap(series -> <one point per anchor>,
+//	           arrayPushBack(arrayMap(entry -> (0, entry.2, entry.1, entry.3), top_values),
+//	                         (1, 'nil', 0, attr_totals))))) AS point
 //	  FROM (
-//	    SELECT <Selection> AS `is_selection`, arrayJoin(<Pairs>) AS `kv`, <tsCol>
-//	    FROM (<Inner>) [LEFT JOIN <RootLookup>] [WHERE <(Start-range, End] bounds>]
+//	    SELECT `is_selection`, `attr`, `val`, sumMap([i + 1], [1]) AS sparse
+//	    FROM (
+//	      SELECT `is_selection`, tupleElement(kv, ?) AS `attr`,
+//	             tupleElement(kv, ?) AS `val`, arrayJoin(<sample anchor indices>) AS i
+//	      FROM (<cohort base, scan-bounded — see compareScanBound>)
+//	    )
+//	    GROUP BY `is_selection`, `attr`, `val`
 //	  )
+//	  GROUP BY `is_selection`, `attr`
 //	)
-//	GROUP BY `is_selection`, `attr`, `val`, anchor_ts
 //
-// Anchors with no rows emit nothing — the handler zero-fills the grid
-// (upstream's counts arrays are zero-initialised across all intervals).
+// Each value keeps its counts sparse — the anchor indices it was seen at —
+// until the top-N cut, so a high-cardinality attribute never holds a dense
+// grid per value; only the surviving series are densified.
 
 // compareJoinLeftAlias / compareJoinRightAlias are the bare table
 // aliases the LEFT JOIN uses. Following vector_join's `L`/`R`
@@ -585,11 +592,62 @@ func (e *emitter) emitMetricsCompare(m *chplan.MetricsCompare) error {
 	return e.emitSelect(outer)
 }
 
-// emitRangeWindowCompare renders the matrix shape — one row per
-// (cohort, attr, val, anchor) with the per-anchor count. Mirrors
-// emitRangeWindowHistogram's anchor machinery (sample-side fanout,
-// scan-bound pushdown); see the package comment at the top of this
-// file for the SQL skeleton.
+// Column aliases and lambda parameters of the matrix shape's levels (see
+// the file comment's skeleton).
+const (
+	compareAnchorIdxAlias = "i"
+	compareSparseAlias    = "sparse"
+	compareTopAlias       = "top_values"
+	compareTotalsAlias    = "attr_totals"
+	comparePointAlias     = "point"
+	compareEntryParam     = "entry"
+	compareSeriesParam    = "series"
+	compareCountParam     = "count_at"
+	compareAnchorParam    = "anchor_idx"
+)
+
+// The fields of a top-N entry, `(-total, val, sparse)`, ordered so
+// groupArraySorted's ascending tuple order is total descending, then value
+// ascending: the negated total is the value's rank.
+const (
+	compareTopRank = iota + 1
+	compareTopVal
+	compareTopSparse
+)
+
+// The fields of a series tuple, `(is_total, val, rank, sparse)`.
+const (
+	compareSeriesIsTotal = iota + 1
+	compareSeriesVal
+	compareSeriesRank
+	compareSeriesSparse
+)
+
+// The fields of a point, `(is_total, val, rank, anchor index, count)`.
+const (
+	comparePointIsTotal = iota + 1
+	comparePointVal
+	comparePointRank
+	comparePointAnchorIdx
+	comparePointCount
+)
+
+// The fields of a sumMap or mapPopulateSeries result, `(keys, values)`.
+const (
+	compareKeysField = iota + 1
+	compareValuesField
+)
+
+// compareTotalsVal is the value label of a totals series. Tempo's
+// BaselineAggregator labels it with a zero-value Static, whose wire form
+// is the string "nil".
+const compareTotalsVal = "nil"
+
+// emitRangeWindowCompare renders the matrix shape: the zero-filled top-N
+// value series and the totals series of every (cohort, attribute), one row
+// per (series, anchor). See the file comment for the SQL skeleton; the
+// anchor machinery (sample-side fanout, scan-bound pushdown) is
+// emitRangeWindowHistogram's.
 func (e *emitter) emitRangeWindowCompare(r *chplan.RangeWindow, m *chplan.MetricsCompare) error {
 	rangeNS, err := compareMatrixRangeNS(r)
 	if err != nil {
@@ -607,10 +665,14 @@ func (e *emitter) emitRangeWindowCompare(r *chplan.RangeWindow, m *chplan.Metric
 	if err != nil {
 		return err
 	}
+	grid := newAnchorGrid(stepNS, rangeNS, numAnchors)
 
 	m, bound, err := e.compareWindowedScanBound(r, m, rangeNS, inputTS, rootTS)
 	if err != nil {
 		return err
+	}
+	if m.TopN <= 0 {
+		return fmt.Errorf("%w: MetricsCompare.TopN must be positive, got %d", ErrUnsupported, m.TopN)
 	}
 	base, err := e.compareBaseQuery(m, bound, inputTS)
 	if err != nil {
@@ -618,22 +680,98 @@ func (e *emitter) emitRangeWindowCompare(r *chplan.RangeWindow, m *chplan.Metric
 	}
 
 	selA, attrA, valA := compareSelOut(m), compareAttrOut(m), compareValOut(m)
+	idx := BareIdent(compareAnchorIdxAlias)
 
 	fanout := NewQuery().From(base.Frag())
 	fanout.Select(Col(selA))
 	fanout.SelectAs(compareTupleElementFrag(1), attrA)
 	fanout.SelectAs(compareTupleElementFrag(2), valA)
 	fanout.SelectAs(
-		sampleAnchorFanoutFrag(end, func(b *Builder) { b.Ident(inputTS) }, stepNS, rangeNS, numAnchors),
-		RangeWindowAnchorAlias,
+		Call("arrayJoin", sampleAnchorIndexRangeFrag(grid, end, func(b *Builder) { b.Ident(inputTS) }, rangeNS, numAnchors)),
+		compareAnchorIdxAlias,
 	)
 
-	outer := NewQuery().From(fanout.Frag())
-	outer.Select(Col(selA), Col(attrA), Col(valA), Col(RangeWindowAnchorAlias))
-	outer.SelectAs(compareCountValueFrag(), compareValueOut(m))
-	outer.GroupBy(Col(selA), Col(attrA), Col(valA), Col(RangeWindowAnchorAlias))
+	// Per value: its counts by anchor index, sparse — (sorted indices,
+	// counts).
+	values := NewQuery().From(fanout.Frag())
+	values.Select(Col(selA), Col(attrA), Col(valA))
+	// Indices are stored one up, so that index 0 is free for the zero
+	// mapPopulateSeries fills from (compareSeriesPointsFrag).
+	values.SelectAs(Call("sumMap", Array(Add(idx, InlineLit(int64(1)))), Array(InlineLit(int64(1)))), compareSparseAlias)
+	values.GroupBy(Col(selA), Col(attrA), Col(valA))
 
-	return e.emitSelect(outer)
+	// Per (cohort, attribute): the top-N values, the totals, and one
+	// point per (series, anchor).
+	sparse := BareIdent(compareSparseAlias)
+	topN := int64(m.TopN)
+	attrs := NewQuery().From(values.Frag())
+	attrs.Select(Col(selA), Col(attrA))
+	attrs.SelectAs(func(b *Builder) {
+		b.ParamAgg("groupArraySorted", []func(*Builder){InlineLit(topN)}, []func(*Builder){
+			Tuple(Neg(Call("toInt64", Call("arraySum", TupleIndex(sparse, compareValuesField)))), Col(valA), sparse),
+		})
+	}, compareTopAlias)
+	attrs.SelectAs(Call("sumMap", TupleIndex(sparse, compareKeysField), TupleIndex(sparse, compareValuesField)), compareTotalsAlias)
+	attrs.Select(RawAs(Call("arrayJoin", Call("arrayFlatten", Call(
+		"arrayMap",
+		Lambda1(compareSeriesParam, compareSeriesPointsFrag(numAnchors)),
+		compareSeriesListFrag(),
+	))), comparePointAlias))
+	attrs.GroupBy(Col(selA), Col(attrA))
+
+	point := BareIdent(comparePointAlias)
+	out := NewQuery().From(attrs.Frag())
+	out.Select(Col(selA), Col(attrA))
+	out.SelectAs(TupleIndex(point, comparePointVal), valA)
+	out.SelectAs(TupleIndex(point, comparePointIsTotal), chplan.MetricsCompareTotalColumn)
+	out.SelectAs(TupleIndex(point, comparePointRank), chplan.MetricsCompareRankColumn)
+	out.SelectAs(anchorAtIdxFrag(grid, end, TupleIndex(point, comparePointAnchorIdx)), RangeWindowAnchorAlias)
+	out.SelectAs(Call("toFloat64", TupleIndex(point, comparePointCount)), compareValueOut(m))
+
+	return e.emitSelect(out)
+}
+
+// compareSeriesListFrag renders the series of a (cohort, attribute), each
+// `(is_total, val, rank, sparse)`: its top-N values, whose rank is their
+// sort key, then its totals series under the value "nil" and rank 0.
+func compareSeriesListFrag() Frag {
+	entry := BareIdent(compareEntryParam)
+	return Call(
+		"arrayPushBack",
+		Call(
+			"arrayMap",
+			Lambda1(compareEntryParam, Tuple(
+				InlineLit(int64(0)), TupleIndex(entry, compareTopVal), TupleIndex(entry, compareTopRank), TupleIndex(entry, compareTopSparse),
+			)),
+			BareIdent(compareTopAlias),
+		),
+		Tuple(InlineLit(int64(1)), InlineLit(compareTotalsVal), InlineLit(int64(0)), BareIdent(compareTotalsAlias)),
+	)
+}
+
+// compareSeriesPointsFrag renders, for the series bound to the lambda
+// parameter compareSeriesParam, one point `(is_total, val, rank, anchor
+// index, count)` per anchor of the grid: its sparse counts, stored at
+// index+1, zero-filled by mapPopulateSeries from a zero planted at 0, which
+// is then dropped.
+func compareSeriesPointsFrag(numAnchors int64) Frag {
+	s := BareIdent(compareSeriesParam)
+	sparse := TupleIndex(s, compareSeriesSparse)
+	dense := Call("arrayPopFront", TupleIndex(Call(
+		"mapPopulateSeries",
+		Call("arrayPushFront", TupleIndex(sparse, compareKeysField), InlineLit(int64(0))),
+		Call("arrayPushFront", TupleIndex(sparse, compareValuesField), InlineLit(int64(0))),
+		InlineLit(numAnchors),
+	), compareValuesField))
+	count, anchor := BareIdent(compareCountParam), BareIdent(compareAnchorParam)
+	return Call(
+		"arrayMap",
+		Lambda2(compareCountParam, compareAnchorParam, Tuple(
+			TupleIndex(s, compareSeriesIsTotal), TupleIndex(s, compareSeriesVal), TupleIndex(s, compareSeriesRank),
+			anchor, count,
+		)),
+		dense, Call("range", InlineLit(numAnchors)),
+	)
 }
 
 // compareMatrixRangeNS validates the matrix wrapper's required fields and

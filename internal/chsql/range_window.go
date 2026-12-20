@@ -1917,15 +1917,24 @@ func sampleAnchorFanoutFrag(end, ts Frag, stepNS, rangeNS, numAnchors int64) Fra
 
 func sampleAnchorFanoutArrayFrag(end, ts Frag, stepNS, rangeNS, numAnchors int64) Frag {
 	g := newAnchorGrid(stepNS, rangeNS, numAnchors)
-	dist := g.dist(ts, end)
 	return Call(
 		"arrayMap",
 		Lambda1("i", anchorBaseAtIdxFrag(g, end)),
-		Call(
-			"range",
-			Call("greatest", InlineLit(int64(0)), g.floorIdx(dist, -g.units(rangeNS))),
-			Call("least", InlineLit(numAnchors), g.floorIdx(dist, 0)),
-		),
+		sampleAnchorIndexRangeFrag(g, end, ts, rangeNS, numAnchors),
+	)
+}
+
+// sampleAnchorIndexRangeFrag renders the grid indices `i` (anchor
+// `end - i*step`) whose `(anchor - range, anchor]` window holds the sample
+// at ts: the `range(lo, hi)` sampleAnchorFanoutArrayFrag maps to anchor
+// timestamps. An emitter that aggregates per anchor before it needs the
+// anchor's timestamp fans out over these indices directly.
+func sampleAnchorIndexRangeFrag(g anchorGrid, end, ts Frag, rangeNS, numAnchors int64) Frag {
+	dist := g.dist(ts, end)
+	return Call(
+		"range",
+		Call("greatest", InlineLit(int64(0)), g.floorIdx(dist, -g.units(rangeNS))),
+		Call("least", InlineLit(numAnchors), g.floorIdx(dist, 0)),
 	)
 }
 
