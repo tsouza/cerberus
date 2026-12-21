@@ -129,8 +129,8 @@ Project [FnIf(FnArrayHas(FnArrayMap(__json_member -> FnTupleElement(__json_membe
         Filter predicate=(ResourceAttributes["job"] = "api")
           Scan(otel_logs)
 -- parity_exempt --
-reason: log-query-answer
-detail: log query `{job="api"} | unpack | line_format "[{{.pod}}] {{__line__}}"` answers with log lines: the reference returns logqlmodel.Streams and cerberus the log rows (line, labels, timestamp, structured metadata) its lowering projects, which have no element-wise correspondence
+reason: open-defect
+detail: the log query applies its line_format / label_format / pattern / decolorize / keep / drop stage in Go after the rows return, so the lowering's log rows differ from the reference's streams; #4943 moves every stage into the SQL lowering
 -- args_optimized --
 [0] int64 = 1
 [1] int64 = 2

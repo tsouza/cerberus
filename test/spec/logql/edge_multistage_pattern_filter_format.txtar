@@ -95,8 +95,8 @@ Project [Body AS Line, FnMapMerge(ResourceAttributes, FnMapFilter((k, v) -> (v !
       Filter predicate=((ResourceAttributes["job"] = "api") AND (FnIf(FnMapContainsKey(LogAttributes, "level"), LogAttributes["level"], ResourceAttributes["level"]) = "error"))
         Scan(otel_logs)
 -- parity_exempt --
-reason: log-query-answer
-detail: log query `{job="api"} | pattern "<_> <level> <msg>" | level="error" | line_format "ERR: {{.msg}}"` answers with log lines: the reference returns logqlmodel.Streams and cerberus the log rows (line, labels, timestamp, structured metadata) its lowering projects, which have no element-wise correspondence
+reason: open-defect
+detail: the log query applies its line_format / label_format / pattern / decolorize / keep / drop stage in Go after the rows return, so the lowering's log rows differ from the reference's streams; #4943 moves every stage into the SQL lowering
 -- args_optimized --
 [0] string = ""
 [1] string = "detected_level"

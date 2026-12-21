@@ -95,7 +95,7 @@ func TestParityExemptReasonsAllHaveEvidence(t *testing.T) {
 	for _, class := range []refusalClass{
 		refusalNoRoundTrip, refusalNonSampleProjection, refusalConflictingDuplicateTimestamp,
 		refusalEmptySeedForSelector, refusalOrderSensitiveReference, refusalReferenceEvaluation,
-		refusalLogStreamAnswer, refusalSeedNotStreams, refusalOpaqueColumn, refusalNarrowingSection,
+		refusalSynthesizedDetectedLevel, refusalSeedNotStreams, refusalOpaqueColumn, refusalNarrowingSection,
 		refusalEmptySpanSeed, refusalSeedWithoutSpanIdentity, refusalDuplicateSpanIdentity,
 		refusalReferenceRejectedQuery, refusalUnrepresentableSpan, refusalNonSpanProjection,
 	} {

@@ -137,9 +137,10 @@ Project [FnIf(FnArrayHas(FnArrayMap(__json_member -> FnTupleElement(__json_membe
         Project [Body, LogAttributes, SeverityNumber, SeverityText, Timestamp, FnMapMerge(FnMapMerge(ResourceAttributes, FnMapApply((k, v) -> FnTuple(FnIf(FnMapContainsKey(ResourceAttributes, k), FnConcat(k, "_extracted"), k), v), FnIf(FnArrayHas(FnArrayMap(__json_member -> FnTupleElement(__json_member, 1), FnArrayFilter(__json_member -> FnStartsWith(FnTupleElement(__json_member, 2), "\""), FnJSONExtractKeysAndValuesRaw(Body))), "_entry"), FnCast(FnArrayReverse(FnArrayFold((__json_seen, __json_entry) -> FnIf(FnArrayHas(FnArrayMap(__json_seen_entry -> FnTupleElement(__json_seen_entry, 1), __json_seen), FnTupleElement(__json_entry, 1)), __json_seen, FnArrayPushBack(__json_seen, __json_entry)), FnArrayReverse(FnArrayMap(__json_member -> FnTuple(FnRegexReplaceFirst(FnRegexReplaceAll(FnRegexReplaceAll(FnTupleElement(__json_member, 1), "^[\\t\\n\\v\\f\\r ]+|[\\t\\n\\v\\f\\r ]+$", ""), "[^A-Za-z0-9_]", "_"), "^([0-9])", "_\\1"), FnJSONExtractString(FnTupleElement(__json_member, 2))), FnArrayFilter(__json_member -> (FnStartsWith(FnTupleElement(__json_member, 2), "\"") AND (FnTupleElement(__json_member, 1) != "_entry")), FnJSONExtractKeysAndValuesRaw(Body)))), FnCast(FnArray(), "Array(Tuple(String,String))"))), "Map(String,String)"), FnCast(FnArray(), "Map(String,String)")))), FnIf(FnIf((Body != ""), (FnNot(FnStartsWith(Body, "{")) OR FnNot(FnIsValidJSON(Body))), false), FnMap("__error__", "JSONParserErr", "__error_details__", FnIf(FnStartsWith(Body, "{"), "", "expecting json object(6), but it is not")), FnCast(FnArray(), "Map(String,String)"))) AS _logql_labels_0]
           Filter predicate=(ResourceAttributes["job"] = "api")
             Scan(otel_logs)
--- parity_exempt --
-reason: log-query-answer
-detail: log query `{job="api"} | unpack | level="error"` answers with log lines: the reference returns logqlmodel.Streams and cerberus the log rows (line, labels, timestamp, structured metadata) its lowering projects, which have no element-wise correspondence
+-- parity --
+oracle: loki
+endpoint: /api/v1/query_range
+scope: except-detected-level
 -- args_optimized --
 [0] int64 = 1
 [1] int64 = 2
