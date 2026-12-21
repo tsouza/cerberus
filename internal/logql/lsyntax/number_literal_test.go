@@ -111,6 +111,10 @@ var numberLiteralCases = []struct {
 	{"{a=\"b\"} | x > -5", "", "{a=\"b\"} | x>-5"},
 	{"{a=\"b\"} | x > -0e3", "parse error at line 1, col 19: syntax error: unexpected $end", ""},
 	{"{a=\"b\"} | x > -0_1", "parse error at line 1, col 19: syntax error: unexpected $end", ""},
+	// An equality compares with a number, a duration or a byte size too.
+	{"{a=\"b\"} | x = 5", "", "{a=\"b\"} | x==5"},
+	{"{a=\"b\"} | x != 5m", "", "{a=\"b\"} | x!=5m0s"},
+	{"{a=\"b\"} | x = 1KB", "", "{a=\"b\"} | x==1.0kB"},
 	// Offsets, rendered as time.Duration renders them.
 	{"count_over_time({a=\"b\"}[5m] offset -.5m)", "", "count_over_time({a=\"b\"}[5m] offset -30s)"},
 	{"count_over_time({a=\"b\"}[5m] offset -.5ms)", "", "count_over_time({a=\"b\"}[5m] offset -500µs)"},

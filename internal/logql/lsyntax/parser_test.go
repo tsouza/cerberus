@@ -64,6 +64,29 @@ var parseErrorCases = []struct{ query, wantErr string }{
 	{`sum(variants(count_over_time({a="b"}[1m])) of ({a="b"}[1m]))`, "parse error at line 1, col 60: syntax error: unexpected )"},
 	{`count_over_time({a="b"}[5m] offset 1h offset 2h)`, "parse error at line 1, col 39: syntax error: unexpected offset, expecting )"},
 	{"{a=\"b\"} | x > 1 # \xff", "parse error at line 0, col 17: invalid UTF-8 encoding"},
+	// An unreadable character the lexer reads ahead to (a unit, a flag, a
+	// call's parenthesis or grouping) is reported at the token it reads
+	// from, as Loki's lexer reads it on a copy of its scanner; one it does
+	// not read ahead to is reported where the scanner reaches it.
+	{"{a=\"b\"} | x > 5m\xff", "parse error at line 1, col 15: invalid UTF-8 encoding"},
+	{"{a=\"b\"} | x > 5\xff", "parse error at line 1, col 15: invalid UTF-8 encoding"},
+	{"{a=\"b\"} | x > 5KB\xff", "parse error at line 1, col 15: invalid UTF-8 encoding"},
+	{"{a=\"b\"} | x > -5m\x00", "parse error at line 1, col 15: invalid character NUL"},
+	{"{a=\"b\"} | logfmt --strict\xff", "parse error at line 1, col 18: invalid UTF-8 encoding"},
+	{"rate(\xff{a=\"b\"}[1m])", "parse error at line 1, col 1: invalid UTF-8 encoding"},
+	{"rate (\xff{a=\"b\"}[1m])", "parse error at line 1, col 1: invalid UTF-8 encoding"},
+	{"sum by (\xffa) (rate({a=\"b\"}[1m]))", "parse error at line 1, col 1: invalid UTF-8 encoding"},
+	{"sum by\xff(a) (rate({a=\"b\"}[1m]))", "parse error at line 1, col 1: invalid UTF-8 encoding"},
+	{"{a=\"b\"} | rate = \"x\" \xff", "parse error at line 1, col 11: invalid UTF-8 encoding"},
+	// An unreadable character in a comment before a 0b literal the scanner
+	// refuses stays the error: it was raised first.
+	{"{a=\"b\"} | x > /* \xff */ 0b1", "parse error at line 1, col 15: invalid UTF-8 encoding"},
+	{"{a=\"b\"} | x >\n/* \xff */ 0b1", "parse error at line 2, col 1: invalid UTF-8 encoding"},
+	// An ip() operand compares only for equality, and an unwrap after a
+	// parenthesised range only a bare selector's.
+	{`{a="b"} | x > ip("1.1.1.1")`, "parse error at line 1, col 15: syntax error: unexpected ip"},
+	{`sum_over_time(({a="b"} | json)[5m] | unwrap x)`, "parse error at line 1, col 36: syntax error: unexpected |, expecting )"},
+	{`sum_over_time(({a="b"} | unwrap y)[5m] | unwrap x)`, "parse error at line 1, col 40: syntax error: unexpected |, expecting )"},
 }
 
 func TestParseErrors(t *testing.T) {
@@ -561,6 +584,40 @@ func TestParseExpr_LogRangeLeftShape(t *testing.T) {
 		if gotOffset != tc.wantOffset {
 			t.Errorf("ParseExpr(%q): Offset = %q, want %q", tc.query, gotOffset, tc.wantOffset)
 		}
+	}
+}
+
+// TestParseExpr_Unwrap pins the unwrap forms: a label, each conversion of
+// a label, and an unwrap after a parenthesised bare selector's range.
+func TestParseExpr_Unwrap(t *testing.T) {
+	for _, tc := range []struct{ query, wantID, wantOp string }{
+		{`sum_over_time({a="b"} | unwrap x [5m])`, "x", ""},
+		{`sum_over_time({a="b"} | unwrap bytes(x) [5m])`, "x", OpConvBytes},
+		{`sum_over_time({a="b"} | unwrap duration(x) [5m])`, "x", OpConvDuration},
+		{`sum_over_time({a="b"} | unwrap duration_seconds(x) [5m])`, "x", OpConvDurationSeconds},
+		{`sum_over_time(({a="b"})[5m] | unwrap x)`, "x", ""},
+		{`sum_over_time(({a="b"} | unwrap y)[5m])`, "y", ""},
+	} {
+		e, err := ParseExpr(tc.query)
+		if err != nil {
+			t.Fatalf("ParseExpr(%q): %v", tc.query, err)
+		}
+		u := e.(*RangeAggregationExpr).Left.Unwrap
+		if u == nil || u.Identifier != tc.wantID || u.Operation != tc.wantOp {
+			t.Errorf("ParseExpr(%q): Unwrap = %+v, want %s(%s)", tc.query, u, tc.wantOp, tc.wantID)
+		}
+	}
+}
+
+// TestParseExpr_BareSelector pins that a selector without stages parses to
+// the bare *MatchersExpr, not a pipeline of no stages.
+func TestParseExpr_BareSelector(t *testing.T) {
+	e, err := ParseExpr(`{a="b"}`)
+	if err != nil {
+		t.Fatalf("ParseExpr: %v", err)
+	}
+	if _, ok := e.(*MatchersExpr); !ok {
+		t.Errorf("ParseExpr(`{a=\"b\"}`) = %T, want *MatchersExpr", e)
 	}
 }
 
