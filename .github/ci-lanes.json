@@ -1746,7 +1746,7 @@
       "context": {
         "match": "exact",
         "name": "latency-gate",
-        "protected": false
+        "protected": true
       },
       "purpose": "performance",
       "layers": ["11"],

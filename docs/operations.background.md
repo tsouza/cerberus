@@ -888,6 +888,19 @@ stays above v1.25.0, which read the plain window as often: with the paired
 spans three levels below the root, `{ name = "op-6" } > { name = "op-7" }`
 costs 351.8 ms and 1.46M rows against v1.25.0's 277.2 ms and 1.37M (#4960).
 
+A positive `>` or `<` keeps its R spans by set membership in the admitted L
+spans rather than by `R LEFT SEMI JOIN L`. ClickHouse runs a join whose right
+side is a subquery, so carries no row estimate, as a parallel hash join, which
+sets up a hash table per thread before it reads a row: on the latency gate's
+`{ } > { } | count_over_time()` fixtures that cost 14.2 MiB on 26.8 for an L
+side of a few spans, against 1.6 MiB on v1.25.0 and 1.9 MiB as a set. When
+the L side is a plain span filter and the relation pairs on its span id (`>`),
+the climb's admitted origins are the L spans' ids already, so the membership
+reads them without reading L again. Over the 8M spans and one-hour window
+above, the search statement of `{ } > { }` went from 471.8 ms, 2.13M rows and
+32.4 MB to 411.4 ms, 1.86M rows and 22.0 MB (v1.25.0: 251.1 ms, 1.57M rows,
+40.8 MB).
+
 ## Why the TraceId lookup projection covers logs as well as traces
 
 **Both tables carry it, not traces alone.** The issue's own motivation names

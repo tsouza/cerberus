@@ -29,6 +29,8 @@ name: latency-gate
 
 on:
   pull_request:
+  # `latency-gate` is a required context and must post on the projected trunk.
+  merge_group:
   push:
     branches: [main]
   workflow_dispatch:
@@ -59,12 +61,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'mergify/merge-queue/') }}
 
 jobs:
-  # A merge-queue draft carries the code its pull request's own run already
-  # measured and passed, rebased; the run of the merged commit on main
-  # measures it again.
+  # A merge-queue draft or merge group carries the code its pull request's own
+  # run already measured and passed, rebased; the run of the merged commit on
+  # main measures it again. Planning is skipped there, and `latency-gate`
+  # passes on the skipped plan.
   latency-gate-plan:
     name: latency-gate-plan
-    if: ${{ !startsWith(github.head_ref, 'mergify/merge-queue/') }}
+    if: ${{ github.event_name != 'merge_group' && !startsWith(github.head_ref, 'mergify/merge-queue/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
