@@ -898,8 +898,8 @@ the L side is a plain span filter and the relation pairs on its span id (`>`),
 the climb's admitted origins are the L spans' ids already, so the membership
 reads them without reading L again. Over the 8M spans and one-hour window
 above, the search statement of `{ } > { }` went from 471.8 ms, 2.13M rows and
-32.4 MiB to 411.4 ms, 1.86M rows and 22.0 MiB (v1.25.0: 251.1 ms, 1.57M rows,
-40.8 MiB).
+32.4 MB to 411.4 ms, 1.86M rows and 22.0 MB (v1.25.0: 251.1 ms, 1.57M rows,
+40.8 MB).
 
 ## Why the TraceId lookup projection covers logs as well as traces
 
