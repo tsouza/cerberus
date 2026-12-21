@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// scriptedBuild is one build's side of measurePairs: its n-th request
+// scriptedBuild is one build's side of measureRounds: its n-th request
 // answers statuses[n] (200 past the end) and is logged under name.
 func scriptedBuild(name string, statuses []int, log *[]string) func() run {
 	n := 0
@@ -22,70 +22,114 @@ func scriptedBuild(name string, statuses []int, log *[]string) func() run {
 	}
 }
 
-func TestMeasurePairs_RunsEveryPairAlternatingOrder(t *testing.T) {
+// threeBuilds is the release, the merge base and the head, scripted.
+func threeBuilds(release, mergeBase, head []int, log *[]string) []func() run {
+	return []func() run{scriptedBuild("release", release, log), scriptedBuild("merge-base", mergeBase, log), scriptedBuild("head", head, log)}
+}
+
+func TestMeasureRounds_RunsEveryRoundForwardThenReversed(t *testing.T) {
 	var log []string
-	baseRuns, headRuns, outcome := measurePairs(1, 4, time.Time{}, time.Now, scriptedBuild("base", nil, &log), scriptedBuild("head", nil, &log))
-	if outcome != pairsComplete || len(baseRuns) != 5 || len(headRuns) != 5 {
-		t.Fatalf("outcome %v with %d base and %d head runs, want complete with 5 each", outcome, len(baseRuns), len(headRuns))
+	runs, outcome := measureRounds(1, 2, time.Time{}, time.Now, threeBuilds(nil, nil, nil, &log))
+	if outcome != roundsComplete || len(runs[0]) != 3 || len(runs[1]) != 3 || len(runs[2]) != 3 {
+		t.Fatalf("outcome %v with %d/%d/%d runs, want complete with 3 each", outcome, len(runs[0]), len(runs[1]), len(runs[2]))
 	}
-	want := []string{"base", "head", "head", "base", "base", "head", "head", "base", "base", "head"}
+	want := []string{
+		"release", "merge-base", "head",
+		"head", "merge-base", "release",
+		"release", "merge-base", "head",
+	}
 	if !slices.Equal(log, want) {
 		t.Errorf("request order %v, want %v", log, want)
 	}
 }
 
-// TestMeasurePairs_StopsAtTheFirstRefusal pins that a shape a build refuses,
-// or times out on, runs no pair after that one: each further pair could cost
-// two request timeouts and cannot change a refusal verdict.
-func TestMeasurePairs_StopsAtTheFirstRefusal(t *testing.T) {
+// TestMeasureRounds_TwoBuildsAlternateWhoGoesFirst pins that any two builds
+// are a pair in every round, each going first in alternate rounds.
+func TestMeasureRounds_TwoBuildsAlternateWhoGoesFirst(t *testing.T) {
+	var log []string
+	measureRounds(1, 2, time.Time{}, time.Now, []func() run{scriptedBuild("base", nil, &log), scriptedBuild("head", nil, &log)})
+	if want := []string{"base", "head", "head", "base", "base", "head"}; !slices.Equal(log, want) {
+		t.Errorf("request order %v, want %v", log, want)
+	}
+}
+
+// TestMeasureRounds_StopsAtTheHeadsRefusal pins that a shape the head
+// refuses, or times out on, runs no round after that one: each further round
+// could cost a request timeout per build and cannot change a refusal
+// verdict. A base's refusal stops only that base.
+func TestMeasureRounds_StopsAtTheHeadsRefusal(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		base, head []int
-		pairs      int
+		name                     string
+		release, mergeBase, head []int
+		want                     roundsOutcome
+		wantRuns                 [3]int
 	}{
-		{"the head times out in the third pair", nil, []int{200, 200, http.StatusGatewayTimeout}, 3},
-		{"the base refuses in the warm-up pair", []int{http.StatusUnprocessableEntity}, nil, 1},
+		{"the head times out in the third round", nil, nil, []int{200, 200, http.StatusGatewayTimeout}, roundsRefused, [3]int{3, 3, 3}},
+		{"the release refuses in the warm-up round", []int{http.StatusUnprocessableEntity}, nil, nil, roundsComplete, [3]int{1, gateWarmup + gatePairs, gateWarmup + gatePairs}},
+		{"both bases refuse in the second round", []int{200, 422}, []int{200, 422}, nil, roundsRefused, [3]int{2, 2, 2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var log []string
-			baseRuns, headRuns, outcome := measurePairs(gateWarmup, gatePairs, time.Time{}, time.Now,
-				scriptedBuild("base", tc.base, &log), scriptedBuild("head", tc.head, &log))
-			if outcome != pairsRefused || len(baseRuns) != tc.pairs || len(headRuns) != tc.pairs || len(log) != 2*tc.pairs {
-				t.Fatalf("outcome %v after %d requests, want refused after %d pairs", outcome, len(log), tc.pairs)
+			runs, outcome := measureRounds(gateWarmup, gatePairs, time.Time{}, time.Now, threeBuilds(tc.release, tc.mergeBase, tc.head, &log))
+			got := [3]int{len(runs[0]), len(runs[1]), len(runs[2])}
+			if outcome != tc.want || got != tc.wantRuns {
+				t.Fatalf("outcome %v with runs %v, want %v with %v", outcome, got, tc.want, tc.wantRuns)
 			}
 		})
 	}
 }
 
-// TestMeasurePairs_NoPairStartsPastStopAt pins the deadline check inside a
-// shape: a pair that would start past stopAt leaves the shape unmeasured.
-func TestMeasurePairs_NoPairStartsPastStopAt(t *testing.T) {
+// TestMeasureRounds_NoRoundStartsPastStopAt pins the deadline check inside a
+// shape: a round that would start past stopAt leaves the shape unmeasured.
+func TestMeasureRounds_NoRoundStartsPastStopAt(t *testing.T) {
 	start := time.Unix(0, 0)
 	clock := start
 	now := func() time.Time { return clock }
-	tick := func(f func() run) func() run {
-		return func() run {
+	var log []string
+	builds := threeBuilds(nil, nil, nil, &log)
+	for i, b := range builds {
+		builds[i] = func() run {
 			clock = clock.Add(time.Minute)
-			return f()
+			return b()
 		}
 	}
-	var log []string
-	// Each pair takes two minutes: the third would start at 4m, past 3m.
-	_, _, outcome := measurePairs(gateWarmup, gatePairs, start.Add(3*time.Minute), now,
-		tick(scriptedBuild("base", nil, &log)), tick(scriptedBuild("head", nil, &log)))
-	if outcome != pairsOutOfTime || len(log) != 4 {
-		t.Fatalf("outcome %v after %d requests, want out of time after 2 pairs", outcome, len(log))
+	// Each round takes three minutes: the third would start at 6m, past 5m.
+	_, outcome := measureRounds(gateWarmup, gatePairs, start.Add(5*time.Minute), now, builds)
+	if outcome != roundsOutOfTime || len(log) != 6 {
+		t.Fatalf("outcome %v after %d requests, want out of time after 2 rounds", outcome, len(log))
 	}
 }
 
-func TestRefusedResult_IsTheRefusalVerdict(t *testing.T) {
+func TestShapeResult_ARefusalIsTheVerdictOfEveryComparisonItTouches(t *testing.T) {
 	ok, timedOut := run{status: http.StatusOK}, run{status: http.StatusGatewayTimeout, body: "context deadline exceeded"}
-	got := refusedResult(Shape{ID: "promql/x", Source: SourceFixture}, []run{ok, ok, ok}, []run{ok, ok, timedOut})
-	if got.Verdict != VerdictNewRefusal || got.StoppedAtPair != 3 || got.CPU.Verdict != VerdictUnjudged || got.Memory.Verdict != VerdictUnjudged {
-		t.Errorf("result %+v, want a new refusal stopped at pair 3 with its cost unjudged", got)
+	got := shapeResult(Shape{ID: "promql/x", Source: SourceFixture}, "26.8", []run{ok, ok, ok}, []run{ok, ok, ok}, []run{ok, ok, timedOut}, roundsRefused)
+	if got.Verdict != VerdictNewRefusal || got.MergeBase.Verdict != VerdictNewRefusal || !got.Fails || got.StoppedAtPair != 3 ||
+		got.CPU.Verdict != VerdictUnjudged || got.MergeBase.Memory.Verdict != VerdictUnjudged {
+		t.Errorf("result %+v, want a new refusal against both bases, failing, stopped at round 3, its cost unjudged", got)
 	}
 	if !got.Head.Refused || got.Head.Status != http.StatusGatewayTimeout || got.Head.Error != "context deadline exceeded" {
 		t.Errorf("head side %+v, want the 504 and its body", got.Head)
+	}
+}
+
+// TestShapeResult_AReleaseRefusalLeavesTheGateJudged pins that a shape the
+// previous release refuses is still judged against the merge base: the
+// release's refusal is the reporting verdict, not the gate's.
+func TestShapeResult_AReleaseRefusalLeavesTheGateJudged(t *testing.T) {
+	refused := run{status: http.StatusUnprocessableEntity, body: "too many samples"}
+	answers := func(cpu float64) []run {
+		rs := make([]run, gateWarmup+gatePairs)
+		for i := range rs {
+			rs[i] = run{status: http.StatusOK, cpuMicros: cpu, peakBytes: 1 << 20}
+		}
+		return rs
+	}
+	got := shapeResult(Shape{ID: "promql/x", Source: SourceFixture}, "26.8", []run{refused}, answers(1000), answers(2000), roundsComplete)
+	if got.Verdict != VerdictRefusalLifted {
+		t.Errorf("verdict against the release %q, want %q", got.Verdict, VerdictRefusalLifted)
+	}
+	if got.MergeBase.Verdict != VerdictRegressed || !got.Fails {
+		t.Errorf("against the merge base %+v, want a failing regression", got.MergeBase)
 	}
 }
 
@@ -101,8 +145,8 @@ func TestRequestTimeout_OutlastsTheBuildsQueryTimeout(t *testing.T) {
 	if requestTimeout <= buildQueryTimeout {
 		t.Errorf("requestTimeout %v is not past the builds' query timeout %v", requestTimeout, buildQueryTimeout)
 	}
-	if reportReserve < 2*requestTimeout {
-		t.Errorf("reportReserve %v does not cover one pair at the request timeout (%v)", reportReserve, 2*requestTimeout)
+	if reportReserve < gateBuilds*requestTimeout {
+		t.Errorf("reportReserve %v does not cover one round at the request timeout (%v)", reportReserve, gateBuilds*requestTimeout)
 	}
 }
 

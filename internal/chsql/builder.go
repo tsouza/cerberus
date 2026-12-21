@@ -750,7 +750,7 @@ func (b *Builder) exprScalarSubquery(s *chplan.ScalarSubquery) error {
 // ([sharedSubplans.scalarRef]).
 func ScalarSubquery(body *QueryBuilder) Frag {
 	return func(b *Builder) {
-		sql, args, err := body.renderIn(b.strategies)
+		sql, args, err := body.renderIn(b.strategies, b.env)
 		if err != nil && b.err == nil {
 			b.err = err
 		}
@@ -3073,7 +3073,7 @@ func IfNonZero(num, denom Frag) Frag {
 type Subqueryable interface {
 	// renderIn renders the statement embedded in one that renders under
 	// enclosing (see SchemaStrategies).
-	renderIn(enclosing SchemaStrategies) (string, []any, error)
+	renderIn(enclosing SchemaStrategies, env *emitter) (string, []any, error)
 	physicalScanCounter
 }
 
@@ -3089,7 +3089,7 @@ type Subqueryable interface {
 // port can collapse that emitter into the QueryBuilder surface.
 func Subquery(s Subqueryable) Frag {
 	return func(b *Builder) {
-		sql, args, err := s.renderIn(b.strategies)
+		sql, args, err := s.renderIn(b.strategies, b.env)
 		if err != nil && b.err == nil {
 			b.err = err
 		}
@@ -3112,7 +3112,7 @@ func Subquery(s Subqueryable) Frag {
 // user input.
 func Spliced(s Subqueryable) Frag {
 	return func(b *Builder) {
-		sql, args, err := s.renderIn(b.strategies)
+		sql, args, err := s.renderIn(b.strategies, b.env)
 		if err != nil && b.err == nil {
 			b.err = err
 		}
@@ -3146,7 +3146,9 @@ type PreRenderedSQL struct {
 // renderIn satisfies Subqueryable. p.SQL is always already-rendered text
 // (from the legacy string emitter): the strategies it rendered under are
 // already in it, and it never carries a render error.
-func (p PreRenderedSQL) renderIn(SchemaStrategies) (string, []any, error) { return p.SQL, p.Args, nil }
+func (p PreRenderedSQL) renderIn(SchemaStrategies, *emitter) (string, []any, error) {
+	return p.SQL, p.Args, nil
+}
 
 func (p PreRenderedSQL) physicalScans() int { return p.PhysicalScans }
 
@@ -4043,15 +4045,18 @@ func (s *QueryBuilder) BuildCounted() (sql string, args []any, physicalScans int
 // work around. Unexported: Build stays the public two-value surface
 // every non-chsql caller already depends on.
 func (s *QueryBuilder) subquerySQL() (string, []any, error) {
-	return s.renderIn(SchemaStrategies{})
+	return s.renderIn(SchemaStrategies{}, nil)
 }
 
 // renderIn satisfies Subqueryable: it renders the statement into a fresh
 // Builder under strategiesIn(enclosing). It reads s and writes only
 // s.lastPhysicalScans, so one QueryBuilder embedded in statements rendering
 // under different strategies renders each under its own.
-func (s *QueryBuilder) renderIn(enclosing SchemaStrategies) (string, []any, error) {
-	b := &Builder{strategies: s.strategiesIn(enclosing), env: s.env}
+func (s *QueryBuilder) renderIn(enclosing SchemaStrategies, env *emitter) (string, []any, error) {
+	if s.env != nil {
+		env = s.env
+	}
+	b := &Builder{strategies: s.strategiesIn(enclosing), env: env}
 	s.writeInto(b)
 	s.lastPhysicalScans = b.physicalScans
 	return b.Build()

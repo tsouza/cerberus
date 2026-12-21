@@ -1012,7 +1012,7 @@ func EmitCompareRootLeg(ctx context.Context, r *chplan.RangeWindow) (string, []a
 	if err != nil {
 		return fail(err)
 	}
-	sql, args, err := leg.renderIn(e.strategies)
+	sql, args, err := leg.renderIn(e.strategies, e)
 	if err != nil {
 		return fail(err)
 	}

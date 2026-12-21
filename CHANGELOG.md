@@ -68,6 +68,14 @@ All notable changes to cerberus will be documented in this file. The format roug
 
 ### Known costs
 
+- **The fan-out `deriv` and `predict_linear`, the native `deriv` grid, and a computed-phi `histogram_quantile` still cost more than v1.25.0 over a few series (#4965); accepted by the maintainer on 2026-12-20, with the exact answers kept.** The answers are unchanged. The fan-out fits Prometheus's Kahan-compensated `linearRegression` (#4850) in one fold read once. Before, it fitted through nested bindings, and `predict_linear` fitted every window twice. A scalar subquery read inside a nested stage, such as the native `deriv` grid's unit probe or a computed phi, is now bound once on the statement. Latency-gate medians, v1.25.0 → `main` → this release, ClickHouse CPU ms / peak MiB:
+  - `predict_linear(<counter>[5m], 3600)`: 27.4 / 1.46 → 56.8 / 4.43 → 32.3 / 1.83 on 26.8, and 20.8 / 1.35 → 86.0 / 4.43 → 28.9 / 1.74 on 26.3. The other instant and fan-out `predict_linear` shapes measure +12–30% CPU and +12–21% memory over v1.25.0.
+  - `deriv(<gauge>[5m])`: +17–20% CPU and +17–21% memory over v1.25.0 on both versions, from +50–96% CPU and +43–51% memory on `main`.
+  - A range `predict_linear` over an `@`-pinned window: +98–146% CPU and +93–138% memory over v1.25.0, from +172–484% CPU and +278–366% memory on `main`. For example, `predict_linear(machine_load[10m] @ 1767225480.5, 60)` costs 27.7 / 2.34 → 75.3 / 8.84 → 54.3 / 4.52 on 26.8.
+  - The native `deriv` grid (`ts_grid_deriv`): +15–30% CPU and +6–30% memory over v1.25.0. The cost is the per-millisecond and sub-second aggregates that #4806 added.
+  - `histogram_quantile(scalar(…), <bucket>)` and `histogram_quantiles(<bucket>, "q", scalar(…))`: +28–63% CPU and +16–35% memory over v1.25.0. The memory is the classic-kernel cost of #4964, and the CPU is the computed phi's scalar subquery.
+  - At scale the fitted shapes cost about 1.1× `irate` over the same windows in chDB, where `main` cost 1.8× for `deriv` and 2.5× for `predict_linear`.
+
 - **`sort`, `sort_desc` and `sort_by_label` still cost more than v1.25.0 over a few series (#4979); accepted by the maintainer on 2026-12-20, with the tie order kept.** The answers and the tie order are unchanged. Series of equal value are ordered by the label set the response carries (#4806), a key v1.25.0 did not compute. That key now runs one sort instead of two. Where every row carries one metric name, the plan writes its wire spelling in rather than computing it per row. Latency-gate medians, v1.25.0 → `main` → this release, ClickHouse CPU ms / peak MiB:
   - `sort(<gauge>)`: 14.8 / 1.45 → 22.8 / 2.45 → 18.9 / 2.06 on 26.8, and 13.6 / 1.44 → 21.1 / 2.26 → 18.7 / 1.94 on 26.3. `sort_desc` and `sort_by_label` without labels measure the same: +27–43% CPU and +35–49% memory over v1.25.0.
   - `sort_by_label` with labels: +12–21% CPU and +12–24% memory over v1.25.0, from +21–48% CPU and +21–37% memory on `main`.

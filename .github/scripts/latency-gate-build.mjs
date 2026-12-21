@@ -1,22 +1,30 @@
-// latency-gate-build.mjs — build the two cerberus binaries a latency-gate leg
-// compares.
+// latency-gate-build.mjs — build the three cerberus binaries a latency-gate
+// leg compares.
 //
 // The base is built from BASE_REF (the previous release, latency-gate-plan.mjs)
 // in a worktree of its own. The head is the checked-out tree, or HEAD_REF in a
 // worktree when a dispatch names one: a calibration measures `main`, and a
-// proof measures a past commit, with the harness of the dispatched branch.
+// proof measures a past commit, with the harness of the dispatched branch. The
+// merge base is MERGE_BASE_REF, or else the head commit's first parent: on a
+// pull request the checkout is GitHub's merge of the pull request onto its
+// target branch, whose first parent is that branch's tip, and on a push to
+// `main` it is the commit `main` held before.
 //
 // Env contract:
-//   BASE_REF   the tag, branch or full commit SHA the base is built from.
-//   HEAD_REF   the tag, branch or full commit SHA the head is built from;
-//              empty builds the checkout.
-//   OUT_DIR    where the binaries and the worktrees go.
+//   BASE_REF         the tag, branch or full commit SHA the base is built
+//                    from.
+//   HEAD_REF         the tag, branch or full commit SHA the head is built
+//                    from; empty builds the checkout.
+//   MERGE_BASE_REF   the tag, branch or full commit SHA the merge base is
+//                    built from; empty builds the head's first parent.
+//   OUT_DIR          where the binaries and the worktrees go.
 //
-// Writes OUT_DIR/cerberus-base and OUT_DIR/cerberus-head, which the
-// measurement legs download.
+// Writes OUT_DIR/cerberus-base, OUT_DIR/cerberus-merge-base and
+// OUT_DIR/cerberus-head, which the measurement legs download.
 //
-// Outputs (GITHUB_OUTPUT): base_sha, head_ref and head_sha, which the
-// measurement legs name the builds by in their reports.
+// Outputs (GITHUB_OUTPUT): base_sha, merge_base_ref, merge_base_sha, head_ref
+// and head_sha, which the measurement legs name the builds by in their
+// reports.
 //
 // Exit codes: 0 when both binaries are built; 1 otherwise.
 
@@ -44,20 +52,26 @@ export function checkout(ref, dir, { runCmd = run } = {}) {
   return sha;
 }
 
+// firstParent is the first parent of commit sha, read from the commit object
+// itself, which a shallow checkout holds even when it holds no parent.
+export function firstParent(sha, { runCmd = run } = {}) {
+  const parent = /^parent ([0-9a-f]{40})$/m.exec(runCmd('git', ['cat-file', '-p', sha]));
+  if (!parent) throw new Error(`commit ${sha} has no parent to measure as the merge base`);
+  return parent[1];
+}
+
 // build compiles cerberus from the tree at dir into out.
 export function build(dir, out, { runCmd = run } = {}) {
   runCmd('go', ['build', '-o', out, './cmd/cerberus'], { cwd: dir });
 }
 
-// buildBoth builds the base and the head and returns the commits they were
-// built from.
-export function buildBoth({ baseRef, headRef, outDir, runCmd = run }) {
+// buildAll builds the base, the merge base and the head, and returns the
+// refs and commits they were built from.
+export function buildAll({ baseRef, headRef, mergeBaseRef, outDir, runCmd = run }) {
   const baseDir = join(outDir, 'base');
-  const baseBin = join(outDir, 'cerberus-base');
   const baseSha = checkout(baseRef, baseDir, { runCmd });
-  build(baseDir, baseBin, { runCmd });
+  build(baseDir, join(outDir, 'cerberus-base'), { runCmd });
 
-  const headBin = join(outDir, 'cerberus-head');
   let headDir = '.';
   let headSha;
   if (headRef === '') {
@@ -66,24 +80,37 @@ export function buildBoth({ baseRef, headRef, outDir, runCmd = run }) {
     headDir = join(outDir, 'head');
     headSha = checkout(headRef, headDir, { runCmd });
   }
-  build(headDir, headBin, { runCmd });
+  build(headDir, join(outDir, 'cerberus-head'), { runCmd });
+
+  const mergeBaseDir = join(outDir, 'merge-base');
+  const mergeBaseSha = checkout(mergeBaseRef === '' ? firstParent(headSha, { runCmd }) : mergeBaseRef, mergeBaseDir, { runCmd });
+  build(mergeBaseDir, join(outDir, 'cerberus-merge-base'), { runCmd });
   return {
     base_sha: baseSha,
+    merge_base_ref: mergeBaseRef === '' ? process.env.GITHUB_BASE_REF || `${headSha.slice(0, SHORT_SHA)}^` : mergeBaseRef,
+    merge_base_sha: mergeBaseSha,
     head_ref: headRef === '' ? process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME || 'HEAD' : headRef,
     head_sha: headSha,
   };
 }
 
+// SHORT_SHA is how many characters of a commit name it in a ref.
+const SHORT_SHA = 9;
+
 function main() {
   try {
     const baseRef = (process.env.BASE_REF ?? '').trim();
-    const built = buildBoth({
+    const built = buildAll({
       baseRef,
       headRef: (process.env.HEAD_REF ?? '').trim(),
+      mergeBaseRef: (process.env.MERGE_BASE_REF ?? '').trim(),
       outDir: resolve(process.env.OUT_DIR ?? 'latency-gate-builds'),
     });
     for (const [name, value] of Object.entries(built)) setOutput(name, value);
-    notice(`built ${baseRef} (${built.base_sha}) and ${built.head_ref} (${built.head_sha})`);
+    notice(
+      `built ${baseRef} (${built.base_sha}), the merge base ${built.merge_base_ref} (${built.merge_base_sha}) ` +
+        `and ${built.head_ref} (${built.head_sha})`,
+    );
   } catch (err) {
     error(err.message);
     process.exit(1);
