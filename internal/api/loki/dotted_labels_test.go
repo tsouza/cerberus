@@ -14,8 +14,8 @@ import (
 // for the LogQL OTel-dotted-label rewrite. Without
 // `logql.NormalizeDottedLabels` wired in front of the parser, every
 // shape here 400-parse-errors with `parse error … syntax error:
-// unexpected '.'`. With the rewrite, the handler returns HTTP 200 and
-// the stub query path runs to completion.
+// unexpected ., expecting …`. With the rewrite, the handler returns HTTP
+// 200 and the stub query path runs to completion.
 //
 // The stub returns no samples, so the test asserts only:
 //   - HTTP 200 (the rewrite + parse + lower succeed),

@@ -14,7 +14,8 @@ import (
 // array walk it needs — the coalescing keep mask, the Float64 bucket
 // cast, the coalesced bound array, the cumulative ladder, its monotonic
 // repair and the rank walk's stop index — appears EXACTLY ONCE
-// in the emitted SQL, materialised into its own derived-query column.
+// in the emitted SQL: a column of the preparation stage, or a lambda
+// parameter the kernel binds it to.
 //
 // Why this is a hard assertion and not a style preference. The
 // interpolation reads those quantities four to eight times each, and
@@ -58,21 +59,23 @@ func TestEmitHistogramQuantile_MaterialisesEveryArrayWalkOnce(t *testing.T) {
 		repairMaps  = 7
 	)
 	// The tolerance repair's own walks (hqMonotonicRepairUnsettled and
-	// hqMonotonicRepairScan), each rendered once: the ladder and the running
-	// maximum moved one rung up (two concats), the chunks of the ladder, the
-	// running maximum and the near-record flags (three splits), the scan's
-	// fold and its carry-forward fill, and the maps that bind the running
-	// maximum, the two shifted arrays, the near-record flags, the chunk
-	// starts and the kept positions (six), flag the near records and the
-	// chunk starts (two), repair each chunk, expand the kept positions into
-	// marks and restore the held rungs.
+	// hqMonotonicRepairScan), each rendered once: the running maximum moved
+	// one rung up (one concat), the chunks of the ladder, the running maximum
+	// and the near-record flags (three splits), the scan's fold and its
+	// carry-forward fill, and the maps that bind the running maximum, its
+	// shifted copy, the near-record flags and the chunk starts (four), flag
+	// the near records and the chunk starts (two), repair each chunk, expand
+	// the kept positions into marks and restore the held rungs.
 	const (
-		toleranceConcats = 2
+		toleranceConcats = 1
 		toleranceSplits  = 3
 		toleranceFolds   = 1
 		toleranceFills   = 1
-		toleranceMaps    = 6 + 2 + 3
+		toleranceMaps    = 4 + 2 + 3
 	)
+	// The kernel binds the rank walk's target and its stop index (hqLet),
+	// one map each.
+	const kernelBindings = 2
 
 	want := map[string]int{
 		"arrayFilter(": 1, // coalesced bounds
@@ -88,7 +91,7 @@ func TestEmitHistogramQuantile_MaterialisesEveryArrayWalkOnce(t *testing.T) {
 		"arraySort(":       repairSorts,
 		"arrayFill(":       repairFills + toleranceFills,
 		// the coalescing keep mask + the bucket cast + the run sums.
-		"arrayMap(": 3 + repairMaps + toleranceMaps,
+		"arrayMap(": 3 + repairMaps + toleranceMaps + kernelBindings,
 	}
 
 	sql, _, err := chsql.Emit(context.Background(), plan)
@@ -97,7 +100,7 @@ func TestEmitHistogramQuantile_MaterialisesEveryArrayWalkOnce(t *testing.T) {
 	}
 	for fn, n := range want {
 		if got := strings.Count(sql, fn); got != n {
-			t.Errorf("%s occurs %d time(s), want %d — a quantile array walk is being re-derived at its use sites instead of read from its staged column\nsql=%s", fn, got, n, sql)
+			t.Errorf("%s occurs %d time(s), want %d — a quantile array walk is being re-derived at its use sites instead of read from its prepared column or bound parameter\nsql=%s", fn, got, n, sql)
 		}
 	}
 }

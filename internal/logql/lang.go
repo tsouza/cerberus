@@ -339,9 +339,9 @@ func parseExprTraced(ctx context.Context, query string) (syntax.Expr, error) {
 	// Rewrite OTel-dotted stream-selector keys (`service.name` →
 	// `service_name`) before the parser sees them. Without this, a
 	// Grafana query landing on cerberus from the Loki datasource hits
-	// `parse error … unexpected '.'`. The OTel-CH schema stores both
-	// forms on each row, so the underscored matcher targets the same
-	// data the dotted form would.
+	// `syntax error: unexpected ., expecting …`. The OTel-CH schema
+	// stores both forms on each row, so the underscored matcher targets
+	// the same data the dotted form would.
 	expr, err := ParseExprPermissive(NormalizeDottedLabels(query))
 	if err != nil {
 		span.RecordError(err)

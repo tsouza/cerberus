@@ -169,8 +169,8 @@ func TestHelperRenderings(t *testing.T) {
 		{newLogRange(sel, time.Minute, nil, nil).String(), `{app="x"}[1m]`},
 		{newLogRange(sel, 90*time.Second, nil, nil).String(), `{app="x"}[1m30s]`},
 		{newLogRange(sel, time.Minute, unwrap, nil).String(), `{app="x"} | unwrap latency[1m]`},
-		{newLogRange(sel, 5*time.Minute, nil, newOffsetExpr(time.Hour)).String(), `{app="x"}[5m] offset 1h`},
-		{newLogRange(sel, time.Minute, unwrap, newOffsetExpr(-time.Minute)).String(), `{app="x"} | unwrap latency[1m] offset -1m`},
+		{newLogRange(sel, 5*time.Minute, nil, newOffsetExpr(time.Hour)).String(), `{app="x"}[5m] offset 1h0m0s`},
+		{newLogRange(sel, time.Minute, unwrap, newOffsetExpr(-time.Minute)).String(), `{app="x"} | unwrap latency[1m] offset -1m0s`},
 	}
 	for _, c := range cases {
 		if c.got != c.want {

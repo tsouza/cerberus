@@ -5,21 +5,105 @@ import (
 	"testing"
 )
 
-// This file exists because internal/logql/lsyntax's parser.go had ZERO
-// direct unit-test coverage of its own: the package's only default-tag
-// test file (dotted_labels_test.go) covers the OTel dotted-label
-// rewrite, and the only file that exercises parser.go/lexer.go against
-// real LogQL text is oracle_agpl_test.go, which is gated behind the
-// `agpl_oracle` build tag and never runs in `go test ./...`. Splitting
-// `internal/logql/lsyntax` into its own gremlins legs (phase4-logql-parser
-// / phase4-logql-lsyntax, see .github/workflows/mutation.yml) surfaced
-// this: 51.2%/65.4% efficacy, far below the 95% bar every other phase
-// clears. These tests close the gap by exercising parser.go directly
-// through the public ParseExpr API, plus a few white-box tests against
-// parser-internal bounds-checking helpers that aren't reachable any
-// other way.
+// parseErrorCases pins the error ParseExpr returns for each query, word for
+// word: message, line and column. The agpl_oracle build checks every row
+// against Loki's own parser (TestAGPLOracle_ParseErrorCases).
+var parseErrorCases = []struct{ query, wantErr string }{
+	// The rows #4201 reports.
+	{`{a="b"`, "parse error at line 1, col 7: syntax error: unexpected $end, expecting } or ,"},
+	{`{a="b"} |=`, "parse error at line 1, col 11: syntax error: unexpected $end, expecting STRING or ip"},
+	{`{a="b"} | json | x >`, "parse error at line 1, col 21: syntax error: unexpected $end"},
+	{`rate({a="b"})`, "parse error at line 1, col 13: syntax error: unexpected )"},
+	{`sum(rate({a="b"}[5m])) by`, "parse error at line 1, col 26: syntax error: unexpected $end, expecting ("},
+	{`{a="b"} | foo`, "parse error at line 1, col 14: syntax error: unexpected $end"},
+	{`count_over_time({a="b"}[5x])`, `parse error at line 0, col 24: unknown unit "x" in duration "5x"`},
+	// Expected-token lists: up to four tokens are listed, in the grammar's
+	// order, and none past that.
+	{`{a="b", c} | regexp "("`, "parse error at line 1, col 10: syntax error: unexpected }, expecting = or =~ or !~ or !="},
+	{`quantile_over_time(x, {app="y"}[5m])`, "parse error at line 1, col 20: syntax error: unexpected IDENTIFIER, expecting NUMBER or { or ("},
+	{`topk(x, sum(rate({app="y"}[5m])))`, "parse error at line 1, col 6: syntax error: unexpected IDENTIFIER"},
+	{`topk(5, 3, rate({a="b"}[5m]))`, "parse error at line 1, col 10: syntax error: unexpected ,"},
+	{`count_over_time({a="b"}[5m] offset 5)`, "parse error at line 1, col 36: syntax error: unexpected NUMBER, expecting DURATION"},
+	{`count_over_time({a="b"}[5m]`, "parse error at line 1, col 28: syntax error: unexpected $end, expecting )"},
+	{`avg_over_time({app="x"} | unwrap bytes | 5 [5m])`, "parse error at line 1, col 42: syntax error: unexpected NUMBER, expecting IDENTIFIER or ("},
+	{`{a="b"} | label_format a=b,`, "parse error at line 1, col 28: syntax error: unexpected $end, expecting IDENTIFIER"},
+	{`vector(-1)`, "parse error at line 1, col 8: syntax error: unexpected -, expecting NUMBER"},
+	{`-rate({a="b"}[5m])`, "parse error at line 1, col 2: syntax error: unexpected RATE, expecting NUMBER"},
+	// A token after a complete expression, and a grouping given twice.
+	{`{app="x"} )`, "parse error at line 1, col 11: syntax error: unexpected )"},
+	{`sum by (a) (rate({app="x"}[5m])) by (b)`, "parse error at line 1, col 34: syntax error: unexpected by"},
+	{`{a="b"} | unwrap x`, "parse error at line 1, col 11: syntax error: unexpected unwrap"},
+	// A `.` outside a number is the DOT token, which no production takes.
+	{`.`, "parse error at line 1, col 1: syntax error: unexpected ."},
+	{`{a="b"} | x.y = "z"`, "parse error at line 1, col 12: syntax error: unexpected ."},
+	// Positions: lines and columns count characters, and a token the
+	// lexer read past its scan reports a zero line.
+	{"{a=\"b\"}\n|= \"x\"\n| json\n| x > 1e", "parse error at line 4, col 7: exponent has no digits"},
+	{"{a=\"b\"}\r\n| x >", "parse error at line 2, col 6: syntax error: unexpected $end"},
+	{"{a=\"b\"}\n\t|= \"x\" }", "parse error at line 2, col 9: syntax error: unexpected }"},
+	{`{é="b"} | ü > 1e`, "parse error at line 1, col 15: exponent has no digits"},
+	{`{a="b"} | label_format a=b, |= "x"`, "parse error at line 0, col 29: syntax error: unexpected |=, expecting IDENTIFIER"},
+	// Error recovery: after a syntax error inside label_format's list a
+	// construct that fails as it is built replaces the error, as its panic
+	// does in Loki; elsewhere the syntax error stands.
+	{`{a="b"} | label_format a=b, | regexp "("`, "parse error : invalid regexp parser: error parsing regexp: missing closing ): `(`"},
+	{`{a="b" x | regexp "("`, "parse error at line 1, col 8: syntax error: unexpected IDENTIFIER, expecting } or ,"},
+	{`rate({a="b"}[1m] foo | regexp "(")`, "parse error at line 1, col 18: syntax error: unexpected IDENTIFIER, expecting )"},
+	// Validation errors carry no position, as Loki's do.
+	{`sort by (a) (rate({a="b"}[1m]))`, "parse error : sort and sort_desc doesn't allow grouping by "},
+	// Shapes v1.25.0 accepted and Loki refuses, refused as Loki refuses
+	// them: two ranges, a stage after an unwrap other than a label filter,
+	// a variants query nested or parenthesised, two offsets, and an
+	// unreadable character in a comment.
+	{`count_over_time({a="b"}[5m] [5m])`, "parse error at line 0, col 29: syntax error: unexpected RANGE, expecting )"},
+	{`count_over_time({a="b"} | json [5m] | logfmt)`, "parse error at line 1, col 37: syntax error: unexpected |, expecting )"},
+	{`sum_over_time({a="b"} | unwrap x | json [5m])`, "parse error at line 1, col 36: syntax error: unexpected json, expecting IDENTIFIER or ("},
+	{`sum_over_time({a="b"} | unwrap x | y > 1 | json [5m])`, "parse error at line 1, col 44: syntax error: unexpected json, expecting IDENTIFIER or ("},
+	{`variants(variants(count_over_time({a="b"}[1m])) of ({a="b"}[1m])) of ({a="b"}[1m])`, "parse error at line 1, col 65: syntax error: unexpected )"},
+	{`(variants(count_over_time({a="b"}[1m])) of ({a="b"}[1m]))`, "parse error at line 1, col 57: syntax error: unexpected )"},
+	{`sum(variants(count_over_time({a="b"}[1m])) of ({a="b"}[1m]))`, "parse error at line 1, col 60: syntax error: unexpected )"},
+	{`count_over_time({a="b"}[5m] offset 1h offset 2h)`, "parse error at line 1, col 39: syntax error: unexpected offset, expecting )"},
+	{"{a=\"b\"} | x > 1 # \xff", "parse error at line 0, col 17: invalid UTF-8 encoding"},
+	// An unreadable character the lexer reads ahead to (a unit, a flag, a
+	// call's parenthesis or grouping) is reported at the token it reads
+	// from, as Loki's lexer reads it on a copy of its scanner; one it does
+	// not read ahead to is reported where the scanner reaches it.
+	{"{a=\"b\"} | x > 5m\xff", "parse error at line 1, col 15: invalid UTF-8 encoding"},
+	{"{a=\"b\"} | x > 5\xff", "parse error at line 1, col 15: invalid UTF-8 encoding"},
+	{"{a=\"b\"} | x > 5KB\xff", "parse error at line 1, col 15: invalid UTF-8 encoding"},
+	{"{a=\"b\"} | x > -5m\x00", "parse error at line 1, col 15: invalid character NUL"},
+	{"{a=\"b\"} | logfmt --strict\xff", "parse error at line 1, col 18: invalid UTF-8 encoding"},
+	{"rate(\xff{a=\"b\"}[1m])", "parse error at line 1, col 1: invalid UTF-8 encoding"},
+	{"rate (\xff{a=\"b\"}[1m])", "parse error at line 1, col 1: invalid UTF-8 encoding"},
+	{"sum by (\xffa) (rate({a=\"b\"}[1m]))", "parse error at line 1, col 1: invalid UTF-8 encoding"},
+	{"sum by\xff(a) (rate({a=\"b\"}[1m]))", "parse error at line 1, col 1: invalid UTF-8 encoding"},
+	{"{a=\"b\"} | rate = \"x\" \xff", "parse error at line 1, col 11: invalid UTF-8 encoding"},
+	// An unreadable character in a comment before a 0b literal the scanner
+	// refuses stays the error: it was raised first.
+	{"{a=\"b\"} | x > /* \xff */ 0b1", "parse error at line 1, col 15: invalid UTF-8 encoding"},
+	{"{a=\"b\"} | x >\n/* \xff */ 0b1", "parse error at line 2, col 1: invalid UTF-8 encoding"},
+	// An ip() operand compares only for equality, and an unwrap after a
+	// parenthesised range only a bare selector's.
+	{`{a="b"} | x > ip("1.1.1.1")`, "parse error at line 1, col 15: syntax error: unexpected ip"},
+	{`sum_over_time(({a="b"} | json)[5m] | unwrap x)`, "parse error at line 1, col 36: syntax error: unexpected |, expecting )"},
+	{`sum_over_time(({a="b"} | unwrap y)[5m] | unwrap x)`, "parse error at line 1, col 40: syntax error: unexpected |, expecting )"},
+}
 
-// --- ParseExprWithoutValidation input-size guard (parser.go) --------------
+func TestParseErrors(t *testing.T) {
+	for _, c := range parseErrorCases {
+		t.Run(c.query, func(t *testing.T) {
+			e, err := ParseExpr(c.query)
+			if err == nil || err.Error() != c.wantErr {
+				t.Fatalf("ParseExpr(%q) error = %v, want %q", c.query, err, c.wantErr)
+			}
+			if e != nil {
+				t.Errorf("ParseExpr(%q) returned %v alongside its error", c.query, e)
+			}
+		})
+	}
+}
+
+// --- the input-size guard ---------------------------------------------------
 
 func TestParseExpr_InputSizeGuard(t *testing.T) {
 	// Exactly at the boundary: must be rejected by the explicit
@@ -46,13 +130,12 @@ func TestParseExpr_InputSizeGuard(t *testing.T) {
 	}
 }
 
-// --- validation-walk / validateSampleExpr error propagation ------------------
+// --- validation errors raised through the tree ------------------------------
 
 func TestParseExpr_VectorAggregationErrorPropagates(t *testing.T) {
 	// mustNewVectorAggregationExpr stashes a construction error (invalid
-	// topk parameter) on the node itself; validateSampleExpr's
-	// *VectorAggregationExpr case must surface it via e.err, not silently
-	// swallow it and recurse into e.Left (which is nil for an errored
+	// topk parameter) on the node itself; the validation walk must
+	// surface it, not recurse into e.Left (which is nil for an errored
 	// node, and would panic).
 	_, err := ParseExpr(`topk(0, sum(rate({app="x"}[5m])))`)
 	if err == nil {
@@ -66,8 +149,7 @@ func TestParseExpr_VectorAggregationErrorPropagates(t *testing.T) {
 func TestParseExpr_RangeAggregationValidateErrorPropagates(t *testing.T) {
 	// newRangeAggregationExpr's validate() rejects grouping on operations
 	// that don't support it (count_over_time); that error must surface
-	// all the way through ParseExpr's default-case Selector() path in
-	// validateSampleExpr, not be dropped.
+	// all the way through the walk's Selector() path, not be dropped.
 	_, err := ParseExpr(`count_over_time({app="x"}[5m]) by (host)`)
 	if err == nil {
 		t.Fatal("expected an error: grouping is not allowed on count_over_time")
@@ -121,7 +203,51 @@ func TestParseExpr_UnwrapRequirement(t *testing.T) {
 	}
 }
 
-// --- parseUnary: signed numeric literals -----------------------------------
+func TestParseExpr_BinOpErrorPropagates(t *testing.T) {
+	// mustNewBinOpExpr rejects a literal leg on a logical/set operator
+	// ("and"/"or"/"unless") by stashing the error directly on the
+	// resulting BinOpExpr; the walk must surface it rather than recursing
+	// into the (nil) legs.
+	_, err := ParseExpr(`1 and count_over_time({app="x"}[5m])`)
+	if err == nil {
+		t.Fatal("expected an error: literal leg on a logical/set binary operator")
+	}
+	if !strings.Contains(err.Error(), "unexpected literal") {
+		t.Errorf("expected an unexpected-literal error, got: %v", err)
+	}
+}
+
+func TestParseExpr_BinOpLeftLegErrorPropagates(t *testing.T) {
+	// When the BinOpExpr node itself constructs cleanly but its LEFT leg
+	// carries a validation error, the walk must recurse into e.SampleExpr
+	// and surface that error, not return success or validate e.RHS alone.
+	_, err := ParseExpr(`count_over_time({app="x"}[5m]) by (host) + count_over_time({app="y"}[5m])`)
+	if err == nil {
+		t.Fatal("expected an error: grouping is not allowed on count_over_time")
+	}
+	if !strings.Contains(err.Error(), "grouping not allowed") {
+		t.Errorf("expected a grouping-not-allowed error, got: %v", err)
+	}
+}
+
+func TestParseExpr_VectorAggregationNonIntegerParam(t *testing.T) {
+	// "0.5" is a NUMBER, so it parses as the parameter and reaches
+	// strconv.Atoi, which rejects it for not being an integer. That must
+	// surface as its own "invalid parameter" error, not fall through to
+	// the "must be greater than 0" check on Atoi's zero result.
+	_, err := ParseExpr(`topk(0.5, sum(rate({app="x"}[5m])))`)
+	if err == nil {
+		t.Fatal("expected an error for a non-integer topk parameter")
+	}
+	if !strings.Contains(err.Error(), "invalid parameter topk(0.5") {
+		t.Errorf("expected an invalid-parameter error naming the value, got: %v", err)
+	}
+	if strings.Contains(err.Error(), "must be greater than 0") {
+		t.Errorf("got the wrong error variant (should not have reached the >0 check): %v", err)
+	}
+}
+
+// --- expressions --------------------------------------------------------------
 
 func TestParseExpr_SignedLiteral(t *testing.T) {
 	cases := []struct {
@@ -150,8 +276,6 @@ func TestParseExpr_SignedLiteral(t *testing.T) {
 	}
 }
 
-// --- parseExpr: operator precedence and associativity ----------------------
-
 func TestParseExpr_PrecedenceAndAssociativity(t *testing.T) {
 	// All-literal binary expressions constant-fold to a single
 	// LiteralExpr (mustNewBinOpExpr reduces two literal legs), so the
@@ -168,6 +292,8 @@ func TestParseExpr_PrecedenceAndAssociativity(t *testing.T) {
 		{"1 - 2 - 3", -4},
 		// '^' is right-associative: 2^(3^2) = 2^9 = 512, not (2^3)^2 = 64.
 		{"2 ^ 3 ^ 2", 512},
+		// '^' binds tighter than '*', and '%' as tightly as '*'.
+		{"2 * 3 ^ 2 % 5", 3},
 	}
 	for _, tc := range cases {
 		e, err := ParseExpr(tc.query)
@@ -188,108 +314,50 @@ func TestParseExpr_PrecedenceAndAssociativity(t *testing.T) {
 	}
 }
 
-// --- parseRangeAggregation / parseVectorAggregation: optional leading ------
-// --- numeric parameter must not be confused with an arbitrary token --------
-
-func TestParseExpr_RangeAggregationRejectsNonNumericParam(t *testing.T) {
-	// The `<number> ','` lookahead in parseRangeAggregation must require
-	// BOTH a number token AND a following comma; a lone identifier
-	// sitting where the comma-separated parameter goes must not be
-	// silently consumed as the parameter, swallowing the comma with it.
-	// If it were, parsing would incorrectly proceed straight into the log
-	// range and fail later with an "invalid parameter" error instead of
-	// the correct syntax error over the malformed selector.
-	_, err := ParseExpr(`quantile_over_time(x, {app="y"}[5m])`)
-	if err == nil {
-		t.Fatal("expected a syntax error for a non-numeric range-aggregation parameter")
+func TestParseExpr_BinOpFoldsOnlyWhenBothLegsAreLiterals(t *testing.T) {
+	// The right leg here is a literal (5) but the left is not; the result
+	// must stay a *BinOpExpr, never get folded into a *LiteralExpr using
+	// the non-literal leg's (zero-value) numeric value.
+	e, err := ParseExpr(`count_over_time({app="x"}[5m]) + 5`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(err.Error(), "expected '{'") {
-		t.Errorf("expected a syntax error about the missing selector, got: %v", err)
+	if _, ok := e.(*BinOpExpr); !ok {
+		t.Errorf("got %T, want *BinOpExpr (must not constant-fold with a non-literal leg)", e)
 	}
 }
 
-func TestParseExpr_VectorAggregationRejectsNonNumericParam(t *testing.T) {
-	// Same lookahead, mirrored in parseVectorAggregation.
-	_, err := ParseExpr(`topk(x, sum(rate({app="y"}[5m])))`)
-	if err == nil {
-		t.Fatal("expected a syntax error for a non-numeric vector-aggregation parameter")
-	}
-	if !strings.Contains(err.Error(), "unexpected") {
-		t.Errorf("expected a syntax error about the unexpected token, got: %v", err)
-	}
-}
-
-// --- parseVectorAggregation: grouping may appear before OR after the -------
-// --- argument list, but never both -----------------------------------------
+// --- aggregations ---------------------------------------------------------------
 
 func TestParseExpr_VectorAggregationGrouping(t *testing.T) {
-	// Grouping before the parens.
-	e, err := ParseExpr(`sum by (a) (rate({app="x"}[5m]))`)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	for _, tc := range []struct {
+		query string
+		want  []string
+	}{
+		{`sum by (a) (rate({app="x"}[5m]))`, []string{"a"}},      // before the parentheses
+		{`sum(rate({app="x"}[5m])) by (host)`, []string{"host"}}, // after them
+		{`sum(rate({app="x"}[5m]))`, nil},                        // none: an empty, non-nil Grouping
+	} {
+		e, err := ParseExpr(tc.query)
+		if err != nil {
+			t.Fatalf("ParseExpr(%q): %v", tc.query, err)
+		}
+		va, ok := e.(*VectorAggregationExpr)
+		if !ok {
+			t.Fatalf("ParseExpr(%q): got %T, want *VectorAggregationExpr", tc.query, e)
+		}
+		if va.Grouping == nil {
+			t.Fatalf("ParseExpr(%q): Grouping is nil, want a non-nil default", tc.query)
+		}
+		if strings.Join(va.Grouping.Groups, ",") != strings.Join(tc.want, ",") {
+			t.Errorf("ParseExpr(%q): Groups = %v, want %v", tc.query, va.Grouping.Groups, tc.want)
+		}
 	}
-	va, ok := e.(*VectorAggregationExpr)
-	if !ok {
-		t.Fatalf("got %T, want *VectorAggregationExpr", e)
-	}
-	if va.Grouping == nil || len(va.Grouping.Groups) != 1 || va.Grouping.Groups[0] != "a" {
-		t.Errorf("grouping before parens: got %+v, want Groups=[a]", va.Grouping)
-	}
-
-	// Grouping after the parens (the alternative, equally valid form).
-	e, err = ParseExpr(`sum(rate({app="x"}[5m])) by (host)`)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	va, ok = e.(*VectorAggregationExpr)
-	if !ok {
-		t.Fatalf("got %T, want *VectorAggregationExpr", e)
-	}
-	if va.Grouping == nil || len(va.Grouping.Groups) != 1 || va.Grouping.Groups[0] != "host" {
-		t.Errorf("grouping after parens: got %+v, want Groups=[host]", va.Grouping)
-	}
-
-	// No grouping at all: mustNewVectorAggregationExpr must default
-	// Grouping to a non-nil, empty *Grouping (never leave it nil).
-	e, err = ParseExpr(`sum(rate({app="x"}[5m]))`)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	va, ok = e.(*VectorAggregationExpr)
-	if !ok {
-		t.Fatalf("got %T, want *VectorAggregationExpr", e)
-	}
-	if va.Grouping == nil {
-		t.Fatal("expected a default (non-nil) Grouping when none is specified")
-	}
-	if len(va.Grouping.Groups) != 0 {
-		t.Errorf("expected an empty default Grouping, got %+v", va.Grouping)
-	}
-
-	// Grouping BOTH before and after the parens is not valid grammar:
-	// once the before-parens grouping is set, the after-parens clause
-	// must be left unconsumed, producing a trailing-tokens error. The
-	// error text must name the actual offending token ("by"), which
-	// pins parser.tokenText's `t.str != ""` branch (a keyword token
-	// always carries its text in .str; tokenKindName's fallback ("token")
-	// is only reached for tokens that don't).
-	_, err = ParseExpr(`sum by (a) (rate({app="x"}[5m])) by (b)`)
-	if err == nil {
-		t.Fatal("expected an error: grouping specified both before and after the parens")
-	}
-	if !strings.Contains(err.Error(), `trailing tokens near "by"`) {
-		t.Errorf(`expected an error naming the trailing "by" token, got: %v`, err)
-	}
+	// Grouping before and after the parentheses at once is a syntax error
+	// at the second one: TestParseErrors' `... by (b)` row.
 }
 
-// --- parseRangeAggregation: a genuine numeric parameter must be ------------
-// --- recognized (not just a malformed one rejected) ------------------------
-
 func TestParseExpr_RangeAggregationAcceptsNumericParam(t *testing.T) {
-	// Complements TestParseExpr_RangeAggregationRejectsNonNumericParam:
-	// that test pins the `&&` in the `at(tkNumber) && peek(1)==tkComma`
-	// lookahead; this one pins the `==` itself, which only diverges from
-	// `!=` when a real, well-formed "<number>," prefix is present.
 	e, err := ParseExpr(`quantile_over_time(0.95, {app="x"} | unwrap bytes [5m])`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -303,7 +371,7 @@ func TestParseExpr_RangeAggregationAcceptsNumericParam(t *testing.T) {
 	}
 }
 
-// --- parseBinOpModifier: on(...) / ignoring(...) / bool ---------------------
+// --- binary-operator modifiers --------------------------------------------------
 
 func TestParseExpr_BinOpModifier(t *testing.T) {
 	cases := []struct {
@@ -332,6 +400,12 @@ func TestParseExpr_BinOpModifier(t *testing.T) {
 			wantBool:   true,
 			wantLabels: []string{"host"},
 		},
+		{
+			name:       "on with several labels",
+			query:      `count_over_time({app="x"}[5m]) + on(a, b) count_over_time({app="y"}[5m])`,
+			wantOn:     true,
+			wantLabels: []string{"a", "b"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -356,69 +430,6 @@ func TestParseExpr_BinOpModifier(t *testing.T) {
 	}
 }
 
-// --- parseUnwrap: trailing `| <labelFilter>` post-filters (white-box) ------
-
-func TestParseExpr_UnwrapPostFilters(t *testing.T) {
-	// Both accepted lookahead shapes (`| <identifier>...` and
-	// `| (...)`) must be recognized and folded into PostFilters.
-	cases := []struct {
-		name  string
-		query string
-	}{
-		{"identifier-led filter", `avg_over_time({app="x"} | unwrap bytes | foo > 5 [5m])`},
-		{"paren-led filter", `avg_over_time({app="x"} | unwrap bytes | (foo > 5) [5m])`},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			e, err := ParseExpr(tc.query)
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			ra, ok := e.(*RangeAggregationExpr)
-			if !ok {
-				t.Fatalf("got %T, want *RangeAggregationExpr", e)
-			}
-			if got := len(ra.Left.Unwrap.PostFilters); got != 1 {
-				t.Errorf("PostFilters = %d, want 1", got)
-			}
-		})
-	}
-}
-
-// --- parseSignedFloat: signed numeric values inside label filters ---------
-
-func TestParseExpr_SignedLabelFilterValue(t *testing.T) {
-	cases := []struct {
-		query string
-		want  float64
-	}{
-		{`avg_over_time({app="x"} | unwrap bytes | foo > -5 [5m])`, -5},
-		{`avg_over_time({app="x"} | unwrap bytes | foo > +5 [5m])`, 5},
-	}
-	for _, tc := range cases {
-		e, err := ParseExpr(tc.query)
-		if err != nil {
-			t.Fatalf("ParseExpr(%q): unexpected error: %v", tc.query, err)
-		}
-		ra, ok := e.(*RangeAggregationExpr)
-		if !ok {
-			t.Fatalf("ParseExpr(%q): got %T, want *RangeAggregationExpr", tc.query, e)
-		}
-		if len(ra.Left.Unwrap.PostFilters) != 1 {
-			t.Fatalf("ParseExpr(%q): PostFilters = %d, want 1", tc.query, len(ra.Left.Unwrap.PostFilters))
-		}
-		nf, ok := ra.Left.Unwrap.PostFilters[0].(*NumericLabelFilter)
-		if !ok {
-			t.Fatalf("ParseExpr(%q): PostFilter is %T, want *NumericLabelFilter", tc.query, ra.Left.Unwrap.PostFilters[0])
-		}
-		if nf.Value != tc.want {
-			t.Errorf("ParseExpr(%q): Value = %v, want %v", tc.query, nf.Value, tc.want)
-		}
-	}
-}
-
-// --- parseGroupModifier: group_left(...) / group_right(...) ---------------
-
 func TestParseExpr_GroupModifier(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -437,6 +448,11 @@ func TestParseExpr_GroupModifier(t *testing.T) {
 			query:      `count_over_time({app="x"}[5m]) + on(host) group_right(extra) count_over_time({app="y"}[5m])`,
 			wantCard:   CardOneToMany,
 			wantLabels: []string{"extra"},
+		},
+		{
+			name:     "group_left without include list",
+			query:    `count_over_time({app="x"}[5m]) + on(host) group_left count_over_time({app="y"}[5m])`,
+			wantCard: CardManyToOne,
 		},
 		{
 			name:     "no group modifier at all",
@@ -465,163 +481,143 @@ func TestParseExpr_GroupModifier(t *testing.T) {
 	}
 }
 
-// --- validateSampleExpr: *BinOpExpr error propagation ----------------------
+// --- log ranges, unwrap and label filters ---------------------------------------
 
-func TestParseExpr_BinOpErrorPropagates(t *testing.T) {
-	// mustNewBinOpExpr rejects a literal leg on a logical/set operator
-	// ("and"/"or"/"unless") by stashing the error directly on the
-	// resulting BinOpExpr; validateSampleExpr's *BinOpExpr case must
-	// surface it via e.err rather than recursing into the (nil) legs.
-	_, err := ParseExpr(`1 and count_over_time({app="x"}[5m])`)
-	if err == nil {
-		t.Fatal("expected an error: literal leg on a logical/set binary operator")
+func TestParseExpr_UnwrapPostFilters(t *testing.T) {
+	// Both shapes a post-filter opens with, a label name and a
+	// parenthesis, are folded into PostFilters.
+	cases := []struct {
+		name  string
+		query string
+		want  int
+	}{
+		{"identifier-led filter", `avg_over_time({app="x"} | unwrap bytes | foo > 5 [5m])`, 1},
+		{"paren-led filter", `avg_over_time({app="x"} | unwrap bytes | (foo > 5) [5m])`, 1},
+		{"two filters", `avg_over_time({app="x"} | unwrap bytes | foo > 5 | bar < 1 [5m])`, 2},
 	}
-	if !strings.Contains(err.Error(), "unexpected literal") {
-		t.Errorf("expected an unexpected-literal error, got: %v", err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, err := ParseExpr(tc.query)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			ra, ok := e.(*RangeAggregationExpr)
+			if !ok {
+				t.Fatalf("got %T, want *RangeAggregationExpr", e)
+			}
+			if got := len(ra.Left.Unwrap.PostFilters); got != tc.want {
+				t.Errorf("PostFilters = %d, want %d", got, tc.want)
+			}
+		})
 	}
+	// Anything else after the `|` is a syntax error there: the
+	// TestParseErrors rows `... | unwrap bytes | 5 [5m]` and
+	// `... | unwrap x | json [5m]`.
 }
 
-func TestParseExpr_BinOpLeftLegErrorPropagates(t *testing.T) {
-	// When the BinOpExpr node itself constructs cleanly but its LEFT leg
-	// carries a validation error (e.g. an invalid grouping on a nested
-	// range aggregation), validateSampleExpr must recurse into
-	// e.SampleExpr and surface that error, not silently return success
-	// (or fall through to validating e.RHS instead).
-	_, err := ParseExpr(`count_over_time({app="x"}[5m]) by (host) + count_over_time({app="y"}[5m])`)
-	if err == nil {
-		t.Fatal("expected an error: grouping is not allowed on count_over_time")
+func TestParseExpr_SignedLabelFilterValue(t *testing.T) {
+	cases := []struct {
+		query string
+		want  float64
+	}{
+		{`avg_over_time({app="x"} | unwrap bytes | foo > -5 [5m])`, -5},
+		{`avg_over_time({app="x"} | unwrap bytes | foo > +5 [5m])`, 5},
+		{`avg_over_time({app="x"} | unwrap bytes | foo > - 5 [5m])`, -5},
 	}
-	if !strings.Contains(err.Error(), "grouping not allowed") {
-		t.Errorf("expected a grouping-not-allowed error, got: %v", err)
-	}
-}
-
-// --- mustNewVectorAggregationExpr: non-integer topk/bottomk parameter -----
-
-func TestParseExpr_VectorAggregationNonIntegerParam(t *testing.T) {
-	// "0.5" lexes as a single tkNumber, so it passes the
-	// at(tkNumber)+comma lookahead and reaches strconv.Atoi, which
-	// rejects it for not being an integer. That must surface as its own
-	// "invalid parameter" error, not fall through to the (unrelated)
-	// "must be greater than 0" check using Atoi's zero-value result.
-	_, err := ParseExpr(`topk(0.5, sum(rate({app="x"}[5m])))`)
-	if err == nil {
-		t.Fatal("expected an error for a non-integer topk parameter")
-	}
-	if !strings.Contains(err.Error(), "invalid parameter topk(0.5") {
-		t.Errorf("expected an invalid-parameter error naming the value, got: %v", err)
-	}
-	if strings.Contains(err.Error(), "must be greater than 0") {
-		t.Errorf("got the wrong error variant (should not have reached the >0 check): %v", err)
+	for _, tc := range cases {
+		e, err := ParseExpr(tc.query)
+		if err != nil {
+			t.Fatalf("ParseExpr(%q): unexpected error: %v", tc.query, err)
+		}
+		ra, ok := e.(*RangeAggregationExpr)
+		if !ok {
+			t.Fatalf("ParseExpr(%q): got %T, want *RangeAggregationExpr", tc.query, e)
+		}
+		if len(ra.Left.Unwrap.PostFilters) != 1 {
+			t.Fatalf("ParseExpr(%q): PostFilters = %d, want 1", tc.query, len(ra.Left.Unwrap.PostFilters))
+		}
+		nf, ok := ra.Left.Unwrap.PostFilters[0].(*NumericLabelFilter)
+		if !ok {
+			t.Fatalf("ParseExpr(%q): PostFilter is %T, want *NumericLabelFilter", tc.query, ra.Left.Unwrap.PostFilters[0])
+		}
+		if nf.Value != tc.want {
+			t.Errorf("ParseExpr(%q): Value = %v, want %v", tc.query, nf.Value, tc.want)
+		}
 	}
 }
-
-// --- mustNewBinOpExpr: constant folding requires BOTH legs to be ----------
-// --- literals, not just one -------------------------------------------------
-
-func TestParseExpr_BinOpFoldsOnlyWhenBothLegsAreLiterals(t *testing.T) {
-	// The right leg here is a literal (5) but the left is not
-	// (a RangeAggregationExpr); the result must stay a *BinOpExpr, never
-	// get folded into a *LiteralExpr using the non-literal leg's
-	// (zero-value) numeric value.
-	e, err := ParseExpr(`count_over_time({app="x"}[5m]) + 5`)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if _, ok := e.(*BinOpExpr); !ok {
-		t.Errorf("got %T, want *BinOpExpr (must not constant-fold with a non-literal leg)", e)
-	}
-}
-
-func TestParserUnwrapPostFilterLookaheadBoundary(t *testing.T) {
-	// White-box: parseUnwrap's trailing-filter loop requires the token
-	// after '|' to be an identifier or '(' before consuming the pipe. A
-	// pipe followed by anything else (here, a bare number) must be left
-	// entirely unconsumed for the caller to deal with, not swallowed.
-	toks, err := lex(`| unwrap bytes | 5`)
-	if err != nil {
-		t.Fatalf("lex: %v", err)
-	}
-	p := &parser{toks: toks}
-	u := p.parseUnwrap()
-	if len(u.PostFilters) != 0 {
-		t.Errorf("PostFilters = %d, want 0 (lookahead token is neither identifier nor '(')", len(u.PostFilters))
-	}
-	if p.cur().kind != tkPipe {
-		t.Errorf("parseUnwrap consumed the trailing '|' it should have left for the caller; cur=%v", p.cur().kind)
-	}
-}
-
-// --- parseLogRange: bare selector vs. selector-with-pipeline shape ---------
 
 func TestParseExpr_LogRangeLeftShape(t *testing.T) {
-	// No pipeline stages: Left must stay the bare *MatchersExpr the
-	// selector parsed into, not get wrapped in an (empty) *PipelineExpr.
-	e, err := ParseExpr(`count_over_time({app="x"}[5m])`)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	ra, ok := e.(*RangeAggregationExpr)
-	if !ok {
-		t.Fatalf("got %T, want *RangeAggregationExpr", e)
-	}
-	if _, ok := ra.Left.Left.(*MatchersExpr); !ok {
-		t.Errorf("no pipeline stages: got %T, want *MatchersExpr", ra.Left.Left)
-	}
-
-	// With a pipeline stage: Left must be wrapped in a *PipelineExpr.
-	e, err = ParseExpr(`count_over_time({app="x"} | json [5m])`)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	ra, ok = e.(*RangeAggregationExpr)
-	if !ok {
-		t.Fatalf("got %T, want *RangeAggregationExpr", e)
-	}
-	if _, ok := ra.Left.Left.(*PipelineExpr); !ok {
-		t.Errorf("with a pipeline stage: got %T, want *PipelineExpr", ra.Left.Left)
+	for _, tc := range []struct {
+		query        string
+		wantPipeline bool
+		wantOffset   string
+	}{
+		// No pipeline stages: Left stays the bare *MatchersExpr.
+		{`count_over_time({app="x"}[5m])`, false, ""},
+		{`count_over_time(({app="x"})[5m])`, false, ""},
+		// A pipeline stage before or after the range wraps it.
+		{`count_over_time({app="x"} | json [5m])`, true, ""},
+		{`count_over_time({app="x"}[5m] | json)`, true, ""},
+		{`count_over_time(({app="x"} | json)[5m])`, true, ""},
+		// An offset after the range, whichever form the range takes.
+		{`count_over_time({app="x"}[5m] offset 1h | json)`, true, "1h0m0s"},
+		{`count_over_time({app="x"} | json [5m] offset -5m)`, true, "-5m0s"},
+		{`count_over_time(({app="x"})[5m] offset 1m)`, false, "1m0s"},
+	} {
+		e, err := ParseExpr(tc.query)
+		if err != nil {
+			t.Fatalf("ParseExpr(%q): %v", tc.query, err)
+		}
+		ra, ok := e.(*RangeAggregationExpr)
+		if !ok {
+			t.Fatalf("ParseExpr(%q): got %T, want *RangeAggregationExpr", tc.query, e)
+		}
+		_, isPipeline := ra.Left.Left.(*PipelineExpr)
+		_, isMatchers := ra.Left.Left.(*MatchersExpr)
+		if isPipeline != tc.wantPipeline || isMatchers == tc.wantPipeline {
+			t.Errorf("ParseExpr(%q): Left is %T, want a pipeline: %v", tc.query, ra.Left.Left, tc.wantPipeline)
+		}
+		gotOffset := ""
+		if ra.Left.Offset != 0 {
+			gotOffset = ra.Left.Offset.String()
+		}
+		if gotOffset != tc.wantOffset {
+			t.Errorf("ParseExpr(%q): Offset = %q, want %q", tc.query, gotOffset, tc.wantOffset)
+		}
 	}
 }
 
-// --- parser.peek / parser.advance bounds checking (white-box) --------------
+// TestParseExpr_Unwrap pins the unwrap forms: a label, each conversion of
+// a label, and an unwrap after a parenthesised bare selector's range.
+func TestParseExpr_Unwrap(t *testing.T) {
+	for _, tc := range []struct{ query, wantID, wantOp string }{
+		{`sum_over_time({a="b"} | unwrap x [5m])`, "x", ""},
+		{`sum_over_time({a="b"} | unwrap bytes(x) [5m])`, "x", OpConvBytes},
+		{`sum_over_time({a="b"} | unwrap duration(x) [5m])`, "x", OpConvDuration},
+		{`sum_over_time({a="b"} | unwrap duration_seconds(x) [5m])`, "x", OpConvDurationSeconds},
+		{`sum_over_time(({a="b"})[5m] | unwrap x)`, "x", ""},
+		{`sum_over_time(({a="b"} | unwrap y)[5m])`, "y", ""},
+	} {
+		e, err := ParseExpr(tc.query)
+		if err != nil {
+			t.Fatalf("ParseExpr(%q): %v", tc.query, err)
+		}
+		u := e.(*RangeAggregationExpr).Left.Unwrap
+		if u == nil || u.Identifier != tc.wantID || u.Operation != tc.wantOp {
+			t.Errorf("ParseExpr(%q): Unwrap = %+v, want %s(%s)", tc.query, u, tc.wantOp, tc.wantID)
+		}
+	}
+}
 
-func TestParserPeekAdvanceBounds(t *testing.T) {
-	toks, err := lex("a b")
+// TestParseExpr_BareSelector pins that a selector without stages parses to
+// the bare *MatchersExpr, not a pipeline of no stages.
+func TestParseExpr_BareSelector(t *testing.T) {
+	e, err := ParseExpr(`{a="b"}`)
 	if err != nil {
-		t.Fatalf("lex: %v", err)
+		t.Fatalf("ParseExpr: %v", err)
 	}
-	// "a", "b", EOF.
-	if len(toks) != 3 {
-		t.Fatalf("test construction bug: len(toks)=%d, want 3", len(toks))
-	}
-	lastKind := toks[len(toks)-1].kind
-
-	p := &parser{toks: toks}
-	if got := p.peek(0); got.kind != toks[0].kind {
-		t.Errorf("peek(0) = %v, want %v", got.kind, toks[0].kind)
-	}
-	if got := p.peek(1); got.kind != toks[1].kind {
-		t.Errorf("peek(1) = %v, want %v", got.kind, toks[1].kind)
-	}
-	// Exactly at the token-count boundary: must clamp to the last token.
-	if got := p.peek(len(toks)); got.kind != lastKind {
-		t.Errorf("peek(len(toks)) = %v, want clamp to %v", got.kind, lastKind)
-	}
-	// Well past the boundary: must still clamp, not index out of range.
-	if got := p.peek(len(toks) + 5); got.kind != lastKind {
-		t.Errorf("peek(len(toks)+5) = %v, want clamp to %v", got.kind, lastKind)
-	}
-
-	// advance() must never move pos past the last valid token index, no
-	// matter how many times it's called.
-	for i := 0; i < len(toks)+3; i++ {
-		p.advance()
-	}
-	if want := len(toks) - 1; p.pos != want {
-		t.Errorf("pos after over-advancing = %d, want clamp to %d", p.pos, want)
-	}
-	if p.cur().kind != lastKind {
-		t.Errorf("cur() after over-advancing = %v, want %v", p.cur().kind, lastKind)
+	if _, ok := e.(*MatchersExpr); !ok {
+		t.Errorf("ParseExpr(`{a=\"b\"}`) = %T, want *MatchersExpr", e)
 	}
 }
 
@@ -674,5 +670,38 @@ func TestParseExpr_UnderscoreLiteralFilterValue(t *testing.T) {
 	}
 	if nf.Value != 1000 {
 		t.Fatalf("ParseExpr(%q): NumericLabelFilter.Value = %v, want 1000", q, nf.Value)
+	}
+}
+
+// --- the parser's cursor ---------------------------------------------------------
+
+// TestParserCursor pins the cursor: peek reads the kind after the current
+// token without taking it, advance takes the current token, and each token
+// taken counts down the recovery countdown to zero and no further.
+func TestParserCursor(t *testing.T) {
+	p := &parser{toks: lexOK(t, "a 5 b c d")}
+	if got := p.peek(); got != tkNumber {
+		t.Errorf("peek() = %v, want NUMBER", got)
+	}
+	if got := p.kind(); got != tkIdentifier {
+		t.Errorf("peek() moved the cursor: kind() = %v, want IDENTIFIER", got)
+	}
+	p.errflag = errRecovering
+	if got := p.advance(); got.kind != tkIdentifier || got.str != "a" {
+		t.Errorf("advance() = %v %q, want IDENTIFIER a", got.kind, got.str)
+	}
+	if !p.accept(tkNumber) || p.accept(tkNumber) {
+		t.Error("accept(NUMBER) must take the 5 once and then refuse the b")
+	}
+	if p.errflag != errRecovering-2 {
+		t.Errorf("errflag after two tokens = %d, want %d", p.errflag, errRecovering-2)
+	}
+	p.advance()
+	p.advance()
+	if p.errflag != 0 {
+		t.Errorf("errflag after four tokens = %d, want 0", p.errflag)
+	}
+	if got := p.cur(); got.kind != tkIdentifier || got.str != "d" {
+		t.Errorf("cur() = %v %q, want IDENTIFIER d", got.kind, got.str)
 	}
 }
