@@ -13,7 +13,6 @@ package spec
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -398,8 +397,3 @@ func withoutLabel(streams []referenceStream, name string) []referenceStream {
 	}
 	return out
 }
-
-// errNoLogWindow is returned for a log fixture that declares only one end
-// of its window: the lowering reads such a window as unbounded on the
-// missing side, which no half-open reference window can express.
-var errNoLogWindow = errors.New("a log fixture declares both `start:` and `end:` or neither")

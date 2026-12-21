@@ -170,6 +170,11 @@ func evaluateLokiLogParity(t *testing.T, c *Case, streams []oracle.Stream, expr 
 	return out, nil
 }
 
+// errNoLogWindow is returned for a log fixture that declares only one end
+// of its window: the lowering reads such a window as unbounded on the
+// missing side, which no half-open reference window can express.
+var errNoLogWindow = errors.New("a log fixture declares both `start:` and `end:` or neither")
+
 // seededEntrySpan is the smallest half-open window holding every entry of
 // streams, which holds at least one entry.
 func seededEntrySpan(streams []oracle.Stream) (start, end time.Time) {

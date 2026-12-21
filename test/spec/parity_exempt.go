@@ -198,9 +198,9 @@ const (
 	// where that fix is owned.
 	ReasonOpenDefect = "open-defect"
 
-	// ReasonStructuredMetadataUnobservable covers a LogQL metric fixture
-	// whose answer depends on data upstream's in-process querier never
-	// puts in front of its engine.
+	// ReasonStructuredMetadataUnobservable covers a LogQL fixture whose
+	// answer depends on data upstream's in-process querier never puts in
+	// front of its engine.
 	//
 	// [logql.NewMockQuerier] is that querier, and its processStream /
 	// processSeries helpers call the pipeline with `labels.EmptyLabels()`
@@ -221,8 +221,18 @@ const (
 	// in-process querier does not run, so the label cannot appear on the
 	// reference side at any value — not even as absent-meaning-unknown.
 	//
-	// A subset comparison over the remaining columns is deliberately not
-	// offered. It would run, pass, and prove nothing about the axis it
+	// In a METRIC answer the label is part of series identity: setting it
+	// aside can merge two of cerberus's series into one whose value no
+	// reference series holds, so the detected_level face stays this
+	// reason there. A LOG query's entries carry no value to merge, so a
+	// log answer that differs by that label alone is not in this class:
+	// the log-stream comparator sets the label aside only when it is the
+	// whole difference, and the fixture enrols with
+	// [ScopeExceptDetectedLevel], every other axis compared and the
+	// fixture counted out of every full-comparison figure.
+	//
+	// A quiet subset comparison over the remaining columns is deliberately
+	// not offered. It would run, pass, and prove nothing about the axis it
 	// dropped, which is the hollow green the whole parity layer exists
 	// to eliminate.
 	ReasonStructuredMetadataUnobservable = "structured-metadata-unobservable"
