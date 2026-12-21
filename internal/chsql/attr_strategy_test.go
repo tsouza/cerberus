@@ -279,3 +279,57 @@ func TestAttrStrategy_JSONPassThroughStaysRaw(t *testing.T) {
 		t.Fatalf("the aliased projection must reconstruct the map once, above the pass-through: %s", sql)
 	}
 }
+
+// TestAttrStrategy_JSONRedefinedNameReadsAsMap pins the scope a
+// JSON-strategy column's name resolves in. A Project that defines
+// ResourceAttributes anew — a LogQL range aggregation's per-row stage
+// naming the stream's computed label map so — leaves a Map(String, String)
+// under the stored column's name, so the Aggregate above it reads a key
+// with a Map subscript and checks one with mapContains. An Aggregate over
+// a bare pass-through of the stored column still reads it as JSON.
+func TestAttrStrategy_JSONRedefinedNameReadsAsMap(t *testing.T) {
+	t.Parallel()
+	ctx := chsql.WithSchemaStrategies(context.Background(), chsql.SchemaStrategies{
+		Attrs: chsql.AttrStrategies{"ResourceAttributes": chsql.AttrStrategyJSON},
+	})
+	attrs := &chplan.ColumnRef{Name: "ResourceAttributes"}
+	groupBy := func(input chplan.Node) chplan.Node {
+		return &chplan.Aggregate{
+			Input: input,
+			GroupBy: []chplan.Expr{
+				&chplan.MapAccess{Map: attrs, Key: &chplan.LitString{V: "job"}},
+				&chplan.FuncCall{Fn: chplan.FnMapContainsKey, Args: []chplan.Expr{attrs, &chplan.LitString{V: "service.name"}}},
+			},
+			GroupByAliases: []string{"gkey_0", "gkey_1"},
+			AggFuncs:       []chplan.AggFunc{{Fn: chplan.FnCount, Alias: "Value"}},
+		}
+	}
+	scan := &chplan.Scan{Table: "otel_logs"}
+
+	redefined := &chplan.Project{
+		Input: scan,
+		Projections: []chplan.Projection{{
+			Expr:  &chplan.FuncCall{Fn: chplan.FnMapSort, Args: []chplan.Expr{attrs}},
+			Alias: "ResourceAttributes",
+		}},
+	}
+	sql, _, err := chsql.Emit(ctx, groupBy(redefined))
+	if err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	outer, _, _ := strings.Cut(sql, " FROM ")
+	if !strings.Contains(outer, "`ResourceAttributes`[?]") || !strings.Contains(outer, "mapContains(`ResourceAttributes`, ?)") ||
+		strings.Contains(outer, "JSONAllPaths") || strings.Contains(outer, ".:String") {
+		t.Fatalf("the Aggregate must read the redefined name as a Map: %s", sql)
+	}
+
+	passThrough := &chplan.Project{Input: scan, Projections: []chplan.Projection{{Expr: attrs}}}
+	sql, _, err = chsql.Emit(ctx, groupBy(passThrough))
+	if err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	outer, _, _ = strings.Cut(sql, " FROM ")
+	if !strings.Contains(outer, "`job`.:String") || !strings.Contains(outer, "JSONAllPaths(`ResourceAttributes`)") {
+		t.Fatalf("the Aggregate must read the stored column passed through as JSON: %s", sql)
+	}
+}
