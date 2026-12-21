@@ -94,7 +94,7 @@ func TestSearchLoadedFieldsMemory(t *testing.T) {
 			if b, a := s.loadedFieldsSpans(ctx, t, before), s.loadedFieldsSpans(ctx, t, after); a != b {
 				t.Fatalf("%s: the statement answers %s, v1.25.0's %s", image, a, b)
 			}
-			beforePeak, afterPeak := s.medianPeak(ctx, t, before, loadedFieldsRuns, "loaded-fields-before"), s.medianPeak(ctx, t, after, loadedFieldsRuns, "loaded-fields-after")
+			beforePeak, afterPeak := s.medianPeak(ctx, t, before, "loaded-fields-before", loadedFieldsRuns), s.medianPeak(ctx, t, after, "loaded-fields-after", loadedFieldsRuns)
 			ratio := float64(afterPeak) / float64(beforePeak)
 			t.Logf("%s: peak memory v1.25.0 %d bytes, now %d bytes, %.3fx", image, beforePeak, afterPeak, ratio)
 			if ratio > loadedFieldsFixedFieldBound {
@@ -163,8 +163,8 @@ func (s *server) loadedFieldsSpans(ctx context.Context, t *testing.T, statement 
 
 // medianPeak runs statement runs times and returns the median memory_usage
 // the query log records for the runs, every allocation counted as it is made
-// (max_untracked_memory = 0). label prefixes the runs' query IDs.
-func (s *server) medianPeak(ctx context.Context, t *testing.T, statement boundStatement, runs int, label string) int64 {
+// (max_untracked_memory = 0) and the query condition cache off.
+func (s *server) medianPeak(ctx context.Context, t *testing.T, statement boundStatement, label string, runs int) int64 {
 	t.Helper()
 	peaks := make([]int64, 0, runs)
 	for i := range runs {

@@ -89,8 +89,8 @@ func TestClassicHistogramQuantileMemory(t *testing.T) {
 			if b, a := s.classicQuantileAnswer(ctx, t, before), s.classicQuantileAnswer(ctx, t, after); a != b {
 				t.Fatalf("%s: the statement answers %s, v1.25.0's %s", image, a, b)
 			}
-			beforePeak := s.medianPeak(ctx, t, before, classicQuantileMemoryRuns, "classic-quantile-before")
-			afterPeak := s.medianPeak(ctx, t, after, classicQuantileMemoryRuns, "classic-quantile-after")
+			beforePeak := s.medianPeak(ctx, t, before, "classic-quantile-before", classicQuantileMemoryRuns)
+			afterPeak := s.medianPeak(ctx, t, after, "classic-quantile-after", classicQuantileMemoryRuns)
 			ratio := float64(afterPeak) / float64(beforePeak)
 			t.Logf("%s: peak memory v1.25.0 %d bytes, now %d bytes, %.3fx", image, beforePeak, afterPeak, ratio)
 			if ratio > bound {
