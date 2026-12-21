@@ -1,8 +1,11 @@
 package promql
 
 import (
+	"unicode/utf8"
+
 	"github.com/prometheus/common/model"
 
+	"github.com/tsouza/cerberus/internal/api/format"
 	"github.com/tsouza/cerberus/internal/chplan"
 )
 
@@ -14,12 +17,10 @@ const (
 	servedValueParam     = "sl_v" // that name's value
 	servedPositionParam  = "sl_o" // its 1-based position in the stored Map
 	servedByteIndexParam = "sl_i" // 1-based byte offset inside a name
-	servedEntryParam     = "sl_e" // one (stored, value, served, position) entry
+	servedEntryParam     = "sl_e" // one (served, stored, value, position) entry
 	servedPrevParam      = "sl_p" // the key of the entry before it
-	servedOrdinalParam   = "sl_n" // an entry's 1-based position
 	servedLabelsParam    = "sl_l" // the label Map, bound once
 	servedSortedParam    = "sl_s" // a sorted entry array, bound once
-	servedRawSortedParam = "sl_r" // the stored-name-sorted entry array, bound once
 )
 
 // letExpr binds value to param for body, evaluating and spelling value once
@@ -35,12 +36,12 @@ func letExpr(param string, value, body chplan.Expr) chplan.Expr {
 	}}
 }
 
-// The 1-based positions inside a (stored name, value, served name, stored
+// The 1-based positions inside a (served name, stored name, value, stored
 // position) entry.
 const (
-	servedStoredPos   = 1
-	servedValuePos    = 2
-	servedNamePos     = 3
+	servedNamePos     = 1
+	servedStoredPos   = 2
+	servedValuePos    = 3
 	servedPositionPos = 4
 )
 
@@ -106,92 +107,103 @@ func servedLabelNameExpr(key chplan.Expr) chplan.Expr {
 // NormalizeLabelMap's policy read as an order. A stored name that serves as
 // the empty name is dropped.
 //
-// Both selections sort the entries so the survivor of each group comes first
-// and keep an entry whose key differs from the previous entry's, so no
-// per-entry lookup over the whole array is needed.
+// One sort puts every served name's survivor first in its run — the
+// policy's winner and, of that stored name, its last entry — and a filter
+// keeps each run's first entry, so no per-entry lookup over the whole array
+// is needed.
 func servedLabelPairsExpr(attrs, name chplan.Expr) chplan.Expr {
-	labels := attrs
-	if name != nil {
-		labels = &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
-			&chplan.Binary{Op: chplan.OpNe, Left: name, Right: &chplan.InlineString{V: ""}},
-			&chplan.FuncCall{Fn: chplan.FnMapUpdate, Args: []chplan.Expr{
-				chplan.CloneExpr(attrs),
-				&chplan.FuncCall{Fn: chplan.FnMap, Args: []chplan.Expr{
-					&chplan.InlineString{V: model.MetricNameLabel}, wireMetricNameExpr(chplan.CloneExpr(name)),
-				}},
-			}},
-			chplan.CloneExpr(attrs),
-		}}
+	if name == nil {
+		return servedLabelPairsOf(attrs)
 	}
+	return servedLabelPairsOf(&chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
+		&chplan.Binary{Op: chplan.OpNe, Left: name, Right: &chplan.InlineString{V: ""}},
+		withServedMetricName(chplan.CloneExpr(attrs), wireMetricNameExpr(chplan.CloneExpr(name))),
+		chplan.CloneExpr(attrs),
+	}})
+}
+
+// servedLabelPairsWithLiteralName is [servedLabelPairsExpr] for rows whose
+// stored metric name is the literal name, whose wire spelling
+// (format.WireMetricName, the Go function wireMetricNameExpr mirrors) is
+// written out rather than computed per row. ok is false for a name holding
+// invalid UTF-8, which the handler and the SQL mirror spell apart.
+func servedLabelPairsWithLiteralName(attrs chplan.Expr, name string) (chplan.Expr, bool) {
+	switch {
+	case !utf8.ValidString(name):
+		return nil, false
+	case name == "":
+		return servedLabelPairsOf(attrs), true
+	}
+	return servedLabelPairsOf(withServedMetricName(attrs, &chplan.LitString{V: format.WireMetricName(name)})), true
+}
+
+// withServedMetricName is attrs with `__name__` set to wireName.
+func withServedMetricName(attrs, wireName chplan.Expr) chplan.Expr {
+	return &chplan.FuncCall{Fn: chplan.FnMapUpdate, Args: []chplan.Expr{
+		attrs,
+		&chplan.FuncCall{Fn: chplan.FnMap, Args: []chplan.Expr{&chplan.InlineString{V: model.MetricNameLabel}, wireName}},
+	}}
+}
+
+// servedLabelPairsOf is [servedLabelPairsExpr] over the label Map labels, the
+// metric name already in it.
+func servedLabelPairsOf(labels chplan.Expr) chplan.Expr {
 	at := func(param string, pos int64) chplan.Expr {
 		return &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{&chplan.BareIdent{Name: param}, &chplan.LitInt{V: pos}}}
 	}
+	entry := func(pos int64) chplan.Expr { return at(servedEntryParam, pos) }
 	bound := &chplan.BareIdent{Name: servedLabelsParam}
 	keys := &chplan.FuncCall{Fn: chplan.FnMapKeys, Args: []chplan.Expr{bound}}
 	entries := &chplan.FuncCall{Fn: chplan.FnArrayMap, Args: []chplan.Expr{
 		&chplan.Lambda{Params: []string{servedStoredKeyParam, servedValueParam, servedPositionParam}, Body: &chplan.FuncCall{Fn: chplan.FnTuple, Args: []chplan.Expr{
+			servedLabelNameExpr(&chplan.BareIdent{Name: servedStoredKeyParam}),
 			&chplan.BareIdent{Name: servedStoredKeyParam},
 			&chplan.BareIdent{Name: servedValueParam},
-			servedLabelNameExpr(&chplan.BareIdent{Name: servedStoredKeyParam}),
 			&chplan.BareIdent{Name: servedPositionParam},
 		}}},
 		keys,
 		&chplan.FuncCall{Fn: chplan.FnMapValues, Args: []chplan.Expr{chplan.CloneExpr(bound)}},
 		&chplan.FuncCall{Fn: chplan.FnArrayEnumerate, Args: []chplan.Expr{chplan.CloneExpr(keys)}},
 	}}
-	// lastWins: each stored name's last entry first, then one per name.
-	lastWins := firstOfEachKey(&chplan.FuncCall{Fn: chplan.FnArraySort, Args: []chplan.Expr{
+	// Each served name's winner first: the stored name that needed no
+	// rewriting, else the lexically first stored name, and of that stored
+	// name its last entry.
+	sorted := &chplan.FuncCall{Fn: chplan.FnArraySort, Args: []chplan.Expr{
 		&chplan.Lambda{Params: []string{servedEntryParam}, Body: &chplan.FuncCall{Fn: chplan.FnTuple, Args: []chplan.Expr{
-			at(servedEntryParam, servedStoredPos),
-			&chplan.Binary{Op: chplan.OpSub, Left: &chplan.LitInt{V: 0}, Right: at(servedEntryParam, servedPositionPos)},
+			entry(servedNamePos),
+			&chplan.Binary{Op: chplan.OpNe, Left: entry(servedNamePos), Right: entry(servedStoredPos)},
+			entry(servedStoredPos),
+			&chplan.Binary{Op: chplan.OpSub, Left: &chplan.LitInt{V: 0}, Right: entry(servedPositionPos)},
 		}}},
 		entries,
-	}}, servedRawSortedParam, servedStoredPos, at)
-	// winners: each served name's policy winner first, then one per name.
-	winners := firstOfEachKey(&chplan.FuncCall{Fn: chplan.FnArraySort, Args: []chplan.Expr{
-		&chplan.Lambda{Params: []string{servedEntryParam}, Body: &chplan.FuncCall{Fn: chplan.FnTuple, Args: []chplan.Expr{
-			at(servedEntryParam, servedNamePos),
-			&chplan.Binary{Op: chplan.OpNe, Left: at(servedEntryParam, servedNamePos), Right: at(servedEntryParam, servedStoredPos)},
-			at(servedEntryParam, servedStoredPos),
-		}}},
-		lastWins,
-	}}, servedSortedParam, servedNamePos, at)
-	return letExpr(servedLabelsParam, labels, &chplan.FuncCall{Fn: chplan.FnArrayMap, Args: []chplan.Expr{
-		&chplan.Lambda{Params: []string{servedEntryParam}, Body: &chplan.FuncCall{Fn: chplan.FnTuple, Args: []chplan.Expr{
-			at(servedEntryParam, servedNamePos), at(servedEntryParam, servedValuePos),
-		}}},
-		&chplan.FuncCall{Fn: chplan.FnArrayFilter, Args: []chplan.Expr{
-			&chplan.Lambda{Params: []string{servedEntryParam}, Body: &chplan.Binary{
-				Op: chplan.OpNe, Left: at(servedEntryParam, servedNamePos), Right: &chplan.InlineString{V: ""},
-			}},
-			winners,
-		}},
-	}})
-}
-
-// firstOfEachKey keeps, of the entries sorted so that equal keys (the entry
-// field at keyPos) are adjacent, the first entry of each run of equal keys:
-// the one at position 1 and every one whose key differs from the key before
-// it, which arrives as the entries' keys shifted one place right: an empty
-// key pushed in front and the last key popped, as many keys as entries for
-// every length, none included.
-func firstOfEachKey(sorted chplan.Expr, param string, keyPos int64, at func(string, int64) chplan.Expr) chplan.Expr {
-	bound := &chplan.BareIdent{Name: param}
-	keysOf := &chplan.FuncCall{Fn: chplan.FnArrayMap, Args: []chplan.Expr{
-		&chplan.Lambda{Params: []string{servedEntryParam}, Body: at(servedEntryParam, keyPos)},
-		bound,
 	}}
+	// The first entry of each run of one served name, its name not empty:
+	// an entry whose name differs from the one before it, read off the names
+	// shifted one place right (an empty name pushed in front, the last
+	// popped), which also drops a leading run of empty names.
+	sortedRef := &chplan.BareIdent{Name: servedSortedParam}
 	previous := &chplan.FuncCall{Fn: chplan.FnArrayPopBack, Args: []chplan.Expr{
-		&chplan.FuncCall{Fn: chplan.FnArrayPushFront, Args: []chplan.Expr{keysOf, &chplan.InlineString{V: ""}}},
-	}}
-	return letExpr(param, sorted, &chplan.FuncCall{Fn: chplan.FnArrayFilter, Args: []chplan.Expr{
-		&chplan.Lambda{Params: []string{servedEntryParam, servedPrevParam, servedOrdinalParam}, Body: &chplan.Binary{
-			Op:    chplan.OpOr,
-			Left:  &chplan.Binary{Op: chplan.OpEq, Left: &chplan.BareIdent{Name: servedOrdinalParam}, Right: &chplan.LitInt{V: 1}},
-			Right: &chplan.Binary{Op: chplan.OpNe, Left: at(servedEntryParam, keyPos), Right: &chplan.BareIdent{Name: servedPrevParam}},
+		&chplan.FuncCall{Fn: chplan.FnArrayPushFront, Args: []chplan.Expr{
+			&chplan.FuncCall{Fn: chplan.FnArrayMap, Args: []chplan.Expr{
+				&chplan.Lambda{Params: []string{servedEntryParam}, Body: entry(servedNamePos)},
+				sortedRef,
+			}},
+			&chplan.InlineString{V: ""},
 		}},
-		chplan.CloneExpr(bound),
+	}}
+	winners := &chplan.FuncCall{Fn: chplan.FnArrayFilter, Args: []chplan.Expr{
+		&chplan.Lambda{Params: []string{servedEntryParam, servedPrevParam}, Body: &chplan.Binary{
+			Op:    chplan.OpAnd,
+			Left:  &chplan.Binary{Op: chplan.OpNe, Left: entry(servedNamePos), Right: &chplan.InlineString{V: ""}},
+			Right: &chplan.Binary{Op: chplan.OpNe, Left: entry(servedNamePos), Right: &chplan.BareIdent{Name: servedPrevParam}},
+		}},
+		chplan.CloneExpr(sortedRef),
 		previous,
-		&chplan.FuncCall{Fn: chplan.FnArrayEnumerate, Args: []chplan.Expr{chplan.CloneExpr(bound)}},
-	}})
+	}}
+	return letExpr(servedLabelsParam, labels, letExpr(servedSortedParam, sorted, &chplan.FuncCall{Fn: chplan.FnArrayMap, Args: []chplan.Expr{
+		&chplan.Lambda{Params: []string{servedEntryParam}, Body: &chplan.FuncCall{Fn: chplan.FnTuple, Args: []chplan.Expr{
+			entry(servedNamePos), entry(servedValuePos),
+		}}},
+		winners,
+	}}))
 }
