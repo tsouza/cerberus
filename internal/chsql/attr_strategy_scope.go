@@ -1,6 +1,10 @@
 package chsql
 
-import "github.com/tsouza/cerberus/internal/chplan"
+import (
+	"maps"
+
+	"github.com/tsouza/cerberus/internal/chplan"
+)
 
 // The attribute strategies resolve a column by its stored name, but a name
 // stops naming the stored column once a layer of the plan defines it again.
@@ -31,10 +35,7 @@ func (e *emitter) scopeStrategies(n chplan.Node) SchemaStrategies {
 			continue
 		}
 		if attrs == nil {
-			attrs = make(AttrStrategies, len(scoped.Attrs))
-			for c, s := range scoped.Attrs {
-				attrs[c] = s
-			}
+			attrs = maps.Clone(scoped.Attrs)
 		}
 		attrs[col] = AttrStrategyMap
 	}
