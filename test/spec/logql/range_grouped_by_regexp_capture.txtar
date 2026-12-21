@@ -1,0 +1,31 @@
+# The rows internal/api/loki's JSON-strategy chDB test seeds, here in a
+# Map-typed ResourceAttributes: that test asserts the JSON-typed answer
+# equals the Map-typed one, and this fixture pins the Map-typed answer to
+# reference Loki's.
+-- query.logql --
+sum by (n) (count_over_time({job="api"} | regexp "api-(?P<n>\\d)" [1m]))
+-- parity --
+oracle: loki
+endpoint: /api/v1/query_range
+scope: full
+-- start --
+2026-05-14T11:59:00Z
+-- end --
+2026-05-14T12:01:00Z
+-- step --
+1m
+-- seed --
+CREATE TABLE otel_logs (
+    Timestamp DateTime64(9),
+    Body String,
+    SeverityText LowCardinality(String) DEFAULT '',
+    SeverityNumber UInt8 DEFAULT 0,
+    ResourceAttributes Map(String, String),
+    LogAttributes Map(String, String)
+) ENGINE = Memory;
+INSERT INTO otel_logs (Timestamp, Body, ResourceAttributes) VALUES
+    (toDateTime64('2026-05-14 12:00:00.000', 9), 'api-1', map('job', 'api', 'service_name', 'svc-a')),
+    (toDateTime64('2026-05-14 12:00:00.001', 9), 'web-1', map('job', 'web', 'service_name', 'svc-b')),
+    (toDateTime64('2026-05-14 12:00:00.002', 9), 'api-2', map('job', 'api', 'service_name', 'svc-a'));
+-- expected_rows --
+[]
