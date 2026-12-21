@@ -892,7 +892,7 @@ A positive `>` or `<` keeps its R spans by set membership in the admitted L
 spans rather than by `R LEFT SEMI JOIN L`. ClickHouse runs a join whose right
 side is a subquery, so carries no row estimate, as a parallel hash join, which
 sets up a hash table per thread before it reads a row: on the latency gate's
-`{ } > { } | count_over_time()` fixtures that cost 14.9 MiB on 26.8 for an L
+`{ } > { } | count_over_time()` fixtures that cost 14.2 MiB on 26.8 for an L
 side of a few spans, against 1.6 MiB on v1.25.0 and 1.9 MiB as a set. When
 the L side is a plain span filter and the relation pairs on its span id (`>`),
 the climb's admitted origins are the L spans' ids already, so the membership
