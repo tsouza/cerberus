@@ -28,8 +28,11 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	lokisyntax "github.com/grafana/loki/v3/pkg/logql/syntax"
@@ -248,8 +251,7 @@ const maxReportedLiteralDisagreements = 10
 // TestAGPLOracle_GeneratedNumberLiterals compares cerberus with Loki over
 // the cross product of the gen* parts in every gen position.
 func TestAGPLOracle_GeneratedNumberLiterals(t *testing.T) {
-	compared, failed := 0, 0
-	var reported []string
+	var queries []string
 	for _, prefix := range genPrefixes {
 		for _, integer := range genIntegers {
 			for _, fraction := range genFractions {
@@ -260,24 +262,47 @@ func TestAGPLOracle_GeneratedNumberLiterals(t *testing.T) {
 							continue
 						}
 						for _, pos := range genPositions {
-							q := fmt.Sprintf(pos, lit)
-							compared++
-							if d := numberLiteralDisagreement(q); d != "" {
-								failed++
-								if len(reported) < maxReportedLiteralDisagreements {
-									reported = append(reported, fmt.Sprintf("%q: %s", q, d))
-								}
-							}
+							queries = append(queries, fmt.Sprintf(pos, lit))
 						}
 					}
 				}
 			}
 		}
 	}
+	failed := 0
+	var reported []string
+	for i, d := range parallelMap(queries, numberLiteralDisagreement) {
+		if d == "" {
+			continue
+		}
+		failed++
+		if len(reported) < maxReportedLiteralDisagreements {
+			reported = append(reported, fmt.Sprintf("%q: %s", queries[i], d))
+		}
+	}
 	if failed > 0 {
 		t.Errorf("%d of %d generated queries disagree with Loki; the first %d:\n%s",
-			failed, compared, len(reported), strings.Join(reported, "\n"))
+			failed, len(queries), len(reported), strings.Join(reported, "\n"))
 	}
+}
+
+// parallelMap returns f of each query, in the queries' order, computed on
+// GOMAXPROCS goroutines. The oracle corpora run to hundreds of thousands of
+// queries, each parsed by both parsers, and neither parser keeps state
+// between calls, so the queries are checked independently.
+func parallelMap[T any](queries []string, f func(string) T) []T {
+	out := make([]T, len(queries))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range runtime.GOMAXPROCS(0) {
+		wg.Go(func() {
+			for i := int(next.Add(1)) - 1; i < len(queries); i = int(next.Add(1)) - 1 {
+				out[i] = f(queries[i])
+			}
+		})
+	}
+	wg.Wait()
+	return out
 }
 
 // packageAgnostic drops the parser package from Go type names a message

@@ -166,16 +166,23 @@ func TestAGPLOracle_ParseErrorCases(t *testing.T) {
 // of parseErrorInsertions, plus the scanner errors of parseErrorLexical
 // and the queries of parseErrorCases and numberLiteralCases.
 func TestAGPLOracle_ParseErrors(t *testing.T) {
+	type verdict struct {
+		want, got   string
+		refRejected bool
+	}
 	corpus := parseErrorCorpus()
+	verdicts := parallelMap(corpus, func(q string) verdict {
+		want, refRejected := referenceParseError(q)
+		return verdict{want: want, got: parseErrorText(q), refRejected: refRejected}
+	})
 	var divergences []string
 	rejected := 0
-	for _, q := range corpus {
-		want, refRejected := referenceParseError(q)
-		if refRejected {
+	for i, v := range verdicts {
+		if v.refRejected {
 			rejected++
 		}
-		if got := parseErrorText(q); got != want {
-			divergences = append(divergences, fmt.Sprintf("%q\n loki: %q\n ours: %q", q, want, got))
+		if v.got != v.want {
+			divergences = append(divergences, fmt.Sprintf("%q\n loki: %q\n ours: %q", corpus[i], v.want, v.got))
 		}
 	}
 	if dir := os.Getenv("ORACLE_DUMP_DIR"); dir != "" {
