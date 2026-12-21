@@ -395,7 +395,7 @@ jobs:
 
       - name: Verify parity exemption liveness helpers
         if: matrix.ql == 'logql' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_heavy == 'true'
-        run: go test -tags chdb,agpl_oracle,chdb_agpl_oracle -count=1 -run '^Test(ExemptionVerdict|CompareAgainstReferenceClassifiesOnlyAnswerMismatch|ConflictingDuplicateTimestampRefusal|OrderSensitiveSelectionPermutation|LimitKReferenceAnswerChangesWithSeriesSchedule|SynthesizedParity|SynthesizedParityRequiresExactlyOneQuerySection|TempoSpanIdentityErrorClassification)$' ./test/spec
+        run: go test -tags chdb,agpl_oracle,chdb_agpl_oracle -count=1 -run '^Test(ExemptionVerdict|CompareAgainstReferenceClassifiesOnlyAnswerMismatch|CompareLogStreams|CompareLogStreamsReadsRecordedJSONLines|ParityExemptReasonsAllHaveEvidence|ConflictingDuplicateTimestampRefusal|OrderSensitiveSelectionPermutation|LimitKReferenceAnswerChangesWithSeriesSchedule|SynthesizedParity|SynthesizedParityRequiresExactlyOneQuerySection|TempoSpanIdentityErrorClassification)$' ./test/spec
 
       # Two packages, not one, because they run DIFFERENT checks over the
       # same fixtures.

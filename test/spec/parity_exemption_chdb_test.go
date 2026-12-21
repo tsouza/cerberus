@@ -107,6 +107,13 @@ func TestParityExemptReasonsAllHaveEvidence(t *testing.T) {
 			if claimed[class] {
 				t.Errorf("refusal %q is a fixture deficiency and must prove no reason", class)
 			}
+		case refusalSynthesizedDetectedLevel:
+			// A log answer differing only by the synthesised label is
+			// compared under `scope: except-detected-level`, so it
+			// enrols rather than keeping any exemption live.
+			if claimed[class] {
+				t.Errorf("refusal %q names a scope to enrol under and must prove no reason", class)
+			}
 		default:
 			if !claimed[class] {
 				t.Errorf("refusal %q proves no declared reason", class)
