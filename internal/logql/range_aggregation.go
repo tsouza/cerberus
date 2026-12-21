@@ -679,7 +679,7 @@ const rangeAggSynthValueColumn = "Value"
 //     grid-folding `sum by (…)` never exposes it. This one crosses any
 //     Aggregate, because its callers ask only whether a per-anchor bucket
 //     exists SOMEWHERE below and then resolve its name separately
-//     ([matrixBucketColumn]) — LogQL's nested shape re-aliases the bucket
+//     ([matrixBucketExpr]) — LogQL's nested shape re-aliases the bucket
 //     to `TimeUnix`, which is exactly the alias PromQL's guard rejects.
 //   - PromQL also answers true for a RangeWindowGridNative. Nothing here can
 //     see one: the native timeSeries*ToGrid nodes are built only by
@@ -701,33 +701,42 @@ func bottomsOutAtMatrixRangeWindow(plan chplan.Node) bool {
 	return false
 }
 
-// matrixBucketColumn returns the per-anchor bucket-timestamp column
-// name visible to the outer SELECT for a matrix-shape plan. The
-// LogQL matrix pipeline exposes the anchor column under two distinct
-// names depending on how deeply nested the aggregation chain is:
+// matrixBucketExpr returns the per-anchor bucket timestamp visible to
+// the outer SELECT for a matrix-shape plan, on the request's step grid.
+// The LogQL matrix pipeline exposes the anchor under two distinct names
+// depending on how deeply nested the aggregation chain is:
 //
 //   - Direct matrix RangeWindow (or one wrapped in a value-shape Project
-//     / Filter) → "anchor_ts": the RangeWindow emits one row per
-//     (series, anchor) carrying `anchor_ts` as a plain column.
+//     / Filter) → `anchor_ts`: the RangeWindow emits one row per
+//     (series, anchor) carrying `anchor_ts` as a plain column. The
+//     emitter keeps that anchor offset-SHIFTED — an `offset o` window
+//     evaluated for step t ends at t − o — while Loki reports the sample
+//     at t, so an offset window's anchor is re-anchored onto the request
+//     grid with [chplan.OffsetReanchoredAnchorExpr].
 //
-//   - Vector-aggregation matrix wrap → "TimeUnix": the inner Aggregate
-//     groups by `anchor_ts AS bucket_ts`, then [wrapVectorAggregateForSample]
-//     re-aliases `bucket_ts` to `TimeUnix` so the canonical Sample shape
-//     surfaces. Outer aggregations consume that Project as input, so
-//     their bucket reference is `TimeUnix`, not `anchor_ts` (which is no
-//     longer in scope past the inner Aggregate's projection).
+//   - Vector-aggregation matrix wrap → `TimeUnix`: the inner Aggregate
+//     groups by the re-anchored bucket `AS bucket_ts`, then
+//     [wrapVectorAggregateForSample] re-aliases `bucket_ts` to `TimeUnix`
+//     so the canonical Sample shape surfaces. Outer aggregations consume
+//     that Project as input, so their bucket reference is `TimeUnix`, not
+//     `anchor_ts` (which is no longer in scope past the inner Aggregate's
+//     projection), and it already sits on the request grid.
 //
 // Callers are expected to gate on [bottomsOutAtMatrixRangeWindow] first.
-func matrixBucketColumn(plan chplan.Node) string {
+func matrixBucketExpr(plan chplan.Node) chplan.Expr {
 	switch v := plan.(type) {
 	case *chplan.Aggregate:
-		return sampleTimeUnixCol
+		return &chplan.ColumnRef{Name: sampleTimeUnixCol}
 	case *chplan.Project:
-		return matrixBucketColumn(v.Input)
+		return matrixBucketExpr(v.Input)
 	case *chplan.Filter:
-		return matrixBucketColumn(v.Input)
+		return matrixBucketExpr(v.Input)
+	case *chplan.RangeWindow:
+		if v.Offset != 0 {
+			return chplan.OffsetReanchoredAnchorExpr(v.Offset)
+		}
 	}
-	return "anchor_ts"
+	return &chplan.ColumnRef{Name: chplan.RangeWindowAnchorColumn}
 }
 
 // rangeValueExpr returns the per-row Value the RangeWindow aggregates.

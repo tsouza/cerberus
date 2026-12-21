@@ -1,0 +1,34 @@
+# One stream {job="j"}, one line every 10s from 00:00:00 to 00:19:50
+# (line i reads `n=i`). Window [00:10, 00:20] step 1m.
+#
+# Loki evaluates an `offset o` range aggregation at step t over
+# (t - o - range, t - o] and reports the sample at t, so every step of the
+# window answers, stamped on the request grid.
+# Two legs with different offsets pair on the request step, not on their
+# shifted window ends.
+-- query.logql --
+sum by (job) (rate({job="j"}[2m] offset 3m)) / on(job) sum by (job) (rate({job="j"}[2m]))
+-- parity --
+oracle: loki
+endpoint: /api/v1/query_range
+scope: full
+-- start --
+2026-01-01T00:10:00Z
+-- end --
+2026-01-01T00:20:00Z
+-- step --
+1m
+-- seed --
+CREATE TABLE otel_logs (
+    Timestamp DateTime64(9),
+    Body String,
+    SeverityText LowCardinality(String) DEFAULT '',
+    SeverityNumber UInt8 DEFAULT 0,
+    ResourceAttributes Map(String, String),
+    LogAttributes Map(String, String)
+) ENGINE = Memory;
+INSERT INTO otel_logs (Timestamp, Body, ResourceAttributes)
+SELECT toDateTime64('2026-01-01 00:00:00', 9) + toIntervalSecond(number * 10), concat('n=', toString(number)), map('job', 'j')
+FROM numbers(120);
+-- expected_rows --
+[]
