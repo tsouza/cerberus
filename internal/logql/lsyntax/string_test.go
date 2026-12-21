@@ -90,7 +90,8 @@ var formatCorpus = []struct {
 
 	// --- range aggregations ---
 	{`count_over_time({app="x"}[5m])`, `count_over_time({app="x"}[5m])`},
-	{`count_over_time({app="x"}[5m] offset 1h)`, `count_over_time({app="x"}[5m] offset 1h)`},
+	{`count_over_time({app="x"}[5m] offset 1h)`, `count_over_time({app="x"}[5m] offset 1h0m0s)`},
+	{`count_over_time({app="x"}[5m] offset 500us)`, `count_over_time({app="x"}[5m] offset 500µs)`},
 	{`rate({app="x"} | logfmt [1m])`, `rate({app="x"} | logfmt[1m])`},
 	{`bytes_over_time({app="x"}[30s])`, `bytes_over_time({app="x"}[30s])`},
 	{`bytes_rate({app="x"}[30s])`, `bytes_rate({app="x"}[30s])`},

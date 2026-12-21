@@ -55,7 +55,7 @@ func TestParseEntryPoints_ErrorsAreParseErrors(t *testing.T) {
 		wantMsg string
 	}{
 		{strings.Repeat("a", maxInputSize), "parse error : input size too long (131072 > 131072)"},
-		{`{app="x"} )`, `parse error : syntax error: unexpected trailing tokens near ")"`},
+		{`{app="x"} )`, "parse error at line 1, col 11: syntax error: unexpected )"},
 		{`{app=~"("}`, "error parsing regexp"},
 		{`{app=~".*"}`, errEmptyCompatibleMatcherRejected},
 		{`topk(0, sum(rate({app="x"}[5m])))`, "invalid parameter"},
