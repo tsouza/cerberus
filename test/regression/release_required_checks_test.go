@@ -85,6 +85,7 @@ var branchProtectionContexts = []string{
 	"coverage",
 	"forbid-deferral",
 	"forbid-skip",
+	"latency-gate",
 	"link-check",
 	"lint",
 	"pr-body",
