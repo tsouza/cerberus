@@ -205,15 +205,13 @@ func TestRowLayersGatherAtScan(t *testing.T) {
 	rows.filter(eq(pick, "1"))
 	unfiltered := rows.define("_unfiltered", &chplan.FuncCall{Fn: chplan.FnConcat, Args: []chplan.Expr{parsed, source}})
 	rows.filter(eq(wide, "w"))
-	rows.gatherAtScan(nil, false)
-
-	consumer := &chplan.Project{
-		Input: rows.node,
-		Projections: []chplan.Projection{
-			{Expr: unfiltered, Alias: "out"},
-			{Expr: &chplan.ColumnRef{Name: "Timestamp"}},
-		},
+	projections := []chplan.Projection{
+		{Expr: unfiltered, Alias: "out"},
+		{Expr: &chplan.ColumnRef{Name: "Timestamp"}},
 	}
+	rows.gatherAtScan(nil, false, projections...)
+
+	consumer := &chplan.Project{Input: rows.node, Projections: projections}
 	rows.seal(consumer)
 
 	var stack []string
@@ -255,7 +253,8 @@ func TestRowLayersGatherAtScan(t *testing.T) {
 // leaves above the scan's scope: a value that reads a value left above it
 // — wherever in its expression that read sits — with the filter on it,
 // and, over a map the stage reads as a whole, a filter that reads the map
-// whole and a value that reads a key of it.
+// whole and a value that reads a key of it. A value nothing reads is no
+// read of the stage: its whole-map read keeps no key read out of the scope.
 func TestRowLayersGatherAtScanLeavesWhatItMustNotMove(t *testing.T) {
 	t.Parallel()
 
@@ -304,20 +303,30 @@ func TestRowLayersGatherAtScanLeavesWhatItMustNotMove(t *testing.T) {
 		{
 			name: "a map read whole by the consumer",
 			build: func(rows *rowLayers) []chplan.Expr {
-				rows.define("_key", key)
+				value := rows.define("_key", key)
 				rows.filter(hasKey)
-				return []chplan.Expr{mapCol}
+				return []chplan.Expr{value, mapCol}
 			},
 			maps: []string{"M"},
 		},
 		{
 			name: "a map read whole by a filter",
 			build: func(rows *rowLayers) []chplan.Expr {
-				rows.define("_key", key)
+				value := rows.define("_key", key)
 				rows.filter(hasKey)
-				return []chplan.Expr{&chplan.ColumnRef{Name: "Timestamp"}}
+				return []chplan.Expr{value}
 			},
 			maps: []string{"M"},
+		},
+		{
+			name: "a map read whole by a value nothing reads",
+			build: func(rows *rowLayers) []chplan.Expr {
+				value := rows.define("_key", key)
+				rows.define("_unread", &chplan.FuncCall{Fn: chplan.FnMapKeys, Args: []chplan.Expr{mapCol}})
+				return []chplan.Expr{value}
+			},
+			maps:  []string{"M"},
+			moved: []string{"_key"},
 		},
 		{
 			name: "a filter reading a value and a map whole",
@@ -367,9 +376,9 @@ func TestRowLayersGatherAtScanLeavesWhatItMustNotMove(t *testing.T) {
 		{
 			name: "a map read by key alone",
 			build: func(rows *rowLayers) []chplan.Expr {
-				rows.define("_key", key)
+				value := rows.define("_key", key)
 				rows.filter(eq(key, "v"))
-				return []chplan.Expr{&chplan.ColumnRef{Name: "Timestamp"}}
+				return []chplan.Expr{value}
 			},
 			maps:   []string{"M"},
 			moved:  []string{"_key"},
