@@ -151,6 +151,16 @@ test/perf/nightly-baseline.json              -merge
 #   increase is genuinely intended.
 test/perf/metadata-query-size-baseline.json  -merge
 
+# Regenerate: `go run ./test/perf/latencygate/calibrate -target 0.1
+#   -bars test/perf/latencygate/noise_bars.json -power
+#   docs/latency-gate-power.md <latency-gate-reports directories>` over at
+#   least 20 latency-gate calibration dispatches (base and head the same
+#   commit of main). NOT chained into `just update-golden`: the inputs are CI
+#   artifacts, not the tree, and each file names the runs it was read from.
+#   Both come from the same command and runs, so they move together.
+test/perf/latencygate/noise_bars.json        -merge
+docs/latency-gate-power.md                   -merge
+
 # Regenerate: `just update-chdb-roundtrip-weights`
 #   (node .github/scripts/chdb-roundtrip-weights.mjs — times test/spec/promql
 #    and internal/promql under `go test -json` with the chdb.roundtrip-promql

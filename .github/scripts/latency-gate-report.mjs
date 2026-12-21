@@ -1,18 +1,23 @@
 // latency-gate-report.mjs — render the latency gate's reports and post them.
 //
 // Each latency-gate-measure leg writes one report (test/perf/latencygate,
-// report.go): the two builds it compared on one ClickHouse server, the rule it
-// judged with, and every shape's medians, changes, thresholds and verdict. The
+// report.go): the builds it compared on one ClickHouse server, the rule it
+// judged with, and every shape's medians, changes, thresholds and verdicts,
+// against the previous release (the shape's top-level fields) and against the
+// merge base (its `merge_base`, whose verdict decides the gate: `fails`). The
 // Go harness is the single source of every verdict; this script renders them
-// and never re-derives one.
+// and never re-derives one. latency-gate-verdict.mjs decides the run.
 //
 // Modes (MODE):
 //   summary   render REPORTS' shapes into $GITHUB_STEP_SUMMARY: the verdict
-//             counts and every shape whose verdict is not `unchanged`.
-//   comment   render the same counts and the shapes whose verdict is a
-//             change (regressed, improved, a refusal that appeared or was
-//             lifted) and post them on PR_NUMBER as one comment, edited in
-//             place on later runs. With no PR_NUMBER (a dispatch), the
+//             counts against each base, every shape that fails the gate,
+//             and every shape whose verdict against the release is not
+//             `unchanged`.
+//   comment   render the same counts, the shapes that fail the gate, and the
+//             shapes whose verdict against the release is a change
+//             (regressed, improved, a refusal that appeared or was lifted)
+//             and post them on PR_NUMBER as one comment, edited in place on
+//             later runs. With no PR_NUMBER (a dispatch, a push), the
 //             comment's text goes to the step summary only.
 //
 // Env contract:
@@ -29,9 +34,10 @@
 //                 against which the comment names every leg that wrote no
 //                 report (comment mode; optional).
 //
-// Exit codes: always 0. The gate reports and never fails a run: a leg that
-// wrote no report, and a report that cannot be read, are named in the
-// comment; a refused comment, and any other failure to render, is a notice.
+// Exit codes: always 0. Rendering never fails a run (the verdict step does):
+// a leg that wrote no report, and a report that cannot be read, are named in
+// the comment; a refused comment, and any other failure to render, is a
+// notice.
 
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -76,10 +82,15 @@ export function listed(_report, shape) {
 export const COMMENT_ROW_LIMIT = 60;
 
 // validReport is whether a parsed file has the shape of a gate report
-// (report.go) as far as this script reads it.
+// (report.go) as far as this script reads it. A shape's merge-base
+// comparison is optional: a report written before the gate measured one has
+// none, which latency-gate-verdict.mjs treats as a shape the gate did not
+// judge.
 function validReport(r) {
   const judgment = (j) => j !== null && typeof j === 'object' && typeof j.verdict === 'string';
   const side = (s) => s !== null && typeof s === 'object' && typeof s.refused === 'boolean';
+  const comparison = (c) =>
+    c !== null && typeof c === 'object' && typeof c.verdict === 'string' && judgment(c.cpu) && judgment(c.memory) && side(c.base);
   return (
     r !== null &&
     typeof r === 'object' &&
@@ -90,7 +101,7 @@ function validReport(r) {
     typeof r.rule.unstable_cutoff === 'number' &&
     Array.isArray(r.shapes) &&
     r.shapes.every(
-      (s) => typeof s?.id === 'string' && typeof s.verdict === 'string' && judgment(s.cpu) && judgment(s.memory) && side(s.base) && side(s.head),
+      (s) => typeof s?.id === 'string' && comparison(s) && side(s.head) && (s.merge_base === undefined || comparison(s.merge_base)),
     )
   );
 }
@@ -127,7 +138,8 @@ export function readFiles(path, out = { legs: [], malformed: [] }) {
 
 // joinReports joins the legs' reports of each server into one: the legs of a
 // server measured the same builds with the same rule, each its own slice of
-// the corpus. A joined report lists the slices it holds and every shape a
+// the corpus. A report joined before (MERGED_DIR's, read back by the verdict
+// and the drift screen) brings the slices it holds. A joined report lists the slices it holds and every shape a
 // leg left unmeasured. Servers come floor first, shapes by ID.
 export function joinReports(legs) {
   const byLine = new Map();
@@ -135,15 +147,15 @@ export function joinReports(legs) {
     const joined = byLine.get(leg.clickhouse);
     if (joined) {
       joined.shapes.push(...leg.shapes);
-      joined.slices.push(leg.shard);
+      joined.slices.push(...legSlices(leg));
       joined.unmeasured.push(...(leg.unmeasured ?? []));
       joined.unmeasurable.push(...(leg.unmeasurable ?? []));
     } else {
-      const { shard, ...rest } = leg;
+      const { shard: _shard, slices: _slices, ...rest } = leg;
       byLine.set(leg.clickhouse, {
         ...rest,
         shapes: [...leg.shapes],
-        slices: [shard],
+        slices: legSlices(leg),
         unmeasured: [...(leg.unmeasured ?? [])],
         unmeasurable: [...(leg.unmeasurable ?? [])],
       });
@@ -157,6 +169,12 @@ export function joinReports(legs) {
     r.unmeasurable.sort((a, b) => a.id.localeCompare(b.id));
   }
   return reports;
+}
+
+// legSlices is the slices one report holds: a leg's own, or every slice of
+// a report joined before.
+function legSlices(leg) {
+  return Array.isArray(leg.slices) ? leg.slices : [leg.shard];
 }
 
 // missingLegs is every leg of the plan's matrix ({ include: [{ clickhouse,
@@ -224,18 +242,24 @@ function metric(judgment, base, head, unit) {
   return `${unit(base)} → ${unit(head)} (${pct(judgment.change)} ±${(100 * judgment.threshold).toFixed(1)}%)`;
 }
 
-// shapeRow is one shape's table row.
-export function shapeRow(report, shape) {
+// againstRelease and againstMergeBase pick a shape's comparison with each
+// base: the release's is the shape's own top-level fields.
+export const againstRelease = (shape) => shape;
+export const againstMergeBase = (shape) => shape.merge_base;
+
+// shapeRow is one shape's table row for one of its comparisons.
+export function shapeRow(report, shape, pick = againstRelease) {
+  const cmp = pick(shape);
   const refusal = (side) => (side.refused ? `HTTP ${side.status}` : 'answers');
-  const answered = !shape.base.refused && !shape.head.refused;
+  const answered = !cmp.base.refused && !shape.head.refused;
   return [
     `\`${shape.id}\``,
     report.clickhouse,
-    `**${shape.verdict}**${shape.unsteady ? ' (query log incomplete)' : ''}`,
-    answered ? metric(shape.cpu, shape.base.cpu_us, shape.head.cpu_us, ms) : `${refusal(shape.base)} → ${refusal(shape.head)}`,
-    answered ? metric(shape.memory, shape.base.peak_bytes, shape.head.peak_bytes, mib) : '—',
-    answered ? `${shape.base.read_rows} → ${shape.head.read_rows}` : '—',
-    answered ? pct(shape.wall_change) : '—',
+    `**${cmp.verdict}**${shape.unsteady ? ' (query log incomplete)' : ''}`,
+    answered ? metric(cmp.cpu, cmp.base.cpu_us, shape.head.cpu_us, ms) : `${refusal(cmp.base)} → ${refusal(shape.head)}`,
+    answered ? metric(cmp.memory, cmp.base.peak_bytes, shape.head.peak_bytes, mib) : '—',
+    answered ? `${cmp.base.read_rows} → ${shape.head.read_rows}` : '—',
+    answered ? pct(cmp.wall_change) : '—',
   ];
 }
 
@@ -243,27 +267,32 @@ const TABLE_HEADER =
   '| Shape | ClickHouse | Verdict | CPU (base → head, change ± threshold) | Peak memory | Rows read | Wall |\n' +
   '| --- | --- | --- | --- | --- | --- | --- |\n';
 
-// verdictCounts is how many shapes carry each verdict, per report.
-export function verdictCounts(reports) {
+// verdictCounts is how many shapes carry each verdict in the comparison pick
+// selects, per report.
+export function verdictCounts(reports, pick = againstRelease) {
   const lines = ['| ClickHouse | ' + VERDICT_ORDER.join(' | ') + ' |', '| --- |' + ' ---: |'.repeat(VERDICT_ORDER.length)];
   for (const r of reports) {
     const counts = Object.fromEntries(VERDICT_ORDER.map((v) => [v, 0]));
-    for (const s of r.shapes) counts[s.verdict] = (counts[s.verdict] ?? 0) + 1;
+    for (const s of r.shapes) {
+      const verdict = pick(s)?.verdict ?? 'unjudged';
+      counts[verdict] = (counts[verdict] ?? 0) + 1;
+    }
     lines.push(`| ${r.clickhouse} (${r.server_version}) | ` + VERDICT_ORDER.map((v) => counts[v]).join(' | ') + ' |');
   }
   return lines.join('\n') + '\n';
 }
 
 // rowsWhere is every shape of every report that keep(report, shape) passes,
-// worst verdict first, then by shape and server.
-export function rowsWhere(reports, keep) {
+// worst verdict (in the comparison pick selects) first, then by shape and
+// server.
+export function rowsWhere(reports, keep, pick = againstRelease) {
   const rows = [];
   for (const r of reports) {
     for (const s of r.shapes) if (keep(r, s)) rows.push({ report: r, shape: s });
   }
   rows.sort(
     (a, b) =>
-      VERDICT_ORDER.indexOf(a.shape.verdict) - VERDICT_ORDER.indexOf(b.shape.verdict) ||
+      VERDICT_ORDER.indexOf(pick(a.shape).verdict) - VERDICT_ORDER.indexOf(pick(b.shape).verdict) ||
       a.shape.id.localeCompare(b.shape.id) ||
       compareLines(a.report.clickhouse, b.report.clickhouse),
   );
@@ -273,50 +302,61 @@ export function rowsWhere(reports, keep) {
 function header(reports) {
   const r = reports[0];
   const short = (sha) => (sha ? sha.slice(0, 9) : '?');
+  const mergeBase = r.merge_base ? `, the merge base \`${r.merge_base.ref}\` (${short(r.merge_base.sha)})` : '';
   return (
-    `Base \`${r.base.ref}\` (${short(r.base.sha)}) against head \`${r.head.ref}\` (${short(r.head.sha)}), ` +
-    `${r.pairs} interleaved pairs per shape after ${r.warmup} warm-up. A change counts above both its ` +
-    `bootstrap threshold and the ${rate(r.rule.floor)} floor; a threshold above ` +
-    `${rate(r.rule.unstable_cutoff)} is unstable and not judged. Report only: no verdict fails ` +
-    'the run.\n\n'
+    `The previous release \`${r.base.ref}\` (${short(r.base.sha)})${mergeBase} and the head \`${r.head.ref}\` ` +
+    `(${short(r.head.sha)}), ${r.pairs} interleaved rounds per shape after ${r.warmup} warm-up. A change counts above both its ` +
+    `bootstrap threshold and the ${rate(r.rule.floor)} floor; a shape whose threshold is above ` +
+    `${rate(r.rule.unstable_cutoff)} is noisy, and its change counts only above the largest of ${r.rule.noisy_threshold_scale ?? 1} ` +
+    'times its threshold, the floor and the shape\'s own calibrated noise bar. The gate fails on a shape the head regresses, ' +
+    'charges new work for, or ' +
+    'refuses anew against the merge base, unless an accepted-cost review names it ' +
+    '(`docs/performance.md`, "How fast is kept fast").\n\n'
   );
 }
 
-// renderSummary is the step summary: counts and every shape not unchanged.
+// failing is whether a shape fails the gate: its merge-base verdict does.
+export const failing = (_report, shape) => shape.fails === true;
+
+function table(rows, pick, limit = rows.length) {
+  let out = TABLE_HEADER + rows.slice(0, limit).map(({ report, shape }) => '| ' + shapeRow(report, shape, pick).join(' | ') + ' |').join('\n') + '\n';
+  if (rows.length > limit) out += `\n${rows.length - limit} more rows are in the run's summary.\n`;
+  return out;
+}
+
+// gateSection is the shapes that fail the gate, against the merge base.
+function gateSection(reports, limit) {
+  let out = '### Against the merge base (the gate)\n\n' + verdictCounts(reports, againstMergeBase) + '\n';
+  const rows = rowsWhere(reports, failing, againstMergeBase);
+  if (rows.length === 0) return out + 'No shape fails the gate.\n\n';
+  return out + table(rows, againstMergeBase, limit) + '\n';
+}
+
+// renderSummary is the step summary: counts against both bases, every shape
+// that fails the gate, and every shape not unchanged against the release.
 export function renderSummary(reports, plan, malformed = []) {
   if (reports.length === 0) {
     return '## Latency gate\n\nNo report was written: the measurement did not finish.\n\n' + gaps(plan, reports, malformed);
   }
+  let out = '## Latency gate\n\n' + header(reports) + gaps(plan, reports, malformed) + gateSection(reports);
+  out += '### Against the previous release\n\n' + verdictCounts(reports) + '\n';
   const rows = rowsWhere(reports, (_, s) => s.verdict !== 'unchanged');
-  let out = '## Latency gate\n\n' + header(reports) + verdictCounts(reports) + '\n' + gaps(plan, reports, malformed);
-  if (rows.length > 0) {
-    out += TABLE_HEADER + rows.map(({ report, shape }) => '| ' + shapeRow(report, shape).join(' | ') + ' |').join('\n') + '\n';
-  }
+  if (rows.length > 0) out += table(rows, againstRelease);
   return out;
 }
 
-// renderComment is the pull request comment: counts and every changed shape,
-// up to COMMENT_ROW_LIMIT rows.
+// renderComment is the pull request comment: counts against both bases,
+// every shape that fails the gate and every changed shape against the
+// release, each table up to COMMENT_ROW_LIMIT rows.
 export function renderComment(reports, runUrl, plan, malformed = []) {
   let out = COMMENT_MARKER + '\n## Latency gate\n\n';
   if (reports.length === 0) {
     return out + `No report was written: the measurement did not finish ([run](${runUrl})).\n\n` + gaps(plan, reports, malformed);
   }
-  out += header(reports) + verdictCounts(reports) + '\n' + gaps(plan, reports, malformed);
+  out += header(reports) + gaps(plan, reports, malformed) + gateSection(reports, COMMENT_ROW_LIMIT);
+  out += '### Against the previous release\n\n' + verdictCounts(reports) + '\n';
   const rows = rowsWhere(reports, listed);
-  if (rows.length === 0) {
-    out += 'No measured shape changed beyond its threshold and the floor.\n';
-  } else {
-    out += TABLE_HEADER;
-    out += rows
-      .slice(0, COMMENT_ROW_LIMIT)
-      .map(({ report, shape }) => '| ' + shapeRow(report, shape).join(' | ') + ' |')
-      .join('\n');
-    out += '\n';
-    if (rows.length > COMMENT_ROW_LIMIT) {
-      out += `\n${rows.length - COMMENT_ROW_LIMIT} more rows are in the run's summary.\n`;
-    }
-  }
+  out += rows.length === 0 ? 'No measured shape changed beyond its threshold and the floor.\n' : table(rows, againstRelease, COMMENT_ROW_LIMIT);
   return out + `\n[Run, summary and reports](${runUrl})\n`;
 }
 
