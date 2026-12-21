@@ -2,6 +2,7 @@ package lsyntax
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/prometheus/prometheus/model/labels"
@@ -70,19 +71,18 @@ func buildTree(input string) (tree Expr, err error) {
 	if len(input) >= maxInputSize {
 		return nil, NewParseError(fmt.Sprintf("input size too long (%d > %d)", len(input), maxInputSize), 0, 0)
 	}
+	p := &parser{toks: lex(input)}
 	defer func() {
 		if r := recover(); r != nil {
-			tree, err = nil, asParseError(r)
+			tree, err = nil, p.failure(r)
 		}
 	}()
-	toks, err := lex(input)
-	if err != nil {
-		return nil, err
+	tree, _ = p.parseExpr(0)
+	for !p.at(tkEOF) {
+		p.unexpected()
 	}
-	p := &parser{toks: toks}
-	tree = p.parseExpr(0)
-	if rest := p.cur(); rest.kind != tkEOF {
-		return nil, NewParseError(fmt.Sprintf("syntax error: unexpected trailing tokens near %q", p.tokenText(rest)), 0, 0)
+	if p.first != nil {
+		return nil, *p.first
 	}
 	return tree, nil
 }
@@ -201,7 +201,7 @@ func (v exprValidator) logSelectorExpr(expr LogSelectorExpr) error {
 
 func validateSortGrouping(g *Grouping) error {
 	if g != nil && len(g.Groups) > 0 {
-		return NewParseError("sort and sort_desc doesn't allow grouping by", 0, 0)
+		return NewParseError("sort and sort_desc doesn't allow grouping by ", 0, 0)
 	}
 	return nil
 }
@@ -237,83 +237,175 @@ func matcherEmptyCompatible(m *labels.Matcher) bool {
 // parser core
 // ------------------------------------------------------------------
 
+// The parser accepts exactly the language of Loki's LogQL grammar and fails
+// where Loki's generated parser does, with the same error.
+//
+// A syntax error stands at the first token no query starting with the
+// tokens before it can continue with. Its message names that token and, as
+// Loki's parser words it, the tokens the grammar could take in its place —
+// listed only when there are at most maxExpectedTokens of them. Loki's
+// parser lists the tokens its state can shift once every reduction the
+// unexpected token does not prevent has been made, so a site that follows a
+// complete construct (a metric expression, a log range, a stage) lists what
+// the enclosing production takes next, not what could have continued the
+// construct.
+//
+// Loki's grammar recovers from a syntax error in three places: within a
+// selector after its first matcher, within label_format's list after a
+// comma, and after a log range (see recoverable). The first error stays
+// the one reported, but the parse goes on, and a construct that fails as it
+// is built further on — an invalid regular expression — replaces it, as the
+// panic that construct raises does in Loki. Recovering, Loki's parser
+// discards tokens it cannot take until one fits, and retries each where it
+// stands; every site that raises a syntax error here retries in place the
+// same way.
+
 type parser struct {
 	toks []token
 	pos  int
+	// first is the first error the parse raised, which the parse reports
+	// unless a construct fails to build after it.
+	first *ParseError
+	// errflag counts down the tokens to take after a recovery before a
+	// syntax error is reported anew, as goyacc's Errflag does. At
+	// errRecovering no token was taken yet, and a token that does not fit
+	// is discarded.
+	errflag int
 }
 
-func (p *parser) cur() token { return p.toks[p.pos] }
-func (p *parser) peek(n int) token {
-	i := p.pos + n
-	if i >= len(p.toks) {
-		return p.toks[len(p.toks)-1] // EOF
+// errRecovering is errflag right after a recovery.
+const errRecovering = 3
+
+// syntaxError is raised for a syntax error, once the first error is
+// recorded: a recoverable production may resume the parse after it.
+type syntaxError struct{}
+
+// parseAbort is raised where Loki's parser gives up: the first error
+// recorded is the answer.
+type parseAbort struct{}
+
+// failure is the error a parse that raised r answers.
+func (p *parser) failure(r any) error {
+	switch r.(type) {
+	case syntaxError, parseAbort:
+		return *p.first
 	}
-	return p.toks[i]
+	return asParseError(r)
 }
 
+func (p *parser) cur() token          { return p.toks[p.pos] }
+func (p *parser) kind() tokenKind     { return p.toks[p.pos].kind }
+func (p *parser) at(k tokenKind) bool { return p.kind() == k }
+
+// peek returns the kind of the token after the current one. The stream ends
+// with tkEOF or tkError, which no production consumes, so the current token
+// is never the last when peek is called.
+func (p *parser) peek() tokenKind { return p.toks[p.pos+1].kind }
+
+// advance takes the current token and returns it.
 func (p *parser) advance() token {
 	t := p.toks[p.pos]
-	if p.pos < len(p.toks)-1 {
-		p.pos++
+	p.pos++
+	if p.errflag > 0 {
+		p.errflag--
 	}
 	return t
 }
 
-func (p *parser) at(k tokenKind) bool { return p.cur().kind == k }
+// accept takes the current token when it is k.
+func (p *parser) accept(k tokenKind) bool {
+	if p.at(k) {
+		p.advance()
+		return true
+	}
+	return false
+}
 
-func (p *parser) expect(k tokenKind, what string) token {
-	if p.cur().kind != k {
-		p.errf("syntax error: expected %s", what)
+// expect takes the current token when it is k, and otherwise raises the
+// syntax error listing k and others, the tokens that may stand in its place.
+func (p *parser) expect(k tokenKind, others ...tokenKind) token {
+	for !p.at(k) {
+		p.unexpected(append(others, k)...)
 	}
 	return p.advance()
 }
 
-func (p *parser) errf(format string, args ...any) {
-	panic(NewParseError(fmt.Sprintf(format, args...), 0, 0))
+// maxExpectedTokens is the most expected tokens a syntax error lists.
+const maxExpectedTokens = 4
+
+// unexpected raises the syntax error at the current token, listing the
+// expected tokens in grammar order when there are at most maxExpectedTokens
+// of them. A tkError there is the lexer's error, raised as Loki's lexer
+// read the token. Recovering from an earlier error, the current token is
+// discarded instead, and the caller retries with the next one.
+func (p *parser) unexpected(expected ...tokenKind) {
+	t := p.cur()
+	if t.kind == tkError {
+		p.record(NewParseError(t.str, t.line, t.col))
+		panic(parseAbort{})
+	}
+	if p.errflag == errRecovering {
+		if t.kind == tkEOF {
+			panic(parseAbort{})
+		}
+		p.pos++
+		return
+	}
+	msg := "syntax error: unexpected " + t.kind.String()
+	if len(expected) <= maxExpectedTokens {
+		slices.Sort(expected)
+		for i, k := range expected {
+			if i == 0 {
+				msg += ", expecting "
+			} else {
+				msg += " or "
+			}
+			msg += k.String()
+		}
+	}
+	p.record(NewParseError(msg, t.line, t.col))
+	panic(syntaxError{})
 }
 
-func (p *parser) tokenText(t token) string {
-	if t.str != "" {
-		return t.str
+// record keeps e when it is the parse's first error.
+func (p *parser) record(e ParseError) {
+	if p.first == nil {
+		p.first = &e
 	}
-	return tokenKindName(t.kind)
 }
 
-// tokenKindName renders a token kind for error messages.
-func tokenKindName(k tokenKind) string {
-	switch k {
-	case tkEOF:
-		return "end of input"
-	case tkString:
-		return "string"
-	case tkNumber:
-		return "number"
-	case tkDuration:
-		return "duration"
-	case tkBytes:
-		return "bytes"
-	case tkRange:
-		return "range"
-	case tkOpenBrace:
-		return "{"
-	case tkCloseBrace:
-		return "}"
-	case tkOpenParen:
-		return "("
-	case tkCloseParen:
-		return ")"
-	case tkComma:
-		return ","
-	case tkPipe:
-		return "|"
-	default:
-		return "token"
-	}
+// recoverable runs body, the part of a production after which Loki's
+// grammar shifts its `error` token, and reports whether body finished. When
+// a syntax error interrupts it, the production ends there, as it does in
+// Loki, and the parse resumes at the token in error.
+func (p *parser) recoverable(body func()) (finished bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			if _, ok := r.(syntaxError); !ok {
+				panic(r)
+			}
+			p.errflag = errRecovering
+			finished = false
+		}
+	}()
+	body()
+	return true
 }
 
 // ------------------------------------------------------------------
-// expression grammar (Pratt for binary operators)
+// expressions (Pratt for binary operators)
 // ------------------------------------------------------------------
+
+// exprClass is the grammar category an expression parsed as, which decides
+// where it may stand: a metric operand position takes only a metric
+// expression, and a parenthesised expression may not be a variants query.
+type exprClass uint8
+
+const (
+	classLog exprClass = iota
+	classMetric
+	classVariants
+)
 
 func binOpInfo(k tokenKind) (op string, prec int, rightAssoc, ok bool) {
 	switch k {
@@ -351,204 +443,229 @@ func binOpInfo(k tokenKind) (op string, prec int, rightAssoc, ok bool) {
 	return "", 0, false, false
 }
 
-func (p *parser) parseExpr(minPrec int) Expr {
-	left := p.parseUnary()
+// parseExpr parses an expression whose binary operators bind at least as
+// tightly as minPrec, and reports its class.
+func (p *parser) parseExpr(minPrec int) (Expr, exprClass) {
+	left, class := p.parseOperand()
+	return p.continueExpr(left, class, minPrec)
+}
+
+// continueExpr extends left with the binary operations at the cursor that
+// bind at least as tightly as minPrec.
+func (p *parser) continueExpr(left Expr, class exprClass, minPrec int) (Expr, exprClass) {
 	for {
-		op, prec, rightAssoc, ok := binOpInfo(p.cur().kind)
+		op, prec, rightAssoc, ok := binOpInfo(p.kind())
 		if !ok || prec < minPrec {
-			break
+			return left, class
 		}
-		p.advance() // consume operator
+		p.advance() // operator
 		opts := p.parseBinOpModifier()
 		nextMin := prec + 1
 		if rightAssoc {
 			nextMin = prec
 		}
-		right := p.parseExpr(nextMin)
-		left = mustNewBinOpExpr(op, opts, left, right)
+		right, _ := p.parseExpr(nextMin)
+		left, class = mustNewBinOpExpr(op, opts, left, right), classMetric
 	}
-	return left
 }
 
-// parseBinOpModifier parses the optional `[bool] [on(...)|ignoring(...)]
-// [group_left(...)|group_right(...)]` modifier that follows a binary
-// operator.
+// endExpr returns e once it is of a class admits takes and the current
+// token is one of closers, which the caller takes. Anything else ends the
+// expression where the token could only have continued it as a binary
+// operation: the syntax error lists nothing, and Loki's parser, recovering,
+// takes nothing but a binary operator there.
+func (p *parser) endExpr(e Expr, class exprClass, admits func(exprClass) bool, closers ...tokenKind) (Expr, exprClass) {
+	for !admits(class) || !slices.Contains(closers, p.kind()) {
+		p.unexpected()
+		for !isBinOp(p.kind()) {
+			p.unexpected()
+		}
+		e, class = p.continueExpr(e, class, 0)
+	}
+	return e, class
+}
+
+// isBinOp reports whether k is a binary operator.
+func isBinOp(k tokenKind) bool {
+	_, _, _, ok := binOpInfo(k)
+	return ok
+}
+
+func metricOnly(c exprClass) bool  { return c == classMetric }
+func notVariants(c exprClass) bool { return c != classVariants }
+
+// parseMetricExpr parses a metric expression that one of closers ends.
+func (p *parser) parseMetricExpr(closers ...tokenKind) SampleExpr {
+	e, class := p.parseExpr(0)
+	e, _ = p.endExpr(e, class, metricOnly, closers...)
+	return e.(SampleExpr)
+}
+
+// parseBinOpModifier parses the optional `[bool] [on(...)|ignoring(...)
+// [group_left[(...)]|group_right[(...)]]]` modifier after a binary operator.
 func (p *parser) parseBinOpModifier() *BinOpOptions {
 	opts := &BinOpOptions{VectorMatching: &VectorMatching{Card: CardOneToOne}}
-	if p.at(tkBool) {
-		p.advance()
-		opts.ReturnBool = true
+	opts.ReturnBool = p.accept(tkBool)
+	if !p.at(tkOn) && !p.at(tkIgnoring) {
+		return opts
 	}
-	if p.at(tkOn) || p.at(tkIgnoring) {
-		on := p.at(tkOn)
-		p.advance()
-		p.expect(tkOpenParen, "'('")
-		opts.VectorMatching.MatchingLabels = p.parseLabelList()
-		p.expect(tkCloseParen, "')'")
-		opts.VectorMatching.On = on
-		p.parseGroupModifier(opts.VectorMatching)
+	vm := opts.VectorMatching
+	vm.On = p.advance().kind == tkOn
+	p.expect(tkOpenParen)
+	vm.MatchingLabels = p.parseLabelList()
+	switch {
+	case p.accept(tkGroupLeft):
+		vm.Card = CardManyToOne
+	case p.accept(tkGroupRight):
+		vm.Card = CardOneToMany
+	default:
+		return opts
+	}
+	if p.accept(tkOpenParen) {
+		vm.Include = p.parseLabelList()
 	}
 	return opts
 }
 
-// parseGroupModifier parses the optional `group_left(...)|group_right(...)`
-// clause that may follow an on/ignoring matcher, populating the cardinality
-// and the include-label list on vm.
-func (p *parser) parseGroupModifier(vm *VectorMatching) {
-	if !p.at(tkGroupLeft) && !p.at(tkGroupRight) {
-		return
-	}
-	right := p.at(tkGroupRight)
-	p.advance()
-	if right {
-		vm.Card = CardOneToMany
-	} else {
-		vm.Card = CardManyToOne
-	}
-	if p.at(tkOpenParen) {
-		p.advance()
-		vm.Include = p.parseLabelList()
-		p.expect(tkCloseParen, "')'")
-	}
-}
-
-// parseLabelList parses a possibly-empty comma-separated list of label
-// names (used by on/ignoring/group_left/group_right). It leaves the
-// closing paren for the caller.
+// parseLabelList parses a possibly empty list of label names and its
+// closing `)`; the `(` is taken.
 func (p *parser) parseLabelList() []string {
 	var out []string
-	if p.at(tkCloseParen) {
-		return out
+	for !p.at(tkIdentifier) {
+		if p.accept(tkCloseParen) {
+			return out
+		}
+		p.unexpected(tkIdentifier, tkCloseParen)
 	}
-	for {
-		out = append(out, p.expect(tkIdentifier, "label name").str)
-		if p.at(tkComma) {
-			p.advance()
+	out = append(out, p.advance().str)
+	for !p.accept(tkCloseParen) {
+		if !p.accept(tkComma) {
+			p.unexpected(tkComma, tkCloseParen)
 			continue
 		}
-		break
+		out = append(out, p.expect(tkIdentifier).str)
 	}
 	return out
 }
 
-func (p *parser) parseUnary() Expr {
-	// Signed numeric literal: `+5` / `-5`.
-	if p.at(tkAdd) || p.at(tkSub) {
-		if p.peek(1).kind == tkNumber {
-			invert := p.at(tkSub)
-			p.advance() // sign
-			num := p.advance()
-			return mustNewLiteralExpr(num.str, invert)
+// parseOperand parses an expression without binary operators.
+func (p *parser) parseOperand() (Expr, exprClass) {
+	for {
+		switch k := p.kind(); {
+		case k == tkOpenBrace:
+			return p.parseLogExpr(), classLog
+		case k == tkOpenParen:
+			p.advance()
+			inner, class := p.parseExpr(0)
+			inner, class = p.endExpr(inner, class, notVariants, tkCloseParen)
+			p.advance()
+			return inner, class
+		case k == tkNumber:
+			return mustNewLiteralExpr(p.advance().str, false), classMetric
+		case k == tkAdd || k == tkSub:
+			p.advance()
+			return mustNewLiteralExpr(p.expect(tkNumber).str, k == tkSub), classMetric
+		case isRangeOp(k):
+			return p.parseRangeAggregation(), classMetric
+		case isVectorOp(k):
+			return p.parseVectorAggregation(), classMetric
+		case k == tkLabelReplace:
+			return p.parseLabelReplace(), classMetric
+		case k == tkVector:
+			return p.parseVectorExpr(), classMetric
+		case k == tkVariants:
+			return p.parseVariants(), classVariants
 		}
-	}
-	return p.parsePrimary()
-}
-
-func (p *parser) parsePrimary() Expr {
-	switch p.cur().kind {
-	case tkNumber:
-		num := p.advance()
-		return mustNewLiteralExpr(num.str, false)
-	case tkOpenBrace:
-		return p.parseLogExpr()
-	case tkOpenParen:
-		p.advance()
-		inner := p.parseExpr(0)
-		p.expect(tkCloseParen, "')'")
-		return inner
-	case tkRangeOp:
-		return p.parseRangeAggregation()
-	case tkVectorOp:
-		return p.parseVectorAggregation()
-	case tkLabelReplace:
-		return p.parseLabelReplace()
-	case tkVector:
-		return p.parseVectorExpr()
-	case tkVariants:
-		return p.parseVariants()
-	default:
-		p.errf("syntax error: unexpected %s", p.tokenText(p.cur()))
-		return nil
+		p.unexpected()
 	}
 }
 
-// parseLogExpr parses a stream selector with an optional pipeline.
+// parseLogExpr parses a stream selector and its pipeline.
 func (p *parser) parseLogExpr() LogSelectorExpr {
-	matchers := p.parseSelector()
-	sel := newMatcherExpr(matchers)
-	if p.isPipelineStageStart() {
-		stages := p.parsePipeline()
+	sel := newMatcherExpr(p.parseSelector())
+	if stages := p.parseStages(false); len(stages) > 0 {
 		return newPipelineExpr(sel, stages)
 	}
 	return sel
 }
 
+// parseSelector parses `{ matchers }`; the current token is the `{`. A
+// syntax error after the first matcher ends the selector with the matchers
+// before it.
 func (p *parser) parseSelector() []*labels.Matcher {
-	p.expect(tkOpenBrace, "'{'")
-	var matchers []*labels.Matcher
-	if p.at(tkCloseBrace) {
-		p.advance()
-		return matchers
-	}
-	for {
-		matchers = append(matchers, p.parseMatcher())
-		if p.at(tkComma) {
-			p.advance()
-			continue
+	p.advance()
+	for !p.at(tkIdentifier) {
+		if p.accept(tkCloseBrace) {
+			return nil
 		}
-		break
+		p.unexpected(tkIdentifier, tkCloseBrace)
 	}
-	p.expect(tkCloseBrace, "'}'")
+	matchers := []*labels.Matcher{p.parseMatcher()}
+	p.recoverable(func() {
+		for !p.accept(tkCloseBrace) {
+			if !p.accept(tkComma) {
+				p.unexpected(tkCloseBrace, tkComma)
+				continue
+			}
+			for !p.at(tkIdentifier) {
+				p.unexpected(tkIdentifier)
+			}
+			matchers = append(matchers, p.parseMatcher())
+		}
+	})
 	return matchers
 }
 
+// parseMatcher parses `name op "value"`; the current token is the name.
 func (p *parser) parseMatcher() *labels.Matcher {
-	id := p.expect(tkIdentifier, "label name").str
-	var mt labels.MatchType
-	switch p.cur().kind {
-	case tkEq:
-		mt = labels.MatchEqual
-	case tkNeq:
-		mt = labels.MatchNotEqual
-	case tkRe:
-		mt = labels.MatchRegexp
-	case tkNre:
-		mt = labels.MatchNotRegexp
-	default:
-		p.errf("syntax error: expected matcher operator after %q", id)
+	name := p.advance().str
+	for {
+		if mt, ok := matchType(p.kind()); ok {
+			p.advance()
+			return mustNewMatcher(mt, name, p.expect(tkString).str)
+		}
+		p.unexpected(tkEq, tkRe, tkNre, tkNeq)
 	}
-	p.advance()
-	val := p.expect(tkString, "string").str
-	return mustNewMatcher(mt, id, val)
+}
+
+// matchType maps a matcher operator to its match type.
+func matchType(k tokenKind) (labels.MatchType, bool) {
+	switch k {
+	case tkEq:
+		return labels.MatchEqual, true
+	case tkNeq:
+		return labels.MatchNotEqual, true
+	case tkRe:
+		return labels.MatchRegexp, true
+	case tkNre:
+		return labels.MatchNotRegexp, true
+	}
+	return 0, false
 }
 
 // ------------------------------------------------------------------
 // pipeline stages
 // ------------------------------------------------------------------
 
-func (p *parser) isPipelineStageStart() bool {
-	if p.isLineFilterStart() {
-		return true
-	}
-	return p.at(tkPipe)
-}
-
-func (p *parser) isLineFilterStart() bool {
-	switch p.cur().kind {
+// isLineFilterOp reports whether k starts a line filter.
+func isLineFilterOp(k tokenKind) bool {
+	switch k {
 	case tkPipeExact, tkPipeMatch, tkPipePattern, tkNeq, tkNre, tkNpa:
 		return true
 	}
 	return false
 }
 
-func (p *parser) parsePipeline() MultiStageExpr {
+// parseStages parses the pipeline stages at the cursor. Inside a log range
+// (inRange) it stops at `| unwrap`, which ends the pipeline there.
+func (p *parser) parseStages(inRange bool) MultiStageExpr {
 	var stages MultiStageExpr
 	for {
 		switch {
-		case p.isLineFilterStart():
+		case isLineFilterOp(p.kind()):
 			stages = append(stages, p.parseLineFilters())
-		case p.at(tkPipe) && p.peek(1).kind != tkUnwrap:
-			p.advance() // consume '|'
+		case p.at(tkPipe) && !(inRange && p.peek() == tkUnwrap):
+			p.advance()
 			stages = append(stages, p.parsePipeStage())
 		default:
 			return stages
@@ -556,140 +673,120 @@ func (p *parser) parsePipeline() MultiStageExpr {
 	}
 }
 
-// parsePipeStage parses a single `| ...` stage (the leading PIPE already
-// consumed) that is not a line filter.
+// parsePipeStage parses one `| ...` stage that is not a line filter; the
+// `|` is taken.
 func (p *parser) parsePipeStage() StageExpr {
-	switch p.cur().kind {
-	case tkLogfmt:
-		p.advance()
-		flags := p.parseFlags()
-		if p.at(tkIdentifier) {
-			return newLogfmtExpressionParser(p.parseExtractionList(), flags)
+	for {
+		switch p.kind() {
+		case tkLogfmt:
+			p.advance()
+			var flags []string
+			for p.at(tkFunctionFlag) {
+				flags = append(flags, p.advance().str)
+			}
+			if p.at(tkIdentifier) {
+				return newLogfmtExpressionParser(p.parseExtractionList(), flags)
+			}
+			return newLogfmtParserExpr(flags)
+		case tkJSON:
+			p.advance()
+			if p.at(tkIdentifier) {
+				return newJSONExpressionParser(p.parseExtractionList())
+			}
+			return newLabelParserExpr(OpParserTypeJSON, "")
+		case tkRegexp:
+			p.advance()
+			return newLabelParserExpr(OpParserTypeRegexp, p.expect(tkString).str)
+		case tkUnpack:
+			p.advance()
+			return newLabelParserExpr(OpParserTypeUnpack, "")
+		case tkPattern:
+			p.advance()
+			return newLabelParserExpr(OpParserTypePattern, p.expect(tkString).str)
+		case tkLineFmt:
+			p.advance()
+			return newLineFmtExpr(p.expect(tkString).str)
+		case tkLabelFmt:
+			p.advance()
+			return newLabelFmtExpr(p.parseLabelsFormat())
+		case tkDecolorize:
+			p.advance()
+			return newDecolorizeExpr()
+		case tkDrop:
+			p.advance()
+			return newDropLabelsExpr(p.parseNamedMatchers())
+		case tkKeep:
+			p.advance()
+			return newKeepLabelsExpr(p.parseNamedMatchers())
+		case tkIdentifier, tkOpenParen:
+			return newLabelFilterExpr(p.parseLabelFilter())
 		}
-		return newLogfmtParserExpr(flags)
-	case tkJSON:
-		p.advance()
-		if p.at(tkIdentifier) {
-			return newJSONExpressionParser(p.parseExtractionList())
-		}
-		return newLabelParserExpr(OpParserTypeJSON, "")
-	case tkRegexp:
-		p.advance()
-		param := p.expect(tkString, "regexp pattern").str
-		return newLabelParserExpr(OpParserTypeRegexp, param)
-	case tkUnpack:
-		p.advance()
-		return newLabelParserExpr(OpParserTypeUnpack, "")
-	case tkPattern:
-		p.advance()
-		param := p.expect(tkString, "pattern").str
-		return newLabelParserExpr(OpParserTypePattern, param)
-	case tkLineFmt:
-		p.advance()
-		v := p.expect(tkString, "line_format template").str
-		return newLineFmtExpr(v)
-	case tkLabelFmt:
-		p.advance()
-		return newLabelFmtExpr(p.parseLabelsFormat())
-	case tkDecolorize:
-		p.advance()
-		return newDecolorizeExpr()
-	case tkDrop:
-		p.advance()
-		return newDropLabelsExpr(p.parseNamedMatchers())
-	case tkKeep:
-		p.advance()
-		return newKeepLabelsExpr(p.parseNamedMatchers())
-	case tkUnwrap:
-		p.errf("syntax error: `| unwrap` is only valid inside a range aggregation")
-		return nil
-	default:
-		return newLabelFilterExpr(p.parseLabelFilter())
+		p.unexpected()
 	}
 }
 
-func (p *parser) parseFlags() []string {
-	var flags []string
-	for p.at(tkFunctionFlag) {
-		flags = append(flags, p.advance().str)
-	}
-	return flags
-}
-
+// parseExtractionList parses `name[="expression"], ...`; the current token
+// is the first name.
 func (p *parser) parseExtractionList() []LabelExtractionExpr {
 	var exprs []LabelExtractionExpr
 	for {
-		id := p.expect(tkIdentifier, "label name").str
-		if p.at(tkEq) {
-			p.advance()
-			val := p.expect(tkString, "extraction expression").str
-			exprs = append(exprs, NewLabelExtractionExpr(id, val))
-		} else {
-			exprs = append(exprs, NewLabelExtractionExpr(id, id))
+		id := p.advance().str
+		expr := id
+		if p.accept(tkEq) {
+			expr = p.expect(tkString).str
 		}
-		if p.at(tkComma) {
-			p.advance()
-			continue
+		exprs = append(exprs, NewLabelExtractionExpr(id, expr))
+		if !p.accept(tkComma) {
+			return exprs
 		}
-		break
+		for !p.at(tkIdentifier) {
+			p.unexpected(tkIdentifier)
+		}
 	}
-	return exprs
 }
 
+// parseLabelsFormat parses label_format's `dst=src` / `dst="template"`
+// list. A syntax error after a comma ends the list with the formats before
+// the comma.
 func (p *parser) parseLabelsFormat() []LabelFmt {
-	var fmts []LabelFmt
-	for {
-		dst := p.expect(tkIdentifier, "label name").str
-		p.expect(tkEq, "'='")
-		switch p.cur().kind {
-		case tkIdentifier:
-			src := p.advance().str
-			fmts = append(fmts, NewRenameLabelFmt(dst, src))
-		case tkString:
-			tmpl := p.advance().str
-			fmts = append(fmts, NewTemplateLabelFmt(dst, tmpl))
-		default:
-			p.errf("syntax error: expected identifier or string in label_format")
-		}
-		if p.at(tkComma) {
-			p.advance()
-			continue
-		}
-		break
+	fmts := []LabelFmt{p.parseLabelFormat()}
+	for p.accept(tkComma) {
+		p.recoverable(func() { fmts = append(fmts, p.parseLabelFormat()) })
 	}
 	return fmts
 }
 
+// parseLabelFormat parses one `dst=src` / `dst="template"`.
+func (p *parser) parseLabelFormat() LabelFmt {
+	dst := p.expect(tkIdentifier).str
+	p.expect(tkEq)
+	for {
+		switch p.kind() {
+		case tkIdentifier:
+			return NewRenameLabelFmt(dst, p.advance().str)
+		case tkString:
+			return NewTemplateLabelFmt(dst, p.advance().str)
+		}
+		p.unexpected(tkIdentifier, tkString)
+	}
+}
+
+// parseNamedMatchers parses drop's and keep's `name[ op "value"], ...` list.
 func (p *parser) parseNamedMatchers() []NamedLabelMatcher {
 	var out []NamedLabelMatcher
 	for {
-		id := p.expect(tkIdentifier, "label name").str
-		switch p.cur().kind {
-		case tkEq, tkNeq, tkRe, tkNre:
-			var mt labels.MatchType
-			switch p.cur().kind {
-			case tkEq:
-				mt = labels.MatchEqual
-			case tkNeq:
-				mt = labels.MatchNotEqual
-			case tkRe:
-				mt = labels.MatchRegexp
-			case tkNre:
-				mt = labels.MatchNotRegexp
-			}
+		name := p.expect(tkIdentifier).str
+		if mt, ok := matchType(p.kind()); ok {
 			p.advance()
-			val := p.expect(tkString, "string").str
-			out = append(out, NewNamedLabelMatcher(mustNewMatcher(mt, id, val), ""))
-		default:
-			out = append(out, NewNamedLabelMatcher(nil, id))
+			m := mustNewMatcher(mt, name, p.expect(tkString).str)
+			out = append(out, NewNamedLabelMatcher(m, ""))
+		} else {
+			out = append(out, NewNamedLabelMatcher(nil, name))
 		}
-		if p.at(tkComma) {
-			p.advance()
-			continue
+		if !p.accept(tkComma) {
+			return out
 		}
-		break
 	}
-	return out
 }
 
 // ------------------------------------------------------------------
@@ -698,8 +795,6 @@ func (p *parser) parseNamedMatchers() []NamedLabelMatcher {
 
 func lineMatchType(k tokenKind) LineMatchType {
 	switch k {
-	case tkPipeExact:
-		return LineMatchEqual
 	case tkNeq:
 		return LineMatchNotEqual
 	case tkPipeMatch:
@@ -715,10 +810,10 @@ func lineMatchType(k tokenKind) LineMatchType {
 }
 
 // parseLineFilters parses a run of line-filter clauses into one stage.
-// The caller has checked isLineFilterStart.
+// The caller has checked isLineFilterOp.
 func (p *parser) parseLineFilters() *LineFilterExpr {
 	last := p.parseLineFilterClause().attach(nil)
-	for p.isLineFilterStart() {
+	for isLineFilterOp(p.kind()) {
 		last = p.parseLineFilterClause().attach(last)
 	}
 	return last
@@ -726,27 +821,36 @@ func (p *parser) parseLineFilters() *LineFilterExpr {
 
 // parseLineFilterClause parses `<op> operand (or operand)*`.
 func (p *parser) parseLineFilterClause() lineFilterClause {
-	clause := lineFilterClause{ty: lineMatchType(p.cur().kind)}
-	p.advance()
+	clause := lineFilterClause{ty: lineMatchType(p.advance().kind)}
 	for {
 		clause.operands = append(clause.operands, p.parseLineFilterOperand(clause.ty))
-		if !p.at(tkOr) {
+		if !p.accept(tkOr) {
 			return clause
 		}
-		p.advance()
 	}
 }
 
 // parseLineFilterOperand parses a quoted string or an `ip("...")` call.
 func (p *parser) parseLineFilterOperand(ty LineMatchType) LineFilter {
-	if !p.at(tkIP) {
-		return LineFilter{Ty: ty, Match: p.expect(tkString, "string").str}
+	for {
+		switch p.kind() {
+		case tkString:
+			return LineFilter{Ty: ty, Match: p.advance().str}
+		case tkIP:
+			return LineFilter{Ty: ty, Op: OpFilterIP, Match: p.parseIPArgument()}
+		}
+		p.unexpected(tkString, tkIP)
 	}
+}
+
+// parseIPArgument parses `ip("...")`'s parentheses and string; the current
+// token is the `ip`.
+func (p *parser) parseIPArgument() string {
 	p.advance()
-	p.expect(tkOpenParen, "'('")
-	operand := LineFilter{Ty: ty, Op: OpFilterIP, Match: p.expect(tkString, "string").str}
-	p.expect(tkCloseParen, "')'")
-	return operand
+	p.expect(tkOpenParen)
+	s := p.expect(tkString).str
+	p.expect(tkCloseParen)
+	return s
 }
 
 // ------------------------------------------------------------------
@@ -807,7 +911,12 @@ func (p *parser) parseLabelFilter() LabelFilterer {
 // binding power an operator must reach to be consumed here rather than
 // returned to the caller.
 func (p *parser) parseLabelFilterAt(minBp int) LabelFilterer {
-	left := p.parseLabelFilterAtom()
+	return p.continueLabelFilter(p.parseLabelFilterAtom(), minBp)
+}
+
+// continueLabelFilter extends left with the label-filter operations at the
+// cursor whose operator binds at least as tightly as minBp.
+func (p *parser) continueLabelFilter(left LabelFilterer, minBp int) LabelFilterer {
 	for {
 		lbp, rbp, isOr, ok := p.labelFilterOp()
 		if !ok || lbp < minBp {
@@ -848,96 +957,72 @@ func (p *parser) labelFilterOp() (lbp, rbp int, isOr, ok bool) {
 	}
 }
 
+// parseLabelFilterAtom parses one comparison or a parenthesised filter.
 func (p *parser) parseLabelFilterAtom() LabelFilterer {
-	if p.at(tkOpenParen) {
-		p.advance()
-		f := p.parseLabelFilter()
-		p.expect(tkCloseParen, "')'")
-		return f
-	}
-	id := p.expect(tkIdentifier, "label name").str
-	opk := p.cur().kind
-	switch opk {
-	case tkEq, tkNeq:
-		p.advance()
-		switch p.cur().kind {
-		case tkString:
-			val := p.advance().str
-			return NewStringLabelFilter(mustNewMatcher(stringMatchType(opk), id, val))
-		case tkIP:
+	for !p.at(tkIdentifier) {
+		if p.accept(tkOpenParen) {
+			f := p.parseLabelFilter()
+			for !p.at(tkCloseParen) {
+				p.unexpected()
+				f = p.continueLabelFilter(f, 0)
+			}
 			p.advance()
-			p.expect(tkOpenParen, "'('")
-			s := p.expect(tkString, "string").str
-			p.expect(tkCloseParen, "')'")
-			return NewIPLabelFilter(s, id, ipFilterType(opk))
-		case tkDuration:
-			d := p.advance().dur
-			return NewDurationLabelFilter(labelFilterType(opk), id, d)
-		case tkBytes:
-			b := p.advance().bytes
-			return NewBytesLabelFilter(labelFilterType(opk), id, b)
-		case tkNumber, tkAdd, tkSub:
-			return NewNumericLabelFilter(labelFilterType(opk), id, p.parseSignedFloat())
-		default:
-			p.errf("syntax error: unexpected value in label filter for %q", id)
+			return f
 		}
-	case tkRe, tkNre:
-		p.advance()
-		val := p.expect(tkString, "string").str
-		return NewStringLabelFilter(mustNewMatcher(stringMatchType(opk), id, val))
-	case tkGt, tkGte, tkLt, tkLte, tkCmpEq:
-		p.advance()
-		switch p.cur().kind {
-		case tkDuration:
-			d := p.advance().dur
-			return NewDurationLabelFilter(labelFilterType(opk), id, d)
-		case tkBytes:
-			b := p.advance().bytes
-			return NewBytesLabelFilter(labelFilterType(opk), id, b)
-		case tkNumber, tkAdd, tkSub:
-			return NewNumericLabelFilter(labelFilterType(opk), id, p.parseSignedFloat())
-		default:
-			p.errf("syntax error: unexpected value in label filter for %q", id)
-		}
-	default:
-		p.errf("syntax error: expected a label-filter operator after %q", id)
+		p.unexpected(tkIdentifier, tkOpenParen)
 	}
-	return nil
+	id := p.advance().str
+	for {
+		switch op := p.kind(); op {
+		case tkEq, tkNeq:
+			p.advance()
+			return p.parseFilterValue(op, id, true)
+		case tkRe, tkNre:
+			p.advance()
+			mt, _ := matchType(op)
+			return NewStringLabelFilter(mustNewMatcher(mt, id, p.expect(tkString).str))
+		case tkGt, tkGte, tkLt, tkLte, tkCmpEq:
+			p.advance()
+			return p.parseFilterValue(op, id, false)
+		}
+		p.unexpected()
+	}
 }
 
+// parseFilterValue parses what the comparison op compares the label id
+// with: a duration, a byte size or a number, and, where op is `=` or `!=`
+// (equality), a string or an `ip("...")`.
+func (p *parser) parseFilterValue(op tokenKind, id string, equality bool) LabelFilterer {
+	ty := labelFilterType(op)
+	for {
+		switch k := p.kind(); {
+		case equality && k == tkString:
+			mt, _ := matchType(op)
+			return NewStringLabelFilter(mustNewMatcher(mt, id, p.advance().str))
+		case equality && k == tkIP:
+			return NewIPLabelFilter(p.parseIPArgument(), id, ty)
+		case k == tkDuration:
+			return NewDurationLabelFilter(ty, id, p.advance().dur)
+		case k == tkBytes:
+			return NewBytesLabelFilter(ty, id, p.advance().bytes)
+		case k == tkNumber || k == tkAdd || k == tkSub:
+			return NewNumericLabelFilter(ty, id, p.parseSignedFloat())
+		}
+		p.unexpected()
+	}
+}
+
+// parseSignedFloat parses `[+|-]NUMBER` as a label filter compares with it.
 func (p *parser) parseSignedFloat() float64 {
 	invert := false
-	if p.at(tkAdd) || p.at(tkSub) {
-		invert = p.at(tkSub)
-		p.advance()
+	if !p.at(tkNumber) {
+		invert = p.advance().kind == tkSub
 	}
-	num := p.expect(tkNumber, "number").str
 	// Loki's numberFilter productions read LiteralExpr.Val and drop the
 	// err strconv.ParseFloat may have set (syntax.y). Hex/octal/binary
 	// integers like `0x10` / `0o10` therefore compare against 0 rather
 	// than rejecting the query — parity means answering the same way.
-	return mustNewLiteralExpr(num, invert).Val
-}
-
-func stringMatchType(k tokenKind) labels.MatchType {
-	switch k {
-	case tkEq:
-		return labels.MatchEqual
-	case tkNeq:
-		return labels.MatchNotEqual
-	case tkRe:
-		return labels.MatchRegexp
-	case tkNre:
-		return labels.MatchNotRegexp
-	}
-	return labels.MatchEqual
-}
-
-func ipFilterType(k tokenKind) LabelFilterType {
-	if k == tkNeq {
-		return LabelFilterNotEqual
-	}
-	return LabelFilterEqual
+	return mustNewLiteralExpr(p.expect(tkNumber).str, invert).Val
 }
 
 func labelFilterType(k tokenKind) LabelFilterType {
@@ -952,8 +1037,6 @@ func labelFilterType(k tokenKind) LabelFilterType {
 		return LabelFilterLesserThanOrEqual
 	case tkNeq:
 		return LabelFilterNotEqual
-	case tkEq, tkCmpEq:
-		return LabelFilterEqual
 	}
 	return LabelFilterEqual
 }
@@ -962,203 +1045,301 @@ func labelFilterType(k tokenKind) LabelFilterType {
 // metric forms
 // ------------------------------------------------------------------
 
+// isRangeOp reports whether k names a range aggregation.
+func isRangeOp(k tokenKind) bool {
+	switch k {
+	case tkCountOverTime, tkRate, tkRateCounter, tkBytesOverTime, tkBytesRate,
+		tkAvgOverTime, tkSumOverTime, tkMinOverTime, tkMaxOverTime, tkStdvarOverTime,
+		tkStddevOverTime, tkQuantileOverTime, tkFirstOverTime, tkLastOverTime, tkAbsentOverTime:
+		return true
+	}
+	return false
+}
+
+// isVectorOp reports whether k names a vector aggregation.
+func isVectorOp(k tokenKind) bool {
+	switch k {
+	case tkSum, tkAvg, tkCount, tkMax, tkMin, tkStddev, tkStdvar, tkBottomK, tkTopK,
+		tkSort, tkSortDesc, tkApproxTopK:
+		return true
+	}
+	return false
+}
+
+// isConvOp reports whether k names an unwrap conversion.
+func isConvOp(k tokenKind) bool {
+	return k == tkBytesConv || k == tkDurationConv || k == tkDurationSecondsConv
+}
+
 func (p *parser) parseRangeAggregation() Expr {
-	op := p.advance().str // range op
-	p.expect(tkOpenParen, "'('")
+	op := p.advance().str
+	p.expect(tkOpenParen)
 	var param *string
-	if p.at(tkNumber) && p.peek(1).kind == tkComma {
-		n := p.advance().str
-		p.advance() // comma
-		param = &n
+	var lr *LogRangeExpr
+	for lr == nil {
+		switch p.kind() {
+		case tkNumber:
+			n := p.advance().str
+			param = &n
+			p.expect(tkComma)
+			lr = p.parseLogRange(tkOpenBrace, tkOpenParen)
+		case tkOpenBrace, tkOpenParen:
+			lr = p.parseLogRange()
+		default:
+			p.unexpected(tkNumber, tkOpenBrace, tkOpenParen)
+		}
 	}
-	lr := p.parseLogRange()
-	p.expect(tkCloseParen, "')'")
 	var grouping *Grouping
-	if p.isGroupingStart() {
-		grouping = p.parseGrouping()
-	}
+	p.closeLogRange(func() {
+		grouping = nil
+		if p.isGroupingStart() {
+			grouping = p.parseGrouping()
+		}
+	})
 	return newRangeAggregationExpr(lr, op, grouping, param)
 }
 
 func (p *parser) parseVectorAggregation() Expr {
-	op := p.advance().str // vector op
+	op := p.advance().str
 	var grouping *Grouping
-	if p.isGroupingStart() {
-		grouping = p.parseGrouping()
+	for !p.accept(tkOpenParen) {
+		if p.isGroupingStart() {
+			grouping = p.parseGrouping()
+			p.expect(tkOpenParen)
+			break
+		}
+		p.unexpected(tkOpenParen, tkBy, tkWithout)
 	}
-	p.expect(tkOpenParen, "'('")
 	var param *string
-	if p.at(tkNumber) && p.peek(1).kind == tkComma {
+	if p.at(tkNumber) && p.peek() == tkComma {
 		n := p.advance().str
 		p.advance() // comma
 		param = &n
 	}
-	inner := p.parseExpr(0)
-	p.expect(tkCloseParen, "')'")
+	inner := p.parseMetricExpr(tkCloseParen)
+	p.advance()
 	if grouping == nil && p.isGroupingStart() {
 		grouping = p.parseGrouping()
 	}
-	left, ok := inner.(SampleExpr)
-	if !ok {
-		p.errf("syntax error: %s() expects a metric expression", op)
-	}
-	return mustNewVectorAggregationExpr(left, op, grouping, param)
+	return mustNewVectorAggregationExpr(inner, op, grouping, param)
 }
 
 func (p *parser) parseLabelReplace() Expr {
 	p.advance() // label_replace
-	p.expect(tkOpenParen, "'('")
-	inner := p.parseExpr(0)
-	p.expect(tkComma, "','")
-	dst := p.expect(tkString, "string").str
-	p.expect(tkComma, "','")
-	repl := p.expect(tkString, "string").str
-	p.expect(tkComma, "','")
-	src := p.expect(tkString, "string").str
-	p.expect(tkComma, "','")
-	regex := p.expect(tkString, "string").str
-	p.expect(tkCloseParen, "')'")
-	left, ok := inner.(SampleExpr)
-	if !ok {
-		p.errf("syntax error: label_replace() expects a metric expression")
-	}
-	return mustNewLabelReplaceExpr(left, dst, repl, src, regex)
+	p.expect(tkOpenParen)
+	inner := p.parseMetricExpr(tkComma)
+	p.advance()
+	dst := p.expect(tkString).str
+	p.expect(tkComma)
+	repl := p.expect(tkString).str
+	p.expect(tkComma)
+	src := p.expect(tkString).str
+	p.expect(tkComma)
+	regex := p.expect(tkString).str
+	p.expect(tkCloseParen)
+	return mustNewLabelReplaceExpr(inner, dst, repl, src, regex)
 }
 
 func (p *parser) parseVectorExpr() Expr {
 	p.advance() // vector
-	p.expect(tkOpenParen, "'('")
-	n := p.expect(tkNumber, "number").str
-	p.expect(tkCloseParen, "')'")
+	p.expect(tkOpenParen)
+	n := p.expect(tkNumber).str
+	p.expect(tkCloseParen)
 	return NewVectorExpr(n)
 }
 
 func (p *parser) parseVariants() Expr {
 	p.advance() // variants
-	p.expect(tkOpenParen, "'('")
-	variants := p.parseMetricExprs()
-	p.expect(tkCloseParen, "')'")
-	p.expect(tkOf, "'of'")
-	p.expect(tkOpenParen, "'('")
-	lr := p.parseLogRange()
-	p.expect(tkCloseParen, "')'")
-	return newVariantsExpr(variants, lr)
-}
-
-func (p *parser) parseMetricExprs() []SampleExpr {
-	var out []SampleExpr
+	p.expect(tkOpenParen)
+	var variants []SampleExpr
 	for {
-		inner := p.parseExpr(0)
-		se, ok := inner.(SampleExpr)
-		if !ok {
-			p.errf("syntax error: variants() expects metric expressions")
+		variants = append(variants, p.parseMetricExpr(tkComma, tkCloseParen))
+		if p.advance().kind == tkCloseParen {
+			break
 		}
-		out = append(out, se)
-		if p.at(tkComma) {
-			p.advance()
-			continue
-		}
-		break
 	}
-	return out
+	p.expect(tkOf)
+	p.expect(tkOpenParen)
+	lr := p.parseLogRange(tkOpenBrace, tkOpenParen)
+	p.closeLogRange()
+	return newVariantsExpr(variants, lr)
 }
 
 func (p *parser) isGroupingStart() bool { return p.at(tkBy) || p.at(tkWithout) }
 
 func (p *parser) parseGrouping() *Grouping {
-	without := p.at(tkWithout)
-	p.advance() // by/without
-	p.expect(tkOpenParen, "'('")
-	var groups []string
-	if !p.at(tkCloseParen) {
-		for {
-			groups = append(groups, p.expect(tkIdentifier, "label name").str)
-			if p.at(tkComma) {
-				p.advance()
-				continue
-			}
-			break
-		}
-	}
-	p.expect(tkCloseParen, "')'")
-	return &Grouping{Groups: groups, Without: without}
+	without := p.advance().kind == tkWithout
+	p.expect(tkOpenParen)
+	return &Grouping{Groups: p.parseLabelList(), Without: without}
 }
 
 // ------------------------------------------------------------------
 // log range
 // ------------------------------------------------------------------
 
-func (p *parser) parseLogRange() *LogRangeExpr {
-	leadingParen := false
-	if p.at(tkOpenParen) {
-		leadingParen = true
-		p.advance()
-	}
-	matchers := p.parseSelector()
-	var left LogSelectorExpr = newMatcherExpr(matchers)
-
-	var stages MultiStageExpr
-	var unwrap *UnwrapExpr
-	var interval time.Duration
-	haveInterval := false
-	var offset *OffsetExpr
-
-loop:
-	for {
-		switch {
-		case p.isLineFilterStart():
-			stages = append(stages, p.parseLineFilters())
-		case p.at(tkPipe) && p.peek(1).kind == tkUnwrap:
-			unwrap = p.parseUnwrap()
-		case p.at(tkPipe):
-			p.advance()
-			stages = append(stages, p.parsePipeStage())
-		case p.at(tkRange):
-			interval = p.advance().dur
-			haveInterval = true
-		case p.at(tkOffset):
-			offset = p.parseOffset()
-		case leadingParen && p.at(tkCloseParen):
-			p.advance()
-			leadingParen = false
-		default:
-			break loop
-		}
-	}
-
-	if !haveInterval {
-		p.errf("syntax error: missing range `[...]` in range aggregation")
-	}
-	if len(stages) > 0 {
-		left = newPipelineExpr(left.(*MatchersExpr), stages)
-	}
-	return newLogRange(left, interval, unwrap, offset)
+// logRangeParts are the parts of a log range; any but the selector and the
+// range may be absent.
+type logRangeParts struct {
+	sel      *MatchersExpr
+	stages   MultiStageExpr
+	unwrap   *UnwrapExpr
+	interval time.Duration
+	offset   *OffsetExpr
 }
 
-func (p *parser) parseUnwrap() *UnwrapExpr {
-	p.expect(tkPipe, "'|'")
-	p.expect(tkUnwrap, "'unwrap'")
-	var u *UnwrapExpr
-	if p.at(tkConvOp) {
-		op := p.advance().str
-		p.expect(tkOpenParen, "'('")
-		id := p.expect(tkIdentifier, "label name").str
-		p.expect(tkCloseParen, "')'")
-		u = newUnwrapExpr(id, op)
-	} else {
-		id := p.expect(tkIdentifier, "label name").str
-		u = newUnwrapExpr(id, "")
+func (r logRangeParts) build() *LogRangeExpr {
+	var left LogSelectorExpr = r.sel
+	if len(r.stages) > 0 {
+		left = newPipelineExpr(r.sel, r.stages)
 	}
-	// Trailing `| <labelFilter>` post-filters.
-	for p.at(tkPipe) && (p.peek(1).kind == tkIdentifier || p.peek(1).kind == tkOpenParen) {
-		p.advance() // '|'
+	return newLogRange(left, r.interval, r.unwrap, r.offset)
+}
+
+// parseLogRange parses a log range: `selector ... [range] ...`,
+// `( selector ... ) [range] ...` or `( logRange )`. start lists the tokens
+// that may begin one where the caller stands.
+func (p *parser) parseLogRange(start ...tokenKind) *LogRangeExpr {
+	for {
+		switch p.kind() {
+		case tkOpenBrace:
+			return p.parseSelectorRange().build()
+		case tkOpenParen:
+			return p.parseParenRange()
+		}
+		p.unexpected(start...)
+	}
+}
+
+// closeLogRange takes the `)` a log range is followed by, and runs rest,
+// what remains of the production that encloses the log range. Loki's
+// grammar recovers from a syntax error anywhere there: Loki's parser drops
+// what it read after the log range, and discards tokens up to a `)` to
+// take in place of the one it dropped.
+func (p *parser) closeLogRange(rest ...func()) {
+	for !p.recoverable(func() {
+		p.expect(tkCloseParen)
+		for _, f := range rest {
+			f()
+		}
+	}) {
+	}
+}
+
+// parseSelectorRange parses a log range that starts with its selector.
+func (p *parser) parseSelectorRange() logRangeParts {
+	r := logRangeParts{sel: newMatcherExpr(p.parseSelector())}
+	r.stages = p.parseStages(true)
+	r.unwrap = p.parseUnwrap()
+	for !p.at(tkRange) {
+		p.missingRange(&r)
+	}
+	p.parseRangeTail(&r)
+	return r
+}
+
+// missingRange raises the syntax error where a log range's selector,
+// pipeline and unwrap are not followed by what may follow them, and, when
+// Loki's parser recovering takes the next token, takes what it continues.
+func (p *parser) missingRange(r *logRangeParts, others ...tokenKind) {
+	if r.unwrap != nil {
+		p.unexpected(append(others, tkRange, tkPipe)...)
+		p.parsePostFilters(r.unwrap)
+		return
+	}
+	p.unexpected()
+	r.stages = append(r.stages, p.parseStages(true)...)
+	r.unwrap = p.parseUnwrap()
+}
+
+// parseRangeTail parses a log range from its range on: the range follows
+// the selector, with an offset, a pipeline and an unwrap after it, or
+// follows the selector's pipeline and unwrap, with an offset after it.
+func (p *parser) parseRangeTail(r *logRangeParts) {
+	bare := len(r.stages) == 0 && r.unwrap == nil
+	r.interval = p.advance().dur
+	r.offset = p.parseOffset()
+	if bare {
+		r.stages = p.parseStages(true)
+		r.unwrap = p.parseUnwrap()
+	}
+}
+
+// parseParenRange parses a log range that opens with `(`: a parenthesised
+// log range, or a parenthesised selector with its pipeline and unwrap and
+// the range after the parenthesis.
+func (p *parser) parseParenRange() *LogRangeExpr {
+	p.advance() // (
+	for !p.at(tkOpenBrace) {
+		if p.at(tkOpenParen) {
+			inner := p.parseParenRange()
+			p.closeLogRange()
+			return inner
+		}
+		p.unexpected(tkOpenBrace, tkOpenParen)
+	}
+	r := logRangeParts{sel: newMatcherExpr(p.parseSelector())}
+	r.stages = p.parseStages(true)
+	r.unwrap = p.parseUnwrap()
+	for {
+		switch p.kind() {
+		case tkRange:
+			p.parseRangeTail(&r)
+			p.closeLogRange()
+			return r.build()
+		case tkCloseParen:
+			p.advance()
+			bare := len(r.stages) == 0 && r.unwrap == nil
+			r.interval = p.expect(tkRange).dur
+			r.offset = p.parseOffset()
+			if bare && p.at(tkPipe) {
+				r.unwrap = p.parseUnwrapAfterPipe()
+			}
+			return r.build()
+		}
+		p.missingRange(&r, tkCloseParen)
+	}
+}
+
+// parseOffset parses an optional `offset duration`.
+func (p *parser) parseOffset() *OffsetExpr {
+	if !p.accept(tkOffset) {
+		return nil
+	}
+	return newOffsetExpr(p.expect(tkDuration).dur)
+}
+
+// parseUnwrap parses an optional `| unwrap ...` and its post-filters.
+func (p *parser) parseUnwrap() *UnwrapExpr {
+	if !p.at(tkPipe) || p.peek() != tkUnwrap {
+		return nil
+	}
+	return p.parseUnwrapAfterPipe()
+}
+
+// parseUnwrapAfterPipe parses `| unwrap ...` and its post-filters; the
+// current token is the `|`.
+func (p *parser) parseUnwrapAfterPipe() *UnwrapExpr {
+	p.advance() // |
+	p.expect(tkUnwrap)
+	for {
+		switch k := p.kind(); {
+		case k == tkIdentifier:
+			return p.parsePostFilters(newUnwrapExpr(p.advance().str, ""))
+		case isConvOp(k):
+			op := p.advance().str
+			p.expect(tkOpenParen)
+			id := p.expect(tkIdentifier).str
+			p.expect(tkCloseParen)
+			return p.parsePostFilters(newUnwrapExpr(id, op))
+		}
+		p.unexpected(tkIdentifier, tkBytesConv, tkDurationConv, tkDurationSecondsConv)
+	}
+}
+
+// parsePostFilters parses the `| labelFilter` post-filters after an unwrap.
+func (p *parser) parsePostFilters(u *UnwrapExpr) *UnwrapExpr {
+	for p.accept(tkPipe) {
 		u.addPostFilter(p.parseLabelFilter())
 	}
 	return u
-}
-
-func (p *parser) parseOffset() *OffsetExpr {
-	p.expect(tkOffset, "'offset'")
-	d := p.expect(tkDuration, "duration").dur
-	return newOffsetExpr(d)
 }

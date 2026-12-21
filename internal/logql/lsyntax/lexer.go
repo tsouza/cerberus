@@ -1,8 +1,9 @@
 package lsyntax
 
 import (
-	"fmt"
+	"sort"
 	"strings"
+	"text/scanner"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -12,152 +13,257 @@ import (
 	"github.com/prometheus/prometheus/util/strutil"
 )
 
-// tokenKind enumerates the LogQL lexical tokens. The set mirrors the
-// terminals of the LogQL grammar.
-type tokenKind int
+// tokenKind is one of the LogQL grammar's terminal symbols. The kinds are
+// declared in the order Loki's grammar numbers its terminals, because a
+// syntax error lists the tokens it expected in that order.
+type tokenKind uint8
 
 const (
 	tkEOF tokenKind = iota
-	tkError
 
-	// literals / names
+	tkBytes
 	tkIdentifier
 	tkString
-	tkNumber       // numeric literal (str holds the text)
-	tkDuration     // duration literal (dur)
-	tkBytes        // byte-size literal (bytes)
-	tkRange        // `[5m]` range (dur)
-	tkFunctionFlag // `--strict` / `--keep-empty` (str)
-
-	// punctuation
-	tkComma
+	tkNumber
+	tkFunctionFlag
+	tkDuration
+	tkRange
+	tkEq
+	tkRe
+	tkNre
+	tkNpa
 	tkOpenBrace
 	tkCloseBrace
+	tkCloseBracket
+	tkComma
+	tkDot
+	tkPipeMatch
+	tkPipeExact
+	tkPipePattern
 	tkOpenParen
 	tkCloseParen
-	tkOpenBracket
-	tkCloseBracket
+	tkBy
+	tkWithout
+	tkCountOverTime
+	tkRate
+	tkRateCounter
+	tkSum
+	tkSort
+	tkSortDesc
+	tkAvg
+	tkMax
+	tkMin
+	tkCount
+	tkStddev
+	tkStdvar
+	tkBottomK
+	tkTopK
+	tkApproxTopK
+	tkBytesOverTime
+	tkBytesRate
+	tkBool
+	tkJSON
+	tkRegexp
+	tkLogfmt
 	tkPipe
-
-	// match / comparison operators
-	tkEq          // =
-	tkNeq         // !=
-	tkRe          // =~
-	tkNre         // !~
-	tkNpa         // !>
-	tkCmpEq       // ==
-	tkGt          // >
-	tkGte         // >=
-	tkLt          // <
-	tkLte         // <=
-	tkPipeExact   // |=
-	tkPipeMatch   // |~
-	tkPipePattern // |>
-
-	// arithmetic / logical operators
+	tkLineFmt
+	tkLabelFmt
+	tkUnwrap
+	tkAvgOverTime
+	tkSumOverTime
+	tkMinOverTime
+	tkMaxOverTime
+	tkStdvarOverTime
+	tkStddevOverTime
+	tkQuantileOverTime
+	tkBytesConv
+	tkDurationConv
+	tkDurationSecondsConv
+	tkFirstOverTime
+	tkLastOverTime
+	tkAbsentOverTime
+	tkVector
+	tkLabelReplace
+	tkUnpack
+	tkOffset
+	tkPattern
+	tkIP
+	tkOn
+	tkIgnoring
+	tkGroupLeft
+	tkGroupRight
+	tkDecolorize
+	tkDrop
+	tkKeep
+	tkVariants
+	tkOf
+	tkOr
+	tkAnd
+	tkUnless
+	tkCmpEq
+	tkNeq
+	tkLt
+	tkLte
+	tkGt
+	tkGte
 	tkAdd
 	tkSub
 	tkMul
 	tkDiv
 	tkMod
 	tkPow
-	tkOr
-	tkAnd
-	tkUnless
 
-	// modifier keywords
-	tkBy
-	tkWithout
-	tkBool
-	tkOffset
-	tkOn
-	tkIgnoring
-	tkGroupLeft
-	tkGroupRight
-
-	// pipeline keywords
-	tkJSON
-	tkRegexp
-	tkLogfmt
-	tkUnpack
-	tkPattern
-	tkLabelFmt
-	tkLineFmt
-	tkDecolorize
-	tkDrop
-	tkKeep
-	tkUnwrap
-
-	// variants
-	tkVariants
-	tkOf
-
-	// function-call tokens (str holds the canonical op string)
-	tkRangeOp
-	tkVectorOp
-	tkConvOp
-	tkVector
-	tkLabelReplace
-	tkIP
+	// tkError is not a terminal of the grammar: it ends a token stream the
+	// lexer could not finish, and carries the error. No production accepts
+	// it, so the parser reports that error once it reaches it.
+	tkError
 )
 
-type token struct {
-	kind  tokenKind
-	str   string
-	dur   time.Duration
-	bytes uint64
-	pos   int // byte offset, for error reporting
+// tokenNames are the names a syntax error gives the terminals: the
+// spelling of a token that has a single spelling, and the grammar's symbol
+// name for the others.
+var tokenNames = [...]string{
+	tkEOF:                 "$end",
+	tkBytes:               "BYTES",
+	tkIdentifier:          "IDENTIFIER",
+	tkString:              "STRING",
+	tkNumber:              "NUMBER",
+	tkFunctionFlag:        "FUNCTION_FLAG",
+	tkDuration:            "DURATION",
+	tkRange:               "RANGE",
+	tkEq:                  "=",
+	tkRe:                  "=~",
+	tkNre:                 "!~",
+	tkNpa:                 "!>",
+	tkOpenBrace:           "{",
+	tkCloseBrace:          "}",
+	tkCloseBracket:        "]",
+	tkComma:               ",",
+	tkDot:                 ".",
+	tkPipeMatch:           "|~",
+	tkPipeExact:           "|=",
+	tkPipePattern:         "|>",
+	tkOpenParen:           "(",
+	tkCloseParen:          ")",
+	tkBy:                  "by",
+	tkWithout:             "without",
+	tkCountOverTime:       "COUNT_OVER_TIME",
+	tkRate:                "RATE",
+	tkRateCounter:         "RATE_COUNTER",
+	tkSum:                 "SUM",
+	tkSort:                "SORT",
+	tkSortDesc:            "SORT_DESC",
+	tkAvg:                 "AVG",
+	tkMax:                 "MAX",
+	tkMin:                 "MIN",
+	tkCount:               "COUNT",
+	tkStddev:              "STDDEV",
+	tkStdvar:              "STDVAR",
+	tkBottomK:             "BOTTOMK",
+	tkTopK:                "TOPK",
+	tkApproxTopK:          "APPROX_TOPK",
+	tkBytesOverTime:       "BYTES_OVER_TIME",
+	tkBytesRate:           "BYTES_RATE",
+	tkBool:                "bool",
+	tkJSON:                "json",
+	tkRegexp:              "regexp",
+	tkLogfmt:              "logfmt",
+	tkPipe:                "|",
+	tkLineFmt:             "line_format",
+	tkLabelFmt:            "label_format",
+	tkUnwrap:              "unwrap",
+	tkAvgOverTime:         "AVG_OVER_TIME",
+	tkSumOverTime:         "SUM_OVER_TIME",
+	tkMinOverTime:         "MIN_OVER_TIME",
+	tkMaxOverTime:         "MAX_OVER_TIME",
+	tkStdvarOverTime:      "STDVAR_OVER_TIME",
+	tkStddevOverTime:      "STDDEV_OVER_TIME",
+	tkQuantileOverTime:    "QUANTILE_OVER_TIME",
+	tkBytesConv:           "BYTES_CONV",
+	tkDurationConv:        "DURATION_CONV",
+	tkDurationSecondsConv: "DURATION_SECONDS_CONV",
+	tkFirstOverTime:       "FIRST_OVER_TIME",
+	tkLastOverTime:        "LAST_OVER_TIME",
+	tkAbsentOverTime:      "ABSENT_OVER_TIME",
+	tkVector:              "VECTOR",
+	tkLabelReplace:        "label_replace",
+	tkUnpack:              "unpack",
+	tkOffset:              "offset",
+	tkPattern:             "pattern",
+	tkIP:                  "ip",
+	tkOn:                  "on",
+	tkIgnoring:            "ignoring",
+	tkGroupLeft:           "group_left",
+	tkGroupRight:          "group_right",
+	tkDecolorize:          "decolorize",
+	tkDrop:                "drop",
+	tkKeep:                "keep",
+	tkVariants:            "variants",
+	tkOf:                  "of",
+	tkOr:                  "or",
+	tkAnd:                 "and",
+	tkUnless:              "unless",
+	tkCmpEq:               "==",
+	tkNeq:                 "!=",
+	tkLt:                  "<",
+	tkLte:                 "<=",
+	tkGt:                  ">",
+	tkGte:                 ">=",
+	tkAdd:                 "+",
+	tkSub:                 "-",
+	tkMul:                 "*",
+	tkDiv:                 "/",
+	tkMod:                 "%",
+	tkPow:                 "^",
+	tkError:               "error",
 }
 
-// keywordKinds maps the unconditional keyword identifiers to their
-// token kinds. These words are always keywords and never label names.
+// String names the kind as a syntax error does.
+func (k tokenKind) String() string { return tokenNames[k] }
+
+// keywordKinds maps the words and operator characters that always stand
+// for one token, in lower case: a keyword matches whatever its case.
 var keywordKinds = map[string]tokenKind{
-	"by":                tkBy,
-	"without":           tkWithout,
-	"bool":              tkBool,
-	OpOffset:            tkOffset,
-	OpOn:                tkOn,
-	OpIgnoring:          tkIgnoring,
-	OpGroupLeft:         tkGroupLeft,
-	OpGroupRight:        tkGroupRight,
-	OpTypeOr:            tkOr,
-	OpTypeAnd:           tkAnd,
-	OpTypeUnless:        tkUnless,
-	OpParserTypeJSON:    tkJSON,
-	OpParserTypeRegexp:  tkRegexp,
-	OpParserTypeLogfmt:  tkLogfmt,
-	OpParserTypeUnpack:  tkUnpack,
-	OpParserTypePattern: tkPattern,
-	OpFmtLabel:          tkLabelFmt,
-	OpFmtLine:           tkLineFmt,
-	OpDecolorize:        tkDecolorize,
-	OpDrop:              tkDrop,
-	OpKeep:              tkKeep,
-	OpUnwrap:            tkUnwrap,
-	OpVariants:          tkVariants,
-	VariantsOf:          tkOf,
+	",": tkComma, ".": tkDot, "{": tkOpenBrace, "}": tkCloseBrace, "]": tkCloseBracket,
+	"(": tkOpenParen, ")": tkCloseParen, "|": tkPipe, "=": tkEq,
+	"+": tkAdd, "-": tkSub, "*": tkMul, "/": tkDiv, "%": tkMod, "^": tkPow, ">": tkGt, "<": tkLt,
+	"by": tkBy, "without": tkWithout, "bool": tkBool, OpOffset: tkOffset,
+	OpOn: tkOn, OpIgnoring: tkIgnoring, OpGroupLeft: tkGroupLeft, OpGroupRight: tkGroupRight,
+	OpTypeOr: tkOr, OpTypeAnd: tkAnd, OpTypeUnless: tkUnless,
+	OpParserTypeJSON: tkJSON, OpParserTypeRegexp: tkRegexp, OpParserTypeLogfmt: tkLogfmt,
+	OpParserTypeUnpack: tkUnpack, OpParserTypePattern: tkPattern,
+	OpFmtLabel: tkLabelFmt, OpFmtLine: tkLineFmt, OpUnwrap: tkUnwrap,
+	OpDecolorize: tkDecolorize, OpDrop: tkDrop, OpKeep: tkKeep,
+	OpVariants: tkVariants, VariantsOf: tkOf,
 }
 
-// rangeOps / vectorOps / convOps classify the function-call identifiers
-// that are only treated as functions when followed by `(` (or
-// `by/without (`). Otherwise they are ordinary label identifiers.
-var rangeOps = map[string]struct{}{
-	OpRangeTypeCount: {}, OpRangeTypeRate: {}, OpRangeTypeRateCounter: {},
-	OpRangeTypeBytes: {}, OpRangeTypeBytesRate: {}, OpRangeTypeAvg: {},
-	OpRangeTypeSum: {}, OpRangeTypeMin: {}, OpRangeTypeMax: {},
-	OpRangeTypeStdvar: {}, OpRangeTypeStddev: {}, OpRangeTypeQuantile: {},
-	OpRangeTypeFirst: {}, OpRangeTypeLast: {}, OpRangeTypeAbsent: {},
+// pairKinds maps the two-character operators. The scanner returns their
+// first character alone, and the lexer takes the second when the two make
+// one of these.
+var pairKinds = map[string]tokenKind{
+	"=~": tkRe, "!~": tkNre, "!>": tkNpa, "!=": tkNeq, "==": tkCmpEq,
+	">=": tkGte, "<=": tkLte, "|=": tkPipeExact, "|~": tkPipeMatch, "|>": tkPipePattern,
 }
 
-var vectorOps = map[string]struct{}{
-	OpTypeSum: {}, OpTypeAvg: {}, OpTypeMax: {}, OpTypeMin: {},
-	OpTypeCount: {}, OpTypeStddev: {}, OpTypeStdvar: {}, OpTypeBottomK: {},
-	OpTypeTopK: {}, OpTypeSort: {}, OpTypeSortDesc: {}, OpTypeApproxTopK: {},
+// callKinds maps the function names, in lower case. A function name is that
+// function's token only where a call follows it (see callFollows); anywhere
+// else it is an identifier, such as a label named rate.
+var callKinds = map[string]tokenKind{
+	OpRangeTypeCount: tkCountOverTime, OpRangeTypeRate: tkRate, OpRangeTypeRateCounter: tkRateCounter,
+	OpRangeTypeBytes: tkBytesOverTime, OpRangeTypeBytesRate: tkBytesRate,
+	OpRangeTypeAvg: tkAvgOverTime, OpRangeTypeSum: tkSumOverTime, OpRangeTypeMin: tkMinOverTime,
+	OpRangeTypeMax: tkMaxOverTime, OpRangeTypeStdvar: tkStdvarOverTime, OpRangeTypeStddev: tkStddevOverTime,
+	OpRangeTypeQuantile: tkQuantileOverTime, OpRangeTypeFirst: tkFirstOverTime,
+	OpRangeTypeLast: tkLastOverTime, OpRangeTypeAbsent: tkAbsentOverTime,
+	OpTypeSum: tkSum, OpTypeAvg: tkAvg, OpTypeMax: tkMax, OpTypeMin: tkMin, OpTypeCount: tkCount,
+	OpTypeStddev: tkStddev, OpTypeStdvar: tkStdvar, OpTypeBottomK: tkBottomK, OpTypeTopK: tkTopK,
+	OpTypeSort: tkSort, OpTypeSortDesc: tkSortDesc, OpTypeApproxTopK: tkApproxTopK,
+	OpTypeVector: tkVector, OpLabelReplace: tkLabelReplace, OpFilterIP: tkIP,
+	OpConvBytes: tkBytesConv, OpConvDuration: tkDurationConv, OpConvDurationSeconds: tkDurationSecondsConv,
 }
 
-var convOps = map[string]tokenKind{
-	OpConvBytes: tkConvOp, OpConvDuration: tkConvOp, OpConvDurationSeconds: tkConvOp,
-}
+// parserFlags are the flags a `logfmt` stage takes.
+var parserFlags = map[string]bool{OpStrict: true, OpKeepEmpty: true}
 
 // durationRune reports whether r can appear in a duration unit.
 func durationRune(r rune) bool {
@@ -177,8 +283,15 @@ func bytesRune(r rune) bool {
 	return false
 }
 
+// durationText and bytesText report whether r can continue the text of a
+// duration or a byte size after its leading number; flagText whether it
+// can continue a parser flag after its leading `-`.
+func durationText(r rune) bool { return unicode.IsNumber(r) || durationRune(r) || r == '.' }
+func bytesText(r rune) bool    { return unicode.IsNumber(r) || bytesRune(r) || r == '.' }
+func flagText(r rune) bool     { return r == '-' || unicode.IsLetter(r) }
+
 // parseDurationText parses a LogQL duration, accepting both Prometheus
-// model durations (e.g. `1d`, `2w`) and Go durations (e.g. `1h30m`).
+// model durations (e.g. `1d`, `2w`) and Go durations (e.g. `1h30m`, `-5m`).
 func parseDurationText(d string) (time.Duration, bool) {
 	if pd, err := model.ParseDuration(d); err == nil {
 		return time.Duration(pd), true
@@ -189,776 +302,303 @@ func parseDurationText(d string) (time.Duration, bool) {
 	return 0, false
 }
 
-// lexer tokenizes a LogQL query string into a flat token slice.
+// token is one lexed terminal. line and col are where a syntax error at the
+// token reports it, as Loki's scanner positions it: at the token's first
+// character, with a line that reads 0 when the lexer read on past the
+// token's scan (a two-character operator, a unit, a flag, a range).
+type token struct {
+	kind      tokenKind
+	str       string // an identifier's or string's text, a number's digits, a keyword or function name, a flag, or a tkError's message
+	dur       time.Duration
+	bytes     uint64
+	line, col int
+}
+
+// lexer turns a query into tokens. text/scanner, configured as Loki's
+// scanner is (Go tokens, Go white space, comments skipped), reads the
+// literals and positions them; the lexer adds LogQL's rules on top:
+// units, flags, negative durations, ranges, keywords and function names.
 type lexer struct {
-	src  string
-	pos  int
-	toks []token
-	err  *ParseError
+	src string
+	sc  scanner.Scanner
+	// bad holds the offsets of the characters the scanner raises an error
+	// on reading: malformed UTF-8 and NUL.
+	bad []int
+	err *token // the first error raised, as the tkError that ends the stream
 }
 
-func lex(input string) ([]token, error) {
-	l := &lexer{src: input}
-	l.run()
-	if l.err != nil {
-		return nil, *l.err
+// lex tokenizes input. The stream ends with tkEOF, or with a tkError at
+// the token where the scan failed.
+func lex(input string) []token {
+	l := &lexer{src: input, bad: unreadable(input)}
+	l.sc.Init(strings.NewReader(input))
+	l.sc.Error = func(_ *scanner.Scanner, msg string) { l.fail(msg) }
+	var toks []token
+	for {
+		t := l.next()
+		if l.err != nil {
+			return append(toks, *l.err)
+		}
+		toks = append(toks, t)
+		if t.kind == tkEOF {
+			return toks
+		}
 	}
-	return l.toks, nil
 }
 
+// unreadable returns the offsets of the characters of s the scanner
+// raises an error on reading.
+func unreadable(s string) []int {
+	var bad []int
+	for i, r := range s {
+		if r == 0 || (r == utf8.RuneError && !strings.HasPrefix(s[i:], "�")) {
+			bad = append(bad, i)
+		}
+	}
+	return bad
+}
+
+// fail records msg at the scanner's current position, unless an earlier
+// error was recorded: the first error is the one reported.
 func (l *lexer) fail(msg string) {
 	if l.err == nil {
-		line, col := l.lineCol()
-		pe := NewParseError(msg, line, col)
-		l.err = &pe
+		l.err = &token{kind: tkError, str: msg, line: l.sc.Line, col: l.sc.Column}
 	}
 }
 
-func (l *lexer) lineCol() (int, int) {
-	line, col := 1, 1
-	for i := 0; i < l.pos && i < len(l.src); i++ {
-		if l.src[i] == '\n' {
-			line++
-			col = 1
-		} else {
-			col++
+// at returns a token of kind k, positioned where the scanner stands.
+func (l *lexer) at(k tokenKind, str string) token {
+	return token{kind: k, str: str, line: l.sc.Line, col: l.sc.Column}
+}
+
+// next lexes one token.
+func (l *lexer) next() token {
+	// The scanner's look-ahead before the scan is the character after the
+	// previous token. Loki's scanner reads it to decide whether 0b starts
+	// a binary literal.
+	before := l.sc.Peek()
+	class := l.sc.Scan()
+	text := l.sc.TokenText()
+	switch class {
+	case scanner.EOF:
+		return l.at(tkEOF, "")
+	case scanner.Int, scanner.Float:
+		return l.number(text, before)
+	case scanner.String, scanner.RawString:
+		return l.quoted(text)
+	case '#':
+		for r := l.sc.Peek(); r != '\n' && r != scanner.EOF; r = l.sc.Next() {
+		}
+		return l.next()
+	case '[':
+		return l.rangeLiteral()
+	case '-':
+		if t, ok := l.minus(); ok {
+			return t
 		}
 	}
-	return line, col
+	return l.word(text)
 }
 
-func (l *lexer) peekByte() byte {
-	if l.pos < len(l.src) {
-		return l.src[l.pos]
+// number lexes a numeric literal, with the duration or byte-size unit
+// written directly after it.
+func (l *lexer) number(text string, before rune) token {
+	if refusesBinaryPrefix(text, before) {
+		l.refuseBinaryPrefix()
+		return token{}
 	}
-	return 0
-}
-
-func (l *lexer) peekByteAt(off int) byte {
-	if l.pos+off < len(l.src) {
-		return l.src[l.pos+off]
-	}
-	return 0
-}
-
-// singleCharTokens maps punctuation bytes that always stand alone (no
-// multi-byte operator can start with them) to their token kind.
-var singleCharTokens = map[byte]tokenKind{
-	'{': tkOpenBrace,
-	'}': tkCloseBrace,
-	'(': tkOpenParen,
-	')': tkCloseParen,
-	']': tkCloseBracket,
-	',': tkComma,
-	'+': tkAdd,
-	'*': tkMul,
-	'/': tkDiv,
-	'%': tkMod,
-	'^': tkPow,
-}
-
-// errLexerStalled is raised by run's progress invariant. It names a lexer
-// defect rather than anything about the query: no input can reach it, because
-// every arm of the dispatch below either consumes input or records why it
-// could not.
-const errLexerStalled = "lexer made no progress"
-
-// run scans src into l.toks, terminating on the first error.
-//
-// PROGRESS INVARIANT. Every iteration must leave l.pos strictly greater than
-// it found it. The dispatch below picks an arm by the current byte and each
-// arm is individually responsible for consuming what it matched; nothing
-// about that structure forces an arm to consume anything. An arm that returns
-// without advancing does not produce a wrong token — it produces no answer at
-// all: the loop re-reads the same byte and takes the same arm forever, and on
-// every arm that emits a token that spin is also an unbounded append to
-// l.toks.
-//
-// That failure mode is reachable from a public HTTP surface. LogQL text
-// arrives from Grafana as user input, so a stalled scan is an unbounded
-// allocation driven by an untrusted string — the worst shape a scanner bug
-// can take, and the one hardest to attribute after the fact, since the
-// process dies under the OOM killer with no query attached to it. The
-// invariant turns that into a ParseError carrying the offset, which the head
-// reports like any other malformed query.
-//
-// The same reasoning produced the single-advance walker in dotted_labels.go,
-// which collapses the advance to one site rather than checking it. The
-// lexer's arms compute their own end offsets from scanned runs and cannot
-// share one advance, so the advance is checked instead — and the dispatch
-// stays inlined here rather than extracted into a step method because the
-// extraction measured 1.8-4.0% of the scan's own CPU across the three shapes
-// BenchmarkLex covers, against 0.3-2.0% for the check on its own.
-//
-// The check does not test l.err. fail is first-wins, so an arm that recorded
-// its own diagnostic without consuming — scanString on an unterminated literal
-// — keeps that diagnostic and this call is a no-op.
-func (l *lexer) run() {
-	for l.pos < len(l.src) && l.err == nil {
-		start := l.pos
-		c := l.src[l.pos]
-		if k, ok := singleCharTokens[c]; ok {
-			l.toks = append(l.toks, token{kind: k, pos: l.pos})
-			l.pos++
-		} else {
-			switch {
-			case c == ' ' || c == '\t' || c == '\n' || c == '\r':
-				l.pos++
-			case c == '#':
-				for l.pos < len(l.src) && l.src[l.pos] != '\n' {
-					l.pos++
-				}
-			case c == '[':
-				l.scanRange()
-			case c == '"' || c == '`':
-				l.scanString()
-			case c == '=':
-				l.scanFrom2('~', tkRe, '=', tkCmpEq, tkEq)
-			case c == '!':
-				l.scanBang()
-			case c == '|':
-				l.scanPipe()
-			case c == '>':
-				l.scanFrom1('=', tkGte, tkGt)
-			case c == '<':
-				l.scanFrom1('=', tkLte, tkLt)
-			case c == '-':
-				l.scanMinus()
-			case isDigit(c) || (c == '.' && isDigit(l.peekByteAt(1))):
-				l.scanNumber()
-			case isIdentStart(c):
-				l.scanIdent()
-			default:
-				// Non-ASCII identifier start (e.g. UTF-8 label names).
-				r, _ := utf8.DecodeRuneInString(l.src[l.pos:])
-				if unicode.IsLetter(r) {
-					l.scanIdent()
-				} else {
-					l.fail("syntax error: unexpected character " + string(rune(c)))
-				}
-			}
-		}
-		if l.pos <= start {
-			l.fail(errLexerStalled)
+	if unit := l.lookahead(durationText); unit != "" {
+		if d, ok := parseDurationText(text + unit); ok {
+			return l.take(unit, token{kind: tkDuration, dur: d})
 		}
 	}
-	l.toks = append(l.toks, token{kind: tkEOF, pos: l.pos})
-}
-
-func (l *lexer) scanFrom2(b1 byte, k1 tokenKind, b2 byte, k2, fallback tokenKind) {
-	start := l.pos
-	l.pos++
-	switch l.peekByte() {
-	case b1:
-		l.pos++
-		l.toks = append(l.toks, token{kind: k1, pos: start})
-	case b2:
-		l.pos++
-		l.toks = append(l.toks, token{kind: k2, pos: start})
-	default:
-		l.toks = append(l.toks, token{kind: fallback, pos: start})
+	if unit := l.lookahead(bytesText); unit != "" {
+		if b, err := humanize.ParseBytes(text + unit); err == nil {
+			return l.take(unit, token{kind: tkBytes, bytes: b})
+		}
 	}
+	return l.at(tkNumber, text)
 }
 
-func (l *lexer) scanFrom1(b1 byte, k1, fallback tokenKind) {
-	start := l.pos
-	l.pos++
-	if l.peekByte() == b1 {
-		l.pos++
-		l.toks = append(l.toks, token{kind: k1, pos: start})
+// refusesBinaryPrefix reports whether Loki's scanner refuses the 0b prefix
+// text/scanner took. Loki's takes it only when the scanner's look-ahead
+// before the scan was the literal's leading 0 — nothing was skipped before
+// the literal — or a 1.
+func refusesBinaryPrefix(text string, before rune) bool {
+	return len(text) > 1 && text[0] == '0' && (text[1] == 'b' || text[1] == 'B') &&
+		before != '0' && before != '1'
+}
+
+// refuseBinaryPrefix raises the error Loki's scanner raises where it
+// refuses the 0b prefix: the 0 is a decimal literal without digits. The
+// error replaces any text/scanner raised reading the literal as binary,
+// which all stand at the literal, but not one raised before the literal.
+func (l *lexer) refuseBinaryPrefix() {
+	if l.err != nil && (l.err.line != l.sc.Line || l.err.col != l.sc.Column) {
 		return
 	}
-	l.toks = append(l.toks, token{kind: fallback, pos: start})
+	l.err = nil
+	l.fail("decimal literal has no digits")
 }
 
-func (l *lexer) scanBang() {
-	start := l.pos
-	l.pos++
-	switch l.peekByte() {
-	case '=':
-		l.pos++
-		l.toks = append(l.toks, token{kind: tkNeq, pos: start})
-	case '~':
-		l.pos++
-		l.toks = append(l.toks, token{kind: tkNre, pos: start})
-	case '>':
-		l.pos++
-		l.toks = append(l.toks, token{kind: tkNpa, pos: start})
-	default:
-		l.fail("syntax error: unexpected '!'")
-	}
-}
-
-func (l *lexer) scanPipe() {
-	start := l.pos
-	l.pos++
-	switch l.peekByte() {
-	case '=':
-		l.pos++
-		l.toks = append(l.toks, token{kind: tkPipeExact, pos: start})
-	case '~':
-		l.pos++
-		l.toks = append(l.toks, token{kind: tkPipeMatch, pos: start})
-	case '>':
-		l.pos++
-		l.toks = append(l.toks, token{kind: tkPipePattern, pos: start})
-	default:
-		l.toks = append(l.toks, token{kind: tkPipe, pos: start})
-	}
-}
-
-func (l *lexer) scanMinus() {
-	start := l.pos
-	// Parser flag: `--strict` / `--keep-empty`.
-	if l.peekByteAt(1) == '-' {
-		j := l.pos
-		for j < len(l.src) && (isLetter(l.src[j]) || l.src[j] == '-') {
-			j++
-		}
-		flag := l.src[l.pos:j]
-		if flag == OpStrict || flag == OpKeepEmpty {
-			l.pos = j
-			l.toks = append(l.toks, token{kind: tkFunctionFlag, str: flag, pos: start})
-			return
-		}
-	}
-	// Negative duration: `-5m`, `-1h30m`. Try to read a duration run
-	// starting with the sign; if it parses, emit a DURATION token.
-	if isDigit(l.peekByteAt(1)) {
-		j := l.pos + 1
-		for j < len(l.src) {
-			r := l.src[j]
-			if isDigit(r) || durationRune(rune(r)) || r == '.' {
-				j++
-				continue
-			}
+// lookahead returns the run of characters from the scanner's look-ahead on
+// that keep accepts, up to white space or the end of the query. Loki's
+// lexer reads the run on a copy of its scanner, which reads one character
+// past a run it took any of, so that character may raise an error.
+func (l *lexer) lookahead(keep func(rune) bool) string {
+	start := l.sc.Pos().Offset
+	end := start
+	for end < len(l.src) {
+		r, w := utf8.DecodeRuneInString(l.src[end:])
+		if unicode.IsSpace(r) || !keep(r) {
 			break
 		}
-		if d, ok := parseDurationText(l.src[l.pos:j]); ok {
-			l.pos = j
-			l.toks = append(l.toks, token{kind: tkDuration, dur: d, pos: start})
-			return
-		}
+		end += w
 	}
-	l.pos++
-	l.toks = append(l.toks, token{kind: tkSub, pos: start})
+	if end > start {
+		l.read(end, end)
+	}
+	return l.src[start:end]
 }
 
-func (l *lexer) scanRange() {
-	start := l.pos
-	l.pos++ // consume '['
-	j := l.pos
-	for j < len(l.src) && l.src[j] != ']' {
-		j++
-	}
-	if j >= len(l.src) {
-		l.fail("missing closing ']' in duration")
+// read raises the error the scanner raises reading a character at an
+// offset from first to last, if any.
+func (l *lexer) read(first, last int) {
+	i := sort.SearchInts(l.bad, first)
+	if i == len(l.bad) || l.bad[i] > last {
 		return
 	}
-	inner := l.src[l.pos:j]
-	d, err := model.ParseDuration(inner)
-	if err != nil {
-		l.pos = j
-		l.fail(err.Error())
+	if l.src[l.bad[i]] == 0 {
+		l.fail("invalid character NUL")
 		return
 	}
-	l.pos = j + 1 // consume ']'
-	l.toks = append(l.toks, token{kind: tkRange, dur: time.Duration(d), pos: start})
+	l.fail("invalid UTF-8 encoding")
 }
 
-func (l *lexer) scanString() {
-	start := l.pos
-	quote := l.src[l.pos]
-	j := l.pos + 1
-	if quote == '`' {
-		for j < len(l.src) && l.src[j] != '`' {
-			j++
-		}
-	} else {
-		for j < len(l.src) {
-			if l.src[j] == '\\' {
-				j += 2
-				continue
-			}
-			if l.src[j] == '"' {
-				break
-			}
-			j++
-		}
+// take advances the scanner past run, the text the token t ends with, and
+// positions t.
+func (l *lexer) take(run string, t token) token {
+	for range utf8.RuneCountInString(run) {
+		l.sc.Next()
 	}
-	if j >= len(l.src) {
-		l.fail("literal not terminated")
-		return
-	}
-	raw := l.src[l.pos : j+1]
-	l.pos = j + 1
-	if !utf8.ValidString(raw) {
-		l.fail("invalid UTF-8 rune")
-		return
-	}
-	v, err := strutil.Unquote(raw)
+	t.line, t.col = l.sc.Line, l.sc.Column
+	return t
+}
+
+// quoted lexes a string literal.
+func (l *lexer) quoted(text string) token {
+	s, err := strutil.Unquote(text)
 	if err != nil {
 		l.fail(err.Error())
-		return
+		return token{}
 	}
-	l.toks = append(l.toks, token{kind: tkString, str: v, pos: start})
+	return l.at(tkString, s)
 }
 
-// Radixes a numeric literal can be written in.
-const (
-	binaryBase  = 2
-	octalBase   = 8
-	decimalBase = 10
-	hexBase     = 16
-)
-
-// numberRun is what one run of digits and '_' separators held.
-type numberRun struct {
-	end      int  // index just past the run
-	digit    bool // the run held at least one digit
-	under    bool // the run held at least one '_'
-	badDigit byte // first decimal digit not valid in an octal or binary run, or 0
-}
-
-// numberLiteral accumulates what the scan of one numeric literal has seen.
-type numberLiteral struct {
-	base     int
-	prefix   byte // 0 (decimal), '0' (legacy octal), 'x', 'o' or 'b'
-	digits   bool // the mantissa held at least one digit
-	under    bool // the literal held at least one '_'
-	float    bool // the literal has a radix point or an exponent
-	badDigit byte // first digit of the integer part not valid in the base, or 0
-}
-
-// take records a mantissa run and returns the index past it.
-func (lit *numberLiteral) take(r numberRun) int {
-	lit.digits = lit.digits || r.digit
-	lit.under = lit.under || r.under
-	return r.end
-}
-
-// asciiLower folds an ASCII upper-case letter to lower case. Setting the
-// 0x20 bit leaves lower-case letters and digits as they are.
-func asciiLower(b byte) byte { return ('a' - 'A') | b }
-
-// numberFollowsWhitespace reports whether the byte immediately before start
-// is a space, tab, newline or carriage return. A literal that follows one
-// never takes 0b as a binary prefix: `x > 0b1` is a digitless decimal
-// literal, while `x>0b1` is binary.
-func numberFollowsWhitespace(src string, start int) bool {
-	if start == 0 {
-		return false
-	}
-	switch src[start-1] {
-	case ' ', '\t', '\n', '\r':
-		return true
-	}
-	return false
-}
-
-// scanDigits reads digits and '_' separators from j. A binary, octal or
-// decimal run reads every decimal digit and reports the first one the base
-// does not allow, so the caller can reject it with the literal's name; a hex
-// run reads hex digits.
-func (l *lexer) scanDigits(j, base int) numberRun {
-	r := numberRun{end: j}
-	for ; r.end < len(l.src); r.end++ {
-		b := l.src[r.end]
-		switch {
-		case b == '_':
-			r.under = true
-		case base == hexBase && isHexDigit(b), base != hexBase && isDigit(b):
-			r.digit = true
-			if base != hexBase && int(b-'0') >= base && r.badDigit == 0 {
-				r.badDigit = b
-			}
-		default:
-			return r
-		}
-	}
-	return r
-}
-
-// litName names a numeric literal by its prefix, matching text/scanner.
-func litName(prefix byte) string {
-	switch prefix {
-	case 'x':
-		return "hexadecimal literal"
-	case 'o', '0':
-		return "octal literal"
-	case 'b':
-		return "binary literal"
-	default:
-		return "decimal literal"
-	}
-}
-
-// separatorsValid reports whether every '_' in the numeric literal lit
-// stands between two digits of the literal's base, or directly after a
-// 0x / 0o / 0b prefix and before a digit.
-func separatorsValid(lit string) bool {
-	hex, afterPrefix := false, -1
-	if len(lit) >= 2 && lit[0] == '0' {
-		switch asciiLower(lit[1]) {
-		case 'x':
-			hex, afterPrefix = true, 2
-		case 'o', 'b':
-			afterPrefix = 2
-		}
-	}
-	digit := func(k int) bool {
-		if k < 0 || k >= len(lit) {
-			return false
-		}
-		if hex {
-			return isHexDigit(lit[k])
-		}
-		return isDigit(lit[k])
-	}
-	for k := 0; k < len(lit); k++ {
-		if lit[k] != '_' {
+// rangeLiteral lexes a `[duration]` range; the scanner has read the `[`.
+func (l *lexer) rangeLiteral() token {
+	var inner strings.Builder
+	for r := l.sc.Next(); r != scanner.EOF; r = l.sc.Next() {
+		if r != ']' {
+			inner.WriteRune(r)
 			continue
 		}
-		if (k != afterPrefix && !digit(k-1)) || !digit(k+1) {
-			return false
+		d, err := model.ParseDuration(inner.String())
+		if err != nil {
+			l.fail(err.Error())
+			return token{}
 		}
+		t := l.at(tkRange, "")
+		t.dur = time.Duration(d)
+		return t
 	}
-	return true
+	l.fail("missing closing ']' in duration")
+	return token{}
 }
 
-// scanNumber lexes a numeric literal the way Loki's query scanner does,
-// then — on success — tries a duration or byte-size unit suffix. A malformed
-// literal (bad exponent, misplaced '_', …) becomes a ParseError at the
-// literal's start column, with Loki's message.
-func (l *lexer) scanNumber() {
-	start := l.pos
-	end, msg := l.scanNumberLiteral(start)
-	if msg != "" {
-		l.fail(msg)
-		return
+// minus lexes what a `-` starts besides subtraction: a parser flag
+// (`--strict`) or a negative duration (`-5m`, `-.5ms`).
+func (l *lexer) minus() (token, bool) {
+	if l.sc.Peek() == '-' {
+		if run := l.lookahead(flagText); parserFlags["-"+run] {
+			return l.take(run, token{kind: tkFunctionFlag, str: "-" + run}), true
+		}
 	}
-	numText := l.src[start:end]
-	l.pos = end
-
-	// Duration suffix (`5m`, `1h30m`).
-	if d, consumed, ok := l.trySuffix(numText, durationRune, func(s string) (time.Duration, bool) {
-		return parseDurationText(s)
-	}); ok {
-		l.pos = consumed
-		l.toks = append(l.toks, token{kind: tkDuration, dur: d, pos: start})
-		return
+	if run := l.lookahead(durationText); run != "" {
+		if d, ok := parseDurationText("-" + run); ok {
+			return l.take(run, token{kind: tkDuration, dur: d}), true
+		}
 	}
-	// Byte-size suffix (`1KB`, `1.5GiB`). Units whose first letter is an
-	// exponent letter (P, E) never reach here — scanExponent already failed.
-	if b, consumed, ok := l.tryBytesSuffix(numText); ok {
-		l.pos = consumed
-		l.toks = append(l.toks, token{kind: tkBytes, bytes: b, pos: start})
-		return
-	}
-	l.toks = append(l.toks, token{kind: tkNumber, str: numText, pos: start})
+	return token{}, false
 }
 
-// scanNumberLiteral reads the numeric literal at start and returns the index
-// past it, or the scanner's error message.
-func (l *lexer) scanNumberLiteral(start int) (int, string) {
-	lit := numberLiteral{base: decimalBase}
-	j := start
-	if l.src[j] == '.' {
-		lit.float = true
-		j++
-	} else {
-		j = l.scanRadixPrefix(start, &lit)
-		integer := l.scanDigits(j, lit.base)
-		lit.badDigit = integer.badDigit
-		j = lit.take(integer)
-		if j < len(l.src) && l.src[j] == '.' {
-			lit.float = true
-			j++
+// word lexes an identifier, a keyword, a function name or an operator. Any
+// other character the scanner returns on its own, and any character
+// literal, is an identifier, as it is to Loki.
+func (l *lexer) word(text string) token {
+	lower := strings.ToLower(text)
+	if k, ok := callKinds[lower]; ok {
+		if l.callFollows() {
+			return l.at(k, lower)
 		}
+		return l.at(tkIdentifier, text)
 	}
-	if lit.float {
-		if lit.prefix == 'o' || lit.prefix == 'b' {
-			return 0, "invalid radix point in " + litName(lit.prefix)
-		}
-		j = lit.take(l.scanDigits(j, lit.base))
-	}
-	if !lit.digits {
-		return 0, litName(lit.prefix) + " has no digits"
-	}
-	j, msg := l.scanExponent(j, &lit)
-	if msg != "" {
-		return 0, msg
-	}
-	if !lit.float && lit.badDigit != 0 {
-		return 0, fmt.Sprintf("invalid digit %q in %s", rune(lit.badDigit), litName(lit.prefix))
-	}
-	if lit.under && !separatorsValid(l.src[start:j]) {
-		return 0, "'_' must separate successive digits"
-	}
-	return j, ""
-}
-
-// scanRadixPrefix reads a leading 0 and the radix letter after it, sets the
-// literal's base and prefix, and returns the index where its digits start.
-// A 0 followed by anything but x, o or a taken b is a legacy octal literal
-// whose leading 0 counts as a digit. Loki's scanner takes 0b as a binary
-// prefix only when the literal does not follow whitespace; after whitespace
-// the b ends a digitless decimal literal.
-func (l *lexer) scanRadixPrefix(start int, lit *numberLiteral) int {
-	if l.src[start] != '0' {
-		return start
-	}
-	j := start + 1
-	if j == len(l.src) {
-		lit.base, lit.prefix, lit.digits = octalBase, '0', true
-		return j
-	}
-	switch asciiLower(l.src[j]) {
-	case 'x':
-		lit.base, lit.prefix = hexBase, 'x'
-		return j + 1
-	case 'o':
-		lit.base, lit.prefix = octalBase, 'o'
-		return j + 1
-	case 'b':
-		if numberFollowsWhitespace(l.src, start) {
-			return j
-		}
-		lit.base, lit.prefix = binaryBase, 'b'
-		return j + 1
-	default:
-		lit.base, lit.prefix, lit.digits = octalBase, '0', true
-		return j
-	}
-}
-
-// scanExponent reads an exponent at j, if one is there, and returns the index
-// past it or the scanner's error message. An e exponent needs a decimal (or
-// legacy octal) mantissa and a p exponent a hex one; the letter is taken even
-// when it is wrong, so a byte unit starting with P or E (1PB, 1EB) fails here
-// rather than reaching tryBytesSuffix.
-func (l *lexer) scanExponent(j int, lit *numberLiteral) (int, string) {
-	if j == len(l.src) || (asciiLower(l.src[j]) != 'e' && asciiLower(l.src[j]) != 'p') {
-		if lit.prefix == 'x' && lit.float {
-			return 0, "hexadecimal mantissa requires a 'p' exponent"
-		}
-		return j, ""
-	}
-	e := l.src[j]
-	if asciiLower(e) == 'e' && lit.prefix != 0 && lit.prefix != '0' {
-		return 0, fmt.Sprintf("%q exponent requires decimal mantissa", rune(e))
-	}
-	if asciiLower(e) == 'p' && lit.prefix != 'x' {
-		return 0, fmt.Sprintf("%q exponent requires hexadecimal mantissa", rune(e))
-	}
-	j++
-	lit.float = true
-	if j < len(l.src) && (l.src[j] == '+' || l.src[j] == '-') {
-		j++
-	}
-	run := l.scanDigits(j, decimalBase)
-	if !run.digit {
-		return 0, "exponent has no digits"
-	}
-	lit.under = lit.under || run.under
-	return run.end, ""
-}
-
-// trySuffix attempts to read a unit suffix immediately following a
-// number and parse number+suffix via parse. Returns the parsed value,
-// the new position, and whether it succeeded (without committing l.pos).
-func (l *lexer) trySuffix(num string, runeOK func(rune) bool, parse func(string) (time.Duration, bool)) (time.Duration, int, bool) {
-	j := l.pos
-	for j < len(l.src) {
-		b := l.src[j]
-		// `>` here would be indistinguishable from `>=`: the forms differ
-		// only at b == 0x80, and durationRune — the only runeOK this
-		// function is ever passed — rejects both the U+FFFD that byte
-		// decodes to and U+0080 itself. See lexer_test.go's NOT KILLABLE
-		// footer.
-		if b >= utf8.RuneSelf {
-			rr, sz := utf8.DecodeRuneInString(l.src[j:])
-			if runeOK(rr) {
-				j += sz
-				continue
-			}
-			break
-		}
-		if isDigit(b) || runeOK(rune(b)) || b == '.' {
-			j++
-			continue
-		}
-		break
-	}
-	if j == l.pos {
-		return 0, 0, false
-	}
-	d, ok := parse(num + l.src[l.pos:j])
-	if !ok {
-		return 0, 0, false
-	}
-	return d, j, true
-}
-
-func (l *lexer) tryBytesSuffix(num string) (uint64, int, bool) {
-	j := l.pos
-	for j < len(l.src) {
-		b := l.src[j]
-		if isDigit(b) || bytesRune(rune(b)) || b == '.' {
-			j++
-			continue
-		}
-		break
-	}
-	if j == l.pos {
-		return 0, 0, false
-	}
-	v, err := humanize.ParseBytes(num + l.src[l.pos:j])
-	if err != nil {
-		return 0, 0, false
-	}
-	return v, j, true
-}
-
-func (l *lexer) scanIdent() {
-	start := l.pos
-	j := l.pos
-	// `<=` here would be indistinguishable from `<`: the extra iteration
-	// decodes the empty string to utf8.RuneError, which isIdentPart
-	// rejects. See lexer_test.go's NOT KILLABLE footer.
-	for j < len(l.src) {
-		r, sz := utf8.DecodeRuneInString(l.src[j:])
-		if isIdentPart(r) {
-			j += sz
-			continue
-		}
-		break
-	}
-	id := l.src[start:j]
-	l.pos = j
-	lower := strings.ToLower(id)
-
-	// Function-call identifiers are only operators when followed by `(`
-	// (or `by/without (`); otherwise they are ordinary label names.
-	if _, ok := rangeOps[lower]; ok {
-		if l.isFunction() {
-			l.toks = append(l.toks, token{kind: tkRangeOp, str: lower, pos: start})
-			return
-		}
-		l.toks = append(l.toks, token{kind: tkIdentifier, str: id, pos: start})
-		return
-	}
-	if _, ok := vectorOps[lower]; ok {
-		if l.isFunction() {
-			l.toks = append(l.toks, token{kind: tkVectorOp, str: lower, pos: start})
-			return
-		}
-		l.toks = append(l.toks, token{kind: tkIdentifier, str: id, pos: start})
-		return
-	}
-	if _, ok := convOps[lower]; ok {
-		if l.isFunction() {
-			l.toks = append(l.toks, token{kind: tkConvOp, str: lower, pos: start})
-			return
-		}
-		l.toks = append(l.toks, token{kind: tkIdentifier, str: id, pos: start})
-		return
-	}
-	if lower == OpTypeVector {
-		if l.isFunction() {
-			l.toks = append(l.toks, token{kind: tkVector, pos: start})
-			return
-		}
-		l.toks = append(l.toks, token{kind: tkIdentifier, str: id, pos: start})
-		return
-	}
-	if lower == OpLabelReplace {
-		if l.isFunction() {
-			l.toks = append(l.toks, token{kind: tkLabelReplace, pos: start})
-			return
-		}
-		l.toks = append(l.toks, token{kind: tkIdentifier, str: id, pos: start})
-		return
-	}
-	if lower == OpFilterIP {
-		if l.isFunction() {
-			l.toks = append(l.toks, token{kind: tkIP, pos: start})
-			return
-		}
-		l.toks = append(l.toks, token{kind: tkIdentifier, str: id, pos: start})
-		return
+	if k, ok := pairKinds[strings.ToLower(text+string(l.sc.Peek()))]; ok {
+		l.sc.Next()
+		return l.at(k, "")
 	}
 	if k, ok := keywordKinds[lower]; ok {
-		l.toks = append(l.toks, token{kind: k, str: lower, pos: start})
-		return
+		return l.at(k, lower)
 	}
-	l.toks = append(l.toks, token{kind: tkIdentifier, str: id, pos: start})
+	return l.at(tkIdentifier, text)
 }
 
-// isFunction reports whether the runes after the current position (skipping
-// whitespace) begin a function-call: an open parenthesis directly, or a
-// `by` / `without` grouping keyword followed by `(`.
-func (l *lexer) isFunction() bool {
-	i := l.pos
-	skip := func() {
-		for i < len(l.src) {
-			c := l.src[i]
-			if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
-				i++
-				continue
-			}
-			break
-		}
-	}
-	skip()
-	if i < len(l.src) && l.src[i] == '(' {
+// callFollows reports whether what follows the current token, past white
+// space, opens a call: a `(`, or a `by` / `without` grouping and its `(`.
+// Loki's lexer decides it on a copy of its scanner that reads up to the
+// character after the one deciding, or through the rest of the query when
+// nothing opens a call, so a malformed character there raises an error.
+func (l *lexer) callFollows() bool {
+	i := skipSpace(l.src, l.sc.Pos().Offset)
+	rest := l.src[i:]
+	if strings.HasPrefix(rest, "(") {
+		l.read(i, i+1)
 		return true
 	}
-	// `by` / `without`
-	for _, kw := range []string{"by", "without"} {
-		if strings.HasPrefix(strings.ToLower(l.src[i:]), kw) {
-			end := i + len(kw)
-			// Ensure it's a whole word.
-			//
-			// Neither `<=` nor `>=` here is distinguishable from `<`, and
-			// neither is `break` in place of the `continue` below: "by" and
-			// "without" share no prefix, so a source matching one cannot
-			// match the other and the `continue` only ever reaches the
-			// trailing `return false`. See lexer_test.go's NOT KILLABLE
-			// footer.
-			if end < len(l.src) {
-				r, _ := utf8.DecodeRuneInString(l.src[end:])
-				if isIdentPart(r) {
-					continue
-				}
-			}
-			j := end
-			for j < len(l.src) {
-				c := l.src[j]
-				if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
-					j++
-					continue
-				}
-				break
-			}
-			return j < len(l.src) && l.src[j] == '('
+	for _, grouping := range []string{"by", "without"} {
+		if n := runePrefixLen(rest, len(grouping)); n > 0 && strings.ToLower(rest[:n]) == grouping {
+			j := skipSpace(l.src, i+n)
+			l.read(i, j+1)
+			return strings.HasPrefix(l.src[j:], "(")
 		}
 	}
+	l.read(i, len(l.src))
 	return false
 }
 
-func isDigit(b byte) bool { return b >= '0' && b <= '9' }
-func isHexDigit(b byte) bool {
-	return isDigit(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+// skipSpace returns the offset of the first character at or after i that
+// is not white space.
+func skipSpace(s string, i int) int {
+	for i < len(s) {
+		r, w := utf8.DecodeRuneInString(s[i:])
+		if !unicode.IsSpace(r) {
+			break
+		}
+		i += w
+	}
+	return i
 }
 
-func isLetter(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
-}
-func isIdentStart(b byte) bool { return isLetter(b) || b == '_' }
-
-// isIdentPart reports whether r continues an identifier: `_`, or a Unicode
-// letter or digit. Over ASCII that is exactly [A-Za-z0-9_].
-func isIdentPart(r rune) bool {
-	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
+// runePrefixLen returns the byte length of the first n characters of s, or
+// 0 when s is shorter.
+func runePrefixLen(s string, n int) int {
+	i := 0
+	for range n {
+		if i >= len(s) {
+			return 0
+		}
+		_, w := utf8.DecodeRuneInString(s[i:])
+		i += w
+	}
+	return i
 }

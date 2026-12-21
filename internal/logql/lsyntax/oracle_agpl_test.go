@@ -286,10 +286,10 @@ func startsNumberLiteral(lit string) bool {
 	switch {
 	case lit == "":
 		return false
-	case isDigit(lit[0]):
+	case lit[0] >= '0' && lit[0] <= '9':
 		return true
 	default:
-		return len(lit) > 1 && lit[0] == '.' && isDigit(lit[1])
+		return len(lit) > 1 && lit[0] == '.' && lit[1] >= '0' && lit[1] <= '9'
 	}
 }
 
