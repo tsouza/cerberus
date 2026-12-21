@@ -21,6 +21,11 @@ pipeline_keep_on_aggregation.txtar
 range_agg_without_grouping_unwrap.txtar
 range_mode_sum_count_over_time.txtar
 range_mode_sum_rate_sparse_trim.txtar
+range_offset_binop_on.txtar
+range_offset_compare_scalar.txtar
+range_offset_rate_ratio.txtar
+range_offset_sum_count_over_time.txtar
+range_offset_unwrap_sum_over_time.txtar
 setop_and_range_per_step.txtar
 setop_or_range_per_step.txtar
 setop_unless_range_per_step.txtar
