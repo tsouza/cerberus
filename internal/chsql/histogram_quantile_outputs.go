@@ -88,9 +88,7 @@ func hqProjectedOutputs(p *chplan.Project, h *chplan.HistogramQuantile) ([]hqOut
 	if h.Fraction != nil {
 		reads = append(reads, h.Fraction.Lower, h.Fraction.Upper)
 	}
-	for _, group := range h.GroupBy {
-		reads = append(reads, group)
-	}
+	reads = append(reads, h.GroupBy...)
 	for _, expr := range reads {
 		if expr == nil {
 			continue

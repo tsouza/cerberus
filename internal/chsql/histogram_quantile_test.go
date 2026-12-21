@@ -130,7 +130,7 @@ func TestEmitHistogramQuantile_LegacyColumnsDoNotDriveInput(t *testing.T) {
 
 // TestEmitHistogramQuantile_GroupByAliasFallback kills both the
 // CONDITIONALS_BOUNDARY (`<` -> `<=`) and CONDITIONALS_NEGATION (`<` ->
-// `>=`) mutants at histogram_quantile.go:`i < len(h.GroupByAliases)`.
+// `>=`) mutants at histogram_quantile_outputs.go:`if i < len(h.GroupByAliases) {`.
 // Placing the alias slice ONE ENTRY SHORT of GroupBy hits the exact boundary index (i == len(h.GroupByAliases)):
 // under either mutant that index tries h.GroupByAliases[i], which is out
 // of range and panics; under the original code it falls back to an
