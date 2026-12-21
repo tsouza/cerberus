@@ -234,13 +234,16 @@ func TestMetricsStructuralPartnerReadsTraceWindow(t *testing.T) {
 		// operand: a recursive relation reads it as the closure seed and
 		// under the rooted walk's trace scope, a direct one as the gated
 		// operand and as the rooted climb's paired spans, where a lookup's
-		// input span rows stand in for the lookup (spanScopeFrag).
+		// input span rows stand in for the lookup (spanScopeFrag). A `>`
+		// whose partner is a plain span filter that raises no error reads
+		// it once, as the climb's paired spans: the climb's admitted
+		// origins are the partner's spans (directPairedFrag).
 		partner []boundSites
 		answer  int // renders of the answer operand
 	}{
 		{"structural_membership_left", `{ rootName = "x" } >> { kind = server } | rate()`, []boundSites{membershipSites, membershipSites}, answerAndCandidateSet},
 		{"structural_lookup_left", `{ rootName = name } ~ { kind = server } | rate()`, []boundSites{lookupSites, spanRowsSites}, answerAndClimbSeed},
-		{"structural_duration_left", `{ traceDuration > 1s } > { kind = server } | count_over_time()`, []boundSites{membershipSites, membershipSites}, answerAndClimbSeed},
+		{"structural_duration_left", `{ traceDuration > 1s } > { kind = server } | count_over_time()`, []boundSites{membershipSites}, answerAndClimbSeed},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
