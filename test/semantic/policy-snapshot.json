@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-10-24T04:49:12.376Z",
+  "captured_at": "2026-12-20T20:46:20.699Z",
   "main_ruleset": {
     "required_checks": [
       "CodeQL",
@@ -12,6 +12,7 @@
       "coverage",
       "forbid-deferral",
       "forbid-skip",
+      "latency-gate",
       "link-check",
       "lint",
       "pr-body",
