@@ -165,8 +165,10 @@ func (u *UnwrapExpr) String() string {
 	return strings.Join(words, " ")
 }
 
+// String renders ` offset <duration>`, the duration as time.Duration
+// renders it, sub-millisecond units and zero units included.
 func (e *OffsetExpr) String() string {
-	return fmt.Sprintf(" %s %s", OpOffset, model.Duration(e.Offset).String())
+	return fmt.Sprintf(" %s %s", OpOffset, e.Offset.String())
 }
 
 // String renders the selector, any unwrap, the bracketed range, and any

@@ -225,21 +225,31 @@ var (
 	genSuffixes  = []string{"", "KB", "ms", "h30m", "µs", "us", "_KB", "PB"}
 	// genPositions place the literal where its handling differs: after a
 	// space, a tab, a newline, a carriage return or no whitespace at all
-	// (the 0b prefix depends on it), and as a metric comparison operand.
+	// (the 0b prefix depends on it), after a minus sign (a negative
+	// duration or number), as a metric comparison operand, and as an
+	// offset, positive and negative.
 	genPositions = []string{
 		`{a="b"} | x > %s`,
 		"{a=\"b\"} | x >\t%s",
 		"{a=\"b\"} | x >\n%s",
 		"{a=\"b\"} | x >\r%s",
 		`{a="b"} | x>%s`,
+		`{a="b"} | x > -%s`,
 		`count_over_time({a="b"}[5m]) > %s`,
+		`count_over_time({a="b"}[5m] offset %s)`,
+		`count_over_time({a="b"}[5m] offset -%s)`,
 	}
 )
+
+// maxReportedLiteralDisagreements bounds how many disagreeing generated
+// queries a failure lists.
+const maxReportedLiteralDisagreements = 10
 
 // TestAGPLOracle_GeneratedNumberLiterals compares cerberus with Loki over
 // the cross product of the gen* parts in every gen position.
 func TestAGPLOracle_GeneratedNumberLiterals(t *testing.T) {
-	compared, failed, first := 0, 0, ""
+	compared, failed := 0, 0
+	var reported []string
 	for _, prefix := range genPrefixes {
 		for _, integer := range genIntegers {
 			for _, fraction := range genFractions {
@@ -254,8 +264,8 @@ func TestAGPLOracle_GeneratedNumberLiterals(t *testing.T) {
 							compared++
 							if d := numberLiteralDisagreement(q); d != "" {
 								failed++
-								if first == "" {
-									first = fmt.Sprintf("%q: %s", q, d)
+								if len(reported) < maxReportedLiteralDisagreements {
+									reported = append(reported, fmt.Sprintf("%q: %s", q, d))
 								}
 							}
 						}
@@ -265,13 +275,10 @@ func TestAGPLOracle_GeneratedNumberLiterals(t *testing.T) {
 		}
 	}
 	if failed > 0 {
-		t.Errorf("%d of %d generated queries disagree with Loki; the first: %s", failed, compared, first)
+		t.Errorf("%d of %d generated queries disagree with Loki; the first %d:\n%s",
+			failed, compared, len(reported), strings.Join(reported, "\n"))
 	}
 }
-
-// lokiGrammarError marks an error Loki's grammar raised, as opposed to one
-// its scanner raised on a token.
-const lokiGrammarError = "syntax error:"
 
 // packageAgnostic drops the parser package from Go type names a message
 // quotes (`*lsyntax.PipelineExpr`, `*syntax.PipelineExpr`), the way
@@ -303,13 +310,10 @@ func numberLiteralDisagreement(q string) string {
 	case (myErr == nil) != (refErr == nil):
 		return fmt.Sprintf("accept/reject disagreement: in-house err=%v, loki err=%v", myErr, refErr)
 	case myErr != nil:
-		// When Loki rejects the literal itself, its scanner's message must
-		// come back word for word. When Loki rejects the query in its
-		// grammar ("syntax error:"), the wording — and which of several
-		// errors is reported first — is #4201's to align; acceptance must
-		// still agree, as checked above.
-		mine, ref := packageAgnostic(myErr.Error()), packageAgnostic(refErr.Error())
-		if !strings.Contains(ref, lokiGrammarError) && mine != ref {
+		// The error comes back word for word, position included, whether
+		// Loki's scanner raised it on the literal or its grammar raised it
+		// on the token after.
+		if mine, ref := packageAgnostic(myErr.Error()), packageAgnostic(refErr.Error()); mine != ref {
 			return fmt.Sprintf("reject message mismatch: in-house %q, loki %q", myErr, refErr)
 		}
 		return ""
