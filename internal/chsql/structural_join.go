@@ -541,7 +541,11 @@ func (e *emitter) rootedDirectLeftSub(j *chplan.StructuralJoin, leftSub Frag) (F
 // rootedClimb is a direct relation's rooted climb (rootedDirectLeftSub):
 // rooted selects the (TraceId, SpanId) of the L spans it admits, and
 // exactLeft reports that the climb starts from L's own spans rather than a
-// superset of them (spanScopeFrag), so every span it admits is an L span.
+// superset of them (spanScopeFrag), so every span it admits is an L span,
+// and that L raises no evaluation error (planRaisesError). A raise must
+// fire for every span L reads: the climb joins L's spans to R's, and
+// ClickHouse may skip reading a join's side whose partner is empty, so a
+// raising L is still read whole through the gate.
 type rootedClimb struct {
 	rooted    *QueryBuilder
 	exactLeft bool
@@ -613,7 +617,21 @@ func (e *emitter) rootedDirectClimb(j *chplan.StructuralJoin) (rootedClimb, erro
 		Select(Distinct(Col(j.TraceIDColumn)), Col(climbOriginColumn)).
 		From(verbatim(cteName)).
 		Where(Gt(verbatim("_depth"), InlineLit(0)), parentlessFrag(Col(climbParentColumn)))
-	return rootedClimb{rooted: rooted, exactLeft: exactLeft}, nil
+	return rootedClimb{rooted: rooted, exactLeft: exactLeft && !planRaisesError(j.Left)}, nil
+}
+
+// planRaisesError reports whether any expression n carries, in any node it
+// reaches or any subquery behind its expressions, raises an evaluation
+// error (raisesError).
+func planRaisesError(n chplan.Node) bool {
+	raises := false
+	chplan.WalkDeep(n, func(x chplan.Node) bool {
+		chplan.InspectNodeExprs(x, func(e chplan.Expr) {
+			raises = raises || raisesError(e)
+		})
+		return !raises
+	})
+	return raises
 }
 
 // directPairKeys are the columns a `>` or `<` relation pairs an L span with
