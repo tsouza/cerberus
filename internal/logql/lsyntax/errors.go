@@ -29,9 +29,9 @@ type ParseError struct {
 }
 
 // Error renders the message as Loki renders it: prefixed with its position
-// when it has one, and with `parse error : ` when it has none. A line of 0
-// with a column is a position: Loki's scanner reports line 0 for a token it
-// read past.
+// when it has one, and with `parse error : ` when it has none. A zero line
+// with a column is a position: Loki's scanner reports a zero line for a
+// token it read past.
 func (p ParseError) Error() string {
 	if p.line != 0 || p.col != 0 {
 		return fmt.Sprintf("parse error at line %d, col %d: %s", p.line, p.col, p.msg)

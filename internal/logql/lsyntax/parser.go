@@ -664,7 +664,7 @@ func (p *parser) parseStages(inRange bool) MultiStageExpr {
 		switch {
 		case isLineFilterOp(p.kind()):
 			stages = append(stages, p.parseLineFilters())
-		case p.at(tkPipe) && !(inRange && p.peek() == tkUnwrap):
+		case p.at(tkPipe) && (!inRange || p.peek() != tkUnwrap):
 			p.advance()
 			stages = append(stages, p.parsePipeStage())
 		default:

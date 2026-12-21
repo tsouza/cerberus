@@ -37,7 +37,7 @@ var parseErrorCases = []struct{ query, wantErr string }{
 	{`.`, "parse error at line 1, col 1: syntax error: unexpected ."},
 	{`{a="b"} | x.y = "z"`, "parse error at line 1, col 12: syntax error: unexpected ."},
 	// Positions: lines and columns count characters, and a token the
-	// lexer read past its scan reports line 0.
+	// lexer read past its scan reports a zero line.
 	{"{a=\"b\"}\n|= \"x\"\n| json\n| x > 1e", "parse error at line 4, col 7: exponent has no digits"},
 	{"{a=\"b\"}\r\n| x >", "parse error at line 2, col 6: syntax error: unexpected $end"},
 	{"{a=\"b\"}\n\t|= \"x\" }", "parse error at line 2, col 9: syntax error: unexpected }"},
