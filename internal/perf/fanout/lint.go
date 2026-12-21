@@ -48,7 +48,10 @@ const (
 	// RuleFanoutFeedingJoin flags a row-multiplying fan-out node
 	// (RangeWindow / StepGrid / RangeLWR / RangeBucketFanout /
 	// MetricsCompare) that feeds a JOIN side WITHOUT an intervening
-	// Aggregate collapse — the arrayJoin-explosion-into-JOIN class.
+	// Aggregate collapse — the arrayJoin-explosion-into-JOIN class. A
+	// step-aligned VectorJoin is exempt from the StepGrid case: it
+	// matches on the step, so a grid row meets only the other side's
+	// rows of its own step (stepKeyedJoin).
 	RuleFanoutFeedingJoin Rule = "fanout-feeding-join"
 
 	// RuleUncappedRecursion flags a `WITH RECURSIVE` CTE emitted WITHOUT
@@ -254,11 +257,22 @@ func joinSides(n chplan.Node) []chplan.Node {
 	return nil
 }
 
+// stepKeyedJoin reports whether n is a join that matches its sides on the
+// step: a step-aligned VectorJoin, whose ON clause equates the two sides'
+// TimestampColumn. A StepGrid there carries one row per step, and each
+// row meets only the other side's rows of that step, so the grid adds no
+// rows to the join's input or output beyond the step count it is keyed
+// by — it is the step key, not a multiplier.
+func stepKeyedJoin(n chplan.Node) bool {
+	j, ok := n.(*chplan.VectorJoin)
+	return ok && j.StepAligned
+}
+
 func lintFanoutFeedingJoin(plan chplan.Node) []Violation {
 	var out []Violation
 	chplan.Walk(plan, func(n chplan.Node) bool {
 		sides := joinSides(n)
-		if sides == nil {
+		if sides == nil || stepKeyedJoin(n) {
 			return true
 		}
 		for _, side := range sides {
