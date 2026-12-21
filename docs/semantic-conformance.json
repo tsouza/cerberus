@@ -1131,7 +1131,7 @@
       {
         "lane_id": "latency-gate.latency-gate",
         "context_name": "latency-gate",
-        "merge_required": false,
+        "merge_required": true,
         "release_required": false,
         "binding_ids": [
           "BINDING-ARCH-BREAKER-RESILIENCE-STATE-MACHINE",
@@ -2480,7 +2480,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -2574,7 +2574,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -2668,7 +2668,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -2941,7 +2941,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -3169,7 +3169,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -3541,7 +3541,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -3688,7 +3688,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -3835,7 +3835,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -3982,7 +3982,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -4127,7 +4127,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -4303,7 +4303,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -4425,7 +4425,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -4598,7 +4598,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -4717,7 +4717,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -4889,7 +4889,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -4974,7 +4974,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -5157,7 +5157,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -5251,7 +5251,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -5345,7 +5345,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -5564,7 +5564,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -5662,7 +5662,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -5783,7 +5783,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -5989,7 +5989,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -6119,7 +6119,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -6261,7 +6261,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -6503,7 +6503,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -6630,7 +6630,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -7135,7 +7135,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -7262,7 +7262,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -7938,7 +7938,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -8398,7 +8398,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -8670,7 +8670,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -8782,7 +8782,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -8944,7 +8944,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -9295,7 +9295,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -9389,7 +9389,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -9806,7 +9806,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -10063,7 +10063,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -10157,7 +10157,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -10251,7 +10251,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -10857,7 +10857,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -10969,7 +10969,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -11187,7 +11187,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -11921,7 +11921,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -12436,7 +12436,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -12581,7 +12581,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -12726,7 +12726,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -12871,7 +12871,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -13026,7 +13026,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -13193,7 +13193,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -13348,7 +13348,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -13509,7 +13509,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -13670,7 +13670,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -13825,7 +13825,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -13980,7 +13980,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -14337,7 +14337,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -14431,7 +14431,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -14561,7 +14561,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -15554,7 +15554,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -15757,7 +15757,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -16336,7 +16336,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -16514,7 +16514,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -16824,7 +16824,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -16975,7 +16975,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -17129,7 +17129,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -17280,7 +17280,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -17434,7 +17434,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -17588,7 +17588,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -17739,7 +17739,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -17893,7 +17893,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -18047,7 +18047,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -18147,7 +18147,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -18241,7 +18241,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -18386,7 +18386,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -18540,7 +18540,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -18691,7 +18691,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -18791,7 +18791,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -18885,7 +18885,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -18979,7 +18979,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -19073,7 +19073,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -19167,7 +19167,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -19261,7 +19261,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -19394,7 +19394,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -19560,7 +19560,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -19660,7 +19660,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -19808,7 +19808,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -19947,7 +19947,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -20059,7 +20059,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -20153,7 +20153,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -20247,7 +20247,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -20341,7 +20341,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -20435,7 +20435,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -20529,7 +20529,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -20623,7 +20623,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -20717,7 +20717,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -20811,7 +20811,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -21056,7 +21056,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -21207,7 +21207,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -21452,7 +21452,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
@@ -21831,7 +21831,7 @@
             {
               "lane_id": "latency-gate.latency-gate",
               "context_name": "latency-gate",
-              "merge_required": false,
+              "merge_required": true,
               "release_required": false
             },
             {
