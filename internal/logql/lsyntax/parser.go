@@ -3,6 +3,7 @@ package lsyntax
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/prometheus/prometheus/model/labels"
@@ -351,19 +352,20 @@ func (p *parser) unexpected(expected ...tokenKind) {
 		p.pos++
 		return
 	}
-	msg := "syntax error: unexpected " + t.kind.String()
+	var msg strings.Builder
+	msg.WriteString("syntax error: unexpected " + t.kind.String())
 	if len(expected) <= maxExpectedTokens {
 		slices.Sort(expected)
 		for i, k := range expected {
 			if i == 0 {
-				msg += ", expecting "
+				msg.WriteString(", expecting ")
 			} else {
-				msg += " or "
+				msg.WriteString(" or ")
 			}
-			msg += k.String()
+			msg.WriteString(k.String())
 		}
 	}
-	p.record(NewParseError(msg, t.line, t.col))
+	p.record(NewParseError(msg.String(), t.line, t.col))
 	panic(syntaxError{})
 }
 
