@@ -94,7 +94,7 @@ func TestSearchLoadedFieldsMemory(t *testing.T) {
 			if b, a := s.loadedFieldsSpans(ctx, t, before), s.loadedFieldsSpans(ctx, t, after); a != b {
 				t.Fatalf("%s: the statement answers %s, v1.25.0's %s", image, a, b)
 			}
-			beforePeak, afterPeak := s.loadedFieldsPeak(ctx, t, before, "before"), s.loadedFieldsPeak(ctx, t, after, "after")
+			beforePeak, afterPeak := s.medianPeak(ctx, t, before, loadedFieldsRuns, "loaded-fields-before"), s.medianPeak(ctx, t, after, loadedFieldsRuns, "loaded-fields-after")
 			ratio := float64(afterPeak) / float64(beforePeak)
 			t.Logf("%s: peak memory v1.25.0 %d bytes, now %d bytes, %.3fx", image, beforePeak, afterPeak, ratio)
 			if ratio > loadedFieldsFixedFieldBound {
@@ -161,13 +161,14 @@ func (s *server) loadedFieldsSpans(ctx context.Context, t *testing.T, statement 
 	return strings.Join(spans, ",")
 }
 
-// loadedFieldsPeak runs statement loadedFieldsRuns times and returns the
-// median memory_usage the query log records for the runs.
-func (s *server) loadedFieldsPeak(ctx context.Context, t *testing.T, statement boundStatement, label string) int64 {
+// medianPeak runs statement runs times and returns the median memory_usage
+// the query log records for the runs, every allocation counted as it is made
+// (max_untracked_memory = 0). label prefixes the runs' query IDs.
+func (s *server) medianPeak(ctx context.Context, t *testing.T, statement boundStatement, runs int, label string) int64 {
 	t.Helper()
-	peaks := make([]int64, 0, loadedFieldsRuns)
-	for i := range loadedFieldsRuns {
-		qid := fmt.Sprintf("loaded-fields-%s-%d-%d", label, i, time.Now().UnixNano())
+	peaks := make([]int64, 0, runs)
+	for i := range runs {
+		qid := fmt.Sprintf("%s-%d-%d", label, i, time.Now().UnixNano())
 		runCtx := clickhouse.Context(ctx, clickhouse.WithQueryID(qid), clickhouse.WithSettings(clickhouse.Settings{
 			"use_query_condition_cache": 0,
 			"max_untracked_memory":      0,
