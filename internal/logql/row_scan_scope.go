@@ -134,6 +134,7 @@ func (r *rowLayers) gatherAtScan(maps []string, inWhereOrder bool, consumer ...c
 		base = inputOf(base)
 	}
 	slices.Reverse(items)
+	items = r.dropUnread(items, consumer)
 
 	reads := stageMapReads(maps, consumer, items)
 	values := r.values(maps)
@@ -152,6 +153,43 @@ func (r *rowLayers) gatherAtScan(maps []string, inWhereOrder bool, consumer ...c
 		g = r.gather(base, items, reads, g.keyedThrough, g.first, nil, admitted, false)
 	}
 	r.node = r.rebuild(g, consumer)
+}
+
+// dropUnread returns items, the stack in pipeline order, without the
+// layers whose value neither consumer, a filter, nor a layer kept for
+// either reads, and removes them from r. A stage defines every value it
+// produces — `| drop` and `| keep` define the structured metadata with the
+// labels they delete removed — whether or not anything after it reads the
+// value; [rowLayers.seal] would splice such a layer out, but only after
+// the walk below has counted its reads. A layer that reads a map column
+// whole would then count that column as read whole by the stage and keep
+// each key read of it, such as the detected_level source's, out of the
+// scan's scope, where it reads the key's subcolumn instead of the map.
+func (r *rowLayers) dropUnread(items []chplan.Node, consumer []chplan.Projection) []chplan.Node {
+	needed := map[string]bool{}
+	for _, p := range consumer {
+		addColumnsRead(needed, p.Expr)
+	}
+	unread := map[chplan.Node]bool{}
+	for i := len(items) - 1; i >= 0; i-- {
+		switch n := items[i].(type) {
+		case *chplan.Filter:
+			addColumnsRead(needed, n.Predicate)
+		case *chplan.Project:
+			if value := n.Projections[0]; needed[value.Alias] {
+				addColumnsRead(needed, value.Expr)
+			} else {
+				unread[n] = true
+			}
+		}
+	}
+	if len(unread) == 0 {
+		return items
+	}
+	isUnread := func(p *chplan.Project) bool { return unread[p] }
+	r.layers = slices.DeleteFunc(r.layers, isUnread)
+	r.wide = slices.DeleteFunc(r.wide, isUnread)
+	return slices.DeleteFunc(items, func(n chplan.Node) bool { return unread[n] })
 }
 
 // overtaken returns the filter conjuncts of items that g leaves above the
