@@ -163,7 +163,8 @@ func TestAGPLOracle_ParseErrorCases(t *testing.T) {
 // column — and its acceptance to Loki's over a generated corpus of malformed
 // queries: each seed's truncations at every byte and every word, its
 // single-word deletions, and its single-word insertions and substitutions
-// of parseErrorInsertions, plus the scanner errors of parseErrorLexical.
+// of parseErrorInsertions, plus the scanner errors of parseErrorLexical
+// and the queries of parseErrorCases and numberLiteralCases.
 func TestAGPLOracle_ParseErrors(t *testing.T) {
 	corpus := parseErrorCorpus()
 	var divergences []string
