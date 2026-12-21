@@ -224,8 +224,9 @@ func (p hqClassicPrepared) bind(h *chplan.HistogramQuantile, helpers hqClassicHe
 // a second one over it computes the coalesced bounds and the coalesced
 // cumulative ladder. The two read each other's columns rather than aliases
 // of one SELECT: the coalesced ladder reads the keep mask and the counts
-// several times, and an alias is resolved, cloned and hashed again at every
-// read, which ClickHouse 26.3 spends a tenth of the statement's CPU on.
+// several times, and ClickHouse resolves, clones and hashes an alias again
+// at every read: on 26.3 that took a quarter of a small statement's CPU and a
+// third of its peak memory.
 //
 // For a quantile a second derived query repairs that ladder with
 // ensureMonotonicAndIgnoreSmallDeltas (hqMonotonicRepair); a fraction reads
