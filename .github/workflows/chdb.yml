@@ -222,7 +222,7 @@ jobs:
 
       - uses: ./.github/actions/setup-go
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457  # v2.90.19
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
         with:
           tool: just@1.46.0
       # Cache the pinned libchdb.so so the install step is a no-op cache
@@ -299,7 +299,7 @@ jobs:
 
       - uses: ./.github/actions/setup-go
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457  # v2.90.19
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
         with:
           tool: just@1.46.0
       - name: Install libchdb.so
@@ -385,7 +385,7 @@ jobs:
       - uses: ./.github/actions/setup-go
         if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_heavy == 'true'
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457  # v2.90.19
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
         if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_heavy == 'true'
         with:
           tool: just@1.46.0
@@ -532,7 +532,7 @@ jobs:
 
       - uses: ./.github/actions/setup-go
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457  # v2.90.19
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
         with:
           tool: just@1.46.0
       # Cache the pinned libchdb.so, same key as `chdb-build`'s and
@@ -708,7 +708,7 @@ jobs:
 
       - uses: ./.github/actions/setup-go
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457  # v2.90.19
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
         with:
           tool: just@1.46.0
       # Cache the pinned libchdb.so, same key as `chdb-build`'s step. This
@@ -807,7 +807,7 @@ jobs:
 
       - uses: ./.github/actions/setup-go
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457  # v2.90.19
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
         with:
           tool: just@1.46.0
       - name: Cache libchdb.so
@@ -842,7 +842,7 @@ jobs:
 
       - uses: ./.github/actions/setup-go
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457  # v2.90.19
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
         with:
           tool: just@1.46.0
       - name: Cache libchdb.so
@@ -877,7 +877,7 @@ jobs:
 
       - uses: ./.github/actions/setup-go
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457  # v2.90.19
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
         with:
           tool: just@1.46.0
       - name: Cache libchdb.so
