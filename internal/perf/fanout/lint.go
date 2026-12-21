@@ -45,13 +45,16 @@ const (
 	// side has been reduced to series cardinality, not raw scan rows).
 	RuleUnboundedCrossJoin Rule = "unbounded-cross-join"
 
-	// RuleFanoutFeedingJoin flags a row-multiplying fan-out node
-	// (RangeWindow / StepGrid / RangeLWR / RangeBucketFanout /
-	// MetricsCompare) that feeds a JOIN side WITHOUT an intervening
-	// Aggregate collapse — the arrayJoin-explosion-into-JOIN class. A
-	// step-aligned VectorJoin is exempt from the StepGrid case: it
-	// matches on the step, so a grid row meets only the other side's
-	// rows of its own step (stepKeyedJoin).
+	// RuleFanoutFeedingJoin flags an un-collapsed row-multiplying fan-out
+	// node that feeds a JOIN side WITHOUT an intervening Aggregate
+	// collapse — the arrayJoin-explosion-into-JOIN class. StepGrid is the
+	// one such producer: RangeWindow / RangeLWR / RangeBucketFanout /
+	// MetricsCompare arrayJoin internally but collapse to one row per
+	// (series, anchor), so they are collapse boundaries (fanoutKind). A
+	// StepGrid on a side of a step-aligned VectorJoin is exempt: the join
+	// matches on the step, so a grid row meets only the other side's rows
+	// of its own step (stepKeyedJoin). The exemption covers that StepGrid
+	// alone; the join's sides are still checked for every other fan-out.
 	RuleFanoutFeedingJoin Rule = "fanout-feeding-join"
 
 	// RuleUncappedRecursion flags a `WITH RECURSIVE` CTE emitted WITHOUT
@@ -272,11 +275,12 @@ func lintFanoutFeedingJoin(plan chplan.Node) []Violation {
 	var out []Violation
 	chplan.Walk(plan, func(n chplan.Node) bool {
 		sides := joinSides(n)
-		if sides == nil || stepKeyedJoin(n) {
+		if sides == nil {
 			return true
 		}
+		gridIsStepKey := stepKeyedJoin(n)
 		for _, side := range sides {
-			if kind, ok := fanoutBeforeCollapse(side); ok {
+			if kind, ok := fanoutBeforeCollapse(side, gridIsStepKey); ok {
 				out = append(out, Violation{
 					Rule: RuleFanoutFeedingJoin,
 					Detail: fmt.Sprintf(
@@ -295,7 +299,10 @@ func lintFanoutFeedingJoin(plan chplan.Node) []Violation {
 // fan-out node reached BEFORE any Aggregate (which would collapse it).
 // It stops descending at an Aggregate (the fan-out below it is bounded)
 // and at a nested join (that join's own sides are linted separately).
-func fanoutBeforeCollapse(n chplan.Node) (string, bool) {
+// gridIsStepKey passes over a StepGrid, which is the step key of a
+// step-keyed join (stepKeyedJoin) rather than a multiplier; it exempts
+// nothing else.
+func fanoutBeforeCollapse(n chplan.Node, gridIsStepKey bool) (string, bool) {
 	var (
 		found string
 		ok    bool
@@ -303,6 +310,9 @@ func fanoutBeforeCollapse(n chplan.Node) (string, bool) {
 	var visit func(cur chplan.Node) bool
 	visit = func(cur chplan.Node) bool {
 		if cur == nil || ok {
+			return false
+		}
+		if _, grid := cur.(*chplan.StepGrid); grid && gridIsStepKey {
 			return false
 		}
 		if kind := fanoutKind(cur); kind != "" {
