@@ -217,14 +217,15 @@ func (p hqClassicPrepared) bind(h *chplan.HistogramQuantile, helpers hqClassicHe
 // copies, and the helper set naming the prepared columns.
 //
 // The preparation follows BucketQuantile (promql/quantile.go) in order. One
-// derived query over the input prepares the coalesced ladder:
-//
-//  1. the input's two bucket arrays, read back off an ARRAY JOIN of a
-//     singleton tuple of them, under their own names
-//     (hqClassicCountsColumn, hqClassicExplicitBoundsCol);
-//  2. the coalescing keep mask over the bounds and the Float64 cast of the
-//     counts;
-//  3. the coalesced bounds and the coalesced cumulative ladder.
+// derived query over the input reads its two bucket arrays back off an ARRAY
+// JOIN of a singleton tuple of them, under their own names
+// (hqClassicCountsColumn, hqClassicExplicitBoundsCol), and computes the
+// coalescing keep mask over the bounds and the Float64 cast of the counts;
+// a second one over it computes the coalesced bounds and the coalesced
+// cumulative ladder. The two read each other's columns rather than aliases
+// of one SELECT: the coalesced ladder reads the keep mask and the counts
+// several times, and an alias is resolved, cloned and hashed again at every
+// read, which ClickHouse 26.3 spends a tenth of the statement's CPU on.
 //
 // For a quantile a second derived query repairs that ladder with
 // ensureMonotonicAndIgnoreSmallDeltas (hqMonotonicRepair); a fraction reads
@@ -284,12 +285,13 @@ func (e *emitter) classicLadderStages(owner string, h *chplan.HistogramQuantile)
 	)
 
 	raw := newHQClassicWriters(h, hqClassicHelperColumns{})
-	coalesced.Select(As(raw.keptBoundMask(), hqClassicKeptMaskColumn), As(raw.buckets(), hqClassicBucketsColumn))
+	scanned := coalesced.Select(As(raw.keptBoundMask(), hqClassicKeptMaskColumn), As(raw.buckets(), hqClassicBucketsColumn)).From(sub)
 	helpers := hqClassicHelperColumns{keptMask: hqClassicKeptMaskColumn, buckets: hqClassicBucketsColumn}
 	coalescing := newHQClassicWriters(h, helpers)
-	coalesced.Select(As(coalescing.bounds(), hqClassicBoundsColumn), As(coalescing.ladder(), hqClassicLadderColumn))
+	coalesced = NewQuery().
+		Select(Star(), As(coalescing.bounds(), hqClassicBoundsColumn), As(coalescing.ladder(), hqClassicLadderColumn)).
+		From(Subquery(scanned))
 	helpers.bounds, helpers.ladder = hqClassicBoundsColumn, hqClassicLadderColumn
-	coalesced.From(sub)
 	if h.Fraction != nil {
 		helpers.cum = hqClassicLadderColumn
 		prepared.query = coalesced
