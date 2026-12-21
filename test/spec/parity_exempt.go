@@ -40,14 +40,15 @@
 // A `reason: <anything>` line would be indistinguishable from the
 // allow-list invariant 7 forbids: any excuse, once typed, would silently
 // satisfy the corpus-completeness gate. Restricting `reason` to a small,
-// closed set of STRUCTURAL claims — never "not gotten to yet", never
-// "flaky", never a fixture-specific excuse — keeps the escape hatch
-// auditable: TestParityExemptVocabulariesAreClosed pins the set, and
-// widening it is a reviewed source-line change, not a per-fixture opt-out.
+// closed set of claims — never "flaky", never a fixture-specific excuse —
+// keeps the escape hatch auditable: TestParityExemptVocabulariesAreClosed
+// pins the set, and widening it is a reviewed source-line change, not a
+// per-fixture opt-out. Every reason but one is STRUCTURAL, a claim about
+// what the reference can be shown. The exception, [ReasonOpenDefect], names
+// a cerberus bug and must cite the issue that owns its fix.
 // `detail:` carries the free-text, fixture-specific explanation a reviewer
-// needs, but it participates in no vocabulary check beyond "non-empty" —
-// the STRUCTURAL claim a reason must prove is carried entirely by
-// `reason:`.
+// needs; it is checked for being non-empty, and for an open-defect
+// exemption for carrying that citation.
 package spec
 
 import (
@@ -183,13 +184,18 @@ const (
 
 	// ReasonOpenDefect covers a fixture whose answer differs from the
 	// reference because of a cerberus defect an OPEN GitHub issue tracks.
-	// The `detail:` must cite that issue as `#<number>`, which
-	// LoadParityExempt checks, and the PR adding the exemption is held to
-	// the issue being open by the forbid-deferral gate's citation check.
+	// The `detail:` must cite that issue as `#<number>`; LoadParityExempt
+	// checks that a citation is there, not that the issue is open, so
+	// review owns that half.
 	//
-	// It is proven only by an actual disagreement: the day the defect is
-	// fixed the comparison agrees, the exemption goes stale, and the
-	// fixture must enrol.
+	// It is kept live by an actual disagreement — any disagreement, not
+	// only the one the cited issue describes, so a second defect in the
+	// same fixture stays hidden behind it until the first is fixed. Once
+	// the cited defect is the fixture's only difference and is fixed, the
+	// comparison agrees, or for a log query differs by the synthesised
+	// `detected_level` label alone; [exemptionVerdict] reports both as a
+	// stale exemption, the second naming [ScopeExceptDetectedLevel] to
+	// enrol under.
 	//
 	// This is NOT a reason for a structural obstacle — an answer the
 	// reference cannot produce, a shape the comparator cannot read. Those
@@ -228,8 +234,7 @@ const (
 	// log answer that differs by that label alone is not in this class:
 	// the log-stream comparator sets the label aside only when it is the
 	// whole difference, and the fixture enrols with
-	// [ScopeExceptDetectedLevel], every other axis compared and the
-	// fixture counted out of every full-comparison figure.
+	// [ScopeExceptDetectedLevel], every other axis compared.
 	//
 	// A quiet subset comparison over the remaining columns is deliberately
 	// not offered. It would run, pass, and prove nothing about the axis it
@@ -473,8 +478,8 @@ const (
 
 // parityExemptReasons is the single source of truth for the `reason`
 // key's closed vocabulary. `detail` is deliberately absent from this
-// list: it is free text, checked only for non-emptiness by
-// LoadParityExempt.
+// list: it is free text, which LoadParityExempt checks for being non-empty
+// and, under [ReasonOpenDefect], for an issue citation.
 var parityExemptReasons = []string{
 	ReasonNondeterministicSelection,
 	ReasonNoComparableOracle,

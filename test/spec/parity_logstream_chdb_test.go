@@ -101,6 +101,29 @@ func TestCompareLogStreams(t *testing.T) {
 			t.Fatalf("err = %v, want a disagreement", err)
 		}
 	})
+	t.Run("the scope merges streams split only by the synthesised level", func(t *testing.T) {
+		rows := [][]any{
+			logRow("a", map[string]any{"job": "api", "detected_level": "info"}, t0),
+			logRow("b", map[string]any{"job": "api", "detected_level": "error"}, t1),
+			logRow("c", map[string]any{"job": "web", "detected_level": "unknown"}, t0),
+		}
+		if err := compare(exceptLevel, rows); err != nil {
+			t.Fatalf("err = %v, want agreement once the level is set aside", err)
+		}
+		rows[1] = logRow("b", map[string]any{"job": "api", "detected_level": "error"}, t0)
+		if err := compare(exceptLevel, rows); !errors.Is(err, errParityDisagreement) {
+			t.Fatalf("a moved line in a merged stream: err = %v, want a disagreement", err)
+		}
+	})
+	t.Run("a detected_level-only refusal makes any exemption stale", func(t *testing.T) {
+		refusal := compare(full, withLevel(agreeing))
+		for _, reason := range []string{ReasonOpenDefect, ReasonStructuredMetadataUnobservable} {
+			err := exemptionVerdict(&Case{Name: "synthetic"}, &ParityExempt{Reason: reason, Detail: "#1"}, full, refusal)
+			if err == nil || !strings.Contains(err.Error(), "stale") || !strings.Contains(err.Error(), ScopeExceptDetectedLevel) {
+				t.Errorf("%s: verdict = %v, want a stale exemption naming the scope", reason, err)
+			}
+		}
+	})
 	t.Run("a zero-bucket scope does not apply to a log query", func(t *testing.T) {
 		zero := &Parity{Oracle: OracleLoki, Endpoint: EndpointRange, Scope: ScopeExceptZeroBucket}
 		if err := compare(zero, agreeing); err == nil {

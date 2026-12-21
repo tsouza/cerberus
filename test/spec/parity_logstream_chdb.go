@@ -312,14 +312,14 @@ func compareLogStreams(c *Case, p *Parity, rt *RoundTripSections, cols []string,
 	))
 }
 
-// detectedLevelIsTheWholeDifference reports whether the two log answers
-// agree once the `detected_level` label is set aside, the reference carries
-// it on no stream, and cerberus carries it on every one.
+// detectedLevelIsTheWholeDifference reports whether cerberus carries the
+// `detected_level` label on every stream and the two log answers agree once
+// it is set aside — which also means the reference carries it on none.
 func detectedLevelIsTheWholeDifference(reference, cerberus []referenceStream) bool {
-	carried := func(s referenceStream) bool { _, ok := s.Labels[detectedLevelLabel]; return ok }
-	return !slices.ContainsFunc(reference, carried) &&
-		!slices.ContainsFunc(cerberus, func(s referenceStream) bool { return !carried(s) }) &&
-		len(logStreamDifferences(reference, withoutLabel(cerberus, detectedLevelLabel))) == 0
+	return !slices.ContainsFunc(cerberus, func(s referenceStream) bool {
+		_, ok := s.Labels[detectedLevelLabel]
+		return !ok
+	}) && len(logStreamDifferences(reference, withoutLabel(cerberus, detectedLevelLabel))) == 0
 }
 
 // logStreamDifferences lists every difference between two log answers:

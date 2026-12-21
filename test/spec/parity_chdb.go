@@ -235,7 +235,8 @@ type exemptionEvidence struct {
 //   - open-defect, a bug an open issue tracks, by an actual disagreement.
 //
 // refusalSynthesizedDetectedLevel proves no reason: a fixture whose only
-// difference is that label enrols with `scope: except-detected-level`.
+// difference is that label enrols with `scope: except-detected-level`, and
+// exemptionVerdict reports it as a stale exemption whatever the reason.
 var exemptionEvidenceByReason = map[string]exemptionEvidence{
 	ReasonNondeterministicSelection: {
 		disagreement: true, refusals: []refusalClass{refusalOrderSensitiveReference},
@@ -355,6 +356,14 @@ func exemptionVerdict(c *Case, exemption *ParityExempt, p *Parity, comparisonErr
 			c.Name, exemption.Reason, exemption.Detail, p.Oracle, p.Endpoint,
 		)
 	}
+	if class, ok := refusalClassOf(comparisonErr); ok && class == refusalSynthesizedDetectedLevel {
+		return fmt.Errorf(
+			"fixture %s has a stale `parity_exempt:` declaration (%s: %s): its log answer now "+
+				"agrees with the reference engine but for the synthesised `detected_level` label; "+
+				"replace the exemption with `parity:` enrollment under `scope: %s`: %w",
+			c.Name, exemption.Reason, exemption.Detail, ScopeExceptDetectedLevel, comparisonErr,
+		)
+	}
 	evidence, known := exemptionEvidenceByReason[exemption.Reason]
 	if !known {
 		return fmt.Errorf(
@@ -451,6 +460,12 @@ func runParity(t *testing.T, c *Case, p *Parity, eval ParityEval, roundTrip Roun
 	// set of matched SPANS, not a sample stream, so it does not fit the
 	// sample-shaped dispatch below. runTempoParity owns its own chDB
 	// session, query section (`query.traceql`), and comparison entirely.
+	if p.Scope == ScopeExceptDetectedLevel && p.Oracle != OracleLoki {
+		return fmt.Errorf(
+			"fixture %s declares `scope: %s`, which applies to a LogQL log query only, but its "+
+				"oracle is %q", c.Name, ScopeExceptDetectedLevel, p.Oracle,
+		)
+	}
 	if p.Oracle == OracleTempo {
 		return runTempoParity(t, c, p, rt)
 	}

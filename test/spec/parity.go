@@ -149,9 +149,9 @@ const (
 	// the scope in both directions: it is accepted only on a log query
 	// whose reference carries no `detected_level`, whose every row does,
 	// and whose answer differs in full; every line, timestamp, structured
-	// metadata value and other label is still compared exactly. Fixtures
-	// carrying it are excluded from every parity coverage figure, like
-	// [ScopeExceptZeroBucket].
+	// metadata value and other label is still compared exactly. A fixture
+	// carrying it does not compare in full ([Parity.ComparesInFull]). It
+	// applies to the Loki oracle alone; runParity rejects it on any other.
 	ScopeExceptDetectedLevel = "except-detected-level"
 )
 

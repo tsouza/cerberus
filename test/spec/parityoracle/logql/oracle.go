@@ -279,9 +279,7 @@ type LogQuery struct {
 
 // EvaluateLogs runs the log query q against the real Loki engine over
 // streams and returns the answer's streams: each output label set with
-// the entries the engine answered under it, sorted by label set and then
-// by timestamp and line, so a comparison never depends on the engine's
-// internal ordering.
+// the entries the engine answered under it, in the engine's order.
 //
 // The output entries carry no structured metadata, because the
 // in-process querier discards it before the pipeline runs (see the
@@ -329,17 +327,8 @@ func fromLokiStreams(answer logqlmodel.Streams) ([]Stream, error) {
 		for _, e := range s.Entries {
 			entries = append(entries, Entry{TNanos: e.Timestamp.UnixNano(), Line: e.Line})
 		}
-		sort.SliceStable(entries, func(i, j int) bool {
-			if entries[i].TNanos != entries[j].TNanos {
-				return entries[i].TNanos < entries[j].TNanos
-			}
-			return entries[i].Line < entries[j].Line
-		})
 		out = append(out, Stream{Labels: lbls.Map(), Entries: entries})
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return labels.FromMap(out[i].Labels).String() < labels.FromMap(out[j].Labels).String()
-	})
 	return out, nil
 }
 
