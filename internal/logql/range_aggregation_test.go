@@ -377,15 +377,16 @@ func TestIsMatrixRangeWindowWalksNestedAggregation(t *testing.T) {
 	// (or a value-shape Project/Filter over one) surfaces `anchor_ts`;
 	// once an Aggregate is in the stack the wrap Project re-aliases
 	// the bucket to `TimeUnix` and `anchor_ts` is no longer in scope.
-	// An offset RangeWindow's anchor is re-anchored onto the request grid.
-	shifted := &chplan.RangeWindow{Func: "count_over_time", OuterRange: time.Hour, Offset: 5 * time.Minute}
+	// An offset RangeWindow's bucket is its TimestampColumn, the anchor
+	// re-anchored onto the request grid.
+	shifted := &chplan.RangeWindow{Func: "count_over_time", OuterRange: time.Hour, Offset: 5 * time.Minute, TimestampColumn: "Timestamp"}
 	for _, tc := range []struct {
 		name string
 		plan chplan.Node
 		want chplan.Expr
 	}{
 		{"RangeWindow", rw, &chplan.ColumnRef{Name: "anchor_ts"}},
-		{"Filter(RangeWindow offset)", &chplan.Filter{Input: shifted}, chplan.OffsetReanchoredAnchorExpr(5 * time.Minute)},
+		{"Filter(RangeWindow offset)", &chplan.Filter{Input: shifted}, &chplan.ColumnRef{Name: "Timestamp"}},
 		{"Aggregate(RangeWindow)", agg, &chplan.ColumnRef{Name: "TimeUnix"}},
 		{"Project(Aggregate(RangeWindow))", proj, &chplan.ColumnRef{Name: "TimeUnix"}},
 	} {

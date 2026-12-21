@@ -253,8 +253,9 @@ func TestProjectSamples_MatrixRangeWindowRefsAnchorTs(t *testing.T) {
 // TestProjectSamples_OffsetMatrixRangeWindowStampsRequestStep pins the
 // TimeUnix slot of an un-aggregated `offset` range aggregation. The
 // emitter's `anchor_ts` is the shifted window end t − offset; Loki
-// reports the sample at the request step t, so the slot re-anchors it.
-// Forwarding the bare `anchor_ts` stamped every sample `offset` early and
+// reports the sample at the request step t, so the slot reads the
+// re-anchored `anchor_ts + offset` the emitter projects under the
+// window's TimestampColumn. Forwarding the bare `anchor_ts` stamped every sample `offset` early and
 // the step-grid clip then dropped the steps before the request start.
 func TestProjectSamples_OffsetMatrixRangeWindowStampsRequestStep(t *testing.T) {
 	t.Parallel()
@@ -281,7 +282,7 @@ func TestProjectSamples_OffsetMatrixRangeWindowStampsRequestStep(t *testing.T) {
 		t.Fatal("ProjectSamples did not return a *chplan.Project")
 	}
 	tsSlot := proj.Projections[2]
-	if want := chplan.OffsetReanchoredAnchorExpr(offset); tsSlot.Alias != "TimeUnix" || !tsSlot.Expr.Equal(want) {
+	if want := (&chplan.ColumnRef{Name: s.TimestampColumn}); tsSlot.Alias != "TimeUnix" || !tsSlot.Expr.Equal(want) {
 		t.Errorf("ts slot: got %#v AS %s, want %#v AS TimeUnix", tsSlot.Expr, tsSlot.Alias, want)
 	}
 }

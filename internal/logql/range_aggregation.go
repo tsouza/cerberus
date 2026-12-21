@@ -711,8 +711,10 @@ func bottomsOutAtMatrixRangeWindow(plan chplan.Node) bool {
 //     (series, anchor) carrying `anchor_ts` as a plain column. The
 //     emitter keeps that anchor offset-SHIFTED — an `offset o` window
 //     evaluated for step t ends at t − o — while Loki reports the sample
-//     at t, so an offset window's anchor is re-anchored onto the request
-//     grid with [chplan.OffsetReanchoredAnchorExpr].
+//     at t. The emitter also projects the anchor re-anchored onto the
+//     request grid, `anchor_ts + o`, under the window's TimestampColumn,
+//     so an offset window's bucket reads that column rather than
+//     computing the sum a second time.
 //
 //   - Vector-aggregation matrix wrap → `TimeUnix`: the inner Aggregate
 //     groups by the re-anchored bucket `AS bucket_ts`, then
@@ -733,7 +735,7 @@ func matrixBucketExpr(plan chplan.Node) chplan.Expr {
 		return matrixBucketExpr(v.Input)
 	case *chplan.RangeWindow:
 		if v.Offset != 0 {
-			return chplan.OffsetReanchoredAnchorExpr(v.Offset)
+			return &chplan.ColumnRef{Name: v.TimestampColumn}
 		}
 	}
 	return &chplan.ColumnRef{Name: chplan.RangeWindowAnchorColumn}
