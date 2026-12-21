@@ -9,8 +9,9 @@ import "testing"
 // rather than for realism alone: a stream selector is almost all identifiers
 // and single-character punctuation, a pipeline is dominated by the
 // two-character operator scanners (`|=`, `|~`, `!=`, `=~`), and the metric
-// form adds the range, number and duration scanners. Between them every
-// branch of the loop's dispatch is executed except the error paths.
+// form adds the range, number and duration scanners and the look-ahead that
+// decides whether a function name opens a call. Between them every branch
+// of the lexer's dispatch is executed except the error paths.
 
 // benchQueries are the lexer benchmark inputs, named by the dispatch arms
 // each one drives.
@@ -25,14 +26,10 @@ func BenchmarkLex(b *testing.B) {
 		b.Run(name, func(b *testing.B) {
 			b.ReportAllocs()
 			b.SetBytes(int64(len(q)))
-			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
-				toks, err := lex(q)
-				if err != nil {
-					b.Fatalf("lex(%q): %v", q, err)
-				}
-				if len(toks) == 0 {
-					b.Fatalf("lex(%q) returned no tokens", q)
+			for b.Loop() {
+				toks := lex(q)
+				if last := toks[len(toks)-1]; last.kind != tkEOF {
+					b.Fatalf("lex(%q) ended with %v %q, want $end", q, last.kind, last.str)
 				}
 			}
 		})
