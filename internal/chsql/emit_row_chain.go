@@ -238,7 +238,9 @@ func (e *emitter) rowChainFrag(input chplan.Node) (Frag, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	sb.WithSchemaStrategies(e.strategies)
+	// The fused SELECT reads the table itself: its scope is the stored
+	// columns', whatever the Project reading it defines.
+	sb.WithSchemaStrategies(e.storedStrategies)
 	sb.env = e
 	sql, args, err := sb.subquerySQL()
 	if err != nil {
@@ -323,7 +325,7 @@ func (e *emitter) fusionExpandsPastBound(c rowChain) bool {
 	// it replaced by its expanded definition, capped just past bound.
 	var size func(expr chplan.Expr, project bool) int64
 	size = func(expr chplan.Expr, project bool) int64 {
-		b := &Builder{strategies: e.strategies, env: e}
+		b := &Builder{strategies: e.storedStrategies, env: e}
 		if project {
 			_ = b.Expr(projectedExpr(b, expr))
 		} else {
