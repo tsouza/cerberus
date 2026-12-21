@@ -1077,16 +1077,6 @@ const (
 	float64MinNormal = 0x1p-1022
 )
 
-// promSmallDeltaSubnormalTolerance is almost.Equal's absolute tolerance
-// near zero, epsilon * minNormal, as Go and ClickHouse compute it: the
-// Float64 product of the two Float64 constants. The exact product is
-// subnormal, so it rounds, and rounding the constant expression once would
-// not round the same.
-var promSmallDeltaSubnormalTolerance = func() float64 {
-	tolerance := float64(promSmallDeltaTolerance)
-	return tolerance * float64MinNormal
-}()
-
 // hqAlmostEqual renders Prometheus's almost.Equal(a, b, promSmallDeltaTolerance)
 // for two Float64 values: both NaN, or hqWithinTolerance. Equal values are
 // the caller's own test, ahead of this one. A ladder never carries the
@@ -1099,7 +1089,7 @@ func hqAlmostEqual(a, b func() Frag) Frag {
 
 // hqWithinTolerance renders almost.Equal's tolerance test past its NaN and
 // equality tests: when either value is zero or their magnitudes sum below
-// the smallest normal, a difference below promSmallDeltaSubnormalTolerance;
+// the smallest normal, a difference below tolerance * minNormal;
 // otherwise a difference below promSmallDeltaTolerance relative to the sum
 // of their magnitudes (capped at MaxFloat64). A NaN value fails it, so a
 // caller that has ruled NaN out reads almost.Equal as this test alone.
@@ -1109,7 +1099,10 @@ func hqWithinTolerance(a, b func() Frag) Frag {
 	diff := func() Frag { return abs(Paren(Sub(a(), b()))) }
 	tiny := Paren(Or(Eq(a(), InlineLit(0)), Eq(b(), InlineLit(0)), Lt(magnitude(), InlineLit(float64MinNormal))))
 	return If(tiny,
-		Lt(diff(), InlineLit(promSmallDeltaSubnormalTolerance)),
+		// ClickHouse's SQL parser refuses a subnormal literal such as the
+		// product's own 2.2253e-320, so the product is written as the
+		// expression Go and ClickHouse both evaluate in Float64.
+		Lt(diff(), Paren(Mul(InlineLit(promSmallDeltaTolerance), InlineLit(float64MinNormal)))),
 		Lt(Div(diff(), Call("least", magnitude(), InlineLit(math.MaxFloat64))), InlineLit(promSmallDeltaTolerance)))
 }
 
