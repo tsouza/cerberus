@@ -146,34 +146,14 @@ var parseErrorLexical = []string{
 	`rate({a="b"}[1m] foo | regexp "(")`,
 }
 
-// parseErrorIssueRows are the queries #4201 and #4556 report, pinned as
-// written so their columns are the ones the issues give.
-var parseErrorIssueRows = []string{
-	`{a="b"`,
-	`{a="b"} |=`,
-	`{a="b"} | json | x >`,
-	`rate({a="b"})`,
-	`sum(rate({a="b"}[5m])) by`,
-	`{a="b"} | foo`,
-	`count_over_time({a="b"}[5x])`,
-	`{a="b"} | x > -.5ms`,
-	`{a="b"} | x > -.5µs`,
-	`count_over_time({a="b"}[5m] offset -.5ms)`,
-	`count_over_time({a="b"}[5m] offset -.5h30m)`,
-	`{a="b"} | x > -0`,
-	`{a="b"} | x > -0e3`,
-	`{a="b"} | x > -0_1`,
-}
-
-// TestAGPLOracle_ParseErrorIssueRows pins cerberus's verdict on each of
-// parseErrorIssueRows to Loki's: accepted by both, or rejected by both with
-// the same message, line and column.
-func TestAGPLOracle_ParseErrorIssueRows(t *testing.T) {
-	for _, q := range parseErrorIssueRows {
-		t.Run(q, func(t *testing.T) {
-			want, _ := referenceParseError(q)
-			if got := parseErrorText(q); got != want {
-				t.Fatalf("divergence:\n loki: %q\n ours: %q", want, got)
+// TestAGPLOracle_ParseErrorCases pins each row of parseErrorCases to
+// Loki's verdict: Loki rejects the query with the row's message, line and
+// column.
+func TestAGPLOracle_ParseErrorCases(t *testing.T) {
+	for _, c := range parseErrorCases {
+		t.Run(c.query, func(t *testing.T) {
+			if got, _ := referenceParseError(c.query); got != c.wantErr {
+				t.Fatalf("loki: %q\n want: %q", got, c.wantErr)
 			}
 		})
 	}
@@ -253,8 +233,11 @@ func parseErrorCorpus() []string {
 	for _, q := range parseErrorLexical {
 		set[q] = true
 	}
-	for _, q := range parseErrorIssueRows {
-		set[q] = true
+	for _, c := range parseErrorCases {
+		set[c.query] = true
+	}
+	for _, c := range numberLiteralCases {
+		set[c.query] = true
 	}
 	for _, seed := range seeds {
 		for i := range len(seed) {

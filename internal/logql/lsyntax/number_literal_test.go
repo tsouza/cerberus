@@ -6,9 +6,8 @@ import "testing"
 // spelling: the parse error, or the parsed expression's String(). The
 // agpl_oracle build checks every row against Loki's own parser
 // (TestAGPLOracle_NumberLiterals): acceptance, the AST, String() except a
-// binary operation's parentheses, and the text of every error Loki's
-// scanner raises. A grammar error's wording is pinned here as cerberus
-// words it; aligning that with Loki is #4201.
+// binary operation's parentheses, and the text of every error, its line and
+// column included.
 var numberLiteralCases = []struct {
 	query, wantErr, wantString string
 }{
@@ -98,9 +97,28 @@ var numberLiteralCases = []struct {
 	{"{a=\"b\"} | x > 0X1_F", "", "{a=\"b\"} | x>0"},
 	{"{a=\"b\"} | x > 0x1.ap1", "", "{a=\"b\"} | x>3.25"},
 	{"{a=\"b\"} | x > 0xA.Bp-1", "", "{a=\"b\"} | x>5.34375"},
-	{"{a=\"b\"} | x > 0x1p1f", "parse error : syntax error: expected a label-filter operator after \"f\"", ""},
+	{"{a=\"b\"} | x > 0x1p1f", "parse error at line 1, col 21: syntax error: unexpected $end", ""},
 	{"{a=\"b\"} | x > 1e309", "", "{a=\"b\"} | x>+Inf"},
 	{"{a=\"b\"} | x > -1e309", "", "{a=\"b\"} | x>-Inf"},
+	// After a minus sign: a negative duration, from a radix point or with
+	// a non-ASCII unit too, a bare zero read as the duration 0s, and the
+	// number literals no duration starts.
+	{"{a=\"b\"} | x > -.5ms", "", "{a=\"b\"} | x>-500µs"},
+	{"{a=\"b\"} | x > -.5µs", "", "{a=\"b\"} | x>-500ns"},
+	{"{a=\"b\"} | x > -5µs", "", "{a=\"b\"} | x>-5µs"},
+	{"{a=\"b\"} | x > -.5m", "", "{a=\"b\"} | x>-30s"},
+	{"{a=\"b\"} | x > -0", "", "{a=\"b\"} | x>0s"},
+	{"{a=\"b\"} | x > -5", "", "{a=\"b\"} | x>-5"},
+	{"{a=\"b\"} | x > -0e3", "parse error at line 1, col 19: syntax error: unexpected $end", ""},
+	{"{a=\"b\"} | x > -0_1", "parse error at line 1, col 19: syntax error: unexpected $end", ""},
+	// Offsets, rendered as time.Duration renders them.
+	{"count_over_time({a=\"b\"}[5m] offset -.5m)", "", "count_over_time({a=\"b\"}[5m] offset -30s)"},
+	{"count_over_time({a=\"b\"}[5m] offset -.5ms)", "", "count_over_time({a=\"b\"}[5m] offset -500µs)"},
+	{"count_over_time({a=\"b\"}[5m] offset .5ms)", "", "count_over_time({a=\"b\"}[5m] offset 500µs)"},
+	{"count_over_time({a=\"b\"}[5m] offset -1us)", "", "count_over_time({a=\"b\"}[5m] offset -1µs)"},
+	{"count_over_time({a=\"b\"}[5m] offset -1h30m)", "", "count_over_time({a=\"b\"}[5m] offset -1h30m0s)"},
+	{"count_over_time({a=\"b\"}[5m] offset -.5h30m)", "", "count_over_time({a=\"b\"}[5m] offset -1h0m0s)"},
+	{"count_over_time({a=\"b\"}[5m] offset 1h)", "", "count_over_time({a=\"b\"}[5m] offset 1h0m0s)"},
 }
 
 func TestNumberLiterals(t *testing.T) {
