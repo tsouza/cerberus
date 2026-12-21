@@ -9,41 +9,30 @@ import (
 
 // linear_regression.go renders Prometheus's linearRegression
 // (promql/functions.go), the least-squares fit deriv and predict_linear
-// answer from, over the window_pairs array of a windowed-array emit. Every
-// floating-point operation is the reference's own, in its order, so the
-// slope and intercept are its values bit for bit:
-//
-//   - x is float64(sample.T - interceptTime) / 1e3: the whole milliseconds
-//     between the intercept time and the sample, in seconds;
-//   - n, Σx, Σy, Σxy and Σx² accumulate sample by sample in time order, each
-//     sum carrying its kahansum.Inc compensation, and each compensation is
-//     added to its sum once the window is consumed;
-//   - covXY = Σxy - Σx·Σy/n, varX = Σx² - Σx·Σx/n, slope = covXY/varX,
-//     intercept = Σy/n - slope·Σx/n;
-//   - a window whose every value equals its first answers slope 0 and that
-//     value as intercept, or NaN for both when the value is infinite.
-
-//
-// Each compensated sum is computed array-wise rather than as a sequential
-// fold. kahansum.Inc's running sum t = sum + inc never reads the
-// compensation, so the running sums are the prefix sums of the increments
-// in time order (arrayCumSum adds left to right, one rounding per step), and
-// the compensation is itself a running sum of the per-step rounding errors
-// ([compensatedSumFrag]).
+// answer from, over the window_pairs array of a windowed-array emit
+// ([linearRegressionFrag]), and predict_linear's step-grid form
+// ([promPredictLinearGridFrag]).
 
 // Lambda parameter names the regression binds.
 const (
-	regressionPairParam  = "p"
-	regressionXsParam    = "_lr_xs"
-	regressionYsParam    = "_lr_ys"
-	regressionFirstParam = "_lr_y0"
-	regressionIncsParam  = "_lr_inc"
-	regressionSumsParam  = "_lr_sum"
-	regressionPrevParam  = "_lr_prev"
-	regressionStepParam  = "_lr_step"
-	regressionTotalParam = "_lr_t"
-	regressionXParam     = "x"
-	regressionYParam     = "y"
+	regressionPairParam   = "p"
+	regressionXsParam     = "_lr_xs"
+	regressionYsParam     = "_lr_ys"
+	regressionFirstParam  = "_lr_y0"
+	regressionAccParam    = "_lr_acc"
+	regressionXParam      = "_lr_x"
+	regressionYParam      = "y"
+	regressionSampleParam = "_lr_y"
+	regressionStateParam  = "_lr_st"
+	regressionIncParam    = "_lr_w"
+	regressionSumsParam   = "_lr_s"
+	regressionCountParam  = "_lr_n"
+	regressionFlatParam   = "_lr_c"
+	regressionIncsParam   = "_lr_inc"
+	regressionRunParam    = "_lr_sum"
+	regressionPrevParam   = "_lr_prev"
+	regressionStepParam   = "_lr_step"
+	regressionTotalParam  = "_lr_t"
 )
 
 // millisPerSecondFloat divides whole milliseconds into Prometheus's
@@ -52,6 +41,22 @@ const millisPerSecondFloat = float64(millisPerSecond)
 
 // lastElement indexes an array's last element.
 const lastElement = -1
+
+// The 1-based positions of the regression's four compensated sums, in the
+// fold state and in the array of their totals: Σx, Σy, Σxy, Σx².
+const (
+	regressionSumX = iota + 1
+	regressionSumY
+	regressionSumXY
+	regressionSumX2
+	regressionSumCount = regressionSumX2
+)
+
+// Positions inside one sum's (running sum, compensation) fold state.
+const (
+	kahanSumPos          = 1
+	kahanCompensationPos = 2
+)
 
 // compensatedSumFrag renders the value Prometheus's linearRegression reads
 // for one of its sums once the window is consumed: sum + c, where sum and c
@@ -62,7 +67,7 @@ const lastElement = -1
 // kahansum.Inc resets c to 0 at an infinite sum and a sum that turns infinite
 // stays infinite or turns NaN.
 func compensatedSumFrag(incs Frag) Frag {
-	inc, sums := BareIdent(regressionIncsParam), func() Frag { return BareIdent(regressionSumsParam) }
+	inc, sums := BareIdent(regressionIncsParam), func() Frag { return BareIdent(regressionRunParam) }
 	last := func(arr Frag) Frag { return Subscript(arr, InlineLit(int64(lastElement))) }
 	prev, step, total := BareIdent(regressionPrevParam), BareIdent(regressionStepParam), BareIdent(regressionTotalParam)
 	sumLarger, incLarger := kahanErrorTerms(step, prev, total)
@@ -76,61 +81,93 @@ func compensatedSumFrag(incs Frag) Frag {
 		sums())
 	compensation := If(Call("isInfinite", last(sums())), zeroFloat64(), last(Call("arrayCumSum", errors)))
 	return bindFrag(regressionIncsParam, incs,
-		bindFrag(regressionSumsParam, Call("arrayCumSum", inc),
+		bindFrag(regressionRunParam, Call("arrayCumSum", inc),
 			Add(last(sums()), compensation)))
 }
 
-// linearRegressionFrag renders the (slope, intercept) tuple Prometheus's
-// linearRegression answers for the window_pairs array pairs, with the
-// intercept time interceptMillis (an Int64 of Unix milliseconds). pairs and
-// interceptMillis mint a fresh expression per call.
-func linearRegressionFrag(pairs, interceptMillis func() Frag) Frag {
-	pairTs := func() Frag { return Call("tupleElement", BareIdent(regressionPairParam), InlineLit(int64(1))) }
-	pairValue := Call("tupleElement", BareIdent(regressionPairParam), InlineLit(int64(2)))
+// linearRegressionFrag renders read(slope, intercept) over the (slope,
+// intercept) pair Prometheus's linearRegression answers for the
+// window_pairs array pairs, with the intercept time interceptMillis (an
+// Int64 of Unix milliseconds). Every floating-point operation is the
+// reference's own, in its order, so the slope and intercept are its values
+// bit for bit:
+//
+//   - x is float64(sample.T - interceptTime) / 1e3: the whole milliseconds
+//     between the intercept time and the sample, in seconds;
+//   - n, Σx, Σy, Σxy and Σx² accumulate sample by sample in time order, each
+//     sum carrying its kahansum.Inc compensation, and each compensation is
+//     added to its sum once the window is consumed;
+//   - covXY = Σxy - Σx·Σy/n, varX = Σx² - Σx·Σx/n, slope = covXY/varX,
+//     intercept = Σy/n - slope·Σx/n;
+//   - a window whose every value equals its first answers slope 0 and that
+//     value as intercept, or NaN for both when the value is infinite.
+//
+// The four sums are one arrayFold over the samples whose state is the four
+// (sum, compensation) pairs, each step one kahansum.Inc of x, y, x·y and x²
+// written once and mapped over the four pairs. The window's x and y arrays
+// and its first value are lambda arguments, not captures, and the sums and
+// the constant-value test are arguments of the lambda that reads them, so
+// no lambda copies an array per mapped element and read renders once.
+// pairs and interceptMillis mint a fresh expression per call.
+func linearRegressionFrag(pairs, interceptMillis func() Frag, read func(slope, intercept Frag) Frag) Frag {
+	ref := func(name string) Frag { return BareIdent(name) }
+	elem := func(tuple Frag, pos int) Frag { return Call("tupleElement", tuple, InlineLit(int64(pos))) }
 	xs := Call("arrayMap",
 		Lambda1(regressionPairParam, Div(
-			Call("toFloat64", Sub(ToUnixMillis(pairTs()), interceptMillis())),
+			Call("toFloat64", Sub(ToUnixMillis(elem(ref(regressionPairParam), 1)), interceptMillis())),
 			InlineLit(millisPerSecondFloat),
 		)),
 		pairs())
-	ys := Call("arrayMap", Lambda1(regressionPairParam, pairValue), pairs())
-	xsRef, ysRef := func() Frag { return BareIdent(regressionXsParam) }, func() Frag { return BareIdent(regressionYsParam) }
-	x, y := BareIdent(regressionXParam), BareIdent(regressionYParam)
-	xy := Call("arrayMap", func(b *Builder) { b.Lambda([]string{regressionXParam, regressionYParam}, Mul(x, y)) }, xsRef(), ysRef())
-	x2 := Call("arrayMap", Lambda1(regressionXParam, Mul(x, x)), xsRef())
+	ys := elem(pairs(), 2)
+	first := elem(Subscript(pairs(), InlineLit(int64(1))), 2)
 
-	const (
-		nParam     = "n"
-		sumXParam  = "sx"
-		sumYParam  = "sy"
-		sumXYParam = "sxy"
-		sumX2Param = "sx2"
-		slopeParam = "k"
-	)
-	n, sumX, sumY := BareIdent(nParam), BareIdent(sumXParam), BareIdent(sumYParam)
-	covXY := Paren(Sub(BareIdent(sumXYParam), Div(Mul(sumX, sumY), n)))
-	varX := Paren(Sub(BareIdent(sumX2Param), Div(Mul(sumX, sumX), n)))
-	intercept := Sub(Div(sumY, n), Div(Mul(BareIdent(slopeParam), sumX), n))
-	fitted := bindFrag(nParam, Call("toFloat64", Call("length", xsRef())),
-		bindFrag(sumXParam, compensatedSumFrag(xsRef()),
-			bindFrag(sumYParam, compensatedSumFrag(ysRef()),
-				bindFrag(sumXYParam, compensatedSumFrag(xy),
-					bindFrag(sumX2Param, compensatedSumFrag(x2),
-						bindFrag(slopeParam, Div(covXY, varX),
-							Tuple(BareIdent(slopeParam), intercept)))))))
+	// One sample's kahansum.Inc of the increment into one (sum,
+	// compensation) pair.
+	st, w := ref(regressionStateParam), ref(regressionIncParam)
+	sum, comp := elem(st, kahanSumPos), elem(st, kahanCompensationPos)
+	t := Paren(Add(sum, w))
+	sumLarger, incLarger := kahanErrorTerms(w, sum, t)
+	inc := Tuple(t, If(Call("isInfinite", t), zeroFloat64(),
+		Add(comp, If(Gte(Call("abs", sum), Call("abs", w)), sumLarger, incLarger))))
+	x, y := ref(regressionXParam), ref(regressionSampleParam)
+	step := Call("arrayMap", Lambda2(regressionStateParam, regressionIncParam, inc),
+		ref(regressionAccParam), Array(x, y, Mul(x, y), Mul(x, x)))
+	fold := Call("arrayFold",
+		func(b *Builder) {
+			b.Lambda([]string{regressionAccParam, regressionXParam, regressionSampleParam}, step)
+		},
+		ref(regressionXsParam), ref(regressionYsParam),
+		Call("arrayResize", Array(Tuple(zeroFloat64(), zeroFloat64())), InlineLit(int64(regressionSumCount))))
+	totals := Call("arrayMap", Lambda1(regressionStateParam, Add(sum, comp)), fold)
 
-	// The window's first value is bound before the constant-value test reads
-	// it, so the test's lambda captures one Float64 rather than the array.
-	first := func() Frag { return BareIdent(regressionFirstParam) }
-	constant := Call("arrayAll",
-		Lambda1(regressionYParam, Eq(BareIdent(regressionYParam), first())),
-		Call("arraySlice", ysRef(), InlineLit(int64(2))))
+	s := func(pos int) Frag { return Subscript(ref(regressionSumsParam), InlineLit(int64(pos))) }
+	n, sumX, sumY := ref(regressionCountParam), s(regressionSumX), s(regressionSumY)
+	covXY := Paren(Sub(s(regressionSumXY), Div(Mul(sumX, sumY), n)))
+	varX := Paren(Sub(s(regressionSumX2), Div(Mul(sumX, sumX), n)))
+	slope := Paren(Div(covXY, varX))
+	intercept := Paren(Sub(Div(sumY, n), Div(Mul(slope, sumX), n)))
+
+	// The window's first value is a lambda argument before the
+	// constant-value test reads it, so the test's lambda captures one
+	// Float64 rather than the array.
+	y0, flat := ref(regressionFirstParam), ref(regressionFlatParam)
 	nan := BareIdent("nan")
-	flat := If(Call("isInfinite", first()), Tuple(nan, nan), Tuple(zeroFloat64(), first()))
-	return bindFrag(regressionXsParam, xs,
-		bindFrag(regressionYsParam, ys,
-			bindFrag(regressionFirstParam, Subscript(ysRef(), InlineLit(int64(1))),
-				If(constant, flat, fitted))))
+	constant := Call("arrayAll",
+		Lambda1(regressionYParam, Eq(ref(regressionYParam), y0)),
+		Call("arraySlice", ref(regressionYsParam), InlineLit(int64(2))))
+	flatSlope := If(Call("isInfinite", y0), nan, zeroFloat64())
+	flatIntercept := If(Call("isInfinite", y0), nan, y0)
+	fit := func(b *Builder) {
+		b.Lambda([]string{regressionSumsParam, regressionCountParam, regressionFlatParam},
+			read(If(flat, flatSlope, slope), If(flat, flatIntercept, intercept)))
+	}
+	window := func(b *Builder) {
+		b.Lambda([]string{regressionXsParam, regressionYsParam, regressionFirstParam},
+			Subscript(Call("arrayMap", fit,
+				Array(totals), Array(Call("toFloat64", Call("length", ref(regressionXsParam)))), Array(constant)),
+				InlineLit(int64(1))))
+	}
+	return Subscript(Call("arrayMap", window, Array(xs), Array(ys), Array(first)), InlineLit(int64(1)))
 }
 
 // predictLinearForecastFrag renders Prometheus's funcPredictLinear over the
@@ -139,12 +176,10 @@ func linearRegressionFrag(pairs, interceptMillis func() Frag) Frag {
 // or NaN for a window of fewer than two samples. pairs and interceptMillis
 // mint a fresh expression per call.
 func predictLinearForecastFrag(pairs, interceptMillis func() Frag, horizon Frag) Frag {
-	fit := func() Frag { return linearRegressionFrag(pairs, interceptMillis) }
-	slope := Call("tupleElement", fit(), InlineLit(int64(1)))
-	intercept := Call("tupleElement", fit(), InlineLit(int64(2)))
+	forecast := func(slope, intercept Frag) Frag { return Add(intercept, Mul(slope, horizon)) }
 	return If(
 		Gt(Call("length", pairs()), InlineLit(int64(1))),
-		Add(intercept, Mul(slope, horizon)),
+		linearRegressionFrag(pairs, interceptMillis, forecast),
 		BareIdent("nan"),
 	)
 }

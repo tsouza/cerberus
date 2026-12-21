@@ -465,7 +465,9 @@ const nativeDerivSlopeUnitAlias = "f"
 // factor that source's nativeDerivSlopeUnitAlias column holds when it is one of
 // nativeDerivSlopeUnits, and failing the statement with
 // nativeDerivSlopeUnitError otherwise (NaN and the infinities included: none is
-// IN the list).
+// IN the list). The grid reads the factor at three places; as a scalar
+// subquery it is bound once on the outermost statement and read by name
+// ([sharedSubplans.scalarRef]).
 func checkedNativeDerivSlopeUnitFrag(source Frag) Frag {
 	units := make([]Frag, len(nativeDerivSlopeUnits))
 	for i, u := range nativeDerivSlopeUnits {
@@ -473,7 +475,7 @@ func checkedNativeDerivSlopeUnitFrag(source Frag) Frag {
 	}
 	factor := BareIdent(nativeDerivSlopeUnitAlias)
 	checked := Add(factor, Call("throwIf", NotIn(factor, units...), InlineLit(nativeDerivSlopeUnitError)))
-	return Subquery(NewQuery().From(source).Select(checked))
+	return ScalarSubquery(NewQuery().From(source).Select(checked))
 }
 
 // emitRangeWindowGridNative renders a chplan.RangeWindowGridNative — the
