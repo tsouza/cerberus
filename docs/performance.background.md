@@ -97,6 +97,62 @@ release's ClickHouse CPU) and the bare-selector range `histogram_quantile`
   does, against the full schema and its indexes, with one server start per
   leg.
 
+- **The gate fails against the merge base, and reports against the release.**
+  Measured against v1.25.0, `main` itself was judged regressed on about 420
+  to 470 shapes per ClickHouse line (runs 50469761382 and 50553680964,
+  median CPU change +111% to +211%), many of them costs accepted for answer
+  fixes. A gate failing on the release comparison would have failed every
+  pull request until the next release cut. Against the merge base a pull
+  request answers only for what it changes; the release comparison keeps
+  the accumulated cost in view, and the drift screen catches a run of
+  pull requests each under the bar. A third build costs about half again a
+  leg's time, which the legs' 35-minute budget holds.
+- **A noisy shape is judged against its own noise bar.** Its bootstrap
+  threshold understates how far its change moves from run to run: judged
+  against the threshold and the floor alone, 75 of the calibration runs'
+  shapes would be regressed or improved, in almost every report, so a
+  required gate would fail most pull requests on noise. Reporting every
+  noisy shape unstable instead would let a real regression on 50.7% of the
+  CPU observations through at any size. The noisy bar takes the largest of
+  the run's threshold scaled by the largest ratio the calibration saw (2.0),
+  and the shape's largest calibration change scaled by a margin. Neither
+  part is enough alone: the shape's largest change times any margin up to
+  2.5 still leaves 26 false positives when each run is judged by bars the
+  other 19 runs give, because a run whose own threshold flags the shape as
+  noisy can swing past everything that shape did before; the scaled
+  threshold alone leaves a shape whose noise the run underestimates. With
+  both, each run held out of the bars and the scale shows one false
+  positive at margins 1 to 1.5 and none from 2. Holding the run out is the
+  check that matters: in-sample, a shape's bar is never below its own
+  largest change, so any margin of at least 1 trivially shows no false
+  positive, and only a run the bars never saw shows what a pull request
+  will see. The price is the 822 CPU shape metrics that do not catch +50%
+  in nine of ten runs, which `latency-gate-power.md` names.
+- **An accepted cost needs the maintainer's second account.** Agents work
+  through the repository owner's token, so a label or a review from that
+  account proves nothing about who decided. A review from a second
+  account, whose credentials no agent holds, does. Binding the review to
+  the measured head by its `commit_id` rather than by time makes "after the
+  latest push" exact: a push changes the head, and no clock or commit date
+  an agent could set enters into it. Requiring the body to name each shape
+  keeps an approval of one cost from passing another, and storing nothing in
+  the tree keeps invariant 7: the acceptance lives in the review, the pull
+  request body and the release's Known costs, and the next release cut
+  makes the accepted cost the new baseline.
+- **Drift is screened as Apache Otava screens it.** MongoDB's move from
+  threshold alerts to E-Divisive change-point detection over the commit
+  history raised useful notifications from 1% to 67% (Daly et al., ICPE
+  2020), and Otava (formerly DataStax Hunter) replaced E-Divisive's
+  permutation test with Welch's t-test, which is deterministic and fast
+  enough for thousands of series per run. The series value is each shape's
+  change against the previous release, a paired measure that a slower or
+  faster runner moves for both builds alike, which an absolute CPU time is
+  not; a release cut changes that base, so the screen starts again from it.
+  The p-value a split needs is divided by the number of series, because one
+  screen tests thousands of them. The 20 calibration runs, read as a series,
+  show no step at all; a 12% step injected into one of their CPU series is
+  reported at the commit it was injected at.
+
 ## Why a nightly calibration takes several rounds on several runners
 
 A nightly ceiling used to be the max-of-5 of a single calibration run times the
