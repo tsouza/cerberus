@@ -179,10 +179,11 @@ func hqLet(bindings []hqBinding, body Frag) Frag {
 }
 
 // bind renders body, a kernel's answer over the prepared row, inside the
-// bindings every kernel shares, named on the helper set body is given: a
-// computed phi or computed fraction bounds, which may be scalar subqueries
-// a lambda body cannot hold (firstIndexWhere). With neither, body is
-// returned as it is.
+// bindings the interpolating kernels share, named on the helper set body is
+// given: a computed phi or computed fraction bounds, which may be scalar
+// subqueries a lambda body cannot hold (firstIndexWhere). With neither, body
+// is returned as it is. The native rank walk reads its phi inline instead
+// (emitHistogramQuantileRankWalkNative).
 func (p hqClassicPrepared) bind(h *chplan.HistogramQuantile, helpers hqClassicHelperColumns, body func(hqClassicHelperColumns) Frag) Frag {
 	var bindings []hqBinding
 	if h.PhiExpr != nil {

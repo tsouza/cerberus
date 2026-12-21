@@ -8,14 +8,20 @@ import (
 // prepared bucket array per input row. arrayReduce keeps histogram identity
 // intact without a second ARRAY JOIN / GROUP BY, and lets the native function
 // perform its own rank search instead of searching once before calling it.
+//
+// A phi expression is rendered inline rather than bound
+// (hqClassicPrepared.bind): it names the aggregate arrayReduce applies, an
+// argument ClickHouse requires to be a constant string, and a lambda
+// parameter is not a constant even when the value bound to it is. The
+// lowering selects this kernel only for a literal phi (LowerQuantileRankWalk),
+// so a phi expression reaches it only as a constant from a plan built
+// directly.
 func (e *emitter) emitHistogramQuantileRankWalkNative(h *chplan.HistogramQuantile, outputs []hqOutput) error {
 	prepared, resolved, helpers, err := e.classicLadderStages("HistogramQuantile", h)
 	if err != nil {
 		return err
 	}
-	value := prepared.bind(resolved, helpers, func(helpers hqClassicHelperColumns) Frag {
-		return histogramQuantileRankWalkNativeValueFrag(resolved, helpers)
-	})
+	value := histogramQuantileRankWalkNativeValueFrag(resolved, helpers)
 	return e.emitSelect(hqSelectOutputs(NewQuery().From(Subquery(prepared.query)), resolved, value, outputs))
 }
 
