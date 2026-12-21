@@ -1,0 +1,29 @@
+# One stream {job="j"}, one line every 10s from 00:00:00 to 00:39:50.
+# Loki evaluates `vector(N)` at every step of a range query: one `{}`
+# series carrying N per step, matched step by step as an operand.
+-- query.logql --
+vector(1)
+-- parity --
+oracle: loki
+endpoint: /api/v1/query_range
+scope: full
+-- start --
+2026-01-01T00:10:00Z
+-- end --
+2026-01-01T00:15:00Z
+-- step --
+1m
+-- seed --
+CREATE TABLE otel_logs (
+    Timestamp DateTime64(9),
+    Body String,
+    SeverityText LowCardinality(String) DEFAULT '',
+    SeverityNumber UInt8 DEFAULT 0,
+    ResourceAttributes Map(String, String),
+    LogAttributes Map(String, String)
+) ENGINE = Memory;
+INSERT INTO otel_logs (Timestamp, Body, ResourceAttributes)
+SELECT toDateTime64('2026-01-01 00:00:00', 9) + toIntervalSecond(number * 10), concat('n=', toString(number)), map('job', 'j')
+FROM numbers(240);
+-- expected_rows --
+[]
