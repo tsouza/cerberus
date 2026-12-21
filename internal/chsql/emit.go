@@ -466,6 +466,12 @@ type emitter struct {
 	// that never carried one) renders for the default schema.
 	strategies SchemaStrategies
 
+	// storedStrategies is the SchemaStrategies the emission was seeded
+	// with, for the stored columns. emitNode renders each node under the
+	// strategies of the scope it reads (scopeStrategies), derived from
+	// these, and sets strategies to them for the node's own SELECT.
+	storedStrategies SchemaStrategies
+
 	// mapCastFree holds the Map expressions of the plan this emission
 	// renders that render without the parsed-Map-type cast under
 	// SchemaStrategies.CanonicalMapTypeCast: their value reaches no
@@ -545,6 +551,7 @@ type emitter struct {
 // own and leaves it nil, exactly as before.
 func newEmitter(ctx context.Context) *emitter {
 	spansTable := spansTableFromCtx(ctx)
+	strategies := schemaStrategiesFromCtx(ctx)
 	return &emitter{
 		spansTable:             spansTable,
 		ctxSpansTable:          spansTable,
@@ -560,7 +567,8 @@ func newEmitter(ctx context.Context) *emitter {
 		rangeBucketGridNativeMaxDensityUnits: rangeBucketGridNativeMaxDensityUnitsFromCtx(ctx),
 
 		emittedSQLMaxBytes: maxEmittedSQLBytesFromCtx(ctx),
-		strategies:         schemaStrategiesFromCtx(ctx),
+		strategies:         strategies,
+		storedStrategies:   strategies,
 		cteSeq:             new(int),
 	}
 }
@@ -603,6 +611,7 @@ func (e *emitter) sub() *emitter {
 
 		emittedSQLMaxBytes: e.emittedSQLMaxBytes,
 		strategies:         e.strategies,
+		storedStrategies:   e.storedStrategies,
 		mapCastFree:        e.mapCastFree,
 		cteSeq:             e.cteSeq,
 		shared:             e.shared,
@@ -611,8 +620,17 @@ func (e *emitter) sub() *emitter {
 	}
 }
 
-// emitNode writes a `SELECT ...` statement for n into e.b.
+// emitNode writes a `SELECT ...` statement for n into e.b, under the
+// strategies of the scope n reads (scopeStrategies).
 func (e *emitter) emitNode(n chplan.Node) error {
+	enclosing := e.strategies
+	e.strategies = e.scopeStrategies(n)
+	defer func() { e.strategies = enclosing }()
+	return e.emitNodeInScope(n)
+}
+
+// emitNodeInScope is emitNode's dispatch, run under n's scope strategies.
+func (e *emitter) emitNodeInScope(n chplan.Node) error {
 	switch v := n.(type) {
 	case *chplan.Scan:
 		return e.emitScan(v)

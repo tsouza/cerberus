@@ -34,16 +34,26 @@ const judged = (verdict, change, pastBar = verdict === 'regressed' || verdict ==
 });
 const side = (over = {}) => ({ status: 200, refused: false, statements: 1, cpu_us: 1000, peak_bytes: 1048576, read_rows: 10, read_bytes: 100, wall_ms: 5, ...over });
 
-function shape(id, verdict, over = {}) {
+function comparison(verdict) {
   return {
-    id,
-    source: 'fixture',
     verdict,
     cpu: judged(verdict === 'unchanged' ? 'unchanged' : verdict, verdict === 'regressed' ? 1.5 : 0),
     memory: judged('unchanged', 0),
     base: side(),
-    head: side(),
     wall_change: 0,
+  };
+}
+
+// shape is a shape whose verdict against the release is verdict and whose
+// merge-base comparison is unchanged, unless over says otherwise.
+function shape(id, verdict, over = {}) {
+  return {
+    id,
+    source: 'fixture',
+    ...comparison(verdict),
+    head: side(),
+    merge_base: comparison('unchanged'),
+    fails: false,
     ...over,
   };
 }
@@ -91,7 +101,7 @@ test('the comment lists the changed shapes, worst first, and none of the unchang
   assert.ok(body.indexOf('promql/y') < body.indexOf('promql/x'));
   assert.ok(!body.includes('promql/z'));
   assert.match(body, /\+150\.0%/);
-  assert.match(body, /Report only/);
+  assert.match(body, /The gate fails on a shape the head regresses/);
 });
 
 test('a new refusal shows both answers instead of costs', () => {
@@ -179,7 +189,7 @@ test("the header renders the rule's committed values, not rounded ones", () => {
   assert.equal(rate(0.098), '9.8%');
   assert.equal(rate(0.0664), '6.64%');
   const body = renderComment([{ ...leg('26.3', []), rule: { floor: 0.098, unstable_cutoff: 0.0664 } }], 'u');
-  assert.match(body, /the 9\.8% floor; a threshold above 6\.64% is unstable/);
+  assert.match(body, /the 9\.8% floor; a shape whose threshold is above 6\.64% is noisy/);
 });
 
 test('a comment carrying the marker from another account is not edited', async () => {
@@ -233,4 +243,47 @@ test('an unmeasurable fixture is named with its reason', () => {
   ]);
   assert.deepEqual(reports[0].unmeasurable.map((u) => u.id), ['promql/bad']);
   assert.match(renderComment(reports, 'u'), /`promql\/bad` is unmeasurable \(range_step: invalid duration\)/);
+});
+
+test('the gate section lists the shapes that fail against the merge base, with the merge-base figures', () => {
+  const failingShape = shape('promql/slow', 'regressed', {
+    merge_base: { ...comparison('regressed'), base: side({ cpu_us: 4000 }) },
+    fails: true,
+  });
+  const reports = [leg('26.8', [failingShape, shape('promql/old', 'regressed')])];
+  const body = renderComment(reports, 'u');
+  const gate = body.slice(body.indexOf('### Against the merge base'), body.indexOf('### Against the previous release'));
+  assert.match(gate, /`promql\/slow`/);
+  assert.match(gate, /4\.00 ms → 1\.00 ms/);
+  assert.doesNotMatch(gate, /promql\/old/);
+  const release = body.slice(body.indexOf('### Against the previous release'));
+  assert.match(release, /promql\/old/);
+  assert.match(renderComment([leg('26.8', [shape('promql/old', 'regressed')])], 'u'), /No shape fails the gate/);
+});
+
+test('a report without merge-base comparisons still reads, its gate counts unjudged', () => {
+  const old = shape('promql/a', 'unchanged');
+  delete old.merge_base;
+  delete old.fails;
+  const dir = mkdtempSync(join(tmpdir(), 'latency-gate-report-'));
+  writeFileSync(join(dir, 'old.json'), JSON.stringify(leg('26.3', [old])));
+  const { reports, malformed } = readReports(dir);
+  assert.equal(malformed.length, 0);
+  assert.match(verdictCounts(reports, (s) => s.merge_base), /\| 26\.3 \(26\.3\.1\.1\) \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \| 1 \| 0 \|/);
+});
+
+test('joined reports read back keep the slices they hold, so no planned leg reads as missing', () => {
+  const plan = { include: [1, 2].flatMap((shard) => ['26.3', '26.8'].map((clickhouse) => ({ clickhouse, shard, shards: 2 }))) };
+  const joined = joinReports([
+    leg('26.3', [shape('a', 'unchanged')], 1),
+    leg('26.3', [shape('b', 'unchanged')], 2),
+    leg('26.8', [shape('a', 'unchanged')], 1),
+    leg('26.8', [shape('b', 'unchanged')], 2),
+  ]);
+  const dir = mkdtempSync(join(tmpdir(), 'latency-gate-report-'));
+  for (const r of joined) writeFileSync(join(dir, `latency-gate-report-${r.clickhouse}.json`), JSON.stringify(r));
+  const { reports } = readReports(dir);
+  assert.deepEqual(reports.map((r) => r.slices), [[1, 2], [1, 2]]);
+  assert.deepEqual(missingLegs(plan, reports), []);
+  assert.equal(reports[0].shapes.length, 2);
 });

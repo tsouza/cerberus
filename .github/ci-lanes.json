@@ -1725,14 +1725,15 @@
     },
     {
       "id": "latency-gate.latency-gate",
-      "description": "Report-only pre-merge latency gate: every executable test/spec fixture and the perf-nightly and perf-smoke sentinel shapes, run in interleaved pairs on the previous release and the head against real ClickHouse at the floor and the deployment line, each shape's ClickHouse CPU and peak memory judged by a bootstrap threshold and a calibrated floor.",
+      "description": "Pre-merge latency gate: every executable test/spec fixture and the perf-nightly and perf-smoke sentinel shapes, run in interleaved rounds on the previous release, the merge base and the head against real ClickHouse at the floor and the deployment line, each shape's ClickHouse CPU and peak memory judged by a bootstrap threshold, a calibrated floor and a per-shape noise bar; fails on a merge-base regression no accepted-cost review names, and screens main's series for slow drift.",
       "owner": {
         "workflow": ".github/workflows/latency-gate.yml",
         "jobs": [
           "latency-gate-plan",
           "latency-gate-build",
           "latency-gate-measure",
-          "latency-gate"
+          "latency-gate",
+          "latency-gate-drift"
         ],
         "producer_jobs": [
           "latency-gate-plan",
@@ -1745,7 +1746,7 @@
       "context": {
         "match": "exact",
         "name": "latency-gate",
-        "protected": false
+        "protected": true
       },
       "purpose": "performance",
       "layers": ["11"],
@@ -1756,6 +1757,8 @@
       "package_globs": [
         ".github/ci-lanes.json",
         ".github/scripts/latency-gate-*.mjs",
+        ".github/scripts/lib/change-point.mjs",
+        ".github/workflows/latency-gate-accept.yml",
         ".github/workflows/latency-gate.yml",
         "cmd/**",
         "internal/**",
@@ -1765,7 +1768,7 @@
       "substrate": "real-clickhouse",
       "risk_domains": ["performance"],
       "merge_posture": "always",
-      "main_posture": "never",
+      "main_posture": "always",
       "release_posture": "advisory",
       "determinism": "observational",
       "applicability": { "source": true, "artifact": false },
@@ -2447,6 +2450,10 @@
     },
 
     { "workflow": ".github/workflows/issue-label.yml", "reason": "labeling" },
+    {
+      "workflow": ".github/workflows/latency-gate-accept.yml",
+      "reason": "automation"
+    },
     {
       "workflow": ".github/workflows/merge-queue-requeue.yml",
       "reason": "automation"

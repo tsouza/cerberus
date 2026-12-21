@@ -85,11 +85,10 @@ func TestRangeWindowGapFunctionsEmit(t *testing.T) {
 			name: "deriv",
 			fn:   "deriv",
 			wantSubstrs: []string{
-				// Slope (tupleElement index 1) of Prometheus's
-				// linearRegression over the window's
-				// (seconds-from-first-sample, value) pairs, its sums
-				// Kahan-compensated over running prefix sums.
-				"arrayCumSum(",
+				// Slope of Prometheus's linearRegression over the
+				// window's (seconds-from-first-sample, value) pairs, its
+				// four Kahan-compensated sums one fold over the samples.
+				"arrayFold(",
 				", 1)",
 				// Uses `window_pairs` directly (the pairs-path emitter)
 				// so the per-sample timestamps are available for the

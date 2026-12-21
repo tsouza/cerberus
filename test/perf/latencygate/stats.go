@@ -36,13 +36,19 @@ const (
 	VerdictUnjudged = "unjudged"
 )
 
-// Rule is the decision rule's calibrated part: a change counts only above
-// both the shape's bootstrap threshold and Floor, and a shape whose
-// threshold exceeds UnstableCutoff is reported unstable instead of judged.
-// Both are relative changes (0.1 is 10%).
+// Rule is the decision rule's calibrated part, all relative changes (0.1 is
+// 10%). A metric whose bootstrap threshold is within UnstableCutoff is quiet:
+// its change counts above both the threshold and Floor. A metric whose
+// threshold passes UnstableCutoff is noisy: its change counts only above its
+// noisy bar, the largest of the threshold scaled by NoisyThresholdScale (a
+// multiplier, not a change), Floor, and the shape's own noise bar
+// (NoiseBars), and short of it the metric is unstable.
 type Rule struct {
 	Floor          float64 `json:"floor"`
 	UnstableCutoff float64 `json:"unstable_cutoff"`
+	// NoisyThresholdScale is how many times its own threshold a noisy
+	// metric's change has to pass, on the log scale.
+	NoisyThresholdScale float64 `json:"noisy_threshold_scale"`
 }
 
 // Judgment is one metric of one shape: the medians of the timed runs on
@@ -56,19 +62,23 @@ type Judgment struct {
 	// Threshold is exp(t) - 1 for the bootstrap threshold t on the log
 	// scale.
 	Threshold float64 `json:"threshold"`
-	Verdict   string  `json:"verdict"`
+	// Bar is the change the metric had to pass, either way, to be judged
+	// regressed or improved: the larger of the threshold and the floor for
+	// a quiet metric, the noisy bar for a noisy one.
+	Bar     float64 `json:"bar"`
+	Verdict string  `json:"verdict"`
 	// PastBar is whether the change, either way, passes both the threshold
-	// and the rule's floor. It is set for an unstable metric too, whose
-	// verdict does not say so: the report lists an unstable shape that moved
-	// past both, so a large change on a noisy shape is in front of the
-	// reader.
+	// and the rule's floor. An unstable metric can be past them and still
+	// inside its noisy bar: the report lists such a shape, so a large
+	// change on a noisy shape is in front of the reader.
 	PastBar bool `json:"past_bar"`
 }
 
 // Judge reads one metric's timed pairs. base[i] and head[i] are the i-th
 // pair's two measurements; seed fixes the bootstrap's resampling so the same
-// pairs always give the same threshold.
-func Judge(base, head []float64, seed string, rule Rule) Judgment {
+// pairs always give the same threshold. noiseBar is the shape's own noise
+// bar for the metric (NoiseBars.For), 0 when it has none.
+func Judge(base, head []float64, seed string, rule Rule, noiseBar float64) Judgment {
 	if len(base) != len(head) || len(base) == 0 {
 		panic(fmt.Sprintf("latencygate.Judge: %d base and %d head measurements are not a set of pairs", len(base), len(head)))
 	}
@@ -88,30 +98,37 @@ func Judge(base, head []float64, seed string, rule Rule) Judgment {
 	threshold := bootstrapThreshold(logRatios, change, seed)
 	j.Change = math.Expm1(change)
 	j.Threshold = math.Expm1(threshold)
-	j.Verdict = rule.verdict(change, threshold)
-	j.PastBar = rule.pastBar(change, threshold)
+	return rule.judge(j, change, threshold, noiseBar)
+}
+
+// judge sets j's bar, verdict and past-bar flag from its change and threshold
+// on the log scale and the shape's noise bar (relative).
+func (r Rule) judge(j Judgment, change, threshold, noiseBar float64) Judgment {
+	bar, noisy := r.bar(threshold, noiseBar)
+	j.Bar = math.Expm1(bar)
+	j.PastBar = math.Abs(change) > max(threshold, math.Log1p(r.Floor))
+	switch {
+	case math.Abs(change) > bar && change > 0:
+		j.Verdict = VerdictRegressed
+	case math.Abs(change) > bar:
+		j.Verdict = VerdictImproved
+	case noisy:
+		j.Verdict = VerdictUnstable
+	default:
+		j.Verdict = VerdictUnchanged
+	}
 	return j
 }
 
-// verdict applies the rule to a change and its threshold, both on the log
-// scale.
-func (r Rule) verdict(change, threshold float64) string {
-	switch {
-	case threshold > math.Log1p(r.UnstableCutoff):
-		return VerdictUnstable
-	case !r.pastBar(change, threshold):
-		return VerdictUnchanged
-	case change > 0:
-		return VerdictRegressed
-	default:
-		return VerdictImproved
+// bar is the change, on the log scale, a metric with threshold (log scale)
+// and the shape's noise bar (relative) has to pass either way, and whether
+// the metric is noisy.
+func (r Rule) bar(threshold, noiseBar float64) (bar float64, noisy bool) {
+	floor := math.Log1p(r.Floor)
+	if threshold <= math.Log1p(r.UnstableCutoff) {
+		return max(threshold, floor), false
 	}
-}
-
-// pastBar reports whether a change passes its bar, the larger of its
-// threshold and the floor, either way; both on the log scale.
-func (r Rule) pastBar(change, threshold float64) bool {
-	return math.Abs(change) > max(threshold, math.Log1p(r.Floor))
+	return max(threshold, r.NoisyThresholdScale*threshold, floor, math.Log1p(noiseBar)), true
 }
 
 // bootstrapThreshold is the bootstrapQuantile quantile of |median| over
@@ -201,9 +218,29 @@ func median(xs []float64) float64 {
 //	memory, of the judged observations   97.5%  99.2%  99.5%  99.9%
 //
 // Memory is caught almost always because most of its judged observations
-// show no change at all. A shape past the cut-off is not judged at any size,
-// and 50.7% of the CPU observations are (2.6% of the memory ones): a CPU
-// regression on those shapes is reported unstable, not regressed. `go run
+// show no change at all.
+//
+// A metric past the cut-off is noisy, 50.7% of the CPU observations and 2.6%
+// of the memory ones, and its change counts only past its noisy bar: the
+// larger of NoisyThresholdScale times its own threshold, the floor, and the
+// shape's noise bar (NoiseBars, noise_bars.json). Its own threshold alone
+// does not hold it: judged against the threshold and the floor alone, 75 of
+// the calibration shapes would be regressed or improved. NoisyThresholdScale is the largest ratio, on the log scale, of a
+// noisy observation's change to its own threshold (2.0, NoisyScale). The
+// noise bars are each shape's largest change across the runs, on the log
+// scale, times a margin of 2 (DeriveMargin): judged by the scale and the bars
+// of the other 19 runs, each run shows one false positive at margins 1, 1.25
+// and 1.5, and none from 2 up. Under both, the calibration runs judge no shape
+// regressed or improved, and the share of every shape metric caught under a
+// regression added to it, quiet or noisy, is:
+//
+//	regression   10%    12%    15%    20%    50%
+//	CPU          26.4%  46.3%  52.3%  60.3%  81.8%
+//	memory       94.9%  97.0%  97.8%  98.7%  99.6%
+//
+// docs/latency-gate-power.md names, per shape, the regression caught in nine
+// of ten calibration runs, and the 845 of 6,348 shape metrics (822 of them
+// CPU) that do not catch +50% that way. `go run
 // ./test/perf/latencygate/calibrate -target 0.1 <the runs' latency-gate-reports>`
 // reproduces every number here.
-var GateRule = Rule{Floor: 0.098, UnstableCutoff: 0.0664}
+var GateRule = Rule{Floor: 0.098, UnstableCutoff: 0.0664, NoisyThresholdScale: 2}

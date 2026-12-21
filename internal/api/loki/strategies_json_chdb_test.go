@@ -34,13 +34,33 @@ import (
 // jsonStrategiesLogsTable is the JSON-typed logs table this file seeds.
 const jsonStrategiesLogsTable = "strategies_json_logs"
 
+// mapStrategiesLogsTable is the Map-typed twin of jsonStrategiesLogsTable,
+// seeded with the same rows.
+const mapStrategiesLogsTable = "strategies_map_logs"
+
 // newJSONStrategiesLogsServer seeds jsonStrategiesLogsTable with two api
 // lines and one web line at base, base+1ms, base+2ms, and serves a handler
 // whose cell resolves ResourceAttributes to JSON.
 func newJSONStrategiesLogsServer(t *testing.T, base time.Time) *httptest.Server {
 	t.Helper()
+	return newStrategiesLogsServer(t, base, jsonStrategiesLogsTable, chsql.AttrStrategyJSON)
+}
+
+// newStrategiesLogsServer seeds table with newJSONStrategiesLogsServer's
+// rows, its ResourceAttributes stored as the strategy says, and serves a
+// handler whose cell resolves ResourceAttributes to that strategy.
+func newStrategiesLogsServer(t *testing.T, base time.Time, table string, strategy chsql.AttrStrategy) *httptest.Server {
+	t.Helper()
 	const dt64Layout = "2006-01-02 15:04:05.000000000"
 	ts := func(i int) string { return base.Add(time.Duration(i) * time.Millisecond).Format(dt64Layout) }
+	attrsType, attrs := "Map(String, String)", func(job, svc string) string {
+		return fmt.Sprintf("map('job', '%s', 'service.name', '%s')", job, svc)
+	}
+	if strategy == chsql.AttrStrategyJSON {
+		attrsType, attrs = "JSON", func(job, svc string) string {
+			return fmt.Sprintf(`'{"job":"%s","service.name":"%s"}'`, job, svc)
+		}
+	}
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, fmt.Sprintf(`CREATE TABLE %[1]s (
     Timestamp DateTime64(9),
@@ -48,18 +68,18 @@ func newJSONStrategiesLogsServer(t *testing.T, base time.Time) *httptest.Server 
     SeverityText String,
     SeverityNumber UInt8,
     LogAttributes Map(String, String),
-    ResourceAttributes JSON
+    ResourceAttributes %[2]s
 ) ENGINE = Memory;
 INSERT INTO %[1]s (Timestamp, Body, LogAttributes, ResourceAttributes) VALUES
-    (toDateTime64('%[2]s', 9), 'api-1', map(), '{"job":"api","service.name":"svc-a"}'),
-    (toDateTime64('%[3]s', 9), 'web-1', map(), '{"job":"web","service.name":"svc-b"}'),
-    (toDateTime64('%[4]s', 9), 'api-2', map(), '{"job":"api","service.name":"svc-a"}');`,
-		jsonStrategiesLogsTable, ts(0), ts(1), ts(2)))
+    (toDateTime64('%[3]s', 9), 'api-1', map(), %[6]s),
+    (toDateTime64('%[4]s', 9), 'web-1', map(), %[7]s),
+    (toDateTime64('%[5]s', 9), 'api-2', map(), %[6]s);`,
+		table, attrsType, ts(0), ts(1), ts(2), attrs("api", "svc-a"), attrs("web", "svc-b")))
 	s := schema.DefaultOTelLogs()
-	s.LogsTable = jsonStrategiesLogsTable
+	s.LogsTable = table
 	h := New(c, s, nil)
 	h.Strategies = chsql.NewSchemaStrategiesCell(chsql.ResolvedSchemaStrategies{Logs: chsql.SchemaStrategies{
-		Attrs: chsql.AttrStrategies{s.ResourceAttributesColumn: chsql.AttrStrategyJSON},
+		Attrs: chsql.AttrStrategies{s.ResourceAttributesColumn: strategy},
 	}})
 	mux := http.NewServeMux()
 	h.Mount(mux)
@@ -219,6 +239,76 @@ func TestQueryRange_ChDB_JSONResourceAttributesRangeAggregation(t *testing.T) {
 			}
 			if fmt.Sprint(got) != fmt.Sprint(tc.want) {
 				t.Fatalf("matrix = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestQueryRange_ChDB_JSONResourceAttributesGroupedRangeAggregation pins
+// that a vector aggregation grouping a range aggregation answers over a
+// JSON-typed ResourceAttributes the series it answers over a Map-typed one
+// holding the same rows. Above the range aggregation's per-row stage,
+// ResourceAttributes names the stream's computed label map, a
+// Map(String, String), so the grouping keys read it as a Map whatever type
+// the stored column has.
+func TestQueryRange_ChDB_JSONResourceAttributesGroupedRangeAggregation(t *testing.T) {
+	base := time.Date(2026, 5, 14, 12, 0, 0, 0, time.UTC)
+	queries := []string{
+		`sum by (job) (count_over_time({job="api"} | logfmt [1m]))`,
+		`sum by (service_name) (rate({job="api"}[1m]))`,
+		`sum by (job) (count_over_time({job="api"}[1m]))`,
+		`sum by (detected_level) (count_over_time({job="api"}[1m]))`,
+		`sum by (n) (count_over_time({job="api"} | regexp "api-(?P<n>\\d)" [1m]))`,
+	}
+	answer := func(t *testing.T, srv *httptest.Server, query string) string {
+		t.Helper()
+		resp, err := http.Get(srv.URL + "/loki/api/v1/query_range?" + url.Values{
+			"query": {query},
+			"start": {strconv.FormatInt(base.Add(-time.Minute).UnixNano(), 10)},
+			"end":   {strconv.FormatInt(base.Add(time.Minute).UnixNano(), 10)},
+			"step":  {"60"},
+		}.Encode())
+		if err != nil {
+			t.Fatalf("GET: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("read body: %v", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d: %s", resp.StatusCode, body)
+		}
+		var out struct {
+			Data struct {
+				Result []struct {
+					Metric map[string]string `json:"metric"`
+					Values [][]any           `json:"values"`
+				} `json:"result"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatalf("decode %s: %v", body, err)
+		}
+		if len(out.Data.Result) == 0 {
+			t.Fatalf("empty matrix: %s", body)
+		}
+		got := map[string][][]any{}
+		for _, r := range out.Data.Result {
+			got[fmt.Sprint(r.Metric)] = r.Values
+		}
+		return fmt.Sprint(got)
+	}
+	want := map[string]string{}
+	mapSrv := newStrategiesLogsServer(t, base, mapStrategiesLogsTable, chsql.AttrStrategyMap)
+	for _, q := range queries {
+		want[q] = answer(t, mapSrv, q)
+	}
+	jsonSrv := newJSONStrategiesLogsServer(t, base)
+	for _, q := range queries {
+		t.Run(q, func(t *testing.T) {
+			if got := answer(t, jsonSrv, q); got != want[q] {
+				t.Fatalf("JSON-typed matrix = %s, want the Map-typed %s", got, want[q])
 			}
 		})
 	}

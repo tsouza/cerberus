@@ -48,7 +48,7 @@ func TestLower_PredictLinear_OK(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Emit: %v", err)
 	}
-	if !strings.Contains(sql, "arrayCumSum(") {
+	if !strings.Contains(sql, "arrayFold(") {
 		t.Fatalf("emitted SQL does not contain the linearRegression compensated sums:\n%s", sql)
 	}
 }
@@ -145,7 +145,7 @@ func TestLower_PredictLinear_ComputedHorizon(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Emit: %v", err)
 	}
-	if !strings.Contains(sql, "arrayCumSum(") {
+	if !strings.Contains(sql, "arrayFold(") {
 		t.Fatalf("emitted SQL missing the linearRegression fold:\n%s", sql)
 	}
 }

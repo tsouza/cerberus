@@ -128,7 +128,7 @@ jobs:
 
       - uses: ./.github/actions/setup-go
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457  # v2.90.19
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
         with:
           tool: just@1.46.0
       - name: test
@@ -165,7 +165,7 @@ jobs:
         with:
           also-warm: test/oracle/go.mod
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457  # v2.90.19
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
         with:
           tool: just@1.46.0
       - name: build + type-check the tagged lanes
@@ -744,15 +744,19 @@ jobs:
       - name: perf-nightly-step-summary self-test
         run: node .github/scripts/run-node-tests.mjs .github/scripts/perf-nightly-step-summary.test.mjs
 
-      # The latency gate's plan, build and report steps and perf-nightly's
-      # measure_ref switch run only in their own lanes (a dispatch, or the
-      # report-only gate whose verdicts no check reads), so their suites run
-      # here, on the pull request that edits them.
+      # The latency gate's plan, build, report, verdict, re-run and drift
+      # steps and perf-nightly's measure_ref switch run only in their own
+      # lanes (the gate's own workflow, a review, a push to main, a
+      # dispatch), so their suites run here, on the pull request that edits
+      # them, before the gate they implement judges it.
       - name: latency-gate and perf-nightly measure_ref self-tests
         run: |
           node .github/scripts/run-node-tests.mjs .github/scripts/latency-gate-plan.test.mjs
           node .github/scripts/run-node-tests.mjs .github/scripts/latency-gate-build.test.mjs
           node .github/scripts/run-node-tests.mjs .github/scripts/latency-gate-report.test.mjs
+          node .github/scripts/run-node-tests.mjs .github/scripts/latency-gate-verdict.test.mjs
+          node .github/scripts/run-node-tests.mjs .github/scripts/latency-gate-rerun.test.mjs
+          node .github/scripts/run-node-tests.mjs .github/scripts/latency-gate-drift.test.mjs
           node .github/scripts/run-node-tests.mjs .github/scripts/perf-nightly-measure-ref.test.mjs
 
   # `forbid-skip` is the GA test-discipline gate. The maintainer's
@@ -823,7 +827,7 @@ jobs:
       # script; the suite pins the rendering and the verdict truth table.
       - name: Self-test the docs-only filter
         run: node .github/scripts/run-node-tests.mjs .github/scripts/docs-only-filter.test.mjs
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457  # v2.90.19
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
         with:
           tool: just@1.46.0
       # The four steps below are cerberus issue #3436's merge fence: the
@@ -1842,7 +1846,7 @@ jobs:
       # code (a renumbered field, a dropped case) changes the wire format
       # without failing any round-trip test, since marshal and unmarshal come
       # from the same file.
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457  # v2.90.19
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
         with:
           tool: just@1.46.0
       - name: Install the pinned Go formatters
