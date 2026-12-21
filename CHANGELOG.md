@@ -68,6 +68,12 @@ All notable changes to cerberus will be documented in this file. The format roug
 
 ### Known costs
 
+- **TraceQL metrics over a structural relation or the nested-set numbering, and the `rootName` lookup, still cost more than v1.25.0 on small windows (#4980); accepted by the maintainer on 2026-12-21, with the Tempo-exact answers kept and the rooted climb's CPU tracked in #4960.** A positive `>` or `<` now keeps its spans by set membership rather than a parallel hash join, which brings the structural metrics shapes from about 9 times v1.25.0's peak memory down to about 1.2 times. What remains is the work the exact answers need: finding a parent or root that starts before the window, reading the window widened by the maximum trace duration, and testing roots for a `child_of` link. Latency-gate medians against v1.25.0 on 26.3 and 26.8:
+  - `metrics_window_structural_parent_before_input_span`: about +40% CPU and +20–27% peak memory. v1.25.0 never found the parent before the window and answered 0.
+  - `metrics_window_structural_child_before_start`: about +5% CPU and +17–20% peak memory.
+  - `metrics_window_nested_set_*`, `metrics_window_structural_descendant_before_start` and `metrics_window_root_name_span_operand`: +12–25% CPU and +9–12% peak memory.
+  - At production scale (8M spans, a one-hour window, 26.8), the search `{ } > { }` uses 64% more CPU than v1.25.0 (411 against 251 ms), with less peak memory (22.0 against 40.8 MiB).
+
 - **`compare()` computes its top-N values, totals and zero-filled grid in ClickHouse, which costs more than v1.25.0 on some small windows (#4944); accepted by the maintainer on 2026-12-19.** v1.25.0 returned every value's raw counts and cerberus picked the top N, summed the totals and filled the grid itself; ClickHouse now does that work, through one more aggregation level. The answers are unchanged. Latency-gate medians against v1.25.0, as ClickHouse CPU µs and peak memory:
   - `trace_scoped_value_compare_root_name_eq_name`: 32,536 → 37,882 µs (+16.6%) and 3.16 → 3.61 MiB (+14.0%) on 26.3; 40,613 → 48,542 µs (+18.8%) and 3.05 → 3.47 MiB (+14.0%) on 26.8.
   - `metrics_compare` and `metrics_compare_window` stay within the gate's noise: +3–7% CPU and under +1% memory on both versions.
