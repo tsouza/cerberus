@@ -587,7 +587,7 @@ func filterScanQuery(f *chplan.Filter, scan *chplan.Scan, strategies SchemaStrat
 	if len(conjuncts) > maxNestedLogicalOperands {
 		conjuncts = distinctExprs(conjuncts, newExprKeys())
 	}
-	conjuncts = orderedConjuncts(conjuncts, shape)
+	conjuncts = orderedConjuncts(withSortKeyPrunes(conjuncts, shape), shape)
 
 	var prewhereExprs, whereExprs []chplan.Expr
 	// A time-shifted or time-bounded scan reads a subquery, which takes
