@@ -4,6 +4,7 @@ package spec
 
 import (
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 )
@@ -40,9 +41,7 @@ func TestCompareLogStreams(t *testing.T) {
 		out := make([][]any, 0, len(rows))
 		for _, r := range rows {
 			lbls := map[string]any{"detected_level": "unknown"}
-			for k, v := range r[1].(map[string]any) {
-				lbls[k] = v
-			}
+			maps.Copy(lbls, r[1].(map[string]any))
 			out = append(out, []any{r[0], lbls, r[2], r[3]})
 		}
 		return out
