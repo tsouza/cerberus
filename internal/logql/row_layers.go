@@ -205,7 +205,9 @@ func sortedNames(dst []string, set map[string]bool) []string {
 //
 // A filter conjunct that reads no layer is folded into the stream scan's
 // own filter when [foldScanConjuncts] finds it reads no column for more
-// rows there; any other keeps its place in the pipeline's order. The
+// rows there; any other keeps its place in the pipeline's order. Each
+// value's presence check of a constant key of a table map reads the map's
+// keys subcolumn ([presenceFromKeys]). The
 // layers are pure per-row values, so where an AND of predicates over the
 // same row runs does not change which rows survive, only which columns
 // ClickHouse reads for them.

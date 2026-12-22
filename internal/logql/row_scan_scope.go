@@ -53,6 +53,10 @@ const maxScanScopeExpansion = 3
 // over the table. maps names the table's map columns, and consumer the
 // projections of the Project sealed over the stack.
 //
+// Before the walk, the layers nothing reads are dropped
+// ([rowLayers.dropUnread]) and each value's presence check of a constant
+// key of a table map reads the map's keys subcolumn ([presenceFromKeys]).
+//
 // Walking the stack from the bottom:
 //
 //   - a filter conjunct that reads no layer is folded into the stream
@@ -90,7 +94,8 @@ const maxScanScopeExpansion = 3
 //     source; otherwise the level stays in its place;
 //   - a moved layer that reads another value goes back to its place
 //     unless a moved filter reads it;
-//   - a read through a constant key of a table map column that a layer or
+//   - a read through a constant key of a table map column — of the key's
+//     value, or of its presence from the keys subcolumn — that a layer or
 //     a filter conjunct left above makes is defined in the scope, and the
 //     read above reads that column ([rowLayers.liftKeys]), unless the stage
 //     reads the map as a whole.
