@@ -141,7 +141,7 @@ func (r *rowLayers) gatherAtScan(maps []string, inWhereOrder bool, consumer ...c
 	}
 	slices.Reverse(items)
 	items = r.dropUnread(items, consumer)
-	valuesPresenceFromKeys(base, items, maps, consumer)
+	valuesPresenceFromKeys(base, items, maps, consumer, nil)
 
 	reads := stageMapReads(maps, consumer, items)
 	values := r.values(maps)
@@ -203,8 +203,10 @@ func (r *rowLayers) dropUnread(items []chplan.Node, consumer []chplan.Projection
 // each layer among items, a stack over base, and each projection of
 // consumer. A map column one of these, a filter among items or the filter
 // of base still reads as a whole keeps its checks: the scan reads that map
-// whole anyway, and its keys subcolumn would be read a second time.
-func valuesPresenceFromKeys(base chplan.Node, items []chplan.Node, maps []string, consumer []chplan.Projection) {
+// whole anyway, and its keys subcolumn would be read a second time. The
+// filters of resolved, whose checks stand for a key of a stage's own map,
+// are rewritten like values.
+func valuesPresenceFromKeys(base chplan.Node, items []chplan.Node, maps []string, consumer []chplan.Projection, resolved map[*chplan.Filter]bool) {
 	var values []*chplan.Expr
 	reads := stageMaps{maps: maps}
 	if scan, ok := base.(*chplan.Filter); ok {
@@ -215,6 +217,10 @@ func valuesPresenceFromKeys(base chplan.Node, items []chplan.Node, maps []string
 		case *chplan.Project:
 			values = append(values, &n.Projections[0].Expr)
 		case *chplan.Filter:
+			if resolved[n] {
+				values = append(values, &n.Predicate)
+				continue
+			}
 			reads.noteWhole(n.Predicate)
 		}
 	}

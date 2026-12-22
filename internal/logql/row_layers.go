@@ -192,7 +192,10 @@ func sortedNames(dst []string, set map[string]bool) []string {
 // limit wraps nothing. It must be called before [rowLayers.seal], on a
 // stack whose layers still hold their value alone.
 //
-// A layer stays below the limit when a filter reads it, directly or
+// A filter that reads one key of a map a stage defines reads what the stage
+// computes for that key ([rowLayers.resolveFilterKeys]), so the map itself
+// is computed only for the rows returned. A layer stays below the limit when
+// a filter reads it, directly or
 // through another layer that stays; every other layer moves above it, in
 // its original order, so a value only the consumer reads is computed for
 // the rows the limit lets through and not for every row the filters keep.
@@ -220,6 +223,7 @@ func (r *rowLayers) hoist(maps []string, order *chplan.OrderBy, limit *chplan.Li
 		base = inputOf(base)
 	}
 	slices.Reverse(items)
+	resolved := r.resolveFilterKeys(items, r.values(maps).defs)
 
 	needed := map[string]bool{}
 	stays := map[*chplan.Project]bool{}
@@ -239,7 +243,7 @@ func (r *rowLayers) hoist(maps []string, order *chplan.OrderBy, limit *chplan.Li
 		p, isLayer := n.(*chplan.Project)
 		return isLayer && !stays[p]
 	})
-	valuesPresenceFromKeys(base, below, maps, nil)
+	valuesPresenceFromKeys(base, below, maps, nil, resolved)
 
 	base, kept := foldScanConjuncts(base, items, r.values(maps))
 	node := base
