@@ -17,8 +17,8 @@ name: latency-gate
 # The comparison with the release is reported; the comparison with the merge
 # base decides the gate. latency-gate-verdict.mjs fails a pull request on a
 # shape the head regresses, charges new work for or refuses anew against the
-# merge base, unless an approving review from the PERF_ACCEPT_REVIEWER
-# account names it, and on any shape the run left unmeasured. A push to main
+# merge base, unless the pull request carries the `perf-accepted` label and
+# its body names the shape, and on any shape the run left unmeasured. A push to main
 # records its verdicts without failing, and latency-gate-drift screens main's
 # series for slow drift.
 #
@@ -272,7 +272,6 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           REPO: ${{ github.repository }}
           GITHUB_TOKEN: ${{ github.token }}
-          ACCEPT_REVIEWER: ${{ vars.PERF_ACCEPT_REVIEWER }}
         run: node .github/scripts/latency-gate-verdict.mjs
 
   # Adds this main commit's numbers to the series the previous main run left
