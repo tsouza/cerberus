@@ -92,8 +92,8 @@ SELECT `Body` AS `Line`, mapConcat(`ResourceAttributes`, mapFilter((k, v) -> (v 
 [64] string = "tier"
 [65] string = "gold"
 -- parity_exempt --
-reason: log-query-answer
-detail: log query `{service_name="clickhouse", tier="gold"}` answers with log lines: the reference returns logqlmodel.Streams and cerberus the log rows (line, labels, timestamp, structured metadata) its lowering projects, which have no element-wise correspondence
+reason: structured-metadata-unobservable
+detail: seed populates LogAttributes, which upstream's in-process querier discards before the pipeline runs, so the log query would be answered over different data on the two sides
 -- args_optimized --
 [0] string = ""
 [1] string = "detected_level"

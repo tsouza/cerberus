@@ -128,9 +128,10 @@ Project [FnIf(FnArrayHas(FnArrayMap(__json_member -> FnTupleElement(__json_membe
       Project [Body, LogAttributes, ResourceAttributes, Timestamp, FnMultiIf((LogAttributes["detected_level"] != ""), LogAttributes["detected_level"], (LogAttributes["level"] != ""), LogAttributes["level"], (LogAttributes["log.level"] != ""), LogAttributes["log.level"], (LogAttributes["severity"] != ""), LogAttributes["severity"], (LogAttributes["severity_text"] != ""), LogAttributes["severity_text"], FnMultiIf((SeverityText != ""), SeverityText, FnMultiIf((SeverityNumber <= 0), "", (SeverityNumber <= 4), "trace", (SeverityNumber <= 8), "debug", (SeverityNumber <= 12), "info", (SeverityNumber <= 16), "warn", (SeverityNumber <= 20), "error", (SeverityNumber <= 24), "fatal", ""))) AS _logql_level_source]
         Filter predicate=(ResourceAttributes["job"] = "api")
           Scan(otel_logs)
--- parity_exempt --
-reason: log-query-answer
-detail: log query `{job="api"} | unpack` answers with log lines: the reference returns logqlmodel.Streams and cerberus the log rows (line, labels, timestamp, structured metadata) its lowering projects, which have no element-wise correspondence
+-- parity --
+oracle: loki
+endpoint: /api/v1/query_range
+scope: except-detected-level
 -- args_optimized --
 [0] int64 = 1
 [1] int64 = 2

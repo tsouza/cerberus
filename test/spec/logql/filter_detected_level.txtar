@@ -95,8 +95,8 @@ Project [Body AS Line, FnMapMerge(ResourceAttributes, FnMapFilter((k, v) -> (v !
         Filter predicate=(ResourceAttributes["job"] = "api")
           Scan(otel_logs)
 -- parity_exempt --
-reason: log-query-answer
-detail: log query `{job="api"} | detected_level="error"` answers with log lines: the reference returns logqlmodel.Streams and cerberus the log rows (line, labels, timestamp, structured metadata) its lowering projects, which have no element-wise correspondence
+reason: structured-metadata-unobservable
+detail: seed populates SeverityText, which upstream's in-process querier discards before the pipeline runs, so the log query would be answered over different data on the two sides
 -- args_optimized --
 [0] string = ""
 [1] string = "detected_level"

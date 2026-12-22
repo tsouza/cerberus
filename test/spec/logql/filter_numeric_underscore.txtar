@@ -117,9 +117,10 @@ INSERT INTO otel_logs (Body) VALUES
 [94] string = "status"
 [95] string = "status"
 [96] float64 = 1000
--- parity_exempt --
-reason: log-query-answer
-detail: log query `{job="api"} | logfmt | status > 1_000` answers with log lines: the reference returns logqlmodel.Streams and cerberus the log rows (line, labels, timestamp, structured metadata) its lowering projects, which have no element-wise correspondence
+-- parity --
+oracle: loki
+endpoint: /api/v1/query_range
+scope: except-detected-level
 -- args_optimized --
 [0] string = ""
 [1] string = "detected_level"

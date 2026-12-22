@@ -153,8 +153,8 @@ SELECT `Body` AS `Line`, mapConcat(`_logql_labels_0`, mapFilter((k, v) -> (v != 
   [{"a": {"b": "nested"}, "a_b": "top", "msg": "top-wins"}, {"a_b": "top", "detected_level": "unknown", "job": "api", "msg": "top-wins"}, "1970-01-01T00:00:00Z", {}]
 ]
 -- parity_exempt --
-reason: log-query-answer
-detail: log query `{job="api"} | json | a_b="top"` answers with log lines: the reference returns logqlmodel.Streams and cerberus the log rows (line, labels, timestamp, structured metadata) its lowering projects, which have no element-wise correspondence
+reason: open-defect
+detail: `| json | a_b="top"` keeps the last of the two colliding a_b keys where the reference keeps the first, so the two answer different lines; #5013
 -- args_optimized --
 [0] string = ""
 [1] string = "detected_level"

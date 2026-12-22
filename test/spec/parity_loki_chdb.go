@@ -35,9 +35,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tsouza/cerberus/internal/logql/lsyntax"
 	oracle "github.com/tsouza/cerberus/test/spec/parityoracle/logql"
@@ -66,32 +68,24 @@ const (
 )
 
 // evaluateLokiParity answers q with the real upstream Loki engine over
-// the rows the seed actually landed in chDB.
+// the rows the seed actually landed in chDB: samples for a metric query,
+// streams for a log query.
 func evaluateLokiParity(
 	t *testing.T, db *sql.DB, c *Case, q parityQuery,
-) ([]referenceSample, error) {
+) (lokiReference, error) {
 	t.Helper()
 
-	// Whether the query is a LOG query is decided by the upstream parser
-	// before the seed is read: a log query's answer (lines, not samples)
-	// can never be compared here whatever the seed holds, and that
-	// query-level fact must not be pre-empted by a seed-shape refusal —
-	// a log fixture's seed need not carry what the reference reads.
+	// Whether the query is a LOG query is decided by the upstream parser,
+	// the same classification the engine makes when it picks which answer
+	// shape to build.
 	isLog, err := oracle.IsLogQuery(q.Expr)
 	if err != nil {
-		return nil, parityRefusal(refusalReferenceRejectedQuery, fmt.Errorf("fixture %s: %w", c.Name, err))
-	}
-	if isLog {
-		return nil, parityRefusal(refusalLogStreamAnswer, fmt.Errorf(
-			"fixture %s: the upstream parser classifies %q as a log query (syntax.LogSelectorExpr), whose "+
-				"answer is a set of log lines with no element-wise correspondence to a fixture's "+
-				"`expected_rows:` projection; enrol metric queries only", c.Name, q.Expr,
-		))
+		return lokiReference{}, parityRefusal(refusalReferenceRejectedQuery, fmt.Errorf("fixture %s: %w", c.Name, err))
 	}
 
 	streams, err := readSeededStreams(db)
 	if err != nil {
-		return nil, err
+		return lokiReference{}, err
 	}
 	if len(streams) == 0 {
 		// A query that reads a stream selector and seeds zero streams for
@@ -107,14 +101,19 @@ func evaluateLokiParity(
 		// must not be able to manufacture liveness for a stale exemption.
 		reads, rerr := logqlExprReadsStreams(q.Expr)
 		if rerr != nil {
-			return nil, fmt.Errorf("fixture %s: %w", c.Name, rerr)
+			return lokiReference{}, fmt.Errorf("fixture %s: %w", c.Name, rerr)
 		}
 		if reads {
-			return nil, parityRefusal(refusalEmptySeedForSelector, fmt.Errorf(
+			return lokiReference{}, parityRefusal(refusalEmptySeedForSelector, fmt.Errorf(
 				"fixture %s: seed produced no readable streams, so the reference engine would "+
 					"trivially agree with any answer", c.Name,
 			))
 		}
+	}
+
+	if isLog {
+		ref, err := evaluateLokiLogParity(t, c, streams, q.Expr)
+		return lokiReference{streams: ref, logQuery: true}, err
 	}
 
 	got, err := oracle.Evaluate(t, streams, oracle.Query{
@@ -124,28 +123,82 @@ func evaluateLokiParity(
 		Step:  q.Step,
 	})
 	if err != nil {
-		// ErrReferenceEvaluation (the real Loki engine's own Exec failing on
-		// a well-formed query) and ErrLogStreamShape (a log query answering
-		// with lines, not samples) are both upstream telling us no
-		// comparable answer exists for this seed and query — that IS the
-		// obstacle a `parity_exempt:` fixture claims, so it counts as
-		// refusal evidence the exemption remains live, not a broken
-		// checker. Any other Evaluate error (e.g. a query-construction
-		// failure) stays unclassified and fails the liveness check loudly.
-		if errors.Is(err, oracle.ErrReferenceEvaluation) {
-			return nil, parityRefusal(refusalReferenceEvaluation, err)
-		}
-		if errors.Is(err, oracle.ErrLogStreamShape) {
-			return nil, parityRefusal(refusalLogStreamAnswer, err)
-		}
-		return nil, err
+		return lokiReference{}, classifyLokiEvaluationError(err)
 	}
 
 	out := make([]referenceSample, 0, len(got))
 	for _, r := range got {
 		out = append(out, referenceSample{Labels: r.Labels, TMillis: r.TMillis, Value: r.Value})
 	}
+	return lokiReference{samples: out}, nil
+}
+
+// evaluateLokiLogParity answers the log query expr over streams, reading
+// the window the fixture's lowering read.
+//
+// A fixture with `start:` and `end:` is lowered over the half-open window
+// [start, end), the window Loki's querier applies to a log query. One with
+// neither is lowered with no time bound at all, so the reference reads
+// every seeded entry: its window runs from the earliest seeded entry to
+// just past the latest.
+func evaluateLokiLogParity(t *testing.T, c *Case, streams []oracle.Stream, expr string) ([]referenceStream, error) {
+	t.Helper()
+
+	start, end, _, err := c.WindowSections()
+	if err != nil {
+		return nil, fmt.Errorf("fixture %s: %w", c.Name, err)
+	}
+	switch {
+	case start.IsZero() && end.IsZero():
+		start, end = seededEntrySpan(streams)
+	case start.IsZero() || end.IsZero():
+		return nil, fmt.Errorf("fixture %s: %w", c.Name, errNoLogWindow)
+	}
+
+	got, err := oracle.EvaluateLogs(t, streams, oracle.LogQuery{Expr: expr, Start: start, End: end})
+	if err != nil {
+		return nil, classifyLokiEvaluationError(err)
+	}
+	out := make([]referenceStream, 0, len(got))
+	for _, s := range got {
+		entries := make([]referenceEntry, 0, len(s.Entries))
+		for _, e := range s.Entries {
+			entries = append(entries, referenceEntry{TNanos: e.TNanos, Line: e.Line, Metadata: map[string]string{}})
+		}
+		out = append(out, referenceStream{Labels: s.Labels, Entries: entries})
+	}
 	return out, nil
+}
+
+// errNoLogWindow is returned for a log fixture that declares only one end
+// of its window: the lowering reads such a window as unbounded on the
+// missing side, which no half-open reference window can express.
+var errNoLogWindow = errors.New("a log fixture declares both `start:` and `end:` or neither")
+
+// seededEntrySpan is the smallest half-open window holding every entry of
+// streams, which holds at least one entry.
+func seededEntrySpan(streams []oracle.Stream) (start, end time.Time) {
+	first, last := int64(math.MaxInt64), int64(math.MinInt64)
+	for _, s := range streams {
+		for _, e := range s.Entries {
+			first, last = min(first, e.TNanos), max(last, e.TNanos)
+		}
+	}
+	return time.Unix(0, first).UTC(), time.Unix(0, last+1).UTC()
+}
+
+// classifyLokiEvaluationError names the refusal an evaluation error proves.
+// ErrReferenceEvaluation (the real Loki engine's own Exec failing on a
+// well-formed query) is upstream telling us no comparable answer exists for
+// this seed and query — that IS the obstacle a `parity_exempt:` fixture
+// claims, so it counts as refusal evidence the exemption remains live, not a
+// broken checker. Any other evaluation error (a query-construction failure,
+// say) stays unclassified and fails the liveness check loudly.
+func classifyLokiEvaluationError(err error) error {
+	if errors.Is(err, oracle.ErrReferenceEvaluation) {
+		return parityRefusal(refusalReferenceEvaluation, err)
+	}
+	return err
 }
 
 // readSeededStreams reads the seeded rows back OUT of chDB and groups
@@ -174,7 +227,7 @@ func readSeededStreams(db *sql.DB) ([]oracle.Stream, error) {
 	// The Map column round-trips through toJSONString because chdb-go's
 	// native Map scan panics inside parquet-go (see roundtrip.go).
 	projection := []string{
-		"toUnixTimestamp64Milli(`" + colTimestamp + "`)",
+		"toUnixTimestamp64Nano(`" + colTimestamp + "`)",
 		"`" + colBody + "`",
 		"toJSONString(`" + colResourceAttributes + "`)",
 	}
@@ -198,10 +251,10 @@ func readSeededStreams(db *sql.DB) ([]oracle.Stream, error) {
 
 	byKey := map[string]*oracle.Stream{}
 	for rows.Next() {
-		var tsMillis int64
+		var tsNanos int64
 		var body, attrsJSON string
 		opaqueVals := make([]string, len(opaque))
-		dest := []any{&tsMillis, &body, &attrsJSON}
+		dest := []any{&tsNanos, &body, &attrsJSON}
 		for i := range opaqueVals {
 			dest = append(dest, &opaqueVals[i])
 		}
@@ -224,7 +277,7 @@ func readSeededStreams(db *sql.DB) ([]oracle.Stream, error) {
 			s = &oracle.Stream{Labels: lbls}
 			byKey[key] = s
 		}
-		s.Entries = append(s.Entries, oracle.Entry{TMillis: tsMillis, Line: body})
+		s.Entries = append(s.Entries, oracle.Entry{TNanos: tsNanos, Line: body})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read seeded rows back: %w", err)

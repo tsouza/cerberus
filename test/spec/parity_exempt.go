@@ -40,22 +40,28 @@
 // A `reason: <anything>` line would be indistinguishable from the
 // allow-list invariant 7 forbids: any excuse, once typed, would silently
 // satisfy the corpus-completeness gate. Restricting `reason` to a small,
-// closed set of STRUCTURAL claims — never "not gotten to yet", never
-// "flaky", never a fixture-specific excuse — keeps the escape hatch
-// auditable: TestParityExemptVocabulariesAreClosed pins the set, and
-// widening it is a reviewed source-line change, not a per-fixture opt-out.
+// closed set of claims — never "flaky", never a fixture-specific excuse —
+// keeps the escape hatch auditable: TestParityExemptVocabulariesAreClosed
+// pins the set, and widening it is a reviewed source-line change, not a
+// per-fixture opt-out. Every reason but one is STRUCTURAL, a claim about
+// what the reference can be shown. The exception, [ReasonOpenDefect], names
+// a cerberus bug and must cite the issue that owns its fix.
 // `detail:` carries the free-text, fixture-specific explanation a reviewer
-// needs, but it participates in no vocabulary check beyond "non-empty" —
-// the STRUCTURAL claim a reason must prove is carried entirely by
-// `reason:`.
+// needs; it is checked for being non-empty, and for an open-defect
+// exemption for carrying that citation.
 package spec
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
 )
+
+// issueCitation matches a GitHub issue reference, the citation a
+// [ReasonOpenDefect] exemption's detail must carry.
+var issueCitation = regexp.MustCompile(`#[0-9]+\b`)
 
 // SectionParityExempt is the TXTAR section name a fixture carries to
 // declare, instead of enrolling, why it cannot be compared against a
@@ -176,36 +182,31 @@ const (
 	// ENROLLED, and passes because the rate family deduplicates.
 	ReasonDuplicateTimestampSeed = "duplicate-timestamp-seed"
 
-	// ReasonLogQueryAnswer covers a LogQL fixture whose query is a LOG
-	// query rather than a metric one. The reference returns
-	// [logqlmodel.Streams], a set of log LINES grouped by stream, while
-	// cerberus's round trip returns one row per line — (Line,
-	// Attributes, TimeUnix, Metadata) — and the parity comparator
-	// matches samples, element by element.
+	// ReasonOpenDefect covers a fixture whose answer differs from the
+	// reference because of a cerberus defect an OPEN GitHub issue tracks.
+	// The `detail:` must cite that issue as `#<number>`; LoadParityExempt
+	// checks that a citation is there, not that the issue is open, so
+	// review owns that half.
 	//
-	// test/spec/parityoracle/logql's flatten REFUSES the
-	// [logqlmodel.Streams] case by name, and its doc comment states the
-	// rule as "enrol metric queries only". Comparing a log query takes a
-	// comparator that groups the round trip's rows into streams by
-	// label set (issue #4295).
+	// It is kept live by an actual disagreement — any disagreement, not
+	// only the one the cited issue describes, so a second defect in the
+	// same fixture stays hidden behind it until the first is fixed. Once
+	// the cited defect is the fixture's only difference and is fixed, the
+	// comparison agrees, or for a log query differs by the synthesised
+	// `detected_level` label alone; [exemptionVerdict] reports both as a
+	// stale exemption, the second naming [ScopeExceptDetectedLevel] to
+	// enrol under.
 	//
-	// Membership is decided by the UPSTREAM parser, not by inspecting
-	// the emitted SQL: syntax.ParseExpr returns a syntax.SampleExpr for
-	// a metric query and a syntax.LogSelectorExpr for a log one, and
-	// that is the same classification the reference engine itself makes
-	// when it picks which answer shape to build.
-	//
-	// This is NOT a reason to reach for when a metric fixture merely
-	// happens to be hard to compare. A metric query whose seed is too
-	// thin, or whose lowering emits a projection the comparator cannot
-	// read, is an ordinary corpus or harness deficiency to fix at the
-	// source — it stays undeclared until it is fixed, rather than
-	// borrowing this reason.
-	ReasonLogQueryAnswer = "log-query-answer"
+	// This is NOT a reason for a structural obstacle — an answer the
+	// reference cannot produce, a shape the comparator cannot read. Those
+	// have their own reasons, each proven by the refusal that names the
+	// obstacle. This one names a bug to fix, and the issue it cites is
+	// where that fix is owned.
+	ReasonOpenDefect = "open-defect"
 
-	// ReasonStructuredMetadataUnobservable covers a LogQL metric fixture
-	// whose answer depends on data upstream's in-process querier never
-	// puts in front of its engine.
+	// ReasonStructuredMetadataUnobservable covers a LogQL fixture whose
+	// answer depends on data upstream's in-process querier never puts in
+	// front of its engine.
 	//
 	// [logql.NewMockQuerier] is that querier, and its processStream /
 	// processSeries helpers call the pipeline with `labels.EmptyLabels()`
@@ -226,8 +227,17 @@ const (
 	// in-process querier does not run, so the label cannot appear on the
 	// reference side at any value — not even as absent-meaning-unknown.
 	//
-	// A subset comparison over the remaining columns is deliberately not
-	// offered. It would run, pass, and prove nothing about the axis it
+	// In a METRIC answer the label is part of series identity: setting it
+	// aside can merge two of cerberus's series into one whose value no
+	// reference series holds, so the detected_level face stays this
+	// reason there. A LOG query's entries carry no value to merge, so a
+	// log answer that differs by that label alone is not in this class:
+	// the log-stream comparator sets the label aside only when it is the
+	// whole difference, and the fixture enrols with
+	// [ScopeExceptDetectedLevel], every other axis compared.
+	//
+	// A quiet subset comparison over the remaining columns is deliberately
+	// not offered. It would run, pass, and prove nothing about the axis it
 	// dropped, which is the hollow green the whole parity layer exists
 	// to eliminate.
 	ReasonStructuredMetadataUnobservable = "structured-metadata-unobservable"
@@ -468,15 +478,15 @@ const (
 
 // parityExemptReasons is the single source of truth for the `reason`
 // key's closed vocabulary. `detail` is deliberately absent from this
-// list: it is free text, checked only for non-emptiness by
-// LoadParityExempt.
+// list: it is free text, which LoadParityExempt checks for being non-empty
+// and, under [ReasonOpenDefect], for an issue citation.
 var parityExemptReasons = []string{
 	ReasonNondeterministicSelection,
 	ReasonNoComparableOracle,
 	ReasonRejectionOnly,
 	ReasonVacuousEmptyInput,
 	ReasonDuplicateTimestampSeed,
-	ReasonLogQueryAnswer,
+	ReasonOpenDefect,
 	ReasonStructuredMetadataUnobservable,
 	ReasonReferenceShardedPathOnly,
 	ReasonReferenceFetchLayer,
@@ -570,6 +580,12 @@ func LoadParityExempt(c *Case) (*ParityExempt, bool, error) {
 		if _, present := got[key]; !present {
 			return nil, false, fmt.Errorf("%s section: missing required key %q", SectionParityExempt, key)
 		}
+	}
+	if got["reason"] == ReasonOpenDefect && !issueCitation.MatchString(got["detail"]) {
+		return nil, false, fmt.Errorf(
+			"%s section: reason %q requires a `detail:` citing the open issue that tracks the "+
+				"defect as #<number>, got %q", SectionParityExempt, ReasonOpenDefect, got["detail"],
+		)
 	}
 
 	return &ParityExempt{Reason: got["reason"], Detail: got["detail"]}, true, nil

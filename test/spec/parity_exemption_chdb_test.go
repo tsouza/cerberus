@@ -95,7 +95,7 @@ func TestParityExemptReasonsAllHaveEvidence(t *testing.T) {
 	for _, class := range []refusalClass{
 		refusalNoRoundTrip, refusalNonSampleProjection, refusalConflictingDuplicateTimestamp,
 		refusalEmptySeedForSelector, refusalOrderSensitiveReference, refusalReferenceEvaluation,
-		refusalLogStreamAnswer, refusalSeedNotStreams, refusalOpaqueColumn, refusalNarrowingSection,
+		refusalSynthesizedDetectedLevel, refusalSeedNotStreams, refusalOpaqueColumn, refusalNarrowingSection,
 		refusalEmptySpanSeed, refusalSeedWithoutSpanIdentity, refusalDuplicateSpanIdentity,
 		refusalReferenceRejectedQuery, refusalUnrepresentableSpan, refusalNonSpanProjection,
 	} {
@@ -106,6 +106,13 @@ func TestParityExemptReasonsAllHaveEvidence(t *testing.T) {
 			// row), not an obstacle any reason names.
 			if claimed[class] {
 				t.Errorf("refusal %q is a fixture deficiency and must prove no reason", class)
+			}
+		case refusalSynthesizedDetectedLevel:
+			// A log answer differing only by the synthesised label is
+			// compared under `scope: except-detected-level`, so it
+			// enrols rather than keeping any exemption live.
+			if claimed[class] {
+				t.Errorf("refusal %q names a scope to enrol under and must prove no reason", class)
 			}
 		default:
 			if !claimed[class] {

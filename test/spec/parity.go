@@ -63,10 +63,10 @@
 // An unknown key or value is an error, never a silent skip: a typo must
 // fail loudly rather than quietly un-enrol a fixture from its oracle.
 //
-// `scope` exists for one narrow, real case and is deliberately hard to
-// abuse — see [ScopeExceptZeroBucket]. It is NOT a tolerance knob and
-// carries no numeric field; a fixture is either compared in full or has
-// one named, machine-checked axis excluded.
+// `scope` exists for two narrow, real cases and is deliberately hard to
+// abuse — see [ScopeExceptZeroBucket] and [ScopeExceptDetectedLevel]. It
+// is NOT a tolerance knob and carries no numeric field; a fixture is either
+// compared in full or has one named, machine-checked axis excluded.
 package spec
 
 import (
@@ -135,6 +135,24 @@ const (
 	// Fixtures carrying this scope are excluded from every parity coverage
 	// figure, so the limitation cannot disappear into a headline number.
 	ScopeExceptZeroBucket = "except-zero-bucket"
+	// ScopeExceptDetectedLevel excludes the `detected_level` label from a
+	// LogQL LOG query's stream identity.
+	//
+	// This is not a tolerance either. Cerberus synthesises the label on
+	// every log row from the row's severity; Loki produces it at
+	// ingestion, in a level-discovery step the in-process querier never
+	// runs, so the reference answers every stream without it, at any
+	// value. Comparing that axis would compare cerberus against an engine
+	// that cannot hold the label at all.
+	//
+	// The comparator (parity_logstream_chdb.go's compareLogStreams) checks
+	// the scope in both directions: it is accepted only on a log query
+	// whose reference carries no `detected_level`, whose every row does,
+	// and whose answer differs in full; every line, timestamp, structured
+	// metadata value and other label is still compared exactly. A fixture
+	// carrying it does not compare in full ([Parity.ComparesInFull]). It
+	// applies to the Loki oracle alone; runParity rejects it on any other.
+	ScopeExceptDetectedLevel = "except-detected-level"
 )
 
 // ParityEval is the evaluation window a TIME-SERIES oracle needs: the
@@ -182,7 +200,7 @@ func (p *Parity) ComparesInFull() bool { return p.Scope == ScopeFull }
 var parityVocabularies = map[string][]string{
 	"oracle":   {OraclePrometheus, OracleLoki, OracleTempo},
 	"endpoint": {EndpointInstant, EndpointRange, EndpointSearch},
-	"scope":    {ScopeFull, ScopeExceptZeroBucket},
+	"scope":    {ScopeFull, ScopeExceptZeroBucket, ScopeExceptDetectedLevel},
 }
 
 // ParityKeys returns the required keys, sorted. Exported for the contract
