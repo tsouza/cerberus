@@ -1,0 +1,21 @@
+-- query.logql --
+sum(count_over_time({job="api"} | json | a_b="top" [10m]))
+-- seed --
+CREATE TABLE otel_logs (
+    Timestamp DateTime64(9),
+    Body String,
+    SeverityText LowCardinality(String) DEFAULT '',
+    SeverityNumber UInt8 DEFAULT 0,
+    ResourceAttributes Map(String, String),
+    LogAttributes Map(String, String)
+) ENGINE = Memory;
+INSERT INTO otel_logs (Timestamp, Body, ResourceAttributes) VALUES
+    (toDateTime64('2025-12-31 23:55:00', 9), '{"a":{"b":"nested"},"a_b":"top","msg":"top-wins"}', map('job', 'api')),
+    (toDateTime64('2025-12-31 23:56:00', 9), '{"a":{"b":"nested"},"a_b":"top","msg":"top-wins"}', map('job', 'api')),
+    (toDateTime64('2025-12-31 23:57:00', 9), '{"a_b":"top","a":{"b":"nested"},"msg":"nested-wins"}', map('job', 'api'));
+-- expected_rows --
+[]
+-- parity --
+oracle: loki
+endpoint: /api/v1/query
+scope: full
