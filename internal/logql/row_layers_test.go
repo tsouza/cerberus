@@ -430,19 +430,18 @@ func TestRowLayersGatherAtScanLeavesWhatItMustNotMove(t *testing.T) {
 	}
 }
 
-// TestRowLayersGatherAtScanReadsPresenceFromKeys pins that gatherAtScan
-// reads a value's presence check of a constant key of a table map from the
-// map's keys subcolumn, and lifts that read into the scan's scope when the
-// value stays above it, while a filter keeps its own mapContains, which a
-// skip index over the map's keys matches.
-func TestRowLayersGatherAtScanReadsPresenceFromKeys(t *testing.T) {
+// keyPresence is the check that the table's map column M holds key k, fn
+// naming the function that makes it.
+func keyPresence(fn chplan.Fn) chplan.Expr {
+	return &chplan.FuncCall{Fn: fn, Args: []chplan.Expr{&chplan.ColumnRef{Name: "M"}, &chplan.LitString{V: "k"}}}
+}
+
+// TestRowLayersGatherAtScanLiftsPresence pins that gatherAtScan defines in
+// the scan's scope, read from the map's keys subcolumn, a presence check of
+// a constant key that a value left above the scan makes.
+func TestRowLayersGatherAtScanLiftsPresence(t *testing.T) {
 	t.Parallel()
-	mapCol := &chplan.ColumnRef{Name: "M"}
-	hasKey := func() chplan.Expr {
-		return &chplan.FuncCall{Fn: chplan.FnMapContainsKey, Args: []chplan.Expr{chplan.CloneExpr(mapCol), &chplan.LitString{V: "k"}}}
-	}
-	scanFilter := &chplan.Filter{Input: &chplan.Scan{Table: "otel_logs"}, Predicate: hasKey()}
-	rows := newRowLayers(scanFilter)
+	rows := newRowLayers(&chplan.Scan{Table: "otel_logs"})
 	// deep is an 8-node value of the table's column X; _wide multiplies it
 	// past the scope's expansion bound, so _wide and the value reading it
 	// stay above the scan.
@@ -456,9 +455,8 @@ func TestRowLayersGatherAtScanReadsPresenceFromKeys(t *testing.T) {
 		reads[i] = source
 	}
 	wide := rows.define("_wide", &chplan.FuncCall{Fn: chplan.FnConcat, Args: reads})
-	present := rows.define("_present", &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{hasKey(), wide, &chplan.LitString{V: ""}}})
-	projections := []chplan.Projection{{Expr: present, Alias: "out"}}
-	rows.gatherAtScan([]string{"M"}, false, projections...)
+	present := rows.define("_present", &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{keyPresence(chplan.FnMapContainsKey), wide, &chplan.LitString{V: ""}}})
+	rows.gatherAtScan([]string{"M"}, false, chplan.Projection{Expr: present, Alias: "out"})
 
 	var moved []chplan.Expr
 	for _, n := range rows.atScan {
@@ -466,19 +464,71 @@ func TestRowLayersGatherAtScanReadsPresenceFromKeys(t *testing.T) {
 			moved = append(moved, p.Projections[0].Expr)
 		}
 	}
-	lifted := &chplan.FuncCall{Fn: chplan.FnMapKeysContain, Args: []chplan.Expr{mapCol, &chplan.LitString{V: "k"}}}
-	if !slices.ContainsFunc(moved, lifted.Equal) {
+	if !slices.ContainsFunc(moved, keyPresence(chplan.FnMapKeysContain).Equal) {
 		t.Errorf("the scan's scope defines %v, want the key's presence read from the keys subcolumn", moved)
 	}
-	var scan *chplan.Filter
-	for n := rows.node; n != nil; n = inputOf(n) {
-		if f, ok := n.(*chplan.Filter); ok {
-			if _, onScan := f.Input.(*chplan.Scan); onScan {
-				scan = f
-			}
+}
+
+// TestRowLayersValuePresenceFromKeys pins, for gatherAtScan and for hoist,
+// that a value reads the presence of a constant key of a table map from the
+// map's keys subcolumn when the scan reads the map only by key, and keeps
+// its mapContains when the scan's filter, a stage filter or another value
+// reads the map whole, which the scan then reads once rather than beside
+// its keys. A filter's own mapContains, which a skip index over the map's
+// keys matches, is kept.
+func TestRowLayersValuePresenceFromKeys(t *testing.T) {
+	t.Parallel()
+	presence := func() chplan.Expr { return keyPresence(chplan.FnMapContainsKey) }
+	for _, tc := range []struct {
+		name string
+		// scan is the stream scan's filter; stage a filter behind the
+		// value; whole a second value the stage filter reads.
+		scan, stage, whole chplan.Expr
+		want               chplan.Fn
+	}{
+		{name: "read by key", want: chplan.FnMapKeysContain},
+		{name: "scan filter reads the map", scan: presence(), want: chplan.FnMapContainsKey},
+		{name: "stage filter reads the map", stage: presence(), want: chplan.FnMapContainsKey},
+		{name: "another value reads the map", whole: &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{&chplan.ColumnRef{Name: "M"}}}, want: chplan.FnMapContainsKey},
+	} {
+		for _, build := range []string{"gatherAtScan", "hoist"} {
+			t.Run(tc.name+"/"+build, func(t *testing.T) {
+				t.Parallel()
+				var base chplan.Node = &chplan.Scan{Table: "otel_logs"}
+				if tc.scan != nil {
+					base = &chplan.Filter{Input: base, Predicate: chplan.CloneExpr(tc.scan)}
+				}
+				rows := newRowLayers(base)
+				value := rows.define("_value", &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{presence(), &chplan.LitString{V: "y"}, &chplan.LitString{V: ""}}})
+				layer := rows.node.(*chplan.Project)
+				rows.filter(&chplan.Binary{Op: chplan.OpEq, Left: value, Right: &chplan.LitString{V: "y"}})
+				if tc.stage != nil {
+					rows.filter(chplan.CloneExpr(tc.stage))
+				}
+				if tc.whole != nil {
+					rows.filter(&chplan.Binary{Op: chplan.OpEq, Left: rows.define("_whole", chplan.CloneExpr(tc.whole)), Right: &chplan.LitInt{V: 1}})
+				}
+				if build == "hoist" {
+					rows.hoist([]string{"M"}, &chplan.OrderBy{}, &chplan.Limit{Count: 1})
+				} else {
+					rows.gatherAtScan([]string{"M"}, false)
+				}
+				if got := layer.Projections[0].Expr.(*chplan.FuncCall).Args[0]; !got.Equal(keyPresence(tc.want)) {
+					t.Errorf("the value checks the key with %v, want %v", got.(*chplan.FuncCall).Fn, tc.want)
+				}
+				for n := rows.node; n != nil; n = inputOf(n) {
+					f, ok := n.(*chplan.Filter)
+					if !ok {
+						continue
+					}
+					chplan.InspectExpr(f.Predicate, func(e chplan.Expr) bool {
+						if call, ok := e.(*chplan.FuncCall); ok && call.Fn == chplan.FnMapKeysContain {
+							t.Errorf("a filter checks the key with %v, want its mapContains", call.Fn)
+						}
+						return true
+					})
+				}
+			})
 		}
-	}
-	if scan == nil || !scan.Predicate.Equal(hasKey()) {
-		t.Errorf("the scan's filter = %v, want its mapContains", scan)
 	}
 }

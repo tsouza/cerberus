@@ -55,7 +55,8 @@ const maxScanScopeExpansion = 3
 //
 // Before the walk, the layers nothing reads are dropped
 // ([rowLayers.dropUnread]) and each value's presence check of a constant
-// key of a table map reads the map's keys subcolumn ([presenceFromKeys]).
+// key of a table map the stage reads only by key reads the map's keys
+// subcolumn ([valuesPresenceFromKeys]).
 //
 // Walking the stack from the bottom:
 //
@@ -140,7 +141,7 @@ func (r *rowLayers) gatherAtScan(maps []string, inWhereOrder bool, consumer ...c
 	}
 	slices.Reverse(items)
 	items = r.dropUnread(items, consumer)
-	valuesPresenceFromKeys(items, maps, consumer)
+	valuesPresenceFromKeys(base, items, maps, consumer)
 
 	reads := stageMapReads(maps, consumer, items)
 	values := r.values(maps)
@@ -199,16 +200,33 @@ func (r *rowLayers) dropUnread(items []chplan.Node, consumer []chplan.Projection
 }
 
 // valuesPresenceFromKeys rewrites, with [presenceFromKeys], the value of
-// each layer among items and each projection of consumer. A filter's
-// conjuncts keep their presence checks.
-func valuesPresenceFromKeys(items []chplan.Node, maps []string, consumer []chplan.Projection) {
+// each layer among items, a stack over base, and each projection of
+// consumer. A map column one of these, a filter among items or the filter
+// of base still reads as a whole keeps its checks: the scan reads that map
+// whole anyway, and its keys subcolumn would be read a second time.
+func valuesPresenceFromKeys(base chplan.Node, items []chplan.Node, maps []string, consumer []chplan.Projection) {
+	var values []*chplan.Expr
+	reads := stageMaps{maps: maps}
+	if scan, ok := base.(*chplan.Filter); ok {
+		reads.noteWhole(scan.Predicate)
+	}
 	for _, item := range items {
-		if p, ok := item.(*chplan.Project); ok {
-			p.Projections[0].Expr = presenceFromKeys(p.Projections[0].Expr, maps)
+		switch n := item.(type) {
+		case *chplan.Project:
+			values = append(values, &n.Projections[0].Expr)
+		case *chplan.Filter:
+			reads.noteWhole(n.Predicate)
 		}
 	}
 	for i := range consumer {
-		consumer[i].Expr = presenceFromKeys(consumer[i].Expr, maps)
+		values = append(values, &consumer[i].Expr)
+	}
+	for _, value := range values {
+		reads.noteWhole(presenceFromKeys(*value, maps))
+	}
+	byKey := slices.DeleteFunc(slices.Clone(maps), func(m string) bool { return slices.Contains(reads.whole, m) })
+	for _, value := range values {
+		*value = presenceFromKeys(*value, byKey)
 	}
 }
 
@@ -445,8 +463,8 @@ func rewriteAllMapReads(exprs []chplan.Expr, maps, bound []string, replace func(
 // a column of maps, [chplan.FnMapContainsKey], read from the column's keys
 // subcolumn instead, [chplan.FnMapKeysContain]: in the scope that reads the
 // table, ClickHouse then reads the keys alone rather than the whole map.
-// Only a value's checks are rewritten: a filter conjunct's own
-// mapContains is what a skip index over the map's keys matches.
+// It is for values: a filter conjunct's own mapContains is what a skip
+// index over the map's keys matches.
 func presenceFromKeys(e chplan.Expr, maps []string) chplan.Expr {
 	return rewriteMapReads(e, maps, nil, func(read chplan.Expr) chplan.Expr {
 		f, ok := read.(*chplan.FuncCall)
@@ -758,25 +776,27 @@ type stageMaps struct {
 // of the stack reads as a whole.
 func stageMapReads(maps []string, consumer []chplan.Projection, items []chplan.Node) stageMaps {
 	m := stageMaps{maps: maps}
-	note := func(e chplan.Expr) {
-		forEachMapRead(e, maps, func(read tableRead) {
-			if read.whole() && !slices.Contains(m.whole, read.column) {
-				m.whole = append(m.whole, read.column)
-			}
-		})
-	}
 	for _, p := range consumer {
-		note(p.Expr)
+		m.noteWhole(p.Expr)
 	}
 	for _, item := range items {
 		switch n := item.(type) {
 		case *chplan.Project:
-			note(n.Projections[0].Expr)
+			m.noteWhole(n.Projections[0].Expr)
 		case *chplan.Filter:
-			note(n.Predicate)
+			m.noteWhole(n.Predicate)
 		}
 	}
 	return m
+}
+
+// noteWhole records the map columns e reads as a whole.
+func (m *stageMaps) noteWhole(e chplan.Expr) {
+	forEachMapRead(e, m.maps, func(read tableRead) {
+		if read.whole() && !slices.Contains(m.whole, read.column) {
+			m.whole = append(m.whole, read.column)
+		}
+	})
 }
 
 // readsWhole reports whether e reads a map column as a whole.

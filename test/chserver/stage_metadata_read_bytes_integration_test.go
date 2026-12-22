@@ -28,10 +28,11 @@ var stageReadBuilds = []string{
 	"clickhouse/clickhouse-server:26.8.36.3-alpine",
 }
 
-// stageReadShape is one range aggregation whose pipeline ends in a stage
-// that deletes labels, and the statement main sends for it over the seeded
-// window: cerberus's statement before every pipeline stage ran in
-// ClickHouse, when `| drop` and `| keep` narrowed only the series identity.
+// stageReadShape is one range aggregation whose pipeline runs a stage that
+// deletes or extracts labels, and the statement main sends for it over the
+// seeded window: cerberus's statement before every pipeline stage ran in
+// ClickHouse, when `| drop` and `| keep` narrowed only the series identity
+// and a metric query ignored `| pattern`.
 type stageReadShape struct {
 	query     string
 	reference string
@@ -50,6 +51,10 @@ var stageReadShapes = []stageReadShape{
 		query:     `sum by (detected_level) (count_over_time({job="wide"} | keep detected_level, job [5m]))`,
 		reference: "testdata/keep_detected_level_count_main.sql",
 		levels:    true,
+	},
+	{
+		query:     `sum(count_over_time({job="wide"} | pattern "<word> <_>" | word="request" [5m]))`,
+		reference: "testdata/pattern_label_filter_count_main.sql",
 	},
 }
 
@@ -78,7 +83,10 @@ var (
 // structured metadata, a whole-map read of LogAttributes that the range
 // aggregation never reads; counted as a read of the stage, it kept the level
 // source out of the table's scope, and the statement read LogAttributes
-// whole: 3.5 times main's bytes on the wide rig. The step equals the range,
+// whole: 3.5 times main's bytes on the wide rig. A filter on a captured
+// label checks whether the structured metadata already holds the name, a
+// read of the map's keys subcolumn; through mapContains it reads
+// LogAttributes whole beside the line. The step equals the range,
 // so the windows tile the seeded span and every line is counted once.
 func TestStageMetadataReadBytes(t *testing.T) {
 	for _, image := range stageReadBuilds {
@@ -127,7 +135,7 @@ func TestStageMetadataReadBytes(t *testing.T) {
 					t.Logf("%s: the query read %d bytes; main's statement %d", s.version, readBytes, mainBytes)
 					if readBytes > mainBytes {
 						t.Errorf("the query read %d bytes, %.2fx the %d main's statement reads: "+
-							"it read a structured-metadata map whole that main reads by key", readBytes, float64(readBytes)/float64(mainBytes), mainBytes)
+							"it read a structured-metadata map whole that it needs only by key", readBytes, float64(readBytes)/float64(mainBytes), mainBytes)
 					}
 				})
 			}

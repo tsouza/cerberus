@@ -205,9 +205,10 @@ func sortedNames(dst []string, set map[string]bool) []string {
 //
 // A filter conjunct that reads no layer is folded into the stream scan's
 // own filter when [foldScanConjuncts] finds it reads no column for more
-// rows there; any other keeps its place in the pipeline's order. Each
-// value's presence check of a constant key of a table map reads the map's
-// keys subcolumn ([presenceFromKeys]). The
+// rows there; any other keeps its place in the pipeline's order. A
+// value that stays below the limit reads the presence of a constant key of
+// a table map from the map's keys subcolumn, unless a filter or a value
+// there reads the map as a whole ([valuesPresenceFromKeys]). The
 // layers are pure per-row values, so where an AND of predicates over the
 // same row runs does not change which rows survive, only which columns
 // ClickHouse reads for them.
@@ -219,7 +220,6 @@ func (r *rowLayers) hoist(maps []string, order *chplan.OrderBy, limit *chplan.Li
 		base = inputOf(base)
 	}
 	slices.Reverse(items)
-	valuesPresenceFromKeys(items, maps, nil)
 
 	needed := map[string]bool{}
 	stays := map[*chplan.Project]bool{}
@@ -234,6 +234,12 @@ func (r *rowLayers) hoist(maps []string, order *chplan.OrderBy, limit *chplan.Li
 			}
 		}
 	}
+
+	below := slices.DeleteFunc(slices.Clone(items), func(n chplan.Node) bool {
+		p, isLayer := n.(*chplan.Project)
+		return isLayer && !stays[p]
+	})
+	valuesPresenceFromKeys(base, below, maps, nil)
 
 	base, kept := foldScanConjuncts(base, items, r.values(maps))
 	node := base

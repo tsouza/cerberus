@@ -33,9 +33,8 @@ func TestParserConflictRename_EveryParserFamily(t *testing.T) {
 	// unknown at SQL-emit time, so the rename runs per-key in a lambda.
 	const mapApplyRename = "mapApply((k, v) -> tuple(if(mapContains(`ResourceAttributes`, k), concat(k, ?), k), v)"
 	// perKeyRename is the static-identifier shape: each destination name
-	// is known at emit time, so the rename is a per-key if(...), whose
-	// stream-label check reads the keys subcolumn.
-	const perKeyRename = "map(if(has(`ResourceAttributes`.`keys`, ?), ?, ?)"
+	// is known at emit time, so the rename is a per-key if(...).
+	const perKeyRename = "map(if(mapContains(`ResourceAttributes`, ?), ?, ?)"
 
 	cases := []struct {
 		name  string

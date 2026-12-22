@@ -669,7 +669,9 @@ func patternNameCollides(row pipelineRow, n string) chplan.Expr {
 // stage's whole labels map — the same values: a name an earlier stage
 // already held keeps that value, a name a stream label or a
 // structured-metadata key holds is not the capture's, and a capture the
-// row did not reach is absent.
+// row did not reach is absent. The map is a value the filter reads, so its
+// presence checks read the table maps' keys subcolumns ([presenceFromKeys])
+// and the filter alone reads no map whole.
 func filterLabels(row pipelineRow, lf syntax.LabelFilterer) chplan.Expr {
 	if row.captures == nil {
 		return row.labels
@@ -686,11 +688,12 @@ func filterLabels(row pipelineRow, lf syntax.LabelFilterer) chplan.Expr {
 		}
 		prev := row.captures.prev
 		inPrev := fnCall(chplan.FnMapContainsKey, chplan.CloneExpr(prev), &chplan.LitString{V: n})
-		entries = append(entries, fnCall(chplan.FnMultiIf,
+		entry := fnCall(chplan.FnMultiIf,
 			inPrev, fnCall(chplan.FnMap, &chplan.LitString{V: n}, &chplan.MapAccess{Map: chplan.CloneExpr(prev), Key: &chplan.LitString{V: n}}),
 			&chplan.Binary{Op: chplan.OpAnd, Left: notExpr(patternNameCollides(row, n)), Right: fnCall(chplan.FnIsNotNull, chplan.CloneExpr(value))},
 			fnCall(chplan.FnMap, &chplan.LitString{V: n}, fnCall(chplan.FnAssumeNotNull, chplan.CloneExpr(value))),
-			emptyLabelMap()))
+			emptyLabelMap())
+		entries = append(entries, presenceFromKeys(entry, logMapColumns(row.s)))
 	}
 	if len(entries) == 1 {
 		return entries[0]
