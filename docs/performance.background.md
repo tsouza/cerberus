@@ -128,17 +128,18 @@ release's ClickHouse CPU) and the bare-selector range `histogram_quantile`
   positive, and only a run the bars never saw shows what a pull request
   will see. The price is the 822 CPU shape metrics that do not catch +50%
   in nine of ten runs, which `latency-gate-power.md` names.
-- **An accepted cost needs the maintainer's second account.** Agents work
-  through the repository owner's token, so a label or a review from that
-  account proves nothing about who decided. A review from a second
-  account, whose credentials no agent holds, does. Binding the review to
-  the measured head by its `commit_id` rather than by time makes "after the
-  latest push" exact: a push changes the head, and no clock or commit date
-  an agent could set enters into it. Requiring the body to name each shape
-  keeps an approval of one cost from passing another, and storing nothing in
-  the tree keeps invariant 7: the acceptance lives in the review, the pull
-  request body and the release's Known costs, and the next release cut
-  makes the accepted cost the new baseline.
+- **An accepted cost is a label, not a second account's review.** The
+  repository has one maintainer account, and agents act through its token,
+  so no GitHub identity separates the maintainer's decision from an agent's.
+  A second account was considered and dropped: it would exist only to sign
+  these approvals, and GitHub refuses a pull request author's own review, so
+  the one account cannot approve its own pull requests either. The
+  `perf-accepted` label plus the body naming each shape keeps the decision
+  explicit and per shape, and the rule that agents never apply the label on
+  their own keeps it the maintainer's. Storing nothing in the tree keeps
+  invariant 7: the acceptance lives in the label, the pull request body and
+  the release's Known costs, and the next release cut makes the
+  accepted cost the new baseline.
 - **Drift is screened as Apache Otava screens it.** MongoDB's move from
   threshold alerts to E-Divisive change-point detection over the commit
   history raised useful notifications from 1% to 67% (Daly et al., ICPE

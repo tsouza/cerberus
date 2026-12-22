@@ -445,28 +445,17 @@ every PR) to *broad* (corpus-wide, nightly).
    previous release are reported and never fail the run. On a push to
    `main` the verdicts are recorded and nothing fails the run.
 
-   **An accepted cost.** A failing shape passes when an approving review
-   names it, under all of these:
-
-   - the review is from the account the `PERF_ACCEPT_REVIEWER` repository
-     variable names: the maintainer's second GitHub account, never the
-     repository owner's account (the gate refuses a variable that names the
-     owner);
-   - the account has triage or write access to the repository, so the
-     review's author association is a collaborator's;
-   - it is that account's latest review that approves or requests changes;
-   - its `commit_id` is the pull request head the gate measured, so a
-     review submitted before the latest push does not count;
-   - its body names each accepted shape by its ID (`promql/…`), as a whole
-     token.
-
-   The pull request body's Accepted cost section and the `CHANGELOG.md`
-   Known costs of the release carry the measured figures of every accepted
-   shape. Nothing in the repository lists an accepted shape. Automated
-   agents never submit this review. The review triggers
-   `latency-gate-accept.yml`, which re-runs the failed jobs of the head's
-   latest gate run (`latency-gate-rerun.mjs`), so the verdict is read again
-   with the review in place.
+   **An accepted cost.** A failing shape passes when the pull request
+   carries the `perf-accepted` label and its body names the shape by its ID
+   (`promql/…`), as a whole token. The body's Accepted cost section and the
+   `CHANGELOG.md` Known costs of the release carry the measured figures of
+   every accepted shape. Nothing in the repository lists an accepted shape.
+   The maintainer applies the label once they have accepted the measured
+   cost; automated agents never apply it on their own. Adding the label
+   triggers `latency-gate-accept.yml`, which re-runs the failed jobs of the
+   head's latest gate run (`latency-gate-rerun.mjs`), so the verdict is read
+   again with the label in place. A body edit after the label is read on
+   the next gate run: re-add the label to judge it at once.
 
    **Slow drift on `main`** (`latency-gate-drift.mjs`, the
    `latency-gate-drift` job on a push to `main`). Each `main` run adds a
