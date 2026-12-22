@@ -98,6 +98,12 @@ var fnResolutions = map[chplan.Fn]fnResolution{
 	// renders the byte-identical `mapContains(...)` a plain Name
 	// resolution always has.
 	chplan.FnMapContainsKey: {Name: "mapContains"},
+	// exprFunc renders FnMapKeysContain ahead of the resolveFn lookup
+	// (exprMapKeysContain), for the same package-init reason as
+	// FnMapContainsKey above. ClickHouse has no function of this name, so
+	// the Name entry exists only for the completeness scan and is never
+	// written into SQL.
+	chplan.FnMapKeysContain: {Name: string(chplan.FnMapKeysContain)},
 	// exprFunc renders FnPromPredictLinearGrid ahead of the resolveFn lookup
 	// (promPredictLinearGridFrag), for the same package-init reason as
 	// FnMapContainsKey above. ClickHouse has no function of this name, so

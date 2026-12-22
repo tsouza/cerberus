@@ -1220,6 +1220,29 @@ func (b *Builder) emitGoModulo(left, right chplan.Expr) error {
 	return nil
 }
 
+// exprMapKeysContain renders chplan.FnMapKeysContain: over a bare,
+// unqualified Map-strategy column, `has(<col>.keys, <key>)`, which reads
+// the column's keys subcolumn; any other call renders as
+// [Builder.exprMapContainsKey] renders FnMapContainsKey, the JSON-strategy
+// existence check included.
+func (b *Builder) exprMapKeysContain(args []chplan.Expr) error {
+	if len(args) == 2 {
+		if col, ok := args[0].(*chplan.ColumnRef); ok && col.Qualifier == "" {
+			if _, isJSON := jsonAttrColumn(b, col); !isJSON {
+				b.sb.WriteString("has(")
+				b.QualIdent(col.Name, "keys")
+				b.sb.WriteString(", ")
+				if err := b.Expr(args[1]); err != nil {
+					return err
+				}
+				b.sb.WriteByte(')')
+				return nil
+			}
+		}
+	}
+	return b.exprMapContainsKey(args)
+}
+
 // exprFunc renders a FuncCall by resolving its sealed Fn through
 // fnResolutions (internal/chsql/fnresolution.go).
 //
@@ -1233,6 +1256,9 @@ func (b *Builder) emitGoModulo(left, right chplan.Expr) error {
 func (b *Builder) exprFunc(f *chplan.FuncCall) error {
 	if f.Fn == chplan.FnMapContainsKey {
 		return b.exprMapContainsKey(f.Args)
+	}
+	if f.Fn == chplan.FnMapKeysContain {
+		return b.exprMapKeysContain(f.Args)
 	}
 	if f.Fn == chplan.FnMapSort {
 		return b.exprCanonicalMap(f)

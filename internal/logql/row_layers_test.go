@@ -429,3 +429,56 @@ func TestRowLayersGatherAtScanLeavesWhatItMustNotMove(t *testing.T) {
 		})
 	}
 }
+
+// TestRowLayersGatherAtScanReadsPresenceFromKeys pins that gatherAtScan
+// reads a value's presence check of a constant key of a table map from the
+// map's keys subcolumn, and lifts that read into the scan's scope when the
+// value stays above it, while a filter keeps its own mapContains, which a
+// skip index over the map's keys matches.
+func TestRowLayersGatherAtScanReadsPresenceFromKeys(t *testing.T) {
+	t.Parallel()
+	mapCol := &chplan.ColumnRef{Name: "M"}
+	hasKey := func() chplan.Expr {
+		return &chplan.FuncCall{Fn: chplan.FnMapContainsKey, Args: []chplan.Expr{chplan.CloneExpr(mapCol), &chplan.LitString{V: "k"}}}
+	}
+	scanFilter := &chplan.Filter{Input: &chplan.Scan{Table: "otel_logs"}, Predicate: hasKey()}
+	rows := newRowLayers(scanFilter)
+	// deep is an 8-node value of the table's column X; _wide multiplies it
+	// past the scope's expansion bound, so _wide and the value reading it
+	// stay above the scan.
+	deep := chplan.Expr(&chplan.ColumnRef{Name: "X"})
+	for range 7 {
+		deep = &chplan.FuncCall{Fn: chplan.FnLower, Args: []chplan.Expr{deep}}
+	}
+	source := rows.define("_source", deep)
+	reads := make([]chplan.Expr, 8)
+	for i := range reads {
+		reads[i] = source
+	}
+	wide := rows.define("_wide", &chplan.FuncCall{Fn: chplan.FnConcat, Args: reads})
+	present := rows.define("_present", &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{hasKey(), wide, &chplan.LitString{V: ""}}})
+	projections := []chplan.Projection{{Expr: present, Alias: "out"}}
+	rows.gatherAtScan([]string{"M"}, false, projections...)
+
+	var moved []chplan.Expr
+	for _, n := range rows.atScan {
+		if p, ok := n.(*chplan.Project); ok {
+			moved = append(moved, p.Projections[0].Expr)
+		}
+	}
+	lifted := &chplan.FuncCall{Fn: chplan.FnMapKeysContain, Args: []chplan.Expr{mapCol, &chplan.LitString{V: "k"}}}
+	if !slices.ContainsFunc(moved, lifted.Equal) {
+		t.Errorf("the scan's scope defines %v, want the key's presence read from the keys subcolumn", moved)
+	}
+	var scan *chplan.Filter
+	for n := rows.node; n != nil; n = inputOf(n) {
+		if f, ok := n.(*chplan.Filter); ok {
+			if _, onScan := f.Input.(*chplan.Scan); onScan {
+				scan = f
+			}
+		}
+	}
+	if scan == nil || !scan.Predicate.Equal(hasKey()) {
+		t.Errorf("the scan's filter = %v, want its mapContains", scan)
+	}
+}

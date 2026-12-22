@@ -211,6 +211,14 @@ const (
 	// mapContains(m, k) — true if k is a key of m.
 	FnMapContainsKey Fn = "mapContains"
 
+	// mapKeysContain(m, k) — mapContains(m, k) read from the keys
+	// subcolumn of m, a bare map column: `has(m.keys, k)`. In the SELECT
+	// that reads the table, ClickHouse reads the keys alone where
+	// mapContains reads the whole map. ClickHouse has no function of this
+	// name; chsql renders it, and renders any other first argument as
+	// mapContains.
+	FnMapKeysContain Fn = "mapKeysContain"
+
 	// mapFilter(lambda, m) — the sub-map of m whose (key, value) pairs satisfy the
 	// 2-arg lambda predicate.
 	FnMapFilter Fn = "mapFilter"

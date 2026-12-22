@@ -78,10 +78,10 @@ func TestLogfmtConflictRename_TypedForm(t *testing.T) {
 	sql := emitSQL(t, `{level="error"} | logfmt level="severity" | level_extracted="warn"`, s)
 
 	// The destination identifier ('level') is wrapped in an
-	// if(mapContains(ResourceAttributes, ?), ?, ?) call. The three
+	// if(has(ResourceAttributes.keys, ?), ?, ?) call. The three
 	// placeholders bind: the stream-membership check key, the suffixed
 	// rename, and the bare identifier.
-	want := "map(if(mapContains(`ResourceAttributes`, ?), ?, ?), "
+	want := "map(if(has(`ResourceAttributes`.`keys`, ?), ?, ?), "
 	if !strings.Contains(sql, want) {
 		t.Errorf("SQL missing typed-form rename wrapper %q\nfull SQL: %s", want, sql)
 	}

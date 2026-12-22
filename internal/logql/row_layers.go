@@ -217,6 +217,7 @@ func (r *rowLayers) hoist(maps []string, order *chplan.OrderBy, limit *chplan.Li
 		base = inputOf(base)
 	}
 	slices.Reverse(items)
+	valuesPresenceFromKeys(items, maps, nil)
 
 	needed := map[string]bool{}
 	stays := map[*chplan.Project]bool{}
@@ -346,24 +347,31 @@ func (v layerValues) reads(expr chplan.Expr) bool {
 	return chplan.ReadsAnyColumn(expr, v.defs)
 }
 
-// tableRead is one read of a table column: the whole column, or the value
+// tableRead is one read of a table column: the whole column, the value
 // of one constant key of a map column, which ClickHouse can read apart from
 // the rest of the map (a JSON-typed attribute's subcolumn, a bucketed map's
-// bucket).
+// bucket), or a map column's keys subcolumn, which a key's presence reads
+// through [chplan.FnMapKeysContain].
 type tableRead struct {
 	column string
 	key    string
 	keyed  bool
+	keys   bool
+}
+
+// whole reports whether t reads its column whole.
+func (t tableRead) whole() bool {
+	return !t.keyed && !t.keys
 }
 
 // tableReads is a set of table reads.
 type tableReads map[tableRead]bool
 
 // covers reports whether t already reads everything in reads: each read is
-// in t, or is a key of a column t reads whole.
+// in t, or is a key or the keys of a column t reads whole.
 func (t tableReads) covers(reads tableReads) bool {
 	for read := range reads {
-		if !t[read] && (!read.keyed || !t[tableRead{column: read.column}]) {
+		if !t[read] && (read.whole() || !t[tableRead{column: read.column}]) {
 			return false
 		}
 	}
@@ -399,8 +407,8 @@ func (v layerValues) addTableReads(set tableReads, expr chplan.Expr) {
 	for pending := []chplan.Expr{expr}; len(pending) > 0; {
 		e := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
-		forEachMapRead(e, v.maps, func(name, key string, keyed bool) {
-			set[tableRead{column: name, key: key, keyed: keyed}] = true
+		forEachMapRead(e, v.maps, func(read tableRead) {
+			set[read] = true
 		})
 		read := map[string]bool{}
 		addColumnsRead(read, e)
