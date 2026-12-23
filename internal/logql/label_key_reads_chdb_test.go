@@ -44,7 +44,7 @@ func TestKeyResolverMatchesTheMap(t *testing.T) {
 		t.Fatalf("open chdb: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	const table = "CREATE TABLE key_rows (R Map(LowCardinality(String), String), L Map(LowCardinality(String), String)) ENGINE = MergeTree ORDER BY tuple()"
+	const table = "CREATE OR REPLACE TABLE key_rows (R Map(LowCardinality(String), String), L Map(LowCardinality(String), String)) ENGINE = MergeTree ORDER BY tuple()"
 	const seed = `INSERT INTO key_rows VALUES (map('env','prod','dst','r'), map('x','y')), (map('x','y'), map('env','prod')), (map('env','r-env'), map('env','l-env','dst','l')), (map('env','prod'), map('env','')), (map('env',''), map('env','prod')), (map(), map())`
 	const seeded = 6
 	for _, stmt := range []string{table, seed} {
