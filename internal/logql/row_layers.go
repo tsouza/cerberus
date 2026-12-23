@@ -151,28 +151,27 @@ func (r *rowLayers) sealLayers(consumer *chplan.Project, carry []string) {
 				addColumnsRead(needed, key.Expr)
 			}
 		case *chplan.Project:
-			if slices.Contains(r.passes, child) {
+			switch {
+			case slices.Contains(r.passes, child):
 				carried = sortedNames(carried[:0], needed)
 				n.Projections = make([]chplan.Projection, 0, len(carried))
 				for _, name := range carried {
 					n.Projections = append(n.Projections, chplan.Projection{Expr: &chplan.ColumnRef{Name: name}})
 				}
-				parent = child
-				continue
-			}
-			value := n.Projections[0]
-			if !needed[value.Alias] {
+			case !needed[n.Projections[0].Alias]:
 				setInputOf(parent, n.Input)
 				continue
+			default:
+				value := n.Projections[0]
+				delete(needed, value.Alias)
+				carried = sortedNames(carried[:0], needed)
+				projections := make([]chplan.Projection, 0, len(carried)+1)
+				for _, name := range carried {
+					projections = append(projections, chplan.Projection{Expr: &chplan.ColumnRef{Name: name}})
+				}
+				n.Projections = append(projections, value)
+				addColumnsRead(needed, value.Expr)
 			}
-			delete(needed, value.Alias)
-			carried = sortedNames(carried[:0], needed)
-			projections := make([]chplan.Projection, 0, len(carried)+1)
-			for _, name := range carried {
-				projections = append(projections, chplan.Projection{Expr: &chplan.ColumnRef{Name: name}})
-			}
-			n.Projections = append(projections, value)
-			addColumnsRead(needed, value.Expr)
 		}
 		parent = child
 	}
@@ -244,15 +243,15 @@ func (r *rowLayers) hoist(maps []string, order *chplan.OrderBy, limit *chplan.Li
 		case *chplan.Project:
 			if !stays[n] {
 				above = append(above, n)
-				continue
-			}
-			n.Input = node
-			node = n
-			if limit != nil && slices.Contains(r.wide, n) {
-				again := chplan.CloneNode(&chplan.Project{Projections: n.Projections}).(*chplan.Project)
-				r.layers = append(r.layers, again)
-				r.wide = append(r.wide, again)
-				above = append(above, again)
+			} else {
+				n.Input = node
+				node = n
+				if limit != nil && slices.Contains(r.wide, n) {
+					again := chplan.CloneNode(&chplan.Project{Projections: n.Projections}).(*chplan.Project)
+					r.layers = append(r.layers, again)
+					r.wide = append(r.wide, again)
+					above = append(above, again)
+				}
 			}
 		}
 	}
@@ -471,25 +470,21 @@ func setInputOf(n, input chplan.Node) {
 }
 
 // owns reports whether p is one of the stack's layers.
-func (r *rowLayers) owns(n chplan.Node) bool {
-	p, ok := n.(*chplan.Project)
-	return ok && slices.Contains(r.layers, p)
+func (r *rowLayers) owns(p *chplan.Project) bool {
+	return slices.Contains(r.layers, p)
 }
 
 // built reports whether n is a layer or a filter sitting on one — a node
 // the stack produced, as opposed to the stream scan and its filter below
 // the first layer.
 func (r *rowLayers) built(n chplan.Node) bool {
-	for {
-		switch v := n.(type) {
-		case *chplan.Filter:
-			n = v.Input
-			continue
-		case *chplan.Project:
-			return r.owns(v)
-		}
-		return false
+	switch v := n.(type) {
+	case *chplan.Filter:
+		return r.built(v.Input)
+	case *chplan.Project:
+		return r.owns(v)
 	}
+	return false
 }
 
 // addColumnsRead records into set every column name expr reads.

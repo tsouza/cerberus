@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=../schema.json
+---
+# Range metric queries with `offset` — see issue #4222.
+#
+# Loki evaluates an `offset o` range aggregation at step t over
+# (t - o - range, t - o] and reports the sample at t. An answer stamped at
+# the shifted window end t - o has the right values on the wrong steps,
+# loses the steps the request start clips, and pairs an offset leg with
+# an unshifted one on the wrong step, so each case below diffs against
+# reference Loki on every step of its window.
+queries:
+  - description: un-aggregated range aggregation with offset
+    query: count_over_time({service_name="auth-service"}[1h] offset 1h)
+    kind: metric
+    time_range:
+      length: 24h
+      step: 1h
+    tags:
+      - offset
+      - metric
+
+  - description: aggregated range aggregation with offset
+    query: sum(count_over_time({service_name="auth-service"}[1h] offset 1h))
+    kind: metric
+    time_range:
+      length: 24h
+      step: 1h
+    tags:
+      - offset
+      - metric
+      - aggregation
+
+  - description: offset leg divided by an unshifted leg
+    query: sum(count_over_time({service_name="auth-service"}[1h] offset 1h)) / sum(count_over_time({service_name="auth-service"}[1h]))
+    kind: metric
+    time_range:
+      length: 24h
+      step: 1h
+    tags:
+      - offset
+      - metric
+      - binary-operation

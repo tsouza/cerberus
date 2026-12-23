@@ -424,9 +424,10 @@ func isComparison(op chplan.BinaryOp) bool {
 //     forward MetricName / Attributes / TimeUnix.
 //   - Matrix-shape RangeWindow (range mode): stream identity is the
 //     raw ResourceAttributes column and the per-anchor timestamp is
-//     exposed under [matrixBucketColumn] (`anchor_ts`). Forwarding it
-//     is what keeps one row per step alive through the wrap; the old
-//     `now64(9)` synthesis collapsed the step grid.
+//     exposed under [matrixBucketExpr] (`anchor_ts`, re-anchored onto
+//     the request grid past an `offset`). Forwarding it is what keeps one
+//     row per step alive through the wrap; the old `now64(9)` synthesis
+//     collapsed the step grid.
 //   - Everything else (instant RangeWindow, the synthetic literal, an
 //     instant `vector(n)`): only (ResourceAttributes, Value)
 //     are in scope; synthesise `now64(9)` like the instant pipeline
@@ -456,7 +457,7 @@ func logSampleColumns(inner chplan.Node, s schema.Logs) (logSampleShape, error) 
 			metricName:    &chplan.LitString{V: ""},
 			attrsCol:      s.ResourceAttributesColumn,
 			valueCol:      rangeAggSynthValueColumn,
-			timeExpr:      &chplan.ColumnRef{Name: matrixBucketColumn(inner)},
+			timeExpr:      matrixBucketExpr(inner),
 			hasNativeTime: true,
 		}, nil
 	}
