@@ -812,10 +812,11 @@ func classifySentinelErr(err error) *apiError {
 	//     errorType=execution with the text every head uses — the
 	//     query asked for more than the deployment allows, and
 	//     ClickHouse is healthy;
-	//   - the vector join's uniqueness guard answers HTTP 500, the
+	//   - the vector join's uniqueness guards answer HTTP 500, the
 	//     status reference Loki's evaluator gives a vector-vector
-	//     operation whose matching labels are not unique on one side,
-	//     with the guard named as the Prometheus head names it;
+	//     operation whose matching labels are not unique on one side
+	//     or whose one-to-one left operand matches one right series
+	//     twice, each guard named with the reference's own words;
 	//   - a quota of the ClickHouse user (code 201) answers 429
 	//     errorType=unavailable with Retry-After at the quota interval's
 	//     end — reference Loki answers its own per-tenant limits that
@@ -842,6 +843,12 @@ func classifySentinelErr(err error) *apiError {
 			return &apiError{
 				Kind:   ErrInternal,
 				Err:    errors.New(chplan.ManyToManyMatchMessage),
+				Status: http.StatusInternalServerError,
+			}
+		case httperr.RefusalMultipleMatches:
+			return &apiError{
+				Kind:   ErrInternal,
+				Err:    errors.New(chplan.MultipleMatchesMessage),
 				Status: http.StatusInternalServerError,
 			}
 		}
