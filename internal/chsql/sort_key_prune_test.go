@@ -32,6 +32,14 @@ func TestSortKeyPrune(t *testing.T) {
 	otherUnset.Left.(*chplan.FuncCall).Args[0].(*chplan.FuncCall).Args[1] = &chplan.LitString{V: "0"}
 	dynamic := fallbackMatcher(chplan.OpEq, "ServiceName", "")
 	dynamic.Right = &chplan.ColumnRef{Name: "Body"}
+	// withFirst is an equality matcher whose coalesce reads first ahead of
+	// the resource map.
+	withFirst := func(first chplan.Expr) *chplan.Binary {
+		m := fallbackMatcher(chplan.OpEq, "ServiceName", "api")
+		m.Left.(*chplan.FuncCall).Args[0] = first
+		return m
+	}
+	column, empty := &chplan.ColumnRef{Name: "ServiceName"}, &chplan.LitString{V: ""}
 	cases := []struct {
 		name string
 		expr chplan.Expr
@@ -48,6 +56,9 @@ func TestSortKeyPrune(t *testing.T) {
 		{"a matcher on the bare column", bare, nil},
 		{"a fallback on another unset value", otherUnset, nil},
 		{"a value read per row", dynamic, nil},
+		{"a fallback from the column without nullIf", withFirst(column), nil},
+		{"a fallback from another function of the column", withFirst(&chplan.FuncCall{Fn: chplan.FnIfNull, Args: []chplan.Expr{column, empty}}), nil},
+		{"a qualified column", withFirst(&chplan.FuncCall{Fn: chplan.FnNullIf, Args: []chplan.Expr{&chplan.ColumnRef{Qualifier: "L", Name: "ServiceName"}, empty}}), nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
