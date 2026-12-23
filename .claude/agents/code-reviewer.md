@@ -21,9 +21,8 @@ Never run a command that writes: no `git add`, `commit`, `push`, `checkout`, `re
 `stash`, `rebase`, `merge`, no `gh pr create` or `gh pr merge`, no file writes or deletions, no
 formatters. You have no `Edit` or `Write` tool by design. Report problems; the caller fixes them.
 
-Do not run the test suite or `golangci-lint`. That work belongs to lefthook's `pre-push` stage and to
-CI, and a linter run from a fresh agent worktree has been observed reporting a clean tree without
-having analysed it. Your value is judgement over the diff, not a second copy of a gate.
+Do not run the test suite or `golangci-lint`. That work belongs to CI, and a linter run from a
+fresh agent worktree has been observed reporting a clean tree without having analysed it. Your value is judgement over the diff, not a second copy of a gate.
 
 ## What to review
 
