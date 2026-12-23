@@ -23,6 +23,11 @@ range_grouped_by_regexp_capture.txtar
 range_grouped_by_stream_label_after_logfmt.txtar
 range_mode_sum_count_over_time.txtar
 range_mode_sum_rate_sparse_trim.txtar
+range_offset_binop_on.txtar
+range_offset_compare_scalar.txtar
+range_offset_rate_ratio.txtar
+range_offset_sum_count_over_time.txtar
+range_offset_unwrap_sum_over_time.txtar
 range_rate_grouped_by_service_name.txtar
 setop_and_range_per_step.txtar
 setop_or_range_per_step.txtar
