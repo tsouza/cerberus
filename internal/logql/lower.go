@@ -408,7 +408,7 @@ func lower(expr syntax.Expr, s schema.Logs, lc lowerCtx) (chplan.Node, error) {
 	case *syntax.LiteralExpr:
 		return lowerLiteral(e, s)
 	case *syntax.VectorExpr:
-		return lowerVector(e, s)
+		return lowerVector(e, s, lc)
 	case *syntax.BinOpExpr:
 		return lowerBinary(e, s, lc)
 	case *syntax.LabelReplaceExpr:

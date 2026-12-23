@@ -39,6 +39,10 @@ const (
 	// after the interval": HTTP 429 with Retry-After, gRPC
 	// ResourceExhausted.
 	RefusalQuota
+	// RefusalMultipleMatches is the one-to-one vector join's left-side
+	// guard (chplan.MultipleMatchesMessage): two series of the left
+	// operand match one series of the right.
+	RefusalMultipleMatches
 )
 
 // Refusal is a classified ClickHouse refusal.
@@ -65,8 +69,13 @@ func ClassifyRefusal(err error) (Refusal, bool) {
 	if errors.As(err, &qe) {
 		return Refusal{Kind: RefusalQuota, Quota: qe}, true
 	}
-	if msg, ok := chclient.GuardExceptionMessage(err); ok && strings.HasPrefix(msg, chplan.ManyToManyMatchMessage) {
-		return Refusal{Kind: RefusalManyToManyMatch}, true
+	if msg, ok := chclient.GuardExceptionMessage(err); ok {
+		switch {
+		case strings.HasPrefix(msg, chplan.ManyToManyMatchMessage):
+			return Refusal{Kind: RefusalManyToManyMatch}, true
+		case strings.HasPrefix(msg, chplan.MultipleMatchesMessage):
+			return Refusal{Kind: RefusalMultipleMatches}, true
+		}
 	}
 	return Refusal{}, false
 }
