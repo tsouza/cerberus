@@ -2,5 +2,7 @@
   "schema_version": 1,
   "head": "loki",
   "bucket": "12",
-  "cases": []
+  "cases": [
+    "regression/offset.yaml | metric | range | FORWARD | sum(count_over_time({service_name=\"auth-service\"}[1h] offset 1h)) | step=1h0m0s | aggregated range aggregation with offset"
+  ]
 }

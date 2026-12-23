@@ -651,10 +651,11 @@ func extractKVPairs(line chplan.Expr) chplan.Expr {
 		},
 	}
 	// `dup=1 dup=2` yields a Map carrying BOTH entries, and a CH Map
-	// lookup resolves to the first — upstream's decoder loop assigns each
-	// pair in turn, so the last write stands. Reduce before the map is
-	// built so every consumer of a logfmt label set, bare or by
-	// expression, reads the same value.
+	// lookup resolves to the first, so the pairs are reduced before the
+	// map is built and every consumer of a logfmt label set, bare or by
+	// expression, reads the same value. The typed form keeps the last
+	// occurrence, as upstream does; the bare form keeps it too, where
+	// upstream keeps the first non-empty one (#5025).
 	return castToLabelMap(lastKeyWins(castToLabelPairArray(pairs)))
 }
 
@@ -787,7 +788,7 @@ func jsonFlattenedMap(line chplan.Expr) chplan.Expr {
 		},
 	}
 
-	return castToLabelMap(lastKeyWins(jsonReadLeaves(folded)))
+	return castToLabelMap(firstKeyWins(jsonReadLeaves(folded)))
 }
 
 // Lambda parameter names for the flattening fold. They are emitted
@@ -1022,25 +1023,28 @@ func jsonStartsWith(e chplan.Expr, prefix string) chplan.Expr {
 	}
 }
 
-// lastKeyWins reduces a `(key, value)` array to one entry per key,
-// keeping the LAST occurrence. Every text format a parser stage reads
-// can repeat a key — a JSON object may state one twice, a nested JSON
-// key may flatten onto the same label name as a sibling, a logfmt line
-// may carry `dup=1 dup=2` — and in each case upstream assigns the pairs
-// in turn, so the last write is the one left standing.
-// ClickHouse's Map, by contrast, retains duplicate entries and resolves
-// a lookup to the FIRST, so without this reduction the two disagree on
-// exactly the documents where it matters.
+// firstKeyWins reduces a `(key, value)` array to one entry per key,
+// keeping the FIRST occurrence, in the original order. A JSON object may
+// state a key twice, and a nested JSON key may flatten onto the same
+// label name as a sibling. The bare `| json` stage keeps the first value:
+// upstream's LabelsBuilder records every parsed label it sets in the
+// parser hints, and JSONParser skips a key the hints already record, so
+// a later occurrence is never assigned.
 //
-// The reduction walks the list back to front, keeping an entry only if
-// its key has not been kept already, then restores the original
-// direction. Folding rather than filtering-by-index is what keeps the
-// (large) input expression referenced once.
+// ClickHouse's Map retains duplicate entries and resolves a lookup to the
+// first, but every other consumer — `mapApply`, `mapFilter`, the rows'
+// decoding into a label set — sees both, so the reduction runs before the
+// map is built rather than relying on the lookup.
+//
+// The reduction folds the list front to back, keeping an entry only if
+// its key has not been kept already. Folding rather than
+// filtering-by-index is what keeps the (large) input expression
+// referenced once.
 //
 // The `__json_*` lambda parameter names are the ones the JSON flattening
 // fold introduced, shared rather than duplicated: they name a pair and
 // an accumulator, which is what every caller passes.
-func lastKeyWins(pairs chplan.Expr) chplan.Expr {
+func firstKeyWins(pairs chplan.Expr) chplan.Expr {
 	seen := &chplan.BareIdent{Name: jsonSeenParam}
 	// A distinct parameter name: this lambda is nested inside the fold's
 	// own `__json_entry` scope, and reusing the name would shadow it —
@@ -1074,16 +1078,28 @@ func lastKeyWins(pairs chplan.Expr) chplan.Expr {
 		},
 	}
 	return &chplan.FuncCall{
+		Fn: chplan.FnArrayFold,
+		Args: []chplan.Expr{
+			keepFirstUnseen,
+			pairs,
+			castToLabelPairArray(&chplan.FuncCall{Fn: chplan.FnArray}),
+		},
+	}
+}
+
+// lastKeyWins is [firstKeyWins] keeping the LAST occurrence of a key
+// instead, in the original order: it runs [firstKeyWins] over the
+// reversed list and restores the original direction. `| unpack` uses it:
+// upstream's UnpackParser buffers a packed object's members and sets
+// them all once the object is read, so the last write is the one left
+// standing. The `| logfmt` stages use it too; #5025 tracks the bare
+// form, where upstream keeps the first non-empty value as `| json`
+// keeps the first.
+func lastKeyWins(pairs chplan.Expr) chplan.Expr {
+	return &chplan.FuncCall{
 		Fn: chplan.FnArrayReverse,
 		Args: []chplan.Expr{
-			&chplan.FuncCall{
-				Fn: chplan.FnArrayFold,
-				Args: []chplan.Expr{
-					keepFirstUnseen,
-					&chplan.FuncCall{Fn: chplan.FnArrayReverse, Args: []chplan.Expr{pairs}},
-					castToLabelPairArray(&chplan.FuncCall{Fn: chplan.FnArray}),
-				},
-			},
+			firstKeyWins(&chplan.FuncCall{Fn: chplan.FnArrayReverse, Args: []chplan.Expr{pairs}}),
 		},
 	}
 }
@@ -1319,8 +1335,9 @@ const labelMapType = "Map(String,String)"
 
 // labelPairArrayType is the same label set in its ordered form. A
 // stage's extracted pairs pass through it whenever their order carries
-// meaning — which is whenever a key can repeat, because [lastKeyWins]
-// resolves the repeat by position and a Map has already lost it.
+// meaning — which is whenever a key can repeat, because [firstKeyWins]
+// and [lastKeyWins] resolve the repeat by position and a Map has already
+// lost it.
 const labelPairArrayType = "Array(Tuple(String,String))"
 
 func castToLabelMap(pairs chplan.Expr) chplan.Expr {

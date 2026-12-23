@@ -122,10 +122,10 @@ func TestCheckExpansion(t *testing.T) {
 // kinds, sources, descriptions and tags. A change to the corpus, the
 // dataset metadata or the resolver that moves any case re-records them.
 const (
-	fullCorpusRangeCases       = 108
-	fullCorpusRangeIdentity    = "cac53c77220439918168fa9e76c5275b9fdea71cfd8c9b9ae8315820719f2af2"
-	fullCorpusInstantCases     = 79
-	fullCorpusInstantIdentity  = "f07e86522968f5fd0d78bdc449ef5ad1d688df20158b8d64b134ed60da4eabd6"
+	fullCorpusRangeCases       = 111
+	fullCorpusRangeIdentity    = "89fec04455a1fa23e2ea965050364485d22e97ac4b10a7d82880672ab25a7c4b"
+	fullCorpusInstantCases     = 82
+	fullCorpusInstantIdentity  = "7686354eebeff74e608bc6cbf731904a8bde40ff450dc759c667dbc95de063f2"
 	fullCorpusIdentitySeed     = 42
 	kindlessMetricDefinitions  = 8
 	kindlessMetricSourceFile   = "exhaustive/aggregations.yaml"

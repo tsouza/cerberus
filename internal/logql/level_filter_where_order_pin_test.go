@@ -27,7 +27,7 @@ var levelFilterInWhereOrderDigests = map[string]string{
 	`sum(count_over_time({service_name="web-server"} | detected_level="error" or detected_level="warn" |= "error" [5m]))`: "b26b99a6ce9fbdc84c51c103010bbb7d953f6fc06556752e97ebc7f8f3302798",
 	`sum(count_over_time({service_name="web-server"} |= "error" | detected_level="error" [5m]))`:                          "04b15c45592897cd0894aa59fec703577fc13eb2e17fba457393ce58102ca76b",
 	`sum by (detected_level) (count_over_time({service_name="web-server"} | detected_level=~"warn|error" [5m]))`:          "c23c738334f0667ae28035ba1322a721dbff80cbef75ba6f432a6e438b064005",
-	`sum(count_over_time({service_name="web-server"} | detected_level="error" | json | status >= 400 [5m]))`:              "71328e04bbe4045f9a35fd655719f0e64afe278ce87923e7e4fb1767195a21bf",
+	`sum(count_over_time({service_name="web-server"} | detected_level="error" | json | status >= 400 [5m]))`:              "1947a380983833fcf16e47ce2aa63bcb5d94d1d3044e1c5e813e70d0a2a0f6dc",
 	`sum(count_over_time({service_name="web-server"} | detected_level="error" | logfmt | status >= 400 [5m]))`:            "38804f267688927f93bfaab5084d9250b0f00eace2127b1c664652dbcb80b2db",
 	`sum(rate({service_name="tempo"} | detected_level=~"error|fatal" |= "status=500" [1m]))`:                              "f10076c6fc809b02d99a7802f0a647da62241166b800bcac45d40fa64a17715f",
 	`sum(count_over_time({service_name="tempo"} | logfmt | detected_level="error" [5m]))`:                                 "5e331a5a539f3e465ccb206668e9fd46a91d14b612186d7994a55f25b31db089",

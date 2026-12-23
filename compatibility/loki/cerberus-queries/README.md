@@ -49,6 +49,7 @@ cerberus-queries/
   regression/
     anchored-regex-matcher.yaml
                           anchored regex matcher differential coverage (issue #1741)
+    offset.yaml           range metric queries with offset (issue #4222)
     unpack.yaml           | unpack differential coverage (issue #1611)
     pipeline-stages-metric.yaml
                           | label_format / | line_format / | pattern /

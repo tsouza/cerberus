@@ -256,8 +256,9 @@ func (l *Lang) ProjectSamples(plan chplan.Node, meta engine.Meta) (chplan.Node, 
 		// TimeUnix source:
 		//   - Matrix-shape RangeWindow (OuterRange > 0): the inner SELECT
 		//     exposes the per-row anchor under the literal column
-		//     `anchor_ts`. Forward it so toMatrixStepGrid sees one row per
-		//     anchor across the request's step grid. Without this, the
+		//     `anchor_ts`. Forward it, re-anchored onto the request grid
+		//     past an `offset` ([matrixBucketExpr]), so toMatrixStepGrid
+		//     sees one row per request step. Without this, the
 		//     outer synthesised `now64(9) - 5s` collapses every per-step
 		//     row into a single point — the matrix pivot then sees one
 		//     sample per series instead of one per step.
@@ -282,7 +283,7 @@ func (l *Lang) ProjectSamples(plan chplan.Node, meta engine.Meta) (chplan.Node, 
 		case sampleShaped:
 			tsExpr = sampleShape.timeExpr
 		case bottomsOutAtMatrixRangeWindow(plan):
-			tsExpr = &chplan.ColumnRef{Name: "anchor_ts"}
+			tsExpr = matrixBucketExpr(plan)
 		case !l.End.IsZero():
 			tsExpr = timeLiteralExpr(l.End)
 		default:

@@ -69,15 +69,14 @@ func lowerVectorAggregation(e *syntax.VectorAggregationExpr, s schema.Logs, lc l
 	// The bucket column's name depends on plan depth: a direct matrix
 	// RangeWindow surfaces `anchor_ts`; a nested vector-aggregation
 	// surfaces `TimeUnix` (the wrap Project re-aliases `bucket_ts` to
-	// match the canonical Sample shape). [matrixBucketColumn] resolves
+	// match the canonical Sample shape). [matrixBucketExpr] resolves
 	// which column the input exposes so nested aggregations
 	// (`max(avg by (level) (avg_over_time(...)))`) bucket correctly
 	// instead of collapsing the whole matrix into one row.
 	const bucketAlias = "bucket_ts"
 	rangeBucketed := lc.rangeMode() && bottomsOutAtMatrixRangeWindow(input)
 	if rangeBucketed {
-		bucketCol := matrixBucketColumn(input)
-		groupBy = append(groupBy, &chplan.ColumnRef{Name: bucketCol})
+		groupBy = append(groupBy, matrixBucketExpr(input))
 		aliases = append(aliases, bucketAlias)
 	}
 
