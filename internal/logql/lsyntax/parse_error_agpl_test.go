@@ -159,13 +159,13 @@ func TestAGPLOracle_ParseErrorCases(t *testing.T) {
 	}
 }
 
-// TestAGPLOracle_ParseErrors pins cerberus's parse error — message, line and
+// TestAGPLOracleSweep_ParseErrors pins cerberus's parse error — message, line and
 // column — and its acceptance to Loki's over a generated corpus of malformed
 // queries: each seed's truncations at every byte and every word, its
 // single-word deletions, and its single-word insertions and substitutions
 // of parseErrorInsertions, plus the scanner errors of parseErrorLexical
 // and the queries of parseErrorCases and numberLiteralCases.
-func TestAGPLOracle_ParseErrors(t *testing.T) {
+func TestAGPLOracleSweep_ParseErrors(t *testing.T) {
 	type verdict struct {
 		want, got   string
 		refRejected bool
