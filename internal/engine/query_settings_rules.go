@@ -235,8 +235,8 @@ type SettingsRules struct {
 
 	// HistogramAdaptiveAggregatorOff, when true, stamps
 	// enable_adaptive_aggregator=0 on a plan whose sample reductions are all
-	// exponential-histogram counter windows or sit above one (see
-	// applyHistogramAdaptiveAggregatorOff), so the window's bucket arrays
+	// sample windows or sit above one (see
+	// applyHistogramAdaptiveAggregatorOff), so the windows' samples
 	// aggregate per thread instead of through the adaptive aggregator's
 	// backlogs. Driven by the
 	// histogram_adaptive_aggregator_off registry feature, which only resolves
@@ -1095,9 +1095,9 @@ func applyClassicBucketLayoutTwoLevelBound(
 // adaptive_aggregator_freeze_threshold_bytes of state, and every later key is
 // routed into a per-bucket backlog the bucket-parallel merge aggregates.
 //
-// perf-sentinel: memory-bounding — on an exponential-histogram counter window
-// the backlogs hold every in-window sample's bucket arrays until the merge, which is what
-// raised the native-histogram rate() peaks on 26.8. See
+// perf-sentinel: memory-bounding — on a sample window the backlogs hold every
+// row of a rare key, its series labels included, until the merge, which is
+// what raises the window's peak on 26.8. See
 // applyHistogramAdaptiveAggregatorOff for the measurement.
 const settingEnableAdaptiveAggregator = "enable_adaptive_aggregator"
 
@@ -1108,26 +1108,29 @@ const settingEnableAdaptiveAggregator = "enable_adaptive_aggregator"
 const histogramAdaptiveAggregatorDisabled = 0
 
 // applyHistogramAdaptiveAggregatorOff stamps enable_adaptive_aggregator=0 on
-// a plan whose every sample reduction is an exponential-histogram counter
-// window or sits above one: the plan carries a counter window
-// (planShapeFacts.histogramSampleWindow, the rate() / increase() / irate()
-// window histogramSampleWindowAggregate matches) and no sample reduction
-// without a window beneath it (planShapeFacts.foreignSampleReduction). It
-// applies only when the boot-resolved
-// chopt.FeatureHistogramAdaptiveAggregatorOff verdict
+// a plan whose every sample reduction is a sample window or sits above one:
+// the plan carries a sample window (planShapeFacts.sampleWindow, the nodes
+// sampleWindowNode matches) and no sample reduction without a window beneath
+// it (planShapeFacts.foreignSampleReduction). It applies only when the
+// boot-resolved chopt.FeatureHistogramAdaptiveAggregatorOff verdict
 // (SettingsRules.HistogramAdaptiveAggregatorOff) is on.
 //
-// Measured on ClickHouse 26.8.36.3 against 26.6.8.7 over the perf-nightly
-// sample (#3986), replaying the statement cerberus dispatches with each
-// setting, peak memory_usage in MiB:
+// A window reads many rows per series, and the adaptive aggregator stages
+// every row whose series a frozen table does not hold with a copy of the
+// series' labels. Measured on ClickHouse 26.8.36.3 over the perf-nightly
+// sample, query_range, median of 3 runs with no hash-table statistics (a
+// statement not run before, as when a panel's window moves), peak
+// memory_usage in MiB and CPU in seconds:
 //
-//	shape                                                 runs  26.6  26.8  26.8 stamped
-//	histogram_quantiles over rate(<exp>[5m]), query_range    7   266   319   185
-//	histogram_quantiles over rate(<exp>[5m]), instant        5   256   289   143
-//	histogram_quantile over rate(<exp>[5m]), instant         5   220   292   184
+//	shape                                                 unstamped    stamped
+//	classic histogram_quantile by route over rate()       541 / 12.1   210 / 9.2
+//	sum by (reason) (avg_over_time(<gauge>[5m]))          534 / 8.7    153 / 6.6
+//	sum by (method) (<counter>), instant                  213 / 5.5    119 / 5.2
+//	histogram_quantiles over rate(<exp>[5m])              319          185
 //
-// irate() lowers to the same window and is matched with it; it was not
-// measured on its own.
+// The instant row reads a synthetic counter of 200,000 series, and the last
+// row is the median of 7 warm runs. A shape whose series fit the
+// frozen tables stages nothing and costs the same either way.
 //
 // A cross-series merge above the window keeps the stamp, and at the guards'
 // admitted ceilings it costs nothing. Measured on 26.8.36.3 at the 1 GiB
@@ -1143,38 +1146,26 @@ const histogramAdaptiveAggregatorDisabled = 0
 //
 // The query_range rows sit at the RangeBucketFanout collapsed-payload bound
 // (rangeBucketFanoutFoldCostUnitsPerGiB), which refuses 8 series at width
-// 160 and 80 at width 40 before the merge bound is reached. The 797 -> 1028
-// MiB loss below is the bare-selector lookback's, not the merge's.
+// 160 and 80 at width 40 before the merge bound is reached.
 //
-// The predicate is that shape and nothing wider, because the setting covers
-// every subquery of the statement and switching the adaptive aggregator off
-// is a loss on reductions outside a counter window:
+// The setting covers every subquery of the statement, and switching the
+// adaptive aggregator off is a loss on two reductions no window sits under:
 //
-//   - the instant classic `histogram_quantile(0.95, sum by (http_route, le)
-//     (<bucket>))` merge: 61 MiB on 26.8, 235 MiB with the setting off (71 on
-//     26.6);
+//   - the instant classic histogram_quantile by route: 70 MiB unstamped and
+//     82 stamped over the bare selector, 81 and 106 over rate(), whose
+//     instant window collects whole bucket arrays;
 //   - the instant bare exponential selector merged by `sum by (route)` at
 //     2000 series x 160 buckets, the maxHistogramMergeCostUnits calibration
-//     shape: 797 MiB on 26.8, 1028 MiB with the setting off, past the 1 GiB
-//     default cap. The same lookback over the real sample went 358 -> 250
-//     MiB, so the bare-selector lookback stays out: its gain depends on
-//     samples per series, which the plan does not show, and its loss lands
-//     on a bound;
-//   - the classic windows, which production lowers to the ts_grid carriers
-//     (RangeWindowGridNative and its vector aggregation): 214 MiB on 26.8,
-//     213 MiB with the setting off (208 on 26.6) for the classic by-route
-//     quantile over rate(), and less than 6 MiB either way for the bucket
-//     grid and fan-out windows by `le` and by `route`.
+//     shape: 797 MiB unstamped, 1028 stamped, past the 1 GiB default cap.
 //
-// So a statement that pairs a counter window with any of those reductions,
-// for example a binary operation between the quantile over rate() and a
-// classic or bare-selector quantile, gets no stamp.
+// So a statement that pairs a window with any such reduction, for example a
+// binary operation between a rate() and an instant bare-selector quantile, gets no stamp.
 //
 // Like every rule reachable from applySharedQuerySettings the setting is
 // RESULT-EQUIVALENT: both aggregation paths emit the same groups with the same
 // states, so an over-match costs memory, never correctness.
 func applyHistogramAdaptiveAggregatorOff(ctx context.Context, f planShapeFacts, enabled bool) context.Context {
-	if !enabled || !f.histogramSampleWindow || f.foreignSampleReduction {
+	if !enabled || !f.sampleWindow || f.foreignSampleReduction {
 		return ctx
 	}
 	return chclient.WithQuerySetting(ctx, settingEnableAdaptiveAggregator, histogramAdaptiveAggregatorDisabled)

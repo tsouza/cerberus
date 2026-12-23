@@ -1722,9 +1722,9 @@ rejects the whole query. The set in force is resolved against the oldest node a
 probe reached, so the only way a node rejects a name cerberus sends is a fleet
 that moved below that build since — the documented 26.8 → 26.6 rolling
 rollback, or an older replica joining. Before the early re-probe, that window
-lasted until the next 5-minute probe, and on 26.8 it covered every
-exponential-histogram `rate()` / `increase()` / `irate()` window query, which
-carries `enable_adaptive_aggregator=0`.
+lasted until the next 5-minute probe, and on 26.8 it covered every query whose
+samples are reduced by per-series windows, which carries
+`enable_adaptive_aggregator=0`.
 
 **Why only some settings are retried.** A retry is safe only when the query
 returns the same rows without the name. The droppable settings select an

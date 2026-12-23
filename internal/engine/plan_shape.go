@@ -55,13 +55,13 @@ type planShapeFacts struct {
 	// stale-marker layout (classicBucketLayoutAggregate) somewhere in the
 	// plan — see applyClassicBucketLayoutTwoLevelBound.
 	classicBucketLayout bool
-	// histogramSampleWindow: an exponential-histogram counter window
-	// (histogramSampleWindowAggregate) somewhere in the plan.
-	histogramSampleWindow bool
+	// sampleWindow: a node that reduces every series' samples over a window
+	// (sampleWindowNode) somewhere in the plan.
+	sampleWindow bool
 	// foreignSampleReduction: a node that reduces samples (an Aggregate, a
-	// range window, a ts_grid carrier, a reducing RangeBucketFanout) with no
-	// counter window at or beneath it — a cross-series merge over raw rows, a
-	// bare-selector lookback, a scalar or classic window. A ClickHouse
+	// reducing RangeBucketFanout) with no sample window at or beneath it — a
+	// cross-series merge over raw rows, an instant histogram selector's
+	// lookback, an instant classic bucket-array window. A ClickHouse
 	// setting applies to every subquery of the statement, so
 	// applyHistogramAdaptiveAggregatorOff stamps only a plan where this is
 	// false.
@@ -157,8 +157,8 @@ func inspectPlanShape(plan chplan.Node, traceIDColumn string) planShapeFacts {
 // chplan.WalkDeep composed with chplan.InspectNodeExprs + chplan.InspectExpr
 // has.
 //
-// It reports whether n's subtree, n and its embedded plans included, holds an
-// exponential-histogram counter window, which is how the walk tells a merge
+// It reports whether n's subtree, n and its embedded plans included, holds a
+// sample window (sampleWindowNode), which is how the walk tells a merge
 // above a window (allowed under the adaptive-aggregator stamp) from a sample
 // reduction with no window beneath it (foreignSampleReduction).
 func (f *planShapeFacts) visit(n chplan.Node, spine bool, traceIDColumn string) bool {
@@ -182,8 +182,8 @@ func (f *planShapeFacts) visit(n chplan.Node, spine bool, traceIDColumn string) 
 			}
 		})
 	})
-	if histogramSampleWindowNode(n) {
-		f.histogramSampleWindow = true
+	if sampleWindowNode(n) {
+		f.sampleWindow = true
 		return true
 	}
 	if !windowBelow && reducesSamples(n) {
@@ -192,15 +192,54 @@ func (f *planShapeFacts) visit(n chplan.Node, spine bool, traceIDColumn string) 
 	return windowBelow
 }
 
-// reducesSamples reports whether n reduces rows into per-group state: an
-// Aggregate, a range window, a ts_grid carrier, or a RangeBucketFanout that
-// carries its own aggregates. A Project, Filter or quantile node over such a
-// reduction does not reduce anything itself.
+// sampleWindowNode reports whether n reduces every series' samples over a
+// window: a range window, a ts_grid carrier, an instant selector's lookback
+// (latestSampleAggregate), or an exponential-histogram counter window
+// (histogramSampleWindowNode). Its aggregate reads many rows per series key.
+func sampleWindowNode(n chplan.Node) bool {
+	switch v := n.(type) {
+	case *chplan.RangeWindow, *chplan.RangeBucketGridNative, *chplan.RangeWindowGridNative,
+		*chplan.RangeWindowGridNativeInstant, *chplan.RangeWindowGridNativeVectorAgg, *chplan.RangeWindowStaleResample:
+		return true
+	case *chplan.Aggregate:
+		if latestSampleAggregate(v) {
+			return true
+		}
+	}
+	return histogramSampleWindowNode(n)
+}
+
+// latestSampleAggregate reports whether a is the lookback of a scalar
+// selector evaluated at one instant: it takes each series' value at its
+// latest timestamp, argMax over the value and timestamp columns. A histogram
+// selector's lookback takes bucket arrays instead, which have no value role.
+func latestSampleAggregate(a *chplan.Aggregate) bool {
+	for _, agg := range a.AggFuncs {
+		if agg.Fn != chplan.FnArgMax || len(agg.Args) != 2 {
+			continue
+		}
+		value, isValue := agg.Args[0].(*chplan.ColumnRef)
+		at, isAt := agg.Args[1].(*chplan.ColumnRef)
+		if !isValue || !isAt {
+			continue
+		}
+		columns := a.Input.RowType()
+		v, okValue := columns.ByName(value.Name)
+		ts, okAt := columns.ByName(at.Name)
+		if okValue && okAt && v.Role == chplan.RoleValue && ts.Role == chplan.RoleTimestamp {
+			return true
+		}
+	}
+	return false
+}
+
+// reducesSamples reports whether n, which is no sample window
+// (sampleWindowNode), reduces rows into per-group state: an Aggregate, or a
+// RangeBucketFanout that carries its own aggregates. A Project, Filter or
+// quantile node over such a reduction does not reduce anything itself.
 func reducesSamples(n chplan.Node) bool {
 	switch v := n.(type) {
-	case *chplan.Aggregate, *chplan.RangeWindow, *chplan.RangeBucketGridNative,
-		*chplan.RangeWindowGridNative, *chplan.RangeWindowGridNativeInstant,
-		*chplan.RangeWindowGridNativeVectorAgg, *chplan.RangeWindowStaleResample:
+	case *chplan.Aggregate:
 		return true
 	case *chplan.RangeBucketFanout:
 		return len(v.AggFuncs) > 0

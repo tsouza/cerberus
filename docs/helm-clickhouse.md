@@ -358,8 +358,8 @@ reached. On a fleet fully on 26.8 it sends 26.8-only names, and a replica rolled
 back to 26.6 rejects those until a probe reaches it:
 
 - A query carrying a 26.8-only setting that only selects an execution strategy
-  or memory bound — `enable_adaptive_aggregator` on exponential-histogram
-  `rate()` / `increase()` / `irate()` windows — is sent again without it, and
+  or memory bound — `enable_adaptive_aggregator` on queries that window every
+  series' samples, such as `rate()` — is sent again without it, and
   without the other droppable settings 26.6 does not know, and answers. Each
   such retry counts on
   `cerberus_ch_unknown_name_rejections_total{action="retried"}`.
