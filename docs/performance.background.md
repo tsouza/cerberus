@@ -180,6 +180,10 @@ analysis alone was about three quarters of its 640 ms.
   or fourth compiles its expressions, which adds 200 ms or more to plan and
   pipeline building. Contention only adds time as well, so the lowest is the
   statement's own cost.
+- **The first ceilings come from `main`, not from the previous release.**
+  v1.25.0 spends about 280 ms analysing the instant panel, `main` before
+  #4938 about 480 ms and after it about 75 ms. A ceiling of twice v1.25.0's
+  time would let the #4927 cost back in.
 - **Real requests, not `EXPLAIN PIPELINE`.** Under `EXPLAIN` the pipeline
   event stays at zero.
 

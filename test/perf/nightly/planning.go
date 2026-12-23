@@ -31,9 +31,10 @@ var planningPhasesSince = chopt.Version{Major: 26, Minor: 7}
 
 // planningHeadroom multiplies the highest time any calibration runner
 // measured for a phase into its ceiling. GitHub's hosted runners are not one
-// CPU model, so a ceiling has to clear a slower machine than the calibration
-// drew; the planning regression the check exists for (#4927) multiplied the
-// dashboard's analysis time by three to six.
+// CPU model: the first calibration's four runs differ by up to 1.8x on the
+// same phase, so a ceiling has to clear a slower machine than it drew. The
+// planning regression the check exists for (#4927) multiplied the analysis
+// time of the dashboard's instant panels by more than six.
 const planningHeadroom = 2
 
 // planningBaselinePath is the committed ceiling file.
