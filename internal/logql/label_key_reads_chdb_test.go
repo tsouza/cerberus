@@ -70,9 +70,9 @@ func TestKeyResolverMatchesTheMap(t *testing.T) {
 		}
 		return text
 	}
-	with := ""
+	var with strings.Builder
 	for _, alias := range []string{"m_stored", "m_drop", "m_drop_if", "m_keep", "m_keep_if", "m_set", "m_set_maybe", "m_over", "m_chain"} {
-		with += ", " + render(defs[alias]) + " AS " + alias
+		with.WriteString(", " + render(defs[alias]) + " AS " + alias)
 	}
 	if want := 9; len(defs) != want {
 		t.Fatalf("%d maps, want the %d selected below", len(defs), want)
@@ -86,7 +86,7 @@ func TestKeyResolverMatchesTheMap(t *testing.T) {
 					t.Fatal("the key does not resolve")
 				}
 				q := fmt.Sprintf("SELECT countIf((%s) = mapContains(%s, '%s') AND (%s) = %s['%s']) FROM (SELECT *%s FROM key_rows)",
-					render(got.present), alias, key, render(got.value), alias, key, with)
+					render(got.present), alias, key, render(got.value), alias, key, with.String())
 				var agree int
 				if err := db.QueryRow(q).Scan(&agree); err != nil {
 					t.Fatalf("query: %v\nsql: %s", err, q)
