@@ -154,6 +154,35 @@ release's ClickHouse CPU) and the bare-selector range `histogram_quantile`
   show no step at all; a 12% step injected into one of their CPU series is
   reported at the commit it was injected at.
 
+## Why planning is bounded per phase, and only on 26.7 and later
+
+The latency gate judges a statement's total CPU, so it says that a shape got
+dearer and not that ClickHouse now spends the difference planning it. #4927
+was such a change: the dashboard's instant statement grew to 73.7 KB, and
+analysis alone was about three quarters of its 640 ms.
+
+- **What the events cover.** ClickHouse 26.7.1 is the first release that has
+  the four events; 26.3 and 26.6 have none of them. Those two carry only
+  `QueryPlanOptimizeMicroseconds`, which is left out: it also counts building
+  the sets of `IN` subqueries, and it does not move with the size of the
+  analysed tree (21 ms before #4938 and 23 ms after). So analysis, the phase
+  that regressed, cannot be seen on the 26.3 floor from the query log.
+- **The events are wall time, and analysis runs scalar subqueries.** A range
+  panel's fan-out guards execute inside `QueryAnalysisMicroseconds`, which is
+  why the 96-series range panel shows about 480 ms where the six-series one,
+  with the same tree, shows about 190 ms. The instant panels carry no such
+  share, and they catch an analysis regression best.
+- **The analyzer has to be on.** Under `enable_analyzer = 0` only the parse
+  event is recorded. A phase with no time therefore fails the check instead of
+  passing under its ceiling, so a statement that starts to be stamped with
+  the older analyzer is noticed.
+- **The lowest of three requests.** The first request is cold, and the third
+  or fourth compiles its expressions, which adds 200 ms or more to plan and
+  pipeline building. Contention only adds time as well, so the lowest is the
+  statement's own cost.
+- **Real requests, not `EXPLAIN PIPELINE`.** Under `EXPLAIN` the pipeline
+  event stays at zero.
+
 ## Why a nightly calibration takes several rounds on several runners
 
 A nightly ceiling used to be the max-of-5 of a single calibration run times the

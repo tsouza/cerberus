@@ -671,7 +671,7 @@ perf-nightly-integration image:
     @just _pull-retry {{image}}
     PERF_NIGHTLY_CH_IMAGE={{image}} go test -v -timeout 15m -tags=integration -count=1 -run TestPerfNightlyRealCH ./test/perf/nightly/...
 
-# Complete dense native rate/aggregate/quantile dashboard: numeric parity and memory.
+# Complete dense native rate/aggregate/quantile dashboard: numeric parity, memory and planning time.
 native-histogram-dashboard-integration image=CH_STRICT_SCAN_IMAGE:
     @just _pull-retry {{image}}
     NATIVE_DASHBOARD_CH_IMAGE={{image}} go test -v -timeout 10m -tags=integration -count=1 -run '^TestNativeDashboardRealCH$' ./test/perf/nightly/...
@@ -766,6 +766,21 @@ calibrate-nightly-perf-rounds image out *sentinels:
 update-nightly-perf-baseline +rounds:
     go run ./test/perf/nightly/calibrate {{rounds}}
     @node .github/scripts/lib/regen-diff.mjs --label baseline test/perf/nightly-baseline.json
+
+# Regenerate planning-baseline.json, the dense native-histogram dashboard's
+# ceiling per panel and ClickHouse planning phase
+# (native-histogram-dashboard-integration), from the measurements of several
+# strict-scan runs: each run's `perf` shard uploads its own as the
+# native-dashboard-planning-<run>-<attempt> artifact. Takes
+# nightlyCalibrationRunners distinct runs. Rounds measured on another kind of
+# machine than the gate's runner give ceilings for that machine. Run this,
+# and REVIEW THE DIFF, only when a planning-cost change is genuinely intended,
+# or when CH_STRICT_SCAN_IMAGE moves to another release line.
+
+# Regenerate the dense dashboard's planning ceilings from strict-scan runs' measurements. Review the diff.
+update-planning-baseline +rounds:
+    go run ./test/perf/nightly/calibrate -planning-out test/perf/planning-baseline.json {{rounds}}
+    @node .github/scripts/lib/regen-diff.mjs --label baseline test/perf/planning-baseline.json
 
 # Run #2437's periodic self-check: deliberately breaks each mechanism its
 # MUTATIONS list names (the #2429 fanout resource bound, the spill safety
