@@ -1226,21 +1226,24 @@ func (b *Builder) emitGoModulo(left, right chplan.Expr) error {
 // [Builder.exprMapContainsKey] renders FnMapContainsKey, the JSON-strategy
 // existence check included.
 func (b *Builder) exprMapKeysContain(args []chplan.Expr) error {
-	if len(args) == 2 {
-		if col, ok := args[0].(*chplan.ColumnRef); ok && col.Qualifier == "" {
-			if _, isJSON := jsonAttrColumn(b, col); !isJSON {
-				b.sb.WriteString("has(")
-				b.QualIdent(col.Name, "keys")
-				b.sb.WriteString(", ")
-				if err := b.Expr(args[1]); err != nil {
-					return err
-				}
-				b.sb.WriteByte(')')
-				return nil
-			}
-		}
+	if len(args) != 2 {
+		return b.exprMapContainsKey(args)
 	}
-	return b.exprMapContainsKey(args)
+	col, ok := args[0].(*chplan.ColumnRef)
+	if !ok || col.Qualifier != "" {
+		return b.exprMapContainsKey(args)
+	}
+	if _, isJSON := jsonAttrColumn(b, col); isJSON {
+		return b.exprMapContainsKey(args)
+	}
+	b.sb.WriteString("has(")
+	b.QualIdent(col.Name, "keys")
+	b.sb.WriteString(", ")
+	if err := b.Expr(args[1]); err != nil {
+		return err
+	}
+	b.sb.WriteByte(')')
+	return nil
 }
 
 // exprFunc renders a FuncCall by resolving its sealed Fn through

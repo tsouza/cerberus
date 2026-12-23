@@ -1222,6 +1222,7 @@ var fnGoNames = map[chplan.Fn]string{
 	chplan.FnMapApply:                         "FnMapApply",
 	chplan.FnMapMerge:                         "FnMapMerge",
 	chplan.FnMapContainsKey:                   "FnMapContainsKey",
+	chplan.FnMapKeysContain:                   "FnMapKeysContain",
 	chplan.FnMapFilter:                        "FnMapFilter",
 	chplan.FnMapFromArrays:                    "FnMapFromArrays",
 	chplan.FnMapKeys:                          "FnMapKeys",

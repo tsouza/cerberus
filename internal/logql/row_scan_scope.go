@@ -207,33 +207,38 @@ func (r *rowLayers) dropUnread(items []chplan.Node, consumer []chplan.Projection
 // filters of resolved, whose checks stand for a key of a stage's own map,
 // are rewritten like values.
 func valuesPresenceFromKeys(base chplan.Node, items []chplan.Node, maps []string, consumer []chplan.Projection, resolved map[*chplan.Filter]bool) {
-	var values []*chplan.Expr
+	eachValue := func(visit func(value *chplan.Expr)) {
+		for _, item := range items {
+			switch n := item.(type) {
+			case *chplan.Project:
+				visit(&n.Projections[0].Expr)
+			case *chplan.Filter:
+				if resolved[n] {
+					visit(&n.Predicate)
+				}
+			}
+		}
+		for i := range consumer {
+			visit(&consumer[i].Expr)
+		}
+	}
+	checked := false
+	eachValue(func(value *chplan.Expr) { checked = checked || presenceFromKeys(*value, maps) != *value })
+	if !checked {
+		return
+	}
 	reads := stageMaps{maps: maps}
 	if scan, ok := base.(*chplan.Filter); ok {
 		reads.noteWhole(scan.Predicate)
 	}
 	for _, item := range items {
-		switch n := item.(type) {
-		case *chplan.Project:
-			values = append(values, &n.Projections[0].Expr)
-		case *chplan.Filter:
-			if resolved[n] {
-				values = append(values, &n.Predicate)
-				continue
-			}
+		if n, ok := item.(*chplan.Filter); ok && !resolved[n] {
 			reads.noteWhole(n.Predicate)
 		}
 	}
-	for i := range consumer {
-		values = append(values, &consumer[i].Expr)
-	}
-	for _, value := range values {
-		reads.noteWhole(presenceFromKeys(*value, maps))
-	}
+	eachValue(func(value *chplan.Expr) { reads.noteWhole(presenceFromKeys(*value, maps)) })
 	byKey := slices.DeleteFunc(slices.Clone(maps), func(m string) bool { return slices.Contains(reads.whole, m) })
-	for _, value := range values {
-		*value = presenceFromKeys(*value, byKey)
-	}
+	eachValue(func(value *chplan.Expr) { *value = presenceFromKeys(*value, byKey) })
 }
 
 // overtaken returns the filter conjuncts of items that g leaves above the

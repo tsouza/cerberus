@@ -239,74 +239,83 @@ func bindEntry(pred, key, value chplan.Expr) (chplan.Expr, bool) {
 
 // foldConditions returns e with the ANDs, ORs, NOTs, ifs, and string
 // equalities and IN lists whose outcome its constants settle, and the ifs
-// whose branches are equal, replaced by that outcome, so a branch a constant key rules out reads nothing.
+// whose branches are equal, replaced by that outcome, so a branch a constant
+// key rules out reads nothing.
 func foldConditions(e chplan.Expr) chplan.Expr {
 	switch v := e.(type) {
 	case *chplan.Binary:
-		left, right := foldConditions(v.Left), foldConditions(v.Right)
-		l, leftKnown := left.(*chplan.LitBool)
-		r, rightKnown := right.(*chplan.LitBool)
-		switch v.Op {
-		case chplan.OpAnd, chplan.OpOr:
-			// settles is the operand value that decides the whole.
-			settles := v.Op == chplan.OpOr
-			switch {
-			case leftKnown && l.V == settles, rightKnown && r.V == settles:
-				return &chplan.LitBool{V: settles}
-			case leftKnown:
-				return right
-			case rightKnown:
-				return left
-			}
-		case chplan.OpEq, chplan.OpNe:
-			ls, leftString := left.(*chplan.LitString)
-			rs, rightString := right.(*chplan.LitString)
-			if leftString && rightString {
-				return &chplan.LitBool{V: (ls.V == rs.V) == (v.Op == chplan.OpEq)}
-			}
-		}
-		if left != v.Left || right != v.Right {
-			return &chplan.Binary{Op: v.Op, Left: left, Right: right}
-		}
+		return foldBinary(v)
 	case *chplan.InList:
-		left, ok := v.Left.(*chplan.LitString)
-		if !ok {
-			return e
-		}
-		found := false
-		for _, item := range v.List {
-			lit, constant := item.(*chplan.LitString)
-			if !constant {
-				return e
-			}
-			found = found || lit.V == left.V
-		}
-		return &chplan.LitBool{V: found != v.Negated}
+		return foldInList(v)
 	case *chplan.FuncCall:
-		args := make([]chplan.Expr, len(v.Args))
-		changed := false
-		for i, arg := range v.Args {
-			args[i] = foldConditions(arg)
-			changed = changed || args[i] != arg
-		}
-		if v.Fn == chplan.FnIf && len(args) == 3 && args[1].Equal(args[2]) {
-			return args[1]
-		}
-		if len(args) > 0 {
-			if cond, known := args[0].(*chplan.LitBool); known {
-				switch {
-				case v.Fn == chplan.FnNot && len(args) == 1:
-					return &chplan.LitBool{V: !cond.V}
-				case v.Fn == chplan.FnIf && len(args) == 3 && cond.V:
-					return args[1]
-				case v.Fn == chplan.FnIf && len(args) == 3:
-					return args[2]
-				}
-			}
-		}
-		if changed {
-			return &chplan.FuncCall{Fn: v.Fn, Args: args}
-		}
+		return foldCall(v)
 	}
 	return e
+}
+
+// foldBinary is [foldConditions] of an operator.
+func foldBinary(v *chplan.Binary) chplan.Expr {
+	left, right := foldConditions(v.Left), foldConditions(v.Right)
+	switch v.Op {
+	case chplan.OpAnd, chplan.OpOr:
+		// settles is the operand value that decides the whole.
+		settles := v.Op == chplan.OpOr
+		l, leftKnown := left.(*chplan.LitBool)
+		r, rightKnown := right.(*chplan.LitBool)
+		switch {
+		case leftKnown && l.V == settles, rightKnown && r.V == settles:
+			return &chplan.LitBool{V: settles}
+		case leftKnown:
+			return right
+		case rightKnown:
+			return left
+		}
+	case chplan.OpEq, chplan.OpNe:
+		l, leftKnown := left.(*chplan.LitString)
+		r, rightKnown := right.(*chplan.LitString)
+		if leftKnown && rightKnown {
+			return &chplan.LitBool{V: (l.V == r.V) == (v.Op == chplan.OpEq)}
+		}
+	}
+	return &chplan.Binary{Op: v.Op, Left: left, Right: right}
+}
+
+// foldInList is [foldConditions] of an IN list.
+func foldInList(v *chplan.InList) chplan.Expr {
+	left, ok := v.Left.(*chplan.LitString)
+	if !ok {
+		return v
+	}
+	found := false
+	for _, item := range v.List {
+		lit, constant := item.(*chplan.LitString)
+		if !constant {
+			return v
+		}
+		found = found || lit.V == left.V
+	}
+	return &chplan.LitBool{V: found != v.Negated}
+}
+
+// foldCall is [foldConditions] of a function call.
+func foldCall(v *chplan.FuncCall) chplan.Expr {
+	args := make([]chplan.Expr, len(v.Args))
+	for i, arg := range v.Args {
+		args[i] = foldConditions(arg)
+	}
+	switch {
+	case v.Fn == chplan.FnNot && len(args) == 1:
+		if cond, known := args[0].(*chplan.LitBool); known {
+			return &chplan.LitBool{V: !cond.V}
+		}
+	case v.Fn == chplan.FnIf && len(args) == 3:
+		cond, known := args[0].(*chplan.LitBool)
+		if args[1].Equal(args[2]) || known && cond.V {
+			return args[1]
+		}
+		if known {
+			return args[2]
+		}
+	}
+	return &chplan.FuncCall{Fn: v.Fn, Args: args}
 }
