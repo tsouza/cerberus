@@ -358,11 +358,12 @@ func (r *rowLayers) gather(base chplan.Node, items []chplan.Node, reads stageMap
 	scope := scanScope{aliases: aliases, defs: map[string]chplan.Expr{}, expanded: map[string]int{}}
 	g := scanGather{reads: reads, base: base, keyedThrough: keyedThrough, first: first, wholeAtScan: wholeAtScan, admitted: admitted, levelBesideSource: levelBesideSource}
 	for i, item := range items {
+		keyed := i <= keyedThrough
 		switch n := item.(type) {
 		case *chplan.Project:
-			g.takeLayer(&scope, i, n)
+			g.takeLayer(&scope, i, keyed, n)
 		case *chplan.Filter:
-			g.takeFilter(&scope, i, n)
+			g.takeFilter(&scope, i, keyed, n)
 		}
 	}
 	g.demote(&scope)
@@ -417,27 +418,31 @@ type scanRest struct {
 	conjuncts []chplan.Expr
 }
 
-// joinsFirst reports whether a conjunct at place i in the stack follows
-// first, moved, up to keyedThrough.
-func (g *scanGather) joinsFirst(i int) bool {
-	return i <= g.keyedThrough && g.first != nil && slices.Contains(g.filtered, g.first)
+// Every method below that decides a value or a conjunct by its place in the
+// stack takes keyed, whether that place is up to keyedThrough, which
+// [rowLayers.gather] computes once per place.
+
+// joinsFirst reports whether a conjunct at a place up to keyedThrough
+// (keyed) follows first, moved.
+func (g *scanGather) joinsFirst(keyed bool) bool {
+	return keyed && g.first != nil && slices.Contains(g.filtered, g.first)
 }
 
-// movable reports whether e, at place i in the stack, may join scope.
-func (g *scanGather) movable(scope *scanScope, i int, e chplan.Expr) bool {
-	return g.mapsAllow(i, e) && scope.admits(e)
+// movable reports whether e, at a place keyed or not, may join scope.
+func (g *scanGather) movable(scope *scanScope, keyed bool, e chplan.Expr) bool {
+	return g.mapsAllow(keyed, e) && scope.admits(e)
 }
 
-// mapsAllow reports whether e, at place i in the stack, may move as far as
-// the map columns the stage reads as a whole go: it reads no key of one,
-// or it sits up to keyedThrough.
-func (g *scanGather) mapsAllow(i int, e chplan.Expr) bool {
-	return i <= g.keyedThrough || !g.reads.readsWholeKey(e)
+// mapsAllow reports whether e may move as far as the map columns the stage
+// reads as a whole go: it sits up to keyedThrough (keyed), or it reads no
+// key of one.
+func (g *scanGather) mapsAllow(keyed bool, e chplan.Expr) bool {
+	return keyed || !g.reads.readsWholeKey(e)
 }
 
 // takeLayer moves the layer n, at place i, into the scope or leaves it
 // above.
-func (g *scanGather) takeLayer(scope *scanScope, i int, n *chplan.Project) {
+func (g *scanGather) takeLayer(scope *scanScope, i int, keyed bool, n *chplan.Project) {
 	value := n.Projections[0]
 	if g.levelBesideSource && value.Alias == detectedLevelAlias && scope.readsOnlyScope(value.Expr) {
 		// Counted out of the scope's sizes: it stays only beside a moved
@@ -446,7 +451,7 @@ func (g *scanGather) takeLayer(scope *scanScope, i int, n *chplan.Project) {
 		g.place(scope, i, n)
 		return
 	}
-	if !g.movable(scope, i, value.Expr) {
+	if !g.movable(scope, keyed, value.Expr) {
 		g.above = append(g.above, scanRest{at: i, layer: n})
 		return
 	}
@@ -464,29 +469,29 @@ func (g *scanGather) place(scope *scanScope, i int, n *chplan.Project) {
 
 // takeFilter folds, moves or leaves above each conjunct of the filter n,
 // at place i.
-func (g *scanGather) takeFilter(scope *scanScope, i int, n *chplan.Filter) {
+func (g *scanGather) takeFilter(scope *scanScope, i int, keyed bool, n *chplan.Filter) {
 	var kept []chplan.Expr
 	for _, conjunct := range conjuncts(n.Predicate) {
 		switch {
-		case g.reads.readsWhole(conjunct) && i > g.keyedThrough && !slices.Contains(g.wholeAtScan, conjunct):
+		case g.reads.readsWhole(conjunct) && !keyed && !slices.Contains(g.wholeAtScan, conjunct):
 			kept = append(kept, conjunct)
-		case !scope.readsLayer(conjunct) && (len(g.filtered) == 0 || g.reads.readsWholeKey(conjunct) && !g.joinsFirst(i)):
+		case !scope.readsLayer(conjunct) && (len(g.filtered) == 0 || g.reads.readsWholeKey(conjunct) && !g.joinsFirst(keyed)):
 			g.base = andFilter(g.base, conjunct)
 		case !scope.readsLayer(conjunct):
 			// Behind a moved filter it joins the moved ones in order; it
 			// reads no value, so it adds nothing to expand.
 			g.filtered = append(g.filtered, conjunct)
-		case slices.Contains(g.admitted, conjunct) && g.mapsAllow(i, conjunct) && scope.readsOnlyScope(conjunct):
+		case slices.Contains(g.admitted, conjunct) && g.mapsAllow(keyed, conjunct) && scope.readsOnlyScope(conjunct):
 			// Left out of the scope's sizes, it leaves every value and
 			// conjunct after it to move as it would without it.
 			g.filtered = append(g.filtered, conjunct)
-		case (g.joinsFirst(i) || conjunct == g.first) && scope.readsOnlyScope(conjunct):
+		case (g.joinsFirst(keyed) || conjunct == g.first) && scope.readsOnlyScope(conjunct):
 			scope.add(conjunct)
 			g.filtered = append(g.filtered, conjunct)
 		case g.levelBesideSource && chplan.ReadsAnyColumn(conjunct, levelSourceAliases) && scope.readsOnlyScope(conjunct):
 			scope.add(conjunct)
 			g.filtered = append(g.filtered, conjunct)
-		case g.movable(scope, i, conjunct):
+		case g.movable(scope, keyed, conjunct):
 			scope.add(conjunct)
 			g.filtered = append(g.filtered, conjunct)
 		default:
@@ -504,7 +509,7 @@ func (g *scanGather) takeFilter(scope *scanScope, i int, n *chplan.Filter) {
 // base's filter, the conjuncts ahead of the first one and the first one
 // through the layers it reads do not already read. It returns the place of
 // the filter holding that later conjunct and the first one, or a nil
-// conjunct when there is none.
+// conjunct, and a place no caller reads, when there is none.
 //
 // On a server that runs a multi-step PREWHERE in the order of the WHERE
 // conjuncts, ClickHouse reads each column at the first step that needs it,
@@ -541,7 +546,7 @@ func orderedScanPrefix(base chplan.Node, items []chplan.Node, values layerValues
 			}
 		}
 	}
-	return -1, nil
+	return 0, nil
 }
 
 // wholeMapFiltersAhead returns, when some filter conjunct of items reads
@@ -676,11 +681,9 @@ func (m stageMaps) readsWhole(e chplan.Expr) bool {
 // reads as a whole.
 func (m stageMaps) readsWholeKey(e chplan.Expr) bool {
 	found := false
-	if len(m.whole) > 0 {
-		forEachMapRead(e, m.maps, func(name, _ string, keyed bool) {
-			found = found || keyed && slices.Contains(m.whole, name)
-		})
-	}
+	forEachMapRead(e, m.maps, func(name, _ string, keyed bool) {
+		found = found || keyed && slices.Contains(m.whole, name)
+	})
 	return found
 }
 

@@ -373,23 +373,31 @@ func TestIsMatrixRangeWindowWalksNestedAggregation(t *testing.T) {
 		t.Errorf("bottomsOutAtMatrixRangeWindow(RangeWindow{OuterRange>0}) = false, want true — base case regressed")
 	}
 
-	// matrixBucketColumn must dispatch on plan depth: a bare RangeWindow
+	// matrixBucketExpr must dispatch on plan depth: a bare RangeWindow
 	// (or a value-shape Project/Filter over one) surfaces `anchor_ts`;
 	// once an Aggregate is in the stack the wrap Project re-aliases
 	// the bucket to `TimeUnix` and `anchor_ts` is no longer in scope.
-	if got := matrixBucketColumn(rw); got != "anchor_ts" {
-		t.Errorf("matrixBucketColumn(RangeWindow) = %q, want %q", got, "anchor_ts")
-	}
-	if got := matrixBucketColumn(agg); got != "TimeUnix" {
-		t.Errorf("matrixBucketColumn(Aggregate(RangeWindow)) = %q, want %q", got, "TimeUnix")
-	}
-	if got := matrixBucketColumn(proj); got != "TimeUnix" {
-		t.Errorf("matrixBucketColumn(Project(Aggregate(RangeWindow))) = %q, want %q", got, "TimeUnix")
+	// An offset RangeWindow's bucket is its TimestampColumn, the anchor
+	// re-anchored onto the request grid.
+	shifted := &chplan.RangeWindow{Func: "count_over_time", OuterRange: time.Hour, Offset: 5 * time.Minute, TimestampColumn: "Timestamp"}
+	for _, tc := range []struct {
+		name string
+		plan chplan.Node
+		want chplan.Expr
+	}{
+		{"RangeWindow", rw, &chplan.ColumnRef{Name: "anchor_ts"}},
+		{"Filter(RangeWindow offset)", &chplan.Filter{Input: shifted}, &chplan.ColumnRef{Name: "Timestamp"}},
+		{"Aggregate(RangeWindow)", agg, &chplan.ColumnRef{Name: "TimeUnix"}},
+		{"Project(Aggregate(RangeWindow))", proj, &chplan.ColumnRef{Name: "TimeUnix"}},
+	} {
+		if got := matrixBucketExpr(tc.plan); !got.Equal(tc.want) {
+			t.Errorf("matrixBucketExpr(%s) = %#v, want %#v", tc.name, got, tc.want)
+		}
 	}
 }
 
 // TestLowerVectorAggregationNestedMatrixBucketsOnTimeUnix pins the
-// downstream effect of [bottomsOutAtMatrixRangeWindow] + [matrixBucketColumn]:
+// downstream effect of [bottomsOutAtMatrixRangeWindow] + [matrixBucketExpr]:
 // when the outer aggregation lowers
 // `max(avg by (level) (avg_over_time(...)))` in range mode, the
 // emitted SQL MUST GROUP BY `TimeUnix` (not `anchor_ts`, which is no
