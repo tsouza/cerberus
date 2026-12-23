@@ -80,6 +80,20 @@ type stageResult struct {
 	captures *patternCaptures
 }
 
+// checksKeyPresence reports whether stage defines its line, its labels map
+// or its structured metadata from the presence of a key in the maps before
+// it: a template's field, a rename's source, a capture's collision, or the
+// key `| drop` or `| keep` tests.
+func checksKeyPresence(stage syntax.StageExpr) bool {
+	switch st := stage.(type) {
+	case *syntax.LineFmtExpr, *syntax.LabelFmtExpr, *syntax.DropLabelsExpr, *syntax.KeepLabelsExpr:
+		return true
+	case *syntax.LineParserExpr:
+		return st.Op == syntax.OpParserTypePattern
+	}
+	return false
+}
+
 // lowerPipelineStages lowers e's stages onto rows, which already holds
 // the stream selector, and returns the row the last stage leaves. Each
 // stage's predicate is filtered onto rows; each line, labels map and
@@ -109,6 +123,7 @@ func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, row
 		if err != nil {
 			return pipelineRow{}, err
 		}
+		rows.keyPresence = rows.keyPresence || checksKeyPresence(stage)
 		// The predicate reads the row as it stood before this stage, so
 		// it lands below the layers that define the stage's own values.
 		rows.filter(out.pred)

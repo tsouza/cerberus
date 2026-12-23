@@ -141,7 +141,9 @@ func (r *rowLayers) gatherAtScan(maps []string, inWhereOrder bool, consumer ...c
 	}
 	slices.Reverse(items)
 	items = r.dropUnread(items, consumer)
-	valuesPresenceFromKeys(base, items, maps, consumer, nil)
+	if r.keyPresence {
+		valuesPresenceFromKeys(base, items, maps, consumer, nil)
+	}
 
 	reads := stageMapReads(maps, consumer, items)
 	values := r.values(maps)
@@ -221,11 +223,6 @@ func valuesPresenceFromKeys(base chplan.Node, items []chplan.Node, maps []string
 		for i := range consumer {
 			visit(&consumer[i].Expr)
 		}
-	}
-	checked := false
-	eachValue(func(value *chplan.Expr) { checked = checked || presenceFromKeys(*value, maps) != *value })
-	if !checked {
-		return
 	}
 	reads := stageMaps{maps: maps}
 	if scan, ok := base.(*chplan.Filter); ok {

@@ -56,6 +56,13 @@ type rowLayers struct {
 	// scan's scope; seal marks the Project that reads them.
 	atScan []chplan.Node
 	scopes int
+	// keyPresence is set once a stage that checks a key's presence to
+	// define its own line or maps is on the stack ([checksKeyPresence]):
+	// the stack's values then read presence from the table maps' keys
+	// subcolumns ([valuesPresenceFromKeys]). The subcolumn is read beside
+	// the key's value, so on a map of one or two keys it costs more bytes
+	// than the map; without such a stage each check reads the map.
+	keyPresence bool
 }
 
 // newRowLayers starts a per-row stage over node, the lowered stream
@@ -208,9 +215,10 @@ func sortedNames(dst []string, set map[string]bool) []string {
 // A filter conjunct that reads no layer is folded into the stream scan's
 // own filter when [foldScanConjuncts] finds it reads no column for more
 // rows there; any other keeps its place in the pipeline's order. A
-// value that stays below the limit reads the presence of a constant key of
-// a table map from the map's keys subcolumn, unless a filter or a value
-// there reads the map as a whole ([valuesPresenceFromKeys]). The
+// value that stays below the limit of a stack with keyPresence set reads
+// the presence of a constant key of a table map from the map's keys
+// subcolumn, unless a filter or a value there reads the map as a whole
+// ([valuesPresenceFromKeys]). The
 // layers are pure per-row values, so where an AND of predicates over the
 // same row runs does not change which rows survive, only which columns
 // ClickHouse reads for them.
@@ -242,7 +250,9 @@ func (r *rowLayers) hoist(maps []string, order *chplan.OrderBy, limit *chplan.Li
 		p, isLayer := n.(*chplan.Project)
 		return isLayer && !stays[p]
 	})
-	valuesPresenceFromKeys(base, below, maps, nil, resolved)
+	if r.keyPresence {
+		valuesPresenceFromKeys(base, below, maps, nil, resolved)
+	}
 
 	base, kept := foldScanConjuncts(base, items, r.values(maps))
 	node := base

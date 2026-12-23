@@ -226,14 +226,13 @@ func TestStructuredMetadata_GroupByInflatesIdentity(t *testing.T) {
 	// is the unambiguous source of truth for the whole plan (the test
 	// node-walk helpers don't descend through RangeWindow/Aggregate).
 	// chsql.Emit parameterises string literals as `?`, so assert on the
-	// structural coalescing shape: the presence of the key in the
-	// structured-metadata column, read from its keys subcolumn, and its
-	// value.
+	// structural coalescing shape: an `if(mapContains(\`LogAttributes\`,
+	// ?), ...)` reading the structured-metadata column.
 	sqlStr, _, err := chsql.Emit(context.Background(), plan)
 	if err != nil {
 		t.Fatalf("Emit: %v", err)
 	}
-	if !strings.Contains(sqlStr, "has(`LogAttributes`.`keys`, ?)") {
+	if !strings.Contains(sqlStr, "if(mapContains(`LogAttributes`,") {
 		t.Errorf("emitted SQL has no LogAttributes coalescing inflation for the group key:\n%s", sqlStr)
 	}
 	if !strings.Contains(sqlStr, "`LogAttributes`[?]") {
@@ -242,11 +241,9 @@ func TestStructuredMetadata_GroupByInflatesIdentity(t *testing.T) {
 }
 
 // unwrapSourceDefinition matches the coalescing lookup that defines the
-// unwrap source column, `if(<presence>, <value>, fallback[?])`: the
-// presence a mapContains(m, ?) or a column, and the value m[?] or a
-// column; a column is a key read the scan's scope defines.
+// unwrap source column: `if(mapContains(m, ?), m[?], fallback[?])`.
 var unwrapSourceDefinition = regexp.MustCompile(
-	"if\\((?:mapContains\\(`[A-Za-z_0-9]+`, \\?\\)|`[A-Za-z_0-9]+`), (`[A-Za-z_0-9]+`\\[\\?\\]|`[A-Za-z_0-9]+`), `[A-Za-z_0-9]+`\\[\\?\\]\\) AS `" + unwrapSourceAlias + "`",
+	"if\\(mapContains\\(`[A-Za-z_0-9]+`, \\?\\), `[A-Za-z_0-9]+`\\[\\?\\], `[A-Za-z_0-9]+`\\[\\?\\]\\) AS `" + unwrapSourceAlias + "`",
 )
 
 // TestStructuredMetadata_UnwrapResolvesLogAttributes is the regression
@@ -305,8 +302,8 @@ func TestStructuredMetadata_UnwrapResolvesLogAttributes(t *testing.T) {
 			if !strings.Contains(sqlStr, "toFloat64OrZero("+sourceRef+")") {
 				t.Errorf("unwrap value expression does not convert the %s column:\n%s", unwrapSourceAlias, sqlStr)
 			}
-			def := unwrapSourceDefinition.FindStringSubmatch(sqlStr)
-			if def == nil || !strings.Contains(def[0], "`LogAttributes`[?]") && !strings.Contains(sqlStr, "`LogAttributes`[?] AS "+def[1]) {
+			def := unwrapSourceDefinition.FindString(sqlStr)
+			if def == "" || !strings.Contains(def, "`LogAttributes`[?]") {
 				t.Errorf("unwrap source %q does not coalesce through structured metadata; "+
 					"a LogAttributes-only unwrap target would read \"\" and drop every sample:\n%s", def, sqlStr)
 			}
@@ -337,10 +334,10 @@ func TestStructuredMetadata_UnwrapDurationRowSemanticsCoalesce(t *testing.T) {
 		t.Fatalf("Emit: %v", err)
 	}
 	// The drop-empty guard compares the unwrap source against ''. With the
-	// coalescing lookup that comparison reads the key's presence in
-	// LogAttributes; before the fix it compared `ResourceAttributes`[?]
-	// directly, which is always '' for a structured-metadata-only key.
-	if !strings.Contains(sqlStr, "has(`LogAttributes`.`keys`, ?)") {
+	// coalescing lookup that comparison reads the `if(mapContains(...))`
+	// shape; before the fix it compared `ResourceAttributes`[?] directly,
+	// which is always '' for a structured-metadata-only key.
+	if !strings.Contains(sqlStr, "if(mapContains(`LogAttributes`,") {
 		t.Errorf("unwrap row-semantics guard does not coalesce through structured metadata:\n%s", sqlStr)
 	}
 	if strings.Contains(sqlStr, "(`ResourceAttributes`[?] != ?)") {
