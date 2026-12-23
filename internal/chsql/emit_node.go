@@ -587,17 +587,23 @@ func filterScanQuery(f *chplan.Filter, scan *chplan.Scan, strategies SchemaStrat
 	if len(conjuncts) > maxNestedLogicalOperands {
 		conjuncts = distinctExprs(conjuncts, newExprKeys())
 	}
-	conjuncts = orderedConjuncts(withSortKeyPrunes(conjuncts, shape), shape)
+	conjuncts = orderedConjuncts(conjuncts, shape)
+	pruned := orderedConjuncts(withSortKeyPrunes(conjuncts, shape), shape)
 
-	var prewhereExprs, whereExprs []chplan.Expr
+	var prewhereExprs []chplan.Expr
+	whereExprs := pruned
 	// A time-shifted or time-bounded scan reads a subquery, which takes
 	// no PREWHERE. Under PrewhereByServer the server's own
 	// optimize_move_to_prewhere places the split, which an explicit PREWHERE
 	// would switch off.
 	if !strategies.PrewhereByServer && !scanReadsSubquery(scan) && projectionTouchesWide(scan.Columns, shape) {
-		prewhereExprs, whereExprs = partitionPrewhere(conjuncts, shape)
-	} else {
-		whereExprs = conjuncts
+		// A sort-key prune joins a PREWHERE the filter has without it and
+		// never makes one: it prunes granules from WHERE just as well, and
+		// an explicit PREWHERE of its own would stop the server from
+		// reading the other conjuncts' columns in steps.
+		if own, _ := partitionPrewhere(conjuncts, shape); len(own) > 0 {
+			prewhereExprs, whereExprs = partitionPrewhere(pruned, shape)
+		}
 	}
 
 	from, err := scanSourceFrag(scan)

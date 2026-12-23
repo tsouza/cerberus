@@ -1,7 +1,9 @@
 package chsql
 
 import (
+	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -91,5 +93,41 @@ func TestWithSortKeyPrunes(t *testing.T) {
 	in := []chplan.Expr{first, last}
 	if out := withSortKeyPrunes(in, shape); !slices.Equal(out, in) {
 		t.Fatalf("withSortKeyPrunes changed conjuncts with no matcher: %#v", out)
+	}
+}
+
+// TestSortKeyPruneKeepsPrewhere pins the condition's clause: it joins a
+// PREWHERE the filter has without it, and stays in WHERE otherwise.
+func TestSortKeyPruneKeepsPrewhere(t *testing.T) {
+	t.Parallel()
+	const prune = "(`ServiceName` IN (?, ?))"
+	matcher := fallbackMatcher(chplan.OpEq, "ServiceName", "api")
+	metric := &chplan.Binary{Op: chplan.OpEq, Left: &chplan.ColumnRef{Name: "MetricName"}, Right: &chplan.LitString{V: "up"}}
+	for name, tc := range map[string]struct {
+		table     string
+		predicate chplan.Expr
+		want      string
+	}{
+		"a filter with a PREWHERE": {
+			table:     "otel_metrics_gauge",
+			predicate: &chplan.Binary{Op: chplan.OpAnd, Left: metric, Right: matcher},
+			want:      " PREWHERE (`MetricName` = ?) AND " + prune + " WHERE (coalesce(",
+		},
+		"a filter without one": {
+			table:     "otel_logs",
+			predicate: matcher,
+			want:      "FROM `otel_logs` WHERE " + prune + " AND (coalesce(",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			sql, _, err := Emit(context.Background(), &chplan.Filter{Input: &chplan.Scan{Table: tc.table}, Predicate: tc.predicate})
+			if err != nil {
+				t.Fatalf("emit: %v", err)
+			}
+			if !strings.Contains(sql, tc.want) {
+				t.Errorf("the statement is %s; want it to hold %q", sql, tc.want)
+			}
+		})
 	}
 }
