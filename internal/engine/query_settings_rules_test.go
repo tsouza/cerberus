@@ -1026,7 +1026,7 @@ func expHistogramWindowAggregate(withTemporality bool) *chplan.Aggregate {
 
 // TestApplyHistogramAdaptiveAggregatorOff_SampleWindowStamps — the positive
 // arm, one case per sample-window shape: each gets
-// enable_adaptive_aggregator=0 (cerberus issue #3986), including when the
+// enable_adaptive_aggregator=0 (#3986, #4934), including when the
 // window sits beneath the quantile node.
 func TestApplyHistogramAdaptiveAggregatorOff_SampleWindowStamps(t *testing.T) {
 	// The literal 0 the #3986 measurement validated, not
@@ -1050,6 +1050,14 @@ func TestApplyHistogramAdaptiveAggregatorOff_SampleWindowStamps(t *testing.T) {
 			Input:    expHistogramWindowAggregate(true),
 			AggFuncs: []chplan.AggFunc{{Fn: chplan.FnGroupArray, Args: []chplan.Expr{&chplan.ColumnRef{Name: "_hq_pos_buckets"}}, Alias: "_hq_merged"}},
 		},
+		"range window":        &chplan.RangeWindow{Input: &chplan.Scan{Table: "otel_metrics_sum"}},
+		"classic bucket grid": &chplan.RangeBucketGridNative{Input: &chplan.Scan{Table: "otel_metrics_histogram"}},
+		"rate grid":           &chplan.RangeWindowGridNative{Input: &chplan.Scan{Table: "otel_metrics_sum"}},
+		"instant rate grid":   &chplan.RangeWindowGridNativeInstant{Input: &chplan.Scan{Table: "otel_metrics_sum"}},
+		"summed rate grid": &chplan.RangeWindowGridNativeVectorAgg{Input: &chplan.RangeWindowGridNative{
+			Input: &chplan.Scan{Table: "otel_metrics_sum"},
+		}},
+		"selector lookback grid": &chplan.RangeWindowStaleResample{Input: &chplan.Scan{Table: "otel_metrics_gauge"}},
 		"two windows joined": &chplan.HistogramVectorJoin{
 			Left:  &chplan.HistogramQuantileNative{Input: expHistogramWindowAggregate(true)},
 			Right: &chplan.HistogramQuantileNative{Input: expHistogramWindowAggregate(true)},
@@ -1068,9 +1076,9 @@ func TestApplyHistogramAdaptiveAggregatorOff_SampleWindowStamps(t *testing.T) {
 // TestApplyHistogramAdaptiveAggregatorOff_OtherShapesStampNothing — the
 // shapes the #3986 measurement left on the adaptive aggregator: the
 // bare-selector lookback (no temporality), a cross-series merge (no
-// timestamps), classic windows and merges, a fan-out that reduces nothing,
-// a scalar-state aggregation, and a counter window sharing the statement
-// with any of them (the setting covers every subquery).
+// timestamps), instant classic windows and merges, a fan-out that reduces
+// nothing, a scalar-state aggregation, and a window sharing the statement
+// with any reduction of its own (the setting covers every subquery).
 func TestApplyHistogramAdaptiveAggregatorOff_OtherShapesStampNothing(t *testing.T) {
 	temporality := chplan.AggFunc{Fn: chplan.FnAny, Args: []chplan.Expr{&chplan.ColumnRef{Name: "AggregationTemporality"}}, Alias: "_hq_temporality"}
 	// Each negative Aggregate drops exactly one of the three conjuncts, so
@@ -1104,13 +1112,11 @@ func TestApplyHistogramAdaptiveAggregatorOff_OtherShapesStampNothing(t *testing.
 			Right: other,
 		}
 	}
-	classicGrid := &chplan.RangeBucketGridNative{Input: &chplan.Scan{Table: "otel_metrics_histogram"}}
 	cases := map[string]chplan.Node{
 		"exp bare-selector lookback":            &chplan.HistogramQuantileNative{Input: expHistogramWindowAggregate(false)},
 		"exp cross-series merge":                merge,
 		"classic bucket-array window":           classicWindow,
 		"exp fan-out without window aggregates": expHistogramWindowPlan(),
-		"classic bucket grid":                   classicGrid,
 		"window beside a bare-selector lookback": beside(&chplan.HistogramQuantileNative{Input: &chplan.Aggregate{
 			Input:   expHistogramWindowAggregate(false),
 			GroupBy: []chplan.Expr{&chplan.ColumnRef{Name: "route"}},
@@ -1119,9 +1125,7 @@ func TestApplyHistogramAdaptiveAggregatorOff_OtherShapesStampNothing(t *testing.
 			Input:   &chplan.Scan{Table: "otel_metrics_histogram"},
 			GroupBy: []chplan.Expr{&chplan.ColumnRef{Name: "route"}},
 		}}),
-		"window beside a classic bucket grid": beside(classicGrid),
-		"window beside a scalar window":       beside(&chplan.RangeWindow{Input: &chplan.Scan{Table: "otel_metrics_sum"}}),
-		"classic quantile":                    &chplan.HistogramQuantile{Input: &chplan.Scan{Table: "otel_metrics_histogram"}},
+		"classic quantile": &chplan.HistogramQuantile{Input: &chplan.Scan{Table: "otel_metrics_histogram"}},
 		"scalar aggregate": &chplan.Aggregate{
 			Input:   &chplan.Scan{Table: "otel_metrics_sum"},
 			GroupBy: []chplan.Expr{&chplan.ColumnRef{Name: "Attributes"}},

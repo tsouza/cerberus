@@ -322,12 +322,12 @@ func carriesExplicitPrewhere(statement string) bool {
 
 // histogramAdaptiveAggregatorOff is the stamp
 // chopt.FeatureHistogramAdaptiveAggregatorOff puts on a statement whose sample
-// reductions are all exponential-histogram counter windows. Its line is
-// written out rather than read from the registry, so a floor that drifts
-// upward fails here instead of moving the check with it. Measured on
-// 26.8.36.3 (#3986) through this harness, median of 7 warm runs, the plural
-// native quantile over rate() peaks at 319 MiB without it and 185 MiB with
-// it.
+// reductions are all per-series windows. Its line is written out rather than
+// read from the registry, so a floor that drifts upward fails here instead of
+// moving the check with it. Without it the sentinels' peaks depend on whether
+// the server remembers the statement's group count: measured on 26.8.36.3,
+// the classic by-route quantile peaks at 541 MiB on a first run and 200 MiB
+// on a repeat, and at 210 MiB on a first run with the stamp.
 var histogramAdaptiveAggregatorOff = WantSetting{
 	Name:  "enable_adaptive_aggregator",
 	Value: "0",
@@ -393,12 +393,6 @@ var stockKeyRenamedTables = map[string]string{
 // repeats left in it.
 const settingUseQueryConditionCache = "use_query_condition_cache"
 
-// settingEnableAdaptiveAggregator switches ClickHouse's adaptive aggregator
-// off on a sentinel whose plan it can take over under the server's memory
-// pressure at the moment, which earlier repeats and background merges move:
-// the same statement then peaks at a multiple of its usual memory (#4934).
-const settingEnableAdaptiveAggregator = "enable_adaptive_aggregator"
-
 // The sample slice the label-matcher sentinels read: one real, scrubbed
 // method value of sumMetric over the last five minutes before 12:30, a span
 // the captured day covers without a gap.
@@ -462,7 +456,7 @@ var Sentinels = []Sentinel{
 		WindowEnd:        time.Date(2026, 8, 18, 9, 10, 0, 0, time.UTC),
 		Step:             time.Minute,
 		BaselineHeadroom: histogramBaselineHeadroom,
-		QuerySettings:    map[string]any{settingEnableAdaptiveAggregator: 0},
+		WantSettings:     []WantSetting{histogramAdaptiveAggregatorOff},
 		NotOn: map[string]string{
 			"24.8": "the native classic-histogram grid this sentinel measures (chopt ts_grid_histogram) floors at 25.9; " +
 				"on 24.8 the fan-out lowering's collapsed-payload resource bound rejects this window by design (" +
@@ -508,6 +502,7 @@ var Sentinels = []Sentinel{
 		Path:             queryRangePath,
 		ExpectedStatus:   http.StatusOK,
 		BaselineHeadroom: gaugeBaselineHeadroom,
+		WantSettings:     []WantSetting{histogramAdaptiveAggregatorOff},
 		Params: func(start, end time.Time) url.Values {
 			return url.Values{
 				"query": {`sum by (reason) (` + gaugeMetric + `)`},
