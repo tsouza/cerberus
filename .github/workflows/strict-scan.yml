@@ -520,9 +520,23 @@ jobs:
         if: matrix.shard == 'perf'
         run: just native-lowerers-smoke-integration
 
-      - name: Run dense native histogram dashboard correctness and memory regression
+      - name: Run dense native histogram dashboard correctness, memory and planning regression
         if: matrix.shard == 'perf'
+        env:
+          NATIVE_DASHBOARD_PLANNING_ROUNDS: ${{ runner.temp }}/native-dashboard-planning.json
+          PERF_NIGHTLY_CALIBRATION_RUNNER: ${{ github.run_id }}-${{ github.run_attempt }}
         run: just native-histogram-dashboard-integration
+
+      # What `just update-planning-baseline` derives the planning ceilings
+      # from. Uploaded on a failure too: a run over its ceiling is evidence.
+      - name: Upload the dashboard's planning measurements
+        if: always() && matrix.shard == 'perf'
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-dashboard-planning-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-dashboard-planning.json
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Run dense native histogram dashboard on the supported ClickHouse floor
         if: matrix.shard == 'perf'

@@ -589,6 +589,12 @@ func perfNightlyImage(t *testing.T) string {
 // reaches, the key its bound set is filed under.
 func serverReleaseLine(ctx context.Context, t *testing.T, conn driver.Conn) string {
 	t.Helper()
+	return releaseLine(serverVersion(ctx, t, conn))
+}
+
+// serverVersion is the version of the server conn reaches.
+func serverVersion(ctx context.Context, t *testing.T, conn driver.Conn) chopt.Version {
+	t.Helper()
 	var raw string
 	if err := conn.QueryRow(ctx, "SELECT version()").Scan(&raw); err != nil {
 		t.Fatalf("read the server version: %v", err)
@@ -597,7 +603,7 @@ func serverReleaseLine(ctx context.Context, t *testing.T, conn driver.Conn) stri
 	if !ok {
 		t.Fatalf("unparseable server version %q", raw)
 	}
-	return releaseLine(v)
+	return v
 }
 
 // knownSettings is the set of setting names the server conn reaches has.
