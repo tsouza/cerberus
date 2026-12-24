@@ -271,7 +271,7 @@ func nativeLowerers(t *testing.T) promql.RangeLowerers {
 			// native/fan-out dispatch at all. FeatureHistogramAdaptiveAggregatorOff
 			// (cerberus issue #3986) is that shape again: it stamps
 			// enable_adaptive_aggregator=0 on a plan already built, read off a
-			// histogram sample-window plan-shape fact, and never picks a
+			// sample-window plan-shape fact, and never picks a
 			// RangeLowerers strategy. FeatureClassicBucketLayoutTwoLevel
 			// (cerberus issue #4519) is that shape again: its
 			// applyClassicBucketLayoutTwoLevelBound stamps

@@ -499,11 +499,10 @@ func applySharedQuerySettings(ctx context.Context, f planShapeFacts, memCap int6
 	// stamp, so the stages fanning the layout's rows out read its aggregate in
 	// buckets across every stream rather than in one block on one thread.
 	ctx = applyClassicBucketLayoutTwoLevelBound(ctx, f, rules.ClassicBucketLayoutTwoLevel, rules.ExpHistogramTwoLevel)
-	// Exponential-histogram counter-window plans only (rate() / increase() /
-	// irate() over exp-histogram samples, with no other sample reduction
-	// beside the window), on ClickHouse 26.8+ where the setting exists: keep
-	// the window's bucket arrays out of the adaptive aggregator's backlogs
-	// (cerberus issue #3986).
+	// Per-series sample-window plans only (no other sample reduction beside
+	// the window), on ClickHouse 26.8+ where the setting exists: keep the
+	// window's samples out of the adaptive aggregator's backlogs (cerberus
+	// issues #3986 and #4934).
 	ctx = applyHistogramAdaptiveAggregatorOff(ctx, f, rules.HistogramAdaptiveAggregatorOff)
 	// The flag-gated rules (workload, log_comment shape id, result cache,
 	// aggregation-in-order, condition cache, lazy materialisation, trace-id
