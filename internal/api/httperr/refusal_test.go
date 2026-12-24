@@ -63,6 +63,15 @@ func TestClassifyRefusal(t *testing.T) {
 			ok:   true,
 		},
 		{
+			name: "the one-to-one join's left-side guard",
+			err: fmt.Errorf("engine: execute: chclient: query: %w", &chclient.ThrowIfError{
+				Message: chplan.MultipleMatchesMessage + ": while executing 'FUNCTION throwIf(...)'",
+				Cause:   &clickhouse.Exception{Code: 395, Message: chplan.MultipleMatchesMessage},
+			}),
+			want: httperr.Refusal{Kind: httperr.RefusalMultipleMatches},
+			ok:   true,
+		},
+		{
 			name: "the guard literal inside a non-guard exception's SQL is not the guard",
 			err: &clickhouse.Exception{
 				Code:    47,

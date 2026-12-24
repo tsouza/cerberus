@@ -178,6 +178,22 @@ func TestRule2_FanoutFeedingJoin_Trips(t *testing.T) {
 	}
 }
 
+// TestRule2_StepGridIntoStepAlignedJoin_OK proves a StepGrid feeding a
+// step-aligned VectorJoin is NOT flagged: the join matches on the step, so
+// each grid row meets only the other side's rows of its own step. The
+// same plan without step alignment still trips (TestRule2_FanoutFeedingJoin_Trips).
+func TestRule2_StepGridIntoStepAlignedJoin_OK(t *testing.T) {
+	t.Parallel()
+	plan := &chplan.VectorJoin{
+		Left:        stepGrid(),
+		Right:       collapsed(rawScan()),
+		StepAligned: true,
+	}
+	if vs := fanout.Lint(plan, ""); hasRule(vs, fanout.RuleFanoutFeedingJoin) {
+		t.Fatalf("a StepGrid feeding a step-aligned join must NOT be flagged, got %v", vs)
+	}
+}
+
 // TestRule2_CollapsedBeforeJoin_OK proves a fan-out collapsed by an
 // Aggregate before the JOIN is NOT flagged.
 func TestRule2_CollapsedBeforeJoin_OK(t *testing.T) {
