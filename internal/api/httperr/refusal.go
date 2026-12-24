@@ -30,7 +30,7 @@ const (
 	// RefusalManyToManyMatch is the vector join's uniqueness guard
 	// (chplan.ManyToManyMatchMessage): a vector-vector binary operation
 	// whose matching key is not unique on the side that must carry one
-	// series per key.
+	// series per key. Refusal.Side names that side.
 	RefusalManyToManyMatch
 	// RefusalQuota is a quota of the ClickHouse user refusing the query
 	// (chclient.QuotaError: code 201 QUOTA_EXCEEDED). Unlike a read limit
@@ -43,6 +43,23 @@ const (
 	// guard (chplan.MultipleMatchesMessage): two series of the left
 	// operand match one series of the right.
 	RefusalMultipleMatches
+	// RefusalGroupingLabels is the group_left / group_right join's "many"
+	// side guard (chplan.GroupingLabelsMessage): two series of the "many"
+	// operand that match one series of the other produce one result label
+	// set.
+	RefusalGroupingLabels
+)
+
+// MatchSide is an operand of a vector-vector binary operation.
+type MatchSide int
+
+const (
+	// MatchSideNone is the zero value: the refusal names no operand.
+	MatchSideNone MatchSide = iota
+	// MatchSideLeft is the left operand.
+	MatchSideLeft
+	// MatchSideRight is the right operand.
+	MatchSideRight
 )
 
 // Refusal is a classified ClickHouse refusal.
@@ -54,6 +71,9 @@ type Refusal struct {
 	Limit string
 	// Quota is the quota that fired (RefusalQuota only).
 	Quota *chclient.QuotaError
+	// Side is the operand holding the duplicate series
+	// (RefusalManyToManyMatch only).
+	Side MatchSide
 }
 
 // ClassifyRefusal reports which refusal err is, if it is one. Detection is
@@ -71,10 +91,15 @@ func ClassifyRefusal(err error) (Refusal, bool) {
 	}
 	if msg, ok := chclient.GuardExceptionMessage(err); ok {
 		switch {
+		// Before the right side's message, which is its prefix.
+		case strings.HasPrefix(msg, chplan.ManyToManyMatchLeftMessage):
+			return Refusal{Kind: RefusalManyToManyMatch, Side: MatchSideLeft}, true
 		case strings.HasPrefix(msg, chplan.ManyToManyMatchMessage):
-			return Refusal{Kind: RefusalManyToManyMatch}, true
+			return Refusal{Kind: RefusalManyToManyMatch, Side: MatchSideRight}, true
 		case strings.HasPrefix(msg, chplan.MultipleMatchesMessage):
 			return Refusal{Kind: RefusalMultipleMatches}, true
+		case strings.HasPrefix(msg, chplan.GroupingLabelsMessage):
+			return Refusal{Kind: RefusalGroupingLabels}, true
 		}
 	}
 	return Refusal{}, false
