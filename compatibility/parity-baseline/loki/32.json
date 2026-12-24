@@ -4,6 +4,7 @@
   "bucket": "32",
   "cases": [
     "cerberus/metadata-endpoints | index_volume | range | n/a | {cluster=~\"cluster-.+\"} | index volume parity (label sets): aggregateBy=labels limit=1000 selector={cluster=~\"cluster-.+\"}",
+    "regression/pipeline-stages-metric.yaml | metric | range | FORWARD | sum(count_over_time({service_name=\"nginx\"} | pattern \"<_> - <_> [<_>] \\\"<method> <_>\" | method=\"GET\" [24h])) | step=1h0m0s | metric query filtering on a pattern capture",
     "upstream:9268ab84d37f65fc",
     "upstream:c5a1739151bcfca9"
   ]

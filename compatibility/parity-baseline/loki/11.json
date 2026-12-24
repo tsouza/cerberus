@@ -4,6 +4,7 @@
   "bucket": "11",
   "cases": [
     "detected-fields | detected_fields | range | backward | {cluster=\"cluster-1\", container=\"container-1\", datacenter=\"dc1\", env=\"production\", namespace=\"namespace-2\", pod=\"pod-4\", region=\"us-east-1\", service=\"kafka\", service_name=\"kafka\"} | detected_fields parity: service=kafka",
+    "regression/pipeline-stages-metric.yaml | metric | range | FORWARD | sum(bytes_over_time({service_name=\"nginx\"} | decolorize [24h])) | step=1h0m0s | metric query counting the bytes of the decolorized line",
     "regression/unpack.yaml | metric | range | FORWARD | sum by (category) (count_over_time({service_name=\"packed-source\"} | unpack | __error__=\"\" [24h])) | step=1h0m0s | metric query grouped by an unpack-extracted label",
     "upstream:0ca363f3360e65d1",
     "upstream:ded5187238a2b4d7"
