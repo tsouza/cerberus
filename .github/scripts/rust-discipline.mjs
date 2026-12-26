@@ -1,10 +1,10 @@
 // rust-discipline.mjs — the rules for rust/ that neither rustc nor clippy
 // enforces:
 //
-//   - every crate opts in to the workspace lints (`[lints] workspace = true`).
+//   - every crate, the fuzz targets' included, opts in to the workspace lints (`[lints] workspace = true`).
 //     Cargo does not inherit them, so a crate without the line is unlinted;
-//   - every crate root and integration test carries `#![forbid(unsafe_code)]`,
-//     except xcerb-abi's, the one crate that uses unsafe code;
+//   - every crate root, integration test and fuzz target carries
+//     `#![forbid(unsafe_code)]`, except xcerb-abi's, the one crate that uses unsafe code;
 //   - no test is `#[ignore]`d, the counterpart of the forbid-skip gate.
 //
 // Env:
@@ -20,17 +20,18 @@ import { fileURLToPath } from 'node:url';
 
 import { error, lsFilesRequired, log } from './lib/gh.mjs';
 
-const CRATES = 'rust/crates';
-const UNSAFE_CRATE = 'xcerb-abi';
+const WORKSPACE = 'rust';
+const UNSAFE_CRATE = 'rust/crates/xcerb-abi';
 
 const lintsOptIn = /^\[lints\]\s*\nworkspace\s*=\s*true\s*$/m;
 const forbidUnsafe = /^#!\[forbid\(unsafe_code\)\]$/m;
 const ignoredTest = /#\s*\[\s*(?:ignore\b|cfg_attr\s*\([^\]]*\bignore\b)/;
 
-// A file rustc compiles as a crate of its own: a library or binary root, or an
-// integration test.
-const crateRoot = /^rust\/crates\/([^/]+)\/(?:src\/(?:lib|main)\.rs|tests\/[^/]+\.rs)$/;
-const manifest = /^rust\/crates\/[^/]+\/Cargo\.toml$/;
+// A file rustc compiles as a crate of its own: a library or binary root, an
+// integration test, or a fuzz target.
+const crateRoot = /^(rust\/.+)\/(?:src\/(?:lib|main)\.rs|(?:tests|fuzz_targets)\/[^/]+\.rs)$/;
+// A crate's manifest; the workspace's own is directly in rust/.
+const manifest = /^rust\/.+\/Cargo\.toml$/;
 
 // violations — what `path`, holding `text`, breaks.
 export function violations(path, text) {
@@ -50,7 +51,7 @@ export function violations(path, text) {
 
 function main() {
   const root = process.env.REPO_ROOT ?? process.cwd();
-  const paths = lsFilesRequired([`${CRATES}/**/*.rs`, `${CRATES}/**/Cargo.toml`], 'rust-discipline', { cwd: root });
+  const paths = lsFilesRequired([`${WORKSPACE}/**/*.rs`, `${WORKSPACE}/**/Cargo.toml`], 'rust-discipline', { cwd: root });
   let count = 0;
   for (const path of paths) {
     for (const violation of violations(path, readFileSync(join(root, path), 'utf8'))) {

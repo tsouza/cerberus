@@ -1,5 +1,6 @@
 //! The kernel's entry over arbitrary bytes and row counts: it answers or
 //! refuses, and never panics.
+#![forbid(unsafe_code)]
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;

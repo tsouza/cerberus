@@ -15,10 +15,12 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const FORBID = '#![forbid(unsafe_code)]\n';
 
 test('a crate must opt in to the workspace lints', () => {
-  const path = 'rust/crates/x/Cargo.toml';
-  assert.deepEqual(violations(path, '[package]\nname = "x"\n\n[lints]\nworkspace = true\n'), []);
-  assert.match(violations(path, '[package]\nname = "x"\n')[0], /opt in/);
-  assert.match(violations(path, '[lints]\nworkspace = false\n')[0], /opt in/);
+  for (const path of ['rust/crates/x/Cargo.toml', 'rust/fuzz/Cargo.toml']) {
+    assert.deepEqual(violations(path, '[package]\nname = "x"\n\n[lints]\nworkspace = true\n'), []);
+    assert.match(violations(path, '[package]\nname = "x"\n')[0], /opt in/);
+    assert.match(violations(path, '[lints]\nworkspace = false\n')[0], /opt in/);
+  }
+  assert.deepEqual(violations('rust/Cargo.toml', '[workspace]\n'), []);
 });
 
 test('every crate root but the ABI crate forbids unsafe code', () => {
@@ -27,6 +29,8 @@ test('every crate root but the ABI crate forbids unsafe code', () => {
     assert.match(violations(`rust/crates/x/${file}`, '//! docs\n')[0], /forbid/);
     assert.deepEqual(violations(`rust/crates/xcerb-abi/${file}`, '//! docs\n'), []);
   }
+  assert.deepEqual(violations('rust/fuzz/fuzz_targets/a.rs', FORBID), []);
+  assert.match(violations('rust/fuzz/fuzz_targets/a.rs', '//! docs\n')[0], /forbid/);
   assert.deepEqual(violations('rust/crates/x/src/inner.rs', '//! docs\n'), []);
 });
 

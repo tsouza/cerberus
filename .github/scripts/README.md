@@ -1741,10 +1741,18 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
   - Env: `MODE` (`write`, the default, or `check`), `REPO_ROOT` (optional).
   - Exit: `0` when written or matching; `1` otherwise.
   - Tests: `rust-module.test.mjs` (run in `ci.yml`).
-- **`rust-discipline.mjs`** — `just rust-lint`. The rules for `rust/crates/`
-  that neither rustc nor clippy enforces: every crate opts in to the workspace
-  lints, every crate root but `xcerb-abi`'s forbids `unsafe` code, and no test
-  is `#[ignore]`d.
+- **`rust-discipline.mjs`** — `just rust-lint`. The rules for `rust/` that
+  neither rustc nor clippy enforces: every crate opts in to the workspace
+  lints, every crate root and fuzz target but `xcerb-abi`'s forbids `unsafe`
+  code, and no test is `#[ignore]`d.
+- **`rust-coverage.mjs`** — `just rust-test`. Runs the tests of each crate the
+  workspace's `default-members` name under `cargo llvm-cov nextest`, one crate
+  at a time, and holds each to a floor of 100% of its lines. Coverage merged
+  over the crates' test binaries loses lines of the crates they share.
+  - Env: `REPO_ROOT` (optional).
+  - Exit: `0` when every crate's tests pass and cover its lines; `1` with one
+    `::error::` per crate that falls short, or when it finds no crate.
+  - Tests: `rust-coverage.test.mjs` (run in `ci.yml`).
   - Env: `REPO_ROOT` (optional).
   - Exit: `0` when clean; `1` with one `::error::` per violation, or when it
     finds no crate.

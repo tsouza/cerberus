@@ -1,5 +1,6 @@
 //! The RowBinary decoder over arbitrary bytes: it never panics, and what it
 //! decodes, it decodes again from its own encoding.
+#![forbid(unsafe_code)]
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;

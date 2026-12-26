@@ -233,8 +233,9 @@ rather than a Go module dependency.
 - `crates/xcerb-histogram` — the histogram kernels, `no_std` functions over
   slices. Each kernel family is a crate like it;
 - `crates/xcerb-module` — the `cdylib` that exports the kernels;
-- `fuzz/` — the `cargo-fuzz` targets and their seed corpora, a workspace of its
-  own.
+- `fuzz/` — the `cargo-fuzz` targets and their seed corpora. Not one of the
+  workspace's `default-members`, so a cargo command reads it only with
+  `--workspace`: it does not build for wasm32 and has no tests.
 
 `rust/rust-toolchain.toml` pins the compiler, and `rustup` installs it on the
 first `cargo` call in `rust/`. `just rust-tools-install` installs the pinned
@@ -244,8 +245,8 @@ Rust: `internal/xcerb` embeds the committed module.
 | Recipe                  | What it does                                                                                                                                     | Where CI runs it     |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------- |
 | `just rust-fmt`         | Formats the sources. The `pre-commit` hook runs `rustfmt` on staged files.                                                                       |                      |
-| `just rust-lint`        | Formatting, `rust-discipline.mjs`, and clippy with warnings denied, for the host and for `wasm32-unknown-unknown`.                               | `rust`               |
-| `just rust-test`        | The tests under `cargo nextest` and the doc tests; fails unless every line of every crate is covered.                                            | `rust`               |
+| `just rust-lint`        | Formatting, `rust-discipline.mjs`, and clippy with warnings denied: every crate for the host, all but `fuzz/` for `wasm32-unknown-unknown`.      | `rust`               |
+| `just rust-test`        | The tests under `cargo nextest` and the doc tests; fails unless each crate's own tests cover all its lines (`rust-coverage.mjs`).                | `rust`               |
 | `just rust-deny`        | `cargo deny` (licences, duplicate versions, crates.io only, advisories; `rust/deny.toml`) and `cargo audit`.                                     | `rust`               |
 | `just rust-build`       | Rebuilds `internal/xcerb/xcerb.wasm` and its SHA-256 manifest. Run it after any change under `rust/crates/` and commit the result.               |                      |
 | `just rust-build-check` | Rebuilds the module in an isolated cargo home and fails when a byte of the committed one differs.                                                | `rust`               |
@@ -259,9 +260,13 @@ Rust: `internal/xcerb` embeds the committed module.
 `rust/Cargo.toml` holds the lints. `unsafe` code, `unwrap`, `expect`, `panic!`,
 indexing, unchecked arithmetic and exact float comparison are denied; a site
 that needs one says `#[expect(…, reason = "…")]`, never `#[allow]`. Every crate
-opts in with `[lints] workspace = true`, and every crate root but
-`xcerb-abi`'s carries `#![forbid(unsafe_code)]`; `rust-discipline.mjs` checks
+opts in with `[lints] workspace = true`, and every crate root and fuzz target
+but `xcerb-abi`'s carries `#![forbid(unsafe_code)]`; `rust-discipline.mjs` checks
 both, and rejects `#[ignore]`.
+
+`rust/deny.toml` allows the Apache-2.0, MIT, BSD and ISC licences, with one
+exception: `libfuzzer-sys`, whose bundled LLVM sources are NCSA. Only `fuzz/`
+may depend on it, and `fuzz/` is not part of the module.
 
 `test/xcerb` is a Go module of its own because `wasmtime-go` needs CGO and
 brings prebuilt libraries. Its Prometheus version and fork tag match the root

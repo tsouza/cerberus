@@ -6,23 +6,23 @@
 
 # Format the Rust sources.
 rust-fmt:
-    cd rust && cargo fmt
-    cd rust/fuzz && cargo fmt
+    cd rust && cargo fmt --all
+
+# The fuzz targets do not build for wasm32, so only the host's clippy reads them.
 
 # Check formatting, the crate rules and clippy, for the host and for wasm32.
 rust-lint:
-    cd rust && cargo fmt --check
-    cd rust/fuzz && cargo fmt --check
+    cd rust && cargo fmt --all --check
     node .github/scripts/rust-discipline.mjs
-    cd rust && cargo clippy --all-targets --locked -- -D warnings
-    cd rust && cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
+    cd rust && cargo clippy --workspace --all-targets --locked -- -D warnings
+    cd rust && cargo clippy --target wasm32-unknown-unknown --all-targets --locked -- -D warnings
 
 # Run the Rust tests; every line of every crate must be covered.
 rust-test:
-    cd rust && cargo llvm-cov nextest --locked --fail-under-lines 100
+    node .github/scripts/rust-coverage.mjs
     cd rust && cargo test --doc --locked
 
-# Check the module's dependencies: licences, sources, duplicates, advisories.
+# Check the workspace's dependencies: licences, sources, duplicates, advisories.
 rust-deny:
     cd rust && cargo deny --locked check
     cd rust && cargo audit --deny warnings
@@ -43,8 +43,11 @@ rust-reference:
 rust-miri:
     cd rust && cargo +{{RUST_NIGHTLY}} miri nextest run --locked
 
+# `cargo fuzz` takes no --locked; the fetch fails on a lockfile it would change.
+
 # Fuzz the decoder and the kernels, SECONDS each, from the committed seeds.
 rust-fuzz SECONDS="60":
+    cd rust && cargo fetch --locked
     cd rust && cargo +{{RUST_NIGHTLY}} fuzz run reader -- -max_total_time={{SECONDS}}
     cd rust && cargo +{{RUST_NIGHTLY}} fuzz run histogram_quantile -- -max_total_time={{SECONDS}}
 

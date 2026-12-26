@@ -37,6 +37,9 @@ const WORKSPACE = 'rust';
 const WASM_TARGET = 'wasm32-unknown-unknown';
 const MODULE_CRATE = 'xcerb-module';
 
+// MODULE_PROFILE — the cargo profile of rust/Cargo.toml the module is built with.
+const MODULE_PROFILE = 'module';
+
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 // manifestOf — the content of the manifest of module `bytes`.
@@ -61,11 +64,11 @@ function build(root) {
   try {
     const targetDir = join(scratch, 'target');
     const env = buildEnv(process.env, { workspace, cargoHome: join(scratch, 'cargo'), targetDir });
-    exec('cargo', ['build', '--release', '--locked', '--target', WASM_TARGET, '--package', MODULE_CRATE], {
+    exec('cargo', ['build', '--profile', MODULE_PROFILE, '--locked', '--target', WASM_TARGET, '--package', MODULE_CRATE], {
       cwd: workspace,
       env,
     });
-    return readFileSync(join(targetDir, WASM_TARGET, 'release', `${MODULE_CRATE.replaceAll('-', '_')}.wasm`));
+    return readFileSync(join(targetDir, WASM_TARGET, MODULE_PROFILE, `${MODULE_CRATE.replaceAll('-', '_')}.wasm`));
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

@@ -3,5 +3,7 @@ exclude_re = [
     # the payload never holds the bit it is combined with;
     'replace \| with \^ in Writer::varint',
     # at a sum of exactly the smallest normal, both tolerances are one number.
-    'replace < with <= in almost_equal.*',
+    # The position tells this comparison from the function's other two, whose
+    # mutants change answers; when it moves, the mutant is reported again.
+    'classic\.rs:29:16: replace < with <= in almost_equal$',
 ]

@@ -5,7 +5,9 @@
 //! calls the UDF with that buffer and the row count, and reads the answers
 //! from the buffer the UDF returns. A UDF is a [`Kernel`]: it answers one row
 //! at a time, and [`export_kernel!`] exports it. A malformed input answers a
-//! null buffer, which fails the query; nothing here panics.
+//! null buffer, which fails the query, and never panics. Memory the module
+//! cannot allocate, a requested buffer of 2 GiB or more among it, traps, which
+//! fails the query too.
 //!
 //! Every use of `unsafe` in the workspace is in this crate.
 

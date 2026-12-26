@@ -1,22 +1,25 @@
-# The fuzz targets, run by `just rust-fuzz`. A workspace of its own: cargo-fuzz
-# builds it with a nightly compiler, and its dependencies stay out of the
-# module's lockfile.
+# The fuzz targets, run by `just rust-fuzz` on a nightly compiler. They are not
+# part of the module.
 [package]
 name = "xcerb-fuzz"
-version = "0.0.0"
-edition = "2024"
-license = "Apache-2.0"
-publish = false
+description = "cargo-fuzz targets of the ABI decoder and the kernels."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [package.metadata]
 cargo-fuzz = true
 
-[workspace]
+[lints]
+workspace = true
 
 [dependencies]
 libfuzzer-sys = "0.4.12"
-xcerb-abi = { path = "../crates/xcerb-abi" }
-xcerb-module = { path = "../crates/xcerb-module" }
+xcerb-abi.workspace = true
+xcerb-module.workspace = true
 
 [[bin]]
 name = "reader"

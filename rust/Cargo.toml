@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "fuzz"]
+# What a cargo command without `--workspace` works on. The fuzz targets do not
+# build for wasm32 and have no tests.
+default-members = ["crates/*"]
 
 [workspace.package]
 # The major version is the version of the functions' ABI: their names, argument
@@ -15,6 +18,7 @@ publish = false
 [workspace.dependencies]
 xcerb-abi = { path = "crates/xcerb-abi" }
 xcerb-histogram = { path = "crates/xcerb-histogram" }
+xcerb-module = { path = "crates/xcerb-module" }
 
 # Every crate opts in with `[lints] workspace = true`. A crate other than
 # xcerb-abi also carries #![forbid(unsafe_code)] at its root; both are checked
@@ -38,8 +42,11 @@ panic = "deny"
 undocumented_unsafe_blocks = "deny"
 unwrap_used = "deny"
 
-[profile.release]
-opt-level = 3
+# What `just rust-build` builds the committed module with. The release profile
+# keeps cargo's defaults: cargo-fuzz uses it, and its instrumentation does not
+# link under fat LTO.
+[profile.module]
+inherits = "release"
 lto = true
 codegen-units = 1
 panic = "abort"
