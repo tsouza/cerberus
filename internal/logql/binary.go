@@ -2,6 +2,7 @@ package logql
 
 import (
 	"fmt"
+	"slices"
 
 	syntax "github.com/tsouza/cerberus/internal/logql/lsyntax"
 
@@ -207,13 +208,57 @@ func lowerVectorVector(b *syntax.BinOpExpr, s schema.Logs, op chplan.BinaryOp, r
 		StepAligned: lc.Step > 0,
 		// Loki checks the "one" operand for duplicates with no regard to
 		// whether the other operand has a sample at the step
-		// (pkg/logql/evaluator.go::vectorBinop).
-		RefuseUnpairedDuplicates: true,
+		// (pkg/logql/evaluator.go::vectorBinop). An operand that cannot
+		// hold one needs no such check, and ClickHouse can then skip
+		// reading it beside an empty operand.
+		RefuseUnpairedDuplicates: oneOperandCanRepeat(b, card, match),
 		MetricNameColumn:         "MetricName",
 		AttributesColumn:         "Attributes",
 		TimestampColumn:          "TimeUnix",
 		ValueColumn:              rangeAggSynthValueColumn,
 	}, nil
+}
+
+// oneOperandCanRepeat reports whether the operand of b that must hold one
+// series per match group (the left one under group_right, the right one
+// otherwise) can hold two series of one group at a step. It cannot when it
+// aggregates by labels that all belong to the match key: two of its series
+// then differ in the key itself.
+func oneOperandCanRepeat(b *syntax.BinOpExpr, card chplan.VectorCard, match chplan.VectorMatch) bool {
+	one := b.RHS
+	if card == chplan.CardOneToMany {
+		one = b.SampleExpr
+	}
+	labels, ok := aggregatedLabels(one)
+	if !ok {
+		return true
+	}
+	return slices.ContainsFunc(labels, func(label string) bool {
+		inKey := slices.Contains(match.Labels, label) == match.On
+		return !inKey
+	})
+}
+
+// aggregatedLabels returns the labels e's series carry, where e's syntax
+// alone fixes them: `<aggregation> by (…)` carries its grouping labels, and
+// an aggregation without grouping or `vector(N)` carries none. ok is false
+// for every other expression, whose series carry labels of the data.
+func aggregatedLabels(e syntax.SampleExpr) (labels []string, ok bool) {
+	switch e := e.(type) {
+	case *syntax.VectorExpr:
+		return nil, true
+	case *syntax.VectorAggregationExpr:
+		switch e.Operation {
+		case syntax.OpTypeTopK, syntax.OpTypeBottomK, syntax.OpTypeApproxTopK, syntax.OpTypeSort, syntax.OpTypeSortDesc:
+			// These keep each input series whole.
+			return nil, false
+		}
+		if e.Grouping == nil {
+			return nil, true
+		}
+		return e.Grouping.Groups, !e.Grouping.Without
+	}
+	return nil, false
 }
 
 // lowerVectorSetOp lowers a LogQL vector set operator (`and`, `or`,

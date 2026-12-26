@@ -125,6 +125,18 @@ var vectorMatchRefusals = []vectorMatchRefusal{
 		want:  lokiDuplicateRight,
 	},
 	{
+		name:  "an aggregation by a label outside the match, with no right stream",
+		query: `sum by (job, env) (count_over_time({job="api"}[5m])) * on(job) group_right() count_over_time({job="none"}[5m])`,
+		guard: chplan.ManyToManyMatchLeftMessage,
+		want:  lokiDuplicateLeft,
+	},
+	{
+		name:  "topk with no left stream",
+		query: `count_over_time({job="none"}[5m]) * on(job) topk by (job) (5, count_over_time({job="api"}[5m]))`,
+		guard: chplan.ManyToManyMatchMessage,
+		want:  lokiDuplicateRight,
+	},
+	{
 		name:  "a left operand with samples at other steps only",
 		query: `count_over_time({job="api", env="prod"}[2m] offset 5m) * on(job) count_over_time({job="api"}[5m])`,
 		guard: chplan.ManyToManyMatchMessage,

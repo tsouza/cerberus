@@ -189,8 +189,7 @@ type VectorJoin struct {
 	// operand at every step. Prometheus's VectorBinop returns before that
 	// check when either operand is empty, so the PromQL lowering leaves it
 	// false and such a step answers nothing. The LogQL lowering sets it on
-	// every join. It changes nothing in a join whose "one" side cannot hold
-	// a duplicate.
+	// every join whose "one" operand can hold a duplicate.
 	RefuseUnpairedDuplicates bool
 
 	// ArgAndMaxFusion asks the emitter to collapse each per-side
