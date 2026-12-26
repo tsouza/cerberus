@@ -221,6 +221,26 @@ test('the CLI FAILS on a committed binary, naming the file and the format', () =
   assert.match(out, /perf-profile: ELF executable/);
 });
 
+test('the CLI admits the embedded WebAssembly module and no other binary', () => {
+  const wasm = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+  const module = 'internal/xcerb/xcerb.wasm';
+  const run = (path, content) => {
+    const { dir, stage } = newFixtureRepo();
+    rmSync(join(dir, 'internal'));
+    mkdirSync(join(dir, dirname(path)), { recursive: true });
+    writeFileSync(join(dir, path), content);
+    stage();
+    return runGate('binary', dir);
+  };
+  const admitted = run(module, wasm);
+  assert.equal(admitted.status, 0, admitted.out);
+  for (const [path, content] of [['internal/xcerb/other.wasm', wasm], [module, syntheticElf()]]) {
+    const { status, out } = run(path, content);
+    assert.notEqual(status, 0, `${path} must be refused`);
+    assert.ok(out.includes(path), out);
+  }
+});
+
 // An LFS-tracked path is SMUDGED back into real binary content in the
 // working tree whenever the local git-lfs filter is active — the commit
 // itself still holds the pointer text, only the checked-out copy on disk

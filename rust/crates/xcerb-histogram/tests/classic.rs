@@ -71,6 +71,12 @@ fn a_small_delta_is_ignored_in_either_direction() {
 }
 
 #[test]
+fn a_small_delta_from_zero_is_absolute() {
+    check(&[0.0, 1e-320, 1e-320], &[1.0, 2.0], 0.5, GO_NAN);
+    check(&[0.0, 1e-319, 1e-319], &[1.0, 2.0], 0.5, 1.5);
+}
+
+#[test]
 fn a_nan_count_is_searched_as_go_searches_it() {
     // sort.Search probes the middle rung first and moves right of a NaN.
     check(&[5.0, f64::NAN, f64::NAN, 5.0], &[1.0, 2.0, 3.0], 0.5, 3.0);

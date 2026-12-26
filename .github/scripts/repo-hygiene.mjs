@@ -87,6 +87,7 @@ import { closeSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs'
 import process from 'node:process';
 
 import { capture, error, git, log, notice } from './lib/gh.mjs';
+import { MODULE_PATH } from './rust-module.mjs';
 
 // git classifies a blob as binary when a NUL byte appears in the leading
 // block it sniffs (FIRST_FEW_BYTES in git's buffer_is_binary). Matching that
@@ -98,6 +99,7 @@ export const gitBinarySniffBytes = 8000;
 // no signature here is a prefix of another. Values are byte sequences at
 // offset 0. `0xCAFEBABE` is shared by the Mach-O universal (fat) header and
 // the Java class format — both are compiled output, so one label covers it.
+const wasmFormat = 'WebAssembly module';
 const executableMagics = [
   { name: 'ELF', bytes: [0x7f, 0x45, 0x4c, 0x46] },
   // Named by the Mach-O constant each on-disk byte order corresponds to;
@@ -109,7 +111,7 @@ const executableMagics = [
   { name: 'Mach-O (MH_CIGAM_64)', bytes: [0xcf, 0xfa, 0xed, 0xfe] },
   { name: 'Mach-O universal / Java class', bytes: [0xca, 0xfe, 0xba, 0xbe] },
   { name: 'PE / DOS executable', bytes: [0x4d, 0x5a] },
-  { name: 'WebAssembly module', bytes: [0x00, 0x61, 0x73, 0x6d] },
+  { name: wasmFormat, bytes: [0x00, 0x61, 0x73, 0x6d] },
   { name: 'ar archive / static library', bytes: [0x21, 0x3c, 0x61, 0x72, 0x63, 0x68, 0x3e] },
 ];
 
@@ -179,6 +181,7 @@ export const ROOT_ALLOWLIST = [
   'deploy',
   'docs',
   'internal',
+  'rust',
   'test',
 ];
 
@@ -450,6 +453,9 @@ function scanBinary() {
     if (binary && entry.sha && isLfsPointer(readObjectStore(entry.sha))) {
       binary = false;
     }
+    // The one build product that is committed: the module internal/xcerb
+    // embeds, which rust-module.mjs rebuilds from rust/ in CI and compares.
+    if (entry.path === MODULE_PATH && format === wasmFormat) continue;
     if (binary) violations.push({ path: entry.path, format });
   }
   if (violations.length > 0) {

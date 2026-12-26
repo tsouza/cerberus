@@ -1450,7 +1450,10 @@ jobs:
       # non-zero exit naming each — a gate never shown to fail is
       # indistinguishable from one that does nothing.
       - name: Self-test the committed-artefact gate
-        run: node .github/scripts/run-node-tests.mjs .github/scripts/repo-hygiene.test.mjs
+        run: |
+          node .github/scripts/run-node-tests.mjs .github/scripts/repo-hygiene.test.mjs
+          node .github/scripts/run-node-tests.mjs .github/scripts/rust-module.test.mjs
+          node .github/scripts/run-node-tests.mjs .github/scripts/rust-discipline.test.mjs
       - name: Reject tracked binary artefacts
         run: node .github/scripts/repo-hygiene.mjs
         env:

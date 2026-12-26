@@ -53,10 +53,10 @@ unsafe fn destroy(buffer: *mut Buffer) {
 }
 
 /// ClickHouse's request for a zeroed buffer of `size` bytes to write a
-/// block's rows into; null when `size` does not fit the address space.
+/// block's rows into.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn clickhouse_create_buffer(size: u32) -> *mut Buffer {
-    usize::try_from(size).map_or(std::ptr::null_mut(), |size| into_raw(vec![0; size].into()))
+    into_raw(vec![0; size as usize].into())
 }
 
 /// ClickHouse's release of a buffer it is done with.

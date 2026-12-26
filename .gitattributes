@@ -123,6 +123,11 @@ test/perf/solver-decision-baseline/**/*.json -merge
 #   only when a cost increase is genuinely intended.
 test/perf/scale-wall-baseline.json           -merge
 
+# Regenerate: `just rust-build`
+#   Writes the xcerb WebAssembly module and the SHA-256 beside it.
+internal/xcerb/xcerb.wasm                    binary
+internal/xcerb/xcerb.wasm.sha256             -merge
+
 # Regenerate: `just update-perf-smoke-baseline`
 #   (UPDATE_PERF_SMOKE_BASELINE=1 go test -timeout 15m -tags=integration
 #    -count=1 -run TestPerfSmokeRealCH ./test/perf/smoke/... — needs Docker).

@@ -1,6 +1,7 @@
 //! Prometheus's `BucketQuantile` over a classic histogram's ladder.
 
 use alloc::vec::Vec;
+use core::cmp::Ordering;
 
 use crate::GO_NAN;
 
@@ -15,18 +16,17 @@ fn equal(a: f64, b: f64) -> bool {
     a == b
 }
 
-/// util/almost's `Equal`, for values that are never the staleness marker: a
-/// ladder holds counts, and a stale series has none.
+/// util/almost's `Equal`, for values that are not one infinity and are never
+/// the staleness marker: a ladder holds counts, and a stale series has none.
 fn almost_equal(a: f64, b: f64, epsilon: f64) -> bool {
     if a.is_nan() && b.is_nan() {
         return true;
     }
-    if equal(a, b) {
-        return true;
-    }
     let abs_sum = a.abs() + b.abs();
     let diff = (a - b).abs();
-    if equal(a, 0.0) || equal(b, 0.0) || abs_sum < MIN_NORMAL {
+    // The reference takes this branch for a zero too, where both answer alike:
+    // the difference is the sum, so its ratio is 1.
+    if abs_sum < MIN_NORMAL {
         return diff < epsilon * MIN_NORMAL;
     }
     diff / abs_sum.min(f64::MAX) < epsilon
@@ -106,7 +106,7 @@ impl Ladder {
                 below.upper_bound + (rung.upper_bound - below.upper_bound) * (rank / count)
             }
             None if first.upper_bound <= 0.0 => first.upper_bound,
-            None => 0.0 + (rung.upper_bound - 0.0) * (rank / rung.count),
+            None => 0.0 + rung.upper_bound * (rank / rung.count),
         }
     }
 }
@@ -114,22 +114,19 @@ impl Ladder {
 /// `ensureMonotonicAndIgnoreSmallDeltas` over the finite rungs and then the
 /// +Inf rung's count `overflow`, which it returns repaired.
 fn ensure_monotonic(finite: &mut [Rung], mut overflow: f64) -> f64 {
-    let mut counts = finite
+    let counts = finite
         .iter_mut()
         .map(|rung| &mut rung.count)
         .chain(core::iter::once(&mut overflow));
-    let Some(&mut mut previous) = counts.next() else {
-        return overflow;
-    };
+    // The first count is the reference's first `previous`: nothing is below
+    // or almost equal to -Inf.
+    let mut previous = f64::NEG_INFINITY;
     for count in counts {
-        if equal(*count, previous) {
-            continue;
+        match (*count).partial_cmp(&previous) {
+            Some(Ordering::Less) => *count = previous,
+            _ if almost_equal(previous, *count, SMALL_DELTA_TOLERANCE) => *count = previous,
+            _ => previous = *count,
         }
-        if almost_equal(previous, *count, SMALL_DELTA_TOLERANCE) || *count < previous {
-            *count = previous;
-            continue;
-        }
-        previous = *count;
     }
     overflow
 }
@@ -147,4 +144,36 @@ fn go_sort_search(finite: &[Rung], found: impl Fn(&Rung) -> bool) -> usize {
         }
     }
     low
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `count` units in the last place of a subnormal.
+    fn subnormal(count: u64) -> f64 {
+        f64::from_bits(count)
+    }
+
+    #[test]
+    fn almost_equal_is_the_references() {
+        for (a, b, want) in [
+            (f64::NAN, f64::NAN, true),
+            (1.0, f64::NAN, false),
+            (1.0, 3.0, false),
+            (4.0, 4.0 * (1.0 + 1.9e-12), true),
+            (4.0, 4.0 * (1.0 + 2.1e-12), false),
+            // Exactly the tolerance.
+            (499_999_999_999.5, 500_000_000_000.5, false),
+            (f64::MAX, f64::INFINITY, false),
+            // Below the smallest normal, the tolerance is 4504 units.
+            (0.0, subnormal(4503), true),
+            (0.0, subnormal(4504), false),
+            (1e-310, 1e-310 + subnormal(100), true),
+            (1e-310, 2e-310, false),
+        ] {
+            assert_eq!(almost_equal(a, b, SMALL_DELTA_TOLERANCE), want, "{a:e}, {b:e}");
+            assert_eq!(almost_equal(b, a, SMALL_DELTA_TOLERANCE), want, "{b:e}, {a:e}");
+        }
+    }
 }

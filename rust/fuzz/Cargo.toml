@@ -1,0 +1,33 @@
+# The fuzz targets, run by `just rust-fuzz`. A workspace of its own: cargo-fuzz
+# builds it with a nightly compiler, and its dependencies stay out of the
+# module's lockfile.
+[package]
+name = "xcerb-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4.12"
+xcerb-abi = { path = "../crates/xcerb-abi" }
+xcerb-module = { path = "../crates/xcerb-module" }
+
+[[bin]]
+name = "reader"
+path = "fuzz_targets/reader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "histogram_quantile"
+path = "fuzz_targets/histogram_quantile.rs"
+test = false
+doc = false
+bench = false

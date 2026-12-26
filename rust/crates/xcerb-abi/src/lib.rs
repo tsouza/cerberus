@@ -53,16 +53,66 @@ pub unsafe fn call<K: Kernel>(input: *const Buffer, rows: u32) -> *mut Buffer {
 /// Exports a [`Kernel`] as the UDF entry point named `$symbol`.
 #[macro_export]
 macro_rules! export_kernel {
-    ($(#[$doc:meta])* $symbol:ident, $kernel:ty) => {
+    ($(#[$doc:meta])* $visibility:vis $symbol:ident, $kernel:ty) => {
         $(#[$doc])*
         ///
         /// # Safety
         /// `input` is null or a live buffer ClickHouse created through
         /// `clickhouse_create_buffer`.
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $symbol(input: *const $crate::Buffer, rows: u32) -> *mut $crate::Buffer {
+        $visibility unsafe extern "C" fn $symbol(input: *const $crate::Buffer, rows: u32) -> *mut $crate::Buffer {
             // SAFETY: the caller passes null or a live buffer.
             unsafe { $crate::call::<$kernel>(input, rows) }
         }
     };
+}
+
+#[cfg(test)]
+#[expect(unsafe_code, reason = "calls the exported entry points as ClickHouse does")]
+mod tests {
+    use super::*;
+
+    /// Doubles every element of its one argument.
+    #[derive(Default)]
+    struct Double(Vec<f64>);
+
+    impl Kernel for Double {
+        fn row(&mut self, input: &mut Reader<'_>, out: &mut Writer) -> Option<()> {
+            input.float64_array(&mut self.0)?;
+            out.float64_array(self.0.iter().map(|&v| v * 2.0));
+            Some(())
+        }
+    }
+
+    export_kernel!(double, Double);
+
+    fn encoded(values: &[f64]) -> Vec<u8> {
+        let mut out = Writer::default();
+        out.float64_array(values.iter().copied());
+        out.into_bytes()
+    }
+
+    #[test]
+    fn an_exported_kernel_answers_into_a_buffer() {
+        let input = buffer::from_bytes(&encoded(&[1.0, 2.5]));
+        // SAFETY: both buffers are live until they are destroyed below, once.
+        unsafe {
+            let output = double(input, 1);
+            assert_eq!(buffer::bytes(output), encoded(&[2.0, 5.0]));
+            buffer::clickhouse_destroy_buffer(output);
+            buffer::clickhouse_destroy_buffer(input);
+        }
+    }
+
+    #[test]
+    fn a_malformed_block_answers_a_null_buffer() {
+        let input = buffer::from_bytes(&encoded(&[1.0]));
+        // SAFETY: the buffer is live until it is destroyed below, once.
+        unsafe {
+            assert!(double(input, 2).is_null());
+            assert!(double(input, 0).is_null());
+            assert!(double(std::ptr::null(), 1).is_null());
+            buffer::clickhouse_destroy_buffer(input);
+        }
+    }
 }

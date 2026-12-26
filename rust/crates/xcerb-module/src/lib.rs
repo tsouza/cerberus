@@ -11,7 +11,7 @@ export_kernel!(
     /// bounds Array(Float64)) -> Array(Float64)`: one quantile for each phi
     /// over the classic histogram whose ascending finite bounds are `bounds`
     /// and whose cumulative counts, the +Inf rung's last, are `counts`.
-    xcerb_histogram_quantile,
+    pub xcerb_histogram_quantile,
     HistogramQuantile
 );
 

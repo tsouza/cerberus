@@ -100,6 +100,12 @@ type Config struct {
 	// unlike the other two axes, a block on this one is never fatal — see
 	// Feature.RequiresQueryLogUnionCapability.
 	QueryLogUnionCapability Capability
+
+	// NativeKernels is the verdict of each native kernel's canary
+	// (chclient.KernelCanary), keyed by the ID of the feature it gates
+	// (Feature.RequiresNativeKernel). A kernel without an entry is
+	// CapabilityUnknown, which keeps its feature off.
+	NativeKernels map[string]Capability
 }
 
 // EnabledSet is the immutable resolved result: the set of feature ids the
@@ -456,6 +462,8 @@ func capabilityGateFor(f Feature, cfg Config) (capabilityGate, bool) {
 		return capabilityGate{verdict: cfg.ResultCacheCapability, blockReason: resultCacheCapabilityBlockReason}, true
 	case f.RequiresQueryLogUnionCapability:
 		return capabilityGate{verdict: cfg.QueryLogUnionCapability, blockReason: queryLogUnionCapabilityBlockReason, degradesOnBlock: true}, true
+	case f.RequiresNativeKernel:
+		return capabilityGate{verdict: cfg.NativeKernels[f.ID], blockReason: nativeKernelBlockReason, degradesOnBlock: true}, true
 	default:
 		return capabilityGate{}, false
 	}
@@ -468,16 +476,33 @@ func capabilityGateFor(f Feature, cfg Config) (capabilityGate, bool) {
 // too-old server is reported as a version problem, never masked as a
 // capability one).
 func featureBlockReason(f Feature, server Version, cfg Config) string {
+	if reason := f.buildBlockReason(server); reason != "" {
+		return reason
+	}
+	if gate, ok := capabilityGateFor(f, cfg); ok && gate.verdict != CapabilityAvailable {
+		return gate.blockReason(gate.verdict)
+	}
+	return ""
+}
+
+// buildBlockReason reports why server's build cannot run f, or "" when it can:
+// the version floor and the known-defective builds, with no capability read.
+func (f Feature) buildBlockReason(server Version) string {
 	if !server.AtLeast(f.MinVersion) {
 		return fmt.Sprintf("needs ClickHouse >=%s, server is %s", f.MinVersion, server)
 	}
 	if ranges := f.unsafeRanges(server); len(ranges) > 0 {
 		return unsafeBuildBlockReason(server, ranges)
 	}
-	if gate, ok := capabilityGateFor(f, cfg); ok && gate.verdict != CapabilityAvailable {
-		return gate.blockReason(gate.verdict)
-	}
 	return ""
+}
+
+// BuildRuns reports whether server's build can run feature id: it meets the
+// version floor and carries none of the feature's known defects. A canary that
+// exercises the feature itself asks before it does.
+func BuildRuns(id string, server Version) bool {
+	f, ok := featureByID(id)
+	return ok && f.buildBlockReason(server) == ""
 }
 
 // blockIsNonFatal reports whether feature f's block may degrade with a WARN
@@ -486,8 +511,13 @@ func featureBlockReason(f Feature, server Version, cfg Config) string {
 // block) AND the declared axis either returned an INCONCLUSIVE verdict
 // (Unreachable / Unknown) -- mirroring the version probe's connectivity
 // fallback -- or is an axis whose block always degrades. A definitive block
-// on any other axis (too old, or Forbidden) stays fatal under enforcing.
+// on any other axis (too old, or Forbidden) stays fatal under enforcing. A
+// native kernel's block is never fatal, the version floor included
+// (Feature.RequiresNativeKernel).
 func blockIsNonFatal(f Feature, server Version, cfg Config) bool {
+	if f.RequiresNativeKernel {
+		return true
+	}
 	if !server.AtLeast(f.MinVersion) {
 		return false
 	}
@@ -511,7 +541,7 @@ func unsafeBuildBlockReason(server Version, ranges []BuildRange) string {
 	for _, r := range ranges {
 		defects = append(defects, fmt.Sprintf("%s; affected builds %s up to but excluding %s", r.Defect, r.From, r.Until))
 	}
-	return fmt.Sprintf("%s returns wrong results through this feature (%s)", buildSubject(server), strings.Join(defects, " | "))
+	return fmt.Sprintf("%s has a known defect in this feature (%s)", buildSubject(server), strings.Join(defects, " | "))
 }
 
 // buildSubject names server in a known-defective-build message. A Vendor
@@ -560,6 +590,15 @@ func queryLogUnionCapabilityBlockReason(capability Capability) string {
 			"server older than 26.8, or SELECT on system.all_query_log not granted); falling back to the local system.query_log"
 	}
 	return "query-log union capability probe was inconclusive (" + capability.String() + "); falling back to the local system.query_log"
+}
+
+// nativeKernelBlockReason renders a native kernel block. The canary logs what
+// it found wrong on each server; this names the outcome.
+func nativeKernelBlockReason(capability Capability) string {
+	if capability == CapabilityForbidden {
+		return "a server does not register this build of the kernel, or the kernel failed its self-check; falling back to the generated SQL"
+	}
+	return "native kernel probe was inconclusive (" + capability.String() + "); falling back to the generated SQL"
 }
 
 // autoCapabilityWarn is the boot WARN emitted when auto would have selected a

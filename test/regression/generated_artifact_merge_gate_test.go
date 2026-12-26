@@ -128,6 +128,8 @@ var generatedArtifacts = []generatedArtifact{
 
 	{"compatibility/loki/upstream-skip-baseline.txt", "-regen-baseline"},
 
+	{"internal/xcerb/xcerb.wasm.sha256", "just rust-build"},
+
 	{"test/e2e/migration/archetypes/already-otel/expected/corpus.json", migrationGoldenRecipe},
 	{"test/e2e/migration/archetypes/already-otel/expected/explain.txt", migrationGoldenRecipe},
 	{"test/e2e/migration/archetypes/already-otel/expected/gate.json", migrationGoldenRecipe},

@@ -40,6 +40,14 @@ pre-commit:
       stage_fixed: true
       run: |
         goimports -w -local github.com/tsouza/cerberus {staged_files}
+    rustfmt:
+      # rustfmt itself rather than `cargo fmt`, which formats whole crates. The
+      # edition and settings are rust/Cargo.toml's and rust/rustfmt.toml's.
+      root: rust/
+      glob: "*.rs"
+      stage_fixed: true
+      run: |
+        rustfmt --edition 2024 {staged_files}
     md-table-align:
       # MD060 (table-column-style: aligned) has no auto-fixer in
       # markdownlint-cli2 — pad cell widths before --fix sees the file.
