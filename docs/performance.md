@@ -337,6 +337,24 @@ every PR) to *broad* (corpus-wide, nightly).
    dispatched statement, minimum of three samples interleaved with the
    peer's, must take at most `maxPlanningPeerRatio` (4x) the peer's minimum.
 
+   **Planning ceilings.** `TestNativeDashboardRealCH` (`test/perf/nightly`,
+   the same `strict-scan` shard) also bounds what ClickHouse spends planning
+   the dense native-histogram dashboard. On a server at or past 26.7 it reads
+   four ProfileEvents from `system.query_log` for each of the dashboard's
+   panels (six series and 96, instant and range):
+   `QueryParseMicroseconds`, `QueryAnalysisMicroseconds`,
+   `QueryPlanBuildMicroseconds` and `QueryPipelineBuildMicroseconds`. The
+   lowest of `nightlyPlanningSamples` requests' times fails the test when it
+   is over the phase's ceiling in `test/perf/planning-baseline.json`, when
+   the server recorded no time for the phase, or when the ceilings are of
+   another release line. The recipe's leg on the 24.8 server checks answers
+   and memory only: ClickHouse has these events from 26.7 on, so no planning
+   ceiling holds on the supported floor, 26.3. Every `strict-scan` run uploads
+   its measurements as `native-dashboard-planning-<run>-<attempt>`, and `just
+   update-planning-baseline <rounds.json>...` derives the ceilings from those
+   of `nightlyCalibrationRunners` distinct runs: each phase's highest time,
+   times `planningHeadroom`.
+
    The nightly corpus mounts the boot wiring's range-lowerer table
    (`choptwire.RangeLowerers`), as `cmd/cerberus` does, so each sentinel
    measures the plan production dispatches. A `perf-nightly.yml` dispatch
@@ -416,7 +434,10 @@ every PR) to *broad* (corpus-wide, nightly).
    A metric the head charges where the base charges nothing is new work.
    From the HTTP statuses, a shape the head refuses where the base answers
    is a new refusal, and one both refuse with different statuses a changed
-   refusal. Wall time is reported and not judged. A base that refuses or
+   refusal. Wall time is reported and not judged. So is each
+   side's time per ClickHouse planning phase (`planning_us`, the same four
+   ProfileEvents), on the servers that record them: a changed shape's row
+   shows them on the deployment line, and a dash on the 26.3 floor. A base that refuses or
    times out is not asked again, and its comparison is that refusal; a
    shape stops after the first round in which the head refuses or times
    out, or once no base answers. Each build caps a statement at
