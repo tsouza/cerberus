@@ -38,7 +38,7 @@ func TestKernelRefusalLog_OncePerServerAndReason(t *testing.T) {
 		}
 	}
 	if strings.Contains(lines[3], "server=") {
-		t.Errorf("line 3 = %q; want no server, the error named none", lines[3])
+		t.Errorf("last line = %q; want no server, the error named none", lines[3])
 	}
 }
 
