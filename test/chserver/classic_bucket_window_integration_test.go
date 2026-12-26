@@ -88,23 +88,22 @@ const classicWindowRange = 5 * time.Minute
 
 // classicWindowShortSeriesProbes are many short series under the 1 GiB cap,
 // with their peaks in the many-short-series table of
-// internal/promql/classic_bucket_window_bound.go. 58,000 series of 28 and 30
-// samples at a 10-second scrape answer on both builds.
+// internal/promql/classic_bucket_window_bound.go. ClickHouse can read the
+// spill files of their GROUP BY faster than it merges them, which lifts the
+// peak on some runs (#4340), so a shape answers on every run only where no
+// run measured on the build came near the cap.
 var classicWindowShortSeriesProbes = []classicWindowProbe{
 	{
 		name: "short-series-28", shape: classicWindowShape{series: 58_000, samples: 28, spacing: 10 * time.Second}, fn: "rate",
-		want: classicWindowOnBoth(classicWindowAnswered),
+		want: map[string]classicWindowOutcome{classicBuild268: classicWindowAnswered, classicBuild266: classicWindowInBand},
 	},
 	{
 		name: "short-series-30", shape: classicWindowShape{series: 58_000, samples: 30, spacing: 10 * time.Second}, fn: "rate",
-		want: classicWindowOnBoth(classicWindowAnswered),
+		want: map[string]classicWindowOutcome{classicBuild268: classicWindowAnswered, classicBuild266: classicWindowInBand},
 	},
-	// 58,000 series of 56 samples at a 5-second scrape answer on 26.8. On
-	// 26.6 they sit in the band: 2 of 24 runs ended in code 241 at the cap,
-	// as v1.24.0 did on 1 of 16 (#4340).
 	{
 		name: "short-series-56", shape: classicWindowShape{series: 58_000, samples: 56, spacing: 5 * time.Second}, fn: "rate",
-		want: map[string]classicWindowOutcome{classicBuild268: classicWindowAnswered, classicBuild266: classicWindowInBand},
+		want: classicWindowOnBoth(classicWindowInBand),
 	},
 }
 
