@@ -2,6 +2,7 @@ package logql
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/prometheus/prometheus/model/labels"
@@ -9,6 +10,7 @@ import (
 	"github.com/tsouza/cerberus/internal/chplan"
 	logpattern "github.com/tsouza/cerberus/internal/logql/logpattern"
 	syntax "github.com/tsouza/cerberus/internal/logql/lsyntax"
+	"github.com/tsouza/cerberus/internal/qlcommon"
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
@@ -86,14 +88,63 @@ func newPipelineRow(s schema.Logs, matched []syntheticLabel, levelSource, level 
 }
 
 // labelValue is the value of label name at this point of the pipeline, the
-// empty string where the row does not have it: a synthetic label as the
-// stages left it, and any other name from the labels map and the structured
-// metadata.
+// empty string where the row does not have it, with reference Loki's
+// LabelsBuilder precedence, parsed > structured metadata > stream:
+//
+//   - A synthetic label is as the stages left it.
+//   - Before a stage changes the labels, [structuredOrStreamLookup].
+//   - After one, the labels map answers first, under the label's own name:
+//     it holds what the stages extracted and wrote, which shadows the other
+//     two. A stream label it does not hold under that name can still be
+//     one ResourceAttributes stores in another spelling
+//     ([pipelineRow.respelled]), and what neither holds is in the structured
+//     metadata or nowhere.
 func (r pipelineRow) labelValue(name string) chplan.Expr {
 	if label, ok := r.synthetic.named(name); ok {
 		return label.lookup(r.labels)
 	}
-	return structuredOrStreamLookupOnMap(r.s, r.labels, name)
+	if !hasParserMergedLabels(r.labels, r.s) {
+		return structuredOrStreamLookup(r.s, name)
+	}
+	var otherwise chplan.Expr
+	if r.s.AttributesColumn != "" {
+		otherwise = attributeLookupColumn(r.s.AttributesColumn, name)
+	}
+	if present, value := r.respelled(name); present != nil {
+		if otherwise == nil {
+			otherwise = &chplan.LitString{V: ""}
+		}
+		otherwise = fnCall(chplan.FnIf, present, value, otherwise)
+	}
+	own := &chplan.MapAccess{Map: r.labels, Key: &chplan.LitString{V: name}}
+	if otherwise == nil {
+		return own
+	}
+	return fnCall(chplan.FnIf, fnCall(chplan.FnMapContainsKey, r.labels, &chplan.LitString{V: name}), own, otherwise)
+}
+
+// respelled is the stream label name as ResourceAttributes holds it under
+// one of its dotted OTel spellings, as the stages left it: the predicate that
+// the row still has it, nil when no row can, and its value.
+//
+// The labels map holds it under that spelling too, but only as a stream
+// label, since a stage writes a label under its own name; read from
+// ResourceAttributes the lookup needs no part of what a parser stage computed.
+func (r pipelineRow) respelled(name string) (present, value chplan.Expr) {
+	spellings := slices.DeleteFunc(slices.Clone(labelSpellings(name)), func(c string) bool { return c == name })
+	if len(spellings) == 0 {
+		return nil, nil
+	}
+	resource := &chplan.ColumnRef{Name: r.s.ResourceAttributesColumn}
+	label := r.synthetic.replayed(syntheticLabel{name: name, value: qlcommon.OTelDottedFallbackChain(resource, spellings)})
+	if label.removed {
+		return nil, nil
+	}
+	present = mapHasAny(resource, spellings)
+	if label.survives != nil {
+		present = andExpr(present, label.survives)
+	}
+	return present, label.value
 }
 
 // labelMatches is the predicate that m matches the row's label of its name
@@ -120,7 +171,19 @@ func (r pipelineRow) labelPresence(name string) chplan.Expr {
 	if label, ok := r.synthetic.named(name); ok {
 		return label.presence(r.labels)
 	}
-	return labelPresenceOnMap(r.s, r.labels, name)
+	var has chplan.Expr
+	if hasParserMergedLabels(r.labels, r.s) {
+		has = mapHasAny(r.labels, []string{name})
+		if present, _ := r.respelled(name); present != nil {
+			has = orExpr(has, present)
+		}
+	} else {
+		has = mapHasLabel(r.labels, name)
+	}
+	if r.s.AttributesColumn != "" {
+		has = orExpr(has, structuredMetadataPresence(r.s, name))
+	}
+	return has
 }
 
 // lineIsStored reports whether the row's line is still the stored body.

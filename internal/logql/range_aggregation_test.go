@@ -234,7 +234,7 @@ func TestLowerRangeAggregationMatrixShapeUnwrap(t *testing.T) {
 //
 // The fix strips the unwrap target via `MapWithoutKeys{...,
 // [unwrapIdent]}` against the parser-merged labels, which the row stage
-// defines as a column of its own (see [mergedLabelsColumn]). CH's
+// defines as a column of its own (see [rowLayers]). CH's
 // "Recursive lambda (UNSUPPORTED_METHOD)" error fires when the strip's
 // `mapFilter` source is itself a `mapApply`-bearing expression (e.g.
 // `logfmtMergeLabels`), so reading a column there is load-bearing — pin
@@ -540,12 +540,7 @@ func TestLowerRangeAggregationExtendsMatcherWindowByIntervalPlusOffset(t *testin
 // The fixture is `sum by (category) (count_over_time({app="api"}[5m]))`:
 // NO parser stage and NO unwrap, so the labels map is the bare
 // `ColumnRef(ResourceAttributes)`; the outer `by (category)` names a
-// non-top-level label, which carries execution past the first guard of
-// [mergedLabelsColumn] to the second. The guard mutants themselves die
-// in the direct [mergedLabelsColumn] tests
-// (parser_merge_materialise_mutation_test.go): on this fixture the
-// merged map and the raw column are the same column, so the emitted SQL
-// cannot tell them apart.
+// non-top-level label.
 func TestLowerRangeAggregationOuterByWithoutParserReadsRawColumn(t *testing.T) {
 	t.Parallel()
 

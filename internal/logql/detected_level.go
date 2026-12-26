@@ -619,7 +619,7 @@ func (r pipelineRow) withLevelColumn(rows *rowLayers) pipelineRow {
 // no-outer-grouping queries keep their lean identity map. When nothing is
 // left to synthesize, the identity is returned untouched so the plan carries
 // no vestigial `mapConcat(base, map())`.
-func (r pipelineRow) withDetectedLevelAndColumns(identity chplan.Expr, outerByLabels []string, parsedLabels chplan.Expr) chplan.Expr {
+func (r pipelineRow) withDetectedLevelAndColumns(identity chplan.Expr, outerByLabels []string) chplan.Expr {
 	s := r.s
 	args := r.seriesEntries()
 	mayBeEmpty := r.synthesizesEmpty()
@@ -633,7 +633,7 @@ func (r pipelineRow) withDetectedLevelAndColumns(identity chplan.Expr, outerByLa
 	// ([levelAwareGroupKey]) can read them back from the
 	// ResourceAttributes-aliased identity column. Each value resolves
 	// with the parsed > structured-metadata > stream precedence
-	// [structuredOrStreamLookupOnMap] applies — without this inflation a
+	// [pipelineRow.labelValue] applies — without this inflation a
 	// `sum by (query_kind) (count_over_time({...}[5m]))` collapses every
 	// row into one `{query_kind:""}` series because `query_kind` lives in
 	// LogAttributes, not in the bare ResourceAttributes identity base
@@ -641,21 +641,18 @@ func (r pipelineRow) withDetectedLevelAndColumns(identity chplan.Expr, outerByLa
 	// key on rows where neither map carries it, so a stream-only or
 	// absent key keeps its prior (empty-dropped) shape.
 	//
-	// `parsedLabels` is the pipeline's labels map so a
-	// key a parser stage extracted (`sum by (category) (count_over_time(
-	// {...} | json [5m]))`) resolves from the extraction rather than from
-	// the two raw columns, which never carry it. It is the stream labels or
-	// a plain column reference — the row stage defines the merge as a column of
-	// its own ([mergedLabelsColumn]) — because the merge itself contains
-	// lambdas and ClickHouse rejects a lambda whose source map is built
-	// by another lambda.
+	// The pipeline's labels map answers a key a parser stage extracted
+	// (`sum by (category) (count_over_time({...} | json [5m]))`), which
+	// neither raw column carries. It is a column of the row stage
+	// ([rowLayers]), so the lookup nests no lambda in another's source map,
+	// which ClickHouse rejects (`Recursive lambda ... (UNSUPPORTED_METHOD)`).
 	for _, key := range structuredOuterByKeys(outerByLabels, s) {
 		if r.stream.has(key) {
 			// Among the matched labels already.
 			continue
 		}
 		mayBeEmpty = true
-		args = append(args, &chplan.LitString{V: key}, structuredOrStreamLookupOnMap(s, parsedLabels, key))
+		args = append(args, &chplan.LitString{V: key}, r.labelValue(key))
 	}
 	return r.withSynthesized(identity, args, mayBeEmpty)
 }

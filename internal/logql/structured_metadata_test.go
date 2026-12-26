@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	syntax "github.com/tsouza/cerberus/internal/logql/lsyntax"
+	"github.com/tsouza/cerberus/internal/qlcommon"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/chsql"
@@ -112,11 +113,11 @@ func TestStructuredOrStreamLookup_NoStructuredColumn(t *testing.T) {
 	}
 }
 
-// TestStructuredOrStreamLookupOnMap_ParserMerged verifies the
+// TestLabelValue_ParserMerged verifies the
 // parser-merged branch keeps the parsed/stream map as the dominant
 // source (parsed > structured > stream) and only falls back to
 // structured metadata when the live map lacks the key.
-func TestStructuredOrStreamLookupOnMap_ParserMerged(t *testing.T) {
+func TestLabelValue_ParserMerged(t *testing.T) {
 	t.Parallel()
 	s := schema.DefaultOTelLogs()
 	// A mapConcat carrier stands in for a `| logfmt` merged labels map.
@@ -127,7 +128,7 @@ func TestStructuredOrStreamLookupOnMap_ParserMerged(t *testing.T) {
 			&chplan.ColumnRef{Name: "extracted"},
 		},
 	}
-	got := structuredOrStreamLookupOnMap(s, merged, "status")
+	got := rowWithLabels(s, merged).labelValue("status")
 	fc, ok := got.(*chplan.FuncCall)
 	if !ok || fc.Fn != chplan.FnIf || len(fc.Args) != 3 {
 		t.Fatalf("want if(...) coalescing call, got %#v", got)
@@ -365,45 +366,49 @@ func TestStructuredOuterByKeys_FiltersTopLevelAndDetectedLevel(t *testing.T) {
 	}
 }
 
-// A pipeline stage's labels map reaches structuredOrStreamLookupOnMap as
-// the column a row layer defines for it. Its keys come from the stream
-// labels and the log payload, so the parsed-or-stream arm reads the key
-// itself: a plain MapAccess, with no chain over the key's dotted or
-// slashed spellings. The structured-metadata arm still resolves those
-// spellings against LogAttributes.
-func TestStructuredOrStreamLookupOnMap_LabelsAliasReadsTheKey(t *testing.T) {
+// After a stage the labels map answers a label under its own name first,
+// which is where a stage writes one; a stream label ResourceAttributes
+// stores in another spelling follows, read from ResourceAttributes; and the
+// structured metadata answers a label neither holds.
+func TestLabelValue_AfterAStageReadsEverySpelling(t *testing.T) {
 	t.Parallel()
 	s := schema.DefaultOTelLogs()
-	labels := &chplan.ColumnRef{Name: pipelineLabelsAlias(0)}
+	stage := &chplan.ColumnRef{Name: pipelineLabelsAlias(0)}
+	resource := &chplan.ColumnRef{Name: s.ResourceAttributesColumn}
 
-	got := structuredOrStreamLookupOnMap(s, labels, "query_type")
-	fc, ok := got.(*chplan.FuncCall)
-	if !ok || fc.Fn != chplan.FnIf || len(fc.Args) != 3 {
-		t.Fatalf("want if(mapContains(labels, key), labels[key], <structured>), got %#v", got)
+	own, ok := rowWithLabels(s, stage).labelValue("query_type").(*chplan.FuncCall)
+	if !ok || own.Fn != chplan.FnIf || len(own.Args) != 3 {
+		t.Fatalf("want if(mapContains(labels, key), labels[key], <rest>), got %#v", own)
 	}
-	want := &chplan.MapAccess{Map: labels, Key: &chplan.LitString{V: "query_type"}}
-	if !fc.Args[1].Equal(want) {
-		t.Errorf("parsed-or-stream arm is %v, want %v", fc.Args[1], want)
+	if want := (&chplan.MapAccess{Map: stage, Key: &chplan.LitString{V: "query_type"}}); !own.Args[1].Equal(want) {
+		t.Errorf("the lookup reads %v first, want %v", own.Args[1], want)
 	}
-	if !fc.Args[2].Equal(attributeLookupColumn(s.AttributesColumn, "query_type")) {
-		t.Errorf("structured arm is %v, want the LogAttributes lookup over every spelling", fc.Args[2])
+	stored, ok := own.Args[2].(*chplan.FuncCall)
+	if !ok || stored.Fn != chplan.FnIf || len(stored.Args) != 3 {
+		t.Fatalf("want if(<stored in another spelling>, <value>, <structured>), got %#v", own.Args[2])
 	}
-	if !findCoalescingLookup(fc.Args[2], "query.type") {
-		t.Errorf("structured arm %v does not reach LogAttributes['query.type']", fc.Args[2])
+	spellings := []string{"query.type", "query/type"}
+	if want := mapHasAny(resource, spellings); !stored.Args[0].Equal(want) {
+		t.Errorf("the stream label is present when %v, want %v", stored.Args[0], want)
+	}
+	if want := qlcommon.OTelDottedFallbackChain(resource, spellings); !stored.Args[1].Equal(want) {
+		t.Errorf("the stream label is %v, want %v", stored.Args[1], want)
+	}
+	if !stored.Args[2].Equal(attributeLookupColumn(s.AttributesColumn, "query_type")) {
+		t.Errorf("structured arm is %v, want the LogAttributes lookup over every spelling", stored.Args[2])
 	}
 }
 
-// Without a structured-metadata column the parsed-or-stream lookup is the
-// whole resolution, and over a labels alias it is still the key itself.
-func TestStructuredOrStreamLookupOnMap_LabelsAliasNoStructuredColumn(t *testing.T) {
+// Without a structured-metadata column a label no other spelling exists of
+// is the labels map's own key and nothing else.
+func TestLabelValue_AfterAStageWithoutStructuredColumn(t *testing.T) {
 	t.Parallel()
 	s := schema.DefaultOTelLogs()
 	s.AttributesColumn = ""
-	labels := &chplan.ColumnRef{Name: pipelineLabelsAlias(1)}
+	stage := &chplan.ColumnRef{Name: pipelineLabelsAlias(1)}
 
-	got := structuredOrStreamLookupOnMap(s, labels, "query_type")
-	want := &chplan.MapAccess{Map: labels, Key: &chplan.LitString{V: "query_type"}}
-	if !got.Equal(want) {
+	got := rowWithLabels(s, stage).labelValue("status")
+	if want := (&chplan.MapAccess{Map: stage, Key: &chplan.LitString{V: "status"}}); !got.Equal(want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }

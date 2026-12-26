@@ -1,6 +1,8 @@
 package logql
 
 import (
+	"slices"
+
 	"github.com/prometheus/prometheus/model/labels"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -256,6 +258,17 @@ type syntheticLabels struct {
 	level   syntheticLabel
 	matched []syntheticLabel
 	columns []syntheticLabel
+	// changes are what the stages so far did to a synthetic label, in
+	// pipeline order.
+	changes []func(syntheticLabel) syntheticLabel
+}
+
+// replayed is label, one the record holds, after the stages so far.
+func (l syntheticLabels) replayed(label syntheticLabel) syntheticLabel {
+	for _, change := range l.changes {
+		label = change(label)
+	}
+	return label
 }
 
 // named returns the level or the matched label called name.
@@ -271,7 +284,8 @@ func (l syntheticLabels) named(name string) (syntheticLabel, bool) {
 	return syntheticLabel{}, false
 }
 
-// each returns the labels with change applied to every one of them.
+// each returns the labels after a stage that does change to every one of
+// them.
 func (l syntheticLabels) each(change func(syntheticLabel) syntheticLabel) *syntheticLabels {
 	changed := func(labels []syntheticLabel) []syntheticLabel {
 		out := make([]syntheticLabel, len(labels))
@@ -280,5 +294,8 @@ func (l syntheticLabels) each(change func(syntheticLabel) syntheticLabel) *synth
 		}
 		return out
 	}
-	return &syntheticLabels{level: change(l.level), matched: changed(l.matched), columns: changed(l.columns)}
+	return &syntheticLabels{
+		level: change(l.level), matched: changed(l.matched), columns: changed(l.columns),
+		changes: append(slices.Clip(l.changes), change),
+	}
 }

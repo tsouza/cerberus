@@ -21,6 +21,14 @@ func storedRowForTest(s schema.Logs) pipelineRow {
 	return newPipelineRow(s, nil, detectedLevelSourceExpr(s), detectedLevelExpr(s))
 }
 
+// rowWithLabels is the stored row with labels in place of its labels map, as
+// a stage that wrote no synthetic label leaves it.
+func rowWithLabels(s schema.Logs, labels chplan.Expr) pipelineRow {
+	row := storedRowForTest(s)
+	row.labels = labels
+	return row
+}
+
 // pipelineRowForTest lowers expr's pipeline stage by stage with every value
 // inline, and returns the row the last stage leaves. A selector without a
 // pipeline leaves the stored row.

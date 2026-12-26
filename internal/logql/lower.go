@@ -9,7 +9,6 @@ import (
 	"context"
 	"fmt"
 	"regexp"
-	"slices"
 	"time"
 
 	"github.com/prometheus/prometheus/model/labels"
@@ -1827,74 +1826,18 @@ func structuredMetadataPresence(s schema.Logs, key string) chplan.Expr {
 	return mapHasLabel(&chplan.ColumnRef{Name: s.AttributesColumn}, key)
 }
 
-// structuredOrStreamLookupOnMap is the labels-map-carrier variant of
-// [structuredOrStreamLookup] used by the pipeline label-filter sites,
-// where the live labels map (`labelsExpr`) may already be a
-// parser-stage `mapConcat(...)` wrapper rather than the bare
-// ResourceAttributes column.
-//
-//   - No parser stage ran (labelsExpr is the bare ResourceAttributes
-//     column): resolve with full precedence
-//     structured-metadata > stream via [structuredOrStreamLookup].
-//   - A parser stage ran (labelsExpr is a mapConcat wrapper whose
-//     extracted keys are the parsed labels, which already SHADOW the
-//     stream labels): parsed labels must win over structured metadata
-//     (reference precedence parsed > structured > stream), so resolve
-//     the parsed/stream side from the live map first and only fall back
-//     to structured metadata when the live map does NOT carry the key.
-func structuredOrStreamLookupOnMap(s schema.Logs, labelsExpr chplan.Expr, key string) chplan.Expr {
-	if col, ok := labelsExpr.(*chplan.ColumnRef); ok && col.Name == s.ResourceAttributesColumn {
-		return structuredOrStreamLookup(s, key)
-	}
-	// Parser-merged labels map: parsed (and stream, folded into the
-	// merge base) keys take precedence; structured metadata fills the
-	// gap for keys the parser did not extract. A stream label keeps the
-	// spelling ResourceAttributes stores it under through every stage, so
-	// the lookup tries each; a key a stage wrote is under the label's own
-	// name, which is tried first.
-	if s.AttributesColumn == "" {
-		return attributeLookupExpr(labelsExpr, key)
-	}
-	out := attributeLookupColumn(s.AttributesColumn, key)
-	for _, c := range slices.Backward(labelSpellings(key)) {
-		out = fnCall(chplan.FnIf,
-			fnCall(chplan.FnMapContainsKey, labelsExpr, &chplan.LitString{V: c}),
-			&chplan.MapAccess{Map: labelsExpr, Key: &chplan.LitString{V: c}},
-			out)
-	}
-	return out
-}
-
 // mapHasLabel is the predicate that m holds label key in any spelling.
 func mapHasLabel(m chplan.Expr, key string) chplan.Expr {
+	return mapHasAny(m, labelSpellings(key))
+}
+
+// mapHasAny is the predicate that m holds one of keys.
+func mapHasAny(m chplan.Expr, keys []string) chplan.Expr {
 	var out chplan.Expr
-	for _, c := range labelSpellings(key) {
+	for _, c := range keys {
 		out = orExpr(out, fnCall(chplan.FnMapContainsKey, m, &chplan.LitString{V: c}))
 	}
 	return out
-}
-
-// labelPresenceOnMap returns the "is `key` resolvable as a label at this
-// point in the pipeline" guard, with the SAME category coverage as
-// [structuredOrStreamLookupOnMap]: present in the live labels map
-// (stream label or parser-extracted) OR present in the structured-
-// metadata (LogAttributes) map. Used by [durationLabelFilterExpr], where
-// reference Loki DROPS the row when the named label is absent — and a
-// structured-metadata-only key must now count as present so the
-// duration comparison runs against its value rather than the row being
-// dropped.
-func labelPresenceOnMap(s schema.Logs, labelsExpr chplan.Expr, key string) chplan.Expr {
-	live := mapHasLabel(labelsExpr, key)
-	if s.AttributesColumn == "" {
-		return live
-	}
-	// Present in the live map (stream label, or parser-extracted when a
-	// parser stage wrapped it) OR present in structured metadata.
-	return &chplan.Binary{
-		Op:    chplan.OpOr,
-		Left:  live,
-		Right: structuredMetadataPresence(s, key),
-	}
 }
 
 // lowerLineFilter handles `|=`, `!=`, `|~`, `!~` against the Body column.
