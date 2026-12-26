@@ -1454,6 +1454,7 @@ jobs:
           node .github/scripts/run-node-tests.mjs .github/scripts/repo-hygiene.test.mjs
           node .github/scripts/run-node-tests.mjs .github/scripts/rust-module.test.mjs
           node .github/scripts/run-node-tests.mjs .github/scripts/rust-discipline.test.mjs
+          node .github/scripts/run-node-tests.mjs .github/scripts/rust-coverage.test.mjs
       - name: Reject tracked binary artefacts
         run: node .github/scripts/repo-hygiene.mjs
         env:
