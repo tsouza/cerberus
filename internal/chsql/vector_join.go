@@ -858,11 +858,11 @@ func guardedMatchPredicateFrag(m chplan.VectorMatch, attrsCol, tsCol string, ste
 //
 //	throwIf(<paired> + throwIf(<one>._join_n > 1, '<…>') > 1, '<…>') < <paired>
 //
-// where <paired> is ifNull(<other>._join_n, 0): the ifNull is there because a deployment's join_use_nulls=1
-// fills it with NULL. ClickHouse turns an outer join into an INNER JOIN when
-// the WHERE clause is constant false over the fill values, and any
-// arithmetic on NULL is; over 0 this clause still depends on the "one"
-// side's throwIf, so the join keeps its kind.
+// where <paired> is ifNull(<other>._join_n, 0). A deployment's
+// join_use_nulls=1 fills the count with NULL instead of 0, and ClickHouse
+// turns an outer join into an INNER JOIN when the WHERE clause cannot hold
+// over the fill values: arithmetic on NULL never does. Over 0 the clause
+// still depends on the "one" side's throwIf, so the join keeps its kind.
 //
 // The other side's message is MultipleMatchesMessage for one-to-one
 // matching and GroupingLabelsMessage for group_x (otherSideMessage). A
