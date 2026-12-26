@@ -180,8 +180,8 @@ func (r *rowLayers) dropUnread(items []chplan.Node, consumer []chplan.Projection
 		addColumnsRead(needed, p.Expr)
 	}
 	unread := map[chplan.Node]bool{}
-	for i := len(items) - 1; i >= 0; i-- {
-		switch n := items[i].(type) {
+	for _, item := range slices.Backward(items) {
+		switch n := item.(type) {
 		case *chplan.Filter:
 			addColumnsRead(needed, n.Predicate)
 		case *chplan.Project:
