@@ -417,9 +417,9 @@ every PR) to *broad* (corpus-wide, nightly).
    reverse one, with the query condition cache dropped before each request,
    and the warm-up round is discarded. The head is compared with each base
    from the pairs the rounds make. After a `SYSTEM FLUSH LOGS`, each
-   request's statements are read back from `system.query_log`: ClickHouse
-   CPU (the sum of `UserTimeMicroseconds` and `SystemTimeMicroseconds`),
-   peak memory, and rows and bytes read. CPU and peak memory are each judged
+   request's statements are read back from `system.query_log`: their text and
+   settings, ClickHouse CPU (the sum of `UserTimeMicroseconds` and
+   `SystemTimeMicroseconds`), peak memory, and rows and bytes read. CPU and peak memory are each judged
    from the timed pairs' ratios: the change is their median, and the
    threshold is the `bootstrapQuantile` quantile of the median over
    `bootstrapResamples` resamples of the ratios with the change taken out.
@@ -453,13 +453,21 @@ every PR) to *broad* (corpus-wide, nightly).
    unmeasured, and every fixture the gate could not request or seed
    (`Corpus`'s unmeasurable, measured around rather than failing the leg).
    The comment has two parts: the verdicts against the merge base, with
-   every shape that fails the gate, and the verdicts against the previous
+   every shape that fails the gate and every shape past its bar over the
+   merge base's own statements, and the verdicts against the previous
    release, with every shape that changed. Every report artifact is kept
    `ReportRetentionDays` (90 days).
 
    **The gate's verdict** (`latency-gate-verdict.mjs`, the `latency-gate`
    check). A shape fails when its verdict against the merge base is
-   regressed, new work, a new refusal or a changed refusal (`Failing`). On a
+   regressed, new work, a new refusal or a changed refusal (`Failing`), unless
+   the head sent ClickHouse the merge base's own statements
+   (`sameStatements`): in every run the verdict reads, both builds logged the
+   same statement texts, each under the same settings, in any order. Such a
+   shape is reported and does not fail. A setting that differs, a statement
+   that is missing or a run with none logged leaves the shape judged. So does
+   a refusal the head raised itself, or by cancelling its statement; a
+   refusal passes only when ClickHouse stopped one of those statements. On a
    pull request, the gate fails when any shape fails, or when the run did
    not measure every planned shape: a leg with no report, a report that
    cannot be read, a shape left unmeasured. The verdicts against the

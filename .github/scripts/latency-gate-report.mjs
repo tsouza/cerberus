@@ -11,10 +11,11 @@
 // Modes (MODE):
 //   summary   render REPORTS' shapes into $GITHUB_STEP_SUMMARY: the verdict
 //             counts against each base, every shape that fails the gate,
-//             and every shape whose verdict against the release is not
+//             every one whose cost passes its bar over the merge base's own
+//             statements, and every shape whose verdict against the release is not
 //             `unchanged`.
-//   comment   render the same counts, the shapes that fail the gate, and the
-//             shapes whose verdict against the release is a change
+//   comment   render the same counts, the same shapes against the merge
+//             base, and the shapes whose verdict against the release is a change
 //             (regressed, improved, a refusal that appeared or was lifted)
 //             and post them on PR_NUMBER as one comment, edited in place on
 //             later runs. With no PR_NUMBER (a dispatch, a push), the
@@ -321,13 +322,23 @@ function header(reports) {
     `${rate(r.rule.unstable_cutoff)} is noisy, and its change counts only above the largest of ${r.rule.noisy_threshold_scale ?? 1} ` +
     'times its threshold, the floor and the shape\'s own calibrated noise bar. The gate fails on a shape the head regresses, ' +
     'charges new work for, or ' +
-    'refuses anew against the merge base, unless an accepted-cost review names it ' +
+    'refuses anew against the merge base, unless the head sends ClickHouse the same statements under the same settings, ' +
+    'or an accepted-cost review names it ' +
     '(`docs/performance.md`, "How fast is kept fast").\n\n'
   );
 }
 
-// failing is whether a shape fails the gate: its merge-base verdict does.
+// failing is whether a shape fails the gate.
 export const failing = (_report, shape) => shape.fails === true;
+
+// GATE_VERDICTS are the merge-base verdicts that fail a shape whose
+// statements the head changed (report.go, Failing).
+const GATE_VERDICTS = new Set(['regressed', 'new work', 'new refusal', 'refusal changed']);
+
+// sameStatements is whether a shape has such a verdict and passes, because
+// the head sends ClickHouse the merge base's own statements and settings.
+export const sameStatements = (_report, shape) =>
+  shape.fails !== true && shape.merge_base?.same_statements === true && GATE_VERDICTS.has(shape.merge_base.verdict);
 
 function table(rows, pick, limit = rows.length) {
   let out = TABLE_HEADER + rows.slice(0, limit).map(({ report, shape }) => '| ' + shapeRow(report, shape, pick).join(' | ') + ' |').join('\n') + '\n';
@@ -335,12 +346,21 @@ function table(rows, pick, limit = rows.length) {
   return out;
 }
 
-// gateSection is the shapes that fail the gate, against the merge base.
+// gateSection is the shapes that fail the gate, against the merge base, and
+// the ones measured past their bar over the merge base's own statements.
 function gateSection(reports, limit) {
   let out = '### Against the merge base (the gate)\n\n' + verdictCounts(reports, againstMergeBase) + '\n';
   const rows = rowsWhere(reports, failing, againstMergeBase);
-  if (rows.length === 0) return out + 'No shape fails the gate.\n\n';
-  return out + table(rows, againstMergeBase, limit) + '\n';
+  out += rows.length === 0 ? 'No shape fails the gate.\n\n' : table(rows, againstMergeBase, limit) + '\n';
+  const same = rowsWhere(reports, sameStatements, againstMergeBase);
+  if (same.length === 0) return out;
+  return (
+    out +
+    'Measured past the bar, but not failing: the head sends ClickHouse the same statements under the same settings as the merge base, ' +
+    'so the difference is noise.\n\n' +
+    table(same, againstMergeBase, limit) +
+    '\n'
+  );
 }
 
 // renderSummary is the step summary: counts against both bases, every shape

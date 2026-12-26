@@ -107,6 +107,15 @@ release's ClickHouse CPU) and the bare-selector range `histogram_quantile`
   the accumulated cost in view, and the drift screen catches a run of
   pull requests each under the bar. A third build costs about half again a
   leg's time, which the legs' 35-minute budget holds.
+- **A shape whose statements the head leaves alone does not fail the gate.**
+  The gate counts only what ClickHouse spends, so the same statements under
+  the same settings, on one server and one dataset, differ only by noise,
+  and no bar over thousands of metrics keeps every noise out: #4968 failed on
+  `logql/pipeline_keep_on_aggregation`, +11.5% CPU on 26.8 against a bar of
+  9.8%, with SQL identical to its merge base's. The settings are compared
+  with the text because a setting changes the cost of an unchanged text. A
+  refusal the head raises over statements that ran to the end is not
+  ClickHouse's cost but the head's own answer, so it still fails.
 - **A noisy shape is judged against its own noise bar.** Its bootstrap
   threshold understates how far its change moves from run to run: judged
   against the threshold and the floor alone, 75 of the calibration runs'
