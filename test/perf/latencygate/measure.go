@@ -177,14 +177,17 @@ func field(runs []run, f func(run) float64) []float64 {
 
 // summarise reduces one side's runs to their medians.
 func summarise(runs []run) Side {
-	s := Side{Status: runs[0].status}
-	for _, r := range runs {
-		if r.refused() && !s.Refused {
+	var s Side
+	for i, r := range runs {
+		switch {
+		case r.refused() && !s.Refused:
 			s.Refused, s.Status = true, r.status
 			s.Error = strings.TrimSpace(r.body)
 			if len(s.Error) > refusalExcerpt {
 				s.Error = s.Error[:refusalExcerpt]
 			}
+		case i == 0:
+			s.Status = r.status
 		}
 	}
 	s.Statements = int(median(field(runs, func(r run) float64 { return float64(len(r.sent)) })))
