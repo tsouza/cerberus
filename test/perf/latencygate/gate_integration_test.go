@@ -130,11 +130,12 @@ func TestLatencyGate(t *testing.T) {
 	// writes nothing into it: the result_cache feature stamps
 	// use_query_cache=1 on a closed window, which every gate window is, and a
 	// timed request served from the cache would measure the cache instead
-	// of the shape. Neither build sets either of these two settings itself.
+	// of the shape. Its statements are logged whole (loggedQueryBytes).
+	// Neither build sets any of these settings itself.
 	for _, user := range gateUsers {
 		for _, stmt := range []string{
 			"CREATE USER " + user + " IDENTIFIED BY '" + gatePassword + "' " +
-				"SETTINGS enable_reads_from_query_cache = 0, enable_writes_to_query_cache = 0",
+				fmt.Sprintf("SETTINGS enable_reads_from_query_cache = 0, enable_writes_to_query_cache = 0, log_queries_cut_to_length = %d", loggedQueryBytes),
 			"GRANT CURRENT GRANTS ON *.* TO " + user,
 		} {
 			if err := conn.Exec(ctx, stmt); err != nil {
@@ -418,11 +419,13 @@ func allSteady(runs [][]run) bool {
 }
 
 // statementsSQL reads the statements the builds' users started inside a
-// window, after the query log is flushed: each one's user and start, its CPU
-// (user plus system time over every thread it ran on), peak memory, rows and
-// bytes read, and its time in each planning phase. A statement that reads no table, or only system tables, is
+// window, after the query log is flushed: each one's user and start, its text,
+// settings and exception code, its CPU (user plus system time over every
+// thread it ran on), peak memory, rows and bytes read, and its time in each
+// planning phase. A statement that reads no table, or only system tables, is
 // a build's own housekeeping (a ping, a schema probe), not the request's.
 const statementsSQL = `SELECT user, toUnixTimestamp64Micro(query_start_time_microseconds),
+  query, Settings, exception_code,
   ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds'],
   memory_usage, read_rows, read_bytes, arrayMap(phase -> ProfileEvents[phase], ?)
 FROM system.query_log
@@ -450,7 +453,7 @@ func readStatements(ctx context.Context, t *testing.T, conn driver.Conn, builds 
 				from, to = runs[b][i].start, runs[b][i].end
 			}
 			from, to = minTime(from, runs[b][i].start), maxTime(to, runs[b][i].end)
-			runs[b][i].statements, runs[b][i].cpuMicros, runs[b][i].peakBytes, runs[b][i].readRows, runs[b][i].readBytes = 0, 0, 0, 0, 0
+			runs[b][i].sent, runs[b][i].cpuMicros, runs[b][i].peakBytes, runs[b][i].readRows, runs[b][i].readBytes = nil, 0, 0, 0, 0
 			runs[b][i].planningMicros = make([]float64, len(nightly.PlanningPhases))
 		}
 	}
@@ -463,18 +466,19 @@ func readStatements(ctx context.Context, t *testing.T, conn driver.Conn, builds 
 		var (
 			user               string
 			startMicros        int64
+			sent               statement
 			cpu, memory        uint64
 			readRows, readByts uint64
 			planning           []uint64
 		)
-		if err := rows.Scan(&user, &startMicros, &cpu, &memory, &readRows, &readByts, &planning); err != nil {
+		if err := rows.Scan(&user, &startMicros, &sent.query, &sent.settings, &sent.exceptionCode, &cpu, &memory, &readRows, &readByts, &planning); err != nil {
 			t.Fatalf("read the query log: %v", err)
 		}
 		userRuns := byUser[user]
 		started := time.UnixMicro(startMicros)
 		for i := range userRuns {
 			if !started.Before(userRuns[i].start.Truncate(time.Microsecond)) && !started.After(userRuns[i].end) {
-				userRuns[i].statements++
+				userRuns[i].sent = append(userRuns[i].sent, sent)
 				userRuns[i].cpuMicros += float64(cpu)
 				userRuns[i].peakBytes = max(userRuns[i].peakBytes, float64(memory))
 				userRuns[i].readRows += float64(readRows)
@@ -496,7 +500,7 @@ func readStatements(ctx context.Context, t *testing.T, conn driver.Conn, builds 
 // request, so a run short of them read the log before they were written.
 func steadyStatements(runs []run) bool {
 	for _, r := range runs[1:] {
-		if r.statements != runs[0].statements {
+		if len(r.sent) != len(runs[0].sent) {
 			return false
 		}
 	}

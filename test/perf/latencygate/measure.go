@@ -81,12 +81,12 @@ type run struct {
 	status     int
 	body       string
 	start, end time.Time
-	// The statements ClickHouse logged for the request.
-	statements int
-	cpuMicros  float64
-	peakBytes  float64
-	readRows   float64
-	readBytes  float64
+	// sent is the statements ClickHouse logged for the request.
+	sent      []statement
+	cpuMicros float64
+	peakBytes float64
+	readRows  float64
+	readBytes float64
 	// planningMicros is the statements' time in each of
 	// nightly.PlanningPhases, in that order.
 	planningMicros []float64
@@ -187,7 +187,7 @@ func summarise(runs []run) Side {
 			}
 		}
 	}
-	s.Statements = int(median(field(runs, func(r run) float64 { return float64(r.statements) })))
+	s.Statements = int(median(field(runs, func(r run) float64 { return float64(len(r.sent)) })))
 	s.CPUMicros = median(field(runs, func(r run) float64 { return r.cpuMicros }))
 	s.PeakBytes = median(field(runs, func(r run) float64 { return r.peakBytes }))
 	s.ReadRows = median(field(runs, func(r run) float64 { return r.readRows }))
@@ -222,15 +222,17 @@ func planningPhases(runs []run) map[string]float64 {
 // either build refused any of them, it is that refusal, with each side
 // summarised over every run it made and its cost not judged. Otherwise each
 // metric of the timed runs is judged, with the shape's noise bars on line.
+// Either way it carries whether the runs it read did the same work.
 func compare(shape Shape, line string, base, head []run) Comparison {
 	unjudged := Judgment{Verdict: VerdictUnjudged}
 	if slices.ContainsFunc(base, run.refused) || slices.ContainsFunc(head, run.refused) {
 		baseSide := summarise(base)
 		return Comparison{
-			Verdict: ShapeVerdict(baseSide, summarise(head), unjudged, unjudged),
-			CPU:     unjudged,
-			Memory:  unjudged,
-			Base:    baseSide,
+			Verdict:  ShapeVerdict(baseSide, summarise(head), unjudged, unjudged),
+			CPU:      unjudged,
+			Memory:   unjudged,
+			Base:     baseSide,
+			SameWork: sameWork(base, head),
 		}
 	}
 	base, head = base[gateWarmup:], head[gateWarmup:]
@@ -246,8 +248,15 @@ func compare(shape Shape, line string, base, head []run) Comparison {
 		Memory:     memory,
 		Base:       baseSide,
 		WallChange: wallChange(base, head),
+		SameWork:   sameWork(base, head),
 	}
 }
+
+// fails reports whether the head's comparison with the merge base fails the
+// gate: its verdict fails (Failing), and the head did not have ClickHouse do
+// the merge base's own work (sameWork), over which the two differ only by
+// noise.
+func fails(c Comparison) bool { return Failing(c.Verdict) && !c.SameWork }
 
 // shapeResult is a measured shape's result on ClickHouse line from its runs
 // on the previous release, the merge base and the head, warm-up included,
@@ -259,7 +268,7 @@ func shapeResult(shape Shape, line string, release, mergeBase, head []run, outco
 		Source:     shape.Source,
 		Comparison: compare(shape, line, release, head),
 		MergeBase:  &gate,
-		Fails:      Failing(gate.Verdict),
+		Fails:      fails(gate),
 	}
 	if outcome == roundsRefused {
 		result.Head = summarise(head)
