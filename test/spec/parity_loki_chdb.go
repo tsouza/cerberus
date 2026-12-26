@@ -18,20 +18,20 @@
 // StructuredMetadata is DISCARDED before the pipeline ever runs. A
 // fixture whose seed populates LogAttributes — cerberus's
 // structured-metadata carrier — would therefore have the two engines
-// answering over different data. So would a METRIC query over a seed that
-// populates SeverityText, which cerberus folds into the synthesised
-// `detected_level` label and into `level` grouping keys, both part of a
-// series' identity. Neither has any counterpart the reference can be
-// handed. A LOG query over such a seed is compared: the severity reaches
-// its answer only as `detected_level`, which compareLogStreams sets aside
-// only when it is the whole difference, so a query that reads the level
-// disagrees there.
+// answering over different data.
 //
 // [readSeededStreams] refuses such a fixture with a named error rather
 // than translating a subset of the row and comparing anyway. A quiet
 // subset comparison is the exact hollow green the parity layer exists to
 // eliminate: it would run, pass, and prove nothing about the columns it
 // dropped.
+//
+// SeverityText is not refused. It reaches an answer only through
+// `detected_level` (and its grouping alias `level`), so an answer that does
+// not depend on the level agrees in full, and one that does disagrees: a
+// metric series that carries the label, a stage or grouping that reads it.
+// compareLogStreams sets the label aside in a log answer, and only when it
+// is the whole difference.
 package spec
 
 import (
@@ -92,11 +92,7 @@ func evaluateLokiParity(
 	if err != nil {
 		return lokiReference{}, fmt.Errorf("fixture %s: %w", c.Name, err)
 	}
-	opaque := []string{colLogAttributes}
-	if !isLog {
-		opaque = append(opaque, colSeverityText)
-	}
-	streams, err := readSeededStreams(db, selected, opaque)
+	streams, err := readSeededStreams(db, selected)
 	if err != nil {
 		return lokiReference{}, err
 	}
@@ -126,7 +122,14 @@ func evaluateLokiParity(
 
 	if isLog {
 		ref, err := evaluateLokiLogParity(t, c, streams, q.Expr)
-		return lokiReference{streams: ref, logQuery: true}, err
+		if err != nil {
+			return lokiReference{}, err
+		}
+		readsLevel, err := logQueryReads(q.Expr, detectedLevelLabel)
+		if err != nil {
+			return lokiReference{}, fmt.Errorf("fixture %s: %w", c.Name, err)
+		}
+		return lokiReference{streams: ref, logQuery: true, readsLevel: readsLevel}, nil
 	}
 
 	got, err := oracle.Evaluate(t, streams, oracle.Query{
@@ -225,9 +228,9 @@ func classifyLokiEvaluationError(err error) error {
 //
 // selected are the label names the query's stream selectors match on, which
 // decide the top-level columns that are shown as stream labels
-// ([streamLabelColumns]); opaque are the columns a populated value of which
-// the fixture is refused for ([rejectOpaqueColumn]).
-func readSeededStreams(db *sql.DB, selected, opaque []string) ([]oracle.Stream, error) {
+// ([streamLabelColumns]). A row with structured metadata is refused
+// ([rejectStructuredMetadata]).
+func readSeededStreams(db *sql.DB, selected []string) ([]oracle.Stream, error) {
 	present, err := logsTableColumns(db)
 	if err != nil {
 		return nil, err
@@ -249,9 +252,10 @@ func readSeededStreams(db *sql.DB, selected, opaque []string) ([]oracle.Stream, 
 		"`" + colBody + "`",
 		"toJSONString(`" + colResourceAttributes + "`)",
 	}
-	opaque = slices.DeleteFunc(slices.Clone(opaque), func(col string) bool { return !present[col] })
-	for _, col := range opaque {
-		projection = append(projection, "toString(`"+col+"`)")
+	if present[colLogAttributes] {
+		projection = append(projection, "toJSONString(`"+colLogAttributes+"`)")
+	} else {
+		projection = append(projection, "'"+emptyMapJSON+"'")
 	}
 	hoisted := streamLabelColumns(selected, present)
 	for _, h := range hoisted {
@@ -273,23 +277,17 @@ func readSeededStreams(db *sql.DB, selected, opaque []string) ([]oracle.Stream, 
 	byKey := map[string]*oracle.Stream{}
 	for rows.Next() {
 		var tsNanos int64
-		var body, attrsJSON string
-		opaqueVals := make([]string, len(opaque))
+		var body, attrsJSON, metadataJSON string
 		hoistedVals := make([]string, len(hoisted))
-		dest := []any{&tsNanos, &body, &attrsJSON}
-		for i := range opaqueVals {
-			dest = append(dest, &opaqueVals[i])
-		}
+		dest := []any{&tsNanos, &body, &attrsJSON, &metadataJSON}
 		for i := range hoistedVals {
 			dest = append(dest, &hoistedVals[i])
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, fmt.Errorf("scan seeded row: %w", err)
 		}
-		for i, col := range opaque {
-			if err := rejectOpaqueColumn(col, opaqueVals[i]); err != nil {
-				return nil, err
-			}
+		if err := rejectStructuredMetadata(metadataJSON); err != nil {
+			return nil, err
 		}
 
 		lbls, err := labelsFromResourceAttributes(attrsJSON)
@@ -331,24 +329,23 @@ func readSeededStreams(db *sql.DB, selected, opaque []string) ([]oracle.Stream, 
 // parity.
 const emptyMapJSON = "{}"
 
-// rejectOpaqueColumn fails a fixture whose seed populated a column the
-// reference engine cannot be shown.
+// rejectStructuredMetadata fails a fixture whose seed carries structured
+// metadata (LogAttributes), which the reference engine cannot be shown.
 //
 // This is not a scope knob and there is no way to wave it through: the
 // data is genuinely unreachable from upstream's in-process querier, so a
 // comparison over the remaining columns would be a comparison of two
 // different questions.
-func rejectOpaqueColumn(column, value string) error {
+func rejectStructuredMetadata(value string) error {
 	if value == "" || value == emptyMapJSON {
 		return nil
 	}
 	return parityRefusal(refusalOpaqueColumn, fmt.Errorf(
 		"seeded rows carry a non-empty %s (%q), which the reference engine cannot observe: "+
 			"upstream's in-process querier processes every entry with an EMPTY structured-metadata "+
-			"label set, and cerberus additionally folds %s into the synthesised `detected_level` "+
-			"label. Comparing the two answers would compare two different questions, so this "+
+			"label set. Comparing the two answers would compare two different questions, so this "+
 			"fixture cannot be enrolled against the Loki oracle",
-		column, value, colSeverityText,
+		colLogAttributes, value,
 	))
 }
 
@@ -358,17 +355,19 @@ type streamLabelColumn struct {
 	label, column string
 }
 
-// topLevelLabelColumns maps each stream label cerberus documents as stored
-// in a top-level column of the OTel-CH logs layout to that column. The
-// column names are the exporter's, and a column is selected by its own
-// name; `service_name` is also the name Loki's OTLP ingestion gives the
-// `service.name` resource attribute the exporter hoists into ServiceName.
+// labelServiceName is the stream label Loki's OTLP ingestion stores the
+// `service.name` resource attribute under.
+const labelServiceName = "service_name"
+
+// topLevelLabelColumns maps each label name a selector can read a top-level
+// column of the OTel-CH logs layout by to that column. The column names are
+// the exporter's.
 //
 // The table is spelled here, not read from internal/logql, for the reason
 // the column names above are: a lowering that resolves one of these labels
 // to the wrong column must disagree with it.
 var topLevelLabelColumns = map[string]string{
-	"service_name":   "ServiceName",
+	labelServiceName: "ServiceName",
 	"ServiceName":    "ServiceName",
 	"SeverityText":   colSeverityText,
 	"SeverityNumber": "SeverityNumber",
@@ -381,15 +380,28 @@ var topLevelLabelColumns = map[string]string{
 }
 
 // streamLabelColumns is the top-level columns, among those the seed
-// declares, that a stream selector reads by label name.
+// declares, that are shown to the reference as stream labels: ServiceName
+// always, and any other when a stream selector names it.
 //
-// Loki has no such columns: every label its selector can match is stored on
-// the stream. A selector on one of these names therefore asks its question
-// of a store in which the column is a stream label, and that is the store
-// the reference is shown. A column no selector names stays hidden, because
-// cerberus answers it as no label at all.
+// ServiceName is what Loki does. Its OTLP ingestion makes `service.name` an
+// index label of every stream (pkg/loghttp/push/otlp_config.go's
+// DefaultOTLPResourceAttributesAsIndexLabels), and that is the attribute the
+// exporter copies into the column.
+//
+// The others depart from it. Loki stores a record's trace id, span id,
+// flags, severity and scope as structured metadata (push/otlp.go), under
+// names of its own (`trace_id`), so `{TraceId="abc"}` selects nothing there
+// and the in-process querier could not be shown the value anyway. Cerberus
+// accepts these names in a selector, and the question worth asking the
+// reference is what Loki answers when the selected value is a stream label.
+// A column no selector names stays hidden: Loki has it on no stream.
+//
+// One answer differs under this rule by design. `{job="api", TraceId!="x"}`
+// makes the reference answer the stream with its TraceId, while cerberus
+// adds the label only for a matcher that requires a value.
 func streamLabelColumns(selected []string, present map[string]bool) []streamLabelColumn {
 	var out []streamLabelColumn
+	selected = append([]string{labelServiceName}, selected...)
 	for _, label := range slices.Compact(slices.Sorted(slices.Values(selected))) {
 		if col, ok := topLevelLabelColumns[label]; ok && present[col] {
 			out = append(out, streamLabelColumn{label: label, column: col})
@@ -495,6 +507,49 @@ func logqlExprReadsStreams(expr string) (bool, error) {
 		return false, fmt.Errorf("parse LogQL expression %q: %w", expr, err)
 	}
 	return logqlNodeReadsStreams(parsed), nil
+}
+
+// logQueryReads reports whether the log query expr reads the value of label:
+// a stream matcher on it, a stage that needs its value (a filter, a
+// template, a rename), or a `drop` or `keep` that tests it. A bare
+// `drop label` removes the label whatever its value, so it reads nothing.
+//
+// Which labels a stage needs is upstream's own answer
+// ([oracle.StageLabelNames]). Upstream reports none for `drop` and `keep`,
+// so their matchers are read from cerberus's parse; like
+// [logqlExprReadsStreams], this only classifies the query.
+func logQueryReads(expr, label string) (bool, error) {
+	selected, err := oracle.SelectorLabelNames(expr)
+	if err != nil {
+		return false, err
+	}
+	needed, err := oracle.StageLabelNames(expr)
+	if err != nil {
+		return false, err
+	}
+	if slices.Contains(selected, label) || slices.Contains(needed, label) {
+		return true, nil
+	}
+	parsed, err := lsyntax.ParseExpr(expr)
+	if err != nil {
+		return false, fmt.Errorf("parse LogQL expression %q: %w", expr, err)
+	}
+	pipeline, ok := parsed.(*lsyntax.PipelineExpr)
+	if !ok {
+		return false, nil
+	}
+	return slices.ContainsFunc(pipeline.MultiStages, func(stage lsyntax.StageExpr) bool {
+		var entries []lsyntax.NamedLabelMatcher
+		switch s := stage.(type) {
+		case *lsyntax.DropLabelsExpr:
+			entries = s.Matchers()
+		case *lsyntax.KeepLabelsExpr:
+			entries = s.Matchers()
+		}
+		return slices.ContainsFunc(entries, func(e lsyntax.NamedLabelMatcher) bool {
+			return e.Matcher != nil && e.Matcher.Name == label
+		})
+	}), nil
 }
 
 func logqlNodeReadsStreams(e lsyntax.Expr) bool {

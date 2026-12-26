@@ -13,8 +13,8 @@ import (
 // emits.
 var logRowColumnsForTest = []string{colLine, colAttributes, colTimeUnix, colMetadata}
 
-// logRow builds one `expected_rows:` row as the round trip records it.
-func logRow(line any, labels map[string]any, ts string) []any {
+// logRow builds one row of a log answer.
+func logRow(line string, labels map[string]any, ts string) []any {
 	return []any{line, labels, ts, map[string]any{}}
 }
 
@@ -47,7 +47,7 @@ func TestCompareLogStreams(t *testing.T) {
 		return out
 	}
 	compare := func(p *Parity, rows [][]any) error {
-		return compareLogStreams(&Case{Name: "synthetic"}, p, &RoundTripSections{ExpectedRows: rows}, logRowColumnsForTest, reference)
+		return compareLogStreams(&Case{Name: "synthetic"}, p, logRowColumnsForTest, rows, reference)
 	}
 
 	if err := compare(full, agreeing); err != nil {
@@ -116,13 +116,13 @@ func TestCompareLogStreams(t *testing.T) {
 	})
 	t.Run("a stored OTel key is compared under the name the handler answers", func(t *testing.T) {
 		stored := []referenceStream{{Labels: map[string]string{"k8s_pod_name": "p1"}, Entries: reference[1].Entries}}
-		row := func(key string) *RoundTripSections {
-			return &RoundTripSections{ExpectedRows: [][]any{logRow("c", map[string]any{key: "p1"}, t0)}}
+		row := func(key string) [][]any {
+			return [][]any{logRow("c", map[string]any{key: "p1"}, t0)}
 		}
-		if err := compareLogStreams(&Case{Name: "synthetic"}, full, row("k8s.pod.name"), logRowColumnsForTest, stored); err != nil {
+		if err := compareLogStreams(&Case{Name: "synthetic"}, full, logRowColumnsForTest, row("k8s.pod.name"), stored); err != nil {
 			t.Fatalf("err = %v, want agreement", err)
 		}
-		if err := compareLogStreams(&Case{Name: "synthetic"}, full, row("k8s.pod.uid"), logRowColumnsForTest, stored); !errors.Is(err, errParityDisagreement) {
+		if err := compareLogStreams(&Case{Name: "synthetic"}, full, logRowColumnsForTest, row("k8s.pod.uid"), stored); !errors.Is(err, errParityDisagreement) {
 			t.Fatalf("another attribute: err = %v, want a disagreement", err)
 		}
 	})
@@ -135,6 +135,17 @@ func TestCompareLogStreams(t *testing.T) {
 			}
 		}
 	})
+	t.Run("two answers without a line are refused", func(t *testing.T) {
+		for _, p := range []*Parity{full, exceptLevel} {
+			err := compareLogStreams(&Case{Name: "synthetic"}, p, logRowColumnsForTest, nil, nil)
+			if class, ok := refusalClassOf(err); !ok || class != refusalEmptyLogAnswer {
+				t.Errorf("scope %s: err = %v, want the %s refusal", p.Scope, err, refusalEmptyLogAnswer)
+			}
+		}
+		if err := compare(full, nil); !errors.Is(err, errParityDisagreement) {
+			t.Fatalf("no row against a reference with lines: err = %v, want a disagreement", err)
+		}
+	})
 	t.Run("a zero-bucket scope does not apply to a log query", func(t *testing.T) {
 		zero := &Parity{Oracle: OracleLoki, Endpoint: EndpointRange, Scope: ScopeExceptZeroBucket}
 		if err := compare(zero, agreeing); err == nil {
@@ -143,25 +154,34 @@ func TestCompareLogStreams(t *testing.T) {
 	})
 }
 
-// TestCompareLogStreamsReadsRecordedJSONLines pins the line canonicalisation:
-// the round trip records a JSON line as its decoded value, so the reference
-// line is compared in that form, and a JSON line that differs in content
-// still disagrees.
-func TestCompareLogStreamsReadsRecordedJSONLines(t *testing.T) {
-	const ts = "2026-01-01T00:00:00Z"
+// TestCompareLogStreamsComparesJSONLinesByText pins that a JSON line is
+// compared as the text it is: a line that decodes to the same value but is
+// spelled differently disagrees.
+func TestCompareLogStreamsComparesJSONLinesByText(t *testing.T) {
+	const (
+		ts   = "2026-01-01T00:00:00Z"
+		line = `{"b": 1, "a":"x", "id":9007199254740993}`
+	)
 	reference := []referenceStream{{
 		Labels:  map[string]string{"job": "api"},
-		Entries: []referenceEntry{{TNanos: 1_767_225_600_000_000_000, Line: `{"b": 1, "a":"x"}`, Metadata: map[string]string{}}},
+		Entries: []referenceEntry{{TNanos: 1_767_225_600_000_000_000, Line: line, Metadata: map[string]string{}}},
 	}}
 	p := &Parity{Oracle: OracleLoki, Endpoint: EndpointRange, Scope: ScopeFull}
-	compare := func(line any) error {
+	compare := func(line string) error {
 		rows := [][]any{logRow(line, map[string]any{"job": "api"}, ts)}
-		return compareLogStreams(&Case{Name: "synthetic"}, p, &RoundTripSections{ExpectedRows: rows}, logRowColumnsForTest, reference)
+		return compareLogStreams(&Case{Name: "synthetic"}, p, logRowColumnsForTest, rows, reference)
 	}
-	if err := compare(map[string]any{"a": "x", "b": float64(1)}); err != nil {
-		t.Fatalf("the recorded form of the reference's JSON line was rejected: %v", err)
+	if err := compare(line); err != nil {
+		t.Fatalf("the reference's own line was rejected: %v", err)
 	}
-	if err := compare(map[string]any{"a": "y", "b": float64(1)}); !errors.Is(err, errParityDisagreement) {
-		t.Fatalf("a JSON line with different content: err = %v, want a disagreement", err)
+	for name, other := range map[string]string{
+		"other spacing":       `{"b":1,"a":"x","id":9007199254740993}`,
+		"another key order":   `{"a":"x", "b": 1, "id":9007199254740993}`,
+		"a repeated key":      `{"b": 0, "b": 1, "a":"x", "id":9007199254740993}`,
+		"a neighbour integer": `{"b": 1, "a":"x", "id":9007199254740992}`,
+	} {
+		if err := compare(other); !errors.Is(err, errParityDisagreement) {
+			t.Errorf("%s: err = %v, want a disagreement", name, err)
+		}
 	}
 }

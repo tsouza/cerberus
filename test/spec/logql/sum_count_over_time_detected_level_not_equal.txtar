@@ -31,7 +31,7 @@ INSERT INTO otel_logs (Timestamp, Body, SeverityText, ResourceAttributes) VALUES
 ]
 -- parity_exempt --
 reason: structured-metadata-unobservable
-detail: seed populates SeverityText, which upstream's in-process querier discards before the pipeline runs, so the detected_level filter would be answered over different data on the two sides
+detail: `sum by (detected_level) (count_over_time({job="api"} | detected_level!="info" [5m]))` answers with cerberus's synthesised `detected_level` label, which upstream produces at ingestion and the in-process querier therefore never carries
 -- args --
 [0] string = ""
 [1] string = ""

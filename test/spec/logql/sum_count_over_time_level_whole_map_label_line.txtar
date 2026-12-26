@@ -21,7 +21,7 @@ INSERT INTO otel_logs (Timestamp, Body, SeverityText, ResourceAttributes, LogAtt
 ]
 -- parity_exempt --
 reason: structured-metadata-unobservable
-detail: seed populates SeverityText and the tenant structured metadata, which upstream's in-process querier discards before the pipeline runs, so the detected_level and tenant filters would be answered over different data on the two sides
+detail: seed populates LogAttributes with the tenant, which upstream's in-process querier discards before the pipeline runs, and the query filters on it and on `detected_level`, which that querier never carries
 -- args --
 [0] string = ""
 [1] string = "Map(String,String)"

@@ -44,9 +44,8 @@
 // `labels.EmptyLabels()` for structured metadata, so entries'
 // StructuredMetadata is DISCARDED by the reference engine. That is a
 // hard boundary rather than an inconvenience: a fixture whose seed
-// populates LogAttributes (cerberus's structured-metadata carrier), or
-// SeverityText under a metric query, would have the two engines answering
-// over different data, and the caller must refuse such a fixture loudly
+// populates LogAttributes (cerberus's structured-metadata carrier) would
+// have the two engines answering over different data, and the caller must refuse such a fixture loudly
 // rather than compare two different questions. [Stream] therefore models
 // only what the reference can actually observe — stream labels, timestamp,
 // line.
@@ -247,6 +246,29 @@ func SelectorLabelNames(expr string) ([]string, error) {
 		for _, m := range group.Matchers {
 			names = append(names, m.Name)
 		}
+	}
+	return names, nil
+}
+
+// StageLabelNames returns the label names the pipeline stages of the log
+// query expr need the value of, as each upstream stage reports them. A `drop`
+// or `keep` stage reports none, whatever it tests.
+func StageLabelNames(expr string) ([]string, error) {
+	parsed, err := syntax.ParseExpr(expr)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrReferenceRejectedQuery, err)
+	}
+	pipeline, ok := parsed.(*syntax.PipelineExpr)
+	if !ok {
+		return nil, nil
+	}
+	var names []string
+	for _, e := range pipeline.MultiStages {
+		stage, err := e.Stage()
+		if err != nil {
+			return nil, fmt.Errorf("build stage %q: %w", e, err)
+		}
+		names = append(names, stage.RequiredLabelNames()...)
 	}
 	return names, nil
 }

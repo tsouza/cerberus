@@ -20,7 +20,7 @@ INSERT INTO otel_logs (Timestamp, Body, TraceId, ResourceAttributes) VALUES
 ]
 -- parity_exempt --
 reason: structured-metadata-unobservable
-detail: seed populates the top-level TraceId column, which the reference's streams do not carry, so the selector would match different rows on the two sides
+detail: `count_over_time({TraceId="abc"}[5m])` answers with cerberus's synthesised `detected_level` label, which upstream produces at ingestion and the in-process querier therefore never carries
 -- args --
 [0] string = "TraceId"
 [1] string = "TraceId"

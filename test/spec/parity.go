@@ -149,7 +149,15 @@ const (
 	// the scope in both directions: it is accepted only on a log query
 	// whose reference carries no `detected_level`, whose every row does,
 	// and whose answer differs in full; every line, timestamp, structured
-	// metadata value and other label is still compared exactly. A fixture
+	// metadata value and other label is still compared exactly.
+	//
+	// The label's VALUE is not compared: a lowering that answers `info` for
+	// an error line passes. The value is pinned by the round trip's own
+	// `expected_rows:` and by internal/logql's detected-level tests, which
+	// state Loki's rules by hand; nothing compares it with the level Loki's
+	// own detection stamps (issue #5069).
+	//
+	// A fixture
 	// carrying it does not compare in full ([Parity.ComparesInFull]). It
 	// applies to the Loki oracle alone; runParity rejects it on any other.
 	ScopeExceptDetectedLevel = "except-detected-level"

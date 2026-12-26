@@ -41,10 +41,14 @@ const detectedLevelLabel = "detected_level"
 // metric query, streams for a log query. Which one the reference built is
 // the upstream parser's decision, so the evaluator reports it rather than
 // the caller guessing it from the projection.
+//
+// readsLevel reports that a log query reads `detected_level`, so which lines
+// or streams it answers depends on a value the reference never has.
 type lokiReference struct {
-	samples  []referenceSample
-	streams  []referenceStream
-	logQuery bool
+	samples    []referenceSample
+	streams    []referenceStream
+	logQuery   bool
+	readsLevel bool
 }
 
 // referenceStream is one stream of a log answer: its label set and the
@@ -118,23 +122,31 @@ func (lc logRowColumns) arity() int {
 	return max(lc.line, lc.attrs, lc.ts, lc.metadata) + 1
 }
 
-// logStreamsOfExpectedRows groups cerberus's `expected_rows:` into streams
-// by their label set, the same grouping Loki gives a log answer. The labels
-// are named as the Loki handler answers them: a row carries an OTel
-// attribute under its stored key (`k8s.pod.name`), and the handler renames
-// it with [format.NormalizeLabelMap].
-func logStreamsOfExpectedRows(rt *RoundTripSections, lc logRowColumns) ([]referenceStream, error) {
+// logStreamsOfRows groups the round trip's rows into streams by their label
+// set, the same grouping Loki gives a log answer. The labels are named as the
+// Loki handler answers them: a row carries an OTel attribute under its stored
+// key (`k8s.pod.name`), and the handler renames it with
+// [format.NormalizeLabelMap].
+//
+// cells are the rows as the driver returned them, not `expected_rows:`, which
+// records a JSON line as its decoded value: the line is compared by its text,
+// so spacing, key order, a repeated key and a large integer all count.
+func logStreamsOfRows(cells [][]any, lc logRowColumns) ([]referenceStream, error) {
 	byKey := map[string]*referenceStream{}
-	for i, row := range rt.ExpectedRows {
-		if got, want := len(row), lc.arity(); got < want {
+	for i, raw := range cells {
+		if got, want := len(raw), lc.arity(); got < want {
 			return nil, fmt.Errorf(
-				"expected_rows[%d] has %d column(s), too few for the log row this fixture "+
+				"row %d has %d column(s), too few for the log row this fixture "+
 					"projects, whose fields reach column %d", i, got, want,
 			)
 		}
-		line, err := recordedLine(row[lc.line], i)
-		if err != nil {
-			return nil, err
+		line, ok := DecodeCell(raw[lc.line], true).(string)
+		if !ok {
+			return nil, fmt.Errorf("row %d: %s is %T, want a string", i, colLine, raw[lc.line])
+		}
+		row := make([]any, len(raw))
+		for col, cell := range raw {
+			row[col] = DecodeCell(cell, false)
 		}
 		attrs, err := rowAttrs(row[lc.attrs], i)
 		if err != nil {
@@ -162,61 +174,6 @@ func logStreamsOfExpectedRows(rt *RoundTripSections, lc logRowColumns) ([]refere
 	out := make([]referenceStream, 0, len(byKey))
 	for _, key := range slices.Sorted(maps.Keys(byKey)) {
 		out = append(out, *byKey[key])
-	}
-	return out, nil
-}
-
-// recordedLine reads a log row's Line cell. The round trip records a line
-// that parses as a JSON object or array as the decoded value (DecodeCell),
-// so such a line is read back as its canonical JSON encoding, the form
-// [canonicalLine] gives the reference's line too.
-func recordedLine(cell any, row int) (string, error) {
-	if s, ok := cell.(string); ok {
-		return s, nil
-	}
-	switch cell.(type) {
-	case map[string]any, []any:
-		raw, err := json.Marshal(cell)
-		if err != nil {
-			return "", fmt.Errorf("expected_rows[%d].%s: %w", row, colLine, err)
-		}
-		return string(raw), nil
-	}
-	return "", fmt.Errorf("expected_rows[%d].%s is %T, want a string or a decoded JSON line", row, colLine, cell)
-}
-
-// canonicalLine renders a reference line the way the round trip records
-// cerberus's: decoded as DecodeCell decodes a String cell, then, when that
-// yields a JSON value rather than the line itself, as its canonical JSON
-// encoding. The two lines therefore compare equal exactly when the round
-// trip would have recorded them identically.
-func canonicalLine(line string, rawStrings bool) (string, error) {
-	decoded := DecodeCell(line, rawStrings)
-	if s, ok := decoded.(string); ok {
-		return s, nil
-	}
-	raw, err := json.Marshal(decoded)
-	if err != nil {
-		return "", fmt.Errorf("re-encode reference line %q: %w", line, err)
-	}
-	return string(raw), nil
-}
-
-// canonicalReferenceLines returns reference with every line in the form
-// [canonicalLine] gives it.
-func canonicalReferenceLines(reference []referenceStream, rawStrings bool) ([]referenceStream, error) {
-	out := make([]referenceStream, 0, len(reference))
-	for _, s := range reference {
-		entries := make([]referenceEntry, 0, len(s.Entries))
-		for _, e := range s.Entries {
-			line, err := canonicalLine(e.Line, rawStrings)
-			if err != nil {
-				return nil, err
-			}
-			e.Line = line
-			entries = append(entries, e)
-		}
-		out = append(out, referenceStream{Labels: s.Labels, Entries: entries})
 	}
 	return out, nil
 }
@@ -274,7 +231,10 @@ func rowMetadata(cell any, row int) (map[string]string, error) {
 // when that is the whole difference: a scope declared on an answer that
 // agrees in full, or on one whose rows do not all carry the label, is an
 // error, so the scope cannot narrow any other comparison.
-func compareLogStreams(c *Case, p *Parity, rt *RoundTripSections, cols []string, reference []referenceStream) error {
+//
+// An answer with no line on either side is refused: it agrees whatever the
+// lowering did to the lines the seed holds.
+func compareLogStreams(c *Case, p *Parity, cols []string, cells [][]any, reference []referenceStream) error {
 	if p.Scope != ScopeFull && p.Scope != ScopeExceptDetectedLevel {
 		return fmt.Errorf("fixture %s declares `scope: %s`, which does not apply to a LogQL log query", c.Name, p.Scope)
 	}
@@ -282,12 +242,15 @@ func compareLogStreams(c *Case, p *Parity, rt *RoundTripSections, cols []string,
 	if err != nil {
 		return err
 	}
-	cerberus, err := logStreamsOfExpectedRows(rt, lc)
+	cerberus, err := logStreamsOfRows(cells, lc)
 	if err != nil {
 		return err
 	}
-	if reference, err = canonicalReferenceLines(reference, rt.RawStrings); err != nil {
-		return err
+	if len(reference) == 0 && len(cerberus) == 0 {
+		return parityRefusal(refusalEmptyLogAnswer, fmt.Errorf(
+			"fixture %s: neither engine answers a line, so the comparison would agree with any lowering "+
+				"that keeps none; seed a line the query answers", c.Name,
+		))
 	}
 	diffs := logStreamDifferences(reference, cerberus)
 	declared := p.Scope == ScopeExceptDetectedLevel
@@ -312,9 +275,9 @@ func compareLogStreams(c *Case, p *Parity, rt *RoundTripSections, cols []string,
 		))
 	}
 	return parityDisagreement(fmt.Errorf(
-		"fixture %s: the log answers differ:\n%s\n"+
+		"%w: fixture %s: the log answers differ:\n%s\n"+
 			"This is a real disagreement about the answer, not a golden to regenerate — there is no "+
-			"update path for this check", c.Name, report,
+			"update path for this check", errLogAnswersDisagree, c.Name, report,
 	))
 }
 

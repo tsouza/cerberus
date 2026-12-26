@@ -15,9 +15,10 @@ INSERT INTO otel_logs (Timestamp, Body, SeverityText, ResourceAttributes) VALUES
     (toDateTime64('2026-01-01 00:00:00', 9), 'c', 'ERROR', map('job', 'api'));
 -- expected_rows --
 []
--- parity_exempt --
-reason: structured-metadata-unobservable
-detail: seed populates SeverityText, which upstream's in-process querier discards before the pipeline runs, so the detected_level filter would be answered over different data on the two sides
+-- parity --
+oracle: loki
+endpoint: /api/v1/query
+scope: full
 -- args --
 [0] string = ""
 [1] string = "Map(String,String)"

@@ -137,6 +137,10 @@ const (
 	// them; see pi_constant.txtar, hour_default.txtar, and
 	// subquery_inner_anchor_synthesised.txtar, all enrolled with a real
 	// `parity:` section for exactly that reason).
+	//
+	// A LogQL log query whose answer holds no line on either side, over a
+	// seed that holds some, is the same vacuous check and cites this reason
+	// when the empty answer is the fixture's point.
 	ReasonVacuousEmptyInput = "vacuous-empty-input"
 
 	// ReasonDuplicateTimestampSeed covers a fixture whose seed
@@ -191,8 +195,7 @@ const (
 	//
 	// The class therefore has two faces, and both are this one reason: a
 	// seed the reference cannot be shown, which parity_loki_chdb.go's
-	// rejectOpaqueColumn refuses at read time (LogAttributes on any query,
-	// SeverityText on a metric query); and an answer that depends on the
+	// rejectStructuredMetadata refuses at read time; and an answer that depends on the
 	// `detected_level` label cerberus synthesises even when severity is
 	// absent (as `unknown`), which reaches the comparator as a disagreement
 	// instead. Upstream produces `detected_level` at INGESTION, in a
@@ -208,7 +211,10 @@ const (
 	// query is in this class only when its stages READ the label — a
 	// filter on it, a drop that depends on its value — so that which lines
 	// or which streams are answered depends on it, or when its seed carries
-	// structured metadata.
+	// structured metadata. exemptionVerdict enforces that: a log answer that
+	// disagrees while its query does not read the level is a defect, not an
+	// exemption. For a metric answer any disagreement keeps the exemption
+	// live, so its detail must say what the series depend on.
 	//
 	// A quiet subset comparison over the remaining columns is deliberately
 	// not offered. It would run, pass, and prove nothing about the axis it

@@ -549,16 +549,20 @@ matching is an iterator join rather than a pipeline step — while
 `reference-intrinsic-unsupported` covers an intrinsic upstream's own evaluator
 declines. On the LogQL side `structured-metadata-unobservable` covers a seed
 carrying structured metadata, and an answer that depends on the synthesised
-`detected_level` label — a metric answer carrying it, a metric query over a seed
-with a severity, a log query with a stage that reads it — which upstream produces
-at ingestion, in a step its in-process querier never runs. A LogQL log query is
-compared stream by stream: cerberus's log rows grouped by label set against the
-reference's streams, and a fixture whose answers differ by `detected_level` alone
-enrols with `scope: except-detected-level`, every other axis compared. The
-reference is shown each row's resource attributes under the names Loki's OTLP
-ingestion stores them by (`service.name` as `service_name`), and a top-level
-column as a stream label when the query's selector names it. One of those
-reasons, `duplicate-timestamp-seed`, covers a seed that deliberately carries two
+`detected_level` label — a metric answer carrying it or grouped by it, a log
+query that reads it — which upstream produces at ingestion, in a step its
+in-process querier never runs. A log answer that disagrees while its query does
+not read the level is a defect, and `exemptionVerdict` refuses the exemption. A
+LogQL log query is compared stream by stream: cerberus's log rows grouped by
+label set against the reference's streams, and a fixture whose answers differ by
+`detected_level` alone enrols with `scope: except-detected-level`, every other
+axis compared; the level's value is not. Lines are compared by their text, and a
+comparison in which neither engine answers a line is refused. The reference is
+shown each row's resource attributes under the names Loki's OTLP ingestion
+stores them by (`service.name` as `service_name`), `ServiceName` as
+`service_name`, and any other top-level column as a stream label when the
+query's selector names it. The reason `duplicate-timestamp-seed` covers a seed
+that deliberately carries two
 metric samples at one `(series, timestamp)` with different values: Prometheus's
 TSDB appender keeps a single sample per timestamp and drops the rest at commit,
 so the reference answers over rows cerberus never saw, with a survivor decided

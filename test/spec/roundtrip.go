@@ -111,7 +111,11 @@ type RoundTripResult struct {
 	// tableColumns is the fixture DDL catalog, independent of query output.
 	// It binds wildcard leaves when checking schemas against minimal seeds.
 	tableColumns map[string][]string
-	seeded       bool
+	// cells are the result rows as the driver returned them, before
+	// [DecodeCell]: a log line is compared by its text, which decoding a
+	// JSON line loses.
+	cells  [][]any
+	seeded bool
 }
 
 // IsRoundTrip reports whether the fixture opted into the
