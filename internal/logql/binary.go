@@ -204,11 +204,15 @@ func lowerVectorVector(b *syntax.BinOpExpr, s schema.Logs, op chplan.BinaryOp, r
 		// step-align — TimestampColumn joins the per-side GROUP BY
 		// and the ON clause, mirroring promql/binary.go. Instant mode
 		// keeps the byte-stable single-timestamp shape.
-		StepAligned:      lc.Step > 0,
-		MetricNameColumn: "MetricName",
-		AttributesColumn: "Attributes",
-		TimestampColumn:  "TimeUnix",
-		ValueColumn:      rangeAggSynthValueColumn,
+		StepAligned: lc.Step > 0,
+		// Loki checks the "one" operand for duplicates with no regard to
+		// whether the other operand has a sample at the step
+		// (pkg/logql/evaluator.go::vectorBinop).
+		RefuseUnpairedDuplicates: true,
+		MetricNameColumn:         "MetricName",
+		AttributesColumn:         "Attributes",
+		TimestampColumn:          "TimeUnix",
+		ValueColumn:              rangeAggSynthValueColumn,
 	}, nil
 }
 

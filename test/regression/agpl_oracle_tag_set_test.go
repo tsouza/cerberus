@@ -108,7 +108,7 @@ var agplOracleLanes = []agplOracleLane{
 		source:    "just/test.just",
 		tags:      []string{"agpl_oracle"},
 		packages:  []string{"./internal/api/loki/..."},
-		runFilter: `^Test(PipelineErrorMessageMatchesUpstream|VectorMatchRefusalTextMatchesUpstream)$`,
+		runFilter: `^Test(PipelineErrorMessageMatchesUpstream|VectorMatchRefusalTextMatchesUpstream|VectorMatchAnswerMatchesUpstream)$`,
 	},
 	{
 		name:     "property.yml → just property",

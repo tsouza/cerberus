@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tsouza/cerberus/internal/api/loki"
+	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/chclienttest"
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/schema"
@@ -21,7 +22,9 @@ import (
 
 // TestQuery_VectorMatchRefusals_ChDB has ClickHouse raise each vector-join
 // guard and requires reference Loki's status and text, never the 502
-// internal of an unclassified ClickHouse error.
+// internal of an unclassified ClickHouse error. It also requires Loki's
+// answer to the vectorMatchAnswers queries. Both hold whether a deployment
+// fills an outer join's unmatched rows with defaults or with NULL.
 func TestQuery_VectorMatchRefusals_ChDB(t *testing.T) {
 	const dt64Layout = "2006-01-02 15:04:05.000000000"
 	at := vectorMatchBase.Add(time.Minute).Format(dt64Layout)
@@ -43,13 +46,21 @@ INSERT INTO otel_logs (Timestamp, Body, LogAttributes, ResourceAttributes) VALUE
 	h := loki.New(c, schema.DefaultOTelLogs(), nil)
 	mux := http.NewServeMux()
 	h.Mount(mux)
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-
-	for _, tc := range vectorMatchRefusals {
-		t.Run(tc.name, func(t *testing.T) {
-			checkVectorMatchRefusals(t, srv.URL, tc)
-		})
+	for _, joinUseNulls := range []string{"0", "1"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mux.ServeHTTP(w, r.WithContext(chclient.WithQuerySetting(r.Context(), "join_use_nulls", joinUseNulls)))
+		}))
+		t.Cleanup(srv.Close)
+		for _, tc := range vectorMatchRefusals {
+			t.Run("refused, join_use_nulls="+joinUseNulls+", "+tc.name, func(t *testing.T) {
+				checkVectorMatchRefusals(t, srv.URL, tc)
+			})
+		}
+		for _, tc := range vectorMatchAnswers {
+			t.Run("answered, join_use_nulls="+joinUseNulls+", "+tc.name, func(t *testing.T) {
+				checkVectorMatchAnswers(t, srv.URL, tc)
+			})
+		}
 	}
 }
 
