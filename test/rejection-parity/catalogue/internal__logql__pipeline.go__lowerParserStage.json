@@ -28,6 +28,10 @@
         ],
         "callers": [
           "lowerStage"
+        ],
+        "cited": [
+          "lowerStage",
+          "parsesLine"
         ]
       }
     }
