@@ -29,9 +29,10 @@ Project [Body AS Line, _logql_labels_0 AS Attributes, Timestamp AS TimeUnix, FnT
     Project [Body, LogAttributes, Timestamp, FnMapFilter((k, v) -> FnNot(FnNot(((k IN ("__error__", "__error_details__", "__preserve_error__")) OR (k = "job")))), ResourceAttributes) AS _logql_labels_0]
       Filter predicate=(ResourceAttributes["job"] = "api")
         Scan(otel_logs)
--- parity_exempt --
-reason: open-defect
-detail: the log query applies its line_format / label_format / pattern / decolorize / keep / drop stage in Go after the rows return, so the lowering's log rows differ from the reference's streams; #4943 moves every stage into the SQL lowering
+-- parity --
+oracle: loki
+endpoint: /api/v1/query_range
+scope: full
 -- args_optimized --
 [0] string = ""
 [1] string = "__error__"

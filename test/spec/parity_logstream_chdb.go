@@ -19,6 +19,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/tsouza/cerberus/internal/api/format"
 )
 
 // The column names cerberus projects for each field of a log row, beside
@@ -117,7 +119,10 @@ func (lc logRowColumns) arity() int {
 }
 
 // logStreamsOfExpectedRows groups cerberus's `expected_rows:` into streams
-// by their label set, the same grouping Loki gives a log answer.
+// by their label set, the same grouping Loki gives a log answer. The labels
+// are named as the Loki handler answers them: a row carries an OTel
+// attribute under its stored key (`k8s.pod.name`), and the handler renames
+// it with [format.NormalizeLabelMap].
 func logStreamsOfExpectedRows(rt *RoundTripSections, lc logRowColumns) ([]referenceStream, error) {
 	byKey := map[string]*referenceStream{}
 	for i, row := range rt.ExpectedRows {
@@ -135,6 +140,7 @@ func logStreamsOfExpectedRows(rt *RoundTripSections, lc logRowColumns) ([]refere
 		if err != nil {
 			return nil, err
 		}
+		attrs = format.NormalizeLabelMap(attrs)
 		ts, err := rowTimeNanos(row[lc.ts], i)
 		if err != nil {
 			return nil, err

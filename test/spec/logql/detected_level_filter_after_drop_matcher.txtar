@@ -18,8 +18,8 @@ INSERT INTO otel_logs (Timestamp, Body, SeverityText, ResourceAttributes) VALUES
   ["a", {"detected_level": "info", "job": "api"}, "2025-12-31T23:58:00Z", {}]
 ]
 -- parity_exempt --
-reason: log-query-answer
-detail: log query `{job="api"} | drop detected_level="error" | detected_level=~".+"` answers with log lines: the reference returns logqlmodel.Streams and cerberus the log rows (line, labels, timestamp, structured metadata) its lowering projects, which have no element-wise correspondence
+reason: structured-metadata-unobservable
+detail: the query drops and then filters on `detected_level`, which Loki stores at ingestion, in a step upstream's in-process querier never runs, so the reference has no value to keep a line by
 -- args --
 [0] string = ""
 [1] string = "detected_level"

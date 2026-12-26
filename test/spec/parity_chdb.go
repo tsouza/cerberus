@@ -140,8 +140,8 @@ const (
 	// stream needs (Timestamp, Body, ResourceAttributes).
 	refusalSeedNotStreams refusalClass = "seed-not-loki-streams"
 	// refusalOpaqueColumn: the logs seed populates a column upstream's
-	// in-process querier never shows its engine (LogAttributes,
-	// SeverityText).
+	// in-process querier never shows its engine (LogAttributes, and
+	// SeverityText under a metric query).
 	refusalOpaqueColumn refusalClass = "opaque-column-seeded"
 	// refusalNarrowingSection: the TraceQL fixture's `search_limit:` binds on
 	// the reference answer, which upstream truncates in its fetch layer.
@@ -231,8 +231,7 @@ type exemptionEvidence struct {
 //     trace-longer-than-lookback, oracle-untyped-attributes,
 //     nondeterministic-selection,
 //     structured-metadata-unobservable's detected_level face) by an actual
-//     disagreement, plus the refusals that same mechanism produces first;
-//   - open-defect, a bug an open issue tracks, by an actual disagreement.
+//     disagreement, plus the refusals that same mechanism produces first.
 //
 // refusalSynthesizedDetectedLevel proves no reason: a fixture whose only
 // difference is that label enrols with `scope: except-detected-level`, and
@@ -249,7 +248,6 @@ var exemptionEvidenceByReason = map[string]exemptionEvidence{
 	ReasonDuplicateTimestampSeed: {
 		refusals: []refusalClass{refusalConflictingDuplicateTimestamp},
 	},
-	ReasonOpenDefect: {disagreement: true},
 	ReasonStructuredMetadataUnobservable: {
 		disagreement: true, refusals: []refusalClass{refusalOpaqueColumn},
 	},

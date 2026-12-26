@@ -114,10 +114,22 @@ func TestCompareLogStreams(t *testing.T) {
 			t.Fatalf("a moved line in a merged stream: err = %v, want a disagreement", err)
 		}
 	})
+	t.Run("a stored OTel key is compared under the name the handler answers", func(t *testing.T) {
+		stored := []referenceStream{{Labels: map[string]string{"k8s_pod_name": "p1"}, Entries: reference[1].Entries}}
+		row := func(key string) *RoundTripSections {
+			return &RoundTripSections{ExpectedRows: [][]any{logRow("c", map[string]any{key: "p1"}, t0)}}
+		}
+		if err := compareLogStreams(&Case{Name: "synthetic"}, full, row("k8s.pod.name"), logRowColumnsForTest, stored); err != nil {
+			t.Fatalf("err = %v, want agreement", err)
+		}
+		if err := compareLogStreams(&Case{Name: "synthetic"}, full, row("k8s.pod.uid"), logRowColumnsForTest, stored); !errors.Is(err, errParityDisagreement) {
+			t.Fatalf("another attribute: err = %v, want a disagreement", err)
+		}
+	})
 	t.Run("a detected_level-only refusal makes any exemption stale", func(t *testing.T) {
 		refusal := compare(full, withLevel(agreeing))
-		for _, reason := range []string{ReasonOpenDefect, ReasonStructuredMetadataUnobservable} {
-			err := exemptionVerdict(&Case{Name: "synthetic"}, &ParityExempt{Reason: reason, Detail: "#1"}, full, refusal)
+		for _, reason := range ParityExemptReasons() {
+			err := exemptionVerdict(&Case{Name: "synthetic"}, &ParityExempt{Reason: reason, Detail: "synthetic"}, full, refusal)
 			if err == nil || !strings.Contains(err.Error(), "stale") || !strings.Contains(err.Error(), ScopeExceptDetectedLevel) {
 				t.Errorf("%s: verdict = %v, want a stale exemption naming the scope", reason, err)
 			}

@@ -34,9 +34,10 @@ INSERT INTO otel_logs (Timestamp, Body) VALUES
   ["map-only", {"TraceId": "0123456789abcdef0123456789abcdef"}, "2026-05-20T12:01:00Z", {}],
   ["top-level-only", {"TraceId": "0123456789abcdef0123456789abcdef"}, "2026-05-20T12:00:00Z", {}]
 ]
--- parity_exempt --
-reason: log-query-answer
-detail: log query `{TraceId="0123456789abcdef0123456789abcdef"} | drop detected_level` answers with log lines: the reference returns logqlmodel.Streams and cerberus the log rows (line, labels, timestamp, structured metadata) its lowering projects, which have no element-wise correspondence
+-- parity --
+oracle: loki
+endpoint: /api/v1/query_range
+scope: full
 -- args --
 [0] string = ""
 [1] string = "TraceId"

@@ -19,9 +19,10 @@ INSERT INTO otel_logs (Timestamp, Body, TraceId, ResourceAttributes) VALUES
   ["attribute", {"TraceId": "abc", "detected_level": "unknown", "job": "api"}, "2025-12-31T23:59:00Z", {}],
   ["column", {"TraceId": "abc", "detected_level": "unknown", "job": "api"}, "2025-12-31T23:58:00Z", {}]
 ]
--- parity_exempt --
-reason: log-query-answer
-detail: log query `{TraceId="abc"} | TraceId="abc"` answers with log lines: the reference returns logqlmodel.Streams and cerberus the log rows (line, labels, timestamp, structured metadata) its lowering projects, which have no element-wise correspondence
+-- parity --
+oracle: loki
+endpoint: /api/v1/query_range
+scope: except-detected-level
 -- args --
 [0] string = "TraceId"
 [1] string = "abc"

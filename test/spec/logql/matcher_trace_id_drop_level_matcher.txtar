@@ -35,8 +35,8 @@ INSERT INTO otel_logs (Timestamp, Body) VALUES
   ["top-level-only", {"TraceId": "0123456789abcdef0123456789abcdef", "detected_level": "unknown"}, "2026-05-20T12:00:00Z", {}]
 ]
 -- parity_exempt --
-reason: log-query-answer
-detail: log query `{TraceId="0123456789abcdef0123456789abcdef"} | drop detected_level="info"` answers with log lines: the reference returns logqlmodel.Streams and cerberus the log rows (line, labels, timestamp, structured metadata) its lowering projects, which have no element-wise correspondence
+reason: structured-metadata-unobservable
+detail: seed populates LogAttributes, which upstream's in-process querier discards before the pipeline runs, and the drop depends on the `detected_level` that metadata gives the row, which the reference never has
 -- args --
 [0] string = ""
 [1] string = "TraceId"

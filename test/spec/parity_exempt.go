@@ -40,28 +40,22 @@
 // A `reason: <anything>` line would be indistinguishable from the
 // allow-list invariant 7 forbids: any excuse, once typed, would silently
 // satisfy the corpus-completeness gate. Restricting `reason` to a small,
-// closed set of claims — never "flaky", never a fixture-specific excuse —
-// keeps the escape hatch auditable: TestParityExemptVocabulariesAreClosed
-// pins the set, and widening it is a reviewed source-line change, not a
-// per-fixture opt-out. Every reason but one is STRUCTURAL, a claim about
-// what the reference can be shown. The exception, [ReasonOpenDefect], names
-// a cerberus bug and must cite the issue that owns its fix.
+// closed set of STRUCTURAL claims — never "not gotten to yet", never
+// "flaky", never a fixture-specific excuse — keeps the escape hatch
+// auditable: TestParityExemptVocabulariesAreClosed pins the set, and
+// widening it is a reviewed source-line change, not a per-fixture opt-out.
 // `detail:` carries the free-text, fixture-specific explanation a reviewer
-// needs; it is checked for being non-empty, and for an open-defect
-// exemption for carrying that citation.
+// needs, but it participates in no vocabulary check beyond "non-empty" —
+// the STRUCTURAL claim a reason must prove is carried entirely by
+// `reason:`.
 package spec
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
 )
-
-// issueCitation matches a GitHub issue reference, the citation a
-// [ReasonOpenDefect] exemption's detail must carry.
-var issueCitation = regexp.MustCompile(`#[0-9]+\b`)
 
 // SectionParityExempt is the TXTAR section name a fixture carries to
 // declare, instead of enrolling, why it cannot be compared against a
@@ -182,28 +176,6 @@ const (
 	// ENROLLED, and passes because the rate family deduplicates.
 	ReasonDuplicateTimestampSeed = "duplicate-timestamp-seed"
 
-	// ReasonOpenDefect covers a fixture whose answer differs from the
-	// reference because of a cerberus defect an OPEN GitHub issue tracks.
-	// The `detail:` must cite that issue as `#<number>`; LoadParityExempt
-	// checks that a citation is there, not that the issue is open, so
-	// review owns that half.
-	//
-	// It is kept live by an actual disagreement — any disagreement, not
-	// only the one the cited issue describes, so a second defect in the
-	// same fixture stays hidden behind it until the first is fixed. Once
-	// the cited defect is the fixture's only difference and is fixed, the
-	// comparison agrees, or for a log query differs by the synthesised
-	// `detected_level` label alone; [exemptionVerdict] reports both as a
-	// stale exemption, the second naming [ScopeExceptDetectedLevel] to
-	// enrol under.
-	//
-	// This is NOT a reason for a structural obstacle — an answer the
-	// reference cannot produce, a shape the comparator cannot read. Those
-	// have their own reasons, each proven by the refusal that names the
-	// obstacle. This one names a bug to fix, and the issue it cites is
-	// where that fix is owned.
-	ReasonOpenDefect = "open-defect"
-
 	// ReasonStructuredMetadataUnobservable covers a LogQL fixture whose
 	// answer depends on data upstream's in-process querier never puts in
 	// front of its engine.
@@ -217,24 +189,26 @@ const (
 	// grouping keys. None of that has any counterpart the reference can
 	// be handed.
 	//
-	// The class therefore has two faces, and both are this one reason:
-	// a seed that POPULATES LogAttributes or SeverityText, which
-	// parity_loki_chdb.go's rejectOpaqueColumn refuses at read time; and
-	// an answer carrying the `detected_level` label cerberus synthesises
-	// even when severity is absent (as `unknown`), which reaches the
-	// comparator as a label-set difference instead. Upstream produces
-	// `detected_level` at INGESTION, in a level-discovery step the
-	// in-process querier does not run, so the label cannot appear on the
-	// reference side at any value — not even as absent-meaning-unknown.
+	// The class therefore has two faces, and both are this one reason: a
+	// seed the reference cannot be shown, which parity_loki_chdb.go's
+	// rejectOpaqueColumn refuses at read time (LogAttributes on any query,
+	// SeverityText on a metric query); and an answer that depends on the
+	// `detected_level` label cerberus synthesises even when severity is
+	// absent (as `unknown`), which reaches the comparator as a disagreement
+	// instead. Upstream produces `detected_level` at INGESTION, in a
+	// level-discovery step the in-process querier does not run, so the
+	// label cannot appear on the reference side at any value — not even as
+	// absent-meaning-unknown.
 	//
 	// In a METRIC answer the label is part of series identity: setting it
 	// aside can merge two of cerberus's series into one whose value no
-	// reference series holds, so the detected_level face stays this
-	// reason there. A LOG query's entries carry no value to merge, so a
-	// log answer that differs by that label alone is not in this class:
-	// the log-stream comparator sets the label aside only when it is the
-	// whole difference, and the fixture enrols with
-	// [ScopeExceptDetectedLevel], every other axis compared.
+	// reference series holds. A LOG answer carries no value to merge, so
+	// one that differs by that label alone is not in this class: it enrols
+	// with [ScopeExceptDetectedLevel], every other axis compared. A log
+	// query is in this class only when its stages READ the label — a
+	// filter on it, a drop that depends on its value — so that which lines
+	// or which streams are answered depends on it, or when its seed carries
+	// structured metadata.
 	//
 	// A quiet subset comparison over the remaining columns is deliberately
 	// not offered. It would run, pass, and prove nothing about the axis it
@@ -478,15 +452,14 @@ const (
 
 // parityExemptReasons is the single source of truth for the `reason`
 // key's closed vocabulary. `detail` is deliberately absent from this
-// list: it is free text, which LoadParityExempt checks for being non-empty
-// and, under [ReasonOpenDefect], for an issue citation.
+// list: it is free text, checked only for non-emptiness by
+// LoadParityExempt.
 var parityExemptReasons = []string{
 	ReasonNondeterministicSelection,
 	ReasonNoComparableOracle,
 	ReasonRejectionOnly,
 	ReasonVacuousEmptyInput,
 	ReasonDuplicateTimestampSeed,
-	ReasonOpenDefect,
 	ReasonStructuredMetadataUnobservable,
 	ReasonReferenceShardedPathOnly,
 	ReasonReferenceFetchLayer,
@@ -580,12 +553,6 @@ func LoadParityExempt(c *Case) (*ParityExempt, bool, error) {
 		if _, present := got[key]; !present {
 			return nil, false, fmt.Errorf("%s section: missing required key %q", SectionParityExempt, key)
 		}
-	}
-	if got["reason"] == ReasonOpenDefect && !issueCitation.MatchString(got["detail"]) {
-		return nil, false, fmt.Errorf(
-			"%s section: reason %q requires a `detail:` citing the open issue that tracks the "+
-				"defect as #<number>, got %q", SectionParityExempt, ReasonOpenDefect, got["detail"],
-		)
 	}
 
 	return &ParityExempt{Reason: got["reason"], Detail: got["detail"]}, true, nil

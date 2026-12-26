@@ -18,10 +18,14 @@
 // StructuredMetadata is DISCARDED before the pipeline ever runs. A
 // fixture whose seed populates LogAttributes — cerberus's
 // structured-metadata carrier — would therefore have the two engines
-// answering over different data, and so would one that populates
-// SeverityText, which cerberus folds into the synthesised
-// `detected_level` label and into `level` grouping keys. Neither has any
-// counterpart the reference can be handed.
+// answering over different data. So would a METRIC query over a seed that
+// populates SeverityText, which cerberus folds into the synthesised
+// `detected_level` label and into `level` grouping keys, both part of a
+// series' identity. Neither has any counterpart the reference can be
+// handed. A LOG query over such a seed is compared: the severity reaches
+// its answer only as `detected_level`, which compareLogStreams sets aside
+// only when it is the whole difference, so a query that reads the level
+// disagrees there.
 //
 // [readSeededStreams] refuses such a fixture with a named error rather
 // than translating a subset of the row and comparing anyway. A quiet
@@ -36,6 +40,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -83,7 +88,15 @@ func evaluateLokiParity(
 		return lokiReference{}, parityRefusal(refusalReferenceRejectedQuery, fmt.Errorf("fixture %s: %w", c.Name, err))
 	}
 
-	streams, err := readSeededStreams(db)
+	selected, err := oracle.SelectorLabelNames(q.Expr)
+	if err != nil {
+		return lokiReference{}, fmt.Errorf("fixture %s: %w", c.Name, err)
+	}
+	opaque := []string{colLogAttributes}
+	if !isLog {
+		opaque = append(opaque, colSeverityText)
+	}
+	streams, err := readSeededStreams(db, selected, opaque)
 	if err != nil {
 		return lokiReference{}, err
 	}
@@ -209,7 +222,12 @@ func classifyLokiEvaluationError(err error) error {
 // coercion — instead of as the SQL claims it will land. Otherwise a
 // disagreement about what the seed means would be invisible to exactly
 // the check meant to find disagreements.
-func readSeededStreams(db *sql.DB) ([]oracle.Stream, error) {
+//
+// selected are the label names the query's stream selectors match on, which
+// decide the top-level columns that are shown as stream labels
+// ([streamLabelColumns]); opaque are the columns a populated value of which
+// the fixture is refused for ([rejectOpaqueColumn]).
+func readSeededStreams(db *sql.DB, selected, opaque []string) ([]oracle.Stream, error) {
 	present, err := logsTableColumns(db)
 	if err != nil {
 		return nil, err
@@ -231,13 +249,16 @@ func readSeededStreams(db *sql.DB) ([]oracle.Stream, error) {
 		"`" + colBody + "`",
 		"toJSONString(`" + colResourceAttributes + "`)",
 	}
-	opaque := []string{}
-	for _, col := range []string{colLogAttributes, colSeverityText} {
-		if !present[col] {
-			continue
-		}
-		opaque = append(opaque, col)
+	opaque = slices.DeleteFunc(slices.Clone(opaque), func(col string) bool { return !present[col] })
+	for _, col := range opaque {
 		projection = append(projection, "toString(`"+col+"`)")
+	}
+	hoisted := streamLabelColumns(selected, present)
+	for _, h := range hoisted {
+		// The exporter leaves a column it has no value for at its type's
+		// default, which is an absent label rather than an empty one.
+		projection = append(projection,
+			"if(`"+h.column+"` = defaultValueOfArgumentType(`"+h.column+"`), '', toString(`"+h.column+"`))")
 	}
 
 	//nolint:gosec // every fragment comes from the constants above, not from fixture text.
@@ -254,9 +275,13 @@ func readSeededStreams(db *sql.DB) ([]oracle.Stream, error) {
 		var tsNanos int64
 		var body, attrsJSON string
 		opaqueVals := make([]string, len(opaque))
+		hoistedVals := make([]string, len(hoisted))
 		dest := []any{&tsNanos, &body, &attrsJSON}
 		for i := range opaqueVals {
 			dest = append(dest, &opaqueVals[i])
+		}
+		for i := range hoistedVals {
+			dest = append(dest, &hoistedVals[i])
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, fmt.Errorf("scan seeded row: %w", err)
@@ -270,6 +295,14 @@ func readSeededStreams(db *sql.DB) ([]oracle.Stream, error) {
 		lbls, err := labelsFromResourceAttributes(attrsJSON)
 		if err != nil {
 			return nil, err
+		}
+		for i, h := range hoisted {
+			if hoistedVals[i] == "" {
+				continue
+			}
+			if err := setStreamLabel(lbls, h.label, hoistedVals[i]); err != nil {
+				return nil, fmt.Errorf("column %s: %w", h.column, err)
+			}
 		}
 		key := labelKey(lbls)
 		s, ok := byKey[key]
@@ -319,26 +352,87 @@ func rejectOpaqueColumn(column, value string) error {
 	))
 }
 
-// labelsFromResourceAttributes builds the reference-engine stream label
-// set for one seeded row.
+// streamLabelColumn is one top-level column shown to the reference as a
+// stream label.
+type streamLabelColumn struct {
+	label, column string
+}
+
+// topLevelLabelColumns maps each stream label cerberus documents as stored
+// in a top-level column of the OTel-CH logs layout to that column. The
+// column names are the exporter's, and a column is selected by its own
+// name; `service_name` is also the name Loki's OTLP ingestion gives the
+// `service.name` resource attribute the exporter hoists into ServiceName.
 //
-// ResourceAttributes is the whole of it. The OTel-CH top-level columns
-// (SeverityText, TraceId, ServiceName and friends) are deliberately NOT
-// synthesised into labels here: deciding which column becomes which label
-// is precisely the schema mapping cerberus's lowering makes, and
-// reproducing that decision inside the oracle would make the oracle agree
-// with the lowering by construction on exactly the axis a schema bug
-// would move.
+// The table is spelled here, not read from internal/logql, for the reason
+// the column names above are: a lowering that resolves one of these labels
+// to the wrong column must disagree with it.
+var topLevelLabelColumns = map[string]string{
+	"service_name":   "ServiceName",
+	"ServiceName":    "ServiceName",
+	"SeverityText":   colSeverityText,
+	"SeverityNumber": "SeverityNumber",
+	"ScopeName":      "ScopeName",
+	"ScopeVersion":   "ScopeVersion",
+	"EventName":      "EventName",
+	"TraceId":        "TraceId",
+	"SpanId":         "SpanId",
+	"TraceFlags":     "TraceFlags",
+}
+
+// streamLabelColumns is the top-level columns, among those the seed
+// declares, that a stream selector reads by label name.
+//
+// Loki has no such columns: every label its selector can match is stored on
+// the stream. A selector on one of these names therefore asks its question
+// of a store in which the column is a stream label, and that is the store
+// the reference is shown. A column no selector names stays hidden, because
+// cerberus answers it as no label at all.
+func streamLabelColumns(selected []string, present map[string]bool) []streamLabelColumn {
+	var out []streamLabelColumn
+	for _, label := range slices.Compact(slices.Sorted(slices.Values(selected))) {
+		if col, ok := topLevelLabelColumns[label]; ok && present[col] {
+			out = append(out, streamLabelColumn{label: label, column: col})
+		}
+	}
+	return out
+}
+
+// labelsFromResourceAttributes builds the reference-engine stream label
+// set of one seeded row's resource attributes, named as Loki's OTLP
+// ingestion stores them ([oracle.StreamLabelName]).
 func labelsFromResourceAttributes(attrsJSON string) (map[string]string, error) {
 	out := map[string]string{}
 	trimmed := strings.TrimSpace(attrsJSON)
 	if trimmed == "" || trimmed == emptyMapJSON {
 		return out, nil
 	}
-	if err := json.Unmarshal([]byte(trimmed), &out); err != nil {
+	var attrs map[string]string
+	if err := json.Unmarshal([]byte(trimmed), &attrs); err != nil {
 		return nil, fmt.Errorf("decode %s %q: %w", colResourceAttributes, attrsJSON, err)
 	}
+	for attr, value := range attrs {
+		name, err := oracle.StreamLabelName(attr)
+		if err != nil {
+			return nil, err
+		}
+		if err := setStreamLabel(out, name, value); err != nil {
+			return nil, fmt.Errorf("%s %q: %w", colResourceAttributes, attrsJSON, err)
+		}
+	}
 	return out, nil
+}
+
+// setStreamLabel sets one stream label, refusing a row that stores two
+// different values under one label name. Which of them Loki would keep
+// depends on the order the attributes arrived in, which the table does not
+// record, so there is no stream to show the reference.
+func setStreamLabel(lbls map[string]string, name, value string) error {
+	if had, ok := lbls[name]; ok && had != value {
+		return fmt.Errorf("the row stores both %q and %q under the stream label %q", had, value, name)
+	}
+	lbls[name] = value
+	return nil
 }
 
 // logsTableColumns reports which columns the fixture's seed DDL actually

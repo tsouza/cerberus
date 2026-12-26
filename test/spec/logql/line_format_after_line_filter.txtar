@@ -93,9 +93,10 @@ Project [_logql_line_1 AS Line, FnMapMerge(ResourceAttributes, FnMapFilter((k, v
       Project [Body, LogAttributes, ResourceAttributes, Timestamp, FnMultiIf((LogAttributes["detected_level"] != ""), LogAttributes["detected_level"], (LogAttributes["level"] != ""), LogAttributes["level"], (LogAttributes["log.level"] != ""), LogAttributes["log.level"], (LogAttributes["severity"] != ""), LogAttributes["severity"], (LogAttributes["severity_text"] != ""), LogAttributes["severity_text"], FnMultiIf((SeverityText != ""), SeverityText, FnMultiIf((SeverityNumber <= 0), "", (SeverityNumber <= 4), "trace", (SeverityNumber <= 8), "debug", (SeverityNumber <= 12), "info", (SeverityNumber <= 16), "warn", (SeverityNumber <= 20), "error", (SeverityNumber <= 24), "fatal", ""))) AS _logql_level_source]
         Filter predicate=((ResourceAttributes["job"] = "api") AND lineContent(Body, "error", substr))
           Scan(otel_logs)
--- parity_exempt --
-reason: open-defect
-detail: the log query applies its line_format / label_format / pattern / decolorize / keep / drop stage in Go after the rows return, so the lowering's log rows differ from the reference's streams; #4943 moves every stage into the SQL lowering
+-- parity --
+oracle: loki
+endpoint: /api/v1/query_range
+scope: except-detected-level
 -- args_optimized --
 [0] string = ""
 [1] string = "detected_level"

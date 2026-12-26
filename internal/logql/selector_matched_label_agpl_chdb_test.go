@@ -155,7 +155,7 @@ func answeredStreams(t *testing.T, db *sql.DB, s schema.Logs, query string) []or
 	// The Map column is read as JSON text: chdb-go's native Map scan
 	// panics inside its parquet reader.
 	rows, err := db.Query("SELECT `"+LogLineColumn+"`, toJSONString(`"+sampleAttributesCol+"`), "+
-		"toUnixTimestamp64Milli(`"+sampleTimeUnixCol+"`) FROM ("+sqlStr+")", args...)
+		"toUnixTimestamp64Nano(`"+sampleTimeUnixCol+"`) FROM ("+sqlStr+")", args...)
 	if err != nil {
 		t.Fatalf("%s: run: %v", query, err)
 	}
@@ -176,7 +176,7 @@ func answeredStreams(t *testing.T, db *sql.DB, s schema.Logs, query string) []or
 			byLabels[attrs] = &oracle.Stream{Labels: lbls}
 			order = append(order, attrs)
 		}
-		byLabels[attrs].Entries = append(byLabels[attrs].Entries, oracle.Entry{TMillis: ts, Line: line})
+		byLabels[attrs].Entries = append(byLabels[attrs].Entries, oracle.Entry{TNanos: ts, Line: line})
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("%s: rows: %v", query, err)

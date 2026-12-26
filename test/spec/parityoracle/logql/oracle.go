@@ -44,11 +44,12 @@
 // `labels.EmptyLabels()` for structured metadata, so entries'
 // StructuredMetadata is DISCARDED by the reference engine. That is a
 // hard boundary rather than an inconvenience: a fixture whose seed
-// populates LogAttributes (cerberus's structured-metadata carrier) or
-// SeverityText would have the two engines answering over different data,
-// and the caller must refuse such a fixture loudly rather than compare
-// two different questions. [Stream] therefore models only what the
-// reference can actually observe — stream labels, timestamp, line.
+// populates LogAttributes (cerberus's structured-metadata carrier), or
+// SeverityText under a metric query, would have the two engines answering
+// over different data, and the caller must refuse such a fixture loudly
+// rather than compare two different questions. [Stream] therefore models
+// only what the reference can actually observe — stream labels, timestamp,
+// line.
 //
 // # Where the float comparison lives, and why not here
 //
@@ -78,6 +79,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/logqlmodel"
 	"github.com/grafana/loki/v3/pkg/util/validation"
+	"github.com/prometheus/otlptranslator"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql"
 	"github.com/prometheus/prometheus/promql/parser"
@@ -227,6 +229,39 @@ func IsLogQuery(expr string) (bool, error) {
 	_, isLog := parsed.(syntax.LogSelectorExpr)
 	_, isSample := parsed.(syntax.SampleExpr)
 	return isLog && !isSample, nil
+}
+
+// SelectorLabelNames returns the label names the stream selectors of expr
+// match on, as the upstream parser reads them.
+func SelectorLabelNames(expr string) ([]string, error) {
+	parsed, err := syntax.ParseExpr(expr)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrReferenceRejectedQuery, err)
+	}
+	groups, err := syntax.MatcherGroups(parsed)
+	if err != nil {
+		return nil, fmt.Errorf("read the stream selectors of %q: %w", expr, err)
+	}
+	var names []string
+	for _, group := range groups {
+		for _, m := range group.Matchers {
+			names = append(names, m.Name)
+		}
+	}
+	return names, nil
+}
+
+// StreamLabelName is the label name Loki's OTLP ingestion stores a resource
+// attribute under: `service.name` becomes `service_name`. Loki's own
+// conversion (pkg/loghttp/push/otlp.go's attributeToLabels) is unexported,
+// so this calls the translator it calls, configured as it configures it.
+func StreamLabelName(attribute string) (string, error) {
+	namer := otlptranslator.LabelNamer{}
+	name, err := namer.Build(attribute)
+	if err != nil {
+		return "", fmt.Errorf("name the stream label of resource attribute %q: %w", attribute, err)
+	}
+	return name, nil
 }
 
 // Evaluate runs q against the real Loki engine over streams, and returns

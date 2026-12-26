@@ -20,7 +20,7 @@ func TestVectorMatchRefusalTextMatchesUpstream(t *testing.T) {
 	for _, lbls := range vectorMatchStreams {
 		streams = append(streams, reference.Stream{
 			Labels:  lbls,
-			Entries: []reference.Entry{{TMillis: vectorMatchBase.Add(time.Minute).UnixMilli(), Line: "a"}},
+			Entries: []reference.Entry{{TNanos: vectorMatchBase.Add(time.Minute).UnixNano(), Line: "a"}},
 		})
 	}
 	instant := vectorMatchBase.Add(3 * time.Minute)

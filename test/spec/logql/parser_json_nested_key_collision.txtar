@@ -157,9 +157,10 @@ SELECT `Body` AS `Line`, mapConcat(`_logql_labels_0`, mapFilter((k, v) -> (v != 
 [
   [{"a": {"b": "nested"}, "a_b": "top", "msg": "nested-wins"}, {"a_b": "top", "detected_level": "unknown", "job": "api", "msg": "nested-wins"}, "1970-01-01T00:00:00Z", {}]
 ]
--- parity_exempt --
-reason: open-defect
-detail: `| json | a_b="top"` keeps the last of the two colliding a_b keys where the reference keeps the first, so the two answer different lines; #5013
+-- parity --
+oracle: loki
+endpoint: /api/v1/query_range
+scope: except-detected-level
 -- args_optimized --
 [0] string = ""
 [1] string = "detected_level"
