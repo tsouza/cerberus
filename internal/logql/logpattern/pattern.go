@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 	"unicode/utf8"
 )
 
@@ -171,10 +172,10 @@ func compile(parts []part) *Matcher {
 		m.lead = parts[0].text
 		parts = parts[1:]
 	}
-	for i := 0; i < len(parts); i += 2 {
-		h := hole{name: parts[i].name}
-		if i+1 < len(parts) {
-			h.until = parts[i+1].text
+	for pair := range slices.Chunk(parts, 2) {
+		h := hole{name: pair[0].name}
+		if len(pair) > 1 {
+			h.until = pair[1].text
 		}
 		m.holes = append(m.holes, h)
 	}

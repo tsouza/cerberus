@@ -498,13 +498,12 @@ func (c *templateCompiler) mergeVars(n parse.Node, before, afterThen []map[strin
 	for i, m := range before {
 		for name, orig := range m {
 			tv, ev := afterThen[i][name], c.vars[i][name]
-			if tv.expr == orig.expr && ev.expr == orig.expr {
-				continue
+			if tv.expr != orig.expr || ev.expr != orig.expr {
+				if tv.typ != ev.typ {
+					return c.unsupported(n, "a variable the branches assign values of different types")
+				}
+				c.vars[i][name] = tplVal{typ: tv.typ, expr: fnCall(chplan.FnIf, chplan.CloneExpr(taken), tv.use(), ev.use())}
 			}
-			if tv.typ != ev.typ {
-				return c.unsupported(n, "a variable the branches assign values of different types")
-			}
-			c.vars[i][name] = tplVal{typ: tv.typ, expr: fnCall(chplan.FnIf, chplan.CloneExpr(taken), tv.use(), ev.use())}
 		}
 	}
 	return nil

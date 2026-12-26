@@ -28,3 +28,16 @@ func TestLabelsMapStaysWhereTheTableIsReadUnderALevelFilterAboveIt(t *testing.T)
 		}
 	}
 }
+
+// TestLevelBesideAnotherLabelInOneFilterReadsTheSource pins that a filter
+// naming detected_level in either operand of an `or`, ahead of a line filter,
+// compares the level's source rather than its normalised value.
+func TestLevelBesideAnotherLabelInOneFilterReadsTheSource(t *testing.T) {
+	t.Parallel()
+	for _, filter := range []string{`tenant="x" or detected_level="error"`, `detected_level="error" or tenant="x"`} {
+		sql, _ := rangeAggregationSQLUnder(t, `sum(count_over_time({job="api"} | `+filter+` |= "err" [5m]))`, chplan.SchemaStrategies{})
+		if !strings.Contains(sql, "has(array(?, ?), lower(`_logql_level_source`))") || strings.Contains(sql, "`_logql_detected_level` = ?") {
+			t.Errorf("| %s does not compare the level's source: %s", filter, sql)
+		}
+	}
+}

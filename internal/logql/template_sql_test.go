@@ -68,6 +68,7 @@ func TestTemplateFailureTextIsTheReferences(t *testing.T) {
 		`{{ .a.b }}`,
 		`{{ .a.wall }}`,
 		`{{ and .a.b .b }}`,
+		`{{ and .a.b 1 }}`,
 		`{{ .a.b "x" }}`,
 		`{{ $.a.b }}`,
 		`{{ $x := .a }}{{ $x.b }}`,
@@ -188,10 +189,13 @@ func TestTemplateValueSQL(t *testing.T) {
 		`{{ or .a .b .c }}`:   "multiIf(not(not((" + a + " != ''))), " + a + ", not(not((" + b + " != ''))), " + b + ", " + c + ")",
 		// A variable is the nearest one of its name, and an assignment in a
 		// branch sets the one declared outside it.
-		`{{ $x := .a }}{{ if .b }}{{ $x }}{{ end }}`:               "if((" + b + " != ''), " + a + ", '')",
-		`{{ $x := .a }}{{ if .b }}{{ $x = .c }}{{ end }}{{ $x }}`:  "concat(if((" + b + " != ''), '', ''), if((" + b + " != ''), " + c + ", " + a + "))",
-		`{{ $x := .a }}{{ if .b }}{{ $x := .c }}{{ $x }}{{ end }}`: "if((" + b + " != ''), " + c + ", '')",
-		`{{ if .a }}x{{ else }}y{{ end }}`:                         "if((" + a + " != ''), 'x', 'y')",
+		`{{ $x := .a }}{{ if .b }}{{ $x }}{{ end }}`:                                         "if((" + b + " != ''), " + a + ", '')",
+		`{{ $x := .a }}{{ if .b }}{{ $x = .c }}{{ end }}{{ $x }}`:                            "concat(if((" + b + " != ''), '', ''), if((" + b + " != ''), " + c + ", " + a + "))",
+		`{{ $x := .a }}{{ $y := .b }}{{ if .c }}{{ $x = "x" }}{{ end }}[{{ $y }}]`:           "concat(if((" + c + " != ''), '', ''), '[', " + b + ", ']')",
+		`{{ $x := .a }}{{ if .b }}{{ $x = "x" }}{{ else }}{{ $x = "y" }}{{ end }}[{{ $x }}]`: "concat(if((" + b + " != ''), '', ''), '[', if((" + b + " != ''), 'x', 'y'), ']')",
+		`{{ $x := .a }}{{ if .b }}{{ else }}{{ $x = "y" }}{{ end }}[{{ $x }}]`:               "concat(if((" + b + " != ''), '', ''), '[', if((" + b + " != ''), " + a + ", 'y'), ']')",
+		`{{ $x := .a }}{{ if .b }}{{ $x := .c }}{{ $x }}{{ end }}`:                           "if((" + b + " != ''), " + c + ", '')",
+		`{{ if .a }}x{{ else }}y{{ end }}`:                                                   "if((" + a + " != ''), 'x', 'y')",
 	} {
 		t.Run(src, func(t *testing.T) {
 			t.Parallel()
