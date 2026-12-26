@@ -1,0 +1,22 @@
+-- query.logql --
+{job="api"} | logfmt | k8s_pod_name="p1"
+-- seed --
+CREATE TABLE otel_logs (
+    Timestamp DateTime64(9),
+    Body String,
+    SeverityText LowCardinality(String) DEFAULT '',
+    SeverityNumber UInt8 DEFAULT 0,
+    ResourceAttributes Map(String, String),
+    LogAttributes Map(String, String)
+) ENGINE = Memory;
+INSERT INTO otel_logs (Timestamp, Body, SeverityText, ResourceAttributes) VALUES
+    (toDateTime64('2025-12-31 23:58:00', 9), 'a', 'INFO', map('job', 'api')),
+    (toDateTime64('2025-12-31 23:59:00', 9), 'b', 'ERROR', map('job', 'api')),
+    (toDateTime64('2026-01-01 00:00:00', 9), 'status=500', 'ERROR', map('job', 'api', 'k8s.pod.name', 'p1'));
+-- expected_rows --
+[
+  ["status=500", {"detected_level": "error", "job": "api", "k8s.pod.name": "p1", "status": "500"}, "2026-01-01T00:00:00Z", {}]
+]
+-- parity_exempt --
+reason: log-query-answer
+detail: log query `{job="api"} | logfmt | k8s_pod_name="p1"` answers with log lines: the reference returns logqlmodel.Streams and cerberus the log rows (line, labels, timestamp, structured metadata) its lowering projects, which have no element-wise correspondence

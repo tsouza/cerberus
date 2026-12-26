@@ -5,8 +5,6 @@ import (
 
 	"github.com/prometheus/prometheus/model/labels"
 
-	syntax "github.com/tsouza/cerberus/internal/logql/lsyntax"
-
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/schema"
 )
@@ -520,27 +518,77 @@ func lowerIsOneOf(source chplan.Expr, set []chplan.Expr) chplan.Expr {
 // metadata map to `unknown`, mirroring reference Loki's distributor-
 // side stamping (see [normaliseLevelExpr]) — so the `mapFilter` never
 // drops the `detected_level` entry itself; it remains for the
-// outer-by top-level columns [withDetectedLevelAndColumns] folds into
+// outer-by top-level columns [pipelineRow.withDetectedLevelAndColumns] folds into
 // the same synthesized map, whose `toString(...)` values CAN be empty
 // on rows that don't populate the column.
 //
-// `levelValue` is the projected value expression the caller obtained
-// from [detectedLevelIdentityExpr]; a nil value means the query's
-// pipeline removes `detected_level` from the output label set on every
-// row, and the key is left out of the synthesized map entirely.
+// The level is what the pipeline left of it ([syntheticLabel.projected]);
+// when the pipeline removes `detected_level` on every row, the key is left out
+// of the synthesized map entirely.
 //
-// Used by both the log-stream projection ([lowerLogQuery], where the
-// surfaced label splits the streams response into one Stream per
-// detected_level) and the bare range-aggregation
-// projection (lowerRangeAggregation when no by/without grouping, where
-// the augmented identity drives the RangeWindow GROUP BY to emit one
-// series per detected_level).
-func withDetectedLevel(s schema.Logs, baseLabels, levelValue chplan.Expr) chplan.Expr {
-	return withDetectedLevelAndColumns(s, baseLabels, levelValue, nil, nil)
+// Used by the log-stream projection ([lowerLogQuery], where the surfaced
+// label splits the streams response into one Stream per detected_level) and
+// by an error sample's full label set ([errorBypassIdentityExpr]). labels is
+// the pipeline's labels map, which holds a label a stage wrote.
+func (r pipelineRow) withDetectedLevel(labels chplan.Expr) chplan.Expr {
+	entries := r.entries(syntheticLabel.projected, append(slices.Clip(r.synthetic.matched), r.synthetic.level)...)
+	return r.withSynthesized(labels, entries, r.synthesizesEmpty(), len(r.synthetic.matched) > 0)
+}
+
+// withMatchedLabels is [pipelineRow.withDetectedLevel] without the level.
+func (r pipelineRow) withMatchedLabels(labels chplan.Expr) chplan.Expr {
+	return r.withSynthesized(labels, r.entries(syntheticLabel.projected, r.synthetic.matched...), r.synthesizesEmpty(), true)
+}
+
+// withSeriesLabels is [pipelineRow.withDetectedLevel] for a series identity,
+// which can lack a label a stage wrote to the labels map: each entry is the
+// label at the end of the pipeline, whoever wrote it.
+func (r pipelineRow) withSeriesLabels(identity chplan.Expr) chplan.Expr {
+	return r.withSynthesized(identity, r.seriesEntries(), r.synthesizesEmpty(), false)
+}
+
+// seriesEntries is the map arguments of a series' matched labels and level.
+func (r pipelineRow) seriesEntries() []chplan.Expr {
+	return r.entries(func(l syntheticLabel) chplan.Expr {
+		if l.inLabels {
+			return l.lookup(r.labels)
+		}
+		return l.projected()
+	}, append(slices.Clip(r.synthetic.matched), r.synthetic.level)...)
+}
+
+// entries is the map arguments of labels at value, without the labels value
+// is nil for.
+func (r pipelineRow) entries(value func(syntheticLabel) chplan.Expr, labels ...syntheticLabel) []chplan.Expr {
+	args := make([]chplan.Expr, 0, len(labels)*2)
+	for _, l := range labels {
+		if v := value(l); v != nil {
+			args = append(args, &chplan.LitString{V: l.name}, v)
+		}
+	}
+	return args
+}
+
+// synthesizesEmpty reports whether a matched label or the level can be empty.
+func (r pipelineRow) synthesizesEmpty() bool {
+	return r.synthetic.level.mayBeEmpty() || slices.ContainsFunc(r.synthetic.matched, syntheticLabel.mayBeEmpty)
+}
+
+// withLevelColumn is r with what the pipeline left of the level defined as a
+// column of rows, when the pipeline narrowed it: a series identity reads the
+// level from several positions.
+func (r pipelineRow) withLevelColumn(rows *rowLayers) pipelineRow {
+	level := &r.synthetic.level
+	if level.removed || level.asDerived() {
+		return r
+	}
+	level.value = rows.define(projectedLevelAlias, level.projected())
+	level.survives, level.levelSource, level.nonEmpty = nil, nil, false
+	return r
 }
 
 // withDetectedLevelAndColumns is the column-aware companion of
-// [withDetectedLevel]: it augments the identity map with the
+// [pipelineRow.withSeriesLabels]: it augments the identity map with the
 // synthesised `detected_level` key AND with one synthesised key per
 // top-level OTel-CH scalar column (SeverityText, ServiceName, ...)
 // named in `outerByLabels`. The outer-by-labels list comes from
@@ -551,7 +599,7 @@ func withDetectedLevel(s schema.Logs, baseLabels, levelValue chplan.Expr) chplan
 // The map shape becomes
 //
 //	mapConcat(
-//	    <baseLabels>,
+//	    <identity>,
 //	    mapFilter((k, v) -> v != '',
 //	        map('detected_level', multiIf(...),
 //	            '<col1>',         toString(<col1>),
@@ -563,31 +611,21 @@ func withDetectedLevel(s schema.Logs, baseLabels, levelValue chplan.Expr) chplan
 // columns are already string-shaped so the coercion is a no-op the
 // emitter elides. `mapFilter` drops empty entries the same way it
 // does for `detected_level`, so a row with an empty severity column
-// doesn't gain a spurious `{SeverityText:""}` key.
+// doesn't gain a spurious `{SeverityText:""}` key. A stage that removes or
+// rewrites a column's label changes its entry ([pipelineRow.columnValue]).
 //
-// When `outerByLabels` is empty the function behaves identically to
-// the original [withDetectedLevel] — bare `rate({}[5m])` and other
-// no-outer-grouping queries keep their lean identity map.
-//
-// A nil `levelValue` drops the `detected_level` pair from the
-// synthesized map (the query's `| drop` / `| keep` projection removes
-// the label on every row — see [detectedLevelIdentityExpr]). When that
-// leaves nothing to synthesize at all, the base labels are returned
-// untouched so the plan carries no vestigial `mapConcat(base, map())`.
-func withDetectedLevelAndColumns(s schema.Logs, baseLabels, levelValue chplan.Expr, outerByLabels []string, parsedLabels chplan.Expr) chplan.Expr {
-	var args []chplan.Expr
-	if levelValue != nil {
-		args = append(args, &chplan.LitString{V: DetectedLevelLabel}, levelValue)
-	}
+// When `outerByLabels` is empty the function is
+// [pipelineRow.withSeriesLabels] — bare `rate({}[5m])` and other
+// no-outer-grouping queries keep their lean identity map. When nothing is
+// left to synthesize, the identity is returned untouched so the plan carries
+// no vestigial `mapConcat(base, map())`.
+func (r pipelineRow) withDetectedLevelAndColumns(identity chplan.Expr, outerByLabels []string) chplan.Expr {
+	s := r.s
+	args := r.seriesEntries()
+	mayBeEmpty := r.synthesizesEmpty()
 	for _, col := range topLevelColumnsReferencedBy(outerByLabels, s) {
-		args = append(
-			args,
-			&chplan.LitString{V: col},
-			&chplan.FuncCall{
-				Fn:   chplan.FnToString,
-				Args: []chplan.Expr{topLevelColumnRef(col)},
-			},
-		)
+		mayBeEmpty = true
+		args = append(args, &chplan.LitString{V: col}, r.columnValue(col, columnString(col)))
 	}
 	// Non-top-level outer-by keys (e.g. an OTel structured-metadata
 	// attribute like `query_kind`) are inflated into the synthesized
@@ -595,7 +633,7 @@ func withDetectedLevelAndColumns(s schema.Logs, baseLabels, levelValue chplan.Ex
 	// ([levelAwareGroupKey]) can read them back from the
 	// ResourceAttributes-aliased identity column. Each value resolves
 	// with the parsed > structured-metadata > stream precedence
-	// [structuredOrStreamLookupOnMap] applies — without this inflation a
+	// [pipelineRow.labelValue] applies — without this inflation a
 	// `sum by (query_kind) (count_over_time({...}[5m]))` collapses every
 	// row into one `{query_kind:""}` series because `query_kind` lives in
 	// LogAttributes, not in the bare ResourceAttributes identity base
@@ -603,44 +641,76 @@ func withDetectedLevelAndColumns(s schema.Logs, baseLabels, levelValue chplan.Ex
 	// key on rows where neither map carries it, so a stream-only or
 	// absent key keeps its prior (empty-dropped) shape.
 	//
-	// `parsedLabels` carries the pipeline's parser-merged labels map so a
-	// key a parser stage extracted (`sum by (category) (count_over_time(
-	// {...} | json [5m]))`) resolves from the extraction rather than from
-	// the two raw columns, which never carry it. It must be a plain
-	// column reference — the row stage defines the merge as a column of
-	// its own ([mergedLabelsColumn]) — because the merge itself contains
-	// lambdas and ClickHouse rejects a lambda whose source map is built
-	// by another lambda. A nil value means the pipeline has no parser
-	// stage to consult, and the two raw columns are the whole story.
+	// The pipeline's labels map answers a key a parser stage extracted
+	// (`sum by (category) (count_over_time({...} | json [5m]))`), which
+	// neither raw column carries. It is a column of the row stage
+	// ([rowLayers]), so the lookup nests no lambda in another's source map,
+	// which ClickHouse rejects (`Recursive lambda ... (UNSUPPORTED_METHOD)`).
 	for _, key := range structuredOuterByKeys(outerByLabels, s) {
-		value := structuredOrStreamLookup(s, key)
-		if parsedLabels != nil {
-			value = structuredOrStreamLookupOnMap(s, parsedLabels, key)
+		if r.stream.has(key) {
+			// Among the matched labels already.
+			continue
 		}
-		args = append(args, &chplan.LitString{V: key}, value)
+		mayBeEmpty = true
+		args = append(args, &chplan.LitString{V: key}, r.labelValue(key))
 	}
-	if len(args) == 0 {
-		return baseLabels
+	return r.withSynthesized(identity, args, mayBeEmpty, false)
+}
+
+// withSynthesized adds entries, the arguments of a `map(…)`, to labels,
+// leaving out the empty-valued ones when mayBeEmpty says there can be some.
+//
+// An entry replaces the label where labels already holds it: a level a stage
+// wrote, and, where holdsMatched, a matched label. A series identity holds no
+// matched label ([streamLabels.withoutMatched]), so the entries are appended
+// to it, which takes ClickHouse less work per row.
+func (r pipelineRow) withSynthesized(labels chplan.Expr, entries []chplan.Expr, mayBeEmpty, holdsMatched bool) chplan.Expr {
+	if len(entries) == 0 {
+		return labels
 	}
-	synthMap := &chplan.FuncCall{Fn: chplan.FnMap, Args: args}
-	filtered := &chplan.FuncCall{
-		Fn: chplan.FnMapFilter,
-		Args: []chplan.Expr{
-			&chplan.Lambda{
-				Params: []string{"k", "v"},
-				Body: &chplan.Binary{
-					Op:    chplan.OpNe,
-					Left:  &chplan.BareIdent{Name: "v"},
-					Right: &chplan.LitString{V: ""},
-				},
-			},
-			synthMap,
-		},
+	overlay := chplan.Expr(fnCall(chplan.FnMap, entries...))
+	replaces := holdsMatched || r.synthetic.level.inLabels
+	if mayBeEmpty || len(r.synthetic.matched) == 0 && !replaces {
+		overlay = nonEmptyEntries(overlay)
 	}
-	return &chplan.FuncCall{
-		Fn:   chplan.FnMapMerge,
-		Args: []chplan.Expr{baseLabels, filtered},
+	if !replaces {
+		return fnCall(chplan.FnMapMerge, labels, overlay)
 	}
+	return fnCall(chplan.FnMapUpdate, labels, overlay)
+}
+
+// columnValue is the value of the top-level OTel-CH column col as a label at
+// the end of the pipeline: stored, the column itself, when no stage touched
+// the label, and otherwise what the stages left ([syntheticLabel.lookup]).
+func (r pipelineRow) columnValue(col string, stored chplan.Expr) chplan.Expr {
+	for _, l := range r.synthetic.columns {
+		if l.name == col && !l.asDerived() {
+			return l.lookup(r.labels)
+		}
+	}
+	return stored
+}
+
+// topLevelColumnLabel is the top-level OTel-CH column col as a label a
+// pipeline's stages can remove or rewrite. ResourceAttributes can hold the
+// label on a row whose column is unset.
+func topLevelColumnLabel(col string) syntheticLabel {
+	return syntheticLabel{name: col, value: columnString(col), inLabels: true}
+}
+
+// columnString is the top-level OTel-CH column col as a label value.
+func columnString(col string) chplan.Expr {
+	return fnCall(chplan.FnToString, topLevelColumnRef(col))
+}
+
+// nonEmptyEntries returns m without its empty-valued entries, a mapFilter
+// on the value.
+func nonEmptyEntries(m chplan.Expr) chplan.Expr {
+	return mapFilterExpr(m, &chplan.Binary{
+		Op:    chplan.OpNe,
+		Left:  &chplan.BareIdent{Name: projectionValueParam},
+		Right: &chplan.LitString{V: ""},
+	})
 }
 
 // structuredMetadataExpr returns the chplan expression that surfaces
@@ -669,75 +739,7 @@ func withDetectedLevelAndColumns(s schema.Logs, baseLabels, levelValue chplan.Ex
 // pins this exact shim. `toJSONString` returns a plain `String` that
 // BOTH backends scan; the cursor json.Unmarshal's it back into a map.
 func structuredMetadataExpr(metadata chplan.Expr) chplan.Expr {
-	return &chplan.FuncCall{
-		Fn: chplan.FnToJSONString,
-		Args: []chplan.Expr{
-			&chplan.FuncCall{
-				Fn: chplan.FnMapFilter,
-				Args: []chplan.Expr{
-					&chplan.Lambda{
-						Params: []string{"k", "v"},
-						Body: &chplan.Binary{
-							Op:    chplan.OpNe,
-							Left:  &chplan.BareIdent{Name: "v"},
-							Right: &chplan.LitString{V: ""},
-						},
-					},
-					metadata,
-				},
-			},
-		},
-	}
-}
-
-// detectedLevelIdentityExpr returns the value expression the
-// synthesized `detected_level` identity key carries for `expr`, given
-// level, the row's detected level, or nil when the query must not
-// surface the label at all.
-//
-// Reference Loki stamps `detected_level` as STRUCTURED METADATA at
-// ingest (`pkg/distributor/field_detection.go::extractLogLevel`, default-on
-// via the `discover_log_levels` limit), so by the time a query's
-// pipeline runs the label is an ordinary member of the record's label
-// set — one a `| drop` / `| keep` stage projects exactly like any
-// other. Cerberus synthesizes the key instead of reading it off a
-// column, and splices it into the identity map AFTER
-// [narrowIdentityByProjection] has filtered the real map entries, so
-// the projection is applied to the synthesized VALUE — see
-// [projectSyntheticLabelValue] for the three outcomes and why an empty
-// value is equivalent to a filtered-out key.
-//
-// The detection sources cerberus mirrors (from the same upstream
-// function) are:
-//
-//  1. Stream / structured-metadata label named `detected_level` /
-//     `level` / `severity` / `severity_text` / …
-//  2. Parser-stage extraction (`| logfmt`, `| json`, `| regexp ...`,
-//     `| pattern ...`, `| unpack`) that surfaces a `level` key from the
-//     log line's structured payload.
-//  3. Content scan over the log line (JSON / logfmt / keyword scan
-//     for ERROR / WARN / INFO / DEBUG / TRACE / FATAL / CRITICAL).
-//
-// Cerberus's [detectedLevelSourceExpr] covers (1) and (2); (3) stays
-// out of scope (see this file's package comment), resolving to
-// `unknown`. Every log row therefore carries a non-empty derived value,
-// which is why the gate is otherwise permissive: a query that never
-// names the label still gets it, because reference Loki splits the
-// response into one Stream per detected_level even for bare selectors,
-// line filters, and label filters on unrelated keys. The earlier
-// restrictive gate (surface only when the user named
-// `detected_level` / `level`) is what caused the loki-compat
-// `fast/basic-selectors.yaml` stream-identity regressions.
-//
-// Pipe stages with parser-extracted `level` keys (`| logfmt`,
-// `| json`, `| regexp ...`, `| pattern ...`, `| label_format ...`)
-// keep going through their existing label-filter-context lookups —
-// see [isDetectedLevelLabel] vs [isDetectedLevelGroupingLabel] for
-// the matcher / grouping split. The synthesized key coexists with any
-// parser-derived keys in the output label map (Loki's reference
-// response carries both when applicable).
-func detectedLevelIdentityExpr(expr syntax.Expr, level chplan.Expr) chplan.Expr {
-	return projectSyntheticLabelValue(expr, DetectedLevelLabel, func() chplan.Expr { return level })
+	return fnCall(chplan.FnToJSONString, nonEmptyEntries(metadata))
 }
 
 // Column aliases a range aggregation's row stage defines for the
@@ -773,18 +775,4 @@ const (
 func defineDetectedLevel(rows *rowLayers, s schema.Logs) (source, level chplan.Expr) {
 	source = rows.defineWide(levelSourceAlias, detectedLevelSourceExpr(s))
 	return source, rows.defineWide(detectedLevelAlias, normaliseLevelExpr(source))
-}
-
-// projectedLevelColumn applies the pipeline's `| drop` / `| keep`
-// projection to level, the column [defineDetectedLevel] returned, and
-// returns a function yielding the value the series identity reads, or
-// nil when the pipeline removes the label on every row. A projection
-// that changes the value is defined as a column of rows of its own.
-func projectedLevelColumn(rows *rowLayers, level chplan.Expr, pipeline syntax.Expr) func() chplan.Expr {
-	value := projectSyntheticLabelValue(pipeline, DetectedLevelLabel, func() chplan.Expr { return level })
-	if value == nil {
-		return func() chplan.Expr { return nil }
-	}
-	projected := rows.define(projectedLevelAlias, value)
-	return func() chplan.Expr { return projected }
 }

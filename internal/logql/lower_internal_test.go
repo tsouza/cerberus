@@ -77,7 +77,7 @@ func TestRegexpMergeLabelsSkipsUnnamedSubexps(t *testing.T) {
 	// the "duplicate named capture" error on the second empty name.
 	pattern := `(\d+)-(\d+) (?P<name>\w+)`
 
-	expr, err := regexpMergeLabels(nil, s, &chplan.ColumnRef{Name: s.BodyColumn}, pattern)
+	expr, err := regexpMergeLabels(nil, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}, pattern)
 	if err != nil {
 		t.Fatalf("regexpMergeLabels(%q) returned error: %v — unnamed subexps leaked into the duplicate-check map", pattern, err)
 	}

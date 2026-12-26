@@ -932,7 +932,7 @@ func TestProjectSamples_LogQueryWithDetectedLevelFilterTriggersWrap(t *testing.T
 
 // TestProjectSamples_DropDetectedLevelSkipsWrap pins the pipeline
 // shapes whose `| drop` / `| keep` stages remove detected_level from
-// EVERY row: [detectedLevelIdentityExpr] returns nil and the
+// EVERY row: [syntheticLabel.projected] returns nil and the
 // withDetectedLevel wrap must not run at all — the Attributes slot
 // stays the bare ResourceAttributes ColumnRef, matching
 // TestProjectSamples_NoParserStage_KeepsBareResourceAttributes's

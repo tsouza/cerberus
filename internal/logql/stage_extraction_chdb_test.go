@@ -126,7 +126,7 @@ var stageRegistry = []stageEntry{
 		name:  "logfmtMergeLabels",
 		query: `| logfmt`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return logfmtMergeLabels(prev, s, &chplan.ColumnRef{Name: s.BodyColumn}), nil
+			return logfmtMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}), nil
 		},
 		want: map[string]map[string]string{
 			// logfmt reads `key=value` pairs and nothing else. A JSON
@@ -153,7 +153,7 @@ var stageRegistry = []stageEntry{
 		name:  "jsonBareMergeLabels",
 		query: `| json`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return jsonBareMergeLabels(prev, s, &chplan.ColumnRef{Name: s.BodyColumn}), nil
+			return jsonBareMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}), nil
 		},
 		want: map[string]map[string]string{
 			"empty":                       stageLabels(nil),
@@ -188,7 +188,7 @@ var stageRegistry = []stageEntry{
 		name:  "unpackMergeLabels",
 		query: `| unpack`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return unpackMergeLabels(prev, s, &chplan.ColumnRef{Name: s.BodyColumn}), nil
+			return unpackMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}), nil
 		},
 		want: map[string]map[string]string{
 			// An empty line is not an error — upstream returns it
@@ -223,7 +223,7 @@ var stageRegistry = []stageEntry{
 		name:  "jsonExpressionMergeLabels",
 		query: `| json uid="user.id", ab="a.b"`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return jsonExpressionMergeLabels(prev, s, &chplan.ColumnRef{Name: s.BodyColumn}, jsonExtractionExprs)
+			return jsonExpressionMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}, jsonExtractionExprs)
 		},
 		want: map[string]map[string]string{
 			"empty":                       stageLabels(jsonExpressionMisses),
@@ -245,7 +245,7 @@ var stageRegistry = []stageEntry{
 		name:  "logfmtExpressionMergeLabels",
 		query: `| logfmt lvl="level", dup="dup"`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return logfmtExpressionMergeLabels(prev, s, &chplan.ColumnRef{Name: s.BodyColumn}, logfmtExtractionExprs)
+			return logfmtExpressionMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}, logfmtExtractionExprs)
 		},
 		want: map[string]map[string]string{
 			"empty":      stageLabels(logfmtExpressionMisses),
@@ -267,7 +267,7 @@ var stageRegistry = []stageEntry{
 		name:  "regexpMergeLabels",
 		query: `| regexp "` + stageRegexpPattern + `"`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return regexpMergeLabels(prev, s, &chplan.ColumnRef{Name: s.BodyColumn}, stageRegexpPattern)
+			return regexpMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}, stageRegexpPattern)
 		},
 		want: map[string]map[string]string{
 			"empty":      stageLabels(regexpMisses),
