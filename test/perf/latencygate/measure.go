@@ -222,17 +222,17 @@ func planningPhases(runs []run) map[string]float64 {
 // either build refused any of them, it is that refusal, with each side
 // summarised over every run it made and its cost not judged. Otherwise each
 // metric of the timed runs is judged, with the shape's noise bars on line.
-// Either way it carries whether the runs it read sent the same statements.
+// Either way it carries whether the runs it read did the same work.
 func compare(shape Shape, line string, base, head []run) Comparison {
 	unjudged := Judgment{Verdict: VerdictUnjudged}
 	if slices.ContainsFunc(base, run.refused) || slices.ContainsFunc(head, run.refused) {
 		baseSide := summarise(base)
 		return Comparison{
-			Verdict:        ShapeVerdict(baseSide, summarise(head), unjudged, unjudged),
-			CPU:            unjudged,
-			Memory:         unjudged,
-			Base:           baseSide,
-			SameStatements: sameStatements(base, head),
+			Verdict:  ShapeVerdict(baseSide, summarise(head), unjudged, unjudged),
+			CPU:      unjudged,
+			Memory:   unjudged,
+			Base:     baseSide,
+			SameWork: sameWork(base, head),
 		}
 	}
 	base, head = base[gateWarmup:], head[gateWarmup:]
@@ -243,32 +243,20 @@ func compare(shape Shape, line string, base, head []run) Comparison {
 		shape.ID+"/memory", GateRule, bars.For(line, shape.ID, MetricMemory))
 	baseSide := summarise(base)
 	return Comparison{
-		Verdict:        ShapeVerdict(baseSide, summarise(head), cpu, memory),
-		CPU:            cpu,
-		Memory:         memory,
-		Base:           baseSide,
-		WallChange:     wallChange(base, head),
-		SameStatements: sameStatements(base, head),
+		Verdict:    ShapeVerdict(baseSide, summarise(head), cpu, memory),
+		CPU:        cpu,
+		Memory:     memory,
+		Base:       baseSide,
+		WallChange: wallChange(base, head),
+		SameWork:   sameWork(base, head),
 	}
 }
 
 // fails reports whether the head's comparison with the merge base fails the
-// gate: its verdict fails (Failing), and the head sent ClickHouse something
-// else than the merge base did. The gate judges what ClickHouse spends, and
-// the same statements under the same settings differ there only by noise. A
-// refusal is ClickHouse's noise only when ClickHouse stopped one of the
-// head's statements: one the head raised itself, over statements that ran to
-// the end, is the head's own change.
-func fails(c Comparison, head []run) bool {
-	if !Failing(c.Verdict) {
-		return false
-	}
-	if !c.SameStatements {
-		return true
-	}
-	last := head[len(head)-1]
-	return last.refused() && !slices.ContainsFunc(last.sent, statement.stoppedByClickHouse)
-}
+// gate: its verdict fails (Failing), and the head did not have ClickHouse do
+// the merge base's own work (sameWork), over which the two differ only by
+// noise.
+func fails(c Comparison) bool { return Failing(c.Verdict) && !c.SameWork }
 
 // shapeResult is a measured shape's result on ClickHouse line from its runs
 // on the previous release, the merge base and the head, warm-up included,
@@ -280,7 +268,7 @@ func shapeResult(shape Shape, line string, release, mergeBase, head []run, outco
 		Source:     shape.Source,
 		Comparison: compare(shape, line, release, head),
 		MergeBase:  &gate,
-		Fails:      fails(gate, head),
+		Fails:      fails(gate),
 	}
 	if outcome == roundsRefused {
 		result.Head = summarise(head)
