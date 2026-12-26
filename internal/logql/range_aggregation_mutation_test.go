@@ -15,34 +15,6 @@ import (
 // This file pins the range-aggregation mutants gremlins reports LIVED in
 // the phase4-logql-aggregation lane. Each test reaches the mutated line
 // and asserts the original behaviour so tightly the mutation breaks it.
-//
-// EQUIVALENCE verdicts (no killing test possible — left documented here so
-// a future agent doesn't burn time re-attempting them):
-//
-//   - range_aggregation.go:`len(e.Left.Unwrap.PostFilters) > 0`
-//     CONDITIONALS_BOUNDARY `> 0` → `>= 0`. The mutant differs from the
-//     original ONLY at len==0. At that point `inner` is always a
-//     *chplan.Filter (the andFilter call just above unconditionally wraps
-//     it), so applyUnwrapPostFilters with an empty filter slice
-//     destructures that Filter (`pred = f.Predicate; inner = f.Input`) and
-//     reconstructs an identical
-//     `&chplan.Filter{Input: f.Input, Predicate: f.Predicate}`, while
-//     wrapLabelsWithMarks(labelsExpr, nil) returns labelsExpr verbatim
-//     (duration.go:`len(marks) == 0`) and the hasMarks return stays false.
-//     The emitted plan is structurally identical, so no assertion can
-//     observe the flip. Genuinely equivalent.
-//
-// A second entry stood here, on rangeAggregationGroupBy's grouping-map
-// capacity hint, and it was wrong (cerberus issue #2984). It reasoned that
-// the loop appends exactly two entries per group regardless, so the slice's
-// contents, length and order are unchanged, and that capacity is not
-// observable in the emitted SQL or plan. Every clause of that is true and
-// the conclusion does not follow: cap is readable on any slice a test can
-// reach, and this one IS the map FuncCall the function returns. Its verdict
-// now lives with the kill, in
-// [TestRangeAggregationGroupBy_CapHintMutantKilled], which is where the
-// citation went too — a mutant carries one verdict, and leaving the
-// citation in this ledger would leave it carrying two.
 
 // TestAbsentOverTimeExtendsMatcherWindowByIntervalPlusOffset pins the
 // ARITHMETIC_BASE mutant on
@@ -222,7 +194,7 @@ func rangeWindowIdentityExpr(t *testing.T, n chplan.Node) chplan.Expr {
 
 // The two tests below pin both mutant halves of the
 // [applyUnwrapPostFilters] hasMarks return
-// range_aggregation.go:`return labelsExpr, len(marks) > 0, nil`.
+// range_aggregation.go:`return rows.define(unwrapPostLabelsAlias, wrapLabelsWithMarks(row.labels, marks)), len(marks) > 0, nil`.
 //
 // They call applyUnwrapPostFilters DIRECTLY rather than observing the
 // lowered plan's series identity, because the plan-level observation
@@ -232,8 +204,6 @@ func rangeWindowIdentityExpr(t *testing.T, n chplan.Node) chplan.Expr {
 // convertBytes's — cerberus issue #3183), so `unwrapHasErrorMarks` is
 // true for an unwrap query whatever the POST-filters do, and an
 // assertion on the identity wrapper would pass under either mutant.
-// The return expression itself is unchanged and still the mutation
-// target; only where the tests observe it moved.
 
 // TestUnwrapPostFilterMarksGateErrorBypass_Negation pins the
 // CONDITIONALS_NEGATION half. `| status > 100` is a NumericLabelFilter,
@@ -287,11 +257,11 @@ func unwrapPostFilterHasMarks(t *testing.T, query string) bool {
 	}
 
 	innerLc := lc.withMatcherWindowExtension(ra.Left.Interval + ra.Left.Offset)
-	rows, labelsExpr, level, err := lowerLogRange(ra.Left, s, innerLc)
+	rows, prow, err := lowerLogRange(ra.Left, s, innerLc, nil, nil)
 	if err != nil {
 		t.Fatalf("lowerLogRange: %v", err)
 	}
-	_, hasMarks, err := applyUnwrapPostFilters(rows, ra.Left.Unwrap.PostFilters, s, labelsExpr, level)
+	_, hasMarks, err := applyUnwrapPostFilters(rows, ra.Left.Unwrap.PostFilters, prow)
 	if err != nil {
 		t.Fatalf("applyUnwrapPostFilters: %v", err)
 	}

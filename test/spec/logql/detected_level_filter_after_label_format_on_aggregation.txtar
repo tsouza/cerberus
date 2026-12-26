@@ -1,0 +1,78 @@
+-- query.logql --
+sum(count_over_time({job="api"} | label_format detected_level="debug" | detected_level=~"debug|trace" [5m]))
+-- seed --
+CREATE TABLE otel_logs (
+    Timestamp DateTime64(9),
+    Body String,
+    SeverityText LowCardinality(String) DEFAULT '',
+    SeverityNumber UInt8 DEFAULT 0,
+    ResourceAttributes Map(String, String),
+    LogAttributes Map(String, String)
+) ENGINE = Memory;
+INSERT INTO otel_logs (Timestamp, Body, SeverityText, ResourceAttributes) VALUES
+    (toDateTime64('2025-12-31 23:58:00', 9), 'a', 'INFO', map('job', 'api')),
+    (toDateTime64('2025-12-31 23:59:00', 9), 'b', 'ERROR', map('job', 'api')),
+    (toDateTime64('2026-01-01 00:00:00', 9), 'c', 'ERROR', map('job', 'api'));
+-- expected_rows --
+[
+  ["", {}, "2026-01-01T00:00:01Z", 3]
+]
+-- parity_exempt --
+reason: structured-metadata-unobservable
+detail: seed populates SeverityText, which upstream's in-process querier discards before the pipeline runs, so the detected_level filter would be answered over different data on the two sides
+-- args --
+[0] string = ""
+[1] string = "Map(String,String)"
+[2] int64 = 9
+[3] string = "detected_level"
+[4] string = "detected.level"
+[5] string = "detected/level"
+[6] string = ""
+[7] string = "detected_level"
+[8] string = "detected_level"
+[9] int64 = 1
+[10] string = "detected_level"
+[11] string = "debug"
+[12] string = "job"
+[13] string = "api"
+[14] string = "detected_level"
+[15] string = "debug"
+[16] string = "trace"
+-- args_optimized --
+[0] string = ""
+[1] string = "Map(String,String)"
+[2] int64 = 9
+[3] string = "detected_level"
+[4] string = "detected.level"
+[5] string = "detected/level"
+[6] string = ""
+[7] string = "detected_level"
+[8] string = "detected_level"
+[9] int64 = 1
+[10] string = "detected_level"
+[11] string = "debug"
+[12] string = "job"
+[13] string = "api"
+[14] string = "detected_level"
+[15] string = "debug"
+[16] string = "trace"
+-- chplan --
+Project ["" AS MetricName, FnCast(FnMap(), "Map(String,String)") AS Attributes, FnNow64(9) AS TimeUnix, Value AS Value]
+  Aggregate groupBy=[] funcs=[FnSum(Value) AS Value] dropEmptyOnNoGroup
+    RangeWindow func=count_over_time range=5m0s step=0s ts=Timestamp value=Value groupBy=[ResourceAttributes]
+      Project [FnMapSort(FnMapUpdate(FnMapFilter((k, v) -> FnNot((k IN ("detected_level", "detected.level", "detected/level"))), ResourceAttributes), FnMapFilter((k, v) -> (v != ""), FnMap("detected_level", _logql_labels_0["detected_level"])))) AS ResourceAttributes, Timestamp, 1 AS Value] oneScopeRows
+        Filter predicate=(_logql_labels_0["detected_level"] =~ "debug|trace")
+          Project [ResourceAttributes, Timestamp, FnMapUpdate(ResourceAttributes, FnMap("detected_level", "debug")) AS _logql_labels_0]
+            Filter predicate=(ResourceAttributes["job"] = "api")
+              Scan(otel_logs)
+-- settings --
+enable_analyzer=1
+enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
+log_comment=cerb:project;agg=0;rw
+max_bytes_before_external_group_by=536870912
+max_bytes_before_external_sort=536870912
+use_query_condition_cache=1
+-- sql --
+SELECT ? AS `MetricName`, CAST(map(), ?) AS `Attributes`, now64(?) AS `TimeUnix`, `Value` AS `Value` FROM (SELECT `Value` FROM (SELECT sum(`Value`) AS `Value`, count() AS `_cerb_n` FROM (SELECT `ResourceAttributes`, toFloat64(count()) AS `Value` FROM (SELECT mapSort(mapUpdate(mapFilter((k, v) -> not((k IN (?, ?, ?))), `ResourceAttributes`), mapFilter((k, v) -> (v != ?), map(?, `_logql_labels_0`[?])))) AS `ResourceAttributes`, `Timestamp`, ? AS `Value` FROM (SELECT `ResourceAttributes`, `Timestamp`, mapUpdate(`ResourceAttributes`, map(?, ?)) AS `_logql_labels_0` FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?) AND (`_logql_labels_0`[?] IN (?, ?)))) WHERE `Timestamp` > now64(9) - toIntervalNanosecond(300000000000) AND `Timestamp` <= now64(9) GROUP BY `ResourceAttributes`)) WHERE `_cerb_n` > 0)
+-- sql_optimized --
+SELECT ? AS `MetricName`, CAST(map(), ?) AS `Attributes`, now64(?) AS `TimeUnix`, `Value` AS `Value` FROM (SELECT `Value` FROM (SELECT sum(`Value`) AS `Value`, count() AS `_cerb_n` FROM (SELECT `ResourceAttributes`, toFloat64(count()) AS `Value` FROM (SELECT mapSort(mapUpdate(mapFilter((k, v) -> not((k IN (?, ?, ?))), `ResourceAttributes`), mapFilter((k, v) -> (v != ?), map(?, `_logql_labels_0`[?])))) AS `ResourceAttributes`, `Timestamp`, ? AS `Value` FROM (SELECT `ResourceAttributes`, `Timestamp`, mapUpdate(`ResourceAttributes`, map(?, ?)) AS `_logql_labels_0` FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?) AND (`_logql_labels_0`[?] IN (?, ?)))) WHERE `Timestamp` > now64(9) - toIntervalNanosecond(300000000000) AND `Timestamp` <= now64(9) GROUP BY `ResourceAttributes`)) WHERE `_cerb_n` > 0)

@@ -23,36 +23,39 @@ func (e *emitter) emitHistogramQuantiles(q *chplan.HistogramQuantiles) error {
 	if q.Histogram == nil || len(q.Levels) == 0 {
 		return fmt.Errorf("%w: HistogramQuantiles requires a histogram and levels", ErrUnsupported)
 	}
-	counted, h, helpers, err := e.classicLadderStages("HistogramQuantiles", q.Histogram)
+	prepared, h, helpers, err := e.classicLadderStages("HistogramQuantiles", q.Histogram)
 	if err != nil {
 		return err
 	}
+	// Each level reads its own literal phi; the plan's phi is not read.
+	levelsOf := *h
+	levelsOf.PhiExpr = nil
+	h = &levelsOf
 
-	var valued *QueryBuilder
-	if h.UseNativeQuantileAggregate {
-		rawValues := NewQuery().Select(Star(), As(sharedPrometheusQuantilesAggregate(h, q.Levels, helpers), hqLevelsRawColumn)).From(counted.materialize(counted.query))
-		valued = NewQuery().Select(Star(), As(sharedPrometheusQuantilesValues(h, q.Levels, helpers), hqLevelsColumn)).From(Subquery(rawValues))
-	} else {
-		// Each level's rank-walk stop index in its own column, staged behind
-		// an execution boundary like the singular kernel's, then each
-		// level's interpolation over its own index.
-		levelHistograms := make([]chplan.HistogramQuantile, len(q.Levels))
-		idxColumns := make([]string, len(q.Levels))
-		indexed := NewQuery().Select(Star()).From(Subquery(counted.query))
-		for i, level := range q.Levels {
-			levelHistograms[i] = *h
-			levelHistograms[i].Phi, levelHistograms[i].PhiExpr = level.Phi, nil
-			idxColumns[i] = hqClassicIdxColumn + "_" + strconv.Itoa(i)
-			indexed.Select(As(newHQClassicWriters(&levelHistograms[i], helpers).idx(), idxColumns[i]))
+	levels := prepared.bind(h, helpers, func(helpers hqClassicHelperColumns) Frag {
+		if h.UseNativeQuantileAggregate {
+			raw := sharedPrometheusQuantilesAggregate(h, q.Levels, helpers)
+			return hqLet([]hqBinding{{hqLevelsRawColumn, raw}}, sharedPrometheusQuantilesValues(h, q.Levels, helpers))
 		}
+		// Each level's rank-walk stop index bound to its own parameter, then
+		// each level's interpolation over its own index.
+		stops := make([]hqBinding, len(q.Levels))
 		values := make([]Frag, len(q.Levels))
-		for i := range q.Levels {
+		for i, level := range q.Levels {
+			levelHistogram := *h
+			levelHistogram.Phi = level.Phi
 			levelHelpers := helpers
-			levelHelpers.idx = idxColumns[i]
-			values[i] = histogramQuantileValueFrag(&levelHistograms[i], levelHelpers)
+			levelHelpers.idx = hqClassicIdxColumn + "_" + strconv.Itoa(i)
+			stops[i] = hqBinding{levelHelpers.idx, newHQClassicWriters(&levelHistogram, helpers).idx()}
+			values[i] = histogramQuantileValueFrag(&levelHistogram, levelHelpers)
 		}
-		valued = NewQuery().Select(Star(), As(Array(values...), hqLevelsColumn)).From(counted.materialize(indexed, idxColumns...))
+		return hqLet(stops, Array(values...))
+	})
+	valued := NewQuery()
+	for _, column := range prepared.carried {
+		valued.Select(Col(column))
 	}
+	valued.Select(As(levels, hqLevelsColumn)).From(Subquery(prepared.query))
 
 	return e.emitSelect(hqLevelRows(valued, hqLevelGrouping{
 		groupBy:          h.GroupBy,

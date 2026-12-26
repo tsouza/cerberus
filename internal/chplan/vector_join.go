@@ -21,6 +21,14 @@ import "slices"
 // (see .go-arch-lint.yml).
 const ManyToManyMatchMessage = "many-to-many matching not allowed: matching labels must be unique on one side"
 
+// ManyToManyMatchLeftMessage is the `throwIf` message the same check raises
+// where the "one" side is the left operand (group_right). Reference Loki
+// names the side in its error text, and one statement can hold joins of both
+// directions, so the message itself must say which side fired;
+// [ManyToManyMatchMessage] alone is the right operand, the "one" side of
+// every other match.
+const ManyToManyMatchLeftMessage = ManyToManyMatchMessage + " (left hand-side)"
+
 // MultipleMatchesMessage is the `throwIf` message a one-to-one vector-vector
 // binary operator raises when two series of its left operand match one
 // series of the right, the reference engine's verbatim

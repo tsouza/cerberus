@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -83,10 +84,7 @@ func (q *cursorAwareQuerier) mint(start time.Time) []chclient.Sample {
 	return q.master
 }
 
-var (
-	dt64Re  = regexp.MustCompile(`parseDateTime64BestEffort\('([^']+)', 9\)`)
-	limitRe = regexp.MustCompile(`LIMIT (\d+)`)
-)
+var limitRe = regexp.MustCompile(`LIMIT (\d+)`)
 
 const dt64Layout = chplan.TimeLiteralLayout
 
@@ -99,21 +97,23 @@ const (
 	tailRowSpacing = time.Millisecond
 )
 
-func (q *cursorAwareQuerier) Query(_ context.Context, sql string, _ ...any) ([]chclient.Sample, error) {
-	bounds := dt64Re.FindAllStringSubmatch(sql, -1)
-	if len(bounds) != 2 {
+func (q *cursorAwareQuerier) Query(_ context.Context, sql string, args ...any) ([]chclient.Sample, error) {
+	// The poll window's bounds are the statement's two timestamp
+	// parameters: [lower, upper).
+	var bounds []time.Time
+	for _, a := range args {
+		if s, ok := a.(string); ok {
+			if t, err := time.Parse(dt64Layout, s); err == nil {
+				bounds = append(bounds, t)
+			}
+		}
+	}
+	if len(bounds) != 2 || !strings.Contains(sql, "LIMIT") {
 		// Not the tail polling query (or shape changed); return nothing
 		// rather than guess.
 		return nil, nil
 	}
-	lower, err := time.Parse(dt64Layout, bounds[0][1])
-	if err != nil {
-		return nil, err
-	}
-	upper, err := time.Parse(dt64Layout, bounds[1][1])
-	if err != nil {
-		return nil, err
-	}
+	lower, upper := bounds[0], bounds[1]
 
 	limit := -1
 	if m := limitRe.FindStringSubmatch(sql); m != nil {
@@ -129,7 +129,7 @@ func (q *cursorAwareQuerier) Query(_ context.Context, sql string, _ ...any) ([]c
 	out := make([]chclient.Sample, 0, len(master))
 	for _, s := range master {
 		ts := s.Timestamp.UTC()
-		if (ts.Equal(lower) || ts.After(lower)) && (ts.Equal(upper) || ts.Before(upper)) {
+		if (ts.Equal(lower) || ts.After(lower)) && ts.Before(upper) {
 			matched++
 			if limit <= 0 || len(out) < limit {
 				out = append(out, s)

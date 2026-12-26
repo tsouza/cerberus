@@ -48,6 +48,8 @@ var fnResolutions = map[chplan.Fn]fnResolution{
 	chplan.FnArrayExists:            {Name: "arrayExists"},
 	chplan.FnArrayFill:              {Name: "arrayFill"},
 	chplan.FnArrayFilter:            {Name: "arrayFilter"},
+	chplan.FnArrayFirstIndex:        {Name: "arrayFirstIndex"},
+	chplan.FnArrayLastIndex:         {Name: "arrayLastIndex"},
 	chplan.FnArrayFlatten:           {Name: "arrayFlatten"},
 	chplan.FnArrayFold:              {Name: "arrayFold"},
 	chplan.FnArrayJoin:              {Name: "arrayJoin"},
@@ -96,6 +98,12 @@ var fnResolutions = map[chplan.Fn]fnResolution{
 	// renders the byte-identical `mapContains(...)` a plain Name
 	// resolution always has.
 	chplan.FnMapContainsKey: {Name: "mapContains"},
+	// exprFunc renders FnMapKeysContain ahead of the resolveFn lookup
+	// (exprMapKeysContain), for the same package-init reason as
+	// FnMapContainsKey above. ClickHouse has no function of this name, so
+	// the Name entry exists only for the completeness scan and is never
+	// written into SQL.
+	chplan.FnMapKeysContain: {Name: string(chplan.FnMapKeysContain)},
 	// exprFunc renders FnPromPredictLinearGrid ahead of the resolveFn lookup
 	// (promPredictLinearGridFrag), for the same package-init reason as
 	// FnMapContainsKey above. ClickHouse has no function of this name, so
@@ -135,6 +143,29 @@ var fnResolutions = map[chplan.Fn]fnResolution{
 	chplan.FnRegexReplaceFirst:               {Name: "replaceRegexpOne"},
 	chplan.FnStartsWith:                      {Name: "startsWith"},
 	chplan.FnSubstring:                       {Name: "substring"},
+	chplan.FnBase64Encode:                    {Name: "base64Encode"},
+	chplan.FnCountMatches:                    {Name: "countMatches"},
+	chplan.FnEndsWith:                        {Name: "endsWith"},
+	chplan.FnFormatDateTime:                  {Name: "formatDateTime"},
+	chplan.FnLeftPadUTF8:                     {Name: "leftPadUTF8"},
+	chplan.FnLengthUTF8:                      {Name: "lengthUTF8"},
+	chplan.FnLowerUTF8:                       {Name: "lowerUTF8"},
+	chplan.FnRepeat:                          {Name: "repeat"},
+	chplan.FnReplaceOne:                      {Name: "replaceOne"},
+	chplan.FnRightPadUTF8:                    {Name: "rightPadUTF8"},
+	chplan.FnSubstringUTF8:                   {Name: "substringUTF8"},
+	chplan.FnTrimBoth:                        {Name: "trimBoth"},
+	chplan.FnTrimLeft:                        {Name: "trimLeft"},
+	chplan.FnTrimRight:                       {Name: "trimRight"},
+	chplan.FnUpperUTF8:                       {Name: "upperUTF8"},
+	chplan.FnTryBase64Decode:                 {Name: "tryBase64Decode"},
+	chplan.FnEncodeURLFormComponent:          {Name: "encodeURLFormComponent"},
+	chplan.FnDecodeURLFormComponent:          {Name: "decodeURLFormComponent"},
+	chplan.FnSplitByString:                   {Name: "splitByString"},
+	chplan.FnReinterpretAsUInt8:              {Name: "reinterpretAsUInt8"},
+	chplan.FnHex:                             {Name: "hex"},
+	chplan.FnIsValidUTF8:                     {Name: "isValidUTF8"},
+	chplan.FnTranslateUTF8:                   {Name: "translateUTF8"},
 	chplan.FnToJSONString:                    {Name: "toJSONString"},
 	chplan.FnToString:                        {Name: "toString"},
 	chplan.FnToLowCardinality:                {Name: "toLowCardinality"},
@@ -175,6 +206,7 @@ var fnResolutions = map[chplan.Fn]fnResolution{
 	chplan.FnToInt64OrZero:             {Name: "toInt64OrZero"},
 	chplan.FnToIntervalNanosecond:      {Name: "toIntervalNanosecond"},
 	chplan.FnToNullable:                {Name: "toNullable"},
+	chplan.FnToUInt8:                   {Name: "toUInt8"},
 	chplan.FnToUInt32:                  {Name: "toUInt32"},
 	chplan.FnToUInt64:                  {Name: "toUInt64"},
 	chplan.FnToUInt64OrZero:            {Name: "toUInt64OrZero"},
@@ -198,6 +230,7 @@ var fnResolutions = map[chplan.Fn]fnResolution{
 
 	// Math functions.
 	chplan.FnBitAnd:        {Name: "bitAnd"},
+	chplan.FnBitOr:         {Name: "bitOr"},
 	chplan.FnAbs:           {Name: "abs"},
 	chplan.FnBitShiftLeft:  {Name: "bitShiftLeft"},
 	chplan.FnBitShiftRight: {Name: "bitShiftRight"},
@@ -346,4 +379,20 @@ func arrayReduceParametricFrag(fn chplan.Fn, params []Frag, arr Frag) (Frag, err
 			"positional argument(s); its parameters must render as inline literals", ErrUnsupported, fn, len(args))
 	}
 	return Call("arrayReduce", InlineLit(spec), arr), nil
+}
+
+// FnGoRunes's render reaches the whole expression emitter, which reads
+// fnResolutions, so it is registered here rather than in the literal.
+func init() {
+	fnResolutions[chplan.FnGoRunes] = fnResolution{Render: renderGoRunes}
+}
+
+// renderGoRunes renders chplan.FnGoRunes: its argument with every byte
+// Go's decoder reads as invalid replaced by U+FFFD (see [replacementRunes]).
+func renderGoRunes(b *Builder, args []chplan.Expr) error {
+	if len(args) != 1 {
+		return fmt.Errorf("%w: goRunes takes 1 argument, got %d", ErrUnsupported, len(args))
+	}
+	replacementRunes(exprFrag(args[0]))(b)
+	return b.err
 }

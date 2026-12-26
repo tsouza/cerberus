@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "head": "logql",
+      "site": "internal/logql/pipeline.go:lowerLabelFormat#a79e87b8",
+      "message": "logql: `| label_format` structured metadata is not a column",
+      "class": "internal",
+      "rationale": "the defineWide row layer always returns a column reference for a map-valued expression; the check guards the stack invariant, not a query shape",
+      "evidence": {
+        "guard": [
+          "past returning if err := validateLabelFormats(formats); err != nil",
+          "inside func literal",
+          "if removed != nil",
+          "if !ok"
+        ],
+        "callers": [
+          "lowerStage"
+        ]
+      }
+    }
+  ]
+}

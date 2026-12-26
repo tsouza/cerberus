@@ -132,44 +132,6 @@ func TestBuildRangeData_CategorizeLabelsKeepsNarrowIdentity(t *testing.T) {
 	}
 }
 
-// TestBuildRangeData_MetadataFoldRunsBeforePipelineStages pins the
-// ORDERING half of the fix: the fold happens before
-// [applyLineTransform], so a `| drop` stage sees the folded key and
-// removes it — exactly as upstream's LabelsBuilder does, where a
-// metadata key is projectable like any other. Fold the other way round
-// (after the transform) and `| drop request_id` would be a no-op and
-// the three rows would stay three streams.
-func TestBuildRangeData_MetadataFoldRunsBeforePipelineStages(t *testing.T) {
-	t.Parallel()
-
-	const query = `{job="api"} | drop request_id`
-	expr, err := syntax.ParseExpr(query)
-	if err != nil {
-		t.Fatalf("ParseExpr(%q): %v", query, err)
-	}
-	series := map[string]string{"job": "api"}
-	samples := []chclient.Sample{
-		sampleWithMetadata(0, "a", series, map[string]string{"request_id": "req-1"}),
-		sampleWithMetadata(time.Second, "b", series, map[string]string{"request_id": "req-2"}),
-	}
-
-	data, err := buildRangeData(expr, samples, metadataFoldStart, metadataFoldStart.Add(time.Minute),
-		time.Minute, schema.DefaultOTelLogs(), 100, directionBackward, false)
-	if err != nil {
-		t.Fatalf("buildRangeData: %v", err)
-	}
-	streams, ok := data.Result.([]Stream)
-	if !ok {
-		t.Fatalf("Result = %T, want []Stream", data.Result)
-	}
-	if len(streams) != 1 {
-		t.Fatalf("len(streams) = %d, want 1 — `| drop request_id` removes the folded key again", len(streams))
-	}
-	if _, ok := streams[0].Stream["request_id"]; ok {
-		t.Errorf("stream %v kept request_id through `| drop request_id`", streams[0].Stream)
-	}
-}
-
 // TestFoldStructuredMetadata_LeavesInternedLabelsUntouched pins the
 // read-only contract on [chclient.LogRow.Labels]: the cursor interns
 // ONE map per series and every row of that series aliases it, so a fold
@@ -286,40 +248,5 @@ func TestBuildRangeData_MetricQueryIgnoresMetadataFold(t *testing.T) {
 	}
 	if _, ok := rows[0].Metric["request_id"]; ok {
 		t.Errorf("metric series %v gained a structured-metadata label", rows[0].Metric)
-	}
-}
-
-// TestCategorizedLevelSharedMaps pins how a categorize-labels row's
-// synthesized detected_level crosses the Go-side stages: every stage reads
-// it, a row the stages leave alone gets it back in its metadata, and a
-// value a stage writes is a stage-created label that stays with the labels.
-// The rows share their label and metadata maps, as interned rows do, and
-// neither shared map changes.
-func TestCategorizedLevelSharedMaps(t *testing.T) {
-	labels := map[string]string{"job": "api"}
-	metadata := map[string]string{"detected_level": "info"}
-	rows := []chclient.LogRow{
-		{Line: "info", Labels: labels, Metadata: metadata},
-		{Line: "error", Labels: labels, Metadata: metadata},
-	}
-	got := applyLineTransform(rows, func(line string, _ int64, attrs map[string]string) (string, map[string]string, bool) {
-		original := attrs["detected_level"]
-		attrs["detected_level"] = line
-		return original, attrs, true
-	}, true)
-	want := []chclient.LogRow{
-		{Line: "info", Labels: map[string]string{"job": "api"}, Metadata: map[string]string{"detected_level": "info"}},
-		{Line: "info", Labels: map[string]string{"job": "api", "detected_level": "error"}, Metadata: map[string]string{}},
-	}
-	if len(got) != len(want) {
-		t.Fatalf("got %d rows, want %d", len(got), len(want))
-	}
-	for i, row := range got {
-		if row.Line != want[i].Line || !maps.Equal(row.Labels, want[i].Labels) || !maps.Equal(row.Metadata, want[i].Metadata) {
-			t.Errorf("row %d: %+v, want %+v", i, row, want[i])
-		}
-	}
-	if !maps.Equal(labels, map[string]string{"job": "api"}) || !maps.Equal(metadata, map[string]string{"detected_level": "info"}) {
-		t.Errorf("mutated input: %v %v", labels, metadata)
 	}
 }

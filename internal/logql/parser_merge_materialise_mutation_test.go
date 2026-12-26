@@ -2,85 +2,61 @@ package logql
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/tsouza/cerberus/internal/chplan"
+	syntax "github.com/tsouza/cerberus/internal/logql/lsyntax"
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
-// This file pins the mutants the SQL-side parser-stage extraction made
-// reachable in [mergedLabelsColumn] and in the wire-path Sample reshape.
-// Both functions gained branches that the existing plan-shape tests
-// execute without asserting, which turns a NOT COVERED exclusion into a
-// surviving mutant.
-
-// pipelineLabelsColumn is the labels column the row stage defines for a
-// pipeline's first parser stage, the shape [mergedLabelsColumn] sees
-// whenever the pipeline carries one.
-func pipelineLabelsColumn() *chplan.ColumnRef {
-	return &chplan.ColumnRef{Name: pipelineLabelsAlias(0)}
+// seriesIdentitySQL is the series identity query, a range aggregation,
+// projects under the enclosing context lc, as it is emitted.
+func seriesIdentitySQL(t *testing.T, query string, lc lowerCtx) string {
+	t.Helper()
+	expr, err := syntax.ParseExpr(query)
+	if err != nil {
+		t.Fatalf("parse %s: %v", query, err)
+	}
+	s := schema.DefaultOTelLogs()
+	plan, err := lowerRangeAggregation(expr.(*syntax.RangeAggregationExpr), s, lc)
+	if err != nil {
+		t.Fatalf("lower %s: %v", query, err)
+	}
+	return emittedColumn(t, plan.(*chplan.RangeWindow).Input, s.ResourceAttributesColumn)
 }
 
-// TestMergedLabelsColumn_NoUnwrapNoStructuredOuterBy pins that the
-// merged map is read as a whole only when something downstream needs it.
-//
-// Kills the CONDITIONALS_BOUNDARY on the `> 0` in
-//
-//	outerByNeedsParsedLabels := len(structuredOuterByKeys(...)) > 0
-//
-// A flip to `>= 0` makes the flag unconditionally true, so the
-// early-return never fires and every parser-stage query reads its
-// identity off the merged map instead of the raw columns. The labels
-// column here IS parser-merged, so the second guard cannot mask the
-// first.
-func TestMergedLabelsColumn_NoUnwrapNoStructuredOuterBy(t *testing.T) {
+// TestSeriesIdentity_NoOuterByLeavesTheMergedLabels pins that a parser
+// stage's merged labels map is read only for an outer-by key that resolves
+// in it: without one, the series identity reads the raw columns.
+func TestSeriesIdentity_NoOuterByLeavesTheMergedLabels(t *testing.T) {
 	t.Parallel()
-
-	s := schema.DefaultOTelLogs()
-	if merged := mergedLabelsColumn(pipelineLabelsColumn(), s, lowerCtx{}, false); merged != nil {
-		t.Errorf("merged column = %#v, want nil — without `| unwrap` and without a structured outer-by key "+
-			"nothing reads the merged map as a whole", merged)
+	got := seriesIdentitySQL(t, `count_over_time({app="api"} | json [5m])`, lowerCtx{})
+	if strings.Contains(got, pipelineLabelsAlias(0)) || !strings.Contains(got, "`ResourceAttributes`") {
+		t.Errorf("the identity is %s, want the raw stream labels alone", got)
 	}
 }
 
-// TestMergedLabelsColumn_UnwrapReadsTheMergedColumn pins the positive
-// half: an unwrap over a parser-merged labels column reads that column.
-//
-// Kills the INVERT_LOGICAL on the first guard's `&&`: with hasUnwrap
-// true and no outer-by key the original reads `!true && !false` → false
-// and falls through, while the `||` mutant reads `!true || !false` →
-// true and returns nil.
-func TestMergedLabelsColumn_UnwrapReadsTheMergedColumn(t *testing.T) {
+// TestSeriesIdentity_OuterByReadsTheMergedLabels pins the positive half: an
+// outer-by key over a parser stage resolves in the stage's labels column.
+func TestSeriesIdentity_OuterByReadsTheMergedLabels(t *testing.T) {
 	t.Parallel()
-
-	s := schema.DefaultOTelLogs()
-	labels := pipelineLabelsColumn()
-	if merged := mergedLabelsColumn(labels, s, lowerCtx{}, true); merged != labels {
-		t.Errorf("merged column = %#v, want the pipeline labels column %s", merged, labels.Name)
+	got := seriesIdentitySQL(t, `count_over_time({app="api"} | json [5m])`, lowerCtx{OuterByLabels: []string{"category"}})
+	if want := "`" + pipelineLabelsAlias(0) + "`['category']"; !strings.Contains(got, want) {
+		t.Errorf("the identity is %s, want it to read %s", got, want)
 	}
 }
 
-// TestMergedLabelsColumn_RawResourceAttributesIsNotMerged pins the
-// second guard: with no parser stage the labels map is the raw
-// ResourceAttributes column, which carries no parsed label, so an outer
-// `by (...)` naming a non-top-level label still resolves off the raw
-// column rather than a merged map.
-//
-// Kills the CONDITIONALS_NEGATION on `col.Name !=
-// s.ResourceAttributesColumn` in [hasParserMergedLabels]: the `==`
-// mutant reports the raw column as parser-merged and the guard returns
-// it instead of nil.
-func TestMergedLabelsColumn_RawResourceAttributesIsNotMerged(t *testing.T) {
+// TestSeriesIdentity_OuterByWithoutAStageReadsTheRawColumns pins that with
+// no stage the labels map is the raw ResourceAttributes column, not a merged
+// one ([hasParserMergedLabels]): an outer-by key reads the structured
+// metadata first and the stream labels where that has no such key. A merged
+// map answers first instead.
+func TestSeriesIdentity_OuterByWithoutAStageReadsTheRawColumns(t *testing.T) {
 	t.Parallel()
-
-	s := schema.DefaultOTelLogs()
-	raw := &chplan.ColumnRef{Name: s.ResourceAttributesColumn}
-	lc := lowerCtx{OuterByLabels: []string{"category"}}
-	if len(structuredOuterByKeys(lc.OuterByLabels, s)) == 0 {
-		t.Fatalf("fixture invalid: %v must carry a structured outer-by key so the first guard falls through", lc.OuterByLabels)
-	}
-	if merged := mergedLabelsColumn(raw, s, lc, false); merged != nil {
-		t.Errorf("merged column = %#v, want nil — the raw ResourceAttributes column is not a parser-merged map", merged)
+	got := seriesIdentitySQL(t, `count_over_time({app="api"} [5m])`, lowerCtx{OuterByLabels: []string{"category"}})
+	if want := "'category', if(mapContains(`LogAttributes`, 'category'), `LogAttributes`['category'], `ResourceAttributes`['category'])"; !strings.Contains(got, want) {
+		t.Errorf("the identity is %s, want it to hold %s", got, want)
 	}
 }
 

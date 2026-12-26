@@ -104,11 +104,11 @@ var agplOracleLanes = []agplOracleLane{
 		runFilter: `^Test(LogQL|TraceQL)ReferenceVerdictsAreCurrent$`,
 	},
 	{
-		name:      "agpl-oracle.yml → just test-agpl-oracle (loki pipeline error)",
+		name:      "agpl-oracle.yml → just test-agpl-oracle (loki error texts)",
 		source:    "just/test.just",
 		tags:      []string{"agpl_oracle"},
 		packages:  []string{"./internal/api/loki/..."},
-		runFilter: `^TestPipelineErrorMessageMatchesUpstream$`,
+		runFilter: `^Test(PipelineErrorMessageMatchesUpstream|VectorMatchRefusalTextMatchesUpstream)$`,
 	},
 	{
 		name:     "property.yml → just property",

@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,10 +67,12 @@ func lowerPromQLWith(t *testing.T, lowerers promql.RangeLowerers, q string, rang
 // TestHistogramAdaptiveAggregatorOff_RealLowerings runs the
 // enable_adaptive_aggregator=0 rule over what production lowers on a 26.8
 // server: the auto selection, choptwire's lowerer table and settings rules,
-// and the full shared settings seam. Exponential-histogram counter windows
-// are stamped; classic windows and merges, bare-selector lookbacks, scalar
-// windows, and any statement mixing one of them with a counter window are
-// not, because the setting covers every subquery (#3986).
+// and the full shared settings seam. A statement whose every sample reduction
+// is a per-series window or sits above one is stamped. An instant query's
+// classic-histogram window, a histogram selector's lookback and a histogram
+// merge with no window beneath it are no such window, so a statement carrying one of
+// them is not stamped, because the setting covers every subquery (#3986,
+// #4934).
 func TestHistogramAdaptiveAggregatorOff_RealLowerings(t *testing.T) {
 	lowerers, rules := adaptiveDispatch(t, adaptiveServer268)
 	if !rules.HistogramAdaptiveAggregatorOff {
@@ -82,24 +85,29 @@ func TestHistogramAdaptiveAggregatorOff_RealLowerings(t *testing.T) {
 	classicMerge := `histogram_quantile(0.95, sum by (http_route, le) (` + adaptiveClassicMetric + `))`
 	bareExp := `histogram_quantile(0.9, sum by (http_route) (` + adaptiveExpMetric + `))`
 
+	const both, rangeOnly, neither = "instant range", "range", ""
 	tests := []struct {
 		name    string
 		query   string
-		stamped bool
+		stamped string
 	}{
-		{"plural quantile over rate", plural, true},
-		{"single quantile over rate", single, true},
-		{"quantile over increase", `histogram_quantile(0.5, sum by (http_route) (increase(` + adaptiveExpMetric + `[5m])))`, true},
-		{"quantile over irate", `histogram_quantile(0.5, sum by (http_route) (irate(` + adaptiveExpMetric + `[5m])))`, true},
-		{"two counter windows", single + ` / on(http_route) ` + plural, true},
-		{"classic quantile over rate", classicRate, false},
-		{"classic merge", classicMerge, false},
-		{"bare exponential selector", bareExp, false},
-		{"exp sum_over_time", `histogram_quantile(0.9, sum by (http_route) (sum_over_time(` + adaptiveExpMetric + `[5m])))`, false},
-		{"scalar rate", `sum by (job) (rate(http_requests_total[5m]))`, false},
-		{"classic merge beside a counter window", classicMerge + ` / on(http_route) ` + single, false},
-		{"bare exponential selector beside a counter window", bareExp + ` / on(http_route) ` + single, false},
-		{"scalar rate beside a counter window", `rate(http_requests_total[5m]) and on() count(histogram_count(rate(` + adaptiveExpMetric + `[5m])))`, false},
+		{"plural quantile over rate", plural, both},
+		{"single quantile over rate", single, both},
+		{"quantile over increase", `histogram_quantile(0.5, sum by (http_route) (increase(` + adaptiveExpMetric + `[5m])))`, both},
+		{"quantile over irate", `histogram_quantile(0.5, sum by (http_route) (irate(` + adaptiveExpMetric + `[5m])))`, both},
+		{"two counter windows", single + ` / on(http_route) ` + plural, both},
+		{"classic quantile over rate", classicRate, rangeOnly},
+		{"classic merge", classicMerge, neither},
+		{"bare exponential selector", bareExp, neither},
+		{"exp sum_over_time", `histogram_quantile(0.9, sum by (http_route) (sum_over_time(` + adaptiveExpMetric + `[5m])))`, neither},
+		{"scalar rate", `sum by (job) (rate(http_requests_total[5m]))`, both},
+		{"scalar avg_over_time", `sum by (job) (avg_over_time(up[5m]))`, both},
+		{"scalar max_over_time", `max by (job) (max_over_time(up[5m]))`, both},
+		{"scalar bare selector", `sum by (job) (up)`, both},
+		{"scalar bare selector beside a bare exponential selector", bareExp + ` / on() count(up)`, neither},
+		{"classic merge beside a counter window", classicMerge + ` / on(http_route) ` + single, neither},
+		{"bare exponential selector beside a counter window", bareExp + ` / on(http_route) ` + single, neither},
+		{"scalar rate beside a counter window", `rate(http_requests_total[5m]) and on() count(histogram_count(rate(` + adaptiveExpMetric + `[5m])))`, both},
 	}
 	for _, tc := range tests {
 		for _, rangeQuery := range []bool{false, true} {
@@ -109,10 +117,11 @@ func TestHistogramAdaptiveAggregatorOff_RealLowerings(t *testing.T) {
 			}
 			t.Run(tc.name+"/"+mode, func(t *testing.T) {
 				got := engine.SharedQuerySettingsForTest(rules, lowerPromQLWith(t, lowerers, tc.query, rangeQuery))[settingAdaptiveAggregator]
-				if tc.stamped && got != adaptiveAggregatorOff {
+				stamped := strings.Contains(tc.stamped, mode)
+				if stamped && got != adaptiveAggregatorOff {
 					t.Errorf("%s = %v; want %v", settingAdaptiveAggregator, got, adaptiveAggregatorOff)
 				}
-				if !tc.stamped && got != nil {
+				if !stamped && got != nil {
 					t.Errorf("%s = %v; want absent", settingAdaptiveAggregator, got)
 				}
 			})

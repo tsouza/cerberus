@@ -40,18 +40,7 @@ func TestDatasetMetadataNamesTheSeededStreams(t *testing.T) {
 
 	covered := map[string]bool{}
 	for _, sel := range md.AllSelectors {
-		expr, err := lsyntax.ParseExpr(sel)
-		if err != nil {
-			t.Fatalf("parse %s: %v", sel, err)
-		}
-		m, ok := expr.(*lsyntax.MatchersExpr)
-		if !ok {
-			t.Fatalf("%s is not a bare stream selector", sel)
-		}
-		got := map[string]string{}
-		for _, matcher := range m.Matchers() {
-			got[matcher.Name] = matcher.Value
-		}
+		got := selectorLabels(t, sel)
 		i := slices.IndexFunc(seeded, func(l map[string]string) bool { return maps.Equal(l, got) })
 		if i < 0 {
 			t.Errorf("all_selectors lists %s, which matches no stream the seeder pushes", sel)
@@ -67,4 +56,60 @@ func TestDatasetMetadataNamesTheSeededStreams(t *testing.T) {
 	if len(want) == 0 {
 		t.Fatal("the seeder pushes no stream the generic resolver may target")
 	}
+}
+
+// TestDatasetMetadataLabelIndexNamesTheStreamsCarryingEachLabel holds
+// `by_label_key` to the seeded streams: each key lists exactly the
+// selectors of the indexed streams that carry that key as a stream label,
+// and no key is listed that no such stream carries. The resolver answers a
+// definition's `requires.labels` from this index, so an entry for a label
+// the stream lacks hands the case a stream whose answer has no series for
+// that label on either backend, and the case passes without exercising what
+// it declares.
+func TestDatasetMetadataLabelIndexNamesTheStreamsCarryingEachLabel(t *testing.T) {
+	t.Parallel()
+	md, err := corpus.LoadMetadata(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{}
+	for _, sel := range md.AllSelectors {
+		for name := range selectorLabels(t, sel) {
+			want[name] = append(want[name], sel)
+		}
+	}
+	if len(want) == 0 {
+		t.Fatal("all_selectors carries no stream label, so this test proves nothing")
+	}
+	for _, name := range slices.Sorted(maps.Keys(md.ByLabelKey)) {
+		if _, ok := want[name]; !ok {
+			t.Errorf("by_label_key lists %q, which no indexed seeded stream carries as a stream label", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(want)) {
+		sels := want[name]
+		slices.Sort(sels)
+		if got := md.ByLabelKey[name]; !slices.Equal(got, sels) {
+			t.Errorf("by_label_key[%q] = %q, want the selectors of the streams carrying it: %q", name, got, sels)
+		}
+	}
+}
+
+// selectorLabels returns the label set the bare stream selector sel
+// matches with equality matchers.
+func selectorLabels(t *testing.T, sel string) map[string]string {
+	t.Helper()
+	expr, err := lsyntax.ParseExpr(sel)
+	if err != nil {
+		t.Fatalf("parse %s: %v", sel, err)
+	}
+	m, ok := expr.(*lsyntax.MatchersExpr)
+	if !ok {
+		t.Fatalf("%s is not a bare stream selector", sel)
+	}
+	labels := map[string]string{}
+	for _, matcher := range m.Matchers() {
+		labels[matcher.Name] = matcher.Value
+	}
+	return labels
 }

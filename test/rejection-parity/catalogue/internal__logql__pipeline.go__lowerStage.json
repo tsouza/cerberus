@@ -1,0 +1,23 @@
+{
+  "entries": [
+    {
+      "head": "logql",
+      "site": "internal/logql/pipeline.go:lowerStage#0809f4e6",
+      "message": "logql: pipeline stage %T is not yet supported",
+      "class": "internal",
+      "rationale": "type-switch default: every pipeline-stage type the pinned parser produces either parses the line, and returns through lowerParserStage, or has its own case here",
+      "evidence": {
+        "guard": [
+          "past returning if parsesLine(stage)",
+          "past exhaustive switch st := stage.(type) over [case *syntax.LineFilterExpr; case *syntax.LabelFilterExpr; case *syntax.LineFmtExpr; case *syntax.DecolorizeExpr; case *syntax.LabelFmtExpr; case *syntax.DropLabelsExpr; case *syntax.KeepLabelsExpr]"
+        ],
+        "callers": [
+          "lowerPipelineStages"
+        ],
+        "cited": [
+          "lowerParserStage"
+        ]
+      }
+    }
+  ]
+}

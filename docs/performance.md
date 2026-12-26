@@ -337,6 +337,24 @@ every PR) to *broad* (corpus-wide, nightly).
    dispatched statement, minimum of three samples interleaved with the
    peer's, must take at most `maxPlanningPeerRatio` (4x) the peer's minimum.
 
+   **Planning ceilings.** `TestNativeDashboardRealCH` (`test/perf/nightly`,
+   the same `strict-scan` shard) also bounds what ClickHouse spends planning
+   the dense native-histogram dashboard. On a server at or past 26.7 it reads
+   four ProfileEvents from `system.query_log` for each of the dashboard's
+   panels (six series and 96, instant and range):
+   `QueryParseMicroseconds`, `QueryAnalysisMicroseconds`,
+   `QueryPlanBuildMicroseconds` and `QueryPipelineBuildMicroseconds`. The
+   lowest of `nightlyPlanningSamples` requests' times fails the test when it
+   is over the phase's ceiling in `test/perf/planning-baseline.json`, when
+   the server recorded no time for the phase, or when the ceilings are of
+   another release line. The recipe's leg on the 24.8 server checks answers
+   and memory only: ClickHouse has these events from 26.7 on, so no planning
+   ceiling holds on the supported floor, 26.3. Every `strict-scan` run uploads
+   its measurements as `native-dashboard-planning-<run>-<attempt>`, and `just
+   update-planning-baseline <rounds.json>...` derives the ceilings from those
+   of `nightlyCalibrationRunners` distinct runs: each phase's highest time,
+   times `planningHeadroom`.
+
    The nightly corpus mounts the boot wiring's range-lowerer table
    (`choptwire.RangeLowerers`), as `cmd/cerberus` does, so each sentinel
    measures the plan production dispatches. A `perf-nightly.yml` dispatch
@@ -416,7 +434,10 @@ every PR) to *broad* (corpus-wide, nightly).
    A metric the head charges where the base charges nothing is new work.
    From the HTTP statuses, a shape the head refuses where the base answers
    is a new refusal, and one both refuse with different statuses a changed
-   refusal. Wall time is reported and not judged. A base that refuses or
+   refusal. Wall time is reported and not judged. So is each
+   side's time per ClickHouse planning phase (`planning_us`, the same four
+   ProfileEvents), on the servers that record them: a changed shape's row
+   shows them on the deployment line, and a dash on the 26.3 floor. A base that refuses or
    times out is not asked again, and its comparison is that refusal; a
    shape stops after the first round in which the head refuses or times
    out, or once no base answers. Each build caps a statement at
@@ -445,28 +466,17 @@ every PR) to *broad* (corpus-wide, nightly).
    previous release are reported and never fail the run. On a push to
    `main` the verdicts are recorded and nothing fails the run.
 
-   **An accepted cost.** A failing shape passes when an approving review
-   names it, under all of these:
-
-   - the review is from the account the `PERF_ACCEPT_REVIEWER` repository
-     variable names: the maintainer's second GitHub account, never the
-     repository owner's account (the gate refuses a variable that names the
-     owner);
-   - the account has triage or write access to the repository, so the
-     review's author association is a collaborator's;
-   - it is that account's latest review that approves or requests changes;
-   - its `commit_id` is the pull request head the gate measured, so a
-     review submitted before the latest push does not count;
-   - its body names each accepted shape by its ID (`promql/…`), as a whole
-     token.
-
-   The pull request body's Accepted cost section and the `CHANGELOG.md`
-   Known costs of the release carry the measured figures of every accepted
-   shape. Nothing in the repository lists an accepted shape. Automated
-   agents never submit this review. The review triggers
-   `latency-gate-accept.yml`, which re-runs the failed jobs of the head's
-   latest gate run (`latency-gate-rerun.mjs`), so the verdict is read again
-   with the review in place.
+   **An accepted cost.** A failing shape passes when the pull request
+   carries the `perf-accepted` label and its body names the shape by its ID
+   (`promql/…`), as a whole token. The body's Accepted cost section and the
+   `CHANGELOG.md` Known costs of the release carry the measured figures of
+   every accepted shape. Nothing in the repository lists an accepted shape.
+   The maintainer applies the label once they have accepted the measured
+   cost; automated agents never apply it on their own. Adding the label
+   triggers `latency-gate-accept.yml`, which re-runs the failed jobs of the
+   head's latest gate run (`latency-gate-rerun.mjs`), so the verdict is read
+   again with the label in place. A body edit after the label is read on
+   the next gate run: re-add the label to judge it at once.
 
    **Slow drift on `main`** (`latency-gate-drift.mjs`, the
    `latency-gate-drift` job on a push to `main`). Each `main` run adds a

@@ -6,6 +6,7 @@
     "cerberus/patterns-live | patterns_samples | range | n/a | {service_name=\"cerberus-patterns-live\"} | step=10s | live /patterns sample tuple encoding",
     "detected-field-values | detected_field_values | range | backward | {cluster=\"cluster-0\", container=\"container-0\", datacenter=\"dc1\", env=\"production\", namespace=\"namespace-1\", pod=\"pod-11\", region=\"us-east-1\", service=\"kubernetes\", service_name=\"kubernetes\"} | detected_field values parity: service=kubernetes field=detected_level",
     "regression/anchored-regex-matcher.yaml | log | range | FORWARD | {service_name=~\"auth\"} | stream-selector regex matcher that is a strict prefix of an actual service_name matches nothing",
+    "regression/pipeline-stages-metric.yaml | metric | range | FORWARD | sum by (lvl) (count_over_time({service_name=\"loki\"} | logfmt | label_format lvl=\"{{.level}}\" [24h])) | step=1h0m0s | metric query grouped by a label_format-written label",
     "regression/structured-metadata-generic.yaml | log | range | BACKWARD | {service_name=\"metadata-probe\"} | request_id=~\"req-.+\" | generic structured-metadata label filter - present folds the value into log-query stream identity",
     "upstream:ac397918d27cff90"
   ]

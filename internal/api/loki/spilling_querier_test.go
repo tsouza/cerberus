@@ -183,9 +183,8 @@ func wantSpillThresholds() map[string]string {
 const tailFirstPollBudget = 10 * time.Second
 
 // TestTailDispatch_CarriesEngineSpillThresholds drives the tail WebSocket,
-// whose poll loop dispatches through the handler's own client on every tick,
-// and requires the first poll to reach the client with all four of the
-// engine's spill thresholds.
+// whose poll loop dispatches through the engine on every tick, and requires
+// the first poll to reach the client with the engine's spill thresholds.
 func TestTailDispatch_CarriesEngineSpillThresholds(t *testing.T) {
 	rec := &spillSettingsRecorder{}
 	h := loki.New(rec, schema.DefaultOTelLogs(), nil)
@@ -206,8 +205,12 @@ func TestTailDispatch_CarriesEngineSpillThresholds(t *testing.T) {
 	if len(calls) == 0 {
 		t.Fatalf("the tail loop dispatched no statement within %s", tailFirstPollBudget)
 	}
+	// Every poll runs through the engine, which stamps no join threshold
+	// on a statement that holds no join.
+	want := wantSpillThresholds()
+	delete(want, chopt.SettingMaxBytesBeforeExternalJoin)
 	for i, call := range calls {
-		for name, value := range wantSpillThresholds() {
+		for name, value := range want {
 			if v, ok := call.settings[name].(int64); !ok || strconv.FormatInt(v, 10) != value {
 				t.Errorf("tail poll %d: %s = %v; want %s", i, name, call.settings[name], value)
 			}

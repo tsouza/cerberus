@@ -13,16 +13,9 @@ import (
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
-// TestLowerRangeAggregationAppliesUnwrapPostFilters pins the
-// `e.Left.Unwrap != nil && len(e.Left.Unwrap.PostFilters) > 0` guard at
-// the top of [lowerRangeAggregation]. A CONDITIONALS_NEGATION mutant
-// flips `> 0` to `<= 0`, so a non-empty PostFilters slice would skip
-// the branch entirely and the resulting plan would lack the
-// post-filter predicate.
-//
-// A query carrying a real post-filter (`| status > 100`) MUST surface
-// that predicate in the emitted SQL. The CONDITIONALS_NEGATION mutant
-// drops the post-filter; the SQL no longer carries the `status` key.
+// TestLowerRangeAggregationAppliesUnwrapPostFilters pins that a query
+// carrying an unwrap post-filter (`| status > 100`) filters on it in the
+// emitted SQL: the `status` key reaches the statement.
 func TestLowerRangeAggregationAppliesUnwrapPostFilters(t *testing.T) {
 	t.Parallel()
 
@@ -234,7 +227,7 @@ func TestLowerRangeAggregationMatrixShapeUnwrap(t *testing.T) {
 //
 // The fix strips the unwrap target via `MapWithoutKeys{...,
 // [unwrapIdent]}` against the parser-merged labels, which the row stage
-// defines as a column of its own (see [mergedLabelsColumn]). CH's
+// defines as a column of its own (see [rowLayers]). CH's
 // "Recursive lambda (UNSUPPORTED_METHOD)" error fires when the strip's
 // `mapFilter` source is itself a `mapApply`-bearing expression (e.g.
 // `logfmtMergeLabels`), so reading a column there is load-bearing — pin
@@ -373,23 +366,31 @@ func TestIsMatrixRangeWindowWalksNestedAggregation(t *testing.T) {
 		t.Errorf("bottomsOutAtMatrixRangeWindow(RangeWindow{OuterRange>0}) = false, want true — base case regressed")
 	}
 
-	// matrixBucketColumn must dispatch on plan depth: a bare RangeWindow
+	// matrixBucketExpr must dispatch on plan depth: a bare RangeWindow
 	// (or a value-shape Project/Filter over one) surfaces `anchor_ts`;
 	// once an Aggregate is in the stack the wrap Project re-aliases
 	// the bucket to `TimeUnix` and `anchor_ts` is no longer in scope.
-	if got := matrixBucketColumn(rw); got != "anchor_ts" {
-		t.Errorf("matrixBucketColumn(RangeWindow) = %q, want %q", got, "anchor_ts")
-	}
-	if got := matrixBucketColumn(agg); got != "TimeUnix" {
-		t.Errorf("matrixBucketColumn(Aggregate(RangeWindow)) = %q, want %q", got, "TimeUnix")
-	}
-	if got := matrixBucketColumn(proj); got != "TimeUnix" {
-		t.Errorf("matrixBucketColumn(Project(Aggregate(RangeWindow))) = %q, want %q", got, "TimeUnix")
+	// An offset RangeWindow's bucket is its TimestampColumn, the anchor
+	// re-anchored onto the request grid.
+	shifted := &chplan.RangeWindow{Func: "count_over_time", OuterRange: time.Hour, Offset: 5 * time.Minute, TimestampColumn: "Timestamp"}
+	for _, tc := range []struct {
+		name string
+		plan chplan.Node
+		want chplan.Expr
+	}{
+		{"RangeWindow", rw, &chplan.ColumnRef{Name: "anchor_ts"}},
+		{"Filter(RangeWindow offset)", &chplan.Filter{Input: shifted}, &chplan.ColumnRef{Name: "Timestamp"}},
+		{"Aggregate(RangeWindow)", agg, &chplan.ColumnRef{Name: "TimeUnix"}},
+		{"Project(Aggregate(RangeWindow))", proj, &chplan.ColumnRef{Name: "TimeUnix"}},
+	} {
+		if got := matrixBucketExpr(tc.plan); !got.Equal(tc.want) {
+			t.Errorf("matrixBucketExpr(%s) = %#v, want %#v", tc.name, got, tc.want)
+		}
 	}
 }
 
 // TestLowerVectorAggregationNestedMatrixBucketsOnTimeUnix pins the
-// downstream effect of [bottomsOutAtMatrixRangeWindow] + [matrixBucketColumn]:
+// downstream effect of [bottomsOutAtMatrixRangeWindow] + [matrixBucketExpr]:
 // when the outer aggregation lowers
 // `max(avg by (level) (avg_over_time(...)))` in range mode, the
 // emitted SQL MUST GROUP BY `TimeUnix` (not `anchor_ts`, which is no
@@ -532,12 +533,7 @@ func TestLowerRangeAggregationExtendsMatcherWindowByIntervalPlusOffset(t *testin
 // The fixture is `sum by (category) (count_over_time({app="api"}[5m]))`:
 // NO parser stage and NO unwrap, so the labels map is the bare
 // `ColumnRef(ResourceAttributes)`; the outer `by (category)` names a
-// non-top-level label, which carries execution past the first guard of
-// [mergedLabelsColumn] to the second. The guard mutants themselves die
-// in the direct [mergedLabelsColumn] tests
-// (parser_merge_materialise_mutation_test.go): on this fixture the
-// merged map and the raw column are the same column, so the emitted SQL
-// cannot tell them apart.
+// non-top-level label.
 func TestLowerRangeAggregationOuterByWithoutParserReadsRawColumn(t *testing.T) {
 	t.Parallel()
 
@@ -711,7 +707,7 @@ func TestLowerRangeAggregationUnwrapPostFilterPreservesStreamSelector(t *testing
 //	for _, label := range e.Grouping.Groups {
 //	    args = append(args,
 //	        &chplan.LitString{V: label},
-//	        levelAwareRangeGroupKey(label, s, newLevelValue),
+//	        levelAwareRangeGroupKey(label, row),
 //	    )
 //	}
 //
@@ -757,8 +753,7 @@ func TestRangeAggregationGroupByEmitsLabelKeyAndValuePairs(t *testing.T) {
 		t.Fatalf("fixture invalid: Grouping=%v Groups=%v", ra.Grouping, ra.Grouping)
 	}
 
-	got, err := rangeAggregationGroupBy(ra, s, &chplan.ColumnRef{Name: s.ResourceAttributesColumn},
-		func() chplan.Expr { return detectedLevelIdentityExpr(ra.Left.Left, detectedLevelExpr(s)) })
+	got, err := rangeAggregationGroupBy(ra, storedRowForTest(s), &chplan.ColumnRef{Name: s.ResourceAttributesColumn})
 	if err != nil {
 		t.Fatalf("rangeAggregationGroupBy: %v", err)
 	}
@@ -849,8 +844,7 @@ func TestRangeAggregationGroupByWithoutStripsFromIdentityBase(t *testing.T) {
 		Map:  &chplan.ColumnRef{Name: unwrapLabelsAlias},
 		Keys: []string{"latency"},
 	}
-	got, err := rangeAggregationGroupBy(ra, s, identityBase,
-		func() chplan.Expr { return detectedLevelIdentityExpr(ra.Left.Left, detectedLevelExpr(s)) })
+	got, err := rangeAggregationGroupBy(ra, storedRowForTest(s), identityBase)
 	if err != nil {
 		t.Fatalf("rangeAggregationGroupBy: %v", err)
 	}

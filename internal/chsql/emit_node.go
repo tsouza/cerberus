@@ -644,6 +644,15 @@ func conjunctionFrag(exprs []chplan.Expr) Frag {
 }
 
 func (e *emitter) emitProject(p *chplan.Project) error {
+	// A Project over a histogram quantile that only renames its outputs or
+	// adds constants is rendered in the quantile's own SELECT: one derived
+	// query fewer above the kernel, whose expression ClickHouse otherwise
+	// analyses and plans once more for the enclosing query.
+	if h, ok := p.Input.(*chplan.HistogramQuantile); ok {
+		if outputs, ok := hqProjectedOutputs(p, h); ok {
+			return e.emitHistogramQuantileOutputs(h, outputs)
+		}
+	}
 	// A select list names every column this Project reads, so it can read
 	// a fused row chain, whose columns are a superset of its Input's. Only
 	// a Project marked [chplan.Project.OneScopeRows] reads its Input fused.

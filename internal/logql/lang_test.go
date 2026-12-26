@@ -250,6 +250,43 @@ func TestProjectSamples_MatrixRangeWindowRefsAnchorTs(t *testing.T) {
 	}
 }
 
+// TestProjectSamples_OffsetMatrixRangeWindowStampsRequestStep pins the
+// TimeUnix slot of an un-aggregated `offset` range aggregation. The
+// emitter's `anchor_ts` is the shifted window end t − offset; Loki
+// reports the sample at the request step t, so the slot reads the
+// re-anchored `anchor_ts + offset` the emitter projects under the
+// window's TimestampColumn. Forwarding the bare `anchor_ts` stamped every sample `offset` early and
+// the step-grid clip then dropped the steps before the request start.
+func TestProjectSamples_OffsetMatrixRangeWindowStampsRequestStep(t *testing.T) {
+	t.Parallel()
+
+	s := schema.DefaultOTelLogs()
+	l := &logql.Lang{Schema: s}
+	const offset = 5 * time.Minute
+	plan := &chplan.RangeWindow{
+		Input:           &chplan.Scan{Table: s.LogsTable},
+		Func:            "count_over_time",
+		Range:           time.Minute,
+		Step:            time.Minute,
+		OuterRange:      time.Hour,
+		Offset:          offset,
+		Start:           time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		End:             time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC),
+		TimestampColumn: s.TimestampColumn,
+		ValueColumn:     "Value",
+		GroupBy:         []chplan.Expr{&chplan.ColumnRef{Name: s.ResourceAttributesColumn}},
+	}
+
+	proj, ok := mustProjectSamples(t, l, plan, engine.Meta{IsMetric: true}).(*chplan.Project)
+	if !ok {
+		t.Fatal("ProjectSamples did not return a *chplan.Project")
+	}
+	tsSlot := proj.Projections[2]
+	if want := (&chplan.ColumnRef{Name: s.TimestampColumn}); tsSlot.Alias != "TimeUnix" || !tsSlot.Expr.Equal(want) {
+		t.Errorf("ts slot: got %#v AS %s, want %#v AS TimeUnix", tsSlot.Expr, tsSlot.Alias, want)
+	}
+}
+
 // TestProjectSamples_VectorAggregateOverMatrixForwardsTimeUnix pins the
 // "vector aggregation over a matrix-shape RangeWindow" path against the
 // sibling regression: `sum(count_over_time({...}[5m]))` over query_range.
@@ -805,7 +842,6 @@ func TestProjectSamples_NoParserStage_KeepsBareResourceAttributes(t *testing.T) 
 		`{cluster="c1"}`,
 		`{cluster="c1"} |= "error"`,
 		`{cluster="c1"} | namespace="ns-0"`,
-		`{cluster="c1"} | pattern "<method> <path>"`,
 	} {
 		t.Run(q, func(t *testing.T) {
 			t.Parallel()
@@ -896,7 +932,7 @@ func TestProjectSamples_LogQueryWithDetectedLevelFilterTriggersWrap(t *testing.T
 
 // TestProjectSamples_DropDetectedLevelSkipsWrap pins the pipeline
 // shapes whose `| drop` / `| keep` stages remove detected_level from
-// EVERY row: [detectedLevelIdentityExpr] returns nil and the
+// EVERY row: [syntheticLabel.projected] returns nil and the
 // withDetectedLevel wrap must not run at all — the Attributes slot
 // stays the bare ResourceAttributes ColumnRef, matching
 // TestProjectSamples_NoParserStage_KeepsBareResourceAttributes's
@@ -950,9 +986,11 @@ func TestProjectSamples_DropDetectedLevelSkipsWrap(t *testing.T) {
 					"(the pipeline unconditionally drops detected_level, so the "+
 					"withDetectedLevel wrap must not run)", q, attrsSlot.Expr)
 			}
-			if ref.Name != s.ResourceAttributesColumn {
+			// The stage's own labels column: the projection reads it
+			// unwrapped.
+			if ref.Name != "_logql_labels_0" {
 				t.Errorf("attributes slot ColumnRef.Name for query %q: got %q, want %q",
-					q, ref.Name, s.ResourceAttributesColumn)
+					q, ref.Name, "_logql_labels_0")
 			}
 		})
 	}

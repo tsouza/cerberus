@@ -242,6 +242,16 @@ function metric(judgment, base, head, unit) {
   return `${unit(base)} → ${unit(head)} (${pct(judgment.change)} ±${(100 * judgment.threshold).toFixed(1)}%)`;
 }
 
+// planning renders each side's time per ClickHouse planning phase, named by
+// its ProfileEvent less the Query prefix and Microseconds suffix, or a dash
+// when either side has none (the server is older than 26.7).
+export function planning(base, head) {
+  if (!base.planning_us || !head.planning_us) return '—';
+  return Object.keys(head.planning_us)
+    .map((event) => `${event.replace(/^Query|Microseconds$/g, '')} ${ms(base.planning_us[event])} → ${ms(head.planning_us[event])}`)
+    .join(', ');
+}
+
 // againstRelease and againstMergeBase pick a shape's comparison with each
 // base: the release's is the shape's own top-level fields.
 export const againstRelease = (shape) => shape;
@@ -257,6 +267,7 @@ export function shapeRow(report, shape, pick = againstRelease) {
     report.clickhouse,
     `**${cmp.verdict}**${shape.unsteady ? ' (query log incomplete)' : ''}`,
     answered ? metric(cmp.cpu, cmp.base.cpu_us, shape.head.cpu_us, ms) : `${refusal(cmp.base)} → ${refusal(shape.head)}`,
+    answered ? planning(cmp.base, shape.head) : '—',
     answered ? metric(cmp.memory, cmp.base.peak_bytes, shape.head.peak_bytes, mib) : '—',
     answered ? `${cmp.base.read_rows} → ${shape.head.read_rows}` : '—',
     answered ? pct(cmp.wall_change) : '—',
@@ -264,8 +275,8 @@ export function shapeRow(report, shape, pick = againstRelease) {
 }
 
 const TABLE_HEADER =
-  '| Shape | ClickHouse | Verdict | CPU (base → head, change ± threshold) | Peak memory | Rows read | Wall |\n' +
-  '| --- | --- | --- | --- | --- | --- | --- |\n';
+  '| Shape | ClickHouse | Verdict | CPU (base → head, change ± threshold) | Planning by phase (not judged) | Peak memory | Rows read | Wall |\n' +
+  '| --- | --- | --- | --- | --- | --- | --- | --- |\n';
 
 // verdictCounts is how many shapes carry each verdict in the comparison pick
 // selects, per report.

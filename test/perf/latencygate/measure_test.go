@@ -1,6 +1,7 @@
 package latencygate
 
 import (
+	"maps"
 	"net/http"
 	"slices"
 	"testing"
@@ -156,5 +157,25 @@ func TestWallChange_IsTheMedianPairedRatio(t *testing.T) {
 	head := []run{at(110 * time.Millisecond), at(150 * time.Millisecond), at(90 * time.Millisecond)}
 	if got := wallChange(base, head); got < 0.099 || got > 0.101 {
 		t.Errorf("wall change %v, want the median ratio 1.1 minus one", got)
+	}
+}
+
+// TestSummarise_PlanningPhases pins that each phase is the runs' median under
+// its own name, and that a server recording none reports none, not zeros.
+func TestSummarise_PlanningPhases(t *testing.T) {
+	got := summarise([]run{
+		{status: http.StatusOK, planningMicros: []float64{1, 10, 100, 1000}},
+		{status: http.StatusOK, planningMicros: []float64{3, 30, 300, 3000}},
+		{status: http.StatusOK, planningMicros: []float64{2, 20, 200, 2000}},
+	}).PlanningMicros
+	want := map[string]float64{
+		"QueryParseMicroseconds": 2, "QueryAnalysisMicroseconds": 20,
+		"QueryPlanBuildMicroseconds": 200, "QueryPipelineBuildMicroseconds": 2000,
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("phases %v, want %v", got, want)
+	}
+	if got := summarise([]run{{status: http.StatusOK, planningMicros: []float64{0, 0, 0, 0}}}).PlanningMicros; got != nil {
+		t.Errorf("phases %v on a server that records none, want nil", got)
 	}
 }

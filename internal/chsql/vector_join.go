@@ -782,7 +782,9 @@ func guardedMatchPredicateFrag(m chplan.VectorMatch, attrsCol, tsCol string, ste
 //
 //	throwIf(<other>._join_n + throwIf(<one>._join_n > 1, '<ManyToManyMatchMessage>') > 1, '<other side's message>') = 0
 //
-// and otherwise only the counting side can exceed one:
+// naming ManyToManyMatchLeftMessage instead when the "one" side is the left
+// operand. Where no side pairs duplicates, only the counting side can exceed
+// one:
 //
 //	throwIf(greatest(L._join_n, R._join_n) > 1, '<other side's message>') = 0
 //
@@ -815,11 +817,11 @@ func duplicateSeriesGuardFrag(leftGuard, rightGuard joinGuardRole, card chplan.V
 	if !pairsDuplicates(leftGuard, rightGuard) {
 		return seriesCountGuardFrag(Call("greatest", qualColFrag("L", joinSeriesCountAlias), qualColFrag("R", joinSeriesCountAlias)), other)
 	}
-	oneSide, otherSide := "R", "L"
+	oneSide, otherSide, oneMessage := "R", "L", chplan.ManyToManyMatchMessage
 	if leftGuard == guardOne {
-		oneSide, otherSide = "L", "R"
+		oneSide, otherSide, oneMessage = "L", "R", chplan.ManyToManyMatchLeftMessage
 	}
-	oneCheck := seriesCountCheckFrag(qualColFrag(oneSide, joinSeriesCountAlias), chplan.ManyToManyMatchMessage)
+	oneCheck := seriesCountCheckFrag(qualColFrag(oneSide, joinSeriesCountAlias), oneMessage)
 	return seriesCountGuardFrag(Add(qualColFrag(otherSide, joinSeriesCountAlias), oneCheck), other)
 }
 

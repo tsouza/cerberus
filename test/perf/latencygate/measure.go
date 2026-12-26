@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/tsouza/cerberus/test/perf/nightly"
 )
 
 // The measurement: every shape is run in gateWarmup + gatePairs adjacent
@@ -85,6 +87,9 @@ type run struct {
 	peakBytes  float64
 	readRows   float64
 	readBytes  float64
+	// planningMicros is the statements' time in each of
+	// nightly.PlanningPhases, in that order.
+	planningMicros []float64
 }
 
 // refused reports whether the build answered with anything but success; a
@@ -188,7 +193,29 @@ func summarise(runs []run) Side {
 	s.ReadRows = median(field(runs, func(r run) float64 { return r.readRows }))
 	s.ReadBytes = median(field(runs, func(r run) float64 { return r.readBytes }))
 	s.WallMillis = median(field(runs, func(r run) float64 { return float64(r.wall().Microseconds()) / 1e3 }))
+	s.PlanningMicros = planningPhases(runs)
 	return s
+}
+
+// planningPhases is the runs' median time in each planning phase, or nil
+// when the server recorded none: ClickHouse has the phases' ProfileEvents
+// from 26.7 on.
+func planningPhases(runs []run) map[string]float64 {
+	phases := make(map[string]float64, len(nightly.PlanningPhases))
+	recorded := false
+	for i, phase := range nightly.PlanningPhases {
+		phases[phase] = median(field(runs, func(r run) float64 {
+			if len(r.planningMicros) == 0 {
+				return 0
+			}
+			return r.planningMicros[i]
+		}))
+		recorded = recorded || phases[phase] > 0
+	}
+	if !recorded {
+		return nil
+	}
+	return phases
 }
 
 // compare is the head's runs against one base's, warm-up included. When

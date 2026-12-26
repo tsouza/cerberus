@@ -13,8 +13,7 @@
         "callers": [
           "applyUnwrapPostFilters",
           "labelFiltererLower",
-          "lowerStage",
-          "pipelineStageLabels"
+          "lowerStage"
         ]
       }
     }

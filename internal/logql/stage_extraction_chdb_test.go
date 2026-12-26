@@ -126,7 +126,7 @@ var stageRegistry = []stageEntry{
 		name:  "logfmtMergeLabels",
 		query: `| logfmt`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return logfmtMergeLabels(prev, s), nil
+			return logfmtMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}), nil
 		},
 		want: map[string]map[string]string{
 			// logfmt reads `key=value` pairs and nothing else. A JSON
@@ -137,7 +137,8 @@ var stageRegistry = []stageEntry{
 			"plain text": stageLabels(nil),
 			"logfmt with a duplicate key": stageLabels(map[string]string{
 				"level": "error", "msg": "hi there",
-				// Last write wins, as upstream's per-pair assignment does.
+				// The last value stands here; upstream keeps the first
+				// non-empty one (#5025).
 				"dup": "2",
 			}),
 			"packed entry colliding with a stream label":   stageLabels(nil),
@@ -152,7 +153,7 @@ var stageRegistry = []stageEntry{
 		name:  "jsonBareMergeLabels",
 		query: `| json`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return jsonBareMergeLabels(prev, s), nil
+			return jsonBareMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}), nil
 		},
 		want: map[string]map[string]string{
 			"empty":                       stageLabels(nil),
@@ -166,9 +167,11 @@ var stageRegistry = []stageEntry{
 			}),
 			"nested object colliding with a flat key": stageLabels(map[string]string{
 				// `user.id` flattens to `user_id`; `a.b` flattens onto
-				// the same name as the top-level `a_b`, which is stated
-				// later in the document and therefore wins.
-				"user_id": "42", "a_b": "top",
+				// the same name as the top-level `a_b`, and is stated
+				// first in the document, so it is the value kept:
+				// upstream's parser hints record the label when it is
+				// first set, and the parser skips a key already recorded.
+				"user_id": "42", "a_b": "nested",
 			}),
 			"keys needing sanitisation, non-string values": stageLabels(map[string]string{
 				"pod_name": "p1", "_9lives": "cat",
@@ -176,7 +179,7 @@ var stageRegistry = []stageEntry{
 				// contributes nothing.
 				"count": "42",
 			}),
-			"duplicate keys":                   stageLabels(map[string]string{"a": "2"}),
+			"duplicate keys":                   stageLabels(map[string]string{"a": "1"}),
 			"object-shaped but malformed":      stageLabels(nil),
 			"valid JSON that is not an object": stageLabels(nil),
 		},
@@ -185,7 +188,7 @@ var stageRegistry = []stageEntry{
 		name:  "unpackMergeLabels",
 		query: `| unpack`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return unpackMergeLabels(prev, s), nil
+			return unpackMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}), nil
 		},
 		want: map[string]map[string]string{
 			// An empty line is not an error — upstream returns it
@@ -220,7 +223,7 @@ var stageRegistry = []stageEntry{
 		name:  "jsonExpressionMergeLabels",
 		query: `| json uid="user.id", ab="a.b"`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return jsonExpressionMergeLabels(prev, s, jsonExtractionExprs)
+			return jsonExpressionMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}, jsonExtractionExprs)
 		},
 		want: map[string]map[string]string{
 			"empty":                       stageLabels(jsonExpressionMisses),
@@ -242,7 +245,7 @@ var stageRegistry = []stageEntry{
 		name:  "logfmtExpressionMergeLabels",
 		query: `| logfmt lvl="level", dup="dup"`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return logfmtExpressionMergeLabels(prev, s, logfmtExtractionExprs)
+			return logfmtExpressionMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}, logfmtExtractionExprs)
 		},
 		want: map[string]map[string]string{
 			"empty":      stageLabels(logfmtExpressionMisses),
@@ -264,7 +267,7 @@ var stageRegistry = []stageEntry{
 		name:  "regexpMergeLabels",
 		query: `| regexp "` + stageRegexpPattern + `"`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return regexpMergeLabels(prev, s, stageRegexpPattern)
+			return regexpMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}, stageRegexpPattern)
 		},
 		want: map[string]map[string]string{
 			"empty":      stageLabels(regexpMisses),
@@ -423,8 +426,8 @@ func runStageExtraction(t *testing.T, db *sql.DB, labels chplan.Expr) []map[stri
 //
 // A CH Map retains duplicate entries: a stage whose extraction lets a
 // repeated source key through produces a Map of length 3 for two labels,
-// and every lookup against it resolves to the FIRST of the pair while
-// upstream resolves to the last. Decoding straight into a Go map would
+// and a lookup against it resolves to the FIRST of the pair while every
+// other consumer sees both. Decoding straight into a Go map would
 // silently keep whichever came last and hide exactly that bug, so the
 // decode walks the token stream instead.
 func decodeLabelMap(encoded string) (map[string]string, error) {
@@ -452,7 +455,7 @@ func decodeLabelMap(encoded string) (map[string]string, error) {
 		}
 		if _, dup := out[key]; dup {
 			return nil, fmt.Errorf("label map %q carries %q twice: a lookup against it resolves to the "+
-				"FIRST entry, where upstream's assignment leaves the LAST standing", encoded, key)
+				"FIRST entry, where upstream's stage sets the label once", encoded, key)
 		}
 		out[key] = value
 	}

@@ -13,7 +13,7 @@
 //
 // This file drives the identical scenario — five rows sharing one poll
 // window, a tail opened with limit=2 so the first poll's batch is
-// truncated — through the real handler, real buildTailSQL, and a real
+// truncated — through the real handler, real query path, and a real
 // chDB-backed Querier. Because production's per-tick query is fully
 // parameterised (?-placeholders via chsql, not the inlined literals the
 // stub's regex has to reverse-engineer), no cursorAwareQuerier-style
@@ -47,16 +47,20 @@ import (
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
-// tailOverflowLogsDDL is the minimal otel_logs projection buildTailSQL
-// touches: Timestamp (poll-window bound + ORDER BY), Body (the line),
-// and ResourceAttributes (the `{job="api"}` stream-selector target).
-// Engine = Memory: the tail poll is a straight SELECT ... WHERE
-// Timestamp BETWEEN ... ORDER BY Timestamp LIMIT n, no MergeTree
-// features involved.
+// tailOverflowLogsDDL is the otel_logs layout the tail query reads: the
+// log query path's columns — Timestamp (poll-window bound + ORDER BY),
+// Body (the line), ResourceAttributes (the `{job="api"}` stream-selector
+// target), and the severity and structured-metadata columns the synthesized
+// detected_level reads. Engine = Memory: the tail poll is a straight
+// SELECT ... WHERE Timestamp in the window ORDER BY Timestamp LIMIT n, no
+// MergeTree features involved.
 const tailOverflowLogsDDL = `CREATE TABLE otel_logs (
     Timestamp DateTime64(9),
     Body String,
-    ResourceAttributes Map(String, String)
+    SeverityText LowCardinality(String) DEFAULT '',
+    SeverityNumber UInt8 DEFAULT 0,
+    ResourceAttributes Map(String, String),
+    LogAttributes Map(String, String)
 ) ENGINE = Memory;`
 
 // TestTail_ChDB_OverflowRowsNotDropped is the chDB-backed sibling of

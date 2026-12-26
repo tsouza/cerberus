@@ -56,6 +56,13 @@ type rowLayers struct {
 	// scan's scope; seal marks the Project that reads them.
 	atScan []chplan.Node
 	scopes int
+	// keyPresence is set once a stage that checks a key's presence to
+	// define its own line or maps is on the stack ([checksKeyPresence]):
+	// the stack's values then read presence from the table maps' keys
+	// subcolumns ([valuesPresenceFromKeys]). The subcolumn is read beside
+	// the key's value, so on a map of one or two keys it costs more bytes
+	// than the map; without such a stage each check reads the map.
+	keyPresence bool
 }
 
 // newRowLayers starts a per-row stage over node, the lowered stream
@@ -64,9 +71,14 @@ func newRowLayers(node chplan.Node) *rowLayers {
 	return &rowLayers{node: node}
 }
 
-// filter AND-folds pred onto the current row. A nil pred is a no-op.
+// filter AND-folds pred onto the current row. A nil pred is a no-op, and so
+// is one decided true at plan time: as a condition of its own it would take
+// the place of the ones ClickHouse moves to PREWHERE.
 func (r *rowLayers) filter(pred chplan.Expr) {
 	if pred == nil {
+		return
+	}
+	if settled, ok := pred.(*chplan.LitBool); ok && settled.V {
 		return
 	}
 	r.node = andFilter(r.node, pred)
@@ -151,28 +163,27 @@ func (r *rowLayers) sealLayers(consumer *chplan.Project, carry []string) {
 				addColumnsRead(needed, key.Expr)
 			}
 		case *chplan.Project:
-			if slices.Contains(r.passes, child) {
+			switch {
+			case slices.Contains(r.passes, child):
 				carried = sortedNames(carried[:0], needed)
 				n.Projections = make([]chplan.Projection, 0, len(carried))
 				for _, name := range carried {
 					n.Projections = append(n.Projections, chplan.Projection{Expr: &chplan.ColumnRef{Name: name}})
 				}
-				parent = child
-				continue
-			}
-			value := n.Projections[0]
-			if !needed[value.Alias] {
+			case !needed[n.Projections[0].Alias]:
 				setInputOf(parent, n.Input)
 				continue
+			default:
+				value := n.Projections[0]
+				delete(needed, value.Alias)
+				carried = sortedNames(carried[:0], needed)
+				projections := make([]chplan.Projection, 0, len(carried)+1)
+				for _, name := range carried {
+					projections = append(projections, chplan.Projection{Expr: &chplan.ColumnRef{Name: name}})
+				}
+				n.Projections = append(projections, value)
+				addColumnsRead(needed, value.Expr)
 			}
-			delete(needed, value.Alias)
-			carried = sortedNames(carried[:0], needed)
-			projections := make([]chplan.Projection, 0, len(carried)+1)
-			for _, name := range carried {
-				projections = append(projections, chplan.Projection{Expr: &chplan.ColumnRef{Name: name}})
-			}
-			n.Projections = append(projections, value)
-			addColumnsRead(needed, value.Expr)
 		}
 		parent = child
 	}
@@ -192,7 +203,10 @@ func sortedNames(dst []string, set map[string]bool) []string {
 // limit wraps nothing. It must be called before [rowLayers.seal], on a
 // stack whose layers still hold their value alone.
 //
-// A layer stays below the limit when a filter reads it, directly or
+// A filter that reads one key of a map a stage defines reads what the stage
+// computes for that key ([rowLayers.resolveFilterKeys]), so the map itself
+// is computed only for the rows returned. A layer stays below the limit when
+// a filter reads it, directly or
 // through another layer that stays; every other layer moves above it, in
 // its original order, so a value only the consumer reads is computed for
 // the rows the limit lets through and not for every row the filters keep.
@@ -205,7 +219,11 @@ func sortedNames(dst []string, set map[string]bool) []string {
 //
 // A filter conjunct that reads no layer is folded into the stream scan's
 // own filter when [foldScanConjuncts] finds it reads no column for more
-// rows there; any other keeps its place in the pipeline's order. The
+// rows there; any other keeps its place in the pipeline's order. A
+// value that stays below the limit of a stack with keyPresence set reads
+// the presence of a constant key of a table map from the map's keys
+// subcolumn, unless a filter or a value there reads the map as a whole
+// ([valuesPresenceFromKeys]). The
 // layers are pure per-row values, so where an AND of predicates over the
 // same row runs does not change which rows survive, only which columns
 // ClickHouse reads for them.
@@ -217,6 +235,7 @@ func (r *rowLayers) hoist(maps []string, order *chplan.OrderBy, limit *chplan.Li
 		base = inputOf(base)
 	}
 	slices.Reverse(items)
+	resolved := r.resolveFilterKeys(items, r.values(maps).defs)
 
 	needed := map[string]bool{}
 	stays := map[*chplan.Project]bool{}
@@ -232,6 +251,14 @@ func (r *rowLayers) hoist(maps []string, order *chplan.OrderBy, limit *chplan.Li
 		}
 	}
 
+	below := slices.DeleteFunc(slices.Clone(items), func(n chplan.Node) bool {
+		p, isLayer := n.(*chplan.Project)
+		return isLayer && !stays[p]
+	})
+	if r.keyPresence {
+		valuesPresenceFromKeys(base, below, maps, nil, resolved)
+	}
+
 	base, kept := foldScanConjuncts(base, items, r.values(maps))
 	node := base
 	var above []*chplan.Project
@@ -244,15 +271,15 @@ func (r *rowLayers) hoist(maps []string, order *chplan.OrderBy, limit *chplan.Li
 		case *chplan.Project:
 			if !stays[n] {
 				above = append(above, n)
-				continue
-			}
-			n.Input = node
-			node = n
-			if limit != nil && slices.Contains(r.wide, n) {
-				again := chplan.CloneNode(&chplan.Project{Projections: n.Projections}).(*chplan.Project)
-				r.layers = append(r.layers, again)
-				r.wide = append(r.wide, again)
-				above = append(above, again)
+			} else {
+				n.Input = node
+				node = n
+				if limit != nil && slices.Contains(r.wide, n) {
+					again := chplan.CloneNode(&chplan.Project{Projections: n.Projections}).(*chplan.Project)
+					r.layers = append(r.layers, again)
+					r.wide = append(r.wide, again)
+					above = append(above, again)
+				}
 			}
 		}
 	}
@@ -346,24 +373,31 @@ func (v layerValues) reads(expr chplan.Expr) bool {
 	return chplan.ReadsAnyColumn(expr, v.defs)
 }
 
-// tableRead is one read of a table column: the whole column, or the value
+// tableRead is one read of a table column: the whole column, the value
 // of one constant key of a map column, which ClickHouse can read apart from
 // the rest of the map (a JSON-typed attribute's subcolumn, a bucketed map's
-// bucket).
+// bucket), or a map column's keys subcolumn, which a key's presence reads
+// through [chplan.FnMapKeysContain].
 type tableRead struct {
 	column string
 	key    string
 	keyed  bool
+	keys   bool
+}
+
+// whole reports whether t reads its column whole.
+func (t tableRead) whole() bool {
+	return !t.keyed && !t.keys
 }
 
 // tableReads is a set of table reads.
 type tableReads map[tableRead]bool
 
 // covers reports whether t already reads everything in reads: each read is
-// in t, or is a key of a column t reads whole.
+// in t, or is a key or the keys of a column t reads whole.
 func (t tableReads) covers(reads tableReads) bool {
 	for read := range reads {
-		if !t[read] && (!read.keyed || !t[tableRead{column: read.column}]) {
+		if !t[read] && (read.whole() || !t[tableRead{column: read.column}]) {
 			return false
 		}
 	}
@@ -399,8 +433,8 @@ func (v layerValues) addTableReads(set tableReads, expr chplan.Expr) {
 	for pending := []chplan.Expr{expr}; len(pending) > 0; {
 		e := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
-		forEachMapRead(e, v.maps, func(name, key string, keyed bool) {
-			set[tableRead{column: name, key: key, keyed: keyed}] = true
+		forEachMapRead(e, v.maps, func(read tableRead) {
+			set[read] = true
 		})
 		read := map[string]bool{}
 		addColumnsRead(read, e)
@@ -471,25 +505,21 @@ func setInputOf(n, input chplan.Node) {
 }
 
 // owns reports whether p is one of the stack's layers.
-func (r *rowLayers) owns(n chplan.Node) bool {
-	p, ok := n.(*chplan.Project)
-	return ok && slices.Contains(r.layers, p)
+func (r *rowLayers) owns(p *chplan.Project) bool {
+	return slices.Contains(r.layers, p)
 }
 
 // built reports whether n is a layer or a filter sitting on one — a node
 // the stack produced, as opposed to the stream scan and its filter below
 // the first layer.
 func (r *rowLayers) built(n chplan.Node) bool {
-	for {
-		switch v := n.(type) {
-		case *chplan.Filter:
-			n = v.Input
-			continue
-		case *chplan.Project:
-			return r.owns(v)
-		}
-		return false
+	switch v := n.(type) {
+	case *chplan.Filter:
+		return r.built(v.Input)
+	case *chplan.Project:
+		return r.owns(v)
 	}
+	return false
 }
 
 // addColumnsRead records into set every column name expr reads.

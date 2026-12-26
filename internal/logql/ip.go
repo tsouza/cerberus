@@ -3,7 +3,6 @@ package logql
 import (
 	"fmt"
 	"net/netip"
-	"regexp"
 
 	"go4.org/netipx"
 
@@ -100,49 +99,6 @@ const (
 	ipv6CandidateRegex = "[0-9a-fA-F:.]+"
 )
 
-var (
-	ipv4CandidateRe = regexp.MustCompile(ipv4CandidateRegex)
-	ipv6CandidateRe = regexp.MustCompile(ipv6CandidateRegex)
-)
-
-// MatchesIPPattern reports whether subject — typically a label value —
-// contains an IP-shaped substring inside pattern's match set. It is
-// the Go-native counterpart to [ipSubjectMatchExpr]'s SQL rendering,
-// for label filters that can't be resolved by SQL: a `| addr =
-// ip("...")` filter following a `| unpack` / `| pattern` stage (see
-// internal/api/loki/post_process.go's newLabelFilterStep and
-// internal/logql/lower.go's dynamicLabels gate), whose subject label
-// only exists once that stage's Go-side extraction has run. Candidate
-// extraction and containment testing mirror the SQL rendering's
-// documented semantics (see the package doc comment above): a
-// candidate is a maximal run over the pattern-family's charset, parsed
-// with netip.ParseAddr and tested for containment in [Lo, Hi]. An
-// invalid pattern returns the same error [parseIPPattern] would.
-func MatchesIPPattern(subject, pattern string) (bool, error) {
-	r, err := parseIPPattern(pattern)
-	if err != nil {
-		return false, err
-	}
-	re := ipv4CandidateRe
-	if r.V6 {
-		re = ipv6CandidateRe
-	}
-	for _, cand := range re.FindAllString(subject, -1) {
-		// The interval test IS the family check, and the
-		// unparseable-candidate check too: netip.Addr.Compare orders by
-		// BitLen() first, so a candidate netip.ParseAddr rejected (the zero
-		// Addr, BitLen 0) and one of the other family (32 against 128, or
-		// 128 against 32) both fall strictly outside r's well-formed
-		// [Lo, Hi]. TestMatchesIPPattern_IntervalTestIsTheFamilyCheck pins
-		// both legs.
-		addr, _ := netip.ParseAddr(cand)
-		if addr.Compare(r.Lo) >= 0 && addr.Compare(r.Hi) <= 0 {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
 // ipSubjectMatchExpr renders the "subject contains an IP inside the
 // pattern's match set" predicate over an arbitrary string expression.
 func ipSubjectMatchExpr(subject chplan.Expr, r ipPatternRange) chplan.Expr {
@@ -234,7 +190,7 @@ func ipLineFilterExpr(lf *syntax.LineFilter, body chplan.Expr) (chplan.Expr, err
 // The grammar only produces the two equality types for ip() label
 // filters, and an invalid pattern is rejected like the line filter
 // (reference parks it in IPLabelFilter.patError → 400 at stage-build).
-func ipLabelFilterExpr(f *syntax.IPLabelFilter, labelsExpr chplan.Expr) (chplan.Expr, error) {
+func ipLabelFilterExpr(f *syntax.IPLabelFilter, row pipelineRow) (chplan.Expr, error) {
 	switch f.Ty {
 	case syntax.LabelFilterEqual, syntax.LabelFilterNotEqual:
 	default:
@@ -245,28 +201,16 @@ func ipLabelFilterExpr(f *syntax.IPLabelFilter, labelsExpr chplan.Expr) (chplan.
 		return nil, err
 	}
 
-	scan := ipSubjectMatchExpr(&chplan.MapAccess{
-		Map: labelsExpr,
-		Key: &chplan.LitString{V: f.Label},
-	}, r)
-	if f.Ty == syntax.LabelFilterNotEqual {
-		scan = notExpr(scan)
+	hasErr := fnCall(chplan.FnMapContainsKey, row.labels, &chplan.LitString{V: syntax.ErrorLabel})
+	if f.Ty == syntax.LabelFilterEqual {
+		// An absent label reads as the empty string, which holds no address.
+		return fnCall(chplan.FnMultiIf, hasErr, &chplan.LitBool{V: true}, ipSubjectMatchExpr(row.labelValue(f.Label), r)), nil
 	}
-
-	hasErr := &chplan.FuncCall{
-		Fn:   chplan.FnMapContainsKey,
-		Args: []chplan.Expr{labelsExpr, &chplan.LitString{V: syntax.ErrorLabel}},
+	// One arm for each place the label can be: ClickHouse computes the labels
+	// a parser extracts again for every read of them inside a condition.
+	arms := []chplan.Expr{hasErr, &chplan.LitBool{V: true}}
+	for _, read := range row.labelReads(f.Label) {
+		arms = append(arms, read.present, notExpr(ipSubjectMatchExpr(read.value, r)))
 	}
-	exists := &chplan.FuncCall{
-		Fn:   chplan.FnMapContainsKey,
-		Args: []chplan.Expr{labelsExpr, &chplan.LitString{V: f.Label}},
-	}
-	return &chplan.FuncCall{
-		Fn: chplan.FnMultiIf,
-		Args: []chplan.Expr{
-			hasErr, &chplan.LitBool{V: true},
-			notExpr(exists), &chplan.LitBool{V: false},
-			scan,
-		},
-	}, nil
+	return fnCall(chplan.FnMultiIf, append(arms, &chplan.LitBool{V: false})...), nil
 }

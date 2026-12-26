@@ -20,19 +20,9 @@ import (
 // the wrap must be purely additive, changing no existing node), or leaves
 // the plan byte-identical to the LogLineLimit==0 case.
 //
-// The unsafe cases (a `| pattern` stage followed by a `__error__` /
-// `__error_details__` label filter) are the ONLY shapes gated off — see
-// internal/logql/lower.go's pipelineCanDropRowsInGo doc comment for why:
-// internal/api/loki/post_process.go's newLabelFilterStep is the one
-// lineTransform step that can still drop a row in Go, and it only runs
-// for exactly that gate. Every other stage kind this package supports
-// (line filters, ordinary label filters, every parser family — json,
-// logfmt, regexp, unpack, and pattern itself absent a downstream
-// error-family filter — line_format, decolorize, label_format, drop,
-// keep) either lowers to a real SQL predicate or is a post-fetch
-// transform that never drops a row, so pushing a SQL LIMIT on top of the
-// unchanged Filter is result-identical to today's decode-everything-then-
-// Go-clamp path.
+// Every stage runs in the SQL, so the emitted Filter computes exactly the
+// surviving row set for every pipeline shape: pushing a SQL LIMIT on top
+// is result-identical to decoding every row and clamping in Go.
 func TestLogLineLimitPushdown_ShapeAndGating(t *testing.T) {
 	s := schema.DefaultOTelLogs()
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -41,64 +31,39 @@ func TestLogLineLimitPushdown_ShapeAndGating(t *testing.T) {
 	const pushLimit = 50
 
 	cases := []struct {
-		name       string
-		query      string
-		wantPushed bool
+		name  string
+		query string
 	}{
-		{name: "bare stream selector", query: `{app="x"}`, wantPushed: true},
-		{name: "line filter |=", query: `{app="x"} |= "boom"`, wantPushed: true},
-		{name: "line filter !~", query: `{app="x"} !~ "boom.*"`, wantPushed: true},
-		{name: "ordinary label filter (pre-parser)", query: `{app="x"} | level="error"`, wantPushed: true},
-		{name: "bare json + label filter on extracted key", query: `{app="x"} | json | status="500"`, wantPushed: true},
-		{name: "typed json + label filter", query: `{app="x"} | json code="response.code" | code="500"`, wantPushed: true},
-		{name: "bare logfmt + label filter", query: `{app="x"} | logfmt | level="error"`, wantPushed: true},
-		{name: "regexp parser + label filter", query: `{app="x"} | regexp "(?P<lvl>[a-z]+)" | lvl="error"`, wantPushed: true},
-		{name: "unpack + ordinary label filter", query: `{app="x"} | unpack | level="error"`, wantPushed: true},
-		{name: "line_format post-fetch stage", query: `{app="x"} | line_format "{{.msg}}"`, wantPushed: true},
-		{name: "decolorize post-fetch stage", query: `{app="x"} | decolorize`, wantPushed: true},
-		{name: "label_format post-fetch stage", query: `{app="x"} | label_format renamed=level`, wantPushed: true},
-		{name: "drop labels post-fetch stage", query: `{app="x"} | drop level`, wantPushed: true},
-		{name: "keep labels post-fetch stage", query: `{app="x"} | keep app`, wantPushed: true},
+		{name: "bare stream selector", query: `{app="x"}`},
+		{name: "line filter |=", query: `{app="x"} |= "boom"`},
+		{name: "line filter !~", query: `{app="x"} !~ "boom.*"`},
+		{name: "ordinary label filter (pre-parser)", query: `{app="x"} | level="error"`},
+		{name: "bare json + label filter on extracted key", query: `{app="x"} | json | status="500"`},
+		{name: "typed json + label filter", query: `{app="x"} | json code="response.code" | code="500"`},
+		{name: "bare logfmt + label filter", query: `{app="x"} | logfmt | level="error"`},
+		{name: "regexp parser + label filter", query: `{app="x"} | regexp "(?P<lvl>[a-z]+)" | lvl="error"`},
+		{name: "unpack + ordinary label filter", query: `{app="x"} | unpack | level="error"`},
+		{name: "line_format stage", query: `{app="x"} | line_format "{{.msg}}"`},
+		{name: "decolorize stage", query: `{app="x"} | decolorize`},
+		{name: "label_format stage", query: `{app="x"} | label_format renamed=level`},
+		{name: "drop labels stage", query: `{app="x"} | drop level`},
+		{name: "keep labels stage", query: `{app="x"} | keep app`},
 		{
-			name:       "pattern alone, no downstream error filter",
-			query:      `{app="x"} | pattern "<lvl> <_>"`,
-			wantPushed: true,
+			name:  "pattern alone, no downstream error filter",
+			query: `{app="x"} | pattern "<lvl> <_>"`,
 		},
 		{
-			name:       "pattern + ordinary label filter downstream",
-			query:      `{app="x"} | pattern "<lvl> <_>" | lvl="error"`,
-			wantPushed: true,
+			name:  "pattern + ordinary label filter downstream",
+			query: `{app="x"} | pattern "<lvl> <_>" | lvl="error"`,
 		},
 		{
-			name:       "unpack + __error__ filter (unpack's __error__ IS SQL-lowered, not Go-only)",
-			query:      `{app="x"} | unpack | __error__=""`,
-			wantPushed: true,
+			name:  "unpack + __error__ filter (unpack's __error__ IS SQL-lowered, not Go-only)",
+			query: `{app="x"} | unpack | __error__=""`,
 		},
 
-		// The one unsafe shape: pattern's own extraction runs entirely in Go
-		// (see internal/logql/lower.go's IsDynamicLabelStage — only `| pattern`
-		// sets dynamicLabels), so a downstream __error__/__error_details__
-		// filter is evaluated ONLY in Go
-		// (internal/api/loki/post_process.go's newLabelFilterStep) — the SQL
-		// Filter never encodes it, so pushing a SQL LIMIT ahead of that Go
-		// filter could truncate away rows the filter would have kept while
-		// admitting rows it would have dropped. See
-		// internal/api/loki/limit_pushdown_chdb_test.go for the concrete
-		// wrong-result counterexample.
 		{
-			name:       "pattern + __error__ filter downstream: UNSAFE, not pushed",
-			query:      `{app="x"} | pattern "<lvl> <_>" | __error__=""`,
-			wantPushed: false,
-		},
-		{
-			name:       "pattern + __error_details__ filter downstream: UNSAFE, not pushed",
-			query:      `{app="x"} | pattern "<lvl> <_>" | __error_details__=""`,
-			wantPushed: false,
-		},
-		{
-			name:       "pattern + error filter buried in an AND: UNSAFE, not pushed",
-			query:      `{app="x"} | pattern "<lvl> <_>" | lvl="error" and __error__=""`,
-			wantPushed: false,
+			name:  "pattern + __error__ filter downstream",
+			query: `{app="x"} | pattern "<lvl> <_>" | __error__=""`,
 		},
 	}
 
@@ -120,13 +85,6 @@ func TestLogLineLimitPushdown_ShapeAndGating(t *testing.T) {
 			})
 			if err != nil {
 				t.Fatalf("LowerAtRangeOpts (with limit): %v", err)
-			}
-
-			if !tc.wantPushed {
-				if !pushedPlan.Equal(basePlan) {
-					t.Fatalf("shape %q: expected LogLineLimit to be a no-op (unsafe shape), but the plan changed:\nbase:   %#v\npushed: %#v", tc.name, basePlan, pushedPlan)
-				}
-				return
 			}
 
 			lim := logLineLimitOf(pushedPlan)

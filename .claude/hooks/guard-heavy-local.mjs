@@ -93,6 +93,7 @@ const RECIPE_FALLBACK = [
   'migration-golden', 'update-cardinality-baseline', 'update-golden',
   'update-metadata-query-size-baseline', 'update-nightly-perf-baseline',
   'update-parity-enrolment-baseline', 'update-parity-ledgers', 'update-perf-smoke-baseline',
+  'update-planning-baseline',
   'update-scale-wall-baseline', 'update-solver-decision-baseline',
 ];
 

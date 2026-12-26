@@ -28,8 +28,8 @@ const hqClassStep = time.Minute
 // row-dependent branch chain it replaces, which #4518 measured at several
 // times the factor's peak memory.
 const (
-	hqClassBranchGuard = "if(length(`BucketCounts`) = 0, nan, if(`_cerb_hqc_observations` = 0, nan, "
-	hqClassFactorGuard = " * if(`_cerb_hqc_observations` = 0, nan, 1)"
+	hqClassBranchGuard = "= 0, nan, if(`_cerb_hqc_cum`[length(`_cerb_hqc_cum`)] = 0, nan, "
+	hqClassFactorGuard = " * if(`_cerb_hqc_cum`[length(`_cerb_hqc_cum`)] = 0, nan, 1)"
 )
 
 // hqClassOutputBoundary is the singleton ARRAY JOIN over the quantile's answer

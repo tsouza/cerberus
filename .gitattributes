@@ -143,6 +143,12 @@ test/perf/perf-smoke-baseline.json           -merge
 #   genuinely intended.
 test/perf/nightly-baseline.json              -merge
 
+# Regenerate: `just update-planning-baseline <rounds.json>...` over the
+#   native-dashboard-planning-* artifacts of strict-scan runs. NOT chained
+#   into `just update-golden`: it records measured planning times, so it moves
+#   only when a planning-cost change is genuinely intended.
+test/perf/planning-baseline.json             -merge
+
 # Regenerate: `just update-metadata-query-size-baseline`
 #   (UPDATE_METADATA_QUERY_SIZE_BASELINE=1 go test -count=1
 #    -run TestMetadataQuerySizeRatchet ./test/perf/ — pure Go, no chDB). NOT

@@ -1,0 +1,112 @@
+# yaml-language-server: $schema=../schema.json
+---
+# `| label_format`, `| line_format`, `| pattern` and `| decolorize` in a
+# metric query — see issue #4943. Each case's answer depends on the stage:
+# a metric query aggregates inside ClickHouse, so the stage reaches the
+# answer only when the lowering itself computes it. The last cases pin a
+# template that fails for some rows: those rows carry the reference's
+# `__error__` / `__error_details__`, in a metric and a log query alike.
+#
+# The cases read literal seeded streams (compatibility/loki/cmd/seed/main.go):
+# `nginx` carries combined-log-format lines, `loki` logfmt lines with a
+# `level` and a `msg` key.
+queries:
+  - description: metric query grouped by a label_format-written label
+    query: sum by (lvl) (count_over_time({service_name="loki"} | logfmt | label_format lvl="{{.level}}" [24h]))
+    kind: metric
+    time_range:
+      length: 24h
+      step: 1h
+    tags:
+      - label_format
+      - metric
+      - grouping
+
+  - description: metric query filtering the line line_format rewrote
+    query: sum(count_over_time({service_name="loki"} | logfmt | line_format "msg={{.msg}}" |= "msg=ingester" [24h]))
+    kind: metric
+    time_range:
+      length: 24h
+      step: 1h
+    tags:
+      - line_format
+      - metric
+
+  - description: metric query counting the bytes of the line line_format rewrote
+    query: sum(bytes_over_time({service_name="loki"} | logfmt | line_format "{{.level}}" [24h]))
+    kind: metric
+    time_range:
+      length: 24h
+      step: 1h
+    tags:
+      - line_format
+      - metric
+
+  - description: metric query grouped by a pattern capture
+    query: 'sum by (method) (count_over_time({service_name="nginx"} | pattern "<_> - <_> [<_>] \"<method> <_>" [24h]))'
+    kind: metric
+    time_range:
+      length: 24h
+      step: 1h
+    tags:
+      - pattern
+      - metric
+      - grouping
+
+  - description: metric query filtering on a pattern capture
+    query: 'sum(count_over_time({service_name="nginx"} | pattern "<_> - <_> [<_>] \"<method> <_>" | method="GET" [24h]))'
+    kind: metric
+    time_range:
+      length: 24h
+      step: 1h
+    tags:
+      - pattern
+      - metric
+
+  - description: metric query counting the bytes of the decolorized line
+    query: sum(bytes_over_time({service_name="nginx"} | decolorize [24h]))
+    kind: metric
+    time_range:
+      length: 24h
+      step: 1h
+    tags:
+      - decolorize
+      - metric
+
+  - description: metric query grouped by the error a line_format template raises on some rows
+    query: 'sum by (__error__, __error_details__) (count_over_time({service_name="loki"} | logfmt | line_format "{{ substr 0 14 .msg }}" [24h]))'
+    kind: metric
+    time_range:
+      length: 24h
+      step: 1h
+    tags:
+      - line_format
+      - metric
+      - grouping
+      - error
+    notes: >-
+      substr panics on the 12-byte "gRPC request" message, so those rows
+      keep their line and carry __error__="TemplateFormatErr" with Go's
+      execution error; every other row executes.
+
+  - description: metric query grouped by a label_format label its template fails to set on some rows
+    query: 'sum by (m, __error__) (count_over_time({service_name="loki"} | logfmt | label_format m="{{ substr 0 14 .msg }}" [24h]))'
+    kind: metric
+    time_range:
+      length: 24h
+      step: 1h
+    tags:
+      - label_format
+      - metric
+      - grouping
+      - error
+
+  - description: log query whose line_format template fails on some rows
+    query: '{service_name="loki"} | logfmt | line_format "{{ substr 0 14 .msg }}"'
+    kind: log
+    time_range:
+      length: 24h
+    directions: backward
+    tags:
+      - line_format
+      - error

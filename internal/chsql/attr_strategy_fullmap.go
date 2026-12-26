@@ -105,9 +105,8 @@ const jsonObjectPrefix = "{"
 //
 // This covers the one full-map shape substituteJSONFullMapArgs cannot: a
 // LogQL query whose pipeline neither runs a label-mutating stage nor
-// synthesizes detected_level (both HasLabelMutatingStage and
-// detectedLevelIdentityExpr false — an explicit `| drop detected_level`/
-// `| keep` with no parser stage) projects the bare ResourceAttributes
+// synthesizes a label (an explicit `| drop detected_level` with no parser
+// stage) projects the bare ResourceAttributes
 // column as the query's ENTIRE "Attributes" output with no
 // mapConcat/mapFilter wrapper at all (internal/logql/log_rows.go's
 // lowerLogQuery). Substituting here means the chclient cursor always

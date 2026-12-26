@@ -64,20 +64,21 @@ func TestEmitHistogramQuantileRankWalkNative_LegacyColumnsDoNotDriveInput(t *tes
 // statement is emitted at all.
 //
 // Kills the CONDITIONALS_NEGATION mutant of
-// histogram_quantile_rankwalk_native.go:`if i < len(resolved.GroupByAliases)`,
-// which inverts the guard to `i >= len(…)` and so drops the alias from every group
+// histogram_quantile_outputs.go:`if i < len(h.GroupByAliases) {`, the guard
+// of the select list every singular kernel shares (hqKernelOutputs), which
+// inverts the guard to `i >= len(…)` and so drops the alias from every group
 // key that HAS one — the aliased case below then projects a bare
 // “ `Attributes` “ and the output column the caller reads by name is gone.
 //
 // Kills the CONDITIONALS_BOUNDARY mutant of the same construct
 // (`i <= len(…)`) via the second case: with fewer aliases than group keys the
-// mutant indexes resolved.GroupByAliases one past its end and panics, where the
+// mutant indexes h.GroupByAliases one past its end and panics, where the
 // original leaves the surplus key unaliased. A plan with a short alias slice
 // is exactly what that guard exists for, so pinning it is pinning the
 // contract, not manufacturing an input.
 //
 // Kills the CONDITIONALS_NEGATION mutant of the `if err != nil` guard below
-// histogram_quantile_rankwalk_native.go:`counted, resolved, helpers, err := e.classicLadderStages("HistogramQuantile", h)`:
+// histogram_quantile_rankwalk_native.go:`prepared, resolved, helpers, err := e.classicLadderStages("HistogramQuantile", h)`:
 // negated, the guard returns a nil error on the SUCCESS path before any stage
 // is built, so the emitter produces no statement. The projection assertions
 // below fail on the empty result.

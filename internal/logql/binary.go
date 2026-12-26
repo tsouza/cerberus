@@ -419,15 +419,17 @@ func isComparison(op chplan.BinaryOp) bool {
 // for every range-mode LogQL binop).
 //
 //   - Sample-shaped inner ([wrapVectorAggregateForSample] /
-//     [lowerVectorVector] / the wraps below): the canonical columns
-//     exist verbatim — forward MetricName / Attributes / TimeUnix.
+//     [lowerVectorVector] / the wraps below / a range-mode `vector(n)`,
+//     [syntheticLogStepVector]): the canonical columns exist verbatim —
+//     forward MetricName / Attributes / TimeUnix.
 //   - Matrix-shape RangeWindow (range mode): stream identity is the
 //     raw ResourceAttributes column and the per-anchor timestamp is
-//     exposed under [matrixBucketColumn] (`anchor_ts`). Forwarding it
-//     is what keeps one row per step alive through the wrap; the old
-//     `now64(9)` synthesis collapsed the step grid.
-//   - Everything else (instant RangeWindow, the synthetic
-//     literal / vector(n) scalar): only (ResourceAttributes, Value)
+//     exposed under [matrixBucketExpr] (`anchor_ts`, re-anchored onto
+//     the request grid past an `offset`). Forwarding it is what keeps one
+//     row per step alive through the wrap; the old `now64(9)` synthesis
+//     collapsed the step grid.
+//   - Everything else (instant RangeWindow, the synthetic literal, an
+//     instant `vector(n)`): only (ResourceAttributes, Value)
 //     are in scope; synthesise `now64(9)` like the instant pipeline
 //     always has.
 type logSampleShape struct {
@@ -455,7 +457,7 @@ func logSampleColumns(inner chplan.Node, s schema.Logs) (logSampleShape, error) 
 			metricName:    &chplan.LitString{V: ""},
 			attrsCol:      s.ResourceAttributesColumn,
 			valueCol:      rangeAggSynthValueColumn,
-			timeExpr:      &chplan.ColumnRef{Name: matrixBucketColumn(inner)},
+			timeExpr:      matrixBucketExpr(inner),
 			hasNativeTime: true,
 		}, nil
 	}
@@ -550,8 +552,9 @@ func projectValueOverLogInner(inner chplan.Node, s schema.Logs, newValue chplan.
 // leg forwards its existing Attributes / TimeUnix aliases, a
 // matrix-shape RangeWindow leg forwards `ResourceAttributes` plus its
 // per-anchor `anchor_ts` (so a step-aligned join sees one row per
-// (series, anchor) on each side), and the synthetic literal /
-// vector(n) / instant shapes synthesise `now64(9)`. The historical
+// (series, anchor) on each side), a range-mode `vector(n)` forwards its
+// per-step TimeUnix, and the synthetic literal / instant shapes
+// synthesise `now64(9)`. The historical
 // unconditional `now64(9)` here squashed every range-mode leg onto a
 // single timestamp — the per-side argMax dedup then collapsed the
 // matrix to one row per series and every range-mode LogQL join

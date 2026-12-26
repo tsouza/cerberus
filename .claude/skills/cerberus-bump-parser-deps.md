@@ -18,11 +18,7 @@ User says:
 
 ## What to do
 
-1. **Branch off main**:
-
-   ```sh
-   git checkout main && git pull --ff-only && git checkout -b chore/bump-parser-deps-$(date +%Y%m%d)
-   ```
+1. **Branch off the current `origin/main`** in your assigned worktree, never in the main checkout. Name the branch `chore/bump-parser-deps-<date>`.
 
 2. **Record current versions** before bumping:
 
@@ -30,16 +26,7 @@ User says:
    go list -m github.com/prometheus/prometheus github.com/grafana/loki/v3 github.com/grafana/tempo
    ```
 
-3. **Bump**:
-
-   ```sh
-   go get -u github.com/prometheus/prometheus
-   go get github.com/grafana/loki/v3@latest
-   go get github.com/grafana/tempo@main
-   go mod tidy
-   ```
-
-   (Tempo uses `@main` because its v1.x tag is stale.)
+3. **Bump** by following `docs/upstream-forks.md`. `go.mod` replaces `prometheus/prometheus` and `grafana/tempo` with `tsouza/*` forks, so moving only the `require` line does not change what cerberus builds against.
 
 4. **Try to build**:
 
@@ -49,11 +36,7 @@ User says:
 
    **If it fails with `undefined: memberlist.NodeState` (or similar) from `dskit/kv/memberlist`:** the upstream memberlist pin has shifted. Find the new version by reading `~/go/pkg/mod/github.com/grafana/loki/v3@<new-version>/go.mod` for the `replace github.com/hashicorp/memberlist => github.com/grafana/memberlist@...` line and copy that version into cerberus's own `replace` in `go.mod`. Then `go mod tidy` again.
 
-5. **Run the full suite**:
-
-   ```sh
-   just lint && just test
-   ```
+5. **Let CI run the full suite.** Reproduce any red check locally, narrowed to the failing test, before pushing again.
 
    If a smoke test in `internal/{promql,logql,traceql}/parser_smoke_test.go` fails because of an API change (e.g. `parser.ParseExpr` → `parser.NewParser().ParseExpr`), fix the smoke test inline; the lowering callers in `lower.go` may need adjustments too.
 
@@ -66,9 +49,10 @@ User says:
 
    ```sh
    git add go.mod go.sum
-   git commit -m "chore(deps): bump <projects> to <versions>"
+   # <message-file> ends with an `Assisted-by: Claude Code:<your exact model ID>` trailer
+   git commit -s -F <message-file>
    git push -u origin <branch>
-   gh pr create --base main --title "..." --body "<changelog summary>"
+   gh pr create --base main --title "..." --body-file <body-file>
    ```
 
    PR body template:
@@ -98,7 +82,7 @@ User says:
 - `Bash` — git, go, just.
 - `WebFetch` — release notes.
 - `Read` — `go.mod` after tidy, transitive `go.mod` files for memberlist.
-- `Write` — only for the PR body if you stash it to a temp file before `gh pr create`.
+- `Write` — the commit message and PR body files.
 
 ## Don't
 

@@ -23,6 +23,7 @@ import (
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/chopt"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
+	"github.com/tsouza/cerberus/test/perf/nightly"
 	"github.com/tsouza/cerberus/test/spec"
 )
 
@@ -418,12 +419,12 @@ func allSteady(runs [][]run) bool {
 
 // statementsSQL reads the statements the builds' users started inside a
 // window, after the query log is flushed: each one's user and start, its CPU
-// (user plus system time over every thread it ran on), peak memory, and rows
-// and bytes read. A statement that reads no table, or only system tables, is
+// (user plus system time over every thread it ran on), peak memory, rows and
+// bytes read, and its time in each planning phase. A statement that reads no table, or only system tables, is
 // a build's own housekeeping (a ping, a schema probe), not the request's.
 const statementsSQL = `SELECT user, toUnixTimestamp64Micro(query_start_time_microseconds),
   ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds'],
-  memory_usage, read_rows, read_bytes
+  memory_usage, read_rows, read_bytes, arrayMap(phase -> ProfileEvents[phase], ?)
 FROM system.query_log
 WHERE has(?, user) AND type != 'QueryStart' AND is_initial_query
   AND query_start_time_microseconds >= fromUnixTimestamp64Micro(?)
@@ -450,9 +451,10 @@ func readStatements(ctx context.Context, t *testing.T, conn driver.Conn, builds 
 			}
 			from, to = minTime(from, runs[b][i].start), maxTime(to, runs[b][i].end)
 			runs[b][i].statements, runs[b][i].cpuMicros, runs[b][i].peakBytes, runs[b][i].readRows, runs[b][i].readBytes = 0, 0, 0, 0, 0
+			runs[b][i].planningMicros = make([]float64, len(nightly.PlanningPhases))
 		}
 	}
-	rows, err := conn.Query(ctx, statementsSQL, users, from.UnixMicro(), to.UnixMicro())
+	rows, err := conn.Query(ctx, statementsSQL, nightly.PlanningPhases, users, from.UnixMicro(), to.UnixMicro())
 	if err != nil {
 		t.Fatalf("read the query log: %v", err)
 	}
@@ -463,8 +465,9 @@ func readStatements(ctx context.Context, t *testing.T, conn driver.Conn, builds 
 			startMicros        int64
 			cpu, memory        uint64
 			readRows, readByts uint64
+			planning           []uint64
 		)
-		if err := rows.Scan(&user, &startMicros, &cpu, &memory, &readRows, &readByts); err != nil {
+		if err := rows.Scan(&user, &startMicros, &cpu, &memory, &readRows, &readByts, &planning); err != nil {
 			t.Fatalf("read the query log: %v", err)
 		}
 		userRuns := byUser[user]
@@ -476,6 +479,9 @@ func readStatements(ctx context.Context, t *testing.T, conn driver.Conn, builds 
 				userRuns[i].peakBytes = max(userRuns[i].peakBytes, float64(memory))
 				userRuns[i].readRows += float64(readRows)
 				userRuns[i].readBytes += float64(readByts)
+				for phase, micros := range planning {
+					userRuns[i].planningMicros[phase] += float64(micros)
+				}
 				break
 			}
 		}

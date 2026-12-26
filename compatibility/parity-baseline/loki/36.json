@@ -5,6 +5,7 @@
   "cases": [
     "cerberus/metadata-endpoints | label_values | range | n/a | {cluster=~\"cluster-.+\"} | label values parity: label=cluster selector={cluster=~\"cluster-.+\"}",
     "detected-field-values | detected_field_values | range | backward | {cluster=\"cluster-0\", container=\"container-0\", datacenter=\"dc1\", env=\"production\", namespace=\"namespace-0\", pod=\"pod-1\", region=\"us-east-1\", service=\"database\", service_name=\"database\"} | detected_field values parity: service=database field=detected_level",
-    "detected-field-values | detected_field_values | range | backward | {cluster=\"cluster-1\", container=\"container-1\", datacenter=\"dc1\", env=\"production\", namespace=\"namespace-3\", pod=\"pod-7\", region=\"us-east-1\", service=\"mimir\", service_name=\"mimir\"} | detected_field values parity: service=mimir field=msg"
+    "detected-field-values | detected_field_values | range | backward | {cluster=\"cluster-1\", container=\"container-1\", datacenter=\"dc1\", env=\"production\", namespace=\"namespace-3\", pod=\"pod-7\", region=\"us-east-1\", service=\"mimir\", service_name=\"mimir\"} | detected_field values parity: service=mimir field=msg",
+    "regression/offset.yaml | metric | range | FORWARD | count_over_time({service_name=\"auth-service\"}[1h] offset 1h) | step=1h0m0s | un-aggregated range aggregation with offset"
   ]
 }

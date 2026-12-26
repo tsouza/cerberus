@@ -40,7 +40,7 @@ func TestLowerVectorWrapsValueInToFloat64(t *testing.T) {
 	if !ok {
 		t.Fatalf("ParseExpr returned %T, want *syntax.VectorExpr", expr)
 	}
-	node, err := lowerVector(vec, s)
+	node, err := lowerVector(vec, s, lowerCtx{})
 	if err != nil {
 		t.Fatalf("lowerVector: %v", err)
 	}

@@ -1493,13 +1493,13 @@ func classifyThrowIfGuardError(err error) *apiError {
 	// operand produced one result label set twice. Upstream raises both
 	// while it matches, so they are 422 errorType=execution with
 	// upstream's verbatim wording too.
-	case throwIfMessageMatches(err, chplan.MultipleMatchesMessage):
+	case isRefusal(err, httperr.RefusalMultipleMatches):
 		return &apiError{
 			Kind:   ErrExecution,
 			Err:    errors.New(chplan.MultipleMatchesMessage),
 			Status: http.StatusUnprocessableEntity,
 		}
-	case throwIfMessageMatches(err, chplan.GroupingLabelsMessage):
+	case isRefusal(err, httperr.RefusalGroupingLabels):
 		return &apiError{
 			Kind:   ErrExecution,
 			Err:    errors.New(chplan.GroupingLabelsMessage),

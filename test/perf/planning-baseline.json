@@ -1,0 +1,77 @@
+{
+  "clickhouse": "26.8",
+  "panels": {
+    "defaults/instant": {
+      "QueryAnalysisMicroseconds": {
+        "max_us": 72122,
+        "ceiling_us": 144244
+      },
+      "QueryParseMicroseconds": {
+        "max_us": 20350,
+        "ceiling_us": 40700
+      },
+      "QueryPipelineBuildMicroseconds": {
+        "max_us": 5271,
+        "ceiling_us": 10542
+      },
+      "QueryPlanBuildMicroseconds": {
+        "max_us": 46017,
+        "ceiling_us": 92034
+      }
+    },
+    "defaults/range": {
+      "QueryAnalysisMicroseconds": {
+        "max_us": 189756,
+        "ceiling_us": 379512
+      },
+      "QueryParseMicroseconds": {
+        "max_us": 21588,
+        "ceiling_us": 43176
+      },
+      "QueryPipelineBuildMicroseconds": {
+        "max_us": 4895,
+        "ceiling_us": 9790
+      },
+      "QueryPlanBuildMicroseconds": {
+        "max_us": 55717,
+        "ceiling_us": 111434
+      }
+    },
+    "dense/instant": {
+      "QueryAnalysisMicroseconds": {
+        "max_us": 72889,
+        "ceiling_us": 145778
+      },
+      "QueryParseMicroseconds": {
+        "max_us": 21170,
+        "ceiling_us": 42340
+      },
+      "QueryPipelineBuildMicroseconds": {
+        "max_us": 4949,
+        "ceiling_us": 9898
+      },
+      "QueryPlanBuildMicroseconds": {
+        "max_us": 45730,
+        "ceiling_us": 91460
+      }
+    },
+    "dense/range": {
+      "QueryAnalysisMicroseconds": {
+        "max_us": 535679,
+        "ceiling_us": 1071358
+      },
+      "QueryParseMicroseconds": {
+        "max_us": 21708,
+        "ceiling_us": 43416
+      },
+      "QueryPipelineBuildMicroseconds": {
+        "max_us": 4906,
+        "ceiling_us": 9812
+      },
+      "QueryPlanBuildMicroseconds": {
+        "max_us": 53955,
+        "ceiling_us": 107910
+      }
+    }
+  }
+}

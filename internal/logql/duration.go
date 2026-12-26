@@ -3,6 +3,7 @@ package logql
 import (
 	"math"
 	"time"
+	"unicode/utf8"
 
 	syntax "github.com/tsouza/cerberus/internal/logql/lsyntax"
 
@@ -126,11 +127,9 @@ type durationParse struct {
 	seconds chplan.Expr
 	// details is the Go-shaped parse-error message (`time: invalid
 	// duration "x"` / `time: missing unit in duration "5"` / `time:
-	// unknown unit "x" in duration "5x"`). Only meaningful on rows
-	// where valid is false. Byte-faithful to Go for ASCII inputs; Go
-	// additionally hex-escapes non-ASCII bytes inside the quotes
-	// (time.quote's `\xc2\xb5` form) which this expression does not
-	// replicate.
+	// unknown unit "x" in duration "5x"`), each value quoted as the time
+	// package quotes it ([goTimeQuote]). Only meaningful on rows where
+	// valid is false.
 	details chplan.Expr
 }
 
@@ -196,7 +195,6 @@ func newDurationParse(raw chplan.Expr, define defineFunc) durationParse {
 	// regexes run against `stripped` (Go scans after the sign) while
 	// the quoted duration is the RAW original — `time.ParseDuration("-5x")`
 	// quotes "-5x", not "5x".
-	quote := &chplan.LitString{V: `"`}
 	details := &chplan.FuncCall{
 		Fn: chplan.FnMultiIf,
 		Args: []chplan.Expr{
@@ -207,7 +205,7 @@ func newDurationParse(raw chplan.Expr, define defineFunc) durationParse {
 			&chplan.FuncCall{
 				Fn: chplan.FnConcat,
 				Args: []chplan.Expr{
-					&chplan.LitString{V: `time: missing unit in duration "`}, raw, quote,
+					&chplan.LitString{V: `time: missing unit in duration `}, goTimeQuote(raw),
 				},
 			},
 			&chplan.FuncCall{
@@ -217,24 +215,58 @@ func newDurationParse(raw chplan.Expr, define defineFunc) durationParse {
 			&chplan.FuncCall{
 				Fn: chplan.FnConcat,
 				Args: []chplan.Expr{
-					&chplan.LitString{V: `time: unknown unit "`},
-					&chplan.FuncCall{
+					&chplan.LitString{V: `time: unknown unit `},
+					goTimeQuote(&chplan.FuncCall{
 						Fn:   chplan.FnRegexExtractFirst,
 						Args: []chplan.Expr{stripped, &chplan.LitString{V: goDurationUnknownUnitExtractRe}},
-					},
-					&chplan.LitString{V: `" in duration "`}, raw, quote,
+					}),
+					&chplan.LitString{V: ` in duration `}, goTimeQuote(raw),
 				},
 			},
 			&chplan.FuncCall{
 				Fn: chplan.FnConcat,
 				Args: []chplan.Expr{
-					&chplan.LitString{V: `time: invalid duration "`}, raw, quote,
+					&chplan.LitString{V: `time: invalid duration `}, goTimeQuote(raw),
 				},
 			},
 		},
 	}
 
 	return durationParse{valid: valid, seconds: seconds, details: details}
+}
+
+// goTimeQuote is the time package's quote of s, which its parse errors
+// name a value with: s in double quotes, a `"` or `\` escaped with a
+// backslash, and every byte of a non-ASCII rune, an invalid byte or a
+// control byte below space written as `\xNN`.
+func goTimeQuote(s chplan.Expr) chplan.Expr {
+	const b = "time_quote_byte"
+	ref := func() chplan.Expr { return &chplan.BareIdent{Name: b} }
+	v := func() chplan.Expr {
+		return &chplan.FuncCall{Fn: chplan.FnReinterpretAsUInt8, Args: []chplan.Expr{ref()}}
+	}
+	esc := &chplan.FuncCall{Fn: chplan.FnMultiIf, Args: []chplan.Expr{
+		&chplan.Binary{Op: chplan.OpEq, Left: ref(), Right: &chplan.LitString{V: `"`}}, &chplan.LitString{V: `\"`},
+		&chplan.Binary{Op: chplan.OpEq, Left: ref(), Right: &chplan.LitString{V: `\`}}, &chplan.LitString{V: `\\`},
+		&chplan.Binary{
+			Op:    chplan.OpOr,
+			Left:  &chplan.Binary{Op: chplan.OpGe, Left: v(), Right: &chplan.LitInt{V: utf8.RuneSelf}},
+			Right: &chplan.Binary{Op: chplan.OpLt, Left: v(), Right: &chplan.LitInt{V: ' '}},
+		},
+		&chplan.FuncCall{Fn: chplan.FnConcat, Args: []chplan.Expr{
+			&chplan.LitString{V: `\x`},
+			&chplan.FuncCall{Fn: chplan.FnLower, Args: []chplan.Expr{&chplan.FuncCall{Fn: chplan.FnHex, Args: []chplan.Expr{v()}}}},
+		}},
+		ref(),
+	}}
+	return &chplan.FuncCall{Fn: chplan.FnConcat, Args: []chplan.Expr{
+		&chplan.LitString{V: `"`},
+		&chplan.FuncCall{Fn: chplan.FnArrayStringConcat, Args: []chplan.Expr{&chplan.FuncCall{Fn: chplan.FnArrayMap, Args: []chplan.Expr{
+			&chplan.Lambda{Params: []string{b}, Body: esc},
+			&chplan.FuncCall{Fn: chplan.FnSplitByString, Args: []chplan.Expr{&chplan.LitString{V: ""}, chplan.CloneExpr(s)}},
+		}}}},
+		&chplan.LitString{V: `"`},
+	}}
 }
 
 // labelFilterMark is one potential `__error__` stamping event produced

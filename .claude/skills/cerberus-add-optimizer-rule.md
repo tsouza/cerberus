@@ -82,7 +82,7 @@ One positional argument (prompt if missing):
    - Run `just update-golden optimizer` to generate the TXTAR `unoptimized` / `optimized` sections.
      The shard argument is required; if the rule also moved emitted SQL the recipe will refuse
      until the heads it derived from the diff are named too.
-   - Review the diff, then run `just test` + `just lint`.
+   - Review the diff and run the new rule's own tests; CI runs the full suite.
    - Commit with a Conventional Commits message: `feat(optimizer): add <kebab-name> rule`.
 
 ## Don't

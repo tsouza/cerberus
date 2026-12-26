@@ -6,6 +6,7 @@
     "cerberus/metadata-endpoints | index_volume | range | n/a | {cluster=~\"cluster-.+\"} | index volume parity (label sets): aggregateBy=series limit=1000 targetLabels=<every advertised label> selector={cluster=~\"cluster-.+\"}",
     "cerberus/metadata-endpoints | series | range | n/a | {cluster=\"cluster-0\"} | series parity: selector={cluster=\"cluster-0\"}",
     "detected-field-values | detected_field_values | range | backward | {cluster=\"cluster-1\", container=\"container-1\", datacenter=\"dc1\", env=\"production\", namespace=\"namespace-3\", pod=\"pod-6\", region=\"us-east-1\", service=\"loki\", service_name=\"loki\"} | detected_field values parity: service=loki field=bytes",
-    "detected-field-values | detected_field_values | range | backward | {cluster=\"cluster-1\", container=\"container-1\", datacenter=\"dc1\", env=\"production\", namespace=\"namespace-3\", pod=\"pod-6\", region=\"us-east-1\", service=\"loki\", service_name=\"loki\"} | detected_field values parity: service=loki field=duration"
+    "detected-field-values | detected_field_values | range | backward | {cluster=\"cluster-1\", container=\"container-1\", datacenter=\"dc1\", env=\"production\", namespace=\"namespace-3\", pod=\"pod-6\", region=\"us-east-1\", service=\"loki\", service_name=\"loki\"} | detected_field values parity: service=loki field=duration",
+    "regression/pipeline-stages-metric.yaml | metric | range | FORWARD | sum by (m, __error__) (count_over_time({service_name=\"loki\"} | logfmt | label_format m=\"{{ substr 0 14 .msg }}\" [24h])) | step=1h0m0s | metric query grouped by a label_format label its template fails to set on some rows"
   ]
 }

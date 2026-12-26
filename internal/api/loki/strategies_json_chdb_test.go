@@ -3,7 +3,7 @@
 // chDB-backed coverage of Loki statements over a JSON-typed
 // ResourceAttributes column that reach ClickHouse outside the metadata
 // builders attr_strategy_fullmap_chdb_test.go covers: the /tail poll
-// (buildTailSQL) and the /query_range Lang (langForRangeRequest). A Map
+// (the query path every poll runs) and the /query_range Lang (langForRangeRequest). A Map
 // subscript over a JSON column is rejected by ClickHouse
 // (ILLEGAL_TYPE_OF_ARGUMENT); the tail logs that failure and closes the
 // socket having sent nothing, so its delivered lines and labels are

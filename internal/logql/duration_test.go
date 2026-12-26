@@ -260,10 +260,7 @@ func TestDurationLabelFilterExpr_ReferenceSemantics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	labels, err := PipelineLabelsExpr(expr, schema.DefaultOTelLogs())
-	if err != nil {
-		t.Fatalf("PipelineLabelsExpr: %v", err)
-	}
+	labels := pipelineLabelsForTest(t, expr, schema.DefaultOTelLogs())
 	// The final labels map must carry the conditional __error__ stamp:
 	// a mapConcat whose second arg is the marks branch.
 	outer, ok := labels.(*chplan.FuncCall)
@@ -300,9 +297,9 @@ func TestDurationLabelFilterExpr_ReferenceSemantics(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		`time: missing unit in duration "`,
-		`time: unknown unit "`,
-		`time: invalid duration "`,
+		`time: missing unit in duration `,
+		`time: unknown unit `,
+		`time: invalid duration `,
 	} {
 		found := false
 		for _, p := range prefixes {

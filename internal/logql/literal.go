@@ -13,8 +13,8 @@ import (
 // (Grafana's `1+1` datasource health probe folds to a single
 // LiteralExpr by Loki's parser-time `reduceBinOp`).
 //
-// LogQL doesn't have PromQL's `vector(scalar)` shortcut; the only way
-// a literal reaches the lowering pass is through one of those paths.
+// A literal reaches the lowering pass only through one of those paths;
+// `vector(N)` is a separate expression, lowered by [lowerVector].
 // Mirror the PromQL `synthesizedScalarVector` shape: a Project over
 // `chplan.OneRow` materialising a 1-row synthetic vector whose
 // `Value` is the literal and whose stream-identity (ResourceAttributes)
@@ -40,8 +40,14 @@ func lowerLiteral(e *syntax.LiteralExpr, s schema.Logs) (chplan.Node, error) {
 
 // lowerVector handles LogQL's `VectorExpr` — `vector(5)` and friends.
 // Loki's parser only accepts a scalar float literal in this position
-// (`VectorExpr.Val float64`), so the lowering produces the same 1-row
-// synthetic vector as [lowerLiteral] with the parsed value as Value.
+// (`VectorExpr.Val float64`).
+//
+// Loki evaluates `vector(N)` at every step of a range query: the answer
+// is one `{}` series carrying N at each step, and as an operand of a
+// binary or set operation it matches step by step. In range mode the
+// lowering is therefore [syntheticLogStepVector], one Sample-shaped row
+// per request step. An instant query has a single evaluation, so it keeps
+// the 1-row synthetic vector [lowerLiteral] builds.
 //
 // The bare `*chplan.LitFloat` value flows through unchanged — the
 // central `Builder.Expr` LitFloat path wraps every emitted LitFloat
@@ -51,18 +57,21 @@ func lowerLiteral(e *syntax.LiteralExpr, s schema.Logs) (chplan.Node, error) {
 // `UInt8 OP UInt8` promotes to UInt16, and the
 // `chclient.Sample.Value` (`*float64`) Scan fails with
 // `converting UInt16 to *float64 is unsupported`).
-func lowerVector(e *syntax.VectorExpr, s schema.Logs) (chplan.Node, error) {
+func lowerVector(e *syntax.VectorExpr, s schema.Logs, lc lowerCtx) (chplan.Node, error) {
 	v, err := e.Value()
 	if err != nil {
 		return nil, err
+	}
+	if lc.rangeMode() {
+		return syntheticLogStepVector(&chplan.LitFloat{V: v}, lc), nil
 	}
 	return syntheticLogScalar(&chplan.LitFloat{V: v}, s), nil
 }
 
 // syntheticLogScalar builds a Project-over-OneRow that materialises a
 // single LogQL metric-shape row with empty ResourceAttributes and the
-// supplied Value. Used by [lowerLiteral] and [lowerVector] — both are
-// LogQL constructs that produce one labelled-empty sample per
+// supplied Value. Used by [lowerLiteral] and the instant [lowerVector] —
+// both are LogQL constructs that produce one labelled-empty sample per
 // evaluation, mirroring PromQL's `time()` / `vector(scalar)` plan
 // shape but emitting only the LogQL-shape (ResourceAttributes, Value)
 // the rest of the LogQL pipeline consumes.
@@ -77,6 +86,26 @@ func syntheticLogScalar(valueExpr chplan.Expr, s schema.Logs) chplan.Node {
 		Projections: []chplan.Projection{
 			{Expr: emptyAttrsMap(), Alias: s.ResourceAttributesColumn},
 			{Expr: valueExpr, Alias: rangeAggSynthValueColumn},
+		},
+	}
+}
+
+// syntheticLogStepVector builds the range-mode counterpart of
+// [syntheticLogScalar]: a Project over a [chplan.StepGrid] that emits one
+// `{}` sample per request step carrying valueExpr, already in the
+// canonical Sample shape (MetricName, Attributes, TimeUnix, Value), so
+// every consumer — [Lang.ProjectSamples], the vector-join and set-op leg
+// shaping, the vector-aggregation bucket — reads the step from TimeUnix.
+// Mirrors PromQL's range-mode `vector(scalar)` (syntheticScalarVector).
+func syntheticLogStepVector(valueExpr chplan.Expr, lc lowerCtx) chplan.Node {
+	return &chplan.Project{
+		Roles: logSampleRoles(),
+		Input: &chplan.StepGrid{Start: lc.Start.UTC(), End: lc.End.UTC(), Step: lc.Step},
+		Projections: []chplan.Projection{
+			{Expr: &chplan.LitString{V: ""}, Alias: sampleMetricNameCol},
+			{Expr: emptyAttrsMap(), Alias: sampleAttributesCol},
+			{Expr: &chplan.ColumnRef{Name: chplan.RangeWindowAnchorColumn}, Alias: sampleTimeUnixCol},
+			{Expr: valueExpr, Alias: sampleValueCol},
 		},
 	}
 }

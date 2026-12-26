@@ -248,9 +248,9 @@ var (
 // queries a failure lists.
 const maxReportedLiteralDisagreements = 10
 
-// TestAGPLOracle_GeneratedNumberLiterals compares cerberus with Loki over
+// TestAGPLOracleSweep_GeneratedNumberLiterals compares cerberus with Loki over
 // the cross product of the gen* parts in every gen position.
-func TestAGPLOracle_GeneratedNumberLiterals(t *testing.T) {
+func TestAGPLOracleSweep_GeneratedNumberLiterals(t *testing.T) {
 	var queries []string
 	for _, prefix := range genPrefixes {
 		for _, integer := range genIntegers {

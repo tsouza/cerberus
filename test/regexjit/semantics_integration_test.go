@@ -155,14 +155,16 @@ var (
 
 // logQLOnlyEqualityCases are LogQL stages whose regular expressions have no
 // reference engine to diff against here; they are held to compiled/
-// interpreted equality alone.
+// interpreted equality alone. jit records whether ClickHouse compiles the
+// expression the stage emits.
 var logQLOnlyEqualityCases = []struct {
 	name  string
 	query string
+	jit   bool
 }{
-	{"regexp-parser", `{service_name="` + probeService + `"} | regexp "(?P<word>\\w+)-(?P<num>\\d+)?"`},
-	{"label-format-regexReplaceAll", `{service_name="` + probeService + `"} | label_format out="{{ regexReplaceAll \"(\\\\w+)-(\\\\d+)\" .v \"${2}:${1}\" }}"`},
-	{"line-format-regexReplaceAllLiteral", `{service_name="` + probeService + `"} | line_format "{{ regexReplaceAllLiteral \"[0-9]+\" __line__ \"#\" }}"`},
+	{"regexp-parser", `{service_name="` + probeService + `"} | regexp "(?P<word>\\w+)-(?P<num>\\d+)?"`, false},
+	{"label-format-regexReplaceAll", `{service_name="` + probeService + `"} | label_format out="{{ regexReplaceAll \"(\\\\w+)-(\\\\d+)\" .v \"${2}:${1}\" }}"`, true},
+	{"line-format-regexReplaceAllLiteral", `{service_name="` + probeService + `"} | line_format "{{ regexReplaceAllLiteral \"[0-9]+\" __line__ \"#\" }}"`, true},
 }
 
 // regexpParserGroup is the named capture the nullable `| regexp` cases read.
@@ -259,7 +261,7 @@ func TestRegexJIT_EmittedShapesMatchReference(t *testing.T) {
 			}
 
 			for _, c := range logQLOnlyEqualityCases {
-				r.check(ctx, t, "loki-stage/"+c.name, false, func(ctx context.Context) []byte {
+				r.check(ctx, t, "loki-stage/"+c.name, c.jit, func(ctx context.Context) []byte {
 					return h.lokiRange(ctx, t, c.query, probeEnd.Add(-probeWindow), probeEnd, probeRangeStep, probeLineLimit)
 				}, nil)
 			}

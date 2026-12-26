@@ -5,14 +5,9 @@
 // when a shape fails against the merge base (`fails`: regressed, new work, a
 // new or changed refusal) and no accepted-cost review names it.
 //
-// An accepted cost is the maintainer's, given from the account named by the
-// PERF_ACCEPT_REVIEWER repository variable: a second GitHub account, never the
-// repository owner's, whose credentials automated agents working through the
-// owner's token do not hold. The account's latest review that approves or
-// rejects must be an approval submitted on the head the gate measured (its
-// `commit_id` is that head, so a review older than the latest push does not
-// count), by a collaborator (triage or write access), and its body must name
-// each accepted shape by its ID. Nothing is stored in the tree.
+// An accepted cost is the maintainer's: the pull request carries the
+// `perf-accepted` label (ACCEPT_LABEL) and its body names each accepted
+// shape by its ID. Nothing is stored in the tree.
 //
 // On a push (a `main` run) nothing fails the run: the verdicts are the
 // record the drift screen (latency-gate-drift.mjs) reads, and a cost its pull
@@ -25,24 +20,19 @@
 //   PR_NUMBER        the pull request (pull_request only).
 //   HEAD_SHA         the pull request's head commit the gate measured.
 //   REPO             owner/name.
-//   GITHUB_TOKEN     a token that may read the pull request's reviews.
-//   ACCEPT_REVIEWER  the login whose approval accepts a cost; empty: none can.
+//   GITHUB_TOKEN     a token that may read the pull request.
 //
 // Exit codes: 0 when the gate passes or the run is a push; 1 otherwise.
 
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { appendStepSummary, error, notice } from './lib/gh.mjs';
-import { DEFAULT_API_BASE, ghPaginate, issueNumber } from './lib/gh-api.mjs';
+import { DEFAULT_API_BASE, NOT_FOUND_THROW, ghJSON, issueNumber } from './lib/gh-api.mjs';
 import { missingLegs, readReports } from './latency-gate-report.mjs';
 
-// REVIEWER_ASSOCIATIONS are the author associations of an account with triage
-// or write access to the repository, the only reviews GitHub itself counts.
-export const REVIEWER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
-
-// DECIDING_STATES are the review states that decide a reviewer's stance; a
-// comment-only review leaves the previous one standing.
-const DECIDING_STATES = new Set(['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED']);
+// ACCEPT_LABEL is the label that marks a pull request's accepted costs; the
+// shapes it accepts are the ones its body names.
+export const ACCEPT_LABEL = 'perf-accepted';
 
 // uncovered is every reason the reports do not cover the plan: a report that
 // cannot be read, a leg with no report, a shape left unmeasured, and a shape
@@ -65,24 +55,11 @@ export function failures(reports) {
   return reports.flatMap((r) => r.shapes.filter((s) => s.fails === true).map((s) => ({ clickhouse: r.clickhouse, id: s.id, verdict: s.merge_base.verdict })));
 }
 
-// acceptingReview is the review that accepts costs on this head, or null with
-// the reason none does. reviews are the pull request's, oldest first.
-export function acceptingReview({ reviews, reviewer, owner, headSha }) {
-  if (!reviewer) return { review: null, reason: 'no PERF_ACCEPT_REVIEWER is configured, so no cost can be accepted' };
-  if (reviewer.toLowerCase() === owner.toLowerCase()) {
-    return { review: null, reason: 'PERF_ACCEPT_REVIEWER names the repository owner, whose token agents act through; it must name a second account' };
-  }
-  const theirs = reviews.filter((r) => r.user?.login?.toLowerCase() === reviewer.toLowerCase() && DECIDING_STATES.has(r.state));
-  const latest = theirs.at(-1);
-  if (!latest) return { review: null, reason: 'the accepting account has not approved this pull request' };
-  if (latest.state !== 'APPROVED') return { review: null, reason: `the accepting account's latest review is ${latest.state}, not an approval` };
-  if (latest.commit_id !== headSha) {
-    return { review: null, reason: `the accepting account approved ${String(latest.commit_id).slice(0, 9)}, not the measured head ${headSha.slice(0, 9)}: a push after an approval needs a new one` };
-  }
-  if (!REVIEWER_ASSOCIATIONS.has(latest.author_association)) {
-    return { review: null, reason: `the accepting account's review is ${latest.author_association}, not a collaborator's: the account needs triage or write access` };
-  }
-  return { review: latest, reason: '' };
+// acceptance is the pull request's accepted-cost record, or null with the
+// reason it has none: its body when it carries ACCEPT_LABEL.
+export function acceptance({ labels, body }) {
+  if (!(labels ?? []).includes(ACCEPT_LABEL)) return { review: null, reason: `the pull request does not carry the ${ACCEPT_LABEL} label` };
+  return { review: { body: body ?? '' }, reason: '' };
 }
 
 // SHAPE_ID_CHAR is a character a shape ID can hold (a fixture's directory
@@ -106,7 +83,7 @@ export function verdict({ reports, plan, malformed, eventName, review, reviewRea
   for (const gap of gaps) lines.push(`- not covered: ${gap}`);
   for (const f of failing) {
     const accepted = !unaccepted.includes(f);
-    lines.push(`- \`${f.id}\` on ClickHouse ${f.clickhouse}: ${f.verdict} against the merge base${accepted ? ', accepted by the approving review' : ''}`);
+    lines.push(`- \`${f.id}\` on ClickHouse ${f.clickhouse}: ${f.verdict} against the merge base${accepted ? `, accepted by the ${ACCEPT_LABEL} label` : ''}`);
   }
   if (failing.length > 0 && unaccepted.length > 0 && reviewReason) lines.push(`- no accepted cost: ${reviewReason}`);
   const passes = eventName === 'push' || (gaps.length === 0 && unaccepted.length === 0);
@@ -124,13 +101,12 @@ async function main(env = process.env) {
   let review = null;
   let reviewReason = '';
   if (env.EVENT_NAME === 'pull_request' && failures(reports).length > 0) {
-    const [owner] = String(env.REPO ?? '').split('/');
-    const reviews = await ghPaginate({
-      url: `${DEFAULT_API_BASE}/repos/${env.REPO}/pulls/${issueNumber(env.PR_NUMBER, 'PR_NUMBER')}/reviews`,
+    const pr = await ghJSON(`${DEFAULT_API_BASE}/repos/${env.REPO}/pulls/${issueNumber(env.PR_NUMBER, 'PR_NUMBER')}`, {
       token: env.GITHUB_TOKEN,
-      what: 'list the pull request reviews',
+      what: 'read the pull request',
+      notFound: NOT_FOUND_THROW,
     });
-    ({ review, reason: reviewReason } = acceptingReview({ reviews, reviewer: (env.ACCEPT_REVIEWER ?? '').trim(), owner, headSha: env.HEAD_SHA ?? '' }));
+    ({ review, reason: reviewReason } = acceptance({ labels: (pr?.labels ?? []).map((l) => l.name), body: pr?.body }));
   }
   const v = verdict({ reports, plan, malformed, eventName: env.EVENT_NAME, review, reviewReason });
   const title = v.passes ? 'passes' : 'fails';

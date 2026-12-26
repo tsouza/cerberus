@@ -1,10 +1,16 @@
 package logql
 
 import (
+	"context"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/tsouza/cerberus/internal/chplan"
+	"github.com/tsouza/cerberus/internal/chsql"
+	syntax "github.com/tsouza/cerberus/internal/logql/lsyntax"
+	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // projectedNames lists the output column names of p, in order.
@@ -205,15 +211,13 @@ func TestRowLayersGatherAtScan(t *testing.T) {
 	rows.filter(eq(pick, "1"))
 	unfiltered := rows.define("_unfiltered", &chplan.FuncCall{Fn: chplan.FnConcat, Args: []chplan.Expr{parsed, source}})
 	rows.filter(eq(wide, "w"))
-	rows.gatherAtScan(nil, false)
-
-	consumer := &chplan.Project{
-		Input: rows.node,
-		Projections: []chplan.Projection{
-			{Expr: unfiltered, Alias: "out"},
-			{Expr: &chplan.ColumnRef{Name: "Timestamp"}},
-		},
+	projections := []chplan.Projection{
+		{Expr: unfiltered, Alias: "out"},
+		{Expr: &chplan.ColumnRef{Name: "Timestamp"}},
 	}
+	rows.gatherAtScan(nil, false, projections...)
+
+	consumer := &chplan.Project{Input: rows.node, Projections: projections}
 	rows.seal(consumer)
 
 	var stack []string
@@ -255,7 +259,8 @@ func TestRowLayersGatherAtScan(t *testing.T) {
 // leaves above the scan's scope: a value that reads a value left above it
 // — wherever in its expression that read sits — with the filter on it,
 // and, over a map the stage reads as a whole, a filter that reads the map
-// whole and a value that reads a key of it.
+// whole and a value that reads a key of it. A value nothing reads is no
+// read of the stage: its whole-map read keeps no key read out of the scope.
 func TestRowLayersGatherAtScanLeavesWhatItMustNotMove(t *testing.T) {
 	t.Parallel()
 
@@ -304,20 +309,30 @@ func TestRowLayersGatherAtScanLeavesWhatItMustNotMove(t *testing.T) {
 		{
 			name: "a map read whole by the consumer",
 			build: func(rows *rowLayers) []chplan.Expr {
-				rows.define("_key", key)
+				value := rows.define("_key", key)
 				rows.filter(hasKey)
-				return []chplan.Expr{mapCol}
+				return []chplan.Expr{value, mapCol}
 			},
 			maps: []string{"M"},
 		},
 		{
 			name: "a map read whole by a filter",
 			build: func(rows *rowLayers) []chplan.Expr {
-				rows.define("_key", key)
+				value := rows.define("_key", key)
 				rows.filter(hasKey)
-				return []chplan.Expr{&chplan.ColumnRef{Name: "Timestamp"}}
+				return []chplan.Expr{value}
 			},
 			maps: []string{"M"},
+		},
+		{
+			name: "a map read whole by a value nothing reads",
+			build: func(rows *rowLayers) []chplan.Expr {
+				value := rows.define("_key", key)
+				rows.define("_unread", &chplan.FuncCall{Fn: chplan.FnMapKeys, Args: []chplan.Expr{mapCol}})
+				return []chplan.Expr{value}
+			},
+			maps:  []string{"M"},
+			moved: []string{"_key"},
 		},
 		{
 			name: "a filter reading a value and a map whole",
@@ -367,9 +382,9 @@ func TestRowLayersGatherAtScanLeavesWhatItMustNotMove(t *testing.T) {
 		{
 			name: "a map read by key alone",
 			build: func(rows *rowLayers) []chplan.Expr {
-				rows.define("_key", key)
+				value := rows.define("_key", key)
 				rows.filter(eq(key, "v"))
-				return []chplan.Expr{&chplan.ColumnRef{Name: "Timestamp"}}
+				return []chplan.Expr{value}
 			},
 			maps:   []string{"M"},
 			moved:  []string{"_key"},
@@ -418,5 +433,151 @@ func TestRowLayersGatherAtScanLeavesWhatItMustNotMove(t *testing.T) {
 				t.Errorf("the scan's filter gained a conjunct = %v, want %v: %v", folded, tc.folded, scan.Predicate)
 			}
 		})
+	}
+}
+
+// keyPresence is the check that the table's map column M holds key k, fn
+// naming the function that makes it.
+func keyPresence(fn chplan.Fn) chplan.Expr {
+	return &chplan.FuncCall{Fn: fn, Args: []chplan.Expr{&chplan.ColumnRef{Name: "M"}, &chplan.LitString{V: "k"}}}
+}
+
+// TestRowLayersGatherAtScanLiftsPresence pins that gatherAtScan defines in
+// the scan's scope, read from the map's keys subcolumn, a presence check of
+// a constant key that a value left above the scan makes.
+func TestRowLayersGatherAtScanLiftsPresence(t *testing.T) {
+	t.Parallel()
+	rows := newRowLayers(&chplan.Scan{Table: "otel_logs"})
+	rows.keyPresence = true
+	// deep is an 8-node value of the table's column X; _wide multiplies it
+	// past the scope's expansion bound, so _wide and the value reading it
+	// stay above the scan.
+	deep := chplan.Expr(&chplan.ColumnRef{Name: "X"})
+	for range 7 {
+		deep = &chplan.FuncCall{Fn: chplan.FnLower, Args: []chplan.Expr{deep}}
+	}
+	source := rows.define("_source", deep)
+	reads := make([]chplan.Expr, 8)
+	for i := range reads {
+		reads[i] = source
+	}
+	wide := rows.define("_wide", &chplan.FuncCall{Fn: chplan.FnConcat, Args: reads})
+	present := rows.define("_present", &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{keyPresence(chplan.FnMapContainsKey), wide, &chplan.LitString{V: ""}}})
+	rows.gatherAtScan([]string{"M"}, false, chplan.Projection{Expr: present, Alias: "out"})
+
+	var moved []chplan.Expr
+	for _, n := range rows.atScan {
+		if p, ok := n.(*chplan.Project); ok {
+			moved = append(moved, p.Projections[0].Expr)
+		}
+	}
+	if !slices.ContainsFunc(moved, keyPresence(chplan.FnMapKeysContain).Equal) {
+		t.Errorf("the scan's scope defines %v, want the key's presence read from the keys subcolumn", moved)
+	}
+}
+
+// TestStageKeyPresenceReadsKeys pins which queries read a key's presence
+// from a map's keys subcolumn: one whose pipeline runs a stage that checks a
+// key to define its line or maps. On a map of one or two keys the subcolumn
+// and the key's value cost more bytes than the map, so a query whose
+// grouping label, unwrap source or parser alone checks a key reads the map.
+func TestStageKeyPresenceReadsKeys(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for query, want := range map[string]bool{
+		`sum by (env) (rate({job="j"}[5m]))`:                                        false,
+		`sum by (env) (count_over_time({job="j"} | decolorize [5m]))`:               false,
+		`sum by (env) (count_over_time({job="j"} | json [5m]))`:                     false,
+		`sum by (env) (count_over_time({job="j"} | logfmt [5m]))`:                   false,
+		`sum(sum_over_time({job="j"} | unwrap latency [5m]))`:                       false,
+		`sum(bytes_over_time({job="j"} | line_format "{{.env}}" [5m]))`:             true,
+		`sum(count_over_time({job="j"} | pattern "<ip> <_>" | ip="10.0.0.1" [5m]))`: true,
+	} {
+		t.Run(query, func(t *testing.T) {
+			t.Parallel()
+			expr, err := syntax.ParseExpr(query)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			plan, err := LowerAtRange(context.Background(), expr, schema.DefaultOTelLogs(), start, start.Add(time.Hour), time.Minute)
+			if err != nil {
+				t.Fatalf("lower: %v", err)
+			}
+			sql, _, err := chsql.Emit(context.Background(), plan)
+			if err != nil {
+				t.Fatalf("emit: %v", err)
+			}
+			if got := strings.Contains(sql, ".`keys`"); got != want {
+				t.Errorf("the statement reads a keys subcolumn = %v, want %v: %s", got, want, sql)
+			}
+		})
+	}
+}
+
+// TestRowLayersValuePresenceFromKeys pins, for gatherAtScan and for hoist,
+// that a value reads the presence of a constant key of a table map from the
+// map's keys subcolumn when the stack has keyPresence set and the scan reads the map only by key, and keeps
+// its mapContains when the scan's filter, a stage filter or another value
+// reads the map whole, which the scan then reads once rather than beside
+// its keys. A filter's own mapContains, which a skip index over the map's
+// keys matches, is kept.
+func TestRowLayersValuePresenceFromKeys(t *testing.T) {
+	t.Parallel()
+	presence := func() chplan.Expr { return keyPresence(chplan.FnMapContainsKey) }
+	for _, tc := range []struct {
+		name string
+		// scan is the stream scan's filter; stage a filter behind the
+		// value; whole a second value the stage filter reads.
+		scan, stage, whole chplan.Expr
+		// unset leaves the stack's keyPresence unset.
+		unset bool
+		want  chplan.Fn
+	}{
+		{name: "read by key", want: chplan.FnMapKeysContain},
+		{name: "no stage checks a key", unset: true, want: chplan.FnMapContainsKey},
+		{name: "scan filter reads the map", scan: presence(), want: chplan.FnMapContainsKey},
+		{name: "stage filter reads the map", stage: presence(), want: chplan.FnMapContainsKey},
+		{name: "another value reads the map", whole: &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{&chplan.ColumnRef{Name: "M"}}}, want: chplan.FnMapContainsKey},
+	} {
+		for _, build := range []string{"gatherAtScan", "hoist"} {
+			t.Run(tc.name+"/"+build, func(t *testing.T) {
+				t.Parallel()
+				var base chplan.Node = &chplan.Scan{Table: "otel_logs"}
+				if tc.scan != nil {
+					base = &chplan.Filter{Input: base, Predicate: chplan.CloneExpr(tc.scan)}
+				}
+				rows := newRowLayers(base)
+				rows.keyPresence = !tc.unset
+				value := rows.define("_value", &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{presence(), &chplan.LitString{V: "y"}, &chplan.LitString{V: ""}}})
+				layer := rows.node.(*chplan.Project)
+				rows.filter(&chplan.Binary{Op: chplan.OpEq, Left: value, Right: &chplan.LitString{V: "y"}})
+				if tc.stage != nil {
+					rows.filter(chplan.CloneExpr(tc.stage))
+				}
+				if tc.whole != nil {
+					rows.filter(&chplan.Binary{Op: chplan.OpEq, Left: rows.define("_whole", chplan.CloneExpr(tc.whole)), Right: &chplan.LitInt{V: 1}})
+				}
+				if build == "hoist" {
+					rows.hoist([]string{"M"}, &chplan.OrderBy{}, &chplan.Limit{Count: 1})
+				} else {
+					rows.gatherAtScan([]string{"M"}, false)
+				}
+				if got := layer.Projections[0].Expr.(*chplan.FuncCall).Args[0]; !got.Equal(keyPresence(tc.want)) {
+					t.Errorf("the value checks the key with %v, want %v", got.(*chplan.FuncCall).Fn, tc.want)
+				}
+				for n := rows.node; n != nil; n = inputOf(n) {
+					f, ok := n.(*chplan.Filter)
+					if !ok {
+						continue
+					}
+					chplan.InspectExpr(f.Predicate, func(e chplan.Expr) bool {
+						if call, ok := e.(*chplan.FuncCall); ok && call.Fn == chplan.FnMapKeysContain {
+							t.Errorf("a filter checks the key with %v, want its mapContains", call.Fn)
+						}
+						return true
+					})
+				}
+			})
+		}
 	}
 }

@@ -70,6 +70,14 @@ const (
 	// lambda predicate.
 	FnArrayFilter Fn = "arrayFilter"
 
+	// arrayFirstIndex(lambda, arr) — the 1-based index of the first element of
+	// arr the lambda predicate holds for; 0 when it holds for none.
+	FnArrayFirstIndex Fn = "arrayFirstIndex"
+
+	// arrayLastIndex(lambda, arr) — the 1-based index of the last element of
+	// arr the lambda predicate holds for; 0 when it holds for none.
+	FnArrayLastIndex Fn = "arrayLastIndex"
+
 	// arrayFlatten(arrOfArr) — a nested array flattened by one level.
 	FnArrayFlatten Fn = "arrayFlatten"
 
@@ -203,6 +211,14 @@ const (
 	// mapContains(m, k) — true if k is a key of m.
 	FnMapContainsKey Fn = "mapContains"
 
+	// mapKeysContain(m, k) — mapContains(m, k) read from the keys
+	// subcolumn of m, a bare map column: `has(m.keys, k)`. In the SELECT
+	// that reads the table, ClickHouse reads the keys alone where
+	// mapContains reads the whole map. ClickHouse has no function of this
+	// name; chsql renders it, and renders any other first argument as
+	// mapContains.
+	FnMapKeysContain Fn = "mapKeysContain"
+
 	// mapFilter(lambda, m) — the sub-map of m whose (key, value) pairs satisfy the
 	// 2-arg lambda predicate.
 	FnMapFilter Fn = "mapFilter"
@@ -325,6 +341,96 @@ const (
 	// substring(s, offset[, length]) — a 1-based substring; a negative offset
 	// counts from the end, as in CH.
 	FnSubstring Fn = "substring"
+
+	// base64Encode(s) — s in standard base64 with padding.
+	FnBase64Encode Fn = "base64Encode"
+
+	// countMatches(haystack, pattern) — the number of non-overlapping regex
+	// matches of pattern in haystack, as UInt64.
+	FnCountMatches Fn = "countMatches"
+
+	// endsWith(s, suffix) — true if s ends with suffix.
+	FnEndsWith Fn = "endsWith"
+
+	// formatDateTime(t, format, timezone) — t rendered with a MySQL-style
+	// format string in the named zone.
+	FnFormatDateTime Fn = "formatDateTime"
+
+	// leftPadUTF8(s, len, pad) — s left-padded with pad to len code points;
+	// cut to its first len code points if longer.
+	FnLeftPadUTF8 Fn = "leftPadUTF8"
+
+	// lengthUTF8(s) — the number of code points in a UTF-8 String.
+	FnLengthUTF8 Fn = "lengthUTF8"
+
+	// goRunes(s) — s as Go's UTF-8 decoder reads it: every byte that does not
+	// begin a valid UTF-8 sequence replaced by U+FFFD, one per byte. Rendered
+	// by chsql (see its fnRender hook), not by a ClickHouse function of that
+	// name.
+	FnGoRunes Fn = "goRunes"
+
+	// isValidUTF8(s) — true if s is valid UTF-8, by the rules of Go's
+	// utf8.ValidString.
+	FnIsValidUTF8 Fn = "isValidUTF8"
+
+	// lowerUTF8(s) — s with every code point lowercased.
+	FnLowerUTF8 Fn = "lowerUTF8"
+
+	// repeat(s, n) — s concatenated n times.
+	FnRepeat Fn = "repeat"
+
+	// replaceOne(haystack, pattern, replacement) — the first literal
+	// (non-regex) occurrence of pattern replaced.
+	FnReplaceOne Fn = "replaceOne"
+
+	// rightPadUTF8(s, len, pad) — s right-padded with pad to len code points;
+	// cut to its first len code points if longer.
+	FnRightPadUTF8 Fn = "rightPadUTF8"
+
+	// substringUTF8(s, offset[, length]) — substring over code points; a
+	// negative offset counts from the end.
+	FnSubstringUTF8 Fn = "substringUTF8"
+
+	// translateUTF8(s, from, to) — s with each code point of from replaced by
+	// the code point at the same position of to; from and to have equal code
+	// point counts.
+	FnTranslateUTF8 Fn = "translateUTF8"
+
+	// trimBoth(s, chars) — s with every leading and trailing byte in chars
+	// removed.
+	FnTrimBoth Fn = "trimBoth"
+
+	// trimLeft(s, chars) — s with every leading byte in chars removed.
+	FnTrimLeft Fn = "trimLeft"
+
+	// trimRight(s, chars) — s with every trailing byte in chars removed.
+	FnTrimRight Fn = "trimRight"
+
+	// upperUTF8(s) — s with every code point uppercased.
+	FnUpperUTF8 Fn = "upperUTF8"
+
+	// tryBase64Decode(s) — the bytes the standard, padded base64 text s
+	// encodes; the empty string when s is not valid base64.
+	FnTryBase64Decode Fn = "tryBase64Decode"
+
+	// encodeURLFormComponent(s) — s percent-encoded as a form value: every
+	// byte but `A-Za-z0-9-_.~` as `%HH` in upper-case hex, a space as `+`.
+	FnEncodeURLFormComponent Fn = "encodeURLFormComponent"
+
+	// decodeURLFormComponent(s) — s with every `%HH` escape decoded to its
+	// byte and every `+` read as a space.
+	FnDecodeURLFormComponent Fn = "decodeURLFormComponent"
+
+	// splitByString(sep, s) — s split at every occurrence of sep; an empty
+	// sep splits s into its single bytes.
+	FnSplitByString Fn = "splitByString"
+
+	// reinterpretAsUInt8(s) — the first byte of s as a UInt8.
+	FnReinterpretAsUInt8 Fn = "reinterpretAsUInt8"
+
+	// hex(x) — x in upper-case hexadecimal: two digits per byte of a String,
+	// the minimal even number of digits for an unsigned integer.
+	FnHex Fn = "hex"
 
 	// toJSONString(x) — x serialised to a JSON-text String.
 	FnToJSONString Fn = "toJSONString"
@@ -482,6 +588,9 @@ const (
 	// toNullable(x) — x's type wrapped as Nullable, value unchanged.
 	FnToNullable Fn = "toNullable"
 
+	// toUInt8(x) — x cast to UInt8; for an integer in [0, 255], x itself.
+	FnToUInt8 Fn = "toUInt8"
+
 	// toUInt32(x) — x cast to UInt32; aborts the query if x is negative or out of
 	// range.
 	FnToUInt32 Fn = "toUInt32"
@@ -556,6 +665,9 @@ const (
 	// Math functions.
 	// bitAnd(x, y) — the bitwise AND of two integers.
 	FnBitAnd Fn = "bitAnd"
+
+	// bitOr(a, b) — the bitwise OR of two integers.
+	FnBitOr Fn = "bitOr"
 
 	// abs(x) — the absolute value of a numeric x.
 	FnAbs Fn = "abs"

@@ -104,6 +104,15 @@ test('the comment lists the changed shapes, worst first, and none of the unchang
   assert.match(body, /The gate fails on a shape the head regresses/);
 });
 
+test('a changed shape shows its planning time by phase where the server records it, a dash where it does not', () => {
+  const at = (analysis) => side({ planning_us: { QueryAnalysisMicroseconds: analysis, QueryParseMicroseconds: 2000 } });
+  const recorded = shape('promql/x', 'regressed', { base: at(75000), head: at(480000) });
+  const row = (body) => body.split('\n').find((l) => l.startsWith('| `promql/x`'));
+  assert.match(row(renderComment([leg('26.8', [recorded])], 'https://run')), /\| Analysis 75 ms → 480 ms, Parse 2\.00 ms → 2\.00 ms \|/);
+  const cells = row(renderComment([leg('26.3', [shape('promql/x', 'regressed')])], 'https://run')).split(' | ');
+  assert.equal(cells[4], '—');
+});
+
 test('a new refusal shows both answers instead of costs', () => {
   const refused = shape('logql/r', 'new refusal', { head: side({ refused: true, status: 422 }) });
   const body = renderComment([leg('26.8', [refused])], 'https://run');

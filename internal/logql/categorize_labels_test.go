@@ -18,13 +18,20 @@ import (
 // indexed labels alone and carries the level in each entry's metadata, over
 // the LogAttributes map when the schema has one and on its own when it does
 // not. Without the flag the level stays in the stream identity, beside the
-// unchanged LogAttributes metadata.
+// unchanged LogAttributes metadata. A label the selector matched through a
+// top-level column is an indexed label, so it is in the stream identity
+// either way.
 func TestLogQueryCategorizeLabelsMovesDetectedLevelToMetadata(t *testing.T) {
 	t.Parallel()
 
 	const (
+		plainSelector   = `{job="api"}`
+		matchedSelector = `{service_name="api"}`
+
 		indexedLevel   = "mapConcat(`ResourceAttributes`, mapFilter((k, v) -> (v != ?), map(?, `_logql_detected_level`))) AS `Attributes`"
 		indexedOnly    = "`ResourceAttributes` AS `Attributes`"
+		matchedLevel   = "mapUpdate(`ResourceAttributes`, map(?, ?, ?, `_logql_detected_level`)) AS `Attributes`"
+		matchedOnly    = "mapUpdate(`ResourceAttributes`, map(?, ?)) AS `Attributes`"
 		plainMetadata  = "toJSONString(mapFilter((k, v) -> (v != ?), `LogAttributes`)) AS `Metadata`"
 		mergedMetadata = "toJSONString(mapFilter((k, v) -> (v != ?), mapUpdate(`LogAttributes`, map(?, `_logql_detected_level`)))) AS `Metadata`"
 		levelMetadata  = "toJSONString(mapFilter((k, v) -> (v != ?), map(?, `_logql_detected_level`))) AS `Metadata`"
@@ -35,14 +42,17 @@ func TestLogQueryCategorizeLabelsMovesDetectedLevelToMetadata(t *testing.T) {
 
 	for _, tc := range []struct {
 		name       string
+		selector   string
 		schema     schema.Logs
 		categorize bool
 		want       []string
 	}{
-		{"plain", withAttributes, false, []string{indexedLevel, plainMetadata}},
-		{"categorized", withAttributes, true, []string{indexedOnly, mergedMetadata}},
-		{"plain without LogAttributes", withoutAttributes, false, []string{indexedLevel}},
-		{"categorized without LogAttributes", withoutAttributes, true, []string{indexedOnly, levelMetadata}},
+		{"plain", plainSelector, withAttributes, false, []string{indexedLevel, plainMetadata}},
+		{"categorized", plainSelector, withAttributes, true, []string{indexedOnly, mergedMetadata}},
+		{"plain without LogAttributes", plainSelector, withoutAttributes, false, []string{indexedLevel}},
+		{"categorized without LogAttributes", plainSelector, withoutAttributes, true, []string{indexedOnly, levelMetadata}},
+		{"matched plain", matchedSelector, withAttributes, false, []string{matchedLevel, plainMetadata}},
+		{"matched categorized", matchedSelector, withAttributes, true, []string{matchedOnly, mergedMetadata}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -51,7 +61,7 @@ func TestLogQueryCategorizeLabelsMovesDetectedLevelToMetadata(t *testing.T) {
 				Schema: tc.schema, Start: start, End: start.Add(time.Hour),
 				LogLineLimit: 100, LogLineBackward: true, CategorizeLabels: tc.categorize,
 			}
-			dr, err := (&engine.Engine{Optimizer: optimizer.Default()}).DryRunSQL(context.Background(), l, `{service_name="api"}`)
+			dr, err := (&engine.Engine{Optimizer: optimizer.Default()}).DryRunSQL(context.Background(), l, tc.selector)
 			if err != nil {
 				t.Fatalf("DryRunSQL: %v", err)
 			}

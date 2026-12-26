@@ -8,7 +8,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/tsouza/cerberus/test/perf/nightly"
 )
 
 // The committed bound file, relative to this package.
@@ -73,5 +76,69 @@ func TestRun_ExitStatusAndFileTellTheOutcomesApart(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// TestRun_PlanningOut pins that -planning-out derives the planning ceilings,
+// leaves the sentinels' bound file alone, and writes nothing when the
+// derivation refuses the runs.
+func TestRun_PlanningOut(t *testing.T) {
+	phases := map[string]uint64{}
+	for _, phase := range nightly.PlanningPhases {
+		phases[phase] = 100
+	}
+	dir := t.TempDir()
+	const runners = 4 // the fewest the derivation takes
+	paths := make([]string, runners)
+	for i := range paths {
+		buf, err := json.Marshal(map[string]any{
+			"clickhouse": "26.8",
+			"runner":     fmt.Sprintf("runner-%d", i),
+			"panels":     map[string]any{"dense/instant": phases},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		paths[i] = filepath.Join(dir, fmt.Sprintf("planning-%d.json", i))
+		if err := os.WriteFile(paths[i], buf, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out, bounds := filepath.Join(dir, "planning-baseline.json"), filepath.Join(dir, "nightly-baseline.json")
+	args := []string{"-out", bounds, "-planning-out", out}
+	var stdout strings.Builder
+	if got := run(append(args, paths[1:]...), &stdout, io.Discard); got != exitFailed {
+		t.Errorf("too few runners: exit %d, want %d", got, exitFailed)
+	}
+	if !strings.Contains(stdout.String(), "::error::no planning ceilings written") {
+		t.Errorf("too few runners: printed %q, want the refusal", stdout.String())
+	}
+	if _, err := os.Stat(out); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("too few runners: the ceilings were written (stat: %v)", err)
+	}
+
+	if got := run(append(args, paths...), io.Discard, io.Discard); got != exitCombined {
+		t.Fatalf("exit %d, want %d", got, exitCombined)
+	}
+	buf, err := os.ReadFile(out) //nolint:gosec // a path under t.TempDir
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Panels map[string]map[string]struct {
+			CeilingMicros uint64 `json:"ceiling_us"`
+		} `json:"panels"`
+	}
+	if err := json.Unmarshal(buf, &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, phase := range nightly.PlanningPhases {
+		if ceiling := got.Panels["dense/instant"][phase].CeilingMicros; ceiling <= phases[phase] {
+			t.Errorf("%s: ceiling %d, want one above the measured %d", phase, ceiling, phases[phase])
+		}
+	}
+	if _, err := os.Stat(bounds); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("-planning-out wrote the sentinels' bound file too (stat: %v)", err)
 	}
 }

@@ -128,17 +128,18 @@ release's ClickHouse CPU) and the bare-selector range `histogram_quantile`
   positive, and only a run the bars never saw shows what a pull request
   will see. The price is the 822 CPU shape metrics that do not catch +50%
   in nine of ten runs, which `latency-gate-power.md` names.
-- **An accepted cost needs the maintainer's second account.** Agents work
-  through the repository owner's token, so a label or a review from that
-  account proves nothing about who decided. A review from a second
-  account, whose credentials no agent holds, does. Binding the review to
-  the measured head by its `commit_id` rather than by time makes "after the
-  latest push" exact: a push changes the head, and no clock or commit date
-  an agent could set enters into it. Requiring the body to name each shape
-  keeps an approval of one cost from passing another, and storing nothing in
-  the tree keeps invariant 7: the acceptance lives in the review, the pull
-  request body and the release's Known costs, and the next release cut
-  makes the accepted cost the new baseline.
+- **An accepted cost is a label, not a second account's review.** The
+  repository has one maintainer account, and agents act through its token,
+  so no GitHub identity separates the maintainer's decision from an agent's.
+  A second account was considered and dropped: it would exist only to sign
+  these approvals, and GitHub refuses a pull request author's own review, so
+  the one account cannot approve its own pull requests either. The
+  `perf-accepted` label plus the body naming each shape keeps the decision
+  explicit and per shape, and the rule that agents never apply the label on
+  their own keeps it the maintainer's. Storing nothing in the tree keeps
+  invariant 7: the acceptance lives in the label, the pull request body and
+  the release's Known costs, and the next release cut makes the
+  accepted cost the new baseline.
 - **Drift is screened as Apache Otava screens it.** MongoDB's move from
   threshold alerts to E-Divisive change-point detection over the commit
   history raised useful notifications from 1% to 67% (Daly et al., ICPE
@@ -152,6 +153,39 @@ release's ClickHouse CPU) and the bare-selector range `histogram_quantile`
   screen tests thousands of them. The 20 calibration runs, read as a series,
   show no step at all; a 12% step injected into one of their CPU series is
   reported at the commit it was injected at.
+
+## Why planning is bounded per phase, and only on 26.7 and later
+
+The latency gate judges a statement's total CPU, so it says that a shape got
+dearer and not that ClickHouse now spends the difference planning it. #4927
+was such a change: the dashboard's instant statement grew to 73.7 KB, and
+analysis alone was about three quarters of its 640 ms.
+
+- **What the events cover.** ClickHouse 26.7.1 is the first release that has
+  the four events; 26.3 and 26.6 have none of them. Those two carry only
+  `QueryPlanOptimizeMicroseconds`, which is left out: it also counts building
+  the sets of `IN` subqueries, and it does not move with the size of the
+  analysed tree (21 ms before #4938 and 23 ms after). So analysis, the phase
+  that regressed, cannot be seen on the 26.3 floor from the query log.
+- **The events are wall time, and analysis runs scalar subqueries.** A range
+  panel's fan-out guards execute inside `QueryAnalysisMicroseconds`, which is
+  why the 96-series range panel shows about 480 ms where the six-series one,
+  with the same tree, shows about 190 ms. The instant panels carry no such
+  share, and they catch an analysis regression best.
+- **The analyzer has to be on.** Under `enable_analyzer = 0` only the parse
+  event is recorded. A phase with no time therefore fails the check instead of
+  passing under its ceiling, so a statement that starts to be stamped with
+  the older analyzer is noticed.
+- **The lowest of three requests.** The first request is cold, and the third
+  or fourth compiles its expressions, which adds 200 ms or more to plan and
+  pipeline building. Contention only adds time as well, so the lowest is the
+  statement's own cost.
+- **The first ceilings come from `main`, not from the previous release.**
+  v1.25.0 spends about 280 ms analysing the instant panel, `main` before
+  #4938 about 480 ms and after it about 75 ms. A ceiling of twice v1.25.0's
+  time would let the #4927 cost back in.
+- **Real requests, not `EXPLAIN PIPELINE`.** Under `EXPLAIN` the pipeline
+  event stays at zero.
 
 ## Why a nightly calibration takes several rounds on several runners
 

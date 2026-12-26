@@ -127,7 +127,7 @@ func TestMergeParsedFields_CapHintMutantKilled(t *testing.T) {
 					value: &chplan.LitString{V: "v"},
 				})
 			}
-			merged := mergeParsedFields(&chplan.ColumnRef{Name: s.AttributesColumn}, s, parsed)
+			merged := mergeParsedFields(&chplan.ColumnRef{Name: s.AttributesColumn}, storedStreamLabels(s), parsed)
 			outer := capHintExprArgs(t, merged, "mergeParsedFields result")
 			if len(outer) != 2 {
 				t.Fatalf("mapMerge carries %d args; want the previous labels and the map literal", len(outer))
@@ -168,7 +168,7 @@ func TestJSONExtractStringExpr_CapHintMutantKilled(t *testing.T) {
 			return capmutant.Eval(t, []int{segments, 1}, ops)
 		},
 		Observe: func(t *testing.T) (int, int) {
-			expr, err := jsonExtractStringExpr(s, path)
+			expr, err := jsonExtractStringExpr(&chplan.ColumnRef{Name: s.BodyColumn}, path)
 			if err != nil {
 				t.Fatalf("jsonExtractStringExpr(%q): %v", path, err)
 			}
@@ -215,8 +215,7 @@ func TestRangeAggregationGroupBy_CapHintMutantKilled(t *testing.T) {
 			return capmutant.Eval(t, []int{groups, 2}, ops)
 		},
 		Observe: func(t *testing.T) (int, int) {
-			got, err := rangeAggregationGroupBy(ra, s, &chplan.ColumnRef{Name: s.ResourceAttributesColumn},
-				func() chplan.Expr { return detectedLevelIdentityExpr(ra.Left.Left, detectedLevelExpr(s)) })
+			got, err := rangeAggregationGroupBy(ra, storedRowForTest(s), &chplan.ColumnRef{Name: s.ResourceAttributesColumn})
 			if err != nil {
 				t.Fatalf("rangeAggregationGroupBy: %v", err)
 			}
@@ -280,7 +279,9 @@ func TestWrapVectorAggregateForSample_CapHintMutantKilled(t *testing.T) {
 				t.Fatalf("wrapVectorAggregateForSample -> %T; want *chplan.Project", node)
 			}
 			attrs := findProjectionExpr(t, proj, sampleAttributesCol)
-			args := capHintExprArgs(t, attrs, "the Attributes map literal")
+			// The map literal is the mapFilter's second argument.
+			filtered := capHintExprArgs(t, attrs, "the Attributes mapFilter")
+			args := capHintExprArgs(t, filtered[1], "the Attributes map literal")
 			return len(args), cap(args)
 		},
 		Build: func(hint int) (int, int) {

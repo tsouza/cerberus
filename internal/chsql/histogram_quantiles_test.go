@@ -235,7 +235,7 @@ func TestEmitHistogramQuantiles_SharedAggregateCarriesEveryLevel(t *testing.T) {
 	// An in-domain level value carries the kernel's empty-ladder guard
 	// (hqClassicWriters.emptyLadderNaN).
 	level := func(value string) string {
-		return value + " * if(`_cerb_hqc_observations` = 0, nan, 1)"
+		return value + " * if(`_cerb_hqc_cum`[length(`_cerb_hqc_cum`)] = 0, nan, 1)"
 	}
 	wantValues := "[" + strings.Join([]string{
 		level("`_cerb_hq_levels_raw`[1]"),
@@ -245,7 +245,7 @@ func TestEmitHistogramQuantiles_SharedAggregateCarriesEveryLevel(t *testing.T) {
 		level("`_cerb_hq_levels_raw`[5]"),
 		level("`_cerb_hq_levels_raw`[6]"),
 		level("`_cerb_hq_levels_raw`[7]"),
-	}, ", ") + "] AS `_cerb_hq_levels`"
+	}, ", ") + "]"
 	if !strings.Contains(sql, wantValues) {
 		t.Errorf("level values: want %s\nSQL: %s", wantValues, sql)
 	}

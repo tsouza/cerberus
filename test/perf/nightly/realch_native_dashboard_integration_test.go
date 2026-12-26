@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+
 	"github.com/tsouza/cerberus/internal/api/prom"
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/chopttest"
@@ -50,7 +52,9 @@ const (
 
 // TestNativeDashboardRealCH pins the complete dense native-histogram dashboard,
 // not a sparse selector. Both admission-default and larger configured workloads
-// must return every expected label/anchor/value under a measured memory ceiling.
+// must return every expected label/anchor/value under a measured memory ceiling,
+// and, on a server that records them, with every planning phase under its
+// committed ceiling (planning.go).
 func TestNativeDashboardRealCH(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
@@ -94,6 +98,8 @@ func TestNativeDashboardRealCH(t *testing.T) {
 	start := base.Add(nativeDashboardWindow)
 	end := start.Add(nativeDashboardPanel)
 	set := chopttest.ResolveEnabledSet(ctx, t, client, "auto")
+	version := serverVersion(ctx, t, conn)
+	planning := planningRun{ClickHouse: releaseLine(version), Runner: calibrationRunnerName(t), Panels: map[string]map[string]uint64{}}
 	for _, workload := range []struct {
 		name       string
 		series     int
@@ -121,9 +127,13 @@ func TestNativeDashboardRealCH(t *testing.T) {
 					if instant {
 						path = "/api/v1/query"
 					}
-					req := httptest.NewRequest(http.MethodGet, path+"?"+params.Encode(), nil).WithContext(chclient.WithQueryID(ctx, queryID))
-					rec := httptest.NewRecorder()
-					mux.ServeHTTP(rec, req)
+					request := func(queryID string) *httptest.ResponseRecorder {
+						req := httptest.NewRequest(http.MethodGet, path+"?"+params.Encode(), nil).WithContext(chclient.WithQueryID(ctx, queryID))
+						rec := httptest.NewRecorder()
+						mux.ServeHTTP(rec, req)
+						return rec
+					}
+					rec := request(queryID)
 					if rec.Code != http.StatusOK {
 						t.Fatalf("status=%d: %s", rec.Code, rec.Body.String())
 					}
@@ -197,10 +207,60 @@ func TestNativeDashboardRealCH(t *testing.T) {
 					if memory == 0 || memory > nativeDashboardMaxMemory || readRows == 0 {
 						t.Fatalf("invalid or excessive resource use: memory=%d read_rows=%d", memory, readRows)
 					}
+					if version.AtLeast(planningPhasesSince) {
+						queryIDs := []string{queryID}
+						for sample := 1; sample < nightlyPlanningSamples; sample++ {
+							id := fmt.Sprintf("%s-planning-%d", queryID, sample)
+							if repeat := request(id); repeat.Code != http.StatusOK {
+								t.Fatalf("planning sample %d: status=%d: %s", sample, repeat.Code, repeat.Body.String())
+							}
+							queryIDs = append(queryIDs, id)
+						}
+						panel := workload.name + "/range"
+						if instant {
+							panel = workload.name + "/instant"
+						}
+						planning.Panels[panel] = planningPhaseMicros(ctx, t, conn, queryIDs)
+						t.Logf("planning %s: %v", panel, planning.Panels[panel])
+					}
 				})
 			}
 		})
 	}
+	if t.Failed() || !version.AtLeast(planningPhasesSince) {
+		return
+	}
+	if path := os.Getenv(planningRoundsEnv); path != "" {
+		if err := writeJSON(path, planning); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ceilings planningBaseline
+	if err := readJSON(planningBaselinePath, &ceilings); err != nil {
+		t.Fatal(err)
+	}
+	for _, violation := range ceilings.violations(planning) {
+		t.Errorf("planning cost: %s", violation)
+	}
+}
+
+// planningPhaseMicros is each planning phase's lowest time over the statements
+// dispatched under queryIDs: whatever else the runner is doing, a cold cache
+// and a JIT compilation only ever add to a phase.
+func planningPhaseMicros(ctx context.Context, t *testing.T, conn driver.Conn, queryIDs []string) map[string]uint64 {
+	t.Helper()
+	if err := conn.Exec(ctx, "SYSTEM FLUSH LOGS"); err != nil {
+		t.Fatal(err)
+	}
+	phases := make(map[string]uint64, len(PlanningPhases))
+	for _, phase := range PlanningPhases {
+		var micros uint64
+		if err := conn.QueryRow(ctx, "SELECT min(ProfileEvents[?]) FROM system.query_log WHERE has(?, query_id) AND type = 'QueryFinish'", phase, queryIDs).Scan(&micros); err != nil {
+			t.Fatal(err)
+		}
+		phases[phase] = micros
+	}
+	return phases
 }
 
 // Each series adds one observation per bucket per interval, so the common rate

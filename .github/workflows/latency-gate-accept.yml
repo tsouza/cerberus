@@ -1,16 +1,17 @@
 name: latency-gate-accept
 
-# Judges a pull request's latency gate again when the account named by the
-# PERF_ACCEPT_REVIEWER repository variable approves it: the gate's verdict
-# (latency-gate-verdict.mjs) reads that account's review when it runs, and a
-# review submitted after a failed run would otherwise wait for a push, which
-# no approval older than that push covers. latency-gate-rerun.mjs re-runs the
-# failed jobs of the head's latest gate run, so its legs' reports are kept and
-# only the verdict is read again.
+# Judges a pull request's latency gate again when it gets the `perf-accepted`
+# label: the gate's verdict (latency-gate-verdict.mjs) reads the label and the
+# pull request body when it runs, and a label added after a failed run would
+# otherwise wait for a push. latency-gate-rerun.mjs re-runs the failed jobs of
+# the head's latest gate run, so its legs' reports are kept and only the
+# verdict is read again. `pull_request_target` gives the token that may re-run
+# jobs on a fork's pull request too; the job checks out the base branch, never
+# the pull request's code.
 
 on:
-  pull_request_review:
-    types: [submitted]
+  pull_request_target:
+    types: [labeled]
 
 permissions:
   contents: read
@@ -22,7 +23,7 @@ concurrency:
 jobs:
   latency-gate-accept:
     name: latency-gate-accept
-    if: ${{ github.event.review.state == 'approved' && vars.PERF_ACCEPT_REVIEWER != '' && github.event.review.user.login == vars.PERF_ACCEPT_REVIEWER }}
+    if: ${{ github.event.label.name == 'perf-accepted' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

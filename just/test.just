@@ -276,9 +276,13 @@ semantic-resource-fixture:
 # Run the tests whose evidence depends on the agpl_oracle tag. No CGO, Docker or chDB.
 test-agpl-oracle:
     go test -timeout 12m -race -tags agpl_oracle -count=1 -run '^(TestAGPLOracle_|TestJSONPathParse_MatchesLokiJSONExpr$|TestParseExprPermissive_MatchAllAccepted$|TestPattern_)' ./internal/logql/...
+    # The two generated-corpus sweeps parse hundreds of thousands of queries
+    # with both parsers. The race detector slows them about tenfold, so they
+    # run without it; every other test above keeps it.
+    go test -timeout 12m -tags agpl_oracle -count=1 -run '^TestAGPLOracleSweep_' ./internal/logql/lsyntax/
     go test -timeout 12m -race -tags agpl_oracle -count=1 ./test/agpl_oracle/... ./internal/thirdparty/tempopb/... ./test/spec/parityoracle/logql/... ./test/spec/parityoracle/traceql/... ./test/property/oracle/logql/...
     go test -timeout 12m -race -tags agpl_oracle -count=1 -run '^Test(LogQL|TraceQL)ReferenceVerdictsAreCurrent$' ./test/surface-parity/...
-    go test -timeout 12m -race -tags agpl_oracle -count=1 -run '^TestPipelineErrorMessageMatchesUpstream$' ./internal/api/loki/...
+    go test -timeout 12m -race -tags agpl_oracle -count=1 -run '^Test(PipelineErrorMessageMatchesUpstream|VectorMatchRefusalTextMatchesUpstream)$' ./internal/api/loki/...
 
 # Run the schema DDL and command auto-create integration tests against real
 # ClickHouse containers (spun up via testcontainers-go). `-p=1` keeps the two
@@ -671,7 +675,7 @@ perf-nightly-integration image:
     @just _pull-retry {{image}}
     PERF_NIGHTLY_CH_IMAGE={{image}} go test -v -timeout 15m -tags=integration -count=1 -run TestPerfNightlyRealCH ./test/perf/nightly/...
 
-# Complete dense native rate/aggregate/quantile dashboard: numeric parity and memory.
+# Complete dense native rate/aggregate/quantile dashboard: numeric parity, memory and planning time.
 native-histogram-dashboard-integration image=CH_STRICT_SCAN_IMAGE:
     @just _pull-retry {{image}}
     NATIVE_DASHBOARD_CH_IMAGE={{image}} go test -v -timeout 10m -tags=integration -count=1 -run '^TestNativeDashboardRealCH$' ./test/perf/nightly/...
@@ -766,6 +770,21 @@ calibrate-nightly-perf-rounds image out *sentinels:
 update-nightly-perf-baseline +rounds:
     go run ./test/perf/nightly/calibrate {{rounds}}
     @node .github/scripts/lib/regen-diff.mjs --label baseline test/perf/nightly-baseline.json
+
+# Regenerate planning-baseline.json, the dense native-histogram dashboard's
+# ceiling per panel and ClickHouse planning phase
+# (native-histogram-dashboard-integration), from the measurements of several
+# strict-scan runs: each run's `perf` shard uploads its own as the
+# native-dashboard-planning-<run>-<attempt> artifact. Takes
+# nightlyCalibrationRunners distinct runs. Rounds measured on another kind of
+# machine than the gate's runner give ceilings for that machine. Run this,
+# and REVIEW THE DIFF, only when a planning-cost change is genuinely intended,
+# or when CH_STRICT_SCAN_IMAGE moves to another release line.
+
+# Regenerate the dense dashboard's planning ceilings from strict-scan runs' measurements. Review the diff.
+update-planning-baseline +rounds:
+    go run ./test/perf/nightly/calibrate -planning-out test/perf/planning-baseline.json {{rounds}}
+    @node .github/scripts/lib/regen-diff.mjs --label baseline test/perf/planning-baseline.json
 
 # Run #2437's periodic self-check: deliberately breaks each mechanism its
 # MUTATIONS list names (the #2429 fanout resource bound, the spill safety

@@ -1,11 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { acceptingReview, names, uncovered, verdict } from './latency-gate-verdict.mjs';
-
-const OWNER = 'tsouza';
-const REVIEWER = 'perf-reviewer';
-const HEAD = 'h'.repeat(40);
-const OLDER = 'o'.repeat(40);
+import { ACCEPT_LABEL, acceptance, names, uncovered, verdict } from './latency-gate-verdict.mjs';
 
 const side = { status: 200, refused: false };
 const comparison = (v) => ({ verdict: v, cpu: { verdict: v }, memory: { verdict: 'unchanged' }, base: side });
@@ -20,89 +15,64 @@ function shape(id, gateVerdict) {
 
 const plan = { include: [{ clickhouse: '26.3', shard: 1, shards: 1 }, { clickhouse: '26.8', shard: 1, shards: 1 }] };
 const slow = [report('26.3', [shape('promql/slow', 'regressed'), shape('promql/ok', 'unchanged')]), report('26.8', [shape('promql/slow', 'regressed')])];
+const NAMING = '## Accepted cost\n\nAccepting `promql/slow`: the cost buys the fix.';
 
-function review(over = {}) {
-  return { user: { login: REVIEWER }, state: 'APPROVED', commit_id: HEAD, author_association: 'COLLABORATOR', body: 'Accepting `promql/slow`: the cost buys the fix.', ...over };
-}
-
-function decide(reviews, { reviewer = REVIEWER, reports = slow, eventName = 'pull_request' } = {}) {
-  const { review: accepting, reason } = acceptingReview({ reviews, reviewer, owner: OWNER, headSha: HEAD });
-  return verdict({ reports, plan, malformed: [], eventName, review: accepting, reviewReason: reason });
+function decide({ labels = [], body = '', reports = slow, eventName = 'pull_request' } = {}) {
+  const { review, reason } = acceptance({ labels, body });
+  return verdict({ reports, plan, malformed: [], eventName, review, reviewReason: reason });
 }
 
 test('a pull request whose shapes all hold against the merge base passes', () => {
-  const v = decide([], { reports: [report('26.3', [shape('a', 'unchanged'), shape('b', 'improved')]), report('26.8', [shape('a', 'unstable')])] });
+  const v = decide({ reports: [report('26.3', [shape('a', 'unchanged'), shape('b', 'improved')]), report('26.8', [shape('a', 'unstable')])] });
   assert.equal(v.passes, true);
 });
 
-test('a regression against the merge base fails without an accepting review', () => {
-  const v = decide([]);
+test('a regression against the merge base fails without the accept label', () => {
+  const v = decide({ body: NAMING });
   assert.equal(v.passes, false);
   assert.equal(v.unaccepted.length, 2);
-  assert.ok(v.lines.some((l) => /has not approved/.test(l)));
+  assert.ok(v.lines.some((l) => /does not carry the perf-accepted label/.test(l)));
 });
 
 test('every failing merge-base verdict fails: new work and a new or changed refusal too', () => {
   for (const gateVerdict of ['new work', 'new refusal', 'refusal changed']) {
-    const v = decide([], { reports: [report('26.3', [shape('x', gateVerdict)]), report('26.8', [])] });
+    const v = decide({ reports: [report('26.3', [shape('x', gateVerdict)]), report('26.8', [])] });
     assert.equal(v.passes, false, gateVerdict);
   }
 });
 
-test("the second account's approval on the measured head, naming the shape, accepts it", () => {
-  const v = decide([review()]);
+test('the accept label with a body naming the shape accepts it', () => {
+  const v = decide({ labels: [ACCEPT_LABEL], body: NAMING });
   assert.equal(v.passes, true);
-  assert.ok(v.lines.every((l) => !/promql\/slow/.test(l) || /accepted by the approving review/.test(l)));
+  assert.ok(v.lines.every((l) => !/promql\/slow/.test(l) || /accepted by the perf-accepted label/.test(l)));
 });
 
-test("an approval from the owner's account, the one agents act through, does not accept a cost", () => {
-  assert.equal(decide([review({ user: { login: OWNER }, author_association: 'OWNER' })]).passes, false);
-  // Nor does configuring the owner as the accepting account.
-  const owned = decide([review({ user: { login: OWNER }, author_association: 'OWNER' })], { reviewer: OWNER });
-  assert.equal(owned.passes, false);
-  assert.ok(owned.lines.some((l) => /names the repository owner/.test(l)));
-});
-
-test('an approval older than the latest push does not accept a cost', () => {
-  const v = decide([review({ commit_id: OLDER })]);
-  assert.equal(v.passes, false);
-  assert.ok(v.lines.some((l) => /a push after an approval needs a new one/.test(l)));
-});
-
-test('an approval that does not name a failing shape leaves it failing', () => {
-  const v = decide([review({ body: 'LGTM, accepting `promql/slow_range`.' })]);
+test('the accept label does not accept a shape the body does not name', () => {
+  const v = decide({ labels: [ACCEPT_LABEL], body: 'Accepting `promql/slow_range`.' });
   assert.equal(v.passes, false);
   assert.equal(v.unaccepted.length, 2);
 });
 
-test('a later request for changes withdraws an approval, and a later comment does not', () => {
-  assert.equal(decide([review(), review({ state: 'CHANGES_REQUESTED' })]).passes, false);
-  assert.equal(decide([review(), review({ state: 'COMMENTED', body: 'note' })]).passes, true);
-  assert.equal(decide([review(), review({ state: 'DISMISSED' })]).passes, false);
+test('another label does not accept a cost', () => {
+  assert.equal(decide({ labels: ['performance'], body: NAMING }).passes, false);
 });
 
-test("a review from an account without triage or write access does not count", () => {
-  assert.equal(decide([review({ author_association: 'CONTRIBUTOR' })]).passes, false);
-});
-
-test('no configured account accepts nothing', () => {
-  const v = decide([review()], { reviewer: '' });
-  assert.equal(v.passes, false);
-  assert.ok(v.lines.some((l) => /no PERF_ACCEPT_REVIEWER/.test(l)));
+test('the accept label passes no coverage gap', () => {
+  assert.equal(decide({ labels: [ACCEPT_LABEL], body: NAMING, reports: [report('26.3', [shape('promql/slow', 'regressed')])] }).passes, false);
 });
 
 test('a leg with no report, an unmeasured shape and a shape without a merge base each fail the gate', () => {
-  assert.equal(decide([], { reports: [report('26.3', [shape('a', 'unchanged')])] }).passes, false);
+  assert.equal(decide({ reports: [report('26.3', [shape('a', 'unchanged')])] }).passes, false);
   const unmeasured = [report('26.3', [shape('a', 'unchanged')], { unmeasured: ['b'] }), report('26.8', [])];
-  assert.equal(decide([], { reports: unmeasured }).passes, false);
+  assert.equal(decide({ reports: unmeasured }).passes, false);
   const old = { id: 'a', ...comparison('unchanged'), head: side };
   assert.deepEqual(uncovered([report('26.3', [old]), report('26.8', [])], plan), ['ClickHouse 26.3: 1 shapes measured without a merge base']);
   assert.deepEqual(uncovered([], undefined), ['no report was written']);
 });
 
 test('a push records the verdicts without failing the run', () => {
-  assert.equal(decide([], { eventName: 'push' }).passes, true);
-  assert.equal(decide([], { eventName: 'workflow_dispatch' }).passes, false);
+  assert.equal(decide({ eventName: 'push' }).passes, true);
+  assert.equal(decide({ eventName: 'workflow_dispatch' }).passes, false);
 });
 
 test('a shape is named only as a whole ID', () => {
