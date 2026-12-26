@@ -90,12 +90,11 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// (keyed on the ResourceAttributesColumn alias) then collapses one
 	// row per (stream, detected_level) tuple — matching upstream Loki's
 	// matrix shape (16 of the 19 loki-compat failures came from cerberus
-	// collapsing 4 levels into 1 series here). `| unwrap` replaces both
-	// the identity and the error bypass.
+	// collapsing 4 levels into 1 series here). `| unwrap` replaces it with
+	// the pipeline's labels map ([unwrapSeriesIdentity]).
 	identityBase := prow.stream.withoutMatched(&chplan.ColumnRef{Name: s.ResourceAttributesColumn})
-	var errorBypassLabels chplan.Expr
 	if e.Left.Unwrap != nil {
-		identityBase, errorBypassLabels = unwrapSeriesIdentity(e, prow, unwrapHasErrorMarks)
+		identityBase = unwrapSeriesIdentity(e, prow)
 	} else {
 		// `| drop` / `| keep` narrow the series identity before it becomes a
 		// grouping key: the pipeline applied them to the labels map, but the
@@ -143,8 +142,8 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 		// RangeWindow expects.
 		identityExpr = groupBy
 	}
-	if errorBypassLabels != nil {
-		identityExpr = errorBypassIdentityExpr(prow, errorBypassLabels, identityExpr)
+	if unwrapHasErrorMarks {
+		identityExpr = errorBypassIdentityExpr(prow, identityExpr)
 	}
 	projections := []chplan.Projection{
 		{Expr: canonicalIdentityExpr(identityExpr), Alias: s.ResourceAttributesColumn},
@@ -590,15 +589,15 @@ const (
 // removes it from the error series too. Reference's bypass is scoped to
 // the by/without grouping; the pipeline's own drop/keep stages have
 // already mutated the LabelsBuilder by then, error or not.
-func errorBypassIdentityExpr(row pipelineRow, fullLabels, identity chplan.Expr) chplan.Expr {
+func errorBypassIdentityExpr(row pipelineRow, identity chplan.Expr) chplan.Expr {
 	return &chplan.FuncCall{
 		Fn: chplan.FnIf,
 		Args: []chplan.Expr{
 			&chplan.FuncCall{
 				Fn:   chplan.FnMapContainsKey,
-				Args: []chplan.Expr{fullLabels, &chplan.LitString{V: syntax.ErrorLabel}},
+				Args: []chplan.Expr{row.labels, &chplan.LitString{V: syntax.ErrorLabel}},
 			},
-			row.withDetectedLevel(fullLabels),
+			row.withDetectedLevel(row.stream.withoutMatched(row.labels)),
 			identity,
 		},
 	}
@@ -1021,15 +1020,6 @@ func rangeFuncName(op string) (string, error) {
 // row.labels is the row stage's labels column once the unwrap stage has
 // stamped its marks ([applyUnwrapRowSemantics]); a column, so the strip's
 // `mapFilter` reads a plain column reference ([rowLayers]).
-// When marks were stamped it is also the error bypass: an error sample
-// keeps its full label set.
-func unwrapSeriesIdentity(
-	e *syntax.RangeAggregationExpr,
-	row pipelineRow,
-	unwrapHasErrorMarks bool,
-) (identity, errorBypass chplan.Expr) {
-	if unwrapHasErrorMarks {
-		errorBypass = row.stream.withoutMatched(row.labels)
-	}
-	return &chplan.MapWithoutKeys{Map: row.stream.withoutMatched(row.labels), Keys: []string{e.Left.Unwrap.Identifier}}, errorBypass
+func unwrapSeriesIdentity(e *syntax.RangeAggregationExpr, row pipelineRow) chplan.Expr {
+	return &chplan.MapWithoutKeys{Map: row.stream.withoutMatched(row.labels), Keys: []string{e.Left.Unwrap.Identifier}}
 }
