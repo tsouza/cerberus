@@ -18,6 +18,14 @@ import (
 // operation, as many levels of parentheses deep as it has operators. Every
 // shape's length is linear in its operators (tallestUnderSizeCap).
 //
+// growth is how many times more operators the taller of the two chains whose
+// costs are compared has. The further apart the two are, the more a
+// measurement may be off before a linear cost passes the ceiling
+// (tallChainGrowthExponentCeiling): 4x at a growth of 16, 2x at a growth of
+// 4, which shared runners exceed. The arithmetic chain stays at 4, because at
+// a sixteenth of its tallest it is short enough to be lowered another way
+// (maxRegionedArithmeticOperations).
+//
 // #4688 measured the parenthesised chain as levels of 100 `&&` each. A pass
 // that walks the chain beneath every level of parentheses costs the levels
 // times the operators, a hundredth of the operators squared in that shape:
@@ -25,28 +33,37 @@ import (
 // (carriesWrappedPipeline) grew it 5.1x for 4x the operators, under the
 // ceiling. One operator per level makes the same walk the operators squared,
 // and it grows 15.4x.
-var tallChainShapes = map[string]func(operators int) string{
-	"arithmetic": func(n int) string { return "{ .a" + strings.Repeat(" + 1", n) + " = 1 }" },
-	"spanset ||": func(n int) string { return "{ }" + strings.Repeat("||{ }", n) },
-	"structural >>": func(n int) string {
-		return "{ }" + strings.Repeat(">>{ }", n)
+var tallChainShapes = map[string]struct {
+	query  func(operators int) string
+	growth int
+}{
+	"arithmetic": {
+		query:  func(n int) string { return "{ .a" + strings.Repeat(" + 1", n) + " = 1 }" },
+		growth: 4,
 	},
-	"parenthesised &&": func(n int) string {
-		return "{ } | " + strings.Repeat("(", n) + "{ }" + strings.Repeat("&&{ })", n)
+	"spanset ||": {
+		query:  func(n int) string { return "{ }" + strings.Repeat("||{ }", n) },
+		growth: 16,
+	},
+	"structural >>": {
+		query:  func(n int) string { return "{ }" + strings.Repeat(">>{ }", n) },
+		growth: 16,
+	},
+	"parenthesised &&": {
+		query: func(n int) string {
+			return "{ } | " + strings.Repeat("(", n) + "{ }" + strings.Repeat("&&{ })", n)
+		},
+		growth: 16,
 	},
 }
 
-// tallChainGrowth is how many times more operators the taller of the two
-// chains whose costs are compared has.
-const tallChainGrowth = 4
-
 // tallChainGrowthExponentCeiling is the largest exponent k for which the
 // cost may grow as a power of the chain's operators: the cost may grow at
-// most tallChainGrowth^k-fold when the operators grow tallChainGrowth-fold.
-// A linear cost grows by exponent 1 and a pass that walks the chain beneath
-// every level of it by exponent 2; the ceiling sits halfway between them, at
-// 8x for a fourfold taller chain against the 4x of a linear cost and the 16x
-// of a quadratic one.
+// most growth^k-fold when the operators grow growth-fold. A linear cost grows
+// by exponent 1 and a pass that walks the chain beneath every level of it by
+// exponent 2; the ceiling sits halfway between them, at 64x for a chain
+// sixteen times taller against the 16x of a linear cost and the 256x of a
+// quadratic one.
 const tallChainGrowthExponentCeiling = 1.5
 
 // tallChainRuns is how many times each cost is measured; the least is kept.
@@ -67,7 +84,7 @@ func tallestUnderSizeCap(shape func(operators int) string) int {
 // TestTallChainCostIsLinear pins #4688: parsing, validating, lowering and
 // emitting a tall chain, as /api/search does, costs CPU time linear in its
 // operators. Each shape is measured at the most operators the default size
-// cap admits and at a tallChainGrowth-th of that, and the cost may grow by an
+// cap admits and at a growth-th of that, and the cost may grow by an
 // exponent of at most tallChainGrowthExponentCeiling between them. The
 // arithmetic chain is longer than the lowering's
 // maxRegionedArithmeticOperations at both heights, so both costs are of its
@@ -97,18 +114,18 @@ func TestTallChainCostIsLinear(t *testing.T) {
 			return elapsed
 		})
 	}
-	ceiling := math.Pow(tallChainGrowth, tallChainGrowthExponentCeiling)
 	for name, shape := range tallChainShapes {
 		t.Run(name, func(t *testing.T) {
-			short := tallestUnderSizeCap(shape) / tallChainGrowth
-			tall := short * tallChainGrowth
-			shortCost, tallCost := cost(shape(short)), cost(shape(tall))
+			ceiling := math.Pow(float64(shape.growth), tallChainGrowthExponentCeiling)
+			short := tallestUnderSizeCap(shape.query) / shape.growth
+			tall := short * shape.growth
+			shortCost, tallCost := cost(shape.query(short)), cost(shape.query(tall))
 			growth := float64(tallCost) / float64(shortCost)
 			t.Logf("%v at %d operators, %v at %d: %.2fx", shortCost, short, tallCost, tall, growth)
 			if growth > ceiling {
 				t.Errorf("%v at %d operators, %v at %d: %.1fx for %dx the operators, exponent %.2f, past %.1fx (exponent %.1f)",
-					shortCost, short, tallCost, tall, growth, tallChainGrowth,
-					math.Log(growth)/math.Log(tallChainGrowth), ceiling, tallChainGrowthExponentCeiling)
+					shortCost, short, tallCost, tall, growth, shape.growth,
+					math.Log(growth)/math.Log(float64(shape.growth)), ceiling, tallChainGrowthExponentCeiling)
 			}
 		})
 	}
