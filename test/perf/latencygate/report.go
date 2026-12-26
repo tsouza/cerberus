@@ -81,6 +81,10 @@ type Comparison struct {
 	Memory     Judgment `json:"memory"`
 	Base       Side     `json:"base"`
 	WallChange float64  `json:"wall_change"`
+	// SameStatements is whether every run the verdict reads sent ClickHouse
+	// the same statements under the same settings on both builds, so that
+	// their costs differ only by noise.
+	SameStatements bool `json:"same_statements"`
 }
 
 // ShapeResult is one shape's measurements and verdicts: its comparison with
@@ -95,8 +99,9 @@ type ShapeResult struct {
 	// MergeBase is the head against the merge base. It is absent from a
 	// report written before the gate measured one.
 	MergeBase *Comparison `json:"merge_base,omitempty"`
-	// Fails is whether the merge-base comparison's verdict fails the gate
-	// (Failing).
+	// Fails is whether the merge-base comparison fails the gate (fails): its
+	// verdict does (Failing), and it is not the noise of statements the
+	// merge base sends too.
 	Fails bool `json:"fails"`
 	// Unsteady marks a shape whose runs of one build logged different
 	// numbers of statements even after the query log was read again: a run
@@ -118,7 +123,8 @@ var failingVerdicts = map[string]bool{
 	VerdictRefusalChanged: true,
 }
 
-// Failing reports whether a merge-base verdict fails the gate.
+// Failing reports whether a merge-base verdict fails the gate, on a shape
+// whose statements the head changed.
 func Failing(verdict string) bool { return failingVerdicts[verdict] }
 
 // Side summarises one build's timed runs of a shape.
