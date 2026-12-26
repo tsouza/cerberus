@@ -15,7 +15,7 @@ import (
 // flag-driven ones.
 func SharedQuerySettingsForTest(r SettingsRules, plan chplan.Node, language string) map[string]any {
 	f := inspectPlanShape(plan, r.Traces.TraceIDColumn)
-	f.language = language
+	f.planLanguage = language
 	return chclient.QuerySettingsFromContext(applySharedQuerySettings(context.Background(), f, testQueryMemoryCap, r))
 }
 

@@ -1213,7 +1213,7 @@ func applyHistogramAdaptiveAggregatorOff(ctx context.Context, f planShapeFacts, 
 	if !enabled || !f.sampleWindow || f.foreignSampleReduction {
 		return ctx
 	}
-	if f.language == telemetry.QLLogQL {
+	if f.planLanguage == telemetry.QLLogQL {
 		return chclient.WithQuerySetting(ctx, settingAdaptiveAggregatorFreezeThresholdBytes, adaptiveAggregatorNoByteLimit)
 	}
 	return chclient.WithQuerySetting(ctx, settingEnableAdaptiveAggregator, histogramAdaptiveAggregatorDisabled)

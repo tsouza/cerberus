@@ -354,7 +354,7 @@ func ProbeQuerySettings(plan chplan.Node, language string, rules SettingsRules, 
 // silently drop out of the other.
 func routeAQuerySettings(ctx context.Context, plan chplan.Node, language string, memCap int64, rules SettingsRules) context.Context {
 	f := inspectPlanShape(plan, rules.Traces.TraceIDColumn)
-	f.language = language
+	f.planLanguage = language
 	if f.tsGridNative {
 		ctx = chclient.WithTSGridSetting(ctx)
 	}
@@ -2288,7 +2288,7 @@ func routeBExecCtx(
 	// cerberus issue #3184, while observeRoutedQuery recorded enabledOpts()
 	// for its corpus row regardless.
 	f := inspectPlanShape(plan, rules.Traces.TraceIDColumn)
-	f.language = langName
+	f.planLanguage = langName
 	ctx = applySharedQuerySettings(ctx, f, shardMemCap, rules)
 	if decisionHasTSGridNative(decision) {
 		ctx = chclient.WithTSGridSetting(ctx)
