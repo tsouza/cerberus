@@ -1,11 +1,11 @@
 diff --git a/internal/logql/pipeline.go b/internal/logql/pipeline.go
-index fcbb61bf9..175759d3c 100644
+index 18a951713..a24d081f9 100644
 --- a/internal/logql/pipeline.go
 +++ b/internal/logql/pipeline.go
-@@ -101,7 +101,9 @@ type stageResult struct {
- func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, rows *rowLayers) (pipelineRow, error) {
- 	lc.row.rows = rows
- 	row := newPipelineRow(s)
+@@ -250,7 +250,9 @@ func checksKeyPresence(stage syntax.StageExpr) bool {
+ // in a `mapApply` rename, and [mergeParsedFields] wraps each
+ // statically-known destination identifier in a per-key `if(...)`.
+ func lowerPipelineStages(e *syntax.PipelineExpr, row pipelineRow, lc lowerCtx, rows *rowLayers) (pipelineRow, error) {
 -	for i, stage := range reorderLineFilters(e.MultiStages) {
 +	stages := reorderLineFilters(e.MultiStages)
 +	for i := len(stages) - 1; i >= 0; i-- {
