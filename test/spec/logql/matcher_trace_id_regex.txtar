@@ -38,3 +38,156 @@ INSERT INTO otel_logs (Timestamp, Body) VALUES
 -- parity_exempt --
 reason: log-query-answer
 detail: log query `{TraceId=~"0123.+"}` answers with log lines: the reference returns logqlmodel.Streams and cerberus the log rows (line, labels, timestamp, structured metadata) its lowering projects, which have no element-wise correspondence
+-- args --
+[0] string = "TraceId"
+[1] string = ""
+[2] string = "TraceId"
+[3] string = "detected_level"
+[4] string = ""
+[5] string = ""
+[6] string = "unknown"
+[7] string = "trace"
+[8] string = "trc"
+[9] string = "trace"
+[10] string = "debug"
+[11] string = "dbg"
+[12] string = "debug"
+[13] string = "info"
+[14] string = "inf"
+[15] string = "information"
+[16] string = "info"
+[17] string = "warn"
+[18] string = "wrn"
+[19] string = "warning"
+[20] string = "warn"
+[21] string = "error"
+[22] string = "err"
+[23] string = "error"
+[24] string = "critical"
+[25] string = "critical"
+[26] string = "fatal"
+[27] string = "fatal"
+[28] string = "detected_level"
+[29] string = ""
+[30] string = "detected_level"
+[31] string = "level"
+[32] string = ""
+[33] string = "level"
+[34] string = "log.level"
+[35] string = ""
+[36] string = "log.level"
+[37] string = "severity"
+[38] string = ""
+[39] string = "severity"
+[40] string = "severity_text"
+[41] string = ""
+[42] string = "severity_text"
+[43] string = ""
+[44] int64 = 0
+[45] string = ""
+[46] int64 = 4
+[47] string = "trace"
+[48] int64 = 8
+[49] string = "debug"
+[50] int64 = 12
+[51] string = "info"
+[52] int64 = 16
+[53] string = "warn"
+[54] int64 = 20
+[55] string = "error"
+[56] int64 = 24
+[57] string = "fatal"
+[58] string = ""
+[59] string = ""
+[60] string = "TraceId"
+[61] string = ""
+[62] string = "TraceId"
+[63] string = "^(?:0123.+)$"
+[64] string = ""
+[65] string = "TraceId"
+[66] string = "^(?:0123.+)$"
+-- args_optimized --
+[0] string = "TraceId"
+[1] string = ""
+[2] string = "TraceId"
+[3] string = "detected_level"
+[4] string = ""
+[5] string = ""
+[6] string = "unknown"
+[7] string = "trace"
+[8] string = "trc"
+[9] string = "trace"
+[10] string = "debug"
+[11] string = "dbg"
+[12] string = "debug"
+[13] string = "info"
+[14] string = "inf"
+[15] string = "information"
+[16] string = "info"
+[17] string = "warn"
+[18] string = "wrn"
+[19] string = "warning"
+[20] string = "warn"
+[21] string = "error"
+[22] string = "err"
+[23] string = "error"
+[24] string = "critical"
+[25] string = "critical"
+[26] string = "fatal"
+[27] string = "fatal"
+[28] string = "detected_level"
+[29] string = ""
+[30] string = "detected_level"
+[31] string = "level"
+[32] string = ""
+[33] string = "level"
+[34] string = "log.level"
+[35] string = ""
+[36] string = "log.level"
+[37] string = "severity"
+[38] string = ""
+[39] string = "severity"
+[40] string = "severity_text"
+[41] string = ""
+[42] string = "severity_text"
+[43] string = ""
+[44] int64 = 0
+[45] string = ""
+[46] int64 = 4
+[47] string = "trace"
+[48] int64 = 8
+[49] string = "debug"
+[50] int64 = 12
+[51] string = "info"
+[52] int64 = 16
+[53] string = "warn"
+[54] int64 = 20
+[55] string = "error"
+[56] int64 = 24
+[57] string = "fatal"
+[58] string = ""
+[59] string = ""
+[60] string = "TraceId"
+[61] string = ""
+[62] string = "TraceId"
+[63] string = "^(?:0123.+)$"
+[64] string = ""
+[65] string = "TraceId"
+[66] string = "^(?:0123.+)$"
+-- chplan --
+Project [Body AS Line, FnMapUpdate(ResourceAttributes, FnMap("TraceId", FnCoalesce(FnNullIf(TraceId, ""), ResourceAttributes["TraceId"]), "detected_level", _logql_detected_level)) AS Attributes, Timestamp AS TimeUnix, FnToJSONString(FnMapFilter((k, v) -> (v != ""), LogAttributes)) AS Metadata] oneScopeRows
+  Project [Body, LogAttributes, ResourceAttributes, Timestamp, TraceId, FnMultiIf((FnLower(_logql_level_source) = ""), "unknown", ((FnLower(_logql_level_source) = "trace") OR (FnLower(_logql_level_source) = "trc")), "trace", ((FnLower(_logql_level_source) = "debug") OR (FnLower(_logql_level_source) = "dbg")), "debug", (((FnLower(_logql_level_source) = "info") OR (FnLower(_logql_level_source) = "inf")) OR (FnLower(_logql_level_source) = "information")), "info", (((FnLower(_logql_level_source) = "warn") OR (FnLower(_logql_level_source) = "wrn")) OR (FnLower(_logql_level_source) = "warning")), "warn", ((FnLower(_logql_level_source) = "error") OR (FnLower(_logql_level_source) = "err")), "error", (FnLower(_logql_level_source) = "critical"), "critical", (FnLower(_logql_level_source) = "fatal"), "fatal", _logql_level_source) AS _logql_detected_level]
+    Project [Body, LogAttributes, ResourceAttributes, Timestamp, TraceId, FnMultiIf((LogAttributes["detected_level"] != ""), LogAttributes["detected_level"], (LogAttributes["level"] != ""), LogAttributes["level"], (LogAttributes["log.level"] != ""), LogAttributes["log.level"], (LogAttributes["severity"] != ""), LogAttributes["severity"], (LogAttributes["severity_text"] != ""), LogAttributes["severity_text"], FnMultiIf((SeverityText != ""), SeverityText, FnMultiIf((SeverityNumber <= 0), "", (SeverityNumber <= 4), "trace", (SeverityNumber <= 8), "debug", (SeverityNumber <= 12), "info", (SeverityNumber <= 16), "warn", (SeverityNumber <= 20), "error", (SeverityNumber <= 24), "fatal", ""))) AS _logql_level_source]
+      Filter predicate=(FnCoalesce(FnNullIf(TraceId, ""), ResourceAttributes["TraceId"]) =~ "0123.+")
+        Scan(otel_logs)
+-- settings --
+enable_analyzer=1
+enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
+log_comment=cerb:project
+max_bytes_before_external_group_by=536870912
+max_bytes_before_external_sort=536870912
+use_query_condition_cache=1
+-- sql --
+SELECT `Body` AS `Line`, mapUpdate(`ResourceAttributes`, map(?, coalesce(nullIf(`TraceId`, ?), `ResourceAttributes`[?]), ?, `_logql_detected_level`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toJSONString(mapFilter((k, v) -> (v != ?), `LogAttributes`)) AS `Metadata` FROM (SELECT `Body`, `LogAttributes`, `ResourceAttributes`, `Timestamp`, `TraceId`, multiIf((lower(`_logql_level_source`) = ?), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (lower(`_logql_level_source`) = ?), ?, (lower(`_logql_level_source`) = ?), ?, `_logql_level_source`) AS `_logql_detected_level` FROM (SELECT `Body`, `LogAttributes`, `ResourceAttributes`, `Timestamp`, `TraceId`, multiIf((`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], multiIf((`SeverityText` != ?), `SeverityText`, multiIf((`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, ?))) AS `_logql_level_source` FROM (SELECT * FROM `otel_logs` WHERE if(isValidUTF8(coalesce(nullIf(`TraceId`, ?), `ResourceAttributes`[?])), match(coalesce(nullIf(`TraceId`, ?), `ResourceAttributes`[?]), ?), match(arrayStringConcat(arrayMap(utf8_chunk -> if(isValidUTF8(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4)))), concat(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4) + 1)))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, 1)))), arraySplit(utf8_byte -> bitAnd(reinterpretAsUInt8(utf8_byte), 192) != 128, splitByString('', coalesce(nullIf(`TraceId`, ?), `ResourceAttributes`[?]))))), ?)))))
+-- sql_optimized --
+SELECT `Body` AS `Line`, mapUpdate(`ResourceAttributes`, map(?, coalesce(nullIf(`TraceId`, ?), `ResourceAttributes`[?]), ?, `_logql_detected_level`)) AS `Attributes`, `Timestamp` AS `TimeUnix`, toJSONString(mapFilter((k, v) -> (v != ?), `LogAttributes`)) AS `Metadata` FROM (SELECT `Body`, `LogAttributes`, `ResourceAttributes`, `Timestamp`, `TraceId`, multiIf((lower(`_logql_level_source`) = ?), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (lower(`_logql_level_source`) = ?), ?, (lower(`_logql_level_source`) = ?), ?, `_logql_level_source`) AS `_logql_detected_level` FROM (SELECT `Body`, `LogAttributes`, `ResourceAttributes`, `Timestamp`, `TraceId`, multiIf((`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], multiIf((`SeverityText` != ?), `SeverityText`, multiIf((`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, ?))) AS `_logql_level_source` FROM (SELECT `Body`, `LogAttributes`, `ResourceAttributes`, `SeverityNumber`, `SeverityText`, `Timestamp`, `TraceId` FROM `otel_logs` WHERE if(isValidUTF8(coalesce(nullIf(`TraceId`, ?), `ResourceAttributes`[?])), match(coalesce(nullIf(`TraceId`, ?), `ResourceAttributes`[?]), ?), match(arrayStringConcat(arrayMap(utf8_chunk -> if(isValidUTF8(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4)))), concat(arrayStringConcat(arraySlice(utf8_chunk, 1, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, multiIf(reinterpretAsUInt8(utf8_chunk[1]) < 128, 1, reinterpretAsUInt8(utf8_chunk[1]) < 224, 2, reinterpretAsUInt8(utf8_chunk[1]) < 240, 3, 4) + 1)))), arrayStringConcat(arrayMap(utf8_byte -> '�', arraySlice(utf8_chunk, 1)))), arraySplit(utf8_byte -> bitAnd(reinterpretAsUInt8(utf8_byte), 192) != 128, splitByString('', coalesce(nullIf(`TraceId`, ?), `ResourceAttributes`[?]))))), ?)))))
