@@ -67,7 +67,7 @@ func scan(src []byte) ([]part, error) {
 		}
 	}
 	for {
-		if name, width := captureAt(src); width > 0 {
+		if name, width, ok := captureAt(src); ok {
 			endRun()
 			parts = append(parts, part{name: name})
 			src = src[width:]
@@ -89,20 +89,20 @@ func scan(src []byte) ([]part, error) {
 }
 
 // captureAt returns the name of the capture src opens and the number of
-// bytes it spans, or a zero width when src does not open one.
-func captureAt(src []byte) (string, int) {
+// bytes it spans. ok is false when src does not open one.
+func captureAt(src []byte) (name string, width int, ok bool) {
 	const shortestCapture = len("<a>")
 	if len(src) < shortestCapture || src[0] != '<' || !isNameStart(src[1]) {
-		return "", 0
+		return "", 0, false
 	}
 	closer := 2
 	for closer < len(src) && isNamePart(src[closer]) {
 		closer++
 	}
 	if closer == len(src) || src[closer] != '>' {
-		return "", 0
+		return "", 0, false
 	}
-	return string(src[1:closer]), closer + 1
+	return string(src[1:closer]), closer + 1, true
 }
 
 func isNameStart(b byte) bool {
