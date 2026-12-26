@@ -1499,7 +1499,7 @@ func classifyThrowIfGuardError(err error) *apiError {
 			Err:    errors.New(chplan.MultipleMatchesMessage),
 			Status: http.StatusUnprocessableEntity,
 		}
-	case throwIfMessageMatches(err, chplan.GroupingLabelsMessage):
+	case isRefusal(err, httperr.RefusalGroupingLabels):
 		return &apiError{
 			Kind:   ErrExecution,
 			Err:    errors.New(chplan.GroupingLabelsMessage),

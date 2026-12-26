@@ -814,9 +814,11 @@ func classifySentinelErr(err error) *apiError {
 	//     ClickHouse is healthy;
 	//   - the vector join's uniqueness guards answer HTTP 500, the
 	//     status reference Loki's evaluator gives a vector-vector
-	//     operation whose matching labels are not unique on one side
-	//     or whose one-to-one left operand matches one right series
-	//     twice, each guard named with the reference's own words;
+	//     operation whose matching labels are not unique on one side,
+	//     whose one-to-one left operand matches one right series
+	//     twice, or whose group_left / group_right "many" operand
+	//     produces one result label set twice, each with the
+	//     reference's own text;
 	//   - a quota of the ClickHouse user (code 201) answers 429
 	//     errorType=unavailable with Retry-After at the quota interval's
 	//     end — reference Loki answers its own per-tenant limits that
@@ -842,13 +844,19 @@ func classifySentinelErr(err error) *apiError {
 		case httperr.RefusalManyToManyMatch:
 			return &apiError{
 				Kind:   ErrInternal,
-				Err:    errors.New(chplan.ManyToManyMatchMessage),
+				Err:    errors.New(manyToManyMatchMessage(r.Side)),
 				Status: http.StatusInternalServerError,
 			}
 		case httperr.RefusalMultipleMatches:
 			return &apiError{
 				Kind:   ErrInternal,
 				Err:    errors.New(chplan.MultipleMatchesMessage),
+				Status: http.StatusInternalServerError,
+			}
+		case httperr.RefusalGroupingLabels:
+			return &apiError{
+				Kind:   ErrInternal,
+				Err:    errors.New(chplan.GroupingLabelsMessage),
 				Status: http.StatusInternalServerError,
 			}
 		}
@@ -927,6 +935,17 @@ func classifySentinelErr(err error) *apiError {
 		return apiErr
 	}
 	return nil
+}
+
+// manyToManyMatchMessage is reference Loki's error for a vector-vector
+// operation whose "one" operand, side, holds two series of one matching key
+// (vectorBinop in its pkg/logql/evaluator.go).
+func manyToManyMatchMessage(side httperr.MatchSide) string {
+	name := "right"
+	if side == httperr.MatchSideLeft {
+		name = "left"
+	}
+	return "found duplicate series on the " + name + " hand-side;" + chplan.ManyToManyMatchMessage
 }
 
 // classifyMetadataErr maps an error from a metadata drain (labels / series /

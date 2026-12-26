@@ -59,7 +59,25 @@ func TestClassifyRefusal(t *testing.T) {
 				Message: chplan.ManyToManyMatchMessage + ": while executing 'FUNCTION throwIf(...)'",
 				Cause:   &clickhouse.Exception{Code: 395, Message: chplan.ManyToManyMatchMessage},
 			}),
-			want: httperr.Refusal{Kind: httperr.RefusalManyToManyMatch},
+			want: httperr.Refusal{Kind: httperr.RefusalManyToManyMatch, Side: httperr.MatchSideRight},
+			ok:   true,
+		},
+		{
+			name: "the vector join's uniqueness guard on the left operand",
+			err: fmt.Errorf("engine: execute: chclient: query: %w", &chclient.ThrowIfError{
+				Message: chplan.ManyToManyMatchLeftMessage + ": while executing 'FUNCTION throwIf(...)'",
+				Cause:   &clickhouse.Exception{Code: 395, Message: chplan.ManyToManyMatchLeftMessage},
+			}),
+			want: httperr.Refusal{Kind: httperr.RefusalManyToManyMatch, Side: httperr.MatchSideLeft},
+			ok:   true,
+		},
+		{
+			name: "the group_x join's many-side guard",
+			err: fmt.Errorf("engine: execute: chclient: query: %w", &chclient.ThrowIfError{
+				Message: chplan.GroupingLabelsMessage + ": while executing 'FUNCTION throwIf(...)'",
+				Cause:   &clickhouse.Exception{Code: 395, Message: chplan.GroupingLabelsMessage},
+			}),
+			want: httperr.Refusal{Kind: httperr.RefusalGroupingLabels},
 			ok:   true,
 		},
 		{
