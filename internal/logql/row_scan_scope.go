@@ -451,8 +451,8 @@ func readsBound(m chplan.Expr, bound []string) bool {
 }
 
 // rewriteAllMapReads applies [rewriteMapReads] to each of exprs and
-// reports whether any changed; the slice it returns is a copy only when
-// one did.
+// reports whether any changed; the slice it returns is a copy when one
+// did, and exprs itself otherwise.
 func rewriteAllMapReads(exprs []chplan.Expr, maps, bound []string, replace func(chplan.Expr) chplan.Expr) ([]chplan.Expr, bool) {
 	var out []chplan.Expr
 	for i, e := range exprs {
@@ -464,7 +464,10 @@ func rewriteAllMapReads(exprs []chplan.Expr, maps, bound []string, replace func(
 			out[i] = r
 		}
 	}
-	return out, out != nil
+	if out == nil {
+		return exprs, false
+	}
+	return out, true
 }
 
 // presenceFromKeys returns e with each presence check of a constant key of

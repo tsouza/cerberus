@@ -98,6 +98,9 @@ func TestDetectedLevelIdentityExpr_ProjectionOutcomes(t *testing.T) {
 		{`{job="api"} | keep detected_level="info"`, conditional, "a value-matched keep entry naming it decides per row"},
 		{`{job="api"} | keep detected_level | drop detected_level`, removed, "the drop still runs after the keep"},
 		{`{job="api"} | drop detected_level | keep detected_level`, removed, "an earlier bare drop wins outright"},
+		{`{job="api"} | label_format detected_level="x"`, removed, "a stage that writes the label replaces the row's level"},
+		{`{job="api"} | label_format lvl=detected_level`, removed, "a rename moves the label to its new name"},
+		{`{job="api"} | label_format lvl="detected_level"`, unconditional, "a template's text names no label"},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			t.Parallel()
