@@ -111,27 +111,3 @@ func findVectorSetOp(n chplan.Node) *chplan.VectorSetOp {
 	}
 	return nil
 }
-
-// NOT KILLABLE — documented, not defended by a test. With the two
-// outer-by threading mutants killed in vector_aggregation_mutation_test.go
-// these are the LIVED mutants phase4-logql-aggregation has left, and no
-// input distinguishes any of them.
-//
-// range_aggregation.go:`len(e.Left.Unwrap.PostFilters) > 0` —
-// CONDITIONALS_BOUNDARY (`>` -> `>=`), so the mutant also enters the body
-// with an EMPTY post-filter list. applyUnwrapPostFilters is the identity
-// on an empty list: it peels the top-level Filter, folds no predicate onto
-// it, wraps the labels with an empty mark set (wrapLabelsWithMarks returns
-// its argument unchanged for zero marks) and rebuilds the same Filter over
-// the same Input with the same Predicate. Its third result is
-// `len(marks) > 0` — false — so the caller's `hasErrorMarks` is unchanged
-// too. Every field of every returned value is identical.
-//
-// The ARITHMETIC_BASE mutant on rangeAggregationGroupBy's grouping-map
-// capacity hint in range_aggregation.go was adjudicated EQUIVALENT here, by
-// deferring to vector_aggregation_mutation_test.go's header for the sibling
-// site, and that was wrong (cerberus issue #2984). The slice IS the map
-// FuncCall that function returns, so cap reads the hint's arithmetic
-// straight back. Its verdict now lives with the kill, in
-// [TestRangeAggregationGroupBy_CapHintMutantKilled], which is where the
-// citation went too; the sibling's own correction is in that header.

@@ -334,10 +334,9 @@ var (
 
 func buildGoCaseTable(mapRune func(rune) rune) goCaseTable {
 	var from, to strings.Builder
-	for r := rune(0); r <= unicode.MaxRune; r++ {
-		if !utf8.ValidRune(r) {
-			continue
-		}
+	// Neither unicode.MaxRune nor a surrogate, which no string holds, maps to
+	// another rune.
+	for r := range unicode.MaxRune {
 		if m := mapRune(r); m != r {
 			from.WriteRune(r)
 			to.WriteRune(m)
