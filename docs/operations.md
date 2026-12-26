@@ -606,7 +606,11 @@ per-datapoint `Attributes` value **wins** over the `ResourceAttributes` value
 (the Prometheus convention that a datapoint label overrides a resource label).
 The dedicated `ServiceName` column answers `service_name` wherever it holds a
 value; a row whose column is empty answers the `service.name` (or
-`service_name`) its attributes hold.
+`service_name`) its attributes hold. Where the table's sorting key holds
+`ServiceName`, a `service_name` matcher that accepts a finite set of values —
+an equality, or an alternation such as `service_name=~"api|web"` — reads only
+the granules that can hold one of them or an empty column, in PromQL and LogQL
+alike.
 
 **Cardinality.** Promote-all is **unbounded by design**: high-churn resource
 keys (`k8s.pod.name`, `k8s.pod.uid`, `host.id`) become labels and multiply
