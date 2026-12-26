@@ -3,6 +3,7 @@ package logql
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"text/template"
 	"text/template/parse"
@@ -334,13 +335,15 @@ func gateMarks(marks []tplMark, gate chplan.Expr) []tplMark {
 func (c *templateCompiler) pushScope() { c.vars = append(c.vars, map[string]tplVal{}) }
 func (c *templateCompiler) popScope()  { c.vars = c.vars[:len(c.vars)-1] }
 
-func (c *templateCompiler) lookupVar(name string) (tplVal, bool) {
-	for i := len(c.vars) - 1; i >= 0; i-- {
-		if v, ok := c.vars[i][name]; ok {
-			return v, true
+// lookupVar returns the nearest variable of that name and the scope that
+// holds it.
+func (c *templateCompiler) lookupVar(name string) (v tplVal, scope int, ok bool) {
+	for scope, vars := range slices.Backward(c.vars) {
+		if v, ok := vars[name]; ok {
+			return v, scope, true
 		}
 	}
-	return tplVal{}, false
+	return tplVal{}, 0, false
 }
 
 // list renders a node list as the concatenation of its nodes' output.
@@ -542,12 +545,7 @@ func (c *templateCompiler) pipe(p *parse.PipeNode, dot tplDot) (tplVal, error) {
 		scope := len(c.vars) - 1
 		if p.IsAssign {
 			// `$x = …` sets the nearest variable of that name.
-			for scope > 0 {
-				if _, ok := c.vars[scope][name]; ok {
-					break
-				}
-				scope--
-			}
+			_, scope, _ = c.lookupVar(name)
 		}
 		c.vars[scope][name] = *final
 	}
@@ -654,7 +652,7 @@ func (c *templateCompiler) variableNode(n *parse.VariableNode, dot tplDot, args 
 		}
 		return c.fieldChain(n, dot, nil, n.Ident[1:], args, final)
 	}
-	v, ok := c.lookupVar(n.Ident[0])
+	v, _, ok := c.lookupVar(n.Ident[0])
 	if !ok {
 		return tplVal{}, c.unsupported(n, "an undefined variable")
 	}

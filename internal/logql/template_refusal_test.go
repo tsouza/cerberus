@@ -24,6 +24,7 @@ func TestParseRefusesTemplatesAsBadData(t *testing.T) {
 	}{
 		{`{job="api"} | line_format "{{ fromJson .x }}"`, `invalid line template: template: line:1:3: function "fromJson" is not supported`},
 		{`sum(count_over_time({job="api"} | line_format "{{ range . }}{{ end }}" [5m]))`, `invalid line template: template: line:1:9: range is not supported`},
+		{`{job="api"} | line_format "{{ (fromJson .x).y }}"`, `invalid line template: template: line:1:4: function "fromJson" is not supported`},
 		{`{job="api"} | line_format "{{ nope .x }}"`, `invalid line template: template: line:1: function "nope" not defined`},
 		{`{job="api"} | label_format lvl="{{ addf 1 .level }}"`, `invalid template for label 'lvl': template: label:1:3: function "addf" is not supported`},
 		{`{job="api"} | label_format __error__="x"`, `__error__ cannot be formatted`},

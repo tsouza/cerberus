@@ -2,6 +2,7 @@ package logql
 
 import (
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"text/template"
@@ -65,6 +66,8 @@ func TestTemplateFailureTextIsTheReferences(t *testing.T) {
 		`{{ .a "x" }}`,
 		`{{ "x" | .a }}`,
 		`{{ .a.b }}`,
+		`{{ .a.wall }}`,
+		`{{ and .a.b .b }}`,
 		`{{ .a.b "x" }}`,
 		`{{ $.a.b }}`,
 		`{{ $x := .a }}{{ $x.b }}`,
@@ -83,6 +86,62 @@ func TestTemplateFailureTextIsTheReferences(t *testing.T) {
 				t.Errorf("the failure is emitted as\n%s\nwant\n%s", failure, want)
 			}
 		})
+	}
+}
+
+// TestTemplateFailureHoldsWhereExecutionReachesIt pins the condition of a
+// failure behind a branch, or behind an argument of and / or that can decide
+// before it: execution reaches it only where every condition ahead holds.
+func TestTemplateFailureHoldsWhereExecutionReachesIt(t *testing.T) {
+	t.Parallel()
+	const a, b = "(`L`['a'] != '')", "(`L`['b'] != '')"
+	for src, reached := range map[string]string{
+		`{{ if .a }}{{ .c.d }}{{ end }}`:                     a,
+		`{{ if .a }}{{ if .b }}{{ .c.d }}{{ end }}{{ end }}`: "if(" + a + ", " + b + ", false)",
+		`{{ and .a .c.d }}`:                                  a,
+		`{{ and .a .b .c.d }}`:                               "if(" + a + ", " + b + ", false)",
+	} {
+		t.Run(src, func(t *testing.T) {
+			t.Parallel()
+			_, failure := templateSQL(t, src)
+			text := referenceTemplateError(t, src, map[string]string{"a": "1", "b": "2", "c": "3"})
+			if want := "if(" + reached + ", '" + text + "', '')"; failure != want {
+				t.Errorf("the failure is emitted as\n%s\nwant\n%s", failure, want)
+			}
+		})
+	}
+}
+
+// TestTemplateCaseTablesMapRunesAsGoDoes pins the per-rune case mappings the
+// statement hands translateUTF8 on the runes where Go's differ from a full or
+// context-sensitive mapping, and on both sides of the surrogate range.
+func TestTemplateCaseTablesMapRunesAsGoDoes(t *testing.T) {
+	t.Parallel()
+	const sample = "aZ09éÀßΣσςİıǅ\ufffd\U00010400\U00010428\U0001e921"
+	for _, tc := range []struct {
+		name  string
+		table goCaseTable
+		want  string
+	}{
+		{"ToLower", goLowerTable(), strings.ToLower(sample)},
+		{"ToUpper", goUpperTable(), strings.ToUpper(sample)},
+	} {
+		from, to := []rune(tc.table.from), []rune(tc.table.to)
+		if len(from) != len(to) {
+			t.Fatalf("%s maps %d runes to %d", tc.name, len(from), len(to))
+		}
+		got := strings.Map(func(r rune) rune {
+			if i := slices.Index(from, r); i >= 0 {
+				return to[i]
+			}
+			return r
+		}, sample)
+		if got != tc.want {
+			t.Errorf("%s maps %q to %q, want %q", tc.name, sample, got, tc.want)
+		}
+		if i := slices.IndexFunc(from, func(r rune) bool { return to[slices.Index(from, r)] == r }); i >= 0 {
+			t.Errorf("%s lists %q, which it does not change", tc.name, from[i])
+		}
 	}
 }
 
@@ -122,11 +181,17 @@ func TestTemplateValueSQL(t *testing.T) {
 		`{{ default .b .a .c "d" }}`: "if((" + a + " != ''), " + a + ", " + b + ")",
 		`{{ default "n/a" }}`:        "'n/a'",
 		// and / or yield the argument that decides them.
-		`{{ and .a .b }}`:                  "multiIf(not((" + a + " != '')), " + a + ", " + b + ")",
-		`{{ or .a .b }}`:                   "multiIf(not(not((" + a + " != ''))), " + a + ", " + b + ")",
-		`{{ and .a }}`:                     a,
-		`{{ .c | or .a .b }}`:              "multiIf(not(not((" + a + " != ''))), " + a + ", not(not((" + b + " != ''))), " + b + ", " + c + ")",
-		`{{ if .a }}x{{ else }}y{{ end }}`: "if((" + a + " != ''), 'x', 'y')",
+		`{{ and .a .b }}`:     "multiIf(not((" + a + " != '')), " + a + ", " + b + ")",
+		`{{ or .a .b }}`:      "multiIf(not(not((" + a + " != ''))), " + a + ", " + b + ")",
+		`{{ and .a }}`:        a,
+		`{{ .c | or .a .b }}`: "multiIf(not(not((" + a + " != ''))), " + a + ", not(not((" + b + " != ''))), " + b + ", " + c + ")",
+		`{{ or .a .b .c }}`:   "multiIf(not(not((" + a + " != ''))), " + a + ", not(not((" + b + " != ''))), " + b + ", " + c + ")",
+		// A variable is the nearest one of its name, and an assignment in a
+		// branch sets the one declared outside it.
+		`{{ $x := .a }}{{ if .b }}{{ $x }}{{ end }}`:               "if((" + b + " != ''), " + a + ", '')",
+		`{{ $x := .a }}{{ if .b }}{{ $x = .c }}{{ end }}{{ $x }}`:  "concat(if((" + b + " != ''), '', ''), if((" + b + " != ''), " + c + ", " + a + "))",
+		`{{ $x := .a }}{{ if .b }}{{ $x := .c }}{{ $x }}{{ end }}`: "if((" + b + " != ''), " + c + ", '')",
+		`{{ if .a }}x{{ else }}y{{ end }}`:                         "if((" + a + " != ''), 'x', 'y')",
 	} {
 		t.Run(src, func(t *testing.T) {
 			t.Parallel()
