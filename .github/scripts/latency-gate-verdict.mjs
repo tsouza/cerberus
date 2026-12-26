@@ -3,7 +3,7 @@
 // The gate fails a pull request when its joined reports (latency-gate-report.mjs
 // joins them; test/perf/latencygate writes them) cover less than the plan, or
 // when a shape fails against the merge base (`fails`: regressed, new work, a
-// new or changed refusal) and no accepted-cost review names it.
+// new or changed refusal, and not the noise of the merge base's own work) and no accepted-cost review names it.
 //
 // An accepted cost is the maintainer's: the pull request carries the
 // `perf-accepted` label (ACCEPT_LABEL) and its body names each accepted
