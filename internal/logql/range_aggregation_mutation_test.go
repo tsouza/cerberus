@@ -287,11 +287,11 @@ func unwrapPostFilterHasMarks(t *testing.T, query string) bool {
 	}
 
 	innerLc := lc.withMatcherWindowExtension(ra.Left.Interval + ra.Left.Offset)
-	rows, labelsExpr, level, err := lowerLogRange(ra.Left, s, innerLc)
+	rows, prow, level, err := lowerLogRange(ra.Left, s, innerLc)
 	if err != nil {
 		t.Fatalf("lowerLogRange: %v", err)
 	}
-	_, hasMarks, err := applyUnwrapPostFilters(rows, ra.Left.Unwrap.PostFilters, s, labelsExpr, level)
+	_, hasMarks, err := applyUnwrapPostFilters(rows, ra.Left.Unwrap.PostFilters, s, prow.labels, level)
 	if err != nil {
 		t.Fatalf("applyUnwrapPostFilters: %v", err)
 	}

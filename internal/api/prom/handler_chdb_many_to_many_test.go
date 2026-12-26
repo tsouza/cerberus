@@ -192,3 +192,25 @@ func TestVectorJoin_GroupLeft_ManyOnOneSide_ChDB(t *testing.T) {
 			parsed.Error, chplan.ManyToManyMatchMessage, body)
 	}
 }
+
+// TestVectorJoin_GroupRight_ManyOnOneSide_ChDB is the mirror of the test
+// above: under group_right the left operand is the "one" side. ClickHouse
+// raises a message naming that side, for the Loki head's error text, and
+// the Prometheus head answers the same text on either side.
+func TestVectorJoin_GroupRight_ManyOnOneSide_ChDB(t *testing.T) {
+	seed := manyToManySeed(
+		`('a', map('job', 'x', 'shard', 's1'), toDateTime64('%s', 9), 10.0)`,
+		`('a', map('job', 'x', 'shard', 's2'), toDateTime64('%s', 9), 20.0)`,
+		`('b', map('job', 'x', 'instance', 'i1'), toDateTime64('%s', 9), 1.0)`,
+	)
+	srv, _ := newChDBServer(t, seed)
+
+	status, parsed, body := queryAt(t, srv.URL, `a + on(job) group_right b`)
+
+	if status != http.StatusUnprocessableEntity {
+		t.Fatalf("status: got %d, want %d; body=%s", status, http.StatusUnprocessableEntity, body)
+	}
+	if parsed.Error != chplan.ManyToManyMatchMessage {
+		t.Fatalf("error: got %q, want %q; body=%s", parsed.Error, chplan.ManyToManyMatchMessage, body)
+	}
+}

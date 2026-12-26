@@ -137,6 +137,9 @@ type Side struct {
 	ReadRows   float64 `json:"read_rows"`
 	ReadBytes  float64 `json:"read_bytes"`
 	WallMillis float64 `json:"wall_ms"`
+	// PlanningMicros is the time in each of nightly.PlanningPhases, reported
+	// and not judged; absent when the server records none (before 26.7).
+	PlanningMicros map[string]float64 `json:"planning_us,omitempty"`
 }
 
 // verdictRank orders the per-metric verdicts a shape combines, worst first.

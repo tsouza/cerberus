@@ -1,0 +1,218 @@
+# One stream {job="j"}, one line every 10s from 00:00:00 to 00:39:50.
+# Loki evaluates `vector(N)` at every step of a range query: one `{}`
+# series carrying N per step, matched step by step as an operand.
+-- query.logql --
+vector(2) * on() sum by (job) (count_over_time({job="j"}[1m]))
+-- parity --
+oracle: loki
+endpoint: /api/v1/query_range
+scope: full
+-- start --
+2026-01-01T00:35:00Z
+-- end --
+2026-01-01T00:45:00Z
+-- step --
+1m
+-- seed --
+CREATE TABLE otel_logs (
+    Timestamp DateTime64(9),
+    Body String,
+    SeverityText LowCardinality(String) DEFAULT '',
+    SeverityNumber UInt8 DEFAULT 0,
+    ResourceAttributes Map(String, String),
+    LogAttributes Map(String, String)
+) ENGINE = Memory;
+INSERT INTO otel_logs (Timestamp, Body, ResourceAttributes)
+SELECT toDateTime64('2026-01-01 00:00:00', 9) + toIntervalSecond(number * 10), concat('n=', toString(number)), map('job', 'j')
+FROM numbers(240);
+-- expected_rows --
+[
+  ["", {}, "2026-01-01T00:35:00Z", 12],
+  ["", {}, "2026-01-01T00:36:00Z", 12],
+  ["", {}, "2026-01-01T00:37:00Z", 12],
+  ["", {}, "2026-01-01T00:38:00Z", 12],
+  ["", {}, "2026-01-01T00:39:00Z", 12],
+  ["", {}, "2026-01-01T00:40:00Z", 10]
+]
+-- args --
+[0] string = ""
+[1] string = ""
+[2] string = ""
+[3] string = "Map(String,String)"
+[4] float64 = 2
+[5] string = ""
+[6] string = ""
+[7] string = ""
+[8] string = "job"
+[9] string = "job"
+[10] string = ""
+[11] string = "detected_level"
+[12] string = "job"
+[13] string = "job"
+[14] string = "job"
+[15] string = "job"
+[16] int64 = 1
+[17] string = ""
+[18] string = "unknown"
+[19] string = "trace"
+[20] string = "trc"
+[21] string = "trace"
+[22] string = "debug"
+[23] string = "dbg"
+[24] string = "debug"
+[25] string = "info"
+[26] string = "inf"
+[27] string = "information"
+[28] string = "info"
+[29] string = "warn"
+[30] string = "wrn"
+[31] string = "warning"
+[32] string = "warn"
+[33] string = "error"
+[34] string = "err"
+[35] string = "error"
+[36] string = "critical"
+[37] string = "critical"
+[38] string = "fatal"
+[39] string = "fatal"
+[40] string = "detected_level"
+[41] string = ""
+[42] string = "detected_level"
+[43] string = "level"
+[44] string = ""
+[45] string = "level"
+[46] string = "log.level"
+[47] string = ""
+[48] string = "log.level"
+[49] string = "severity"
+[50] string = ""
+[51] string = "severity"
+[52] string = "severity_text"
+[53] string = ""
+[54] string = "severity_text"
+[55] string = ""
+[56] int64 = 0
+[57] string = ""
+[58] int64 = 4
+[59] string = "trace"
+[60] int64 = 8
+[61] string = "debug"
+[62] int64 = 12
+[63] string = "info"
+[64] int64 = 16
+[65] string = "warn"
+[66] int64 = 20
+[67] string = "error"
+[68] int64 = 24
+[69] string = "fatal"
+[70] string = ""
+[71] string = "2026-01-01 00:34:00.000000000Z"
+[72] int64 = 9
+[73] string = "2026-01-01 00:45:00.000000000Z"
+[74] int64 = 9
+[75] string = "job"
+[76] string = "j"
+-- args_optimized --
+[0] string = ""
+[1] string = ""
+[2] string = ""
+[3] string = "Map(String,String)"
+[4] float64 = 2
+[5] string = ""
+[6] string = ""
+[7] string = ""
+[8] string = "job"
+[9] string = "job"
+[10] string = ""
+[11] string = "detected_level"
+[12] string = "job"
+[13] string = "job"
+[14] string = "job"
+[15] string = "job"
+[16] int64 = 1
+[17] string = ""
+[18] string = "unknown"
+[19] string = "trace"
+[20] string = "trc"
+[21] string = "trace"
+[22] string = "debug"
+[23] string = "dbg"
+[24] string = "debug"
+[25] string = "info"
+[26] string = "inf"
+[27] string = "information"
+[28] string = "info"
+[29] string = "warn"
+[30] string = "wrn"
+[31] string = "warning"
+[32] string = "warn"
+[33] string = "error"
+[34] string = "err"
+[35] string = "error"
+[36] string = "critical"
+[37] string = "critical"
+[38] string = "fatal"
+[39] string = "fatal"
+[40] string = "detected_level"
+[41] string = ""
+[42] string = "detected_level"
+[43] string = "level"
+[44] string = ""
+[45] string = "level"
+[46] string = "log.level"
+[47] string = ""
+[48] string = "log.level"
+[49] string = "severity"
+[50] string = ""
+[51] string = "severity"
+[52] string = "severity_text"
+[53] string = ""
+[54] string = "severity_text"
+[55] string = ""
+[56] int64 = 0
+[57] string = ""
+[58] int64 = 4
+[59] string = "trace"
+[60] int64 = 8
+[61] string = "debug"
+[62] int64 = 12
+[63] string = "info"
+[64] int64 = 16
+[65] string = "warn"
+[66] int64 = 20
+[67] string = "error"
+[68] int64 = 24
+[69] string = "fatal"
+[70] string = ""
+[71] string = "2026-01-01 00:34:00.000000000Z"
+[72] int64 = 9
+[73] string = "2026-01-01 00:45:00.000000000Z"
+[74] int64 = 9
+[75] string = "job"
+[76] string = "j"
+-- chplan --
+VectorJoin op=* match=on() card=one-to-one stepAligned
+  Project [MetricName AS MetricName, Attributes AS Attributes, TimeUnix AS TimeUnix, Value AS Value]
+    Project ["" AS MetricName, FnCast(FnMap(), "Map(String,String)") AS Attributes, anchor_ts AS TimeUnix, 2 AS Value]
+      StepGrid start=2026-01-01T00:35:00.000000000Z end=2026-01-01T00:45:00.000000000Z step=1m0s
+  Project [MetricName AS MetricName, Attributes AS Attributes, TimeUnix AS TimeUnix, Value AS Value]
+    Project ["" AS MetricName, FnMapFilter((k, v) -> (v != ""), FnMap("job", gkey_0)) AS Attributes, bucket_ts AS TimeUnix, Value AS Value]
+      Aggregate groupBy=[ResourceAttributes["job"] AS gkey_0, anchor_ts AS bucket_ts] funcs=[FnSum(Value) AS Value] dropEmptyOnNoGroup
+        RangeWindow func=count_over_time range=1m0s step=1m0s outerRange=10m0s ts=Timestamp value=Value groupBy=[ResourceAttributes] start=2026-01-01T00:35:00Z end=2026-01-01T00:45:00Z
+          Project [FnMapSort(FnMapMerge(ResourceAttributes, FnMapFilter((k, v) -> (v != ""), FnMap("detected_level", _logql_detected_level, "job", FnIf(FnMapContainsKey(LogAttributes, "job"), LogAttributes["job"], ResourceAttributes["job"]))))) AS ResourceAttributes, Timestamp, 1 AS Value]
+            Project [LogAttributes, ResourceAttributes, Timestamp, FnMultiIf((FnLower(_logql_level_source) = ""), "unknown", ((FnLower(_logql_level_source) = "trace") OR (FnLower(_logql_level_source) = "trc")), "trace", ((FnLower(_logql_level_source) = "debug") OR (FnLower(_logql_level_source) = "dbg")), "debug", (((FnLower(_logql_level_source) = "info") OR (FnLower(_logql_level_source) = "inf")) OR (FnLower(_logql_level_source) = "information")), "info", (((FnLower(_logql_level_source) = "warn") OR (FnLower(_logql_level_source) = "wrn")) OR (FnLower(_logql_level_source) = "warning")), "warn", ((FnLower(_logql_level_source) = "error") OR (FnLower(_logql_level_source) = "err")), "error", (FnLower(_logql_level_source) = "critical"), "critical", (FnLower(_logql_level_source) = "fatal"), "fatal", _logql_level_source) AS _logql_detected_level]
+              Project [LogAttributes, ResourceAttributes, Timestamp, FnMultiIf((LogAttributes["detected_level"] != ""), LogAttributes["detected_level"], (LogAttributes["level"] != ""), LogAttributes["level"], (LogAttributes["log.level"] != ""), LogAttributes["log.level"], (LogAttributes["severity"] != ""), LogAttributes["severity"], (LogAttributes["severity_text"] != ""), LogAttributes["severity_text"], FnMultiIf((SeverityText != ""), SeverityText, FnMultiIf((SeverityNumber <= 0), "", (SeverityNumber <= 4), "trace", (SeverityNumber <= 8), "debug", (SeverityNumber <= 12), "info", (SeverityNumber <= 16), "warn", (SeverityNumber <= 20), "error", (SeverityNumber <= 24), "fatal", ""))) AS _logql_level_source]
+                Filter predicate=((ResourceAttributes["job"] = "j") AND ((Timestamp >= FnParseDateTime64BestEffort("2026-01-01 00:34:00.000000000Z", 9)) AND (Timestamp <= FnParseDateTime64BestEffort("2026-01-01 00:45:00.000000000Z", 9))))
+                  Scan(otel_logs)
+-- settings --
+enable_analyzer=1
+enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
+log_comment=cerb:node;agg=2;rw;sg;join
+max_bytes_before_external_group_by=536870912
+max_bytes_before_external_join=536870912
+max_bytes_before_external_sort=536870912
+use_query_condition_cache=1
+-- sql --
+SELECT ? AS `MetricName`, mapFilter((k, v) -> 0, L.`Attributes`) AS `Attributes`, L.`TimeUnix` AS `TimeUnix`, (L.`Value` * R.`Value`) AS `Value` FROM (SELECT `_join_MetricName` AS `MetricName`, `_join_Attributes` AS `Attributes`, `_join_TimeUnix` AS `TimeUnix`, `_join_Value` AS `Value`, `_join_n` AS `_join_n`, 1 AS `_join_mark` FROM (SELECT ? AS `_join_MetricName`, argMax(mapSort(`Attributes`), `TimeUnix`) AS `_join_Attributes`, `TimeUnix` AS `_join_TimeUnix`, argMax(`Value`, `TimeUnix`) AS `_join_Value`, uniqUpTo(1)(mapSort(`Attributes`)) AS `_join_n` FROM (SELECT `MetricName` AS `MetricName`, `Attributes` AS `Attributes`, `TimeUnix` AS `TimeUnix`, `Value` AS `Value` FROM (SELECT ? AS `MetricName`, CAST(map(), ?) AS `Attributes`, `anchor_ts` AS `TimeUnix`, toFloat64(?) AS `Value` FROM (SELECT arrayJoin(arrayMap(i -> parseDateTime64BestEffort('2026-01-01 00:35:00.000000000Z', 9) + toIntervalNanosecond(i * 60000000000), range(0, 11))) AS `anchor_ts`))) GROUP BY tuple(), `TimeUnix`)) AS L INNER JOIN (SELECT `_join_MetricName` AS `MetricName`, `_join_Attributes` AS `Attributes`, `_join_TimeUnix` AS `TimeUnix`, `_join_Value` AS `Value`, `_join_n` AS `_join_n`, `_join_n` > 1 AS `_join_dup`, 1 AS `_join_one` FROM (SELECT ? AS `_join_MetricName`, argMax(mapSort(`Attributes`), `TimeUnix`) AS `_join_Attributes`, `TimeUnix` AS `_join_TimeUnix`, argMax(`Value`, `TimeUnix`) AS `_join_Value`, uniqUpTo(1)(mapSort(`Attributes`)) AS `_join_n` FROM (SELECT `MetricName` AS `MetricName`, `Attributes` AS `Attributes`, `TimeUnix` AS `TimeUnix`, `Value` AS `Value` FROM (SELECT ? AS `MetricName`, mapFilter((k, v) -> (v != ?), map(?, `gkey_0`)) AS `Attributes`, `bucket_ts` AS `TimeUnix`, `Value` AS `Value` FROM (SELECT `ResourceAttributes`[?] AS `gkey_0`, `anchor_ts` AS `bucket_ts`, sum(`Value`) AS `Value` FROM (SELECT `ResourceAttributes`, `anchor_ts`, anchor_ts AS `Timestamp`, toFloat64(count()) AS `Value` FROM (SELECT `ResourceAttributes`, `Timestamp`, `Value`, arrayJoin(arrayMap(i -> parseDateTime64BestEffort('2026-01-01 00:45:00.000000000Z', 9) - toIntervalNanosecond(i * 60000000000), range(greatest(0, intDiv(dateDiff('nanosecond', `Timestamp`, parseDateTime64BestEffort('2026-01-01 00:45:00.000000000Z', 9)) - 60000000000, toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `Timestamp`, parseDateTime64BestEffort('2026-01-01 00:45:00.000000000Z', 9)) - 60000000000, toInt64(60000000000)) < 0) + 1), least(11, intDiv(dateDiff('nanosecond', `Timestamp`, parseDateTime64BestEffort('2026-01-01 00:45:00.000000000Z', 9)), toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `Timestamp`, parseDateTime64BestEffort('2026-01-01 00:45:00.000000000Z', 9)), toInt64(60000000000)) < 0) + 1)))) AS `anchor_ts` FROM (SELECT mapSort(mapConcat(`ResourceAttributes`, mapFilter((k, v) -> (v != ?), map(?, `_logql_detected_level`, ?, if(mapContains(`LogAttributes`, ?), `LogAttributes`[?], `ResourceAttributes`[?]))))) AS `ResourceAttributes`, `Timestamp`, ? AS `Value` FROM (SELECT `LogAttributes`, `ResourceAttributes`, `Timestamp`, multiIf((lower(`_logql_level_source`) = ?), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (lower(`_logql_level_source`) = ?), ?, (lower(`_logql_level_source`) = ?), ?, `_logql_level_source`) AS `_logql_detected_level` FROM (SELECT `LogAttributes`, `ResourceAttributes`, `Timestamp`, multiIf((`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], multiIf((`SeverityText` != ?), `SeverityText`, multiIf((`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, ?))) AS `_logql_level_source` FROM (SELECT * FROM `otel_logs` WHERE (`Timestamp` >= parseDateTime64BestEffort(?, ?)) AND (`Timestamp` <= parseDateTime64BestEffort(?, ?)) AND (`ResourceAttributes`[?] = ?))))) WHERE `Timestamp` > parseDateTime64BestEffort('2026-01-01 00:35:00.000000000Z', 9) - toIntervalNanosecond(60000000000) AND `Timestamp` <= parseDateTime64BestEffort('2026-01-01 00:45:00.000000000Z', 9)) GROUP BY `ResourceAttributes`, `anchor_ts`) GROUP BY `gkey_0`, `bucket_ts`))) GROUP BY tuple(), `TimeUnix`)) AS R ON (L.`_join_mark` = R.`_join_one` AND L.`TimeUnix` = R.`TimeUnix`) OR (L.`_join_mark` = R.`_join_dup` AND L.`TimeUnix` = R.`TimeUnix`) WHERE throwIf(L.`_join_n` + throwIf(R.`_join_n` > 1, 'many-to-many matching not allowed: matching labels must be unique on one side') > 1, 'multiple matches for labels: many-to-one matching must be explicit (group_left/group_right)') = 0
+-- sql_optimized --
+SELECT ? AS `MetricName`, mapFilter((k, v) -> 0, L.`Attributes`) AS `Attributes`, L.`TimeUnix` AS `TimeUnix`, (L.`Value` * R.`Value`) AS `Value` FROM (SELECT `_join_MetricName` AS `MetricName`, `_join_Attributes` AS `Attributes`, `_join_TimeUnix` AS `TimeUnix`, `_join_Value` AS `Value`, `_join_n` AS `_join_n`, 1 AS `_join_mark` FROM (SELECT ? AS `_join_MetricName`, argMax(mapSort(`Attributes`), `TimeUnix`) AS `_join_Attributes`, `TimeUnix` AS `_join_TimeUnix`, argMax(`Value`, `TimeUnix`) AS `_join_Value`, uniqUpTo(1)(mapSort(`Attributes`)) AS `_join_n` FROM (SELECT `MetricName` AS `MetricName`, `Attributes` AS `Attributes`, `TimeUnix` AS `TimeUnix`, `Value` AS `Value` FROM (SELECT ? AS `MetricName`, CAST(map(), ?) AS `Attributes`, `anchor_ts` AS `TimeUnix`, toFloat64(?) AS `Value` FROM (SELECT arrayJoin(arrayMap(i -> parseDateTime64BestEffort('2026-01-01 00:35:00.000000000Z', 9) + toIntervalNanosecond(i * 60000000000), range(0, 11))) AS `anchor_ts`))) GROUP BY tuple(), `TimeUnix`)) AS L INNER JOIN (SELECT `_join_MetricName` AS `MetricName`, `_join_Attributes` AS `Attributes`, `_join_TimeUnix` AS `TimeUnix`, `_join_Value` AS `Value`, `_join_n` AS `_join_n`, `_join_n` > 1 AS `_join_dup`, 1 AS `_join_one` FROM (SELECT ? AS `_join_MetricName`, argMax(mapSort(`Attributes`), `TimeUnix`) AS `_join_Attributes`, `TimeUnix` AS `_join_TimeUnix`, argMax(`Value`, `TimeUnix`) AS `_join_Value`, uniqUpTo(1)(mapSort(`Attributes`)) AS `_join_n` FROM (SELECT `MetricName` AS `MetricName`, `Attributes` AS `Attributes`, `TimeUnix` AS `TimeUnix`, `Value` AS `Value` FROM (SELECT ? AS `MetricName`, mapFilter((k, v) -> (v != ?), map(?, `gkey_0`)) AS `Attributes`, `bucket_ts` AS `TimeUnix`, `Value` AS `Value` FROM (SELECT `ResourceAttributes`[?] AS `gkey_0`, `anchor_ts` AS `bucket_ts`, sum(`Value`) AS `Value` FROM (SELECT `ResourceAttributes`, `anchor_ts`, anchor_ts AS `Timestamp`, toFloat64(count()) AS `Value` FROM (SELECT `ResourceAttributes`, `Timestamp`, `Value`, arrayJoin(arrayMap(i -> parseDateTime64BestEffort('2026-01-01 00:45:00.000000000Z', 9) - toIntervalNanosecond(i * 60000000000), range(greatest(0, intDiv(dateDiff('nanosecond', `Timestamp`, parseDateTime64BestEffort('2026-01-01 00:45:00.000000000Z', 9)) - 60000000000, toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `Timestamp`, parseDateTime64BestEffort('2026-01-01 00:45:00.000000000Z', 9)) - 60000000000, toInt64(60000000000)) < 0) + 1), least(11, intDiv(dateDiff('nanosecond', `Timestamp`, parseDateTime64BestEffort('2026-01-01 00:45:00.000000000Z', 9)), toInt64(60000000000)) - (modulo(dateDiff('nanosecond', `Timestamp`, parseDateTime64BestEffort('2026-01-01 00:45:00.000000000Z', 9)), toInt64(60000000000)) < 0) + 1)))) AS `anchor_ts` FROM (SELECT mapSort(mapConcat(`ResourceAttributes`, mapFilter((k, v) -> (v != ?), map(?, `_logql_detected_level`, ?, if(mapContains(`LogAttributes`, ?), `LogAttributes`[?], `ResourceAttributes`[?]))))) AS `ResourceAttributes`, `Timestamp`, ? AS `Value` FROM (SELECT `LogAttributes`, `ResourceAttributes`, `Timestamp`, multiIf((lower(`_logql_level_source`) = ?), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (lower(`_logql_level_source`) = ?), ?, (lower(`_logql_level_source`) = ?), ?, `_logql_level_source`) AS `_logql_detected_level` FROM (SELECT `LogAttributes`, `ResourceAttributes`, `Timestamp`, multiIf((`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], multiIf((`SeverityText` != ?), `SeverityText`, multiIf((`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, ?))) AS `_logql_level_source` FROM (SELECT `LogAttributes`, `ResourceAttributes`, `SeverityNumber`, `SeverityText`, `Timestamp` FROM `otel_logs` WHERE (`Timestamp` >= parseDateTime64BestEffort(?, ?)) AND (`Timestamp` <= parseDateTime64BestEffort(?, ?)) AND (`ResourceAttributes`[?] = ?))))) WHERE `Timestamp` > parseDateTime64BestEffort('2026-01-01 00:35:00.000000000Z', 9) - toIntervalNanosecond(60000000000) AND `Timestamp` <= parseDateTime64BestEffort('2026-01-01 00:45:00.000000000Z', 9)) GROUP BY `ResourceAttributes`, `anchor_ts`) GROUP BY `gkey_0`, `bucket_ts`))) GROUP BY tuple(), `TimeUnix`)) AS R ON (L.`_join_mark` = R.`_join_one` AND L.`TimeUnix` = R.`TimeUnix`) OR (L.`_join_mark` = R.`_join_dup` AND L.`TimeUnix` = R.`TimeUnix`) WHERE throwIf(L.`_join_n` + throwIf(R.`_join_n` > 1, 'many-to-many matching not allowed: matching labels must be unique on one side') > 1, 'multiple matches for labels: many-to-one matching must be explicit (group_left/group_right)') = 0

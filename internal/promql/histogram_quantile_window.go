@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/tsouza/cerberus/internal/chplan"
+	"github.com/tsouza/cerberus/internal/qlcommon"
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
@@ -124,16 +125,7 @@ const (
 // element, which is why classic_bucket_bound_runs.go binds every shared value
 // this way rather than reading it from inside a lambda over a long array.
 func hqLet(param string, val chplan.Expr, body func(ref chplan.Expr) chplan.Expr) chplan.Expr {
-	return &chplan.Subscript{
-		Container: &chplan.FuncCall{Fn: chplan.FnArrayMap, Args: []chplan.Expr{
-			&chplan.Lambda{
-				Params: []string{param},
-				Body:   body(&chplan.BareIdent{Name: param}),
-			},
-			&chplan.FuncCall{Fn: chplan.FnArray, Args: []chplan.Expr{val}},
-		}},
-		Key: &chplan.LitInt{V: 1},
-	}
+	return qlcommon.Let(param, val, body)
 }
 
 // histogramWindowTimeFold reduces ONE bucket's per-row counts down to

@@ -1784,9 +1784,7 @@ const (
 	// builds it directly for /search/recent, boundNewestTraces, and
 	// structural_two_phase.go's phase-A ranking; since cerberus issue #2829,
 	// Loki's LogQL lowering (internal/logql/lower.go's logLineLimit)
-	// also emits it for the request `limit`, for every log-line pipeline shape
-	// proven incapable of dropping a row in Go after SQL executes
-	// (pipelineCanDropRowsInGo).
+	// also emits it for the request `limit`, for every log-line query.
 	// ClickHouse defers fetching every non-sort-key column (SpanAttributes,
 	// ResourceAttributes, Events, Links — the wide OTel span payload) until
 	// AFTER the ORDER BY + LIMIT has picked the surviving rows, instead of
@@ -2281,25 +2279,25 @@ const (
 
 	// FeatureHistogramAdaptiveAggregatorOff stamps
 	// enable_adaptive_aggregator=0 on a plan whose sample reductions are all
-	// exponential-histogram counter windows (rate(), increase(), irate()) or
-	// sit above one, so the window's bucket arrays aggregate in per-thread
-	// hash tables instead of in the adaptive aggregator 26.8 turns on by
-	// default (ClickHouse#111459).
+	// per-series windows (range windows, the ts_grid carriers, a scalar
+	// selector's lookback and exponential-histogram counter windows) or sit
+	// above one, so the window
+	// aggregates in per-thread hash tables instead of in the adaptive
+	// aggregator 26.8 turns on by default (ClickHouse#111459).
 	//
 	// The adaptive aggregator freezes each thread's local table once it holds
 	// adaptive_aggregator_freeze_threshold keys or
 	// adaptive_aggregator_freeze_threshold_bytes of state, and routes every
-	// later key into a per-bucket backlog that the bucket-parallel merge
-	// aggregates. A histogram window collects every in-window sample's bucket
-	// arrays per series, so the frozen tables fill almost at once and the
-	// backlogs hold those arrays until the merge. Measured on ClickHouse
-	// 26.8.36.3 against 26.6.8.7 with the perf-nightly sample (#3986), as an
-	// instant query, median of 5 warm runs:
-	// `histogram_quantiles(sum by (http_route) (rate(<exp-hist>[5m])), ...)`
-	// went from 256 MiB on 26.6 to 289 MiB on 26.8 and to 143 MiB stamped, and
-	// its single-phi form from 220 to 292 and to 184 MiB. The plural form as a
-	// query_range peaked at 173 MiB under compatibility=26.6 against 154 MiB
-	// stamped in the same run.
+	// row of a later key into a per-bucket backlog, its serialized key
+	// included, that the bucket-parallel merge aggregates. A window reads many
+	// samples per series and its key is the series' label map, so the
+	// backlogs grow with the samples, not with the series. ClickHouse skips
+	// this path for a statement whose group count it remembers, which a
+	// statement over a new window never has. Measured on ClickHouse 26.8.36.3
+	// over the perf-nightly sample, statements not run before:
+	// `histogram_quantile(0.95, sum by (http_route, le) (rate(<classic>[5m])))`
+	// peaks at 541 MiB unstamped (755 MiB staged) and 210 MiB stamped, on
+	// three quarters of the CPU.
 	//
 	// It is RESULT-EQUIVALENT: the adaptive aggregator is an execution
 	// strategy, and either path emits the same groups with the same states.
@@ -2309,20 +2307,14 @@ const (
 	// FeatureExpHistogramTwoLevel gives: a peak that grows on a server upgrade
 	// is an availability regression, and the stamp is result-equivalent.
 	// Stability is Stable: the setting is a documented boolean that 26.8 ships
-	// on by default, and the stamp only turns it off. Turning it off on 26.8 is
-	// not the same as running 26.6, which is why the plan-shape gate below
-	// matters: on a classic merge the setting-off path costs more than 26.6
-	// did.
+	// on by default, and the stamp only turns it off.
 	//
-	// The plan-shape gate is load-bearing, and it covers the whole statement
-	// because the setting applies to every subquery. On other reductions the
-	// adaptive aggregator is the cheaper path on 26.8, and switching it off
-	// costs more than 26.6 did: the instant classic
-	// `histogram_quantile(0.95, sum by (http_route, le) (<bucket>))` measured
-	// 61 MiB on 26.8 (71 on 26.6) against 235 MiB with the setting off. A
-	// statement that pairs a counter window with such a reduction gets no
-	// stamp. See internal/engine's applyHistogramAdaptiveAggregatorOff for the
-	// predicate and the shapes left outside it.
+	// The plan-shape gate covers the whole statement because the setting
+	// applies to every subquery, and on some instant histogram reductions the
+	// adaptive aggregator is the cheaper path. A statement that pairs a window
+	// with such a reduction gets no stamp. See internal/engine's
+	// applyHistogramAdaptiveAggregatorOff for the predicate, the shapes left
+	// outside it and their measurements.
 	FeatureHistogramAdaptiveAggregatorOff = "histogram_adaptive_aggregator_off"
 
 	// FeatureClassicBucketLayoutTwoLevel stamps
@@ -3187,10 +3179,9 @@ var registry = []Feature{
 		MinVersion: Version{Major: 26, Minor: 8},
 		Stability:  Stable,
 		AutoSelect: true,
-		Doc: "stamp enable_adaptive_aggregator=0 on a plan whose sample reductions are all exponential-histogram counter " +
-			"windows or sit above one, so the bucket arrays aggregate per thread instead of through the adaptive " +
-			"aggregator's backlogs (result-equivalent, server >= 26.8, measured 289 -> 143 MiB on the instant plural " +
-			"native quantile over rate() -- #3986)",
+		Doc: "stamp enable_adaptive_aggregator=0 on a plan whose sample reductions are all per-series windows or sit " +
+			"above one, so the samples aggregate per thread instead of through the adaptive aggregator's backlogs " +
+			"(result-equivalent, server >= 26.8, measured 541 -> 210 MiB on the classic by-route quantile over rate() -- #4934)",
 	},
 	{
 		ID:         FeatureClassicBucketLayoutTwoLevel,

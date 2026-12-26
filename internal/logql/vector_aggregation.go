@@ -443,7 +443,7 @@ func buildVectorAggFunc(e *syntax.VectorAggregationExpr, _ schema.Logs) (chplan.
 // grouping labels.
 //
 //	MetricName  = ''
-//	Attributes  = map('lbl0', gkey_0, ...)    for `by (...)`
+//	Attributes  = mapFilter(v != '', map('lbl0', gkey_0, ...)) for `by (...)`
 //	            | gkey_0                        for `without (...)` (mapFilter output)
 //	            | empty Map(String,String)      for unaggregated
 //	TimeUnix    = <bucketAlias>                  (range mode: per-anchor anchor_ts)
@@ -479,7 +479,11 @@ func wrapVectorAggregateForSample(agg *chplan.Aggregate, e *syntax.VectorAggrega
 		for i, label := range e.Grouping.Groups {
 			args = append(args, &chplan.LitString{V: label}, &chplan.ColumnRef{Name: aliases[i]})
 		}
-		attrs = &chplan.FuncCall{Fn: chplan.FnMap, Args: args}
+		// A grouping label a series lacks is absent from the group's
+		// label set, not present with an empty value.
+		attrs = mapFilterExpr(&chplan.FuncCall{Fn: chplan.FnMap, Args: args}, &chplan.Binary{
+			Op: chplan.OpNe, Left: &chplan.BareIdent{Name: projectionValueParam}, Right: &chplan.LitString{V: ""},
+		})
 	}
 
 	var tsExpr chplan.Expr
