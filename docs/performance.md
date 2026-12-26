@@ -453,21 +453,28 @@ every PR) to *broad* (corpus-wide, nightly).
    unmeasured, and every fixture the gate could not request or seed
    (`Corpus`'s unmeasurable, measured around rather than failing the leg).
    The comment has two parts: the verdicts against the merge base, with
-   every shape that fails the gate and every shape past its bar over the
-   merge base's own statements, and the verdicts against the previous
+   every shape that fails the gate and every shape whose failing verdict is
+   noise over the merge base's own work, and the verdicts against the previous
    release, with every shape that changed. Every report artifact is kept
    `ReportRetentionDays` (90 days).
 
    **The gate's verdict** (`latency-gate-verdict.mjs`, the `latency-gate`
    check). A shape fails when its verdict against the merge base is
    regressed, new work, a new refusal or a changed refusal (`Failing`), unless
-   the head sent ClickHouse the merge base's own statements
-   (`sameStatements`): in every run the verdict reads, both builds logged the
-   same statement texts, each under the same settings, in any order. Such a
-   shape is reported and does not fail. A setting that differs, a statement
-   that is missing or a run with none logged leaves the shape judged. So does
-   a refusal the head raised itself, or by cancelling its statement; a
-   refusal passes only when ClickHouse stopped one of those statements. On a
+   the head had ClickHouse do the merge base's own work (`sameWork`). Such a
+   shape is reported and does not fail. Every run the verdict reads must meet
+   both conditions:
+
+   - Both builds logged the same statement texts, each under the same
+     settings, in any order. A setting that differs, a statement that is
+     missing or a run with none logged leaves the shape judged.
+   - The build answered and every statement finished. The one exception is a
+     request the head refused after ClickHouse stopped one of those statements
+     at its memory or time limit (`resourceLimitCodes`: 241 and 159).
+
+   So a new refusal still fails when the head raises it over finished
+   statements, by giving up on a statement, or through a `throwIf` guard in
+   the SQL, and a changed refusal always fails. On a
    pull request, the gate fails when any shape fails, or when the run did
    not measure every planned shape: a leg with no report, a report that
    cannot be read, a shape left unmeasured. The verdicts against the

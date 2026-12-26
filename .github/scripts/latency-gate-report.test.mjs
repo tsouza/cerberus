@@ -119,18 +119,18 @@ test('a new refusal shows both answers instead of costs', () => {
   assert.match(body, /answers → HTTP 422/);
 });
 
-test('a cost over the merge base\'s own statements is listed as not failing', () => {
-  const noise = shape('logql/noise', 'unchanged', { merge_base: { ...comparison('regressed'), same_statements: true } });
-  const cost = shape('logql/cost', 'unchanged', { merge_base: { ...comparison('regressed'), same_statements: false }, fails: true });
-  const quiet = shape('logql/quiet', 'unchanged', { merge_base: { ...comparison('unchanged'), same_statements: true } });
+test('a cost over the merge base\'s own work is listed as not failing', () => {
+  const noise = shape('logql/noise', 'unchanged', { merge_base: { ...comparison('regressed'), same_work: true } });
+  const cost = shape('logql/cost', 'unchanged', { merge_base: { ...comparison('regressed'), same_work: false }, fails: true });
+  const quiet = shape('logql/quiet', 'unchanged', { merge_base: { ...comparison('unchanged'), same_work: true } });
   for (const body of [renderComment([leg('26.8', [noise, cost, quiet])], 'https://run'), renderSummary([leg('26.8', [noise, cost, quiet])])]) {
-    const [failing, notFailing] = body.split('### Against the previous release')[0].split('Measured past the bar, but not failing');
+    const [failing, notFailing] = body.split('### Against the previous release')[0].split('Not failing, though the verdict would');
     assert.match(failing, /logql\/cost/);
     assert.doesNotMatch(failing, /logql\/noise/);
     assert.match(notFailing, /logql\/noise.*\*\*regressed\*\*.*\+150\.0%/);
     assert.doesNotMatch(notFailing, /logql\/(cost|quiet)/);
   }
-  assert.doesNotMatch(renderComment([leg('26.8', [quiet])], 'https://run'), /not failing/);
+  assert.doesNotMatch(renderComment([leg('26.8', [quiet])], 'https://run'), /Not failing/);
 });
 
 test('the comment caps its table and points at the summary for the rest', () => {
