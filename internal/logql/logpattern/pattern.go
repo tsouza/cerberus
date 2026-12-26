@@ -241,6 +241,20 @@ func ParseLiterals(in string) ([][]byte, error) {
 	return runs, nil
 }
 
+// Lead returns the literal text the pattern starts with, empty when it
+// starts with a capture.
+func (m *Matcher) Lead() []byte { return m.lead }
+
+// Captures returns every capture in order, `<_>` included, each with the
+// literal that ends it (empty for a capture that ends the pattern).
+func (m *Matcher) Captures() (names []string, ends [][]byte) {
+	for _, h := range m.holes {
+		names = append(names, h.name)
+		ends = append(ends, h.until)
+	}
+	return names, ends
+}
+
 // Names returns the named captures, in order.
 func (m *Matcher) Names() []string { return m.names }
 

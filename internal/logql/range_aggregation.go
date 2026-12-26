@@ -61,17 +61,20 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// `[start, anchor_ts]` slice. Mirrors reference Loki / Prom, which
 	// have no equivalent pre-scan clamp. See lowerCtx.withMatcherWindowExtension.
 	innerLc := lc.withMatcherWindowExtension(e.Left.Interval + e.Left.Offset)
-	rows, labelsExpr, level, err := lowerLogRange(e.Left, s, innerLc)
+	rows, prow, level, err := lowerLogRange(e.Left, s, innerLc)
+	if err != nil {
+		return nil, err
+	}
+	// sv reads the structured metadata the pipeline leaves; see
+	// [pipelineRow]. Every label lookup below goes through it.
+	sv := prow.s
+
+	labelsExpr, unwrapValue, unwrapHasErrorMarks, err := applyUnwrapRowSemantics(e, sv, rows, prow.labels, level)
 	if err != nil {
 		return nil, err
 	}
 
-	labelsExpr, unwrapValue, unwrapHasErrorMarks, err := applyUnwrapRowSemantics(e, s, rows, labelsExpr, level)
-	if err != nil {
-		return nil, err
-	}
-
-	value, err := rangeValueExpr(e, s, unwrapValue)
+	value, err := rangeValueExpr(e, s, prow.line, unwrapValue)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +83,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// outer-by key reads the merged map; see [mergedLabelsColumn]. A nil
 	// mergedCol means no merged map is read and every read below stays on
 	// the raw columns.
-	mergedCol := mergedLabelsColumn(labelsExpr, s, lc, e.Left.Unwrap != nil)
+	mergedCol := mergedLabelsColumn(labelsExpr, sv, lc, e.Left.Unwrap != nil)
 
 	// What the outer-by inflation resolves its keys against. It stays the
 	// raw column unless the merged map was defined as a column, so an
@@ -107,10 +110,10 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 		identityBase, errorBypassLabels = unwrapSeriesIdentity(e, labelsExpr, unwrapHasErrorMarks)
 	}
 	// `| drop` / `| keep` narrow the series identity before it becomes a
-	// grouping key. On a log query the same projection runs post-fetch in
-	// Go; on a metric query it has to happen here, or two streams that
-	// differ only in a dropped label stay separate groups and the caller
-	// gets a split matrix Loki would have merged (issue #1491).
+	// grouping key: the pipeline applied them to the labels map, but the
+	// identity is the raw stream-label column, and two streams that differ
+	// only in a dropped label must not stay separate groups — the caller
+	// would get a split matrix Loki merges (issue #1491).
 	identityBase = narrowIdentityByProjection(identityBase, e.Left.Left)
 
 	// The same projection also applies to the synthesized
@@ -135,12 +138,12 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// matrix to a single empty-level series (loki-compat
 	// exhaustive/aggregations.yaml#Max avg duration by level without
 	// service_name).
-	groupBy, err := rangeAggregationGroupBy(e, s, identityBase, newLevelValue)
+	groupBy, err := rangeAggregationGroupBy(e, sv, identityBase, newLevelValue)
 	if err != nil {
 		return nil, err
 	}
 
-	identityExpr := withDetectedLevelAndColumns(s, identityBase, newLevelValue(), lc.OuterByLabels, parsedLabels)
+	identityExpr := withDetectedLevelAndColumns(sv, identityBase, newLevelValue(), lc.OuterByLabels, parsedLabels)
 	if groupBy != nil {
 		// With `by (...)` / `without (...)` the inner Project replaces
 		// the per-stream identity with the group-key map so the
@@ -154,7 +157,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 		identityExpr = groupBy
 	}
 	if errorBypassLabels != nil {
-		identityExpr = errorBypassIdentityExpr(s, errorBypassLabels, identityExpr, newLevelValue())
+		identityExpr = errorBypassIdentityExpr(sv, errorBypassLabels, identityExpr, newLevelValue())
 	}
 	projections := []chplan.Projection{
 		{Expr: canonicalIdentityExpr(identityExpr), Alias: s.ResourceAttributesColumn},
@@ -302,11 +305,11 @@ func canonicalIdentityExpr(identity chplan.Expr) chplan.Expr {
 // row presence, so the labels/marks outputs are deliberately unused.
 func lowerAbsentOverTime(e *syntax.RangeAggregationExpr, s schema.Logs, lc lowerCtx) (chplan.Node, error) {
 	innerLc := lc.withMatcherWindowExtension(e.Left.Interval + e.Left.Offset)
-	rows, labelsExpr, level, err := lowerLogRange(e.Left, s, innerLc)
+	rows, prow, level, err := lowerLogRange(e.Left, s, innerLc)
 	if err != nil {
 		return nil, err
 	}
-	if _, _, _, err = applyUnwrapRowSemantics(e, s, rows, labelsExpr, level); err != nil {
+	if _, _, _, err = applyUnwrapRowSemantics(e, prow.s, rows, prow.labels, level); err != nil {
 		return nil, err
 	}
 
@@ -384,7 +387,7 @@ func absentSynthLabels(sel syntax.LogSelectorExpr) []chplan.SynthLabel {
 // ([defineDetectedLevel]). Range aggregations thread this labelsExpr to
 // unwrap's value extraction and any unwrap-post filters so they resolve
 // against the same map that ordinary label filters do.
-func lowerLogRange(lr *syntax.LogRangeExpr, s schema.Logs, lc lowerCtx) (rows *rowLayers, labelsExpr, level chplan.Expr, err error) {
+func lowerLogRange(lr *syntax.LogRangeExpr, s schema.Logs, lc lowerCtx) (rows *rowLayers, row pipelineRow, level chplan.Expr, err error) {
 	var stream *syntax.MatchersExpr
 	var pipeline *syntax.PipelineExpr
 	switch left := lr.Left.(type) {
@@ -393,12 +396,13 @@ func lowerLogRange(lr *syntax.LogRangeExpr, s schema.Logs, lc lowerCtx) (rows *r
 	case *syntax.PipelineExpr:
 		stream, pipeline = left.Left, left
 	default:
-		return nil, nil, nil, fmt.Errorf("logql: range-aggregation inner is %T (not MatchersExpr or PipelineExpr)", lr.Left)
+		return nil, pipelineRow{}, nil, fmt.Errorf("logql: range-aggregation inner is %T (not MatchersExpr or PipelineExpr)", lr.Left)
 	}
 	rows = newRowLayers(lowerMatchers(stream, s, lc))
 	source, level := defineDetectedLevel(rows, s)
-	// No pipeline — labels-map is the ResourceAttributes column.
-	labelsExpr = &chplan.ColumnRef{Name: s.ResourceAttributesColumn}
+	// No pipeline — the ResourceAttributes column, and no line expression:
+	// a nil line is the stored body (see [rangeValueExpr]).
+	row = pipelineRow{labels: &chplan.ColumnRef{Name: s.ResourceAttributesColumn}, s: s}
 	if pipeline != nil {
 		lc.row.level = level
 		// A detected_level filter reads the source where WHERE order holds,
@@ -420,11 +424,11 @@ func lowerLogRange(lr *syntax.LogRangeExpr, s schema.Logs, lc lowerCtx) (rows *r
 		case lineFilterFollowsLevelFilter(pipeline):
 			lc.row.levelSource = source
 		}
-		if labelsExpr, err = lowerPipelineStages(pipeline, s, lc, rows); err != nil {
-			return nil, nil, nil, err
+		if row, err = lowerPipelineStages(pipeline, s, lc, rows); err != nil {
+			return nil, pipelineRow{}, nil, err
 		}
 	}
-	return rows, labelsExpr, level, nil
+	return rows, row, level, nil
 }
 
 // lineFilterFollowsLevelFilter reports whether a line filter stage of
@@ -762,7 +766,7 @@ func matrixBucketExpr(plan chplan.Node) chplan.Expr {
 // loses precision at ≥ 2^53). The cast keeps the units aligned with
 // the line-counter path (`LitInt{V:1}` → Int64) where arithmetic
 // remains exact across the [start, end] window.
-func rangeValueExpr(e *syntax.RangeAggregationExpr, s schema.Logs, unwrapValue chplan.Expr) (chplan.Expr, error) {
+func rangeValueExpr(e *syntax.RangeAggregationExpr, s schema.Logs, line, unwrapValue chplan.Expr) (chplan.Expr, error) {
 	op := e.Operation
 	// Byte counters refuse unwrap (LogQL parser rejects it already, but
 	// guard at lowering to surface helpful errors if a future parser
@@ -785,11 +789,15 @@ func rangeValueExpr(e *syntax.RangeAggregationExpr, s schema.Logs, unwrapValue c
 	case syntax.OpRangeTypeRate, syntax.OpRangeTypeCount:
 		return &chplan.LitInt{V: 1}, nil
 	case syntax.OpRangeTypeBytesRate, syntax.OpRangeTypeBytes:
+		// The line the pipeline leaves; nil when no stage rewrote it.
+		if line == nil {
+			line = &chplan.ColumnRef{Name: s.BodyColumn}
+		}
 		return &chplan.FuncCall{
 			Fn: chplan.FnToFloat64,
 			Args: []chplan.Expr{&chplan.FuncCall{
 				Fn:   chplan.FnLength,
-				Args: []chplan.Expr{&chplan.ColumnRef{Name: s.BodyColumn}},
+				Args: []chplan.Expr{chplan.CloneExpr(line)},
 			}},
 		}, nil
 	}

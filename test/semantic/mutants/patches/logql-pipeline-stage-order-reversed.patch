@@ -1,13 +1,15 @@
-diff --git a/internal/logql/lower.go b/internal/logql/lower.go
---- a/internal/logql/lower.go
-+++ b/internal/logql/lower.go
-@@ -498,7 +498,8 @@ func lowerPipelineStages(e *syntax.Pipel
- 	// dynamic stage's transform has actually computed the row's true
- 	// `__error__` / `__error_details__` labels.
- 	dynamicLabels := false
--	for i, stage := range e.MultiStages {
-+	for i := len(e.MultiStages) - 1; i >= 0; i-- {
-+		stage := e.MultiStages[i]
- 		if lf, ok := stage.(*syntax.LabelFilterExpr); ok && dynamicLabels && FiltersErrorLabel(lf.LabelFilterer) {
- 			continue
+diff --git a/internal/logql/pipeline.go b/internal/logql/pipeline.go
+index fcbb61bf9..175759d3c 100644
+--- a/internal/logql/pipeline.go
++++ b/internal/logql/pipeline.go
+@@ -101,7 +101,9 @@ type stageResult struct {
+ func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, rows *rowLayers) (pipelineRow, error) {
+ 	lc.row.rows = rows
+ 	row := newPipelineRow(s)
+-	for i, stage := range reorderLineFilters(e.MultiStages) {
++	stages := reorderLineFilters(e.MultiStages)
++	for i := len(stages) - 1; i >= 0; i-- {
++		stage := stages[i]
+ 		define := func(part string, expr chplan.Expr) chplan.Expr {
+ 			return rows.defineWide(pipelineLabelsAlias(i)+"_"+part, expr)
  		}

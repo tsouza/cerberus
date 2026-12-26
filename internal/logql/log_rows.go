@@ -49,11 +49,12 @@ import (
 // labels alone, so the Metadata column carries the level instead and the
 // handler applies the `| drop` / `| keep` projection to it.
 //
-// When the pipeline carries a SQL-side labels stage (see
-// [projectedStreamLabels]), the Attributes column starts from the
-// pipeline's final labels map rather than the bare `ResourceAttributes`
-// column, so each row carries the union of stream-selector labels and
-// parser-extracted keys. [toStreamsWithTransform] groups by the projected
+// Every pipeline stage runs in the SQL ([lowerPipelineStages]): the line
+// column is the line the last stage leaves, the Attributes column the
+// labels map it leaves — the bare `ResourceAttributes` column when no
+// stage changes the labels — so each row carries the union of
+// stream-selector labels and every label a stage extracted or wrote, and
+// the metadata column the structured metadata it leaves. [toStreamsWithTransform] groups by the projected
 // label set, so unique (resource-label, extracted-key) tuples land in
 // distinct Streams — matching reference Loki's stream-identity contract.
 // Without it a query like `{cluster="c"} | logfmt` collapses hundreds of
@@ -71,30 +72,21 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 	}
 	rows := newRowLayers(lowerMatchers(stream, s, lc))
 	_, level := defineDetectedLevel(rows, s)
-	labels := chplan.Expr(&chplan.ColumnRef{Name: s.ResourceAttributesColumn})
+	row := newPipelineRow(s)
 	if pipeline != nil {
 		lc.row.level = level
-		stageLabels, err := lowerPipelineStages(pipeline, s, lc, rows)
-		if err != nil {
+		var err error
+		if row, err = lowerPipelineStages(pipeline, s, lc, rows); err != nil {
 			return nil, err
 		}
-		labels = projectedStreamLabels(pipeline, s, stageLabels, labels)
 	}
-	attrs := labels
-	if levelValue := detectedLevelIdentityExpr(sel, level); !lc.CategorizeLabels && levelValue != nil {
+	attrs := row.labels
+	levelValue := detectedLevelIdentityExpr(sel, level)
+	if !lc.CategorizeLabels && levelValue != nil {
 		attrs = withDetectedLevel(s, attrs, levelValue)
 	}
-	// `| unpack` replaces the line with the payload's `_entry` member, and
-	// it does so in SQL alongside the labels it extracts from the same
-	// payload (see [PipelineLineExpr]). Projecting the bare body column
-	// here would hand callers the packed JSON under labels that describe
-	// its contents.
-	line := chplan.Expr(&chplan.ColumnRef{Name: s.BodyColumn})
-	if rewritten, err := PipelineLineExpr(sel, s); err == nil && rewritten != nil {
-		line = rewritten
-	}
 	projections := []chplan.Projection{
-		{Expr: line, Alias: LogLineColumn},
+		{Expr: row.line, Alias: LogLineColumn},
 		{Expr: attrs, Alias: sampleAttributesCol},
 		{Expr: &chplan.ColumnRef{Name: s.TimestampColumn}, Alias: sampleTimeUnixCol},
 	}
@@ -103,20 +95,9 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 	// from the synthesized value. Categorized queries need a metadata
 	// column even on schemas without LogAttributes.
 	if lc.CategorizeLabels || s.AttributesColumn != "" {
-		var metadata chplan.Expr
-		if s.AttributesColumn != "" {
-			metadata = &chplan.ColumnRef{Name: s.AttributesColumn}
-		}
-		if lc.CategorizeLabels {
-			entry := &chplan.FuncCall{Fn: chplan.FnMap, Args: []chplan.Expr{&chplan.LitString{V: DetectedLevelLabel}, level}}
-			if metadata != nil {
-				entry = &chplan.FuncCall{Fn: chplan.FnMapUpdate, Args: []chplan.Expr{metadata, entry}}
-			}
-			metadata = entry
-		}
-		projections = append(projections, chplan.Projection{Expr: structuredMetadataExpr(metadata), Alias: logMetadataCol})
+		projections = append(projections, chplan.Projection{Expr: structuredMetadataExpr(logRowMetadata(row, levelValue, lc.CategorizeLabels)), Alias: logMetadataCol})
 	}
-	order, limit := logLineLimit(sel, s, lc)
+	order, limit := logLineLimit(s, lc)
 	rows.hoist(logMapColumns(s), order, limit)
 	out := &chplan.Project{
 		Roles:       logSampleRoles(),
@@ -130,31 +111,29 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 	return out, nil
 }
 
+// logRowMetadata is the structured metadata a log row returns: what the
+// pipeline leaves, which a `| drop`, `| keep` or `| label_format` may have
+// narrowed, and in a `categorize-labels` response the synthesized level,
+// stored there as reference Loki's distributor stores it, with the
+// pipeline's `| drop` / `| keep` projection applied to it. Nil when there
+// is neither.
+func logRowMetadata(row pipelineRow, levelValue chplan.Expr, categorize bool) chplan.Expr {
+	var metadata chplan.Expr
+	if row.s.AttributesColumn != "" {
+		metadata = &chplan.ColumnRef{Name: row.s.AttributesColumn}
+	}
+	if !categorize {
+		return metadata
+	}
+	entry := emptyLabelMap()
+	if levelValue != nil {
+		entry = &chplan.FuncCall{Fn: chplan.FnMap, Args: []chplan.Expr{&chplan.LitString{V: DetectedLevelLabel}, chplan.CloneExpr(levelValue)}}
+	}
+	if metadata == nil {
+		return entry
+	}
+	return &chplan.FuncCall{Fn: chplan.FnMapUpdate, Args: []chplan.Expr{metadata, entry}}
+}
+
 // logMetadataCol is the alias of a log row's structured-metadata column.
 const logMetadataCol = "Metadata"
-
-// projectedStreamLabels returns the labels map a log row's Attributes
-// column starts from: the pipeline's final labels map, stageLabels, when
-// a stage changes the SQL-side label set ([HasLabelMutatingStage]), and
-// base — the bare `ResourceAttributes` column — otherwise.
-//
-// A pipeline whose lowering skipped a stage is the exception. After a
-// `| pattern` stage, an `__error__` / `__error_details__` label filter is
-// applied in Go (see [lowerPipelineStages]'s dynamicLabels gate), so
-// stageLabels lacks whatever that filter would stamp. For it the labels
-// are re-derived from every stage by [PipelineLabelsExpr], and fall back
-// to base when that walk rejects a stage the lowering skipped. Such a
-// pipeline is never limited in SQL ([pipelineCanDropRowsInGo]), so its
-// labels are computed for every row either way.
-func projectedStreamLabels(pipeline *syntax.PipelineExpr, s schema.Logs, stageLabels, base chplan.Expr) chplan.Expr {
-	if !HasLabelMutatingStage(pipeline) {
-		return base
-	}
-	if !pipelineCanDropRowsInGo(pipeline.MultiStages) {
-		return stageLabels
-	}
-	if parsed, err := PipelineLabelsExpr(pipeline, s); err == nil {
-		return parsed
-	}
-	return base
-}

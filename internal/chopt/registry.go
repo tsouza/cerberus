@@ -1784,9 +1784,7 @@ const (
 	// builds it directly for /search/recent, boundNewestTraces, and
 	// structural_two_phase.go's phase-A ranking; since cerberus issue #2829,
 	// Loki's LogQL lowering (internal/logql/lower.go's logLineLimit)
-	// also emits it for the request `limit`, for every log-line pipeline shape
-	// proven incapable of dropping a row in Go after SQL executes
-	// (pipelineCanDropRowsInGo).
+	// also emits it for the request `limit`, for every log-line query.
 	// ClickHouse defers fetching every non-sort-key column (SpanAttributes,
 	// ResourceAttributes, Events, Links — the wide OTel span payload) until
 	// AFTER the ORDER BY + LIMIT has picked the surviving rows, instead of

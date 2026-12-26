@@ -16,7 +16,10 @@
 // ClickHouse 26.5.1.1) that found the subcolumn spelling loses
 // skip-index-match compatibility with a conventionally-declared
 // `INDEX ... mapKeys(<col>) TYPE bloom_filter` index, with no
-// confirmed read-cost win to offset that regression.
+// confirmed read-cost win to offset that regression. A presence check
+// inside a value, which no skip index matches, is another matter: LogQL
+// reads it through chplan.FnMapKeysContain, `has(<col>.keys, ?)`
+// (map_keys_contain_test.go).
 package chsql_test
 
 import (

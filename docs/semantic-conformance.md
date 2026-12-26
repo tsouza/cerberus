@@ -553,7 +553,7 @@ A LogQL pipeline evaluates its stream-selector matchers first, then its MultiSta
 **Blind spots:**
 
 - The property oracle's random generator draws at most one pipeline stage per query (test/property/gen/logql.go's drawLogQLShape single-shapeID switch), so it never exercises a genuine multi-stage composition; this contract's ordering claim rests entirely on the fixed TXTAR fixture set cited below, not on a property sweep.
-- Cerberus's real lowering (lowerPipelineStages) carries per-stage rules materially richer than what this contract or the from-scratch oracle model: the \`| pattern\` dynamic-label gate and its \_\_error\_\_/\_\_error\_details\_\_ skip-ahead special case, and post-fetch-only stages (\`| line\_format\`, \`| decolorize\`) that return a nil SQL predicate and apply in Go after fetch. Neither the property oracle's two-stage-kind dispatch (LineFilterExpr, LabelFmtExpr) nor this contract's cited fixtures exercise that richer rule set as a swept property — only as fixed, pinned cases.
+- Cerberus's real lowering (lowerPipelineStages) carries per-stage rules materially richer than what this contract or the from-scratch oracle model: every stage reads the line and labels the stages before it left, \`| line\_format\` / \`| decolorize\` / \`| unpack\` rewrite that line, and \`| label\_format\` / \`| pattern\` / \`| drop\` / \`| keep\` rewrite the labels and the structured metadata. Neither the property oracle's two-stage-kind dispatch (LineFilterExpr, LabelFmtExpr) nor this contract's cited fixtures exercise that richer rule set as a swept property — only as fixed, pinned cases.
 
 **Complement gaps** (informational — does not change assurance above):
 
@@ -1833,7 +1833,7 @@ A `golden-text` detector kills by comparing a TXTAR fixture's emitted sql/args/c
 | id                                                 | disposition | bucket      | detector(s)                                                                                                       | target                                |
 | -------------------------------------------------- | ----------- | ----------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
 | MUTANT-LOGQL-LABEL-MATCHER-UNANCHORED-1741         | killed      | denominator | `logql-stream-regex-no-overmatch (golden-text), promql-regex-unanchored-no-overmatch-supplementary (golden-text)` | `internal/chsql/builder.go`           |
-| MUTANT-LOGQL-PIPELINE-STAGE-ORDER-REVERSED         | killed      | denominator | `logql-logfmt-then-numeric-filter-order (golden-text)`                                                            | `internal/logql/lower.go`             |
+| MUTANT-LOGQL-PIPELINE-STAGE-ORDER-REVERSED         | killed      | denominator | `logql-logfmt-then-numeric-filter-order (golden-text)`                                                            | `internal/logql/pipeline.go`          |
 | MUTANT-SIGNAL-REGEX-LITERAL-SET-ACCEPTS-REPETITION | killed      | denominator | `regex-literal-set-answers-as-anchored-match (execution)`                                                         | `internal/chsql/regex_literal_set.go` |
 
 | status               | count |

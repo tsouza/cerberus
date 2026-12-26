@@ -328,9 +328,7 @@ type SettingsRules struct {
 	// whichever head's plan happens to carry the shape: the Tempo
 	// `ORDER BY Timestamp DESC LIMIT N` search shapes (/search/recent,
 	// boundNewestTraces, structural two-phase's phase-A ranking), and,
-	// since cerberus issue #2829, Loki log-line queries whose pipeline
-	// stages [internal/logql.pipelineCanDropRowsInGo] proves cannot still
-	// drop a row in Go after SQL executes — see
+	// since cerberus issue #2829, Loki log-line queries — see
 	// internal/logql/lower.go's logLineLimit. Driven by the
 	// lazy_materialization registry feature, which only resolves in on
 	// server >= 25.11; below that the feature is absent from the resolved

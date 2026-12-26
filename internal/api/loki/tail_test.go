@@ -294,7 +294,7 @@ func TestTail_SQLShape(t *testing.T) {
 
 	for _, frag := range []string{
 		"`Body` AS `Line`",
-		"`ResourceAttributes` AS `Attributes`",
+		"AS `Attributes`",
 		"`Timestamp` AS `TimeUnix`",
 		"ORDER BY `Timestamp`",
 		"LIMIT 100",

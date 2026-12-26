@@ -13,8 +13,7 @@
           "if len(named) == 0"
         ],
         "callers": [
-          "lowerStage",
-          "pipelineStageLabels"
+          "lowerStage"
         ]
       }
     },
@@ -30,8 +29,7 @@
           "if err != nil"
         ],
         "callers": [
-          "lowerStage",
-          "pipelineStageLabels"
+          "lowerStage"
         ]
       }
     },
@@ -48,8 +46,7 @@
           "if _, dup := seen[n]; dup"
         ],
         "callers": [
-          "lowerStage",
-          "pipelineStageLabels"
+          "lowerStage"
         ]
       }
     },
@@ -64,8 +61,7 @@
           "if pattern == \"\""
         ],
         "callers": [
-          "lowerStage",
-          "pipelineStageLabels"
+          "lowerStage"
         ]
       }
     }

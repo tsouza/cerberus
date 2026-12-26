@@ -12,6 +12,7 @@ import (
 	"github.com/prometheus/prometheus/promql/parser"
 
 	"github.com/tsouza/cerberus/internal/chplan"
+	"github.com/tsouza/cerberus/internal/qlcommon"
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
@@ -844,14 +845,14 @@ func lowerSharedHistogramQuantileKernels(
 // Reference (prometheus/model/labels): the hardcoded cases 1 / 0 / -1 /
 // NaN / ±Inf, then `strconv.FormatFloat(f, 'g', -1, 64)`, with `".0"`
 // appended when that result carries neither `.` nor `e`. The `%g` half is
-// [shortestGExpr]; this function is the OpenMetrics layout over it.
+// [qlcommon.ShortestGExpr]; this function is the OpenMetrics layout over it.
 //
 // The hardcoded cases sit INSIDE the decomposition's bindings rather than
 // short-circuiting them, because ClickHouse evaluates an `arrayMap`
 // lambda's body for every element regardless of which `multiIf` arm wins.
 // That is safe: the decomposition reads a NaN or infinity's rendering as
 // an ordinary digit string and answers something the arm below discards —
-// see [shortestGExpr]'s own note on `toInt64OrZero`.
+// see [qlcommon.ShortestGExpr]'s own note on `toInt64OrZero`.
 //
 // `newPhi` mints the phi expression; it is called twice (the value and
 // its CH rendering) because chplan Expr trees must stay trees. It is a
@@ -874,14 +875,14 @@ func openMetricsFloatExpr(newPhi func() (chplan.Expr, error)) (chplan.Expr, erro
 	bin := func(op chplan.BinaryOp, l, r chplan.Expr) chplan.Expr {
 		return &chplan.Binary{Op: op, Left: l, Right: r}
 	}
-	return shortestGExpr(phiValue, phiDigits, func(g shortestGParts) chplan.Expr {
-		v := g.value
+	return qlcommon.ShortestGExpr(phiValue, phiDigits, func(g qlcommon.ShortestGParts) chplan.Expr {
+		v := g.Value
 		// CH's fixed notation already matches Go's over the whole [-4, 6)
 		// exponent range; only Go's trailing `.0` for integral values is
 		// missing.
-		fixed := call(chplan.FnConcat, g.sign,
-			call(chplan.FnIf, bin(chplan.OpGt, g.pointPos, &chplan.LitInt{V: 0}),
-				g.rendered, call(chplan.FnConcat, g.rendered, str(".0"))))
+		fixed := call(chplan.FnConcat, g.Sign,
+			call(chplan.FnIf, bin(chplan.OpGt, g.PointPos, &chplan.LitInt{V: 0}),
+				g.Rendered, call(chplan.FnConcat, g.Rendered, str(".0"))))
 		return call(chplan.FnMultiIf,
 			call(chplan.FnIsNaN, v), str("NaN"),
 			bin(chplan.OpEq, v, f(1)), str("1.0"),
@@ -889,7 +890,7 @@ func openMetricsFloatExpr(newPhi func() (chplan.Expr, error)) (chplan.Expr, erro
 			bin(chplan.OpEq, v, f(-1)), str("-1.0"),
 			bin(chplan.OpAnd, call(chplan.FnIsInfinite, v), bin(chplan.OpGt, v, f(0))), str("+Inf"),
 			call(chplan.FnIsInfinite, v), str("-Inf"),
-			g.useSci, g.sci,
+			g.UseSci, g.Sci,
 			fixed)
 	}), nil
 }

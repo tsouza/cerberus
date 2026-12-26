@@ -53,6 +53,11 @@ const maxScanScopeExpansion = 3
 // over the table. maps names the table's map columns, and consumer the
 // projections of the Project sealed over the stack.
 //
+// Before the walk, the layers nothing reads are dropped
+// ([rowLayers.dropUnread]) and each value's presence check of a constant
+// key of a table map the stage reads only by key reads the map's keys
+// subcolumn ([valuesPresenceFromKeys]).
+//
 // Walking the stack from the bottom:
 //
 //   - a filter conjunct that reads no layer is folded into the stream
@@ -90,7 +95,8 @@ const maxScanScopeExpansion = 3
 //     source; otherwise the level stays in its place;
 //   - a moved layer that reads another value goes back to its place
 //     unless a moved filter reads it;
-//   - a read through a constant key of a table map column that a layer or
+//   - a read through a constant key of a table map column — of the key's
+//     value, or of its presence from the keys subcolumn — that a layer or
 //     a filter conjunct left above makes is defined in the scope, and the
 //     read above reads that column ([rowLayers.liftKeys]), unless the stage
 //     reads the map as a whole.
@@ -134,6 +140,10 @@ func (r *rowLayers) gatherAtScan(maps []string, inWhereOrder bool, consumer ...c
 		base = inputOf(base)
 	}
 	slices.Reverse(items)
+	items = r.dropUnread(items, consumer)
+	if r.keyPresence {
+		valuesPresenceFromKeys(base, items, maps, consumer, nil)
+	}
 
 	reads := stageMapReads(maps, consumer, items)
 	values := r.values(maps)
@@ -152,6 +162,80 @@ func (r *rowLayers) gatherAtScan(maps []string, inWhereOrder bool, consumer ...c
 		g = r.gather(base, items, reads, g.keyedThrough, g.first, nil, admitted, false)
 	}
 	r.node = r.rebuild(g, consumer)
+}
+
+// dropUnread returns items, the stack in pipeline order, without the
+// layers whose value neither consumer, a filter, nor a layer kept for
+// either reads, and removes them from r. A stage defines every value it
+// produces — `| drop` and `| keep` define the structured metadata with the
+// labels they delete removed — whether or not anything after it reads the
+// value; [rowLayers.seal] would splice such a layer out, but only after
+// the walk below has counted its reads. A layer that reads a map column
+// whole would then count that column as read whole by the stage and keep
+// each key read of it, such as the detected_level source's, out of the
+// scan's scope, where it reads the key's subcolumn instead of the map.
+func (r *rowLayers) dropUnread(items []chplan.Node, consumer []chplan.Projection) []chplan.Node {
+	needed := map[string]bool{}
+	for _, p := range consumer {
+		addColumnsRead(needed, p.Expr)
+	}
+	unread := map[chplan.Node]bool{}
+	for i := len(items) - 1; i >= 0; i-- {
+		switch n := items[i].(type) {
+		case *chplan.Filter:
+			addColumnsRead(needed, n.Predicate)
+		case *chplan.Project:
+			if value := n.Projections[0]; needed[value.Alias] {
+				addColumnsRead(needed, value.Expr)
+			} else {
+				unread[n] = true
+			}
+		}
+	}
+	if len(unread) == 0 {
+		return items
+	}
+	isUnread := func(p *chplan.Project) bool { return unread[p] }
+	r.layers = slices.DeleteFunc(r.layers, isUnread)
+	r.wide = slices.DeleteFunc(r.wide, isUnread)
+	return slices.DeleteFunc(items, func(n chplan.Node) bool { return unread[n] })
+}
+
+// valuesPresenceFromKeys rewrites, with [presenceFromKeys], the value of
+// each layer among items, a stack over base, and each projection of
+// consumer. A map column one of these, a filter among items or the filter
+// of base still reads as a whole keeps its checks: the scan reads that map
+// whole anyway, and its keys subcolumn would be read a second time. The
+// filters of resolved, whose checks stand for a key of a stage's own map,
+// are rewritten like values.
+func valuesPresenceFromKeys(base chplan.Node, items []chplan.Node, maps []string, consumer []chplan.Projection, resolved map[*chplan.Filter]bool) {
+	eachValue := func(visit func(value *chplan.Expr)) {
+		for _, item := range items {
+			switch n := item.(type) {
+			case *chplan.Project:
+				visit(&n.Projections[0].Expr)
+			case *chplan.Filter:
+				if resolved[n] {
+					visit(&n.Predicate)
+				}
+			}
+		}
+		for i := range consumer {
+			visit(&consumer[i].Expr)
+		}
+	}
+	reads := stageMaps{maps: maps}
+	if scan, ok := base.(*chplan.Filter); ok {
+		reads.noteWhole(scan.Predicate)
+	}
+	for _, item := range items {
+		if n, ok := item.(*chplan.Filter); ok && !resolved[n] {
+			reads.noteWhole(n.Predicate)
+		}
+	}
+	eachValue(func(value *chplan.Expr) { reads.noteWhole(presenceFromKeys(*value, maps)) })
+	byKey := slices.DeleteFunc(slices.Clone(maps), func(m string) bool { return slices.Contains(reads.whole, m) })
+	eachValue(func(value *chplan.Expr) { *value = presenceFromKeys(*value, byKey) })
 }
 
 // overtaken returns the filter conjuncts of items that g leaves above the
@@ -250,35 +334,51 @@ func (r *rowLayers) liftKeys(reads stageMaps, above []scanRest, consumer []chpla
 }
 
 // keyLift is the state of one [rowLayers.liftKeys]: the key reads it has
-// lifted so far, by map column and key.
+// lifted so far, by the table read each makes.
 type keyLift struct {
 	rows    *rowLayers
 	reads   stageMaps
-	aliases map[[2]string]string
+	aliases map[tableRead]string
 	lifted  []*chplan.Project
 }
 
-// replace returns the column of the scan's scope that m reads, defining it
-// on first use, or nil when m does not read a key of a map column the
-// stage reads only by key.
-func (l *keyLift) replace(m *chplan.MapAccess) chplan.Expr {
-	ref, isColumn := m.Map.(*chplan.ColumnRef)
-	key, constant := m.Key.(*chplan.LitString)
-	if !isColumn || !constant || !slices.Contains(l.reads.maps, ref.Name) || slices.Contains(l.reads.whole, ref.Name) {
+// replace returns the column of the scan's scope that e reads, defining it
+// on first use, or nil when e is not a read through a constant key — of
+// its value ([chplan.MapAccess]) or of its presence
+// ([chplan.FnMapKeysContain]) — of a map column the stage reads only by
+// key.
+func (l *keyLift) replace(e chplan.Expr) chplan.Expr {
+	var read tableRead
+	switch v := e.(type) {
+	case *chplan.MapAccess:
+		name, key, ok := constantKeyOf(v.Map, v.Key, l.reads.maps)
+		if !ok {
+			return nil
+		}
+		read = tableRead{column: name, key: key, keyed: true}
+	case *chplan.FuncCall:
+		if v.Fn != chplan.FnMapKeysContain || len(v.Args) != 2 {
+			return nil
+		}
+		name, key, ok := constantKeyOf(v.Args[0], v.Args[1], l.reads.maps)
+		if !ok {
+			return nil
+		}
+		read = tableRead{column: name, key: key, keys: true}
+	default:
 		return nil
 	}
-	id := [2]string{ref.Name, key.V}
-	alias, ok := l.aliases[id]
+	if slices.Contains(l.reads.whole, read.column) {
+		return nil
+	}
+	alias, ok := l.aliases[read]
 	if !ok {
 		if l.aliases == nil {
-			l.aliases = map[[2]string]string{}
+			l.aliases = map[tableRead]string{}
 		}
 		alias = scanKeyAliasPrefix + strconv.Itoa(len(l.lifted))
-		l.aliases[id] = alias
-		layer := &chplan.Project{Projections: []chplan.Projection{{
-			Expr:  &chplan.MapAccess{Map: &chplan.ColumnRef{Name: ref.Name}, Key: &chplan.LitString{V: key.V}},
-			Alias: alias,
-		}}}
+		l.aliases[read] = alias
+		layer := &chplan.Project{Projections: []chplan.Projection{{Expr: chplan.CloneExpr(e), Alias: alias}}}
 		l.lifted = append(l.lifted, layer)
 		l.rows.layers = append(l.rows.layers, layer)
 	}
@@ -286,56 +386,77 @@ func (l *keyLift) replace(m *chplan.MapAccess) chplan.Expr {
 }
 
 // rewrite returns e with each map key read [keyLift.replace] lifts
-// replaced by the column it defines, copying only the expressions on the
-// way to a replaced read. It descends into the expressions a map key read
-// can sit in, and leaves any other expression as it is, so a read it does
-// not reach keeps reading the map. bound are the parameters of the lambdas
-// e sits in that are named like a map column the stage reads: a read of
-// that name reads the parameter, and is kept.
+// replaced by the column it defines; see [rewriteMapReads].
 func (l *keyLift) rewrite(e chplan.Expr, bound []string) chplan.Expr {
+	return rewriteMapReads(e, l.reads.maps, bound, func(read chplan.Expr) chplan.Expr { return l.replace(read) })
+}
+
+// rewriteMapReads returns e with replace applied to each read through a
+// constant key of a column of maps — a [chplan.MapAccess] or a presence
+// check, [chplan.FnMapContainsKey] or [chplan.FnMapKeysContain] — where
+// replace returns non-nil, copying only the expressions on the way to a
+// replaced read. It descends into the expressions such a read can sit in,
+// and leaves any other expression as it is, so a read it does not reach is
+// kept. bound are the parameters of the lambdas e sits in that are named
+// like a column of maps: a read of that name reads the parameter, and is
+// kept.
+func rewriteMapReads(e chplan.Expr, maps, bound []string, replace func(chplan.Expr) chplan.Expr) chplan.Expr {
+	recurse := func(x chplan.Expr) chplan.Expr { return rewriteMapReads(x, maps, bound, replace) }
 	switch v := e.(type) {
 	case *chplan.MapAccess:
-		if ref, ok := v.Map.(*chplan.ColumnRef); !ok || !slices.Contains(bound, ref.Name) {
-			if out := l.replace(v); out != nil {
+		if !readsBound(v.Map, bound) {
+			if out := replace(v); out != nil {
 				return out
 			}
 		}
-		if m, k := l.rewrite(v.Map, bound), l.rewrite(v.Key, bound); m != v.Map || k != v.Key {
+		if m, k := recurse(v.Map), recurse(v.Key); m != v.Map || k != v.Key {
 			return &chplan.MapAccess{Map: m, Key: k}
 		}
 	case *chplan.Binary:
-		if left, right := l.rewrite(v.Left, bound), l.rewrite(v.Right, bound); left != v.Left || right != v.Right {
+		if left, right := recurse(v.Left), recurse(v.Right); left != v.Left || right != v.Right {
 			return &chplan.Binary{Op: v.Op, Left: left, Right: right}
 		}
 	case *chplan.FuncCall:
-		if args, changed := l.rewriteAll(v.Args, bound); changed {
+		if (v.Fn == chplan.FnMapContainsKey || v.Fn == chplan.FnMapKeysContain) && len(v.Args) == 2 && !readsBound(v.Args[0], bound) {
+			if out := replace(v); out != nil {
+				return out
+			}
+		}
+		if args, changed := rewriteAllMapReads(v.Args, maps, bound, replace); changed {
 			return &chplan.FuncCall{Fn: v.Fn, Args: args}
 		}
 	case *chplan.InList:
-		left := l.rewrite(v.Left, bound)
-		if list, changed := l.rewriteAll(v.List, bound); changed || left != v.Left {
+		left := recurse(v.Left)
+		if list, changed := rewriteAllMapReads(v.List, maps, bound, replace); changed || left != v.Left {
 			return &chplan.InList{Left: left, List: list, Negated: v.Negated}
 		}
 	case *chplan.Lambda:
 		inner := bound
 		for _, p := range v.Params {
-			if slices.Contains(l.reads.maps, p) {
+			if slices.Contains(maps, p) {
 				inner = append(slices.Clip(inner), p)
 			}
 		}
-		if body := l.rewrite(v.Body, inner); body != v.Body {
+		if body := rewriteMapReads(v.Body, maps, inner, replace); body != v.Body {
 			return &chplan.Lambda{Params: v.Params, Body: body}
 		}
 	}
 	return e
 }
 
-// rewriteAll applies [keyLift.rewrite] to each of exprs and reports
-// whether any changed; the slice it returns is a copy only when one did.
-func (l *keyLift) rewriteAll(exprs []chplan.Expr, bound []string) ([]chplan.Expr, bool) {
+// readsBound reports whether m is a column named like one of bound.
+func readsBound(m chplan.Expr, bound []string) bool {
+	ref, ok := m.(*chplan.ColumnRef)
+	return ok && slices.Contains(bound, ref.Name)
+}
+
+// rewriteAllMapReads applies [rewriteMapReads] to each of exprs and
+// reports whether any changed; the slice it returns is a copy only when
+// one did.
+func rewriteAllMapReads(exprs []chplan.Expr, maps, bound []string, replace func(chplan.Expr) chplan.Expr) ([]chplan.Expr, bool) {
 	var out []chplan.Expr
 	for i, e := range exprs {
-		r := l.rewrite(e, bound)
+		r := rewriteMapReads(e, maps, bound, replace)
 		if r != e && out == nil {
 			out = slices.Clone(exprs)
 		}
@@ -344,6 +465,25 @@ func (l *keyLift) rewriteAll(exprs []chplan.Expr, bound []string) ([]chplan.Expr
 		}
 	}
 	return out, out != nil
+}
+
+// presenceFromKeys returns e with each presence check of a constant key of
+// a column of maps, [chplan.FnMapContainsKey], read from the column's keys
+// subcolumn instead, [chplan.FnMapKeysContain]: in the scope that reads the
+// table, ClickHouse then reads the keys alone rather than the whole map.
+// It is for values: a filter conjunct's own mapContains is what a skip
+// index over the map's keys matches.
+func presenceFromKeys(e chplan.Expr, maps []string) chplan.Expr {
+	return rewriteMapReads(e, maps, nil, func(read chplan.Expr) chplan.Expr {
+		f, ok := read.(*chplan.FuncCall)
+		if !ok || f.Fn != chplan.FnMapContainsKey {
+			return nil
+		}
+		if _, _, constant := constantKeyOf(f.Args[0], f.Args[1], maps); !constant {
+			return nil
+		}
+		return &chplan.FuncCall{Fn: chplan.FnMapKeysContain, Args: []chplan.Expr{chplan.CloneExpr(f.Args[0]), chplan.CloneExpr(f.Args[1])}}
+	})
 }
 
 // gather walks items, the stack over base, and returns what it moves into
@@ -649,31 +789,33 @@ type stageMaps struct {
 // of the stack reads as a whole.
 func stageMapReads(maps []string, consumer []chplan.Projection, items []chplan.Node) stageMaps {
 	m := stageMaps{maps: maps}
-	note := func(e chplan.Expr) {
-		forEachMapRead(e, maps, func(name, _ string, keyed bool) {
-			if !keyed && !slices.Contains(m.whole, name) {
-				m.whole = append(m.whole, name)
-			}
-		})
-	}
 	for _, p := range consumer {
-		note(p.Expr)
+		m.noteWhole(p.Expr)
 	}
 	for _, item := range items {
 		switch n := item.(type) {
 		case *chplan.Project:
-			note(n.Projections[0].Expr)
+			m.noteWhole(n.Projections[0].Expr)
 		case *chplan.Filter:
-			note(n.Predicate)
+			m.noteWhole(n.Predicate)
 		}
 	}
 	return m
 }
 
+// noteWhole records the map columns e reads as a whole.
+func (m *stageMaps) noteWhole(e chplan.Expr) {
+	forEachMapRead(e, m.maps, func(read tableRead) {
+		if read.whole() && !slices.Contains(m.whole, read.column) {
+			m.whole = append(m.whole, read.column)
+		}
+	})
+}
+
 // readsWhole reports whether e reads a map column as a whole.
 func (m stageMaps) readsWhole(e chplan.Expr) bool {
 	found := false
-	forEachMapRead(e, m.maps, func(_, _ string, keyed bool) { found = found || !keyed })
+	forEachMapRead(e, m.maps, func(read tableRead) { found = found || read.whole() })
 	return found
 }
 
@@ -681,8 +823,8 @@ func (m stageMaps) readsWhole(e chplan.Expr) bool {
 // reads as a whole.
 func (m stageMaps) readsWholeKey(e chplan.Expr) bool {
 	found := false
-	forEachMapRead(e, m.maps, func(name, _ string, keyed bool) {
-		found = found || keyed && slices.Contains(m.whole, name)
+	forEachMapRead(e, m.maps, func(read tableRead) {
+		found = found || !read.whole() && slices.Contains(m.whole, read.column)
 	})
 	return found
 }
@@ -828,24 +970,42 @@ func conjunction(preds []chplan.Expr) chplan.Expr {
 }
 
 // forEachMapRead calls visit for each read e makes of a column of maps:
-// keyed, with the key, for a read through a constant key, and not keyed
-// for a read of the map as a whole.
-func forEachMapRead(e chplan.Expr, maps []string, visit func(name, key string, keyed bool)) {
+// keyed, with the key, for a read through a constant key; keys for the
+// presence of a constant key read through [chplan.FnMapKeysContain]; and
+// whole for any other read.
+func forEachMapRead(e chplan.Expr, maps []string, visit func(read tableRead)) {
 	chplan.InspectExpr(e, func(sub chplan.Expr) bool {
 		switch v := sub.(type) {
 		case *chplan.MapAccess:
-			ref, isColumn := v.Map.(*chplan.ColumnRef)
-			if key, constant := v.Key.(*chplan.LitString); isColumn && constant && slices.Contains(maps, ref.Name) {
-				visit(ref.Name, key.V, true)
+			if name, key, ok := constantKeyOf(v.Map, v.Key, maps); ok {
+				visit(tableRead{column: name, key: key, keyed: true})
 				return false
+			}
+		case *chplan.FuncCall:
+			if v.Fn == chplan.FnMapKeysContain && len(v.Args) == 2 {
+				if name, _, ok := constantKeyOf(v.Args[0], v.Args[1], maps); ok {
+					visit(tableRead{column: name, keys: true})
+					return false
+				}
 			}
 		case *chplan.ColumnRef:
 			if slices.Contains(maps, v.Name) {
-				visit(v.Name, "", false)
+				visit(tableRead{column: v.Name})
 			}
 		}
 		return true
 	})
+}
+
+// constantKeyOf reports whether m is a column of maps and key a constant,
+// and returns the column's name and the key.
+func constantKeyOf(m, key chplan.Expr, maps []string) (string, string, bool) {
+	ref, isColumn := m.(*chplan.ColumnRef)
+	lit, constant := key.(*chplan.LitString)
+	if !isColumn || !constant || !slices.Contains(maps, ref.Name) {
+		return "", "", false
+	}
+	return ref.Name, lit.V, true
 }
 
 // logMapColumns names the map columns of the logs table s.
