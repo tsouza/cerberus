@@ -284,3 +284,55 @@ func TestLowerVectorScalarBoolModifierGate(t *testing.T) {
 		t.Fatalf("lowerVectorScalar: Value projection is %T, want *chplan.Binary — the && gate was inverted (toFloat64 wrap leaked through on a non-comparison op)", valueExpr)
 	}
 }
+
+// TestOneOperandCanRepeat pins which joins the lowering asks to refuse a
+// duplicate no other-side row pairs with: every one whose "one" operand's
+// syntax does not already make its series unique per match group.
+func TestOneOperandCanRepeat(t *testing.T) {
+	t.Parallel()
+	const c = `count_over_time({a="b"}[5m])`
+	cases := []struct {
+		query string
+		want  bool
+	}{
+		{c + ` * on(job) ` + c, true},
+		{c + ` * on(job) sum by (job) (` + c + `)`, false},
+		{c + ` * on(job, env) sum by (job) (` + c + `)`, false},
+		{c + ` * on(job) sum by (job, env) (` + c + `)`, true},
+		{c + ` * ignoring(env) sum by (job) (` + c + `)`, false},
+		{c + ` * ignoring(env) sum by (job, env) (` + c + `)`, true},
+		{c + ` * sum by (job) (` + c + `)`, false},
+		{c + ` * on() sum(` + c + `)`, false},
+		{c + ` * on() sum by (job) (` + c + `)`, true},
+		{c + ` * on() group_left() vector(5)`, false},
+		{c + ` * on(job) sum without (job) (` + c + `)`, true},
+		{c + ` * on(job) topk by (job) (1, ` + c + `)`, true},
+		{c + ` * on(job) bottomk by (job) (1, ` + c + `)`, true},
+		{c + ` * on() approx_topk(1, ` + c + `)`, true},
+		{c + ` * on() sort(` + c + `)`, true},
+		{c + ` * on() sort_desc(` + c + `)`, true},
+		// The "one" operand of group_right is the left one.
+		{`sum by (job) (` + c + `) * on(job) group_right() ` + c, false},
+		{c + ` * on(job) group_right() sum by (job) (` + c + `)`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.query, func(t *testing.T) {
+			t.Parallel()
+			expr, err := syntax.ParseExpr(tc.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, ok := expr.(*syntax.BinOpExpr)
+			if !ok {
+				t.Fatalf("parsed to %T, want a binary operation", expr)
+			}
+			card, match, _, err := vectorMatchingFromOpts(b.Opts.VectorMatching)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := oneOperandCanRepeat(b, card, match); got != tc.want {
+				t.Errorf("oneOperandCanRepeat = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
