@@ -86,10 +86,13 @@ const CANCELLATION_PREFIX = `${KIND_CANCELLATION}-`;
 // unique 256-byte values, each measured several times, and takes four to six
 // minutes there. TestDistinctSpill_StampedShapesAnswer seeds 1M unique
 // 256-byte values and runs two statements eight times each, about 160 s on a
-// developer host.
+// developer host. The condition-cache tests (TestConditionCache*) repeat their
+// shapes on every ClickHouse build of their table, and with them `rest` runs
+// past the recipe's timeout.
 export const FAMILY_SHARDS = [
   { id: 'classic-histogram', prefix: 'TestClassicBucket' },
   { id: 'classic-histogram-window', prefix: 'TestClassicWindow' },
+  { id: 'condition-cache', prefix: 'TestConditionCache' },
   { id: 'distinct-spill-harm', prefix: 'TestDistinctSpill_WithheldShapesAnswer' },
   { id: 'distinct-spill-stamped', prefix: 'TestDistinctSpill_StampedShapesAnswer' },
 ];
