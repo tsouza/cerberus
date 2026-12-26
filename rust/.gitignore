@@ -1,0 +1,6 @@
+/target/
+/fuzz/artifacts/
+/fuzz/coverage/
+/mutants.out*/
+# What a fuzzing run adds to a corpus is named by its SHA-1; the seeds are not.
+/fuzz/corpus/*/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*

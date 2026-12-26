@@ -1459,7 +1459,7 @@ var probeFallbackVersion = chopt.Version{Major: 24, Minor: 8}
 // reuses it and its fleet memory (rememberingFleetProber) carries from boot
 // into every pass.
 func startCHOptimizations(ctx context.Context, logger *slog.Logger, client *chclient.Client, cfg *config.Config) (chopt.EnabledSet, *chOptLive, chOptResolution, error) {
-	probeFleet := liveFleetProber(*cfg)
+	probeFleet := liveFleetProber(logger, *cfg)
 	optRes, err := resolveCHOptimizations(ctx, logger, client, cfg, probeFleet)
 	if err != nil {
 		return chopt.EnabledSet{}, nil, chOptResolution{}, err
@@ -1668,6 +1668,7 @@ func resolveCHOptimizations(ctx context.Context, logger *slog.Logger, client *ch
 		"server_ts_grid_capability", resolveCfg.Capability.String(),
 		"server_result_cache_capability", resolveCfg.ResultCacheCapability.String(),
 		"server_query_log_union_capability", resolveCfg.QueryLogUnionCapability.String(),
+		"server_native_kernel_capabilities", fmt.Sprint(resolveCfg.NativeKernels),
 		"query_workload", cfg.CHQueryWorkload,
 		"server_query_workload_capability", queryWorkloadCapability.String(),
 		"enabled", strings.Join(set.IDs(), ","),

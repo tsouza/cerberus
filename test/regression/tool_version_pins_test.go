@@ -32,6 +32,14 @@ var toolVersionPins = []struct {
 	{"ACTIONLINT_VERSION", regexp.MustCompile(`actionlint/cmd/actionlint@(\S+)`)},
 	// taiki-e/install-action's `tool: just@<version>`.
 	{"JUST_VERSION", regexp.MustCompile(`(?m)^\s*tool:\s*just(?:@(\S+))?\s*$`)},
+	// just/rust.just's nightly and cargo tools, as rust.yml installs them.
+	{"RUST_NIGHTLY", regexp.MustCompile(`rustup toolchain install (nightly-\S+)`)},
+	{"CARGO_NEXTEST_VERSION", regexp.MustCompile(`cargo-nextest@([\d.]+)`)},
+	{"CARGO_LLVM_COV_VERSION", regexp.MustCompile(`cargo-llvm-cov@([\d.]+)`)},
+	{"CARGO_DENY_VERSION", regexp.MustCompile(`cargo-deny@([\d.]+)`)},
+	{"CARGO_AUDIT_VERSION", regexp.MustCompile(`cargo-audit@([\d.]+)`)},
+	{"CARGO_FUZZ_VERSION", regexp.MustCompile(`cargo-fuzz@([\d.]+)`)},
+	{"CARGO_MUTANTS_VERSION", regexp.MustCompile(`cargo-mutants@([\d.]+)`)},
 }
 
 func TestWorkflowToolVersionsMatchTheJustfile(t *testing.T) {

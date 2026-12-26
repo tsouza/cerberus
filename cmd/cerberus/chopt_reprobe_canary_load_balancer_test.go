@@ -32,7 +32,7 @@ var balancedCanaryConfig = config.Config{
 // ("" refuses none).
 func replicaVerdicts(refused string) map[string]chopt.Capability {
 	verdicts := map[string]chopt.Capability{}
-	for _, c := range fleetCanaries(balancedCanaryConfig.CHOptimizations, balancedCanaryConfig.CHQueryWorkload) {
+	for _, c := range fleetCanaries(discardLogger(), balancedCanaryConfig.CHOptimizations, balancedCanaryConfig.CHQueryWorkload) {
 		verdicts[c.Name] = chopt.CapabilityAvailable
 	}
 	if refused != "" {
@@ -138,7 +138,8 @@ func TestReprobeCHOptimizations_LoadBalancedCanaryHoldsTheRefusingReplica(t *tes
 
 // TestFleetCanaries_RunsWhatTheConfigurationAsksFor: the ts_grid and
 // result_cache canaries always run; the query-log union canary only when the
-// selection names query_log_union, and the workload canary only when a
+// selection names query_log_union, a native kernel's only when it names the
+// kernel's feature, and the workload canary only when a
 // workload is configured, so an unrequested verdict costs no round trip.
 func TestFleetCanaries_RunsWhatTheConfigurationAsksFor(t *testing.T) {
 	t.Parallel()
@@ -148,11 +149,12 @@ func TestFleetCanaries_RunsWhatTheConfigurationAsksFor(t *testing.T) {
 	}{
 		{chopt.SelectionAuto, "", []string{chclient.CanaryResultCache, chclient.CanaryTSGrid}},
 		{chopt.SelectionAuto + "," + chopt.FeatureQueryLogUnion, "", []string{chclient.CanaryQueryLogUnion, chclient.CanaryResultCache, chclient.CanaryTSGrid}},
+		{chopt.SelectionAuto + "," + chopt.FeatureXCerbHistogramQuantile, "", []string{chclient.CanaryResultCache, chclient.CanaryTSGrid, chopt.FeatureXCerbHistogramQuantile}},
 		{chopt.SelectionAuto, balancedWorkload, []string{chclient.CanaryQueryWorkload, chclient.CanaryResultCache, chclient.CanaryTSGrid}},
 	}
 	for _, tc := range cases {
 		names := make([]string, 0, len(tc.want))
-		for _, c := range fleetCanaries(tc.selection, tc.workload) {
+		for _, c := range fleetCanaries(discardLogger(), tc.selection, tc.workload) {
 			names = append(names, c.Name)
 		}
 		if slices.Sort(names); !slices.Equal(names, tc.want) {
