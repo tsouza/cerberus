@@ -87,9 +87,9 @@ func newPipelineRow(s schema.Logs, matched []syntheticLabel, levelSource, level 
 	}
 }
 
-// labelValue is the value of label name at this point of the pipeline, the
-// empty string where the row does not have it, with reference Loki's
-// LabelsBuilder precedence, parsed > structured metadata > stream:
+// labelReads are the places label name can be at this point of the pipeline:
+// the row's label is the first one present, with reference Loki's
+// LabelsBuilder precedence, parsed > structured metadata > stream.
 //
 //   - A synthetic label is as the stages left it.
 //   - Before a stage changes the labels, [structuredOrStreamLookup].
@@ -99,52 +99,69 @@ func newPipelineRow(s schema.Logs, matched []syntheticLabel, levelSource, level 
 //     one ResourceAttributes stores in another spelling
 //     ([pipelineRow.respelled]), and what neither holds is in the structured
 //     metadata or nowhere.
-func (r pipelineRow) labelValue(name string) chplan.Expr {
+//
+// The value of a place that does not have the label is the empty string.
+func (r pipelineRow) labelReads(name string) []keyRead {
 	if label, ok := r.synthetic.named(name); ok {
-		return label.lookup(r.labels)
+		return []keyRead{{present: label.presence(r.labels), value: label.lookup(r.labels)}}
 	}
 	if !hasParserMergedLabels(r.labels, r.s) {
-		return structuredOrStreamLookup(r.s, name)
-	}
-	var otherwise chplan.Expr
-	if r.s.AttributesColumn != "" {
-		otherwise = attributeLookupColumn(r.s.AttributesColumn, name)
-	}
-	if present, value := r.respelled(name); present != nil {
-		if otherwise == nil {
-			otherwise = &chplan.LitString{V: ""}
+		present := mapHasLabel(r.labels, name)
+		if r.s.AttributesColumn != "" {
+			present = orExpr(present, structuredMetadataPresence(r.s, name))
 		}
-		otherwise = fnCall(chplan.FnIf, present, value, otherwise)
+		return []keyRead{{present: present, value: structuredOrStreamLookup(r.s, name)}}
 	}
-	own := &chplan.MapAccess{Map: r.labels, Key: &chplan.LitString{V: name}}
-	if otherwise == nil {
-		return own
+	reads := []keyRead{{
+		present: mapHasAny(r.labels, []string{name}),
+		value:   &chplan.MapAccess{Map: r.labels, Key: &chplan.LitString{V: name}},
+	}}
+	if respelled := r.respelled(name); respelled != nil {
+		reads = append(reads, *respelled)
 	}
-	return fnCall(chplan.FnIf, fnCall(chplan.FnMapContainsKey, r.labels, &chplan.LitString{V: name}), own, otherwise)
+	if r.s.AttributesColumn != "" {
+		reads = append(reads, keyRead{
+			present: structuredMetadataPresence(r.s, name),
+			value:   attributeLookupColumn(r.s.AttributesColumn, name),
+		})
+	}
+	return reads
+}
+
+// labelValue is the value of label name at this point of the pipeline
+// ([pipelineRow.labelReads]), the empty string where the row does not have it.
+func (r pipelineRow) labelValue(name string) chplan.Expr {
+	reads := r.labelReads(name)
+	last := len(reads) - 1
+	out := reads[last].value
+	for _, read := range slices.Backward(reads[:last]) {
+		out = fnCall(chplan.FnIf, read.present, read.value, out)
+	}
+	return out
 }
 
 // respelled is the stream label name as ResourceAttributes holds it under
-// one of its dotted OTel spellings, as the stages left it: the predicate that
-// the row still has it, nil when no row can, and its value.
+// one of its dotted OTel spellings, as the stages left it, or nil when no row
+// can still have it.
 //
 // The labels map holds it under that spelling too, but only as a stream
 // label, since a stage writes a label under its own name; read from
 // ResourceAttributes the lookup needs no part of what a parser stage computed.
-func (r pipelineRow) respelled(name string) (present, value chplan.Expr) {
+func (r pipelineRow) respelled(name string) *keyRead {
 	spellings := slices.DeleteFunc(slices.Clone(labelSpellings(name)), func(c string) bool { return c == name })
 	if len(spellings) == 0 {
-		return nil, nil
+		return nil
 	}
 	resource := &chplan.ColumnRef{Name: r.s.ResourceAttributesColumn}
 	label := r.synthetic.replayed(syntheticLabel{name: name, value: qlcommon.OTelDottedFallbackChain(resource, spellings)})
 	if label.removed {
-		return nil, nil
+		return nil
 	}
-	present = mapHasAny(resource, spellings)
+	present := mapHasAny(resource, spellings)
 	if label.survives != nil {
 		present = andExpr(present, label.survives)
 	}
-	return present, label.value
+	return &keyRead{present: present, value: label.value}
 }
 
 // labelMatches is the predicate that m matches the row's label of its name
@@ -166,22 +183,11 @@ func (r pipelineRow) filterMatches(m *labels.Matcher) chplan.Expr {
 }
 
 // labelPresence is the predicate that the row has label name at this point
-// of the pipeline, with the coverage of [pipelineRow.labelValue].
+// of the pipeline ([pipelineRow.labelReads]).
 func (r pipelineRow) labelPresence(name string) chplan.Expr {
-	if label, ok := r.synthetic.named(name); ok {
-		return label.presence(r.labels)
-	}
 	var has chplan.Expr
-	if hasParserMergedLabels(r.labels, r.s) {
-		has = mapHasAny(r.labels, []string{name})
-		if present, _ := r.respelled(name); present != nil {
-			has = orExpr(has, present)
-		}
-	} else {
-		has = mapHasLabel(r.labels, name)
-	}
-	if r.s.AttributesColumn != "" {
-		has = orExpr(has, structuredMetadataPresence(r.s, name))
+	for _, read := range r.labelReads(name) {
+		has = orExpr(has, read.present)
 	}
 	return has
 }

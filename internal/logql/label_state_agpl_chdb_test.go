@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -28,17 +29,26 @@ type labelStateRow struct {
 	line                 string
 	traceID, serviceName string
 	severity, level      string
-	resource             map[string]string
+	resource, metadata   map[string]string
 }
 
 // labelStateRows holds each way a record carries a label: in the top-level
 // column alone, in the column and under the dotted resource attribute, and
-// under the label's own name alone.
+// under the label's own name alone. The records of the job net carry an
+// address in each place a label filter looks: a dotted resource attribute, the
+// line, the structured metadata, and none.
 var labelStateRows = []labelStateRow{
 	{line: `status=500 n=3 msg=a`, traceID: "abc", serviceName: "svc", severity: "INFO", level: "info", resource: map[string]string{"job": "api", "service.name": "svc", "k8s.pod.name": "p1"}},
 	{line: `status=200 n=4 TraceId=q service_name=inner`, traceID: "abc", serviceName: "svc", severity: "ERROR", level: "error", resource: map[string]string{"job": "api"}},
 	{line: `status=500 n=5 msg=c`, severity: "WARN", level: "warn", resource: map[string]string{"job": "api", "service_name": "svc", "TraceId": "abc", "k8s.pod.name": "p2"}},
 	{line: `status=404 n=6 msg=d`, serviceName: "other", severity: "ERROR", level: "error", resource: map[string]string{"job": "api", "service.name": "other"}},
+	{line: `msg=stream-in`, severity: "INFO", level: "info", resource: map[string]string{"job": "net", "host.ip": "10.0.0.1"}},
+	{line: `msg=stream-out`, severity: "INFO", level: "info", resource: map[string]string{"job": "net", "host.ip": "192.168.0.1"}},
+	{line: `msg=line-in host_ip=10.0.0.2`, severity: "INFO", level: "info", resource: map[string]string{"job": "net"}},
+	{line: `msg=line-out host_ip=192.168.0.2`, severity: "INFO", level: "info", resource: map[string]string{"job": "net"}},
+	{line: `msg=metadata-in`, severity: "INFO", level: "info", resource: map[string]string{"job": "net"}, metadata: map[string]string{"host_ip": "10.0.0.3"}},
+	{line: `msg=metadata-out`, severity: "INFO", level: "info", resource: map[string]string{"job": "net"}, metadata: map[string]string{"host_ip": "192.168.0.3"}},
+	{line: `msg=none`, severity: "INFO", level: "info", resource: map[string]string{"job": "net"}},
 }
 
 // column is the value of the top-level column a stream matcher on name
@@ -67,6 +77,14 @@ func (r labelStateRow) stream(matchers []*labels.Matcher) labels.Labels {
 		}
 	}
 	return labels.FromMap(stream)
+}
+
+// structured is the structured metadata the reference holds for the record,
+// which its distributor stamps the level into.
+func (r labelStateRow) structured() labels.Labels {
+	metadata := map[string]string{DetectedLevelLabel: r.level}
+	maps.Copy(metadata, r.metadata)
+	return labels.FromMap(metadata)
 }
 
 func matchesAll(stream labels.Labels, matchers []*labels.Matcher) bool {
@@ -125,6 +143,18 @@ func labelStateLogQueries() []string {
 		`{job="api"} | logfmt | k8s_pod_name=""`,
 		`{job="api"} | label_format pod=k8s_pod_name | pod="p1"`,
 		`{job="api"} | label_format pod=k8s_pod_name | k8s_pod_name="p1"`,
+	}
+	// An address filter, wherever the label is.
+	for _, stage := range []string{
+		``,
+		`| logfmt`,
+		`| drop host_ip`,
+		`| keep host_ip`,
+		`| label_format host_ip="10.0.0.9"`,
+	} {
+		for _, op := range []string{"=", "!="} {
+			queries = append(queries, `{job="net"} `+stage+` | host_ip`+op+`ip("10.0.0.0/8")`)
+		}
 	}
 	// detected_level under each kind of matcher after each kind of stage.
 	for _, stage := range []string{
@@ -223,11 +253,7 @@ func TestPipelineLabelStateMatchesReference(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	for _, r := range labelStateRows {
-		var resource []string
-		for k, v := range r.resource {
-			resource = append(resource, `'`+k+`','`+v+`'`)
-		}
-		if _, err := db.Exec("INSERT INTO otel_logs SELECT toDateTime64('2026-01-01 00:04:30', 9), '" + r.traceID + "', '" + r.serviceName + "', '" + r.severity + "', 0, '" + r.line + "', map(" + strings.Join(resource, ",") + "), map()"); err != nil {
+		if _, err := db.Exec("INSERT INTO otel_logs SELECT toDateTime64('2026-01-01 00:04:30', 9), '" + r.traceID + "', '" + r.serviceName + "', '" + r.severity + "', 0, '" + r.line + "', " + mapLiteral(r.resource) + ", " + mapLiteral(r.metadata)); err != nil {
 			t.Fatalf("seed %s: %v", r.line, err)
 		}
 	}
@@ -246,6 +272,15 @@ func TestPipelineLabelStateMatchesReference(t *testing.T) {
 	if answered == 0 {
 		t.Error("the reference answers no query; the corpus compares nothing")
 	}
+}
+
+// mapLiteral is m as a ClickHouse map.
+func mapLiteral(m map[string]string) string {
+	var entries []string
+	for k, v := range m {
+		entries = append(entries, `'`+k+`','`+v+`'`)
+	}
+	return "map(" + strings.Join(entries, ",") + ")"
 }
 
 // labelStateAnswer is the sorted lines or series ClickHouse answers q with.
@@ -323,7 +358,7 @@ func labelStateReference(t *testing.T, q string) []string {
 			if !matchesAll(stream, selector.Matchers()) {
 				continue
 			}
-			if line, lbls, ok := pipeline.ForStream(stream).ProcessString(ts, r.line, labels.FromStrings(DetectedLevelLabel, r.level)); ok {
+			if line, lbls, ok := pipeline.ForStream(stream).ProcessString(ts, r.line, r.structured()); ok {
 				out = append(out, answerText(line, "", lbls.Labels().Map()))
 			}
 		}
@@ -346,7 +381,7 @@ func labelStateReference(t *testing.T, q string) []string {
 		if !matchesAll(stream, matchers[0].Matchers) {
 			continue
 		}
-		samples, ok := extractors[0].ForStream(stream).ProcessString(ts, r.line, labels.FromStrings(DetectedLevelLabel, r.level))
+		samples, ok := extractors[0].ForStream(stream).ProcessString(ts, r.line, r.structured())
 		if !ok {
 			continue
 		}
