@@ -12,7 +12,8 @@
 // threshold is stamped, and the classic-histogram quantile's answers and
 // refusals against the 1 GiB query memory cap: its per-series window ceiling
 // and the cap's own refusal of a window stage or bucket merge too large for
-// it. Every test boots pinned clickhouse/clickhouse-server builds — the
+// it, and the native kernels' detection and self-check, on a server without the
+// module, with another one and with this build's. Every test boots pinned clickhouse/clickhouse-server builds — the
 // boot floor (24.8, below the minimum supported version, which cerberus
 // still starts against), the minimum supported line, builds a known upstream
 // defect affects, and builds

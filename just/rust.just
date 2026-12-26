@@ -36,8 +36,8 @@ rust-build-check:
     MODE=check node .github/scripts/rust-module.mjs
 
 # Compare the committed module's answers with Prometheus's, bit for bit.
-rust-reference CHECKS="20000":
-    cd test/xcerb && go vet ./... && go test -count=1 ./... -rapid.checks={{CHECKS}}
+rust-reference:
+    cd test/xcerb && go vet ./... && go test -count=1 -timeout 10m ./... -rapid.checks=20000
 
 # Run the Rust tests under Miri.
 rust-miri:

@@ -1,0 +1,147 @@
+# Native kernels
+
+cerberus ships a WebAssembly module of native ClickHouse functions, the
+**xcerb** module. An operator can register its functions on a ClickHouse
+server as [WebAssembly UDFs](https://clickhouse.com/docs/sql-reference/functions/wasm_udf),
+and cerberus detects and checks them there.
+
+| Function                 | Feature                      | Answers                                                        |
+| ------------------------ | ---------------------------- | -------------------------------------------------------------- |
+| `xCerbHistogramQuantile` | `xcerb_histogram_quantile`   | Prometheus's `BucketQuantile` over one classic histogram       |
+
+No statement cerberus emits calls a kernel. Enabling a feature runs the
+detection and the self-check, and reports the verdict; every query is answered
+by the generated SQL.
+
+## Requirements
+
+- ClickHouse 26.6.4 or later on the 26.6 line, 26.7.4 or later on the 26.7
+  line, or any later line. Earlier builds abort the server when a WebAssembly
+  UDF answers an empty block
+  ([ClickHouse#112182](https://github.com/ClickHouse/ClickHouse/pull/112182)).
+- The experimental server setting `allow_experimental_webassembly_udf`, in the
+  server configuration of every replica:
+
+  ```xml
+  <clickhouse>
+      <allow_experimental_webassembly_udf>true</allow_experimental_webassembly_udf>
+      <webassembly_udf_engine>wasmtime</webassembly_udf_engine>
+  </clickhouse>
+  ```
+
+- The module installed and the function registered on every replica
+  cerberus can reach. ClickHouse replicates neither.
+
+A server that meets none of this needs no change: with the features off, which
+is the default, cerberus sends it nothing about kernels.
+
+## Installing the module
+
+Install with a ClickHouse user of its own, never with the user cerberus
+queries as. The query user needs no grant to call a function or to check one.
+
+```sql
+CREATE USER xcerb_installer IDENTIFIED BY '...';
+GRANT INSERT, ALTER DELETE ON system.webassembly_modules TO xcerb_installer;
+GRANT CREATE FUNCTION, DROP FUNCTION ON *.* TO xcerb_installer;
+```
+
+Take `internal/xcerb/xcerb.wasm` and `internal/xcerb/xcerb.wasm.sha256` from
+the source tree of the cerberus release that is running, then run this against
+each replica:
+
+```bash
+sha256sum --check xcerb.wasm.sha256
+digest=$(cut -c1-64 xcerb.wasm.sha256)
+hash=${digest:0:12}
+
+clickhouse-client --host "$replica" --user xcerb_installer --password "$password" \
+  --query "INSERT INTO system.webassembly_modules (name, code)
+           SELECT 'xcerb_$hash', code FROM input('code String') FORMAT RawBlob" < xcerb.wasm
+
+clickhouse-client --host "$replica" --user xcerb_installer --password "$password" \
+  --query "CREATE FUNCTION xCerbHistogramQuantile_$hash LANGUAGE WASM
+           FROM 'xcerb_$hash' :: 'xcerb_histogram_quantile'
+           ARGUMENTS (phis Array(Float64), counts Array(Float64), bounds Array(Float64))
+           RETURNS Array(Float64)
+           ABI BUFFERED_V1 DETERMINISTIC SHA256_HASH '$digest'
+           SETTINGS serialization_format = 'RowBinary'"
+```
+
+Then list the feature explicitly:
+
+```yaml
+CERBERUS_CH_OPTIMIZATIONS: auto,xcerb_histogram_quantile
+```
+
+ClickHouse stores the module and the function on disk and loads both when it
+starts.
+
+### Upgrading and removing
+
+A function's name ends in the first 12 hex digits of its module's SHA-256, and
+each cerberus build looks only for the module it embeds. Install the new
+module before upgrading cerberus; the old and the new functions stand side by
+side, and pods of both versions find their own. When no pod runs the old
+version, remove its function, then its module:
+
+```sql
+DROP FUNCTION xCerbHistogramQuantile_<old hash>;
+DELETE FROM system.webassembly_modules WHERE name = 'xcerb_<old hash>';
+```
+
+ClickHouse refuses to delete a module a function still uses.
+
+## Detection and self-check
+
+When the selection lists a kernel's feature, the fleet probe checks the kernel
+on every server it reads through a configured address, at boot and on every
+re-probe ([Capability canaries across servers](clickhouse-optimizations.md#capability-canaries-across-servers)).
+Each check is two statements, run as the query user:
+
+1. **Registration.** `system.functions` must list the versioned name, created
+   with the module's SHA-256, the exported entry point, the argument and return
+   types, and the ABI this build of cerberus expects. ClickHouse verified the
+   digest against the module when it created the function, and does so again
+   when it starts.
+2. **Known answers.** The function runs over fixed histograms, and every result
+   must have exactly the bits Prometheus gives, including NaN and signed zero.
+
+The kernel's verdict is **available** only when both hold on every server of
+the fleet and the build of each one is a supported one. Otherwise the feature
+resolves out with a `WARN`, in `enforcing` as in `permissive`, and cerberus
+starts normally. The reason is logged once per server:
+
+```text
+level=WARN msg="native kernel not usable; the generated SQL answers instead"
+  feature=xcerb_histogram_quantile function=xCerbHistogramQuantile_<hash>
+  reason="the server has no function xCerbHistogramQuantile_<hash>"
+  server=<server UUID> server_version=26.8.36.3
+```
+
+`server_native_kernel_capabilities` in the boot log reports the verdicts in
+force. Kernels are detected one by one: a server that registers one function
+and not another gets a verdict for each.
+
+## Security
+
+The module is code that runs inside the ClickHouse server process:
+
+- It imports nothing, so it can reach no file, socket, clock or table: it sees
+  the arguments of its own call. ClickHouse bounds each call's instructions and
+  memory (`webassembly_udf_max_fuel`, `webassembly_udf_max_memory`).
+- ClickHouse runs WebAssembly with Wasmtime's Spectre mitigations off
+  ([ClickHouse#141741](https://github.com/ClickHouse/ClickHouse/issues/141741)).
+  The sandbox is therefore no boundary against a hostile module. Enabling the
+  experimental setting lets every user with `CREATE FUNCTION` and `INSERT` on
+  `system.webassembly_modules` run such a module: grant them to the installer
+  only.
+- The digest in the function's definition ties it to the module cerberus
+  embeds. CI rebuilds that module from `rust/` and fails when a byte differs.
+- ClickHouse does not cancel a UDF called inside a lambda
+  ([ClickHouse#143720](https://github.com/ClickHouse/ClickHouse/issues/143720)).
+  The self-check, which is a dozen rows, is the only call cerberus makes that
+  way.
+
+[`toolchain.md`](toolchain.md#rust) describes how the module is built and
+tested.

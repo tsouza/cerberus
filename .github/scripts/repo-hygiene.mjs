@@ -441,6 +441,17 @@ function readObjectStore(sha) {
   return res.stdout.subarray(0, gitBinarySniffBytes);
 }
 
+// FUZZ_CORPUS — the seeds of rust/fuzz's targets, which are encoded blocks of
+// rows: input data, so only an executable among them is build output.
+const FUZZ_CORPUS = 'rust/fuzz/corpus/';
+
+// isSanctionedBinary — whether a tracked binary belongs in the tree: a fuzzing
+// seed, or the one build product that is committed, the module internal/xcerb
+// embeds, which rust-module.mjs rebuilds from rust/ in CI and compares.
+function isSanctionedBinary(path, format) {
+  return (path === MODULE_PATH && format === wasmFormat) || (path.startsWith(FUZZ_CORPUS) && format === null);
+}
+
 function scanBinary() {
   const violations = [];
   for (const entry of blobsInScope()) {
@@ -453,10 +464,7 @@ function scanBinary() {
     if (binary && entry.sha && isLfsPointer(readObjectStore(entry.sha))) {
       binary = false;
     }
-    // The one build product that is committed: the module internal/xcerb
-    // embeds, which rust-module.mjs rebuilds from rust/ in CI and compares.
-    if (entry.path === MODULE_PATH && format === wasmFormat) continue;
-    if (binary) violations.push({ path: entry.path, format });
+    if (binary && !isSanctionedBinary(entry.path, format)) violations.push({ path: entry.path, format });
   }
   if (violations.length > 0) {
     for (const v of violations) {

@@ -35,6 +35,9 @@ toolchain.
 - `just coverage` — coverage profile + floor check.
 - `just property` — rapid-based property tests (needs chDB).
 - `just mutate` / `just mutate-pkg PATH` — gremlins mutation run.
+- `just rust-lint` / `rust-test` / `rust-deny` / `rust-reference` — the xcerb WebAssembly module's
+  checks (`rust/`, `docs/toolchain.md` § "Rust").
+- `just rust-build` — rebuild `internal/xcerb/xcerb.wasm` after a change under `rust/crates/`.
 - `just chdb-install` — install `libchdb.so`, required by every chdb-tagged lane.
 - `just hooks-install` — one-shot after clone: install lefthook and activate the git hooks.
 - `just e2e` — full k3d + Grafana + Playwright smoke.
@@ -66,6 +69,9 @@ Where a change belongs, by the question it answers:
 - **"The HTTP response shape is wrong"** → `internal/api/prom/`, `internal/api/loki/`,
   `internal/api/tempo/`.
 - **"It talks to ClickHouse wrong"** → `internal/chclient/` (clickhouse-go/v2 wrapper).
+- **"A native kernel answers, or is detected, wrong"** → `rust/crates/` for the answer (then
+  `just rust-build`), `internal/xcerb/` for its name, signature and self-check
+  (`docs/native-kernels.md`).
 - **"The table or column layout is wrong"** → `internal/schema/` (OTel-CH default + override config).
 - **"A configuration knob is missing"** → `internal/config/` (`cerberus.yaml` + `CERBERUS_*` env,
   env wins).
@@ -316,6 +322,8 @@ so they cost nothing until something needs them.
   (hooks and project subagents).
 - `docs/toolchain.md` — Go toolchain, CGO, golangci-lint v2, the gremlins mutation-testing fork, and
   the dependency gotchas.
+- `docs/native-kernels.md` — the native ClickHouse kernels: installing them, detection and the
+  self-check, the threat model.
 - `docs/upstream-forks.md` — the `tsouza/*` fork boundary, the parser dependency map, and the
   transitive-dependency `replace` entries.
 - `docs/semantic-guide.md` — generated: task → affected contracts → canonical execution →

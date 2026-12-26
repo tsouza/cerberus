@@ -18,7 +18,7 @@
 // starts from the same tree.
 //
 // Env:
-//   MODULES   space-separated module directories (default `. test/oracle`)
+//   MODULES   space-separated module directories (default `. test/oracle test/xcerb`)
 //
 // Exit: 0 when tidy changed nothing; 1 with the diff printed otherwise, or
 // when `go mod tidy` itself fails.
@@ -30,7 +30,7 @@ import { resolve } from 'node:path';
 import { runWithRetry } from './go-module-fetch.mjs';
 import { capture, error, log } from './lib/gh.mjs';
 
-export const DEFAULT_MODULES = ['.', 'test/oracle'];
+export const DEFAULT_MODULES = ['.', 'test/oracle', 'test/xcerb'];
 
 // GO_MOD_PATHSPECS covers go.mod / go.sum at the root and in every nested
 // module.
