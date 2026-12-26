@@ -532,19 +532,19 @@ func lowerIsOneOf(source chplan.Expr, set []chplan.Expr) chplan.Expr {
 // the pipeline's labels map, which holds a label a stage wrote.
 func (r pipelineRow) withDetectedLevel(labels chplan.Expr) chplan.Expr {
 	entries := r.entries(syntheticLabel.projected, append(slices.Clip(r.synthetic.matched), r.synthetic.level)...)
-	return r.withSynthesized(labels, entries, r.synthesizesEmpty())
+	return r.withSynthesized(labels, entries, r.synthesizesEmpty(), len(r.synthetic.matched) > 0)
 }
 
 // withMatchedLabels is [pipelineRow.withDetectedLevel] without the level.
 func (r pipelineRow) withMatchedLabels(labels chplan.Expr) chplan.Expr {
-	return r.withSynthesized(labels, r.entries(syntheticLabel.projected, r.synthetic.matched...), r.synthesizesEmpty())
+	return r.withSynthesized(labels, r.entries(syntheticLabel.projected, r.synthetic.matched...), r.synthesizesEmpty(), true)
 }
 
 // withSeriesLabels is [pipelineRow.withDetectedLevel] for a series identity,
 // which can lack a label a stage wrote to the labels map: each entry is the
 // label at the end of the pipeline, whoever wrote it.
 func (r pipelineRow) withSeriesLabels(identity chplan.Expr) chplan.Expr {
-	return r.withSynthesized(identity, r.seriesEntries(), r.synthesizesEmpty())
+	return r.withSynthesized(identity, r.seriesEntries(), r.synthesizesEmpty(), false)
 }
 
 // seriesEntries is the map arguments of a series' matched labels and level.
@@ -654,24 +654,27 @@ func (r pipelineRow) withDetectedLevelAndColumns(identity chplan.Expr, outerByLa
 		mayBeEmpty = true
 		args = append(args, &chplan.LitString{V: key}, r.labelValue(key))
 	}
-	return r.withSynthesized(identity, args, mayBeEmpty)
+	return r.withSynthesized(identity, args, mayBeEmpty, false)
 }
 
 // withSynthesized adds entries, the arguments of a `map(…)`, to labels,
 // leaving out the empty-valued ones when mayBeEmpty says there can be some.
 //
-// labels can hold an entry's label already when it is a matched label, or
-// one a stage wrote, and the entry then replaces it.
-func (r pipelineRow) withSynthesized(labels chplan.Expr, entries []chplan.Expr, mayBeEmpty bool) chplan.Expr {
+// An entry replaces the label where labels already holds it: a level a stage
+// wrote, and, where holdsMatched, a matched label. A series identity holds no
+// matched label ([streamLabels.withoutMatched]), so the entries are appended
+// to it, which takes ClickHouse less work per row.
+func (r pipelineRow) withSynthesized(labels chplan.Expr, entries []chplan.Expr, mayBeEmpty, holdsMatched bool) chplan.Expr {
 	if len(entries) == 0 {
 		return labels
 	}
 	overlay := chplan.Expr(fnCall(chplan.FnMap, entries...))
-	if len(r.synthetic.matched) == 0 && !r.synthetic.level.inLabels {
-		return fnCall(chplan.FnMapMerge, labels, nonEmptyEntries(overlay))
-	}
-	if mayBeEmpty {
+	replaces := holdsMatched || r.synthetic.level.inLabels
+	if mayBeEmpty || len(r.synthetic.matched) == 0 && !replaces {
 		overlay = nonEmptyEntries(overlay)
+	}
+	if !replaces {
+		return fnCall(chplan.FnMapMerge, labels, overlay)
 	}
 	return fnCall(chplan.FnMapUpdate, labels, overlay)
 }
