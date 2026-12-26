@@ -157,7 +157,7 @@ INSERT INTO otel_logs (Timestamp, Body, ResourceAttributes) VALUES
 [135] string = "service/name"
 [136] string = "api"
 -- chplan --
-VectorJoin op== match=default card=one-to-one bool
+VectorJoin op== match=default card=one-to-one bool refuseUnpairedDuplicates
   Project ["" AS MetricName, ResourceAttributes AS Attributes, FnNow64(9) AS TimeUnix, Value AS Value]
     RangeWindow func=log_rate range=5m0s step=0s ts=Timestamp value=Value groupBy=[ResourceAttributes]
       Project [FnMapSort(FnMapMerge(ResourceAttributes, FnMapFilter((k, v) -> (v != ""), FnMap("detected_level", _logql_detected_level)))) AS ResourceAttributes, Timestamp, 1 AS Value]
