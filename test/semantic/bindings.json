@@ -772,7 +772,7 @@
       "verifier": "VERIFIER-DOCUMENTED-PROVENANCE-REVIEW",
       "evidence_class": "manual-review",
       "independence_group": "stream-row-parity-exemption-review",
-      "test_ref": "test/spec/logql/label_format.txtar#parity_exempt",
+      "test_ref": "test/spec/logql/structured_metadata_pipeline_filter.txtar#parity_exempt",
       "status": "active"
     },
     {
