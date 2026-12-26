@@ -13,7 +13,6 @@
           "past returning if r, err := netipx.ParseIPRange(pattern); err == nil"
         ],
         "callers": [
-          "MatchesIPPattern",
           "ipLabelFilterExpr",
           "ipLineFilterExpr"
         ]

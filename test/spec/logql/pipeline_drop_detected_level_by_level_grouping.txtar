@@ -14,38 +14,40 @@ INSERT INTO otel_logs (Timestamp, Body, SeverityText, ResourceAttributes) VALUES
     (toDateTime64('2026-01-01 00:00:00', 9), 'c', 'ERROR', map('job', 'api'));
 -- expected_rows --
 [
-  ["", {"detected_level": ""}, "2026-01-01T00:00:01Z", 3]
+  ["", {}, "2026-01-01T00:00:01Z", 3]
 ]
 -- args --
 [0] string = ""
-[1] string = "detected_level"
-[2] int64 = 9
-[3] string = "detected_level"
+[1] string = ""
+[2] string = "detected_level"
+[3] int64 = 9
 [4] string = "detected_level"
-[5] int64 = 1
-[6] string = "job"
-[7] string = "api"
+[5] string = "detected_level"
+[6] int64 = 1
+[7] string = "job"
+[8] string = "api"
 -- chplan --
-Project ["" AS MetricName, FnMap("detected_level", gkey_0) AS Attributes, FnNow64(9) AS TimeUnix, Value AS Value]
+Project ["" AS MetricName, FnMapFilter((k, v) -> (v != ""), FnMap("detected_level", gkey_0)) AS Attributes, FnNow64(9) AS TimeUnix, Value AS Value]
   Aggregate groupBy=[ResourceAttributes["detected_level"] AS gkey_0] funcs=[FnSum(Value) AS Value] dropEmptyOnNoGroup
     RangeWindow func=count_over_time range=5m0s step=0s ts=Timestamp value=Value groupBy=[ResourceAttributes]
       Project [FnMapSort(FnMapFilter((k, v) -> FnNot((k = "detected_level")), ResourceAttributes)) AS ResourceAttributes, Timestamp, 1 AS Value]
         Filter predicate=(ResourceAttributes["job"] = "api")
           Scan(otel_logs)
 -- sql --
-SELECT ? AS `MetricName`, map(?, `gkey_0`) AS `Attributes`, now64(?) AS `TimeUnix`, `Value` AS `Value` FROM (SELECT `ResourceAttributes`[?] AS `gkey_0`, sum(`Value`) AS `Value` FROM (SELECT `ResourceAttributes`, toFloat64(count()) AS `Value` FROM (SELECT mapSort(mapFilter((k, v) -> not((k = ?)), `ResourceAttributes`)) AS `ResourceAttributes`, `Timestamp`, ? AS `Value` FROM (SELECT * FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?))) WHERE `Timestamp` > now64(9) - toIntervalNanosecond(300000000000) AND `Timestamp` <= now64(9) GROUP BY `ResourceAttributes`) GROUP BY `gkey_0`)
+SELECT ? AS `MetricName`, mapFilter((k, v) -> (v != ?), map(?, `gkey_0`)) AS `Attributes`, now64(?) AS `TimeUnix`, `Value` AS `Value` FROM (SELECT `ResourceAttributes`[?] AS `gkey_0`, sum(`Value`) AS `Value` FROM (SELECT `ResourceAttributes`, toFloat64(count()) AS `Value` FROM (SELECT mapSort(mapFilter((k, v) -> not((k = ?)), `ResourceAttributes`)) AS `ResourceAttributes`, `Timestamp`, ? AS `Value` FROM (SELECT * FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?))) WHERE `Timestamp` > now64(9) - toIntervalNanosecond(300000000000) AND `Timestamp` <= now64(9) GROUP BY `ResourceAttributes`) GROUP BY `gkey_0`)
 -- parity_exempt --
 reason: structured-metadata-unobservable
 detail: seed populates SeverityText (INFO), which upstream's in-process querier discards before the pipeline runs, so `sum by (detected_level) (count_over_time({job="api"} | drop detected_level [5m]))` would be answered over different data on the two sides
 -- args_optimized --
 [0] string = ""
-[1] string = "detected_level"
-[2] int64 = 9
-[3] string = "detected_level"
+[1] string = ""
+[2] string = "detected_level"
+[3] int64 = 9
 [4] string = "detected_level"
-[5] int64 = 1
-[6] string = "job"
-[7] string = "api"
+[5] string = "detected_level"
+[6] int64 = 1
+[7] string = "job"
+[8] string = "api"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -54,4 +56,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT ? AS `MetricName`, map(?, `gkey_0`) AS `Attributes`, now64(?) AS `TimeUnix`, `Value` AS `Value` FROM (SELECT `ResourceAttributes`[?] AS `gkey_0`, sum(`Value`) AS `Value` FROM (SELECT `ResourceAttributes`, toFloat64(count()) AS `Value` FROM (SELECT mapSort(mapFilter((k, v) -> not((k = ?)), `ResourceAttributes`)) AS `ResourceAttributes`, `Timestamp`, ? AS `Value` FROM (SELECT `ResourceAttributes`, `Timestamp` FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?))) WHERE `Timestamp` > now64(9) - toIntervalNanosecond(300000000000) AND `Timestamp` <= now64(9) GROUP BY `ResourceAttributes`) GROUP BY `gkey_0`)
+SELECT ? AS `MetricName`, mapFilter((k, v) -> (v != ?), map(?, `gkey_0`)) AS `Attributes`, now64(?) AS `TimeUnix`, `Value` AS `Value` FROM (SELECT `ResourceAttributes`[?] AS `gkey_0`, sum(`Value`) AS `Value` FROM (SELECT `ResourceAttributes`, toFloat64(count()) AS `Value` FROM (SELECT mapSort(mapFilter((k, v) -> not((k = ?)), `ResourceAttributes`)) AS `ResourceAttributes`, `Timestamp`, ? AS `Value` FROM (SELECT `ResourceAttributes`, `Timestamp` FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?))) WHERE `Timestamp` > now64(9) - toIntervalNanosecond(300000000000) AND `Timestamp` <= now64(9) GROUP BY `ResourceAttributes`) GROUP BY `gkey_0`)

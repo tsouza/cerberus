@@ -2,10 +2,17 @@
 {job="api"} | keep job, env
 -- args --
 [0] string = ""
-[1] string = "job"
-[2] string = "api"
+[1] string = "__error__"
+[2] string = "__error_details__"
+[3] string = "__preserve_error__"
+[4] string = "job"
+[5] string = "env"
+[6] string = "job"
+[7] string = "env"
+[8] string = "job"
+[9] string = "api"
 -- sql --
-SELECT `Body` AS `Line`, `ResourceAttributes` AS `Attributes`, `Timestamp` AS `TimeUnix`, toJSONString(mapFilter((k, v) -> (v != ?), `LogAttributes`)) AS `Metadata` FROM (SELECT * FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?))
+SELECT `Body` AS `Line`, `_logql_labels_0` AS `Attributes`, `Timestamp` AS `TimeUnix`, toJSONString(mapFilter((k, v) -> (v != ?), `_logql_metadata_0`)) AS `Metadata` FROM (SELECT `Body`, `Timestamp`, mapFilter((k, v) -> not(not(((k IN (?, ?, ?)) OR ((k = ?) OR (k = ?))))), `ResourceAttributes`) AS `_logql_labels_0`, mapFilter((k, v) -> not(not(((k = ?) OR (k = ?)))), `LogAttributes`) AS `_logql_metadata_0` FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?))
 -- seed --
 CREATE TABLE otel_logs (
     Body String,
@@ -16,19 +23,28 @@ CREATE TABLE otel_logs (
 INSERT INTO otel_logs (Body) VALUES ('hi');
 -- expected_rows --
 [
-  ["hi", {"env": "prod", "job": "api", "pod": "web-1"}, "1970-01-01T00:00:00Z", {}]
+  ["hi", {"env": "prod", "job": "api"}, "1970-01-01T00:00:00Z", {}]
 ]
 -- chplan --
-Project [Body AS Line, ResourceAttributes AS Attributes, Timestamp AS TimeUnix, FnToJSONString(FnMapFilter((k, v) -> (v != ""), LogAttributes)) AS Metadata] oneScopeRows
-  Filter predicate=(ResourceAttributes["job"] = "api")
-    Scan(otel_logs)
+Project [Body AS Line, _logql_labels_0 AS Attributes, Timestamp AS TimeUnix, FnToJSONString(FnMapFilter((k, v) -> (v != ""), _logql_metadata_0)) AS Metadata] oneScopeRows
+  Project [Body, Timestamp, _logql_labels_0, FnMapFilter((k, v) -> FnNot(FnNot(((k = "job") OR (k = "env")))), LogAttributes) AS _logql_metadata_0]
+    Project [Body, LogAttributes, Timestamp, FnMapFilter((k, v) -> FnNot(FnNot(((k IN ("__error__", "__error_details__", "__preserve_error__")) OR ((k = "job") OR (k = "env"))))), ResourceAttributes) AS _logql_labels_0]
+      Filter predicate=(ResourceAttributes["job"] = "api")
+        Scan(otel_logs)
 -- parity_exempt --
 reason: log-query-answer
 detail: log query `{job="api"} | keep job, env` answers with log lines: the reference returns logqlmodel.Streams and cerberus the log rows (line, labels, timestamp, structured metadata) its lowering projects, which have no element-wise correspondence
 -- args_optimized --
 [0] string = ""
-[1] string = "job"
-[2] string = "api"
+[1] string = "__error__"
+[2] string = "__error_details__"
+[3] string = "__preserve_error__"
+[4] string = "job"
+[5] string = "env"
+[6] string = "job"
+[7] string = "env"
+[8] string = "job"
+[9] string = "api"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -37,4 +53,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `Body` AS `Line`, `ResourceAttributes` AS `Attributes`, `Timestamp` AS `TimeUnix`, toJSONString(mapFilter((k, v) -> (v != ?), `LogAttributes`)) AS `Metadata` FROM (SELECT `Body`, `LogAttributes`, `ResourceAttributes`, `Timestamp` FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?))
+SELECT `Body` AS `Line`, `_logql_labels_0` AS `Attributes`, `Timestamp` AS `TimeUnix`, toJSONString(mapFilter((k, v) -> (v != ?), `_logql_metadata_0`)) AS `Metadata` FROM (SELECT `Body`, `Timestamp`, mapFilter((k, v) -> not(not(((k IN (?, ?, ?)) OR ((k = ?) OR (k = ?))))), `ResourceAttributes`) AS `_logql_labels_0`, mapFilter((k, v) -> not(not(((k = ?) OR (k = ?)))), `LogAttributes`) AS `_logql_metadata_0` FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?))

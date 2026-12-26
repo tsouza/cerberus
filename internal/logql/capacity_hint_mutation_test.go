@@ -168,7 +168,7 @@ func TestJSONExtractStringExpr_CapHintMutantKilled(t *testing.T) {
 			return capmutant.Eval(t, []int{segments, 1}, ops)
 		},
 		Observe: func(t *testing.T) (int, int) {
-			expr, err := jsonExtractStringExpr(s, path)
+			expr, err := jsonExtractStringExpr(&chplan.ColumnRef{Name: s.BodyColumn}, path)
 			if err != nil {
 				t.Fatalf("jsonExtractStringExpr(%q): %v", path, err)
 			}
@@ -280,7 +280,9 @@ func TestWrapVectorAggregateForSample_CapHintMutantKilled(t *testing.T) {
 				t.Fatalf("wrapVectorAggregateForSample -> %T; want *chplan.Project", node)
 			}
 			attrs := findProjectionExpr(t, proj, sampleAttributesCol)
-			args := capHintExprArgs(t, attrs, "the Attributes map literal")
+			// The map literal is the mapFilter's second argument.
+			filtered := capHintExprArgs(t, attrs, "the Attributes mapFilter")
+			args := capHintExprArgs(t, filtered[1], "the Attributes map literal")
 			return len(args), cap(args)
 		},
 		Build: func(hint int) (int, int) {

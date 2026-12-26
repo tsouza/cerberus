@@ -6,6 +6,7 @@ import (
 	"github.com/prometheus/prometheus/promql/parser"
 
 	"github.com/tsouza/cerberus/internal/chplan"
+	"github.com/tsouza/cerberus/internal/qlcommon"
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
@@ -225,7 +226,7 @@ func nativeHistogramFloatString(value chplan.Expr) chplan.Expr {
 
 // nativeHistogramShortestGString renders the finite-value spelling of Go's
 // `strconv.FormatFloat(f, 'g', -1, 64)` from ClickHouse's own shortest
-// round-trip digits — the layout half of [shortestGExpr], with no suffix
+// round-trip digits — the layout half of [qlcommon.ShortestGExpr], with no suffix
 // on the fixed branch.
 //
 // Zero is steered into the fixed branch before the digit-parsing logic
@@ -233,12 +234,12 @@ func nativeHistogramFloatString(value chplan.Expr) chplan.Expr {
 // leading/trailing-zero strip reduces to "", and answering "0" here is
 // cheaper than special-casing an empty digit string inside the mantissa.
 func nativeHistogramShortestGString(value chplan.Expr) chplan.Expr {
-	return shortestGExpr(value, value, func(g shortestGParts) chplan.Expr {
+	return qlcommon.ShortestGExpr(value, value, func(g qlcommon.ShortestGParts) chplan.Expr {
 		return &chplan.FuncCall{Fn: chplan.FnMultiIf, Args: []chplan.Expr{
-			&chplan.Binary{Op: chplan.OpEq, Left: g.value, Right: &chplan.LitFloat{V: 0}},
+			&chplan.Binary{Op: chplan.OpEq, Left: g.Value, Right: &chplan.LitFloat{V: 0}},
 			&chplan.InlineString{V: "0"},
-			g.useSci, g.sci,
-			&chplan.FuncCall{Fn: chplan.FnConcat, Args: []chplan.Expr{g.sign, g.rendered}},
+			g.UseSci, g.Sci,
+			&chplan.FuncCall{Fn: chplan.FnConcat, Args: []chplan.Expr{g.Sign, g.Rendered}},
 		}}
 	})
 }

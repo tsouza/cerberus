@@ -671,9 +671,8 @@ Notes:
   alongside it, mirroring `condition_cache`'s own co-stamp. Loki's log-line path
   benefits too: `internal/logql/lower.go`'s `logLineLimit` places
   `Limit(OrderBy(...))` over the filtered rows — a real SQL `ORDER BY Timestamp {DESC|ASC}
-  LIMIT N` carrying the request's own `limit` — for every log-line pipeline
-  shape proven incapable of dropping a row in Go after the SQL executes
-  (`pipelineCanDropRowsInGo`). That is precisely the shape
+  LIMIT N` carrying the request's own `limit` — for every log-line query,
+  every pipeline stage of which runs in the SQL. That is precisely the shape
   `engine.EligibleForLazyMaterialization` matches, so those queries reach the
   stamp on the same head-agnostic path Tempo's do.
 - **Window-slide anchor injection** is a second ClickHouse-native lowering of
