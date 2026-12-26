@@ -13,16 +13,9 @@ import (
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
-// TestLowerRangeAggregationAppliesUnwrapPostFilters pins the
-// `e.Left.Unwrap != nil && len(e.Left.Unwrap.PostFilters) > 0` guard at
-// the top of [lowerRangeAggregation]. A CONDITIONALS_NEGATION mutant
-// flips `> 0` to `<= 0`, so a non-empty PostFilters slice would skip
-// the branch entirely and the resulting plan would lack the
-// post-filter predicate.
-//
-// A query carrying a real post-filter (`| status > 100`) MUST surface
-// that predicate in the emitted SQL. The CONDITIONALS_NEGATION mutant
-// drops the post-filter; the SQL no longer carries the `status` key.
+// TestLowerRangeAggregationAppliesUnwrapPostFilters pins that a query
+// carrying an unwrap post-filter (`| status > 100`) filters on it in the
+// emitted SQL: the `status` key reaches the statement.
 func TestLowerRangeAggregationAppliesUnwrapPostFilters(t *testing.T) {
 	t.Parallel()
 

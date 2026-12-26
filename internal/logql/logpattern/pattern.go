@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 	"unicode/utf8"
 )
 
@@ -66,13 +67,14 @@ func scan(src []byte) ([]part, error) {
 			run = nil
 		}
 	}
-	for len(src) > 0 {
-		if name, width := captureAt(src); width > 0 {
+	for {
+		if name, width, ok := captureAt(src); ok {
 			endRun()
 			parts = append(parts, part{name: name})
 			src = src[width:]
 			continue
 		}
+		// Past the last byte, DecodeRune reports RuneError with size 0.
 		r, size := utf8.DecodeRune(src)
 		if r == utf8.RuneError && size <= 1 {
 			break
@@ -88,20 +90,20 @@ func scan(src []byte) ([]part, error) {
 }
 
 // captureAt returns the name of the capture src opens and the number of
-// bytes it spans, or a zero width when src does not open one.
-func captureAt(src []byte) (string, int) {
+// bytes it spans. ok is false when src does not open one.
+func captureAt(src []byte) (name string, width int, ok bool) {
 	const shortestCapture = len("<a>")
 	if len(src) < shortestCapture || src[0] != '<' || !isNameStart(src[1]) {
-		return "", 0
+		return "", 0, false
 	}
 	closer := 2
 	for closer < len(src) && isNamePart(src[closer]) {
 		closer++
 	}
 	if closer == len(src) || src[closer] != '>' {
-		return "", 0
+		return "", 0, false
 	}
-	return string(src[1:closer]), closer + 1
+	return string(src[1:closer]), closer + 1, true
 }
 
 func isNameStart(b byte) bool {
@@ -162,24 +164,23 @@ type Matcher struct {
 	out [][]byte
 }
 
-// compile builds the matcher of a pattern that has no adjacent captures.
+// compile builds the matcher of a pattern [scan] returned that has no
+// adjacent captures.
 func compile(parts []part) *Matcher {
 	m := &Matcher{}
-	if len(parts) > 0 && !parts[0].isCapture() {
+	if !parts[0].isCapture() {
 		m.lead = parts[0].text
 		parts = parts[1:]
 	}
-	for i := 0; i < len(parts); i += 2 {
-		h := hole{name: parts[i].name}
-		if i+1 < len(parts) {
-			h.until = parts[i+1].text
+	for pair := range slices.Chunk(parts, 2) {
+		h := hole{name: pair[0].name}
+		if len(pair) > 1 {
+			h.until = pair[1].text
 		}
 		m.holes = append(m.holes, h)
 	}
 	return m
 }
-
-func (m *Matcher) empty() bool { return len(m.lead) == 0 && len(m.holes) == 0 }
 
 // New compiles a `| pattern` expression. It requires at least one named
 // capture, and rejects adjacent captures and a repeated name.
@@ -288,7 +289,7 @@ func (m *Matcher) EndsWithCapture() bool {
 // capture ends the pattern, it takes the rest of the line and matching
 // stops. The returned slice is reused by the next call.
 func (m *Matcher) Matches(line []byte) [][]byte {
-	if len(line) == 0 || m.empty() {
+	if len(line) == 0 {
 		return nil
 	}
 	rest, ok := bytes.CutPrefix(line, m.lead)
@@ -324,17 +325,11 @@ func cutAtLiteral(s, lit []byte) (value, after []byte, closed bool) {
 // line must end where the pattern does. The empty pattern matches only
 // the empty line.
 func (m *Matcher) Test(line []byte) bool {
-	if len(line) == 0 || m.empty() {
-		return len(line) == 0 && m.empty()
+	at := bytes.Index(line, m.lead)
+	if at < 0 {
+		return false
 	}
-	pos := 0
-	if len(m.lead) > 0 {
-		at := bytes.Index(line, m.lead)
-		if at < 0 {
-			return false
-		}
-		pos = at + len(m.lead)
-	}
+	pos := at + len(m.lead)
 	for _, h := range m.holes {
 		if len(h.until) == 0 {
 			return pos < len(line)

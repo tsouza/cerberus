@@ -197,12 +197,9 @@ func (c *templateCompiler) callFunc(id *parse.IdentifierNode, callNode parse.Nod
 	} else if numIn != len(s.params) {
 		return c.fail(fmt.Sprintf("wrong number of args for %s: want %d got %d", name, len(s.params), numIn)), nil
 	}
-	kindOf := func(i int) paramKind {
-		if i < len(s.params)-1 || (!s.variadic && i < len(s.params)) {
-			return s.params[i]
-		}
-		return s.params[len(s.params)-1]
-	}
+	// The last parameter of a variadic function takes every argument past
+	// it; the arity check leaves any other function none.
+	kindOf := func(i int) paramKind { return s.params[min(i, len(s.params)-1)] }
 	if name == "and" || name == "or" {
 		return c.andOr(name == "and", argNodes, dot, final)
 	}
@@ -324,7 +321,7 @@ func (c *templateCompiler) literalArg(n parse.Node, kind paramKind) (tplVal, err
 // the last argument is. All arguments must share a type, so the result
 // has one.
 func (c *templateCompiler) andOr(isAnd bool, argNodes []parse.Node, dot tplDot, final *tplVal) (tplVal, error) {
-	vals := make([]tplVal, 0, len(argNodes)+1)
+	var vals []tplVal
 	for _, n := range argNodes {
 		v, err := c.evalArg(n, paramAny, dot)
 		if err != nil {
@@ -348,7 +345,7 @@ func (c *templateCompiler) andOr(isAnd bool, argNodes []parse.Node, dot tplDot, 
 	// argument before it failed to decide.
 	var marks []tplMark
 	var reached chplan.Expr
-	args := make([]chplan.Expr, 0, 2*len(vals))
+	var args []chplan.Expr
 	for i, v := range vals {
 		if reached == nil {
 			marks = append(marks, v.marks...)
@@ -364,18 +361,17 @@ func (c *templateCompiler) andOr(isAnd bool, argNodes []parse.Node, dot tplDot, 
 			args = append(args, chplan.CloneExpr(args[1]))
 			return tplVal{typ: typ, expr: fnCall(chplan.FnMultiIf, args...), marks: marks}, nil
 		}
-		if i == len(vals)-1 {
-			break
-		}
-		undecided := truth(v)
-		if !isAnd {
-			undecided = notExpr(undecided)
-		}
-		args = append(args, notExpr(chplan.CloneExpr(undecided)), v.use())
-		if reached == nil {
-			reached = undecided
-		} else {
-			reached = chplan.AllOf(reached, undecided)
+		if i < len(vals)-1 {
+			undecided := truth(v)
+			if !isAnd {
+				undecided = notExpr(undecided)
+			}
+			args = append(args, notExpr(chplan.CloneExpr(undecided)), v.use())
+			if reached == nil {
+				reached = undecided
+			} else {
+				reached = chplan.AllOf(reached, undecided)
+			}
 		}
 	}
 	last := vals[len(vals)-1].use()
