@@ -24,7 +24,7 @@ auto-enabled on capable servers, because they are validated result-correct
 and run at flat memory — auto picks them once the server meets their floor
 **and** the server permits the experimental setting they need (see
 [Capability probe](#capability-probe-experimental-ts_grid-setting)).
-25 of the registry's 54 features are `autoSelect: no` and are reachable only by
+26 of the registry's 55 features are `autoSelect: no` and are reachable only by
 explicit listing — `columnar_result_decode` (a perf tradeoff) and
 `ts_grid_changes` (a correctness gap) among them. The generated table below is
 the authoritative per-feature answer; the `autoSelect` column carries it, and
@@ -97,11 +97,11 @@ It runs at startup, and again every `5m` while the process serves (see
 cerberus is actually connected to — the oldest of them, when their builds
 differ ([Runtime version probe](#runtime-version-probe)).
 
-| `CERBERUS_CH_OPTIMIZATIONS`   | Effect                                                                                                                                                                                                                                                                                                                                                 |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `off`                         | Empty set.                                                                                                                                                                                                                                                                                                                                             |
-| `auto`                        | Every `autoSelect: yes` feature with `minVersion <= server`, on a server inside the range its `autoSelect` cell names when it names one (includes the experimental native aggregates; excludes `columnar_result_decode`), minus any feature the probed build is [known to return wrong results through](#known-defective-server-builds) (WARN + skip). |
-| explicit list                 | Per id: supported -> enable; unsupported or known-defective build -> `enforcing`: FATAL / `permissive`: WARN + skip. Unknown id -> FATAL (both modes).                                                                                                                                                                                                 |
+| `CERBERUS_CH_OPTIMIZATIONS`   | Effect                                                                                                                                                                                                                                                                                                                                                  |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `off`                         | Empty set.                                                                                                                                                                                                                                                                                                                                              |
+| `auto`                        | Every `autoSelect: yes` feature with `minVersion <= server`, on a server inside the range its `autoSelect` cell names when it names one (includes the experimental native aggregates; excludes `columnar_result_decode`), minus any feature the probed build is [known to answer wrong or crash through](#known-defective-server-builds) (WARN + skip). |
+| explicit list                 | Per id: supported -> enable; unsupported or known-defective build -> `enforcing`: FATAL / `permissive`: WARN + skip. Unknown id -> FATAL (both modes).                                                                                                                                                                                                  |
 
 The boot log records the resolved set, the server version it resolved
 against, and any skips or the deprecation notice (below).
@@ -175,6 +175,7 @@ table.
 | `histogram_adaptive_aggregator_off` | 26.8       | stable       | yes                  | (none)                                               | stamp enable_adaptive_aggregator=0 on a plan whose sample reductions are all per-series windows or sit above one, so the samples aggregate per thread instead of through the adaptive aggregator's backlogs (result-equivalent, server >= 26.8, measured 541 -> 210 MiB on the classic by-route quantile over rate() -- #4934)                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `classic_bucket_layout_two_level`   | none       | stable       | yes (>=26.3, <26.8)  | (none)                                               | stamp group_by_two_level_threshold_bytes=8388608 on a plan carrying a classic-bucket selection's stale-marker layout, so once the per-series aggregate passes 8 MiB the stages fanning its rows out into buckets read it in buckets across every stream instead of in one block (result-equivalent; auto picks it on server >=26.3, <26.8, measured 961 -> 449 ms and 280 -> 54 MiB on the instant sum by (le) on 26.3 -- #4519)                                                                                                                                                                                                                                                                                                                                               |
 | `query_log_union`                   | none       | experimental | no                   | (none)                                               | read query actuals from system.all_query_log (rotated query_log tables and cluster replicas) instead of the local system.query_log (opt-in, probe-gated on the server's create_union_system_log_tables section and SELECT grant, falls back to the local log when blocked)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `xcerb_histogram_quantile`          | 26.6       | experimental | no                   | (none)                                               | detect the xCerbHistogramQuantile WebAssembly UDF and check its answers on every server (opt-in, needs the experimental WebAssembly server setting and the module installed on every replica, server >= 26.6.4 or >= 26.7.4; no emitted statement calls it)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `move_to_prewhere`                  | none       | stable       | yes (>=24.11, <26.2) | (none)                                               | emit no explicit PREWHERE on a filtered scan and leave the split to the server's optimize_move_to_prewhere (result-equivalent; auto picks it on server >= 24.11 and < 26.2, where the server's split measured lower peak memory)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `canonical_map_type_cast`           | none       | stable       | yes (<25.1)          | (none)                                               | cast the mapSort-ordered series key, and every mapConcat, mapApply or mapFilter result an operator that can spill reads, back to its parsed type so a GROUP BY or sort over it that spills reads its blocks back (result-equivalent; auto picks it on server < 25.1, where those functions return a type the spilled read-back rejects)                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `search_drain_scalar_traces`        | none       | stable       | yes (>=26.2, <26.4)  | (none)                                               | drain a bounded search's chosen traces by testing them in the scan's PREWHERE as a scalar bound once, instead of as a GLOBAL IN set (result-equivalent; auto picks it on server >=26.2, <26.4)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -972,7 +973,8 @@ The capability canaries — the
 [experimental ts_grid setting](#capability-probe-experimental-ts_grid-setting),
 the `result_cache` settings, the
 [query-log union](#capability-probe-query-log-union) table when the selection
-lists `query_log_union`, and `CERBERUS_CH_QUERY_WORKLOAD` when it is set — run
+lists `query_log_union`, each [native kernel](native-kernels.md) whose feature
+the selection lists, and `CERBERUS_CH_QUERY_WORKLOAD` when it is set — run
 inside the version probe, on every server it reads through a configured
 address, and each verdict is attributed to the server that gave it, or held
 without one where the server cannot be named:
@@ -980,6 +982,9 @@ without one where the server cannot be named:
 - The ts_grid, `result_cache` and workload canaries stamp their settings on
   the identity read itself (`SELECT toString(serverUUID()), version()`), so
   an accepted canary names the server that accepted it.
+- Each statement of a native kernel's check reads the identity too, so its
+  verdict names the server that gave it over either protocol, unless the
+  server refused the statement itself.
 - Over the native protocol, a refused canary, and the query-log union canary,
   are attributed to the server the identity read just before it on the same
   client named. A refusal closes the connection, so the identity is read
@@ -1036,7 +1041,7 @@ A server read only through the cluster replica list, or one whose identity
 read failed before any canary, does not count. The boot log reports each
 canary's verdict in force (`server_ts_grid_capability`,
 `server_result_cache_capability`, `server_query_log_union_capability`,
-`server_query_workload_capability`).
+`server_native_kernel_capabilities`, `server_query_workload_capability`).
 
 ## Capability probe (experimental ts_grid setting)
 
@@ -1138,12 +1143,23 @@ at boot and on every [re-probe](#re-probe).
 - **unreachable** — no server answer: a transport failure, an open circuit
   breaker, or the client's own cancellation or deadline.
 
-Unlike every other capability-gated feature, a non-`available` verdict is
+Unlike on the settings canaries, a non-`available` verdict is
 **never fatal**, in `enforcing` as in `permissive`: the feature resolves out
 with a boot `WARN` (`ch_opt "query_log_union" disabled: ... falling back to
 the local system.query_log`) and the reconciler reads the local log. Only
 `SELECT` on `system.all_query_log` is required; the union table reaches the
 other replicas with the cluster's own configured credentials.
+
+## Capability probe (native kernels)
+
+A feature whose name starts with `xcerb_` calls a native kernel, a WebAssembly
+UDF the operator installs. It is gated on a probe of that kernel: every server
+must register this build's function, and the function must answer known inputs
+bit for bit. A kernel that is not **available**, or a server build that cannot
+run it, is **never fatal**, in `enforcing` as in `permissive`: the feature
+resolves out with a `WARN` and the generated SQL answers.
+[`native-kernels.md`](native-kernels.md) describes the kernels, how to install
+them and what the probe checks.
 
 ## Re-probe
 
@@ -1290,15 +1306,21 @@ level=WARN msg="clickhouse node rejected a setting cerberus sent; re-probing the
 
 ## Known-defective server builds
 
-Some ClickHouse builds meet a feature's version floor yet return wrong results
-through a server-side mechanism the feature relies on. The registry records
+Some ClickHouse builds meet a feature's version floor yet return wrong results,
+or crash, through a server-side mechanism the feature relies on. The registry records
 these as `UnsafeBuilds` ranges — half-open `[from, until)` spans of full build
 versions, one per affected release line, each naming the upstream fix. A
 feature is withheld from the resolved set on a build inside any of its ranges:
 `auto` skips it with a `WARN`, and an explicit request is FATAL under
 `enforcing` and a `WARN` + skip under `permissive`.
 
-`condition_cache` is the one feature with recorded ranges. Two upstream
+The native kernels' features record the builds from their floor on that abort
+the server when a WebAssembly UDF answers an empty block, `26.6` – `26.6.4` and
+`26.7` – `26.7.4`
+([ClickHouse#112182](https://github.com/ClickHouse/ClickHouse/pull/112182)),
+where an explicit request is a `WARN` + skip under either mode.
+
+`condition_cache` records wrong results. Two upstream
 defects let one query write a "no granule matches" verdict under a predicate's
 cache key when something other than that predicate emptied the granule, and
 every later query with the same predicate — from any user — then silently

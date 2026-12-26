@@ -859,6 +859,7 @@ func TestRegistry_SeededEntries(t *testing.T) {
 		FeatureHistogramAdaptiveAggregatorOff: {ID: FeatureHistogramAdaptiveAggregatorOff, MinVersion: v(26, 8), Stability: Stable, AutoSelect: true},
 		FeatureClassicBucketLayoutTwoLevel:    {ID: FeatureClassicBucketLayoutTwoLevel, MinVersion: AlwaysAvailable, Stability: Stable, AutoSelect: true, AutoRange: VersionRange{From: v(26, 3), Until: v(26, 8)}},
 		FeatureQueryLogUnion:                  {ID: FeatureQueryLogUnion, MinVersion: AlwaysAvailable, Stability: Experimental, AutoSelect: false, RequiresQueryLogUnionCapability: true},
+		FeatureXCerbHistogramQuantile:         {ID: FeatureXCerbHistogramQuantile, MinVersion: v(26, 6), Stability: Experimental, AutoSelect: false, RequiresNativeKernel: true},
 		FeatureMoveToPrewhere:                 {ID: FeatureMoveToPrewhere, MinVersion: AlwaysAvailable, Stability: Stable, AutoSelect: true, AutoRange: VersionRange{From: v(24, 11), Until: v(26, 2)}},
 		FeatureCanonicalMapTypeCast:           {ID: FeatureCanonicalMapTypeCast, MinVersion: AlwaysAvailable, Stability: Stable, AutoSelect: true, AutoRange: VersionRange{Until: v(25, 1)}},
 		FeatureSearchDrainScalarTraces:        {ID: FeatureSearchDrainScalarTraces, MinVersion: AlwaysAvailable, Stability: Stable, AutoSelect: true, AutoRange: VersionRange{From: v(26, 2), Until: v(26, 4)}},
@@ -877,7 +878,7 @@ func TestRegistry_SeededEntries(t *testing.T) {
 		}
 		if f.MinVersion != w.MinVersion || f.AutoRange != w.AutoRange || f.Stability != w.Stability || f.AutoSelect != w.AutoSelect ||
 			f.RequiresExperimentalTSGrid != w.RequiresExperimentalTSGrid || f.RequiresResultCacheCapability != w.RequiresResultCacheCapability ||
-			f.RequiresQueryLogUnionCapability != w.RequiresQueryLogUnionCapability {
+			f.RequiresQueryLogUnionCapability != w.RequiresQueryLogUnionCapability || f.RequiresNativeKernel != w.RequiresNativeKernel {
 			t.Errorf("feature %q = %+v; want minVersion/stability/autoSelect/capability axes %+v", f.ID, f, w)
 		}
 	}
@@ -1441,7 +1442,7 @@ func TestExplicitlyRequested_IgnoresServerVersionAndAutoSelect(t *testing.T) {
 func TestRegistry_AtMostOneCapabilityAxis(t *testing.T) {
 	for _, f := range Registry() {
 		axes := 0
-		for _, declared := range []bool{f.RequiresExperimentalTSGrid, f.RequiresResultCacheCapability, f.RequiresQueryLogUnionCapability} {
+		for _, declared := range []bool{f.RequiresExperimentalTSGrid, f.RequiresResultCacheCapability, f.RequiresQueryLogUnionCapability, f.RequiresNativeKernel} {
 			if declared {
 				axes++
 			}

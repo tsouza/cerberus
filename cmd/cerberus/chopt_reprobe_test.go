@@ -252,7 +252,7 @@ func TestReprobeCHOptimizations_SwapsWhenTheAnswerChanges(t *testing.T) {
 	go func() {
 		defer close(done)
 		reprobeCHOptimizations(ctx, quietLogger(), cfg, live,
-			chOptConsumers{engines: []*engine.Engine{e}}, testReprobeTiming, nil, "", liveFleetProber(cfg))
+			chOptConsumers{engines: []*engine.Engine{e}}, testReprobeTiming, nil, "", liveFleetProber(discardLogger(), cfg))
 	}()
 
 	deadline := time.Now().Add(20 * time.Second)
@@ -287,7 +287,7 @@ func TestReprobeCHOptimizations_StopsOnContextCancel(t *testing.T) {
 	go func() {
 		defer close(done)
 		reprobeCHOptimizations(ctx, quietLogger(), config.Config{}, newCHOptLive(chOptResolution{}),
-			chOptConsumers{}, reprobeTiming{steady: time.Hour, earlySpacing: time.Hour}, nil, "", liveFleetProber(config.Config{}))
+			chOptConsumers{}, reprobeTiming{steady: time.Hour, earlySpacing: time.Hour}, nil, "", liveFleetProber(discardLogger(), config.Config{}))
 	}()
 
 	select {

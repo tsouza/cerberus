@@ -19,6 +19,11 @@ install-tools: install-formatters
     # `commit-msg` hook, ESLint for `just lint-js` and the `pre-commit` hook.
     npm ci --no-audit --no-fund
 
+# Install the cargo tools just/rust.just runs, and the nightly Miri and cargo-fuzz need.
+rust-tools-install:
+    rustup toolchain install {{RUST_NIGHTLY}} --profile minimal --component miri,rust-src
+    cargo install --locked cargo-nextest@{{CARGO_NEXTEST_VERSION}} cargo-llvm-cov@{{CARGO_LLVM_COV_VERSION}} cargo-deny@{{CARGO_DENY_VERSION}} cargo-audit@{{CARGO_AUDIT_VERSION}} cargo-fuzz@{{CARGO_FUZZ_VERSION}} cargo-mutants@{{CARGO_MUTANTS_VERSION}}
+
 # Install lefthook + activate git hooks. Idempotent; run once after clone.
 # Hooks defined in lefthook.yml run gofumpt / goimports / markdownlint-cli2 --fix
 # on staged files at commit time, and commitlint on the commit message.

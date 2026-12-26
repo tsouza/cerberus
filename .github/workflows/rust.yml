@@ -1,0 +1,113 @@
+name: rust
+
+# The xcerb WebAssembly module: rust/, the build cerberus embeds
+# (internal/xcerb/xcerb.wasm) and its comparison with Prometheus (test/xcerb).
+#
+# `rust` runs on every pull request; a docs-only one short-circuits to a green
+# no-op so its context is always posted. The nightly schedule runs it on main
+# too, with `rust-deep`: Miri, fuzzing and mutation testing, which find what no
+# single change can be blamed for in minutes.
+#
+# docs/toolchain.md § "Rust" describes what each recipe checks.
+
+on:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '15 3 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.docs.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: docs
+        uses: ./.github/actions/docs-only
+
+  rust:
+    name: rust
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        if: needs.changes.outputs.docs_only != 'true'
+
+      - uses: ./.github/actions/setup-go
+        if: needs.changes.outputs.docs_only != 'true'
+        with:
+          go-version-file: test/xcerb/go.mod
+
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
+        if: needs.changes.outputs.docs_only != 'true'
+        with:
+          tool: just@1.46.0
+
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
+        if: needs.changes.outputs.docs_only != 'true'
+        with:
+          tool: cargo-nextest@0.9.138,cargo-llvm-cov@0.8.7,cargo-deny@0.20.2,cargo-audit@0.22.2
+
+      - name: Format, crate rules and clippy
+        if: needs.changes.outputs.docs_only != 'true'
+        run: just rust-lint
+
+      - name: Tests and coverage
+        if: needs.changes.outputs.docs_only != 'true'
+        run: just rust-test
+
+      - name: Dependency policy
+        if: needs.changes.outputs.docs_only != 'true'
+        run: just rust-deny
+
+      - name: The committed module is what rust/ builds
+        if: needs.changes.outputs.docs_only != 'true'
+        run: just rust-build-check
+
+      - name: The module answers as Prometheus does
+        if: needs.changes.outputs.docs_only != 'true'
+        run: just rust-reference
+
+      - name: The harness's go.mod is tidy
+        if: needs.changes.outputs.docs_only != 'true'
+        env:
+          MODULES: test/xcerb
+        run: node .github/scripts/go-mod-tidy-check.mjs
+
+      - name: No-op (docs-only PR)
+        if: needs.changes.outputs.docs_only == 'true'
+        run: echo "rust is a green no-op on docs-only PRs."
+
+  rust-deep:
+    name: rust-deep
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
+        with:
+          tool: just@1.46.0
+
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
+        with:
+          tool: cargo-nextest@0.9.138,cargo-fuzz@0.13.2,cargo-mutants@27.1.0
+
+      - name: Install the pinned nightly
+        run: rustup toolchain install nightly-2026-09-01 --profile minimal --component miri,rust-src
+
+      - name: Miri
+        run: just rust-miri
+
+      - name: Fuzz
+        run: just rust-fuzz 600
+
+      - name: Mutation testing
+        run: just rust-mutants
