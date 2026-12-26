@@ -560,15 +560,12 @@ func applyUnwrapRowSemantics(e *syntax.RangeAggregationExpr, rows *rowLayers, ro
 	}}))
 	hasErrorMarks = true
 
-	if len(e.Left.Unwrap.PostFilters) > 0 {
-		postLabels, postMarks, err := applyUnwrapPostFilters(rows, e.Left.Unwrap.PostFilters, row)
-		if err != nil {
-			return pipelineRow{}, nil, false, err
-		}
-		row.labels = postLabels
-		hasErrorMarks = hasErrorMarks || postMarks
+	postLabels, postMarks, err := applyUnwrapPostFilters(rows, e.Left.Unwrap.PostFilters, row)
+	if err != nil {
+		return pipelineRow{}, nil, false, err
 	}
-	return row, value, hasErrorMarks, nil
+	row.labels = postLabels
+	return row, value, hasErrorMarks || postMarks, nil
 }
 
 // Column aliases the unwrap row stage defines on its [rowLayers]: the

@@ -85,8 +85,9 @@ func narrowIdentityByProjection(identity chplan.Expr, sel syntax.LogSelectorExpr
 
 // keepPredicateForKey reduces a `| keep` stage's entries to the
 // condition under which `key` survives it. The second return reports an
-// UNCONDITIONAL survival — a bare entry naming the key — in which case
-// the predicate is meaningless and the stage is a no-op for this key.
+// UNCONDITIONAL survival — a bare entry naming the key, or an empty list,
+// upstream's "keep everything" — in which case the predicate is
+// meaningless and the stage is a no-op for this key.
 // A nil predicate with `false` means no entry can ever match, i.e. the
 // stage drops the key on every row.
 //
@@ -94,6 +95,9 @@ func narrowIdentityByProjection(identity chplan.Expr, sel syntax.LogSelectorExpr
 // always-kept set is real map keys, and no synthetic identity key is a
 // member of it.
 func keepPredicateForKey(entries []syntax.NamedLabelMatcher, key string, matches func(*labels.Matcher) chplan.Expr) (chplan.Expr, bool) {
+	if len(entries) == 0 {
+		return nil, true
+	}
 	var pred chplan.Expr
 	for _, e := range entries {
 		if e.Matcher == nil {

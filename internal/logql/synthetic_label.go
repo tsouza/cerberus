@@ -206,9 +206,6 @@ func (l syntheticLabel) drop(entries []syntax.NamedLabelMatcher) syntheticLabel 
 
 // keep is l after a `| keep` with entries; an empty list keeps every label.
 func (l syntheticLabel) keep(entries []syntax.NamedLabelMatcher) syntheticLabel {
-	if len(entries) == 0 {
-		return l
-	}
 	kept, unconditional := keepPredicateForKey(entries, l.name, l.valueMatches)
 	switch {
 	case unconditional:
