@@ -101,7 +101,7 @@ func TestShapeResult_AnUnchangedStatementsRefusal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			refused := run{status: http.StatusUnprocessableEntity, sent: []statement{tc.sent}}
 			got := shapeResult(Shape{ID: "logql/x", Source: SourceFixture}, "26.8",
-				measured(noisyBaseCPU, gateStatement), measured(noisyBaseCPU, gateStatement), []run{refused}, roundsRefused)
+				measured(noisyBaseCPU, gateStatement), measured(noisyBaseCPU, gateStatement), append(measured(noisyBaseCPU, gateStatement), refused), roundsRefused)
 			if got.MergeBase.Verdict != VerdictNewRefusal || got.Fails != tc.fails {
 				t.Errorf("against the merge base %q, fails %v; want %q, fails %v", got.MergeBase.Verdict, got.Fails, VerdictNewRefusal, tc.fails)
 			}
