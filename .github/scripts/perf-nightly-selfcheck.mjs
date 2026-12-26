@@ -238,8 +238,8 @@ export const MUTATIONS = [
     recipe: 'perf-nightly-integration',
     file: 'internal/chsql/emit_node.go',
     sentinels: ['rate_by_route_matcher_stock_key'],
-    find: '\t\tprewhereExprs, whereExprs = partitionPrewhere(conjuncts, shape)\n',
-    replace: '\t\tprewhereExprs, whereExprs = conjuncts, nil\n',
+    find: '\t\t\tprewhereExprs, whereExprs = partitionPrewhere(pruned, shape)\n',
+    replace: '\t\t\tprewhereExprs, whereExprs = pruned, nil\n',
   },
   {
     id: 'move-to-prewhere-auto-range-widened',
