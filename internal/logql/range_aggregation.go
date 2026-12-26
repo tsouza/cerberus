@@ -79,11 +79,11 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 		return nil, err
 	}
 
-	// The parser-merged labels column, when the unwrap identity or an
-	// outer-by key reads the merged map; see [mergedLabelsColumn]. A nil
-	// mergedCol means no merged map is read and every read below stays on
-	// the raw columns.
-	mergedCol := mergedLabelsColumn(labelsExpr, sv, lc, e.Left.Unwrap != nil)
+	// The parser-merged labels column, when an outer-by key reads the
+	// merged map; see [mergedLabelsColumn]. A nil mergedCol means no
+	// outer-by key does, and those keys resolve on the raw columns. The
+	// unwrap identity reads labelsExpr itself ([unwrapSeriesIdentity]).
+	mergedCol := mergedLabelsColumn(labelsExpr, sv, lc)
 
 	// What the outer-by inflation resolves its keys against. It stays the
 	// raw column unless the merged map was defined as a column, so an
@@ -560,15 +560,11 @@ func applyUnwrapRowSemantics(e *syntax.RangeAggregationExpr, s schema.Logs, rows
 	}}))
 	hasErrorMarks = true
 
-	if len(e.Left.Unwrap.PostFilters) > 0 {
-		postLabels, postMarks, err := applyUnwrapPostFilters(rows, e.Left.Unwrap.PostFilters, s, labelsExpr, level)
-		if err != nil {
-			return nil, nil, false, err
-		}
-		labelsExpr = postLabels
-		hasErrorMarks = hasErrorMarks || postMarks
+	labelsExpr, postMarks, err := applyUnwrapPostFilters(rows, e.Left.Unwrap.PostFilters, s, labelsExpr, level)
+	if err != nil {
+		return nil, nil, false, err
 	}
-	return labelsExpr, value, hasErrorMarks, nil
+	return labelsExpr, value, hasErrorMarks || postMarks, nil
 }
 
 // Column aliases the unwrap row stage defines on its [rowLayers]: the
@@ -1020,9 +1016,10 @@ func rangeFuncName(op string) (string, error) {
 
 // mergedLabelsColumn returns the labels column the pipeline produced —
 // the map its parser stages merged, with any `__error__` marks its
-// filters and its unwrap stamped — when the range aggregation reads that
-// map as a whole, or nil when nothing does or the pipeline left the raw
-// ResourceAttributes column, and every read stays on the raw columns.
+// filters and its unwrap stamped — when an outer-by key of the range
+// aggregation resolves in that map, or nil when none does or the pipeline
+// left the raw ResourceAttributes column, and every such key resolves on
+// the raw columns.
 //
 // The row stage defines every labels map a pipeline stage produces as a
 // column of its own ([rowLayers]), so labelsExpr is already a plain
@@ -1034,19 +1031,15 @@ func rangeFuncName(op string) (string, error) {
 // lambda escapes its scope. Reading a column leaves every downstream
 // wrap applying its own lambda to a plain column reference.
 //
-// Two shapes read the map as a whole. `| unwrap` strips the unwrap
-// target out of the merged identity. An enclosing `by (...)` that names
-// a parser-extracted label needs the map to resolve that key at all —
-// neither raw column carries it — and without it
-// `sum by (category) (count_over_time({...} | json [5m]))` collapses
-// every row into a single `{category:""}` series (issue #1652, whose
-// `| unpack` report is one instance of the class).
-func mergedLabelsColumn(labelsExpr chplan.Expr, s schema.Logs, lc lowerCtx, hasUnwrap bool) chplan.Expr {
-	outerByNeedsParsedLabels := len(structuredOuterByKeys(lc.OuterByLabels, s)) > 0
-	if !hasUnwrap && !outerByNeedsParsedLabels {
-		return nil
-	}
-	if !hasParserMergedLabels(labelsExpr, s) {
+// An enclosing `by (...)` that names a parser-extracted label needs the
+// map to resolve that key at all — neither raw column carries it — and
+// without it `sum by (category) (count_over_time({...} | json [5m]))`
+// collapses every row into a single `{category:""}` series (issue #1652,
+// whose `| unpack` report is one instance of the class). The `| unwrap`
+// identity strips its target from labelsExpr itself, whatever this
+// returns ([unwrapSeriesIdentity]).
+func mergedLabelsColumn(labelsExpr chplan.Expr, s schema.Logs, lc lowerCtx) chplan.Expr {
+	if len(structuredOuterByKeys(lc.OuterByLabels, s)) == 0 || !hasParserMergedLabels(labelsExpr, s) {
 		return nil
 	}
 	return labelsExpr

@@ -66,13 +66,14 @@ func scan(src []byte) ([]part, error) {
 			run = nil
 		}
 	}
-	for len(src) > 0 {
+	for {
 		if name, width := captureAt(src); width > 0 {
 			endRun()
 			parts = append(parts, part{name: name})
 			src = src[width:]
 			continue
 		}
+		// Past the last byte, DecodeRune reports RuneError with size 0.
 		r, size := utf8.DecodeRune(src)
 		if r == utf8.RuneError && size <= 1 {
 			break
@@ -162,10 +163,11 @@ type Matcher struct {
 	out [][]byte
 }
 
-// compile builds the matcher of a pattern that has no adjacent captures.
+// compile builds the matcher of a pattern [scan] returned that has no
+// adjacent captures.
 func compile(parts []part) *Matcher {
 	m := &Matcher{}
-	if len(parts) > 0 && !parts[0].isCapture() {
+	if !parts[0].isCapture() {
 		m.lead = parts[0].text
 		parts = parts[1:]
 	}
@@ -178,8 +180,6 @@ func compile(parts []part) *Matcher {
 	}
 	return m
 }
-
-func (m *Matcher) empty() bool { return len(m.lead) == 0 && len(m.holes) == 0 }
 
 // New compiles a `| pattern` expression. It requires at least one named
 // capture, and rejects adjacent captures and a repeated name.
@@ -288,7 +288,7 @@ func (m *Matcher) EndsWithCapture() bool {
 // capture ends the pattern, it takes the rest of the line and matching
 // stops. The returned slice is reused by the next call.
 func (m *Matcher) Matches(line []byte) [][]byte {
-	if len(line) == 0 || m.empty() {
+	if len(line) == 0 {
 		return nil
 	}
 	rest, ok := bytes.CutPrefix(line, m.lead)
@@ -324,17 +324,11 @@ func cutAtLiteral(s, lit []byte) (value, after []byte, closed bool) {
 // line must end where the pattern does. The empty pattern matches only
 // the empty line.
 func (m *Matcher) Test(line []byte) bool {
-	if len(line) == 0 || m.empty() {
-		return len(line) == 0 && m.empty()
+	at := bytes.Index(line, m.lead)
+	if at < 0 {
+		return false
 	}
-	pos := 0
-	if len(m.lead) > 0 {
-		at := bytes.Index(line, m.lead)
-		if at < 0 {
-			return false
-		}
-		pos = at + len(m.lead)
-	}
+	pos := at + len(m.lead)
 	for _, h := range m.holes {
 		if len(h.until) == 0 {
 			return pos < len(line)

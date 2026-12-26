@@ -357,7 +357,7 @@ func (l *keyLift) replace(e chplan.Expr) chplan.Expr {
 		}
 		read = tableRead{column: name, key: key, keyed: true}
 	case *chplan.FuncCall:
-		if v.Fn != chplan.FnMapKeysContain || len(v.Args) != 2 {
+		if v.Fn != chplan.FnMapKeysContain {
 			return nil
 		}
 		name, key, ok := constantKeyOf(v.Args[0], v.Args[1], l.reads.maps)
@@ -417,7 +417,7 @@ func rewriteMapReads(e chplan.Expr, maps, bound []string, replace func(chplan.Ex
 			return &chplan.Binary{Op: v.Op, Left: left, Right: right}
 		}
 	case *chplan.FuncCall:
-		if (v.Fn == chplan.FnMapContainsKey || v.Fn == chplan.FnMapKeysContain) && len(v.Args) == 2 && !readsBound(v.Args[0], bound) {
+		if (v.Fn == chplan.FnMapContainsKey || v.Fn == chplan.FnMapKeysContain) && !readsBound(v.Args[0], bound) {
 			if out := replace(v); out != nil {
 				return out
 			}

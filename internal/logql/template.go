@@ -3,6 +3,7 @@ package logql
 import (
 	"fmt"
 	"maps"
+	"strings"
 	"text/template"
 	"text/template/parse"
 
@@ -243,9 +244,6 @@ func compileTemplate(kind templateKind, src string, row templateRow) (value, fai
 	t, err := template.New(kind.name).Option("missingkey=zero").Funcs(templateParseFuncs).Parse(src)
 	if err != nil {
 		return nil, nil, kind.wrap(err.Error())
-	}
-	if t.Tree == nil || t.Root == nil {
-		return &chplan.LitString{V: ""}, nil, nil
 	}
 	c := &templateCompiler{kind: kind, tree: t.Tree, row: row, vars: []map[string]tplVal{{}}}
 	out, err := c.list(t.Root, tplDot{})
@@ -624,7 +622,7 @@ func (c *templateCompiler) idealConstant(n *parse.NumberNode) (tplVal, error) {
 	switch {
 	case n.IsComplex:
 		return tplVal{}, c.unsupported(n, "a complex number")
-	case n.IsFloat && !isHexInt(n.Text) && !isRuneInt(n.Text) && containsAny(n.Text, ".eEpP"):
+	case n.IsFloat && !isHexInt(n.Text) && !isRuneInt(n.Text) && strings.ContainsAny(n.Text, ".eEpP"):
 		return floatConst(n.Float64), nil
 	case n.IsInt:
 		return intConst(n.Int64), nil
@@ -635,29 +633,15 @@ func (c *templateCompiler) idealConstant(n *parse.NumberNode) (tplVal, error) {
 }
 
 func isHexInt(s string) bool {
-	return len(s) > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X') && !containsAny(s, "pP")
+	return (strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X")) && !strings.ContainsAny(s, "pP")
 }
 
-func isRuneInt(s string) bool { return len(s) > 0 && s[0] == '\'' }
-
-func containsAny(s, chars string) bool {
-	for i := 0; i < len(s); i++ {
-		for j := 0; j < len(chars); j++ {
-			if s[i] == chars[j] {
-				return true
-			}
-		}
-	}
-	return false
-}
+func isRuneInt(s string) bool { return strings.HasPrefix(s, "'") }
 
 // fieldNode evaluates `.a.b…` against dot, possibly with arguments (which
 // fail: a label is not a method).
 func (c *templateCompiler) fieldNode(n *parse.FieldNode, dot tplDot, args []parse.Node, final *tplVal) (tplVal, error) {
 	c.at(n)
-	if dot.scalar == nil {
-		return c.fieldChain(n, dot, nil, n.Ident, args, final)
-	}
 	return c.fieldChain(n, dot, dot.scalar, n.Ident, args, final)
 }
 

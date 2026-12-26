@@ -197,12 +197,9 @@ func (c *templateCompiler) callFunc(id *parse.IdentifierNode, callNode parse.Nod
 	} else if numIn != len(s.params) {
 		return c.fail(fmt.Sprintf("wrong number of args for %s: want %d got %d", name, len(s.params), numIn)), nil
 	}
-	kindOf := func(i int) paramKind {
-		if i < len(s.params)-1 || (!s.variadic && i < len(s.params)) {
-			return s.params[i]
-		}
-		return s.params[len(s.params)-1]
-	}
+	// The last parameter of a variadic function takes every argument past
+	// it; the arity check leaves any other function none.
+	kindOf := func(i int) paramKind { return s.params[min(i, len(s.params)-1)] }
 	if name == "and" || name == "or" {
 		return c.andOr(name == "and", argNodes, dot, final)
 	}

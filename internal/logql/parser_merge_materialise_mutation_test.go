@@ -21,47 +21,35 @@ func pipelineLabelsColumn() *chplan.ColumnRef {
 	return &chplan.ColumnRef{Name: pipelineLabelsAlias(0)}
 }
 
-// TestMergedLabelsColumn_NoUnwrapNoStructuredOuterBy pins that the
-// merged map is read as a whole only when something downstream needs it.
-//
-// Kills the CONDITIONALS_BOUNDARY on the `> 0` in
-//
-//	outerByNeedsParsedLabels := len(structuredOuterByKeys(...)) > 0
-//
-// A flip to `>= 0` makes the flag unconditionally true, so the
-// early-return never fires and every parser-stage query reads its
-// identity off the merged map instead of the raw columns. The labels
-// column here IS parser-merged, so the second guard cannot mask the
-// first.
-func TestMergedLabelsColumn_NoUnwrapNoStructuredOuterBy(t *testing.T) {
+// TestMergedLabelsColumn_NoStructuredOuterBy pins that the merged map is
+// handed on only when an outer-by key resolves in it: without one, a
+// parser-stage query keeps the raw columns. The labels column here IS
+// parser-merged, so the second condition cannot mask the first.
+func TestMergedLabelsColumn_NoStructuredOuterBy(t *testing.T) {
 	t.Parallel()
 
 	s := schema.DefaultOTelLogs()
-	if merged := mergedLabelsColumn(pipelineLabelsColumn(), s, lowerCtx{}, false); merged != nil {
-		t.Errorf("merged column = %#v, want nil — without `| unwrap` and without a structured outer-by key "+
-			"nothing reads the merged map as a whole", merged)
+	if merged := mergedLabelsColumn(pipelineLabelsColumn(), s, lowerCtx{}); merged != nil {
+		t.Errorf("merged column = %#v, want nil — without a structured outer-by key nothing resolves "+
+			"a label in the merged map", merged)
 	}
 }
 
-// TestMergedLabelsColumn_UnwrapReadsTheMergedColumn pins the positive
-// half: an unwrap over a parser-merged labels column reads that column.
-//
-// Kills the INVERT_LOGICAL on the first guard's `&&`: with hasUnwrap
-// true and no outer-by key the original reads `!true && !false` → false
-// and falls through, while the `||` mutant reads `!true || !false` →
-// true and returns nil.
-func TestMergedLabelsColumn_UnwrapReadsTheMergedColumn(t *testing.T) {
+// TestMergedLabelsColumn_OuterByReadsTheMergedColumn pins the positive
+// half: a structured outer-by key over a parser-merged labels column
+// resolves in that column.
+func TestMergedLabelsColumn_OuterByReadsTheMergedColumn(t *testing.T) {
 	t.Parallel()
 
 	s := schema.DefaultOTelLogs()
 	labels := pipelineLabelsColumn()
-	if merged := mergedLabelsColumn(labels, s, lowerCtx{}, true); merged != labels {
+	if merged := mergedLabelsColumn(labels, s, lowerCtx{OuterByLabels: []string{"category"}}); merged != labels {
 		t.Errorf("merged column = %#v, want the pipeline labels column %s", merged, labels.Name)
 	}
 }
 
 // TestMergedLabelsColumn_RawResourceAttributesIsNotMerged pins the
-// second guard: with no parser stage the labels map is the raw
+// second condition: with no parser stage the labels map is the raw
 // ResourceAttributes column, which carries no parsed label, so an outer
 // `by (...)` naming a non-top-level label still resolves off the raw
 // column rather than a merged map.
@@ -77,9 +65,9 @@ func TestMergedLabelsColumn_RawResourceAttributesIsNotMerged(t *testing.T) {
 	raw := &chplan.ColumnRef{Name: s.ResourceAttributesColumn}
 	lc := lowerCtx{OuterByLabels: []string{"category"}}
 	if len(structuredOuterByKeys(lc.OuterByLabels, s)) == 0 {
-		t.Fatalf("fixture invalid: %v must carry a structured outer-by key so the first guard falls through", lc.OuterByLabels)
+		t.Fatalf("fixture invalid: %v must carry a structured outer-by key so the first condition falls through", lc.OuterByLabels)
 	}
-	if merged := mergedLabelsColumn(raw, s, lc, false); merged != nil {
+	if merged := mergedLabelsColumn(raw, s, lc); merged != nil {
 		t.Errorf("merged column = %#v, want nil — the raw ResourceAttributes column is not a parser-merged map", merged)
 	}
 }
