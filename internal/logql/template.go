@@ -3,6 +3,8 @@ package logql
 import (
 	"fmt"
 	"maps"
+	"slices"
+	"strings"
 	"text/template"
 	"text/template/parse"
 
@@ -244,9 +246,6 @@ func compileTemplate(kind templateKind, src string, row templateRow) (value, fai
 	if err != nil {
 		return nil, nil, kind.wrap(err.Error())
 	}
-	if t.Tree == nil || t.Root == nil {
-		return &chplan.LitString{V: ""}, nil, nil
-	}
 	c := &templateCompiler{kind: kind, tree: t.Tree, row: row, vars: []map[string]tplVal{{}}}
 	out, err := c.list(t.Root, tplDot{})
 	if err != nil {
@@ -336,13 +335,15 @@ func gateMarks(marks []tplMark, gate chplan.Expr) []tplMark {
 func (c *templateCompiler) pushScope() { c.vars = append(c.vars, map[string]tplVal{}) }
 func (c *templateCompiler) popScope()  { c.vars = c.vars[:len(c.vars)-1] }
 
-func (c *templateCompiler) lookupVar(name string) (tplVal, bool) {
-	for i := len(c.vars) - 1; i >= 0; i-- {
-		if v, ok := c.vars[i][name]; ok {
-			return v, true
+// lookupVar returns the nearest variable of that name and the scope that
+// holds it.
+func (c *templateCompiler) lookupVar(name string) (v tplVal, scope int, ok bool) {
+	for scope, vars := range slices.Backward(c.vars) {
+		if v, ok := vars[name]; ok {
+			return v, scope, true
 		}
 	}
-	return tplVal{}, false
+	return tplVal{}, 0, false
 }
 
 // list renders a node list as the concatenation of its nodes' output.
@@ -497,13 +498,12 @@ func (c *templateCompiler) mergeVars(n parse.Node, before, afterThen []map[strin
 	for i, m := range before {
 		for name, orig := range m {
 			tv, ev := afterThen[i][name], c.vars[i][name]
-			if tv.expr == orig.expr && ev.expr == orig.expr {
-				continue
+			if tv.expr != orig.expr || ev.expr != orig.expr {
+				if tv.typ != ev.typ {
+					return c.unsupported(n, "a variable the branches assign values of different types")
+				}
+				c.vars[i][name] = tplVal{typ: tv.typ, expr: fnCall(chplan.FnIf, chplan.CloneExpr(taken), tv.use(), ev.use())}
 			}
-			if tv.typ != ev.typ {
-				return c.unsupported(n, "a variable the branches assign values of different types")
-			}
-			c.vars[i][name] = tplVal{typ: tv.typ, expr: fnCall(chplan.FnIf, chplan.CloneExpr(taken), tv.use(), ev.use())}
 		}
 	}
 	return nil
@@ -544,12 +544,7 @@ func (c *templateCompiler) pipe(p *parse.PipeNode, dot tplDot) (tplVal, error) {
 		scope := len(c.vars) - 1
 		if p.IsAssign {
 			// `$x = …` sets the nearest variable of that name.
-			for scope > 0 {
-				if _, ok := c.vars[scope][name]; ok {
-					break
-				}
-				scope--
-			}
+			_, scope, _ = c.lookupVar(name)
 		}
 		c.vars[scope][name] = *final
 	}
@@ -624,7 +619,7 @@ func (c *templateCompiler) idealConstant(n *parse.NumberNode) (tplVal, error) {
 	switch {
 	case n.IsComplex:
 		return tplVal{}, c.unsupported(n, "a complex number")
-	case n.IsFloat && !isHexInt(n.Text) && !isRuneInt(n.Text) && containsAny(n.Text, ".eEpP"):
+	case n.IsFloat && !isHexInt(n.Text) && !isRuneInt(n.Text) && strings.ContainsAny(n.Text, ".eEpP"):
 		return floatConst(n.Float64), nil
 	case n.IsInt:
 		return intConst(n.Int64), nil
@@ -635,29 +630,15 @@ func (c *templateCompiler) idealConstant(n *parse.NumberNode) (tplVal, error) {
 }
 
 func isHexInt(s string) bool {
-	return len(s) > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X') && !containsAny(s, "pP")
+	return (strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X")) && !strings.ContainsAny(s, "pP")
 }
 
-func isRuneInt(s string) bool { return len(s) > 0 && s[0] == '\'' }
-
-func containsAny(s, chars string) bool {
-	for i := 0; i < len(s); i++ {
-		for j := 0; j < len(chars); j++ {
-			if s[i] == chars[j] {
-				return true
-			}
-		}
-	}
-	return false
-}
+func isRuneInt(s string) bool { return strings.HasPrefix(s, "'") }
 
 // fieldNode evaluates `.a.b…` against dot, possibly with arguments (which
 // fail: a label is not a method).
 func (c *templateCompiler) fieldNode(n *parse.FieldNode, dot tplDot, args []parse.Node, final *tplVal) (tplVal, error) {
 	c.at(n)
-	if dot.scalar == nil {
-		return c.fieldChain(n, dot, nil, n.Ident, args, final)
-	}
 	return c.fieldChain(n, dot, dot.scalar, n.Ident, args, final)
 }
 
@@ -670,7 +651,7 @@ func (c *templateCompiler) variableNode(n *parse.VariableNode, dot tplDot, args 
 		}
 		return c.fieldChain(n, dot, nil, n.Ident[1:], args, final)
 	}
-	v, ok := c.lookupVar(n.Ident[0])
+	v, _, ok := c.lookupVar(n.Ident[0])
 	if !ok {
 		return tplVal{}, c.unsupported(n, "an undefined variable")
 	}

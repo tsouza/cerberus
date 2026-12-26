@@ -180,8 +180,8 @@ func (r *rowLayers) dropUnread(items []chplan.Node, consumer []chplan.Projection
 		addColumnsRead(needed, p.Expr)
 	}
 	unread := map[chplan.Node]bool{}
-	for i := len(items) - 1; i >= 0; i-- {
-		switch n := items[i].(type) {
+	for _, item := range slices.Backward(items) {
+		switch n := item.(type) {
 		case *chplan.Filter:
 			addColumnsRead(needed, n.Predicate)
 		case *chplan.Project:
@@ -357,7 +357,7 @@ func (l *keyLift) replace(e chplan.Expr) chplan.Expr {
 		}
 		read = tableRead{column: name, key: key, keyed: true}
 	case *chplan.FuncCall:
-		if v.Fn != chplan.FnMapKeysContain || len(v.Args) != 2 {
+		if v.Fn != chplan.FnMapKeysContain {
 			return nil
 		}
 		name, key, ok := constantKeyOf(v.Args[0], v.Args[1], l.reads.maps)
@@ -417,7 +417,7 @@ func rewriteMapReads(e chplan.Expr, maps, bound []string, replace func(chplan.Ex
 			return &chplan.Binary{Op: v.Op, Left: left, Right: right}
 		}
 	case *chplan.FuncCall:
-		if (v.Fn == chplan.FnMapContainsKey || v.Fn == chplan.FnMapKeysContain) && len(v.Args) == 2 && !readsBound(v.Args[0], bound) {
+		if (v.Fn == chplan.FnMapContainsKey || v.Fn == chplan.FnMapKeysContain) && !readsBound(v.Args[0], bound) {
 			if out := replace(v); out != nil {
 				return out
 			}
@@ -451,8 +451,8 @@ func readsBound(m chplan.Expr, bound []string) bool {
 }
 
 // rewriteAllMapReads applies [rewriteMapReads] to each of exprs and
-// reports whether any changed; the slice it returns is a copy only when
-// one did.
+// reports whether any changed; the slice it returns is a copy when one
+// did, and exprs itself otherwise.
 func rewriteAllMapReads(exprs []chplan.Expr, maps, bound []string, replace func(chplan.Expr) chplan.Expr) ([]chplan.Expr, bool) {
 	var out []chplan.Expr
 	for i, e := range exprs {
@@ -464,7 +464,10 @@ func rewriteAllMapReads(exprs []chplan.Expr, maps, bound []string, replace func(
 			out[i] = r
 		}
 	}
-	return out, out != nil
+	if out == nil {
+		return exprs, false
+	}
+	return out, true
 }
 
 // presenceFromKeys returns e with each presence check of a constant key of

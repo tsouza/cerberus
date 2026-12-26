@@ -189,13 +189,13 @@ func absentKey() *keyRead {
 // of it is not a constant.
 func literalMapKey(entries []chplan.Expr, key string) *keyRead {
 	got := absentKey()
-	for i := 0; i+1 < len(entries); i += 2 {
-		name, ok := entries[i].(*chplan.LitString)
+	for entry := range slices.Chunk(entries, 2) {
+		name, ok := entry[0].(*chplan.LitString)
 		if !ok {
 			return nil
 		}
 		if name.V == key {
-			got = &keyRead{present: &chplan.LitBool{V: true}, value: chplan.CloneExpr(entries[i+1])}
+			got = &keyRead{present: &chplan.LitBool{V: true}, value: chplan.CloneExpr(entry[1])}
 		}
 	}
 	return got
@@ -303,12 +303,12 @@ func foldCall(v *chplan.FuncCall) chplan.Expr {
 	for i, arg := range v.Args {
 		args[i] = foldConditions(arg)
 	}
-	switch {
-	case v.Fn == chplan.FnNot && len(args) == 1:
+	switch v.Fn {
+	case chplan.FnNot:
 		if cond, known := args[0].(*chplan.LitBool); known {
 			return &chplan.LitBool{V: !cond.V}
 		}
-	case v.Fn == chplan.FnIf && len(args) == 3:
+	case chplan.FnIf:
 		cond, known := args[0].(*chplan.LitBool)
 		if args[1].Equal(args[2]) || known && cond.V {
 			return args[1]

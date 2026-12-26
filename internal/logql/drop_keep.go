@@ -143,19 +143,13 @@ func projectSyntheticLabelValue(expr syntax.Expr, key string, newValue func() ch
 				}
 			}
 		case *syntax.KeepLabelsExpr:
-			entries := st.Matchers()
-			// An empty keep list is upstream's "keep everything".
-			if len(entries) == 0 {
-				continue
+			kept, unconditional := keepPredicateForKey(st.Matchers(), key, newValue)
+			if !unconditional {
+				if kept == nil {
+					return nil
+				}
+				survives = andExpr(survives, kept)
 			}
-			kept, unconditional := keepPredicateForKey(entries, key, newValue)
-			if unconditional {
-				continue
-			}
-			if kept == nil {
-				return nil
-			}
-			survives = andExpr(survives, kept)
 		}
 	}
 	if survives == nil {
@@ -169,8 +163,9 @@ func projectSyntheticLabelValue(expr syntax.Expr, key string, newValue func() ch
 
 // keepPredicateForKey reduces a `| keep` stage's entries to the
 // condition under which `key` survives it. The second return reports an
-// UNCONDITIONAL survival — a bare entry naming the key — in which case
-// the predicate is meaningless and the stage is a no-op for this key.
+// UNCONDITIONAL survival — a bare entry naming the key, or an empty list,
+// upstream's "keep everything" — in which case the predicate is
+// meaningless and the stage is a no-op for this key.
 // A nil predicate with `false` means no entry can ever match, i.e. the
 // stage drops the key on every row.
 //
@@ -178,6 +173,9 @@ func projectSyntheticLabelValue(expr syntax.Expr, key string, newValue func() ch
 // always-kept set is real map keys, and no synthetic identity key is a
 // member of it.
 func keepPredicateForKey(entries []syntax.NamedLabelMatcher, key string, newValue func() chplan.Expr) (chplan.Expr, bool) {
+	if len(entries) == 0 {
+		return nil, true
+	}
 	var pred chplan.Expr
 	for _, e := range entries {
 		if e.Matcher == nil {
