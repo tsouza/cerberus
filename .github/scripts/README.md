@@ -2579,14 +2579,15 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
   - Tests: `release-is-latest.test.mjs` (run in `ci.yml`).
 - **`go-mod-tidy-check.mjs`** — `ci.yml`, the `check-build` job's `go.mod is
   tidy` step. Runs `go mod tidy` in every module (the root and the nested
-  `test/oracle` and `test/xcerb`, which drift the same way) and fails with the diff when
+  `test/oracle`, which drifts the same way) and fails with the diff when
   go.mod / go.sum changed — goreleaser's `before` hook tidies on every
   release, so an untidy module means the release mutates the tree it cuts
   from. Replaced an inline loop plus diff branch. Each tidy runs through
   `go-module-fetch.mjs`'s `runWithRetry`: tidy resolves `all`, tests of
   dependencies included, which the warm step does not fetch, so a transient
   module-proxy fault is retried; any other failure stops on the first attempt.
-  - Env: `MODULES` (optional; default `. test/oracle test/xcerb`).
+  - Env: `MODULES` (optional; default `. test/oracle`; `rust.yml`
+    passes `test/xcerb`).
   - Exit: `0` when tidy changed nothing; `1` with the diff otherwise.
   - Tests: `go-mod-tidy-check.test.mjs` (run in `ci.yml`, with a stub `go` and
     a scripted one for the retry).
