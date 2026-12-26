@@ -7,7 +7,7 @@
 CREATE TABLE otel_logs (
     Timestamp DateTime64(9),
     Body String,
-    TraceId String MATERIALIZED multiIf(
+    TraceId String DEFAULT multiIf(
         Body = 'top-level-only', '0123456789abcdef0123456789abcdef',
         Body = 'both', '0123456789abcdef0123456789abcdef',
         Body = 'negative-top', 'fedcba9876543210fedcba9876543210',

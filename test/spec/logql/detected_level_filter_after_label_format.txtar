@@ -8,7 +8,7 @@ CREATE TABLE otel_logs (
     SeverityNumber UInt8 DEFAULT 0,
     ResourceAttributes Map(String, String),
     LogAttributes Map(String, String)
-) ENGINE = Memory;
+) ENGINE = MergeTree ORDER BY Timestamp;
 INSERT INTO otel_logs (Timestamp, Body, SeverityText, ResourceAttributes) VALUES
     (toDateTime64('2025-12-31 23:58:00', 9), 'a', 'INFO', map('job', 'api')),
     (toDateTime64('2025-12-31 23:59:00', 9), 'b', 'ERROR', map('job', 'api')),
