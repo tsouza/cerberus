@@ -139,13 +139,14 @@ func TestQueryStrings_RolledBackNodeAnswersThroughTheRetry(t *testing.T) {
 	if len(sent) != 2 {
 		t.Fatalf("statements sent = %d; want 2 (the rejected one and one retry)", len(sent))
 	}
-	assertRetryKeeps(t, sent[0], sent[1], chopt.SettingEnableAdaptiveAggregator, chopt.SettingMaxBytesBeforeExternalDistinct)
+	assertRetryKeeps(t, sent[0], sent[1],
+		chopt.SettingEnableAdaptiveAggregator, chopt.SettingAdaptiveAggregatorFreezeThresholdBytes, chopt.SettingMaxBytesBeforeExternalDistinct)
 	if st := c.br.currentState(); st != "closed" {
 		t.Errorf("breaker state = %q; want closed", st)
 	}
 }
 
-// TestQueryStrings_OlderNodeRetriesPerRelease: a 26.3 node lacks three
+// TestQueryStrings_OlderNodeRetriesPerRelease: a 26.3 node lacks four
 // droppable settings across two release lines and reports one at a time.
 // Rejected for the 26.8 setting first, the query drops what was released at
 // or after 26.8; rejected again for the 26.4 join spill threshold, it drops
@@ -164,7 +165,8 @@ func TestQueryStrings_OlderNodeRetriesPerRelease(t *testing.T) {
 		t.Fatalf("statements sent = %d; want 3", len(sent))
 	}
 	assertRetryKeeps(t, sent[0], sent[2],
-		chopt.SettingEnableAdaptiveAggregator, chopt.SettingMaxBytesBeforeExternalDistinct, chopt.SettingMaxBytesBeforeExternalJoin)
+		chopt.SettingEnableAdaptiveAggregator, chopt.SettingAdaptiveAggregatorFreezeThresholdBytes,
+		chopt.SettingMaxBytesBeforeExternalDistinct, chopt.SettingMaxBytesBeforeExternalJoin)
 	want := []UnknownNameRejection{
 		{Kind: unknownNameSetting, Name: chopt.SettingEnableAdaptiveAggregator, Retried: true},
 		{Kind: unknownNameSetting, Name: chopt.SettingMaxBytesBeforeExternalJoin, Retried: true},

@@ -31,6 +31,11 @@ type planShapeFacts struct {
 	// shape id), which renders the tree rather than reading a fact.
 	plan chplan.Node
 
+	// language is the query language the plan was lowered from (Lang.Name),
+	// set by the dispatch seam: the plan itself does not record it. See
+	// applyHistogramAdaptiveAggregatorOff.
+	language string
+
 	// hasJoin is chplan.HasJoin's answer: any node chplan.IsJoinNode
 	// classifies as join-bearing.
 	hasJoin bool

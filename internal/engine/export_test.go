@@ -8,13 +8,14 @@ import (
 )
 
 // SharedQuerySettingsForTest returns the per-query settings the dispatch
-// seam stamps on plan: applySharedQuerySettings over one inspection of plan,
+// seam stamps on plan, lowered from language: applySharedQuerySettings over one inspection of plan,
 // with r's flags and testQueryMemoryCap, so the external tests that lower
 // real queries (the heads import engine, so only package engine_test can
 // import them) see every rule the seam composes, not only SettingsRules'
 // flag-driven ones.
-func SharedQuerySettingsForTest(r SettingsRules, plan chplan.Node) map[string]any {
+func SharedQuerySettingsForTest(r SettingsRules, plan chplan.Node, language string) map[string]any {
 	f := inspectPlanShape(plan, r.Traces.TraceIDColumn)
+	f.language = language
 	return chclient.QuerySettingsFromContext(applySharedQuerySettings(context.Background(), f, testQueryMemoryCap, r))
 }
 

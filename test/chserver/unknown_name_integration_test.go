@@ -19,8 +19,8 @@ import (
 // release: 25.3 predates the lazy-materialisation settings (25.4), 25.10
 // predates min_table_rows_to_use_projection_index (25.11), 26.3 predates
 // max_bytes_before_external_join (26.4), 26.6 — the rollback target of the
-// supported 26.6 to 26.8 upgrade — predates enable_adaptive_aggregator
-// (26.8), 26.8 predates max_bytes_before_external_distinct (26.9), and 26.9
+// supported 26.6 to 26.8 upgrade — predates the adaptive-aggregator
+// settings (26.8), 26.8 predates max_bytes_before_external_distinct (26.9), and 26.9
 // knows every one. Each is a build this package already pins.
 var droppableSettingBuilds = []string{
 	"clickhouse/clickhouse-server:25.3.14.14-alpine",
