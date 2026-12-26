@@ -62,11 +62,18 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// `[start, anchor_ts]` slice. Mirrors reference Loki / Prom, which
 	// have no equivalent pre-scan clamp. See lowerCtx.withMatcherWindowExtension.
 	innerLc := lc.withMatcherWindowExtension(e.Left.Interval + e.Left.Offset)
-	byLabels := slices.Clone(lc.OuterByLabels)
-	if e.Grouping != nil && !e.Grouping.Without {
-		byLabels = append(byLabels, e.Grouping.Groups...)
+	columns, grouped := lc.OuterByLabels, lc.OuterByLabels
+	if !lc.groupsSamples {
+		grouped = nil
 	}
-	rows, prow, err := lowerLogRange(e.Left, s, innerLc, byLabels...)
+	if e.Grouping != nil && !e.Grouping.Without {
+		columns = append(slices.Clip(columns), e.Grouping.Groups...)
+		grouped = e.Grouping.Groups
+	}
+	if lc.variantRange {
+		grouped = nil
+	}
+	rows, prow, err := lowerLogRange(e.Left, s, innerLc, columns, grouped)
 	if err != nil {
 		return nil, err
 	}
@@ -291,7 +298,7 @@ func canonicalIdentityExpr(identity chplan.Expr) chplan.Expr {
 // row presence, so the labels/marks outputs are deliberately unused.
 func lowerAbsentOverTime(e *syntax.RangeAggregationExpr, s schema.Logs, lc lowerCtx) (chplan.Node, error) {
 	innerLc := lc.withMatcherWindowExtension(e.Left.Interval + e.Left.Offset)
-	rows, prow, err := lowerLogRange(e.Left, s, innerLc)
+	rows, prow, err := lowerLogRange(e.Left, s, innerLc, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -373,8 +380,9 @@ func absentSynthLabels(sel syntax.LogSelectorExpr) []chplan.SynthLabel {
 // unwrap-post filters so they resolve against the same labels that ordinary
 // label filters do. byLabels are the labels the aggregation, or the one
 // around it, groups by; the row carries the top-level columns among them
-// ([syntheticLabels]).
-func lowerLogRange(lr *syntax.LogRangeExpr, s schema.Logs, lc lowerCtx, byLabels ...string) (rows *rowLayers, row pipelineRow, err error) {
+// ([syntheticLabels]). groupedBy are those of them the samples themselves are
+// grouped by ([groupedLabel]).
+func lowerLogRange(lr *syntax.LogRangeExpr, s schema.Logs, lc lowerCtx, byLabels, groupedBy []string) (rows *rowLayers, row pipelineRow, err error) {
 	var stream *syntax.MatchersExpr
 	var pipeline *syntax.PipelineExpr
 	switch left := lr.Left.(type) {
@@ -391,11 +399,10 @@ func lowerLogRange(lr *syntax.LogRangeExpr, s schema.Logs, lc lowerCtx, byLabels
 	for _, col := range topLevelColumnsReferencedBy(byLabels, s) {
 		row.synthetic.columns = append(row.synthetic.columns, topLevelColumnLabel(col))
 	}
-	if pipeline == nil {
-		// No line expression: a nil line is the stored body (see
-		// [rangeValueExpr]).
-		row.line = nil
-	} else {
+	// Without a pipeline the row has no line expression: a nil line is the
+	// stored body (see [rangeValueExpr]).
+	if pipeline != nil {
+		row.line = &chplan.ColumnRef{Name: s.BodyColumn}
 		// A detected_level filter reads the source where WHERE order holds,
 		// and ahead of a later line filter, so that it can run in the
 		// SELECT that reads the table ahead of that line filter. Without
@@ -416,6 +423,7 @@ func lowerLogRange(lr *syntax.LogRangeExpr, s schema.Logs, lc lowerCtx, byLabels
 		case lineFilterFollowsLevelFilter(pipeline):
 			row.levelFiltersReadSource = true
 		}
+		row.grouped = newGroupedLabels(groupedBy)
 		if row, err = lowerPipelineStages(pipeline, row, lc, rows); err != nil {
 			return nil, pipelineRow{}, err
 		}
@@ -597,7 +605,7 @@ func errorBypassIdentityExpr(row pipelineRow, identity chplan.Expr) chplan.Expr 
 				Fn:   chplan.FnMapContainsKey,
 				Args: []chplan.Expr{row.labels, &chplan.LitString{V: syntax.ErrorLabel}},
 			},
-			row.withDetectedLevel(row.stream.withoutMatched(row.labels)),
+			row.withSeriesLabels(row.stream.withoutMatched(row.labels)),
 			identity,
 		},
 	}

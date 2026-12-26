@@ -42,11 +42,7 @@ func lowerVectorAggregation(e *syntax.VectorAggregationExpr, s schema.Logs, lc l
 	// to surface, they only strip keys from the existing identity.
 	// See [lowerCtx.OuterByLabels] and [pipelineRow.withDetectedLevelAndColumns]
 	// for the consumer side.
-	innerLc := lc
-	if e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0 {
-		innerLc = lc.withOuterByLabels(e.Grouping.Groups)
-	}
-	input, err := lower(innerExpr, s, innerLc)
+	input, err := lower(innerExpr, s, lc.withOuterGrouping(e))
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +210,7 @@ func levelAwareGroupKey(label string, s schema.Logs) chplan.Expr {
 func levelAwareRangeGroupKey(label string, row pipelineRow) chplan.Expr {
 	s := row.s
 	if isDetectedLevelGroupingLabel(label) {
-		return row.synthetic.level.lookup(row.labels)
+		return row.groupedValue(label, row.synthetic.level.lookup(row.labels))
 	}
 	if matCol, ok := materializedColumnFor(label, s); ok && !hasParserMergedLabels(row.labels, s) {
 		// At the inner range-aggregation layer the Scan/Filter sits
@@ -239,7 +235,7 @@ func levelAwareRangeGroupKey(label string, row pipelineRow) chplan.Expr {
 		// [levelAwareGroupKey] hops through the augmented
 		// ResourceAttributes map instead, since the post-RangeWindow
 		// scope only exposes the identity map.
-		return row.columnValue(col, topLevelColumnRef(col))
+		return row.groupedValue(label, row.columnValue(col, topLevelColumnRef(col)))
 	}
 	// Non-top-level group key at the inner range-aggregation layer, where
 	// the labels map and the LogAttributes (structured metadata) map are
@@ -248,7 +244,7 @@ func levelAwareRangeGroupKey(label string, row pipelineRow) chplan.Expr {
 	// OTel structured-metadata key groups by its real value rather than
 	// collapsing every row into a single `{query_kind:""}` series (task
 	// #59).
-	return row.labelValue(label)
+	return row.groupedValue(label, row.labelValue(label))
 }
 
 // canonicalLevelKeys returns the input `groups` with every
@@ -404,11 +400,7 @@ func sortableShapedInner(e *syntax.VectorAggregationExpr, s schema.Logs, lc lowe
 	if !ok {
 		return nil, fmt.Errorf("logql: vector-aggregation inner is not an Expr (%T)", e.Left)
 	}
-	innerLc := lc
-	if e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0 {
-		innerLc = lc.withOuterByLabels(e.Grouping.Groups)
-	}
-	inner, err := lower(innerExpr, s, innerLc)
+	inner, err := lower(innerExpr, s, lc.withOuterGrouping(e))
 	if err != nil {
 		return nil, err
 	}

@@ -531,37 +531,46 @@ func lowerIsOneOf(source chplan.Expr, set []chplan.Expr) chplan.Expr {
 // by an error sample's full label set ([errorBypassIdentityExpr]). labels is
 // the pipeline's labels map, which holds a label a stage wrote.
 func (r pipelineRow) withDetectedLevel(labels chplan.Expr) chplan.Expr {
-	entries := r.entries(syntheticLabel.projected, append(slices.Clip(r.synthetic.matched), r.synthetic.level)...)
-	return r.withSynthesized(labels, entries, r.synthesizesEmpty(), len(r.synthetic.matched) > 0)
+	return r.withSynthesized(labels, r.entries(syntheticLabel.projected), r.synthesizesEmpty(), len(r.synthetic.matched) > 0)
 }
 
 // withMatchedLabels is [pipelineRow.withDetectedLevel] without the level.
 func (r pipelineRow) withMatchedLabels(labels chplan.Expr) chplan.Expr {
-	return r.withSynthesized(labels, r.entries(syntheticLabel.projected, r.synthetic.matched...), r.synthesizesEmpty(), true)
+	return r.withSynthesized(labels, r.matchedEntries(syntheticLabel.projected, 0), r.synthesizesEmpty(), true)
 }
 
 // withSeriesLabels is [pipelineRow.withDetectedLevel] for a series identity,
 // which can lack a label a stage wrote to the labels map: each entry is the
 // label at the end of the pipeline, whoever wrote it.
 func (r pipelineRow) withSeriesLabels(identity chplan.Expr) chplan.Expr {
-	return r.withSynthesized(identity, r.seriesEntries(), r.synthesizesEmpty(), false)
+	return r.withSynthesized(identity, r.entries(r.seriesValue), r.synthesizesEmpty(), false)
 }
 
-// seriesEntries is the map arguments of a series' matched labels and level.
-func (r pipelineRow) seriesEntries() []chplan.Expr {
-	return r.entries(func(l syntheticLabel) chplan.Expr {
-		if l.inLabels {
-			return l.lookup(r.labels)
-		}
-		return l.projected()
-	}, append(slices.Clip(r.synthetic.matched), r.synthetic.level)...)
+// seriesValue is the synthetic label l at the end of the pipeline, whoever
+// wrote it, or nil when no row has it.
+func (r pipelineRow) seriesValue(l syntheticLabel) chplan.Expr {
+	if l.inLabels {
+		return l.lookup(r.labels)
+	}
+	return l.projected()
 }
 
-// entries is the map arguments of labels at value, without the labels value
-// is nil for.
-func (r pipelineRow) entries(value func(syntheticLabel) chplan.Expr, labels ...syntheticLabel) []chplan.Expr {
-	args := make([]chplan.Expr, 0, len(labels)*2)
-	for _, l := range labels {
+// entries is the map arguments of the matched labels and the level at value,
+// without the labels value is nil for.
+func (r pipelineRow) entries(value func(syntheticLabel) chplan.Expr) []chplan.Expr {
+	const levelArgs = 2
+	args := r.matchedEntries(value, levelArgs)
+	if v := value(r.synthetic.level); v != nil {
+		args = append(args, &chplan.LitString{V: r.synthetic.level.name}, v)
+	}
+	return args
+}
+
+// matchedEntries is [pipelineRow.entries] without the level, with room for
+// spare more arguments.
+func (r pipelineRow) matchedEntries(value func(syntheticLabel) chplan.Expr, spare int) []chplan.Expr {
+	args := make([]chplan.Expr, 0, len(r.synthetic.matched)*2+spare)
+	for _, l := range r.synthetic.matched {
 		if v := value(l); v != nil {
 			args = append(args, &chplan.LitString{V: l.name}, v)
 		}
@@ -621,11 +630,14 @@ func (r pipelineRow) withLevelColumn(rows *rowLayers) pipelineRow {
 // no vestigial `mapConcat(base, map())`.
 func (r pipelineRow) withDetectedLevelAndColumns(identity chplan.Expr, outerByLabels []string) chplan.Expr {
 	s := r.s
-	args := r.seriesEntries()
+	// Samples grouped where they are extracted see a label a stage deleted as
+	// empty, whatever a later stage wrote ([groupedLabel]).
+	identity = r.withoutRewritten(identity)
+	args := r.entries(func(l syntheticLabel) chplan.Expr { return r.groupedValue(l.name, r.seriesValue(l)) })
 	mayBeEmpty := r.synthesizesEmpty()
 	for _, col := range topLevelColumnsReferencedBy(outerByLabels, s) {
 		mayBeEmpty = true
-		args = append(args, &chplan.LitString{V: col}, r.columnValue(col, columnString(col)))
+		args = append(args, &chplan.LitString{V: col}, r.groupedValue(col, r.columnValue(col, columnString(col))))
 	}
 	// Non-top-level outer-by keys (e.g. an OTel structured-metadata
 	// attribute like `query_kind`) are inflated into the synthesized
@@ -652,7 +664,7 @@ func (r pipelineRow) withDetectedLevelAndColumns(identity chplan.Expr, outerByLa
 			continue
 		}
 		mayBeEmpty = true
-		args = append(args, &chplan.LitString{V: key}, r.labelValue(key))
+		args = append(args, &chplan.LitString{V: key}, r.groupedValue(key, r.labelValue(key)))
 	}
 	return r.withSynthesized(identity, args, mayBeEmpty, false)
 }

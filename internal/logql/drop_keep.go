@@ -180,15 +180,15 @@ func projectionEntryMatches(e syntax.NamedLabelMatcher) chplan.Expr {
 // specialLabelKeyPredicate matches the reserved error labels `| keep`
 // always retains.
 func specialLabelKeyPredicate() chplan.Expr {
-	return &chplan.InList{
-		Left: &chplan.BareIdent{Name: projectionKeyParam},
-		List: []chplan.Expr{
-			&chplan.LitString{V: syntax.ErrorLabel},
-			&chplan.LitString{V: syntax.ErrorDetailsLabel},
-			&chplan.LitString{V: syntax.PreserveErrorLabel},
-		},
+	list := make([]chplan.Expr, len(specialLabels))
+	for i, name := range specialLabels {
+		list[i] = &chplan.LitString{V: name}
 	}
+	return &chplan.InList{Left: &chplan.BareIdent{Name: projectionKeyParam}, List: list}
 }
+
+// specialLabels are the reserved error labels.
+var specialLabels = []string{syntax.ErrorLabel, syntax.ErrorDetailsLabel, syntax.PreserveErrorLabel}
 
 // keyIn matches a map entry whose key is one of names, in any spelling.
 func keyIn(names []string) chplan.Expr {

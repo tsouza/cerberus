@@ -42,6 +42,7 @@ var labelStateRows = []labelStateRow{
 	{line: `status=200 n=4 TraceId=q service_name=inner`, traceID: "abc", serviceName: "svc", severity: "ERROR", level: "error", resource: map[string]string{"job": "api"}},
 	{line: `status=500 n=5 msg=c`, severity: "WARN", level: "warn", resource: map[string]string{"job": "api", "service_name": "svc", "TraceId": "abc", "k8s.pod.name": "p2"}},
 	{line: `status=404 n=6 msg=d`, serviceName: "other", severity: "ERROR", level: "error", resource: map[string]string{"job": "api", "service.name": "other"}},
+	{line: `n=7 msg=e`, serviceName: "7", severity: "INFO", level: "info", resource: map[string]string{"job": "seven", "service.name": "7"}},
 	{line: `msg=stream-in`, severity: "INFO", level: "info", resource: map[string]string{"job": "net", "host.ip": "10.0.0.1"}},
 	{line: `msg=stream-out`, severity: "INFO", level: "info", resource: map[string]string{"job": "net", "host.ip": "192.168.0.1"}},
 	{line: `msg=line-in host_ip=10.0.0.2`, severity: "INFO", level: "info", resource: map[string]string{"job": "net"}},
@@ -220,6 +221,8 @@ func labelStateMetricQueries() []string {
 		`sum by (service_name) (sum_over_time({service_name="svc"} | logfmt | unwrap n [5m]))`,
 		`sum by (k8s_pod_name) (sum_over_time({job="api"} | logfmt | unwrap n [5m]))`,
 	}
+	queries = append(queries, unwrapErrorSeriesQueries()...)
+	queries = append(queries, rewrittenGroupingQueries()...)
 	for _, stage := range []string{
 		`| drop detected_level`,
 		`| drop detected_level="error"`,
@@ -233,6 +236,66 @@ func labelStateMetricQueries() []string {
 			rng := `count_over_time({job="api"} ` + stage + ` | ` + matcher + ` [5m])`
 			queries = append(queries, rng, `sum(`+rng+`)`, `sum by (detected_level) (`+rng+`)`)
 		}
+	}
+	return queries
+}
+
+// unwrapErrorSeriesQueries unwrap a label that is no number, so that every
+// sample carries an error and its series the labels the pipeline left, a
+// matched one a stage rewrote among them.
+func unwrapErrorSeriesQueries() []string {
+	return []string{
+		`sum_over_time({service_name="svc"} | label_format service_name="z" | unwrap job [5m])`,
+		`sum_over_time({service_name="svc"} | label_format service_name="z" | logfmt | unwrap msg [5m])`,
+		`sum_over_time({TraceId="abc"} | logfmt | label_format TraceId="z" | unwrap job [5m])`,
+		`sum_over_time({TraceId="abc"} | drop TraceId | logfmt | unwrap job [5m])`,
+		`sum_over_time({service_name="svc"} | label_format service_name=job | unwrap job [5m])`,
+		`sum_over_time({service_name="svc"} | drop service_name | unwrap job [5m])`,
+		`sum by (service_name) (sum_over_time({service_name="svc"} | label_format service_name="z" | unwrap job [5m]))`,
+		`sum by (service_name) (sum_over_time({service_name="svc"} | drop service_name | label_format service_name="z" | unwrap job [5m]))`,
+		`max_over_time({service_name="svc"} | drop service_name | label_format service_name="z" | unwrap job [5m]) by (service_name)`,
+	}
+}
+
+// rewrittenGroupingQueries group by a label that a stage deletes and a later
+// one writes again. The reference groups such a label as empty where it
+// groups the samples themselves, and by what the last stage wrote where it
+// groups the series of a range aggregation.
+func rewrittenGroupingQueries() []string {
+	queries := []string{
+		`sum by (service_name) (count_over_time({service_name="7"} | label_format a=service_name, service_name=a [5m]))`,
+		`sum by (service_name) (count_over_time({service_name="svc"} | drop service_name | logfmt [5m]))`,
+		`sum by (service_name) (count_over_time({service_name="svc"} | drop service_name | logfmt service_name="status" [5m]))`,
+		`sum by (detected_level) (count_over_time({job="api"} | drop detected_level | logfmt detected_level="status" [5m]))`,
+		`sum by (level) (count_over_time({job="api"} | drop detected_level | logfmt detected_level="status" [5m]))`,
+		`sum by (detected_level) (count_over_time({job="api"} | drop detected_level | logfmt [5m]))`,
+		`sum by (TraceId) (count_over_time({job="api"} | drop TraceId | logfmt [5m]))`,
+		`sum by (service_name, detected_level) (count_over_time({job="api"} | drop detected_level | label_format detected_level="debug" [5m]))`,
+		`sum by (msg) (count_over_time({job="api"} | logfmt | drop msg | logfmt [5m]))`,
+		`sum by (msg) (count_over_time({job="api"} | logfmt | drop msg="a" | logfmt [5m]))`,
+		`sum by (job) (count_over_time({job="api"} | label_format job="z" | drop job="z" | label_format job="y" [5m]))`,
+		// The reference runs the pipeline of a variant ahead of the arm's own
+		// extractor, which groups by what the last stage wrote.
+		`variants(avg_over_time({job="api"} | logfmt | drop job | label_format job="z" | unwrap n [5m]) by (job)) of ({job="api"} | logfmt | drop job | label_format job="z" [5m])`,
+	}
+	for _, label := range []string{"job", "service_name", "TraceId", "detected_level", "k8s_pod_name"} {
+		for _, deleted := range []string{
+			`| drop ` + label,
+			`| drop ` + label + `=~"error|svc|p1"`,
+			`| keep msg`,
+			`| keep ` + label + `=~"info|abc|p2"`,
+			`| label_format was=` + label,
+		} {
+			rng := `(count_over_time({service_name="svc"} ` + deleted + ` | label_format ` + label + `="z" [5m]))`
+			queries = append(queries, `sum by (`+label+`) `+rng, `max by (`+label+`) `+rng, `count by (`+label+`) `+rng)
+		}
+		pipeline := `({service_name="svc"} | logfmt | drop ` + label + ` | label_format ` + label + `="z" | unwrap n [5m])`
+		queries = append(
+			queries,
+			`avg_over_time`+pipeline+` by (`+label+`)`,
+			`sum by (`+label+`) (avg_over_time`+pipeline+`)`,
+			`sum by (`+label+`) (sum_over_time`+pipeline+`)`,
+		)
 	}
 	return queries
 }
@@ -329,6 +392,10 @@ func labelStateAnswer(t *testing.T, db *sql.DB, q string) []string {
 		if err := json.Unmarshal([]byte(attrs), &lbls); err != nil {
 			t.Fatalf("labels %q: %v", attrs, err)
 		}
+		if value != "" {
+			// The HTTP response leaves an empty label out of a series.
+			maps.DeleteFunc(lbls, func(_, v string) bool { return v == "" })
+		}
 		out = append(out, answerText(line, value, format.NormalizeLabelMap(lbls)))
 	}
 	if err := rows.Err(); err != nil {
@@ -375,7 +442,7 @@ func labelStateReference(t *testing.T, q string) []string {
 	if err != nil || len(extractors) != 1 {
 		t.Fatalf("reference extractors: %v, %v", extractors, err)
 	}
-	series, values := map[string]map[string]string{}, map[string]float64{}
+	values := map[string]*referenceSeries{}
 	for _, r := range labelStateRows {
 		stream := r.stream(matchers[0].Matchers)
 		if !matchesAll(stream, matchers[0].Matchers) {
@@ -386,15 +453,80 @@ func labelStateReference(t *testing.T, q string) []string {
 			continue
 		}
 		for _, s := range samples {
-			series[s.Labels.String()] = s.Labels.Labels().Map()
-			values[s.Labels.String()] += s.Value
+			key := s.Labels.String()
+			if values[key] == nil {
+				values[key] = &referenceSeries{labels: s.Labels.Labels()}
+			}
+			values[key].values = append(values[key].values, s.Value)
 		}
 	}
-	for key, lbls := range series {
-		out = append(out, answerText("", fmt.Sprint(values[key]), lbls))
+	for _, s := range referenceAggregation(t, sample, slices.Collect(maps.Values(values))) {
+		out = append(out, answerText("", fmt.Sprint(s.values[0]), s.labels.Map()))
 	}
 	slices.Sort(out)
 	return out
+}
+
+// referenceSeries is one series of the reference: the samples its extractor
+// answers, or the one value an aggregation leaves.
+type referenceSeries struct {
+	labels labels.Labels
+	values []float64
+}
+
+// referenceAggregation is the series of expr, a range aggregation or vector
+// aggregations around one, over the samples its extractor answers.
+func referenceAggregation(t *testing.T, expr lokisyntax.SampleExpr, extracted []*referenceSeries) []*referenceSeries {
+	t.Helper()
+	switch e := expr.(type) {
+	case *lokisyntax.RangeAggregationExpr:
+		for _, s := range extracted {
+			s.values = []float64{aggregateValues(t, strings.TrimSuffix(e.Operation, "_over_time"), s.values)}
+		}
+		return extracted
+	case *lokisyntax.MultiVariantExpr:
+		// The corpus has variants of one arm.
+		return referenceAggregation(t, e.Variants()[0], extracted)
+	case *lokisyntax.VectorAggregationExpr:
+		groups := map[string]*referenceSeries{}
+		for _, s := range referenceAggregation(t, e.Left, extracted) {
+			names := append([]string{}, e.Grouping.Groups...)
+			group := s.labels.MatchLabels(!e.Grouping.Without, names...)
+			key := group.String()
+			if groups[key] == nil {
+				groups[key] = &referenceSeries{labels: group}
+			}
+			groups[key].values = append(groups[key].values, s.values...)
+		}
+		for _, s := range groups {
+			s.values = []float64{aggregateValues(t, e.Operation, s.values)}
+		}
+		return slices.Collect(maps.Values(groups))
+	}
+	t.Fatalf("no reference aggregation for %T", expr)
+	return nil
+}
+
+// aggregateValues is op over values; the extractor counts a line as 1, so a
+// range count is their sum.
+func aggregateValues(t *testing.T, op string, values []float64) float64 {
+	t.Helper()
+	total := 0.0
+	for _, v := range values {
+		total += v
+	}
+	switch op {
+	case "sum":
+		return total
+	case "count":
+		return float64(len(values))
+	case "avg":
+		return total / float64(len(values))
+	case "max":
+		return slices.Max(values)
+	}
+	t.Fatalf("no reference for %q", op)
+	return 0
 }
 
 // answerText is one answered line or series, as text to compare.

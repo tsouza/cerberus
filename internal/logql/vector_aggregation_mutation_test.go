@@ -31,10 +31,10 @@ import (
 // The empty-`Grouping.Groups` CONDITIONALS_BOUNDARY mutants on the
 // outer-by threading guard were ADJUDICATED EQUIVALENT HERE AND THAT WAS
 // WRONG. The old argument was that the only distinguishing input is
-// `by ()` and that `withOuterByLabels([]) ≡ withOuterByLabels(nil)`. Both
+// `by ()` and that threading `[]` equals threading nil. Both
 // halves fail. The parser materialises a non-nil EMPTY Grouping for a
 // plainly ungrouped `sum(v)` / `topk(K, v)`, so the distinguishing input
-// needs no `by ()` at all; and `withOuterByLabels` is an OVERWRITE, so
+// needs no `by ()` at all; and the threading is an OVERWRITE, so
 // when `lc.OuterByLabels` is already non-empty — which is exactly what an
 // enclosing by-grouped aggregation makes it — threading an empty slice
 // ERASES the outer labels rather than reproducing them.
@@ -47,9 +47,9 @@ import (
 // whether the synthesised augmented-identity map carries `target` as a
 // surfaced key. A top-level outer-by column (e.g. ServiceName) is
 // surfaced into that map ONLY when sortableShapedInner threads it down
-// via withOuterByLabels — which is exactly the behaviour the outer-by
+// via withOuterGrouping — which is exactly the behaviour the outer-by
 // threading guard
-// vector_aggregation.go:sortableShapedInner:`e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0`
+// lower.go:withOuterGrouping:`e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0`
 // controls.
 //
 // The identity projection shape is
@@ -118,9 +118,9 @@ func lowerTopKIdentityExpr(t *testing.T, query string, s schema.Logs) chplan.Exp
 
 // TestSortableShapedInnerThreadsOuterByColumn kills the mutants on the
 // outer-by threading guard
-// vector_aggregation.go:sortableShapedInner:`e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0`,
-// which guards `innerLc = lc.withOuterByLabels(e.Grouping.Groups)`,
-// in sortableShapedInner (the shared topk/sort front half). For
+// lower.go:withOuterGrouping:`e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0`,
+// which guards setting OuterByLabels to `e.Grouping.Groups`, as reached
+// from sortableShapedInner (the shared topk/sort front half). For
 // `topk(K, rate(...)) by (ServiceName)` all three sub-conditions are
 // true, so the outer-by label `ServiceName` (a top-level OTel-CH column)
 // is threaded into the inner range aggregation's identity map and
@@ -145,13 +145,13 @@ func TestSortableShapedInnerThreadsOuterByColumn(t *testing.T) {
 
 	identity := requireCanonicalIdentity(t, lowerTopKIdentityExpr(t, query, s))
 	if !surfacedIdentityHasKey(t, identity, s.ServiceNameColumn) {
-		t.Fatalf("topk by (ServiceName): inner identity map is missing the surfaced %q key — outer-by threading guard leaked: a NEGATION mutant skipped withOuterByLabels", s.ServiceNameColumn)
+		t.Fatalf("topk by (ServiceName): inner identity map is missing the surfaced %q key — outer-by threading guard leaked: a NEGATION mutant skipped the threading", s.ServiceNameColumn)
 	}
 }
 
 // TestSortableShapedInnerSkipsThreadingForWithout kills the
 // INVERT_LOGICAL mutants on
-// vector_aggregation.go:sortableShapedInner:`e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0`.
+// lower.go:withOuterGrouping:`e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0`.
 //
 // For `topk(K, rate(...)) without (ServiceName)` the `without` clause
 // makes !e.Grouping.Without false, so the ORIGINAL guard is false and
@@ -159,11 +159,11 @@ func TestSortableShapedInnerThreadsOuterByColumn(t *testing.T) {
 //
 // Mutants this pins:
 //   - INVERT_LOGICAL on the first `&&` (→ `||`): Grouping != nil is true,
-//     so `nil!=… || …` short-circuits true ⇒ withOuterByLabels(Groups)
+//     so `nil!=… || …` short-circuits true ⇒ the threading
 //     runs ⇒ ServiceName surfaced. Assertion (absent) fails.
 //   - INVERT_LOGICAL on the second `&&` (→ `||`): becomes
 //     `Grouping!=nil && (!Without || len>0)` = `true && (false || true)`
-//     = true ⇒ withOuterByLabels runs ⇒ ServiceName surfaced. Assertion
+//     = true ⇒ the threading runs ⇒ ServiceName surfaced. Assertion
 //     (absent) fails.
 func TestSortableShapedInnerSkipsThreadingForWithout(t *testing.T) {
 	t.Parallel()
@@ -270,7 +270,7 @@ func lowerNestedIdentity(t *testing.T, query string, s schema.Logs) chplan.Expr 
 
 // TestUngroupedInnerAggregationKeepsOuterByLabels kills the
 // CONDITIONALS_BOUNDARY mutant on the outer-by threading guard
-// vector_aggregation.go:lowerVectorAggregation:`e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0`
+// lower.go:withOuterGrouping:`e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0`
 // (`> 0` -> `>= 0`).
 //
 // The distinguishing input is an UNGROUPED inner vector aggregation
@@ -283,10 +283,10 @@ func lowerNestedIdentity(t *testing.T, query string, s schema.Logs) chplan.Expr 
 // `[ServiceName]` through this very guard, so the inner call decides
 // whether that value SURVIVES.
 //
-//   - ORIGINAL: guard false => innerLc = lc, the outer `[ServiceName]`
+//   - ORIGINAL: guard false => the outer `[ServiceName]`
 //     is preserved and the innermost range aggregation surfaces
 //     `ServiceName` into its identity map.
-//   - MUTANT `>= 0`: guard true => innerLc = lc.withOuterByLabels(nil),
+//   - MUTANT `>= 0`: guard true =>
 //     OVERWRITING the outer labels with the inner aggregation's empty
 //     ones. `ServiceName` is no longer surfaced and the assertion fails.
 func TestUngroupedInnerAggregationKeepsOuterByLabels(t *testing.T) {
@@ -304,7 +304,7 @@ func TestUngroupedInnerAggregationKeepsOuterByLabels(t *testing.T) {
 // TestUngroupedInnerTopKKeepsOuterByLabels kills the
 // CONDITIONALS_BOUNDARY mutant on the same guard in the topk/sort front
 // half,
-// vector_aggregation.go:sortableShapedInner:`e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0`
+// lower.go:withOuterGrouping:`e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0`
 // (`> 0` -> `>= 0`).
 //
 // Same shape as [TestUngroupedInnerAggregationKeepsOuterByLabels], with

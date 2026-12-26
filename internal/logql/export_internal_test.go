@@ -18,7 +18,9 @@ func pipelineLabelsForTest(t *testing.T, expr syntax.Expr, s schema.Logs) chplan
 // storedRowForTest is the row of a query without a pipeline whose selector
 // matched no label through a top-level column.
 func storedRowForTest(s schema.Logs) pipelineRow {
-	return newPipelineRow(s, nil, detectedLevelSourceExpr(s), detectedLevelExpr(s))
+	row := newPipelineRow(s, nil, detectedLevelSourceExpr(s), detectedLevelExpr(s))
+	row.line = &chplan.ColumnRef{Name: s.BodyColumn}
+	return row
 }
 
 // rowWithLabels is the stored row with labels in place of its labels map, as

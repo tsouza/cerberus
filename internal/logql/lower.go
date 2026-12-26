@@ -17,6 +17,7 @@ import (
 
 	syntax "github.com/tsouza/cerberus/internal/logql/lsyntax"
 
+	"github.com/tsouza/cerberus/internal/api/format"
 	"github.com/tsouza/cerberus/internal/cerbtrace"
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/qlcommon"
@@ -66,6 +67,18 @@ type lowerCtx struct {
 	// that consumes this list and [topLevelLogColumnFor] for the
 	// label→column resolution.
 	OuterByLabels []string
+
+	// groupsSamples marks OuterByLabels as the labels the reference groups
+	// the samples of the enclosed range aggregation by where it extracts them
+	// ([groupsAtExtraction]), which [groupedLabel] tells apart from grouping
+	// the series the range aggregation answers.
+	groupsSamples bool
+
+	// variantRange marks the lowering of a range aggregation that is itself
+	// an arm of `variants(...) of (...)`. The reference runs its pipeline
+	// ahead of the arm's extractor, whose grouping then sees no label as
+	// deleted ([groupedLabel]).
+	variantRange bool
 
 	// TextIndexLineFilter is the resolved chopt text_index_line_filter
 	// verdict (cerberus issue #2773), threaded from [LowerOpts] down to
@@ -140,14 +153,32 @@ type lowerCtx struct {
 	variantArmsReadLine bool
 }
 
-// withOuterByLabels returns a copy of c with OuterByLabels set to
-// labels. Used by [lowerVectorAggregation] before recursing into the
-// inner range aggregation so the inner identity can surface any
-// top-level OTel-CH columns the outer by-clause references.
-func (c lowerCtx) withOuterByLabels(labels []string) lowerCtx {
-	out := c
-	out.OuterByLabels = labels
-	return out
+// withOuterGrouping returns a copy of c with OuterByLabels set to the
+// by-clause of the vector aggregation e, when it has one. Used before
+// recursing into e's inner expression so the inner identity can surface any
+// top-level OTel-CH columns the by-clause references.
+func (c lowerCtx) withOuterGrouping(e *syntax.VectorAggregationExpr) lowerCtx {
+	c.groupsSamples = false
+	if e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0 {
+		c.OuterByLabels, c.groupsSamples = e.Grouping.Groups, groupsAtExtraction(e)
+	}
+	return c
+}
+
+// groupsAtExtraction reports whether the reference pushes e's grouping down
+// into the sample extractor of the range aggregation e aggregates: a `sum` of
+// one that adds up over its series and has no grouping of its own
+// (pkg/logql/syntax/ast.go::canInjectVectorGrouping).
+func groupsAtExtraction(e *syntax.VectorAggregationExpr) bool {
+	inner, ok := e.Left.(*syntax.RangeAggregationExpr)
+	if !ok || inner.Grouping != nil || e.Operation != syntax.OpTypeSum {
+		return false
+	}
+	switch inner.Operation {
+	case syntax.OpRangeTypeBytes, syntax.OpRangeTypeBytesRate, syntax.OpRangeTypeSum, syntax.OpRangeTypeRate, syntax.OpRangeTypeCount:
+		return true
+	}
+	return false
 }
 
 // hasTimeWindow reports whether the context carries a non-degenerate
@@ -1719,6 +1750,9 @@ func labelFilterOp(t syntax.LabelFilterType) chplan.BinaryOp {
 // dashboard mixing Prom + Loki panels by `{cerberus_ql=...}` /
 // `cerberus_ql{...}` gets symmetric resolution.
 func attributeLookupExpr(labelsMap chplan.Expr, key string) chplan.Expr {
+	if !format.PromLabelNeedsDottedFallback(key) {
+		return &chplan.MapAccess{Map: labelsMap, Key: &chplan.LitString{V: key}}
+	}
 	return qlcommon.OTelDottedFallbackChain(labelsMap, labelSpellings(key))
 }
 

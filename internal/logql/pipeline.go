@@ -55,6 +55,8 @@ type pipelineRow struct {
 	// `| pattern` and no stage has changed the labels since: a label
 	// filter on those names reads them instead of the labels map.
 	captures *patternCaptures
+	// grouped are the labels the samples of the row are grouped by.
+	grouped []groupedLabel
 }
 
 // patternCaptures is what a `| pattern` stage captured: the labels map
@@ -65,8 +67,8 @@ type patternCaptures struct {
 	values map[string]chplan.Expr
 }
 
-// newPipelineRow is the row before the first stage: the stored line, stream
-// labels and structured metadata, matched, the labels the stream selector
+// newPipelineRow is the row before the first stage, without its line: the
+// stored stream labels and structured metadata, matched, the labels the stream selector
 // matched through a top-level column, and level, the record's derived
 // `detected_level`, the normalisation of levelSource
 // ([defineDetectedLevel]).
@@ -76,7 +78,6 @@ func newPipelineRow(s schema.Logs, matched []syntheticLabel, levelSource, level 
 		stream.matched = append(stream.matched, m.name)
 	}
 	return pipelineRow{
-		line:   &chplan.ColumnRef{Name: s.BodyColumn},
 		labels: &chplan.ColumnRef{Name: s.ResourceAttributesColumn},
 		s:      s,
 		stream: stream,
@@ -210,6 +211,9 @@ type stageResult struct {
 	// synthetic are the row's synthetic labels after the stage, or nil when
 	// the stage leaves them as they were.
 	synthetic *syntheticLabels
+	// grouped are the row's grouped labels after the stage, or nil when the
+	// stage leaves them as they were.
+	grouped []groupedLabel
 }
 
 // checksKeyPresence reports whether stage defines its line, its labels map
@@ -276,6 +280,9 @@ func lowerPipelineStages(e *syntax.PipelineExpr, row pipelineRow, lc lowerCtx, r
 		if out.synthetic != nil {
 			row.synthetic = *out.synthetic
 		}
+		if out.grouped != nil {
+			row.grouped = out.grouped
+		}
 	}
 	return row, nil
 }
@@ -326,6 +333,7 @@ func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define sta
 	if parsesLine(stage) {
 		out, err := lowerParserStage(stage, row, define)
 		out.synthetic = row.synthetic.each(syntheticLabel.parsed)
+		out.grouped = row.writtenBy(func(string) bool { return true })
 		return out, err
 	}
 	switch st := stage.(type) {
@@ -556,7 +564,7 @@ func lowerLabelFormat(formats []syntax.LabelFmt, row pipelineRow, define stageDe
 			metadataChanged = true
 		}
 	}
-	out := stageResult{labels: cur.labels, synthetic: &cur.synthetic}
+	out := stageResult{labels: cur.labels, synthetic: &cur.synthetic, grouped: cur.grouped}
 	if metadataChanged {
 		out.metadata = &chplan.ColumnRef{Name: cur.s.AttributesColumn}
 		if removed != nil {
@@ -578,6 +586,13 @@ func renameLabel(cur *pipelineRow, f syntax.LabelFmt) chplan.Expr {
 		return l.written(f.Name, found).renamedAway(f.Value)
 	})
 	// Set, then delete the source: `label_format a=a` deletes a.
+	cur.grouped = cur.writtenBy(func(name string) bool { return name == f.Name })
+	cur.grouped = cur.deletedWhere(func(name string) chplan.Expr {
+		if name != f.Value {
+			return nil
+		}
+		return found
+	})
 	cur.labels = mapWithout(fnCall(chplan.FnMapUpdate, chplan.CloneExpr(cur.labels), set),
 		keyIsLabel(f.Value))
 	return &chplan.Binary{
@@ -607,6 +622,7 @@ func templateLabel(cur *pipelineRow, snapshot pipelineRow, f syntax.LabelFmt, de
 		drop = chplan.AllOf(chplan.CloneExpr(succeeded), drop)
 	}
 	cur.synthetic = *cur.synthetic.each(func(l syntheticLabel) syntheticLabel { return l.written(f.Name, succeeded) })
+	cur.grouped = cur.writtenBy(func(name string) bool { return name == f.Name })
 	cur.labels = fnCall(chplan.FnMapUpdate, chplan.CloneExpr(cur.labels), set)
 	return drop, nil
 }
@@ -674,6 +690,7 @@ func lowerDropLabels(entries []syntax.NamedLabelMatcher, row pipelineRow) stageR
 	out := stageResult{
 		labels:    mapWithout(row.labels, drop),
 		synthetic: row.synthetic.each(func(l syntheticLabel) syntheticLabel { return l.drop(entries) }),
+		grouped:   row.droppedGrouped(entries),
 	}
 	if row.s.AttributesColumn != "" {
 		out.metadata = mapWithout(&chplan.ColumnRef{Name: row.s.AttributesColumn}, chplan.CloneExpr(drop))
@@ -709,6 +726,7 @@ func lowerKeepLabels(entries []syntax.NamedLabelMatcher, row pipelineRow) stageR
 	out := stageResult{
 		labels:    labels,
 		synthetic: row.synthetic.each(func(l syntheticLabel) syntheticLabel { return l.keep(entries) }),
+		grouped:   row.keptGrouped(entries),
 	}
 	if row.s.AttributesColumn != "" {
 		out.metadata = mapWithout(&chplan.ColumnRef{Name: row.s.AttributesColumn}, notExpr(chplan.CloneExpr(keep)))

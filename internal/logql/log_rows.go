@@ -74,6 +74,7 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 	rows := newRowLayers(lowerMatchers(stream, s, lc))
 	source, level := defineDetectedLevel(rows, s)
 	row := newPipelineRow(s, selectorMatchedLabels(stream, s), source, level)
+	row.line = &chplan.ColumnRef{Name: s.BodyColumn}
 	if pipeline != nil {
 		var err error
 		if row, err = lowerPipelineStages(pipeline, row, lc, rows); err != nil {
