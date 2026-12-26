@@ -1,6 +1,7 @@
 // registry.mjs — the one retry policy cerberus applies to every network fetch
 // its CI performs: container registries, the Go module proxy, the GitHub REST
-// API (lib/gh-api.mjs) and the GitHub artifact store (gh-run-download.mjs).
+// API (lib/gh-api.mjs), the GitHub artifact store (gh-run-download.mjs) and the
+// k3d release binary (setup-k3d.mjs).
 // The attempt budget, the linear backoff and the "is this failure worth
 // another attempt" classification live here once; each caller picks only its
 // backoff step.
@@ -258,8 +259,16 @@ export function isTransientHttpStatus(status) {
 // over the account limit.`), so the same statuses are recognised in text.
 const transientHttpStatusInText = new RegExp(`\\bHTTP (?:${transientHttpStatuses.join('|')})\\b`);
 
+// curl's transport failures, as it prints them (`curl: (28) Connection timed
+// out …`): name resolution (6), connect (7), a truncated body (18), timeout
+// (28), TLS handshake (35), an empty reply (52), send (55), receive (56) and an
+// HTTP/2 stream error (92). Exit 22, an HTTP error status, is not here: which
+// status it was decides that.
+const curlTransportFailureInText = /\bcurl: \((?:6|7|18|28|35|52|55|56|92)\)/;
+
 const transientRegistryFailurePatterns = [
   transientHttpStatusInText,
+  curlTransportFailureInText,
   // BuildKit / containerd manifest + blob resolution against a registry that
   // answered with something other than the content.
   /unexpected status from (?:HEAD|GET|POST) request/i,

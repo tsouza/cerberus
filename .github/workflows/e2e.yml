@@ -1064,10 +1064,8 @@ jobs:
         with:
           version: v3.21.1
 
-      - name: Install k3d
+      - uses: ./.github/actions/setup-k3d
         if: env.RUN_SHARD == 'true'
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | TAG=v5.8.3 bash
 
       # Cerberus's own copy of every upstream image this job pulls lives in a
       # PRIVATE GHCR namespace, and `pullImageWithRetry` reaches for it before
@@ -1561,9 +1559,7 @@ jobs:
         with:
           version: v3.21.1
 
-      - name: Install k3d
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | TAG=v5.8.3 bash
+      - uses: ./.github/actions/setup-k3d
 
       - uses: ./.github/actions/registry-login
         with:
@@ -1725,9 +1721,7 @@ jobs:
         with:
           version: v3.21.1
 
-      - name: Install k3d
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | TAG=v5.8.3 bash
+      - uses: ./.github/actions/setup-k3d
 
       - uses: ./.github/actions/registry-login
         with:
@@ -1860,9 +1854,7 @@ jobs:
         with:
           version: v3.21.1
 
-      - name: Install k3d
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | TAG=v5.8.3 bash
+      - uses: ./.github/actions/setup-k3d
 
       - uses: ./.github/actions/registry-login
         with:
@@ -1965,9 +1957,7 @@ jobs:
         with:
           version: v3.21.1
 
-      - name: Install k3d
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | TAG=v5.8.3 bash
+      - uses: ./.github/actions/setup-k3d
 
       - uses: ./.github/actions/registry-login
         with:
@@ -2070,9 +2060,7 @@ jobs:
         with:
           version: v3.21.1
 
-      - name: Install k3d
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | TAG=v5.8.3 bash
+      - uses: ./.github/actions/setup-k3d
 
       - uses: ./.github/actions/registry-login
         with:

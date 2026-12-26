@@ -194,7 +194,8 @@ not two:
 
 The same module is the policy for every other network fetch CI performs: the
 Go module proxy (`go-module-fetch.mjs`, `go-mod-tidy-check.mjs`), the GitHub
-REST API (`lib/gh-api.mjs`) and the artifact store (`gh-run-download.mjs`).
+REST API (`lib/gh-api.mjs`), the artifact store (`gh-run-download.mjs`) and the
+k3d release binary (`setup-k3d.mjs`).
 `transientHttpStatuses` (502, 503, 504) and `isTransientHttpStatus()` are the
 HTTP half of the transport class, also recognised in the GitHub CLI's
 `HTTP 503: …` output. `retryCommand({ argv, backoffStepSeconds,
@@ -2585,6 +2586,23 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
   - Env: `GH_DOWNLOAD_BACKOFF_STEP_SECONDS` (optional; default `10`).
   - Exit: `gh run download`'s status; `1` when `--dir` is missing or exists.
   - Tests: `gh-run-download.test.mjs` (run in `ci.yml`).
+- **`setup-k3d.mjs`** — the `./.github/actions/setup-k3d` composite every
+  k3d-backed `e2e.yml` job installs k3d through. Downloads the pinned release
+  binary with curl under `lib/registry.mjs`'s `retryCommand`: a 502/503/504 or a
+  transport fault is retried with a linear backoff, any other HTTP answer fails
+  on the first attempt. The bytes are compared with the pinned SHA-256 before
+  they are installed, and a mismatch is never retried. `k3dVersion` and
+  `k3dSha256` in this file are the only k3d pin; take the checksum for a bump
+  from the release's `checksums.txt`.
+  - Env: `K3D_INSTALL_DIR` (required).
+  - Exit: `0` with a verified `$K3D_INSTALL_DIR/k3d`; `1` with an `::error::`
+    naming the cause and nothing installed.
+  - Tests: `setup-k3d.test.mjs` (run in `ci.yml`, real curl against a local
+    server).
+- **`piped-download.test.mjs`** — run in `ci.yml`. Fails when a workflow,
+  composite action, just recipe, `lefthook.yml`, shell script or Dockerfile
+  feeds a `curl` / `wget` download straight into a shell. Download to a file,
+  verify it, then run it.
 - **`release-version-gate.mjs`** — `release.yml`, the `gate` job (app side).
   The publish-on-merge pipeline ships when a validated `release/*` PR is MERGED
   to main (not on a raw pushed tag — that trigger is retired). On the resulting
