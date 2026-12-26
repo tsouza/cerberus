@@ -190,7 +190,7 @@ func ipLineFilterExpr(lf *syntax.LineFilter, body chplan.Expr) (chplan.Expr, err
 // The grammar only produces the two equality types for ip() label
 // filters, and an invalid pattern is rejected like the line filter
 // (reference parks it in IPLabelFilter.patError → 400 at stage-build).
-func ipLabelFilterExpr(f *syntax.IPLabelFilter, labelsExpr chplan.Expr) (chplan.Expr, error) {
+func ipLabelFilterExpr(f *syntax.IPLabelFilter, row pipelineRow) (chplan.Expr, error) {
 	switch f.Ty {
 	case syntax.LabelFilterEqual, syntax.LabelFilterNotEqual:
 	default:
@@ -201,27 +201,20 @@ func ipLabelFilterExpr(f *syntax.IPLabelFilter, labelsExpr chplan.Expr) (chplan.
 		return nil, err
 	}
 
-	scan := ipSubjectMatchExpr(&chplan.MapAccess{
-		Map: labelsExpr,
-		Key: &chplan.LitString{V: f.Label},
-	}, r)
+	scan := ipSubjectMatchExpr(row.labelValue(f.Label), r)
 	if f.Ty == syntax.LabelFilterNotEqual {
 		scan = notExpr(scan)
 	}
 
 	hasErr := &chplan.FuncCall{
 		Fn:   chplan.FnMapContainsKey,
-		Args: []chplan.Expr{labelsExpr, &chplan.LitString{V: syntax.ErrorLabel}},
-	}
-	exists := &chplan.FuncCall{
-		Fn:   chplan.FnMapContainsKey,
-		Args: []chplan.Expr{labelsExpr, &chplan.LitString{V: f.Label}},
+		Args: []chplan.Expr{row.labels, &chplan.LitString{V: syntax.ErrorLabel}},
 	}
 	return &chplan.FuncCall{
 		Fn: chplan.FnMultiIf,
 		Args: []chplan.Expr{
 			hasErr, &chplan.LitBool{V: true},
-			notExpr(exists), &chplan.LitBool{V: false},
+			notExpr(row.labelPresence(f.Label)), &chplan.LitBool{V: false},
 			scan,
 		},
 	}, nil

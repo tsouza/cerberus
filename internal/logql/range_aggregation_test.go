@@ -719,7 +719,7 @@ func TestLowerRangeAggregationUnwrapPostFilterPreservesStreamSelector(t *testing
 //	for _, label := range e.Grouping.Groups {
 //	    args = append(args,
 //	        &chplan.LitString{V: label},
-//	        levelAwareRangeGroupKey(label, s, newLevelValue),
+//	        levelAwareRangeGroupKey(label, row),
 //	    )
 //	}
 //
@@ -765,8 +765,7 @@ func TestRangeAggregationGroupByEmitsLabelKeyAndValuePairs(t *testing.T) {
 		t.Fatalf("fixture invalid: Grouping=%v Groups=%v", ra.Grouping, ra.Grouping)
 	}
 
-	got, err := rangeAggregationGroupBy(ra, s, &chplan.ColumnRef{Name: s.ResourceAttributesColumn},
-		func() chplan.Expr { return detectedLevelIdentityExpr(ra.Left.Left, detectedLevelExpr(s)) })
+	got, err := rangeAggregationGroupBy(ra, storedRowForTest(s), &chplan.ColumnRef{Name: s.ResourceAttributesColumn})
 	if err != nil {
 		t.Fatalf("rangeAggregationGroupBy: %v", err)
 	}
@@ -857,8 +856,7 @@ func TestRangeAggregationGroupByWithoutStripsFromIdentityBase(t *testing.T) {
 		Map:  &chplan.ColumnRef{Name: unwrapLabelsAlias},
 		Keys: []string{"latency"},
 	}
-	got, err := rangeAggregationGroupBy(ra, s, identityBase,
-		func() chplan.Expr { return detectedLevelIdentityExpr(ra.Left.Left, detectedLevelExpr(s)) })
+	got, err := rangeAggregationGroupBy(ra, storedRowForTest(s), identityBase)
 	if err != nil {
 		t.Fatalf("rangeAggregationGroupBy: %v", err)
 	}

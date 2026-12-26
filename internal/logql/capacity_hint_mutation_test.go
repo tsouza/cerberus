@@ -127,7 +127,7 @@ func TestMergeParsedFields_CapHintMutantKilled(t *testing.T) {
 					value: &chplan.LitString{V: "v"},
 				})
 			}
-			merged := mergeParsedFields(&chplan.ColumnRef{Name: s.AttributesColumn}, s, parsed)
+			merged := mergeParsedFields(&chplan.ColumnRef{Name: s.AttributesColumn}, storedStreamLabels(s), parsed)
 			outer := capHintExprArgs(t, merged, "mergeParsedFields result")
 			if len(outer) != 2 {
 				t.Fatalf("mapMerge carries %d args; want the previous labels and the map literal", len(outer))
@@ -215,8 +215,7 @@ func TestRangeAggregationGroupBy_CapHintMutantKilled(t *testing.T) {
 			return capmutant.Eval(t, []int{groups, 2}, ops)
 		},
 		Observe: func(t *testing.T) (int, int) {
-			got, err := rangeAggregationGroupBy(ra, s, &chplan.ColumnRef{Name: s.ResourceAttributesColumn},
-				func() chplan.Expr { return detectedLevelIdentityExpr(ra.Left.Left, detectedLevelExpr(s)) })
+			got, err := rangeAggregationGroupBy(ra, storedRowForTest(s), &chplan.ColumnRef{Name: s.ResourceAttributesColumn})
 			if err != nil {
 				t.Fatalf("rangeAggregationGroupBy: %v", err)
 			}

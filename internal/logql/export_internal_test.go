@@ -12,6 +12,20 @@ import (
 // value inline, and returns the labels map the last stage leaves.
 func pipelineLabelsForTest(t *testing.T, expr syntax.Expr, s schema.Logs) chplan.Expr {
 	t.Helper()
+	return pipelineRowForTest(t, expr, s).labels
+}
+
+// storedRowForTest is the row of a query without a pipeline whose selector
+// matched no label through a top-level column.
+func storedRowForTest(s schema.Logs) pipelineRow {
+	return newPipelineRow(s, nil, detectedLevelSourceExpr(s), detectedLevelExpr(s))
+}
+
+// pipelineRowForTest lowers expr's pipeline stage by stage with every value
+// inline, and returns the row the last stage leaves. A selector without a
+// pipeline leaves the stored row.
+func pipelineRowForTest(t *testing.T, expr syntax.Expr, s schema.Logs) pipelineRow {
+	t.Helper()
 	var pipe *syntax.PipelineExpr
 	switch e := expr.(type) {
 	case *syntax.PipelineExpr:
@@ -19,13 +33,16 @@ func pipelineLabelsForTest(t *testing.T, expr syntax.Expr, s schema.Logs) chplan
 	case *syntax.RangeAggregationExpr:
 		pipe, _ = e.Left.Left.(*syntax.PipelineExpr)
 	}
+	if _, ok := expr.(*syntax.MatchersExpr); ok {
+		return storedRowForTest(s)
+	}
 	if pipe == nil {
 		t.Fatalf("%s has no pipeline", expr)
 	}
-	row := newPipelineRow(s)
+	row := storedRowForTest(s)
 	inline := func(_ string, e chplan.Expr) chplan.Expr { return e }
 	for _, st := range pipe.MultiStages {
-		out, err := lowerStage(st, row, lowerCtx{}, inline)
+		out, err := lowerStage(st, row, lowerCtx{}, inline, func() defineFunc { return inlineDefine })
 		if err != nil {
 			t.Fatalf("lower %s: %v", st, err)
 		}
@@ -35,6 +52,9 @@ func pipelineLabelsForTest(t *testing.T, expr syntax.Expr, s schema.Logs) chplan
 		if out.line != nil {
 			row.line = out.line
 		}
+		if out.synthetic != nil {
+			row.synthetic = *out.synthetic
+		}
 	}
-	return row.labels
+	return row
 }

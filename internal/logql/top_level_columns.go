@@ -77,7 +77,7 @@ func materializedColumnFor(label string, s schema.Logs) (string, bool) {
 // the resolution reads from the schema fields rather than a static
 // allow-list of names.
 //
-// Both the inner range-aggregation identity wrap ([withDetectedLevel]
+// Both the inner range-aggregation identity wrap ([pipelineRow.withDetectedLevel]
 // and friends) and the inner range-aggregation's own `by/without`
 // resolution ([levelAwareRangeGroupKey]) consult this helper so the
 // two grouping layers agree on which labels surface from top-level
@@ -112,7 +112,7 @@ func topLevelLogColumnFor(label string, s schema.Logs) (string, bool) {
 // topLevelColumnsReferencedBy returns the subset of `labels` that name
 // top-level OTel-CH scalar columns on the schema. Order is preserved
 // and duplicates are dropped so the downstream identity wrap emits a
-// deterministic map shape. Used by [withDetectedLevel] to inflate the
+// deterministic map shape. Used by [pipelineRow.withDetectedLevel] to inflate the
 // augmented identity map with exactly the top-level columns an outer
 // `by(...)` clause references — see [lowerCtx.OuterByLabels].
 func topLevelColumnsReferencedBy(labels []string, s schema.Logs) []string {
@@ -166,12 +166,12 @@ func topLevelColumnRef(col string) chplan.Expr {
 // structuredOuterByKeys returns the subset of an enclosing vector
 // aggregation's by-clause labels that are NEITHER a top-level OTel-CH
 // scalar column (handled by [topLevelColumnsReferencedBy]) NOR the
-// synthesized `detected_level` family (handled by [withDetectedLevel]
+// synthesized `detected_level` family (handled by [pipelineRow.withDetectedLevel]
 // directly). These are the labels that resolve from the
 // structured-metadata (LogAttributes) / stream (ResourceAttributes)
 // maps and must be inflated into the inner range aggregation's
 // synthesized identity map so the outer aggregation can read them back
-// after the RangeWindow (see [withDetectedLevelAndColumns]). Order is
+// after the RangeWindow (see [pipelineRow.withDetectedLevelAndColumns]). Order is
 // preserved and duplicates dropped for a deterministic map shape.
 func structuredOuterByKeys(labels []string, s schema.Logs) []string {
 	if len(labels) == 0 {
