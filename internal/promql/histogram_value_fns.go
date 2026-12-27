@@ -691,10 +691,12 @@ func fractionCountsArray(s schema.Metrics, v chplan.Expr) chplan.Expr {
 	return fractionBySide(v, hvCol(s.PositiveBucketCountsColumn), hvCol(s.NegativeBucketCountsColumn))
 }
 
-// Columns [histogramFractionRangeExpr]'s stage publishes in place of the
-// bucket arrays. The window columns hold one element per bound of
+// Columns [histogramFractionRangeExpr]'s stage publishes: the bounds a step
+// computes, and what takes the place of the bucket arrays. The window columns hold one element per bound of
 // [lower, upper].
 const (
+	fractionLowerAlias         = "_cerb_hf_lower"
+	fractionUpperAlias         = "_cerb_hf_upper"
 	fractionRowAlias           = "_cerb_hf_row"
 	fractionPositiveLenAlias   = "_cerb_hf_positive_len"
 	fractionNegativeLenAlias   = "_cerb_hf_negative_len"
@@ -727,10 +729,24 @@ type histogramValueStage func(chplan.Node) chplan.Node
 // it. The exact location of each bound and the interpolation stay after the
 // sort, where they run over whole blocks and not once per block of the
 // aggregation below.
+//
+// A bound the step computes is computed once per row, in a projection of its
+// own under the rest of the stage: the walk reads each bound many times over,
+// and ClickHouse analyses an expression at every place it is written out.
 func histogramFractionRangeExpr(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.Expr, histogramValueStage, error) {
-	lowerE, upperE, err := histogramFractionBounds(c, s, ctx)
+	lowerE, upperE, err := histogramFractionBounds(c, s, ctx.withStepGridAnchor())
 	if err != nil {
 		return nil, nil, err
+	}
+	var computed []chplan.Projection
+	for _, bound := range []struct {
+		expr  *chplan.Expr
+		alias string
+	}{{&lowerE, fractionLowerAlias}, {&upperE, fractionUpperAlias}} {
+		if _, literal := (*bound.expr).(*chplan.LitFloat); !literal {
+			computed = append(computed, chplan.Projection{Expr: *bound.expr, Alias: bound.alias})
+			*bound.expr = hvCol(bound.alias)
+		}
 	}
 	arrays := fractionArrayReads(s)
 	// start is the 1-based position in v's ladder of the window's first
@@ -754,21 +770,29 @@ func histogramFractionRangeExpr(c *parser.Call, s schema.Metrics, ctx lowerCtx) 
 		}
 		return out
 	}
-	scalars := forwarded(s.AttributesColumn, s.CountColumn, s.ScaleColumn, s.ZeroCountColumn,
-		s.PositiveOffsetColumn, s.NegativeOffsetColumn)
-	// A bound computed per step reads its step from the timestamp column.
-	starts := slices.Concat(scalars, forwarded(s.PositiveBucketCountsColumn, s.NegativeBucketCountsColumn),
-		[]chplan.Projection{{Expr: hvCol(stepGridAnchorColumn), Alias: s.TimestampColumn}, {Expr: hvCall(chplan.FnArray, start(lowerE), start(upperE)), Alias: fractionWindowStartsAlias}})
-	columns := slices.Concat(scalars, []chplan.Projection{
-		{Expr: hvCol(s.TimestampColumn), Alias: stepGridAnchorColumn},
-		{Expr: arrays.positiveLen(), Alias: fractionPositiveLenAlias},
-		{Expr: arrays.negativeLen(), Alias: fractionNegativeLenAlias},
-		{Expr: arrays.negativeTotal(), Alias: fractionNegativeTotalAlias},
-		{Expr: hvCol(fractionWindowStartsAlias), Alias: fractionWindowStartsAlias},
-		{Expr: window(fractionPassedArray), Alias: fractionPrecedingAlias},
-		{Expr: window(fractionCountsArray), Alias: fractionCountsAlias},
-	})
+	scalars := []string{
+		stepGridAnchorColumn, s.AttributesColumn, s.CountColumn, s.ScaleColumn, s.ZeroCountColumn,
+		s.PositiveOffsetColumn, s.NegativeOffsetColumn,
+	}
+	histogram := append(slices.Clone(scalars), s.PositiveBucketCountsColumn, s.NegativeBucketCountsColumn)
+	bounds := append(forwarded(histogram...), computed...)
+	for _, bound := range computed {
+		scalars, histogram = append(scalars, bound.Alias), append(histogram, bound.Alias)
+	}
+	starts := append(forwarded(histogram...),
+		chplan.Projection{Expr: hvCall(chplan.FnArray, start(lowerE), start(upperE)), Alias: fractionWindowStartsAlias})
+	columns := append(forwarded(scalars...),
+		chplan.Projection{Expr: arrays.positiveLen(), Alias: fractionPositiveLenAlias},
+		chplan.Projection{Expr: arrays.negativeLen(), Alias: fractionNegativeLenAlias},
+		chplan.Projection{Expr: arrays.negativeTotal(), Alias: fractionNegativeTotalAlias},
+		chplan.Projection{Expr: hvCol(fractionWindowStartsAlias), Alias: fractionWindowStartsAlias},
+		chplan.Projection{Expr: window(fractionPassedArray), Alias: fractionPrecedingAlias},
+		chplan.Projection{Expr: window(fractionCountsArray), Alias: fractionCountsAlias},
+	)
 	stage := func(input chplan.Node) chplan.Node {
+		if len(computed) > 0 {
+			input = &chplan.Project{Input: input, Projections: bounds}
+		}
 		values := make([]chplan.Expr, len(columns))
 		fields := make([]chplan.Projection, len(columns))
 		for i, column := range columns {

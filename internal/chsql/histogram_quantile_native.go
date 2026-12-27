@@ -305,6 +305,7 @@ func (e *emitter) emitHistogramQuantileNative(h *chplan.HistogramQuantileNative)
 	// subtree.
 	if keys, fields, ok := hqNativeInlineUnpack(h, row); ok {
 		stages := &hqNativeStages{from: histogramInputBoundary(sub, row)}
+		stages.stagePhi(h, row.Columns)
 		published := make([]hqNativeKey, len(keys))
 		for i, key := range keys {
 			published[i] = hqNativeKey{value: histogramInputField(key.index), alias: key.alias}
@@ -313,6 +314,7 @@ func (e *emitter) emitHistogramQuantileNative(h *chplan.HistogramQuantileNative)
 	}
 
 	stages := &hqNativeStages{from: materializeHistogramInput(sub, row)}
+	stages.stagePhi(h, nil)
 	published := make([]hqNativeKey, len(h.GroupBy))
 	for i, g := range h.GroupBy {
 		published[i] = hqNativeKey{
@@ -454,6 +456,28 @@ func (v hqNativeStaged) expr() chplan.Expr { return &chplan.ColumnRef{Name: v.al
 func (s *hqNativeStages) stage(alias string, value Frag) hqNativeStaged {
 	s.from = Subquery(NewQuery().Select(Star(), As(value, alias)).From(s.from))
 	return hqNativeStaged{alias: alias}
+}
+
+// stagePhi stages h's computed phi, if it has one, and points h at the staged
+// value. A phi computed per evaluation step reads its step off a column of the
+// quantile's input. packed is the input's columns where the rows staged so far
+// carry them only as the fields of [histogramInputBoundary]'s tuple: the stage
+// then publishes each of them phi reads under its own name beside it, so phi
+// resolves in the derived query that computes it.
+func (s *hqNativeStages) stagePhi(h *chplan.HistogramQuantileNative, packed []chplan.Column) {
+	if h.PhiExpr == nil {
+		return
+	}
+	q := NewQuery().Select(Star())
+	for i, column := range packed {
+		if chplan.ReadsAnyColumn(h.PhiExpr, map[string]struct{}{column.Name: {}}) {
+			q.Select(As(histogramInputField(i), column.Name))
+		}
+	}
+	phi := h.PhiExpr
+	q.Select(As(func(b *Builder) { _ = b.Expr(phi) }, hqNativePhiAlias))
+	s.from = Subquery(q.From(s.from))
+	h.PhiExpr = hqNativeStaged{alias: hqNativePhiAlias}.expr()
 }
 
 // hqNativeReduction is what [hqNativeStages.reduce] leaves of each row: values
