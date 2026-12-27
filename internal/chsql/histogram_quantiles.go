@@ -102,18 +102,24 @@ func hqLevelRows(valued *QueryBuilder, g hqLevelGrouping, levels []chplan.Histog
 // labelName=Level.Label into the key aliased as the attributes column, read
 // off the level tuple query's rows carry under hqLevelColumn.
 func (g hqLevelGrouping) selectKeys(query *QueryBuilder) {
+	for _, key := range g.keys() {
+		query.SelectAs(key.value, key.alias)
+	}
+}
+
+// keys is each group key's output value and alias ("" past the end of the
+// alias list), the one published as the attributes column stamped by
+// [hqLevelGrouping.levelKey].
+func (g hqLevelGrouping) keys() []hqNativeKey {
+	keys := make([]hqNativeKey, len(g.groupBy))
 	for i, group := range g.groupBy {
 		alias := ""
 		if i < len(g.groupByAliases) {
 			alias = g.groupByAliases[i]
 		}
-		groupFrag := func(b *Builder) { _ = b.Expr(group) }
-		if alias == g.attributesColumn {
-			query.Select(As(g.levelKey(groupFrag, alias), alias))
-		} else {
-			query.SelectAs(groupFrag, alias)
-		}
+		keys[i] = hqNativeKey{value: g.levelKey(func(b *Builder) { _ = b.Expr(group) }, alias), alias: alias}
 	}
+	return keys
 }
 
 // hqLevelLabels is the array of level labels, positionally aligned with the
@@ -239,18 +245,18 @@ func (e *emitter) emitHistogramQuantilesNative(q *chplan.HistogramQuantilesNativ
 	row := h.Input.RowType()
 	if keys, fields, ok := hqNativeInlineUnpack(&h, row); ok {
 		stages := &hqNativeStages{from: levels(histogramInputBoundary(sub, row))}
-		value := hqNativeBoundValue(stages, &h, fields)
-		sb := NewQuery().From(stages.from)
-		for _, key := range keys {
-			sb.Select(As(grouping.levelKey(histogramInputField(key.index), key.alias), key.alias))
+		published := make([]hqNativeKey, len(keys))
+		for i, key := range keys {
+			published[i] = hqNativeKey{value: grouping.levelKey(histogramInputField(key.index), key.alias), alias: key.alias}
 		}
-		return e.emitSelect(sb.Select(As(value, "Value")))
+		return e.emitSelect(hqNativeQuantileRows(stages, &h, fields, published))
 	}
 	stages := &hqNativeStages{from: levels(sub)}
-	value := hqNativeBoundValue(stages, &h, nil)
-	sb := NewQuery().From(stages.from)
-	grouping.selectKeys(sb)
-	return e.emitSelect(sb.Select(As(value, "Value")))
+	published := grouping.keys()
+	for i, group := range h.GroupBy {
+		published[i].alias = hqNativeKeyName(group, published[i].alias)
+	}
+	return e.emitSelect(hqNativeQuantileRows(stages, &h, nil, published))
 }
 
 // hqLevelPhiAt is the position of a level's phi in the (label, phi) pairs

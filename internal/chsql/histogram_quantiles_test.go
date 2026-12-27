@@ -124,24 +124,26 @@ func TestEmitHistogramQuantiles_OneRowPerLevelWithLabelledAttributes(t *testing.
 	const staged = "SELECT mapConcat(mapFilter((k, v) -> k != 'quantile', `Attributes`), map('quantile', `_cerb_hq_level`.1)) AS `Attributes`, " +
 		"`MetricName` AS `Metric`, `TimeUnix`, `_cerb_hq_level`.2 AS `Value` " +
 		"FROM (SELECT *, arrayJoin(arrayZip(['0.25', '0.75'], `_cerb_hq_levels`)) AS `_cerb_hq_level` FROM ("
-	const inline = "SELECT mapConcat(mapFilter((k, v) -> k != 'quantile', `_cerb_histogram_input`.1), map('quantile', `_cerb_hq_level`.1)) AS `Attributes`, " +
-		"`_cerb_histogram_input`.2 AS `Metric`, `_cerb_histogram_input`.3 AS `TimeUnix`, if(isNaN(tupleElement(_cerb_hq_level, ?)), nan, "
+	// The native keys are computed in the reduced row and published from it.
+	const native = "SELECT `_cerb_hq_key_0` AS `Attributes`, `_cerb_hq_key_1` AS `Metric`, `_cerb_hq_key_2` AS `TimeUnix`, if(isNaN(`_cerb_hq_phi`), nan, "
+	const inlineRow = "SELECT arrayJoin([(mapConcat(mapFilter((k, v) -> k != 'quantile', `_cerb_histogram_input`.1), map('quantile', `_cerb_hq_level`.1)), " +
+		"`_cerb_histogram_input`.2, `_cerb_histogram_input`.3, "
 	computedKey := nativeQuantilesPlan(levels...)
 	computedKey.Histogram.GroupBy = append([]chplan.Expr{
 		&chplan.FuncCall{Fn: chplan.FnMapSort, Args: []chplan.Expr{&chplan.ColumnRef{Name: "Attributes"}}},
 	}, computedKey.Histogram.GroupBy[1:]...)
-	const computedStaged = "SELECT mapConcat(mapFilter((k, v) -> k != 'quantile', mapSort(`Attributes`)), map('quantile', `_cerb_hq_level`.1)) AS `Attributes`, " +
-		"`MetricName` AS `Metric`, `TimeUnix`, if(isNaN(tupleElement(_cerb_hq_level, ?)), nan, "
+	const computedRow = "SELECT arrayJoin([(mapConcat(mapFilter((k, v) -> k != 'quantile', mapSort(`Attributes`)), map('quantile', `_cerb_hq_level`.1)), " +
+		"`MetricName`, `TimeUnix`, "
 	// The native levels expand over the quantile's input, ahead of its stages.
 	const nativeLevels = "SELECT *, arrayJoin(arrayZip(['0.25', '0.75'], [0.25, 0.75])) AS `_cerb_hq_level` FROM ("
 	for name, tc := range map[string]struct {
 		plan       chplan.Node
 		wantPrefix string
-		wantJoin   string
+		want       []string
 	}{
 		"classic":             {plan: classicQuantilesPlan(levels...), wantPrefix: staged},
-		"native":              {plan: nativeQuantilesPlan(levels...), wantPrefix: inline, wantJoin: nativeLevels},
-		"native/computed key": {plan: computedKey, wantPrefix: computedStaged, wantJoin: nativeLevels},
+		"native":              {plan: nativeQuantilesPlan(levels...), wantPrefix: native, want: []string{inlineRow, nativeLevels}},
+		"native/computed key": {plan: computedKey, wantPrefix: native, want: []string{computedRow, nativeLevels}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -149,8 +151,10 @@ func TestEmitHistogramQuantiles_OneRowPerLevelWithLabelledAttributes(t *testing.
 			if !strings.HasPrefix(sql, tc.wantPrefix) {
 				t.Errorf("level rows:\n got: %s\nwant prefix: %s", sql, tc.wantPrefix)
 			}
-			if tc.wantJoin != "" && !strings.Contains(sql, tc.wantJoin) {
-				t.Errorf("level rows do not expand through %q\n--- sql ---\n%s", tc.wantJoin, sql)
+			for _, want := range tc.want {
+				if !strings.Contains(sql, want) {
+					t.Errorf("SQL does not contain %q\n--- sql ---\n%s", want, sql)
+				}
 			}
 		})
 	}
@@ -162,8 +166,8 @@ func TestEmitHistogramQuantiles_OneRowPerLevelWithLabelledAttributes(t *testing.
 // phi answers every level, so the quantile's stages and their analysis are
 // paid once whatever the level count. It is the single-phi quantile's
 // nesting plus the level expansion: the boundary, the expansion, the stop
-// index, the walk position, the fraction with the scale, the bounds with the
-// share, and the quantile's own SELECT. Each walk direction's rank search
+// index, the walk position, the row reduced to its scalars, the reduced row
+// unpacked beside the bounds, and the quantile's own SELECT. Each walk direction's rank search
 // renders once, in the stop index's stage.
 func TestEmitHistogramQuantilesNative_OneQuantileForEveryLevel(t *testing.T) {
 	t.Parallel()

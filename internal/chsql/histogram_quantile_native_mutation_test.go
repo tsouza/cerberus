@@ -40,13 +40,20 @@ func hqNativeComputedPhiMutationPlan() *chplan.HistogramQuantileNative {
 // group key the quantile reads every field there.
 func hqNativeField(at int) string { return "`_cerb_histogram_input`." + strconv.Itoa(at) }
 
-// Positions of the fields the exhausted-walk assertions read, in
-// nativeQuantileInput's row.
+// Positions of the fields the bucket walk reads, in nativeQuantileInput's
+// row.
 const (
-	hqFieldSum      = 2
 	hqFieldZero     = 5
 	hqFieldPositive = 7
 	hqFieldNegative = 9
+)
+
+// The staged columns the value reads once the row is reduced.
+const (
+	hqStagedNLen = "`_cerb_hq_nlen`"
+	hqStagedPLen = "`_cerb_hq_plen`"
+	hqStagedSum  = "`_cerb_hq_field_Sum`"
+	hqStagedZero = "`_cerb_hq_field_ZeroCount`"
 )
 
 // hqExhaustedFiniteSumHead is the exhausted-walk branch up to the fallback's
@@ -55,24 +62,22 @@ const (
 // chose. The position is written out where it is read, so the assertions
 // below anchor on this head and read the arm selection and nothing else.
 func hqExhaustedFiniteSumHead(edge string) string {
-	n, p, z := hqNativeField(hqFieldNegative), hqNativeField(hqFieldPositive), hqNativeField(hqFieldZero)
-	return "if(isNaN(" + hqNativeField(hqFieldSum) + "), nan, " +
-		"if(if(length(" + n + ") = 0, if(length(" + p + ") = 0, " + z + " = 0, 0), 0), 0., " +
-		"if(" + edge + " <= length(" + n + "), "
+	return "if(isNaN(" + hqStagedSum + "), nan, " +
+		"if(if(" + hqStagedNLen + " = 0, if(" + hqStagedPLen + " = 0, " + hqStagedZero + " = 0, 0), 0), 0., " +
+		"if(" + edge + " <= " + hqStagedNLen + ", "
 }
 
 // The forward arm's fallback position: w.lastIterated, the top of the walk
 // order.
 func hqLastIteratedEdge() string {
-	n, p, z := hqNativeField(hqFieldNegative), hqNativeField(hqFieldPositive), hqNativeField(hqFieldZero)
-	return "if(length(" + p + ") > 0, length(" + n + ") + 1 + length(" + p + "), " +
-		"if(" + z + " > 0, length(" + n + ") + 1, length(" + n + ")))"
+	return "if(" + hqStagedPLen + " > 0, " + hqStagedNLen + " + 1 + " + hqStagedPLen + ", " +
+		"if(" + hqStagedZero + " > 0, " + hqStagedNLen + " + 1, " + hqStagedNLen + "))"
 }
 
 // The backward arm's fallback position: w.firstIterated, the bottom of the
 // walk order.
 func hqFirstIteratedEdge() string {
-	return "if(length(" + hqNativeField(hqFieldNegative) + ") > 0 OR " + hqNativeField(hqFieldZero) + " > 0, 1, 2)"
+	return "if(" + hqStagedNLen + " > 0 OR " + hqStagedZero + " > 0, 1, 2)"
 }
 
 // TestMutation_HQNativeArmSelectFiniteSum_ForwardBelowReverseWalkPhi pins the
@@ -148,12 +153,12 @@ func TestMutation_HQNativeStopIndex_StagedOnceAndReadBack(t *testing.T) {
 			t.Fatalf("the rank walk must render once, in the stop index's stage: expected %q once, got %d, in\n%s", walk, got, sql)
 		}
 	}
-	if got := strings.Count(sql, " AS `_cerb_hq_s1`"); got != 1 {
-		t.Fatalf("the stop index must be staged once as `_cerb_hq_s1`, got %d, in\n%s", got, sql)
+	if got := strings.Count(sql, "SELECT *, if(isNaN("); got != 1 {
+		t.Fatalf("the stop index must be staged once as `_cerb_hq_idx`, got %d, in\n%s", got, sql)
 	}
 	// … and READ BACK through its column: the walk position falls back to it.
 	walk := "arrayConcat(arrayReverse(" + hqNativeField(hqFieldNegative) + "), [" + hqNativeField(hqFieldZero) + "], " + hqNativeField(hqFieldPositive) + ")"
-	position := "multiIf(`PhiCol` = 0, arrayFirstIndex(c -> c > 0, " + walk + "), `PhiCol` = 1, arrayLastIndex(c -> c > 0, " + walk + "), `_cerb_hq_s1`) AS `_cerb_hq_s2`"
+	position := "multiIf(`PhiCol` = 0, arrayFirstIndex(c -> c > 0, " + walk + "), `PhiCol` = 1, arrayLastIndex(c -> c > 0, " + walk + "), `_cerb_hq_idx`) AS `_cerb_hq_pos`"
 	if !strings.Contains(sql, position) {
 		t.Fatalf("the staged stop index must be read back by name: expected %q in\n%s", position, sql)
 	}
