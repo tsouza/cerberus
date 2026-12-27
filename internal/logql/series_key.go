@@ -6,7 +6,6 @@ import (
 
 	"github.com/tsouza/cerberus/internal/chplan"
 	syntax "github.com/tsouza/cerberus/internal/logql/lsyntax"
-	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // A range aggregation's window holds state per series, keyed on the series'
@@ -108,15 +107,18 @@ func groupedLabelColumn(i int) string { return "_logql_grouped_" + strconv.Itoa(
 // ClickHouse substitutes the inner reads for each outer one when it pushes a
 // filter down, so a second resolution multiplies what the statement costs to
 // plan.
-func hashedSeriesKey(rows *rowLayers, identity chplan.Expr, by *syntax.Grouping, s schema.Logs) []chplan.Projection {
+//
+// The identity holds each grouped label under its own name
+// ([pipelineRow.groupingEntries]), so a value is one lookup.
+func hashedSeriesKey(rows *rowLayers, identity chplan.Expr, by *syntax.Grouping) []chplan.Projection {
 	labels := rows.define(seriesLabelsAlias, identity)
 	key := []chplan.Projection{{Expr: seriesHash(labels), Alias: seriesHashAlias}}
 	if by == nil {
 		return key
 	}
-	s.ResourceAttributesColumn = seriesLabelsAlias
 	for i, label := range by.Groups {
-		key = append(key, chplan.Projection{Expr: levelAwareGroupKey(label, s), Alias: groupedLabelColumn(i)})
+		value := &chplan.MapAccess{Map: &chplan.ColumnRef{Name: seriesLabelsAlias}, Key: &chplan.LitString{V: groupedName(label)}}
+		key = append(key, chplan.Projection{Expr: value, Alias: groupedLabelColumn(i)})
 	}
 	return key
 }

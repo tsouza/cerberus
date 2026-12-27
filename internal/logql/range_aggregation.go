@@ -154,14 +154,19 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 		// RangeWindow expects.
 		identityExpr = groupBy
 	}
+	hashed := lc.readsOnlyGroups() && series.matchesManyValues()
 	if unwrapHasErrorMarks {
-		identityExpr = errorBypassIdentityExpr(prow, identityExpr)
+		var grouping []chplan.Expr
+		if hashed {
+			grouping = prow.groupingEntries(lc.OuterByLabels, func(_ string, value chplan.Expr) chplan.Expr { return value })
+		}
+		identityExpr = errorBypassIdentityExpr(prow, identityExpr, grouping)
 	}
 	identityExpr = canonicalIdentityExpr(identityExpr)
 	const columnsBesideKey = 2
 	projections := make([]chplan.Projection, 0, 1+columnsBesideKey)
-	if lc.readsOnlyGroups() && series.matchesManyValues() {
-		projections = append(projections, hashedSeriesKey(rows, identityExpr, lc.enclosing.Grouping, s)...)
+	if hashed {
+		projections = append(projections, hashedSeriesKey(rows, identityExpr, lc.enclosing.Grouping)...)
 	} else {
 		projections = append(projections, chplan.Projection{Expr: identityExpr, Alias: s.ResourceAttributesColumn})
 	}
@@ -611,7 +616,9 @@ const (
 // removes it from the error series too. Reference's bypass is scoped to
 // the by/without grouping; the pipeline's own drop/keep stages have
 // already mutated the LabelsBuilder by then, error or not.
-func errorBypassIdentityExpr(row pipelineRow, identity chplan.Expr) chplan.Expr {
+//
+// grouping is the [pipelineRow.groupingEntries] a [hashedSeriesKey] reads.
+func errorBypassIdentityExpr(row pipelineRow, identity chplan.Expr, grouping []chplan.Expr) chplan.Expr {
 	return &chplan.FuncCall{
 		Fn: chplan.FnIf,
 		Args: []chplan.Expr{
@@ -619,7 +626,7 @@ func errorBypassIdentityExpr(row pipelineRow, identity chplan.Expr) chplan.Expr 
 				Fn:   chplan.FnMapContainsKey,
 				Args: []chplan.Expr{row.labels, &chplan.LitString{V: syntax.ErrorLabel}},
 			},
-			row.withSeriesLabels(row.stream.withoutMatched(row.labels)),
+			row.withSynthesized(row.stream.withoutMatched(row.labels), append(row.entries(row.seriesValue), grouping...), row.synthesizesEmpty() || len(grouping) > 0, false),
 			identity,
 		},
 	}
