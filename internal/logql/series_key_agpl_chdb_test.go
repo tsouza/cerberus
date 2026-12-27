@@ -29,6 +29,7 @@ import (
 type seriesKeyStream struct {
 	columns map[string]string
 	stored  map[string]string
+	tenant  string // structured metadata
 	level   string
 	lines   int
 }
@@ -38,12 +39,12 @@ type seriesKeyStream struct {
 // same number of lines, so no two series tie, and a series merged with another
 // shows in every answer.
 var seriesKeyStreams = []seriesKeyStream{
-	{map[string]string{"TraceId": "t1", "SpanId": "s1", "service_name": "alpha"}, map[string]string{"job": "a", "pod": "p1"}, "info", 1},
-	{map[string]string{"TraceId": "t2", "SpanId": "s1", "service_name": "alpha"}, map[string]string{"job": "a", "pod": "p1"}, "info", 2},
-	{map[string]string{"TraceId": "t1", "SpanId": "s2", "service_name": "beta"}, map[string]string{"job": "a", "pod": "p1"}, "info", 4},
-	{map[string]string{"TraceId": "t2", "SpanId": "s2", "service_name": "beta"}, map[string]string{"job": "a", "pod": "p2"}, "info", 8},
-	{map[string]string{"TraceId": "t3", "SpanId": "s3", "service_name": "alpha"}, map[string]string{"job": "b", "pod": "p1"}, "error", 16},
-	{map[string]string{"TraceId": "t3", "SpanId": "s4", "service_name": "beta"}, map[string]string{"job": "b", "pod": "p1"}, "info", 32},
+	{map[string]string{"TraceId": "t1", "SpanId": "s1", "service_name": "alpha"}, map[string]string{"job": "a", "pod": "p1"}, "a", "info", 1},
+	{map[string]string{"TraceId": "t2", "SpanId": "s1", "service_name": "alpha"}, map[string]string{"job": "a", "pod": "p1"}, "a", "info", 2},
+	{map[string]string{"TraceId": "t1", "SpanId": "s2", "service_name": "beta"}, map[string]string{"job": "a", "pod": "p1"}, "a", "info", 4},
+	{map[string]string{"TraceId": "t2", "SpanId": "s2", "service_name": "beta"}, map[string]string{"job": "a", "pod": "p2"}, "c", "info", 8},
+	{map[string]string{"TraceId": "t3", "SpanId": "s3", "service_name": "alpha"}, map[string]string{"job": "b", "pod": "p1"}, "b", "error", 16},
+	{map[string]string{"TraceId": "t3", "SpanId": "s4", "service_name": "beta"}, map[string]string{"job": "b", "pod": "p1"}, "b", "info", 32},
 }
 
 // seriesKeyStart is when the streams start; their lines are a few seconds
@@ -108,6 +109,17 @@ func seriesKeyQueries() []string {
 		`sum(` + count + `) or sum by (LABEL) (` + count + `)`,
 		`sum by (LABEL) (` + count + `) unless on (LABEL) (sum by (LABEL) (` + count + `) > 7)`,
 		count + ` and on (LABEL) (max by (LABEL) (` + count + `) > 7)`,
+		`sum by (job) (` + count + `) / on (job) group_right sum by (job, LABEL) (` + count + `)`,
+		`max by (job) (` + count + `) - ignoring (LABEL) group_right max by (LABEL, job) (` + count + `)`,
+		`max by (LABEL, pod) (` + count + `) unless max by (LABEL, pod) (` + count + ` > 7)`,
+		`max by (LABEL, job) (` + count + `) > min by (LABEL, job) (` + count + `)`,
+		`max by (LABEL, job) (` + count + `) + min by (LABEL, job) (` + count + `)`,
+
+		`sort(max by (LABEL, pod) (` + count + `))`,
+		`sort_desc(avg by (LABEL) (` + count + `))`,
+		`bottomk(1, max by (LABEL, pod) (` + count + `))`,
+		`absent_over_time(SEL | LABEL="none" [5m])`,
+		`absent_over_time(SEL | logfmt LABEL="msg" | LABEL="m1" [5m])`,
 
 		`label_replace(` + count + `, "x", "$1", "LABEL", "(.).*")`,
 		`label_replace(sum(` + count + `), "x", "$1", "LABEL", "(.).*")`,
@@ -131,6 +143,15 @@ func seriesKeyQueries() []string {
 	}
 	for _, op := range []string{`sum`, `sum by (was)`, `max by (was)`, `sum by (LABEL)`} {
 		queries = append(queries, op+` (count_over_time(SEL | label_format was=LABEL [5m]))`)
+	}
+	for _, grouping := range []string{`(LABEL)`, `(LABEL_extracted)`, `(LABEL, LABEL_extracted)`, `(x)`, `(LABEL, x)`} {
+		queries = append(
+			queries,
+			`sum by `+grouping+` (count_over_time(SEL | pattern "n=<_> msg=<LABEL>" [5m]))`,
+			`max by `+grouping+` (max_over_time(SEL | logfmt LABEL="msg" | logfmt | unwrap n [5m]))`,
+			`max by `+grouping+` (max_over_time(SEL | logfmt | label_format x=LABEL | unwrap n [5m]))`,
+			`sum by `+grouping+` (count_over_time(SEL | regexp "msg=(?P<x>m.)" [5m]))`,
+		)
 	}
 	for _, rng := range []string{
 		`rate(SEL[5m])`,
@@ -163,6 +184,20 @@ func seriesKeyQueries() []string {
 	return queries
 }
 
+// seriesKeyMetadataQueries read the structured metadata of the streams. In
+// them LABEL and SEL are as in [seriesKeyQueries].
+func seriesKeyMetadataQueries() []string {
+	var queries []string
+	for _, op := range []string{`sum`, `max`, `count`, `avg`} {
+		for _, grouping := range []string{`(tenant)`, `(tenant, LABEL)`, `(x, LABEL)`} {
+			for _, stages := range []string{``, `| tenant!="a"`, `| tenant=~"a|b"`, `| label_format x=tenant`, `| drop tenant`, `| keep tenant, LABEL, job, pod, detected_level`} {
+				queries = append(queries, op+` by `+grouping+` (count_over_time(SEL `+stages+` [5m]))`)
+			}
+		}
+	}
+	return queries
+}
+
 // TestAggregationOverMatchedColumnMatchesReference requires the reference
 // engine's own answer of every aggregation over the series of a selector that
 // matched a top-level column by other than an equality. What the aggregation
@@ -183,8 +218,8 @@ func TestAggregationOverMatchedColumnMatchesReference(t *testing.T) {
 	for _, s := range seriesKeyStreams {
 		for i := range s.lines {
 			line, at := s.line(i)
-			rows = append(rows, fmt.Sprintf("(toDateTime64('%s', 9), '%s', '%s', '%s', '%s', 0, '%s', %s, map())",
-				at.Format(time.DateTime), s.columns["TraceId"], s.columns["SpanId"], s.columns["service_name"], strings.ToUpper(s.level), line, mapLiteral(s.stored)))
+			rows = append(rows, fmt.Sprintf("(toDateTime64('%s', 9), '%s', '%s', '%s', '%s', 0, '%s', %s, map('tenant', '%s'))",
+				at.Format(time.DateTime), s.columns["TraceId"], s.columns["SpanId"], s.columns["service_name"], strings.ToUpper(s.level), line, mapLiteral(s.stored), s.tenant))
 		}
 	}
 	if _, err := db.Exec("INSERT INTO otel_logs VALUES " + strings.Join(rows, ", ")); err != nil {
@@ -192,12 +227,13 @@ func TestAggregationOverMatchedColumnMatchesReference(t *testing.T) {
 	}
 
 	for _, sel := range seriesKeySelectors {
-		for _, template := range seriesKeyQueries() {
+		plain := seriesKeyQueries()
+		for i, template := range append(plain, seriesKeyMetadataQueries()...) {
 			expr := strings.NewReplacer("SEL", sel.selector, "LABEL", sel.label).Replace(template)
 			for _, q := range sel.queries {
 				q.Expr = expr
 				t.Run(fmt.Sprintf("%s step %v", expr, q.Step), func(t *testing.T) {
-					want, err := oracle.Evaluate(t, seriesKeyReferenceStreams(sel.label), q)
+					want, err := oracle.Evaluate(t, seriesKeyReferenceStreams(sel.label, i >= len(plain)), q)
 					if err != nil {
 						t.Fatalf("reference engine: %v", err)
 					}
@@ -257,12 +293,16 @@ func TestSeriesHashTellsLabelsApart(t *testing.T) {
 }
 
 // seriesKeyReferenceStreams is [seriesKeyStreams] as the reference holds them
-// for a selector that matches label.
-func seriesKeyReferenceStreams(label string) []oracle.Stream {
+// for a selector that matches label, with their structured metadata if metadata
+// is set: cerberus answers it only where the query names it.
+func seriesKeyReferenceStreams(label string, metadata bool) []oracle.Stream {
 	var out []oracle.Stream
 	for _, s := range seriesKeyStreams {
 		lbls := maps.Clone(s.stored)
 		lbls[label], lbls[DetectedLevelLabel] = s.columns[label], s.level
+		if metadata {
+			lbls["tenant"] = s.tenant
+		}
 		stream := oracle.Stream{Labels: lbls}
 		for i := range s.lines {
 			line, at := s.line(i)
