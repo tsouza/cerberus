@@ -120,6 +120,12 @@ func TestSeedWideAttributeTraces_RejectsNonPositiveSpan(t *testing.T) {
 	}
 }
 
+func TestSeedRequestLogs_RejectsNonPositiveLineCount(t *testing.T) {
+	if _, err := SeedRequestLogs(context.Background(), nil, 0, time.Unix(0, 0)); err == nil {
+		t.Error("SeedRequestLogs accepted zero lines")
+	}
+}
+
 func TestSeedDetectedLevelLogs_RejectsNonPositiveLineCount(t *testing.T) {
 	start := time.Unix(0, 0)
 	end := start.Add(time.Hour)
