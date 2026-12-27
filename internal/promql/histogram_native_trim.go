@@ -340,7 +340,7 @@ type trimPoint struct {
 }
 
 // Columns the trim fold computes ahead of the bucket ladders, read back by
-// name: the reference's bound fractions, each ladder's bounds and their
+// name: the reference's bound fraction bits, each ladder's bounds and their
 // log2, and the log2 of the trim point.
 const (
 	trimBoundsTableAlias = "_trim_bound_fractions"

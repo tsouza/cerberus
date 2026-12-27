@@ -160,7 +160,7 @@ func TestEmit_HistogramQuantileNative_ShapeSanity(t *testing.T) {
 		// interpolation runs through Go's log2 (its frexp split) and
 		// exp2 (its argument reduction).
 		"arrayMap((_eb_i, _hq_scale) -> ",
-		"reinterpretAsFloat64(_eb_bits)",
+		"reinterpretAsFloat64(arrayElement(CAST(",
 		"reinterpretAsUInt64(",
 		"arrayConcat(arrayReverse(`NegativeBucketCounts`), [`ZeroCount`], `PositiveBucketCounts`)",
 		// phi = 0.95 >= 0.5, so the rank walk runs BACKWARD from the top
