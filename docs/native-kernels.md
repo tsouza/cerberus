@@ -25,6 +25,10 @@ A statement that calls the kernel is bounded:
 - It takes histograms of up to 2,000 buckets that hold one count more than
   bounds, or no count. The statement stops at any other row.
 
+The memory of the WebAssembly sandbox is the server's, not the query's:
+`max_memory_usage` does not count it. The longest histograms take up to 48 MiB
+of it for each thread that runs the kernel.
+
 ### When the kernel does not answer
 
 cerberus then runs the query again as the generated SQL, once, and answers with
