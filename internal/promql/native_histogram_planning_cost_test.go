@@ -61,7 +61,7 @@ func TestNativeHistogramTrim_KeptCountsRenderOnce(t *testing.T) {
 		for name, ranged := range map[string]bool{"instant": false, "range": true} {
 			t.Run(q+"/"+name, func(t *testing.T) {
 				t.Parallel()
-				sql, args := emitOptimized(t, q, ranged)
+				sql, _ := emitOptimized(t, q, ranged)
 				// Each ladder's interpolation divides by the bucket's log2
 				// width twice, for a positive and a negative trim point; the
 				// zero bucket's surviving count opens on its own emptiness.
@@ -74,7 +74,7 @@ func TestNativeHistogramTrim_KeptCountsRenderOnce(t *testing.T) {
 					}
 				}
 				if got := strings.Count(sql, "multiIf((`HistogramZeroCount` = ?)"); got != 1 {
-					t.Errorf("the statement writes the surviving zero count %d times, want 1 (%d arguments)", got, len(args))
+					t.Errorf("the statement writes the surviving zero count %d times, want 1", got)
 				}
 			})
 		}
