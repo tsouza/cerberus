@@ -24,6 +24,9 @@ type groupedLabel struct {
 	rewritten bool
 	// formatted is set when a `| label_format` can have written the label.
 	formatted bool
+	// parsed is what the parser stages do to the label under a range
+	// aggregation's own `by (...)` ([pipelineRow.ownGrouping]).
+	parsed parsedLabel
 }
 
 // newGroupedLabels are the labels names groups by. A reserved error label is
@@ -139,6 +142,9 @@ func (r pipelineRow) keptGrouped(entries []syntax.NamedLabelMatcher) []groupedLa
 // ([groupedLabel]). A row that carries an error keeps the value, since the
 // reference returns its labels ungrouped.
 func (r pipelineRow) groupedValue(name string, value chplan.Expr) chplan.Expr {
+	if i := slices.IndexFunc(r.grouped, func(g groupedLabel) bool { return g.name == groupedName(name) }); i >= 0 && value != nil {
+		value = r.parsedValue(r.grouped[i], value)
+	}
 	deleted := r.deletedRewritten(name)
 	if deleted == nil || value == nil {
 		return value
@@ -161,6 +167,87 @@ func (r pipelineRow) deletedRewritten(name string) chplan.Expr {
 		}
 	}
 	return nil
+}
+
+// parsedLabel is what the parser stages of a pipeline can have done to a label
+// that no later `| label_format` writes.
+type parsedLabel int
+
+const (
+	// labelNotParsed is a label no parser stage extracts over a stored one.
+	labelNotParsed parsedLabel = iota
+	// labelKeptStored is one a parser stage can have extracted under its own
+	// name although the row stores it under a dotted one.
+	labelKeptStored
+	// labelLeftEmpty is one a typed `| logfmt` names.
+	labelLeftEmpty
+)
+
+// ownGrouping is the row for the `by (...)` of the range aggregation over sel
+// itself, whose labels the reference takes from each sample as it extracts it.
+//
+//   - A parser stage extracts nothing over a stream label or structured
+//     metadata, whichever way ResourceAttributes and LogAttributes spell it.
+//   - A typed `| logfmt` sets every label it names to the empty string first,
+//     which counts as extracting it, and stops once each label the query
+//     requires is extracted. So a label it names groups as empty. That the
+//     reference reads such a label when the query requires another one too is
+//     part of its parser hints (#5022).
+func (r pipelineRow) ownGrouping(sel syntax.LogSelectorExpr) pipelineRow {
+	r.grouped = slices.Clone(r.grouped)
+	for i, g := range r.grouped {
+		_, synthetic := r.synthetic.named(g.name)
+		if _, column := topLevelLogColumnFor(g.name, r.s); synthetic || column {
+			continue
+		}
+		r.grouped[i].parsed = parsedIn(sel, g.name)
+		if r.grouped[i].parsed != labelNotParsed {
+			// The stored value does not show that a stage deleted the label.
+			r.grouped[i].rewritten = g.deleted != nil
+		}
+	}
+	return r
+}
+
+// parsedIn is what the parser stages of sel can have done to label name.
+func parsedIn(sel syntax.LogSelectorExpr, name string) parsedLabel {
+	pipe, ok := sel.(*syntax.PipelineExpr)
+	if !ok {
+		return labelNotParsed
+	}
+	out := labelNotParsed
+	for _, stage := range pipe.MultiStages {
+		if parsesLine(stage) && out == labelNotParsed && len(labelSpellings(name)) > 1 {
+			out = labelKeptStored
+		}
+		switch st := stage.(type) {
+		case *syntax.LogfmtExpressionParserExpr:
+			if slices.ContainsFunc(st.Expressions, func(e syntax.LabelExtractionExpr) bool { return e.Identifier == name }) {
+				out = labelLeftEmpty
+			}
+		case *syntax.LabelFmtExpr:
+			if slices.ContainsFunc(st.Formats, func(f syntax.LabelFmt) bool { return f.Name == name }) {
+				out = labelNotParsed
+			}
+		}
+	}
+	return out
+}
+
+// parsedValue is value, the label g names at the end of the pipeline, as
+// [pipelineRow.ownGrouping] reads it.
+func (r pipelineRow) parsedValue(g groupedLabel, value chplan.Expr) chplan.Expr {
+	if g.parsed == labelNotParsed {
+		return value
+	}
+	if g.parsed == labelLeftEmpty {
+		value = &chplan.LitString{V: ""}
+	}
+	stored := mapHasLabel(&chplan.ColumnRef{Name: r.s.ResourceAttributesColumn}, g.name)
+	if r.s.AttributesColumn != "" {
+		stored = orExpr(stored, structuredMetadataPresence(r.s, g.name))
+	}
+	return fnCall(chplan.FnIf, stored, structuredOrStreamLookup(r.s, g.name), value)
 }
 
 // withoutRewritten is identity, a map keyed as ResourceAttributes is,

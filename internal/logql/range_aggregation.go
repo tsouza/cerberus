@@ -77,6 +77,9 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	if err != nil {
 		return nil, err
 	}
+	if e.Grouping != nil && !e.Grouping.Without {
+		prow = prow.ownGrouping(e.Left.Left)
+	}
 
 	prow, unwrapValue, unwrapHasErrorMarks, err := applyUnwrapRowSemantics(e, rows, prow)
 	if err != nil {

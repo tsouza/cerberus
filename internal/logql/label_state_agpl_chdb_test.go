@@ -254,6 +254,7 @@ func labelStateMetricQueries() []string {
 		)
 	}
 	queries = append(queries, parsedOverQueries()...)
+	queries = append(queries, ownGroupingQueries()...)
 	queries = append(queries, hollowLabelQueries()...)
 	// A label a parser wrote with an empty value is one a stage deletes.
 	queries = append(queries, `sum by (zz) (count_over_time({job="again"} | logfmt zz="absent" | drop zz | label_format zz="k" [5m]))`)
@@ -320,6 +321,37 @@ func parsedOverQueries() []string {
 		`sum by (n) (count_over_time({job="again"} | label_format n="q" | logfmt n [5m]))`,
 		`sum(count_over_time({job="again"} | label_format msg="q" | json msg | msg="q" [5m]))`,
 	)
+}
+
+// ownGroupingQueries group an unwrap by a label a parser stage would extract. A
+// typed `| logfmt` leaves the labels it names empty once it has every label the
+// query requires; no parser changes a stream label, a dotted one included; and
+// what a `| label_format` writes or a `| drop` deletes afterwards shows.
+func ownGroupingQueries() []string {
+	var queries []string
+	for _, by := range []struct{ pipeline, label string }{
+		{`{job="again"} |~ "^n=" | logfmt n, msg`, `msg`},
+		{`{job="again"} |~ "^n=" | logfmt n, m="msg"`, `m`},
+		{`{job="again"} |~ "^n=" | logfmt | logfmt m="msg"`, `m`},
+		{`{job="again"} |~ "^n=" | logfmt m="msg" | logfmt`, `m`},
+		{`{job="again"} |~ "^n=" | logfmt n, m="msg" | label_format m="k"`, `m`},
+		{`{job="again"} |~ "^n=" | logfmt n, job="msg"`, `job`},
+		{`{job="again"} |= "msg=" | label_format m="k" | logfmt n`, `m`},
+		{`{job="again"} |= "msg=" | logfmt`, `msg`},
+		{`{job="again"} |= "{" | json n, m="msg"`, `m`},
+		{`{service_name="svc"} | logfmt n, service_name="msg"`, `service_name`},
+		{`{job="api"} | logfmt n, detected_level="msg"`, `detected_level`},
+		{`{job="api"} | logfmt n, k8s_pod_name="msg"`, `k8s_pod_name`},
+		{`{job="api"} | logfmt | logfmt k8s_pod_name="msg"`, `k8s_pod_name`},
+		{"{job=\"api\"} | logfmt | pattern `status=<_> n=<_> msg=<k8s_pod_name>`", `k8s_pod_name`},
+		{"{job=\"api\"} | logfmt | pattern `status=<_> n=<_> msg=<k8s_pod_name>` | drop k8s_pod_name", `k8s_pod_name`},
+		{"{job=\"api\"} | logfmt | drop k8s_pod_name | pattern `status=<_> n=<_> msg=<k8s_pod_name>`", `k8s_pod_name`},
+		{"{job=\"api\"} | logfmt | pattern `status=<_> n=<_> msg=<k8s_pod_name>` | label_format k8s_pod_name=\"k\"", `k8s_pod_name`},
+	} {
+		inner := `max_over_time(` + by.pipeline + ` | unwrap n [5m]) by (` + by.label + `)`
+		queries = append(queries, inner, `max by (`+by.label+`) (`+inner+`)`)
+	}
+	return queries
 }
 
 // hollowLabelQueries group by a label that the stream attributes store with an
