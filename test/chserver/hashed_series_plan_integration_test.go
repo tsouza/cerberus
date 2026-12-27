@@ -24,9 +24,10 @@ import (
 // pushes the filter of a set operation down through the aggregation and
 // substitutes every expression it passes, so each read of a grouped label
 // multiplies the statement the planner holds. The labels are stored under
-// their own names or under dotted ones, and the second query of each kind
-// nests the operation, whose filter then passes two aggregations.
+// their own names or under dotted ones. A nested operation has its filter pass two aggregations.
 var hashedSeriesPlanQueries = []string{
+	`max by (service_name,job,pod) (max_over_time({service_name=~".+"} | logfmt | unwrap duration(d) [5m])) ` +
+		`unless max by (service_name,job,pod) (count_over_time({service_name=~".+"}[5m]))`,
 	`max by (service_name,k8s_pod_name,detected_level) (last_over_time({service_name=~".+"} | logfmt | unwrap duration(d) | TraceId!="t1" [1m])) ` +
 		`unless min without (service_name) (bytes_over_time({service_name=~".+"}[1m]))`,
 	`max by (service_name,job,k8s_pod_name,detected_level,trace_id) (max_over_time({service_name=~".+"} | logfmt | unwrap duration(d) [5m])) ` +
@@ -52,8 +53,10 @@ func hashedCount(labels []string, stages string) string {
 	return `max by (` + strings.Join(labels, ",") + `) (count_over_time({service_name=~".+"} ` + stages + ` [5m]))`
 }
 
-// hashedSeriesPlanMemory is the memory each query may take.
-const hashedSeriesPlanMemory = 480 << 20
+// hashedSeriesPlanMemory is the memory each query may take. Where the key reads
+// each grouped label once they take up to 140 MiB; where the labels of an error
+// sample read it again, four of them pass this limit.
+const hashedSeriesPlanMemory = 256 << 20
 
 // The seed is hashedSeriesPlanRows lines hashedSeriesPlanStep apart: the
 // memory of a statement over so few is the planner's.
