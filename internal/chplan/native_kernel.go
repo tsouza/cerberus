@@ -1,25 +1,23 @@
 package chplan
 
-// The bounds a statement that calls a native kernel ([HistogramQuantile]'s
-// NativeKernel) runs within. The kernel runs inside ClickHouse's WebAssembly
-// sandbox, which aborts the whole statement when one call exceeds its fuel or
-// its memory, so what one call can receive is bounded on every axis: the rows
-// by NativeKernelMaxBlockRows, the levels by NativeKernelMaxLevels, and the
-// rungs of a ladder by the emitter's guard ([NativeKernelInputMessage]).
+// The bounds of one call of a native kernel ([HistogramQuantile]'s
+// NativeKernel). The kernel runs inside ClickHouse's WebAssembly sandbox, which
+// aborts the whole statement when a call exceeds its fuel or its memory, so
+// what one call receives is bounded on every axis: its rows by
+// NativeKernelMaxBlockRows, the rungs of a ladder by the emitter's guard
+// ([NativeKernelInputMessage]), and the levels by PromQL's grammar, which
+// admits ten in a histogram_quantiles.
 //
-// The largest call those bounds allow (1,024 rows of 2,000 rungs at 100
-// levels) takes under 400,000 of the 1,000,000 units NativeKernelMaxFuel
+// The largest call those bounds allow, 1,024 rows of 2,000 rungs at ten
+// levels, takes under 400,000 of the 1,000,000 units NativeKernelMaxFuel
 // grants, and between 32 and 48 MiB of the 128 MiB a server grants a call by
-// default, on ClickHouse 26.6.8 and 26.8.48. test/chserver's native-kernel
-// bounds test runs that call.
+// default, on ClickHouse 26.6.8 and 26.8.48. test/chserver's
+// TestNativeKernelQuantile_LargestCall runs it.
 const (
 	// NativeKernelMaxBlockRows is the webassembly_udf_max_input_block_size a
 	// kernel's statement runs under: how many rows ClickHouse hands the
 	// kernel in one call.
 	NativeKernelMaxBlockRows = 1024
-	// NativeKernelMaxLevels is how many quantiles one call may ask of a
-	// ladder; a histogram_quantiles over more keeps the generated SQL.
-	NativeKernelMaxLevels = 100
 	// NativeKernelMaxFuel is the webassembly_udf_max_fuel a kernel's
 	// statement runs under. ClickHouse's own default, 100,000, is less than
 	// the largest call needs.
@@ -31,7 +29,7 @@ const (
 // for: longer than the ladders the kernel and the generated SQL repair alike,
 // or without exactly one count more than it has bounds. The engine answers the
 // query with the generated SQL instead ([WithoutNativeKernels]).
-const NativeKernelInputMessage = "a histogram ladder is outside the native kernel's domain"
+const NativeKernelInputMessage = "a histogram ladder is outside the domain of the native kernel"
 
 // HasNativeKernel reports whether plan calls a native kernel anywhere, the
 // plans embedded in its expressions included.

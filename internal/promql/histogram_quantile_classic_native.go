@@ -381,10 +381,10 @@ func (NativeQuantileRankWalkLowerer) LowerQuantileRankWalk(hq *chplan.HistogramQ
 // KernelQuantileRankWalkLowerer is the boot-wired QuantileRankWalkLowerer that
 // has the native kernel named Function answer literal-phi HistogramQuantile
 // nodes. choptwire wires it only when chopt resolved the
-// xcerb_histogram_quantile feature, which every server proved in the
+// xcerb_histogram_quantile feature, that is when every server passed the
 // kernel's self-check. A histogram_fraction node (hq.Fraction) and a computed
-// phi are left to Fallback alone: the kernel answers quantiles, at levels the
-// lowering can count.
+// phi are left to Fallback alone: the kernel answers quantiles, and a computed
+// phi is a scalar subquery whose type is not the kernel's.
 //
 // Fallback decides every node's generated SQL first, so the statement the
 // engine falls back to is the one the server would get without the kernel.
