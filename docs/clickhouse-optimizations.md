@@ -987,9 +987,10 @@ without one where the server cannot be named:
 - Each statement of a native kernel's check reads the identity too, so its
   verdict names the server that gave it over either protocol, unless the
   server refused the statement itself.
-- Over the native protocol, a refused canary, and the query-log union canary,
-  are attributed to the server the identity read just before it on the same
-  client named. A refusal closes the connection, so the identity is read
+- Over the native protocol, one connection per address is held from one
+  statement to the next until a statement fails. A refused canary, and the
+  query-log union canary, are attributed to the server the identity read before
+  it on that connection named. A refusal closes the connection, so the identity is read
   again before the next canary. A canary whose statement fails on a broken
   connection is not retried: its verdict is **unreachable**, and the identity
   is read again before the next canary as after a refusal.
