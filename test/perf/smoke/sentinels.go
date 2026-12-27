@@ -295,6 +295,29 @@ var mergePlanFiltersWithheldQuery = `sum by (detected_level) (count_over_time({s
 var mergePlanFiltersStampedQuery = `count(sum_over_time({service_name="` +
 	DetectedLevelLogsService + `"} | logfmt | unwrap spans | status >= 500 ` + mergePlanFiltersRangeSelector + `))`
 
+// settingAdaptiveAggregatorFreezeThresholdBytes / settingEnableAdaptiveAggregator
+// are the ClickHouse 26.8+ settings internal/engine's
+// applyHistogramAdaptiveAggregatorOff stamps, the first on a LogQL sample
+// window and the second on every other one. Named here for the reason
+// settingMaxBytesBeforeExternalJoin above gives.
+const (
+	settingAdaptiveAggregatorFreezeThresholdBytes = "adaptive_aggregator_freeze_threshold_bytes"
+	settingEnableAdaptiveAggregator               = "enable_adaptive_aggregator"
+)
+
+// wantNoFreezeByteLimit is the exact value ClickHouse records for
+// adaptive_aggregator_freeze_threshold_bytes under the LogQL stamp: "0", the
+// value that switches the byte limit off.
+const wantNoFreezeByteLimit = "0"
+
+// requestLogsRangeSelector is the request-log sentinel's range selector, the
+// seed's requestLogsSpan.
+var requestLogsRangeSelector = "[" + strconv.Itoa(int(requestLogsSpan/time.Minute)) + "m]"
+
+// logQLWindowQuery sums a value unwrapped from lines that each carry a
+// request id, so its window has one series per line.
+var logQLWindowQuery = `sum(sum_over_time({service_name="` + RequestLogsService + `"} | logfmt | unwrap n ` + requestLogsRangeSelector + `))`
+
 // Sentinel describes one real-ClickHouse memory-bounding differential
 // target: an HTTP request against the mounted production handlers, built to
 // reach a specific plan shape and memory-bounding mechanism the #2364
@@ -610,6 +633,30 @@ var Sentinels = []Sentinel{
 		},
 	},
 	{
+		// The adaptive aggregator on a LogQL sample window:
+		// applyHistogramAdaptiveAggregatorOff keeps it on and drops its byte
+		// limit, where every other sample window switches it off. The query
+		// has one sample per series, the shape per-thread tables hold several
+		// copies of (https://github.com/tsouza/cerberus/issues/5062). Both
+		// settings floor at 26.8, which the distinct-spill tier's server is
+		// past.
+		//
+		// The settings are the load-bearing assertion: the server remembers
+		// the group count of a statement it has run, so the measured repeats
+		// do not take the path a dashboard's moving window does.
+		Name:      "logql_window_adaptive_aggregator",
+		Mechanism: "applyHistogramAdaptiveAggregatorOff (internal/engine/query_settings_rules.go) on a LogQL plan",
+		Floor:     FloorDistinctSpill,
+		Path:      "/loki/api/v1/query",
+		Params:    func(start, end time.Time) url.Values { return url.Values{"query": {logQLWindowQuery}} },
+		Window:    sentinelWindow,
+		Step:      0,
+		RequiredQuerySettings: func(int64) map[string]string {
+			return map[string]string{settingAdaptiveAggregatorFreezeThresholdBytes: wantNoFreezeByteLimit}
+		},
+		AbsentQuerySettings: []string{settingEnableAdaptiveAggregator},
+	},
+	{
 		// query_plan_merge_filters withheld: on the releases that ship it
 		// off, the engine stamps it only on a plan whose per-row stage
 		// leaves a filter on a value computed above the scan's scope
@@ -768,6 +815,9 @@ func (s Sentinel) Request(start, end time.Time) (path string, params url.Values)
 		params.Set("start", spec.FormatPromTime(start))
 		params.Set("end", spec.FormatPromTime(end))
 		params.Set("step", formatPromStep(s.Step))
+	case s.Path == "/loki/api/v1/query":
+		// A Loki instant query evaluates at the window's end too.
+		params.Set("time", strconv.FormatInt(end.UnixNano(), 10))
 	case strings.HasPrefix(s.Path, "/loki/"):
 		// Loki's wire format: nanosecond epochs, and a step the Prom
 		// spelling of which the Loki head parses the same way.

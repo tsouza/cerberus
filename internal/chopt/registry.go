@@ -2299,15 +2299,21 @@ const (
 	// peaks at 541 MiB unstamped (755 MiB staged) and 210 MiB stamped, on
 	// three quarters of the CPU.
 	//
+	// A LogQL plan gets adaptive_aggregator_freeze_threshold_bytes=0 instead
+	// (#5062). A log line's extracted labels often name a series of its own,
+	// which per-thread tables hold several copies of, so the aggregator stays
+	// on; without the byte limit, a window of few series and many samples no
+	// longer freezes on the size of its samples.
+	//
 	// It is RESULT-EQUIVALENT: the adaptive aggregator is an execution
 	// strategy, and either path emits the same groups with the same states.
 	//
-	// MinVersion is 26.8, the first release carrying the setting; an older
-	// server rejects the name. AutoSelect is true for the reason
+	// MinVersion is 26.8, the first release carrying both settings; an older
+	// server rejects the names. AutoSelect is true for the reason
 	// FeatureExpHistogramTwoLevel gives: a peak that grows on a server upgrade
 	// is an availability regression, and the stamp is result-equivalent.
-	// Stability is Stable: the setting is a documented boolean that 26.8 ships
-	// on by default, and the stamp only turns it off.
+	// Stability is Stable: both settings are documented and 26.8 ships them
+	// on by default, and the stamp only turns one of them off.
 	//
 	// The plan-shape gate covers the whole statement because the setting
 	// applies to every subquery, and on some instant histogram reductions the
@@ -3217,7 +3223,8 @@ var registry = []Feature{
 		Stability:  Stable,
 		AutoSelect: true,
 		Doc: "stamp enable_adaptive_aggregator=0 on a plan whose sample reductions are all per-series windows or sit " +
-			"above one, so the samples aggregate per thread instead of through the adaptive aggregator's backlogs " +
+			"above one, so the samples aggregate per thread instead of through the adaptive aggregator's backlogs; a LogQL plan keeps " +
+			"the aggregator and gets adaptive_aggregator_freeze_threshold_bytes=0 instead " +
 			"(result-equivalent, server >= 26.8, measured 541 -> 210 MiB on the classic by-route quantile over rate() -- #4934)",
 	},
 	{
