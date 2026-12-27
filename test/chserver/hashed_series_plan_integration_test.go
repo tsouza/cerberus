@@ -55,7 +55,7 @@ func hashedCount(labels []string, stages string) string {
 
 // hashedSeriesPlanMemory is the memory each query may take. Where the key reads
 // each grouped label once they take up to 140 MiB; where the labels of an error
-// sample read it again, four of them pass this limit.
+// sample read it again, the three with eight labels pass this limit.
 const hashedSeriesPlanMemory = 256 << 20
 
 // The seed is hashedSeriesPlanRows lines hashedSeriesPlanStep apart: the
