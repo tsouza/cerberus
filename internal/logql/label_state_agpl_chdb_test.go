@@ -319,6 +319,11 @@ func parsedOverQueries() []string {
 		"sum(count_over_time({job=\"blank\"} | logfmt | drop b | regexp `n=(?P<b>.)` | b=\"3\" [5m]))",
 		"sum(sum_over_time({job=\"blank\"} | logfmt | label_format was=b | regexp `n=(?P<b>.)` | unwrap b [5m]))",
 		`sum by (n) (count_over_time({job="again"} | label_format n="q" | logfmt n [5m]))`,
+		// `| json` fails on a line that is no JSON object, and the reference
+		// groups no row that carries an error where it extracts it.
+		`sum by (msg) (count_over_time({job="meta"} | json | drop msg | logfmt [5m]))`,
+		`sum by (msg) (count_over_time({job="meta"} | json n | keep n | logfmt [5m]))`,
+		`sum by (msg) (count_over_time({job="meta"} | json | drop __error__, __error_details__ | drop msg | label_format msg="k" [5m]))`,
 		`sum(count_over_time({job="again"} | label_format msg="q" | json msg | msg="q" [5m]))`,
 	)
 }

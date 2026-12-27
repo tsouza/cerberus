@@ -334,7 +334,7 @@ func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define sta
 	if parsesLine(stage) {
 		out, err := lowerParserStage(stage, row, define)
 		out.synthetic = row.synthetic.each(syntheticLabel.parsed)
-		out.grouped = row.writtenBy(func(string) bool { return true })
+		out.grouped = row.parsedBy(stage)
 		return out, err
 	}
 	switch st := stage.(type) {

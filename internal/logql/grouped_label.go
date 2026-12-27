@@ -24,6 +24,11 @@ type groupedLabel struct {
 	rewritten bool
 	// formatted is set when a `| label_format` can have written the label.
 	formatted bool
+	// failed is the per-row predicate that a `| json` stage failed on the row
+	// before the last stage that can have written the label, an error the labels
+	// map does not record (#4971); nil when none can have. lastFailed is the
+	// same for the stages since, which wrote nothing where they failed.
+	failed, lastFailed chplan.Expr
 	// parsed is what the parser stages do to the label under a range
 	// aggregation's own `by (...)` ([pipelineRow.ownGrouping]).
 	parsed parsedLabel
@@ -88,12 +93,37 @@ func (r pipelineRow) hasDeletable(name string) chplan.Expr {
 	return has
 }
 
+// parsedBy is the grouped labels after the parser stage. Only the test of a
+// deletion reads whether it failed, so a statement without one does not grow.
+func (r pipelineRow) parsedBy(stage syntax.StageExpr) []groupedLabel {
+	out := r.writtenBy(func(string) bool { return true })
+	json := false
+	switch st := stage.(type) {
+	case *syntax.LineParserExpr:
+		json = st.Op == syntax.OpParserTypeJSON
+	case *syntax.JSONExpressionParserExpr:
+		json = true
+	}
+	if json {
+		for i := range out {
+			out[i].lastFailed = orExpr(out[i].lastFailed, notJSONObject(r.line))
+		}
+	}
+	return out
+}
+
 // writtenBy is the grouped labels after a stage that can write each label
 // writes holds for.
 func (r pipelineRow) writtenBy(writes func(name string) bool) []groupedLabel {
 	out := slices.Clone(r.grouped)
 	for i := range out {
-		out[i].rewritten = out[i].rewritten || out[i].deleted != nil && writes(out[i].name)
+		if !writes(out[i].name) {
+			continue
+		}
+		out[i].rewritten = out[i].rewritten || out[i].deleted != nil
+		if out[i].lastFailed != nil {
+			out[i].failed, out[i].lastFailed = orExpr(out[i].failed, out[i].lastFailed), nil
+		}
 	}
 	return out
 }
@@ -109,6 +139,12 @@ func (r pipelineRow) formattedAs(name string) []groupedLabel {
 
 // droppedGrouped is the grouped labels after a `| drop` with entries.
 func (r pipelineRow) droppedGrouped(entries []syntax.NamedLabelMatcher) []groupedLabel {
+	if slices.ContainsFunc(entries, func(e syntax.NamedLabelMatcher) bool { return e.Matcher == nil && e.Name == syntax.ErrorLabel }) {
+		r.grouped = slices.Clone(r.grouped)
+		for i := range r.grouped {
+			r.grouped[i].failed, r.grouped[i].lastFailed = nil, nil
+		}
+	}
 	return r.deletedWhere(func(name string) chplan.Expr {
 		var deleted chplan.Expr
 		for _, e := range entries {
@@ -159,12 +195,17 @@ func (r pipelineRow) hasError() chplan.Expr {
 }
 
 // deletedRewritten is the predicate that a stage deleted the grouped label
-// name, or nil when no later stage can have written it again.
+// name from a row on which no `| json` failed, or nil when no later stage can
+// have written it again.
 func (r pipelineRow) deletedRewritten(name string) chplan.Expr {
 	for _, g := range r.grouped {
-		if g.rewritten && g.name == groupedName(name) {
+		if !g.rewritten || g.name != groupedName(name) {
+			continue
+		}
+		if g.failed == nil {
 			return g.deleted
 		}
+		return andExpr(g.deleted, notExpr(g.failed))
 	}
 	return nil
 }

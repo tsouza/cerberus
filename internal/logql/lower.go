@@ -1254,6 +1254,19 @@ func unpackIsPacked(line chplan.Expr) chplan.Expr {
 	}
 }
 
+// notJSONObject is the predicate that body is no readable JSON object, on
+// which the reference's JSON parsers fail.
+func notJSONObject(body chplan.Expr) chplan.Expr {
+	// Two independent ways to not be a readable JSON object, and neither
+	// test subsumes the other: `["a"]` is valid JSON that is not an object,
+	// and `{"a":` is object-shaped but does not parse.
+	return &chplan.Binary{
+		Op:    chplan.OpOr,
+		Left:  notExpr(jsonStartsWith(body, jsonObjectPrefix)),
+		Right: notExpr(fnCall(chplan.FnIsValidJSON, body)),
+	}
+}
+
 // unpackErrorMarkers renders the `__error__` / `__error_details__` pair
 // for a payload `| unpack` cannot read, and an empty map otherwise.
 //
@@ -1271,24 +1284,6 @@ func unpackErrorMarkers(line chplan.Expr) chplan.Expr {
 		Op:    chplan.OpNe,
 		Left:  body,
 		Right: &chplan.LitString{V: ""},
-	}
-	// Two independent ways to not be a readable JSON object, and neither
-	// test subsumes the other: `["a"]` is valid JSON that is not an object,
-	// and `{"a":` is object-shaped but does not parse.
-	notObjectShaped := &chplan.FuncCall{
-		Fn:   chplan.FnNot,
-		Args: []chplan.Expr{jsonStartsWith(body, jsonObjectPrefix)},
-	}
-	doesNotParse := &chplan.FuncCall{
-		Fn: chplan.FnNot,
-		Args: []chplan.Expr{
-			&chplan.FuncCall{Fn: chplan.FnIsValidJSON, Args: []chplan.Expr{body}},
-		},
-	}
-	unreadable := &chplan.Binary{
-		Op:    chplan.OpOr,
-		Left:  notObjectShaped,
-		Right: doesNotParse,
 	}
 	markers := &chplan.FuncCall{
 		Fn: chplan.FnMap,
@@ -1309,7 +1304,7 @@ func unpackErrorMarkers(line chplan.Expr) chplan.Expr {
 	return &chplan.FuncCall{
 		Fn: chplan.FnIf,
 		Args: []chplan.Expr{
-			chplan.AllOf(nonEmpty, unreadable),
+			chplan.AllOf(nonEmpty, notJSONObject(body)),
 			markers,
 			emptyLabelMap(),
 		},
