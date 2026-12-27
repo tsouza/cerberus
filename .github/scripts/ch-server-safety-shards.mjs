@@ -88,13 +88,16 @@ const CANCELLATION_PREFIX = `${KIND_CANCELLATION}-`;
 // 256-byte values and runs two statements eight times each, about 160 s on a
 // developer host. The condition-cache tests (TestConditionCache*) repeat their
 // shapes on every ClickHouse build of their table, and with them `rest` runs
-// past the recipe's timeout.
+// past the recipe's timeout. The native-kernel quantile tests
+// (TestNativeKernelQuantile_*) run the PromQL fixture corpus down two paths on
+// each build, about three minutes on a developer host.
 export const FAMILY_SHARDS = [
   { id: 'classic-histogram', prefix: 'TestClassicBucket' },
   { id: 'classic-histogram-window', prefix: 'TestClassicWindow' },
   { id: 'condition-cache', prefix: 'TestConditionCache' },
   { id: 'distinct-spill-harm', prefix: 'TestDistinctSpill_WithheldShapesAnswer' },
   { id: 'distinct-spill-stamped', prefix: 'TestDistinctSpill_StampedShapesAnswer' },
+  { id: 'native-kernel-quantile', prefix: 'TestNativeKernelQuantile' },
 ];
 
 // cancellationImages — the images of the `cancellationBuilds` table in the

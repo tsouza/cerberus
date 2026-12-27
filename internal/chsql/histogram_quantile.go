@@ -106,6 +106,9 @@ func (e *emitter) emitHistogramQuantile(h *chplan.HistogramQuantile) error {
 
 // emitHistogramQuantileOutputs renders h with outputs as its select list.
 func (e *emitter) emitHistogramQuantileOutputs(h *chplan.HistogramQuantile, outputs []hqOutput) error {
+	if h.NativeKernel != "" {
+		return e.emitHistogramQuantileKernel(h, outputs)
+	}
 	if h.UseNativeQuantileAggregate {
 		if h.Fraction != nil {
 			return fmt.Errorf("%w: HistogramQuantile.Fraction with UseNativeQuantileAggregate", ErrUnsupported)

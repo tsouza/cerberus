@@ -23,6 +23,13 @@ func (e *emitter) emitHistogramQuantiles(q *chplan.HistogramQuantiles) error {
 	if q.Histogram == nil || len(q.Levels) == 0 {
 		return fmt.Errorf("%w: HistogramQuantiles requires a histogram and levels", ErrUnsupported)
 	}
+	if q.Histogram.NativeKernel != "" {
+		// Each level reads its own literal phi; the plan's phi is not read.
+		kernel, h := *q, *q.Histogram
+		h.PhiExpr = nil
+		kernel.Histogram = &h
+		return e.emitHistogramQuantilesKernel(&kernel)
+	}
 	prepared, h, helpers, err := e.classicLadderStages("HistogramQuantiles", q.Histogram)
 	if err != nil {
 		return err
