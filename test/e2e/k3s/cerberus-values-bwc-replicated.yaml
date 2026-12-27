@@ -82,7 +82,8 @@ replicaCount: 2
 # holds every feature the bundled server above can run: an explicit feature
 # above its floor fails boot under the default enforcing mode, so a feature
 # whose floor is newer than that image (distinct_spill, 26.9) is left out and
-# validated against its own builds in test/chserver.
+# validated against its own builds in test/chserver. The server registers no
+# native kernel, so xcerb_histogram_quantile covers a startup that falls back.
 chOptimizations: >-
   aggregation_in_order,condition_cache,ts_grid_range,ts_grid_resample,
   columnar_result_decode,ts_grid_changes,ts_grid_resets,ts_grid_deriv,
@@ -100,7 +101,7 @@ chOptimizations: >-
   canonical_map_type_cast,histogram_adaptive_aggregator_off,merge_plan_filters,
   classic_bucket_layout_two_level,
   search_drain_scalar_traces,search_drain_trace_bounds,
-  vector_join_analyzer_rewrites_off
+  vector_join_analyzer_rewrites_off,xcerb_histogram_quantile
 
 schema:
   ttl: "7d"

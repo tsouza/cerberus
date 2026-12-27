@@ -1,0 +1,21 @@
+name: Setup k3d
+description: >
+  Install the pinned k3d release binary onto PATH, checksum-verified, with a
+  retried download. The version and its SHA-256 live in
+  .github/scripts/setup-k3d.mjs.
+
+# Why a composite action: every k3d-backed e2e job needs the same binary, and
+# a download that fails must fail HERE, naming its cause, rather than later as
+# `k3d: command not found`.
+
+runs:
+  using: composite
+  steps:
+    - name: Install k3d
+      shell: bash
+      env:
+        K3D_INSTALL_DIR: ${{ runner.temp }}/k3d-bin
+      run: |
+        node "$GITHUB_WORKSPACE/.github/scripts/setup-k3d.mjs"
+        echo "$K3D_INSTALL_DIR" >> "$GITHUB_PATH"
+        "$K3D_INSTALL_DIR/k3d" version

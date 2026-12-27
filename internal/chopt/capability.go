@@ -4,7 +4,7 @@ import "slices"
 
 // Capability is the boot-time, tri-state verdict on whether the connected
 // ClickHouse server will actually accept a particular setting (or setting
-// family) cerberus wants to use. It is a REUSABLE shape: three independent
+// family) cerberus wants to use. It is a REUSABLE shape: four independent
 // registry axes each thread their OWN Capability value through Resolve on
 // their own Config field —
 //
@@ -19,21 +19,24 @@ import "slices"
 //   - the query-log union table (`system.all_query_log`), probed by
 //     chclient.ProbeQueryLogUnionCapability and carried on
 //     Config.QueryLogUnionCapability, gating
-//     Feature.RequiresQueryLogUnionCapability (query_log_union).
+//     Feature.RequiresQueryLogUnionCapability (query_log_union);
+//   - each native kernel (a WebAssembly UDF of internal/xcerb), probed by
+//     chclient.KernelCanary and carried on Config.NativeKernels, gating
+//     Feature.RequiresNativeKernel.
 //
-// All three exist because a server can be new enough — even, for
+// All four exist because a server can be new enough — even, for
 // result_cache, simply RUNNING at all, since that setting family predates
 // cerberus's own version floor — yet still REFUSE the specific setting or
 // table (a hardened profile that pins/constrains it, a readonly user, the
-// underlying cache disabled server-side, or a union table the operator never
-// configured or granted), in which case using the feature would only earn a
+// underlying cache disabled server-side, a union table the operator never
+// configured or granted, or a UDF nobody installed), in which case using the feature would only earn a
 // typed rejection at query time.
 //
 // The resolver treats "capability not Available" EXACTLY like "version too
 // old" for a feature that requires it: under auto it is a silent skip + a
 // boot WARN, under an explicit list it is FATAL (enforcing) or WARN+skip
-// (permissive) — except on the query-log union axis, whose block always
-// degrades with a WARN (Feature.RequiresQueryLogUnionCapability). Only
+// (permissive) — except on the query-log union and native kernel axes, whose
+// blocks always degrade with a WARN. Only
 // CapabilityAvailable permits a gated feature on any axis; every other state
 // (Unknown / Forbidden / Unreachable) is conservative.
 type Capability int

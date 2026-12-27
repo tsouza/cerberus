@@ -210,6 +210,18 @@ func WithDrainByteBudget(ctx context.Context, b *DrainByteBudget) context.Contex
 	return context.WithValue(ctx, drainByteBudgetKey{}, b)
 }
 
+// RenewDrainByteBudget returns ctx carrying a budget of the same ceiling as
+// from's with nothing charged to it, for a query that starts over after the
+// rows it drained were dropped. Without a budget on from, ctx is returned as
+// it is.
+func RenewDrainByteBudget(ctx, from context.Context) context.Context {
+	b := drainByteBudgetFromContext(from)
+	if b == nil {
+		return ctx
+	}
+	return WithDrainByteBudget(ctx, NewDrainByteBudget(b.limit))
+}
+
 // drainByteBudgetFromContext returns the *DrainByteBudget attached to ctx, or
 // nil when none is present or the attached one is inert. A nil result means
 // "do not charge bytes on this drain".

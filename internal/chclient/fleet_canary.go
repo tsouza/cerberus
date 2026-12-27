@@ -17,7 +17,7 @@ const (
 
 // FleetCanary is a capability canary the fleet probe runs on every server it
 // reads through a configured address. Name keys its verdict; build one with
-// TSGridCanary, ResultCacheCanary, QueryLogUnionCanary or
+// TSGridCanary, ResultCacheCanary, QueryLogUnionCanary, KernelCanary or
 // QueryWorkloadCanary.
 type FleetCanary struct {
 	Name  string

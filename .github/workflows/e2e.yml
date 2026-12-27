@@ -1053,7 +1053,7 @@ jobs:
           cache: 'npm'
           cache-dependency-path: 'test/e2e/playwright/package-lock.json'
 
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b  # v2.91.7
         if: env.RUN_SHARD == 'true'
         with:
           tool: just@1.46.0
@@ -1064,10 +1064,8 @@ jobs:
         with:
           version: v3.21.1
 
-      - name: Install k3d
+      - uses: ./.github/actions/setup-k3d
         if: env.RUN_SHARD == 'true'
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | TAG=v5.8.3 bash
 
       # Cerberus's own copy of every upstream image this job pulls lives in a
       # PRIVATE GHCR namespace, and `pullImageWithRetry` reaches for it before
@@ -1456,7 +1454,7 @@ jobs:
 
       - uses: ./.github/actions/setup-go
 
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b  # v2.91.7
         with:
           tool: just@1.46.0
       - uses: ./.github/actions/registry-login
@@ -1552,7 +1550,7 @@ jobs:
         with:
           node-version: '22'
 
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b  # v2.91.7
         with:
           tool: just@1.46.0
       # cerberus is deployed via its Helm chart in `just e2e-up` (dogfooding
@@ -1561,9 +1559,7 @@ jobs:
         with:
           version: v3.21.1
 
-      - name: Install k3d
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | TAG=v5.8.3 bash
+      - uses: ./.github/actions/setup-k3d
 
       - uses: ./.github/actions/registry-login
         with:
@@ -1715,7 +1711,7 @@ jobs:
         with:
           node-version: '22'
 
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b  # v2.91.7
         with:
           tool: just@1.46.0
       # cerberus + the bundled ClickHouse data tier are deployed via the Helm
@@ -1725,9 +1721,7 @@ jobs:
         with:
           version: v3.21.1
 
-      - name: Install k3d
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | TAG=v5.8.3 bash
+      - uses: ./.github/actions/setup-k3d
 
       - uses: ./.github/actions/registry-login
         with:
@@ -1850,7 +1844,7 @@ jobs:
         with:
           node-version: '22'
 
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b  # v2.91.7
         with:
           tool: just@1.46.0
       # cerberus + the bundled ClickHouse data tier are deployed via the Helm
@@ -1860,9 +1854,7 @@ jobs:
         with:
           version: v3.21.1
 
-      - name: Install k3d
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | TAG=v5.8.3 bash
+      - uses: ./.github/actions/setup-k3d
 
       - uses: ./.github/actions/registry-login
         with:
@@ -1955,7 +1947,7 @@ jobs:
         with:
           node-version: '22'
 
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b  # v2.91.7
         with:
           tool: just@1.46.0
       # cerberus + the bundled ClickHouse data tier are deployed via the Helm
@@ -1965,9 +1957,7 @@ jobs:
         with:
           version: v3.21.1
 
-      - name: Install k3d
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | TAG=v5.8.3 bash
+      - uses: ./.github/actions/setup-k3d
 
       - uses: ./.github/actions/registry-login
         with:
@@ -2059,7 +2049,7 @@ jobs:
         with:
           node-version: '22'
 
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b  # v2.91.7
         with:
           tool: just@1.46.0
 
@@ -2070,9 +2060,7 @@ jobs:
         with:
           version: v3.21.1
 
-      - name: Install k3d
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | TAG=v5.8.3 bash
+      - uses: ./.github/actions/setup-k3d
 
       - uses: ./.github/actions/registry-login
         with:

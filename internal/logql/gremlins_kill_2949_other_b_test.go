@@ -18,19 +18,6 @@ import (
 // The citation names the mutated statement's neighbouring `if` rather
 // than the statement itself: the mutant rewrites a bare `continue`, which
 // no substring singles out.
-//
-// NOT KILLABLE — the other two INVERT_LOOPCTRL mutants on this function,
-// on the `continue`s guarded by drop_keep.go:`if len(entries) == 0 {` and
-// drop_keep.go:`if unconditional {`, cannot be killed by any input.
-// Both of those `continue`s sit directly in a `case` body of the stage
-// TYPE SWITCH, so Go binds the mutant's `break` to the SWITCH rather than
-// to the `for`: it leaves the case, the loop body ends there anyway
-// (the switch is its last statement), and the walk proceeds to the next
-// stage exactly as `continue` would. Verified by hand-applying both
-// mutants — the keep-then-drop and empty-keep-then-drop projections come
-// out byte-identical. The matcher-loop `continue` killed below is
-// different precisely because its innermost breakable statement is the
-// inner `for _, e := range st.Matchers()`.
 
 // requireConditionalRetention asserts that the projection came out as the
 // per-row `if(<survives>, <value>, ”)` form rather than the untouched

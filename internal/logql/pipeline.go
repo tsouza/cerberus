@@ -619,25 +619,25 @@ func patternMergeLabels(row pipelineRow, src string, define stageDefine) (chplan
 		&chplan.LitNull{})
 	values := make([]chplan.Expr, len(m.names))
 	for i, end := range m.ends {
-		if end == "" {
-			// The capture ends the pattern: the rest of the line.
-			values[i] = fnCall(chplan.FnSubstring, line(), start)
-			break
+		// The rest of the line, which is what a capture that ends the
+		// pattern — the last one — takes. substring over a NULL start is
+		// NULL, an unreached capture.
+		capture := []chplan.Expr{line(), chplan.CloneExpr(start)}
+		if end != "" {
+			// at is where the capture's closing literal begins, NULL when
+			// it is absent or the capture is unreached. The capture runs
+			// from start to at, or to the end of the line without at.
+			at := fnCall(chplan.FnNullIf, fnCall(chplan.FnStringPosition, line(), &chplan.LitString{V: end}, chplan.CloneExpr(start)), &chplan.LitInt{V: 0})
+			capture = append(capture, fnCall(chplan.FnIfNull,
+				&chplan.Binary{Op: chplan.OpSub, Left: chplan.CloneExpr(at), Right: chplan.CloneExpr(start)},
+				fnCall(chplan.FnLength, line())))
+			start = &chplan.Binary{Op: chplan.OpAdd, Left: at, Right: &chplan.LitInt{V: int64(len(end))}}
 		}
-		// at is where the capture's closing literal begins, NULL when it
-		// is absent or the capture is unreached. The capture runs from
-		// start to at, or to the end of the line without at; substring
-		// over a NULL start is NULL, an unreached capture.
-		at := fnCall(chplan.FnNullIf, fnCall(chplan.FnStringPosition, line(), &chplan.LitString{V: end}, chplan.CloneExpr(start)), &chplan.LitInt{V: 0})
-		length := fnCall(chplan.FnIfNull,
-			&chplan.Binary{Op: chplan.OpSub, Left: chplan.CloneExpr(at), Right: chplan.CloneExpr(start)},
-			fnCall(chplan.FnLength, line()))
-		values[i] = fnCall(chplan.FnSubstring, line(), chplan.CloneExpr(start), length)
-		start = &chplan.Binary{Op: chplan.OpAdd, Left: at, Right: &chplan.LitInt{V: int64(len(end))}}
+		values[i] = fnCall(chplan.FnSubstring, capture...)
 	}
 	caps := &patternCaptures{prev: row.labels, values: map[string]chplan.Expr{}}
 	for i, n := range m.names {
-		if n == patternUnnamed || values[i] == nil {
+		if n == patternUnnamed {
 			continue
 		}
 		values[i] = define(fmt.Sprintf("cap%d", i), values[i])
@@ -751,7 +751,7 @@ const patternUnnamed = "_"
 func patternLabels(row pipelineRow, names []string, values []chplan.Expr) chplan.Expr {
 	var reached []chplan.Expr
 	for i, n := range names {
-		if n == patternUnnamed || values[i] == nil {
+		if n == patternUnnamed {
 			continue
 		}
 		key := fnCall(chplan.FnIf, patternNameCollides(row, n), &chplan.LitString{V: n + duplicateSuffix}, &chplan.LitString{V: n})

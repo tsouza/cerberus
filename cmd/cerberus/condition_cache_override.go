@@ -100,8 +100,8 @@ func rememberingFleetProber(probe fleetPassProber) fleetProber {
 // database, and ClickHouse rejects every statement — version() included — on
 // a session whose default database is absent (code 81, UNKNOWN_DATABASE),
 // which would mask a reachable server as a failed probe pinned to the floor.
-func liveFleetProber(cfg config.Config) fleetProber {
-	canaries := fleetCanaries(cfg.CHOptimizations, cfg.CHQueryWorkload)
+func liveFleetProber(logger *slog.Logger, cfg config.Config) fleetProber {
+	canaries := fleetCanaries(logger, cfg.CHOptimizations, cfg.CHQueryWorkload)
 	return rememberingFleetProber(func(ctx context.Context, order chclient.CanaryOrder) chclient.FleetPass {
 		return chclient.ProbeFleet(ctx, bootstrapClickHouseConfig(cfg.ClickHouse, versionProbePool), cfg.SchemaProvisioning.Cluster, order, canaries...)
 	})

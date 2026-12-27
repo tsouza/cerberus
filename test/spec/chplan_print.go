@@ -807,6 +807,9 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 		if v.UseNativeQuantileAggregate {
 			b.WriteString(" useNativeQuantileAggregate")
 		}
+		if v.NativeKernel != "" {
+			fmt.Fprintf(b, " nativeKernel=%s", v.NativeKernel)
+		}
 		b.WriteString("\n")
 		printChild(b, visited, v.Input, depth+1)
 	case *chplan.HistogramQuantileNative:

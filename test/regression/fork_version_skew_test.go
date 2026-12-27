@@ -49,9 +49,9 @@ var prometheusForkReplace = regexp.MustCompile(
 //
 // Every restatement of the reference Prometheus image outside the
 // compatibility lane — the migration tiers' stacks and the histogram bench —
-// must name the compatibility image byte-for-byte, and test/oracle's own
-// go.mod must replace the parser with the same fork tag the root module
-// does, so the one pin covers every place a PromQL reference runs.
+// must name the compatibility image byte-for-byte, and the go.mod of
+// test/oracle and of test/xcerb must replace the parser with the same fork tag
+// the root module does, so the one pin covers every place a PromQL reference runs.
 //
 // Granularity: loki is checked at MAJOR.MINOR — the grain at which the
 // query-language grammar and evaluation semantics that parity rests on
@@ -235,28 +235,29 @@ func TestForkVersionSkew(t *testing.T) {
 		}
 	})
 
-	t.Run("oracle-module", func(t *testing.T) {
-		t.Parallel()
-		// test/oracle is a module of its own, so it carries its own require
-		// and replace for the parser; both must be the root module's.
-		oracleMod, err := os.ReadFile("../../test/oracle/go.mod")
-		if err != nil {
-			t.Fatalf("read test/oracle/go.mod: %v", err)
-		}
-		const mod = "github.com/prometheus/prometheus"
-		if root, oracle := requireVersion(t, goMod, mod), requireVersion(t, oracleMod, mod); root != oracle {
-			t.Fatalf("test/oracle/go.mod requires %s %s, the root go.mod %s. Align the two.", mod, oracle, root)
-		}
-		root, oracle := prometheusForkReplace.FindSubmatch(goMod), prometheusForkReplace.FindSubmatch(oracleMod)
-		if root == nil || oracle == nil {
-			t.Fatalf("a prometheus fork replace matching %s is missing (root: %v, test/oracle: %v)",
-				prometheusForkReplace, root != nil, oracle != nil)
-		}
-		if string(root[1]) != string(oracle[1]) {
-			t.Fatalf("test/oracle/go.mod replaces %s with the fork tag %s-cerberus-parser, the root "+
-				"go.mod with %s-cerberus-parser. Align the two.", mod, oracle[1], root[1])
-		}
-	})
+	// Each nested module carries its own require and replace for the parser;
+	// both must be the root module's.
+	for _, nested := range []string{"test/oracle/go.mod", "test/xcerb/go.mod"} {
+		t.Run(nested, func(t *testing.T) {
+			t.Parallel()
+			nestedMod, err := os.ReadFile("../../" + nested)
+			if err != nil {
+				t.Fatalf("read %s: %v", nested, err)
+			}
+			const mod = "github.com/prometheus/prometheus"
+			if root, own := requireVersion(t, goMod, mod), requireVersion(t, nestedMod, mod); root != own {
+				t.Fatalf("%s requires %s %s, the root go.mod %s. Align the two.", nested, mod, own, root)
+			}
+			root, own := prometheusForkReplace.Find(goMod), prometheusForkReplace.Find(nestedMod)
+			if root == nil || own == nil {
+				t.Fatalf("a prometheus fork replace matching %s is missing (root: %v, %s: %v)",
+					prometheusForkReplace, root != nil, nested, own != nil)
+			}
+			if string(root) != string(own) {
+				t.Fatalf("%s says %q, the root go.mod %q. Align the two.", nested, own, root)
+			}
+		})
+	}
 
 	t.Run("migration-tier1", func(t *testing.T) {
 		t.Parallel()

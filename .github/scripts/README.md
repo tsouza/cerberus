@@ -194,7 +194,8 @@ not two:
 
 The same module is the policy for every other network fetch CI performs: the
 Go module proxy (`go-module-fetch.mjs`, `go-mod-tidy-check.mjs`), the GitHub
-REST API (`lib/gh-api.mjs`) and the artifact store (`gh-run-download.mjs`).
+REST API (`lib/gh-api.mjs`), the artifact store (`gh-run-download.mjs`) and the
+k3d release binary (`setup-k3d.mjs`).
 `transientHttpStatuses` (502, 503, 504) and `isTransientHttpStatus()` are the
 HTTP half of the transport class, also recognised in the GitHub CLI's
 `HTTP 503: …` output. `retryCommand({ argv, backoffStepSeconds,
@@ -1732,6 +1733,31 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
     to the job summary).
   - Exit: `0` whether or not entries need classification; `1` when the
     catalogue is missing, holds no shard, or a shard is malformed.
+- **`rust-module.mjs`** — `just rust-build` and `rust.yml`'s `rust` job
+  (`just rust-build-check`). Builds the xcerb WebAssembly module from `rust/`
+  with a fresh cargo home and target directory, no cargo or rustc variable of
+  the caller's, and remapped paths, so the bytes depend on the source, the
+  pinned toolchain and the lockfile only. Writes `internal/xcerb/xcerb.wasm`
+  and its `.sha256` manifest, or fails when the committed ones differ.
+  - Env: `MODE` (`write`, the default, or `check`), `REPO_ROOT` (optional).
+  - Exit: `0` when written or matching; `1` otherwise.
+  - Tests: `rust-module.test.mjs` (run in `ci.yml`).
+- **`rust-discipline.mjs`** — `just rust-lint`. The rules for `rust/` that
+  neither rustc nor clippy enforces: every crate opts in to the workspace
+  lints, every crate root and fuzz target but `xcerb-abi`'s forbids `unsafe`
+  code, and no test is `#[ignore]`d.
+- **`rust-coverage.mjs`** — `just rust-test`. Runs the tests of each crate the
+  workspace's `default-members` name under `cargo llvm-cov nextest`, one crate
+  at a time, and holds each to a floor of 100% of its lines. Coverage merged
+  over the crates' test binaries loses lines of the crates they share.
+  - Env: `REPO_ROOT` (optional).
+  - Exit: `0` when every crate's tests pass and cover its lines; `1` with one
+    `::error::` per crate that falls short, or when it finds no crate.
+  - Tests: `rust-coverage.test.mjs` (run in `ci.yml`).
+  - Env: `REPO_ROOT` (optional).
+  - Exit: `0` when clean; `1` with one `::error::` per violation, or when it
+    finds no crate.
+  - Tests: `rust-discipline.test.mjs` (run in `ci.yml`).
 - **`repo-hygiene.mjs`** — `ci.yml`, the `forbid-skip` job's committed-artefact
   gate. Every other gate asks whether the tree COMPILES and PASSES; none asks
   what it CONTAINS, so a build artefact that is `git add`-ed by accident
@@ -1742,7 +1768,9 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
   byte inside the same leading window git itself sniffs when it classifies a
   blob as binary — and never by extension, since a Go binary built from
   `./cmd/<name>` carries none. Submodule gitlinks and symlinks are skipped
-  (neither stores content in this repository). `root-allowlist` holds the
+  (neither stores content in this repository). Two kinds of binary belong in
+  the tree: the module `rust-module.mjs` rebuilds and compares, and the seeds
+  under `rust/fuzz/corpus/` that are not executables. `root-allowlist` holds the
   repository root to `ROOT_ALLOWLIST`, an exhaustive list rather than a
   pattern: dotfiles are enumerated too, so a stray `.perf-profile` is caught
   exactly like a stray `perf-profile`. The comparison runs in BOTH directions
@@ -2567,7 +2595,8 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
   `go-module-fetch.mjs`'s `runWithRetry`: tidy resolves `all`, tests of
   dependencies included, which the warm step does not fetch, so a transient
   module-proxy fault is retried; any other failure stops on the first attempt.
-  - Env: `MODULES` (optional; default `. test/oracle`).
+  - Env: `MODULES` (optional; default `. test/oracle`; `rust.yml`
+    passes `test/xcerb`).
   - Exit: `0` when tidy changed nothing; `1` with the diff otherwise.
   - Tests: `go-mod-tidy-check.test.mjs` (run in `ci.yml`, with a stub `go` and
     a scripted one for the retry).
@@ -2585,6 +2614,23 @@ derivation agrees with `lane-closure.mjs`'s own logic and never over-matches.
   - Env: `GH_DOWNLOAD_BACKOFF_STEP_SECONDS` (optional; default `10`).
   - Exit: `gh run download`'s status; `1` when `--dir` is missing or exists.
   - Tests: `gh-run-download.test.mjs` (run in `ci.yml`).
+- **`setup-k3d.mjs`** — the `./.github/actions/setup-k3d` composite every
+  k3d-backed `e2e.yml` job installs k3d through. Downloads the pinned release
+  binary with curl under `lib/registry.mjs`'s `retryCommand`: a 502/503/504 or a
+  transport fault is retried with a linear backoff, any other HTTP answer fails
+  on the first attempt. The bytes are compared with the pinned SHA-256 before
+  they are installed, and a mismatch is never retried. `k3dVersion` and
+  `k3dSha256` in this file are the only k3d pin; take the checksum for a bump
+  from the release's `checksums.txt`.
+  - Env: `K3D_INSTALL_DIR` (required).
+  - Exit: `0` with a verified `$K3D_INSTALL_DIR/k3d`; `1` with an `::error::`
+    naming the cause and nothing installed.
+  - Tests: `setup-k3d.test.mjs` (run in `ci.yml`, real curl against a local
+    server).
+- **`piped-download.test.mjs`** — run in `ci.yml`. Fails when a workflow,
+  composite action, just recipe, `lefthook.yml`, shell script or Dockerfile
+  feeds a `curl` / `wget` download straight into a shell. Download to a file,
+  verify it, then run it.
 - **`release-version-gate.mjs`** — `release.yml`, the `gate` job (app side).
   The publish-on-merge pipeline ships when a validated `release/*` PR is MERGED
   to main (not on a raw pushed tag — that trigger is retired). On the resulting

@@ -61,7 +61,7 @@ const familyB = `${family.prefix}_B`;
 // One test of every other family, so the fixture package leaves no family of
 // FAMILY_SHARDS without a test.
 const otherFamilyTests = otherFamilies.map((f) => `${f.prefix}_A`);
-const tests = [familyA, familyB, ...otherFamilyTests, 'TestConditionCache_X', CANCELLATION_TEST];
+const tests = [familyA, familyB, ...otherFamilyTests, 'TestUngrouped_X', CANCELLATION_TEST];
 const floor = 'clickhouse/clickhouse-server:25.3.14.14-alpine';
 const pinned = [floor, a, b];
 const pkg = {
@@ -175,7 +175,7 @@ test('a family whose tests name no image is an error, never a shard that pulls n
 
 test('a family no test belongs to is an error, never an empty shard', () => {
   assert.throws(
-    () => selection(SHARD_REST, { ...pkg, tests: ['TestConditionCache_X', CANCELLATION_TEST] }),
+    () => selection(SHARD_REST, { ...pkg, tests: ['TestUngrouped_X', CANCELLATION_TEST] }),
     /FAMILY_SHARDS is stale/,
   );
 });
@@ -210,7 +210,7 @@ test('rest skips exactly the sharded builds and families and owns every other to
     exactNamePattern(`${CANCELLATION_TEST}/${b}`),
     ...FAMILY_SHARDS.map(familyPattern),
   ]);
-  assert.deepEqual(sel.expect, ['TestConditionCache_X', CANCELLATION_TEST]);
+  assert.deepEqual(sel.expect, ['TestUngrouped_X', CANCELLATION_TEST]);
   assert.deepEqual(shardImages(sel, pinned), [floor, a]);
 });
 
@@ -225,7 +225,7 @@ test('an unknown shard, an unpinned build, or a renamed cancellation test is an 
   assert.throws(() => shardImages(selection(cancellationShardId(a), pkg), [b]), /not among the pinned images/);
   assert.throws(() => shardImages(selection(SHARD_REST, pkg), [a, b]), /not among the pinned images/);
   assert.throws(
-    () => selection(SHARD_REST, { ...pkg, tests: [familyA, ...otherFamilyTests, 'TestConditionCache_X'] }),
+    () => selection(SHARD_REST, { ...pkg, tests: [familyA, ...otherFamilyTests, 'TestUngrouped_X'] }),
     /shard table is stale/,
   );
 });
