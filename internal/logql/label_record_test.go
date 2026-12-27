@@ -17,6 +17,7 @@ func TestLabelRecordCostsNothingElsewhere(t *testing.T) {
 	for query, want := range map[string]struct{ recorded, matched bool }{
 		"{job=\"api\"} | logfmt | logfmt":                          {},
 		"{job=\"api\"} | logfmt | drop msg":                        {},
+		"{job=\"api\"} | logfmt | logfmt | drop msg":               {},
 		"{job=\"api\"} | logfmt | drop msg | logfmt msg":           {},
 		"{job=\"api\"} | logfmt | drop __error__ | logfmt":         {},
 		"{job=\"api\"} | regexp `(?P<msg>a)` | logfmt":             {},
