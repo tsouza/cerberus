@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -74,9 +75,14 @@ const nativeLadderName = "ladder_exp_hist"
 // nativeLadderHistograms are native histograms at coarse and fine scales
 // whose positive and negative ladders span the same magnitudes either side of
 // 1, from 2^-nativeLadderOctaves to 2^nativeLadderOctaves. The first and the
-// last bucket of each ladder are empty.
+// last bucket of each ladder are empty, except in one more series, "filled",
+// at nativeLadderFilledScale.
 func nativeLadderHistograms() []trimHistogram {
-	const nativeLadderOctaves = 4
+	const (
+		nativeLadderOctaves     = 4
+		nativeLadderFilledScale = 1
+		nativeLadderEndCount    = 9
+	)
 	var out []trimHistogram
 	for _, scale := range []int32{-1, 0, 1, 2, 3, 5} {
 		half := int32(math.Ldexp(nativeLadderOctaves, int(scale)))
@@ -92,6 +98,15 @@ func nativeLadderHistograms() []trimHistogram {
 			h.Count += h.PositiveBuckets[i] + h.NegativeBuckets[i]
 		}
 		out = append(out, trimHistogram{nativeLadderName, fmt.Sprintf("scale%d", scale), h})
+		if scale == nativeLadderFilledScale {
+			filled := h
+			filled.PositiveBuckets, filled.NegativeBuckets = slices.Clone(h.PositiveBuckets), slices.Clone(h.NegativeBuckets)
+			for _, ladder := range [][]float64{filled.PositiveBuckets, filled.NegativeBuckets} {
+				ladder[0], ladder[len(ladder)-1] = nativeLadderEndCount, nativeLadderEndCount
+				filled.Count += 2 * nativeLadderEndCount
+			}
+			out = append(out, trimHistogram{nativeLadderName, "filled", filled})
+		}
 	}
 	return out
 }
@@ -122,6 +137,9 @@ func TestNativeHistogramLadderEdges_ExactReference_ChDB(t *testing.T) {
 		{-0.7071067811865475, 0.3},
 		{math.Inf(-1), -0.3},
 		{-16, 16},
+		// Inside the first and the last bucket of each ladder.
+		{-0.07, 0.07},
+		{-15, 15},
 		{math.Inf(-1), math.Inf(1)},
 	} {
 		literal := [2]string{ladderBound(bounds[0]), ladderBound(bounds[1])}

@@ -516,9 +516,9 @@ func (r *hqNativeReduction) keep(alias string, value Frag) hqNativeStaged {
 // stamps group_by_two_level_threshold_bytes), and the interpolation is a few
 // hundred functions whose cost is one execution per block, not the rows in it.
 // A sort answers in whole blocks, and that same lift computes the
-// interpolation above it. It holds no more than the rows' few scalars.
-// ClickHouse may drop it where the query sorts the result again; it is not
-// relied on to.
+// interpolation above it. It holds no more than the rows' few scalars: where
+// the query sorts or aggregates the result again ClickHouse drops it from some
+// plans and runs it in others.
 func (s *hqNativeStages) reduce(r hqNativeReduction) {
 	rows := NewQuery().Select(As(Call("arrayJoin", Array(Tuple(r.values...))), hqNativeRowAlias)).From(s.from)
 	q := NewQuery().From(Subquery(rows))

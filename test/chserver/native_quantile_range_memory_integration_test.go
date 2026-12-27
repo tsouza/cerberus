@@ -82,13 +82,13 @@ var nativeQuantileRangeShapes = []struct {
 	{"fraction", "histogram_fraction(0.1, 2, " + nativeQuantileRangeMetric + ")", 1, 0, 1},
 }
 
-// TestNativeQuantileRange_PeakBelowTheSort serves range quantiles and a fraction
-// over many wide native histograms through the production handler, under the memory cap
-// a query is given by default, and requires the answer. It then runs each
-// dispatched statement again with nothing lifted above the series-order sort:
-// the served statement must peak at no more than nativeQuantileRangeMaxRatio
-// times that, and its plan must sort no bucket array, so the sort carries the
-// answer's rows and not the histograms.
+// TestNativeQuantileRange_PeakBelowTheSort serves range quantiles and a
+// fraction over many wide native histograms through the production handler,
+// under the memory cap a query is given by default, and requires the answer.
+// It then runs each dispatched statement again with nothing lifted above the
+// series-order sort: the served statement must peak at no more than
+// nativeQuantileRangeMaxRatio times that, and its plan must sort no bucket
+// array, so the sort carries the answer's rows and not the histograms.
 func TestNativeQuantileRange_PeakBelowTheSort(t *testing.T) {
 	for _, image := range nativeQuantileRangeBuilds {
 		t.Run(image, func(t *testing.T) {

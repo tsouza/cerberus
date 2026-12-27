@@ -692,8 +692,8 @@ func fractionCountsArray(s schema.Metrics, v chplan.Expr) chplan.Expr {
 }
 
 // Columns [histogramFractionRangeExpr]'s stage publishes: the bounds a step
-// computes, and what takes the place of the bucket arrays. The window columns hold one element per bound of
-// [lower, upper].
+// computes, and what takes the place of the bucket arrays. The window columns
+// hold one element per bound of [lower, upper].
 const (
 	fractionLowerAlias         = "_cerb_hf_lower"
 	fractionUpperAlias         = "_cerb_hf_upper"
@@ -714,8 +714,10 @@ const fractionReadWindow = 3
 // expression reads.
 type histogramValueStage func(chplan.Node) chplan.Node
 
-// histogramFractionRangeExpr is histogram_fraction over the step grid: the
-// value expression, and the stage the grid's rows go through before it.
+// histogramFractionRangeExpr is histogram_fraction of a native selector over
+// the step grid: the value expression, and the stage the grid's rows go
+// through before it. A fraction of any other native argument reads its bucket
+// arrays in the value expression itself ([histogramValueExpr]).
 //
 // A range answer is sorted by label set and step, and ClickHouse computes a
 // projected expression the sort does not read after that sort, carrying the
