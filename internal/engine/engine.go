@@ -332,12 +332,13 @@ type QuerySettingsProbe struct {
 // routeAQuerySettings, the function execContext itself calls — so a stamp
 // the route-A seam carries is by construction what the probe (and the spec
 // goldens' -- settings -- sections) report. Callers supply the optimized
-// plan, resolved rules, statement memory cap, and the SchemaStrategies the
+// plan, the query language it was lowered from (Lang.Name), resolved rules,
+// statement memory cap, and the SchemaStrategies the
 // plan's signal renders under (the zero value: the tables cerberus
 // provisions); a fixed rules.Now makes result-cache eligibility reproducible
 // in diagnostics and tests.
-func ProbeQuerySettings(plan chplan.Node, rules SettingsRules, memCap int64, strategies chsql.SchemaStrategies) QuerySettingsProbe {
-	ctx := routeAQuerySettings(chsql.WithSchemaStrategies(context.Background(), strategies), plan, memCap, rules)
+func ProbeQuerySettings(plan chplan.Node, language string, rules SettingsRules, memCap int64, strategies chsql.SchemaStrategies) QuerySettingsProbe {
+	ctx := routeAQuerySettings(chsql.WithSchemaStrategies(context.Background(), strategies), plan, language, memCap, rules)
 	return QuerySettingsProbe{
 		Settings:    chclient.QuerySettingsFromContext(ctx),
 		EnabledOpts: rules.enabledOpts(),
@@ -351,8 +352,9 @@ func ProbeQuerySettings(plan chplan.Node, rules SettingsRules, memCap int64, str
 // composition, called by execContext (the dispatch) and ProbeQuerySettings
 // (the diagnostics / spec-golden read-out), so a stamp added to one cannot
 // silently drop out of the other.
-func routeAQuerySettings(ctx context.Context, plan chplan.Node, memCap int64, rules SettingsRules) context.Context {
+func routeAQuerySettings(ctx context.Context, plan chplan.Node, language string, memCap int64, rules SettingsRules) context.Context {
 	f := inspectPlanShape(plan, rules.Traces.TraceIDColumn)
+	f.planLanguage = language
 	if f.tsGridNative {
 		ctx = chclient.WithTSGridSetting(ctx)
 	}
@@ -394,7 +396,7 @@ func (e *Engine) execContext(ctx context.Context, plan chplan.Node, language str
 	// statement's own memory cap. The plan-shape-gated part is shared
 	// verbatim with route B's seam (routeBExecCtx) so the two can never
 	// drift — see applySharedQuerySettings' own doc.
-	ctx = routeAQuerySettings(ctx, plan, e.queryMemoryCap(), e.settings())
+	ctx = routeAQuerySettings(ctx, plan, language, e.queryMemoryCap(), e.settings())
 	// Issue #2789: tag this route-A dispatch for actuals capture — see
 	// applyActualsCapture's own doc. No-op (ctx unchanged) whenever Actuals
 	// is nil or decision carries no ShapeID (either because Actuals was nil
@@ -502,7 +504,8 @@ func applySharedQuerySettings(ctx context.Context, f planShapeFacts, memCap int6
 	// Per-series sample-window plans only (no other sample reduction beside
 	// the window), on ClickHouse 26.8+ where the setting exists: keep the
 	// window's samples out of the adaptive aggregator's backlogs (cerberus
-	// issues #3986 and #4934).
+	// issues #3986 and #4934). A LogQL window keeps the aggregator and loses
+	// only its byte limit (#5062).
 	ctx = applyHistogramAdaptiveAggregatorOff(ctx, f, rules.HistogramAdaptiveAggregatorOff)
 	// Plans that call a native kernel only: the rows and the fuel one call
 	// of the kernel gets, which keep it inside its sandbox.
@@ -2307,7 +2310,9 @@ func routeBExecCtx(
 	// cache, aggregation-in-order): route B carried none of them before
 	// cerberus issue #3184, while observeRoutedQuery recorded enabledOpts()
 	// for its corpus row regardless.
-	ctx = applySharedQuerySettings(ctx, inspectPlanShape(plan, rules.Traces.TraceIDColumn), shardMemCap, rules)
+	f := inspectPlanShape(plan, rules.Traces.TraceIDColumn)
+	f.planLanguage = langName
+	ctx = applySharedQuerySettings(ctx, f, shardMemCap, rules)
 	if decisionHasTSGridNative(decision) {
 		ctx = chclient.WithTSGridSetting(ctx)
 	}

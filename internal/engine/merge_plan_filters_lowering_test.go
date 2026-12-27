@@ -11,6 +11,7 @@ import (
 	"github.com/tsouza/cerberus/internal/logql"
 	"github.com/tsouza/cerberus/internal/optimizer"
 	"github.com/tsouza/cerberus/internal/schema"
+	"github.com/tsouza/cerberus/internal/telemetry"
 )
 
 // mergePlanFiltersStamp is the query_plan_merge_filters value the dispatch
@@ -34,7 +35,7 @@ func mergePlanFiltersStamp(t *testing.T, q string, whereOrder bool) any {
 		Traces:           schema.DefaultOTelTraces(),
 		Logs:             schema.DefaultOTelLogs(),
 	}
-	return engine.SharedQuerySettingsForTest(rules, dr.Plan)[chopt.SettingQueryPlanMergeFilters]
+	return engine.SharedQuerySettingsForTest(rules, dr.Plan, telemetry.QLLogQL)[chopt.SettingQueryPlanMergeFilters]
 }
 
 // TestMergePlanFiltersStampWithholdsLevelFiltersUnderEitherWhereOrder: a

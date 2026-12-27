@@ -539,6 +539,43 @@ FROM numbers(%d)`,
 	), nil
 }
 
+// --- LogQL window seed: one line per series ------------------------------
+
+// RequestLogsService is the service the request-log seed lays its lines
+// under, and the stream selector its sentinel reads.
+const RequestLogsService = "cerberus-smoke-requests"
+
+// requestLogsSpan is how far before the query window's end the request-log
+// seed starts, the sentinel's range selector (requestLogsRangeSelector).
+const requestLogsSpan = 5 * time.Minute
+
+// SeedRequestLogs seeds lines log lines of RequestLogsService into otel_logs
+// (created by ddl.Apply against ddl.Logs), spread evenly over the
+// requestLogsSpan before end. Each line's logfmt body carries a request_id of
+// its own, so the labels logfmt extracts name a series with one sample.
+//
+// Returns the row count seeded.
+func SeedRequestLogs(ctx context.Context, conn driver.Conn, lines int, end time.Time) (rows int64, err error) {
+	if lines <= 0 {
+		return 0, fmt.Errorf("seed request logs: lines must be positive, got %d", lines)
+	}
+	insert := fmt.Sprintf(
+		`
+INSERT INTO otel_logs (Timestamp, ServiceName, Body, ResourceAttributes)
+SELECT
+    toDateTime64(%d, 9) - toIntervalNanosecond(number * %d) AS Timestamp,
+    '%s' AS ServiceName,
+    concat('request_id=req-', leftPad(toString(number), 32, '0'), ' n=', toString(number %% 100)) AS Body,
+    map('service.name', '%s') AS ResourceAttributes
+FROM numbers(%d)`,
+		end.Unix(), max(int64(requestLogsSpan)/int64(lines), 1), RequestLogsService, RequestLogsService, lines,
+	)
+	if err := conn.Exec(ctx, insert); err != nil {
+		return 0, fmt.Errorf("seed request logs: %w\n%s", err, insert)
+	}
+	return int64(lines), nil
+}
+
 // --- small local helpers (kept out of internal/chsql: these build
 //     test-fixture SQL, never production plan SQL — see the "bare SQL is
 //     acceptable here" convention scale_wall_pin_chdb_test.go's yardstickSQL

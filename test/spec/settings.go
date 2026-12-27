@@ -22,11 +22,12 @@ const (
 
 // FormatQuerySettings snapshots eligibility with every optional plan-dependent
 // rule enabled. This is a deterministic capability profile, not a claim that a
-// deployed server supports every setting. These settings are recorded; the
+// deployed server supports every setting. It names no query language, which
+// only the adaptive-aggregator rule reads, and that rule is off here. These settings are recorded; the
 // round-trip runner and the perf profiler execute only the enable_analyzer
 // stamp from them, through [LegacyAnalyzerClause].
 func FormatQuerySettings(plan chplan.Node) string {
-	probe := engine.ProbeQuerySettings(plan, engine.SettingsRules{
+	probe := engine.ProbeQuerySettings(plan, "", engine.SettingsRules{
 		OptimizeAggregationInOrder:  true,
 		ConditionCache:              true,
 		TraceIDBitmapFilter:         true,

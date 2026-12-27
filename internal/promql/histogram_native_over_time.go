@@ -131,7 +131,6 @@ func lowerExpHistogramOverTimeRange(shape histogramAggShape, s schema.Metrics, c
 		fold,
 		shape.windowFn,
 		winIn,
-		expHistogramValuedWindowScalars(fold, s),
 		s,
 	)
 	return aggregatedHistogramProjection(perSeries, anchor, s)

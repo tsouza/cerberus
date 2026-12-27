@@ -10,6 +10,7 @@ import (
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/chsql"
 	"github.com/tsouza/cerberus/internal/schema"
+	"github.com/tsouza/cerberus/internal/telemetry"
 )
 
 // settingOptimizeAggregationInOrder is the ClickHouse setting that lets the
@@ -238,9 +239,10 @@ type SettingsRules struct {
 	// sample windows or sit above one (see
 	// applyHistogramAdaptiveAggregatorOff), so the windows' samples
 	// aggregate per thread instead of through the adaptive aggregator's
-	// backlogs. Driven by the
+	// backlogs; a LogQL plan gets adaptive_aggregator_freeze_threshold_bytes=0
+	// instead. Driven by the
 	// histogram_adaptive_aggregator_off registry feature, which only resolves
-	// in on server >= 26.8, the first release carrying the setting; below that
+	// in on server >= 26.8, the first release carrying either setting; below that
 	// this flag is false and nothing is stamped.
 	HistogramAdaptiveAggregatorOff bool
 
@@ -1105,8 +1107,27 @@ const settingEnableAdaptiveAggregator = "enable_adaptive_aggregator"
 // table without freezing it into backlogs.
 const histogramAdaptiveAggregatorDisabled = 0
 
-// applyHistogramAdaptiveAggregatorOff stamps enable_adaptive_aggregator=0 on
-// a plan whose every sample reduction is a sample window or sits above one:
+// settingAdaptiveAggregatorFreezeThresholdBytes is the ClickHouse 26.8+
+// setting that freezes a thread's local hash table once its state passes that
+// many bytes, 4 MiB by default, however few keys it holds.
+//
+// perf-sentinel: memory-bounding — a LogQL window's few series reach the byte
+// limit through their sample arrays, and every later series' rows are then
+// staged with their labels until the merge. See
+// applyHistogramAdaptiveAggregatorOff for the measurement.
+const settingAdaptiveAggregatorFreezeThresholdBytes = "adaptive_aggregator_freeze_threshold_bytes"
+
+// adaptiveAggregatorNoByteLimit is the value of
+// settingAdaptiveAggregatorFreezeThresholdBytes that switches the byte limit
+// off: a table then freezes on its key count alone
+// (adaptive_aggregator_freeze_threshold, 16384 by default).
+const adaptiveAggregatorNoByteLimit = 0
+
+// applyHistogramAdaptiveAggregatorOff bounds what ClickHouse 26.8's adaptive
+// aggregator costs a per-series sample window: enable_adaptive_aggregator=0
+// on a PromQL or TraceQL plan, and
+// adaptive_aggregator_freeze_threshold_bytes=0 on a LogQL one, which keeps
+// the aggregator (see below). It stamps a plan whose every sample reduction is a sample window or sits above one:
 // the plan carries a sample window (planShapeFacts.sampleWindow, the nodes
 // sampleWindowNode matches) and no sample reduction without a window beneath
 // it (planShapeFacts.foreignSampleReduction). It applies only when the
@@ -1129,6 +1150,32 @@ const histogramAdaptiveAggregatorDisabled = 0
 // The instant row reads a synthetic counter of 200,000 series, and the last
 // row is the median of 7 warm runs. A shape whose series fit the
 // frozen tables stages nothing and costs the same either way.
+//
+// # LogQL
+//
+// A LogQL window's series are the labels a parser extracts from each line, so
+// a query over request ids or durations has about one sample per series.
+// Per-thread tables then hold every series, and the merge builds a second
+// copy of each, which the adaptive aggregator avoids. A window with few series
+// and many samples freezes only on the byte limit, through its sample arrays,
+// so without that limit it stages nothing. Measured on ClickHouse 26.8.48.11
+// over 1M lines, `sum(...)` over an instant 5m window, 6 threads, median of 5
+// runs with no hash-table statistics and exact accounting
+// (max_untracked_memory=0), peak in MiB:
+//
+//	shape                      samples per series   default   aggregator off   no byte limit
+//	sum_over_time, unwrap                       1       388              544             399
+//	rate                                        1       308              603             318
+//	sum_over_time, unwrap                       4       350              262             361
+//	sum_over_time, unwrap                      10       296              180             180
+//	sum_over_time, unwrap                    1000       234              102             101
+//	rate                                     1000       181               77              68
+//
+// Between two and about fifteen samples per series, with more series than a
+// table freezes at, switching the aggregator off would peak lower still. The
+// query language decides, because the plan does not carry the number of
+// samples per series and PromQL's scrape interval makes one sample per series
+// the exception there.
 //
 // A cross-series merge above the window keeps the stamp, and at the guards'
 // admitted ceilings it costs nothing. Measured on 26.8.36.3 at the 1 GiB
@@ -1165,6 +1212,9 @@ const histogramAdaptiveAggregatorDisabled = 0
 func applyHistogramAdaptiveAggregatorOff(ctx context.Context, f planShapeFacts, enabled bool) context.Context {
 	if !enabled || !f.sampleWindow || f.foreignSampleReduction {
 		return ctx
+	}
+	if f.planLanguage == telemetry.QLLogQL {
+		return chclient.WithQuerySetting(ctx, settingAdaptiveAggregatorFreezeThresholdBytes, adaptiveAggregatorNoByteLimit)
 	}
 	return chclient.WithQuerySetting(ctx, settingEnableAdaptiveAggregator, histogramAdaptiveAggregatorDisabled)
 }

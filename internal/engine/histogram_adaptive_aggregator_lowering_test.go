@@ -12,8 +12,11 @@ import (
 	"github.com/tsouza/cerberus/internal/choptwire"
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/engine"
+	"github.com/tsouza/cerberus/internal/logql"
+	"github.com/tsouza/cerberus/internal/optimizer"
 	"github.com/tsouza/cerberus/internal/promql"
 	"github.com/tsouza/cerberus/internal/schema"
+	"github.com/tsouza/cerberus/internal/telemetry"
 )
 
 const (
@@ -21,6 +24,11 @@ const (
 	// adaptiveAggregatorOff is the literal value the #3986 measurement
 	// validated, written out so a rule that stamped 1 (a no-op) would fail.
 	adaptiveAggregatorOff = 0
+
+	settingFreezeThresholdBytes = "adaptive_aggregator_freeze_threshold_bytes"
+	// noFreezeByteLimit is the literal value the #5062 measurement
+	// validated: any other one keeps a byte limit.
+	noFreezeByteLimit = 0
 
 	adaptiveExpMetric     = "svc_http_request_duration_seconds_native_exp_hist"
 	adaptiveClassicMetric = "svc_http_request_duration_seconds_bucket"
@@ -116,7 +124,7 @@ func TestHistogramAdaptiveAggregatorOff_RealLowerings(t *testing.T) {
 				mode = "range"
 			}
 			t.Run(tc.name+"/"+mode, func(t *testing.T) {
-				got := engine.SharedQuerySettingsForTest(rules, lowerPromQLWith(t, lowerers, tc.query, rangeQuery))[settingAdaptiveAggregator]
+				got := engine.SharedQuerySettingsForTest(rules, lowerPromQLWith(t, lowerers, tc.query, rangeQuery), telemetry.QLPromQL)[settingAdaptiveAggregator]
 				stamped := strings.Contains(tc.stamped, mode)
 				if stamped && got != adaptiveAggregatorOff {
 					t.Errorf("%s = %v; want %v", settingAdaptiveAggregator, got, adaptiveAggregatorOff)
@@ -135,7 +143,54 @@ func TestHistogramAdaptiveAggregatorOff_RealLowerings(t *testing.T) {
 func TestHistogramAdaptiveAggregatorOff_RealLoweringBelow268StampsNothing(t *testing.T) {
 	lowerers, rules := adaptiveDispatch(t, adaptiveServer266)
 	q := `histogram_quantile(0.95, sum by (http_route) (rate(` + adaptiveExpMetric + `[5m])))`
-	if got := engine.SharedQuerySettingsForTest(rules, lowerPromQLWith(t, lowerers, q, false))[settingAdaptiveAggregator]; got != nil {
+	if got := engine.SharedQuerySettingsForTest(rules, lowerPromQLWith(t, lowerers, q, false), telemetry.QLPromQL)[settingAdaptiveAggregator]; got != nil {
 		t.Errorf("%s on %s = %v; want absent", settingAdaptiveAggregator, adaptiveServer266, got)
+	}
+}
+
+// TestLogQLWindowsKeepTheAdaptiveAggregator lowers LogQL range aggregations
+// as production does and requires each to keep the adaptive aggregator and
+// drop its byte limit: a log line's labels often name a series of its own,
+// which per-thread tables hold several copies of (#5062). A plan with no
+// window, and every plan below 26.8, carries neither setting.
+func TestLogQLWindowsKeepTheAdaptiveAggregator(t *testing.T) {
+	const windowed, plain = true, false
+	tests := []struct {
+		query    string
+		windowed bool
+	}{
+		{`sum(sum_over_time({service_name="a"} | logfmt | unwrap n [5m]))`, windowed},
+		{`sum by (route) (quantile_over_time(0.9, {service_name="a"} | logfmt | unwrap n [5m]))`, windowed},
+		{`max_over_time({service_name="a"} | logfmt | unwrap n [5m])`, windowed},
+		{`sum(count_over_time({service_name="a"}[5m]))`, windowed},
+		{`sum(bytes_over_time({service_name="a"}[5m]))`, windowed},
+		{`sum(rate({service_name="a"} | logfmt [5m]))`, windowed},
+		{`{service_name="a"} | logfmt`, plain},
+	}
+	for _, server := range []chopt.Version{adaptiveServer268, adaptiveServer266} {
+		_, rules := adaptiveDispatch(t, server)
+		for _, tc := range tests {
+			for _, step := range []time.Duration{0, time.Minute} {
+				lang := &logql.Lang{Schema: schema.DefaultOTelLogs(), Start: adaptiveEvalEnd, End: adaptiveEvalEnd, Step: step}
+				if step > 0 {
+					lang.Start = adaptiveEvalEnd.Add(-time.Hour)
+				}
+				dr, err := (&engine.Engine{Optimizer: optimizer.Default()}).DryRunSQL(context.Background(), lang, tc.query)
+				if err != nil {
+					t.Fatalf("lower %s: %v", tc.query, err)
+				}
+				got := engine.SharedQuerySettingsForTest(rules, dr.Plan, lang.Name())
+				if off := got[settingAdaptiveAggregator]; off != nil {
+					t.Errorf("%s: %s at step %s: %s = %v; want absent", server, tc.query, step, settingAdaptiveAggregator, off)
+				}
+				var want any
+				if tc.windowed && server == adaptiveServer268 {
+					want = noFreezeByteLimit
+				}
+				if limit := got[settingFreezeThresholdBytes]; limit != want {
+					t.Errorf("%s: %s at step %s: %s = %v; want %v", server, tc.query, step, settingFreezeThresholdBytes, limit, want)
+				}
+			}
+		}
 	}
 }

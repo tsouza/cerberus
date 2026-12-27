@@ -63,12 +63,27 @@ type kernelClient struct {
 	kernelErr, sqlErr error
 	midDrain          bool
 
-	mu       sync.Mutex
-	kernel   []map[string]any
-	settings []map[string]any
-	charged  []*chclient.DrainByteBudget
-	// generated are the statements that call no kernel.
+	mu  sync.Mutex
+	ran kernelStatements
+}
+
+// kernelStatements are the statements a kernelClient ran.
+type kernelStatements struct {
+	// kernel are the settings of the statements that call the kernel.
+	kernel []map[string]any
+	// generated are the statements that do not, settings and charged what each
+	// ran under.
 	generated []string
+	settings  []map[string]any
+	charged   []*chclient.DrainByteBudget
+}
+
+// statements are the statements c has run so far. A shard that a failed
+// sibling cancelled can still be sending its own after the query returned.
+func (c *kernelClient) statements() kernelStatements {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ran
 }
 
 // kernelClientValue is the value of the one row a statement answers.
@@ -79,12 +94,12 @@ func (c *kernelClient) dispatch(ctx context.Context, sql string) error {
 	defer c.mu.Unlock()
 	settings := chclient.QuerySettingsFromContext(ctx)
 	if strings.Contains(sql, kernelFunction) {
-		c.kernel = append(c.kernel, settings)
+		c.ran.kernel = append(c.ran.kernel, settings)
 		return c.kernelErr
 	}
-	c.settings = append(c.settings, settings)
-	c.generated = append(c.generated, sql)
-	c.charged = append(c.charged, chclient.DrainByteBudgetFromContext(ctx))
+	c.ran.settings = append(c.ran.settings, settings)
+	c.ran.generated = append(c.ran.generated, sql)
+	c.ran.charged = append(c.ran.charged, chclient.DrainByteBudgetFromContext(ctx))
 	return c.sqlErr
 }
 
@@ -248,22 +263,23 @@ func TestNativeKernel_FailureIsAnsweredByTheGeneratedSQL(t *testing.T) {
 				if err != nil {
 					t.Fatalf("err = %v; want the generated SQL's answer", err)
 				}
-				if len(client.kernel) == 0 {
+				ran := client.statements()
+				if len(ran.kernel) == 0 {
 					t.Fatal("the kernel was not called")
 				}
-				if len(client.settings) == 0 || (len(client.settings) == 1) == route.routed {
-					t.Fatalf("%d generated statement(s) ran, routed = %v", len(client.settings), route.routed)
+				if len(ran.settings) == 0 || (len(ran.settings) == 1) == route.routed {
+					t.Fatalf("%d generated statement(s) ran, routed = %v", len(ran.settings), route.routed)
 				}
-				if len(values) != len(client.settings) || slices.ContainsFunc(values, func(v float64) bool { return v != kernelClientValue }) {
-					t.Errorf("answer = %v; want one row of each of the %d generated statement(s)", values, len(client.settings))
+				if len(values) != len(ran.settings) || slices.ContainsFunc(values, func(v float64) bool { return v != kernelClientValue }) {
+					t.Errorf("answer = %v; want one row of each of the %d generated statement(s)", values, len(ran.settings))
 				}
-				for i, settings := range client.settings {
+				for i, settings := range ran.settings {
 					for _, name := range []string{chclient.SettingWebAssemblyMaxInputBlockSize, chclient.SettingWebAssemblyMaxFuel} {
 						if _, stamped := settings[name]; stamped {
 							t.Errorf("a statement that calls no kernel carries %s", name)
 						}
 					}
-					if b := client.charged[i]; b == nil || b == budget {
+					if b := ran.charged[i]; b == nil || b == budget {
 						t.Errorf("the generated statement runs under budget %p; want a fresh one", b)
 					}
 				}
@@ -283,10 +299,11 @@ func TestNativeKernel_AnswersWithinItsBounds(t *testing.T) {
 			if _, err := route.run(context.Background(), t, route.engine(t, client)); err != nil {
 				t.Fatal(err)
 			}
-			if len(client.kernel) == 0 || len(client.settings) != 0 {
-				t.Fatalf("%d statement(s) called the kernel and %d did not", len(client.kernel), len(client.settings))
+			ran := client.statements()
+			if len(ran.kernel) == 0 || len(ran.settings) != 0 {
+				t.Fatalf("%d statement(s) called the kernel and %d did not", len(ran.kernel), len(ran.settings))
 			}
-			for _, settings := range client.kernel {
+			for _, settings := range ran.kernel {
 				if got := settings[chclient.SettingWebAssemblyMaxInputBlockSize]; got != chplan.NativeKernelMaxBlockRows {
 					t.Errorf("%s = %v; want %d", chclient.SettingWebAssemblyMaxInputBlockSize, got, chplan.NativeKernelMaxBlockRows)
 				}
@@ -307,10 +324,11 @@ func TestNativeKernel_PluralIsBounded(t *testing.T) {
 	if _, err := e.Query(context.Background(), langOf(t, pluralKernelQuery, false, engine.Meta{IsMetric: true}), pluralKernelQuery); err != nil {
 		t.Fatal(err)
 	}
-	if len(client.kernel) != 1 {
-		t.Fatalf("%d statement(s) called the kernel; want 1", len(client.kernel))
+	ran := client.statements()
+	if len(ran.kernel) != 1 {
+		t.Fatalf("%d statement(s) called the kernel; want 1", len(ran.kernel))
 	}
-	settings := client.kernel[0]
+	settings := ran.kernel[0]
 	if settings[chclient.SettingWebAssemblyMaxInputBlockSize] != chplan.NativeKernelMaxBlockRows ||
 		settings[chclient.SettingWebAssemblyMaxFuel] != chplan.NativeKernelMaxFuel {
 		t.Errorf("settings = %v; want the kernel's bounds", settings)
@@ -367,10 +385,11 @@ func TestNativeKernel_FallbackRendersUnderTheLangsStrategies(t *testing.T) {
 		if _, err := drainCursor(context.Background(), e, wrap(kernelLang(t, true, engine.Meta{IsMetric: true}))); err != nil {
 			t.Fatal(err)
 		}
-		if len(client.generated) != 1 {
-			t.Fatalf("%d generated statement(s) ran; want 1", len(client.generated))
+		ran := client.statements()
+		if len(ran.generated) != 1 {
+			t.Fatalf("%d generated statement(s) ran; want 1", len(ran.generated))
 		}
-		return client.generated[0]
+		return ran.generated[0]
 	}
 	mapCast := func(l *fakeLang) engine.Lang { return mapCastLang{l} }
 	atOpen, midDrain := generated(false, mapCast), generated(true, mapCast)
@@ -405,8 +424,8 @@ func TestNativeKernel_MemoRetryFallsBackToo(t *testing.T) {
 	for attempt := 1; ; attempt++ {
 		values, err := runCursor(context.Background(), t, e)
 		if attempt < routememo.MinCorroboratingFailures {
-			if !errors.Is(err, outOfMemory) || len(shards.kernel) != 0 {
-				t.Fatalf("attempt %d: err = %v after %d shard(s); want route A's own", attempt, err, len(shards.kernel))
+			if !errors.Is(err, outOfMemory) || len(shards.statements().kernel) != 0 {
+				t.Fatalf("attempt %d: err = %v after %d shard(s); want route A's own", attempt, err, len(shards.statements().kernel))
 			}
 			continue
 		}
@@ -415,10 +434,10 @@ func TestNativeKernel_MemoRetryFallsBackToo(t *testing.T) {
 		}
 		break
 	}
-	if len(shards.kernel) == 0 {
+	if len(shards.statements().kernel) == 0 {
 		t.Error("the memo's retry did not run the kernel in shards")
 	}
-	if n := len(routeA.settings) + len(shards.settings); n != 1 {
+	if n := len(routeA.statements().settings) + len(shards.statements().settings); n != 1 {
 		t.Errorf("%d generated statement(s) ran; want 1", n)
 	}
 }
@@ -436,7 +455,7 @@ func TestNativeKernel_OtherFailuresAreTheQuerys(t *testing.T) {
 				if _, err := route.run(context.Background(), t, route.engine(t, client)); !errors.Is(err, failure) {
 					t.Errorf("err = %v; want %v", err, failure)
 				}
-				if len(client.settings) != 0 {
+				if len(client.statements().settings) != 0 {
 					t.Error("the generated SQL ran after an error that is not the kernel's")
 				}
 
@@ -468,7 +487,8 @@ func TestNativeKernel_SideStatements(t *testing.T) {
 		t.Errorf("the guard read %v; want the generated SQL's row", read)
 	}
 	const statements = 2 // the guard's and the query's
-	if len(client.kernel) != statements || len(client.settings) != statements {
-		t.Errorf("%d kernel and %d generated statement(s); want %d of each", len(client.kernel), len(client.settings), statements)
+	ran := client.statements()
+	if len(ran.kernel) != statements || len(ran.settings) != statements {
+		t.Errorf("%d kernel and %d generated statement(s); want %d of each", len(ran.kernel), len(ran.settings), statements)
 	}
 }

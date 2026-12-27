@@ -14,6 +14,7 @@ import (
 	"github.com/tsouza/cerberus/internal/config"
 	"github.com/tsouza/cerberus/internal/engine"
 	"github.com/tsouza/cerberus/internal/schema"
+	"github.com/tsouza/cerberus/internal/telemetry"
 )
 
 // Builds either side of a rolling rollback the docs support: the fleet ran
@@ -53,7 +54,7 @@ func expHistogramRateQuantilePlan() chplan.Node {
 // stampedSettings is what the engine stamps on plan under the rules set
 // implies for cfg.
 func stampedSettings(cfg config.Config, set chopt.EnabledSet, plan chplan.Node) map[string]any {
-	return engine.ProbeQuerySettings(plan, settingsRules(cfg, set), 0, chsql.SchemaStrategies{}).Settings
+	return engine.ProbeQuerySettings(plan, telemetry.QLPromQL, settingsRules(cfg, set), 0, chsql.SchemaStrategies{}).Settings
 }
 
 // TestReprobeCHOptimizations_RollbackRejectionBurstProbesOnce is a rolling
